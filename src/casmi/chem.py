@@ -1,0 +1,196 @@
+"""Masses, formulas, adducts and the metric's structure identity key."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from functools import lru_cache
+
+import numpy as np
+from rdkit import Chem, RDLogger
+from rdkit.Chem.MolStandardize import rdMolStandardize
+from rdkit.Chem.rdMolDescriptors import CalcMolFormula
+
+RDLogger.DisableLog("rdApp.*")
+
+ELECTRON = 0.000548579909065
+MONOISOTOPIC = {
+    "H": 1.00782503223,
+    "C": 12.0,
+    "N": 14.00307400443,
+    "O": 15.99491461957,
+    "F": 18.99840316273,
+    "Na": 22.9897692820,
+    "Si": 27.97692653465,
+    "P": 30.97376199842,
+    "S": 31.9720711744,
+    "Cl": 34.968852682,
+    "K": 38.9637064864,
+    "Br": 78.9183376,
+    "I": 126.9044719,
+    "B": 11.00930536,
+    "Se": 79.9165218,
+    "As": 74.92159457,
+}
+PROTON = MONOISOTOPIC["H"] - ELECTRON
+
+# Element order for count vectors used throughout (formulas, fragments).
+ELEMENTS = ("C", "H", "N", "O", "P", "S", "F", "Cl", "Br", "I", "Si", "B", "Se", "Na", "K", "As")
+ELEMENT_INDEX = {e: i for i, e in enumerate(ELEMENTS)}
+ELEMENT_MASSES = np.array([MONOISOTOPIC[e] for e in ELEMENTS], dtype=np.float64)
+
+_FORMULA_TOKEN = re.compile(r"([A-Z][a-z]?)(\d*)")
+_FORMULA_CHARGE = re.compile(r"[+-]\d*$")
+
+
+def parse_formula(formula: str) -> dict[str, int]:
+    """Parse a Hill-style formula such as 'C6H12O6'; a trailing charge ('+', '-2', '+3') is ignored."""
+    counts: dict[str, int] = {}
+    body = _FORMULA_CHARGE.sub("", formula)
+    pos = 0
+    for m in _FORMULA_TOKEN.finditer(body):
+        if m.start() != pos:
+            raise ValueError(f"cannot parse formula {formula!r}")
+        pos = m.end()
+        counts[m.group(1)] = counts.get(m.group(1), 0) + (int(m.group(2)) if m.group(2) else 1)
+    if pos != len(body):
+        raise ValueError(f"cannot parse formula {formula!r}")
+    return counts
+
+
+def formula_mass(counts: dict[str, int]) -> float:
+    return float(sum(MONOISOTOPIC[e] * n for e, n in counts.items()))
+
+
+def formula_vector(counts: dict[str, int]) -> np.ndarray:
+    v = np.zeros(len(ELEMENTS), dtype=np.int16)
+    for e, n in counts.items():
+        v[ELEMENT_INDEX[e]] += n
+    return v
+
+
+def hill(counts: dict[str, int]) -> str:
+    keys = [k for k in counts if counts[k]]
+    order = (["C", "H"] + sorted(k for k in keys if k not in ("C", "H"))) if "C" in keys else sorted(keys)
+    return "".join(f"{k}{counts[k] if counts[k] != 1 else ''}" for k in order if k in keys)
+
+
+@dataclass(frozen=True)
+class Adduct:
+    """An ion type `[nM + delta]^charge`; `delta` is a neutral-atom formula delta (may be negative)."""
+
+    name: str
+    n_mol: int
+    delta: tuple[tuple[str, int], ...]
+    charge: int
+
+    @property
+    def delta_mass(self) -> float:
+        return float(sum(MONOISOTOPIC[e] * k for e, k in self.delta))
+
+    def ion_mz(self, neutral_mass: float) -> float:
+        return (self.n_mol * neutral_mass + self.delta_mass - self.charge * ELECTRON) / abs(self.charge)
+
+    def neutral_mass(self, mz: float) -> float:
+        return (mz * abs(self.charge) + self.charge * ELECTRON - self.delta_mass) / self.n_mol
+
+    @property
+    def mode(self) -> str:
+        return "positive" if self.charge > 0 else "negative"
+
+
+_ADDUCT = re.compile(r"^\[(\d*)M((?:[+-]\d*[A-Za-z0-9]+)*)\](\d*)([+-]+)$")
+_TERM = re.compile(r"([+-])(\d*)([A-Za-z][A-Za-z0-9]*)")
+
+
+@lru_cache(maxsize=4096)
+def parse_adduct(name: str) -> Adduct | None:
+    """Parse adduct strings like '[M+H]+', '[M-2H2O+H]+', '[2M+Na]+', '[M+CH2O2-H]-', '[M]+'.
+
+    Returns None for strings that do not follow the bracket grammar or contain non-formula terms.
+    """
+    m = _ADDUCT.match(name.strip())
+    if not m:
+        return None
+    n_mol = int(m.group(1)) if m.group(1) else 1
+    signs = m.group(4)
+    charge_mag = int(m.group(3)) if m.group(3) else len(signs)
+    charge = charge_mag if signs[0] == "+" else -charge_mag
+    delta: dict[str, int] = {}
+    for sign, mult, group in _TERM.findall(m.group(2)):
+        k = int(mult) if mult else 1
+        try:
+            counts = parse_formula(group)
+        except ValueError:
+            return None
+        if any(e not in MONOISOTOPIC for e in counts):
+            return None
+        for e, c in counts.items():
+            delta[e] = delta.get(e, 0) + (k * c if sign == "+" else -k * c)
+    return Adduct(name, n_mol, tuple(sorted((e, c) for e, c in delta.items() if c)), charge)
+
+
+def adduct_carrier(name: str) -> tuple[int, dict[str, int] | None]:
+    """Decompose a single-molecule adduct into (water losses, carrier delta).
+
+    The carrier delta is the adduct's net neutral-atom delta once water losses are removed. It is
+    None when that equals plain (de)protonation (+H for cations, -H for anions), which fragment ions
+    always have available as their default charge carrier.
+    """
+    m = _ADDUCT.match(name.strip())
+    if not m:
+        raise ValueError(f"cannot parse adduct {name!r}")
+    charge = 1 if m.group(4)[0] == "+" else -1
+    water = 0
+    net: dict[str, int] = {}
+    for sign, mult, group in _TERM.findall(m.group(2)):
+        k = int(mult) if mult else 1
+        if group == "H2O" and sign == "-":
+            water += k
+            continue
+        for e, c in parse_formula(group).items():
+            net[e] = net.get(e, 0) + (k * c if sign == "+" else -k * c)
+    net = {e: c for e, c in net.items() if c}
+    if net == {"H": charge}:
+        return water, None
+    return water, net
+
+
+# The ten adducts that occur in the test set.
+TEST_ADDUCTS = (
+    "[M+H]+",
+    "[M+NH4]+",
+    "[M-H2O+H]+",
+    "[M-2H2O+H]+",
+    "[M+Na]+",
+    "[M+K]+",
+    "[M-H]-",
+    "[M-H2O-H]-",
+    "[M+CH2O2-H]-",
+    "[M+Cl]-",
+)
+
+
+# --- structure identity -------------------------------------------------------------------------
+
+_TAUTOMER = rdMolStandardize.TautomerEnumerator()
+
+
+def metric_key(smiles: str) -> str | None:
+    """The competition's identity key: InChIKey14 of the RDKit tautomer-canonical structure."""
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        return None
+    try:
+        return Chem.MolToInchiKey(_TAUTOMER.Canonicalize(mol))[:14] or None
+    except (ValueError, RuntimeError):
+        return None
+
+
+def mol_formula_and_mass(mol: Chem.Mol) -> tuple[str, float]:
+    """Neutral formula (Hill, as RDKit writes it, including a trailing charge) and monoisotopic mass
+    of the molecule as drawn (a permanently charged structure keeps its charge in the mass)."""
+    formula = CalcMolFormula(mol)
+    counts = parse_formula(formula)
+    mass = formula_mass(counts) - Chem.GetFormalCharge(mol) * ELECTRON
+    return formula, mass
