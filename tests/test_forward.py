@@ -94,6 +94,12 @@ def test_forward_normalised_and_trainable(setup):
     model = ForwardModel(cfg)
     out = model(batch)
     assert torch.isfinite(out["spec_ll"]).all()
+    # Mixed precision (as trained): bf16 autocast with the float32 islands must run and agree.
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        mixed = model(batch)
+    mixed["spec_ll"].sum().backward()
+    model.zero_grad(set_to_none=True)
+    assert torch.allclose(mixed["spec_ll"].float(), out["spec_ll"], rtol=0.05, atol=0.5)
     # Item probabilities plus noise sum to one per spectrum.
     with torch.no_grad():
         frag, glob = model.fragment_states(batch)

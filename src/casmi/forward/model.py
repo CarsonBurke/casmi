@@ -165,7 +165,7 @@ class ForwardModel(nn.Module):
         fm, fp = batch["frag_mol"], batch["frag_pos"]
         Fmax = batch["frag_max"]
         # Pooling in float32: complements of large fragments cancel badly in bf16.
-        with torch.autocast("cuda", enabled=False):
+        with torch.autocast(atom_h.device.type, enabled=False):
             h32 = atom_h.float()
             dense = torch.zeros(B, Fmax, N, device=lo.device, dtype=torch.float32)
             dense[fm, fp] = member.float()
@@ -215,8 +215,9 @@ class ForwardModel(nn.Module):
         pair_spec = row_spec[batch["pair_row"]]
         gamma, beta = self.film(cond).chunk(2, -1)
         h = self.frag_proj(frag)[batch["pair_frag"]] * (1 + gamma[pair_spec]) + beta[pair_spec]
-        with torch.autocast("cuda", enabled=False):
-            logits = self.item_out(self.item_hidden(h).float())  # (P, ITEMS)
+        hidden = self.item_hidden(h)
+        with torch.autocast(h.device.type, enabled=False):
+            logits = self.item_out(hidden.float())  # (P, ITEMS), float32 logits
         R = row_spec.shape[0]
         row_logits = scatter_lse(logits, batch["pair_row"], R)  # (R, ITEMS)
         row_logits = row_logits.masked_fill(~batch["item_valid"], -torch.inf)
