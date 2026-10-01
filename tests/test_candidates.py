@@ -18,3 +18,12 @@ def test_label_truth_stereo_tautomer_and_isomer():
         "true_formula": ["C17H24O10", "C3H6O"], "true_smiles": [TRUTH, "CC(=O)C"],
     })
     assert label_truth(rows, truth, workers=1).to_list() == [True, False, False, True]
+
+
+def test_window_buckets_cover_boundaries():
+    from casmi.eval.candidates import BUCKET, window_buckets
+
+    w = pl.DataFrame({"qid": [0, 1], "lo": [100.0049, 200.0], "hi": [100.0151, 200.001]})
+    b = window_buckets(w)
+    assert b.filter(pl.col("qid") == 0)["bucket"].to_list() == [int(100.0049 * BUCKET), int(100.0049 * BUCKET) + 1, int(100.0151 * BUCKET)]
+    assert b.filter(pl.col("qid") == 1)["bucket"].to_list() == [int(200.0 * BUCKET)]

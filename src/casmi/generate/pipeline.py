@@ -22,7 +22,7 @@ from rdkit.Chem.Descriptors import ExactMolWt
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 from tqdm import tqdm
 
-from casmi.eval.candidates import query_masses
+from casmi.eval.candidates import BUCKET, query_masses, window_buckets
 from casmi.generate.edits import EDITS, apply_edit
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -56,14 +56,14 @@ def find_seeds(masses: pl.DataFrame, ppm: float, threads: int = 16) -> pl.DataFr
     ).with_columns(lo=pl.col("target") - pl.col("tol"), hi=pl.col("target") + pl.col("tol"))
     con = duckdb.connect()
     con.execute(f"SET threads={threads}")
-    con.register("w", windows.select("qid", "edit", "lo", "hi").to_arrow())
+    con.register("w", window_buckets(windows.select("qid", "edit", "lo", "hi")).to_arrow())
     return con.execute(f"""
         SELECT w.qid, w.edit, d.ik14 AS seed_ik14, d.smiles AS seed_smiles,
                d.in_coconut AS seed_coconut, d.in_lotus AS seed_lotus, d.np_likeness AS seed_np_likeness,
                greatest(coalesce(d.coconut_organisms, 0), coalesce(d.lotus_organisms, 0)) AS seed_organisms,
                coalesce(d.pc_literature, 0) AS seed_literature
-        FROM w JOIN read_parquet('{DB}') d ON d.mono BETWEEN w.lo AND w.hi
-        WHERE d.in_coconut OR d.in_lotus
+        FROM read_parquet('{DB}') d JOIN w ON CAST(floor(d.mono * {BUCKET}) AS BIGINT) = w.bucket
+        WHERE (d.in_coconut OR d.in_lotus) AND d.mono BETWEEN w.lo AND w.hi
     """).pl()
 
 

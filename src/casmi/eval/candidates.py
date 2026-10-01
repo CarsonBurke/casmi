@@ -61,23 +61,39 @@ def metric_keys(smiles: list[str], workers: int) -> pl.DataFrame:
     return cache
 
 
+BUCKET = 100.0  # mass buckets per Da for window joins
+
+
+def window_buckets(windows: pl.DataFrame) -> pl.DataFrame:
+    """Expand (lo, hi) mass windows into the integer buckets they overlap (column `bucket`).
+
+    A range join of many windows against the 91M-row DB is super-linear in DuckDB; joining on the
+    bucket is a hash join in one scan, followed by the exact window filter.
+    """
+    return windows.with_columns(
+        pl.int_ranges((pl.col("lo") * BUCKET).floor().cast(pl.Int64), (pl.col("hi") * BUCKET).floor().cast(pl.Int64) + 1)
+        .alias("bucket")
+    ).explode("bucket")
+
+
 def retrieve(
     masses: pl.DataFrame, ppm: float, library: pl.DataFrame, threads: int = 16
 ) -> tuple[pl.DataFrame, pl.DataFrame]:
     """DB rows (one per query × ik14) and library rows within `ppm` of each query mass."""
     con = duckdb.connect()
     con.execute(f"SET threads={threads}")
-    con.register("q", masses.with_columns(
-        lo=pl.col("query_mass") * (1 - ppm * 1e-6), hi=pl.col("query_mass") * (1 + ppm * 1e-6)
-    ).to_arrow())
+    q = masses.with_columns(lo=pl.col("query_mass") * (1 - ppm * 1e-6), hi=pl.col("query_mass") * (1 + ppm * 1e-6))
+    con.register("q", window_buckets(q).to_arrow())
     con.register("lib", library.to_arrow())
     db = con.execute(f"""
         SELECT q.qid, d.*
-        FROM q JOIN read_parquet('{DB}') d ON d.mono BETWEEN q.lo AND q.hi
+        FROM read_parquet('{DB}') d JOIN q ON CAST(floor(d.mono * {BUCKET}) AS BIGINT) = q.bucket
+        WHERE d.mono BETWEEN q.lo AND q.hi
     """).pl()
-    lib = con.execute("""
+    lib = con.execute(f"""
         SELECT q.qid, l.smiles, l.formula, l.mono, l.lib_mol_id
-        FROM q JOIN lib l ON l.mono BETWEEN q.lo AND q.hi
+        FROM lib l JOIN q ON CAST(floor(l.mono * {BUCKET}) AS BIGINT) = q.bucket
+        WHERE l.mono BETWEEN q.lo AND q.hi
     """).pl()
     return db, lib
 
