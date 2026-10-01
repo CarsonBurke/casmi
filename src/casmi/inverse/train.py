@@ -85,6 +85,7 @@ class ContrastiveBatches(IterableDataset):
         self.mol_ids = np.array(sorted(groups))
         self.groups, self.mols, self.spectra, self.cfg, self.seed = groups, mols, spectra, cfg, seed
         self.epoch = 0
+        self.skip = 0  # batches of this epoch already consumed (resumption)
 
     def __len__(self) -> int:
         return len(self.mol_ids) // self.cfg.batch_mols
@@ -99,7 +100,7 @@ class ContrastiveBatches(IterableDataset):
             # Every worker consumes the same random stream so batches are identical regardless of sharding.
             spec = [int(rng.choice(self.groups[m])) for m in chunk]
             decoys = [rng.permutation(self.mols.decoy_rows(m))[: self.cfg.decoys] for m in chunk]
-            if info is not None and b % info.num_workers != info.id:
+            if b < self.skip or (info is not None and b % info.num_workers != info.id):
                 continue
             yield self.build(chunk, spec, decoys)
 
@@ -150,22 +151,15 @@ def isomer_eval(spec_fn, mol_fn, scale, val_specs: np.ndarray, mol_id: np.ndarra
         scores = scale * emb[torch.from_numpy(np.flatnonzero(owners == m)).to(device)] @ me.T  # (n_spec, 1 + D)
         true = scores[:, :1]
         rank = 1 + (scores[:, 1:] > true).sum(1) + 0.5 * (scores[:, 1:] == true).sum(1)
-        rr.append((1.0 / rank).cpu())
-        ce.append((torch.logsumexp(scores, 1) - true[:, 0]).cpu())
+        rr.append(1.0 / rank)
+        ce.append(torch.logsumexp(scores, 1) - true[:, 0])
         n_dec.append(len(rows))
     return {"val_isomer_mrr": torch.cat(rr).mean().item(), "val_isomer_ce": torch.cat(ce).mean().item(),
             "val_decoys": float(np.mean(n_dec))}
 
 
-def lr_at(step: int, total: int, cfg) -> float:
-    if step < cfg.warmup_steps:
-        return cfg.lr * (step + 1) / cfg.warmup_steps
-    t = min(1.0, (step - cfg.warmup_steps) / max(1, total - cfg.warmup_steps))
-    return cfg.lr * (cfg.min_lr_frac + (1 - cfg.min_lr_frac) * 0.5 * (1 + math.cos(math.pi * t)))
-
-
 def main(argv: list[str] | None = None) -> None:
-    from casmi.forward.train import eligible_spectra, group_by_mol
+    from casmi.forward.train import eligible_spectra, group_by_mol, lr_at, param_groups
 
     cfg = parse_config(InverseTrainConfig(), argv)
     torch.manual_seed(cfg.seed)
@@ -187,15 +181,9 @@ def main(argv: list[str] | None = None) -> None:
     val = np.load(splits / "val_spectra.npy")
     val = val[ok[val]]
     groups = group_by_mol(np.nonzero(train)[0], spectra.mol_id)
-    print(f"train {len(groups)} molecules / {int(train.sum())} spectra; val {len(val)} spectra", flush=True)
-
     ds = ContrastiveBatches(groups, mols, spectra, cfg, cfg.seed)
     model = InverseModel(cfg.model).to(device)
-    print(f"parameters: {sum(p.numel() for p in model.parameters()) / 1e6:.2f}M", flush=True)
-    decay = [p for n, p in model.named_parameters() if p.dim() >= 2 and "first" not in n]
-    other = [p for n, p in model.named_parameters() if not (p.dim() >= 2 and "first" not in n)]
-    opt = torch.optim.AdamW([{"params": decay, "weight_decay": cfg.weight_decay}, {"params": other, "weight_decay": 0.0}],
-                            lr=cfg.lr, betas=(0.9, 0.98), fused=True)
+    opt = torch.optim.AdamW(param_groups(model, cfg.weight_decay), lr=cfg.lr, betas=(0.9, 0.98), fused=True)
     spec_fn = torch.compile(model.spec) if cfg.compile else model.spec
     mol_fn = torch.compile(model.mol, dynamic=True) if cfg.compile else model.mol
     hook = AutoCullHook(
@@ -203,19 +191,26 @@ def main(argv: list[str] | None = None) -> None:
         warmup_evaluations=cfg.cull_warmup, patience_evaluations=cfg.cull_patience,
     )
     total = int(cfg.epochs * len(ds))
-    step, best = 0, -math.inf
+    step, best, in_epoch = 0, -math.inf, 0
     ckpt = run / "last.pt"
     if ckpt.exists():
         state = torch.load(ckpt, map_location=device, weights_only=False)
         model.load_state_dict(state["model"])
         opt.load_state_dict(state["opt"])
         hook.load_state_dict(state["hook"])
-        step, best, ds.epoch = state["step"], state["best"], state["epoch"]
+        step, best, ds.epoch, in_epoch = state["step"], state["best"], state["epoch"], state["in_epoch"]
+        torch.set_rng_state(state["rng_cpu"])
+        torch.cuda.set_rng_state(state["rng_cuda"])
     writer = SummaryWriter(run / "tb")
-    log = (run / "metrics.jsonl").open("a")
-    print(f"steps/epoch {len(ds)}, total {total}", flush=True)
-    t0, acc_loss, acc_acc, acc_n = time.time(), 0.0, 0.0, 0
+    if step == 0:
+        writer.add_text("config", f"```\n{json.dumps(asdict(cfg), indent=2)}\n```")
+    print(f"train {len(groups)} molecules / {int(train.sum())} spectra; val {len(val)} spectra; "
+          f"{sum(p.numel() for p in model.parameters()) / 1e6:.2f}M parameters; {len(ds)} steps/epoch, {total} total",
+          flush=True)
+    t0 = time.time()
+    acc_loss, acc_acc, acc_n = torch.zeros((), device=device), torch.zeros((), device=device), 0
     while step < total:
+        ds.skip = in_epoch
         loader = DataLoader(ds, batch_size=None, num_workers=cfg.workers, pin_memory=True, prefetch_factor=4)
         for batch in loader:
             batch = {k: v.to(device, non_blocking=True) for k, v in batch.items()}
@@ -228,41 +223,51 @@ def main(argv: list[str] | None = None) -> None:
             gn = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
             step += 1
+            in_epoch += 1
             acc_loss += loss.detach()
             acc_acc += acc
             acc_n += 1
             if step % 100 == 0:
-                rec = {"step": step, "loss": (acc_loss / acc_n).item(), "acc": (acc_acc / acc_n).item(),
-                       "grad_norm": gn.item(), "scale": model.scale().item(), "lr": opt.param_groups[0]["lr"],
-                       "spectra_per_s": 100 * cfg.batch_mols / (time.time() - t0)}
-                t0 = time.time()
-                for k, v in rec.items():
-                    writer.add_scalar(f"train/{k}", v, step)
-                print(json.dumps(rec), flush=True)
-                acc_loss, acc_acc, acc_n = 0.0, 0.0, 0
+                rate = 100 * cfg.batch_mols / (time.time() - t0)
+                loss_avg = (acc_loss / acc_n).item()
+                writer.add_scalar("train/loss", loss_avg, step)
+                writer.add_scalar("train/acc", (acc_acc / acc_n).item(), step)
+                writer.add_scalar("train/grad_norm", gn.item(), step)
+                writer.add_scalar("train/scale", model.scale().item(), step)
+                writer.add_scalar("train/lr", opt.param_groups[0]["lr"], step)
+                writer.add_scalar("perf/spectra_per_s", rate, step)
+                if step % 1000 == 0:
+                    print(f"step {step} loss {loss_avg:.4f} {rate:.0f} spectra/s", flush=True)
+                acc_loss.zero_()
+                acc_acc.zero_()
+                acc_n, t0 = 0, time.time()
             if step % cfg.eval_every == 0 or step == total:
                 model.eval()
                 metrics = isomer_eval(spec_fn, mol_fn, model.scale(), val, spectra.mol_id, mols, spectra, cfg, device)
                 model.train()
                 for k, v in metrics.items():
                     writer.add_scalar(f"val/{k}", v, step)
-                log.write(json.dumps({"step": step, **metrics}) + "\n")
-                log.flush()
-                print(json.dumps({"step": step, **metrics}), flush=True)
+                writer.flush()
+                print(f"eval step {step}: " + " ".join(f"{k} {v:.4f}" for k, v in metrics.items()), flush=True)
                 decision = hook(val_isomer_mrr=metrics["val_isomer_mrr"], val_isomer_ce=metrics["val_isomer_ce"])
-                best = max(best, metrics["val_isomer_mrr"])
-                state = {"model": model.state_dict(), "opt": opt.state_dict(), "hook": hook.state_dict(),
-                         "step": step, "best": best, "epoch": ds.epoch, "config": asdict(cfg)}
-                torch.save(state, ckpt)
-                if metrics["val_isomer_mrr"] >= best:
+                if metrics["val_isomer_mrr"] > best:
+                    best = metrics["val_isomer_mrr"]
                     torch.save({"model": model.state_dict(), "config": asdict(cfg), "step": step}, run / "best.pt")
+                torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "hook": hook.state_dict(),
+                            "step": step, "best": best, "epoch": ds.epoch, "in_epoch": in_epoch,
+                            "rng_cpu": torch.get_rng_state(), "rng_cuda": torch.cuda.get_rng_state(),
+                            "config": asdict(cfg)}, ckpt)
                 if decision.should_cull:
-                    print("AUTOCULL " + json.dumps({"step": step, "reason": decision.reason, **metrics}), flush=True)
+                    print(f"AUTOCULL step {step}: {decision.reason}", flush=True)
+                    writer.close()
                     sys.exit(AUTOCULL_EXIT)
             if step >= total:
                 break
-        ds.epoch += 1
-    print(json.dumps({"done": step, "best_val_isomer_mrr": best}), flush=True)
+        else:
+            ds.epoch += 1
+            in_epoch = 0
+    writer.close()
+    print(f"done step {step}, best val_isomer_mrr {best:.4f}", flush=True)
 
 
 if __name__ == "__main__":

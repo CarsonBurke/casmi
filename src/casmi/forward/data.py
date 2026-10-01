@@ -258,11 +258,16 @@ class Collator:
             F = mol_frag_count[b]
             for s in specs:
                 a = int(sp.adduct_id[s])
+                assert a >= 0, f"spectrum {s} has an adduct outside the vocabulary"
                 charge = int(sp.adducts.charge[a])
+                assert abs(charge) == 1, f"spectrum {s}: only singly charged ions are modelled"
                 imz, ivalid = item_table(
                     mol_formula_mass[b], mol_formula_h[b], mol_formula_o[b], charge,
                     float(sp.adducts.carrier_mass[a]), int(self.carrier_h[a]), N_LOSS - 1,
                 )
+                # A fragment ion cannot be heavier than its precursor (H-shifted items can be, nominally).
+                p_mz = float(sp.precursor_mz[s])
+                ivalid &= imz <= p_mz + max(self.tol_ppm * 1e-6 * p_mz, self.tol_abs)
                 mz, it = self.peaks(s)
                 pk, item, d = match_peaks(imz, ivalid, mz, self.tol_ppm, self.tol_abs)
                 w = it.astype(np.float64) ** self.power
@@ -273,8 +278,8 @@ class Collator:
                 domain_id.append(int(sp.domain_id[s]))
                 mode.append(1 if charge > 0 else 0)
                 ce.append(sp.ce[s])
-                prec.append(float(sp.precursor_mz[s]))
-                log_range.append(np.log(float(sp.precursor_mz[s]) + 2.0))
+                prec.append(p_mz)
+                log_range.append(np.log(p_mz + 2.0))
                 spec_row_base.append(row_base)
                 pair_frag.append(np.arange(F, dtype=np.int64) + mol_frag_base[b])
                 pair_row.append(frag_formula_global[b] - mol_formula_base[b] + row_base)

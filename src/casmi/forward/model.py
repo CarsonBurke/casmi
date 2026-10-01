@@ -35,7 +35,7 @@ def scatter_lse(src: torch.Tensor, index: torch.Tensor, size: int) -> torch.Tens
     idx = index.view(-1, *([1] * (src.dim() - 1))).expand_as(src)
     m = torch.full(shape, -torch.inf, device=src.device, dtype=src.dtype)
     m = m.scatter_reduce(0, idx, src, reduce="amax", include_self=True)
-    m_safe = torch.where(torch.isfinite(m), m, torch.zeros_like(m))
+    m_safe = torch.where(torch.isfinite(m), m, torch.zeros_like(m)).detach()
     s = torch.zeros(shape, device=src.device, dtype=src.dtype).index_add_(0, index, torch.exp(src - m_safe[index]))
     return torch.log(s) + m_safe
 
@@ -140,7 +140,10 @@ class ForwardModel(nn.Module):
         dp = cfg.d_pair
         self.frag_proj = nn.Linear(d, dp)
         self.film = nn.Linear(d, 2 * dp)
-        self.item_head = nn.Sequential(nn.GELU(), nn.Linear(dp, dp), nn.GELU(), nn.Linear(dp, ITEMS))
+        self.item_hidden = nn.Sequential(nn.GELU(), nn.Linear(dp, dp), nn.GELU())
+        # Final projection in float32: bf16 logits are quantised at ~0.05 nats, comparable to the
+        # likelihood gaps between close isomers.
+        self.item_out = nn.Linear(dp, ITEMS)
         self.noise_head = nn.Sequential(nn.Linear(2 * d, d), nn.GELU(), nn.Linear(d, 1))
         # Measurement model: per (domain, mode) calibration offset and per-domain accuracy.
         self.offset_ppm = nn.Parameter(torch.zeros(len(DOMAINS), 2))
@@ -148,7 +151,11 @@ class ForwardModel(nn.Module):
         self.log_sigma_abs = nn.Parameter(torch.tensor(math.log(5e-4)))
 
     def fragment_states(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
-        atom_h, glob = self.mol(batch["atom_feat"], batch["atom_mask"], batch["bond_type"], batch["spd"])
+        atom_mask = batch["atom_mask"]
+        atom_h, glob = self.mol(batch["atom_feat"], atom_mask, batch["bond_type"], batch["spd"])
+        # Padded atom states are not zero (padded queries still attend); zero them so nothing a fragment
+        # sees depends on what else is in the batch.
+        atom_h = atom_h * atom_mask[..., None].to(atom_h.dtype)
         B, N, d = atom_h.shape
         lo, hi = batch["frag_lo"], batch["frag_hi"]
         bits = torch.arange(N, device=lo.device)
@@ -157,33 +164,41 @@ class ForwardModel(nn.Module):
         member = ((word >> shift[None]) & 1).bool()  # (F, N)
         fm, fp = batch["frag_mol"], batch["frag_pos"]
         Fmax = batch["frag_max"]
-        dense = torch.zeros(B, Fmax, N, device=lo.device, dtype=atom_h.dtype)
-        dense[fm, fp] = member.to(atom_h.dtype)
-        cnt = dense.sum(-1, keepdim=True)
-        n_atoms = batch["atom_mask"].sum(1).to(atom_h.dtype)[:, None, None]
-        sum_in = torch.bmm(dense, atom_h)
-        sum_all = atom_h.sum(1, keepdim=True)
-        mean_in = sum_in / cnt.clamp(min=1)
-        mean_out = (sum_all - sum_in) / (n_atoms - cnt).clamp(min=1)
-        # Multi-head attention pooling restricted to the fragment's atoms.
-        scores = self.pool_q(atom_h).float()  # (B,N,P)
-        P = scores.shape[-1]
-        v = self.pool_v(atom_h).view(B, N, P, d // P)
-        w = torch.exp(scores - scores.amax(1, keepdim=True)).to(atom_h.dtype)  # (B,N,P)
-        num = torch.bmm(dense, (w[..., None] * v).reshape(B, N, d)).view(B, Fmax, P, d // P)
-        den = torch.bmm(dense, w)[..., None]
-        attn_in = (num / (den + 1e-6)).reshape(B, Fmax, d)
-        mean_in, mean_out, attn_in = mean_in[fm, fp], mean_out[fm, fp], attn_in[fm, fp]
+        # Pooling in float32: complements of large fragments cancel badly in bf16.
+        with torch.autocast("cuda", enabled=False):
+            h32 = atom_h.float()
+            dense = torch.zeros(B, Fmax, N, device=lo.device, dtype=torch.float32)
+            dense[fm, fp] = member.float()
+            outside = atom_mask.float()[:, None, :] - dense
+            mean_in = torch.bmm(dense, h32) / dense.sum(-1, keepdim=True).clamp(min=1)
+            mean_out = torch.bmm(outside, h32) / outside.sum(-1, keepdim=True).clamp(min=1)
+            # Multi-head attention pooling over the fragment's atoms. Scores are bounded (|s| <= 10) so
+            # that weights relative to the molecule-wide max never underflow for any fragment.
+            scores = 10 * torch.tanh(self.pool_q(h32) / 10)  # (B,N,P)
+            scores = scores.masked_fill(~atom_mask[..., None], -torch.inf)
+            P = scores.shape[-1]
+            w = torch.exp(scores - scores.amax(1, keepdim=True))  # (B,N,P), 0 on padding
+            v = self.pool_v(h32).view(B, N, P, d // P)
+            num = torch.bmm(dense, (w[..., None] * v).reshape(B, N, d)).view(B, Fmax, P, d // P)
+            den = torch.bmm(dense, w)[..., None].clamp_min(torch.finfo(torch.float32).tiny)
+            attn_in = (num / den).reshape(B, Fmax, d)
+        mean_in, mean_out, attn_in = (x[fm, fp].to(atom_h.dtype) for x in (mean_in, mean_out, attn_in))
         # Cleaved bonds: endpoint inside the fragment, endpoint outside, bond type.
         cb = batch["frag_cut_bonds"]
         valid = cb >= 0
         cbs = cb.clamp(min=0)
         bonds = batch["bonds"]  # (nb, 3): mol, u, v
+        if bonds.shape[0] == 0:  # single-atom molecules only: no cleavable bonds anywhere
+            bonds = torch.zeros(1, 3, dtype=bonds.dtype, device=bonds.device)
+            valid = torch.zeros_like(valid)
         bm, bu, bv = bonds[cbs, 0], bonds[cbs, 1], bonds[cbs, 2]
         u_in = member.gather(1, bu.clamp(max=N - 1))
         a_in = torch.where(u_in, bu, bv)
         a_out = torch.where(u_in, bv, bu)
-        bf = batch["bond_feat"][cbs]
+        bond_feat = batch["bond_feat"]
+        if bond_feat.shape[0] == 0:
+            bond_feat = torch.zeros(1, 3, dtype=bond_feat.dtype, device=bond_feat.device)
+        bf = bond_feat[cbs]
         bemb = sum(emb(bf[..., i]) for i, emb in enumerate(self.bond_feat_emb))
         cut = self.cut_mlp(torch.cat([atom_h[bm, a_in], atom_h[bm, a_out], bemb], -1))
         cut = (cut * valid[..., None]).sum(1)
@@ -200,7 +215,8 @@ class ForwardModel(nn.Module):
         pair_spec = row_spec[batch["pair_row"]]
         gamma, beta = self.film(cond).chunk(2, -1)
         h = self.frag_proj(frag)[batch["pair_frag"]] * (1 + gamma[pair_spec]) + beta[pair_spec]
-        logits = self.item_head(h).float()  # (P, ITEMS)
+        with torch.autocast("cuda", enabled=False):
+            logits = self.item_out(self.item_hidden(h).float())  # (P, ITEMS)
         R = row_spec.shape[0]
         row_logits = scatter_lse(logits, batch["pair_row"], R)  # (R, ITEMS)
         row_logits = row_logits.masked_fill(~batch["item_valid"], -torch.inf)

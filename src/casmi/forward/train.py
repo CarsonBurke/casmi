@@ -75,22 +75,28 @@ def eligible_spectra(spectra: SpectrumStore, store: MolStore | None, cfg) -> np.
 
 
 class MoleculeBatchSampler:
-    """Shuffles molecules each epoch, samples up to R spectra each, and packs batches.
+    """Shuffles molecules each epoch, samples up to `max_spectra` spectra each, and packs batches.
 
     Molecules are drawn in shuffled pools of `bucket_pool` batches' worth, sorted by fragment count
     within a pool, and cut into batches under two budgets: (spectrum, fragment) pairs, and padded
     fragment slots (molecules x largest fragment count), which bounds the dense pooling tensors.
-    Batch order is shuffled. `epoch` is set by the training loop (workers get a fresh copy).
+    Batch order is shuffled. The training loop sets `epoch` and `skip` (batches already consumed
+    in that epoch, for exact resumption); workers receive a fresh copy every epoch. With
+    `all_spectra`, every spectrum is used: a molecule's spectra are split into chunks of
+    `spectra_per_mol`, so no batch exceeds the budgets however many spectra a molecule has.
     """
 
-    def __init__(self, groups: dict[int, np.ndarray], n_frag: np.ndarray, cfg: TrainConfig, seed: int, shuffle: bool = True):
+    def __init__(self, groups: dict[int, np.ndarray], n_frag: np.ndarray, cfg: TrainConfig, seed: int,
+                 shuffle: bool = True, all_spectra: bool = False):
         self.mols = np.array(sorted(groups))
         self.groups = groups
         self.n_frag = n_frag
         self.cfg = cfg
         self.seed = seed
         self.shuffle = shuffle
+        self.all_spectra = all_spectra
         self.epoch = 0
+        self.skip = 0
 
     def _pack(self, items: list[tuple[int, list[int]]]) -> list[list[tuple[int, list[int]]]]:
         items = sorted(items, key=lambda it: self.n_frag[it[0]])
@@ -108,27 +114,30 @@ class MoleculeBatchSampler:
             batches.append(cur)
         return batches
 
-    def __iter__(self):
+    def batches(self) -> list[list[tuple[int, list[int]]]]:
         rng = np.random.default_rng((self.seed, self.epoch))
         order = rng.permutation(self.mols) if self.shuffle else self.mols
         R = self.cfg.spectra_per_mol
         items = []
         for m in order:
             specs = self.groups[m]
+            if self.all_spectra:
+                items.extend((int(m), [int(x) for x in specs[i : i + R]]) for i in range(0, len(specs), R))
+                continue
             if len(specs) > R:
                 specs = rng.choice(specs, R, replace=False) if self.shuffle else specs[:R]
             items.append((int(m), [int(x) for x in specs]))
         if not self.shuffle:
-            yield from self._pack(items)
-            return
+            return self._pack(items)
         pool = self.cfg.bucket_pool * self.cfg.max_mols
         batches = [b for i in range(0, len(items), pool) for b in self._pack(items[i : i + pool])]
-        for i in rng.permutation(len(batches)):
-            yield batches[i]
+        return [batches[i] for i in rng.permutation(len(batches))]
+
+    def __iter__(self):
+        yield from self.batches()[self.skip :]
 
     def __len__(self) -> int:
-        total = sum(int(self.n_frag[m]) * min(len(s), self.cfg.spectra_per_mol) for m, s in self.groups.items())
-        return max(1, math.ceil(total / self.cfg.pair_budget))
+        return len(self.batches()) - self.skip
 
 
 class StoreCollator:
@@ -154,16 +163,8 @@ def to_device(batch: dict, device: torch.device) -> dict:
     return {k: v.to(device, non_blocking=True) if isinstance(v, torch.Tensor) else v for k, v in batch.items()}
 
 
-def make_loader(groups, n_frag, cfg, store, collator, shuffle, seed) -> DataLoader:
-    sampler = MoleculeBatchSampler(groups, n_frag, cfg, seed, shuffle)
-    return DataLoader(
-        _SamplerDataset(sampler), batch_size=1, collate_fn=StoreCollator(store, collator),
-        num_workers=cfg.workers, pin_memory=True, persistent_workers=False, prefetch_factor=4,
-    )
-
-
 class _SamplerDataset(torch.utils.data.IterableDataset):
-    """Yields the sampler's batches, sharded across loader workers."""
+    """Yields the sampler's batches, sharded round-robin across loader workers (order preserved)."""
 
     def __init__(self, sampler: MoleculeBatchSampler):
         self.sampler = sampler
@@ -174,8 +175,12 @@ class _SamplerDataset(torch.utils.data.IterableDataset):
             if info is None or i % info.num_workers == info.id:
                 yield b
 
-    def __len__(self) -> int:
-        return len(self.sampler)
+
+def make_loader(sampler: MoleculeBatchSampler, store, collator, workers: int) -> DataLoader:
+    return DataLoader(
+        _SamplerDataset(sampler), batch_size=1, collate_fn=StoreCollator(store, collator),
+        num_workers=workers, pin_memory=True, persistent_workers=False, prefetch_factor=4,
+    )
 
 
 def lr_at(step: int, total: int, cfg: TrainConfig) -> float:
@@ -185,19 +190,31 @@ def lr_at(step: int, total: int, cfg: TrainConfig) -> float:
     return cfg.lr * (cfg.min_lr_frac + (1 - cfg.min_lr_frac) * 0.5 * (1 + math.cos(math.pi * t)))
 
 
+def param_groups(model: torch.nn.Module, weight_decay: float) -> list[dict]:
+    """Weight decay on Linear weights only (not embeddings, norms, biases or measurement parameters)."""
+    decay = {id(m.weight) for m in model.modules() if isinstance(m, torch.nn.Linear)}
+    params = list(model.parameters())
+    return [
+        {"params": [p for p in params if id(p) in decay], "weight_decay": weight_decay},
+        {"params": [p for p in params if id(p) not in decay], "weight_decay": 0.0},
+    ]
+
+
 @torch.no_grad()
 def evaluate(model, loader, device) -> dict[str, float]:
     model.eval()
-    ll, expl, n = 0.0, 0.0, 0
+    ll = torch.zeros((), device=device, dtype=torch.float64)
+    expl = torch.zeros((), device=device, dtype=torch.float64)
+    n = 0
     for batch in loader:
         batch = to_device(batch, device)
         with torch.autocast("cuda", dtype=torch.bfloat16):
             out = model(batch)
-        ll += out["spec_ll"].sum().item()
-        expl += out["explained"].sum().item()
+        ll += out["spec_ll"].sum()
+        expl += out["explained"].sum()
         n += out["spec_ll"].numel()
     model.train()
-    return {"val_ll": ll / n, "val_explained": expl / n}
+    return {"val_ll": (ll / n).item(), "val_explained": (expl / n).item()}
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -209,111 +226,118 @@ def main(argv: list[str] | None = None) -> None:
     torch.backends.cudnn.allow_tf32 = True
     run = ROOT / cfg.run_dir
     run.mkdir(parents=True, exist_ok=True)
-    (run / "config.json").write_text(json.dumps(asdict(cfg), indent=2))
 
     spectra = SpectrumStore()
     store = MolStore(ROOT / cfg.molstore)
     cfg.model.n_adducts = len(spectra.adducts)
+    (run / "config.json").write_text(json.dumps(asdict(cfg), indent=2))
     ok = eligible_spectra(spectra, store, cfg)
     splits = ROOT / cfg.splits
-    excluded_mols = np.load(splits / "train_excluded_mols.npy")
-    excluded_specs = np.load(splits / "train_excluded_spectra.npy")
     train_mask = ok.copy()
-    train_mask[np.isin(spectra.mol_id, excluded_mols)] = False
-    train_mask[excluded_specs] = False
+    train_mask[np.isin(spectra.mol_id, np.load(splits / "train_excluded_mols.npy"))] = False
+    train_mask[np.load(splits / "train_excluded_spectra.npy")] = False
     val_specs = np.load(splits / "val_spectra.npy")
     val_specs = val_specs[ok[val_specs]]
 
     n_frag = np.diff(store.frag_off)
     train_groups = group_by_mol(np.nonzero(train_mask)[0], spectra.mol_id)
     val_groups = group_by_mol(val_specs, spectra.mol_id)
-    print(f"train: {len(train_groups)} molecules / {int(train_mask.sum())} spectra; "
-          f"val: {len(val_groups)} molecules / {len(val_specs)} spectra", flush=True)
-
     collator = Collator(spectra, max_peaks=cfg.max_peaks, intensity_power=cfg.intensity_power)
-    train_loader = make_loader(train_groups, n_frag, cfg, store, collator, True, cfg.seed)
-    val_loader = make_loader(val_groups, n_frag, cfg, store, collator, False, 0)
+    sampler = MoleculeBatchSampler(train_groups, n_frag, cfg, cfg.seed)
+    val_sampler = MoleculeBatchSampler(val_groups, n_frag, cfg, 0, shuffle=False, all_spectra=True)
+    train_loader = make_loader(sampler, store, collator, cfg.workers)
+    val_loader = make_loader(val_sampler, store, collator, cfg.workers)
+
+    epoch0 = sampler.batches()
+    steps_per_epoch = len(epoch0)
+    total = int(cfg.epochs * steps_per_epoch)
+    # Loss = summed spectrum log-likelihood over a fixed per-batch spectrum count, so every spectrum gets
+    # the same gradient weight whatever the size of the batch it lands in.
+    spectra_per_batch = sum(len(sp) for b in epoch0 for _, sp in b) / steps_per_epoch
 
     model = ForwardModel(cfg.model).to(device)
-    n_params = sum(p.numel() for p in model.parameters())
-    print(f"parameters: {n_params / 1e6:.2f}M", flush=True)
-    decay = [p for n, p in model.named_parameters() if p.dim() >= 2 and "emb" not in n]
-    no_decay = [p for n, p in model.named_parameters() if not (p.dim() >= 2 and "emb" not in n)]
-    opt = torch.optim.AdamW(
-        [{"params": decay, "weight_decay": cfg.weight_decay}, {"params": no_decay, "weight_decay": 0.0}],
-        lr=cfg.lr, betas=(0.9, 0.98), fused=True,
-    )
+    opt = torch.optim.AdamW(param_groups(model, cfg.weight_decay), lr=cfg.lr, betas=(0.9, 0.98), fused=True)
     fwd = torch.compile(model, dynamic=True) if cfg.compile else model
-
     hook = AutoCullHook(
         {"val_ll": MetricSpec("max", cfg.cull_min_delta)},
         warmup_evaluations=cfg.cull_warmup, patience_evaluations=cfg.cull_patience,
     )
-    steps_per_epoch = len(train_loader)
-    total = int(cfg.epochs * steps_per_epoch)
-    step, best = 0, -math.inf
+    step, best, in_epoch = 0, -math.inf, 0
     ckpt = run / "last.pt"
     if ckpt.exists():
         state = torch.load(ckpt, map_location=device, weights_only=False)
         model.load_state_dict(state["model"])
         opt.load_state_dict(state["opt"])
         hook.load_state_dict(state["hook"])
-        step, best = state["step"], state["best"]
-        train_loader.dataset.sampler.epoch = state["epoch"]  # resumes at the start of that epoch
+        step, best, sampler.epoch, in_epoch = state["step"], state["best"], state["epoch"], state["in_epoch"]
+        torch.set_rng_state(state["rng_cpu"])
+        torch.cuda.set_rng_state(state["rng_cuda"])
     writer = SummaryWriter(run / "tb")
-    log = (run / "metrics.jsonl").open("a")
-    print(f"steps/epoch {steps_per_epoch}, total {total}", flush=True)
+    if step == 0:
+        writer.add_text("config", f"```\n{json.dumps(asdict(cfg), indent=2)}\n```")
+    print(f"train {len(train_groups)} molecules / {int(train_mask.sum())} spectra; val {len(val_groups)} molecules / "
+          f"{len(val_specs)} spectra; {sum(p.numel() for p in model.parameters()) / 1e6:.2f}M parameters; "
+          f"{steps_per_epoch} steps/epoch, {total} total, {spectra_per_batch:.0f} spectra/batch", flush=True)
 
     t0, seen, acc_loss, acc_n = time.time(), 0, torch.zeros((), device=device), 0
-    sampler = train_loader.dataset.sampler
     while step < total:
+        sampler.skip = in_epoch
         for batch in train_loader:
             batch = to_device(batch, device)
             for g in opt.param_groups:
                 g["lr"] = lr_at(step, total, cfg)
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 out = fwd(batch)
-            loss = -out["spec_ll"].mean()
+            loss = -out["spec_ll"].sum() / spectra_per_batch
             opt.zero_grad(set_to_none=True)
             loss.backward()
             gn = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
-            acc_loss += loss.detach()
+            acc_loss += -out["spec_ll"].detach().mean()
             acc_n += 1
             seen += len(batch["spec_mol"])
             step += 1
+            in_epoch += 1
             if step % 100 == 0:
-                rate = seen / (time.time() - t0)
-                rec = {"step": step, "loss": (acc_loss / acc_n).item(), "grad_norm": gn.item(),
-                       "lr": opt.param_groups[0]["lr"], "spectra_per_s": rate,
-                       "sigma_ppm_timstof": math.exp(model.log_sigma_ppm[DOMAIN_INDEX["timstof"]].item())}
-                for k, v in rec.items():
-                    writer.add_scalar(f"train/{k}", v, step)
-                print(json.dumps(rec), flush=True)
+                dt = time.time() - t0
+                writer.add_scalar("train/nll_per_spectrum", (acc_loss / acc_n).item(), step)
+                writer.add_scalar("train/grad_norm", gn.item(), step)
+                writer.add_scalar("train/lr", opt.param_groups[0]["lr"], step)
+                writer.add_scalar("perf/spectra_per_s", seen / dt, step)
+                for dom in ("timstof", "qtof", "orbitrap"):
+                    writer.add_scalar(f"measure/sigma_ppm_{dom}", model.log_sigma_ppm[DOMAIN_INDEX[dom]].exp().item(), step)
+                    for mode, name in ((0, "neg"), (1, "pos")):
+                        writer.add_scalar(f"measure/offset_ppm_{dom}_{name}", model.offset_ppm[DOMAIN_INDEX[dom], mode].item(), step)
+                writer.add_scalar("measure/sigma_abs_mda", 1e3 * model.log_sigma_abs.exp().item(), step)
+                if step % 1000 == 0:
+                    print(f"step {step} nll {(acc_loss / acc_n).item():.4f} {seen / dt:.0f} spectra/s", flush=True)
                 acc_loss.zero_()
-                acc_n = 0
+                acc_n, seen, t0 = 0, 0, time.time()
             if step % cfg.eval_every == 0 or step == total:
                 metrics = evaluate(fwd, val_loader, device)
                 for k, v in metrics.items():
                     writer.add_scalar(f"val/{k}", v, step)
+                writer.flush()
                 decision = hook(**metrics)
-                log.write(json.dumps({"step": step, **metrics}) + "\n")
-                log.flush()
-                print(json.dumps({"step": step, **metrics}), flush=True)
-                state = {"model": model.state_dict(), "opt": opt.state_dict(), "hook": hook.state_dict(),
-                         "step": step, "best": max(best, metrics["val_ll"]),
-                         "epoch": sampler.epoch, "config": asdict(cfg)}
-                torch.save(state, ckpt)
+                print(f"eval step {step}: val_ll {metrics['val_ll']:.4f} explained {metrics['val_explained']:.4f}", flush=True)
                 if metrics["val_ll"] > best:
                     best = metrics["val_ll"]
                     torch.save({"model": model.state_dict(), "config": asdict(cfg), "step": step}, run / "best.pt")
+                torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "hook": hook.state_dict(),
+                            "step": step, "best": best, "epoch": sampler.epoch, "in_epoch": in_epoch,
+                            "rng_cpu": torch.get_rng_state(), "rng_cuda": torch.cuda.get_rng_state(),
+                            "config": asdict(cfg)}, ckpt)
                 if decision.should_cull:
-                    print("AUTOCULL " + json.dumps({"step": step, "reason": decision.reason, **metrics}), flush=True)
+                    print(f"AUTOCULL step {step}: {decision.reason}", flush=True)
+                    writer.close()
                     sys.exit(AUTOCULL_EXIT)
             if step >= total:
                 break
-        sampler.epoch += 1
-    print(json.dumps({"done": step, "best_val_ll": best}), flush=True)
+        else:
+            sampler.epoch += 1
+            in_epoch = 0
+    writer.close()
+    print(f"done step {step}, best val_ll {best:.4f}", flush=True)
 
 
 if __name__ == "__main__":
