@@ -2,8 +2,9 @@ import numpy as np
 import polars as pl
 
 from casmi.chem import metric_key
+from casmi.eval.pool import merge_generated
 from casmi.eval.report import true_ranks
-from casmi.rank import features, fit_oof, merge_generated
+from casmi.rank import features, fit_oof
 
 
 def _synthetic(n_q: int = 300, n_c: int = 40, seed: int = 0) -> tuple[pl.DataFrame, pl.DataFrame]:
@@ -35,10 +36,12 @@ def test_features_relative_to_query():
 
 def test_ranker_learns_informative_score():
     cands, queries = _synthetic()
-    oof, _ = fit_oof(cands, queries, folds=3, rounds=50)
-    ranks = true_ranks(cands.with_columns(pl.Series("s", oof)), "s")["rank"].to_numpy()
     random_mrr = np.mean(1 / np.arange(1, 41))
-    assert np.mean(1 / ranks) > 2 * random_mrr
+    for max_neg in (None, 5):  # negative subsampling for training still scores every candidate
+        oof, _ = fit_oof(cands, queries, folds=3, rounds=50, max_neg=max_neg)
+        assert np.isfinite(oof).all()
+        ranks = true_ranks(cands.with_columns(pl.Series("s", oof)), "s")["rank"].to_numpy()
+        assert np.mean(1 / ranks) > 2 * random_mrr
 
 
 def test_merge_generated_marks_and_adds():

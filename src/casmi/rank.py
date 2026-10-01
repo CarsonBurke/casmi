@@ -9,10 +9,11 @@ to the query's best and its percentile within the query; for formula-level evide
 over the candidate's same-formula group (the formula is usually far better determined than the
 structure, and isomer-level evidence should be read relative to it).
 
-Training uses the eval queries with GroupKFold by query; reported numbers are out-of-fold. Queries
+Training uses the eval queries with GroupKFold by query; reported numbers are out-of-fold.
+The candidate pool (retrieved plus generated, `casmi.eval.pool`) is built once. Queries
 are weighted so each (pool, class) cell contributes in proportion to the test class mix.
 
-    uv run python -m casmi.rank --scores data/eval/scores/inv_base.parquet ... --out data/eval/ranked.parquet
+    uv run python -m casmi.rank --scores data/eval/scores/inv_base.parquet --out data/eval/ranked.parquet
 """
 
 from __future__ import annotations
@@ -40,70 +41,6 @@ EDIT_KINDS = ("attach", "detach", "redox", "move")
 PATHWAYS = ("Alkaloids", "Amino acids and Peptides", "Carbohydrates", "Fatty acids", "Polyketides",
             "Shikimates and Phenylpropanoids", "Terpenoids")
 CATEGORICAL = ("edit_kind",)
-
-
-def merge_generated(cands: pl.DataFrame, gen: pl.DataFrame, truth: pl.DataFrame | None, workers: int) -> pl.DataFrame:
-    """Add generated products as candidates: one row per (qid, ik14); products that coincide with a
-    retrieved candidate only mark it `generated` and add provenance.
-
-    `truth` (qid, true_key, true_formula, true_smiles) labels the new rows; None for the test set.
-    """
-    g = (
-        gen.sort("seed_organisms", "seed_literature", descending=True)
-        .group_by("qid", "ik14", maintain_order=True)
-        .agg(
-            pl.col("smiles").first().alias("gen_smiles"),
-            pl.col("formula").first().alias("gen_formula"),
-            pl.col("mono").first().alias("gen_mono"),
-            pl.col("edit_name").first(),
-            pl.col("seed_np_likeness").first(),
-            pl.col("seed_organisms").first(),
-            pl.col("seed_literature").first(),
-            pl.col("n_routes").sum(),
-        )
-    )
-    query_mass = cands.group_by("qid").agg(pl.col("query_mass").first())
-    out = (
-        cands.join(g, on=["qid", "ik14"], how="full", coalesce=True)
-        .drop("query_mass")
-        .join(query_mass, on="qid", how="left")
-        .with_columns(
-            pl.coalesce("smiles", "gen_smiles").alias("smiles"),
-            pl.coalesce("formula", "gen_formula").alias("formula"),
-            pl.coalesce("mono", "gen_mono").alias("mono"),
-            pl.col("gen_smiles").is_not_null().alias("generated"),
-            pl.col("is_true").is_null().alias("_new"),
-            pl.col("edit_name").str.split(":").list.first().alias("edit_kind"),
-        )
-        .drop("gen_smiles", "gen_formula", "gen_mono")
-        .with_columns(pl.col(c).fill_null(False) for c in ("in_pubchem", "in_coconut", "in_lotus", "in_library", "is_true"))
-        .with_columns(pl.col(c).fill_null(0) for c in ("pc_n_cids", "pc_literature", "pc_patents", "pc_synonyms",
-                                                       "n_routes"))
-    )
-    if truth is not None:
-        from casmi.eval.candidates import label_truth
-
-        new = out.filter(pl.col("_new"))
-        hit = new.filter(label_truth(new, truth, workers)).select("qid", "ik14", pl.lit(True).alias("_hit"))
-        out = out.join(hit, on=["qid", "ik14"], how="left").with_columns(
-            (pl.col("is_true") | pl.col("_hit").fill_null(False)).alias("is_true")).drop("_hit")
-    return out.drop("_new").sort("qid", "ik14")
-
-
-def dedupe_tautomers(cands: pl.DataFrame, score: str, workers: int) -> pl.DataFrame:
-    """Merge rows that are the same structure under the metric (tautomers with different standard
-    InChIKeys), keeping the best-scored row; `is_true` is the OR over merged rows. Meant for a
-    ranked shortlist, since it computes the metric key for every row."""
-    from casmi.eval.candidates import metric_keys
-
-    keys = metric_keys(cands["smiles"].unique().to_list(), workers)
-    c = cands.join(keys, on="smiles", how="left").with_columns(pl.coalesce("key", "ik14").alias("key"))
-    return (
-        c.with_columns(pl.col("is_true").any().over("qid", "key").alias("is_true"))
-        .sort(score, descending=True)
-        .unique(["qid", "key"], keep="first", maintain_order=True)
-        .sort("qid", "ik14")
-    )
 
 
 def features(cands: pl.DataFrame) -> tuple[pl.DataFrame, list[str]]:
@@ -166,7 +103,7 @@ def features(cands: pl.DataFrame) -> tuple[pl.DataFrame, list[str]]:
     add("edit_kind", pl.col("edit_kind").cast(pl.Enum(EDIT_KINDS)).to_physical().cast(pl.Float64))
     for i, pathway in enumerate(PATHWAYS):
         add(f"pathway_{i}", pl.col("np_pathway").str.contains(pathway, literal=True).cast(pl.Float64))
-    return df.select("qid", *cols), names
+    return df.select("qid", *[c.cast(pl.Float32) for c in cols]), names
 
 
 def query_weights(queries: pl.DataFrame) -> pl.DataFrame:
@@ -202,10 +139,12 @@ def _dataset(x: pl.DataFrame, names: list[str], label: np.ndarray, qids: np.ndar
 
 
 def fit_oof(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rounds: int = 600,
-            params: dict | None = None, seed: int = 0) -> tuple[np.ndarray, list[lgb.Booster]]:
+            params: dict | None = None, seed: int = 0, max_neg: int | None = 2000) -> tuple[np.ndarray, list[lgb.Booster]]:
     """Out-of-fold scores for `cands` (sorted by qid) and the per-fold boosters.
 
-    Folds split queries; training uses only queries whose true structure is among the candidates.
+    Folds split queries; training uses only queries whose true structure is among the candidates, with
+    at most `max_neg` random negatives per query (features are computed on the full lists first, so
+    query-relative features are unaffected). Every candidate is scored.
     """
     assert cands["qid"].is_sorted()
     params = {**PARAMS, **(params or {}), "seed": seed}
@@ -217,6 +156,11 @@ def fit_oof(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rounds: 
     fold_of = dict(zip(uq, np.random.default_rng(seed).permutation(len(uq)) % folds, strict=True))
     fold = np.vectorize(fold_of.get)(qids)
     keep = np.isin(qids, np.unique(qids[label == 1]))
+    if max_neg is not None:
+        # Random rank of each negative within its query; keep the first max_neg.
+        r = np.random.default_rng(seed).random(len(qids))
+        neg_rank = pl.DataFrame({"q": qids, "r": r}).select(pl.col("r").rank("ordinal").over("q"))["r"].to_numpy()
+        keep &= (label == 1) | (neg_rank <= max_neg)
     oof = np.full(len(cands), -np.inf)
     boosters = []
     for f in range(folds):
@@ -237,29 +181,24 @@ def importance(boosters: list[lgb.Booster]) -> pl.DataFrame:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--candidates", type=Path, default=ROOT / "data/eval/candidates.parquet")
-    ap.add_argument("--generated", type=Path, default=None, help="generated products (merged as candidates)")
-    ap.add_argument("--scores", type=Path, nargs="*", default=[], help="(qid, key, score columns) parquet files")
+    ap.add_argument("--pool", type=Path, default=ROOT / "data/eval/pool.parquet")
+    ap.add_argument("--scores", type=Path, nargs="*", default=[], help="(qid, ik14, score columns) parquet files")
     ap.add_argument("--queries", type=Path, default=ROOT / "data/splits/queries.parquet")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--folds", type=int, default=5)
     ap.add_argument("--rounds", type=int, default=600)
-    ap.add_argument("--workers", type=int, default=20)
+    ap.add_argument("--max-neg", type=int, default=2000)
     args = ap.parse_args()
 
     queries = pl.read_parquet(args.queries)
     if "qid" not in queries.columns:
         queries = queries.with_row_index("qid")
-    cands = pl.read_parquet(args.candidates)
-    if args.generated is not None:
-        truth = queries.select("qid", pl.col("key").alias("true_key"), pl.col("formula").alias("true_formula"),
-                               pl.col("smiles").alias("true_smiles"))
-        cands = merge_generated(cands, pl.read_parquet(args.generated), truth, args.workers)
+    cands = pl.read_parquet(args.pool)
     for path in args.scores:
         cands = cands.join(pl.read_parquet(path), on=["qid", "ik14"], how="left")
     cands = cands.sort("qid", "ik14")
 
-    oof, boosters = fit_oof(cands, queries, args.folds, args.rounds)
+    oof, boosters = fit_oof(cands, queries, args.folds, args.rounds, max_neg=args.max_neg)
     cands = cands.with_columns(pl.Series("rank_score", oof))
     for name, score in (("prior", "pc_literature"), ("ranker", "rank_score")):
         table, headline = report(cands, queries, score)

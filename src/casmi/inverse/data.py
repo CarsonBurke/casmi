@@ -19,16 +19,26 @@ def key_hash(key: str) -> int:
     return (zlib.crc32(key.encode()) << 31) ^ zlib.adler32(key.encode())
 
 
-def build_fp_store(smiles: list[str], out: Path, workers: int = 20) -> None:
+def _fp_chunk(smiles: list[str]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    parts = [fingerprint(x) for x in smiles]
+    return (np.concatenate([i for i, _ in parts]), np.concatenate([v for _, v in parts]),
+            np.array([len(i) for i, _ in parts], np.int64))
+
+
+def build_fp_store(smiles: list[str], out: Path, workers: int = 20, chunk: int = 4096) -> None:
+    """CSR fingerprint store (idx.npy, val.npy, off.npy), row i = smiles[i]. Workers return whole
+    chunks, so the parent holds a few arrays per chunk rather than one per molecule."""
     out.mkdir(parents=True, exist_ok=True)
-    idx_parts, val_parts, lens = [], [], []
-    with mp.Pool(workers) as pool:
-        for i, v in tqdm(pool.imap(fingerprint, smiles, chunksize=256), total=len(smiles), desc=f"fingerprints {out.name}"):
+    chunks = [smiles[i : i + chunk] for i in range(0, len(smiles), chunk)]
+    idx_parts, val_parts, len_parts = [], [], []
+    with mp.get_context("forkserver").Pool(workers) as pool:
+        for i, v, n in tqdm(pool.imap(_fp_chunk, chunks), total=len(chunks), desc=f"fingerprints {out.name}"):
             idx_parts.append(i)
             val_parts.append(v)
-            lens.append(len(i))
-    np.save(out / "idx.npy", np.concatenate(idx_parts))
-    np.save(out / "val.npy", np.concatenate(val_parts))
+            len_parts.append(n)
+    lens = np.concatenate(len_parts) if len_parts else np.zeros(0, np.int64)
+    np.save(out / "idx.npy", np.concatenate(idx_parts) if idx_parts else np.zeros(0, np.uint16))
+    np.save(out / "val.npy", np.concatenate(val_parts) if val_parts else np.zeros(0, np.uint8))
     np.save(out / "off.npy", np.concatenate([[0], np.cumsum(lens)]).astype(np.int64))
 
 
@@ -44,6 +54,27 @@ class FingerprintStore:
     def get(self, i: int) -> tuple[np.ndarray, np.ndarray]:
         s = slice(self.off[i], self.off[i + 1])
         return self.idx[s], self.val[s]
+
+    def gather(self, rows: np.ndarray) -> dict[str, torch.Tensor]:
+        """Collated arbitrary rows, vectorised over the CSR arrays."""
+        starts = self.off[rows]
+        lens = self.off[rows + 1] - starts
+        out_off = np.concatenate([[0], np.cumsum(lens)[:-1]]).astype(np.int64)
+        pos = np.arange(int(lens.sum()), dtype=np.int64) + np.repeat(starts - out_off, lens)
+        return {
+            "fp_idx": torch.from_numpy(np.asarray(self.idx[pos], np.int64)),
+            "fp_val": torch.from_numpy(np.asarray(self.val[pos])),
+            "fp_off": torch.from_numpy(out_off),
+        }
+
+    def batch(self, a: int, b: int) -> dict[str, torch.Tensor]:
+        """Collated rows [a, b) straight from the CSR arrays (no per-row Python)."""
+        lo, hi = self.off[a], self.off[b]
+        return {
+            "fp_idx": torch.from_numpy(np.asarray(self.idx[lo:hi], np.int64)),
+            "fp_val": torch.from_numpy(np.array(self.val[lo:hi])),
+            "fp_off": torch.from_numpy(self.off[a:b] - lo),
+        }
 
 
 def collate_fingerprints(fps: list[tuple[np.ndarray, np.ndarray]]) -> dict[str, torch.Tensor]:

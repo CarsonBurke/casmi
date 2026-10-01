@@ -11,8 +11,9 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import torch
+from tqdm import tqdm
 
-from casmi.inverse.data import FingerprintStore, build_fp_store, collate_fingerprints, collate_spectra
+from casmi.inverse.data import FingerprintStore, build_fp_store, collate_spectra
 from casmi.inverse.model import InverseConfig, InverseModel
 from casmi.spectra import SpectrumStore
 
@@ -27,14 +28,13 @@ def load_inverse(ckpt: Path, device) -> tuple[InverseModel, dict]:
 
 
 @torch.no_grad()
-def embed_molecules(model, fps: FingerprintStore, device, chunk: int = 8192) -> torch.Tensor:
+def embed_molecules(model, fps: FingerprintStore, device, chunk: int = 16384) -> torch.Tensor:
     out = []
     for a in range(0, len(fps), chunk):
-        b = collate_fingerprints([fps.get(i) for i in range(a, min(a + chunk, len(fps)))])
-        b = {k: v.to(device) for k, v in b.items()}
+        b = {k: v.to(device, non_blocking=True) for k, v in fps.batch(a, min(a + chunk, len(fps))).items()}
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            out.append(model.mol(b["fp_idx"], b["fp_val"], b["fp_off"]).float())
-    return torch.cat(out)
+            out.append(model.mol(b["fp_idx"], b["fp_val"], b["fp_off"]))
+    return torch.cat(out).float()
 
 
 @torch.no_grad()
@@ -48,31 +48,51 @@ def embed_spectra(model, spectra: SpectrumStore, ids: np.ndarray, max_peaks: int
 
 
 def score_candidates(model, cfg: dict, cands: pl.DataFrame, queries: pl.DataFrame, spectra: SpectrumStore,
-                     fp_dir: Path, device) -> pl.DataFrame:
-    """Per (qid, ik14): mean and max over the query's spectra of scale * cosine similarity."""
-    smiles = sorted(set(cands["smiles"].to_list()))
-    if not (fp_dir / "off.npy").exists():
-        build_fp_store(smiles, fp_dir)
-        pl.DataFrame({"smiles": smiles}).write_parquet(fp_dir / "smiles.parquet")
-    stored = {s: i for i, s in enumerate(pl.read_parquet(fp_dir / "smiles.parquet")["smiles"].to_list())}
-    mol_emb = embed_molecules(model, FingerprintStore(fp_dir), device)
-    q = queries.select("qid", "spectra").explode("spectra")
-    spec_ids = q["spectra"].to_numpy()
-    spec_emb = embed_spectra(model, spectra, spec_ids, cfg["max_peaks"], device)
-    scale = model.scale().item()
-    spec_rows = q.with_row_index("row").group_by("qid").agg(pl.col("row"))
-    rows_of = {qid: torch.tensor(r, device=device) for qid, r in spec_rows.iter_rows()}
-    cand_mol = np.array([stored[s] for s in cands["smiles"].to_list()], np.int64)
-    mean = np.empty(len(cands), np.float32)
-    mx = np.empty(len(cands), np.float32)
-    bounds = cands.with_row_index("i").group_by("qid", maintain_order=True).agg(pl.col("i").min(), pl.col("i").max())
+                     fp_dir: Path, device, block: int = 262144) -> pl.DataFrame:
+    """Per (qid, ik14): mean and max over the query's spectra of scale * cosine similarity.
+
+    Candidates (sorted by qid) are scored in blocks of whole queries; molecule embeddings are computed
+    per block and never held for the whole table (tens of millions x d_embed would not fit).
+    """
     assert cands["qid"].is_sorted(), "candidates must be sorted by qid"
-    for qid, lo, hi in bounds.iter_rows():
-        m = mol_emb[torch.from_numpy(cand_mol[lo : hi + 1]).to(device)]
-        sc = scale * m @ spec_emb[rows_of[qid]].T  # (n_cands, n_spectra)
-        mean[lo : hi + 1] = sc.mean(1).cpu().numpy()
-        mx[lo : hi + 1] = sc.amax(1).cpu().numpy()
-    return cands.select("qid", "ik14").with_columns(pl.Series("inv_mean", mean), pl.Series("inv_max", mx))
+    smiles = cands.select(pl.col("smiles").unique().sort())
+    cached = fp_dir / "smiles.parquet"
+    if not (cached.exists() and pl.read_parquet(cached).equals(smiles)):
+        build_fp_store(smiles["smiles"].to_list(), fp_dir)
+        smiles.write_parquet(cached)
+    fps = FingerprintStore(fp_dir)
+    cand_mol = cands.select("smiles").join(smiles.with_row_index("m"), on="smiles", how="left", maintain_order="left")
+    cand_mol = cand_mol["m"].to_numpy().astype(np.int64)
+
+    q = queries.select("qid", "spectra").explode("spectra")
+    spec_emb = embed_spectra(model, spectra, q["spectra"].to_numpy(), cfg["max_peaks"], device)
+    spec_rows = {qid: torch.tensor(r, device=device) for qid, r in q.with_row_index("row").group_by("qid").agg("row").iter_rows()}
+    scale = model.scale().item()
+    bounds = cands.with_row_index("i").group_by("qid", maintain_order=True).agg(
+        pl.col("i").min().alias("lo"), (pl.col("i").max() + 1).alias("hi"))
+    mean = torch.empty(len(cands), dtype=torch.float32, device=device)
+    mx = torch.empty(len(cands), dtype=torch.float32, device=device)
+    pending: list[tuple[int, int, int]] = []
+
+    def flush() -> None:
+        a, b = pending[0][1], pending[-1][2]
+        fb = {k: v.to(device, non_blocking=True) for k, v in fps.gather(cand_mol[a:b]).items()}
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+            emb = model.mol(fb["fp_idx"], fb["fp_val"], fb["fp_off"]).float()
+        for qid, lo, hi in pending:
+            sc = scale * emb[lo - a : hi - a] @ spec_emb[spec_rows[qid]].T  # (n_cands, n_spectra)
+            mean[lo:hi] = sc.mean(1)
+            mx[lo:hi] = sc.amax(1)
+        pending.clear()
+
+    for qid, lo, hi in tqdm(bounds.iter_rows(), total=bounds.height, desc="inverse scores"):
+        if pending and hi - pending[0][1] > block:
+            flush()
+        pending.append((qid, lo, hi))
+    if pending:
+        flush()
+    return cands.select("qid", "ik14").with_columns(pl.Series("inv_mean", mean.cpu().numpy()),
+                                                    pl.Series("inv_max", mx.cpu().numpy()))
 
 
 def main() -> None:
