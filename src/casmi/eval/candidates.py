@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import multiprocessing as mp
+import time
 from pathlib import Path
 
 import duckdb
@@ -95,12 +96,16 @@ def _skeletons(smiles: list[str]) -> list[str | None]:
     out = []
     for smi in smiles:
         mol = Chem.MolFromSmiles(smi)
-        out.append(None if mol is None else rdMolHash.MolHash(mol, rdMolHash.HashFunction.ElementGraph))
+        if mol is None:
+            out.append(None)
+            continue
+        Chem.RemoveStereochemistry(mol)  # the ElementGraph hash keeps stereo; the metric key does not
+        out.append(rdMolHash.MolHash(mol, rdMolHash.HashFunction.ElementGraph))
     return out
 
 
 def skeletons(smiles: list[str], workers: int) -> list[str | None]:
-    """Heavy-atom graph hash (elements and connectivity; no H, bond orders or charges).
+    """Heavy-atom graph hash (elements and connectivity; no H, bond orders, charges or stereo).
 
     Tautomers always share it, so it is an exact, cheap prefilter for the expensive metric key.
     """
@@ -137,13 +142,30 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=ROOT / "data/eval/candidates.parquet")
     ap.add_argument("--ppm", type=float, default=10.0)
     ap.add_argument("--workers", type=int, default=20)
+    ap.add_argument("--relabel", action="store_true", help="recompute is_true on an existing --out table")
     args = ap.parse_args()
+    t0 = time.time()
+
+    def phase(msg: str) -> None:
+        print(f"[{time.time() - t0:7.1f}s] {msg}", flush=True)
 
     queries = pl.read_parquet(args.queries)
     if "qid" not in queries.columns:
         queries = queries.with_row_index("qid")
     meta = pl.read_parquet(ROOT / "data/corpus/spectra_store/meta.parquet", columns=["adduct", "precursor_mz"])
     masses = query_masses(queries, meta)
+    truth = queries.select("qid", pl.col("key").alias("true_key"), pl.col("formula").alias("true_formula"),
+                           pl.col("smiles").alias("true_smiles"))
+    c3 = queries.filter(pl.col("cls") == "C3")["qid"]
+    if args.relabel:
+        cands = pl.read_parquet(args.out).drop("is_true")
+        phase(f"loaded {cands.height} rows")
+        cands = cands.with_columns(label_truth(cands, truth, args.workers))
+        phase("labelled")
+        cands = cands.filter(~(pl.col("qid").is_in(c3.to_list()) & pl.col("is_true")))
+        cands.write_parquet(args.out)
+        summarize(cands, queries)
+        return
 
     # Training-library structures, minus those whose spectra are withheld (C2/C3 held-out molecules):
     # in the test, class-2/3 structures reach the candidate list only through the databases.
@@ -153,8 +175,9 @@ def main() -> None:
     library = structures.filter(~pl.col("mol_id").is_in(withheld.tolist())).select(
         "smiles", "formula", pl.col("mass").alias("mono"), pl.col("mol_id").alias("lib_mol_id"), "train_ik14s"
     )
+    phase("loaded inputs")
     db, lib = retrieve(masses, args.ppm, library.drop("train_ik14s"))
-    print(f"retrieved: db {db.height} rows, library {lib.height} rows", flush=True)
+    phase(f"retrieved: db {db.height} rows, library {lib.height} rows")
 
     # Rows are keyed by standard InChIKey14 (unique in the DB). A library structure attaches to every DB
     # row sharing one of its ik14s; one with no DB row becomes its own row.
@@ -173,15 +196,18 @@ def main() -> None:
         .with_columns(pl.col(c).fill_null(0) for c in ("pc_n_cids", "pc_literature", "pc_patents", "pc_synonyms"))
         .join(masses, on="qid")
     )
-    truth = queries.select("qid", pl.col("key").alias("true_key"), pl.col("formula").alias("true_formula"),
-                            pl.col("smiles").alias("true_smiles"))
+    phase("merged library rows")
     cands = cands.with_columns(label_truth(cands, truth, args.workers))
+    phase("labelled")
     # C3: the true structure (every tautomeric form of it) is absent from every database and the library.
-    c3 = queries.filter(pl.col("cls") == "C3")["qid"]
     cands = cands.filter(~(pl.col("qid").is_in(c3.to_list()) & pl.col("is_true")))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     cands.sort("qid", "ik14").write_parquet(args.out)
+    phase("written")
+    summarize(cands, queries)
 
+
+def summarize(cands: pl.DataFrame, queries: pl.DataFrame) -> None:
     per_q = cands.group_by("qid").agg(pl.len().alias("n"), pl.col("is_true").any().alias("hit"),
                                       pl.col("is_true").sum().alias("true_rows"))
     summary = queries.select("qid", "pool", "cls").join(per_q, on="qid", how="left").with_columns(
