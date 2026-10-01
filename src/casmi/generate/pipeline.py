@@ -29,9 +29,13 @@ ROOT = Path(__file__).resolve().parents[3]
 DB = ROOT / "data/db/structures.parquet"
 
 
-def _work(task: tuple[str, int]) -> tuple[int, list[str]]:
+def _work(task: tuple[str, int]) -> tuple[int, list[str] | None]:
+    """Products of one (seed, edit); None when RDKit rejects the seed (counted and reported)."""
     smiles, e = task
-    return e, sorted(apply_edit(smiles, EDITS[e]))
+    try:
+        return e, sorted(apply_edit(smiles, EDITS[e]))
+    except (RuntimeError, ValueError):
+        return e, None
 
 
 def _identity(smiles: str) -> tuple[str | None, str | None, float | None]:
@@ -88,6 +92,9 @@ def main() -> None:
     tasks = seeds.select("seed_smiles", "edit").unique()
     with mp.Pool(args.workers) as pool:
         results = list(tqdm(pool.imap(_work, tasks.iter_rows(), chunksize=64), total=tasks.height, desc="edits"))
+    failed = sum(p is None for _, p in results)
+    print(f"edits: {tasks.height} (seed, edit) tasks, {failed} rejected by RDKit", flush=True)
+    results = [(e, p or []) for e, p in results]
     products = pl.DataFrame(
         {"seed_smiles": [s for s, _ in tasks.iter_rows()], "edit": [e for e, _ in results], "smiles": [p for _, p in results]},
         schema={"seed_smiles": pl.String, "edit": pl.Int64, "smiles": pl.List(pl.String)},

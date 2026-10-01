@@ -48,6 +48,8 @@ GROUPS = (
     Group("caffeoyl", "C(=O)C=Cc1ccc(O)c(O)c1", frozenset({"O"}), "C9H6O3"),
 )
 
+_PATTERNS = {g.name: Chem.MolFromSmiles(g.smiles) for g in GROUPS}
+
 # Redox edits on bonds: (name, formula delta).
 REDOX = (("reduce_CC", "H2"), ("oxidise_CC", "-H2"), ("alcohol_to_ketone", "-H2"), ("ketone_to_alcohol", "H2"))
 
@@ -105,9 +107,16 @@ def _terminal_group_atoms(mol: Chem.Mol, root: int, anchor: int) -> list[int] | 
 
 
 def detach(mol: Chem.Mol, group: Group) -> Iterator[tuple[str, int]]:
-    """Products with one copy of `group` removed (its host regains an H); also yields the host index."""
-    pattern = Chem.MolFromSmiles(group.smiles)
+    """Products with one copy of `group` removed (its host regains an H); also yields the host index.
+
+    The removed side must match the group exactly: same atom count and a substructure match rooted at
+    the attachment atom (stereochemistry ignored, so stereo-annotated sugars and acyls match).
+    """
+    pattern = _PATTERNS[group.name]
     n = pattern.GetNumAtoms()
+    matches = {(m[0], frozenset(m)) for m in mol.GetSubstructMatches(pattern, uniquify=False, maxMatches=10000)}
+    if not matches:
+        return
     for bond in mol.GetBonds():
         if bond.GetBondType() != Chem.BondType.SINGLE or bond.IsInRing():
             continue
@@ -115,15 +124,11 @@ def detach(mol: Chem.Mol, group: Group) -> Iterator[tuple[str, int]]:
             if mol.GetAtomWithIdx(anchor).GetSymbol() not in group.hosts:
                 continue
             side = _terminal_group_atoms(mol, root, anchor)
-            if side is None or len(side) != n:
+            if side is None or len(side) != n or (root, frozenset(side)) not in matches:
                 continue
             sub = Chem.RWMol(mol)
             for a in sorted(side, reverse=True):
                 sub.RemoveAtom(a)
-            # Check the removed side is the group (compare canonical SMILES of the side fragment).
-            side_smiles = Chem.MolFragmentToSmiles(mol, side, rootedAtAtom=root)
-            if Chem.CanonSmiles(side_smiles) != Chem.CanonSmiles(group.smiles):
-                continue
             new_anchor = anchor - sum(1 for a in side if a < anchor)
             atom = sub.GetAtomWithIdx(new_anchor)
             atom.SetNoImplicit(False)
