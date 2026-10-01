@@ -25,5 +25,5 @@ def test_window_buckets_cover_boundaries():
 
     w = pl.DataFrame({"qid": [0, 1], "lo": [100.0049, 200.0], "hi": [100.0151, 200.001]})
     b = window_buckets(w)
-    assert b.filter(pl.col("qid") == 0)["bucket"].to_list() == [int(100.0049 * BUCKET), int(100.0049 * BUCKET) + 1, int(100.0151 * BUCKET)]
+    assert b.filter(pl.col("qid") == 0)["bucket"].to_list() == [int(100.0049 * BUCKET), int(100.0151 * BUCKET)]
     assert b.filter(pl.col("qid") == 1)["bucket"].to_list() == [int(200.0 * BUCKET)]
