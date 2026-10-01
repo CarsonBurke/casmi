@@ -18,6 +18,8 @@ import duckdb
 import numpy as np
 import polars as pl
 from rdkit import Chem
+from rdkit.Chem.Descriptors import ExactMolWt
+from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 from tqdm import tqdm
 
 from casmi.eval.candidates import query_masses
@@ -32,12 +34,13 @@ def _work(task: tuple[str, int]) -> tuple[int, list[str]]:
     return e, sorted(apply_edit(smiles, EDITS[e]))
 
 
-def _ik14(smiles: str) -> str | None:
+def _identity(smiles: str) -> tuple[str | None, str | None, float | None]:
+    """(standard ik14, formula, monoisotopic mass) of a product."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
-        return None
+        return None, None, None
     key = Chem.MolToInchiKey(mol)
-    return key[:14] if key else None
+    return (key[:14] if key else None), CalcMolFormula(mol), ExactMolWt(mol)
 
 
 def find_seeds(masses: pl.DataFrame, ppm: float, threads: int = 16) -> pl.DataFrame:
@@ -99,8 +102,12 @@ def main() -> None:
     )
     uniq = gen.select("smiles").unique()["smiles"].to_list()
     with mp.Pool(args.workers) as pool:
-        iks = list(tqdm(pool.imap(_ik14, uniq, chunksize=256), total=len(uniq), desc="inchikeys"))
-    gen = gen.join(pl.DataFrame({"smiles": uniq, "ik14": iks}), on="smiles").filter(pl.col("ik14").is_not_null())
+        ids = list(tqdm(pool.imap(_identity, uniq, chunksize=256), total=len(uniq), desc="inchikeys"))
+    ident = pl.DataFrame(
+        {"smiles": uniq, "ik14": [i[0] for i in ids], "formula": [i[1] for i in ids], "mono": [i[2] for i in ids]},
+        schema={"smiles": pl.String, "ik14": pl.String, "formula": pl.String, "mono": pl.Float64},
+    )
+    gen = gen.join(ident, on="smiles").filter(pl.col("ik14").is_not_null())
     args.out.parent.mkdir(parents=True, exist_ok=True)
     gen.sort("qid").write_parquet(args.out)
     per_q = gen.group_by("qid").len()["len"]
