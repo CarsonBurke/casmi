@@ -46,7 +46,7 @@ def merge_generated(cands: pl.DataFrame, gen: pl.DataFrame, truth: pl.DataFrame 
     """Add generated products as candidates: one row per (qid, ik14); products that coincide with a
     retrieved candidate only mark it `generated` and add provenance.
 
-    `truth` (qid, true_key, true_formula) labels the new rows; None for the test set.
+    `truth` (qid, true_key, true_formula, true_smiles) labels the new rows; None for the test set.
     """
     g = (
         gen.sort("seed_organisms", "seed_literature", descending=True)
@@ -252,7 +252,8 @@ def main() -> None:
         queries = queries.with_row_index("qid")
     cands = pl.read_parquet(args.candidates)
     if args.generated is not None:
-        truth = queries.select("qid", pl.col("key").alias("true_key"), pl.col("formula").alias("true_formula"))
+        truth = queries.select("qid", pl.col("key").alias("true_key"), pl.col("formula").alias("true_formula"),
+                               pl.col("smiles").alias("true_smiles"))
         cands = merge_generated(cands, pl.read_parquet(args.generated), truth, args.workers)
     for path in args.scores:
         cands = cands.join(pl.read_parquet(path), on=["qid", "ik14"], how="left")

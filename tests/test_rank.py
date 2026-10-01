@@ -53,7 +53,7 @@ def test_merge_generated_marks_and_adds():
         "edit_name": ["attach:methyl", "move:hydroxyl"], "seed_np_likeness": [0.0, 0.0], "seed_organisms": [1, 2],
         "seed_literature": [0, 0], "n_routes": [1, 1],
     })
-    truth = pl.DataFrame({"qid": [0], "true_key": [metric_key("COC")], "true_formula": ["C2H6O"]})
+    truth = pl.DataFrame({"qid": [0], "true_key": [metric_key("COC")], "true_formula": ["C2H6O"], "true_smiles": ["COC"]})
     out = merge_generated(cands, gen, truth, workers=1)
     assert out["ik14"].to_list() == ["A", "B", "C"]
     assert out["generated"].to_list() == [True, False, True]
