@@ -99,9 +99,8 @@ def main() -> None:
         {"seed_smiles": [s for s, _ in tasks.iter_rows()], "edit": [e for e, _ in results], "smiles": [p for _, p in results]},
         schema={"seed_smiles": pl.String, "edit": pl.Int64, "smiles": pl.List(pl.String)},
     ).explode("smiles").drop_nulls("smiles")
-    gen = seeds.join(products, on=["seed_smiles", "edit"]).with_columns(
-        pl.col("edit").map_elements(lambda e: EDITS[e].name, return_dtype=pl.String).alias("edit_name")
-    )
+    names = pl.DataFrame({"edit": np.arange(len(EDITS)), "edit_name": [e.name for e in EDITS]})
+    gen = seeds.join(products, on=["seed_smiles", "edit"]).join(names, on="edit")
     # One row per (query, product); keep the most natural-product-like provenance.
     gen = gen.sort("seed_organisms", "seed_literature", descending=True).group_by("qid", "smiles", maintain_order=True).agg(
         pl.col("edit_name").first(), pl.col("seed_ik14").first(), pl.col("seed_np_likeness").first(),
