@@ -1,6 +1,7 @@
 import numpy as np
 import polars as pl
 
+from casmi.chem import metric_key
 from casmi.eval.report import true_ranks
 from casmi.rank import features, fit_oof, merge_generated
 
@@ -13,7 +14,7 @@ def _synthetic(n_q: int = 300, n_c: int = 40, seed: int = 0) -> tuple[pl.DataFra
         for c in range(n_c):
             is_true = bool(c == true)
             rows.append({
-                "qid": q, "key": f"K{c:03d}", "formula": f"C{10 + c % 3}H12O2", "query_mass": 200.0, "mono": 200.0,
+                "qid": q, "ik14": f"K{c:03d}", "formula": f"C{10 + c % 3}H12O2", "query_mass": 200.0, "mono": 200.0,
                 "pc_literature": int(rng.poisson(3)), "pc_patents": 0, "pc_synonyms": 1, "pc_n_cids": 1,
                 "in_pubchem": True, "in_coconut": False, "in_lotus": False, "in_library": False, "n_ik14": 1,
                 "inv_mean": rng.normal() + (2.0 if is_true else 0.0), "is_true": is_true,
@@ -42,20 +43,20 @@ def test_ranker_learns_informative_score():
 
 def test_merge_generated_marks_and_adds():
     cands = pl.DataFrame({
-        "qid": [0, 0], "key": ["A", "B"], "smiles": ["CCO", "OCC"], "formula": ["C2H6O"] * 2, "mono": [46.04] * 2,
-        "query_mass": [46.04] * 2, "in_pubchem": [True, True], "in_coconut": [False, False], "in_lotus": [False, False],
-        "in_library": [False, False], "n_ik14": [1, 1], "pc_n_cids": [1, 1], "pc_literature": [0, 0],
+        "qid": [0, 0], "ik14": ["A", "B"], "smiles": ["CCO", "OCC(C)"], "formula": ["C2H6O", "C3H8O"],
+        "mono": [46.04, 60.06], "query_mass": [46.04] * 2, "in_pubchem": [True, True], "in_coconut": [False, False],
+        "in_lotus": [False, False], "in_library": [False, False], "pc_n_cids": [1, 1], "pc_literature": [0, 0],
         "pc_patents": [0, 0], "pc_synonyms": [0, 0], "is_true": [False, False],
     })
     gen = pl.DataFrame({
-        "qid": [0, 0], "smiles": ["COC", "CCO"], "formula": ["C2H6O"] * 2, "mono": [46.04] * 2,
+        "qid": [0, 0], "ik14": ["C", "A"], "smiles": ["COC", "CCO"], "formula": ["C2H6O"] * 2, "mono": [46.04] * 2,
         "edit_name": ["attach:methyl", "move:hydroxyl"], "seed_np_likeness": [0.0, 0.0], "seed_organisms": [1, 2],
         "seed_literature": [0, 0], "n_routes": [1, 1],
     })
-    keys = pl.DataFrame({"smiles": ["COC", "CCO"], "key": ["C", "A"]})
-    out = merge_generated(cands, gen, keys, pl.DataFrame({"qid": [0], "true_key": ["C"]}))
-    assert out["key"].to_list() == ["A", "B", "C"]
+    truth = pl.DataFrame({"qid": [0], "true_key": [metric_key("COC")], "true_formula": ["C2H6O"]})
+    out = merge_generated(cands, gen, truth, workers=1)
+    assert out["ik14"].to_list() == ["A", "B", "C"]
     assert out["generated"].to_list() == [True, False, True]
     assert out["is_true"].to_list() == [False, False, True]
-    assert out.filter(pl.col("key") == "C")["query_mass"].item() == 46.04
-    assert out.filter(pl.col("key") == "C")["edit_kind"].item() == "attach"
+    assert out.filter(pl.col("ik14") == "C")["query_mass"].item() == 46.04
+    assert out.filter(pl.col("ik14") == "C")["edit_kind"].item() == "attach"

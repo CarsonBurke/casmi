@@ -1,7 +1,7 @@
 """Library-match features: entropy similarity between query spectra and the reference spectra of each
 candidate structure that has spectra in the (non-withheld) training library.
 
-Per (qid, key): `lib_sim_max` (best pair), `lib_sim_mean` (mean over query spectra of the best
+Per (qid, ik14): `lib_sim_max` (best pair), `lib_sim_mean` (mean over query spectra of the best
 same-polarity match), `lib_frag_max` (as max, precursor region removed), `lib_n` (reference spectra).
 """
 
@@ -36,7 +36,7 @@ def _pair_sims(qa, qb, mz_q, in_q, off_q, prec_q, mz_l, in_l, off_l, prec_l):
 
 def library_features(cands: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, lstore: SpectrumStore,
                      withheld_spectra: np.ndarray, withheld_mols: np.ndarray) -> pl.DataFrame:
-    """`cands` needs qid, key, lib_mol_id; `queries` needs qid, spectra (indices into `qstore`)."""
+    """`cands` needs qid, ik14, lib_mol_id; `queries` needs qid, spectra (indices into `qstore`)."""
     lmeta = lstore.meta.with_row_index("lidx").select("lidx", "mol_id", "high_res", "mode")
     ok = np.ones(len(lstore), bool)
     ok[withheld_spectra] = False
@@ -45,12 +45,12 @@ def library_features(cands: pl.DataFrame, queries: pl.DataFrame, qstore: Spectru
     qmeta = qstore.meta.with_row_index("qidx").select("qidx", "mode")
     qs = queries.select("qid", "spectra").explode("spectra").rename({"spectra": "qidx"}).join(qmeta, on="qidx")
     pairs = (
-        cands.filter(pl.col("lib_mol_id").is_not_null()).select("qid", "key", "lib_mol_id")
+        cands.filter(pl.col("lib_mol_id").is_not_null()).select("qid", "ik14", "lib_mol_id")
         .join(qs, on="qid")
         .join(lib, on=["lib_mol_id", "mode"])
     )
     if pairs.height == 0:
-        return cands.select("qid", "key").with_columns(
+        return cands.select("qid", "ik14").with_columns(
             lib_sim_max=pl.lit(None, pl.Float64), lib_sim_mean=pl.lit(None, pl.Float64),
             lib_frag_max=pl.lit(None, pl.Float64), lib_n=pl.lit(0, pl.UInt32),
         )
@@ -60,13 +60,13 @@ def library_features(cands: pl.DataFrame, queries: pl.DataFrame, qstore: Spectru
         np.asarray(lstore.mz), np.asarray(lstore.intensity), lstore.peak_off, lstore.precursor_mz,
     )
     pairs = pairs.with_columns(pl.Series("sim", full), pl.Series("frag", frag))
-    per_q = pairs.group_by("qid", "key", "qidx").agg(pl.col("sim").max(), pl.col("frag").max())
-    feats = per_q.group_by("qid", "key").agg(
+    per_q = pairs.group_by("qid", "ik14", "qidx").agg(pl.col("sim").max(), pl.col("frag").max())
+    feats = per_q.group_by("qid", "ik14").agg(
         pl.col("sim").max().alias("lib_sim_max"),
         pl.col("sim").mean().alias("lib_sim_mean"),
         pl.col("frag").max().alias("lib_frag_max"),
     )
-    n = pairs.select("qid", "key", "lidx").unique().group_by("qid", "key").len("lib_n")
-    return cands.select("qid", "key").join(feats, on=["qid", "key"], how="left").join(n, on=["qid", "key"], how="left").with_columns(
+    n = pairs.select("qid", "ik14", "lidx").unique().group_by("qid", "ik14").len("lib_n")
+    return cands.select("qid", "ik14").join(feats, on=["qid", "ik14"], how="left").join(n, on=["qid", "ik14"], how="left").with_columns(
         pl.col("lib_n").fill_null(0)
     )

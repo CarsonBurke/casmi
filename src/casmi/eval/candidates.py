@@ -2,8 +2,9 @@
 
 Queries come from the eval splits (or the test set). The query mass is the median neutral mass
 implied by its spectra's precursor m/z and adducts. Candidates from PubChem ∪ COCONUT ∪ LOTUS and
-the training library are deduplicated by the competition's metric key, which is computed for every
-retrieved structure (cached across runs).
+the training library are rows keyed by standard InChIKey14. The competition's metric key (the
+InChIKey14 of the RDKit tautomer-canonical form) is expensive, so it is computed only where needed:
+to label the truth (rows at the true mass) and, later, to merge tautomers within a ranked shortlist.
 
     uv run python -m casmi.eval.candidates --queries data/splits/queries.parquet --out data/eval/candidates.parquet
 """
@@ -19,7 +20,7 @@ import numpy as np
 import polars as pl
 from tqdm import tqdm
 
-from casmi.chem import metric_key, parse_adduct
+from casmi.chem import metric_key, parse_adduct, parse_formula
 
 ROOT = Path(__file__).resolve().parents[3]
 DB = ROOT / "data/db/structures.parquet"
@@ -78,6 +79,33 @@ def retrieve(
     return db, lib
 
 
+def _hill(formula: str | None) -> str | None:
+    """Canonical neutral Hill string, so formulas written by different sources compare equal."""
+    try:
+        counts = parse_formula(formula)
+    except (ValueError, TypeError):
+        return None
+    order = sorted(counts, key=lambda e: (e != "C", e != "H", e)) if "C" in counts else sorted(counts)
+    return "".join(f"{e}{counts[e] if counts[e] != 1 else ''}" for e in order if counts[e])
+
+
+def label_truth(rows: pl.DataFrame, truth: pl.DataFrame, workers: int) -> pl.Series:
+    """`is_true` for (qid, smiles, formula) rows given truth (qid, true_key, true_formula).
+
+    The metric key is computed only for rows with the true structure's formula: every tautomer of the
+    truth shares it, so this is exact while touching a tiny fraction of rows.
+    """
+    forms = pl.concat([rows["formula"], truth["true_formula"]]).unique().drop_nulls()
+    hill = pl.DataFrame({"formula": forms, "hill": [_hill(f) for f in forms.to_list()]})
+    r = (rows.select("qid", "smiles", "formula").with_row_index("row").join(hill, on="formula", how="left")
+         .join(truth.join(hill.rename({"formula": "true_formula", "hill": "true_hill"}), on="true_formula"), on="qid"))
+    near = r.filter(pl.col("hill") == pl.col("true_hill"))
+    print(f"truth labelling: metric keys for {near.height} same-formula rows", flush=True)
+    keys = metric_keys(near["smiles"].unique().to_list(), workers)
+    hit = near.join(keys, on="smiles", how="left").filter(pl.col("key") == pl.col("true_key"))["row"]
+    return pl.Series("is_true", np.isin(np.arange(rows.height), hit.to_numpy()))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--queries", type=Path, default=ROOT / "data/splits/queries.parquet")
@@ -86,75 +114,57 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=20)
     args = ap.parse_args()
 
-    queries = pl.read_parquet(args.queries).with_row_index("qid")
+    queries = pl.read_parquet(args.queries)
+    if "qid" not in queries.columns:
+        queries = queries.with_row_index("qid")
     meta = pl.read_parquet(ROOT / "data/corpus/spectra_store/meta.parquet", columns=["adduct", "precursor_mz"])
     masses = query_masses(queries, meta)
 
     # Training-library structures, minus those whose spectra are withheld (C2/C3 held-out molecules):
     # in the test, class-2/3 structures reach the candidate list only through the databases.
-    structures = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "smiles", "formula", "mass"])
+    structures = pl.read_parquet(ROOT / "data/corpus/structures.parquet",
+                                 columns=["mol_id", "smiles", "formula", "mass", "train_ik14s"])
     withheld = np.load(ROOT / "data/splits/train_excluded_mols.npy")
     library = structures.filter(~pl.col("mol_id").is_in(withheld.tolist())).select(
-        "smiles", "formula", pl.col("mass").alias("mono"), pl.col("mol_id").alias("lib_mol_id")
+        "smiles", "formula", pl.col("mass").alias("mono"), pl.col("mol_id").alias("lib_mol_id"), "train_ik14s"
     )
-    db, lib = retrieve(masses, args.ppm, library)
-    print(f"retrieved: db {db.height} rows, library {lib.height} rows")
+    db, lib = retrieve(masses, args.ppm, library.drop("train_ik14s"))
+    print(f"retrieved: db {db.height} rows, library {lib.height} rows", flush=True)
 
-    keys = metric_keys(list(set(db["smiles"].to_list()) | set(lib["smiles"].to_list())), args.workers)
-    db = db.join(keys, on="smiles", how="left")
-    lib = lib.join(keys, on="smiles", how="left")
-
-    # One row per (query, metric key): database priors aggregated over every ik14 that shares the key.
-    agg_db = db.filter(pl.col("key").is_not_null()).group_by("qid", "key").agg(
-        pl.col("smiles").sort_by("pc_literature", descending=True, nulls_last=True).first(),
-        pl.col("formula").first(),
-        pl.col("mono").first(),
-        pl.len().alias("n_ik14"),
-        pl.col("in_pubchem").any(),
-        pl.col("in_coconut").any(),
-        pl.col("in_lotus").any(),
-        pl.col("pc_n_cids").sum(),
-        pl.col("pc_literature").sum(),
-        pl.col("pc_patents").sum(),
-        pl.col("pc_synonyms").max(),
-        pl.col("np_likeness").max(),
-        pl.col("coconut_organisms").max(),
-        pl.col("lotus_organisms").max(),
-        pl.col("np_pathway").drop_nulls().first(),
-        pl.col("np_superclass").drop_nulls().first(),
-    )
-    agg_lib = lib.filter(pl.col("key").is_not_null()).group_by("qid", "key").agg(
-        pl.col("smiles").first().alias("lib_smiles"),
-        pl.col("formula").first().alias("lib_formula"),
-        pl.col("mono").first().alias("lib_mono"),
-        pl.col("lib_mol_id").first(),
-    )
+    # Rows are keyed by standard InChIKey14 (unique in the DB). A library structure attaches to every DB
+    # row sharing one of its ik14s; one with no DB row becomes its own row.
+    lib = lib.join(library.select("lib_mol_id", "train_ik14s"), on="lib_mol_id").explode("train_ik14s").rename(
+        {"train_ik14s": "ik14"}).unique(["qid", "ik14"], keep="first")
+    db_cols = [c for c in db.columns if c not in ("cid",)]
     cands = (
-        agg_db.join(agg_lib, on=["qid", "key"], how="full", coalesce=True)
-        .with_columns(
-            pl.coalesce("smiles", "lib_smiles").alias("smiles"),
-            pl.coalesce("formula", "lib_formula").alias("formula"),
-            pl.coalesce("mono", "lib_mono").alias("mono"),
-            pl.col("lib_mol_id").is_not_null().alias("in_library"),
-        )
-        .drop("lib_smiles", "lib_formula", "lib_mono")
-        .with_columns(pl.col(c).fill_null(False) for c in ("in_pubchem", "in_coconut", "in_lotus"))
-        .with_columns(pl.col(c).fill_null(0) for c in ("n_ik14", "pc_n_cids", "pc_literature", "pc_patents", "pc_synonyms"))
+        db.select(db_cols)
+        .join(lib.select("qid", "ik14", "lib_mol_id"), on=["qid", "ik14"], how="left")
     )
-    q = queries.select("qid", pl.col("key").alias("true_key"), "cls").join(masses, on="qid")
-    cands = cands.join(q, on="qid").with_columns(is_true=pl.col("key") == pl.col("true_key"))
-    # C3: the true structure is absent from every database and the library.
-    cands = cands.filter(~((pl.col("cls") == "C3") & pl.col("is_true"))).drop("true_key", "cls")
+    lib_only = lib.join(db.select("qid", "ik14"), on=["qid", "ik14"], how="anti").unique(["qid", "lib_mol_id"], keep="first")
+    cands = pl.concat([cands, lib_only.select("qid", "ik14", "smiles", "formula", "mono", "lib_mol_id")], how="diagonal_relaxed")
+    cands = (
+        cands.with_columns(pl.col("lib_mol_id").is_not_null().alias("in_library"))
+        .with_columns(pl.col(c).fill_null(False) for c in ("in_pubchem", "in_coconut", "in_lotus"))
+        .with_columns(pl.col(c).fill_null(0) for c in ("pc_n_cids", "pc_literature", "pc_patents", "pc_synonyms"))
+        .join(masses, on="qid")
+    )
+    truth = queries.select("qid", pl.col("key").alias("true_key"), pl.col("formula").alias("true_formula"))
+    cands = cands.with_columns(label_truth(cands, truth, args.workers))
+    # C3: the true structure (every tautomeric form of it) is absent from every database and the library.
+    c3 = queries.filter(pl.col("cls") == "C3")["qid"]
+    cands = cands.filter(~(pl.col("qid").is_in(c3.to_list()) & pl.col("is_true")))
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    cands.sort("qid", "key").write_parquet(args.out)
+    cands.sort("qid", "ik14").write_parquet(args.out)
 
-    per_q = cands.group_by("qid").agg(pl.len().alias("n"), pl.col("is_true").any().alias("hit"))
+    per_q = cands.group_by("qid").agg(pl.len().alias("n"), pl.col("is_true").any().alias("hit"),
+                                      pl.col("is_true").sum().alias("true_rows"))
     summary = queries.select("qid", "pool", "cls").join(per_q, on="qid", how="left").with_columns(
         pl.col("n").fill_null(0), pl.col("hit").fill_null(False)
     )
     print(summary.group_by("pool", "cls").agg(
         pl.len().alias("queries"), pl.col("hit").mean().alias("recall"),
-        pl.col("n").median().alias("median_cands"), pl.col("n").max().alias("max_cands"),
+        pl.col("n").median().alias("median_cands"), pl.col("n").quantile(0.9).alias("p90_cands"),
+        pl.col("n").max().alias("max_cands"), pl.col("true_rows").mean().alias("true_rows"),
     ).sort("pool", "cls"))
 
 

@@ -11,19 +11,20 @@ HEADLINE_POOLS = ("np", "pub")
 
 
 def true_ranks(cands: pl.DataFrame, score: str | pl.Expr) -> pl.DataFrame:
-    """Rank of the true structure per query (ties count half), or null when it is not a candidate.
+    """Rank of the true structure per query (ties count half); queries without it are absent.
 
-    `cands` has one row per (qid, key) with a boolean `is_true` column.
+    `cands` has a boolean `is_true` column; several rows may be true (tautomeric forms of the answer
+    under different standard InChIKeys). The best-scored true row counts, and other true rows never
+    push it down, as in a submission where tautomers are merged.
     """
     expr = pl.col(score) if isinstance(score, str) else score
     scored = cands.select("qid", "is_true", expr.cast(pl.Float64).fill_nan(None).fill_null(-float("inf")).alias("s"))
-    truth = scored.filter(pl.col("is_true")).select("qid", pl.col("s").alias("s_true"))
+    truth = scored.filter(pl.col("is_true")).group_by("qid").agg(pl.col("s").max().alias("s_true"))
     return (
-        scored.join(truth, on="qid")
+        scored.filter(~pl.col("is_true"))
+        .join(truth, on="qid", how="right")
         .group_by("qid")
-        .agg(
-            ((pl.col("s") > pl.col("s_true")).sum() + 1 + 0.5 * ((pl.col("s") == pl.col("s_true")).sum() - 1)).alias("rank")
-        )
+        .agg((1 + (pl.col("s") > pl.col("s_true")).sum() + 0.5 * (pl.col("s") == pl.col("s_true")).sum()).alias("rank"))
     )
 
 

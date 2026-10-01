@@ -49,7 +49,7 @@ def embed_spectra(model, spectra: SpectrumStore, ids: np.ndarray, max_peaks: int
 
 def score_candidates(model, cfg: dict, cands: pl.DataFrame, queries: pl.DataFrame, spectra: SpectrumStore,
                      fp_dir: Path, device) -> pl.DataFrame:
-    """Per (qid, key): mean and max over the query's spectra of scale * cosine similarity."""
+    """Per (qid, ik14): mean and max over the query's spectra of scale * cosine similarity."""
     smiles = sorted(set(cands["smiles"].to_list()))
     if not (fp_dir / "off.npy").exists():
         build_fp_store(smiles, fp_dir)
@@ -72,7 +72,7 @@ def score_candidates(model, cfg: dict, cands: pl.DataFrame, queries: pl.DataFram
         sc = scale * m @ spec_emb[rows_of[qid]].T  # (n_cands, n_spectra)
         mean[lo : hi + 1] = sc.mean(1).cpu().numpy()
         mx[lo : hi + 1] = sc.amax(1).cpu().numpy()
-    return cands.select("qid", "key").with_columns(pl.Series("inv_mean", mean), pl.Series("inv_max", mx))
+    return cands.select("qid", "ik14").with_columns(pl.Series("inv_mean", mean), pl.Series("inv_max", mx))
 
 
 def main() -> None:
@@ -86,7 +86,7 @@ def main() -> None:
     args = ap.parse_args()
     device = torch.device("cuda")
     model, cfg = load_inverse(args.ckpt, device)
-    cands = pl.read_parquet(args.candidates, columns=["qid", "key", "smiles"])
+    cands = pl.read_parquet(args.candidates, columns=["qid", "ik14", "smiles"])
     queries = pl.read_parquet(args.queries)
     if "qid" not in queries.columns:
         queries = queries.with_row_index("qid")

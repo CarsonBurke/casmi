@@ -106,7 +106,7 @@ def main() -> None:
     args = ap.parse_args()
 
     device = torch.device("cuda")
-    cands = pl.read_parquet(args.candidates, columns=["qid", "key", "smiles"])
+    cands = pl.read_parquet(args.candidates, columns=["qid", "ik14", "smiles"])
     queries = pl.read_parquet(args.queries).with_row_index("qid")
     index = candidate_store(sorted(set(cands["smiles"].to_list())), args.molstore, 20)
     store = MolStore(args.molstore)
@@ -124,7 +124,7 @@ def main() -> None:
     ex_full = np.full(len(cands), np.nan)
     ll_full[ok] = ll
     ex_full[ok] = expl
-    out = cands.select("qid", "key").with_columns(pl.Series("fwd_ll", ll_full), pl.Series("fwd_explained", ex_full))
+    out = cands.select("qid", "ik14").with_columns(pl.Series("fwd_ll", ll_full), pl.Series("fwd_explained", ex_full))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     out.write_parquet(args.out)
 
