@@ -29,6 +29,7 @@ from casmi.device import compile_dynamic
 from casmi.forward.data import Collator, MoleculeSource
 from casmi.forward.model import ForwardConfig, ForwardModel
 from casmi.molstore import MolStore
+from casmi.optim import NorMuon
 from casmi.spectra import SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -44,9 +45,11 @@ class TrainConfig:
     epochs: float = 30.0
     lr: float = 4e-4
     weight_decay: float = 0.05
-    # "adamw", or "muon": Muon (orthogonalised momentum) on hidden weight matrices, AdamW on the rest.
+    # "adamw"; "muon": Muon (orthogonalised momentum) on hidden weight matrices, AdamW on the rest;
+    # "normuon": as muon with Polar Express, neuron-wise normalisation and cautious weight decay (casmi.optim).
     optimizer: str = "muon"
     muon_lr: float = 0.02
+    muon_wd: float = 0.05  # normuon only: decoupled, lr-scaled, cautious
     # > 0: also evaluate an exponential moving average of the weights; the better of the two is kept.
     ema_decay: float = 0.999
     warmup_steps: int = 2000
@@ -219,13 +222,16 @@ def make_optimizers(model: ForwardModel, cfg: TrainConfig) -> list[torch.optim.O
     params = list(model.parameters())
     if cfg.optimizer == "adamw":
         return [torch.optim.AdamW(param_groups(params, model, cfg.weight_decay), lr=cfg.lr, betas=(0.9, 0.98), fused=True)]
-    if cfg.optimizer != "muon":
-        raise ValueError(f"unknown optimizer {cfg.optimizer}")
     hidden = hidden_matrices(model)
     ids = {id(p) for p in hidden}
     rest = [p for p in params if id(p) not in ids]
-    return [torch.optim.Muon(hidden, lr=cfg.muon_lr, weight_decay=0.0, momentum=0.95, nesterov=True),
-            torch.optim.AdamW(param_groups(rest, model, cfg.weight_decay), lr=cfg.lr, betas=(0.9, 0.98), fused=True)]
+    if cfg.optimizer == "muon":
+        matrices = torch.optim.Muon(hidden, lr=cfg.muon_lr, weight_decay=0.0, momentum=0.95, nesterov=True)
+    elif cfg.optimizer == "normuon":
+        matrices = NorMuon(hidden, lr=cfg.muon_lr, momentum=0.95, beta2=0.95, weight_decay=cfg.muon_wd)
+    else:
+        raise ValueError(f"unknown optimizer {cfg.optimizer}")
+    return [matrices, torch.optim.AdamW(param_groups(rest, model, cfg.weight_decay), lr=cfg.lr, betas=(0.9, 0.98), fused=True)]
 
 
 class EMA:

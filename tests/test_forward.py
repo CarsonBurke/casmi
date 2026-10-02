@@ -131,14 +131,15 @@ def test_item_distribution_normalised(setup):
     assert out["log_item"].shape[1] == ITEMS
 
 
-def test_transformer_recipe_trains_with_muon_and_ema(setup):
+@pytest.mark.parametrize("optimizer", ["muon", "normuon"])
+def test_transformer_recipe_trains_with_muon_and_ema(setup, optimizer):
     from casmi.forward.train import EMA, TrainConfig, hidden_matrices, make_optimizers
 
     store, spectra = setup
     batch = Collator(spectra, max_peaks=64)([(MoleculeSource(store, i), [3 * i, 3 * i + 1]) for i in range(len(store))])
     torch.manual_seed(0)
     cfg = TrainConfig(model=ForwardConfig(d_model=64, n_layers=2, n_heads=4, d_pair=32, n_adducts=len(spectra.adducts),
-                                          qk_norm=True, zero_init=True, relu2=True), optimizer="muon", muon_lr=0.02, lr=3e-3)
+                                          qk_norm=True, zero_init=True, relu2=True), optimizer=optimizer, muon_lr=0.02, lr=3e-3)
     model = ForwardModel(cfg.model)
     opts = make_optimizers(model, cfg)
     owned = [id(p) for opt in opts for g in opt.param_groups for p in g["params"]]
