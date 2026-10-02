@@ -67,9 +67,9 @@ class MoleculeData:
     def __init__(self):
         structures = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "key", "formula"])
         assert (structures["mol_id"].to_numpy() == np.arange(structures.height)).all()
-        self.fp = FingerprintStore(ROOT / "data/corpus/fp")
+        self.fp = FingerprintStore.load(ROOT / "data/corpus/fp")
         decoys = pl.read_parquet(ROOT / "data/decoys/decoys.parquet", columns=["formula", "key"]).with_row_index("row")
-        self.decoy_fp = FingerprintStore(ROOT / "data/decoys/fp")
+        self.decoy_fp = FingerprintStore.load(ROOT / "data/decoys/fp")
         self.decoy_hash = np.array([key_hash(k) for k in decoys["key"].to_list()], np.int64)
         self.mol_hash = np.array([key_hash(k) for k in structures["key"].to_list()], np.int64)
         ranges = decoys.group_by("formula").agg(pl.col("row").min().alias("lo"), (pl.col("row").max() + 1).alias("hi"))

@@ -72,7 +72,7 @@ def ranker_scores(queries: pl.DataFrame, qstore: SpectrumStore, cands: pl.DataFr
 
     device = torch.device("cuda")
     model, cfg = load_inverse(inverse_ckpt, device)
-    inv = score_candidates(model, cfg, pool.select("qid", "ik14", "smiles"), queries, qstore, work / "pool_fp", device)
+    inv = score_candidates(model, cfg, pool.select("qid", "ik14", "smiles"), queries, qstore, device)
     del model
     done("inverse scores")
 

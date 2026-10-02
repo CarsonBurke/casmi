@@ -6,7 +6,7 @@ from casmi.inverse.data import FingerprintStore, build_fp_store, collate_fingerp
 def test_fp_store_gather_and_batch_match_rowwise(tmp_path):
     smiles = ["CCO", "c1ccccc1O", "CC(=O)O", "CCN", "O=C(O)c1ccccc1"]
     build_fp_store(smiles, tmp_path, workers=2, chunk=2)
-    store = FingerprintStore(tmp_path)
+    store = FingerprintStore.load(tmp_path)
     assert len(store) == len(smiles)
     rows = np.array([4, 0, 2, 2])
     for got, ref in ((store.gather(rows), [store.get(int(r)) for r in rows]),

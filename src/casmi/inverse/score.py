@@ -14,7 +14,7 @@ import torch
 from tqdm import tqdm
 
 from casmi.device import amp_dtype
-from casmi.inverse.data import FingerprintStore, build_fp_store, collate_spectra
+from casmi.inverse.data import FingerprintStore, collate_spectra, fp_cache
 from casmi.inverse.model import InverseConfig, InverseModel
 from casmi.queries import read_queries
 from casmi.spectra import SpectrumStore
@@ -50,21 +50,17 @@ def embed_spectra(model, spectra: SpectrumStore, ids: np.ndarray, max_peaks: int
 
 
 def score_candidates(model, cfg: dict, cands: pl.DataFrame, queries: pl.DataFrame, spectra: SpectrumStore,
-                     fp_dir: Path, device, block: int = 262144) -> pl.DataFrame:
+                     device, block: int = 262144) -> pl.DataFrame:
     """Per (qid, ik14): mean and max over the query's spectra of scale * cosine similarity.
 
     Candidates (sorted by qid) are scored in blocks of whole queries; molecule embeddings are computed
     per block and never held for the whole table (tens of millions x d_embed would not fit).
+    Fingerprints come from the cross-run cache (`fp_cache`).
     """
     assert cands["qid"].is_sorted(), "candidates must be sorted by qid"
-    smiles = cands.select(pl.col("smiles").unique().sort())
-    cached = fp_dir / "smiles.parquet"
-    if not (cached.exists() and pl.read_parquet(cached).equals(smiles)):
-        build_fp_store(smiles["smiles"].to_list(), fp_dir)
-        smiles.write_parquet(cached)
-    fps = FingerprintStore(fp_dir)
-    cand_mol = cands.select("smiles").join(smiles.with_row_index("m"), on="smiles", how="left", maintain_order="left")
-    cand_mol = cand_mol["m"].to_numpy().astype(np.int64)
+    cache = fp_cache()
+    cand_mol = cache.rows(cands["smiles"])
+    fps = FingerprintStore.cached(cache)
 
     q = queries.select("qid", "spectra").explode("spectra")
     spec_emb = embed_spectra(model, spectra, q["spectra"].to_numpy(), cfg["max_peaks"], device)
@@ -103,14 +99,13 @@ def main() -> None:
     ap.add_argument("--candidates", type=Path, default=ROOT / "data/eval/candidates.parquet")
     ap.add_argument("--queries", type=Path, default=ROOT / "data/splits/queries.parquet")
     ap.add_argument("--spectra", type=Path, default=ROOT / "data/corpus/spectra_store")
-    ap.add_argument("--fp", type=Path, default=ROOT / "data/eval/candidate_fp")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
     device = torch.device("cuda")
     model, cfg = load_inverse(args.ckpt, device)
     cands = pl.read_parquet(args.candidates, columns=["qid", "ik14", "smiles"])
     queries = read_queries(args.queries)
-    out = score_candidates(model, cfg, cands, queries, SpectrumStore(args.spectra), args.fp, device)
+    out = score_candidates(model, cfg, cands, queries, SpectrumStore(args.spectra), device)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     out.write_parquet(args.out)
 

@@ -2,7 +2,8 @@
 
   collate  single-process collation of real training batches (run under py-spy for a profile)
   loader   the training DataLoader with its worker count, batches/s
-  step     the compiled train step (forward, backward, clip, optimizers, EMA) on batches held on the GPU
+  step     the compiled train step (forward, backward, clip, optimizers, EMA) on batches held on the GPU;
+           with --profile, also the CUDA time per kernel and per phase, and the GPU's busy fraction
 
 Steps/s of the training run is min(loader, step) when the machine is otherwise idle.
 
@@ -52,6 +53,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("mode", choices=["collate", "loader", "step"])
     ap.add_argument("--batches", type=int, default=200)
+    ap.add_argument("--profile", action="store_true", help="step: profile 20 steps with torch.profiler")
     ap.add_argument("--set", nargs="*", default=[])
     args = ap.parse_args()
     cfg = parse_config(TrainConfig(), ["--set", *args.set] if args.set else [])
@@ -90,17 +92,21 @@ def main() -> None:
     fwd = compile_dynamic(model)
 
     def train_step(batch):
-        with torch.autocast("cuda", dtype=torch.bfloat16):
+        with torch.profiler.record_function("forward"), torch.autocast("cuda", dtype=torch.bfloat16):
             out = fwd(batch)
         loss = -out["spec_ll"].sum() / 482.0
         for opt in opts:
             opt.zero_grad(set_to_none=True)
-        loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        with torch.profiler.record_function("backward"):
+            loss.backward()
+        with torch.profiler.record_function("clip"):
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         for opt in opts:
-            opt.step()
+            with torch.profiler.record_function(type(opt).__name__):
+                opt.step()
         if ema is not None:
-            ema.update()
+            with torch.profiler.record_function("ema"):
+                ema.update()
 
     for b in held:  # compile and warm up every shape bucket once
         train_step(b)
@@ -112,6 +118,21 @@ def main() -> None:
     dt = time.perf_counter() - t
     n = sum(len(held[i % len(held)]["spec_mol"]) for i in range(args.batches))
     print(f"step: {args.batches / dt:.1f} steps/s, {n / dt:.0f} spectra/s on the GPU alone")
+    if args.profile:
+        acts = [torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA]
+        with torch.profiler.profile(activities=acts) as prof:
+            t = time.perf_counter()
+            for i in range(20):
+                train_step(held[i % len(held)])
+            torch.cuda.synchronize()
+            wall = time.perf_counter() - t
+        events = prof.key_averages()
+        busy = sum(e.self_device_time_total for e in events) / 1e6
+        print(f"GPU busy {busy / wall:.0%} of {wall / 20 * 1e3:.1f} ms/step")
+        phases = [e for e in events if e.key in ("forward", "backward", "clip", "ema", *(type(o).__name__ for o in opts))]
+        for e in sorted(phases, key=lambda e: -e.device_time_total):
+            print(f"  {e.key:10s} CUDA {e.device_time_total / 20e3:7.2f} ms/step  CPU {e.cpu_time_total / 20e3:7.2f} ms/step")
+        print(events.table(sort_by="self_device_time_total", row_limit=25, max_name_column_width=70))
 
 
 if __name__ == "__main__":

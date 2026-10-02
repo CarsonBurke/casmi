@@ -21,14 +21,14 @@ import numpy as np
 import polars as pl
 from rdkit import Chem
 from rdkit.Chem import rdMolHash
-from tqdm import tqdm
 
+from casmi.cache import CACHE, smiles_values
 from casmi.chem import metric_key, parse_adduct, parse_formula
 from casmi.queries import read_queries
 
 ROOT = Path(__file__).resolve().parents[3]
 DB = ROOT / "data/db/structures.parquet"
-KEY_CACHE = ROOT / "data/cache/metric_keys.parquet"
+KEY_CACHE = CACHE / "metric_keys.parquet"
 
 
 def query_masses(queries: pl.DataFrame, meta: pl.DataFrame) -> pl.DataFrame:
@@ -67,22 +67,13 @@ def eval_masses(queries: pl.DataFrame, meta: pl.DataFrame, seed: int = 0) -> pl.
     return masses.select("qid", pl.Series("query_mass", query_mass))
 
 
-def _keys(smiles: list[str]) -> list[str | None]:
-    return [metric_key(s) for s in smiles]
+def _keys(smiles: list[str]) -> list[tuple[str | None]]:
+    return [(metric_key(s),) for s in smiles]
 
 
 def metric_keys(smiles: list[str], workers: int) -> pl.DataFrame:
-    """Metric keys for SMILES, reusing and extending the on-disk cache."""
-    cache = pl.read_parquet(KEY_CACHE) if KEY_CACHE.exists() else pl.DataFrame(schema={"smiles": pl.String, "key": pl.String})
-    todo = sorted(set(smiles) - set(cache["smiles"].to_list()))
-    if todo:
-        chunks = [todo[i : i + 512] for i in range(0, len(todo), 512)]
-        with mp.get_context("forkserver").Pool(workers) as pool:
-            keys = [k for part in tqdm(pool.imap(_keys, chunks), total=len(chunks), desc="metric keys") for k in part]
-        cache = pl.concat([cache, pl.DataFrame({"smiles": todo, "key": keys}, schema=cache.schema)])
-        KEY_CACHE.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_parquet(KEY_CACHE)
-    return cache
+    """(smiles, key): metric keys, cached across runs (`casmi.cache.smiles_values`)."""
+    return smiles_values(KEY_CACHE, smiles, _keys, {"key": pl.String}, workers)
 
 
 BUCKET = 100.0  # mass buckets per Da for window joins

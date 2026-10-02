@@ -23,12 +23,14 @@ from rdkit.Chem.Descriptors import ExactMolWt
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 from tqdm import tqdm
 
+from casmi.cache import CACHE, smiles_values
 from casmi.eval.candidates import BUCKET, eval_masses, metric_keys, window_buckets
 from casmi.generate.edits import EDITS, apply_edit
 from casmi.queries import read_queries
 
 ROOT = Path(__file__).resolve().parents[3]
 DB = ROOT / "data/db/structures.parquet"
+IDENTITY_CACHE = CACHE / "identities.parquet"
 
 
 def _work(task: tuple[str, int]) -> tuple[int, list[str] | None]:
@@ -40,13 +42,17 @@ def _work(task: tuple[str, int]) -> tuple[int, list[str] | None]:
         return e, None
 
 
-def _identity(smiles: str) -> tuple[str | None, str | None, float | None]:
-    """(standard ik14, formula, monoisotopic mass) of a product."""
-    mol = Chem.MolFromSmiles(smiles)
-    if mol is None:
-        return None, None, None
-    key = Chem.MolToInchiKey(mol)
-    return (key[:14] if key else None), CalcMolFormula(mol), ExactMolWt(mol)
+def _identities(smiles: list[str]) -> list[tuple[str | None, str | None, float | None]]:
+    """(standard ik14, formula, monoisotopic mass) of each product."""
+    out = []
+    for s in smiles:
+        mol = Chem.MolFromSmiles(s)
+        if mol is None:
+            out.append((None, None, None))
+            continue
+        key = Chem.MolToInchiKey(mol)
+        out.append(((key[:14] if key else None), CalcMolFormula(mol), ExactMolWt(mol)))
+    return out
 
 
 def find_seeds(masses: pl.DataFrame, ppm: float, threads: int = 16) -> pl.DataFrame:
@@ -140,16 +146,11 @@ def generate(masses: pl.DataFrame, ppm: float, workers: int, c3_truth: pl.DataFr
         pl.col("edit_name").first(), pl.col("seed_ik14").first(), pl.col("seed_np_likeness").first(),
         pl.col("seed_organisms").first(), pl.col("seed_literature").first(), pl.len().alias("n_routes"),
     )
-    uniq = gen.select("smiles").unique()["smiles"].to_list()
-    with mp.Pool(workers) as pool:
-        ids = list(tqdm(pool.imap(_identity, uniq, chunksize=256), total=len(uniq), desc="inchikeys"))
-    ident = pl.DataFrame(
-        {"smiles": uniq, "ik14": [i[0] for i in ids], "formula": [i[1] for i in ids], "mono": [i[2] for i in ids]},
-        schema={"smiles": pl.String, "ik14": pl.String, "formula": pl.String, "mono": pl.Float64},
-    )
+    ident = smiles_values(IDENTITY_CACHE, gen["smiles"].to_list(), _identities,
+                          {"ik14": pl.String, "formula": pl.String, "mono": pl.Float64}, workers, chunk=256)
     gen = gen.join(ident, on="smiles").filter(pl.col("ik14").is_not_null()).sort("qid")
     per_q = gen.group_by("qid").len()["len"]
-    print(f"generated {gen.height} products, {len(uniq)} unique; per query median {per_q.median()} max {per_q.max()}",
+    print(f"generated {gen.height} products, {ident.height} unique; per query median {per_q.median()} max {per_q.max()}",
           flush=True)
     return gen
 

@@ -10,7 +10,8 @@ import numpy as np
 import torch
 from tqdm import tqdm
 
-from casmi.inverse.model import fingerprint
+from casmi.cache import CACHE, FingerprintCache
+from casmi.inverse.model import FP_MORGAN, FP_PAIR, FP_TORSION, fingerprint
 from casmi.spectra import SpectrumStore
 
 
@@ -42,11 +43,26 @@ def build_fp_store(smiles: list[str], out: Path, workers: int = 20, chunk: int =
     np.save(out / "off.npy", np.concatenate([[0], np.cumsum(lens)]).astype(np.int64))
 
 
+def fp_cache() -> FingerprintCache:
+    """Candidate fingerprints, cached across runs; the name pins the fingerprint definition."""
+    return FingerprintCache(CACHE / f"fp_m{FP_MORGAN}_ap{FP_PAIR}_tt{FP_TORSION}", _fp_chunk)
+
+
 class FingerprintStore:
-    def __init__(self, path: Path):
-        self.idx = np.load(path / "idx.npy", mmap_mode="r")
-        self.val = np.load(path / "val.npy", mmap_mode="r")
-        self.off = np.load(path / "off.npy")
+    """CSR rows of sparse fingerprints: feature indices `idx`, counts `val`, row offsets `off`."""
+
+    def __init__(self, idx: np.ndarray, val: np.ndarray, off: np.ndarray):
+        self.idx, self.val, self.off = idx, val, off
+
+    @classmethod
+    def load(cls, path: Path) -> FingerprintStore:
+        """A store written by `build_fp_store`."""
+        return cls(np.load(path / "idx.npy", mmap_mode="r"), np.load(path / "val.npy", mmap_mode="r"),
+                   np.load(path / "off.npy"))
+
+    @classmethod
+    def cached(cls, cache: FingerprintCache) -> FingerprintStore:
+        return cls(*cache.arrays())
 
     def __len__(self) -> int:
         return len(self.off) - 1
