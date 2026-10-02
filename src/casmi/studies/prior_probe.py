@@ -19,9 +19,8 @@ import polars as pl
 
 from casmi.data.splits import CLASS_MIX
 from casmi.eval.library import eval_library
-from casmi.eval.report import query_weights, true_ranks, truth_literature
+from casmi.eval.report import prior_score, query_weights, true_ranks, truth_popularity
 from casmi.metric import MAX_RANK
-from casmi.rank import prior_score
 from casmi.spectra import SpectrumStore
 from casmi.studies.class_mix import best_library_similarity
 
@@ -45,13 +44,13 @@ def main() -> None:
     ranks = true_ranks(cands, "s")
     rr = queries.select("qid", "pool", "cls").join(ranks, on="qid", how="left").join(lib.select("qid", "sim"), on="qid").with_columns(
         rr=pl.when(pl.col("rank") <= MAX_RANK).then(1.0 / pl.col("rank")).otherwise(0.0))
-    lit = truth_literature(cands)
+    pop = truth_popularity(cands)
     rows = []
     for gate in GATES:
         g = rr.with_columns(rr=pl.col("rr") * (pl.col("sim") < gate if gate is not None else pl.lit(True)))
         answered = {c: g.filter(pl.col("cls") == c)["sim"].lt(gate if gate is not None else 2.0).mean() for c in CLASS_MIX}
         for a in OBSCURITY:
-            lb = g.join(query_weights(queries, lit, a), on="qid").select((pl.col("w") * pl.col("rr")).sum()).item()
+            lb = g.join(query_weights(queries, pop, a), on="qid").select((pl.col("w") * pl.col("rr")).sum()).item()
             rows.append({"gate": gate, "obscurity": a, "lb": lb,
                          **{f"answered_{c}": v for c, v in answered.items()}})
     pl.Config.set_tbl_rows(40)

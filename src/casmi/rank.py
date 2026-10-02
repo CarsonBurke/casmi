@@ -28,7 +28,15 @@ import lightgbm as lgb
 import numpy as np
 import polars as pl
 
-from casmi.eval.report import TRAIN_POOLS, bootstrap, headlines, query_weights, report, truth_literature
+from casmi.eval.report import (
+    TRAIN_POOLS,
+    bootstrap,
+    headlines,
+    prior_score,
+    query_weights,
+    report,
+    truth_popularity,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -43,13 +51,6 @@ EDIT_KINDS = ("attach", "detach", "redox", "move")
 PATHWAYS = ("Alkaloids", "Amino acids and Peptides", "Carbohydrates", "Fatty acids", "Polyketides",
             "Shikimates and Phenylpropanoids", "Terpenoids")
 CATEGORICAL = ("edit_kind",)
-
-
-def prior_score() -> pl.Expr:
-    """A cheap combined popularity prior from PubChem literature, patent and synonym counts."""
-    return (pl.col("pc_literature").cast(pl.Float64).fill_null(0).log1p()
-            + pl.col("pc_patents").cast(pl.Float64).fill_null(0).log1p()
-            + 0.5 * pl.col("pc_synonyms").cast(pl.Float64).fill_null(0).log1p())
 
 
 def features(cands: pl.DataFrame) -> tuple[pl.DataFrame, list[str]]:
@@ -137,19 +138,23 @@ def _dataset(x: pl.DataFrame, names: list[str], label: np.ndarray, qids: np.ndar
 
 
 def fit_oof(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rounds: int = 600,
-            params: dict | None = None, seed: int = 0, max_neg: int | None = 2000) -> tuple[np.ndarray, list[lgb.Booster]]:
+            params: dict | None = None, seed: int = 0, max_neg: int | None = 2000,
+            drop: tuple[str, ...] = ()) -> tuple[np.ndarray, list[lgb.Booster]]:
     """Out-of-fold scores for `cands` (sorted by qid) and the per-fold boosters.
 
     Folds split queries; training uses only queries whose true structure is among the candidates, with
     at most `max_neg` random negatives per query (features are computed on the full lists first, so
-    query-relative features are unaffected). Every candidate is scored.
+    query-relative features are unaffected). Every candidate is scored. `drop` leaves features out.
     """
     assert cands["qid"].is_sorted()
     params = {**PARAMS, **(params or {}), "seed": seed}
     x, names = features(cands)
+    unknown = set(drop) - set(names)
+    assert not unknown, f"cannot drop unknown features: {sorted(unknown)}"
+    names = [n for n in names if n not in drop]
     qids = cands["qid"].to_numpy()
     label = cands["is_true"].cast(pl.Int32).to_numpy()
-    w = dict(query_weights(queries, truth_literature(cands), pools=TRAIN_POOLS).iter_rows())
+    w = dict(query_weights(queries, truth_popularity(cands), pools=TRAIN_POOLS).iter_rows())
     uq = np.unique(qids)
     fold_of = dict(zip(uq, np.random.default_rng(seed).permutation(len(uq)) % folds, strict=True))
     fold = np.vectorize(fold_of.get)(qids)
@@ -208,6 +213,7 @@ def main() -> None:
     ap.add_argument("--rounds", type=int, default=600)
     ap.add_argument("--max-neg", type=int, default=2000)
     ap.add_argument("--model-out", type=Path, default=None, help="directory for the fold boosters (test-time model)")
+    ap.add_argument("--drop", nargs="*", default=[], help="feature names to leave out (ablations)")
     args = ap.parse_args()
 
     queries = pl.read_parquet(args.queries)
@@ -220,7 +226,7 @@ def main() -> None:
         cands = cands.join(pl.read_parquet(path), on=["qid", "ik14"], how="left")
     cands = cands.sort("qid", "ik14")
 
-    oof, boosters = fit_oof(cands, queries, args.folds, args.rounds, max_neg=args.max_neg)
+    oof, boosters = fit_oof(cands, queries, args.folds, args.rounds, max_neg=args.max_neg, drop=tuple(args.drop))
     if args.model_out is not None:
         save_boosters(boosters, args.model_out)
     cands = cands.with_columns(pl.Series("rank_score", oof))

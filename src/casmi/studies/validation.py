@@ -20,9 +20,8 @@ from pathlib import Path
 
 import polars as pl
 
-from casmi.eval.report import HEADLINE_POOLS, bootstrap, headlines, report, true_ranks
+from casmi.eval.report import HEADLINE_POOLS, bootstrap, headlines, prior_score, report, true_ranks
 from casmi.metric import MAX_RANK
-from casmi.rank import prior_score
 
 ROOT = Path(__file__).resolve().parents[3]
 C3_CEILINGS = (None, 0.9, 0.8, 0.7, 0.6)

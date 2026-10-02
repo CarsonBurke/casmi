@@ -1,7 +1,7 @@
 import polars as pl
 import pytest
 
-from casmi.eval.report import query_weights, report, true_ranks, truth_literature
+from casmi.eval.report import NO_SPECTRA_SHARE, query_weights, report, true_ranks, truth_popularity
 
 
 def test_true_ranks_ties_and_missing():
@@ -31,32 +31,37 @@ def test_true_ranks_multiple_true_rows():
     assert dict(true_ranks(c, "s").iter_rows()) == {0: 2.0}
 
 
+def _with_counts(c: pl.DataFrame) -> pl.DataFrame:
+    # Popularity from literature alone: log1p(literature).
+    return c.with_columns(pc_patents=pl.lit(0.0), pc_synonyms=pl.lit(0))
+
+
 def test_c2_obscurity_reweights_toward_unstudied_truths():
-    # Two C2 queries: an obscure truth (literature 0) ranked first, a famous one (literature 500) missed.
-    c = pl.DataFrame({"qid": [0, 0, 1, 1], "is_true": [True, False, True, False], "s": [1.0, 0.0, 0.0, 1.0],
-                      "pc_literature": [0.0, 9.0, 500.0, 0.0]})
+    # Two C2 queries: an obscure truth (literature 0, bin 0) ranked first, a famous one (500, bin 4) missed.
+    c = _with_counts(pl.DataFrame({"qid": [0, 0, 1, 1], "is_true": [True, False, True, False], "s": [1.0, 0.0, 0.0, 1.0],
+                                   "pc_literature": [0.0, 9.0, 500.0, 0.0]}))
     q = pl.DataFrame({"qid": [0, 1], "pool": ["pub", "pub"], "cls": ["C2", "C2"]})
     mrr_w = {a: report(c, q, "s", a)[0]["mrr_w"][0] for a in (0.0, 1.0)}
     assert mrr_w[0.0] == pytest.approx((1 + 0.5) / 2)
-    # At full obscurity the bins get weights 0.467 / 0.5 and 0.008 / 0.5.
-    assert mrr_w[1.0] == pytest.approx((0.467 * 1 + 0.008 * 0.5) / (0.467 + 0.008))
-    w = query_weights(q, truth_literature(c), 1.0, pools={"pub": 1.0})
+    t = NO_SPECTRA_SHARE
+    assert mrr_w[1.0] == pytest.approx((t[0] * 1 + t[4] * 0.5) / (t[0] + t[4]))
+    w = query_weights(q, truth_popularity(c), 1.0, pools={"pub": 1.0})
     assert w["w"].sum() == pytest.approx(0.45)
 
 
-def test_c2_literature_bins_are_shared_across_pools():
+def test_c2_popularity_bins_are_shared_across_pools():
     # np samples only famous C2 truths, pub only obscure ones. At full obscurity the obscure bin's target
     # share goes to pub's obscure queries rather than to np's least famous ones.
-    lit = {0: 500.0, 1: 50.0, 2: 0.0, 3: 0.0}
-    c = pl.DataFrame({"qid": list(lit), "is_true": True, "s": 1.0, "pc_literature": list(lit.values())})
+    lit = {0: 500.0, 1: 50.0, 2: 0.0, 3: 0.0}  # bins 4, 2, 0, 0
+    c = _with_counts(pl.DataFrame({"qid": list(lit), "is_true": True, "s": 1.0, "pc_literature": list(lit.values())}))
     q = pl.DataFrame({"qid": list(lit), "pool": ["np", "np", "pub", "pub"], "cls": "C2"})
-    w = dict(query_weights(q, truth_literature(c), 1.0).iter_rows())
+    w = dict(query_weights(q, truth_popularity(c), 1.0).iter_rows())
     assert sum(w.values()) == pytest.approx(0.45)
-    t = (0.467, 0.237, 0.208, 0.079, 0.008)
-    present = t[0] + t[3] + t[4]
+    t = NO_SPECTRA_SHARE
+    present = t[0] + t[2] + t[4]
     assert w[2] + w[3] == pytest.approx(0.45 * t[0] / present)
-    assert w[0] == pytest.approx(0.45 * t[4] / present) and w[1] == pytest.approx(0.45 * t[3] / present)
-    w0 = dict(query_weights(q, truth_literature(c), 0.0).iter_rows())
+    assert w[0] == pytest.approx(0.45 * t[4] / present) and w[1] == pytest.approx(0.45 * t[2] / present)
+    w0 = dict(query_weights(q, truth_popularity(c), 0.0).iter_rows())
     assert all(v == pytest.approx(0.45 / 4) for v in w0.values())  # pool-balanced without reweighting
 
 
@@ -72,7 +77,7 @@ def test_bootstrap_paired_difference():
         qs.append({"qid": q, "pool": pool, "cls": cls})
         for c in range(10):
             true = c == 0
-            rows.append({"qid": q, "is_true": true, "pc_literature": 1.0,
+            rows.append({"qid": q, "is_true": true, "pc_literature": 1.0, "pc_patents": 0.0, "pc_synonyms": 0,
                          "good": (5.0 if true else 0.0) + rng.normal(), "bad": rng.normal()})
     cands, queries = pl.DataFrame(rows), pl.DataFrame(qs)
     b = bootstrap(cands, queries, ["bad", "good"], n=300)

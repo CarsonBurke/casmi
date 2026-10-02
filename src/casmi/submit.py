@@ -8,7 +8,7 @@ Modes:
 * `ranker`: the stage-1 pipeline. Retrieved candidates plus generated class-3 analogs
   (`casmi.generate.pipeline`), scored by the inverse model, library matches and spectral analogs
   (`casmi.analogs`), and ranked by the saved fold boosters of `casmi.rank`.
-* `prior`: database popularity only (`casmi.rank.prior_score`), a leaderboard calibration probe. Its
+* `prior`: database popularity only (`casmi.eval.report.prior_score`), a leaderboard calibration probe. Its
   score measures how well studied the hidden test's class-2 structures are, which sets the eval's
   C2 obscurity weight (`casmi.eval.report`).
 
@@ -33,9 +33,10 @@ from casmi.analogs import analog_features, build_index, index_ready, search_anal
 from casmi.eval.candidates import build_candidates, dedupe_tautomers, library_structures, query_masses
 from casmi.eval.library import library_features
 from casmi.eval.pool import merge_generated
+from casmi.eval.report import prior_score
 from casmi.generate.pipeline import generate
 from casmi.metric import MAX_RANK
-from casmi.rank import predict, prior_score
+from casmi.rank import predict
 from casmi.spectra import SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[2]
