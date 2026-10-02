@@ -8,44 +8,65 @@ differences mean anything.
 
 ### The headline
 
-Class-mix-weighted MRR@25 (C1 / C2 / C3 = 0.16 / 0.45 / 0.39) over the `np` (test instrument, 250
-structures) and `pub` (natural products on other instruments, 1,500) pools at equal weight. Queries
-are pool-balanced within each class. C2 queries are reweighted toward the literature profile of
-structures without public spectra (`C2_OBSCURITY = 1`, calibrated on the LB below). The ranker is
-scored out-of-fold (5 query folds).
+Class-mix-weighted MRR@25 (C1 / C2 / C3 = 0.16 / 0.45 / 0.39) over two pools at equal weight:
+
+* `np`: the test instrument, 250 structures.
+* `pub`: natural products on other instruments, 1,500 structures.
+
+Queries are pool-balanced within each class. C2 queries are reweighted toward the database-popularity
+profile of structures without public spectra (`C2_OBSCURITY = 1`, see below). The ranker is scored
+out-of-fold (5 query folds; one query per molecule).
+
+There are two eval versions:
+
+* **v1** (`data/eval`): the eval all results so far were measured on.
+* **v2** (`data/eval_v2`, being built): it fixes the audit's leaks and optimistic simulations (below).
+  Numbers from v1 and v2 are not comparable. Every ablation compares systems on the same version.
 
 ### Noise: what difference is real
 
 `casmi.studies.validation` resamples queries within each (pool, class) cell, the same resample for
 every system, so differences between systems are paired.
 
-* Stage-1 ranker: 0.509, 90 % interval 0.487–0.531 (±0.022).
-* Paired differences between related systems are much tighter than that. Adopt a change when the
-  paired 90 % interval of its difference excludes 0, or `p_better` ≥ 0.95, or the gain is large and
-  mechanistically expected and no class gets worse.
-* The `np` cells are small (C1 40, C2 113, C3 97). Per-cell `np` numbers are directional only.
+* Stage-1 ranker (v1): 0.506, 90 % interval 0.484–0.529 (±0.022).
+* Adopt a change when the paired 90 % interval of its difference excludes 0 (`p_better` ≥ 0.95), or
+  when the gain is large, mechanistically expected, and no class gets worse.
+* The `np` cells are small (C1 40, C2 113, C3 97), so per-cell `np` numbers are directional only.
   The `pub` cells (136 / 779 / 585) carry most of the power.
 
-### Fixed: the C2 reweighting rested on 4 queries
+### C2 reweighting: fixed twice
 
-The `np` pool has **no** C2 truth with fewer than 3 PubChem papers. Those literature bins hold 70 % of
-the target (no-public-spectra) profile. The original per-pool importance weights gave that mass to
-the `np` cell's 2 least-studied queries: effective sample size 3.9 of 113, and a lopsided bootstrap
-interval (0.458–0.576 around 0.491).
+A test C2 structure has no public spectra, so it is far less known than an eval C2 truth (a structure
+whose spectra were withheld). The eval reweights C2 queries toward the popularity profile of the
+440,744 COCONUT/LOTUS structures without spectra (`casmi.studies.c2_reference`).
 
-The literature-bin shares are now pooled across pools. `pub` (and `e180` in ranker training) sample
-the obscure bins and represent them. This assumes that performance on an obscure structure does not
-depend on the pool. In the bins both pools sample, `np` beats `pub` (C2 MRR 0.86 vs 0.68 at 10–99
-papers, 0.90 vs 0.84 at 100+), so borrowing from `pub` is, if anything, conservative.
+1. **The obscure mass rested on 4 queries.**
+   * The `np` pool has almost no obscure C2 truths.
+   * Per-pool importance weights gave most of the target mass to the `np` cell's 2 least-known
+     queries: effective sample size 3.9 of 113.
+   * The bootstrap interval was lopsided: 0.458–0.576 around 0.491.
+   * Fix: the bin shares are now pooled across pools, so `pub` (and `e180` in ranker training)
+     represent the obscure bins. This assumes performance on an obscure structure does not depend on
+     the pool. Where both pools have data, `np` beats `pub` (C2 MRR 0.86 vs 0.68 at 10–99 papers,
+     0.90 vs 0.84 at 100+), so borrowing from `pub` is, if anything, conservative.
+2. **Literature alone understated the gap (audit).**
+   * At equal literature count, eval truths have several times the synonyms and twice the patents
+     of the reference.
+   * The bins are now on the combined popularity score (`prior_score`: literature, patents,
+     synonyms).
+   * The reference puts 59 % of structures in the lowest bin; `pub` C2 has 17 % there and `np` 0 %.
+   * Popularity exactly 0 (24 % of the reference) is pooled with the next bin, because only 3 eval
+     C2 truths have it. That residual gap is still optimistic.
 
-Effect on the stage-1 ranker:
+| stage-1 ranker (v1) | original | pooled literature bins | pooled popularity bins |
+|---|---|---|---|
+| headline | 0.491 | 0.509 | 0.506 |
+| interval | 0.458–0.576 | 0.487–0.531 | 0.484–0.529 |
+| `np` C2 n_eff | 3.9 | 12.9 | 16.4 |
+| prior-only prediction | 0.148 | 0.131 | **0.1195** |
 
-| | before | after |
-|---|---|---|
-| headline | 0.491 | 0.509 |
-| interval | 0.458–0.576 | 0.487–0.531 |
-| `np` C2 n_eff | 3.9 | 12.9 |
-| prior-only prediction | 0.148 | 0.131 |
+The ranker barely depends on C2 popularity (0.588 / 0.547 / 0.506 at obscurity 0 / 0.5 / 1). The
+prior alone collapses (0.337 / 0.228 / 0.119).
 
 ### Calibration against the leaderboard
 
@@ -53,39 +74,50 @@ LB sd is about 0.04 per submission (about 130 public molecules), so one LB point
 
 | submission | offline prediction | LB |
 |---|---|---|
-| PubChem popularity prior only | 0.131 (obscurity 1); 0.234 at 0.5; 0.337 at 0 | 0.119 |
+| PubChem popularity prior only | 0.1195 (obscurity 1); 0.228 at 0.5; 0.337 at 0 | 0.119 |
 
-The probe rules out low obscurity: the eval-as-sampled C2 (obscurity 0) would predict 0.34. The probe
-prediction is being recomputed on the mirror-free eval library (job 10956). Every pipeline submission
-adds a calibration row here. A gap beyond about 2 sd (0.08) means an unmodelled shift, and the
-first suspects are below.
+The probe rules out the eval as sampled: obscurity 0 predicts 0.34. Every pipeline submission adds a
+row here. A gap beyond about 2 sd (0.08) means an unmodelled shift.
+
+### Leakage audit and fixes
+
+A subagent audited the eval for leaks and for simulations that make the eval easier than the test.
+
+| # | finding | direction, size | status |
+|---|---|---|---|
+| 1 | **C3 route features.** An eval C3 truth is a known compound, and its derivatives (glycosides, esters, ethers) and other records stay in COCONUT/LOTUS. So the truth is regenerated by detach edits from many well-studied seeds. Truth vs generated decoys: n_routes median 3 vs 1, seed literature 14 vs 2; first route detach 24 % vs 2.4 %. **n_routes alone gives C3 MRR 0.44.** A novel test compound rarely has known derivatives. | optimistic, about 0.03–0.08 of the headline; the ranker also learns to trust route features | ablation queued (`--drop` route and seed features, job 10958). v2 drops every seed that contains the truth (detach edits) or shares its metric key (`c3_seed_exclusions`) |
+| 2 | **C2 popularity** beyond literature (synonyms, patents, PubChem presence) | optimistic | fixed: popularity bins (above) |
+| 3 | **pub precursor masses are theoretical.** 49 % of `pub` queries have the truth within 0.5 ppm, vs 13 % `np` and 7 % `e180`; the truth's formula is the closest mass in 56 % vs 28 %. The ranker, trained mostly on `pub`, over-trusts ppm. | optimistic, and a train/test mismatch | v2: `pub` query masses get the truth's mass plus an error drawn from `np`/`e180` (`eval_masses`) |
+| 4 | **C1 mirror spectra in model training.** 82 of 128 `pub` C1 queries have a ≥ 0.95 mirror in inverse/forward training (inverse MRR 0.32 with, 0.22 without) | optimistic, about +0.005–0.02 | v2 splits withhold mirrors (`c1_mirrors`); the inverse model is retrained on them. The running forward model still has them. |
+| 5 | **Model selection on eval queries.** `val_spectra` were the C2/C3 query spectra. | optimistic, < 0.005 per run, growing with sweeps | v2: 600 `pub`-like and 300 `e180` validation structures, disjoint from the queries and held out of training |
+| 6 | C3 seed exclusion by standard InChIKey, not the metric key: 14 of 1,146 truths regenerated from their own tautomer records | optimistic, negligible | v2: metric-key exclusion |
+| 7 | `pub` C1 library state: 34 % have no same-mode spectrum left (pessimistic); 41 % of the rest keep a ≥ 0.9 match (optimistic; `np` 22 %) | unclear | open |
+| 8 | `pub` queries have 10–11 spectra vs about 4.7 for `np` (test about 3); class mix unconfirmed (C3 at 55 % would cost about 0.05) | optimistic / unknown | open: subsample `pub` spectra to the `np` count in a later version |
+
+Clean, as checked by the audit:
+
+* Molecule identity is one-to-one with the metric key, and C2/C3 are excluded everywhere: training,
+  library, library features, analogs (leave-one-out), and retrieval by metric key.
+* Folds are by query, and no pool, class or truth-derived column is a feature.
+* Generated-row features are built identically at eval and test, except the route features in #1.
 
 ### Shifts the eval cannot measure, and their sensitivity
 
-1. **C2 obscurity.** Handled by the reweighting above.
-   * Ranker sensitivity is small: 0.588 / 0.549 / 0.509 at obscurity 0 / 0.5 / 1.
-   * The prior-only sensitivity is large: 0.337 / 0.234 / 0.131.
-2. **C3 novelty.** Eval C3 truths are known structures removed from the databases, so close
-   relatives remain. The nearest COCONUT/LOTUS relative has median Tanimoto 0.81 for `np`.
-   Hidden-test C3 molecules may be more novel. Here is the headline if every C3 truth were below a
-   similarity ceiling (`casmi.studies.validation`):
+1. **C3 novelty.** Eval C3 truths keep close relatives in the databases: the nearest COCONUT/LOTUS
+   relative has median Tanimoto 0.81 on `np`. Hidden-test C3 molecules may be more novel. Here is
+   the v1 headline if every C3 truth were below a similarity ceiling:
 
    | C3 nearest relative below | (all) | 0.9 | 0.8 | 0.7 | 0.6 |
    |---|---|---|---|---|---|
-   | headline | 0.509 | 0.493 | 0.478 | 0.436 | 0.396 |
+   | headline | 0.506 | 0.490 | 0.475 | 0.433 | 0.394 |
 
-   C3 recall falls from 0.86 (≥ 0.9) to 0.31 (0.5–0.6) on `pub`, and MRR from 0.38 to 0.07. That
-   makes generation from distant seeds the largest lever on robustness, and the most likely source of
-   an LB shortfall.
-3. **Instrument.** Only `np` (and `e180`) are timsTOF. `pub` results transfer to the test
-   instrument only as far as `np` agrees; per-cell gaps between the pools are tracked.
-4. **C1 realism.** Mirror spectra are removed from the eval library (`eval_library`; same
-   measurement deposited in several libraries, entropy similarity ≥ 0.95). Mirrors are still present
-   in inverse-model training (see the audit).
-
-### Leakage audit
-
-<!-- filled from the audit -->
+   * On `pub`, C3 recall falls from 0.86 (≥ 0.9) to 0.31 (0.5–0.6), and MRR from 0.38 to 0.07.
+   * Generation from distant seeds is the largest lever on robustness, and the most likely source of
+     an LB shortfall.
+   * v2's derivative-seed exclusion removes the most unrealistic part of the closeness. The ceiling
+     table remains the stress test.
+2. **Instrument.** Only `np` (and `e180`) are timsTOF. `pub` results transfer to the test instrument
+   only as far as `np` agrees.
 
 ## Completed ablations
 
@@ -127,13 +159,16 @@ the recipe became the default. The recipe run continues: −1.80 / −1.78 (EMA)
 
 ### C2 obscurity calibration
 
-The prior-only probe (LB 0.119) set `C2_OBSCURITY = 1` (see Calibration).
+The prior-only probe (LB 0.119) set `C2_OBSCURITY = 1`. Under the final popularity weighting it
+predicts 0.1195.
 
 ## Queued
 
-| ablation | comparison | job |
-|---|---|---|
-| spectral analogs in the stage-1 ranker | `ranked_stage1` vs `ranked_stage1_noana`, paired | 10946, 10957 |
+| ablation | eval | comparison | jobs |
+|---|---|---|---|
+| spectral analogs in the stage-1 ranker | v1 | `ranked_stage1` vs `ranked_stage1_noana`, paired | 10946, 10957 |
+| route and seed features (audit #1) | v1 | `ranked_stage1` vs `ranked_stage1_noroute` | 10958 |
+| v2 rebuild: splits, candidates, generation, pool, inverse retrain, library, analogs, ranker | v2 | new baseline | 10959–10967 |
 
 ## Planned, in order
 
@@ -142,6 +177,7 @@ Each item reports the paired headline difference, the per-class change, and the 
 1. **C3 generation from analogs, with positional-isomer and 2-step edits.** This targets the C3
    novelty curve. Decide on `pub` C3 recall and MRR in the 0.5–0.8 bands, not only the headline.
 2. **Stage-2 forward rerank** of the stage-1 top K with the recipe forward model.
-3. **Inverse retrain:** NP-weighted sampling, per-pool validation, augmentation, Muon, and C1
-   mirrors removed from the training splits.
+3. **Inverse improvements** against the v2 inverse baseline: NP-weighted sampling, augmentation, and
+   the Muon/EMA recipe.
 4. **Ranker matched to the test:** class-aware features and the test-time evidence distribution.
+5. **Forward model retrained on v2 splits** (mirror-free, separate validation) before it feeds stage 2.
