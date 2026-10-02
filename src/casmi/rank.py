@@ -189,7 +189,9 @@ def main() -> None:
     queries = pl.read_parquet(args.queries)
     if "qid" not in queries.columns:
         queries = queries.with_row_index("qid")
-    cands = pl.read_parquet(args.pool)
+    # Only what the features read: the pool's SMILES and annotation strings alone are several GB.
+    drop = {"smiles", "coconut_id", "np_superclass", "np_class", "edit_name", "lib_mol_id"}
+    cands = pl.read_parquet(args.pool, columns=[c for c in pl.read_parquet_schema(args.pool) if c not in drop])
     for path in args.scores:
         cands = cands.join(pl.read_parquet(path), on=["qid", "ik14"], how="left")
     cands = cands.sort("qid", "ik14")
@@ -203,7 +205,7 @@ def main() -> None:
         print(table)
     print(importance(boosters).head(30))
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    cands.select("qid", "ik14", "smiles", "is_true", "rank_score").write_parquet(args.out)
+    cands.select("qid", "ik14", "is_true", "rank_score").write_parquet(args.out)
 
 
 if __name__ == "__main__":
