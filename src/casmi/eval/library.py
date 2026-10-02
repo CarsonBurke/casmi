@@ -13,6 +13,7 @@ import numpy as np
 import polars as pl
 from numba import njit, prange
 
+from casmi.queries import read_queries
 from casmi.spectra import SpectrumStore
 from casmi.spectral import entropy_similarity
 
@@ -118,7 +119,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=ROOT / "data/eval/scores/library.parquet")
     args = ap.parse_args()
     cands = pl.scan_parquet(args.pool).filter(pl.col("in_library")).select("qid", "ik14", "lib_mol_id").collect()
-    queries = pl.read_parquet(args.queries).with_row_index("qid")
+    queries = read_queries(args.queries)
     corpus = SpectrumStore()
     usable = eval_library(corpus, queries, np.load(ROOT / "data/splits/train_excluded_spectra.npy"),
                           np.load(ROOT / "data/splits/train_excluded_mols.npy"))

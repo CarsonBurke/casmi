@@ -10,6 +10,8 @@ from pathlib import Path
 
 import polars as pl
 
+from casmi.queries import read_queries
+
 ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -86,9 +88,7 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=20)
     args = ap.parse_args()
 
-    queries = pl.read_parquet(args.queries)
-    if "qid" not in queries.columns:
-        queries = queries.with_row_index("qid")
+    queries = read_queries(args.queries)
     truth = None
     if "key" in queries.columns:
         truth = queries.select("qid", pl.col("key").alias("true_key"), pl.col("formula").alias("true_formula"),

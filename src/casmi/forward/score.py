@@ -18,6 +18,7 @@ from casmi.device import amp_dtype, compile_dynamic
 from casmi.forward.data import Collator, MoleculeSource
 from casmi.forward.model import ForwardConfig, ForwardModel
 from casmi.molstore import MolStore, build_store
+from casmi.queries import read_queries
 from casmi.spectra import SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -108,7 +109,7 @@ def main() -> None:
 
     device = torch.device("cuda")
     cands = pl.read_parquet(args.candidates, columns=["qid", "ik14", "smiles"])
-    queries = pl.read_parquet(args.queries).with_row_index("qid")
+    queries = read_queries(args.queries)
     index = candidate_store(sorted(set(cands["smiles"].to_list())), args.molstore, 20)
     store = MolStore(args.molstore)
     model = load_model(args.ckpt, device)

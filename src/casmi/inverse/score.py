@@ -16,6 +16,7 @@ from tqdm import tqdm
 from casmi.device import amp_dtype
 from casmi.inverse.data import FingerprintStore, build_fp_store, collate_spectra
 from casmi.inverse.model import InverseConfig, InverseModel
+from casmi.queries import read_queries
 from casmi.spectra import SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -108,9 +109,7 @@ def main() -> None:
     device = torch.device("cuda")
     model, cfg = load_inverse(args.ckpt, device)
     cands = pl.read_parquet(args.candidates, columns=["qid", "ik14", "smiles"])
-    queries = pl.read_parquet(args.queries)
-    if "qid" not in queries.columns:
-        queries = queries.with_row_index("qid")
+    queries = read_queries(args.queries)
     out = score_candidates(model, cfg, cands, queries, SpectrumStore(args.spectra), args.fp, device)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     out.write_parquet(args.out)

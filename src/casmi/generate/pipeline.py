@@ -25,6 +25,7 @@ from tqdm import tqdm
 
 from casmi.eval.candidates import BUCKET, eval_masses, metric_keys, window_buckets
 from casmi.generate.edits import EDITS, apply_edit
+from casmi.queries import read_queries
 
 ROOT = Path(__file__).resolve().parents[3]
 DB = ROOT / "data/db/structures.parquet"
@@ -162,9 +163,7 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=20)
     args = ap.parse_args()
 
-    queries = pl.read_parquet(args.queries)
-    if "qid" not in queries.columns:
-        queries = queries.with_row_index("qid")
+    queries = read_queries(args.queries)
     meta = pl.read_parquet(args.spectra_meta, columns=["adduct", "precursor_mz"])
     c3 = queries.filter(pl.col("cls") == "C3").select("qid", "key", "smiles") if "cls" in queries.columns else None
     gen = generate(eval_masses(queries, meta), args.ppm, args.workers, c3)

@@ -36,6 +36,7 @@ from casmi.eval.pool import merge_generated
 from casmi.eval.report import prior_score
 from casmi.generate.pipeline import generate
 from casmi.metric import MAX_RANK
+from casmi.queries import read_queries
 from casmi.rank import predict
 from casmi.spectra import SpectrumStore
 
@@ -131,7 +132,7 @@ def main() -> None:
     ap.add_argument("--work", type=Path, default=ROOT / "data/test/work", help="intermediate files")
     args = ap.parse_args()
 
-    queries = pl.read_parquet(args.test / "queries.parquet").with_row_index("qid")
+    queries = read_queries(args.test / "queries.parquet")
     qstore = SpectrumStore(args.test / "spectra_store")
     masses = query_masses(queries, qstore.meta.select("adduct", "precursor_mz"))
     cands = build_candidates(masses, library_structures(), args.ppm)

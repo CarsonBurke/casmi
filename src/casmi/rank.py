@@ -37,6 +37,7 @@ from casmi.eval.report import (
     report,
     truth_popularity,
 )
+from casmi.queries import read_queries
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -216,9 +217,7 @@ def main() -> None:
     ap.add_argument("--drop", nargs="*", default=[], help="feature names to leave out (ablations)")
     args = ap.parse_args()
 
-    queries = pl.read_parquet(args.queries)
-    if "qid" not in queries.columns:
-        queries = queries.with_row_index("qid")
+    queries = read_queries(args.queries)
     # Only what the features read: the pool's SMILES and annotation strings alone are several GB.
     drop = {"smiles", "coconut_id", "np_superclass", "np_class", "edit_name", "lib_mol_id"}
     cands = pl.read_parquet(args.pool, columns=[c for c in pl.read_parquet_schema(args.pool) if c not in drop])

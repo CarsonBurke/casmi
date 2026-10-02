@@ -24,6 +24,7 @@ from rdkit.Chem import rdMolHash
 from tqdm import tqdm
 
 from casmi.chem import metric_key, parse_adduct, parse_formula
+from casmi.queries import read_queries
 
 ROOT = Path(__file__).resolve().parents[3]
 DB = ROOT / "data/db/structures.parquet"
@@ -227,9 +228,7 @@ def main() -> None:
     def phase(msg: str) -> None:
         print(f"[{time.time() - t0:7.1f}s] {msg}", flush=True)
 
-    queries = pl.read_parquet(args.queries)
-    if "qid" not in queries.columns:
-        queries = queries.with_row_index("qid")
+    queries = read_queries(args.queries)
     meta = pl.read_parquet(ROOT / "data/corpus/spectra_store/meta.parquet", columns=["adduct", "precursor_mz"])
     masses = eval_masses(queries, meta)
     truth = queries.select("qid", pl.col("key").alias("true_key"), pl.col("formula").alias("true_formula"),

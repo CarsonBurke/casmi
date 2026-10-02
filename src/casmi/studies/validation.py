@@ -22,15 +22,14 @@ import polars as pl
 
 from casmi.eval.report import HEADLINE_POOLS, bootstrap, headlines, prior_score, report, true_ranks
 from casmi.metric import MAX_RANK
+from casmi.queries import read_queries
 
 ROOT = Path(__file__).resolve().parents[3]
 C3_CEILINGS = (None, 0.9, 0.8, 0.7, 0.6)
 
 
 def load(ranked: Path, pool: Path, queries: Path, baseline: Path | None = None) -> tuple[pl.DataFrame, pl.DataFrame]:
-    q = pl.read_parquet(queries)
-    if "qid" not in q.columns:
-        q = q.with_row_index("qid")
+    q = read_queries(queries)
     cands = (pl.read_parquet(pool, columns=["qid", "ik14", "pc_literature", "pc_patents", "pc_synonyms"])
              .join(pl.read_parquet(ranked), on=["qid", "ik14"])
              .with_columns(prior_score().alias("prior")))

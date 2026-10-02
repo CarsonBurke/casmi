@@ -37,6 +37,7 @@ from ms_entropy.entropy_search.flash_entropy_search_core import FlashEntropySear
 
 from casmi.chem import morgan_fingerprints, tanimoto
 from casmi.eval.library import eval_library
+from casmi.queries import read_queries
 from casmi.spectra import SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -255,7 +256,7 @@ def main() -> None:
     args = ap.parse_args()
 
     corpus = SpectrumStore()
-    queries = pl.read_parquet(args.queries).with_row_index("qid")
+    queries = read_queries(args.queries)
     usable = eval_library(corpus, queries, np.load(ROOT / "data/splits/train_excluded_spectra.npy"), None)
     if not index_ready(args.index, usable):
         build_index(corpus, usable, args.index, args.workers)
