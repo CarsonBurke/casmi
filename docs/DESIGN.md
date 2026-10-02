@@ -11,7 +11,10 @@ tautomer-canonical InChIKey14 (connectivity only). Test molecules belong to thre
 | 2 | structure in PubChem or COCONUT, no public spectra | database retrieval + structure scorer |
 | 3 | structure in neither | generation + structure scorer |
 
-Leaderboard probing on the forum suggests roughly 16 / 45 / 39 %, unconfirmed.
+Class 1 is pinned by a public probe: a library-only submission scored 0.151 on the public LB with a
+simulated class-1 MRR of ~0.93, so class 1 is ~16 %. The 45 / 39 split of the rest is a forum
+estimate and unconfirmed (one public decomposition argues class 3 is nearer 55 %). See "Hidden test
+and leaderboard" below.
 
 ## Framing
 
@@ -43,9 +46,9 @@ come from three query pools:
 
 * `np`  – the 250 `enveda-np-examples` structures, queried with their timsTOF spectra (same
   instrument and pipeline as the test).
-* `e180` – the most natural-product-like `enveda-180` structures (COCONUT/LOTUS members), queried
-  with their timsTOF spectra. These are vendor compounds Enveda measured that had no public spectra
-  before Enveda released them — the closest available analogue of class 2.
+* `e180` – `enveda-180` structures, queried with their timsTOF spectra. They are synthetic,
+  drug-like vendor compounds far from natural products (median nearest COCONUT/LOTUS Tanimoto
+  0.39), so they are a stress test, not part of the headline.
 * `pub` – natural-product structures from the other libraries, queried with their spectra
   (not timsTOF; more statistical power, instrument-mismatched).
 
@@ -57,8 +60,8 @@ Each held-out molecule is assigned a simulated class:
   in the candidate databases.
 * C3: additionally removed from every candidate database (by metric key).
 
-Headline metric: class-mix-weighted MRR@25 on `np ∪ e180`, reported per class and pool, scored with
-the official metric's canonicalisation.
+Headline metric: class-mix-weighted MRR@25, averaged over the `np` and `pub` pools, reported per class
+and pool, scored with the official metric's canonicalisation.
 
 ## Pipeline
 
@@ -73,3 +76,49 @@ the official metric's canonicalisation.
 6. library / analog search.
 7. generation for class 3.
 8. ranker + slot allocation across candidate sources.
+
+## Hidden test and leaderboard (studies)
+
+* **The visible `test.parquet` is a placeholder.** All 1,213 spectra are verbatim `enveda-180`
+  training spectra, and each of the 400 molecules maps to exactly one training structure
+  (`casmi.studies.class_mix`: best library similarity 1.0 for every query). A lookup would score ~1.0,
+  but the public LB top is ~0.47. The hidden test (~400 molecules, with matching
+  `sample_submission.csv`) is swapped in when the notebook is rerun for scoring. Test-set statistics
+  therefore say nothing about the hidden class mix, and the submission notebook must run the full
+  pipeline on whatever it is given. Commit runs see only the placeholder.
+* **Rerun environment** (from public notebooks):
+  * internet off; GPU (T4) allowed; 9 h limit;
+  * attached datasets carry the candidate DBs and weights (public entries attach a ~106M-row PubChem
+    mass table);
+  * the public LB covers roughly 130 molecules.
+* **LB noise.** With ~130 public molecules, one submission's MRR has a sampling sd of ~0.04
+  (simulated for a 0.40-MRR system), versus ~0.027 for the ~270 private molecules. Public-LB
+  differences under ~0.03 between unrelated systems are not evidence. Paired differences of closely
+  related submissions are less noisy; public notebooks report ±0.007 between reruns of identical
+  code.
+* **Public reference points:**
+  * library-only 0.151;
+  * analog propagation and a learned ranker 0.23–0.34;
+  * the forward models ICEBERG/GLACIER fused with a fingerprint net and a popularity prior 0.40;
+  * a PubChem-only probe (keys outside train ∪ COCONUT) 0.037;
+  * adding PubChem top-50 isomers *without* discriminative scoring dropped one system from 0.335
+    to 0.205.
+
+  No public notebook does serious class-3 generation; one uses ~45 one- or two-step biosynthetic
+  transforms of analog parents.
+* **Class-3 recall depends on novelty** (`casmi.studies.c3_realism`). Generation recall by the
+  truth's nearest-seed Tanimoto (Morgan r2, COCONUT ∪ LOTUS, truth excluded):
+
+  | nearest-seed Tanimoto | < 0.5 | 0.5–0.6 | 0.6–0.7 | 0.7–0.8 | 0.8–0.9 | ≥ 0.9 |
+  |---|---|---|---|---|---|---|
+  | `pub` recall | 0.20 | 0.31 | 0.53 | 0.72 | 0.80 | 0.86 |
+  | `np` recall | 0.25 (n=4) | 0.00 (n=3) | 0.83 | 0.96 | 0.94 | 1.00 |
+
+  * The `np` pool's C3 truths are close to known natural products (median 0.81), because they are
+    known structures removed from the DB and their relatives stay. Truly novel test molecules can be
+    farther away, so the `np` C3 recall (0.90) is an upper bound. The `pub` curve is the better guide
+    for more novel targets.
+  * About a fifth of high-similarity misses have the seed's exact formula: positional isomers
+    (acyl position on a sugar, aromatic substitution position) and E/Z variants. These are edit
+    types the generator lacks.
+
