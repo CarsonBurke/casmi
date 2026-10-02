@@ -74,9 +74,12 @@ def score_candidates(model, cfg: dict, cands: pl.DataFrame, queries: pl.DataFram
 
     def flush() -> None:
         a, b = pending[0][1], pending[-1][2]
-        fb = {k: v.to(device, non_blocking=True) for k, v in fps.gather(cand_mol[a:b]).items()}
+        # Each distinct molecule once, read in cache order: the cache is a multi-GB memory map, and
+        # gathering it in candidate order is random access (page faults without readahead).
+        uniq, inv = np.unique(cand_mol[a:b], return_inverse=True)
+        fb = {k: v.to(device, non_blocking=True) for k, v in fps.gather(uniq).items()}
         with torch.no_grad(), torch.autocast("cuda", dtype=amp_dtype()):
-            emb = model.mol(fb["fp_idx"], fb["fp_val"], fb["fp_off"]).float()
+            emb = model.mol(fb["fp_idx"], fb["fp_val"], fb["fp_off"]).float()[torch.from_numpy(inv).to(device)]
         for qid, lo, hi in pending:
             sc = scale * emb[lo - a : hi - a] @ spec_emb[spec_rows[qid]].T  # (n_cands, n_spectra)
             mean[lo:hi] = sc.mean(1)
