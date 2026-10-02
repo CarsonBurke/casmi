@@ -16,7 +16,7 @@ from pathlib import Path
 INPUT = Path(os.environ.get("CASMI_INPUT", "/kaggle/input"))
 WORK = Path(os.environ.get("CASMI_WORK", "/kaggle/working"))  # notebook output: submission.csv only
 TREE = Path(os.environ.get("CASMI_TREE", "/tmp/casmi"))  # code and intermediate data
-MODE = os.environ.get("CASMI_MODE", "prior")
+MODE = os.environ.get("CASMI_MODE", "ranker")
 
 
 def find(name: str) -> Path:

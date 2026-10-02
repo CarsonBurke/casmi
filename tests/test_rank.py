@@ -63,3 +63,15 @@ def test_merge_generated_marks_and_adds():
     assert out["is_true"].to_list() == [False, False, True]
     assert out.filter(pl.col("ik14") == "C")["query_mass"].item() == 46.04
     assert out.filter(pl.col("ik14") == "C")["edit_kind"].item() == "attach"
+
+
+def test_saved_boosters_predict_like_the_folds(tmp_path):
+    from casmi.rank import predict, save_boosters
+
+    cands, queries = _synthetic(n_q=120)
+    oof, boosters = fit_oof(cands, queries, folds=3, rounds=20, max_neg=None)
+    save_boosters(boosters, tmp_path)
+    s = predict(tmp_path, cands.drop("is_true"))
+    x, names = features(cands)
+    expect = np.mean([b.predict(x.select(names).to_numpy()) for b in boosters], 0)
+    assert np.allclose(s, expect)

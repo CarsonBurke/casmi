@@ -21,11 +21,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data/kaggle/assets"
 # Packages pinned to the versions the pipeline is developed with; the rest come from the Kaggle image.
-WHEELS = ("polars==1.44.2", "polars-runtime-32==1.44.2", "duckdb==1.5.6", "rdkit==2026.3.3")
-DATA = (  # repository-relative paths the test-time pipeline reads
+WHEELS = ("polars==1.44.2", "polars-runtime-32==1.44.2", "duckdb==1.5.6", "rdkit==2026.3.3", "ms-entropy==1.5.2",
+          "lightgbm==4.7.0")
+DATA = (  # repository-relative files and directories the test-time pipeline reads
     "data/db/structures.parquet",
     "data/corpus/structures.parquet",
-    "data/corpus/spectra_store/adducts.txt",
+    "data/corpus/spectra_store",
+    "data/models/inverse.pt",
+    "data/models/ranker_stage1",
 )
 
 
@@ -34,9 +37,12 @@ def main() -> None:
         shutil.rmtree(OUT)
     shutil.copytree(ROOT / "src/casmi", OUT / "src/casmi", ignore=shutil.ignore_patterns("__pycache__", "studies"))
     for rel in DATA:
-        dst = OUT / rel
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        os.link(ROOT / rel, dst)
+        src = ROOT / rel
+        for f in sorted(src.rglob("*")) if src.is_dir() else [src]:
+            if f.is_file():
+                dst = OUT / f.relative_to(ROOT)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                os.link(f.resolve(), dst)
     wheels = OUT / "wheels"
     wheels.mkdir()
     platforms = [a for p in ("manylinux_2_28_x86_64", "manylinux2014_x86_64") for a in ("--platform", p)]

@@ -67,30 +67,17 @@ def find_seeds(masses: pl.DataFrame, ppm: float, threads: int = 16) -> pl.DataFr
     """).pl()
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--queries", type=Path, default=ROOT / "data/splits/queries.parquet")
-    ap.add_argument("--spectra-meta", type=Path, default=ROOT / "data/corpus/spectra_store/meta.parquet")
-    ap.add_argument("--out", type=Path, default=ROOT / "data/eval/generated.parquet")
-    ap.add_argument("--ppm", type=float, default=10.0)
-    ap.add_argument("--workers", type=int, default=20)
-    args = ap.parse_args()
-
-    queries = pl.read_parquet(args.queries)
-    if "qid" not in queries.columns:
-        queries = queries.with_row_index("qid")
-    meta = pl.read_parquet(args.spectra_meta, columns=["adduct", "precursor_mz"])
-    masses = query_masses(queries, meta)
-    seeds = find_seeds(masses, args.ppm)
-    if "key" in queries.columns and "cls" in queries.columns:
-        # C3 simulation: the true structure is absent from every database, so it cannot be a seed.
-        truth = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["key", "train_ik14s"])
-        c3 = queries.filter(pl.col("cls") == "C3").select("qid", "key").join(truth, on="key").explode("train_ik14s")
-        seeds = seeds.join(c3.select("qid", pl.col("train_ik14s").alias("seed_ik14")), on=["qid", "seed_ik14"], how="anti")
+def generate(masses: pl.DataFrame, ppm: float, workers: int, exclude_seeds: pl.DataFrame | None = None) -> pl.DataFrame:
+    """Edit products for every query of `masses` (qid, query_mass), one row per (qid, product), with
+    seed provenance, standard ik14, formula and mass. `exclude_seeds` (qid, seed_ik14) are never used
+    as seeds (the eval's C3 simulation)."""
+    seeds = find_seeds(masses, ppm)
+    if exclude_seeds is not None:
+        seeds = seeds.join(exclude_seeds, on=["qid", "seed_ik14"], how="anti")
     print(f"seeds: {seeds.height} (qid, edit, seed) rows over {seeds['qid'].n_unique()} queries", flush=True)
 
     tasks = seeds.select("seed_smiles", "edit").unique()
-    with mp.Pool(args.workers) as pool:
+    with mp.Pool(workers) as pool:
         results = list(tqdm(pool.imap(_work, tasks.iter_rows(), chunksize=64), total=tasks.height, desc="edits"))
     failed = sum(p is None for _, p in results)
     print(f"edits: {tasks.height} (seed, edit) tasks, {failed} rejected by RDKit", flush=True)
@@ -107,17 +94,41 @@ def main() -> None:
         pl.col("seed_organisms").first(), pl.col("seed_literature").first(), pl.len().alias("n_routes"),
     )
     uniq = gen.select("smiles").unique()["smiles"].to_list()
-    with mp.Pool(args.workers) as pool:
+    with mp.Pool(workers) as pool:
         ids = list(tqdm(pool.imap(_identity, uniq, chunksize=256), total=len(uniq), desc="inchikeys"))
     ident = pl.DataFrame(
         {"smiles": uniq, "ik14": [i[0] for i in ids], "formula": [i[1] for i in ids], "mono": [i[2] for i in ids]},
         schema={"smiles": pl.String, "ik14": pl.String, "formula": pl.String, "mono": pl.Float64},
     )
-    gen = gen.join(ident, on="smiles").filter(pl.col("ik14").is_not_null())
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    gen.sort("qid").write_parquet(args.out)
+    gen = gen.join(ident, on="smiles").filter(pl.col("ik14").is_not_null()).sort("qid")
     per_q = gen.group_by("qid").len()["len"]
-    print(f"generated {gen.height} products, {len(uniq)} unique; per query median {per_q.median()} max {per_q.max()}")
+    print(f"generated {gen.height} products, {len(uniq)} unique; per query median {per_q.median()} max {per_q.max()}",
+          flush=True)
+    return gen
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--queries", type=Path, default=ROOT / "data/splits/queries.parquet")
+    ap.add_argument("--spectra-meta", type=Path, default=ROOT / "data/corpus/spectra_store/meta.parquet")
+    ap.add_argument("--out", type=Path, default=ROOT / "data/eval/generated.parquet")
+    ap.add_argument("--ppm", type=float, default=10.0)
+    ap.add_argument("--workers", type=int, default=20)
+    args = ap.parse_args()
+
+    queries = pl.read_parquet(args.queries)
+    if "qid" not in queries.columns:
+        queries = queries.with_row_index("qid")
+    meta = pl.read_parquet(args.spectra_meta, columns=["adduct", "precursor_mz"])
+    exclude = None
+    if "key" in queries.columns and "cls" in queries.columns:
+        # C3 simulation: the true structure is absent from every database, so it cannot be a seed.
+        truth = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["key", "train_ik14s"])
+        c3 = queries.filter(pl.col("cls") == "C3").select("qid", "key").join(truth, on="key").explode("train_ik14s")
+        exclude = c3.select("qid", pl.col("train_ik14s").alias("seed_ik14"))
+    gen = generate(query_masses(queries, meta), args.ppm, args.workers, exclude)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    gen.write_parquet(args.out)
     if "key" in queries.columns:
         truth = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["key", "train_ik14s"])
         t = queries.select("qid", "pool", "cls", "key").join(truth, on="key").explode("train_ik14s")

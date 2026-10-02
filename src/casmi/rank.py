@@ -170,6 +170,27 @@ def fit_oof(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rounds: 
     return oof, boosters
 
 
+def save_boosters(boosters: list[lgb.Booster], out: Path) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    for f in out.glob("fold*.txt"):
+        f.unlink()
+    for i, b in enumerate(boosters):
+        b.save_model(out / f"fold{i}.txt")
+
+
+def predict(model_dir: Path, cands: pl.DataFrame) -> np.ndarray:
+    """Test-time score: the mean of the fold boosters' predictions (each was trained on 4/5 of the
+    eval queries; averaging them is a bagged ensemble)."""
+    boosters = [lgb.Booster(model_file=str(f)) for f in sorted(model_dir.glob("fold*.txt"))]
+    assert boosters, f"no boosters in {model_dir}"
+    x, names = features(cands)
+    expected = boosters[0].feature_name()
+    missing = set(expected) - set(names)
+    assert not missing, f"features missing at test time: {sorted(missing)}"
+    m = x.select(expected).to_numpy()
+    return np.mean([b.predict(m) for b in boosters], 0)
+
+
 def importance(boosters: list[lgb.Booster]) -> pl.DataFrame:
     names = boosters[0].feature_name()
     gain = np.mean([b.feature_importance("gain") for b in boosters], 0)
@@ -185,6 +206,7 @@ def main() -> None:
     ap.add_argument("--folds", type=int, default=5)
     ap.add_argument("--rounds", type=int, default=600)
     ap.add_argument("--max-neg", type=int, default=2000)
+    ap.add_argument("--model-out", type=Path, default=None, help="directory for the fold boosters (test-time model)")
     args = ap.parse_args()
 
     queries = pl.read_parquet(args.queries)
@@ -198,6 +220,8 @@ def main() -> None:
     cands = cands.sort("qid", "ik14")
 
     oof, boosters = fit_oof(cands, queries, args.folds, args.rounds, max_neg=args.max_neg)
+    if args.model_out is not None:
+        save_boosters(boosters, args.model_out)
     cands = cands.with_columns(pl.Series("rank_score", oof))
     cands = cands.with_columns(prior_score().alias("prior"))
     for name, score in (("prior", "prior"), ("ranker", "rank_score")):
