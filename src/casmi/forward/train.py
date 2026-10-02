@@ -57,14 +57,16 @@ class TrainConfig:
     optimizer: str = "muon"
     muon_lr: float = 0.02
     muon_wd: float = 0.05  # normuon only: decoupled, lr-scaled, cautious
-    # > 0: also evaluate an exponential moving average of the weights; the better of the two is kept.
-    ema_decay: float = 0.999
-    warmup_steps: int = 2000
+    # Durations in epochs, so the schedule does not depend on the batch size.
+    # > 0: also evaluate an exponential moving average of the weights over about this many epochs; the
+    # better of the two is kept.
+    ema_epochs: float = 0.5
+    warmup_epochs: float = 1.0
     min_lr_frac: float = 0.05
     spectra_per_mol: int = 4
     # Static batch shape (BatchShape.fit): pairs per batch; every other dimension at this quantile of
     # pair-budgeted batches; token rows and fragment chunks; edge capacity per peak.
-    pair_budget: int = 400_000
+    pair_budget: int = 1_900_000  # ~13.9 GiB peak (6.8 GiB per million pairs): the old step's 11.7 GiB plus ~2 GB
     shape_quantile: float = 0.99
     row_len: int = 256
     chunk_len: int = 256
@@ -74,7 +76,7 @@ class TrainConfig:
     max_abs_ppm: float = 20.0
     min_peaks: int = 2
     high_res_only: bool = True
-    eval_every: int = 1000
+    eval_every_epochs: float = 0.5
     workers: int = 14
     seed: int = 0
     compile_mode: str = "default"
@@ -210,10 +212,10 @@ def make_loader(sampler: MoleculeBatchSampler, store, collator, workers: int) ->
     )
 
 
-def lr_at(step: int, total: int, cfg: TrainConfig) -> float:
-    if step < cfg.warmup_steps:
-        return cfg.lr * (step + 1) / cfg.warmup_steps
-    t = min(1.0, (step - cfg.warmup_steps) / max(1, total - cfg.warmup_steps))
+def lr_at(step: int, total: int, warmup: int, cfg: TrainConfig) -> float:
+    if step < warmup:
+        return cfg.lr * (step + 1) / warmup
+    t = min(1.0, (step - warmup) / max(1, total - warmup))
     return cfg.lr * (cfg.min_lr_frac + (1 - cfg.min_lr_frac) * 0.5 * (1 + math.cos(math.pi * t)))
 
 
@@ -265,6 +267,10 @@ def make_optimizers(model: ForwardModel, cfg: TrainConfig) -> list[torch.optim.O
         raise ValueError(f"unknown optimizer {cfg.optimizer}")
     device_lrs(opts)
     return opts
+
+
+def ema_decay(cfg: TrainConfig, steps_per_epoch: int) -> float:
+    return 1 - 1 / max(1.0, cfg.ema_epochs * steps_per_epoch)
 
 
 class EMA:
@@ -359,7 +365,9 @@ def main(argv: list[str] | None = None) -> None:
 
     model = ForwardModel(cfg.model).to(device)
     opts = make_optimizers(model, cfg)
-    ema = EMA(list(model.parameters()), cfg.ema_decay) if cfg.ema_decay > 0 else None
+    ema = EMA(list(model.parameters()), ema_decay(cfg, steps_per_epoch)) if cfg.ema_epochs > 0 else None
+    warmup = max(1, round(cfg.warmup_epochs * steps_per_epoch))
+    eval_every = max(1, round(cfg.eval_every_epochs * steps_per_epoch))
     metrics_spec = {"val_ll": MetricSpec("max", cfg.cull_min_delta)}
     if ema is not None:
         metrics_spec["ema_val_ll"] = MetricSpec("max", cfg.cull_min_delta)
@@ -407,7 +415,7 @@ def main(argv: list[str] | None = None) -> None:
             for k, part in enumerate(parts):
                 if k < in_part:  # trained before the checkpoint this run resumed from
                     continue
-                scale = lr_at(step, total, cfg) / cfg.lr
+                scale = lr_at(step, total, warmup, cfg) / cfg.lr
                 set_lr_scale(opts, scale)
                 train_step(part["buf"])
                 seen += part["n_spectra"]
@@ -433,7 +441,7 @@ def main(argv: list[str] | None = None) -> None:
                     if step % 1000 == 0:
                         print(f"step {step} nll {nll / n:.4f} {seen / dt:.0f} spectra/s {100 / dt:.1f} steps/s", flush=True)
                     seen, t0 = 0, time.time()
-                evaluating = step % cfg.eval_every == 0 or step == total
+                evaluating = step % eval_every == 0 or step == total
                 if evaluating:
                     metrics = evaluate(eval_forward, val_loader)
                     candidates = [("raw", metrics["val_ll"], model.state_dict())]

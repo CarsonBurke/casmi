@@ -29,6 +29,7 @@ from casmi.forward.train import (
     StoreCollator,
     TrainConfig,
     eligible_spectra,
+    ema_decay,
     fit_shape,
     group_by_mol,
     make_loader,
@@ -100,7 +101,7 @@ def main() -> None:
     model = ForwardModel(cfg.model).to(device)
     opts = make_optimizers(model, cfg)
     set_lr_scale(opts, 0.1)
-    ema = EMA(list(model.parameters()), cfg.ema_decay) if cfg.ema_decay > 0 else None
+    ema = EMA(list(model.parameters()), ema_decay(cfg, len(sampler.batches()))) if cfg.ema_epochs > 0 else None
     fwd = compile_forward(model, cfg.compile_mode)
     step = TrainStep(model, fwd, opts, ema, StaticBatch(shape, device), float(np.mean([p["n_spectra"] for p in held])))
     torch.cuda.reset_peak_memory_stats()
