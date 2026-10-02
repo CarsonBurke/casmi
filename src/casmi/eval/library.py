@@ -70,3 +70,27 @@ def library_features(cands: pl.DataFrame, queries: pl.DataFrame, qstore: Spectru
     return cands.select("qid", "ik14").join(feats, on=["qid", "ik14"], how="left").join(n, on=["qid", "ik14"], how="left").with_columns(
         pl.col("lib_n").fill_null(0)
     )
+
+
+def main() -> None:
+    """Library features for the eval pool, with the eval's withheld spectra and molecules removed."""
+    import argparse
+
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--pool", type=Path, default=ROOT / "data/eval/pool.parquet")
+    ap.add_argument("--queries", type=Path, default=ROOT / "data/splits/queries.parquet")
+    ap.add_argument("--out", type=Path, default=ROOT / "data/eval/scores/library.parquet")
+    args = ap.parse_args()
+    cands = pl.scan_parquet(args.pool).filter(pl.col("in_library")).select("qid", "ik14", "lib_mol_id").collect()
+    queries = pl.read_parquet(args.queries).with_row_index("qid").select("qid", "spectra")
+    corpus = SpectrumStore()
+    feats = library_features(cands, queries, corpus, corpus,
+                             np.load(ROOT / "data/splits/train_excluded_spectra.npy"),
+                             np.load(ROOT / "data/splits/train_excluded_mols.npy"))
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    feats.write_parquet(args.out)
+    print(f"library features: {feats.height} candidate rows, {feats['lib_sim_max'].is_not_null().sum()} with a match")
+
+
+if __name__ == "__main__":
+    main()

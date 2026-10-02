@@ -291,6 +291,18 @@ def main(argv: list[str] | None = None) -> None:
             loss = -out["spec_ll"].sum() / spectra_per_batch
             opt.zero_grad(set_to_none=True)
             loss.backward()
+            if (step + 1) % 100 == 0:
+                # Diagnostics before clipping: which part of the model carries the gradient.
+                for name, mod in model.named_children():
+                    grads = [p.grad for p in mod.parameters() if p.grad is not None]
+                    if grads:
+                        writer.add_scalar(f"grad/{name}", torch.linalg.vector_norm(torch.stack([torch.linalg.vector_norm(g) for g in grads])).item(), step + 1)
+                for name in ("offset_ppm", "log_sigma_ppm", "log_sigma_abs"):
+                    writer.add_scalar(f"grad/{name}", getattr(model, name).grad.norm().item(), step + 1)
+                gap = out["noise_gap"]
+                writer.add_scalar("diag/noise_gap_mean", gap.mean().item(), step + 1)
+                writer.add_scalar("diag/noise_gap_max", gap.max().item(), step + 1)
+                writer.add_scalar("diag/logit_absmax", out["logit_absmax"].item(), step + 1)
             gn = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
             acc_loss += -out["spec_ll"].detach().mean()

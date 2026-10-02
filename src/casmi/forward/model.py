@@ -245,4 +245,5 @@ class ForwardModel(nn.Module):
         w = batch["peak_w"]
         spec_ll = torch.zeros(S, device=w.device).index_add_(0, peak_spec, w * peak_ll)
         explained = torch.zeros(S, device=w.device).index_add_(0, peak_spec, w * torch.sigmoid(peak_items - peak_noise))
-        return {"spec_ll": spec_ll, "explained": explained, "log_noise": log_noise, "log_item": log_item}
+        return {"spec_ll": spec_ll, "explained": explained, "log_noise": log_noise, "log_item": log_item,
+                "noise_gap": (noise - spec_lse).detach(), "logit_absmax": logits.detach().abs().amax()}
