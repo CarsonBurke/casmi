@@ -4,8 +4,8 @@ __pycache__/
 .ruff_cache/
 .pytest_cache/
 .worktrees/
-data/
-runs/
-artifacts/
+/data/
+/runs/
+/artifacts/
 *.ckpt
 *.pt
