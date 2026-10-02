@@ -13,6 +13,7 @@ import polars as pl
 import torch
 from tqdm import tqdm
 
+from casmi.device import amp_dtype
 from casmi.inverse.data import FingerprintStore, build_fp_store, collate_spectra
 from casmi.inverse.model import InverseConfig, InverseModel
 from casmi.spectra import SpectrumStore
@@ -32,7 +33,7 @@ def embed_molecules(model, fps: FingerprintStore, device, chunk: int = 16384) ->
     out = []
     for a in range(0, len(fps), chunk):
         b = {k: v.to(device, non_blocking=True) for k, v in fps.batch(a, min(a + chunk, len(fps))).items()}
-        with torch.autocast("cuda", dtype=torch.bfloat16):
+        with torch.autocast("cuda", dtype=amp_dtype()):
             out.append(model.mol(b["fp_idx"], b["fp_val"], b["fp_off"]))
     return torch.cat(out).float()
 
@@ -42,7 +43,7 @@ def embed_spectra(model, spectra: SpectrumStore, ids: np.ndarray, max_peaks: int
     out = []
     for a in range(0, len(ids), chunk):
         b = {k: v.to(device) for k, v in collate_spectra(spectra, ids[a : a + chunk].tolist(), max_peaks).items()}
-        with torch.autocast("cuda", dtype=torch.bfloat16):
+        with torch.autocast("cuda", dtype=amp_dtype()):
             out.append(model.spec(b).float())
     return torch.cat(out)
 
@@ -77,7 +78,7 @@ def score_candidates(model, cfg: dict, cands: pl.DataFrame, queries: pl.DataFram
     def flush() -> None:
         a, b = pending[0][1], pending[-1][2]
         fb = {k: v.to(device, non_blocking=True) for k, v in fps.gather(cand_mol[a:b]).items()}
-        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+        with torch.no_grad(), torch.autocast("cuda", dtype=amp_dtype()):
             emb = model.mol(fb["fp_idx"], fb["fp_val"], fb["fp_off"]).float()
         for qid, lo, hi in pending:
             sc = scale * emb[lo - a : hi - a] @ spec_emb[spec_rows[qid]].T  # (n_cands, n_spectra)

@@ -14,6 +14,7 @@ import polars as pl
 import torch
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
+from casmi.device import amp_dtype
 from casmi.forward.data import Collator, MoleculeSource
 from casmi.forward.model import ForwardConfig, ForwardModel
 from casmi.molstore import MolStore, build_store
@@ -76,7 +77,7 @@ def score_items(model, store, collator, items, pair_budget=400_000, slot_budget=
     for batch in loader:
         item = batch.pop("item").to(device)
         batch = {k: v.to(device, non_blocking=True) if isinstance(v, torch.Tensor) else v for k, v in batch.items()}
-        with torch.autocast("cuda", dtype=torch.bfloat16):
+        with torch.autocast("cuda", dtype=amp_dtype()):
             out = fwd(batch)
         owner = item[batch["spec_mol"]]
         ll.index_add_(0, owner, out["spec_ll"].double())
