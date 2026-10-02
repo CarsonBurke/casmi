@@ -131,7 +131,7 @@ def main() -> None:
     """)
 
     print("union")
-    con.execute(f"""
+    con.execute("""
         CREATE OR REPLACE TABLE db AS
         SELECT coalesce(p.ik14, c.ik14, l.ik14) AS ik14,
                coalesce(p.smiles, c.smiles, l.smiles) AS smiles,
