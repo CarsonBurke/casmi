@@ -2,7 +2,8 @@
 convert the (hidden, at scoring time) test set and write /kaggle/working/submission.csv.
 
 Inputs are found by file name anywhere under the input root, since mount paths differ between
-competition and dataset versions. CASMI_INPUT / CASMI_WORK override the roots for local testing.
+competition and dataset versions. CASMI_INPUT / CASMI_WORK / CASMI_TREE override the roots for
+local testing.
 """
 
 import glob
@@ -13,7 +14,8 @@ import sys
 from pathlib import Path
 
 INPUT = Path(os.environ.get("CASMI_INPUT", "/kaggle/input"))
-WORK = Path(os.environ.get("CASMI_WORK", "/kaggle/working"))
+WORK = Path(os.environ.get("CASMI_WORK", "/kaggle/working"))  # notebook output: submission.csv only
+TREE = Path(os.environ.get("CASMI_TREE", "/tmp/casmi"))  # code and intermediate data
 MODE = os.environ.get("CASMI_MODE", "prior")
 
 
@@ -29,7 +31,7 @@ def main() -> None:
     wheels = sorted(glob.glob(f"{assets}/wheels/*.whl"))
     subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "-q", *wheels], check=True)
 
-    tree = WORK / "casmi"
+    tree = TREE
     shutil.copytree(assets / "src", tree / "src", dirs_exist_ok=True)
     for f in (assets / "data").rglob("*"):
         if f.is_file():
