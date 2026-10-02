@@ -141,9 +141,9 @@ def _search_chunk(path: Path, precursors: list[float], peaks: list[np.ndarray], 
             continue
         sim = core.search_hybrid(precursor_mz=p, peaks=pk, ms2_tolerance_in_da=TOL_DA)
         top = np.flatnonzero(sim > 0)  # nearly all library spectra share nothing with the query
-        if len(top) > k_spectra:
-            top = top[np.argpartition(-sim[top], k_spectra - 1)[:k_spectra]]
-        top = top[np.lexsort((top, -sim[top]))]  # by similarity, ties by library order
+        if len(top) > k_spectra:  # keep everything tied with the k-th so the cut below is deterministic
+            top = top[sim[top] >= -np.partition(-sim[top], k_spectra - 1)[k_spectra - 1]]
+        top = top[np.lexsort((top, -sim[top]))][:k_spectra]  # by similarity, ties by library order
         m, s = mols[top], sim[top]
         keep = m != exclude[i]
         m, s = m[keep], s[keep]
