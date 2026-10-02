@@ -25,6 +25,7 @@ from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 from torch.utils.tensorboard import SummaryWriter
 
 from casmi.autocull import AutoCullHook, MetricSpec
+from casmi.checkpoint import Checkpointer, save_atomic
 from casmi.config import parse_config
 from casmi.device import compile_dynamic
 from casmi.inverse.data import FingerprintStore, collate_fingerprints, collate_spectra, key_hash
@@ -55,6 +56,7 @@ class InverseTrainConfig:
     workers: int = 12
     seed: int = 0
     compile: bool = True
+    checkpoint_minutes: float = 5.0  # resumable last.pt at least this often (and at every evaluation)
     cull_warmup: int = 5
     cull_patience: int = 8
 
@@ -202,6 +204,10 @@ def main(argv: list[str] | None = None) -> None:
         step, best, ds.epoch, in_epoch = state["step"], state["best"], state["epoch"], state["in_epoch"]
         torch.set_rng_state(state["rng_cpu"])
         torch.cuda.set_rng_state(state["rng_cuda"])
+    checkpointer = Checkpointer(ckpt, lambda: {
+        "model": model.state_dict(), "opt": opt.state_dict(), "hook": hook.state_dict(), "step": step, "best": best,
+        "epoch": ds.epoch, "in_epoch": in_epoch, "rng_cpu": torch.get_rng_state(), "rng_cuda": torch.cuda.get_rng_state(),
+        "config": asdict(cfg)}, cfg.checkpoint_minutes)
     writer = SummaryWriter(run / "tb")
     if step == 0:
         writer.add_text("config", f"```\n{json.dumps(asdict(cfg), indent=2)}\n```")
@@ -242,7 +248,8 @@ def main(argv: list[str] | None = None) -> None:
                 acc_loss.zero_()
                 acc_acc.zero_()
                 acc_n, t0 = 0, time.time()
-            if step % cfg.eval_every == 0 or step == total:
+            evaluating = step % cfg.eval_every == 0 or step == total
+            if evaluating:
                 model.eval()
                 metrics = isomer_eval(spec_fn, mol_fn, model.scale(), val, spectra.mol_id, mols, spectra, cfg, device)
                 model.train()
@@ -253,15 +260,12 @@ def main(argv: list[str] | None = None) -> None:
                 decision = hook(val_isomer_mrr=metrics["val_isomer_mrr"], val_isomer_ce=metrics["val_isomer_ce"])
                 if metrics["val_isomer_mrr"] > best:
                     best = metrics["val_isomer_mrr"]
-                    torch.save({"model": model.state_dict(), "config": asdict(cfg), "step": step}, run / "best.pt")
-                torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "hook": hook.state_dict(),
-                            "step": step, "best": best, "epoch": ds.epoch, "in_epoch": in_epoch,
-                            "rng_cpu": torch.get_rng_state(), "rng_cuda": torch.cuda.get_rng_state(),
-                            "config": asdict(cfg)}, ckpt)
-                if decision.should_cull:
-                    print(f"AUTOCULL step {step}: {decision.reason}", flush=True)
-                    writer.close()
-                    sys.exit(AUTOCULL_EXIT)
+                    save_atomic({"model": model.state_dict(), "config": asdict(cfg), "step": step}, run / "best.pt")
+            checkpointer.maybe_save(force=evaluating)
+            if evaluating and decision.should_cull:
+                print(f"AUTOCULL step {step}: {decision.reason}", flush=True)
+                writer.close()
+                sys.exit(AUTOCULL_EXIT)
             if step >= total:
                 break
         else:

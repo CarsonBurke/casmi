@@ -22,6 +22,7 @@ from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
 
 from casmi.autocull import AutoCullHook, MetricSpec
+from casmi.checkpoint import Checkpointer, save_atomic
 from casmi.config import parse_config
 from casmi.data.domains import DOMAIN_INDEX
 from casmi.device import compile_dynamic
@@ -64,6 +65,7 @@ class TrainConfig:
     workers: int = 14
     seed: int = 0
     compile: bool = True
+    checkpoint_minutes: float = 5.0  # resumable last.pt at least this often (and at every evaluation)
     cull_warmup: int = 6
     cull_patience: int = 8
     cull_min_delta: float = 0.005
@@ -341,6 +343,11 @@ def main(argv: list[str] | None = None) -> None:
         step, best, sampler.epoch, in_epoch = state["step"], state["best"], state["epoch"], state["in_epoch"]
         torch.set_rng_state(state["rng_cpu"])
         torch.cuda.set_rng_state(state["rng_cuda"])
+    checkpointer = Checkpointer(ckpt, lambda: {
+        "model": model.state_dict(), "opt": [opt.state_dict() for opt in opts], "hook": hook.state_dict(),
+        "ema": ema.state_dict() if ema is not None else None, "step": step, "best": best, "epoch": sampler.epoch,
+        "in_epoch": in_epoch, "rng_cpu": torch.get_rng_state(), "rng_cuda": torch.cuda.get_rng_state(),
+        "config": asdict(cfg)}, cfg.checkpoint_minutes)
     writer = SummaryWriter(run / "tb")
     if step == 0:
         writer.add_text("config", f"```\n{json.dumps(asdict(cfg), indent=2)}\n```")
@@ -400,7 +407,8 @@ def main(argv: list[str] | None = None) -> None:
                     print(f"step {step} nll {(acc_loss / acc_n).item():.4f} {seen / dt:.0f} spectra/s", flush=True)
                 acc_loss.zero_()
                 acc_n, seen, t0 = 0, 0, time.time()
-            if step % cfg.eval_every == 0 or step == total:
+            evaluating = step % cfg.eval_every == 0 or step == total
+            if evaluating:
                 metrics = evaluate(fwd, val_loader, device)
                 candidates = [("raw", metrics["val_ll"], model.state_dict())]
                 if ema is not None:
@@ -416,16 +424,12 @@ def main(argv: list[str] | None = None) -> None:
                 kind, val, weights = max(candidates, key=lambda c: c[1])
                 if val > best:
                     best = val
-                    torch.save({"model": weights, "config": asdict(cfg), "step": step, "weights": kind}, run / "best.pt")
-                torch.save({"model": model.state_dict(), "opt": [opt.state_dict() for opt in opts], "hook": hook.state_dict(),
-                            "ema": ema.state_dict() if ema is not None else None,
-                            "step": step, "best": best, "epoch": sampler.epoch, "in_epoch": in_epoch,
-                            "rng_cpu": torch.get_rng_state(), "rng_cuda": torch.cuda.get_rng_state(),
-                            "config": asdict(cfg)}, ckpt)
-                if decision.should_cull:
-                    print(f"AUTOCULL step {step}: {decision.reason}", flush=True)
-                    writer.close()
-                    sys.exit(AUTOCULL_EXIT)
+                    save_atomic({"model": weights, "config": asdict(cfg), "step": step, "weights": kind}, run / "best.pt")
+            checkpointer.maybe_save(force=evaluating)
+            if evaluating and decision.should_cull:
+                print(f"AUTOCULL step {step}: {decision.reason}", flush=True)
+                writer.close()
+                sys.exit(AUTOCULL_EXIT)
             if step >= total:
                 break
         else:
