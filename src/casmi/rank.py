@@ -12,8 +12,9 @@ structure, and isomer-level evidence should be read relative to it).
 
 Training uses the eval queries with GroupKFold by query; reported numbers are out-of-fold.
 The candidate pool (retrieved plus generated, `casmi.eval.pool`) is built once. Queries
-are weighted as in the headline (`casmi.eval.report.query_weights`): class mix per (pool, class)
-cell, C2 queries reweighted toward the literature profile of structures without public spectra.
+are weighted as in the headline (`casmi.eval.report.query_weights`): pool-balanced within each class,
+classes at the test mix, C2 queries reweighted toward the literature profile of structures without
+public spectra.
 
     uv run python -m casmi.rank --scores data/eval/scores/inv_base.parquet --out data/eval/ranked.parquet
 """

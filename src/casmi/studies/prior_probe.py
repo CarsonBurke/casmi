@@ -2,9 +2,10 @@
 
 The probe ranks candidates by database popularity alone and leaves queries with a near-identical
 library spectrum (likely class 1) unanswered. On the eval pools it is simulated exactly, with the
-library restricted as in the eval (withheld spectra and molecules removed). The prediction is
-reported per pool and C2 obscurity level (`casmi.eval.report`): comparing the leaderboard result with
-this table calibrates how well studied the hidden class-2 structures are.
+eval library (`casmi.eval.library.eval_library`: withheld spectra and molecules, and mirrors of C1
+query spectra, removed). The prediction is the headline per C2 obscurity level (`casmi.eval.report`):
+comparing the leaderboard result with this table calibrates how well studied the hidden class-2
+structures are.
 
     uv run python -m casmi.studies.prior_probe
 """
@@ -17,6 +18,7 @@ import numpy as np
 import polars as pl
 
 from casmi.data.splits import CLASS_MIX
+from casmi.eval.library import eval_library
 from casmi.eval.report import query_weights, true_ranks, truth_literature
 from casmi.metric import MAX_RANK
 from casmi.rank import prior_score
@@ -35,9 +37,8 @@ def main() -> None:
              .select("qid", "is_true", "pc_literature", "pc_patents", "pc_synonyms").collect()
              .join(queries.select("qid"), on="qid").with_columns(prior_score().alias("s")))
     corpus = SpectrumStore()
-    usable = np.ones(len(corpus), bool)
-    usable[np.load(ROOT / "data/splits/train_excluded_spectra.npy")] = False
-    usable &= ~np.isin(corpus.mol_id, np.load(ROOT / "data/splits/train_excluded_mols.npy"))
+    usable = eval_library(corpus, queries, np.load(ROOT / "data/splits/train_excluded_spectra.npy"),
+                          np.load(ROOT / "data/splits/train_excluded_mols.npy"))
     structures = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "mass"])
     lib = best_library_similarity(queries, corpus, corpus, usable, structures)
 
@@ -50,12 +51,11 @@ def main() -> None:
         g = rr.with_columns(rr=pl.col("rr") * (pl.col("sim") < gate if gate is not None else pl.lit(True)))
         answered = {c: g.filter(pl.col("cls") == c)["sim"].lt(gate if gate is not None else 2.0).mean() for c in CLASS_MIX}
         for a in OBSCURITY:
-            w = query_weights(queries, lit, a, pools={"np": 1.0, "pub": 1.0})
-            s = g.join(w, on="qid").group_by("pool").agg((pl.col("w") * pl.col("rr")).sum().alias("lb"))
-            rows.append({"gate": gate, "obscurity": a, **dict(s.iter_rows()),
+            lb = g.join(query_weights(queries, lit, a), on="qid").select((pl.col("w") * pl.col("rr")).sum()).item()
+            rows.append({"gate": gate, "obscurity": a, "lb": lb,
                          **{f"answered_{c}": v for c, v in answered.items()}})
     pl.Config.set_tbl_rows(40)
-    print("predicted probe score (class-mix-weighted MRR; unanswered queries score 0):")
+    print("predicted probe score (headline over np and pub; unanswered queries score 0):")
     print(pl.DataFrame(rows))
 
 

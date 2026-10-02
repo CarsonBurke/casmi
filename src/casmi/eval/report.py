@@ -1,14 +1,23 @@
 """Ranking metrics for candidate tables: MRR@25 per pool and class, and the class-mix headline.
 
-Query weights. Each (pool, class) cell carries its pool's weight times the test class share. Within
-a C2 cell, queries are also reweighted by the truth's literature count. A test C2 structure has no
-public spectra by definition, and such structures are far less studied than eval C2 truths, which are
-simulated by withholding the spectra of structures that have them. Among COCONUT/LOTUS structures
-with no library spectra, literature counts are 0 / 1-2 / 3-9 / 10-99 / 100+ in 47 / 24 / 21 / 8 / 1 %
-of cases. Eval C2 truths have median counts of 6 (`pub`) and ~500 (`np`), so a popularity prior looks
-far stronger on the eval than it can be on the test. `c2_obscurity` = a moves each C2 cell's
-literature-bin distribution a fraction a of the way toward that no-spectra distribution
-(importance weight 1 - a + a * target / cell share).
+Query weights. Every query starts with its pool's weight shared equally within its (pool, class)
+cell, and each class is then scaled to its test share, so the headline is a class-mix-weighted MRR
+over pool-balanced queries. C2 queries are also reweighted by the truth's literature count. A test
+C2 structure has no public spectra by definition, and such structures are far less studied than
+eval C2 truths, which are simulated by withholding the spectra of structures that have them. Among
+COCONUT/LOTUS structures with no library spectra, literature counts are 0 / 1-2 / 3-9 / 10-99 / 100+
+in 47 / 24 / 21 / 8 / 1 % of cases. Eval C2 truths have median counts of 6 (`pub`) and ~500 (`np`),
+so a popularity prior looks far stronger on the eval than it can be on the test. `c2_obscurity` = a
+moves the C2 literature-bin distribution a fraction a of the way toward that no-spectra
+distribution (importance weight 1 - a + a * target / share).
+
+The bin shares are those of the pool-balanced C2 queries of all pools together, not per pool. The
+`np` pool has no C2 truth with fewer than 3 papers, so per-pool importance weights would hand the
+70 % of the target in those bins to the `np` cell's 2 least-studied queries (effective sample size
+4 of 113). Pooled, the obscure bins are represented by the pools that do sample them (`pub`, and
+`e180` in training), which assumes that how a method fares on an obscure structure does not depend
+on the pool. The other C2 queries of a pool lose weight accordingly, so C2 is not pool-balanced at
+a > 0.
 """
 
 from __future__ import annotations
@@ -36,27 +45,23 @@ def truth_literature(cands: pl.DataFrame) -> pl.DataFrame:
 
 def query_weights(queries: pl.DataFrame, truth_lit: pl.DataFrame | None = None, c2_obscurity: float = C2_OBSCURITY,
                   pools: dict[str, float] = HEADLINE_POOLS) -> pl.DataFrame:
-    """(qid, w) for queries in `pools`; weights sum to pool weight x class share per (pool, class) cell.
+    """(qid, w) for queries in `pools`; each class's weights sum to its test share (see module docstring).
 
-    C2 queries are importance-weighted by their truth's literature bin (see module docstring); queries
-    whose truth is not among the candidates (unknown literature) keep weight 1 within the cell.
+    C2 queries are importance-weighted by their truth's literature bin, with bin shares pooled across
+    pools; queries whose truth is not among the candidates (unknown literature) keep their weight.
     """
     q = queries.filter(pl.col("pool").is_in(list(pools))).select("qid", "pool", "cls")
     q = q.join(truth_lit, on="qid", how="left") if truth_lit is not None else q.with_columns(truth_lit=pl.lit(None, pl.Float64))
     b = pl.col("truth_lit").cut(list(LIT_EDGES[1:]), labels=[str(i) for i in range(len(LIT_EDGES))], left_closed=True)
-    q = q.with_columns(bin=b.cast(pl.String).cast(pl.Int32))
-    target = pl.Series(NO_SPECTRA_LIT_SHARE)
-    share = pl.len().over("pool", "cls", "bin") / pl.col("bin").count().over("pool", "cls")
-    iw = (pl.when((pl.col("cls") == "C2") & pl.col("bin").is_not_null())
-          .then(1 - c2_obscurity + c2_obscurity * pl.col("bin").replace_strict(dict(enumerate(target)), default=0.0) / share)
-          .otherwise(1.0))
-    q = q.with_columns(iw=iw)
-    return q.select(
-        "qid",
-        (pl.col("pool").replace_strict(pools, return_dtype=pl.Float64)
-         * pl.col("cls").replace_strict(CLASS_MIX, return_dtype=pl.Float64)
-         * pl.col("iw") / pl.col("iw").sum().over("pool", "cls")).alias("w"),
-    )
+    q = q.with_columns(bin=b.cast(pl.String).cast(pl.Int32),
+                       base=pl.col("pool").replace_strict(pools, return_dtype=pl.Float64) / pl.len().over("pool", "cls"))
+    known = pl.col("bin").is_not_null()
+    share = pl.col("base").sum().over("cls", "bin") / pl.when(known).then(pl.col("base")).sum().over("cls")
+    target = pl.col("bin").replace_strict(dict(enumerate(NO_SPECTRA_LIT_SHARE)), default=0.0)
+    iw = pl.when((pl.col("cls") == "C2") & known).then(1 - c2_obscurity + c2_obscurity * target / share).otherwise(1.0)
+    q = q.with_columns(w=pl.col("base") * iw)
+    return q.select("qid", (pl.col("cls").replace_strict(CLASS_MIX, return_dtype=pl.Float64)
+                            * pl.col("w") / pl.col("w").sum().over("cls")).alias("w"))
 
 
 def true_ranks(cands: pl.DataFrame, score: str | pl.Expr) -> pl.DataFrame:
@@ -82,10 +87,13 @@ def report(cands: pl.DataFrame, queries: pl.DataFrame, score: str | pl.Expr,
     """Per (pool, class): MRR@25 (plain and reweighted), top-1, candidate recall and the effective
     number of queries; plus the headline, the weighted MRR over the headline pools.
 
-    `queries` has qid, pool, cls. Queries without the true structure among candidates score 0.
+    `queries` has qid, pool, cls. Queries without the true structure among candidates score 0. The
+    per-cell reweighted MRR uses the weights of all pools at equal weight; the headline those of the
+    headline pools.
     """
     ranks = true_ranks(cands, score)
-    w = query_weights(queries, truth_literature(cands), c2_obscurity, pools={p: 1.0 for p in queries["pool"].unique()})
+    lit = truth_literature(cands)
+    w = query_weights(queries, lit, c2_obscurity, pools={p: 1.0 for p in queries["pool"].unique()})
     q = queries.select("qid", "pool", "cls").join(ranks, on="qid", how="left").join(w, on="qid").with_columns(
         rr=pl.when(pl.col("rank") <= MAX_RANK).then(1.0 / pl.col("rank")).otherwise(0.0),
         top1=(pl.col("rank") <= 1).fill_null(False),
@@ -98,9 +106,8 @@ def report(cands: pl.DataFrame, queries: pl.DataFrame, score: str | pl.Expr,
              pl.col("top1").mean(), pl.col("found").mean().alias("recall"))
         .sort("pool", "cls")
     )
-    mrr = {(p, c): v for p, c, v in table.select("pool", "cls", "mrr_w").iter_rows()}
-    headline = sum(pw * sum(cw * mrr.get((pool, c), 0.0) for c, cw in CLASS_MIX.items())
-                   for pool, pw in HEADLINE_POOLS.items()) / sum(HEADLINE_POOLS.values())
+    hw = query_weights(queries, lit, c2_obscurity)
+    headline = q.select("qid", "rr").join(hw, on="qid").select((pl.col("w") * pl.col("rr")).sum()).item()
     return table, headline
 
 
@@ -113,30 +120,26 @@ def bootstrap(cands: pl.DataFrame, queries: pl.DataFrame, scores: list[str], n: 
               c2_obscurity: float = C2_OBSCURITY, seed: int = 0) -> pl.DataFrame:
     """Headline with 90 % bootstrap intervals per score, and paired differences to the first score.
 
-    Queries are resampled with replacement within each (pool, class) cell (cells keep their weight in
-    the headline), the same resample for every score, so differences are paired.
+    Queries are resampled with replacement within each (pool, class) cell (cells keep their total
+    weight in the headline), the same resample for every score, so differences are paired.
     """
-    pools = {p: w for p, w in HEADLINE_POOLS.items()}
-    q = queries.filter(pl.col("pool").is_in(list(pools))).select("qid", "pool", "cls")
-    w = query_weights(queries, truth_literature(cands), c2_obscurity, pools=pools)
+    q = queries.filter(pl.col("pool").is_in(list(HEADLINE_POOLS))).select("qid", "pool", "cls")
+    w = query_weights(queries, truth_literature(cands), c2_obscurity)
     for s in scores:
         r = true_ranks(cands, s).select("qid", (pl.when(pl.col("rank") <= MAX_RANK).then(1.0 / pl.col("rank"))
                                                 .otherwise(0.0)).alias(s))
         q = q.join(r, on="qid", how="left")
-    q = q.join(w, on="qid").with_columns(pl.col(scores).fill_null(0.0))
+    q = q.join(w, on="qid").with_columns(pl.col(scores).fill_null(0.0)).sort("qid")
     rng = np.random.default_rng(seed)
     total = np.zeros((n, len(scores)))
     point = np.zeros(len(scores))
-    for (pool, cls), cell in q.group_by("pool", "cls"):
-        cw = pools[pool] * CLASS_MIX[cls]
+    for _, cell in q.group_by("pool", "cls", maintain_order=True):
         wq = cell["w"].to_numpy()
         rr = cell.select(scores).to_numpy()
-        point += cw * (wq @ rr) / wq.sum()
+        point += wq @ rr
         idx = rng.integers(0, len(wq), (n, len(wq)))
         ws = wq[idx]  # (n, len)
-        total += cw * np.einsum("bq,bqs->bs", ws, rr[idx]) / ws.sum(1, keepdims=True)
-    norm = sum(pools.values())
-    point, total = point / norm, total / norm
+        total += wq.sum() * np.einsum("bq,bqs->bs", ws, rr[idx]) / ws.sum(1, keepdims=True)
     lo, hi = np.quantile(total, [0.05, 0.95], axis=0)
     diff = total - total[:, :1]
     dlo, dhi = np.quantile(diff, [0.05, 0.95], axis=0)
