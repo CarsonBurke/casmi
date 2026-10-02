@@ -33,7 +33,7 @@ KEY_CACHE = ROOT / "data/cache/metric_keys.parquet"
 def query_masses(queries: pl.DataFrame, meta: pl.DataFrame) -> pl.DataFrame:
     """Median neutral mass per query from its spectra (`spectra` holds spectrum-store row indices)."""
     adducts = {a: parse_adduct(a) for a in meta["adduct"].unique().to_list()}
-    rows = queries.select("qid", "spectra").explode("spectra").rename({"spectra": "idx"})
+    rows = queries.select("qid", "spectra").explode("spectra", empty_as_null=False).rename({"spectra": "idx"})
     sel = meta.with_row_index("idx").join(rows, on="idx").select("qid", "adduct", "precursor_mz")
     neutral = [adducts[a].neutral_mass(mz) for a, mz in zip(sel["adduct"].to_list(), sel["precursor_mz"].to_list(), strict=True)]
     return (
@@ -41,6 +41,29 @@ def query_masses(queries: pl.DataFrame, meta: pl.DataFrame) -> pl.DataFrame:
         .group_by("qid")
         .agg(pl.col("neutral").median().alias("query_mass"))
     )
+
+
+# Pools whose precursor m/z are mostly theoretical values (library records computed from the
+# structure: |error| < 0.1 ppm for 25 % of pub spectra) rather than measurements.
+EXACT_PRECURSOR_POOLS = ("pub",)
+# Pools measured on the test instrument, whose query-mass errors stand in for the exact ones.
+MEASURED_POOLS = ("np", "e180")
+
+
+def eval_masses(queries: pl.DataFrame, meta: pl.DataFrame, seed: int = 0) -> pl.DataFrame:
+    """Query masses for the eval (qid, query_mass): `query_masses`, except that queries of
+    `EXACT_PRECURSOR_POOLS` get their truth's mass shifted by a ppm error drawn from the test
+    instrument's query-mass errors (`MEASURED_POOLS`). Their recorded precursors would otherwise put the
+    truth within 0.5 ppm in half the queries (an eighth on the test instrument), making mass evidence
+    far stronger than on the test. `queries` has qid, pool, mass (the truth's neutral mass), spectra.
+    """
+    masses = query_masses(queries, meta).join(queries.select("qid", "pool", "mass"), on="qid")
+    measured = masses.filter(pl.col("pool").is_in(MEASURED_POOLS))
+    errors = ((measured["query_mass"] - measured["mass"]) / measured["mass"] * 1e6).to_numpy()
+    exact = masses["pool"].is_in(EXACT_PRECURSOR_POOLS).to_numpy()
+    draw = np.random.default_rng(seed).choice(errors, size=len(masses))
+    query_mass = np.where(exact, masses["mass"].to_numpy() * (1 + draw * 1e-6), masses["query_mass"].to_numpy())
+    return masses.select("qid", pl.Series("query_mass", query_mass))
 
 
 def _keys(smiles: list[str]) -> list[str | None]:
@@ -73,7 +96,7 @@ def window_buckets(windows: pl.DataFrame) -> pl.DataFrame:
     return windows.with_columns(
         pl.int_ranges((pl.col("lo") * BUCKET).floor().cast(pl.Int64), (pl.col("hi") * BUCKET).floor().cast(pl.Int64) + 1)
         .alias("bucket")
-    ).explode("bucket")
+    ).explode("bucket", empty_as_null=False)
 
 
 def retrieve(
@@ -208,7 +231,7 @@ def main() -> None:
     if "qid" not in queries.columns:
         queries = queries.with_row_index("qid")
     meta = pl.read_parquet(ROOT / "data/corpus/spectra_store/meta.parquet", columns=["adduct", "precursor_mz"])
-    masses = query_masses(queries, meta)
+    masses = eval_masses(queries, meta)
     truth = queries.select("qid", pl.col("key").alias("true_key"), pl.col("formula").alias("true_formula"),
                            pl.col("smiles").alias("true_smiles"))
     c3 = queries.filter(pl.col("cls") == "C3")["qid"]

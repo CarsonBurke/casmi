@@ -27,3 +27,19 @@ def test_window_buckets_cover_boundaries():
     b = window_buckets(w)
     assert b.filter(pl.col("qid") == 0)["bucket"].to_list() == [int(100.0049 * BUCKET), int(100.0151 * BUCKET)]
     assert b.filter(pl.col("qid") == 1)["bucket"].to_list() == [int(200.0 * BUCKET)]
+
+
+def test_eval_masses_give_exact_precursor_pools_measured_errors():
+    import numpy as np
+
+    from casmi.eval.candidates import eval_masses
+
+    # np queries measured at +2 ppm; pub queries recorded at the exact mass.
+    mass = [300.0, 400.0, 500.0, 600.0]
+    meta = pl.DataFrame({"adduct": "[M+H]+", "precursor_mz": [300.0 * (1 + 2e-6) + 1.007276, 400.0 * (1 + 2e-6) + 1.007276,
+                                                               500.0 + 1.007276, 600.0 + 1.007276]})
+    queries = pl.DataFrame({"qid": [0, 1, 2, 3], "pool": ["np", "np", "pub", "pub"], "mass": mass,
+                            "spectra": [[0], [1], [2], [3]]})
+    m = eval_masses(queries, meta).sort("qid")
+    ppm = (m["query_mass"].to_numpy() - np.array(mass)) / np.array(mass) * 1e6
+    assert np.allclose(ppm, 2.0, atol=0.01)  # np kept as measured, pub drawn from np's errors

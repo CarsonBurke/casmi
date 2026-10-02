@@ -73,32 +73,38 @@ def library_features(cands: pl.DataFrame, queries: pl.DataFrame, qstore: Spectru
 MIRROR_SIM = 0.95
 
 
+def c1_mirrors(store: SpectrumStore, queries: pl.DataFrame, candidates: np.ndarray) -> np.ndarray:
+    """Spectrum indices among `candidates` (a mask) that mirror a C1 query spectrum: same structure and
+    mode, entropy similarity >= MIRROR_SIM. These are the query's own measurement deposited in another
+    public library; a test query, measured by Enveda, never has its measurement in the library."""
+    meta = store.meta.with_row_index("idx").select("idx", "mol_id", "mode")
+    q = (queries.filter(pl.col("cls") == "C1").select("mol_id", "spectra").explode("spectra", empty_as_null=False)
+         .drop_nulls().rename({"spectra": "qidx"}).join(meta.rename({"idx": "qidx"}).drop("mol_id"), on="qidx"))
+    pairs = q.join(meta.filter(pl.Series(candidates)).rename({"idx": "lidx"}), on=["mol_id", "mode"])
+    if not pairs.height:
+        return np.zeros(0, np.int64)
+    full, _ = _pair_sims(
+        pairs["qidx"].to_numpy().astype(np.int64), pairs["lidx"].to_numpy().astype(np.int64),
+        np.asarray(store.mz), np.asarray(store.intensity), store.peak_off, store.precursor_mz,
+        np.asarray(store.mz), np.asarray(store.intensity), store.peak_off, store.precursor_mz,
+    )
+    return np.unique(pairs["lidx"].to_numpy()[full >= MIRROR_SIM]).astype(np.int64)
+
+
 def eval_library(store: SpectrumStore, queries: pl.DataFrame, withheld_spectra: np.ndarray,
                  withheld_mols: np.ndarray | None) -> np.ndarray:
     """Mask of library spectra usable by eval-side features.
 
-    Removed: the withheld query spectra; for C1 queries, library spectra of the same structure that
-    mirror a query spectrum (entropy similarity >= MIRROR_SIM: the same measurement deposited in
-    several public libraries; a test query, measured by Enveda, never has its own measurement in the
-    library); and, if given, every spectrum of `withheld_mols`.
+    Removed: the withheld query spectra; mirrors of C1 query spectra (`c1_mirrors`; the splits also
+    withhold them, this keeps older splits honest); and, if given, every spectrum of `withheld_mols`.
     """
     usable = np.ones(len(store), bool)
     usable[withheld_spectra] = False
     if withheld_mols is not None:
         usable &= ~np.isin(store.mol_id, withheld_mols)
-    meta = store.meta.with_row_index("idx").select("idx", "mol_id", "mode")
-    q = (queries.filter(pl.col("cls") == "C1").select("mol_id", "spectra").explode("spectra", empty_as_null=False)
-         .drop_nulls().rename({"spectra": "qidx"}).join(meta.rename({"idx": "qidx"}).drop("mol_id"), on="qidx"))
-    pairs = q.join(meta.filter(pl.Series(usable)).rename({"idx": "lidx"}), on=["mol_id", "mode"])
-    if pairs.height:
-        full, _ = _pair_sims(
-            pairs["qidx"].to_numpy().astype(np.int64), pairs["lidx"].to_numpy().astype(np.int64),
-            np.asarray(store.mz), np.asarray(store.intensity), store.peak_off, store.precursor_mz,
-            np.asarray(store.mz), np.asarray(store.intensity), store.peak_off, store.precursor_mz,
-        )
-        mirrors = np.unique(pairs["lidx"].to_numpy()[full >= MIRROR_SIM])
-        usable[mirrors] = False
-        print(f"eval library: {len(mirrors)} mirror spectra of C1 query spectra removed", flush=True)
+    mirrors = c1_mirrors(store, queries, usable)
+    usable[mirrors] = False
+    print(f"eval library: {len(mirrors)} mirror spectra of C1 query spectra removed", flush=True)
     return usable
 
 

@@ -30,3 +30,30 @@ def test_attach_detach_roundtrip_mass():
 
 def test_stereo_double_bond_does_not_crash():
     assert "C/C=C/C(=O)O" in apply_edit("C/C=C/C(=O)OC", _edit("detach:methyl"))
+
+
+def test_c3_seed_exclusions_drop_truth_records_and_derivatives(tmp_path, monkeypatch):
+    import numpy as np
+    import polars as pl
+
+    import casmi.eval.candidates as candidates
+    from casmi.generate.pipeline import c3_seed_exclusions
+
+    monkeypatch.setattr(candidates, "KEY_CACHE", tmp_path / "keys.parquet")
+    edit = {e.name: i for i, e in enumerate(EDITS)}
+    truth = "Oc1ccc(/C=C/C(=O)O)cc1"  # p-coumaric acid
+    seeds = pl.DataFrame({
+        "qid": [0, 0, 0, 0],
+        "edit": [edit["move:methyl"], edit["detach:methyl"], edit["detach:methyl"], edit["attach:methyl"]],
+        "seed_ik14": ["SELF", "ESTER", "OTHER", "SMALLER"],
+        "seed_smiles": [
+            "O=C(O)/C=C/c1ccc(O)cc1",  # the truth under another record
+            "COC(=O)/C=C/c1ccc(O)cc1",  # its methyl ester: a derivative
+            "COC(=O)/C=C/c1cccc(O)c1",  # a relative (meta isomer) that does not contain it
+            "O=C(O)/C=C/c1ccccc1",
+        ],
+    })
+    out = c3_seed_exclusions(seeds, pl.DataFrame({"qid": [0], "key": [candidates.metric_key(truth)], "smiles": [truth]}),
+                             workers=1)
+    assert set(out["seed_ik14"].to_list()) == {"SELF", "ESTER"}
+    assert np.all(out["qid"].to_numpy() == 0)
