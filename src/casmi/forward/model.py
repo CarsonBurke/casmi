@@ -29,9 +29,9 @@ class ForwardConfig:
     d_pair: int = 128
     # Transformer recipe (modded-nanogpt): RMS-normalised queries and keys, zero-initialised residual
     # output projections (each block starts as the identity), and ReLU^2 MLPs.
-    qk_norm: bool = False
-    zero_init: bool = False
-    relu2: bool = False
+    qk_norm: bool = True
+    zero_init: bool = True
+    relu2: bool = True
 
 
 NOISE_GATE_BOUND = 6.0  # noise share within sigmoid(+-6) = 0.25 % .. 99.75 %

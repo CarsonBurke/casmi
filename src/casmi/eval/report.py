@@ -13,6 +13,7 @@ literature-bin distribution a fraction a of the way toward that no-spectra distr
 
 from __future__ import annotations
 
+import numpy as np
 import polars as pl
 
 from casmi.data.splits import CLASS_MIX
@@ -106,3 +107,39 @@ def report(cands: pl.DataFrame, queries: pl.DataFrame, score: str | pl.Expr,
 def headlines(cands: pl.DataFrame, queries: pl.DataFrame, score: str | pl.Expr) -> dict[float, float]:
     """Headline at C2 obscurity 0 (eval as sampled), 0.5 (default) and 1 (no-spectra literature)."""
     return {a: report(cands, queries, score, a)[1] for a in (0.0, 0.5, 1.0)}
+
+
+def bootstrap(cands: pl.DataFrame, queries: pl.DataFrame, scores: list[str], n: int = 2000,
+              c2_obscurity: float = C2_OBSCURITY, seed: int = 0) -> pl.DataFrame:
+    """Headline with 90 % bootstrap intervals per score, and paired differences to the first score.
+
+    Queries are resampled with replacement within each (pool, class) cell (cells keep their weight in
+    the headline), the same resample for every score, so differences are paired.
+    """
+    pools = {p: w for p, w in HEADLINE_POOLS.items()}
+    q = queries.filter(pl.col("pool").is_in(list(pools))).select("qid", "pool", "cls")
+    w = query_weights(queries, truth_literature(cands), c2_obscurity, pools=pools)
+    for s in scores:
+        r = true_ranks(cands, s).select("qid", (pl.when(pl.col("rank") <= MAX_RANK).then(1.0 / pl.col("rank"))
+                                                .otherwise(0.0)).alias(s))
+        q = q.join(r, on="qid", how="left")
+    q = q.join(w, on="qid").with_columns(pl.col(scores).fill_null(0.0))
+    rng = np.random.default_rng(seed)
+    total = np.zeros((n, len(scores)))
+    point = np.zeros(len(scores))
+    for (pool, cls), cell in q.group_by("pool", "cls"):
+        cw = pools[pool] * CLASS_MIX[cls]
+        wq = cell["w"].to_numpy()
+        rr = cell.select(scores).to_numpy()
+        point += cw * (wq @ rr) / wq.sum()
+        idx = rng.integers(0, len(wq), (n, len(wq)))
+        ws = wq[idx]  # (n, len)
+        total += cw * np.einsum("bq,bqs->bs", ws, rr[idx]) / ws.sum(1, keepdims=True)
+    norm = sum(pools.values())
+    point, total = point / norm, total / norm
+    lo, hi = np.quantile(total, [0.05, 0.95], axis=0)
+    diff = total - total[:, :1]
+    dlo, dhi = np.quantile(diff, [0.05, 0.95], axis=0)
+    return pl.DataFrame({"score": scores, "headline": point, "ci90_lo": lo, "ci90_hi": hi,
+                         "diff": point - point[0], "diff_ci90_lo": dlo, "diff_ci90_hi": dhi,
+                         "p_better": (diff > 0).mean(0)})

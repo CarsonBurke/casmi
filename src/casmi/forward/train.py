@@ -45,10 +45,10 @@ class TrainConfig:
     lr: float = 4e-4
     weight_decay: float = 0.05
     # "adamw", or "muon": Muon (orthogonalised momentum) on hidden weight matrices, AdamW on the rest.
-    optimizer: str = "adamw"
+    optimizer: str = "muon"
     muon_lr: float = 0.02
     # > 0: also evaluate an exponential moving average of the weights; the better of the two is kept.
-    ema_decay: float = 0.0
+    ema_decay: float = 0.999
     warmup_steps: int = 2000
     min_lr_frac: float = 0.05
     spectra_per_mol: int = 4

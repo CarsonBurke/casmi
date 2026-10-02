@@ -27,7 +27,7 @@ import lightgbm as lgb
 import numpy as np
 import polars as pl
 
-from casmi.eval.report import TRAIN_POOLS, headlines, query_weights, report, truth_literature
+from casmi.eval.report import TRAIN_POOLS, bootstrap, headlines, query_weights, report, truth_literature
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -228,6 +228,8 @@ def main() -> None:
         table, _ = report(cands, queries, score)
         print(f"{name}: headline by C2 obscurity " + " ".join(f"{a:g}: {h:.4f}" for a, h in headlines(cands, queries, score).items()))
         print(table)
+    print("headline with 90 % bootstrap intervals (paired differences to the prior):")
+    print(bootstrap(cands, queries, ["prior", "rank_score"]))
     print(importance(boosters).head(30))
     args.out.parent.mkdir(parents=True, exist_ok=True)
     cands.select("qid", "ik14", "is_true", "rank_score").write_parquet(args.out)

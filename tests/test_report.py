@@ -42,3 +42,25 @@ def test_c2_obscurity_reweights_toward_unstudied_truths():
     assert mrr_w[1.0] == pytest.approx((0.467 * 1 + 0.008 * 0.5) / (0.467 + 0.008))
     w = query_weights(q, truth_literature(c), 1.0, pools={"pub": 1.0})
     assert w["w"].sum() == pytest.approx(0.45)
+
+
+def test_bootstrap_paired_difference():
+    import numpy as np
+
+    from casmi.eval.report import bootstrap
+
+    rng = np.random.default_rng(0)
+    rows, qs = [], []
+    for q in range(400):
+        pool, cls = ["np", "pub"][q % 2], ["C1", "C2", "C3"][q % 3]
+        qs.append({"qid": q, "pool": pool, "cls": cls})
+        for c in range(10):
+            true = c == 0
+            rows.append({"qid": q, "is_true": true, "pc_literature": 1.0,
+                         "good": (5.0 if true else 0.0) + rng.normal(), "bad": rng.normal()})
+    cands, queries = pl.DataFrame(rows), pl.DataFrame(qs)
+    b = bootstrap(cands, queries, ["bad", "good"], n=300)
+    good = b.row(1, named=True)
+    assert good["ci90_lo"] - 1e-9 <= good["headline"] <= good["ci90_hi"] + 1e-9
+    assert good["diff_ci90_lo"] > 0 and good["p_better"] == 1.0
+    assert b.row(0, named=True)["diff"] == 0.0
