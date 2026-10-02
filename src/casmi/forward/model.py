@@ -41,6 +41,9 @@ INDEX_FIELDS = frozenset({
     "lib_id", "domain_id", "mode", "row_spec", "pair_frag", "pair_row", "peak_spec", "e_peak", "e_item",
 })
 NOISE_GATE_BOUND = 6.0  # noise share within sigmoid(+-6) = 0.25 % .. 99.75 %
+# Item logits are soft-capped (cap * tanh(z / cap), as in modded-nanogpt), bounding how far relative
+# logit gaps can grow; uncapped, the largest raw logit drifted past 30 and kept rising.
+LOGIT_CAP = 30.0
 
 
 def scatter_lse(src: torch.Tensor, index: torch.Tensor, size: int) -> torch.Tensor:
@@ -283,7 +286,8 @@ class ForwardModel(nn.Module):
         h = self.frag_proj(frag)[batch["pair_frag"]] * (1 + torch.tanh(gamma[pair_spec])) + beta[pair_spec]
         hidden = self.item_hidden(h)
         with torch.autocast(h.device.type, enabled=False):
-            logits = self.item_out(hidden.float())  # (P, ITEMS), float32 logits
+            raw_logits = self.item_out(hidden.float())  # (P, ITEMS), float32 logits
+            logits = LOGIT_CAP * torch.tanh(raw_logits / LOGIT_CAP)
         R = row_spec.shape[0]
         row_logits = scatter_lse(logits, batch["pair_row"], R)  # (R, ITEMS)
         item_valid = ((batch["item_valid"][:, None] >> torch.arange(ITEMS, device=logits.device)) & 1) == 1
@@ -317,4 +321,4 @@ class ForwardModel(nn.Module):
         spec_ll = torch.zeros(S, device=w.device).index_add_(0, peak_spec, w * peak_ll)
         explained = torch.zeros(S, device=w.device).index_add_(0, peak_spec, w * torch.sigmoid(peak_items - peak_noise))
         return {"spec_ll": spec_ll, "explained": explained, "log_noise": log_noise, "log_item": log_item,
-                "noise_gate": t.detach(), "logit_absmax": logits.detach().abs().amax()}
+                "noise_gate": t.detach(), "logit_absmax": raw_logits.detach().abs().amax()}

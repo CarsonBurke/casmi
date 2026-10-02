@@ -122,7 +122,7 @@ class TrainStep:
 
     Static results, read by the caller when it logs: `grad_norm` (before clipping), `diag` (gradient norm
     per entry of `diag_names` before clipping, then the noise gate's mean / min / max over real spectra
-    and the largest |item logit|) and `totals` (summed negative log-likelihood and spectra since the
+    and the largest |item logit| before the soft cap) and `totals` (summed negative log-likelihood and spectra since the
     last `totals.zero_()`).
     """
 
