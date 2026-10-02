@@ -35,7 +35,8 @@ import polars as pl
 from ms_entropy import clean_spectrum
 from ms_entropy.entropy_search.flash_entropy_search_core import FlashEntropySearchCore
 
-from casmi.chem import morgan_fingerprints, tanimoto
+from casmi.cache import FingerprintCache
+from casmi.chem import morgan_cache, morgan_fingerprints, pack_morgan, tanimoto
 from casmi.eval.library import eval_library
 from casmi.queries import read_queries
 from casmi.spectra import SpectrumStore
@@ -139,10 +140,12 @@ def _search_chunk(path: Path, precursors: list[float], peaks: list[np.ndarray], 
         if len(pk) == 0:
             continue
         sim = core.search_hybrid(precursor_mz=p, peaks=pk, ms2_tolerance_in_da=TOL_DA)
-        top = np.argpartition(-sim, min(k_spectra, len(sim)) - 1)[:k_spectra]
-        top = top[np.argsort(-sim[top], kind="stable")]
+        top = np.flatnonzero(sim > 0)  # nearly all library spectra share nothing with the query
+        if len(top) > k_spectra:
+            top = top[np.argpartition(-sim[top], k_spectra - 1)[:k_spectra]]
+        top = top[np.lexsort((top, -sim[top]))]  # by similarity, ties by library order
         m, s = mols[top], sim[top]
-        keep = (s > 0) & (m != exclude[i])
+        keep = m != exclude[i]
         m, s = m[keep], s[keep]
         _, first = np.unique(m, return_index=True)  # best spectrum per structure (sorted by similarity)
         first = np.sort(first)[:k]
@@ -184,11 +187,12 @@ def search_analogs(queries: pl.DataFrame, qstore: SpectrumStore, index: Path, wo
             .group_by("qid", maintain_order=True).head(k_analogs))
 
 
-def _feature_chunk(qid: np.ndarray, smiles: list[str], a_qid: np.ndarray, a_fp: np.ndarray, a_sim: np.ndarray,
-                   block: int = 8192) -> np.ndarray:
-    """(len(qid), len(FEATURES)) analog features; rows and analogs are grouped by qid, analogs by
-    descending similarity (all > 0)."""
-    fp = morgan_fingerprints(smiles)
+def _feature_chunk(qid: np.ndarray, fps: FingerprintCache, fp_rows: np.ndarray, a_qid: np.ndarray, a_fp: np.ndarray,
+                   a_sim: np.ndarray, block: int = 8192) -> np.ndarray:
+    """(len(qid), len(FEATURES)) analog features of rows whose structures are `fp_rows` of the Morgan
+    cache `fps`; rows and analogs are grouped by qid, analogs by descending similarity (all > 0)."""
+    idx, _, off = fps.arrays()
+    fp = pack_morgan(idx, off, fp_rows)
     out = np.full((len(qid), len(FEATURES)), np.nan, np.float32)
     starts = np.flatnonzero(np.r_[True, qid[1:] != qid[:-1]])
     for a, b in zip(starts, np.r_[starts[1:], len(qid)], strict=True):
@@ -217,6 +221,8 @@ def analog_features(cands: pl.DataFrame | pl.LazyFrame, analogs: pl.DataFrame, m
     lf = cands.lazy().select("qid", "ik14", "smiles")
     qid = lf.select("qid").collect()["qid"]
     assert qid.is_sorted()
+    fps = morgan_cache()
+    fp_rows = fps.rows(lf.select("smiles").collect()["smiles"], workers)
     # Tasks are runs of whole queries of about `rows_per_task` rows.
     starts = np.flatnonzero(np.r_[True, qid.to_numpy()[1:] != qid.to_numpy()[:-1]])
     cuts = np.unique(starts[np.minimum(np.searchsorted(starts, np.arange(0, len(qid), rows_per_task)), len(starts) - 1)])
@@ -225,11 +231,11 @@ def analog_features(cands: pl.DataFrame | pl.LazyFrame, analogs: pl.DataFrame, m
     with _pool(workers) as ex:
         pending: deque = deque()
         for lo, hi in spans:
-            part = lf.slice(int(lo), int(hi - lo)).collect()
+            part = lf.select("qid", "ik14").slice(int(lo), int(hi - lo)).collect()
             q = part["qid"].to_numpy()
             sel = slice(np.searchsorted(a_qid, q[0], "left"), np.searchsorted(a_qid, q[-1], "right"))
             pending.append((part.select("qid", "ik14"),
-                            ex.submit(_feature_chunk, q, part["smiles"].to_list(), a_qid[sel], a_fp[sel], a_sim[sel])))
+                            ex.submit(_feature_chunk, q, fps, fp_rows[lo:hi], a_qid[sel], a_fp[sel], a_sim[sel])))
             while len(pending) > 2 * workers:  # bound what is held in memory
                 keys, f = pending.popleft()
                 out.append(keys.with_columns(pl.DataFrame(f.result(), schema=list(FEATURES)).fill_nan(None)))

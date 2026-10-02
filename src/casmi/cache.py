@@ -93,8 +93,8 @@ def cached_values(root: Path, keys: list[str], compute: Callable[[list[str]], li
 class FingerprintCache:
     """Append-only CSR store of sparse fingerprints keyed by SMILES.
 
-    Layout: idx.bin (feature indices), val.bin (counts), off.bin (int64 row offsets, n + 1 of them) and
-    index/*.parquet (smiles, row). Rows are written and synced before the part that indexes them, so the
+    Layout: idx.bin (feature indices), val.bin (counts; absent for bit fingerprints, `val_dtype=None`),
+    off.bin (int64 row offsets, n + 1 of them) and index/*.parquet (smiles, row). Rows are written and synced before the part that indexes them, so the
     index is the commit record: rows beyond it (an interrupted append) are truncated by the next append.
     """
 
@@ -102,8 +102,10 @@ class FingerprintCache:
 
     def __init__(self, root: Path, fingerprint_chunk: Callable, idx_dtype=np.uint16, val_dtype=np.uint8):
         self.root = root
-        self.fingerprint_chunk = fingerprint_chunk  # chunk of SMILES -> (idx, val, lengths)
-        self.idx_dtype, self.val_dtype = np.dtype(idx_dtype), np.dtype(val_dtype)
+        self.fingerprint_chunk = fingerprint_chunk  # chunk of SMILES -> (idx, val or None, lengths)
+        self.idx_dtype = np.dtype(idx_dtype)
+        self.val_dtype = None if val_dtype is None else np.dtype(val_dtype)
+        self.columns = {"idx": self.idx_dtype} | ({} if val_dtype is None else {"val": self.val_dtype})
 
     def index(self) -> pl.LazyFrame:
         return _parts(self.root / "index", self.INDEX_SCHEMA)
@@ -112,15 +114,15 @@ class FingerprintCache:
         """Committed rows (from the parts' metadata)."""
         return self.index().select(pl.len()).collect().item()
 
-    def arrays(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """(idx, val, off) of the committed rows, memory-mapped."""
+    def arrays(self) -> tuple[np.ndarray, np.ndarray | None, np.ndarray]:
+        """(idx, val, off) of the committed rows, memory-mapped; val is None for bit fingerprints."""
         n = len(self)
-        off = np.fromfile(self.root / "off.bin", np.int64, count=n + 1) if n else np.zeros(1, np.int64)
+        off = np.memmap(self.root / "off.bin", np.int64, "r", shape=(n + 1,)) if n else np.zeros(1, np.int64)
 
         def mm(name, dtype):
             return np.memmap(self.root / name, dtype, "r", shape=(int(off[-1]),)) if off[-1] else np.zeros(0, dtype)
 
-        return mm("idx.bin", self.idx_dtype), mm("val.bin", self.val_dtype), off
+        return (mm("idx.bin", self.idx_dtype), None if self.val_dtype is None else mm("val.bin", self.val_dtype), off)
 
     def rows(self, smiles: pl.Series, workers: int = 20, chunk: int = 4096, commit_rows: int = 1 << 20) -> np.ndarray:
         """Cache row of every entry of `smiles`, fingerprinting those not cached yet."""
@@ -136,10 +138,10 @@ class FingerprintCache:
 
     def _append(self, smiles: list[str], n: int, workers: int, chunk: int, commit_rows: int) -> None:
         (self.root / "index").mkdir(parents=True, exist_ok=True)
-        files = {k: self.root / f"{k}.bin" for k in ("idx", "val", "off")}
+        files = {k: self.root / f"{k}.bin" for k in (*self.columns, "off")}
         off = np.fromfile(files["off"], np.int64, count=n + 1) if n else np.zeros(1, np.int64)
         end = int(off[-1])
-        sizes = {"idx": end * self.idx_dtype.itemsize, "val": end * self.val_dtype.itemsize, "off": (n + 1) * 8}
+        sizes = {k: end * dtype.itemsize for k, dtype in self.columns.items()} | {"off": (n + 1) * 8}
         pending: list[str] = []
         with ExitStack() as stack:
             streams = {k: stack.enter_context(open(f, "ab")) for k, f in files.items()}
@@ -159,8 +161,9 @@ class FingerprintCache:
             starts = range(0, len(smiles), chunk)
             results = _imap(self.fingerprint_chunk, smiles, workers, chunk, "fingerprints")
             for start, (idx, val, lens) in zip(starts, results, strict=True):
-                streams["idx"].write(np.ascontiguousarray(idx, self.idx_dtype).tobytes())
-                streams["val"].write(np.ascontiguousarray(val, self.val_dtype).tobytes())
+                for k, values in (("idx", idx), ("val", val)):
+                    if k in self.columns:
+                        streams[k].write(np.ascontiguousarray(values, self.columns[k]).tobytes())
                 streams["off"].write((end + np.cumsum(lens, dtype=np.int64)).tobytes())
                 end += int(np.sum(lens))
                 pending.extend(smiles[start : start + chunk])

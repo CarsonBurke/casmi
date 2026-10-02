@@ -13,6 +13,8 @@ from rdkit.Chem import rdFingerprintGenerator
 from rdkit.Chem.MolStandardize import rdMolStandardize
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
+from casmi.cache import CACHE, FingerprintCache
+
 RDLogger.DisableLog("rdApp.*")
 
 ELECTRON = 0.000548579909065
@@ -201,19 +203,45 @@ def mol_formula_and_mass(mol: Chem.Mol) -> tuple[str, float]:
 MORGAN_BITS = 2048
 
 
-def _morgan_chunk(smiles: list[str]) -> np.ndarray:
+MORGAN_RADIUS = 2
+
+
+def _morgan_bits_chunk(smiles: list[str | None]) -> tuple[np.ndarray, None, np.ndarray]:
+    """On-bit indices of Morgan bit fingerprints, concatenated, and per-molecule counts (0 when
+    unparsable): the CSR form `FingerprintCache` stores."""
     RDLogger.DisableLog("rdApp.*")
-    gen = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=MORGAN_BITS)
-    out = np.zeros((len(smiles), MORGAN_BITS // 8), np.uint8)
-    for i, s in enumerate(smiles):
+    gen = rdFingerprintGenerator.GetMorganGenerator(radius=MORGAN_RADIUS, fpSize=MORGAN_BITS)
+    parts = []
+    for s in smiles:
         mol = Chem.MolFromSmiles(s) if s is not None else None
-        if mol is not None:
-            out[i] = np.packbits(gen.GetFingerprintAsNumPy(mol).astype(bool))
-    return out.view(np.uint64)
+        parts.append(np.zeros(0, np.uint16) if mol is None else np.flatnonzero(gen.GetFingerprintAsNumPy(mol)).astype(np.uint16))
+    idx = np.concatenate(parts) if parts else np.zeros(0, np.uint16)
+    return idx, None, np.array([len(p) for p in parts], np.int64)
+
+
+def pack_morgan(idx: np.ndarray, off: np.ndarray, rows: np.ndarray) -> np.ndarray:
+    """Packed fingerprints (len(rows), MORGAN_BITS / 64) uint64 of CSR rows of on-bit indices."""
+    starts = off[rows]
+    lens = off[rows + 1] - starts
+    out_start = np.cumsum(lens) - lens
+    pos = np.arange(int(lens.sum()), dtype=np.int64) + np.repeat(starts - out_start, lens)
+    bits = np.zeros((len(rows), MORGAN_BITS), bool)
+    bits[np.repeat(np.arange(len(rows)), lens), idx[pos]] = True
+    return np.packbits(bits, axis=1).view(np.uint64)
+
+
+def _morgan_chunk(smiles: list[str | None]) -> np.ndarray:
+    idx, _, lens = _morgan_bits_chunk(smiles)
+    return pack_morgan(idx, np.concatenate([[0], np.cumsum(lens)]), np.arange(len(smiles)))
+
+
+def morgan_cache() -> FingerprintCache:
+    """Morgan bit fingerprints of candidate structures, cached across runs."""
+    return FingerprintCache(CACHE / f"morgan{MORGAN_RADIUS}-{MORGAN_BITS}", _morgan_bits_chunk, val_dtype=None)
 
 
 def morgan_fingerprints(smiles: list[str], workers: int = 1, chunk: int = 8192) -> np.ndarray:
-    """Packed Morgan radius-2 bit fingerprints, (n, MORGAN_BITS / 64) uint64; unparsable molecules get zero rows."""
+    """Packed Morgan bit fingerprints, (n, MORGAN_BITS / 64) uint64; unparsable molecules get zero rows."""
     if workers <= 1 or len(smiles) <= chunk:
         return _morgan_chunk(smiles)
     parts = [smiles[i:i + chunk] for i in range(0, len(smiles), chunk)]

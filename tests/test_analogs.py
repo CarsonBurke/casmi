@@ -70,3 +70,15 @@ def test_features_reward_candidates_like_the_analogs():
     a, b = f.row(0, named=True), f.row(1, named=True)
     assert a["ana_max"] > b["ana_max"] and a["ana_t1"] > b["ana_t1"] and a["ana_s1"] == pytest.approx(0.9)
     assert f.filter(pl.col("qid") == 2)["ana_max"].is_null().all()  # no analogs for that query
+
+
+def test_morgan_fingerprints_are_rdkit_bit_vectors():
+    from rdkit import Chem
+    from rdkit.Chem import rdFingerprintGenerator
+
+    from casmi.chem import MORGAN_BITS, MORGAN_RADIUS
+
+    gen = rdFingerprintGenerator.GetMorganGenerator(radius=MORGAN_RADIUS, fpSize=MORGAN_BITS)
+    smiles = list(SMILES.values())
+    ref = np.stack([np.packbits(gen.GetFingerprintAsNumPy(Chem.MolFromSmiles(s)).astype(bool)) for s in smiles])
+    assert np.array_equal(morgan_fingerprints(smiles).view(np.uint8), ref)
