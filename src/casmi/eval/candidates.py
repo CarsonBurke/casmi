@@ -22,7 +22,7 @@ import polars as pl
 from rdkit import Chem
 from rdkit.Chem import rdMolHash
 
-from casmi.cache import CACHE, smiles_values
+from casmi.cache import CACHE, cached_values
 from casmi.chem import metric_key, parse_adduct, parse_formula
 from casmi.queries import read_queries
 
@@ -72,8 +72,8 @@ def _keys(smiles: list[str]) -> list[tuple[str | None]]:
 
 
 def metric_keys(smiles: list[str], workers: int) -> pl.DataFrame:
-    """(smiles, key): metric keys, cached across runs (`casmi.cache.smiles_values`)."""
-    return smiles_values(KEY_CACHE, smiles, _keys, {"key": pl.String}, workers)
+    """(smiles, key): metric keys, cached across runs (`casmi.cache.cached_values`)."""
+    return cached_values(KEY_CACHE, smiles, _keys, {"key": pl.String}, workers)
 
 
 BUCKET = 100.0  # mass buckets per Da for window joins

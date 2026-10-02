@@ -1,7 +1,7 @@
-"""Per-structure values computed once ever, keyed by SMILES and shared by every run (eval versions,
-ablations, the test pipeline): a run computes only the structures no earlier run has seen.
+"""Deterministic per-structure values computed once ever and shared by every run (eval versions,
+ablations, the test pipeline): a run computes only what no earlier run has.
 
-  smiles_values      small per-SMILES values (metric keys, identities) in one parquet table
+  cached_values      small values per string key (metric keys, identities, edit products) in one parquet table
   FingerprintCache   sparse fingerprints in an append-only CSR store (tens of millions of rows)
 """
 
@@ -41,23 +41,24 @@ def _imap(fn: Callable, items: list, workers: int, chunk: int, desc: str) -> Ite
         yield from tqdm(pool.imap(fn, chunks), total=len(chunks), desc=desc)
 
 
-def smiles_values(path: Path, smiles: list[str], compute: Callable[[list[str]], list[tuple]], schema: dict,
-                  workers: int, chunk: int = 512) -> pl.DataFrame:
-    """(smiles, *schema) for every distinct SMILES of `smiles`. Missing ones are computed by `compute`
-    (a picklable function from a chunk of SMILES to one tuple per SMILES) and added to `path`."""
-    schema = {"smiles": pl.String, **schema}
-    want = pl.DataFrame({"smiles": smiles}, schema={"smiles": pl.String}).unique()
+def cached_values(path: Path, keys: list[str], compute: Callable[[list[str]], list[tuple]], schema: dict,
+                  workers: int, chunk: int = 512, key: str = "smiles") -> pl.DataFrame:
+    """(key, *schema) for every distinct entry of `keys` (SMILES unless the caller encodes more). Missing
+    ones are computed by `compute` (a picklable function from a chunk of keys to one tuple per key) and
+    added to `path`."""
+    schema = {key: pl.String, **schema}
+    want = pl.DataFrame({key: keys}, schema={key: pl.String}).unique()
     with locked(path.with_suffix(".lock")):
         cache = pl.read_parquet(path) if path.exists() else pl.DataFrame(schema=schema)
-        todo = sorted(want.join(cache, on="smiles", how="anti")["smiles"].to_list())
+        todo = sorted(want.join(cache, on=key, how="anti")[key].to_list())
         if todo:
             rows = [r for part in _imap(compute, todo, workers, chunk, path.stem) for r in part]
-            new = pl.DataFrame([(s, *r) for s, r in zip(todo, rows, strict=True)], schema=schema, orient="row")
+            new = pl.DataFrame([(k, *r) for k, r in zip(todo, rows, strict=True)], schema=schema, orient="row")
             cache = pl.concat([cache, new])
             tmp = path.with_suffix(".tmp")
             cache.write_parquet(tmp)
             os.replace(tmp, path)
-    return cache.join(want, on="smiles", how="semi")
+    return cache.join(want, on=key, how="semi")
 
 
 class FingerprintCache:

@@ -1,7 +1,7 @@
 import numpy as np
 import polars as pl
 
-from casmi.cache import FingerprintCache, smiles_values
+from casmi.cache import FingerprintCache, cached_values
 from casmi.inverse.data import FingerprintStore, _fp_chunk, build_fp_store
 
 SMILES = ["CCO", "c1ccccc1O", "CC(=O)O", "CCN", "O=C(O)c1ccccc1", "not a smiles", "CCCCCC"]
@@ -11,14 +11,14 @@ def _lengths(smiles: list[str]) -> list[tuple[int]]:
     return [(len(s),) for s in smiles]
 
 
-def test_smiles_values_compute_only_missing(tmp_path):
+def test_cached_values_compute_only_missing(tmp_path):
     path = tmp_path / "lengths.parquet"
-    first = smiles_values(path, SMILES[:3] + SMILES[:1], _lengths, {"n": pl.Int64}, workers=2)
+    first = cached_values(path, SMILES[:3] + SMILES[:1], _lengths, {"n": pl.Int64}, workers=2)
     assert first.sort("smiles").rows() == sorted((s, len(s)) for s in SMILES[:3])
     pl.DataFrame({"smiles": ["CCO"], "n": [-1]}).vstack(pl.read_parquet(path).filter(pl.col("smiles") != "CCO")).write_parquet(path)
-    second = smiles_values(path, SMILES[1:5], _lengths, {"n": pl.Int64}, workers=2)
+    second = cached_values(path, SMILES[1:5], _lengths, {"n": pl.Int64}, workers=2)
     assert dict(second.rows()) == {s: len(s) for s in SMILES[1:5]}
-    assert dict(smiles_values(path, ["CCO"], _lengths, {"n": pl.Int64}, workers=2).rows()) == {"CCO": -1}  # cached
+    assert dict(cached_values(path, ["CCO"], _lengths, {"n": pl.Int64}, workers=2).rows()) == {"CCO": -1}  # cached
 
 
 def _rows(store: FingerprintStore, rows: np.ndarray) -> list[tuple[list[int], list[int]]]:

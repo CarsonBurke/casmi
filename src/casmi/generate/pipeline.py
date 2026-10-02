@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import hashlib
 import multiprocessing as mp
 from pathlib import Path
 
@@ -23,23 +24,30 @@ from rdkit.Chem.Descriptors import ExactMolWt
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 from tqdm import tqdm
 
-from casmi.cache import CACHE, smiles_values
+from casmi.cache import CACHE, cached_values
 from casmi.eval.candidates import BUCKET, eval_masses, metric_keys, window_buckets
+from casmi.generate import edits
 from casmi.generate.edits import EDITS, apply_edit
 from casmi.queries import read_queries
 
 ROOT = Path(__file__).resolve().parents[3]
 DB = ROOT / "data/db/structures.parquet"
 IDENTITY_CACHE = CACHE / "identities.parquet"
+# Edit products depend on the edit definitions: any change to them starts a new cache.
+EDIT_CACHE = CACHE / f"edit_products_{hashlib.sha1(Path(edits.__file__).read_bytes()).hexdigest()[:12]}.parquet"
 
 
-def _work(task: tuple[str, int]) -> tuple[int, list[str] | None]:
-    """Products of one (seed, edit); None when RDKit rejects the seed (counted and reported)."""
-    smiles, e = task
-    try:
-        return e, sorted(apply_edit(smiles, EDITS[e]))
-    except (RuntimeError, ValueError):
-        return e, None
+def _products(tasks: list[str]) -> list[tuple[list[str] | None]]:
+    """Products of each "edit index<TAB>seed SMILES" task; None when RDKit rejects the seed (counted
+    and reported)."""
+    out = []
+    for task in tasks:
+        e, smiles = task.split("\t", 1)
+        try:
+            out.append((sorted(apply_edit(smiles, EDITS[int(e)])),))
+        except (RuntimeError, ValueError):
+            out.append((None,))
+    return out
 
 
 def _identities(smiles: list[str]) -> list[tuple[str | None, str | None, float | None]]:
@@ -129,16 +137,13 @@ def generate(masses: pl.DataFrame, ppm: float, workers: int, c3_truth: pl.DataFr
         seeds = seeds.join(c3_seed_exclusions(seeds, c3_truth, workers), on=["qid", "seed_ik14"], how="anti")
     print(f"seeds: {seeds.height} (qid, edit, seed) rows over {seeds['qid'].n_unique()} queries", flush=True)
 
-    tasks = seeds.select("seed_smiles", "edit").unique()
-    with mp.Pool(workers) as pool:
-        results = list(tqdm(pool.imap(_work, tasks.iter_rows(), chunksize=64), total=tasks.height, desc="edits"))
-    failed = sum(p is None for _, p in results)
-    print(f"edits: {tasks.height} (seed, edit) tasks, {failed} rejected by RDKit", flush=True)
-    results = [(e, p or []) for e, p in results]
-    products = pl.DataFrame(
-        {"seed_smiles": [s for s, _ in tasks.iter_rows()], "edit": [e for e, _ in results], "smiles": [p for _, p in results]},
-        schema={"seed_smiles": pl.String, "edit": pl.Int64, "smiles": pl.List(pl.String)},
-    ).explode("smiles").drop_nulls("smiles")
+    tasks = seeds.select("seed_smiles", "edit").unique().with_columns(
+        task=pl.concat_str(pl.col("edit").cast(pl.String), "seed_smiles", separator="\t"))
+    done = cached_values(EDIT_CACHE, tasks["task"].to_list(), _products, {"products": pl.List(pl.String)}, workers,
+                         chunk=64, key="task")
+    products = tasks.join(done, on="task")
+    print(f"edits: {tasks.height} (seed, edit) tasks, {products['products'].null_count()} rejected by RDKit", flush=True)
+    products = products.select("seed_smiles", "edit", pl.col("products").alias("smiles")).explode("smiles").drop_nulls("smiles")
     names = pl.DataFrame({"edit": np.arange(len(EDITS)), "edit_name": [e.name for e in EDITS]})
     gen = seeds.join(products, on=["seed_smiles", "edit"]).join(names, on="edit")
     # One row per (query, product); keep the most natural-product-like provenance.
@@ -146,7 +151,7 @@ def generate(masses: pl.DataFrame, ppm: float, workers: int, c3_truth: pl.DataFr
         pl.col("edit_name").first(), pl.col("seed_ik14").first(), pl.col("seed_np_likeness").first(),
         pl.col("seed_organisms").first(), pl.col("seed_literature").first(), pl.len().alias("n_routes"),
     )
-    ident = smiles_values(IDENTITY_CACHE, gen["smiles"].to_list(), _identities,
+    ident = cached_values(IDENTITY_CACHE, gen["smiles"].to_list(), _identities,
                           {"ik14": pl.String, "formula": pl.String, "mono": pl.Float64}, workers, chunk=256)
     gen = gen.join(ident, on="smiles").filter(pl.col("ik14").is_not_null()).sort("qid")
     per_q = gen.group_by("qid").len()["len"]
