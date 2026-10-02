@@ -8,14 +8,17 @@ from dataclasses import fields, is_dataclass
 from pathlib import Path
 
 
-def _apply(obj, overrides: dict, prefix: str = "") -> None:
+def apply_overrides(obj, overrides: dict, ignore_unknown: bool = False, prefix: str = "") -> None:
+    """Set (nested) dataclass fields from a dict; unknown keys raise unless `ignore_unknown`."""
     names = {f.name for f in fields(obj)}
     for k, v in overrides.items():
         if k not in names:
+            if ignore_unknown:
+                continue
             raise KeyError(f"unknown option {prefix}{k}")
         cur = getattr(obj, k)
         if is_dataclass(cur):
-            _apply(cur, v, f"{prefix}{k}.")
+            apply_overrides(cur, v, ignore_unknown, f"{prefix}{k}.")
         else:
             setattr(obj, k, v)
 
@@ -37,5 +40,5 @@ def parse_config[T](cfg: T, argv: list[str] | None = None) -> T:
             node[last] = json.loads(v)
         except json.JSONDecodeError:
             node[last] = v
-    _apply(cfg, overrides)
+    apply_overrides(cfg, overrides)
     return cfg

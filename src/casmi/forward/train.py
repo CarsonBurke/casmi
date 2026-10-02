@@ -1,8 +1,9 @@
 """Generative training of the forward model: maximise log P(spectrum | molecule, conditions).
 
 Molecules are the sampling unit (every eligible molecule once per epoch, with up to R of its spectra),
-so heavily re-measured library compounds do not dominate. Batches are packed to a budget on
-(spectrum, fragment) pairs, which is what dominates compute and memory.
+so heavily re-measured library compounds do not dominate. Shuffled molecules are packed greedily into
+batches of a static shape (BatchShape, fitted to a budget of (spectrum, fragment) pairs, which dominate
+compute), and the whole train step runs as one CUDA graph (casmi.forward.graph).
 """
 
 from __future__ import annotations
@@ -25,11 +26,17 @@ from casmi.autocull import AutoCullHook, MetricSpec
 from casmi.checkpoint import Checkpointer, save_atomic
 from casmi.config import parse_config
 from casmi.data.domains import DOMAIN_INDEX
-from casmi.device import compile_dynamic
-from casmi.forward.data import Collator, MoleculeSource
+from casmi.forward.data import BatchOverflow, BatchShape, Collator, MoleculeSource, item_costs, pack_greedy
+from casmi.forward.graph import (
+    GraphedForward,
+    StaticBatch,
+    TrainStep,
+    compile_forward,
+    use_expandable_segments,
+)
 from casmi.forward.model import ForwardConfig, ForwardModel
 from casmi.molstore import MolStore
-from casmi.optim import NorMuon
+from casmi.optim import Muon
 from casmi.spectra import SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -55,10 +62,13 @@ class TrainConfig:
     warmup_steps: int = 2000
     min_lr_frac: float = 0.05
     spectra_per_mol: int = 4
+    # Static batch shape (BatchShape.fit): pairs per batch; every other dimension at this quantile of
+    # pair-budgeted batches; token rows and fragment chunks; edge capacity per peak.
     pair_budget: int = 400_000
-    slot_budget: int = 160_000
-    max_mols: int = 160
-    bucket_pool: int = 64
+    shape_quantile: float = 0.99
+    row_len: int = 256
+    chunk_len: int = 256
+    edges_per_peak: float = 2.5
     max_peaks: int = 128
     intensity_power: float = 0.5
     max_abs_ppm: float = 20.0
@@ -67,7 +77,7 @@ class TrainConfig:
     eval_every: int = 1000
     workers: int = 14
     seed: int = 0
-    compile: bool = True
+    compile_mode: str = "default"
     checkpoint_minutes: float = 5.0  # resumable last.pt at least this often (and at every evaluation)
     cull_warmup: int = 6
     cull_patience: int = 8
@@ -87,46 +97,30 @@ def eligible_spectra(spectra: SpectrumStore, store: MolStore | None, cfg) -> np.
 
 
 class MoleculeBatchSampler:
-    """Shuffles molecules each epoch, samples up to `max_spectra` spectra each, and packs batches.
+    """Shuffles molecules each epoch, samples up to `spectra_per_mol` spectra each, and packs them in that
+    order into batches: a batch closes when the next molecule would exceed one of `limits` (per COSTS
+    dimension; set from the BatchShape before use).
 
-    Molecules are drawn in shuffled pools of `bucket_pool` batches' worth, sorted by fragment count
-    within a pool, and cut into batches under two budgets: (spectrum, fragment) pairs, and padded
-    fragment slots (molecules x largest fragment count), which bounds the dense pooling tensors.
-    Batch order is shuffled. The training loop sets `epoch` and `skip` (batches already consumed
-    in that epoch, for exact resumption); workers receive a fresh copy every epoch. With
-    `all_spectra`, every spectrum is used: a molecule's spectra are split into chunks of
-    `spectra_per_mol`, so no batch exceeds the budgets however many spectra a molecule has.
+    The training loop sets `epoch` and `skip` (batches already consumed in that epoch, for exact
+    resumption); workers receive a fresh copy every epoch. With `all_spectra` (evaluation, no shuffle),
+    every spectrum is used: a molecule's spectra are split into items of `spectra_per_mol`.
     """
 
-    def __init__(self, groups: dict[int, np.ndarray], n_frag: np.ndarray, cfg: TrainConfig, seed: int,
+    def __init__(self, groups: dict[int, np.ndarray], store: MolStore, n_peaks: np.ndarray, cfg: TrainConfig, seed: int,
                  shuffle: bool = True, all_spectra: bool = False):
         self.mols = np.array(sorted(groups))
         self.groups = groups
-        self.n_frag = n_frag
+        self.store = store
+        self.n_peaks = n_peaks
         self.cfg = cfg
         self.seed = seed
         self.shuffle = shuffle
         self.all_spectra = all_spectra
+        self.limits: np.ndarray | None = None
         self.epoch = 0
         self.skip = 0
 
-    def _pack(self, items: list[tuple[int, list[int]]]) -> list[list[tuple[int, list[int]]]]:
-        items = sorted(items, key=lambda it: self.n_frag[it[0]])
-        batches, cur, pairs = [], [], 0
-        for m, specs in items:
-            f = int(self.n_frag[m])
-            # Sorted ascending, so the newest molecule is the largest: padded slots = f * (len + 1).
-            over = pairs + f * len(specs) > self.cfg.pair_budget or f * (len(cur) + 1) > self.cfg.slot_budget
-            if cur and (over or len(cur) == self.cfg.max_mols):
-                batches.append(cur)
-                cur, pairs = [], 0
-            cur.append((m, specs))
-            pairs += f * len(specs)
-        if cur:
-            batches.append(cur)
-        return batches
-
-    def batches(self) -> list[list[tuple[int, list[int]]]]:
+    def items(self) -> list[tuple[int, list[int]]]:
         rng = np.random.default_rng((self.seed, self.epoch))
         order = rng.permutation(self.mols) if self.shuffle else self.mols
         R = self.cfg.spectra_per_mol
@@ -139,29 +133,54 @@ class MoleculeBatchSampler:
             if len(specs) > R:
                 specs = rng.choice(specs, R, replace=False) if self.shuffle else specs[:R]
             items.append((int(m), [int(x) for x in specs]))
-        if not self.shuffle:
-            return self._pack(items)
-        pool = self.cfg.bucket_pool * self.cfg.max_mols
-        batches = [b for i in range(0, len(items), pool) for b in self._pack(items[i : i + pool])]
-        return [batches[i] for i in rng.permutation(len(batches))]
+        return items
+
+    def costs(self, items: list[tuple[int, list[int]]]) -> np.ndarray:
+        return item_costs(self.store, self.n_peaks, items, self.cfg.max_peaks)
+
+    def batches(self) -> list[list[tuple[int, list[int]]]]:
+        items = self.items()
+        ends = pack_greedy(self.costs(items), self.limits)
+        return [items[a:b] for a, b in zip(np.r_[0, ends[:-1]], ends, strict=True)]
 
     def __iter__(self):
-        yield from self.batches()[self.skip :]
+        for i, b in enumerate(self.batches()[self.skip :]):
+            yield self.skip + i, b
 
-    def __len__(self) -> int:
-        return len(self.batches()) - self.skip
+
+def fit_shape(sampler: MoleculeBatchSampler, cfg: TrainConfig) -> BatchShape:
+    """The static batch shape for this data (deterministic, so a resumed run gets the same one)."""
+    return BatchShape.fit(sampler.costs(sampler.items()), cfg.pair_budget, cfg.shape_quantile, cfg.row_len,
+                          cfg.chunk_len, cfg.edges_per_peak)
+
+
+def collate_fitting(collator: Collator, items: list[tuple[MoleculeSource, list[int]]]) -> list[tuple[list, dict]]:
+    """(items, batch) parts covering `items`: one batch unless they overflow the static shape (edges or
+    row packing, which the sampler cannot see), then halves, recursively, down to single spectra."""
+    try:
+        return [(items, collator(items))]
+    except BatchOverflow:
+        if len(items) > 1:
+            h = len(items) // 2
+            return collate_fitting(collator, items[:h]) + collate_fitting(collator, items[h:])
+        src, specs = items[0]
+        if len(specs) == 1:
+            raise
+        h = len(specs) // 2
+        return collate_fitting(collator, [(src, specs[:h])]) + collate_fitting(collator, [(src, specs[h:])])
 
 
 class StoreCollator:
-    """Maps sampler output (molecule ids) to MoleculeSources and collates; picklable for workers."""
+    """Maps a sampler batch (index, molecule ids) to {"index", "parts": [batch, ...]}; picklable for workers."""
 
     def __init__(self, store: MolStore, collator: Collator):
         self.store = store
         self.collator = collator
 
     def __call__(self, batch):
-        (items,) = batch
-        return self.collator([(MoleculeSource(self.store, m), specs) for m, specs in items])
+        ((index, items),) = batch
+        parts = collate_fitting(self.collator, [(MoleculeSource(self.store, m), specs) for m, specs in items])
+        return {"index": index, "parts": [b for _, b in parts]}
 
 
 def group_by_mol(spec_ids: np.ndarray, mol_id: np.ndarray) -> dict[int, np.ndarray]:
@@ -171,12 +190,8 @@ def group_by_mol(spec_ids: np.ndarray, mol_id: np.ndarray) -> dict[int, np.ndarr
     return {int(m): arr for m, arr in zip(mols, np.split(s, starts[1:]), strict=True)}
 
 
-def to_device(batch: dict, device: torch.device) -> dict:
-    return {k: v.to(device, non_blocking=True) if isinstance(v, torch.Tensor) else v for k, v in batch.items()}
-
-
 class _SamplerDataset(torch.utils.data.IterableDataset):
-    """Yields the sampler's batches, sharded round-robin across loader workers (order preserved)."""
+    """Yields the sampler's (index, batch) pairs, sharded round-robin across loader workers (order preserved)."""
 
     def __init__(self, sampler: MoleculeBatchSampler):
         self.sampler = sampler
@@ -218,35 +233,56 @@ def hidden_matrices(model: ForwardModel) -> list[torch.nn.Parameter]:
             if isinstance(m, torch.nn.Linear) and min(m.weight.shape) >= 16 and m is not model.item_out]
 
 
+def device_lrs(opts: list[torch.optim.Optimizer]) -> None:
+    """Every group's lr as its own device tensor (a captured step reads it, the schedule fills it), and
+    its configured value as `base_lr`."""
+    for opt in opts:
+        for g in opt.param_groups:
+            g.setdefault("base_lr", float(g["lr"]))
+            g["lr"] = torch.tensor(float(g["lr"]), device=g["params"][0].device)
+
+
+def set_lr_scale(opts: list[torch.optim.Optimizer], scale: float) -> None:
+    for opt in opts:
+        for g in opt.param_groups:
+            g["lr"].fill_(g["base_lr"] * scale)
+
+
 def make_optimizers(model: ForwardModel, cfg: TrainConfig) -> list[torch.optim.Optimizer]:
+    """Optimisers whose steps can be captured in a CUDA graph (device learning rates, see device_lrs)."""
     params = list(model.parameters())
+    adamw = dict(lr=cfg.lr, betas=(0.9, 0.98), fused=True, capturable=True)
     if cfg.optimizer == "adamw":
-        return [torch.optim.AdamW(param_groups(params, model, cfg.weight_decay), lr=cfg.lr, betas=(0.9, 0.98), fused=True)]
-    hidden = hidden_matrices(model)
-    ids = {id(p) for p in hidden}
-    rest = [p for p in params if id(p) not in ids]
-    if cfg.optimizer == "muon":
-        matrices = torch.optim.Muon(hidden, lr=cfg.muon_lr, weight_decay=0.0, momentum=0.95, nesterov=True)
-    elif cfg.optimizer == "normuon":
-        matrices = NorMuon(hidden, lr=cfg.muon_lr, momentum=0.95, beta2=0.95, weight_decay=cfg.muon_wd)
+        opts = [torch.optim.AdamW(param_groups(params, model, cfg.weight_decay), **adamw)]
+    elif cfg.optimizer in ("muon", "normuon"):
+        hidden = hidden_matrices(model)
+        ids = {id(p) for p in hidden}
+        rest = [p for p in params if id(p) not in ids]
+        normuon = cfg.optimizer == "normuon"
+        opts = [Muon(hidden, lr=cfg.muon_lr, momentum=0.95, normuon=normuon, weight_decay=cfg.muon_wd if normuon else 0.0),
+                torch.optim.AdamW(param_groups(rest, model, cfg.weight_decay), **adamw)]
     else:
         raise ValueError(f"unknown optimizer {cfg.optimizer}")
-    return [matrices, torch.optim.AdamW(param_groups(rest, model, cfg.weight_decay), lr=cfg.lr, betas=(0.9, 0.98), fused=True)]
+    device_lrs(opts)
+    return opts
 
 
 class EMA:
-    """Exponential moving average of parameters, warm-started (decay min(d, (1 + n) / (10 + n)))."""
+    """Exponential moving average of parameters, warm-started (decay min(d, (1 + n) / (10 + n))). The
+    update count lives on the device, so an update can be captured."""
 
     def __init__(self, params: list[torch.nn.Parameter], decay: float):
         self.params = params
         self.avg = [p.detach().clone() for p in params]
         self.decay = decay
-        self.n = 0
+        self.n = torch.zeros((), device=params[0].device)
 
     @torch.no_grad()
     def update(self) -> None:
-        d = min(self.decay, (1 + self.n) / (10 + self.n))
-        torch._foreach_lerp_(self.avg, self.params, 1 - d)
+        d = torch.clamp((1 + self.n) / (10 + self.n), max=self.decay)
+        delta = torch._foreach_sub(self.params, self.avg)
+        torch._foreach_mul_(delta, 1 - d)
+        torch._foreach_add_(self.avg, delta)
         self.n += 1
 
     @contextmanager
@@ -267,40 +303,33 @@ class EMA:
     def load_state_dict(self, state: dict) -> None:
         with torch.no_grad():
             torch._foreach_copy_(self.avg, state["avg"])
-        self.n = state["n"]
+            self.n.fill_(float(state["n"]))
 
 
-@torch.no_grad()
-def evaluate(model, loader, device) -> dict[str, float]:
-    model.eval()
-    ll = torch.zeros((), device=device, dtype=torch.float64)
-    expl = torch.zeros((), device=device, dtype=torch.float64)
-    n = 0
-    for batch in loader:
-        batch = to_device(batch, device)
-        with torch.autocast("cuda", dtype=torch.bfloat16):
-            out = model(batch)
-        ll += out["spec_ll"].sum()
-        expl += out["explained"].sum()
-        n += out["spec_ll"].numel()
-    model.train()
-    return {"val_ll": (ll / n).item(), "val_explained": (expl / n).item()}
+def evaluate(forward: GraphedForward, loader) -> dict[str, float]:
+    """Mean spectrum log-likelihood and explained intensity over the loader's spectra."""
+    sums = torch.zeros(3, device=forward.batch.buf.device, dtype=torch.float64)
+    for item in loader:
+        for part in item["parts"]:
+            out = forward(part["buf"])
+            valid = forward.batch.views["spec_valid"]
+            sums += torch.stack([out["spec_ll"].sum(), out["explained"].sum(), valid.sum()]).double()
+    ll, expl, n = sums.tolist()
+    return {"val_ll": ll / n, "val_explained": expl / n}
 
 
 def main(argv: list[str] | None = None) -> None:
     cfg = parse_config(TrainConfig(), argv)
+    use_expandable_segments()
 
     torch.manual_seed(cfg.seed)
     device = torch.device("cuda")
-    torch.backends.cuda.matmul.allow_tf32 = True
-    torch.backends.cudnn.allow_tf32 = True
     run = ROOT / cfg.run_dir
     run.mkdir(parents=True, exist_ok=True)
 
     spectra = SpectrumStore()
     store = MolStore(ROOT / cfg.molstore)
     cfg.model.n_adducts = len(spectra.adducts)
-    (run / "config.json").write_text(json.dumps(asdict(cfg), indent=2))
     ok = eligible_spectra(spectra, store, cfg)
     splits = ROOT / cfg.splits
     train_mask = ok.copy()
@@ -309,14 +338,17 @@ def main(argv: list[str] | None = None) -> None:
     val_specs = np.load(splits / "val_spectra.npy")
     val_specs = val_specs[ok[val_specs]]
 
-    n_frag = np.diff(store.frag_off)
+    n_peaks = np.diff(spectra.peak_off)
     train_groups = group_by_mol(np.nonzero(train_mask)[0], spectra.mol_id)
     val_groups = group_by_mol(val_specs, spectra.mol_id)
-    collator = Collator(spectra, max_peaks=cfg.max_peaks, intensity_power=cfg.intensity_power)
-    sampler = MoleculeBatchSampler(train_groups, n_frag, cfg, cfg.seed)
-    val_sampler = MoleculeBatchSampler(val_groups, n_frag, cfg, 0, shuffle=False, all_spectra=True)
+    sampler = MoleculeBatchSampler(train_groups, store, n_peaks, cfg, cfg.seed)
+    val_sampler = MoleculeBatchSampler(val_groups, store, n_peaks, cfg, 0, shuffle=False, all_spectra=True)
+    shape = fit_shape(sampler, cfg)
+    sampler.limits = val_sampler.limits = shape.limits()
+    collator = Collator(spectra, shape, max_peaks=cfg.max_peaks, intensity_power=cfg.intensity_power)
     train_loader = make_loader(sampler, store, collator, cfg.workers)
     val_loader = make_loader(val_sampler, store, collator, cfg.workers)
+    (run / "config.json").write_text(json.dumps(asdict(cfg) | {"shape": asdict(shape)}, indent=2))
 
     epoch0 = sampler.batches()
     steps_per_epoch = len(epoch0)
@@ -327,120 +359,112 @@ def main(argv: list[str] | None = None) -> None:
 
     model = ForwardModel(cfg.model).to(device)
     opts = make_optimizers(model, cfg)
-    for opt in opts:
-        for g in opt.param_groups:
-            g["base_lr"] = g["lr"]
     ema = EMA(list(model.parameters()), cfg.ema_decay) if cfg.ema_decay > 0 else None
-    fwd = compile_dynamic(model) if cfg.compile else model
     metrics_spec = {"val_ll": MetricSpec("max", cfg.cull_min_delta)}
     if ema is not None:
         metrics_spec["ema_val_ll"] = MetricSpec("max", cfg.cull_min_delta)
     hook = AutoCullHook(metrics_spec, warmup_evaluations=cfg.cull_warmup, patience_evaluations=cfg.cull_patience)
-    step, best, in_epoch = 0, -math.inf, 0
+    step, best, in_epoch, in_part = 0, -math.inf, 0, 0  # next batch of the epoch, next part of that batch
     ckpt = run / "last.pt"
     if ckpt.exists():
-        state = torch.load(ckpt, map_location=device, weights_only=False)
+        state = torch.load(ckpt, map_location="cpu", weights_only=False)
+        if state.get("shape") != asdict(shape):
+            raise SystemExit(f"{ckpt} was written for batch shape {state.get('shape')}, not {asdict(shape)}")
         model.load_state_dict(state["model"])
         for opt, s in zip(opts, state["opt"], strict=True):
             opt.load_state_dict(s)
+        device_lrs(opts)
         if ema is not None:
             ema.load_state_dict(state["ema"])
         hook.load_state_dict(state["hook"])
-        step, best, sampler.epoch, in_epoch = state["step"], state["best"], state["epoch"], state["in_epoch"]
+        step, best, sampler.epoch = state["step"], state["best"], state["epoch"]
+        in_epoch, in_part = state["in_epoch"], state["in_part"]
         torch.set_rng_state(state["rng_cpu"])
         torch.cuda.set_rng_state(state["rng_cuda"])
     checkpointer = Checkpointer(ckpt, lambda: {
         "model": model.state_dict(), "opt": [opt.state_dict() for opt in opts], "hook": hook.state_dict(),
         "ema": ema.state_dict() if ema is not None else None, "step": step, "best": best, "epoch": sampler.epoch,
-        "in_epoch": in_epoch, "rng_cpu": torch.get_rng_state(), "rng_cuda": torch.cuda.get_rng_state(),
-        "config": asdict(cfg)}, cfg.checkpoint_minutes)
+        "in_epoch": in_epoch, "in_part": in_part, "rng_cpu": torch.get_rng_state(), "rng_cuda": torch.cuda.get_rng_state(),
+        "config": asdict(cfg), "shape": asdict(shape)}, cfg.checkpoint_minutes)
+
+    fwd = compile_forward(model, cfg.compile_mode)
+    batch = StaticBatch(shape, device)
+    train_step = TrainStep(model, fwd, opts, ema, batch, spectra_per_batch)
+    eval_forward = GraphedForward(model, fwd, batch, torch.bfloat16, pool=train_step.pool)
     writer = SummaryWriter(run / "tb")
     if step == 0:
-        writer.add_text("config", f"```\n{json.dumps(asdict(cfg), indent=2)}\n```")
+        writer.add_text("config", f"```\n{json.dumps(asdict(cfg) | {'shape': asdict(shape)}, indent=2)}\n```")
     print(f"train {len(train_groups)} molecules / {int(train_mask.sum())} spectra; val {len(val_groups)} molecules / "
           f"{len(val_specs)} spectra; {sum(p.numel() for p in model.parameters()) / 1e6:.2f}M parameters; "
-          f"{steps_per_epoch} steps/epoch, {total} total, {spectra_per_batch:.0f} spectra/batch", flush=True)
+          f"{steps_per_epoch} steps/epoch, {total} total, {spectra_per_batch:.0f} spectra/batch; {shape}", flush=True)
 
-    t0, seen, acc_loss, acc_n = time.time(), 0, torch.zeros((), device=device), 0
+    t0, seen, split_batches = time.time(), 0, 0
     while step < total:
         sampler.skip = in_epoch
-        for batch in train_loader:
-            batch = to_device(batch, device)
-            scale = lr_at(step, total, cfg) / cfg.lr
-            for opt in opts:
-                for g in opt.param_groups:
-                    g["lr"] = g["base_lr"] * scale
-            with torch.autocast("cuda", dtype=torch.bfloat16):
-                out = fwd(batch)
-            loss = -out["spec_ll"].sum() / spectra_per_batch
-            for opt in opts:
-                opt.zero_grad(set_to_none=True)
-            loss.backward()
-            if (step + 1) % 100 == 0:
-                # Diagnostics before clipping: which part of the model carries the gradient.
-                for name, mod in model.named_children():
-                    grads = [p.grad for p in mod.parameters() if p.grad is not None]
-                    if grads:
-                        writer.add_scalar(f"grad/{name}", torch.linalg.vector_norm(torch.stack([torch.linalg.vector_norm(g) for g in grads])).item(), step + 1)
-                for name in ("offset_ppm", "log_sigma_ppm", "log_sigma_abs"):
-                    writer.add_scalar(f"grad/{name}", getattr(model, name).grad.norm().item(), step + 1)
-                gate = out["noise_gate"]
-                for stat in ("mean", "min", "max"):
-                    writer.add_scalar(f"diag/noise_gate_{stat}", getattr(gate, stat)().item(), step + 1)
-                writer.add_scalar("diag/logit_absmax", out["logit_absmax"].item(), step + 1)
-            gn = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            for opt in opts:
-                opt.step()
-            if ema is not None:
-                ema.update()
-            acc_loss += -out["spec_ll"].detach().mean()
-            acc_n += 1
-            seen += len(batch["spec_mol"])
-            step += 1
-            in_epoch += 1
-            if step % 100 == 0:
-                dt = time.time() - t0
-                writer.add_scalar("train/nll_per_spectrum", (acc_loss / acc_n).item(), step)
-                writer.add_scalar("train/grad_norm", gn.item(), step)
-                writer.add_scalar("train/lr_scale", scale, step)
-                writer.add_scalar("perf/spectra_per_s", seen / dt, step)
-                for dom in ("timstof", "qtof", "orbitrap"):
-                    writer.add_scalar(f"measure/sigma_ppm_{dom}", model.log_sigma_ppm[DOMAIN_INDEX[dom]].exp().item(), step)
-                    for mode, name in ((0, "neg"), (1, "pos")):
-                        writer.add_scalar(f"measure/offset_ppm_{dom}_{name}", model.offset_ppm[DOMAIN_INDEX[dom], mode].item(), step)
-                writer.add_scalar("measure/sigma_abs_mda", 1e3 * model.log_sigma_abs.exp().item(), step)
-                if step % 1000 == 0:
-                    print(f"step {step} nll {(acc_loss / acc_n).item():.4f} {seen / dt:.0f} spectra/s", flush=True)
-                acc_loss.zero_()
-                acc_n, seen, t0 = 0, 0, time.time()
-            evaluating = step % cfg.eval_every == 0 or step == total
-            if evaluating:
-                metrics = evaluate(fwd, val_loader, device)
-                candidates = [("raw", metrics["val_ll"], model.state_dict())]
-                if ema is not None:
-                    with ema.applied():
-                        m = evaluate(fwd, val_loader, device)
-                        candidates.append(("ema", m["val_ll"], {k: v.clone() for k, v in model.state_dict().items()}))
-                    metrics |= {f"ema_{k}": v for k, v in m.items()}
-                for k, v in metrics.items():
-                    writer.add_scalar(f"val/{k}", v, step)
-                writer.flush()
-                decision = hook(**{k: metrics[k] for k in metrics_spec})
-                print(f"eval step {step}: " + " ".join(f"{k} {v:.4f}" for k, v in metrics.items()), flush=True)
-                kind, val, weights = max(candidates, key=lambda c: c[1])
-                if val > best:
-                    best = val
-                    save_atomic({"model": weights, "config": asdict(cfg), "step": step, "weights": kind}, run / "best.pt")
-            checkpointer.maybe_save(force=evaluating)
-            if evaluating and decision.should_cull:
-                print(f"AUTOCULL step {step}: {decision.reason}", flush=True)
-                writer.close()
-                sys.exit(AUTOCULL_EXIT)
+        for item in train_loader:
+            parts = item["parts"]
+            split_batches += len(parts) > 1
+            for k, part in enumerate(parts):
+                if k < in_part:  # trained before the checkpoint this run resumed from
+                    continue
+                scale = lr_at(step, total, cfg) / cfg.lr
+                set_lr_scale(opts, scale)
+                train_step(part["buf"])
+                seen += part["n_spectra"]
+                step += 1
+                in_epoch, in_part = (item["index"] + 1, 0) if k == len(parts) - 1 else (item["index"], k + 1)
+                if step % 100 == 0:
+                    dt = time.time() - t0
+                    nll, n = train_step.totals.tolist()
+                    train_step.totals.zero_()
+                    for name, v in zip(train_step.diag_names, train_step.diag.tolist(), strict=True):
+                        writer.add_scalar(name, v, step)
+                    writer.add_scalar("train/nll_per_spectrum", nll / n, step)
+                    writer.add_scalar("train/grad_norm", train_step.grad_norm.item(), step)
+                    writer.add_scalar("train/lr_scale", scale, step)
+                    writer.add_scalar("train/split_batches", split_batches, step)
+                    writer.add_scalar("perf/spectra_per_s", seen / dt, step)
+                    writer.add_scalar("perf/steps_per_s", 100 / dt, step)
+                    for dom in ("timstof", "qtof", "orbitrap"):
+                        writer.add_scalar(f"measure/sigma_ppm_{dom}", model.log_sigma_ppm[DOMAIN_INDEX[dom]].exp().item(), step)
+                        for mode, name in ((0, "neg"), (1, "pos")):
+                            writer.add_scalar(f"measure/offset_ppm_{dom}_{name}", model.offset_ppm[DOMAIN_INDEX[dom], mode].item(), step)
+                    writer.add_scalar("measure/sigma_abs_mda", 1e3 * model.log_sigma_abs.exp().item(), step)
+                    if step % 1000 == 0:
+                        print(f"step {step} nll {nll / n:.4f} {seen / dt:.0f} spectra/s {100 / dt:.1f} steps/s", flush=True)
+                    seen, t0 = 0, time.time()
+                evaluating = step % cfg.eval_every == 0 or step == total
+                if evaluating:
+                    metrics = evaluate(eval_forward, val_loader)
+                    candidates = [("raw", metrics["val_ll"], model.state_dict())]
+                    if ema is not None:
+                        with ema.applied():
+                            m = evaluate(eval_forward, val_loader)
+                            candidates.append(("ema", m["val_ll"], {k: v.clone() for k, v in model.state_dict().items()}))
+                        metrics |= {f"ema_{k}": v for k, v in m.items()}
+                    for k, v in metrics.items():
+                        writer.add_scalar(f"val/{k}", v, step)
+                    writer.flush()
+                    decision = hook(**{k: metrics[k] for k in metrics_spec})
+                    print(f"eval step {step}: " + " ".join(f"{k} {v:.4f}" for k, v in metrics.items()), flush=True)
+                    kind, val, weights = max(candidates, key=lambda c: c[1])
+                    if val > best:
+                        best = val
+                        save_atomic({"model": weights, "config": asdict(cfg), "shape": asdict(shape), "step": step,
+                                     "weights": kind}, run / "best.pt")
+                    seen, t0 = 0, time.time()
+                checkpointer.maybe_save(force=evaluating)
+                if evaluating and decision.should_cull:
+                    print(f"AUTOCULL step {step}: {decision.reason}", flush=True)
+                    writer.close()
+                    sys.exit(AUTOCULL_EXIT)
+                if step >= total:
+                    break
             if step >= total:
                 break
         else:
             sampler.epoch += 1
-            in_epoch = 0
+            in_epoch = in_part = 0
     writer.close()
     print(f"done step {step}, best val_ll {best:.4f}", flush=True)
 

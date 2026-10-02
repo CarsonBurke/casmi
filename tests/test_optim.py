@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from casmi.optim import NorMuon, polar_express
+from casmi.optim import Muon, polar_express
 
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 
@@ -17,12 +17,32 @@ def test_polar_express_orthogonalises(shape):
 
 
 @cuda
+@pytest.mark.parametrize("shape", [(48, 96), (96, 48)])
+def test_muon_matches_torch_muon(shape):
+    """Three steps (momentum included) against torch.optim.Muon, wide and tall weights (the out/in factor)."""
+    torch.manual_seed(0)
+    p0 = torch.randn(*shape, device="cuda")
+    grads = [torch.randn(*shape, device="cuda") for _ in range(3)]
+    ours, ref = torch.nn.Parameter(p0.clone()), torch.nn.Parameter(p0.clone())
+    kw = dict(lr=0.02, momentum=0.95, weight_decay=0.1)
+    opt, ref_opt = Muon([ours], **kw), torch.optim.Muon([ref], **kw)
+    for g in grads:
+        ours.grad, ref.grad = g.clone(), g.clone()
+        opt.step()
+        ref_opt.step()
+    # Both orthogonalise in bfloat16 (compiled vs eager), which moves coordinates by a few percent of the
+    # update; a wrong out/in factor would be off by 30-40%.
+    ours, ref = ours.detach() - p0, ref.detach() - p0
+    assert (ours - ref).norm() < 0.05 * ref.norm()
+
+
+@cuda
 def test_normuon_trains_and_decays_cautiously():
     torch.manual_seed(0)
     x, w_true = torch.randn(512, 64, device="cuda"), torch.randn(32, 64, device="cuda")
     y = x @ w_true.T
     w = torch.nn.Parameter(torch.zeros(32, 64, device="cuda"))
-    opt = NorMuon([w], lr=0.05, weight_decay=0.1)
+    opt = Muon([w], lr=0.1, weight_decay=0.1, normuon=True)
     first = None
     for i in range(300):
         loss = (x @ w.T - y).square().mean()
@@ -30,28 +50,29 @@ def test_normuon_trains_and_decays_cautiously():
         opt.zero_grad()
         loss.backward()
         for g in opt.param_groups:
-            g["lr"] = 0.05 * (1 - i / 300)
+            g["lr"].fill_(0.1 * (1 - i / 300))
         opt.step()
     assert loss.item() < 0.05 * first
     with pytest.raises(ValueError):
-        NorMuon([torch.nn.Parameter(torch.zeros(3, device="cuda"))])
+        Muon([torch.nn.Parameter(torch.zeros(3, device="cuda"))])
 
 
 @cuda
-def test_normuon_step_matches_reference():
+@pytest.mark.parametrize("shape", [(48, 96), (96, 48)])
+def test_normuon_step_matches_reference(shape):
     torch.manual_seed(0)
-    p0, g = torch.randn(48, 96, device="cuda"), torch.randn(48, 96, device="cuda")
+    p0, g = torch.randn(*shape, device="cuda"), torch.randn(*shape, device="cuda")
     w = torch.nn.Parameter(p0.clone())
     w.grad = g.clone()
     lr, wd, m, b2 = 0.02, 0.5, 0.95, 0.95
-    NorMuon([w], lr=lr, momentum=m, beta2=b2, weight_decay=wd).step()
+    Muon([w], lr=lr, momentum=m, beta2=b2, weight_decay=wd, normuon=True).step()
     buf = (1 - m) * g
     v = polar_express(g.lerp(buf, m)).float()
     second = (1 - b2) * v.square().mean(-1, keepdim=True)
     scaled = v * second.rsqrt()  # one weight: the stack's norms are this weight's
     v = scaled * v.norm() / scaled.norm()
     mask = (v * p0) >= 0
-    expected = p0 - lr * (96 / 48) ** 0.5 * v - lr * wd * p0 * mask
+    expected = p0 - lr * max(1, shape[0] / shape[1]) ** 0.5 * v - lr * wd * p0 * mask
     # The bf16 polar factor differs between compiled and eager by up to about 0.03 per coordinate (rms of v
     # is about 0.1), so where |v| is that small the cautious mask may flip; those coordinates are left out.
     clear = v.abs() > 0.05

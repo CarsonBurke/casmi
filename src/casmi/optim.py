@@ -1,21 +1,25 @@
-"""NorMuon: Muon with Polar Express orthogonalisation, neuron-wise second-moment normalisation and
-cautious weight decay, after the modded-nanogpt optimiser.
+"""Muon and NorMuon for hidden weight matrices, CUDA-graph capturable.
 
-  Polar Express (Amsel et al. 2025, arXiv:2505.16932) replaces Muon's fixed quintic Newton-Schulz
-  coefficients with per-iteration ones optimised for the polar factor, so the same 5 iterations land
-  closer to the orthogonal update.
-  NorMuon (arXiv:2510.05491) keeps an Adafactor-like second moment per output neuron of the
-  orthogonalised update and equalises the neurons' step sizes, preserving the update's overall norm.
-  Cautious weight decay (arXiv:2510.12402) decays only the coordinates the update is also pushing
-  toward zero (update and parameter of the same sign), so decay never fights the gradient.
+  Muon (Keller Jordan): Nesterov momentum orthogonalised by 5 quintic Newton-Schulz iterations.
+  NorMuon, after the modded-nanogpt optimiser:
+    Polar Express (Amsel et al. 2025, arXiv:2505.16932) replaces Newton-Schulz's fixed coefficients
+    with per-iteration ones optimised for the polar factor, so the same 5 iterations land closer to
+    the orthogonal update.
+    NorMuon (arXiv:2510.05491) keeps an Adafactor-like second moment per output neuron of the
+    orthogonalised update and equalises the neurons' step sizes, preserving the update's overall norm.
+    Cautious weight decay (arXiv:2510.12402) decays only the coordinates the update is also pushing
+    toward zero (update and parameter of the same sign), so decay never fights the gradient.
 
 For hidden weight matrices only (PyTorch layout: out x in); embeddings, heads and vectors go to AdamW.
+The learning rate is a device tensor (set it with `group["lr"].fill_(...)`), so a captured step
+follows the schedule; nothing in a step synchronises with the host.
 """
 
 from __future__ import annotations
 
 import torch
 
+NEWTON_SCHULZ = ((3.4445, -4.7750, 2.0315),) * 5  # torch.optim.Muon / Keller Jordan's coefficients
 # Computed for 5 iterations, safety factor 2e-2, cushion 2 (modded-nanogpt).
 POLAR_EXPRESS = (
     (8.156554524902461, -22.48329292557795, 15.878769915207462),
@@ -26,47 +30,72 @@ POLAR_EXPRESS = (
 )
 
 
-def polar_express(g: torch.Tensor) -> torch.Tensor:
-    """Approximate polar factor U V^T of `g` (..., m, n), in bfloat16."""
+def _orthogonalise(g: torch.Tensor, coefficients, polar: bool) -> torch.Tensor:
     x = g.bfloat16()
     tall = x.size(-2) > x.size(-1)
     if tall:
         x = x.mT
-    x = x / (x.norm(dim=(-2, -1), keepdim=True) * (1 + 2e-2) + 1e-6)
-    for a, b, c in POLAR_EXPRESS:
+    norm = x.norm(dim=(-2, -1), keepdim=True)
+    x = x / (norm * (1 + 2e-2) + 1e-6) if polar else x / norm.clamp_min(1e-7)
+    for a, b, c in coefficients:
         s = x @ x.mT
         x = a * x + (b * s + c * (s @ s)) @ x
     return x.mT if tall else x
 
 
-@torch.compile(dynamic=True, fullgraph=True)
-def _normuon_update(p: torch.Tensor, buf: torch.Tensor, second: torch.Tensor, grad: torch.Tensor,
-                    step: torch.Tensor, decay: torch.Tensor, momentum: float, beta2: float) -> None:
-    """One step for a stack of same-shape weights (k, out, in); `step` = lr x shape factor and
-    `decay` = lr x weight decay are device scalars."""
+def newton_schulz(g: torch.Tensor) -> torch.Tensor:
+    """Muon's approximate orthogonalisation of `g` (..., m, n), in bfloat16 (singular values ~0.7-1.2)."""
+    return _orthogonalise(g, NEWTON_SCHULZ, polar=False)
+
+
+def polar_express(g: torch.Tensor) -> torch.Tensor:
+    """Approximate polar factor U V^T of `g` (..., m, n), in bfloat16."""
+    return _orthogonalise(g, POLAR_EXPRESS, polar=True)
+
+
+def _muon_update(p, buf, grad, lr, momentum: float, scale: float, weight_decay: float) -> None:
+    """Muon step for a stack of same-shape weights (k, out, in)."""
     buf.lerp_(grad, 1 - momentum)
-    v = polar_express(grad.lerp(buf, momentum)).float()  # Nesterov momentum, orthogonalised
+    g = grad.lerp(buf, momentum)  # Nesterov
+    p.sub_(lr * scale * newton_schulz(g).to(p.dtype) + lr * weight_decay * p)
+
+
+def _normuon_update(p, buf, second, grad, lr, momentum: float, beta2: float, scale: float, weight_decay: float) -> None:
+    """NorMuon step for a stack of same-shape weights (k, out, in)."""
+    buf.lerp_(grad, 1 - momentum)
+    g = grad.lerp(buf, momentum)  # Nesterov
+    v = polar_express(g).float()
     # Neuron-wise normalisation (rows = output neurons), rescaled to keep each update's Frobenius norm.
     second.lerp_(v.square().mean(dim=-1, keepdim=True), 1 - beta2)
     scaled = v * second.clamp_min(1e-10).rsqrt()
     v = scaled * (v.norm(dim=(-2, -1), keepdim=True) / scaled.norm(dim=(-2, -1), keepdim=True).clamp_min(1e-10))
     mask = (v * p) >= 0  # cautious: decay only where the update also shrinks the weight
-    p.sub_(step * v.to(p.dtype) + decay * p * mask)
+    p.sub_(lr * scale * v.to(p.dtype) + lr * weight_decay * p * mask)
 
 
-class NorMuon(torch.optim.Optimizer):
-    """Single-device NorMuon for 2-D weights. Same-shape weights are updated as one stack.
-    `weight_decay` is decoupled and scaled by the scheduled lr (as in AdamW); the step is scaled by
-    sqrt(max(1, fan_in / fan_out)) as in modded-nanogpt. State (momentum, second moment) lives with
-    the first weight of each shape."""
+# Shapes are symbolic and the float hyperparameters are graph inputs, so every weight shape and setting
+# shares a few compiled graphs (stack size 1 or more, wide or tall).
+_muon_step = torch.compile(_muon_update, dynamic=True, fullgraph=True)
+_normuon_step = torch.compile(_normuon_update, dynamic=True, fullgraph=True)
 
-    def __init__(self, params, lr: float = 0.02, momentum: float = 0.95, beta2: float = 0.95,
-                 weight_decay: float = 0.0):
-        super().__init__(params, dict(lr=lr, momentum=momentum, beta2=beta2, weight_decay=weight_decay))
+
+class Muon(torch.optim.Optimizer):
+    """Single-device Muon (`normuon=False`) or NorMuon (`normuon=True`) for 2-D weights.
+
+    Same-shape weights are updated as one stack; state (momentum, NorMuon's second moment) lives with
+    the first weight of each shape. The step is scaled by sqrt(max(1, out / in)) as in torch.optim.Muon
+    and modded-nanogpt. `weight_decay` is decoupled and scaled by the scheduled lr (as in AdamW); for
+    NorMuon it is cautious.
+    """
+
+    def __init__(self, params, lr: float = 0.02, momentum: float = 0.95, weight_decay: float = 0.0,
+                 normuon: bool = False, beta2: float = 0.95):
+        super().__init__(params, dict(lr=lr, momentum=momentum, weight_decay=weight_decay, normuon=normuon, beta2=beta2))
         for group in self.param_groups:
             for p in group["params"]:
                 if p.ndim != 2:
-                    raise ValueError(f"NorMuon takes 2-D weights, got shape {tuple(p.shape)}")
+                    raise ValueError(f"Muon takes 2-D weights, got shape {tuple(p.shape)}")
+            group["lr"] = torch.tensor(float(group["lr"]), device=group["params"][0].device)
 
     @torch.no_grad()
     def step(self, closure=None):
@@ -83,14 +112,15 @@ class NorMuon(torch.optim.Optimizer):
                 state = self.state[ps[0]]
                 if not state:
                     state["momentum_buffer"] = torch.zeros(len(ps), *shape, device=ps[0].device, dtype=ps[0].dtype)
-                    state["second"] = torch.zeros(len(ps), shape[0], 1, device=ps[0].device, dtype=torch.float32)
-                    state["step"] = torch.zeros((), device=ps[0].device)
-                    state["decay"] = torch.zeros((), device=ps[0].device)
-                # Device scalars: the schedule changes lr every step without recompiling.
-                state["step"].fill_(group["lr"] * max(1.0, shape[1] / shape[0]) ** 0.5)
-                state["decay"].fill_(group["lr"] * group["weight_decay"])
-                stacked = torch.stack(ps)
-                _normuon_update(stacked, state["momentum_buffer"], state["second"], torch.stack([p.grad for p in ps]),
-                                state["step"], state["decay"], group["momentum"], group["beta2"])
+                    if group["normuon"]:
+                        state["second"] = torch.zeros(len(ps), shape[0], 1, device=ps[0].device, dtype=torch.float32)
+                scale = max(1.0, shape[0] / shape[1]) ** 0.5
+                stacked, grads = torch.stack(ps), torch.stack([p.grad for p in ps])
+                if group["normuon"]:
+                    _normuon_step(stacked, state["momentum_buffer"], state["second"], grads, group["lr"],
+                                  group["momentum"], group["beta2"], scale, group["weight_decay"])
+                else:
+                    _muon_step(stacked, state["momentum_buffer"], grads, group["lr"], group["momentum"], scale,
+                               group["weight_decay"])
                 torch._foreach_copy_(ps, list(stacked.unbind(0)))
         return loss

@@ -2,8 +2,8 @@
 
   collate  single-process collation of real training batches (run under py-spy for a profile)
   loader   the training DataLoader with its worker count, batches/s
-  step     the compiled train step (forward, backward, clip, optimizers, EMA) on batches held on the GPU;
-           with --profile, also the CUDA time per kernel and per phase, and the GPU's busy fraction
+  step     the captured train step on pinned host batches (copy + graph replay, as in training), with
+           peak memory; with --profile, the CUDA time per kernel over 20 steps
 
 Steps/s of the training run is min(loader, step) when the machine is otherwise idle.
 
@@ -19,8 +19,8 @@ import numpy as np
 import torch
 
 from casmi.config import parse_config
-from casmi.device import compile_dynamic
-from casmi.forward.data import Collator
+from casmi.forward.data import COSTS, Collator
+from casmi.forward.graph import StaticBatch, TrainStep, compile_forward, use_expandable_segments
 from casmi.forward.model import ForwardModel
 from casmi.forward.train import (
     EMA,
@@ -29,10 +29,11 @@ from casmi.forward.train import (
     StoreCollator,
     TrainConfig,
     eligible_spectra,
+    fit_shape,
     group_by_mol,
     make_loader,
     make_optimizers,
-    to_device,
+    set_lr_scale,
 )
 from casmi.molstore import MolStore
 from casmi.spectra import SpectrumStore
@@ -44,8 +45,10 @@ def setup(cfg: TrainConfig):
     cfg.model.n_adducts = len(spectra.adducts)
     ok = eligible_spectra(spectra, store, cfg)
     groups = group_by_mol(np.nonzero(ok)[0], spectra.mol_id)
-    sampler = MoleculeBatchSampler(groups, np.diff(store.frag_off), cfg, cfg.seed)
-    collator = Collator(spectra, max_peaks=cfg.max_peaks, intensity_power=cfg.intensity_power)
+    sampler = MoleculeBatchSampler(groups, store, np.diff(spectra.peak_off), cfg, cfg.seed)
+    shape = fit_shape(sampler, cfg)
+    sampler.limits = shape.limits()
+    collator = Collator(spectra, shape, max_peaks=cfg.max_peaks, intensity_power=cfg.intensity_power)
     return spectra, store, sampler, collator
 
 
@@ -57,17 +60,26 @@ def main() -> None:
     ap.add_argument("--set", nargs="*", default=[])
     args = ap.parse_args()
     cfg = parse_config(TrainConfig(), ["--set", *args.set] if args.set else [])
+    use_expandable_segments()
     spectra, store, sampler, collator = setup(cfg)
-    batches = sampler.batches()[: args.batches]
+    shape = collator.shape
+    batches = sampler.batches()
+    totals = np.stack([sampler.costs(b).sum(0) for b in batches[:-1]])
+    print(shape)
+    print("real totals per batch: mean, and as a fraction of the limit")
+    for name, t, lim in zip(COSTS, totals.mean(0), shape.limits(), strict=True):
+        print(f"  {name:10s} {t:12.0f}  {t / lim:6.1%}")
+    print(f"{len(batches)} batches/epoch, {shape.layout()[1] / 2**20:.1f} MiB per batch buffer")
+    batches = list(enumerate(batches[: args.batches]))
+    fn = StoreCollator(store, collator)
 
     if args.mode == "collate":
-        fn = StoreCollator(store, collator)
         fn([batches[0]])
         t = time.perf_counter()
-        for b in batches[1:]:
-            fn([b])
+        parts = sum(len(fn([b])["parts"]) for b in batches[1:])
         dt = (time.perf_counter() - t) / (len(batches) - 1)
-        print(f"collate: {1e3 * dt:.1f} ms/batch in one process ({1 / dt:.1f} batches/s/worker)")
+        print(f"collate: {1e3 * dt:.1f} ms/batch in one process ({1 / dt:.1f} batches/s/worker), "
+              f"{parts - (len(batches) - 1)} extra parts from splits")
         return
 
     loader = make_loader(sampler, store, collator, cfg.workers)
@@ -83,56 +95,45 @@ def main() -> None:
         return
 
     device = torch.device("cuda")
-    torch.backends.cuda.matmul.allow_tf32 = True
     it = iter(loader)
-    held = [to_device(next(it), device) for _ in range(min(args.batches, 64))]
+    held = [p for _ in range(16) for p in next(it)["parts"]]
     model = ForwardModel(cfg.model).to(device)
     opts = make_optimizers(model, cfg)
+    set_lr_scale(opts, 0.1)
     ema = EMA(list(model.parameters()), cfg.ema_decay) if cfg.ema_decay > 0 else None
-    fwd = compile_dynamic(model)
-
-    def train_step(batch):
-        with torch.profiler.record_function("forward"), torch.autocast("cuda", dtype=torch.bfloat16):
-            out = fwd(batch)
-        loss = -out["spec_ll"].sum() / 482.0
-        for opt in opts:
-            opt.zero_grad(set_to_none=True)
-        with torch.profiler.record_function("backward"):
-            loss.backward()
-        with torch.profiler.record_function("clip"):
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-        for opt in opts:
-            with torch.profiler.record_function(type(opt).__name__):
-                opt.step()
-        if ema is not None:
-            with torch.profiler.record_function("ema"):
-                ema.update()
-
-    for b in held:  # compile and warm up every shape bucket once
-        train_step(b)
+    fwd = compile_forward(model, cfg.compile_mode)
+    step = TrainStep(model, fwd, opts, ema, StaticBatch(shape, device), float(np.mean([p["n_spectra"] for p in held])))
+    torch.cuda.reset_peak_memory_stats()
+    t = time.perf_counter()
+    for p in held[: step.warmup + 1]:
+        step(p["buf"])
     torch.cuda.synchronize()
+    print(f"warm-up and capture: {time.perf_counter() - t:.0f} s; peak allocated "
+          f"{torch.cuda.max_memory_allocated() / 2**30:.2f} GiB, reserved {torch.cuda.memory_reserved() / 2**30:.2f} GiB")
+
     t = time.perf_counter()
     for i in range(args.batches):
-        train_step(held[i % len(held)])
+        step(held[i % len(held)]["buf"])
     torch.cuda.synchronize()
     dt = time.perf_counter() - t
-    n = sum(len(held[i % len(held)]["spec_mol"]) for i in range(args.batches))
-    print(f"step: {args.batches / dt:.1f} steps/s, {n / dt:.0f} spectra/s on the GPU alone")
+    n = sum(held[i % len(held)]["n_spectra"] for i in range(args.batches))
+    pairs = totals[:, COSTS.index("pairs")].mean()
+    print(f"step: {args.batches / dt:.1f} steps/s ({1e3 * dt / args.batches:.1f} ms), {n / dt:.0f} spectra/s, "
+          f"{pairs * args.batches / dt / 1e6:.2f}M pairs/s (copy + replay)")
+    t = time.perf_counter()
+    for _ in range(args.batches):
+        step.graph.replay()
+    torch.cuda.synchronize()
+    print(f"replay alone: {1e3 * (time.perf_counter() - t) / args.batches:.1f} ms/step")
+    print(f"peak allocated {torch.cuda.max_memory_allocated() / 2**30:.2f} GiB, peak reserved "
+          f"{torch.cuda.max_memory_reserved() / 2**30:.2f} GiB, reserved now {torch.cuda.memory_reserved() / 2**30:.2f} GiB")
     if args.profile:
         acts = [torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA]
         with torch.profiler.profile(activities=acts) as prof:
-            t = time.perf_counter()
             for i in range(20):
-                train_step(held[i % len(held)])
+                step(held[i % len(held)]["buf"])
             torch.cuda.synchronize()
-            wall = time.perf_counter() - t
-        events = prof.key_averages()
-        busy = sum(e.self_device_time_total for e in events) / 1e6
-        print(f"GPU busy {busy / wall:.0%} of {wall / 20 * 1e3:.1f} ms/step")
-        phases = [e for e in events if e.key in ("forward", "backward", "clip", "ema", *(type(o).__name__ for o in opts))]
-        for e in sorted(phases, key=lambda e: -e.device_time_total):
-            print(f"  {e.key:10s} CUDA {e.device_time_total / 20e3:7.2f} ms/step  CPU {e.cpu_time_total / 20e3:7.2f} ms/step")
-        print(events.table(sort_by="self_device_time_total", row_limit=25, max_name_column_width=70))
+        print(prof.key_averages().table(sort_by="self_device_time_total", row_limit=40, max_name_column_width=90))
 
 
 if __name__ == "__main__":

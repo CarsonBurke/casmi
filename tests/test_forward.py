@@ -8,7 +8,19 @@ import torch
 
 from casmi.chem import ELECTRON, PROTON
 from casmi.data.domains import DOMAIN_INDEX
-from casmi.forward.data import ITEMS, Collator, MoleculeSource, item_table, match_peaks, shortest_paths
+from casmi.forward.data import (
+    COSTS,
+    ITEMS,
+    BatchOverflow,
+    BatchShape,
+    Collator,
+    MoleculeSource,
+    item_costs,
+    item_table,
+    match_peaks,
+    pack_greedy,
+    shortest_paths,
+)
 from casmi.forward.model import ForwardConfig, ForwardModel
 from casmi.molstore import MolStore, build_store
 from casmi.spectra import LIB_INDEX, MAX_CE_VALUES, AdductVocab
@@ -51,6 +63,7 @@ class ToySpectra:
         self.domain_id = np.array(self.domain_id)
         self.precursor_mz = np.array(self.precursor_mz)
         self.ce = np.stack(self.ce)
+        self.peak_off = np.r_[0, np.cumsum([len(mz) for mz, _ in self._peaks])]
 
     def peaks(self, s: int):
         return self._peaks[s]
@@ -105,66 +118,131 @@ def test_item_table_protonated_precursor():
     assert ELECTRON > 0
 
 
+def _shape(store, spectra, items, slack: int = 0, **kw) -> BatchShape:
+    """A shape that fits `items` in one batch, every dimension `slack` larger than needed."""
+    costs = item_costs(store, np.diff(spectra.peak_off), items, 64)
+    shape = BatchShape.fit(costs, int(costs[:, COSTS.index("pairs")].sum()), 1.0, kw.get("row_len", 64), kw.get("chunk_len", 16), 64.0)
+    return BatchShape(**{k: v + slack if k not in ("row_len", "chunk_len") else v for k, v in vars(shape).items()})
+
+
+def _collate(store, spectra, items, shape=None):
+    shape = shape or _shape(store, spectra, items)
+    out = Collator(spectra, shape, max_peaks=64)([(MoleculeSource(store, m), specs) for m, specs in items])
+    return shape, out["n_spectra"], shape.views(out["buf"])
+
+
 def test_forward_normalised_and_trainable(setup):
     store, spectra = setup
-    coll = Collator(spectra, max_peaks=64)
-    batch_items = [(MoleculeSource(store, i), [3 * i, 3 * i + 1, 3 * i + 2]) for i in range(len(store))]
-    batch = coll(batch_items)
-    assert batch["e_item"].max() < batch["item_valid"].numel()
-    assert batch["item_valid"].view(-1)[batch["e_item"]].all()
+    items = [(i, [3 * i, 3 * i + 1, 3 * i + 2]) for i in range(len(store))]
+    shape, n, batch = _collate(store, spectra, items)
+    assert n == 9 and batch["spec_valid"].sum() == 9
     torch.manual_seed(0)
     cfg = ForwardConfig(d_model=64, n_layers=2, n_heads=4, d_pair=32, n_adducts=len(spectra.adducts))
     model = ForwardModel(cfg)
     out = model(batch)
-    assert torch.isfinite(out["spec_ll"]).all()
+    assert torch.isfinite(out["spec_ll"]).all() and (out["spec_ll"][n:] == 0).all()
     # Mixed precision (as trained): bf16 autocast with the float32 islands must run and agree.
     with torch.autocast("cpu", dtype=torch.bfloat16):
         mixed = model(batch)
     mixed["spec_ll"].sum().backward()
     model.zero_grad(set_to_none=True)
     assert torch.allclose(mixed["spec_ll"].float(), out["spec_ll"], rtol=0.05, atol=0.5)
-    # Item probabilities plus noise sum to one per spectrum.
     with torch.no_grad():
-        frag, glob = model.fragment_states(batch)
-    assert frag.shape[0] == len(batch["frag_lo"])
+        frag, glob = model.fragment_states({k: v.long() if v.dtype in (torch.int32, torch.uint8) else v
+                                            for k, v in batch.items()})
+    assert frag.shape[0] == shape.slots and glob.shape[0] == shape.mols
     opt = torch.optim.AdamW(model.parameters(), lr=3e-3)
     first = None
     for _ in range(60):
-        loss = -model(batch)["spec_ll"].mean()
+        loss = -model(batch)["spec_ll"].sum() / n
         first = loss.item() if first is None else first
         opt.zero_grad()
         loss.backward()
         assert all(torch.isfinite(p.grad).all() for p in model.parameters() if p.grad is not None)
         opt.step()
     assert loss.item() < first - 1.0
-    assert (model(batch)["explained"] > 0.5).all()
+    assert (model(batch)["explained"][:n] > 0.5).all()
 
 
 def test_item_distribution_normalised(setup):
     store, spectra = setup
-    coll = Collator(spectra, max_peaks=64)
-    batch = coll([(MoleculeSource(store, 0), [0, 1, 2]), (MoleculeSource(store, 2), [6, 7])])
+    _, n, batch = _collate(store, spectra, [(0, [0, 1, 2]), (2, [6, 7])])
     model = ForwardModel(ForwardConfig(d_model=32, n_layers=1, n_heads=4, d_pair=16, n_adducts=3))
     with torch.no_grad():
         out = model(batch)
-    log_item = out["log_item"].masked_fill(~batch["item_valid"], -torch.inf)
-    per_row = torch.logsumexp(log_item, -1)
-    mass = torch.zeros(5).index_add_(0, batch["row_spec"], per_row.exp()) + out["log_noise"].exp()
-    torch.testing.assert_close(mass, torch.ones(5))
-    assert out["log_item"].shape[1] == ITEMS
+    valid = ((batch["item_valid"][:, None] >> torch.arange(ITEMS)) & 1) == 1
+    per_row = torch.logsumexp(out["log_item"].masked_fill(~valid, -torch.inf), -1)
+    mass = torch.zeros(len(batch["spec_valid"])).index_add_(0, batch["row_spec"].long(), per_row.exp()) + out["log_noise"].exp()
+    torch.testing.assert_close(mass[:n], torch.ones(n))
+    assert n == 5 and out["log_item"].shape[1] == ITEMS
 
 
-@pytest.mark.parametrize("optimizer", ["muon", "normuon"])
-def test_transformer_recipe_trains_with_muon_and_ema(setup, optimizer):
-    from casmi.forward.train import EMA, TrainConfig, hidden_matrices, make_optimizers
+def test_padding_is_inert(setup):
+    """Outputs and gradients do not depend on how much padding the batch carries, or where molecules sit."""
+    store, spectra = setup
+    items = [(1, [3, 4]), (0, [0, 1, 2]), (2, [7])]
+    tight = _shape(store, spectra, items)
+    loose = _shape(store, spectra, items, slack=37, row_len=192, chunk_len=8)
+    torch.manual_seed(0)
+    model = ForwardModel(ForwardConfig(d_model=32, n_layers=2, n_heads=4, d_pair=16, n_adducts=3))
+    results = []
+    for shape in (tight, loose):
+        _, n, batch = _collate(store, spectra, items, shape)
+        model.zero_grad(set_to_none=True)
+        out = model(batch)
+        out["spec_ll"].sum().backward()
+        results.append((out["spec_ll"][:n].detach(), out["explained"][:n].detach(), [p.grad.clone() for p in model.parameters()]))
+    (ll_a, ex_a, g_a), (ll_b, ex_b, g_b) = results
+    torch.testing.assert_close(ll_a, ll_b, rtol=1e-5, atol=1e-4)
+    torch.testing.assert_close(ex_a, ex_b, rtol=1e-5, atol=1e-5)
+    for a, b in zip(g_a, g_b, strict=True):
+        torch.testing.assert_close(a, b, rtol=1e-4, atol=1e-5)
+
+
+def test_overflow_splits(setup):
+    from casmi.forward.train import collate_fitting
 
     store, spectra = setup
-    batch = Collator(spectra, max_peaks=64)([(MoleculeSource(store, i), [3 * i, 3 * i + 1]) for i in range(len(store))])
+    items = [(i, [3 * i, 3 * i + 1, 3 * i + 2]) for i in range(len(store))]
+    small = _shape(store, spectra, [(1, [3, 4])])  # fits reserpine with two spectra, not everything
+    coll = Collator(spectra, small, max_peaks=64)
+    sources = [(MoleculeSource(store, m), specs) for m, specs in items]
+    with pytest.raises(BatchOverflow):
+        coll(sources)
+    parts = collate_fitting(coll, sources)
+    assert len(parts) > 1
+    assert [(src.index, s) for part, _ in parts for src, specs in part for s in specs] == [(m, s) for m, specs in items for s in specs]
+    assert sum(b["n_spectra"] for _, b in parts) == 9
+
+
+def test_pack_greedy_respects_limits():
+    rng = np.random.default_rng(0)
+    costs = rng.integers(1, 50, (500, 3))
+    limits = np.array([400, 300, 10_000])
+    ends = pack_greedy(costs, limits)
+    starts = np.r_[0, ends[:-1]]
+    assert ends[-1] == 500
+    for a, b in zip(starts, ends, strict=True):
+        assert (costs[a:b].sum(0) <= limits).all()
+        if b < 500:  # closed because the next item did not fit
+            assert ((costs[a : b + 1].sum(0)) > limits).any()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+@pytest.mark.parametrize("optimizer", ["muon", "normuon"])
+def test_transformer_recipe_trains_with_muon_and_ema(setup, optimizer):
+    from casmi.forward.train import EMA, TrainConfig, hidden_matrices, make_optimizers, set_lr_scale
+
+    store, spectra = setup
+    items = [(i, [3 * i, 3 * i + 1]) for i in range(len(store))]
+    _, n, batch = _collate(store, spectra, items)
+    batch = {k: v.cuda() for k, v in batch.items()}
     torch.manual_seed(0)
     cfg = TrainConfig(model=ForwardConfig(d_model=64, n_layers=2, n_heads=4, d_pair=32, n_adducts=len(spectra.adducts),
                                           qk_norm=True, zero_init=True, relu2=True), optimizer=optimizer, muon_lr=0.02, lr=3e-3)
-    model = ForwardModel(cfg.model)
+    model = ForwardModel(cfg.model).cuda()
     opts = make_optimizers(model, cfg)
+    set_lr_scale(opts, 1.0)
     owned = [id(p) for opt in opts for g in opt.param_groups for p in g["params"]]
     assert sorted(owned) == sorted(id(p) for p in model.parameters())  # every parameter exactly once
     hidden = hidden_matrices(model)
@@ -172,7 +250,7 @@ def test_transformer_recipe_trains_with_muon_and_ema(setup, optimizer):
     ema = EMA(list(model.parameters()), 0.9)
     first = None
     for _ in range(60):
-        loss = -model(batch)["spec_ll"].mean()
+        loss = -model(batch)["spec_ll"].sum() / n
         first = loss.item() if first is None else first
         for opt in opts:
             opt.zero_grad()
@@ -184,6 +262,38 @@ def test_transformer_recipe_trains_with_muon_and_ema(setup, optimizer):
     before = [p.detach().clone() for p in model.parameters()]
     with ema.applied():
         assert any(not torch.equal(p, b) for p, b in zip(model.parameters(), before, strict=True))
-        ema_loss = -model(batch)["spec_ll"].mean().item()
+        ema_loss = -model(batch)["spec_ll"].sum().item() / n
     assert all(torch.equal(p, b) for p, b in zip(model.parameters(), before, strict=True))
     assert np.isfinite(ema_loss)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_captured_step_matches_eager_steps(setup, deterministic):
+    """The CUDA-graph train step follows the schedule and does exactly what the same steps do eagerly
+    (bitwise, with deterministic kernels; otherwise atomics make even two eager runs drift apart)."""
+    from casmi.forward.graph import StaticBatch, TrainStep
+    from casmi.forward.train import EMA, TrainConfig, make_optimizers, set_lr_scale
+
+    store, spectra = setup
+    batches = [[(i, [3 * i + k]) for i in range(len(store))] for k in range(3)]
+    shape = _shape(store, spectra, [(i, [3 * i, 3 * i + 1]) for i in range(len(store))])
+    bufs = [Collator(spectra, shape, max_peaks=64)([(MoleculeSource(store, m), s) for m, s in b])["buf"] for b in batches]
+    cfg = TrainConfig(model=ForwardConfig(d_model=32, n_layers=2, n_heads=4, d_pair=16, n_adducts=len(spectra.adducts)),
+                      optimizer="normuon")
+    results = []
+    for warmup in (1, 100):  # graph from the second step on; never
+        torch.manual_seed(0)
+        model = ForwardModel(cfg.model).cuda()
+        opts = make_optimizers(model, cfg)
+        ema = EMA(list(model.parameters()), 0.9)
+        step = TrainStep(model, model, opts, ema, StaticBatch(shape, torch.device("cuda")), 3.0, warmup=warmup)
+        norms = []
+        for i in range(8):
+            set_lr_scale(opts, 0.5 + 0.1 * i)
+            step(bufs[i % 3])
+            norms.append(step.grad_norm.clone())
+        assert (step.graph is not None) == (warmup == 1)
+        results.append([p.detach().clone() for p in model.parameters()] + [a.clone() for a in ema.avg]
+                       + norms + [step.diag.clone(), step.totals.clone()])
+    for a, b in zip(*results, strict=True):
+        assert torch.equal(a, b)

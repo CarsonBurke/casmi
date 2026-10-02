@@ -14,9 +14,12 @@ import polars as pl
 import torch
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
-from casmi.device import amp_dtype, compile_dynamic
-from casmi.forward.data import Collator, MoleculeSource
+from casmi.config import apply_overrides
+from casmi.device import amp_dtype
+from casmi.forward.data import BatchShape, Collator, MoleculeSource, item_costs, pack_greedy
+from casmi.forward.graph import GraphedForward, StaticBatch, compile_forward, use_expandable_segments
 from casmi.forward.model import ForwardConfig, ForwardModel
+from casmi.forward.train import TrainConfig, collate_fitting
 from casmi.molstore import MolStore, build_store
 from casmi.queries import read_queries
 from casmi.spectra import SpectrumStore
@@ -25,33 +28,25 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 class PackedItems(IterableDataset):
-    """Packs (molecule index, spectra) items into pair-budgeted batches; tags each with item ids."""
+    """Units (item id, molecule index, spectra) packed in order into batches of `collator.shape`; every
+    batch carries the item id of each of its spectra (`owner`)."""
 
-    def __init__(self, store: MolStore, collator: Collator, items: list[tuple[int, list[int]]],
-                 pair_budget: int, slot_budget: int, max_mols: int):
-        self.store, self.collator, self.items = store, collator, items
-        n_frag = np.diff(store.frag_off)
-        order = np.argsort([n_frag[m] for m, _ in items], kind="stable")
-        self.batches, cur, pairs = [], [], 0
-        for i in order:
-            m, specs = items[i]
-            f = int(n_frag[m])
-            over = pairs + f * len(specs) > pair_budget or f * (len(cur) + 1) > slot_budget
-            if cur and (over or len(cur) == max_mols):
-                self.batches.append(cur)
-                cur, pairs = [], 0
-            cur.append(int(i))
-            pairs += f * len(specs)
-        if cur:
-            self.batches.append(cur)
+    def __init__(self, store: MolStore, collator: Collator, units: list[tuple[int, int, list[int]]], costs: np.ndarray):
+        self.store, self.collator = store, collator
+        ends = pack_greedy(costs, collator.shape.limits())
+        self.batches = [units[a:b] for a, b in zip(np.r_[0, ends[:-1]], ends, strict=True)]
 
     def __iter__(self):
         info = get_worker_info()
-        for b, idx in enumerate(self.batches):
+        for b, units in enumerate(self.batches):
             if info is None or b % info.num_workers == info.id:
-                batch = self.collator([(MoleculeSource(self.store, self.items[i][0]), self.items[i][1]) for i in idx])
-                batch["item"] = torch.tensor(idx)
-                yield batch
+                owner = np.concatenate([np.full(len(specs), i) for i, _, specs in units])
+                parts = collate_fitting(self.collator, [(MoleculeSource(self.store, m), specs) for _, m, specs in units])
+                for _, batch in parts:  # consecutive spectra
+                    n = batch["n_spectra"]
+                    batch["owner"] = torch.from_numpy(owner[:n])
+                    owner = owner[n:]
+                    yield batch
 
     def __len__(self) -> int:
         return len(self.batches)
@@ -66,23 +61,28 @@ def load_model(ckpt: Path, device: torch.device) -> ForwardModel:
 
 
 @torch.no_grad()
-def score_items(model, store, collator, items, pair_budget=400_000, slot_budget=160_000, max_mols=160, workers=14,
-                compile=True):
+def score_items(model, store, spectra: SpectrumStore, items, train_cfg: TrainConfig, workers=14):
     """Per item: summed log-likelihood over its spectra and mean explained intensity fraction."""
     device = next(model.parameters()).device
-    ds = PackedItems(store, collator, items, pair_budget, slot_budget, max_mols)
+    n_peaks = np.diff(spectra.peak_off)
+    # Items with more spectra than training batches held per molecule are scored in chunks.
+    R = train_cfg.spectra_per_mol
+    units = [(i, m, specs[j : j + R]) for i, (m, specs) in enumerate(items) for j in range(0, len(specs), R)]
+    costs = item_costs(store, n_peaks, [(m, specs) for _, m, specs in units], train_cfg.max_peaks)
+    shape = BatchShape.fit(costs, train_cfg.pair_budget, train_cfg.shape_quantile, train_cfg.row_len,
+                           train_cfg.chunk_len, train_cfg.edges_per_peak)
+    collator = Collator(spectra, shape, max_peaks=train_cfg.max_peaks, intensity_power=train_cfg.intensity_power)
+    ds = PackedItems(store, collator, units, costs)
     loader = DataLoader(ds, batch_size=None, num_workers=workers, pin_memory=True, prefetch_factor=4)
-    fwd = compile_dynamic(model) if compile else model
+    forward = GraphedForward(model, compile_forward(model, train_cfg.compile_mode), StaticBatch(shape, device), amp_dtype())
     ll = torch.zeros(len(items), device=device, dtype=torch.float64)
     expl = torch.zeros(len(items), device=device, dtype=torch.float64)
     for batch in loader:
-        item = batch.pop("item").to(device)
-        batch = {k: v.to(device, non_blocking=True) if isinstance(v, torch.Tensor) else v for k, v in batch.items()}
-        with torch.autocast("cuda", dtype=amp_dtype()):
-            out = fwd(batch)
-        owner = item[batch["spec_mol"]]
-        ll.index_add_(0, owner, out["spec_ll"].double())
-        expl.index_add_(0, owner, out["explained"].double())
+        owner = batch["owner"].to(device, non_blocking=True)
+        out = forward(batch["buf"])
+        n = batch["n_spectra"]
+        ll.index_add_(0, owner, out["spec_ll"][:n].double())
+        expl.index_add_(0, owner, out["explained"][:n].double())
     n_spec = torch.tensor([len(s) for _, s in items], device=device, dtype=torch.float64)
     return ll.cpu().numpy(), (expl / n_spec).cpu().numpy()
 
@@ -106,6 +106,7 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--workers", type=int, default=14)
     args = ap.parse_args()
+    use_expandable_segments()
 
     device = torch.device("cuda")
     cands = pl.read_parquet(args.candidates, columns=["qid", "ik14", "smiles"])
@@ -114,14 +115,15 @@ def main() -> None:
     store = MolStore(args.molstore)
     model = load_model(args.ckpt, device)
     state = torch.load(args.ckpt, map_location="cpu", weights_only=False)
+    train_cfg = TrainConfig()
+    apply_overrides(train_cfg, state["config"], ignore_unknown=True)  # older runs had other batching options
     spectra = SpectrumStore(args.spectra)
-    collator = Collator(spectra, max_peaks=state["config"]["max_peaks"], intensity_power=state["config"]["intensity_power"])
     q_spectra = dict(queries.select("qid", "spectra").iter_rows())
     usable = store.status != 2
     mol_idx = np.array([index[s] for s in cands["smiles"].to_list()])
     ok = usable[mol_idx]
     items = [(int(m), list(q_spectra[q])) for m, q, k in zip(mol_idx, cands["qid"].to_list(), ok, strict=True) if k]
-    ll, expl = score_items(model, store, collator, items, workers=args.workers)
+    ll, expl = score_items(model, store, spectra, items, train_cfg, workers=args.workers)
     ll_full = np.full(len(cands), np.nan)
     ex_full = np.full(len(cands), np.nan)
     ll_full[ok] = ll

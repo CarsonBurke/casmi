@@ -192,7 +192,7 @@ def main(argv: list[str] | None = None) -> None:
     groups = group_by_mol(np.nonzero(train)[0], spectra.mol_id)
     ds = ContrastiveBatches(groups, mols, spectra, cfg, cfg.seed)
     model = InverseModel(cfg.model).to(device)
-    opt = torch.optim.AdamW(param_groups(model, cfg.weight_decay), lr=cfg.lr, betas=(0.9, 0.98), fused=True)
+    opt = torch.optim.AdamW(param_groups(list(model.parameters()), model, cfg.weight_decay), lr=cfg.lr, betas=(0.9, 0.98), fused=True)
     spec_fn = torch.compile(model.spec) if cfg.compile else model.spec
     mol_fn = compile_dynamic(model.mol) if cfg.compile else model.mol
     hook = AutoCullHook(

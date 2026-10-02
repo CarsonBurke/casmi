@@ -1,4 +1,19 @@
+import os
+
 import pytest
+
+# Deterministic cuBLAS for tests that compare runs bitwise (`deterministic`); set before CUDA initialises.
+os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+
+
+@pytest.fixture
+def deterministic():
+    """Deterministic kernels (no atomics in reductions), so identical computations agree bitwise."""
+    import torch
+
+    torch.use_deterministic_algorithms(True)
+    yield
+    torch.use_deterministic_algorithms(False)
 
 
 @pytest.fixture(autouse=True)

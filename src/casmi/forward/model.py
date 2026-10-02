@@ -11,7 +11,7 @@ from torch import nn
 
 from casmi.chem import ELEMENTS
 from casmi.data.domains import DOMAINS
-from casmi.forward.data import ITEMS, MAX_SPD
+from casmi.forward.data import ITEMS, MAX_SPD, N_BOND_CODES, N_SPD_CODES, SPD_MASKED, SPD_SELF
 from casmi.spectra import LIBS, MAX_CE_VALUES
 
 ATOM_VOCAB = (len(ELEMENTS), 7, 5, 5, 2, 4, 10, 5, 7)
@@ -34,6 +34,12 @@ class ForwardConfig:
     relu2: bool = True
 
 
+# Integer batch fields used as indices (sent as narrow integers, widened on the GPU).
+INDEX_FIELDS = frozenset({
+    "tok_feat", "tok_kind", "tok_mol", "pair_code", "mol_tok", "mol_atoms", "chunk_row", "frag_base", "frag_mol",
+    "frag_cuts", "frag_cut_bonds", "frag_formula", "bond_tok", "bond_u", "bond_feat", "spec_mol", "adduct_id",
+    "lib_id", "domain_id", "mode", "row_spec", "pair_frag", "pair_row", "peak_spec", "e_peak", "e_item",
+})
 NOISE_GATE_BOUND = 6.0  # noise share within sigmoid(+-6) = 0.25 % .. 99.75 %
 
 
@@ -80,9 +86,25 @@ class GraphormerLayer(nn.Module):
         return x + self.ffn(self.ln2(x))
 
 
+def multi_hot(idx: torch.Tensor, sizes) -> torch.Tensor:
+    """(..., k) indices into k vocabularies of these sizes -> (..., sum(sizes)) indicator over their
+    concatenation. Multiplied by a table it is an embedding lookup whose backward is one small GEMM: an
+    embedding's backward scatters with atomic adds, which serialise when a few rows receive many indices
+    (every fragment slot shares one of 4 cut counts)."""
+    return torch.cat([idx[..., i, None] == torch.arange(n, device=idx.device) for i, n in enumerate(sizes)], -1)
+
+
+def embed_sum(idx: torch.Tensor, tables) -> torch.Tensor:
+    """sum_i tables[i](idx[..., i]), exactly (float32), through `multi_hot`."""
+    weight = torch.cat([t.weight for t in tables])
+    with torch.autocast(idx.device.type, enabled=False):
+        return multi_hot(idx, [t.num_embeddings for t in tables]).to(weight.dtype) @ weight
+
+
 class MoleculeEncoder(nn.Module):
-    """Dense graph transformer over heavy atoms with shortest-path and bond-type attention biases,
-    plus a virtual global token."""
+    """Graph transformer over heavy atoms with shortest-path and bond-type attention biases, plus a
+    global token per molecule. Molecules are packed into token rows (see BatchShape); attention is
+    block-diagonal within a row."""
 
     def __init__(self, cfg: ForwardConfig):
         super().__init__()
@@ -90,28 +112,34 @@ class MoleculeEncoder(nn.Module):
         self.atom_emb = nn.ModuleList(nn.Embedding(v, d) for v in ATOM_VOCAB)
         self.spd_bias = nn.Embedding(MAX_SPD + 2, h)  # 0..MAX_SPD, unreachable
         self.bond_bias = nn.Embedding(5, h)
-        self.virtual_bias = nn.Parameter(torch.zeros(2, h))
+        self.virtual_bias = nn.Parameter(torch.zeros(2, h))  # global token to atoms, atoms to global token
         self.global_tok = nn.Parameter(torch.zeros(1, 1, d))
         self.layers = nn.ModuleList(GraphormerLayer(cfg) for _ in range(cfg.n_layers))
         self.ln = nn.LayerNorm(d)
         self.heads = h
 
-    def forward(self, atom_feat: torch.Tensor, atom_mask: torch.Tensor, bond_type: torch.Tensor, spd: torch.Tensor):
-        B, N, _ = atom_feat.shape
-        x = sum(emb(atom_feat[..., i]) for i, emb in enumerate(self.atom_emb))
-        bias = self.spd_bias(spd) + self.bond_bias(bond_type)  # (B,N,N,H)
-        full = torch.zeros(B, N + 1, N + 1, self.heads, device=x.device, dtype=bias.dtype)
-        full[:, 1:, 1:] = bias
-        full[:, 0, 1:] = self.virtual_bias[0]
-        full[:, 1:, 0] = self.virtual_bias[1]
-        key_ok = torch.cat([torch.ones(B, 1, dtype=torch.bool, device=x.device), atom_mask], 1)
-        full = full.masked_fill(~key_ok[:, None, :, None], -torch.inf).permute(0, 3, 1, 2).contiguous()
-        x = torch.cat([self.global_tok.expand(B, 1, -1), x], 1)
-        full = full.to(x.dtype)
+    def attention_bias(self, pair_code: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+        """(rows, heads, L, L) bias from the pair codes. A one-hot matmul rather than an embedding lookup:
+        its backward is one small GEMM instead of millions of atomic adds into a few dozen rows."""
+        spd, bond = pair_code // N_BOND_CODES, pair_code % N_BOND_CODES
+        zero = self.virtual_bias.new_zeros(1, self.heads)
+        table = torch.cat([self.spd_bias.weight, self.virtual_bias, zero, self.bond_bias.weight, zero])
+        codes = torch.arange(N_SPD_CODES + N_BOND_CODES, device=pair_code.device)
+        masked = spd == SPD_MASKED
+        spd = torch.where(masked, SPD_SELF, spd)  # masked below; the zero row meanwhile
+        onehot = ((spd[..., None] == codes) | (bond[..., None] + N_SPD_CODES == codes)).to(dtype)
+        bias = (onehot @ table.to(dtype)).masked_fill(masked[..., None], -torch.inf)
+        return bias.permute(0, 3, 1, 2).contiguous()
+
+    def forward(self, tok_feat: torch.Tensor, tok_kind: torch.Tensor, pair_code: torch.Tensor, mol_tok: torch.Tensor):
+        rows, L, _ = pair_code.shape
+        x = embed_sum(tok_feat, self.atom_emb)
+        x = torch.where((tok_kind == 1)[:, None], self.global_tok.view(1, -1).to(x.dtype), x).view(rows, L, -1)
+        bias = self.attention_bias(pair_code, x.dtype)
         for layer in self.layers:
-            x = layer(x, full)
-        x = self.ln(x)
-        return x[:, 1:], x[:, 0]
+            x = layer(x, bias)
+        x = self.ln(x).view(rows * L, -1)
+        return x, x[mol_tok]
 
 
 class ConditionEncoder(nn.Module):
@@ -175,63 +203,77 @@ class ForwardModel(nn.Module):
         self.log_sigma_abs = nn.Parameter(torch.tensor(math.log(5e-4)))
 
     def fragment_states(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
-        atom_mask = batch["atom_mask"]
-        atom_h, glob = self.mol(batch["atom_feat"], atom_mask, batch["bond_type"], batch["spd"])
-        # Padded atom states are not zero (padded queries still attend); zero them so nothing a fragment
-        # sees depends on what else is in the batch.
-        atom_h = atom_h * atom_mask[..., None].to(atom_h.dtype)
-        B, N, d = atom_h.shape
+        """States of every fragment slot (padding slots included) and of every molecule."""
+        atom = batch["tok_kind"] == 2
+        atom_h, glob = self.mol(batch["tok_feat"], batch["tok_kind"], batch["pair_code"], batch["mol_tok"])
+        # Zero the global and padding tokens' states, so pooling sees atoms only.
+        atom_h = atom_h * atom[:, None].to(atom_h.dtype)
+        T, d = atom_h.shape
+        rows, L = batch["pair_code"].shape[:2]
+        C = batch["chunk_row"].shape[0]
         lo, hi = batch["frag_lo"], batch["frag_hi"]
-        bits = torch.arange(N, device=lo.device)
-        word = torch.where(bits[None] < 64, lo[:, None], hi[:, None])
-        shift = torch.where(bits < 64, bits, bits - 64)
-        member = ((word >> shift[None]) & 1).bool()  # (F, N)
-        fm, fp = batch["frag_mol"], batch["frag_pos"]
-        Fmax = batch["frag_max"]
+        SL = lo.shape[0]
+        fm = batch["frag_mol"]
+        # Fragment membership over the chunk's token row: bit j - frag_base of the fragment's atom mask.
+        j = torch.arange(L, device=lo.device) - batch["frag_base"].view(C, -1, 1)
+        word = torch.where(j < 64, lo.view(C, -1, 1), hi.view(C, -1, 1))
+        member = (((word >> (j & 63)) & 1) == 1) & (j >= 0) & (j < 128)
         # Pooling in float32: complements of large fragments cancel badly in bf16.
         with torch.autocast(atom_h.device.type, enabled=False):
             h32 = atom_h.float()
-            dense = torch.zeros(B, Fmax, N, device=lo.device, dtype=torch.float32)
-            dense[fm, fp] = member.float()
-            outside = atom_mask.float()[:, None, :] - dense
-            mean_in = torch.bmm(dense, h32) / dense.sum(-1, keepdim=True).clamp(min=1)
-            mean_out = torch.bmm(outside, h32) / outside.sum(-1, keepdim=True).clamp(min=1)
-            # Multi-head attention pooling over the fragment's atoms. Scores are bounded (|s| <= 10) so
-            # that weights relative to the molecule-wide max never underflow for any fragment.
-            scores = 10 * torch.tanh(self.pool_q(h32) / 10)  # (B,N,P)
-            scores = scores.masked_fill(~atom_mask[..., None], -torch.inf)
-            P = scores.shape[-1]
-            w = torch.exp(scores - scores.amax(1, keepdim=True))  # (B,N,P), 0 on padding
-            v = self.pool_v(h32).view(B, N, P, d // P)
-            num = torch.bmm(dense, (w[..., None] * v).reshape(B, N, d)).view(B, Fmax, P, d // P)
-            den = torch.bmm(dense, w)[..., None].clamp_min(torch.finfo(torch.float32).tiny)
-            attn_in = (num / den).reshape(B, Fmax, d)
-        mean_in, mean_out, attn_in = (x[fm, fp].to(atom_h.dtype) for x in (mean_in, mean_out, attn_in))
-        # Cleaved bonds: endpoint inside the fragment, endpoint outside, bond type.
+            # Multi-head attention pooling over the fragment's atoms. Scores are bounded (|s| <= 10), so the
+            # weights exp(s) neither overflow nor underflow in float32 and need no per-molecule max.
+            w = torch.exp(10 * torch.tanh(self.pool_q(h32) / 10)) * atom[:, None]  # (T,P), 0 off atoms
+            P = w.shape[-1]
+            wv = (w[..., None] * self.pool_v(h32).view(T, P, d // P)).view(T, d)
+            # Each row's columns to its chunks by an exact one-hot GEMM (float32, no TF32): as a gather, the
+            # backward would be tens of millions of atomic adds (a row has dozens of chunks).
+            to_chunk = (batch["chunk_row"][:, None] == torch.arange(rows, device=lo.device)).float()  # (C, rows)
+            cols = (to_chunk @ torch.cat([h32, wv, w], -1).view(rows, -1)).view(C, L, -1)  # (C, L, 2d+P)
+            dense = member.float()
+            sum_in, num, den = torch.bmm(dense, cols).view(SL, -1).split([d, d, P], -1)
+            n_in = dense.sum(-1).view(SL, 1)
+            mol_sum = h32.new_zeros(glob.shape[0], d).index_add_(0, batch["tok_mol"], h32)
+            n_out = batch["mol_atoms"][fm, None] - n_in
+            mean_in = sum_in / n_in.clamp(min=1)
+            mean_out = (mol_sum[fm] - sum_in) / n_out.clamp(min=1)
+            attn_in = (num.view(SL, P, -1) / den[..., None].clamp_min(torch.finfo(torch.float32).tiny)).reshape(SL, d)
+        # The per-slot MLPs below run at the autocast precision; their inputs are cast before concatenation.
+        dev = atom_h.device.type
+        act = torch.get_autocast_dtype(dev) if torch.is_autocast_enabled(dev) else atom_h.dtype
+        # Cleaved bonds: endpoint inside the fragment, endpoint outside, bond type. cut_mlp's first layer is
+        # linear in these three, so it is applied per token and per bond-feature code and then gathered,
+        # rather than to every (slot, cut bond); its second layer commutes with the sum over a slot's cut
+        # bonds. The same function of the same parameters at a fraction of the FLOPs.
         cb = batch["frag_cut_bonds"]
         valid = cb >= 0
         cbs = cb.clamp(min=0)
-        bonds = batch["bonds"]  # (nb, 3): mol, u, v
-        if bonds.shape[0] == 0:  # single-atom molecules only: no cleavable bonds anywhere
-            bonds = torch.zeros(1, 3, dtype=bonds.dtype, device=bonds.device)
-            valid = torch.zeros_like(valid)
-        bm, bu, bv = bonds[cbs, 0], bonds[cbs, 1], bonds[cbs, 2]
-        u_in = member.gather(1, bu.clamp(max=N - 1))
-        a_in = torch.where(u_in, bu, bv)
-        a_out = torch.where(u_in, bv, bu)
-        bond_feat = batch["bond_feat"]
-        if bond_feat.shape[0] == 0:
-            bond_feat = torch.zeros(1, 3, dtype=bond_feat.dtype, device=bond_feat.device)
-        bf = bond_feat[cbs]
-        bemb = sum(emb(bf[..., i]) for i, emb in enumerate(self.bond_feat_emb))
-        cut = self.cut_mlp(torch.cat([atom_h[bm, a_in], atom_h[bm, a_out], bemb], -1))
-        cut = (cut * valid[..., None]).sum(1)
-        fv = batch["formula_vec"][batch["frag_formula"]]
-        form = self.formula_lin(torch.cat([torch.log1p(fv), (fv > 0).float()], -1).to(atom_h.dtype))
-        frag = self.frag_mlp(torch.cat([mean_in, attn_in, mean_out, cut, form, self.cuts_emb(batch["frag_cuts"]), glob[fm]], -1))
+        bu = batch["bond_u"][cbs]
+        u_in = ((torch.where(bu < 64, lo[:, None], hi[:, None]) >> (bu & 63)) & 1) == 1
+        tu, tv = batch["bond_tok"][cbs, 0], batch["bond_tok"][cbs, 1]
+        a_in, a_out = torch.where(u_in, tu, tv), torch.where(u_in, tv, tu)
+        first, second = self.cut_mlp[0], self.cut_mlp[2]
+        w_in, w_out, w_bond = first.weight.split(d, 1)
+        tok = F.linear(atom_h.to(act), torch.cat([w_in, w_out]).to(act))  # (T, 2d)
+        bond_table = torch.cat([e.weight for e in self.bond_feat_emb]) @ w_bond.T  # (9, d)
+        bond = multi_hot(batch["bond_feat"][cbs], [e.num_embeddings for e in self.bond_feat_emb]).to(act) @ bond_table.to(act)
+        g = self.cut_mlp[1](tok[a_in, :d] + tok[a_out, d:] + bond + first.bias.to(act))  # (SL, 3, d)
+        cut = F.linear((g * valid[..., None]).sum(1), second.weight) + second.bias * valid.sum(1, keepdim=True)
+        fv = batch["formula_vec"][batch["frag_formula"]].float()
+        form = self.formula_lin(torch.cat([torch.log1p(fv), (fv > 0).float()], -1))
+        # frag_mlp's first layer, with the cut-count embedding's block applied per count (4 rows).
+        first = self.frag_mlp[0]
+        w_mean_in, w_attn_in, w_mean_out, w_cut, w_form, w_cuts, w_glob = first.weight.split(d, 1)
+        x = torch.cat([v.to(act) for v in (mean_in, attn_in, mean_out, cut, form, glob.to(act)[fm])], -1)
+        cuts_table = (self.cuts_emb.weight @ w_cuts.T).to(act)  # (4, 2d)
+        h = F.linear(x, torch.cat([w_mean_in, w_attn_in, w_mean_out, w_cut, w_form, w_glob], 1).to(act), first.bias.to(act))
+        frag = self.frag_mlp[1:](h + multi_hot(batch["frag_cuts"][:, None], [self.cuts_emb.num_embeddings]).to(act) @ cuts_table)
         return frag, glob
 
     def forward(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        """Per spectrum (padding included): log-likelihood `spec_ll` (0 for padding) and the explained
+        intensity fraction, for a batch laid out as BatchShape's fields."""
+        batch = {k: v.long() if k in INDEX_FIELDS else v for k, v in batch.items()}
         frag, glob = self.fragment_states(batch)
         cond = self.cond(batch["adduct_id"], batch["lib_id"], batch["domain_id"], batch["mode"], batch["ce"], batch["precursor_mz"])
         S = cond.shape[0]
@@ -244,7 +286,8 @@ class ForwardModel(nn.Module):
             logits = self.item_out(hidden.float())  # (P, ITEMS), float32 logits
         R = row_spec.shape[0]
         row_logits = scatter_lse(logits, batch["pair_row"], R)  # (R, ITEMS)
-        row_logits = row_logits.masked_fill(~batch["item_valid"], -torch.inf)
+        item_valid = ((batch["item_valid"][:, None] >> torch.arange(ITEMS, device=logits.device)) & 1) == 1
+        row_logits = row_logits.masked_fill(~item_valid, -torch.inf)
         # Two-component mixture per spectrum: a noise share sigmoid(t) and the item distribution (a softmax
         # over the spectrum's items). The gate logit is bounded, so neither component's share can underflow
         # and starve the other of gradient, and item logits are shift-invariant.
