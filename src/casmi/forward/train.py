@@ -299,9 +299,9 @@ def main(argv: list[str] | None = None) -> None:
                         writer.add_scalar(f"grad/{name}", torch.linalg.vector_norm(torch.stack([torch.linalg.vector_norm(g) for g in grads])).item(), step + 1)
                 for name in ("offset_ppm", "log_sigma_ppm", "log_sigma_abs"):
                     writer.add_scalar(f"grad/{name}", getattr(model, name).grad.norm().item(), step + 1)
-                gap = out["noise_gap"]
-                writer.add_scalar("diag/noise_gap_mean", gap.mean().item(), step + 1)
-                writer.add_scalar("diag/noise_gap_max", gap.max().item(), step + 1)
+                gate = out["noise_gate"]
+                for stat in ("mean", "min", "max"):
+                    writer.add_scalar(f"diag/noise_gate_{stat}", getattr(gate, stat)().item(), step + 1)
                 writer.add_scalar("diag/logit_absmax", out["logit_absmax"].item(), step + 1)
             gn = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()

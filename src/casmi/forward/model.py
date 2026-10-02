@@ -29,6 +29,9 @@ class ForwardConfig:
     d_pair: int = 128
 
 
+NOISE_GATE_BOUND = 6.0  # noise share within sigmoid(+-6) = 0.25 % .. 99.75 %
+
+
 def scatter_lse(src: torch.Tensor, index: torch.Tensor, size: int) -> torch.Tensor:
     """log-sum-exp of `src` rows grouped by `index` (dim 0); empty groups give -inf."""
     shape = (size, *src.shape[1:])
@@ -102,7 +105,8 @@ class ConditionEncoder(nn.Module):
         self.domain = nn.Embedding(len(DOMAINS), d)
         self.mode = nn.Embedding(2, d)
         self.ce = nn.Sequential(nn.Linear(6 + 16, d), nn.GELU(), nn.Linear(d, d))
-        self.out = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d), nn.GELU(), nn.Linear(d, d))
+        # Normalised output: the condition scales FiLM and the noise gate, so its magnitude must not drift.
+        self.out = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d), nn.GELU(), nn.Linear(d, d), nn.LayerNorm(d))
 
     def forward(self, adduct_id, lib_id, domain_id, mode, ce, precursor_mz):
         known = torch.isfinite(ce)
@@ -139,8 +143,10 @@ class ForwardModel(nn.Module):
         # fragment features are projected once, modulated per spectrum (FiLM) and decoded to item logits.
         dp = cfg.d_pair
         self.frag_proj = nn.Linear(d, dp)
-        self.film = nn.Linear(d, 2 * dp)
-        self.item_hidden = nn.Sequential(nn.GELU(), nn.Linear(dp, dp), nn.GELU())
+        self.film = nn.Linear(d, 2 * dp)  # bounded scale 1 + tanh(gamma); zero-init = identity modulation
+        nn.init.zeros_(self.film.weight)
+        nn.init.zeros_(self.film.bias)
+        self.item_hidden = nn.Sequential(nn.GELU(), nn.Linear(dp, dp), nn.LayerNorm(dp), nn.GELU())
         # Final projection in float32: bf16 logits are quantised at ~0.05 nats, comparable to the
         # likelihood gaps between close isomers.
         self.item_out = nn.Linear(dp, ITEMS)
@@ -214,18 +220,22 @@ class ForwardModel(nn.Module):
         row_spec = batch["row_spec"]
         pair_spec = row_spec[batch["pair_row"]]
         gamma, beta = self.film(cond).chunk(2, -1)
-        h = self.frag_proj(frag)[batch["pair_frag"]] * (1 + gamma[pair_spec]) + beta[pair_spec]
+        h = self.frag_proj(frag)[batch["pair_frag"]] * (1 + torch.tanh(gamma[pair_spec])) + beta[pair_spec]
         hidden = self.item_hidden(h)
         with torch.autocast(h.device.type, enabled=False):
             logits = self.item_out(hidden.float())  # (P, ITEMS), float32 logits
         R = row_spec.shape[0]
         row_logits = scatter_lse(logits, batch["pair_row"], R)  # (R, ITEMS)
         row_logits = row_logits.masked_fill(~batch["item_valid"], -torch.inf)
-        noise = self.noise_head(torch.cat([glob[batch["spec_mol"]], cond], -1)).float().squeeze(-1)
+        # Two-component mixture per spectrum: a noise share sigmoid(t) and the item distribution (a softmax
+        # over the spectrum's items). The gate logit is bounded, so neither component's share can underflow
+        # and starve the other of gradient, and item logits are shift-invariant.
+        raw = self.noise_head(torch.cat([glob[batch["spec_mol"]], cond], -1)).float().squeeze(-1)
+        t = NOISE_GATE_BOUND * torch.tanh(raw / NOISE_GATE_BOUND)
         spec_lse = scatter_lse(torch.logsumexp(row_logits, -1), row_spec, S)
-        log_z = torch.logaddexp(spec_lse, noise)
-        log_item = row_logits - log_z[row_spec, None]  # (R, ITEMS)
-        log_noise = noise - log_z  # (S,)
+        spec_lse = torch.where(torch.isfinite(spec_lse), spec_lse, torch.zeros_like(spec_lse))  # spectra without items
+        log_item = row_logits - spec_lse[row_spec, None] + F.logsigmoid(-t)[row_spec, None]  # (R, ITEMS)
+        log_noise = F.logsigmoid(t)  # (S,)
 
         # Peak likelihoods under the measurement model.
         peak_spec = batch["peak_spec"]
@@ -246,4 +256,4 @@ class ForwardModel(nn.Module):
         spec_ll = torch.zeros(S, device=w.device).index_add_(0, peak_spec, w * peak_ll)
         explained = torch.zeros(S, device=w.device).index_add_(0, peak_spec, w * torch.sigmoid(peak_items - peak_noise))
         return {"spec_ll": spec_ll, "explained": explained, "log_noise": log_noise, "log_item": log_item,
-                "noise_gap": (noise - spec_lse).detach(), "logit_absmax": logits.detach().abs().amax()}
+                "noise_gate": t.detach(), "logit_absmax": logits.detach().abs().amax()}
