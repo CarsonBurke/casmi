@@ -37,8 +37,7 @@ def best_library_similarity(cands: pl.DataFrame, queries: pl.DataFrame, qstore: 
                             lstore: SpectrumStore) -> pl.DataFrame:
     """(qid, lib_best): best entropy similarity of any query spectrum to a library spectrum of any
     candidate structure (all within the mass window); 0 without library candidates."""
-    none = np.empty(0, np.int64)
-    lib = library_features(cands.filter(pl.col("in_library")), queries, qstore, lstore, none, none)
+    lib = library_features(cands.filter(pl.col("in_library")), queries, qstore, lstore, np.ones(len(lstore), bool))
     best = lib.group_by("qid").agg(pl.col("lib_sim_max").max().alias("lib_best"))
     return queries.select("qid").join(best, on="qid", how="left").with_columns(pl.col("lib_best").fill_null(0.0))
 

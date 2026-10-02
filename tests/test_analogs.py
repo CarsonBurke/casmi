@@ -2,7 +2,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from casmi.analogs import FEATURES, analog_features, build_index, search_analogs
+from casmi.analogs import FEATURES, analog_features, build_index, index_ready, search_analogs
 from casmi.chem import morgan_fingerprints, tanimoto
 from casmi.data.domains import DOMAINS
 from casmi.spectra import LIBS, SpectrumStore, build_spectrum_store
@@ -32,6 +32,7 @@ def store(tmp_path_factory):
     s = SpectrumStore(out / "store")
     usable = s.mol_id != 9
     build_index(s, usable, out / "index", workers=2)
+    assert index_ready(out / "index", usable) and not index_ready(out / "index", np.ones(len(s), bool))
     return s, out / "index"
 
 
@@ -48,11 +49,13 @@ def test_tanimoto_matches_definition():
 def test_search_finds_analogs_at_other_masses(store):
     s, index = store
     queries = pl.DataFrame({"qid": [0], "spectra": [[4]]}, schema={"qid": pl.UInt32, "spectra": pl.List(pl.Int64)})
-    analogs = search_analogs(queries, s, s, index, workers=2)
+    analogs = search_analogs(queries, s, index, workers=2)
     assert set(analogs["mol_id"].to_list()[:2]) == {0, 2}  # same fragments, different precursor masses
     sims = dict(zip(analogs["mol_id"].to_list(), analogs["sim"].to_list(), strict=True))
-    assert min(sims[0], sims[2]) > 0.8 > sims.get(1, 0.0)
+    assert min(sims[0], sims[2]) > 0.8 and 1 not in sims  # no shared ions: similarity 0, not an analog
     assert 9 not in sims  # unusable spectra are not indexed
+    loo = search_analogs(queries.with_columns(exclude_mol=pl.lit(0, pl.Int64)), s, index, workers=2)
+    assert loo["mol_id"].to_list() == [2]
 
 
 def test_features_reward_candidates_like_the_analogs():

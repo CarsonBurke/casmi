@@ -35,13 +35,11 @@ def _pair_sims(qa, qb, mz_q, in_q, off_q, prec_q, mz_l, in_l, off_l, prec_l):
 
 
 def library_features(cands: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, lstore: SpectrumStore,
-                     withheld_spectra: np.ndarray, withheld_mols: np.ndarray) -> pl.DataFrame:
-    """`cands` needs qid, ik14, lib_mol_id; `queries` needs qid, spectra (indices into `qstore`)."""
+                     usable: np.ndarray) -> pl.DataFrame:
+    """`cands` needs qid, ik14, lib_mol_id; `queries` needs qid, spectra (indices into `qstore`);
+    `usable` masks `lstore` spectra."""
     lmeta = lstore.meta.with_row_index("lidx").select("lidx", "mol_id", "high_res", "mode")
-    ok = np.ones(len(lstore), bool)
-    ok[withheld_spectra] = False
-    ok &= ~np.isin(lstore.mol_id, withheld_mols)
-    lib = lmeta.filter(pl.Series(ok) & pl.col("high_res")).select("lidx", pl.col("mol_id").alias("lib_mol_id"), "mode")
+    lib = lmeta.filter(pl.Series(usable) & pl.col("high_res")).select("lidx", pl.col("mol_id").alias("lib_mol_id"), "mode")
     qmeta = qstore.meta.with_row_index("qidx").select("qidx", "mode")
     qs = queries.select("qid", "spectra").explode("spectra").rename({"spectra": "qidx"}).join(qmeta, on="qidx")
     pairs = (
@@ -72,6 +70,38 @@ def library_features(cands: pl.DataFrame, queries: pl.DataFrame, qstore: Spectru
     )
 
 
+MIRROR_SIM = 0.95
+
+
+def eval_library(store: SpectrumStore, queries: pl.DataFrame, withheld_spectra: np.ndarray,
+                 withheld_mols: np.ndarray | None) -> np.ndarray:
+    """Mask of library spectra usable by eval-side features.
+
+    Removed: the withheld query spectra; for C1 queries, library spectra of the same structure that
+    mirror a query spectrum (entropy similarity >= MIRROR_SIM: the same measurement deposited in
+    several public libraries; a test query, measured by Enveda, never has its own measurement in the
+    library); and, if given, every spectrum of `withheld_mols`.
+    """
+    usable = np.ones(len(store), bool)
+    usable[withheld_spectra] = False
+    if withheld_mols is not None:
+        usable &= ~np.isin(store.mol_id, withheld_mols)
+    meta = store.meta.with_row_index("idx").select("idx", "mol_id", "mode")
+    q = (queries.filter(pl.col("cls") == "C1").select("mol_id", "spectra").explode("spectra", empty_as_null=False)
+         .drop_nulls().rename({"spectra": "qidx"}).join(meta.rename({"idx": "qidx"}).drop("mol_id"), on="qidx"))
+    pairs = q.join(meta.filter(pl.Series(usable)).rename({"idx": "lidx"}), on=["mol_id", "mode"])
+    if pairs.height:
+        full, _ = _pair_sims(
+            pairs["qidx"].to_numpy().astype(np.int64), pairs["lidx"].to_numpy().astype(np.int64),
+            np.asarray(store.mz), np.asarray(store.intensity), store.peak_off, store.precursor_mz,
+            np.asarray(store.mz), np.asarray(store.intensity), store.peak_off, store.precursor_mz,
+        )
+        mirrors = np.unique(pairs["lidx"].to_numpy()[full >= MIRROR_SIM])
+        usable[mirrors] = False
+        print(f"eval library: {len(mirrors)} mirror spectra of C1 query spectra removed", flush=True)
+    return usable
+
+
 def main() -> None:
     """Library features for the eval pool, with the eval's withheld spectra and molecules removed."""
     import argparse
@@ -82,11 +112,11 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=ROOT / "data/eval/scores/library.parquet")
     args = ap.parse_args()
     cands = pl.scan_parquet(args.pool).filter(pl.col("in_library")).select("qid", "ik14", "lib_mol_id").collect()
-    queries = pl.read_parquet(args.queries).with_row_index("qid").select("qid", "spectra")
+    queries = pl.read_parquet(args.queries).with_row_index("qid")
     corpus = SpectrumStore()
-    feats = library_features(cands, queries, corpus, corpus,
-                             np.load(ROOT / "data/splits/train_excluded_spectra.npy"),
-                             np.load(ROOT / "data/splits/train_excluded_mols.npy"))
+    usable = eval_library(corpus, queries, np.load(ROOT / "data/splits/train_excluded_spectra.npy"),
+                          np.load(ROOT / "data/splits/train_excluded_mols.npy"))
+    feats = library_features(cands, queries.select("qid", "spectra"), corpus, corpus, usable)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     feats.write_parquet(args.out)
     print(f"library features: {feats.height} candidate rows, {feats['lib_sim_max'].is_not_null().sum()} with a match")
