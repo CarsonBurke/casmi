@@ -60,10 +60,10 @@ def main() -> None:
 
     if args.mode == "collate":
         fn = StoreCollator(store, collator)
-        fn(batches[0])
+        fn([batches[0]])
         t = time.perf_counter()
         for b in batches[1:]:
-            fn(b)
+            fn([b])
         dt = (time.perf_counter() - t) / (len(batches) - 1)
         print(f"collate: {1e3 * dt:.1f} ms/batch in one process ({1 / dt:.1f} batches/s/worker)")
         return

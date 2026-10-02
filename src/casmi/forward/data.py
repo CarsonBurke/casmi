@@ -73,38 +73,63 @@ def item_table(formula_mass, formula_h, formula_o, charge, carrier_mass, carrier
 
 
 @njit(cache=True)
-def match_peaks(item_mz, item_valid, peaks, tol_ppm, tol_abs):
-    """All (peak, flat item) pairs with |peak - item| within max(tol_ppm, tol_abs)."""
-    flat = item_mz.ravel()
-    fv = item_valid.ravel()
-    idx = np.nonzero(fv)[0]
-    vals = flat[idx]
-    order = np.argsort(vals)
-    vals = vals[order]
-    idx = idx[order]
+def match_peaks(item_mz, item_valid, base, order, peaks, tol_ppm, tol_abs):
+    """All (peak, flat item) pairs with |peak - item| within max(tol_ppm, tol_abs), per peak in ascending
+    item m/z.
+
+    An item's m/z is its formula's neutral mass `base` plus a constant per item column, so `order` (the
+    argsort of `base`, shared by every spectrum of the molecule) sorts every column: each peak is a
+    binary search per column, with no per-spectrum sort of the U x ITEMS table.
+    """
+    U, J = item_mz.shape
+    sb = base[order]
+    off = np.full(J, np.nan)
+    for j in range(J):
+        for u in range(U):
+            if item_valid[u, j]:
+                off[j] = item_mz[u, j] - base[u]
+                break
     cap = 64 * len(peaks) + 16
     p_out = np.empty(cap, np.int64)
     i_out = np.empty(cap, np.int64)
     d_out = np.empty(cap, np.float64)
+    v_out = np.empty(cap, np.float64)
     n = 0
-    start = 0
     for p in range(len(peaks)):
         m = peaks[p]
         w = max(tol_ppm * 1e-6 * m, tol_abs)
-        while start < len(vals) and vals[start] < m - w:
-            start += 1
-        j = start
-        while j < len(vals) and vals[j] <= m + w:
-            if n == cap:
-                cap *= 2
-                p_out = np.concatenate((p_out, np.empty(cap - n, np.int64)))
-                i_out = np.concatenate((i_out, np.empty(cap - n, np.int64)))
-                d_out = np.concatenate((d_out, np.empty(cap - n, np.float64)))
-            p_out[n] = p
-            i_out[n] = idx[j]
-            d_out[n] = m - vals[j]
-            n += 1
-            j += 1
+        first = n
+        for j in range(J):
+            if np.isnan(off[j]):
+                continue
+            # The offset is exact only to rounding, so search a slightly wider window and test exactly.
+            r = np.searchsorted(sb, m - w - off[j] - 1e-6)
+            stop = np.searchsorted(sb, m + w - off[j] + 1e-6, side="right")
+            while r < stop:
+                u = order[r]
+                r += 1
+                v = item_mz[u, j]
+                if not item_valid[u, j] or v < m - w or v > m + w:
+                    continue
+                if n == cap:
+                    cap *= 2
+                    p_out = np.concatenate((p_out, np.empty(cap - n, np.int64)))
+                    i_out = np.concatenate((i_out, np.empty(cap - n, np.int64)))
+                    d_out = np.concatenate((d_out, np.empty(cap - n, np.float64)))
+                    v_out = np.concatenate((v_out, np.empty(cap - n, np.float64)))
+                p_out[n] = p
+                i_out[n] = u * J + j
+                d_out[n] = m - v
+                v_out[n] = v
+                n += 1
+        # Insertion sort of this peak's few hits by (m/z, item).
+        for a in range(first + 1, n):
+            i, d, v = i_out[a], d_out[a], v_out[a]
+            b = a - 1
+            while b >= first and (v_out[b] > v or (v_out[b] == v and i_out[b] > i)):
+                i_out[b + 1], d_out[b + 1], v_out[b + 1] = i_out[b], d_out[b], v_out[b]
+                b -= 1
+            i_out[b + 1], d_out[b + 1], v_out[b + 1] = i, d, v
     return p_out[:n], i_out[:n], d_out[:n]
 
 
@@ -206,7 +231,7 @@ class Collator:
         mol_frag_count = []
         frag_base = 0
         mol_frag_base = []
-        mol_formula_mass, mol_formula_h, mol_formula_o = [], [], []
+        mol_formula_mass, mol_formula_order, mol_formula_h, mol_formula_o = [], [], [], []
         for b, (src, _) in enumerate(batch):
             st, i = src.store, src.index
             af = st.atoms(i)
@@ -237,6 +262,7 @@ class Collator:
             mol_frag_base.append(frag_base)
             mol_frag_count.append(len(lo))
             mol_formula_mass.append(np.asarray(fm, np.float64))
+            mol_formula_order.append(np.argsort(mol_formula_mass[-1], kind="stable"))
             mol_formula_h.append(fv[:, I_H].astype(np.int64))
             mol_formula_o.append(fv[:, I_O].astype(np.int64))
             formula_base += len(fv)
@@ -269,7 +295,8 @@ class Collator:
                 p_mz = float(sp.precursor_mz[s])
                 ivalid &= imz <= p_mz + max(self.tol_ppm * 1e-6 * p_mz, self.tol_abs)
                 mz, it = self.peaks(s)
-                pk, item, d = match_peaks(imz, ivalid, mz, self.tol_ppm, self.tol_abs)
+                pk, item, d = match_peaks(imz, ivalid, mol_formula_mass[b], mol_formula_order[b], mz, self.tol_ppm,
+                                          self.tol_abs)
                 w = it.astype(np.float64) ** self.power
                 w = w / w.sum()
                 spec_mol.append(b)

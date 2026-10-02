@@ -8,7 +8,7 @@ import torch
 
 from casmi.chem import ELECTRON, PROTON
 from casmi.data.domains import DOMAIN_INDEX
-from casmi.forward.data import ITEMS, Collator, MoleculeSource, item_table, shortest_paths
+from casmi.forward.data import ITEMS, Collator, MoleculeSource, item_table, match_peaks, shortest_paths
 from casmi.forward.model import ForwardConfig, ForwardModel
 from casmi.molstore import MolStore, build_store
 from casmi.spectra import LIB_INDEX, MAX_CE_VALUES, AdductVocab
@@ -63,6 +63,29 @@ def setup(tmp_path_factory):
     store = MolStore(out)
     spectra = ToySpectra(store, np.random.default_rng(0))
     return store, spectra
+
+
+def test_match_peaks_equals_brute_force(setup):
+    store, spectra = setup
+    rng = np.random.default_rng(1)
+    for i in range(len(store)):
+        fv, fm = store.formula_table(i)
+        base = np.asarray(fm, np.float64)
+        for charge, carrier in ((1, np.nan), (1, 22.989218), (-1, np.nan)):
+            mz, valid = item_table(base, fv[:, 1].astype(np.int64), fv[:, 3].astype(np.int64), charge, carrier, 0, 2)
+            valid &= mz <= base.max()  # a precursor cap, as in collation
+            # Peaks on items (some within, some at the edge of the window) and random ones.
+            on = rng.choice(mz[valid], 40)
+            peaks = np.sort(np.concatenate([on, on * (1 + 29.9e-6), on + 0.0031, rng.uniform(50, mz.max(), 40)]))
+            pk, item, d = match_peaks(mz, valid, base, np.argsort(base, kind="stable"), peaks, 30.0, 0.003)
+            w = np.maximum(30e-6 * peaks, 0.003)
+            flat, fvalid = mz.ravel(), valid.ravel()
+            p_ref, i_ref = np.nonzero((np.abs(peaks[:, None] - flat[None]) <= w[:, None]) & fvalid[None])
+            ref = np.lexsort((i_ref, flat[i_ref], p_ref))
+            assert len(pk) == len(ref) > 0
+            np.testing.assert_array_equal(pk, p_ref[ref])
+            np.testing.assert_array_equal(item, i_ref[ref])
+            np.testing.assert_array_equal(d, peaks[pk] - flat[item])
 
 
 def test_shortest_paths_chain():
