@@ -11,7 +11,7 @@ import torch
 from tqdm import tqdm
 
 from casmi.cache import CACHE, FingerprintCache
-from casmi.inverse.model import FP_MORGAN, FP_PAIR, FP_TORSION, fingerprint
+from casmi.inverse.model import FP_MORGAN, FP_MORGAN_RADIUS, FP_PAIR, FP_TORSION, fingerprint
 from casmi.spectra import SpectrumStore
 
 
@@ -44,8 +44,9 @@ def build_fp_store(smiles: list[str], out: Path, workers: int = 20, chunk: int =
 
 
 def fp_cache() -> FingerprintCache:
-    """Candidate fingerprints, cached across runs; the name pins the fingerprint definition."""
-    return FingerprintCache(CACHE / f"fp_m{FP_MORGAN}_ap{FP_PAIR}_tt{FP_TORSION}", _fp_chunk)
+    """Candidate fingerprints, cached across runs; the name pins the fingerprint definition (count
+    Morgan, atom-pair and topological-torsion generators and their sizes)."""
+    return FingerprintCache(CACHE / f"fp_morgan{FP_MORGAN_RADIUS}-{FP_MORGAN}_ap{FP_PAIR}_tt{FP_TORSION}", _fp_chunk)
 
 
 class FingerprintStore:

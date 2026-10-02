@@ -23,6 +23,7 @@ from casmi.data.domains import DOMAINS
 from casmi.spectra import LIBS
 
 FP_MORGAN = 4096
+FP_MORGAN_RADIUS = 3
 FP_PAIR = 2048
 FP_TORSION = 1024
 FP_DIM = FP_MORGAN + FP_PAIR + FP_TORSION
@@ -34,7 +35,7 @@ def _generators():
     global _GEN
     if _GEN is None:
         _GEN = (
-            rdFingerprintGenerator.GetMorganGenerator(radius=3, fpSize=FP_MORGAN),
+            rdFingerprintGenerator.GetMorganGenerator(radius=FP_MORGAN_RADIUS, fpSize=FP_MORGAN),
             rdFingerprintGenerator.GetAtomPairGenerator(fpSize=FP_PAIR),
             rdFingerprintGenerator.GetTopologicalTorsionGenerator(fpSize=FP_TORSION),
         )

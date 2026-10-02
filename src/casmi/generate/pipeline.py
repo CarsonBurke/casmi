@@ -24,6 +24,7 @@ from rdkit.Chem.Descriptors import ExactMolWt
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 from tqdm import tqdm
 
+from casmi import chem
 from casmi.cache import CACHE, cached_values
 from casmi.eval.candidates import BUCKET, eval_masses, metric_keys, window_buckets
 from casmi.generate import edits
@@ -32,9 +33,11 @@ from casmi.queries import read_queries
 
 ROOT = Path(__file__).resolve().parents[3]
 DB = ROOT / "data/db/structures.parquet"
-IDENTITY_CACHE = CACHE / "identities.parquet"
-# Edit products depend on the edit definitions: any change to them starts a new cache.
-EDIT_CACHE = CACHE / f"edit_products_{hashlib.sha1(Path(edits.__file__).read_bytes()).hexdigest()[:12]}.parquet"
+IDENTITY_CACHE = CACHE / "identities"
+# Edit products depend on the edit definitions and the chemistry helpers they use: any change to either
+# starts a new cache.
+EDIT_CACHE = CACHE / "edit_products_{}".format(
+    hashlib.sha1(b"".join(Path(m.__file__).read_bytes() for m in (edits, chem))).hexdigest()[:12])
 
 
 def _products(tasks: list[str]) -> list[tuple[list[str] | None]]:

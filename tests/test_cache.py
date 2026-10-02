@@ -12,10 +12,11 @@ def _lengths(smiles: list[str]) -> list[tuple[int]]:
 
 
 def test_cached_values_compute_only_missing(tmp_path):
-    path = tmp_path / "lengths.parquet"
+    path = tmp_path / "lengths"
     first = cached_values(path, SMILES[:3] + SMILES[:1], _lengths, {"n": pl.Int64}, workers=2)
     assert first.sort("smiles").rows() == sorted((s, len(s)) for s in SMILES[:3])
-    pl.DataFrame({"smiles": ["CCO"], "n": [-1]}).vstack(pl.read_parquet(path).filter(pl.col("smiles") != "CCO")).write_parquet(path)
+    (part,) = path.glob("*.parquet")  # mark a cached value, to see it is not recomputed
+    pl.read_parquet(part).with_columns(n=pl.when(pl.col("smiles") == "CCO").then(-1).otherwise("n")).write_parquet(part)
     second = cached_values(path, SMILES[1:5], _lengths, {"n": pl.Int64}, workers=2)
     assert dict(second.rows()) == {s: len(s) for s in SMILES[1:5]}
     assert dict(cached_values(path, ["CCO"], _lengths, {"n": pl.Int64}, workers=2).rows()) == {"CCO": -1}  # cached

@@ -32,14 +32,13 @@ def test_stereo_double_bond_does_not_crash():
     assert "C/C=C/C(=O)O" in apply_edit("C/C=C/C(=O)OC", _edit("detach:methyl"))
 
 
-def test_c3_seed_exclusions_drop_truth_records_and_derivatives(tmp_path, monkeypatch):
+def test_c3_seed_exclusions_drop_truth_records_and_derivatives():
     import numpy as np
     import polars as pl
 
-    import casmi.eval.candidates as candidates
+    from casmi.chem import metric_key
     from casmi.generate.pipeline import c3_seed_exclusions
 
-    monkeypatch.setattr(candidates, "KEY_CACHE", tmp_path / "keys.parquet")
     edit = {e.name: i for i, e in enumerate(EDITS)}
     truth = "Oc1ccc(/C=C/C(=O)O)cc1"  # p-coumaric acid
     seeds = pl.DataFrame({
@@ -53,7 +52,7 @@ def test_c3_seed_exclusions_drop_truth_records_and_derivatives(tmp_path, monkeyp
             "O=C(O)/C=C/c1ccccc1",
         ],
     })
-    out = c3_seed_exclusions(seeds, pl.DataFrame({"qid": [0], "key": [candidates.metric_key(truth)], "smiles": [truth]}),
+    out = c3_seed_exclusions(seeds, pl.DataFrame({"qid": [0], "key": [metric_key(truth)], "smiles": [truth]}),
                              workers=1)
     assert set(out["seed_ik14"].to_list()) == {"SELF", "ESTER"}
     assert np.all(out["qid"].to_numpy() == 0)
