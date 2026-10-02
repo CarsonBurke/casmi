@@ -149,8 +149,9 @@ def generate(masses: pl.DataFrame, ppm: float, workers: int, c3_truth: pl.DataFr
     products = products.select("seed_smiles", "edit", pl.col("products").alias("smiles")).explode("smiles").drop_nulls("smiles")
     names = pl.DataFrame({"edit": np.arange(len(EDITS)), "edit_name": [e.name for e in EDITS]})
     gen = seeds.join(products, on=["seed_smiles", "edit"]).join(names, on="edit")
-    # One row per (query, product); keep the most natural-product-like provenance.
-    gen = gen.sort("seed_organisms", "seed_literature", descending=True).group_by("qid", "smiles", maintain_order=True).agg(
+    # One row per (query, product); keep the most natural-product-like provenance (ties by seed, then edit).
+    gen = gen.sort(["seed_organisms", "seed_literature", "seed_ik14", "edit_name"],
+                   descending=[True, True, False, False]).group_by("qid", "smiles", maintain_order=True).agg(
         pl.col("edit_name").first(), pl.col("seed_ik14").first(), pl.col("seed_np_likeness").first(),
         pl.col("seed_organisms").first(), pl.col("seed_literature").first(), pl.len().alias("n_routes"),
     )
