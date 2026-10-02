@@ -11,6 +11,7 @@ import json
 import math
 import sys
 import time
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -23,6 +24,7 @@ from torch.utils.tensorboard import SummaryWriter
 from casmi.autocull import AutoCullHook, MetricSpec
 from casmi.config import parse_config
 from casmi.data.domains import DOMAIN_INDEX
+from casmi.device import compile_dynamic
 from casmi.forward.data import Collator, MoleculeSource
 from casmi.forward.model import ForwardConfig, ForwardModel
 from casmi.molstore import MolStore
@@ -41,6 +43,11 @@ class TrainConfig:
     epochs: float = 30.0
     lr: float = 4e-4
     weight_decay: float = 0.05
+    # "adamw", or "muon": Muon (orthogonalised momentum) on hidden weight matrices, AdamW on the rest.
+    optimizer: str = "adamw"
+    muon_lr: float = 0.02
+    # > 0: also evaluate an exponential moving average of the weights; the better of the two is kept.
+    ema_decay: float = 0.0
     warmup_steps: int = 2000
     min_lr_frac: float = 0.05
     spectra_per_mol: int = 4
@@ -190,14 +197,69 @@ def lr_at(step: int, total: int, cfg: TrainConfig) -> float:
     return cfg.lr * (cfg.min_lr_frac + (1 - cfg.min_lr_frac) * 0.5 * (1 + math.cos(math.pi * t)))
 
 
-def param_groups(model: torch.nn.Module, weight_decay: float) -> list[dict]:
+def param_groups(params: list[torch.nn.Parameter], model: torch.nn.Module, weight_decay: float) -> list[dict]:
     """Weight decay on Linear weights only (not embeddings, norms, biases or measurement parameters)."""
     decay = {id(m.weight) for m in model.modules() if isinstance(m, torch.nn.Linear)}
-    params = list(model.parameters())
     return [
         {"params": [p for p in params if id(p) in decay], "weight_decay": weight_decay},
         {"params": [p for p in params if id(p) not in decay], "weight_decay": 0.0},
     ]
+
+
+def hidden_matrices(model: ForwardModel) -> list[torch.nn.Parameter]:
+    """Weights Muon applies to: Linear layers between hidden states, i.e. not the item head (an output
+    layer over a large vocabulary) and not the narrow score / gate projections."""
+    return [m.weight for m in model.modules()
+            if isinstance(m, torch.nn.Linear) and min(m.weight.shape) >= 16 and m is not model.item_out]
+
+
+def make_optimizers(model: ForwardModel, cfg: TrainConfig) -> list[torch.optim.Optimizer]:
+    params = list(model.parameters())
+    if cfg.optimizer == "adamw":
+        return [torch.optim.AdamW(param_groups(params, model, cfg.weight_decay), lr=cfg.lr, betas=(0.9, 0.98), fused=True)]
+    if cfg.optimizer != "muon":
+        raise ValueError(f"unknown optimizer {cfg.optimizer}")
+    hidden = hidden_matrices(model)
+    ids = {id(p) for p in hidden}
+    rest = [p for p in params if id(p) not in ids]
+    return [torch.optim.Muon(hidden, lr=cfg.muon_lr, weight_decay=0.0, momentum=0.95, nesterov=True),
+            torch.optim.AdamW(param_groups(rest, model, cfg.weight_decay), lr=cfg.lr, betas=(0.9, 0.98), fused=True)]
+
+
+class EMA:
+    """Exponential moving average of parameters, warm-started (decay min(d, (1 + n) / (10 + n)))."""
+
+    def __init__(self, params: list[torch.nn.Parameter], decay: float):
+        self.params = params
+        self.avg = [p.detach().clone() for p in params]
+        self.decay = decay
+        self.n = 0
+
+    @torch.no_grad()
+    def update(self) -> None:
+        d = min(self.decay, (1 + self.n) / (10 + self.n))
+        torch._foreach_lerp_(self.avg, self.params, 1 - d)
+        self.n += 1
+
+    @contextmanager
+    def applied(self):
+        """Temporarily load the averaged weights into the model."""
+        with torch.no_grad():
+            backup = [p.detach().clone() for p in self.params]
+            torch._foreach_copy_(self.params, self.avg)
+        try:
+            yield
+        finally:
+            with torch.no_grad():
+                torch._foreach_copy_(self.params, backup)
+
+    def state_dict(self) -> dict:
+        return {"avg": self.avg, "n": self.n}
+
+    def load_state_dict(self, state: dict) -> None:
+        with torch.no_grad():
+            torch._foreach_copy_(self.avg, state["avg"])
+        self.n = state["n"]
 
 
 @torch.no_grad()
@@ -256,18 +318,25 @@ def main(argv: list[str] | None = None) -> None:
     spectra_per_batch = sum(len(sp) for b in epoch0 for _, sp in b) / steps_per_epoch
 
     model = ForwardModel(cfg.model).to(device)
-    opt = torch.optim.AdamW(param_groups(model, cfg.weight_decay), lr=cfg.lr, betas=(0.9, 0.98), fused=True)
-    fwd = torch.compile(model, dynamic=True) if cfg.compile else model
-    hook = AutoCullHook(
-        {"val_ll": MetricSpec("max", cfg.cull_min_delta)},
-        warmup_evaluations=cfg.cull_warmup, patience_evaluations=cfg.cull_patience,
-    )
+    opts = make_optimizers(model, cfg)
+    for opt in opts:
+        for g in opt.param_groups:
+            g["base_lr"] = g["lr"]
+    ema = EMA(list(model.parameters()), cfg.ema_decay) if cfg.ema_decay > 0 else None
+    fwd = compile_dynamic(model) if cfg.compile else model
+    metrics_spec = {"val_ll": MetricSpec("max", cfg.cull_min_delta)}
+    if ema is not None:
+        metrics_spec["ema_val_ll"] = MetricSpec("max", cfg.cull_min_delta)
+    hook = AutoCullHook(metrics_spec, warmup_evaluations=cfg.cull_warmup, patience_evaluations=cfg.cull_patience)
     step, best, in_epoch = 0, -math.inf, 0
     ckpt = run / "last.pt"
     if ckpt.exists():
         state = torch.load(ckpt, map_location=device, weights_only=False)
         model.load_state_dict(state["model"])
-        opt.load_state_dict(state["opt"])
+        for opt, s in zip(opts, state["opt"], strict=True):
+            opt.load_state_dict(s)
+        if ema is not None:
+            ema.load_state_dict(state["ema"])
         hook.load_state_dict(state["hook"])
         step, best, sampler.epoch, in_epoch = state["step"], state["best"], state["epoch"], state["in_epoch"]
         torch.set_rng_state(state["rng_cpu"])
@@ -284,12 +353,15 @@ def main(argv: list[str] | None = None) -> None:
         sampler.skip = in_epoch
         for batch in train_loader:
             batch = to_device(batch, device)
-            for g in opt.param_groups:
-                g["lr"] = lr_at(step, total, cfg)
+            scale = lr_at(step, total, cfg) / cfg.lr
+            for opt in opts:
+                for g in opt.param_groups:
+                    g["lr"] = g["base_lr"] * scale
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 out = fwd(batch)
             loss = -out["spec_ll"].sum() / spectra_per_batch
-            opt.zero_grad(set_to_none=True)
+            for opt in opts:
+                opt.zero_grad(set_to_none=True)
             loss.backward()
             if (step + 1) % 100 == 0:
                 # Diagnostics before clipping: which part of the model carries the gradient.
@@ -304,7 +376,10 @@ def main(argv: list[str] | None = None) -> None:
                     writer.add_scalar(f"diag/noise_gate_{stat}", getattr(gate, stat)().item(), step + 1)
                 writer.add_scalar("diag/logit_absmax", out["logit_absmax"].item(), step + 1)
             gn = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            opt.step()
+            for opt in opts:
+                opt.step()
+            if ema is not None:
+                ema.update()
             acc_loss += -out["spec_ll"].detach().mean()
             acc_n += 1
             seen += len(batch["spec_mol"])
@@ -314,7 +389,7 @@ def main(argv: list[str] | None = None) -> None:
                 dt = time.time() - t0
                 writer.add_scalar("train/nll_per_spectrum", (acc_loss / acc_n).item(), step)
                 writer.add_scalar("train/grad_norm", gn.item(), step)
-                writer.add_scalar("train/lr", opt.param_groups[0]["lr"], step)
+                writer.add_scalar("train/lr_scale", scale, step)
                 writer.add_scalar("perf/spectra_per_s", seen / dt, step)
                 for dom in ("timstof", "qtof", "orbitrap"):
                     writer.add_scalar(f"measure/sigma_ppm_{dom}", model.log_sigma_ppm[DOMAIN_INDEX[dom]].exp().item(), step)
@@ -327,15 +402,23 @@ def main(argv: list[str] | None = None) -> None:
                 acc_n, seen, t0 = 0, 0, time.time()
             if step % cfg.eval_every == 0 or step == total:
                 metrics = evaluate(fwd, val_loader, device)
+                candidates = [("raw", metrics["val_ll"], model.state_dict())]
+                if ema is not None:
+                    with ema.applied():
+                        m = evaluate(fwd, val_loader, device)
+                        candidates.append(("ema", m["val_ll"], {k: v.clone() for k, v in model.state_dict().items()}))
+                    metrics |= {f"ema_{k}": v for k, v in m.items()}
                 for k, v in metrics.items():
                     writer.add_scalar(f"val/{k}", v, step)
                 writer.flush()
-                decision = hook(**metrics)
-                print(f"eval step {step}: val_ll {metrics['val_ll']:.4f} explained {metrics['val_explained']:.4f}", flush=True)
-                if metrics["val_ll"] > best:
-                    best = metrics["val_ll"]
-                    torch.save({"model": model.state_dict(), "config": asdict(cfg), "step": step}, run / "best.pt")
-                torch.save({"model": model.state_dict(), "opt": opt.state_dict(), "hook": hook.state_dict(),
+                decision = hook(**{k: metrics[k] for k in metrics_spec})
+                print(f"eval step {step}: " + " ".join(f"{k} {v:.4f}" for k, v in metrics.items()), flush=True)
+                kind, val, weights = max(candidates, key=lambda c: c[1])
+                if val > best:
+                    best = val
+                    torch.save({"model": weights, "config": asdict(cfg), "step": step, "weights": kind}, run / "best.pt")
+                torch.save({"model": model.state_dict(), "opt": [opt.state_dict() for opt in opts], "hook": hook.state_dict(),
+                            "ema": ema.state_dict() if ema is not None else None,
                             "step": step, "best": best, "epoch": sampler.epoch, "in_epoch": in_epoch,
                             "rng_cpu": torch.get_rng_state(), "rng_cuda": torch.cuda.get_rng_state(),
                             "config": asdict(cfg)}, ckpt)

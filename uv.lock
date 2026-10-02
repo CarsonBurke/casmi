@@ -18,6 +18,7 @@ source = { editable = "." }
 dependencies = [
     { name = "duckdb" },
     { name = "lightgbm" },
+    { name = "ms-entropy" },
     { name = "numba" },
     { name = "numpy" },
     { name = "polars" },
@@ -42,6 +43,7 @@ dev = [
 requires-dist = [
     { name = "duckdb", specifier = ">=1.5.6" },
     { name = "lightgbm", specifier = ">=4.6" },
+    { name = "ms-entropy", specifier = ">=1.5.2" },
     { name = "numba", specifier = ">=0.62" },
     { name = "numpy", specifier = ">=2.2" },
     { name = "polars", specifier = ">=1.30" },
@@ -361,6 +363,25 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/e0/47/dd32fa426cc72114383ac549964eecb20ecfd886d1e5ccf5340b55b02f57/mpmath-1.3.0.tar.gz", hash = "sha256:7a28eb2a9774d00c7bc92411c19a89209d5da7c4c9a9e227be8330a23a25b91f", size = 508106, upload-time = "2023-03-07T16:47:11.061Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/43/e3/7d92a15f894aa0c9c4b49b8ee9ac9850d6e63b03c9c32c0367a13ae62209/mpmath-1.3.0-py3-none-any.whl", hash = "sha256:a0b2b9fe80bbcd81a6647ff13108738cfb482d481d826cc0e02f5b35e5c88d2c", size = 536198, upload-time = "2023-03-07T16:47:09.197Z" },
+]
+
+[[package]]
+name = "ms-entropy"
+version = "1.5.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/33/ab/734b3183b2c845e1707fd4eaee05ce7836a8e505eba3339200fadb048fde/ms_entropy-1.5.2.tar.gz", hash = "sha256:490ef92af254766ec22a995c324a377c4a651c11ed7dbe958a8fda50c00584c1", size = 349372, upload-time = "2026-07-07T08:50:20.505Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/f8/30/0a1835df003bf58944d008356af88439dd2957ec0dde8075df515eed003a/ms_entropy-1.5.2-cp312-cp312-macosx_10_13_universal2.whl", hash = "sha256:6a03afbb553ac426d9f29d0b430a550a6fb9ac03381d0b18639766c9e29af44b", size = 352759, upload-time = "2026-07-07T08:49:08.524Z" },
+    { url = "https://files.pythonhosted.org/packages/a8/19/9090ac9b6a14c837635b5d03f88e8a0b09e8a7be05fb65e3aeb1f52a49e0/ms_entropy-1.5.2-cp312-cp312-macosx_10_13_x86_64.whl", hash = "sha256:fd3b6cce4e6ad63cfbe8d0be8fc99c9de20de5b55d7ff41188a4f954abc5d931", size = 240116, upload-time = "2026-07-07T08:49:10.026Z" },
+    { url = "https://files.pythonhosted.org/packages/ab/ca/0b1e35cda488e72ebd634e379e0de4578d57fa0288fc01203608a2721d27/ms_entropy-1.5.2-cp312-cp312-macosx_11_0_arm64.whl", hash = "sha256:7fc2e88238867d30e848f8087188e2bbe48128344ca888bf42b95d9b2749a9b2", size = 235779, upload-time = "2026-07-07T08:49:11.368Z" },
+    { url = "https://files.pythonhosted.org/packages/a4/73/cb6234b4874fcbbf7488992da9adf0e275ba6f62424e0ac58a641cb0d800/ms_entropy-1.5.2-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:692bb61f5e61f2189d43aba53a67e62476ba2a2b6149bd503ffce777dbd29d59", size = 274517, upload-time = "2026-07-07T08:49:12.949Z" },
+    { url = "https://files.pythonhosted.org/packages/44/b6/43034ae30596555e797d5e744efe2c3fa489dfb5e9169faf57ebeaea7eb0/ms_entropy-1.5.2-cp312-cp312-musllinux_1_2_x86_64.whl", hash = "sha256:686503613284b1c059b33b47e82842f399b503332aeb0a2a940dc84bb292d866", size = 275903, upload-time = "2026-07-07T08:49:14.364Z" },
+    { url = "https://files.pythonhosted.org/packages/48/3c/ebceb88ec67851957f8fd5a06e5e0c1ce30d32baafdbf61151739894744a/ms_entropy-1.5.2-cp312-cp312-win32.whl", hash = "sha256:d76b33b3926a679598e8dc8674aeafbeaa3314a21d628002415a1482747f7daa", size = 211082, upload-time = "2026-07-07T08:49:15.782Z" },
+    { url = "https://files.pythonhosted.org/packages/cc/77/97fb0db03a395b87cbc4f2fb150dea60be2213ddec765cf704bfbde6efd6/ms_entropy-1.5.2-cp312-cp312-win_amd64.whl", hash = "sha256:3b25b8933618e557db8c7f1b5e9e09adf2a8bbaad8452c0956f763223d3ccfa5", size = 224821, upload-time = "2026-07-07T08:49:17.266Z" },
+    { url = "https://files.pythonhosted.org/packages/61/b9/c8a425145d4741cc5990bcd0b227f1ce9029eac50d7d580aa0a414b69eba/ms_entropy-1.5.2-cp312-cp312-win_arm64.whl", hash = "sha256:7f135babc6d47167bceaa8ea443bece95cb7cba938432e63bb9ba5f04a3f8070", size = 212607, upload-time = "2026-07-07T08:49:18.736Z" },
 ]
 
 [[package]]

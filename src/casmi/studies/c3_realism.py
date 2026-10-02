@@ -14,42 +14,22 @@ hidden C3 molecules be turned into an expected C3 recall.
 from __future__ import annotations
 
 import itertools
-from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
 import polars as pl
-from rdkit import Chem, RDLogger
-from rdkit.Chem import rdFingerprintGenerator
+from rdkit import Chem
 
+from casmi.chem import morgan_fingerprints
 from casmi.eval.candidates import label_truth
 
 ROOT = Path(__file__).resolve().parents[3]
-BITS = 2048
 BANDS = [0.0, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.01]
-
-
-def _fps(smiles: list[str]) -> np.ndarray:
-    """Packed Morgan fingerprints as (n, BITS/64) uint64; unparsable molecules get all-zero rows."""
-    RDLogger.DisableLog("rdApp.*")
-    gen = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=BITS)
-    out = np.zeros((len(smiles), BITS // 8), np.uint8)
-    for i, s in enumerate(smiles):
-        mol = Chem.MolFromSmiles(s)
-        if mol is not None:
-            out[i] = np.packbits(gen.GetFingerprintAsNumPy(mol).astype(bool))
-    return out.view(np.uint64)
 
 
 def _ik14(smiles: str) -> str | None:
     mol = Chem.MolFromSmiles(smiles)
     return Chem.MolToInchiKey(mol)[:14] if mol is not None else None
-
-
-def fingerprints(smiles: list[str], workers: int = 8, chunk: int = 8192) -> np.ndarray:
-    parts = [smiles[i:i + chunk] for i in range(0, len(smiles), chunk)]
-    with ProcessPoolExecutor(workers) as ex:
-        return np.concatenate(list(ex.map(_fps, parts)))
 
 
 def nearest(queries: np.ndarray, base: np.ndarray, exclude: list[np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
@@ -71,8 +51,8 @@ def main() -> None:
              .select("ik14", "smiles").collect())
     print(f"{queries.height} C3 queries, {seeds.height} seed-universe structures", flush=True)
 
-    truth_fp = fingerprints(queries["smiles"].to_list())
-    seed_fp = fingerprints(seeds["smiles"].to_list(), workers=12)
+    truth_fp = morgan_fingerprints(queries["smiles"].to_list(), workers=8)
+    seed_fp = morgan_fingerprints(seeds["smiles"].to_list(), workers=12)
     seed_row = dict(zip(seeds["ik14"].to_list(), range(seeds.height), strict=True))
     # The truth itself (under its standard or tautomer-canonical ik14; stereoisomers share both) is not
     # a relative of itself.

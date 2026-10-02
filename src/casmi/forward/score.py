@@ -14,7 +14,7 @@ import polars as pl
 import torch
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
-from casmi.device import amp_dtype
+from casmi.device import amp_dtype, compile_dynamic
 from casmi.forward.data import Collator, MoleculeSource
 from casmi.forward.model import ForwardConfig, ForwardModel
 from casmi.molstore import MolStore, build_store
@@ -71,7 +71,7 @@ def score_items(model, store, collator, items, pair_budget=400_000, slot_budget=
     device = next(model.parameters()).device
     ds = PackedItems(store, collator, items, pair_budget, slot_budget, max_mols)
     loader = DataLoader(ds, batch_size=None, num_workers=workers, pin_memory=True, prefetch_factor=4)
-    fwd = torch.compile(model, dynamic=True) if compile else model
+    fwd = compile_dynamic(model) if compile else model
     ll = torch.zeros(len(items), device=device, dtype=torch.float64)
     expl = torch.zeros(len(items), device=device, dtype=torch.float64)
     for batch in loader:

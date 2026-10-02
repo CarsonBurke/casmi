@@ -2,7 +2,8 @@
 
 Two stages share this module. Stage 1 ranks every retrieved and generated candidate with cheap
 evidence (database priors, formula-level aggregates, inverse-model scores) and keeps the top K per
-query; stage 2 adds the expensive scores (forward likelihood, library similarity) on that shortlist.
+query; stage 2 adds the expensive scores (forward likelihood) on that shortlist. Library and spectral-analog
+evidence (`casmi.eval.library`, `casmi.analogs`) is cheap enough for stage 1.
 
 Evidence is made comparable across queries by query-relative transforms: for every score, its gap
 to the query's best and its percentile within the query; for formula-level evidence, aggregates
@@ -35,7 +36,7 @@ PRIOR_COUNTS = ("pc_literature", "pc_patents", "pc_synonyms", "pc_n_cids", "coco
 FLAGS = ("in_pubchem", "in_coconut", "in_lotus", "in_library", "generated")
 # Scores where larger is better, relativised within each query (and within the formula group).
 SCORES = ("prior", "inv_mean", "inv_max", "fwd_ll", "fwd_ll_mean", "fwd_explained", "lib_sim_max", "lib_sim_mean",
-          "lib_frag_max")
+          "lib_frag_max", "ana_max", "ana_wmean", "ana_t1", "ana_tmax5")
 EDIT_KINDS = ("attach", "detach", "redox", "move")
 # NPClassifier pathways (COCONUT); a structure can carry several.
 PATHWAYS = ("Alkaloids", "Amino acids and Peptides", "Carbohydrates", "Fatty acids", "Polyketides",
@@ -75,7 +76,7 @@ def features(cands: pl.DataFrame) -> tuple[pl.DataFrame, list[str]]:
     for c in FLAGS:
         if c in df.columns:
             add(c, pl.col(c).cast(pl.Float64))
-    for c in ("np_likeness", "seed_np_likeness", "n_routes"):
+    for c in ("np_likeness", "seed_np_likeness", "n_routes", "ana_s1"):
         if c in df.columns:
             add(c, pl.col(c).cast(pl.Float64))
     ppm = (pl.col("mono") - pl.col("query_mass")) / pl.col("query_mass") * 1e6

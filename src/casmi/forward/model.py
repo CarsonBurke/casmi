@@ -27,6 +27,11 @@ class ForwardConfig:
     n_adducts: int = 64
     attn_pool_heads: int = 4
     d_pair: int = 128
+    # Transformer recipe (modded-nanogpt): RMS-normalised queries and keys, zero-initialised residual
+    # output projections (each block starts as the identity), and ReLU^2 MLPs.
+    qk_norm: bool = False
+    zero_init: bool = False
+    relu2: bool = False
 
 
 NOISE_GATE_BOUND = 6.0  # noise share within sigmoid(+-6) = 0.25 % .. 99.75 %
@@ -43,20 +48,33 @@ def scatter_lse(src: torch.Tensor, index: torch.Tensor, size: int) -> torch.Tens
     return torch.log(s) + m_safe
 
 
+class ReLU2(nn.Module):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return F.relu(x).square()
+
+
 class GraphormerLayer(nn.Module):
-    def __init__(self, d: int, heads: int, ffn_mult: int, dropout: float):
+    def __init__(self, cfg: ForwardConfig):
         super().__init__()
-        self.heads = heads
+        d = cfg.d_model
+        self.heads = cfg.n_heads
+        self.qk_norm = cfg.qk_norm
         self.ln1 = nn.LayerNorm(d)
         self.qkv = nn.Linear(d, 3 * d)
         self.out = nn.Linear(d, d)
         self.ln2 = nn.LayerNorm(d)
-        self.ffn = nn.Sequential(nn.Linear(d, ffn_mult * d), nn.GELU(), nn.Linear(ffn_mult * d, d))
-        self.dropout = dropout
+        self.ffn = nn.Sequential(nn.Linear(d, cfg.ffn_mult * d), ReLU2() if cfg.relu2 else nn.GELU(), nn.Linear(cfg.ffn_mult * d, d))
+        if cfg.zero_init:
+            for lin in (self.out, self.ffn[-1]):
+                nn.init.zeros_(lin.weight)
+                nn.init.zeros_(lin.bias)
+        self.dropout = cfg.dropout
 
     def forward(self, x: torch.Tensor, bias: torch.Tensor) -> torch.Tensor:
         B, N, d = x.shape
         q, k, v = self.qkv(self.ln1(x)).view(B, N, 3, self.heads, d // self.heads).permute(2, 0, 3, 1, 4)
+        if self.qk_norm:
+            q, k = F.rms_norm(q, (q.shape[-1],)), F.rms_norm(k, (k.shape[-1],))
         a = F.scaled_dot_product_attention(q, k, v, attn_mask=bias, dropout_p=self.dropout if self.training else 0.0)
         x = x + self.out(a.transpose(1, 2).reshape(B, N, d))
         return x + self.ffn(self.ln2(x))
@@ -74,7 +92,7 @@ class MoleculeEncoder(nn.Module):
         self.bond_bias = nn.Embedding(5, h)
         self.virtual_bias = nn.Parameter(torch.zeros(2, h))
         self.global_tok = nn.Parameter(torch.zeros(1, 1, d))
-        self.layers = nn.ModuleList(GraphormerLayer(d, h, cfg.ffn_mult, cfg.dropout) for _ in range(cfg.n_layers))
+        self.layers = nn.ModuleList(GraphormerLayer(cfg) for _ in range(cfg.n_layers))
         self.ln = nn.LayerNorm(d)
         self.heads = h
 

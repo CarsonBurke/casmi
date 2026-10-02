@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import re
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from functools import lru_cache
 
 import numpy as np
 from rdkit import Chem, RDLogger
+from rdkit.Chem import rdFingerprintGenerator
 from rdkit.Chem.MolStandardize import rdMolStandardize
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
@@ -194,3 +196,33 @@ def mol_formula_and_mass(mol: Chem.Mol) -> tuple[str, float]:
     counts = parse_formula(formula)
     mass = formula_mass(counts) - Chem.GetFormalCharge(mol) * ELECTRON
     return formula, mass
+
+
+MORGAN_BITS = 2048
+
+
+def _morgan_chunk(smiles: list[str]) -> np.ndarray:
+    RDLogger.DisableLog("rdApp.*")
+    gen = rdFingerprintGenerator.GetMorganGenerator(radius=2, fpSize=MORGAN_BITS)
+    out = np.zeros((len(smiles), MORGAN_BITS // 8), np.uint8)
+    for i, s in enumerate(smiles):
+        mol = Chem.MolFromSmiles(s) if s is not None else None
+        if mol is not None:
+            out[i] = np.packbits(gen.GetFingerprintAsNumPy(mol).astype(bool))
+    return out.view(np.uint64)
+
+
+def morgan_fingerprints(smiles: list[str], workers: int = 1, chunk: int = 8192) -> np.ndarray:
+    """Packed Morgan radius-2 bit fingerprints, (n, MORGAN_BITS / 64) uint64; unparsable molecules get zero rows."""
+    if workers <= 1 or len(smiles) <= chunk:
+        return _morgan_chunk(smiles)
+    parts = [smiles[i:i + chunk] for i in range(0, len(smiles), chunk)]
+    with ProcessPoolExecutor(workers) as ex:
+        return np.concatenate(list(ex.map(_morgan_chunk, parts)))
+
+
+def tanimoto(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """(len(a), len(b)) Tanimoto similarities between packed fingerprints (zero when both are empty)."""
+    inter = np.bitwise_count(a[:, None, :] & b[None]).sum(-1, dtype=np.int32)
+    union = np.bitwise_count(a).sum(1, dtype=np.int32)[:, None] + np.bitwise_count(b).sum(1, dtype=np.int32)[None] - inter
+    return inter / np.maximum(union, 1)

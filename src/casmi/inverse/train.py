@@ -26,6 +26,7 @@ from torch.utils.tensorboard import SummaryWriter
 
 from casmi.autocull import AutoCullHook, MetricSpec
 from casmi.config import parse_config
+from casmi.device import compile_dynamic
 from casmi.inverse.data import FingerprintStore, collate_fingerprints, collate_spectra, key_hash
 from casmi.inverse.model import InverseConfig, InverseModel
 from casmi.spectra import SpectrumStore
@@ -185,7 +186,7 @@ def main(argv: list[str] | None = None) -> None:
     model = InverseModel(cfg.model).to(device)
     opt = torch.optim.AdamW(param_groups(model, cfg.weight_decay), lr=cfg.lr, betas=(0.9, 0.98), fused=True)
     spec_fn = torch.compile(model.spec) if cfg.compile else model.spec
-    mol_fn = torch.compile(model.mol, dynamic=True) if cfg.compile else model.mol
+    mol_fn = compile_dynamic(model.mol) if cfg.compile else model.mol
     hook = AutoCullHook(
         {"val_isomer_mrr": MetricSpec("max", 0.003), "val_isomer_ce": MetricSpec("min", 0.01)},
         warmup_evaluations=cfg.cull_warmup, patience_evaluations=cfg.cull_patience,

@@ -129,3 +129,37 @@ def test_item_distribution_normalised(setup):
     mass = torch.zeros(5).index_add_(0, batch["row_spec"], per_row.exp()) + out["log_noise"].exp()
     torch.testing.assert_close(mass, torch.ones(5))
     assert out["log_item"].shape[1] == ITEMS
+
+
+def test_transformer_recipe_trains_with_muon_and_ema(setup):
+    from casmi.forward.train import EMA, TrainConfig, hidden_matrices, make_optimizers
+
+    store, spectra = setup
+    batch = Collator(spectra, max_peaks=64)([(MoleculeSource(store, i), [3 * i, 3 * i + 1]) for i in range(len(store))])
+    torch.manual_seed(0)
+    cfg = TrainConfig(model=ForwardConfig(d_model=64, n_layers=2, n_heads=4, d_pair=32, n_adducts=len(spectra.adducts),
+                                          qk_norm=True, zero_init=True, relu2=True), optimizer="muon", muon_lr=0.02, lr=3e-3)
+    model = ForwardModel(cfg.model)
+    opts = make_optimizers(model, cfg)
+    owned = [id(p) for opt in opts for g in opt.param_groups for p in g["params"]]
+    assert sorted(owned) == sorted(id(p) for p in model.parameters())  # every parameter exactly once
+    hidden = hidden_matrices(model)
+    assert all(p.ndim == 2 for p in hidden) and all(p is not model.item_out.weight for p in hidden)
+    ema = EMA(list(model.parameters()), 0.9)
+    first = None
+    for _ in range(60):
+        loss = -model(batch)["spec_ll"].mean()
+        first = loss.item() if first is None else first
+        for opt in opts:
+            opt.zero_grad()
+        loss.backward()
+        for opt in opts:
+            opt.step()
+        ema.update()
+    assert loss.item() < first - 1.0
+    before = [p.detach().clone() for p in model.parameters()]
+    with ema.applied():
+        assert any(not torch.equal(p, b) for p, b in zip(model.parameters(), before, strict=True))
+        ema_loss = -model(batch)["spec_ll"].mean().item()
+    assert all(torch.equal(p, b) for p, b in zip(model.parameters(), before, strict=True))
+    assert np.isfinite(ema_loss)

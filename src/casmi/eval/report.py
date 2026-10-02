@@ -22,7 +22,7 @@ HEADLINE_POOLS = {"np": 0.5, "pub": 0.5}
 TRAIN_POOLS = {"np": 1.0, "pub": 1.0, "e180": 1.0}
 LIT_EDGES = (0.0, 1.0, 3.0, 10.0, 100.0)  # left edges of the literature-count bins
 NO_SPECTRA_LIT_SHARE = (0.467, 0.237, 0.208, 0.079, 0.008)
-C2_OBSCURITY = 0.5  # unknown until calibrated against the leaderboard; reported at 0 / 0.5 / 1
+C2_OBSCURITY = 1.0  # calibrated: the prior-only leaderboard probe (0.119) matches the a = 1 prediction (0.148) within noise
 
 
 def truth_literature(cands: pl.DataFrame) -> pl.DataFrame:
