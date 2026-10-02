@@ -152,6 +152,45 @@ def label_truth(rows: pl.DataFrame, truth: pl.DataFrame, workers: int) -> pl.Ser
     return pl.Series("is_true", np.isin(np.arange(rows.height), hit.to_numpy()))
 
 
+def library_structures(exclude_mols: np.ndarray | None = None) -> pl.DataFrame:
+    """Training-library structures (lib_mol_id, smiles, formula, mono, train_ik14s), minus `exclude_mols`."""
+    structures = pl.read_parquet(ROOT / "data/corpus/structures.parquet",
+                                 columns=["mol_id", "smiles", "formula", "mass", "train_ik14s"])
+    if exclude_mols is not None:
+        structures = structures.filter(~pl.col("mol_id").is_in(exclude_mols.tolist()))
+    return structures.select("smiles", "formula", pl.col("mass").alias("mono"), pl.col("mol_id").alias("lib_mol_id"),
+                             "train_ik14s")
+
+
+def build_candidates(masses: pl.DataFrame, library: pl.DataFrame, ppm: float, threads: int = 16) -> pl.DataFrame:
+    """Every DB and library structure within `ppm` of each query mass, one row per (qid, ik14).
+
+    Rows are keyed by standard InChIKey14 (unique in the DB). A library structure attaches to every DB
+    row sharing one of its ik14s; one with no DB row becomes its own row.
+    """
+    db, lib = retrieve(masses, ppm, library.drop("train_ik14s"), threads)
+    lib = lib.join(library.select("lib_mol_id", "train_ik14s"), on="lib_mol_id").explode("train_ik14s").rename(
+        {"train_ik14s": "ik14"}).unique(["qid", "ik14"], keep="first")
+    cands = db.drop("cid").join(lib.select("qid", "ik14", "lib_mol_id"), on=["qid", "ik14"], how="left")
+    lib_only = lib.join(db.select("qid", "ik14"), on=["qid", "ik14"], how="anti").unique(["qid", "lib_mol_id"], keep="first")
+    cands = pl.concat([cands, lib_only.select("qid", "ik14", "smiles", "formula", "mono", "lib_mol_id")], how="diagonal_relaxed")
+    return (
+        cands.with_columns(pl.col("lib_mol_id").is_not_null().alias("in_library"))
+        .with_columns(pl.col(c).fill_null(False) for c in ("in_pubchem", "in_coconut", "in_lotus"))
+        .with_columns(pl.col(c).fill_null(0) for c in ("pc_n_cids", "pc_literature", "pc_patents", "pc_synonyms"))
+        .join(masses, on="qid")
+    )
+
+
+def dedupe_tautomers(rows: pl.DataFrame, score: str, workers: int) -> pl.DataFrame:
+    """Keep the best-scored row per (qid, metric key), as the metric merges tautomers; rows whose
+    SMILES RDKit cannot key are dropped. Meant for shortlists: keys cost ~ms per structure."""
+    keys = metric_keys(rows["smiles"].unique().to_list(), workers)
+    return (rows.join(keys, on="smiles", how="left").drop_nulls("key")
+            .sort(score, descending=True, nulls_last=True).unique(["qid", "key"], keep="first", maintain_order=True)
+            .sort("qid", score, descending=[False, True], nulls_last=True))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--queries", type=Path, default=ROOT / "data/splits/queries.parquet")
@@ -183,36 +222,12 @@ def main() -> None:
         summarize(cands, queries)
         return
 
-    # Training-library structures, minus those whose spectra are withheld (C2/C3 held-out molecules):
-    # in the test, class-2/3 structures reach the candidate list only through the databases.
-    structures = pl.read_parquet(ROOT / "data/corpus/structures.parquet",
-                                 columns=["mol_id", "smiles", "formula", "mass", "train_ik14s"])
-    withheld = np.load(ROOT / "data/splits/train_excluded_mols.npy")
-    library = structures.filter(~pl.col("mol_id").is_in(withheld.tolist())).select(
-        "smiles", "formula", pl.col("mass").alias("mono"), pl.col("mol_id").alias("lib_mol_id"), "train_ik14s"
-    )
+    # Library structures whose spectra are withheld (C2/C3 held-out molecules) are excluded: in the
+    # test, class-2/3 structures reach the candidate list only through the databases.
+    library = library_structures(np.load(ROOT / "data/splits/train_excluded_mols.npy"))
     phase("loaded inputs")
-    db, lib = retrieve(masses, args.ppm, library.drop("train_ik14s"))
-    phase(f"retrieved: db {db.height} rows, library {lib.height} rows")
-
-    # Rows are keyed by standard InChIKey14 (unique in the DB). A library structure attaches to every DB
-    # row sharing one of its ik14s; one with no DB row becomes its own row.
-    lib = lib.join(library.select("lib_mol_id", "train_ik14s"), on="lib_mol_id").explode("train_ik14s").rename(
-        {"train_ik14s": "ik14"}).unique(["qid", "ik14"], keep="first")
-    db_cols = [c for c in db.columns if c not in ("cid",)]
-    cands = (
-        db.select(db_cols)
-        .join(lib.select("qid", "ik14", "lib_mol_id"), on=["qid", "ik14"], how="left")
-    )
-    lib_only = lib.join(db.select("qid", "ik14"), on=["qid", "ik14"], how="anti").unique(["qid", "lib_mol_id"], keep="first")
-    cands = pl.concat([cands, lib_only.select("qid", "ik14", "smiles", "formula", "mono", "lib_mol_id")], how="diagonal_relaxed")
-    cands = (
-        cands.with_columns(pl.col("lib_mol_id").is_not_null().alias("in_library"))
-        .with_columns(pl.col(c).fill_null(False) for c in ("in_pubchem", "in_coconut", "in_lotus"))
-        .with_columns(pl.col(c).fill_null(0) for c in ("pc_n_cids", "pc_literature", "pc_patents", "pc_synonyms"))
-        .join(masses, on="qid")
-    )
-    phase("merged library rows")
+    cands = build_candidates(masses, library, args.ppm)
+    phase(f"retrieved {cands.height} rows")
     cands = cands.with_columns(label_truth(cands, truth, args.workers))
     phase("labelled")
     # C3: the true structure (every tautomeric form of it) is absent from every database and the library.

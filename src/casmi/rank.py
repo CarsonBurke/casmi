@@ -43,6 +43,13 @@ PATHWAYS = ("Alkaloids", "Amino acids and Peptides", "Carbohydrates", "Fatty aci
 CATEGORICAL = ("edit_kind",)
 
 
+def prior_score() -> pl.Expr:
+    """A cheap combined popularity prior from PubChem literature, patent and synonym counts."""
+    return (pl.col("pc_literature").cast(pl.Float64).fill_null(0).log1p()
+            + pl.col("pc_patents").cast(pl.Float64).fill_null(0).log1p()
+            + 0.5 * pl.col("pc_synonyms").cast(pl.Float64).fill_null(0).log1p())
+
+
 def features(cands: pl.DataFrame) -> tuple[pl.DataFrame, list[str]]:
     """Feature table (aligned with `cands`) and the feature column names.
 
@@ -83,11 +90,8 @@ def features(cands: pl.DataFrame) -> tuple[pl.DataFrame, list[str]]:
     add("formula_np", (pl.col("in_coconut") | pl.col("in_lotus")).cast(pl.Float64).sum().over("qid", "formula").log1p())
     add("formula_library", pl.col("in_library").cast(pl.Float64).sum().over("qid", "formula"))
 
-    # A cheap combined prior, relativised like the model scores.
-    prior = (pl.col("pc_literature").cast(pl.Float64).fill_null(0).log1p()
-             + pl.col("pc_patents").cast(pl.Float64).fill_null(0).log1p()
-             + 0.5 * pl.col("pc_synonyms").cast(pl.Float64).fill_null(0).log1p())
-    df = df.with_columns(prior.alias("prior"))
+    # The combined prior, relativised like the model scores.
+    df = df.with_columns(prior_score().alias("prior"))
     for c in SCORES:
         if c not in df.columns:
             continue
@@ -192,7 +196,8 @@ def main() -> None:
 
     oof, boosters = fit_oof(cands, queries, args.folds, args.rounds, max_neg=args.max_neg)
     cands = cands.with_columns(pl.Series("rank_score", oof))
-    for name, score in (("prior", "pc_literature"), ("ranker", "rank_score")):
+    cands = cands.with_columns(prior_score().alias("prior"))
+    for name, score in (("prior", "prior"), ("ranker", "rank_score")):
         table, _ = report(cands, queries, score)
         print(f"{name}: headline by C2 obscurity " + " ".join(f"{a:g}: {h:.4f}" for a, h in headlines(cands, queries, score).items()))
         print(table)
