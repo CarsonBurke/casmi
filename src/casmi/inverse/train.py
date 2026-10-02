@@ -28,7 +28,13 @@ from casmi.autocull import AutoCullHook, MetricSpec
 from casmi.checkpoint import Checkpointer, save_atomic
 from casmi.config import parse_config
 from casmi.device import compile_dynamic
-from casmi.inverse.data import FingerprintStore, collate_fingerprints, collate_spectra, key_hash
+from casmi.inverse.data import (
+    FingerprintStore,
+    collate_fingerprints,
+    collate_spectra,
+    concat_fingerprints,
+    key_hash,
+)
 from casmi.inverse.model import InverseConfig, InverseModel
 from casmi.spectra import SpectrumStore
 
@@ -109,10 +115,10 @@ class ContrastiveBatches(IterableDataset):
 
     def build(self, chunk, spec, decoys) -> dict[str, torch.Tensor]:
         mols = self.mols
-        fps = [mols.fp.get(int(m)) for m in chunk] + [mols.decoy_fp.get(int(r)) for d in decoys for r in d]
-        hashes = np.concatenate([mols.mol_hash[chunk], *[mols.decoy_hash[d] for d in decoys]])
+        rows = np.concatenate(decoys).astype(np.int64)
+        hashes = np.concatenate([mols.mol_hash[chunk], mols.decoy_hash[rows]])
         batch = collate_spectra(self.spectra, spec, self.cfg.max_peaks)
-        batch.update(collate_fingerprints(fps))
+        batch.update(concat_fingerprints(mols.fp.gather(np.asarray(chunk, np.int64)), mols.decoy_fp.gather(rows)))
         batch["mol_hash"] = torch.from_numpy(hashes)
         batch["target_hash"] = torch.from_numpy(mols.mol_hash[chunk])
         return batch

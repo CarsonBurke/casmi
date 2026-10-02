@@ -102,6 +102,16 @@ def collate_fingerprints(fps: list[tuple[np.ndarray, np.ndarray]]) -> dict[str, 
     }
 
 
+def concat_fingerprints(*parts: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+    """Collated fingerprint batches (`FingerprintStore.gather`) stacked in order."""
+    base = np.cumsum([0] + [len(p["fp_idx"]) for p in parts[:-1]])
+    return {
+        "fp_idx": torch.cat([p["fp_idx"] for p in parts]),
+        "fp_val": torch.cat([p["fp_val"] for p in parts]),
+        "fp_off": torch.cat([p["fp_off"] + int(b) for p, b in zip(parts, base, strict=True)]),
+    }
+
+
 def collate_spectra(spectra: SpectrumStore, spec_ids: list[int], max_peaks: int = 128) -> dict[str, torch.Tensor]:
     """Padded top-`max_peaks` peaks (by intensity, sqrt-scaled to max 1) and conditions."""
     S = len(spec_ids)
