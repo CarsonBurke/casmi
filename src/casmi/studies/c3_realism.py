@@ -13,6 +13,7 @@ hidden C3 molecules be turned into an expected C3 recall.
 
 from __future__ import annotations
 
+import itertools
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -90,7 +91,7 @@ def main() -> None:
 
     df = (queries.select("qid", "pool").with_columns(pl.Series("nn_sim", sim), pl.Series("nn_ik14", seeds["ik14"].gather(arg)))
           .join(hit, on="qid", how="left").with_columns(pl.col("hit").fill_null(False), pl.col("n_gen").fill_null(0)))
-    labels = [f"[{a:.1f},{min(b, 1.0):.1f}{']' if b > 1 else ')'}" for a, b in zip(BANDS, BANDS[1:])]
+    labels = [f"[{a:.1f},{min(b, 1.0):.1f}{']' if b > 1 else ')'}" for a, b in itertools.pairwise(BANDS)]
     df = df.with_columns(band=pl.col("nn_sim").cut(BANDS[1:-1], labels=labels, left_closed=True))
     pl.Config.set_tbl_rows(60)
     print("C3 generation recall by nearest-seed Tanimoto band:")

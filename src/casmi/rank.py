@@ -11,7 +11,8 @@ structure, and isomer-level evidence should be read relative to it).
 
 Training uses the eval queries with GroupKFold by query; reported numbers are out-of-fold.
 The candidate pool (retrieved plus generated, `casmi.eval.pool`) is built once. Queries
-are weighted so each (pool, class) cell contributes in proportion to the test class mix.
+are weighted as in the headline (`casmi.eval.report.query_weights`): class mix per (pool, class)
+cell, C2 queries reweighted toward the literature profile of structures without public spectra.
 
     uv run python -m casmi.rank --scores data/eval/scores/inv_base.parquet --out data/eval/ranked.parquet
 """
@@ -25,8 +26,7 @@ import lightgbm as lgb
 import numpy as np
 import polars as pl
 
-from casmi.data.splits import CLASS_MIX
-from casmi.eval.report import report
+from casmi.eval.report import TRAIN_POOLS, headlines, query_weights, report, truth_literature
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -106,14 +106,6 @@ def features(cands: pl.DataFrame) -> tuple[pl.DataFrame, list[str]]:
     return df.select("qid", *[c.cast(pl.Float32) for c in cols]), names
 
 
-def query_weights(queries: pl.DataFrame) -> pl.DataFrame:
-    """Per-query weight: each (pool, class) cell gets total weight proportional to the test class mix."""
-    n = queries.group_by("pool", "cls").len("cell_n")
-    return queries.join(n, on=["pool", "cls"]).select(
-        "qid", (pl.col("cls").replace_strict(CLASS_MIX, return_dtype=pl.Float64) / pl.col("cell_n")).alias("w")
-    )
-
-
 PARAMS = {
     "objective": "lambdarank",
     "metric": "map",
@@ -151,7 +143,7 @@ def fit_oof(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rounds: 
     x, names = features(cands)
     qids = cands["qid"].to_numpy()
     label = cands["is_true"].cast(pl.Int32).to_numpy()
-    w = dict(query_weights(queries).iter_rows())
+    w = dict(query_weights(queries, truth_literature(cands), pools=TRAIN_POOLS).iter_rows())
     uq = np.unique(qids)
     fold_of = dict(zip(uq, np.random.default_rng(seed).permutation(len(uq)) % folds, strict=True))
     fold = np.vectorize(fold_of.get)(qids)
@@ -201,8 +193,8 @@ def main() -> None:
     oof, boosters = fit_oof(cands, queries, args.folds, args.rounds, max_neg=args.max_neg)
     cands = cands.with_columns(pl.Series("rank_score", oof))
     for name, score in (("prior", "pc_literature"), ("ranker", "rank_score")):
-        table, headline = report(cands, queries, score)
-        print(f"{name}: headline {headline:.4f}")
+        table, _ = report(cands, queries, score)
+        print(f"{name}: headline by C2 obscurity " + " ".join(f"{a:g}: {h:.4f}" for a, h in headlines(cands, queries, score).items()))
         print(table)
     print(importance(boosters).head(30))
     args.out.parent.mkdir(parents=True, exist_ok=True)
