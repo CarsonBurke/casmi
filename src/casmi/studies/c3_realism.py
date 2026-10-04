@@ -8,11 +8,12 @@ structures with the truth's own ik14 removed) and report generation recall, and 
 haystack size, by similarity band. The recall curve lets any assumed novelty distribution of the
 hidden C3 molecules be turned into an expected C3 recall.
 
-    uv run python -m casmi.studies.c3_realism
+    uv run python -m casmi.studies.c3_realism [--eval-dir data/eval_v2]
 """
 
 from __future__ import annotations
 
+import argparse
 import itertools
 from pathlib import Path
 
@@ -46,6 +47,10 @@ def nearest(queries: np.ndarray, base: np.ndarray, exclude: list[np.ndarray]) ->
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--eval-dir", type=Path, default=ROOT / "data/eval_v2",
+                    help="evaluation directory holding generated.parquet; writes studies/c3_realism.parquet there")
+    args = ap.parse_args()
     queries = pl.read_parquet(ROOT / "data/splits/queries.parquet").with_row_index("qid").filter(pl.col("cls") == "C3")
     seeds = (pl.scan_parquet(ROOT / "data/db/structures.parquet").filter(pl.col("in_coconut") | pl.col("in_lotus"))
              .select("ik14", "smiles").collect())
@@ -62,7 +67,7 @@ def main() -> None:
     print(f"truths still present in the seed universe: {sum(len(e) > 0 for e in exclude)}", flush=True)
     sim, arg = nearest(truth_fp, seed_fp, exclude)
 
-    gen = pl.read_parquet(ROOT / "data/eval/generated.parquet", columns=["qid", "smiles", "formula"])
+    gen = pl.read_parquet(args.eval_dir / "generated.parquet", columns=["qid", "smiles", "formula"])
     gen = gen.join(queries.select("qid"), on="qid")
     truth = queries.select("qid", pl.col("key").alias("true_key"), pl.col("formula").alias("true_formula"),
                            pl.col("smiles").alias("true_smiles"))
@@ -80,7 +85,7 @@ def main() -> None:
     print(df.group_by("pool").agg(pl.len().alias("n"), pl.col("hit").mean().alias("recall"),
                                   *[pl.col("nn_sim").quantile(q).alias(f"nn_q{int(q * 100)}") for q in (0.1, 0.25, 0.5, 0.75, 0.9)])
           .sort("pool"))
-    out = ROOT / "data/eval/studies/c3_realism.parquet"
+    out = args.eval_dir / "studies/c3_realism.parquet"
     out.parent.mkdir(parents=True, exist_ok=True)
     df.write_parquet(out)
 

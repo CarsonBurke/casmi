@@ -4,24 +4,43 @@ Query weights. Every query starts with its pool's weight shared equally within i
 cell, and each class is then scaled to its test share, so the headline is a class-mix-weighted MRR
 over pool-balanced queries.
 
-C2 queries are also reweighted by the truth's database popularity (`prior_score`: PubChem
-literature, patents and synonyms). A test C2 structure has no public spectra by definition, and such
-structures are far less known than eval C2 truths, which are simulated by withholding the spectra of
-structures that have them. Popularity bins (`POPULARITY_EDGES`) hold 59 / 20 / 10 / 4 / 3 / 2 / 3 % of
-the COCONUT/LOTUS structures without library spectra (`casmi.studies.c2_reference`), against
-17 / 16 / 11 / 6 / 9 / 6 / 35 % of `pub` and 0 / 0 / 2 / 1 / 2 / 3 / 93 % of `np` C2 truths. Literature
-alone understates the gap: at equal literature count the eval truths have several times the synonyms
-and twice the patents. `c2_obscurity` = a moves the C2 bin distribution a fraction a of the way toward
-the no-spectra distribution (importance weight 1 - a + a * target / share). The lowest bin pools
-popularity 0 (24 % of the reference, in no PubChem record or without any count) with the next, as only
-3 eval C2 truths have popularity 0; that residual gap is optimistic for the eval.
+Unseen queries (C2, C3) are also importance-weighted toward the structures a test query can have.
+A test C2 structure has no public spectra by definition, whereas eval C2/C3 truths are simulated by
+withholding the spectra of structures that have them. Such structures are far better known, and they
+come in deposited series whose other members stay in the library, so analog evidence and the inverse
+model know their neighbourhood. The reference is the COCONUT/LOTUS structures without library spectra
+(`casmi.studies.c2_reference`), over two variables:
 
-The bin shares are those of the pool-balanced C2 queries of all pools together, not per pool. The
-`np` pool has almost no obscure C2 truths, so per-pool importance weights would hand most of the target
-to its few least-known queries (effective sample size about 4 of 113). Pooled, the obscure bins are
-represented by the pools that do sample them (`pub`, and `e180` in training), which assumes that how a
-method fares on an obscure structure does not depend on the pool. The other C2 queries of a pool lose
-weight accordingly, so C2 is not pool-balanced at a > 0.
+* popularity, `prior_score` (PubChem literature, patents and synonyms) of the truth, `POPULARITY_EDGES`
+  bins: 59 % of the reference in the lowest bin against 17 % of `pub` and 0 % of `np` C2 truths;
+* library coverage, `nn_lib` of the query (`casmi.eval.coverage`: Tanimoto of the truth to its nearest
+  other library structure), `COVERAGE_EDGES` bins: reference median 0.52 against 0.80 (`np`) and 0.74
+  (`pub`) for C2 and C3 truths.
+
+C2 queries are weighted by the joint (coverage, popularity) cell (`NO_SPECTRA_SHARE`); C3 truths are in
+no database, so C3 queries are weighted by coverage alone, toward the reference's coverage marginal (a
+novel structure is, if anything, further from the library than a known one without spectra, so this is
+still optimistic). `obscurity` = a moves the distribution a fraction a of the way toward the reference
+(importance weight 1 - a + a * target / share). Reference cells without eval queries drop out (the
+class's weights are renormalised).
+
+The cell shares are those of the pool-balanced queries of all pools together, not per pool. The `np`
+pool has almost no obscure C2 truths, so per-pool importance weights would hand most of the target to
+its few least-known queries. Pooled, the obscure cells are represented by the pools that do sample them,
+which assumes that how a method fares on an obscure structure does not depend on the pool. The other
+queries of a pool lose weight accordingly, so classes are not pool-balanced at a > 0.
+
+Popularity alone recalibrated the prior-only leaderboard probe (0.119 against 0.148 predicted at a = 1)
+but left the full pipeline 0.22 above its leaderboard score (0.545 against 0.325); coverage closes about
+half of that (0.449).
+
+Truths outside the NP databases. After reweighting, 99 % of eval C1/C2 truths are COCONUT/LOTUS members
+(`pub` is drawn from them). The hidden test's are not: ranking NP-database members first gains 0.050 on
+the leaderboard over the prior alone (0.169 against 0.119) but 0.094 offline, which fits a share
+`NON_NP_SHARE` of hidden C1/C2 truths that are PubChem compounds as popular as the eval's but in neither
+database. A ranker's table (`casmi.rank`) carries `{score}_non_np`, its out-of-fold score with each
+query's truths stripped of their NP-database annotations, and a query's reciprocal rank mixes the two
+(`reciprocal_ranks`). The prior reads no NP annotation and is unaffected.
 """
 
 from __future__ import annotations
@@ -33,10 +52,24 @@ from casmi.data.splits import CLASS_MIX
 from casmi.metric import MAX_RANK
 
 HEADLINE_POOLS = {"np": 0.5, "pub": 0.5}
-TRAIN_POOLS = {"np": 1.0, "pub": 1.0, "e180": 1.0}
-POPULARITY_EDGES = (0.0, 1.5, 3.0, 4.5, 6.0, 8.0, 10.0)  # left edges of the prior_score bins
-NO_SPECTRA_SHARE = (0.585, 0.203, 0.096, 0.038, 0.032, 0.018, 0.028)  # casmi.studies.c2_reference
-C2_OBSCURITY = 1.0  # calibrated: the prior-only leaderboard probe (0.119) matches the a = 1 prediction (0.148) within noise
+# Share of hidden C1/C2 truths outside COCONUT and LOTUS, from the prior and np-prior leaderboard probes
+# (np-prior with truths cleared scores 0.012 offline: 0.169 = (1 - f) * 0.213 + f * 0.012). Weakly
+# identified: about [0, 0.43] at 90 % (paired LB noise, offline intervals), and the probes cannot place
+# the non-members in C1 or C2, nor rule out unpopular non-members instead (about 0.3 within noise).
+NON_NP_SHARE = 0.22
+NP_FREE_SCORES = ("prior",)  # scores that read no NP-database annotation, unchanged for cleared truths
+TRAIN_POOLS = {"np": 1.0, "pub": 1.0}  # e180 (synthetic chemistry) in training costs 0.024 [0.009, 0.042]
+POPULARITY_EDGES = (0.0, 1.5, 4.5, 8.0)  # left edges of the prior_score bins
+COVERAGE_EDGES = (0.0, 0.5, 0.6, 0.7, 0.8)  # left edges of the nn_lib bins
+# Joint shares of the reference (casmi.studies.c2_reference): rows coverage bins, columns popularity bins.
+NO_SPECTRA_SHARE = np.array([
+    [0.3216, 0.1036, 0.0234, 0.0120],
+    [0.1135, 0.0470, 0.0129, 0.0095],
+    [0.0718, 0.0432, 0.0128, 0.0092],
+    [0.0436, 0.0389, 0.0103, 0.0078],
+    [0.0376, 0.0666, 0.0089, 0.0064],
+])
+OBSCURITY = 1.0
 
 
 def prior_score() -> pl.Expr:
@@ -46,10 +79,18 @@ def prior_score() -> pl.Expr:
             + 0.5 * pl.col("pc_synonyms").cast(pl.Float64).fill_null(0).log1p())
 
 
+def _bin(x: pl.Expr, edges: tuple[float, ...]) -> pl.Expr:
+    return x.cut(list(edges[1:]), labels=[str(i) for i in range(len(edges))], left_closed=True).cast(pl.String).cast(pl.Int32)
+
+
 def popularity_bin(x: pl.Expr) -> pl.Expr:
     """Index of the `POPULARITY_EDGES` bin."""
-    return x.cut(list(POPULARITY_EDGES[1:]), labels=[str(i) for i in range(len(POPULARITY_EDGES))],
-                 left_closed=True).cast(pl.String).cast(pl.Int32)
+    return _bin(x, POPULARITY_EDGES)
+
+
+def coverage_bin(x: pl.Expr) -> pl.Expr:
+    """Index of the `COVERAGE_EDGES` bin."""
+    return _bin(x, COVERAGE_EDGES)
 
 
 def truth_popularity(cands: pl.DataFrame) -> pl.DataFrame:
@@ -59,21 +100,30 @@ def truth_popularity(cands: pl.DataFrame) -> pl.DataFrame:
     return cands.filter(pl.col("is_true")).group_by("qid").agg(prior_score().max().alias("truth_pop"))
 
 
-def query_weights(queries: pl.DataFrame, truth_pop: pl.DataFrame | None = None, c2_obscurity: float = C2_OBSCURITY,
+def query_weights(queries: pl.DataFrame, truth_pop: pl.DataFrame, obscurity: float = OBSCURITY,
                   pools: dict[str, float] = HEADLINE_POOLS) -> pl.DataFrame:
     """(qid, w) for queries in `pools`; each class's weights sum to its test share (see module docstring).
 
-    C2 queries are importance-weighted by their truth's popularity bin, with bin shares pooled across
-    pools; queries whose truth is not among the candidates (unknown popularity) keep their weight.
+    `queries` has qid, pool, cls and nn_lib; `truth_pop` is `truth_popularity`. C2 queries are
+    importance-weighted by their (coverage, popularity) cell, C3 queries by their coverage bin, with cell
+    shares pooled across pools; C2 queries whose truth is not among the candidates (unknown popularity)
+    keep their weight.
     """
-    q = queries.filter(pl.col("pool").is_in(list(pools))).select("qid", "pool", "cls")
-    q = q.join(truth_pop, on="qid", how="left") if truth_pop is not None else q.with_columns(truth_pop=pl.lit(None, pl.Float64))
-    q = q.with_columns(bin=popularity_bin(pl.col("truth_pop")),
+    n_pop = len(POPULARITY_EDGES)
+    target = {c * n_pop + p: float(NO_SPECTRA_SHARE[c, p]) for c in range(len(COVERAGE_EDGES)) for p in range(n_pop)}
+    target |= {-1 - c: float(s) for c, s in enumerate(NO_SPECTRA_SHARE.sum(1))}  # C3 cells: -1 - coverage bin
+    q = (queries.filter(pl.col("pool").is_in(list(pools))).select("qid", "pool", "cls", "nn_lib")
+         .join(truth_pop, on="qid", how="left"))
+    cov, pop = coverage_bin(pl.col("nn_lib")), popularity_bin(pl.col("truth_pop"))
+    q = q.with_columns(cell=pl.when(pl.col("cls") == "C2").then(cov * n_pop + pop).when(pl.col("cls") == "C3").then(-1 - cov),
                        base=pl.col("pool").replace_strict(pools, return_dtype=pl.Float64) / pl.len().over("pool", "cls"))
-    known = pl.col("bin").is_not_null()
-    share = pl.col("base").sum().over("cls", "bin") / pl.when(known).then(pl.col("base")).sum().over("cls")
-    target = pl.col("bin").replace_strict(dict(enumerate(NO_SPECTRA_SHARE)), default=0.0)
-    iw = pl.when((pl.col("cls") == "C2") & known).then(1 - c2_obscurity + c2_obscurity * target / share).otherwise(1.0)
+    cells = (q.filter(pl.col("cell").is_not_null())
+             .group_by("cls", "cell").agg(pl.col("base").sum().alias("mass"))
+             .with_columns(share=pl.col("mass") / pl.col("mass").sum().over("cls"),
+                           target=pl.col("cell").replace_strict(target, return_dtype=pl.Float64))
+             .with_columns(target=pl.col("target") / pl.col("target").sum().over("cls")))  # over the occupied cells
+    q = q.join(cells.select("cls", "cell", "share", "target"), on=["cls", "cell"], how="left")
+    iw = (1 - obscurity + obscurity * pl.col("target") / pl.col("share")).fill_null(1.0)
     q = q.with_columns(w=pl.col("base") * iw)
     return q.select("qid", (pl.col("cls").replace_strict(CLASS_MIX, return_dtype=pl.Float64)
                             * pl.col("w") / pl.col("w").sum().over("cls")).alias("w"))
@@ -97,8 +147,26 @@ def true_ranks(cands: pl.DataFrame, score: str | pl.Expr) -> pl.DataFrame:
     )
 
 
+def reciprocal_ranks(cands: pl.DataFrame, score: str | pl.Expr) -> pl.DataFrame:
+    """(qid, rr): each query's MRR@25 term; queries without the true structure are absent.
+
+    With a `{score}_non_np` column (`casmi.rank`: the score with the query's truths outside the NP
+    databases), the term mixes in `NON_NP_SHARE` of that case's reciprocal rank.
+    """
+    def rr(s: str | pl.Expr) -> pl.Expr:
+        return true_ranks(cands, s).select(
+            "qid", pl.when(pl.col("rank") <= MAX_RANK).then(1.0 / pl.col("rank")).otherwise(0.0).alias("rr"))
+
+    out = rr(score)
+    if isinstance(score, str) and f"{score}_non_np" in cands.columns:
+        alt = rr(f"{score}_non_np").rename({"rr": "rr_non_np"})
+        out = out.join(alt, on="qid").select(
+            "qid", ((1 - NON_NP_SHARE) * pl.col("rr") + NON_NP_SHARE * pl.col("rr_non_np")).alias("rr"))
+    return out
+
+
 def report(cands: pl.DataFrame, queries: pl.DataFrame, score: str | pl.Expr,
-           c2_obscurity: float = C2_OBSCURITY) -> tuple[pl.DataFrame, float]:
+           obscurity: float = OBSCURITY) -> tuple[pl.DataFrame, float]:
     """Per (pool, class): MRR@25 (plain and reweighted), top-1, candidate recall and the effective
     number of queries; plus the headline, the weighted MRR over the headline pools.
 
@@ -106,11 +174,11 @@ def report(cands: pl.DataFrame, queries: pl.DataFrame, score: str | pl.Expr,
     per-cell reweighted MRR uses the weights of all pools at equal weight; the headline those of the
     headline pools.
     """
-    ranks = true_ranks(cands, score)
+    ranks = true_ranks(cands, score).join(reciprocal_ranks(cands, score), on="qid")
     pop = truth_popularity(cands)
-    w = query_weights(queries, pop, c2_obscurity, pools={p: 1.0 for p in queries["pool"].unique()})
+    w = query_weights(queries, pop, obscurity, pools={p: 1.0 for p in queries["pool"].unique()})
     q = queries.select("qid", "pool", "cls").join(ranks, on="qid", how="left").join(w, on="qid").with_columns(
-        rr=pl.when(pl.col("rank") <= MAX_RANK).then(1.0 / pl.col("rank")).otherwise(0.0),
+        pl.col("rr").fill_null(0.0),
         top1=(pl.col("rank") <= 1).fill_null(False),
         found=pl.col("rank").is_not_null(),
     )
@@ -121,29 +189,30 @@ def report(cands: pl.DataFrame, queries: pl.DataFrame, score: str | pl.Expr,
              pl.col("top1").mean(), pl.col("found").mean().alias("recall"))
         .sort("pool", "cls")
     )
-    hw = query_weights(queries, pop, c2_obscurity)
+    hw = query_weights(queries, pop, obscurity)
     headline = q.select("qid", "rr").join(hw, on="qid").select((pl.col("w") * pl.col("rr")).sum()).item()
     return table, headline
 
 
 def headlines(cands: pl.DataFrame, queries: pl.DataFrame, score: str | pl.Expr) -> dict[float, float]:
-    """Headline at C2 obscurity 0 (eval as sampled), 0.5 (default) and 1 (no-spectra literature)."""
+    """Headline at obscurity 0 (eval as sampled), 0.5 and 1 (the no-spectra reference; default)."""
     return {a: report(cands, queries, score, a)[1] for a in (0.0, 0.5, 1.0)}
 
 
 def bootstrap(cands: pl.DataFrame, queries: pl.DataFrame, scores: list[str], n: int = 2000,
-              c2_obscurity: float = C2_OBSCURITY, seed: int = 0) -> pl.DataFrame:
+              obscurity: float = OBSCURITY, seed: int = 0) -> pl.DataFrame:
     """Headline with 90 % bootstrap intervals per score, and paired differences to the first score.
 
     Queries are resampled with replacement within each (pool, class) cell (cells keep their total
     weight in the headline), the same resample for every score, so differences are paired.
     """
+    mixed = {s for s in scores if s not in NP_FREE_SCORES and f"{s}_non_np" in cands.columns}
+    assert mixed in (set(), set(scores) - set(NP_FREE_SCORES)), \
+        f"paired scores must all carry cleared-truth scores (`_non_np`) or none: {sorted(mixed)} of {scores}"
     q = queries.filter(pl.col("pool").is_in(list(HEADLINE_POOLS))).select("qid", "pool", "cls")
-    w = query_weights(queries, truth_popularity(cands), c2_obscurity)
+    w = query_weights(queries, truth_popularity(cands), obscurity)
     for s in scores:
-        r = true_ranks(cands, s).select("qid", (pl.when(pl.col("rank") <= MAX_RANK).then(1.0 / pl.col("rank"))
-                                                .otherwise(0.0)).alias(s))
-        q = q.join(r, on="qid", how="left")
+        q = q.join(reciprocal_ranks(cands, s).rename({"rr": s}), on="qid", how="left")
     q = q.join(w, on="qid").with_columns(pl.col(scores).fill_null(0.0)).sort("qid")
     rng = np.random.default_rng(seed)
     total = np.zeros((n, len(scores)))

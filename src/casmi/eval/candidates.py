@@ -32,7 +32,7 @@ KEY_CACHE = CACHE / "metric_keys"
 
 
 def query_masses(queries: pl.DataFrame, meta: pl.DataFrame) -> pl.DataFrame:
-    """Median neutral mass per query from its spectra (`spectra` holds spectrum-store row indices)."""
+    """Median neutral mass per query from its spectra (`spectra` holds spectrum-store row indices), by qid."""
     adducts = {a: parse_adduct(a) for a in meta["adduct"].unique().to_list()}
     rows = queries.select("qid", "spectra").explode("spectra", empty_as_null=False).rename({"spectra": "idx"})
     sel = meta.with_row_index("idx").join(rows, on="idx").select("qid", "adduct", "precursor_mz")
@@ -41,6 +41,7 @@ def query_masses(queries: pl.DataFrame, meta: pl.DataFrame) -> pl.DataFrame:
         sel.with_columns(pl.Series("neutral", neutral))
         .group_by("qid")
         .agg(pl.col("neutral").median().alias("query_mass"))
+        .sort("qid")
     )
 
 
@@ -58,7 +59,7 @@ def eval_masses(queries: pl.DataFrame, meta: pl.DataFrame, seed: int = 0) -> pl.
     truth within 0.5 ppm in half the queries (an eighth on the test instrument), making mass evidence
     far stronger than on the test. `queries` has qid, pool, mass (the truth's neutral mass), spectra.
     """
-    masses = query_masses(queries, meta).join(queries.select("qid", "pool", "mass"), on="qid")
+    masses = query_masses(queries, meta).join(queries.select("qid", "pool", "mass"), on="qid").sort("qid")
     measured = masses.filter(pl.col("pool").is_in(MEASURED_POOLS))
     errors = ((measured["query_mass"] - measured["mass"]) / measured["mass"] * 1e6).to_numpy()
     exact = masses["pool"].is_in(EXACT_PRECURSOR_POOLS).to_numpy()

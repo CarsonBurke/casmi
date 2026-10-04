@@ -3,7 +3,7 @@
 The probe ranks candidates by database popularity alone and leaves queries with a near-identical
 library spectrum (likely class 1) unanswered. On the eval pools it is simulated exactly, with the
 eval library (`casmi.eval.library.eval_library`: withheld spectra and molecules, and mirrors of C1
-query spectra, removed). The prediction is the headline per C2 obscurity level (`casmi.eval.report`):
+query spectra, removed). The prediction is the headline per obscurity level (`casmi.eval.report`):
 comparing the leaderboard result with this table calibrates how well studied the hidden class-2
 structures are.
 

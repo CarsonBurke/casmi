@@ -14,9 +14,10 @@ from casmi.data.domains import DOMAIN_INDEX
 ROOT = Path(__file__).resolve().parents[2]
 CORPUS = ROOT / "data/corpus"
 
+# "unknown" holds spectra of a library models never trained on (casmi.inverse.model.SpectrumEncoder).
 LIBS = (
     "enveda-180", "enveda-np-examples", "pluskal_ms2", "riken", "gnps", "massbank",
-    "mona", "spectraverse", "msdial", "drug_plus", "masaryk", "test",
+    "mona", "spectraverse", "msdial", "drug_plus", "masaryk", "unknown",
 )
 LIB_INDEX = {lib: i for i, lib in enumerate(LIBS)}
 MAX_CE_VALUES = 6

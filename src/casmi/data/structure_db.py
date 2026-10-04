@@ -1,7 +1,7 @@
 """Unified candidate structure database: PubChem ∪ COCONUT ∪ LOTUS, one row per InChIKey14.
 
 Each row carries a representative 2D SMILES, neutral formula, monoisotopic mass, source flags and
-prior signals (PubChem literature / patent / synonym counts, COCONUT NP-likeness and organism
+prior signals (PubChem literature / patent / synonym / deposited-substance counts, COCONUT NP-likeness and organism
 counts, LOTUS organism counts). Rows are sorted by mass so a precursor window is a binary search.
 
     uv run python -m casmi.data.structure_db
@@ -21,6 +21,31 @@ OUT = ROOT / "data/db"
 MIN_MASS, MAX_MASS = 90.0, 1600.0
 # A formula is admissible when only these elements remain after stripping (no charge, no mixtures).
 ALLOWED = r"(Cl|Br|C|H|N|O|P|S|F|I)\d*"
+def pubchem_cids(con: duckdb.DuckDBPyConnection, pc: Path) -> None:
+    """Table `pc` (cid, formula, mono, smiles, ik14): the PubChem compounds the database admits."""
+    con.execute(f"""
+        CREATE OR REPLACE TABLE pc_mass AS
+        SELECT cid, formula, mono FROM {tsv(pc / 'CID-Mass.gz', {'cid': 'BIGINT', 'formula': 'VARCHAR', 'mono': 'DOUBLE', 'exact': 'DOUBLE'})}
+        WHERE mono BETWEEN {MIN_MASS} AND {MAX_MASS}
+          AND formula LIKE 'C%'
+          AND regexp_replace(formula, '{ALLOWED}', '', 'g') = ''
+    """)
+    print(con.execute("SELECT count(*) FROM pc_mass").fetchone())
+    con.execute(f"""
+        CREATE OR REPLACE TABLE pc AS
+        SELECT m.cid, m.formula, m.mono, s.smiles, left(k.ikey, 14) AS ik14
+        FROM pc_mass m
+        JOIN {tsv(pc / 'CID-SMILES.gz', {'cid': 'BIGINT', 'smiles': 'VARCHAR'})} s USING (cid)
+        JOIN {tsv(pc / 'CID-InChI-Key.gz', {'cid': 'BIGINT', 'inchi': 'VARCHAR', 'ikey': 'VARCHAR'})} k USING (cid)
+        WHERE NOT regexp_matches(s.smiles, '\\[[0-9]+[A-Z]')  -- isotopically labelled
+          AND strpos(s.smiles, '.') = 0                       -- mixtures and salts
+    """)
+    con.execute("DROP TABLE pc_mass")
+
+
+def tsv(path: Path, cols: dict[str, str]) -> str:
+    spec = ", ".join(f"'{k}': '{v}'" for k, v in cols.items())
+    return f"read_csv('{path}', delim='\\t', header=false, quote='', escape='', columns={{{spec}}}, ignore_errors=true)"
 
 
 def main() -> None:
@@ -37,31 +62,8 @@ def main() -> None:
 
     pc = RAW / "pubchem"
 
-    def tsv(path: Path, cols: dict[str, str]) -> str:
-        spec = ", ".join(f"'{k}': '{v}'" for k, v in cols.items())
-        return f"read_csv('{path}', delim='\\t', header=false, quote='', escape='', columns={{{spec}}}, ignore_errors=true)"
-
-    print("pubchem mass")
-    con.execute(f"""
-        CREATE OR REPLACE TABLE pc_mass AS
-        SELECT cid, formula, mono FROM {tsv(pc / 'CID-Mass.gz', {'cid': 'BIGINT', 'formula': 'VARCHAR', 'mono': 'DOUBLE', 'exact': 'DOUBLE'})}
-        WHERE mono BETWEEN {MIN_MASS} AND {MAX_MASS}
-          AND formula LIKE 'C%'
-          AND regexp_replace(formula, '{ALLOWED}', '', 'g') = ''
-    """)
-    print(con.execute("SELECT count(*) FROM pc_mass").fetchone())
-
-    print("pubchem smiles + inchikey")
-    con.execute(f"""
-        CREATE OR REPLACE TABLE pc AS
-        SELECT m.cid, m.formula, m.mono, s.smiles, left(k.ikey, 14) AS ik14
-        FROM pc_mass m
-        JOIN {tsv(pc / 'CID-SMILES.gz', {'cid': 'BIGINT', 'smiles': 'VARCHAR'})} s USING (cid)
-        JOIN {tsv(pc / 'CID-InChI-Key.gz', {'cid': 'BIGINT', 'inchi': 'VARCHAR', 'ikey': 'VARCHAR'})} k USING (cid)
-        WHERE NOT regexp_matches(s.smiles, '\\[[0-9]+[A-Z]')  -- isotopically labelled
-          AND strpos(s.smiles, '.') = 0                       -- mixtures and salts
-    """)
-    con.execute("DROP TABLE pc_mass")
+    print("pubchem compounds")
+    pubchem_cids(con, pc)
 
     print("pubchem prior counts")
     con.execute(f"""

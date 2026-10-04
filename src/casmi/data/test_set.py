@@ -1,7 +1,8 @@
 """Competition test spectra in corpus format, plus a spectrum store and query table.
 
 Test spectra are Enveda timsTOF measurements; for model conditioning they are labelled with the
-`enveda-np-examples` library (same instrument and processing pipeline). Each test molecule becomes
+`enveda-np-examples` library (same instrument and processing pipeline; it has no training spectra, so
+the inverse model conditions them as an unseen library). Each test molecule becomes
 one query whose spectra are its rows in the store.
 
     uv run python -m casmi.data.test_set [--src data/raw/competition/test.parquet]

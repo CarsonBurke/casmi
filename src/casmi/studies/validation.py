@@ -4,13 +4,13 @@ For one ranked candidate table (rank.py --out), the popularity prior and optiona
 ranked table (an ablation), reports:
   noise      the headline with 90 % bootstrap intervals and paired differences to the first score
              (the baseline if given, else the prior); the per-cell effective query counts behind them
-  C2 shift   the headline at C2 obscurity 0 / 0.5 / 1 (see casmi.eval.report)
+  obscurity  the headline at obscurity 0 / 0.5 / 1 (see casmi.eval.report)
   C3 shift   the headline when the C3 cells keep only truths whose nearest COCONUT/LOTUS relative
              (casmi.studies.c3_realism) is below a Tanimoto ceiling: what the score would be if the
              hidden C3 molecules were that novel. Also C3 MRR and candidate recall per similarity band.
 
-    uv run python -m casmi.studies.validation --ranked data/eval/ranked_stage1.parquet \
-        [--baseline data/eval/ranked_stage1_noana.parquet]
+    uv run python -m casmi.studies.validation --ranked data/eval_v2/ranked.parquet \
+        [--baseline data/eval_v2/ranked_noana.parquet]
 """
 
 from __future__ import annotations
@@ -34,7 +34,8 @@ def load(ranked: Path, pool: Path, queries: Path, baseline: Path | None = None) 
              .join(pl.read_parquet(ranked), on=["qid", "ik14"])
              .with_columns(prior_score().alias("prior")))
     if baseline is not None:
-        b = pl.read_parquet(baseline, columns=["qid", "ik14", "rank_score"]).rename({"rank_score": "baseline"})
+        b = pl.read_parquet(baseline).select("qid", "ik14", pl.col("^rank_score.*$").name.map(
+            lambda c: c.replace("rank_score", "baseline")))
         cands = cands.join(b, on=["qid", "ik14"], how="left")
     return cands, q
 
@@ -53,10 +54,10 @@ def c3_bands(cands: pl.DataFrame, queries: pl.DataFrame, realism: pl.DataFrame, 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--ranked", type=Path, required=True, help="(qid, ik14, is_true, rank_score) from casmi.rank")
-    ap.add_argument("--pool", type=Path, default=ROOT / "data/eval/pool.parquet")
+    ap.add_argument("--pool", type=Path, default=ROOT / "data/eval_v2/pool.parquet")
     ap.add_argument("--queries", type=Path, default=ROOT / "data/splits/queries.parquet")
     ap.add_argument("--baseline", type=Path, default=None, help="a second ranked table to compare against (paired)")
-    ap.add_argument("--realism", type=Path, default=ROOT / "data/eval/studies/c3_realism.parquet")
+    ap.add_argument("--realism", type=Path, default=ROOT / "data/eval_v2/studies/c3_realism.parquet")
     args = ap.parse_args()
     cands, queries = load(args.ranked, args.pool, args.queries, args.baseline)
     realism = pl.read_parquet(args.realism)
@@ -69,7 +70,7 @@ def main() -> None:
     print(table.filter(pl.col("pool").is_in(list(HEADLINE_POOLS))))
     print(f"\nnoise: headline with 90 % bootstrap intervals, paired differences to {scores[0]}")
     print(bootstrap(cands, queries, scores))
-    print("\nC2 shift: headline by C2 obscurity")
+    print("\nobscurity: headline by obscurity (popularity and library coverage of unseen truths)")
     for s in sorted(scores):
         print(f"  {s}: " + "  ".join(f"{a:g}: {h:.4f}" for a, h in headlines(cands, queries, s).items()))
     print("\nC3 shift: C3 MRR and recall by nearest-relative band (rank_score)")

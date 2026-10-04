@@ -5,12 +5,21 @@ The test spectra are first converted by `casmi.data.test_set`. Candidate retriev
 
 Modes:
 
-* `ranker`: the stage-1 pipeline. Retrieved candidates plus generated class-3 analogs
+* `ranker`: the two-stage pipeline. Stage 1: retrieved candidates plus generated class-3 analogs
   (`casmi.generate.pipeline`), scored by the inverse model, library matches and spectral analogs
-  (`casmi.analogs`), and ranked by the saved fold boosters of `casmi.rank`.
+  (`casmi.analogs`), and ranked by the saved fold boosters of `casmi.rank`. Stage 2, when a forward model
+  is present (`--forward`): each query's stage-1 top `--top` scored by the forward model
+  (`casmi.forward.score`), ranked again by the stage-2 boosters (`casmi.rank --rerank`), and placed
+  above the rest.
 * `prior`: database popularity only (`casmi.eval.report.prior_score`), a leaderboard calibration probe. Its
   score measures how well studied the hidden test's class-2 structures are, which sets the eval's
-  C2 obscurity weight (`casmi.eval.report`).
+  obscurity weight (`casmi.eval.report`).
+* `np-prior`: COCONUT/LOTUS members first, each group by popularity, a probe of how many hidden class-1/2
+  structures are natural-product database members. Every eval C2 truth is one (the `pub` pool is drawn
+  from them), the ranker relies on it (`np_likeness`, `in_coconut`), and the `prior` probe cannot see it.
+* `np-last`: the reverse, members last. Its score comes from truths outside both databases; a popular
+  one scores about 0.74 in class 1 and 0.08 in class 2, so with the other two probes it separates
+  popular from unpopular non-members and places them by class (`NON_NP_SHARE` in `casmi.eval.report`).
 
 `--gate-library T` leaves queries whose best library spectral similarity is >= T (likely class 1)
 without an answer, so the probe's score comes from classes 2 and 3 only.
@@ -37,7 +46,7 @@ from casmi.eval.report import prior_score
 from casmi.generate.pipeline import generate
 from casmi.metric import MAX_RANK
 from casmi.queries import read_queries
-from casmi.rank import predict
+from casmi.rank import above_shortlist, named_scores, predict, shortlist
 from casmi.spectra import SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -53,8 +62,18 @@ def best_library_similarity(cands: pl.DataFrame, queries: pl.DataFrame, qstore: 
     return queries.select("qid").join(best, on="qid", how="left").with_columns(pl.col("lib_best").fill_null(0.0))
 
 
-def ranker_scores(queries: pl.DataFrame, qstore: SpectrumStore, cands: pl.DataFrame, inverse_ckpt: Path,
-                  ranker: Path, work: Path, workers: int, ppm: float) -> pl.DataFrame:
+def inverse_models(specs: list[str] | None) -> dict[str | None, Path]:
+    """Inverse checkpoints by ensemble name (`casmi.rank.named_scores`) from `name=path` or `path` (unnamed)
+    specs; by default `data/models/inverse.pt` (unnamed) and every `data/models/inverse_<name>.pt`."""
+    if specs is None:
+        models = ROOT / "data/models"
+        return {None: models / "inverse.pt"} | {p.stem.removeprefix("inverse_"): p for p in sorted(models.glob("inverse_*.pt"))}
+    named = [s.rpartition("=") for s in specs]
+    return {name or None: Path(path) for name, _, path in named}
+
+
+def ranker_scores(queries: pl.DataFrame, qstore: SpectrumStore, cands: pl.DataFrame, inverse: dict[str | None, Path],
+                  unseen_lib: str, ranker: Path, work: Path, workers: int, ppm: float) -> pl.DataFrame:
     """The candidate pool with every stage-1 evidence column and the ranker's `score`."""
     import torch
 
@@ -71,10 +90,14 @@ def ranker_scores(queries: pl.DataFrame, qstore: SpectrumStore, cands: pl.DataFr
     done(f"pool: {pool.height} rows ({pool['generated'].sum()} generated)")
 
     device = torch.device("cuda")
-    model, cfg = load_inverse(inverse_ckpt, device)
-    inv = score_candidates(model, cfg, pool.select("qid", "ik14", "smiles"), queries, qstore, device)
-    del model
-    done("inverse scores")
+    invs = []
+    for name, ckpt in inverse.items():
+        model, cfg = load_inverse(ckpt, device, unseen_lib)
+        invs.append(named_scores(score_candidates(model, cfg, pool.select("qid", "ik14", "smiles", "formula"), queries,
+                                                  qstore, device, workers=workers), name))
+        del model
+        torch.cuda.empty_cache()
+        done(f"inverse scores ({name or 'primary'}: {ckpt.name})")
 
     corpus = SpectrumStore()
     everything = np.ones(len(corpus), bool)
@@ -89,11 +112,30 @@ def ranker_scores(queries: pl.DataFrame, qstore: SpectrumStore, cands: pl.DataFr
     ana = analog_features(pool.select("qid", "ik14", "smiles"), analogs, mol_smiles.cast({"mol_id": pl.Int64}), workers)
     done("analog features")
 
-    for scores in (inv, lib, ana):
+    for scores in (*invs, lib, ana):
         pool = pool.join(scores, on=["qid", "ik14"], how="left")
     pool = pool.sort("qid", "ik14").with_columns(pl.Series("score", predict(ranker, pool)))
     done("ranked")
     return pool
+
+
+def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, forward: Path, ranker: Path, top: int,
+           work: Path, workers: int) -> pl.DataFrame:
+    """`pool` (sorted by qid, ik14, with the stage-1 `score`) with stage 2's score on each query's top `top`,
+    above the rest (`casmi.rank.above_shortlist`)."""
+    from casmi.forward.score import forward_scores
+
+    t0 = time.time()
+    short = pool.select(shortlist(top, "score"))["score"].to_numpy()
+    sub = pool.filter(pl.Series(short))
+    fwd = forward_scores(forward, sub.select("qid", "ik14", "smiles"), dict(queries.select("qid", "spectra").iter_rows()),
+                         qstore, work / "molstore", workers)
+    sub = sub.join(fwd, on=["qid", "ik14"], how="left", maintain_order="left")
+    print(f"[{time.time() - t0:7.0f}s] forward scores: {sub.height} candidates, {fwd['fwd_ll'].is_nan().sum()} unscored",
+          flush=True)
+    score = above_shortlist(pool["score"].to_numpy(), short, predict(ranker, sub))
+    print(f"[{time.time() - t0:7.0f}s] reranked", flush=True)
+    return pool.with_columns(pl.Series("score", score))
 
 
 def top_answers(cands: pl.DataFrame, score: str, workers: int, shortlist: int = 4 * MAX_RANK) -> pl.DataFrame:
@@ -120,27 +162,48 @@ def write_submission(answers: pl.DataFrame, queries: pl.DataFrame, sample: Path,
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--mode", choices=["ranker", "prior"], required=True)
+    ap.add_argument("--mode", choices=["ranker", "prior", "np-prior", "np-last"], required=True)
     ap.add_argument("--test", type=Path, default=ROOT / "data/test", help="output of casmi.data.test_set")
     ap.add_argument("--sample", type=Path, default=ROOT / "data/raw/competition/sample_submission.csv")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--ppm", type=float, default=10.0)
     ap.add_argument("--gate-library", type=float, default=None)
     ap.add_argument("--workers", type=int, default=os.cpu_count())
-    ap.add_argument("--inverse", type=Path, default=ROOT / "data/models/inverse.pt")
-    ap.add_argument("--ranker", type=Path, default=ROOT / "data/models/ranker_stage1")
+    ap.add_argument("--inverse", nargs="+", default=None,
+                    help="inverse checkpoints as path (primary) or name=path (an ensemble's further models); "
+                         "default: data/models/inverse.pt and every data/models/inverse_<name>.pt")
+    ap.add_argument("--unseen-lib", default="unknown",
+                    help="inverse model: library to condition the test spectra as (they come from no training library)")
+    ap.add_argument("--ranker", type=Path, default=ROOT / "data/models/ranker")
+    ap.add_argument("--forward", type=Path, default=ROOT / "data/models/forward.pt",
+                    help="forward checkpoint; stage 2 runs when it exists")
+    ap.add_argument("--ranker-s2", type=Path, default=ROOT / "data/models/ranker_s2", help="stage-2 fold boosters")
+    ap.add_argument("--top", type=int, default=500, help="stage-2 shortlist size per query (as trained)")
     ap.add_argument("--work", type=Path, default=ROOT / "data/test/work", help="intermediate files")
     args = ap.parse_args()
 
+    if args.mode == "ranker":
+        assert not args.forward.exists() or sorted(args.ranker_s2.glob("fold*.txt")), f"no stage-2 boosters in {args.ranker_s2}"
+        from casmi.cuda_graph import use_expandable_segments
+
+        use_expandable_segments()
     queries = read_queries(args.test / "queries.parquet")
     qstore = SpectrumStore(args.test / "spectra_store")
     masses = query_masses(queries, qstore.meta.select("adduct", "precursor_mz"))
     cands = build_candidates(masses, library_structures(), args.ppm)
     print(f"candidates: {cands.height} rows for {cands['qid'].n_unique()} of {queries.height} queries")
     if args.mode == "ranker":
-        cands = ranker_scores(queries, qstore, cands, args.inverse, args.ranker, args.work, args.workers, args.ppm)
-    else:
+        cands = ranker_scores(queries, qstore, cands, inverse_models(args.inverse), args.unseen_lib, args.ranker, args.work, args.workers, args.ppm)
+        if args.forward.exists():
+            cands = rerank(cands, queries, qstore, args.forward, args.ranker_s2, args.top, args.work, args.workers)
+        else:
+            print(f"no forward model at {args.forward}: stage 1 only", flush=True)
+    elif args.mode == "prior":
         cands = cands.with_columns(prior_score().alias("score"))
+    else:
+        member = (pl.col("in_coconut") | pl.col("in_lotus")).cast(pl.Float64)
+        sign = 1 if args.mode == "np-prior" else -1
+        cands = cands.with_columns((sign * 100 * member + prior_score()).alias("score"))
     if args.gate_library is not None:
         lib = best_library_similarity(cands, queries, qstore, SpectrumStore())
         gated = lib.filter(pl.col("lib_best") >= args.gate_library)["qid"]

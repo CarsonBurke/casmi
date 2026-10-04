@@ -23,6 +23,7 @@ def _private_caches(tmp_path, monkeypatch):
     import casmi.eval.candidates as candidates
     import casmi.generate.pipeline as pipeline
     import casmi.inverse.data as inverse_data
+    import casmi.molgraph as molgraph
 
     cache = tmp_path / "cache"
     monkeypatch.setattr(candidates, "KEY_CACHE", cache / "metric_keys")
@@ -30,3 +31,4 @@ def _private_caches(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "EDIT_CACHE", cache / "edit_products")
     monkeypatch.setattr(inverse_data, "CACHE", cache)
     monkeypatch.setattr(chem, "CACHE", cache)
+    monkeypatch.setattr(molgraph, "CACHE", cache)

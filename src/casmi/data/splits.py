@@ -17,6 +17,10 @@ Model selection uses separate validation structures: natural products from the n
 and enveda-180 structures, disjoint from every query, held out of training (never the eval queries,
 which would leak model selection into the eval).
 
+Query spectra are subsampled to the test's spectra-per-molecule distribution (`subsample_spectra`).
+Each query records `nn_lib`, its structure's library coverage (`casmi.eval.coverage`), which the
+headline reweights by (`casmi.eval.report`).
+
 Outputs (data/splits/): queries.parquet; train_excluded_mols.npy (C2/C3 query and validation
 structures); train_excluded_spectra.npy (C1 query spectra and their mirrors, the same measurement
 deposited in another library; `casmi.eval.library.c1_mirrors`); val_spectra.npy (the validation
@@ -34,6 +38,7 @@ import numpy as np
 import polars as pl
 
 from casmi.chem import TEST_ADDUCTS
+from casmi.eval.coverage import library_coverage
 from casmi.eval.library import c1_mirrors
 from casmi.spectra import SpectrumStore
 
@@ -43,6 +48,10 @@ RAW = ROOT / "data/raw"
 OUT = ROOT / "data/splits"
 
 ENVEDA = ("enveda-180", "enveda-np-examples")
+# Spectra per molecule in the competition test file (the visible placeholder: 400 molecules, 1,213 spectra),
+# assumed to match the hidden test; key 7 pools 7-9.
+TEST_SPECTRA_COUNTS = {1: 55, 2: 97, 3: 99, 4: 106, 5: 24, 6: 14, 7: 5}
+SUBSAMPLE_SEED = 20261002
 CLASS_MIX = {"C1": 0.16, "C2": 0.45, "C3": 0.39}
 
 
@@ -64,6 +73,20 @@ def assign(rng: np.random.Generator, n: int, mix: dict[str, float]) -> np.ndarra
     counts[np.argmax(counts)] += n - counts.sum()
     labels = np.repeat(list(mix), counts)
     return rng.permutation(labels)
+
+
+def subsample_spectra(queries: pl.DataFrame, seed: int = SUBSAMPLE_SEED) -> pl.DataFrame:
+    """Each query keeps a random subset of its spectra, of a size drawn from `TEST_SPECTRA_COUNTS`
+    (all of them when it has fewer). The pools hold 4.7 (`np`, `e180`) and 10.7 (`pub`, up to 24 at the
+    90th percentile) spectra per query against 3.0 in the test, and more spectra make the inverse
+    mean and analog search stronger. Exclusions are computed from the full lists: a query's other
+    spectra are the same measurement."""
+    rng = np.random.default_rng(seed)
+    sizes, counts = zip(*TEST_SPECTRA_COUNTS.items(), strict=True)
+    k = rng.choice(sizes, size=queries.height, p=np.array(counts) / sum(counts))
+    kept = [sorted(rng.choice(sp, size=min(n, len(sp)), replace=False).tolist())
+            for sp, n in zip(queries["spectra"].to_list(), k.tolist(), strict=True)]
+    return queries.with_columns(pl.Series("spectra", kept, pl.List(pl.Int64)))
 
 
 def main() -> None:
@@ -154,7 +177,8 @@ def main() -> None:
         rows.append({"mol_id": m, "pool": "pub", "cls": c, "spectra": sorted(idx)})
 
     queries = pl.DataFrame(rows).join(structures.select("mol_id", "key", "smiles", "formula", "mass"), on="mol_id")
-    queries.write_parquet(OUT / "queries.parquet")
+    queries = queries.with_columns(
+        pl.Series("nn_lib", library_coverage(queries["smiles"].to_list(), queries["key"].to_list())))
 
     # Validation structures, drawn after every query so the queries do not depend on them.
     taken |= set(pub_ids.tolist())
@@ -172,6 +196,8 @@ def main() -> None:
     candidates[c1] = False
     mirrors = c1_mirrors(store, queries, candidates)
     np.save(OUT / "train_excluded_spectra.npy", np.sort(np.concatenate([c1, mirrors])).astype(np.int64))
+    queries = subsample_spectra(queries)
+    queries.write_parquet(OUT / "queries.parquet")
     print(f"validation: {len(val_pub)} + {len(val_e180)} structures, {len(val)} spectra; "
           f"C1 mirrors withheld: {len(mirrors)}")
     print(queries.group_by("pool", "cls").agg(pl.len().alias("mols"), pl.col("spectra").list.len().sum().alias("spectra"))
