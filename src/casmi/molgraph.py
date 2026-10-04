@@ -1,0 +1,158 @@
+"""Molecular graphs for the inverse model's graph tower: a cross-run cache of featurised structures and
+their collation into packed token rows.
+
+A structure is stored as one byte record (`encode`): heavy-atom count, bond count, then the atom
+features (`casmi.molstore.atom_features`), bond endpoints and bond features. Records live in an
+append-only CSR cache keyed by SMILES (`graph_cache`, the fingerprint cache's machinery), so the
+training corpus, the decoys, every eval pool and the test featurise each structure once ever.
+Structures RDKit cannot parse, with an element outside `casmi.chem.ELEMENTS` or more than
+`MAX_ATOMS` heavy atoms have an empty graph: they enter the model as their global token alone.
+
+`pack_graphs` lays molecules out as the forward model's encoder expects them (`casmi.forward.model.
+MoleculeEncoder`): token rows of a global token followed by the atoms, with attention biased by
+shortest-path distance and bond type (`casmi.forward.data` codes) and masked between molecules.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+from numba import njit
+from rdkit import Chem
+
+from casmi.cache import CACHE, FingerprintCache
+from casmi.chem import ELEMENT_INDEX
+from casmi.forward.data import (
+    N_BOND_CODES,
+    NO_BOND,
+    SPD_GLOBAL_IN,
+    SPD_GLOBAL_OUT,
+    SPD_MASKED,
+    SPD_SELF,
+    shortest_paths,
+)
+from casmi.molstore import N_ATOM_FEAT, N_BOND_FEAT, atom_features, bond_features
+
+MAX_ATOMS = 128
+HEADER = 3  # atoms (uint8), bonds (uint16, little-endian)
+EMPTY = np.zeros(HEADER, np.uint8)
+
+
+def encode(smiles: str) -> np.ndarray:
+    """One structure's byte record (`EMPTY` if it has no usable graph)."""
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None or not 0 < mol.GetNumAtoms() <= MAX_ATOMS or any(a.GetSymbol() not in ELEMENT_INDEX for a in mol.GetAtoms()):
+        return EMPTY
+    bonds, bfeat = bond_features(mol)
+    n, m = mol.GetNumAtoms(), len(bonds)
+    return np.concatenate([np.array([n, m & 0xFF, m >> 8], np.uint8), atom_features(mol).astype(np.uint8).ravel(),
+                           bonds.astype(np.uint8).ravel(), bfeat.astype(np.uint8).ravel()])
+
+
+def _graph_chunk(smiles: list[str]) -> tuple[np.ndarray, None, np.ndarray]:
+    parts = [encode(s) for s in smiles]
+    return np.concatenate(parts), None, np.array([len(p) for p in parts], np.int64)
+
+
+def graph_cache() -> FingerprintCache:
+    """Graph records cached across runs; the name pins the record layout and the feature definitions."""
+    return FingerprintCache(CACHE / f"molgraph_a{N_ATOM_FEAT}_b{N_BOND_FEAT}_max{MAX_ATOMS}", _graph_chunk,
+                            idx_dtype=np.uint8, val_dtype=None)
+
+
+class GraphStore:
+    """Graph records as CSR rows (`data` bytes, `off` row offsets)."""
+
+    def __init__(self, data: np.ndarray, off: np.ndarray):
+        self.data, self.off = data, off
+
+    @classmethod
+    def cached(cls, cache: FingerprintCache) -> GraphStore:
+        data, _, off = cache.arrays()
+        return cls(data, off)
+
+    def __len__(self) -> int:
+        return len(self.off) - 1
+
+    def atoms(self, rows: np.ndarray) -> np.ndarray:
+        """Heavy atoms of each row's structure (0 for an empty graph)."""
+        return np.asarray(self.data[self.off[rows]], np.int64)
+
+    def gather(self, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """(records concatenated, their offsets) of these rows, in order."""
+        starts = self.off[rows]
+        lens = self.off[rows + 1] - starts
+        out_off = np.concatenate([[0], np.cumsum(lens)]).astype(np.int64)
+        pos = np.arange(int(out_off[-1]), dtype=np.int64) + np.repeat(starts - out_off[:-1], lens)
+        return np.asarray(self.data[pos]), out_off
+
+
+@njit(cache=True)
+def _fill(data, off, slot, row, start, row_len, feat, kind, tok_mol, pair, mol_tok, tok, length):
+    """Writes each gathered molecule i (into molecule slot slot[i], token row row[i] from position
+    start[i]; skipped when row[i] < 0) into the batch arrays."""
+    A = tok.shape[1]
+    spd = np.empty((MAX_ATOMS, MAX_ATOMS), np.int64)
+    for i in range(len(slot)):
+        r = row[i]
+        if r < 0:
+            continue
+        s, o, rec = slot[i], start[i], off[i]
+        n = data[rec]
+        m = data[rec + 1] + 256 * data[rec + 2]
+        base = r * row_len + o
+        kind[base] = 1
+        tok_mol[base] = s
+        mol_tok[s] = base
+        length[s] = 1 + n
+        for t in range(A):
+            tok[s, t] = base + t if t <= n else base
+        at = rec + HEADER
+        for a in range(n):
+            kind[base + 1 + a] = 2
+            tok_mol[base + 1 + a] = s
+            for f in range(N_ATOM_FEAT):
+                feat[base + 1 + a, f] = data[at + a * N_ATOM_FEAT + f]
+        bd = at + n * N_ATOM_FEAT
+        bf = bd + 2 * m
+        bonds = np.empty((m, 2), np.int64)
+        for b in range(m):
+            bonds[b, 0] = data[bd + 2 * b]
+            bonds[b, 1] = data[bd + 2 * b + 1]
+        shortest_paths(n, bonds, spd)
+        for u in range(n):
+            for v in range(n):
+                pair[r, o + 1 + u, o + 1 + v] = spd[u, v] * N_BOND_CODES  # bond code 0: not bonded
+            pair[r, o, o + 1 + u] = SPD_GLOBAL_OUT * N_BOND_CODES + NO_BOND
+            pair[r, o + 1 + u, o] = SPD_GLOBAL_IN * N_BOND_CODES + NO_BOND
+        for b in range(m):
+            u, v = bonds[b, 0], bonds[b, 1]
+            t = data[bf + b * N_BOND_FEAT]  # bond type
+            pair[r, o + 1 + u, o + 1 + v] += t
+            pair[r, o + 1 + v, o + 1 + u] += t
+
+
+def pack_graphs(store: GraphStore, rows: np.ndarray, slots: np.ndarray, out: dict, pack) -> np.ndarray:
+    """Writes the molecules of store `rows` into molecule `slots` of a batch's graph fields `out`
+    (views: g_feat, g_kind, g_mol, g_pair, g_mol_tok, g_tok, g_len; already reset by `reset_graphs`),
+    packed first-fit decreasing into its token rows by `pack(sizes, row_len, rows)`. Returns which
+    molecules fit (the others are left out)."""
+    R, L, _ = out["g_pair"].shape
+    data, off = store.gather(rows)
+    sizes = 1 + np.asarray(data[off[:-1]], np.int64)
+    row, start = pack(sizes, L, R)
+    _fill(data, off, np.asarray(slots, np.int64), row, start, L, out["g_feat"], out["g_kind"], out["g_mol"], out["g_pair"],
+          out["g_mol_tok"], out["g_tok"], out["g_len"])
+    return row >= 0
+
+
+def reset_graphs(out: dict, dummy: int) -> None:
+    """Graph fields (zeroed) made empty: every token padding (attending to itself only) owned by
+    molecule slot `dummy`, and every molecule slot one token long (token 0), so that attention over
+    an empty slot's tokens stays finite."""
+    out["g_pair"][:] = SPD_MASKED * N_BOND_CODES + NO_BOND
+    L = out["g_pair"].shape[1]
+    diag = np.arange(L)
+    out["g_pair"][:, diag, diag] = SPD_SELF * N_BOND_CODES + NO_BOND
+    out["g_mol"][:] = dummy
+    out["g_len"][:] = 1
+

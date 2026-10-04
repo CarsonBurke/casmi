@@ -13,6 +13,7 @@ from casmi.chem import ELEMENTS
 from casmi.data.domains import DOMAINS
 from casmi.forward.data import ITEMS, MAX_SPD, N_BOND_CODES, N_SPD_CODES, SPD_MASKED, SPD_SELF
 from casmi.spectra import LIBS, MAX_CE_VALUES
+from casmi.transformer import TransformerBlock
 
 ATOM_VOCAB = (len(ELEMENTS), 7, 5, 5, 2, 4, 10, 5, 7)
 
@@ -57,38 +58,6 @@ def scatter_lse(src: torch.Tensor, index: torch.Tensor, size: int) -> torch.Tens
     return torch.log(s) + m_safe
 
 
-class ReLU2(nn.Module):
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return F.relu(x).square()
-
-
-class GraphormerLayer(nn.Module):
-    def __init__(self, cfg: ForwardConfig):
-        super().__init__()
-        d = cfg.d_model
-        self.heads = cfg.n_heads
-        self.qk_norm = cfg.qk_norm
-        self.ln1 = nn.LayerNorm(d)
-        self.qkv = nn.Linear(d, 3 * d)
-        self.out = nn.Linear(d, d)
-        self.ln2 = nn.LayerNorm(d)
-        self.ffn = nn.Sequential(nn.Linear(d, cfg.ffn_mult * d), ReLU2() if cfg.relu2 else nn.GELU(), nn.Linear(cfg.ffn_mult * d, d))
-        if cfg.zero_init:
-            for lin in (self.out, self.ffn[-1]):
-                nn.init.zeros_(lin.weight)
-                nn.init.zeros_(lin.bias)
-        self.dropout = cfg.dropout
-
-    def forward(self, x: torch.Tensor, bias: torch.Tensor) -> torch.Tensor:
-        B, N, d = x.shape
-        q, k, v = self.qkv(self.ln1(x)).view(B, N, 3, self.heads, d // self.heads).permute(2, 0, 3, 1, 4)
-        if self.qk_norm:
-            q, k = F.rms_norm(q, (q.shape[-1],)), F.rms_norm(k, (k.shape[-1],))
-        a = F.scaled_dot_product_attention(q, k, v, attn_mask=bias, dropout_p=self.dropout if self.training else 0.0)
-        x = x + self.out(a.transpose(1, 2).reshape(B, N, d))
-        return x + self.ffn(self.ln2(x))
-
-
 def multi_hot(idx: torch.Tensor, sizes) -> torch.Tensor:
     """(..., k) indices into k vocabularies of these sizes -> (..., sum(sizes)) indicator over their
     concatenation. Multiplied by a table it is an embedding lookup whose backward is one small GEMM: an
@@ -97,27 +66,40 @@ def multi_hot(idx: torch.Tensor, sizes) -> torch.Tensor:
     return torch.cat([idx[..., i, None] == torch.arange(n, device=idx.device) for i, n in enumerate(sizes)], -1)
 
 
-def embed_sum(idx: torch.Tensor, tables) -> torch.Tensor:
-    """sum_i tables[i](idx[..., i]), exactly (float32), through `multi_hot`."""
+def embed_sum(idx: torch.Tensor, tables, hide: torch.Tensor | None = None,
+              unknown: torch.Tensor | None = None) -> torch.Tensor:
+    """sum_i tables[i](idx[..., i]), exactly (float32), through `multi_hot`; where `hide` (..., k bool)
+    is set, `unknown[i]` (k, d) stands in for feature i's embedding."""
+    sizes = [t.num_embeddings for t in tables]
     weight = torch.cat([t.weight for t in tables])
     with torch.autocast(idx.device.type, enabled=False):
-        return multi_hot(idx, [t.num_embeddings for t in tables]).to(weight.dtype) @ weight
+        onehot = multi_hot(idx, sizes)
+        if hide is None:
+            return onehot.to(weight.dtype) @ weight
+        feature = torch.tensor([i for i, n in enumerate(sizes) for _ in range(n)], device=idx.device)  # per column
+        onehot = torch.cat([onehot & ~hide[..., feature], hide], -1)
+        return onehot.to(weight.dtype) @ torch.cat([weight, unknown.to(weight.dtype)])
 
 
 class MoleculeEncoder(nn.Module):
     """Graph transformer over heavy atoms with shortest-path and bond-type attention biases, plus a
     global token per molecule. Molecules are packed into token rows (see BatchShape); attention is
-    block-diagonal within a row."""
+    block-diagonal within a row.
 
-    def __init__(self, cfg: ForwardConfig):
+    The global tokens start as one learned vector, or, with `global_input`, as a per-molecule input
+    (`forward`'s `glob`: a summary of the molecule computed elsewhere, e.g. from its fingerprint)."""
+
+    def __init__(self, cfg: ForwardConfig, global_input: bool = False):
         super().__init__()
         d, h = cfg.d_model, cfg.n_heads
         self.atom_emb = nn.ModuleList(nn.Embedding(v, d) for v in ATOM_VOCAB)
         self.spd_bias = nn.Embedding(MAX_SPD + 2, h)  # 0..MAX_SPD, unreachable
         self.bond_bias = nn.Embedding(5, h)
         self.virtual_bias = nn.Parameter(torch.zeros(2, h))  # global token to atoms, atoms to global token
-        self.global_tok = nn.Parameter(torch.zeros(1, 1, d))
-        self.layers = nn.ModuleList(GraphormerLayer(cfg) for _ in range(cfg.n_layers))
+        self.global_tok = None if global_input else nn.Parameter(torch.zeros(1, 1, d))
+        self.layers = nn.ModuleList(
+            TransformerBlock(d, h, cfg.ffn_mult, cfg.dropout, cfg.qk_norm, cfg.zero_init, cfg.relu2)
+            for _ in range(cfg.n_layers))
         self.ln = nn.LayerNorm(d)
         self.heads = h
 
@@ -134,10 +116,17 @@ class MoleculeEncoder(nn.Module):
         bias = (onehot @ table.to(dtype)).masked_fill(masked[..., None], -torch.inf)
         return bias.permute(0, 3, 1, 2).contiguous()
 
-    def forward(self, tok_feat: torch.Tensor, tok_kind: torch.Tensor, pair_code: torch.Tensor, mol_tok: torch.Tensor):
+    def forward(self, tok_feat: torch.Tensor, tok_kind: torch.Tensor, pair_code: torch.Tensor, mol_tok: torch.Tensor,
+                glob: torch.Tensor | None = None, tok_mol: torch.Tensor | None = None,
+                hide: torch.Tensor | None = None, unknown: torch.Tensor | None = None):
+        """Token states (flat) and each molecule's global-token state. With `global_input`, `glob`
+        (molecules, d) holds the global tokens' inputs and `tok_mol` each token's molecule. Where `hide`
+        (flat tokens, atom features; bool) is set, the learned `unknown` (atom features, d) stands in for
+        that feature's embedding (masked-atom pretraining)."""
         rows, L, _ = pair_code.shape
-        x = embed_sum(tok_feat, self.atom_emb)
-        x = torch.where((tok_kind == 1)[:, None], self.global_tok.view(1, -1).to(x.dtype), x).view(rows, L, -1)
+        x = embed_sum(tok_feat, self.atom_emb, hide, unknown)
+        g = self.global_tok.view(1, -1) if glob is None else glob[tok_mol]
+        x = torch.where((tok_kind == 1)[:, None], g.to(x.dtype), x).view(rows, L, -1)
         bias = self.attention_bias(pair_code, x.dtype)
         for layer in self.layers:
             x = layer(x, bias)

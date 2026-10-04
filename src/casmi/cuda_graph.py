@@ -1,0 +1,147 @@
+"""Train steps and forward passes as single CUDA graphs over a static batch buffer.
+
+Every batch is padded to one static shape and arrives as one flat pinned buffer (casmi.batchbuf); it
+is copied into a fixed device buffer whose named views are the model's inputs, and the captured graph
+is replayed. A step costs one copy and one launch and never synchronises with the host; schedules reach
+the graph through device tensors (e.g. optimisers' learning rates).
+
+The first calls run eagerly on a side stream (compilation, optimiser state, cuBLAS workspaces); these
+are real calls. Then the next call is captured and replayed.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable
+from typing import Protocol
+
+import torch
+
+from casmi.batchbuf import Layout
+
+
+def use_expandable_segments() -> None:
+    """Let allocator segments grow in place, so a graph's private pool holds its working set without
+    fragmentation (measured at 600k pairs: 6.2 rather than 7.9 GiB reserved for 5.9 GiB allocated).
+    Call before CUDA initialises; an explicit PYTORCH_CUDA_ALLOC_CONF wins."""
+    assert not torch.cuda.is_initialized(), "allocator settings must precede CUDA initialisation"
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+
+
+# Inductor modes without its own CUDA graphs, which cannot nest inside the captures here.
+COMPILE_MODES = ("default", "max-autotune-no-cudagraphs")
+
+
+def compile_static(model: torch.nn.Module, mode: str = "default"):
+    """The model compiled for one static batch shape, for capture by a GraphedStep."""
+    if mode not in COMPILE_MODES:
+        raise ValueError(f"compile mode {mode!r} is not one of {COMPILE_MODES}")
+    return torch.compile(model, dynamic=False, mode=mode)
+
+
+def capture(fn, pool=None) -> torch.cuda.CUDAGraph:
+    graph = torch.cuda.CUDAGraph()
+    # thread_local: the DataLoader's pin-memory thread keeps calling CUDA while the graph is captured.
+    with torch.cuda.graph(graph, pool=pool, capture_error_mode="thread_local"):
+        fn()
+    return graph
+
+
+def eager(fn, side: torch.cuda.Stream) -> None:
+    """A warm-up call on a side stream, as capture requires. Every warm-up uses the same stream: the
+    caching allocator reuses blocks within a stream only, so a fresh stream per call would hold every
+    call's activations at once."""
+    side.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(side):
+        fn()
+    torch.cuda.current_stream().wait_stream(side)
+
+
+class Shape(Protocol):
+    def layout(self) -> tuple[Layout, int]: ...
+    def views(self, buf): ...
+
+
+class StaticBatch:
+    """Device buffer of one static shape and its named views (the graphs' inputs).
+
+    `load` moves a host batch in through a staging buffer: the host-to-device transfer runs on a copy
+    stream and waits only until the previous batch has left staging, so it overlaps the previous step's
+    kernels; the step then pays one device-to-device copy.
+    """
+
+    def __init__(self, shape: Shape, device: torch.device):
+        _, nbytes = shape.layout()
+        self.buf = torch.zeros(nbytes, dtype=torch.uint8, device=device)
+        self.staging = torch.empty_like(self.buf)
+        self.views = shape.views(self.buf)
+        self.copy_stream = torch.cuda.Stream(device)
+        self.staging_free = torch.cuda.Event()
+
+    def load(self, buf: torch.Tensor) -> None:
+        self.copy_stream.wait_event(self.staging_free)  # no-op before the first record
+        with torch.cuda.stream(self.copy_stream):
+            self.staging.copy_(buf, non_blocking=True)
+        main = torch.cuda.current_stream()
+        main.wait_stream(self.copy_stream)
+        self.buf.copy_(self.staging)
+        self.staging_free.record(main)
+
+
+class GraphedStep:
+    """`_body` on a batch buffer: `warmup` eager calls, then one capture (into `pool()`), then replays.
+    Subclasses define `_body`, which reads `self.batch.views` and writes static outputs, and may
+    define `_prepare`, run before every uncaptured call."""
+
+    def __init__(self, batch: StaticBatch, warmup: int, pool: Callable[[], tuple | None] = lambda: None):
+        self.batch, self.warmup, self.pool = batch, warmup, pool
+        self.graph, self.calls = None, 0
+        self.side = torch.cuda.Stream()
+
+    def _body(self) -> None:
+        raise NotImplementedError
+
+    def _prepare(self) -> None:
+        pass
+
+    def __call__(self, buf: torch.Tensor) -> None:
+        self.batch.load(buf)
+        if self.graph is not None:
+            self.graph.replay()
+        else:
+            self._prepare()
+            if self.calls < self.warmup:
+                eager(self._body, self.side)
+            else:
+                self.graph = capture(self._body, self.pool())
+                self.graph.replay()
+        self.calls += 1
+
+    def graph_pool(self):
+        """Memory pool of the captured graph, for sharing with another graph that never runs concurrently."""
+        return None if self.graph is None else self.graph.pool()
+
+
+class GraphedForward(GraphedStep):
+    """Inference forward pass (eval mode, no grad) as a CUDA graph. Calling it with a batch buffer returns
+    the model's outputs as static tensors, valid until the next call."""
+
+    def __init__(self, model: torch.nn.Module, fwd, batch: StaticBatch, amp_dtype: torch.dtype, warmup: int = 1,
+                 pool: Callable[[], tuple | None] = lambda: None):
+        super().__init__(batch, warmup, pool)
+        self.model, self.fwd, self.amp_dtype = model, fwd, amp_dtype
+        self.out = None
+
+    def _body(self) -> None:
+        with torch.autocast("cuda", dtype=self.amp_dtype, cache_enabled=False):
+            self.out = self.fwd(self.batch.views)
+
+    @torch.no_grad()
+    def __call__(self, buf: torch.Tensor) -> dict[str, torch.Tensor]:
+        training = self.model.training
+        self.model.eval()
+        try:
+            super().__call__(buf)
+        finally:
+            self.model.train(training)
+        return self.out

@@ -22,6 +22,7 @@ import numpy as np
 import torch
 from numba import njit
 
+from casmi.batchbuf import Layout, layout, views
 from casmi.chem import ELECTRON, ELEMENT_INDEX, ELEMENTS, MONOISOTOPIC
 from casmi.molstore import MAX_K, N_ATOM_FEAT, N_BOND_FEAT, MolStore
 from casmi.spectra import MAX_CE_VALUES, SpectrumStore
@@ -278,21 +279,13 @@ class BatchShape:
             "e_mz": (f32, (self.edges,)),
         }
 
-    def layout(self) -> tuple[dict[str, tuple[np.dtype, tuple[int, ...], int]], int]:
-        """(name -> (dtype, shape, byte offset)), total bytes: every field in one flat buffer, so a batch
-        moves to the GPU in one copy. Offsets are 64-byte aligned."""
-        out, off = {}, 0
-        for name, (dtype, shape) in self.fields().items():
-            out[name] = (np.dtype(dtype), shape, off)
-            off += -(-int(np.prod(shape)) * np.dtype(dtype).itemsize // 64) * 64
-        return out, off
+    def layout(self) -> tuple[Layout, int]:
+        """The fields in one flat buffer (casmi.batchbuf)."""
+        return layout(self.fields())
 
     def views(self, buf):
         """Named views into a flat uint8 buffer (numpy array or torch tensor)."""
-        layout, _ = self.layout()
-        if isinstance(buf, np.ndarray):
-            return {k: buf[o : o + int(np.prod(s)) * d.itemsize].view(d).reshape(s) for k, (d, s, o) in layout.items()}
-        return {k: buf[o : o + int(np.prod(s)) * d.itemsize].view(_TORCH_DTYPES[d]).view(s) for k, (d, s, o) in layout.items()}
+        return views(buf, self.layout()[0])
 
     def limits(self) -> np.ndarray:
         """Largest real totals per COSTS dimension that are guaranteed to fit (tokens and fragment slots
@@ -328,10 +321,6 @@ class BatchShape:
                    spectra=up(c["spectra"] + 1), item_rows=up(c["item_rows"] + 1), pairs=up(c["pairs"] + 1),
                    peaks=up(c["peaks"] + 1),
                    edges=up(max(edges_per_peak * c["peaks"], 32 * costs[:, COSTS.index("peaks")].max())))
-
-
-_TORCH_DTYPES = {np.dtype(k): v for k, v in ((np.uint8, torch.uint8), (np.int16, torch.int16), (np.int32, torch.int32),
-                                             (np.int64, torch.int64), (np.float32, torch.float32), (np.bool_, torch.bool))}
 
 
 @njit(cache=True)

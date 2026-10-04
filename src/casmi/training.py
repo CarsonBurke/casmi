@@ -1,0 +1,154 @@
+"""Shared training machinery: spectrum eligibility, the learning-rate schedule, CUDA-graph capturable
+optimisers (Muon / NorMuon on hidden matrices, AdamW on the rest) and a capturable parameter EMA.
+
+Configs passed here are duck-typed: they carry `lr`, `min_lr_frac`, `weight_decay`, `optimizer`,
+`muon_lr`, `muon_wd`, `ema_epochs` and the spectrum filters as needed.
+"""
+
+from __future__ import annotations
+
+import math
+from contextlib import contextmanager
+
+import numpy as np
+import polars as pl
+import torch
+
+from casmi.molstore import MolStore
+from casmi.optim import Muon
+from casmi.spectra import SpectrumStore
+
+OPTIMIZERS = ("muon", "normuon")
+
+
+def eligible_spectra(spectra: SpectrumStore, store: MolStore | None, cfg) -> np.ndarray:
+    """Spectra usable for training/validation: known adduct, enough peaks, consistent precursor."""
+    m = spectra.meta
+    ok = (pl.col("adduct_id") >= 0) & (pl.col("n_peaks") >= cfg.min_peaks) & (pl.col("ppm").abs() <= cfg.max_abs_ppm)
+    if cfg.high_res_only:
+        ok = ok & pl.col("high_res")
+    mask = m.select(ok.fill_null(False)).to_series().to_numpy()
+    if store is not None:
+        mask &= store.status[spectra.mol_id] != 2
+    return mask
+
+
+def group_by_mol(spec_ids: np.ndarray, mol_id: np.ndarray) -> dict[int, np.ndarray]:
+    order = np.argsort(mol_id[spec_ids], kind="stable")
+    s = spec_ids[order]
+    mols, starts = np.unique(mol_id[s], return_index=True)
+    return {int(m): arr for m, arr in zip(mols, np.split(s, starts[1:]), strict=True)}
+
+
+def lr_at(step: int, total: int, warmup: int, cfg) -> float:
+    """Linear warmup over `warmup` steps, then cosine decay to `min_lr_frac` of `lr` at `total`."""
+    if step < warmup:
+        return cfg.lr * (step + 1) / warmup
+    t = min(1.0, (step - warmup) / max(1, total - warmup))
+    return cfg.lr * (cfg.min_lr_frac + (1 - cfg.min_lr_frac) * 0.5 * (1 + math.cos(math.pi * t)))
+
+
+def param_groups(params: list[torch.nn.Parameter], model: torch.nn.Module, weight_decay: float) -> list[dict]:
+    """Weight decay on Linear weights only (not embeddings, norms, biases or measurement parameters)."""
+    decay = {id(m.weight) for m in model.modules() if isinstance(m, torch.nn.Linear)}
+    groups = [
+        {"params": [p for p in params if id(p) in decay], "weight_decay": weight_decay},
+        {"params": [p for p in params if id(p) not in decay], "weight_decay": 0.0},
+    ]
+    return [g for g in groups if g["params"]]
+
+
+def device_lrs(opts: list[torch.optim.Optimizer]) -> None:
+    """Every group's lr as its own device tensor (a captured step reads it, the schedule fills it), and
+    its configured value as `base_lr`."""
+    for opt in opts:
+        for g in opt.param_groups:
+            g.setdefault("base_lr", float(g["lr"]))
+            g["lr"] = torch.tensor(float(g["lr"]), device=g["params"][0].device)
+
+
+def set_lr_scale(opts: list[torch.optim.Optimizer], scale: float) -> None:
+    for opt in opts:
+        for g in opt.param_groups:
+            g["lr"].fill_(g["base_lr"] * scale)
+
+
+def make_optimizers(model: torch.nn.Module, hidden: list[torch.nn.Parameter], cfg) -> list[torch.optim.Optimizer]:
+    """Muon or NorMuon (`cfg.optimizer`, casmi.optim) on the `hidden` weight matrices and AdamW on every
+    other parameter, capturable in a CUDA graph (device learning rates, see device_lrs).
+
+    Muon's weights take decoupled weight decay `cfg.muon_wd` (cautious for NorMuon). Without it their
+    norms grow without bound: orthogonalised updates have a fixed size whatever the weight's, and in the
+    inverse model every hidden matrix grew 10x in RMS in 7 epochs until training diverged."""
+    if cfg.optimizer not in OPTIMIZERS:
+        raise ValueError(f"unknown optimizer {cfg.optimizer}; one of {OPTIMIZERS}")
+    ids = {id(p) for p in hidden}
+    rest = [p for p in model.parameters() if id(p) not in ids]
+    normuon = cfg.optimizer == "normuon"
+    opts = [Muon(hidden, lr=cfg.muon_lr, momentum=0.95, normuon=normuon, weight_decay=cfg.muon_wd),
+            torch.optim.AdamW(param_groups(rest, model, cfg.weight_decay), lr=cfg.lr, betas=(0.9, 0.98), fused=True,
+                              capturable=True)]
+    device_lrs(opts)
+    return opts
+
+
+class GradNorms:
+    """Gradient norm per top-level submodule and per direct parameter of `model` (`names`, as
+    "grad/<name>"), computed on the device, so a captured step can record them."""
+
+    def __init__(self, model: torch.nn.Module):
+        groups = [(name, list(mod.parameters())) for name, mod in model.named_children()]
+        groups += [(name, [p]) for name, p in model.named_parameters(recurse=False)]
+        self.groups = [(name, ps) for name, ps in groups if ps]
+        self.names = [f"grad/{name}" for name, _ in self.groups]
+
+    def __call__(self) -> list[torch.Tensor]:
+        norms = []
+        for _, ps in self.groups:
+            grads = [p.grad for p in ps if p.grad is not None]
+            norms.append(torch.linalg.vector_norm(torch.stack(torch._foreach_norm(grads))) if grads
+                         else torch.zeros((), device=ps[0].device))
+        return norms
+
+
+def ema_decay(cfg, steps_per_epoch: int) -> float:
+    return 1 - 1 / max(1.0, cfg.ema_epochs * steps_per_epoch)
+
+
+class EMA:
+    """Exponential moving average of parameters, warm-started (decay min(d, (1 + n) / (10 + n))). The
+    update count lives on the device, so an update can be captured."""
+
+    def __init__(self, params: list[torch.nn.Parameter], decay: float):
+        self.params = params
+        self.avg = [p.detach().clone() for p in params]
+        self.decay = decay
+        self.n = torch.zeros((), device=params[0].device)
+
+    @torch.no_grad()
+    def update(self) -> None:
+        d = torch.clamp((1 + self.n) / (10 + self.n), max=self.decay)
+        delta = torch._foreach_sub(self.params, self.avg)
+        torch._foreach_mul_(delta, 1 - d)
+        torch._foreach_add_(self.avg, delta)
+        self.n += 1
+
+    @contextmanager
+    def applied(self):
+        """Temporarily load the averaged weights into the model."""
+        with torch.no_grad():
+            backup = [p.detach().clone() for p in self.params]
+            torch._foreach_copy_(self.params, self.avg)
+        try:
+            yield
+        finally:
+            with torch.no_grad():
+                torch._foreach_copy_(self.params, backup)
+
+    def state_dict(self) -> dict:
+        return {"avg": self.avg, "n": self.n}
+
+    def load_state_dict(self, state: dict) -> None:
+        with torch.no_grad():
+            torch._foreach_copy_(self.avg, state["avg"])
+            self.n.fill_(float(state["n"]))

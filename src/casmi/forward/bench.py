@@ -19,25 +19,22 @@ import numpy as np
 import torch
 
 from casmi.config import parse_config
+from casmi.cuda_graph import StaticBatch, compile_static, use_expandable_segments
 from casmi.forward.data import COSTS, Collator
-from casmi.forward.graph import StaticBatch, TrainStep, compile_forward, use_expandable_segments
+from casmi.forward.graph import TrainStep
 from casmi.forward.model import ForwardModel
 from casmi.forward.train import (
-    EMA,
     ROOT,
     MoleculeBatchSampler,
     StoreCollator,
     TrainConfig,
-    eligible_spectra,
-    ema_decay,
     fit_shape,
-    group_by_mol,
+    hidden_matrices,
     make_loader,
-    make_optimizers,
-    set_lr_scale,
 )
 from casmi.molstore import MolStore
 from casmi.spectra import SpectrumStore
+from casmi.training import EMA, eligible_spectra, ema_decay, group_by_mol, make_optimizers, set_lr_scale
 
 
 def setup(cfg: TrainConfig):
@@ -99,10 +96,10 @@ def main() -> None:
     it = iter(loader)
     held = [p for _ in range(16) for p in next(it)["parts"]]
     model = ForwardModel(cfg.model).to(device)
-    opts = make_optimizers(model, cfg)
+    opts = make_optimizers(model, hidden_matrices(model), cfg)
     set_lr_scale(opts, 0.1)
     ema = EMA(list(model.parameters()), ema_decay(cfg, len(sampler.batches()))) if cfg.ema_epochs > 0 else None
-    fwd = compile_forward(model, cfg.compile_mode)
+    fwd = compile_static(model, cfg.compile_mode)
     step = TrainStep(model, fwd, opts, ema, StaticBatch(shape, device), float(np.mean([p["n_spectra"] for p in held])))
     torch.cuda.reset_peak_memory_stats()
     t = time.perf_counter()

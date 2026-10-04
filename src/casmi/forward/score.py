@@ -15,9 +15,9 @@ import torch
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
 from casmi.config import apply_overrides
+from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static, use_expandable_segments
 from casmi.device import amp_dtype
 from casmi.forward.data import BatchShape, Collator, MoleculeSource, item_costs, pack_greedy
-from casmi.forward.graph import GraphedForward, StaticBatch, compile_forward, use_expandable_segments
 from casmi.forward.model import ForwardConfig, ForwardModel
 from casmi.forward.train import TrainConfig, collate_fitting
 from casmi.molstore import MolStore, build_store
@@ -52,12 +52,14 @@ class PackedItems(IterableDataset):
         return len(self.batches)
 
 
-def load_model(ckpt: Path, device: torch.device) -> ForwardModel:
+def load_model(ckpt: Path, device: torch.device) -> tuple[ForwardModel, TrainConfig]:
+    """The checkpoint's model (eval mode, on `device`) and its training configuration."""
     state = torch.load(ckpt, map_location=device, weights_only=False)
-    cfg = ForwardConfig(**state["config"]["model"])
-    model = ForwardModel(cfg).to(device)
+    model = ForwardModel(ForwardConfig(**state["config"]["model"])).to(device)
     model.load_state_dict(state["model"])
-    return model.eval()
+    train_cfg = TrainConfig()
+    apply_overrides(train_cfg, state["config"], ignore_unknown=True)  # older runs had other batching options
+    return model.eval(), train_cfg
 
 
 @torch.no_grad()
@@ -74,7 +76,7 @@ def score_items(model, store, spectra: SpectrumStore, items, train_cfg: TrainCon
     collator = Collator(spectra, shape, max_peaks=train_cfg.max_peaks, intensity_power=train_cfg.intensity_power)
     ds = PackedItems(store, collator, units, costs)
     loader = DataLoader(ds, batch_size=None, num_workers=workers, pin_memory=True, prefetch_factor=4)
-    forward = GraphedForward(model, compile_forward(model, train_cfg.compile_mode), StaticBatch(shape, device), amp_dtype())
+    forward = GraphedForward(model, compile_static(model, train_cfg.compile_mode), StaticBatch(shape, device), amp_dtype())
     ll = torch.zeros(len(items), device=device, dtype=torch.float64)
     expl = torch.zeros(len(items), device=device, dtype=torch.float64)
     for batch in loader:
@@ -88,12 +90,34 @@ def score_items(model, store, spectra: SpectrumStore, items, train_cfg: TrainCon
 
 
 def candidate_store(smiles: list[str], path: Path, workers: int) -> dict[str, int]:
-    """Molecule store for candidate SMILES (built once; index by SMILES)."""
-    if not (path / "status.npy").exists():
+    """Molecule store for candidate SMILES (index by SMILES), reused when `path` holds a store of exactly
+    these SMILES and rebuilt otherwise."""
+    built = (path / "status.npy").exists() and (path / "smiles.parquet").exists()
+    if not built or pl.read_parquet(path / "smiles.parquet")["smiles"].to_list() != smiles:
+        (path / "smiles.parquet").unlink(missing_ok=True)  # marks the store incomplete until rebuilt
         build_store(smiles, path, workers)
         pl.DataFrame({"smiles": smiles}).write_parquet(path / "smiles.parquet")
-    stored = pl.read_parquet(path / "smiles.parquet")["smiles"].to_list()
-    return {s: i for i, s in enumerate(stored)}
+    return {s: i for i, s in enumerate(smiles)}
+
+
+def forward_scores(ckpt: Path, cands: pl.DataFrame, query_spectra: dict[int, list[int]], spectra: SpectrumStore,
+                   molstore: Path, workers: int) -> pl.DataFrame:
+    """(qid, ik14, fwd_ll, fwd_explained) for `cands` (qid, ik14, smiles), each candidate scored against its
+    query's spectra (`query_spectra`, ids in `spectra`); null for molecules the store cannot featurise."""
+    device = torch.device("cuda")
+    index = candidate_store(sorted(set(cands["smiles"].to_list())), molstore, workers)
+    store = MolStore(molstore)
+    model, train_cfg = load_model(ckpt, device)
+    mol_idx = np.array([index[s] for s in cands["smiles"].to_list()])
+    ok = (store.status != 2)[mol_idx]
+    items = [(int(m), list(query_spectra[q])) for m, q, k in zip(mol_idx, cands["qid"].to_list(), ok, strict=True) if k]
+    ll, expl = score_items(model, store, spectra, items, train_cfg, workers=workers)
+    ll_full = np.full(len(cands), np.nan)
+    ex_full = np.full(len(cands), np.nan)
+    ll_full[ok] = ll
+    ex_full[ok] = expl
+    return cands.select("qid", "ik14").with_columns(pl.Series("fwd_ll", ll_full, nan_to_null=True),
+                                                    pl.Series("fwd_explained", ex_full, nan_to_null=True))
 
 
 def main() -> None:
@@ -108,27 +132,10 @@ def main() -> None:
     args = ap.parse_args()
     use_expandable_segments()
 
-    device = torch.device("cuda")
     cands = pl.read_parquet(args.candidates, columns=["qid", "ik14", "smiles"])
     queries = read_queries(args.queries)
-    index = candidate_store(sorted(set(cands["smiles"].to_list())), args.molstore, 20)
-    store = MolStore(args.molstore)
-    model = load_model(args.ckpt, device)
-    state = torch.load(args.ckpt, map_location="cpu", weights_only=False)
-    train_cfg = TrainConfig()
-    apply_overrides(train_cfg, state["config"], ignore_unknown=True)  # older runs had other batching options
-    spectra = SpectrumStore(args.spectra)
-    q_spectra = dict(queries.select("qid", "spectra").iter_rows())
-    usable = store.status != 2
-    mol_idx = np.array([index[s] for s in cands["smiles"].to_list()])
-    ok = usable[mol_idx]
-    items = [(int(m), list(q_spectra[q])) for m, q, k in zip(mol_idx, cands["qid"].to_list(), ok, strict=True) if k]
-    ll, expl = score_items(model, store, spectra, items, train_cfg, workers=args.workers)
-    ll_full = np.full(len(cands), np.nan)
-    ex_full = np.full(len(cands), np.nan)
-    ll_full[ok] = ll
-    ex_full[ok] = expl
-    out = cands.select("qid", "ik14").with_columns(pl.Series("fwd_ll", ll_full), pl.Series("fwd_explained", ex_full))
+    out = forward_scores(args.ckpt, cands, dict(queries.select("qid", "spectra").iter_rows()), SpectrumStore(args.spectra),
+                         args.molstore, args.workers)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     out.write_parquet(args.out)
 

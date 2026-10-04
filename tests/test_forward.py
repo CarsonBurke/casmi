@@ -231,7 +231,8 @@ def test_pack_greedy_respects_limits():
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 @pytest.mark.parametrize("optimizer", ["muon", "normuon"])
 def test_transformer_recipe_trains_with_muon_and_ema(setup, optimizer):
-    from casmi.forward.train import EMA, TrainConfig, hidden_matrices, make_optimizers, set_lr_scale
+    from casmi.forward.train import TrainConfig, hidden_matrices
+    from casmi.training import EMA, make_optimizers, set_lr_scale
 
     store, spectra = setup
     items = [(i, [3 * i, 3 * i + 1]) for i in range(len(store))]
@@ -241,7 +242,7 @@ def test_transformer_recipe_trains_with_muon_and_ema(setup, optimizer):
     cfg = TrainConfig(model=ForwardConfig(d_model=64, n_layers=2, n_heads=4, d_pair=32, n_adducts=len(spectra.adducts),
                                           qk_norm=True, zero_init=True, relu2=True), optimizer=optimizer, muon_lr=0.02, lr=3e-3)
     model = ForwardModel(cfg.model).cuda()
-    opts = make_optimizers(model, cfg)
+    opts = make_optimizers(model, hidden_matrices(model), cfg)
     set_lr_scale(opts, 1.0)
     owned = [id(p) for opt in opts for g in opt.param_groups for p in g["params"]]
     assert sorted(owned) == sorted(id(p) for p in model.parameters())  # every parameter exactly once
@@ -271,8 +272,10 @@ def test_transformer_recipe_trains_with_muon_and_ema(setup, optimizer):
 def test_captured_step_matches_eager_steps(setup, deterministic):
     """The CUDA-graph train step follows the schedule and does exactly what the same steps do eagerly
     (bitwise, with deterministic kernels; otherwise atomics make even two eager runs drift apart)."""
-    from casmi.forward.graph import StaticBatch, TrainStep
-    from casmi.forward.train import EMA, TrainConfig, make_optimizers, set_lr_scale
+    from casmi.cuda_graph import StaticBatch
+    from casmi.forward.graph import TrainStep
+    from casmi.forward.train import TrainConfig, hidden_matrices
+    from casmi.training import EMA, make_optimizers, set_lr_scale
 
     store, spectra = setup
     batches = [[(i, [3 * i + k]) for i in range(len(store))] for k in range(3)]
@@ -284,7 +287,7 @@ def test_captured_step_matches_eager_steps(setup, deterministic):
     for warmup in (1, 100):  # graph from the second step on; never
         torch.manual_seed(0)
         model = ForwardModel(cfg.model).cuda()
-        opts = make_optimizers(model, cfg)
+        opts = make_optimizers(model, hidden_matrices(model), cfg)
         ema = EMA(list(model.parameters()), 0.9)
         step = TrainStep(model, model, opts, ema, StaticBatch(shape, torch.device("cuda")), 3.0, warmup=warmup)
         norms = []

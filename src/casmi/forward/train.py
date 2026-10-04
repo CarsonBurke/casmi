@@ -12,12 +12,10 @@ import json
 import math
 import sys
 import time
-from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import numpy as np
-import polars as pl
 import torch
 from torch.utils.data import DataLoader
 from torch.utils.tensorboard import SummaryWriter
@@ -25,19 +23,23 @@ from torch.utils.tensorboard import SummaryWriter
 from casmi.autocull import AutoCullHook, MetricSpec
 from casmi.checkpoint import Checkpointer, save_atomic
 from casmi.config import parse_config
+from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static, use_expandable_segments
 from casmi.data.domains import DOMAIN_INDEX
 from casmi.forward.data import BatchOverflow, BatchShape, Collator, MoleculeSource, item_costs, pack_greedy
-from casmi.forward.graph import (
-    GraphedForward,
-    StaticBatch,
-    TrainStep,
-    compile_forward,
-    use_expandable_segments,
-)
+from casmi.forward.graph import TrainStep
 from casmi.forward.model import ForwardConfig, ForwardModel
 from casmi.molstore import MolStore
-from casmi.optim import Muon
 from casmi.spectra import SpectrumStore
+from casmi.training import (
+    EMA,
+    device_lrs,
+    eligible_spectra,
+    ema_decay,
+    group_by_mol,
+    lr_at,
+    make_optimizers,
+    set_lr_scale,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 AUTOCULL_EXIT = 3
@@ -52,11 +54,12 @@ class TrainConfig:
     epochs: float = 30.0
     lr: float = 4e-4
     weight_decay: float = 0.05
-    # "adamw"; "muon": Muon (orthogonalised momentum) on hidden weight matrices, AdamW on the rest;
-    # "normuon": as muon with Polar Express, neuron-wise normalisation and cautious weight decay (casmi.optim).
-    optimizer: str = "muon"
-    muon_lr: float = 0.02
-    muon_wd: float = 0.05  # normuon only: decoupled, lr-scaled, cautious
+    # "normuon": Muon with Polar Express, neuron-wise normalisation and cautious weight decay on hidden
+    # weight matrices, AdamW on the rest (casmi.optim); "muon": plain Muon. The inverse model's sweep set
+    # the lr (0.02 was too high).
+    optimizer: str = "normuon"
+    muon_lr: float = 0.005
+    muon_wd: float = 0.05  # decoupled, lr-scaled (cautious for normuon)
     # Durations in epochs, so the schedule does not depend on the batch size.
     # > 0: also evaluate an exponential moving average of the weights over about this many epochs; the
     # better of the two is kept.
@@ -84,18 +87,6 @@ class TrainConfig:
     cull_warmup: int = 6
     cull_patience: int = 8
     cull_min_delta: float = 0.005
-
-
-def eligible_spectra(spectra: SpectrumStore, store: MolStore | None, cfg) -> np.ndarray:
-    """Spectra usable for training/validation: known adduct, enough peaks, consistent precursor."""
-    m = spectra.meta
-    ok = (pl.col("adduct_id") >= 0) & (pl.col("n_peaks") >= cfg.min_peaks) & (pl.col("ppm").abs() <= cfg.max_abs_ppm)
-    if cfg.high_res_only:
-        ok = ok & pl.col("high_res")
-    mask = m.select(ok.fill_null(False)).to_series().to_numpy()
-    if store is not None:
-        mask &= store.status[spectra.mol_id] != 2
-    return mask
 
 
 class MoleculeBatchSampler:
@@ -185,13 +176,6 @@ class StoreCollator:
         return {"index": index, "parts": [b for _, b in parts]}
 
 
-def group_by_mol(spec_ids: np.ndarray, mol_id: np.ndarray) -> dict[int, np.ndarray]:
-    order = np.argsort(mol_id[spec_ids], kind="stable")
-    s = spec_ids[order]
-    mols, starts = np.unique(mol_id[s], return_index=True)
-    return {int(m): arr for m, arr in zip(mols, np.split(s, starts[1:]), strict=True)}
-
-
 class _SamplerDataset(torch.utils.data.IterableDataset):
     """Yields the sampler's (index, batch) pairs, sharded round-robin across loader workers (order preserved)."""
 
@@ -212,104 +196,11 @@ def make_loader(sampler: MoleculeBatchSampler, store, collator, workers: int) ->
     )
 
 
-def lr_at(step: int, total: int, warmup: int, cfg: TrainConfig) -> float:
-    if step < warmup:
-        return cfg.lr * (step + 1) / warmup
-    t = min(1.0, (step - warmup) / max(1, total - warmup))
-    return cfg.lr * (cfg.min_lr_frac + (1 - cfg.min_lr_frac) * 0.5 * (1 + math.cos(math.pi * t)))
-
-
-def param_groups(params: list[torch.nn.Parameter], model: torch.nn.Module, weight_decay: float) -> list[dict]:
-    """Weight decay on Linear weights only (not embeddings, norms, biases or measurement parameters)."""
-    decay = {id(m.weight) for m in model.modules() if isinstance(m, torch.nn.Linear)}
-    return [
-        {"params": [p for p in params if id(p) in decay], "weight_decay": weight_decay},
-        {"params": [p for p in params if id(p) not in decay], "weight_decay": 0.0},
-    ]
-
-
 def hidden_matrices(model: ForwardModel) -> list[torch.nn.Parameter]:
     """Weights Muon applies to: Linear layers between hidden states, i.e. not the item head (an output
     layer over a large vocabulary) and not the narrow score / gate projections."""
     return [m.weight for m in model.modules()
             if isinstance(m, torch.nn.Linear) and min(m.weight.shape) >= 16 and m is not model.item_out]
-
-
-def device_lrs(opts: list[torch.optim.Optimizer]) -> None:
-    """Every group's lr as its own device tensor (a captured step reads it, the schedule fills it), and
-    its configured value as `base_lr`."""
-    for opt in opts:
-        for g in opt.param_groups:
-            g.setdefault("base_lr", float(g["lr"]))
-            g["lr"] = torch.tensor(float(g["lr"]), device=g["params"][0].device)
-
-
-def set_lr_scale(opts: list[torch.optim.Optimizer], scale: float) -> None:
-    for opt in opts:
-        for g in opt.param_groups:
-            g["lr"].fill_(g["base_lr"] * scale)
-
-
-def make_optimizers(model: ForwardModel, cfg: TrainConfig) -> list[torch.optim.Optimizer]:
-    """Optimisers whose steps can be captured in a CUDA graph (device learning rates, see device_lrs)."""
-    params = list(model.parameters())
-    adamw = dict(lr=cfg.lr, betas=(0.9, 0.98), fused=True, capturable=True)
-    if cfg.optimizer == "adamw":
-        opts = [torch.optim.AdamW(param_groups(params, model, cfg.weight_decay), **adamw)]
-    elif cfg.optimizer in ("muon", "normuon"):
-        hidden = hidden_matrices(model)
-        ids = {id(p) for p in hidden}
-        rest = [p for p in params if id(p) not in ids]
-        normuon = cfg.optimizer == "normuon"
-        opts = [Muon(hidden, lr=cfg.muon_lr, momentum=0.95, normuon=normuon, weight_decay=cfg.muon_wd if normuon else 0.0),
-                torch.optim.AdamW(param_groups(rest, model, cfg.weight_decay), **adamw)]
-    else:
-        raise ValueError(f"unknown optimizer {cfg.optimizer}")
-    device_lrs(opts)
-    return opts
-
-
-def ema_decay(cfg: TrainConfig, steps_per_epoch: int) -> float:
-    return 1 - 1 / max(1.0, cfg.ema_epochs * steps_per_epoch)
-
-
-class EMA:
-    """Exponential moving average of parameters, warm-started (decay min(d, (1 + n) / (10 + n))). The
-    update count lives on the device, so an update can be captured."""
-
-    def __init__(self, params: list[torch.nn.Parameter], decay: float):
-        self.params = params
-        self.avg = [p.detach().clone() for p in params]
-        self.decay = decay
-        self.n = torch.zeros((), device=params[0].device)
-
-    @torch.no_grad()
-    def update(self) -> None:
-        d = torch.clamp((1 + self.n) / (10 + self.n), max=self.decay)
-        delta = torch._foreach_sub(self.params, self.avg)
-        torch._foreach_mul_(delta, 1 - d)
-        torch._foreach_add_(self.avg, delta)
-        self.n += 1
-
-    @contextmanager
-    def applied(self):
-        """Temporarily load the averaged weights into the model."""
-        with torch.no_grad():
-            backup = [p.detach().clone() for p in self.params]
-            torch._foreach_copy_(self.params, self.avg)
-        try:
-            yield
-        finally:
-            with torch.no_grad():
-                torch._foreach_copy_(self.params, backup)
-
-    def state_dict(self) -> dict:
-        return {"avg": self.avg, "n": self.n}
-
-    def load_state_dict(self, state: dict) -> None:
-        with torch.no_grad():
-            torch._foreach_copy_(self.avg, state["avg"])
-            self.n.fill_(float(state["n"]))
 
 
 def evaluate(forward: GraphedForward, loader) -> dict[str, float]:
@@ -364,7 +255,7 @@ def main(argv: list[str] | None = None) -> None:
     spectra_per_batch = sum(len(sp) for b in epoch0 for _, sp in b) / steps_per_epoch
 
     model = ForwardModel(cfg.model).to(device)
-    opts = make_optimizers(model, cfg)
+    opts = make_optimizers(model, hidden_matrices(model), cfg)
     ema = EMA(list(model.parameters()), ema_decay(cfg, steps_per_epoch)) if cfg.ema_epochs > 0 else None
     warmup = max(1, round(cfg.warmup_epochs * steps_per_epoch))
     eval_every = max(1, round(cfg.eval_every_epochs * steps_per_epoch))
@@ -395,10 +286,10 @@ def main(argv: list[str] | None = None) -> None:
         "in_epoch": in_epoch, "in_part": in_part, "rng_cpu": torch.get_rng_state(), "rng_cuda": torch.cuda.get_rng_state(),
         "config": asdict(cfg), "shape": asdict(shape)}, cfg.checkpoint_minutes)
 
-    fwd = compile_forward(model, cfg.compile_mode)
+    fwd = compile_static(model, cfg.compile_mode)
     batch = StaticBatch(shape, device)
     train_step = TrainStep(model, fwd, opts, ema, batch, spectra_per_batch)
-    eval_forward = GraphedForward(model, fwd, batch, torch.bfloat16, pool=train_step.pool)
+    eval_forward = GraphedForward(model, fwd, batch, torch.bfloat16, pool=train_step.graph_pool)
     writer = SummaryWriter(run / "tb")
     if step == 0:
         writer.add_text("config", f"```\n{json.dumps(asdict(cfg) | {'shape': asdict(shape)}, indent=2)}\n```")
