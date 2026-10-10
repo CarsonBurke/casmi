@@ -6,15 +6,17 @@ replaces the assets' source tree, and their inverse model and ranker if it carri
 
 Inputs are found by file name anywhere under the input root, since mount paths differ between
 competition and dataset versions. CASMI_INPUT / CASMI_WORK / CASMI_TREE override the roots for
-local testing.
+local testing. If the pipeline fails, a valid submission of wrong answers is written (`write_fallback`).
 """
 
+import csv
 import glob
 import json
 import os
 import shutil
 import subprocess
 import sys
+import traceback
 from pathlib import Path
 
 INPUT = Path(os.environ.get("CASMI_INPUT", "/kaggle/input"))
@@ -30,7 +32,56 @@ def find(name: str) -> Path:
     return Path(hits[0])
 
 
+# The visible placeholder test (400 molecules, 1,213 spectra copied from the training data), by its
+# spectra. A commit run sees only this file; the pipeline's two hours there score nothing and delay the
+# rerun on the hidden test, which the local rehearsal already covers (data/tmp/kaggle_dry/run.sh). The
+# scoring rerun, which Kaggle marks in the environment, always runs the pipeline, whatever its test holds.
+RERUN = "KAGGLE_IS_COMPETITION_RERUN"
+PLACEHOLDER = "b75411f9612f0288b78658d86ca7a519561ddb03ab481f38697a485cfd602924"
+
+
+def is_placeholder(test: Path) -> bool:
+    import hashlib
+
+    import pyarrow.parquet as pq
+
+    rows = pq.read_table(test, columns=["molecule_id", "spectrum_id", "ms2_mzs"]).to_pylist()
+    # Null-safe: a test with a null peak list or m/z (the placeholder has none) must not stop the notebook here.
+    mzs = [[x for x in r["ms2_mzs"] or [] if x is not None] for r in rows]
+    lines = sorted(f"{r['molecule_id']}|{r['spectrum_id']}|{len(m)}|{sum(m):.4f}" for r, m in zip(rows, mzs, strict=True))
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest() == PLACEHOLDER
+
+
+# Kaggle shows nothing of the scoring rerun but its outcome, and a notebook that leaves no valid file there
+# fails as "incorrect format" whatever went wrong. So a failed pipeline still writes a valid submission whose
+# every answer is wrong: a score of zero then says the pipeline failed on the hidden test, not the file.
+FALLBACK = "CCO"
+
+
+def write_fallback(sample: Path, out: Path) -> None:
+    with sample.open(newline="") as f:
+        ids = [row["molecule_id"] for row in csv.DictReader(f)]
+    with out.open("w", newline="") as f:
+        w = csv.writer(f)
+        w.writerow(["molecule_id", "smiles"])
+        w.writerows([i, FALLBACK] for i in ids)
+    print(f"pipeline failed: wrote the fallback submission ({len(ids)} rows, every answer {FALLBACK})", flush=True)
+
+
 def main() -> None:
+    test = find("test.parquet")
+    if not os.environ.get(RERUN) and not os.environ.get("CASMI_FULL") and is_placeholder(test):
+        shutil.copy(test.parent / "sample_submission.csv", WORK / "submission.csv")
+        print("placeholder test: the sample submission is written; the pipeline runs on the hidden test", flush=True)
+        return
+    try:
+        pipeline(test)
+    except Exception:  # noqa: BLE001  (the rerun's log is never shown: what failed can only surface as the score)
+        traceback.print_exc()
+        write_fallback(test.parent / "sample_submission.csv", WORK / "submission.csv")
+
+
+def pipeline(test: Path) -> None:
     assets = find("casmi-assets.json").parent
     wheels = sorted(glob.glob(f"{assets}/wheels/*.whl"))
     subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "-q", *wheels], check=True)
@@ -48,11 +99,10 @@ def main() -> None:
             dst.unlink(missing_ok=True)
             dst.symlink_to(f)
     mode = json.loads((overlay / "casmi-overlay.json").read_text()).get("mode", MODE) if overlay else MODE
-    print("source:", overlay or assets, "mode:", mode, flush=True)
+    print("source:", overlay or assets, "mode:", mode, "rerun:", bool(os.environ.get(RERUN)), flush=True)
     print("models:", *sorted(str(p.relative_to(tree)) + " -> " + str(p.resolve()) for p in (tree / "data/models").rglob("*")
                              if p.is_symlink()), sep="\n  ", flush=True)
 
-    test = find("test.parquet")
     env = {**os.environ, "PYTHONPATH": str(tree / "src")}
 
     def run(*args: object) -> None:
