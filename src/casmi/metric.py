@@ -1,4 +1,4 @@
-"""MRR@25 exactly as the competition scores it (see docs/casmi-mean-reciprocal-rank.ipynb).
+"""MRR@25 exactly as the competition scores it (see docs/history/casmi-mean-reciprocal-rank.ipynb).
 
 A guess matches when its tautomer-canonical InChIKey14 equals the answer's; only the first match
 counts. Unparseable guesses still occupy their rank.

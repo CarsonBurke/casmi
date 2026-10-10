@@ -1,0 +1,129 @@
+# Implementation
+
+Verified 2026-10-09: main interfaces, v3_frag/forward-v2 configs, W1 staged manifest. Storage is Parquet
+plus packed NumPy arrays; batches are tensor dictionaries. Code/configs define exact layouts.
+
+## Identities and observations
+
+| Field | Contract |
+|---|---|
+| qid | Query join key; loader supplies row index if absent, preserves existing IDs |
+| mol_id | Local to its corpus/test store |
+| spec_id | Source identifier; not necessarily a store row |
+| spectra | Row indices into the accompanying SpectrumStore |
+| ik14 | Standard connectivity key used for candidate/score joins |
+| metric key | Tautomer-canonical target equivalence; final answer deduplication |
+
+[Test conversion](../src/casmi/data/test_set.py) groups molecule_id → local mol_id.
+[Query loading](../src/casmi/queries.py) preserves store-row relationships. Test input has no truth
+structure/formula/class. [SpectrumStore](../src/casmi/spectra.py): float64 m/z, float32 intensity,
+int64 peak offsets, CE[n,6] with NaN for unknown, metadata and adduct vocabulary.
+
+[Cleaning](../src/casmi/data/corpus.py): discard nonfinite/nonpositive peaks and m/z > precursor+2 Da;
+keep strongest 512, sort, base-peak normalize. Scorers apply further selection. Store uses the
+`enveda-np-examples` test proxy; inverse scoring normally remaps library to `unknown`, retaining domain.
+
+## Candidate pool
+
+[Retrieval](../src/casmi/eval/candidates.py): median adduct-corrected neutral mass over spectra,
+10 ppm submission default; joins PubChem/COCONUT/LOTUS/corpus. Multiple formulas can survive.
+
+```text
+neutral_mass = (precursor_mz*abs(charge) + charge*electron_mass - adduct_delta_mass)
+               / adduct_number_of_molecules
+```
+
+[Candidate pool](../src/casmi/eval/pool.py): one row per (qid, standard ik14); flat structure/formula/mass,
+source membership, prior counts, library row, generated flag and edit/route/seed metadata. Retrieved
+structures can also have generation provenance. Several rows can share one metric key.
+
+[Main generation](../src/casmi/generate/pipeline.py): COCONUT/LOTUS seed mass windows → predefined RDKit
+attach/detach/redox/move edits. Seed windows do not recheck realized product mass in this path.
+W1 [guided generation](../.worktrees/omni/src/casmi/generate/guided.py) selects wider-database seeds from
+stage-1 candidate similarity, scores new products, then reranks stage 1. Still fixed-edit support.
+
+## Inverse
+
+[v3_frag config](../runs/inverse/v3_frag/config.json), [model](../src/casmi/inverse/model.py).
+
+| Component | Selected recipe |
+|---|---|
+| Spectrum tower | Strongest 128 peaks, sqrt intensity, Fourier m/z + neutral loss, acquisition token; 6×384, 8 heads → unit 512-D embedding |
+| Fingerprint | 4096 Morgan r3 + 2048 atom-pair + 1024 torsion counts; log1p counts, width-2048 MLP |
+| Graph tower | Fingerprint initializes global token; 6×256, 8 heads; shortest-path/bond biases → unit 512-D embedding + atom states |
+| Cross head | Strongest 64 peak states + formula/fragment annotations; 2 layers attend candidate graph → logit |
+
+[Graph records](../src/casmi/molgraph.py): ≤128 atoms; nine atom features (element, degree, H, charge,
+aromaticity, rings, smallest ring, hybridization, valence), bond type/conjugation/ring features.
+Unsupported graphs use fingerprint-initialized global token only. Packing does not connect molecules
+or spectra by attention.
+
+[Formula annotations](../src/casmi/inverse/annotate.py): max(20 ppm, 0.002 Da), same for all formula
+isomers. [Fragment evidence](../src/casmi/inverse/fragments.py): ≤2 cuts in v3_frag, ±2 H, cap 8192 with
+lower-cut fallback. Prefer minimum cuts/abs shift; union tied atom masks. Feed match codes, ambiguity,
+coverage/error and pooled matched-fragment/complement states. No trajectory or assignment posterior.
+
+[Training](../src/casmi/inverse/train.py): retrieval contrastive CE with metric-equivalent positives
+masked; cross CE over owner/decoy slots. v3_frag uses 15 same-formula decoys, cross weight 1.
+[Scoring](../src/casmi/inverse/score.py): inv = scaled embedding dot product; xe = cross logit;
+joint = inv+xe. Output each mean/max across spectra; joint_max = max of pairwise sums.
+Graph scoring requires known adducts even though the spectrum tower has an unknown-adduct embedding.
+
+## 5. Forward model: can this structure produce these peaks?
+
+[Forward-v2 config](../runs/forward/v2/config.json), [model](../src/casmi/forward/model.py),
+[collation](../src/casmi/forward/data.py): 6×256 graph transformer, 8 heads, 4 fragment pooling heads,
+width-128 acquisition-modulated ion head; strongest 128 peaks.
+
+[MolStore](../src/casmi/molstore.py): connected heavy-atom subsets from ≤3 boundary cuts, cap 8192.
+Overflow retries 2 cuts; second overflow is unusable. Pool fragment/complement/cut/formula/global
+states. Same-formula fragment states combine by log-sum-exp into ion logits.
+
+42 item slots/formula: H shift −3..3 × water loss 0..2 × proton/deprotonation or adduct carrier.
+Invalid ions masked. Conditions: adduct, library, domain, polarity, precursor and CE summaries.
+Known adducts and singly charged ions required.
+
+```text
+item_mz = formula_mass + H_shift*H_mass - water_losses*water_mass
+          + carrier_delta_mass - charge*electron_mass
+w[p] = sqrt(intensity[p]) / sum(sqrt(intensity))      # v2 default
+spec_ll = sum_p w[p] * log(ion_density(mz[p]) + uniform_noise_density)
+fwd_ll = sum_s spec_ll(s)
+fwd_explained = mean_s sum_p w[p] * ion_responsibility(p)
+```
+
+Item mass probabilities normalize per spectrum; learned gate assigns noise share. Matches use
+max(30 ppm, 0.003 Da); Gaussian error has a domain-specific ppm scale, global absolute scale,
+and domain/polarity offset.
+[Scoring](../src/casmi/forward/score.py) returns null for unusable molecules.
+`spec_ll` is weighted peak density: no peak-count/detection model, explicit missing-ion likelihood,
+or joint spectrum-set process. Unobserved intensity affects it indirectly through normalization.
+
+## Fusion and submission
+
+[Library](../src/casmi/eval/library.py): reference entropy similarity for a candidate.
+[Analogs](../src/casmi/analogs.py): fragment/loss spectral matches → ≤25 reference structures → candidate
+Morgan similarity; ana_max = max(spectral similarity × structural similarity).
+
+[Ranker](../src/casmi/rank.py): LightGBM LambdaRank over raw scores, query gaps/percentiles,
+formula-group comparisons, mass error, log priors, membership and edit provenance. Missing evidence
+remains missing. [Submission](../src/casmi/submit.py): stage 1 → top 500 → forward/stage 2 → remaining
+stage-1 rows; metric-key deduplicate top-100 prelist → ≤25 SMILES. Stage-2 rows precede all others.
+
+## Artifact scope
+
+[W1 manifest](../data/kaggle/casmi-overlay-v10-guided/casmi-overlay.json): inverse v3_frag, forward v2,
+ordinary/guided stage-1 rankers, ranker_v3frag_g_s2, readout_fwd_v2_g.pt; combined/critic unset.
+Its staged omni source adds guided edits and [per-peak readout](../.worktrees/omni/src/casmi/forward/readout.py).
+Recorded public score 0.484; [dated result](../ABLATIONS.md#v10-w0-leaderboard-probe-outcome-2026-10-09).
+Use staged source+manifest for reproduction; live worktree code can differ.
+
+| Experimental implementation | Role |
+|---|---|
+| [combined/joint](../.worktrees/combined/src/casmi/joint/model.py) | Shared molecule encoder, distinct inverse/forward heads |
+| [omni/critic](../.worktrees/omni/src/casmi/critic/model.py) | Joint query context and candidate fragment evidence |
+| [One](../.worktrees/omni/src/casmi/critic/one.py) | Shared fragment/context states, split likelihood/critic heads, retrieval view |
+| [Seven](../.worktrees/omni/src/casmi/critic/seven.py) | List posterior + reference offset; drops retrieval view |
+
+These are outside the selected W1 manifest. Main/worktrees differ in metric/collation/audit changes;
+bind checkout, cache and configuration together. [Future shared actions](shared-actions-plan.md).

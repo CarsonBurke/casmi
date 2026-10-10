@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Download open external structure databases used for candidate retrieval and priors.
-# Licenses and provenance: docs/external_data_sources.md
+# Licenses and provenance: docs/history/external_data_sources.md
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)/data/raw"
 fetch() { # url dest

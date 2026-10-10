@@ -1,10 +1,14 @@
 # Ablations
 
-What was tried, what it was measured against, and what was decided. Numbers are the offline headline
-(`casmi.eval.report`) unless marked LB. Read the validation protocol first: it says which
-differences mean anything.
+Experiment record. Offline headline (`casmi.eval.report`) unless specified otherwise; each result
+uses its entry's protocol. [Current context](docs/README.md), [evaluation](docs/validation.md),
+[record schema](docs/history/README.md#record-format). Preserve measurements; date interpretations,
+decisions and corrections. Proposed/running/completed status must be explicit.
 
 ## Validation protocol
+
+Historical settings/calibration; some are superseded. Bind comparisons to their exact artifacts.
+Current principles: [validation.md](docs/validation.md).
 
 ### The headline
 
@@ -40,6 +44,12 @@ every system, so differences between systems are paired.
   when the gain is large, mechanistically expected, and no class gets worse.
 * The `np` cells are small (C1 40, C2 113, C3 97), so per-cell `np` numbers are directional only.
   The `pub` cells (136 / 779 / 585) carry most of the power.
+* The bootstrap resamples queries only. It does not see how stage 2 responds to its inputs: under
+  bf16-sized jitter of the forward scores, single stage-2 fits spread with sd about 0.003 (range about
+  0.008 over 8 fits), and one re-scoring of the same checkpoint moved the headline by 0.0075 with
+  p_better 0.97 (see "Stage-2 sensitivity to its inputs"). A single stage-2 difference under about
+  0.01 is not evidence by itself, whatever its interval says; compare means over jittered fits
+  (`casmi.studies.s2_sensitivity`).
 
 ### C2 reweighting: fixed twice
 
@@ -90,7 +100,8 @@ LB sd is about 0.04 per submission (about 130 public molecules), so one LB point
 | e7fix_k: inverse `v2_e7fix` + k scores, ranker as is | 0.392 (headline); calibrated 0.321 | **0.351** |
 | joint_x2_hn: graph tower + cross head inverse `v2_joint_x2`, ranker with 500 hard negatives | 0.449 (headline); calibrated 0.368 | **0.380** |
 | v3frag_s2: inverse `v3_frag`, `nosid` stage-1 ranker, stage-2 rerank of the top 500 with fwd-v2 | 0.5164 (headline); calibrated 0.420 (0.350–0.491) | **0.466** |
-| v3_frag_jepa (LeJEPA v1 init), same two stages | 0.5041 (headline, −0.012 against v3frag_s2, p_better 0.04) | pending |
+| v3_frag_jepa (LeJEPA v1 init), same two stages | 0.5041 (headline, −0.012 against v3frag_s2, p_better 0.04) | **0.450** |
+| s2_readout: v3frag_s2 + per-peak forward readout (`fwd_readout`) in stage 2 | 0.5205 (headline; 0.5217 mean over 8 jittered fits) | **0.458** |
 
 **v3frag_s2 on the LB: 0.466 (2026-10-04)**, +0.086 over joint_x2_hn and 0.046 above its calibrated
 prediction (inside the 5–95 % band, near its top). The #1 public score is 0.471. The forward rerank's
@@ -298,6 +309,1662 @@ Clean, as checked by the audit:
    only as far as `np` agrees.
 
 ## Completed ablations
+
+### v12: forward variants, bias-report follow-ups, simulated natural products (2026-10-09)
+
+Plan and preregistration: `docs/history/v12-plan.md`. Logs and scripts: `data/tmp/v12/`. Code: `.worktrees/omni`.
+
+**Forward variants on W1's guided shortlist** (`data/tmp/v12/fwd/feval.sh`: per-peak dump of the
+`shortlist_v3_frag_nosid_f` rows, then the OOF readout). Each cell is the out-of-fold weighted MRR inside the
+scored shortlist:
+
+| checkpoint | val_ll (best) | `fwd_ll` np | `fwd_ll` pub | readout np | readout pub |
+|---|---|---|---|---|---|
+| fwd-v2 (production) | ≈ −1.37 | 0.245 | 0.329 | 0.321 | 0.369 |
+| F1a: fwd-v2 recipe, `model.dropout=0.1` (`runs/forward/v12_f1a`, 12260/12274) | **−1.3429** | 0.193 | 0.320 | 0.249 | 0.341 |
+| `v2_libdrop`: `lib_dropout=0.1` (12261) | – | 0.229 | 0.291 | **0.363** | 0.315 |
+| sched16: fwd-v2 recipe, `epochs=16` (cosine fully decayed at 4.75k steps; `runs/forward/v12_sched16`, 12354) | −1.3950 | 0.220 | 0.327 | 0.309 | 0.349 |
+
+- F1a has the best likelihood of any forward run and is worse on every ranking number, by −0.072 on the np
+  readout. Dropout smooths the item distribution, which raises the likelihood of held-out peaks but blunts the
+  contrast between isomers. Validation likelihood does not select forward checkpoints for ranking. Rejected.
+- libdrop conditions the test library as the trained "unknown" slot instead of an untrained embedding. The np
+  readout rises by +0.042, but pub falls by −0.054 and both likelihoods fall. Not adopted on this evidence.
+  The earlier scoring remap (`--lib-as enveda-np-examples=enveda-180`, 2026-10-04) was also a tie.
+- sched16 tests whether fwd-v2 was under-annealed: the 30-epoch cosine was always culled at about half the
+  learning-rate peak. Annealing fully at the convergence point loses on both counts: likelihood (−1.395 vs about
+  −1.37, best at step 3256) and ranking (readout np −0.012, pub −0.020). The extra high-learning-rate steps of the
+  long schedule do useful work. Prediction failed; rejected. Forward schedules stay at 30 epochs with autocull.
+
+**Class-mix sweep** (`casmi.studies.mix_sweep`, reference W1 `eval_v2g/ranked_v3frag_g_s2`). The grid covers C1
+0.05–0.35, C3 0.10–0.60, non-NP share 0/0.22/0.45 and obscurity 0/0.5/1, with paired query bootstraps within
+(pool, class) cells:
+- Unguided bag8 vs W1: about +0.015 at C3 = 0.10 (not significant). It is −0.018 to −0.045 at C3 ≥ 0.39, which is
+  significant from C3 ≈ 0.39–0.5. W1 is the robust choice unless C3 is very small.
+- g_bag8 vs W1: −0.001 everywhere, a tie.
+- env_bag8 vs W1: −0.003 at C3 = 0.10 (not significant), and +0.006 to +0.014 at C3 0.39–0.60 (significant at
+  C3 ≥ 0.5).
+
+**Metric parity.** `casmi.chem.metric_key` now removes stereochemistry before tautomer canonicalisation, as the
+official metric does. The key cache is renamed `metric_keys_nostereo`; 15.4M stereo-free rows were carried over.
+This is in omni only.
+
+**Duplicate acquisitions across labels** (`casmi.studies.dup_audit`, 12275). The audit pairs every eval query
+spectrum with training-usable high-resolution spectra of *other* structures that share its mode and precursor
+(±0.01 Da) and have entropy similarity ≥ 0.95. From 3.23M candidate pairs:
+- No same-key hits: no structure-level leak survives the mirror exclusion.
+- The np pool has no hits at all.
+- Same-formula near-duplicates (median Morgan Tanimoto about 0.7) appear in pub C1 7/136, C2 28/779 and
+  C3 12/585 queries, and in e180 about 3 %. Other-formula hits are under 1 %.
+- These are isomers that share the spectrum: glycoside positions, lipid chains and positional aromatics. A few
+  pairs at sim 1.0 are probably the same acquisition under another label.
+- At test the library holds the same kind of misleading isomer evidence, so this is a property of the task, not
+  an eval leak. The headline effect is bounded by about 3 % of pub queries. No change.
+
+**Electron-mass calibration.** The released Enveda data reads high in positive mode. Median precursor error,
+positive minus negative: +0.47 mDa for enveda-180 and +0.51 mDa for enveda-np-examples. That matches
+discussion 743395 (positive calibrants used the neutral Na mass). The organisers corrected the hidden test on
+2026-10-07, so test positive spectra now sit about one electron mass below everything we train on. A
+forward-model probe is queued (12279/12280): v2 rescored with the Enveda positive spectra moved by
+−0.55 mDa. If it costs ranking, test-time compensation is +0.55 mDa on positive-mode test m/z.
+
+**Simulated natural products for the inverse model** (preregistered in `docs/history/v12-plan.md`).
+`casmi.forward.simulate` uses fwd-v2, conditioned as `enveda-180`, with (adduct, CE) drawn from
+`enveda-np-examples`. It writes 3 spectra (median 22 peaks) for each of 282k COCONUT/LOTUS structures of mass
+150–1200 that have a decoy formula and are neither trained corpus nor validation structures. That takes about
+2 minutes on the GPU (12281). The simulated spectra score 0.49 mean entropy similarity to real validation
+spectra (`--real`, 12277), against about 0.75 between real enveda-180 spectra of the same compound.
+- **Runs.** Control `v12_inv_ctl` (12284/12287) uses the v3_frag recipe with `e180_share` 0.3. The treatment
+  draws simulated structures with the freed e180 budget (`sim_share` 0.44), with equal steps (7,182) and lib
+  `fwd-sim`, which is exempt from lib dropout.
+- **Leak found after the run.** The first treatment (`v12_inv_sim_c3leak`, 12285) also simulated the eval
+  queries' C3 truths: 653 keys. The eval removes C3 truths from every database, so on the test nothing would
+  simulate them. `select_structures` now drops every C3 query key (sim v2, 12316–12318).
+- **In-training readout at step 7182** (raw weights, spectra as their own library):
+
+| | np_mrr | pub_mrr | val_mrr | val_hard_mrr |
+|---|---|---|---|---|
+| control | 0.158 | 0.301 | 0.741 | 0.652 |
+| treatment, C3 leak | 0.154 | 0.343 | 0.764 | 0.672 |
+
+- **By class, spectra conditioned as test spectra** (`data/tmp/v12/inv/cls`, last.pt, 90 % paired query
+  bootstrap), treatment minus control:
+
+| | C1 (truth never simulated) | C2 (truth simulated) | C3 (truth leaked) |
+|---|---|---|---|
+| np | +0.077 [+0.006, +0.162], n 16 | **−0.082 [−0.155, −0.010]**, n 46 | +0.056 [−0.016, +0.136], n 33 |
+| pub | +0.062 [+0.005, +0.122], n 71 | **+0.046 [+0.012, +0.082]**, n 235 | +0.014 [−0.039, +0.068], n 94 |
+
+- **Reading.** The pub gain is general: it shows up in C1, whose truths were never simulated. It is not the
+  leak, which moved C3 by an insignificant amount. On the np pool the treatment fails the preregistered gate
+  (np_mrr ≥ +0.02). np C2 loses even though its truths have simulated spectra. One candidate mechanism is that
+  the truths' same-formula database decoys also got simulated spectra, so the model learns simulation-shaped
+  evidence for them, which competes with real timsTOF spectra. Another is that at 0.49 similarity the
+  simulations teach the forward model's own timsTOF errors. With n 46 the np C2 cell is borderline.
+- **C3-clean treatment** (`v12_inv_sim2`, sim v2, 12316–12318, 12323). In-training at step 7182: np_mrr 0.169
+  (control 0.158, +0.011), pub_mrr 0.330 (+0.029), val_mrr 0.768 (+0.027), val_hard_mrr 0.679 (+0.027). By
+  class, test conditioning, against control:
+
+| | C1 | C2 | C3 |
+|---|---|---|---|
+| np | +0.015 [−0.020, +0.048] | −0.051 [−0.125, +0.021] | **+0.091 [+0.010, +0.184]** |
+| pub | **+0.083 [+0.026, +0.146]** | +0.031 [−0.004, +0.067] | +0.008 [−0.043, +0.059] |
+
+- **Verdict: fails the preregistered gate** (np_mrr +0.011 < +0.02). With the leak removed, np C3 gains
+  genuinely: these truths were never simulated, so the effect is the regime, not the answer. np C2 still leans
+  negative. The inverse model passes about 5–10 % of a gain through to stage 2 (fold release: +0.27 inverse,
+  +0.017 stage 2), so the expected stage-2 effect is about +0.001 to +0.003, not worth the 1.5 GPU-hour
+  full-chain rescore. Closed. Simulation would need sim-pretraining followed by real-only fine-tuning, gated
+  on np C2, and a forward model whose timsTOF fidelity is better than 0.49.
+- **In-training query eval, now about 3 s.** `JointScorer` (`casmi.inverse.score`) prepares everything that
+  does not depend on the weights once: cross peaks, annotations and blocks, collated once and replayed from
+  disk (`casmi.evalcache.Replay`). Its tower and cross-head calls are compiled once with static shapes.
+  `QueryEval` (`casmi.inverse.train`) keeps a scorer per list. On np + pub (50k candidates, 256 MiB molecule
+  cache): preparation 3.4 s, first call 13.7 s (compile and collate), later calls 3.3–4.6 s, where each
+  per-epoch eval used to take about 3 minutes. Replays reproduce the first call exactly. Against the old
+  eager path, the mean |diff| is 6e-3 on scores of scale 10–35 (bf16 blocking). Evals are back to every epoch.
+- Operational notes: the first control OOMed in its first in-training eval (12278; fixed with a 256 MiB molecule
+  cache there). The first treatment hit a NameError from that fix (12283). Both runs evaluated only at the end
+  (`eval_every_epochs` 7) to save the then 3 minutes per eval; with `JointScorer`, evals run every epoch.
+
+**Nested readout → stage 2** (bias report item 1; `casmi.studies.nested_audit`, 12263–12273,
+`data/tmp/v12/nested/`). Each outer fold's training queries get readout features from readouts that never saw
+that fold. A fold-g query's readout trains on the folds outside {f, g}. Stage 2 is W1's recipe through the
+unchanged `fit_oof`.
+
+| arm | headline (obscurity 1, default mix) | difference |
+|---|---|---|
+| production `ranked_v3frag_g_s2` | 0.5415 | |
+| standard, recomputed | 0.5410 | −0.0004 [−0.0039, +0.0030] vs production |
+| nested | 0.5418 | +0.0008 [−0.0037, +0.0051] vs standard |
+
+- The standard arm reproduces production: the same readout fold sizes, `a` values and OOF MRR, with features
+  equal to within 1.8e-4 (GPU `index_add_`).
+- Over the mix_sweep grid, nested is never significantly worse. It leads slightly at obscurity 0 (+0.006);
+  removing a leak cannot raise the score, so that lead is fit variance.
+- **The readout's stacking leak does not inflate the headline.**
+- Not nested, and remaining residuals: stage-1 OOF → guided references → pool; the shortlist; query weights
+  computed over all folds; and design selection on the eval.
+
+**Track A: np release in the forward model; the offline gain does not transfer** (`data/tmp/v12/fwdnp/`,
+`data/tmp/v12/transfer/`). Five fold models `v2_npf{0..4}` were trained (np folds other than k released, boost
+20, culled at 5.8–7.0k steps). Each np query is scored by the model that held it out, and pub by `v2_npf0`.
+Within-shortlist OOF weighted MRR:
+
+| | fwd-v2 | np release |
+|---|---|---|
+| np readout (248) | 0.321 | **0.426** |
+| np `fwd_ll` | 0.245 | 0.299 |
+| pub readout (1339) | 0.369 | 0.346 |
+| pub `fwd_ll` | 0.329 | 0.315 |
+
+- **The np gain is analog transfer.** Unweighted readout gain by the truth's nearest released np structure
+  (Morgan Tanimoto): < 0.4 +0.013 (114), 0.4–0.6 +0.032, 0.6–0.8 +0.078, ≥ 0.8 +0.126 (26).
+- **Retracted (2026-10-10): the "test" rows below are the visible placeholder test,** i.e. 400 enveda-180
+  training structures (`kaggle/kernel/casmi_submit.py` `is_placeholder`; `docs/DESIGN.md`), not the hidden test.
+  The eval's own e180 queries give 0.415. The hidden test's analog density is unknown and cannot be measured
+  locally (`data/tmp/v12/shift/report.txt`). If the hidden test and the np examples are a random split of one
+  Enveda collection, np leave-one-out (nearest-neighbour Tanimoto median 0.437) is the right stand-in and the
+  np-fold eval (0.432) is not optimistic. Kept for the record: per molecule, the max entropy similarity of its spectra to np-example
+  spectra (fragments below precursor − 1.6, 0.01 Da):
+
+  | | median | ≥ 0.5 | ≥ 0.7 |
+  |---|---|---|---|
+  | held-out np query → other folds (200) | 0.589 | 69 % | 30 % |
+  | test molecule → all 250 np examples | 0.380 | 21 % | 3 % |
+  | test molecule → other test molecules | 0.489 | 47 % | 10 % |
+
+- (Void with the above.) Reweighted to the placeholder's distribution of that similarity, the np readout gain is −0.008 [−0.050, +0.036]
+  (unweighted +0.042; ESS 111). The `fwd_ll` gain is +0.012 [−0.038, +0.063]. Queries with no close analog
+  (similarity < 0.3, n 20) lose −0.115.
+- ~~This explains the np-release record.~~ Unsupported (placeholder). `npv_s2` gained +0.017 offline and scored
+  0.442 against 0.466 on the leaderboard; that drop stands, its cause is unknown.
+- **Stage 2** (W1's bag recipe with the np-release forward evidence; 8 jittered fits paired with W1's bag; the
+  control refit of W1's fit 0 with today's code reproduces 0.5415 exactly).
+  - Headline at the old mix: 0.5518 against W1's 0.5406 (+0.011). Single-fit sd 0.0038.
+  - The gain is all C3: at obscurity 1 and non-NP share 0.22 it is −0.012 at C3 0.10, +0.009 at C3 0.39 and
+    +0.024 at C3 0.60.
+  - **Posterior judge: −0.000 [−0.017, +0.016], P > 0 0.49.** That fails the +0.008 bar even before the
+    transfer correction, which only lowers it. **Closed.**
+- ~~Rule: judge np-trained interventions on np queries reweighted to the test's analog distribution.~~ Withdrawn
+  with the placeholder finding; arms are judged by the unweighted posterior judge.
+
+**Track D: stage 2 trained on the refit composition** (`data/tmp/v12/fwdnp/`, RUN=mixD, judge 12353). W1's bag
+with `--class-mix C1=0.2 C2=0.61 C3=0.19 --non-np-share 0.28`; the control refit of W1's fit 0 reproduced 0.5415
+exactly. Headline at the old mix 0.524 (8-fit mean; W1 0.541). Posterior judge vs W1's bag: +0.002 [−0.013,
++0.015], P > 0 0.60. Predicted +0.005 to +0.010, adopt at ≥ +0.008: not adopted. The training mix moves score
+between C2 and C3 at close to an even rate under the posterior.
+
+**Track C': transductive analogs** (`casmi.transductive`, `data/tmp/v12/tana/`, 12360–12365). Each query's
+other same-fold queries, pseudo-labelled by W1's OOF top 1 (softmax p1 at T 0.7; non-NP labels for 22 %), act as
+an analog library (entropy similarity as in `test_internal_maxsim`); five `tana_*` features join W1's stage 2.
+Pairs where B's library analogs hold A's truth were excluded (553), else B's pseudo-label could have seen A's
+truth. Leak checks clean; pseudo-label precision tracks confidence (0.13 at p1 ≤ 0.2 to 0.83 above 0.8).
+- Headline 0.5402 vs 0.5406, −0.0004 [−0.0048, +0.0035]. Posterior judge −0.001 [−0.005, +0.002], P > 0 0.25.
+  Reweighted to the placeholder's analog similarity (void, see Track A): np +0.003 [−0.007, +0.012] (ESS 60), pub −0.000. Not adopted.
+- Mechanism: the most spectrally similar other query is rarely a structural analog even with true labels (mean
+  truth-truth Tanimoto 0.13–0.19; ≥ 0.6 in 0–7 % of pairs; pub at similarity > 0.7 the exception, 64 queries).
+  (The "test internal similarity" that motivated it was the placeholder's, i.e. e180's.)
+- Side finding: by design (`casmi.analogs.main`, leave-one-out) other eval queries' C2/C3 truths stay in the eval
+  analog library (2,780 analog hits on withheld-class molecules), so W1's `ana_*` features see the eval's
+  congener series. Whether that is optimistic depends on the hidden test's analog density, which is unknown.
+
+**Track B E0: in-sample readout ceiling** (`data/tmp/v12/fwd/e0.py`, 12342). The listwise readout fit and scored
+in sample on fwd-v2's frozen per-peak densities: hidden 32 / 20 epochs gives readout np 0.335, pub 0.369; hidden
+256 / 60 epochs np 0.327, pub 0.370 (OOF 0.321 / 0.369). Even memorising, the readout cannot rank better: the
+densities hold no more ranking information. Track B (a readout or ranking head over the same forward
+features) is closed; any forward gain has to change the densities themselves.
+
+**Test-vs-eval shift and a posterior loss budget** (`data/tmp/v12/shift/report.txt`). No local test exists (see the
+Track A retraction), so np stood in for the test's source. Cross-fitted np-vs-pub classifiers reach AUC 0.64
+(neutral features) to 0.92 (with popularity, W1 confidence, spectral shape); the top separators are truth
+popularity and the instrument. Reweighting pub to look like np does not fit the LB better: log evidence 39.2
+unweighted, 39.3–39.9 neutral, 36.5–38.0 with popularity or confidence; rank correlation over the pipeline
+systems 0.81 vs 0.76–0.81. Every variant keeps the same residuals (W1 about 0.025 under its LB, npv_s2 about
+0.025 over). No reweighting adopted.
+
+W1's loss in LB points at the posterior-mean composition (obscurity-1 components; W1 0.453 there):
+
+| Z | C2 rank 2–25 | C2 > 25 in shortlist | C2 cut/absent | C3 absent | C3 cut | C3 rank 2–25 | C3 > 25 | C1 | U |
+|---|---|---|---|---|---|---|---|---|---|
+| 0.296 | 0.077 | 0.037 | 0.004 | 0.036 | 0.005 | 0.039 | 0.022 | 0.022 | 0.009 |
+
+Z and C3 have posterior correlation −0.91, so their split is not identified; Z is "found by no tested system",
+not a ceiling. `lb_calibration`'s `query_weights` pools cell shares across pools: at obscurity 1 its C2
+component is 95.6 % pub (C3 63 %), not half and half.
+
+**W1's errors: formula is solved, isomers are not** (`casmi.studies.loss_budget errors`, `data/tmp/v12/budget/errors.log`;
+headline weights, W1 0.5406). The truth's formula is the shortlist's top formula for 99 % (C1), 98 % (C2) and
+100 % (C3) of shortlisted truths; within its formula the truth's RR is 0.85 / 0.71 / 0.36 among a median of
+about 450 isomers. Of the 0.459 headline loss, 0.107 is absent truths (pub C3 0.102) and 0.016 cut; of the 0.337
+lost to outranked truths, 0.325 goes to same-formula winners. Removing same-formula competitors above the truth
+would gain +0.285 (C2 +0.107, C3 +0.155); removing more popular ones only +0.079 (C2 +0.020). The largest winner
+band is structurally unlike the truth (Tanimoto < 0.4: 412 queries, loss 0.164, 90 % of their RR lost), so many
+losses are not near-isomer subtleties.
+
+**Which evidence separates the truth from its isomers?** (`data/tmp/v12/budget/evidence.py`, W1's guided shortlist,
+np + pub, unweighted). The truth's RR@25 among its same-formula shortlist rows, per component alone vs W1:
+
+| | W1 | joint_mean | inv_mean | fwd_ll | fwd_readout | ana_wmean | literature |
+|---|---|---|---|---|---|---|---|
+| np C2 (113) | 0.831 | 0.155 | 0.072 | 0.215 | 0.284 | 0.440 | 0.847 |
+| pub C2 (769) | 0.765 | 0.260 | 0.195 | 0.283 | 0.330 | 0.289 | 0.391 |
+| np C3 (95) | 0.459 | 0.094 | 0.071 | 0.191 | 0.295 | 0.402 | – |
+| pub C3 (434) | 0.428 | 0.266 | 0.197 | 0.318 | 0.374 | 0.275 | – |
+
+- No spectral model alone ranks the truth well among its isomers (RR 0.07–0.37 against about 450 isomers); W1's
+  combination is far above every component, and for C2 most of it is popularity (literature alone 0.39–0.85).
+  C3 has no popularity and sits at 0.43–0.46, barely above the best single spectral score (readout 0.30–0.37,
+  analogs 0.40 on np).
+- Where W1 ranks a same-formula isomer above the truth (728 queries; best-scored truth row vs top wrong row), each
+  component alone prefers the truth in 27–50 % of them, and at least one spectral component does in 74–86 %:
+  the components disagree, and no single one is reliably right. The winner is a database structure in 87–95 %.
+- Reading: the binding limit is spectral isomer discrimination itself (single-model isomer RR about 0.2–0.37),
+  not stage 2's combination (E0 and the stage-2 ties) or formula (solved). Gains need either a better or a more
+  independent spectral scorer, or for C3, the truth generated at all (pub C3 23 % absent).
+
+**Relabel audit** (`data/tmp/v12/relabel/audit.py`). `is_true` recomputed on the whole guided eval pool with today's
+metric key: 8 rows disagree, all newly true, in 2 queries (pub C2 767 and 1711, whose truth rows date from the
+pre-stereo-free key); no truth lost and no C3 truth newly present. Negligible (0.1 % of pub C2); labels kept.
+
+**Repair reach: how close are the truths we never generate?** (`casmi.studies.repair_reach`, `data/tmp/v12/reach/`).
+Against W1's top 20 non-truth candidates (Morgan r2 Tanimoto; shortest path in the `EDITS` vocabulary, meeting in
+the middle; RDKit MCS change counts). Only pub C3 has a real missing share: 23.4 % (137 of 585; np C3 1 %, pub C2
+1.2 %, others 0).
+- Missing pub C3: the formula is right on the top-1 candidate 90 % of the time; median Tanimoto 0.43 to the top 1
+  and 0.64 to the nearest of the top 20. Edit-vocabulary distance 1 for 12.4 % (all moves, from a top-11
+  candidate, median rank 3), 2 for 6.6 %, 3–4 for 4.4 %. MCS distance ≤ 4 atom/bond changes for 42 %; two thirds of
+  those need operations outside the vocabulary (halogen moves, rewiring an attachment, ring-position isomers, sugar
+  ring forms).
+- Lost C3 (generated, ranked > 25; n = 92) are closer still (edit distance ≤ 2 for 63 %), so ranking, not
+  generation, is the larger C3 loss.
+- Upper bounds on the test (unreachable share 0.30 × eval reach × 0.41, pub C3's MRR when present): moves from W1's
+  top 10 ≈ +0.015, vocabulary up to 2 edits ≈ +0.023, generic 1–2 mapped edits ≤ +0.05. Eval's missing truths are
+  database structures with close relatives held out; the test's unreachable share also holds truly novel ones, so
+  these are optimistic.
+- Guided generation already applies the moves, but only to database seeds chosen by an older ranker, never to W1's
+  own top candidates.
+
+**Same-formula losses: representation or intensity?** (`casmi.studies.isomer_peaks`, `data/tmp/v12/isomer/`). The
+analysis covers W1's lost same-formula pairs (truth T vs winner R, 719 np + pub) and won pairs as a control
+(838). Each peak is classed by whether fwd-v2's own items (`item_table`/`match_peaks`, same tolerance) can
+reach it from T, from R, or from both. The matcher reproduces the model's reach on 100 % of peaks.
+
+| | lost | won |
+|---|---|---|
+| weighted mass explained by both with identical ion formulas | 69.7 % | 76.2 % |
+| T-only / R-only mass | 0.7 % / 1.4 % | 0.6 % / 0.7 % |
+| neither | 26.9 % | 21.1 % |
+| pairs with < 5 % non-identical mass | 80 % | 86 % |
+| `fwd_ll` prefers T | 38.5 % | 61.1 % |
+
+- **Isomers share formula-level support in wins and losses alike.** The forward model separates them through
+  densities on shared peaks, and losses are a density failure there. Drivers of the losses: shared-peak density
+  38 %, the noise gate 13 %, minor R-only H-shift peaks 10 %. In 38.5 % the forward model already prefers the
+  truth, and stage 2's other evidence overrides it.
+- **Consequences.**
+  - Richer formula-level ion chemistry (`docs/shared-actions-plan.md` P2) would rarely add discriminating
+    support; the untested part is structure-specific ions in the unexplained 21–27 % of mass.
+  - The lever is how structure maps to intensity in the test regime (Track A's mechanism), plus calibration of
+    H-shift items and the noise gate.
+
+**LB calibration refit with W0 and W1** (`casmi.studies.lb_calibration`, 14 LB scores including pnov 0.074 and
+g_bag8 0.484; `data/tmp/v12/judge_check.log`). Posterior mean (5/50/95 %):
+
+| C1 | C1n | C2 | C2n | U | C3 | Z | obscurity |
+|---|---|---|---|---|---|---|---|
+| 0.131 (0/0.15/0.25) | 0.009 | 0.275 (0.10/0.25/0.45) | 0.098 | 0.055 | **0.136 (0.05/0.15/0.25)** | **0.296 (0.15/0.30/0.40)** | 0.89 |
+
+- Generation-reachable C3 is about a third of the 0.39 the headline assumes. About 30 % of the test is
+  unreachable by any of our systems (Z). Over reachable mass the mix is about C1 0.20, C2 family 0.61, C3 0.19,
+  and the non-member share is about 0.28 (headline 0.22).
+- The fit is not perfect. npv_s2 scored 0.442 on the LB, yet the posterior predicts it +0.010 over W1
+  (0.484). The `--model-sd` 0.02 absorbs differences of that size, so posterior predictions below about
+  ±0.01 are within model error.
+
+**Posterior judge** (`casmi.studies.arm_rr`, `lb_calibration --boot`, `data/tmp/v12/judge.sh`). Any ranked
+table becomes per-query expected RRs (`<arm>` and `<arm>_clr`). Its predicted hidden score and its
+paired difference to a reference are then averaged over the posterior. With `--boot`, every draw also
+resamples the eval queries within (pool, class) cells, shared across systems. Checks:
+- W1's bag reproduces the stored `g_bag8` RRs exactly.
+- W1's single fit vs its bag: +0.000 [−0.002, +0.002].
+- env-prior novel bag vs W1: +0.002 [−0.003, +0.006], P > 0 0.71.
+
+Paired effects of about 0.004 resolve. This judge decides Tracks A and D (`docs/history/v12-plan.md`).
+
+### v10: plan, red team, and the first two submissions pre-registered (2026-10-08)
+
+Four analyses (`data/tmp/v10_{loss,arch,eval}/`, `data/tmp/v10_diag/`) and a red team of the plan built on
+them (`data/tmp/v10_redteam/`) give [v10 plan](docs/history/v10-plan.md). Findings that change direction:
+
+- **The current ranker's list-scaling forecast is modest.** The stage-2 reduced-data curve
+  (`v10_arch/curve.log`: -0.020 at half the lists, -0.063/-0.082 at a quarter) shrinks by about 0.38x per
+  doubling. Extrapolating that pattern suggests about +0.012 from unlimited similar lists, conditional on
+  this model, its features and the extrapolation. Fixed rounds and unrenormalised weights confound the
+  small-data fits; this is not a universal upper bound. The in-pool loss (0.15 of hidden MRR at ranks 2-25,
+  mostly same-formula isomers) motivates testing new evidence.
+- **The C3/Z split of the loss budget is not identified.** Posterior corr(C3, Z) = -0.91. Only C3 + Z = 0.47 of
+  the hidden test (5-95 %: 0.35-0.60) is identified.
+- **"Generated first" is not a composition probe.** 91-99 % of eval C1/C2 truths are themselves guided or
+  generated products, so that order predicts 0.379 on the LB. The probe has to put products in no database
+  first (`casmi.submit --mode novel-first`, `casmi.rank.KNOWN`).
+- **A list factory from corpus structures with spectra rebuilds library-coverage bias #1** unless folds are
+  cluster-split, relatives above 0.7 Tanimoto are masked, and C3 relative similarity is matched to the
+  reference. It is demoted to a pilot under those rules.
+- **A transductive series prior is missing.** np truths are each other's best analogs for 21-23 % of np C2/C3
+  queries. It is being tested offline on np (W2).
+
+**W1: guided generation, production boosters.** `data/models/ranker_v3frag_g_s2`: one stage-2 fit on the guided
+pool (`data/tmp/v10_g/fit.sh`, omni code; headline 0.5415, identical to the bag's fit 0 in the rankfold chain).
+Overlay `casmi-overlay-v10-guided`: inverse v3_frag, stage 1 `ranker_v3_frag_hn_nosid`, guided stage 1
+`ranker_v3_frag_hn_nosid_g`, forward v2, readout `readout_fwd_v2_g.pt`. Guided rows carry no library features
+in the eval chain but get them in the kernel. That is not a mismatch: 223 of 3.77M new rows have library
+spectra.
+
+- **Pre-registered LB prediction:** 0.467 (5-95 % 0.401-0.529), against 0.458 for the unguided bag (g_bag8 in
+  `v10_redteam/cal_probe.log`).
+- Kernel time about 175 min.
+- Hidden-like rehearsal (mlq 12124): 58.2 min locally (43.2 for v6n), 15.9 GiB peak, 398 rows, the same 3
+  unreadable queries with only the fallback. The metric's `score()` accepts the file.
+- Submitted as kernel `casmi-submit-v10-guided` (`data/tmp/v10_submit/submit.sh`).
+- **Observed LB: 0.484**, submission `56972319`, recorded by the existing watcher at 2026-10-09
+  01:23:43 UTC. Residual to the preregistered prediction is +0.017, inside its interval.
+  A read-only Kaggle API check at 01:34 UTC listed this score first, ahead of 0.481; this is a
+  timestamped public-board observation, not hidden-score evidence. The candidate-prior comparison
+  retains its pre-result frozen calibration and does not condition on this new score.
+
+**W0: novel-first probe.** Overlay `casmi-overlay-v10-novel-first`: the same models, with products in no
+database or library above the rest, each group in stage-2 order.
+
+- **Pre-registered LB prediction:** 0.135 (5-95 % 0.03-0.26). Offline: np C3 0.72, pub C3 0.51, np C1 0.19,
+  np C2 0.13, pub C2 0.02, e180 0.004.
+- **Decision, fixed beforehand:**
+  - Below about 0.07: the novel slice is mostly not reachable by one-edit generation (or the pipeline fails on
+    it). Ordering and evidence (W2, W3) come first, and generation beyond one edit is deferred.
+  - Above about 0.2: generation (more guided seeds, a learned generator) comes first.
+  - It does not separate an unreachable Z from a pipeline failure.
+
+**W2: transductive series prior, not adopted** (`data/tmp/v10_series/`). For each candidate, its similarity to the
+other queries' stage-1 top-20 in the same batch (np one batch of 250, pub 4 of 375; Morgan r2, softmax posteriors
+of the out-of-fold stage-1 score). Five features: max to top 1, max to top 5, best posterior-weighted mean,
+summed excess similarity, and the summed posterior of the same structure. No labels are read. C3 truths kept in
+other queries' lists are dropped, since at test they are in no database.
+
+- Paired against `ranked_v3frag_g_s2`, 4 jittered fits each: +0.0021 (90 % -0.0023..+0.0062, p 0.79).
+  Calibrated: +0.002 (5-95 % -0.001..+0.004). A tie.
+- **The np gain is not series evidence.** The same fold boosters score np at 0.7047 with series features
+  computed against a pub batch, 0.7054 with them zeroed, and 0.7038 with the real ones. Batch size from 50 to
+  250 changes nothing.
+- The decisive-pair signal is slightly positive on np and negative on pub C1/C2. The within-query AUC (0.65-0.75)
+  is mostly natural-product likeness, which stage 2 already reads. A post-hoc rank_score + lambda * series_emax
+  helps unweighted np by about 0.01, but importance-weighted only +0.0005. The signal sits in popular,
+  well-covered queries.
+- Series-seeded guided generation (on paper): no np C3 truth and about 0.3 % of pub C3 truths are one edit from
+  another query's top 10 and missing from the guided pool. Not built.
+
+Decision: no adoption and no submission. The module (`casmi.series`) was removed.
+
+<a id="record-w3-diagnostics"></a>
+
+**W3: tested same-formula feature diagnostics** (`data/tmp/v10_iso/`). The lost
+queries are those with the truth in the stage-2 shortlist but not at rank 1. There are 737 of them on np and
+pub, carrying 0.243 of the calibrated loss (0.172 at ranks 2-25). The truth's median rank is 4, so beating only
+stage 2's top-1 rival recovers at most 0.050.
+
+- **By relation to the rival:**
+  - 97 % share the truth's formula.
+  - Same Murcko scaffold with a substituent moved: loss 0.070.
+  - Near-isomer on another scaffold: 0.054.
+  - Related skeleton: 0.065.
+  - Different skeleton: 0.036.
+  - Sugar or acyl position: 0.009.
+- **Fragmentation evidence has no signal.**
+  - Bond-cut fragments (up to 2-3 cuts) of truth and rival reach the same peaks: their fragment masses overlap
+    with Jaccard 0.8-0.9.
+  - A MAGMa-style cut penalty prefers the truth in 46 % of won and 46 % of lost pairs.
+- **Library spectra separate them only weakly.** Library spectra of the wrong isomer match the query at a
+  median of 0.75, against 0.85 for true references (AUC 0.62, or 0.61-0.70 for the same adduct and energy).
+- **Combining spectra differently does not help.** Only 8 % of lost pairs have any single spectrum that
+  favours the truth. Re-aggregating fwd-v2 across spectra (per-spectrum z-scores, rank votes, per polarity)
+  does not beat `fwd_ll`.
+- Fragmentation-tree consistency and a joint multi-spectrum likelihood were therefore not built.
+- **What stage 2 follows:** the rival leads on `fwd_readout` (0.73 of the loss-weighted pairs), `fwd_ll` 0.70,
+  `ana_max` 0.65 and the prior 0.60. It is more often in PubChem (88 % against the truth's 45 %) and in the
+  library (32 % against 6 %).
+
+**Environment prior** (`casmi.envprior`, omni worktree). It scores how typical a candidate's unhashed Morgan
+radius-2 environments are in 466k COCONUT/LOTUS structures against 575k PubChem-only ones, with each structure
+left out of its own counts. Columns: `env_ratio`, `env_np`, `env_np_min` and `env_seen`.
+
+| arm, 8 paired jittered fits | headline mean | calibrated diff (SE) | at C3 share 0.1 / 0.55 |
+|---|---|---|---|
+| baseline bag | 0.5404 | - | - |
+| + env prior | 0.5463, all 8 paired diffs positive | +0.0065 (0.0030) | +0.0003 / +0.0147 |
+| + env prior, novel candidates only | 0.5440 | +0.0025 (0.0031) | +0.0007 / +0.0049 |
+
+- Per cell: np C3 +0.043 (SE 0.017), pub C3 +0.019 (0.005), pub C1/C2 -0.007/-0.005, e180 C2 -0.014 (0.007).
+- Cost: a 25 MB asset, about 30 s at test.
+
+Decision: not adopted. The gain is half the bar, it exists only if C3 is large, and it costs about 2 SE on e180
+C2. It stays as an input for W5 or a C3-gated arm, depending on W0.
+
+**Scope correction at continuation (2026-10-08).** These diagnostics show weak discrimination by the tested
+bond-cut mass sets, cut penalties, reference similarities and forward-score aggregations. They do not prove
+that the raw spectra lack useful intensity, rearrangement or joint-spectrum information, or that every
+fragmentation-tree model would fail. The prior is unadopted on its measured gain and stress-cell cost;
+new spectral evidence remains an open hypothesis. The reduced-data curve's +0.012 extrapolation similarly
+models the present ranker/features, rather than bounding every possible list factory or learned ranker.
+
+<a id="record-w8-reachability"></a>
+
+**W8: generation beyond one edit, not built** (`data/tmp/v10_gen/`, `RESULTS.txt`). Covers all 682 np and pub
+C3 queries on the guided pool, with calibrated C3 weights (obscurity 0.75); a calibrated gain is
+0.293 x C3 weight x reciprocal rank.
+
+- **Present: 0.770 of the C3 weight.** In-pool RR 0.367 (weighted MRR 0.283). Truths produced only by guided
+  generation have RR 0.44; those whose guided seed similarity is 0.5 or less, about 0.31.
+  **The C3 loss is mostly ranking, not reach.**
+- **Missed: 0.230.**
+  - 1 edit from a database seed that was not selected: 0.071, all pub. That seed's rank in its window under
+    the current references: 20 or better 0.001, 50 or better 0.011, 200 or better 0.034.
+  - Reachable 1-2 edits from the stage-2 top 100 or the selected seeds: 0.052. Only 0.015 of that is not also 1
+    edit from a database seed.
+  - 2 edits from any database structure: 0.107, but its seed is in the window's top 20 for only 0.032.
+  - Beyond all of these: 0.119. Their median Tanimoto to the best top-100 candidate is 0.63.
+- **Best case, perfect selection and no rivals:**
+  - (a) more or better 1-edit seeds: +0.008 (realistically +0.003-0.004);
+  - (b) a 2-step edit search: +0.006 (+0.004 for roots in the top 20);
+  - everything within two edits: +0.012.
+- **Cost of the extra candidates.** Guided generation cost -0.008 calibrated on C2 for its 3.77M rows. (b) adds
+  about 10k products per query from 5 roots, about 7x guided generation, and +2-3 h of T4 inverse scoring.
+  Intermediates sit at the wrong mass, so the spectrum cannot steer a beam.
+- **A learned generator.** It is the only route to the 0.119 beyond two edits. If it found every missed truth
+  it would be worth about +0.025 (0.293 x 0.23 x RR, with RR about 0.31 there). It waits for W0.
+
+Decision: no further generation work on the eval's C3. The lever is ranking the 77 % of C3 truths that are
+already in the pool (RR 0.37): the novel/known decision (W6) and novel-candidate evidence.
+
+### v11 ranking evidence probes: preregistration (2026-10-09)
+
+Following W1's 0.484 public result and the user's instruction to proceed fully, test two economical
+ranking-evidence paths. Neither changes W1 or submits a new kernel. New model selection uses pub
+outcomes; NP/e180 outcomes remain reserved for validation gates. Historical upstream W1 models used
+NP labels, so cached-input diagnostics are conditional frozen-pipeline evidence, not an untouched-NP
+pipeline test. All stages use normal-priority mlq, maxParallelRuns 2, at most ten minutes for these probes.
+
+**Conditional peak-shape and matched-ion CE information.** Reuse W1's cached per-peak densities, observed
+intensities and four baseline prediction arrays. Primary shape statistic is negative Jensen-Shannon
+divergence between normalized raw observed intensities and the unit-noise-floor forward density proxy,
+normalized separately over each spectrum's retained observed peaks. A separately fixed CE statistic
+compares observed versus predicted log intensity changes of mutually unique matched ions across distinct
+singleton energies within the same query/library/domain/adduct. These are observed-support density
+surrogates, not calibrated predicted intensities or complete spectrum likelihoods. The current readout
+is additive and does not expose spectrum/CE identity; previous B2 feature-block runs also used additive
+pooling. Earlier W3 likelihood, z-score, vote and polarity aggregations are controls, not new discoveries.
+
+Before execution, fix each primary's cost-control gate: original-world lost same-formula pair weighted
+concordance >=0.60, 90% lower bound >0.50, improvement >=0.05 over both incumbent fwd_readout and fixed
+within-formula permutation with positive paired-bootstrap lower bounds, plus covered pub conditional
+oracle headroom H_pub >=0.025. Score-swap headroom uses exact expected MRR@25 and identical score multisets;
+all 1,500 pub queries, including missing truths, remain in the denominator. Frozen historical composition
+and full metadata importance weights are reused without conditioning on W1/W0 results. Both hypotheses
+are reported separately; neither's passing is adoption evidence. Protocol/code:
+`data/tmp/v11_intensity/{PROTOCOL.md,probe.py}`. No new neural inference or training in this phase.
+
+**Measured spectral decision: stop both arms before ranking fits.** Initial feature pass mlq 12255
+completed in about seven seconds, then stopped at reporting on a NumPy-index/Polars interface error.
+The completed feature table was retained; mlq 12257 reconstructed baseline parity, rechecked all input
+metadata and peak-layout assertions, reused those features, and completed reporting in 2.36 s.
+No neural inference, GPU training or density-feature recomputation was performed. Independent result
+review found no measurement defect requiring recomputation.
+
+| Original-world lost same-formula pair diagnostic | Intensity-shape JS | Matched-ion CE residual |
+|---|---:|---:|
+| Available pairs / effective size | 626 / 131.6 | 57 / 22.5 |
+| Weighted truth concordance | 0.45853 | 0.33594 |
+| 90% query-bootstrap interval | [0.39323, 0.52383] | [0.21475, 0.49537] |
+| Fixed permutation concordance | 0.46719 | 0.43916 |
+| Covered PUB-conditional swap-oracle H_pub | 0.22342 | 0.01832 |
+
+Both concordance/permutation gates fail. The CE covered headroom also misses 0.025; this number is
+specific to the prescribed truth/rival score swap, not a universal ceiling for CE-based reranking.
+Intensity-shape beats fwd_readout on these *selected incumbent errors* (0.45853 versus 0.26614), but
+fails against permutation; that difference is not evidence of overall ranking improvement. Cleared-world
+concordances 0.46407 / 0.41655 also fail. Shape has 1,336 available pairs overall, 710 won/tied and 164
+queries without a pair; all 1,500 PUB queries remain in headroom denominators. Features, pairs, oracle RR,
+coverage, frozen report and post-run provenance supplement are in `data/tmp/v11_intensity/`.
+
+Conclusion applies to these fixed observed-support density surrogates. It does not establish that raw
+spectra, rearrangement modeling or other intensity objectives lack discriminative information. Cached
+upstream models historically used NP training; the result is conditional PUB diagnostic evidence, not
+an independent NP-held-out pipeline validation. No quality fits, adoption or submission from either arm.
+
+**Seed-controlled chemistry contrast.** First measure PUB-only oracle headroom within retained exact
+(qid, guided seed, edit, product formula) groups, before and after requiring seed/product generic Murcko
+family equality. Preserve incumbent score slots and all other candidates. Stop before any corpus build
+unless H_pub >=0.025. If it passes, test preregistered radius-3 gained-minus-lost environment contrast
+against fixed global-count and within-group permutation controls, using the frozen W3 PubChem background,
+full metric-key eval leave-out and own-record subtraction. Require concordance >=0.62 and increment >=0.05
+with positive 90% lower bounds over both controls before proposing fresh ranking fits. Protocol:
+`data/tmp/v10_edit/next_probe.md` and its pre-execution authorization amendment. Database frequency remains
+a surrogate, not biological validity. No extra enumeration or unrestricted background expansion.
+
+**Measured chemistry decision: stop before background construction.** Exact score-slot oracle
+PUB-conditional headroom was +0.01672 before family filtering and **+0.01463** after it, below
+the preregistered +0.025 gate (corrected composition: +0.01371). Filtering reduced truth-containing
+query/route groups from 873 to 831. This rejects this constrained contrast's available headroom;
+it does not establish that natural-product chemistry priors in general cannot help. Job 12254's
+successful attempt used 17.24 seconds of script time after a formula-identity preflight correction;
+no background corpus construction, ranking fit or submission followed. Artifacts:
+`data/tmp/v10_edit/chem_oracle/{report.json,manifest.json}`.
+
+**Frozen-density learned residual: preregistered separate experiment.** Following the explicit
+continuation instruction, compare a width-32 spectrum-attention residual against a near-matched
+additive spectrum-token control, with unchanged W1 scores as external loss/ranking anchors.
+Both use complete PUB candidate lists, the original five-fold query assignment and fixed 20 epochs;
+no shortlist sampling, coefficient sweep, epoch selection or new density inference. First full
+paired fit must improve W1 and beat the additive control before extending to four paired anchors.
+The four-pair compute gate is mean PUB-conditional gain >=0.016, at least three positive pairs,
+increment over control >=0.005 with positive 90% paired-query lower bound and no clear C1/C2 harm.
+These are conditional screens: cached upstream anchors have second-order cross-fold dependence,
+so passing would still require properly nested upstream validation before adoption. Historical
+critics already used spectrum attention/residual scoring; this tests a smaller frozen-density
+head on complete real lists. Protocol: `data/tmp/v11_set/PROTOCOL.md`. Layout job 12258 completed
+in 6.56 seconds wall time; paired training job 12259 has normal priority, exclusive queue admission
+and a hard 29-minute cap. No production replacement or submission is implied by this screen.
+
+**Measured learned-residual decision: stop after the first complete pair.** All five folds of both
+heads completed the fixed 20 epochs, covering all 1,500 PUB queries and 746,319 candidate rows.
+Conditional frozen historical-composition points: W1 0.410139, additive 0.401930, attention 0.398780.
+Attention minus W1 is **-0.011360**, with fixed-composition paired-query 90% interval
+[-0.017192, -0.006204]; additive minus W1 is -0.008209. Attention minus additive is -0.003151
+([-0.007326, +0.001101]). Original-world C1/C2 differences are -0.02418/-0.03266; C3 gains +0.00825.
+Both initial extension conditions fail. No remaining three pairs, NP/e180 outcome inspection,
+production change or submission. This is one conditional pair, not an eight-pair nested estimate;
+its failure rejects this implemented residual recipe rather than spectrum interactions generally.
+
+Operationally, job 12259 stopped twice at BF16 spectrum-order checks before any quality report.
+An eager FP32 check on the retained full fold found max error 1.53e-5 versus BF16 0.125; evaluation
+was amended to FP32 before MRR inspection, with architecture/optimization fixed. The successful
+attempt reused trained additive folds 0–2 and regenerated all their predictions, then completed the
+remaining folds in **58.03 seconds** script time, peak tensor allocation **2.41 GiB**. Earlier attempts
+were about 34 seconds each; only the first lost fold had to be retrained because its initial guard
+preceded checkpoint saving. All final order checks pass (max 1.91e-5), checkpoints load strictly,
+and zero-residual incumbent RR parity is exact. Parent code, manifests and logs are retained;
+future complete models persist before evaluation checks. Artifacts: `data/tmp/v11_set/fit0/` and
+`data/tmp/v11_set/PROTOCOL.md`. No repeated density inference, unrelated-job changes or submission.
+
+### v10 W6: query novelty classifier, exploratory results and continuation audit (2026-10-08)
+
+Existing completed results in `data/tmp/v10_novel/e7.log` compare a query-level LightGBM classifier and a
+known/novel nest mixture on the guided shortlist. Features pool score shape, source-score gaps, counts,
+top-candidate similarity and per-peak fit surrogates. The mixture preserves within-nest order. These are
+historical exploratory results, not a new independent validation at continuation.
+
+| stage-2 input | np+pub AUC (weighted) | fixed mixture vs classifier-free nest mixture, calibrated diff (query SE) | cross-fitted mixture vs same control |
+|---|---|---|---|
+| single fit | 0.815 (0.799) | +0.0078 (0.0056) | +0.0085 (0.0048) |
+| bag of 8 | 0.813 (0.789) | +0.0057 (0.0057) | +0.0027 (0.0066) |
+| environment-prior bag | 0.818 (0.779) | +0.0028 (0.0062) | -0.0040 (0.0071) |
+
+Against the weaker novel-constant control, fixed-mixture gains appeared to be +0.0186 / +0.0157 / +0.0182.
+Classifier-free nest normalization explains much of that difference. Its own gains over the raw incumbent
+were about +0.011 for the single and bag inputs. Adding it to the environment arm loses on np/pub C3;
+complementarity is not established. The earlier all-feature AUC 0.850 fell to 0.810 after popularity/routes
+were removed; the experimental module excludes those fragile predictors.
+
+The 106-query hard-C3 slice means nearest **COCONUT/LOTUS seed** Tanimoto below 0.6, not nearest structure in
+all databases. Fixed-mixture unweighted RR differences on it were +0.027 / +0.027 / -0.008 against the weaker
+control. The PubChem-inclusive distance gate remains unmeasured.
+
+**Validation limits.** Historical fitting and fusion selection used np labels. Globally OOF stage-2 inputs
+do not make stacked OOF evaluation independent: other-fold source scores can depend on outer-test labels.
+Valid stacking needs nested source-model fitting and inner-only calibration. The three input arms are not
+eight paired classifier/baseline refits. Query SEs omit fit variation, composition uncertainty and selection
+over the explored arms. The harness also omitted one empty-shortlist pub C2 query and renormalized available
+weights, slightly overstating absolute scores. Calibration uses the fixed posterior mean composition.
+
+**Decision: not adopted or submitted.** Incremental evidence against the stronger control is below the
++0.013 bar, and the frozen-np/nested/adoption protocol has not been met. This does not establish that query
+novelty detection cannot help. Reusable experimental code remains in `.worktrees/omni/src/casmi/novelty.py`.
+Continuation fixes remove zero-weight excluded pools from LightGBM datasets, preserve missing evidence,
+validate counts/peak bounds, and require an explicit stage-2 query-fold map so subset queries cannot silently
+change folds. New classifier defaults use pub/e180; saved historical models are unchanged and need refitting
+before use. **Validation completed:** mlq 12139 passed 25 tests; 12141 reproduced all six saved fixed-mixture
+RR arrays exactly (2,749 queries, including all 250 np; 1,371,319 finite candidate rows per arm). Corrected
+single-arm features matched the historical values within 1e-12 with no infinities. Local feature computation
+took 8.4 s; this is not a T4 end-to-end timing. Ruff also passed. Detailed evidence:
+`data/tmp/v10_novel/HANDOFF_REPORT.md` and `handoff_audit.json` in that directory.
+
+**Calibration provenance clarified.** The fixed composition above comes from `v10_eval/cal_heldout.log`:
+it holds out only the npv_s2 LB result, uses 102 np queries plus pub/e180, and omits the e7/v2base cleared-score
+extras. The fixed obscurity 0.75 approximates its posterior mean; it does not average over the joint
+composition/obscurity posterior. These limitations do not alter the decision against deploying W6. The
+continuation reconstructs and retains the frozen posterior for the new candidate-prior comparison, with
+corrected cleared-score handling reported as a separate sensitivity rather than selected on the new result.
+
+### v10 W0 leaderboard probe outcome (2026-10-09)
+
+Original submission 56972386 (novel candidates first) completed with public score **0.074**;
+read-only API confirmation is retained in `data/tmp/v10_submit/submissions-final-20261009.csv`.
+The preregistered prediction was 0.135, with 5–95% range [0.03, 0.26]; below 0.07 would defer
+learned generation, above 0.20 would prioritize it. This result is just above the lower threshold,
+so neither preregistered trigger fires. It provides little positive evidence for prioritizing an
+expensive learned generator, and does not prove that novel identification is unreachable. W1's
+guided submission 56972319 scored 0.484, versus preregistered 0.467 [0.401, 0.529], and was first
+on the public leaderboard at the 01:34 UTC check. No duplicate submissions were made. Neither
+new score was assimilated into the frozen candidate-prior comparison's calibration posterior.
+
+### v10 candidate edit/site database-frequency prior: four-pair screen rejected (2026-10-09)
+
+The guided pool already contains 77% of weighted C3 truths, but their conditional RR is about 0.37.
+This experiment adds edit identity and radius-1/radius-2 reaction-site evidence to the existing ranker,
+estimated from variation recorded in COCONUT/LOTUS. Database membership is a surrogate: neither absence
+nor presence establishes biological validity. All eval truth metric keys are excluded as seeds and
+products; candidate-local own-route counts are removed, and NP-only evidence is cleared in the
+corresponding counterfactual world. Guided and retained NP routes are scored separately.
+
+**Preparation and comparison completed.** mlq 12140 enumerated all 30,000 sampled canonical seeds
+in 1,290 s, within its 29-minute cap. The retained corpus contains 464,693 natural-product records after
+leave-out. Counts cover 7,039,360 products, including 62,869 recorded products (0.893%), with 38 edit,
+160,093 radius-1 and 1,262,234 radius-2 cells. Metric-key checking removed 33 additional truth aliases
+missed by canonical-SMILES exclusion. Chemistry/feature checks passed 19 tests in mlq 12146.
+Scoring (mlq 12143) completed in 460 s for all 1,371,319 shortlist candidates: 426,422 rows have
+NP-route edit/site scores and 694,566 have guided-route scores. The saved score table is reused
+by the cached comparison; no enumeration or scoring rerun is scheduled.
+Common feature preparation (mlq 12152) took 7.6 s. The sparsity audit finds 791,022 singleton
+radius-2 cells out of 1,262,234, and 1,200,718 cells with at most ten products. Most raw site ratios
+thus have little support; the prior uses the predeclared hierarchical shrinkage. Applicability counts
+are saved separately for true rows and rivals in `score_coverage.csv`, with cell counts in `prior_density.csv`.
+
+The ranking comparison is preregistered as exact matched production stage-2 fits on the full guided
+shortlist: cache common features once, then four paired fits with identical forward-score jitter.
+The unjittered baseline reuses W1's saved fold models for OOF prediction after comparison with the
+immutable deployed source and input provenance; the three jittered baselines are newly fitted.
+Saved-model held-out-fold inference (mlq 12153) completed in 7.1 s, checking 141 ordered features,
+five 600-round models and seed 0; full re-lifted score parity is additionally required at aggregation.
+Each stage was capped at 29 minutes at normal queue priority.
+All seven fresh training fits completed in 184.3–213.3 s each (1,372 fit-seconds total).
+After the initial timings, remaining fresh fits used a tighter 10-minute cap; aggregation and
+reporting are capped at five minutes. Raw predictions, RR arrays and experimental fold models are retained.
+Fit predictions are retained. The remaining four pairs were not run because the screen failed.
+Before any target ranking results, define that screen as the mean of the four individual paired-fit
+gains, each averaged over the frozen historical joint posterior, at least +0.008,
+at least three of four positive fixed-composition paired changes, and no statistically clear np/pub
+harm. This is a compute-allocation gate, not the +0.013 adoption bar; conflicting evidence needs
+inspection before extending the experiment. The bag-of-four gain is reported separately and cannot
+replace this screen statistic.
+Report the frozen joint composition/obscurity posterior, corrected cleared-score sensitivity,
+pool/class changes, query uncertainty and paired fit variation separately. Historical production
+OOF training includes np, so np results remain conditional OOF evidence; adoption still requires
+the validation protocol above. No submission or production integration has been made.
+
+**Measured decision: reject this arm; no extension, adoption or submission.** Full baseline reconstruction
+matched both historical score worlds exactly (maximum absolute error 0). The frozen historical posterior
+mean of the four individual paired-fit gains is **+0.002974**, with fit SD 0.001205; all four are positive,
+but the predeclared +0.008 compute-extension threshold is missed. Corrected cleared-score calibration
+sensitivity gives +0.002854. These posteriors were frozen before the new W1 leaderboard result.
+The bag-of-four posterior gain is approximately zero (−0.000005), and is a separate diagnostic.
+
+At fixed composition and obscurity 0.75, mean individual-fit gain is +0.002986, with paired query-bootstrap
+SE 0.004023 and 90% interval [−0.003602, +0.009620]. This query uncertainty differs from fit variation
+and calibration uncertainty. Original-world cell changes reveal the tradeoff:
+
+| Cell | Mean paired RR change | 90% query-bootstrap interval |
+|---|---:|---:|
+| np C1 | −0.02690 | [−0.06563, +0.00982] |
+| np C2 | −0.01885 | [−0.03771, −0.00054] |
+| np C3 | +0.05619 | [+0.02176, +0.09241] |
+| pub C1 | −0.01890 | [−0.03429, −0.00540] |
+| pub C2 | −0.01680 | [−0.03152, −0.00317] |
+| pub C3 | +0.02383 | [+0.01131, +0.03670] |
+
+C3-share stress tests give −0.006286 at share 0.10 and +0.015300 at share 0.55. Among the 544
+queries with C3 truth present, weighted conditional RR improves **0.36688 → 0.41480** (+0.04793,
+90% interval [+0.02673, +0.06950]); weighted presence remains 0.76965. The 106-query nearest
+COCONUT/LOTUS similarity <0.6 subset gains +0.03135, with interval [−0.00417, +0.07121]. This
+subset does not satisfy the protocol's nearest-any-database hard-C3 gate. Conditional NP OOF results
+are not a new untouched NP selection test. The gains support investigating candidate ranking evidence,
+but do not establish this prior as a generally beneficial production change.
+
+**Posthoc novel-slot information control (mlq 12198, 3.1 s wall / 1.7 s pipeline).** From saved predictions only, preserve
+every incumbent known-candidate score and the incumbent novel-score slots, then reorder novel identities
+using the experimental model. All query score multisets and known-candidate scores match exactly;
+RR is unchanged for all 1,408 original-world / 1,396 cleared-world queries where every truth candidate
+is known. The 165 / 175 mixed known/novel-truth queries are audited separately and lack that guarantee.
+All 2,750 queries, including missing-shortlist zeros and e180, are retained. Independent code review
+caught and corrected an inner join that would have omitted e180 before execution.
+
+The control's frozen historical mean individual-fit gain is +0.002715 (fit SD 0.000181), corrected
+calibration sensitivity +0.002515, and bag gain +0.002316. Fixed-composition mean gain is +0.002754,
+90% paired query interval [−0.000240, +0.005899]. C3 in-pool RR improves only 0.36688 → 0.37904
+(+0.01217, interval [−0.00117, +0.02537]), versus +0.04793 for unrestricted experimental predictions.
+Most of the original C3 gain disappears under incumbent-slot constraints, suggesting that group-score
+changes matter. The constraint can also reintroduce incumbent score ties, so it does not isolate a sole
+causal mechanism. Preserved-slot reordering retains a small signal without establishing an adoption-worthy gain. This exploratory control
+used no additional fitting or leaderboard conditioning, does not reopen the rejected original arm,
+and cannot substitute for independent adoption validation. No further training pairs are warranted.
+Saved report: `data/tmp/v10_edit/controls/novel_slots_report.json`.
+
+Artifacts: `data/tmp/v10_edit/prior/`, runtime source/input manifests, `summary_bag4.json`, paired RR arrays,
+and build log in `data/tmp/v10_edit/`; `target_report_bag4.json` and frozen calibration reconstruction
+in `data/tmp/v10_handoff/calibration/`. Aggregate and reports completed within their five-minute caps.
+
+### V7 review and the v9 changes (2026-10-07, analysis and engineering)
+
+A five-agent review of v7 (diagnostics, code audit, data strategy, architecture, systems; outputs in
+`data/tmp/v9_{diag,audit,data,arch,sys}/`) and the [v9 plan](docs/history/v9-plan.md) it led to. No run yet.
+
+- **The training lists bind, not the architecture.** v7's simulated lists were an easier task than real ones:
+
+  | | Simulated | Real |
+  |---|---|---|
+  | NP-database share of the top 20 | 0 | 0.40-0.67 |
+  | Median Tanimoto to the truth | 0.23 | 0.48 |
+  | Novel-truth share | 0.07-0.10 | 0.43 np, 0.26 pub |
+
+  A simulated novel truth was the hub of its competitors (the generated table holds at most 32 products a
+  structure, all of them made from it). Only 3.2k of the 25k COCONUT/LOTUS structures were rank-fold owners.
+- **Ceilings (oracle replacements on val_v7).** Same-formula, same-nest rivals hold +0.153, mostly the
+  dissimilar ones (Tanimoto below 0.5); near-isomers +0.035. The nest decision +0.089, but no score reaches
+  the AUC (0.85 or more) a gain needs; v7's nest AUC is 0.66-0.75. Further fusion of the existing scores:
+  -0.0035. The critic's whole value is there by step 500, and checkpoint-to-checkpoint noise is about two
+  thirds of it.
+- **Audit.** `post` is miscalibrated: its effective critic weight is 6-8 against the fused optimum 0.5. The
+  summed score's spread grows with the spectrum count (3 nats at one, 15-20 at five or six) under one set of
+  head scales. Real decoys drawn by 1 / (rank + 10) put high-prior decoys in the lists twice as often as
+  low ones, so the loss learnt against the prior. The nest's inclusive value over its best 10 differs
+  between training lists (20) and evaluation lists (150). No leakage. 2.5% of lists are dropped by the batch
+  shape; 30 val truths beyond rank 150 make val slightly optimistic.
+- **Systems.** v7 ran at 1.3-2.2 steps/s, loader ceiling about 2.85. `frag_mlp`'s first layer is half the
+  step's FLOPs. Peak memory 27.3 GiB.
+
+The v9 changes, each tested on CPU (critic, omni and forward suites: 86 passed):
+
+- **Fold rf2** (`casmi.omni.fold np_fraction=0.5`): 10,712 of 21,425 NP structures and 15% of the rest,
+  46,961 in all; the likelihood keeps 216,275. Forward init `runs/forward/v2_rf2` (job 12032, v2's recipe):
+  auto-culled at step 4,165, EMA val_ll best -1.449 (v2_rf: -1.400 with 22% more structures), explained
+  0.642.
+- **Owner weights** `--np-factor 8`: NP 23% of owners, 68% of the weight; effective owners 19.5k.
+- **Realistic nests** (`casmi.critic.realism`): first built as importance weights on the draw, then redesigned
+  twice; see "Realistic simulated lists" below for the version the runs use.
+- **Novel share 0.4 per epoch**; the score divided by n_spec ** beta (beta learned from 0.5); 1-6 spectra in
+  the val queries' proportions; the sampled-softmax correction on real lists (Poisson inclusion
+  probabilities, within 0.007 of a Monte Carlo of the draw); whole-nest inclusive values.
+- **Systems.** `frag_mlp`'s formula block composed with `formula_lin` and its molecule block applied per
+  molecule (exact: 2e-6, gradients 5e-5 relative; A/B bench queued as 12037). Final evaluation without the
+  full-shortlist streams; gradient statistics every 200 steps. With statistics every 200 and three warmups
+  each, v7's capture coordination would have kept the ordinary step eager until step 400: the statistics
+  step now also takes the first steps until it is warm.
+
+### fwd-v3 fragment attention: throughput and the evaluation failure (2026-10-07)
+
+`casmi.forward.fragset` (`model.frag_layers=2`). The first bench gave 830 ms a step, 9x fwd-v2's 92 ms:
+flex attention's backward accumulates a captured bias's gradient by one atomic add per score element into
+the few (head, relation) entries a tile reads. Copies of the bias table indexed by the low 6 bits of both
+the query and key index (4,096 copies) bring it to 408 ms (peak 20 GiB); the flex backward is about 110 ms
+of that per layer. The full run (12035) then failed at its step-0 evaluation: Inductor cannot lower the
+no-grad flex attention whose score_mod reads the copies (a computed buffer: "convert FlexibleLayout to
+FixedLayout first"). Without autograd the bias is now read from its table. Requeued as 12038, gated on the
+CUDA fragment-set tests (with a no-grad compiled case).
+
+- **Attempts 2-3 (12038, 12043) failed the same way.** Neither the bias copies nor the value tensor were the cause
+  (`v.contiguous()` did nothing). Torch 2.14's flex lowering builds the score_mod and mask_mod subgraphs before it
+  realises their captured buffers, so a capture that is an elementwise expression over an unrealised reduction or
+  scan inlines that expression, and the template then finds the reduction's buffer with a flexible layout. Two
+  captures were such: the atom count (two bit sums added, then cast) and the run index (a cumsum minus one, then
+  cast). Training hides it: flex's backward saves the captures, which makes them graph outputs, which Inductor
+  realises as they are lowered. Fix: `fragset.runs` starts the cumsum at 0 and `atom_counts` is one int32
+  reduction, so every capture is a materialised buffer. A no-grad compile test over an in-graph context fails on
+  the old code and passes on the new (9 fragment-set tests). Bench (12057): eval 96 ms a batch against 32 ms
+  without the fragment layers, train step about 430 ms against 91 ms. Attempt 4 queued as 12065.
+- **Attempt 4 (12065): trained, no gain; dropped.** Autoculled at step 6,216 of 8,910 (no metric improved over 8
+  evaluations). Best EMA `val_ll` -1.3725 against fwd-v2's -1.3730 (both at about step 6,300), `val_explained`
+  0.6447 against 0.6420: a tie in likelihood at 4.7x the step cost (430 against 91 ms). The guided-chain
+  evaluation (`data/tmp/v8/eval_fwd3.sh`) is not run: stage 2 reads the likelihood, which did not move. Which
+  fragment of a molecule keeps the charge is not what fwd-v2 is missing, or two layers over relation codes
+  cannot learn it.
+- **G2 (`frag_mlp` factoring) bench (12037):** step 95.5 / 91.6 ms (old, two benches) against 92.7 / 89.0 ms,
+  peak 13.20 against 12.59 GiB. A 3% speed-up; kept, since it is exact.
+
+### Realistic simulated lists: what differs is the owners (2026-10-07, analysis)
+
+`casmi.critic.realism`, three versions. Measured against the real training lists' top 150 (`train_lists_v7`,
+np and pub: 1,000 lists). Total variation (TV) is between 10-bin histograms of the Tanimoto to the truth
+(Morgan radius 2, 2048 bits).
+
+- **v1, importance weights on the draw.** Weighted medians matched (0.36-0.61 against 0.38-0.62), but a red
+  team found the draw barely moved (TV up to 0.59). A sampled-softmax correction undoes a proposal's weights in
+  expectation anyway, so realism has to live in the pools.
+- **v2, pools by similarity quota.** Novel pool: every generated product of the owner's formula, whoever it
+  was made for. Novel nests stayed far: drawn median 0.21 against 0.50-0.55, TV 0.56. Known nest: 0.26 against
+  0.18-0.22, TV 0.33.
+- **Diagnosis.** The generated table is the generator itself run per structure as a class-3 query. For the
+  real lists' own truths it reproduces their lists' generated candidates:
+
+  | 293 real known truths | median | >= 0.5 | TV against their lists |
+  |---|---|---|---|
+  | class-3 table, top 32 | 0.542 | 0.56 | 0.083 |
+  | class-2 run (the truth's own seeds kept), top 64 | 0.596 | 0.63 | 0.084 |
+  | real lists' generated candidates | 0.554 | 0.59 | |
+
+  So class-2 generation for known truths is not needed (not built). What differs is the owners:
+
+  | | real truths | simulated owners (by weight) |
+  |---|---|---|
+  | in COCONUT or LOTUS | 0.995 | 0.528 |
+  | close products (Tanimoto >= 0.5, of 32), median | 22-32 | 0 overall, 13 for members |
+
+  Non-member owners have almost no close products (drawn median 0.19). Members whose truth the generator
+  regenerates were already close to real (novel/novel TV 0.11). Other structures' products of the formula,
+  which filled the far owners' pools, are a quarter as similar.
+- **v3 (the runs').**
+  - Novel nest: the owner's own products of its formula, all of them. Other formulas' products are taken by
+    quota at the real nests' 4-5%.
+  - Known nest: drawn by quota per formula cell, at the real other-formula share (27% for a known truth, 18%
+    for a novel one), and per similarity bin. Candidates are the owner's mined, hard and near-mass decoys and
+    its formula's database structures; the last fill the far bins the others lack.
+  - Owners weighted to the real truths' regime: the density ratio over (membership x close-product bin, 10
+    cells). The natural products' share of the weight goes from 0.528 to 0.996; effective owners from 28.9k
+    to 9.6k.
+
+  TV, regime-weighted, known / novel truth:
+
+  | nest, formula | v3 |
+  |---|---|
+  | known, same | 0.067 / 0.102 |
+  | known, other | 0.008 / 0.027 |
+  | novel, same | 0.064 / 0.113 |
+  | novel, other | 0.43 / 0.33 (1-2 products for 1k owners) |
+
+  The novel-other cell is 4-5% of a real novel nest and about 1% of a simulated one. The table holds
+  other-formula products only where the owner's formula has fewer than 32.
+- **Runs.** v9_a (regime weights) against v9_c (v9's weights, 28.9k effective owners) asks whether the
+  regime match is worth a third of the owners; v9_b keeps v7's data with v9's head.
+- **Red team of v3.** Owners were drawn without replacement, so the regime weights' ~10k owners ran out and
+  the rest of an epoch came from owners weighted near zero: now drawn with replacement (a repeat is a new
+  list). Nest sizes and per-list makeup were not matched, only pooled shares.
+- **v4 (v9_d's), templates.** Each simulated owner takes a real list of its kind of truth and regime cell
+  as its template: that list's nest sizes and its (nest, formula, similarity bin) counts are the quotas. The
+  novel nest draws from the generated table extended with a far sample (`casmi.data.generated --far 128`:
+  128 of the formula's other products per regenerated NP owner, 1.15M rows behind the base's 3.5M, which
+  the table's readers range as before). TV per list (not pooled), known / novel truth:
+
+  | nest, formula | v4 | share >= 0.5, simulated / real |
+  |---|---|---|
+  | known, same | 0.073 / 0.149 | 0.24 / 0.29, 0.22 / 0.33 |
+  | known, other | 0.021 / 0.025 | ~0 |
+  | novel, same | 0.219 / 0.221 | 0.30 / 0.48, 0.30 / 0.43 |
+  | novel, other | 0.273 / 0.196 | ~0 |
+
+  Templates fill 84% (other-formula novel groups 4-8%: few such products exist). Nest size quartiles are
+  close to real except the known nest for a known truth (median 41 against 70); log(novel / known)
+  quartiles [-0.71, 0.39, 1.5] against [-0.99, 0.01, 1.25]. The remaining gap: too few close novel
+  products. Log `data/tmp/v9/realism4.log`; run v9_d (12077) queued after it.
+- **v9_a restart.** Its first attempt OOMed at step 1,590 (a game held 2.7 GiB of the GPU). The retry
+  refused to resume, since the far table changed the batch shapes (3,635 against 3,636 chunks), and is
+  requeued fresh (12078); the old checkpoint is in `runs/critic/v9_a_oom1590`.
+- **Both OOMed at the step-2,000 evaluation** (v9_d 12077, v9_a 12078), the first to rank by the likelihood
+  view too: the trainer holds 23.5 GiB (a 20 GiB graph pool) and the desktop 4.8 GiB of the 32, and the
+  evaluation's eager first call held the critic's encoding of the whole batch (`EvalPass.enc`) while the
+  likelihood view ran over that same batch (3,635 chunks, against training's 692 for it). `OnePass` now
+  reduces the likelihood view to its row before encoding: the two never coexist, and the scores are the
+  same. Not enough: resumed (12102), v9_d OOMed again at step 2,000, in the encoding. The cause is the
+  pass's first call, which is eager (compilations, and a whole batch's working set outside any graph's
+  pool): taken beside the step's graph it needs ~4 GiB that is not there. LITE passes took theirs at step 0,
+  before the step's graph; the likelihood pass first runs at step 2,000, and after a resume every pass does.
+  Now every evaluation pass takes its eager call on one pool batch before training starts, and evaluations
+  only capture into the step's pool (which LITE did at steps 500-1,500 without trouble). Requeued: v9_d
+  12110, v9_a 12111, from steps 1,765 and 1,730. A stale test (`list_posterior` without the counts v9's head
+  needs) is fixed; critic suites 104 passed.
+
+### v9_d: realism v4 through the critic (2026-10-08)
+
+`runs/critic/v9_d` (`data/tmp/v9/run_d.sh`): v9's changes with realism v4 pools (templates, far sample) and
+the regime weights; 4,000 steps, final EMA weights, resumed at step 1,765 after the evaluation OOMs above.
+2.6-3.0 steps/s, 24.3 GiB. In-run, `val_v7` (102 np, 400 pub):
+
+| | v7 | v9_d |
+|---|---|---|
+| fused, gain over constant, np / pub | +0.019 / +0.026 | +0.032 / +0.026 |
+| pooled gain over constant | +0.0225 (0.0082) | +0.0292 (0.0095) |
+| standalone np / pub | 0.275 / 0.322 | 0.357 / 0.338 |
+| memorisation gap np / pub | 0.44 / 0.29 | 0.31 / 0.31 |
+| truth NLL ratio to the forward checkpoint np / pub | 1.048 / 1.020 | 1.064 / 1.037 |
+| another query's spectra (np) | 0.014 | 0.023 |
+
+Paired on the production scorer's outputs (`data/tmp/v9/paired.py`, which reproduces v7's fused 0.6974 /
+0.6281): standalone **+0.045 (SE 0.022)** pooled (np +0.073, 0.039; pub +0.018, 0.020); fused **+0.0067
+(SE 0.0084)** (np +0.013, pub +0.000). Over the run the pooled fused gain went 0.011, 0.014, 0.009 (step
+2,000), 0.029.
+
+- Realistic lists make a better critic on its own (about 2 SE), mostly on np C2.
+- The fusion barely moves: what the critic newly gets right, the deployed stage-2 score mostly already had.
+  The critic's value is its disagreement with stage 2, which the training lists do not target.
+- The likelihood view degrades a little more than v7's.
+
+**v9_a** (12111, v3 pools, otherwise the same; resumed at 1,730): pooled fused gain over constant +0.0159
+(0.0085), standalone np 0.306 / pub 0.340. Paired (`paired.py`, pooled, SE):
+
+| | standalone | fused |
+|---|---|---|
+| v9_a - v7 (v9's head, weights and other changes; v3 pools) | +0.017 (0.021) | -0.006 (0.010) |
+| **v9_d - v9_a (realism v4 alone)** | **+0.028 (0.014)**, np +0.057 (0.023) | +0.013 (0.008) |
+| v9_d - v7 | +0.045 (0.022) | +0.007 (0.008) |
+
+Decision: realism v4 is the part of v9 that helps (2.0 SE standalone, 2.5 on np; 1.5 fused), and is kept.
+v9's other changes do not separate from v7. Neither v9 run separates from v7 on the fused decision metric,
+so nothing is adopted for stage 2 yet. The next lever is the critic's disagreement with stage 2, not its
+standalone accuracy.
+
+### Spectrum-guided C3 generation through stage 2 (2026-10-07)
+
+`casmi.generate.guided` (rankfold worktree): per query and guided edit, the 20 database structures of the
+edit's mass window (any source, PubChem included) most similar to the query's top stage-1 candidates are
+seeded, and their products enter the pool (`data/eval_v2g/pool.parquet`). The chain `data/tmp/guided/chain.sh`
+rescores the new rows, then refits stage 1, the shortlist, fwd-v2 dump, readout and 8 jittered stage-2 fits.
+C3 eval queries drop seeds that exist only because the truth is known (`c3_seed_exclusions`), as the
+NP-seeded generator does. The references are the query's own stage-1 candidates, not the truth.
+
+| | readout chain (`data/eval_v2`) | guided pool (`data/eval_v2g`) |
+|---|---|---|
+| C3 candidate recall, np / pub | 0.866 / 0.624 | 0.990 / 0.766 |
+| stage 1 headline | 0.4705 | 0.4888 |
+| stage 2, mean of 8 jittered fits (sd) | 0.5217 | 0.5404 (0.0017) |
+| stage 2 bag of 8, paired (`val2_pool.log`) | 0.5225 | 0.5406, **+0.018** (90 % +0.000..+0.034, p 0.95) |
+
+- The gain is all C3. np C3 weighted MRR goes from 0.207 to 0.296, and pub C3 from 0.130 to 0.195. The
+  extra candidates cost np C2 0.879 -> 0.852 and pub C2 0.681 -> 0.667.
+- The earlier `val1.log`/`val2.log` in `data/tmp/guided` are invalid. They joined against the default pool,
+  which drops the guided rows, and showed a tie. `val2_pool.log` passes `--pool data/eval_v2g/pool.parquet`;
+  the baseline's missing rows count as unranked.
+- It is the largest offline stage-2 gain since the readout. It is still not on the LB, and three offline
+  gains in a row have failed to reach it. The kernel would need guided generation after stage 1, then
+  rescoring and a second stage-1 pass; its kernel time is not measured yet.
+
+Decision: adopt into the v8 system, and submit when it is assembled.
+
+**Kernel integration (2026-10-07, engineering, CPU).** `casmi.submit.ranker_scores` runs the guided pass
+between stage 1 and stage 2 when guided stage-1 boosters are staged (`data/models/ranker_g`,
+`build_assets.py --ranker-guided`). It picks references from stage 1, generates products, merges them as
+`casmi.eval.pool --guided` does, scores only the new rows and reruns the guided stage-1 ranker on the
+grown pool. CPU tests: 265 passed. On the 400-query placeholder test (5.6M pool rows, 4 loaded cores),
+guided generation took 698 s and gave 362k new rows (+6.5%). Seed selection was 670 s of that, almost all
+fingerprinting; ordering queries by mass cut it from 948 s with identical products. Estimated Kaggle cost
+is about +60 min, about 175 min in total. k and refs barely change it: every structure in the window is
+fingerprinted whatever their values. Before a submission: fit the stage-2 boosters on the guided pool
+(one model; the +0.018 headline is a bag of 8 jittered fits, and a single fit gave 0.5415) and a
+`run.sh` rehearsal. Logs: `data/tmp/guided_kernel/`.
+
+### V7 full run (12001, 2026-10-07)
+
+`runs/critic/v7_a`: the posterior/nest recipe of `omni/src/casmi/critic/seven.py`, 4,000 steps from
+`v2_rf`, final EMA weights (nothing selected), evaluated on `val_v7` (102 np, 400 pub held-out top-150
+lists). It ran at 1.3-2.2 steps/s and 27.3 GiB. The end-of-run Triton `CompiledKernel.__del__` errors are
+ignored worker teardown messages. Production `casmi.critic.score` reproduces the run's fused numbers exactly
+(np 0.6974, pub 0.6281 with pooled a 0.75, b 0.5). It leaves 87 of 74,902 list rows unscored.
+
+Strict class-mix MRR@25 (paired SE):
+
+| | np | pub |
+|---|---|---|
+| deployed stage 2 | 0.6418 | 0.5913 |
+| + novel constant (cross-fit) | 0.6784 | 0.6021 |
+| **fused, gain over constant (cross-fit, decision metric)** | **+0.019 (0.015)** | **+0.026 (0.006)** |
+| pooled gain over constant | +0.0225 (0.0082) | |
+| posterior output (`post`) | 0.5878 | 0.5808 |
+| standalone score | 0.2752 | 0.3216 |
+| standalone minus v6 | -0.068 (0.026) | -0.004 (0.013) |
+| standalone minus readout2 | +0.004 (0.039) | -0.024 (0.018) |
+
+- **The fusion adds evidence.** The pooled gain over the novel constant is about 2.7 SE. The np gain
+  alone is not significant. By class, np C1 loses 0.049 and C3 gains 0.066. Over the evaluations at
+  steps 500, 1000, 2000, 3000 and 4000, the pooled gain was 0.018, 0.019, 0.016, 0.008 and 0.0225.
+- **The posterior objective fails.** `post` falls below the deployed score it is built on, from
+  0.636 to 0.588 on np. The nest's novel/known AUC is 0.737, below the deployed gap's 0.831. Without
+  the nest, `post` is 0.576. The value is only in `b * z(score)`.
+- **Real episodes are memorised.** The np training-owner versus held-out MRR gap grows monotonically,
+  from 0.07 to 0.44 (pub: 0.01 to 0.29).
+- **Likelihood degrades.** The truth NLL ratio to the forward checkpoint is np 1.048, pub 1.020.
+- **Controls.** Another query's spectra give 0.014 and permuted intensities 0.154. Removing context
+  gives 0.264 (near the main 0.275), the blind towers 0.045, and `enveda-180` library tokens 0.276.
+- This run does not test the retrieval-repair arm in [v7 plan](docs/history/v7-plan.md); recall was not measured.
+
+Decision: v7's fused score is a stage-2 candidate on fused-constant evidence. Adoption still needs the
+plan's OOF-ranker headline comparison with v6n and `v3frag_s2`, and the folds 2-4 confirmation. Its
+`post`/nest head should not be deployed. No submission.
+
+### V7 capture coordination repair (2026-10-07)
+
+The failed V7 check (11993) combined a retained training CUDA graph pool with the statistics
+variant's later eager warmup. Each variant required three warmup calls independently; with statistics
+scheduled every 50 steps, the ordinary graph captured around step 4 while statistics still warmed
+at steps 50 and 100. The traceback entered the eager path with 17.22 GiB already in private pools.
+This scheduling mismatch explains the failure; the exact old failing global step was not logged.
+
+Repair in `omni/src/casmi/critic/seven_train.py` (relative to the worktree): both variants finish their
+configured warmups before either captures. Ordinary training now captures at step 101 and statistics
+at step 150, sharing the first captured variant's pool. The coordination also handles statistics
+capturing first, disabled statistics and disabled capture. OOM errors now print the exact global step,
+variant, phase, call counts and allocated/reserved memory. Model, batch shapes, losses, precision,
+statistics cadence and optimizer schedule are unchanged; only capture readiness is coordinated.
+
+Regression tests cover the real 50-step statistics schedule, reversed capture order, disabled variants
+and OOM diagnostics. CPU tests: 22 passed, one CUDA test skipped; Ruff passed. CUDA test job **12000**
+includes `test_critic_seven.py` and `test_critic_one.py`, including actual graph-pool equality and
+captured-versus-eager evaluation parity. Full run **12001** depends on successful completion of 12000:
+4,000 steps, original evaluation schedule, final EMA checkpoint in `runs/critic/v7_a`, then production
+checkpoint loading/scoring on the held-out top-150 lists and finite-output/key-coverage verification.
+No reduced training run is used as quality evidence. Both jobs require exclusive GPU admission and
+priority 1 to resolve this user-requested operational failure ahead of queued background experiments;
+no running job was preempted.
+
+Launch: `data/tmp/v7/run_full.sh`. Logs: `train_v7_a.log`, `score_v7_a.log`; successful completion writes
+`data/tmp/v7/completion.json`. These jobs belong to the persistent mlq daemon, independently of the
+agent session. At queue time, full-shape memory readiness and training quality remain unverified;
+CPU scheduling regressions alone do not establish either. No V7 adoption or submission is concluded.
+
+### The v6n submission failed on the hidden test (2026-10-08)
+
+Submission 56924226 (`casmi-submit-v3frag-v6n-s2` version 2): "Your notebook generated a submission file
+with incorrect format", total bytes 0 (scored submissions show the rerun's file, about 616 KB). The commit
+run behaved: it recognised the placeholder in 5 s and wrote the sample. The companion full run on Kaggle's
+T4 (`casmi-full-v3frag-v6n-s2`, `CASMI_FULL=1`) completed the pipeline on the placeholder in 2.0 h (pool
+7 min, inverse 70, analogs 15, ranking 12, forward 6, critic 5), 400 rows. So the rerun on the hidden test
+left no file. The only code it ran that `npv_s2` (scored 0.442) did not is the placeholder check, which
+raises on a null peak list or m/z. That is the likeliest cause; the rerun's log is never shown, so it is
+not confirmed.
+
+Fixes (a new overlay dataset version, kernel version 3):
+- The placeholder check never runs in the scoring rerun (`KAGGLE_IS_COMPETITION_RERUN`) and is null-safe.
+- `casmi.data.test_set` queries hold only readable spectra (a spectrum of an adduct outside the
+  vocabulary stopped stage 1).
+- `casmi.submit` writes atomically, after `check_submission` against the metric's rejection rules
+  (columns, ids, repeats, values pandas reads as missing, 1-25 guesses).
+- If the pipeline raises, the kernel writes a valid file whose every answer is CCO: a failure then
+  scores 0 instead of failing as a format error.
+
+Rehearsal (12074) on a hidden-like test (`data/tmp/kaggle_dry/make_hidden.py`: NP examples and 150
+enveda-180 molecules, the ten test adducts, 1,873 spectra; an adduct outside the vocabulary, an empty
+spectrum, a null collision energy, a null peak list and a null m/z): 43.2 min, 14.4 GiB peak, 398 rows (3
+with only the fallback, the unreadable ones). The competition metric's own `score()` (`metric_score.py`)
+accepts it and the fallback file; the 9,707 unique guesses all pass its RDKit calls.
+
+**Result: resubmission 56964234 scored LB 0.434** (2026-10-08). The pipeline ran on the hidden test (a failure
+would score 0). That is below the estimate of 0.46 (80 % 0.44-0.48), but within the public LB's noise (sd 0.040),
+so it is not a gross failure. The critic score on novel candidates did not show on the LB; v3frag_s2 scored 0.466,
+npv 0.442 and s2_readout 0.458.
+
+### Operational run and submission audit (2026-10-07)
+
+Kaggle's authenticated submission history confirms `v3frag_npv_s2` (56897735) completed with
+public MRR 0.442; the best submitted reference remains `v3frag_s2` (56816780), 0.466.
+
+- V7: mlq 11993 (`casmi-v7-check`) passed two captured-step CUDA tests, completed evaluation at
+  step 0, then failed with CUDA OOM during the training call. The requested check was 300 steps;
+  no trained checkpoint or completed scoring artifact exists. Its initial metrics are initialization
+  diagnostics, not training evidence. Read-only review identifies delayed statistics warmup as the
+  strongest explanation: the main step captures after three ordinary calls, while statistics calls
+  at steps 0, 50 and 100 remain eager. The eager statistics working set then coexists with the main
+  graph's retained pool (17.22 GiB private allocation in the traceback). Exact failing step is not
+  logged, so confirm with instrumentation before changing capture coordination. Initial evaluation
+  is eager and the configured compiler disables internal CUDA graphs; it is not evidence for the OOM cause. Do not retry the unchanged command or call this a completed V7 run.
+- V8: no CASMI implementation, run directory or queued job found in this audit.
+- Prepared `v3frag_v6n_s2`: V6 critic score on novel candidates only, with stage-2 boosters trained
+  on the 1,602 evaluation queries the critic did not train on. Weighted headline 0.520949 against
+  matched no-critic fit 0.505160, paired +0.015789 (90% +0.006465..+0.026528). Against the submitted
+  reference's boosters, +0.005222 (90% -0.009653..+0.019637): superiority is unconfirmed. An alternative
+  forward scoring table gives +0.017923 against its matched no-critic fit. These are single fits,
+  not the protocol's full jittered-fit comparison, and NP checkpoint/recipe development used some
+  of these queries. This is an exploratory leaderboard probe, not adoption evidence.
+- Packaged fp16 parity succeeded (11989). The full fresh-tree rehearsal succeeded (11990):
+  400 answer rows, 33.2 minutes, 13.3 GiB peak RSS under four CPUs, 29 GiB host memory and
+  15 GiB GPU caps. The matched no-critic rehearsal succeeded (11991). Local timing does not predict
+  Kaggle T4 timing. Artifacts: `data/tmp/v6n/val.log`, `rehearsal_*.csv`, prepared kernel metadata.
+- This audit uploaded the private `marvintmb/casmi-overlay-v3frag-v6n-s2` dataset and launched
+  `marvintmb/casmi-full-v3frag-v6n-s2` version 1 with `CASMI_FULL=1`, attaching the correct overlay.
+  The initial shortcut kernel version 1 omitted the not-yet-ready overlay and MUST NOT be submitted.
+  Corrected shortcut version 2 has both expected dataset inputs (verified by pulling remote metadata).
+  Submission is not yet accepted: an early version-2 submission attempt returned HTTP 400 while
+  the notebook was running. Persistent user service `casmi-v6n-submit-20261007` now waits for COMPLETE,
+  rechecks remote inputs, avoids duplicate submissions, and submits version 2. It fails explicitly on
+  notebook error, submission rejection or a six-hour wait limit. Status and authoritative submission
+  response: `data/tmp/v6n/submission_watch.json` and `submission_watch.log`; latest submission history
+  is saved as `submissions_latest.json`. The service was verified active and waiting for Kaggle at
+  22:35 UTC. Full companion version 1 also remains running. No new leaderboard score yet.
+  Do not rerun the old `submit_v6n.sh`, which targets version 1; use the watcher for this published run.
+
+### One model (critic v5, v6) and the np release, through stage 2 (2026-10-06)
+
+Code in the `omni` worktree (`casmi.critic`, `casmi.omni`), uncommitted. Stage-2 numbers are single fits unless
+said, same ranker code, so differences under about 0.01 are ties.
+
+**Scorers beside the likelihood, production queries** (stage 1 `ranked_v3_frag_hn_nosid`):
+
+| stage-2 input | headline | against the readout chain (0.5205) |
+|---|---|---|
+| `fwd_ll` only | 0.5089 | −0.012 |
+| + edge scorer v1 (`runs/omni/a2`) | 0.5246 | +0.004 (90 % −0.013..+0.021) |
+| + edge scorer v2 (`runs/omni/v2`) | 0.5250 | +0.005 (−0.010..+0.019) |
+| + edge scorer v3 (`runs/omni/v3`) | 0.5250 | tie |
+| `joint-rank-mined` forward head in place of fwd-v2 | – | +0.001 against fwd-v2: tie |
+| `v3_mined8` inverse (mined decoys) | stage 1 +0.011, stage 2 −0.001 | not adopted |
+
+Three architectures of per-candidate scorer over the forward model's states land on the readout's level: what the
+readout added (+0.012 to +0.016 over the likelihood) is what there is to take from this evidence on these lists.
+
+**The np release through the pipeline** (`v3_frag_npv`: folds 2-4 of the np pool released and boosted, folds 0-1
+held out; rankers refitted on `data/tmp/npfold/queries_npv.parquet`, which drops the released np queries):
+
+| | `v3_frag` chain | `v3_frag_npv` chain |
+|---|---|---|
+| stage 1 | about 0.474 | 0.4656 (−0.008) |
+| stage 2 (fwd-v2 likelihood + readout) | – | 0.5234, paired **+0.017** (90 % +0.004..+0.032, p 0.987) |
+
+- The inverse score alone moved held-out np ranking 0.09 -> 0.36; about a twentieth of that survives the priors,
+  analogs and forward evidence of the rankers, on 102 np queries. Submitted as `v3frag_npv_s2` (56897735; kernel
+  `marvintmb/casmi-submit-npv-s2`, overlay `casmi-overlay-npv-s2`, test spectra conditioned as
+  `enveda-np-examples` through `data/models/unseen_lib`).
+- A joint fold model (`joint-npf0`) scored its fold 0.446 against the inverse-only fold model's 0.385.
+- **Leaderboard: 0.442** (2026-10-07), against 0.466 for `v3frag_s2` and 0.458 for the readout chain. Three chains in
+  a row gained offline (+0.011, +0.017 paired) and scored lower in public. At an sd of about 0.04 a submission that
+  does not separate them from noise, but the offline headline has now not predicted the sign three times: treat
+  the np release as unconfirmed on the hidden test, not as adopted.
+
+**Critic v5 (`runs/critic/one_f0`) and v6 (`runs/critic/v6_f01`)**: one network, nothing frozen, list-wise ranking
+over real shortlists beside the fragment likelihood and a retrieval view; v6 splits the ion heads by objective.
+
+| score alone, MRR@25 on real shortlists | np held-out | pub400 |
+|---|---|---|
+| inverse `v3_frag` | 0.132 | 0.271 |
+| inverse `v3_frag_npv` | 0.378 | 0.296 |
+| fwd-v2 likelihood | 0.358 | 0.378 |
+| readout2 | 0.391 | 0.406 |
+| critic v5 (fold 0) | 0.398 | 0.407 |
+
+v6 on folds 0-1, strict (missing truths count zero), common candidates: 0.347 against readout2 0.269 (+0.079,
+90 % +0.020..+0.138); selected on those same queries.
+
+v6 at stage 2, 502 dev queries (`data/tmp/v4/queries_dev502.parquet`, `data/tmp/v4/s2_v6.sh`):
+
+| | base | + readout | + v6 critic |
+|---|---|---|---|
+| headline | 0.5885 | 0.5859 | 0.5878 (against base −0.001, 90 % −0.019..+0.018; against readout +0.002) |
+| np C3 MRR (40 q) | 0.44 | | 0.51 (top 1 30 % -> 42.5 %) |
+| np C2 MRR (46 q) | 0.79 | | 0.76 |
+| pub C1 MRR | 0.77 | | 0.75 |
+
+- Net tie, with the score moved from known structures to novel natural products. On 40 and 46 queries neither
+  cell is established; the direction matches the standalone reading.
+- Gradient opposition between likelihood and ranking: cosine −0.95..−0.995 on a shared forward head (old joint),
+  −0.6..−0.8 in v5, off the heads in v6 but still about −0.24 in fragment states and −0.11 in the encoder.
+- Both critics memorise the 199 boosted np structures (955 spectra) long before the lists are fitted: the number
+  of natural products on the timsTOF binds, not the architecture.
+- Not established: whether any of this beats the readout chain on the hidden test. Three scorer designs and two
+  one-model designs tie it offline; the gain measured this week came from training data, not from architecture.
+
+**Kaggle turnaround**: the kernel takes 116 min on the placeholder test (inverse 71.5, analogs 15, ranking 12,
+pool 7, forward 6) and Kaggle then reruns it on the hidden test. The kernel now recognises the placeholder by a
+hash of its rows and copies the sample submission (`CASMI_FULL=1` forces the full run), halving a submission.
+
+### A validation that predicts the headline (2026-10-06)
+
+The validation sets of the trainers (truth among same-formula, hard, mined or grouped decoys) did not predict
+stage 2: the edge scorer v2 led v1 by 0.02 on its held-out groups and by 0.0005 on the headline; the fold models
+moved held-out np ranking by +0.27 and `val_mrr` by 0.004. What did track the headline is the score's own MRR@25
+inside the real stage-2 shortlists (`ranked_v3_frag_hn_nosid` top 500, headline weights):
+
+| score alone | weighted | np | pub | stage-2 headline with it |
+|---|---|---|---|---|
+| `fwd_ll` (fwd-v2) | 0.240 | 0.229 | 0.304 | 0.5089 |
+| `fwd_readout` (readout2) | 0.271 | 0.297 | 0.347 | 0.5205 |
+| `omni_score` v1 (`runs/omni/a2`) | 0.264 | 0.284 | 0.328 | 0.5246 |
+| `omni_score` v2 (`runs/omni/v2`, stopped at 2.5 epochs) | 0.279 | 0.303 | 0.344 | 0.5250 |
+| inverse `joint_mean` (`v3_frag`) | 0.161 | 0.139 | 0.291 | – |
+
+(Stage 2 single fits, `omni_*` beside `fwd_ll`; against the readout chain +0.004 and +0.005, 90 % −0.013..+0.021
+and −0.010..+0.019: ties.) It separates the likelihood from the three readout-like scores and calls those three
+level, as the headline does; four points, so a guide, not a calibration.
+- In training (`casmi.inverse.train` `np_val`, `pub_val` -> `mrr_np/*`, `mrr_pub/*`): the top 100 of the stage-1
+  shortlist plus the truth, for the 102 np queries of folds 0-1 (`data/eval_v2/val_np_f01.parquet`; runs on
+  `data/splits_npv`, which releases folds 2-4) and for 400 pub queries sampled by headline weight
+  (`data/eval_v2/val_pub400.parquet`): 50k candidates, a few seconds an evaluation. `v3_frag` (no np structure
+  trained) scores `np_mrr` 0.087 on the 500-candidate lists of those np queries, against `val_mrr` 0.760.
+- The eval queries are now also seen at every evaluation: fine for watching a run, a selection leak if `select`
+  is pointed at them. Forward and scorer trainers do not have it yet.
+
+### Natural products on the timsTOF in training: two folds of the np pool (2026-10-05)
+
+The np structures in five folds stratified by class (`data/tmp/npfold/folds.parquet`, `data/splits_npf{k}`); fold
+k's inverse model is the `v3_frag` recipe with the other folds' np structures released into training (about 200
+structures, about 950 `enveda-np-examples` spectra) and boosted (`boost_lib=enveda-np-examples boost=20`: 20
+entries an epoch, half with one of that library's spectra; unboosted they would be drawn a few dozen times a
+run). Scored on its own fold's whole pool (database and generated candidates), against `v3_frag`, which trained on
+none of them. Folds 0 and 1 only (2-4 cancelled for GPU time): 95 np queries with the truth in the pool.
+`data/tmp/npfold/analyse.py`.
+
+| score | `v3_frag` RR | fold model, spectra as `unknown` | fold model, spectra as their own library |
+|---|---|---|---|
+| `joint_mean` | 0.088 | 0.249 (+0.161, 90 % +0.111..+0.214) | **0.359** (+0.271, +0.210..+0.332) |
+| `inv_mean` | 0.037 | 0.161 | 0.310 |
+| `xe_mean` | 0.119 | 0.261 | 0.342 |
+
+`joint_mean` by class (own library): C1 0.039 -> 0.419 (n 16), C2 0.123 -> 0.366 (46), C3 0.062 -> 0.320 (33); top 1
+0.021 -> 0.242. The isomer validation barely moves (fold 0: `val_mrr` 0.764, `val_hard_mrr` 0.680, against
+0.760 / 0.672): it holds no natural product on the timsTOF.
+- The largest effect measured on the test-like pool so far, from 200 structures. It supports the data-hole reading
+  of the audits.
+- Not established: how much of it reaches the hidden test. The np structures may be more closely related to each
+  other than to the test's (21-23 % of np C2/C3 queries' best analog is another np structure), which a fold cannot
+  tell from learning the instrument x chemistry regime; raw inverse scores are not the headline (stage 1 and 2
+  add priors, analogs and the forward model); two folds, one recipe, no unboosted or other-instrument-only control.
+- Consequence for the final models: train on all 250 with the boost, and condition test spectra as
+  `enveda-np-examples` (`--own-library`), which then has a trained embedding. The eval's np pool then no longer
+  measures them: folds are the only honest reading.
+
+### Three audits: generalisation, spectrum evidence, forward fidelity (2026-10-05, analysis, CPU)
+
+Scripts and tables: `data/tmp/audit_general/`, `data/tmp/audit_spectra/`, `data/tmp/audit_forward/`. Unweighted
+counts on queries whose truth is in the stage-2 shortlist (np 236, pub 1259, e180 516) unless noted. Each line is
+one audit's measurement, not replicated.
+
+- **The test's regime is absent from training.** Of ~178,500 trained timsTOF structures, 91 are natural products
+  (COCONUT/LOTUS members); 22 timsTOF training spectra are of CHO-only molecules, against 55 % of np queries.
+  Truth RR among database candidates by the inverse joint score, unseen structures: e180 0.79, pub 0.65, np 0.44
+  (np minus pub −0.21, 90 % −0.28..−0.15). Not explained by distance to training (held-out NP nearest-neighbour
+  Tanimoto 0.73–0.78 against 0.65 for held-out e180; gap persists at matched distance and size) nor by peak count
+  (flat across bins). Moderate confidence that it is instrument x chemistry rather than those 250 structures.
+- **The models under-fit the real task and do not overfit.** Trained structures are first in their real mass
+  window 43 % (NP) to 67 % (e180) of the time by retrieval; winners are dissimilar (median Tanimoto 0.37–0.46).
+  The step-5130 EMA peak is the EMA bonus shrinking with the learning rate plus rising CE (overconfidence): raw
+  weights' MRR changes by 0.000 to +0.008 from step 5130 to the end in five runs.
+- **Generated near-isomers are the forward model's hardest competitors.** Forward top-1 among same-formula
+  shortlist candidates, all / database only / generated only: np 0.140 / 0.470 / 0.195, pub 0.196 / 0.639 /
+  0.252, e180 0.812 / 0.812 / 0.994. 71–72 % of np and pub same-formula competitors are generated (e180 7 %). No
+  model has trained against generated structures.
+- **The evidence is intensity on shared peaks, not reach.** The truth's items reach 0.78 of np weight, a random
+  same-formula candidate's 0.76 (e180 0.77 / 0.63); every vocabulary extension (4 cuts, more H shifts, a third
+  water) lowers the ratio. 64.5 % of np weight is on peaks >= 90 % of decoys also reach (per-peak AUC 0.61;
+  e180 28.9 %, 0.72). ~80 % of the truth-versus-winner score difference sits on peaks both reach; peak selection,
+  rarity (IDF) weighting and fragment-match counts show no headroom. Ruled out as causes of the np deficit: the
+  fragment cap (2 % of np truths), the untrained library embedding and the domain embedding (remaps move np MRR
+  by <= 0.02), molecule size, the noise gate.
+- **Spectra of a query are unequal and combined equally.** Single-spectrum same-formula MRR on np: [M-H]- 0.27,
+  [M+H]+ 0.23, [M+Na]+ 0.15, [M+NH4]+ 0.06, CE > 60 0.06. A pair of opposite polarity adds +0.08 (np) / +0.11
+  (pub) over its members' mean; a second collision energy of the same adduct adds 0 on np. Label-oracle best
+  single spectrum: +0.11 np over the sum.
+- **Cheap rescoring effects (np 236 queries, variant picked on them):** peak weight I^0.65 or the top 32 peaks
+  +0.035 MRR on np (pub −0.005 to −0.009); isotope peaks carry 13.5 % of np weight unexplained.
+- **Failures are prior against weak evidence.** The final winner is in PubChem in 91–95 % of failures (truth
+  30–52 %) and has library spectra in 32–40 % (truth 3–7 %); neither `fwd_ll` nor `joint_mean` prefers the truth
+  in 36 %. Analog evidence is the largest np gain on the shortlist (`comb_ana` top-1 0.373 against 0.182 for the
+  per-peak readout).
+
+### Mined decoys in the inverse model (2026-10-05)
+
+`casmi.data.mined`: the 75.9M database structures inside any corpus structure's 10 ppm window embedded by
+`v3_frag`; each structure's 48 best window structures by its mean spectrum embedding (`data/decoys/mined.parquet`,
+12.76M rows, 7.73M structures; median Tanimoto to the owner 0.21, 76–90 % same formula, same profile for trained
+and held-out owners). Trainer source `MINED`, `mined=N` decoy slots, `mined_retrieval=false` keeps them out of
+the retrieval loss; validation set `val_mined` (biased against the mining checkpoint: trend only).
+
+| run (best EMA by `val_hard_mrr`) | val | val_hard | val isomer | val_hard cross |
+|---|---|---|---|---|
+| `v3_frag` | 0.7605 | 0.6718 | 0.6960 | 0.6754 |
+| `v3_hard8` | 0.7452 | 0.6772 | 0.6841 | 0.6856 |
+| `v3_mined8` (8 of 15 slots mined) | 0.7512 | 0.6857 | 0.6832 | 0.6938 |
+| `v3_mined8x` (mined in the cross loss only) | 0.7557 | 0.6919 | 0.6775 | 0.6999 |
+
+Stage 1 on the eval (`ranked_v3_mined8_hn` against `ranked_v3_frag_hn_cur`, both on the current ranker code):
+0.4813 against 0.4702, paired +0.011 (90 % −0.010..+0.030, p_better 0.82). Stage 2 (fwd-v2 per-peak dump and
+readout on its own shortlist, 8 jittered fits, `ranked_v3_mined8_s2_readout_bag8` against
+`ranked_v3_frag_s2_readout2_bag8`): single fits mean 0.5218 (sd 0.0012), mean score 0.5215 against 0.5225, paired
+−0.001 (−0.008..+0.006, p_better 0.40). The stage-1 gain does not survive the forward rerank, as for LeJEPA and
+the hard decoys: not adopted. `v3_mined8x` was not taken through the chain (validation differs by 0.006).
+Kept: the miner, the table and the trainer options, for the generated-isomer groups and the unified score.
+
+### Known or novel: the C3 truths lose to database candidates, not to other generated ones (2026-10-05, analysis)
+
+Scratch study `data/tmp/novelty/source_features.py` (CPU; stage 2 as `ranked_v3_frag_s2_readout2`, same folds,
+weights and shortlist; its `base` arm reproduces 0.5205). "Known" = in PubChem, COCONUT, LOTUS or the library;
+"novel" = generated only.
+
+- Found truths, unweighted, rank overall against rank among the candidates of the truth's own source:
+
+  | cell | found | MRR overall | MRR within source | top 1 overall | top 1 within source |
+  |---|---|---|---|---|---|
+  | np C3 | 84 | 0.405 | 0.719 | 0.20 | 0.63 |
+  | pub C3 | 365 | 0.373 | 0.658 | 0.21 | 0.58 |
+  | np / pub C2 | 113 / 770 | 0.862 / 0.755 | 0.862 / 0.768 | 0.78 / 0.65 | 0.78 / 0.66 |
+
+  A found C3 truth is the best generated candidate about 60 % of the time; on average 21 (np) and 39 (pub)
+  known candidates sit above it.
+- Ceilings on the same scores (the stage-2 shortlist reordered by source, headline):
+
+  | order | headline | np C3 (w) | pub C3 (w) |
+  |---|---|---|---|
+  | as ranked | 0.5205 | 0.190 | 0.121 |
+  | the truth's source first (oracle) | **0.5916** | 0.427 | 0.216 |
+  | known first, always | 0.4707 | 0 | 0.001 |
+  | novel first, always | 0.1301 | 0.427 | 0.216 |
+
+  A perfect per-query known-or-novel decision is worth +0.071 with today's models and pool, more than every
+  ordering change tried so far together. All of C3 contributes 0.050 today.
+- Not reached by features: stage 2 with each score read against the query's best known and best novel
+  candidate (gaps, within-source percentiles, the best known candidate's levels) scores 0.5143 (−0.006, inside
+  the single-fit band), though the trees use them heavily (`fwd_readout_spct`, `_kgap` top the gains). An
+  oracle flag as a LightGBM feature gives only 0.5268: lambdarank barely uses a query-constant column, so that
+  arm is not the ceiling; the reordering above is.
+- Reading (tentative): the scores order candidates within a source well and carry little absolute evidence of
+  whether any known candidate is right. The decision needs evidence that is comparable across queries
+  (calibrated likelihood levels, what the best known candidate leaves unexplained), which the current
+  relative scores and the lambdarank objective do not supply.
+- The present evidence barely knows which queries are novel (`data/tmp/novelty/detect.py`: a query-level
+  LightGBM classifier, out of fold, on the 1,495 found np/pub queries, 495 novel; per source the best, top-5
+  mean, mean and spread of every score, and the novel-minus-known gaps):
+
+  | features | OOF AUC | np | pub |
+  |---|---|---|---|
+  | all | 0.782 | 0.737 | 0.789 |
+  | without the stage-2 score's | 0.690 | 0.662 | 0.693 |
+  | forward scores only | 0.641 | 0.527 | 0.659 |
+  | stage-2 score, best novel minus best known, alone | 0.786 | | |
+  | `fwd_readout` gap alone / `fwd_ll` gap / `joint_mean` gap | 0.648 / 0.626 / 0.623 | | |
+  | level of the best known candidate: `fwd_explained` / `ana_max` / `lib_sim_max` | 0.508 / 0.510 / 0.514 | | |
+
+  Nearly all of the 0.78 is the stage-2 score's own gap, i.e. the decision stage 2 already makes. The
+  classifier's log-odds added to the novel candidates' scores moves the headline by at most +0.003 over a
+  grid (0.5233 against 0.5205), inside the single-fit band. The level at which the best known candidate
+  explains the spectrum is the same whether the truth is known or novel (AUC 0.51): the best wrong known
+  structure explains a spectrum as well as a right one does. So the +0.071 is not a combiner's to take; it
+  needs base evidence that separates a right structure from its best wrong relative in absolute terms.
+  Caveats: the classifier's features come from stage-2 scores that are out of fold only at the first
+  level (an outer-training query's score was fitted on boosters that saw outer-test labels), so the AUC
+  and the bonus are optimistic, which strengthens the negative reading and rules the classifier out as a
+  component without nested cross-fitting; and it is trained on found truths only.
+- "Novel first, always" is also an LB probe: its score is the hidden test's found-novel share times the RR
+  among generated candidates, the quantity the calibration cannot separate from Z.
+
+### Missed C3 truths are one edit from PubChem-only structures (2026-10-05, analysis)
+
+`casmi.studies.c3_reach` runs the generator's edits backwards from every C3 truth missing from the
+eval_v2 pool (one and two steps; never through attach-to-truth, whose seeds are the truth's derivatives
+that `c3_seed_exclusions` drops), looks the predecessors up in the structure database, and verifies each
+one-step seed forwards (its edit must regenerate the truth's ik14: 663 of 731 do).
+
+| pool | missed | 1-step NP seed | 1-step PubChem-only seed | 2-step only | none |
+|---|---|---|---|---|---|
+| np | 13 | 0 | 12 | 0 | 1 |
+| pub | 220 | 1 | 103 | 44 | 72 |
+| e180 (not in the headline) | 464 | 0 | 137 | 63 | 264 |
+
+- The generator seeds only COCONUT/LOTUS; the seeds that would regenerate the missed truths are
+  PubChem-only (115 of 233 headline truths). Edits: attach methyl (144 truths over all pools), move methyl
+  (107), attach hydroxyl (52), attach methoxy (40), reduce C=C (35), then the other moves and redox.
+- A whole PubChem window is a haystack (median 7,009 structures a (truth, edit) window, 90th percentile
+  17,024). `casmi.studies.c3_seed_rank` ranks the window by Morgan Tanimoto to the query's top stage-1
+  candidates (`ranked_v3_frag_hn_nosid`): the best true seed ranks within 5 / 10 / 20 / 100 for
+  55 / 64 / 72 / 84 % of reachable truths (reference: the top 5 candidates; top 1 and top 20 similar).
+- So a spectrum-guided PubChem seed set (top ~20 seeds per edit and query) would put about 83 of the 233
+  missed np/pub C3 truths in the pool. At the found-C3 RR of about 0.29 that is roughly +0.015 headline
+  before the haystack cost on every class; the C3 truths among PubChem-seeded products lack the NP-seed
+  provenance features, so their RR may be lower. Realism: the eval's C3 truths are known compounds whose
+  PubChem relatives remain; a novel test compound's relatives in PubChem are what this needs, the same
+  assumption the NP-seeded generator makes.
+
+### Weighted opportunity of PubChem-seeded C3 generation (2026-10-05, analysis)
+
+Read-only calculation on `data/tmp/c3_reach.parquet` (one-step, forward-verified predecessors),
+`data/tmp/c3_miss_nearest.parquet`, and `data/splits/queries.parquet`, using the headline's
+`query_weights` at obscurity 1. No generation, scoring or model training was run.
+
+- The 233 absent np/pub C3 truths carry **0.184512 headline weight**, reproducing the C3 component
+  of the loss budget.
+- After removing queries with any verified NP-seed route, the 115 exclusively PubChem-reachable
+  truths carry **0.109650**: np 12 queries / 0.042140, pub 103 / 0.067510. Their effective sample
+  size is only **24.2**. A row-level PubChem-only filter alone counts 116, because one query has
+  both NP and PubChem-only routes; exclusivity must be applied at query level.
+- Recovering all 115 at the existing found-C3 RR of 0.29 would add 0.031799 before candidate
+  competition. Recovering 72% of their *weight* at that RR would add 0.022895. Neither is a forecast:
+  the reported 72% is a query-count seed-selection recall, not weighted recovery, and missed truths
+  may be harder to rank than today's found truths.
+- Recovering 83 of the 115 can cover between 0.027638 and 0.106017 headline weight (the sums of
+  the 83 smallest or largest query weights). At RR 0.29 that spans **+0.008015 to +0.030745** before
+  harm. These are combinatorial bounds, not confidence limits. Thus the earlier approximately
+  +0.015 count-based estimate does not identify the expected
+  gain. The next experiment must save per-query seed ranks and measure weighted recovered mass.
+- Added candidates can lower RR on every already-found query. In the illustrative 72%-weighted-
+  recovery scenario, an average RR loss of about 0.0282 across the approximately 0.813 existing
+  pool-found-query weight (the loss budget also includes C2 absence) erases the entire benefit.
+  Expanding the pool without measuring this loss is
+  insufficient.
+
+Proposed decisive experiment, after filesystem validation: freeze a spectrum-guided top-20-seeds-
+per-edit policy on training queries, with edits and mass windows chosen without reverse truth
+reachability. Apply it to **every** eval query (C1/C2/C3), retain the v2 truth/derivative exclusions,
+deduplicate by the metric key, and compare with the strongest v3_frag + standalone fwd-v2 chain.
+Use identical score/ranker code and the same folds. Report weighted newly recovered truth mass,
+stage-1 shortlist retention, RR of newly recovered truths, and gains/losses on previously found
+queries, then the paired net headline and C3 novelty curve (especially pub 0.5–0.8). Refitting on
+the enlarged pool is a separate comparison from changing the candidates under a fixed model.
+Use the documented jittered-fit comparison near stage 2's sensitivity floor. One primary budget
+and comparison should decide the hypothesis before any broader edit or architecture sweep.
+The existing top-20 guided-generation chain (`data/tmp/guided/chain.sh`, `data/eval_v2g`) already
+implements this candidate expansion; complete and analyse that chain before starting another.
+Its generation, new-row inverse scoring and analog scoring completed, but stage 1 stopped because
+the script still passed `--drop` names for the removed SID features. That obsolete argument was
+removed during this review; the chain was not restarted while the filesystem scrub ran. The
+training-only policy selection above describes the clean confirmatory protocol, not a claim
+that this already-created candidate policy was selected independently of these eval diagnostics.
+
+Separate validation caution: `data/tmp/novelty/detect.py` feeds globally OOF stage-2 scores into
+another OOF classifier. In that second model's outer training fold, first-level scores can depend
+on outer-test labels through the first model's training folds. A positive stacking result needs
+nested cross-fitting; the existing detector also conditions on the truth being found. Its AUC
+does not establish novelty detection on absent-truth queries. The +0.071 source oracle remains
+headroom, not an achievable classifier gain. Likewise, a shortlisted truth below rank 20 can
+still benefit from a ranking objective; only absence is categorically beyond reranking.
+
+### Combined per-peak scorer over every component's evidence (2026-10-05, Path B2): not adopted
+
+`docs/readout_b2.md` (worktree `rankfold`, `casmi.combined`, score `comb_readout`). Path B's readout widened
+to more per-(candidate, peak) blocks: `group` (contrast within the candidate's formula group), `frag`/`ann`
+(model-free bond-cut fragment and subformula matches, `casmi.peaks`), `expl` (the forward item that
+explains the peak, `--peak-detail`), `xe` (the inverse cross head's per-peak attribution), `ana` (whether
+the peak occurs in each spectral analog, times the candidate's Tanimoto to that analog). Same table, folds,
+weights and fwd-v2 densities as Path B. Jobs 11620 (tests, 78 pass), 11621-11631; stage 2 on CPU.
+
+Screen: within-shortlist OOF weighted MRR, trained queries (1495; np 236, pub 1259):
+
+| blocks | all | np | pub | note |
+|---|---|---|---|---|
+| none | 0.3434 | 0.2962 | 0.3590 | reproduces Path B exactly (by construction) |
+| group | 0.3458 | 0.3161 | 0.3557 | np gain mostly np C1 (40 queries) |
+| group frag ann | 0.3434 | 0.3054 | 0.3560 | |
+| expl | 0.3235 | 0.2927 | 0.3338 | below the baseline; dumps verified aligned (dens corr 0.99999999) |
+| xe | 0.3434 | 0.2976 | 0.3586 | |
+| ana | **0.4470** | 0.5095 | 0.4262 | |
+| group ana | 0.4422 | 0.4942 | 0.4249 | |
+| ana expl xe | 0.4421 | 0.5007 | 0.4226 | |
+| all six | 0.4258 | 0.4766 | 0.4088 | |
+
+Stage 2 (8 jittered fits each, `s2_sensitivity`; against the readout chain: single fits 0.5217, mean score 0.5225):
+
+| stage 2 forward inputs | single fits: mean, sd | mean score of 8 fits |
+|---|---|---|
+| `fwd_ll` + `comb_readout` (group), replacing `fwd_readout` | 0.5247, 0.0029 | 0.5256 (paired vs chain +0.0031, 90 % -0.0045..+0.0135, p_better 0.65) |
+| `fwd_ll` + `comb_readout` (ana), replacing `fwd_readout` | 0.5162, 0.0024 | 0.5153 |
+| `fwd_ll` + `fwd_readout` + `comb_readout` (ana) | 0.5191, 0.0028 | 0.5218 |
+
+- `frag`/`ann` and `xe` add nothing given the forward densities. The fragment evidence itself is real
+  (truth's mean rank percentile by matched-peak fraction alone 0.24, chance 0.5), so it is redundant with
+  what the forward model reads, not broken.
+- `expl` hurts out of fold in every pub cell. The likely reading: the item/fragment-size codes let the
+  readout fit structure-class regularities that do not carry across query folds. Not investigated further.
+- `ana` is the one block with large signal, but it is the analog information stage 2 already has
+  (`analogs_k`, the same analog set): in place of `fwd_readout` it loses the forward-only signal (-0.007),
+  alongside it it adds nothing. The within-shortlist screen cannot see redundancy with stage 2's other
+  features; for blocks that overlap them it is no guide.
+- `group` is the only arm above the chain (+0.003), under the +0.004 bar and p_better 0.65: undecided,
+  not adopted.
+- Seen-structure shortcut (diagnostic D, `casmi.studies.seen_decoys`): the truth's MRR against each kind of
+  decoy alone. Path B's readout gains against unseen decoys (0.333 -> 0.376) more than overall, and
+  `ana`'s gain lives there too (0.376 -> 0.493), flat against library decoys: neither is a shortcut.
+  Side fact: 1779 of 2319 shortlisted truths are in the inverse's decoy tables (14 % of decoys are),
+  because `data/decoys/decoys.parquet` holds every corpus structure; training excludes held-out
+  structures by key, so this is not a leak.
+- Decision: Path B (fwd-v2 readout) stays; B2 closed. Per-peak evidence from the other components
+  is either already in the forward densities or already in stage 2.
+
+### Forward per-peak readout, trained out of fold on the stage-2 shortlists (2026-10-05, Path B)
+
+`docs/combined_scorer.md`, Path B (worktree `rankfold`). Score = a * `fwd_ll` + sum over the query's peaks
+of w_p h(x_cp), h an MLP of each (candidate, peak)'s item density, its contrast to the query's best
+candidate at that peak, the share of candidates reaching the peak, and the peak's descriptors. Trained
+listwise on the v3_frag stage-2 shortlists (top 500, multi-formula) with the stage-2 query weights, out
+of fold on stage 2's folds; the output `fwd_readout` (against the query's best) is a stage-2 score. The
+densities come from one dump of fwd-v2 over the shortlist (255M, `casmi.forward.score --peaks`).
+Every arm uses the same re-scored forward table (`fwd_v2_pk`), so the comparison is free of the
+scoring jitter in "Stage-2 sensitivity to its inputs".
+
+Within the scored shortlist (out of fold, weighted MRR of the score alone):
+
+| queries | `fwd_ll` | readout |
+|---|---|---|
+| trained (1,495) | 0.305 | 0.343 |
+| np (236) | 0.230 | 0.296 |
+| pub (1,259) | 0.331 | 0.359 |
+
+Stage 2 (headline; paired against stage 2 without `fwd_readout`, 0.5089):
+
+| readout | headline | paired diff | p_better |
+|---|---|---|---|
+| v1 (epoch chosen per fold on a hold-out) | 0.5143 | +0.0054 (−0.0066 to +0.0170) | 0.78 |
+| v2 (fixed 20 epochs, cosine; red-team fixes) | **0.5205** | +0.0115 (+0.0029 to +0.0207) | 0.99 |
+
+Weighted MRR by cell (base / v1 / v2): np C1 0.908 / 0.932 / 0.937, np C2 0.855 / 0.852 / 0.865,
+np C3 0.177 / 0.190 / 0.190; pub C1 0.776 / 0.779 / 0.782, pub C2 0.686 / 0.690 / 0.696, pub C3
+0.116 / 0.116 / 0.121.
+
+- The score itself is clearly better than `fwd_ll` at ordering the shortlist, most on `np` (the test
+  instrument): +0.067. That is the one measurement here without stage 2's amplification.
+- Stage 2 takes it as its top features (v2: `fwd_readout` 0.27, `_pct` 0.26, `_gap` 0.06 of the gain),
+  in place of `fwd_ll`'s.
+- v1 and v2 have the same within-shortlist MRR but differ by 0.006 at stage 2: the sensitivity band
+  again. Over 8 jittered fits each (see "Stage-2 sensitivity to its inputs"), the readout's stage 2
+  averages 0.5217 against 0.5109 without it: **+0.011**, about 4 single-fit sds. Against this noise
+  source the gain is solid; the query-sampling interval still applies on top. Unlike the scoring jitter, which moved the `pub` cells, the readout's gain is
+  concentrated in the `np` cells, where the score itself gained most (np C1 +0.03, np C3 +0.013 in
+  both versions). That consistency is the main reason to believe it; the `np` cells are small.
+- On `rank_comb`'s forward head (the joint model trained with the in-model combined scorer, Path A),
+  same shortlist (11611-11612): within-shortlist OOF MRR `fwd_ll` 0.305 -> readout 0.338 (np 0.179 ->
+  0.271, pub 0.347 -> 0.360), against fwd-v2's readout 0.343. Stage 2 with its `fwd_ll`, `fwd_score`
+  and readout: 0.5152, a single fit against fwd-v2's readout chain 0.5205 (−0.005, CI −0.023..+0.012),
+  within one fit's noise. The joint head's isomer gains add nothing a readout over fwd-v2 lacks.
+- Decision: adopt into stage 2 (`fwd_readout`, model `data/models/readout2_fwd_v2.pt`, boosters
+  `ranker_v3_frag_s2_readout2`), pending an LB check.
+- **LB 0.458 (2026-10-05)**, below v3frag_s2's 0.466. Kernel `casmi-submit-s2-readout`, overlay
+  `casmi-overlay-s2-readout` (rehearsed 11610: 27.9 min, 14 GiB RSS, 400/400 answered). Refit of the LB
+  calibration with all eleven scores (`casmi.studies.lb_calibration`): s2_readout is predicted 0.457
+  (0.394–0.521) and lands on it; v3frag_s2 is predicted 0.451 and drew 0.466 (+0.015). Paired to e7 on
+  the posterior composition: s2_readout +0.086, v3frag_s2 +0.080, so the calibrated eval still puts the
+  readout about 0.006 ahead; one LB draw (about 130 molecules) cannot separate them. Within the shortlist
+  the readout also beats `fwd_ll` on e180 C2 (0.878 -> 0.904), the pool whose dense spectra are most
+  like the test's and which it never trained on, so the test's density shift does not visibly break it.
+  For the final selection the readout chain is the better expected choice; the LB alone says tie. `casmi.submit --readout` wires it (test queries
+  get the same dump; their score is the mean of the 5 fold readouts').
+
+### Stage-2 sensitivity to its inputs (2026-10-05, analysis)
+
+The rankfold code (`casmi.rank` with `query_folds` and `stage2_shortlist` factored out) was run with the
+same inputs as `ranked_v3_frag_s2`, then with only the forward table replaced by a re-scoring of the
+same fwd-v2 checkpoint (`fwd_v2_pk`, written by the per-peak dump run).
+
+| forward table | headline | paired vs the re-scored table | p_better |
+|---|---|---|---|
+| re-scored `fwd_v2_pk` (`ranked_v3_frag_s2_rf`) | 0.5089 | – | – |
+| original `fwd_v2` | 0.5164 | +0.0075 (+0.0004 to +0.0178) | 0.97 |
+
+- Stage 2 is deterministic: rerun on the original table, it reproduces `ranked_v3_frag_s2` (0.516444)
+  to the last digit.
+- The two forward tables differ only by bf16 rounding in scoring (median |Δ`fwd_ll`| 0.001, correlation
+  0.9999993; the code changes alter no score). That moved the headline by 0.0075, an "effect" whose
+  paired interval excludes 0. LightGBM's splits and near-ties at the top of a query turn tiny input
+  changes into different orderings, and the bootstrap, which resamples queries only, cannot see it.
+- The spread, measured (`casmi.studies.s2_sensitivity`): stage 2 refitted 8 times, fit 0 on the
+  inputs as they are and fits 1-7 with every forward column plus jitter drawn from the observed
+  re-scoring differences (median |Δ| 0.001, sd 0.009: heavy-tailed).
+
+  | stage 2 | fit 0 | single fits: mean, sd, range | mean score of 8 fits |
+  |---|---|---|---|
+  | without readout (`fwd_v2_pk`) | 0.5089 | 0.5109, 0.0029, 0.5076–0.5158 | 0.5106 |
+  | with `fwd_readout` (readout v2) | 0.5205 | 0.5217, 0.0023, 0.5193–0.5262 | 0.5225 |
+
+  The original table's 0.5164 lies at the top of the baseline's range: an unlucky re-scoring and a
+  lucky original, about 0.0075 apart, from a sd of about 0.003.
+- So single stage-2 differences of 0.005 to 0.007 are within the band: `joint-rank-comb` +0.007, its
+  decoupled arm +0.005, libfix ±0.005. None is evidence either way on its own. That does not make those
+  changes worthless; one fit cannot resolve them. Compare means over jittered fits instead.
+- Averaging the 8 fits' scores (a bagged stage 2) adds about 0.000–0.001 over a single fit's mean:
+  not worth 8x the boosters.
+
+### Where v3frag_s2 loses the headline (2026-10-04, analysis)
+
+`casmi.studies.loss_budget` splits the headline gap 1 - 0.5164 = 0.484 exactly over queries (it
+reproduces 0.5164), and charges each query's loss to one cause. The stage-1 table is
+`ranked_v3_frag_hn_nosid`, the shortlist is its top 500, and both truth worlds (NP member, and
+PubChem-only at `NON_NP_SHARE`) are mixed as in the headline. All numbers are headline points.
+
+| cause | all | C1 (w 0.16) | C2 (w 0.45) | C3 (w 0.39) |
+|---|---|---|---|---|
+| absent (truth not generated or retrieved) | 0.187 | 0 | 0.003 | 0.185 |
+| cut (in pool, outside stage-1 top 500) | 0.015 | 0.000 | 0.004 | 0.011 |
+| ranked 2-5 | 0.103 | 0.013 | 0.054 | 0.036 |
+| ranked 6-25 | 0.093 | 0.010 | 0.032 | 0.051 |
+| ranked beyond 25 | 0.086 | 0.003 | 0.036 | 0.048 |
+| headline | 0.516 | 0.135 | 0.322 | 0.060 |
+
+- Stage 1 alone scores 0.4705 on the same queries; stage 2 adds 0.046. A perfect stage 2 on the same
+  shortlist would score 0.798: ordering, not recall, holds most of the headroom (0.281 of 0.484).
+- The shortlist is not a lever. Its cut costs 0.015 in total, and 99 % of found truths in the NP
+  world sit in the stage-1 top 500 (median rank 1, 90th percentile 18).
+- C3 is 0.39 of the weight but scores 0.060. Of its weight, 47 % is unreachable (pub C3: 57 % absent,
+  np C3: 30 %), and its truths that are in the pool get an RR of only about 0.29 (C2: about 0.72).
+  Recovering every absent C3 truth at that rate would add about 0.054. It is a ceiling, since the
+  missed truths are likely harder edits.
+- Ordering loss is split almost evenly between C3 (0.135) and C2 (0.121). C1 is nearly solved (0.025).
+  In C2 the loss is mostly near misses (ranks 2-5: 0.054). In C3 it is mostly deep misses (ranks 6+:
+  0.099).
+- Implication for the order of work. The biggest reachable term is ordering in C3 and C2: a model that
+  discriminates close structural neighbours (the joint model's purpose; better forward or inverse
+  fidelity). C3 generation recall comes second, worth at most about 0.05.
+
+### Stage-2 combiner: LightGBM against a conditional logit (2026-10-04, analysis)
+
+`casmi.studies.combiner` refits stage 2 on `ranked_v3_frag_s2`'s shortlist: learner (LightGBM lambdarank,
+as `casmi.rank`, or a conditional logit, i.e. a linear score under a per-query softmax fitted by L-BFGS)
+x features (`min`: the 25 raw scores and priors, nulls as 0 plus a missing flag; `all`: the ranker's 130,
+query-relative ones included). It uses the same folds, query weights, non-NP copies and dropped SID
+features. The question was whether the GBM is a local optimum that a learned listwise score inside the
+model could replace.
+
+| combiner | headline | paired vs LightGBM/all | p_better |
+|---|---|---|---|
+| LightGBM, all (`rank_score`, current) | **0.5164** | – | – |
+| logit, all | 0.5003 | −0.016 (−0.032 to 0.000) | 0.05 |
+| logit, min | 0.5017 | −0.015 (−0.030 to −0.001) | 0.04 |
+| LightGBM, min | 0.4352 | −0.081 | 0.00 |
+
+- A linear listwise score on the 25 raw features recovers all but 0.015 of the GBM's headline. The
+  GBM's trees need the hand-built query-relative features: on raw features alone it loses 0.081, because
+  scores like `fwd_ll` mean something only relative to the query's other candidates, and a per-query
+  softmax gives a linear score that for free.
+- In the logit on raw features, `fwd_ll` carries by far the largest weight: 11.5 per SD, against 6.6
+  for the mass error and 5.5 for the inverse score (`joint_max`). The forward likelihood is stage 2's
+  main signal.
+- Implication: one listwise score learned inside the model costs little against the GBM, and it can be
+  trained end to end, which the GBM cannot. This motivates the combined loss of the stage 3 ranking
+  task. The GBM stays as the combiner until a model score beats it on the headline.
 
 ### Eval audit against the LB (2026-10-02)
 
@@ -947,6 +2614,10 @@ rerank. Submitted anyway on request (2026-10-04) as a second LB point.
 hard sum 0.6990 (step 5130; `fwdinit` 0.6899), val sum 0.7596 at that step (`fwdinit` 0.7733), falling
 to 0.7478 by the end. The same trade as `v3_hard8` against `v3_frag`, whose stage-1 headline was
 nevertheless the better (0.4827 against 0.4705). Eval chain 11411–11417.
+Eval (11411–11417, read 2026-10-05): stage 1 `ranked_v3_hard8_fwdinit` 0.4704 against `ranked_v3_frag_hn_nosid`
+0.4705 (paired -0.000, p_better 0.49); stage 2 `ranked_v3_hard8_fwdinit_s2` 0.5149 against `ranked_v3_frag_s2`
+0.5164 (paired -0.002, 90 % -0.018 to +0.014, p_better 0.45). No gain at either stage: not adopted. The
+`v3_hard8` stage-1 lead (+0.012, from the plain init) does not reappear from the forward init.
 
 **LeJEPA, stage 1 on the eval (11380–11382):** `ranked_v3_frag_jepa` 0.4756 against 0.4705, +0.005 (90 %
 interval −0.006 to +0.017, p_better 0.76). Not significant.
@@ -1246,7 +2917,849 @@ Kill rules: a stage-2 or stage-3 run stops at the first evaluation where both in
   - forward training NLL drifts up at fwd_weight 1 (0.804 at step 100, 0.849 at 1.5k): the inverse
     task pulls the shared tower from the forward head's optimum. Hence the plan's matched norms:
     λ = 4.47 / 0.395 ≈ 11, run at **fwd_weight 10**; JEPA kept at μ = 1 (about half the inverse norm).
+- Throughput fix (2026-10-04, after 11433 started): the joint loop kept its 14 training workers alive
+  through each evaluation, which forks three more 14-worker pools (inverse validation, forward
+  validation, forward isomer scoring) twice (raw, EMA). The job's cgroup peaked at 52 GB (15 GB shared
+  memory), the machine swapped (`vm.swappiness` 150), and after each evaluation the workers paged back
+  in: 5.28 → 2.18 steps/s with the GPU idle in stretches. The loop now uses one loader per evaluation
+  period (as `casmi.inverse.train`), so training workers exit before evaluating. The control (11433)
+  ran on the old loop: slower, same results.
 - Runs queued: 11433 control (`fwd_weight=0`, no JEPA), 11434 `joint_mt` (λ 10), 11435 `joint_mt_jepa`
   (λ 10, μ 1), `runs/joint/{control,mt,mt_jepa}`. Second λ (3) only if `joint_mt`'s inverse metrics
   fall below the control's.
+- Evaluation cost (2026-10-04, from 11433/11448's logs): each evaluation boundary takes about 150 s
+  against about 205 s of training per period. Raw and EMA are evaluated at 59 s each, plus the
+  checkpoints and the loader respawn. In all nine inverse and joint runs with both (v3_*, control),
+  EMA led raw at every evaluation by 0.01-0.03 `val_sum_mrr`, except the last, where the annealed raw
+  weights were within ±0.004. No raw checkpoint was ever selected by a meaningful margin. The loop now
+  evaluates EMA every period and raw only after the last step. The autocull hook reads the `ema_*`
+  metrics. This saves about 6 min per 7-epoch run. It applies from 11434 on; the control ran with
+  both.
+- Control (11433 → 11448, done): best `val_mrr` 0.7762 (EMA, step 5130), the same as v3_frag_fwdinit's
+  run. With the forward head frozen, the inverse task drags the shared tower away from fwd-v2: the head's
+  `fwd_val_hard_mrr` falls from 0.652 at init to 0.233 at step 2052 and 0.168 at the end
+  (`rankavg_val_hard_mrr` 0.537 → 0.354).
+- `joint_mt` (11434, λ 10), EMA at steps 1026 / 2052, with the control's in brackets: `val_mrr` 0.708 /
+  0.744 (0.710 / 0.743), `val_hard_sum_mrr` 0.603 / 0.649 (0.609 / 0.647); `fwd_val_hard_mrr` 0.653 /
+  0.651 (fwd-v2 at init 0.652); `rankavg_val_hard_mrr` 0.650 / 0.677 (0.537 / 0.403). The forward
+  objective costs the inverse task nothing and holds the head at fwd-v2's level, but has not improved
+  it yet. 4.4 steps/s.
+- Machine memory (2026-10-04): with 9-20 GB free, kswapd scanned 30k-250k pages/s and swapped up to
+  280 MB/s to zram. Memory PSI was "full" about 21 % of the time, the training cgroup took 8k major
+  faults/s, and THP faults fell back 70-650/s (once about 1,100/s). There are no free order-9/10
+  blocks, and 80-90 % of compaction attempts fail; the trainer's own cgroup did direct reclaim, i.e. it
+  requested higher-order pages itself. Our share: the trainer held 154 shared `/dev/zero` mappings of
+  64/128 MB (10.6 GB mapped, 4 GB resident, none swapped). These are the caching host allocator's
+  pinned blocks: every `pin_memory=True` loader pins up to workers x prefetch batches (training 28,
+  forward isomer scoring 56, plus the validation loaders), never released and not shared across
+  sizes. Pinned pages cannot be migrated, so compaction fails around them and the kernel reclaims
+  everything else. Fix (ours, not a system setting): no loader pins. `StaticBatch.load` copies
+  pageable shared memory through the driver's own bounce buffers on its copy stream, still
+  overlapping the previous step. Applied from 11434 on (GPU tests 11455). Verify with its steps/s and
+  the counter log `/var/tmp/casmi_mm/log.txt` (sampled every 10 s from 12:08; the control ran with
+  pinning).
+  Result: in the gap between the control and joint-mt (no trainer running), kswapd, direct reclaim and
+  swap-out were exactly 0, so the reclaim was ours. joint-mt (unpinned) holds 7 pinned mappings
+  (20 MB) where the control held 154 (10.6 GB). In steady training kswapd fell from 30k-250k to about
+  1k pages/s, swap-out from 9k-70k pages/s to about 0, THP fallbacks to 0 (THP faults now succeed),
+  and memory PSI "full" from about 21 % to about 1 %. Bursts remain at evaluations, when the
+  evaluation loaders fork (free memory dips to about 9 GB). One evaluation (EMA) now takes 33 s:
+  inverse 9.3 s, forward validation 1.7 s, forward isomer scoring 22.1 s (5.4 s of it waiting on
+  its loader). joint-mt trains at 4.45 steps/s.
+- `joint_mt` final (11434, 7182 steps): <a id="record-shared-mt"></a>
+  - Best `val_mrr` 0.7830 (EMA, step 5130) against the control's 0.7762.
+  - At the end (EMA): `val_hard_sum_mrr` 0.695 and `fwd_val_hard_mrr` 0.657 (fwd-v2 0.652);
+    `rankavg_val_hard_mrr` 0.704, against the separate pair's 0.699; `ema_fwd_val_ll` −1.368
+    (fwd-v2 −1.374).
+  - Train/validation gap (corrected after a CPU audit): training NLL 0.69 against 1.37 on validation is
+    not memorisation. fwd-v2 alone had 0.557 against 1.38. On one training batch in eval mode, the
+    joint final weights score 0.664 against the init's 0.572, so joint training fits the training data
+    less, not more. The logged training NLL is also inflated by the tower's dropout 0.1, which the
+    forward path inherits from the inverse config (fwd-v2 trained with none). Train-mode NLL at step
+    100 is 0.796, eval mode 0.56–0.57.
+  - Modest on validation. The eval chain (11449–11454) decides.
+  - The forward task does help retrieval (paired bootstrap per spectrum on `val_rr`, joint_mt minus
+    the control, EMA, 90 % intervals). From step 5130 on, joint_mt is ahead on every inverse set:
+    `val` +0.007 [+0.001, +0.013] / +0.011 [+0.005, +0.017] / +0.005 [−0.001, +0.011] at steps 5130 /
+    6156 / 7182; `val_hard` +0.007 / +0.008 / +0.008 (lower ends 0.000 to +0.001); `val_mixed`
+    +0.007 / +0.012 / +0.006. So keep `L_fwd`. The open problem is that the forward head itself does
+    not improve.
+  - Stage 1 (11465): headline 0.4673 (90 % CI 0.441–0.497); 0.5187 / 0.5702 at obscurity 0.5 / 0.
+    The matching `v3_frag` stage 1 (`ranked_v3_frag_hn_nosid`) is 0.4705, so −0.003. Stage 2 (11466–11469) decides
+    against v3frag_s2's 0.5164.
+  - Stage 2 (11468): headline 0.4937 (90 % CI 0.466–0.522), against v3frag_s2's 0.5164: −0.023. Stage 2
+    adds +0.026 over its stage 1, against +0.046 for v3_frag with fwd-v2. So the joint forward head (from
+    `best_joint.pt`) is a weaker stage-2 feature than the standalone fwd-v2. Not submitted. Paired against
+    v3frag_s2 (11469): −0.023 [−0.039, −0.008], and still −0.013 [−0.028, +0.001] with C3 truths capped at
+    a nearest-relative similarity of 0.6.
+  - Process note: the first noclip eval chain (11485–11490) and the first fwd-v2-on-joint-shortlist chain
+    (11491–11493) were submitted without `--env PYTHONPATH=<tree>/src`, so they imported the main
+    checkout's code (inverse scoring failed on the joint checkpoint). Resubmitted as 11496–11504.
+  - Why stage 2 gains less (2026-10-04, offline, shortlist rows of queries whose truth is shortlisted;
+    unweighted MRR within the shortlist; joint = `inv_joint_mt` + `fwd_joint_mt`, split = `inv_v3_frag`
+    + `fwd_v2`; shortlists differ, so indicative only):
 
+    | | inverse | forward | best z-blend | oracle max | Spearman inv–fwd | P(fwd top 1 \| inverse misses) |
+    |---|---|---|---|---|---|---|
+    | joint | 0.382 | 0.384 | 0.450 | 0.481 | 0.610 | 0.132 |
+    | split | 0.357 | 0.396 | 0.459 | 0.487 | 0.567 | 0.170 |
+
+    The joint inverse is better (+0.025) but the joint forward head is worse (−0.012), and the heads agree
+    more, so forward rescues fewer of inverse's misses. The blend's gain over the best single head is
+    similar (+0.068 against +0.063). So the deficit is the forward head plus a modest rise in correlated
+    errors, not correlation alone. 11491–11493 (fwd-v2 on the joint shortlist) separates the two.
+    - Data defect found on the way: `fwd_v2.parquet` has 380 NaN `fwd_ll`, `fwd_joint_mt` 336 nulls.
+      LightGBM treats both as missing, but per-query statistics computed with NaN break (a NaN makes the
+      query's mean and std NaN).
+- `joint_mt_jepa` final (11435, λ 10, μ 1): best `val_mrr` 0.7747 (joint_mt 0.7830). At the end:
+  `val_hard_sum_mrr` 0.695 (0.695), `fwd_val_hard_mrr` 0.656 (0.657), `rankavg_val_hard_mrr` 0.695
+  (0.704). The best-`val_mrr` gap is mostly selection: joint_mt peaked at 5130 and fell back.
+- JEPA diagnosis (2026-10-04, paired bootstrap over the 2981 validation spectra in `val_rr/`, JEPA minus
+  joint_mt, EMA):
+
+  | step | inverse hard | forward hard | rank average hard |
+  |---|---|---|---|
+  | 3078 | +0.0056 ± 0.0036 (p_better 0.94) | −0.0003 | −0.0050 (0.06) |
+  | 5130 | −0.0098 ± 0.0040 (0.00) | +0.0005 | −0.0088 (0.01) |
+  | 7182 | −0.0002 ± 0.0040 (0.49) | −0.0017 ± 0.0029 (0.29) | −0.0090 ± 0.0034 (0.00) |
+
+  - At the end each head is tied with joint_mt. The loss is only in their rank average. That happens
+    even though the per-spectrum correlation of the heads' reciprocal ranks is lower with JEPA (0.53
+    against 0.55). Unverified hypothesis: the two heads confuse the same decoys more often (candidate-level
+    agreement). Testing it needs per-candidate scores, which `val_rr` does not keep.
+  - Stage 2 reads the heads as separate LightGBM features, not as their rank average. So the rank
+    average is not the arbiter, and the cancelled chain is requeued (11457–11462, plus 11463 against
+    `ranked_joint_mt_s2`).
+  - Not the cause: clipping. `train/grad_norm` is about 23 on every step in both runs (fwd_head about 23),
+    so the 1.0 clip is a constant rescale. That is harmless under the normalised optimisers, but it also
+    means the clip never acts as outlier protection, in any joint run. JEPA adds under 1 to that norm.
+  - Likely causes:
+    1. The pretext saturates by step 4000. `jepa_loss` falls from 0.59 to 0.40 and then rises slightly
+       (`jepa_mols` 0.316 to 0.350). Meanwhile the tower gradient from JEPA falls from about 1.0 to 0.27.
+    2. The teacher is an EMA of a tower that inverse and forward keep reshaping, so the targets drift.
+    3. JEPA's tower gradient is orthogonal to both tasks (cosines −0.01 to +0.02). Under a normalised
+       update it takes a share of each step without helping either task.
+    4. The tower starts from fwd-v2's encoder, which as an init already beat masked-atom pretraining by
+       a wide margin, so the local chemistry this pretext teaches is largely there already.
+    5. The early lead at 3078 fits JEPA helping while the tower is still adapting, then interfering.
+  - Root cause (found after the list above; it subsumes 1, 2 and 4): **the masked view hid labels, not
+    structure.**
+    - Pair codes are hop distance × 6 + bond type, and `context_view` only zeroed the bond-type part.
+      So the context saw every hop distance, the masked atoms' included: the region's exact topology,
+      ring sizes and degrees. The pretraining docstring even says so ("the masked atoms' positions
+      among them").
+    - The "40 % masked" task was therefore labelling a known graph, which is local valence chemistry.
+    - This also explains LeJEPA v1/v2's prediction error of 0.0006. The diagnosis then blamed the
+      shared, trained target and added an EMA teacher; that addressed the wrong cause and moved away
+      from LeJEPA.
+  - Redesign (worktree, 2026-10-04): masked-region LeJEPA (`JointModel.jepa_loss`; in
+    `casmi.inverse.pretrain`: `substituent_regions`, `context_pairs`, `region_pairs`). Revised after a
+    red team of the first draft.
+    - The first draft predicted the whole molecule's region-mean and global-token projections from a
+      30 % connected region. The red team found three problems:
+      1. That target can be fit from the scaffold alone while SIGReg is met by the scaffolds' spread
+         (the visible context was unique for 3,999 of 3,999 molecules), so it pushes region identity
+         out of the target.
+      2. Predicting the fingerprint-fed global token from a partial view pulls the retrieval embedding
+         towards invariance to the region.
+      3. Ring features (ring count and size) on the visible atoms leak the masked arc when a region
+         cuts a ring, which 73 % of regions did.
+    - No teacher and gradients through both views. SIGReg (λ 0.02, N ≈ 1024) is the only guard against
+      collapse. The tower runs these views without dropout, and neither view reads the fingerprint.
+    - Region: one substituent per molecule, the smaller side of a bond in no ring, of 3 atoms
+      (`region_min_atoms`) to 40 % of the atoms (`region_max_frac`). It cuts no ring, so no ring
+      feature reveals it, and it is the scale at which close relatives differ.
+    - Region sizes, fixed after review: a bond drawn uniformly made 52 % of regions a single atom (OH,
+      CH3, =O; 63 % had 3 or fewer, mean 3.6). Such a target is fixed by its own atom features, so it
+      is one of about ten classes that SIGReg cannot spread. The size is now drawn uniformly among the
+      sizes the molecule offers, then a bond of that size. On 5,000 cached structures: 94 % get a
+      region (99.9 % before), mean 6.7 atoms (median 6), none of 1 atom, 18 % of 3, about 25 % of the
+      molecule. A test checks the drawn sizes against a brute-force enumeration of bridges.
+    - Context view: region features, bond types and shape hidden, and the attachment atom's
+      bond-revealing features too. A region atom is bonded (type hidden) to the attachment and
+      unreachable from everything else. Distances between the other atoms come from the graph without
+      the region, which for a pendant substituent equals the full graph. Tests check this against a BFS.
+    - Region view: the region alone, with its own subgraph's distances and bonds; every other atom is
+      kept out of attention. Its global token is the target.
+    - Loss: a predictor maps the context's mean over the region's tokens to the projection of the
+      region's global token. SIGReg acts on those projections, so their spread can only come from the
+      regions' content.
+    - Diagnostics: `jepa_r2`, `jepa_region_share` (molecules with a region) and `jepa_region_atoms`.
+    - The standalone pretraining (`casmi.inverse.pretrain.TowerJEPA`) still has the old view, with
+      every hop distance visible. It is retired from the plan, not fixed.
+  - Status: the old arm underperformed as configured; its stage 2 (11457–11462, 11470) still decides
+    whether the rank-average loss matters. The redesign with the size fix passed the GPU tests
+    (11473), and `joint_lejepa2` (11476) runs after the bench (11474), next to `joint_mt_noclip` (11475).
+  - `joint_lejepa2` early diagnostics (11476, to step 1600):
+    - The task is learnable and not given away: `jepa_r2` is 0.06 / 0.27 / 0.40 / 0.50 at steps 300 / 700 /
+      1100 / 1600, still rising (the leaky view reached a prediction error of 0.0006).
+    - `jepa_sig` falls from 398 (collapsed projector at init) to 10.4 by step 700, then rises to 11.7 while
+      `jepa_r2` rises. Prediction is gaining partly by making the targets less isotropic. One suspect: the
+      context knows the region's size and attachment atom, so a size-driven direction in the target is
+      cheap to predict. Untested: regress the targets on size and attachment features.
+    - On the tower at step 1000, JEPA's gradient norm is 12.7 against 3.6 (inverse) and 3.4 (forward),
+      with cosines −0.001 and 0.000. Train `inv_loss` is 0.3–0.6 % above noclip at matched steps. Eval at
+      1026 ties noclip (`val_mrr` 0.7089 vs 0.7086; hard 0.6021 vs 0.6039).
+    - Cost: 3.7 against 4.5 steps/s (−18 %), so the equal-step comparison is generous to JEPA.
+    - Cancelled at step ~3100 (user call: falling behind). EMA eval against `joint_mt_noclip` at matched steps:
+      `val_mrr` 0.7477 / 0.7601 vs 0.7484 / 0.7659 at 2052 / 3078; `val_hard_mrr` 0.6460 / 0.6605 vs
+      0.6479 / 0.6728 (−0.012 at 3078); `fwd_val_hard_mrr` 0.6474 vs 0.6467; `combgrid_val_hard_mrr` 0.7101
+      vs 0.7177. The inverse head pays, the forward head is untouched, and the gap widens.
+    - JEPA's tower gradient fell from 12.7 (step 1000) to 2.0 / 2.3 (2000 / 3000), level with the inverse
+      head's (2.9 / 2.0), so the harm is not early gradient dominance alone. `jepa_r2` reached 0.64 and
+      `jepa_sig` stayed at 12 (above its 10.4 low): the target keeps trading isotropy for predictability.
+    - Decision: masked-region LeJEPA at weight 1 is rejected as configured. Remaining JEPA directions,
+      untested: lower weight (about 0.25), a linear predictor, regressing size out of the target, and a
+      non-masking, edit-conditioned (LeWM-style) objective.
+
+**Gradient clipping removed; the joint gradient norm explained (2026-10-04, CPU audit of 11433–11435).**
+- `train/grad_norm` is about 23 on every step of joint_mt and mt_jepa, against the clip of 1.0. The
+  control's norm falls from 20.7 to 2.0 by epoch and stays above the clip too. So the clip was a
+  constant rescale, never outlier protection.
+- NorMuon (every hidden Linear) and AdamW are both invariant to a global rescale, so it did nothing
+  except reweight steps by about ±15 %.
+- modded-nanogpt (`train_gpt.py`, `train_gpt_medium.py`, `track_1_short`) does not clip either.
+  Removed from all four trainers (inverse, LeJEPA pretraining, forward, joint); the norm is still
+  logged (`casmi.training.grad_norm`). Later joint runs therefore compare against `joint_mt_noclip`,
+  not joint_mt.
+- `joint_mt_noclip` final (11475): best `val_mrr` 0.7865 (EMA, step 5130 of 7182; joint_mt 0.7830 at the
+  same step). `best_joint` (`rankavg_val_hard_mrr`) 0.7055 at 7182, raw weights (joint_mt 0.7038). The
+  inverse peaks two epochs before the end of the anneal, as in joint_mt, while the forward head
+  (`fwd_val_hard_mrr` 0.645 at 5130, 0.657 at the end) is still improving. Unpaired, single seed: the
+  gains are within noise until stage 2. Eval chain 11485–11490 (stage 2 against `ranked_joint_mt_s2`).
+- Not a bug: the normalisation is right (`fwd_weight` × summed peak-weighted NLL / 650.8 spectra) and
+  the soft cap is far from saturation (`logit_absmax` 18.5–20.4 of 30).
+- Most of the norm is the forward head's `film.weight`: 62–75 % of the squared norm, rank 1 (93 % in
+  the top singular value) and coherent across batches. Next is `item_hidden.1.weight` at 16–30 %.
+- Mechanism: 89 % of the condition vectors' energy is a shared mean of norm 17.2, and
+  ‖grad film.W‖ ≈ ‖grad film.b‖ × 17. fwd-v2 alone showed the same.
+  - Correction (CPU check on 20k real spectra, fwd-v2): the mean is not the LayerNorm's bias, whose
+    norm is 0.65. `ConditionEncoder.out` ends in a LayerNorm (output norm about √256 = 16), and most
+    spectra share their conditions, so the encoder maps nearly every spectrum to the same vector
+    (output norm 17.6, its mean 16.3). Dropping the bias would change nothing.
+  - Consequence: under NorMuon the updates to `film.W` along that direction act as bias updates at the
+    matrix scale. FiLM's scale term is saturated: the pre-tanh gamma has RMS 1.70, 67 % of entries
+    have |gamma| > 1.5 (tanh slope about 0.1), and gamma varies across spectra by only about 0.24. The
+    condition, collision energy included, acts almost only through the additive beta (spread 0.80).
+  - Fix, implemented and untested (worktree `speed`): `ForwardConfig.film_centre`. FiLM and the
+    noise gate read the condition less its mean over the training spectra, and their biases absorb
+    the shift (`ForwardModel.centre_condition`; a test checks that the function is unchanged). It is
+    an arm against `joint_mt_noclip`, not part of the baseline, since the head starts saturated from
+    fwd-v2 and only its later updates change.
+- The forward training NLL "wave" is the LR schedule: 0.747 + 0.080 lr_scale − 0.062 t/T explains
+  R² 0.89. The rest is batch noise (per-batch sd about 0.13). There is no epoch or data-order
+  period, and mt and mt_jepa match to ±0.001.
+
+**Stage 3 build (2026-10-04): the listwise ranking task, `joint_rank`** (`casmi.joint.rank`, worktree).
+- Why: joint_mt's forward head stays at fwd-v2's level (`fwd_val_hard_mrr` 0.651-0.653 through step
+  6156) and `ema_fwd_val_ll` does not improve either. The joint run gives the head no new information:
+  the same spectra as fwd-v2, the same maximum-likelihood objective on true pairs only, and an encoder
+  init that already transferred fwd-v2's benefit. Its loss never sees a wrong structure, and the two
+  heads meet only post hoc (rank average, LightGBM). The tower gradient cosine is 0.01-0.05 (unrelated
+  tasks). The loss budget above puts 0.28 of the headline in the order within the shortlist (truth at
+  ranks 2-25: 0.196), which is what a discriminative objective trains.
+- Task: per step, 48 training structures (shuffled per epoch; those with a training spectrum in both
+  tasks), each with one sampled spectrum, its truth and 11 of its 16 fixed hard isomers (sampled per
+  step), scored by both heads. The decoys exclude held-out keys (`MoleculeData.hard_rows`) and every
+  held-out structure's competitors (`competitor_keys`, the `jepa_pool` rule). A review found that
+  without this rule, 44 % of the validation hard candidates would also be training negatives. The head
+  could then score well on `val_hard` by learning "only ever seen as wrong", which does not transfer.
+  - `L_rank_fwd`: cross-entropy of the truth under tau * `spec_ll`. The forward head is trained on
+    exactly the quantity stage 2 reads (how its likelihood orders a query's isomers). `L_fwd` stays as
+    the anchor that keeps it a calibrated likelihood.
+  - `L_rank_comb`: cross-entropy under a * s_inv + b * `spec_ll`, where s_inv is retrieval plus the
+    cross head (as `val_sum_mrr`). It is one score over both heads, so each head's gradient is shaped by
+    the other's remaining errors. The combined score has its own temperature a, so the loss cannot
+    sharpen by inflating the inverse model's scale.
+  - tau, a and b are learned (log scale, init 1, 10x learning rate, clamped at 100 like the inverse
+    scale). Weights 1 and 1 to start; the bench sets them by tower gradient norms, as λ was.
+  - Truths and decoys are featurised together in one forward store (`data/molstore/rank_hard16`), so the
+    loss cannot key on store differences. On the inverse side, truths and decoys come from different
+    fingerprint tables, as in inverse training.
+- Validation:
+  - `comb_val_*_mrr`: inverse + (b/a) * `fwd_ll` on IsomerEval's candidates, at the learned weight.
+  - `combgrid_val_*_mrr`: the best weight on a grid, chosen on validation itself, so slightly
+    optimistic. The learned weight is fitted on training pairs that the forward head has memorised:
+    joint_mt's training NLL is 0.69 per spectrum against 1.37 on validation.
+  - Both sit next to `fwd_val_*` and `rankavg_val_*`.
+  - Then the eval chain, with the joint head's `fwd_ll` as the stage-2 feature.
+- Confound: the combined loss also trains the inverse model on hard negatives, which `v3_hard8` alone
+  moved +0.012 on the headline (p 0.87). If `joint_rank` wins, an arm with only `L_rank_fwd` separates
+  the two.
+- Against: `joint_mt` (same init, λ 10, same steps). Success: `fwd_val_hard_mrr` clearly above 0.653
+  (fwd-v2), the inverse metrics not below joint_mt's by more than noise, then the stage-2 headline paired
+  against joint_mt's chain.
+- Known limit: the hard table's isomers are weak competitors (median Tanimoto 0.288 against 0.39/0.49
+  for eval confusers; `--scan 1024`). If the task works, the next step is model-mined negatives: the
+  database isomers the current inverse model ranks above each training truth, which is the stage-1
+  shortlist's distribution.
+
+
+**Stage 3 revision (2026-10-04): `joint-rank-comb`, the built-in combined scorer** (worktree `rankfold`,
+design `docs/combined_scorer.md` there). mlq 11514 (featurise decoys, CPU: 262,628 structures, 21.7 decoys
+each, 27 % of other formulas, 4.23M molecules) → 11516 (GPU tests) → 11517.
+- A subagent red team of the stage 3 build, verified on CPU:
+  - The "memorisation" argument (train-group `rank_fwd_mrr` 0.918 against `fwd_val_hard_mrr` 0.652)
+    compared protocols. Under the rank protocol (truth plus 16/24/32 hard isomers only), validation
+    forward MRR is 0.782/0.816/0.840 at step 1026, and inverse 0.843-0.896 at step 7182. The real gap
+    is about 0.05-0.13. A held-out "rank fold" plus a forward retrain was designed, then dropped for
+    this reason.
+  - Rank groups were single-formula, while eval candidate sets span a median of 30 formulas.
+  - 65 % of groups were enveda-180-only structures, the easiest ones.
+  - The forward noise gate reads the candidate's global state only: a structure-only path into any
+    readout of the odds against noise.
+  - No stereo or featurisation leak; mol_id ↔ key is 1:1.
+- Changes:
+  - Each owner's fixed decoys are up to 16 hard isomers plus up to 6 near-mass structures of other
+    formulas (`rank_foreign_per_mol`). The held-out competitor rule applies to both.
+  - Enveda-180-only owners enter at `rank_e180_share` 0.3 of the rate.
+  - A discriminative forward readout, `disc` (`ForwardConfig.disc`): a per-peak MLP over the item
+    density against uniform (gate-free) and candidate-free peak descriptors (m/z over precursor,
+    neutral loss, relative intensity, 13C-isotope flag). Its output layer is zero-initialised, so the
+    score starts as `spec_ll`. The rank losses use `spec_score` = `spec_ll` + `disc`.
+  - Stage 2 gets a `fwd_score` feature beside `fwd_ll`.
+  - New controls: `rank_shuf_mrr`, `rank_gate_mrr` (chance about 0.26 for both), `rank_ll_sd`,
+    `rank_disc_sd`, and the validation set `val_rank` (truth plus hard and near-mass decoys: the rank
+    protocol).
+  - The rank store is gone: the shared `mol_cache` holds truths and decoys.
+- Second review (subagent, before the run), acted on:
+  - The rank losses could still train the structure-only gate through `spec_ll`. `spec_score` now has
+    `spec_ll` + `disc`'s value with the gate's shares as constants; the readout's density is computed
+    before the gate is applied, so its gradient into the gate is exactly 0 (it was ~1e-8 from rounding).
+  - The control has no `comb_*`, and `fwd_*`/`rankavg_*`/`combgrid_*` read `spec_ll` in both runs. Added
+    `combgridscore_<set>_*` (grid blend over `spec_score`) as the counterpart of `combgrid_*`.
+  - `val_rank` is not the training protocol: about 40 candidates per spectrum against 12, and 9.8 % of
+    structures have near-mass decoys only. Read it as a trend.
+  - Not closed: the item softmax can sink mass onto items that match no peak, a structure-only lever on
+    the density. Check offline with the forward score against another group's spectrum.
+  - Clean: leakage (competitor rule on both sources), FOREIGN vs HARD featurisation (0 of 800
+    fingerprint mismatches; stereo ignored by features), -inf gradients.
+  - Process: the featurise job (CPU) held the GPU lease for about 10 minutes, and swapped 13 GB while
+    loading. CPU-only preparation should run outside the GPU queue in future.
+- Recipe: noclip's (`fwd_weight` 10, no JEPA, fwd-v2 init) plus rank weights 1/1 and `disc`, with
+  `best_joint` on `comb_val_hard_mrr`. Library dropout is off, so the rank task is the only change.
+- Against `joint_mt_noclip` (11475; EMA `val_mrr` 0.7086/0.7484/0.7659/0.7798/0.7865 at steps
+  1026-5130, `fwd_val_hard_mrr` 0.645-0.655, `combgrid_val_hard_mrr` 0.690/0.705/0.718/0.731/0.735). Kill at the first evaluation after step 2052 where
+  `fwd_val_hard_mrr` < 0.64, or where `val_mrr` trails noclip at the matched step by more than 0.01.
+- Interim (11517, EMA, against noclip at the matched step):
+
+  | step | `val_mrr` | `fwd_val_hard_mrr` | `combgrid_val_hard_mrr` | `comb_val_hard_mrr` (learned w) | `rankavg_val_hard_mrr` |
+  |---|---|---|---|---|---|
+  | 1026 | 0.7026 (0.7086) | 0.6536 (0.6496) | 0.6989 (0.6896) | 0.6843 | 0.6559 (0.6502) |
+  | 2052 | 0.7423 (0.7484) | 0.6600 (0.6502) | 0.7093 (0.7047) | 0.7094 | 0.6762 (0.6723) |
+
+  - The forward head's validation MRR rises (+0.010 at 2052; noclip and joint_mt stayed at 0.645-0.655).
+    Whether that is spectrum evidence is open (see the analysis below).
+    The inverse trails by 0.006, inside the kill margin. `fwd_val_ll` is worse (-1.429 against -1.408):
+    the ranking trades likelihood for order, as expected.
+  - The readout adds nothing yet (`fwdscore` ≈ `fwd`, `combgridscore` ≈ `combgrid`; `rank_disc_sd` 0.15
+    against `rank_ll_sd` 1.63). The learned blend weight b/a ≈ 6.5 matches the grid's 8.
+  - Controls at chance: `rank_shuf_mrr` 0.258, `rank_gate_mrr` 0.238. Train `rank_fwd_mrr` 0.90 against
+    `fwd_val_rank_mrr` 0.744 (not the same candidate sets; see above). 3.1 steps/s.
+- Later evaluations (EMA; noclip in brackets):
+
+  | step | `val_mrr` | `fwd_val_hard_mrr` | `fwdscore_val_hard_mrr` | `combgrid_val_hard_mrr` | `combgridscore_val_hard_mrr` | `comb_val_hard_mrr` | `rankavg_val_hard_mrr` |
+  |---|---|---|---|---|---|---|---|
+  | 3078 | 0.7616 (0.7659) | 0.6649 (0.6467) | 0.6772 | 0.7252 (0.7177) | 0.7319 | 0.7259 | 0.6911 (0.6821) |
+  | 4104 | 0.7655 (0.7798) | 0.6749 (0.6533) | 0.6893 | 0.7328 (0.7314) | 0.7390 | 0.7375 | 0.7002 (0.6960) |
+
+  - The readout now carries signal: `rank_disc_sd` 0.68 against `rank_ll_sd` 1.68, and the forward
+    score alone is +0.036 over noclip's likelihood on hard isomers. Controls stay at chance (shuf 0.267,
+    gate 0.255).
+  - The inverse trails by 0.014 at 4104 (train `inv_loss` 0.704 against 0.655 at step 4000): the kill
+    rule's second condition fired. Overridden: every blended metric is ahead and about 20 minutes remain, so
+    stage 2 decides the trade-off. A decoupled arm isolates the forward head: rank_comb's forward on
+    noclip's shortlist with noclip's inverse, stage 2 paired against noclip's chain (11536-11538).
+- Final (11517, 7182 steps, about 50 min):
+
+  | step | `val_mrr` | `fwd_val_hard_mrr` | `fwdscore_val_hard_mrr` | `combgrid_val_hard_mrr` | `combgridscore_val_hard_mrr` | `comb_val_hard_mrr` | `rankavg_val_hard_mrr` |
+  |---|---|---|---|---|---|---|---|
+  | 5130 | 0.7662 (0.7865) | 0.6865 (0.6449) | 0.7028 | 0.7403 (0.7348) | 0.7491 | 0.7450 | 0.7120 (0.6981) |
+  | 6156 | 0.7667 (0.7841) | 0.6938 (0.6521) | 0.7059 | 0.7414 (0.7371) | 0.7473 | 0.7422 | 0.7138 (0.6998) |
+  | 7182 | 0.7632 (0.7815) | 0.6941 (0.6553) | 0.7066 | 0.7410 (0.7418) | 0.7465 | 0.7392 | 0.7125 (0.7014) |
+
+  - Best `val_mrr` 0.7667 against 0.7865 (−0.020): the rank task costs the inverse. The forward head
+    gains +0.039 (likelihood) and +0.051 (with the readout) on hard isomers, the first real movement of
+    the forward head in any joint run. The best blend, `combgridscore_val_hard_mrr` 0.7491, against noclip's
+    best `combgrid` 0.7418 (+0.007). `best_joint` at 5130 (`comb_val_hard_mrr` 0.7450).
+  - The learned blend weight trails the grid's late (0.739 against 0.747 at the end).
+  - Next if stage 2 confirms the forward gain but not the full chain: keep the inverse out of the rank
+    losses' gradient (or a lower `rank_comb_weight`), since the inverse loss is the cost.
+- Stage 1 (11530, inverse from `best.pt`): headline at obscurity 1 0.4564 against noclip's 0.4752 (11500),
+  −0.019 (unpaired read of the two logs; the paired test comes with stage 2). The inverse cost carries
+  through to retrieval. Stage 2 and the decoupled arm decide whether the forward gain pays for it.
+- Decoupled arm (11536-11538): noclip's shortlist and inverse, rank_comb's forward head (`fwd_ll` and
+  `fwd_score`), stage 2 paired against noclip's own chain (`ranked_mt_noclip_s2`, 0.4910):
+  - headline 0.4961, +0.005 (90 % CI −0.014..+0.024, p_better 0.68). Within noise.
+  - Stage 2 leans on the new features (`fwd_score_pct` and `fwd_score_gap` top the gain table), yet the
+    headline barely moves. Validation's +0.04 forward MRR on hard isomers mostly does not reach the
+    headline. Candidate reasons, not separated:
+    - the shortlist mixes formulas and stage 2 already has features that order isomers;
+    - the forward gain churns (it loses where noclip ranked first);
+    - the headline's errors are mostly C3 (recall-limited, truths absent or far from training).
+  - Both arms are below `v3frag_s2` (0.5164, unpaired), so noclip's chain is the weaker reference.
+- Full chain (11529-11535; rank_comb's own inverse, shortlist and forward), stage 2 headline 0.4982:
+  - against noclip's chain (0.4910): +0.007 (90 % CI −0.016..+0.030, p_better 0.71). Within noise;
+    stage 2 recovers stage 1's −0.019 inverse cost.
+  - against the `v3frag_s2` rerun (0.5164): −0.018 (CI −0.035..−0.002, p_better 0.03). Behind.
+  - Reading: the rank task neither clearly helps nor clearly hurts the headline relative to its control.
+    Its forward gain on hard isomers is real (far control) but barely reaches stage 2, and the joint
+    chains as a family trail the v3frag pipeline. The decision on the rank task waits on why
+    hard-isomer gains do not transfer (see the decoupled arm); the gradient instrumentation is
+    proposed for the next rank run.
+- Headline loss budget (2026-10-05, CPU, `casmi.studies.loss_budget errors`; log
+  `data/tmp/loss_budget_errors.log`). Reproduces every headline exactly. Units are headline points
+  (query weight × world share × (1 − RR)). rank_comb_s2 loses 0.502 [noclip_s2, v3frag_s2 rerun]:
+
+  | cause | loss |
+  |---|---|
+  | truth absent from the pool (shared by all systems; mostly C3) | 0.187 |
+  | cut at the stage-1 top 500 | 0.014 [0.012, 0.013] |
+  | outranked, rank 2 | 0.049 [0.038, 0.039] |
+  | outranked, ranks 3-5 | 0.072 [0.088, 0.064] |
+  | outranked, ranks 6-20 | 0.065 [0.085, 0.070] |
+  | outranked, rank > 20 | 0.114 [0.100, 0.111] |
+
+  - Stage 2 is in effect an isomer ranker:
+    - the median query has 420-460 same-formula candidates in its top 500;
+    - the truth's formula ranks first among the shortlist's formulas in 96-99 % of queries;
+    - about 95 % of the outranked loss is a same-formula winner (0.285 of 0.301). Removing every
+      different-formula competitor above the truth is worth at most +0.006 (noclip +0.014).
+  - Same-formula winners are mostly not near-duplicates of the truth. Loss by the winner's Tanimoto to
+    the truth: < 0.4 0.136, 0.4-0.6 0.070, 0.6-0.8 0.061, ≥ 0.8 0.013. Removing every competitor at
+    ≥ 0.7 is worth at most +0.033.
+  - The winner is more popular than the truth in 891 of 1,447 same-formula cases (removal bound +0.077,
+    much of it C3, whose generated truths have no popularity by construction).
+  - rank_comb − noclip (+0.007, CI −0.016..+0.030):
+    - First places churn: 157 query-worlds gained (+0.036), 151 lost (−0.032).
+    - By class: C3 +0.0072 (+0.003..+0.012), C2 +0.0004 (wide), C1 −0.0004.
+    - The forward-only swap shows the same pattern (122 first places gained, 119 lost; C3 +0.004).
+  - The forward gain does transfer to the eval's isomer sets (truth plus the shortlist's same-formula
+    candidates; NP world; 1,491 queries, n_eff 249):
+    - isomer MRR: noclip `fwd_ll` 0.275, rank_comb `fwd_ll` 0.305 (+0.030, CI +0.011..+0.048),
+      rank_comb `fwd_score` 0.319 (+0.044);
+    - but the full stage-2 score's isomer MRR is 0.645, so the forward is a weak feature;
+    - on noclip's costly confusions, the forward ranks the truth above stage 2's winner 33 %
+      (noclip) against 42 % (rank_comb `fwd_score`) of the time: still about a coin flip on the pairs
+      that cost headline.
+  - v3frag_s2 − rank_comb +0.018 (CI +0.002..+0.035):
+    - mostly C2 (+0.017), and on low-similarity same-formula winners;
+    - C2 isomer MRR: v3frag 0.741, rank_comb 0.692, noclip 0.708. This fits rank_comb's inverse
+      regression on same-formula decoys (`inv_val` −0.020);
+    - C3 isomer MRR: rank_comb leads (0.328 against 0.311 and 0.287).
+  - Implications (tentative; the C2 cells are wide and the removal bounds are upper bounds):
+    - the rank task trains the wrong distribution: 16 fixed hard isomers plus 27 % other-formula decoys,
+      against the eval's ~430 same-formula candidates, mostly dissimilar to the truth, chosen by the
+      model's own scores. Groups should be large same-formula sets mined from what the model ranks
+      highly, refreshed;
+    - the inverse must not regress on same-formula decoys: keep it out of the rank gradient, or put
+      same-formula decoys in the groups;
+    - C3 absence (0.187) and deep misses (> 20, about 0.11) are retrieval and evidence problems that no
+      ordering objective reaches.
+- Analysis (2026-10-04). These are observations with candidate explanations, not conclusions:
+  - Code tree (11539): noclip's recipe in `rankfold` for 500 steps (`stop_step`, schedule unchanged)
+    tracks noclip's own log. Train `inv_loss` is within 0.006 at every 100 steps, cross loss and forward
+    NLL within about 0.01. The rank run separates from step 300. So the early inverse lag goes with the
+    rank task, not the code, for early training dynamics only. Not covered: the evaluation path, late
+    training, and an unexplained difference in the step-100 tower gradient norm (28 against 47) while
+    the losses match.
+  - Paired per spectrum (2,981 validation spectra, step 5130; 90 % bootstrap CI over spectra):
+    - `inv_val` −0.020 [−0.026, −0.014]; `inv_val_hard` −0.005 [−0.011, +0.002]. The inverse loses on
+      same-formula decoys (absent from the rank groups), mostly in the retrieval head (`inv_isomer`
+      −0.015; `inv_cross` −0.019 on `val`, but ±0.005 on `val_hard`).
+    - `fwd_val_hard` +0.042 [+0.036, +0.048]; the readout adds +0.016 more.
+    - The forward gain is a re-ranking with churn: −0.059 on spectra that noclip ranked first, +0.15 to
+      +0.19 at noclip ranks 2-20. By library it is +0.006 on enveda-180 (downsampled in the rank task)
+      and +0.06 to +0.08 on riken, gnps, mona and spectraverse.
+  - After 5130, the train rank losses keep falling (inverse CE 0.33 → 0.18) while validation is flat. A
+    plausible reading is memorisation of the fixed sets of 22 decoys.
+  - The forward head's own fit degrades under the rank task (TB medians per window, against noclip):
+    - held-out `fwd_fit/ll` per peak: −1.394 → −1.474 by the end (raw −1.489), while noclip improves
+      −1.385 → −1.366;
+    - train NLL per spectrum about 0.02 worse throughout;
+    - meanwhile `rank_tau` rises to 7.3 and `rank_b` to 4.5, scaling up the rank gradient on the head.
+    The rank loss reshapes the likelihood head toward discrimination. The gradient diagnostics cannot see
+    this: per-task gradients and cosines are measured on the tower only, not on `fwd_head`.
+  - Per-task gradient statistics (2026-10-05, `casmi.joint.gradstat`, bench 11576: rank_comb's recipe,
+    steps 1-800, still in lr warm-up). EMA (β 0.99) of each task's gradient contribution per unit;
+    cosines between the averages, coherence ||E g||² / E||g||² (noise floor 0.005), and the cosine of
+    the averaged update with each task's descent direction (`align`). At step 800:
+
+    | pair, where | cos of averaged gradients |
+    |---|---|
+    | fwd vs rank, forward head: cond / item / frag | −0.996 / −0.98 / −0.95 |
+    | inv vs fwd, tower: fp MLP / L0 / L5 / whole | −0.81 / −0.77 / −0.63 / −0.70 |
+    | fwd vs rank, tower: L0 → L5 / whole | −0.39 → −0.73 / −0.40 |
+    | inv vs rank, inverse heads: cross / spec | −0.88 / −0.34 |
+
+    - The tasks do conflict, strongly. The old instantaneous cosines (about 0) were noise: tower
+      coherences are only 2-4× the floor, so single-batch cosines cannot show it.
+    - Forward head: a stalemate. Rank's averaged gradient on cond and item is highly coherent (0.43-0.50),
+      the likelihood's opposes it with similar averaged size, and each task's alignment with the head's
+      update is about 0-0.02. Leading hypothesis: rank CE can always gain by spreading candidates'
+      scores (sharpening the item distributions, here through the conditioning's FiLM), which the
+      likelihood resists as miscalibration. It fits the steady `fwd_fit/ll` decline and `rank_tau`
+      rising to 7.3. Untested.
+    - Inverse vs forward on the tower is plausibly in part a restoring force: the tower starts at
+      fwd-v2's optimum, so whatever the inverse changes, the forward gradient pulls back. Whether it
+      persists after warm-up is unknown (no late-training reading yet).
+    - Cost. The first version (exact, model-sized EMAs) cost 11 % (2.00 against 2.24 steps/s). Now
+      every vector is a per-unit count-sketch (8192 buckets): 10 ms a step in isolation (13.4 against
+      3.1 ms at the real layout), and in the bench (11592 on, 11595 off, back to back) about 3 %:
+      2.04 against 2.11 steps/s averaged over steps 200-800. The 2.24 baseline did not reproduce, so
+      run-to-run drift is as large as the overhead. The sketched statistics match the exact
+      version's at step 800 (cosines within about 0.01, 0.03 at worst where near 0).
+    - A bug, now fixed: the first sketch's hash used `%` on an index product that the compiled
+      kernel computed in int32, where it wrapped negative, so half of each unit's elements fell into
+      its neighbour. CPU tests passed; the joint GPU test caught it. Tests now check int32/int64
+      agreement and unit isolation under compile.
+  - Gradient diagnostics are thin evidence of "no conflict":
+    - one minibatch gradient every 100 steps (71 samples);
+    - noise-dominated gradients pull cosines toward 0 whatever the expected gradients do, and no noise
+      floor (same task, two batches) is measured;
+    - one flattened cosine over the whole tower can hide per-layer conflict.
+    Late rank_comb tower spikes (`tower_rank` up to 10.7 in 6000-7000; `tower_fwd` median 5.2 over the
+    last 300 steps, against 1.8 in noclip) rest on 2-5 samples per window.
+  - Candidate mechanisms for the inverse cost, not yet separated:
+    - dilution: NorMuon and AdamW fix the update size, and the rank tower gradient is as large as the
+      inverse's at near-zero cosine;
+    - the combined loss shifting the inverse heads toward hard and near-mass negatives.
+  - Open: whether the forward gain is spectrum evidence or a structure-only prior. The rank groups take
+    every positive from the corpus and every negative from the database tables, and InfoNCE's optimum
+    absorbs −log q(c|s) of the negative sampler. Validation has the same source split, so it cannot show
+    this. The mismatched-spectrum check (`casmi.studies.fwd_prior`) tests it.
+  - Mismatched-spectrum check (11543; both `best_joint.pt`). Each validation candidate set is scored
+    against the nearest-precursor-m/z validation spectrum of another structure.
+    - Harness check: the matched numbers reproduce training (rank_comb inverse `val_mrr` 0.7662;
+      noclip `fwd_val_hard` 0.656).
+    - MRR (chance: val 0.087, val_hard 0.070, val_rank 0.113):
+
+      | score | rank_comb matched | rank_comb near | noclip matched | noclip near |
+      |---|---|---|---|---|
+      | inv sum, val | 0.766 | 0.194 | 0.781 | 0.201 |
+      | inv sum, val_hard | 0.694 | 0.155 | 0.695 | 0.155 |
+      | inv sum, val_rank | 0.817 | 0.267 | 0.804 | 0.247 |
+      | fwd ll, val_hard | 0.687 | 0.088 | 0.656 | 0.083 |
+      | fwd score, val_hard | 0.703 | 0.094 | — | — |
+      | fwd ll, val_rank | 0.775 | 0.151 | 0.740 | 0.137 |
+
+    - Reading:
+      - The inverse ranks truths at about 2.2× chance under the wrong spectrum, in both runs alike. The
+        forward ranks them at about 1.2-1.3×, with rank_comb slightly above noclip (score +0.011 on
+        val_hard, +0.02 on val_rank).
+      - Confounded: the nearest spectrum is often an isomer or a close relative, sharing real
+        fragments with the truth. Above chance here mixes a structure-only preference with shared
+        spectral evidence, which weighs more on the inverse (fingerprint bits generalise across
+        relatives).
+      - Far control (11544): a random validation spectrum of another formula (median |Δ precursor m/z|
+        106, no shared formula). MRR, rank_comb / noclip:
+
+        | score | chance | val | val_hard | val_rank |
+        |---|---|---|---|---|
+        | chance | — | 0.087 | 0.070 | 0.113 |
+        | inv retrieval | | 0.121 / 0.123 | 0.096 / 0.096 | 0.156 / 0.148 |
+        | inv cross | | 0.184 / 0.183 | 0.148 / 0.144 | 0.250 / 0.227 |
+        | inv sum | | 0.151 / 0.150 | 0.122 / 0.119 | 0.202 / 0.182 |
+        | fwd ll | | 0.103 / 0.104 | 0.079 / 0.078 | 0.126 / 0.121 |
+        | fwd score (rank_comb) | | 0.104 | 0.079 | 0.126 |
+
+        - Forward: about 1.1× chance in both runs, and the readout adds nothing over the likelihood.
+          So rank_comb's forward gain reads as spectrum evidence, and most of the near excess was
+          shared fragments.
+        - The cross head ranks same-formula truths at about 2× chance under an unrelated spectrum, in
+          both runs alike (the rank task did not cause it). The retrieval head is at about 1.35×. The
+          val sets are same-formula, so formula cannot explain it. Either a structure-only preference
+          (a "measured compound" prior from corpus positives against database negatives), or generic
+          fragments (water loss and the like) that hint at functional groups whatever the compound.
+          The check cannot split those two.
+        - Only rank_comb's val_rank (near-mass negatives, which the rank task trains on) sits above
+          noclip (+0.02 cross).
+        - Open: whether this prior helps or hurts on test. Test truths are measured compounds, so some
+          of it should transfer. Next measurement: the same check on the stage-2 eval shortlists (real
+          candidate distribution), or a linear probe for source on tower embeddings.
+      - Even a real "corpus-ness" prior is not simply a bug. Test truths are measured compounds and
+        test candidates are database structures, so some of that prior transfers. It hurts where the
+        test candidates or truths differ from training's sources.
+- Eval chain queued (11529-11535): inverse from `best.pt`, forward (`fwd_ll`, `fwd_score`) from
+  `best_joint.pt`, stage 2 paired against noclip's chain (11534) and `v3frag_s2` rerun (11535).
+- Result: see the full chain and decoupled arm above (after the stage-1 result).
+
+**Next shared-model arms (2026-10-05, queued; worktree `rankfold`).**
+- `joint_rank_noinv` (11632): rank_comb's recipe with `rank_inv_grad=false`. The combined loss takes the
+  inverse score as a constant, so the inverse heads see no rank gradient; the tower still gets the forward
+  rank gradient. It separates the two candidate mechanisms for rank_comb's inverse cost (`val_mrr` −0.020):
+  the rank losses pulling the inverse heads, or the rank gradient through the forward head on the shared
+  tower. EMA, against noclip / rank_comb at the matched step:
+
+  | step | `val_mrr` | `fwd_val_hard_mrr` | `combgridscore_val_hard_mrr` |
+  |---|---|---|---|
+  | 1026 | 0.7086 (0.7086 / 0.7026) | 0.6560 (0.6496 / 0.6536) | 0.6901 (— / —) |
+  | 2052 | 0.7431 (0.7484 / 0.7423) | 0.6586 (0.6502 / 0.6600) | 0.7075 (— / —) |
+  | 3078 | 0.7578 (0.7659 / 0.7616) | 0.6674 (0.6467 / 0.6649) | 0.7260 (— / 0.7319) |
+
+  - Detaching the inverse side does not remove the inverse cost: by 2052 the lag matches rank_comb's, and
+    at 3078 it is larger (−0.008 against noclip). The forward gain is the same as rank_comb's. So the
+    cost comes through the tower, from the forward head's rank gradient (consistent with the gradient
+    statistics: fwd vs rank on the tower −0.40, fwd vs inv −0.70). Being inside the inverse's loss was
+    not the problem.
+  - Cancelled at step ~3100: the question was answered, and the rest would repeat rank_comb.
+- `joint_rank_head` (11641, after GPU tests 11640): the same with `rank_tower_grad=false` as well. The rank
+  losses' forward pass reads the tower's states detached (`ForwardModel.forward(detach_mol=True)`, its own
+  compiled function), so ranking trains the forward head's own parts, the readout and the blend only. The
+  tower and inverse heads then train exactly as in noclip. The question: how much of rank_comb's forward
+  gain (+0.039 likelihood, +0.051 with the readout, on hard isomers) the head alone can carry, at no
+  inverse cost. Success: `val_mrr` tracks noclip within noise and `fwd_val_hard_mrr` keeps most of the
+  gain; then the eval chain, paired against noclip's.
+- Forward-head swap on noclip's shortlist (11633 GPU scoring, then stage 2 on the CPU outside the queue,
+  `data/tmp/omni/swap_s2.sh`; all three arms rerun on the current ranker code, so they pair cleanly):
+  noclip's inverse with fwd-v2, noclip's own forward head, or rank_comb's forward head. On joint_mt's
+  shortlist, swapping in fwd-v2 gained +0.015 (11498: 0.5090 against 0.4937, CI +0.005..+0.026), so the
+  joint forward head, not the inverse, is the family's stage-2 deficit. This asks whether rank_comb's
+  forward head (+0.005 over noclip's, 11538) closes that gap.
+  - Result (stage 2 on the CPU, current ranker code; noclip's inverse and shortlist in every arm): <a id="record-forward-head-swap"></a>
+
+    | forward head in stage 2 | headline | paired |
+    |---|---|---|
+    | noclip's own | 0.4910 | — |
+    | rank_comb's (`fwd_ll`, `fwd_score`) | 0.4961 | +0.005 vs own (CI −0.014..+0.024, p 0.68) |
+    | fwd-v2 | 0.5099 | +0.019 vs own (+0.007..+0.033, p 0.998); +0.014 vs rank_comb's (+0.000..+0.030, p 0.96) |
+
+    The standalone forward model is the better stage-2 feature, on two shortlists now (joint_mt's +0.015
+    as well). By cell, against rank_comb's head: np C1 0.894 vs 0.854, pub C2 weighted MRR 0.689 vs 0.659,
+    np C2 0.907 vs 0.895; pub C3 0.118 vs 0.126 (rank_comb ahead).
+  - Complementarity, on the same shortlist (the truth's same-formula candidates; ranks within the query;
+    inverse = noclip's `joint_mean`):
+
+    | world | head | P(fwd top 1) | P(fwd top 1 \| inverse misses) | rank correlation with inverse |
+    |---|---|---|---|---|
+    | np (335) | fwd-v2 | 0.093 | 0.083 | 0.56 |
+    | | noclip | 0.060 | 0.048 | 0.56 |
+    | | rank_comb `fwd_score` | 0.072 | 0.061 | 0.66 |
+    | pub (1476) | fwd-v2 | 0.170 | 0.125 | 0.50 |
+    | | noclip | 0.153 | 0.103 | 0.55 |
+    | | rank_comb `fwd_score` | 0.199 | 0.121 | 0.64 |
+    | e180 (518) | fwd-v2 | 0.813 | 0.561 | 0.65 |
+    | | rank_comb `fwd_score` | 0.867 | 0.636 | 0.71 |
+
+    - The rank task makes the forward head agree with the inverse (correlation +0.09 to +0.14). Its gain
+      in P(top 1) lands mostly where the inverse is already right; on the inverse's misses it rescues no
+      more than fwd-v2 does (pub, np). That fits stage 2 gaining little from it: stage 2 needs evidence the
+      inverse lacks.
+    - A plausible reading for the omni model: what makes the forward head valuable is independence from
+      the inverse, and both the shared tower and a standalone discriminative loss erode it. Not tested:
+      whether the tower or the loss does more (rank_head separates part of it).
+  - Next arm: `joint_rank_resid` (11651): the combined loss only (`rank_fwd_weight=0`), the inverse score
+    a constant offset (`rank_inv_grad=false`), no rank gradient in the tower (`rank_tower_grad=false`). The
+    forward head is trained on the inverse's residual errors (boosting-style), not to be a ranker on
+    its own. Read: complementarity (P(fwd top 1 | inverse misses), correlation) and the decoupled stage
+    2 on noclip's shortlist, against fwd-v2 (0.5099).
+  - Result, in training (11651, EMA, final step 7182; noclip / rank_comb in brackets):
+    - `val_mrr`: 0.7784, best 0.7799 (0.7815, best 0.7865 / 0.7632). The inverse is kept: only the forward
+      NLL's gradient reaches the tower, as in noclip, so the gap to noclip is close to run-to-run variation.
+    - `fwd_val_hard_mrr`: 0.6625 (0.6553 / 0.6941). `fwdscore_val_hard_mrr`: 0.6808 (— / 0.7066).
+    - `combgridscore_val_hard_mrr`: 0.7489 (noclip `combgrid` 0.7418 / 0.7465). So it matches rank_comb's
+      blend without rank_comb's inverse cost.
+    - The decoupled stage 2 is pending. Its first watcher died on `mlq follow`'s default 55-minute
+      timeout; the scripts now pass `--timeout 24h`.
+  - `rank_tower_grad=false` is implemented as the ranking losses' backward with `inputs=` every trained
+    parameter except the tower's: the same compiled graph as rank_comb's. A first version detached the
+    tower's states in a separately compiled forward. Inductor then compiled the tower forward-only and
+    laid out the attention bias heads-last, which the attention kernel rejects (11644 crashed at the
+    first step; the same failure the tower's `attention_bias` comment records under `no_grad`).
+  - Forward-only isomer MRR on noclip's shortlist (truth among its same-formula shortlist candidates, by
+    the forward score alone; queries with the truth shortlisted), by world:
+
+    | world (n) | fwd-v2 `fwd_ll` | noclip `fwd_ll` | rank_comb `fwd_ll` | rank_comb `fwd_score` |
+    |---|---|---|---|---|
+    | np (235) | 0.235 | 0.182 | 0.213 | 0.236 |
+    | pub + e180 (1777) | 0.475 | 0.471 | 0.500 | 0.518 |
+
+    On joint_mt's shortlist the same split holds (np: fwd-v2 0.24-0.29 by class against joint 0.15-0.20;
+    pub C2 and e180 tied). So the joint forward heads lose specifically on the NP world, and the rank task
+    recovers it (`fwd_score`) while gaining on pub.
+  - Every NP-world query spectrum is from `enveda-np-examples`, the test's library, which has no training
+    spectra: the forward head conditions it on a never-trained library embedding (random init), passed
+    through a condition encoder that joint training keeps changing. Validation cannot see this (no
+    validation spectra from that library; NP-like validation structures do not degrade: noclip
+    `fwd_val_hard` on COCONUT/LOTUS structures 0.512 → 0.522 over training).
+    - Remapping it to enveda-180 at scoring (the libfix tables) recovers part of it: joint_mt NP isomer
+      MRR 0.180 → 0.196, fwd-v2 0.241 → 0.248. pub and e180 are unchanged. The rest of the gap (about
+      0.045, n 236, about 2 standard errors) is unexplained.
+    - Conditions otherwise match enveda-180 (timsTOF, the same adducts), apart from extra collision
+      energies (15/35/50/80 as well as 20/40/60).
+    - Since the test is all `enveda-np-examples`, this world is the most test-like part of the eval. A
+      forward head trained with `lib_dropout` (scored as `unknown`) is the principled fix; not yet run.
+- `joint_film_centre` (11638): noclip's recipe with `ForwardConfig.film_centre` (see the gradient-norm
+  entry above), against `joint_mt_noclip` on `fwd_val_*` and `fwd_val_ll`. The run is 11645 (11638
+  crashed in `init_from_forward` on the new `cond_mean` key).
+  - Partial, EMA (noclip in brackets):
+
+    | step | `val_mrr` | `fwd_val_hard_mrr` | `fwd_val_ll` | `combgrid_val_hard_mrr` |
+    |---|---|---|---|---|
+    | 1026 | 0.7147 (0.7086) | 0.6527 (0.6496) | — | — |
+    | 2052 | 0.7502 (0.7484) | 0.6512 (0.6502) | −1.4266 (−1.4075) | 0.7114 (0.7047) |
+    | 3078 | 0.7624 (0.7659) | 0.6503 (0.6467) | — | 0.7195 (0.7177) |
+    | 4104 | 0.7757 (0.7798) | 0.6486 (0.6533) | −1.3975 | 0.7242 (0.7314) |
+
+  - The early lead fades by step 4104, as the drift below predicts. Cancelled at step 4104 to free the GPU
+    for the tracked arm. Its decoupled evaluation was not run.
+
+  - Gradient norm, total, over the three logging windows: 19.1 / 14.5 / 19.9 (noclip 23.6 / 22.7 / 24.1).
+    The forward head's part: 11.7 / 12.6 / 19.6 (noclip 19.6 / 21 / 23.9).
+  - Within the head, the condition encoder's gradient doubles (`gnorm_fwd_fwd/cond` 6.9, then 7.2, then
+    14.8). Item (7.8-9.2), fragment (~6) and gate (~1.1) stay flat; the tower's falls.
+  - Diagnosis: the centre is static and goes stale.
+    - At step 3078, `|cond_mean|` is 16.3 and the encoder's current mean over 200k training spectra is
+      16.7, but the two are 11.1 apart.
+    - So the condition is largely uncentred again after a few thousand steps, and the static centring
+      helps only early on.
+  - Fix, `ForwardConfig.film_centre_decay` (default 0.99):
+    - The forward pass reports each training batch's summed uncentred condition (`cond_sum`).
+    - After each optimiser step, `ForwardModel.track_centre` moves the centre toward that batch's mean,
+      at rate 1 − decay. The FiLM and noise-gate biases absorb the shift, so the function is unchanged.
+      This runs inside the captured step.
+    - The weight EMA also averages `cond_mean`, so the EMA model reads its averaged biases against the
+      averaged centre.
+    - The standalone forward trainer now centres at init too. Before this, `film_centre` was a no-op there.
+    - The initial centre (`condition_mean`) now goes through the model's own conditioning: the library
+      map, the seen libraries and `lib_dropout`. The static arm's centre skipped the library map, so its
+      initial centring may also have been slightly off.
+    - `init_from_forward` folds a centred forward checkpoint's centre back into its biases, so either
+      head config can start from either checkpoint.
+  - Arm `joint_film_track` (11653, after test job 11648): the same as 11645 with tracking. Its
+    decoupled evaluation is queued as well (`decoupled_film_track.log`).
+  - Result (11653, complete, EMA; noclip in brackets):
+
+    | step | `val_mrr` | `fwd_val_hard_mrr` | `fwd_val_ll` | `combgrid_val_hard_mrr` |
+    |---|---|---|---|---|
+    | 1026 | 0.7141 (0.7086) | 0.6516 (0.6496) | −1.3872 (−1.3849) | 0.6942 (0.6896) |
+    | 2052 | 0.7478 (0.7484) | 0.6467 (0.6502) | −1.4145 (−1.4075) | 0.7046 (0.7047) |
+    | 3078 | 0.7658 (0.7659) | 0.6449 (0.6467) | −1.4164 (−1.4095) | 0.7125 (0.7177) |
+    | 4104 | 0.7748 (0.7798) | 0.6398 (0.6533) | −1.4602 (−1.4020) | 0.7196 (0.7314) |
+    | 5130 | 0.7798 (0.7865) | 0.6524 (0.6449) | −1.3984 (−1.3945) | 0.7303 (0.7348) |
+    | 6156 | 0.7782 (0.7841) | 0.6551 (0.6521) | −1.3779 (−1.3732) | 0.7368 (0.7371) |
+    | 7182 | 0.7760 (0.7815) | 0.6579 (0.6553) | −1.3669 (−1.3660) | 0.7384 (0.7418) |
+
+  - Tracking fixes the gradient: the forward head's gradient norm stays flat, at 12.7 / 13.0 / 11.9 over
+    steps 0-2.4k / 2.4-4.8k / 4.8-7.2k. Static centring gave 13.5 / 18.5 and noclip 21.0 / 21.9 / 22.5.
+    The condition encoder's part is 7.5 / 7.8 / 7.3 (static: 8.5 / 14.9). Item, fragment and gate are
+    unchanged, as are the tower and the inverse heads.
+  - The metrics don't follow. The final forward likelihood is the same as noclip's (−1.3669 against
+    −1.3660), with a dip at 4104. The other metrics differ from noclip by 0.003-0.006, about the gap
+    between noclip and rank_resid, whose tower trains the same way.
+  - Reading: the large condition gradient was mostly the reparameterisable bias direction, which the
+    scale-invariant optimisers normalise away. Removing it changes the diagnostics, not the learning. The
+    decoupled stage 2 (11672) will show whether the head's complementarity changed. Barring that, keep
+    `film_centre` off and treat the gradient norm as cosmetic.
+
+**Forward library remap at scoring (2026-10-04, "libfix").** The forward head conditions on the spectrum's
+library, and the test library `enveda-np-examples` has no training spectra. Rescoring the stage-2 shortlist
+with `--lib-as enveda-np-examples=enveda-180` (same pipeline), stage 2 retrained, paired on the headline:
+- fwd-v2 on the v3_frag shortlist (11506-11509): 0.5113 against the rerun baseline 0.5164, −0.0051
+  (90 % CI −0.0157..+0.0033, p_better 0.21).
+- joint_mt (11510-11512): 0.4996 against 0.4937, +0.0058 (CI −0.0007..+0.0143, p_better 0.92).
+- Decision: no consistent effect (opposite signs, both within noise); scoring keeps the default mapping.
+  The trained alternative is `ForwardConfig.lib_dropout` (an `unknown` slot), not yet run for the forward
+  head.
+
+**Ranker speedups (2026-10-04, worktree `speed`, `src/casmi/rank.py`; uncommitted).**
+- Changes:
+  - polars and LightGBM share one thread count, with `deterministic` and `force_col_wise` set. The 5
+    folds train concurrently, each with an equal share of the threads.
+  - `clear_np` recomputes only the 19 NP-database features.
+  - Score files are attached without a join when their keys align.
+  - Features are built in blocks of about 131k rows.
+  - Truth ranks look only at the rows that can outrank the truth.
+  - Stage 2 reads only the shortlist rows.
+- Exact: at the old per-fold thread count, stage 1's output and every tree are bitwise identical to the
+  old code (11494 against 11482). At the default split, outputs differ by at most 1.8e-15 (LightGBM
+  leaf values depend on the thread count in their last bits).
+- Speed: stage 1 856 s against 1395 s (peak 19.0 against 23.0 GB). Stage 2 210 s against 364 s (12.1
+  against 26.3 GB; those runs were not concurrent, so this comparison is less controlled).
+- Old outputs came from non-deterministic LightGBM settings, so they differ from new runs by up to 0.005
+  in score. Paired comparisons must therefore run both arms on the same code. The chains in flight
+  (noclip, rank_comb) use the old code; port to `rankfold` after they finish.
+
+**V6 one-model run integrity (2026-10-06; `omni`, job 11894, `runs/critic/v6_f01`).**
+- Completed all 3,600 planned steps (two epochs); mlq recorded success, exit 0. Both `last.pt`
+  (step 3,600) and `best.pt` (EMA, step 3,150) load, contain finite model tensors, and the best
+  checkpoint loads strictly through the scoring loader. No restart is needed.
+- Development validation holds out NP folds 0 and 1 (102 queries). Best EMA strict NP MRR is
+  0.3497 against the initial forward checkpoint's 0.1838 on the same lists; ordinary MRR is
+  0.3861 against 0.2150. Isomer MRR is 0.6899 against 0.6649. These are this run's development
+  metrics, not the class/pool-weighted headline or leaderboard evidence.
+- The factorised retrieval view remains weak at the selected checkpoint (NP MRR 0.0594,
+  isomer MRR 0.2055). The likelihood training NLL ends around 0.574 versus 0.563 at step 100;
+  the rank/likelihood gradient opposition persists in shared layers. Operational completion
+  therefore does not establish an effective standalone retrieval pipeline or resolve the
+  multi-objective learning question. Record the result; no model adoption is concluded here.
+
+**V6 versus stored scorers on matching candidates (2026-10-06).**
+- GPU scoring job 11910 succeeded: v6 `best.pt`, the production `v3_frag` top-500 shortlist restricted
+  to the 102 held-out NP queries of folds 0-1. Scoring excluded 32 unusable candidates; the common
+  feasible universe retains truths for 95/102 queries. Labels come from the stored canonical
+  competition truth flags, not equality of standard InChIKeys (tautomer equivalents count).
+- Unweighted strict MRR@25, missing truths zero; same candidate keys and queries for every row:
+
+  | score | MRR@25 |
+  |---|---|
+  | forward v2 likelihood | 0.2095 |
+  | forward readout2 | 0.2685 |
+  | omni v1 | 0.2235 |
+  | omni v2 | 0.2173 |
+  | omni v3 | 0.2371 |
+  | v6 critic | **0.3471** |
+  | v6 retrieval | 0.0372 |
+  | v6 likelihood | 0.2126 |
+  | combined pipeline, forward v2 | 0.6520 |
+  | combined pipeline, readout2 | 0.6676 |
+
+- Against readout2 as a standalone score, v6 gains +0.0786 (paired query-bootstrap 90% CI
+  +0.0198..+0.1382); against omni v3, +0.1100 (+0.0515..+0.1692). These intervals do not account
+  for checkpoint/recipe selection on these development queries, and v6 trains on released NP
+  structures whereas those earlier scorers have different training protocols. This is a descriptive
+  comparison, not an isolated architecture ablation or independent confirmation.
+- Scoring reproduces training's selected strict uncapped MRR: 0.3501 versus logged 0.3497, consistent
+  with small batching/numerical differences. The combined pipeline is much stronger overall; v6's
+  incremental value as another stage-2 feature is unmeasured. No Kaggle submission from this task.
+  Next: matched OOF pipeline evidence before submission, and the independently reviewed
+  [v7 plan](docs/history/v7-plan.md). Artifacts: `data/tmp/v4/compare_runs.py`, `comparison.json`,
+  `compare_v6_f01_scores.parquet`.
+
+
+### GLACIER eligible-checkpoint audit and matched W1 protocol (2026-10-09)
+
+**ID / status:** glacier_eligible_w1_20261009 / stopped before checkpoint loading or compute.
+**Question:** can an eligible released GLACIER spectrum scorer improve fixed-list isomer ranking and
+add evidence to W1? Comparative ordering remains unknown; no quality prediction was recorded before audit.
+**Treatment / control:** proposed GLACIER versus forward-v2/readout, then paired OOF W1 control versus
+W1+GLACIER. No treatment weights were downloaded or loaded; no GPU job was queued.
+**Data / code / artifacts:** inspected upstream ms-pred commit
+`708148c2a8eb0c32120644436fefd2fe90cd2214`; retained MSG training/fine-tuning config snapshots and
+W1 selected-artifact hashes in
+`research_notes/CASMI fragment scorer architecture/glacier_eval/`.
+**Observation / eligibility:** the official MassSpecGym supplement, §2.2 pp.5–6, lists
+`GNPS-NIST14-MATCHES.mgf` and `HMDB.mgf` as collected sources; §2.3 p.7 and Table 2 p.8
+explicitly document NIST20-based quality filtering. MSG v1.5 describes nearly identical main spectra
+with SMILES restandardization, not source removal or undoing this selection. The inspected GLACIER
+MSG config declares `msg/labels.tsv` with no documented source-exclusion manifest. No released
+checkpoint-specific clearance was established. Counts surviving in a particular weight file are unknown.
+**Evaluation / selection:** protocol is recorded in
+[glacier_evaluation.md](research_notes/CASMI%20fragment%20scorer%20architecture/glacier_evaluation.md):
+fixed W1 lists, matched top1/MRR/RR@25, NP/PUB C2/C3 strata, all-query failure accounting, nested OOF
+learned fusion and paired mixture sensitivity. Candidate artifacts were identified but query IDs,
+acquisitions and full pool content hashes were not frozen because scoring did not pass eligibility.
+**Decision:** not adopted; released MSG checkpoint comparison cannot proceed under AGENTS data rules.
+A fresh GLACIER architecture trained with competition-only acquisitions, freshly generated MAGMa
+labels, PubChem decoys and mirrored-identity holdouts is feasible in principle; runtime and quality are
+unmeasured. No large training was launched. mlq's effective limit was one, occupied by job 12451.
+**Dated correction:** `docs/history/external_data_sources.md`'s “NIST was not used” and “OK-ish” MSG-weight
+statements do not clear strict project provenance. Preserve their historical wording, but the official
+supplement supplies contrary curation evidence. The historical prohibition on using MSG weights is
+supported by this audit; it is not just a licensing claim. No source-record surviving-count claim is made.
+**Existing-corpus mapping:** `casmi.data.corpus` reads competition `train.parquet`; source/script search
+found no external MSG ingestion, and corpus `lib` labels contain no MSG entry. This is not a full
+upstream mirror audit. Competition data is expressly permitted; no corpus change was made.
+**Sources:** [official supplement](https://proceedings.neurips.cc/paper_files/paper/2024/file/c6c31413d5c53b7d1c343c1498734b0f-Supplemental-Datasets_and_Benchmarks_Track.pdf),
+[MSG v1.5 card](https://huggingface.co/datasets/roman-bushuiev/MassSpecGym/blob/main/README.md),
+[GLACIER config](https://github.com/coleygroup/ms-pred/blob/708148c2a8eb0c32120644436fefd2fe90cd2214/configs/glacier/joint_train_msg.yaml).
