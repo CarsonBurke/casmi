@@ -23,7 +23,7 @@ quoted from the notes; the load-bearing ones were re-checked against `full/`.
 | Inverse / retrieval | [mist](mist.md), [mist-cf](mist-cf.md), [sirius-csifingerid-cosmic](sirius-csifingerid-cosmic.md), [jestr](jestr.md), [mvp](mvp.md), [flare](flare.md), [retrieval-loss-tradeoff](retrieval-loss-tradeoff.md), [dreams](dreams.md), [specbridge](specbridge.md) (withdrawn), [genret](genret.md) |
 | Forward | [glacier](glacier.md), [iceberg](iceberg.md), [iceberg2](iceberg2.md), [scarf](scarf.md), [fragnnet](fragnnet.md), [marason](marason.md), [fiora](fiora.md), [sparc](sparc.md), [molspecflow](molspecflow.md), [esp](esp.md), [cfm-id-4](cfm-id-4.md), [massformer](massformer.md), [3dmolms](3dmolms.md), [graff-ms](graff-ms.md) |
 | De novo: fingerprint / spectrum to structure | [frigid](frigid.md), [ms-gpt](ms-gpt.md), [diffms](diffms.md), [linegraph-diffusion](linegraph-diffusion.md), [core-gen](core-gen.md), [mbgen](mbgen.md), [flowms](flowms.md), [msflow](msflow.md) (withdrawn), [ms-bart](ms-bart.md), [mist-molforge](mist-molforge.md), [marlin](marlin.md), [testtime-tuning](testtime-tuning.md), [msnovelist](msnovelist.md), [spec2mol](spec2mol.md), [massgenie](massgenie.md), [ms2mol](ms2mol.md) |
-| De novo: scaffold, seed or reference conditioned | [madgen](madgen.md), [msanchor](msanchor.md), [foam](foam.md), [sitgen](sitgen.md), [metgenx](metgenx.md), [omg](omg.md) |
+| De novo: scaffold, seed or reference conditioned | [madgen](madgen.md), [msanchor](msanchor.md), [foam](foam.md), [sitgen](sitgen.md), [metgenx](metgenx.md), [omg](omg.md), [msgo](msgo.md), [diffnovo](diffnovo.md) (paywalled; no numbers) |
 | Structure priors from chemical language models | [deepmet](deepmet.md), [nps-skinnider](nps-skinnider.md) |
 
 ## Cross-cutting facts
