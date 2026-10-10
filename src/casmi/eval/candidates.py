@@ -28,7 +28,7 @@ from casmi.queries import read_queries
 
 ROOT = Path(__file__).resolve().parents[3]
 DB = ROOT / "data/db/structures.parquet"
-KEY_CACHE = CACHE / "metric_keys"
+KEY_CACHE = CACHE / "metric_keys_nostereo"
 
 
 def query_masses(queries: pl.DataFrame, meta: pl.DataFrame) -> pl.DataFrame:
