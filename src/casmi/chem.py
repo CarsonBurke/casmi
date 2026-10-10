@@ -181,10 +181,15 @@ _TAUTOMER = rdMolStandardize.TautomerEnumerator()
 
 
 def metric_key(smiles: str) -> str | None:
-    """The competition's identity key: InChIKey14 of the RDKit tautomer-canonical structure."""
+    """Competition identity: stereo-free, tautomer-canonical InChIKey14.
+
+    Remove stereochemistry before canonicalization: a stereocentre can otherwise constrain
+    tautomer enumeration and produce different connectivity keys for equivalent answers.
+    """
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return None
+    Chem.RemoveStereochemistry(mol)
     try:
         return Chem.MolToInchiKey(_TAUTOMER.Canonicalize(mol))[:14] or None
     except (ValueError, RuntimeError):
