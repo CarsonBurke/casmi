@@ -12,6 +12,7 @@ from torch import nn
 from casmi.chem import ELEMENTS
 from casmi.data.domains import DOMAINS
 from casmi.forward.data import ITEMS, MAX_SPD, N_BOND_CODES, N_SPD_CODES, SPD_MASKED, SPD_SELF
+from casmi.forward.pooling import fragment_attention
 from casmi.spectra import LIBS, MAX_CE_VALUES
 from casmi.transformer import TransformerBlock
 
@@ -27,6 +28,8 @@ class ForwardConfig:
     dropout: float = 0.0
     n_adducts: int = 64
     attn_pool_heads: int = 4
+    fragment_query_pooling: bool = False
+    fragment_query_dim: int = 32
     d_pair: int = 128
     # Transformer recipe (modded-nanogpt): RMS-normalised queries and keys, zero-initialised residual
     # output projections (each block starts as the identity), and ReLU^2 MLPs.
@@ -193,6 +196,17 @@ class ForwardModel(nn.Module):
         self.offset_ppm = nn.Parameter(torch.zeros(len(DOMAINS), 2))
         self.log_sigma_ppm = nn.Parameter(torch.full((len(DOMAINS),), math.log(4.0)))
         self.log_sigma_abs = nn.Parameter(torch.tensor(math.log(5e-4)))
+        if cfg.fragment_query_pooling:
+            if d % cfg.attn_pool_heads:
+                raise ValueError("d_model must be divisible by attn_pool_heads")
+            # New modules must not shift any shared parameter's initialization or
+            # the subsequent sampler/dropout stream in the matched experiment.
+            with torch.random.fork_rng(devices=[]):
+                self.fragment_key = nn.Linear(d, cfg.attn_pool_heads * cfg.fragment_query_dim)
+                self.fragment_query = nn.Sequential(nn.Linear(6 * d, d), nn.GELU(),
+                                                    nn.Linear(d, cfg.attn_pool_heads * cfg.fragment_query_dim))
+                nn.init.zeros_(self.fragment_query[-1].weight)
+                nn.init.zeros_(self.fragment_query[-1].bias)
 
     def fragment_states(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
         """States of every fragment slot (padding slots included) and of every molecule."""
@@ -215,21 +229,27 @@ class ForwardModel(nn.Module):
             h32 = atom_h.float()
             # Multi-head attention pooling over the fragment's atoms. Scores are bounded (|s| <= 10), so the
             # weights exp(s) neither overflow nor underflow in float32 and need no per-molecule max.
-            w = torch.exp(10 * torch.tanh(self.pool_q(h32) / 10)) * atom[:, None]  # (T,P), 0 off atoms
-            P = w.shape[-1]
-            wv = (w[..., None] * self.pool_v(h32).view(T, P, d // P)).view(T, d)
+            base = 10 * torch.tanh(self.pool_q(h32) / 10)
+            P = base.shape[-1]
+            value = self.pool_v(h32).view(T, P, d // P)
             # Each row's columns to its chunks by an exact one-hot GEMM (float32, no TF32): as a gather, the
             # backward would be tens of millions of atomic adds (a row has dozens of chunks).
             to_chunk = (batch["chunk_row"][:, None] == torch.arange(rows, device=lo.device)).float()  # (C, rows)
-            cols = (to_chunk @ torch.cat([h32, wv, w], -1).view(rows, -1)).view(C, L, -1)  # (C, L, 2d+P)
             dense = member.float()
-            sum_in, num, den = torch.bmm(dense, cols).view(SL, -1).split([d, d, P], -1)
+            if self.cfg.fragment_query_pooling:
+                cols = (to_chunk @ h32.view(rows, -1)).view(C, L, d)
+                sum_in = torch.bmm(dense, cols).view(SL, d)
+            else:
+                w = torch.exp(base) * atom[:, None]  # (T,P), 0 off atoms
+                wv = (w[..., None] * value).view(T, d)
+                cols = (to_chunk @ torch.cat([h32, wv, w], -1).view(rows, -1)).view(C, L, -1)
+                sum_in, num, den = torch.bmm(dense, cols).view(SL, -1).split([d, d, P], -1)
+                attn_in = (num.view(SL, P, -1) / den[..., None].clamp_min(torch.finfo(torch.float32).tiny)).reshape(SL, d)
             n_in = dense.sum(-1).view(SL, 1)
             mol_sum = h32.new_zeros(glob.shape[0], d).index_add_(0, batch["tok_mol"], h32)
             n_out = batch["mol_atoms"][fm, None] - n_in
             mean_in = sum_in / n_in.clamp(min=1)
             mean_out = (mol_sum[fm] - sum_in) / n_out.clamp(min=1)
-            attn_in = (num.view(SL, P, -1) / den[..., None].clamp_min(torch.finfo(torch.float32).tiny)).reshape(SL, d)
         # The per-slot MLPs below run at the autocast precision; their inputs are cast before concatenation.
         dev = atom_h.device.type
         act = torch.get_autocast_dtype(dev) if torch.is_autocast_enabled(dev) else atom_h.dtype
@@ -253,6 +273,22 @@ class ForwardModel(nn.Module):
         cut = F.linear((g * valid[..., None]).sum(1), second.weight) + second.bias * valid.sum(1, keepdim=True)
         fv = batch["formula_vec"][batch["frag_formula"]].float()
         form = self.formula_lin(torch.cat([torch.log1p(fv), (fv > 0).float()], -1))
+        if self.cfg.fragment_query_pooling:
+            # The same six chemistry blocks used downstream supply the query.
+            # Acquisition conditioning remains exclusively in downstream FiLM.
+            cuts = multi_hot(batch["frag_cuts"][:, None], [self.cuts_emb.num_embeddings]).to(act) @ self.cuts_emb.weight.to(act)
+            query = self.fragment_query(torch.cat([v.to(act) for v in
+                                                  (mean_in, mean_out, cut, form, cuts, glob[fm])], -1))
+            key = self.fragment_key(atom_h.to(act))
+            # Pack keys and values once per chunk, never per fragment. The exact
+            # one-hot matmul avoids high-contention gather-backward atomics.
+            with torch.autocast(dev, enabled=False):
+                packed = (to_chunk @ torch.cat([key.float(), value.reshape(T, d), base], -1).view(rows, -1)).view(C, L, -1)
+            ck, cv, cb = packed.split([P * self.cfg.fragment_query_dim, d, P], -1)
+            attn_in = fragment_attention(query.view(C, -1, P, self.cfg.fragment_query_dim),
+                                         ck.to(act).view(C, L, P, self.cfg.fragment_query_dim),
+                                         cv.to(act).view(C, L, P, d // P), cb,
+                                         member & atom.view(rows, L)[batch["chunk_row"]][:, None]).view(SL, d)
         # frag_mlp's first layer, with the cut-count embedding's block applied per count (4 rows).
         first = self.frag_mlp[0]
         w_mean_in, w_attn_in, w_mean_out, w_cut, w_form, w_cuts, w_glob = first.weight.split(d, 1)

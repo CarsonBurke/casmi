@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 import math
+import random
+from contextlib import contextmanager
 import sys
 import time
 from dataclasses import asdict, dataclass, field
@@ -84,9 +86,13 @@ class TrainConfig:
     seed: int = 0
     compile_mode: str = "default"
     checkpoint_minutes: float = 5.0  # resumable last.pt at least this often (and at every evaluation)
+    session_minutes: float = 0.0  # graceful resumable session; 0 means unlimited
+    ranking_manifest: str = ""  # frozen development candidate lists; empty selects likelihood
+    retain_eval_snapshots: bool = False  # full half-epoch inference archive, if disk budget permits
     cull_warmup: int = 6
     cull_patience: int = 8
     cull_min_delta: float = 0.005
+    ranking_cull_min_delta: float = 0.003
 
 
 class MoleculeBatchSampler:
@@ -192,7 +198,10 @@ class _SamplerDataset(torch.utils.data.IterableDataset):
 def make_loader(sampler: MoleculeBatchSampler, store, collator, workers: int) -> DataLoader:
     return DataLoader(
         _SamplerDataset(sampler), batch_size=1, collate_fn=StoreCollator(store, collator),
-        num_workers=workers, pin_memory=True, persistent_workers=False, prefetch_factor=4,
+        num_workers=workers, pin_memory=True, persistent_workers=False,
+        prefetch_factor=4 if workers else None,
+        # Iterator creation must not advance dropout RNG, including after a session resume.
+        generator=torch.Generator().manual_seed(sampler.seed),
     )
 
 
@@ -215,8 +224,39 @@ def evaluate(forward: GraphedForward, loader) -> dict[str, float]:
     return {"val_ll": ll / n, "val_explained": expl / n}
 
 
+@contextmanager
+def preserve_rng():
+    """Evaluation and its loaders/compilation cannot change subsequent training random draws."""
+    cpu = torch.get_rng_state()
+    cuda = torch.cuda.get_rng_state_all() if torch.cuda.is_initialized() else None
+    numpy = np.random.get_state()
+    python = random.getstate()
+    try:
+        yield
+    finally:
+        torch.set_rng_state(cpu)
+        if cuda is not None:
+            torch.cuda.set_rng_state_all(cuda)
+        np.random.set_state(numpy)
+        random.setstate(python)
+
+
+def terminal_checkpoint_status(state: dict, total: int) -> str | None:
+    """Never continue a completed or culled run just because another session was requested."""
+    if state.get("status") in ("completed", "culled"):
+        return state["status"]
+    if state.get("hook", {}).get("culled"):
+        return "culled"
+    if state["step"] >= total:
+        return "completed"
+    return None
+
+
 def main(argv: list[str] | None = None) -> None:
     cfg = parse_config(TrainConfig(), argv)
+    if cfg.session_minutes < 0:
+        raise ValueError("session_minutes must be non-negative")
+    session_start = time.monotonic()
     use_expandable_segments()
 
     torch.manual_seed(cfg.seed)
@@ -255,18 +295,38 @@ def main(argv: list[str] | None = None) -> None:
     spectra_per_batch = sum(len(sp) for b in epoch0 for _, sp in b) / steps_per_epoch
 
     model = ForwardModel(cfg.model).to(device)
+    # Additional treatment modules must not change dropout/sampling random streams.
+    torch.manual_seed(cfg.seed)
     opts = make_optimizers(model, hidden_matrices(model), cfg)
     ema = EMA(list(model.parameters()), ema_decay(cfg, steps_per_epoch)) if cfg.ema_epochs > 0 else None
     warmup = max(1, round(cfg.warmup_epochs * steps_per_epoch))
     eval_every = max(1, round(cfg.eval_every_epochs * steps_per_epoch))
-    metrics_spec = {"val_ll": MetricSpec("max", cfg.cull_min_delta)}
+    selection_metric = "ranking_macro_mrr25" if cfg.ranking_manifest else "val_ll"
+    tolerance = cfg.ranking_cull_min_delta if cfg.ranking_manifest else cfg.cull_min_delta
+    metrics_spec = {selection_metric: MetricSpec("max", tolerance)}
     if ema is not None:
-        metrics_spec["ema_val_ll"] = MetricSpec("max", cfg.cull_min_delta)
+        metrics_spec[f"ema_{selection_metric}"] = MetricSpec("max", tolerance)
     hook = AutoCullHook(metrics_spec, warmup_evaluations=cfg.cull_warmup, patience_evaluations=cfg.cull_patience)
     step, best, in_epoch, in_part = 0, -math.inf, 0, 0  # next batch of the epoch, next part of that batch
+    status, evaluations = "running", []
     ckpt = run / "last.pt"
     if ckpt.exists():
         state = torch.load(ckpt, map_location="cpu", weights_only=False)
+        terminal = terminal_checkpoint_status(state, total)
+        if terminal is not None:
+            print(f"run already {terminal}: step {state['step']}", flush=True)
+            if terminal == "culled":
+                sys.exit(AUTOCULL_EXIT)
+            return
+        previous_config = state.get("config", {})
+        current_config = asdict(cfg)
+        for key in set(previous_config) | set(current_config):
+            if key in {"session_minutes", "checkpoint_minutes", "workers", "retain_eval_snapshots"}:
+                continue
+            # Older checkpoints lack newly introduced operational fields.
+            if previous_config.get(key, current_config.get(key)) != current_config.get(key):
+                raise ValueError(f"cannot resume with changed training config: {key}")
+        evaluations = state.get("evaluations", [])
         if state.get("shape") != asdict(shape):
             raise SystemExit(f"{ckpt} was written for batch shape {state.get('shape')}, not {asdict(shape)}")
         model.load_state_dict(state["model"])
@@ -278,13 +338,24 @@ def main(argv: list[str] | None = None) -> None:
         hook.load_state_dict(state["hook"])
         step, best, sampler.epoch = state["step"], state["best"], state["epoch"]
         in_epoch, in_part = state["in_epoch"], state["in_part"]
+        if "rng_numpy" in state:
+            np.random.set_state(state["rng_numpy"])
+            random.setstate(state["rng_python"])
         torch.set_rng_state(state["rng_cpu"])
         torch.cuda.set_rng_state(state["rng_cuda"])
     checkpointer = Checkpointer(ckpt, lambda: {
         "model": model.state_dict(), "opt": [opt.state_dict() for opt in opts], "hook": hook.state_dict(),
         "ema": ema.state_dict() if ema is not None else None, "step": step, "best": best, "epoch": sampler.epoch,
         "in_epoch": in_epoch, "in_part": in_part, "rng_cpu": torch.get_rng_state(), "rng_cuda": torch.cuda.get_rng_state(),
+        "rng_numpy": np.random.get_state(), "rng_python": random.getstate(),
+        "status": status, "selection_metric": selection_metric, "evaluations": evaluations,
         "config": asdict(cfg), "shape": asdict(shape)}, cfg.checkpoint_minutes)
+
+    ranking = None
+    if cfg.ranking_manifest:
+        from casmi.forward.ranking import RankingEvaluator
+        with preserve_rng():
+            ranking = RankingEvaluator(ROOT / cfg.ranking_manifest, cfg, spectra=spectra, device=device)
 
     fwd = compile_static(model, cfg.compile_mode)
     batch = StaticBatch(shape, device)
@@ -334,13 +405,29 @@ def main(argv: list[str] | None = None) -> None:
                     seen, t0 = 0, time.time()
                 evaluating = step % eval_every == 0 or step == total
                 if evaluating:
-                    metrics = evaluate(eval_forward, val_loader)
-                    candidates = [("raw", metrics["val_ll"], model.state_dict())]
-                    if ema is not None:
-                        with ema.applied():
-                            m = evaluate(eval_forward, val_loader)
-                            candidates.append(("ema", m["val_ll"], {k: v.clone() for k, v in model.state_dict().items()}))
-                        metrics |= {f"ema_{k}": v for k, v in m.items()}
+                    with preserve_rng():
+                        metrics = evaluate(eval_forward, val_loader)
+                        if ranking is not None:
+                            metrics |= ranking.evaluate(model)
+                        candidates = [("raw", metrics[selection_metric], model.state_dict())]
+                        if cfg.retain_eval_snapshots:
+                            save_atomic({"model": model.state_dict(), "config": asdict(cfg),
+                                         "shape": asdict(shape), "step": step, "weights": "raw"},
+                                        run / f"eval_{step:08d}_raw.pt")
+                        if ema is not None:
+                            with ema.applied():
+                                m = evaluate(eval_forward, val_loader)
+                                if ranking is not None:
+                                    m |= ranking.evaluate(model)
+                                candidates.append(("ema", m[selection_metric],
+                                                   {k: v.clone() for k, v in model.state_dict().items()}))
+                                if cfg.retain_eval_snapshots:
+                                    save_atomic({"model": model.state_dict(), "config": asdict(cfg),
+                                                 "shape": asdict(shape), "step": step, "weights": "ema"},
+                                                run / f"eval_{step:08d}_ema.pt")
+                            metrics |= {f"ema_{k}": v for k, v in m.items()}
+                    evaluations.append({"step": step, **metrics})
+                    (run / "evaluations.json").write_text(json.dumps(evaluations, indent=2))
                     for k, v in metrics.items():
                         writer.add_scalar(f"val/{k}", v, step)
                     writer.flush()
@@ -350,13 +437,23 @@ def main(argv: list[str] | None = None) -> None:
                     if val > best:
                         best = val
                         save_atomic({"model": weights, "config": asdict(cfg), "shape": asdict(shape), "step": step,
-                                     "weights": kind}, run / "best.pt")
+                                     "weights": kind, "selection_metric": selection_metric,
+                                     "selection_value": val, "metrics": metrics}, run / "best.pt")
                     seen, t0 = 0, time.time()
-                checkpointer.maybe_save(force=evaluating)
+                if evaluating and decision.should_cull:
+                    status = "culled"
+                elif step >= total:
+                    status = "completed"
+                session_due = cfg.session_minutes > 0 and time.monotonic() - session_start >= 60 * cfg.session_minutes
+                checkpointer.maybe_save(force=evaluating or session_due or status != "running")
                 if evaluating and decision.should_cull:
                     print(f"AUTOCULL step {step}: {decision.reason}", flush=True)
                     writer.close()
                     sys.exit(AUTOCULL_EXIT)
+                if session_due and status == "running":
+                    writer.close()
+                    print(f"SESSION_PAUSED step {step}: resumable last.pt saved", flush=True)
+                    return
                 if step >= total:
                     break
             if step >= total:
@@ -365,7 +462,7 @@ def main(argv: list[str] | None = None) -> None:
             sampler.epoch += 1
             in_epoch = in_part = 0
     writer.close()
-    print(f"done step {step}, best val_ll {best:.4f}", flush=True)
+    print(f"done step {step}, best {selection_metric} {best:.4f}", flush=True)
 
 
 if __name__ == "__main__":
