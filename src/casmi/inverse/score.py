@@ -8,6 +8,11 @@ embeddings (`inv_*`) and, for a model with a cross head, its logit for each (spe
 from __future__ import annotations
 
 import argparse
+import copy
+import multiprocessing as mp
+import time
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -26,9 +31,16 @@ from casmi.inverse.data import (
     cross_top,
     fp_cache,
     pack_first_fit,
+    pack_spectra,
     spectrum_peaks,
 )
-from casmi.inverse.fragments import N_FRAGMENT_STATS, match_fragments, molecule_fragments
+from casmi.inverse.fragments import (
+    N_FRAGMENT_STATS,
+    alternatives,
+    match_fragments,
+    molecule_fragments,
+    unpack_atoms,
+)
 from casmi.inverse.model import TOWER_TOKENS, InverseConfig, InverseModel, fragment_atoms
 from casmi.molgraph import GraphStore, graph_cache
 from casmi.queries import read_queries
@@ -153,15 +165,20 @@ class JointBlocks(Dataset):
     in training)."""
 
     def __init__(self, cands: pl.DataFrame, spec_lo: np.ndarray, spec_hi: np.ndarray, spec_mz: list[np.ndarray],
-                 spec_deltas: np.ndarray, spec_prec: np.ndarray, cross_peaks: int, fragment_cuts: int = 0):
-        fp_c, g_c = fp_cache(), graph_cache()
-        self.fp_row = fp_c.rows(cands["smiles"])
-        self.graph_row = g_c.rows(cands["smiles"])
-        self.fps, self.graphs = FingerprintStore.cached(fp_c), GraphStore.cached(g_c)
+                 spec_deltas: np.ndarray, spec_prec: np.ndarray, cross_peaks: int, fragment_cuts: int = 0,
+                 fragment_alternatives: int = 0, *, mapped=None):
+        if mapped is None:
+            fp_c, g_c = fp_cache(), graph_cache()
+            self.fp_row = fp_c.rows(cands["smiles"])
+            self.graph_row = g_c.rows(cands["smiles"])
+            self.fps, self.graphs = FingerprintStore.cached(fp_c), GraphStore.cached(g_c)
+        else:
+            self.fp_row, self.graph_row, self.fps, self.graphs = mapped
         self.order = np.argsort(self.graph_row, kind="stable")
         self.spec_lo, self.spec_hi = spec_lo.astype(np.int64), spec_hi.astype(np.int64)
         self.spec_deltas = spec_deltas
         self.cross_peaks, self.fragment_cuts = cross_peaks, fragment_cuts
+        self.fragment_alternatives = fragment_alternatives
         # Each spectrum's query m/z: the precursor, then the cross peaks.
         self.query_mz = np.zeros((len(spec_mz), 1 + cross_peaks))
         self.query_n = np.array([1 + len(m) for m in spec_mz], np.int64)
@@ -192,10 +209,10 @@ class JointBlocks(Dataset):
         entries = self.fps.lengths(fp_rows)
         out, a = [], 0
         while a < len(fp_rows):
-            b = min(a + MOL_CHUNK, len(fp_rows))
-            b = a + max(1, min(np.searchsorted(np.cumsum(tokens[a:b]), GRAPH_ROWS * GRAPH_ROW_LEN, side="right"),
-                               np.searchsorted(np.cumsum(entries[a:b]), MOL_ENTRIES, side="right")))
-            while (pack_first_fit(tokens[a:b], GRAPH_ROW_LEN, GRAPH_ROWS)[0] < 0).any():
+            b = min(a + self.shape.mols - 1, len(fp_rows))
+            b = a + max(1, min(np.searchsorted(np.cumsum(tokens[a:b]), self.shape.graph_rows * self.shape.graph_row_len, side="right"),
+                               np.searchsorted(np.cumsum(entries[a:b]), self.shape.entries, side="right")))
+            while (pack_first_fit(tokens[a:b], self.shape.graph_row_len, self.shape.graph_rows)[0] < 0).any():
                 b = a + max(1, (b - a) * 15 // 16)
             batch = MolBatch(self.fps.gather(fp_rows[a:b]), np.arange(b - a), None, self.graphs, graph_rows[a:b])
             buf, dropped = self.shape.collate(None, [], batch)
@@ -227,12 +244,156 @@ class JointBlocks(Dataset):
                             mask, stat)
             item |= {"frag": torch.from_numpy(code), "fmask": torch.from_numpy(mask.view(np.int64)),
                      "fstat": torch.from_numpy(stat)}
+            if self.fragment_alternatives:
+                alt = alternatives(frags, cand_mol[pair_cand], pair_spec, self.query_mz, self.query_n,
+                                   self.spec_deltas, self.fragment_alternatives)
+                alt["atoms"] = unpack_atoms(alt.pop("mask"))
+                item["alternatives"] = {k: torch.from_numpy(v) for k, v in alt.items()}
         return item
+
+
+_WORKER_STORES = None
+
+
+def _joint_worker_init(fp_c, g_c):
+    global _WORKER_STORES
+    _WORKER_STORES = FingerprintStore.cached(fp_c), GraphStore.cached(g_c)
+
+
+def _joint_worker_item(plan, index):
+    blocks = object.__new__(JointBlocks)
+    blocks.__dict__.update(plan)
+    blocks.fps, blocks.graphs = _WORKER_STORES
+    started, cpu_started = time.perf_counter(), time.process_time()
+    item = blocks[index]
+    item["collation_seconds"] = time.perf_counter()-started
+    item["collation_cpu_seconds"] = time.process_time()-cpu_started
+    return item
+
+
+@dataclass
+class PreparedJointChunk:
+    owner: object
+    cands: pl.DataFrame
+    queries: pl.DataFrame
+    blocks: JointBlocks
+    spec_ids: np.ndarray
+    items: list
+    preparation_seconds: float
+    consumed: bool = False
+
+
+class JointScoringContext:
+    """One cache mapping and CPU worker pool for a bounded stream of chunks.
+
+    At most two prepared chunks may be live: the current chunk and one lookahead.
+    Workers reopen immutable cache mappings once; task payloads never pickle cache
+    arrays. GPU states remain bounded by BLOCK_CANDS and retain Float32 precision.
+    """
+
+    def __init__(self, model, cfg, cands, spectra, device, workers=2, capture=True, *, mapped_rows=None, max_candidates=16384, max_spectra=2048):
+        started = time.perf_counter()
+        self.model, self.cfg, self.cands = model, copy.deepcopy(cfg), cands
+        self.dtype = amp_dtype()
+        self.max_candidates, self.max_spectra = max_candidates, max_spectra
+        self.spectra, self.device, self.capture = spectra, device, capture
+        fp_c, g_c = fp_cache(), graph_cache()
+        if mapped_rows is None:
+            self.fp_rows, self.graph_rows = fp_c.rows(cands["smiles"]), g_c.rows(cands["smiles"])
+        else:
+            self.fp_rows, self.graph_rows = mapped_rows
+            for rows in mapped_rows:
+                if rows.shape != (len(cands),) or rows.dtype.kind not in "iu" or (rows < 0).any():
+                    raise ValueError("precomputed cache rows must match the complete candidate population")
+        self.fps, self.graphs = FingerprintStore.cached(fp_c), GraphStore.cached(g_c)
+        if (self.fp_rows >= len(self.fps)).any() or (self.graph_rows >= len(self.graphs)).any():
+            raise ValueError("precomputed cache rows exceed the available cache stores")
+        # Full-population unique counts belong to the separately timed cache prep.
+        self.unique_graphs = len(np.unique(self.graph_rows)) if mapped_rows is None else None
+        self.pool = (ProcessPoolExecutor(max_workers=min(workers, 2), mp_context=mp.get_context("forkserver"),
+                                         initializer=_joint_worker_init, initargs=(fp_c, g_c)) if workers else None)
+        self.pending = []
+        self.closed = False
+        self.buffers = {}
+        self.last_timings = {}
+        self.setup_seconds = time.perf_counter() - started
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
+
+    def close(self):
+        if self.pool is not None:
+            self.pool.shutdown(wait=True, cancel_futures=True)
+        self.closed = True
+
+    def prepare(self, candidate_rows, queries):
+        if self.closed:
+            raise RuntimeError("scoring context is closed")
+        self.pending = [p for p in self.pending if not p.consumed]
+        if len(self.pending) >= 2:
+            raise RuntimeError("only one lookahead chunk may be prepared")
+        started = time.perf_counter()
+        rows = np.asarray(candidate_rows)
+        if rows.ndim != 1 or rows.dtype.kind not in "iu" or (rows < 0).any() or (rows >= len(self.cands)).any():
+            raise ValueError("candidate rows must be in-range integer indices")
+        if len(rows) > self.max_candidates:
+            raise ValueError("chunk exceeds the bounded candidate capacity")
+        cands = self.cands[rows]
+        q = queries.select("qid", "spectra").explode("spectra").with_row_index("row")
+        ids = q["spectra"].to_numpy()
+        if len(ids) > self.max_spectra:
+            raise ValueError("chunk exceeds the bounded spectrum capacity")
+        span = q.group_by("qid").agg(pl.col("row").min().alias("lo"), (pl.col("row").max()+1).alias("hi"))
+        spans = cands.select("qid").join(span, on="qid", how="left", maintain_order="left")
+        if spans["lo"].null_count():
+            raise ValueError("candidates of queries without spectra")
+        adduct_ids = self.spectra.adduct_id[ids]
+        if (adduct_ids < 0).any():
+            raise ValueError("spectra of unknown adducts cannot be annotated")
+        adducts = self.spectra.adducts
+        deltas = np.stack([ion_deltas(int(adducts.charge[a]), float(adducts.carrier_mass[a])) for a in adduct_ids])
+        cross = self.model.cfg.cross_peaks if self.model.cross is not None else 0
+        mzs = []
+        for i in ids:
+            mz, intensity = spectrum_peaks(self.spectra, int(i), self.cfg["max_peaks"])
+            mzs.append(mz[cross_top(intensity, cross)] if cross else mz[:0])
+        blocks = JointBlocks(cands, spans["lo"].to_numpy(), spans["hi"].to_numpy(), mzs, deltas,
+                             self.spectra.precursor_mz[ids], cross, self.model.cfg.fragment_cuts,
+                             self.model.cfg.fragment_alternatives,
+                             mapped=(self.fp_rows[rows], self.graph_rows[rows], self.fps, self.graphs))
+        plan = {k: v for k, v in blocks.__dict__.items() if k not in ("fps", "graphs", "ann")}
+        items = ([self.pool.submit(_joint_worker_item, plan, i) for i in range(len(blocks))]
+                 if self.pool is not None else [])
+        prepared = PreparedJointChunk(self, cands, queries, blocks, ids, items, time.perf_counter()-started)
+        self.pending.append(prepared)
+        return prepared
+
+    @torch.no_grad()
+    def score(self, prepared, pair_sink=None, pair_skip=None, reduce=False):
+        if self.closed or prepared.owner is not self or prepared.consumed:
+            raise ValueError("prepared chunk is closed, consumed, or belongs to another context")
+        if not reduce and pair_sink is None:
+            raise ValueError("sink-only scoring requires a pair sink")
+        try:
+            return score_joint(self.model, self.cfg, prepared.cands, prepared.queries, self.spectra,
+                               self.device, 0, pair_sink, pair_skip, self.capture,
+                               prepared=prepared, context=self, reduce=reduce)
+        finally:
+            prepared.consumed = True
+
+    def buffer(self, name, shape, dtype=torch.float32):
+        buf = self.buffers.get(name)
+        if buf is None or buf.shape[0] < shape[0]:
+            buf = self.buffers[name] = torch.empty(shape, device=self.device, dtype=dtype)
+        return buf[:shape[0]]
 
 
 @torch.no_grad()
 def encode_query_spectra(model: InverseModel, spectra: SpectrumStore, ids: np.ndarray, max_peaks: int, device,
-                         chunk: int = 1024) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, list[np.ndarray]]:
+                         chunk: int = 1024, encoder=None, context=None) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, list[np.ndarray]]:
     """Per spectrum: float32 embedding, the encoder states of its cross queries (condition token, then
     `cross_top` peaks; padded with the condition token), their count and the queried peaks' m/z."""
     Q = model.cfg.cross_peaks if model.cross is not None else 0
@@ -240,13 +401,28 @@ def encode_query_spectra(model: InverseModel, spectra: SpectrumStore, ids: np.nd
     embs, states, lens, mzs = [], [], [], []
     for a in range(0, len(ids), chunk):
         part = ids[a : a + chunk].tolist()
-        b = {k: v.to(device) for k, v in collate_spectra(spectra, part, max_peaks, row_len).items()}
+        if encoder is None:
+            b = {k: v.to(device) for k, v in collate_spectra(spectra, part, max_peaks, row_len).items()}
+        else:
+            padded = part + [part[-1]] * (chunk - len(part))
+            packed = pack_spectra(spectra, padded, max_peaks, row_len, rows=chunk)
+            b = {}
+            for k, value in packed.items():
+                tensor = torch.from_numpy(value)
+                if context is None:
+                    b[k] = tensor.to(device)
+                else:
+                    b[k] = context.buffer("spectrum_"+k, tensor.shape, tensor.dtype)
+                    b[k].copy_(tensor)
+
+            torch.compiler.cudagraph_mark_step_begin()
         with torch.autocast("cuda", dtype=amp_dtype()):
-            emb, tokens = model.spec.encode(b)
-        embs.append(emb.float())
+            emb, tokens = model.spec.encode(b) if encoder is None else encoder(b)
+        embs.append(emb[:len(part)].float().clone() if encoder is not None else emb.float())
         if not Q:
             continue
-        spec_tok = b["spec_tok"].cpu().numpy()
+        spec_tok = (packed["spec_tok"][:len(part)] if encoder is not None else
+                    b["spec_tok"][:len(part)].cpu().numpy())
         x_tok = np.repeat(spec_tok[:, None], 1 + Q, 1)
         for k, s in enumerate(part):
             m, inten = spectrum_peaks(spectra, s, max_peaks)
@@ -260,65 +436,148 @@ def encode_query_spectra(model: InverseModel, spectra: SpectrumStore, ids: np.nd
     return torch.cat(embs), torch.cat(states), torch.tensor(lens, device=device, dtype=torch.int16), mzs
 
 
-@torch.no_grad()
-def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl.DataFrame, spectra: SpectrumStore,
-                device, workers: int) -> pl.DataFrame:
-    """`score_candidates` for the graph tower: molecules embedded block by block (`JointBlocks`), every
-    (spectrum, candidate) pair of a block scored by the retrieval score and the cross head."""
-    cross = model.cross is not None
-    q = queries.select("qid", "spectra").explode("spectra").with_row_index("row")
-    spec_ids = q["spectra"].to_numpy()
-    spec_emb, spec_q, spec_len, spec_mz = encode_query_spectra(model, spectra, spec_ids, cfg["max_peaks"], device)
-    span = q.group_by("qid").agg(pl.col("row").min().alias("lo"), (pl.col("row").max() + 1).alias("hi"))
-    per_cand = cands.select("qid").join(span, on="qid", how="left", maintain_order="left")
-    assert per_cand["lo"].null_count() == 0, "candidates of queries without spectra"
-    adducts = spectra.adducts
-    assert (spectra.adduct_id[spec_ids] >= 0).all(), "spectra of unknown adducts cannot be annotated"
-    deltas = np.stack([ion_deltas(int(adducts.charge[a]), float(adducts.carrier_mass[a])) for a in spectra.adduct_id[spec_ids]])
-    blocks = JointBlocks(cands, per_cand["lo"].to_numpy(), per_cand["hi"].to_numpy(), spec_mz, deltas,
-                         spectra.precursor_mz[spec_ids],
-                         model.cfg.cross_peaks if cross else 0, model.cfg.fragment_cuts)
+def joint_functions(model: InverseModel, dtype, return_state: bool, capture: bool):
+    """Reuse compiled callables across bounded extraction chunks."""
+    key = (dtype, return_state, capture)
+    cache = getattr(model, "_joint_functions", None)
+    if cache is None:
+        cache = model._joint_functions = {}
+    if key in cache:
+        return cache[key]
+    mode = "reduce-overhead" if capture else "default"
 
-    dtype = amp_dtype()
-
-    @torch.compile(dynamic=False)
+    @torch.compile(dynamic=False, mode=mode, fullgraph=True)
     def molecules(batch):
         with torch.autocast("cuda", dtype=dtype):
             emb, states, valid = model.molecules(batch)
         return emb.float(), states, valid
 
-    @torch.compile(dynamic=False)
-    def pair_logits(qs, x_len, ann, kv, kv_valid, frag=None, fstat=None, fmask=None):
+    @torch.compile(dynamic=False, mode=mode, fullgraph=True)
+    def pair_logits(qs, x_len, ann, kv, kv_valid, frag=None, fstat=None, fmask=None, alt=None):
         atoms = None if fmask is None else fragment_atoms(fmask)
         with torch.autocast("cuda", dtype=dtype):
             x = model.cross.queries(qs, ann, frag, fstat)
             x_valid = torch.arange(qs.shape[1], device=qs.device) < x_len[:, None]
-            return model.cross(x, x_valid, kv, kv_valid, atoms).float()
+            return model.cross(x, x_valid, kv, kv_valid, atoms, alt, return_state=return_state)
+
+    @torch.compile(dynamic=False, mode=mode, fullgraph=True)
+    def spectrum(batch):
+        with torch.autocast("cuda", dtype=dtype):
+            return model.spec.encode(batch)
+
+    cache[key] = molecules, pair_logits, spectrum
+    return cache[key]
+
+
+@torch.no_grad()
+def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl.DataFrame, spectra: SpectrumStore,
+                device, workers: int, pair_sink=None, pair_skip=None, capture: bool = False, *,
+                prepared=None, context=None, reduce: bool = True) -> pl.DataFrame | None:
+    """`score_candidates` for the graph tower: molecules embedded block by block (`JointBlocks`), every
+    (spectrum, candidate) pair of a block scored by the retrieval score and the cross head.
+
+    Optional pair_sink receives individual evidence before reductions. Extraction resumes can use
+    pair_skip(item, spec_ids) to skip completed blocks; returned reductions then cover only processed
+    pairs and must not be used as full candidate scores.
+    """
+    if pair_skip is not None and pair_sink is None:
+        raise ValueError("block skipping is only valid for a resumable evidence sink")
+    cross = model.cross is not None
+    molecules, pair_logits, encoder = joint_functions(model, context.dtype if context else amp_dtype(), pair_sink is not None, capture)
+    started = time.perf_counter()
+    gpu_intervals = {"spectrum": [], "molecule": [], "pair": []}
+    def begin_phase(name):
+        if context is None:
+            return None
+        event = torch.cuda.Event(enable_timing=True)
+        event.record()
+        return event
+    def end_phase(name, begin):
+        if begin is not None:
+            end = torch.cuda.Event(enable_timing=True)
+            end.record()
+            gpu_intervals[name].append((begin, end))
+    if prepared is None:
+        q = queries.select("qid", "spectra").explode("spectra").with_row_index("row")
+        spec_ids = q["spectra"].to_numpy()
+        spec_mz = []
+        for sid in spec_ids:
+            mz, intensity = spectrum_peaks(spectra, int(sid), cfg["max_peaks"])
+            spec_mz.append(mz[cross_top(intensity, model.cfg.cross_peaks)] if cross else mz[:0])
+        span = q.group_by("qid").agg(pl.col("row").min().alias("lo"), (pl.col("row").max() + 1).alias("hi"))
+        per_cand = cands.select("qid").join(span, on="qid", how="left", maintain_order="left")
+        assert per_cand["lo"].null_count() == 0, "candidates of queries without spectra"
+        adducts = spectra.adducts
+        assert (spectra.adduct_id[spec_ids] >= 0).all(), "spectra of unknown adducts cannot be annotated"
+        deltas = np.stack([ion_deltas(int(adducts.charge[a]), float(adducts.carrier_mass[a])) for a in spectra.adduct_id[spec_ids]])
+        blocks = JointBlocks(cands, per_cand["lo"].to_numpy(), per_cand["hi"].to_numpy(), spec_mz, deltas,
+                             spectra.precursor_mz[spec_ids],
+                             model.cfg.cross_peaks if cross else 0, model.cfg.fragment_cuts,
+                             model.cfg.fragment_alternatives)
+    else:
+        blocks, spec_ids = prepared.blocks, prepared.spec_ids
+    phase_start = begin_phase("spectrum")
+    spec_emb, spec_q, spec_len, _ = encode_query_spectra(model, spectra, spec_ids, cfg["max_peaks"], device,
+                                                     encoder=encoder if capture else None, context=context)
+    end_phase("spectrum", phase_start)
 
     scale = model.scale().item()
     n = cands.height
     kinds = ("inv", "xe", "joint") if cross else ("inv",)
-    sums = {k: torch.zeros(n, device=device) for k in kinds}
-    maxs = {k: torch.full((n,), -torch.inf, device=device) for k in kinds}
-    count = torch.zeros(n, device=device)
+    sums = {k: torch.zeros(n, device=device) for k in kinds} if reduce else {}
+    maxs = {k: torch.full((n,), -torch.inf, device=device) for k in kinds} if reduce else {}
+    count = torch.zeros(n, device=device) if reduce else None
     shape = blocks.shape
     graph_d = model.cfg.graph_d
-    loader = DataLoader(blocks, batch_size=None, shuffle=False, num_workers=workers, pin_memory=True)
+    # Pinning every worker-prefetched full-shape buffer locks gigabytes of host
+    # memory; keep the queue pageable and bounded for scoring and extraction.
+    wait_seconds = sink_seconds = collation_seconds = collation_cpu_seconds = 0.0
+    n_pairs = 0
+    if prepared is None:
+        loader = DataLoader(blocks, batch_size=None, shuffle=False, num_workers=workers, pin_memory=False,
+                            **({'prefetch_factor': 2} if workers else {}))
+    else:
+        def ready_items():
+            nonlocal wait_seconds
+            for i in range(len(blocks)):
+                t = time.perf_counter()
+                item = prepared.items[i].result() if prepared.items else blocks[i]
+                wait_seconds += time.perf_counter()-t
+                yield item
+        loader = ready_items()
     ann = torch.from_numpy(blocks.ann).to(device) if cross else None
     for item in tqdm(loader, total=len(blocks), desc="joint scores"):
+        collation_seconds += item.get("collation_seconds", 0.0)
+        collation_cpu_seconds += item.get("collation_cpu_seconds", 0.0)
+        if pair_skip is not None and pair_skip(item, spec_ids):
+            continue
         n_mols = sum(c for _, c in item["chunks"])
-        emb = torch.empty(n_mols, model.cfg.d_embed, device=device)
-        states = torch.empty(n_mols, TOWER_TOKENS, graph_d, device=device) if cross else None
-        valid = torch.empty(n_mols, TOWER_TOKENS, device=device, dtype=torch.bool) if cross else None
+        emb = (context.buffer("emb", (n_mols, model.cfg.d_embed)) if context else
+               torch.empty(n_mols, model.cfg.d_embed, device=device))
+        states = ((context.buffer("states", (n_mols, TOWER_TOKENS, graph_d)) if context else
+                   torch.empty(n_mols, TOWER_TOKENS, graph_d, device=device)) if cross else None)
+        valid = ((context.buffer("valid", (n_mols, TOWER_TOKENS), torch.bool) if context else
+                  torch.empty(n_mols, TOWER_TOKENS, device=device, dtype=torch.bool)) if cross else None)
         a = 0
+        phase_start = begin_phase("molecule")
         for buf, c in item["chunks"]:
-            e, st, va = molecules(shape.views(buf.to(device, non_blocking=True)))
+            if capture:
+                torch.compiler.cudagraph_mark_step_begin()
+            if context is None:
+                device_buf = buf.to(device, non_blocking=True)
+            else:
+                device_buf = context.buffer("molecule_input", buf.shape, buf.dtype)
+                device_buf.copy_(buf)
+            e, st, va = molecules(shape.views(device_buf))
             emb[a : a + c] = e[:c]
             if cross:
                 states[a : a + c], valid[a : a + c] = st[:c], va[:c]
             a += c
+        end_phase("molecule", phase_start)
+        phase_start = begin_phase("pair")
         cand_mol = item["cand_mol"].to(device)
         pc, ps = item["pair_cand"].to(device), item["pair_spec"].to(device)
+        n_pairs += len(pc)
         mol = cand_mol[pc]
         scores = {"inv": scale * (emb[mol] * spec_emb[ps]).sum(-1)}
         if cross:
@@ -327,19 +586,47 @@ def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl
             if model.cfg.fragment_cuts:
                 frag, fstat, fmask = item["frag"].to(device), item["fstat"].to(device), item["fmask"].to(device)
             xe = torch.empty(len(pc), device=device)
+            final_state = torch.empty(len(pc), graph_d, device=device) if pair_sink is not None else None
+            alt = {k: v.to(device) for k, v in item.get("alternatives", {}).items() if k != "count"}
             for b in range(0, len(pc), PAIR_CHUNK):
                 idx = torch.arange(b, b + PAIR_CHUNK, device=device).clamp(max=len(pc) - 1)  # padded with the last pair
                 m, s = mol[idx], ps[idx]
                 evidence = () if frag is None else (frag[idx], fstat[idx], fmask[idx])
-                xe[b : b + PAIR_CHUNK] = pair_logits(spec_q[s], spec_len[s], ann[pa[idx]], states[m], valid[m],
-                                                     *evidence)[: len(pc) - b]
+                if capture:
+                    torch.compiler.cudagraph_mark_step_begin()
+                result = pair_logits(spec_q[s], spec_len[s], ann[pa[idx]], states[m], valid[m],
+                                     *evidence, alt={k: v[idx] for k, v in alt.items()} if alt else None)
+                if pair_sink is not None:
+                    result, state = result
+                    final_state[b : b + PAIR_CHUNK] = state[: len(pc) - b]
+                xe[b : b + PAIR_CHUNK] = result[: len(pc) - b]
             scores["xe"] = xe
             scores["joint"] = scores["inv"] + xe  # the sum the training validation selects by (val_sum_mrr)
         dest = item["cand"].to(device)[pc]
+        end_phase("pair", phase_start)
+        if pair_sink is not None:
+            sink_start = time.perf_counter()
+            pair_sink(dest, torch.as_tensor(spec_ids, device=device)[ps], scores, final_state)
+            sink_seconds += time.perf_counter()-sink_start
+        if not reduce:
+            continue
         count.index_add_(0, dest, torch.ones_like(scores["inv"]))
         for k, v in scores.items():
             sums[k].index_add_(0, dest, v)
             maxs[k].scatter_reduce_(0, dest, v, reduce="amax")
+    if context is not None:
+        torch.cuda.synchronize(device)
+        context.last_timings = {"prepare_seconds": prepared.preparation_seconds,
+                                "loader_wait_seconds": wait_seconds, "sink_seconds": sink_seconds,
+                                "collation_worker_seconds": collation_seconds,
+                                "collation_worker_cpu_seconds": collation_cpu_seconds,
+                                "candidate_rows": n, "spectrum_rows": len(spec_ids), "pairs": n_pairs,
+                                "distinct_graphs": len(np.unique(blocks.graph_row)),
+                                "total_seconds": time.perf_counter()-started,
+                                "gpu_timeline_seconds": {name: sum(a.elapsed_time(b) for a, b in events)/1000
+                                                         for name, events in gpu_intervals.items()}}
+    if not reduce:
+        return None
     out = {f"{k}_{agg}": v for k in kinds for agg, v in (("mean", sums[k] / count), ("max", maxs[k]))}
     return cands.select("qid", "ik14").with_columns(*(pl.Series(k, v.cpu().numpy()) for k, v in out.items()))
 
