@@ -1,6 +1,6 @@
 """Train steps and forward passes as single CUDA graphs over a static batch buffer.
 
-Every batch is padded to one static shape and arrives as one flat pinned buffer (casmi.batchbuf); it
+Every batch is padded to one static shape and arrives as one flat host buffer (casmi.batchbuf); it
 is copied into a fixed device buffer whose named views are the model's inputs, and the captured graph
 is replayed. A step costs one copy and one launch and never synchronises with the host; schedules reach
 the graph through device tensors (e.g. optimisers' learning rates).
@@ -76,6 +76,11 @@ class StaticBatch:
         self.staging = torch.empty_like(self.buf)
         self.views = shape.views(self.buf)
         self.copy_stream = torch.cuda.Stream(device)
+        # Even an empty tensor can reuse memory with writes still queued on its
+        # allocation stream. First H2D copy must follow those writes, otherwise
+        # a later write may corrupt the staging buffer before the main copy.
+        self.copy_stream.wait_stream(torch.cuda.current_stream(device))
+        self.staging.record_stream(self.copy_stream)
         self.staging_free = torch.cuda.Event()
 
     def load(self, buf: torch.Tensor) -> None:

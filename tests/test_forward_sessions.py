@@ -1,5 +1,6 @@
 """Trainer control-flow contracts, without running a model on CPU."""
 
+import json
 import random
 
 import numpy as np
@@ -7,7 +8,7 @@ import pytest
 import torch
 
 from casmi.autocull import AutoCullHook, MetricSpec
-from casmi.forward.train import make_loader, preserve_rng, terminal_checkpoint_status
+from casmi.forward.train import make_loader, preserve_rng, publish_run_state, terminal_checkpoint_status
 
 
 def _draws():
@@ -72,3 +73,21 @@ def test_ranking_plateau_resume_preserves_raw_and_ema_patience():
         args = dict(ranking_macro_mrr25=raw, ema_ranking_macro_mrr25=ema)
         assert resumed(**args) == uninterrupted(**args)
     assert resumed.state_dict()["culled"]
+
+
+@pytest.mark.parametrize("terminal", ["completed", "culled"])
+def test_terminal_resume_repairs_stale_metadata_after_checkpoint_rename(tmp_path, terminal):
+    # Simulate termination after terminal last.pt succeeds but before publishing metadata.
+    metadata = tmp_path / "run_state.json"
+    metadata.write_text(json.dumps({"status": "paused", "step": 4}))
+    checkpoint = {"status": terminal, "step": 10, "epoch": 2, "in_epoch": 3, "in_part": 1,
+                  "best": .4, "selection_metric": "ranking_macro_mrr25", "evaluations": [{"step": 5}]}
+    recovered = terminal_checkpoint_status(checkpoint, 10)
+    publish_run_state(tmp_path, checkpoint, 10, "val_ll", status=recovered)
+    state = json.loads(metadata.read_text())
+    assert state["status"] == terminal
+    assert state["step"] == 10
+    assert state["selection_metric"] == "ranking_macro_mrr25"
+    assert state["in_part"] == 1
+    assert state["evaluations"] == 1
+    assert not metadata.with_suffix(".json.tmp").exists()

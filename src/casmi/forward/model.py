@@ -276,9 +276,21 @@ class ForwardModel(nn.Module):
         if self.cfg.fragment_query_pooling:
             # The same six chemistry blocks used downstream supply the query.
             # Acquisition conditioning remains exclusively in downstream FiLM.
-            cuts = multi_hot(batch["frag_cuts"][:, None], [self.cuts_emb.num_embeddings]).to(act) @ self.cuts_emb.weight.to(act)
-            query = self.fragment_query(torch.cat([v.to(act) for v in
-                                                  (mean_in, mean_out, cut, form, cuts, glob[fm])], -1))
+            # Apply the first affine layer blockwise: concatenating six blocks
+            # would retain another ~1.95 GB BF16 tensor at the production shape.
+            # Cut-count/global projections also need only 4/molecule rows.
+            first_query = self.fragment_query[0]
+            wi, wo, wc, wf, wn, wg = first_query.weight.split(d, 1)
+            query_hidden = F.linear(mean_in.to(act), wi.to(act), first_query.bias.to(act))
+            query_hidden = query_hidden + F.linear(mean_out.to(act), wo.to(act))
+            query_hidden = query_hidden + F.linear(cut.to(act), wc.to(act))
+            query_hidden = query_hidden + F.linear(form.to(act), wf.to(act))
+            query_cuts = self.cuts_emb.weight.to(act) @ wn.to(act).T
+            query_hidden = query_hidden + multi_hot(batch["frag_cuts"][:, None], [self.cuts_emb.num_embeddings]).to(act) @ query_cuts
+            # Gather in FP32 so repeated fragment rows accumulate gradients into
+            # molecule rows in FP32, rather than rounded BF16 atomic additions.
+            query_hidden = query_hidden + F.linear(glob.to(act), wg.to(act)).float()[fm].to(act)
+            query = self.fragment_query[1:](query_hidden)
             key = self.fragment_key(atom_h.to(act))
             # Pack keys and values once per chunk, never per fragment. The exact
             # one-hot matmul avoids high-contention gather-backward atomics.
@@ -292,7 +304,7 @@ class ForwardModel(nn.Module):
         # frag_mlp's first layer, with the cut-count embedding's block applied per count (4 rows).
         first = self.frag_mlp[0]
         w_mean_in, w_attn_in, w_mean_out, w_cut, w_form, w_cuts, w_glob = first.weight.split(d, 1)
-        x = torch.cat([v.to(act) for v in (mean_in, attn_in, mean_out, cut, form, glob.to(act)[fm])], -1)
+        x = torch.cat([v.to(act) for v in (mean_in, attn_in, mean_out, cut, form, glob[fm])], -1)
         cuts_table = (self.cuts_emb.weight @ w_cuts.T).to(act)  # (4, 2d)
         h = F.linear(x, torch.cat([w_mean_in, w_attn_in, w_mean_out, w_cut, w_form, w_glob], 1).to(act), first.bias.to(act))
         frag = self.frag_mlp[1:](h + multi_hot(batch["frag_cuts"][:, None], [self.cuts_emb.num_embeddings]).to(act) @ cuts_table)

@@ -31,7 +31,8 @@ def fragment_attention(query: torch.Tensor, key: torch.Tensor, value: torch.Tens
     def score_mod(score, batch, head, fragment, atom):
         return torch.where(member[batch, fragment, atom], score, -torch.inf)
 
-    out = flex_attention(q, k, v, score_mod=score_mod, scale=1 / math.sqrt(kdim))
+    out = flex_attention(q, k, v, score_mod=score_mod, scale=1 / math.sqrt(kdim),
+                         kernel_options={"FORCE_USE_FLEX_ATTENTION": True})
     # FlexAttention defines an entirely masked row as zero. Explicitly keep this
     # contract for padding, including its gradient, across supported backends.
     return out.permute(0, 2, 1, 3).reshape(*query.shape[:2], -1) * member.any(-1)[..., None]

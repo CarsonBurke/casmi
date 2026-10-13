@@ -252,6 +252,26 @@ def terminal_checkpoint_status(state: dict, total: int) -> str | None:
     return None
 
 
+def publish_run_state(run: Path, state: dict, total: int, selection_metric: str,
+                      *, status: str | None = None) -> None:
+    """Publish small orchestration metadata from an already completed checkpoint write.
+
+    Also used on terminal resume: last.pt is authoritative if a process died between
+    its atomic rename and this metadata's rename.
+    """
+    best = state["best"]
+    metadata = run / "run_state.json"
+    temporary = metadata.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps({
+        "status": status or state["status"], "step": state["step"], "total_steps": total,
+        "epoch": state["epoch"], "in_epoch": state["in_epoch"], "in_part": state["in_part"],
+        "selection_metric": state.get("selection_metric", selection_metric),
+        "best": best if math.isfinite(best) else None,
+        "evaluations": len(state.get("evaluations", [])),
+    }, indent=2))
+    temporary.replace(metadata)
+
+
 def main(argv: list[str] | None = None) -> None:
     cfg = parse_config(TrainConfig(), argv)
     if cfg.session_minutes < 0:
@@ -314,6 +334,7 @@ def main(argv: list[str] | None = None) -> None:
         state = torch.load(ckpt, map_location="cpu", weights_only=False)
         terminal = terminal_checkpoint_status(state, total)
         if terminal is not None:
+            publish_run_state(run, state, total, selection_metric, status=terminal)
             print(f"run already {terminal}: step {state['step']}", flush=True)
             if terminal == "culled":
                 sys.exit(AUTOCULL_EXIT)
@@ -445,12 +466,21 @@ def main(argv: list[str] | None = None) -> None:
                 elif step >= total:
                     status = "completed"
                 session_due = cfg.session_minutes > 0 and time.monotonic() - session_start >= 60 * cfg.session_minutes
+                if session_due and status == "running":
+                    status = "paused"
+                previous_save = checkpointer.last
                 checkpointer.maybe_save(force=evaluating or session_due or status != "running")
+                if checkpointer.last != previous_save:
+                    publish_run_state(run, {
+                        "status": status, "step": step, "epoch": sampler.epoch,
+                        "in_epoch": in_epoch, "in_part": in_part, "best": best,
+                        "evaluations": evaluations,
+                    }, total, selection_metric)
                 if evaluating and decision.should_cull:
                     print(f"AUTOCULL step {step}: {decision.reason}", flush=True)
                     writer.close()
                     sys.exit(AUTOCULL_EXIT)
-                if session_due and status == "running":
+                if session_due and status == "paused":
                     writer.close()
                     print(f"SESSION_PAUSED step {step}: resumable last.pt saved", flush=True)
                     return
