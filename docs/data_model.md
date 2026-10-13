@@ -39,7 +39,7 @@ structures can also have generation provenance. Several rows can share one metri
 
 [Main generation](../src/casmi/generate/pipeline.py): COCONUT/LOTUS seed mass windows → predefined RDKit
 attach/detach/redox/move edits. Seed windows do not recheck realized product mass in this path.
-W1 [guided generation](../.worktrees/omni/src/casmi/generate/guided.py) selects wider-database seeds from
+W1 [guided generation](../data/organization/v13-20261011/omni/source/src/casmi/generate/guided.py) selects wider-database seeds from
 stage-1 candidate similarity, scores new products, then reranks stage 1. Still fixed-edit support.
 
 ## Inverse
@@ -79,6 +79,16 @@ width-128 acquisition-modulated ion head; strongest 128 peaks.
 Overflow retries 2 cuts; second overflow is unusable. Pool fragment/complement/cut/formula/global
 states. Same-formula fragment states combine by log-sum-exp into ion logits.
 
+Experimental `fragment_query_pooling` adds four chemistry-conditioned queries to the existing
+atom scores, using inside/complement means, cut boundaries, formula, cut count and global state.
+[Fused pooling](../src/casmi/forward/pooling.py) avoids materializing head-wise fragment–atom scores.
+Both experimental arms gather global states before the BF16 cast for stable shared-state gradient
+reduction. This remains under correctness/feasibility validation; ranking benefit is unmeasured.
+[Protocol](history/fragment-conditioned-pooling-plan.md) specifies the matched control and gates.
+[Ranking evaluator](../src/casmi/forward/ranking.py) selects checkpoints on frozen real same-formula
+W1 lists, while likelihood remains a separate diagnostic. Sessions retain optimizer/EMA/culling/RNG
+state; [runner](../scripts/run_fragment_pooling.py) serializes resumable mlq jobs from hashed source.
+
 42 item slots/formula: H shift −3..3 × water loss 0..2 × proton/deprotonation or adduct carrier.
 Invalid ions masked. Conditions: adduct, library, domain, polarity, precursor and CE summaries.
 Known adducts and singly charged ions required.
@@ -101,6 +111,22 @@ or joint spectrum-set process. Unobserved intensity affects it indirectly throug
 
 ## Fusion and submission
 
+The experimental [v13 generator](../src/casmi/denovo/model.py) lives in the root checkout.
+It decodes formula-compatible SMILES from inverse embeddings and optional retrieved
+relatives, then validates complete formulas and deduplicates metric keys. Its corpus,
+hard-C3/time-split benchmarks, measured-error calibration and resumable training are
+separate content-bound stages. [Protocol](history/v13-generator-plan.md) and
+[coordinator](../scripts/v13/run.py). Frozen numerical training passed CUDA correctness
+and reached33,542updates; the selected EMA checkpoint is at12,288updates by development
+teacher loss. Training is held while generation and full-chain usefulness are evaluated.
+Current scalar readouts are in TensorBoard (`runs/denovo/v13`); completed diagnostic
+candidate/readout shards are retained under `data/tmp/v13/execution_root_v4/`.
+Reusable [CUDA-graph decoding](../src/casmi/denovo/fast_decode.py) has separate queued
+correctness and bounded performance checks before baseline launch. Completed learned
+outer proposal recall and system improvement remain unmeasured. See ABLATIONS for
+exact source/checkpoint/job bindings and the distinction between development diagnostics,
+hard-C3 known-formula reach and formula-driven full-stack MRR.
+
 [Library](../src/casmi/eval/library.py): reference entropy similarity for a candidate.
 [Analogs](../src/casmi/analogs.py): fragment/loss spectral matches → ≤25 reference structures → candidate
 Morgan similarity; ana_max = max(spectral similarity × structural similarity).
@@ -114,16 +140,16 @@ stage-1 rows; metric-key deduplicate top-100 prelist → ≤25 SMILES. Stage-2 r
 
 [W1 manifest](../data/kaggle/casmi-overlay-v10-guided/casmi-overlay.json): inverse v3_frag, forward v2,
 ordinary/guided stage-1 rankers, ranker_v3frag_g_s2, readout_fwd_v2_g.pt; combined/critic unset.
-Its staged omni source adds guided edits and [per-peak readout](../.worktrees/omni/src/casmi/forward/readout.py).
+Its archived omni source adds guided edits and [per-peak readout](../data/organization/v13-20261011/omni/source/src/casmi/forward/readout.py).
 Recorded public score 0.484; [dated result](../ABLATIONS.md#v10-w0-leaderboard-probe-outcome-2026-10-09).
 Use staged source+manifest for reproduction; live worktree code can differ.
 
 | Experimental implementation | Role |
 |---|---|
-| [combined/joint](../.worktrees/combined/src/casmi/joint/model.py) | Shared molecule encoder, distinct inverse/forward heads |
-| [omni/critic](../.worktrees/omni/src/casmi/critic/model.py) | Joint query context and candidate fragment evidence |
-| [One](../.worktrees/omni/src/casmi/critic/one.py) | Shared fragment/context states, split likelihood/critic heads, retrieval view |
-| [Seven](../.worktrees/omni/src/casmi/critic/seven.py) | List posterior + reference offset; drops retrieval view |
+| [combined/joint](../data/organization/v13-20261011/combined/source/src/casmi/joint/model.py) | Shared molecule encoder, distinct inverse/forward heads |
+| [omni/critic](../data/organization/v13-20261011/omni/source/src/casmi/critic/model.py) | Joint query context and candidate fragment evidence |
+| [One](../data/organization/v13-20261011/omni/source/src/casmi/critic/one.py) | Shared fragment/context states, split likelihood/critic heads, retrieval view |
+| [Seven](../data/organization/v13-20261011/omni/source/src/casmi/critic/seven.py) | List posterior + reference offset; drops retrieval view |
 
 These are outside the selected W1 manifest. Main/worktrees differ in metric/collation/audit changes;
 bind checkout, cache and configuration together. [Future shared actions](shared-actions-plan.md).

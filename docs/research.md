@@ -32,7 +32,7 @@ encoders and exchange explanations. Scalar agreement alone is insufficient.
 
 ## R2. Joint fragmentation explanations across measurements
 
-**Next isolated test (proposed, not run):** [fragment-conditioned pooling protocol](history/fragment-conditioned-pooling-plan.md).
+**Next isolated test (implementation and feasibility underway; quality unmeasured):** [fragment-conditioned pooling protocol](history/fragment-conditioned-pooling-plan.md).
 Replace shared atom-only attention weights with chemistry-dependent fragment queries while retaining
 support, mean/complement/boundary features and the spectral objective. Compare fresh matched training
 with ranking-aligned checkpoint selection; remove direct mean summaries only in a later ablation.

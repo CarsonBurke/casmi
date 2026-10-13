@@ -1,7 +1,7 @@
 # Fragment-conditioned pooling protocol (2026-10-09)
 
-Status: proposed; documentation only. No implementation, training, profiling or jobs were started.
-The next agent owns implementation and execution. Results belong in [ABLATIONS.md](../../ABLATIONS.md),
+Status: implementation and input audit started after the user authorized execution. Decisive training
+has not started. The original predictions and gates below remain in force. Results belong in [ABLATIONS.md](../../ABLATIONS.md),
 using the [record format](README.md#record-format). Read [validation.md](../validation.md) before execution.
 
 ## Decision and mechanism
@@ -167,6 +167,30 @@ is inconclusive. No automatic Kaggle submission is part of this plan.
 
 ## Conditional follow-ups and handoff
 
+### Stage-2 transfer requirement (2026-10-11 clarification)
+
+The user explicitly requires measuring transfer to the full stage-2 score. Once both
+arms finish or reach their frozen culling boundaries, evaluate their selected checkpoints
+in matched W1 stage-2 fits even if the standalone development continuation screen is not
+met. This clarification was recorded during training; it expands downstream measurement
+and does not change checkpoint selection, training, or the deployment gate. Standalone
+MRR is a diagnostic: complementary rescues can improve the combiner without improving
+that metric, while redundant standalone gains may add nothing to stage 2.
+
+Compare three systems on identical frozen candidates and outer query folds: the
+current W1 forward evidence, replacement with each arm's matched forward evidence,
+and addition of each arm's evidence alongside the current features. Fit per-peak
+readouts and stage-2 rankers inside the declared folds, with matched dependencies
+and eight new paired jitter fits. Report treatment versus fresh control as well as
+incremental gain over current W1; retain the cell, posterior-mixture, C1-regression,
+uncertainty and cost requirements above. Do not select the replacement/addition
+variant on the outer results and then describe its selected score as unbiased.
+
+The current execution coordinator stops after development scoring/summary; its
+`development_done` or `outer_evaluation_required` status is a handoff to this transfer
+evaluation, not completion of the experiment. Freeze a separate stage-2 execution
+manifest before those fits; preserve the neural experiment's source/config snapshot.
+
 If adaptive pooling helps, run a capacity-matched constant-query/PMA-style control before claiming
 that fragment conditioning caused the gain. Then ablate the direct inside/complement mean blocks
 from the final fragment MLP while retaining query construction; that tests redundant direct summaries.
@@ -182,3 +206,35 @@ accepted configs, ranking-selection/session support, and a compute-feasibility r
 amendments before runs and preserve failed attempts. End with matched ranking and marginal W1 evidence,
 not a selected likelihood or attention visualization. Update maintained research context with the
 measured scope and unresolved explanations.
+
+## Execution amendment (before decisive training)
+
+The implementation uses fused FlexAttention with the base atom score as an extra query/key coordinate;
+this computes the specified additive attention without a full head-wise score tensor. Both arms retain
+the half-epoch raw/EMA inference snapshots and use the same ranking selection/culling. The provisional
+plateau rule is a 0.003 macro-MRR material improvement, six warmup evaluations and eight stale evaluations;
+the input audit will record the frozen reference metric and query-resampling precision before training.
+This fixed-list operational tolerance is not a statistical significance threshold.
+
+The actual ID sources contain 102 NP queries (16 C1, 46 C2, 40 C3) and 400 PUB queries
+(71 C1, 235 C2, 94 C3); 415 C2/C3 queries supply checkpoint selection. Acquisition exclusion must
+replay the trainer's union of excluded molecule identities and explicitly excluded spectrum rows.
+Require metric-equivalent held-out molecules to be excluded, rather than requiring every spectrum to
+appear in both exclusion files. Recompute identity labels with stereo removed before tautomer
+canonicalization, matching the corrected W1 evaluator; use a new cache namespace.
+
+Freeze a copy of all executing source and accepted configs after tests and feasibility pass, with
+source hashes and a read-only reference to data. This avoids subsequent live-checkout changes altering
+resumed sessions. Queue jobs serially with a 29-minute limit and graceful 25-minute sessions; use
+`scripts/run_fragment_pooling.py` for journaled submission/resume. Preparatory test failures remain
+implementation records, not evidence about learnability.
+
+**Numerical amendment before training:** the original global-state cast before repeated fragment
+indexing caused BF16 gradient reductions over many fragments. Zero-query diagnostics measured 6.57%
+relative shared-gradient error, concentrated in the zero-initialized global token and trunk output
+projections; fragment-MLP errors were about 0.4%. Both arms now index the FP32 global state before
+casting the per-fragment input, and the query's projected global input does the same. This preserves
+forward values and changes gradient accumulation precision in the matched control as well. CUDA
+job 12492 verifies this change. Earlier feasibility jobs were skipped when prerequisite contracts
+failed and provide no performance evidence. Captured versus uncaptured BF16 likelihood tolerance
+is 0.0001 nats; the independent zero-query control likelihood tolerance remains 0.01 nats.

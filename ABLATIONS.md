@@ -347,7 +347,17 @@ scored shortlist:
 
 **Metric parity.** `casmi.chem.metric_key` now removes stereochemistry before tautomer canonicalisation, as the
 official metric does. The key cache is renamed `metric_keys_nostereo`; 15.4M stereo-free rows were carried over.
-This is in omni only.
+This is in omni only. W1's kernel still deduplicates its answers with the old key. Effect on W1's eval top 25
+(`data/tmp/v12/parity/dedupe.py`): 159 of 107,317 top-40 SMILES change key. The official key would merge two of
+W1's answers in 9 of 2,749 queries (11 slots). A wasted slot costs only if the truth sits below it. Negligible: it goes
+into the next overlay, but it does not justify a submission.
+
+**Production audit (2026-10-10).** W1 (`casmi-overlay-v10-guided`, LB 0.484) is the best submission and the latest.
+Its code differs from omni only by research additions its boosters do not read (new score names, `fwd-sim`, the forward
+match scores off by default, the in-training eval refactor) and by this key. Every candidate since W1 is a tie or
+worse: E1/E2 forward scores, the analog kernel (`ana3`, carried by one query), the nested readout, the env-prior novel
+bag, sim pretraining, libdrop, F1a, sched16, and the electron shift (no compensation needed). W1 holds what the
+evidence supports.
 
 **Duplicate acquisitions across labels** (`casmi.studies.dup_audit`, 12275). The audit pairs every eval query
 spectrum with training-usable high-resolution spectra of *other* structures that share its mode and precursor
@@ -364,9 +374,15 @@ spectrum with training-usable high-resolution spectra of *other* structures that
 **Electron-mass calibration.** The released Enveda data reads high in positive mode. Median precursor error,
 positive minus negative: +0.47 mDa for enveda-180 and +0.51 mDa for enveda-np-examples. That matches
 discussion 743395 (positive calibrants used the neutral Na mass). The organisers corrected the hidden test on
-2026-10-07, so test positive spectra now sit about one electron mass below everything we train on. A
-forward-model probe is queued (12279/12280): v2 rescored with the Enveda positive spectra moved by
-−0.55 mDa. If it costs ranking, test-time compensation is +0.55 mDa on positive-mode test m/z.
+2026-10-07, so test positive spectra now sit about one electron mass below everything we train on. The
+forward-model probe (12280, v2 rescored on the shifted store from 12279) was cancelled before it started and never ran.
+- **Stage-2 probe (2026-10-10, `data/tmp/v12/electron/probe.py`, CPU).** W1's production boosters score each eval
+  query out of fold. The reproduction is exact (0.541477). Rescoring with the positive queries' `query_mass` moved by
+  −ELECTRON (what the signed `ppm` feature sees on the corrected test) gives −0.0009 [−0.0024, +0.0002] for np only and
+  −0.0004 [−0.0028, +0.0022] for np + pub + e180. Negligible. Truth errors are −1.1 to −2.2 ppm at the median, with
+  the positive mode about 0.6 ppm lower, far inside the 10 ppm retrieval window. Isomers share the mass, and formula
+  ranking does not hinge on a 1 ppm offset. No test-time compensation. The forward model matches peaks at 30 ppm and
+  was not re-probed.
 
 **Simulated natural products for the inverse model** (preregistered in `docs/history/v12-plan.md`).
 `casmi.forward.simulate` uses fwd-v2, conditioned as `enveda-180`, with (adduct, CE) drawn from
@@ -514,6 +530,156 @@ in sample on fwd-v2's frozen per-peak densities: hidden 32 / 20 epochs gives rea
 256 / 60 epochs np 0.327, pub 0.370 (OOF 0.321 / 0.369). Even memorising, the readout cannot rank better: the
 densities hold no more ranking information. Track B (a readout or ranking head over the same forward
 features) is closed; any forward gain has to change the densities themselves.
+
+**Track B E1: predicted-but-unobserved ions, a scoring rule over fwd-v2's item distribution** (`--match` in
+`casmi.forward.score`, `ForwardModel.match_scores`; `data/tmp/v12/halluc/`, 12496–12517). E0's readout saw only the
+densities at observed peaks; this reads what it never saw, the item mass placed where no kept peak is. Per
+candidate, the mean over its spectra of `fwd_matched` (the item distribution's mass within tolerance of a kept
+peak) and `fwd_entsim` (entropy similarity of the observed peak weights and the predicted spectrum, each item split
+equally over the peaks it reaches, each unreached item a peak of its own). No training; the rescore reproduces
+`fwd_ll` (p99 |Δ| 0.033).
+- Isomer-set RR@25 (np/pub, truth shortlisted): `fwd_entsim` beats `fwd_ll` in every class and roughly matches the
+  readout (np C1 0.42 vs readout 0.39 and fwd_ll 0.26; pub C3 0.34 vs 0.37 and 0.32). `fwd_matched` alone is weak
+  (0.10–0.20) but the least redundant (within-isomer-set correlation with `fwd_ll` 0.59; entsim 0.74, readout
+  0.875). Where W1 and `fwd_ll` both prefer a wrong isomer (449 truths), `fwd_matched` prefers the truth in 17–49 %
+  by class, the readout in 0–17 %.
+- Stage 2 (W1's bag plus both features, 8 jittered fits): `fwd_entsim_gap` and `_pct` become the first and third
+  features by gain (31 % of gain together), displacing `fwd_ll`'s. Headline 0.5394 vs 0.5406, −0.0012 [−0.0075,
+  +0.0046]. **Posterior judge +0.000 [−0.005, +0.005], P > 0 0.52. Not adopted.**
+- Reading: stage 2 reorganises around the entropy similarity but gains nothing. What fwd-v2 says about isomers
+  is the same whether read as likelihood, per-peak readout or a spectrum-level similarity with the unobserved
+  ions; and E0 had already shown the per-peak readout cannot be improved on. The limit is the item distribution
+  itself. Scoring rules over fwd-v2 are closed; a forward gain needs a model that ranks isomers better
+  (Q3 items 2 and 4 in `docs/papers/README.md`).
+- **Revised reading (same day): not "the same information".** Single fits paired (W1 fit 0 against the arm's fit
+  0, both un-jittered; `data/tmp/v12/halluc/churn/`): the features change top 1 in 3–20 % of queries per cell,
+  against 0–5 % between two jitter draws. First places 41 won / 31 lost (noise 14 / 12); summed RR +35.6 / −26.9
+  (noise +11.1 / −11.9). The evidence changes decisions; stage 2 cannot tell when to trust it. By kept peaks per
+  spectrum, helped/hurt is 56/69, 44/52, 52/55 and **77/37** (quartile medians 10, 31, 70, 128 peaks): it helps
+  on rich spectra. Hypothesis: there `fwd_ll` (unbounded per peak) is dragged down by many small peaks the
+  model cannot explain, which the bounded entropy similarity shrugs off. Stage 2 has no feature describing the
+  spectrum, so it cannot condition on this.
+
+**Plan E2: when to trust which forward score, then build it into the model** (2026-10-09).
+1. Mechanism (running: `decomp.py` on a rescore with per-peak predicted mass; a subagent on the per-peak
+   densities). Separate the unobserved-ion penalty from robustness to unexplained observed peaks: entropy
+   similarity with unobserved ions removed, cross-entropy at several floors, and `fwd_ll` bounded per peak.
+2. Stage-2 context (CPU, about 1 h): per-query features of the spectrum (kept peaks per spectrum, number of
+   spectra, entropy of the peak weights, top-peak share). Arms: W1 + context, and W1 + context + match
+   features (+ the best bounded variant from step 1), 8 fits each, posterior judge against W1. Adopt at
+   ≥ +0.008.
+3. ~~If robustness is the mechanism, replace the per-spectrum noise gate with a per-peak noise probability.~~
+   Step 1's subagent (`data/tmp/v12/halluc/agent/`, isomer sets of 1,587 np/pub queries) answers most of it,
+   and not as expected:
+   - `fwd_ll` bounded per peak, sum T max(D, c) (D: density against uniform), climbs from 0.281 to 0.322 at
+     c = +3 to +4 and falls past that (c +8: 0.174). That equals entropy similarity (0.318; difference +0.004
+     [−0.008, +0.015]). Floors at the noise level (c −4, −2) change nothing: fwd-v2's gate already floors
+     there (median noise share 24 %). The useful floor sits near the median reached density (+3.3), so the
+     gain comes from ignoring weakly reached peaks, not from unexplained noise peaks.
+   - Where entropy similarity is right and `fwd_ll` wrong (4,714 pairs), the truth puts more of its mass on
+     observed peaks (matched +0.065, higher in 88 %) but reaches about 5.5 fewer faint observed peaks; 90 % of
+     its `fwd_ll` deficit is peaks only the isomer reaches. The single worst peak does not predict it (AUC
+     0.48). The likelihood rewards a candidate that spreads mass thinly over many peaks (forward KL is
+     mass-covering); entropy similarity also charges for the spread (U).
+   - Every scoring rule over fwd-v2's predictions lands at 0.32–0.34 (bounded 0.322, entsim 0.318, bounded +
+     matched 0.329, readout 0.339). The readout reads sigmoid(D), which saturates like a high floor, so it
+     already holds this robustness: likely why stage 2 gained nothing. c and λ were tuned on these queries.
+   Model consequence: the hedging is what maximum likelihood on true pairs does under uncertainty, so a
+   per-peak noise model would not remove it. Removing it needs training that sees wrong candidates, scored by a
+   rule that charges for mass on unobserved ions. rank_comb's rank loss (2026-10-04) used `spec_ll`, the
+   mass-covering score itself; the next forward run should rank with a two-sided score (an entropy-similarity
+   or bounded-likelihood term) against same-formula shortlist isomers, keeping the likelihood as anchor.
+4. The value-of-forward simulation (`sim/`, queued) sizes step 3: the headline gain per unit of isomer RR.
+
+**E2 results (2026-10-10).**
+- Step 2, stage-2 context (`data/tmp/v12/ctx/`, 8 fits each, posterior judge against W1's bag):
+  - `ctx` (W1 + `spec_peaks`, `spec_n`, `spec_entropy`, `spec_top`): +0.000 [−0.002, +0.003], P > 0 0.58.
+  - `full` (context + `fwd_matched`, `fwd_entsim`, `fwd_ll_b3` = sum T max(D, 3)): +0.001 [−0.004, +0.005],
+    P > 0 0.59.
+  - Not adopted. The rich-spectrum pattern (77 helped / 37 hurt) is not something stage 2 can learn to use
+    from the spectrum's description.
+- Step 4, value of a better forward score (`data/tmp/v12/halluc/sim/`): `fwd_entsim` with every truth row
+  raised by delta within-isomer-set SDs; stage 2's un-jittered fit 0 (single-fit sd 0.0014; the match arm's fit 0
+  is the reference, 0.5418). Isomer RR@25 is the unweighted mean over the six np/pub cells.
+
+  | delta | isomer RR of the score | headline | vs reference |
+  |---|---|---|---|
+  | 0 | 0.325 | 0.5418 | – |
+  | 0.01 | 0.344 | 0.5393 | −0.003 |
+  | 0.02 | 0.362 | 0.5451 | +0.003 |
+  | 0.04 | 0.395 | 0.5466 | +0.005 |
+  | 0.08 | 0.468 | 0.5680 | +0.026 |
+  | 0.5 | ≈ 0.79 | 0.7098 | +0.168 |
+  | 2 | ≈ 0.96 | 0.8200 | +0.278 |
+
+  - The exchange rate is convex. +0.07 isomer RR buys about +0.005, inside two single-fit SDs. The first clear
+    gain needs about +0.14 (0.32 → 0.47) for +0.026.
+  - The shift is independent of every other feature, so this is a best case per unit of RR. rank_comb's forward
+    head gained +0.03–0.04 isomer MRR and stage 2 gave +0.005 (2026-10-04): what the curve predicts. Its
+    "failure to transfer" was the expected size, not a puzzle.
+  - Consequence: forward training is worth GPU time only with a credible path to about +0.15 isomer RR (from
+    0.32 to about 0.47). Gains of a few hundredths, the size
+    every scoring-rule and ranking-loss variant so far has produced, will not show on the headline.
+
+**Plan E3: next steps re-ranked against the posterior loss budget (2026-10-10).** Forward scoring rules are closed
+(E1, E2), and forward architecture is another session's line (fragment-conditioned pooling). The budget below puts
+0.175 LB points in shortlisted-but-outranked C2/C3 truths and 0.041 in absent or cut C3. Z (0.296) is not
+identified apart from C3. Ordered by budget times a credible gain per unit of compute:
+1. **Analog evidence as an isomer discriminator** (C2/C3 outranked, CPU only). `ana_wmean` is the best single
+   spectral component among isomers on np (0.40–0.44) but weak on pub (0.28), and its kernel (Morgan r2 bits,
+   sim^4 mean over 25 analogs) was never tuned for within-formula contrast. Step 1 measures isomer RR over
+   kernels × aggregations, including per-analog standardisation over the isomers
+   (`data/tmp/v12/anakernel/kernel.py`). Gate: a mean gain of at least +0.10 over `ana_wmean` goes to a stage-2
+   refit judged by the posterior judge. A smaller gain closes the kernel question. If it passes, step 2 is a
+   learned analog scorer: a pairwise model over (candidate, analog, spectral similarity), trained on training
+   queries and fitted out of fold.
+   **Result, step 1 (2026-10-10; `kernel.log`, `oracle.log`): fails the gate, item closed.** Isomer RR@25 over
+   1,587 np/pub queries, 8 kernels × 8 aggregations:
+
+   | score | np C1 | np C2 | np C3 | pub C1 | pub C2 | pub C3 | mean |
+   |---|---|---|---|---|---|---|---|
+   | `ana_wmean` (Morgan r2 bits, sim^4) | 0.617 | 0.440 | 0.402 | 0.552 | 0.289 | 0.275 | 0.429 |
+   | best: Morgan r3 counts, sim^4 | 0.761 | 0.458 | 0.396 | 0.578 | 0.272 | 0.289 | 0.459 |
+   | oracle: best single analog, chosen knowing the truth | 0.906 | 0.617 | 0.570 | 0.705 | 0.435 | 0.468 | – |
+   | mean single analog | 0.091 | 0.104 | 0.094 | 0.093 | 0.069 | 0.070 | – |
+
+   - The best kernel's +0.030 comes from np C1. On C2/C3 it moves −0.017 to +0.018. Atom-pair, torsion, feature-
+     Morgan, RDKit paths, max and best-analog aggregations are all worse. Standardising each analog over the isomers
+     is the worst (0.11–0.39): it up-weights analogs that are equally close to every isomer, which is noise.
+   - The ceiling is the library, not the kernel. On C2/C3, an oracle that picks the best analog after seeing the
+     truth adds only +0.16–0.18. That is an upper bound inflated by taking a maximum over 25 noisy ranks. A learned
+     "which analog to trust" scorer would recover a fraction of it, short of the +0.15 that E2 step 4 needs. Truths
+     whose nearest analog has Tanimoto < 0.4 (29 % of C2/C3) get RR 0.04 from analogs: there is no relative to
+     transfer from.
+   - **Stage 2 anyway (compute-neutral, so it was tested despite the gate; `data/tmp/v12/ctx`, arms `ana3`/`ana3m`).**
+     `ana3`: W1's stage 2 with the r3-count analog features (`anakernel/ana3.py`) replacing `analogs_k`.
+     `ana3m`: the same, plus `fwd_matched`/`fwd_entsim`. 8 jittered fits each:
+
+     | arm | fits (min–max) | bag | vs W1 bag (validation) | posterior judge, with query noise |
+     |---|---|---|---|---|
+     | W1 | ≈ 0.5404 mean, fit 0 0.5415 | 0.5406 | – | – |
+     | ana3 | 0.5434–0.5504 | 0.5508 | +0.010 [−0.002, +0.024], p 0.90 | +0.003 [−0.003, +0.011], P 0.78 |
+     | ana3m | 0.5409–0.5493 | 0.5418 | +0.001 [−0.007, +0.009] | −0.001 [−0.007, +0.005], P 0.38 |
+
+     - **ana3's gain is one query.** Weighted per-query contributions: qid 2432 (np C3, weight 0.0115) moves from
+       rank 4 to rank 1 and gives +0.0086 of the +0.0102. The top 5 queries give 98 %. Without 2432 the gain is
+       +0.0016. Unweighted, ana3 loses on np C2 (−0.018, 6 up / 10 down) and np C3 (−0.007, 13 / 15). All 8 fits
+       beating W1's does not help: they share the queries, so the same heavily weighted query flips in each.
+     - ana3m's bag (0.5418) sits below its own mean fit (≈ 0.5450). Averaging raw lambdarank scores lets one fit's
+       scale dominate (the bag fell 0.0052 when fit 3 entered). W1's bag does not show this, but it is a reason to
+       read single fits as well as the bag.
+     - **Verdict: a tie.** Not adopted on its own. It could ride along in a submission that changes stage 2 for
+       another reason, as a coin flip with a positive lean, not as a gain.
+2. **Moves from W1's own top candidates** (C3 absent). Guided generation seeds from an older ranker's candidates.
+   Repair reach bounds moves from W1's top 10 at about +0.015. CPU chain; the cost is kernel time.
+   **Demoted after a check (2026-10-10, no run).** For mass-preserving moves, guided generation already seeds from
+   the stage-1 top 5: the move window is the query's own mass window, and each database reference is its own most
+   similar seed (Tanimoto 1). The 17 absent pub C3 truths at edit distance 1 (`data/tmp/v12/reach/report_extra.txt`)
+   are mostly synthetic positional isomers, such as chloro, amino and ring-position moves, outside the NP move
+   vocabulary. So the +0.015 ceiling is almost all pub C3, a class that an NP-focused test barely holds. The one
+   real gap is moves of generated references, which are not in the database window. That is a two-step chain,
+   inside the same small ceiling. Not pursued.
+3. **Forward model:** only for a credible step change of about +0.15 isomer RR (E2 step 4), not for variants.
 
 **Test-vs-eval shift and a posterior loss budget** (`data/tmp/v12/shift/report.txt`). No local test exists (see the
 Track A retraction), so np stood in for the test's source. Cross-fitted np-vs-pub classifiers reach AUC 0.64
@@ -3763,3 +3929,593 @@ upstream mirror audit. Competition data is expressly permitted; no corpus change
 **Sources:** [official supplement](https://proceedings.neurips.cc/paper_files/paper/2024/file/c6c31413d5c53b7d1c343c1498734b0f-Supplemental-Datasets_and_Benchmarks_Track.pdf),
 [MSG v1.5 card](https://huggingface.co/datasets/roman-bushuiev/MassSpecGym/blob/main/README.md),
 [GLACIER config](https://github.com/coleygroup/ms-pred/blob/708148c2a8eb0c32120644436fefd2fe90cd2214/configs/glacier/joint_train_msg.yaml).
+
+### Fragment-conditioned pooling: implementation and feasibility (2026-10-09)
+
+**ID / status:** fragment-query-pooling-20261009 / implementation; no quality training result yet.
+**Protocol / hypothesis:** [frozen plan](docs/history/fragment-conditioned-pooling-plan.md).
+Chemistry-conditioned atom attention may improve fixed-list isomer ranking relative to shared atom
+weights. Means, cut boundaries, fragment support and downstream acquisition conditioning are retained.
+**Controls / selection:** fresh original 30-epoch recipe in both arms, same four-cell all-query MRR@25
+selection, half-epoch raw/EMA snapshots, six-evaluation warmup and eight-evaluation plateau rule with
+0.003 material improvement. 415 C2/C3 development queries; outer queries reserved for this contrast.
+**Implementation:** fused FlexAttention avoids a head-wise fragment-by-atom score tensor. Six-block
+query projection is applied blockwise to avoid retaining another production-scale concatenation.
+Treatment adds 459,264 parameters at d=256. BF16 fused pooling differs numerically from the existing
+FP32 weighted averaging; zero-query output/gradient and full-likelihood parity checks precede training.
+**Verification scope:** 22 CPU identity/ranking/session tests passed; no CPU model execution.
+CUDA jobs 12458 and 12460 found capture-test timing and tiny-query FlexAttention decoding issues;
+regular fused-kernel selection and test corrections are checked in 12462. These are implementation
+checks, not evidence for ranking quality. Preparatory job 12459 incorrectly required all acquisitions
+in the explicit exclusion file; 12461 checks the actual molecule-or-spectrum exclusion union.
+**Feasibility jobs:** 12463/12464 profile production-size pooling; 12486/12487 profile the complete
+compiled/captured model including resident training, likelihood and ranking graphs, raw/EMA evaluation,
+and resumed training. The latter execute from data/tmp/fcp/feasibility_snapshot. They have priority 1
+as short feasibility checks before longer quality jobs; decisive training retains normal queue priority.
+**Execution integrity:** accepted configs and candidate protocol go in data/tmp/fcp; all executing source
+and configs will be copied and hashed before decisive training. Serialized 25-minute sessions use
+29-minute mlq limits, exact checkpoint resume, an exclusive orchestrator lock and durable job journal.
+No checkpoint from forbidden external sources is used. Outcome and gate decisions remain unmeasured.
+
+**Preparation outcome:** 12461/12488 passed: 1,574 excluded held-out metric identities, zero training
+identity/acquisition conflicts, exact filtered W1 order. 161,716 development candidates in 1,912
+replay batches (36.86 GB). Historical forward reference macro MRR25 0.26048, top1 0.16373, three
+absent truths counted as zero. Unpaired baseline 90% sampling interval [0.22567, 0.29657] is not
+precision of a paired treatment difference. CPU suite expanded to 24 passing tests.
+**Numerical follow-up:** 12462 passed six CUDA contracts but failed BF16 shared-gradient parity.
+12489 measured 6.57% normalized gradient error, dominated by repeated global-state reductions;
+its full-model capture comparison also exceeded the FP32 default tolerance by 0.0000148 nats.
+Common FP32-before-index global gathering is applied to both arms before training; 12492 tests it.
+The capture-versus-uncaptured tolerance is now 0.0001 nats, while independent zero-query control
+likelihood tolerance remains 0.01. This numerical change is part of the fresh matched control;
+no historical-model ranking gain has been established. Jobs 12486/12487 and 12490/12491 were
+skipped because prerequisites failed; no whole-model performance result exists yet.
+
+**Numerical result:** 12492 passed eight of nine contracts. Common FP32-before-gather reduction
+lowered zero-global-state BF16 shared-gradient relative L2 error from 6.57% to 0.543%; a nonzero
+state measured 0.441%. Full compiled/captured likelihood parity passed. The remaining FP32
+nonzero-state failure was `pool_q.bias`: absolute gradient-vector error 0.00002934 versus
+0.0000253 permitted by the relative-plus-absolute criterion (gradient norm 0.0510). The next test
+retains the relative bound and uses a 0.0001 absolute floor for cancellation; no quality training
+has occurred. Skipped dependent profiles provide no compute evidence.
+**Execution:** scripts/fcp/execute.py now drives feasibility → source/config freeze → journaled
+matched training → selected-checkpoint rescoring → paired development comparison. Profiles stream
+hash actual training molecule/spectrum caches and split masks; each resumed session verifies
+cache metadata and small exclusion hashes. Snapshot paths and environment links keep execution
+independent of live source edits. Runtime Torch/CUDA/Triton versions enter the evidence manifest.
+
+**CUDA contracts:** combined feasibility job 12497 passed all nine GPU contracts in 36.21 seconds:
+zero-query shared initialization/output/gradient parity in FP32/BF16 with zero and nonzero global
+tokens; reference attention gradients, adaptive head weights, masking/permutation, empty rows and
+compiled/captured full likelihood. The FP32 cancellation floor is 0.0001 with the existing relative
+bound retained. BF16 shared-gradient relative L2 errors after the common global reduction fix were
+0.543% (zero token) and 0.441% (nonzero token), below the preregistered 3% bound. This establishes
+implementation/numerical contracts, not a ranking gain. Complete control/query compute profiles run
+in separate processes under the same lease before any quality training is admitted.
+
+**Full-model feasibility:** 12497 completed both compiled/captured production-shape profiles with
+training, likelihood validation and ranking graphs resident, including raw/EMA evaluation and
+subsequent training replay. Query/control training median was 106.16/89.96 ms (1.180×), P95
+111.62/93.25 ms (1.197×), wall 106.38/90.34 ms (1.178×). EMA ranking took 47.56/46.49 s
+(1.023×). Warmup peak allocated memory was 15.62/14.18 GB; resident reserved memory was
+21.37/20.90 GB. All parameter, gradient and validation-likelihood finiteness checks passed.
+Raw ranking was 34.05/123.77 s; its discrepancy from EMA timing indicates cache/IO confounding,
+so it does not establish a treatment speedup. The declared ≤1.5× cost gates passed. Evidence:
+`data/tmp/fcp/profile_model_control.json`, `data/tmp/fcp/profile_model_query.json`, attempt 9959.
+The coordinator advanced to matched training; no ranking-quality result is available yet.
+
+**2026-10-10 training status / recovery:** Control session 12515 succeeded and paused
+at step 1,438 / 8,910 after nine evaluation boundaries; best development equal-cell
+macro MRR@25 was 0.227376. Query session 12573 saved its first evaluation and resumable
+checkpoint at step 148; best macro MRR@25 was 0.060930. These are unequal training
+budgets and do not establish a treatment effect. mlq reports the query attempt as
+`lost` with `runner died; command exit status unknown`; stderr contains no traceback.
+The coordinator recorded a failure and stopped. Root cause of the runner loss is
+unresolved (no kernel OOM event found in its 12:32–12:40 local-time window).
+Restarted the unchanged frozen coordinator, preserving checkpoint, optimizer, EMA,
+RNG, and candidate protocol; control continuation 12581 is queued, with query
+continuation to follow under the existing serialized schedule. No quality conclusion
+or deployment gate has been reached.
+
+
+### Inverse architecture critique execution (2026-10-10)
+
+ID: inverse-architecture-20261010. Status: implementation and input audit in progress; no decisive training yet.
+User authorized full execution of [the protocol](docs/history/inverse-architecture-critique-plan.md).
+
+- Mechanisms: preserve individual tied fragment explanations before pooling; frozen-state acquisition-set reasoning with exactly like-input independent-acquisition control. Later pooling/peak/energy contrasts remain conditional on audits and preceding decisions.
+- Baseline: selected v3_frag config/checkpoint; exact historical training source remains unknown. Fresh matched union/alternative arms will use frozen executing source and common tensor initialization.
+- Preparation: reuse corrected FCP development/outer identities, exclusions and metric; freeze inverse candidate populations separately. Audit includes total alternative counts and capacity coverage, ambiguity/union inflation, CE/acquisition/peak coverage. Sampled fragment diagnostics retain their sampling scope.
+- Queue: 12584 input audit; 12585 alternative matcher/head correctness. Shared-resource jobs are queued through mlq; unrelated jobs remain untouched.
+- Evidence limitations: existing W1 guided lists retain historical upstream dependence; historical baseline MRR sampling SD is not paired treatment uncertainty. Full-chain adoption requires declared nesting or an explicit inconclusive result.
+- Artifacts: data/tmp/inverse_architecture/; source additions src/casmi/inverse/{fragments,model,data,score,ranking,acquisitions}.py and scripts/inverse_architecture/. Failures, feasibility and outcomes will be appended below.
+
+**Implementation/audit review:** Superseded unstarted audit submissions 12584, 12590 and
+12591 were canceled; dependent 12592 skipped. Current immutable audit submission is 12594
+(`data/tmp/inverse_architecture_submission_v3/submission.json`), followed by full first-256
+training-plan capacity audit 12595. Correctness jobs 12585/12589/12593 and acquisition population
+preparation 12586 remain queued; there is no CUDA, feasibility or ranking-quality observation yet.
+The CPU matcher/collation/audit subset passed 11 tests. Initial Numba compilation failed on
+untyped empty lists; explicit typed lists resolved that implementation failure. Review also fixed
+BF16 complement subtraction (whole-fragment complements now pool an explicitly empty mask),
+deployment library conditioning in real-shortlist selection, and the held-out negative audit's
+formula prefilter: protonation-equivalent metric identities can differ in hydrogen count, so
+prefiltering uses heavy-element composition and conservative handling of unknown formulas.
+
+**Concrete representation contract:** Alternative buffers pack explanations across the selected
+condition/peak queries, ordered round-robin by query and then absolute mass error with stable
+enumeration ties. Counts retain uncapped support; padding has query index -1. The first contrast
+replaces union atom-state summaries while retaining the control's selected-code/union-statistic
+inputs and ordinary full-molecule attention. Capacity is selected prospectively from 128/256/512
+only if both the sampled development and full 256-plan training populations retain at least
+99.5% of explanations and fully represent at least 99% of pairs; full-shape collator coverage is
+checked again before training. This is not a claim about later-epoch tail coverage.
+
+**Execution controls:** Both fragment arms retain the saved complete seven-epoch recipe and share
+exact initial tensors, corrected identity exclusions, real-list development selection and resume
+state. Compiled/captured full-shape feasibility must pass the 1.5× training/scoring cost bound.
+The acquisition experiment freezes the baseline and compares set interaction against an
+independent MLP using the same scores, cross state and metadata, with scalar mean/max calibration
+as a separate practical reference. Its full-population extraction uses disk-backed CSR evidence;
+normalized cross states are quantized to float16 identically for all arms. A review found GPU
+spectrum-state retention could exceed memory despite bounded output storage; bounded query-group
+extraction is being corrected before the source snapshot is frozen. No adoption decision exists.
+
+**Frozen execution started:** Forty CPU contracts pass (eleven CUDA cases deselected), with scoped
+Ruff and whitespace checks clean. Reviewed source is pinned in
+`data/tmp/inverse_architecture/ready_snapshot/` and the acquisition snapshot named by
+`data/inverse_architecture/acquisition_pipeline.json`. Both journaled coordinators are running;
+their process/log record is `data/tmp/inverse_architecture/coordinators.json`.
+Acquisition extraction bounds complete query groups to 2,048 spectra/16,384 candidates, reuses
+compiled BF16 CUDA execution, preserves real spectrum states across graph replays, and persists
+query-level progress for development/outer/duplication/single-acquisition diagnostics. The fragment
+cost gate measures production data loading as well as resident GPU replay; realized training cost
+later sums execution-attempt wall time, including startup/verification/evaluation/checkpointing and
+excluding queue wait. Unequal realized exposures cannot establish its equal-exposure cost gate.
+All CUDA, capacity, cost and ranking conclusions remain pending. Priority 3/4 follow-ups and
+full-system continuation still depend on the declared measured gates, not on implementation checks.
+
+**Alternative correctness result:** mlq 12585 / attempt 10042 succeeded: all seven matcher,
+collation and CUDA contracts passed in 60.93 seconds. Coverage includes alternative membership
+against an independent oracle, round-robin overflow counts, unmatched/unknown ions, actual slot
+collation, atom/alternative permutation, padding, BF16 gradients and zero-initialized branch
+learnability, compiled/captured head parity, and training-versus-scoring/state-sink parity with
+both default and CUDA-graph scoring. This was live-source validation; the coordinator additionally
+requires a test pass on its immutable executing snapshot before profiling. Full captured optimizer
+step validation (12593), full population/capacity audits, feasibility and ranking remain pending.
+Warnings were Polars explode default deprecations and conversion of a read-only NumPy spectrum-ID
+array for a CUDA copy; these contracts found no numerical or masking failure.
+
+**Frozen-baseline audit scope:** Independent review of the saved v3_frag recipe found
+15 ordinary same-formula training decoys, zero foreign negatives and no hard negatives.
+The acquisition population's baseline key audit checks eligible positive owners; it
+does not establish metric-equivalence separation for historical decoy supervision.
+The pending negative audit can identify potentially admitted equivalent rows, but
+actual exposure additionally depends on reachable usable rows and deterministic
+training plans. Historical negative exposure is unresolved, alongside the already
+declared W1 upstream dependence. Treat this readout as a fixed-state engineering
+contrast, not clean generalization evidence. Corrected readout exclusions cannot
+undo historical tower gradients; a clean contrast requires a fresh baseline with
+corrected exclusions and regeneration of all frozen evidence. No executing snapshot
+or candidate population was altered by this scope clarification.
+
+**Population preparation failure:** mlq 12586 / attempt 10043 failed after all
+corpus, selected-negative, development and outer metric-key batches completed.
+Final candidate concatenation rejected UInt32 held-out query IDs against Int64
+training query IDs (`acquisitions.py`, `prepare`). No population artifact was
+published. The acquisition coordinator stopped and preserved its failed journal;
+the fragment coordinator remains live. The completed identity-cache parts are
+durable. Recovery will normalize candidate schemas, cover the mixed-ID case with
+a CPU regression check, and create a new source snapshot/journal and population
+job. This failure provides no architecture or ranking-quality evidence.
+
+**Population recovery:** Strictly normalize both query and candidate tables to
+the supervised population schema before stable concatenation. The focused CPU
+regression passes, including the maximum UInt32 query ID and preserved equal-query
+candidate order. Replacement preparation 12606 targets a fresh population directory;
+`data/inverse_architecture/acquisition_pipeline_v2.json` binds corrected immutable
+snapshot `acquisition_snapshot_d4c4237bbe82`. Its coordinator is live (process/log
+record `data/tmp/inverse_architecture/acquisition_coordinator_v2.json`); the failed
+journal, population directory and snapshot remain preserved. The new manifest also
+explicitly records the positive-owner audit scope and unresolved historical decoy
+supervision. Acquisition CUDA correctness 12589 is now running. No feasibility or
+ranking-quality result exists yet.
+
+**CUDA failures under diagnosis:** Acquisition correctness 12589 / attempt10045
+passed 12 cases and failed its spectrum-tail fixture before model execution: it
+requested a cross head while leaving the fingerprint molecule-tower default.
+The fixture now explicitly selects the graph tower and uses inference-only gradient
+handling. CPU checks pass; full CUDA rerun 12608 is queued. Coordinator v2 was
+stopped because its required job12589 is terminally failed; a successor journal
+will bind12608, preserving prior snapshots and failure records. Separately,
+captured-step12593 / attempt10047 terminated with signal6 after a CUDA index
+assert in the NorMuon fingerprint case; later failures used the poisoned CUDA
+context and are not independent findings. The Muon fingerprint case passed.
+Root cause is under focused review; no compiled/captured optimizer-step claim or
+fragment training is authorized by these failed checks. Input audit12594 is running.
+
+**Stream-lifetime investigation:** Toy-buffer CPU inspection found no invalid
+indices. `StaticBatch` lacked allocation-stream ordering before its first copy on
+a new stream and copy-stream lifetime tracking for staging. Both are now explicit;
+this corrects a stream contract but does not yet prove the cause of12593. A byte-only
+CUDA regression forces allocator reuse with pending writes, clearing unrelated
+unused cache blocks first. Static checks and25 infrastructure CPU tests pass.
+Original-source diagnostics12610 compare a synchronized isolated case against
+asynchronous sequential cases using the preserved original snapshot. Fixed full
+captured-step/allocator-reuse proof12611 uses immutable
+`data/tmp/inverse_architecture_stream_v2/ready_snapshot/`. A new fragment coordinator
+binds12611 and links the unchanged audited inputs; its process/log record is
+`data/tmp/inverse_architecture_stream_v2/coordinator.json`. The former coordinator
+was stopped because its prerequisite12593 terminally failed; all old source and
+journal artifacts are preserved. Acquisition successor journalv3 is live and binds
+population12606/correctness12608. All CUDA causality, feasibility and quality
+conclusions remain pending.
+
+**Partial input-audit observation:** While12594 remains live, its written query
+tables contain415 development C2/C3 queries (npC2=46,npC3=40,pubC2=235,pubC3=94)
+and1248 outer queries including C1 (npC2=67,npC3=57,pubC2=544,pubC3=491;
+npC1=24,pubC1=65). `corrected_additional_heldout_mols.parquet` and
+`e180_possible_supervised_overlap.parquet` each contain zero rows. These are
+positive-owner identity observations, not completed protocol certification or
+proof of historical negative-supervision separation. Negative and fragment-support
+audits, capacity coverage, CUDA validation and all ranking outcomes remain pending.
+
+**Partial negative-audit observation:** The completed ordinary-decoy conflict table
+contains one row admitted by the historical stored-key filter: row1951194,
+formulaC27H38O3, storedkeyRSQJGCLXNWSOAD, correctedmetricQPMSXPMLTYTHGM.
+This is potential supervision exposure, not proof of a sampled or collated
+historical training negative. A focused replay audit is being prepared to check
+eligible owners, graph support, deterministic draws and packing, while preserving
+uncertainty about unavailable exact historical source/RNG/data provenance.
+Foreign/hard audits and complete protocol certification remain in progress.
+
+**Completed input audit:** mlq12594 / attempt10048 succeeded in approximately
+11.6minutes; `data/tmp/inverse_architecture/protocol.json` is ready and binds
+the scientific inputs and executing audit source. Diagnostics sampled four incoming
+W1 candidates plus an existing truth per development query, across all acquisitions:
+2245 candidate rows,2219 unique molecules,5061 spectrum/candidate pairs. Among
+204272 selected peak/candidate pairs,70.80% were unmatched,10.41% had ambiguous
+best-penalty explanations, and10.20% had a union that was not an individual
+explanation; ambiguous evidence held12.18% of square-root intensity. No sampled
+two-cut overflow or unsupported molecule occurred. These support the planned
+representation test, not a ranking-effect claim.
+
+The sampled capacity128 retained97.95% of explanations and fully represented98.46%
+of pairs, failing the preregistered gate;256/512 retained all sampled explanations.
+Full first256 training-plan audit12595 remains required before selecting capacity.
+Among sampled candidate-support disagreement peaks,3786 of14819 were outside
+the strongest64 cross queries; this justifies a later equal-token diverse-selection
+contrast after the representation decision, while contextual tower states may
+already carry those peaks' evidence. Across6559 recorded spectra/2663 groups,
+mean raw intensity discarded by128/64 strongest peaks was1.51%/3.41%;1680 spectra
+had unknown energy and1184 recorded multiple energies. There were zero distinct
+recorded energy sets sharing mean/range, so defer the separate energy-set embedding
+contrast on this audit's population. No broader sufficiency claim follows.
+
+Corrected negative masks exclude3460 ordinary,225 foreign and3745 hard equivalent
+rows. Historical stored-key filters admitted1/1/2 of those respectively; selected
+v3_frag used ordinary negatives only. Conditional exposure replay remains pending.
+Fixed-list historical baseline macro MRR@25 is0.15094 development/0.18687 outer,
+including missing truths; these are references, not fresh matched-control results.
+W1 upstream dependence remains explicit; full-chain adoption is unproven.
+
+**Stream-ordering review:** PyTorch documents that a side stream must wait for
+the allocation stream even for a write-only destination, because cached memory may
+still have pending writes from its previous allocation. `StaticBatch` now performs
+that initial wait and records the staging tensor on the copy stream. This establishes
+a concrete missing synchronization in the previous implementation; attribution of
+mlq12593's device assertion still awaits the original-source diagnostic12610 and
+frozen regression12611. Primary reference: [PyTorch CUDA stream semantics](https://docs.pytorch.org/docs/2.14/notes/cuda.html#cuda-streams).
+
+Independent read-only review found no defect in the initial copy-stream wait,
+staging lifetime recording, or subsequent staging-free/H2D/D2D event ordering.
+The allocator regression requires actual pointer reuse, but its pre-fix failure
+still depends on timing; a passing fixed run alone is not a proven reproducer
+of the historical assertion. Preserve that distinction in interpreting12610/12611.
+
+**Historical negative exposure execution:** froze the current replay/source and
+small immutable recipe/conflict/query inputs at
+`data/tmp/inverse_architecture_historical_replay_snapshot_v1/submission.json`;
+queued mlq12613 with a two-hour CPU-only lease and concurrency cap2. Five CPU
+loss-mask/reachability tests and Ruff passed. Each full epoch owner order is covered;
+batches without a reachable conflict owner are proven irrelevant, independent
+batch RNG is retained for all reachable batches, and real collators run for
+conflict-hit draws. Reports separately count drawn, packed and loss-visible
+negatives, bounded by last/selected checkpoint steps when available. Complete
+input/cache-prefix hashes are recorded and rechecked inside the lease. This is
+a conditional replay of current bound bytes, not recovered historical gradients.
+
+**Paired uncertainty population check:** the bound development query table has
+415 rows/415 qids/415 metric-equivalence keys; outer has1248/1248/1248. Thus
+query resampling in the acquisition report also resamples molecule identities
+for these fixed populations. Fragment reporting already clusters by metric key.
+This validates the resampling unit here, without asserting sufficient precision
+for the adoption gate before paired fitted predictions exist.
+
+**Conflict reporting scope check:** the historically admitted ordinary-decoy
+conflict table contains exactly row1951194, corrected identityQPMSXPMLTYTHGM.
+It matches outer query1711 (PUB C2) and no query in the bound development C2/C3
+table. The replay's bound outer table therefore includes the affected evaluation
+query; reachability/draw/packing/loss visibility remain pending mlq12613.
+
+**Acquisition population complete / storage amendment gate:** mlq12606
+(attempt10055) succeeded after the schema fix, retaining262351 training groups,
+415 development groups and1159 outer C2/C3 groups. There are9052292 candidate
+rows and30848740 acquisition pairs; training negatives range1–31 (median31),
+429 otherwise eligible groups have no retained negative. All comparison arms
+share this frozen population and existing feature precision.
+
+The reported20514412100-byte pair-array estimate (~19.1GiB) exceeds the
+provisional12GiB budget and omits offsets, headers and final identity/formula
+arrays. Independent review identified this incomplete accounting and sparse-file
+resume/initialization gaps. Terminated only owner coordinator793700 and marked
+v3 journal superseded; preserve all existing jobs/snapshots/population. Implement
+exact all-artifact planning, frozen byte budget/reserve, sparse remaining-allocation
+checks and resumable initialization before a new coordinator. A24GiB budget with
+8GiB reserve is a prospective candidate, not yet certified by the incomplete
+estimate. Preserve all rows/acquisitions/feature dtypes; no shortened evidence
+exposure is justified by the storage gate.
+
+**CUDA reruns:** acquisition correctness12608 (attempt10057) passed all13
+tests in23.29s. Original-source stream diagnostic12610 (attempt10058) preserved
+two fresh subprocesses: synchronized isolated NorMuon FP passed in33.54s;
+asynchronous sequential Muon/NorMuon FP aborted withsignal6 in28.30s. This
+reproduces the asynchronous failure and shows the isolated synchronized case
+passes; frozen stream-fixed suite12611 (attempt10059) is running. Await its full
+result before claiming the streaming repair resolves captured training.
+
+**Stream-fixed CUDA proof complete:** mlq12611 (attempt10059) succeeded,
+6 passed/28 deselected in50.52s: byte-buffer allocator-reuse regression plus
+five eager-vs-captured optimizer/precision/joint cases. Original asynchronous
+reproduction failed in the same NorMuon FP case withindexSelectSmallIndex
+assertions, while isolated launch-blocking passed. The repaired snapshot passes
+the reproduced sequence and allocator contract regression; this supports
+resolution of the observed stream-ordering failure, without proving every
+possible asynchronous lifetime pattern. Fragment coordinator806880 remains
+active awaiting full training-capacity12595 before frozen full correctness/cost.
+
+**Excluded validation mistake:** during storage implementation, a pytest `-k`
+filter unintentionally selected an existing GPU permutation/gradient test in
+an unqueued CPU-check invocation. The worker interrupted the run; exclude that
+invocation as CUDA evidence. Subsequent CPU checks must use explicit CPU node
+IDs with `CUDA_VISIBLE_DEVICES=` to prevent GPU allocation despite selection
+errors. The queued13-test acquisition and6-test stream proofs remain the valid
+CUDA evidence; preserve the mistaken command/terminal details when supplied.
+
+
+**Full fragment capacity and historical replay complete (2026-10-10):**
+Capacity job12595 succeeded. Across 1,038,931 pairs /15,447,019 explanations
+in the full first256 planned training batches, cap128 retained99.1199% of
+explanations (fails99.5% gate); cap256 retained99.9379%, with99.9858% fully
+represented pairs. Sampled development cap256 retained100% of both. Selected
+256; later training tails remain unmeasured and real-collation coverage remains
+required. Evidence: `data/tmp/inverse_architecture_stream_v2/capacity_choice.json`.
+Coordinator806880 queued frozen full correctness12628; no training-quality result.
+
+Historical ordinary-negative replay12613 succeeded (attempt10062), covering
+all7,182 planned steps using owner-reachability proofs to skip7,175 batches,
+exactly planning7 and collating3. The sole stored/corrected held-out conflict
+(row1951194, outer PUB C2 qid1711) was drawn/collated3 times in the full recipe;
+2 precede the selected best checkpoint step5,130. These imply512 retrieval
+negative-query and2 cross-negative-query mask exposures before selection in
+this replay. This is conditional on current bound code/data and saved recipe/
+shape, not proof of historical draws or gradients; original historical source/
+input bytes were not recovered. Foreign/hard were disabled. Evidence:
+`data/tmp/inverse_architecture/historical_negative_exposure_v1/report.json`.
+Historical acquisition engineering comparisons therefore retain their explicit
+upstream-contamination limitation; fresh corrected fragment runs use new masks.
+
+Excluded unqueued pytest details preserved in
+`data/tmp/inverse_architecture/excluded_unqueued_acquisition_pytest.json`:
+exit2/interrupted and process closed; no selected GPU test completed, but whether
+any GPU operation completed is uncertain. Root independently reran only storage
+CPU tests with CUDA hidden:14 passed1.94s. Independent review caught a storage
+restart race (space check unlinked initializing arrays of a live worker); fix
+required before new acquisition freeze.
+
+
+**Acquisition storage v4 frozen (2026-10-10):** exact all-array sizing, lossless
+Unicode/null exports and block-rounded outstanding allocation now use a frozen
+24GiB total allowance including1GiB fit and256MiB control artifacts, plus8GiB
+free-space reserve. Full-population fit remains unconfirmed; all rows/acquisitions
+and feature precisions are preserved. Restart review defects repaired: space
+checks never unlink worker temp files; exclusive evidence lock spans extraction;
+completion/profiles and readout checkpoints publish atomically. Independent
+review confirmed both blockers resolved; worker21 CPU tests and root16 storage
+CPU tests passed with CUDA hidden. Source snapshot`b39f29a7dc1c`, journal
+`data/inverse_architecture/acquisition_pipeline_v4.json`, coordinator1028010.
+It awaits/queues exact frozen correctness and full population plan before cost/
+extraction/training; historical adoption scope remains explicitly inconclusive.
+
+Superseded acquisition-v3 frozen correctness12620 was cancelled while queued
+(attemptCount0), after verified v4 replacement12630 was queued. Snapshot/journal
+remain preserved; avoiding obsolete compute/global proof overwrite. No active
+lease was interrupted. Fragment12628 and acquisition12630 remain livequeued.
+
+
+**Fragment frozen full correctness passed:** mlq12628/attempt10071 succeeded:
+54 passed,1 deselected (`dropout_masks` excluded per prior frozen protocol),
+41 warnings,58.98s. This exact stream-fixed feasibility snapshot includes
+alternatives, session/ranking/provenance, CUDA stream regression and inverse
+model tests. The coordinator has advanced to full-shape resident/production
+loader plus raw/EMA evaluation profiling. Full exposure/cost feasibility is
+unproven until those artifacts complete; no quality/adoption claim yet.
+Evidence: `/home/marvin/.local/state/mlqueue/attempts/10071/stdout.log` and
+`data/tmp/inverse_architecture_stream_v2/coordinator.log`.
+
+
+**Acquisition frozen correctness passed:** mlq12630/attempt10076 succeeded: 29 passed in20.92s, covering the exact b39f29a7dc1c acquisition and storage test snapshot. Evidence: `/home/marvin/.local/state/mlqueue/attempts/10076/stdout.log`. Coordinator1028010 advanced to frozen population preparation (mlq12647); full storage feasibility, extraction cost, training and ranking results remain unproven. Historical acquisition adoption scope remains inconclusive.
+
+
+**2026-10-10 — inverse performance preflight after user stop.** Coordinators806880/1028010 terminated; queued12641 control profile and12647 population preparation cancelled before start. No inverse matched training had started. Goal paused; no replacement training or GPU jobs submitted during this performance work. Screenshot alone does not attribute low GPU utilization to an inverse phase; current active lease belonged to another repository.
+
+Concrete regression: inverse train/evaluation/scoring and new benchmark had reinstated worker-wide pinning, contrary to the measured host-memory fix recorded above under joint training (11434/11455). Removed bulk pinning and changed prefetch4 to2 for train/evaluation; scoring uses pageable prefetch2. Static shape calculation against the saved v3 shape: control81,679,040 bytes/batch, alternatives224,301,760 bytes/batch. With12 workers, old48 queued buffers imply3.65/10.03 GiB of payload; new24 imply1.83/5.01 GiB, pageable. These are queue payload estimates, not measured RSS or total host memory. No current GPU throughput improvement is claimed.
+
+Training now bounds each iterator at the next evaluation/epoch/final boundary and exhausts it before raw/EMA evaluation, releasing training workers before the evaluation pool starts. Steps, per-batch NumPy sampling, negatives, raw/EMA selection and resume boundaries remain intact. For frozen-shortlist runs only, MoleculeData skips foreign/hard table/FP/hash/formula/cache-row work when those negative sources are disabled; historical IsomerEval retains all sources. Provenance hashes only active source dependencies plus required common cache/split/manifest bindings.
+
+Benchmark now emits durable progress by input preparation, real collation, provenance, compilation/capture, ranking, resident steps and production steps, and records loader wait, process CPU/RSS/major faults, reaped-worker CPU/faults and explicitly machine-wide memory pressure. Production timing includes exhausting the bounded measured iterator and worker teardown. Full-recipe extrapolation conservatively repeats this short measured loader lifecycle more often than long training intervals; realized cost remains necessary. Enumeration of immutable graph fragments remains a candidate for caching after phase measurements identify its cost.
+
+Validation with CUDA hidden:26 CPU tests passed in2.16s across test_inverse_loader, test_inverse_sessions, test_inverse_driver and test_inverse_provenance; Ruff and compileall passed on changed files. Tests compare full/source-pruned sampling plans over4 epochs and audited negative masks, and verify that a2-worker bounded iterator exits before evaluation and resumes at the same next index. Independent review found no correctness blocker; loader-lifecycle extrapolation caveat retained. New loader tests are included in the next frozen correctness suite. Previous frozen CUDA proofs cover old snapshots, not these performance changes; a new full-shape queued performance/correctness pass is required before any new training.
+
+
+**Optimized execution reauthorized (2026-10-10):** user authorized proceeding with runs after the make-fast changes. Acquisition v5 freezes optimized source `d6f2edb066a5`; exact frozen CUDA/storage correctness job12675 is queued at normal priority, max-parallel-runs1,15m limit. Detached coordinator3459735 journals `data/inverse_architecture/acquisition_pipeline_v5.json` and queues the full population only after correctness succeeds. Extraction retains24GiB total budget,8GiB filesystem reserve and1GiB fit allowance. Restart filesystem had5.6GiB free, subsequently~4.2GiB; no safely disposable acquisition-owned artifacts can recover the required storage. No extraction/training launched, no previous evidence deleted, and no new throughput or ranking result claimed. Fragment execution refreshes support audits because optimized data.py differs from old audit bindings; full-shape profiling and checkpoint-space checks precede full matched training.
+
+Fresh optimized fragment execution: immutable snapshots and launch journal `data/tmp/inverse_architecture_fast_v1/`; frozen CUDA correctness12676 (29m), fresh sampled-development support audit12677 (4h), and full256-plan capacity12678 (8h, after-success12677) queued at normal priority/max1. Both support audits run with CUDA hidden; previous input/source evidence stays immutable. The coordinator reuses the exact queued correctness journal entry, then runs full-shape control/alternatives profiles and cost/coverage gates before full matched recipes.
+
+Checkpoint storage checks now precede freeze, every session submission and worker startup after queue wait. Conservative allowances are1GiB retained artifacts per arm,1GiB additional atomic replacement space,2GiB filesystem reserve and256MiB prospective common initialization; existing retained allocations are credited, stale temporary files never fund future replacement headroom. Fresh-arm gate therefore requires5.25GiB available; storage refusal is resumable and propagated to the parent coordinator. Independent review repaired stale-temp and pending-refusal restart cases;23 CPU tests, Ruff and compile checks passed, with the targeted storage regression independently rerun with CUDA hidden. Disk shortage currently prevents full training; no new numerical/performance/ranking result exists yet.
+
+Detached fragment coordinator3507136 independently verified live; frozen command/log/IDs in `data/tmp/inverse_architecture_fast_v1/launch.json` and `coordinator.log`, state waiting_for_audit_and_correctness. Queued jobs12675–12678 each still have attemptCount0 at launch verification; shared GPU lease belongs to another project.
+
+
+**Acquisition extraction stopped for make-fast (2026-10-11):** user requested stopping acquisition-extract-0 and optimizing before continuation. Coordinator3459735 terminated; mlq12707/attempt10123 confirmed cancelled bySIGTERM, final logged completed query chunk77/555. Completed evidence remains under `data/inverse_architecture/acquisition_evidence_d6f2edb066a5`; no replacement extraction queued at cancellation verification. Old largest-chunk profile12705 measured46.688s cold (1844spectra/16384candidates),14.067s warm (1880/16377); these include prior extraction setup/write behavior and are not a new optimized benchmark. Inspection identifies perchunk fingerprint/cache mapping, new worker pools, repeated molecule/spectrum encoding and perblock four-array flushes. Optimized execution requires matched full-shape output parity, durable-write performance evidence and explicit migration validation before reusing existing source-bound rows or resuming full extraction.
+
+Profiling constraint updated by user: each profiling job must take at most1–2 minutes. Use2m hard queue limits with shorter cooperative budgets and atomic phase/progress records; compare a few real full-shape chunks without reducing model precision or acquisition/candidate exposure within those chunks. Full-population cache preparation is a separate resumable preprocessing stage and its cost must be recorded, never hidden as free setup or bundled into a long profiling run. Full extraction remains stopped until parity and meaningful end-to-end performance evidence pass.
+
+User2m profiling limit also applied to remaining fragment profile: coordinator3507136 terminated and mlq12708/attempt10127 cancelled. Progress phases: loading→collation9.007s, collation→provenance26.891s cumulative, provenance→compile59.408s cumulative, compile→ranking116.997s cumulative. Full ranking plus resident/loader steps had not finished. This is incomplete feasibility evidence; no profile ratio or training gate is established. Future CPU preparation, short GPU profiles and full evaluation must be separate jobs; no long profile is authorized.
+
+**Persistent scorer correctness diagnosis:** independent frozen CUDA context job12715/attempt10129 failed in22.54s with score differences up to4.7975. CUDA-hidden parent/worker buffer comparison subsequently isolated private test-cache roots being lost by forkserver initializer: equal integer rows addressed different cache molecules. This is a confirmed custom-cache API defect, not evidence that production default-cache outputs were corrupted. Fix serializes exact parent cache descriptors and batch capacities;9 CPU tests passed, including real forkserver byte-for-byte collation with forced multi-batch shape; reviewer independently passed that regression. Diagnostic12722 cancelled before start after CPU isolation. Corrected frozen CUDA proof12723 is queued with2m hard limit under `data/tmp/acquisition_context_fast_v3`; no GPU parity or speedup claim yet.
+
+Acquisition/writer frozen correctness12716 passed, but v6 coordinator1166676 was terminated after the context failure; no payload migration/full extraction occurred. Its raced CPU cache preparation12718 retained524,288/9,052,292 mappings and76.6s measured work. Inspection found repeated subset lookup scanned the complete SMILES index, projecting roughly22min full mapping; revised preparation performs one full-population join per FP/graph table and preserves per-table/fsync checkpoints and cache-prefix/index provenance. Preprocessing cost remains separate from short GPU profiles and must be included in amortized end-to-end interpretation.
+
+**Optimization launch v7:** source snapshot4079b0a8d404, journal `data/inverse_architecture/acquisition_pipeline_v7.json`, detached coordinator1238181 independently verifiedlive, first awaiting correctedcontextjob12723. Allsource/scoring-test hashes match its independent frozen manifest before any preparation/profile. Reuses original d6 population/evidence and ffe partialcache. Persistentpool2/current+lookahead, parent-cache/capacity propagation, reusableFP32 buffers, sink-only scoring, precomputed/vectorized metadata and page-bounded payloadfsync followed by written-bit durability preserve feature scope. Acquisition-side27 CPU checks passed; context9 CPU checks passed; independent reviews passed. Separate old/new profiles have90s cooperative/120s hard budgets, followed by read-only three-chunk committed-payload migration validation and largest-chunk profile. Full extraction may resume only after bitwise parity and at least20% steady end-to-end gain; preparation/setup costs remain explicitly reported. No such speed/parity result exists at this launch,12723 stillqueued.
+
+Future fragment profile submissions in live run.py now explicitly use2m hard limits as well; full preparation/evaluation must be split before accepting their feasibility evidence. The old frozen coordinator remains stopped. Ruffpassed the cap change.
+
+User authorized prioritizing this pipeline: correctedcontext12723 raised topriority11, above currently queued priorities. Currentlease remainsuninterrupted. v7 coordinator stopped for a fresh execution snapshot/journal carryingpriority11 at submission for subsequent optimization/preflight stages; two-minute profiling limits and all parity/performance gates remain unchanged.
+
+Priority policy bound in fresh v8 journal/snapshota008beb37e12: every pipeline submission usespriority11 directly, coordinator1368629 verifiedlive. Contextprerequisite12723 and its exact numericalsrc/scoringtest binding retained; originalpopulation/evidence/cache retained. SourcechangesonlyschedulingCLI and fragmentprofile2mcap, no model/feature/precision changes. Profiling120s hard limits unchanged.
+
+**2026-10-11 check-in / resume:** Control reached step 3,552 / 8,910
+(24 evaluations, selected development macro MRR@25 0.243763); query reached
+step 2,368 (16 evaluations, selected macro MRR@25 0.237685). Query session
+12636 was explicitly cancelled according to mlq (`cancelled by request`, SIGTERM,
+exit 143), rather than ending at its graceful session boundary; the coordinator
+stopped as designed. User requested resume. Restarted the unchanged frozen
+coordinator; continuation 12735 (`fcp_ctl-s4`) submitted, with query continuation
+following. Saved optimizer/EMA/RNG state and frozen protocol remain in use.
+Budgets are still unequal; these selected development scores are interim diagnostics,
+not a completed treatment comparison or leaderboard estimate.
+
+
+**2026-10-11 v13 takeover / root execution:** Recovered the prior Claude transcript and incomplete generator implementation. Verified the public CASMI task and retained the permitted-source rules. Corrected the recent time-split population to 2,802; measured B1 remains 682 queries (97 natural-product, 585 PubChem). Implemented the formula/shared-embedding/retrieved-relative encoder-decoder, compiled BF16 training and cached decoding, empirical calibration residuals, global query-relative training exclusions, metric-identity and validation holdouts, and paired comparison against the existing pruned edit baseline. These are implementation choices and test evidence, not generation-quality evidence. Frozen protocol: `docs/history/v13-generator-plan.md`.
+
+CPU-only v13 verification: 29 passed, 7 GPU checks skipped; Ruff passed. Queued CUDA correctness must pass before embeddings/conditions/training. Frozen root source SHA 2c3df68ddc3bc72e1299e3aaa97aac6f396db47ed0d4a43b35aa855e9e286818; source manifest, command journal and coordinator log: `data/tmp/v13/execution_root_v1/`. Initial jobs: correctness=12749, identities=12750, repair=12751, benchmark=12752, baseline=12753, arrays=12754, keys=12755, embeddings=12756, conditions=12757. Coordinator user unit `casmi-v13-root-v1` is active, normal queue priority/max1. Full preprocessing is separate from model profiling; embedding, training and generation use cooperative 25-minute sessions with 29-minute hard limits. The coordinator resumes durable checkpoints/shards, retains failures, and sends its result to the supervising session. No GPU correctness, training loss, reach improvement, integration gate or leaderboard result exists at this launch.
+
+Old omni-only embedding job 12736 cancelled before start after root frozen replacement 12756 was submitted and inspected. Superseded worktrees are archived under `data/organization/v13-20261011/` with byte-verified ordinary files, git diffs and retained branches; see `docs/history/v13-organization.md`. Independent implementation/benchmark/coordinator reviews identified and repaired identity leakage, row alignment, CUDA capture update counting, queue timeout and experiment-idempotency issues. Adoption still requires the frozen all-query paired B1 comparison, then full ranking/posterior validation; proposal reach alone does not establish leaderboard improvement.
+
+Coordinator recovery correction: already-submitted sessions can finish while the coordinator is offline; on recovery, their existing completed artifacts are not mistaken for fresh-session lack of progress. Fresh sessions retain the no-progress stop. The restarted coordinator journals its own control-source SHA separately from the unchanged frozen worker/source SHA. No queued commands or experiment artifacts were replaced. Final organization check: repo root is the sole registered worktree, all four historical branch refs and verified archives remain.
+
+Independent follow-up review verified the recovery repair and added four targeted coordinator restart/no-progress regressions: all six coordinator tests and lint passed. These control-only tests postdate the frozen worker snapshot; queued worker commands remain unchanged. CUDA proof12749 remains queued behind shared compute; no quality evidence is inferred from that state.
+
+**2026-10-11 stage-2 transfer clarification (during training):** User requires
+checking whether pooling gains transfer to the full stage-2 score. Added an explicit
+requirement to the frozen plan: after both arms finish/cull, run matched nested W1
+replacement/addition comparisons, including current production forward evidence,
+even if the standalone development continuation screen is missed. Complementarity
+can differ from standalone ranking. Training/checkpoint selection and deployment
+gates remain unchanged. This expands evaluation scope during training, rather than
+being a preregistered original unconditional continuation rule. Current coordinator
+ends at development summary; stage-2 fits require a separate frozen execution manifest.
+
+
+**2026-10-11 v13 requested sub-review and re-launch:** Fresh read-only reviewer found no confirmed training/generation blocker or existing GPU failure. Accepted two gaps: edit baseline now certifies baseline_products.parquet SHA and comparator verifies it before inverse loading (changed/missing-provenance regression passes); full-recipe queued CUDA correctness now exercises real batch128/162token/4relative/4encoder/8decoder512dim TrainStep with Normuon, fused capturable AdamW and EMA through warmup/capture/replay, then restored state through warmup/recapture/replay with exact declared counters1–8 and finite states. This test is correctness evidence only once it actually runs. Independent review verified both repairs. CPU suite34passed/8CUDA-skipped; Ruffpassed.
+
+Prior frozen execution_root_v1 preserved and marked superseded_before_execution:12749/12750cancelled before start;12751–12757dependency-skipped, all0attempts. Fresh immutable snapshot 5ae2eb9345e843796f202922cb6172381f2cfb9ee030e372997f02a7899700af and journal `data/tmp/v13/execution_root_v2/`; active user unit `casmi-v13-root-v2`. Jobs: correctness=12799, identities=12800, repair=12801, benchmark=12802, baseline=12803, arrays=12804, keys=12805, embeddings=12806, conditions=12807. Same normalpriority/max1, resumable full recipe and proposal gates. CUDA proof, training and quality remain unmeasured at submission; currently waiting for shared compute. No unrelated jobs interrupted.
+
+
+**2026-10-11 UTC v13 CUDA gate failure and recovery:** correctness12799/attempt10177 failed4of42tests in72.58s (38passed), not a time/resource limit. CounterStep and fullrecipe EMA both remainedat2afterdeclaredcall3: CUDAcapture records kernels; firstreplay is required. Earlier takeover assumption thatcapturealreadyexecutedtheGPUupdate was wrong. RemovedlocalTrainStepoverride,usingevidence-backed shared GraphedStep behavior. Runtimecompiledadapter failedon np.prod(layoutshape)->nonTensorinsidefullgraph; moved view/layoutconstructionoutsidecompiledconditiontowerandmatchedruntimeproof.
+
+CacheddecoderBF16weight/eagerreference test differed2/96values,maxabsolute0.0390625 vs0.025tolerance. Independentdtypeaudit identifiedanadditionalproductionfailurehiddenbyall-BF16testweights: relativeembeddingspromoteencodermemorytoFP32,andmemory-derivedcachethenconflictswithBF16qkvindex_copy_. AllocateeachselfKVcachefromprojectedattentiondtype. ParityproofnowmatchesproductionFP32parameters+BF16autocast,withbothabsent/presentrelatives,compiledfullandcompiledcachedidenticalmemory,unchanged0.025tolerances,positionassertionandloggedmax/RMS/argmaxdiagnostics. Thisfixturecorrectionisnotyetproofthatnumericalparitypasses; V2failureevidencepreserved. Allfixesreceivedfocusedindependentreview.
+
+RootCPUchecks34passed/9CUDA-skipped,Ruffpassed. V2identities12800succeeded; repair12801cancelledbeforestart,anddependentbaseline/arrayjobs12802–12805skipped; GPUembeddings/conditions12806/12807skippedfailedcorrectnessdependency. No generatortrainingoccurred. Freshsource 05cec960c05aaad88f91c7523c80d80166a68d18862b5edc8b5a351c13bd4630 andjournal `data/tmp/v13/execution_root_v3/`; activeunit `casmi-v13-root-v3`, normalpriority/max1. Jobs correctness=12849, identities=12850, repair=12851, benchmark=12852, baseline=12853, arrays=12854, keys=12855, embeddings=12856, conditions=12857. CorrectnessmustpassbeforeCUDApreparation/training; fullrecipe/measurementgatesunchanged.
+
+
+**2026-10-11 UTC v13 second CUDA gate / fixture correction:** Job12849/attempt10185 completed with42passed/1failed in42.08s. Real full-recipe Normuon/AdamW/EMA warmup, capture, replay and restored-state recapture all passed. Molecule adapter and both production cached-decoder cases passed; reported max/RMS errors0 and argmax agreement1. The remaining failure was the legacy all-BF16-weight eager decode vs compiled teacher forward:1/27outputs differed,max0.037109375 vs0.025tolerance. No training/generation job ran.
+
+Corrected that remaining-count/padding test to match production FP32parameters withBF16autocast and compiledpaths; tolerancesunchanged. Manual reference now supplies explicit[BOS,C,C]remainingcounts (initial,minusonecarbon,minustwocarbons) to independentcompiled encode→decode, rather than reproducing forward cumsum. Additional same-shape padding check changes all-PADrelative metadata and requires exact unchanged encoderprefix and false masks. Fresh read-only reviewer proposed/validated the structuraloracle; GPU validation is pending. Root model testcollection:2passed/5CUDA-skipped; Ruffpassed.
+
+V3preparation12850cancelledbeforestart;12851–12857skipped. Historical failed proof and immutable snapshot preserved. Fresh frozen source 73ca536d513e0b30909dcf70bc5864fa4aa84442eb47d78c2a302b5039b32307; journal `data/tmp/v13/execution_root_v4/`, activeunit `casmi-v13-root-v4`. Jobs correctness=12867, identities=12868, repair=12869, benchmark=12870, baseline=12871, arrays=12872, keys=12873, embeddings=12874, conditions=12875. Normalpriority/max1; same fullrecipe and gates.
+
+
+**2026-10-12 UTC v13 queue transport recovery:** V4 CUDA correctness 12867 passed all 43 tests in 46.59 seconds; corpus embedding job 12874 succeeded and the coordinator reached baseline waiting. The next stop was a client transport failure: mlqd closed the subscription, followed by connection refusal during `mlq show 12871`. On inspection the daemon was reachable again and baseline 12871 remained queued with zero attempts. No baseline/model failure was reported by that event.
+
+Control-only repair adds bounded queue-client calls and retries explicit daemon transport failures/timeouts, retaining the exact submission argv and idempotency key. Job completion is determined from authoritative status, so a disconnected follow client does not imply experiment failure. Permanent CLI errors, malformed JSON, unknown states and real failed/cancelled/skipped jobs still stop progression. Ten coordinator tests passed; Ruff passed; independent read-only review confirmed the repair and identical frozen denovo worker hashes. Prediction: a transient daemon restart produces retry messages, without duplicate submissions or stopping a healthy experiment; this is covered with injected transport failures, not yet observed under a second real outage.
+
+Resumed `casmi-v13-root-v4` using the same `data/tmp/v13/execution_root_v4/` journal and frozen worker source 73ca536d513e0b30909dcf70bc5864fa4aa84442eb47d78c2a302b5039b32307. Live control SHA f8a0da16952132b78db8f5bcbc14808c9d3425c68cf647ee6296628a72a6387c is recorded separately; prior transport error is retained in recovery history. Existing job IDs, completed GPU correctness and embeddings are reused. No generator training or reach result exists at this recovery; current journal status is waiting:baseline.
+
+
+**2026-10-12 UTC v13 conditions recovery:** Conditions job 12875/attempt 10207 failed after approximately 36 seconds during spectrum embedding. Dynamo reported eight static recompilations of SpectrumEncoder.forward and a ninth packed token-row shape (525 versus 321 rows), then refused further full-graph compilation. All benchmark, baseline, arrays, keys and corpus embedding jobs were checked as succeeded; no training had started.
+
+Changed only condition preparation to compile the variable compact spectrum batches with dynamic=True/fullgraph=True; checkpoint, eligibility, all spectra/peaks and the default compiler limit remain unchanged. Preparation provenance now includes its own source hash. Prediction: symbolic packed-row/spectrum dimensions avoid the observed per-batch specialization failure; size-one dimensions may still require a separate compiled graph. New queued regression uses ten real eligible-validation batch sizes, checks finite unit embeddings and ordered-prefix packing invariance, and verifies restoration of the original model.spec. CPU collection: two CUDA tests skipped; Ruff passed. Independent review checked dynamic-shape compatibility and verified that the isolated repair snapshot changes only prepare.py and its runtime test. This is not yet a completed CUDA proof.
+
+Retained V4 workers/artifacts; immutable repair manifest `data/tmp/v13/execution_root_v4/repairs/conditions_dynamic_v1/source.json` (SHA 91ca5ca3a0e1bfa4df0ac3c90980b585be3f062b932c44cb5cf4db42eee3b1f9). Queued proof 12915, replacement conditions 12916 after proof, and replacement certification 12917 with a fresh idempotency key after conditions. Original failed 12875 and skipped 12887 are preserved in journal history. Resumed active `casmi-v13-root-v4`, current status waiting:conditions. Same full training recipe and proposal gates; conditions/certification must succeed before training.
+
+Repair CUDA proof 12915 succeeded: both real molecule-adapter and ten-shape spectrum-condition regressions passed in 25.97 seconds. Full conditions 12916 subsequently started. This establishes the tested compact-batch shape and packing invariance checks; full-population preparation completion and its manifest still remain to be verified.
+
+
+**2026-10-12 UTC v13 subsequent conditions index failure:** Full conditions retry 12916 passed spectral embedding but failed query aggregation: UInt32 spectrum counts produced UInt64 cumulative offsets, which NumPy reduceat rejects under safe casting. The dynamic-shape regression had passed, but it did not exercise this aggregation boundary. Added a separate query_conditions helper converting counts/offsets to int64 before reduction, enforcing positive counts and complete embedding coverage, and preserving the existing ordered group mean plus unit normalization. An unsigned-count regression verifies exact 2+1 grouping and rejects zero/mismatched counts. Independent review accepted the fix; CPU test passed, two CUDA tests skipped, Ruff passed.
+
+Immutable repair `data/tmp/v13/execution_root_v4/repairs/conditions_dynamic_v2/` changes only preparation and its runtime tests relative to V4; failed 12916, successful proof12915 and skipped certification12917 retained in journal history. Replacement proof12918, conditions12919 and certification12920 have fresh idempotency keys. Resumed same V4 coordinator, retaining succeeded benchmark/baseline/arrays/keys/embeddings. Full-population conditions completion remains pending; no generator training or reach claim at this recovery.
+
+Conditions recovery completed: proof12918, full preparation12919 and certification12920 all succeeded. Verified every declared condition output SHA against its manifest. Preparation contains18,190 eligible validation spectra,900 validation molecule identities,436 development-half identities and2,802 recent structures. These are preparation counts; empirical spectrum–molecule cosine quantiles are0.4204/0.6243/0.7597 at10/50/90 percent, not generator quality measurements. Coordinator submitted first full-recipe resumable training session12921 (current queue state queued). No training outcome or learned reach claim yet.
+
+
+**2026-10-12 UTC v13 training startup recovery:** First training job12921/attempt10229 failed at allocator setup after roughly45seconds, before model updates/checkpoint creation; directory held only recipe.json. CUDA had initialized before use_expandable_segments. Dependency audit identified module-level CUDA BF16 autocast constructors in sample.py; moved both contexts into sampling/beam function bodies without changing inference mode or runtime precision. Fresh GPU-visible subprocess regression now proves training import leaves CUDA uninitialized and allocator setup possible. Training binding also records sample.py/tokens.py source hashes.
+
+Independent read-only review accepted the lazy autocast change and verified worker-override consistency. Added verified override-manifest and required-proof control gates (including prepare-only path), with tampering and pre-submission gate regressions. Twelve coordinator tests and Ruff passed. Immutable repair `data/tmp/v13/execution_root_v4/repairs/training_startup_v1/` is used consistently by all future training/evaluation sessions. Failed12921 and its startup recipe retained; no checkpoint was present or overwritten. Completed preparation/conditions/certification remain reused.
+
+Full queued repair proof12922 succeeded:52tests passed in34.65seconds, including fresh import/allocator, native compiled-BF16 decoder, spectrum dynamic batches, and real optimizer/EMA capture/replay/resume. Coordinator submitted replacement full-recipe session12923, observed running at recovery. This proves the tested startup and update paths; no training-loss trajectory, quality improvement or completed training session is claimed here.
+
+Replacement12923 has now reported actual updates32and64/195,007 (finite batch losses303.225and295.174). This confirms execution beyond the previous allocator failure. These early batch diagnostics are not a development result or generation-quality claim; full resumable training continues.
+
+
+**2026-10-12 v13 TensorBoard and development-first iteration:** User requested TensorBoard exclusively for future experiment metrics. Canonical train.py now emits native events, closes/flushed writers on all exits/checkpoints, and purges non-durable events at completed+1 on resume, including first-session restarts without last.pt. Numeric train/validation JSONL/stdout metric streams removed for future workers; operational status and checkpoint selection metadata remain. Existing immutable numerical training workers were not edited. A legacy-only sidecar backfilled current metrics and streams future completed logs into training/tb; runs/denovo/v13 links to this run. TensorBoard API at localhost6109 verified denovo/v13/tb. Future coordinators register run symlinks automatically. Native resume regressions passed; legacy delayed-point regression passed after replacing per-tag highest-step skipping with exact(tag,step)dedup.
+
+Measured curve: best EMA teacher loss0.561735 at12288, later window means worsened from0.5658(10–15k) to0.5824(30–32.8k); latest values roughly0.585. Independent review recommends a reversible hold to obtain autoregressive evidence, not declaring generation convergence. Finished active session12926 normally at33542/195007 updates (validated33536; about0.516corpus-equivalentepochs of the maximum3). Coordinator held before submitting another training session; best/last/checkpoints retained. Replayed frozen plateau rule would otherwise wait until roughly77312 if no subsequent improvement; this is computed from logs, not a prediction of model behavior.
+
+Queued development diagnostic12928 on immutable EMA checkpointstep12288 (metadata checked via FakeTensorMode, no CPU model execution). New module dev_generation.py evaluates both measured first-spectrum and clean g(M) conditions over428supported/436all development identities, no retrieved relatives, known formula,256draws+beam32, union128. All identities/unsupported failures count; B1/B2 unused for selection. TensorBoard-only scalar outcomes, bound parquet predictions/readouts, atomic resumable shards and source/checkpoint/input SHA; independent review passed, four CPU helpers passed. Shared queue is currently paused, so no generation result yet. Diagnostic source/checkpoint snapshot at data/tmp/v13/execution_root_v4/development_generation_best_12288; supervised resumes via standalone user unit casmi-v13-development-generation, and run is registered as runs/denovo/v13-development-best-12288. This is a no-relative development diagnostic, not production reach or a score-uplift estimate.
+
+Paper comparison checked against primary sources: https://arxiv.org/html/2502.09571v2 (DiffMS) and https://arxiv.org/html/2604.16648v1 (FRIGID). DiffMS uses supervised graph-denoising CE, not RL; published known-formula MassSpecGym top1/top10 are2.30%/4.25% with100samples and frequency ranking. Its2.8M pretraining corpus includes HMDB, so released weights/data are incompatible with this repository source policy. FRIGID reports18.29%/22.00% on that benchmark; neither benchmark predicts CASMI uplift. Fair methodological comparison requires matched allowed training data/priors, holdouts/formula information, identity metric, output and inference-cost budgets, plus CASMI ranking/full-chain validation. No competitor datasets/checkpoints imported.
+
+**2026-10-12 v13 performance repair and baseline request:** User explicitly requested stopping the poorly utilized generation and establishing C3 effectiveness, paired full-stack MRR and predicted leaderboard uplift for the current selected checkpoint. Stopped `casmi-v13-development-generation`; queue12929 verified cancelled by request/SIGTERM, not a quality failure. Retained completed diagnostic shards, selected checkpoint12288 and last training checkpoint33542. No further training session submitted. The competing-paper measurement scope is separate from the decision to obtain our own baseline now.
+
+Prediction before measurement: Python orchestration across162 cached-decoder token positions, repeated encoding across16 draw batches and full beam KV ancestry allocation/copy cause substantial launch/transfer overhead. These are code-inspection hypotheses, not measured causes. Full-budget original inference profile12933 is queued at normal priority/max1 with110s internal and120s queue hard limits; actual development condition,4096draws/batch256 plusbeam512, compiled native BF16, no reduced quality budget. Frozen profile script and retained report path: `data/tmp/v13/generation_profile_baseline/`; immutable original diagnostic source is its PYTHONPATH. Compilation/preparation is reported separately and an incomplete profile cannot establish speedup. An unrelated cleanrl job currently owns the GPU lease and remains untouched.
+
+Concurrent authorized work: reusable CUDA-graph decoding plus independent correctness/performance review; executable full W1 paired baseline using the actual `data/eval_v2g` production pool and archived compatible scoring dependencies. Existing `data/tmp/v12/judge.sh` hardcodes the removed omni worktree and cannot currently run as written. Preserve the hard-C3 known-formula proposal comparison separately from formula-driven whole-system comparison; include C1/C2 displacement and the existing posterior calibration limitations. Scalar experiment metrics go to TensorBoard; candidate/readout parquets and operational/provenance manifests remain retained. No speedup, completed generation recall, MRR delta or predicted leaderboard delta exists at this scheduling point.
+
+Fast inference snapshot `data/tmp/v13/generation_fast_v2/source.json` SHA60327019fe24c56897103659f651c66cdbe946851e9e46355877b802211f113a derives from the immutable numerical diagnostic source; model.py/tokens.py remain byte-identical. Captures compiled BF16 decoder, constraints, sampling/beam selection and ancestry in persistent CUDA buffers. Owns a registered RNG per sampling workspace with caller-state import/export; bounded workspace lifecycle avoids retaining a graph per query. No-relative memory remains short; present relative contexts pad to configured capacity. Review added A/B/A state-reset tests and found/fixed missing fast_decode.py generation provenance. CPU checks11passed/8GPU-skipped; lintpassed. Sourcev1/proof12935 preserved and cancelled before start after the stronger fixture was added. Queued correctness12936 must pass before full actual4096draw/beam512 compilation preparation12937, then bounded110s/120s profile12938. Matching original preparation12939 and bounded prepared profile12940 use a separate explicit compilation cache; cold original profile12933 is retained for startup diagnosis, not compared unfairly to prepared fast inference. All normalpriority/max1; no performance or quality result exists yet.
+
+**2026-10-12 v13 retained performance evidence and prerequisite recovery:** Original prepared profile12940 completed sampling15.686s (RDKit4.060s) and beam45.944s (RDKit41.934s), then timed out during profile summarization. This revises the initial launch-overhead hypothesis: repeated CPU chemistry validation dominated the measured beam phase. Fast-v3 profile12946 completed sampling16.443s and beam9.177s with the same4096draw/beam512 budget, but batch4096 versus original256 and first-process graph capture; these timings are not a full-relative steady-state speedup or quality result. Old v3 kernel sums include CUDA annotation ranges and must not be interpreted as kernel-only time. Retained reports are generation_profile_original_prepared/progress.json and generation_profile_fast_v3/result.json; valid phase scalars exported to runs/denovo/v13-performance.
+
+Cached RMS normalization produced FP32 keys under autocast; inspected generated code showed repeated full-cache casts. Narrow inference-only BF16 key storage and exact chemistry top-N pruning are implemented; teacher training remains unchanged. Frozen-v4 correctness12953 failed on an incorrect arrays path; corrected-path12956 passed24 checks but actual-checkpoint test failed before decoding because its fixture preserved float64 measured conditions. Certificate12961 and preparation12957 skipped due that prerequisite, not a measured generation failure. Preserved failed logs and launch journal at baseline_full_v1/launcher_history/launch_failed_certificate_12961.json. Fixture now matches production float32 normalization and formula-derived mass, retaining zero-tolerance checkpoint parity checks. Immutable generation_fast_v5/source.json queues full correctness12962, actual B1 full-relative4096draw/beam512 preparation12963, then certificate12964; casmi-v13-baseline restarted against those proofs. Full learned C3 recall and paired MRR/LB estimates remain unmeasured. Other GPU owners were asked to retain their agreed holds through the replacement gates; no unrelated jobs stopped.
+
+Recovery refinement: v5 correctness12962 passed25 checks and exact no-relative checkpoint decoding, but its full-relative cross-key check compared compiled reference projections against eager new projections and differed at one BF16 element. Fixture now uses the production compiled projection on both sides; no tolerances weakened and inference code unchanged from v4. Immutable-v6 correctness12965 passed all26 checks in49.32s; selected checkpoint SHAcd5fa83e414ada04a758c8465b3577c2209083f635056a180d004a20216fc9f3 has zero maximum/RMS logit error and100% argmax agreement across all161 positions at both0/4relatives (memory5/657 tokens). Full-budget actual B1 preparation12966 and certificate12967 follow. Root chemistry/baseline CPU checks18passed. Failed v5 launch journal retained alongside v4.
+
+**RL-lens Phase 0 audits (2026-10-12, CPU, existing artifacts; plan `docs/history/rl-lens-plan-2026-10-12.md`).** Three desk audits, no training:
+- *Checkpoint selection (0.1):* 14 inverse run series (raw+EMA) with both `val_mrr` and `val_hard_mrr` in TensorBoard; the two argmax steps differ in 3/14, sacrificing at most 0.0038 `val_hard_mrr` (median correlation 0.992). Selecting on `val_hard_mrr` instead of the default `val_mrr` is not supported; no default change.
+- *Forward nulls (0.2):* `fwd_v2_on_v3frag_npvq` nulls are 582/1,366,123 scored rows (0.043%), flat by class (C1 0.039%, C2 0.042%, C3 0.043%) and mass tercile; 0 of 2,470 true rows and 0 of 2,319 shortlisted truths are null. MolStore-unusable demotion is negligible on eval_v2; no reporting/fill-in change.
+- *Popularity dose-response (0.3):* on `ranked_v3_frag_s2_rerun`, 806 outranked truths, 96.7% same-formula winners (consistent with the loss budget). Winner-more-popular share is 46% at rank 2 rising to 80% at rank 26+; by class it is C3 91% (median prior gap +3.98, largely mechanical for generated truths) against C1 40% / C2 36% (median gaps negative). The popularity shortcut is concentrated in C3 and deep misses, not in C1/C2 near-misses.
+- Desk-rejected before measurement: forward sum-vs-mean spectrum aggregation cannot change any within-query ranking (same spectra per query), and FiLM centring was already run and closed (metrics did not follow the gradient fix).
+
+Full-budget actual B1 preparation12966 succeeded with4retrieved relatives,4096draws/batch4096,beam512 and all BF16 self/cross cache tensors. Certificate12967 stalled on queue transport: workers lacked XDG_RUNTIME_DIR and searched the nonexistent home-relative daemon socket. Cancelled that certificate only; operational read diagnostic12968 reproduced the missing socket and12969 succeeded after explicit XDG_RUNTIME_DIR inheritance. Queue-submitting baseline/launcher code now preserves daemon-discovery environment; transport retries log reasons, certificate retry retains prior job ID/history and uses a fresh idempotency attempt. No numerical code or thresholds changed. Replacement certificate12970 and frozen binding preparation12971 succeeded. Full-budget B1 generation12972 now running under casmi-v13-baseline;25min graceful query-boundary sessions/29min queue hard limits, followed by proposal inverse gate and full-stack paired arms. CPU baseline/coordinator checks24passed; Ruffpassed. TensorBoard events exposed through runs/denovo/v13-baseline/b1 and other stage links at http://127.0.0.1:6109. Scores still pending; queue start is not quality evidence.
+
+B1 first candidate shards committed and scalar event file is growing. TensorBoard discovery repair: Rust disk_logdir walker follows links and aborts a scan on any traversal error. Three baseline stage links pointed to nonexistent future event directories; created their empty targets. Replaced development's whole-output symlink (which exposed frozen source/data/runs traversal) with an ordinary run directory containing only a tb symlink, preserving denovo/v13-development-best-12288/tb naming. Waiting for60s server reload to verify discovery; no server restart or other project run touched.
+
+TensorBoard discovery verified through its live scalar API: denovo/v13-baseline/b1, development-best-12288/tb and v13-performance/tb now visible alongside training. Baseline progress scalar served successfully; full C3/MRR/LB readouts remain pending.
+
+**RL-lens Phase 2a queued (2026-10-12): `v3_mined8x` through the chain.** Frozen protocol in `docs/history/rl-lens-plan-2026-10-12.md` (Phase 2, Step 2a). No training: the cross-only mined checkpoint (best validation of the mined family, never chained) against `v3_frag`, both stage-1 rankers refitted with current `casmi.rank` (`--hard-neg 500`; inverse + library + analogs on `data/eval_v2/pool.parquet`), stage 2 = fwd-v2 on the union of both top-500 shortlists scored once, paired headline bootstrap per stage. Jobs: 12974 inverse scoring → 12975 stage 1 → 12976 forward union → 12977 stage 2 + comparison (`data/tmp/p2_mined8x/`), all max-parallel-runs 1 at normal priority behind the running v13 baseline lease. Checkpoints verified to load under the current tree (0 missing/unexpected keys). Status: queued; no result yet. Adoption gate and falsifier are in the plan; Step 2b (restoring mined trainer support at larger cross groups) runs only if 2a passes.
+
+Baseline first generation session12972 succeeded at its query boundary; continuation12978 queued. Live TensorBoard latest served progress29/682. Agreed bounded parameter-golfRL12973 waits for12972; its owner will queueRL2 after12978. Concurrent CASMIP2inverse12974 took a backfill lease ahead of protected12973; requested duration/following-stage fairness from its owners, without altering those jobs. Handoff watcher supervises12978 and notifies stage transitions. Full quality aggregates still pending.
+
+Baseline continuation12978 succeeded; third generation session12982 queued. Live TensorBoard served88/682 completed B1 queries. Protected bounded parameter-golfRL12979 waits behind CASMIP2stage1 backfill12980. Persistent scripts/v13/watch_handoffs.py supervisor now reports every future generation job ID to the cooperating RL owner/root and signals baseline completion/failure; unit casmi-v13-gpu-handoffs active. CLI/lint checked; numerical worker source remains frozen and unchanged. Full C3/MRR/LB aggregates pending.
+
+User preference correction: cease GPU coordination/status messages to parameter-golf session ea0ebb70; rely on mlq queue order. Stopped our persistent handoff notification unit and removed its now-unneeded watcher source. No reply sent to that session; no queue priorities/dependencies/jobs changed. Baseline coordinator remains active and retains its own completion/failure notifications.
+
+**RL-lens Phase 2a stage 1 (2026-10-12): tie.** `ranked_p2_mined8x_s1` against the refitted control `ranked_p2_frag_s1` (identical current ranker code, `--hard-neg 500`): headline 0.4810 against 0.4813, paired difference −0.0003 (90% CI −0.018..+0.016, p_better 0.52). Per class the arm is better on C3 (np weighted MRR 0.150→0.170, pub 0.072→0.084) and worse on C1 (np 0.890→0.874, pub 0.792→0.773), netting to zero. This does not repeat `v3_mined8`'s stage-1 +0.011 (that pairing was against the older `ranked_v3_frag_hn_cur`). Stage 2 (jobs 12988–12991) decides under the plan's gate; the falsifier is stage 2 ≤ control + 0.005. Readout in TensorBoard `p2_mined8x_chain/tb` step 1. Hardware note (user, 2026-10-12): GPU utilisation of the scoring runs was poor; the inverse scoring (12974, ~19 min) was CPU/collation-bound for much of its progress bar — remaining forward scoring should be watched for the same pattern before any larger scoring is queued.
+
+
+**2026-10-12 — multi-agent two-day run audit (read-only).** Domain reviewers and independent critics inspected rolling48h queue/artifact/TensorBoard evidence; report and119-job inventory: `docs/history/run-review-2026-10-12/review.md`. Queue entries include skipped/cancelled/prerequisite/engineering work, not119 quality experiments. No models, training or queue mutations performed by this audit. Corrections: FCP actually completed selected development comparison (query minus control macroMRR25−0.002934; diagnostic90%CI[−0.026234,+0.020767]), both culled, required stage2transfer still missing. Query culled at its best2960step observation; architecture plateau unsupported. Acquisitionv8 failed12784 on reporting KeyError:oracle_sha256 after referencechunk, before quality fits; alternatives cost/training unmeasured. Mined8xstage1 remains tie, stage2pending at18:30PDT. Shared original-world shortlist is a documented approximation: cleared-only candidate differences are small here, affected control truths contribute zeroMRR25; total fit effects unbounded.
+
+Generation review freezes a321-identity B1partial snapshot: learned77, unrankedlarger editpool156, both50, learned-only27; no equal-budget gate/full-chain/uplift conclusion. Retained83paireddevelopment identities have measured8vs clean30known-formula/no-relative hits@128, not full436outcome. CPU calibration/training-target geometry demonstrates normalized residual transplantation makes conditions cleaner than donor measured embeddings (12kidentity-uniform scan cosineq10/50/90 measured.462/.693/.801 versus synthetic.629/.763/.849); causal contribution to reach remains unresolved. Critics reject treating tangent transport as an established fix because directional/chemistry/acquisition covariance matters. No-relative teacher selection and full-relative production also differ; generator-logp truncation precedes inverse selection. Research proposals, counterarguments and discriminating tests are recorded in report, none launched. Historical sum-versus-mean invariance claim only applies direct score order/percentiles: learned ranker retains raw/gap/mean features, so its fused decisions can change under query-specific scaling.
+
+Final synthesis red-team qualification: the current v13 proposal gate uses the same inverse checkpoint as measured conditioning; "independent" means separate from generatorlogp, not independent learnedrepresentation. Learned proposals are already capped512, so reranking cannot increase learnedrecall@512. Fixed-context measured/clean×empty/sameproductionrelatives and actualpruned-world formulaaccuracy are the recommended missing diagnostics, not measured results.

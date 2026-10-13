@@ -11,7 +11,10 @@ Frozen records and protocols. [Current ontology](../DESIGN.md), [research](../re
 | [v9 plan](v9-plan.md) | Dated critic/list-realism protocol | Keep recipe and evaluation scopes with its results |
 | [v10 plan](v10-plan.md) | Dated research/probe plan | Predictions and conditional gates as stated at the time |
 | [v12 plan](v12-plan.md) | Dated audit/model protocol; may contain pending jobs | Protocol status is determined by recorded artifacts/results, not future tense |
+| [v13 generator plan](v13-generator-plan.md) | Embedding/formula/relative-conditioned generation and frozen novelty benchmarks | Corrected 2,802-row time split; implementation does not establish quality |
+| [v13 organization](v13-organization.md) | Archived worktree sources and root migration | Preserve unique historical changes and run dependencies during cleanup |
 | [Fragment-conditioned pooling plan](fragment-conditioned-pooling-plan.md) | Proposed adaptive forward readout; implementation and evaluation handoff | Documentation only; no implementation or runs started |
+| [Inverse architecture critique plan](inverse-architecture-critique-plan.md) | Fragment alternatives, acquisition-set reasoning, atom weighting and input compression | Proposed contrasts and evaluation gates; no implementation or training started |
 | [Earlier design](design-before-2026-10-09.md) | Preserved design and test-distribution assumptions | Historical claims; several implementation statuses and estimates are superseded |
 | [Earlier diagrams](diagrams-before-2026-10-09.md) | Preserved architecture diagrams | Historical depiction, not a current interface specification |
 | [External-source audit](external_data_sources.md) | Dated source/license investigation | Its verdicts do not override project data restrictions |
