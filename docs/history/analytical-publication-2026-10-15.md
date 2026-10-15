@@ -72,8 +72,27 @@ to that helper. Its unit became inactive, MainPID zero. Visible queue job states
 priorities and attempt counts matched before and after. No extension, replacement,
 supervisor action or GPU execution occurred. Local proof is retained under
 `data/tmp/publication_20261015/watcher_cleanup.json`.
+The suspend journal, post-cleanup unit state and ownership-check record are retained
+alongside it in `watcher_evidence.json`.
 
 All 73 unrelated mixed-checkout file hashes matched both the earlier integration
 manifest and the fresh pre-publication manifest. Local main and the old worktrees
 were not rewritten. This branch publishes a reviewed source/analytical packet;
 it does not complete the scientific project.
+
+## Publication validation
+
+Independent source and integration reviews found no actionable extraction or naming
+defect. All project imports and literal launch paths resolve; 13 extracted scripts
+and helper modules import without executing their entry points. Focused CPU checks
+passed: 71 integration tests and 32 additional architecture-audit, historical-negative
+exposure and acquisition-storage tests. One CUDA regression test was skipped with
+GPU access disabled. Whitespace checks pass after three source-hygiene corrections.
+No model inference, training, freeze or real queue submission was performed.
+
+Independent methodological review recomputed the 900 disjoint identities, 436/428
+gate and 464/458 calibration populations, acquisition counts and first-three
+prefixes, the label-independent 150/286 ordering, and the bound canonical digests.
+All six archived records match their source bytes and inventory hashes. These
+checks establish source and analytical consistency, not production CUDA correctness
+or learned utility.
