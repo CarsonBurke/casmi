@@ -47,7 +47,7 @@ def main():
         raise ValueError('accepted feasibility gate differs from recomputed measured costs/coverage')
     if gate['data_inputs'] != profiles['alternatives']['data_inputs']:
         raise ValueError('accepted feasibility has different training input provenance')
-    protocol = out / 'protocol.json' 
+    protocol = out / 'protocol.json'
     if digest(protocol) != gate['protocol_sha256']:
         raise ValueError('protocol changed after benchmark')
     snapshot = out / 'code_snapshot'

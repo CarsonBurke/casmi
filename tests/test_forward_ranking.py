@@ -43,4 +43,3 @@ def test_empty_cell_and_misaligned_scores_fail():
         ranking_metrics(queries, candidates, scores[:-1])
     with pytest.raises(ValueError, match="cell pubC3 is empty"):
         ranking_metrics(queries.head(3), candidates, scores)
-

@@ -418,7 +418,7 @@ def main() -> None:
             cfg.model.fragment_alternatives = capacity if arm == 'alternatives' else 0
             cfg.run_dir = str(ROOT / f'runs/inverse/architecture_{arm}_{identity}')
             immutable_json(out / f'{arm}.json', asdict(cfg))
-        snapshot = out / 'feasibility_snapshot' 
+        snapshot = out / 'feasibility_snapshot'
         manifest_path = out / 'feasibility_source.json'
         if not manifest_path.exists():
             if snapshot.exists():
