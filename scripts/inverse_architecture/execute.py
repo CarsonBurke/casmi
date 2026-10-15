@@ -138,7 +138,7 @@ def main() -> None:
                 return
             sessions = sum(entry["arm"] == arm["name"] for entry in journal["jobs"])
             command = [
-                "mlq", "submit", "--json", "--name", f"{arm['name']}-s{sessions + 1}",
+                "mlq", "submit", "--json", "--name", f"casmi-{experiment['id']}-{arm['name']}-s{sessions + 1}",
                 "--idempotency-key", f"{experiment['id']}:{arm['name']}:{sessions + 1}",
                 "--max-parallel-runs", "1", "--time-limit", "29m", "--cwd", str(snapshot),
                 "--env", f"PYTHONPATH={snapshot / 'src'}",

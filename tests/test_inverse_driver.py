@@ -1,5 +1,8 @@
 """Fail-closed capacity and measured production feasibility decision gates."""
+import hashlib
 import importlib.util
+import json
+import sys
 from copy import deepcopy
 from pathlib import Path
 
@@ -9,6 +12,56 @@ MODULE = Path(__file__).resolve().parents[1] / 'scripts/inverse_architecture/run
 SPEC = importlib.util.spec_from_file_location('inverse_driver', MODULE)
 driver = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(driver)
+
+
+@pytest.mark.parametrize('directory', ['packed_v2', 'another_contrast'])
+def test_prefreeze_submission_names_project_experiment_and_stage(tmp_path, monkeypatch, directory):
+    out = tmp_path / directory
+    out.mkdir()
+    # Isolate the orchestration boundary: no snapshot is copied and no job runs.
+    (out / 'source_ready.json').touch()
+    (out / 'feasibility_source.json').touch()
+    snapshot = out / 'feasibility_snapshot'
+    training, protocol = capacity_fixture()
+    training['upstream_protocol_sha256'] = 'digest'
+    protocol.update(status='ready', inputs={'runs/inverse/v3_frag/config.json': {'sha256': 'digest'}})
+    training['source_sha256'] = dict.fromkeys(driver.SUPPORT_PATHS, 'digest')
+    protocol['executing_source_hashes'] = training['source_sha256']
+    ready = {'status': 'ready', 'snapshot': str(out / 'reviewed'), 'source_hashes': {
+        'src/casmi/inverse/score.py': 'digest', 'scripts/inverse_architecture/acquisitions.py': 'digest'}}
+    values = {
+        out / 'protocol.json': protocol,
+        out / 'training_capacity/report.json': training,
+        out / 'source_ready.json': ready,
+        driver.ROOT / 'runs/inverse/v3_frag/config.json': {},
+        out / 'feasibility_source.json': {'file_sha256': {}},
+    }
+    monkeypatch.setattr(driver, 'read', lambda path: values[path])
+    monkeypatch.setattr(driver, 'file_digest', lambda _path: 'digest')
+    monkeypatch.setattr(sys, 'argv', ['run.py', '--out', str(out)])
+    terminal = json.dumps({'state': 'succeeded', 'attempts': [{'exitCode': 0}]})
+    monkeypatch.setattr(driver.subprocess, 'check_output', lambda *_args, **_kwargs: terminal)
+    submitted = []
+
+    class SubmissionIntercepted(Exception):
+        pass
+
+    def intercept(command, **_kwargs):
+        assert command[:3] == ['mlq', 'submit', '--json']
+        submitted.append(command)
+        raise SubmissionIntercepted
+
+    monkeypatch.setattr(driver.subprocess, 'run', intercept)
+    with pytest.raises(SubmissionIntercepted):
+        driver.main()
+
+    [command] = submitted
+    identity = hashlib.sha256(str(out).encode()).hexdigest()[:16]
+    assert command[command.index('--name') + 1] == f'casmi-inverse-architecture-{identity}-frozen-correctness'
+    assert command[command.index('--idempotency-key') + 1] == f'inverse-architecture:{identity}:frozen-correctness'
+    assert command[command.index('--cwd') + 1] == str(snapshot)
+    assert '--priority' not in command
+    assert not (out / 'experiment.json').exists()
 
 
 def capacity_fixture():
