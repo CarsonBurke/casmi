@@ -348,7 +348,7 @@ def main() -> None:
 
     def queued(name, command, snapshot):
         if name not in state['jobs']:
-            submission = subprocess.run(['mlq', 'submit', '--json', '--name', f'inverse-{name}',
+            submission = subprocess.run(['mlq', 'submit', '--json', '--name', f'casmi-inverse-architecture-{identity}-{name}',
                 '--idempotency-key', f'inverse-architecture:{identity}:{name}', '--max-parallel-runs', '1',
                 '--time-limit', '2m' if name.startswith('profile-') else '29m',
                 '--cwd', str(snapshot), '--env', f'PYTHONPATH={snapshot / "src"}',
