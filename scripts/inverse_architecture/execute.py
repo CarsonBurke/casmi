@@ -13,6 +13,7 @@ import json
 import subprocess
 from pathlib import Path
 
+from casmi.inverse.job_names import experiment_name
 from casmi.inverse.provenance import checkpoint_storage_gate, file_digest, verify_data_inputs
 
 
@@ -73,6 +74,9 @@ def main() -> None:
             raise SystemExit(4)
         raise SystemExit(subprocess.run([experiment['python'], '-m', 'casmi.inverse.train',
                                         '--config', str(args.worker_config)], check=False).returncode)
+    if 'name' not in experiment:
+        raise SystemExit('experiment has no readable name; create a new named freeze, preserving existing snapshots')
+    label = experiment_name(experiment['name'])
     journal_path = args.experiment.resolve().parent / "training_jobs.json"
     lock = journal_path.with_suffix(".lock").open("a")
     try:
@@ -138,7 +142,7 @@ def main() -> None:
                 return
             sessions = sum(entry["arm"] == arm["name"] for entry in journal["jobs"])
             command = [
-                "mlq", "submit", "--json", "--name", f"casmi-{experiment['id']}-{arm['name']}-s{sessions + 1}",
+                "mlq", "submit", "--json", "--name", f"casmi-{label}-{arm['name']}-s{sessions + 1}",
                 "--idempotency-key", f"{experiment['id']}:{arm['name']}:{sessions + 1}",
                 "--max-parallel-runs", "1", "--time-limit", "29m", "--cwd", str(snapshot),
                 "--env", f"PYTHONPATH={snapshot / 'src'}",

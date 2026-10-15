@@ -14,8 +14,8 @@ driver = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(driver)
 
 
-@pytest.mark.parametrize('directory', ['packed_v2', 'another_contrast'])
-def test_prefreeze_submission_names_project_experiment_and_stage(tmp_path, monkeypatch, directory):
+@pytest.mark.parametrize('directory,label', [('packed_v2', 'inverse-packed'), ('another_contrast', 'inverse-alternatives')])
+def test_prefreeze_submission_names_project_experiment_and_stage(tmp_path, monkeypatch, directory, label):
     out = tmp_path / directory
     out.mkdir()
     # Isolate the orchestration boundary: no snapshot is copied and no job runs.
@@ -38,7 +38,7 @@ def test_prefreeze_submission_names_project_experiment_and_stage(tmp_path, monke
     }
     monkeypatch.setattr(driver, 'read', lambda path: values[path])
     monkeypatch.setattr(driver, 'file_digest', lambda _path: 'digest')
-    monkeypatch.setattr(sys, 'argv', ['run.py', '--out', str(out)])
+    monkeypatch.setattr(sys, 'argv', ['run.py', '--out', str(out), '--experiment-name', label])
     terminal = json.dumps({'state': 'succeeded', 'attempts': [{'exitCode': 0}]})
     monkeypatch.setattr(driver.subprocess, 'check_output', lambda *_args, **_kwargs: terminal)
     submitted = []
@@ -57,11 +57,23 @@ def test_prefreeze_submission_names_project_experiment_and_stage(tmp_path, monke
 
     [command] = submitted
     identity = hashlib.sha256(str(out).encode()).hexdigest()[:16]
-    assert command[command.index('--name') + 1] == f'casmi-inverse-architecture-{identity}-frozen-correctness'
+    assert command[command.index('--name') + 1] == f'casmi-{label}-frozen-correctness'
     assert command[command.index('--idempotency-key') + 1] == f'inverse-architecture:{identity}:frozen-correctness'
     assert command[command.index('--cwd') + 1] == str(snapshot)
     assert '--priority' not in command
     assert not (out / 'experiment.json').exists()
+    assert json.loads((out / 'run_state.json').read_text())['experiment_name'] == label
+
+
+def test_restart_rejects_changed_readable_name_before_submitting(tmp_path, monkeypatch):
+    journal = tmp_path / 'run_state.json'
+    original = json.dumps({'jobs': {}, 'version': 1, 'experiment_name': 'inverse-packed'})
+    journal.write_text(original)
+    monkeypatch.setattr(sys, 'argv', ['run.py', '--out', str(tmp_path), '--experiment-name', 'different-study'])
+    monkeypatch.setattr(driver.subprocess, 'run', lambda *_args, **_kwargs: pytest.fail('submitted a job'))
+    with pytest.raises(ValueError, match='restart experiment name'):
+        driver.main()
+    assert journal.read_text() == original
 
 
 def capacity_fixture():
