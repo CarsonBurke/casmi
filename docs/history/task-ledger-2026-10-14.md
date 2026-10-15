@@ -368,3 +368,83 @@ is superseded by the lead's later closure, not an instruction to continue.
 Casmi is not finished. The recent work resolved finite contrasts and improved
 engineering, while new leaderboard improvement is still unproven. W1 remains
 the selected reference in the checked local manifest.
+
+## Update 21:35 PDT: analytical integration and exact contract recovery
+
+Replacement lead session `e9b00b3b-6b70-4975-b739-75a9a662c197` remains in channel
+`22a11e40-a0a7-4149-a4cc-1a8921ef49e1`. The cagents project listing showed only
+this lead active; prior lead and inverse parent were idle. Neither was woken.
+Native internal `gpt-6.1-sol` source, methodology and integration reviewers were
+used; no additional visible pane or channel was created. CLI help exposes no
+session-title rename, so no desktop or direct metadata-store workaround was used.
+The prior lead was not closed: absence of useful native children/tools was not
+established by the project session listing alone.
+
+### Integration
+
+Starting main was `d5fbec6fbcd18841c195f01a571c5b47e9b9611d`, already four commits
+ahead of `origin/main`, with 75 dirty/untracked files. The reviewed paths had no
+competing editor or dirty code overlap. Integration is staged in local ignored
+`.worktrees/analytical-integration-20261014`, branch
+`fix/casmi-analytical-integration`:
+
+- `7713e29` -> `5d4b7af`; `c1ccfd0` -> `7e4013a` (both naming changes).
+- `675421c` -> `ac4bc43` (ledger and analytical amendment).
+- This follow-up adds the source/selection contract and preserves the original
+  proposed protocol byte for byte, with historical contradictions explicitly
+  superseded by the prospective reconciliation rather than silently erased.
+
+Independent integration review reproduced 40 focused CPU tests, verified identical
+naming patch content, checked the original document bytes, and found no actionable
+code defect. No model, freeze, queue submission or frozen-source execution was
+tested. Subsequent edits are analytical documentation/data only. The main-before
+byte manifest and original untracked ledger are preserved under
+`data/tmp/holistic_integration_20261014/`; main integration must preserve all
+unrelated files and the entire old ledger prefix.
+
+Remote publication is deferred: remote main lacks the inverse/v13 implementation
+prerequisites in the four pre-existing local commits. A PR from this branch would
+also publish those broader changes. This task finishes local integration without
+silently publishing that accumulated implementation or pushing shared main.
+
+### Source and selection outcome
+
+[The exact analytical contract](measured-alignment-contract-2026-10-14.md) binds
+recovered source registries, checkpoints, candidate-universe artifacts, all 900
+validation identities, acquisition indices, the 436/428 gate and 464/458 selection
+populations, a label-independent prospective 150-ID screen, and explicit selection,
+aggregation and paired-resampling operators. All four original source registries
+(482 copied files) and both checkpoint hashes match. Large raw/corpus arrays remain
+declared-only where the bounded audit did not rehash them. The original inverse
+source is recoverable; runtime enforcement is still absent.
+
+The existing pruning masks reproduce 7,970 excluded identities but do not implement
+maximum similarity over a declared metric-equivalent spelling universe. Final
+pruning counts, A/F recipe/implementation, common new-U relatives, the production
+correctness certificate and execution authority remain genuine blockers. No paired
+adapter-training embeddings or trained adapter were created. This is a concrete
+analytical packet, not a new ML study or an executable training freeze.
+
+### Neutral-priority helper: corrected timezone interpretation
+
+Read-only checks at about 21:29 PDT found PID 945620 sleeping under the existing
+user unit `casmi-neutral-priority-handoff.service`, PPID 1058. Its unit began at
+16:57:38 PDT, initially waiting for PID 48987. The handoff log records 17:09:21;
+Python then runs with argument `10.8861`, interpreted as **hours from its own
+monotonic start**, not an absolute time. 17:09:21 + 10.8861 hours is approximately
+04:02:30.96 PDT on Oct 15, or **11:02:30.96 UTC**. The unit's embedded epoch
+`1792062151` independently decodes to 11:02:31 UTC. Its bare description
+"04:02:31" had been incorrectly labeled UTC in the earlier update.
+
+Thus the observed 21:03/21:29 sleeping state is consistent with the configured
+deadline. `RuntimeMaxUSec=infinity`; the Python loop supplies the finite deadline,
+with up to its normal ten-second polling sleep around exit. This is a prediction
+from source/arguments, not an observed future exit. The existing user-authorized
+helper was neither extended, stopped, replaced nor reprioritized. Its log records
+more neutralizations after fit-4; the old "only change" statement was time-scoped.
+
+Fresh queue inspection found other projects active. Casmi 13576 and 11343 remain
+held, priority 0, zero attempts. No queue, priority, supervisor, watcher or artifact
+mutation was performed. W1 remains the recorded reference; the packed continuation
+gate remains failed, FCP transfer remains unfinished, B1 remains stopped, and no
+new leaderboard improvement is established.

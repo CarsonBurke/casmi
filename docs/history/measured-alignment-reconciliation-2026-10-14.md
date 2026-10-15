@@ -5,6 +5,12 @@ new packet, embedding, fit or queue action. The original proposal and preparatio
 13036 remain unchanged. This amendment is intended to replace the contradictory
 base/staging instructions before any future implementation or compute approval.
 
+Integration follow-up: the [source/selection contract](measured-alignment-contract-2026-10-14.md)
+recovers the original transitive source registries and binds exact populations,
+acquisition order and prospective selection/futility operators. The inverse
+source copies are recoverable; runtime enforcement and a new executable freeze
+remain required. This follow-up does not authorize the sequence below.
+
 ## What is known, and what is not
 
 The original task is still to establish useful measured-spectrum-conditioned
