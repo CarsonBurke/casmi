@@ -17,7 +17,8 @@ training loader and the scoring workers.
 from __future__ import annotations
 
 import numpy as np
-from numba import njit
+from numba import njit, types
+from numba.typed import List
 
 from casmi.chem import ELEMENT_MASSES, MONOISOTOPIC
 from casmi.fragments import enumerate_fragments
@@ -173,3 +174,105 @@ def fragment_code(cuts, dh, delta):
     """Code of a match by `cuts` bonds, shift `dh` and ion delta `delta` (0 protonation, 1 the adduct
     carrier); 0 is no match."""
     return 1 + 2 * (cuts * N_DH + dh + MAX_DH) + delta
+
+
+@njit(cache=True)
+def match_alternatives(frag_off, masses, cuts, masks, pair_mol, pair_spec, mz, n_mz, deltas,
+                       out_query, out_code, out_mask, out_error, out_count,
+                       tol_ppm=TOL_PPM, tol_abs=TOL_ABS):
+    """Best-penalty explanations, packed into a fixed capacity per pair.
+
+    Each explanation is a unique (atom mask, ion code); fragment enumeration already deduplicates
+    masks. Within a query, order by absolute mass error, retaining enumeration order on exact ties.
+    Pack round-robin across queries, so overflow cannot consume all slots on the first peak. Query
+    indices of unused slots are -1; count reports the full number before capacity truncation. The
+    legacy matcher remains responsible for union statistics, unchanged in both experimental arms.
+    """
+    capacity = out_query.shape[1]
+    out_query[:] = -1
+    out_code[:] = 0
+    out_mask[:] = 0
+    out_error[:] = 0
+    out_count[:] = 0
+    for p in range(len(pair_mol)):
+        i, s = pair_mol[p], pair_spec[p]
+        lo, hi = frag_off[i], frag_off[i + 1]
+        if lo == hi:
+            continue
+        codes = List.empty_list(types.int64)
+        word0 = List.empty_list(types.uint64)
+        word1 = List.empty_list(types.uint64)
+        errors = List.empty_list(types.float64)
+        offsets = np.zeros(n_mz[s] + 1, np.int64)
+        for q in range(n_mz[s]):
+            tol = max(tol_ppm * 1e-6 * mz[s, q], tol_abs)
+            best = 255
+            # Two passes avoid storing inferior explanations or revising a retained union.
+            for k in range(deltas.shape[1]):
+                if np.isnan(deltas[s, k]):
+                    continue
+                for dh in range(-MAX_DH, MAX_DH + 1):
+                    target = mz[s, q] - deltas[s, k] - dh * M_H
+                    j = lo + np.searchsorted(masses[lo:hi], target - tol)
+                    while j < hi and masses[j] <= target + tol:
+                        best = min(best, int(cuts[j]) + abs(dh))
+                        j += 1
+            qc = List.empty_list(types.int64)
+            q0 = List.empty_list(types.uint64)
+            q1 = List.empty_list(types.uint64)
+            qe = List.empty_list(types.float64)
+            for k in range(deltas.shape[1]):
+                if np.isnan(deltas[s, k]):
+                    continue
+                for dh in range(-MAX_DH, MAX_DH + 1):
+                    target = mz[s, q] - deltas[s, k] - dh * M_H
+                    j = lo + np.searchsorted(masses[lo:hi], target - tol)
+                    while j < hi and masses[j] <= target + tol:
+                        if int(cuts[j]) + abs(dh) == best:
+                            qc.append(fragment_code(cuts[j], dh, k))
+                            q0.append(masks[j, 0])
+                            q1.append(masks[j, 1])
+                            qe.append((target - masses[j]) / tol)
+                        j += 1
+            magnitude = np.empty(len(qe))
+            for t in range(len(qe)):
+                magnitude[t] = abs(qe[t])
+            order = np.argsort(magnitude, kind="mergesort")
+            for t in order:
+                codes.append(qc[t])
+                word0.append(q0[t])
+                word1.append(q1[t])
+                errors.append(qe[t])
+            offsets[q + 1] = len(codes)
+            out_count[p, q] = len(qc)
+        written, level = 0, 0
+        while written < min(capacity, len(codes)):
+            for q in range(n_mz[s]):
+                if offsets[q] + level < offsets[q + 1] and written < capacity:
+                    t = offsets[q] + level
+                    out_query[p, written] = q
+                    out_code[p, written] = codes[t]
+                    out_mask[p, written, 0] = word0[t]
+                    out_mask[p, written, 1] = word1[t]
+                    out_error[p, written] = errors[t]
+                    written += 1
+            level += 1
+
+
+def alternative_buffers(pairs: int, queries: int, capacity: int) -> dict[str, np.ndarray]:
+    """CPU matching outputs, shared by training, inference and diagnostic callers."""
+    return {"query": np.full((pairs, capacity), -1, np.int16),
+            "code": np.zeros((pairs, capacity), np.uint8),
+            "mask": np.zeros((pairs, capacity, 2), np.uint64),
+            "error": np.zeros((pairs, capacity), np.float32),
+            "count": np.zeros((pairs, queries), np.int32)}
+
+
+def alternatives(fragments, pair_mol, pair_spec, mz, n_mz, deltas, capacity: int) -> dict[str, np.ndarray]:
+    """Match into bounded buffers; count always reports full support, even on overflow."""
+    if not 1 <= capacity <= np.iinfo(np.int16).max:
+        raise ValueError("alternative capacity must fit positive int16")
+    out = alternative_buffers(len(pair_mol), mz.shape[1], capacity)
+    match_alternatives(*fragments, pair_mol, pair_spec, mz, n_mz, deltas,
+                       out["query"], out["code"], out["mask"], out["error"], out["count"])
+    return out

@@ -97,11 +97,15 @@ class InverseConfig:
     # Fragment evidence for the cross head (casmi.inverse.fragments): each query matched to the
     # candidate's fragments of at most this many bond cuts (0: none).
     fragment_cuts: int = 0
+    # Packed best-penalty explanations per pair; zero retains the legacy union representation.
+    fragment_alternatives: int = 0
 
     def __post_init__(self):
         assert self.mol_tower in ("fp", "graph"), f"unknown mol_tower {self.mol_tower}"
         assert self.cross_layers == 0 or self.mol_tower == "graph", "the cross head reads the graph tower's atom states"
         assert self.fragment_cuts == 0 or (self.cross_layers and self.fragment_cuts <= MAX_CUTS)
+        assert self.fragment_alternatives == 0 or (
+            self.fragment_cuts and self.cross_peaks + 1 <= self.fragment_alternatives <= 32767)
 
 
 TOWER_TOKENS = MAX_ATOMS + 1  # a molecule's global token and atoms
@@ -324,6 +328,7 @@ class CrossHead(nn.Module):
         self.q_in = nn.Linear(cfg.d_model, d)
         self.ann_in = nn.Linear(N_ANN_FEATURES, d)
         self.cfg_fragments = cfg.fragment_cuts
+        self.cfg_alternatives = cfg.fragment_alternatives
         if cfg.fragment_cuts:
             self.frag_in = nn.Embedding(N_FRAGMENT_CODES, d)
             self.frag_stat = nn.Linear(N_FRAGMENT_STATS, d)
@@ -333,6 +338,9 @@ class CrossHead(nn.Module):
                 for w in (self.frag_in.weight, self.frag_stat.weight, self.frag_stat.bias, self.frag_states.weight,
                           self.frag_states.bias):
                     nn.init.zeros_(w)
+            if cfg.fragment_alternatives:
+                self.alt_error = nn.Linear(1, d)
+                self.alt_attention = CrossAttention(d, cfg.cross_heads, cfg.qk_norm, cfg.zero_init)
         self.cross = nn.ModuleList(CrossAttention(d, cfg.cross_heads, cfg.qk_norm, cfg.zero_init)
                                    for _ in range(cfg.cross_layers))
         self.blocks = nn.ModuleList(TransformerBlock(d, cfg.cross_heads, cfg.ffn_mult, cfg.dropout, cfg.qk_norm,
@@ -350,13 +358,33 @@ class CrossHead(nn.Module):
         return x if frag is None else x + self.frag_in(frag.long()) + self.frag_stat(fstat)
 
     def forward(self, x: torch.Tensor, x_valid: torch.Tensor, kv: torch.Tensor, kv_valid: torch.Tensor,
-                atoms: torch.Tensor | None = None) -> torch.Tensor:
+                atoms: torch.Tensor | None = None, alternatives: dict[str, torch.Tensor] | None = None,
+                return_state: bool = False) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         """Logits (P,) of pairs: query tokens x (P, Lq, graph_d) (`queries`) with validity x_valid
         (P, Lq), molecule tower states kv (P, Lk, graph_d) with validity kv_valid (P, Lk) and (fragment
         evidence) the atoms of each query's matched fragment, atoms (P, Lq, MAX_ATOMS) bool. Token 0 of each must be
         valid (the condition token; the global token)."""
         assert (atoms is None) == (self.cfg_fragments == 0), "fragment evidence is the model's input iff configured"
-        if atoms is not None:
+        assert (alternatives is None) == (self.cfg_alternatives == 0)
+        if alternatives is not None:
+            # One pooled state per explanation, not peak x explanation copies of atom values.
+            inside = F.pad(alternatives["atoms"], (1, 0)) & kv_valid[:, None]
+            atom_valid = kv_valid.clone()
+            atom_valid[:, 0] = False
+            rest = atom_valid[:, None] & ~inside & inside.any(-1, keepdim=True)
+            members = torch.stack([inside, rest], 1).to(kv.dtype)
+            # Pool the complement directly: subtracting a BF16 fragment sum from a FP32 total
+            # introduces cancellation error and gives whole-molecule fragments a nonzero complement.
+            pooled = (members @ kv[:, None]) / members.sum(-1, keepdim=True).clamp(min=1)
+            evidence = self.frag_states(self.frag_ln(pooled).permute(0, 2, 1, 3).flatten(2))
+            evidence = evidence + self.frag_in(alternatives["code"].long())
+            evidence = evidence + self.alt_error(alternatives["error"][..., None])
+            owner = alternatives["query"].long()
+            allowed = owner[:, None, :] == torch.arange(x.shape[1], device=x.device)[None, :, None]
+            allowed = allowed & inside.any(-1)[:, None, :]
+            update = self.alt_attention(x, evidence, allowed[:, None])
+            x = x + update * allowed.any(-1)[..., None]
+        elif atoms is not None:
             inside = F.pad(atoms, (1, 0)) & kv_valid[:, None]  # (P, Lq, Lk): tower token 1 + a is atom a
             matched = inside.any(-1, keepdim=True)
             atoms = kv_valid.clone()
@@ -371,7 +399,9 @@ class CrossHead(nn.Module):
             x = x + cross(x, kv, cross_mask)
             x = block(x, self_mask)
         with torch.autocast(x.device.type, enabled=False):
-            return self.score(self.ln(x[:, 0].float())).squeeze(-1)
+            state = self.ln(x[:, 0].float())
+            logit = self.score(state).squeeze(-1)
+            return (logit, state) if return_state else logit
 
 
 class InverseModel(nn.Module):
@@ -408,7 +438,12 @@ class InverseModel(nn.Module):
             frag, fstat, atoms = batch.get("x_frag"), batch.get("x_fstat"), batch.get("x_fatoms")
             x = self.cross.queries(tokens[batch["x_tok"].long()][:, None], batch["x_ann"], frag, fstat).flatten(0, 1)
             x_valid = (torch.arange(Lq, device=x.device) < batch["x_len"][:, None])[:, None].expand(S, C, Lq).flatten(0, 1)
-            logits = self.cross(x, x_valid, states[: S * C], valid[: S * C], None if atoms is None else atoms.flatten(0, 1))
+            alternatives = None
+            if self.cfg.fragment_alternatives:
+                alternatives = {k: batch[f"x_alt_{k}"].flatten(0, 1)
+                                for k in ("query", "code", "error", "atoms")}
+            logits = self.cross(x, x_valid, states[: S * C], valid[: S * C],
+                                None if atoms is None else atoms.flatten(0, 1), alternatives)
             out["cross"] = logits.view(S, C)
         return out
 

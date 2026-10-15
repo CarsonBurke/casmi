@@ -35,19 +35,14 @@ def resolve(path: str | Path) -> Path:
     return path if path.is_absolute() else ROOT / path
 
 
-def ranking_metrics(queries: pl.DataFrame, candidates: pl.DataFrame, scores: np.ndarray) -> dict[str, float]:
-    """All-query metrics; absent/invalid truths contribute zero, ties use frozen order.
-
-    Candidates are the frozen same-formula subset of the actual W1 shortlist.
-    Metric-equivalent duplicates are collapsed after sorting; no truth insertion.
-    Nonfinite predictions are unusable and excluded; their truths get zero.
-    """
+def query_ranks(queries: pl.DataFrame, candidates: pl.DataFrame, scores: np.ndarray) -> pl.DataFrame:
+    """Per-query ranks including every frozen query, with explicit failure reasons."""
     if len(scores) != candidates.height:
         raise ValueError("score/candidate length mismatch")
     grouped: dict[int, list[tuple[str | None, float]]] = {}
     for (qid, key), score in zip(candidates.select("qid", "metric_key").iter_rows(), scores, strict=True):
         grouped.setdefault(qid, []).append((key, float(score)))
-    cells: dict[str, list[tuple[float, float, bool, bool, bool]]] = {cell: [] for cell in CELLS}
+    records = []
     for qid, cell, truth in queries.select("qid", "cell", "metric_key").iter_rows():
         rows = grouped.get(qid, [])
         present = any(key == truth for key, _ in rows) if truth is not None else False
@@ -60,16 +55,31 @@ def ranking_metrics(queries: pl.DataFrame, candidates: pl.DataFrame, scores: np.
                 seen.add(key)
                 keys.append(key)
         rank = keys.index(truth) + 1 if truth in keys else None
-        rr = 1 / rank if rank is not None and rank <= 25 else 0.0
-        cells[cell].append((rr, float(rank == 1), not present, present and not supported, truth is None))
+        records.append({"qid": qid, "cell": cell, "rank": rank,
+                        "rr25": 1 / rank if rank is not None and rank <= 25 else 0.0,
+                        "top1": float(rank == 1), "missing_truth": not present,
+                        "unusable_truth": present and not supported, "invalid_truth": truth is None})
+    return pl.DataFrame(records, schema_overrides={"qid": pl.UInt32, "rank": pl.Int64})
+
+
+def ranking_metrics(queries: pl.DataFrame, candidates: pl.DataFrame, scores: np.ndarray) -> dict[str, float]:
+    """Equal-cell all-query metrics. Same-formula candidates come from actual W1.
+
+    Missing/unusable truths contribute zero, ties use frozen order, and metric-key
+    duplicates collapse after sorting. No truth insertion. Nonfinite predictions
+    are excluded and tracked explicitly.
+    """
+    ranks = query_ranks(queries, candidates, scores)
     out: dict[str, float] = {}
-    for cell, values in cells.items():
-        if not values:
+    for cell in CELLS:
+        rows = ranks.filter(pl.col("cell") == cell)
+        if rows.is_empty():
             raise ValueError(f"frozen development cell {cell} is empty")
-        array = np.asarray(values, dtype=float)
-        out[f"ranking/{cell}/n"] = float(len(values))
-        for i, metric in enumerate(("mrr25", "top1", "missing_truth", "unusable_truth", "invalid_truth")):
-            out[f"ranking/{cell}/{metric}"] = float(array[:, i].mean() if i < 2 else array[:, i].sum())
+        out[f"ranking/{cell}/n"] = float(rows.height)
+        for metric in ("rr25", "top1", "missing_truth", "unusable_truth", "invalid_truth"):
+            name = "mrr25" if metric == "rr25" else metric
+            out[f"ranking/{cell}/{name}"] = float(rows[metric].mean() if metric in ("rr25", "top1")
+                                                else rows[metric].sum())
     out["ranking_macro_mrr25"] = float(np.mean([out[f"ranking/{c}/mrr25"] for c in CELLS]))
     out["ranking_macro_top1"] = float(np.mean([out[f"ranking/{c}/top1"] for c in CELLS]))
     out["ranking/nonfinite_candidates"] = float((~np.isfinite(scores)).sum())

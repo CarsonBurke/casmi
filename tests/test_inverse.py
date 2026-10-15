@@ -248,7 +248,8 @@ TOY = dict(d_model=32, n_layers=2, n_heads=4, d_embed=16, mol_hidden=64, n_adduc
 JOINT = dict(mol_tower="graph", graph_d=32, graph_layers=2, graph_heads=4, cross_layers=2, cross_peaks=8, cross_heads=4)
 
 
-def _toy_batches(store, graphs, joint: bool, n: int, rng, fragment_cuts: int = 0) -> tuple[InverseShape, list[torch.Tensor]]:
+def _toy_batches(store, graphs, joint: bool, n: int, rng, fragment_cuts: int = 0,
+                 fragment_alternatives: int = 0) -> tuple[InverseShape, list[torch.Tensor]]:
     """`n` training-layout batches of 3 spectra, each owning C = 2 slots: its positive, then a decoy;
     with fragment evidence, half the spectra carry fragment ions of a molecule."""
     spectra = ToySpectra(12, np.random.default_rng(1))
@@ -256,7 +257,7 @@ def _toy_batches(store, graphs, joint: bool, n: int, rng, fragment_cuts: int = 0
         plant_fragment_ions(spectra, s, SMILES[[1, 4, 6][s % 3]], 4, np.random.default_rng(s))
     shape = InverseShape(spectra=3, rows=2, row_len=40, peaks=32, mols=3 * 2 + 1, entries=2048, ce_values=MAX_CE_VALUES,
                          graph_rows=2 if joint else 0, graph_row_len=40, cross_peaks=8 if joint else 0,
-                         fragment_cuts=fragment_cuts)
+                         fragment_cuts=fragment_cuts, fragment_alternatives=fragment_alternatives)
     bufs = []
     for _ in range(n):
         mols = rng.choice([0, 1, 2, 3, 4, 6], 6, replace=False)  # 3 positives, then 3 decoys
@@ -271,9 +272,11 @@ def _toy_batches(store, graphs, joint: bool, n: int, rng, fragment_cuts: int = 0
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
-@pytest.mark.parametrize(("optimizer", "joint", "fragment_cuts"),
-                         [("muon", False, 0), ("normuon", False, 0), ("normuon", True, 0), ("normuon", True, 2)])
-def test_captured_step_matches_eager_steps(store, graphs, deterministic, optimizer, joint, fragment_cuts):
+@pytest.mark.parametrize(("optimizer", "joint", "fragment_cuts", "fragment_alternatives"),
+                         [("muon", False, 0, 0), ("normuon", False, 0, 0), ("normuon", True, 0, 0),
+                          ("normuon", True, 2, 0), ("normuon", True, 2, 32)])
+def test_captured_step_matches_eager_steps(store, graphs, deterministic, optimizer, joint, fragment_cuts,
+                                          fragment_alternatives):
     """The CUDA-graph train step does exactly what the same steps do eagerly (bitwise), and so does the
     graphed evaluation forward; for the fingerprint model and the joint one (graph tower, cross head,
     optionally fragment evidence)."""
@@ -281,8 +284,9 @@ def test_captured_step_matches_eager_steps(store, graphs, deterministic, optimiz
     from casmi.inverse.train import ContrastiveStep, InverseTrainConfig, contrastive_loss, stats_names
     from casmi.training import EMA, make_optimizers, set_lr_scale
 
-    shape, bufs = _toy_batches(store, graphs, joint, 3, np.random.default_rng(2), fragment_cuts)
-    model_cfg = InverseConfig(**TOY, dropout=0.0, **(JOINT if joint else {}), fragment_cuts=fragment_cuts)
+    shape, bufs = _toy_batches(store, graphs, joint, 3, np.random.default_rng(2), fragment_cuts, fragment_alternatives)
+    model_cfg = InverseConfig(**TOY, dropout=0.0, **(JOINT if joint else {}), fragment_cuts=fragment_cuts,
+                              fragment_alternatives=fragment_alternatives)
     cfg = InverseTrainConfig(model=model_cfg, optimizer=optimizer)
     names = stats_names(joint)
     results = []
@@ -291,19 +295,23 @@ def test_captured_step_matches_eager_steps(store, graphs, deterministic, optimiz
         model = InverseModel(cfg.model).cuda()
         opts = make_optimizers(model, hidden_matrices(model), cfg)
         ema = EMA(list(model.parameters()), 0.9)
-        step = ContrastiveStep(model, model, partial(contrastive_loss, cross_weight=0.5), opts, ema,
+        compiled = torch.compile(model, dynamic=False) if fragment_alternatives else model
+        loss = torch.compile(partial(contrastive_loss, cross_weight=0.5), dynamic=False) if fragment_alternatives else partial(contrastive_loss, cross_weight=0.5)
+        step = ContrastiveStep(model, compiled, loss, opts, ema,
                                StaticBatch(shape, torch.device("cuda")), len(names), warmup=warmup)
-        norms = []
+        norms, gradients = [], []
         for i in range(8):
             set_lr_scale(opts, 0.5 + 0.1 * i)
             step(bufs[i % 3])
             norms.append(step.grad_norm.clone())
+            if fragment_alternatives:
+                gradients.extend(p.grad.clone() for p in model.parameters() if p.grad is not None)
         assert (step.graph is not None) == (warmup == 1)
-        forward = GraphedForward(model, model, step.batch, torch.bfloat16, warmup=1 if warmup == 1 else 100,
+        forward = GraphedForward(model, compiled, step.batch, torch.bfloat16, warmup=1 if warmup == 1 else 100,
                                  pool=step.graph_pool)
         outs = [forward(bufs[0]) for _ in range(2)]  # eager, then captured (warmup 1)
         results.append([p.detach().clone() for p in model.parameters()] + [a.clone() for a in ema.avg] + norms
-                       + [step.totals.clone()] + [v.clone() for v in outs[-1].values()])
+                       + gradients + [step.totals.clone()] + [v.clone() for v in outs[-1].values()])
     for a, b in zip(*results, strict=True):
         assert torch.equal(a, b)
     *totals, n = results[0][-len(outs[-1]) - 1].tolist()

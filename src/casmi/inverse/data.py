@@ -15,7 +15,13 @@ from tqdm import tqdm
 from casmi.batchbuf import Fields, Layout, layout, views
 from casmi.cache import CACHE, FingerprintCache
 from casmi.inverse.annotate import N_ANN, annotate_spectrum, ion_deltas
-from casmi.inverse.fragments import N_FRAGMENT_STATS, match_fragments, molecule_fragments, unpack_atoms
+from casmi.inverse.fragments import (
+    N_FRAGMENT_STATS,
+    alternatives,
+    match_fragments,
+    molecule_fragments,
+    unpack_atoms,
+)
 from casmi.inverse.model import FP_MORGAN, FP_MORGAN_RADIUS, FP_PAIR, FP_TORSION, TOWER_TOKENS, fingerprint
 from casmi.molgraph import MAX_ATOMS, GraphStore, pack_graphs, reset_graphs
 from casmi.molstore import N_ATOM_FEAT
@@ -254,6 +260,7 @@ class InverseShape:
     graph_row_len: int = 136
     cross_peaks: int = 0
     fragment_cuts: int = 0
+    fragment_alternatives: int = 0
 
     def fields(self) -> Fields:
         S, R, L, M, N = self.spectra, self.rows, self.row_len, self.mols, self.entries
@@ -302,6 +309,14 @@ class InverseShape:
                 "x_fatoms": (np.bool_, (S, self.slots_per_spectrum, 1 + self.cross_peaks, MAX_ATOMS)),
                 "x_fstat": (np.float32, (S, self.slots_per_spectrum, 1 + self.cross_peaks, N_FRAGMENT_STATS)),
             }
+        if self.fragment_alternatives:
+            assert self.fragment_cuts and self.fragment_alternatives >= self.cross_peaks + 1
+            A, C = self.fragment_alternatives, self.slots_per_spectrum
+            fields |= {"x_alt_query": (np.int16, (S, C, A)),
+                       "x_alt_code": (np.uint8, (S, C, A)),
+                       "x_alt_error": (np.float32, (S, C, A)),
+                       "x_alt_atoms": (np.bool_, (S, C, A, MAX_ATOMS)),
+                       "x_alt_count": (np.int32, (S, C, 1 + self.cross_peaks))}
         return fields
 
     @property
@@ -328,6 +343,8 @@ class InverseShape:
         nbytes = self.layout()[1]
         buf = np.zeros(nbytes, np.uint8)
         v = self.views(buf)
+        if self.fragment_alternatives:
+            v["x_alt_query"][:] = -1
         v["tok_spec"][:] = -1
         n = len(spec_ids)
         assert n <= self.spectra
@@ -416,6 +433,12 @@ class InverseShape:
         v["x_frag"].reshape(-1, Lq)[slots] = code
         v["x_fatoms"].reshape(-1, Lq, MAX_ATOMS)[slots] = unpack_atoms(mask)
         v["x_fstat"].reshape(-1, Lq, N_FRAGMENT_STATS)[slots] = stat
+        if self.fragment_alternatives:
+            alt = alternatives((frag_off, masses, cuts, masks), np.arange(len(slots)), slots // C,
+                               query_mz, n_mz, deltas, self.fragment_alternatives)
+            alt["atoms"] = unpack_atoms(alt.pop("mask"))
+            for name, values in alt.items():
+                v[f"x_alt_{name}"].reshape((-1, *values.shape[1:]))[slots] = values
 
 if __name__ == "__main__":
     import polars as pl

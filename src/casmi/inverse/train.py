@@ -69,6 +69,7 @@ AUTOCULL_EXIT = 3
 class InverseTrainConfig:
     model: InverseConfig = field(default_factory=InverseConfig)
     splits: str = "data/splits"
+    negative_exclusions: str = ""  # audited exact metric-key exclusion masks for all negative tables
     run_dir: str = "runs/inverse/base"
     epochs: float = 7.0  # validation peaks by epoch 7; longer runs memorise (MRR falls, CE rises)
     lr: float = 5e-4
@@ -128,6 +129,10 @@ class InverseTrainConfig:
     # The validation metric (IsomerEval) that selects the best checkpoint: val_mrr ranks among the
     # random decoys, val_hard_mrr also among the hard ones (closer to a test query's thousands of isomers).
     select: str = "val_mrr"
+    ranking_manifest: str = ""
+    init_common: str = ""  # exact common tensors from fresh matched control; not historical weights
+    session_minutes: float = 0.0  # graceful resumable process budget; full schedule remains unchanged
+    session_eval_reserve_minutes: float = 8.0  # raw+EMA ranking, checkpoint and shutdown budget
 
 
 # Molecule sources: corpus structures, same-formula decoys, near-mass decoys, hard same-formula decoys.
@@ -144,6 +149,14 @@ def owner_ranges(mol_id: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
     return hi - counts, hi
 
 
+def enabled_training_sources(cfg: InverseTrainConfig) -> tuple[int, ...]:
+    # Historical isomer evaluation reads foreign/hard lists even when not sampled
+    # for training. Frozen shortlist evaluation owns its own candidate mapping.
+    if not cfg.ranking_manifest:
+        return OWNER, DECOY, FOREIGN, HARD
+    return (OWNER, DECOY, *((FOREIGN,) if cfg.foreign else ()), *((HARD,) if cfg.hard else ()))
+
+
 class MoleculeData:
     """Molecules by source (OWNER corpus structures, DECOY same-formula decoys, FOREIGN near-mass decoys
     of other formulas, HARD the structure's most similar isomers): fingerprints, graphs (for the graph
@@ -155,12 +168,20 @@ class MoleculeData:
     scores the validation and the evaluation measure (a hidden-test truth is a decoy only by chance).
     Validation ranks against them all the same (`train=False`)."""
 
-    def __init__(self, held_out: np.ndarray, graphs: bool):
+    def __init__(self, held_out: np.ndarray, graphs: bool, negative_exclusions: str | Path | None = None,
+                 enabled_sources: tuple[int, ...] = (OWNER, DECOY, FOREIGN, HARD)):
+        enabled = frozenset(enabled_sources)
+        if not {OWNER, DECOY} <= enabled or not enabled <= {OWNER, DECOY, FOREIGN, HARD}:
+            raise ValueError("enabled molecule sources require owners/decoys and known source IDs")
+        self.enabled_sources = enabled
+        optional_schema = {"mol_id": pl.Int64, "formula": pl.String, "key": pl.String, "smiles": pl.String}
         structures = pl.read_parquet(ROOT / TABLES[OWNER], columns=["mol_id", "key", "formula", "smiles"])
         assert (structures["mol_id"].to_numpy() == np.arange(structures.height)).all()
         decoys = pl.read_parquet(ROOT / TABLES[DECOY], columns=["formula", "key", "smiles"]).with_row_index("row")
-        foreign = pl.read_parquet(ROOT / TABLES[FOREIGN], columns=["mol_id", "formula", "key", "smiles"])
-        hard = pl.read_parquet(ROOT / TABLES[HARD], columns=["mol_id", "formula", "key", "smiles"])
+        foreign = (pl.read_parquet(ROOT / TABLES[FOREIGN], columns=list(optional_schema))
+                   if FOREIGN in enabled else pl.DataFrame(schema=optional_schema))
+        hard = (pl.read_parquet(ROOT / TABLES[HARD], columns=list(optional_schema))
+                if HARD in enabled else pl.DataFrame(schema=optional_schema))
         assert foreign["mol_id"].is_sorted() and hard["mol_id"].is_sorted()
         n = structures.height
         ranges = decoys.group_by("formula").agg(pl.col("row").min().alias("lo"), (pl.col("row").max() + 1).alias("hi"))
@@ -170,13 +191,16 @@ class MoleculeData:
         self.f_lo, self.f_hi = owner_ranges(foreign["mol_id"].to_numpy(), n)
         self.h_lo, self.h_hi = owner_ranges(hard["mol_id"].to_numpy(), n)
         tables = (structures, decoys, foreign, hard)
-        self.fps = [FingerprintStore.load(ROOT / "data/corpus/fp"), FingerprintStore.load(ROOT / "data/decoys/fp"),
-                    FingerprintStore.load(ROOT / "data/decoys/foreign_fp"), FingerprintStore.load(ROOT / "data/decoys/hard_fp")]
+        fp_paths = ("data/corpus/fp", "data/decoys/fp", "data/decoys/foreign_fp", "data/decoys/hard_fp")
+        self.fps = [FingerprintStore.load(ROOT / path) if source in enabled else
+                    FingerprintStore(np.empty(0, np.int16), np.empty(0, np.uint8), np.zeros(1, np.int64))
+                    for source, path in enumerate(fp_paths)]
         self.fp_len = [np.diff(f.off) for f in self.fps]
         self.hashes = [np.array([key_hash(k) for k in t["key"].to_list()], np.int64) for t in tables]
         self.formulas = [formula_counts(t["formula"].to_list()) for t in tables]
         cache = graph_cache()
-        self.graph_rows = [cache.rows(t["smiles"]) for t in tables]
+        self.graph_rows = [cache.rows(t["smiles"]) if source in enabled else np.empty(0, np.int64)
+                           for source, t in enumerate(tables)]
         store = GraphStore.cached(cache)
         # Structures without a graph (casmi.molgraph) are neither trained on nor decoys, for either tower,
         # so that the fingerprint and graph towers are validated on the same candidate sets.
@@ -184,6 +208,16 @@ class MoleculeData:
         self.decoy_ok = self.usable[DECOY] & ~np.isin(self.hashes[DECOY], self.hashes[OWNER][held_out])
         self.foreign_ok = self.usable[FOREIGN] & ~np.isin(self.hashes[FOREIGN], self.hashes[OWNER][held_out])
         self.hard_ok = self.usable[HARD] & ~np.isin(self.hashes[HARD], self.hashes[OWNER][held_out])
+        if negative_exclusions:
+            from casmi.inverse.provenance import negative_exclusion_masks
+            names = {DECOY: "decoys", FOREIGN: "foreign", HARD: "hard"}
+            allowed = {DECOY: self.decoy_ok, FOREIGN: self.foreign_ok, HARD: self.hard_ok}
+            masks = negative_exclusion_masks(ROOT, Path(negative_exclusions), held_out,
+                                             {name: len(allowed[source]) for source, name in names.items() if source in enabled},
+                                             {name: TABLES[source] for source, name in names.items() if source in enabled})
+            for source, name in names.items():
+                if source in enabled:
+                    allowed[source] &= ~masks[name]
         self.graphs = store if graphs else None
 
     @property
@@ -246,7 +280,8 @@ def make_shape(cfg: InverseTrainConfig, entries: int, rows: int, graph_rows: int
     return InverseShape(spectra=cfg.batch_mols, rows=rows, row_len=cfg.row_len, peaks=cfg.max_peaks, mols=mols,
                         entries=entries, ce_values=MAX_CE_VALUES, graph_rows=graph_rows, graph_row_len=cfg.graph_row_len,
                         cross_peaks=cfg.model.cross_peaks if cfg.model.cross_layers else 0,
-                        fragment_cuts=cfg.model.fragment_cuts)
+                        fragment_cuts=cfg.model.fragment_cuts,
+                        fragment_alternatives=cfg.model.fragment_alternatives)
 
 
 class ContrastiveBatches(IterableDataset):
@@ -269,6 +304,7 @@ class ContrastiveBatches(IterableDataset):
         self.shape: InverseShape | None = None
         self.epoch = 0
         self.skip = 0
+        self.stop: int | None = None
         self._order: tuple[int, np.ndarray] | None = None
 
     def __len__(self) -> int:
@@ -333,7 +369,7 @@ class ContrastiveBatches(IterableDataset):
 
     def __iter__(self):
         info = get_worker_info()
-        for b in range(self.skip, len(self)):
+        for b in range(self.skip, len(self) if self.stop is None else self.stop):
             if info is None or (b - self.skip) % info.num_workers == info.id:
                 yield {"index": b, "buf": self.build(*self.plan(b))}
 
@@ -538,6 +574,8 @@ class IsomerEval:
         while a < len(self.units):
             b = min(a + self.shape.spectra, len(self.units))
             while not self._fits(self.units[a:b]):
+                if b == a + 1:
+                    raise ValueError("a frozen candidate scoring unit exceeds the training shape")
                 b = a + max(1, (b - a) * 7 // 8)
             plans.append(np.arange(a, b))
             a = b
@@ -565,7 +603,7 @@ class IsomerEval:
         bi = torch.empty(n, device=device)
         cross = torch.empty(n, device=device) if self.shape.cross_peaks else None
         C = self.C
-        loader = DataLoader(self, batch_size=None, shuffle=False, num_workers=self.workers, pin_memory=True)
+        loader = DataLoader(self, batch_size=None, shuffle=False, num_workers=self.workers, pin_memory=False)
         for item in loader:
             units = self.units[self.plans[item["index"]]]
             out = forward(item["buf"])
@@ -622,7 +660,32 @@ def init_graph_tower(tower: GraphTower, ckpt: Path, splits: str) -> None:
     print(f"tower graph from forward model {ckpt} ({state.get('weights', 'raw')} weights, step {state['step']})", flush=True)
 
 
+def transfer_common_state(model: torch.nn.Module, path: Path) -> list[str]:
+    """Transfer every common tensor exactly; reject shape changes and unexpected source tensors."""
+    state = torch.load(path, map_location="cpu", weights_only=False)
+    source = state["model"]
+    expected = state.get("tensor_shapes")
+    actual = {name: list(value.shape) for name, value in source.items()}
+    if expected is None or actual != expected:
+        raise ValueError("common initialization tensor names/shapes differ from frozen manifest")
+    target = model.state_dict()
+    for name, value in source.items():
+        if name not in target or value.shape != target[name].shape:
+            raise ValueError(f"unmatched common initialization tensor: {name}")
+    model.load_state_dict(source, strict=False)
+    return sorted(source)
+
+
+def write_run_state(run: Path, status: str, step: int, total: int, best: float, reason: str = "") -> None:
+    value = {"status": status, "step": step, "total_steps": total,
+             "best": best if math.isfinite(best) else None, "reason": reason}
+    temporary = run / "run_state.json.tmp"
+    temporary.write_text(json.dumps(value, indent=2, allow_nan=False) + "\n")
+    temporary.replace(run / "run_state.json")
+
+
 def main(argv: list[str] | None = None) -> None:
+    session_start = time.monotonic()
     cfg = parse_config(InverseTrainConfig(), argv)
     evaluated = torch.load(ROOT / cfg.evaluate, map_location="cpu", weights_only=False) if cfg.evaluate else None
     if evaluated is not None:
@@ -638,8 +701,12 @@ def main(argv: list[str] | None = None) -> None:
     spectra = SpectrumStore()
     cfg.model.n_adducts = len(spectra.adducts)
     splits = ROOT / cfg.splits
+    if cfg.negative_exclusions:
+        from casmi.inverse.provenance import verify_corrected_splits
+        verify_corrected_splits(ROOT, Path(cfg.negative_exclusions), splits)
     held_out = np.load(splits / "train_excluded_mols.npy")
-    mols = MoleculeData(held_out, graphs=cfg.model.mol_tower == "graph")
+    mols = MoleculeData(held_out, graphs=cfg.model.mol_tower == "graph", negative_exclusions=cfg.negative_exclusions,
+                        enabled_sources=enabled_training_sources(cfg))
     ok = usable_spectra(spectra, mols, cfg)
     train = ok.copy()
     train[np.isin(spectra.mol_id, held_out)] = False
@@ -650,7 +717,11 @@ def main(argv: list[str] | None = None) -> None:
     e180_only = libs.filter(pl.col("libs") == pl.lit(["enveda-180"]))["mol_id"].to_numpy()
     ds = ContrastiveBatches(groups, mols, spectra, cfg, cfg.seed, downsampled=e180_only)
     shape = ds.shape = make_shape(cfg, *fit_capacity(ds))
-    isomer_eval = IsomerEval(val, spectra.mol_id, mols, spectra, shape, cfg.val_spectra_per_mol, cfg.workers)
+    if cfg.ranking_manifest:
+        from casmi.inverse.ranking import ShortlistEval
+        isomer_eval = ShortlistEval(Path(cfg.ranking_manifest), spectra, shape, cfg.workers)
+    else:
+        isomer_eval = IsomerEval(val, spectra.mol_id, mols, spectra, shape, cfg.val_spectra_per_mol, cfg.workers)
     (run / "config.json").write_text(json.dumps(asdict(cfg) | {"shape": asdict(shape)}, indent=2))
 
     steps_per_epoch = len(ds)
@@ -667,13 +738,19 @@ def main(argv: list[str] | None = None) -> None:
         print(" ".join(f"{k} {v:.4f}" for k, v in metrics.items()), flush=True)
         (run / "eval.json").write_text(json.dumps({"checkpoint": cfg.evaluate} | metrics, indent=2))
         return
+    if cfg.init_common:
+        transfer_common_state(model, ROOT / cfg.init_common)
+        model.spec.set_seen_libs(spectra.lib_id[train])
+        torch.manual_seed(cfg.seed)  # added modules must not shift training dropout RNG
     opts = make_optimizers(model, hidden_matrices(model), cfg)
     ema = EMA(list(model.parameters()), ema_decay(cfg, steps_per_epoch)) if cfg.ema_epochs > 0 else None
     warmup = max(1, round(cfg.warmup_epochs * steps_per_epoch))
     eval_every = max(1, round(cfg.eval_every_epochs * steps_per_epoch))
     cross = cfg.model.cross_layers > 0
-    metrics_spec = {cfg.select: MetricSpec("max", 0.003), "val_isomer_ce": MetricSpec("min", 0.01)}
-    if cross:
+    metrics_spec = {cfg.select: MetricSpec("max", 0.003)}
+    if not cfg.ranking_manifest:
+        metrics_spec["val_isomer_ce"] = MetricSpec("min", 0.01)
+    if cross and not cfg.ranking_manifest:
         metrics_spec["val_cross_ce"] = MetricSpec("min", 0.01)
     if ema is not None:
         metrics_spec |= {f"ema_{k}": v for k, v in metrics_spec.items()}
@@ -682,6 +759,8 @@ def main(argv: list[str] | None = None) -> None:
     ckpt = run / "last.pt"
     if ckpt.exists():
         state = torch.load(ckpt, map_location="cpu", weights_only=False)
+        if state.get("config") != asdict(cfg):
+            raise SystemExit(f"{ckpt} recipe differs from the resumed configuration")
         if state.get("shape") != asdict(shape):
             raise SystemExit(f"{ckpt} was written for batch shape {state.get('shape')}, not {asdict(shape)}")
         model.load_state_dict(state["model"])
@@ -716,11 +795,26 @@ def main(argv: list[str] | None = None) -> None:
     def evaluate() -> dict[str, float]:
         return isomer_eval(eval_forward, model.scale().item(), device)
 
+    write_run_state(run, "running", step, total, best)
     t0 = time.time()
     while step < total:
+        if in_epoch >= steps_per_epoch:
+            ds.epoch += 1
+            in_epoch = 0
         ds.skip = in_epoch
-        loader = DataLoader(ds, batch_size=None, num_workers=cfg.workers, pin_memory=True, prefetch_factor=4)
+        ds.stop = in_epoch + min(eval_every - step % eval_every, total - step, steps_per_epoch - in_epoch)
+        loader = DataLoader(ds, batch_size=None, num_workers=cfg.workers, pin_memory=False,
+                            **({"prefetch_factor": 2} if cfg.workers else {}))
         for item in loader:
+            next_evaluates = (step + 1) % eval_every == 0 or step + 1 == total
+            elapsed = time.monotonic() - session_start
+            reserve = 60 * cfg.session_eval_reserve_minutes if next_evaluates else 0
+            if cfg.session_minutes > 0 and step > 0 and elapsed + reserve >= 60 * cfg.session_minutes:
+                checkpointer.maybe_save(force=True)
+                write_run_state(run, "paused", step, total, best)
+                writer.close()
+                print(f"session paused before step {step + 1}/{total}; evaluation reserve {reserve:.0f}s", flush=True)
+                return
             if eval_forward.calls == 0:
                 # The evaluation forward's eager warm-up, before the train step's: its cached blocks are
                 # released before the step's own warm-up, where after the step's capture they would add
@@ -751,34 +845,71 @@ def main(argv: list[str] | None = None) -> None:
                           f"{100 / dt:.1f} steps/s", flush=True)
                 t0 = time.time()
             evaluating = step % eval_every == 0 or step == total
-            if evaluating:
-                metrics = evaluate()
-                candidates = [("raw", metrics[cfg.select], model.state_dict())]
-                if ema is not None:
-                    with ema.applied():
-                        m = evaluate()
-                        candidates.append(("ema", m[cfg.select], {k: v.clone() for k, v in model.state_dict().items()}))
-                    metrics |= {f"ema_{k}": v for k, v in m.items() if not k.endswith("_decoys")}
-                for k, v in metrics.items():
-                    writer.add_scalar(f"val/{k}", v, step)
-                writer.flush()
-                print(f"eval step {step}: " + " ".join(f"{k} {v:.4f}" for k, v in metrics.items()), flush=True)
-                decision = hook(**{k: metrics[k] for k in metrics_spec})
-                kind, selected, weights = max(candidates, key=lambda c: c[1])
-                if selected > best:
-                    best = selected
-                    save_atomic({"model": weights, "config": asdict(cfg), "step": step, "weights": kind}, run / "best.pt")
-                t0 = time.time()
-            checkpointer.maybe_save(force=evaluating)
-            if evaluating and decision.should_cull:
-                print(f"AUTOCULL step {step}: {decision.reason}", flush=True)
-                writer.close()
-                sys.exit(AUTOCULL_EXIT)
-            if step >= total:
-                break
-        else:
-            ds.epoch += 1
-            in_epoch = 0
+            if not evaluating:
+                checkpointer.maybe_save()
+                if cfg.session_minutes > 0 and time.monotonic() - session_start >= 60 * cfg.session_minutes:
+                    checkpointer.maybe_save(force=True)
+                    write_run_state(run, "paused", step, total, best)
+                    writer.close()
+                    print(f"session paused safely at step {step}/{total}", flush=True)
+                    return
+        # Exhausting the bounded iterator shuts down its worker pool before any
+        # raw/EMA evaluation creates a new pool, including at the final batch.
+        evaluating = step % eval_every == 0 or step == total
+        if evaluating:
+            metrics = evaluate()
+            raw_scores = isomer_eval.last_scores.copy() if cfg.ranking_manifest else None
+            candidates = [("raw", metrics[cfg.select], model.state_dict(), raw_scores, dict(metrics))]
+            if ema is not None:
+                with ema.applied():
+                    m = evaluate()
+                    ema_scores = isomer_eval.last_scores.copy() if cfg.ranking_manifest else None
+                    candidates.append(("ema", m[cfg.select], {k: v.clone() for k, v in model.state_dict().items()},
+                                       ema_scores, dict(m)))
+                metrics |= {f"ema_{k}": v for k, v in m.items() if not k.endswith("_decoys")}
+            for k, v in metrics.items():
+                writer.add_scalar(f"val/{k}", v, step)
+            writer.flush()
+            print(f"eval step {step}: " + " ".join(f"{k} {v:.4f}" for k, v in metrics.items()), flush=True)
+            decision = hook(**{k: metrics[k] for k in metrics_spec})
+            with (run / "metrics.jsonl").open("a") as stream:
+                stream.write(json.dumps({"step": step, "metrics": metrics}, allow_nan=False) + "\n")
+            kind, selected, weights, selected_scores, selected_metrics = max(candidates, key=lambda c: c[1])
+            if selected > best:
+                best = selected
+                save_atomic({"model": weights, "config": asdict(cfg), "step": step, "weights": kind,
+                             "selection": cfg.select, "selection_value": selected,
+                             "metrics": selected_metrics}, run / "best.pt")
+                if selected_scores is not None:
+                    from casmi.forward.ranking import query_ranks
+                    scores = isomer_eval.candidates.with_columns(pl.Series("joint_mean", selected_scores))
+                    ranks = query_ranks(isomer_eval.queries, isomer_eval.candidates, selected_scores)
+                    for name, frame in (("best_scores.parquet", scores), ("best_ranks.parquet", ranks)):
+                        temporary = run / (name + ".tmp")
+                        frame.write_parquet(temporary)
+                        temporary.replace(run / name)
+                    temporary = run / "best_metrics.json.tmp"
+                    temporary.write_text(json.dumps({"step": step, "weights": kind, "selection": cfg.select,
+                                                     "selection_value": selected,
+                                                     "metrics": selected_metrics}, indent=2, allow_nan=False) + "\n")
+                    temporary.replace(run / "best_metrics.json")
+            t0 = time.time()
+        checkpointer.maybe_save(force=evaluating)
+        if evaluating and decision.should_cull:
+            print(f"AUTOCULL step {step}: {decision.reason}", flush=True)
+            write_run_state(run, "culled", step, total, best, decision.reason)
+            writer.close()
+            sys.exit(AUTOCULL_EXIT)
+        if step >= total:
+            break
+        if cfg.session_minutes > 0 and time.monotonic() - session_start >= 60 * cfg.session_minutes:
+            checkpointer.maybe_save(force=True)
+            write_run_state(run, "paused", step, total, best)
+            writer.close()
+            print(f"session paused safely at step {step}/{total}", flush=True)
+            return
+    checkpointer.maybe_save(force=True)
+    write_run_state(run, "completed", step, total, best)
     writer.close()
     print(f"done step {step}, best {cfg.select} {best:.4f}", flush=True)
 
