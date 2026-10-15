@@ -1,4 +1,131 @@
-# Research bets
+# Research bets and execution plan
+
+Canonical scientific plan, reconciled 2026-10-15. This page owns current priorities;
+[ABLATIONS](../ABLATIONS.md) owns measurements and [validation](validation.md) owns evaluation semantics.
+Dated protocols and the [October 14 ledger](history/task-ledger-2026-10-14.md) remain historical evidence,
+not live execution instructions. The goal remains useful candidate support and final CASMI MRR,
+including C3, rather than completing a publication packet or maximizing an intermediate metric.
+
+## Publication and evidence availability
+
+This register is maintained in the original local research checkout. This handoff is stacked on
+PR #1 at `c5f1718`; it adds the numerical operators and this consolidation, not the unpublished
+v13/FCP implementations or the older mixed ABLATIONS edits. Paths marked **local archive** identify
+preserved evidence, not files bundled in this PR or remotely reproducible scientific outcomes.
+The CPU numerical tests need only the tracked selection registry inherited from PR #1. Full source
+verification additionally needs the bound original local `source_root`; runtime import and prediction
+provenance are not certified. A clean checkout cannot run the original experiments from this packet.
+The original local source is main `eaa8dd7` plus the five reviewed milestone paths; only the new
+October15 ABLATIONS record is extracted. Original module/test SHA256:
+`ffe8ece781e30568432fb7c694b9a989a5554bf795147362bfa5bd63d75d3d92` /
+`6ab8b0d4c3269d22545fb62b34538a8306849068fa0ac5fb8f56581571ba6a35`.
+The local peak report SHA256 is `f8c067b72754c176a8e91bec814e1ec8e5d2b6c6dfd340bc5368950da7ba4dfa`.
+
+## Decisions and accountable ownership
+
+One accountable lead: original channel `22a11e40-a0a7-4149-a4cc-1a8921ef49e1`, current managed session
+`3a55c4c6-67c2-435d-a229-315a8a8e6359`, launched as `gpt-6.1-sol` (registry-verified).
+Native empirical/provenance, generation, methodology and integration perspectives contribute internal
+work and review. Original domain sessions are provenance sources, not presumed active editors.
+Current registry says all four domain sessions are idle; process inspection found no Casmi trainer or
+FCP executor, while the existing TensorBoard/export process remains independent. The prior publication
+lead is closed. No old sessions were awakened. Recheck sources before taking over their paths.
+
+The user stopped unchanged B1 and asked to move to useful next methods and eventually compare DiffMS.
+That stop covers B1 rescoring/full-chain/deployment continuation, not just sampling. Preserve all
+444 partial shards and `stop_requested.json`. No new GPU/model runs, held-job release, scheduling
+changes, services or automatic supervisors are authorized by this plan. The five holds, including
+Casmi `11343` and `13576`, remain. The unrelated `v2-mutants` job was running at this check.
+
+The best *recorded submitted* reference is W1, public score 0.484 on October 9; this is not a fresh
+leaderboard observation. Guided edits and forward readout gains are already incorporated. Neither
+scaffold PR #1 nor a positive development metric constitutes new scientific adoption.
+
+## Act now and next, ordered by decision value and dependencies
+
+| Priority / owner | Concrete work and current action | Decision / stopping boundary |
+|---|---|---|
+| 1 / lead, empirical perspective | Recover neglected positive signals from original artifacts. Peak-weight recovery now reproduces all three original RR columns exactly and records RR25 rank changes and current-W1 coverage in the CPU report (**local archive:** `../data/tmp/holistic_directions_20261015/peak_weight/report.json`) and reproducible calculation (**local archive:** `../data/tmp/holistic_directions_20261015/peak_weight/recover.py`). | Historical NP gain is broad enough to retain, but cached density misses 533,179/1,371,319 current W1 rows. Stop before a production feature comparison: no imputation, supported-only headline, new fit or implied adoption. A future fixed-list test first needs complete matching density/gate bindings and frozen one-variant selection. |
+| 2 / lead, methodology implementation | Implemented and reviewed the existing alignment [source/selection contract](history/measured-alignment-contract-2026-10-14.md) as pure NumPy numerical operators in [denovo/alignment_selection.py](../src/casmi/denovo/alignment_selection.py), with fail-closed hashes, exact identity/acquisition lists, calibration EMA selection, first-three adapted-output aggregation, futility and paired gates. | 15 focused CPU tests pass. Actual verification rehashed all482 source copies and validated all18,190 bound acquisitions/900 identities (report (**local archive:** `../data/tmp/holistic_directions_20261015/source_verification.json`)). Numerical semantics are independently reviewed. This does not wire the trainer, supply embeddings, certify CUDA or authorize training. Preserve the difference between all-acquisition checkpoint loss and angular loss of the mean. |
+| 3 / lead, next CPU engineering | Close the declared metric-equivalent spelling universe and maximum-similarity pruning, then implement matched A/F residuals, 50/50 e180 identity sampling, calibration-based trainer selection and transitive source enforcement. Use the recovered source registries, not mutable inverse main. | Freeze and audit exact retained identities and exclusions before any fit. The existing 7,970 exclusions / 252,175 survivors are provisional. Adapter pruning cannot repair the 343 existing generator cap discrepancies or inverse-initializer exposure. Numerical operators alone do not close this gate. |
+| 4 / lead, gated compute proposal | Finish alignment's source-bound common U-derived relatives and production-context correctness contract; price the actual A/F shapes before proposing embedding/training/decoding. | Separate compute authority is required. Proposed 1.5/4.3/14 cumulative GPU-hour ceilings are extrapolated caps, not measured throughput or permission. Latent A-U and A-F lower95>0 on 428; frozen150 futility net<=0 stops; all436 decoded lower95>0 at both retained128/512. No full oracle-gap fraction without C; no independent outer claim after dev selection. |
+| 5 / lead, preserved original FCP obligation | Prepare a source-bound export-numerics amendment and exact paired transfer plan from the existing v3 cache; retain selected-recipe replacement/addition versus fresh W1. | Cross-run BF16/atomic amplification is an inference. Do not relax tolerance from CPU reasoning alone. A separately authorized base-vs-base/wrapper diagnostic must discriminate it, followed by priced exports/nested readouts. No transfer quality exists; 1.25M cached molecules are preparation. |
+| 6 / lead, comparator design | Finish clean DiffMS/FRIGID-style runtime/data/representation contracts after alignment implementation; preserve native-frequency and CASMI harmonized rankings, validity, novelty, reach and cost separately. | No released prohibited-source weights. Clean allowed-data retraining, spectrum adapter, sampler parity and common independent scoring are substantive dependencies. No claim that scaffold tests compare method quality. |
+| 7 / lead, broader scorer/search mechanisms | Use R1–R5 below and the [shared-action plan](shared-actions-plan.md) for richer intensity/assignment evidence, analog localization and graph repair. | Choose one distinguishing contrast only after its support, matched controls, source exclusions, independent rescoring and whole-chain costs are bound. Do not start an architecture suite because recent pooled effects were small. |
+
+Shared chemical state/action learning remains the overall architectural direction, as explicitly requested
+in the original October 9 user discussion. Alignment and FCP are finite evidence-producing contrasts,
+not a replacement for that ambition; subsequent priorities must change when their evidence warrants it.
+The shared-action matrix retains P0–P5, M0/M1/M2, joint-process and F1/F0 feedback controls,
+including uncoupled explanation exchange and completion/diffusion plus forward repair alternatives.
+
+Mined8x Phase2a remains **positive but inconclusive, no adoption**. Its frozen gate failed; Phase2b is
+not authorized and more identical jitter fits cannot resolve the population uncertainty. Packed
+inverse and fixed-state acquisition results constrain their tested recipes, not all inverse or
+acquisition reasoning. New engineering goes in a local gitignored worktree; integrate only reviewed
+owned paths, preserving the mixed tree and immutable packets. Publication/integration is a separate
+track: [PR #1](https://github.com/CarsonBurke/casmi/pull/1) remains open at `c5f1718`, mergeable when
+checked; this plan neither broadens nor merges it, nor pushes the four unrelated local ancestors.
+
+## Compact evidence register
+
+Entries marked **artifact** were inspected in saved outputs; **record** preserves the original scoped
+observation without claiming a fresh recomputation. Source/config hashes absent from a historical
+report stay unknown; do not infer a frozen provenance contract from a directory name. The alignment
+[source registry](history/measured-alignment-contract-2026-10-14/sources.json) binds checkpoints and
+482 source copies; the [selection registry](history/measured-alignment-contract-2026-10-14/selection.json)
+binds populations/operators. Peak recovery records every input hash in its report. Original intent
+and source mappings are in the recovery register (**local archive:** `../data/tmp/holistic_directions_20261015/source_recovery.json`);
+the historical ledger records earlier mappings. This is a substantial recovery, not a claim that every child-only idea has been exhaustively inspected.
+
+| Direction / evidence | Actual comparator, population and observation | Selection, confounds, decision |
+|---|---|---|
+| Guided C3 edits, incorporated (**record**, chain log (**local archive:** `../data/tmp/guided/val2_pool.log`), ABLATIONS “Spectrum-guided C3 generation”) | Original `eval_v2` readout vs `eval_v2g` guided pool; bag8 .5225→.5406, +.018, 90% approximately [.000,.034]; C3 recall np .866→.990, pub .624→.766. | C2 displacement; historical upstream stage1→pool nesting residual. Earlier val1/val2 logs joined the wrong pool and are invalid. Already in W1, not new pending uplift. W8 reachability (**local archive:** `../data/tmp/v10_gen/RESULTS.txt`) records weighted C3 presence .770, MRR .283, conditional .367; these are guided-pool diagnostics, not v13. Two-edit extension was rejected on bounds/cost. |
+| Forward per-peak readout, incorporated (**record**, ABLATIONS “Forward per-peak readout”) | Same density dump/shortlist/folds/weights; stage2 8-fit mean .5109→.5217. Single fit +.0115 [.0029,.0207], NP standalone .230→.296. | Single-fit and fit-mean quantities differ. Nested audit .5410→.5418 within about .004; guided upstream dependence remains. LB .458 vs prior .466 did not resolve expected-value ordering. |
+| Mined8x stage2 (**artifact**, 16 fit arrays/logs (**local archive:** `../data/tmp/p2_mined8x/s2_jitter/`), protocol (**local archive:** `history/rl-lens-plan-2026-10-12.md`)) | Bag8 control .5183→arm .5295, +.0112, 90% [-.0007,.0242], P .937. C2 +.0058 / C3 +.0056 mean-fit points; C1 -.0015 consistently. | Matched stage1 refit tied (-.0003); old +.011 comparator was stale. Frozen chain gate failed; query uncertainty distinct from jitter. Retain hypothesis, no2b. |
+| NP intensity weighting (**artifact**, original (**local archive:** `../data/tmp/audit_forward/weight_variants.parquet`), new reproduction (**local archive:** `../data/tmp/holistic_directions_20261015/peak_weight/report.json`)) | Truth-present same-formula np236: I^.5 RR .25118→I^.65 .28638; top32 .28860. Cached midpoint-tie RR25 gains +.03594 / +.03795, with 73/25 and72/32 improved/worse queries. Pub1257 loses .00849/.00476 RR25; e180516 about ties. | 16 variants screened on these NP queries; gate-free median-noise proxy, unweighted, historical candidate identity/tie treatment. Not official MRR25 or current W1. Exact reproduction and missing-density binding stop are new CPU results. |
+| Learned v13 proposal complementarity (**artifact reproduction**, baseline bindings (**local archive:** `../data/tmp/v13/baseline_full_v1/bindings.json`), ABLATIONS “409/682”) | First409 retained qids in benchmark order (**local archive:** `../data/tmp/v13/execution_root_v4/bench/b1.parquet`): learned shards (**local archive:** `../data/tmp/v13/baseline_full_v1/b1_generation/b1/`) versus edit reach (**local archive:** `../data/tmp/v13/execution_root_v4/bench/baseline_reach.parquet`) reproduce learned93, larger unranked edits197, both60, learned-only33; np0/59 new-to-edit versus pub33/350. At retained128/512 learned75/93, learned-only25/33. | Unequal budgets, partial ordered population; no completed ranking/full-chain report. Decoder selected EMA12288 (SHA `cd5fa83e…`), trained33542; inverse `844936b4…`, pool `db1e8572…` in bindings. 444 retained shards now are not a fresh444 result. User stopped continuation. |
+| Measured vs clean conditioning (**artifact reproduction**, paired readouts (**local archive:** `../data/tmp/v13/execution_root_v4/development_generation_best_12288/shards/`), recipe (**local archive:** `../data/tmp/v13/execution_root_v4/development_generation_best_12288/recipe.json`)) | Retained83 dev identities, known formula/no relatives/256draws+beam32: measured8 vs clean30 hits@128. | Not full436, production context, first-three aggregate, or causal proof of corruption mismatch. Synthetic residual transplantation geometrically cleaner in CPU simulation; covariance matters. Motivates alignment, not tangent transport adoption. |
+| Alignment preparation/contract (**artifact**, preparation (**local archive:** `../data/tmp/intellectual_execution_20261012/measured_alignment_v1/prepared/manifest.json`), source/selection registries above) | 260,145 identities /1,845,775 acquisitions; gate436/428 supported, selection464/458 supported. No paired training embeddings or fitted A/F. | Instrument/chemistry aliased; adapter dev inverse-exposed. Counts are preparation, not quality. Cap/validation-neighbor spelling closure, A/F/sampler/trainer wiring, new relatives and CUDA certificate unfinished. |
+| FCP standalone/transfer (**artifact**, dev comparison (**local archive:** `../data/tmp/fcp/development_comparison/comparison.json`), v3 state (**local archive:** `../data/tmp/fcp_transfer_v3/execution.json`)) | Selected-dev macro MRR25 .243608→.240674, -.002934, 90%[-.026234,.020767]. Interim equal-prefix query .2377 vs ctl .2274 was encouraging, then later selected comparison did not establish gain. | Both culled, unequal exposure. User specifically required stage2 even if dev gate failed. Transfer stopped at13562 parity; no quality fits. Preserve original transfer obligation, no automatic retry. |
+| Packed inverse alternatives (**artifact**, report (**local archive:** `../data/tmp/inverse_architecture_packed_resume_v2/development_report.json`)) | Both trained7182 updates; selected ctl7182 vs arm6156; +.003777 macro, 90%[-.023345,.030313], NP-.024986 /pub+.032541; cost1.196x. | Selected development, no clean continuation gate. Initial OOM was repaired; not current blocker or all-generation verdict. Stop this recipe. |
+| Acquisition fixed-state fusion (**artifact**, stack (**local archive:** `../data/tmp/acq_redesign/fitoof/stack.json`), cost redesign (**local archive:** `history/acquisition-readout-redesign-2026-10-14.md`)) | 1573 dev+outer queries, conditional-logit OOF on W1; primary summaries-minus-known -.0034 [-.0068,-.0005]. Pooled marginal variants' intervals span0; dev gains reverse outer. | Does not test upstream information recovery or nonlinear retrained production ranker. Set precision/offset and matched-arm incompletion constrain interpretation. fit5 held; no unchanged continuation. |
+| Edit/site prior (**artifact/record**, bag4 (**local archive:** `../data/tmp/v10_edit/summary_bag4.json`), novel slots (**local archive:** `../data/tmp/v10_edit/controls/novel_slots_report.json`)) | Full W1 fixed historical posterior mean individual-fit gain+.002974; C3 conditional .36688→.41480 (+.04793), known-class regressions; bag4 approximately0. Frozen-slot control reduces conditional gain to+.01217. | Strong local C3 result does not imply global improvement; composition/OOF selection matter. Rejected by extension gate; do not reopen from conditional headline. |
+| Critic/novelty/analog complements (**record**, [history index](history/README.md), ABLATIONS v9_d, W6 and analog kernel) | v9_d standalone+.045 SE.022, fused+.0067 SE.0084; novelty below stronger-control bar; analog apparent+.010 concentrated in qid2432. | Keep realism training insight, no fresh production adoption. Nested stacking, untouched NP and concentration checks required; existing priors/analog information already overlap W1. |
+
+## Preserved directions and choices
+
+- **Scoring chemistry:** retain alternative assignments, fragment-conditioned atom weighting, richer
+  mixture-compatible intensity and explicit detection/censoring as distinct mechanisms. Shared masses
+  make assignment relations plausible; sparse graph correspondences need matched shuffled-edge and
+  local-descriptor/capacity controls. Wider cut/H-shift reach alone failed; that does not settle relational
+  evidence. Inverse priorities (**local archive:** `history/inverse-architecture-critique-plan.md`) 3–4 (atom weighting,
+  peak/CE information) remain distinguishable from the completed packed recipe and fixed-state readout.
+  The original audit found3,786/14,819 support-disagreement peaks outside strongest64, motivating an
+  equal-token diverse-peak contrast; energy-set embedding was deferred because6,559 audited spectra
+  had no distinct energy sets sharing mean/range, not because such ambiguity is impossible elsewhere.
+- **Generation/search:** spectrum-guided graph evolution beyond fixed edits, analog modification-site
+  localization from peak shifts, selective subgraph repair and charge-aware rearrangement remain
+  hypotheses. Preserve [original report](../reports/Unexplored%20CASMI%20score%20improvements.md) and
+  [generation notes](../research_notes/Unexplored%20CASMI%20score%20improvements/generation.md).
+  Compare fixed operators, unguided and explanation-guided search at matched total cost; track novel
+  metric keys, independent rescoring and C1/C2 displacement. Optimized scorer values alone are unsafe evidence.
+- **Conditioning alternatives:** direct residual A then matched formula correction F is the current
+  narrower contrast. Power-spherical multimodal proposal remains an untrained uncertainty prototype;
+  direct spectral tokens, tangent transport, context/retrieval policy and clean-condition oracle C
+  remain alternatives. No automatic cross-fitting from a residual-gap diagnostic. A mixture density
+  objective or latent cosine alone cannot select a useful generator.
+- **Coupling and transfer:** preserve R1–R5 and [shared actions](shared-actions-plan.md); negative
+  transfer in old joint models does not forbid partial sharing or exchanging explanations. Simulation
+  needs truth-excluded/transfer controls, especially C2 answer exposure and C3 prior exclusions.
+  Analog localization is cheaper than a full graph-search model, not a measured uplift forecast.
+- **Closed as tested:** unchanged B1/training continuation; edit/site prior extension; RL2b after failed
+  gate; identical acquisition continuation; FiLM centring; new reach-only penalties. Sum/mean preserves
+  direct within-query ordering but can change learned raw/gap/formula features: do not reuse the old
+  stronger invariance claim. Programmatic versus learned MetFrag and GLACIER capability comparisons remain open; like clean
+  DiffMS and FRIGID comparisons, they require eligible data and runtime contracts.
+
+## Longer-term mechanisms
 
 Working priority: shared chemical state/action learning connecting forward prediction, inverse
 explanations and structure construction (R1–R3). [Architecture and run matrix](shared-actions-plan.md).
@@ -32,7 +159,13 @@ encoders and exchange explanations. Scalar agreement alone is insufficient.
 
 ## R2. Joint fragmentation explanations across measurements
 
-**Next isolated test (proposed, not run):** [fragment-conditioned pooling protocol](history/fragment-conditioned-pooling-plan.md).
+**Selected-recipe evidence:** development query-minus-control macro MRR@25 is −0.002934,
+with diagnostic90% interval [−0.026234,+0.020767]. Both arms were culled at unequal exposure.
+The original stage2 transfer obligation remains; the v3 cache is complete but export gate13562
+failed BF16 parity. No transfer launch follows automatically. See the local archive protocol
+`docs/history/fcp-transfer-2026-10-12.md` and preserved development comparison.
+The [fragment-conditioned pooling protocol](history/fragment-conditioned-pooling-plan.md) tested:
+
 Replace shared atom-only attention weights with chemistry-dependent fragment queries while retaining
 support, mean/complement/boundary features and the spectral objective. Compare fresh matched training
 with ranking-aligned checkpoint selection; remove direct mean summaries only in a later ablation.
