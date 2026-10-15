@@ -8,6 +8,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from casmi.inverse.job_names import experiment_name
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -23,6 +25,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--out', type=Path, default=ROOT / 'data/tmp/inverse_architecture')
     ap.add_argument('--tested-snapshot', type=Path)
+    ap.add_argument('--experiment-name', type=experiment_name, default='inverse-alternatives',
+                    help='readable queue label, e.g. inverse-packed; exact identity is recorded separately')
     args = ap.parse_args()
     out = args.out.resolve()
     gate = json.loads((out / 'feasibility.json').read_text())
@@ -118,6 +122,7 @@ def main():
               for folder in ('src', 'scripts', 'configs') for p in sorted((snapshot / folder).rglob('*'))
               if p.is_file()}
     experiment = {'id': 'inverse-alternatives-' + hashlib.sha256(json.dumps(source, sort_keys=True).encode()).hexdigest()[:16],
+                  'name': args.experiment_name,
                   'snapshot_root': str(snapshot), 'python': str(ROOT / '.venv/bin/python'),
                   'source_hashes': source, 'protocol_sha256': digest(protocol), 'arms': arms,
                   'common_init_sha256': digest(out / 'common_init.pt'),

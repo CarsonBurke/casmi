@@ -21,6 +21,7 @@ import numpy as np
 import polars as pl
 
 from casmi.config import apply_overrides
+from casmi.inverse.job_names import experiment_name
 from casmi.inverse.provenance import checkpoint_storage_gate, file_digest, verify_data_inputs
 from casmi.inverse.train import InverseTrainConfig
 
@@ -287,6 +288,8 @@ def realized_training_cost(journal: dict, states: dict) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, default=ROOT / 'data/tmp/inverse_architecture')
+    parser.add_argument('--experiment-name', type=experiment_name, default='inverse-alternatives',
+                        help='readable queue label, e.g. inverse-packed; pinned in this experiment journal')
     parser.add_argument('--audit-job', type=int, default=12594)
     parser.add_argument('--capacity-job', type=int, default=12595)
     parser.add_argument('--correctness-job', type=int, default=12585)
@@ -322,6 +325,9 @@ def main() -> None:
         raise SystemExit('this experiment already has an active coordinator') from None
     state_path = out / 'run_state.json'
     state = read(state_path) if state_path.exists() else {'jobs': {}, 'version': 1}
+    if state.get('experiment_name', args.experiment_name) != args.experiment_name:
+        raise ValueError('restart experiment name differs from journal')
+    state['experiment_name'] = args.experiment_name
     prerequisites = {'audit': args.audit_job, 'capacity': args.capacity_job,
                      'correctness': args.correctness_job, 'captured_step': args.captured_step_job}
     if state.get('prerequisites', prerequisites) != prerequisites:
@@ -348,7 +354,7 @@ def main() -> None:
 
     def queued(name, command, snapshot):
         if name not in state['jobs']:
-            submission = subprocess.run(['mlq', 'submit', '--json', '--name', f'casmi-inverse-architecture-{identity}-{name}',
+            submission = subprocess.run(['mlq', 'submit', '--json', '--name', f'casmi-{args.experiment_name}-{name}',
                 '--idempotency-key', f'inverse-architecture:{identity}:{name}', '--max-parallel-runs', '1',
                 '--time-limit', '2m' if name.startswith('profile-') else '29m',
                 '--cwd', str(snapshot), '--env', f'PYTHONPATH={snapshot / "src"}',
@@ -473,7 +479,7 @@ def main() -> None:
         env = os.environ | {'PYTHONPATH': str(snapshot / 'src'), 'POLARS_MAX_THREADS': '8', 'OMP_NUM_THREADS': '4'}
         if not (out / 'experiment.json').exists():
             queued("freeze", ["scripts/inverse_architecture/freeze.py", "--out", str(out),
-                              "--tested-snapshot", str(snapshot)], snapshot)
+                              "--tested-snapshot", str(snapshot), "--experiment-name", args.experiment_name], snapshot)
         experiment = read(out / 'experiment.json')
         if experiment['feasibility_sha256'] != file_digest(out / 'feasibility.json'):
             raise ValueError('training experiment bound to different feasibility')

@@ -32,32 +32,63 @@ launched or queue state changed for this task.
 
 ## Source change and audit
 
-`scripts/inverse_architecture/execute.py` now labels future submissions
-`casmi-{experiment.id}-{arm}-s{session}`. For the currently observed identity the
-format would be `casmi-inverse-alternatives-5fd675342d6098f5-control-s1`.
-The descriptive `inverse-alternatives` prefix and exact existing source identity
-come from `freeze.py`; no identity is guessed from `code_snapshot` or its parents.
+The initial commit `7713e29` put the exact experiment hash before arm/session.
+That met uniqueness but obscured the information needed in the job viewer. The
+follow-up corrects the underlying separation: readable experiment labels belong
+in display names; exact execution identity belongs in idempotency and provenance.
 
-`scripts/inverse_architecture/run.py` labels pre-freeze and report stages
-`casmi-inverse-architecture-{identity}-{stage}`, using the same existing
-16-character output-directory identity as its idempotency key. This covers
-frozen-correctness, profile arms, freeze and development-report stages before
-an experiment manifest necessarily exists.
+For a **future packed experiment**, pass `--experiment-name inverse-packed` to
+`scripts/inverse_architecture/run.py`. It pins that label in the coordinator
+journal, rejects label drift on restart, forwards it to `freeze.py`, and uses
+`casmi-inverse-packed-{stage}` for pre-freeze and report stages. A future custom
+controller invoking `freeze.py` directly must pass the same flag there. The
+generic contrast defaults to `inverse-alternatives`; no packed mechanism is
+inferred from a snapshot directory. Lowercase kebab-case labels are validated,
+not silently sanitized.
 
-Only these two submission expressions change. Names do not affect idempotency
-keys, journal counts, pending-job reuse, commands, environments, paths or budgets.
+`freeze.py` stores the readable label as `experiment.name`, separate from its
+unchanged exact `experiment.id` derivation. `execute.py` labels future jobs
+`casmi-{experiment.name}-{arm}-s{session}`. It rejects unnamed manifests with a
+clear message to make a new named freeze, without rewriting existing metadata
+or creating a submission journal. Existing snapshots keep their old executor.
+
+| Submission | Initial patch label | Revised packed label |
+| --- | --- | --- |
+| Control session 1 | `casmi-inverse-alternatives-5fd675342d6098f5-control-s1` | `casmi-inverse-packed-control-s1` |
+| Alternatives session 1 | `casmi-inverse-alternatives-5fd675342d6098f5-alternatives-s1` | `casmi-inverse-packed-alternatives-s1` |
+| Alternatives profile | `casmi-inverse-architecture-<directory-id>-profile-alternatives` | `casmi-inverse-packed-profile-alternatives` |
+
+Viewer evidence: inspected current source in the separate cosmicbar repository,
+`src/bin/cosmicbar-mlq.rs`, constants at lines 31–37 and `elide` at line 178.
+Popup names are limited to 44 characters; bar names to 26. Elision retains
+`limit - 1` characters followed by an ellipsis. The two initial training labels
+(54/59 characters) both become
+`casmi-inverse-alternatives-5fd675342d6098f5…` in the popup, hiding the arm.
+The revised 31/36-character labels fit the popup in full. In the narrower bar
+they become `casmi-inverse-packed-cont…` and `casmi-inverse-packed-alte…`;
+the session suffix still needs the popup. This establishes current source
+behavior, not the version installed or a direct observation of the user's screen.
+No viewer changes or desktop operations were made.
+
+Idempotency keys, exact identity derivation, journal counts, pending-job reuse,
+worker commands, environments, paths and budgets are unchanged. The freeze
+orchestration command now carries the readable-name flag and the coordinator
+journal/experiment manifest record that name explicitly.
 The other inverse submitters were audited: `acquisition_pipeline.py` uses
 `acquisition-{stage}` and the separate owner has an untracked `bounded_run.py`
 using `inverse-fast-v3-{stage}`. The packed controller's frozen local derivative
 uses `inverse-packed-v1-{stage}`. Those separate/frozen flows were left to their
 owner; no broad renaming was done.
 
-CPU validation: 22 tests pass in `tests/test_inverse_job_names.py` and
+CPU validation: 40 tests pass in `tests/test_inverse_job_names.py` and
 `tests/test_inverse_driver.py`, independently reproduced by the native reviewer.
 CUDA was hidden; OMP and Polars each used one thread. Tests intercept every
 subprocess boundary, check labels and unchanged scheduling/worker arguments,
-verify frozen fixture bytes, and resume a pending generically named job without
-resubmission. Ruff passes on both test files; `git diff --check` passes.
+verify frozen fixture bytes, reject invalid labels and restart name drift,
+preserve unnamed manifests, and resume a pending generically named job without
+resubmission. Readable labels are tested independently of the exact experiment
+hash; changing the hash changes idempotency while preserving human-readable
+labels. Ruff passes on the helper and both test files; `git diff --check` passes.
 
 ## Packed inverse evidence recovered
 

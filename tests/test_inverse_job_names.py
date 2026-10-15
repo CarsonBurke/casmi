@@ -7,6 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from casmi.inverse.job_names import experiment_name
+
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
     "inverse_execute", ROOT / "scripts/inverse_architecture/execute.py"
@@ -33,6 +35,7 @@ def experiment(tmp_path, monkeypatch):
         arms.append({"name": name, "run_dir": str(run), "config": str(snapshot / f"{name}.json")})
     value = {
         "id": "inverse-alternatives-5fd675342d6098f5",
+        "name": "inverse-packed",
         "snapshot_root": str(snapshot),
         "python": "/frozen/python",
         "arms": arms,
@@ -53,11 +56,13 @@ def experiment(tmp_path, monkeypatch):
 @pytest.mark.parametrize("arm_index", [0, 1])
 @pytest.mark.parametrize("prior_sessions", [0, 2])
 @pytest.mark.parametrize("identity", ["5fd675342d6098f5", "1111111111111111"])
+@pytest.mark.parametrize("label", ["inverse-packed", "inverse-alternatives"])
 def test_training_submission_identifies_experiment_arm_and_next_session(
-    experiment, monkeypatch, arm_index, prior_sessions, identity
+    experiment, monkeypatch, arm_index, prior_sessions, identity, label
 ):
     path, value, frozen = experiment
     value["id"] = f"inverse-alternatives-{identity}"
+    value["name"] = label
     execute.write_json(path, value)
     frozen.append(path)
     before = {p: p.read_bytes() for p in frozen}
@@ -89,7 +94,7 @@ def test_training_submission_identifies_experiment_arm_and_next_session(
     [command] = submitted
     session = prior_sessions + 1
     assert command[command.index("--name") + 1] == (
-        f"casmi-inverse-alternatives-{identity}-{arm['name']}-s{session}"
+        f"casmi-{label}-{arm['name']}-s{session}"
     )
     assert command[command.index("--idempotency-key") + 1] == f"{value['id']}:{arm['name']}:{session}"
     assert command[command.index("--cwd") + 1] == value["snapshot_root"]
@@ -123,3 +128,20 @@ def test_resume_follows_existing_generic_named_job_without_resubmission(experime
     assert followed == [13588]
     [resumed] = execute.read_json(journal_path)["jobs"]
     assert resumed == entry | {"exit_code": 0, "terminal": {"state": "succeeded"}}
+
+
+@pytest.mark.parametrize("invalid", ["", " ", "Inverse-packed", "inverse_packed", "a/b", "a--b", "a-", "-a"])
+def test_invalid_readable_name_is_rejected_without_sanitizing(invalid):
+    with pytest.raises(ValueError, match="experiment name"):
+        experiment_name(invalid)
+
+
+def test_unnamed_manifest_is_preserved_without_creating_submission_journal(experiment):
+    path, value, _ = experiment
+    del value['name']
+    execute.write_json(path, value)
+    original = path.read_bytes()
+    with pytest.raises(SystemExit, match="new named freeze"):
+        execute.main()
+    assert path.read_bytes() == original
+    assert not (path.parent / 'training_jobs.json').exists()
