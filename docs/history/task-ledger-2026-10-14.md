@@ -448,3 +448,21 @@ held, priority 0, zero attempts. No queue, priority, supervisor, watcher or arti
 mutation was performed. W1 remains the recorded reference; the packed continuation
 gate remains failed, FCP transfer remains unfinished, B1 remains stopped, and no
 new leaderboard improvement is established.
+
+### Completed local integration verification
+
+Main was fast-forwarded to `a7f5b078cd421dd73c2d9ff82a662942997cfa0e`, containing
+the three reviewed integration commits above and the exact contract follow-up.
+All 73 unrelated dirty/untracked file hashes remain identical to the before
+manifest. The original untracked ledger survives as an exact prefix of the
+integrated ledger and as a backup; the original proposed protocol bytes are
+unchanged. The integration worktree is clean. Nothing was pushed.
+
+The same focused 40 CPU tests also pass **on integrated main with its preserved
+mixed source** (7.33 s, CUDA hidden and OMP/Polars limited to one thread). This
+second check covers the actual mixed checkout rather than merely repeating the
+isolated-branch check. The integrated commit-range whitespace check passes.
+Independent source/integration and methodological reviews found no actionable
+remaining issue in the analytical packet; they did not validate a model runtime.
+The exact final HEAD is the commit containing this completion entry; the local
+machine-readable result is `data/tmp/holistic_integration_20261014/integration_result.json`.
