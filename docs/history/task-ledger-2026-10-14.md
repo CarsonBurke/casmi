@@ -466,3 +466,40 @@ Independent source/integration and methodological reviews found no actionable
 remaining issue in the analytical packet; they did not validate a model runtime.
 The exact final HEAD is the commit containing this completion entry; the local
 machine-readable result is `data/tmp/holistic_integration_20261014/integration_result.json`.
+
+### Watcher authority follow-through: preserve the finite original scope
+
+The coordinator clarified that verified-owned, purposeless helper-only cleanup is
+allowed; stopping was not requested. Saved original lead source establishes:
+
+- `/home/marvin/.local/share/cagents/accounts/claude/d67d88ca-dded-45f9-882c-fd5d96064159/projects/-home-marvin-Documents-repositories-casmi/a9e5983c-de89-40a8-9520-58c95e120bdc.jsonl`,
+  attachment line 1330, 22:59:40.820 UTC: user "Also dropping your run priority to be neutral".
+  Attachment line 1396, 23:01:13.738 UTC: "that includes current runs, drop prio to neutral".
+  Lines 1414/1429/1457 record packed-job neutralization, script creation and the
+  successful 12-hour scope launch at 23:02:31.424 UTC. Twelve hours gives
+  11:02:31 UTC the following day, not 04:02:31 UTC.
+- Saved replacement source
+  `/home/marvin/.claude/projects/-home-marvin-Documents-repositories-casmi/39494bde-eb15-405c-acbf-5df5e27b84c0.jsonl`,
+  user lines 902 and 1280, explicitly preserves the same deadline, including
+  **after** fit-5 was held and its supervisor exited. This is not authority scoped
+  solely to the acquisition comparison. The later packed neutralizations agree
+  with that broader implementation, but observed actions alone are not authority.
+
+The helper belongs to the lead's handoff lineage, not the inverse supervisor or
+another project's service. Exactly one matching helper was observed: PID 945620
+in `casmi-neutral-priority-handoff.service`. Its script SHA256 remains
+`78ac88fc67b1ccc2643fd1737df03fea305853c7c959598af1aa99d4ea8a301b`.
+The actual predicate is queued/held, positive priority, cwd **string prefix**
+`/home/marvin/Documents/repositories/casmi`; there is no experiment-ID or completion
+test. Running jobs are not touched. The service has no finite systemd runtime
+limit; Python's monotonic duration supplies the end condition, with normal
+ten-second polling sleep. No guarantee of a wall-clock exact-second exit is made.
+
+**Decision: leave the existing helper until its original deadline.** Current held
+jobs at priority zero give it no immediate matching action, but do not establish
+that the explicitly preserved, finite neutral-priority safeguard is purposeless.
+Independent native source review reached the same conclusion. No helper stop,
+extension, replacement, new monitor, queue mutation or supervisor change occurred.
+Both 13576 and 11343 were rechecked held, priority 0, zero attempts. This decision
+does not authorize new work or extend the watcher beyond 11:02:31 UTC / 04:02:31 PDT
+on Oct 15.
