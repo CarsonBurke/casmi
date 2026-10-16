@@ -300,5 +300,14 @@
     "docs/history/README.md",
     "docs/research.md",
     "docs/history/measured-alignment-cpu-readiness-2026-10-15.json"
-  ]
+  ],
+  "publication": {
+    "pull_request": "https://github.com/CarsonBurke/casmi/pull/4",
+    "base_branch": "research/alignment-observed-spellings",
+    "base_head": "6d610bde302d6912dcb95c72ae20fd4513942a5b",
+    "implementation_head": "7e39f28df36a9e83fe6b48de5159a6e690e111cb",
+    "state_at_check": "OPEN",
+    "mergeable_at_check": "MERGEABLE",
+    "merged": false
+  }
 }

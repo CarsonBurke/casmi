@@ -71,6 +71,9 @@ checked; this plan neither broadens nor merges it, nor pushes the four unrelated
 
 ## CPU integration readiness, October 15 continuation
 
+Published as [PR #4](https://github.com/CarsonBurke/casmi/pull/4), stacked on unchanged PR #3
+`6d610bd`. All four PRs were open and mergeable at the publication check; none was merged.
+
 The [source-bound receipt](history/measured-alignment-cpu-readiness-2026-10-15.json) records the
 exact new packet, runtime source inventory, recipe, U input and census hashes, tests and reviewed
 coverage. This is a wiring result, not model-quality evidence. Historical packets remain immutable.
