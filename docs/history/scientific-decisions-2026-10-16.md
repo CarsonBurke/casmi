@@ -74,6 +74,19 @@ structured proposal/repair. A truth-likelihood increase alone cannot choose that
 Otherwise prioritize a transferable measured-spectrum
 interface and scaffold-aware prior. Neither branch justifies more identical draws.
 
+The subsequent saved-string audit narrows this proposed inference: U/A/F each reached four truth
+identities, but emitted the exact canonical target spelling on zero/one/one queries. Across those
+four identities,28 additional observed truth spellings survive first-EOS deduplication. Low
+canonical-string likelihood therefore cannot establish missing chemistry. The prepared sibling
+spelling-control request specifies those observed strings under every arm/context, excluding them from
+wrong-rival margins. Its canonical-versus-observed gaps diagnose spelling sensitivity only; selection
+from successful generations prevents extrapolating those gaps to the seven unreached identities.
+Neither a sum over this selected panel nor its best spelling estimates full identity probability.
+The [continuation receipt](scientific-continuation-2026-10-16.json) binds this unscored packet and
+the executable compiled consumer. It schedules144 shared encoder memories and30 length-packed
+decoder batches for1,818 sequence comparisons, rather than encoding every string independently.
+These are operation counts; CUDA compilation, numerical agreement and wall-clock cost remain unmeasured.
+
 The ambitious construction direction remains spectrum-guided graph repair/assembly: preserve several
 formula and fragment-assignment hypotheses, propose connectivity changes beyond fixed edits, and
 use an independently trained scorer to test new metric-key support. Compare against unguided edits

@@ -53,6 +53,17 @@ and keeps cached/full-forward numerical equivalence unproven. No model execution
 packets and code. `scripts/experiments/prepare_rival_expansion.py` reproduces the new expansion
 inputs without normalizing into or modifying the original cache. Combined56 focused CPU tests pass.
 
+Continuation: `scripts/experiments/normalize_rival_requests.py` now implements isolated, source-bound
+normalization with explicit partial/pricing status and recovery arguments. No full normalization ran.
+`scripts/v13/score_likelihood_diagnostic.py` implements compiled teacher forcing, sharing each
+query/arm/context encoder memory across strings. Its named full-forward reference remains available;
+neither path has been executed on CUDA. A separate frozen schema2 packet adds28 observed truth-spelling
+controls:303 strings,1,818 comparisons,87,180 active predictions, planned144 memories/4 encoder batches
+and30 decoder batches. Controls never enter wrong-rival margins or imply identity probability.
+[Continuation receipt](history/scientific-continuation-2026-10-16.json) records96 CPU/mock passes in
+the mixed checkout,95 passes/one local-artifact skip from committed-source archive, and separate
+actual-packet metadata validation. Independent reviews approved; original packets remain unchanged.
+
 **Latest measured decisions:** the standalone forward blend's .325763 RR25 did not translate into
 the predicted +.01–.025 incremental gain inside a ranker. Two matched600-round fits gave .475262→
 .480885 (+.005622) on243 reserved fold1 queries, with NP+.060646/Pub−.012202 and3rescues/3losses.
