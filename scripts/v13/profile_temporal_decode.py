@@ -51,7 +51,7 @@ def verify_imports(root, bindings):
             continue
         path = Path(filename).resolve()
         if not path.is_relative_to(root) or bindings.get(str(path.relative_to(root))) != digest(path):
-            raise ValueError(f'unbound runtime import: {name}')
+            raise ValueError(f'unbound runtime import: {name}; actual file={path}; frozen root={root}')
 
 
 def selected_queries(statuses):
@@ -70,7 +70,12 @@ def main():
     p.add_argument('--draws', type=int, default=128)
     p.add_argument('--beam-width', type=int, default=32)
     p.add_argument('--chunk', type=int, default=8)
+    p.add_argument('--preflight-only', action='store_true',
+                   help='verify frozen imports and input bindings without CUDA/model execution')
     args = p.parse_args()
+    for name, value in vars(args).items():
+        if isinstance(value, Path):
+            setattr(args, name, value.resolve())
     if args.draws < 1 or args.beam_width < 1 or args.chunk <= 1 or len(set(args.arms)) != len(args.arms):
         p.error('positive budgets, experimental chunk >1 and distinct arms required')
     args.out.mkdir(parents=True, exist_ok=False)
@@ -100,8 +105,6 @@ def main():
         from casmi.denovo.sample import DecodeResult, GeneratorCondition, beam_decode, sample_decode
         from casmi.denovo.tokens import heavy_counts
 
-        if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported(including_emulation=False):
-            raise ValueError('queued native BF16 CUDA required')
         bindings, source_manifest_sha = bound_json(args.source_manifest)
         verify_files(args.source_root, bindings)
         verify_imports(args.source_root, bindings)
@@ -145,6 +148,17 @@ def main():
         positions = {int(qid): i for i, qid in enumerate(conditions['qid'])}
         if len(positions) != len(conditions['qid']):
             raise ValueError('duplicate production condition query IDs')
+        if args.preflight_only:
+            verify_files(args.source_root, bindings)
+            verify_imports(args.source_root, bindings)
+            if any(digest(Path(path)) != expected for path, expected in report['inputs'].items()):
+                raise ValueError('input bytes changed during preflight')
+            report['status'] = 'passed_source_input_preflight_only'
+            report['wall_seconds'] = time.monotonic() - began
+            persist()
+            return
+        if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported(including_emulation=False):
+            raise ValueError('queued native BF16 CUDA required')
         torch.set_float32_matmul_precision('high')
         model, vocab, _ = load_generator(args.checkpoint, args.corpus)
         torch.cuda.reset_peak_memory_stats()

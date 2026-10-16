@@ -1,6 +1,6 @@
 # Research bets and execution plan
 
-Canonical scientific plan, reconciled 2026-10-15. This page owns current priorities;
+Canonical scientific plan, reconciled 2026-10-16. This page owns current priorities;
 [ABLATIONS](../ABLATIONS.md) owns measurements and [validation](validation.md) owns evaluation semantics.
 Dated protocols and the [October 14 ledger](history/task-ledger-2026-10-14.md) remain historical evidence,
 not live execution instructions. The goal remains useful candidate support and final CASMI MRR,
@@ -23,9 +23,10 @@ check integration and provenance. Unrelated dirty files retain their original by
 
 The user stopped unchanged B1 and asked to move to useful next methods and eventually compare DiffMS.
 That stop covers B1 rescoring/full-chain/deployment continuation, not just sampling. Preserve all
-444 partial shards and `stop_requested.json`. No new GPU/model runs, held-job release, scheduling
-changes, services or automatic supervisors are authorized by this plan. The five holds, including
-Casmi `11343` and `13576`, remain. The October15 receipt reported an unrelated `v2-mutants` job running then; October16 queue inventory has no active leases.
+444 partial shards and `stop_requested.json`. The October16 authorization permits the new scoped
+experiments below; it does not permit B1 continuation, held-job release, scheduler/service changes
+or automatic supervisors. The five existing holds, including Casmi `11343` and `13576`, remain.
+Earlier queue inventories are point-in-time receipts, not descriptions of current admission.
 
 The best *recorded submitted* reference is W1, public score 0.484 on October 9; this is not a fresh
 leaderboard observation. Guided edits and forward readout gains are already incorporated. Neither
@@ -56,10 +57,13 @@ workload. [New protocol and predictions](history/ambitious-spectral-repair-2026-
 - **FCP transfer:** complete three-arm engineering13761 passed the prospective numerical policy;
   original13562 failure remains unchanged. Reviewed v4 follow-up is prepared; first full export13772
   awaits shared-queue admission. Initial fresh-W1/control-add/query-add comparison uses45 nested
-  readout fits and15 unperturbed rank fits; no numerical-jitter uncertainty or adoption claim yet.
+  readout fits and15 unperturbed rank fits was overbroad for a first ablation and is deferred.
+  First compare three complete matched exclude-fold0 readouts on that held-out fold, including
+  raw forward scores and rescue/loss pairs. No stage2 or outer-generalization claim follows.
 
 The all436 alignment decode runner landed on30b66d2. Source-frozen correctness13771 gates preparation
-13775 and six explicit finite resumable quality leases13776–81. Budget128draws/beam32 is a complete
+13775 and finite resumable quality lease13776. Unstarted13777–81 were cancelled/skipped on the user's
+fast-ablation correction; inspect the bounded session before allocating more decoding. Budget128draws/beam32 is a complete
 new development objective. Subjective reach-ratio predictions A/U1.5–2, A/F1.15–1.4 are unmeasured;
 all8 unsupported cases remain misses. This population has no identities in the declared NP/pub/e180
 evaluation pools; its available cells are acquisition libraries and e180-containing/other strata.
@@ -67,7 +71,35 @@ evaluation pools; its available cells are acquisition libraries and e180-contain
 Native performance/action/conditioning workers own disjoint files; independent methodology and
 implementation reviewers check exact candidates. Root centralizes execution and measurement records.
 
-## Act now and next, ordered by decision value and dependencies
+## Current decisions and named recipes
+
+| Priority | Baseline and experimental recipe | Next scientific decision |
+|---|---|---|
+| 1 | Frozen v13 decoder with raw `U`, formula-only `F`, and measured spectrum-plus-formula `A`; all436,128draws/beam32. | Complete paired decoded reach after the strong latent repair. Subjective A/U1.5–2 and A/F1.15–1.4 targets are unmeasured. If angular repair fails to improve decoding, test a teacher-forced decoder objective for the adapter rather than multiplying the old generation budget. |
+| 2 | [Fragment–peak model](../configs/action_evidence/relational_v1.json): `relational`, `no-pairwise-bias`, `correspondence-broken`, `structure-only`. | First use a deliberately defined1024-identity hard-rival task and small fixed holdout, shared features and complete matched head fits. The24k/eight-epoch objective is deferred until the mechanism earns expansion. Target+.03–.06 conditional isomer MRR/+.01–.025 full-chain remains a hypothesis. |
+| 3 | Fresh FCP `w1`/`ctl_add`/`query_add`; [intensity control versus uniform addition](../configs/experiments/intensity_views.json). | First compare complete exclude-fold0 heads, heldout forward/readout RR25 and rescue/loss. Defer45 nested fits and ranker grids until signal justifies them. The new gate-free intensity summary has a subjective+.005–.015 conditional RR25 target; it is not a reproduction of the historical NP gain or an LB forecast. |
+| 4 | Shared retrieval landed; temporal `graph_chunk=1` baseline versus experimental `8`. | Require exact CUDA token/score/post-RNG parity and meaningful measured benefit before changing the default. Separate retrieval, preparation, decoding and chemistry costs. Reuse chemistry only for verified exact final representations. |
+| 5 | Clean allowed-data DiffMS comparison contracts. | No clean DiffMS training or quality comparison has occurred. Decide a matched-budget comparison after measured generation readout; retain independent scoring and novelty/reach/cost, without prohibited-source released weights. |
+
+Fast ablations prioritize time to a discriminating result. Reuse frozen features, match controls and
+candidate lists, run one complete fit per contrast, and record learning curves and end-to-end cost.
+Use a small deliberately defined task before expensive population validation; an inspected ordered
+prefix is diagnostic evidence only. Expand when the effect and failure pattern warrant it, rather
+than finishing a validation grid for every idea. Original larger protocols remain immutable.
+
+The all436 decode is a newly declared development objective. It does not silently replace the
+older production128/512 gates. Shared-action learning remains the ambitious direction; the first
+learned discriminator tests explicit fragment–peak correspondence and atom relationships. Its mapped
+relocation priorities are still heuristics, with stereo parents unsupported. No numerical uplift is
+adopted from readiness tests, latent gains, a selected historical recipe or a larger candidate pool.
+
+## Preserved preparation evidence and superseded proposals
+
+The table below records the pre-execution preparation milestones and then-applicable compute boundary.
+The new authorization and current decisions above supersede its execution proposals. In particular,
+the density gap referred to the narrow DETAIL binding: the full historical W1 dump already covered
+the target rows, and the newly completed v2 export now supplies a fresh checkpoint-bound source.
+Original gates, source exclusions and measurement scopes remain historical evidence.
 
 | Priority / owner | Concrete work and current action | Decision / stopping boundary |
 |---|---|---|
@@ -97,11 +129,11 @@ main cannot replace a hash-bound historical runtime.
 | Name | Concrete configuration / entry point | Status and next scientific decision |
 |---|---|---|
 | W1 reference | Existing submitted W1 chain and bound ranker/pool artifacts in the evidence register below | Recorded system reference. No speculative recipe is promoted during consolidation. |
-| Alignment U / A / F | `configs/denovo/measured_alignment.json`; packet-bound `train_alignment --arm A/F`, export and production entry points | U is the unadapted control; A is measured spectrum plus formula; F is formula-only. A/F use the matched twelve-epoch recipe. Select EMA using all eligible calibration acquisitions with equal identity weight; gate436/428 supported remains separate. CPU readiness only. Next evidence needs separately authorized paired exports/fits and actual common U relatives/CUDA certification. |
-| NP weighting alternatives | Historical I^.5 control, I^.65 and top32 candidate recipes; original cached-density evidence below | No production default change. Missing533,179/1,371,319 W1 density rows and PubChem regressions block adoption. Bind complete fixed lists and one development-selected variant before any future nested comparison. |
+| Alignment U / A / F | `configs/denovo/measured_alignment.json`; packet-bound `train_alignment --arm A/F`, export and production entry points | Complete matched12-epoch fits, held-out latent gate and full-shape correctness succeeded. EMA calibration uses all eligible acquisitions with equal identity weight; the436/428 supported development denominator remains separate. Complete the new fast decoded comparison before any production/outer adoption. |
+| NP weighting alternatives | Historical I^.5 control, I^.65 and top32 recipes; new `configs/experiments/intensity_views.json` | The533179 gap was in DETAIL, not the complete W1 dump. Fresh bound v2 density now supports the new p.5-versus-added-p0 arithmetic summary contrast. Missing original gates and historical PubChem regressions still prevent adopting the old selected NP recipe. |
 | Mined8x / RL lens | Preserved stage2 arm/control arrays and frozen RL-lens protocol | +.0112 bag MRR remains uncertain with C1 regression and failed chain gate. No2b or automatic continuation. A new mechanism/control must distinguish query uncertainty and C1 cost. |
 | v13 generator / B1 | Main generator implementation, frozen source/checkpoint packets; `run_baseline --stop-after` and hard `stop_requested.json` guard | B1 STOP covers rescoring/full-chain/deployment. Preserve444 shards. Learned-only33 truths are first409 ordered queries, all PubChem and none59 NP; not a full benchmark or uplift. Future changed methods require independent scoring and matched recall/cost budgets. |
-| FCP and acquisition alternatives | Existing FCP transfer and inverse acquisition recipe/config entry points | Preserve prior obligations and failure evidence; no export, fit5 release or unchanged continuation is authorized. |
+| FCP and acquisition alternatives | New `scripts/fcp/run_transfer_followup.py`; preserved inverse acquisition entry points | Fresh FCP engineering/export/readout experiments are authorized and active. Preserve original failure evidence and the separate held acquisition fit5; no release or unchanged continuation of that held recipe is authorized. |
 
 Use one canonical implementation per method and explicit source/config bindings. The new source-bound
 alignment trainer supersedes the old untracked draft; the draft remains archived with its measured
@@ -110,7 +142,10 @@ Evaluation follows [validation.md](validation.md): declare development/outer sel
 lists and all-query denominators, nested dependencies and population cells before quality claims.
 Neither test passage nor source closure establishes scientific uplift.
 
-## CPU integration readiness, October 15 continuation
+## Historical CPU integration readiness, October 15
+
+This section preserves the pre-execution implementation contract. October16 actual fits, exports,
+latent results and CUDA certification above supersede its readiness-only status.
 
 Originally published as [PR #4](https://github.com/CarsonBurke/casmi/pull/4), stacked on PR #3
 `6d610bd`; that historical publication check preceded the October16 consolidation.
@@ -157,8 +192,8 @@ for reconstruction. Tests use synthetic numerical/source fixtures and execute no
   the four common relatives once from U. `alignment_certify.py` consumes that verified export and
   exercises only the predetermined first supported gate identity across U/A/F: full 4,096 sample
   draws/batch, beam 512, max_len 162, shared relatives, raw-selection parity and BF16 cache checks.
-  Both entrypoints have reviewed CPU wiring and remain unexecuted. The certificate command has
-  no full-population/futility continuation; actual certification is still absent.
+  Both entrypoints had reviewed CPU wiring at this milestone; October16 production13765 and
+  certification13771 subsequently succeeded. The certificate command has no population continuation.
 
 Reproduce CPU tests from the main checkout with the repository `.venv/bin/python`, `PYTHONPATH=src`
 and `PYTHONDONTWRITEBYTECODE=1` (`python -B`): the eight focused files are
@@ -173,18 +208,17 @@ To rebuild into a **new** destination, run `scripts/v13/build_alignment_packet.p
 The historical PR4 receipt records77 focused tests. October16 consolidation reruns78 with the retained
 loss regression and checks the indexed tree separately; see the consolidation receipt. The historical
 final assembly has107 verified Python sources;
-all four frozen entrypoint help commands/import guards pass without importing torch. These commands prepare CPU artifacts. Trainer/exporter `--help` is safe; executing them requires
-separate compute authority. Use `-B`; existing `.pyc` under the assembly is rejected.
+all four frozen entrypoint help commands/import guards pass without importing torch. These commands
+prepare CPU artifacts. Trainer/exporter `--help` is safe; actual execution follows the scoped authority
+above. Use `-B`; existing `.pyc` under the assembly is rejected.
 
-**Scientific next decision and cost:** first authorize the exact paired export/production
-correctness milestone, not B1 continuation. The training export has 4,223,875,716 payload bytes
+**Historical proposal and cost:** the then-proposed milestone was paired export/production
+correctness, without B1 continuation. The training export has 4,223,875,716 payload bytes
 before NPZ headers (original target rows plus retained spectra/features/ownership), about 3.93 GiB.
 Two A/F fits each have 5,316 updates. These are shape/exposure costs, not GPU throughput estimates.
-The existing 1.5/4.3/14 cumulative GPU-hour ceilings remain extrapolated proposal caps;
-export/startup/retrieval/certification overhead has not been measured or separately priced and must
-be included or explicitly re-ratified before a launch. No exports, models, fits, retrieval, decode,
-GPU jobs, scheduler/hold changes or scientific adoption occurred here. Actual latent/decoded
-controls, new production CUDA evidence and later independent outer readout remain prerequisites.
+The1.5/4.3/14 cumulative GPU-hour ceilings were extrapolated proposal caps. At this October15
+milestone no export, model fit, retrieval or decode had occurred. October16 measurements in ABLATIONS
+now price those completed stages; decoded quality and an independent outer readout remain unproved.
 
 **M1/M2 sourcing:** these retain their exact [shared-action meanings](shared-actions-plan.md):
 M1 transition-constrained shared-action marginals, M2 uncoupled action control C. Their required

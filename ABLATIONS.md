@@ -5077,3 +5077,54 @@ Temporal graph chunks default to1; experimental8 is independently reviewed but u
 CUDA token/score/post-RNG parity plus ABBA component timing is queued as13786 from108 bound sources.
 13785 was cancelled before start after preflight caught a wrong contract path; the corrected command
 uses the immutable packet_v3 production contract. No scientific recipe or original source was changed.
+
+**Completed cached population and next bounded checks:**13784 succeeded in428.539s with24000 training
+queries,166693 acquisitions,48755 four-acquisition windows and301569 candidate rows. All2750 evaluation
+queries remain;9have no candidates. Independent packet audit verified24000 unique normalized truths,
+zero positive/truth/formula mismatches and zero declared-exclusion overlaps; the evaluation candidate
+set exactly equals the normalized frozen shortlist.23742train queries have9distinct candidates,
+57only the positive,201have2–8. Four evaluation structures have null metric keys and are unsupported.
+The remaining observed-exclusion spelling closure is explicitly gated by queued CPU audit13798:
+357/3650 original exclusions were already in the candidate cache with unchanged keys;3293need the
+separate bounded audit. No quality model fitting is authorized to bypass its actual PASS report.
+
+The earlier chemistry reuse count covered RAW84111evaluationSMILES, not final canonical strings.
+Read-only SQLite reconciliation gives84067canonical evaluation molecules,50100exact FCP-cache hits
+and33967misses. Whole pre-filter canonical union288350 has50188hits/238162misses. Historical immutable
+FCP shard publication spans suggest~7.3min for the fresh chemistry portion, with10–25min total preparation
+as an extrapolation; actual chemistry job timing still pending. Original cached/source files untouched.
+
+13786 correctly failed BEFORE model execution because its submission omitted frozen PYTHONPATH and
+the profiler rejected the resulting mutable-main import. It supplies no graph-chunk/RNG evidence.
+13796 retries the SAME approved108-source packet with explicit frozen import routing and fresh output;
+13786 report remains immutable. A separately reviewed CPU-only preflight command and subprocess import
+regression improve future diagnostics without changing the queued algorithm or defaultgraph_chunk1.
+
+Fresh-bound intensity protocol is frozen at `data/tmp/intensity_views_p0_20261016_v1/protocol.json`;
+full feature computation13797 queued (CPU-only10m/max1/normal). Both independent reviews and19tests
+passed. One prospective practical contrast: p.5arithmetic-density summary versus addingp0, no gate/floor.
+Subjective targets+.005–.015conditional headlineRR25,NP+.015–.035,Pub−.005–+.005 are NOT intervals or
+LB predictions, recorded before feature computation in planning_forecast.json. Shared-column feature
+subsampling changes when adding a feature; a small single-fit gain cannot isolate the mechanism.
+The selective follow-up checkout passed50 model-free tests. Main0cc791d was pushed;425initial sources
+remain byte-identical,7owned sources intentionally changed,0unexpected changes/missing.
+
+### October16: fast-ablation correction
+
+The user requested fast, information-dense comparisons rather than broad preparation before feedback.
+Unstarted action chemistry13787 was cancelled; dependent export/materialization/proof/pricing13791–94
+were consequently skipped. Parent24k population, normalization cache and all source packets remain.
+Unstarted alignment continuation13777 was cancelled and13778–81 skipped; running13776 keeps its finite
+12-minute session and durable shards. No held jobs, scheduler settings or unrelated jobs changed.
+
+The first attention comparison now uses complete20-epoch exclude-fold0 heads from the three finished
+exports. Existing v2 head13790 is reused; matched control/query fits13802/13803 have3-minute leases.
+13800/13801 were cancelled before start after a command-argument error; they ran no models.
+The direct forward/readout ranking and rescue/loss comparison is heldout-fold development evidence,
+not learned-fusion or whole-chain performance. The45-fit nested validation grid is deferred.
+
+The first action task is being explicitly defined as1024 training identities with hard rivals and128
+fixed held-out queries, reusing parent bindings and candidates. New chemistry is restricted to that
+task; exact-cache filtering of the parent training set would leave only10 trainable queries and was
+rejected. No atom-remapping migration is needed before this comparison. Original24k task remains
+available if the smaller mechanism comparison warrants expansion.

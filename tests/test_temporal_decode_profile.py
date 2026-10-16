@@ -1,5 +1,8 @@
 """Protocol helpers only; no model construction or execution."""
 import importlib.util
+import json
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -79,3 +82,29 @@ def test_import_binding_requires_actual_runtime_module_bytes(monkeypatch, tmp_pa
     module.write_text('raise RuntimeError\n')
     with pytest.raises(ValueError, match='unbound runtime import'):
         profile.verify_imports(tmp_path, bindings)
+
+
+def test_actual_subprocess_accepts_relative_source_cli_and_reports_wrong_import(tmp_path):
+    source = tmp_path / 'snapshot/src/casmi'
+    source.mkdir(parents=True)
+    init = source / '__init__.py'
+    init.write_text('')
+    manifest = tmp_path / 'sources.json'
+    manifest.write_text(json.dumps({'src/casmi/__init__.py': profile.digest(init)}))
+    script = str(Path(profile.__file__).resolve())
+    code = '''import importlib.util,json,sys
+import casmi
+s=importlib.util.spec_from_file_location('profile',sys.argv[1])
+m=importlib.util.module_from_spec(s);s.loader.exec_module(m)
+m.verify_imports(sys.argv[2],json.loads(open(sys.argv[3]).read()))
+'''
+    args = [sys.executable, '-B', '-c', code, script, 'snapshot', 'sources.json']
+    good = subprocess.run(args, cwd=tmp_path, env={'PYTHONPATH': 'snapshot/src'},
+                          text=True, capture_output=True)
+    assert good.returncode == 0, good.stderr
+    other = tmp_path / 'other/casmi'
+    other.mkdir(parents=True)
+    (other / '__init__.py').write_text('')
+    bad = subprocess.run(args, cwd=tmp_path, env={'PYTHONPATH': 'other'},
+                         text=True, capture_output=True)
+    assert bad.returncode != 0 and 'actual file=' in bad.stderr and 'frozen root=' in bad.stderr
