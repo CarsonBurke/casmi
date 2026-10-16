@@ -1,0 +1,37 @@
+{
+  "name": "alignment-marginal-reach-first3-v1",
+  "selection_salt": "casmi-alignment-marginal-reach-v1\n",
+  "per_pool": 12,
+  "budget": {
+    "draws": 128,
+    "sample_batch": 128,
+    "beam_width": 32,
+    "retained": 128,
+    "max_len": 162,
+    "relative_count": 4,
+    "temperature": 1.0
+  },
+  "aggregation": "first3 eligible acquisitions in original query order; adapt before float64 normalized mean",
+  "benchmark": "data/tmp/v13/execution_root_v4/bench",
+  "evaluation_queries": "data/splits/queries.parquet",
+  "training_packet": {
+    "path": "data/tmp/measured_alignment_execution_20261016/execution_packet.json",
+    "sha256": "9478aedb1102acb4a36ea8a3991acbe6ac673a718dc301f0d778bfafbafb2efc"
+  },
+  "runtime_root": "data/tmp/alignment_cpu_readiness_20261015/packet_v3",
+  "checkpoints": "data/tmp/measured_alignment_execution_20261016/checkpoints.json",
+  "inverse": {
+    "path": "runs/inverse/v3_frag/best.pt",
+    "sha256": "844936b437742a5db9aa3fc191ade000964e5b0de919f25af34a3d274da803f7"
+  },
+  "inverse_config": "runs/inverse/v3_frag/config.json",
+  "retrieval_helper": {
+    "path": "src/casmi/denovo/generation_retrieval.py",
+    "sha256": "e0bb9f8d4f76cc89e8454561bd4765814768846b0052483e8d5fe5a043d129e4"
+  },
+  "io_helper": {
+    "path": "data/tmp/measured_alignment_quality_20261016/source/run_alignment_quality.py",
+    "sha256": "6af5e2a75932b3cd6e0aa095e95984d916a6d03e2f94323e2729ee53f594dbc3"
+  },
+  "limitations": "Changed-conditioning diagnostic on recorded C3 identities. Inherited decoder tautomer-spelling cap contamination and inverse initializer exposure remain. Known formula; fixed unranked historical E, no ranking/full-chain/MRR/LB claim. No B1 continuation or historical learned-shard reuse."
+}

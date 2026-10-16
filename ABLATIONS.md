@@ -5273,3 +5273,33 @@ Forward fusion is a separate short contrast: exact20-epoch v2/control heads excl
 with rank-percentile scores and smallest-alpha tie rule; reserved fold1 is the readout. Inference13831
 has a four-minute lease. Support masks must match exactly rather than intersecting away candidates.
 Native implementation and methodology reviews passed;11 focused fusion/helper tests passed.
+
+**Forward fusion completed:**13827/13828/13831 succeeded. Fold4 selected alpha=.5;
+reserved fold1 (243 queries) RR25 v2=.24705485/control=.29567706/blend=.32576285.
+Blend−v2 +.07870800 (15 top25 rescues/4 losses); blend−control +.03008579
+(19/1). Pub208 blend−v2 +.03480115; NP35 +.21424785, with NP/C3 only12 queries
+and Pub/C3 −.0243456. This exceeds the prospective +.005–.02 bet but is conditional
+forward-head evidence, not a W1 or leaderboard gain. Calibration grid and exact support/end-point
+guards are in data/tmp/fcp_fusion_20261016_v1/report.json; inference/report took17.397s.
+The useful next question is incremental value to the existing ranker, with a genuinely disjoint
+calibration/readout contract, rather than enlarging a plain-forward mixture grid.
+
+Exact full-fragment LL export13830 also succeeded in22.505s:39,527 supported candidate-acquisition
+rows, payload SHA46a93a52…. Native proof13832 still gates both eight-epoch residual fits13834/13836;
+scores13833/13835/13837 gate independently reviewed report13845. Reporter9a9f274f… and sibling
+718a828f… are frozen separately. Its baseline numerical audit uses an explicit FP32 operation-error
+bound against FP64 means, without changing ranking or relaxing the candidate/support contract.
+
+**New marginal generation test queued:** prepare/export/decode13842–13844, each finite5m lease,
+normal priority, one managed workload at a time. Reviewed runner1c3c3480…/config947a0469… are
+frozen under data/tmp/alignment_marginal_launcher_20261016_v1. Output is a NEW namespace
+data/tmp/measured_alignment_marginal_first3_20261016. Hash selection fixes12 NP/12 Pub C3
+identities before checking E support:16 already have edit truth, leaving8 marginal opportunities
+(5 NP/3 Pub). Preserve55 listed eligible acquisitions; adapt then normalize/average first3 per
+identity (50 used,5 omitted). Common U relatives use the exact original per-query exclusion masks.
+Prospective target: at least2 net new truths over E∪U, including1 NP, earns independent rescoring;
+this is an ambitious decision threshold, not a prediction of leaderboard gain. No extra support
+would argue for changing decoder/objective/search rather than buying more unconditional draws.
+Both native reviewers approved source/mask provenance and E-union accounting;11 CPU tests pass.
+Inherited decoder tautomer-cap and initializer exposure remain explicit limitations. No historical
+B1 shard, source packet, stopped job, hold or queue priority was changed.

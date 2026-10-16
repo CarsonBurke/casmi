@@ -34,6 +34,18 @@ scaffold PR #1 nor a positive development metric constitutes new scientific adop
 
 ## Active ambitious work, October16
 
+Latest decision: the disjoint-calibrated v2/control forward blend reached .325763 RR25 on reserved
+fold1 versus .247055/.295677 for its endpoints. This merits a **two-fit incremental ranker test**,
+not automatic adoption. Train only fold4, evaluate fold1 with heads that exclude both folds;
+retain frozen W1-style features and fresh v2 summaries/readout, then add only the control readout.
+Use fixed600 rounds, feature_fraction=1 in both arms, no jitter/tuning. Never add saved stage1
+rank_score as a feature. Prospective subjective expectation +.01–.025 RR25 over the newly matched
+baseline; zero remains plausible because inverse/analog/prior features may already explain the gain.
+Fold1 is now inspected, and upstream encoder/pool selection remains conditional. This is a fast
+mechanism test, not a reproduction of archived bag8 W1 or fresh leaderboard confirmation.
+Alongside it, finish anchored full-versus-summary residuals and the new24-query marginal generation
+test. The next generation decision depends on new truth support beyond edits, not latent cosine alone.
+
 The user authorized new speed improvements, stronger candidates and localized spectral repair after
 consolidation. The prior no-compute consolidation boundary remains historical; the new scoped work
 uses normal-priority exclusive `mlq` leases, preserving stopped B1, every existing hold and unrelated
