@@ -110,7 +110,8 @@ def _prepare(model: Generator, condition: GeneratorCondition, vocab: Vocab, batc
 @torch.inference_mode()
 def sample_decode(model: Generator, vocab: Vocab, condition: GeneratorCondition, formula: str,
            *, draws: int = 2048, batch_size: int = 256, temperature: float = 1.0,
-           max_len: int | None = None, rng: torch.Generator | None = None) -> DecodeResult:
+           max_len: int | None = None, rng: torch.Generator | None = None,
+           graph_chunk: int = 1) -> DecodeResult:
     """Draw a bounded number of sequences without chemistry or metric selection.
 
     Sequence scores are probabilities under the constrained model, before temperature
@@ -137,7 +138,8 @@ def sample_decode(model: Generator, vocab: Vocab, condition: GeneratorCondition,
         for offset in range(0, draws, batch_size):
             b = min(batch_size, draws - offset)
             if b not in draw_workspaces:
-                draw_workspaces[b] = workspace(model, vocab, memory, mask, atoms, b, length, 'sample', temperature)
+                draw_workspaces[b] = workspace(model, vocab, memory, mask, atoms, b, length, 'sample',
+                                               temperature, graph_chunk)
             decode = draw_workspaces[b]
             if active is not decode:
                 if active is not None:
@@ -154,7 +156,7 @@ def sample_decode(model: Generator, vocab: Vocab, condition: GeneratorCondition,
 
 @torch.inference_mode()
 def beam_decode(model: Generator, vocab: Vocab, condition: GeneratorCondition, formula: str,
-                *, width: int = 512, max_len: int | None = None
+                *, width: int = 512, max_len: int | None = None, graph_chunk: int = 1
                 ) -> DecodeResult:
     """Raw-log-probability beam search, retaining completed hypotheses for chemistry checks."""
     with torch.autocast("cuda", dtype=torch.bfloat16):
@@ -167,7 +169,7 @@ def beam_decode(model: Generator, vocab: Vocab, condition: GeneratorCondition, f
             raise ValueError('decode length must fit BOS/EOS and configured position capacity')
         encode = torch.compile(model.encode, fullgraph=True)
         memory, mask = encode(**vars(condition))
-        decode = workspace(model, vocab, memory, mask, atoms, width, length, 'beam')
+        decode = workspace(model, vocab, memory, mask, atoms, width, length, 'beam', graph_chunk=graph_chunk)
         sequences, scores = decode.run(condition.heavy)
         return DecodeResult(tuple(map(tuple, sequences.cpu().tolist())), tuple(scores.cpu().tolist()), 'beam')
 
@@ -175,20 +177,20 @@ def beam_decode(model: Generator, vocab: Vocab, condition: GeneratorCondition, f
 def sample(model: Generator, vocab: Vocab, condition: GeneratorCondition, formula: str,
            *, n: int = 512, draws: int = 2048, batch_size: int = 256,
            temperature: float = 1.0, max_len: int | None = None,
-           rng: torch.Generator | None = None) -> list[GeneratedCandidate]:
+           rng: torch.Generator | None = None, graph_chunk: int = 1) -> list[GeneratedCandidate]:
     """Legacy score-ordered selection, using the same raw decoder execution."""
     if n < 1:
         raise ValueError('sample result limit must be positive')
     return sample_decode(model, vocab, condition, formula, draws=draws,
                          batch_size=batch_size, temperature=temperature,
-                         max_len=max_len, rng=rng).select(vocab, formula, n)
+                         max_len=max_len, rng=rng, graph_chunk=graph_chunk).select(vocab, formula, n)
 
 
 def beam_search(model: Generator, vocab: Vocab, condition: GeneratorCondition, formula: str,
-                *, n: int = 512, width: int = 512, max_len: int | None = None
+                *, n: int = 512, width: int = 512, max_len: int | None = None, graph_chunk: int = 1
                 ) -> list[GeneratedCandidate]:
     """Legacy score-ordered selection from finite archived beam completions."""
     if n < 1:
         raise ValueError('beam result limit must be positive')
     return beam_decode(model, vocab, condition, formula, width=width,
-                       max_len=max_len).select(vocab, formula, n)
+                       max_len=max_len, graph_chunk=graph_chunk).select(vocab, formula, n)

@@ -1,7 +1,7 @@
 """Reusable CUDA-graph workspaces for formula-constrained autoregressive decoding.
 
-One replay consumes a token, scores the next token and updates persistent sequence
-state. A query's encoder projections are shared across all draws/beams. Beam
+One replay consumes a fixed chunk of tokens and updates persistent sequence state.
+The default chunk is one token. A query's encoder projections are shared across all draws/beams. Beam
 ancestry gathers through temporary graph-owned buffers before copying back into
 the existing KV cache; no cache object or device allocation changes at replay.
 """
@@ -21,10 +21,12 @@ class DecodeWorkspace:
 
     def __init__(self, model: Generator, vocab: Vocab, memory: torch.Tensor, mask: torch.Tensor,
                  atoms: torch.Tensor, width: int, length: int, method: str,
-                 temperature: float = 1.0):
+                 temperature: float = 1.0, graph_chunk: int = 1):
+        _validate_graph_chunk(graph_chunk, length)
         self.model, self.vocab = model, vocab
         self.width, self.length, self.method = width, length, method
         self.temperature = temperature
+        self.graph_chunk = graph_chunk
         self.rng = torch.Generator(device=memory.device) if method == 'sample' else None
         self.project = torch.compile(self._project_memory, fullgraph=True)
         with torch.autocast('cuda', dtype=torch.bfloat16):
@@ -48,6 +50,7 @@ class DecodeWorkspace:
         self.finish_sample = torch.compile(self._finish_sample, fullgraph=True)
         self.finish_beam = torch.compile(self._finish_beam, fullgraph=True)
         self.graph = None
+        self.remainder_graph = None
 
     def _project_memory(self, memory):
         return [block.project_cached_memory(memory) for block in self.model.decoder]
@@ -121,19 +124,30 @@ class DecodeWorkspace:
         rng_state = self.rng.get_state() if self.method == 'sample' else None
         side = torch.cuda.Stream(device=self.token.device)
         side.wait_stream(torch.cuda.current_stream(self.token.device))
-        with torch.cuda.stream(side):
-            for _ in range(2):
+        try:
+            with torch.cuda.stream(side):
+                for _ in range(2):
+                    self.reset(heavy)
+                    self._body()
+            torch.cuda.current_stream(self.token.device).wait_stream(side)
+            self.reset(heavy)
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph, capture_error_mode='thread_local'):
+                for _ in range(self.graph_chunk):
+                    self._body()
+            remainder = (self.length - 1) % self.graph_chunk
+            remainder_graph = None
+            if remainder:
                 self.reset(heavy)
-                self._body()
-        torch.cuda.current_stream(self.token.device).wait_stream(side)
-        self.reset(heavy)
-        graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph, capture_error_mode='thread_local'):
-            self._body()
-        self.graph = graph
-        if rng_state is not None:
-            self.rng.set_state(rng_state)
-        self.reset(heavy)
+                remainder_graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(remainder_graph, capture_error_mode='thread_local'):
+                    for _ in range(remainder):
+                        self._body()
+            self.graph, self.remainder_graph = graph, remainder_graph
+        finally:
+            if rng_state is not None:
+                self.rng.set_state(rng_state)
+            self.reset(heavy)
 
     def update_memory(self, memory: torch.Tensor, mask: torch.Tensor):
         with torch.autocast('cuda', dtype=torch.bfloat16):
@@ -145,6 +159,8 @@ class DecodeWorkspace:
     def close(self):
         """Release graph pools immediately when evicting a static shape."""
         self.graph = None
+        self.remainder_graph = None
+        self.rng = None
         self.forward = self.project = self.probabilities = None
         self.finish_sample = self.finish_beam = None
         self.cache = None
@@ -165,8 +181,10 @@ class DecodeWorkspace:
             self.import_rng(source)
         self.capture(heavy)
         self.reset(heavy)
-        for _ in range(self.length - 1):
+        for _ in range((self.length - 1) // self.graph_chunk):
             self.graph.replay()
+        if self.remainder_graph is not None:
+            self.remainder_graph.replay()
         if self.method == 'sample':
             if manage_rng:
                 self.export_rng(source)
@@ -175,10 +193,16 @@ class DecodeWorkspace:
         return self.archive_ids.flatten(0, 1)[valid], self.archive_scores.flatten()[valid]
 
 
+def _validate_graph_chunk(graph_chunk: int, length: int):
+    if type(graph_chunk) is not int or not 1 <= graph_chunk < length:
+        raise ValueError('graph chunk must be an integer from one to decode length minus one')
+
+
 def workspace(model: Generator, vocab: Vocab, memory: torch.Tensor, mask: torch.Tensor,
               atoms: torch.Tensor, width: int, length: int, method: str,
-              temperature: float = 1.0) -> DecodeWorkspace:
+              temperature: float = 1.0, graph_chunk: int = 1) -> DecodeWorkspace:
     """Cache graph workspaces by static shape/settings; query values are mutable buffers."""
+    _validate_graph_chunk(graph_chunk, length)
     # Keep de novo-only attention short. Retrieved contexts pad to declared
     # capacity, so only two context classes serve relative counts 0..K.
     prefix = model.config.cond_tokens + 1
@@ -189,7 +213,7 @@ def workspace(model: Generator, vocab: Vocab, memory: torch.Tensor, mask: torch.
         padding = capacity - memory.shape[1]
         memory = F.pad(memory, (0, 0, 0, padding))
         mask = F.pad(mask, (0, padding), value=False)
-    key = (vocab.tokens, width, length, capacity, method, temperature)
+    key = (vocab.tokens, width, length, capacity, method, temperature, graph_chunk)
     states = getattr(model, '_denovo_decode_workspaces', None)
     if states is None:
         states = model._denovo_decode_workspaces = OrderedDict()
@@ -197,13 +221,13 @@ def workspace(model: Generator, vocab: Vocab, memory: torch.Tensor, mask: torch.
     if result is None:
         # At most two sampling shapes (full batch and final partial batch), and
         # one beam shape. Remove old graph pools before allocating a replacement.
-        same_method = [k for k in states if k[-2] == method]
+        same_method = [k for k in states if k[-3] == method]
         keep = 2 if method == 'sample' else 1
         while len(same_method) >= keep:
             old = states.pop(same_method.pop(0))
             old.close()
         result = states[key] = DecodeWorkspace(model, vocab, memory, mask, atoms, width, length,
-                                              method, temperature)
+                                              method, temperature, graph_chunk)
     else:
         states.move_to_end(key)
         result.update_memory(memory, mask)

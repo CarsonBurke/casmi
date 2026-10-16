@@ -5042,3 +5042,38 @@ protocol preparation awaits actual13771 correctness certificate. Planning A/U re
 A/F1.15–1.4 are subjective extrapolations from latent repair, not measurements or adoption thresholds.
 The shared queue subsequently admitted another project's existing job;13771/13772 remain pending
 exclusive admission. No priorities, old holds, scheduler settings or other jobs were changed.
+
+**Actual execution receipts:**13771 succeeded in138.30s, all U/A/F using4096draws/beam512,
+four common relatives,162positions, native BF16 caches and raw-selection parity. This is correctness,
+not a population-quality result.13775 then froze the separate all436 fast protocol; six resumable
+quality leases13776–81 remain explicit.13774 published the conservative263651-identity FCP-control
+provenance, including original eligible-gradient versus checkpoint-selection exposure distinctions.
+
+FCP13772 completed the full v2 export in425.89s lease/420.46s stage:1,371,319 candidates,
+255,206,094 density cells,2542 packed parts and560,762,513 public bytes. All completion/receipt hashes
+were independently verified. Control/query full exports13788/13789 and the first complete20-epoch
+nested readout13790 are queued; the latter will measure actual fit startup/compile/I/O cost.
+
+**Density inventory correction:**533179 missing keys applied to the narrow historical DETAIL binding.
+The existing full W1 dump already has all1,371,319 target keys,516 explicit unsupported rows and the
+same255,206,094 density cells. Fresh v2 covers533153 supported keys absent from DETAIL;26 others are
+unsupported. Query910 has no shortlist rows and remains an evaluation miss. The old full dump lacks
+a completion/weight-source manifest, so a decisive new feature uses the already-authorized fresh
+checkpoint-bound export. Candidate-acquisition noise gates remain absent: this does not reproduce
+the selected historical+.035 NP result. A new predeclared arithmetic-density intensity-view contrast
+is being prepared, with no extra neural inference or automatic adoption.
+
+**Stronger model preparation and source closure:** reviewed106-file cached producer13784 uses the
+same24k identity budget and8hard rivals, with source-bound resumable four-worker normalization.
+Frozen118-file runtime-v3 gates chemistry13787 → frozen export13791 → sparse observations13792 →
+native BF16 proof13793 → descriptive B4/B8/B16 pricing13794. Chemistry/materialization can return75
+at durable soft-session boundaries; downstream success dependencies then stop until explicit resume.
+No full learned-discriminator training is queued before actual pricing. All90 model-free tests passed
+in a selective clean checkout, including full action, temporal decoding and quality-runner tests;
+unrelated mixed-main files were excluded. Repair remains heuristic localization, not learned causal
+edit value; stereo parents are unsupported, and matched-spectrum swaps remain a future control.
+
+Temporal graph chunks default to1; experimental8 is independently reviewed but unadopted. Strict
+CUDA token/score/post-RNG parity plus ABBA component timing is queued as13786 from108 bound sources.
+13785 was cancelled before start after preflight caught a wrong contract path; the corrected command
+uses the immutable packet_v3 production contract. No scientific recipe or original source was changed.

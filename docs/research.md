@@ -38,21 +38,31 @@ consolidation. The prior no-compute consolidation boundary remains historical; t
 uses normal-priority exclusive `mlq` leases, preserving stopped B1, every existing hold and unrelated
 workload. [New protocol and predictions](history/ambitious-spectral-repair-2026-10-16.md).
 
-- **Generation turnaround:** implement one shared permitted-bank traversal with the original per-query
-  ranking arithmetic, chemistry memoization and fewer host synchronization points. Full-bank CUDA
-  byte parity and end-to-end timing are required; existing fast-v3 improvements are not counted anew.
+- **Generation turnaround:** shared permitted-bank traversal, chemistry memoization and fewer host
+  synchronization points landed on main6744fda. Full428-query retrieval took29.939s; first/last legacy
+  references match row/score bytes exactly. The106.5x ratio extrapolates singleton retrieval costs,
+  not full generation speed. [Measured receipt and scope](history/generation-speed-2026-10-16.md).
 - **Measured alignment:** complete paired export13754 and matched12-epoch A/F fits13758/13759 succeeded
   using the unchanged historical107-source runtime and original ownership. Held-out428 identities:
   mean1−cosine U=.289624, A=.097738, F=.135576; both paired95% lower bounds favor A. This establishes
   a strong latent improvement, with decoded reach still unmeasured. Full-shape certification13769
   precedes a new fixed-budget all436 U/A/F decode comparison; the stopped B1 remains stopped.
-- **Localized rival evidence:** implement frozen atom-distinct fragment states, sparse spectral evidence,
-  relational residuals and mapped legal relocation. Intentional identity-bounded complete training
-  population keeps experiments fast; controls distinguish local chemistry and spectral correspondence.
-  This is active implementation, not a trained or validated candidate.
-- **FCP transfer prerequisite:** new numerical diagnostic13753 compares independent full-shape BF16
-  captures/replays and wrapper density. It preserves original tolerances and cannot itself authorize
-  transfer/adoption. Scientific quality remains unmeasured until the subsequent source-bound comparison.
+- **Localized rival evidence:** implemented atom-distinct frozen states, exact fragment–peak edges,
+  bipartite competition and atom-relation attention, with correspondence-broken/structure-only controls.
+  Full24k-identity/eight-epoch objective remains untrained. Preparation now reuses audited identity
+  normalization and compatible chemistry; GPU export/training require resumable source-bound receipts
+  and real-shape cost measurements. Frozen FCP control encoder exposure is separately reconstructed:
+  263236 eligible gradient identities plus415 selection identities, explicitly conditional on C1/dev.
+- **FCP transfer:** complete three-arm engineering13761 passed the prospective numerical policy;
+  original13562 failure remains unchanged. Reviewed v4 follow-up is prepared; first full export13772
+  awaits shared-queue admission. Initial fresh-W1/control-add/query-add comparison uses45 nested
+  readout fits and15 unperturbed rank fits; no numerical-jitter uncertainty or adoption claim yet.
+
+The all436 alignment decode runner landed on30b66d2. Source-frozen correctness13771 gates preparation
+13775 and six explicit finite resumable quality leases13776–81. Budget128draws/beam32 is a complete
+new development objective. Subjective reach-ratio predictions A/U1.5–2, A/F1.15–1.4 are unmeasured;
+all8 unsupported cases remain misses. This population has no identities in the declared NP/pub/e180
+evaluation pools; its available cells are acquisition libraries and e180-containing/other strata.
 
 Native performance/action/conditioning workers own disjoint files; independent methodology and
 implementation reviewers check exact candidates. Root centralizes execution and measurement records.
