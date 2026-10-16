@@ -91,3 +91,37 @@ The source registry is committed before retirement. Retire using normal Git remo
 files are archived; restore all original source files except `.git` at original locations as explicitly
 labeled, unregistered historical snapshots. This keeps immutable packet paths resolvable without
 keeping active linked worktrees. Final disposition and hash checks are recorded below.
+
+
+## Completion receipt
+
+Integration merge: `e5dade28f5595f3375456d09c15b428450d21c6f`, parents original main
+`eaa8dd79…` and PR4 `3a822971…`; pushed main was independently read back at that exact hash.
+All four published heads are verified ancestors. GitHub marked [PR1](https://github.com/CarsonBurke/casmi/pull/1)
+MERGED. Redundant stacked [PR2](https://github.com/CarsonBurke/casmi/pull/2),
+[PR3](https://github.com/CarsonBurke/casmi/pull/3) and [PR4](https://github.com/CarsonBurke/casmi/pull/4)
+were closed with the exact integration/head receipt. No branch was deleted or force-pushed.
+Other former naming/status branches contain only patch-equivalent changes (`git cherry`), and their
+original tips remain preserved.
+
+`git worktree list --porcelain` now lists main only: zero active linked worktrees. All eight former
+locations are labeled `RETAINED-SOURCE.md` and are unregistered historical snapshots. Their2,903
+original non-`.git` files were restored and independently rehashed with zero mismatches. Archives
+retain all2,911 regular files including the eight original Git pointer files. The dirty holistic
+snapshot retains its unique research/log/test bytes, with a second preservation copy of its moved
+dirty/untracked files in `artifacts/consolidation-20261016/retired/dirty-originals/`.
+`.worktrees/public_nb` remains untouched. Original bundle/manifests/patches/archives are read-only.
+
+Both historical spelling reports' six source references and all three CPU packets' original recipe
+paths still resolve and match recorded hashes. Initial backup manifest/bundle hashes remain intact;
+all original branch tips are preserved. No source-closure blocker remains for this retirement.
+
+After retirement, all444 B1 shards and protected small artifacts were freshly rechecked unchanged;
+queue JSON is exactly equal to initial inventory, including holds/priorities/scheduler fields. An
+independent provenance reviewer verified source restoration, path closure and Git ancestry; queue
+and shard equality are parent checks, not a claimed second independent measurement.
+
+Final scientific state is unchanged: W1 recorded reference; alignment engineering readiness only;
+paired exports/fits, actual common retrieval and CUDA/quality evidence unproven. The remaining mixed
+main changes belong to other work and remain uncommitted with initial bytes intact. They are
+preserved work, not an unreported clean-tree claim or an implicitly adopted alternative recipe.

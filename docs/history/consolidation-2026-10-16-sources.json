@@ -196,5 +196,46 @@
     "fresh_source_hash_verification": "all589 entries match; no model/checkpoint load or full corpus/bank/tokens rehash",
     "current_main_is_equivalent_runtime": false,
     "main_overlay_change": "Four Ruff import-order findings normalized in three files; historical packet_v3 retains original overlays. New main assembly requires new packet/source hashes and fresh correctness evidence."
-  }
+  },
+  "retirement": {
+    "complete": true,
+    "active_linked_worktrees": 0,
+    "source_snapshots": 8,
+    "verified_restored_files": 2903,
+    "receipt": "artifacts/consolidation-20261016/worktree-retirement.json",
+    "method": "normal git worktree remove; all original files except .git restored and verified; unique dirty files additionally moved into archive; no force/clean/reset"
+  },
+  "integration": {
+    "merge_commit": "e5dade28f5595f3375456d09c15b428450d21c6f",
+    "pushed_main_verified": true,
+    "pr_disposition": [
+      {
+        "number": 4,
+        "state": "CLOSED",
+        "head": "3a822971d6baa0f95151b6349ec13fd2a537479f",
+        "url": "https://github.com/CarsonBurke/casmi/pull/4"
+      },
+      {
+        "number": 3,
+        "state": "CLOSED",
+        "head": "6d610bde302d6912dcb95c72ae20fd4513942a5b",
+        "url": "https://github.com/CarsonBurke/casmi/pull/3"
+      },
+      {
+        "number": 2,
+        "state": "CLOSED",
+        "head": "01402144abd8205d043169ba60cbec29daa4dfd0",
+        "url": "https://github.com/CarsonBurke/casmi/pull/2"
+      },
+      {
+        "number": 1,
+        "state": "MERGED",
+        "head": "c5f1718e407af30c253035489bbcc14892cef67c",
+        "url": "https://github.com/CarsonBurke/casmi/pull/1"
+      }
+    ],
+    "final_ancestry_receipt": "artifacts/consolidation-20261016/closure-after-retirement.json",
+    "baseline_branch_patch_equivalence": "git cherry main fix/future-job-names and docs/casmi-lead-reconciliation show only patch-equivalent commits; original refs retained"
+  },
+  "backup_file_permissions": "47 original manifest/bundle/patch/archive files set read-only after hash verification"
 }
