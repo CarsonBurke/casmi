@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+"""GPU-only consumer for an explicitly authorized frozen likelihood request.
+
+This CLI does not submit jobs. The prepared request grants no execution authority;
+--execution-authorized records separate caller authority. Full teacher forcing is
+one new scoring method, never a cached-decoder equivalence certificate.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.metadata
+import importlib.util
+import json
+import os
+import platform
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+EXECUTOR_BYTES = Path(__file__).read_bytes()
+
+
+def file_sha(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def checked_bytes(path, expected):
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != expected:
+        raise ValueError('changed bound source: ' + str(path))
+    return data
+
+
+def publish(path, value):
+    with tempfile.NamedTemporaryFile('w', prefix=path.name + '.partial-', dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        json.dump(value, stream, sort_keys=True, allow_nan=False)
+        stream.write('\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.link(temporary, path)
+    temporary.unlink()
+
+
+def load_contract(root, request):
+    binding = request['sources']['preparation']['likelihood_diagnostic.py']
+    source = checked_bytes(root / binding['path'], binding['sha256'])
+    spec = importlib.util.spec_from_file_location('_frozen_likelihood_contract', root / binding['path'])
+    module = importlib.util.module_from_spec(spec)
+    exec(compile(source, str(root / binding['path']), 'exec'), module.__dict__)
+    module.validate_request(request)
+    return module
+
+
+def verify_sources(root, request):
+    sources = request['sources']
+    bindings = dict(sources['freshly_verified'])
+    bindings.update({v['path']: v['sha256'] for v in sources['preparation'].values()})
+    model = sources['model']
+    bindings.update({str(Path(model['runtime_root']) / n): sha for n, sha in model['runtime_sources'].items()})
+    for item in (model['checkpoint'], request['vocabulary']['source'], sources['parent_protocol'], sources['parent_complete']):
+        bindings[item['path']] = item['sha256']
+    for name, expected in bindings.items():
+        if file_sha(root / name) != expected:
+            raise ValueError('changed inference/request source: ' + name)
+    environment = {'python': platform.python_version(), 'packages': {
+        name: importlib.metadata.version(name) for name in request['environment']['packages']}}
+    if environment != request['environment']:
+        raise ValueError('frozen runtime environment differs')
+
+
+def plan_batches(request, batch_size):
+    """One shared decoder; stable length ordering across all identities and arms."""
+    if type(batch_size) is not int or not 1 <= batch_size <= 128:
+        raise ValueError('batch size must be between1 and128')
+    sequences = {(q['qid'], s['sequence_id']): s['sequence'] for q in request['queries'] for s in q['sequences']}
+    batches = []
+    for context in ('common', 'empty'):
+        cases = sorted((c for c in request['cases'] if c['context'] == context),
+                       key=lambda c: (sequences[c['qid'], c['sequence_id']]['active_predictions'], c['case_id']))
+        batches.extend([cases[i:i + batch_size] for i in range(0, len(cases), batch_size)])
+    return batches
+
+
+def memory_key(case):
+    return case['qid'], case['arm'], case['context']
+
+
+def plan_memory_batches(request, batch_size):
+    """Each condition/context is independent of the string prefix in frozen encode."""
+    unique = {}
+    for case in request['cases']:
+        if case['sequence_id'] == 'target':
+            unique[memory_key(case)] = case
+    ordered = sorted(unique.values(), key=lambda c: (c['context'], c['qid'], c['arm']))
+    batches = []
+    for context in ('common', 'empty'):
+        cases = [c for c in ordered if c['context'] == context]
+        batches.extend([cases[i:i + batch_size] for i in range(0, len(cases), batch_size)])
+    if set(unique) != {memory_key(c) for c in request['cases']}:
+        raise ValueError('every condition/context requires its canonical target representative')
+    return batches
+
+
+def encode_memories(batches, prepare, encode):
+    memories, timings = {}, []
+    started = time.monotonic()
+    for cases in batches:
+        _, _, _, condition = prepare(cases)
+        memory, mask = encode(condition)
+        if memory.shape[0] != len(cases) or mask.shape[0] != len(cases):
+            raise ValueError('encoder omitted condition/context rows')
+        for i, case in enumerate(cases):
+            key = memory_key(case)
+            if key in memories:
+                raise ValueError('condition/context encoded more than once')
+            memories[key] = (memory[i], mask[i])
+        timings.append({'memory_keys': [list(memory_key(c)) for c in cases],
+                        'cumulative_host_seconds': time.monotonic() - started})
+    return memories, timings
+
+
+def gather_memories(torch, cases, memories):
+    return (torch.stack([memories[memory_key(c)][0] for c in cases]),
+            torch.stack([memories[memory_key(c)][1] for c in cases]))
+
+
+def score_logits(torch, logits, inputs, targets, heavy, atoms, lengths, vocab, constrain_logits):
+    """Shifted formula masks match frozen forward; padded predictions never score."""
+    remaining = heavy[:, None] - atoms[inputs].cumsum(1)
+    b, t, v = logits.shape
+    constrained = constrain_logits(logits.float().reshape(b * t, v), remaining.reshape(b * t, -1), atoms, vocab)
+    selected = constrained.log_softmax(-1).gather(1, targets.reshape(-1, 1)).reshape(b, t)
+    rows = selected.detach().cpu().tolist()
+    return [row[:length] for row, length in zip(rows, lengths, strict=True)]
+
+
+def assemble_batch(torch, cases, queries, vocab, device, formula_features):
+    """Stack exact frozen embeddings/common contexts; empty omits every relative."""
+    sequences = [next(s['sequence'] for s in queries[c['qid']]['sequences'] if s['sequence_id'] == c['sequence_id']) for c in cases]
+    lengths = [s['active_predictions'] for s in sequences]
+    width = max(lengths)
+    inputs = torch.tensor([s['input_token_ids'] + [vocab.pad] * (width - n) for s, n in zip(sequences, lengths, strict=True)], device=device)
+    targets = torch.tensor([s['target_token_ids'] + [vocab.pad] * (width - n) for s, n in zip(sequences, lengths, strict=True)], device=device)
+    rows = [queries[c['qid']] for c in cases]
+    features = [formula_features(q['formula']) for q in rows]
+    condition = {'embedding': torch.tensor([q['conditions'][c['arm']]['values'] for q, c in zip(rows, cases, strict=True)], dtype=torch.float32, device=device),
+        'heavy': torch.tensor([q['heavy'] for q in rows], dtype=torch.float32, device=device),
+        'hydrogen': torch.tensor([h for h, _ in features], device=device),
+        'mass': torch.tensor([m for _, m in features], device=device)}
+    if any(c['context'] != cases[0]['context'] for c in cases):
+        raise ValueError('common and omitted relative contexts require separate batches')
+    if cases[0]['context'] == 'common':
+        contexts = [q['contexts']['common']['payload'] for q in rows]
+        for name, field, dtype in (('relative_tokens', 'tokens', torch.long), ('relative_embeddings', 'embeddings', torch.float32),
+                                   ('relative_scores', 'scores', torch.float32), ('relative_heavy', 'heavy', torch.float32)):
+            condition[name] = torch.tensor([c[field] for c in contexts], dtype=dtype, device=device)
+    return inputs, targets, lengths, condition
+
+
+def score_batches(request, batches, prepare, forward, score):
+    """Complete-grid orchestration seam; numerical operations supplied explicitly."""
+    scores, timings = [], []
+    started = time.monotonic()
+    for cases in batches:
+        inputs, targets, lengths, condition = prepare(cases)
+        logits = forward(inputs, condition, cases)
+        values = score(logits, inputs, targets, condition['heavy'], lengths)
+        if len(values) != len(cases):
+            raise ValueError('scorer omitted batch cases')
+        for case, active, length in zip(cases, values, lengths, strict=True):
+            if len(active) != length:
+                raise ValueError('scorer omitted active sequence predictions')
+            scores.append({**case, 'token_log_probabilities': active + [None] * (request['max_len'] - 1 - length)})
+        timings.append({'case_ids': [c['case_id'] for c in cases], 'padded_predictions': int(inputs.numel()),
+                        'cumulative_host_seconds': time.monotonic() - started})
+    if sorted(c['case_id'] for c in scores) != sorted(c['case_id'] for c in request['cases']):
+        raise ValueError('scorer must complete the exact frozen identity/arm/context grid')
+    return scores, timings
+
+
+def execute(args):
+    if not args.execution_authorized or args.queued_job_id <= 0:
+        raise ValueError('separate explicit execution authority and queued job metadata required')
+    if not sys.dont_write_bytecode:
+        raise ValueError('python -B required')
+    if hashlib.sha256(EXECUTOR_BYTES).hexdigest() != args.executor_sha256:
+        raise ValueError('executor source differs from reviewed frozen source')
+    request_bytes = checked_bytes(args.request, args.request_sha256)
+    request = json.loads(request_bytes)
+    root = args.source_root
+    contract = load_contract(root, request)
+    runtime = root / request['sources']['model']['runtime_root']
+    protected = (args.request.parent, runtime, (root / request['sources']['parent_protocol']['path']).parent)
+    if args.out.exists() or any(args.out.is_relative_to(folder) for folder in protected):
+        raise ValueError('fresh output outside frozen request/runtime required')
+    verify_sources(root, request)
+    if any(n == 'casmi' or n.startswith('casmi.') for n in sys.modules):
+        raise ValueError('run fresh interpreter before importing frozen numerical modules')
+    sys.path.insert(0, str(runtime / 'src'))
+    import torch
+
+    from casmi.chem import formula_mass, parse_formula
+    from casmi.denovo.alignment_packet import verify_loaded_modules
+    from casmi.denovo.condition_factorial import initialize_cuda
+    from casmi.denovo.evaluate import load_generator
+    from casmi.denovo.sample import constrain_logits
+
+    verify_loaded_modules(runtime, request['sources']['model']['runtime_sources'])
+    initialize_cuda()  # Native BF16 CUDA only; no CPU model path exists.
+    model, vocab, _ = load_generator(root / request['sources']['model']['checkpoint']['path'],
+                                    (root / request['vocabulary']['source']['path']).parent)
+    if list(vocab.tokens) != request['vocabulary']['tokens'] or vocab.atoms().astype(int).tolist() != request['vocabulary']['atoms']:
+        raise ValueError('loaded vocabulary/atom policy differs from frozen request')
+    # Fullgraph errors propagate; there is no eager or CPU fallback. Dynamic shapes
+    # cover batch/length variation; common/empty remain separate encode branches.
+    torch._dynamo.config.suppress_errors = False
+    compile_options = {'fullgraph': True, 'dynamic': True, 'backend': 'inductor', 'mode': 'default'}
+    if args.method == 'factorized_teacher_forced':
+        compiled_encode = torch.compile(model.encode, **compile_options)
+        compiled_decode = torch.compile(model.decode, **compile_options)
+    else:
+        compiled_model = torch.compile(model, **compile_options)
+    atoms = torch.as_tensor(vocab.atoms(), device='cuda')
+    queries = {q['qid']: q for q in request['queries']}
+    batches = plan_batches(request, args.batch_size)
+    def formula_features(formula):
+        counts = parse_formula(formula)
+        return counts.get('H', 0), formula_mass(counts)
+    started = time.monotonic()
+    def prepare(cases):
+        return assemble_batch(torch, cases, queries, vocab, 'cuda', formula_features)
+    memories, encoding = {}, []
+    def encode(condition):
+        with torch.autocast('cuda', dtype=torch.bfloat16):
+            return compiled_encode(**condition)
+    def forward(inputs, condition, cases):
+        with torch.autocast('cuda', dtype=torch.bfloat16):
+            if args.method == 'factorized_teacher_forced':
+                memory, mask = gather_memories(torch, cases, memories)
+                remaining = condition['heavy'][:, None] - atoms[inputs].cumsum(1)
+                return compiled_decode(inputs, remaining, memory, mask)
+            return compiled_model(tokens=inputs, token_atoms=atoms, **condition)
+    def score(logits, inputs, targets, heavy, lengths):
+        return score_logits(torch, logits, inputs, targets, heavy, atoms, lengths, vocab, constrain_logits)
+    with torch.inference_mode():
+        if args.method == 'factorized_teacher_forced':
+            memories, encoding = encode_memories(plan_memory_batches(request, args.batch_size), prepare, encode)
+        scores, timings = score_batches(request, batches, prepare, forward, score)
+    verify_sources(root, request)
+    verify_loaded_modules(runtime, request['sources']['model']['runtime_sources'])
+    checked_bytes(args.request, args.request_sha256)
+    if Path(__file__).read_bytes() != EXECUTOR_BYTES:
+        raise ValueError('executor changed during execution')
+    args.out.mkdir(parents=True, exist_ok=False)
+    source_path = args.out / 'score_likelihood_diagnostic.py'
+    source_path.write_bytes(EXECUTOR_BYTES)
+    receipt = {'status': 'complete', 'request_sha256': request['request_sha256'],
+        'checkpoint_sha256': request['sources']['model']['checkpoint']['sha256'],
+        'runtime_sources_sha256': request['sources']['model']['runtime_sources_sha256'], 'environment': request['environment'],
+        'executor_sources': {'consumer': {'path': source_path.relative_to(root).as_posix(), 'sha256': args.executor_sha256}},
+        'queued_job_id': args.queued_job_id, 'scores_sha256': contract.digest(scores), 'batch_size': args.batch_size,
+        'precision': 'native CUDA BF16 autocast; constrained FP32 log_softmax; full teacher-forced forward',
+        'compilation': {'backend': 'inductor', 'mode': 'default', 'fullgraph': True, 'dynamic': True,
+                        'suppress_errors': False, 'fallback': 'forbidden'},
+        'scoring_implementation': args.method,
+        'factorization': 'Generator.forward algebraic decomposition: encode(condition) once per qid/arm/context; decode(tokens,heavy-atoms[tokens].cumsum,memory,mask)',
+        'full_forward_numerical_equivalence': 'UNPROVEN', 'encoder_batches': encoding,
+        'unique_memories': len(memories), 'batches': timings, 'cached_decode_score_equivalence': 'UNPROVEN',
+        'execution_authority': 'separate explicit caller authorization; request itself remains unauthorized',
+        'elapsed_seconds': time.monotonic() - started}
+    payload = {'status': 'complete_teacher_forced_scores', 'request_sha256': request['request_sha256'],
+        'normalization': contract.NORMALIZATION, 'scoring_api': contract.SCORING_API,
+        'execution_receipt_sha256': contract.digest(receipt), 'scores': scores}
+    result = contract.readout(request, payload, receipt)
+    result['canonical_target_spelling_observed'] = {a: sum(q['canonical_target_spelling_observed'][a] for q in request['queries']) for a in ('U', 'A', 'F')}
+    result['canonical_spelling_scope'] = 'canonical target absence is not metric truth absence; alternate truth-equivalent strings were emitted; conditional string-panel diagnosis only'
+    # One atomic bundle preserves all completed scores/receipt/readout even if a
+    # later convenience-file publication is interrupted. Never repeat model work
+    # merely to reconstruct those files from the validated bundle.
+    publish(args.out / 'scored_bundle.json', {'payload': payload, 'execution_receipt': receipt, 'readout': result})
+    publish(args.out / 'scores.json', payload)
+    publish(args.out / 'execution_receipt.json', receipt)
+    publish(args.out / 'readout.json', result)
+    return {'status': result['status'], 'scored_sequences': len(scores), 'batches': len(batches),
+            'cached_decode_score_equivalence': 'UNPROVEN'}
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--source-root', type=Path, required=True)
+    p.add_argument('--request', type=Path, required=True)
+    p.add_argument('--request-sha256', required=True)
+    p.add_argument('--executor-sha256', required=True)
+    p.add_argument('--out', type=Path, required=True)
+    p.add_argument('--queued-job-id', type=int, required=True)
+    p.add_argument('--batch-size', type=int, default=64)
+    p.add_argument('--method', choices=('factorized_teacher_forced', 'full_teacher_forced'), default='factorized_teacher_forced')
+    p.add_argument('--execution-authorized', action='store_true')
+    args = p.parse_args()
+    args.source_root, args.request, args.out = args.source_root.resolve(), args.request.resolve(), args.out.resolve()
+    args.out.relative_to(args.source_root)
+    print(json.dumps(execute(args), indent=2))
+
+
+if __name__ == '__main__':
+    main()

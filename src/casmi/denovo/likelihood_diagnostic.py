@@ -14,6 +14,8 @@ ARMS = ('U', 'A', 'F')
 CONTEXTS = ('common', 'empty')
 NORMALIZATION = 'formula-constrained log_softmax before temperature; sum next-token log probabilities through first EOS'
 SCORING_API = 'Generator.forward(tokens=sequence[:-1], token_atoms=Vocab.atoms(), source-bound condition arguments); sample.constrain_logits using remaining heavy atoms after each input prefix'
+POSITIVE_CONTROL_SCOPE = ('observed truth-equivalent STRING positive controls selected conditional on successful '
+                          'generation; not identity probability mass, unbiased spelling coverage or search-failure evidence')
 
 
 def digest(value):
@@ -111,11 +113,50 @@ def choose_rivals(raw_by_arm, truth_key, vocab, heavy, *, max_len, per_method=2)
     return result
 
 
-def _cases(queries):
+def _control_sequences(query, vocab, max_len):
+    sequences = query['sequences']
+    if (not sequences or sequences[0]['role'] != 'target'
+            or sequences[0]['metric_key'] != query['metric_key']
+            or len({s['sequence_id'] for s in sequences}) != len(sequences)
+            or any(not isinstance(s['sequence_id'], str) or not s['sequence_id'] for s in sequences)
+            or len({tuple(s['sequence']['tokens']) for s in sequences}) != len(sequences)):
+        raise ValueError('one canonical target, unique sequence IDs and active token sequences required')
+    rivals = [s for s in sequences[1:] if s['role'] == 'rival']
+    if len(rivals) > 12:
+        raise ValueError('original bounded nontruth rival panel required')
+    for sequence in sequences[1:]:
+        if sequence['role'] == 'rival':
+            if sequence['metric_key'] == query['metric_key']:
+                raise ValueError('truth equivalents cannot be competitor rivals')
+        elif sequence['role'] == 'positive_control':
+            if sequence['metric_key'] != query['metric_key'] or not sequence['origins']:
+                raise ValueError('positive controls require truth metric identity and observed origins')
+            for origin in sequence['origins']:
+                artifact = origin.get('source', {}).get('artifact', {})
+                if (origin.get('arm') not in ARMS or origin.get('method') not in ('sample', 'beam')
+                        or type(origin.get('ordinal')) is not int or origin['ordinal'] < 0
+                        or origin.get('metric_key') != query['metric_key']
+                        or origin.get('raw_smiles') != sequence['spelling']
+                        or not isinstance(artifact.get('path'), str)
+                        or not isinstance(artifact.get('sha256'), str) or len(artifact['sha256']) != 64
+                        or type(origin.get('saved_log_probability')) not in (int, float)
+                        or not math.isfinite(origin['saved_log_probability']) or origin['saved_log_probability'] > 0
+                        or origin.get('raw_tokens_sha256') != digest(origin.get('raw_tokens'))):
+                    raise ValueError('source-bound observed positive-control origin required')
+                expected = sequence_contract(origin['raw_tokens'], vocab, query['heavy'], max_len=max_len)
+                if expected != sequence['sequence']:
+                    raise ValueError('observed positive-control tokens differ from scored sequence')
+        else:
+            raise ValueError('only rivals or positive controls may follow the canonical target')
+
+
+def _cases(queries, schema=1, vocab=None, max_len=None):
     cases = []
     for query in queries:
         sequences = query['sequences']
-        if (not sequences or len(sequences) > 13 or sequences[0]['role'] != 'target' or
+        if schema == 2:
+            _control_sequences(query, vocab, max_len)
+        elif (not sequences or len(sequences) > 13 or sequences[0]['role'] != 'target' or
                 sequences[0]['metric_key'] != query['metric_key'] or
                 len({s['sequence_id'] for s in sequences}) != len(sequences) or
                 any(s['metric_key'] == query['metric_key'] for s in sequences[1:])):
@@ -134,11 +175,13 @@ def _cases(queries):
     return cases
 
 
-def build_request(queries, sources, vocab, *, max_len, parent_protocol_sha256, environment):
+def build_request(queries, sources, vocab, *, max_len, parent_protocol_sha256, environment, schema=1):
+    if schema not in (1, 2):
+        raise ValueError('supported likelihood diagnostic schema required')
     if len(queries) != 24 or len({q['metric_key'] for q in queries}) != 24 or len({q['qid'] for q in queries}) != 24:
         raise ValueError('all24 fixed metric identities required')
-    cases = _cases(queries)
-    definition = {'schema': 1, 'status': 'ready_unscored_model_required',
+    cases = _cases(queries, schema, vocab, max_len)
+    definition = {'schema': schema, 'status': 'ready_unscored_model_required',
         'future_model_execution_authorized': False, 'parent_protocol_sha256': parent_protocol_sha256,
         'sources': sources, 'environment': environment, 'vocabulary': vocab, 'max_len': max_len,
         'normalization': NORMALIZATION, 'scoring_api': SCORING_API, 'queries': queries, 'cases': cases,
@@ -149,7 +192,36 @@ def build_request(queries, sources, vocab, *, max_len, parent_protocol_sha256, e
                                                    for s in q['sequences']) * len(ARMS) * len(CONTEXTS)},
         'scope': 'fixed canonical target and saved rival STRING probabilities, not metric-identity probability or pool rank; all24 plus previously-unreached subset descriptive',
         'cached_decode_score_equivalence': 'UNPROVEN; saved common-context score differences are diagnostics, not a search-failure certificate'}
+    if schema == 2:
+        controls = [s for q in queries for s in q['sequences'] if s['role'] == 'positive_control']
+        definition.update(positive_control_scope=POSITIVE_CONTROL_SCOPE,
+                          positive_controls_are_competitor_rivals=False)
+        definition['scope'] += '; ' + POSITIVE_CONTROL_SCOPE
+        definition['coverage'].update(positive_control_spellings=len(controls),
+            positive_control_cases=len(controls) * len(ARMS) * len(CONTEXTS),
+            queries_with_positive_controls=sum(any(s['role'] == 'positive_control' for s in q['sequences']) for q in queries))
     return {**definition, 'request_sha256': digest(definition)}
+
+
+def build_spelling_control_request(parent_request, controls_by_qid, sources):
+    """Append fixed observed controls without rewriting the original request/cases."""
+    validate_request(parent_request)
+    if parent_request['schema'] != 1 or not set(controls_by_qid) <= {q['qid'] for q in parent_request['queries']}:
+        raise ValueError('schema1 parent and known query control ownership required')
+    if 'model' in sources and sources['model'] != parent_request['sources']['model']:
+        raise ValueError('positive controls cannot change the frozen model binding')
+    queries = json.loads(json.dumps(parent_request['queries']))
+    for query in queries:
+        controls = controls_by_qid.get(query['qid'], [])
+        if any(c['role'] != 'positive_control' for c in controls):
+            raise ValueError('only positive_control sequences may extend a frozen request')
+        query['sequences'].extend(json.loads(json.dumps(controls)))
+    request = build_request(queries, {**parent_request['sources'], **sources}, parent_request['vocabulary'],
+        max_len=parent_request['max_len'], parent_protocol_sha256=parent_request['parent_protocol_sha256'],
+        environment=parent_request['environment'], schema=2)
+    request['parent_request_sha256'] = parent_request['request_sha256']
+    request['request_sha256'] = digest({k: v for k, v in request.items() if k != 'request_sha256'})
+    return request
 
 
 def validate_request(request):
@@ -160,7 +232,13 @@ def validate_request(request):
             request['normalization'] != NORMALIZATION or request['scoring_api'] != SCORING_API or
             len(request['queries']) != 24 or not request['cases']):
         raise ValueError('complete model-required24-query request required')
-    if request['cases'] != _cases(request['queries']):
+    schema = request.get('schema', 1)
+    if schema not in (1, 2):
+        raise ValueError('supported likelihood diagnostic schema required')
+    if schema == 2 and (request.get('positive_control_scope') != POSITIVE_CONTROL_SCOPE
+                       or request.get('positive_controls_are_competitor_rivals') is not False):
+        raise ValueError('success-conditioned positive-control scope required')
+    if request['cases'] != _cases(request['queries'], schema, request['vocabulary'], request['max_len']):
         raise ValueError('exhaustive shared target/rival arm/context panel differs')
     for query in request['queries']:
         for sequence in query['sequences']:
@@ -168,6 +246,18 @@ def validate_request(request):
                                          query['heavy'], max_len=request['max_len'])
             if expected != sequence['sequence']:
                 raise ValueError('frozen token/EOS/heavy-mask schedule differs')
+    if schema == 2:
+        sequences = [s for q in request['queries'] for s in q['sequences']]
+        controls = [s for s in sequences if s['role'] == 'positive_control']
+        expected = {'positive_control_spellings': len(controls),
+            'positive_control_cases': len(controls) * len(ARMS) * len(CONTEXTS),
+            'queries_with_positive_controls': sum(any(s['role'] == 'positive_control' for s in q['sequences'])
+                                                 for q in request['queries']),
+            'sequence_spellings': len(sequences), 'scored_sequences_required': len(request['cases']),
+            'next_token_predictions_required': sum(s['sequence']['active_predictions'] for s in sequences)
+                                               * len(ARMS) * len(CONTEXTS)}
+        if any(request['coverage'].get(k) != v for k, v in expected.items()):
+            raise ValueError('positive-control panel operation coverage differs')
 
 
 def validate_payload(request, payload, execution_receipt):
@@ -217,15 +307,17 @@ def readout(request, payload, execution_receipt):
     order_comparisons = []
     for q in request['queries']:
         cells = {}
+        rival_sequences = (q['sequences'][1:] if request.get('schema', 1) == 1 else
+                           [s for s in q['sequences'][1:] if s['role'] == 'rival'])
         for arm in ARMS:
             for context in CONTEXTS:
                 target = cases[q['qid'], arm, context, q['sequences'][0]['sequence_id']]
-                rivals = [cases[q['qid'], arm, context, s['sequence_id']] for s in q['sequences'][1:]]
+                rivals = [cases[q['qid'], arm, context, s['sequence_id']] for s in rival_sequences]
                 cells[arm + ':' + context] = {**target,
                     'margin_sum_nats': target['sum_log_probability'] - max(r['sum_log_probability'] for r in rivals) if rivals else None,
                     'margin_mean_token_nats': target['mean_token_log_probability'] - max(r['mean_token_log_probability'] for r in rivals) if rivals else None,
                     'fixed_rival_spellings': len(rivals)}
-        for s in q['sequences'][1:]:
+        for s in rival_sequences:
             for origin in s['origins']:
                 tf = cases[q['qid'], origin['arm'], 'common', s['sequence_id']]['sum_log_probability']
                 parity.append({'qid': q['qid'], 'sequence_id': s['sequence_id'], 'arm': origin['arm'],
@@ -239,8 +331,27 @@ def readout(request, payload, execution_receipt):
                     new = a['teacher_forced_sum'] - b['teacher_forced_sum']
                     if old and new:
                         order_comparisons.append((old > 0) == (new > 0))
-        queries.append({'qid': q['qid'], 'metric_key': q['metric_key'], 'pool': q['pool'],
-                        'previously_unreached': q['previously_unreached'], 'cells': cells})
+        row = {'qid': q['qid'], 'metric_key': q['metric_key'], 'pool': q['pool'],
+               'previously_unreached': q['previously_unreached'], 'cells': cells}
+        if request.get('schema') == 2:
+            row['positive_controls'] = []
+            for control in (s for s in q['sequences'] if s['role'] == 'positive_control'):
+                control_cells = {}
+                for arm in ARMS:
+                    for context in CONTEXTS:
+                        score = cases[q['qid'], arm, context, control['sequence_id']]
+                        target = cases[q['qid'], arm, context, q['sequences'][0]['sequence_id']]
+                        control_cells[arm + ':' + context] = {**score,
+                            'canonical_scored_predictions': target['scored_predictions'],
+                            'control_minus_canonical_sum_nats': score['sum_log_probability'] - target['sum_log_probability'],
+                            'control_minus_canonical_mean_token_nats': score['mean_token_log_probability'] - target['mean_token_log_probability']}
+                row['positive_controls'].append({'sequence_id': control['sequence_id'],
+                    'spelling': control['spelling'], 'metric_key': control['metric_key'],
+                    'scope': POSITIVE_CONTROL_SCOPE,
+                    'length_scope': 'sum LL depends on token length; mean-token LL is a secondary string statistic, '
+                                    'not a chemistry-isolated comparison',
+                    'origins': control['origins'], 'cells': control_cells})
+        queries.append(row)
     def complete_mean(values):
         defined = [v for v in values if v is not None]
         return {'total_denominator': len(values), 'defined_margins': len(defined),
@@ -270,7 +381,7 @@ def readout(request, payload, execution_receipt):
                 [a - b - c + d if all(v is not None for v in (a, b, c, d)) else None for a, b, c, d in values])
         summary[name] = {'n': len(group), 'contrasts': contrasts, 'paired_context_margin_effects': context_effects,
                          'adapter_context_interactions': interactions}
-    return {'status': 'complete_conditional_string_diagnostic', 'request_sha256': request['request_sha256'],
+    output = {'status': 'complete_conditional_string_diagnostic', 'request_sha256': request['request_sha256'],
         'execution_evidence_scope': 'receipt and source metadata bound to score bytes; this tensor-free validator cannot independently prove neural execution',
         'scope': request['scope'], 'summary': summary, 'queries': queries,
         'saved_score_parity': {'cached_decode_score_equivalence': 'UNPROVEN', 'anchors': parity,
@@ -278,3 +389,7 @@ def readout(request, payload, execution_receipt):
             'pair_order_comparisons': len(order_comparisons),
             'pair_order_agreement': sum(order_comparisons) / len(order_comparisons) if order_comparisons else None,
             'interpretation': 'new TF scores compared only with new TF scores; these differences cannot establish cached/full numerical equivalence or decoder search failure'}}
+    if request.get('schema') == 2:
+        output['positive_control_scope'] = POSITIVE_CONTROL_SCOPE
+        output['positive_controls_are_competitor_rivals'] = False
+    return output

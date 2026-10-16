@@ -171,6 +171,97 @@ def reseal(payload, execution):
     payload['execution_receipt_sha256'] = diagnostic.digest(execution)
 
 
+def positive_control(query):
+    """Abstract vocabulary fixture; no chemical/model execution is asserted."""
+    raw = [1, 3, 4, 5, 2, 0]
+    return {'role': 'positive_control', 'sequence_id': 'positive-0', 'metric_key': query['metric_key'],
+        'spelling': 'C()', 'sequence': diagnostic.sequence_contract(raw, VOCAB, [1], max_len=6),
+        'origins': [{'arm': 'A', 'method': 'sample', 'ordinal': 3, 'saved_log_probability': -.4,
+            'raw_tokens': raw, 'raw_tokens_sha256': diagnostic.digest(raw), 'raw_smiles': 'C()',
+            'metric_key': query['metric_key'], 'source': {'artifact': {'path': 'synthetic-raw.json',
+                'sha256': 'd' * 64}, 'method': 'sample', 'ordinal': 3}}]}
+
+
+def control_fixture():
+    parent, payload, execution = fixture()
+    revised = diagnostic.build_spelling_control_request(parent, {0: [positive_control(parent['queries'][0])]},
+        {'positive_control_audit': {'path': 'synthetic-audit.json', 'sha256': 'e' * 64}})
+    previous = {row['case_id']: row for row in payload['scores']}
+    scores = []
+    for case in revised['cases']:
+        scores.append(previous[case['case_id']] if case['case_id'] in previous else
+                      {**case, 'token_log_probabilities': [-.1] * 4 + [None]})
+    execution['request_sha256'] = revised['request_sha256']
+    payload.update(request_sha256=revised['request_sha256'], scores=scores)
+    reseal(payload, execution)
+    return parent, revised, payload, execution
+
+
+def test_schema2_positive_controls_score_side_by_side_without_rival_margin_or_parity_changes():
+    parent, revised, payload, execution = control_fixture()
+    _, old_payload, old_execution = fixture()
+    old = diagnostic.readout(parent, old_payload, old_execution)
+    result = diagnostic.readout(revised, payload, execution)
+    assert revised['schema'] == 2 and parent['schema'] == 1
+    assert revised['coverage']['positive_control_spellings'] == 1
+    assert revised['coverage']['positive_control_cases'] == 6
+    assert revised['coverage']['scored_sequences_required'] == 294
+    assert {c['case_id'] for c in parent['cases']} <= {c['case_id'] for c in revised['cases']}
+    assert result['summary'] == old['summary']
+    assert result['saved_score_parity'] == old['saved_score_parity']
+    assert result['queries'][0]['cells'] == old['queries'][0]['cells']
+    control = result['queries'][0]['positive_controls'][0]
+    assert control['cells']['U:common']['scored_predictions'] == 4
+    assert control['cells']['U:common']['canonical_scored_predictions'] == 2
+    assert control['cells']['U:common']['mean_token_log_probability'] == -.1
+    assert control['cells']['U:common']['sum_log_probability'] == -.4
+    assert control['cells']['U:common']['control_minus_canonical_sum_nats'] == pytest.approx(5.6)
+    assert result['queries'][1]['positive_controls'] == []
+    assert result['positive_controls_are_competitor_rivals'] is False
+    assert 'conditional on successful generation' in result['positive_control_scope']
+    assert diagnostic.build_request(parent['queries'], parent['sources'], VOCAB, max_len=6,
+        parent_protocol_sha256='parent', environment=parent['environment']) == parent
+
+
+@pytest.mark.parametrize('change', ['wrong_control_key', 'truth_rival', 'unknown_role', 'duplicate_tokens',
+                                  'wrong_origin_key', 'changed_raw_tokens'])
+def test_schema2_role_truth_origin_and_token_uniqueness_contracts(change):
+    parent, _, _ = fixture()
+    control = positive_control(parent['queries'][0])
+    if change == 'wrong_control_key':
+        control['metric_key'] = 'wrong'
+    elif change == 'truth_rival':
+        parent['queries'][0]['sequences'][1]['metric_key'] = parent['queries'][0]['metric_key']
+        parent['request_sha256'] = diagnostic.digest({k: v for k, v in parent.items() if k != 'request_sha256'})
+        # The unchanged schema1 contract already rejects truth-equivalent rivals.
+    elif change == 'unknown_role':
+        control['role'] = 'target'
+    elif change == 'duplicate_tokens':
+        control['sequence'] = copy.deepcopy(parent['queries'][0]['sequences'][0]['sequence'])
+    elif change == 'wrong_origin_key':
+        control['origins'][0]['metric_key'] = 'wrong'
+    else:
+        control['origins'][0]['raw_tokens'][1] = 4
+    with pytest.raises(ValueError):
+        diagnostic.build_spelling_control_request(parent, {0: [control]}, {})
+
+
+def test_schema2_control_ownership_cannot_change_query_or_model():
+    parent, _, _ = fixture()
+    with pytest.raises(ValueError, match='known query'):
+        diagnostic.build_spelling_control_request(parent, {99: [positive_control(parent['queries'][0])]}, {})
+    with pytest.raises(ValueError, match='model binding'):
+        diagnostic.build_spelling_control_request(parent, {}, {'model': {'checkpoint': 'different'}})
+
+
+def test_schema2_operation_counts_cannot_be_resealed_with_hidden_controls():
+    _, revised, _, _ = control_fixture()
+    revised['coverage']['positive_control_cases'] = 0
+    revised['request_sha256'] = diagnostic.digest({k: v for k, v in revised.items() if k != 'request_sha256'})
+    with pytest.raises(ValueError, match='operation coverage'):
+        diagnostic.validate_request(revised)
+
+
 def test_score_bytes_cannot_change_under_unchanged_execution_receipt():
     request, payload, execution = fixture()
     payload['scores'][0]['token_log_probabilities'][0] = -99.
