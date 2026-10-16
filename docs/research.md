@@ -60,8 +60,11 @@ workload. [New protocol and predictions](history/ambitious-spectral-repair-2026-
   original13562 failure remains unchanged. All three full exports13772/13788/13789 are complete.
   The originally planned fresh-W1/control-add/query-add comparison using45 nested
   readout fits and15 unperturbed rank fits was overbroad for a first ablation and is deferred.
-  First compare three complete matched exclude-fold0 readouts on that held-out fold, including
-  raw forward scores and rescue/loss pairs. No stage2 or outer-generalization claim follows.
+  Quick heldout-fold0 report13804 took43.988s after three full20-epoch heads. Reserved outer246:
+  fresh-v2/control/query RR25=.198258/.216946/.183433. Control is promising (+.018687 over fresh-v2);
+  selected query attention trails control by.033513. Defer the query grid; retain its Pub/NP tradeoff
+  as a hypothesis for feature addition. Test control complementarity cheaply before nested validation.
+  No stage2 or independent outer-generalization claim follows from this one fold.
 
 The all436 alignment decode runner landed on30b66d2. Source-frozen correctness13771 gates preparation
 13775 and finite resumable quality lease13776. Unstarted13777–81 were cancelled/skipped on the user's
@@ -93,6 +96,12 @@ Temporal chunking13796 completed its18-case U/A/F first/last/first test in51.195
 selection and post-RNG parity. Counterbalanced replay speed ratios are0.9970sample/1.0011beam;
 there is no useful observed speed gain. Keep chunk1 and stop this optimization for these shapes.
 This constrains host replay grouping at128draws/beam32, not multi-query batching or all generation.
+
+Standalone intensity diagnostic13811 took13.830s. On reserved1248 queries, uniform p0 and sqrt-intensity
+p.5 are nearly tied in the frozen headline weighting (.080225/.080255 RR25); p0 loses.023652 on NP
+and gains.007622 on Pub. Keep intensity weighting; uniform is a possible complementary feature,
+not a replacement or evidence that the selected historical NP gain reproduces. No full ranker grid
+is justified by these standalone results alone.
 
 The all436 decode is a newly declared development objective. It does not silently replace the
 older production128/512 gates. Shared-action learning remains the ambitious direction; the first

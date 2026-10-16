@@ -5168,3 +5168,37 @@ jobs gated on actual native proof13809 and exclusion audit13798 success. Each ma
 fit has10min hardlimit; no extraepochs/autoresume/largevalidation is implied. Per-role report must
 separate64test from64dev. Selective clean checkout:79tests passed/1local-artifact test skipped;
 all425unrelated initialsources unchanged,7explicitowned changes,0missing/unexpected.
+
+**Fast48 completed:**13810 succeeded in160.571s,51oldarm-shards reused/93new. RawU6/A9/F4
+truth hits; A−U3rescues/0losses, A−F5/0; e180-containing16 hasU1/A2/F0, other32 U5/A7/F4.
+Frozen allocation rule returns promising_advance_mechanism_or_independent_rescoring_contrast;
+no96/436 automatic continuation. Original-prefix overlap prevents independent-confirmation claims.
+Independent read-only edit-overlap audit found ZERO identity overlap between all436 gate queries and
+B1/evaluation pools: marginal support beyond existing edits is UNKNOWN, not zero. Do not join by qid.
+Bound receipt: data/tmp/alignment_edit_overlap_20261016_v1/receipt.json.
+
+**Quick intensity13811:**13.830s standalone comparison, reservedouter1248 weightedRR25 p.5=.08025535,
+p0=.08022517 (−.00003018). NP148: .06649178→.04283953 (−.02365225), Pub1100:
+.08471393→.09233590 (+.00762197). p0 has109top25rescues/77losses overall, hence complementary
+support is plausible despite the nearly tied mean. Keep intensity weighting; no replacement/adoption
+or full fusion grid from these scores. All2750 remain in descriptive accounting; e180 is separate
+uniform diagnostics, zero weight in the NP/Pub headline. Data/tmp/intensity_quick_20261016_v1/report.json.
+
+**Quick FCP13804:**43.988s inference/report after full20epoch heads. Actual fit stage times32.017s
+v2/25.024scontrol/24.650squery. Reservedouter fold0 n246: rawv2/control/query=.174876/.175839/.171625;
+head=.198258/.216946/.183433 RR25. Primaryquery−control=−.033513 (9top25rescues/17losses);
+query−freshv2=−.014825 (12/20). Control−freshv2=+.018687 is promising direct-forward evidence.
+Allfold0 NP47/Pub293 tradeoff is conditional and includes development; queryhead−control is−.216712
+NP/+.036396Pub, not reservedouter cell evidence. Do not conclude all attention fails: selected
+checkpoint/readout interaction, population shift and addition utility remain open. Stop the full
+query grid; next cheap FCP question is control/fresh-v2 complementarity with disjoint calibration,
+not a45-fit three-arm campaign. Data/tmp/fcp_quick_20261016_v1/report.json.
+
+**Action turnaround measured:** task13805/chemistry13806/frozenexport13807/materialization13808/proof13809
+succeeded in1.941/22.492/44.697/14.080/38.390lease seconds respectively (queue wait excluded).
+Proof compiled nativeBF16 realB4/K9/R4/F128/P256; all recorded branch gradient norms finite/nonzero.
+Firstfit13812 completed all8epochs/2048updates/1024identities in77.984lease seconds,71.202s synchronized
+training compute. Epoch1=17.856s; subsequentepochs7.52–7.77s. Online identity-weighted CE1.87118→1.27205;
+this is learning/throughput evidence, not convergence or test improvement. Test labels remain unused
+for selection. Final report13819 waits for allthree finalscores and separately reports64test/64dev;
+source718a828f… independently reviewed,7additional model-free tests passed in selective clean checkout.
