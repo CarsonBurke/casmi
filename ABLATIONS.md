@@ -5303,3 +5303,24 @@ would argue for changing decoder/objective/search rather than buying more uncond
 Both native reviewers approved source/mask provenance and E-union accounting;11 CPU tests pass.
 Inherited decoder tautomer-cap and initializer exposure remain explicit limitations. No historical
 B1 shard, source packet, stopped job, hold or queue priority was changed.
+
+**Prospective incremental ranker protocol frozen:**
+data/tmp/fcp_rank_increment_20261016_v1/protocol.json SHA3af8fc9371868dadb418a99164ff0698ef2a377b71b72fc3ea7833be864f5620.
+Exactly two600-round fits on fold4 only, fold1 readout; use completed exclude-(1,4) heads.
+Both feature_fraction=1, no jitter/tuning. Frozen W1-style inherited evidence plus fresh v2
+summary/readout is the baseline; treatment adds control.fwd_readout and its six frozen relative/
+ensemble transforms. Saved stage1 scores select the original top500/tail only, never a feature.
+Retain unsupported-head candidates with null new features and existing ranker evidence; missing
+truth counts zero. Use original .78/.22 default/NP-cleared worlds. Primary reservedfold1=243;
+full fold1/cells and paired rank/top25 changes are descriptive. Subjective incremental prediction
++.01–.025RR25, with zero/loss plausible from W1 redundancy. This is a newly matched exploratory
+fit, not archived bag8 W1 reproduction or untouched upstream validation.
+
+Increment candidate021140e8… independently approved by methodology and implementation reviewers;
+root7 focused tests/Ruff passed. Frozen runner/helper under the new packet's source/ directory.
+Candidate readout export13846 and dependent two-ranker fit13847 are queued, normal priority,
+exclusive finite5m/8m leases. The unstarted fit lease was extended from5m to8m after the worker's
+2–4min fit plus preparation forecast; model rounds and scope are unchanged. Original forward-fusion
+packet/results are untouched. As of submission,
+an unrelated managed workload still occupied the slot; native residual proof13832 was protected
+and queued. Submission is not an execution or scientific result.
