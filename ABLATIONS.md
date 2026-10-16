@@ -5027,3 +5027,18 @@ This checkout excludes unrelated mixed-main files. The factorial launcher is ado
 after matching its original source.json SHAa27f825e…406d7 and reviewing its explicit queue boundary.
 Rehash of the initial432-file inventory finds426 unchanged,6 intentional owned changes,0 unexpected
 changes and0 missing. Receipt: `artifacts/ambitious-20261016/preservation-current.json`.
+
+**Preparation cost correction:** own population13768 was cancelled after798.9s, before any published
+population. It was consuming about one CPU core with no phase receipts. A newly located, source-bound
+274,194-row metric normalization audit exactly covers the current corpus and all2,750 evaluation/415
+FCP-selection spellings. Replacement preparation reuses that audit rather than repeating the serial
+corpus rekey; only unknown spellings need bounded parallel normalization. This is a cost/observability
+correction, not a changed training population, model result or timeout. Frozen v2 sources and logs remain.
+
+First reviewed engineering batch landed on main6744fda and was pushed. New all436 quality runner
+SHA6af5e2a75932b3cd6e0aa095e95984d916a6d03e2f94323e2729ee53f594dbc3 has14 CPU tests/Ruff and both
+independent reviews. Its separate128draw/beam32 objective preserves all misses and common relatives;
+protocol preparation awaits actual13771 correctness certificate. Planning A/U reach ratio1.5–2 and
+A/F1.15–1.4 are subjective extrapolations from latent repair, not measurements or adoption thresholds.
+The shared queue subsequently admitted another project's existing job;13771/13772 remain pending
+exclusive admission. No priorities, old holds, scheduler settings or other jobs were changed.
