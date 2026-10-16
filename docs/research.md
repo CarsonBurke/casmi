@@ -41,6 +41,18 @@ Future expensive experiments are proposals, not queued work. B1 remains stopped 
 [Reviewed analytical decisions and competing hypotheses](history/scientific-decisions-2026-10-16.md)
 define the current next steps and their expected information/cost.
 
+Implemented next steps: `casmi.action_evidence train --training-view` consumes verified score-hard
+training views while leaving evaluation untouched. The current up-to8 view only reorders candidates;
+the requested31-rival view is incomplete and rejected before CUDA. New expansion inputs preserve
+27,918 source rows with explicit normalization/source/state/score dependencies; they are nontrainable.
+The generation likelihood diagnostic now has an actual frozen unscored24-query request:275 fixed
+target/rival strings,1,650 paired sequence scores and82,548 active token predictions. Its validator
+compares consistently rescored truth/rival margins and context interactions, rejects unbound scores,
+and keeps cached/full-forward numerical equivalence unproven. No model execution is authorized.
+[Executable CPU-readiness receipt](history/scientific-readiness-2026-10-16.json) binds the actual
+packets and code. `scripts/experiments/prepare_rival_expansion.py` reproduces the new expansion
+inputs without normalizing into or modifying the original cache. Combined56 focused CPU tests pass.
+
 **Latest measured decisions:** the standalone forward blend's .325763 RR25 did not translate into
 the predicted +.01–.025 incremental gain inside a ranker. Two matched600-round fits gave .475262→
 .480885 (+.005622) on243 reserved fold1 queries, with NP+.060646/Pub−.012202 and3rescues/3losses.

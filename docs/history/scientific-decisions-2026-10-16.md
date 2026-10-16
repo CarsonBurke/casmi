@@ -60,8 +60,11 @@ diagnostic, not metric-identity likelihood or a justified tautomer marginal. No 
 prompt/temperature. Compare truth likelihood/margin with saved proposal scores under the same
 normalization where possible: higher truth likelihood can accompany higher rival likelihoods.
 Otherwise interpret it only as a change in target-string probability. This is a decoder diagnostic, not a ranking
-or generalization benchmark. Estimated order of cost is one checkpoint load plus24×3×2 sequences,
-far less decoding work than72 full128-draw arms; actual compile/load cost remains unmeasured.
+or generalization benchmark. The implemented CPU request includes a fixed shared rival panel:
+275 per-query target/rival spellings × six arm/context combinations =1,650 sequence scores and
+82,548 active token predictions. This supersedes the original144 target-only operation estimate;
+actual compile/load/runtime cost remains unmeasured. Its
+[readiness receipt](scientific-readiness-2026-10-16.json) grants no execution authority.
 
 My leading bet is a chemistry/context/prior limitation: A's likelihood gains will be less consistent
 on the five unresolved NP cases, and context changes will matter more than A−U there. If A gives
