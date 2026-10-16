@@ -146,19 +146,32 @@ def features(store, observations, query_id, candidates, spec_ids, candidates_cap
 
 
 class Episodes(Dataset):
-    def __init__(self, packet, spectra_path, broken, baseline_path=None):
+    def __init__(self, packet, spectra_path, broken, baseline_path=None, training_view=None):
         self.store = FrozenStore(packet)
         self.observations = ObservationStore(packet)
         self.baseline = load_baseline(baseline_path, packet) if baseline_path is not None else None
         queries, groups = load_groups(packet)
+        self.training_view = training_view
+        if training_view is not None:
+            training_view.verify()
+            expected = {q["query_id"] for q in queries if q["split"] == "train"}
+            if set(training_view.groups) != expected:
+                raise ValueError("training view must retain every training query and no evaluation query")
         manifest = json.loads((packet / "manifest.json").read_text())
         self.k, self.r = manifest["negative_count"] + 1, manifest["acquisition_window"]
+        if training_view is not None:
+            selected_capacity = max((len(distinct_candidates(rows)) for rows in training_view.groups.values()), default=0)
+            if not 0 < selected_capacity <= self.k:
+                raise ValueError("training candidates exceed the population's declared candidate capacity")
+            self.k = selected_capacity
         self.broken = broken
         self.episodes, self.skipped = [], {"truth_unrepresentable": 0, "no_rival": 0}
         for query in queries:
             if query["split"] != "train":
                 continue
-            rows = distinct_candidates(groups[query["query_id"]])
+            rows = distinct_candidates((training_view.groups if training_view is not None else groups)[query["query_id"]])
+            if len(rows) > self.k:
+                raise ValueError("training candidates exceed the population's declared candidate capacity")
             positives = [i for i, row in enumerate(rows) if row["metric_key"] == query["truth_key"]]
             if not positives or not self.store.count(rows[positives[0]]["smiles"]):
                 self.skipped["truth_unrepresentable"] += 1
@@ -265,8 +278,7 @@ def training_epoch_metrics(epoch, objective_sum, query_windows, optimizer_steps,
 
 
 def train(packet: Path, spectra_path: Path, config_path: Path, out: Path, variant: str, session_minutes: float = 0.,
-          baseline_path: Path | None = None):
-    require_cuda_bf16()
+          baseline_path: Path | None = None, training_view_path: Path | None = None):
     if session_minutes < 0:
         raise ValueError("session minutes cannot be negative")
     config = json.loads(config_path.read_text())
@@ -276,7 +288,17 @@ def train(packet: Path, spectra_path: Path, config_path: Path, out: Path, varian
     residual = variant.startswith("residual-")
     if residual != (baseline_path is not None):
         raise ValueError("residual variants require an explicit baseline; absolute variants do not")
-    dataset = Episodes(packet, spectra_path, variant == "correspondence-broken", baseline_path)
+    training_view = None
+    if training_view_path is not None:
+        if not residual:
+            raise ValueError("training views currently require a residual variant and its explicit baseline")
+        from casmi.action_evidence.rival_selection import TrainingView
+
+        training_view = TrainingView.load(training_view_path, packet, baseline_path)
+    require_cuda_bf16()
+    dataset = Episodes(packet, spectra_path, variant == "correspondence-broken", baseline_path, training_view)
+    if training_view is not None and dataset.identities != len(training_view.groups):
+        raise ValueError("training view lost an identity through chemistry or acquisition support")
     dataset.store.verify()
     dataset.observations.verify()
     if not len(dataset):
@@ -302,6 +324,10 @@ def train(packet: Path, spectra_path: Path, config_path: Path, out: Path, varian
                "observations_sha256": sha256(packet / "observations/manifest.json"),
                "model": asdict(cfg), "epochs": [], "evaluation_truth_inserted": False}
     receipt["training_metric_identities"] = dataset.identities
+    if training_view is not None:
+        receipt["training_view"] = training_view.binding
+        receipt["training_view_statistics"] = training_view.stats
+        receipt["training_candidate_capacity"] = dataset.k
     receipt["weighting"] = "equal metric identity; each identity's acquisition windows sum to one"
     receipt["training_curve"] = {
         "loss": "online identity-weighted candidate cross entropy; changing model within each epoch",
@@ -375,6 +401,8 @@ def train(packet: Path, spectra_path: Path, config_path: Path, out: Path, varian
             time.monotonic() - epoch_started, receipt["epochs"]))
         if dataset.baseline is not None:
             baseline_binding(dataset.baseline)
+        if dataset.training_view is not None:
+            dataset.training_view.verify()
         save_atomic({"model": model.state_dict(), "optimizer": optimizer.state_dict(),
                      "sampler_rng": sampler_generator.get_state(), "cpu_rng": torch.get_rng_state(),
                      "cuda_rng": torch.cuda.get_rng_state(device="cuda"),
@@ -397,6 +425,10 @@ def publish_training_completion(out, plan, completed):
     if completed["plan_sha256"] != sha256(out / "plan.json"):
         raise ValueError("completed checkpoint belongs to another run plan")
     receipt = completed["receipt"]
+    if "training_view" in receipt:
+        from casmi.action_evidence.rival_selection import verify_training_view_binding
+
+        verify_training_view_binding(receipt["training_view"])
     if "baseline" in receipt and sha256(Path(receipt["baseline"]["path"]) / "complete.json") != receipt["baseline"]["complete_sha256"]:
         raise ValueError("baseline marker changed before training completion")
     if completed["config"] != receipt["model"]:
@@ -442,6 +474,10 @@ def score(packet: Path, spectra_path: Path, checkpoint: Path, out: Path, baselin
     if out.exists():
         raise FileExistsError(out)
     state = torch.load(checkpoint, map_location="cuda", weights_only=False)
+    if "training_view" in state["receipt"]:
+        from casmi.action_evidence.rival_selection import verify_training_view_binding
+
+        verify_training_view_binding(state["receipt"]["training_view"])
     residual = state["config"].get("residual", False)
     baseline = None
     if residual:

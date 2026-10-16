@@ -67,6 +67,8 @@ def main():
                    default="relational")
     p.add_argument("--session-minutes", type=float, default=0.)
     p.add_argument("--baseline", type=Path)
+    p.add_argument("--training-view", type=Path,
+                   help="Explicit source-bound training rival view; never changes evaluation candidates.")
     p = sub.add_parser("score")
     p.add_argument("--packet", type=Path, required=True)
     p.add_argument("--spectra", type=Path, default=Path("data/corpus/spectra_store"))
@@ -134,7 +136,8 @@ def main():
             raise SystemExit(75)
         print(json.dumps({"status": "complete", "molecules": result["molecules"]}))
     elif args.command == "train":
-        train(args.packet, args.spectra, args.config, args.out, args.variant, args.session_minutes, args.baseline)
+        train(args.packet, args.spectra, args.config, args.out, args.variant, args.session_minutes, args.baseline,
+              args.training_view)
     elif args.command == "score":
         score(args.packet, args.spectra, args.checkpoint, args.out, args.baseline)
     elif args.command == "score-baseline":
