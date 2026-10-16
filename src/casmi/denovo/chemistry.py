@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from functools import lru_cache
 
 from rdkit import Chem
 from rdkit.Chem import rdMolDescriptors
@@ -19,6 +20,40 @@ class _Candidate:
     first: int
 
 
+@lru_cache(maxsize=32768)
+def _canonical_formula(smiles: str) -> tuple[str, tuple[tuple[str, int], ...]] | None:
+    """Cache strings/counts, never mutable RDKit molecules or sequence scores."""
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        return None
+    counts = tuple(sorted(parse_formula(rdMolDescriptors.CalcMolFormula(mol)).items()))
+    return Chem.MolToSmiles(stereo_free(mol)), counts
+
+
+@lru_cache(maxsize=32768)
+def _canonical_key(canonical: str) -> str | None:
+    # Random SMILES, sample/beam overlap and paired conditioning all revisit
+    # structures. Tautomer enumeration depends only on this canonical string;
+    # formula acceptance, scores and input-order ties remain query-local.
+    return metric_key(canonical)
+
+
+def classify_smiles(smiles: str, formula: str) -> tuple[str, str | None, str | None]:
+    """Formula-first chemistry for both raw accounting and legacy selection.
+
+    Cached chemistry is shared across outcomes, sampling/beam and interventions;
+    formula rejection and metric selection remain separate decisions.
+    """
+    chemistry = _canonical_formula(smiles)
+    if chemistry is None:
+        return 'invalid', None, None
+    if chemistry[1] != tuple(sorted(parse_formula(formula).items())):
+        return 'formula_mismatch', None, None
+    canonical = chemistry[0]
+    key = _canonical_key(canonical)
+    return ('valid' if key else 'metric_unsupported'), canonical, key
+
+
 def select_valid(smiles_scores: dict[str, float], formula: str, limit: int) -> list[tuple[str, str, float]]:
     """Preserve exhaustive selection, including its first-seen metric-key tie order.
 
@@ -30,7 +65,7 @@ def select_valid(smiles_scores: dict[str, float], formula: str, limit: int) -> l
     """
     if limit == 0:
         return []
-    expected = parse_formula(formula)
+    expected = tuple(sorted(parse_formula(formula).items()))
     entries = [(smiles, score, i) for i, (smiles, score) in enumerate(smiles_scores.items())]
     finite = all(math.isfinite(score) for _, score, _ in entries)
     if finite:
@@ -38,11 +73,11 @@ def select_valid(smiles_scores: dict[str, float], formula: str, limit: int) -> l
     found: dict[str, _Candidate] = {}
     can_stop = finite and limit > 0
     for position, (smiles, score, ordinal) in enumerate(entries):
-        mol = Chem.MolFromSmiles(smiles)
-        if mol is None or parse_formula(rdMolDescriptors.CalcMolFormula(mol)) != expected:
+        chemistry = _canonical_formula(smiles)
+        if chemistry is None or chemistry[1] != expected:
             continue
-        canonical = Chem.MolToSmiles(stereo_free(mol))
-        key = metric_key(canonical)
+        canonical = chemistry[0]
+        key = _canonical_key(canonical)
         if key is None:
             continue
         previous = found.get(key)

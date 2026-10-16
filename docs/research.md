@@ -31,6 +31,32 @@ The best *recorded submitted* reference is W1, public score 0.484 on October 9; 
 leaderboard observation. Guided edits and forward readout gains are already incorporated. Neither
 scaffold PR #1 nor a positive development metric constitutes new scientific adoption.
 
+## Active ambitious work, October16
+
+The user authorized new speed improvements, stronger candidates and localized spectral repair after
+consolidation. The prior no-compute consolidation boundary remains historical; the new scoped work
+uses normal-priority exclusive `mlq` leases, preserving stopped B1, every existing hold and unrelated
+workload. [New protocol and predictions](history/ambitious-spectral-repair-2026-10-16.md).
+
+- **Generation turnaround:** implement one shared permitted-bank traversal with the original per-query
+  ranking arithmetic, chemistry memoization and fewer host synchronization points. Full-bank CUDA
+  byte parity and end-to-end timing are required; existing fast-v3 improvements are not counted anew.
+- **Measured alignment:** complete paired export13754 and matched12-epoch A/F fits13758/13759 succeeded
+  using the unchanged historical107-source runtime and original ownership. Held-out428 identities:
+  mean1−cosine U=.289624, A=.097738, F=.135576; both paired95% lower bounds favor A. This establishes
+  a strong latent improvement, with decoded reach still unmeasured. Full-shape certification13769
+  precedes a new fixed-budget all436 U/A/F decode comparison; the stopped B1 remains stopped.
+- **Localized rival evidence:** implement frozen atom-distinct fragment states, sparse spectral evidence,
+  relational residuals and mapped legal relocation. Intentional identity-bounded complete training
+  population keeps experiments fast; controls distinguish local chemistry and spectral correspondence.
+  This is active implementation, not a trained or validated candidate.
+- **FCP transfer prerequisite:** new numerical diagnostic13753 compares independent full-shape BF16
+  captures/replays and wrapper density. It preserves original tolerances and cannot itself authorize
+  transfer/adoption. Scientific quality remains unmeasured until the subsequent source-bound comparison.
+
+Native performance/action/conditioning workers own disjoint files; independent methodology and
+implementation reviewers check exact candidates. Root centralizes execution and measurement records.
+
 ## Act now and next, ordered by decision value and dependencies
 
 | Priority / owner | Concrete work and current action | Decision / stopping boundary |

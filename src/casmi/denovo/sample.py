@@ -123,7 +123,11 @@ def sample_decode(model: Generator, vocab: Vocab, condition: GeneratorCondition,
         if not 2 <= length <= model.config.max_len:
             raise ValueError('decode length must fit BOS/EOS and configured position capacity')
         from casmi.denovo.fast_decode import workspace
-        all_ids, all_scores = [], []
+        # The workspaces reuse their buffers. Copy each batch into one persistent
+        # result allocation, then cross the host/device boundary once per result
+        # tensor instead of synchronizing twice after every draw batch.
+        all_ids = torch.empty((draws, length), device=condition.embedding.device, dtype=torch.long)
+        all_scores = torch.empty(draws, device=condition.embedding.device)
         _, atoms = _prepare(model, condition, vocab, 1, formula)
         encode = torch.compile(model.encode, fullgraph=True)
         memory, mask = encode(**vars(condition))
@@ -141,10 +145,11 @@ def sample_decode(model: Generator, vocab: Vocab, condition: GeneratorCondition,
                 decode.import_rng(source)
                 active = decode
             ids, scores = decode.run(condition.heavy, manage_rng=False)
-            all_ids.extend(ids.cpu().tolist())
-            all_scores.extend(scores.cpu().tolist())
+            all_ids[offset:offset + b].copy_(ids)
+            all_scores[offset:offset + b].copy_(scores)
         active.export_rng(source)
-        return DecodeResult(tuple(map(tuple, all_ids)), tuple(all_scores), 'sample')
+        return DecodeResult(tuple(map(tuple, all_ids.cpu().tolist())),
+                            tuple(all_scores.cpu().tolist()), 'sample')
 
 
 @torch.inference_mode()

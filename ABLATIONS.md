@@ -4886,3 +4886,144 @@ NP weighting remains promising but blocked by missing533179/1371319 current-W1 d
 new fit or adoption. Generation/C3 evidence, FCP transfer obligation, clean DiffMS/FRIGID comparisons,
 RL2a's failed gate, acquisition fit5 holds and broader R1–R5 directions remain in the canonical register.
 No B1 continuation, scheduler edits, hold release, job submission, GPU/remote compute or supervisor occurred.
+
+
+### 2026-10-16 — faster experiment loop and localized spectral evidence (new authorization)
+
+**Status:** implementation and new source-bound diagnostic/cache execution, no new quality result.
+User authorized speed improvements and ambitious stronger models after stopping slow unchanged B1.
+Protocol: `docs/history/ambitious-spectral-repair-2026-10-16.md`. Initial432-source-file hashes and
+63 dirty/untracked paths preserved in `artifacts/ambitious-20261016/`; main direct work, no new worktree.
+
+**Performance hypothesis:** current8,383,807×512 float16 relative bank is rescanned per query.
+Shared traversal retaining legacy one-query GEMV/top-k shapes should eliminate repeated host transfer
+and normalization. Predicted retrieval3–10x / three-arm turnaround10–30%, unmeasured. Existing
+fast-v3 warm sample6.73s/beam1.65s is historical and is not a new speed result. CPU parity/mocked
+checks pass; actual full-bank CUDA parity/profile remains required. Chemistry cache and deferred
+sample output transfer preserve raw multiplicities/tie/RNG semantics pending GPU verification.
+
+**New queued work (normal priority0, maxParallelRuns1,29m hard leases; no held job released):**
+-13753 `casmi-fcp-numerical-envelope-v1`: independently reviewed full-production physical-batch BF16
+base/base, wrapper/wrapper and cross-family captures/replays, original tolerance and complete-candidate
+order sensitivity. Frozen diagnostic SHA5287c389ce698732aeba3becf872a3671748971c09217cbe694d786344e69bf0;
+execution packet `data/tmp/fcp_numerics_20261016_v1/`. Seven CPU tests/Ruff passed. This is a new controlled
+noise diagnostic, not a verbatim verifier replay, tolerance amendment, training or transfer-quality result.
+-13754 `casmi-measured-alignment-paired-export-v1`: full original260,145 targets and1,781,769 retained
+acquisitions; about4.22GB payload. Uses unchanged historical107-source packet_v3 and immutable new
+runner SHA4362f20fde814caa44d61af5d8c459a646fdc94062bfde1378d25d65dec8907d under
+`data/tmp/measured_alignment_execution_20261016/`. Twenty-one mocked/source tests plus independent
+review passed. Estimate>=16GBGPU/24GBhostRAM; actual peak and cost unmeasured. Stage completion is
+atomic and hash-bound; later twelve-epoch A/F fits, latent gates, common retrieval/certification and
+quality remain unexecuted. Runner executes one explicit stage per lease, never B1 continuation.
+
+**Strong candidate implementation:** frozen per-atom-subset fragment states before formula aggregation,
+sparse observed-ion evidence, overlap/containment/complement relationships, discriminative hard-rival
+training and atom-mapped legal relocation. Planning targets+.03–.06 conditional isomer MRR and
++.01–.025 full-chain MRR are subjective hypotheses; local/correspondence/spectrum-swap controls and
+independent equal-cost repair rescoring must test the mechanism. No neural quality measurement yet.
+
+All original source packets, checkpoints,444 B1 shards, stop marker and prior holds remain preserved.
+Other projects' queue activity was observed read-only and not changed. DiffMS clean training/comparison
+remains a separate subsequent generator task; no forbidden-source weights or data used.
+
+
+**First actual outcomes and next full recipes:**13753 succeeded in60.23s invocation (31.90s preparation,
+28.32s measured capture/replay work), peak allocation5.98GB. On original held0, base/base specLLmax
+.003068 exceeds cross-familymax.002210. All support/nonfinite patterns match, noNaNs. Complete1088
+candidates span only3partial query groups; cross comparisons change15–22near-tie pair orders each,
+zero top1changes. Density samefamilymax.06772 versus crossmax.04742 (crossRMS.000743). This supports
+numerical variation as explanation of old separate-capture2e-5 failures; it does not establish causal
+kernel attribution or safe fullquery ranking. Prospective new same-output/reference and fresh-batch
+noise-budget checks are under independent review; no transfer-quality fit yet.
+
+13754 completed exact paired exports in171.11s,4,223,936,455 outputbytes including certificate/headers.
+One telemetry sample during export showed97%GPU utilization; it is not an average saturation result.
+No modelquality implied. Queued immutable finalization13757 (5m max1priority0); full matched twelve-epoch
+A/F fits13758/13759 depend on successful13757,29m leases each/max1priority0, unchanged recipe5316updates.
+No abbreviated training, multiple seeds, hold release, B1 continuation or automatic full decode.
+Fullbank source-bound speed proof13755 (2m) queued with exact102-file source snapshot; first/last
+singleton-reference byte parity plus full supported-development shared timing, not allquery empirical parity.
+
+
+**Prospective FCP engineering amendment v2, before fresh outcomes:** immutable policy at
+`data/tmp/fcp_export_envelope_20261016_v2/policy.json`. Audited samecall passthrough and independent
+FP64 same-output density/gate identities retain original2e-5 bounds. Fresh held1–3 across v2/control/query
+use matched independent captures/trials: both specLL and gate-free density cross RMS must be <=sqrt2
+of matched intrinsic samefamily RMS; independently sampled base/wrapper nulls face the same rule.
+This explicitly budgets extra squared discrepancy <= inherent BF16 discrepancy, not significance or
+statistical equivalence. Exactsupport/noNaNs; report tail/bias/orderchanges without a zero-inversion gate.
+held0 remains diagnostic. Full3arm scope required; subsetruns cannot claim engineeringreadiness.
+Two independent native reviewers approved exact verifier372427e1cfb8f1ef030d5e112ca1050cca4c384485af7d0a5cfe368bbac29385;
+19combined model-free tests/Ruff pass. Old13562failure/tolerance/sourcepacket stays immutable; a new
+certificate cannot masquerade as the historical transfercheck status or scientific fit result.
+
+
+**Speed proof13755 retained complete compute, timed out during verification:** setup64.34s;
+full428supportedqueries against8,378,422permitted512Drows took29.939s. First/last legacy singleton
+references took8.415/6.484s and both returned identical rowIDs and scorebytes (maxerror0). Deadline110s
+arrived during finalinputrehash after all measurements; mlq outcome remains failed124, oldprogress
+incomplete_deadline, no completed certificate claimed. CPU-only validation of retained observations is
+being implemented to rehash exactinputs/source/context and publish a NEW recoveryreceipt without
+repeatingGPUwork. Singleton extrapolation across428 would be~3188s (~106x retrievalpreparation ratio),
+not a measured fulllegacy run and not an end-to-end generation speedup.
+
+Fresh FCP engineering job13761 queued from frozen v2policy/source with all3arms; pending outcome.
+First action-discrimination population job13763 queued (CPU-only normalpriority/max1/5m): all2750
+originalqueryIDs, oracleformula, originalW1stage1rank_score top32 perquery, deterministicik14ties,
+no truthkeys/presence in selection and no insertedtruth. This is conditional fixed-budget hard-isomer
+ranking, not fullchain. Trainingpopulation will be24000 deterministic allowed/identity-excluded
+competition identities, eight completeepochs with8hardrivals and cachedatom-distinctchemistry plus
+sparsepeakcorrespondence. Dataset/caches/exactrecipes are frozen before model fitting.
+
+
+**Action producer preflight correction:** independent actual-schema review found spectrum-store
+`spec_id` is a noncontiguous RAW competition rowID, whereas queries/exclusion arrays address spectrum
+POSITIONS. v1producer's contiguous-ID assertion and ID-based holdout/grouping would be wrong; own
+queued13766 cancelled before any attempt. Frozenv1source retained, no data/modeloutput. Correctedv2
+must preserve rawIDs for competitionlineage and separate positional indices for all arrays/holdouts.
+External plus independent positional evalaudit finds all6759queryacquisitions valid and no prohibited
+source labels; this is not a substitute for full raw identity/label correspondence check.
+
+**Completed alignment and retrieval outcomes (October16):** finalization13757 and both full matched
+12-epoch fits13758/13759 succeeded. A took57.375s and F44.694s, each5316updates/2,721,792draws;
+both selected epoch12 by the frozen calibration rule, angular losses .1168423/.1574052 respectively.
+Production13765 succeeded with428supported/436total conditions and common U-retrieved relatives.
+Held-out mean angular-error reductions U−A=.191886 (paired stratified95% interval .185058–.198898)
+and F−A=.037838 (.035237–.040461) pass the declared latent gate. Error here is 1−cosine, not radians.
+These are latent improvements,
+not decoded recall/MRR. New full-shape U/A/F correctness certification13769 is queued; no B1 resume.
+Bindings: `data/tmp/measured_alignment_execution_20261016/production/receipt.json`;
+executionpacket SHA9478aedb1102acb4a36ea8a3991acbe6ac673a718dc301f0d778bfafbafb2efc.
+
+CPU publication13767 succeeded after complete independent content verification of retained13755
+observations, inputs, sources and contexts. New `data/tmp/generation_speed_20261016_v1/publication.json`
+records the29.939s full428-query retrieval measurement and two exact singleton comparisons. The
+original13755 timeout remains unchanged. Extrapolated106.499x retrieval ratio excludes setup64.343s
+and does not establish total decode speed or all-query empirical parity.
+
+Fresh complete-three-arm FCP engineering13761 passed correctness and prospective engineering checks
+in171.797s. New certificate: `data/tmp/fcp_export_envelope_20261016_v2/certificate.json`, status
+`passed_engineering_only`; no scientific transfer-quality result. The initial follow-up freezes fresh
+W1/control-add/query-add,45nested readout fits and15unperturbed ranker fits. FreshW1 is the matched
+20-epoch readout comparator, not the exact submitted W1 artifact. Fit0 gives no jitter posterior.
+
+**Reviewed FCP operational follow-up:** new v4 packet prepared from the original v3 manifest/cache
+and complete13761 engineering certificate. Runner SHA
+`c857bd3fc83c198b4c82558b8e6aa757dfb180579280052ae00d8c0d1ff87a48`; execution packet SHA
+`d197c4040ea7fb971ed1a4c720468f248d0c1c907d43934bfa6fbfe3f2d83cb7`.
+Independent implementation/methodology reviews plus32 CPU tests passed. Atomic exclusive JSON
+publication and deterministic orphan-report recomputation protect interrupted stages. Full original
+252 stages remain available; initial contrast is67 explicit stages, never an automatic supervisor.
+First full export13772 queued29m/max1/normal priority, resumable25m sessions. Subsequent arms/fits
+remain explicit. Prior13562 failure is preserved and no historical gate is rewritten.
+
+Certification13769 was cancelled before start because its command named the mutable main runner,
+although its own source check would reject changes. Replacement13771 names the exact immutable
+runner path, same15m/max1/normal priority; no scientific recipe change or other-job modification.
+
+**Source closure and preservation:** selective alternate-index checkout of reviewed generation speed,
+alignment stage runner and FCP diagnostic/amendment/follow-up code passed81 CPU tests/1 GPU skip.
+This checkout excludes unrelated mixed-main files. The factorial launcher is adopted unchanged only
+after matching its original source.json SHAa27f825e…406d7 and reviewing its explicit queue boundary.
+Rehash of the initial432-file inventory finds426 unchanged,6 intentional owned changes,0 unexpected
+changes and0 missing. Receipt: `artifacts/ambitious-20261016/preservation-current.json`.

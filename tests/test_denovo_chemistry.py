@@ -87,3 +87,29 @@ def test_nonfinite_scores_use_exhaustive_order():
         assert [row[:2] for row in actual] == [row[:2] for row in expected]
         assert all(a[2] == b[2] or math.isnan(a[2]) and math.isnan(b[2])
                    for a, b in zip(actual, expected, strict=True))
+
+
+def test_cached_chemistry_shares_canonical_identity_but_not_formula_scores_or_order(monkeypatch):
+    from casmi.denovo import chemistry
+
+    chemistry._canonical_formula.cache_clear()
+    chemistry._canonical_key.cache_clear()
+    original, seen = chemistry.metric_key, []
+
+    def identify(smiles):
+        seen.append(smiles)
+        return original(smiles)
+
+    monkeypatch.setattr(chemistry, 'metric_key', identify)
+    # Different traversals have the same stereo-free canonical spelling. Formula
+    # rejection must remain outside the cached identity, including on warm hits.
+    first = {'CCO': -2., 'OCC': -1., 'COC': -3.}
+    assert select_valid(first, 'C2H6O', 3) == exhaustive(first, 'C2H6O', 3)
+    assert len(seen) == 2
+    assert select_valid(first, 'C2H4O', 3) == []
+    changed = {'COC': -1., 'OCC': -8., 'CCO': -9.}
+    assert select_valid(changed, 'OH6C2', 3) == exhaustive(changed, 'OH6C2', 3)
+    assert len(seen) == 2
+    assert chemistry._canonical_formula.cache_info().hits >= 3
+    chemistry._canonical_formula.cache_clear()
+    chemistry._canonical_key.cache_clear()
