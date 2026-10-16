@@ -6,6 +6,7 @@ competition metric key, retaining the highest sequence log probability.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import torch
@@ -43,6 +44,28 @@ class GeneratedCandidate:
     method: str
 
 
+@dataclass(frozen=True)
+class DecodeResult:
+    """Outcomes before chemistry or metric selection; beam exposes archived EOS continuations.
+
+    Sample multiplicities are preserved. Scores are constrained-model sequence
+    log probabilities before temperature scaling, rather than molecular masses.
+    """
+    sequences: tuple[tuple[int, ...], ...]
+    log_probabilities: tuple[float, ...]
+    method: str
+
+    def __post_init__(self):
+        if len(self.sequences) != len(self.log_probabilities):
+            raise ValueError('decoded sequences and scores differ in length')
+        if self.method not in ('sample', 'beam'):
+            raise ValueError('unknown decoding method')
+
+    def select(self, vocab: Vocab, formula: str, limit: int = 512) -> list[GeneratedCandidate]:
+        return validate_candidates(self.sequences, self.log_probabilities, vocab, formula,
+                                   self.method, limit)
+
+
 def constrain_logits(logits: torch.Tensor, remaining: torch.Tensor, atoms: torch.Tensor,
                      vocab: Vocab) -> torch.Tensor:
     """Mask atom overdraw, BOS/PAD, and EOS before all target heavy atoms are written."""
@@ -53,7 +76,7 @@ def constrain_logits(logits: torch.Tensor, remaining: torch.Tensor, atoms: torch
     return logits.masked_fill(~allowed, -torch.inf)
 
 
-def validate_candidates(sequences: list[list[int]], scores: list[float], vocab: Vocab,
+def validate_candidates(sequences: Sequence[Sequence[int]], scores: Sequence[float], vocab: Vocab,
                         formula: str, method: str, limit: int) -> list[GeneratedCandidate]:
     """CPU chemistry validation; incomplete sequences and formula mismatches are discarded."""
     unique: dict[str, float] = {}
@@ -85,16 +108,16 @@ def _prepare(model: Generator, condition: GeneratorCondition, vocab: Vocab, batc
 
 
 @torch.inference_mode()
-def sample(model: Generator, vocab: Vocab, condition: GeneratorCondition, formula: str,
-           *, n: int = 512, draws: int = 2048, batch_size: int = 256, temperature: float = 1.0,
-           max_len: int | None = None, rng: torch.Generator | None = None) -> list[GeneratedCandidate]:
-    """Draw a bounded number of sequences and return up to n unique valid molecules.
+def sample_decode(model: Generator, vocab: Vocab, condition: GeneratorCondition, formula: str,
+           *, draws: int = 2048, batch_size: int = 256, temperature: float = 1.0,
+           max_len: int | None = None, rng: torch.Generator | None = None) -> DecodeResult:
+    """Draw a bounded number of sequences without chemistry or metric selection.
 
     Sequence scores are probabilities under the constrained model, before temperature
-    scaling. A bounded draw budget can yield fewer than n valid unique structures.
+    scaling. Incomplete and repeated outcomes are retained without validation.
     """
     with torch.autocast("cuda", dtype=torch.bfloat16):
-        if n < 1 or draws < 1 or batch_size < 1 or temperature <= 0:
+        if draws < 1 or batch_size < 1 or temperature <= 0:
             raise ValueError('sample budgets and temperature must be positive')
         length = model.config.max_len if max_len is None else max_len
         if not 2 <= length <= model.config.max_len:
@@ -121,17 +144,17 @@ def sample(model: Generator, vocab: Vocab, condition: GeneratorCondition, formul
             all_ids.extend(ids.cpu().tolist())
             all_scores.extend(scores.cpu().tolist())
         active.export_rng(source)
-        return validate_candidates(all_ids, all_scores, vocab, formula, 'sample', n)
+        return DecodeResult(tuple(map(tuple, all_ids)), tuple(all_scores), 'sample')
 
 
 @torch.inference_mode()
-def beam_search(model: Generator, vocab: Vocab, condition: GeneratorCondition, formula: str,
-                *, n: int = 512, width: int = 512, max_len: int | None = None
-                ) -> list[GeneratedCandidate]:
+def beam_decode(model: Generator, vocab: Vocab, condition: GeneratorCondition, formula: str,
+                *, width: int = 512, max_len: int | None = None
+                ) -> DecodeResult:
     """Raw-log-probability beam search, retaining completed hypotheses for chemistry checks."""
     with torch.autocast("cuda", dtype=torch.bfloat16):
-        if width < 1 or n < 1:
-            raise ValueError('beam width and result limit must be positive')
+        if width < 1:
+            raise ValueError('beam width must be positive')
         from casmi.denovo.fast_decode import workspace
         _, atoms = _prepare(model, condition, vocab, 1, formula)
         length = model.config.max_len if max_len is None else max_len
@@ -141,4 +164,26 @@ def beam_search(model: Generator, vocab: Vocab, condition: GeneratorCondition, f
         memory, mask = encode(**vars(condition))
         decode = workspace(model, vocab, memory, mask, atoms, width, length, 'beam')
         sequences, scores = decode.run(condition.heavy)
-        return validate_candidates(sequences.cpu().tolist(), scores.cpu().tolist(), vocab, formula, 'beam', n)
+        return DecodeResult(tuple(map(tuple, sequences.cpu().tolist())), tuple(scores.cpu().tolist()), 'beam')
+
+
+def sample(model: Generator, vocab: Vocab, condition: GeneratorCondition, formula: str,
+           *, n: int = 512, draws: int = 2048, batch_size: int = 256,
+           temperature: float = 1.0, max_len: int | None = None,
+           rng: torch.Generator | None = None) -> list[GeneratedCandidate]:
+    """Legacy score-ordered selection, using the same raw decoder execution."""
+    if n < 1:
+        raise ValueError('sample result limit must be positive')
+    return sample_decode(model, vocab, condition, formula, draws=draws,
+                         batch_size=batch_size, temperature=temperature,
+                         max_len=max_len, rng=rng).select(vocab, formula, n)
+
+
+def beam_search(model: Generator, vocab: Vocab, condition: GeneratorCondition, formula: str,
+                *, n: int = 512, width: int = 512, max_len: int | None = None
+                ) -> list[GeneratedCandidate]:
+    """Legacy score-ordered selection from finite archived beam completions."""
+    if n < 1:
+        raise ValueError('beam result limit must be positive')
+    return beam_decode(model, vocab, condition, formula, width=width,
+                       max_len=max_len).select(vocab, formula, n)

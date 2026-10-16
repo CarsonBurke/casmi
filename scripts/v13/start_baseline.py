@@ -9,7 +9,7 @@ from contextlib import suppress
 from pathlib import Path
 
 from run import Coordinator, queue_environment
-from run_baseline import ROOT, digest, save
+from run_baseline import PHASES, ROOT, digest, require_active, save
 
 
 def arguments(args):
@@ -18,7 +18,18 @@ def arguments(args):
             for item in ('--' + name.replace('_', '-'), str(getattr(args, name)))]
 
 
+def baseline_arguments(args):
+    command = [str(ROOT / '.venv/bin/python'), str(Path(__file__).with_name('run_baseline.py')),
+               *arguments(args), '--stop-after', args.stop_after]
+    if args.notify_session:
+        command += ['--notify-session', args.notify_session]
+    for stage in args.retry_stage:
+        command += ['--retry-stage', stage]
+    return command
+
+
 def certify(args):
+    require_active(args.out)
     from baseline_adapter import verify_certificate
 
     required = [f'src/casmi/denovo/{name}.py' for name in
@@ -45,8 +56,10 @@ def main():
     parser.add_argument('--preparation-job', type=int, required=True)
     parser.add_argument('--sample-batch', type=int, default=4096)
     parser.add_argument('--notify-session')
+    parser.add_argument('--stop-after', choices=PHASES, default='deployment')
     parser.add_argument('--certificate-only', action='store_true')
     parser.add_argument('--retry-certificate', action='store_true')
+    parser.add_argument('--retry-stage', action='append', default=[])
     args = parser.parse_args()
     for name, value in vars(args).items():
         if isinstance(value, Path):
@@ -55,6 +68,7 @@ def main():
         certify(args)
         return
     args.out.mkdir(parents=True, exist_ok=True)
+    require_active(args.out)
     lock = (args.out / 'launcher.lock').open('a')
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     marker = args.out / 'launch.json'
@@ -83,8 +97,10 @@ def main():
                 *queue_environment(), '--', *command])
             state['certificate_job'] = result['id']
         state['status'] = 'waiting_for_inference_certificate'
+        state.pop('error', None)
         save(marker, state)
         while True:
+            require_active(args.out)
             with suppress(subprocess.TimeoutExpired):
                 subprocess.run(['mlq', 'follow', str(state['certificate_job']), '--timeout', '50s'], timeout=60)
             result = Coordinator.queue_json(['mlq', 'show', str(state['certificate_job']), '--json'])
@@ -93,12 +109,13 @@ def main():
             if result['state'] in ('failed', 'cancelled', 'skipped'):
                 raise RuntimeError(f'inference certificate job {result["id"]} {result["state"]}; inspect its prerequisite proofs')
         state['status'] = 'running_baseline'
+        require_active(args.out)
+        state['stop_after'] = args.stop_after
         save(marker, state)
-        baseline = [str(ROOT / '.venv/bin/python'), str(Path(__file__).with_name('run_baseline.py')), *arguments(args)]
-        if args.notify_session:
-            baseline += ['--notify-session', args.notify_session]
-        subprocess.run(baseline, check=True)
-        state['status'] = 'complete'
+        subprocess.run(baseline_arguments(args), check=True)
+        journal = json.loads((args.out / 'journal.json').read_text())
+        state['status'] = journal['status']
+        state['completed_phase'] = journal['completed_phase']
         save(marker, state)
     except Exception as error:
         state.update(status='stopped_error', error=str(error))

@@ -2,8 +2,9 @@
 
 Workers use separately frozen generator and historical W1 sources. The checkpoint
 and a successful inference-correctness certificate must be supplied explicitly.
-The independent proposal gate is recorded; full-stack arms run regardless of its
-sign as an exploratory baseline. Every numeric quality readout goes to TensorBoard.
+The independent proposal gate is recorded; authorized full-stack arms run regardless
+of its sign. An explicit operational boundary can hold further scheduling without
+changing the frozen numerical recipe. Every quality readout goes to TensorBoard.
 """
 from __future__ import annotations
 
@@ -20,6 +21,13 @@ from run import Coordinator, queue_environment
 ROOT = Path(__file__).resolve().parents[2]
 ARCHIVE = ROOT / 'data/organization/v13-20261011/omni/source'
 ADAPTER = Path(__file__).with_name('baseline_adapter.py')
+PHASES = ('proposal-gate', 'diagnostic', 'deployment')
+
+
+def require_active(out):
+    marker = out / 'stop_requested.json'
+    if marker.exists():
+        raise RuntimeError(f'baseline explicitly stopped; retained artifacts are read-only: {marker}')
 
 
 def digest(path):
@@ -37,6 +45,7 @@ def save(path, state):
 
 
 def freeze(args):
+    require_active(args.out)
     args.out.mkdir(parents=True, exist_ok=True)
     marker = args.out / 'bindings.json'
     bound_paths = [args.bench / 'manifest.json', args.arrays / 'manifest.json', args.conditions / 'manifest.json',
@@ -110,6 +119,7 @@ class Baseline:
         save(self.path, self.state)
 
     def submit(self, name, arguments, source='w1', limit='8h', raw=False):
+        require_active(self.out)
         if name in self.state['jobs']:
             saved = self.state['jobs'][name]
             if saved['arguments'] != list(map(str, arguments)) or saved['source'] != source:
@@ -120,6 +130,7 @@ class Baseline:
         response = Coordinator.queue_json(['mlq', 'submit', '--json', '--name', f'v13-baseline-{name}',
             '--idempotency-key', f'casmi-v13-baseline-{self.uid}-{name}-attempt{self.state.get("attempts", {}).get(name, 0)}', '--cwd', str(ROOT), '--max-parallel-runs', '1',
             '--time-limit', limit, *queue_environment(), '--', 'env', f'PYTHONPATH={source_path}', 'POLARS_MAX_THREADS=8',
+            'TORCHINDUCTOR_COMPILE_THREADS=2',
             f'TORCHINDUCTOR_CACHE_DIR={self.a.cache_dir / "inductor" if source == "generator" else self.out / "cache_w1/inductor"}',
             f'TRITON_CACHE_DIR={self.a.cache_dir / "triton" if source == "generator" else self.out / "cache_w1/triton"}',
             *map(str, worker)])
@@ -208,6 +219,11 @@ class Baseline:
         return products
 
     def execute(self):
+        require_active(self.out)
+        self.state['stop_after'] = self.a.stop_after
+        self.state['status'] = 'running_baseline'
+        self.state.pop('error', None)
+        self.persist()
         # Freezing multi-GB weights/source is itself a queued preprocessing stage.
         frozen = [self.py, str(Path(__file__)), '--freeze-only', '--out', self.out, '--checkpoint', self.a.checkpoint,
                   '--generator-source', self.a.generator_source, '--certificate', self.a.certificate,
@@ -223,6 +239,8 @@ class Baseline:
         self.module('proposal-gate', 'casmi.denovo.evaluate', ['rescore', '--bench', self.a.bench,
                     '--products', b1_products, '--baseline', self.a.bench / 'baseline_products.parquet',
                     '--inverse', ROOT / 'runs/inverse/v3_frag/best.pt', '--out', self.out / 'proposal_inverse'], source='generator')
+        if self.phase_complete('proposal-gate'):
+            return
         self.stage('analog-pruning', ['prune-analogs', '--root', ROOT, '--bench', self.a.bench,
                     '--old', ROOT / 'data/eval_v2/analogs_k.parquet', '--out', self.out / 'analogs_pruned.parquet'])
         self.stage('measured-edits', ['measured-edits', '--root', ROOT, '--bench', self.a.bench,
@@ -265,12 +283,28 @@ class Baseline:
                         '--out', results, '--scope', arm, '--arms', *names])
             self.stage(f'{arm}-posterior', ['judge', '--root', ROOT, '--queries', self.queries,
                         '--out', results, '--arms', *names])
+            self.state['ranked'] = {name: str(path) for name, path in ranked.items()}
+            if self.phase_complete(arm):
+                return
         self.state['status'] = 'full_stack_baseline_complete'
         self.state['ranked'] = {name: str(path) for name, path in ranked.items()}
         self.persist()
         self.notify('Full-stack baseline complete. Read TensorBoard and raw pairedRR artifacts; update ABLATIONS. Posterior remains unrecalibrated for hardC3.')
 
+    def phase_complete(self, phase):
+        """Record a successful boundary; a hold is neither failure nor full completion."""
+        self.state['completed_phase'] = phase
+        held = self.a.stop_after == phase and phase != 'deployment'
+        if held:
+            self.state['status'] = 'held_after_' + phase.replace('-', '_')
+        self.persist()
+        if held:
+            self.notify(f'Held after {phase}; retained evidence is complete for this phase. '
+                        'Resume with a broader --stop-after boundary to continue the same frozen baseline.')
+        return held
+
     def retry_stage(self, name):
+        require_active(self.out)
         if name not in self.state['jobs']:
             raise ValueError(f'no stage to retry: {name}')
         previous = self.state['jobs'][name]
@@ -301,12 +335,15 @@ def main():
     p.add_argument('--sample-batch', type=int, default=256)
     p.add_argument('--cache-dir', type=Path, default=ROOT / 'data/tmp/v13/generation_cache_fast_v3')
     p.add_argument('--notify-session')
+    p.add_argument('--stop-after', choices=PHASES, default='deployment',
+                   help='hold scheduling after this successful phase; deployment runs the full frozen baseline')
     p.add_argument('--freeze-only', action='store_true')
     p.add_argument('--retry-stage', action='append', default=[], help='explicitly retry a terminal unsuccessful stage; evidence retained')
     args = p.parse_args()
     for name in ('out', 'checkpoint', 'generator_source', 'certificate', 'bench', 'arrays', 'conditions', 'corpus', 'cache_dir'):
         setattr(args, name, getattr(args, name).resolve())
     args.out.mkdir(parents=True, exist_ok=True)
+    require_active(args.out)
     if args.freeze_only:
         freeze(args)
         return

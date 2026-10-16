@@ -18,6 +18,11 @@ Frozen records and protocols. [Current ontology](../DESIGN.md), [research](../re
 | [Earlier design](design-before-2026-10-09.md) | Preserved design and test-distribution assumptions | Historical claims; several implementation statuses and estimates are superseded |
 | [Earlier diagrams](diagrams-before-2026-10-09.md) | Preserved architecture diagrams | Historical depiction, not a current interface specification |
 | [External-source audit](external_data_sources.md) | Dated source/license investigation | Its verdicts do not override project data restrictions |
+| [Task ledger 2026-10-14](task-ledger-2026-10-14.md) | Cross-session reconciliation: owners, jobs, completion evidence, pending GPU decisions | Snapshot; verify live queue/owner state before acting |
+| [Measured-alignment protocol 2026-10-14](measured-alignment-protocol-2026-10-14.md) | 13036 supervision audit; proposed adapter contrast, controls, gates, GPU price | Proposed, not frozen; awaiting user/GPU decision |
+| [Main consolidation](consolidation-2026-10-16.md) | PR ancestry, CPU validation, source registry and worktree retirement | Repository integration only; no scientific adoption |
+| [Alignment CPU readiness](measured-alignment-cpu-readiness-2026-10-15.json) | Source assembly, recipe, U inputs, census and CPU review receipt | Wiring only; paired exports and production CUDA evidence remain absent |
+| [Alignment production sources](measured-alignment-production-sources-2026-10-15.json) | Exact common-relative array/corpus/bank roles and decoder config | Large declarations require runtime verification; not a correctness certificate |
 | [Competition metric notebook](casmi-mean-reciprocal-rank.ipynb) | Preserved reference implementation | Historical source snapshot; verify current metric parity separately |
 
 `reports/` and `research_notes/` contain prior proposal research, not measured outcomes.
@@ -36,6 +41,8 @@ Reported measurements, not recomputed here. Read linked entries for exact protoc
 | [W8 reachability, 2026-10-08](../../ABLATIONS.md#record-w8-reachability) | Existing edits and measured seed reachability on guided C3 queries | Beyond-one-edit learned generation was not built | Reachability of these operators is not a bound on new generation mechanisms |
 | [W0/W1 scores, 2026-10-09](../../ABLATIONS.md#v10-w0-leaderboard-probe-outcome-2026-10-09) | Novel-first probe / guided pipeline, public leaderboard | 0.074 / 0.484 | Different systems and a small public sample; probe does not evaluate an unbuilt generator |
 | [Forward F1a, 2026-10-09](../../ABLATIONS.md#v12-forward-variants-bias-report-follow-ups-simulated-natural-products-2026-10-09) | Dropout-0.1 forward recipe on W1 guided shortlist | Better validation density, worse reported ranking metrics | Rejected as tested; neither dropout nor likelihood modeling is universally excluded |
+
+
 
 ## Record format
 

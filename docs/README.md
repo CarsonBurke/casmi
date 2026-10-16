@@ -8,7 +8,7 @@ measurements go in [ABLATIONS.md](../ABLATIONS.md).
 | Problem and ontology | [DESIGN.md](DESIGN.md) |
 | Implemented models, interfaces, selected artifacts | [data_model.md](data_model.md) |
 | Architecture graphs | [diagrams.md](diagrams.md) |
-| Research bets and predictions | [research.md](research.md) |
+| Canonical scientific action plan, evidence register and research bets | [research.md](research.md) |
 | Shared action/process architecture | [shared-actions-plan.md](shared-actions-plan.md) |
 | MetFrag / GLACIER comparisons | [comparisons.md](comparisons.md) |
 | Literature: per-paper notes, cluster pages, synthesis | [papers/README.md](papers/README.md) |

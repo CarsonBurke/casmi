@@ -157,3 +157,127 @@ def test_empty_new_inverse_rows_reuse_schema_without_loading_a_model(tmp_path):
     module.inverse_new(SimpleNamespace(pool=pool, old=old, out=out))
     assert pl.read_parquet_schema(out) == pl.read_parquet_schema(old)
     assert len(pl.read_parquet(out)) == 0
+
+
+def coordinator_module(monkeypatch, name='run_baseline'):
+    scripts = Path(__file__).resolve().parents[1] / 'scripts/v13'
+    monkeypatch.syspath_prepend(str(scripts))
+    spec = importlib.util.spec_from_file_location('test_v13_' + name, scripts / (name + '.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def coordinator_args(tmp_path, phase):
+    return SimpleNamespace(**{name: tmp_path / name for name in
+                             ('out', 'checkpoint', 'generator_source', 'certificate', 'bench',
+                              'arrays', 'conditions', 'corpus', 'cache_dir')},
+                           sample_batch=4096, stop_after=phase, notify_session=None, retry_stage=[])
+
+
+@pytest.mark.parametrize('phase, final_stage, status', [
+    ('proposal-gate', 'proposal-gate', 'held_after_proposal_gate'),
+    ('diagnostic', 'diagnostic-posterior', 'held_after_diagnostic'),
+    ('deployment', 'deployment-posterior', 'full_stack_baseline_complete'),
+])
+def test_coordinator_holds_at_exact_successful_phase_and_resumes(tmp_path, monkeypatch, phase, final_stage, status):
+    module = coordinator_module(monkeypatch)
+    args = coordinator_args(tmp_path, phase)
+    args.out.mkdir()
+    submitted = []
+
+    def queue(command):
+        submitted.append(command)
+        return {'id': len(submitted)}
+
+    monkeypatch.setattr(module.Coordinator, 'queue_json', staticmethod(queue))
+    monkeypatch.setattr(module, 'queue_environment', lambda: [])
+
+    def wait(self, name, job):
+        self.state['jobs'][name]['outcome'] = {'state': 'succeeded', 'id': job}
+        self.persist()
+
+    def generation(self, full=False, formulas=None):
+        self.stage('all-0000' if full else 'b1-0000', ['fixed-generation'], source='generator')
+        return self.out / ('all_products.parquet' if full else 'b1_products.parquet')
+
+    monkeypatch.setattr(module.Baseline, 'wait', wait)
+    monkeypatch.setattr(module.Baseline, 'generation', generation)
+    runner = module.Baseline(args)
+    runner.execute()
+    assert list(runner.state['jobs'])[-1] == final_stage
+    assert runner.state['status'] == status
+    assert runner.state['completed_phase'] == phase
+    assert ('all-0000' in runner.state['jobs']) == (phase == 'deployment')
+    if phase == 'proposal-gate':
+        assert list(runner.state['jobs']) == ['bindings-0000', 'b1-0000', 'proposal-gate']
+    original = json.loads(json.dumps(runner.state['jobs']))
+    args.stop_after = 'deployment'
+    recovered = module.Baseline(args)
+    recovered.execute()
+    assert recovered.state['status'] == 'full_stack_baseline_complete'
+    assert recovered.state['completed_phase'] == 'deployment'
+    for name, job in original.items():
+        assert recovered.state['jobs'][name] == job
+    assert len([command for command in submitted if command[command.index('--name') + 1] ==
+                'v13-baseline-b1-0000']) == 1
+    with pytest.raises(ValueError, match='different command/source'):
+        recovered.submit('b1-0000', ['changed-generation'], source='generator')
+    with pytest.raises(ValueError, match='different command/source'):
+        recovered.submit('b1-0000', ['fixed-generation'], source='w1')
+
+
+def test_launcher_boundary_changes_resume_existing_certificate_binding(tmp_path, monkeypatch):
+    module = coordinator_module(monkeypatch, 'start_baseline')
+    args = coordinator_args(tmp_path, 'proposal-gate')
+    args.proof_job, args.preparation_job = 11, 12
+    args.preparation_report = tmp_path / 'preparation_report'
+    args.out.mkdir()
+    command = [str(module.ROOT / '.venv/bin/python'), str(Path(module.__file__).resolve()),
+               *module.arguments(args), '--proof-job', '11', '--preparation-job', '12',
+               '--preparation-report', str(args.preparation_report), '--certificate-only']
+    binding = {'command': command, 'proof_jobs': [11, 12]}
+    marker = args.out / 'launch.json'
+    module.save(marker, {'binding': binding, 'certificate_job': 13})
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        if 'run_baseline.py' in command[1]:
+            phase = command[command.index('--stop-after') + 1]
+            module.save(args.out / 'journal.json', {'completed_phase': phase,
+                        'status': 'held_after_' + phase.replace('-', '_')})
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(module.subprocess, 'run', run)
+    monkeypatch.setattr(module.Coordinator, 'queue_json', staticmethod(lambda command: {'state': 'succeeded'}))
+    for phase in ('proposal-gate', 'diagnostic'):
+        monkeypatch.setattr(sys, 'argv', ['start_baseline', *module.arguments(args), '--proof-job', '11',
+                            '--preparation-job', '12', '--preparation-report', str(args.preparation_report),
+                            '--stop-after', phase])
+        module.main()
+        state = json.loads(marker.read_text())
+        assert state['binding'] == binding
+        assert state['certificate_job'] == 13
+        assert state['status'] == 'held_after_' + phase.replace('-', '_')
+        assert state['completed_phase'] == phase
+        assert calls[-1][-2:] == ['--stop-after', phase]
+
+
+def test_explicit_stop_blocks_recovery_and_submission(tmp_path, monkeypatch):
+    module = coordinator_module(monkeypatch)
+    args = coordinator_args(tmp_path, 'deployment')
+    args.out.mkdir()
+    runner = module.Baseline(args)
+    (args.out / 'stop_requested.json').write_text('{"reason":"user stopped baseline"}')
+    monkeypatch.setattr(module.Coordinator, 'queue_json', staticmethod(
+        lambda command: pytest.fail('stopped baseline must not call the queue')))
+    with pytest.raises(RuntimeError, match='explicitly stopped'):
+        runner.execute()
+    with pytest.raises(RuntimeError, match='explicitly stopped'):
+        runner.submit('b1-0010', ['generation'], source='generator')
+    launcher = coordinator_module(monkeypatch, 'start_baseline')
+    monkeypatch.setattr(sys, 'argv', ['start_baseline', *launcher.arguments(args), '--proof-job', '11',
+                        '--preparation-job', '12', '--preparation-report', str(tmp_path / 'report')])
+    with pytest.raises(RuntimeError, match='explicitly stopped'):
+        launcher.main()
