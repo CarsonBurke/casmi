@@ -47,8 +47,9 @@ workload. [New protocol and predictions](history/ambitious-spectral-repair-2026-
   using the unchanged historical107-source runtime and original ownership. Held-out428 identities:
   mean1−cosine U=.289624, A=.097738, F=.135576; both paired95% lower bounds favor A. This establishes
   a strong latent improvement. Full-shape certification13771 passed; the bounded decoded session13776
-  has partial development results, with a new exploratory hash-stratified48-query screen replacing
-  automatic all436 continuation. The stopped B1 remains stopped.
+  has161 complete original-order development triples: U15/A25/F15 truth hits, A−U12rescues/2losses,
+  A−F11rescues/1loss. This inspected prefix is promising exploratory evidence, not a full benchmark.
+  A new hash-stratified48-query screen replaces automatic all436 continuation. B1 remains stopped.
 - **Localized rival evidence:** implemented atom-distinct frozen states, exact fragment–peak edges,
   bipartite competition and atom-relation attention, with correspondence-broken/structure-only controls.
   Full24k-identity/eight-epoch objective remains untrained and deferred. The first deliberately defined
@@ -87,6 +88,11 @@ candidate lists, run one complete fit per contrast, and record learning curves a
 Use a small deliberately defined task before expensive population validation; an inspected ordered
 prefix is diagnostic evidence only. Expand when the effect and failure pattern warrant it, rather
 than finishing a validation grid for every idea. Original larger protocols remain immutable.
+
+Temporal chunking13796 completed its18-case U/A/F first/last/first test in51.195s with exact raw,
+selection and post-RNG parity. Counterbalanced replay speed ratios are0.9970sample/1.0011beam;
+there is no useful observed speed gain. Keep chunk1 and stop this optimization for these shapes.
+This constrains host replay grouping at128draws/beam32, not multi-query batching or all generation.
 
 The all436 decode is a newly declared development objective. It does not silently replace the
 older production128/512 gates. Shared-action learning remains the ambitious direction; the first

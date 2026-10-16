@@ -5146,3 +5146,25 @@ without rerunning them. Panel13810 has a5-minute lease/4-minute checkpoint; orig
 protocol and every original shard remain. Final core602dcf74…/paneld2dfe4eb… passed23model-free tests
 and native implementation/methodology reviews. Selection did not read panel truth outcomes; prior
 prefix inspection still makes this exploratory. Root combined fast-change checks passed38tests/Ruff.
+
+**First bounded outcomes:** temporal13796 SUCCEEDED in51.195s,18cases (U/A/F ×first/last/first ×sample/beam),
+exact rawtokens/scores/selection/post-RNG parity. Summed counterbalanced replay: samplechunk1
+7.681892s/chunk8 7.704765s (0.9970x); beam4.395191/4.390198s (1.0011x). No useful speed benefit;
+retain defaultchunk1 and stop this optimization for the tested128draws/beam32 shapes. Full immutable
+report: data/tmp/temporal_decode_20261016_v1/profile-v2/report.json.
+
+Sealed alignment13776 prefix161complete triples: rawU15hits, measuredA25, formulaF15;
+A−U12rescues/2losses, A−F11/1. Sum per-arm work672.318s excludes source/setup/lease overhead.
+The1.667x reach ratio and+10net identities are promising exploratory prefix evidence, not436benchmark,
+independent validation or MRR. Prefix readout was made after freezing panel48; original shards/protocol
+rehashes passed. Receipt: data/tmp/alignment_panel48_20261016_v1/parent_prefix_diagnostic.json.
+
+Full observed-exclusion spelling audit13798 PASSED:3650original/canonical exclusions,0changedkeys,
+0trainingtruth/candidate overlaps across24k. Intensity full-feature build13797 completed11.280s;
+standalone uniform-vs-intensity diagnostic13811 is queued separately from any ranker/fusion experiment.
+
+Fast action fits13812/13814/13816 and final scores13813/13815/13817 are finite, normal-priority
+jobs gated on actual native proof13809 and exclusion audit13798 success. Each matched eight-epoch
+fit has10min hardlimit; no extraepochs/autoresume/largevalidation is implied. Per-role report must
+separate64test from64dev. Selective clean checkout:79tests passed/1local-artifact test skipped;
+all425unrelated initialsources unchanged,7explicitowned changes,0missing/unexpected.

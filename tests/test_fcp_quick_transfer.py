@@ -11,6 +11,7 @@ SPEC.loader.exec_module(quick)
 FROZEN = Path(__file__).parents[1] / 'data/tmp/fcp_transfer_v4/executor/transfer_rank.py'
 
 
+@pytest.mark.skipif(not FROZEN.exists(), reason='local frozen FCP experiment packet required')
 def test_exact_ties_missing_and_unsupported():
     frozen = quick.load(FROZEN, 'quick_metric_test')
     candidates = pl.DataFrame({'qid': [1, 1, 2, 2, 3, 3], 'ik14': ['a', 'b'] * 3,
