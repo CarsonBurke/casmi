@@ -21,6 +21,8 @@ class EvidenceConfig:
     layers: int = 2
     relations: bool = True
     structure_only: bool = False
+    peak_messages: bool = True
+    residual: bool = False
 
 
 class RelationalBlock(nn.Module):
@@ -72,6 +74,9 @@ class ActionEvidence(nn.Module):
         self.bipartite_output = nn.Linear(cfg.hidden, cfg.hidden)
         self.blocks = nn.ModuleList([RelationalBlock(cfg) for _ in range(cfg.layers)])
         self.local = nn.Sequential(nn.RMSNorm(cfg.hidden), nn.Linear(cfg.hidden, 1))
+        if cfg.residual:
+            nn.init.zeros_(self.local[-1].weight)
+            nn.init.zeros_(self.local[-1].bias)
 
     def forward(self, frozen, evidence, relation, valid, peaks, peak_valid, ion, mass_error):
         chemistry = self.chemistry(frozen)
@@ -85,6 +90,15 @@ class ActionEvidence(nn.Module):
             peaks = torch.zeros_like(peaks)
             ion = torch.zeros_like(ion)
             mass_error = torch.zeros_like(mass_error)
+        if self.cfg.peak_messages:
+            x = self.peak_context(x, valid, peaks, peak_valid, ion, mass_error)
+        for block in self.blocks:
+            x = block(x, relation, valid)
+        local = self.local(x).squeeze(-1).float().masked_fill(~valid, 0)
+        score = local.sum(-1) / valid.sum(-1).clamp_min(1)
+        return {"score": score, "local": local}
+
+    def peak_context(self, x, valid, peaks, peak_valid, ion, mass_error):
         # Preserve shared exact peak identities: a peak gathers competing fragment
         # explanations, then returns that competition context to the fragments.
         # Edges are sparse on disk; only this bounded F×256 matrix is ephemeral.
@@ -105,11 +119,4 @@ class ActionEvidence(nn.Module):
         fq = self.peak_to_fragment_q(x).view(b, f, h, d // h).transpose(1, 2)
         pk, pv = self.peak_to_fragment_kv(peak).view(b, p, 2, h, d // h).permute(2, 0, 3, 1, 4).unbind(0)
         fragment_context = F.scaled_dot_product_attention(fq, pk, pv, attn_mask=bias)
-        x = x + self.bipartite_output(fragment_context.transpose(1, 2).reshape(b, f, d))
-        for block in self.blocks:
-            x = block(x, relation, valid)
-        local = self.local(x).squeeze(-1).float().masked_fill(~valid, 0)
-        # A declared, support-size-normalized discriminative score. Missing support
-        # and failed candidates remain separately measured, never silently dropped.
-        score = local.sum(-1) / valid.sum(-1).clamp_min(1)
-        return {"score": score, "local": local}
+        return x + self.bipartite_output(fragment_context.transpose(1, 2).reshape(b, f, d))

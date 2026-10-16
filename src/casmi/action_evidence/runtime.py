@@ -89,7 +89,8 @@ def distinct_candidates(rows):
     return result
 
 
-def features(store, observations, query_id, candidates, spec_ids, candidates_cap, acquisitions_cap, broken=False):
+def features(store, observations, query_id, candidates, spec_ids, candidates_cap, acquisitions_cap, broken=False,
+             baseline=None, acquisition_start=0):
     k, r, f, d = candidates_cap, acquisitions_cap, store.fragments, store.dimension
     out = {"frozen": np.zeros((k, f, d), np.float16),
            "lo": np.zeros((k, f), np.int64), "hi": np.zeros((k, f), np.int64),
@@ -99,6 +100,17 @@ def features(store, observations, query_id, candidates, spec_ids, candidates_cap
                 "ion": np.zeros((k, r, f, PEAK_CAP), np.uint8),
                 "mass_error": np.zeros((k, r, f, PEAK_CAP), np.float16)})
     out["acquisition_valid"][:len(spec_ids)] = observations.valid(query_id, spec_ids)
+    if baseline is not None:
+        likelihood, supported = baseline.lookup(query_id, candidates, spec_ids, acquisition_start)
+        if likelihood.shape != (len(candidates), len(spec_ids)) or supported.shape != likelihood.shape:
+            raise ValueError("baseline occurrence shape differs")
+        if not np.isfinite(likelihood[supported]).all():
+            raise ValueError("supported baseline likelihood is nonfinite")
+        out["baseline_ll"] = np.zeros((k, r), np.float32)
+        out["baseline_valid"] = np.zeros((k, r), bool)
+        out["baseline_ll"][:len(candidates), :len(spec_ids)] = np.where(supported, likelihood, 0)
+        out["baseline_valid"][:len(candidates), :len(spec_ids)] = supported
+        out["candidate_valid"] = out["baseline_valid"].any(-1)
     for a, spec_id in enumerate(spec_ids):
         i = observations.spectrum_index[spec_id]
         out["peaks"][a] = observations.peaks[i]
@@ -128,14 +140,16 @@ def features(store, observations, query_id, candidates, spec_ids, candidates_cap
         out["hi"][c, :count] = mol["hi"].view(np.int64)
         out["evidence"][c, :len(spec_ids), :count] = observation
         out["valid"][c, :count] = True
-        out["candidate_valid"][c] = out["acquisition_valid"].any()
+        if baseline is None:
+            out["candidate_valid"][c] = out["acquisition_valid"].any()
     return out
 
 
 class Episodes(Dataset):
-    def __init__(self, packet, spectra_path, broken):
+    def __init__(self, packet, spectra_path, broken, baseline_path=None):
         self.store = FrozenStore(packet)
         self.observations = ObservationStore(packet)
+        self.baseline = load_baseline(baseline_path, packet) if baseline_path is not None else None
         queries, groups = load_groups(packet)
         manifest = json.loads((packet / "manifest.json").read_text())
         self.k, self.r = manifest["negative_count"] + 1, manifest["acquisition_window"]
@@ -152,23 +166,59 @@ class Episodes(Dataset):
             if sum(self.store.count(row["smiles"]) > 0 for row in rows) < 2:
                 self.skipped["no_rival"] += 1
                 continue
-            windows = (len(query["spectra"]) + self.r - 1) // self.r
+            usable = []
             for start in range(0, len(query["spectra"]), self.r):
-                self.episodes.append((query["query_id"], rows, query["spectra"][start:start + self.r], positives[0], 1 / windows))
+                specs = query["spectra"][start:start + self.r]
+                if self.baseline is not None:
+                    _, support = self.baseline.lookup(query["query_id"], rows, specs, start)
+                    if not support[positives[0]].any() or support.any(-1).sum() < 2:
+                        continue
+                usable.append((start, specs))
+            if self.baseline is not None and not usable:
+                self.skipped["baseline_no_eligible_window"] = self.skipped.get("baseline_no_eligible_window", 0) + 1
+            for start, specs in usable:
+                self.episodes.append((query["query_id"], rows, specs, positives[0], 1 / len(usable), start))
         self.identities = len({episode[0] for episode in self.episodes})
 
     def __len__(self):
         return len(self.episodes)
 
     def __getitem__(self, index):
-        query_id, rows, specs, target, weight = self.episodes[index]
-        result = features(self.store, self.observations, query_id, rows, specs, self.k, self.r, self.broken)
+        query_id, rows, specs, target, weight, start = self.episodes[index]
+        result = features(self.store, self.observations, query_id, rows, specs, self.k, self.r, self.broken,
+                          self.baseline, start)
         result["target"] = np.int64(target)
         result["weight"] = np.float32(weight)
         return result
 
 
+def load_baseline(path, packet):
+    from casmi.action_evidence.baseline import BaselineScores
+    return BaselineScores(Path(path), packet)
+
+
+def baseline_binding(baseline):
+    if sha256(baseline.manifest_path) != baseline.manifest_sha256:
+        raise ValueError("baseline marker changed after lookup loading")
+    return {"path": str(baseline.directory.resolve()), "complete_sha256": baseline.manifest_sha256}
+
+
+def anchored_mean(delta, local, batch):
+    support = batch["baseline_valid"]
+    baseline = torch.where(support, batch["baseline_ll"].detach(), 0)
+    residual_support = support & batch["acquisition_valid"][:, None, :] & batch["valid"].any(-1)[..., None]
+    delta = torch.where(residual_support, delta, 0)
+    local = torch.where(residual_support[..., None], local, 0)
+    weight = support.float() / support.sum(-1, keepdim=True).clamp_min(1)
+    scores = ((baseline + delta) * weight).sum(-1)
+    return scores.masked_fill(~support.any(-1), -torch.inf), (local * weight[..., None]).sum(2)
+
+
 def candidate_scores(model, batch):
+    if model is None:
+        zero = torch.zeros_like(batch["baseline_ll"])
+        local = zero[..., None].expand(*zero.shape, batch["valid"].shape[-1])
+        return anchored_mean(zero, local, batch)
     frozen, evidence = batch["frozen"], batch["evidence"]
     b, k, r, f, _ = evidence.shape
     d = frozen.shape[-1]
@@ -194,6 +244,8 @@ def candidate_scores(model, batch):
                 batch["peak_valid"][:, None].expand(-1, k, -1, -1).reshape(b * k * r, PEAK_CAP),
                 batch["ion"].reshape(b * k * r, f, PEAK_CAP),
                 batch["mass_error"].reshape(b * k * r, f, PEAK_CAP))
+    if model.cfg.residual:
+        return anchored_mean(out["score"].view(b, k, r), out["local"].view(b, k, r, f), batch)
     valid_acq = batch["acquisition_valid"].float()
     weight = valid_acq[:, None, :] / valid_acq.sum(-1)[:, None, None].clamp_min(1)
     scores = (out["score"].view(b, k, r) * weight).sum(-1)
@@ -212,18 +264,26 @@ def training_epoch_metrics(epoch, objective_sum, query_windows, optimizer_steps,
             "query_windows_per_second": query_windows / elapsed_seconds}
 
 
-def train(packet: Path, spectra_path: Path, config_path: Path, out: Path, variant: str, session_minutes: float = 0.):
+def train(packet: Path, spectra_path: Path, config_path: Path, out: Path, variant: str, session_minutes: float = 0.,
+          baseline_path: Path | None = None):
     require_cuda_bf16()
     if session_minutes < 0:
         raise ValueError("session minutes cannot be negative")
     config = json.loads(config_path.read_text())
-    dataset = Episodes(packet, spectra_path, variant == "correspondence-broken")
+    if variant not in {"relational", "no-pairwise-bias", "correspondence-broken", "structure-only",
+                       "residual-full", "residual-summary-only"}:
+        raise ValueError("unknown training variant; baseline requires no training")
+    residual = variant.startswith("residual-")
+    if residual != (baseline_path is not None):
+        raise ValueError("residual variants require an explicit baseline; absolute variants do not")
+    dataset = Episodes(packet, spectra_path, variant == "correspondence-broken", baseline_path)
     dataset.store.verify()
     dataset.observations.verify()
     if not len(dataset):
         raise ValueError("no eligible complete training episodes")
     cfg = EvidenceConfig(frozen_dim=dataset.store.dimension, relations=variant != "no-pairwise-bias",
-                         structure_only=variant == "structure-only", **config["model"])
+                         structure_only=variant == "structure-only", residual=residual,
+                         peak_messages=variant != "residual-summary-only", **config["model"])
     torch.manual_seed(0)  # One matched initialization across contrasts; no seed sweep.
     model = ActionEvidence(cfg).cuda()
     compiled = torch.compile(lambda batch: candidate_scores(model, batch), mode="reduce-overhead", fullgraph=True)
@@ -249,6 +309,11 @@ def train(packet: Path, spectra_path: Path, config_path: Path, out: Path, varian
         "selection": "all configured epochs complete; final checkpoint only; no evaluation labels used"}
     receipt["code"] = {str(path): sha256(path) for path in Path(__file__).parent.glob("*.py")}
     receipt["config_sha256"] = sha256(config_path)
+    if residual:
+        receipt["baseline"] = {**baseline_binding(dataset.baseline), "coefficient": 1.,
+            "residual_initialization": "exact-zero final projection weight and bias",
+            "support": "baseline occurrence support; unsupported residual contributes zero",
+            "evaluation_scope": "previously inspected128 queries; exploratory dev64/test64 roles"}
     plan = {key: value for key, value in receipt.items() if key != "epochs"}
     plan["resume_contract"] = "atomic complete-epoch model/optimizer/CPU-CUDA-RNG/independent-sampler state"
     if (out / "plan.json").exists():
@@ -308,6 +373,8 @@ def train(packet: Path, spectra_path: Path, config_path: Path, out: Path, varian
         receipt["epochs"].append(training_epoch_metrics(
             epoch + 1, values[0], int(values[1]), optimizer_steps,
             time.monotonic() - epoch_started, receipt["epochs"]))
+        if dataset.baseline is not None:
+            baseline_binding(dataset.baseline)
         save_atomic({"model": model.state_dict(), "optimizer": optimizer.state_dict(),
                      "sampler_rng": sampler_generator.get_state(), "cpu_rng": torch.get_rng_state(),
                      "cuda_rng": torch.cuda.get_rng_state(device="cuda"),
@@ -330,6 +397,8 @@ def publish_training_completion(out, plan, completed):
     if completed["plan_sha256"] != sha256(out / "plan.json"):
         raise ValueError("completed checkpoint belongs to another run plan")
     receipt = completed["receipt"]
+    if "baseline" in receipt and sha256(Path(receipt["baseline"]["path"]) / "complete.json") != receipt["baseline"]["complete_sha256"]:
+        raise ValueError("baseline marker changed before training completion")
     if completed["config"] != receipt["model"]:
         raise ValueError("completed checkpoint architecture differs from its training receipt")
     if any(receipt.get(key) != value for key, value in plan.items() if key != "resume_contract"):
@@ -368,17 +437,43 @@ def ranking_metrics(queries, rows):
     return values
 
 
-def score(packet: Path, spectra_path: Path, checkpoint: Path, out: Path):
+def score(packet: Path, spectra_path: Path, checkpoint: Path, out: Path, baseline_path: Path | None = None):
     require_cuda_bf16()
     if out.exists():
         raise FileExistsError(out)
     state = torch.load(checkpoint, map_location="cuda", weights_only=False)
+    residual = state["config"].get("residual", False)
+    baseline = None
+    if residual:
+        binding = state["receipt"]["baseline"]
+        baseline_path = Path(baseline_path or binding["path"]).resolve()
+        if (str(baseline_path) != binding["path"]
+                or sha256(baseline_path / "complete.json") != binding["complete_sha256"]):
+            raise ValueError("checkpoint baseline binding differs")
+        baseline = load_baseline(baseline_path, packet)
+        if baseline_binding(baseline)["complete_sha256"] != binding["complete_sha256"]:
+            raise ValueError("loaded baseline differs from checkpoint binding")
+    elif baseline_path is not None:
+        raise ValueError("absolute checkpoint cannot acquire a baseline implicitly")
     model = ActionEvidence(EvidenceConfig(**state["config"])).cuda()
     model.load_state_dict(state["model"])
     model.eval()
+    _score(packet, out, model, state["receipt"], sha256(checkpoint), baseline, baseline_path)
+
+
+def score_baseline(packet: Path, out: Path, baseline_path: Path):
+    """No neural inference: use the identical compiled FP32 occurrence reduction."""
+    require_cuda_bf16()
+    if out.exists():
+        raise FileExistsError(out)
+    baseline = load_baseline(baseline_path, packet)
+    _score(packet, out, None, None, None, baseline, baseline_path)
+
+
+def _score(packet, out, model, training_receipt, checkpoint_sha256, baseline=None, baseline_path=None):
     compiled = torch.compile(lambda batch: candidate_scores(model, batch), mode="reduce-overhead", fullgraph=True)
     store, observations = FrozenStore(packet), ObservationStore(packet)
-    if store.manifest["checkpoint_sha256"] != state["receipt"]["frozen_encoder_checkpoint_sha256"]:
+    if training_receipt is not None and store.manifest["checkpoint_sha256"] != training_receipt["frozen_encoder_checkpoint_sha256"]:
         raise ValueError("scoring chemistry states came from another encoder")
     store.verify()
     observations.verify()
@@ -392,33 +487,36 @@ def score(packet: Path, spectra_path: Path, checkpoint: Path, out: Path):
             candidates = distinct_candidates(groups[query["query_id"]])
             for start in range(0, len(candidates), 8):
                 part = candidates[start:start + 8]
-                summed, local_sum, n_acq = np.zeros(8), np.zeros((8, store.fragments)), 0
+                summed, local_sum, n_acq = np.zeros(8), np.zeros((8, store.fragments)), np.zeros(8, np.int64)
                 for a in range(0, len(query["spectra"]), 4):
                     specs = query["spectra"][a:a + 4]
                     raw = features(store, observations, query["query_id"], part, specs, 8, 4,
-                                   state["receipt"]["variant"] == "correspondence-broken")
+                                   training_receipt is not None and training_receipt["variant"] == "correspondence-broken",
+                                   baseline, a)
                     batch = {name: torch.as_tensor(value[None], device="cuda") for name, value in raw.items()}
                     scores, local = compiled(batch)
                     host_scores, host_local = scores[0].float().cpu().numpy(), local[0].float().cpu().numpy()
                     active = raw["candidate_valid"]
                     if not np.isfinite(host_scores[active]).all() or not np.isfinite(host_local[active]).all():
                         raise ValueError("nonfinite candidate evidence; scoring publication refused")
-                    valid_count = int(raw["acquisition_valid"].sum())
-                    if valid_count:
-                        summed += host_scores * valid_count
-                        local_sum += host_local * valid_count
-                        n_acq += valid_count
+                    valid_count = (raw["baseline_valid"].sum(-1) if baseline is not None else
+                                   np.full(8, int(raw["acquisition_valid"].sum())))
+                    accumulate_occurrences(summed, local_sum, n_acq, host_scores, host_local, valid_count)
                 for c, row in enumerate(part):
-                    supported = store.count(row["smiles"]) > 0 and n_acq > 0
-                    rows.append({**row, "action_score": float(summed[c] / n_acq) if supported else -float("inf"),
-                                 "supported": supported, "eligible_acquisitions": n_acq,
+                    supported = bool(n_acq[c] > 0 and (baseline is not None or store.count(row["smiles"]) > 0))
+                    rows.append({**row, "action_score": float(summed[c] / n_acq[c]) if supported else -float("inf"),
+                                 "supported": supported, "eligible_acquisitions": int(n_acq[c]),
                                  "total_acquisitions": len(query["spectra"])})
-                    local_values.append(local_sum[c] / max(n_acq, 1))
+                    local_values.append(local_sum[c] / max(n_acq[c], 1))
     pl.DataFrame(rows).write_parquet(out / "scores.parquet")
     np.save(out / "local.npy", np.asarray(local_values, np.float32))
     per_query = ranking_metrics(queries, rows)
     pl.DataFrame(per_query).write_parquet(out / "per_query.parquet")
-    write_json(out / "receipt.json", {"checkpoint_sha256": sha256(checkpoint),
+    write_json(out / "receipt.json", {"checkpoint_sha256": checkpoint_sha256,
+                                      "variant": training_receipt["variant"] if training_receipt else "baseline",
+                                      "baseline": ({**baseline_binding(baseline),
+                                          "accumulation": "shared compiled FP32 occurrence means; candidate-specific support"}
+                                                   if baseline is not None else None),
                                       "packet_sha256": sha256(packet / "manifest.json"),
                                       "queries": len(per_query),
                                       "unweighted_mrr": float(np.mean([x["rr"] for x in per_query])),
@@ -427,7 +525,15 @@ def score(packet: Path, spectra_path: Path, checkpoint: Path, out: Path):
                                       "scores_sha256": sha256(out / "scores.parquet"),
                                       "local_sha256": sha256(out / "local.npy"),
                                       "pool_recall": float(np.mean([x["pool_recall"] for x in per_query])),
-                                      "claim_scope": "conditional fixed-pool discriminative evaluation"})
+                                      "claim_scope": ("exploratory inspected128-query baseline/residual comparison"
+                                                      if baseline is not None else "conditional fixed-pool discriminative evaluation")})
+
+
+def accumulate_occurrences(summed, local_sum, counts, scores, local, valid_count):
+    """Weight each candidate's window mean by its own supported occurrences."""
+    summed += np.where(valid_count > 0, scores, 0) * valid_count
+    local_sum += np.where(valid_count[:, None] > 0, local, 0) * valid_count[:, None]
+    counts += valid_count
 
 
 def cell_metrics(rows):

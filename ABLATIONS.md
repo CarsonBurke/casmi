@@ -5235,3 +5235,41 @@ Panel evidence refinement:17/48triples were reused oldprefix (U2/A4/F2),31newtri
 Do not add48+161 or present48 as independent replication. All current fastmodel jobs completed;
 B1,444shards and allfive existing holds remain unchanged. Current source checks comprise79+7clean
 model-free passes and1optional local-artifact skip, plus realBF16 proof and allthree completefits.
+
+### 2026-10-16 — residual evidence, next rapid comparison (running)
+
+Question: does learned fragment–peak evidence improve a frozen forward scorer when it is trained
+as an incremental correction, rather than as a replacement trained on 1,024 identities?
+
+- Fixed task: existing 1,024 training identities and 128 evaluation queries; at most four training
+  acquisitions per identity, all evaluation acquisitions, eight epochs, B4, one matched initialization.
+- Arms: exact full-fragment FCP-control LL; LL plus zero-initialized full-interaction residual;
+  LL plus zero-initialized summary-only residual. Summary-only retains chemical states, eight evidence
+  summaries, atom-relation summaries and dense fragment attention. Only peak↔fragment messages differ.
+- Freeze baseline coefficient at one. Initial scores, support and tie ordering must match the baseline.
+  Missing residual evidence contributes zero; it must never remove a valid baseline candidate.
+- Export only per-acquisition LL/support, with exact query/candidate/SMILES/acquisition-occurrence
+  bindings. Reuse the existing full MolStore. The baseline must not use the residual's 128-fragment cap.
+- Prospective scientific bet: +0.02–0.05 RR25 over this FCP scalar, with 0–0.02 additional from full
+  interactions versus summaries. These are subjective predictions, not intervals or W1/LB uplift.
+- Both old dev64 and test64 are now inspected exploratory populations. Report them separately with
+  paired rescues/losses, cells, learning curves and cost; do not select checkpoints on their results.
+- Escalation: incremental, distributed rescues earn a small independent rescoring/repair experiment.
+  No useful increment means redesign the evidence or objective, rather than expand the 24k recipe.
+
+In parallel, prepare a separate 24-query C3 marginal-reach test (12 NP / 12 Pub), joined by metric
+identity to exact completed edit support. New U/A/F output will be compared as unions with those
+edits. Old B1 sources, stop request and 444 shards remain untouched. No result or job yet.
+
+Execution preparation: exact scalar export13830 and new native residual parity/gradient proof13832
+are queued with finite five-minute leases; fits are gated on that actual proof. The121-file frozen
+runtime manifest is1fc50f7f…; baseline implementationbf7a1359… is independently approved twice.
+Model479e7b35…/runtime6c22a0e8… and proofc4fc92bf… were independently reviewed;33 focused CPU
+contracts passed, plus CLI produce/train/prove-residual help checks. The proof deliberately uses a
+baseline requires-grad sentinel to reject any gradient leak; it is not a training-throughput price.
+
+Forward fusion is a separate short contrast: exact20-epoch v2/control heads exclude folds1/4
+(jobs13827/13828). Frozen protocolfdb1e69d… chooses alpha from{0,.25,.5,.75,1} using fold4 only,
+with rank-percentile scores and smallest-alpha tie rule; reserved fold1 is the readout. Inference13831
+has a four-minute lease. Support masks must match exactly rather than intersecting away candidates.
+Native implementation and methodology reviews passed;11 focused fusion/helper tests passed.

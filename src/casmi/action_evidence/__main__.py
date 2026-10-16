@@ -13,9 +13,9 @@ from casmi.action_evidence.export import export, export_estimate
 from casmi.action_evidence.materialize import materialize, observation_estimate
 from casmi.action_evidence.preparation import prepare_chemistry
 from casmi.action_evidence.price import price
-from casmi.action_evidence.proof import prove
+from casmi.action_evidence.proof import prove, prove_residual
 from casmi.action_evidence.repair import independent_evaluate, propose
-from casmi.action_evidence.runtime import compare, score, train
+from casmi.action_evidence.runtime import compare, score, score_baseline, train
 
 
 def main():
@@ -62,18 +62,31 @@ def main():
     p.add_argument("--spectra", type=Path, default=Path("data/corpus/spectra_store"))
     p.add_argument("--config", type=Path, default=Path("configs/action_evidence/relational_v1.json"))
     p.add_argument("--out", type=Path, required=True)
-    p.add_argument("--variant", choices=["relational", "no-pairwise-bias", "correspondence-broken", "structure-only"],
+    p.add_argument("--variant", choices=["relational", "no-pairwise-bias", "correspondence-broken", "structure-only",
+                                        "residual-full", "residual-summary-only"],
                    default="relational")
     p.add_argument("--session-minutes", type=float, default=0.)
+    p.add_argument("--baseline", type=Path)
     p = sub.add_parser("score")
     p.add_argument("--packet", type=Path, required=True)
     p.add_argument("--spectra", type=Path, default=Path("data/corpus/spectra_store"))
     p.add_argument("--checkpoint", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--baseline", type=Path)
+    p = sub.add_parser("score-baseline")
+    p.add_argument("--packet", type=Path, required=True)
+    p.add_argument("--baseline", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
     p = sub.add_parser("prove")
     p.add_argument("--packet", type=Path, required=True)
     p.add_argument("--spectra", type=Path, default=Path("data/corpus/spectra_store"))
     p.add_argument("--config", type=Path, default=Path("configs/action_evidence/relational_v1.json"))
+    p.add_argument("--out", type=Path, required=True)
+    p = sub.add_parser("prove-residual")
+    p.add_argument("--packet", type=Path, required=True)
+    p.add_argument("--spectra", type=Path, default=Path("data/corpus/spectra_store"))
+    p.add_argument("--config", type=Path, required=True)
+    p.add_argument("--baseline", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
     p = sub.add_parser("compare")
     p.add_argument("--treatment", type=Path, required=True)
@@ -121,9 +134,11 @@ def main():
             raise SystemExit(75)
         print(json.dumps({"status": "complete", "molecules": result["molecules"]}))
     elif args.command == "train":
-        train(args.packet, args.spectra, args.config, args.out, args.variant, args.session_minutes)
+        train(args.packet, args.spectra, args.config, args.out, args.variant, args.session_minutes, args.baseline)
     elif args.command == "score":
-        score(args.packet, args.spectra, args.checkpoint, args.out)
+        score(args.packet, args.spectra, args.checkpoint, args.out, args.baseline)
+    elif args.command == "score-baseline":
+        score_baseline(args.packet, args.out, args.baseline)
     elif args.command == "propose":
         propose(args.packet, args.scored, args.out, args.parents, args.budget)
     elif args.command == "independent-evaluate":
@@ -132,6 +147,8 @@ def main():
         compare(args.treatment, args.control, args.out)
     elif args.command == "prove":
         prove(args.packet, args.spectra, args.config, args.out)
+    elif args.command == "prove-residual":
+        prove_residual(args.packet, args.spectra, args.config, args.baseline, args.out)
     elif args.command == "price":
         price(args.packet, args.spectra, args.config, args.out, tuple(args.batch_sizes), args.timed_batches)
 
