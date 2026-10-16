@@ -74,15 +74,15 @@ all8 unsupported cases remain misses. This population has no identities in the d
 evaluation pools; its available cells are acquisition libraries and e180-containing/other strata.
 
 Native performance/action/conditioning workers own disjoint files; independent methodology and
-implementation reviewers check exact candidates. Root centralizes execution and measurement records.
+implementation reviewers check exact candidates. One owner maintains execution and measurement records.
 
 ## Current decisions and named recipes
 
 | Priority | Baseline and experimental recipe | Next scientific decision |
 |---|---|---|
-| 1 | Frozen v13 decoder with raw `U`, formula-only `F`, and measured spectrum-plus-formula `A`; fixed48 exploratory panel,128draws/beam32. | Inspect paired decoded reach and rescue/loss before further decoding. Subjective A/U1.5–2 and A/F1.15–1.4 targets are unmeasured. If angular repair fails to improve decoding, test a teacher-forced decoder objective for the adapter rather than multiplying the old generation budget. |
-| 2 | [Fast fragment–peak recipe](../configs/action_evidence/mechanism_1024_v1.json): `relational`, `no-pairwise-bias`, `correspondence-broken`; retain `structure-only` as an additional diagnostic. | Fixed eight epochs with loss/step/time curves on1024 training windows; evaluate64 test queries separately from64 development queries. Eight epochs is exposure, not proof of convergence. The24k task is deferred until the mechanism earns expansion. Target+.03–.06 conditional isomer MRR/+.01–.025 full-chain remains a hypothesis. |
-| 3 | Fresh FCP `w1`/`ctl_add`/`query_add`; [intensity control versus uniform addition](../configs/experiments/intensity_views.json). | First compare complete exclude-fold0 heads, heldout forward/readout RR25 and rescue/loss. Defer45 nested fits and ranker grids until signal justifies them. The new gate-free intensity summary has a subjective+.005–.015 conditional RR25 target; it is not a reproduction of the historical NP gain or an LB forecast. |
+| 1 | Frozen v13 decoder with raw `U`, formula-only `F`, and measured spectrum-plus-formula `A`; fixed48 exploratory panel,128draws/beam32. | Completed U6/A9/F4, no A losses. Only31 of48 queries are new beyond the inspected161 prefix (new31 U4/A5/F2). Next measure marginal support/rescoring on matching benchmark identities; existing B1/edit results cannot be joined to this gate. No automatic larger decode. |
+| 2 | [Fast fragment–peak recipe](../configs/action_evidence/mechanism_1024_v1.json): `relational`, `no-pairwise-bias`, `correspondence-broken`; retain `structure-only` as an additional diagnostic. | Complete three-arm cycle took396.425s of queued execution after parent preparation. Test64 RR25=.171943/.159042/.113446, but frozen stage1=.621657. Do not scale/adopt this absolute scorer. Next compare a zero-initialized residual on an exact frozen full-fragment forward baseline, then isolate shared-peak messages versus local summaries on the same small task. Target+.03–.06 incremental conditional isomer MRR/+.01–.025 full-chain is still unproved. |
+| 3 | Fresh FCP `w1`/`ctl_add`/`query_add`; [intensity control versus uniform addition](../configs/experiments/intensity_views.json). | Control readout beats fresh-v2 by.018687 on reservedfold0; selected query readout loses.033513 to control. Test control/v2 fusion with disjoint small calibration and an untouched reserve fold before nested validation. Uniform standalone ties overall and loses NP; defer its full ranker grid. No adoption or historical NP-gain replication. |
 | 4 | Shared retrieval landed; temporal `graph_chunk=1` baseline versus experimental `8`. | Require exact CUDA token/score/post-RNG parity and meaningful measured benefit before changing the default. Separate retrieval, preparation, decoding and chemistry costs. Reuse chemistry only for verified exact final representations. |
 | 5 | Clean allowed-data DiffMS comparison contracts. | No clean DiffMS training or quality comparison has occurred. Decide a matched-budget comparison after measured generation readout; retain independent scoring and novelty/reach/cost, without prohibited-source released weights. |
 
@@ -91,6 +91,17 @@ candidate lists, run one complete fit per contrast, and record learning curves a
 Use a small deliberately defined task before expensive population validation; an inspected ordered
 prefix is diagnostic evidence only. Expand when the effect and failure pattern warrant it, rather
 than finishing a validation grid for every idea. Original larger protocols remain immutable.
+
+The action test establishes a useful correspondence contrast, not incumbent uplift. Development64
+RR25=.175134/.185113/.102347 reverses the pairwise-bias contrast, and losses are still falling at
+epoch8. The no-bias control retains dense attention and explicit atom-relation summaries; it only
+removes additive pairwise bias and showed no meaningful compute saving. All53 pool truths in each
+64-query role are supported, so missing chemistry does not explain the incumbent gap. The cached
+stage1 comparison binds exact original candidate order and normalized identities; it is not a new
+full-chain W1 run. Preserve the existing scorer while testing incremental evidence: fresh full-fragment
+per-acquisition LL is required for the residual baseline, because existing normalized action rows
+cannot be blindly joined to old raw-SMILES exports. Do not export extra density bundles merely for
+possible future uses. No residual fit or repair improvement has yet been measured.
 
 Temporal chunking13796 completed its18-case U/A/F first/last/first test in51.195s with exact raw,
 selection and post-RNG parity. Counterbalanced replay speed ratios are0.9970sample/1.0011beam;

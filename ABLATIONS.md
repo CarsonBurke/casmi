@@ -5145,7 +5145,7 @@ completed436query benchmark. New hash-stratified48 protocol ce78184d… reuses51
 without rerunning them. Panel13810 has a5-minute lease/4-minute checkpoint; original6af runner,
 protocol and every original shard remain. Final core602dcf74…/paneld2dfe4eb… passed23model-free tests
 and native implementation/methodology reviews. Selection did not read panel truth outcomes; prior
-prefix inspection still makes this exploratory. Root combined fast-change checks passed38tests/Ruff.
+prefix inspection still makes this exploratory. Combined fast-change checks passed38tests/Ruff.
 
 **First bounded outcomes:** temporal13796 SUCCEEDED in51.195s,18cases (U/A/F ×first/last/first ×sample/beam),
 exact rawtokens/scores/selection/post-RNG parity. Summed counterbalanced replay: samplechunk1
@@ -5202,3 +5202,36 @@ training compute. Epoch1=17.856s; subsequentepochs7.52–7.77s. Online identity-
 this is learning/throughput evidence, not convergence or test improvement. Test labels remain unused
 for selection. Final report13819 waits for allthree finalscores and separately reports64test/64dev;
 source718a828f… independently reviewed,7additional model-free tests passed in selective clean checkout.
+
+**Complete first mechanism cycle:**13812–17 and report13819 allSUCCEEDED. Training synchronizedcompute
+relational71.202s/no-bias70.774s/broken66.218s; fit leases77.984/76.343/72.582s. Scores23.499/10.183/11.691s;
+finalreport2.543s. Including smalltask/chemistry/export/materialization/proof, total396.425lease seconds,
+excluding queuewait, engineering and original24k parent/normalization preparation. All1024 identities
+remain eligible with0skipped and2048updates perarm.
+
+Primarytest64 RR25 relational=.17194319/no-pairwise-bias=.15904173/broken=.11344604; top1=5/64,3/64,2/64.
+Relational−broken +.05849716 (29rankimprovements/21degradations,6entered/6exitedtop25),
+relational−no-bias +.01290146 (18/22,2entered/1exited). Dev64 .17513376/.18511289/.10234725 reverses
+bias contrast. Correctbinding helps relative tobroken; neither bias superiority nor convergence follows.
+No-bias retains denseattention and relation summaries; only additivepairwisebias is removed.
+
+**Incumbent comparison is decisive for scope:** independently verified frozen stage1 same-formula
+ top32 order scores test64=.62165719/dev64=.57185855, top1=.53125/.46875. Relational is−.449714test/
+−.396725dev versus this baseline, with4test rankimprovements/45degradations. All53truths present in
+EACH64queryrole are action-supported; coverage does not explain the deficit. Existing source-bound
+candidate order and4096small SQLite lookups reproduce the exact normalized pool without rereading
+41M rankedrows. Receipt data/tmp/action_mechanism_20261016_v1/incumbent-baseline/receipt.json
+SHA0be29853… and reproducer; independent score-table calculation agrees. This is not a full W1 rerun.
+The broken-control gain is NOT the promised gain over an incumbent and does not justify scaling24k.
+
+Next scientific framing: preserve an exact full-fragment forward LL baseline and learn zero-init
+residual evidence; compare shared-peak interactions against retained local summaries before larger
+training. Existing oldeval LL cannot be copied by canonicalkey:173action evalmetric joins and1735exact
+SMILES joins are missing. Fresh canonical scoring on39527candidate-acquisitions is needed; same12,691
+MolStore is already prepared. Baseline anchoring requires only per-acquisition LL/support, not a new
+wide density bundle. No next-step GPU jobs or performance claim yet.
+
+Panel evidence refinement:17/48triples were reused oldprefix (U2/A4/F2),31newtriples U4/A5/F2.
+Do not add48+161 or present48 as independent replication. All current fastmodel jobs completed;
+B1,444shards and allfive existing holds remain unchanged. Current source checks comprise79+7clean
+model-free passes and1optional local-artifact skip, plus realBF16 proof and allthree completefits.
