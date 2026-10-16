@@ -46,17 +46,18 @@ workload. [New protocol and predictions](history/ambitious-spectral-repair-2026-
 - **Measured alignment:** complete paired export13754 and matched12-epoch A/F fits13758/13759 succeeded
   using the unchanged historical107-source runtime and original ownership. Held-out428 identities:
   mean1−cosine U=.289624, A=.097738, F=.135576; both paired95% lower bounds favor A. This establishes
-  a strong latent improvement, with decoded reach still unmeasured. Full-shape certification13769
-  precedes a new fixed-budget all436 U/A/F decode comparison; the stopped B1 remains stopped.
+  a strong latent improvement. Full-shape certification13771 passed; the bounded decoded session13776
+  has partial development results, with a new exploratory hash-stratified48-query screen replacing
+  automatic all436 continuation. The stopped B1 remains stopped.
 - **Localized rival evidence:** implemented atom-distinct frozen states, exact fragment–peak edges,
   bipartite competition and atom-relation attention, with correspondence-broken/structure-only controls.
-  Full24k-identity/eight-epoch objective remains untrained. Preparation now reuses audited identity
-  normalization and compatible chemistry; GPU export/training require resumable source-bound receipts
-  and real-shape cost measurements. Frozen FCP control encoder exposure is separately reconstructed:
+  Full24k-identity/eight-epoch objective remains untrained and deferred. The first deliberately defined
+  task has1024 training windows and128 heldout queries (64development/64test), retaining all evaluation
+  candidates/acquisitions and recording omitted training acquisitions. Frozen FCP control encoder exposure is separately reconstructed:
   263236 eligible gradient identities plus415 selection identities, explicitly conditional on C1/dev.
 - **FCP transfer:** complete three-arm engineering13761 passed the prospective numerical policy;
-  original13562 failure remains unchanged. Reviewed v4 follow-up is prepared; first full export13772
-  awaits shared-queue admission. Initial fresh-W1/control-add/query-add comparison uses45 nested
+  original13562 failure remains unchanged. All three full exports13772/13788/13789 are complete.
+  The originally planned fresh-W1/control-add/query-add comparison using45 nested
   readout fits and15 unperturbed rank fits was overbroad for a first ablation and is deferred.
   First compare three complete matched exclude-fold0 readouts on that held-out fold, including
   raw forward scores and rescue/loss pairs. No stage2 or outer-generalization claim follows.
@@ -75,8 +76,8 @@ implementation reviewers check exact candidates. Root centralizes execution and 
 
 | Priority | Baseline and experimental recipe | Next scientific decision |
 |---|---|---|
-| 1 | Frozen v13 decoder with raw `U`, formula-only `F`, and measured spectrum-plus-formula `A`; all436,128draws/beam32. | Complete paired decoded reach after the strong latent repair. Subjective A/U1.5–2 and A/F1.15–1.4 targets are unmeasured. If angular repair fails to improve decoding, test a teacher-forced decoder objective for the adapter rather than multiplying the old generation budget. |
-| 2 | [Fragment–peak model](../configs/action_evidence/relational_v1.json): `relational`, `no-pairwise-bias`, `correspondence-broken`, `structure-only`. | First use a deliberately defined1024-identity hard-rival task and small fixed holdout, shared features and complete matched head fits. The24k/eight-epoch objective is deferred until the mechanism earns expansion. Target+.03–.06 conditional isomer MRR/+.01–.025 full-chain remains a hypothesis. |
+| 1 | Frozen v13 decoder with raw `U`, formula-only `F`, and measured spectrum-plus-formula `A`; fixed48 exploratory panel,128draws/beam32. | Inspect paired decoded reach and rescue/loss before further decoding. Subjective A/U1.5–2 and A/F1.15–1.4 targets are unmeasured. If angular repair fails to improve decoding, test a teacher-forced decoder objective for the adapter rather than multiplying the old generation budget. |
+| 2 | [Fast fragment–peak recipe](../configs/action_evidence/mechanism_1024_v1.json): `relational`, `no-pairwise-bias`, `correspondence-broken`; retain `structure-only` as an additional diagnostic. | Fixed eight epochs with loss/step/time curves on1024 training windows; evaluate64 test queries separately from64 development queries. Eight epochs is exposure, not proof of convergence. The24k task is deferred until the mechanism earns expansion. Target+.03–.06 conditional isomer MRR/+.01–.025 full-chain remains a hypothesis. |
 | 3 | Fresh FCP `w1`/`ctl_add`/`query_add`; [intensity control versus uniform addition](../configs/experiments/intensity_views.json). | First compare complete exclude-fold0 heads, heldout forward/readout RR25 and rescue/loss. Defer45 nested fits and ranker grids until signal justifies them. The new gate-free intensity summary has a subjective+.005–.015 conditional RR25 target; it is not a reproduction of the historical NP gain or an LB forecast. |
 | 4 | Shared retrieval landed; temporal `graph_chunk=1` baseline versus experimental `8`. | Require exact CUDA token/score/post-RNG parity and meaningful measured benefit before changing the default. Separate retrieval, preparation, decoding and chemistry costs. Reuse chemistry only for verified exact final representations. |
 | 5 | Clean allowed-data DiffMS comparison contracts. | No clean DiffMS training or quality comparison has occurred. Decide a matched-budget comparison after measured generation readout; retain independent scoring and novelty/reach/cost, without prohibited-source released weights. |

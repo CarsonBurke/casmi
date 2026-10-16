@@ -33,7 +33,7 @@ def test_statistics_include_unsupported_misses_and_paired_attribution():
     assert result['contrasts']['A-U']['rescues'] == ['1', '2']
     assert result['contrasts']['A-F']['rescues'] == ['2']
     assert result['cells']['supported']['n'] == 3
-    assert result['cells']['all436']['hits'] == {'U': 1, 'A': 3, 'F': 2}
+    assert result['cells']['all4']['hits'] == {'U': 1, 'A': 3, 'F': 2}
     assert result['cells']['other']['rescues'] == {'A-U': 1, 'A-F': 1}
     assert result['np_pub_cells'] == 'unavailable'
     assert result == quality.aggregate(recipe, outcomes)
@@ -242,7 +242,7 @@ def test_execute_deadline_reaches_real_checkpoint_branch_without_gpu(tmp_path, m
     clock = iter([10.0, 100.0])
     monkeypatch.setattr(quality.time, 'monotonic', lambda: next(clock))
     result = quality.execute(args)
-    assert result == {'status': 'session_checkpoint', 'completed_arm_queries': 0, 'required': 1308}
+    assert result == {'status': 'session_checkpoint', 'completed_arm_queries': 0, 'required': 3}
     assert calls == ['initialize', 'load', 'verify_numerical_sources']
     assert not (args.out / 'shards').exists()
 
@@ -265,3 +265,29 @@ def test_execute_unsupported_shards_complete_and_resume_without_model_reload(tmp
     assert quality.read(args.out / 'complete.json')['denominator'] == 1
     assert quality.execute(args)['status'] == 'complete'
     assert calls.count('load') == 1  # completed resume exits before initialization/loading
+
+
+def test_execute_declared_panel_skips_verified_reused_arm_and_resumes(tmp_path, monkeypatch):
+    import itertools
+
+    args, calls = mocked_execution(tmp_path, monkeypatch, unsupported=True)
+    row = quality.read(args.out / 'protocol.json')['population'][0]
+    reused = {(0, 'U'): {'qid': 0, 'metric_key': row['metric_key'], 'arm': 'U',
+                         'status': 'unsupported', 'truth_reach128': False, 'elapsed_seconds': 0.0}}
+    clock = itertools.count()
+    monkeypatch.setattr(quality.time, 'monotonic', lambda: float(next(clock)))
+    assert quality.execute(args, ordered_rows=[row], reused_outcomes=reused)['status'] == 'complete'
+    assert not quality.shard_folder(args.out, 0, 'U').exists()
+    assert quality.shard_folder(args.out, 0, 'A').exists()
+    assert quality.shard_folder(args.out, 0, 'F').exists()
+    assert calls.count('load') == 1
+    assert quality.execute(args, ordered_rows=[row], reused_outcomes=reused)['status'] == 'complete'
+    assert calls.count('load') == 1
+
+
+def test_execute_panel_rows_must_equal_actual_source_identity_records(tmp_path, monkeypatch):
+    args, calls = mocked_execution(tmp_path, monkeypatch)
+    row = quality.read(args.out / 'protocol.json')['population'][0]
+    with pytest.raises(ValueError, match='source identities'):
+        quality.execute(args, ordered_rows=[{**row, 'metric_key': 'different'}])
+    assert 'load' not in calls

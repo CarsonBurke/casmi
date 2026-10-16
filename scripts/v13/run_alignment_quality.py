@@ -226,7 +226,7 @@ def aggregate(recipe, outcomes):
             'central95': np.quantile(samples[:, j], [.025, .975]).tolist(),
             'rescues': [r['metric_key'] for i, r in enumerate(rows) if deltas[i, j] > 0],
             'losses': [r['metric_key'] for i, r in enumerate(rows) if deltas[i, j] < 0]}
-    cells = {'all436': list(range(len(rows))),
+    cells = {'all' + str(len(rows)): list(range(len(rows))),
              'supported': [i for i, r in enumerate(rows) if r['eligible_acquisition_count']]}
     cells.update({s: [i for i, r in enumerate(rows) if r['reporting_stratum'] == s]
                   for s in {r['reporting_stratum'] for r in rows}})
@@ -244,7 +244,7 @@ def aggregate(recipe, outcomes):
         'cost_scope': 'per-arm wall time includes first-use compile/accounting but excludes initial source verification and model loading; sessions/ records measure complete lease execution, no arm-speed causal claim'}
 
 
-def execute(args):
+def execute(args, *, ordered_rows=None, reused_outcomes=None):
     from dataclasses import asdict
 
     import polars as pl
@@ -276,8 +276,16 @@ def execute(args):
     packet, _, conditions, common = load_inputs(args)
     if production_sources(packet) != recipe['production_inputs']:
         raise ValueError('frozen numerical production inputs differ')
-    if population(args, packet) != recipe['population'] or canonical(recipe['population']) != recipe['population_sha256']:
-        raise ValueError('complete fixed population changed')
+    actual_rows = population(args, packet)
+    expected_rows = actual_rows if ordered_rows is None else ordered_rows
+    actual_by_qid = {r['qid']: r for r in actual_rows}
+    if (len({r['qid'] for r in expected_rows}) != len(expected_rows) or
+            any(actual_by_qid.get(r['qid']) != r for r in expected_rows) or
+            expected_rows != recipe['population'] or canonical(expected_rows) != recipe['population_sha256']):
+        raise ValueError('declared fixed population/order differs from source identities')
+    reused_outcomes = {} if reused_outcomes is None else reused_outcomes
+    if not set(reused_outcomes) <= {(r['qid'], a) for r in expected_rows for a in ARMS}:
+        raise ValueError('reused results outside declared population')
     if packet['runtime_sources'] != recipe['runtime_sources']:
         raise ValueError('protocol runtime differs')
     outcomes = {}
@@ -285,6 +293,8 @@ def execute(args):
     for row in recipe['population']:
         for arm in ARMS:
             result = verify_shard(shard_folder(args.out, row['qid'], arm), binding)
+            if result is None:
+                result = reused_outcomes.get((row['qid'], arm))
             if result is not None:
                 outcomes[row['qid'], arm] = result
             else:
@@ -307,7 +317,7 @@ def execute(args):
             verify_production_sources(args, packet)
             if digest(args.out / 'protocol.json') != protocol_sha256:
                 raise ValueError('protocol changed during session')
-            return {'status': 'session_checkpoint', 'completed_arm_queries': len(outcomes), 'required': 436 * 3}
+            return {'status': 'session_checkpoint', 'completed_arm_queries': len(outcomes), 'required': len(recipe['population']) * len(ARMS)}
         start = time.monotonic()
         if not row['eligible_acquisition_count']:
             result = {'qid': row['qid'], 'metric_key': row['metric_key'], 'arm': arm,

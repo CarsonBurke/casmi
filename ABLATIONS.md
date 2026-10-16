@@ -5128,3 +5128,21 @@ fixed held-out queries, reusing parent bindings and candidates. New chemistry is
 task; exact-cache filtering of the parent training set would leave only10 trainable queries and was
 rejected. No atom-remapping migration is needed before this comparison. Original24k task remains
 available if the smaller mechanism comparison warrants expansion.
+
+Fast execution sources are now frozen. Action120-source-v2 manifest51c8f0c7… binds task producer
+fc928b4a… and telemetry runtime d3a03794…. CPU task13805 uses1024windows,128heldout queries,
+12691molecules; train acquisition cap4 selects3408positions and records12677omissions. Full evaluation
+acquisitions/candidates remain. Its short preparation chain13806–09 has5/5/5/4-minute leases;
+no46GB cache verification or three-batch-size pricing grid precedes the first mechanism comparison.
+Eight epochs are the fixed exposure recipe, not a convergence claim; training curves record cost/loss.
+
+FCP quick report13804 follows complete control/query heads13802/13803; both native reviews approved
+sourceb44e50f9…. Primary is query-head minus control-head on reserved-outer fold0; allfold0/raw scores
+are descriptive. The frozen protocol is data/tmp/fcp_quick_20261016_v1/protocol.json.
+
+Alignment13776 succeeded at its12-minute checkpoint with483arm-shards=161complete triples, not a
+completed436query benchmark. New hash-stratified48 protocol ce78184d… reuses51verified arm-shards
+without rerunning them. Panel13810 has a5-minute lease/4-minute checkpoint; original6af runner,
+protocol and every original shard remain. Final core602dcf74…/paneld2dfe4eb… passed23model-free tests
+and native implementation/methodology reviews. Selection did not read panel truth outcomes; prior
+prefix inspection still makes this exploratory. Root combined fast-change checks passed38tests/Ruff.

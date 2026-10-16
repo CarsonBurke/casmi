@@ -201,6 +201,17 @@ def candidate_scores(model, batch):
     return scores.masked_fill(~batch["candidate_valid"], -torch.inf), local
 
 
+def training_epoch_metrics(epoch, objective_sum, query_windows, optimizer_steps, elapsed_seconds, previous):
+    """Describe completed training exposure; never select a checkpoint from these values."""
+    if query_windows <= 0 or optimizer_steps <= 0 or elapsed_seconds <= 0:
+        raise ValueError("epoch metrics require positive completed exposure and elapsed time")
+    return {"epoch": epoch, "loss": objective_sum / query_windows,
+            "query_windows": query_windows, "optimizer_steps": optimizer_steps,
+            "cumulative_optimizer_steps": sum(row["optimizer_steps"] for row in previous) + optimizer_steps,
+            "epoch_compute_seconds": elapsed_seconds,
+            "query_windows_per_second": query_windows / elapsed_seconds}
+
+
 def train(packet: Path, spectra_path: Path, config_path: Path, out: Path, variant: str, session_minutes: float = 0.):
     require_cuda_bf16()
     if session_minutes < 0:
@@ -232,6 +243,10 @@ def train(packet: Path, spectra_path: Path, config_path: Path, out: Path, varian
                "model": asdict(cfg), "epochs": [], "evaluation_truth_inserted": False}
     receipt["training_metric_identities"] = dataset.identities
     receipt["weighting"] = "equal metric identity; each identity's acquisition windows sum to one"
+    receipt["training_curve"] = {
+        "loss": "online identity-weighted candidate cross entropy; changing model within each epoch",
+        "timing": "synchronized loader, transfer, compile, forward/backward, optimizer and finite checks; excludes checkpoint publication",
+        "selection": "all configured epochs complete; final checkpoint only; no evaluation labels used"}
     receipt["code"] = {str(path): sha256(path) for path in Path(__file__).parent.glob("*.py")}
     receipt["config_sha256"] = sha256(config_path)
     plan = {key: value for key, value in receipt.items() if key != "epochs"}
@@ -267,6 +282,7 @@ def train(packet: Path, spectra_path: Path, config_path: Path, out: Path, varian
             raise ValueError("invalid complete-epoch resume cursor")
     started = time.monotonic()
     for epoch in range(start_epoch, config["epochs"]):
+        epoch_started, optimizer_steps = time.monotonic(), 0
         total = torch.zeros(2, device="cuda")
         for raw in loader:
             batch = {name: value.cuda(non_blocking=True) for name, value in raw.items()}
@@ -279,6 +295,7 @@ def train(packet: Path, spectra_path: Path, config_path: Path, out: Path, varian
             torch._assert_async(torch.isfinite(loss), "nonfinite action-evidence training loss")
             loss.backward()
             optimizer.step()
+            optimizer_steps += 1
             total += torch.stack([loss.detach() * len(batch["target"]), loss.new_tensor(len(batch["target"]))])
         values = total.cpu().tolist()
         params = list(model.parameters())
@@ -288,7 +305,9 @@ def train(packet: Path, spectra_path: Path, config_path: Path, out: Path, varian
             gradient_norms = torch.stack(torch._foreach_norm(gradients))
             if not (torch.isfinite(parameter_norms).all() & torch.isfinite(gradient_norms).all()).item():
                 raise ValueError("nonfinite parameters or gradients; checkpoint publication refused")
-        receipt["epochs"].append({"epoch": epoch + 1, "loss": values[0] / values[1], "query_windows": int(values[1])})
+        receipt["epochs"].append(training_epoch_metrics(
+            epoch + 1, values[0], int(values[1]), optimizer_steps,
+            time.monotonic() - epoch_started, receipt["epochs"]))
         save_atomic({"model": model.state_dict(), "optimizer": optimizer.state_dict(),
                      "sampler_rng": sampler_generator.get_state(), "cpu_rng": torch.get_rng_state(),
                      "cuda_rng": torch.cuda.get_rng_state(device="cuda"),
