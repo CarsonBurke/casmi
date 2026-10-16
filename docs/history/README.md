@@ -14,6 +14,8 @@ Frozen records and protocols. [Current ontology](../DESIGN.md), [research](../re
 | [Fragment-conditioned pooling plan](fragment-conditioned-pooling-plan.md) | Proposed adaptive forward readout; implementation and evaluation handoff | Documentation only; no implementation or runs started |
 | [Earlier design](design-before-2026-10-09.md) | Preserved design and test-distribution assumptions | Historical claims; several implementation statuses and estimates are superseded |
 | [Earlier diagrams](diagrams-before-2026-10-09.md) | Preserved architecture diagrams | Historical depiction, not a current interface specification |
+| [Alignment CPU readiness](measured-alignment-cpu-readiness-2026-10-15.json) | Source assembly, recipe, U inputs, census and CPU review receipt | Wiring only; paired exports and production CUDA evidence remain absent |
+| [Alignment production sources](measured-alignment-production-sources-2026-10-15.json) | Exact common-relative array/corpus/bank roles and decoder config | Large declarations require runtime verification; not a correctness certificate |
 | [External-source audit](external_data_sources.md) | Dated source/license investigation | Its verdicts do not override project data restrictions |
 | [Competition metric notebook](casmi-mean-reciprocal-rank.ipynb) | Preserved reference implementation | Historical source snapshot; verify current metric parity separately |
 
