@@ -34,22 +34,27 @@ scaffold PR #1 nor a positive development metric constitutes new scientific adop
 
 ## Active ambitious work, October16
 
-Latest decision: the disjoint-calibrated v2/control forward blend reached .325763 RR25 on reserved
-fold1 versus .247055/.295677 for its endpoints. This merits a **two-fit incremental ranker test**,
-not automatic adoption. Train only fold4, evaluate fold1 with heads that exclude both folds;
-retain frozen W1-style features and fresh v2 summaries/readout, then add only the control readout.
-Use fixed600 rounds, feature_fraction=1 in both arms, no jitter/tuning. Never add saved stage1
-rank_score as a feature. Prospective subjective expectation +.01–.025 RR25 over the newly matched
-baseline; zero remains plausible because inverse/analog/prior features may already explain the gain.
-Fold1 is now inspected, and upstream encoder/pool selection remains conditional. This is a fast
-mechanism test, not a reproduction of archived bag8 W1 or fresh leaderboard confirmation.
-Alongside it, finish anchored full-versus-summary residuals and the new24-query marginal generation
-test. The next generation decision depends on new truth support beyond edits, not latent cosine alone.
+**Current authority:** CPU analysis, audits, contracts and readiness only. No new GPU/model jobs,
+CPU neural fallback, training, held-job releases, watcher restart or queue/priority changes. The
+previously authorized experiments below have completed; their existence does not authorize reruns.
+Future expensive experiments are proposals, not queued work. B1 remains stopped in every phase.
+[Reviewed analytical decisions and competing hypotheses](history/scientific-decisions-2026-10-16.md)
+define the current next steps and their expected information/cost.
 
-The user authorized new speed improvements, stronger candidates and localized spectral repair after
-consolidation. The prior no-compute consolidation boundary remains historical; the new scoped work
-uses normal-priority exclusive `mlq` leases, preserving stopped B1, every existing hold and unrelated
-workload. [New protocol and predictions](history/ambitious-spectral-repair-2026-10-16.md).
+**Latest measured decisions:** the standalone forward blend's .325763 RR25 did not translate into
+the predicted +.01–.025 incremental gain inside a ranker. Two matched600-round fits gave .475262→
+.480885 (+.005622) on243 reserved fold1 queries, with NP+.060646/Pub−.012202 and3rescues/3losses.
+Keep the control readout as a conditional lead; do not replace W1. Both anchored residuals failed:
+test64 scalar .371540/full .203519/summary .206402; dev64 .421382/.208106/.241100. Exact zero-init
+parity and falling training loss did not preserve heldout rankings. Do not scale this objective or
+infer that attention itself fails. New24-query generation gave identical U/A/F truth sets: edits
+16/24, every union17/24, one common new Pub truth and no new NP truth. Alignment's latent and
+earlier gate gains have not established marginal benchmark support. Seven edit-missing truths
+never appear among these raw valid proposals, so raising retained128 cannot rescue these draws.
+
+The user previously authorized scoped speed/model experiments after consolidation, through normal
+exclusive `mlq` leases. The latest direction above now limits further execution to CPU readiness.
+[Original protocol and predictions](history/ambitious-spectral-repair-2026-10-16.md) remain historical.
 
 - **Generation turnaround:** shared permitted-bank traversal, chemistry memoization and fewer host
   synchronization points landed on main6744fda. Full428-query retrieval took29.939s; first/last legacy
@@ -92,10 +97,10 @@ implementation reviewers check exact candidates. One owner maintains execution a
 
 | Priority | Baseline and experimental recipe | Next scientific decision |
 |---|---|---|
-| 1 | Frozen v13 decoder with raw `U`, formula-only `F`, and measured spectrum-plus-formula `A`; fixed48 exploratory panel,128draws/beam32. | Completed U6/A9/F4, no A losses. Only31 of48 queries are new beyond the inspected161 prefix (new31 U4/A5/F2). Next measure marginal support/rescoring on matching benchmark identities; existing B1/edit results cannot be joined to this gate. No automatic larger decode. |
-| 2 | [Fast fragment–peak recipe](../configs/action_evidence/mechanism_1024_v1.json): `relational`, `no-pairwise-bias`, `correspondence-broken`; retain `structure-only` as an additional diagnostic. | Complete three-arm cycle took396.425s of queued execution after parent preparation. Test64 RR25=.171943/.159042/.113446, but frozen stage1=.621657. Do not scale/adopt this absolute scorer. Next compare a zero-initialized residual on an exact frozen full-fragment forward baseline, then isolate shared-peak messages versus local summaries on the same small task. Target+.03–.06 incremental conditional isomer MRR/+.01–.025 full-chain is still unproved. |
-| 3 | Fresh FCP `w1`/`ctl_add`/`query_add`; [intensity control versus uniform addition](../configs/experiments/intensity_views.json). | Control readout beats fresh-v2 by.018687 on reservedfold0; selected query readout loses.033513 to control. Test control/v2 fusion with disjoint small calibration and an untouched reserve fold before nested validation. Uniform standalone ties overall and loses NP; defer its full ranker grid. No adoption or historical NP-gain replication. |
-| 4 | Shared retrieval landed; temporal `graph_chunk=1` baseline versus experimental `8`. | Require exact CUDA token/score/post-RNG parity and meaningful measured benefit before changing the default. Separate retrieval, preparation, decoding and chemistry costs. Reuse chemistry only for verified exact final representations. |
+| 1 | Frozen v13 `U`/`F`/`A`, identical budget and common U relatives; NEW24 C3 marginal test. | E16→E∪U/A/F17, identical hits, no NP rescue. Audit the seven unresolved truths and saved scaffold context; distinguish weak context/domain from decoder/search failures. Future teacher-forced likelihood/context contrasts require new compute authority. Do not expand unchanged sampling or restart B1. |
+| 2 | `residual-full` versus `residual-summary-only` on the exact full-fragment scalar baseline; [fixed1024 recipe](../configs/action_evidence/mechanism_1024_v1.json). | Both fail broadly on both inspected roles. Analyze offset-invariant score changes, true-rival reversals and train/eval rival hardness. Retain relationship modeling as a hypothesis; redesign objective/population before any proposed matched retrain. No24k expansion or fitted temperature sweep. |
+| 3 | Newly matched W1-style baseline versus `control_added`, two600-round fits, trainfold4/evalfold1, heads exclude1/4. | +.005622 overall with NP/C3 strength and Pub losses misses the prospective distributed-gain criterion. Saved-aggregate mixture audit crosses zero at NPweight.167497 while holding within-pool distributions fixed. Preserve conditional complement; quantify gain concentration and require explicit nested source/weight contracts before future confirmation. No adoption. |
+| 4 | Shared retrieval landed; temporal `graph_chunk=1` baseline versus experimental `8`. | Exact parity passed, replay ratios showed no useful gain. Keep chunk1 and stop unchanged chunking work. Separate retrieval, preparation, decoding and chemistry costs; do not attribute fixed-arm-order startup to an A speedup. |
 | 5 | Clean allowed-data DiffMS comparison contracts. | No clean DiffMS training or quality comparison has occurred. Decide a matched-budget comparison after measured generation readout; retain independent scoring and novelty/reach/cost, without prohibited-source released weights. |
 
 Fast ablations prioritize time to a discriminating result. Reuse frozen features, match controls and
@@ -110,10 +115,11 @@ epoch8. The no-bias control retains dense attention and explicit atom-relation s
 removes additive pairwise bias and showed no meaningful compute saving. All53 pool truths in each
 64-query role are supported, so missing chemistry does not explain the incumbent gap. The cached
 stage1 comparison binds exact original candidate order and normalized identities; it is not a new
-full-chain W1 run. Preserve the existing scorer while testing incremental evidence: fresh full-fragment
-per-acquisition LL is required for the residual baseline, because existing normalized action rows
-cannot be blindly joined to old raw-SMILES exports. Do not export extra density bundles merely for
-possible future uses. No residual fit or repair improvement has yet been measured.
+full-chain W1 run. The fresh exact full-fragment LL export subsequently completed in22.505s with
+39,527 supported candidate-acquisition rows. Both residual fits completed and substantially degraded
+ranking (above). They learned corrections large enough to overwrite the baseline; the unchanged
+coefficient1 is not a trust constraint. The source-bound saved-score audit examines this without
+fitting a new calibration. No repair improvement has been measured. Keep original exports immutable.
 
 Temporal chunking13796 completed its18-case U/A/F first/last/first test in51.195s with exact raw,
 selection and post-RNG parity. Counterbalanced replay speed ratios are0.9970sample/1.0011beam;
@@ -172,7 +178,7 @@ main cannot replace a hash-bound historical runtime.
 | NP weighting alternatives | Historical I^.5 control, I^.65 and top32 recipes; new `configs/experiments/intensity_views.json` | The533179 gap was in DETAIL, not the complete W1 dump. Fresh bound v2 density now supports the new p.5-versus-added-p0 arithmetic summary contrast. Missing original gates and historical PubChem regressions still prevent adopting the old selected NP recipe. |
 | Mined8x / RL lens | Preserved stage2 arm/control arrays and frozen RL-lens protocol | +.0112 bag MRR remains uncertain with C1 regression and failed chain gate. No2b or automatic continuation. A new mechanism/control must distinguish query uncertainty and C1 cost. |
 | v13 generator / B1 | Main generator implementation, frozen source/checkpoint packets; `run_baseline --stop-after` and hard `stop_requested.json` guard | B1 STOP covers rescoring/full-chain/deployment. Preserve444 shards. Learned-only33 truths are first409 ordered queries, all PubChem and none59 NP; not a full benchmark or uplift. Future changed methods require independent scoring and matched recall/cost budgets. |
-| FCP and acquisition alternatives | New `scripts/fcp/run_transfer_followup.py`; preserved inverse acquisition entry points | Fresh FCP engineering/export/readout experiments are authorized and active. Preserve original failure evidence and the separate held acquisition fit5; no release or unchanged continuation of that held recipe is authorized. |
+| FCP and acquisition alternatives | `scripts/fcp/run_transfer_followup.py`, `quick_rank_increment.py`; preserved inverse acquisition entry points | Engineering/exports and two-ranker contrast completed. Current work is saved-output CPU analysis; no new model/fit jobs authorized. Preserve original failures and held acquisition fit5. |
 
 Use one canonical implementation per method and explicit source/config bindings. The new source-bound
 alignment trainer supersedes the old untracked draft; the draft remains archived with its measured
@@ -288,7 +294,7 @@ the historical ledger records earlier mappings. This is a substantial recovery, 
 | NP intensity weighting (**artifact**, original (**local archive:** `../data/tmp/audit_forward/weight_variants.parquet`), new reproduction (**local archive:** `../data/tmp/holistic_directions_20261015/peak_weight/report.json`)) | Truth-present same-formula np236: I^.5 RR .25118→I^.65 .28638; top32 .28860. Cached midpoint-tie RR25 gains +.03594 / +.03795, with 73/25 and72/32 improved/worse queries. Pub1257 loses .00849/.00476 RR25; e180516 about ties. | 16 variants screened on these NP queries; gate-free median-noise proxy, unweighted, historical candidate identity/tie treatment. Not official MRR25 or current W1. Exact reproduction and missing-density binding stop are new CPU results. |
 | Learned v13 proposal complementarity (**artifact reproduction**, baseline bindings (**local archive:** `../data/tmp/v13/baseline_full_v1/bindings.json`), ABLATIONS “409/682”) | First409 retained qids in benchmark order (**local archive:** `../data/tmp/v13/execution_root_v4/bench/b1.parquet`): learned shards (**local archive:** `../data/tmp/v13/baseline_full_v1/b1_generation/b1/`) versus edit reach (**local archive:** `../data/tmp/v13/execution_root_v4/bench/baseline_reach.parquet`) reproduce learned93, larger unranked edits197, both60, learned-only33; np0/59 new-to-edit versus pub33/350. At retained128/512 learned75/93, learned-only25/33. | Unequal budgets, partial ordered population; no completed ranking/full-chain report. Decoder selected EMA12288 (SHA `cd5fa83e…`), trained33542; inverse `844936b4…`, pool `db1e8572…` in bindings. 444 retained shards now are not a fresh444 result. User stopped continuation. |
 | Measured vs clean conditioning (**artifact reproduction**, paired readouts (**local archive:** `../data/tmp/v13/execution_root_v4/development_generation_best_12288/shards/`), recipe (**local archive:** `../data/tmp/v13/execution_root_v4/development_generation_best_12288/recipe.json`)) | Retained83 dev identities, known formula/no relatives/256draws+beam32: measured8 vs clean30 hits@128. | Not full436, production context, first-three aggregate, or causal proof of corruption mismatch. Synthetic residual transplantation geometrically cleaner in CPU simulation; covariance matters. Motivates alignment, not tangent transport adoption. |
-| Alignment preparation/contract (**artifact**, preparation (**local archive:** `../data/tmp/intellectual_execution_20261012/measured_alignment_v1/prepared/manifest.json`), source/selection registries above) | 260,145 identities /1,845,775 acquisitions; gate436/428 supported, selection464/458 supported. No paired training embeddings or fitted A/F. | Instrument/chemistry aliased; adapter dev inverse-exposed. Counts are preparation, not quality. Spelling selection and A/F/sampler/trainer CPU wiring are completed by the continuation above; paired exports/fits, actual common relatives and CUDA evidence remain pending. |
+| Alignment preparation/contract (**artifact**, preparation (**local archive:** `../data/tmp/intellectual_execution_20261012/measured_alignment_v1/prepared/manifest.json`), source/selection registries above) | Historical preparation:260,145 identities /1,845,775 acquisitions; gate436/428 supported, selection464/458 supported. Subsequent paired exports/fits and CUDA evidence are recorded in current decisions above. | Instrument/chemistry aliased; adapter dev inverse-exposed. These original counts are preparation, not quality; do not substitute them for the strengthened observed-spelling population or claim its audit fixes decoder cap/initializer exposure. |
 | FCP standalone/transfer (**artifact**, dev comparison (**local archive:** `../data/tmp/fcp/development_comparison/comparison.json`), v3 state (**local archive:** `../data/tmp/fcp_transfer_v3/execution.json`)) | Selected-dev macro MRR25 .243608→.240674, -.002934, 90%[-.026234,.020767]. Interim equal-prefix query .2377 vs ctl .2274 was encouraging, then later selected comparison did not establish gain. | Both culled, unequal exposure. User specifically required stage2 even if dev gate failed. Transfer stopped at13562 parity; no quality fits. Preserve original transfer obligation, no automatic retry. |
 | Packed inverse alternatives (**artifact**, report (**local archive:** `../data/tmp/inverse_architecture_packed_resume_v2/development_report.json`)) | Both trained7182 updates; selected ctl7182 vs arm6156; +.003777 macro, 90%[-.023345,.030313], NP-.024986 /pub+.032541; cost1.196x. | Selected development, no clean continuation gate. Initial OOM was repaired; not current blocker or all-generation verdict. Stop this recipe. |
 | Acquisition fixed-state fusion (**artifact**, stack (**local archive:** `../data/tmp/acq_redesign/fitoof/stack.json`), cost redesign (**local archive:** `history/acquisition-readout-redesign-2026-10-14.md`)) | 1573 dev+outer queries, conditional-logit OOF on W1; primary summaries-minus-known -.0034 [-.0068,-.0005]. Pooled marginal variants' intervals span0; dev gains reverse outer. | Does not test upstream information recovery or nonlinear retrained production ranker. Set precision/offset and matched-arm incompletion constrain interpretation. fit5 held; no unchanged continuation. |
@@ -340,9 +346,10 @@ phases took45.6/60.7s end to end with peak child RSS602/606MiB. These are source
 not model throughput estimates. **36 focused CPU tests pass** in the clean extracted tree.
 
 The CPU continuation above now supplies matched A/F controls, the stratified sampler, calibration
-trainer wiring and a new source-enforced packet using these explicit exclusions. Paired training
-embeddings, actual common U relatives, production-context CUDA correctness and separate compute
-authority remain prerequisites. The immutable old trainer and old first-acquisition G2 cells are not
+trainer wiring and a new source-enforced packet using these explicit exclusions. At that preparation
+snapshot, paired embeddings, common U relatives, CUDA correctness and compute authority were
+prerequisites; subsequent execution/results are recorded in current decisions above. The immutable
+old trainer and old first-acquisition G2 cells are not
 substitutes for this new execution packet; B1 remains stopped.
 
 ## Preserved directions and choices
@@ -413,8 +420,9 @@ encoders and exchange explanations. Scalar agreement alone is insufficient.
 
 **Selected-recipe evidence:** development query-minus-control macro MRR@25 is −0.002934,
 with diagnostic90% interval [−0.026234,+0.020767]. Both arms were culled at unequal exposure.
-The original stage2 transfer obligation remains; the v3 cache is complete but export gate13562
-failed BF16 parity. No transfer launch follows automatically. See the local archive protocol
+Historical export gate13562 failed BF16 parity; subsequent engineering, exports and bounded
+readout/ranker comparisons completed as recorded above. Full nested transfer remains unmeasured,
+and current CPU-only authority permits no new transfer launch. See the local archive protocol
 `docs/history/fcp-transfer-2026-10-12.md` and preserved development comparison.
 The [fragment-conditioned pooling protocol](history/fragment-conditioned-pooling-plan.md) tested:
 
