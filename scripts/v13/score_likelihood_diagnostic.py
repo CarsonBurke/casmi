@@ -12,6 +12,7 @@ import hashlib
 import importlib.metadata
 import importlib.util
 import json
+import math
 import os
 import platform
 import sys
@@ -133,9 +134,39 @@ def score_logits(torch, logits, inputs, targets, heavy, atoms, lengths, vocab, c
     remaining = heavy[:, None] - atoms[inputs].cumsum(1)
     b, t, v = logits.shape
     constrained = constrain_logits(logits.float().reshape(b * t, v), remaining.reshape(b * t, -1), atoms, vocab)
-    selected = constrained.log_softmax(-1).gather(1, targets.reshape(-1, 1)).reshape(b, t)
-    rows = selected.detach().cpu().tolist()
-    return [row[:length] for row, length in zip(rows, lengths, strict=True)]
+    target_ids = targets.reshape(-1, 1)
+    log_probabilities = constrained.log_softmax(-1)
+    selected = log_probabilities.gather(1, target_ids)
+    selected_logits = constrained.gather(1, target_ids)
+    finite = torch.isfinite(constrained)
+    strict_greater = (finite & (constrained > selected_logits)).sum(-1)
+    tied_or_greater = (finite & (constrained >= selected_logits)).sum(-1)
+    best_gap = log_probabilities.max(-1).values - selected[:, 0]
+    # One batched transfer, no per-prefix GPU synchronization. Padding is removed
+    # on CPU; rank intervals use exact FP32 equality after formula masking.
+    packed = torch.stack((selected[:, 0], strict_greater + 1, tied_or_greater,
+                          best_gap, finite.sum(-1), target_ids[:, 0]), -1).reshape(b, t, 6)
+    rows = packed.detach().cpu().tolist()
+    results = []
+    for row, length in zip(rows, lengths, strict=True):
+        active = row[:length]
+        results.append({'token_log_probabilities': [v[0] for v in active], 'prefix_telemetry': [
+            {'prefix_position': i + 1, 'selected_token_id': int(v[5]), 'rank_min': int(v[1]), 'rank_max': int(v[2]),
+             'best_minus_selected_log_probability': v[3], 'finite_allowed_vocab': int(v[4])}
+            for i, v in enumerate(active)]})
+    return results
+
+
+def validate_prefix_telemetry(values, token_ids):
+    if not isinstance(values, list) or len(values) != len(token_ids):
+        raise ValueError('telemetry must cover active prefixes only')
+    for position, (value, token_id) in enumerate(zip(values, token_ids, strict=True), 1):
+        ranks = [value.get(k) for k in ('rank_min', 'rank_max', 'finite_allowed_vocab')]
+        gap = value.get('best_minus_selected_log_probability')
+        if (value.get('prefix_position') != position or value.get('selected_token_id') != token_id
+                or any(type(v) is not int for v in ranks) or not 1 <= ranks[0] <= ranks[1] <= ranks[2]
+                or type(gap) not in (float, int) or not math.isfinite(gap) or gap < 0):
+            raise ValueError('invalid active prefix rank/tie/gap telemetry')
 
 
 def assemble_batch(torch, cases, queries, vocab, device, formula_features):
@@ -164,6 +195,7 @@ def assemble_batch(torch, cases, queries, vocab, device, formula_features):
 def score_batches(request, batches, prepare, forward, score):
     """Complete-grid orchestration seam; numerical operations supplied explicitly."""
     scores, timings = [], []
+    token_ids = {(q['qid'], s['sequence_id']): s['sequence']['target_token_ids'] for q in request['queries'] for s in q['sequences']}
     started = time.monotonic()
     for cases in batches:
         inputs, targets, lengths, condition = prepare(cases)
@@ -171,10 +203,15 @@ def score_batches(request, batches, prepare, forward, score):
         values = score(logits, inputs, targets, condition['heavy'], lengths)
         if len(values) != len(cases):
             raise ValueError('scorer omitted batch cases')
-        for case, active, length in zip(cases, values, lengths, strict=True):
+        for case, value, length in zip(cases, values, lengths, strict=True):
+            active = value['token_log_probabilities']
             if len(active) != length:
                 raise ValueError('scorer omitted active sequence predictions')
-            scores.append({**case, 'token_log_probabilities': active + [None] * (request['max_len'] - 1 - length)})
+            row = {**case, 'token_log_probabilities': active + [None] * (request['max_len'] - 1 - length)}
+            if 'prefix_telemetry' in value:
+                validate_prefix_telemetry(value['prefix_telemetry'], token_ids[case['qid'], case['sequence_id']])
+                row['prefix_telemetry'] = value['prefix_telemetry']
+            scores.append(row)
         timings.append({'case_ids': [c['case_id'] for c in cases], 'padded_predictions': int(inputs.numel()),
                         'cumulative_host_seconds': time.monotonic() - started})
     if sorted(c['case_id'] for c in scores) != sorted(c['case_id'] for c in request['cases']):
@@ -267,6 +304,12 @@ def execute(args):
         'compilation': {'backend': 'inductor', 'mode': 'default', 'fullgraph': True, 'dynamic': True,
                         'suppress_errors': False, 'fallback': 'forbidden'},
         'scoring_implementation': args.method,
+        'arm_evidence': {'U': 'normalized measured embedding',
+            'A': 'normalize(measured + offset(measured, formula))',
+            'F': 'correction input=formula; output=normalize(measured + offset(formula)); retains measured evidence',
+            'source': {'path': str(Path(request['sources']['model']['runtime_root']) / 'src/casmi/denovo/alignment.py'),
+                       'sha256': request['sources']['model']['runtime_sources']['src/casmi/denovo/alignment.py']}},
+        'prefix_telemetry_scope': 'local teacher-forced prefix ranks/ties and probability gaps among finite formula-allowed tokens; no beam survival, global identity reach or search-failure proof',
         'factorization': 'Generator.forward algebraic decomposition: encode(condition) once per qid/arm/context; decode(tokens,heavy-atoms[tokens].cumsum,memory,mask)',
         'full_forward_numerical_equivalence': 'UNPROVEN', 'encoder_batches': encoding,
         'unique_memories': len(memories), 'batches': timings, 'cached_decode_score_equivalence': 'UNPROVEN',
@@ -276,6 +319,8 @@ def execute(args):
         'normalization': contract.NORMALIZATION, 'scoring_api': contract.SCORING_API,
         'execution_receipt_sha256': contract.digest(receipt), 'scores': scores}
     result = contract.readout(request, payload, receipt)
+    result['prefix_telemetry_scope'] = receipt['prefix_telemetry_scope']
+    result['arm_evidence'] = receipt['arm_evidence']
     result['canonical_target_spelling_observed'] = {a: sum(q['canonical_target_spelling_observed'][a] for q in request['queries']) for a in ('U', 'A', 'F')}
     result['canonical_spelling_scope'] = 'canonical target absence is not metric truth absence; alternate truth-equivalent strings were emitted; conditional string-panel diagnosis only'
     # One atomic bundle preserves all completed scores/receipt/readout even if a

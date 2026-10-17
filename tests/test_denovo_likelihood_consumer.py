@@ -31,9 +31,12 @@ def test_shifted_formula_masks_and_first_eos_gather_ignore_padded_tail():
     logits = torch.zeros(2, 3, 5, dtype=torch.bfloat16)
     # At initial prefix EOS forbidden; after C, C forbidden and EOS available.
     values = consumer.score_logits(torch, logits, inputs, targets, heavy, atoms, [2, 3], vocab, constraint)
-    assert values[0] == pytest.approx([-torch.log(torch.tensor(2.)).item()] * 2)
-    assert values[1] == pytest.approx([-torch.log(torch.tensor(2.)).item()] * 3)
-    assert all(torch.isfinite(torch.tensor(row)).all() for row in values)
+    assert values[0]['token_log_probabilities'] == pytest.approx([-torch.log(torch.tensor(2.)).item()] * 2)
+    assert values[1]['token_log_probabilities'] == pytest.approx([-torch.log(torch.tensor(2.)).item()] * 3)
+    assert all(torch.isfinite(torch.tensor(row['token_log_probabilities'])).all() for row in values)
+    assert [len(row['prefix_telemetry']) for row in values] == [2, 3]
+    assert all(v['rank_min'] == 1 and v['rank_max'] == 2 and v['finite_allowed_vocab'] == 2
+               for row in values for v in row['prefix_telemetry'])
 
 
 def synthetic_query(qid, value):
@@ -78,21 +81,25 @@ def test_stable_length_packer_preserves_every_identity_arm_context_once():
         consumer.plan_batches(request, 0)
 
 
-def test_frozen_actual_request_metadata_has_bound_contract_and_complete_packing():
+@pytest.mark.parametrize('packet, sequences, batch_count, positions', [
+    ('alignment_likelihood_diagnostic_20261016_v1', 1650, 26, 91840),
+    ('alignment_likelihood_spelling_controls_20261016_v1', 1818, 30, 99648),
+])
+def test_frozen_actual_request_metadata_has_bound_contract_and_complete_packing(packet, sequences, batch_count, positions):
     # Actual saved metadata only; skip if the local immutable packet is unavailable.
     root = PATH.parents[2]
-    path = root / 'data/tmp/alignment_likelihood_diagnostic_20261016_v1/request.json'
+    path = root / 'data/tmp' / packet / 'request.json'
     if not path.exists():
         pytest.skip('immutable local CPU packet absent')
     request = json.loads(path.read_bytes())
     contract = consumer.load_contract(root, request)
     batches = consumer.plan_batches(request, 64)
-    assert len(batches) == 26
+    assert len(batches) == batch_count
     memory_batches = consumer.plan_memory_batches(request, 64)
     assert len(memory_batches) == 4 and sum(len(b) for b in memory_batches) == 144
-    assert sum(len(b) for b in batches) == request['coverage']['scored_sequences_required'] == 1650
+    assert sum(len(b) for b in batches) == request['coverage']['scored_sequences_required'] == sequences
     lengths = {(q['qid'], s['sequence_id']): s['sequence']['active_predictions'] for q in request['queries'] for s in q['sequences']}
-    assert sum(len(b) * max(lengths[c['qid'], c['sequence_id']] for c in b) for b in batches) == 91840
+    assert sum(len(b) * max(lengths[c['qid'], c['sequence_id']] for c in b) for b in batches) == positions
     with pytest.raises(ValueError, match='external model scores absent'):
         contract.readout(request, {}, {})
 
@@ -123,7 +130,12 @@ def test_mocked_complete_batch_loop_returns_contract_compatible_scores_and_rejec
     def forward(inputs, condition, cases):
         return None  # Deliberately no model implementation or model call.
     def score(logits, inputs, targets, heavy, lengths):
-        return [expected[c['case_id']][:n] for c, n in zip(current, lengths, strict=True)]
+        sequence_ids = {(q['qid'], s['sequence_id']): s['sequence']['target_token_ids'] for q in request['queries'] for s in q['sequences']}
+        return [{'token_log_probabilities': expected[c['case_id']][:n], 'prefix_telemetry': [
+            {'prefix_position': i + 1, 'selected_token_id': token, 'rank_min': 1, 'rank_max': 2,
+             'best_minus_selected_log_probability': 0., 'finite_allowed_vocab': 3}
+            for i, token in enumerate(sequence_ids[c['qid'], c['sequence_id']])]}
+            for c, n in zip(current, lengths, strict=True)]
     batches = consumer.plan_batches(request, 64)
     scores, timings = consumer.score_batches(request, batches, prepare, forward, score)
     assert len(scores) == request['coverage']['scored_sequences_required'] and len(timings) == 6
@@ -131,13 +143,18 @@ def test_mocked_complete_batch_loop_returns_contract_compatible_scores_and_rejec
     fixture_module.reseal(payload, receipt)
     result = fixture_module.diagnostic.readout(request, payload, receipt)
     assert result['summary']['all24']['contrasts']['A-U:common']['mean_delta_margin_nats'] == -1.
+    assert all(len(s['prefix_telemetry']) == active[s['case_id']] for s in scores)
+    altered = copy.deepcopy(payload)
+    altered['scores'][0]['prefix_telemetry'][0]['rank_max'] = 3
+    with pytest.raises(ValueError, match='score content differs'):
+        fixture_module.diagnostic.validate_payload(request, altered, receipt)
     if schema == 2:
         assert result['positive_controls_are_competitor_rivals'] is False
         assert result['queries'][0]['positive_controls'][0]['cells']['U:common']['sum_log_probability'] == pytest.approx(-.4)
     with pytest.raises(ValueError, match='exact frozen'):
         consumer.score_batches(request, batches[:-1], prepare, forward, score)
     with pytest.raises(ValueError, match='omitted active'):
-        consumer.score_batches(request, batches, prepare, forward, lambda *args: [[] for _ in current])
+        consumer.score_batches(request, batches, prepare, forward, lambda *args: [{'token_log_probabilities': []} for _ in current])
 
 
 def test_factorized_encoder_runs_once_per_condition_and_gathers_matching_rows():
@@ -164,3 +181,28 @@ def test_factorized_encoder_runs_once_per_condition_and_gathers_matching_rows():
     assert mask.all()
     with pytest.raises(ValueError, match='more than once'):
         consumer.encode_memories([batches[0], batches[0]], prepare, encode)
+
+
+def test_prefix_ranks_mask_forbidden_high_logits_and_preserve_exact_tie_interval():
+    vocab = SimpleNamespace(pad=0, bos=1, eos=2)
+    atoms = torch.tensor([[0.], [0.], [0.], [1.], [0.], [0.]])
+    inputs = torch.tensor([[1, 3, 0]])
+    targets = torch.tensor([[3, 2, 0]])
+    logits = torch.tensor([[[100., 100., 100., 2., 3., 2.],
+                            [100., 100., 2., 100., 2., 1.],
+                            [float('nan')] * 6]], dtype=torch.float32)
+    result = consumer.score_logits(torch, logits, inputs, targets, torch.tensor([[1.]]), atoms, [2], vocab, constraint)[0]
+    assert len(result['token_log_probabilities']) == len(result['prefix_telemetry']) == 2
+    first, second = result['prefix_telemetry']
+    assert first == {'prefix_position': 1, 'selected_token_id': 3, 'rank_min': 2, 'rank_max': 3,
+                     'best_minus_selected_log_probability': 1., 'finite_allowed_vocab': 3}
+    assert second == {'prefix_position': 2, 'selected_token_id': 2, 'rank_min': 1, 'rank_max': 2,
+                      'best_minus_selected_log_probability': 0., 'finite_allowed_vocab': 3}
+    assert result['token_log_probabilities'][0] == pytest.approx(torch.log_softmax(torch.tensor([2., 3., 2.]), 0)[0].item())
+    consumer.validate_prefix_telemetry(result['prefix_telemetry'], [3, 2])
+    with pytest.raises(ValueError, match='active prefixes only'):
+        consumer.validate_prefix_telemetry(result['prefix_telemetry'] + [second], [3, 2])
+    changed = copy.deepcopy(result['prefix_telemetry'])
+    changed[0]['rank_max'] = 4
+    with pytest.raises(ValueError, match='invalid active'):
+        consumer.validate_prefix_telemetry(changed, [3, 2])
