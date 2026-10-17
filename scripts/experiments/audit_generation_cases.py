@@ -54,11 +54,27 @@ def sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def classify_truth(raw: pl.DataFrame, products: pl.DataFrame, truth_key: str) -> str:
+def retained_products(products: pl.DataFrame, limit: int = BUDGET['retained']) -> pl.DataFrame:
+    """Products contain every valid identity; only ranked rows enter the shortlist."""
+    if type(limit) is not int or limit < 1:
+        raise ValueError('positive integer retention limit required')
+    if 'union_rank' not in products.columns or not products['union_rank'].dtype.is_integer():
+        raise ValueError('integer union_rank required to establish retention')
+    if (products['metric_key'].null_count() or products['metric_key'].n_unique() != products.height
+            or products.filter(pl.col('union_rank') <= 0).height):
+        raise ValueError('unique product identities and positive nonnull ranks required')
+    ranks = products['union_rank'].drop_nulls()
+    if ranks.n_unique() != len(ranks):
+        raise ValueError('union ranks must identify distinct shortlist positions')
+    return products.filter(pl.col('union_rank').is_not_null() & (pl.col('union_rank') <= limit))
+
+
+def classify_truth(raw: pl.DataFrame, products: pl.DataFrame, truth_key: str,
+                   retained_limit: int = BUDGET['retained']) -> str:
     """Locate a missing truth before or after the retained shortlist boundary."""
     matches = raw.filter(pl.col("metric_key") == truth_key)
     valid = matches.filter(pl.col("status") == "valid")
-    retained = products.filter(pl.col("metric_key") == truth_key)
+    retained = retained_products(products, retained_limit).filter(pl.col("metric_key") == truth_key)
     if retained.height and not valid.height:
         raise ValueError("retained truth has no valid raw source")
     if retained.height:
@@ -255,8 +271,9 @@ def audit(root: Path, run: Path) -> dict:
                 )
             raw = pl.read_parquet(folder / "raw.parquet")
             products = pl.read_parquet(folder / "products.parquet")
+            shortlist = retained_products(products)
             raw_truth = raw.filter(pl.col("metric_key") == row["metric_key"])
-            retained_truth = products.filter(pl.col("metric_key") == row["metric_key"])
+            retained_truth = shortlist.filter(pl.col("metric_key") == row["metric_key"])
             if not (bool(len(retained_truth)) == result["truth_reach128"]):
                 raise ValueError(
                     'generation audit mismatch: bool(len(retained_truth)) == result["truth_reach128"]'
@@ -275,7 +292,8 @@ def audit(root: Path, run: Path) -> dict:
                 "truth_classification": classify_truth(raw, products, row["metric_key"]),
                 "truth_sample_support": result["truth_sample_support"],
                 "truth_beam_support": result["truth_beam_support"],
-                "retained_identities": len(products),
+                "valid_identities": len(products),
+                "retained_identities": len(shortlist),
                 "status_counts": dict(raw.group_by("status").len().iter_rows()),
                 "sample_attempts": result["raw_sample_draws"],
                 "completed_beam_hypotheses": result["raw_completed_beam_hypotheses"],
@@ -314,7 +332,7 @@ def audit(root: Path, run: Path) -> dict:
             folder = run / "shards" / f"{row['qid']:06d}" / arm
             products = pl.read_parquet(folder / "products.parquet")
             best = None
-            for product in products.iter_rows(named=True):
+            for product in retained_products(products).iter_rows(named=True):
                 _, candidate_fp = fingerprint(product["smiles"])
                 similarity = DataStructs.TanimotoSimilarity(truth_fp, candidate_fp)
                 if best is None or similarity > best["new_CPU_truth_Morgan2_2048_tanimoto"]:

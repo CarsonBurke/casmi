@@ -17,7 +17,29 @@ def raw(*rows):
 
 
 def retained(*keys):
-    return pl.DataFrame({"metric_key": list(keys)}, schema={"metric_key": pl.String})
+    return pl.DataFrame({"metric_key": list(keys), "union_rank": list(range(1, len(keys) + 1))},
+                        schema={"metric_key": pl.String, "union_rank": pl.UInt32})
+
+
+@pytest.mark.parametrize('rank', [None, 129])
+def test_valid_product_identity_outside_shortlist_is_not_retained(rank):
+    products = pl.DataFrame({'metric_key': ['truth', 'other'], 'union_rank': [rank, 1]},
+                            schema={'metric_key': pl.String, 'union_rank': pl.Int64})
+    assert audit.retained_products(products)['metric_key'].to_list() == ['other']
+    assert audit.classify_truth(raw(('truth', 'valid')), products, 'truth') == 'valid_truth_filtered_retention'
+
+
+def test_retention_requires_rank_evidence_and_distinct_positive_positions():
+    with pytest.raises(ValueError, match='union_rank'):
+        audit.retained_products(pl.DataFrame({'metric_key': ['truth']}))
+    for keys, ranks in [(['a'], [0]), (['a'], [-1]), (['a', 'b'], [1, 1]), (['a', 'a'], [1, 2])]:
+        with pytest.raises(ValueError):
+            audit.retained_products(pl.DataFrame({'metric_key': keys, 'union_rank': ranks}))
+
+
+def test_explicit_shortlist_cutoff_and_empty_products():
+    assert audit.retained_products(retained('a', 'b'), 1)['metric_key'].to_list() == ['a']
+    assert audit.retained_products(retained()).is_empty()
 
 
 def test_valid_truth_dropped_by_retention_is_not_missing_generation():
