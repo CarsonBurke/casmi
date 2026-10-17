@@ -34,10 +34,14 @@ scaffold PR #1 nor a positive development metric constitutes new scientific adop
 
 ## Active ambitious work, October16
 
-**Current authority:** CPU analysis, audits, contracts and readiness only. No new GPU/model jobs,
-CPU neural fallback, training, held-job releases, watcher restart or queue/priority changes. The
-previously authorized experiments below have completed; their existence does not authorize reruns.
-Future expensive experiments are proposals, not queued work. B1 remains stopped in every phase.
+**Current authority, October17:** one full frozen1,818-score likelihood panel is authorized and
+submitted as normal-priority mlq13934, one attempt/shared lease, scheduler limit600s including
+startup. An independent process-group timer targets cessation by590s; no retry, smaller panel,
+training, new proposals, CPU neural fallback, held-job release or queue-policy change is authorized.
+B1 remains stopped in every phase. Native source/method and implementation reviews approved the
+exact launch; full-forward/factorized/cached numerical parity remains explicitly INDETERMINATE.
+The [execution record](history/likelihood-panel-execution-2026-10-17.md) owns live state and receipts.
+The October16 CPU-only statements below describe their completed historical work, not a new stop.
 [Reviewed analytical decisions and competing hypotheses](history/scientific-decisions-2026-10-16.md)
 define the current next steps and their expected information/cost.
 
