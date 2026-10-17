@@ -15,6 +15,7 @@ import json
 import math
 import os
 import platform
+import struct
 import sys
 import tempfile
 import time
@@ -60,6 +61,10 @@ def verify_sources(root, request):
     sources = request['sources']
     bindings = dict(sources['freshly_verified'])
     bindings.update({v['path']: v['sha256'] for v in sources['preparation'].values()})
+    bindings.update({v['path']: v['sha256'] for v in sources.get('parent_preparation', {}).values()})
+    for role in ('parent_request', 'truth_spelling_audit'):
+        if role in sources:
+            bindings[sources[role]['path']] = sources[role]['sha256']
     model = sources['model']
     bindings.update({str(Path(model['runtime_root']) / n): sha for n, sha in model['runtime_sources'].items()})
     for item in (model['checkpoint'], request['vocabulary']['source'], sources['parent_protocol'], sources['parent_complete']):
@@ -71,6 +76,7 @@ def verify_sources(root, request):
         name: importlib.metadata.version(name) for name in request['environment']['packages']}}
     if environment != request['environment']:
         raise ValueError('frozen runtime environment differs')
+    return len(bindings)
 
 
 def plan_batches(request, batch_size):
@@ -219,22 +225,102 @@ def score_batches(request, batches, prepare, forward, score):
     return scores, timings
 
 
-def execute(args):
-    if not args.execution_authorized or args.queued_job_id <= 0:
-        raise ValueError('separate explicit execution authority and queued job metadata required')
+def validate_lineage(root, request, contract):
+    sources, model = request['sources'], request['sources']['model']
+    parent = json.loads(checked_bytes(root / sources['parent_protocol']['path'], sources['parent_protocol']['sha256']))
+    if (parent['inputs']['generator_checkpoint'] != model['checkpoint']
+            or parent['inputs']['corpus_vocab'] != request['vocabulary']['source']
+            or parent['config']['runtime_root'] != model['runtime_root']
+            or parent['runtime_sources'] != model['runtime_sources'] or parent['environment'] != request['environment']
+            or contract.digest(model['runtime_sources']) != model['runtime_sources_sha256']):
+        raise ValueError('request checkpoint/vocabulary/runtime differs from bound production parent')
+    cfg = parent['production_contract']['generator_config']
+    vocab = request['vocabulary']
+    actual_vocab = json.loads(checked_bytes(root / vocab['source']['path'], vocab['source']['sha256']))
+    if (actual_vocab['tokens'] != vocab['tokens'] or cfg['vocab'] != len(vocab['tokens']) or cfg['pad'] != vocab['pad']
+            or request['max_len'] > cfg['max_len']):
+        raise ValueError('bound generator vocabulary/position capacity differs')
+    common_shapes = set()
+    for query in request['queries']:
+        for ref in query['conditions'].values():
+            values = ref['values']
+            if (len(values) != cfg['d_embed'] or not all(type(v) in (float, int) and math.isfinite(v) for v in values)
+                    or contract.digest({k: v for k, v in ref.items() if k != 'sha256'}) != ref['sha256']
+                    or hashlib.sha256(struct.pack('<' + 'f' * len(values), *values)).hexdigest() != ref['value_bytes_sha256']):
+                raise ValueError('bound condition vector/digest differs')
+        for ref in query['contexts'].values():
+            if contract.digest(ref['payload']) != ref['sha256']:
+                raise ValueError('bound context payload differs')
+        empty = query['contexts']['empty']['payload']
+        if any(name not in empty or empty[name] is not None for name in
+               ('relative_tokens', 'relative_embeddings', 'relative_scores', 'relative_heavy')):
+            raise ValueError('empty context must explicitly omit all relative arguments')
+        context = query['contexts']['common']['payload']
+        count = len(context['tokens'])
+        widths = {len(row) for row in context['tokens']}
+        if not count or len(widths) != 1:
+            raise ValueError('common contexts must be nonempty rectangular token arrays')
+        common_shapes.add((count, next(iter(widths))))
+        if (any(type(v) not in (float, int) or not math.isfinite(v) for row in context['embeddings'] for v in row)
+                or any(type(v) not in (float, int) or not math.isfinite(v) for v in context['scores'])
+                or any(type(v) is not int or v < 0 for row in context['heavy'] for v in row)):
+            raise ValueError('common context requires finite numeric vectors/scores and nonnegative integer heavy atoms')
+        if (context['qid'] != query['qid'] or context['metric_key'] != query['metric_key'] or count > cfg['relatives']
+                or any(len(context[k]) != count for k in ('embeddings', 'scores', 'heavy'))
+                or any(len(row) > cfg['rel_len'] or any(type(t) is not int or not 0 <= t < cfg['vocab'] for t in row) for row in context['tokens'])
+                or any(len(row) != cfg['d_embed'] for row in context['embeddings'])
+                or any(len(row) != len(query['heavy']) for row in context['heavy'])):
+            raise ValueError('bound common context exceeds generator shape/identity contract')
+    if len(common_shapes) != 1:
+        raise ValueError('common context shapes must match across cross-query batches')
+    return cfg
+
+
+def preflight_inputs(args):
+    """Pure stdlib/hash validation. Never import numerical or neural libraries."""
     if not sys.dont_write_bytecode:
         raise ValueError('python -B required')
     if hashlib.sha256(EXECUTOR_BYTES).hexdigest() != args.executor_sha256:
         raise ValueError('executor source differs from reviewed frozen source')
-    request_bytes = checked_bytes(args.request, args.request_sha256)
-    request = json.loads(request_bytes)
+    request = json.loads(checked_bytes(args.request, args.request_sha256))
     root = args.source_root
     contract = load_contract(root, request)
     runtime = root / request['sources']['model']['runtime_root']
     protected = (args.request.parent, runtime, (root / request['sources']['parent_protocol']['path']).parent)
     if args.out.exists() or any(args.out.is_relative_to(folder) for folder in protected):
         raise ValueError('fresh output outside frozen request/runtime required')
-    verify_sources(root, request)
+    source_count = verify_sources(root, request)
+    cfg = validate_lineage(root, request, contract)
+    batches = plan_batches(request, args.batch_size)
+    lengths = {(q['qid'], s['sequence_id']): s['sequence']['active_predictions'] for q in request['queries'] for s in q['sequences']}
+    report = {'status': 'ready_unexecuted_sources_verified', 'model_calls': 0,
+        'future_model_execution_authorized': False, 'request_sha256': request['request_sha256'],
+        'request_file_sha256': args.request_sha256, 'executor_sha256': args.executor_sha256,
+        'verified_source_files': source_count, 'generator_config': cfg, 'coverage': request['coverage'],
+        'batch_size': args.batch_size, 'method': args.method, 'decode_batches': len(batches),
+        'encoder_batches': len(plan_memory_batches(request, args.batch_size)) if args.method == 'factorized_teacher_forced' else 0,
+        'padded_decode_positions': sum(len(b) * max(lengths[c['qid'], c['sequence_id']] for c in b) for b in batches),
+        'unresolved_runtime': ['native BF16 CUDA availability', 'compiled encode/decode admission', 'GPU memory and timing',
+                               'factorized/full-forward and cached numerical equivalence'],
+        'authority_scope': 'request and preflight do not authorize model execution; queued_job_id is caller metadata, not scheduler attestation'}
+    return request, contract, runtime, cfg, report
+
+
+def preflight(args):
+    if any(n in sys.modules for n in ('torch', 'tensorflow', 'jax')):
+        raise ValueError('pure preflight requires a fresh process without neural imports')
+    report = preflight_inputs(args)[-1]
+    if any(n in sys.modules for n in ('torch', 'tensorflow', 'jax')):
+        raise ValueError('pure preflight imported a neural library')
+    report['neural_libraries_imported'] = []
+    return report
+
+
+def execute(args):
+    if not args.execution_authorized or type(args.queued_job_id) is not int or args.queued_job_id <= 0:
+        raise ValueError('separate explicit execution authority and queued job metadata required')
+    request, contract, runtime, generator_config, _ = preflight_inputs(args)
+    root = args.source_root
     if any(n == 'casmi' or n.startswith('casmi.') for n in sys.modules):
         raise ValueError('run fresh interpreter before importing frozen numerical modules')
     sys.path.insert(0, str(runtime / 'src'))
@@ -250,6 +336,8 @@ def execute(args):
     initialize_cuda()  # Native BF16 CUDA only; no CPU model path exists.
     model, vocab, _ = load_generator(root / request['sources']['model']['checkpoint']['path'],
                                     (root / request['vocabulary']['source']['path']).parent)
+    if vars(model.config) != generator_config:
+        raise ValueError('loaded checkpoint generator configuration differs from bound production parent')
     if list(vocab.tokens) != request['vocabulary']['tokens'] or vocab.atoms().astype(int).tolist() != request['vocabulary']['atoms']:
         raise ValueError('loaded vocabulary/atom policy differs from frozen request')
     # Fullgraph errors propagate; there is no eager or CPU fallback. Dynamic shapes
@@ -341,14 +429,15 @@ def main():
     p.add_argument('--request-sha256', required=True)
     p.add_argument('--executor-sha256', required=True)
     p.add_argument('--out', type=Path, required=True)
-    p.add_argument('--queued-job-id', type=int, required=True)
+    p.add_argument('--queued-job-id', type=int)
+    p.add_argument('--preflight', action='store_true', help='pure source/config validation; no neural imports or execution')
     p.add_argument('--batch-size', type=int, default=64)
     p.add_argument('--method', choices=('factorized_teacher_forced', 'full_teacher_forced'), default='factorized_teacher_forced')
     p.add_argument('--execution-authorized', action='store_true')
     args = p.parse_args()
     args.source_root, args.request, args.out = args.source_root.resolve(), args.request.resolve(), args.out.resolve()
     args.out.relative_to(args.source_root)
-    print(json.dumps(execute(args), indent=2))
+    print(json.dumps(preflight(args) if args.preflight else execute(args), indent=2))
 
 
 if __name__ == '__main__':

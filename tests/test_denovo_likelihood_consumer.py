@@ -1,7 +1,9 @@
 """CPU tensors and metadata only: no neural model is loaded or executed."""
 import copy
+import hashlib
 import importlib.util
 import json
+import struct
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -206,3 +208,125 @@ def test_prefix_ranks_mask_forbidden_high_logits_and_preserve_exact_tie_interval
     changed[0]['rank_max'] = 4
     with pytest.raises(ValueError, match='invalid active'):
         consumer.validate_prefix_telemetry(changed, [3, 2])
+
+
+def lineage_fixture(tmp_path):
+    from casmi.denovo.likelihood_diagnostic import digest
+    vocab = {'tokens': ['PAD', 'BOS', 'EOS', 'C', '(', ')'], 'pad': 0}
+    vocab_path = tmp_path / 'vocab.json'
+    vocab_path.write_text(json.dumps(vocab))
+    vocab['source'] = {'path': 'vocab.json', 'sha256': consumer.file_sha(vocab_path)}
+    checkpoint = {'path': 'checkpoint.pt', 'sha256': 'c' * 64}
+    runtime_sources = {'model.py': 'd' * 64}
+    model = {'checkpoint': checkpoint, 'runtime_root': 'runtime', 'runtime_sources': runtime_sources,
+             'runtime_sources_sha256': digest(runtime_sources)}
+    cfg = {'vocab': 6, 'pad': 0, 'max_len': 6, 'd_embed': 1, 'rel_len': 3, 'relatives': 1}
+    parent = {'inputs': {'generator_checkpoint': checkpoint, 'corpus_vocab': vocab['source']},
+        'config': {'runtime_root': 'runtime'}, 'runtime_sources': runtime_sources, 'environment': {},
+        'production_contract': {'generator_config': cfg}}
+    parent_path = tmp_path / 'parent.json'
+    parent_path.write_text(json.dumps(parent))
+    ref = {'values': [1.], 'value_bytes_sha256': hashlib.sha256(struct.pack('<f', 1.)).hexdigest()}
+    ref['sha256'] = digest(ref)
+    common = {'qid': 0, 'metric_key': 'T', 'tokens': [[1, 3, 2]], 'embeddings': [[1.]], 'heavy': [[1]], 'scores': [.5]}
+    query = {'qid': 0, 'metric_key': 'T', 'heavy': [1], 'conditions': {'U': ref},
+        'contexts': {'common': {'payload': common, 'sha256': digest(common)},
+                     'empty': {'payload': {k: None for k in ('relative_tokens', 'relative_embeddings', 'relative_scores', 'relative_heavy')},
+                               'sha256': digest({k: None for k in ('relative_tokens', 'relative_embeddings', 'relative_scores', 'relative_heavy')})}}}
+    request = {'sources': {'model': model, 'parent_protocol': {'path': 'parent.json', 'sha256': consumer.file_sha(parent_path)}},
+        'vocabulary': vocab, 'environment': {}, 'max_len': 6, 'queries': [query]}
+    return request, SimpleNamespace(digest=digest), cfg
+
+
+def test_pure_lineage_checks_bound_capacities_vectors_and_contexts(tmp_path):
+    request, contract, cfg = lineage_fixture(tmp_path)
+    assert consumer.validate_lineage(tmp_path, request, contract) == cfg
+    changed = copy.deepcopy(request)
+    changed['max_len'] = 7
+    with pytest.raises(ValueError, match='position capacity'):
+        consumer.validate_lineage(tmp_path, changed, contract)
+    changed = copy.deepcopy(request)
+    changed['sources']['model']['checkpoint']['sha256'] = 'e' * 64
+    with pytest.raises(ValueError, match='differs from bound production parent'):
+        consumer.validate_lineage(tmp_path, changed, contract)
+    changed = copy.deepcopy(request)
+    changed['queries'][0]['conditions']['U']['values'][0] = 2.
+    with pytest.raises(ValueError, match='condition vector/digest'):
+        consumer.validate_lineage(tmp_path, changed, contract)
+    changed = copy.deepcopy(request)
+    ref = changed['queries'][0]['contexts']['common']
+    ref['payload']['tokens'][0].append(2)
+    ref['sha256'] = contract.digest(ref['payload'])
+    with pytest.raises(ValueError, match='shape/identity contract'):
+        consumer.validate_lineage(tmp_path, changed, contract)
+
+
+def test_preflight_rejects_loaded_neural_process_and_changed_bound_bytes(tmp_path):
+    # This test process already imported torch for tensor fixtures; CLI preflight
+    # instead requires a fresh stdlib-only interpreter.
+    with pytest.raises(ValueError, match='fresh process without neural imports'):
+        consumer.preflight(SimpleNamespace())
+    path = tmp_path / 'source'
+    path.write_bytes(b'original')
+    original_sha = consumer.file_sha(path)
+    path.write_bytes(b'replacement')
+    with pytest.raises(ValueError, match='changed bound source'):
+        consumer.checked_bytes(path, original_sha)
+
+
+def test_source_preflight_rechecks_schema2_parent_and_audit_witnesses(tmp_path):
+    names = ['producer.py', 'parent_producer.py', 'parent_request.json', 'audit.json',
+             'runtime/model.py', 'checkpoint.pt', 'vocab.json', 'parent.json', 'complete.json']
+    bindings = {}
+    for name in names:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'fixture')
+        bindings[name] = {'path': name, 'sha256': consumer.file_sha(path)}
+    request = {'environment': {'python': consumer.platform.python_version(), 'packages': {}},
+        'vocabulary': {'source': bindings['vocab.json']}, 'sources': {
+            'freshly_verified': {}, 'preparation': {'producer': bindings['producer.py']},
+            'parent_preparation': {'parent': bindings['parent_producer.py']},
+            'parent_request': bindings['parent_request.json'], 'truth_spelling_audit': bindings['audit.json'],
+            'parent_protocol': bindings['parent.json'], 'parent_complete': bindings['complete.json'],
+            'model': {'checkpoint': bindings['checkpoint.pt'], 'runtime_root': 'runtime',
+                      'runtime_sources': {'model.py': bindings['runtime/model.py']['sha256']}}}}
+    assert consumer.verify_sources(tmp_path, request) == 9
+    (tmp_path / 'audit.json').write_bytes(b'changed')
+    with pytest.raises(ValueError, match='changed inference/request source: audit.json'):
+        consumer.verify_sources(tmp_path, request)
+
+
+def test_preflight_rejects_ragged_or_cross_query_incompatible_common_contexts(tmp_path):
+    request, contract, _ = lineage_fixture(tmp_path)
+    parent_path = tmp_path / 'parent.json'
+    parent = json.loads(parent_path.read_bytes())
+    parent['production_contract']['generator_config']['relatives'] = 2
+    parent_path.write_text(json.dumps(parent))
+    request['sources']['parent_protocol']['sha256'] = consumer.file_sha(parent_path)
+    ref = request['queries'][0]['contexts']['common']
+    ref['payload'].update(tokens=[[1, 3, 2], [1, 2]], embeddings=[[1.], [1.]], scores=[.5, .5], heavy=[[1], [1]])
+    ref['sha256'] = contract.digest(ref['payload'])
+    with pytest.raises(ValueError, match='rectangular token arrays'):
+        consumer.validate_lineage(tmp_path, request, contract)
+    ref['payload']['tokens'][1].append(0)
+    ref['sha256'] = contract.digest(ref['payload'])
+    assert consumer.validate_lineage(tmp_path, request, contract)['relatives'] == 2
+    other = copy.deepcopy(request['queries'][0])
+    other.update(qid=1, metric_key='T1')
+    common = other['contexts']['common']
+    common['payload'].update(qid=1, metric_key='T1', tokens=[[1, 2], [1, 2]])
+    common['sha256'] = contract.digest(common['payload'])
+    request['queries'].append(other)
+    with pytest.raises(ValueError, match='shapes must match'):
+        consumer.validate_lineage(tmp_path, request, contract)
+
+
+@pytest.mark.parametrize('field', ['embeddings', 'scores', 'heavy'])
+def test_preflight_rejects_non_numeric_or_negative_common_context_payload(tmp_path, field):
+    request, contract, _ = lineage_fixture(tmp_path)
+    ref = request['queries'][0]['contexts']['common']
+    ref['payload'][field] = {'embeddings': [['bad']], 'scores': ['bad'], 'heavy': [[-1]]}[field]
+    ref['sha256'] = contract.digest(ref['payload'])
+    with pytest.raises(ValueError, match='finite numeric vectors/scores'):
+        consumer.validate_lineage(tmp_path, request, contract)
