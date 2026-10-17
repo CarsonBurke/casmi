@@ -64,10 +64,10 @@ and30 decoder batches. Controls never enter wrong-rival margins or imply identit
 the mixed checkout,95 passes/one local-artifact skip from committed-source archive, and separate
 actual-packet metadata validation. Independent reviews approved; original packets remain unchanged.
 
-Bounded follow-up recovered46 real allowed-source row witnesses among80 queried pairs: four exact
-canonical spellings and42 original spellings with freshly reproduced graph-preserving canonicalization.
-The other34 remain unresolved; canonical-spelling database flags and raw-source derivation are
-separate facts, and no row is promoted to training-ready. The generation audit now correctly treats
+Bounded follow-up completed source provenance for all80 targeted pairs: four exact canonical
+spellings and76 original spellings with freshly reproduced graph-preserving canonicalization.
+Canonical-spelling database flags and raw-source derivation remain separate facts; no row is
+promoted to training-ready. The generation audit now correctly treats
 valid-but-unranked product rows as unretained. Its actual24-query result remains unchanged.
 [Seven-miss diagnosis and decisive next test](history/missing-truth-next-test-2026-10-16.md) distinguish
 source coverage, permitted relative retrieval, raw generation and selection. Next: the frozen24
@@ -76,6 +76,23 @@ another adapter fit or more unchanged draws. F retains the measured spectrum; it
 The predicted competitive-margin pattern and its falsifier are explicit; model execution remains
 unauthorized. [Investigation receipt](history/scientific-investigation-2026-10-16.json) binds the code,
 selected source evidence, corrected forecast and validation.
+
+Saved-proposal chemistry audit: all2,422 formula mismatches are hydrogen-only, with no heavy-prefix
+budget violations. Among9,216 sample draws,1,976 have wrong hydrogen counts;1,872 differ by two H.
+This is real wasted support, not a sufficient explanation of the seven misses: they still produce
+1,280 full-formula-valid samples, and successful q15 also has many H errors. All167 unfinished samples
+belong to q18;111 still lack heavy atoms and56 could emit EOS under the heavy mask. None of these
+counts proves that more decoding or chemical repair would recover truth.
+Exact EOF admission also fails to recover q18:56 heavy-complete unfinished prefixes yield ten
+parseable strings and three formula-correct identities, all wrong. This counterfactual adds no
+truth; production admission remains unchanged.
+The exact frozen launch packet at
+`data/tmp/alignment_likelihood_launch_readiness_20261016_v1/manifest.json` now contains reviewed
+argv/source snapshots and a pure preflight that verified412 files without neural imports. It retains
+an explicit future job-ID placeholder and false execution authority. CUDA compilation, memory,
+timing and numerical equivalence remain untested; no job or automatic continuation exists.
+[CPU source-completion receipt](history/cpu-source-completion-2026-10-16.json) binds these final
+source proofs, chemistry audits, reviewed launch packet and remaining runtime boundaries.
 
 **Latest measured decisions:** the standalone forward blend's .325763 RR25 did not translate into
 the predicted +.01–.025 incremental gain inside a ranker. Two matched600-round fits gave .475262→
