@@ -1,6 +1,9 @@
 # Frozen likelihood-panel execution, October17
 
-Job **13934** is submitted and queued; no scores have been observed. One attempt, normal priority0,
+Job **13934** completed successfully as attempt11139 in41.953444s supervisor wall (42.591s scheduler
+attempt span), exit0. All1,818 cases are source-bound and complete. See the
+[result and scientific decision](likelihood-panel-result-2026-10-17.md). The original launch record
+below retains the prospective predictions and scope. One attempt, normal priority0,
 max-parallel1 and scheduler600s. No holds, queue priorities or other jobs changed. Main started
 at bb8fd229a03edf385373c79b9a46002edf954184. All60 inventoried unrelated paths retain their hashes.
 
@@ -45,7 +48,8 @@ Exact local packet: `data/tmp/likelihood_finite_execution_20261017_v1/`. Preserv
 Unsubmitted launch/source revisions remain preserved. Exact launched supervisor613c182f…,
 consumer89b0b6c8…, requestf84eee47…, checkpointcd5fa83e…. Original frozen packets are unchanged.
 
-Runtime/terminal receipts will live in that packet's `attempt/`; complete scores, if produced,
-will live in `data/tmp/alignment_likelihood_spelling_controls_scores_20261016_v1/`. Queue wait is
-separate from the capped runtime. Actual scheduler wall/attempt charge and scientific conclusion
-remain pending; a queued job is not measured progress or a claim of uplift.
+Runtime/terminal receipts are in that packet's `attempt/`; complete scores are in
+`data/tmp/alignment_likelihood_spelling_controls_scores_20261016_v1/`. Queue wait is separate from
+the42.591s scheduler attempt span; neither that span nor supervisor wall measures GPU-kernel time.
+The result record binds actual scheduler/terminal receipts and scientific conclusions. No rerun or
+new compute authority follows.

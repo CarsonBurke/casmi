@@ -1,6 +1,6 @@
 # Research bets and execution plan
 
-Canonical scientific plan, reconciled 2026-10-16. This page owns current priorities;
+Canonical scientific plan, reconciled 2026-10-17. This page owns current priorities;
 [ABLATIONS](../ABLATIONS.md) owns measurements and [validation](validation.md) owns evaluation semantics.
 Dated protocols and the [October 14 ledger](history/task-ledger-2026-10-14.md) remain historical evidence,
 not live execution instructions. The goal remains useful candidate support and final CASMI MRR,
@@ -34,16 +34,31 @@ scaffold PR #1 nor a positive development metric constitutes new scientific adop
 
 ## Active ambitious work, October16
 
-**Current authority, October17:** one full frozen1,818-score likelihood panel is authorized and
-submitted as normal-priority mlq13934, one attempt/shared lease, scheduler limit600s including
-startup. An independent process-group timer targets cessation by590s; no retry, smaller panel,
-training, new proposals, CPU neural fallback, held-job release or queue-policy change is authorized.
-B1 remains stopped in every phase. Native source/method and implementation reviews approved the
-exact launch; full-forward/factorized/cached numerical parity remains explicitly INDETERMINATE.
-The [execution record](history/likelihood-panel-execution-2026-10-17.md) owns live state and receipts.
-The October16 CPU-only statements below describe their completed historical work, not a new stop.
+**Current authority, October17 completion:** job13934 completed its single authorized full panel;
+no new model/GPU/training/sampling/rescoring/full-chain jobs, CPU neural fallback, B1 continuation,
+hold release or queue changes are authorized. The completed runtime is41.953s for1,818 scores.
+[Source-bound result and decision](history/likelihood-panel-result-2026-10-17.md) supersede the queued
+state and older proposed teacher-forcing/K1 priorities below; historical measurements remain intact.
+
+**Scientific decision:** A−U common fixed-string margin is−1.5619nats overall/−2.7444 on seven misses.
+All144 canonical margins are negative, including actual generation successes. The forecast matches
+but cannot classify missing identities or establish a representation/search mechanism. Successful
+aliases expose serialization sensitivity; full/factorized/cached numerical parity is INDETERMINATE.
+Do not adopt A or buy more unchanged draws. Next proposed discriminator: equal four graph-preserving
+spellings per fixed identity, U versus recovered privileged truth-structure condition C, empty
+context. CPU readiness covers all236 query/identity records and24 C rows;1,888 prospective scores,
+98,924 predictions, not a launch-ready/authorized job. Report C-specific improvement separately
+from positive-margin rescue. Direct spectral/fragment conditioning is the ambitious follow-on if
+C specifically rescues; serialization or decoder/objective work follows other outcomes. NP weighting,
+RL lens, attention and clean DiffMS remain separate bets with their original evidence and limits.
+
 [Reviewed analytical decisions and competing hypotheses](history/scientific-decisions-2026-10-16.md)
 define the current next steps and their expected information/cost.
+
+### Historical October16 preparation and measurements
+
+The following launch-readiness statements describe the pre-execution state; the October17 result
+and current decisions above supersede their unexecuted/next-test status.
 
 Implemented next steps: `casmi.action_evidence train --training-view` consumes verified score-hard
 training views while leaving evaluation untouched. The current up-to8 view only reorders candidates;
@@ -154,7 +169,7 @@ implementation reviewers check exact candidates. One owner maintains execution a
 
 | Priority | Baseline and experimental recipe | Next scientific decision |
 |---|---|---|
-| 1 | Frozen v13 `U`/`F`/`A`, identical budget and common U relatives; NEW24 C3 marginal test. | E16→E∪U/A/F17, identical hits, no NP rescue. The seven-miss audit locates failure before retention; length/incompletion, useful relative coverage and valid wrong-structure generation differ by case. Next is frozen teacher forcing plus prefix telemetry, then a conditional100-score K1 context contrast if warranted. No new compute authority or B1 continuation. |
+| 1 | Frozen v13 `U`/`F`/`A`, identical budget and common U relatives; NEW24 C3 marginal test. | E16→E∪U/A/F17, identical hits, no NP rescue. The seven-miss audit locates failure before retention; length/incompletion, useful relative coverage and valid wrong-structure generation differ by case. Completed teacher forcing: all canonical targets trail fixed rivals, including successful identities; A mean margin worsens. Prioritize equal-serialization U/C oracle diagnostic; generic K1 relative contrast is lower priority. No new compute authority or B1 continuation. |
 | 2 | `residual-full` versus `residual-summary-only` on the exact full-fragment scalar baseline; [fixed1024 recipe](../configs/action_evidence/mechanism_1024_v1.json). | Both fail broadly on both inspected roles. Analyze offset-invariant score changes, true-rival reversals and train/eval rival hardness. Retain relationship modeling as a hypothesis; redesign objective/population before any proposed matched retrain. No24k expansion or fitted temperature sweep. |
 | 3 | Newly matched W1-style baseline versus `control_added`, two600-round fits, trainfold4/evalfold1, heads exclude1/4. | +.005622 overall with NP/C3 strength and Pub losses misses the prospective distributed-gain criterion. Saved-aggregate mixture audit crosses zero at NPweight.167497 while holding within-pool distributions fixed. Preserve conditional complement; quantify gain concentration and require explicit nested source/weight contracts before future confirmation. No adoption. |
 | 4 | Shared retrieval landed; temporal `graph_chunk=1` baseline versus experimental `8`. | Exact parity passed, replay ratios showed no useful gain. Keep chunk1 and stop unchanged chunking work. Separate retrieval, preparation, decoding and chemistry costs; do not attribute fixed-arm-order startup to an A speedup. |
