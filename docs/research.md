@@ -64,6 +64,19 @@ and30 decoder batches. Controls never enter wrong-rival margins or imply identit
 the mixed checkout,95 passes/one local-artifact skip from committed-source archive, and separate
 actual-packet metadata validation. Independent reviews approved; original packets remain unchanged.
 
+Bounded follow-up recovered46 real allowed-source row witnesses among80 queried pairs: four exact
+canonical spellings and42 original spellings with freshly reproduced graph-preserving canonicalization.
+The other34 remain unresolved; canonical-spelling database flags and raw-source derivation are
+separate facts, and no row is promoted to training-ready. The generation audit now correctly treats
+valid-but-unranked product rows as unretained. Its actual24-query result remains unchanged.
+[Seven-miss diagnosis and decisive next test](history/missing-truth-next-test-2026-10-16.md) distinguish
+source coverage, permitted relative retrieval, raw generation and selection. Next: the frozen24
+teacher-forced panel with local constrained-token rank/gap telemetry from the same logits, before
+another adapter fit or more unchanged draws. F retains the measured spectrum; it is not spectrum-null.
+The predicted competitive-margin pattern and its falsifier are explicit; model execution remains
+unauthorized. [Investigation receipt](history/scientific-investigation-2026-10-16.json) binds the code,
+selected source evidence, corrected forecast and validation.
+
 **Latest measured decisions:** the standalone forward blend's .325763 RR25 did not translate into
 the predicted +.01–.025 incremental gain inside a ranker. Two matched600-round fits gave .475262→
 .480885 (+.005622) on243 reserved fold1 queries, with NP+.060646/Pub−.012202 and3rescues/3losses.
@@ -120,7 +133,7 @@ implementation reviewers check exact candidates. One owner maintains execution a
 
 | Priority | Baseline and experimental recipe | Next scientific decision |
 |---|---|---|
-| 1 | Frozen v13 `U`/`F`/`A`, identical budget and common U relatives; NEW24 C3 marginal test. | E16→E∪U/A/F17, identical hits, no NP rescue. Audit the seven unresolved truths and saved scaffold context; distinguish weak context/domain from decoder/search failures. Future teacher-forced likelihood/context contrasts require new compute authority. Do not expand unchanged sampling or restart B1. |
+| 1 | Frozen v13 `U`/`F`/`A`, identical budget and common U relatives; NEW24 C3 marginal test. | E16→E∪U/A/F17, identical hits, no NP rescue. The seven-miss audit locates failure before retention; length/incompletion, useful relative coverage and valid wrong-structure generation differ by case. Next is frozen teacher forcing plus prefix telemetry, then a conditional100-score K1 context contrast if warranted. No new compute authority or B1 continuation. |
 | 2 | `residual-full` versus `residual-summary-only` on the exact full-fragment scalar baseline; [fixed1024 recipe](../configs/action_evidence/mechanism_1024_v1.json). | Both fail broadly on both inspected roles. Analyze offset-invariant score changes, true-rival reversals and train/eval rival hardness. Retain relationship modeling as a hypothesis; redesign objective/population before any proposed matched retrain. No24k expansion or fitted temperature sweep. |
 | 3 | Newly matched W1-style baseline versus `control_added`, two600-round fits, trainfold4/evalfold1, heads exclude1/4. | +.005622 overall with NP/C3 strength and Pub losses misses the prospective distributed-gain criterion. Saved-aggregate mixture audit crosses zero at NPweight.167497 while holding within-pool distributions fixed. Preserve conditional complement; quantify gain concentration and require explicit nested source/weight contracts before future confirmation. No adoption. |
 | 4 | Shared retrieval landed; temporal `graph_chunk=1` baseline versus experimental `8`. | Exact parity passed, replay ratios showed no useful gain. Keep chunk1 and stop unchanged chunking work. Separate retrieval, preparation, decoding and chemistry costs; do not attribute fixed-arm-order startup to an A speedup. |
