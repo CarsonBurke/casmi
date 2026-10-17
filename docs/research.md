@@ -40,6 +40,13 @@ hold release or queue changes are authorized. The completed runtime is41.953s fo
 [Source-bound result and decision](history/likelihood-panel-result-2026-10-17.md) supersede the queued
 state and older proposed teacher-forcing/K1 priorities below; historical measurements remain intact.
 
+**CPU readiness completed:** the U/C serialization request, source/graph/vector reconstruction,
+compiled consumer and finite-support auditor are implemented and independently reviewed.
+[Exact protocol and receipts](history/serialization-oracle-readiness-2026-10-17.md) bind 1,888 scores,
+98,924 predictions and the full 24-query panel. Fresh preflight imports no neural runtime. C-only
+rescue, both-arm serialization rescue, U-only, neither and borderline outcomes stay separate;
+C−U sensitivity alone is not rescue. New model authority and future resource admission remain absent.
+
 **Scientific decision:** A−U common fixed-string margin is−1.5619nats overall/−2.7444 on seven misses.
 All144 canonical margins are negative, including actual generation successes. The forecast matches
 but cannot classify missing identities or establish a representation/search mechanism. Successful
@@ -47,7 +54,7 @@ aliases expose serialization sensitivity; full/factorized/cached numerical parit
 Do not adopt A or buy more unchanged draws. Next proposed discriminator: equal four graph-preserving
 spellings per fixed identity, U versus recovered privileged truth-structure condition C, empty
 context. CPU readiness covers all236 query/identity records and24 C rows;1,888 prospective scores,
-98,924 predictions, not a launch-ready/authorized job. Report C-specific improvement separately
+98,924 predictions, now CPU-ready with a bound request/consumer, but not execution-authorized. Report C-specific improvement separately
 from positive-margin rescue. Direct spectral/fragment conditioning is the ambitious follow-on if
 C specifically rescues; serialization or decoder/objective work follows other outcomes. NP weighting,
 RL lens, attention and clean DiffMS remain separate bets with their original evidence and limits.
