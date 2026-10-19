@@ -34,20 +34,47 @@ scaffold PR #1 nor a positive development metric constitutes new scientific adop
 
 ## Active ambitious work, October16
 
-**Current authority, October17 completion:** job13934 completed its single authorized full panel;
+**October19 completed U/C result:** MLQ14081/attempt11250 succeeded once in53.093s total,
+38.596s consumer scoring/reconstruction, all1888scores. Original stricter120s authority/110s group
+kill retained; no retry/reset/downsize/fallback. Frozen source-bound audit reproduced the bundle.
+Six of seven misses improve≥2nats (mean+13.458), matching the sensitivity forecast, but only3/7
+are C-only robust rescues: the separate≥4 rescue-priority gate failed. No both-arm serialization
+rescue. Truth support+7.441/wrongmax−6.017nats on misses; all3 rescued misses are canonical-positive
+underC. This motivates a cheaper specificity control, not a universal cause or deployable repair.
+[Result, per-query table and independent challenge](history/serialization-oracle-execution-2026-10-19.md).
+**Completed specificity control:** MLQ14085/attempt11254 succeeded once in43.942s, all944D scores;
+U/C scores reused unchanged. Primary joint forecast matched6/7 misses (≥4 SAME queries with C−D
+margin≥2 and both reciprocal directions positive); directional forecast matched22/24 and7/7.
+Miss mean truth C−D+14.814/selected-decoy D−C+15.155nats. Only10/24 decoys become top1 under their
+ownD; q18 remains−70.773 versus the best other identity. This supports selected-pair structure
+specificity, not reliable reconstruction, spectrum sufficiency or deployment uplift. q8/q15 contrary
+weak pairs and q18's failed primary gate remain. Strict regenerated-C sanity passed; numerical
+full/factorized/cached parity remains indeterminate. Independent actual-result audits passed.
+[D protocol, source bindings, per-query results and limitations](history/condition-specificity-2026-10-19.md).
+Next scientific test: frozen inverse/generator, direct spectral-token connector versus parameter-matched
+pooled-U connector, trained for decoder-facing sequence likelihood. Predict fixed-rival margin gain
+that disappears under formula/acquisition-matched token swaps with U fixed. Freeze audited identity
+roles, complete task/token exposure/epochs and finite budget; review source/protocol before fitting.
+No connector fit launched. Seven inspected misses remain descriptive, not checkpoint selection.
+User explicitly reopened promising subsequent scientific work with prospective prediction,
+falsifiers, source/data bindings, proportionate finite budgets and independent review; ordinary
+iteration needs no further root permission. Current trial cap/failure accounting is final.
+B1, held jobs, user stops, paid compute, queue policy and destructive actions remain outside scope.
+
+**Historical October17 authority and completion:** job13934 completed its single authorized full panel;
 no new model/GPU/training/sampling/rescoring/full-chain jobs, CPU neural fallback, B1 continuation,
 hold release or queue changes are authorized. The completed runtime is41.953s for1,818 scores.
 [Source-bound result and decision](history/likelihood-panel-result-2026-10-17.md) supersede the queued
 state and older proposed teacher-forcing/K1 priorities below; historical measurements remain intact.
 
-**CPU readiness completed:** the U/C serialization request, source/graph/vector reconstruction,
+**October17 CPU readiness completed:** the U/C serialization request, source/graph/vector reconstruction,
 compiled consumer and finite-support auditor are implemented and independently reviewed.
 [Exact protocol and receipts](history/serialization-oracle-readiness-2026-10-17.md) bind 1,888 scores,
 98,924 predictions and the full 24-query panel. Fresh preflight imports no neural runtime. C-only
 rescue, both-arm serialization rescue, U-only, neither and borderline outcomes stay separate;
 C−U sensitivity alone is not rescue. New model authority and future resource admission remain absent.
 
-**Scientific decision:** A−U common fixed-string margin is−1.5619nats overall/−2.7444 on seven misses.
+**October17 scientific decision:** A−U common fixed-string margin is−1.5619nats overall/−2.7444 on seven misses.
 All144 canonical margins are negative, including actual generation successes. The forecast matches
 but cannot classify missing identities or establish a representation/search mechanism. Successful
 aliases expose serialization sensitivity; full/factorized/cached numerical parity is INDETERMINATE.

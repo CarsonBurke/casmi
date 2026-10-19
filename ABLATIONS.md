@@ -5645,3 +5645,62 @@ remain intact. No score, MRR improvement or new scientific outcome is claimed.
 [bindings](docs/history/serialization-oracle-readiness-2026-10-17.json); exact unexecuted packet
 `data/tmp/serialization_oracle_readiness_20261017_v1/`. Future execution remains separately gated
 by actual authority and normal finite resource admission, not routine CPU approval.
+
+## 2026-10-19: frozen U/C serialization panel actually submitted, pending
+
+MLQ14081 returned queued/waiting_for_slot with zero attempts. The newly authorized one-full-panel
+budget is<=600s; unchanged frozen consumer3837fd9 retains its stricter120s authority, MLQ120s and
+independent process-group SIGKILL110s, priority0, one lease/attempt. Full1888scores/98924predictions;
+no retry/downsize/reset. Root52CPU tests, independent61, actual frozen preflight and launcher
+composition passed; scientific and execution reviewers approved before submit. Forecast remains
+>=4 of7misses with C−U>=2nats, distinct from C-only rescue. No model/result claim yet.
+[Actual admission and interpretation contract](docs/history/serialization-oracle-execution-2026-10-19.md).
+Original source/results and all unrelated dirty files are preserved; B1/holds/policies unchanged.
+
+## 2026-10-19: full U/C serialization panel completed; specificity control next
+
+Job14081/attempt11250 succeeded once, exit0:1888scores/98924predictions,53.093s scheduler wall,
+38.596s consumer scoring/reconstruction. Frozen audit exactly reproduced published readout;
+original120s authority/110s group guard retained, no fallback/retry/reset/downsize. Misses7 mean
+C−U+13.457562nats, median+14.912089, range+1.939614..+26.052242. Sensitivity>=2 matched6/7 against
+forecast>=4, but distinct C-only robust rescue gate failed3/7 against>=4. Misses:3C-only,3neither,
+1borderline,0both/U-only; all24:8C-only,11neither,5borderline. No both-arm serialization rescue.
+Five NP misses:5sensitive/2rescued; two Pub:1sensitive/1rescued. Mean miss truth support+7.440826,
+wrongmax−6.016736; all3 rescued misses already canonical-positive underC. q18 serialization gain
++8.501 but finiteC−15.097, sensitivity+1.940 (below2). No population/MRR/causal inference;
+full/factorized/cached parity remains indeterminate. Independent actual-result scientific review
+challenged rescue-gate failure and decomposition. Next distinct test: fixed same-formula wrong
+structure conditionD, reciprocal support versus immutableC/U. No D execution yet.
+[Complete readout and receipt](docs/history/serialization-oracle-execution-2026-10-19.md).
+
+## 2026-10-19: source-bound wrong-structure conditionD control submitted
+
+MLQ14085 actually returned queued/zeroattempts. New full24-query944-score/49462prediction control
+uses one lexicographically fixed same-formula wrong identity perquery, D fixed across all original
+truth/rival strings. Original14081 U/C scores reused, never rescored. Same frozen inverse/source
+embeds24D+24originaltrue graphs once; regeneratedCcos>=.9999/maxabs<=.002 required before decoder,
+no originalC substitution. Separate240s scheduler/230s groupkill, priority0,1lease/1attempt; noreset,
+retry or downsize. Primary forecast>=4 SAME misses have C-Dtruthmargin>=2 AND both reciprocal
+support directions positive; separate directional>=2 forecast>=18/24 AND>=4/7. Failure criteria and
+all24/NP/Pub/miss readouts frozen before Dscores. Root29CPU tests, independent29+29, preflight,
+Ruff, actualfrozenauthorize composition and bothreview approvals passed. Current U/C four-rescue
+gate remains failed; D tests molecule-condition specificity, not deployable spectra repair.
+[Protocol, sources and limits](docs/history/condition-specificity-2026-10-19.md). Result pending.
+
+## 2026-10-19: D control completed; selected-pair structure specificity
+
+MLQ14085/attempt11254 succeeded once exit0, all944scores/49462activepredictions,43.942s scheduler
+wall,32.942s consumer, inverse phase10.621s/generator27.649s. No retry/reset/downsize/fallback;
+original240/230s limits final. Root frozen replay and independent scientific/implementation audits
+pass. RegeneratedCmincos.99999434/maxabs.00090115 passes frozen.9999/.002 sanity gate; not scoreparity.
+Primaryjoint6/7 misses matched>=4 SAMEquery gate; directional22/24 and7/7 matched>=18/24+>=4/7.
+Reciprocalbothpositive7/7; mean miss truthC-D+14.814280, selecteddecoyD-C+15.154646, truthmargin
+C-D+23.585352. All24joint21/24/reciprocal22/24. NPmissjoint5/5, Pub1/2. q18jointfails(+1.467561
+margin) despite directional+3.474104; ownDdecoyvsrest−70.773439. q8directional−.280699/q15+.417992
+are contraryweakcases. OwnDdecoytop1 only10/24 and3/7misses; robust>=2 only7/24 and3/7. Supports
+conditional selected-pair structure specificity, weakens molecule-domain-only explanation; does not
+prove spectra sufficiency, compression cause, connector trainability, population effect or MRRgain.
+OriginalU/C3/7 rescuegate stays failed. Numericalfull/factorized/cached parity stays INDETERMINATE.
+Next: source-bind a matched direct spectral-token vs pooledU connector and swapped-token falsifier;
+identity-role/exposure/token-budget/complete-epoch controls and independent review before any fit.
+No connector fit submitted. [Full result and next-test contract](docs/history/condition-specificity-2026-10-19.md).
