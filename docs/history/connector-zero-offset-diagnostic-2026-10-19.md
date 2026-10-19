@@ -3,7 +3,7 @@
 This is a distinct finite numerical diagnostic authorized after the consumed connector study
 14095 failed before fitting. It does not repeat that study or reuse its unused cap. Original14095
 receipts, source, untested scientific forecasts and original1800s aggregate remain final. No model
-job **MLQ14112** actually returned queued with zero attempts.
+job **MLQ14112/attempt11281** completed once in203.851s, exit0.
 
 ## Complete numerical task
 
@@ -92,3 +92,44 @@ All60 original unrelated hashes verified unchanged before submission. No outcome
 
 New code `scripts/v13/diagnose_connector_zero_offset.py`; tiny CPU contracts
 `tests/test_connector_zero_offset_diagnostic.py`. No original source/request/result was replaced.
+
+## Completed numerical result
+
+MLQ14112/attempt11281 succeeded once in203.851s scheduler wall,199.122s consumer. Source
+reconstruction141.905s exceeded prior68.7–72.9s; inverse export166.122s, unchangedU168.921s,
+direct172.448s, pooled179.672s; unchanged comparison durable179.761s before probes. The new
+300/290s cap remains final; no retry, fallback or training occurred.
+
+Root frozen CPU replay passed, bundle SHA
+`76f605adcb96504af8134bfc3aa5ef9c94bbbcb5192f68d1e5bc9abce83e3b13`. Both independent
+reviewers separately reproduced the actual result without neural calls and challenged interpretation.
+All four original14095 input-feature hashes match exactly; advanced-indexed condition bytes match
+the saved export. Initial heads match, zero output weights finite, wrapper/generator flags correct.
+Both unchanged head routes have finiteFP32 memories and identicalbool masks/native dtypes toU,
+but each differs in163839/163840 memory values: maxabsolute0.0312521458, RMS0.0035549381. Direct
+and pooled unchanged memories are bitwise equal to each other. No tolerance is inferred from size.
+
+All three instrumented routes return finite exactzero offsets and identical corresponding stage
+values across all13 declared boundaries. HOWEVER each probe changes its own final memory:
+U maxabsolute0.0869466066/RMS0.0110756690; direct/pooled0.0885558426/0.0110947905. Masks and
+dtypes remain equal. All own-probe qualifiers fail, so first-boundary fields are null. This is an
+observed graph/instrumentation-sensitive numerical route, not a localized first-operation diagnosis.
+Probedzero residuals do not directly attest unchanged-route residuals. The original failed study
+remains failed; its connector forecasts remain untested.
+
+Installed primary Inductor source documents elision of intermediateBF16 casts and a coupled
+`emulate_precision_casts`/libdevice policy; source observations/hashes were recorded before the
+result. This is a mechanism candidate, not a cause established by the failed probes. Original
+effective flag/kernel/cache identity was not attested.
+
+**Next falsifiable engineering test:** one distinct policy package on the exact archived64condition
+inputs and initial parameter digests, only three unchanged encoder calls, nativeBF16/fullgraph,
+no inverse/census/decoder/fitting. Predict exact internalU/direct/pooled neutrality under explicit
+cast-preserving policy; separately measure newU versus archivedU. The flag also changes libdevice
+behavior, so success cannot isolate castelision or restore the old scorer. One120s/110s attempt,
+source/CPU/independent qualification before admission; no policygrid or automatic continuation on
+failure. [Prospective package test](connector-precision-policy-2026-10-19.md).
+
+Terminal scheduler JSON/stdout/stderr, immutable arrays, zero-model CPU replay and result receipt
+are under the fresh execution directory. All original failed packets and60 unrelated hashes remain
+unchanged. No scientific fitting is authorized by this numerical result.

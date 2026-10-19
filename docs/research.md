@@ -67,12 +67,19 @@ compiled route difference is undiagnosed because mismatch telemetry was absent. 
 mask/finite/dtype/magnitude diagnostics now precede the unchanged gate in editable source, with
 73CPU tests and no extra neural pass; this diagnostic version has not run. Do not select a tolerance or
 retry this closed trial. Actual aggregateCPU+model172.298s; original caps and failure accounting
-remain closed. A distinct numerical prerequisite MLQ14112 actually queued after independent
-source/numerical/runtime review: exactsame64 sanityinputs, unchanged routes then instrumented
-probes, no fitting/decoder/scientific scores; separate300s/290s one-attempt cap. Allfouroriginal
-featurehashes and ownprobeequivalence condition interpretation; no tolerance relaxation or oldcap
-reuse.95CPU contracts passed.
-[Prospective numerical diagnostic](history/connector-zero-offset-diagnostic-2026-10-19.md).
+remain closed. Distinct numerical prerequisite MLQ14112/11281 succeeded once203.851s under300/290s
+cap: original64 inputs/allfourfeaturehashes reproduced. Both unchanged head memories are bitwise
+identical to each other but differ fromU in163839/163840values (maxabs.03125215/RMS.00355494), with
+finiteFP32/mask/dtypematch. Allthreeinstrumented routes change their ownfinals; boundaryqualification
+fails, so NOoriginalstage localized. Probedzerooffsets do not certify unchanged-route offsets.
+Root and both independent CPUaudits passed. No scientific fitting or tolerance relaxation.
+[Actual numerical diagnostic](history/connector-zero-offset-diagnostic-2026-10-19.md).
+Next qualified-design proposal: one process-local cast-preservingcompiler policy on exactsaved
+inputs and14112initialparameterdigests; threeunchangedencoder calls, noinverse/census/fit/decoder,
+120/110s standalone cap. Forecast exactnewU/headneutrality, separately reportnewUchanges; policy
+alsocoupleslibdevice, so no uniquepriorcause or originalscorer-restoration claim. Exactsource/CPU
+review beforeadmission; no flaggrid or automaticfollowuponfailure.
+[Prospective package intervention](history/connector-precision-policy-2026-10-19.md).
 [Protocol and source/cost qualification](history/spectral-connector-2026-10-19.md). Seven inspected
 misses remain descriptive, not checkpoint selection.
 User explicitly reopened promising subsequent scientific work with prospective prediction,

@@ -1,0 +1,55 @@
+# Cast-preserving compiler package: prospective numerical test, October 19
+
+Completed14112 reproduced the zero-offset memory mismatch with exact original features, and its
+probes failed own-route equivalence. Original14095 remains failed; its scientific forecasts are
+untested. This is one new, distinct compiler-policy intervention, not another fit or a reset of
+any consumed cap. No job for this policy test has yet been submitted.
+
+## Prediction and complete controlled task
+
+Use ALL exact saved64 TRAIN condition inputs from14112: normalizedU, global state, peak states,
+peak mask, heavy counts, hydrogen and mass. Preserve native bytes/dtypes/shapes/strides/storage
+positions, source/checkpoint/environment and current14112 initial connector parameter digests.
+No new acquisitions, inverse execution, population census, decoder, optimization or scientific
+scores. Fresh pureCPU replay of14112 verifies complete parent provenance before importing Torch.
+
+Recreate original seed0 construction order, CPU-to-CUDA transfers, matched head copy and training
+flags. Require every initial connector digest to match14112; this is now directly checkable, unlike
+14095's unsaved initial weights. Run exactly three explicit compiled encoder entries U/direct/pooled
+under process-local `emulate_precision_casts=True`, active before lazy compilation and through all
+calls. NativeCUDA BF16/fullgraph production route remains mandatory. Internal compilation/capture
+work also counts. No eager/CPU/FP32-model fallback and no hidden old-policy replays or warmups.
+
+Subjective forecast: BOTH head memories exactly match the policy-adjusted U memory, with equal
+masks/native dtypes, finite values and zero mismatches. Any failed component falsifies this recipe's
+engineering forecast; no tolerance, parameter change, flag grid or retry follows. Save native-byte
+and numeric arrays for independent CPU replay. Compare each new route with its archived14112
+counterpart, especially newU−oldU; matching new heads does not imply preserving originalU.
+
+## Mechanism and interpretation limits
+
+Installed torch2.14.1 Inductor config explicitly documents removal of intermediate lower-precision
+cast pairs under fusion, and that this policy preserves those boundaries. It ALSO enables PyTorch
+libdevice behavior. It is therefore a coupled compiler policy, not a pure one-mechanism intervention.
+Actual current flag state must be recorded inside its context before compilation/calls. Original
+14112's effective flag and generated kernel identity were not directly attested; source-default and
+submission environment evidence do not replace that missing measurement.
+
+A positive result establishes a constructive within-policy zero-offset memory contract on these64
+cases. It does not uniquely identify the prior compiler transformation, restore the original scorer,
+resume14095, establish backward/decoder/cache parity or test connector usefulness. If newU changes,
+any later scientific test needs its own consistently defined baseline and reviewed source/protocol.
+A negative result stops this policy recipe; preserve outputs and the unresolved numerical blocker.
+
+## Budget and review
+
+ONE distinct normalMLQ priority0 attempt/lease, scheduler120s, GNUgroupSIGKILL110s, startup/failures/
+compilation/publication included. No borrowing of unused14095 or14112 allowance. Initial parentCPU
+replay costs under1s; observed14112 three unchanged route calls plus saving took13.6s after inverse
+export. New-policy cold compilation is unmeasured;120s is a risk budget, not a runtime guarantee.
+No census, inverse or probes are repeated. No automatic follow-up on failure.
+
+Independent native method and runtime reviewers approved this design/budget in principle, pending
+exact source/request/CPU qualification. Readiness: `data/tmp/connector_precision_readiness_20261019_v1/`;
+fresh execution: `data/tmp/connector_precision_execution_20261019_v1/`. Preserve original packets,
+untested forecasts and60 unrelated dirty hashes. No held/stopped/B1/paid/queue-policy action.
