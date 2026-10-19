@@ -59,8 +59,15 @@ scores prospectively frozen. Evaluation128 is entirelyEnveda-180/timsTOF at128pe
 not pristine upstream generalization. Predict fixed-rival margin gain that disappears under matched
 peak-state swaps with U/global state fixed. Selection128 alone chooses epochs; separate U safeguard
 prevents calling two harmful heads a practical improvement. Aggregate300CPU+1500model seconds,
-one attempt each, no cap reset/downsize. Complete connector study MLQ14095 actually queued/zero
-attempts after independent exact-plan method/source reviews; no outcomes yet.
+one attempt each, no cap reset/downsize. Complete connector study MLQ14095/attempt11264 failed
+once99.407s at mandatory exact zero-offset
+U memory admission, after1408-row inverse export and before fitting. No fitted scientific outcomes;
+the mechanism and practical forecasts remain untested. Source algebra matches on inspection, but
+compiled route difference is undiagnosed because mismatch telemetry was absent. Durable
+mask/finite/dtype/magnitude diagnostics now precede the unchanged gate in editable source, with
+73CPU tests and no extra neural pass; this diagnostic version has not run. Do not select a tolerance or
+retry this closed trial. Actual aggregateCPU+model172.298s; original caps and failure accounting
+remain closed. No replacement model job submitted.
 [Protocol and source/cost qualification](history/spectral-connector-2026-10-19.md). Seven inspected
 misses remain descriptive, not checkpoint selection.
 User explicitly reopened promising subsequent scientific work with prospective prediction,

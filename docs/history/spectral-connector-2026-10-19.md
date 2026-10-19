@@ -1,20 +1,23 @@
 # Matched spectral connector: prospective test, October 19
 
 The completed14081/14085 records remain final. This is a new decoder-facing interface test, with
-CPU qualification **MLQ14094/attempt11263** completed once in72.891s (exit0). Complete model study **MLQ14095** actually returned queued/zero attempts. The user authorized ordinary finite, source-bound, independently
-reviewed scientific iteration; no new root-permission gate is required.
+CPU qualification **MLQ14094/attempt11263** completed once in72.891s (exit0). Complete model study
+**MLQ14095/attempt11264** failed its mandatory exact zero-offset memory
+check before fitting, exit1 in99.407s. This is an engineering admission failure, not a scientific
+comparison. The prospective protocol and initial queued receipts below remain historical. The user
+authorized ordinary finite, source-bound, independently reviewed scientific iteration; no new root-permission gate is required.
 
 ## Contrast and exposure
 
 Freeze the existing inverse encoder and generator. Both connector arms receive normalized U and
 the final global spectrum-condition state after inverse LayerNorm, before projection and unit-vector
-normalization from the SAME chosen acquisition. Direct
-also receives128 padded contextual peak states; pooled replaces each valid peak slot with the
+normalization from the SAME chosen acquisition. Direct also receives128 padded contextual peak states; pooled replaces each valid peak slot with the
 pre-projection global state. Preserve slot type/index, peak-count covariate, masks, connector parameters and
 four output condition tokens. Both add zero-initialized residuals to original generator condition
 outputs. This tests incremental localized-state access above an already contextual global state;
 it does not confound that access with recovery of information discarded by normalization/projection.
-Zero initialization preserves the initial route, not later learned behavior.
+Zero initialization is algebraically intended to preserve the initial route. Exact compiled numerical
+equivalence is a separate admission requirement; it subsequently failed as recorded below.
 
 A fresh census found189863 original training and21386 original development identities absent from
 EVERY frozen decoder-gradient-eligible corpus row. These are eligibility-absence claims, not a
@@ -149,4 +152,50 @@ Both independent native method/source reviewers verified actual frozen plan/requ
 exposure accounting and fresh output protection. Root source-bound launcher composition passed
 without model calls, including exact authority fields and exclusive one-use rejection.
 Evaluation128 occupies32 formula groups, selection/development43 each;64 donor pairs are not
-independent of the shared formula rivals. No outcomes yet.
+independent of the shared formula rivals. At admission, no outcomes existed.
+
+## Actual terminal failure and interpretation
+
+MLQ14095/attempt11264 exited1 once in99.407s. Fresh authority/source reconstruction completed
+68.709441s; all1408 inverse rows/22 batches exported by84.999003s using compiled nativeBF16.
+The mandatory first64-training zero-offset check then raised `zero-offset U memory equivalence
+failed before fit`. No optimizer was constructed, no connector fit/checkpoint/selection or held
+scientific scores were produced. Gradient admission was not reached. Only `scores/feature_audit.json`
+was published. The failed frozen runtime/request/source copies remain unchanged.
+
+The guard combines mask inequality OR memory inequality and did not publish which arm, which
+comparison, dtype, finite status or error magnitude. Thus even a small BF16 rounding difference is
+NOT established. Source inspection by root and both independent reviewers found no obvious
+algebraic route discrepancy; the extra zero residual/connector graph could change compilation or
+fusion, but that is a hypothesis. Nonfinite offsets or captured state also remain unexcluded.
+Mathematical zero initialization plus arithmetic CPU composition did not establish exact nativeBF16
+compiled memory equivalence. The exact gate correctly stopped the study. No tolerance is chosen
+after the failure and no causal account is forced.
+
+The direct-vs-pooled forecast, swapped-input falsifier, practical U safeguard and C1 scientific
+question are **UNTESTED**, not passed or falsified. Original14081 failed rescue gate and14085
+specificity result are unchanged. No deployment or spectral-information conclusion follows.
+
+Aggregate actual scheduler time is72.891+99.407=172.298s against the original300+1500=1800s
+allocation. Both sole attempts are closed; unused allowance does not create a retry, reset, reduced
+panel, new seed or model authorization. Terminal job JSON, stdout/stderr and failure accounting are
+preserved under `data/tmp/spectral_connector_execution_20261019_v1/`. The original `queued-job.json`
+is only the initial handoff; `terminal-job.json` is the terminal receipt. All60 unrelated hashes match.
+
+Concrete next prerequisite: expose exact mask/finite/dtype/magnitude evidence before the unchanged
+zero-offset assertion, with pure tensor CPU tests. This improves diagnosability without weakening
+admission or running another model. Resolving the compiled route discrepancy remains necessary
+before a scientifically interpretable connector experiment. No replacement GPU job is submitted.
+
+## Diagnostic source follow-up, no execution
+
+Editable runtime now SHA `92f5a7f71d20c19cef82c2c9b0ab73db1e00dd3f64ad9b7ae50f2d8a722346ba`.
+It durably publishes one attempted-arm memory audit before the SAME `torch.equal` mask/value
+gate, with actual tensor dtypes, shapes, finite counts, differing-element counts, max absolute/RMS
+and explicitly defined symmetric relative errors. Neither tolerance nor additional neural passes
+are introduced. Separate residual/intermediate-condition telemetry remains unavailable; no cause
+is inferred from this unexecuted improvement. Pure-array CPU tests exercise durable publication
+before mask/value/nonfinite/shape failure and the exact pass case. Root73 focused CPU tests pass
+(2.54s), Ruff clean. Independent final source review approved the diagnostic-only patch and separately
+passed32 runtime CPU tests (2.39s). The failed3ecd source packet and original
+request remain byte-for-byte intact and bind14095. No replacement model is queued.

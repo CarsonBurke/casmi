@@ -5718,3 +5718,15 @@ and separate U no-regression safeguard frozen before outcomes. Complete model ML
 queued with zero attempts after independent final actual-plan/source/launcher reviews;1500s MLQcap/1490s group SIGKILL, one attempt/lease priority0.
 Aggregate1800s: this CPUmax300 plus sole complete modelmax1500 (1490s SIGKILL), no reset/retry/downsize.
 [Prospective protocol, source/cost bindings and actual qualification](docs/history/spectral-connector-2026-10-19.md).
+
+### 2026-10-19: matched connector study failed numerical admission before fitting
+
+MLQ14095/attempt11264 failed once exit1 in99.407s. Source reconstruction68.709s; nativeBF16 compiled
+inverse export1408rows/22batches completed84.999s. Exact zero-offset U memory check on first64train
+then failed before optimizer creation. No fitted heads, gradients certification, checkpoint selection
+or held scientific scores. Guard lacked mismatch magnitude/arm/mask-vs-memory telemetry, so small
+rounding/fusion error is only a hypothesis. Both independent reviewers found no obvious algebraic
+route discrepancy; cause unresolved. Mechanism/practical forecasts remain UNTESTED. Aggregate
+CPU14094+model14095 actual172.298s, original caps300+1500=1800s unchanged; no retry/reset/downsize.
+Next source-only work adds durable diagnostics before the unchanged gate. Original packets/results
+preserved; no new model job. [Terminal receipt and limitations](docs/history/spectral-connector-2026-10-19.md#actual-terminal-failure-and-interpretation).

@@ -378,6 +378,60 @@ def readout(plan, scores, expand=None):
         'scope': 'Local conditional feasibility; finite fixedK4 support; no deployment/population/identity-mass or full-factorized numerical parity claim.'}
 
 
+def zero_offset_memory_diagnostics(original, adapted, original_mask, adapted_mask, *, dtypes=None):
+    """CPU array arithmetic only; report the exact gate without setting a tolerance.
+
+    Relative error is symmetric: abs(a-b)/max(abs(a),abs(b)); a pair of zeros
+    has relative error zero. Nonfinite pairs are counted and excluded from error
+    summaries, whose denominator is the number of finite pairs.
+    """
+    import numpy as np
+    original, adapted = np.asarray(original), np.asarray(adapted)
+    original_mask, adapted_mask = np.asarray(original_mask), np.asarray(adapted_mask)
+    memory_shape_equal = original.shape == adapted.shape
+    mask_shape_equal = original_mask.shape == adapted_mask.shape
+    report = {'dtypes': dtypes or {'original_memory': str(original.dtype), 'adapted_memory': str(adapted.dtype),
+        'original_mask': str(original_mask.dtype), 'adapted_mask': str(adapted_mask.dtype)},
+        'shapes': {'original_memory': list(original.shape), 'adapted_memory': list(adapted.shape),
+            'original_mask': list(original_mask.shape), 'adapted_mask': list(adapted_mask.shape)},
+        'memory_shape_equal': memory_shape_equal, 'mask_shape_equal': mask_shape_equal,
+        'gate_memory_exact': bool(np.array_equal(original, adapted)),
+        'gate_mask_exact': bool(np.array_equal(original_mask, adapted_mask)),
+        'finite': {'original_memory': bool(np.isfinite(original).all()), 'adapted_memory': bool(np.isfinite(adapted).all()),
+            'original_nonfinite_count': int((~np.isfinite(original)).sum()),
+            'adapted_nonfinite_count': int((~np.isfinite(adapted)).sum())},
+        'mask_different_count': int(np.count_nonzero(original_mask != adapted_mask)) if mask_shape_equal else None,
+        'memory_different_count': int(np.count_nonzero(original != adapted)) if memory_shape_equal else None,
+        'error_summary_scope': 'Elementwise finite pairs only; null summaries if shapes differ or no finite pairs',
+        'relative_error_definition': 'abs(adapted-original)/max(abs(original),abs(adapted)); both zero =>0; nonfinite pairs excluded',
+        'offset_telemetry': 'Unavailable: no separate connector neural pass is added',
+        'causal_scope': 'Observed memory/mask discrepancy only; cause undetermined'}
+    error = {'finite_pairs': None, 'max_abs': None, 'rms': None,
+        'symmetric_relative_max': None, 'symmetric_relative_rms': None, 'both_zero_pairs': None}
+    if memory_shape_equal:
+        first, second = original.astype(np.float64), adapted.astype(np.float64)
+        finite = np.isfinite(first) & np.isfinite(second)
+        error['finite_pairs'] = int(finite.sum())
+        if finite.any():
+            first, second = first[finite], second[finite]
+            difference = np.abs(second - first)
+            denominator = np.maximum(np.abs(first), np.abs(second))
+            relative = np.divide(difference, denominator, out=np.zeros_like(difference), where=denominator != 0)
+            error.update({'max_abs': float(difference.max()), 'rms': float(np.sqrt(np.mean(difference ** 2))),
+                'symmetric_relative_max': float(relative.max()), 'symmetric_relative_rms': float(np.sqrt(np.mean(relative ** 2))),
+                'both_zero_pairs': int((denominator == 0).sum())})
+    report['memory_error'] = error
+    return report
+
+
+def enforce_zero_offset_audit(path, report):
+    """Publish the diagnostic durably before enforcing the unchanged exact gate."""
+    publish(path, report)
+    if not report['gate_mask_exact'] or not report['gate_memory_exact']:
+        raise ValueError('zero-offset U memory equivalence failed before fit: '
+            f"mask_exact={report['gate_mask_exact']}, memory_exact={report['gate_memory_exact']}; durable audit={path}")
+
+
 def selection_route_diagnostics(result, history, selected_epochs):
     report = {}
     for arm in ('direct', 'pooled'):
@@ -504,8 +558,16 @@ def execute(args):
         original, original_mask = base_encode(embedding=cond['u'], heavy=cond['heavy'], hydrogen=cond['hydrogen'], mass=cond['mass'])
         for arm in wrappers:
             adapted, adapted_mask = encoders[arm](**cond)
-            if not torch.equal(original_mask, adapted_mask) or not torch.equal(original, adapted):
-                raise ValueError('zero-offset U memory equivalence failed before fit')
+            report = zero_offset_memory_diagnostics(original.detach().float().cpu().numpy(),
+                adapted.detach().float().cpu().numpy(), original_mask.detach().cpu().numpy(), adapted_mask.detach().cpu().numpy(),
+                dtypes={'original_memory': str(original.dtype), 'adapted_memory': str(adapted.dtype),
+                    'original_mask': str(original_mask.dtype), 'adapted_mask': str(adapted_mask.dtype)})
+            report.update({'arm': arm, 'qids': sanity_qids, 'queued_job_id': args.queued_job_id,
+                'scope': scientific_addendum()['zero_offset_parity_scope'],
+                'gate_mask_exact': torch.equal(original_mask, adapted_mask),
+                'gate_memory_exact': torch.equal(original, adapted),
+                'execution_request_file_sha256': args.execution_request_sha256, 'plan_file_sha256': args.plan_sha256})
+            enforce_zero_offset_audit(args.out / ('zero_offset_memory_audit_' + arm + '.json'), report)
     phase('zero_offset_U_memory_sanity_passed')
     selection_cases = [c for c in plan['evaluation_cases'] if plan['queries'][c['qid']]['role'] == 'selection' and c['identity_key'] == plan['queries'][c['qid']]['metric_key']]
     def raw_evaluate(arm, cases):

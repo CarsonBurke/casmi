@@ -284,3 +284,55 @@ def test_selection_route_comparison_uses_selected_epoch_and_full128_identity_mea
     assert report['arms']['direct']['selected_epoch_full_forward_token_nll'] == 1
     assert report['arms']['direct']['final_factorized_token_nll'] == 2
     assert report['arms']['direct']['final_minus_selector'] == 1
+
+
+def test_zero_offset_diagnostic_reports_memory_error_and_publishes_before_failure(tmp_path):
+    original = np.array([[0, 1, -2]], dtype=np.float32)
+    adapted = np.array([[0, 1.5, -1]], dtype=np.float32)
+    mask = np.array([[True, True, True]])
+    report = runtime.zero_offset_memory_diagnostics(original, adapted, mask, mask)
+    assert report['gate_mask_exact'] is True
+    assert report['gate_memory_exact'] is False
+    assert report['memory_different_count'] == 2
+    assert report['memory_error']['max_abs'] == 1
+    assert report['memory_error']['rms'] == pytest.approx(np.sqrt(1.25 / 3))
+    assert report['memory_error']['both_zero_pairs'] == 1
+    assert report['memory_error']['symmetric_relative_max'] == 0.5
+    output = tmp_path / 'audit.json'
+    with pytest.raises(ValueError, match='mask_exact=True, memory_exact=False'):
+        runtime.enforce_zero_offset_audit(output, report)
+    assert runtime.read(output) == report
+
+
+def test_zero_offset_exact_zero_diagnostic_has_finite_zero_relative_error(tmp_path):
+    zero, mask = np.zeros((2, 3)), np.ones((2, 3), dtype=bool)
+    report = runtime.zero_offset_memory_diagnostics(zero, zero.copy(), mask, mask)
+    assert report['memory_error']['symmetric_relative_max'] == 0
+    assert report['memory_error']['symmetric_relative_rms'] == 0
+    assert report['memory_error']['both_zero_pairs'] == 6
+    runtime.enforce_zero_offset_audit(tmp_path / 'audit.json', report)
+
+
+def test_zero_offset_mask_failure_is_distinguished_from_equal_memories(tmp_path):
+    memory = np.ones((1, 2))
+    report = runtime.zero_offset_memory_diagnostics(memory, memory, np.array([[True, False]]), np.array([[True, True]]))
+    assert report['memory_different_count'] == 0
+    assert report['mask_different_count'] == 1
+    with pytest.raises(ValueError, match='mask_exact=False, memory_exact=True'):
+        runtime.enforce_zero_offset_audit(tmp_path / 'audit.json', report)
+
+
+def test_zero_offset_nonfinite_and_shape_errors_remain_JSON_serializable(tmp_path):
+    report = runtime.zero_offset_memory_diagnostics(np.array([np.nan, 0, np.inf]), np.array([0, 2, np.inf]), [True], [True])
+    assert report['finite']['original_nonfinite_count'] == 2
+    assert report['memory_error']['finite_pairs'] == 1
+    assert report['memory_error']['symmetric_relative_max'] == 1
+    with pytest.raises(ValueError):
+        runtime.enforce_zero_offset_audit(tmp_path / 'nonfinite.json', report)
+    assert runtime.read(tmp_path / 'nonfinite.json') == report
+    report = runtime.zero_offset_memory_diagnostics(np.zeros((2, 2)), np.zeros((1, 2)), [True], [True, True])
+    assert report['memory_error']['max_abs'] is None
+    assert report['memory_different_count'] is None
+    assert report['mask_different_count'] is None
+    with pytest.raises(ValueError):
+        runtime.enforce_zero_offset_audit(tmp_path / 'shape.json', report)
