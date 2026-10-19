@@ -51,11 +51,18 @@ specificity, not reliable reconstruction, spectrum sufficiency or deployment upl
 weak pairs and q18's failed primary gate remain. Strict regenerated-C sanity passed; numerical
 full/factorized/cached parity remains indeterminate. Independent actual-result audits passed.
 [D protocol, source bindings, per-query results and limitations](history/condition-specificity-2026-10-19.md).
-Next scientific test: frozen inverse/generator, direct spectral-token connector versus parameter-matched
-pooled-U connector, trained for decoder-facing sequence likelihood. Predict fixed-rival margin gain
-that disappears under formula/acquisition-matched token swaps with U fixed. Freeze audited identity
-roles, complete task/token exposure/epochs and finite budget; review source/protocol before fitting.
-No connector fit launched. Seven inspected misses remain descriptive, not checkpoint selection.
+Next scientific test is implemented and CPU-qualified: frozen inverse/generator, direct spectral-token
+connector versus parameter-matched pooled final-global-state connector. BOTH retain normalized U and
+final global condition state after inverse LayerNorm, before projection/unit normalization; this tests
+incremental localized-state access. MLQ14094/attempt11263 passed once72.891s,1408 targets,68040 end
+scores prospectively frozen. Evaluation128 is entirelyEnveda-180/timsTOF at128peaks; conditional C1,
+not pristine upstream generalization. Predict fixed-rival margin gain that disappears under matched
+peak-state swaps with U/global state fixed. Selection128 alone chooses epochs; separate U safeguard
+prevents calling two harmful heads a practical improvement. Aggregate300CPU+1500model seconds,
+one attempt each, no cap reset/downsize. Complete connector study MLQ14095 actually queued/zero
+attempts after independent exact-plan method/source reviews; no outcomes yet.
+[Protocol and source/cost qualification](history/spectral-connector-2026-10-19.md). Seven inspected
+misses remain descriptive, not checkpoint selection.
 User explicitly reopened promising subsequent scientific work with prospective prediction,
 falsifiers, source/data bindings, proportionate finite budgets and independent review; ordinary
 iteration needs no further root permission. Current trial cap/failure accounting is final.
