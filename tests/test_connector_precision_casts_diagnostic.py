@@ -1,0 +1,154 @@
+"""CPU contracts and array arithmetic; no neural model execution."""
+import copy
+import importlib.util
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load_file(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    value = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(value)
+    return value
+
+
+trial = load_file(ROOT / 'scripts/v13/diagnose_connector_precision_casts.py', '_precision_test')
+parent = load_file(ROOT / 'data/tmp/connector_zero_offset_readiness_20261019_v1/source/diagnose_connector_zero_offset.py', '_precision_parent_test')
+diagnostics = load_file(ROOT / 'data/tmp/connector_zero_offset_readiness_20261019_v1/source/diagnostics.py', '_precision_memory_test')
+
+
+def auth(job=15099):
+    args = SimpleNamespace(queued_job_id=job, request_sha256='request')
+    authority = {'execution_request_file_sha256': 'request', 'plan_file_sha256': trial.PLAN_SHA,
+        'consumer_sha256': trial.sha(Path(trial.__file__)), 'queued_job_id': job,
+        'total_wall_cap_seconds': 120, 'external_group_guard_seconds': 110, 'max_attempts': 1,
+        'max_parallel_runs': 1, 'priority': 0, 'execution_authorized': True, 'group_guard_admitted': True}
+    return args, authority
+
+
+def test_single_fixed_policy_and_three_entries_without_inverse_or_fit():
+    protocol = trial.protocol()
+    assert protocol['policy']['emulate_precision_casts'] is True
+    assert protocol['explicit_encoder_entry_calls'] == 3
+    assert protocol['routes'] == ['U', 'direct', 'pooled']
+    assert {'inverse', 'probes', 'source_census', 'config_grid', 'fit', 'decoder', 'retry'} <= set(protocol['forbidden'])
+    assert protocol['budget']['total_wall_cap_seconds'] == 120
+    assert protocol['budget']['external_group_guard_seconds'] == 110
+
+
+@pytest.mark.parametrize('job', [13934, 14081, 14085, 14094, 14095, 14112, True, 0])
+def test_existing_trials_cannot_authorize_precision_intervention(job):
+    args, value = auth(job)
+    with pytest.raises(ValueError, match='distinct actual new'):
+        trial.validate_authority(value, args)
+
+
+def test_authority_cannot_reset_or_expand_finite_budget():
+    args, value = auth()
+    trial.validate_authority(value, args)
+    value['max_attempts'] = 2
+    with pytest.raises(ValueError, match='finite source-bound'):
+        trial.validate_authority(value, args)
+
+
+def inputs():
+    tensors, arrays = {}, {}
+    for name, (dtype, shape) in trial.INPUTS.items():
+        numpy_dtype = {'torch.float32': np.float32, 'torch.bool': np.bool_, 'torch.int64': np.int64}[dtype]
+        array = np.zeros(shape, numpy_dtype)
+        arrays[name] = array
+        tensors[name] = {'native_dtype': dtype, 'shape': shape, 'source_strides': [s // array.itemsize for s in array.strides],
+            'source_storage_offset': 0, 'source_contiguous': True}
+    return {'tensors': tensors}, arrays
+
+
+def test_all_seven_inputs_require_original_native_dtype_shape_stride_and_offset():
+    artifact, arrays = inputs()
+    trial.validate_input_layout(artifact, arrays)
+    for field, value in [('native_dtype', 'torch.float64'), ('source_storage_offset', 1), ('source_strides', [1, 64])]:
+        modified = copy.deepcopy(artifact)
+        modified['tensors']['u'][field] = value
+        with pytest.raises(ValueError, match='native input layout'):
+            trial.validate_input_layout(modified, arrays)
+    del arrays['mass']
+    with pytest.raises(ValueError, match='all7'):
+        trial.validate_input_layout(artifact, arrays)
+
+
+def test_initial_parameter_bytes_must_match_parent_not_only_zero_head():
+    params = {arm: {'parameter_hashes': {'hidden_weight': 'hash', 'zero_head': 'zero'}, 'training': True,
+        'generator_training': False} for arm in ('direct', 'pooled')}
+    trial.validate_parameter_identity(copy.deepcopy(params), params)
+    changed = copy.deepcopy(params)
+    changed['direct']['parameter_hashes']['hidden_weight'] = 'changed'
+    with pytest.raises(ValueError, match='connector bytes'):
+        trial.validate_parameter_identity(changed, params)
+
+
+def artifact(dtype='torch.float32'):
+    return {'tensors': {'memory': {'native_dtype': dtype}, 'mask': {'native_dtype': 'torch.bool'}}}
+
+
+def memory(value=1):
+    return {'memory': np.full((2, 2), value, np.float32), 'mask': np.ones((2, 2), bool)}
+
+
+def test_exact_forecast_includes_native_dtype_mask_and_finiteness():
+    reference, arrays = artifact(), memory()
+    assert trial.compare(parent, diagnostics, reference, arrays, reference, arrays)['finite_exact'] is True
+    assert trial.compare(parent, diagnostics, reference, arrays, artifact('torch.bfloat16'), arrays)['finite_exact'] is False
+    nonfinite = memory(np.inf)
+    result = trial.compare(parent, diagnostics, reference, nonfinite, reference, nonfinite)
+    assert result['gate_memory_exact'] is True
+    assert result['finite_exact'] is False
+    changed = memory()
+    changed['mask'][0, 0] = False
+    assert trial.compare(parent, diagnostics, reference, arrays, reference, changed)['finite_exact'] is False
+
+
+def test_new_internal_equality_does_not_hide_changed_production_U(monkeypatch, tmp_path):
+    references = {route: {'name': 'parent_' + route, **artifact()} for route in trial.ROUTES}
+    strict = {route: {'name': 'strict_' + route, **artifact()} for route in trial.ROUTES}
+    saved = {value['name']: memory(1) for value in references.values()}
+    saved.update({value['name']: memory(2) for value in strict.values()})
+    fake_parent = SimpleNamespace(read_arrays=lambda out, ref: saved[ref['name']], compare_arrays=parent.compare_arrays)
+    bundle = {'artifacts': {'unmodified_' + route: value for route, value in references.items()}}
+    result = trial.replay(tmp_path, {'artifacts': strict}, fake_parent, diagnostics, tmp_path, bundle)
+    assert result['forecast_both_strict_heads_finite_exact_equal_strict_U'] is True
+    assert result['strict_U_production_reference_changed'] is True
+    assert result['each_strict_versus_14112_native']['U']['memory_error']['max_abs'] == 1
+
+
+def test_durable_pre_model_policy_must_match_receipt_and_compilation_contract():
+    receipt = {'policy_before': {'emulate_precision_casts': False, 'triton_use_pytorch_libdevice': False},
+        'policy_active': {'emulate_precision_casts': True, 'triton_use_pytorch_libdevice': False},
+        'controlled_settings': {'native_bf16_supported': True}, 'cache_environment': {}}
+    policy = {'before': receipt['policy_before'], 'active': receipt['policy_active'],
+        'scope': trial.protocol()['policy']['scope'], 'compilation': trial.protocol()['compilation'],
+        'controlled_settings': receipt['controlled_settings'], 'cache_environment': receipt['cache_environment']}
+    trial.validate_policy_audit(policy, receipt)
+    changed = copy.deepcopy(policy)
+    changed['compilation']['fullgraph'] = False
+    with pytest.raises(ValueError, match='pre-model precision policy audit'):
+        trial.validate_policy_audit(changed, receipt)
+    changed = copy.deepcopy(policy)
+    changed['active']['emulate_precision_casts'] = False
+    with pytest.raises(ValueError, match='pre-model precision policy audit'):
+        trial.validate_policy_audit(changed, receipt)
+
+
+@pytest.mark.parametrize('field', trial.CONTROLLED_SETTINGS)
+def test_every_recorded_controlled_setting_is_required_unchanged(field):
+    parent_settings = {'torch': 'version', 'cuda': 'cuda', 'device': 'device', 'capability': [12, 0],
+        'native_bf16_supported': True, 'float32_matmul_precision': 'high', 'matmul_allow_tf32': True,
+        'cudnn_allow_tf32': True, 'deterministic_algorithms_enabled': False}
+    trial.validate_controlled_settings(copy.deepcopy(parent_settings), parent_settings)
+    current = copy.deepcopy(parent_settings)
+    current[field] = 'changed'
+    with pytest.raises(ValueError, match='controlled runtime settings'):
+        trial.validate_controlled_settings(current, parent_settings)

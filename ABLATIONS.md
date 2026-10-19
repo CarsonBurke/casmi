@@ -5755,3 +5755,14 @@ independentCPUaudits pass bundle76f605ad...83e3b13. Scientificconnectorforecasts
 policy package, same savedinputs/initialparams, threeencodercalls/noinverse/census/fits,120/110s
 prospectivelyreviewed beforeadmission; reportnewUchanges, nolibdevice/castuniquecauseclaim.
 [Actual numerical result](docs/history/connector-zero-offset-diagnostic-2026-10-19.md#completed-numerical-result).
+
+### 2026-10-19: one cast-preserving compiler-policy intervention admitted
+
+MLQ14116 actually queued/zero attempts after two independent exactpacket/source/numerical reviews.
+Distinct120s/110sSIGKILL normalpriority0singleattempt/lease. Exactly3compilednativeBF16encoder
+entries on all7saved14112conditioninputs with byte/layout/initialparameterdigest equality; source
+checkpoint and9nonpolicysettings matched. No inverse/census/probes/fits/decoder/scientificscores.
+Explicitprocess-localemulate_precision_castsTrue; forecastexactbothheads==newU, archivedUchanges
+reportedseparately. Policyalsobundleslibdevice, oldeffectivesetting/kernelidentityunattested; no
+uniquecastcausalclaim oroldscorerrestoration. Root119CPUcontracts+Ruffpass; independent24each.
+[Prospective contract and frozen hashes](docs/history/connector-precision-policy-2026-10-19.md).

@@ -3,7 +3,7 @@
 Completed14112 reproduced the zero-offset memory mismatch with exact original features, and its
 probes failed own-route equivalence. Original14095 remains failed; its scientific forecasts are
 untested. This is one new, distinct compiler-policy intervention, not another fit or a reset of
-any consumed cap. No job for this policy test has yet been submitted.
+any consumed cap. Policy test **MLQ14116** actually returned queued with zero attempts.
 
 ## Prediction and complete controlled task
 
@@ -53,3 +53,19 @@ Independent native method and runtime reviewers approved this design/budget in p
 exact source/request/CPU qualification. Readiness: `data/tmp/connector_precision_readiness_20261019_v1/`;
 fresh execution: `data/tmp/connector_precision_execution_20261019_v1/`. Preserve original packets,
 untested forecasts and60 unrelated dirty hashes. No held/stopped/B1/paid/queue-policy action.
+
+## Exact source qualification
+
+Consumer `75198ba2a5863ab1b871a84785af3db526c270aaebaee4fddfb1ff833f8a8f12`;
+request `5b0d94a97c0fbfe89e8c5e55307aef4c39436c8819d184d49aadc43ebad6f20c`;
+launch spec `c3b2ea1639dac0ac1b69380f85df24f1f1fd610f96ab4d72ee78f19b0ad4774a`;
+launcher `fcd1095dd70d69b2eb22182e43ce19efce2838f29a7be5eee6570aef7a583c44`.
+Root119 focusedCPU contracts passed6.24s, Ruff clean. Exact parentCPU replay and saved7-input
+qualification passed without neural calls. Source-bound launcher/consumer authority composition
+passed; old/invalid IDs and authority reuse rejected. All60 unrelated original hashes match.
+Nine hardware/non-policy numerical settings must match14112 before the model calls. Their
+attestation and the active-policy witness are durable and bound to the final receipt/CPU audit.
+Exact frozen-packet method/runtime reviews independently approved admission;24CPU tests passed
+separately (3.20s/4.14s), including parentCPU replay and all7nativeinput contracts.
+ActualMLQ14116 returned queued/zeroattempts with120s scheduler/110s groupSIGKILL, priority0,
+max_attempts1/max_parallel_runs1. Actualjob handoff is in the fresh execution directory.

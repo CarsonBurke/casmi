@@ -74,11 +74,12 @@ finiteFP32/mask/dtypematch. Allthreeinstrumented routes change their ownfinals; 
 fails, so NOoriginalstage localized. Probedzerooffsets do not certify unchanged-route offsets.
 Root and both independent CPUaudits passed. No scientific fitting or tolerance relaxation.
 [Actual numerical diagnostic](history/connector-zero-offset-diagnostic-2026-10-19.md).
-Next qualified-design proposal: one process-local cast-preservingcompiler policy on exactsaved
+Distinct policy test MLQ14116 actually queued after exactsource/CPU and independent reviews:
+one process-local cast-preservingcompiler policy on exactsaved
 inputs and14112initialparameterdigests; threeunchangedencoder calls, noinverse/census/fit/decoder,
 120/110s standalone cap. Forecast exactnewU/headneutrality, separately reportnewUchanges; policy
-alsocoupleslibdevice, so no uniquepriorcause or originalscorer-restoration claim. Exactsource/CPU
-review beforeadmission; no flaggrid or automaticfollowuponfailure.
+alsocoupleslibdevice, so no uniquepriorcause or originalscorer-restoration claim.119CPUcontracts
+passed; independent24each. No flaggrid or automaticfollowuponfailure.
 [Prospective package intervention](history/connector-precision-policy-2026-10-19.md).
 [Protocol and source/cost qualification](history/spectral-connector-2026-10-19.md). Seven inspected
 misses remain descriptive, not checkpoint selection.
