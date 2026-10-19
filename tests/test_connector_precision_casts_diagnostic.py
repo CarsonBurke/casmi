@@ -1,6 +1,9 @@
 """CPU contracts and array arithmetic; no neural model execution."""
 import copy
 import importlib.util
+import json
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -125,8 +128,8 @@ def test_new_internal_equality_does_not_hide_changed_production_U(monkeypatch, t
 
 
 def test_durable_pre_model_policy_must_match_receipt_and_compilation_contract():
-    receipt = {'policy_before': {'emulate_precision_casts': False, 'triton_use_pytorch_libdevice': False},
-        'policy_active': {'emulate_precision_casts': True, 'triton_use_pytorch_libdevice': False},
+    receipt = {'policy_before': {'emulate_precision_casts': False, 'eager_numerics_use_pytorch_libdevice': False},
+        'policy_active': {'emulate_precision_casts': True, 'eager_numerics_use_pytorch_libdevice': False},
         'controlled_settings': {'native_bf16_supported': True}, 'cache_environment': {}}
     policy = {'before': receipt['policy_before'], 'active': receipt['policy_active'],
         'scope': trial.protocol()['policy']['scope'], 'compilation': trial.protocol()['compilation'],
@@ -152,3 +155,45 @@ def test_every_recorded_controlled_setting_is_required_unchanged(field):
     current[field] = 'changed'
     with pytest.raises(ValueError, match='controlled runtime settings'):
         trial.validate_controlled_settings(current, parent_settings)
+
+
+
+def test_real_installed_inductor_policy_API_without_CUDA_or_model_execution():
+    source = r"""
+import json
+import runpy
+import sys
+import torch
+import torch._inductor.config as config
+assert not torch.cuda.is_initialized()
+snapshot = runpy.run_path(sys.argv[1])["precision_policy_snapshot"]
+before = snapshot(config)
+assert before["eager_numerics_use_pytorch_libdevice"] == config.eager_numerics.use_pytorch_libdevice
+with config.patch({"emulate_precision_casts": True}):
+    active = snapshot(config)
+    assert active["emulate_precision_casts"] is True
+    assert not torch.cuda.is_initialized()
+after = snapshot(config)
+assert after == before
+assert not torch.cuda.is_initialized()
+print(json.dumps({"before": before, "active": active, "after": after, "CUDA_initialized": torch.cuda.is_initialized()}))
+"""
+    result = subprocess.run([sys.executable, '-B', '-c', source, trial.__file__],
+        check=True, capture_output=True, text=True, timeout=30)
+    observed = json.loads(result.stdout)
+    assert observed['active']['emulate_precision_casts'] is True
+    assert observed['before'] == observed['after']
+    assert observed['CUDA_initialized'] is False
+    assert set(observed['before']) == set(trial.protocol()['policy_snapshot_fields'])
+
+
+
+def test_legacy_wrong_namespace_witness_is_not_accepted_as_current_policy_evidence():
+    receipt = {'policy_before': {'emulate_precision_casts': False, 'triton_use_pytorch_libdevice': False},
+        'policy_active': {'emulate_precision_casts': True, 'triton_use_pytorch_libdevice': False},
+        'controlled_settings': {}, 'cache_environment': {}}
+    policy = {'before': receipt['policy_before'], 'active': receipt['policy_active'],
+        'scope': trial.protocol()['policy']['scope'], 'compilation': trial.protocol()['compilation'],
+        'controlled_settings': {}, 'cache_environment': {}}
+    with pytest.raises(ValueError, match='pre-model precision policy audit'):
+        trial.validate_policy_audit(policy, receipt)

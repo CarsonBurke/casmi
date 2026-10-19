@@ -37,6 +37,8 @@ def protocol():
     return {'schema': SCHEMA, 'parent': 'Completed14112 numerical diagnostic; failed14095 remains immutable',
         'inputs': 'Exactly all7 native condition_inputs arrays from14112, same64 train sanity queries; native bytes/dtype/shape/strides/storageoffset verified',
         'initialization': 'Original torch.manual_seed0; direct CPU constructor→CUDA then pooled CPU constructor→CUDA; copy direct state; both parameter digests MUST match14112; wrapper.trainingTrue/generator.eval/no_grad',
+        'policy_snapshot_fields': ['emulate_precision_casts', 'eager_numerics_use_pytorch_libdevice'],
+        'policy_snapshot_scope': 'Installed config metadata; eager_numerics.use_pytorch_libdevice is the explicit namespace field, not an attestation of generated kernels',
         'policy': {'emulate_precision_casts': True, 'scope': 'Per-process Inductor config.patch during compilation and all3calls; also changes libdevice policy, so no unique cast-elision causal claim'},
         'compilation': {'fullgraph': True, 'dynamic': True, 'backend': 'inductor', 'mode': 'default'},
         'precision': 'native CUDA BF16 autocast; no eager/CPU/alternate-precision fallback',
@@ -182,11 +184,22 @@ def compare(parent, diagnostics, first_artifact, first_arrays, second_artifact, 
     return value
 
 
+def precision_policy_snapshot(config):
+    """Read installed Inductor metadata without tensors, compilation or CUDA use."""
+    value = {'emulate_precision_casts': config.emulate_precision_casts,
+        'eager_numerics_use_pytorch_libdevice': config.eager_numerics.use_pytorch_libdevice}
+    if any(type(setting) is not bool for setting in value.values()):
+        raise ValueError('installed precision policy metadata must be boolean')
+    return value
+
+
 def validate_policy_audit(policy, receipt):
     expected = {'before': receipt['policy_before'], 'active': receipt['policy_active'],
         'scope': protocol()['policy']['scope'], 'compilation': protocol()['compilation'],
         'controlled_settings': receipt['controlled_settings'], 'cache_environment': receipt['cache_environment']}
-    if policy != expected or policy['active'].get('emulate_precision_casts') is not True:
+    fields = set(protocol()['policy_snapshot_fields'])
+    if (policy != expected or any(set(policy[name]) != fields for name in ('before', 'active'))
+            or policy['active'].get('emulate_precision_casts') is not True):
         raise ValueError('durable pre-model precision policy audit differs')
 
 
@@ -272,12 +285,10 @@ def execute(args):
         'deterministic_algorithms_enabled': torch.are_deterministic_algorithms_enabled()}
     validate_controlled_settings(settings, parent_bundle['receipt']['reproduction_settings'])
     cache_environment = {name: os.environ.get(name) for name in CACHE_ENVIRONMENT}
-    before = {'emulate_precision_casts': inductor_config.emulate_precision_casts,
-        'triton_use_pytorch_libdevice': inductor_config.triton.use_pytorch_libdevice}
+    before = precision_policy_snapshot(inductor_config)
     artifacts, calls = {}, []
     with inductor_config.patch({'emulate_precision_casts': True}):
-        active = {'emulate_precision_casts': inductor_config.emulate_precision_casts,
-            'triton_use_pytorch_libdevice': inductor_config.triton.use_pytorch_libdevice}
+        active = precision_policy_snapshot(inductor_config)
         if active['emulate_precision_casts'] is not True:
             raise ValueError('strict process precision policy not active before lazy compilation')
         original.publish(args.out / 'active-policy-before-model.json', {'before': before, 'active': active,

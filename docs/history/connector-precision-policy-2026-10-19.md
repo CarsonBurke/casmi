@@ -3,7 +3,8 @@
 Completed14112 reproduced the zero-offset memory mismatch with exact original features, and its
 probes failed own-route equivalence. Original14095 remains failed; its scientific forecasts are
 untested. This is one new, distinct compiler-policy intervention, not another fit or a reset of
-any consumed cap. Policy test **MLQ14116** actually returned queued with zero attempts.
+any consumed cap. Policy test **MLQ14116/attempt11285** failed before policy application or
+encoder calls, exit1 in8.093s. The prospective record and initial admission below remain historical.
 
 ## Prediction and complete controlled task
 
@@ -69,3 +70,42 @@ Exact frozen-packet method/runtime reviews independently approved admission;24CP
 separately (3.20s/4.14s), including parentCPU replay and all7nativeinput contracts.
 ActualMLQ14116 returned queued/zeroattempts with120s scheduler/110s groupSIGKILL, priority0,
 max_attempts1/max_parallel_runs1. Actualjob handoff is in the fresh execution directory.
+
+## Actual failure: no policy outcome
+
+MLQ14116/attempt11285 exited1 once after8.093s. Parent14112 frozen CPU replay and all7saved
+native input contracts passed; parent admission was durable at1.074907s. Initial parameter digests
+matched, condition inputs were restored and hardware/non-policy settings checked. Before applying
+the policy or constructing/calling compiled encoders, the before-policy audit accessed nonexistent
+`torch._inductor.config.triton.use_pytorch_libdevice` and raisedAttributeError. No strict encoder
+outputs, active-policy witness or policy bundle were produced. The remaining outputs are only
+parent-admission, initial-parameter audit and restored-input arrays.
+
+The installed config places this setting under `eager_numerics` (classline3133/property3153). Root
+and both independent reviews missed the enclosing namespace while reading the correct explanatory
+comment; mocked receipt tests repeated that assumption. This is an avoidable API admission defect,
+not falsification or success of the policy-neutrality forecast. That forecast remains UNTESTED.
+The previously completed14112 mismatch and failed probe-localization result remain valid.
+
+Source-only correction now uses one `precision_policy_snapshot(config)` helper for both before
+and active reads, with `config.eager_numerics.use_pytorch_libdevice`. The witness field names and
+boolean types are explicit; old wrong-namespace witness keys are rejected, not accepted via a
+compatibility fallback. A real installed-API contract in an isolated `python -B` subprocess verifies
+getters, patch activation/restoration and CUDA staying uninitialized, without creating tensors,
+models or compiled calls. This covers the external API boundary that the arithmetic mocks missed.
+
+Editable corrected consumer SHA
+`4f173a8a7dc3ed09547c3880e77245b28af5f009181671e60ffb5ab47feb0421`; frozen executed75198
+consumer/request/authority/receipts remain unchanged. Both independent source reviews approved
+the correction and separately passed26CPU tests (3.43s/3.69s), including that real API contract.
+Root121 focusedCPU tests passed12.85s and Ruff clean.
+No new model execution follows from the correction. The120/110s attempt is consumed and closed;
+no retry, reset, tolerance relaxation or configuration grid. Terminal receipt/stdout/stderr and
+failure-accounting JSON are preserved under the execution directory.
+
+Across the two distinct diagnostics14112/14116, actual scheduler time is203.851+8.093=211.944s
+against separately frozen300+120s allocations. This accounting does not reopen original14095.
+The remaining numerical prerequisite is exact compiled zero-offset neutrality: current unmodified
+routes disagree, instrumented probes cannot localize the original difference, and the proposed
+policy intervention has not reached encoder execution. No fitting, scientific gate result, old
+scorer restoration or deployment conclusion is supported. No further model job is queued.
