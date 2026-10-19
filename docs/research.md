@@ -67,7 +67,12 @@ compiled route difference is undiagnosed because mismatch telemetry was absent. 
 mask/finite/dtype/magnitude diagnostics now precede the unchanged gate in editable source, with
 73CPU tests and no extra neural pass; this diagnostic version has not run. Do not select a tolerance or
 retry this closed trial. Actual aggregateCPU+model172.298s; original caps and failure accounting
-remain closed. No replacement model job submitted.
+remain closed. A distinct numerical prerequisite MLQ14112 actually queued after independent
+source/numerical/runtime review: exactsame64 sanityinputs, unchanged routes then instrumented
+probes, no fitting/decoder/scientific scores; separate300s/290s one-attempt cap. Allfouroriginal
+featurehashes and ownprobeequivalence condition interpretation; no tolerance relaxation or oldcap
+reuse.95CPU contracts passed.
+[Prospective numerical diagnostic](history/connector-zero-offset-diagnostic-2026-10-19.md).
 [Protocol and source/cost qualification](history/spectral-connector-2026-10-19.md). Seven inspected
 misses remain descriptive, not checkpoint selection.
 User explicitly reopened promising subsequent scientific work with prospective prediction,

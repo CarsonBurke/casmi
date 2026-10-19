@@ -5730,3 +5730,14 @@ route discrepancy; cause unresolved. Mechanism/practical forecasts remain UNTEST
 CPU14094+model14095 actual172.298s, original caps300+1500=1800s unchanged; no retry/reset/downsize.
 Next source-only work adds durable diagnostics before the unchanged gate. Original packets/results
 preserved; no new model job. [Terminal receipt and limitations](docs/history/spectral-connector-2026-10-19.md#actual-terminal-failure-and-interpretation).
+
+### 2026-10-19: distinct compiled zero-offset numerical diagnostic admitted
+
+MLQ14112 actually returned queued/zero attempts after two independent exact-source numerical/runtime
+reviews. Separate300s normal-priority one-attempt/one-lease budget, GNUgroupSIGKILL290s; no reuse
+of failed14095 allowance. Exactsame64 firstTRAINsanityinputs, oneinverse export plus three unchanged
+encoder routes and three instrumented probes. These are seven explicit compiled entry calls, with
+internalcapture/compilework chargedcap. No fitting/backward/decoder/scientific scores. Allfourold
+feature hashes, native mask/dtype/finite/magnitudes, probe-induced changes, packedbytes and
+initialization digests are bound/replayable.95CPU contracts pass; independent22 pass each.
+[Prospective falsifiers, exact source and interpretation cells](docs/history/connector-zero-offset-diagnostic-2026-10-19.md).
