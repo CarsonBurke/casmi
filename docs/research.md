@@ -6,6 +6,17 @@ Dated protocols and the [October 14 ledger](history/task-ledger-2026-10-14.md) r
 not live execution instructions. The goal remains useful candidate support and final CASMI MRR,
 including C3, rather than completing a publication packet or maximizing an intermediate metric.
 
+## Current priorities, October 22
+
+The [integrated plan](history/integrated-plan-2026-10-22.md) supersedes the priority tables and
+"next" statements below; sections underneath remain the evidence they were written as.
+P1 W2 candidate bag (mined8x on the guided chain, ± env prior) in the frozen W1 tree under a
+preregistered posterior-judge gate; P0 bring the W1 production source P2/P3 need into main with parity
+checks; P2 exposure-versus-rival test for isomer discrimination; P3 repair seeded from W1's own top
+candidates. P4, library-presence explained-away evidence, was tested on saved outputs and mostly
+refuted. Generator likelihood/connector work is closed.
+Deadline 2026-12-14; nothing has been submitted since W1 (0.484) on October 8.
+
 ## Consolidated ownership and source locations, October 16
 
 Main is the active integration branch. The additive consolidation retains the original main

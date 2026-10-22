@@ -5835,3 +5835,13 @@ likelihood gains.64 donor pairs/32formula groups are dependent; no population/MR
 of peak information claim. Decision: do not adopt either head or continue this unchanged recipe.
 Bundle3a58c57c...df46d6; all60 protected dirty hashes unchanged. No further model job.
 [Full results, source/compute receipts, contrary cases and decision](docs/history/policy-spectral-connector-execution-2026-10-20.md#completed-comparison-and-decision).
+
+
+### October22: library-presence explained-away check on W1 (CPU, saved outputs)
+
+W1 single stage-2 fit, guided pool, unweighted: 2,235 truth-present queries, 919 lose the truth from
+rank 1. In 273 the top wrong candidate has library spectra and the truth does not. Those rivals'
+`lib_sim_max` median 0.79 (IQR 0.64–0.90) against 0.82 for library-present truths; 26 fall below the
+truths' 10th percentile (0.47). The rivals' library spectra genuinely resemble the query, so an
+"explained-away" library feature can reach about 26 queries. Not pursued. Script and pairs:
+`data/tmp/p4_library_20261022/`. [Plan](docs/history/integrated-plan-2026-10-22.md#p4-library-presence-explained-away-evidence-tested-mostly-refuted).
