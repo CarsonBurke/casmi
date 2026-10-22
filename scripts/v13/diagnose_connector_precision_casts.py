@@ -39,7 +39,7 @@ def protocol():
         'initialization': 'Original torch.manual_seed0; direct CPU constructor→CUDA then pooled CPU constructor→CUDA; copy direct state; both parameter digests MUST match14112; wrapper.trainingTrue/generator.eval/no_grad',
         'policy_snapshot_fields': ['emulate_precision_casts', 'eager_numerics_use_pytorch_libdevice'],
         'policy_snapshot_scope': 'Installed config metadata; eager_numerics.use_pytorch_libdevice is the explicit namespace field, not an attestation of generated kernels',
-        'policy': {'emulate_precision_casts': True, 'scope': 'Per-process Inductor config.patch during compilation and all3calls; also changes libdevice policy, so no unique cast-elision causal claim'},
+        'policy': {'emulate_precision_casts': True, 'scope': 'Per-process Inductor config.patch during compilation and all3calls; also changes libdevice and floating-point fusion policy, so no unique cast-elision causal claim'},
         'compilation': {'fullgraph': True, 'dynamic': True, 'backend': 'inductor', 'mode': 'default'},
         'precision': 'native CUDA BF16 autocast; no eager/CPU/alternate-precision fallback',
         'controlled_settings': list(CONTROLLED_SETTINGS),
@@ -89,7 +89,7 @@ def fresh():
 
 
 def validate_authority(authority, args):
-    if type(args.queued_job_id) is not int or args.queued_job_id <= 0 or args.queued_job_id in (13934, 14081, 14085, 14094, 14095, 14112):
+    if type(args.queued_job_id) is not int or args.queued_job_id <= 0 or args.queued_job_id in (13934, 14081, 14085, 14094, 14095, 14112, 14116):
         raise ValueError('distinct actual new precision diagnostic job required')
     expected = {'execution_request_file_sha256': args.request_sha256, 'plan_file_sha256': PLAN_SHA,
         'consumer_sha256': sha(Path(__file__)), 'queued_job_id': args.queued_job_id,
@@ -191,6 +191,26 @@ def precision_policy_snapshot(config):
     if any(type(setting) is not bool for setting in value.values()):
         raise ValueError('installed precision policy metadata must be boolean')
     return value
+
+
+def qualify(args):
+    """Exercise actual frozen entrypoint admission and installed API without a model."""
+    preflight(args)
+    import torch
+    import torch._inductor.config as config
+
+    if torch.cuda.is_initialized():
+        raise ValueError('CPU qualification must not initialize CUDA')
+    before = precision_policy_snapshot(config)
+    with config.patch({'emulate_precision_casts': True}):
+        active = precision_policy_snapshot(config)
+        if active['emulate_precision_casts'] is not True:
+            raise ValueError('installed policy patch failed')
+    if precision_policy_snapshot(config) != before or torch.cuda.is_initialized():
+        raise ValueError('installed policy restoration/no-CUDA contract failed')
+    print(json.dumps({'status': 'CPU_actual_entrypoint_qualification_passed',
+        'before': before, 'active': active, 'CUDA_initialized': False,
+        'model_calls': 0, 'request_sha256': args.request_sha256}), flush=True)
 
 
 def validate_policy_audit(policy, receipt):
@@ -378,14 +398,19 @@ def main():
     parser.add_argument('--authorization-file', type=Path)
     parser.add_argument('--queued-job-id', type=int)
     parser.add_argument('--execution-authorized', action='store_true')
-    parser.add_argument('--audit-only', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--audit-only', action='store_true')
+    mode.add_argument('--qualify-only', action='store_true')
     args = parser.parse_args()
     if args.audit_only:
         audit(args)
     else:
         if args.authorization_file is None:
             parser.error('--authorization-file required')
-        execute(args)
+        if args.qualify_only:
+            qualify(args)
+        else:
+            execute(args)
 
 
 if __name__ == '__main__':

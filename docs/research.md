@@ -51,7 +51,7 @@ specificity, not reliable reconstruction, spectrum sufficiency or deployment upl
 weak pairs and q18's failed primary gate remain. Strict regenerated-C sanity passed; numerical
 full/factorized/cached parity remains indeterminate. Independent actual-result audits passed.
 [D protocol, source bindings, per-query results and limitations](history/condition-specificity-2026-10-19.md).
-Next scientific test is implemented and CPU-qualified: frozen inverse/generator, direct spectral-token
+Original connector preparation was implemented and CPU-qualified: frozen inverse/generator, direct spectral-token
 connector versus parameter-matched pooled final-global-state connector. BOTH retain normalized U and
 final global condition state after inverse LayerNorm, before projection/unit normalization; this tests
 incremental localized-state access. MLQ14094/attempt11263 passed once72.891s,1408 targets,68040 end
@@ -85,6 +85,29 @@ No scientific fitting or old-scorer/deployment conclusion follows.
 [Prospective package intervention](history/connector-precision-policy-2026-10-19.md).
 [Protocol and source/cost qualification](history/spectral-connector-2026-10-19.md). Seven inspected
 misses remain descriptive, not checkpoint selection.
+**Completed policy result:** MLQ14179/11346 succeeded once23.695s under original120/110s cap.
+Actual frozen CPU replay, recursive parent/source/native-byte audit and independent raw arrays pass:
+U/direct/pooled native memories and masks are exactly equal and finite on all64 saved inputs.
+PolicyU changes all163840 archivedU values (maxabs.08498168/RMS.01143429), so the result establishes
+within-policy neutrality, not original-scorer restoration or unique compiler-cause localization.
+No decoder, backward, fitting or MRR outcome. Original14095/14112/14116 remain closed.
+[Actual result and independent evidence](history/compiled-memory-contract-2026-10-19.md#completed-result-independently-audited-october-20).
+**Completed scientific contrast:** MLQ14220/11380 succeeded once374.251s under new900/890s cap.
+All22 original-policy inverse hashes, exact64 policy memories and both actual first-gradient
+admissions passed before updates; frozen generator digests unchanged. Full384updates/68040scores
+completed; both arms selectedepoch4. Root and independent numerical/method CPU result audits pass.
+Evaluation128Enveda180/timsTOF direct−pooled mean+.058571nat,67/128positive; genuine−swap+.332088:
+all three mechanism thresholds fail. Practical direct−U−1.581143nat,6rescues/9losses also fails;
+pooled−U−1.639714,8rescues/12losses. Pooled swap scores exactly invariant. All held roles fail both
+gates. Truth rawNLL improves, but strongest wrong support rises more than truth support; target
+likelihood gains did not yield fixed-rival discrimination.64donor pairs/32formula groups dependent.
+**Decision:** do not adopt either head or continue this unchanged likelihood-training recipe.
+This recipe failure does not prove absence of useful peak information or a universal objective flaw.
+Any discrimination-aligned revisit needs a distinct prospectively controlled design; no further job.
+All60 protected original dirty hashes match. Original failed gates/caps remain closed.
+[Protocol](history/policy-spectral-connector-2026-10-20.md),
+[actual evidence, contrary cases and interpretation](history/policy-spectral-connector-execution-2026-10-20.md#completed-comparison-and-decision).
+
 User explicitly reopened promising subsequent scientific work with prospective prediction,
 falsifiers, source/data bindings, proportionate finite budgets and independent review; ordinary
 iteration needs no further root permission. Current trial cap/failure accounting is final.

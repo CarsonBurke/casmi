@@ -44,7 +44,7 @@ def test_single_fixed_policy_and_three_entries_without_inverse_or_fit():
     assert protocol['budget']['external_group_guard_seconds'] == 110
 
 
-@pytest.mark.parametrize('job', [13934, 14081, 14085, 14094, 14095, 14112, True, 0])
+@pytest.mark.parametrize('job', [13934, 14081, 14085, 14094, 14095, 14112, 14116, True, 0])
 def test_existing_trials_cannot_authorize_precision_intervention(job):
     args, value = auth(job)
     with pytest.raises(ValueError, match='distinct actual new'):
@@ -197,3 +197,31 @@ def test_legacy_wrong_namespace_witness_is_not_accepted_as_current_policy_eviden
         'controlled_settings': {}, 'cache_environment': {}}
     with pytest.raises(ValueError, match='pre-model precision policy audit'):
         trial.validate_policy_audit(policy, receipt)
+
+
+def test_actual_consumer_CLI_qualifies_parent_sources_and_installed_API_without_model(tmp_path):
+    packet = tmp_path / 'packet'
+    packet.mkdir()
+    consumer = packet / 'consumer.py'
+    consumer.write_bytes(Path(trial.__file__).read_bytes())
+    request = json.loads((ROOT / 'data/tmp/connector_precision_readiness_20261019_v1/request.json').read_bytes())
+    request['protocol'] = trial.protocol()
+    request['sources']['consumer'] = {'path': str(consumer), 'sha256': trial.sha(consumer)}
+    request_path = packet / 'request.json'
+    request_path.write_text(json.dumps(request))
+    args, authority = auth()
+    authority['execution_request_file_sha256'] = trial.sha(request_path)
+    authority_path = packet / 'synthetic-authority-NOT-A-JOB.json'
+    authority_path.write_text(json.dumps(authority))
+    output = tmp_path / 'unused-output'
+    command = [sys.executable, '-B', str(consumer), '--source-root', str(ROOT),
+        '--request', str(request_path), '--request-sha256', trial.sha(request_path),
+        '--authorization-file', str(authority_path), '--queued-job-id', str(args.queued_job_id),
+        '--out', str(output), '--execution-authorized', '--qualify-only']
+    result = subprocess.run(command, check=True, capture_output=True, text=True, timeout=30)
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    assert records[0]['status'] == 'CPU_diagnostic_replay_passed'
+    assert records[-1]['status'] == 'CPU_actual_entrypoint_qualification_passed'
+    assert records[-1]['CUDA_initialized'] is False
+    assert records[-1]['model_calls'] == 0
+    assert not output.exists()
