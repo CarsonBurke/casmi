@@ -3,6 +3,17 @@
 Verified 2026-10-09: main interfaces, v3_frag/forward-v2 configs, W1 staged manifest. Storage is Parquet
 plus packed NumPy arrays; batches are tensor dictionaries. Code/configs define exact layouts.
 
+Experimental interfaces outside W1: [raw decoding](../src/casmi/denovo/sample.py) preserves sampled
+sequences and archived completed beam hypotheses before chemistry/metric selection;
+[fixed-context diagnostics](../src/casmi/denovo/condition_factorial.py) bind development identities,
+selection boundaries and source-matched CUDA certificates. The
+[directional posterior](../src/casmi/denovo/posterior.py) is an untrained, normalized multimodal
+proposal prototype, not independent spectral evidence. The
+[FCP transfer bridge](../src/casmi/forward/transfer.py) and [packet coordinator](../scripts/fcp/transfer.py)
+are templates: the coordinator copies them into a frozen `executor/` (the bridge becomes
+`peak_export.py`), and jobs plus the committed `quick_*`/`run_transfer_followup.py` scripts load those
+copies. Exports and bounded readout/ranker contrasts completed; see [research](research.md).
+
 ## Identities and observations
 
 | Field | Contract |
@@ -68,6 +79,20 @@ masked; cross CE over owner/decoy slots. v3_frag uses 15 same-formula decoys, cr
 [Scoring](../src/casmi/inverse/score.py): inv = scaled embedding dot product; xe = cross logit;
 joint = inv+xe. Output each mean/max across spectra; joint_max = max of pairwise sums.
 Graph scoring requires known adducts even though the spectrum tower has an unknown-adduct embedding.
+
+Frozen-state acquisition extraction defaults to a persistent `JointScoringContext`, one CPU chunk
+of lookahead, cached acquisition metadata and bounded durable CSR commits. Compiled BF16 scoring
+retains FP32 scores/metadata and FP16 exported cross states. The reviewed October13 execution
+matched all six old/new exports on two real chunks, then194,814 committed pairs exactly; this
+promotes execution efficiency, not a learned scoring architecture. The
+[cost protocol](../configs/inverse_architecture/acquisition_cost_protocol.json) passed (train ratio
+0.9544, evaluation 1.0778). Learned readout v2 then stopped for decision value: no fixed-list gain
+beyond calibration, a ≈−268 set-output offset that makes rankings precision-sensitive, and fit
+variance above the detectable effect ([redesign](history/acquisition-readout-redesign-2026-10-14.md)).
+Packed fragment alternatives store `x_alt_mask` as uint8 bit masks
+([atom_masks](../src/casmi/inverse/atom_masks.py)); they are opt-in (`fragment_alternatives > 0`) and
+their tested recipe is stopped. Inverse training defers eval CUDA-graph capture until the train graph
+exists, so early evaluation never allocates a second private pool. [Run record](../ABLATIONS.md).
 
 ## 5. Forward model: can this structure produce these peaks?
 
@@ -153,3 +178,21 @@ Use staged source+manifest for reproduction; live worktree code can differ.
 
 These are outside the selected W1 manifest. Main/worktrees differ in metric/collation/audit changes;
 bind checkout, cache and configuration together. [Future shared actions](shared-actions-plan.md).
+
+## Generator interfaces after the B1 stop
+
+[Measured supervision](../src/casmi/denovo/measured.py) verifies competition raw-row/library/structure
+lineage and excludes inverse heldouts, metric-equivalent queries/recent identities and global generator
+exclusions before exact paired embedding preparation; the alignment export/marginal runners import it.
+[Alignment](../src/casmi/denovo/alignment.py) learns a normalized deterministic residual (A with
+formula input, matched F formula-only control); [trainer](../src/casmi/denovo/train_alignment.py) uses
+identity-uniform acquisition aggregation, compiled BF16, EMA/resume and swap controls. Twelve-epoch
+A/F fits completed with a strong held-out latent gain; decoded truth support did not improve on NEW24
+([research](research.md)). Development identities remain exposed to the frozen inverse initializer.
+
+[Comparison](../src/casmi/denovo/comparison.py) preserves failures/raw multiplicity, separate native
+full-InChI and harmonized metric-key frequency, exact-formula admission, provenance and paired query
+readouts. [DiffMS inputs](../src/casmi/denovo/diffms_inputs.py) build formula-only heavy-atom graphs
+with empty edges for a pinned isolated runtime; truth graphs/fingerprints cannot enter this interface.
+[Protocol](history/generator-comparison-protocol-2026-10-12.md). Training-data scope is self-declared,
+not enforced; upstream runtime parity, allowed-data retraining and common scoring remain unbuilt.
