@@ -31,6 +31,7 @@ from casmi.data.domains import DOMAINS
 from casmi.forward.model import ForwardConfig
 from casmi.forward.model import MoleculeEncoder as GraphEncoder
 from casmi.inverse.annotate import A_ERR, A_KIND, A_MATCHED, A_MATCHES, N_ELEMENTS
+from casmi.inverse.atom_masks import unpack_atom_masks
 from casmi.inverse.fragments import MAX_CUTS, N_FRAGMENT_CODES, N_FRAGMENT_STATS
 from casmi.molgraph import MAX_ATOMS
 from casmi.spectra import LIB_INDEX, LIBS
@@ -368,7 +369,8 @@ class CrossHead(nn.Module):
         assert (alternatives is None) == (self.cfg_alternatives == 0)
         if alternatives is not None:
             # One pooled state per explanation, not peak x explanation copies of atom values.
-            inside = F.pad(alternatives["atoms"], (1, 0)) & kv_valid[:, None]
+            atoms = unpack_atom_masks(alternatives["mask"])[..., :kv.shape[1] - 1]
+            inside = F.pad(atoms, (1, 0)) & kv_valid[:, None]
             atom_valid = kv_valid.clone()
             atom_valid[:, 0] = False
             rest = atom_valid[:, None] & ~inside & inside.any(-1, keepdim=True)
@@ -441,7 +443,7 @@ class InverseModel(nn.Module):
             alternatives = None
             if self.cfg.fragment_alternatives:
                 alternatives = {k: batch[f"x_alt_{k}"].flatten(0, 1)
-                                for k in ("query", "code", "error", "atoms")}
+                                for k in ("query", "code", "error", "mask")}
             logits = self.cross(x, x_valid, states[: S * C], valid[: S * C],
                                 None if atoms is None else atoms.flatten(0, 1), alternatives)
             out["cross"] = logits.view(S, C)

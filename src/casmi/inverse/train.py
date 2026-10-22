@@ -784,7 +784,10 @@ def main(argv: list[str] | None = None) -> None:
     loss_fn = torch.compile(partial(contrastive_loss, cross_weight=cfg.cross_weight), dynamic=False)
     names = stats_names(cross)
     train_step = ContrastiveStep(model, fwd, loss_fn, opts, ema, batch, len(names))
-    eval_forward = GraphedForward(model, fwd, batch, torch.bfloat16, pool=train_step.graph_pool)
+    # A resumed session may evaluate before its three train warmups finish.
+    # Keep evaluation eager until it can share the training graph's pool.
+    eval_forward = GraphedForward(model, fwd, batch, torch.bfloat16, pool=train_step.graph_pool,
+                                 capture_ready=lambda: train_step.graph is not None)
     writer = SummaryWriter(run / "tb")
     if step == 0:
         writer.add_text("config", f"```\n{json.dumps(asdict(cfg) | {'shape': asdict(shape)}, indent=2)}\n```")

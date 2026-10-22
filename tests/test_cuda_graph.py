@@ -1,10 +1,54 @@
-"""Cross-stream input transfer correctness after caching-allocator reuse."""
+"""CUDA graph dispatch and cross-stream input transfer correctness."""
 import numpy as np
 import pytest
 import torch
 
 from casmi.batchbuf import layout, views
 from casmi.cuda_graph import StaticBatch
+
+
+@pytest.mark.parametrize('deferred', [False, True])
+def test_capture_waits_for_dependency_without_adding_or_skipping_calls(monkeypatch, deferred):
+    """An early evaluation must not create its own pool before training captures.
+
+    Dispatch is tested with fake streams/graphs and an integer body, without a
+    model forward or any CUDA operation. The default eager/capture schedule is
+    covered as well as a pool that becomes available after several calls.
+    """
+    from types import SimpleNamespace
+
+    import casmi.cuda_graph as graphs
+
+    events, bodies, loaded = [], [], []
+    ready = False
+    shared_pool = object()
+    monkeypatch.setattr(torch.cuda, 'Stream', lambda: object())
+    monkeypatch.setattr(graphs, 'eager', lambda fn, stream: (events.append('eager'), fn()))
+
+    def capture(fn, pool):
+        events.append(('capture', pool))
+        return SimpleNamespace(replay=fn)
+
+    monkeypatch.setattr(graphs, 'capture', capture)
+
+    class Step(graphs.GraphedStep):
+        def _body(self):
+            bodies.append(loaded[-1])
+
+    options = {'capture_ready': lambda: ready} if deferred else {}
+    step = Step(SimpleNamespace(load=loaded.append), warmup=1,
+                pool=lambda: shared_pool if ready else None, **options)
+    for item in range(3):
+        step(item)
+    assert events == (['eager'] * 3 if deferred else ['eager', ('capture', None)])
+    assert bodies == [0, 1, 2]
+    ready = True
+    step(3)
+    step(4)
+    assert bodies == [0, 1, 2, 3, 4]
+    assert step.calls == 5
+    if deferred:
+        assert events == ['eager'] * 3 + [('capture', shared_pool)]
 
 
 class ByteShape:

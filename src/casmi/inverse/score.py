@@ -23,6 +23,7 @@ from tqdm import tqdm
 
 from casmi.device import amp_dtype
 from casmi.inverse.annotate import N_ANN, annotate_keys, formula_counts, ion_deltas
+from casmi.inverse.atom_masks import pack_atom_masks
 from casmi.inverse.data import (
     FingerprintStore,
     InverseShape,
@@ -39,7 +40,6 @@ from casmi.inverse.fragments import (
     alternatives,
     match_fragments,
     molecule_fragments,
-    unpack_atoms,
 )
 from casmi.inverse.model import TOWER_TOKENS, InverseConfig, InverseModel, fragment_atoms
 from casmi.molgraph import GraphStore, graph_cache
@@ -247,7 +247,7 @@ class JointBlocks(Dataset):
             if self.fragment_alternatives:
                 alt = alternatives(frags, cand_mol[pair_cand], pair_spec, self.query_mz, self.query_n,
                                    self.spec_deltas, self.fragment_alternatives)
-                alt["atoms"] = unpack_atoms(alt.pop("mask"))
+                alt["mask"] = pack_atom_masks(alt["mask"])
                 item["alternatives"] = {k: torch.from_numpy(v) for k, v in alt.items()}
         return item
 

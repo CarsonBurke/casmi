@@ -78,6 +78,7 @@ def test_missing_fragment_graph_and_unknown_ion_are_empty():
 def test_collation_packs_each_molecule_slot_and_padding():
     from test_inverse import SMILES, ToySpectra, plant_fragment_ions, slot_formulas
 
+    from casmi.inverse.atom_masks import unpack_atom_masks
     from casmi.inverse.data import InverseShape, MolBatch, collate_fingerprints
     from casmi.inverse.model import fingerprint
     from casmi.molgraph import GraphStore, encode
@@ -98,12 +99,13 @@ def test_collation_packs_each_molecule_slot_and_padding():
     assert v["x_alt_count"][0, 0].sum() > 0
     assert np.all(v["x_alt_query"][0, 2] == -1)
     assert not v["x_alt_count"][0, 2].any()
+    memberships = unpack_atom_masks(torch.from_numpy(v["x_alt_mask"])).numpy()
     for slot in slots:
         for q in range(9):
             owners = v["x_alt_query"][0, slot] == q
             assert owners.sum() <= v["x_alt_count"][0, slot, q]
             if v["x_alt_count"][0, slot].sum() <= 32:
-                union = np.any(v["x_alt_atoms"][0, slot, owners], axis=0)
+                union = np.any(memberships[0, slot, owners], axis=0)
                 assert np.array_equal(union, v["x_fatoms"][0, slot, q])
 
 
@@ -122,11 +124,19 @@ def test_alternative_head_permutations_masks_gradients_and_compile():
     alt = {"query": torch.tensor([[0, 1, 1, 2, -1, -1, -1, -1]] * 2, device=device),
            "code": torch.tensor([[1, 2, 3, 4, 0, 0, 0, 0]] * 2, device=device),
            "error": torch.randn(2, 8, device=device),
-           "atoms": torch.zeros(2, 8, 5, dtype=torch.bool, device=device)}
-    alt["atoms"][:, :4, :2] = True
-    alt["atoms"][:, 0] = True  # whole molecule: complement must be exactly empty in BF16 too
-    alt["atoms"][:, 2, :2] = False
-    alt["atoms"][:, 2, 2:4] = True
+           "mask": torch.zeros(2, 8, 1, dtype=torch.uint8, device=device)}
+    atoms = torch.zeros(2, 8, 5, dtype=torch.bool, device=device)
+    atoms[:, :4, :2] = True
+    atoms[:, 0] = True  # whole molecule: complement must be exactly empty in BF16 too
+    atoms[:, 2, :2] = False
+    atoms[:, 2, 2:4] = True
+
+    def packed(members):
+        padded = torch.nn.functional.pad(members, (0, (-members.shape[-1]) % 8)).to(torch.uint8)
+        shifts = torch.arange(8, device=device, dtype=torch.uint8)
+        return (padded.unflatten(-1, (-1, 8)) << shifts).sum(-1, dtype=torch.uint8)
+
+    alt["mask"] = packed(atoms)
     union = torch.zeros(2, 4, 5, dtype=torch.bool, device=device)
 
     def call(states, evidence):
@@ -141,11 +151,11 @@ def test_alternative_head_permutations_masks_gradients_and_compile():
     order = torch.tensor([3, 2, 0, 7, 4, 1, 5, 6], device=device)
     assert torch.allclose(expected, call(kv, {k: v[:, order] for k, v in alt.items()}), atol=.002, rtol=.002)
     atom_order = torch.tensor([3, 0, 4, 1, 2], device=device)
-    permuted = alt | {"atoms": alt["atoms"][:, :, atom_order]}
+    permuted = alt | {"mask": packed(atoms[:, :, atom_order])}
     kv_order = torch.cat([torch.zeros(1, device=device, dtype=torch.long), atom_order + 1])
     assert torch.allclose(expected, call(kv[:, kv_order], permuted), atol=.002, rtol=.002)
     dirty = {k: v.clone() for k, v in alt.items()}
-    dirty["atoms"][:, 4:] = True
+    dirty["mask"][:, 4:] = 255
     dirty["code"][:, 4:] = 7
     dirty["error"][:, 4:] = 1e3
     assert torch.equal(expected, call(kv, dirty))

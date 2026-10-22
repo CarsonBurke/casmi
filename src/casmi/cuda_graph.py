@@ -96,10 +96,14 @@ class StaticBatch:
 class GraphedStep:
     """`_body` on a batch buffer: `warmup` eager calls, then one capture (into `pool()`), then replays.
     Subclasses define `_body`, which reads `self.batch.views` and writes static outputs, and may
-    define `_prepare`, run before every uncaptured call."""
+    define `_prepare`, run before every uncaptured call. `capture_ready` can defer
+    capture until a shared-pool owner exists; deferred calls remain eager and
+    still execute the body exactly once."""
 
-    def __init__(self, batch: StaticBatch, warmup: int, pool: Callable[[], tuple | None] = lambda: None):
+    def __init__(self, batch: StaticBatch, warmup: int, pool: Callable[[], tuple | None] = lambda: None,
+                 *, capture_ready: Callable[[], bool] = lambda: True):
         self.batch, self.warmup, self.pool = batch, warmup, pool
+        self.capture_ready = capture_ready
         self.graph, self.calls = None, 0
         self.side = torch.cuda.Stream()
 
@@ -115,7 +119,7 @@ class GraphedStep:
             self.graph.replay()
         else:
             self._prepare()
-            if self.calls < self.warmup:
+            if self.calls < self.warmup or not self.capture_ready():
                 eager(self._body, self.side)
             else:
                 self.graph = capture(self._body, self.pool())
@@ -132,8 +136,9 @@ class GraphedForward(GraphedStep):
     the model's outputs as static tensors, valid until the next call."""
 
     def __init__(self, model: torch.nn.Module, fwd, batch: StaticBatch, amp_dtype: torch.dtype, warmup: int = 1,
-                 pool: Callable[[], tuple | None] = lambda: None):
-        super().__init__(batch, warmup, pool)
+                 pool: Callable[[], tuple | None] = lambda: None,
+                 *, capture_ready: Callable[[], bool] = lambda: True):
+        super().__init__(batch, warmup, pool, capture_ready=capture_ready)
         self.model, self.fwd, self.amp_dtype = model, fwd, amp_dtype
         self.out = None
 

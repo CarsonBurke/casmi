@@ -15,6 +15,7 @@ from tqdm import tqdm
 from casmi.batchbuf import Fields, Layout, layout, views
 from casmi.cache import CACHE, FingerprintCache
 from casmi.inverse.annotate import N_ANN, annotate_spectrum, ion_deltas
+from casmi.inverse.atom_masks import ATOM_MASK_BYTES, pack_atom_masks
 from casmi.inverse.fragments import (
     N_FRAGMENT_STATS,
     alternatives,
@@ -315,7 +316,7 @@ class InverseShape:
             fields |= {"x_alt_query": (np.int16, (S, C, A)),
                        "x_alt_code": (np.uint8, (S, C, A)),
                        "x_alt_error": (np.float32, (S, C, A)),
-                       "x_alt_atoms": (np.bool_, (S, C, A, MAX_ATOMS)),
+                       "x_alt_mask": (np.uint8, (S, C, A, ATOM_MASK_BYTES)),
                        "x_alt_count": (np.int32, (S, C, 1 + self.cross_peaks))}
         return fields
 
@@ -436,7 +437,7 @@ class InverseShape:
         if self.fragment_alternatives:
             alt = alternatives((frag_off, masses, cuts, masks), np.arange(len(slots)), slots // C,
                                query_mz, n_mz, deltas, self.fragment_alternatives)
-            alt["atoms"] = unpack_atoms(alt.pop("mask"))
+            alt["mask"] = pack_atom_masks(alt["mask"])
             for name, values in alt.items():
                 v[f"x_alt_{name}"].reshape((-1, *values.shape[1:]))[slots] = values
 
