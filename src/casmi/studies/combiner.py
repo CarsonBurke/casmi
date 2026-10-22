@@ -12,13 +12,16 @@ a conditional logit: per query, a softmax over its shortlist of a linear score, 
 on the true rows (weighted log-likelihood, L2 on standardised coefficients, L-BFGS). Two feature sets:
 
   min   the score models' raw scores and the database priors (about 20 columns, each with a missing flag)
-  all   every stage-2 feature (each with a missing flag where it has nulls; `edit_kind` one-hot)
+  all   every stage-2 feature (each with a missing flag where it has nulls; `edit_kind` and `guided_kind` one-hot)
 
-Both sets are also fit with the stage-2 LightGBM itself (same parameters, on the same design matrix), so
+Both sets are also fit with the stage-2 LightGBM itself (on the same design matrix), so
 the four systems split LightGBM's lead into what the learner adds (trees: interactions, nonlinear
 transforms, rank-based reads) and what the feature set adds. The full-feature LightGBM is the baseline.
 A linear model scoring below it is expected (the baseline is a tuned local optimum); the point is where
 the gap sits, i.e. which information an end-to-end ranker would have to absorb.
+
+The LightGBM fits use the parameters the recorded runs did (`RECORDED_PARAMS`: stage 2's before it fixed
+its threads and made training deterministic); `--gbm-params rank` uses stage 2's current `casmi.rank.PARAMS`.
 
 A linear softmax is invariant to per-query constants, so a raw score and its gap to the query's best are
 the same feature here; the rank-based (`_pct`) and formula-group features are what it cannot rebuild.
@@ -45,7 +48,7 @@ from casmi.rank import (
     NON_NP_QID,
     PARAMS,
     above_stage1,
-    feature_blocks,
+    as_non_np,
     features,
     load_scores,
     member_truth_queries,
@@ -61,6 +64,10 @@ MIN = ["joint_max", "joint_mean", "xe_max", "xe_mean", "inv_max", "inv_mean", "f
        "log_pc_literature", "log_pc_patents", "log_pc_synonyms", "log_pc_n_cids", "in_coconut", "in_lotus",
        "in_library", "generated", "np_likeness", "abs_ppm"]
 DROP_RAW = {"smiles", "coconut_id", "np_superclass", "np_class", "edit_name", "lib_mol_id"}
+# Stage 2's LightGBM parameters as the recorded combiner runs used them: 16 threads, LightGBM's own choice of
+# histogram layout, no determinism guarantee (`casmi.rank.PARAMS` has since pinned all three).
+RECORDED_PARAMS = {**PARAMS, "num_threads": 16, "deterministic": False, "force_col_wise": False}
+GBM_PARAMS = {"recorded": RECORDED_PARAMS, "rank": PARAMS}
 
 
 def load(stage1_path: Path, pool: Path, scores: list[Path], top: int) -> tuple[pl.DataFrame, np.ndarray, pl.DataFrame]:
@@ -78,8 +85,8 @@ def load(stage1_path: Path, pool: Path, scores: list[Path], top: int) -> tuple[p
 
 
 class Design:
-    """Feature matrix of a feature set: nulls to 0 with a missing flag, `edit_kind` one-hot, standardised by
-    the training rows of the fit."""
+    """Feature matrix of a feature set: nulls to 0 with a missing flag, `edit_kind` and `guided_kind`
+    one-hot (the fit standardises it on its training rows)."""
 
     def __init__(self, names: list[str], x: pl.DataFrame):
         self.names = [n for n in names if n not in CATEGORICAL]
@@ -131,10 +138,11 @@ def fit_logit(x: torch.Tensor, valid: torch.Tensor, true: torch.Tensor, w: torch
 
 def fit_oof(cands: pl.DataFrame, queries: pl.DataFrame, popularity: pl.DataFrame, names: list[str], l2: float,
             learner: str = "logit", folds: int = 5, seed: int = 0, pools: dict[str, float] | None = None,
-            non_np_share: float = NON_NP_SHARE) -> tuple[np.ndarray, np.ndarray, pl.DataFrame]:
-    """Out-of-fold scores (as is, and with truths cleared) of `learner` ("logit", or "gbm": `casmi.rank`'s
-    LightGBM on the same rows), and the logit's coefficients of the full-data fit (None for "gbm"), folds and
-    weights as `casmi.rank.fit_oof`."""
+            non_np_share: float = NON_NP_SHARE, gbm_params: dict = RECORDED_PARAMS,
+            ) -> tuple[np.ndarray, np.ndarray, pl.DataFrame]:
+    """Out-of-fold scores (as is, and with truths cleared) of `learner` ("logit", or "gbm": LightGBM with
+    `gbm_params` on the same rows), and the logit's coefficients of the full-data fit (None for "gbm"), folds
+    and weights as `casmi.rank.fit_oof`."""
     pools = pools or {"np": 1.0, "pub": 1.0}
     qids = cands["qid"].to_numpy()
     label = cands["is_true"].to_numpy()
@@ -142,9 +150,10 @@ def fit_oof(cands: pl.DataFrame, queries: pl.DataFrame, popularity: pl.DataFrame
     uq = np.unique(qids)
     fold_of = dict(zip(uq, np.random.default_rng(seed).permutation(len(uq)) % folds, strict=True))
     members = member_truth_queries(cands)
-    x_all = pl.concat([xb for _, xb in feature_blocks(cands)])
-    x_np = pl.concat([xb for _, xb in feature_blocks(cands, members, non_np=True)])
+    # Features are query-relative and `as_non_np` row-wise, so whole-table features equal stage 2's blocks.
     np_rows = np.flatnonzero(np.isin(qids, members))
+    x_all = features(cands)[0]
+    x_np = features(as_non_np(cands[np_rows]))[0]
     design = Design(names, x_all)
     m_all, m_np = design.matrix(x_all), design.matrix(x_np)
 
@@ -166,7 +175,7 @@ def fit_oof(cands: pl.DataFrame, queries: pl.DataFrame, popularity: pl.DataFrame
         if learner == "gbm":
             ds = lgb.Dataset(m, label=lab, group=np.unique(q, return_counts=True)[1],
                              weight=np.array([tw[int(g)] for g in q]), free_raw_data=False)
-            booster = lgb.train({**PARAMS, "seed": seed}, ds, num_boost_round=600)
+            booster = lgb.train({**gbm_params, "seed": seed}, ds, num_boost_round=600)
             return booster, 0.0
         mu, sd = m.mean(0), m.std(0) + 1e-6
         x, valid, true, gq = padded(q, (m - mu) / sd, lab)
@@ -192,7 +201,7 @@ def fit_oof(cands: pl.DataFrame, queries: pl.DataFrame, popularity: pl.DataFrame
     if learner == "gbm":
         return oof, oof_np, None
     beta, _ = train(None)
-    cols = design.names + [f"{n}_missing" for n in design.flags] + [f"edit_{k}" for c in design.onehot for k in EDIT_KINDS]
+    cols = design.names + [f"{n}_missing" for n in design.flags] + [f"{c}_{k}" for c in design.onehot for k in EDIT_KINDS]
     coef = pl.DataFrame({"feature": cols, "coef_per_sd": (beta.numpy() * m_all.std(0)).tolist()}).sort(
         pl.col("coef_per_sd").abs(), descending=True)
     return oof, oof_np, coef
@@ -207,6 +216,8 @@ def main() -> None:
     ap.add_argument("--queries", type=Path, default=ROOT / "data/splits/queries.parquet")
     ap.add_argument("--top", type=int, default=500)
     ap.add_argument("--l2", type=float, default=1e-4)
+    ap.add_argument("--gbm-params", choices=sorted(GBM_PARAMS), default="recorded",
+                    help="LightGBM parameters: as the recorded runs (default) or stage 2's current ones")
     args = ap.parse_args()
     torch.set_num_threads(8)
     queries = read_queries(args.queries)
@@ -225,7 +236,8 @@ def main() -> None:
             if learner == "gbm" and fs == "all":
                 continue  # the baseline itself
             name = f"{learner}_{fs}"
-            oof, oof_np, coef = fit_oof(cands, queries, popularity, cols, args.l2, learner)
+            oof, oof_np, coef = fit_oof(cands, queries, popularity, cols, args.l2, learner,
+                                        gbm_params=GBM_PARAMS[args.gbm_params])
             lifted = above_stage1(stage1, short, oof, oof_np)
             table = table.with_columns(lifted["rank_score"].alias(name), lifted["rank_score_non_np"].alias(f"{name}_non_np"))
             systems.append(name)

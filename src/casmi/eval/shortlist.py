@@ -1,5 +1,5 @@
-"""Stage 2's candidates (`casmi.rank.shortlist`) with their SMILES, for the expensive scores
-(`casmi.forward.score --candidates`).
+"""Stage 2's candidates (`casmi.rank.shortlist`) with their SMILES and formulas, for the expensive scores
+(`casmi.forward.score --candidates`) and the per-peak evidence (`casmi.peaks`, `casmi.inverse.score --peaks`).
 
     uv run python -m casmi.eval.shortlist --ranked data/eval_v2/ranked_v3_frag_hn.parquet \
         --pool data/eval_v2/pool.parquet --out data/eval_v2/shortlist_v3_frag_hn.parquet
@@ -24,7 +24,7 @@ def main() -> None:
     args = ap.parse_args()
 
     short = (pl.scan_parquet(args.ranked).filter(shortlist(args.top)).select("qid", "ik14")
-             .join(pl.scan_parquet(args.pool).select("qid", "ik14", "smiles"), on=["qid", "ik14"])
+             .join(pl.scan_parquet(args.pool).select("qid", "ik14", "smiles", "formula"), on=["qid", "ik14"])
              .sort("qid", "ik14").collect())
     args.out.parent.mkdir(parents=True, exist_ok=True)
     short.write_parquet(args.out)

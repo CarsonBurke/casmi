@@ -135,7 +135,7 @@ def generate(masses: pl.DataFrame, ppm: float, workers: int, c3_truth: pl.DataFr
     seed provenance, standard ik14, formula and mass. With `c3_truth` (qid, key, smiles), those queries
     simulate class 3: seeds that only exist because the truth is known are dropped
     (`c3_seed_exclusions`)."""
-    seeds = find_seeds(masses, ppm)
+    seeds = find_seeds(masses, ppm, threads=min(16, workers))
     if c3_truth is not None:
         seeds = seeds.join(c3_seed_exclusions(seeds, c3_truth, workers), on=["qid", "seed_ik14"], how="anti")
     print(f"seeds: {seeds.height} (qid, edit, seed) rows over {seeds['qid'].n_unique()} queries", flush=True)

@@ -58,6 +58,16 @@ def test_search_finds_analogs_at_other_masses(store):
     assert loo["mol_id"].to_list() == [2]
 
 
+def test_search_names_each_analogs_best_spectrum(store):
+    s, index = store
+    queries = pl.DataFrame({"qid": [0], "spectra": [[4]]}, schema={"qid": pl.UInt32, "spectra": pl.List(pl.Int64)})
+    analogs = search_analogs(queries, s, index, workers=2, rows=True)
+    assert analogs.columns == ["qid", "mol_id", "sim", "lib_row"]
+    assert sorted(analogs["lib_row"].to_list()) == [0, 2]  # the analogs' positive-mode spectra, as rows of the store
+    assert s.mol_id[analogs["lib_row"].to_numpy()].tolist() == analogs["mol_id"].to_list()
+    assert analogs.drop("lib_row").equals(search_analogs(queries, s, index, workers=2))
+
+
 def test_features_reward_candidates_like_the_analogs():
     analogs = pl.DataFrame({"qid": [0, 0, 1], "mol_id": [0, 1, 1], "sim": [0.9, 0.2, 0.7]})
     mols = pl.DataFrame({"mol_id": list(SMILES), "smiles": list(SMILES.values())})

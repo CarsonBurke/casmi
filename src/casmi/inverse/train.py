@@ -814,6 +814,7 @@ def main(argv: list[str] | None = None) -> None:
             reserve = 60 * cfg.session_eval_reserve_minutes if next_evaluates else 0
             if cfg.session_minutes > 0 and step > 0 and elapsed + reserve >= 60 * cfg.session_minutes:
                 checkpointer.maybe_save(force=True)
+                checkpointer.close()  # last.pt durable before the state announcing it
                 write_run_state(run, "paused", step, total, best)
                 writer.close()
                 print(f"session paused before step {step + 1}/{total}; evaluation reserve {reserve:.0f}s", flush=True)
@@ -852,6 +853,7 @@ def main(argv: list[str] | None = None) -> None:
                 checkpointer.maybe_save()
                 if cfg.session_minutes > 0 and time.monotonic() - session_start >= 60 * cfg.session_minutes:
                     checkpointer.maybe_save(force=True)
+                    checkpointer.close()
                     write_run_state(run, "paused", step, total, best)
                     writer.close()
                     print(f"session paused safely at step {step}/{total}", flush=True)
@@ -900,6 +902,7 @@ def main(argv: list[str] | None = None) -> None:
         checkpointer.maybe_save(force=evaluating)
         if evaluating and decision.should_cull:
             print(f"AUTOCULL step {step}: {decision.reason}", flush=True)
+            checkpointer.close()
             write_run_state(run, "culled", step, total, best, decision.reason)
             writer.close()
             sys.exit(AUTOCULL_EXIT)
@@ -907,11 +910,13 @@ def main(argv: list[str] | None = None) -> None:
             break
         if cfg.session_minutes > 0 and time.monotonic() - session_start >= 60 * cfg.session_minutes:
             checkpointer.maybe_save(force=True)
+            checkpointer.close()
             write_run_state(run, "paused", step, total, best)
             writer.close()
             print(f"session paused safely at step {step}/{total}", flush=True)
             return
     checkpointer.maybe_save(force=True)
+    checkpointer.close()
     write_run_state(run, "completed", step, total, best)
     writer.close()
     print(f"done step {step}, best {cfg.select} {best:.4f}", flush=True)

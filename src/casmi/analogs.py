@@ -130,12 +130,14 @@ def _index(path: Path) -> tuple[FlashEntropySearchCore, np.ndarray]:
 
 
 def _search_chunk(path: Path, precursors: list[float], peaks: list[np.ndarray], exclude: np.ndarray,
-                  k_spectra: int, k: int) -> tuple[np.ndarray, np.ndarray]:
-    """Per query spectrum, the top-k structures (mol_id, best hybrid similarity; -1 / 0 padded) among
-    its `k_spectra` most similar library spectra, skipping structure `exclude[i]` and zero similarity."""
+                  k_spectra: int, k: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Per query spectrum, the top-k structures (mol_id, best hybrid similarity, that spectrum's place in the
+    index; -1 / 0 / -1 padded) among its `k_spectra` most similar library spectra, skipping structure
+    `exclude[i]` and zero similarity."""
     core, mols = _index(path)
     out_mol = np.full((len(peaks), k), -1, np.int64)
     out_sim = np.zeros((len(peaks), k), np.float32)
+    out_pos = np.full((len(peaks), k), -1, np.int64)
     for i, (p, pk) in enumerate(zip(precursors, peaks, strict=True)):
         if len(pk) == 0:
             continue
@@ -146,17 +148,18 @@ def _search_chunk(path: Path, precursors: list[float], peaks: list[np.ndarray], 
         top = top[np.lexsort((top, -sim[top]))][:k_spectra]  # by similarity, ties by library order
         m, s = mols[top], sim[top]
         keep = m != exclude[i]
-        m, s = m[keep], s[keep]
+        m, s, top = m[keep], s[keep], top[keep]
         _, first = np.unique(m, return_index=True)  # best spectrum per structure (sorted by similarity)
         first = np.sort(first)[:k]
-        out_mol[i, : len(first)], out_sim[i, : len(first)] = m[first], s[first]
-    return out_mol, out_sim
+        out_mol[i, : len(first)], out_sim[i, : len(first)], out_pos[i, : len(first)] = m[first], s[first], top[first]
+    return out_mol, out_sim, out_pos
 
 
 def search_analogs(queries: pl.DataFrame, qstore: SpectrumStore, index: Path, workers: int = 16,
-                   k_spectra: int = K_SPECTRA, k_analogs: int = K_ANALOGS) -> pl.DataFrame:
+                   k_spectra: int = K_SPECTRA, k_analogs: int = K_ANALOGS, rows: bool = False) -> pl.DataFrame:
     """(qid, mol_id, sim): per query, the `k_analogs` library structures whose best spectrum (over the
-    query's spectra and the structure's library spectra) is most similar.
+    query's spectra and the structure's library spectra) is most similar. With `rows`, also `lib_row`:
+    that spectrum, as a row of the indexed store (for per-peak evidence, `casmi.peaks.analog_evidence`).
 
     `queries` has qid, spectra (indices into `qstore`) and optionally `exclude_mol`, a structure
     never returned for that query (the eval's leave-one-out: the query's own withheld structure).
@@ -165,7 +168,7 @@ def search_analogs(queries: pl.DataFrame, qstore: SpectrumStore, index: Path, wo
         queries = queries.with_columns(exclude_mol=pl.lit(-1, pl.Int64))
     qs = (queries.select("qid", "spectra", "exclude_mol").explode("spectra", empty_as_null=False).drop_nulls("spectra")
           .rename({"spectra": "qidx"}).join(qstore.meta.with_row_index("qidx").select("qidx", "mode"), on="qidx"))
-    hits = [pl.DataFrame(schema={"qid": queries.schema["qid"], "mol_id": pl.Int64, "sim": pl.Float32})]
+    hits = [pl.DataFrame(schema={"qid": queries.schema["qid"], "mol_id": pl.Int64, "sim": pl.Float32, "lib_row": pl.Int64})]
     with _pool(workers) as ex:
         for m in MODES:
             sub = qs.filter(pl.col("mode") == m)
@@ -178,13 +181,16 @@ def search_analogs(queries: pl.DataFrame, qstore: SpectrumStore, index: Path, wo
             chunks = [slice(a, a + 32) for a in range(0, len(qidx), 32)]
             results = ex.map(_search_chunk, [index / m] * len(chunks), [prec[c] for c in chunks], [peaks[c] for c in chunks],
                              [excl[c] for c in chunks], [k_spectra] * len(chunks), [k_analogs] * len(chunks))
-            mol, sim = (np.concatenate(x) for x in zip(*results, strict=True))
+            mol, sim, pos = (np.concatenate(x) for x in zip(*results, strict=True))
+            lib_row = np.load(index / m / "rows.npy")[pos.ravel()]  # padding (-1) reads any row; dropped below
             hits.append(pl.DataFrame({"qid": np.repeat(sub["qid"].to_numpy(), mol.shape[1]), "mol_id": mol.ravel(),
-                                      "sim": sim.ravel()}).cast({"qid": queries.schema["qid"]}))
+                                      "sim": sim.ravel(), "lib_row": lib_row.astype(np.int64)}).cast({"qid": queries.schema["qid"]}))
     hits = pl.concat(hits).filter(pl.col("mol_id") >= 0)
-    return (hits.group_by("qid", "mol_id").agg(pl.col("sim").max())
+    best = (hits.group_by("qid", "mol_id")
+            .agg(pl.col("lib_row").sort_by(["sim", "lib_row"], descending=[True, False]).first(), pl.col("sim").max())
             .sort(["qid", "sim", "mol_id"], descending=[False, True, False])
             .group_by("qid", maintain_order=True).head(k_analogs))
+    return best.select("qid", "mol_id", "sim", *(["lib_row"] if rows else []))
 
 
 def _feature_chunk(qid: np.ndarray, fps: FingerprintCache, fp_rows: np.ndarray, a_qid: np.ndarray, a_fp: np.ndarray,
@@ -259,7 +265,18 @@ def main() -> None:
     ap.add_argument("--analogs", type=Path, default=ROOT / "data/eval/analogs.parquet")
     ap.add_argument("--out", type=Path, default=ROOT / "data/eval/scores/analogs.parquet")
     ap.add_argument("--workers", type=int, default=16)
+    ap.add_argument("--reuse-analogs", action="store_true",
+                    help="read --analogs instead of searching (features for more rows of the same queries)")
     args = ap.parse_args()
+
+    mol_smiles = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "smiles"])
+    if args.reuse_analogs:
+        analogs = pl.read_parquet(args.analogs)
+        feats = analog_features(pl.scan_parquet(args.pool), analogs, mol_smiles.cast({"mol_id": pl.Int64}), args.workers)
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        feats.write_parquet(args.out)
+        print(f"analog features: {feats.height} candidate rows", flush=True)
+        return
 
     corpus = SpectrumStore()
     queries = read_queries(args.queries)
@@ -268,12 +285,12 @@ def main() -> None:
         build_index(corpus, usable, args.index, args.workers)
     queries = queries.with_columns(
         exclude_mol=pl.when(pl.col("cls") != "C1").then(pl.col("mol_id").cast(pl.Int64)).otherwise(-1))
-    analogs = search_analogs(queries.select("qid", "spectra", "exclude_mol"), corpus, args.index, args.workers)
+    # With each analog's best spectrum (`lib_row`), which the per-peak analog evidence reads (`casmi.peaks`).
+    analogs = search_analogs(queries.select("qid", "spectra", "exclude_mol"), corpus, args.index, args.workers, rows=True)
     args.analogs.parent.mkdir(parents=True, exist_ok=True)
     analogs.write_parquet(args.analogs)
     print(f"analogs: {analogs.height} for {analogs['qid'].n_unique()} queries", flush=True)
 
-    mol_smiles = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "smiles"])
     feats = analog_features(pl.scan_parquet(args.pool), analogs, mol_smiles.cast({"mol_id": pl.Int64}), args.workers)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     feats.write_parquet(args.out)

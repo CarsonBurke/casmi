@@ -1,0 +1,107 @@
+"""`casmi.rank.main`: stage 1 over a pool with score tables, and stage 2 (`--rerank`) over its shortlist."""
+
+import sys
+
+import numpy as np
+import polars as pl
+import pytest
+
+from casmi import rank
+from casmi.eval.report import true_ranks
+
+N_Q, N_C, TOP, FOLDS = 120, 20, 8, 3
+
+
+@pytest.fixture
+def inputs(tmp_path, monkeypatch):
+    """A pool sorted by (qid, ik14) with one truth per query, two score tables holding its candidates in its
+    order (`inv_mean`: weakly informative; `fwd_ll`: strongly), and the queries. Some truths are COCONUT
+    members, so their queries change when cleared (`rank_score_non_np`)."""
+    monkeypatch.setitem(rank.PARAMS, "num_threads", FOLDS)  # one thread per concurrent fold
+    rng = np.random.default_rng(0)
+    qid = np.repeat(np.arange(N_Q, dtype=np.uint32), N_C)
+    is_true = np.zeros(N_Q * N_C, bool)
+    is_true[np.arange(N_Q) * N_C + rng.integers(N_C, size=N_Q)] = True
+    member_q = rng.random(N_Q) < 0.5
+    pool = pl.DataFrame({
+        "qid": qid, "ik14": np.tile([f"K{c:03d}" for c in range(N_C)], N_Q),
+        "smiles": "C", "formula": np.tile([f"C{10 + c % 3}H12O2" for c in range(N_C)], N_Q),
+        "query_mass": 200.0, "mono": 200.0 + rng.normal(0, 1e-3, N_Q * N_C),
+        "pc_literature": rng.poisson(3, N_Q * N_C), "pc_patents": 0, "pc_synonyms": 1, "pc_n_cids": 1,
+        "in_pubchem": True, "in_coconut": is_true & member_q[qid], "in_lotus": False, "in_library": False,
+        "is_true": is_true,
+    })
+    keys = pool.select("qid", "ik14")
+    inv = keys.with_columns(inv_mean=pl.Series(rng.normal(size=N_Q * N_C) + 1.5 * is_true))
+    fwd = keys.with_columns(fwd_ll=pl.Series(rng.normal(size=N_Q * N_C) + 4.0 * is_true))
+    queries = pl.DataFrame({"qid": np.arange(N_Q, dtype=np.uint32), "pool": np.where(np.arange(N_Q) % 2, "np", "pub"),
+                            "cls": rng.choice(["C1", "C2", "C3"], N_Q), "nn_lib": rng.uniform(0.3, 1.0, N_Q)})
+    paths = {name: tmp_path / f"{name}.parquet" for name in ("pool", "inv", "fwd", "queries")}
+    for name, df in (("pool", pool), ("inv", inv), ("fwd", fwd), ("queries", queries)):
+        df.write_parquet(paths[name])
+    return paths
+
+
+def _run(monkeypatch, *args) -> None:
+    monkeypatch.setattr(sys, "argv", ["casmi.rank", "--folds", str(FOLDS), "--rounds", "30", *map(str, args)])
+    rank.main()
+
+
+def _mrr(table: pl.DataFrame, score: str) -> float:
+    return float(np.mean(1 / true_ranks(table, score)["rank"].to_numpy()))
+
+
+def _stage1(paths, tmp_path, monkeypatch) -> pl.DataFrame:
+    out, models = tmp_path / "ranked.parquet", tmp_path / "s1_model"
+    _run(monkeypatch, "--pool", paths["pool"], "--queries", paths["queries"], "--scores", paths["inv"],
+         "--out", out, "--model-out", models)
+    assert sorted(p.name for p in models.iterdir()) == [f"fold{f}.txt" for f in range(FOLDS)]
+    return pl.read_parquet(out)
+
+
+def test_stage1_scores_every_candidate(inputs, tmp_path, monkeypatch):
+    s1 = _stage1(inputs, tmp_path, monkeypatch)
+    pool = pl.read_parquet(inputs["pool"])
+    assert s1.columns == ["qid", "ik14", "is_true", "rank_score", "rank_score_non_np"]
+    assert s1.select("qid", "ik14", "is_true").equals(pool.select("qid", "ik14", "is_true"))
+    assert np.isfinite(s1["rank_score"].to_numpy()).all() and np.isfinite(s1["rank_score_non_np"].to_numpy()).all()
+    # Learned from the informative score: well above chance (a random order's MRR over N_C candidates).
+    assert _mrr(s1, "rank_score") > 2 * np.mean(1 / np.arange(1, N_C + 1))
+    # Clearing the truths changes only the queries whose truth is a database member.
+    member = pool.filter(pl.col("is_true") & pl.col("in_coconut"))["qid"].to_numpy()
+    changed = np.unique(s1.filter(pl.col("rank_score") != pl.col("rank_score_non_np"))["qid"].to_numpy())
+    assert len(changed) and set(changed) <= set(member)
+
+
+def test_rerank_lifts_the_shortlist_above_the_rest(inputs, tmp_path, monkeypatch):
+    s1 = _stage1(inputs, tmp_path, monkeypatch)
+    s1.write_parquet(ranked := tmp_path / "ranked_s1.parquet")
+    out, models = tmp_path / "ranked_s2.parquet", tmp_path / "s2_model"
+    # The forward score under a model name (`named_scores`), as an ensemble's further model.
+    _run(monkeypatch, "--pool", inputs["pool"], "--queries", inputs["queries"], "--scores", inputs["inv"],
+         f"fwd={inputs['fwd']}", "--rerank", ranked, "--top", TOP, "--out", out, "--model-out", models)
+    assert sorted(p.name for p in models.iterdir()) == [f"fold{f}.txt" for f in range(FOLDS)]
+    s2 = pl.read_parquet(out)
+    assert s2.columns == s1.columns
+    assert s2.select("qid", "ik14", "is_true").equals(s1.select("qid", "ik14", "is_true"))
+
+    both = s1.select("qid", "rank_score", "rank_score_non_np").with_columns(
+        s2["rank_score"].alias("s2"), s2["rank_score_non_np"].alias("s2_non_np"))
+    for s, s_new in (("rank_score", "s2"), ("rank_score_non_np", "s2_non_np")):
+        assert np.isfinite(both[s_new].to_numpy()).all()
+        # Each query's shortlist is TOP rows, all of them above every other row of the query ...
+        lifted = both.with_columns(short=pl.col(s_new).rank("ordinal", descending=True).over("qid") <= TOP)
+        per_q = lifted.group_by("qid").agg(
+            short_min=pl.col(s_new).filter("short").min(), rest_max=pl.col(s_new).filter(~pl.col("short")).max(),
+            # ... and it is stage 1's top TOP (by `rank_score`, for both columns).
+            s1_short_min=pl.col("rank_score").filter("short").min(),
+            s1_rest_max=pl.col("rank_score").filter(~pl.col("short")).max(),
+        )
+        assert (per_q["short_min"] > per_q["rest_max"]).all()
+        assert (per_q["s1_short_min"] >= per_q["s1_rest_max"]).all()
+        # The rest keep their stage-1 scores up to one shift, so their stage-1 order.
+        rest = lifted.filter(~pl.col("short"))
+        shift = (rest[s_new] - rest[s]).to_numpy()
+        assert np.allclose(shift, shift[0])
+    # Stage 2 adds the strong forward score, which stage 1 lacked.
+    assert _mrr(s2, "rank_score") > _mrr(s1, "rank_score") + 0.05

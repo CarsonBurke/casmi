@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import itertools
+import json
 from pathlib import Path
 
 import numpy as np
@@ -56,38 +57,58 @@ def load(rr: Path, extra: list[Path], alias: list[str]) -> pl.DataFrame:
     return df
 
 
-def component_moments(df: pl.DataFrame, queries: pl.DataFrame, systems: list[str], a: float,
-                      c1_pools: tuple[str, ...] = ("np", "pub")) -> tuple[np.ndarray, np.ndarray]:
-    """Per component: weighted mean (C, S) and second moment (C, S, S) of the systems' reciprocal ranks.
+def component_values(df: pl.DataFrame, queries: pl.DataFrame, systems: list[str], a: float,
+                     c1_pools: tuple[str, ...] = ("np", "pub")) -> list[tuple[np.ndarray, np.ndarray, np.ndarray] | None]:
+    """Per component (None for Z): row indices into `df`, normalised weights (Q,) and reciprocal ranks (Q, S).
     `c1_pools` restricts the C1 components (`np` alone: test-instrument queries against other libraries)."""
     w = query_weights(queries, df.select("qid", "truth_pop"), a, pools={"np": 0.5, "pub": 0.5})
-    d = df.join(w, on="qid", how="left")
+    d = df.with_row_index("row").join(w, on="qid", how="left")
     clr = {s: (f"{s}_clr" if f"{s}_clr" in d.columns else s) for s in systems}
     for s, c in clr.items():  # queries that clearing does not change carry no _clr value
         d = d.with_columns(pl.col(c).fill_null(pl.col(s)))
     hp = pl.col("pool").is_in(["np", "pub"])
+    c1 = pl.col("pool").is_in(list(c1_pools)) & (pl.col("cls") == "C1")
     sel = {
-        "C1": (pl.col("pool").is_in(list(c1_pools)) & (pl.col("cls") == "C1"), systems),
-        "C1n": (pl.col("pool").is_in(list(c1_pools)) & (pl.col("cls") == "C1"), [clr[s] for s in systems]),
+        "C1": (c1, systems),
+        "C1n": (c1, [clr[s] for s in systems]),
         "C2": (hp & (pl.col("cls") == "C2"), systems),
         "C2n": (hp & (pl.col("cls") == "C2"), [clr[s] for s in systems]),
-        "U": (pl.col("pool") == "e180") & (pl.col("cls") == "C2"),
+        "U": ((pl.col("pool") == "e180") & (pl.col("cls") == "C2"), systems),
         "C3": (hp & (pl.col("cls") == "C3"), systems),
     }
-    n_s = len(systems)
+    out = []
+    for comp in COMPONENTS:
+        if comp == "Z":
+            out.append(None)
+            continue
+        cond, cols = sel[comp]
+        sub = d.filter(cond)
+        wk = sub["w"].fill_null(1.0).to_numpy() if comp != "U" else np.ones(len(sub))
+        out.append((sub["row"].to_numpy(), wk / wk.sum(), sub.select(cols).to_numpy()))
+    return out
+
+
+def component_moments(values: list, n_s: int) -> tuple[np.ndarray, np.ndarray]:
+    """Per component: weighted mean (C, S) and second moment (C, S, S) of the systems' reciprocal ranks."""
     mean = np.zeros((len(COMPONENTS), n_s))
     second = np.zeros((len(COMPONENTS), n_s, n_s))
-    for k, comp in enumerate(COMPONENTS):
-        if comp == "Z":
-            continue
-        cond, cols = sel[comp] if comp != "U" else (sel["U"], systems)
-        sub = d.filter(cond)
-        x = sub.select(cols).to_numpy()
-        wk = sub["w"].fill_null(1.0).to_numpy() if comp != "U" else np.ones(len(sub))
-        wk = wk / wk.sum()
-        mean[k] = wk @ x
-        second[k] = np.einsum("q,qs,qt->st", wk, x, x)
+    for k, v in enumerate(values):
+        if v is not None:
+            _, wk, x = v
+            mean[k] = wk @ x
+            second[k] = np.einsum("q,qs,qt->st", wk, x, x)
     return mean, second
+
+
+def boot_means(values: list, counts: np.ndarray, n_s: int) -> np.ndarray:
+    """Component means (B, C, S) under bootstrap query multiplicities `counts` (B, rows of `df`)."""
+    out = np.zeros((len(counts), len(COMPONENTS), n_s))
+    for k, v in enumerate(values):
+        if v is not None:
+            rows, wk, x = v
+            cw = counts[:, rows] * wk
+            out[:, k] = (cw @ x) / cw.sum(1, keepdims=True)
+    return out
 
 
 def simplex(n: int, step: float) -> np.ndarray:
@@ -111,7 +132,15 @@ def main() -> None:
     ap.add_argument("--fix", nargs="*", default=[], help="component=share constraints, e.g. C1=0.16")
     ap.add_argument("--reference", default="e7",
                     help="paired differences of every system to this one (ablations: the baseline)")
+    ap.add_argument("--boot", type=int, default=0,
+                    help="also give the paired differences with eval-query sampling noise: this many draws, each a "
+                         "query resample within (pool, class) cells and a composition from the posterior")
+    ap.add_argument("--json", type=Path, default=None,
+                    help="write the --boot paired differences unrounded (system: mean, q05, q50, q95, p_gt0), for "
+                         "gates that compare them with thresholds")
     args = ap.parse_args()
+    if args.json is not None and not args.boot:
+        ap.error("--json needs --boot")
 
     lb = {k: float(v) for k, v in (s.split("=") for s in args.lb)}
     obs_sys = list(lb)
@@ -124,9 +153,10 @@ def main() -> None:
         grid = grid[np.isclose(grid[:, COMPONENTS.index(c)], float(v))]
     y = np.array([lb[s] for s in obs_sys])
     o = len(obs_sys)
-    rows, logl, preds = [], [], []
+    rows, logl, preds, values_at = [], [], [], {}
     for a in OBSCURITY:
-        mean, second = component_moments(df, queries, systems, a, tuple(args.c1_pools))
+        values = values_at[a] = component_values(df, queries, systems, a, tuple(args.c1_pools))
+        mean, second = component_moments(values, len(systems))
         mu = grid @ mean                                   # (G, S)
         cov = np.einsum("gk,kst->gst", grid, second) - np.einsum("gs,gt->gst", mu, mu)
         cov = cov[:, :o, :o] / args.n_public + args.model_sd ** 2 * np.eye(o)
@@ -162,6 +192,32 @@ def main() -> None:
         if j != ref:
             d = preds[:, j] - preds[:, ref]
             print(f"  {s:>10}: {post @ d:+.3f}  " + " / ".join(f"{v:+.3f}" for v in wq(d)))
+    if args.boot:
+        # Paired over queries and compositions: each draw resamples the eval queries within their (pool, class)
+        # cells, so every system sees the same resample, and takes a composition from the posterior.
+        rng = np.random.default_rng(0)
+        cell = df.select(pl.concat_str("pool", "cls")).to_series().to_numpy()
+        counts = np.zeros((args.boot, df.height))
+        for c in np.unique(cell):
+            ix = np.flatnonzero(cell == c)
+            counts[:, ix] = rng.multinomial(len(ix), np.full(len(ix), 1 / len(ix)), args.boot)
+        g = rng.choice(len(post), args.boot, p=post)
+        a_idx = np.searchsorted(OBSCURITY, rows[g, len(COMPONENTS)])
+        diffs = np.zeros((args.boot, len(systems)))
+        for i, a in enumerate(OBSCURITY):
+            b = np.flatnonzero(a_idx == i)
+            if len(b):
+                m = boot_means(values_at[a], counts[b], len(systems))
+                diffs[b] = np.einsum("bk,bks->bs", rows[g[b], :len(COMPONENTS)], m - m[:, :, ref:ref + 1])
+        summary = {s: {"mean": float(d.mean()), **dict(zip(("q05", "q50", "q95"), np.quantile(d, (0.05, 0.5, 0.95)).tolist(),
+                                                              strict=True)), "p_gt0": float((d > 0).mean())}
+                   for j, s in enumerate(systems) if j != ref for d in (diffs[:, j],)}
+        print(f"\npaired difference to {args.reference} with query sampling noise ({args.boot} draws; mean, 5/50/95 %, P > 0):")
+        for s, v in summary.items():
+            print(f"  {s:>10}: {v['mean']:+.3f}  " + " / ".join(f"{v[q]:+.3f}" for q in ("q05", "q50", "q95"))
+                  + f"   {v['p_gt0']:.2f}")
+        if args.json is not None:
+            args.json.write_text(json.dumps({"reference": args.reference, "boot": args.boot, "paired": summary}, indent=1))
     best = np.argsort(-post)[:10]
     print("\nmost likely compositions:")
     print(pl.DataFrame(rows[best], schema=[*COMPONENTS, "obscurity", "maha"], orient="row").with_columns(
@@ -169,7 +225,7 @@ def main() -> None:
         pl.all().round(3)))
     # The headline's own composition, for reference.
     for a in (1.0,):
-        mean, _ = component_moments(df, queries, systems, a, tuple(args.c1_pools))
+        mean, _ = component_moments(values_at[a], len(systems))
         h = np.array([0.16 * 0.78, 0.16 * 0.22, 0.45 * 0.78, 0.45 * 0.22, 0, 0.39, 0])
         print("\nheadline composition (class mix 0.16/0.45/0.39, f 0.22, obscurity 1): "
               + ", ".join(f"{s} {v:.3f}" for s, v in zip(systems, h @ mean, strict=True)))

@@ -101,8 +101,9 @@ def truth_popularity(cands: pl.DataFrame) -> pl.DataFrame:
 
 
 def query_weights(queries: pl.DataFrame, truth_pop: pl.DataFrame, obscurity: float = OBSCURITY,
-                  pools: dict[str, float] = HEADLINE_POOLS) -> pl.DataFrame:
-    """(qid, w) for queries in `pools`; each class's weights sum to its test share (see module docstring).
+                  pools: dict[str, float] = HEADLINE_POOLS, class_mix: dict[str, float] = CLASS_MIX) -> pl.DataFrame:
+    """(qid, w) for queries in `pools`; each class's weights sum to its test share `class_mix` (see module
+    docstring).
 
     `queries` has qid, pool, cls and nn_lib; `truth_pop` is `truth_popularity`. C2 queries are
     importance-weighted by their (coverage, popularity) cell, C3 queries by their coverage bin, with cell
@@ -125,7 +126,7 @@ def query_weights(queries: pl.DataFrame, truth_pop: pl.DataFrame, obscurity: flo
     q = q.join(cells.select("cls", "cell", "share", "target"), on=["cls", "cell"], how="left")
     iw = (1 - obscurity + obscurity * pl.col("target") / pl.col("share")).fill_null(1.0)
     q = q.with_columns(w=pl.col("base") * iw)
-    return q.select("qid", (pl.col("cls").replace_strict(CLASS_MIX, return_dtype=pl.Float64)
+    return q.select("qid", (pl.col("cls").replace_strict(class_mix, return_dtype=pl.Float64)
                             * pl.col("w") / pl.col("w").sum().over("cls")).alias("w"))
 
 

@@ -3,7 +3,8 @@
 Test spectra are Enveda timsTOF measurements; for model conditioning they are labelled with the
 `enveda-np-examples` library (same instrument and processing pipeline; it has no training spectra, so
 the inverse model conditions them as an unseen library). Each test molecule becomes
-one query whose spectra are its rows in the store.
+one query whose spectra are its rows in the store that the models can read: of a known adduct (the corpus
+vocabulary) and with a peak. A molecule with none is no query (`casmi.submit` gives it its fallback answer).
 
     uv run python -m casmi.data.test_set [--src data/raw/competition/test.parquet]
 """
@@ -74,8 +75,10 @@ def main() -> None:
     vocab = (CORPUS / "spectra_store/adducts.txt").read_text().split("\n")
     build_spectrum_store(args.out / "spectra.parquet", args.out / "spectra_store", vocab=vocab)
     meta = pl.read_parquet(args.out / "spectra_store/meta.parquet")
+    readable = (meta["adduct_id"] >= 0).to_numpy() & (np.diff(o) > 0)
     queries = (
         meta.with_row_index("idx")
+        .filter(pl.Series(readable))
         .group_by("mol_id")
         .agg(pl.col("idx").alias("spectra"))
         .sort("mol_id")
@@ -83,7 +86,8 @@ def main() -> None:
     )
     queries.write_parquet(args.out / "queries.parquet")
     print(f"test: {len(molecules)} molecules, {spectra.num_rows} spectra, "
-          f"unknown adducts {(meta['adduct_id'] < 0).sum()}, empty spectra {(np.diff(o) == 0).sum()}")
+          f"unknown adducts {(meta['adduct_id'] < 0).sum()}, empty spectra {(np.diff(o) == 0).sum()}; "
+          f"{queries.height} queries of the {int(readable.sum())} readable spectra")
 
 
 if __name__ == "__main__":

@@ -50,7 +50,7 @@ structures can also have generation provenance. Several rows can share one metri
 
 [Main generation](../src/casmi/generate/pipeline.py): COCONUT/LOTUS seed mass windows → predefined RDKit
 attach/detach/redox/move edits. Seed windows do not recheck realized product mass in this path.
-W1 [guided generation](../data/organization/v13-20261011/omni/source/src/casmi/generate/guided.py) selects wider-database seeds from
+W1 [guided generation](../src/casmi/generate/guided.py) selects wider-database seeds from
 stage-1 candidate similarity, scores new products, then reranks stage 1. Still fixed-edit support.
 
 ## Inverse

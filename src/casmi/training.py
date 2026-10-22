@@ -8,6 +8,8 @@ Configs passed here are duck-typed: they carry `lr`, `min_lr_frac`, `weight_deca
 from __future__ import annotations
 
 import math
+import time
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 
 import numpy as np
@@ -38,6 +40,31 @@ def group_by_mol(spec_ids: np.ndarray, mol_id: np.ndarray) -> dict[int, np.ndarr
     s = spec_ids[order]
     mols, starts = np.unique(mol_id[s], return_index=True)
     return {int(m): arr for m, arr in zip(mols, np.split(s, starts[1:]), strict=True)}
+
+
+class Waited[T]:
+    """Iterates `items` and sums the seconds spent waiting for them: a training loop's wait for its loader,
+    which is its share of the time the GPU is starved of batches (`take`, e.g. per logging interval)."""
+
+    def __init__(self, items: Iterable[T]):
+        self.items, self.seconds = items, 0.0
+
+    def __iter__(self) -> Iterator[T]:
+        it = iter(self.items)
+        while True:
+            t = time.perf_counter()
+            try:
+                item = next(it)
+            except StopIteration:
+                return
+            finally:
+                self.seconds += time.perf_counter() - t
+            yield item
+
+    def take(self) -> float:
+        """The seconds waited since the last call."""
+        seconds, self.seconds = self.seconds, 0.0
+        return seconds
 
 
 def lr_at(step: int, total: int, warmup: int, cfg) -> float:
@@ -73,23 +100,40 @@ def set_lr_scale(opts: list[torch.optim.Optimizer], scale: float) -> None:
             g["lr"].fill_(g["base_lr"] * scale)
 
 
-def make_optimizers(model: torch.nn.Module, hidden: list[torch.nn.Parameter], cfg) -> list[torch.optim.Optimizer]:
+def make_optimizers(model: torch.nn.Module, hidden: list[torch.nn.Parameter], cfg,
+                    lr_scale: dict[int, float] | None = None) -> list[torch.optim.Optimizer]:
     """Muon or NorMuon (`cfg.optimizer`, casmi.optim) on the `hidden` weight matrices and AdamW on every
-    other parameter, capturable in a CUDA graph (device learning rates, see device_lrs).
+    other trained parameter (`requires_grad`), capturable in a CUDA graph (device learning rates, see device_lrs).
+    `lr_scale` (parameter id -> factor) scales some parameters' learning rates (their own groups).
 
     Muon's weights take decoupled weight decay `cfg.muon_wd` (cautious for NorMuon). Without it their
     norms grow without bound: orthogonalised updates have a fixed size whatever the weight's, and in the
     inverse model every hidden matrix grew 10x in RMS in 7 epochs until training diverged."""
     if cfg.optimizer not in OPTIMIZERS:
         raise ValueError(f"unknown optimizer {cfg.optimizer}; one of {OPTIMIZERS}")
+    lr_scale = lr_scale or {}
     ids = {id(p) for p in hidden}
-    rest = [p for p in model.parameters() if id(p) not in ids]
+    rest = [p for p in model.parameters() if id(p) not in ids and p.requires_grad]
+
+    def by_scale(params: list[torch.nn.Parameter]) -> dict[float, list[torch.nn.Parameter]]:
+        out: dict[float, list[torch.nn.Parameter]] = {}
+        for p in params:
+            out.setdefault(lr_scale.get(id(p), 1.0), []).append(p)
+        return out
+
     normuon = cfg.optimizer == "normuon"
-    opts = [Muon(hidden, lr=cfg.muon_lr, momentum=0.95, normuon=normuon, weight_decay=cfg.muon_wd),
-            torch.optim.AdamW(param_groups(rest, model, cfg.weight_decay), lr=cfg.lr, betas=(0.9, 0.98), fused=True,
-                              capturable=True)]
+    muon_groups = [{"params": ps, "lr": cfg.muon_lr * k} for k, ps in by_scale(hidden).items()]
+    adam_groups = [g | {"lr": cfg.lr * k} for k, ps in by_scale(rest).items() for g in param_groups(ps, model, cfg.weight_decay)]
+    opts = [Muon(muon_groups, lr=cfg.muon_lr, momentum=0.95, normuon=normuon, weight_decay=cfg.muon_wd),
+            torch.optim.AdamW(adam_groups, lr=cfg.lr, betas=(0.9, 0.98), fused=True, capturable=True)]
     device_lrs(opts)
     return opts
+
+
+def grad_norm(params: list[torch.nn.Parameter]) -> torch.Tensor:
+    """The global gradient norm of `params` (a diagnostic: it clips nothing), on the device, so a captured
+    step can record it."""
+    return torch.linalg.vector_norm(torch.stack(torch._foreach_norm([p.grad for p in params if p.grad is not None])))
 
 
 class GradNorms:

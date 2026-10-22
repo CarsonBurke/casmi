@@ -12,7 +12,7 @@ The [integrated plan](history/integrated-plan-2026-10-22.md) supersedes the prio
 "next" statements below; sections underneath remain the evidence they were written as.
 P1 W2 candidate bag (mined8x on the guided chain, ± env prior) in the frozen W1 tree under a
 preregistered posterior-judge gate; P0 bring the W1 production source P2/P3 need into main with parity
-checks; P2 exposure-versus-rival test for isomer discrimination; P3 repair seeded from W1's own top
+checks (phase 1 merged: ranker, pools, guided generation, env prior, the posterior judge `arm_rr`/`lb_calibration`, checkpoint/cache/molstore, with W1 parity; [ABLATIONS](../ABLATIONS.md#october22-p0-phase-1-w1s-cpu-source-merged-into-main-with-parity-no-model-run)); P2 exposure-versus-rival test for isomer discrimination; P3 repair seeded from W1's own top
 candidates. P4, library-presence explained-away evidence, was tested on saved outputs and mostly
 refuted. Generator likelihood/connector work is closed.
 Deadline 2026-12-14; nothing has been submitted since W1 (0.484) on October 8.

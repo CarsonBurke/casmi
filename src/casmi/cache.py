@@ -2,12 +2,15 @@
 ablations, the test pipeline): a run computes only what no earlier run has.
 
   cached_values      small values per string key (metric keys, identities, edit products)
-  FingerprintCache   sparse fingerprints in an append-only CSR store (tens of millions of rows)
+  CSRCache           variable-length records (CSR column groups) in an append-only memory-mapped store
+  FingerprintCache   sparse fingerprints in a CSRCache (tens of millions of rows)
+  file_arrays        arrays derived from one file, computed once per version of it
+  read_ahead         asynchronous read-ahead of entries of a memory-mapped array (random_access: nothing else read ahead)
 
 Every cache holds RDKit output, so all live under one directory per RDKit version (`CACHE`); a cache
 whose values also depend on our own code carries that code's identity in its name.
 
-Both are append-only sets of immutable parquet parts. A part is written under a temporary name and
+All are append-only sets of immutable parquet parts. A part is written under a temporary name and
 renamed into place, so a reader (which takes no lock) sees whole parts only, and a crash leaves at
 most a stray temporary file. Writers serialise on a lock file.
 """
@@ -15,11 +18,14 @@ most a stray temporary file. Writers serialise on a lock file.
 from __future__ import annotations
 
 import fcntl
+import mmap
 import multiprocessing as mp
 import os
+import shutil
 import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -90,47 +96,127 @@ def cached_values(root: Path, keys: list[str], compute: Callable[[list[str]], li
     return _parts(root, schema).join(want.lazy(), on=key, how="semi").collect()
 
 
-class FingerprintCache:
-    """Append-only CSR store of sparse fingerprints keyed by SMILES.
+def file_arrays(root: Path, source: Path, compute: Callable[[], dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
+    """Arrays derived from the file `source`, computed (`compute`) once per version of it (its size and
+    modification time) and read back after: <root>/<source name>.<size>.<mtime ns>/<array>.npy. Whatever
+    else the arrays depend on belongs in `root`'s name. A version is written whole under a temporary name
+    and renamed into place, and replaces the file's earlier versions: those recording the same resolved
+    source (`source.txt`; files of one name in other directories keep theirs, as do versions from before
+    the record)."""
+    stat = source.stat()
+    path = root / f"{source.name}.{stat.st_size}.{stat.st_mtime_ns}"
+    if not path.exists():
+        with locked(root / "lock"):
+            if not path.exists():  # checked again under the lock: another run may have written it meanwhile
+                arrays = compute()
+                tmp = root / f".{path.name}.tmp"
+                shutil.rmtree(tmp, ignore_errors=True)
+                tmp.mkdir()
+                for name, a in arrays.items():
+                    with open(tmp / f"{name}.npy", "wb") as f:
+                        np.save(f, a)
+                        os.fsync(f.fileno())
+                origin = str(source.resolve())
+                (tmp / "source.txt").write_text(origin)
+                for old in root.glob(f"{source.name}.*"):
+                    record = old / "source.txt"
+                    if record.exists() and record.read_text() == origin:
+                        shutil.rmtree(old)
+                os.replace(tmp, path)
+                _fsync_dir(root)
+    return {p.stem: np.load(p) for p in sorted(path.glob("*.npy"))}
 
-    Layout: idx.bin (feature indices), val.bin (counts; absent for bit fingerprints, `val_dtype=None`),
-    off.bin (int64 row offsets, n + 1 of them) and index/*.parquet (smiles, row). Rows are written and synced before the part that indexes them, so the
-    index is the commit record: rows beyond it (an interrupted append) are truncated by the next append.
+
+def random_access(array: np.ndarray) -> None:
+    """Tells the kernel a memory-mapped `array` is read at random (`madvise(MADV_RANDOM)`), so a page fault
+    reads its page alone and not megabytes around it, which a random reader never uses (and, of a store
+    larger than memory, evicts what it does). For a reader that announces its reads (`read_ahead`). Nothing
+    for an array that is not a map."""
+    mapped = getattr(array, "_mmap", None)
+    if isinstance(array, np.memmap) and mapped is not None:
+        mapped.madvise(mmap.MADV_RANDOM)
+
+
+def read_ahead(array: np.ndarray, starts: np.ndarray, stops: np.ndarray) -> None:
+    """Asks the kernel to read entries starts[k]:stops[k] of a memory-mapped `array` into the page cache,
+    without waiting for them (`madvise(MADV_WILLNEED)`). A later read then finds them there, where it would
+    otherwise fault them in a few pages at a time, each fault a blocking read: of a store larger than
+    memory, that wait is most of what collating a batch costs. Nothing for an array that is not a whole map."""
+    mapped = getattr(array, "_mmap", None)
+    if not isinstance(array, np.memmap) or mapped is None or array.base is not mapped:  # a view starts elsewhere in its map
+        return
+    entry = array.strides[0] if array.ndim else array.itemsize
+    base = array.offset % mmap.ALLOCATIONGRANULARITY  # where the array starts in its map (numpy maps from a page boundary)
+    first = (base + np.asarray(starts, np.int64) * entry) // mmap.PAGESIZE * mmap.PAGESIZE
+    length = base + np.asarray(stops, np.int64) * entry - first
+    for a, n in zip(first.tolist(), length.tolist(), strict=True):
+        if n > 0:
+            mapped.madvise(mmap.MADV_WILLNEED, a, n)
+
+
+# Columns of a `CSRCache` by the row offsets they share (None: exactly one entry per row, no offsets):
+# per column its dtype and the shape of one entry.
+Groups = dict[str | None, dict[str, tuple[np.dtype, tuple[int, ...]]]]
+
+
+class CSRCache:
+    """Append-only memory-mapped records keyed by SMILES, as CSR column groups.
+
+    Layout: per column `<column>.bin` (its entries, back to back), per group with offsets `<offsets>.bin`
+    (int64 row offsets into the group's columns, n + 1 of them) and index/*.parquet (smiles, row). Rows
+    are written and synced before the part that indexes them, so the index is the commit record: bytes
+    beyond it (an interrupted append) are truncated by the next append. `compute_chunk` (picklable) maps
+    a chunk of SMILES to every column's entries, concatenated in order, and each group's row lengths.
     """
 
     INDEX_SCHEMA = {"smiles": pl.String, "row": pl.Int64}
 
-    def __init__(self, root: Path, fingerprint_chunk: Callable, idx_dtype=np.uint16, val_dtype=np.uint8):
-        self.root = root
-        self.fingerprint_chunk = fingerprint_chunk  # chunk of SMILES -> (idx, val or None, lengths)
-        self.idx_dtype = np.dtype(idx_dtype)
-        self.val_dtype = None if val_dtype is None else np.dtype(val_dtype)
-        self.columns = {"idx": self.idx_dtype} | ({} if val_dtype is None else {"val": self.val_dtype})
+    def __init__(self, root: Path, compute_chunk: Callable, groups: Groups):
+        self.root, self.compute_chunk = root, compute_chunk
+        self.groups = {g: {c: (np.dtype(d), tuple(s)) for c, (d, s) in cols.items()} for g, cols in groups.items()}
 
     def index(self) -> pl.LazyFrame:
         return _parts(self.root / "index", self.INDEX_SCHEMA)
+
+    def generation(self) -> str | None:
+        """What identifies this cache's row numbers: its first index part (parts are immutable and rows only
+        appended, so a row number holds for as long as that part is there). None for an empty cache."""
+        parts = sorted((self.root / "index").glob("*.parquet"))
+        if not parts:
+            return None
+        stat = parts[0].stat()
+        return f"{parts[0].stem}.{stat.st_size}.{stat.st_mtime_ns}"
 
     def __len__(self) -> int:
         """Committed rows (from the parts' metadata)."""
         return self.index().select(pl.len()).collect().item()
 
-    def arrays(self) -> tuple[np.ndarray, np.ndarray | None, np.ndarray]:
-        """(idx, val, off) of the committed rows, memory-mapped; val is None for bit fingerprints."""
+    def columns(self) -> dict[str, np.ndarray]:
+        """Every column and offsets array over the committed rows, memory-mapped."""
         n = len(self)
-        off = np.memmap(self.root / "off.bin", np.int64, "r", shape=(n + 1,)) if n else np.zeros(1, np.int64)
-
-        def mm(name, dtype):
-            return np.memmap(self.root / name, dtype, "r", shape=(int(off[-1]),)) if off[-1] else np.zeros(0, dtype)
-
-        return (mm("idx.bin", self.idx_dtype), None if self.val_dtype is None else mm("val.bin", self.val_dtype), off)
+        out = {}
+        for group, cols in self.groups.items():
+            if group is None:
+                end = n
+            else:
+                off = np.memmap(self.root / f"{group}.bin", np.int64, "r", shape=(n + 1,)) if n else np.zeros(1, np.int64)
+                out[group], end = off, int(off[-1])
+            for name, (dtype, shape) in cols.items():
+                out[name] = (np.memmap(self.root / f"{name}.bin", dtype, "r", shape=(end, *shape)) if end
+                             else np.zeros((0, *shape), dtype))
+        return out
 
     def rows(self, smiles: pl.Series, workers: int = 20, chunk: int = 4096, commit_rows: int = 1 << 20) -> np.ndarray:
-        """Cache row of every entry of `smiles`, fingerprinting those not cached yet."""
+        """Cache row of every entry of `smiles`, computing those not cached yet."""
         want = smiles.unique().to_frame("smiles").lazy()
-        with locked(self.root / "lock"):
-            todo = sorted(want.join(self.index(), on="smiles", how="anti").collect()["smiles"].to_list())
-            if todo:
-                self._append(todo, len(self), workers, chunk, commit_rows)
+
+        def missing() -> list[str]:
+            return sorted(want.join(self.index(), on="smiles", how="anti").collect()["smiles"].to_list())
+
+        if missing():  # checked again under the lock, so a run needing nothing new never waits on an append
+            with locked(self.root / "lock"):
+                if todo := missing():
+                    self._append(todo, len(self), workers, chunk, commit_rows)
         found = self.index().join(want, on="smiles", how="semi").collect()
         rows = smiles.to_frame("smiles").join(found, on="smiles", how="left", maintain_order="left")["row"]
         assert rows.null_count() == 0
@@ -138,14 +224,20 @@ class FingerprintCache:
 
     def _append(self, smiles: list[str], n: int, workers: int, chunk: int, commit_rows: int) -> None:
         (self.root / "index").mkdir(parents=True, exist_ok=True)
-        files = {k: self.root / f"{k}.bin" for k in (*self.columns, "off")}
-        off = np.fromfile(files["off"], np.int64, count=n + 1) if n else np.zeros(1, np.int64)
-        end = int(off[-1])
-        sizes = {k: end * dtype.itemsize for k, dtype in self.columns.items()} | {"off": (n + 1) * 8}
+        ends, sizes = {}, {}  # per group its committed entries; per file its committed bytes
+        for group, cols in self.groups.items():
+            if group is None:
+                ends[group] = n
+            else:
+                path = self.root / f"{group}.bin"
+                ends[group] = int(np.fromfile(path, np.int64, count=1, offset=8 * n)[0]) if n else 0
+                sizes[group] = 8 * (n + 1)
+            for name, (dtype, shape) in cols.items():
+                sizes[name] = ends[group] * dtype.itemsize * int(np.prod(shape))
         pending: list[str] = []
         with ExitStack() as stack:
-            streams = {k: stack.enter_context(open(f, "ab")) for k, f in files.items()}
-            for k, f in streams.items():  # drop rows of an interrupted append (and start off.bin with 0)
+            streams = {k: stack.enter_context(open(self.root / f"{k}.bin", "ab")) for k in sizes}
+            for k, f in streams.items():  # drop rows of an interrupted append (and start offsets with 0)
                 f.truncate(sizes[k])
 
             def commit() -> None:
@@ -159,15 +251,42 @@ class FingerprintCache:
                 pending.clear()
 
             starts = range(0, len(smiles), chunk)
-            results = _imap(self.fingerprint_chunk, smiles, workers, chunk, "fingerprints")
-            for start, (idx, val, lens) in zip(starts, results, strict=True):
-                for k, values in (("idx", idx), ("val", val)):
-                    if k in self.columns:
-                        streams[k].write(np.ascontiguousarray(values, self.columns[k]).tobytes())
-                streams["off"].write((end + np.cumsum(lens, dtype=np.int64)).tobytes())
-                end += int(np.sum(lens))
+            results = _imap(self.compute_chunk, smiles, workers, chunk, self.root.name)
+            for start, (values, lengths) in zip(starts, results, strict=True):
+                rows = len(smiles[start : start + chunk])
+                for group, cols in self.groups.items():  # a malformed chunk would corrupt every later row
+                    entries = rows if group is None else int(np.sum(lengths[group]))
+                    assert group is None or len(lengths[group]) == rows
+                    assert all(len(values[name]) == entries for name in cols), f"{self.root.name}: malformed chunk"
+                for group, cols in self.groups.items():
+                    for name, (dtype, _) in cols.items():
+                        streams[name].write(np.ascontiguousarray(values[name], dtype).tobytes())
+                    if group is not None:
+                        lens = np.asarray(lengths[group], np.int64)
+                        streams[group].write((ends[group] + np.cumsum(lens)).tobytes())
+                        ends[group] += int(lens.sum())
                 pending.extend(smiles[start : start + chunk])
                 if len(pending) >= commit_rows:
                     commit()
             if pending:
                 commit()
+
+
+def _fingerprint_columns(fingerprint_chunk: Callable, smiles: list[str]) -> tuple[dict, dict]:
+    idx, val, lens = fingerprint_chunk(smiles)
+    return {"idx": idx, "val": val}, {"off": lens}
+
+
+class FingerprintCache(CSRCache):
+    """Sparse fingerprints keyed by SMILES: one CSR group of feature indices `idx` and counts `val` (absent
+    for bit fingerprints, `val_dtype=None`) sharing the row offsets `off`."""
+
+    def __init__(self, root: Path, fingerprint_chunk: Callable, idx_dtype=np.uint16, val_dtype=np.uint8):
+        # fingerprint_chunk: chunk of SMILES -> (idx, val or None, lengths)
+        columns = {"idx": (idx_dtype, ())} | ({} if val_dtype is None else {"val": (val_dtype, ())})
+        super().__init__(root, partial(_fingerprint_columns, fingerprint_chunk), {"off": columns})
+
+    def arrays(self) -> tuple[np.ndarray, np.ndarray | None, np.ndarray]:
+        """(idx, val, off) of the committed rows, memory-mapped; val is None for bit fingerprints."""
+        cols = self.columns()
+        return cols["idx"], cols.get("val"), cols["off"]

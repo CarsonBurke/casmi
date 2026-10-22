@@ -15,6 +15,7 @@ import sys
 import time
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -468,19 +469,20 @@ def main(argv: list[str] | None = None) -> None:
                 session_due = cfg.session_minutes > 0 and time.monotonic() - session_start >= 60 * cfg.session_minutes
                 if session_due and status == "running":
                     status = "paused"
-                previous_save = checkpointer.last
-                checkpointer.maybe_save(force=evaluating or session_due or status != "running")
-                if checkpointer.last != previous_save:
-                    publish_run_state(run, {
-                        "status": status, "step": step, "epoch": sampler.epoch,
-                        "in_epoch": in_epoch, "in_part": in_part, "best": best,
-                        "evaluations": evaluations,
-                    }, total, selection_metric)
+                # The run state is published from the checkpoint writer once last.pt is durable.
+                checkpointer.maybe_save(force=evaluating or session_due or status != "running",
+                                        then=partial(publish_run_state, run, {
+                                            "status": status, "step": step, "epoch": sampler.epoch,
+                                            "in_epoch": in_epoch, "in_part": in_part, "best": best,
+                                            "evaluations": list(evaluations),
+                                        }, total, selection_metric))
                 if evaluating and decision.should_cull:
                     print(f"AUTOCULL step {step}: {decision.reason}", flush=True)
+                    checkpointer.close()
                     writer.close()
                     sys.exit(AUTOCULL_EXIT)
                 if session_due and status == "paused":
+                    checkpointer.close()
                     writer.close()
                     print(f"SESSION_PAUSED step {step}: resumable last.pt saved", flush=True)
                     return
@@ -491,6 +493,7 @@ def main(argv: list[str] | None = None) -> None:
         else:
             sampler.epoch += 1
             in_epoch = in_part = 0
+    checkpointer.close()
     writer.close()
     print(f"done step {step}, best {selection_metric} {best:.4f}", flush=True)
 

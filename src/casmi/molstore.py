@@ -1,6 +1,9 @@
 """Packed, memory-mapped molecule store: graph features and bond-cleavage fragments.
 
-Layout (directory with .npy files, offsets index rows per molecule):
+Candidate molecules can live in one store shared by every run (`mol_cache`, keyed by SMILES), so that a
+run featurises only the molecules no earlier run has (`casmi.forward.score.candidate_store` still builds a
+store per candidate set). A store of fixed molecules in a fixed order (the training corpus, indexed by
+molecule id) is built at a path (`build_store`). Both hold the same records:
   atom_feat      (A, N_ATOM_FEAT) int8      atom_off   (M+1,)
   bonds          (B, 2) int16, bond_feat (B, N_BOND_FEAT) int8   bond_off (M+1,)
   frag_lo/hi     (F,) uint64 atom bitmasks; frag_cuts (F,) int8; frag_cut_bonds (F, K) int16;
@@ -11,7 +14,11 @@ Layout (directory with .npy files, offsets index rows per molecule):
 
 from __future__ import annotations
 
+import ast
 import contextlib
+import hashlib
+import inspect
+import math
 import multiprocessing as mp
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,6 +27,8 @@ import numpy as np
 from rdkit import Chem
 from tqdm import tqdm
 
+from casmi import fragments
+from casmi.cache import CACHE, CSRCache, random_access, read_ahead
 from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELEMENTS
 from casmi.fragments import fragment, mol_graph
 
@@ -91,6 +100,21 @@ def _empty_record() -> MolRecord:
     )
 
 
+def unique_formulas(formulas: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """`np.unique(formulas, axis=0, return_inverse=True)`, several times faster: each row as one integer in
+    mixed radix (column ranges as digits, the first column most significant) orders the rows as the
+    row-wise sort does. Falls back to the row-wise sort when the ranges' product overflows int64."""
+    if not len(formulas):
+        return np.unique(formulas, axis=0, return_inverse=True)
+    lo = formulas.min(0).astype(np.int64)
+    span = formulas.max(0).astype(np.int64) - lo + 1
+    if math.prod(span.tolist()) >= 1 << 63:
+        return np.unique(formulas, axis=0, return_inverse=True)
+    weights = np.r_[np.cumprod(span[:0:-1])[::-1], 1]
+    _, first, inverse = np.unique((formulas - lo) @ weights, return_index=True, return_inverse=True)
+    return formulas[first], inverse
+
+
 def process_smiles(smiles: str, max_k: int = MAX_K, max_fragments: int = MAX_FRAGMENTS) -> MolRecord:
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
@@ -105,7 +129,7 @@ def process_smiles(smiles: str, max_k: int = MAX_K, max_fragments: int = MAX_FRA
         status = 1
         if frags.overflowed:
             return _empty_record()
-    uniq, inverse = np.unique(frags.formulas, axis=0, return_inverse=True)
+    uniq, inverse = unique_formulas(frags.formulas)
     bonds, bfeat = bond_features(mol)
     cut_bonds = np.full((len(frags.lo), MAX_K), -1, np.int16)
     cut_bonds[:, : frags.cut_bonds.shape[1]] = frags.cut_bonds
@@ -124,61 +148,106 @@ def process_smiles(smiles: str, max_k: int = MAX_K, max_fragments: int = MAX_FRA
     )
 
 
-_FIELDS = (
-    ("atom_feat", "atom_off"),
-    ("bonds", "bond_off"),
-    ("bond_feat", None),
-    ("frag_lo", "frag_off"),
-    ("frag_hi", None),
-    ("frag_cuts", None),
-    ("frag_cut_bonds", None),
-    ("frag_formula", None),
-    ("formulas", "formula_off"),
-    ("formula_mass", None),
-)
+# Record columns by the row offsets they share (`casmi.cache.Groups`): the store's arrays.
+GROUPS = {
+    "atom_off": {"atom_feat": (np.int8, (N_ATOM_FEAT,))},
+    "bond_off": {"bonds": (np.int16, (2,)), "bond_feat": (np.int8, (N_BOND_FEAT,))},
+    "frag_off": {"frag_lo": (np.uint64, ()), "frag_hi": (np.uint64, ()), "frag_cuts": (np.int8, ()),
+                 "frag_cut_bonds": (np.int16, (MAX_K,)), "frag_formula": (np.int32, ())},
+    "formula_off": {"formulas": (np.int16, (len(ELEMENTS),)), "formula_mass": (np.float64, ())},
+    None: {"status": (np.int8, ())},
+}
+COLUMNS = {name: spec for cols in GROUPS.values() for name, spec in cols.items()}
 
 
-def build_store(smiles: list[str], out: Path, workers: int = 20, chunk: int = 4096) -> None:
-    """Process SMILES in parallel and stream the packed arrays to disk."""
+def _record_columns(smiles: list[str]) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """A chunk's records as columns (entries concatenated in order) and each group's row lengths."""
+    recs = [process_smiles(s) for s in smiles]
+    values = {name: np.concatenate([np.asarray(getattr(r, name), dtype).reshape(-1, *shape) for r in recs])
+              for name, (dtype, shape) in COLUMNS.items()}
+    lengths = {g: np.array([len(getattr(r, next(iter(cols)))) for r in recs], np.int64)
+               for g, cols in GROUPS.items() if g is not None}
+    return values, lengths
+
+
+def build_store(smiles: list[str], out: Path, workers: int = 20, chunk: int = 256) -> None:
+    """Process SMILES in parallel and stream the packed arrays to disk, molecule i being `smiles[i]`."""
     out.mkdir(parents=True, exist_ok=True)
-    counts = {name: [] for name, _ in _FIELDS}
-    status = []
-    shapes: dict[str, tuple[int, ...]] = {}
-    dtypes: dict[str, np.dtype] = {}
+    lengths = {g: [] for g in GROUPS if g is not None}
+    chunks = [smiles[i : i + chunk] for i in range(0, len(smiles), chunk)]
     with contextlib.ExitStack() as stack, mp.Pool(workers) as pool:
-        tmp = {name: stack.enter_context(open(out / f"{name}.bin", "wb")) for name, _ in _FIELDS}
-        for rec in tqdm(pool.imap(process_smiles, smiles, chunksize=64), total=len(smiles), desc=f"molstore {out.name}"):
-            status.append(rec.status)
-            for name, _ in _FIELDS:
-                arr = np.ascontiguousarray(getattr(rec, name))
-                tmp[name].write(arr.tobytes())
-                counts[name].append(len(arr))
-                shapes[name] = arr.shape[1:]
-                dtypes[name] = arr.dtype
-    for name, off_name in _FIELDS:
-        total = int(sum(counts[name]))
-        data = np.fromfile(out / f"{name}.bin", dtype=dtypes[name]).reshape((total, *shapes[name]))
-        np.save(out / f"{name}.npy", data)
+        tmp = {name: stack.enter_context(open(out / f"{name}.bin", "wb")) for name in COLUMNS}
+        for values, lens in tqdm(pool.imap(_record_columns, chunks), total=len(chunks), desc=f"molstore {out.name}"):
+            for name, f in tmp.items():
+                f.write(values[name].tobytes())
+            for g, n in lens.items():
+                lengths[g].append(n)
+    for name, (dtype, shape) in COLUMNS.items():
+        np.save(out / f"{name}.npy", np.fromfile(out / f"{name}.bin", dtype).reshape(-1, *shape))
         (out / f"{name}.bin").unlink()
-        if off_name is not None:
-            np.save(out / f"{off_name}.npy", np.concatenate([[0], np.cumsum(counts[name])]).astype(np.int64))
-    np.save(out / "status.npy", np.array(status, np.int8))
+    for g, n in lengths.items():
+        np.save(out / f"{g}.npy", np.r_[0, np.cumsum(np.concatenate(n))].astype(np.int64))
+
+
+def _featuriser_digest() -> str:
+    """Identity of everything a record depends on besides RDKit (whose version names `CACHE`): the
+    featurising code (all of `casmi.fragments`, this module's record functions), the element table and
+    the record layout. Changing any of it names a new shared store, so a stale one is never read (the
+    old one is left for deletion)."""
+    sources = [fragments, atom_features, bond_features, unique_formulas, _empty_record, process_smiles, _record_columns]
+    code = [ast.dump(_without_docstrings(ast.parse(inspect.getsource(x)))) for x in sources]
+    tables = repr((ELEMENTS, ELEMENT_MASSES.tolist(), _HYB, GROUPS, MAX_K, MAX_FRAGMENTS))
+    return hashlib.sha1("\n".join([*code, tables]).encode()).hexdigest()[:12]
+
+
+def _without_docstrings(tree: ast.Module) -> ast.Module:
+    """`tree` without its docstrings, so that (with comments and layout, which the syntax tree drops)
+    editing them keeps the featuriser's identity."""
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(body, list) and body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant) \
+                and isinstance(body[0].value.value, str):
+            node.body = body[1:] or [ast.Pass()]
+    return tree
+
+
+def mol_cache() -> CSRCache:
+    """The candidate molecules' records shared across runs, keyed by exact SMILES (an InChIKey prefix would
+    merge stereoisomers, whose atom order and so records can differ). The name pins the featuriser and
+    the fragment limits, which decide a molecule's status."""
+    return CSRCache(CACHE / f"molstore_k{MAX_K}_f{MAX_FRAGMENTS}_{_featuriser_digest()}", _record_columns, GROUPS)
 
 
 class MolStore:
-    """Read-only view over a packed store (memory-mapped)."""
+    """Read-only view over packed records (memory-mapped): the store `build_store` wrote at a path, or the
+    committed rows of a shared store (`mol_cache`), molecule i being its row i."""
 
-    def __init__(self, path: Path):
-        self.path = Path(path)
-        load = lambda n: np.load(self.path / f"{n}.npy", mmap_mode="r")  # noqa: E731
-        for name, off in _FIELDS:
-            setattr(self, name, load(name))
-            if off is not None:
-                setattr(self, off, np.asarray(load(off)))
-        self.status = np.asarray(load("status"))
+    def __init__(self, source: Path | CSRCache):
+        if isinstance(source, CSRCache):
+            arrays = source.columns()
+        else:
+            arrays = {n: np.load(Path(source) / f"{n}.npy", mmap_mode="r") for n in (*COLUMNS, *(g for g in GROUPS if g))}
+        for name, array in arrays.items():
+            setattr(self, name, array)
+        self._random = False  # whether the kernel was told the reads are random (`read_ahead`)
 
     def __len__(self) -> int:
         return len(self.status)
+
+    def read_ahead(self, mols: np.ndarray) -> None:
+        """Starts reading these molecules' records into the page cache (`casmi.cache.read_ahead`): call it
+        for a batch's molecules before collating it (or, better, while collating the one before). A store
+        read this way is read at random, and from the first call the kernel is told so
+        (`casmi.cache.random_access`): its own read-ahead around each page fault, megabytes a fault on these
+        files, is several times what the batch needs."""
+        columns = [(getattr(self, name), getattr(self, group)) for group, cols in GROUPS.items() if group is not None for name in cols]
+        if not self._random:
+            for column, _ in columns:
+                random_access(column)
+            self._random = True
+        mols = np.unique(mols)
+        for column, off in columns:
+            read_ahead(column, off[mols], off[mols + 1])
 
     def atoms(self, i: int) -> np.ndarray:
         return self.atom_feat[self.atom_off[i] : self.atom_off[i + 1]]
