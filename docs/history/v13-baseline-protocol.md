@@ -106,3 +106,31 @@ outputs are labelled **exploratory unrecalibrated posterior**, never observed LB
 uplift. Report measured full-stack changes separately; recalibration and real test
 inference/submission remain further steps. The historical public W1 result is0.484;
 no new leaderboard result exists merely because this pipeline completed.
+
+## Staged compute amendment (2026-10-12, user discretion)
+
+After reviewing marginal utility, the user authorized changing current-run scheduling. Finish the
+full frozen B1 evaluation, its fixed inverse replacement comparison, and the control versus
+known-formula diagnostic full chain. The coordinator now uses `--stop-after diagnostic` and records
+`held_after_diagnostic` after report/posterior artifacts finish; it does not automatically start
+all-query formula-driven generation. This is a staged resource decision, not rejection of the
+deployment arm or a change to checkpoints, decoding budgets, queries, numerical source or gates.
+
+The standalone inverse comparison measures replacement superiority, not union utility. A negative
+result cannot by itself terminate the known-formula augmentation comparison. Deployment remains a
+separate authorized continuation, to be scheduled after examining complementary truth mass-window
+survival, shortlist survival, final rescues/refit losses and actual control formula accuracy/cost.
+Restarting with a broader boundary reuses certified artifacts and saved jobs. Formula-matched reuse
+of B1 products in future deployment is a potential optimization requiring explicit recipe/provenance
+parity, not implemented or assumed by this scheduling amendment.
+
+## User stop supersedes staged continuation (2026-10-12)
+
+The user subsequently instructed: "no more baseline b1s ... Go on to the next things."
+The coordinator service was stopped and generation job13035 cancelled. No remaining B1,
+proposal rescore, diagnostic full chain or deployment stages will be scheduled. The retained
+partial products do not satisfy the frozen complete682 gate and cannot establish population
+uplift. `stop_requested.json` blocks both launcher recovery and coordinator submissions;
+launch/journal state is `stopped_by_user`. The earlier staged amendment above is historical,
+not current authorization to continue. Subsequent work prioritizes measured-condition
+alignment and comparison against cleanly retrained DiffMS and relevant newer methods.
