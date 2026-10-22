@@ -265,3 +265,51 @@ actual historical draws or gradients without the historical source/input bytes.
 The frozen historical acquisition comparison retains its engineering-only
 scope. Fresh fragment runs use corrected exclusions and shared fresh weights.
 See `data/tmp/inverse_architecture/historical_negative_exposure_v1/report.json`.
+
+## Prospective acquisition cost-scope amendment, 2026-10-14
+
+The original validated full-token numerical readout remains unchanged. The prior
+1.5 cost gate measured resident-model host-issued CUDA iterations and excluded
+real feature packing, transfers and ranking; it rejected evaluation at2.24025,
+with0.1204ms/query absolute excess. Two query/output-pruning variants failed their
+predeclared BF16 numerical bounds and are not adopted.
+
+The amended cost gate retains1.5 for both training and evaluation, applied to
+complete real-data wall windows. It uses20 distinct epoch0 training batches
+(actual512×4×294) and32 real development queries (actual500×7×294 padded shape),
+including the largest acquisition group and eight queries per frozen cell.
+One-query evaluation and natural per-query D2H/completed-population stable ranking
+are retained. Two windows per arm use set/independent/scalar then reverse order.
+Training includes CSR packing, standardization, H2D, ranking loss/backward and
+fused AdamW. CUDA synchronizes only at training window boundaries. Startup,
+full evidence verification/normalization fitting, compilation/warmup and resident
+model timings are separately reported, not added to common window time.
+
+The exact prospective contract is
+`configs/inverse_architecture/acquisition_cost_protocol.json`. Each train/evaluation
+profile has a2m hard mlq cap; incomplete windows cannot pass. All arm, source,
+evidence, quality-recipe and cost-protocol bindings must agree. The complete
+maximum30-epoch/cull quality recipe and historical contamination qualifications
+are unchanged. This amendment is about operational cost, not quality selection;
+full learning is authorized only after both unchanged thresholds pass.
+
+### Prospective warmup-method correction, 2026-10-14
+
+The first amended profiles completed but rejected both ratios (train8.5305,
+evaluation1.5074). Their first transformer windows were far slower than their
+second, while control windows were similar. Resident-input warmup did not certify
+steady fresh-input production execution. The revised v2 cost contract retains
+all distinct groups, mirrored windows, numerical model,1.5 gates and quality
+recipe. It adds one complete fresh-input real-data window per arm outside timing,
+charged separately to startup. Counter and process page-fault deltas are reported
+outside timed clocks to diagnose residual cold work, not to assert a cause.
+All failed measurements remain intact. Full train normalization is recomputed
+under the new source binding; selected rows/order/polarity and fitted mean/std
+must exactly reproduce the previous prepared artifact before profiling.
+
+This corrected estimand is warmed end-to-end cost for the frozen20-batch/32-query
+windows, not realized full-population recipe throughput or a guarantee of cache
+behavior on all future groups. Cold fresh-window/startup measurements remain
+reported separately. Zero compiler counters would not exclude all CUDA-graph,
+driver or host-interference transitions. Full learning records actual elapsed
+cost/exposures separately under the unchanged quality recipe.

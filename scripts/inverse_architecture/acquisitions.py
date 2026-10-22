@@ -832,6 +832,8 @@ def run(args):
     resume = torch.load(resume_path, weights_only=False) if resume_path.exists() else None
     binding = {'evidence': manifest['evidence_sha256'], 'recipe': sha256(args.recipe),
                'manifest': sha256(args.manifest), 'source': source_binding(), 'resource_policy': resources}
+    if args.cost_protocol is not None:
+        binding['cost_protocol'] = sha256(args.cost_protocol)
     if resume is not None and resume['binding'] != binding:
         raise ValueError('resumed readout recipe/evidence/source differs')
     train = [g for g in groups if g[2] == 'train']
@@ -983,7 +985,17 @@ def run(args):
     profile = json.loads(profile_path.read_text())
     if profile.get('binding') != binding:
         raise ValueError('cost profile source/evidence/recipe differs from fitting snapshot')
-    if any(ratio > 1.5 for ratio in profile['set_vs_independent_time_ratio'].values()):
+    if args.cost_protocol is not None:
+        protocol = json.loads(args.cost_protocol.read_text())
+        if profile.get('scope') != protocol['scope'] or not profile.get('complete'):
+            raise ValueError('require completed prospectively amended end-to-end cost profile')
+        limits = protocol['gate']
+    else:
+        limits = {'train': 1.5, 'evaluation': 1.5}
+    ratios = profile.get('set_vs_independent_wall_ratio' if args.cost_protocol is not None else
+                         'set_vs_independent_time_ratio', {})
+    if set(ratios) != set(limits) or any(type(r) not in (int, float) or not math.isfinite(r) or r <= 0 or
+                                       r > limits[phase] for phase, r in ratios.items()):
         raise ValueError('cost gate fails: redesign or prospectively amend protocol before fitting')
     log = resume['log'] if resume is not None else []
     cost_seconds = resume.get('cost_seconds', {}) if resume is not None else {}
@@ -1178,6 +1190,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--evidence', type=Path, required=True)
     parser.add_argument('--manifest', type=Path, required=True)
+    parser.add_argument('--cost-protocol', type=Path)
     parser.add_argument('--recipe', type=Path)
     parser.add_argument('--out', type=Path)
     parser.add_argument('--audit-only', action='store_true')

@@ -36,6 +36,30 @@ def module(path, name):
     return value
 
 
+def initialize_report(old_source, new_source, inputs, **measurements):
+    """Each phase starts with independent mutable reporting collections."""
+    return {'old_source': old_source, 'new_source': new_source, **inputs, **measurements,
+            'passed': False, 'performance_passed': False, 'phases': {},
+            'comparisons': [], 'oracle_sha256': {}}
+
+
+def attach_reference(report, reference, reference_sha256):
+    """Import only a complete oracle for the same inputs, source and selected chunks."""
+    identities = ('old_source', 'new_source', 'checkpoint', 'queries', 'candidates', 'chunks')
+    records = reference.get('phases', {}).get('old', [])
+    expected_oracles = {f'oracle-{chunk}-{field}.npy' for chunk in report['chunks']
+                        for field in ('scores', 'states', 'metadata')}
+    if (reference.get('status') != 'old_complete'
+            or any(reference.get(key) != report[key] for key in identities)
+            or [record.get('chunk') for record in records] != report['chunks']
+            or any(not np.isfinite(record.get('seconds', np.nan)) or record['seconds'] <= 0 for record in records)
+            or set(reference.get('oracle_sha256', {})) != expected_oracles):
+        raise ValueError('old oracle phase is incomplete or differently bound')
+    report['phases']['old'] = list(records)
+    report['oracle_sha256'] = dict(reference['oracle_sha256'])
+    report['old_reference_sha256'] = reference_sha256
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--prepare-cache', action='store_true')
@@ -154,8 +178,9 @@ def main():
         qids = chunks[index]
         begin, end = bounds[qids[0]][0], bounds[qids[-1]][1]
         tables.append((index, begin, end, queries[[query_rows[q] for q in qids]]))
-    scratch = args.cache / 'writer-scratch'
-    scratch.mkdir(exist_ok=True)
+    artifact_directory = args.output.parent / (args.output.stem + '.artifacts')
+    scratch = artifact_directory / 'writer-scratch'
+    scratch.mkdir(parents=True, exist_ok=True)
     maximum = max(int(offsets[end] - offsets[begin]) for _, begin, end, _ in tables)
     exported_row_bytes = 3 * 4 + old_binding['storage_plan']['arrays']['states.npy']['shape'][1] * 2 + metadata_width * 4
     operational_estimate = cands.height * 16 + maximum * (3 * exported_row_bytes + 1) + 1048576
@@ -171,22 +196,17 @@ def main():
                                          ('states.npy', (maximum, old_binding['storage_plan']['arrays']['states.npy']['shape'][1]), np.float16),
                                          ('metadata.npy', (maximum, metadata_width), np.float32),
                                          ('written.npy', (maximum,), bool)]}
-    report = {'passed': False, 'performance_passed': False, 'old_source': old_binding['source'],
-              'new_source': current_source, **inputs, 'cache_preparation_seconds': progress['seconds'],
-              'cache_rows': cands.height, 'operational_artifact_estimate_bytes': operational_estimate, 'chunks': selected, 'phases': {}, 'comparisons': [],
-              'soft_deadline_seconds': args.seconds,
-              'writer_contract': 'old per-batch full-map msync; new bounded-row msync+fsync before written publication',
-              'cache_cost_scope': 'separate complete-population CPU preparation; excluded from steady ratio, reported for amortization', 'performance_gate': 'steady end-to-end new/old <= 0.8; exact exported parity'}
+    report = initialize_report(old_binding['source'], current_source, inputs,
+                               cache_preparation_seconds=progress['seconds'], cache_rows=cands.height,
+                               operational_artifact_estimate_bytes=operational_estimate, chunks=selected,
+                               soft_deadline_seconds=args.seconds,
+                               writer_contract='old per-batch full-map msync; new bounded-row msync+fsync before written publication',
+                               cache_cost_scope='separate complete-population CPU preparation; excluded from steady ratio, reported for amortization',
+                               performance_gate='steady end-to-end new/old <= 0.8; exact exported parity')
     old_report_path = args.output.with_suffix('.old.json')
     if args.phase == 'new':
         reference = json.loads(old_report_path.read_text())
-        if (reference.get('status') != 'old_complete' or reference['new_source'] != current_source
-                or reference['old_source'] != old_binding['source']
-                or any(reference[k] != v for k, v in inputs.items())):
-            raise ValueError('old oracle phase is incomplete or differently bound')
-        report['phases']['old'] = reference['phases']['old']
-        report['oracle_sha256'] = reference['oracle_sha256']
-        report['old_reference_sha256'] = wf.sha256(old_report_path)
+        attach_reference(report, reference, wf.sha256(old_report_path))
     phase = args.phase
     report['status'] = phase + '_loading_model'
     def phase_save():
@@ -263,7 +283,7 @@ def main():
                     record['scorer_timings'] = context.last_timings
                 phase_records.append(record)
                 for name in ('scores', 'states', 'metadata'):
-                    saved = args.cache / f'oracle-{index}-{name}.npy'
+                    saved = artifact_directory / f'oracle-{index}-{name}.npy'
                     observed = arrays[name + '.npy'][:pairs]
                     if phase == 'old':
                         temporary = saved.with_suffix('.npy.tmp')
@@ -295,6 +315,8 @@ def main():
         report['status'] = 'old_complete'
         save()
         return
+    if any([record['chunk'] for record in report['phases'][phase]] != selected for phase in ('old', 'new')):
+        raise ValueError('performance comparison requires both complete matching phases')
     old_steady = sum(r['seconds'] for r in report['phases']['old'][1:])
     new_steady = sum(r['seconds'] for r in report['phases']['new'][1:])
     report['steady_time_ratio'] = new_steady / old_steady
