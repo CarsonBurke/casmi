@@ -7,6 +7,7 @@ import polars as pl
 import pytest
 
 from casmi.action_evidence import preparation as prep
+from casmi.action_evidence import producer_equivalence as equivalence
 from casmi.action_evidence.data import sha256
 from casmi.molstore import MolStore, process_smiles
 
@@ -43,6 +44,42 @@ def test_complete_chemistry_is_exact_and_source_bound(tmp_path):
         stream.write(b"changed")
     with pytest.raises(ValueError, match="chemistry payload changed"):
         prep.verify_chemistry(packet)
+
+
+def test_producer_change_rejects_unless_proven_equivalent(tmp_path, monkeypatch):
+    packet = population(tmp_path)
+    prep.prepare_chemistry(packet, workers=1, shard_size=2)
+    manifest = packet / "chemistry_manifest.json"
+    recorded = json.loads(manifest.read_text())
+    molstore_now = recorded["producer"]["modules"]["molstore"]
+    preparation_now = recorded["producer"]["preparation_sha256"]
+
+    def record(producer=None, **modules):  # the packet as if written by another producer revision
+        changed = json.loads(json.dumps(recorded))
+        changed["producer"]["modules"].update(modules)
+        changed["producer"].update(producer or {})
+        manifest.write_text(json.dumps(changed))
+
+    def rejected():
+        with pytest.raises(ValueError, match="producer binding changed"):
+            prep.verify_chemistry(packet)
+
+    old = "0" * 64
+    record(molstore=old)
+    rejected()  # no proof
+    monkeypatch.setitem(equivalence.EQUIVALENT, "molstore", {old: {molstore_now: "proof"}})
+    assert_representation(prep.verify_chemistry(packet), ["CCO", "COC", "CCC"])
+    record(molstore=old, chem=old)
+    rejected()  # the proof covers molstore only
+    record(producer={"preparation_sha256": old}, molstore=old)
+    rejected()
+    monkeypatch.setitem(equivalence.EQUIVALENT, "preparation", {old: {preparation_now: "proof"}})
+    assert_representation(prep.verify_chemistry(packet), ["CCO", "COC", "CCC"])
+    record(producer={"numpy": "0"}, molstore=old)
+    rejected()  # only module and preparation.py revisions can be proven equivalent
+    monkeypatch.setitem(equivalence.EQUIVALENT, "molstore", {old: {"2" * 64: "proof"}})
+    record(molstore=old)
+    rejected()  # proven for another revision, not the current one
 
 
 def test_resume_keeps_completed_chunks_and_recomputes_only_incomplete_chunk(tmp_path, monkeypatch):

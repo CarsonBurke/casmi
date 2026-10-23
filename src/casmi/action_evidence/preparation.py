@@ -23,6 +23,7 @@ from rdkit import rdBase
 
 from casmi import chem, fragments, molstore
 from casmi.action_evidence.data import load_groups, sha256
+from casmi.action_evidence.producer_equivalence import same_producer
 from casmi.molstore import MolRecord, MolStore, process_smiles
 
 # Array -> record-count offset. The on-disk schema is the existing MolStore API.
@@ -281,7 +282,7 @@ def verify_chemistry(packet: Path) -> MolStore:
         raise ValueError("unknown chemistry schema")
     if (manifest["population_sha256"] != sha256(packet / "manifest.json")
             or manifest["molecules_sha256"] != sha256(packet / "molecules.parquet")
-            or manifest["producer"] != producer_binding()):
+            or not same_producer(manifest["producer"], producer_binding())):
         raise ValueError("chemistry population/producer binding changed")
     for name, digest in manifest["files"].items():
         if sha256(packet / "molstore" / name) != digest:
