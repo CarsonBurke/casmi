@@ -1,10 +1,13 @@
 import numpy as np
 import polars as pl
+import pytest
+from polars.testing import assert_frame_equal
 
 from casmi.chem import metric_key
 from casmi.eval.pool import merge_generated
-from casmi.eval.report import true_ranks
-from casmi.rank import above_stage1, as_non_np, features, fit_oof, named_scores, shortlist
+from casmi.eval.report import reciprocal_ranks, report, true_ranks
+from casmi.metric import MAX_RANK
+from casmi.rank import above_stage1, as_non_np, features, fit_oof, named_scores, shortlist, shortlist_view
 
 
 def _synthetic(n_q: int = 300, n_c: int = 40, seed: int = 0) -> tuple[pl.DataFrame, pl.DataFrame]:
@@ -136,3 +139,51 @@ def test_stage2_reranks_the_shortlist_above_the_rest():
     # Stage 2 orders the shortlist; the rest follow in stage-1 order.
     assert np.argsort(-out["rank_score"].to_numpy()).tolist() == [1, 2, 0, 3, 4]
     assert np.argsort(-out["rank_score_non_np"].to_numpy()).tolist() == [1, 2, 0, 4, 3]
+
+
+def test_shortlist_view_scores_as_the_whole_table():
+    # 60 queries of 2..60 candidates, a shortlist of MAX_RANK, some truths off it (and several per query); one stage-1
+    # score far off the shortlist sets the lift, and stage 2's scores differ below its rounding, so only the
+    # whole table's bound reproduces the ties.
+    rng = np.random.default_rng(0)
+    n = rng.integers(2, 61, 60)
+    qid = np.repeat(np.arange(60, dtype=np.uint32), n)
+    s1 = rng.normal(size=qid.size)
+    s1[np.argmin(s1)] = -1e6
+    is_true = rng.random(qid.size) < 0.15
+    is_true[np.argmin(s1)] = False
+    full = pl.DataFrame({"qid": qid, "is_true": is_true, "rank_score": s1,
+                         "rank_score_non_np": s1 + rng.normal(size=qid.size), "pc_literature": 3.0,
+                         "pc_patents": 1.0, "pc_synonyms": 2})
+    short = full.select(shortlist(MAX_RANK))["rank_score"].to_numpy()
+    assert not short[np.argmin(s1)] and (full["is_true"].to_numpy() & ~short).any()
+    oof = rng.integers(0, 3, short.sum()) * 1e-12
+    oof_non_np = rng.normal(size=short.sum())
+    queries = pl.DataFrame({"qid": np.arange(60, dtype=np.uint32), "pool": rng.choice(["np", "pub", "e180"], 60),
+                            "cls": rng.choice(["C1", "C2", "C3"], 60), "nn_lib": rng.uniform(0.3, 1.0, 60)})
+    whole = above_stage1(full, short, oof, oof_non_np)
+    view, view_short, bounds = shortlist_view(full, short)
+    part = above_stage1(view, view_short, oof, oof_non_np, bounds)
+    keep = short | full["is_true"].to_numpy()
+    assert part.equals(whole.filter(keep))
+    assert above_stage1(view, view_short, oof, oof_non_np)["rank_score"].n_unique() > part["rank_score"].n_unique()
+    with pytest.raises(AssertionError, match="finite"):  # a NaN would rank a shortlisted row among the dropped ones
+        above_stage1(view, view_short, np.where(np.arange(oof.size) == 0, np.nan, oof), oof_non_np, bounds)
+    # Every query's RR exactly, and its rank up to MAX_RANK (beyond, the dropped rows no longer count); the
+    # report's sums to rounding (its group order differs).
+    assert reciprocal_ranks(part, "rank_score").sort("qid").equals(reciprocal_ranks(whole, "rank_score").sort("qid"))
+    ranks = true_ranks(part, "rank_score").join(true_ranks(whole, "rank_score"), on="qid", suffix="_whole")
+    assert ranks.height == true_ranks(whole, "rank_score").height
+    assert ranks.filter(pl.min_horizontal("rank", "rank_whole") <= MAX_RANK).select((pl.col("rank") == pl.col("rank_whole")).all()).item()
+    assert (ranks["rank_whole"] > MAX_RANK).any()
+    table, head = report(whole, queries, "rank_score")
+    table_v, head_v = report(part, queries, "rank_score")
+    assert head_v == pytest.approx(head, rel=1e-12)
+    assert_frame_equal(table_v, table, rel_tol=1e-12)
+    # A shortlist shorter than MAX_RANK leaves the rows below it in reach: those queries are kept whole.
+    short8 = full.select(shortlist(8))["rank_score"].to_numpy()
+    view8, view8_short, bounds8 = shortlist_view(full, short8)
+    assert view8.height > view.height
+    o8, n8 = oof[: short8.sum()], oof_non_np[: short8.sum()]
+    assert (reciprocal_ranks(above_stage1(view8, view8_short, o8, n8, bounds8), "rank_score").sort("qid")
+            .equals(reciprocal_ranks(above_stage1(full, short8, o8, n8), "rank_score").sort("qid")))

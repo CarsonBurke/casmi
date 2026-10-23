@@ -64,6 +64,7 @@ from casmi.eval.report import (
     truth_popularity,
 )
 from casmi.generate.editprior import EDIT_SCORES
+from casmi.metric import MAX_RANK
 from casmi.queries import read_queries
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -274,20 +275,40 @@ def stage2_shortlist(pool: Path, rerank: Path, top: int) -> tuple[pl.DataFrame, 
     return full, full.select(shortlist(top))["rank_score"].to_numpy()
 
 
-def above_shortlist(stage1: np.ndarray, short: np.ndarray, stage2: np.ndarray) -> np.ndarray:
+def above_shortlist(stage1: np.ndarray, short: np.ndarray, stage2: np.ndarray, bound: float | None = None) -> np.ndarray:
     """`stage1` with the `short` rows' scores replaced by `stage2`, lifted above every other row of their
-    query (which keep their stage-1 order)."""
-    lift = 2 * max(float(np.abs(stage1).max()), float(np.abs(stage2).max())) + 1
+    query (which keep their stage-1 order). `bound`: the largest |stage-1 score| of the whole table when
+    `stage1` holds only some of its rows (`shortlist_view`), so that the lift, and with it every value
+    (ties from rounding included), is the whole table's. A non-finite score would put a shortlisted row
+    among (or below) the rows the view drops, so the view requires finite ones."""
+    assert bound is None or np.isfinite(stage2).all() and np.isfinite(bound), "shortlist_view needs finite scores"
+    lift = 2 * max(float(np.abs(stage1).max()) if bound is None else bound, float(np.abs(stage2).max())) + 1
     out = stage1 - lift
     out[short] = stage2 + lift
     return out
 
 
-def above_stage1(stage1: pl.DataFrame, short: np.ndarray, oof: np.ndarray, oof_non_np: np.ndarray) -> pl.DataFrame:
+def above_stage1(stage1: pl.DataFrame, short: np.ndarray, oof: np.ndarray, oof_non_np: np.ndarray,
+                 bounds: dict[str, float] | None = None) -> pl.DataFrame:
     """`stage1` (with its `rank_score`, `rank_score_non_np`) with stage 2's `oof` and `oof_non_np` on the
-    `short` rows (`above_shortlist`)."""
-    return stage1.with_columns(pl.Series(c, above_shortlist(stage1[c].to_numpy(), short, x))
+    `short` rows (`above_shortlist`; `bounds` per score, from `shortlist_view`)."""
+    return stage1.with_columns(pl.Series(c, above_shortlist(stage1[c].to_numpy(), short, x, None if bounds is None else bounds[c]))
                                for c, x in (("rank_score", oof), ("rank_score_non_np", oof_non_np)))
+
+
+def shortlist_view(full: pl.DataFrame, short: np.ndarray) -> tuple[pl.DataFrame, np.ndarray, dict[str, float]]:
+    """The rows of `full` (`stage2_shortlist`) that stage 2's ranking metrics read, with their shortlist mask
+    and the whole table's `above_stage1` bounds: the shortlist and the true rows (and every row of a query
+    whose shortlist is shorter than MAX_RANK). Stage 2 lifts the shortlist above every other row, so a truth
+    off it ranks below the whole shortlist, beyond MAX_RANK, whatever the other rows score:
+    `above_stage1(view, view_short, oof, oof_non_np, bounds)` gives every query's RR (and rank up to MAX_RANK)
+    exactly as on `full`, so every metric of `casmi.eval.report` (to the rounding of its sums), at a few percent
+    of the rows. Rows keep their order, so stage 2's scores index the view's shortlist as they do `full`'s."""
+    on = pl.col("short")
+    keep = (full.select("qid", "is_true", short=pl.Series(short))
+            .select(on | pl.col("is_true") | (on.sum().over("qid") < MAX_RANK)).to_series().to_numpy())
+    bounds = {c: float(np.abs(full[c].to_numpy()).max()) for c in ("rank_score", "rank_score_non_np")}
+    return full.filter(keep), short[keep], bounds
 
 
 def contenders(cands: pl.DataFrame, scores: list[str]) -> pl.DataFrame:

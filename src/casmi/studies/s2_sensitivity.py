@@ -40,6 +40,7 @@ from casmi.rank import (
     load_scores,
     parse_mix,
     read_pool,
+    shortlist_view,
     stage2_shortlist,
 )
 
@@ -56,8 +57,9 @@ def rescoring_deltas(a: Path, b: Path) -> np.ndarray:
 
 
 def headline(full: pl.DataFrame, short: np.ndarray, oof: np.ndarray, oof_non_np: np.ndarray,
-             queries: pl.DataFrame) -> float:
-    cands = above_stage1(full, short, oof, oof_non_np)
+             queries: pl.DataFrame, bounds: dict[str, float] | None = None) -> float:
+    """Stage 2's headline on `full` (or its `shortlist_view`, with that view's `bounds`)."""
+    cands = above_stage1(full, short, oof, oof_non_np, bounds)
     return report(contenders(cands, ["rank_score", "rank_score_non_np"]), queries, "rank_score", OBSCURITY)[1]
 
 
@@ -90,6 +92,7 @@ def main() -> None:
     for spec in args.scores:
         cands = aligned(cands, load_scores(spec, full.select(KEYS), rows))
     popularity = truth_popularity(full)
+    view, view_short, bounds = shortlist_view(full, short)  # what each fit's headline reads
     pools = {p: float(w) for p, w in (s.split("=") for s in args.train_pools)}
     mix = parse_mix(args.class_mix)
     deltas = rescoring_deltas(*args.jitter_from)
@@ -122,8 +125,8 @@ def main() -> None:
             continue
         sums += oof
         sums_non_np += oof_non_np
-        heads.append(headline(full, short, oof, oof_non_np, queries))
-        mean = headline(full, short, sums / len(heads), sums_non_np / len(heads), queries)
+        heads.append(headline(view, view_short, oof, oof_non_np, queries, bounds))
+        mean = headline(view, view_short, sums / len(heads), sums_non_np / len(heads), queries, bounds)
         print(f"fit {k}{' (as is)' if not k else ''}: headline {heads[-1]:.4f}; mean of {len(heads)} fits {mean:.4f}; "
               f"{time.perf_counter() - t0:.0f} s", flush=True)
 
