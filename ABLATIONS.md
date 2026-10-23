@@ -753,19 +753,27 @@ the middle; RDKit MCS change counts). Only pub C3 has a real missing share: 23.4
 - **Broad isomerisation probe (2026-10-09, recorded 2026-10-22).** `data/tmp/v12/repair/probe.py`:
   `casmi.generate.isomers` (one `move:any`, `rewire:ring`, `shift:CC`, `move:oxo` or formula-neutral `EDITS` move,
   any span) on each of the top 10 of the same top-20 lists; hit = a product with the truth's key. Unweighted counts:
-  - **62 of 138 absent C3 truths (45 %) and 2 of 8 absent C2**, against 12.4 % at `EDITS` distance 1. The hit
-    seed is rank 1 for 38, rank 2–5 for 19, rank 6–10 for 7 (all 64 hits). By operation: `move:any` 41,
-    `rewire:ring` 10, `EDITS` moves 12 (methyl 8), `shift:CC` 1.
+  - **62 of 138 absent C3 truths (45 %)**, against 12.4 % at `EDITS` distance 1. Its "2 of 8 absent C2" are qids
+    767 and 1711, whose truths are in the pool under today's metric key (the relabel audit above); the truly absent
+    C2 score 0 of 6. The hit seed is rank 1 for 38, rank 2–5 for 19, rank 6–10 for 7 (all 64 hits). By operation:
+    `move:any` 41, `rewire:ring` 10, `EDITS` moves 12 (methyl 8), `shift:CC` 1.
   - **Cost.** Products per absent-C3 query: mean 2,972, median 1,449. The full np/pub round
     (`studies.repair_gate round`, `data/tmp/v12/repair/round.log`) wrote 5 of 7 parts (queries 0–1249 of 1,749)
     and stopped. It added about 770–920k new (query, key) per 250 queries, about 3,100 per query; nothing was scored.
   - **Read with care.** `isomers.py` was designed from these same eval misses (its docstring cites
     `repair_reach`), so 45 % is in-sample reach. The demotion's argument still applies: 137 of the 138 absent C3 are pub,
-    a class an NP-focused test barely holds (whether these hits are synthetic positional isomers is not checked). The bound formula above gives about
-    0.30 × 0.45 × 0.41 ≈ +0.055 (inferred). That is optimistic beyond the earlier bounds: each hit sits among about
-    3,000 new same-formula rivals, while isomer discrimination is the binding limit, and C2 displacement is
-    unmeasured. P3 (integrated plan) is the test, and it needs a truth-free per-query cap and the matched old-seed
-    control before any GPU scoring.
+    a class an NP-focused test barely holds (whether these hits are synthetic positional isomers is not checked).
+    Each hit sits among about 3,000 new same-formula rivals, while isomer discrimination is the binding limit, and
+    C2 displacement is unmeasured.
+  - **Reach against truth-free caps** (`data/tmp/p3_repair_20261022/`, `reach_cap.py`, `REPORT.md`; the 5 route parts
+    cover 1,250 of 1,749 seeded np/pub queries, 0.73 of headline weight, 85 of 137 absent pub C3; no e180). With
+    headline weights (`query_weights`), the reached absent truths carry 0.027 of headline mass for the full k10 round
+    (34/85 pub C3, 3,255 products per query), 0.027 for the first 1,000 products per query in seed-rank order, 0.024
+    for the first 250, and 0.018 for the top-1 seed alone (300 per query). That mass is the gain if every reached
+    truth ranked 1. Times pub C3's MRR when present (0.32–0.41), scaled to all queries: about +0.012–0.015 headline
+    (inferred), the earlier bound, not more. The grid was fixed before truth was read. Picking a cap from it is eval
+    selection.
+  - P3 (integrated plan) is the test, with the count-matched old-seed control before any GPU scoring.
 
 **Same-formula losses: representation or intensity?** (`casmi.studies.isomer_peaks`, `data/tmp/v12/isomer/`). The
 analysis covers W1's lost same-formula pairs (truth T vs winner R, 719 np + pub) and won pairs as a control
