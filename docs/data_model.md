@@ -108,7 +108,7 @@ Experimental `fragment_query_pooling` adds four chemistry-conditioned queries to
 atom scores, using inside/complement means, cut boundaries, formula, cut count and global state.
 [Fused pooling](../src/casmi/forward/pooling.py) avoids materializing head-wise fragment–atom scores.
 Both experimental arms gather global states before the BF16 cast for stable shared-state gradient
-reduction. This remains under correctness/feasibility validation; ranking benefit is unmeasured.
+reduction. Measured since: the pooled query arm lost to its matched control (quick FCP13804, −.0335 head RR25), and the fresh control's ranker increment is fragile (+.0056, P .62; ABLATIONS October24 (b)). Not adopted.
 [Protocol](history/fragment-conditioned-pooling-plan.md) specifies the matched control and gates.
 [Ranking evaluator](../src/casmi/forward/ranking.py) selects checkpoints on frozen real same-formula
 W1 lists, while likelihood remains a separate diagnostic. Sessions retain optimizer/EMA/culling/RNG
