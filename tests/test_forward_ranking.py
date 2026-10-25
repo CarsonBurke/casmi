@@ -1,4 +1,7 @@
 """Metric contracts for the frozen ranking callback; no model CPU inference."""
+import importlib.util
+from pathlib import Path
+
 import numpy as np
 import polars as pl
 import pytest
@@ -46,7 +49,14 @@ def test_empty_cell_and_misaligned_scores_fail():
 
 
 def test_paired_summary_uses_equal_cells_and_checks_identities():
-    from scripts.fcp.summarize import summarize
+    # Scripts are source-tree entry points, not an installed package. Loading the
+    # file also works with the pytest console entry point, whose sys.path does
+    # not include the repository root.
+    path = Path(__file__).parents[1] / "scripts/fcp/summarize.py"
+    spec = importlib.util.spec_from_file_location("fcp_summarize", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    summarize = module.summarize
 
     rows = []
     for i, cell in enumerate(CELLS):

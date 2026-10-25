@@ -132,32 +132,40 @@ def test_uniform_lr_scale_scales_every_group_and_the_step():
     """Every parameter at factor k: each group's lr is k times the default, and (without weight decay) so is
     the first step of every parameter, Muon's and AdamW's alike."""
     k = 0.5
-    torch.manual_seed(0)
     model = _Model()
+    with torch.no_grad():
+        for p in model.parameters():
+            p.zero_()
     ref = copy.deepcopy(model)
     cfg = SimpleNamespace(**{**vars(_cfg()), "weight_decay": 0.0})
     hidden = [model.a.weight, model.b.weight]
     opts_ref = make_optimizers(ref, [ref.a.weight, ref.b.weight], cfg)
     opts = make_optimizers(model, hidden, cfg, lr_scale={id(p): k for p in model.parameters()})
     base = _groups(opts_ref)
-    by_name_ref = {n: base[id(p)][1] for n, p in ref.named_parameters() if p.requires_grad}
+    by_name_ref = {n: base[id(p)] for n, p in ref.named_parameters() if p.requires_grad}
     got = _groups(opts)
     for n, p in model.named_parameters():
         if p.requires_grad:
-            assert got[id(p)][1] == pytest.approx(k * by_name_ref[n], rel=1e-6), n
+            optimizer, lr, wd = got[id(p)]
+            ref_optimizer, ref_lr, ref_wd = by_name_ref[n]
+            assert (optimizer, wd) == (ref_optimizer, ref_wd), n
+            assert lr == pytest.approx(k * ref_lr, rel=1e-6), n
     for o in (*opts, *opts_ref):
         set_lr_scale([o], 1.0)
 
-    t = torch.randint(0, 5, (8,))
-    before = {n: p.detach().clone() for n, p in model.named_parameters()}
-    for m, os in ((model, opts), (ref, opts_ref)):
-        m(t).square().sum().backward()
+    # This tests optimizer scaling, independently of a neural forward/backward.
+    # Zero weights expose the displacement directly, without cancellation from
+    # subtracting a tiny float32 step from its initial weight. Identical, nonzero
+    # gradients and a binary half-rate give exactly half the first update.
+    for p, q in zip(model.parameters(), ref.parameters(), strict=True):
+        if p.requires_grad:
+            gradient = (torch.arange(p.numel(), dtype=p.dtype).reshape(p.shape) % 7 + 1) / 8
+            p.grad, q.grad = gradient, gradient.clone()
+    for os in (opts, opts_ref):
         for o in os:
             o.step()
     for (n, p), q in zip(model.named_parameters(), ref.parameters(), strict=True):
         if not p.requires_grad:
             continue
-        step, step_ref = p.detach() - before[n], q.detach() - before[n]
-        moved = step_ref.abs() > 1e-6
-        assert moved.any(), n
-        torch.testing.assert_close(step[moved], k * step_ref[moved], rtol=2e-3, atol=1e-7, msg=n)
+        assert torch.count_nonzero(p) > 0 and torch.count_nonzero(q) > 0, n
+        torch.testing.assert_close(p, k * q, rtol=0, atol=0, msg=n)
