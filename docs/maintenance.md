@@ -1,9 +1,10 @@
 # Engineering maintenance
 
-Current ownership: the maintenance lead owns ranker artifact/export lifecycle, analog indexes,
-evaluation replay, shared forward candidate records, release packaging and their tests. The research
-team's pending holdout, metric/tie, initializer, generator-selection and physical-step changes remain
-separate. No frozen source tree, experiment protocol, competition cache or held job was rewritten.
+The maintenance changes and research contracts are integrated on main. Research landed expected-tie
+reporting in `6c42e85` and checkpoint split bindings/forward scheduling in `94ff34d`; the previously
+reserved files are back under shared ownership. Root `*.npy` files and
+`scripts/inverse_architecture/bounded_run.py` remain untracked and unclaimed. Maintenance rewrote no
+frozen source tree, experiment protocol, competition cache or held job.
 
 ## Durable fits
 
@@ -77,7 +78,8 @@ The frozen A3 checks script swallows parity subprocess failures, and its env che
 without asserting them. They cannot certify a release as written. Preserve the frozen evidence; the
 release owner must enforce the intended parity gates in an explicit amendment before execution.
 
-The research Claude session could not be reached through cagents. Public provider outcomes establish
+During initial maintenance the research Claude session could not be reached through cagents; coordination
+subsequently resumed with session `2108a9d6`. Public provider outcomes establish
 that nested notifications reached its ancestor; this is already tracked in Claude Code
 ([canonical issue 75043](https://github.com/anthropics/claude-code/issues/75043)). No cagents daemon change
 or duplicate issue was justified. For nested work, write final reports atomically with an explicit
@@ -115,7 +117,14 @@ Evidence: `data/tmp/maintenance_20261025/clean-source-final.json`, `clean-suite-
 `clean-suite-stdout.log`; source snapshots retain the tested bytes. Private pytest scratch was removed
 after the successful terminal result; model/research artifacts were untouched.
 
-Next ownership: research owns its pending contract/report changes and their integration checks. The
-release owner must keep 14787 held until its exact frozen recipe/cost and mandatory parity gates are
+Research reports the combined working tree passed its CPU suite: **1517 passed, 61 skipped, 21 warnings
+in 251.19 seconds**. The summary in `data/tmp/contracts_20261025/full_suite.log` records those counts;
+`finish_report.md` documents the checks and remaining coverage limits. This run had local artifacts
+available and is a different scope from maintenance's clean-snapshot run. Maintenance inspected the
+landed commits and confirmed its forward scoring signatures and ranker artifact module were preserved;
+it did not rerun this suite or independently bind that summary to the committed source.
+
+Next ownership: the contract files are released to shared ownership. The release owner must keep 14787
+held until its exact frozen recipe/cost and mandatory parity gates are
 reviewed, then deliberately restage compatible assets before adopting the new kernel. Maintenance
 performed no release fit, Kaggle upload, full inference rehearsal or model-quality experiment.
