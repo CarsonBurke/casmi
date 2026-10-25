@@ -21,6 +21,13 @@ vector is Gaussian with that covariance plus `--model-sd` of per-system model er
 are only stand-ins for the test's). With a flat prior over the grid, the posterior gives each
 composition's weight, and with it the predicted score of every system, LB-scored or pending.
 
+What the outputs are: a system's predicted score is the posterior of its mixture mean (composition
+uncertainty only; sampling and model error shape the posterior but are not added back), and `--boot`'s
+paired difference adds eval-query resampling under that posterior. Neither includes the per-system model
+error the likelihood assumes, so P > 0 is not the probability of beating the reference on the test; a
+related pair shares part of that error, an unrelated one does not (ABLATIONS, October24 (b)). `--json`
+carries a receipt (`casmi.receipt`) of every input, setting and module the result depends on.
+
     CUDA_VISIBLE_DEVICES= uv run python -m casmi.studies.lb_calibration --rr query_rr.parquet \
         --extra e7_clr.parquet v2base_clr.parquet --lb prior=0.119 np_prior=0.169 e7=0.325 v2base=0.318
 """
@@ -29,7 +36,6 @@ from __future__ import annotations
 
 import argparse
 import itertools
-import json
 from pathlib import Path
 
 import numpy as np
@@ -37,6 +43,7 @@ import polars as pl
 
 from casmi.eval.report import query_weights
 from casmi.queries import read_queries
+from casmi.receipt import receipt, write
 
 ROOT = Path(__file__).resolve().parents[3]
 COMPONENTS = ("C1", "C1n", "C2", "C2n", "U", "C3", "Z")
@@ -217,7 +224,9 @@ def main() -> None:
             print(f"  {s:>10}: {v['mean']:+.3f}  " + " / ".join(f"{v[q]:+.3f}" for q in ("q05", "q50", "q95"))
                   + f"   {v['p_gt0']:.2f}")
         if args.json is not None:
-            args.json.write_text(json.dumps({"reference": args.reference, "boot": args.boot, "paired": summary}, indent=1))
+            made = receipt({"rr": args.rr, "extra": args.extra, "queries": args.queries},
+                           {k: v for k, v in vars(args).items() if k not in ("rr", "extra", "queries", "json")})
+            write(args.json, {"reference": args.reference, "boot": args.boot, "paired": summary, "receipt": made})
     best = np.argsort(-post)[:10]
     print("\nmost likely compositions:")
     print(pl.DataFrame(rows[best], schema=[*COMPONENTS, "obscurity", "maha"], orient="row").with_columns(

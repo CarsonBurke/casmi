@@ -4,7 +4,7 @@
 leaderboard-scored rankers (`ranker_v2`, LB 0.318; `ranker_v2_e7`, LB 0.325) predate it, so their
 behaviour on popular non-member truths, which the LB calibration (`casmi.studies.lb_calibration`) needs,
 is unknown. This re-predicts them with their saved fold boosters, block by block (memory-bounded):
-each query is scored by the booster of its own fold (the fold assignment of `casmi.rank.fit_oof`, seed 0),
+each query is scored by the booster of its own fold (the ranked table's split, `casmi.rank.ranked_folds`),
 as is and after `casmi.rank.as_non_np`. The as-is scores must reproduce the ranked table (checked).
 
 Writes per-query expected reciprocal ranks (`casmi.studies.query_rr.expected_rr`): `{name}` and
@@ -25,7 +25,7 @@ import lightgbm as lgb
 import numpy as np
 import polars as pl
 
-from casmi.rank import as_non_np, features
+from casmi.rank import as_non_np, features, folds_of, ranked_folds
 from casmi.studies.query_rr import per_query
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -49,8 +49,7 @@ def main() -> None:
     boosters = [lgb.Booster(model_file=str(f)) for f in sorted(args.ranker.glob("fold*.txt"))]
     names = boosters[0].feature_name()
     folds = len(boosters)
-    all_q = pl.scan_parquet(args.pool).select(pl.col("qid").unique()).collect()["qid"].sort().to_numpy()
-    fold_of = dict(zip(all_q.tolist(), (np.random.default_rng(0).permutation(len(all_q)) % folds).tolist(), strict=True))
+    split = ranked_folds(args.ranked, folds)
 
     queries = pl.read_parquet(args.queries).with_row_index("qid").filter(pl.col("pool").is_in(args.pools))
     member_q = (pl.scan_parquet(args.pool).filter(pl.col("is_true") & (pl.col("in_coconut") | pl.col("in_lotus"))
@@ -69,7 +68,7 @@ def main() -> None:
         ref = (pl.scan_parquet(args.ranked).filter(pl.col("qid").is_in(block)).select("qid", "ik14", "rank_score")
                .collect())
         q = cands["qid"].to_numpy()
-        fold = np.array([fold_of[x] for x in q])
+        fold = folds_of(q, split, folds)
         starts = np.flatnonzero(np.r_[True, q[1:] != q[:-1]])
         is_true = cands["is_true"].to_numpy()
         scored = []

@@ -29,6 +29,13 @@ MRR@25 never reaches). Its features are relative to the shortlist. The shortlist
 query's own out-of-fold stage-1 scores and stage 2 keeps stage 1's folds; the stage-1 scores themselves
 are not features, as those of a training query came from boosters that saw the held-out fold.
 
+Folds are a split of query identities, not of a table's positions: `query_folds` splits the queries of
+the table it is given, so dropping one query reassigns about half the others. A ranked table therefore
+carries each query's `fold`, and stage 2 takes the split from its stage-1 table (`ranked_folds`), which
+holds every query, rather than from its shortlist. An explicit `--fold-map` (qid, fold) fixes the split
+for any subset of its queries. Each `--out` has a receipt beside it (`casmi.receipt`: its inputs, fold
+map, settings and code).
+
 Threads: polars sizes its pool from `POLARS_MAX_THREADS` when it is imported (default: the CPUs this process
 may run on), and LightGBM takes the same count (`PARAMS`), so that variable sets both. The folds train
 concurrently on a share of the threads each: every boosting iteration runs many short parallel regions, each
@@ -66,6 +73,7 @@ from casmi.eval.report import (
 from casmi.generate.editprior import EDIT_SCORES
 from casmi.metric import MAX_RANK
 from casmi.queries import read_queries
+from casmi.receipt import receipt, write
 
 ROOT = Path(__file__).resolve().parents[2]
 KEYS = ["qid", "ik14"]  # a candidate; pools and their score tables are sorted by it
@@ -400,9 +408,62 @@ def parse_mix(specs: list[str]) -> dict[str, float]:
 
 
 def query_folds(n_queries: int, folds: int, seed: int = 0) -> np.ndarray:
-    """The fold of each of a table's `n_queries` queries (in qid order), as `fit_oof` splits them; a
-    stacked model's out-of-fold scores use the same split."""
+    """The fold of each of a table's `n_queries` queries (in qid order), as `fit_oof` splits them when
+    given no fold map; a stacked model's out-of-fold scores use the same split."""
     return np.random.default_rng(seed).permutation(n_queries) % folds
+
+
+def fold_table(qids: np.ndarray, folds: int, seed: int = 0) -> pl.DataFrame:
+    """The (qid, fold) split `query_folds` makes of the queries `qids` (sorted, unique)."""
+    assert (np.diff(qids) > 0).all(), "fold_table needs sorted unique qids"
+    return pl.DataFrame({"qid": qids, "fold": query_folds(len(qids), folds, seed)}).cast({"qid": pl.UInt32, "fold": pl.Int8})
+
+
+def folds_of(qids: np.ndarray, fold_map: pl.DataFrame, folds: int) -> np.ndarray:
+    """The fold of each of `qids` (one per row, repeats allowed) by identity in `fold_map` (qid, fold): a subset
+    of its queries keeps their split. The map must split into exactly `folds` folds."""
+    if fold_map["qid"].n_unique() != fold_map.height:
+        raise ValueError("a fold map needs one row per query")
+    if fold_map["fold"].min() < 0 or fold_map["fold"].max() >= folds or fold_map["fold"].n_unique() != folds:
+        raise ValueError(f"the fold map's folds are not 0..{folds - 1}")
+    uq, qi = np.unique(qids, return_inverse=True)
+    fold = (pl.DataFrame({"qid": uq}).cast({"qid": fold_map["qid"].dtype})
+            .join(fold_map.select("qid", "fold"), on="qid", how="left", maintain_order="left")["fold"])
+    if fold.null_count():
+        raise ValueError(f"{fold.null_count()} queries are missing from the fold map")
+    return fold.to_numpy().astype(np.int64)[qi]
+
+
+def read_fold_map(path: Path) -> pl.DataFrame:
+    """A (qid, fold) parquet, typed and ordered as `fold_table` makes one (so equal splits digest equally)."""
+    return pl.read_parquet(path, columns=["qid", "fold"]).cast({"qid": pl.UInt32, "fold": pl.Int8}).sort("qid")
+
+
+def ranked_folds(path: Path, folds: int, seed: int = 0) -> pl.DataFrame:
+    """The (qid, fold) split of a ranked table (an `--out`): its `fold` column; for a table written before
+    ranked tables carried one, the split `fit_oof` made of its queries with these `folds` and `seed`."""
+    lf = pl.scan_parquet(path)
+    if "fold" in lf.collect_schema():
+        split = (lf.group_by("qid").agg(n=pl.col("fold").n_unique(), fold=pl.col("fold").first())
+                 .sort("qid").collect(engine="streaming"))
+        if (split["n"] > 1).any():
+            raise ValueError(f"{path}: a query has rows in more than one fold")
+        return split.select("qid", "fold").cast({"qid": pl.UInt32, "fold": pl.Int8})
+    return fold_table(lf.select("qid").unique().sort("qid").collect(engine="streaming")["qid"].to_numpy(), folds, seed)
+
+
+def write_ranked(cands: pl.DataFrame, folds: pl.DataFrame, n_folds: int, out: Path, made: dict) -> None:
+    """A ranked table (qid, ik14, is_true, rank_score, rank_score_non_np) with each query's `fold` to `out`, and
+    the receipt `made` (`casmi.receipt.receipt`) beside it; the old receipt goes first, so a table never sits
+    beside another table's receipt."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.with_suffix(".receipt.json").unlink(missing_ok=True)
+    cands = cands.select("qid", "ik14", "is_true", "rank_score", "rank_score_non_np")
+    fold = pl.Series("fold", folds_of(cands["qid"].to_numpy(), folds, n_folds).astype(np.int8))
+    tmp = out.with_suffix(".tmp.parquet")
+    cands.with_columns(fold).write_parquet(tmp)
+    tmp.replace(out)
+    write(out.with_suffix(".receipt.json"), made)
 
 
 def fit_oof(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rounds: int = 600,
@@ -410,7 +471,8 @@ def fit_oof(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rounds: 
             drop: tuple[str, ...] = (), pools: dict[str, float] = TRAIN_POOLS,
             non_np_share: float = 0.0, hard_neg: int = 0, hard_by: str = "inv_mean",
             popularity: pl.DataFrame | None = None,
-            class_mix: dict[str, float] = CLASS_MIX) -> tuple[np.ndarray, np.ndarray, list[lgb.Booster]]:
+            class_mix: dict[str, float] = CLASS_MIX,
+            fold_map: pl.DataFrame | None = None) -> tuple[np.ndarray, np.ndarray, list[lgb.Booster]]:
     """Out-of-fold scores for `cands` (sorted by qid), as is and with each query's truths cleared
     (`as_non_np`; equal for queries it does not change), and the per-fold boosters.
 
@@ -422,7 +484,9 @@ def fit_oof(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rounds: 
     classes (`query_weights`). With
     `non_np_share` f, member-truth training queries also enter as cleared copies at weight f, the
     originals keeping 1 - f. `popularity` (`truth_popularity`) defaults to that of `cands`; a shortlist
-    passes its full candidate set's, so query weights do not depend on which truths it kept.
+    passes its full candidate set's, so query weights do not depend on which truths it kept. `fold_map`
+    (qid, fold; `ranked_folds`) gives each query its fold by identity; without one the queries of `cands`
+    are split by `query_folds`.
     """
     assert cands["qid"].is_sorted()
     params = {**PARAMS, **(params or {}), "seed": seed}
@@ -438,7 +502,7 @@ def fit_oof(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rounds: 
     w = dict(query_weights(queries, popularity, pools=pools, class_mix=class_mix).iter_rows())
     # Per query (`uq`, `qi` its index per row): fold, weight, whether trained on, whether its truth is a member.
     uq, qi = np.unique(qids, return_inverse=True)
-    fold = query_folds(len(uq), folds, seed)[qi]
+    fold = (query_folds(len(uq), folds, seed) if fold_map is None else folds_of(uq, fold_map, folds))[qi]
     weight = np.array([w.get(q, 0.0) for q in uq.tolist()])
     trained = np.isin(uq, list(w)) & (np.bincount(qi, label == 1, len(uq)) > 0)
     member = np.isin(uq, member_truth_queries(cands))
@@ -556,6 +620,9 @@ def main() -> None:
                     help="training weight of each class as C1=.. C2=.. C3=..")
     ap.add_argument("--rerank", type=Path, default=None, help="stage 2 over this stage-1 table's shortlist")
     ap.add_argument("--top", type=int, default=500, help="stage-2 shortlist size per query")
+    ap.add_argument("--fold-map", type=Path, default=None,
+                    help="(qid, fold) parquet fixing each query's fold (default: stage 1 splits its queries; stage 2 "
+                         "takes the --rerank table's split)")
     args = ap.parse_args()
 
     queries = read_queries(args.queries)
@@ -572,11 +639,17 @@ def main() -> None:
         for spec in args.scores:
             cands = aligned(cands, load_scores(spec, full.select(KEYS), rows))
 
+    if args.fold_map is not None:
+        folds = read_fold_map(args.fold_map)
+    elif args.rerank is not None:
+        folds = ranked_folds(args.rerank, args.folds)
+    else:
+        folds = fold_table(cands["qid"].unique().sort().to_numpy(), args.folds)
     pools = {p: float(w) for p, w in (s.split("=") for s in args.train_pools)}
     oof, oof_non_np, boosters = fit_oof(cands, queries, args.folds, args.rounds, max_neg=args.max_neg,
                                         drop=tuple(args.drop), pools=pools, non_np_share=args.non_np_share,
                                         hard_neg=args.hard_neg, hard_by=args.hard_by, popularity=popularity,
-                                        class_mix=parse_mix(args.class_mix))
+                                        class_mix=parse_mix(args.class_mix), fold_map=folds)
     if args.model_out is not None:
         save_boosters(boosters, args.model_out)
     if args.rerank is None:
@@ -592,8 +665,12 @@ def main() -> None:
     print("headline with 90 % bootstrap intervals (paired differences to the prior):")
     print(bootstrap(reported, queries, ["prior", "rank_score"]))
     print(importance(boosters).head(30))
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    cands.select("qid", "ik14", "is_true", "rank_score", "rank_score_non_np").write_parquet(args.out)
+    inputs = {"pool": args.pool, "queries": args.queries, "scores": [s.rpartition("=")[2] for s in args.scores],
+              **({} if args.rerank is None else {"rerank": args.rerank})}
+    config = {**{k: v for k, v in vars(args).items() if k not in ("pool", "queries", "scores", "rerank", "out",
+                                                                  "model_out", "fold_map")},
+              "score_names": [s.rpartition("=")[0] for s in args.scores], "num_threads": PARAMS["num_threads"]}
+    write_ranked(cands, folds, args.folds, args.out, receipt(inputs, config, {"folds": folds}))
 
 
 if __name__ == "__main__":

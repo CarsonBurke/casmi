@@ -187,3 +187,56 @@ def test_shortlist_view_scores_as_the_whole_table():
     o8, n8 = oof[: short8.sum()], oof_non_np[: short8.sum()]
     assert (reciprocal_ranks(above_stage1(view8, view8_short, o8, n8, bounds8), "rank_score").sort("qid")
             .equals(reciprocal_ranks(above_stage1(full, short8, o8, n8), "rank_score").sort("qid")))
+
+
+def test_fold_map_splits_by_identity():
+    """Without a map the split depends on which queries a table holds: one query fewer moves about half the
+    others. A fold map keeps every remaining query's fold, and the default map is the default split."""
+    from casmi.rank import fold_table, folds_of, query_folds
+
+    qids = np.arange(100, dtype=np.uint32)
+    full = fold_table(qids, 5)
+    assert np.array_equal(full["fold"].to_numpy(), query_folds(100, 5))
+    kept = qids[:-1]
+    assert (query_folds(99, 5) != full["fold"].to_numpy()[:-1]).sum() > 20
+    assert np.array_equal(folds_of(kept, full, 5), full["fold"].to_numpy()[:-1])
+    with pytest.raises(ValueError, match="missing"):
+        folds_of(np.array([100], dtype=np.uint32), full, 5)
+    with pytest.raises(ValueError, match="one row per query"):
+        folds_of(kept, pl.concat([full, full.head(1)]), 5)
+    with pytest.raises(ValueError, match="are not 0..2"):
+        folds_of(kept, full, 3)
+    with pytest.raises(ValueError, match="are not 0..5"):
+        folds_of(kept, full, 6)
+
+
+def test_fit_oof_follows_the_fold_map():
+    """The default map reproduces the unmapped fit exactly; on a subset of the queries, the map's split (not a
+    fresh one) decides which booster scores each query."""
+    from casmi.rank import fold_table
+
+    cands, queries = _synthetic(n_q=60, n_c=10)
+    split = fold_table(np.arange(60, dtype=np.uint32), 3)
+    plain, _, _ = fit_oof(cands, queries, folds=3, rounds=10, max_neg=None)
+    mapped, _, _ = fit_oof(cands, queries, folds=3, rounds=10, max_neg=None, fold_map=split)
+    assert np.array_equal(plain, mapped)
+    sub = cands.filter(pl.col("qid") != 0)
+    oof, _, boosters = fit_oof(sub, queries, folds=3, rounds=10, max_neg=None, fold_map=split)
+    x, names = features(sub)
+    own = sub.select("qid").join(split, on="qid", how="left", maintain_order="left")["fold"].to_numpy()
+    assert np.allclose(oof, np.choose(own, [b.predict(x.select(names).to_numpy()) for b in boosters]))
+
+
+def test_ranked_folds_read_the_table_or_its_queries(tmp_path):
+    from casmi.rank import fold_table, ranked_folds
+
+    qids = np.repeat(np.arange(10, dtype=np.uint32), 3)
+    plain = tmp_path / "plain.parquet"
+    pl.DataFrame({"qid": qids, "rank_score": np.zeros(30)}).write_parquet(plain)
+    assert_frame_equal(ranked_folds(plain, 5), fold_table(np.arange(10, dtype=np.uint32), 5))
+    carried = tmp_path / "carried.parquet"
+    pl.DataFrame({"qid": qids, "fold": (qids % 2).astype(np.int8)}).write_parquet(carried)
+    assert ranked_folds(carried, 5)["fold"].to_list() == [q % 2 for q in range(10)]
+    pl.DataFrame({"qid": [0, 0], "fold": np.array([0, 1], dtype=np.int8)}).write_parquet(bad := tmp_path / "bad.parquet")
+    with pytest.raises(ValueError, match="more than one fold"):
+        ranked_folds(bad, 5)

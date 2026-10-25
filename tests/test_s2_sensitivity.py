@@ -4,13 +4,16 @@ deltas, the jitter each fit sees (and that a split bag sees the same), the headl
 Stage 2's fit (`casmi.rank.fit_oof`) is replaced by a recorder that scores each candidate by its (jittered)
 `fwd_ll`, so what is tested is the study's own bookkeeping, not LightGBM."""
 
+import json
 import sys
+from pathlib import Path
 
 import numpy as np
 import polars as pl
 import pytest
 
 from casmi.eval.report import NON_NP_SHARE, truth_popularity
+from casmi.rank import fold_table
 from casmi.studies import s2_sensitivity
 from casmi.studies.s2_sensitivity import JITTERED, headline, rescoring_deltas
 
@@ -126,7 +129,7 @@ def test_each_fit_sees_its_own_jitter_drawn_from_the_rescoring_deltas(tmp_path, 
 def test_a_split_bag_pairs_fit_by_fit_with_a_full_one(tmp_path, monkeypatch, capsys):
     paths = _tables(tmp_path)
     full = _run(monkeypatch, paths, "--fits", "3", "--fits-dir", str(tmp_path / "full"), "--out", str(tmp_path / "full.parquet"))
-    assert {p.name for p in (tmp_path / "full").iterdir()} == {"fit0.npz", "fit1.npz", "fit2.npz"}
+    assert {p.name for p in (tmp_path / "full").iterdir()} == {"fit0.npz", "fit1.npz", "fit2.npz", "receipt.json"}
 
     # Fit 2 alone: the same jitter as the full bag's fit 2; no summary, no output yet.
     part = _run(monkeypatch, paths, "--fits", "3", "--only", "2", "--fits-dir", str(tmp_path / "split"),
@@ -148,7 +151,29 @@ def test_a_split_bag_pairs_fit_by_fit_with_a_full_one(tmp_path, monkeypatch, cap
     # With every fit kept, a further call fits nothing.
     again = _run(monkeypatch, paths, "--fits", "3", "--fits-dir", str(tmp_path / "split"))
     assert again.calls == []
+    # The receipt binds the inputs' content, not how their paths are spelled.
+    respelled = {k: str(Path(v).parent / "." / Path(v).name) for k, v in paths.items()}
+    assert _run(monkeypatch, respelled, "--fits", "3", "--fits-dir", str(tmp_path / "split")).calls == []
+    # The output carries the split it was fitted on and its receipt, which binds the bag's size.
+    out = pl.read_parquet(tmp_path / "full.parquet")
+    folds = pl.read_parquet(paths["ranked"]).select("qid").unique().sort("qid")["qid"].to_numpy()
+    assert out.select("qid", "fold").unique().sort("qid").equals(fold_table(folds, 5).cast({"qid": out["qid"].dtype}))
+    made = json.loads((tmp_path / "full.receipt.json").read_text())
+    assert made["config"]["fits"] == 3 and "fits" not in json.loads((tmp_path / "full" / "receipt.json").read_text())["config"]
     capsys.readouterr()
+
+    # A changed input (same shape, new values) or setting is a different bag: its fits are not resumed.
+    scores = pl.read_parquet(paths["scores"])
+    scores.with_columns(pl.col("inv_mean") + 1).write_parquet(paths["scores"])
+    with pytest.raises(ValueError, match=r"inputs\.scores"):
+        _run(monkeypatch, paths, "--fits", "3", "--fits-dir", str(tmp_path / "split"))
+    scores.write_parquet(paths["scores"])
+    with pytest.raises(ValueError, match=r"config\.hard_neg"):
+        _run(monkeypatch, paths, "--fits", "3", "--hard-neg", "7", "--fits-dir", str(tmp_path / "split"))
+    # Fits from before receipts cannot be checked, so they are not resumed either.
+    (tmp_path / "split" / "receipt.json").unlink()
+    with pytest.raises(ValueError, match="without a receipt"):
+        _run(monkeypatch, paths, "--fits", "3", "--fits-dir", str(tmp_path / "split"))
 
 
 def test_bagged_output_is_the_fits_mean_above_stage1(tmp_path, monkeypatch, capsys):
@@ -156,7 +181,7 @@ def test_bagged_output_is_the_fits_mean_above_stage1(tmp_path, monkeypatch, caps
     rec = _run(monkeypatch, paths, "--fits", "2", "--out", str(tmp_path / "bag.parquet"))
     out = pl.read_parquet(tmp_path / "bag.parquet")
     pool = pl.read_parquet(paths["pool"])
-    assert out.columns == ["qid", "ik14", "is_true", "rank_score", "rank_score_non_np"]
+    assert out.columns == ["qid", "ik14", "is_true", "rank_score", "rank_score_non_np", "fold"]
     assert out.select("qid", "ik14", "is_true").equals(pool.select("qid", "ik14", "is_true"))
     ranked = pl.read_parquet(paths["ranked"])
     short = ranked.select(pl.col("rank_score").rank("ordinal", descending=True).over("qid") <= TOP).to_series().to_numpy()

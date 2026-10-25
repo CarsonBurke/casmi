@@ -16,8 +16,8 @@ The confidence is the softmax probability of the top-1 candidate over the query'
 `TEMPERATURE` (the margin to the second is kept in the diagnostics). Stage 2 (`casmi.rank`) learns how far
 to trust them.
 
-Offline the replay must not leak. A query's batch is the other queries of its own stage-2 fold (`fold_of`,
-`casmi.rank.query_folds` over the stage-2 shortlist's queries, as `fit_oof` splits them), whose pseudo-labels
+Offline the replay must not leak. A query's batch is the other queries of its own stage-2 fold (the `--ranked`
+table's split, `casmi.rank.ranked_folds`, by query identity), whose pseudo-labels
 come from the out-of-fold scores of a stage-2 run (`--ranked`) by boosters never trained on that fold, so A's
 truth reaches no feature of A. Left out of A's batch are queries whose truths share A's key (at test two
 molecules are distinct) and those with A's truth among their library analogs (`--library-analogs`, the
@@ -43,7 +43,7 @@ from numba import njit, prange
 from casmi.chem import morgan_cache, morgan_fingerprints, pack_morgan, tanimoto
 from casmi.eval.report import NON_NP_SHARE
 from casmi.queries import read_queries
-from casmi.rank import KEYS, ROOT, query_folds, read_pool, read_rows, stage2_shortlist
+from casmi.rank import KEYS, ROOT, folds_of, ranked_folds, read_pool, read_rows, stage2_shortlist
 from casmi.spectra import SpectrumStore
 from casmi.spectral import entropy_similarity
 
@@ -167,12 +167,6 @@ def transductive_features(cands: pl.DataFrame, analogs: pl.DataFrame, labels: pl
     return cands.select(KEYS).with_columns(pl.DataFrame(out, schema=list(FEATURES)).fill_nan(None))
 
 
-def fold_of(qids: np.ndarray, folds: int = 5, seed: int = 0) -> np.ndarray:
-    """The stage-2 fold of each of `qids` (sorted, unique: the shortlist's queries), as `casmi.rank.fit_oof`."""
-    assert (np.diff(qids) > 0).all()
-    return query_folds(len(qids), folds, seed)
-
-
 def main() -> None:
     """Transductive features of the eval stage-2 shortlist, replayed per stage-2 fold, and per-query diagnostics:
     the fold, the best similarity to the batch (`maxsim`), the pseudo-label's confidence, margin and correctness."""
@@ -202,7 +196,7 @@ def main() -> None:
     del full, ranked
 
     qids = np.unique(cands["qid"].to_numpy())
-    fold = fold_of(qids, args.folds, args.seed)
+    fold = folds_of(qids, ranked_folds(args.ranked, args.folds, args.seed), args.folds)
     queries = (read_queries(args.queries).filter(pl.col("qid").is_in(pl.Series(qids).implode()))
                .sort("qid").select("qid", "pool", "cls", "key", "mol_id", "spectra"))
     assert np.array_equal(queries["qid"].to_numpy(), qids), "every shortlisted query needs its spectra"

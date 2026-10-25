@@ -50,13 +50,17 @@ from casmi.rank import (
     above_stage1,
     as_non_np,
     features,
+    folds_of,
     load_scores,
     member_truth_queries,
+    query_folds,
+    ranked_folds,
     shortlist,
 )
 
 ROOT = Path(__file__).resolve().parents[3]
 EVAL = ROOT / "data/eval_v2"
+FOLDS = 5
 SCORES = [EVAL / f"scores/{s}.parquet" for s in ("inv_v3_frag", "library_k", "analogs_k", "fwd_v2")]
 SID = ["log_pc_sids", "prior_sid_gap", "prior_sid_pct", "prior_sid_fgap", "prior_sid_fmax_gap", "prior_sid_fmean"]
 MIN = ["joint_max", "joint_mean", "xe_max", "xe_mean", "inv_max", "inv_mean", "fwd_ll", "fwd_ll_mean", "fwd_explained",
@@ -137,18 +141,19 @@ def fit_logit(x: torch.Tensor, valid: torch.Tensor, true: torch.Tensor, w: torch
 
 
 def fit_oof(cands: pl.DataFrame, queries: pl.DataFrame, popularity: pl.DataFrame, names: list[str], l2: float,
-            learner: str = "logit", folds: int = 5, seed: int = 0, pools: dict[str, float] | None = None,
+            learner: str = "logit", folds: int = FOLDS, seed: int = 0, pools: dict[str, float] | None = None,
             non_np_share: float = NON_NP_SHARE, gbm_params: dict = RECORDED_PARAMS,
-            ) -> tuple[np.ndarray, np.ndarray, pl.DataFrame]:
+            fold_map: pl.DataFrame | None = None) -> tuple[np.ndarray, np.ndarray, pl.DataFrame]:
     """Out-of-fold scores (as is, and with truths cleared) of `learner` ("logit", or "gbm": LightGBM with
     `gbm_params` on the same rows), and the logit's coefficients of the full-data fit (None for "gbm"), folds
-    and weights as `casmi.rank.fit_oof`."""
+    (`fold_map` included) and weights as `casmi.rank.fit_oof`."""
     pools = pools or {"np": 1.0, "pub": 1.0}
     qids = cands["qid"].to_numpy()
     label = cands["is_true"].to_numpy()
     w = dict(query_weights(queries, popularity, pools=pools).iter_rows())
     uq = np.unique(qids)
-    fold_of = dict(zip(uq, np.random.default_rng(seed).permutation(len(uq)) % folds, strict=True))
+    fold_of = dict(zip(uq, query_folds(len(uq), folds, seed) if fold_map is None else folds_of(uq, fold_map, folds),
+                       strict=True))
     members = member_truth_queries(cands)
     # Features are query-relative and `as_non_np` row-wise, so whole-table features equal stage 2's blocks.
     np_rows = np.flatnonzero(np.isin(qids, members))
@@ -224,6 +229,7 @@ def main() -> None:
     stage1, short, cands = load(args.stage1, args.pool, args.scores, args.top)
     popularity = truth_popularity(pl.scan_parquet(args.pool).filter(pl.col("is_true"))
                                   .select("qid", "is_true", "pc_literature", "pc_patents", "pc_synonyms").collect(engine="streaming"))
+    folds = ranked_folds(args.stage1, FOLDS)  # stage 2's split: the stage-1 table's (`casmi.rank`)
     names = [n for n in features(cands.head(0))[1] if n not in SID]
     sets = {"min": [n for n in MIN if n in names], "all": names}
     print(f"shortlist {len(cands)} rows over {cands['qid'].n_unique()} queries; features: min {len(sets['min'])}, all {len(names)}")
@@ -237,7 +243,7 @@ def main() -> None:
                 continue  # the baseline itself
             name = f"{learner}_{fs}"
             oof, oof_np, coef = fit_oof(cands, queries, popularity, cols, args.l2, learner,
-                                        gbm_params=GBM_PARAMS[args.gbm_params])
+                                        gbm_params=GBM_PARAMS[args.gbm_params], fold_map=folds)
             lifted = above_stage1(stage1, short, oof, oof_np)
             table = table.with_columns(lifted["rank_score"].alias(name), lifted["rank_score_non_np"].alias(f"{name}_non_np"))
             systems.append(name)

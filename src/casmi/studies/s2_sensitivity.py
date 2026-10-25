@@ -12,6 +12,10 @@ column and fit. Reported: each fit's headline, their spread, and the headline of
 A bag can be split across processes: `--only K...` fits just those (fit k's jitter is the same draw as in a
 full run, so a split bag pairs fit by fit with an unsplit one), `--fits-dir` keeps each fit's out-of-fold
 scores and reuses those already there; a last call with every fit present writes the summary and `--out`.
+The fits directory's receipt (`casmi.receipt`: every input's content, the fold map, the settings that change
+a fit, the code) must match the current one, so a bag never mixes fits of different definitions; `--fits`
+and `--only` only select work and may change. Folds come from `--fold-map`, else from the `--rerank` table
+(`casmi.rank.ranked_folds`); `--out` carries them and a receipt, as `casmi.rank`'s does.
 
     python -m casmi.studies.s2_sensitivity --rerank data/eval_v2/ranked_v3_frag_hn_nosid.parquet \\
         --scores ... --jitter-from data/eval_v2/scores/fwd_v2.parquet data/eval_v2/scores/fwd_v2_pk.parquet
@@ -31,6 +35,7 @@ from casmi.eval.report import NON_NP_SHARE, OBSCURITY, report, truth_popularity
 from casmi.queries import read_queries
 from casmi.rank import (
     KEYS,
+    PARAMS,
     ROOT,
     above_stage1,
     aligned,
@@ -39,10 +44,14 @@ from casmi.rank import (
     importance,
     load_scores,
     parse_mix,
+    ranked_folds,
+    read_fold_map,
     read_pool,
     shortlist_view,
     stage2_shortlist,
+    write_ranked,
 )
+from casmi.receipt import receipt, require
 
 # The forward model's per-candidate scores, where re-scoring jitter enters (`comb_readout` reads its densities too).
 JITTERED = ("fwd_ll", "fwd_readout", "comb_readout")
@@ -77,6 +86,9 @@ def main() -> None:
     ap.add_argument("--hard-by", default="joint_mean")
     ap.add_argument("--jitter-from", type=Path, nargs=2, required=True)
     ap.add_argument("--fits", type=int, default=8)
+    ap.add_argument("--folds", type=int, default=5)
+    ap.add_argument("--fold-map", type=Path, default=None,
+                    help="(qid, fold) parquet fixing each query's fold (default: the --rerank table's split)")
     ap.add_argument("--out", type=Path, default=None, help="parquet of the fits' mean stage-2 score (qid, ik14, ...)")
     ap.add_argument("--only", type=int, nargs="+", default=None, help="fit just these (of range(--fits))")
     ap.add_argument("--fits-dir", type=Path, default=None, help="each fit's out-of-fold scores, kept and reused")
@@ -100,9 +112,21 @@ def main() -> None:
     print(f"{cands.height} shortlist rows; jitter on {cols} from {len(deltas)} re-scoring deltas "
           f"(median |delta| {np.median(np.abs(deltas)):.5f}, sd {deltas.std():.5f})", flush=True)
 
+    folds = read_fold_map(args.fold_map) if args.fold_map is not None else ranked_folds(args.rerank, args.folds)
     todo = set(range(args.fits) if args.only is None else args.only)
+    made = None
+    if args.fits_dir is not None or args.out is not None:
+        inputs = {"pool": args.pool, "rerank": args.rerank, "queries": args.queries,
+                  "scores": [s.rpartition("=")[2] for s in args.scores], "jitter_from": args.jitter_from}
+        config = {**{k: v for k, v in vars(args).items()
+                     if k not in ("pool", "rerank", "queries", "scores", "jitter_from", "fold_map", "fits_dir", "out",
+                                  "fits", "only", "importance")},
+                  "score_names": [s.rpartition("=")[0] for s in args.scores], "num_threads": PARAMS["num_threads"]}
+        made = receipt(inputs, config, {"folds": folds})
     if args.fits_dir is not None:
-        args.fits_dir.mkdir(parents=True, exist_ok=True)
+        if not (args.fits_dir / "receipt.json").exists() and any(args.fits_dir.glob("fit*.npz")):
+            raise ValueError(f"{args.fits_dir} holds fits without a receipt; fit into a new directory")
+        require(args.fits_dir / "receipt.json", made)
     rng = np.random.default_rng(0)
     sums, sums_non_np, heads = np.zeros(cands.height), np.zeros(cands.height), []
     for k in range(args.fits):
@@ -114,9 +138,9 @@ def main() -> None:
             oof, oof_non_np = z["oof"], z["oof_non_np"]
         elif k in todo:
             fit = cands.with_columns(pl.col(c) + j for c, j in zip(cols, jitter, strict=True)) if k else cands
-            oof, oof_non_np, boosters = fit_oof(fit, queries, max_neg=2000, pools=pools, non_np_share=args.non_np_share,
-                                         hard_neg=args.hard_neg, hard_by=args.hard_by, popularity=popularity,
-                                         class_mix=mix)
+            oof, oof_non_np, boosters = fit_oof(fit, queries, folds=args.folds, max_neg=2000, pools=pools,
+                                         non_np_share=args.non_np_share, hard_neg=args.hard_neg, hard_by=args.hard_by,
+                                         popularity=popularity, class_mix=mix, fold_map=folds)
             if saved is not None:
                 np.savez(saved, oof=oof, oof_non_np=oof_non_np)
                 if args.importance:
@@ -137,8 +161,8 @@ def main() -> None:
     print(f"single fits: mean {h.mean():.4f}, sd {h.std(ddof=1):.4f}, range {h.min():.4f}..{h.max():.4f}; "
           f"as is {h[0]:.4f}; mean of {args.fits} fits {mean:.4f}")
     if args.out is not None:
-        above_stage1(full, short, sums / args.fits, sums_non_np / args.fits).select(
-            "qid", "ik14", "is_true", "rank_score", "rank_score_non_np").write_parquet(args.out)
+        write_ranked(above_stage1(full, short, sums / args.fits, sums_non_np / args.fits), folds, args.folds,
+                     args.out, {**made, "config": {**made["config"], "fits": args.fits}})
 
 
 if __name__ == "__main__":
