@@ -6238,3 +6238,14 @@ sha256 `58b9278a…`).
 - The v13 adapter is unchanged. It runs `rank` and `s2` on the archived W1 source, which has no fold map, so its frozen-universe `fit_oof` patch stays correct there. A first attempt to route it through `--fold-map` would have failed on that source; the second independent review caught this before any run.
 - Receipts are claimed atomically (`os.link` of a per-process temp file), so the jobs of a split bag that start together race safely: one claims and the rest compare.
 - Not done (still on item 7): initialiser split binding, physical-step schedules, canonical expected-tie RR.
+
+**DiffMS isolated, data-advantaged comparator (plan item 4): qualified on cost, blocked on fidelity.**
+- Packet: `data/tmp/diffms_compare_20261024/QUALIFICATION.md`. The released weights were trained with HMDB. They and their outputs stay in the packet and never enter competition models, features, pools or submissions.
+- Archive: Zenodo 23542112, size and MD5 as published. The files are dated 2025-04-01 with the legacy MIST encoder; that this is the paper-era weights repackaged is inferred, not verified.
+- Strict load passes for all three checkpoints, with zero missing or unexpected keys.
+- Environment: an isolated Python 3.9 environment on the official pins, except torch 2.8 for the RTX 5090.
+- Certification, MLQ 14777 (169 s, 4 queries, 100 draws, 500 steps): 15–18 s per query at 19–25 heavy atoms and 87.5 s at 60, about 9 GB VRAM. The GPU was shared, so these are upper bounds.
+- Predicted sampling cost: block_16 about 5 GPU-min, block_32 about 12, block_64 about 20, as three short jobs. The paper-based estimate of about 256 GPU-min was about 13× too high.
+- Leak test, after its red-team, MLQ 14778 (49 s): the test can now fail, and it passes. Same-seed outputs are unchanged by target bonds, fingerprint or InChI. They do change when the conditioning is replaced by a decoy fingerprint or another query's spectrum, so the measured spectrum and formula are the only live input. Training-set overlap with our spectra is unknown per query.
+- Blocker: the release lacks the training-set edge-type marginals and `max_n_nodes`, which set the sampler's prior, transitions and one decoder input. The stand-ins computed from our corpus are cost-only. The runtime and evaluator now refuse them for scoring, so no output so far is faithful DiffMS.
+- Next, needs a user decision: compute the constants inside the packet from the MassSpecGym preprocessed archive (778.7 MB; not on the disallowed list, but not authorised here), or get them from upstream (issue #29). Then rerun the same 4-query certification (about 3 min) before block_16.
