@@ -69,8 +69,16 @@ def inverse_models(specs: list[str] | None) -> dict[str | None, Path]:
     if specs is None:
         models = ROOT / "data/models"
         return {None: models / "inverse.pt"} | {p.stem.removeprefix("inverse_"): p for p in sorted(models.glob("inverse_*.pt"))}
-    named = [s.rpartition("=") for s in specs]
-    return {name or None: Path(path) for name, _, path in named}
+    models = {}
+    for specification in specs:
+        label, separator, path = specification.rpartition("=")
+        name = label if separator else None
+        if not path or (name is not None and (not name or "/" in name or "\\" in name or name in {".", ".."})):
+            raise ValueError(f"invalid inverse specification {specification!r}: use path or label=path without label separators")
+        if name in models:
+            raise ValueError(f"duplicate inverse ensemble name: {name or 'primary'}")
+        models[name] = Path(path)
+    return models
 
 
 def ranker_scores(queries: pl.DataFrame, qstore: SpectrumStore, cands: pl.DataFrame, inverse: dict[str | None, Path],

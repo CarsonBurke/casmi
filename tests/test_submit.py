@@ -1,7 +1,9 @@
+from pathlib import Path
+
 import polars as pl
 import pytest
 
-from casmi.submit import FALLBACK, write_submission
+from casmi.submit import FALLBACK, inverse_models, write_submission
 
 
 def tables(tmp_path):
@@ -65,3 +67,16 @@ def test_molecules_without_readable_spectra_receive_fallback(tmp_path):
     out = tmp_path / "submission.csv"
     write_submission(answers, queries.head(2), sample, out)
     assert pl.read_csv(out).rows() == [("b", FALLBACK), ("a", "CC;CCC"), ("c", FALLBACK)]
+
+
+@pytest.mark.parametrize("specifications", [["one.pt", "two.pt"], ["x=one.pt", "x=two.pt"],
+                                          ["../escape=model.pt"], ["a/b=model.pt"], ["a\\b=model.pt"],
+                                          [".=model.pt"], ["..=model.pt"], ["=model.pt"], ["x="], [""]])
+def test_inverse_specs_reject_ambiguous_names_and_empty_paths(specifications):
+    with pytest.raises(ValueError):
+        inverse_models(specifications)
+
+
+def test_inverse_specs_keep_explicit_names_paths_and_aliases_only_ensembles():
+    assert inverse_models(["model.pt", "other=second.pt"]) == {None: Path("model.pt"), "other": Path("second.pt")}
+    assert inverse_models(["x=model.pt"]) == {"x": Path("model.pt")}
