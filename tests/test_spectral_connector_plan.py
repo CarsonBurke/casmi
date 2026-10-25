@@ -140,16 +140,19 @@ def test_coherent_resealed_plan_substitutions_rejected(inputs, kind):
         panel.validate_plan(plan, *inputs[2:], COUNTS)
 
 
-def test_actual_peak_rule_matches_frozen_function_without_neural_import():
-    # Extract only the pure frozen function AST, avoiding inverse.data's torch import.
+@pytest.mark.parametrize('source', ['maintained', 'frozen'])
+def test_actual_peak_rule_matches_source_function_without_neural_import(source):
+    # Extract only the pure function AST, avoiding inverse.data's torch import.
     import ast
-    source = SCRIPT.parents[2] / panel.RUNTIME / 'src/casmi/inverse/data.py'
-    if not source.exists():
-        pytest.skip('local frozen runtime unavailable')
-    parsed = ast.parse(source.read_text())
+    root = SCRIPT.parents[2]
+    path = root / ('src/casmi/inverse/data.py' if source == 'maintained'
+                   else panel.RUNTIME + '/src/casmi/inverse/data.py')
+    if source == 'frozen' and not path.exists():
+        pytest.skip('optional local frozen runtime unavailable')
+    parsed = ast.parse(path.read_text())
     function = next(node for node in parsed.body if isinstance(node, ast.FunctionDef) and node.name == 'spectrum_peaks')
     namespace = {'np': np, 'SpectrumStore': object}
-    exec(compile(ast.Module(body=[function], type_ignores=[]), str(source), 'exec'), namespace)
+    exec(compile(ast.Module(body=[function], type_ignores=[]), str(path), 'exec'), namespace)
     class Store:
         def peaks(self, _):
             return masses, intensities
@@ -278,20 +281,25 @@ def test_exact_exposure_accounting_sums_real_alias_widths(inputs):
         panel.validate_plan(plan, *inputs[2:], COUNTS)
 
 
-def frozen_helper():
-    path = SCRIPT.parents[2] / 'data/tmp/alignment_likelihood_spelling_controls_20261016_v1/source/likelihood_diagnostic.py'
-    if not path.exists():
-        pytest.skip('preserved frozen tensor-free helper unavailable')
-    assert panel.sha(path) == '1011ceeb430a75ca67241d3916f6edaa1aa6b1ae6db1790737fccc8d594c15f5'
-    spec = importlib.util.spec_from_file_location('_test_connector_frozen_helper', path)
+@pytest.fixture(params=['maintained', 'frozen'])
+def sequence_helper(request):
+    root = SCRIPT.parents[2]
+    if request.param == 'maintained':
+        path = root / 'src/casmi/denovo/likelihood_diagnostic.py'
+    else:
+        path = root / 'data/tmp/alignment_likelihood_spelling_controls_20261016_v1/source/likelihood_diagnostic.py'
+        if not path.exists():
+            pytest.skip('optional preserved frozen tensor-free helper unavailable')
+        assert panel.sha(path) == '1011ceeb430a75ca67241d3916f6edaa1aa6b1ae6db1790737fccc8d594c15f5'
+    spec = importlib.util.spec_from_file_location('_test_connector_sequence_helper', path)
     helper = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helper)
     return helper
 
 
-def test_compact_sequence_roundtrip_exact_first_EOS_heavy_contract():
+def test_compact_sequence_roundtrip_exact_first_EOS_heavy_contract(sequence_helper):
     import json
-    helper = frozen_helper()
+    helper = sequence_helper
     vocabulary = {'tokens': ['pad', 'bos', 'eos', 'C'], 'pad': 0, 'bos': 1, 'eos': 2,
                   'atoms': [[0], [0], [0], [1]]}
     full = helper.sequence_contract([1, 3, 2], vocabulary, [1], max_len=162)

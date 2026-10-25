@@ -281,11 +281,18 @@ def test_exact_metric_missing_truth_and_all_inf_status_are_explicit():
     assert metric['top1_default'][1] == pytest.approx(1 / 3)
 
 
-def test_transfer_random_tie_rr_matches_historical_calibration_per_query():
+HISTORICAL_QUERY_RR = ROOT / 'data/tmp/fcp_transfer/w1_source/src/casmi/studies/query_rr.py'
+
+
+@pytest.mark.parametrize('source', [
+    Path('src/casmi/studies/query_rr.py'),
+    pytest.param(HISTORICAL_QUERY_RR, marks=pytest.mark.skipif(
+        not HISTORICAL_QUERY_RR.exists(), reason='optional archived W1 calibration source not present')),
+], ids=['maintained-calibration', 'historical-calibration'])
+def test_transfer_random_tie_rr_matches_calibration_per_query(source):
     import polars as pl
-    archive = ROOT / 'data/tmp/fcp_transfer/w1_source/src/casmi/studies/query_rr.py'
     # Imports use current casmi only for constants; expected_rr/per_query are pure NumPy.
-    historical = module('fcp_historical_query_rr', archive)
+    calibration = module('fcp_calibration_query_rr', source)
     rng = np.random.default_rng(713)
     qids = np.repeat(np.arange(19), 11)
     truth = np.zeros(len(qids), bool)
@@ -294,6 +301,6 @@ def test_transfer_random_tie_rr_matches_historical_calibration_per_query():
     scores = rng.integers(-2, 3, len(qids)).astype(float)
     scores[::13] = np.nan
     starts = np.arange(0, len(qids), 11)
-    expected = np.nan_to_num(historical.per_query(starts, truth, scores), nan=0.)
+    expected = np.nan_to_num(calibration.per_query(starts, truth, scores), nan=0.)
     actual = RANK.exact_query_metrics(pl.DataFrame({'qid': qids, 'is_true': truth, 'score': scores}), 'score', 'default')
     np.testing.assert_allclose(actual['rr_default'], expected, rtol=0, atol=0)
