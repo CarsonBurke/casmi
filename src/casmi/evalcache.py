@@ -118,7 +118,16 @@ class Replay:
     def _replay(self) -> Iterator:
         out: queue.Queue = queue.Queue(maxsize=1)
         stop = threading.Event()
-        rings: dict[tuple[int, int], list[np.ndarray]] = {}  # (slot, nbytes) -> RING buffers
+        rings: dict[int, list[np.ndarray]] = {}  # slot -> RING buffers, grown only when reused
+
+        def put(item, error=None) -> bool:
+            while not stop.is_set():
+                try:
+                    out.put((item, error), timeout=0.1)
+                    return True
+                except queue.Full:
+                    continue
+            return False
 
         def read() -> None:
             try:
@@ -126,23 +135,22 @@ class Replay:
                     for n, item in enumerate(self.items_meta):
                         tensors = {}
                         for rec in _records(item):
-                            ring = rings.setdefault((rec.slot, rec.nbytes), [np.empty(rec.nbytes, np.uint8) for _ in range(RING)])
-                            buf = ring[n % RING]
+                            if rec.slot not in rings:
+                                rings[rec.slot] = [np.empty(0, np.uint8) for _ in range(RING)]
+                            ring = rings[rec.slot]
+                            index = n % RING
+                            if ring[index].size < rec.nbytes:
+                                ring[index] = np.empty(rec.nbytes, np.uint8)
+                            buf = ring[index][:rec.nbytes]
                             f.seek(rec.offset)
                             assert f.readinto(memoryview(buf)) == rec.nbytes, f"{self.path} is truncated"
                             tensors[rec.slot] = torch.from_numpy(buf).view(rec.dtype).view(rec.shape)
-                        while not stop.is_set():
-                            try:
-                                out.put((_join(item, tensors), None), timeout=1.0)
-                                break
-                            except queue.Full:
-                                continue
-                        if stop.is_set():
+                        if not put(_join(item, tensors)):
                             return
             except BaseException as e:  # noqa: BLE001 - re-raised in the consumer
-                out.put((None, e))
+                put(None, e)
                 return
-            out.put((None, None))
+            put(None)
 
         reader = threading.Thread(target=read, name=f"replay-{self.name}", daemon=True)
         reader.start()
