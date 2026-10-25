@@ -9,8 +9,9 @@ re-scoring differences (`--jitter-from A B`: two score tables of the same checkp
 column and fit. Reported: each fit's headline, their spread, and the headline of the fits' mean score
 (per candidate, out of fold, as is and with truths cleared).
 
-A bag can be split across processes: `--only K...` fits just those (fit k's jitter is the same draw as in a
-full run, so a split bag pairs fit by fit with an unsplit one), `--fits-dir` keeps each fit's out-of-fold
+A bag can be split across processes: `--only K...` fits just those, consuming the same RNG index
+draws as a full run. Realized jitter also depends on the delta table's join order; each model fit binds
+its realized draws and refuses partial resume if they differ. `--fits-dir` keeps each fit's out-of-fold
 scores and each fit's reusable inference ensemble (`models/fitK/`), and reuses scores already there;
 a last call with every fit present writes the summary and `--out`. Receipt-matching scores-only caches
 are reused with missing inference artifacts reported; they never trigger an automatic refit. Older

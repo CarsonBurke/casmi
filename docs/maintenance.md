@@ -1,0 +1,104 @@
+# Engineering maintenance
+
+Current ownership: the maintenance lead owns ranker artifact/export lifecycle, analog indexes,
+evaluation replay, shared forward candidate records, release packaging and their tests. The research
+team's pending holdout, metric/tie, initializer, generator-selection and physical-step changes remain
+separate. No frozen source tree, experiment protocol, competition cache or held job was rewritten.
+
+## Durable fits
+
+`casmi.rank` fits and commits each fold before OOF scoring. A model directory contains `contract.json`
+(inputs, configuration, code, versions, fold map and feature order), digest-bound per-fold files and
+`manifest.json`, published only when all folds are present. Resume accepts the same contract and trains
+only uncommitted folds; changed inputs/settings/code require another directory. Copy the whole model
+directory when packaging. Legacy fold-only directories remain explicitly unverified and cannot be
+adopted into a resumable fit.
+
+- Normal fit: `python -m casmi.rank ... --model-out MODEL --out SCORES`.
+- Export only: `python -m casmi.rank ... --model-out MODEL --model-only`.
+- Persist OOF without optional reporting: add `--no-report`.
+- Later OOF: repeat the same input/configuration command with `--out SCORES`; retained folds are reused.
+- Research bag: `casmi.studies.s2_sensitivity --fits-dir FITS ...` retains `models/fitK/` before atomically
+  publishing each score pair. Receipt-matching score-only fits are reused for analysis without an implicit
+  refit or inference-artifact claim. Older source receipts still require a new location.
+
+Logs distinguish wall seconds from aggregate process CPU seconds (all LightGBM threads). These are
+observations, not estimates of remaining time. Fold count, thread division, negative sampling, precision,
+query weights and scoring definitions are unchanged by this extraction. Current identity folds do not
+reproduce old position-based frozen recipes merely because their CLI arguments match.
+
+## Reusable scoring work
+
+Analog indexes bind corpus bytes, mask length/content, cleaning/build implementation and dependency
+versions. Builders publish isolated generations; readers retain their selected generation even if another
+library mask is published. Incomplete generations are refused. Old mask-only indexes require a deliberate
+future rebuild; maintenance did not rebuild live indexes. Payload sizes detect missing/truncated index
+files, not arbitrary same-size corruption. Old generations are retained for active readers.
+
+Forward candidate scoring uses the existing RDKit/featurizer/fragment-limit-bound append-only molecular
+cache. Exact graph/fragment byte parity and candidate-row scattering are tested. Changed shortlists
+featurize only missing exact SMILES. Frozen FCP protocol materialization still uses a standalone store;
+its file-hash contract must not point at an evolving cache.
+
+Evaluation replay retains three buffers per tensor slot, growing them when reused, rather than retaining
+three buffers for every distinct batch size. EOF and error delivery honor cancellation, so an early close
+does not hang waiting for the reader thread. Recorded tensor bytes and ordering are preserved.
+
+Submission output preserves sample order and rejects duplicate/null identities and unknown query/answer
+IDs before replacement. Molecules omitted during test preparation because no spectra are readable still
+receive the documented fallback. Failed writes retain the previous CSV.
+
+## Release staging
+
+`kaggle/build_assets.py` snapshots independent files (filesystem CoW where available), validates the
+completed model ensemble, and writes `casmi-release.json` with payload hashes/sizes. Managed rankers
+retain their complete directory metadata. Fold-only rankers require `--legacy-folds N` from the actual
+recipe; the release records that producer provenance is unavailable. Input-tree inventory/identity guards
+reject concurrent edits. Model aliases and optional overlay data cannot escape or override model paths.
+
+The kernel requires and verifies both base and overlay manifests before installing wheels or running
+source. Ambiguous input matches and missing/changed/unexpected payloads are refused. Adopting this kernel
+with old uploaded datasets requires deliberately restaging the base assets and overlay first. No live
+bundle, upload or Kaggle execution was performed for maintenance.
+
+Failed staging preserves the existing release. Successful replacement retains it at a named sibling
+backup. Publication uses two renames, with a brief absent-root window; an exception rolls back, while
+abrupt interruption can leave the old bundle at its backup path. Backups are not automatically pruned.
+
+## Release and coordination state
+
+MLQ 14786 succeeded: 993.686 seconds wall from attempt timestamps, five fold files (about 12 MiB) and a
+ranked table (about 724 MiB) under `data/tmp/a3_artifact_20261025/`. The earlier 88m36s aggregate CPU
+sample at 689 seconds is a lower bound, not its final CPU cost. Final CPU total/peak RSS were not captured.
+MLQ 14787 remains held; 14788 still depends on it. No held/cancelled user job was retried or replaced.
+See that packet's `CPU_COST_REVIEW.md` and `MAINTENANCE_REVIEW.md` for necessity/cost scope.
+
+The frozen A3 checks script swallows parity subprocess failures, and its env checker writes differences
+without asserting them. They cannot certify a release as written. Preserve the frozen evidence; the
+release owner must enforce the intended parity gates in an explicit amendment before execution.
+
+The research Claude session could not be reached through cagents. Public provider outcomes establish
+that nested notifications reached its ancestor; this is already tracked in Claude Code
+([canonical issue 75043](https://github.com/anthropics/claude-code/issues/75043)). No cagents daemon change
+or duplicate issue was justified. For nested work, write final reports atomically with an explicit
+completion status; the visible lead forwards misrouted concrete results. An interim notice is not a
+completed review, and a stalled poll does not authorize replacement work.
+
+## Verification
+
+Initial bounded CPU suite: 1405 passed, 61 skipped in 154.37 seconds, exit 0, with two CPU threads and
+CUDA hidden (`data/tmp/maintenance_20261025/tests-baseline.log`). The pytest console import failure is
+fixed. The reported optimizer flake passed isolated, by module and in the initial suite; its cause remains
+unverified. Its LR-scaling test now assigns identical gradients at zero weights and checks exact whole-tensor
+half-step equality, isolating the intended optimizer invariant without relaxed tolerances or skips.
+
+The two new replay regressions fail against the old implementation: retained allocation 5,981,760 bytes
+against a 269,568-byte bound on the synthetic variable-size fixture, and a confirmed early-close deadlock.
+The repaired implementation passes byte parity, bounded allocation and EOF/error-close checks. These
+are correctness fixtures, not throughput or model-quality benchmarks.
+
+Independent review caught and resolved concurrent analog-mask selection and overlapping ranker-fold
+publication bugs. Focused MLQ correctness check 14797 passed: 88 tests in 16.85 seconds, exit 0. It was
+bounded to four minutes, two CPU threads, no CUDA, one attempt and default priority. It covers actual LightGBM
+bitwise reference parity, partial resume, OOF/report failure retention and scoring contracts. Subsequent
+realized-jitter receipt tests also pass; they change provenance checks, not numerical draws.

@@ -13,6 +13,7 @@ measurements go in [ABLATIONS.md](../ABLATIONS.md).
 | MetFrag / GLACIER comparisons | [comparisons.md](comparisons.md) |
 | Literature: per-paper notes, cluster pages, synthesis | [papers/README.md](papers/README.md) |
 | Evaluation contract | [validation.md](validation.md) |
+| Maintainer workflow, artifact lifecycle and current handoff | [maintenance.md](maintenance.md) |
 | Experiment lookup and record schema | [history/README.md](history/README.md) |
 
 Write for an agent resuming without context: definitions, decisions, mechanisms, unresolved questions,
