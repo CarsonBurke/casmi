@@ -8,7 +8,9 @@ Never uses inserted-truth development candidates: those files supply IDs only.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import tempfile
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
@@ -17,13 +19,14 @@ import numpy as np
 import polars as pl
 from torch.utils.data import DataLoader
 
+from casmi.cache import locked
 from casmi.chem import metric_key
 from casmi.config import apply_overrides
 from casmi.forward.data import BatchShape, Collator, item_costs
 from casmi.forward.ranking import CELLS, ROOT, query_ranks, ranking_metrics, sha256
-from casmi.forward.score import PackedItems, candidate_store
+from casmi.forward.score import PackedItems
 from casmi.forward.train import TrainConfig
-from casmi.molstore import MolStore
+from casmi.molstore import MolStore, build_store, mol_cache
 from casmi.queries import read_queries
 from casmi.spectra import SpectrumStore
 
@@ -40,6 +43,35 @@ def keyed(frame: pl.DataFrame, workers: int) -> pl.DataFrame:
         keys = list(pool.map(metric_key, smiles, chunksize=128))
     lookup = dict(zip(smiles, keys, strict=True))
     return frame.with_columns(pl.Series("metric_key", [lookup[s] for s in frame["smiles"]]))
+
+
+def standalone_store(smiles: list[str], root: Path, workers: int) -> Path:
+    """An immutable standalone snapshot for protocols that bind every packed array's content.
+
+    The shared cache's name supplies the RDKit and featuriser identity. Old unreceipted snapshots
+    remain untouched; a new definition gets its own generation instead of rewriting live arrays.
+    """
+    shared = mol_cache().root
+    definition = {"smiles": smiles, "producer": [shared.parent.name, shared.name]}
+    key = hashlib.sha256(json.dumps(definition, sort_keys=True).encode()).hexdigest()
+    path = root / key
+    with locked(root / f"{key}.lock"):
+        if path.exists():
+            manifest = json.loads((path / "manifest.json").read_text())
+            if manifest["definition"] != definition:
+                raise ValueError("standalone store definition changed")
+            for name, digest in manifest["files"].items():
+                if sha256(path / name) != digest:
+                    raise ValueError(f"standalone store content changed: {name}")
+            return path
+        with tempfile.TemporaryDirectory(prefix=".building-", dir=root) as scratch:
+            staging = Path(scratch)
+            build_store(smiles, staging, workers)
+            pl.DataFrame({"smiles": smiles}).write_parquet(staging / "smiles.parquet")
+            files = {p.name: sha256(p) for p in staging.iterdir() if p.is_file()}
+            (staging / "manifest.json").write_text(json.dumps({"definition": definition, "files": files}))
+            staging.rename(path)
+    return path
 
 
 def main():
@@ -118,8 +150,8 @@ def main():
     if set(smiles).issubset(index):
         store_path = existing
     else:
-        store_path = ROOT / "data/molstore/fcp_dev"
-        index = candidate_store(smiles, store_path, args.workers)
+        store_path = standalone_store(smiles, ROOT / "data/molstore/fcp_dev", args.workers)
+        index = dict(zip(smiles, range(len(smiles)), strict=True))
     store = MolStore(store_path)
     query_spectra = dict(dev.select("qid", "spectra").iter_rows())
     m = np.asarray([index[s] for s in candidates["smiles"]])

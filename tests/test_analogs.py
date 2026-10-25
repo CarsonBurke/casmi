@@ -31,9 +31,9 @@ def store(tmp_path_factory):
     build_spectrum_store(out / "spectra.parquet", out / "store", vocab=["[M+H]+"])
     s = SpectrumStore(out / "store")
     usable = s.mol_id != 9
-    build_index(s, usable, out / "index", workers=2)
-    assert index_ready(out / "index", usable) and not index_ready(out / "index", np.ones(len(s), bool))
-    return s, out / "index"
+    index = build_index(s, usable, out / "index", workers=2)
+    assert index_ready(out / "index", usable, s) and not index_ready(out / "index", np.ones(len(s), bool), s)
+    return s, index
 
 
 def test_tanimoto_matches_definition():
@@ -92,3 +92,96 @@ def test_morgan_fingerprints_are_rdkit_bit_vectors():
     smiles = list(SMILES.values())
     ref = np.stack([np.packbits(gen.GetFingerprintAsNumPy(Chem.MolFromSmiles(s)).astype(bool)) for s in smiles])
     assert np.array_equal(morgan_fingerprints(smiles).view(np.uint8), ref)
+
+
+def test_mask_digest_includes_mask_length():
+    from casmi.analogs import mask_digest
+
+    assert mask_digest(np.array([True])) != mask_digest(np.array([True, False]))
+
+
+def test_index_requires_content_and_producer_receipt(store, tmp_path, monkeypatch):
+    import os
+    import shutil
+
+    import casmi.analogs as module
+
+    source, _ = store
+    shutil.copytree(source.path, tmp_path / "store")
+    copied = SpectrumStore(tmp_path / "store")
+    usable = copied.mol_id != 9
+    target = tmp_path / "index"
+    build_index(copied, usable, target, workers=2)
+    assert index_ready(target, usable, copied)
+    # Restoring a file's size and mtime must not conceal changed spectrum content.
+    intensity = copied.path / "intensity.npy"
+    stat = intensity.stat()
+    values = np.load(intensity).copy()
+    values[0] *= 0.5
+    np.save(intensity, values)
+    os.utime(intensity, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert intensity.stat().st_size == stat.st_size
+    assert not index_ready(target, usable, copied)
+    build_index(SpectrumStore(copied.path), usable, target, workers=2)
+    assert index_ready(target, usable, copied)
+    monkeypatch.setattr(module, "MAX_TOL_DA", module.MAX_TOL_DA + 0.001)
+    assert not index_ready(target, usable, copied)
+
+
+def test_rebuild_excludes_removed_polarity_and_preserves_old_generation(store, tmp_path):
+    import json
+
+    s, _ = store
+    target = tmp_path / "index"
+    usable = s.mol_id != 9
+    index = build_index(s, usable, target, workers=2)
+    old = target / "versions" / json.loads((target / "index.json").read_text())["generation"]
+    queries = pl.DataFrame({"qid": [0], "spectra": [[3]]},
+                           schema={"qid": pl.UInt32, "spectra": pl.List(pl.Int64)})
+    assert search_analogs(queries, s, index, workers=2)["mol_id"].to_list() == [0]
+    original = index
+    usable &= s.meta["mode"].to_numpy() != "negative"
+    index = build_index(s, usable, target, workers=2)
+    assert index_ready(target, usable, s)
+    assert search_analogs(queries, s, index, workers=2).is_empty()
+    assert search_analogs(queries, s, original, workers=2)["mol_id"].to_list() == [0]
+    assert (old / "negative" / "mols.npy").exists()
+
+
+def test_failed_build_keeps_published_generation(store, tmp_path, monkeypatch):
+    import casmi.analogs as module
+
+    s, _ = store
+    target = tmp_path / "index"
+    usable = s.mol_id != 9
+    build_index(s, usable, target, workers=2)
+    previous = (target / "index.json").read_bytes()
+
+    def fail(*args):
+        raise RuntimeError("interrupted cleaning")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "_cleaned", fail)
+        with pytest.raises(RuntimeError, match="interrupted cleaning"):
+            build_index(s, np.ones(len(s), bool), target, workers=2)
+    assert (target / "index.json").read_bytes() == previous
+    assert index_ready(target, usable, s)
+    assert not list((target / "versions").glob(".building-*"))
+
+
+def test_empty_library_and_incomplete_index(store, tmp_path):
+    import json
+
+    s, _ = store
+    target = tmp_path / "index"
+    usable = np.zeros(len(s), bool)
+    index = build_index(s, usable, target, workers=2)
+    assert index_ready(target, usable, s)
+    queries = pl.DataFrame({"qid": [0], "spectra": [[4]]},
+                           schema={"qid": pl.UInt32, "spectra": pl.List(pl.Int64)})
+    assert search_analogs(queries, s, index, workers=2).is_empty()
+    generation = json.loads((target / "index.json").read_text())["generation"]
+    (target / "versions" / generation / "complete").write_text("")
+    assert not index_ready(target, usable, s)
+    with pytest.raises(ValueError, match="incomplete"):
+        search_analogs(queries, s, index, workers=2)

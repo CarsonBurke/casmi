@@ -1,9 +1,8 @@
 """Packed, memory-mapped molecule store: graph features and bond-cleavage fragments.
 
 Candidate molecules can live in one store shared by every run (`mol_cache`, keyed by SMILES), so that a
-run featurises only the molecules no earlier run has (`casmi.forward.score.candidate_store` still builds a
-store per candidate set). A store of fixed molecules in a fixed order (the training corpus, indexed by
-molecule id) is built at a path (`build_store`). Both hold the same records:
+run featurises only the molecules no earlier run has. A store of fixed molecules in a fixed order
+(the training corpus, indexed by molecule id) is built at a path (`build_store`). Both hold the same records:
   atom_feat      (A, N_ATOM_FEAT) int8      atom_off   (M+1,)
   bonds          (B, 2) int16, bond_feat (B, N_BOND_FEAT) int8   bond_off (M+1,)
   frag_lo/hi     (F,) uint64 atom bitmasks; frag_cuts (F,) int8; frag_cut_bonds (F, K) int16;

@@ -68,7 +68,6 @@ def main() -> None:
     ap.add_argument("--inverse", type=Path, help="inverse checkpoint scored on the same candidates")
     ap.add_argument("--per-mol", type=int, default=4)  # as `val_spectra_per_mol`
     ap.add_argument("--splits", default="data/splits")
-    ap.add_argument("--molstore", type=Path, default=ROOT / "data/molstore/val_isomer")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--workers", type=int, default=14)
     args = ap.parse_args()
@@ -111,8 +110,7 @@ def main() -> None:
     print(f"{len(specs)} spectra, {len(cand_src)} candidates", flush=True)
     cands = pl.DataFrame({"qid": cand_spec_np, "ik14": np.arange(len(cand_src)).astype(str),
                           "smiles": candidate_smiles(cand_src, cand_row)})
-    scored = forward_scores(args.forward, cands, {k: [int(s)] for k, s in enumerate(specs)}, spectra, args.molstore,
-                            args.workers)
+    scored = forward_scores(args.forward, cands, {k: [int(s)] for k, s in enumerate(specs)}, spectra, args.workers)
     unscored = scored["fwd_ll"].is_null().to_numpy()
     fwd_ll = to_device(scored["fwd_ll"].fill_null(-np.inf).to_numpy().astype(np.float32), device)
     fwd_ex = to_device(scored["fwd_explained"].fill_null(-np.inf).to_numpy().astype(np.float32), device)

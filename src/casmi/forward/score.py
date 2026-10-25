@@ -20,7 +20,7 @@ from casmi.device import amp_dtype
 from casmi.forward.data import BatchShape, Collator, MoleculeSource, item_costs, pack_greedy
 from casmi.forward.model import ForwardConfig, ForwardModel
 from casmi.forward.train import TrainConfig, collate_fitting
-from casmi.molstore import MolStore, build_store
+from casmi.molstore import MolStore, mol_cache
 from casmi.queries import read_queries
 from casmi.spectra import SpectrumStore
 
@@ -89,33 +89,31 @@ def score_items(model, store, spectra: SpectrumStore, items, train_cfg: TrainCon
     return ll.cpu().numpy(), (expl / n_spec).cpu().numpy()
 
 
-def candidate_store(smiles: list[str], path: Path, workers: int) -> dict[str, int]:
-    """Molecule store for candidate SMILES (index by SMILES), reused when `path` holds a store of exactly
-    these SMILES and rebuilt otherwise."""
-    built = (path / "status.npy").exists() and (path / "smiles.parquet").exists()
-    if not built or pl.read_parquet(path / "smiles.parquet")["smiles"].to_list() != smiles:
-        (path / "smiles.parquet").unlink(missing_ok=True)  # marks the store incomplete until rebuilt
-        build_store(smiles, path, workers)
-        pl.DataFrame({"smiles": smiles}).write_parquet(path / "smiles.parquet")
-    return {s: i for i, s in enumerate(smiles)}
+def candidate_store(smiles: list[str], workers: int) -> tuple[MolStore, np.ndarray]:
+    """Shared content-bound records and rows aligned to `smiles`, including repeated structures.
+
+    Only previously unseen exact SMILES are featurised; the append-only cache names the RDKit
+    version, featuriser and fragment limits. A local shortlist change never rebuilds old records.
+    """
+    cache = mol_cache()
+    rows = cache.rows(pl.Series(smiles, dtype=pl.String), workers=workers, chunk=256)
+    return MolStore(cache), rows
 
 
 def forward_scores(ckpt: Path, cands: pl.DataFrame, query_spectra: dict[int, list[int]], spectra: SpectrumStore,
-                   molstore: Path, workers: int) -> pl.DataFrame:
+                   workers: int) -> pl.DataFrame:
     """(qid, ik14, fwd_ll, fwd_explained) for `cands` (qid, ik14, smiles), each candidate scored against its
     query's spectra (`query_spectra`, ids in `spectra`); null for molecules the store cannot featurise."""
-    device = torch.device("cuda")
-    index = candidate_store(sorted(set(cands["smiles"].to_list())), molstore, workers)
-    store = MolStore(molstore)
-    model, train_cfg = load_model(ckpt, device)
-    mol_idx = np.array([index[s] for s in cands["smiles"].to_list()])
-    ok = (store.status != 2)[mol_idx]
+    store, mol_idx = candidate_store(cands["smiles"].to_list(), workers)
+    ok = store.status[mol_idx] != 2
     items = [(int(m), list(query_spectra[q])) for m, q, k in zip(mol_idx, cands["qid"].to_list(), ok, strict=True) if k]
-    ll, expl = score_items(model, store, spectra, items, train_cfg, workers=workers)
     ll_full = np.full(len(cands), np.nan)
     ex_full = np.full(len(cands), np.nan)
-    ll_full[ok] = ll
-    ex_full[ok] = expl
+    if items:
+        model, train_cfg = load_model(ckpt, torch.device("cuda"))
+        ll, expl = score_items(model, store, spectra, items, train_cfg, workers=workers)
+        ll_full[ok] = ll
+        ex_full[ok] = expl
     return cands.select("qid", "ik14").with_columns(pl.Series("fwd_ll", ll_full, nan_to_null=True),
                                                     pl.Series("fwd_explained", ex_full, nan_to_null=True))
 
@@ -125,7 +123,6 @@ def main() -> None:
     ap.add_argument("--ckpt", type=Path, required=True)
     ap.add_argument("--candidates", type=Path, default=ROOT / "data/eval/candidates.parquet")
     ap.add_argument("--queries", type=Path, default=ROOT / "data/splits/queries.parquet")
-    ap.add_argument("--molstore", type=Path, default=ROOT / "data/molstore/eval_candidates")
     ap.add_argument("--spectra", type=Path, default=ROOT / "data/corpus/spectra_store")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--workers", type=int, default=14)
@@ -135,7 +132,7 @@ def main() -> None:
     cands = pl.read_parquet(args.candidates, columns=["qid", "ik14", "smiles"])
     queries = read_queries(args.queries)
     out = forward_scores(args.ckpt, cands, dict(queries.select("qid", "spectra").iter_rows()), SpectrumStore(args.spectra),
-                         args.molstore, args.workers)
+                         args.workers)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     out.write_parquet(args.out)
 

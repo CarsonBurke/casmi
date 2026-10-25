@@ -38,7 +38,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.analogs import analog_features, build_index, index_ready, search_analogs
+from casmi.analogs import analog_features, build_index, search_analogs
 from casmi.eval.candidates import build_candidates, dedupe_tautomers, library_structures, query_masses
 from casmi.eval.library import library_features
 from casmi.eval.pool import merge_generated
@@ -104,9 +104,7 @@ def ranker_scores(queries: pl.DataFrame, qstore: SpectrumStore, cands: pl.DataFr
     lib = library_features(pool.filter(pl.col("in_library")).select("qid", "ik14", "lib_mol_id"), queries, qstore, corpus,
                            everything)
     done("library features")
-    index = work / "analog_index"
-    if not index_ready(index, everything):
-        build_index(corpus, everything, index, workers)
+    index = build_index(corpus, everything, work / "analog_index", workers)
     analogs = search_analogs(queries.select("qid", "spectra"), qstore, index, workers)
     mol_smiles = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "smiles"])
     ana = analog_features(pool.select("qid", "ik14", "smiles"), analogs, mol_smiles.cast({"mol_id": pl.Int64}), workers)
@@ -120,7 +118,7 @@ def ranker_scores(queries: pl.DataFrame, qstore: SpectrumStore, cands: pl.DataFr
 
 
 def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, forward: Path, ranker: Path, top: int,
-           work: Path, workers: int) -> pl.DataFrame:
+           workers: int) -> pl.DataFrame:
     """`pool` (sorted by qid, ik14, with the stage-1 `score`) with stage 2's score on each query's top `top`,
     above the rest (`casmi.rank.above_shortlist`)."""
     from casmi.forward.score import forward_scores
@@ -129,7 +127,7 @@ def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, for
     short = pool.select(shortlist(top, "score"))["score"].to_numpy()
     sub = pool.filter(pl.Series(short))
     fwd = forward_scores(forward, sub.select("qid", "ik14", "smiles"), dict(queries.select("qid", "spectra").iter_rows()),
-                         qstore, work / "molstore", workers)
+                         qstore, workers)
     sub = sub.join(fwd, on=["qid", "ik14"], how="left", maintain_order="left")
     print(f"[{time.time() - t0:7.0f}s] forward scores: {sub.height} candidates, {fwd['fwd_ll'].is_nan().sum()} unscored",
           flush=True)
@@ -195,7 +193,7 @@ def main() -> None:
     if args.mode == "ranker":
         cands = ranker_scores(queries, qstore, cands, inverse_models(args.inverse), args.unseen_lib, args.ranker, args.work, args.workers, args.ppm)
         if args.forward.exists():
-            cands = rerank(cands, queries, qstore, args.forward, args.ranker_s2, args.top, args.work, args.workers)
+            cands = rerank(cands, queries, qstore, args.forward, args.ranker_s2, args.top, args.workers)
         else:
             print(f"no forward model at {args.forward}: stage 1 only", flush=True)
     elif args.mode == "prior":

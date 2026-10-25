@@ -5,6 +5,7 @@ import polars as pl
 from rdkit import Chem
 
 from casmi.cache import CSRCache
+from casmi.forward.score import candidate_store
 from casmi.fragments import fragment, mol_graph
 from casmi.molstore import (
     COLUMNS,
@@ -14,7 +15,6 @@ from casmi.molstore import (
     _record_columns,
     _without_docstrings,
     build_store,
-    mol_cache,
     unique_formulas,
 )
 
@@ -31,13 +31,6 @@ SMILES = [
     "C[Xe]C",  # an element outside the table: unusable
     "CCCCCCCCCCCCCCCCCCCC(=O)OCC(COP(=O)(O)OCCN)OC(=O)CCCCCCCC=CCCCCCCCC",
 ]
-
-
-def candidate_store(smiles: list[str], workers: int) -> tuple[MolStore, np.ndarray]:
-    """The shared store (`mol_cache`, private to the test) holding `smiles`, and their rows in it."""
-    cache = mol_cache()
-    rows = cache.rows(pl.Series(smiles, dtype=pl.String), workers=workers, chunk=256)
-    return MolStore(cache), rows
 
 
 def _record(store: MolStore, i: int) -> list[bytes]:

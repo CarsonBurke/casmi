@@ -13,8 +13,8 @@ by its Morgan Tanimoto similarity to them, weighted by their spectral similarity
     ana_t1     Tanimoto to the best analog;  ana_tmax5  best Tanimoto among the top five
     ana_s1     the best analog's spectral similarity (how much the others can be trusted)
 
-The index is built per library (eval: see `main`; test: everything), written to disk with a digest
-of the library mask, and memory-mapped by the search workers.
+The index is built per library (eval: see `main`; test: everything), with a content receipt for the
+corpus, library mask and producer. Immutable generations are memory-mapped by the search workers.
 
     uv run python -m casmi.analogs   # eval pool -> data/eval/scores/analogs.parquet
 """
@@ -23,10 +23,15 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.metadata
+import inspect
 import json
 import multiprocessing as mp
+import tempfile
+import uuid
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 
@@ -35,10 +40,11 @@ import polars as pl
 from ms_entropy import clean_spectrum
 from ms_entropy.entropy_search.flash_entropy_search_core import FlashEntropySearchCore
 
-from casmi.cache import FingerprintCache
+from casmi.cache import FingerprintCache, locked
 from casmi.chem import morgan_cache, morgan_fingerprints, pack_morgan, tanimoto
 from casmi.eval.library import eval_library
 from casmi.queries import read_queries
+from casmi.receipt import file_digest, write
 from casmi.spectra import SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -85,35 +91,106 @@ def _cleaned(store: SpectrumStore, rows: np.ndarray, workers: int) -> list[np.nd
 
 
 def mask_digest(usable: np.ndarray) -> str:
-    return hashlib.sha256(np.packbits(usable).tobytes()).hexdigest()
+    usable = np.asarray(usable, dtype=bool)
+    return hashlib.sha256(len(usable).to_bytes(8, "little") + np.packbits(usable).tobytes()).hexdigest()
 
 
-def index_ready(out: Path, usable: np.ndarray) -> bool:
-    """Whether `out` holds a complete index built from exactly this mask (a stale one would leak)."""
-    marker = out / "usable.sha256"
-    return marker.exists() and marker.read_text() == mask_digest(usable)
+@cache
+def _file_identity(path: Path, stat: tuple[int, ...]) -> dict:
+    """Content hash once per unchanged file in this process; ctime also catches restored mtimes."""
+    return file_digest(path)
 
 
-def build_index(store: SpectrumStore, usable: np.ndarray, out: Path, workers: int = 16) -> None:
-    """Hybrid-search index per polarity over the usable high-resolution spectra of `store`."""
-    (out / "usable.sha256").unlink(missing_ok=True)
-    mode = store.meta["mode"].to_numpy()
-    for m in MODES:
-        rows = np.flatnonzero(usable & store.high_res & (mode == m))
-        if len(rows) == 0:
-            continue
-        peaks = _cleaned(store, rows, workers)
-        keep = np.array([len(p) > 0 for p in peaks], bool)
-        rows = rows[keep]
-        core = FlashEntropySearchCore(max_ms2_tolerance_in_da=MAX_TOL_DA)
-        core.build_index([{"precursor_mz": float(store.precursor_mz[i]), "peaks": p}
-                          for i, p in zip(rows, (p for p, k in zip(peaks, keep, strict=True) if k), strict=True)])
-        core.write(out / m)
-        np.save(out / m / "mols.npy", store.mol_id[rows])
-        np.save(out / m / "rows.npy", rows)
-        print(f"analog index {m}: {len(rows)} spectra, {core.total_peaks_num} peaks", flush=True)
-        del core, peaks
-    (out / "usable.sha256").write_text(mask_digest(usable))
+def _definition(store: SpectrumStore, usable: np.ndarray) -> dict:
+    if np.asarray(usable).shape != (len(store),):
+        raise ValueError("analog library mask must have one entry per spectrum")
+    inputs = {}
+    for name in ("meta.parquet", "peak_off.npy", "mz.npy", "intensity.npy"):
+        path = (store.path / name).resolve()
+        st = path.stat()
+        identity = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        inputs[name] = _file_identity(path, identity)
+    source = "\n".join(inspect.getsource(fn) for fn in (_clean, _clean_chunk, _cleaned, build_index, SpectrumStore))
+    return {"format": 1, "mask": mask_digest(usable), "spectra": len(store), "inputs": inputs,
+            "source": hashlib.sha256(source.encode()).hexdigest(), "modes": MODES,
+            "max_tolerance_da": MAX_TOL_DA,
+            "versions": {name: importlib.metadata.version(name) for name in ("ms-entropy", "numpy")}}
+
+
+@dataclass(frozen=True)
+class AnalogIndex:
+    """One immutable library generation, retained even when another writer publishes a new mask."""
+
+    path: Path
+    files: tuple[tuple[str, int], ...]
+
+    def validate(self) -> None:
+        """Sizes detect missing/truncated payloads, not arbitrary same-size corruption."""
+        if not self.files:
+            raise ValueError("empty analog index file receipt")
+        for name, size in self.files:
+            if (self.path / name).stat().st_size != size:
+                raise ValueError(f"incomplete analog index file: {name}")
+
+
+def _published(out: Path) -> tuple[dict, AnalogIndex]:
+    """Resolve the published immutable generation; previous generations remain for active readers."""
+    manifest = json.loads((out / "index.json").read_text())
+    generation = manifest["generation"]
+    if not isinstance(generation, str) or Path(generation).name != generation:
+        raise ValueError("invalid analog index generation")
+    index = AnalogIndex(out / "versions" / generation, tuple(manifest["files"].items()))
+    index.validate()
+    return manifest, index
+
+
+def index_ready(out: Path, usable: np.ndarray, store: SpectrumStore) -> bool:
+    """Whether a complete published generation matches the exact corpus, mask and producer."""
+    try:
+        manifest, _ = _published(out)
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    # JSON represents mode tuples as lists.
+    expected = json.loads(json.dumps(_definition(store, usable)))
+    return manifest.get("definition") == expected
+
+
+def build_index(store: SpectrumStore, usable: np.ndarray, out: Path, workers: int = 16) -> AnalogIndex:
+    """Build in isolation, then atomically publish a content-bound hybrid-search generation."""
+    definition = _definition(store, usable)
+    with locked(out / "lock"):
+        if index_ready(out, usable, store):
+            return _published(out)[1]
+        versions = out / "versions"
+        versions.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".building-", dir=versions) as scratch:
+            staging = Path(scratch)
+            mode = store.meta["mode"].to_numpy()
+            for m in MODES:
+                rows = np.flatnonzero(usable & store.high_res & (mode == m))
+                if len(rows) == 0:
+                    continue
+                peaks = _cleaned(store, rows, workers)
+                keep = np.array([len(p) > 0 for p in peaks], bool)
+                rows = rows[keep]
+                if len(rows) == 0:
+                    continue
+                core = FlashEntropySearchCore(max_ms2_tolerance_in_da=MAX_TOL_DA)
+                core.build_index([{"precursor_mz": float(store.precursor_mz[i]), "peaks": p}
+                                  for i, p in zip(rows, (p for p, k in zip(peaks, keep, strict=True) if k), strict=True)])
+                core.write(staging / m)
+                np.save(staging / m / "mols.npy", store.mol_id[rows])
+                np.save(staging / m / "rows.npy", rows)
+                print(f"analog index {m}: {len(rows)} spectra, {core.total_peaks_num} peaks", flush=True)
+                del core, peaks
+            files = {str(p.relative_to(staging)): p.stat().st_size for p in sorted(staging.rglob("*")) if p.is_file()}
+            # An empty library has no polarity files but is still a completed, reusable generation.
+            (staging / "complete").write_text("1\n")
+            files["complete"] = 2
+            generation = uuid.uuid4().hex
+            staging.rename(versions / generation)
+            write(out / "index.json", {"definition": definition, "generation": generation, "files": files})
+            return AnalogIndex(versions / generation, tuple(files.items()))
 
 
 @cache
@@ -155,7 +232,7 @@ def _search_chunk(path: Path, precursors: list[float], peaks: list[np.ndarray], 
     return out_mol, out_sim, out_pos
 
 
-def search_analogs(queries: pl.DataFrame, qstore: SpectrumStore, index: Path, workers: int = 16,
+def search_analogs(queries: pl.DataFrame, qstore: SpectrumStore, index: AnalogIndex, workers: int = 16,
                    k_spectra: int = K_SPECTRA, k_analogs: int = K_ANALOGS, rows: bool = False) -> pl.DataFrame:
     """(qid, mol_id, sim): per query, the `k_analogs` library structures whose best spectrum (over the
     query's spectra and the structure's library spectra) is most similar. With `rows`, also `lib_row`:
@@ -164,6 +241,8 @@ def search_analogs(queries: pl.DataFrame, qstore: SpectrumStore, index: Path, wo
     `queries` has qid, spectra (indices into `qstore`) and optionally `exclude_mol`, a structure
     never returned for that query (the eval's leave-one-out: the query's own withheld structure).
     """
+    index.validate()
+    index = index.path
     if "exclude_mol" not in queries.columns:
         queries = queries.with_columns(exclude_mol=pl.lit(-1, pl.Int64))
     qs = (queries.select("qid", "spectra", "exclude_mol").explode("spectra", empty_as_null=False).drop_nulls("spectra")
@@ -281,12 +360,11 @@ def main() -> None:
     corpus = SpectrumStore()
     queries = read_queries(args.queries)
     usable = eval_library(corpus, queries, np.load(ROOT / "data/splits/train_excluded_spectra.npy"), None)
-    if not index_ready(args.index, usable):
-        build_index(corpus, usable, args.index, args.workers)
+    index = build_index(corpus, usable, args.index, args.workers)
     queries = queries.with_columns(
         exclude_mol=pl.when(pl.col("cls") != "C1").then(pl.col("mol_id").cast(pl.Int64)).otherwise(-1))
     # With each analog's best spectrum (`lib_row`), which the per-peak analog evidence reads (`casmi.peaks`).
-    analogs = search_analogs(queries.select("qid", "spectra", "exclude_mol"), corpus, args.index, args.workers, rows=True)
+    analogs = search_analogs(queries.select("qid", "spectra", "exclude_mol"), corpus, index, args.workers, rows=True)
     args.analogs.parent.mkdir(parents=True, exist_ok=True)
     analogs.write_parquet(args.analogs)
     print(f"analogs: {analogs.height} for {analogs['qid'].n_unique()} queries", flush=True)
