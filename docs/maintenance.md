@@ -102,3 +102,20 @@ publication bugs. Focused MLQ correctness check 14797 passed: 88 tests in 16.85 
 bounded to four minutes, two CPU threads, no CUDA, one attempt and default priority. It covers actual LightGBM
 bitwise reference parity, partial resume, OOF/report failure retention and scoring contracts. Subsequent
 realized-jitter receipt tests also pass; they change provenance checks, not numerical draws.
+
+Clean tracked snapshot `bb518f3` (no competition data or run artifacts supplied), MLQ 14799: **1428 passed,
+119 skipped, 21 warnings in 106.30 seconds**, exit 0; attempt wall time 109.467 seconds. GPU and unavailable
+historical-artifact checks are explicitly skipped; maintained unit contracts run independently of them.
+The earlier clean check 14798 exposed ignored packet imports during collection. Tests now use tracked
+helpers and transparent synthetic verifier packets; actual historical pins are unchanged and reject the
+synthetic packet. Frozen-lineage checks remain optional integrations. Production code was not changed
+for these fixture fixes.
+
+Evidence: `data/tmp/maintenance_20261025/clean-source-final.json`, `clean-suite-job.json` and
+`clean-suite-stdout.log`; source snapshots retain the tested bytes. Private pytest scratch was removed
+after the successful terminal result; model/research artifacts were untouched.
+
+Next ownership: research owns its pending contract/report changes and their integration checks. The
+release owner must keep 14787 held until its exact frozen recipe/cost and mandatory parity gates are
+reviewed, then deliberately restage compatible assets before adopting the new kernel. Maintenance
+performed no release fit, Kaggle upload, full inference rehearsal or model-quality experiment.
