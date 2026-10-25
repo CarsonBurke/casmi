@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import tempfile
 import time
 from pathlib import Path
 
@@ -149,12 +150,30 @@ def top_answers(cands: pl.DataFrame, score: str, workers: int, shortlist: int = 
 def write_submission(answers: pl.DataFrame, queries: pl.DataFrame, sample: Path, out: Path) -> None:
     """Rows in `sample`'s order; `answers` has qid and a smiles list, `queries` qid and molecule_id."""
     order = pl.read_csv(sample, columns=["molecule_id"])
-    sub = (order.join(queries.select("qid", "molecule_id"), on="molecule_id", how="left")
-           .join(answers, on="qid", how="left")
-           .select("molecule_id", pl.col("smiles").list.join(";").fill_null(FALLBACK)))
-    assert sub.height == order.height
+    for frame, column, label in ((order, "molecule_id", "sample"), (queries, "molecule_id", "queries"),
+                                 (queries, "qid", "queries"), (answers, "qid", "answers")):
+        if frame[column].null_count() or frame[column].n_unique() != frame.height:
+            raise ValueError(f"{label}.{column} must be unique and non-null")
+    # Test preparation intentionally omits molecules without readable spectra; those receive FALLBACK.
+    if set(queries["molecule_id"]) - set(order["molecule_id"]):
+        raise ValueError("queries contain molecule IDs absent from the sample")
+    if set(answers["qid"]) - set(queries["qid"]):
+        raise ValueError("answers contain unknown query IDs")
+    sub = (order.join(queries.select("qid", "molecule_id"), on="molecule_id", how="left",
+                      maintain_order="left", validate="1:1")
+           .join(answers.select("qid", "smiles"), on="qid", how="left", maintain_order="left", validate="1:1")
+           .select("molecule_id", pl.when(pl.col("smiles").list.len() > 0)
+                   .then(pl.col("smiles").list.join(";")).otherwise(pl.lit(FALLBACK)).alias("smiles")))
     out.parent.mkdir(parents=True, exist_ok=True)
-    sub.write_csv(out)
+    fd, temporary = tempfile.mkstemp(dir=out.parent, prefix=f".{out.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            sub.write_csv(stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        Path(temporary).replace(out)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
     print(f"wrote {out}: {sub.height} rows, {(sub['smiles'] == FALLBACK).sum()} without an answer")
 
 
