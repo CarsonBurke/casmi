@@ -34,7 +34,10 @@ the table it is given, so dropping one query reassigns about half the others. A 
 carries each query's `fold`, and stage 2 takes the split from its stage-1 table (`ranked_folds`), which
 holds every query, rather than from its shortlist. An explicit `--fold-map` (qid, fold) fixes the split
 for any subset of its queries. Each `--out` has a receipt beside it (`casmi.receipt`: its inputs, fold
-map, settings and code).
+map, settings and code). `--model-out` saves each finished fold immediately and marks complete inference
+ensembles with a validated manifest. An identical fit resumes retained folds; a different receipt refuses
+reuse. `--model-only --model-out DIR` omits OOF scoring entirely; `--no-report` retains the OOF table and
+omits optional metric/bootstrap reports. Weights and OOF tables are committed before optional reporting.
 
 Threads: polars sizes its pool from `POLARS_MAX_THREADS` when it is imported (default: the CPUs this process
 may run on), and LightGBM takes the same count (`PARAMS`), so that variable sets both. The folds train
@@ -54,6 +57,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from time import monotonic, process_time
 
 import lightgbm as lgb
 import numpy as np
@@ -73,6 +77,7 @@ from casmi.eval.report import (
 from casmi.generate.editprior import EDIT_SCORES
 from casmi.metric import MAX_RANK
 from casmi.queries import read_queries
+from casmi.ranker_artifact import RankerArtifact, load_boosters
 from casmi.receipt import receipt, write
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -466,15 +471,15 @@ def write_ranked(cands: pl.DataFrame, folds: pl.DataFrame, n_folds: int, out: Pa
     write(out.with_suffix(".receipt.json"), made)
 
 
-def fit_oof(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rounds: int = 600,
+def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rounds: int = 600,
             params: dict | None = None, seed: int = 0, max_neg: int | None = 2000,
             drop: tuple[str, ...] = (), pools: dict[str, float] = TRAIN_POOLS,
             non_np_share: float = 0.0, hard_neg: int = 0, hard_by: str = "inv_mean",
             popularity: pl.DataFrame | None = None,
             class_mix: dict[str, float] = CLASS_MIX,
-            fold_map: pl.DataFrame | None = None) -> tuple[np.ndarray, np.ndarray, list[lgb.Booster]]:
-    """Out-of-fold scores for `cands` (sorted by qid), as is and with each query's truths cleared
-    (`as_non_np`; equal for queries it does not change), and the per-fold boosters.
+            fold_map: pl.DataFrame | None = None,
+            artifact: RankerArtifact | None = None) -> list[lgb.Booster]:
+    """Fit the per-fold boosters, saving each completed fold before any optional scoring.
 
     Folds split queries; training uses only queries whose true structure is among the candidates, with
     at most `max_neg` random negatives per query plus its `hard_neg` best by `hard_by` (the competitors
@@ -486,14 +491,32 @@ def fit_oof(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rounds: 
     originals keeping 1 - f. `popularity` (`truth_popularity`) defaults to that of `cands`; a shortlist
     passes its full candidate set's, so query weights do not depend on which truths it kept. `fold_map`
     (qid, fold; `ranked_folds`) gives each query its fold by identity; without one the queries of `cands`
-    are split by `query_folds`.
+    are split by `query_folds`. The caller supplying `artifact` must bind its receipt to the exact
+    candidate/query data, fold map, fit settings, code and numeric library versions; this function
+    cannot establish input provenance from a pre-existing artifact alone.
     """
+    wall, cpu = monotonic(), process_time()
+    if folds < 2 or rounds < 1:
+        raise ValueError("ranker fitting needs at least two folds and a positive round count")
+
+    def progress(message: str) -> None:
+        print(f"ranker {message}; wall={monotonic() - wall:.1f}s process_cpu={process_time() - cpu:.1f}s", flush=True)
+
     assert cands["qid"].is_sorted()
     params = {**PARAMS, **(params or {}), "seed": seed}
     names = features(cands.head(0))[1]
     unknown = set(drop) - set(names)
     assert not unknown, f"cannot drop unknown features: {sorted(unknown)}"
     names = [n for n in names if n not in drop]
+    if artifact is not None and (artifact.folds != folds or artifact.features != names):
+        raise ValueError("ranker artifact does not match the fit's folds/features")
+    boosters = [None] * folds if artifact is None else [artifact.load_fold(f) for f in range(folds)]
+    pending = [f for f in range(folds) if boosters[f] is None]
+    progress(f"fit start: {len(pending)}/{folds} folds to train, {len(cands)} candidates, {len(names)} features")
+    if not pending:
+        artifact.complete()
+        progress("inference ensemble already complete")
+        return boosters
     cleared = [n for n in np_features(cands) if n in names]
     qids = cands["qid"].to_numpy()
     assert qids.max() < NON_NP_QID
@@ -539,26 +562,65 @@ def fit_oof(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rounds: 
 
     # Concurrent folds on a share of the threads each (see the module docstring).
     fold_params = {**params, "num_threads": max(1, params["num_threads"] // folds)}
-    datasets = []
-    for f in range(folds):
+    datasets = {}
+    for f in pending:
         tr, aug = fold[train_rows] != f, fold[aug_rows] != f
-        datasets.append(_dataset(np.concatenate([x[tr], aug_x[aug]]), names,
-                                 np.concatenate([label[train_rows[tr]], label[aug_rows[aug]]]),
-                                 np.concatenate([qids[train_rows[tr]].astype(np.int64),
-                                                 qids[aug_rows[aug]].astype(np.int64) + NON_NP_QID]),
-                                 np.concatenate([weight[qi[train_rows[tr]]], weight_copy[qi[aug_rows[aug]]]]),
-                                 fold_params))
+        datasets[f] = _dataset(np.concatenate([x[tr], aug_x[aug]]), names,
+                               np.concatenate([label[train_rows[tr]], label[aug_rows[aug]]]),
+                               np.concatenate([qids[train_rows[tr]].astype(np.int64),
+                                               qids[aug_rows[aug]].astype(np.int64) + NON_NP_QID]),
+                               np.concatenate([weight[qi[train_rows[tr]]], weight_copy[qi[aug_rows[aug]]]]),
+                               fold_params)
     del x, aug_x
+    progress("training datasets constructed")
+
+    def train_fold(f: int) -> lgb.Booster:
+        def checkpoint(env) -> None:
+            iteration = env.iteration + 1
+            if iteration % max(1, min(100, rounds)) == 0 or iteration == rounds:
+                progress(f"fold {f} iteration {iteration}/{rounds}")
+
+        booster = lgb.train(fold_params, datasets[f], num_boost_round=rounds, callbacks=[checkpoint])
+        if artifact is not None:
+            artifact.save_fold(f, booster)
+        progress(f"fold {f} complete" + (" and saved" if artifact is not None else ""))
+        return booster
+
     with ThreadPoolExecutor(folds) as pool:
-        boosters = list(pool.map(lambda d: lgb.train(fold_params, d, num_boost_round=rounds), datasets))
-    del datasets
+        for f, booster in zip(pending, pool.map(train_fold, pending), strict=True):
+            boosters[f] = booster
+    if artifact is not None:
+        artifact.complete()
+    progress("inference ensemble complete")
+    return boosters
+
+
+def score_oof(cands: pl.DataFrame, boosters: list[lgb.Booster], *, seed: int = 0,
+              fold_map: pl.DataFrame | None = None, num_threads: int | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """Score each query with its held-out booster, as measured and with its truths' NP features cleared."""
+    wall, cpu = monotonic(), process_time()
+    if not cands["qid"].is_sorted():
+        raise ValueError("OOF scoring needs candidates sorted by qid")
+    if not boosters:
+        raise ValueError("OOF scoring needs a nonempty ranker ensemble")
+    folds = len(boosters)
+    names = boosters[0].feature_name()
+    if any(b.feature_name() != names for b in boosters):
+        raise ValueError("ranker folds have inconsistent features")
+    qids = cands["qid"].to_numpy()
+    uq, qi = np.unique(qids, return_inverse=True)
+    fold = (query_folds(len(uq), folds, seed) if fold_map is None else folds_of(uq, fold_map, folds))[qi]
+    member = np.isin(uq, member_truth_queries(cands))
+    cleared = [n for n in np_features(cands) if n in names]
+    num_threads = PARAMS["num_threads"] if num_threads is None else num_threads
+    print(f"ranker OOF scoring start: {len(cands)} candidates", flush=True)
 
     def score(rows: np.ndarray, m: np.ndarray, out: np.ndarray) -> None:
         """The feature rows `m` (of `rows`) scored by the booster of their query's held-out fold."""
         for f in range(folds):
             sel = fold[rows] == f
             if sel.any():
-                out[rows[sel]] = boosters[f].predict(m[sel], num_threads=params["num_threads"])
+                out[rows[sel]] = boosters[f].predict(m[sel], num_threads=num_threads)
 
     # Every candidate scored, and again with its query's truths cleared where that changes its features.
     oof = np.full(len(cands), -np.inf)
@@ -568,22 +630,40 @@ def fit_oof(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rounds: 
         oof_non_np[rows] = oof[rows]
         changed = clear_np(block, m, member[qi[rows]], names, cleared)
         score(rows[changed], m[changed], oof_non_np)
-    return oof, oof_non_np, boosters
+    print(f"ranker OOF scoring complete; wall={monotonic() - wall:.1f}s "
+          f"process_cpu={process_time() - cpu:.1f}s", flush=True)
+    return oof, oof_non_np
 
 
-def save_boosters(boosters: list[lgb.Booster], out: Path) -> None:
-    out.mkdir(parents=True, exist_ok=True)
-    for f in out.glob("fold*.txt"):
-        f.unlink()
-    for i, b in enumerate(boosters):
-        b.save_model(out / f"fold{i}.txt")
+def fit_oof(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rounds: int = 600,
+            params: dict | None = None, seed: int = 0, max_neg: int | None = 2000,
+            drop: tuple[str, ...] = (), pools: dict[str, float] = TRAIN_POOLS,
+            non_np_share: float = 0.0, hard_neg: int = 0, hard_by: str = "inv_mean",
+            popularity: pl.DataFrame | None = None, class_mix: dict[str, float] = CLASS_MIX,
+            fold_map: pl.DataFrame | None = None,
+            artifact: RankerArtifact | None = None) -> tuple[np.ndarray, np.ndarray, list[lgb.Booster]]:
+    """Fit the ranker and compute its OOF scores; use fit_boosters for inference export alone."""
+    boosters = fit_boosters(cands, queries, folds, rounds, params, seed, max_neg, drop, pools,
+                            non_np_share, hard_neg, hard_by, popularity, class_mix, fold_map, artifact)
+    oof, non_np = score_oof(cands, boosters, seed=seed, fold_map=fold_map,
+                           num_threads=(params or {}).get("num_threads"))
+    return oof, non_np, boosters
+
+
+def save_boosters(boosters: list[lgb.Booster], out: Path, made: dict) -> None:
+    """Export already fitted boosters, with their caller-supplied training receipt."""
+    if not boosters:
+        raise ValueError("cannot export an empty ranker ensemble")
+    artifact = RankerArtifact(out, made, len(boosters), boosters[0].feature_name())
+    for i, booster in enumerate(boosters):
+        artifact.save_fold(i, booster)
+    artifact.complete()
 
 
 def predict(model_dir: Path, cands: pl.DataFrame) -> np.ndarray:
     """Test-time score: the mean of the fold boosters' predictions (each was trained on 4/5 of the
     eval queries; averaging them is a bagged ensemble)."""
-    boosters = [lgb.Booster(model_file=str(f)) for f in sorted(model_dir.glob("fold*.txt"))]
-    assert boosters, f"no boosters in {model_dir}"
+    boosters = load_boosters(model_dir)
     x, names = features(cands)
     expected = boosters[0].feature_name()
     missing = set(expected) - set(names)
@@ -604,11 +684,13 @@ def main() -> None:
     ap.add_argument("--scores", nargs="*", default=[],
                     help="(qid, ik14, score columns) parquet files, as path or name=path (an ensemble's further models)")
     ap.add_argument("--queries", type=Path, default=ROOT / "data/splits/queries.parquet")
-    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--out", type=Path, help="OOF ranked table (required unless --model-only)")
     ap.add_argument("--folds", type=int, default=5)
     ap.add_argument("--rounds", type=int, default=600)
     ap.add_argument("--max-neg", type=int, default=2000)
-    ap.add_argument("--model-out", type=Path, default=None, help="directory for the fold boosters (test-time model)")
+    ap.add_argument("--model-out", type=Path, default=None, help="directory for resumable, receipt-bound inference weights")
+    ap.add_argument("--model-only", action="store_true", help="export inference weights; skip OOF scoring and reports")
+    ap.add_argument("--no-report", action="store_true", help="write OOF scores without optional metric/bootstrap reports")
     ap.add_argument("--hard-neg", type=int, default=0, help="also train on each query's best negatives by --hard-by")
     ap.add_argument("--hard-by", default="inv_mean")
     ap.add_argument("--drop", nargs="*", default=[], help="feature names to leave out (ablations)")
@@ -624,6 +706,12 @@ def main() -> None:
                     help="(qid, fold) parquet fixing each query's fold (default: stage 1 splits its queries; stage 2 "
                          "takes the --rerank table's split)")
     args = ap.parse_args()
+    if args.folds < 2 or args.rounds < 1:
+        ap.error("--folds must be at least two and --rounds must be positive")
+    if args.model_only and args.model_out is None:
+        ap.error("--model-only requires --model-out")
+    if not args.model_only and args.out is None:
+        ap.error("--out is required unless --model-only")
 
     queries = read_queries(args.queries)
     if args.rerank is None:
@@ -646,16 +734,32 @@ def main() -> None:
     else:
         folds = fold_table(cands["qid"].unique().sort().to_numpy(), args.folds)
     pools = {p: float(w) for p, w in (s.split("=") for s in args.train_pools)}
-    oof, oof_non_np, boosters = fit_oof(cands, queries, args.folds, args.rounds, max_neg=args.max_neg,
-                                        drop=tuple(args.drop), pools=pools, non_np_share=args.non_np_share,
-                                        hard_neg=args.hard_neg, hard_by=args.hard_by, popularity=popularity,
-                                        class_mix=parse_mix(args.class_mix), fold_map=folds)
-    if args.model_out is not None:
-        save_boosters(boosters, args.model_out)
+    inputs = {"pool": args.pool, "queries": args.queries, "scores": [s.rpartition("=")[2] for s in args.scores],
+              **({} if args.rerank is None else {"rerank": args.rerank})}
+    config = {**{k: v for k, v in vars(args).items() if k not in ("pool", "queries", "scores", "rerank", "out",
+                                                                  "model_out", "fold_map", "model_only", "no_report")},
+              "score_names": [s.rpartition("=")[0] for s in args.scores], "num_threads": PARAMS["num_threads"]}
+    made = receipt(inputs, config, {"folds": folds})
+    names = features(cands.head(0))[1]
+    unknown = set(args.drop) - set(names)
+    if unknown:
+        ap.error(f"cannot drop unknown features: {sorted(unknown)}")
+    names = [n for n in names if n not in args.drop]
+    artifact = None if args.model_out is None else RankerArtifact(args.model_out, made, args.folds, names)
+    boosters = fit_boosters(cands, queries, args.folds, args.rounds, max_neg=args.max_neg,
+                            drop=tuple(args.drop), pools=pools, non_np_share=args.non_np_share,
+                            hard_neg=args.hard_neg, hard_by=args.hard_by, popularity=popularity,
+                            class_mix=parse_mix(args.class_mix), fold_map=folds, artifact=artifact)
+    if args.model_only:
+        return
+    oof, oof_non_np = score_oof(cands, boosters, fold_map=folds)
     if args.rerank is None:
         cands = cands.with_columns(pl.Series("rank_score", oof), pl.Series("rank_score_non_np", oof_non_np))
     else:
         cands = above_stage1(full, short, oof, oof_non_np)
+    write_ranked(cands, folds, args.folds, args.out, made)
+    if args.no_report:
+        return
     scores = ["prior", "rank_score", "rank_score_non_np"]
     reported = contenders(cands.with_columns(prior_score().alias("prior")), scores)
     for name, score in (("prior", "prior"), ("ranker", "rank_score")):
@@ -665,12 +769,7 @@ def main() -> None:
     print("headline with 90 % bootstrap intervals (paired differences to the prior):")
     print(bootstrap(reported, queries, ["prior", "rank_score"]))
     print(importance(boosters).head(30))
-    inputs = {"pool": args.pool, "queries": args.queries, "scores": [s.rpartition("=")[2] for s in args.scores],
-              **({} if args.rerank is None else {"rerank": args.rerank})}
-    config = {**{k: v for k, v in vars(args).items() if k not in ("pool", "queries", "scores", "rerank", "out",
-                                                                  "model_out", "fold_map")},
-              "score_names": [s.rpartition("=")[0] for s in args.scores], "num_threads": PARAMS["num_threads"]}
-    write_ranked(cands, folds, args.folds, args.out, receipt(inputs, config, {"folds": folds}))
+
 
 
 if __name__ == "__main__":

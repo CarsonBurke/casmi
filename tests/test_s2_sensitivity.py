@@ -51,7 +51,8 @@ def _tables(tmp_path, seed: int = 0) -> dict[str, str]:
     keys = {"qid": qid, "ik14": ik14}
     pl.DataFrame({**keys, "is_true": is_true, "pc_literature": rng.poisson(3, n).astype(float),
                   "pc_patents": rng.poisson(1, n).astype(float), "pc_synonyms": rng.poisson(2, n),
-                  "smiles": "C"}).write_parquet(tmp_path / "pool.parquet")
+                  "smiles": "C", "formula": "CH4", "mono": 16.0, "query_mass": 16.0,
+                  "in_coconut": False, "in_lotus": False, "in_library": False}).write_parquet(tmp_path / "pool.parquet")
     s1 = rng.normal(size=n)
     pl.DataFrame({**keys, "rank_score": s1, "rank_score_non_np": s1 - rng.uniform(0, 1, n)}).write_parquet(
         tmp_path / "ranked.parquet")
@@ -75,6 +76,18 @@ class _Recorder:
     def __call__(self, cands, queries, **kw):
         self.calls.append((cands, kw))
         s = cands["fwd_ll"].to_numpy().astype(np.float64)
+        artifact = kw.get("artifact")
+        if artifact is not None:
+            class RecordedBooster:
+                def feature_name(self):
+                    return artifact.features
+
+                def save_model(self, path):
+                    Path(path).write_text("synthetic study bookkeeping fixture")
+
+            for fold in range(artifact.folds):
+                artifact.save_fold(fold, RecordedBooster())
+            artifact.complete()
         return s, s - cands["fwd_readout"].to_numpy(), []
 
 
@@ -129,7 +142,7 @@ def test_each_fit_sees_its_own_jitter_drawn_from_the_rescoring_deltas(tmp_path, 
 def test_a_split_bag_pairs_fit_by_fit_with_a_full_one(tmp_path, monkeypatch, capsys):
     paths = _tables(tmp_path)
     full = _run(monkeypatch, paths, "--fits", "3", "--fits-dir", str(tmp_path / "full"), "--out", str(tmp_path / "full.parquet"))
-    assert {p.name for p in (tmp_path / "full").iterdir()} == {"fit0.npz", "fit1.npz", "fit2.npz", "receipt.json"}
+    assert {p.name for p in (tmp_path / "full").iterdir()} == {"fit0.npz", "fit1.npz", "fit2.npz", "receipt.json", "models"}
 
     # Fit 2 alone: the same jitter as the full bag's fit 2; no summary, no output yet.
     part = _run(monkeypatch, paths, "--fits", "3", "--only", "2", "--fits-dir", str(tmp_path / "split"),
@@ -233,3 +246,77 @@ def test_headline_is_the_class_mix_weighted_mrr_of_stage2(first, first_non_np, w
 
     assert len(truth) == n
     assert headline(full, short, oof(first), oof(first_non_np), queries) == pytest.approx(want, abs=1e-12)
+
+
+def test_each_stored_fit_retains_separately_bound_inference_artifacts(tmp_path, monkeypatch):
+    paths = _tables(tmp_path)
+    fits = tmp_path / "fits"
+    rec = _run(monkeypatch, paths, "--fits", "2", "--fits-dir", str(fits))
+    assert len(rec.calls) == 2
+    for k, (_, options) in enumerate(rec.calls):
+        artifact = options["artifact"]
+        assert artifact.path == fits / "models" / f"fit{k}"
+        contract = json.loads((artifact.path / "contract.json").read_text())
+        assert contract["receipt"]["config"]["fit_index"] == k
+        assert (contract["receipt"]["tables"]["jitter"] is None) == (k == 0)
+        assert (artifact.path / "manifest.json").is_file()
+        assert s2_sensitivity.load_fit(fits / f"fit{k}.npz", N_Q * TOP)[0].shape == (N_Q * TOP,)
+
+
+def test_scores_only_cached_fit_reuses_without_fabricating_weights(tmp_path, monkeypatch, capsys):
+    import shutil
+
+    paths, fits = _tables(tmp_path), tmp_path / "fits"
+    _run(monkeypatch, paths, "--fits", "2", "--fits-dir", str(fits))
+    shutil.rmtree(fits / "models")  # represents a receipt-matching scores-only cache
+    capsys.readouterr()
+    again = _run(monkeypatch, paths, "--fits", "2", "--fits-dir", str(fits))
+    assert again.calls == []
+    assert not (fits / "models").exists()
+    assert capsys.readouterr().out.count("inference weights unavailable (no refit)") == 2
+
+
+@pytest.mark.parametrize("kind", ["missing", "shape", "nan", "inf", "object", "truncated", "partial_zip"])
+def test_saved_fit_rejects_partial_or_invalid_scores(tmp_path, kind):
+    path = tmp_path / "fit0.npz"
+    x = np.arange(4, dtype=float)
+    if kind == "truncated":
+        path.write_bytes(b"not an npz")
+    elif kind == "partial_zip":
+        np.savez(path, oof=x, oof_non_np=x)
+        path.write_bytes(path.read_bytes()[:40])
+    elif kind == "missing":
+        np.savez(path, oof=x)
+    else:
+        bad = {"shape": x[:, None], "nan": np.array([0., 1., 2., np.nan]),
+               "inf": np.array([0., 1., 2., np.inf]), "object": np.array(["a"] * 4, dtype=object)}[kind]
+        np.savez(path, oof=bad, oof_non_np=x)
+    with pytest.raises(ValueError, match="invalid saved fit"):
+        s2_sensitivity.load_fit(path, 4)
+
+
+def test_failed_score_publication_keeps_previous_complete_pair(tmp_path, monkeypatch):
+    path = tmp_path / "fit0.npz"
+    original = np.arange(4, dtype=float)
+    s2_sensitivity.save_fit(path, original, original + 1, 4)
+    before = path.read_bytes()
+
+    def fail(file, **kwargs):
+        file.write(b"partial")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(s2_sensitivity.np, "savez", fail)
+    with pytest.raises(OSError, match="disk full"):
+        s2_sensitivity.save_fit(path, original + 9, original + 10, 4)
+    assert path.read_bytes() == before
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_partial_resume_rejects_changed_realized_jitter(tmp_path, monkeypatch):
+    paths, fits = _tables(tmp_path), tmp_path / "fits"
+    _run(monkeypatch, paths, "--fits", "2", "--fits-dir", str(fits))
+    (fits / "fit1.npz").unlink()  # retry needs the retained per-fold inference artifact
+    original = s2_sensitivity.rescoring_deltas
+    monkeypatch.setattr(s2_sensitivity, "rescoring_deltas", lambda *args: original(*args)[::-1])
+    with pytest.raises(ValueError, match=r"tables\.jitter"):
+        _run(monkeypatch, paths, "--fits", "2", "--fits-dir", str(fits))

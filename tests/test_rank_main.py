@@ -57,7 +57,8 @@ def _stage1(paths, tmp_path, monkeypatch) -> pl.DataFrame:
     out, models = tmp_path / "ranked.parquet", tmp_path / "s1_model"
     _run(monkeypatch, "--pool", paths["pool"], "--queries", paths["queries"], "--scores", paths["inv"],
          "--out", out, "--model-out", models)
-    assert sorted(p.name for p in models.iterdir()) == [f"fold{f}.txt" for f in range(FOLDS)]
+    assert sorted(p.name for p in models.glob("fold*.txt")) == [f"fold{f}.txt" for f in range(FOLDS)]
+    assert (models / "manifest.json").is_file()
     return pl.read_parquet(out)
 
 
@@ -87,7 +88,8 @@ def test_rerank_lifts_the_shortlist_above_the_rest(inputs, tmp_path, monkeypatch
     # The forward score under a model name (`named_scores`), as an ensemble's further model.
     _run(monkeypatch, "--pool", inputs["pool"], "--queries", inputs["queries"], "--scores", inputs["inv"],
          f"fwd={inputs['fwd']}", "--rerank", ranked, "--top", TOP, "--out", out, "--model-out", models)
-    assert sorted(p.name for p in models.iterdir()) == [f"fold{f}.txt" for f in range(FOLDS)]
+    assert sorted(p.name for p in models.glob("fold*.txt")) == [f"fold{f}.txt" for f in range(FOLDS)]
+    assert (models / "manifest.json").is_file()
     s2 = pl.read_parquet(out)
     assert s2.columns == s1.columns
     assert s2["fold"].equals(s1["fold"])
@@ -126,3 +128,97 @@ def test_rerank_keeps_the_stage1_split(inputs, tmp_path, monkeypatch):
          f"fwd={inputs['fwd']}", "--rerank", ranked, "--top", TOP, "--out", out)
     assert pl.read_parquet(out)["fold"].equals(carried["fold"])
     assert "rerank" in json.loads((tmp_path / "ranked_s2.receipt.json").read_text())["inputs"]
+
+
+def test_model_only_resumes_exact_folds_and_later_scores_without_refit(inputs, tmp_path, monkeypatch):
+    """Inference export skips OOF/report work, and that retained fit can later supply identical OOF."""
+    from casmi.ranker_artifact import load_boosters
+
+    models, out = tmp_path / "model_only", tmp_path / "resumed.parquet"
+    base = ["--pool", inputs["pool"], "--queries", inputs["queries"], "--scores", inputs["inv"],
+            "--model-out", models]
+    original_score = rank.score_oof
+
+    def no_score(*args, **kwargs):
+        pytest.fail("model-only export must not compute OOF scores")
+
+    monkeypatch.setattr(rank, "score_oof", no_score)
+    _run(monkeypatch, *base, "--model-only")
+    retained = load_boosters(models, allow_legacy=False)
+    pool = rank.aligned(rank.read_pool(inputs["pool"]), rank.load_scores(str(inputs["inv"])))
+    split = rank.fold_table(pool["qid"].unique().sort().to_numpy(), FOLDS)
+    expected, expected_non_np = original_score(pool, retained, fold_map=split)
+    monkeypatch.setattr(rank, "score_oof", original_score)
+
+    def no_train(*args, **kwargs):
+        pytest.fail("completed folds must not train again")
+
+    monkeypatch.setattr(rank.lgb, "train", no_train)
+    _run(monkeypatch, *base, "--out", out, "--no-report")
+    ranked = pl.read_parquet(out)
+    assert ranked["rank_score"].to_numpy().tobytes() == expected.tobytes()
+    assert ranked["rank_score_non_np"].to_numpy().tobytes() == expected_non_np.tobytes()
+    assert out.with_suffix(".receipt.json").is_file()
+
+
+def test_failed_oof_keeps_complete_inference_weights(inputs, tmp_path, monkeypatch):
+    from casmi.ranker_artifact import load_boosters
+
+    models, out = tmp_path / "saved_before_scoring", tmp_path / "never_written.parquet"
+
+    def fail_scoring(*args, **kwargs):
+        assert len(load_boosters(models, allow_legacy=False)) == FOLDS
+        raise RuntimeError("optional OOF failed")
+
+    monkeypatch.setattr(rank, "score_oof", fail_scoring)
+    with pytest.raises(RuntimeError, match="optional OOF failed"):
+        _run(monkeypatch, "--pool", inputs["pool"], "--queries", inputs["queries"], "--scores", inputs["inv"],
+             "--out", out, "--model-out", models)
+    assert not out.exists()
+    assert len(load_boosters(models, allow_legacy=False)) == FOLDS
+
+
+def test_report_failure_keeps_ranked_output_and_receipt(inputs, tmp_path, monkeypatch):
+    out = tmp_path / "scores_before_report.parquet"
+
+    def fail_report(*args, **kwargs):
+        assert out.is_file() and out.with_suffix(".receipt.json").is_file()
+        raise RuntimeError("optional report failed")
+
+    monkeypatch.setattr(rank, "report", fail_report)
+    with pytest.raises(RuntimeError, match="optional report failed"):
+        _run(monkeypatch, "--pool", inputs["pool"], "--queries", inputs["queries"], "--scores", inputs["inv"],
+             "--out", out)
+
+
+def test_partial_fit_retry_trains_only_uncommitted_fold(inputs, tmp_path, monkeypatch):
+    from casmi.ranker_artifact import RankerArtifact, load_boosters
+
+    models = tmp_path / "partial"
+    args = ["--pool", inputs["pool"], "--queries", inputs["queries"], "--scores", inputs["inv"],
+            "--model-out", models, "--model-only"]
+    real_save = RankerArtifact.save_fold
+
+    def fail_one_fold(self, fold, booster):
+        if fold == 1:
+            raise OSError("interrupted fold publication")
+        real_save(self, fold, booster)
+
+    monkeypatch.setattr(RankerArtifact, "save_fold", fail_one_fold)
+    with pytest.raises(OSError, match="interrupted fold publication"):
+        _run(monkeypatch, *args)
+    assert (models / "fold0.json").exists() and (models / "fold2.json").exists()
+    assert not (models / "manifest.json").exists()
+    retained = {f: (models / f"fold{f}.txt").read_bytes() for f in (0, 2)}
+    real_train, calls = rank.lgb.train, []
+
+    def counted_train(*args, **kwargs):
+        calls.append(1)
+        return real_train(*args, **kwargs)
+
+    monkeypatch.setattr(RankerArtifact, "save_fold", real_save)
+    monkeypatch.setattr(rank.lgb, "train", counted_train)
+    _run(monkeypatch, *args)
+    assert len(calls) == 1
+    assert all((models / f"fold{f}.txt").read_bytes() == retained[f] for f in retained)
+    assert len(load_boosters(models, allow_legacy=False)) == FOLDS

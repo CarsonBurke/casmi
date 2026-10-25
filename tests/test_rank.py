@@ -96,7 +96,7 @@ def test_saved_boosters_predict_like_the_folds(tmp_path):
 
     cands, queries = _synthetic(n_q=120)
     oof, _, boosters = fit_oof(cands, queries, folds=3, rounds=20, max_neg=None)
-    save_boosters(boosters, tmp_path)
+    save_boosters(boosters, tmp_path, {"purpose": "synthetic serialization parity fixture"})
     s = predict(tmp_path, cands.drop("is_true"))
     x, names = features(cands)
     expect = np.mean([b.predict(x.select(names).to_numpy()) for b in boosters], 0)
