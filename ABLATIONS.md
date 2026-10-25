@@ -6189,3 +6189,52 @@ There are 14 LB scores, not 15. corr(C3, Z) is −0.69 in the current fit; the �
    - physical-step schedules;
    - canonical expected-tie RR.
    - The proposed 30 % confirmation freeze is dropped: every query was already inspected, so it would cost about 1.2× paired power for no independence. Truly new data would have to come from allowed sources only (PubChem, COCONUT, LOTUS, competition data), so external spectral libraries are out. Novelty, instrument and spectra-count strata on every paired claim remain the practical guard.
+
+### October24 (c): saved-artifact provenance verified, ranker complement gate inconclusive, identity folds and receipts (cached, short CPU only)
+
+Status: two cheap measurements and prospective engineering. The only queue use was two short MLQ CPU jobs for the gate's
+inner OOF (14774, 64 s; 14775, 104 s). No submission, no held or cancelled job revived. Packets:
+`data/tmp/provenance_20261024/REPORT.md`, `data/tmp/complement_gate_20261024/REPORT.md` (pre-registration `prereg.json`,
+sha256 `58b9278a…`).
+
+**Provenance of the A3-vs-C artifacts: verified.**
+- The judge manifest's 47 inputs and 73 outputs match their sha256. The W1 source tree and the judge's source match their digests. No dependency of any bag or stage-1 table is newer than it.
+- C's eight per-fit headlines and bag recompute exactly (bag headline .54061), and so does A3's bag (.56493).
+- The judge rerun reproduces A3 − C +.013428 [.00308, .02727], P .991, with per-query RR frames identical.
+- C and A3 share one qid → fold map at both stages (2,749 qids, 0 differing; qid 910 has no pool rows). So positional folds did not alter this result.
+- Gaps: Cenv's per-fit caches were never saved and its worktree (`.worktrees/omni`) is gone. The audit reports it ran at 8 threads against C's 24, so Cenv-vs-C differences carry a thread confound. C's October 7 stage-1 tree is gone (consistent with the R2 parity refit, inferred). No stored result is invalidated.
+
+**Ranker complement discriminator (plan item 5; forward_ranker_gap plan 1): inconclusive under the pre-registered rules.**
+- Setup:
+  - A logistic gate on nine observable disagreement, margin and acquisition features.
+  - Trained on 260 fold-4 queries, with an inner-OOF refit of the baseline ranker, because the saved one had seen fold 4.
+  - Read out once on reserved fold 1 (n = 243). Both references reproduce exactly first (.475262, .480885).
+- Separability: AUC .657 for "blend better where they disagree" (184 queries, 42 blend-better), one-sided 90 % lower bound .574. Not killed.
+- Value:
+  - Hard switch −.0181 [−.041, +.006] (np −.021, pub −.017).
+  - Soft mix −.034 [−.065, −.004].
+  - Pool-feature variant −.003. Constant λ .05 mix without a gate +.003 [−.009, +.016].
+  - The flexible addition (control_added) is +.0056 [−.021, +.020].
+- Why: where they disagree the blend wins 42 times (mean +.36 RR) and loses 142 times (mean −.50). Even in the gate's top decile it wins 16 and loses 20. The disagreement is predictable but not exploitable.
+- The pre-registered env-confidence gate (descriptive) has fold-1 AUC .524, lower bound .42, e180 .39, and is thread-confounded. It would be killed.
+- Consequence: "better combination" of existing forward evidence is closed as the lever, and gating stops. The forward lead now needs new evidence: features that separate hard same-formula rivals (gap plan 2). The other open lever is candidate support (.161 of reserved headline weight is missing from the shortlist). Plan item 6, the inverse ensemble at stage 2, was conditional on items 3 or 5 being positive and stays parked unless item 3 is.
+
+**Identity folds and receipts (prospective; plan item 7, first two contracts).**
+- `casmi.rank`:
+  - Folds are a split of query identities: `fold_table`, `folds_of`, `ranked_folds`.
+  - Every ranked `--out` carries its `fold` column and a receipt beside it (`<out>.receipt.json`, written atomically).
+  - Stage 2 takes its split from the stage-1 table (all queries) rather than re-splitting its shortlist. `--fold-map` fixes it explicitly.
+  - Without a map, the default is exactly the old positional split of a table that holds every query, so current results reproduce. The provenance check above shows they did.
+- The same split is now used by `transductive`, `studies.combiner` (from the stage-1 table) and `studies.rescore_non_np` (from the ranked table).
+- `casmi.receipt` records:
+  - the sha256 of every input file;
+  - in-memory tables such as the fold map;
+  - every setting that changes a result (path spellings excluded, score names kept);
+  - the sha256 of each loaded `casmi` module and of the running script;
+  - library versions.
+- Uses of the receipt:
+  - `s2_sensitivity --fits-dir` resumes only if its receipt matches, naming each difference, and refuses old receipt-less caches. Its `--out` carries fold and receipt like `rank`'s.
+  - `lb_calibration --json` embeds its receipt.
+- The v13 adapter is unchanged. It runs `rank` and `s2` on the archived W1 source, which has no fold map, so its frozen-universe `fit_oof` patch stays correct there. A first attempt to route it through `--fold-map` would have failed on that source; the second independent review caught this before any run.
+- Receipts are claimed atomically (`os.link` of a per-process temp file), so the jobs of a split bag that start together race safely: one claims and the rest compare.
+- Not done (still on item 7): initialiser split binding, physical-step schedules, canonical expected-tie RR.
