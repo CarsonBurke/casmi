@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from connector_precision_fixture import build_packet
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,8 +22,8 @@ def load_file(path, name):
 
 
 trial = load_file(ROOT / 'scripts/v13/diagnose_connector_precision_casts.py', '_precision_test')
-parent = load_file(ROOT / 'data/tmp/connector_zero_offset_readiness_20261019_v1/source/diagnose_connector_zero_offset.py', '_precision_parent_test')
-diagnostics = load_file(ROOT / 'data/tmp/connector_zero_offset_readiness_20261019_v1/source/diagnostics.py', '_precision_memory_test')
+parent = load_file(ROOT / 'scripts/v13/diagnose_connector_zero_offset.py', '_precision_parent_test')
+diagnostics = load_file(ROOT / 'scripts/v13/run_spectral_connector.py', '_precision_memory_test')
 
 
 def auth(job=15099):
@@ -199,12 +200,37 @@ def test_legacy_wrong_namespace_witness_is_not_accepted_as_current_policy_eviden
         trial.validate_policy_audit(policy, receipt)
 
 
-def test_actual_consumer_CLI_qualifies_parent_sources_and_installed_API_without_model(tmp_path):
-    packet = tmp_path / 'packet'
+def test_production_historical_pins_reject_synthetic_packet(tmp_path):
+    packet = build_packet(tmp_path, trial, parent, diagnostics)
+    with pytest.raises(ValueError, match='wrong completed14112/source policy binding'):
+        trial.parent_context(tmp_path, trial.read(packet['request']['path']))
+
+
+def test_CLI_qualifies_synthetic_parent_packet_and_installed_API_without_model(tmp_path):
+    packet = build_packet(tmp_path, trial, parent, diagnostics)
+    result = subprocess.run(packet['command'], check=True, capture_output=True, text=True, timeout=30)
+    records = [json.loads(line) for line in result.stdout.splitlines()]
+    assert records[0]['status'] == 'CPU_diagnostic_replay_passed'
+    assert records[-1]['status'] == 'CPU_actual_entrypoint_qualification_passed'
+    assert records[-1]['CUDA_initialized'] is False
+    assert records[-1]['model_calls'] == 0
+    assert not packet['output'].exists()
+
+
+def test_optional_historical_packet_CLI_qualification_without_model(tmp_path):
+    # This checks the real archived lineage when available. The always-running
+    # synthetic test above checks verifier behavior, not historical provenance.
+    request_path = ROOT / 'data/tmp/connector_precision_readiness_20261019_v1/request.json'
+    if not request_path.exists():
+        pytest.skip('optional historical precision request packet not present')
+    request = trial.read(request_path)
+    missing = [name for name, ref in request['sources'].items() if not (ROOT / ref['path']).exists()]
+    if missing:
+        pytest.skip('optional historical precision source packet incomplete: ' + ', '.join(missing))
+    packet = tmp_path / 'historical-qualification'
     packet.mkdir()
     consumer = packet / 'consumer.py'
     consumer.write_bytes(Path(trial.__file__).read_bytes())
-    request = json.loads((ROOT / 'data/tmp/connector_precision_readiness_20261019_v1/request.json').read_bytes())
     request['protocol'] = trial.protocol()
     request['sources']['consumer'] = {'path': str(consumer), 'sha256': trial.sha(consumer)}
     request_path = packet / 'request.json'
@@ -225,3 +251,36 @@ def test_actual_consumer_CLI_qualifies_parent_sources_and_installed_API_without_
     assert records[-1]['CUDA_initialized'] is False
     assert records[-1]['model_calls'] == 0
     assert not output.exists()
+
+
+def test_CLI_real_parent_verifier_rejects_changed_native_array_bytes(tmp_path):
+    packet = build_packet(tmp_path, trial, parent, diagnostics)
+    path = packet['condition_path']
+    with np.load(path, allow_pickle=False) as archive:
+        arrays = {name: archive[name] for name in archive.files}
+    arrays['native_bytes__u'].flat[0] = 1
+    np.savez_compressed(path, **arrays)
+    # Rebind the outer container/bundle so rejection must come from the real
+    # native-array verifier, rather than its earlier file SHA admission.
+    bundle = trial.read(packet['bundle_path'])
+    bundle['artifacts']['condition_inputs']['sha256'] = trial.sha(path)
+    packet['bundle_path'].write_text(json.dumps(bundle))
+    pins_path = Path(packet['pins']['path'])
+    pins = trial.read(pins_path)
+    pins['precision']['parent_bundle'] = trial.sha(packet['bundle_path'])
+    pins_path.write_text(json.dumps(pins))
+    request_path = Path(packet['request']['path'])
+    request = trial.read(request_path)
+    request['sources']['parent_bundle']['sha256'] = pins['precision']['parent_bundle']
+    request_path.write_text(json.dumps(request))
+    command = packet['command']
+    request_sha = trial.sha(request_path)
+    command[command.index('--request-sha256') + 1] = request_sha
+    authority_path = Path(command[command.index('--authorization-file') + 1])
+    authority = trial.read(authority_path)
+    authority['execution_request_file_sha256'] = request_sha
+    authority_path.write_text(json.dumps(authority))
+    result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+    assert result.returncode != 0
+    assert 'changed tensor values/native bytes' in result.stderr
+    assert not packet['output'].exists()

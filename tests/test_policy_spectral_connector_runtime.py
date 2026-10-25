@@ -364,10 +364,14 @@ def test_first_backward_allows_zero_upstream_but_requires_both_arms_and_nonzero_
 
 
 def test_original_export_requires_all22_exact_batches_even_last_feature():
-    path = PATH.parents[2] / 'data/tmp/spectral_connector_execution_20261019_v1/scores/feature_audit.json'
-    expected = runtime.read(path)
+    # Generated metadata exercises the export contract without a local historical
+    # result packet. These hashes identify synthetic batch/feature labels only.
+    expected = [{'start_qid': start, 'queries': 64,
+                 'feature_bytes_sha256': {name: runtime.digest({'synthetic_batch': start, 'feature': name})
+                                          for name in ('u', 'raw_condition', 'peak_states', 'peak_mask')}}
+                for start in range(0, 1408, 64)]
     runtime.validate_export_audit(copy.deepcopy(expected), expected)
-    for mutation in ('last_feature', 'row_order', 'short', 'missing_key'):
+    for mutation in ('last_feature', 'row_order', 'short', 'missing_key', 'short_hash'):
         actual = copy.deepcopy(expected)
         if mutation == 'last_feature':
             actual[-1]['feature_bytes_sha256']['peak_states'] = '0' * 64
@@ -375,10 +379,15 @@ def test_original_export_requires_all22_exact_batches_even_last_feature():
             actual[0], actual[1] = actual[1], actual[0]
         elif mutation == 'short':
             actual.pop()
+        elif mutation == 'short_hash':
+            actual[-1]['feature_bytes_sha256']['peak_mask'] = 'short'
         else:
             del actual[-1]['feature_bytes_sha256']['peak_mask']
         with pytest.raises(ValueError, match='complete22batch'):
             runtime.validate_export_audit(actual, expected)
+        if mutation != 'last_feature':
+            with pytest.raises(ValueError, match='complete22batch'):
+                runtime.validate_export_audit(actual, actual)
 
 
 def test_new_budget_preserves_single_attempt_and_full_scientific_exposure():
