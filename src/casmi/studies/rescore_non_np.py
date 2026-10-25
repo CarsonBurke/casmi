@@ -7,7 +7,7 @@ is unknown. This re-predicts them with their saved fold boosters, block by block
 each query is scored by the booster of its own fold (the ranked table's split, `casmi.rank.ranked_folds`),
 as is and after `casmi.rank.as_non_np`. The as-is scores must reproduce the ranked table (checked).
 
-Writes per-query expected reciprocal ranks (`casmi.studies.query_rr.expected_rr`): `{name}` and
+Writes per-query expected reciprocal ranks (`casmi.metric.expected_rr`): `{name}` and
 `{name}_clr`.
 
     CUDA_VISIBLE_DEVICES= uv run python -m casmi.studies.rescore_non_np --name e7 \

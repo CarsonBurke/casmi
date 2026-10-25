@@ -53,9 +53,8 @@ from casmi.eval.report import (
     report,
     truth_popularity,
 )
-from casmi.metric import MAX_RANK
+from casmi.metric import MAX_RANK, expected_rr
 from casmi.queries import read_queries
-from casmi.studies.query_rr import expected_rr
 
 ROOT = Path(__file__).resolve().parents[3]
 EVAL = ROOT / "data/eval_v2"

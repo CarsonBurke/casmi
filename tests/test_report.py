@@ -1,7 +1,17 @@
+import numpy as np
 import polars as pl
 import pytest
 
-from casmi.eval.report import NO_SPECTRA_SHARE, query_weights, report, true_ranks, truth_popularity
+from casmi.eval.report import (
+    NO_SPECTRA_SHARE,
+    bootstrap,
+    query_weights,
+    reciprocal_ranks,
+    report,
+    true_ranks,
+    truth_popularity,
+)
+from casmi.studies.query_rr import per_query
 
 
 def test_true_ranks_ties_and_missing():
@@ -21,6 +31,40 @@ def test_report_headline():
     table, head = report(c, q, "s")
     assert head == pytest.approx(0.16 + 0.45)  # the pub pool is empty here, so np carries every class
     assert table.filter(pl.col("cls") == "C3")["recall"][0] == 0.0
+
+
+def tied(c: pl.DataFrame, ties: str) -> dict[int, float]:
+    return dict(reciprocal_ranks(c, "s", ties).iter_rows())
+
+
+def test_tie_definitions_differ_only_on_ties():
+    # q0: a two-way tie at the top (the audit's .6667 against .75); q1: untied rank 2; q2: tied at ranks 24-26,
+    # where the midrank 25 still scores but a tie order puts the truth beyond 25 two times in three.
+    c = pl.DataFrame({"qid": [0, 0, 1, 1, 1] + [2] * 26, "is_true": [True, False, False, True, False, True] + [False] * 25,
+                      "s": [1.0, 1.0, 2.0, 1.0, 0.0, 1.0] + [2.0] * 23 + [1.0] * 2})
+    midrank, expected = tied(c, "midrank"), tied(c, "expected")
+    assert midrank == pytest.approx({0: 2 / 3, 1: 0.5, 2: 1 / 25})
+    assert midrank == {q: 1 / rank for q, rank in true_ranks(c, "s").iter_rows()}  # 1 / the midrank, within 25
+    assert expected == pytest.approx({0: 0.75, 1: 0.5, 2: 1 / 24 / 3 + 1 / 25 / 3})
+    assert dict(reciprocal_ranks(c, "s").iter_rows()) == midrank  # the historical default
+    # The canonical definition is the one the posterior judge and LB calibration use.
+    qid = c["qid"].to_numpy()
+    starts = np.flatnonzero(np.r_[True, qid[1:] != qid[:-1]])
+    assert per_query(starts, c["is_true"].to_numpy(), c["s"].to_numpy()) == pytest.approx([expected[q] for q in range(3)])
+
+
+def test_report_counts_ties_as_asked():
+    c = pl.DataFrame({"qid": [0, 0, 1, 1], "is_true": [True, False, True, False], "s": [1.0, 1.0, 1.0, 0.0],
+                      "in_coconut": True, "pc_literature": 0, "pc_patents": 0.0, "pc_synonyms": 0})
+    q = pl.DataFrame({"qid": [0, 1], "pool": ["np", "pub"], "cls": ["C1", "C1"], "nn_lib": 0.5})
+    table, head = report(c, q, "s")
+    assert table["mrr"].to_list() == pytest.approx([2 / 3, 1.0]) and table["top1"].to_list() == [0.0, 1.0]
+    table, head_expected = report(c, q, "s", ties="expected")
+    assert table["mrr"].to_list() == pytest.approx([0.75, 1.0]) and table["top1"].to_list() == [0.5, 1.0]
+    w = dict(query_weights(q, truth_popularity(c)).iter_rows())
+    assert head_expected - head == pytest.approx(w[0] * (0.75 - 2 / 3))
+    boot = {t: bootstrap(c, q, ["s"], n=10, ties=t)["headline"][0] for t in ("midrank", "expected")}
+    assert boot == pytest.approx({"midrank": head, "expected": head_expected})
 
 
 def test_true_ranks_multiple_true_rows():
@@ -94,3 +138,21 @@ def test_bootstrap_paired_difference():
     assert good["ci90_lo"] - 1e-9 <= good["headline"] <= good["ci90_hi"] + 1e-9
     assert good["diff_ci90_lo"] > 0 and good["p_better"] == 1.0
     assert b.row(0, named=True)["diff"] == 0.0
+
+
+def test_midrank_reproduces_the_historical_definition():
+    # `true_ranks` as of 3c7b6d9, verbatim: frozen gates and recorded headlines depend on it.
+    def historical(cands, score):
+        scored = cands.select("qid", "is_true", pl.col(score).cast(pl.Float64).fill_nan(None).fill_null(-float("inf")).alias("s"))
+        truth = scored.filter(pl.col("is_true")).group_by("qid").agg(pl.col("s").max().alias("s_true"))
+        return (scored.filter(~pl.col("is_true")).join(truth, on="qid", how="right").group_by("qid")
+                .agg((1 + (pl.col("s") > pl.col("s_true")).sum() + 0.5 * (pl.col("s") == pl.col("s_true")).sum()).alias("rank")))
+
+    rng = np.random.default_rng(0)
+    n = 3000
+    s = rng.integers(0, 6, n).astype(float)
+    s[rng.random(n) < 0.05] = np.nan
+    c = pl.DataFrame({"qid": np.sort(rng.integers(0, 120, n)), "is_true": rng.random(n) < 0.05, "s": s})
+    assert true_ranks(c, "s").sort("qid").equals(historical(c, "s").sort("qid"))
+    rr = historical(c, "s").select("qid", pl.when(pl.col("rank") <= 25).then(1.0 / pl.col("rank")).otherwise(0.0).alias("rr"))
+    assert reciprocal_ranks(c, "s").sort("qid").equals(rr.sort("qid"))

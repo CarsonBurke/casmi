@@ -762,12 +762,17 @@ def main() -> None:
         return
     scores = ["prior", "rank_score", "rank_score_non_np"]
     reported = contenders(cands.with_columns(prior_score().alias("prior")), scores)
+    # Expected-tie RR is the canonical definition; the midrank headline is the one recorded through 2026-10-24.
     for name, score in (("prior", "prior"), ("ranker", "rank_score")):
-        table, _ = report(reported, queries, score)
-        print(f"{name}: headline by obscurity " + " ".join(f"{a:g}: {h:.4f}" for a, h in headlines(reported, queries, score).items()))
+        table, _ = report(reported, queries, score, ties="expected")
+        for ties in ("expected", "midrank"):
+            print(f"{name}: headline ({ties} tie RR) by obscurity "
+                  + " ".join(f"{a:g}: {h:.4f}" for a, h in headlines(reported, queries, score, ties).items()))
+        print(f"{name}: cells (expected tie RR; top1 is the chance a tie order puts the truth first, so neither "
+              "compares with cell tables recorded through 2026-10-24)")
         print(table)
-    print("headline with 90 % bootstrap intervals (paired differences to the prior):")
-    print(bootstrap(reported, queries, ["prior", "rank_score"]))
+    print("headline (expected tie RR) with 90 % bootstrap intervals (paired differences to the prior):")
+    print(bootstrap(reported, queries, ["prior", "rank_score"], ties="expected"))
     print(importance(boosters).head(30))
 
 

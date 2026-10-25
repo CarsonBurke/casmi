@@ -5,8 +5,8 @@ composition is consistent with *all* leaderboard results at once (`casmi.studies
 each system's reciprocal rank on every eval query, plus the query attributes a test composition can be
 expressed in (pool, class, truth popularity, library coverage, NP-database membership).
 
-Reciprocal ranks here are the *expected* MRR@25 term under a random tie break, which is what a
-submission gets (it breaks ties by ik14, unrelated to the truth). `casmi.eval.report.true_ranks` counts
+Reciprocal ranks here are the *expected* MRR@25 term under a random tie break (`casmi.metric.expected_rr`,
+the canonical definition), which is what a submission gets (it breaks ties by ik14, unrelated to the truth). `casmi.eval.report.true_ranks` counts
 ties as half a rank, which understates 1/rank whenever the truth is tied (Jensen); it matters for the
 popularity probes, where many candidates share a popularity of 0.
 
@@ -31,7 +31,7 @@ import polars as pl
 import pyarrow.parquet as pq
 
 from casmi.eval.report import prior_score
-from casmi.metric import MAX_RANK
+from casmi.metric import expected_rr
 from casmi.queries import read_queries
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -47,17 +47,6 @@ RANKED = {
     "joint_x2_hn": "ranked_joint_x2_hn.parquet",  # LB 0.380
     "libonly": "ranked_libonly.parquet",
 }
-_H = np.concatenate([[0.0], np.cumsum(1.0 / np.arange(1, MAX_RANK + 1))])  # _H[k] = sum_{r<=k} 1/r
-
-
-def expected_rr(better: np.ndarray, tied: np.ndarray) -> np.ndarray:
-    """E[1/rank, 0 beyond MAX_RANK] when the truth is uniformly placed among `tied` equal negatives
-    after `better` strictly better ones."""
-    lo = np.minimum(better, MAX_RANK)
-    hi = np.minimum(better + tied + 1, MAX_RANK)
-    return (_H[hi] - _H[lo]) / (tied + 1)
-
-
 def per_query(starts: np.ndarray, is_true: np.ndarray, s: np.ndarray) -> np.ndarray:
     """Expected RR per query (NaN where the truth is not among the candidates)."""
     s = np.where(np.isnan(s), -np.inf, s)

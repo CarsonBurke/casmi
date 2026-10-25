@@ -41,6 +41,14 @@ the leaderboard over the prior alone (0.169 against 0.119) but 0.094 offline, wh
 database. A ranker's table (`casmi.rank`) carries `{score}_non_np`, its out-of-fold score with each
 query's truths stripped of their NP-database annotations, and a query's reciprocal rank mixes the two
 (`reciprocal_ranks`). The prior reads no NP annotation and is unaffected.
+
+Ties. A query's reciprocal rank has two definitions (`TIES`), which differ only when its truth is tied:
+"expected", the canonical one (`casmi.metric.expected_rr`: the expectation over tie orders, what a submission
+scores), and "midrank", 1 / (1 + above + tied / 2), which understates it (a two-way tie at the top scores 0.667
+against 0.75). Every function here defaults to "midrank": the offline headlines recorded through 2026-10-24 and
+the frozen gates that call these functions (W2's `gate.py`) use it, and keep it. The posterior judge and LB
+calibration (`casmi.studies.query_rr`) have always used "expected". New reporting names its definition
+(`casmi.rank` prints both).
 """
 
 from __future__ import annotations
@@ -49,7 +57,7 @@ import numpy as np
 import polars as pl
 
 from casmi.data.splits import CLASS_MIX
-from casmi.metric import MAX_RANK
+from casmi.metric import MAX_RANK, expected_rr
 
 HEADLINE_POOLS = {"np": 0.5, "pub": 0.5}
 # Share of hidden C1/C2 truths outside COCONUT and LOTUS, from the prior and np-prior leaderboard probes
@@ -58,6 +66,7 @@ HEADLINE_POOLS = {"np": 0.5, "pub": 0.5}
 # the non-members in C1 or C2, nor rule out unpopular non-members instead (about 0.3 within noise).
 NON_NP_SHARE = 0.22
 NP_FREE_SCORES = ("prior",)  # scores that read no NP-database annotation, unchanged for cleared truths
+TIES = ("midrank", "expected")  # definitions of a tied truth's reciprocal rank (module docstring)
 TRAIN_POOLS = {"np": 1.0, "pub": 1.0}  # e180 (synthetic chemistry) in training costs 0.024 [0.009, 0.042]
 POPULARITY_EDGES = (0.0, 1.5, 4.5, 8.0)  # left edges of the prior_score bins
 COVERAGE_EDGES = (0.0, 0.5, 0.6, 0.7, 0.8)  # left edges of the nn_lib bins
@@ -130,12 +139,13 @@ def query_weights(queries: pl.DataFrame, truth_pop: pl.DataFrame, obscurity: flo
                             * pl.col("w") / pl.col("w").sum().over("cls")).alias("w"))
 
 
-def true_ranks(cands: pl.DataFrame, score: str | pl.Expr) -> pl.DataFrame:
-    """Rank of the true structure per query (ties count half); queries without it are absent.
+def tie_counts(cands: pl.DataFrame, score: str | pl.Expr) -> pl.DataFrame:
+    """(qid, better, tied): the negatives scored above and equal to each query's true structure; queries without
+    it are absent.
 
     `cands` has a boolean `is_true` column; several rows may be true (tautomeric forms of the answer
     under different standard InChIKeys). The best-scored true row counts, and other true rows never
-    push it down, as in a submission where tautomers are merged.
+    push it down, as in a submission where tautomers are merged. NaN and null scores rank last.
     """
     expr = pl.col(score) if isinstance(score, str) else score
     scored = cands.select("qid", "is_true", expr.cast(pl.Float64).fill_nan(None).fill_null(-float("inf")).alias("s"))
@@ -144,19 +154,31 @@ def true_ranks(cands: pl.DataFrame, score: str | pl.Expr) -> pl.DataFrame:
         scored.filter(~pl.col("is_true"))
         .join(truth, on="qid", how="right")
         .group_by("qid")
-        .agg((1 + (pl.col("s") > pl.col("s_true")).sum() + 0.5 * (pl.col("s") == pl.col("s_true")).sum()).alias("rank"))
+        .agg((pl.col("s") > pl.col("s_true")).sum().alias("better"), (pl.col("s") == pl.col("s_true")).sum().alias("tied"))
     )
 
 
-def reciprocal_ranks(cands: pl.DataFrame, score: str | pl.Expr) -> pl.DataFrame:
-    """(qid, rr): each query's MRR@25 term; queries without the true structure are absent.
+def true_ranks(cands: pl.DataFrame, score: str | pl.Expr) -> pl.DataFrame:
+    """Rank of the true structure per query (ties count half: the midrank); queries without it are absent.
+    The best-scored of several true rows counts (`tie_counts`)."""
+    return tie_counts(cands, score).select("qid", (1 + pl.col("better") + 0.5 * pl.col("tied")).alias("rank"))
+
+
+def reciprocal_ranks(cands: pl.DataFrame, score: str | pl.Expr, ties: str = "midrank") -> pl.DataFrame:
+    """(qid, rr): each query's MRR@25 term, under the tie definition `ties` (`TIES`; "midrank", the historical
+    default, or "expected", the canonical one); queries without the true structure are absent.
 
     With a `{score}_non_np` column (`casmi.rank`: the score with the query's truths outside the NP
     databases), the term mixes in `NON_NP_SHARE` of that case's reciprocal rank.
     """
-    def rr(s: str | pl.Expr) -> pl.Expr:
-        return true_ranks(cands, s).select(
-            "qid", pl.when(pl.col("rank") <= MAX_RANK).then(1.0 / pl.col("rank")).otherwise(0.0).alias("rr"))
+    assert ties in TIES, f"ties is one of {TIES}, not {ties!r}"
+
+    def rr(s: str | pl.Expr) -> pl.DataFrame:
+        counts = tie_counts(cands, s)
+        if ties == "expected":
+            return counts.select("qid", pl.Series("rr", expected_rr(counts["better"].to_numpy(), counts["tied"].to_numpy())))
+        rank = 1 + pl.col("better") + 0.5 * pl.col("tied")
+        return counts.select("qid", pl.when(rank <= MAX_RANK).then(1.0 / rank).otherwise(0.0).alias("rr"))
 
     out = rr(score)
     if isinstance(score, str) and f"{score}_non_np" in cands.columns:
@@ -167,21 +189,24 @@ def reciprocal_ranks(cands: pl.DataFrame, score: str | pl.Expr) -> pl.DataFrame:
 
 
 def report(cands: pl.DataFrame, queries: pl.DataFrame, score: str | pl.Expr,
-           obscurity: float = OBSCURITY) -> tuple[pl.DataFrame, float]:
+           obscurity: float = OBSCURITY, ties: str = "midrank") -> tuple[pl.DataFrame, float]:
     """Per (pool, class): MRR@25 (plain and reweighted), top-1, candidate recall and the effective
-    number of queries; plus the headline, the weighted MRR over the headline pools.
+    number of queries; plus the headline, the weighted MRR over the headline pools. A tied truth counts
+    under `ties` (`TIES`; under "expected", top-1 is the chance a tie order puts it first).
 
     `queries` has qid, pool, cls. Queries without the true structure among candidates score 0. The
     per-cell reweighted MRR uses the weights of all pools at equal weight; the headline those of the
     headline pools.
     """
-    ranks = true_ranks(cands, score).join(reciprocal_ranks(cands, score), on="qid")
+    counts = tie_counts(cands, score).join(reciprocal_ranks(cands, score, ties), on="qid")
+    top1 = (pl.col("better") == 0) & (pl.col("tied") == 0) if ties == "midrank" else \
+        pl.when(pl.col("better") == 0).then(1 / (1 + pl.col("tied"))).otherwise(0.0)
     pop = truth_popularity(cands)
     w = query_weights(queries, pop, obscurity, pools={p: 1.0 for p in queries["pool"].unique()})
-    q = queries.select("qid", "pool", "cls").join(ranks, on="qid", how="left").join(w, on="qid").with_columns(
+    q = queries.select("qid", "pool", "cls").join(counts, on="qid", how="left").join(w, on="qid").with_columns(
         pl.col("rr").fill_null(0.0),
-        top1=(pl.col("rank") <= 1).fill_null(False),
-        found=pl.col("rank").is_not_null(),
+        top1=top1.fill_null(False),
+        found=pl.col("better").is_not_null(),
     )
     table = (
         q.group_by("pool", "cls")
@@ -195,14 +220,16 @@ def report(cands: pl.DataFrame, queries: pl.DataFrame, score: str | pl.Expr,
     return table, headline
 
 
-def headlines(cands: pl.DataFrame, queries: pl.DataFrame, score: str | pl.Expr) -> dict[float, float]:
+def headlines(cands: pl.DataFrame, queries: pl.DataFrame, score: str | pl.Expr,
+              ties: str = "midrank") -> dict[float, float]:
     """Headline at obscurity 0 (eval as sampled), 0.5 and 1 (the no-spectra reference; default)."""
-    return {a: report(cands, queries, score, a)[1] for a in (0.0, 0.5, 1.0)}
+    return {a: report(cands, queries, score, a, ties)[1] for a in (0.0, 0.5, 1.0)}
 
 
 def bootstrap(cands: pl.DataFrame, queries: pl.DataFrame, scores: list[str], n: int = 2000,
-              obscurity: float = OBSCURITY, seed: int = 0) -> pl.DataFrame:
-    """Headline with 90 % bootstrap intervals per score, and paired differences to the first score.
+              obscurity: float = OBSCURITY, seed: int = 0, ties: str = "midrank") -> pl.DataFrame:
+    """Headline with 90 % bootstrap intervals per score, and paired differences to the first score, a tied
+    truth counting under `ties` (`TIES`).
 
     Queries are resampled with replacement within each (pool, class) cell (cells keep their total
     weight in the headline), the same resample for every score, so differences are paired.
@@ -213,7 +240,7 @@ def bootstrap(cands: pl.DataFrame, queries: pl.DataFrame, scores: list[str], n: 
     q = queries.filter(pl.col("pool").is_in(list(HEADLINE_POOLS))).select("qid", "pool", "cls")
     w = query_weights(queries, truth_popularity(cands), obscurity)
     for s in scores:
-        q = q.join(reciprocal_ranks(cands, s).rename({"rr": s}), on="qid", how="left")
+        q = q.join(reciprocal_ranks(cands, s, ties).rename({"rr": s}), on="qid", how="left")
     q = q.join(w, on="qid").with_columns(pl.col(scores).fill_null(0.0)).sort("qid")
     rng = np.random.default_rng(seed)
     total = np.zeros((n, len(scores)))

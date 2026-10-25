@@ -25,7 +25,8 @@ its threads and made training deterministic); `--gbm-params rank` uses stage 2's
 
 A linear softmax is invariant to per-query constants, so a raw score and its gap to the query's best are
 the same feature here; the rank-based (`_pct`) and formula-group features are what it cannot rebuild.
-Reported: headline and paired bootstrap against the LightGBM stage-2 table (`--baseline`).
+Reported: headline and paired bootstrap against the LightGBM stage-2 table (`--baseline`), under midrank tie RR
+(`casmi.eval.report`'s default, the recorded definition).
 
     CUDA_VISIBLE_DEVICES= uv run python -m casmi.studies.combiner
 """
@@ -254,9 +255,9 @@ def main() -> None:
     pop = pl.scan_parquet(args.pool).filter(pl.col("is_true")).select("qid", "ik14", "pc_literature", "pc_patents", "pc_synonyms").collect(engine="streaming")
     table = table.join(pop, on=["qid", "ik14"], how="left")
     for s in ("rank_score", *systems):
-        print(f"{s}: headline by obscurity " + " ".join(f"{a:g}: {h:.4f}" for a, h in headlines(table, queries, s).items()))
+        print(f"{s}: headline (midrank tie RR) by obscurity " + " ".join(f"{a:g}: {h:.4f}" for a, h in headlines(table, queries, s).items()))
     with pl.Config(tbl_cols=-1, tbl_width_chars=200):
-        print("paired against the LightGBM stage 2 (rank_score):")
+        print("headline (midrank tie RR) paired against the LightGBM stage 2 (rank_score):")
         print(bootstrap(table, queries, ["rank_score", *systems]))
 
 

@@ -8,6 +8,7 @@ ranked table (an ablation), reports:
   C3 shift   the headline when the C3 cells keep only truths whose nearest COCONUT/LOTUS relative
              (casmi.studies.c3_realism) is below a Tanimoto ceiling: what the score would be if the
              hidden C3 molecules were that novel. Also C3 MRR and candidate recall per similarity band.
+Reciprocal ranks are midrank throughout (`casmi.eval.report`'s default, the recorded definition).
 
     uv run python -m casmi.studies.validation --ranked data/eval_v2/ranked.parquet \
         [--baseline data/eval_v2/ranked_noana.parquet]
@@ -66,16 +67,16 @@ def main() -> None:
     pl.Config.set_tbl_cols(12)
 
     table, _ = report(cands, queries, "rank_score")
-    print("cells (rank_score):")
+    print("cells (rank_score; midrank tie RR, `casmi.eval.report`):")
     print(table.filter(pl.col("pool").is_in(list(HEADLINE_POOLS))))
-    print(f"\nnoise: headline with 90 % bootstrap intervals, paired differences to {scores[0]}")
+    print(f"\nnoise: headline (midrank tie RR) with 90 % bootstrap intervals, paired differences to {scores[0]}")
     print(bootstrap(cands, queries, scores))
-    print("\nobscurity: headline by obscurity (popularity and library coverage of unseen truths)")
+    print("\nobscurity: headline (midrank tie RR) by obscurity (popularity and library coverage of unseen truths)")
     for s in sorted(scores):
         print(f"  {s}: " + "  ".join(f"{a:g}: {h:.4f}" for a, h in headlines(cands, queries, s).items()))
-    print("\nC3 shift: C3 MRR and recall by nearest-relative band (rank_score)")
+    print("\nC3 shift: C3 MRR (midrank tie RR) and recall by nearest-relative band (rank_score)")
     print(c3_bands(cands, queries, realism, "rank_score"))
-    print("\nC3 shift: headline when C3 truths are capped at a nearest-relative similarity")
+    print("\nC3 shift: headline (midrank tie RR) when C3 truths are capped at a nearest-relative similarity")
     rows = []
     for ceiling in C3_CEILINGS:
         q = queries

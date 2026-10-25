@@ -31,6 +31,19 @@ def rank_of_key(guess_keys: Sequence[str | None], answer_key: str) -> int | None
     return None
 
 
+_H = np.concatenate([[0.0], np.cumsum(1.0 / np.arange(1, MAX_RANK + 1))])  # _H[k] = sum_{r<=k} 1/r
+
+
+def expected_rr(better: np.ndarray, tied: np.ndarray) -> np.ndarray:
+    """The canonical reciprocal rank of a scored candidate list: E[1/rank, 0 beyond MAX_RANK] when the truth is
+    uniformly placed among `tied` equal negatives after `better` strictly better ones. A submission breaks ties
+    by an order unrelated to the truth, so this is what it scores in expectation; 1 / the midrank
+    (`casmi.eval.report.true_ranks`), the historical offline definition, understates it when the truth is tied."""
+    lo = np.minimum(better, MAX_RANK)
+    hi = np.minimum(better + tied + 1, MAX_RANK)
+    return (_H[hi] - _H[lo]) / (tied + 1)
+
+
 def mrr(ranks: Iterable[int | None], max_rank: int = MAX_RANK) -> float:
     rr = [1.0 / r if r is not None and r <= max_rank else 0.0 for r in ranks]
     return float(np.mean(rr)) if rr else float("nan")

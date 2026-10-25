@@ -6,7 +6,8 @@ The headline (`casmi.eval.report`) fixes three public-board-derived assumptions:
 this computes the reciprocal rank in both truth worlds (NP annotations kept or cleared), then each class's
 weighted MRR under the report's query weights (normalised within the class), and recombines them over a grid:
 C1 in 0.05-0.35, C3 in 0.10-0.60 (C2 the rest), non-NP share 0-0.45, obscurity 0 / 0.5 / 1. Differences to the
-first arm carry 90 % intervals from a query bootstrap within (pool, class) cells, paired across arms.
+first arm carry 90 % intervals from a query bootstrap within (pool, class) cells, paired across arms. Reciprocal
+ranks are midrank (`casmi.eval.report`'s default, the recorded definition; `--out`'s headlines too).
 
     uv run python -m casmi.studies.mix_sweep --arm W1=data/eval_v2g/pool.parquet:data/eval_v2g/ranked_v3frag_g_s2.parquet \
         --arm unguided=data/eval_v2/pool.parquet:data/eval_v2/ranked_v3_frag_s2_readout2_bag8.parquet
@@ -106,18 +107,18 @@ def main() -> None:
         out.write_parquet(args.out)
     others = out.filter(pl.col("arm") != names[0])
     with pl.Config(tbl_rows=200, tbl_width_chars=220, float_precision=4):
-        print("per-class weighted MRR at obscurity 1 (kept / cleared NP annotations):")
+        print("per-class weighted MRR (midrank tie RR) at obscurity 1 (kept / cleared NP annotations):")
         w = q.select("qid", "cls").join(query_weights(queries, pop, 1.0), on="qid", how="left").with_columns(
             pl.col("w") / pl.col("w").sum().over("cls"))
         print(q.join(w.drop("cls"), on="qid").group_by("cls").agg(
             *[(pl.col("w") * pl.col(f"rr_{n}")).sum().alias(f"{n}") for n in names],
             *[(pl.col("w") * pl.col(f"non_{n}")).sum().alias(f"{n}_non") for n in names]).sort("cls"))
-        print("\ndifference to the reference over the grid (all compositions):")
+        print("\nheadline difference (midrank tie RR) to the reference over the grid (all compositions):")
         print(others.group_by("arm", "obscurity").agg(
             pl.col("diff").min().alias("diff_min"), pl.col("diff").median().alias("diff_med"), pl.col("diff").max().alias("diff_max"),
             (pl.col("diff_lo") > 0).mean().alias("share_sig_better"), (pl.col("diff_hi") < 0).mean().alias("share_sig_worse"))
             .sort("arm", "obscurity"))
-        print("\nat obscurity 1, non-NP share 0.22:")
+        print("\nat obscurity 1, non-NP share 0.22 (midrank tie RR):")
         print(others.filter((pl.col("obscurity") == 1.0) & (pl.col("non_np") == 0.22))
               .select("arm", "c1", "c2", "c3", "headline", "diff", "diff_lo", "diff_hi", "p_better").sort("arm", "c1", "c3"))
 
