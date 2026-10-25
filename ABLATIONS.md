@@ -6302,6 +6302,13 @@ So the inverse, not the evidence, fails on novel chemistry.
 - Prediction: P +.004; KILL .5, INCONCLUSIVE .3, CONTINUE .2.
 - Refreshed mining (about 75.9M re-embeddings) is the follow-up only on CONTINUE.
 
+**Fragment alternatives, selection-free readout: KILLED** (`data/tmp/fragment_readout_20261025/readout/VERDICT.md`).
+- Both matched-step EMA checkpoints (step 7182) reproduce their recorded dev macro exactly: MLQ 14790 (control, 206 s) and 14915 (alternatives, 177 s).
+- On the 1,159 outer C2/C3 lists, alternatives − control is −.0062 [−.0217, +.0080]: np −.0139, pub +.0015, C2 −.0192 [−.042, +.001], C3 +.0068.
+- H1 hard rivals −.064 (np cells tiny); H2 +.006.
+- The rule D ≤ 0 kills it, so no ranker increment and no 6156 readout. The prediction (P(kill) .55) matched.
+- The dev matched-step −.0068 reproduces, so the earlier pub gain was checkpoint selection. This scopes to this recipe, not to fragment evidence generally.
+
 **Candidate support.**
 - Absent mass is .1065 (C3 .1039, almost all pub).
 - One isomer step from A3's top 25 reaches .054 (52 %); 35 % of the absent mass is beyond any local repair.
