@@ -58,6 +58,7 @@ from casmi.checkpoint import save_atomic
 from casmi.config import parse_config
 from casmi.cuda_graph import GraphedStep, StaticBatch, compile_static, use_expandable_segments
 from casmi.forward.data import N_BOND_CODES
+from casmi.holdout import STRUCTURES, split_binding
 from casmi.inverse.data import pack_first_fit
 from casmi.inverse.model import TOWER_TOKENS, GraphTower, InverseConfig, hidden_matrices
 from casmi.inverse.train import DECOY, FOREIGN, HARD, OWNER, MoleculeData
@@ -443,6 +444,19 @@ def validate(fwd, model: TowerJEPA, ds: PretrainBatches, batch: StaticBatch, see
     return metrics | {"val_rank_atoms": effective_rank(torch.cat(atoms)), "val_rank_mols": effective_rank(torch.cat(mols))}
 
 
+def kept_from(cfg: PretrainConfig, structures: Path = STRUCTURES) -> dict:
+    """The split binding of a pretraining run of `cfg` (`casmi.holdout`): its decoys are drawn under
+    MoleculeData's held-out-key masks, and it picks its weights on held-out batches of its own pool."""
+    return split_binding(ROOT / cfg.splits, structures=structures)
+
+
+def tower_record(model: TowerJEPA, cfg: PretrainConfig, binding: dict, step: int, metrics: dict[str, float]) -> dict:
+    """A pretraining checkpoint. The tower initialises fine-tuning (`casmi.inverse.train.init_graph_tower`, which
+    checks `split_binding`); the whole model (heads, hidden-feature vectors) is kept for inspection."""
+    return {"tower": model.tower.state_dict(), "jepa": model.state_dict(), "config": asdict(cfg),
+            "split_binding": binding, "step": step, "metrics": metrics}
+
+
 def main(argv: list[str] | None = None) -> None:
     cfg = parse_config(PretrainConfig(), argv)
     assert cfg.model.mol_tower == "graph", "pretraining is for the graph tower"
@@ -476,10 +490,10 @@ def main(argv: list[str] | None = None) -> None:
     writer = SummaryWriter(run / "tb")
     print(f"{sum(p.numel() for p in model.tower.parameters()) / 1e6:.2f}M tower parameters", flush=True)
 
+    binding = kept_from(cfg)
+
     def save(name: str, metrics: dict[str, float]) -> None:
-        # The tower initialises fine-tuning; the whole model (heads, hidden-feature vectors) is kept for inspection.
-        save_atomic({"tower": model.tower.state_dict(), "jepa": model.state_dict(), "config": asdict(cfg),
-                     "step": step, "metrics": metrics}, run / name)
+        save_atomic(tower_record(model, cfg, binding, step, metrics), run / name)
 
     ds.steps = total
     loader = DataLoader(ds, batch_size=None, num_workers=cfg.workers, pin_memory=True, prefetch_factor=4)

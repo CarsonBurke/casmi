@@ -36,6 +36,7 @@ from casmi.checkpoint import Checkpointer, save_atomic
 from casmi.config import parse_config
 from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, compile_static, use_expandable_segments
 from casmi.forward.model import scatter_lse
+from casmi.holdout import STRUCTURES, binding_changes, require_kept_from, resolve, split_binding
 from casmi.inverse.annotate import formula_counts
 from casmi.inverse.data import (
     FingerprintRows,
@@ -48,6 +49,7 @@ from casmi.inverse.data import (
 )
 from casmi.inverse.model import FP_DIM, GraphTower, InverseConfig, InverseModel, hidden_matrices
 from casmi.molgraph import GraphStore, graph_cache
+from casmi.receipt import file_digest
 from casmi.spectra import MAX_CE_VALUES, SpectrumStore
 from casmi.training import (
     EMA,
@@ -645,16 +647,41 @@ class IsomerEval:
         return {"mrr": rr.mean().item(), "ce": ce.mean().item()}
 
 
-def init_graph_tower(tower: GraphTower, ckpt: Path, splits: str) -> None:
+def kept_from(cfg: InverseTrainConfig, structures: Path = STRUCTURES, *, selection: bool = True) -> dict:
+    """The split binding of a run of `cfg` (`casmi.holdout`): its negatives are drawn under its negative-exclusion
+    manifest, if any, and its best weights picked by its ranking manifest, if any (not read without `selection`,
+    for checks that do not compare it)."""
+    manifest = resolve(cfg.ranking_manifest) if cfg.ranking_manifest and selection else None
+    return split_binding(ROOT / cfg.splits, resolve(cfg.negative_exclusions) if cfg.negative_exclusions else None,
+                         selection=manifest, structures=structures)
+
+
+def trained_negatives(ckpt: Path, config: dict) -> str:
+    """The `negatives` of a split binding of the run of `config` that wrote `ckpt`, for checkpoints written before
+    they carried one: from its negative-exclusion manifest as it is now (unverified)."""
+    exclusions = config.get("negative_exclusions")
+    if not exclusions:
+        return ""
+    try:
+        return file_digest(resolve(exclusions))["sha256"]
+    except OSError as error:
+        raise ValueError(f"{ckpt} trained under negative exclusions {exclusions}, which cannot be read now "
+                         f"({error!r}); its negatives cannot be checked") from error
+
+
+def init_graph_tower(tower: GraphTower, ckpt: Path, splits: str, binding: dict) -> None:
     """Loads `tower` from a pretraining checkpoint (the whole tower) or a forward checkpoint. From a forward
     model only the molecule encoder is taken, as the tower's graph: the fingerprint MLP and the output start
     fresh, and the learned global token is dropped (the tower's global tokens come from the fingerprint).
-    A forward model must have been trained on the same splits, so it has never seen a held-out structure."""
+    Either must have been kept from what this run (split path `splits`, split binding `binding`) is kept from
+    (`casmi.holdout.require_kept_from`), so it has never seen a held-out structure; before checkpoints carried a
+    binding, pretraining used MoleculeData's held-out-key masks and forward training no negatives."""
     state = torch.load(ckpt, map_location="cpu", weights_only=False)
-    if "tower" in state:
+    pretrained = "tower" in state
+    require_kept_from(ckpt, state, binding, splits, legacy_negatives="" if pretrained else None)
+    if pretrained:
         tower.load_state_dict(state["tower"])
         return
-    assert state["config"]["splits"] == splits, f"{ckpt} was trained on {state['config']['splits']}, not {splits}"
     graph = {k.removeprefix("mol."): v for k, v in state["model"].items() if k.startswith("mol.") and k != "mol.global_tok"}
     tower.graph.load_state_dict(graph)
     print(f"tower graph from forward model {ckpt} ({state.get('weights', 'raw')} weights, step {state['step']})", flush=True)
@@ -728,10 +755,15 @@ def main(argv: list[str] | None = None) -> None:
     total = int(cfg.epochs * steps_per_epoch)
     model = InverseModel(cfg.model).to(device)
     model.spec.set_seen_libs(spectra.lib_id[train])
+    binding = kept_from(cfg)
     if cfg.init_tower:
         assert isinstance(model.mol, GraphTower), "init_tower is a graph tower"
-        init_graph_tower(model.mol, ROOT / cfg.init_tower, cfg.splits)
+        init_graph_tower(model.mol, ROOT / cfg.init_tower, cfg.splits, binding)
     if evaluated is not None:
+        # Validated on this run's held-out data, which it must have been kept from; nothing trains from it here,
+        # so how its weights were picked is not inherited.
+        require_kept_from(ROOT / cfg.evaluate, evaluated, binding, cfg.splits,
+                          legacy_negatives=trained_negatives(ROOT / cfg.evaluate, evaluated["config"]), selection=False)
         model.load_state_dict(evaluated["model"])
         forward = GraphedForward(model, compile_static(model, cfg.compile_mode), StaticBatch(shape, device), torch.bfloat16)
         metrics = isomer_eval(forward, model.scale().item(), device)
@@ -763,6 +795,8 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(f"{ckpt} recipe differs from the resumed configuration")
         if state.get("shape") != asdict(shape):
             raise SystemExit(f"{ckpt} was written for batch shape {state.get('shape')}, not {asdict(shape)}")
+        if changed := binding_changes(state, binding):
+            raise SystemExit(f"{ckpt} was kept from other data than this run's splits; differs in {', '.join(changed)}")
         model.load_state_dict(state["model"])
         for opt, s in zip(opts, state["opt"], strict=True):
             opt.load_state_dict(s)
@@ -777,7 +811,7 @@ def main(argv: list[str] | None = None) -> None:
         "model": model.state_dict(), "opt": [opt.state_dict() for opt in opts], "hook": hook.state_dict(),
         "ema": ema.state_dict() if ema is not None else None, "step": step, "best": best, "epoch": ds.epoch,
         "in_epoch": in_epoch, "rng_cpu": torch.get_rng_state(), "rng_cuda": torch.cuda.get_rng_state(),
-        "config": asdict(cfg), "shape": asdict(shape)}, cfg.checkpoint_minutes)
+        "config": asdict(cfg), "shape": asdict(shape), "split_binding": binding}, cfg.checkpoint_minutes)
 
     fwd = compile_static(model, cfg.compile_mode)
     batch = StaticBatch(shape, device)
@@ -884,7 +918,7 @@ def main(argv: list[str] | None = None) -> None:
                 best = selected
                 save_atomic({"model": weights, "config": asdict(cfg), "step": step, "weights": kind,
                              "selection": cfg.select, "selection_value": selected,
-                             "metrics": selected_metrics}, run / "best.pt")
+                             "metrics": selected_metrics, "split_binding": binding}, run / "best.pt")
                 if selected_scores is not None:
                     from casmi.forward.ranking import query_ranks
                     scores = isomer_eval.candidates.with_columns(pl.Series("joint_mean", selected_scores))

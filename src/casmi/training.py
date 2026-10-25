@@ -67,8 +67,9 @@ class Waited[T]:
         return seconds
 
 
-def lr_at(step: int, total: int, warmup: int, cfg) -> float:
-    """Linear warmup over `warmup` steps, then cosine decay to `min_lr_frac` of `lr` at `total`."""
+def lr_at(step: float, total: int, warmup: int, cfg) -> float:
+    """Linear warmup over `warmup` steps, then cosine decay to `min_lr_frac` of `lr` at `total`. `step` is the
+    schedule position, fractional for a part of a planned batch (`casmi.forward.train.physical_updates`)."""
     if step < warmup:
         return cfg.lr * (step + 1) / warmup
     t = min(1.0, (step - warmup) / max(1, total - warmup))

@@ -4,6 +4,13 @@ Molecules are the sampling unit (every eligible molecule once per epoch, with up
 so heavily re-measured library compounds do not dominate. Shuffled molecules are packed greedily into
 batches of a static shape (BatchShape, fitted to a budget of (spectrum, fragment) pairs, which dominate
 compute), and the whole train step runs as one CUDA graph (casmi.forward.graph).
+
+The schedule counts planned batches (`Progress`): a batch that overflows the static shape trains as several
+physical updates, and the run still trains every planned batch whole. Until 2026-10-24 the schedule's length,
+warmup, evaluations and end were planned batches but its position was physical updates, so each overflow part
+put a run's schedule one batch ahead of its data and the run ended that many batches short of its epochs (the
+FCP control was two ahead at its cull, the query arm one); those checkpoints lack `batches` and are not resumed
+under this schedule.
 """
 
 from __future__ import annotations
@@ -13,6 +20,7 @@ import math
 import random
 import sys
 import time
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from functools import partial
@@ -31,6 +39,7 @@ from casmi.data.domains import DOMAIN_INDEX
 from casmi.forward.data import BatchOverflow, BatchShape, Collator, MoleculeSource, item_costs, pack_greedy
 from casmi.forward.graph import TrainStep
 from casmi.forward.model import ForwardConfig, ForwardModel
+from casmi.holdout import STRUCTURES, binding_changes, split_binding
 from casmi.molstore import MolStore
 from casmi.spectra import SpectrumStore
 from casmi.training import (
@@ -213,6 +222,94 @@ def hidden_matrices(model: ForwardModel) -> list[torch.nn.Parameter]:
             if isinstance(m, torch.nn.Linear) and min(m.weight.shape) >= 16 and m is not model.item_out]
 
 
+@dataclass
+class Progress:
+    """A run's place in its schedule. The schedule (warmup, cosine decay, evaluations, the end) counts planned
+    batches, `total` of them (`epochs` times the first epoch's count): a planned batch that overflows the static
+    shape (`collate_fitting`) trains as several physical updates, each at its share of the batch's position, so
+    every planned batch trains whole and a run's exposure does not depend on how much of it overflowed.
+
+    `step` counts physical (optimizer) updates and `batches` completed planned batches; `in_epoch` and `in_part`
+    are the next update's batch of the epoch (`MoleculeBatchSampler.epoch`) and part of that batch."""
+
+    step: int = 0
+    batches: int = 0
+    in_epoch: int = 0
+    in_part: int = 0
+
+
+def physical_updates(loader: Iterable[dict], sampler: MoleculeBatchSampler, progress: Progress,
+                     total: int) -> Iterator[tuple[dict, float, bool]]:
+    """(part, schedule position in planned batches, whether it completes its planned batch) of each physical
+    update until `total` planned batches have trained, from `progress` on; `progress` (and `sampler.epoch`)
+    already count an update when it is yielded, so a checkpoint taken after training it resumes after it."""
+    while progress.batches < total:
+        sampler.skip = progress.in_epoch
+        for item in loader:
+            parts = item["parts"]
+            for k in range(progress.in_part, len(parts)):
+                position = progress.batches + k / len(parts)
+                completes = k == len(parts) - 1
+                progress.step += 1
+                if completes:
+                    progress.batches += 1
+                    progress.in_epoch, progress.in_part = item["index"] + 1, 0
+                else:
+                    progress.in_part = k + 1
+                yield parts[k], position, completes
+                if progress.batches >= total:
+                    return
+        sampler.epoch += 1
+        progress.in_epoch = progress.in_part = 0
+
+
+def evaluates(progress: Progress, completes: bool, eval_every: int, total: int) -> bool:
+    """Whether the update just trained (`progress` already counts it) is followed by an evaluation: once the last
+    part of every `eval_every`-th planned batch, and of the last, has trained."""
+    return completes and (progress.batches % eval_every == 0 or progress.batches == total)
+
+
+def after_update(status: str, progress: Progress, total: int, *, evaluated: bool, culled: bool,
+                 session_due: bool) -> tuple[str, bool]:
+    """(status, whether last.pt is saved now) after an update: culled by the evaluation that followed it,
+    completed at the end of the schedule, paused when a running session is due. last.pt is saved at every
+    evaluation, at a session's end and at a terminal status, and otherwise when the checkpointer is due."""
+    if culled:
+        status = "culled"
+    elif progress.batches >= total:
+        status = "completed"
+    if session_due and status == "running":
+        status = "paused"
+    return status, evaluated or session_due or status != "running"
+
+
+def kept_from(cfg: TrainConfig, structures: Path = STRUCTURES) -> dict:
+    """The split binding of a run of `cfg` (`casmi.holdout`): it trains on no negatives, and its best weights are
+    picked by its ranking manifest, if any."""
+    return split_binding(ROOT / cfg.splits, negatives=False,
+                         selection=ROOT / cfg.ranking_manifest if cfg.ranking_manifest else None, structures=structures)
+
+
+def model_record(model: dict, cfg: TrainConfig, shape: BatchShape, progress: Progress, binding: dict,
+                 **extra) -> dict:
+    """A checkpoint of the model state `model` after `progress`, with `extra`: what scores, initialises or resumes
+    from it reads (`config`, `split_binding`)."""
+    return {"model": model, "config": asdict(cfg), "shape": asdict(shape), "step": progress.step,
+            "batches": progress.batches, "split_binding": binding, **extra}
+
+
+def resume_record(model: ForwardModel, opts: list, hook: AutoCullHook, ema: EMA | None, progress: Progress,
+                  sampler: MoleculeBatchSampler, best: float, status: str, selection_metric: str,
+                  evaluations: list[dict], cfg: TrainConfig, shape: BatchShape, binding: dict) -> dict:
+    """last.pt: everything a session resumes from, at its place in the schedule and in every random stream."""
+    return model_record(
+        model.state_dict(), cfg, shape, progress, binding, opt=[opt.state_dict() for opt in opts],
+        hook=hook.state_dict(), ema=ema.state_dict() if ema is not None else None, in_epoch=progress.in_epoch,
+        in_part=progress.in_part, best=best, epoch=sampler.epoch, rng_cpu=torch.get_rng_state(),
+        rng_cuda=torch.cuda.get_rng_state(), rng_numpy=np.random.get_state(), rng_python=random.getstate(),
+        status=status, selection_metric=selection_metric, evaluations=evaluations)
+
+
 def evaluate(forward: GraphedForward, loader) -> dict[str, float]:
     """Mean spectrum log-likelihood and explained intensity over the loader's spectra."""
     sums = torch.zeros(3, device=forward.batch.buf.device, dtype=torch.float64)
@@ -248,7 +345,8 @@ def terminal_checkpoint_status(state: dict, total: int) -> str | None:
         return state["status"]
     if state.get("hook", {}).get("culled"):
         return "culled"
-    if state["step"] >= total:
+    # Without `batches`, the checkpoint's schedule ended at `total` physical updates.
+    if state.get("batches", state["step"]) >= total:
         return "completed"
     return None
 
@@ -264,7 +362,8 @@ def publish_run_state(run: Path, state: dict, total: int, selection_metric: str,
     metadata = run / "run_state.json"
     temporary = metadata.with_suffix(".json.tmp")
     temporary.write_text(json.dumps({
-        "status": status or state["status"], "step": state["step"], "total_steps": total,
+        "status": status or state["status"], "step": state["step"], "batches": state.get("batches"),
+        "total_batches": total,
         "epoch": state["epoch"], "in_epoch": state["in_epoch"], "in_part": state["in_part"],
         "selection_metric": state.get("selection_metric", selection_metric),
         "best": best if math.isfinite(best) else None,
@@ -295,6 +394,7 @@ def main(argv: list[str] | None = None) -> None:
     train_mask[np.load(splits / "train_excluded_spectra.npy")] = False
     val_specs = np.load(splits / "val_spectra.npy")
     val_specs = val_specs[ok[val_specs]]
+    binding = kept_from(cfg)
 
     n_peaks = np.diff(spectra.peak_off)
     train_groups = group_by_mol(np.nonzero(train_mask)[0], spectra.mol_id)
@@ -328,7 +428,7 @@ def main(argv: list[str] | None = None) -> None:
     if ema is not None:
         metrics_spec[f"ema_{selection_metric}"] = MetricSpec("max", tolerance)
     hook = AutoCullHook(metrics_spec, warmup_evaluations=cfg.cull_warmup, patience_evaluations=cfg.cull_patience)
-    step, best, in_epoch, in_part = 0, -math.inf, 0, 0  # next batch of the epoch, next part of that batch
+    progress, best = Progress(), -math.inf
     status, evaluations = "running", []
     ckpt = run / "last.pt"
     if ckpt.exists():
@@ -340,6 +440,9 @@ def main(argv: list[str] | None = None) -> None:
             if terminal == "culled":
                 sys.exit(AUTOCULL_EXIT)
             return
+        if "batches" not in state:
+            raise SystemExit(f"{ckpt} counts its schedule in physical updates (before `Progress`); finish it with "
+                             "the source it started with")
         previous_config = state.get("config", {})
         current_config = asdict(cfg)
         for key in set(previous_config) | set(current_config):
@@ -351,6 +454,8 @@ def main(argv: list[str] | None = None) -> None:
         evaluations = state.get("evaluations", [])
         if state.get("shape") != asdict(shape):
             raise SystemExit(f"{ckpt} was written for batch shape {state.get('shape')}, not {asdict(shape)}")
+        if changed := binding_changes(state, binding):
+            raise SystemExit(f"{ckpt} was kept from other data than this run's splits; differs in {', '.join(changed)}")
         model.load_state_dict(state["model"])
         for opt, s in zip(opts, state["opt"], strict=True):
             opt.load_state_dict(s)
@@ -358,20 +463,16 @@ def main(argv: list[str] | None = None) -> None:
         if ema is not None:
             ema.load_state_dict(state["ema"])
         hook.load_state_dict(state["hook"])
-        step, best, sampler.epoch = state["step"], state["best"], state["epoch"]
-        in_epoch, in_part = state["in_epoch"], state["in_part"]
+        best, sampler.epoch = state["best"], state["epoch"]
+        progress = Progress(state["step"], state["batches"], state["in_epoch"], state["in_part"])
         if "rng_numpy" in state:
             np.random.set_state(state["rng_numpy"])
             random.setstate(state["rng_python"])
         torch.set_rng_state(state["rng_cpu"])
         torch.cuda.set_rng_state(state["rng_cuda"])
-    checkpointer = Checkpointer(ckpt, lambda: {
-        "model": model.state_dict(), "opt": [opt.state_dict() for opt in opts], "hook": hook.state_dict(),
-        "ema": ema.state_dict() if ema is not None else None, "step": step, "best": best, "epoch": sampler.epoch,
-        "in_epoch": in_epoch, "in_part": in_part, "rng_cpu": torch.get_rng_state(), "rng_cuda": torch.cuda.get_rng_state(),
-        "rng_numpy": np.random.get_state(), "rng_python": random.getstate(),
-        "status": status, "selection_metric": selection_metric, "evaluations": evaluations,
-        "config": asdict(cfg), "shape": asdict(shape)}, cfg.checkpoint_minutes)
+    checkpointer = Checkpointer(ckpt, lambda: resume_record(
+        model, opts, hook, ema, progress, sampler, best, status, selection_metric, evaluations, cfg, shape, binding),
+        cfg.checkpoint_minutes)
 
     ranking = None
     if cfg.ranking_manifest:
@@ -384,118 +485,100 @@ def main(argv: list[str] | None = None) -> None:
     train_step = TrainStep(model, fwd, opts, ema, batch, spectra_per_batch)
     eval_forward = GraphedForward(model, fwd, batch, torch.bfloat16, pool=train_step.graph_pool)
     writer = SummaryWriter(run / "tb")
-    if step == 0:
+    if progress.step == 0:
         writer.add_text("config", f"```\n{json.dumps(asdict(cfg) | {'shape': asdict(shape)}, indent=2)}\n```")
     print(f"train {len(train_groups)} molecules / {int(train_mask.sum())} spectra; val {len(val_groups)} molecules / "
           f"{len(val_specs)} spectra; {sum(p.numel() for p in model.parameters()) / 1e6:.2f}M parameters; "
-          f"{steps_per_epoch} steps/epoch, {total} total, {spectra_per_batch:.0f} spectra/batch; {shape}", flush=True)
+          f"{steps_per_epoch} batches/epoch, {total} total, {spectra_per_batch:.0f} spectra/batch; {shape}", flush=True)
 
     t0, seen, split_batches = time.time(), 0, 0
-    while step < total:
-        sampler.skip = in_epoch
-        for item in train_loader:
-            parts = item["parts"]
-            split_batches += len(parts) > 1
-            for k, part in enumerate(parts):
-                if k < in_part:  # trained before the checkpoint this run resumed from
-                    continue
-                scale = lr_at(step, total, warmup, cfg) / cfg.lr
-                set_lr_scale(opts, scale)
-                train_step(part["buf"])
-                seen += part["n_spectra"]
-                step += 1
-                in_epoch, in_part = (item["index"] + 1, 0) if k == len(parts) - 1 else (item["index"], k + 1)
-                if step % 100 == 0:
-                    dt = time.time() - t0
-                    nll, n = train_step.totals.tolist()
-                    train_step.totals.zero_()
-                    for name, v in zip(train_step.diag_names, train_step.diag.tolist(), strict=True):
-                        writer.add_scalar(name, v, step)
-                    writer.add_scalar("train/nll_per_spectrum", nll / n, step)
-                    writer.add_scalar("train/grad_norm", train_step.grad_norm.item(), step)
-                    writer.add_scalar("train/lr_scale", scale, step)
-                    writer.add_scalar("train/split_batches", split_batches, step)
-                    writer.add_scalar("perf/spectra_per_s", seen / dt, step)
-                    writer.add_scalar("perf/steps_per_s", 100 / dt, step)
-                    for dom in ("timstof", "qtof", "orbitrap"):
-                        writer.add_scalar(f"measure/sigma_ppm_{dom}", model.log_sigma_ppm[DOMAIN_INDEX[dom]].exp().item(), step)
-                        for mode, name in ((0, "neg"), (1, "pos")):
-                            writer.add_scalar(f"measure/offset_ppm_{dom}_{name}", model.offset_ppm[DOMAIN_INDEX[dom], mode].item(), step)
-                    writer.add_scalar("measure/sigma_abs_mda", 1e3 * model.log_sigma_abs.exp().item(), step)
-                    if step % 1000 == 0:
-                        print(f"step {step} nll {nll / n:.4f} {seen / dt:.0f} spectra/s {100 / dt:.1f} steps/s", flush=True)
-                    seen, t0 = 0, time.time()
-                evaluating = step % eval_every == 0 or step == total
-                if evaluating:
-                    with preserve_rng():
-                        metrics = evaluate(eval_forward, val_loader)
+    for part, position, completes in physical_updates(train_loader, sampler, progress, total):
+        step = progress.step
+        split_batches += position != int(position) and completes  # planned batches trained as several updates
+        scale = lr_at(position, total, warmup, cfg) / cfg.lr
+        set_lr_scale(opts, scale)
+        train_step(part["buf"])
+        seen += part["n_spectra"]
+        if step % 100 == 0:
+            dt = time.time() - t0
+            nll, n = train_step.totals.tolist()
+            train_step.totals.zero_()
+            for name, v in zip(train_step.diag_names, train_step.diag.tolist(), strict=True):
+                writer.add_scalar(name, v, step)
+            writer.add_scalar("train/nll_per_spectrum", nll / n, step)
+            writer.add_scalar("train/grad_norm", train_step.grad_norm.item(), step)
+            writer.add_scalar("train/lr_scale", scale, step)
+            writer.add_scalar("train/split_batches", split_batches, step)
+            writer.add_scalar("train/planned_batches", progress.batches, step)
+            writer.add_scalar("perf/spectra_per_s", seen / dt, step)
+            writer.add_scalar("perf/steps_per_s", 100 / dt, step)
+            for dom in ("timstof", "qtof", "orbitrap"):
+                writer.add_scalar(f"measure/sigma_ppm_{dom}", model.log_sigma_ppm[DOMAIN_INDEX[dom]].exp().item(), step)
+                for mode, name in ((0, "neg"), (1, "pos")):
+                    writer.add_scalar(f"measure/offset_ppm_{dom}_{name}", model.offset_ppm[DOMAIN_INDEX[dom], mode].item(), step)
+            writer.add_scalar("measure/sigma_abs_mda", 1e3 * model.log_sigma_abs.exp().item(), step)
+            if step % 1000 == 0:
+                print(f"step {step} nll {nll / n:.4f} {seen / dt:.0f} spectra/s {100 / dt:.1f} steps/s", flush=True)
+            seen, t0 = 0, time.time()
+        evaluating = evaluates(progress, completes, eval_every, total)
+        if evaluating:
+            with preserve_rng():
+                metrics = evaluate(eval_forward, val_loader)
+                if ranking is not None:
+                    metrics |= ranking.evaluate(model)
+                candidates = [("raw", metrics[selection_metric], model.state_dict())]
+                if cfg.retain_eval_snapshots:
+                    save_atomic(model_record(model.state_dict(), cfg, shape, progress, binding, weights="raw"),
+                                run / f"eval_{step:08d}_raw.pt")
+                if ema is not None:
+                    with ema.applied():
+                        m = evaluate(eval_forward, val_loader)
                         if ranking is not None:
-                            metrics |= ranking.evaluate(model)
-                        candidates = [("raw", metrics[selection_metric], model.state_dict())]
+                            m |= ranking.evaluate(model)
+                        candidates.append(("ema", m[selection_metric],
+                                           {k: v.clone() for k, v in model.state_dict().items()}))
                         if cfg.retain_eval_snapshots:
-                            save_atomic({"model": model.state_dict(), "config": asdict(cfg),
-                                         "shape": asdict(shape), "step": step, "weights": "raw"},
-                                        run / f"eval_{step:08d}_raw.pt")
-                        if ema is not None:
-                            with ema.applied():
-                                m = evaluate(eval_forward, val_loader)
-                                if ranking is not None:
-                                    m |= ranking.evaluate(model)
-                                candidates.append(("ema", m[selection_metric],
-                                                   {k: v.clone() for k, v in model.state_dict().items()}))
-                                if cfg.retain_eval_snapshots:
-                                    save_atomic({"model": model.state_dict(), "config": asdict(cfg),
-                                                 "shape": asdict(shape), "step": step, "weights": "ema"},
-                                                run / f"eval_{step:08d}_ema.pt")
-                            metrics |= {f"ema_{k}": v for k, v in m.items()}
-                    evaluations.append({"step": step, **metrics})
-                    (run / "evaluations.json").write_text(json.dumps(evaluations, indent=2))
-                    for k, v in metrics.items():
-                        writer.add_scalar(f"val/{k}", v, step)
-                    writer.flush()
-                    decision = hook(**{k: metrics[k] for k in metrics_spec})
-                    print(f"eval step {step}: " + " ".join(f"{k} {v:.4f}" for k, v in metrics.items()), flush=True)
-                    kind, val, weights = max(candidates, key=lambda c: c[1])
-                    if val > best:
-                        best = val
-                        save_atomic({"model": weights, "config": asdict(cfg), "shape": asdict(shape), "step": step,
-                                     "weights": kind, "selection_metric": selection_metric,
-                                     "selection_value": val, "metrics": metrics}, run / "best.pt")
-                    seen, t0 = 0, time.time()
-                if evaluating and decision.should_cull:
-                    status = "culled"
-                elif step >= total:
-                    status = "completed"
-                session_due = cfg.session_minutes > 0 and time.monotonic() - session_start >= 60 * cfg.session_minutes
-                if session_due and status == "running":
-                    status = "paused"
-                # The run state is published from the checkpoint writer once last.pt is durable.
-                checkpointer.maybe_save(force=evaluating or session_due or status != "running",
-                                        then=partial(publish_run_state, run, {
-                                            "status": status, "step": step, "epoch": sampler.epoch,
-                                            "in_epoch": in_epoch, "in_part": in_part, "best": best,
-                                            "evaluations": list(evaluations),
-                                        }, total, selection_metric))
-                if evaluating and decision.should_cull:
-                    print(f"AUTOCULL step {step}: {decision.reason}", flush=True)
-                    checkpointer.close()
-                    writer.close()
-                    sys.exit(AUTOCULL_EXIT)
-                if session_due and status == "paused":
-                    checkpointer.close()
-                    writer.close()
-                    print(f"SESSION_PAUSED step {step}: resumable last.pt saved", flush=True)
-                    return
-                if step >= total:
-                    break
-            if step >= total:
-                break
-        else:
-            sampler.epoch += 1
-            in_epoch = in_part = 0
+                            save_atomic(model_record(model.state_dict(), cfg, shape, progress, binding, weights="ema"),
+                                        run / f"eval_{step:08d}_ema.pt")
+                    metrics |= {f"ema_{k}": v for k, v in m.items()}
+            evaluations.append({"step": step, "batches": progress.batches, **metrics})
+            (run / "evaluations.json").write_text(json.dumps(evaluations, indent=2))
+            for k, v in metrics.items():
+                writer.add_scalar(f"val/{k}", v, step)
+            writer.flush()
+            decision = hook(**{k: metrics[k] for k in metrics_spec})
+            print(f"eval step {step}: " + " ".join(f"{k} {v:.4f}" for k, v in metrics.items()), flush=True)
+            kind, val, weights = max(candidates, key=lambda c: c[1])
+            if val > best:
+                best = val
+                save_atomic(model_record(weights, cfg, shape, progress, binding, weights=kind,
+                                         selection_metric=selection_metric, selection_value=val, metrics=metrics),
+                            run / "best.pt")
+            seen, t0 = 0, time.time()
+        culled = evaluating and decision.should_cull
+        session_due = cfg.session_minutes > 0 and time.monotonic() - session_start >= 60 * cfg.session_minutes
+        status, save = after_update(status, progress, total, evaluated=evaluating, culled=culled,
+                                    session_due=session_due)
+        # The run state is published from the checkpoint writer once last.pt is durable.
+        checkpointer.maybe_save(force=save,
+                                then=partial(publish_run_state, run, {
+                                    "status": status, **asdict(progress), "epoch": sampler.epoch, "best": best,
+                                    "evaluations": list(evaluations),
+                                }, total, selection_metric))
+        if culled:
+            print(f"AUTOCULL step {step}: {decision.reason}", flush=True)
+            checkpointer.close()
+            writer.close()
+            sys.exit(AUTOCULL_EXIT)
+        if session_due and status == "paused":
+            checkpointer.close()
+            writer.close()
+            print(f"SESSION_PAUSED step {step}: resumable last.pt saved", flush=True)
+            return
     checkpointer.close()
     writer.close()
-    print(f"done step {step}, best {selection_metric} {best:.4f}", flush=True)
+    print(f"done step {progress.step} ({progress.batches} planned batches), best {selection_metric} {best:.4f}",
+          flush=True)
 
 
 if __name__ == "__main__":

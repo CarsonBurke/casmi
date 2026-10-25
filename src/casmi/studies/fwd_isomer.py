@@ -9,8 +9,8 @@ cannot featurise rank last. With `--inverse`, the inverse checkpoint scores the 
 correlation of the two models' per-spectrum reciprocal ranks, the MRR of their rank average, and the
 oracle (the better of the two per spectrum).
 
-The forward model must have been trained on the same splits, so the validation structures are new to
-it (checked).
+Both models must have been kept from the held-out data of these splits (`casmi.holdout.require_kept_from`), so
+the validation structures are new to them (checked).
 
     uv run python -m casmi.studies.fwd_isomer --forward runs/forward/v2/best.pt \
         --inverse runs/inverse/v3_frag/best.pt --out reports/fwd_isomer_v2.json
@@ -29,6 +29,7 @@ import torch
 from casmi.config import apply_overrides
 from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static, use_expandable_segments
 from casmi.forward.score import forward_scores
+from casmi.holdout import require_kept_from
 from casmi.inverse.data import InverseShape
 from casmi.inverse.model import InverseConfig, InverseModel
 from casmi.inverse.train import (
@@ -39,7 +40,9 @@ from casmi.inverse.train import (
     MoleculeData,
     candidate_smiles,
     isomer_candidates,
+    kept_from,
     rank_true,
+    trained_negatives,
     validation_spectra,
 )
 from casmi.spectra import SpectrumStore
@@ -74,8 +77,6 @@ def main() -> None:
     use_expandable_segments()
     device = torch.device("cuda")
 
-    fwd_cfg = torch.load(args.forward, map_location="cpu", weights_only=False)["config"]
-    assert fwd_cfg["splits"] == args.splits, f"the forward model was trained on {fwd_cfg['splits']}, not {args.splits}"
     splits = ROOT / args.splits
     held_out = np.load(splits / "train_excluded_mols.npy")
     spectra = SpectrumStore()
@@ -85,11 +86,16 @@ def main() -> None:
     if args.inverse is not None:
         apply_overrides(inv_cfg, json.loads((args.inverse.parent / "config.json").read_text()), ignore_unknown=True)
     assert inv_cfg.splits == args.splits
+    binding = kept_from(inv_cfg, selection=False)
+    # Evaluated, not trained from: how their weights were picked is not inherited.
+    require_kept_from(args.forward, torch.load(args.forward, map_location="cpu", weights_only=False), binding,
+                      args.splits, legacy_negatives=None, selection=False)
     val = validation_spectra(spectra, mols, inv_cfg)
 
     if args.inverse is not None:
         state = torch.load(args.inverse, map_location=device, weights_only=False)
-        assert state["config"]["splits"] == args.splits
+        require_kept_from(args.inverse, state, binding, args.splits,
+                          legacy_negatives=trained_negatives(args.inverse, state["config"]), selection=False)
         model = InverseModel(InverseConfig(**state["config"]["model"])).to(device)
         model.load_state_dict(state["model"])
         run_cfg = json.loads((args.inverse.parent / "config.json").read_text())

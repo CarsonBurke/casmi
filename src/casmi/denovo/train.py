@@ -4,6 +4,16 @@ The frozen recipe samples three corpus-equivalent epochs. Twenty-five minute
 sessions advance that same schedule; they never restart the learning-rate curve.
 Validation uses one actual spectrum per development identity. Only that teacher
 loss selects weights; clean-embedding greedy reconstruction is diagnostic.
+
+Selection is blind to relatives: `evaluate` passes none, and only each identity's
+first acquisition, while training retrieves four (with dropout) and production
+generation uses them. A model that gains through its relatives can be selected late
+or not at all, and acquisition order moves the selected point. This is the frozen v13
+protocol (docs/history/v13-generator-plan.md), kept so that the paused run resumes on
+one criterion. Relative-aware selection needs a declared development retrieval (which
+corpus, novelty caps, identity rejection) and all-acquisition, equal-identity
+reporting; `casmi.denovo.dev_generation`, which the 2026-10-12 update makes the basis
+of future choices, also runs without relatives.
 """
 from __future__ import annotations
 

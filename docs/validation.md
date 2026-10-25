@@ -16,10 +16,28 @@ Historical settings/calibration are in [ABLATIONS.md](../ABLATIONS.md#validation
 Simulation, conditional ranking and deployment MRR can disagree. Report conditional and all-query
 results separately; use common-supported subsets only as diagnostics.
 
+Reciprocal rank of a tied truth: the canonical definition is its expectation over tie orders
+(`casmi.metric.expected_rr`, what a submission scores; the posterior judge and LB calibration have always
+used it). Midrank RR (`casmi.eval.report`, `ties="midrank"`, still the default) understates it (two-way
+top tie .667 vs .75); offline headlines recorded through 2026-10-24 and frozen gates (W2 `gate.py`) use it
+and keep it. Name the definition next to every new number; `casmi.rank` prints both.
+
 ## Holdouts
 
 - Split measured supervision by metric-equivalent identity; audit initializers, auxiliary training,
   acquisition mirrors and conflicting labels. Declare development and outer selection explicitly.
+- Pretraining, forward and inverse checkpoints carry a split binding (`casmi.holdout`: split-file hashes,
+  held-out and query metric keys, negative exclusions, the development queries that picked the weights);
+  `init_tower` refuses an initialiser kept from other data or picked on development queries other than the
+  run's (the FCP manifest's development queries are eval queries). Negatives and selection compare by
+  equality: an initialiser under a stricter exclusion manifest is refused too. Inverse `evaluate` and
+  `casmi.studies.fwd_isomer` check the same, except selection; forward and inverse resume require the run's
+  binding. Checkpoints before 2026-10-24 record only their split path (and ranking manifest, read as it is
+  now), which is all that is checked. The candidate scorers
+  (`casmi.{forward,inverse}.score`) do not check: fold pipelines score whole pools with models that trained
+  on some queries and drop those downstream (`data/tmp/npfold/pipeline.sh`), so the consumer owns that subset.
+- Generator (v13) checkpoint selection uses no relatives and one acquisition per identity, unlike
+  training and production generation (`casmi.denovo.train`); a relative-aware gain can go unselected.
 - C1 may retain independent reference acquisitions. C2 may retain unlabeled database structure.
   C3 excludes truth/equivalents and unrealistic regeneration routes from the declared universe.
 - For transferable-chemistry claims, exclude held-out identities from completion/fragment priors too.
