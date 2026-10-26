@@ -6352,6 +6352,11 @@ binding checks at initialiser, evaluation and resume, physical-step forward sche
   - Next is a frozen paired positive control (`fidelity_20261026/DESIGN.md`): 24 NPLIB1 test spectra, uncapped vs capped, same seeds. It passes if uncapped top-10 ≥ 2/24; the paper reports 15.44 %.
   - Only on a pass does an uncapped rerun of the decision set follow, under the same thresholds.
   - Red-team blocker fixed before submission: truth keys are now `metric_key`, as the scorer uses (1/24 differed from the raw InChIKey14). Also still open: until 2026-03 upstream added the boolean padding mask to the attention logits, so batch-1 inference is not the training-era encoder computation even with identical inputs. Submitted as MLQ 15026 (~45 GPU-min); nothing is chained after it.
+  - **Positive control result: PASS, cap effect not shown** (`fidelity_20261026/RESULT.md`).
+    - Uncapped top-10 3/24 (paper 15.44 %; 90 % CI 3.5–29 %), with 1 top-1. Capped scored the same 3 queries at ranks 1/1, 4/3, 10/10, although 19/24 trees were clipped.
+    - Valid samples ~60/100 in both arms, close to W1-absent pub's 0.56.
+    - So the runtime reproduces released DiffMS within this resolution. On in-distribution spectra the cap loses little (inferred, n = 24).
+    - The direct test, the decision set uncapped with the same thresholds, is `w1absent/AMENDMENT_4.md`, MLQ 15038, prediction LOW VALUE (P ~.8). 31.7 min wall.
   - A3 release (`data/tmp/a3_artifact_20261025/RELEASE_ASSESSMENT_20261026.md`): A3 has never been submitted. 14787 stays held. Remaining cost is ~20–30 CPU-min plus 15–60 GPU-min. A fail-closed parity patch has been proposed but not applied, because 14788 runs the swallowing checks by path.
   - No fair v13 comparison exists either way: v13 uses 4096 draws + a 512 beam with context, against 100 context-free draws.
 
