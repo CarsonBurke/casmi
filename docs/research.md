@@ -30,12 +30,16 @@ RR is approximately unchanged; the label-oracle best acquisition still exposes u
 selector headroom. Exact grouped native export passed; earlier singleton-path numerical failure
 remains closed. [Result](../data/tmp/gpu_recovery_20261026/RESULT.md). No general acquisition-model
 or full-chain conclusion follows.
-October 26 (c): a distinct selected-checkpoint diagnostic is queued as MLQ15089: archived forward
-fragment-attention v3_set versus v2 on all125,684 saved pairs, including2,130 A3-lost far pairs.
-Historical likelihood tie did not measure this contrast; it is not the killed inverse alternatives.
-The reviewed full assay has a15-minute cap, zero featurization rebuild, conservative missing bounds
-and a fresh-control gate. No new training, A3 release, DiffMS run or automatic stage2 follows.
-[Protocol and current receipt](history/forward-fragment-assay-2026-10-26.md).
+October 26 (c): the selected forward-v3_set versus v2 pair assay is closed at its numerical
+prerequisite, not scientifically rejected. Startup15089 failed beforemodel; replacement15094
+completed the full127,271-row v2control in51.602s, then23/2,130 pair decisions differed fromcached
+(1.0798%>1.0% gate). v3_set neverran; no tolerance relaxation/retry. Totallease60.580s, no cache
+rebuild. Source bytes match; batch/compiled-BF16 dependence is plausible, not localized.
+The useful bounded alternative census found12.76M mined rows (10.76M eligible-owner sameformula
+beforekey exclusions), source/negative-exclusion gaps and no existing forwarddiscriminative trainer.
+The stronger next direction is a source-qualified real-hard-negative objective with likelihood
+anchor, not more unqualified scoring or unchanged simulations. This does not exhaust forward
+architecture or acquisition information. [Actual receipts and next implementation gate](history/forward-fragment-assay-2026-10-26.md).
 Deadline 2026-12-14; nothing has been submitted since W1 (0.484) on October 8.
 
 ## Consolidated ownership and source locations, October 16
