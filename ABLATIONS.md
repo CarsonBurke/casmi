@@ -6344,6 +6344,16 @@ binding checks at initialiser, evaluation and resume, physical-step forward sche
 - Full pub set: 1 top-10 hit out of 30, and its truth is in DiffMS's own NPLIB1 and MSG training data (memorisation, inferred). e180 0/32.
 - Six parts took about 52 GPU-min. The red-team found no blocker; the MSG constants' positive control was marginal, so that probe is uninformative.
 - Action: deprioritise allowed-data DiffMS retraining; no further blocks. The earlier block16 diagnostic (12/16 supported, MRR@25 .0625 vs W1 .3552, its single W1-absent query not rescued) also stopped there by its prospective rule.
+- **Correction (independent audit, same day): this applies to the capped sampler only, and the action is suspended.**
+  - The runtime used the pinned config's `max_peaks: 10`. Upstream added that cap in 247f1c2 (2026-10-21, for ScaledMIST). Paper-era configs had none, and the featurizer default is `None`.
+  - The cap clipped 54/63 runnable W1-absent trees. The training-era NPLIB1 test trees have a median of 42.5 peaks; the cap keeps 38 %.
+  - Our tree builder reproduces the export's training-era trees exactly (40/40; `fidelity_20261026/preproc_parity.json`).
+  - The instrument string is not a confound: the encoder runs with `embed_instrument=False`.
+  - Next is a frozen paired positive control (`fidelity_20261026/DESIGN.md`): 24 NPLIB1 test spectra, uncapped vs capped, same seeds. It passes if uncapped top-10 ≥ 2/24; the paper reports 15.44 %.
+  - Only on a pass does an uncapped rerun of the decision set follow, under the same thresholds.
+  - Red-team blocker fixed before submission: truth keys are now `metric_key`, as the scorer uses (1/24 differed from the raw InChIKey14). Also still open: until 2026-03 upstream added the boolean padding mask to the attention logits, so batch-1 inference is not the training-era encoder computation even with identical inputs. Submitted as MLQ 15026 (~45 GPU-min); nothing is chained after it.
+  - A3 release (`data/tmp/a3_artifact_20261025/RELEASE_ASSESSMENT_20261026.md`): A3 has never been submitted. 14787 stays held. Remaining cost is ~20–30 CPU-min plus 15–60 GPU-min. A fail-closed parity patch has been proposed but not applied, because 14788 runs the swallowing checks by path.
+  - No fair v13 comparison exists either way: v13 uses 4096 draws + a 512 beam with context, against 100 context-free draws.
 
 **Novelty-gated fusion of the inverse/forward scores into A3: CLOSE** (`data/tmp/gated_fusion_20261025/REPORT.md`, CPU on cached tables).
 - Preregistered cross-fitted gated arm: −.0055 [−.0152, +.0012]; gated − ungated −.0047. One query (252) alone accounts for −.0054.
