@@ -23,6 +23,19 @@ October 24 (b): the judge's absolute bars are honest composition-only uncertaint
 October 24 (c): the saved A3-vs-C artifacts verify (manifest hashes, exact bag and judge recomputation, one shared fold map); the ranker complement gate is inconclusive (separable, AUC .657, but switching loses −.018), so combining existing forward evidence is closed and the forward lead needs new evidence on hard same-formula rivals; folds are now persisted query identities and ranked outputs and fit caches carry content receipts ([ABLATIONS](../ABLATIONS.md#october24-c-saved-artifact-provenance-verified-ranker-complement-gate-inconclusive-identity-folds-and-receipts-cached-short-cpu-only)).
 October 25: the stage-2 ordering failures follow truth novelty (max Tanimoto to training structures) acting through the inverse model, not spectral information. On novel C2/C3 truths (.466 of weight, 46 % of loss) the forward model holds but the inverse halves. A3 stays the release track. The research bet is inverse generalisation to novel chemistry: simulated-spectra pretraining then the mined8x recipe, with a preregistered stage-2 swap (MLQ 14933–14938). Candidate repair from A3's top 25 is the next GPU candidate, and DiffMS executes inside its isolated packet ([ABLATIONS](../ABLATIONS.md#october25-stage-2-failures-follow-truth-novelty-through-the-inverse-novelty-inverse-study-queued-diffms-constants-and-contracts-cached-cpu-no-model-run-yet); live handoff `data/tmp/research_lead_20261025/HANDOFF.md`).
 October 26: the inverse-novelty bet is killed as specified. Simulated-spectra pretraining made the standalone inverse better on novel truths (pub novel +.040 same-formula RR), but A3's stage 2 did not pass it through (novel contribution −.0097, headline −.0090), most likely because the simulator already reaches stage 2 through the forward features. Released DiffMS put 0 of 26 W1-absent pub decision-set truths into its candidates (low value; retraining deprioritised), and novelty-gated fusion is closed. A3 stays the release track. Next is the candidate-repair round through Stage A only, under the pre-data amendment RA1, whose Stage A reference averages A3's fit 0 over matched LightGBM row-seed refits (the seed-0 fit drew high among full reseeds) ([ABLATIONS](../ABLATIONS.md#october26-novelty-through-inverse-killed-at-stage-2-diffms-w1-absent-low-value-gated-fusion-closed-mlq-measured)).
+October 26 (b): metadata-conditioned forward acquisition weighting was executed on the full saved
+pair population. Cross-fitted C2/C3 far-tail reduction is only 1.305–1.324%, paired 90% envelope
+−0.481% to +3.052%, below the frozen 10%/positive-lower-bound gate: stop this recipe. Sampled-list
+RR is approximately unchanged; the label-oracle best acquisition still exposes unimplemented
+selector headroom. Exact grouped native export passed; earlier singleton-path numerical failure
+remains closed. [Result](../data/tmp/gpu_recovery_20261026/RESULT.md). No general acquisition-model
+or full-chain conclusion follows.
+October 26 (c): a distinct selected-checkpoint diagnostic is queued as MLQ15089: archived forward
+fragment-attention v3_set versus v2 on all125,684 saved pairs, including2,130 A3-lost far pairs.
+Historical likelihood tie did not measure this contrast; it is not the killed inverse alternatives.
+The reviewed full assay has a15-minute cap, zero featurization rebuild, conservative missing bounds
+and a fresh-control gate. No new training, A3 release, DiffMS run or automatic stage2 follows.
+[Protocol and current receipt](history/forward-fragment-assay-2026-10-26.md).
 Deadline 2026-12-14; nothing has been submitted since W1 (0.484) on October 8.
 
 ## Consolidated ownership and source locations, October 16
