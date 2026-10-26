@@ -6357,6 +6357,11 @@ binding checks at initialiser, evaluation and resume, physical-step forward sche
     - Valid samples ~60/100 in both arms, close to W1-absent pub's 0.56.
     - So the runtime reproduces released DiffMS within this resolution. On in-distribution spectra the cap loses little (inferred, n = 24).
     - The direct test, the decision set uncapped with the same thresholds, is `w1absent/AMENDMENT_4.md`, MLQ 15038, prediction LOW VALUE (P ~.8). 31.7 min wall.
+  - **AMENDMENT_4 result (MLQ 15038, 39.7 min): LOW VALUE uncapped.**
+    - 0/26 top-10 and 0 any-of-100. Valid .55, exact-formula .17.
+    - All 8 cap-unclipped queries reproduced their capped samples bit for bit; uncapped − capped is 0.
+    - The capped-only qualifier is lifted. The verdict holds for released DiffMS at 100 draws, and deprioritising allowed-data DiffMS retraining is reinstated.
+    - Open: larger budgets, the pre-2026-03 attention mask.
   - A3 release (`data/tmp/a3_artifact_20261025/RELEASE_ASSESSMENT_20261026.md`): A3 has never been submitted. 14787 stays held. Remaining cost is ~20–30 CPU-min plus 15–60 GPU-min. A fail-closed parity patch has been proposed but not applied, because 14788 runs the swallowing checks by path.
   - No fair v13 comparison exists either way: v13 uses 4096 draws + a 512 beam with context, against 100 context-free draws.
 
