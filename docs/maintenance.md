@@ -128,3 +128,24 @@ Next ownership: the contract files are released to shared ownership. The release
 held until its exact frozen recipe/cost and mandatory parity gates are
 reviewed, then deliberately restage compatible assets before adopting the new kernel. Maintenance
 performed no release fit, Kaggle upload, full inference rehearsal or model-quality experiment.
+
+## RA2 wiring selftest correction (October 26)
+
+Failed MLQ 15039 checked every historical judge comparison against zero. Its declared predictions are
+A3/A3p/R/PC and reference A3p: only A3/R/PC are the paired zero controls. The 14 historical comparisons
+retain their actual values. Tracked runner `casmi.studies.repair_selftest` (`f5a1007`) checks that scope,
+all five offline contrasts in both subsets/tie definitions, exact query coverage and finite per-query
+plain/cleared gate wiring. It requires fresh owned workspaces for writes and preserves the original
+hash-bound runner and failed evidence. Independent review and 36 synthetic unit checks passed.
+
+MLQ 15090 passed in 34.792 seconds wall: read-only validation of retained same-mode outputs, then the
+previously unexecuted swap control using stored A3/C bags and the original 2000-draw judge. Both cover
+2750 queries. The original evidence hashes and all 244 frozen inputs still verify. No fit, GPU scoring,
+bag/harness continuation, held-job retry or scientific readout change occurred. Swap's `R` is stored A3,
+not the repair treatment; its decision text is a control artifact, not a repair adoption verdict.
+
+Evidence: `data/tmp/repair_top_20261025/scratch/ra2_assertion_scope_20261026/` contains the assertion-scope
+record, pinned runner/plan, preserved-evidence hashes, terminal job, phase logs and `result.json`.
+Aggregate CPU time was not measured. Peak cgroup memory was approximately 8.98 GiB, inferred from the
+legacy logger's quantized `9.19G`: that formatter uses 1000 MiB per printed G. The plan's copied `_GiB`
+labels were therefore incorrect; `result.json` corrects them while retaining the original plan unchanged.
