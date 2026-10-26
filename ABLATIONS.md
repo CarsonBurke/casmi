@@ -6321,3 +6321,39 @@ So the inverse, not the evidence, fails on novel chemistry.
 
 **Contracts.** Committed 6c42e85 (expected-tie RR canonical, tie definitions named) and 94ff34d (checkpoint split binding,
 binding checks at initialiser, evaluation and resume, physical-step forward schedules). CPU suite 1517 passed, 61 skipped.
+
+### October26: novelty-through-inverse KILLED at stage 2; DiffMS W1-absent low value; gated fusion closed (MLQ, measured)
+
+**Novelty inverse (sim-only pretrain → mined8x fine-tune, ARM): KILL by K1** (`data/tmp/novelty_inverse_20261025/RESULT.md`).
+- Stage-2 novel np+pub contribution P, ARM − A3r (control inverse rescored, same rows, folds and seeds) = −.0097 [−.0246, +.0034]. K1 needs P > +.003.
+- Headline −.0090 [−.0230, +.0045]; judge −.008 (P(>0) .11). np C2 did not fall (K2 not fired). The prediction was P +.004 [80 %: −.004, +.013].
+- The standalone inverse did improve on novel truths, as predicted. Across all same-formula rows: np+pub novel +.027 [−.006, +.058], pub novel +.040 [+.011, +.069]. Stage 2 did not pass it through:
+  - pub novel −.026 (contribution −.012); pub C2 −.030 [−.061, −.003].
+  - pub C2 unweighted is +.003, with 140 queries up and 114 down, so the weighted loss sits in a few heavy queries.
+- Reading (inference): the simulator already reaches stage 2 through FWD_U and READOUT, so a sim-derived inverse gain is largely redundant there.
+- Shortlist selection sensitivity: best.pt +.036, last.pt −.015.
+- Reproducibility of the reference: s2_bag's internal mean-of-8 headline for A3r vs A3's stored bag is .5679 vs .5649, about .003. That is well inside the .013 gap to the K1 line.
+- Recovery and execution:
+  - Fine-tune 14934 was lost to an mlqd restart (21:34:08 UTC); it was rerun once from the completed pretraining checkpoint.
+  - Stage B was split into bounded MLQ CPU jobs (readouts; one bag per job; judge + stage 2 + decision). Measured peaks: bags 17.3 and 18.0 GB, judge 7.4 GB, stage-2 readout 5.9 GB.
+  - GPU: 27 + 31 + 15 min. The ctl' reproduction arm was not run; it is only needed for CONTINUE.
+- The refreshed-mining follow-up does not run.
+
+**DiffMS (released, data-advantaged, quarantined) on a preregistered W1-absent sample: LOW VALUE** (`data/tmp/diffms_compare_20261024/w1absent/RESULT.md`).
+- Decision set (pub truths not in NPLIB1 train/val): 0 top-10 and 0 any-of-100 hits, 0/26 preregistered (24 runnable plus 2 charged precursors counted as unsupported, AMENDMENT_3). The 90 % upper bound is .109.
+- Full pub set: 1 top-10 hit out of 30, and its truth is in DiffMS's own NPLIB1 and MSG training data (memorisation, inferred). e180 0/32.
+- Six parts took about 52 GPU-min. The red-team found no blocker; the MSG constants' positive control was marginal, so that probe is uninformative.
+- Action: deprioritise allowed-data DiffMS retraining; no further blocks. The earlier block16 diagnostic (12/16 supported, MRR@25 .0625 vs W1 .3552, its single W1-absent query not rescued) also stopped there by its prospective rule.
+
+**Novelty-gated fusion of the inverse/forward scores into A3: CLOSE** (`data/tmp/gated_fusion_20261025/REPORT.md`, CPU on cached tables).
+- Preregistered cross-fitted gated arm: −.0055 [−.0152, +.0012]; gated − ungated −.0047. One query (252) alone accounts for −.0054.
+- The query-novelty proxy works (AUC .86), but in-sample no gate gains more than +.0009, label-oracle gates included.
+- Exploratory, not decision-bearing: a slightly larger joint_mean weight moves more queries up than any of 30 within-query permutations. On the headline, though, 2 of 30 permutations reach it, so it is not distinguishable from selection.
+
+**Repair round (`data/tmp/repair_top_20261025`): pre-data amendment RA1** (`amendment_RA1.json`).
+- A3's fit 0 refit with all LightGBM row seeds changed (1–3) scored .5538 / .5527 / .5587, against .5624 for the stored seed-0 fit, so the seed-0 reference looked about .0055 high.
+- The red-team then found that R's fit 0 is not a fully fresh draw. Every fit passes seed 0, and the feature_fraction subset stream derived from it is independent of the data (checked on LightGBM 4.7.0 toys), so R shares A3 fit 0's feature subsets. Only the row-indexed draws are fresh for R.
+- Stage A's reference is therefore the mean of A3's stored fit 0 and three matched refits that change only bagging_seed and data_random_seed. That reference was fixed before those refits ran. Thresholds are unchanged, and the full-reseed and seed-0 contrasts are reported as descriptive.
+- The bag contrast is specified as per-fit seeds k in both arms (reference A3'); it is implemented and reviewed only if Stage A continues.
+- Every job re-verifies 236 hashed inputs when it starts and waits for host memory headroom before large scopes.
+- Submitted 03:24 UTC as 01–05 (MLQ 15013–15017) plus the matched control 15018, then Stage A (15019) after both. Nothing after Stage A is queued.
