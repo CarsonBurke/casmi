@@ -40,6 +40,20 @@ beforekey exclusions), source/negative-exclusion gaps and no existing forwarddis
 The stronger next direction is a source-qualified real-hard-negative objective with likelihood
 anchor, not more unqualified scoring or unchanged simulations. This does not exhaust forward
 architecture or acquisition information. [Actual receipts and next implementation gate](history/forward-fragment-assay-2026-10-26.md).
+October 26 (d): numerical instrument 15119 completed in 26.389 s and falsifies identical-buffer
+replay determinism: one boundary pair changes winner on replay alone. Padding-associated variation
+is larger but does not isolate the historical 15094 cause. Its original 1% gate stays failed;
+v3_set is untested. Main now has a reviewed original-row/exclusion auditor (`a2939ba`):
+843 original-spelling negatives/19 owners, 692 eligible acquisitions, 13 adversarial tests; only
+162 canonical spellings have separate witnesses. Defer negative training: the qualified slice is
+mass-biased and the truth beats all 135 cached real-corpus rivals, with no primary hard-loss overlap.
+Neither universal rival uselessness nor training benefit follows. Resolve the compiled numerical
+contract first; strict deterministic native CUDA reductions are being qualified as a distinct
+instrument (reviewed job 15124 queued, 180 s cap). Follow-through source census found only six
+near pairs among 128 prospectively selected owners, all Enveda-180; no near-training bet follows.
+A raw-ID/positional-index bug was corrected before model use without changing owner selection;
+the intended CPU read budget was exceeded and recorded. No new-panel neural readiness.
+[Measurements, exact examples and next decision](history/forward-numerical-contract-2026-10-26.md).
 Deadline 2026-12-14; nothing has been submitted since W1 (0.484) on October 8.
 
 ## Consolidated ownership and source locations, October 16
