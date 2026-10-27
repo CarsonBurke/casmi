@@ -140,10 +140,18 @@ review caught artifact, generation, spectrum, runtime and actual-import-route bi
 all are fixed in prepared source. It must reproduce the original3620-spectrum witness before
 model use, including intensities/CE/metadata, rather than infer history from matching costs.
 [Runner and adversarial scientific review](history/forward-primary-runner-readiness-2026-10-27.json).
-No native v3 outcome exists. Full primary execution remains blocked until actual complete cost,
-source closure and a credible resource budget cover both first qualifications, both full arm
-passes, repeat controls and bounded worker memory. The unchanged .55pairwin/+.03equal-query gates
-screen a rare large nomination effect; their failure would not refute attention or modest gains.
+No native v3 outcome exists yet. Independently reviewed one-attempt scientific qualification15225
+is submitted atnormalpriority/shared1,660sTOTALcap includingstartup,645sINT/650sunconditional
+group-hardstop/655scleanup. Prospective source estimate147–615s (point310), not measuredv3latency;
+12GiBobservedCPU/8GiBownedstorage includingprivatecoldcaches/TMPDIR. Actual8GiBfree disk,
+22GiBfree GPU, original3620spectrumwitness andnativeFX/source/numerical admissions remain
+fail-closed withinlease. All6nativeoutputs (includinglog_item) arechecked; expected rawsavedoutputs
+plusinputs5.014GB,52modelcallsupper/40savedreplaydictionaries. All15cachecolumns havecurrent
+stability checks; no historicalgraph-byte orpermission inference. [Exact frozen source, budget,
+independent reviews and submission](history/forward-primary-qualified-launch-2026-10-27.json).
+The unchanged .55pairwin/+.03equal-query gates screen a rare large nomination effect; failure would
+not refute attention ormodestgains. Technical/cap failure isUNASSESSED; no retry/caprenewal or
+automaticStage2. This is separate from the A13/A3 Kaggle status request.
 October 27 live Kaggle check: no later A13/A3/v13 entry is listed. W1ref56972319 remains the
 best recorded public score0.484; the latest entry is W0ref56972386,0.074, bothOctober8.
 A13 has no verified identity in the canonical records searched; do not equate it with A3 or v13.
