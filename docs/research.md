@@ -106,6 +106,17 @@ strictly loads140/166META tensors, with zero/two fragment blocks, and native v3 
 unmeasured. Default scatter and frag_layers0 remain the control. A cache-aware compiler-source
 observer and a prospective primary-futility/final-secondary recipe are being prepared; neither
 qualifies the experimental dense backend nor grants quality/training adoption.
+Actual bounded CPU source derivation is complete: all2130primary pairs/281queries map to2411
+original candidate rows and618physical acquisition occurrences (13,123,584cold-page-charged bytes,
+0.332sconsumer/0.373schild,231.9MBpeakRSS). No cache/model read or identity/spelling rewrite.
+[Source/protocol/producer receipts](history/forward-primary-source-rows-2026-10-27.json).
+A separate own-fixture check falsified practical metadata-only cost certification:42*U*peaks gives
+68,354,664edges versus23470actual;43/69singleunits exceed268160capacity. The upper bound is valid
+but too loose on that fixture. [Measurement](history/forward-edge-metadata-bound-2026-10-27.json).
+Do not launch the known-unhelpful metadata census. A pinned ion-envelope bound is being prepared
+using exactcachedformula_mass and ALLrawpeaks (chemical validity/precursor masks dropped as a
+superset), within the same496MiBremaining/512MiBtotal prospective allocation. No payload/census
+read or new neural run is implied; fixed scientific denominators/endpoints remain unchanged.
 Deadline 2026-12-14; nothing has been submitted since W1 (0.484) on October 8.
 
 ## Consolidated ownership and source locations, October 16
