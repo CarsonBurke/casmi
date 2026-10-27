@@ -63,22 +63,43 @@ class _GuardedStaticForward:
         return self._compiled(batch)
 
 
-def compile_static(model: torch.nn.Module, mode: str = "default", *, fullgraph: bool = False):
+def compile_static(model: torch.nn.Module, mode: str = "default", *, fullgraph: bool = False,
+                   graph_observer: Callable | None = None):
     """Compile static tensor computation, retaining host admission outside tracing.
 
     Models without the explicit hook retain the previous default route. Fullgraph
     admission is available only for an opted-in tensor body, never by skipping a
-    safety guard while Dynamo is compiling.
+    safety guard while Dynamo is compiling. An optional study observer receives
+    each Dynamo FX graph before the actual Inductor backend compiles it. It must
+    not mutate the graph or inputs; observing is not evidence of successful
+    execution. This route requires fullgraph and the default compilation mode.
     """
     if mode not in COMPILE_MODES:
         raise ValueError(f"compile mode {mode!r} is not one of {COMPILE_MODES}")
     parts = _static_forward_parts(model)
+    if graph_observer is not None:
+        if not callable(graph_observer):
+            raise TypeError("graph_observer must be callable")
+        if parts is None or not fullgraph or mode != "default":
+            raise ValueError("graph observation requires an admitted fullgraph body and default mode")
     if parts is None:
         if fullgraph:
             raise ValueError("fullgraph requires an explicit admitted tensor-body hook")
         return torch.compile(model, dynamic=False, mode=mode)
     tensor_forward, validate = parts
-    compiled = torch.compile(tensor_forward, dynamic=False, mode=mode, fullgraph=fullgraph)
+    compile_options = dict(dynamic=False, mode=mode, fullgraph=fullgraph)
+    if graph_observer is not None:
+        # Delegate to the same Torch Inductor wrapper used by torch.compile's
+        # default backend, including its configuration handling. This internal
+        # API is intentionally source-pinned by any study that uses the observer.
+        inductor = torch._TorchCompileInductorWrapper(mode, None, dynamic=False)
+
+        def observed_inductor(graph, example_inputs):
+            graph_observer(graph, example_inputs)
+            return inductor(graph, example_inputs)
+
+        compile_options['backend'] = observed_inductor
+    compiled = torch.compile(tensor_forward, **compile_options)
     return _GuardedStaticForward(compiled, validate)
 
 

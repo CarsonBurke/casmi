@@ -319,6 +319,71 @@ def test_generic_compile_default_route_and_malformed_hooks_fail_closed(monkeypat
         cuda_graph.compile_static(invalid, fullgraph=True)
 
 
+def test_graph_observer_delegates_actual_inductor_and_retains_host_checks(monkeypatch):
+    from casmi import cuda_graph
+    events = []
+    toy = TinyAdmissionHook()
+    graph, inputs = object(), [object()]
+
+    def make_inductor(mode, options, dynamic):
+        assert (mode, options, dynamic) == ('default', None, False)
+
+        def inductor(received_graph, received_inputs):
+            assert received_graph is graph and received_inputs is inputs
+            events.append('inductor')
+            return lambda batch: batch
+        return inductor
+
+    def compile_mock(target, **kwargs):
+        assert target.__self__ is toy and target.__name__ == 'tensor_body'
+        assert kwargs['fullgraph'] is True and kwargs['dynamic'] is False
+        return kwargs['backend'](graph, inputs)
+
+    def observer(received_graph, received_inputs):
+        assert received_graph is graph and received_inputs is inputs
+        events.append('observer')
+
+    monkeypatch.setattr(torch, '_TorchCompileInductorWrapper', make_inductor)
+    monkeypatch.setattr(torch, 'compile', compile_mock)
+    compiled = cuda_graph.compile_static(toy, fullgraph=True, graph_observer=observer)
+    assert events == ['observer', 'inductor']
+    batch = {'x': object()}
+    with torch.no_grad():
+        assert compiled(batch) is batch
+        toy.allowed = False
+        with pytest.raises(RuntimeError, match='admission refused'):
+            compiled(batch)
+    assert len(toy.checks) == 2
+
+    events.clear()
+
+    def refuse(graph, inputs):
+        raise RuntimeError('FX provenance failed')
+
+    with pytest.raises(RuntimeError, match='FX provenance failed'):
+        cuda_graph.compile_static(toy, fullgraph=True, graph_observer=refuse)
+    assert events == []  # no lowering after observer failure
+
+
+def test_graph_observer_rejects_unsupported_admission_before_compile(monkeypatch):
+    from casmi import cuda_graph
+
+    def never_compile(*args, **kwargs):
+        raise AssertionError('unsupported observer route reached compiler')
+
+    monkeypatch.setattr(torch, 'compile', never_compile)
+    toy = TinyAdmissionHook()
+    with pytest.raises(TypeError, match='callable'):
+        cuda_graph.compile_static(toy, fullgraph=True, graph_observer=True)
+    for model, options in (
+        (toy, {}),
+        (toy, {'mode': 'max-autotune-no-cudagraphs', 'fullgraph': True}),
+        (lambda x: x, {'fullgraph': True}),
+    ):
+        with pytest.raises(ValueError, match='graph observation requires'):
+            cuda_graph.compile_static(model, graph_observer=lambda *a: None, **options)
+
+
 def test_public_replay_validates_fresh_policy_before_every_mock_replay(monkeypatch):
     from casmi.cuda_graph import GraphedForward, GraphedStep
     toy = TinyAdmissionHook()

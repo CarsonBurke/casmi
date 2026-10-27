@@ -117,6 +117,19 @@ Do not launch the known-unhelpful metadata census. A pinned ion-envelope bound i
 using exactcachedformula_mass and ALLrawpeaks (chemical validity/precursor masks dropped as a
 superset), within the same496MiBremaining/512MiBtotal prospective allocation. No payload/census
 read or new neural run is implied; fixed scientific denominators/endpoints remain unchanged.
+October 27 bounded-cost result: CPU job15181 failed its55s inner deadline while gathering formula
+masses:205,021,184cold-page-charged bytes,5372attempts/5371completions, one charged pending4KiB
+range. Snapshot verification, raw-m/z payload, ion counts and N bounds did not complete. Child55.633s,
+CPU4.789s and observedtree992.4MB support a wait-heavy bottleneck; fsync versus source-read cost
+is not identified. The original failure/cap stay unchanged. [Independent receipt](history/forward-primary-cost-failure-2026-10-27.json).
+Main now provides a reviewed readonly physical-spectrum subset and an optional fullgraph FX
+observer that delegates the actual default Inductor wrapper.58CPU/META/synthetic checks pass;
+no native v3 result follows. [Implementation/review evidence](history/forward-subset-fx-readiness-2026-10-27.json).
+The concrete next engineering test batches durable write-ahead read records without changing
+which source ranges are charged or permitting IO before the attempt barrier. It requires fresh
+fault-injection review before any new bounded census. The complete fresh-v2/v3 primary contrast
+remains blocked before model import until a complete source-bound cost certificate and resource
+estimate exist; saved partial metadata is not a certificate.
 Deadline 2026-12-14; nothing has been submitted since W1 (0.484) on October 8.
 
 ## Consolidated ownership and source locations, October 16
