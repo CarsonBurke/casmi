@@ -72,6 +72,17 @@ and training stay controls, 27 tests + native review pass. Reviewed job 15153 is
 180 s total cap. No shortcut or MRR adoption. v3_set needs explicit restoration of 26 trained tensors;
 strict META loading of v2 does not establish archive/main score parity.
 [Measured operator result and concrete neural protocol](history/forward-segmented-lse-2026-10-27.md).
+October 27 CPU continuation: the explicit v3 restoration is independently reviewed but **unapplied**
+while 15153 waits for its shared lease. Nine CPU/META tests pass: strict v2/v3 loading covers
+140/166 tensors, the active context matches archived source, and baseline resume accepts missing
+new defaults without accepting recipe changes. The [exact patch](history/forward-v3-restoration-2026-10-27.patch)
+and [producer/review receipts](history/forward-v3-restoration-2026-10-27.json) are preserved in Git.
+Next science remains a prospective fresh-v2/fresh-v3 selected-recipe contrast through one strict
+implementation, not an old cached-control retry or an attention-causality claim. It is **not launch-ready**:
+15094 saved no yielded batch count; main candidate ordering and recursive overflow splitting prevent
+pricing the new full panel from old timing. Restored-v3 native numerical/compilation admission is
+also missing. The 19-owner negative slice and six near pairs do not justify negative-loss training.
+Apply the reviewed source after 15153 terminates; qualify actual packing cost before proposing a full run.
 Deadline 2026-12-14; nothing has been submitted since W1 (0.484) on October 8.
 
 ## Consolidated ownership and source locations, October 16
