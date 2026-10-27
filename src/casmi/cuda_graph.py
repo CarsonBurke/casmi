@@ -32,11 +32,54 @@ def use_expandable_segments() -> None:
 COMPILE_MODES = ("default", "max-autotune-no-cudagraphs")
 
 
-def compile_static(model: torch.nn.Module, mode: str = "default"):
-    """The model compiled for one static batch shape, for capture by a GraphedStep."""
+def _static_forward_parts(model):
+    """Explicit opt-in protocol: tensor computation and fresh host admission."""
+    hook = getattr(model, "_static_forward", None)
+    if hook is None:
+        return None
+    parts = hook()
+    if not isinstance(parts, tuple) or len(parts) != 2 or not all(callable(p) for p in parts):
+        raise TypeError("_static_forward must provide (tensor callable, host validator)")
+    return parts
+
+
+def validate_static_forward(model, batch, *, amp_dtype=None):
+    """Fresh host checks, also required before each manually captured graph replay.
+
+    Declared AMP is used outside a graph's autocast context; direct compiled calls
+    omit it and validate their actual caller autocast. Private tensor bodies are
+    internal contracts, not independent public inference entrypoints.
+    """
+    parts = _static_forward_parts(model)
+    return None if parts is None else parts[1](batch, amp_dtype=amp_dtype)
+
+
+class _GuardedStaticForward:
+    def __init__(self, compiled, validate):
+        self._compiled, self._validate = compiled, validate
+
+    def __call__(self, batch):
+        self._validate(batch)  # every invocation, outside the traced tensor program
+        return self._compiled(batch)
+
+
+def compile_static(model: torch.nn.Module, mode: str = "default", *, fullgraph: bool = False):
+    """Compile static tensor computation, retaining host admission outside tracing.
+
+    Models without the explicit hook retain the previous default route. Fullgraph
+    admission is available only for an opted-in tensor body, never by skipping a
+    safety guard while Dynamo is compiling.
+    """
     if mode not in COMPILE_MODES:
         raise ValueError(f"compile mode {mode!r} is not one of {COMPILE_MODES}")
-    return torch.compile(model, dynamic=False, mode=mode)
+    parts = _static_forward_parts(model)
+    if parts is None:
+        if fullgraph:
+            raise ValueError("fullgraph requires an explicit admitted tensor-body hook")
+        return torch.compile(model, dynamic=False, mode=mode)
+    tensor_forward, validate = parts
+    compiled = torch.compile(tensor_forward, dynamic=False, mode=mode, fullgraph=fullgraph)
+    return _GuardedStaticForward(compiled, validate)
 
 
 def capture(fn, pool=None) -> torch.cuda.CUDAGraph:
@@ -141,6 +184,7 @@ class GraphedForward(GraphedStep):
         super().__init__(batch, warmup, pool, capture_ready=capture_ready)
         self.model, self.fwd, self.amp_dtype = model, fwd, amp_dtype
         self.out = None
+        self._captured_forward_policy = None
 
     def _body(self) -> None:
         with torch.autocast("cuda", dtype=self.amp_dtype, cache_enabled=False):
@@ -151,7 +195,14 @@ class GraphedForward(GraphedStep):
         training = self.model.training
         self.model.eval()
         try:
+            admission = validate_static_forward(self.model, self.batch.views, amp_dtype=self.amp_dtype)
+            policy = (admission, self.amp_dtype)
+            if (self.graph is not None and self._captured_forward_policy is not None
+                    and policy != self._captured_forward_policy):
+                raise RuntimeError("captured forward backend or AMP policy changed; create a fresh graph")
             super().__call__(buf)
+            if self.graph is not None and admission is not None:
+                self._captured_forward_policy = policy
         finally:
             self.model.train(training)
         return self.out

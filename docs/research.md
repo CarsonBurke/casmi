@@ -83,6 +83,12 @@ implementation, not an old cached-control retry or an attention-causality claim.
 pricing the new full panel from old timing. Restored-v3 native numerical/compilation admission is
 also missing. The 19-owner negative slice and six near pairs do not justify negative-loss training.
 Apply the reviewed source after 15153 terminates; qualify actual packing cost before proposing a full run.
+October 27 follow-through: **15153 failed**, after all three arms, at five Boolean host-check
+graph breaks; its three graph/two program counts were admissible. All15saved output dictionaries
+were byte-identical, but the apparent3.247x replay speed remains diagnostic. Lease55.492s. The
+new fix separates host admission from the unchanged tensor body and guards public replays too;
+no gate widening or old-packet retry. New fullgraph qualification retains all1920outputs and180s
+cap. [Failure, source repair and prospective decision](history/forward-host-admission-repair-2026-10-27.md).
 Deadline 2026-12-14; nothing has been submitted since W1 (0.484) on October 8.
 
 ## Consolidated ownership and source locations, October 16

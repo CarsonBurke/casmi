@@ -312,14 +312,40 @@ class ForwardModel(nn.Module):
         frag = self.frag_mlp[1:](h + multi_hot(batch["frag_cuts"][:, None], [self.cuts_emb.num_embeddings]).to(act) @ cuts_table)
         return frag, glob
 
-    def forward(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
-        """Per spectrum (padding included): log-likelihood `spec_ll` (0 for padding) and the explained
-        intensity fraction, for a batch laid out as BatchShape's fields."""
-        if self.pair_lse_backend != "scatter":
-            check_pair_lse_backend(self.pair_lse_backend)
+    def _validate_forward(self, batch, *, amp_dtype=None):
+        """Host admission on every direct/compiled invocation and public replay.
+
+        A replay validates its declared capture AMP policy outside autocast; a
+        direct invocation must actually be inside native BF16 autocast. The CPU
+        descriptor validation contract is enforced on each scoring host buffer.
+        """
+        backend = check_pair_lse_backend(self.pair_lse_backend)
+        if backend != "scatter":
             require_segment_inference(self.training, batch["pair_row"].device)
             if not all(k in batch for k in ("pair_segment_order", "pair_segment_lengths")):
                 raise ValueError("missing CPU-validated segment batch metadata")
+            if amp_dtype is None:
+                if not torch.is_autocast_enabled("cuda") or torch.get_autocast_dtype("cuda") != torch.bfloat16:
+                    raise RuntimeError("experimental segments require actual BF16 autocast")
+            elif amp_dtype != torch.bfloat16:
+                raise RuntimeError("experimental segments require declared BF16 graph AMP")
+        return backend
+
+    def _static_forward(self):
+        """Internal compilation protocol; public compile_static retains host checks."""
+        return self._forward_tensor, self._validate_forward
+
+    def forward(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        """Public direct entrypoint, including host admission before tensor execution."""
+        self._validate_forward(batch)
+        return self._forward_tensor(batch)
+
+    def _forward_tensor(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
+        """Internal tensor body: caller must use forward/compile_static/GraphedForward.
+
+        Host policy/hardware checks do not belong in this compiled/captured body.
+        This private method is not an independent public inference API.
+        """
         batch = {k: v.long() if k in INDEX_FIELDS else v for k, v in batch.items()}
         frag, glob = self.fragment_states(batch)
         cond = self.cond(batch["adduct_id"], batch["lib_id"], batch["domain_id"], batch["mode"], batch["ce"], batch["precursor_mz"])

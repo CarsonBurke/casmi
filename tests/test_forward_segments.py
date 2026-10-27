@@ -1,6 +1,10 @@
 """Opt-in pair LSE contracts; tiny CPU math/collation and META loading, no neural forwards."""
+import subprocess
+import sys
 from dataclasses import asdict, fields
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -211,3 +215,172 @@ def test_experimental_route_rejects_non_native_bf16_before_checkpoint(monkeypatc
     with pytest.raises(RuntimeError, match='native BF16'):
         score.load_model(None, torch.device('cuda'), pair_lse_backend='experimental_segments')
     assert called == [False]
+
+
+class TinyAdmissionHook:
+    """Compiler composition fixture: scalar math only, no CASMI neural forward."""
+    def __init__(self):
+        self.training = False
+        self.allowed = True
+        self.policy = 'tiny'
+        self.checks = []
+
+    def eval(self):
+        self.training = False
+
+    def train(self, training):
+        self.training = training
+
+    def validate(self, batch, *, amp_dtype=None):
+        # This native boolean-return API caused graph breaks when traced in15153.
+        warn_only = torch.is_deterministic_algorithms_warn_only_enabled()
+        self.checks.append((self.training, torch.is_grad_enabled(), amp_dtype, warn_only))
+        if not self.allowed or self.training or torch.is_grad_enabled() or warn_only:
+            raise RuntimeError('host admission refused')
+        return self.policy
+
+    def tensor_body(self, batch):
+        return {'x': batch['x'] + 1}
+
+    def _static_forward(self):
+        return self.tensor_body, self.validate
+
+
+def _exercise_isolated_tiny_compile():
+    from casmi import cuda_graph
+    original_compile = torch.compile
+    graphs = []
+    def backend(graph, example_inputs, **kwargs):
+        graphs.append(graph)
+        return graph.forward
+    targets = []
+    def compile_target(target, **kwargs):
+        targets.append((target, kwargs))
+        return original_compile(target, backend=backend, **kwargs)
+    before_breaks = dict(torch._dynamo.utils.counters['graph_break'])
+    toy = TinyAdmissionHook()
+    with patch.object(cuda_graph.torch, 'compile', compile_target):
+        compiled = cuda_graph.compile_static(toy, fullgraph=True)
+        assert targets[0][0].__self__ is toy and targets[0][0].__name__ == 'tensor_body'
+        assert targets[0][1]['fullgraph'] is True
+        with torch.no_grad():
+            assert compiled({'x': torch.tensor(1.)})['x'].item() == 2
+            assert compiled({'x': torch.tensor(1.)})['x'].item() == 2
+            toy.allowed = False
+            with pytest.raises(RuntimeError, match='admission refused'):
+                compiled({'x': torch.tensor(1.)})
+    assert len(toy.checks) == 3 and len(graphs) == 1
+    assert dict(torch._dynamo.utils.counters['graph_break']) == before_breaks
+    assert all('deterministic' not in str(node.target) and 'bf16_supported' not in str(node.target)
+               for node in graphs[0].graph.nodes)
+    assert not torch.cuda.is_initialized()
+
+
+def test_fullgraph_compiles_only_tiny_tensor_body_host_guard_fresh_every_call():
+    # Even a CPU custom Dynamo backend initialized a CUDA context in the first
+    # unisolated attempt. Never retry that route: hide CUDA before importing Torch
+    # in a fresh child and trap any attempted context initialization.
+    script = f"""
+import os
+os.environ['CUDA_VISIBLE_DEVICES'] = ''
+os.environ['OMP_NUM_THREADS'] = '4'
+import torch
+import importlib.util
+torch.set_num_threads(4)
+torch.set_num_interop_threads(1)
+def deny_cuda():
+    raise AssertionError('CPU compiler fixture attempted CUDA initialization')
+torch.cuda._lazy_init = deny_cuda
+spec = importlib.util.spec_from_file_location('isolated_segments_fixture', {str(Path(__file__).resolve())!r})
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+module._exercise_isolated_tiny_compile()
+assert not torch.cuda.is_initialized()
+print('isolated CPU compiler fixture passed without CUDA initialization')
+"""
+    result = subprocess.run([sys.executable, '-B', '-c', script], capture_output=True, text=True, timeout=30, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert 'passed without CUDA initialization' in result.stdout
+    assert not torch.cuda.is_initialized()
+
+
+def test_generic_compile_default_route_and_malformed_hooks_fail_closed(monkeypatch):
+    from casmi import cuda_graph
+    calls = []
+    def generic(batch):
+        return batch
+    monkeypatch.setattr(cuda_graph.torch, 'compile', lambda *a, **k: calls.append((a, k)) or 'compiled')
+    assert cuda_graph.compile_static(generic) == 'compiled'
+    assert calls == [((generic,), {'dynamic': False, 'mode': 'default'})]
+    with pytest.raises(ValueError, match='explicit admitted'):
+        cuda_graph.compile_static(generic, fullgraph=True)
+    invalid = SimpleNamespace(_static_forward=lambda: (generic, None))
+    with pytest.raises(TypeError, match='host validator'):
+        cuda_graph.compile_static(invalid, fullgraph=True)
+
+
+def test_public_replay_validates_fresh_policy_before_every_mock_replay(monkeypatch):
+    from casmi.cuda_graph import GraphedForward, GraphedStep
+    toy = TinyAdmissionHook()
+    toy.training = True  # GraphedForward deliberately evaluates, then restores this.
+    replay_count = []
+    class FakeGraph:
+        def replay(self):
+            replay_count.append(1)
+    def captured_call(self, buf):
+        if self.graph is None:
+            self.graph = FakeGraph()
+        self.graph.replay()
+    monkeypatch.setattr(GraphedStep, '__call__', captured_call)
+    forward = object.__new__(GraphedForward)
+    forward.model, forward.batch = toy, SimpleNamespace(views={'x': torch.tensor(0.)})
+    forward.amp_dtype, forward.out, forward.graph = torch.bfloat16, {'x': torch.tensor(1.)}, None
+    forward._captured_forward_policy = None
+    forward(None)
+    assert len(replay_count) == 1 and toy.training is True
+    assert toy.checks[-1][:3] == (False, False, torch.bfloat16)
+    toy.allowed = False
+    with pytest.raises(RuntimeError, match='admission refused'):
+        forward(None)
+    assert len(replay_count) == 1 and toy.training is True
+    toy.allowed = True
+    toy.policy = 'different-backend'
+    with pytest.raises(RuntimeError, match='policy changed'):
+        forward(None)
+    assert len(replay_count) == 1
+    toy.policy = 'tiny'
+    forward.amp_dtype = torch.float16
+    with pytest.raises(RuntimeError, match='policy changed'):
+        forward(None)
+    assert len(replay_count) == 1
+
+
+def test_experimental_host_guard_requires_actual_or_declared_bf16_no_neural_forward(monkeypatch):
+    monkeypatch.setattr(reductions, '_STRICT_STARTUP_ADMITTED', True)
+    monkeypatch.setattr(torch, 'are_deterministic_algorithms_enabled', lambda: True)
+    monkeypatch.setattr(torch, 'is_deterministic_algorithms_warn_only_enabled', lambda: False)
+    monkeypatch.setenv('CUBLAS_WORKSPACE_CONFIG', ':4096:8')
+    monkeypatch.setattr(torch.cuda, 'is_bf16_supported', lambda **k: True)
+    with torch.device('meta'):
+        model = ForwardModel(ForwardConfig(), pair_lse_backend='experimental_segments').eval()
+    # Host-policy metadata only. Neither the model's forward nor tensor body is called.
+    batch = {'pair_row': SimpleNamespace(device=torch.device('cuda')),
+             'pair_segment_order': None, 'pair_segment_lengths': None}
+    monkeypatch.setattr(torch, 'is_autocast_enabled', lambda *a: False)
+    with torch.no_grad(), pytest.raises(RuntimeError, match='actual BF16'):
+        model._validate_forward(batch)
+    with torch.no_grad():
+        assert model._validate_forward(batch, amp_dtype=torch.bfloat16) == 'experimental_segments'
+        with pytest.raises(RuntimeError, match='declared BF16'):
+            model._validate_forward(batch, amp_dtype=torch.float16)
+    monkeypatch.setattr(torch, 'is_autocast_enabled', lambda *a: True)
+    monkeypatch.setattr(torch, 'get_autocast_dtype', lambda *a: torch.bfloat16)
+    with torch.no_grad():
+        assert model._validate_forward(batch) == 'experimental_segments'
+        model.train()
+        with pytest.raises(RuntimeError, match='inference-only'):
+            model._validate_forward(batch)
+    model.eval()
+    with torch.enable_grad(), pytest.raises(RuntimeError, match='inference-only'):
+        model._validate_forward(batch)
+    assert not torch.cuda.is_initialized()
