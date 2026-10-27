@@ -125,11 +125,19 @@ is not identified. The original failure/cap stay unchanged. [Independent receipt
 Main now provides a reviewed readonly physical-spectrum subset and an optional fullgraph FX
 observer that delegates the actual default Inductor wrapper.58CPU/META/synthetic checks pass;
 no native v3 result follows. [Implementation/review evidence](history/forward-subset-fx-readiness-2026-10-27.json).
-The concrete next engineering test batches durable write-ahead read records without changing
-which source ranges are charged or permitting IO before the attempt barrier. It requires fresh
-fault-injection review before any new bounded census. The complete fresh-v2/v3 primary contrast
-remains blocked before model import until a complete source-bound cost certificate and resource
-estimate exist; saved partial metadata is not a certificate.
+The distinct batched write-ahead implementation is now independently reviewed and submitted as
+CPU-only15187, one normal shared lease/attempt, same55INT/58KILL/60souter cap and496MiBread/2GiB
+observed-memory gates.41composition/fault tests pass, including kill recovery and actual journal
+parser composition; original15181 remains failed. [Sealed source/launch/reviews](history/forward-batched-cost-readiness-2026-10-27.json).
+The executable fresh-v2/v3 primary runner has25independently reproduced stdlib fixtures. Initial
+review caught artifact, generation, spectrum, runtime and actual-import-route binding holes;
+all are fixed in prepared source. It must reproduce the original3620-spectrum witness before
+model use, including intensities/CE/metadata, rather than infer history from matching costs.
+[Runner and adversarial scientific review](history/forward-primary-runner-readiness-2026-10-27.json).
+No native v3 outcome exists. Full primary execution remains blocked until actual complete cost,
+source closure and a credible resource budget cover both first qualifications, both full arm
+passes, repeat controls and bounded worker memory. The unchanged .55pairwin/+.03equal-query gates
+screen a rare large nomination effect; their failure would not refute attention or modest gains.
 Deadline 2026-12-14; nothing has been submitted since W1 (0.484) on October 8.
 
 ## Consolidated ownership and source locations, October 16
