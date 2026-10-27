@@ -127,8 +127,14 @@ observer that delegates the actual default Inductor wrapper.58CPU/META/synthetic
 no native v3 result follows. [Implementation/review evidence](history/forward-subset-fx-readiness-2026-10-27.json).
 The distinct batched write-ahead implementation is now independently reviewed and submitted as
 CPU-only15187, one normal shared lease/attempt, same55INT/58KILL/60souter cap and496MiBread/2GiB
-observed-memory gates.41composition/fault tests pass, including kill recovery and actual journal
-parser composition; original15181 remains failed. [Sealed source/launch/reviews](history/forward-batched-cost-readiness-2026-10-27.json).
+observed-memory gates. It completed in27.740slease/26.982schild,214,016,000cold-pagebytes and
+973,799,424bytes observedtreeRSS. Independent audit reconciles all6790reads, source snapshots,
+four output hashes and recurrence:2<=N<=9 over2587orderedunits/5136spectrum occurrences.
+The4.5x bound range missed the <=2tightness forecast; it is not observed neural calls/runtime.
+[Actual conditional result](history/forward-batched-cost-result-2026-10-27.json).
+41composition/fault tests passed, including kill recovery and actual journal parser composition;
+original15181 remains failed. Prior incomplete versus current complete elapsed times are not a
+same-work speed benchmark or proof of the old fsync cause. [Sealed source/launch/reviews](history/forward-batched-cost-readiness-2026-10-27.json).
 The executable fresh-v2/v3 primary runner has25independently reproduced stdlib fixtures. Initial
 review caught artifact, generation, spectrum, runtime and actual-import-route binding holes;
 all are fixed in prepared source. It must reproduce the original3620-spectrum witness before
@@ -138,7 +144,21 @@ No native v3 outcome exists. Full primary execution remains blocked until actual
 source closure and a credible resource budget cover both first qualifications, both full arm
 passes, repeat controls and bounded worker memory. The unchanged .55pairwin/+.03equal-query gates
 screen a rare large nomination effect; their failure would not refute attention or modest gains.
-Deadline 2026-12-14; nothing has been submitted since W1 (0.484) on October 8.
+October 27 live Kaggle check: no later A13/A3/v13 entry is listed. W1ref56972319 remains the
+best recorded public score0.484; the latest entry is W0ref56972386,0.074, bothOctober8.
+A13 has no verified identity in the canonical records searched; do not equate it with A3 or v13.
+A3 means mined8x+env, whose production stage2boosters and overlay are absent;14787 isheld with
+zeroattempts and14788depends onit. Its intended notebook is absent from the accessible own list;
+directstatus isdenied/inaccessible, not proof of globalnonexistence. No A3 completed-inference,
+prediction-submission or scored receipt exists in the checked records. Credentialed list APIs work.
+The old proposed fail-closed release patch still has reproduced missing-reference/null and duplicate-key
+falsepasses, plus Pythonassert gates disabled under -O. The new unapplied corrective patch is now
+independently reviewed:11synthetic cases pass normally and under -O, patch applicability/shellchecks
+pass. It preserves witnessed all-null environment rows and reference-union extras. Actual booster
+foldcount/params/recipe/parity and production assets remain unqualified; held paths/jobs untouched.
+[Corrective source and review](history/a3-unapplied-release-gates-2026-10-27.json);
+[live Kaggle receipts](history/kaggle-a13-status-2026-10-27.json).
+Deadline 2026-12-14; no later scored entry than October8 is listed by the authenticated API.
 
 ## Consolidated ownership and source locations, October 16
 

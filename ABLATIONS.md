@@ -6600,3 +6600,19 @@ map consumer and optional DynamoFX observer before the actual default Inductor w
 58 targeted CPU/META/synthetic checks pass4.74s and Ruff passes. No actual model/data/cache run
 for those checks; dense-mapped synthetic Collator buffers match source bytes/acquisition order.
 [Exact source/reviews](docs/history/forward-subset-fx-readiness-2026-10-27.json).
+
+
+### October 27 UTC: batched cost prerequisite completed, conditional two-to-nine batch bound
+
+MLQ15187/12112 SUCCEEDED exit0:27.740s lease/26.982197s child,214,016,000cold-page bytes,
+973,799,424bytes observedtreeRSS. Independent audit reconciles all6790attempts/completions,
+source snapshots, four derived artifacts and recursive coverage of2587units/5136spectrum
+occurrences/618physical positions. Two prebatches have bounds[1,4]+[1,5], hence2<=N<=9.
+The4.5ratio missed the<=2tightness forecast; wall/input forecasts met. This is a source-conditional
+packing upper bound, not observed native batches/runtime, permission, neural parity or modelquality.
+Old15181failure/charge205,021,184bytes remain separate. No same-work speedup or oldfsync causal
+claim follows from incomplete-versus-complete elapsed times.
+
+[Exact actual receipt](docs/history/forward-batched-cost-result-2026-10-27.json), independent raw
+review SHA7355a99d9faf87ace9ed8b440acd318bb204c9203c64db46bedd74dbf514b4fe.
+No next-stage model was launched by this cost completion.
