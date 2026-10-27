@@ -147,3 +147,45 @@ remaining compiled reductions before comparison. If they pass, measure shape/rou
 and full-population cost before freezing a fresh matched architecture assay. A future negative
 objective needs broader relevant hard rivals with original-row permissions and source/exposure
 controls; old cached controls and this six-owner near slice do not supply that evidence.
+
+## Completed strict execution: 15124
+
+MLQ **15124/12066 succeeded**, exit 0, **54.287 s lease**, 53.187 s measured child wall,
+48.405 s consumer. Peak allocated GPU: 5,535,323,136 bytes. Child CPU: 55.887 user + 3.428 system
+seconds; maximum child RSS 2,393,588 KiB. Startup, two compilations, capture and shutdown stayed
+inside the original 180 s cap, with no retry.
+
+All 132 real-spectrum LLs are **byte-identical across all 14 routes and both shapes**. The separate
+spec_score/explained outputs also agree. All 23 comparisons and 588 pair-margin entries were
+independently reproduced from native outputs. The strict-package forecast occurs; direct/capture
+and empty-row invariance also hold for this instrument. Query 2733's margin is now fixed at
+−0.0000592172 nats, not an inferred ranking improvement.
+
+The exact model-state hash is unchanged from 15119. Both emitted GPU programs contain seven real
+accumulating index_put calls and three amax scatters, with no CPU allocation calls. The raw routing
+receipt's scatter count of 12 includes comments; use the independently parsed count of three.
+Native BF16 mixed precision remains; LL/reduction outputs are FP32, as before. The deterministic
+flag/workspace changes several compiler policies, so the result establishes this execution package
+on these inputs, not unique atomic-reduction causality or a global determinism guarantee.
+Original 15094 stays failed; no v3 outcome, cached parity or MRR uplift follows.
+
+[Result](../../data/tmp/forward_deterministic_20261026/result.json),
+[independent raw-result review](../../data/tmp/forward_deterministic_20261026/result-review.json),
+[588-entry reconstruction](../../data/tmp/forward_deterministic_20261026/analysis.json),
+[per-call timings](../../data/tmp/forward_deterministic_20261026/call-timings.json),
+[termination/resource receipt](../../data/tmp/forward_deterministic_20261026/guard-terminal.json).
+
+Steady synchronized calls take 1.199–1.263 s. That sparse, heavily padded probe does not estimate
+whole-panel throughput. A 3.17 s CPU-only [reduction audit](../../data/tmp/forward_deterministic_20261026/reduction-cost.json)
+finds only 69,317 of 1,900,032 pair entries are query-real; 1,830,715 entries share a finite dummy
+group. Real groups have at most 56 entries. Full LSE inputs contain 79.8 million FP32 values.
+
+**The source rejects a tempting shortcut:** padding is not −inf before this reduction. Item masking
+happens afterward, and the dummy path deliberately stays finite. Dropping padding under an invented
+−inf premise would change the operator. A faithful three-arm primitive benchmark is being implemented:
+current strict reducer, stable precomputed full segments, and a separately guarded repeated-dummy
+collapse retaining its finite LSE. The guard requires actual byte-identical dummy values; shared
+indices alone do not prove that property for model logits. All output rows, including dummy and
+empty groups, must be checked. The prospective point forecast is 10× for this padding-heavy operator,
+with a 2× practical gate, not a whole-model speed or quality prediction. No new model or source-data
+scan is part of this primitive test.

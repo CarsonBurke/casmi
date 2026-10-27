@@ -54,6 +54,15 @@ near pairs among 128 prospectively selected owners, all Enveda-180; no near-trai
 A raw-ID/positional-index bug was corrected before model use without changing owner selection;
 the intended CPU read budget was exceeded and recorded. No new-panel neural readiness.
 [Measurements, exact examples and next decision](history/forward-numerical-contract-2026-10-26.md).
+October 26 (e): strict compiled/native-CUDA execution **15124 succeeded in 54.287 s**. All 132
+real LLs match byte-for-byte across repeats, capture/direct routes and both padding shapes; the
+independent raw-result audit passes. This qualifies the local numerical package, not cached
+parity, v3_set or quality adoption. Steady calls cost about 1.2 s. A bounded audit found 1.83 million
+finite dummy entries in a 1.90-million-entry LSE reduction. Next engineering is a faithful three-arm
+primitive benchmark of current strict LSE, precomputed segments and guarded repeated-dummy collapse;
+point forecast 10× for this operator, practical gate 2×, no whole-model prediction. Source review
+rejected treating finite dummy inputs as −inf. The negative trainer and underpowered near panel
+remain unadmitted. [Actual result and optimization contract](history/forward-numerical-contract-2026-10-26.md#completed-strict-execution-15124).
 Deadline 2026-12-14; nothing has been submitted since W1 (0.484) on October 8.
 
 ## Consolidated ownership and source locations, October 16
