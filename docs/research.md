@@ -89,6 +89,13 @@ were byte-identical, but the apparent3.247x replay speed remains diagnostic. Lea
 new fix separates host admission from the unchanged tensor body and guards public replays too;
 no gate widening or old-packet retry. New fullgraph qualification retains all1920outputs and180s
 cap. [Failure, source repair and prospective decision](history/forward-host-admission-repair-2026-10-27.md).
+The repaired source is committed as9cf0925; reviewed **15166** is submitted with60launchbindings,
+one normal-priority shared lease/attempt and180s total cap. No result is asserted by submission.
+The [rebased v3 patch](history/forward-v3-restoration-rebased-2026-10-27.patch) and
+[exact CPU/META/review evidence](history/forward-v3-restoration-rebased-2026-10-27.json) preserve
+the26-tensor restoration on this new private-body seam. Independently reproduced9GPU-hidden tests
+and apply-check pass; public admission AST stays unchanged. It remains unapplied while15166source
+bindings are live. Original earlier patch is retained; it no longer applies cleanly to the changed seam.
 Deadline 2026-12-14; nothing has been submitted since W1 (0.484) on October 8.
 
 ## Consolidated ownership and source locations, October 16
