@@ -63,6 +63,15 @@ primitive benchmark of current strict LSE, precomputed segments and guarded repe
 point forecast 10× for this operator, practical gate 2×, no whole-model prediction. Source review
 rejected treating finite dummy inputs as −inf. The negative trainer and underpowered near panel
 remain unadmitted. [Actual result and optimization contract](history/forward-numerical-contract-2026-10-26.md#completed-strict-execution-15124).
+October 27 UTC: primitive 15139 passed its frozen gate in 27.290 s. General stable segments
+are 4.45× faster (1091.650→245.240 ms); guarded repeated-dummy collapse is 0.261 ms on this
+96%-padding fixture, excluding its 2.013 ms value guard. All nine full outputs match byte-for-byte.
+This is not model throughput. Main `fc17d98` provides an opt-in **general** backend; default scatter
+and training stay controls, 27 tests + native review pass. Reviewed job 15153 is submitted for exact
+1920-output canonical neural/layout parity before accepting speed; point forecast 3× on this fixture,
+180 s total cap. No shortcut or MRR adoption. v3_set needs explicit restoration of 26 trained tensors;
+strict META loading of v2 does not establish archive/main score parity.
+[Measured operator result and concrete neural protocol](history/forward-segmented-lse-2026-10-27.md).
 Deadline 2026-12-14; nothing has been submitted since W1 (0.484) on October 8.
 
 ## Consolidated ownership and source locations, October 16
