@@ -57,8 +57,9 @@ measurements and is not an independent quality prediction. Estimated40–100s to
 180sMLQ cap including startup, SIGINT165/KILL170,22GiBfree admission. No full-panel, training,
 sampling, held-job or scheduler changes. Root submits only after exact-source independent review.
 
-One unisolated scalar CPU/Dynamo fixture unexpectedly initialized a CUDA context without a CASMI
-forward or GPU tensor/model run; its assertion caught the resource-boundary incident. Preserve it.
+One unisolated scalar CPU/Dynamo fixture unexpectedly initialized a CUDA context; its assertion
+caught the resource-boundary incident. No CASMI forward was called. Internal compiler GPU work
+and charge were not independently measured, so a GPU-free execution claim is not established.
 The replacement uses a fresh GPU-hidden child before Torch import, a CUDA initialization trap and
 custom scalar CPU graph backend. It does not authorize production-model CPU execution.
 
@@ -72,3 +73,16 @@ packing/runtime bounds remain outstanding. Saved old receipts lack yielded batch
 order changed and recursive collation prevents estimating from greedy count alone. A source-only
 metadata/offset bound is under investigation; no new corpus scan is implied. Negative training
 remains deferred rather than fitted to19selectedowners or six near pairs.
+
+## Completed15166: preserved second evidence failure
+
+Attempt12093 failed62.541s lease/61.369472s child. Zero graph breaks/three graphs establishes
+the local host/core repair, and all45native vectors match, but the required executable evidence
+remains incomplete: only candidate source retained; twoFXcache hits/one miss. Its own baseline
+trace directory is empty and logs provide no exact cache-key/module link. No globalcache scan,
+pickle load or earlier-baseline substitution was used. DiagnosticA/C4.023950x is unqualified.
+Postfailure flags/input seals/state and memory were persisted; independent audit SHA75cabcbbe...
+in the repair packet. Default scatter remainscontrol. The approved v3 source patch was applied
+after process termination/sourceaudit release; actualMETA140/166statekeys verified, no v3native
+measurement. Future cache-aware source capture must cover both load and compile hooks; another
+GPUrun solely to regenerate missing source is not planned.

@@ -96,6 +96,16 @@ The [rebased v3 patch](history/forward-v3-restoration-rebased-2026-10-27.patch) 
 the26-tensor restoration on this new private-body seam. Independently reproduced9GPU-hidden tests
 and apply-check pass; public admission AST stays unchanged. It remains unapplied while15166source
 bindings are live. Original earlier patch is retained; it no longer applies cleanly to the changed seam.
+October 27 completion: **15166 also remains unqualified**, at source-program evidence rather
+than graph breaks. All45saved vectors are byte-identical and fullgraph reports zero breaks/three
+graphs; only the candidate program is retained (two FX hits/one miss). No exact baseline cache
+link is recoverable from its own evidence; do not substitute earlier source. Lease62.541s,
+4.024x replay ratio diagnostic only. The failed gate is preserved; no GPU rerun for code alone.
+The separately approved v3 restoration is now applied after that process terminated: actual main
+strictly loads140/166META tensors, with zero/two fragment blocks, and native v3 evaluation remains
+unmeasured. Default scatter and frag_layers0 remain the control. A cache-aware compiler-source
+observer and a prospective primary-futility/final-secondary recipe are being prepared; neither
+qualifies the experimental dense backend nor grants quality/training adoption.
 Deadline 2026-12-14; nothing has been submitted since W1 (0.484) on October 8.
 
 ## Consolidated ownership and source locations, October 16

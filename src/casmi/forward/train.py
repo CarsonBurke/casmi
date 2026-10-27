@@ -449,7 +449,13 @@ def main(argv: list[str] | None = None) -> None:
             if key in {"session_minutes", "checkpoint_minutes", "workers", "retain_eval_snapshots"}:
                 continue
             # Older checkpoints lack newly introduced operational fields.
-            if previous_config.get(key, current_config.get(key)) != current_config.get(key):
+            previous_value = previous_config.get(key, current_config.get(key))
+            if key == "model":
+                # Newly explicit historical defaults must not invalidate an
+                # otherwise identical Progress-era baseline resume. Unknown or
+                # unsupported recipes still fail through the strict constructor.
+                previous_value = asdict(ForwardConfig(**previous_value))
+            if previous_value != current_config.get(key):
                 raise ValueError(f"cannot resume with changed training config: {key}")
         evaluations = state.get("evaluations", [])
         if state.get("shape") != asdict(shape):
