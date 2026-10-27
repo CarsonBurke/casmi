@@ -189,3 +189,10 @@ indices alone do not prove that property for model logits. All output rows, incl
 empty groups, must be checked. The prospective point forecast is 10× for this padding-heavy operator,
 with a 2× practical gate, not a whole-model speed or quality prediction. No new model or source-data
 scan is part of this primitive test.
+
+The faithful primitive was submitted as **15139**, one normal-priority shared lease/attempt,
+120 s total cap (SIGINT at 105 s, kill at 110 s). Nine math fixtures plus two receipt fixtures and
+Ruff pass. Its exact producer source and preregistration are retained in
+[the Git source snapshot](forward-segmented-lse-2026-10-27.json); binary descriptors and original
+buffer remain in the preserved packet. [Native launch review](../../data/tmp/forward_segmented_lse_20261027/review.json).
+Submission was queued; no primitive speed or correctness result is claimed here.
