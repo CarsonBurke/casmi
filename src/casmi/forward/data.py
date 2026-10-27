@@ -323,6 +323,20 @@ class BatchShape:
                    edges=up(max(edges_per_peak * c["peaks"], 32 * costs[:, COSTS.index("peaks")].max())))
 
 
+class SegmentBatchShape(BatchShape):
+    """Opt-in appended inference metadata; base fields/serialization/layout are unchanged.
+
+    Dense R-length segments include every pair, finite padding and zero-length groups.
+    This layout has not established neural GPU parity or the compact primitive's speed.
+    """
+
+    def fields(self):
+        return super().fields() | {
+            "pair_segment_order": (np.int64, (self.pairs,)),
+            "pair_segment_lengths": (np.int64, (self.item_rows,)),
+        }
+
+
 @njit(cache=True)
 def pack_greedy(costs, limits):
     """End index of each batch when items are taken in order and a batch closes as soon as the next item
@@ -554,4 +568,9 @@ class Collator:
         v["e_peak"][n_edges:] = Q_dummy
         v["e_item"][n_edges:] = R_dummy * ITEMS
         v["e_mz"][n_edges:] = 100.0
+        if isinstance(shape, SegmentBatchShape):
+            from casmi.forward.reductions import ValidatedSegments
+            segments = ValidatedSegments.build(v["pair_row"], shape.item_rows)
+            v["pair_segment_order"][:] = segments.order
+            v["pair_segment_lengths"][:] = segments.lengths
         return {"buf": torch.from_numpy(buf), "n_spectra": n_spec}

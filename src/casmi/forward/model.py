@@ -13,6 +13,7 @@ from casmi.chem import ELEMENTS
 from casmi.data.domains import DOMAINS
 from casmi.forward.data import ITEMS, MAX_SPD, N_BOND_CODES, N_SPD_CODES, SPD_MASKED, SPD_SELF
 from casmi.forward.pooling import fragment_attention
+from casmi.forward.reductions import check_pair_lse_backend, dense_segment_lse, require_segment_inference
 from casmi.spectra import LIBS, MAX_CE_VALUES
 from casmi.transformer import TransformerBlock
 
@@ -167,9 +168,10 @@ class ConditionEncoder(nn.Module):
 
 
 class ForwardModel(nn.Module):
-    def __init__(self, cfg: ForwardConfig):
+    def __init__(self, cfg: ForwardConfig, *, pair_lse_backend: str = "scatter"):
         super().__init__()
         self.cfg = cfg
+        self.pair_lse_backend = check_pair_lse_backend(pair_lse_backend)
         d = cfg.d_model
         self.mol = MoleculeEncoder(cfg)
         self.cond = ConditionEncoder(cfg)
@@ -313,6 +315,11 @@ class ForwardModel(nn.Module):
     def forward(self, batch: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
         """Per spectrum (padding included): log-likelihood `spec_ll` (0 for padding) and the explained
         intensity fraction, for a batch laid out as BatchShape's fields."""
+        if self.pair_lse_backend != "scatter":
+            check_pair_lse_backend(self.pair_lse_backend)
+            require_segment_inference(self.training, batch["pair_row"].device)
+            if not all(k in batch for k in ("pair_segment_order", "pair_segment_lengths")):
+                raise ValueError("missing CPU-validated segment batch metadata")
         batch = {k: v.long() if k in INDEX_FIELDS else v for k, v in batch.items()}
         frag, glob = self.fragment_states(batch)
         cond = self.cond(batch["adduct_id"], batch["lib_id"], batch["domain_id"], batch["mode"], batch["ce"], batch["precursor_mz"])
@@ -326,7 +333,11 @@ class ForwardModel(nn.Module):
             raw_logits = self.item_out(hidden.float())  # (P, ITEMS), float32 logits
             logits = LOGIT_CAP * torch.tanh(raw_logits / LOGIT_CAP)
         R = row_spec.shape[0]
-        row_logits = scatter_lse(logits, batch["pair_row"], R)  # (R, ITEMS)
+        if self.pair_lse_backend == "scatter":
+            row_logits = scatter_lse(logits, batch["pair_row"], R)  # (R, ITEMS)
+        else:
+            row_logits = dense_segment_lse(logits, batch["pair_row"], batch["pair_segment_order"],
+                                           batch["pair_segment_lengths"])
         item_valid = ((batch["item_valid"][:, None] >> torch.arange(ITEMS, device=logits.device)) & 1) == 1
         row_logits = row_logits.masked_fill(~item_valid, -torch.inf)
         # Two-component mixture per spectrum: a noise share sigmoid(t) and the item distribution (a softmax

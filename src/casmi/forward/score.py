@@ -17,8 +17,25 @@ from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 from casmi.config import apply_overrides
 from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static, use_expandable_segments
 from casmi.device import amp_dtype
-from casmi.forward.data import BatchShape, Collator, MoleculeSource, item_costs, pack_greedy
+from casmi.forward.data import (
+    BatchShape,
+    Collator,
+    MoleculeSource,
+    SegmentBatchShape,
+    item_costs,
+    pack_greedy,
+)
 from casmi.forward.model import ForwardConfig, ForwardModel
+from casmi.forward.reductions import (
+    PAIR_LSE_BACKENDS,
+    check_pair_lse_backend,
+    configure_strict_numerics,
+    require_native_bf16,
+    require_segment_inference,
+    require_strict_numerics,
+    strict_numerics_admitted,
+    validate_segment_fields,
+)
 from casmi.forward.train import TrainConfig, collate_fitting
 from casmi.molstore import MolStore, mol_cache
 from casmi.queries import read_queries
@@ -52,10 +69,18 @@ class PackedItems(IterableDataset):
         return len(self.batches)
 
 
-def load_model(ckpt: Path, device: torch.device) -> tuple[ForwardModel, TrainConfig]:
+def load_model(ckpt: Path, device: torch.device, *, pair_lse_backend: str = "scatter") -> tuple[ForwardModel, TrainConfig]:
     """The checkpoint's model (eval mode, on `device`) and its training configuration."""
+    backend = check_pair_lse_backend(pair_lse_backend)
+    if backend != "scatter":
+        if torch.device(device).type != "cuda":
+            raise RuntimeError("experimental segments require CUDA; no CPU model fallback")
+        require_strict_numerics()  # check before checkpoint tensors can initialize CUDA
+    if torch.device(device).type == "cuda" and (backend != "scatter" or strict_numerics_admitted()):
+        require_strict_numerics()  # capability queries can initialize CUDA
+        require_native_bf16()
     state = torch.load(ckpt, map_location=device, weights_only=False)
-    model = ForwardModel(ForwardConfig(**state["config"]["model"])).to(device)
+    model = ForwardModel(ForwardConfig(**state["config"]["model"]), pair_lse_backend=backend).to(device)
     model.load_state_dict(state["model"])
     train_cfg = TrainConfig()
     apply_overrides(train_cfg, state["config"], ignore_unknown=True)  # older runs had other batching options
@@ -63,9 +88,21 @@ def load_model(ckpt: Path, device: torch.device) -> tuple[ForwardModel, TrainCon
 
 
 @torch.no_grad()
-def score_items(model, store, spectra: SpectrumStore, items, train_cfg: TrainConfig, workers=14):
+def score_items(model, store, spectra: SpectrumStore, items, train_cfg: TrainConfig, workers=14,
+                *, pair_lse_backend: str | None = None):
     """Per item: summed log-likelihood over its spectra and mean explained intensity fraction."""
+    model_backend = getattr(model, "pair_lse_backend", "scatter")
+    backend = check_pair_lse_backend(pair_lse_backend if pair_lse_backend is not None else model_backend)
+    if backend != model_backend:
+        raise ValueError("load the model with the requested operational pair_lse_backend before scoring")
     device = next(model.parameters()).device
+    if backend != "scatter":
+        require_segment_inference(model.training, device)
+    strict_precision = backend != "scatter" or strict_numerics_admitted()
+    if strict_precision:
+        require_strict_numerics()
+        require_native_bf16()
+    precision = torch.bfloat16 if strict_precision else amp_dtype()
     n_peaks = np.diff(spectra.peak_off)
     # Items with more spectra than training batches held per molecule are scored in chunks.
     R = train_cfg.spectra_per_mol
@@ -73,13 +110,19 @@ def score_items(model, store, spectra: SpectrumStore, items, train_cfg: TrainCon
     costs = item_costs(store, n_peaks, [(m, specs) for _, m, specs in units], train_cfg.max_peaks)
     shape = BatchShape.fit(costs, train_cfg.pair_budget, train_cfg.shape_quantile, train_cfg.row_len,
                            train_cfg.chunk_len, train_cfg.edges_per_peak)
+    if backend != "scatter":
+        shape = SegmentBatchShape(**vars(shape))
     collator = Collator(spectra, shape, max_peaks=train_cfg.max_peaks, intensity_power=train_cfg.intensity_power)
     ds = PackedItems(store, collator, units, costs)
     loader = DataLoader(ds, batch_size=None, num_workers=workers, pin_memory=True, prefetch_factor=4)
-    forward = GraphedForward(model, compile_static(model, train_cfg.compile_mode), StaticBatch(shape, device), amp_dtype())
+    forward = GraphedForward(model, compile_static(model, train_cfg.compile_mode), StaticBatch(shape, device), precision)
     ll = torch.zeros(len(items), device=device, dtype=torch.float64)
     expl = torch.zeros(len(items), device=device, dtype=torch.float64)
     for batch in loader:
+        if backend != "scatter":
+            # Revalidate the actual worker-produced buffer before the single transfer/capture.
+            # No trusted GPU stamp or unsafe validation by copying a model input back to CPU.
+            validate_segment_fields(shape.views(batch["buf"]))
         owner = batch["owner"].to(device, non_blocking=True)
         out = forward(batch["buf"])
         n = batch["n_spectra"]
@@ -101,16 +144,23 @@ def candidate_store(smiles: list[str], workers: int) -> tuple[MolStore, np.ndarr
 
 
 def forward_scores(ckpt: Path, cands: pl.DataFrame, query_spectra: dict[int, list[int]], spectra: SpectrumStore,
-                   workers: int) -> pl.DataFrame:
+                   workers: int, *, pair_lse_backend: str = "scatter", strict_numerics: bool = False) -> pl.DataFrame:
     """(qid, ik14, fwd_ll, fwd_explained) for `cands` (qid, ik14, smiles), each candidate scored against its
     query's spectra (`query_spectra`, ids in `spectra`); null for molecules the store cannot featurise."""
+    backend = check_pair_lse_backend(pair_lse_backend)
+    configure_strict_numerics(strict_numerics)
+    if backend != "scatter":
+        require_strict_numerics()
     store, mol_idx = candidate_store(cands["smiles"].to_list(), workers)
     ok = store.status[mol_idx] != 2
     items = [(int(m), list(query_spectra[q])) for m, q, k in zip(mol_idx, cands["qid"].to_list(), ok, strict=True) if k]
     ll_full = np.full(len(cands), np.nan)
     ex_full = np.full(len(cands), np.nan)
     if items:
-        model, train_cfg = load_model(ckpt, torch.device("cuda"))
+        if backend == "scatter":
+            model, train_cfg = load_model(ckpt, torch.device("cuda"))
+        else:
+            model, train_cfg = load_model(ckpt, torch.device("cuda"), pair_lse_backend=backend)
         ll, expl = score_items(model, store, spectra, items, train_cfg, workers=workers)
         ll_full[ok] = ll
         ex_full[ok] = expl
@@ -126,13 +176,20 @@ def main() -> None:
     ap.add_argument("--spectra", type=Path, default=ROOT / "data/corpus/spectra_store")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--workers", type=int, default=14)
+    ap.add_argument("--pair-lse-backend", choices=PAIR_LSE_BACKENDS, default="scatter",
+                    help="experimental_segments retains all pairs; dense GPU route and neural parity are unqualified")
+    ap.add_argument("--strict-numerics", action="store_true",
+                    help="set strict deterministic algorithms/workspace before CUDA; required for experimental segments")
     args = ap.parse_args()
+    if args.pair_lse_backend != "scatter" and not args.strict_numerics:
+        ap.error("experimental_segments requires --strict-numerics at process startup")
+    configure_strict_numerics(args.strict_numerics)
     use_expandable_segments()
 
     cands = pl.read_parquet(args.candidates, columns=["qid", "ik14", "smiles"])
     queries = read_queries(args.queries)
     out = forward_scores(args.ckpt, cands, dict(queries.select("qid", "spectra").iter_rows()), SpectrumStore(args.spectra),
-                         args.workers)
+                         args.workers, pair_lse_backend=args.pair_lse_backend)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     out.write_parquet(args.out)
 
