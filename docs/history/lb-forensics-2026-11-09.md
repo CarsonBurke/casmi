@@ -376,6 +376,55 @@ A gain share does not measure a population-conditional effect. Whether that smal
 - The contrasts fx - fx_noe, fx_noe - w1n, fxm - fx, fx_sh0 - fx, fx_shs - fx and fxm_sh0 - fx.
 - If an arm passes rule 1, rule 5 picks among the passing arms. Any passing arm with shape `none` or `spectral` is preferred over an equal one with `both` (rule 5 tie-break: lower transfer risk), "equal" meaning within .005 on the target and NP cells.
 
+**§5b results** (`data/tmp/e180fix_20261109/cells.md`, re-evaluated with all 13 arms; the §5 arms' figures are unchanged. Paired vs W1, 90% intervals.)
+
+| cell (n) | fx | fx_noe | fxm | fx_shs | fx_sh0 | fxm_sh0 |
+|---|---|---|---|---|---|---|
+| e180 x C2 (536) | +.038 [+.024, +.051] | -.196 | +.039 | +.041 | +.038 | +.041 |
+| NP members np/pub C1+C2 (999) | -.013 [-.023, -.004] | +.008 | -.005 | -.010 | -.011 | -.005 |
+| np C2 (113) | **-.043** | -.008 | **-.024** | **-.042** | **-.043** | **-.019** |
+| np C3 (97) | +.031 | +.043 | **-.107** | +.028 | +.020 | **-.108** |
+| C3 np+pub (682) | +.021 | +.033 | **-.051** | +.021 | +.020 | **-.053** |
+| pub C2 (778) | -.018 | +.010 | -.011 | -.015 | -.014 | -.011 |
+| e180 C3 (464) | -.013 | -.010 | -.020 | -.014 | -.011 | -.020 |
+
+**Decision: no arm passes rule 1.**
+- fx, fx_shs and fx_sh0 fail on np C2 (-.042 to -.043).
+- fx_noe fails the target cell (-.196).
+- fxm and fxm_sh0 fail on np C2 (-.024, -.019) and on C3 (-.051 to -.108).
+
+**What the contrasts measure** (paired, 90% intervals):
+- **The e180 effect within the factorized model (fx - fx_noe):**
+  - e180 x C2 +.234 [+.211, +.256];
+  - NP members -.022 [-.030, -.014], np C2 -.036 [-.066, -.007], pub C2 -.028;
+  - C3 -.012.
+  Training on real non-NP truths is a large gain where the truth is a PubChem-only database row. It costs about .02-.04 where the truth is an NP member, because the prior block learns that PubChem-only rows can be true.
+- **The factorization effect without e180 (fx_noe - w1n):** e180 x C2 -.052, C3 +.025, np C2 -.028.
+- **Sharing membership (fxm - fx):** C3 -.072 [-.084, -.060], np C2 +.019 [-.003, +.045], NP members +.008.
+  - Spectral x membership interactions are what cost C3, and the same interactions help np C2. This confirms §5's inference by a direct intervention.
+- **Query shape (fx_shs - fx, fx_sh0 - fx):** every cell within ±.004.
+  - The e180 gain does not route through query-shape conditioning.
+  - The transfer risk raised by the AUC .86 identifiability is not borne out: with shape in no block, the gain stays (+.038).
+- **The corrected partition vs §5's (fx - e180n_fac):** e180 x C2 -.001, np C2 -.016 [-.035, +.001], NP members -.007.
+  - The leaked features (`guided_sim` in the prior block, `ppm`/`formula_*` shared) helped np C2 slightly.
+
+## 5c. Round 2, one arm: share database membership but not `generated` (pre-registered, committed before fitting)
+
+**Why this arm:**
+- fxm shared five features: `in_pubchem`, `in_coconut`, `in_lotus`, `in_library` and `generated`. It recovered np C2 but lost C3.
+- C3 truths are generated candidates. np C2 truths are database rows that compete with other database rows and with generated rivals.
+- The hypothesis: the C3 cost comes from spectral x `generated` interactions ("a generated candidate with a merely good spectral match is false"), and the np C2 help comes from spectral x database-membership interactions.
+
+**Arm fxdb:** as fx (np/pub/e180, corrected partition, query shape in both blocks), with `in_pubchem`, `in_coconut`, `in_lotus` and `in_library` shared, and `generated` in the prior block only.
+
+**Prediction:**
+- C3 np+pub within .01 of fx (+.021);
+- np C2 between fx (-.043) and fxm (-.024);
+- e180 x C2 about +.038.
+Falsified if C3 np+pub < +.005, i.e. if the C3 cost does not come from `generated`.
+
+**Rules:** §5's, unchanged. This arm is motivated by §5b's results on the same OOF queries, so a pass here is a post-hoc selection among about 13 arms. It would be reported as such, and the margin on np C2 would be read against that.
+
 ## 6. Artifacts
 
 `data/tmp/lb_forensics_20261109/`:
