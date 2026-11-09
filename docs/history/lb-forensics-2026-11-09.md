@@ -425,6 +425,51 @@ Falsified if C3 np+pub < +.005, i.e. if the C3 cost does not come from `generate
 
 **Rules:** §5's, unchanged. This arm is motivated by §5b's results on the same OOF queries, so a pass here is a post-hoc selection among about 13 arms. It would be reported as such, and the margin on np C2 would be read against that.
 
+**§5c result: the prediction is falsified.** fxdb behaves like fxm in every cell (all within ±.004):
+- vs W1: C3 np+pub -.051, np C3 -.109, np C2 -.020, e180 x C2 +.038;
+- vs fx: C3 -.072, np C2 +.023.
+
+Why the split could not work: `generated` and database membership are nearly complementary on the pool.
+- 15.7M rows are generated with no database flag;
+- 21.8M rows have a database flag and are not generated;
+- only 4.0M rows are exceptions.
+Sharing the database flags therefore hands the spectral block most of what `generated` says. The cost sits in spectral x (generated/membership) interactions, and this feature set cannot separate the np C2 help from the C3 cost.
+fxdb fails rule 1. **No arm of the 14 passes.**
+
+What would separate them: a feature that distinguishes "database row competing with database rows" from "generated vs database" within a query (e.g. a per-query share of generated candidates above the candidate). Untested.
+
+## 5d. RAG coverage against W1's actual errors, and job memory
+
+**RAG relations coverage does not separate the truth from W1's error rivals** (`scripts/e180fix/rag_errors.py`, `data/tmp/e180fix_20261109/rag_errors.parquet`).
+- Setup: 3,898 measured rows over 689 queries where W1 ranks a measurable key above the truth.
+- Pair accuracy (truth above rival, ties .5) against error rivals:
+
+| cell | pairs | cov_same | cov_shifted | cov_reach |
+|---|---|---|---|---|
+| e180 C2 | 215 | .43 | .59 | .54 |
+| pub C2 | 452 | .50 | .52 | .47 |
+| pub C3 | 796 | .52 | .50 | .50 |
+| np C3 | 134 | .45 | .46 | .43 |
+
+- Controls (rivals just below the truth) are about the same.
+- Coverage carries no usable signal on the errors that matter, so it is not added as a Stage-2 feature. The leakage question does not arise.
+
+**Memory.** systemd-oomd killed mlqd three times between 14:59 and 15:14. Peaks are now measured with `scripts/peakmem.py` (whole process tree, PSS and RSS, plus the getrusage maximum) and recorded in `data/tmp/e180fix_20261109/peakmem.jsonl` and `jobs.txt`.
+- **rag_errors.py, rewritten.**
+  - Before: 8 forkserver workers, each rebuilding the relations state and the 733k-row listed-reference exclusion, with a Python list of spectra per row. This was part of the load that took the service to about 31 GB plus 31 GB swap; it has no clean per-job measurement.
+  - After: the neighbour table is cut to the measured rows before exclusion, so it is exact per row. Only the used columns are read. The stores and the pool are mmap'd, and the work is flat numpy arrays inherited by forked workers, with tasks as index ranges. The worker count is sized from one worker's measured private memory and MemAvailable.
+  - Measured: whole job 3.6 GB PSS with 12 workers, 13 s for 3,898 rows. Per-worker private dirty memory is 58-251 MB. Results are identical with 1 and 2 workers.
+  - Threads were measured too: 105 rows/s on 4 threads vs 373 rows/s on 2 processes. The work is Python loops plus a numba kernel without `nogil`, so threads are GIL-bound.
+- **s2.sh / casmi.rank --rerank.**
+  - Peak 13.8 GB PSS, 3.7 s after start. Training holds 4.4-6.8 GB.
+  - The stage profile (`scripts/e180fix/rank_mem_profile.py`) puts the peak at `read_rows(pool, columns, rows)`, the gather of the 1.37M shortlisted rows from the 41.5M-row pool. A streamed `with_row_index().filter(is_in)` over all 31 read columns peaks at 11.3 GB.
+  - Reading only the row groups that hold the rows, one at a time (`scripts/e180fix/gather_mem_probe.py`), gives a 3.7 GB peak for an identical frame.
+  - Next largest items:
+    - the 41.5M-row `full` frame (1.7 GB, of which string `ik14` keys are 0.7 GB);
+    - `load_scores` reading each score table's 41.5M keys to check alignment.
+  - These are rank.py internals, owned by perf-stage, and are handed over through the coordinator.
+  - Concurrency: s2 runs 20 LightGBM threads on 24 cores, so it is CPU-bound and stays at max-parallel 1. Memory is not its limit.
+
 ## 6. Artifacts
 
 `data/tmp/lb_forensics_20261109/`:
