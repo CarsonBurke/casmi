@@ -46,19 +46,28 @@ _HYB = {
 
 
 def atom_features(mol: Chem.Mol) -> np.ndarray:
+    n = mol.GetNumAtoms()
     ri = mol.GetRingInfo()
-    feats = np.zeros((mol.GetNumAtoms(), N_ATOM_FEAT), np.int8)
-    for a in mol.GetAtoms():
-        i = a.GetIdx()
-        ring_sizes = [len(r) for r in ri.AtomRings() if i in r]
+    if n:
+        ri.NumRings()  # preserve rejection of uninitialized ring information
+    ring_count, ring_min = [0] * n, [0] * n
+    for ring in ri.AtomRings():
+        size = min(len(ring), 9)
+        for i in ring:
+            ring_count[i] += 1
+            if not ring_min[i] or size < ring_min[i]:
+                ring_min[i] = size
+    feats = np.empty((n, N_ATOM_FEAT), np.int8)
+    for i in range(n):
+        a = mol.GetAtomWithIdx(i)
         feats[i] = (
             ELEMENT_INDEX[a.GetSymbol()],
             min(a.GetDegree(), 6),
             min(a.GetTotalNumHs(), 4),
             max(-2, min(2, a.GetFormalCharge())) + 2,
             int(a.GetIsAromatic()),
-            min(ri.NumAtomRings(i), 3),
-            min(min(ring_sizes), 9) if ring_sizes else 0,
+            min(ring_count[i], 3),
+            ring_min[i],
             _HYB.get(a.GetHybridization(), 0),
             min(a.GetTotalValence(), 6),
         )
@@ -67,12 +76,12 @@ def atom_features(mol: Chem.Mol) -> np.ndarray:
 
 def bond_features(mol: Chem.Mol) -> tuple[np.ndarray, np.ndarray]:
     types = {Chem.BondType.SINGLE: 1, Chem.BondType.DOUBLE: 2, Chem.BondType.TRIPLE: 3, Chem.BondType.AROMATIC: 4}
-    bonds = np.array([(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) for b in mol.GetBonds()], np.int16).reshape(-1, 2)
-    feats = np.array(
-        [(types.get(b.GetBondType(), 1), int(b.GetIsConjugated()), int(b.IsInRing())) for b in mol.GetBonds()],
-        np.int8,
-    ).reshape(-1, N_BOND_FEAT)
-    return bonds, feats
+    bonds, feats = [], []
+    for i in range(mol.GetNumBonds()):
+        b = mol.GetBondWithIdx(i)
+        bonds.append((b.GetBeginAtomIdx(), b.GetEndAtomIdx()))
+        feats.append((types.get(b.GetBondType(), 1), int(b.GetIsConjugated()), int(b.IsInRing())))
+    return np.asarray(bonds, np.int16).reshape(-1, 2), np.asarray(feats, np.int8).reshape(-1, N_BOND_FEAT)
 
 
 @dataclass
