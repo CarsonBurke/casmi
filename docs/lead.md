@@ -134,3 +134,11 @@ hidden set; energy-separation facts still hold for Enveda-180-like data.
 - RUSAGE_CHILDREN misses forkserver workers: repo-wide worker CPU/RSS figures unreliable (graph_drawn, reach 19899 worker peak). data-core builds casmi.usage (cgroup scope totals + in-worker RUSAGE_SELF) and migrates 7 callers. ABLATIONS reach entry corrected. Also e2s-reach fixed a shadowed _owners TypeError in build_seeds.
 - kgroups 19907 failed at launch (bus env). Root fix: submit.sh passes bus env; AGENTS.md rule added.
 - kgroups SUCCEEDED (19920): leaks 0, 0.32 CPU-h, 1232 s. Next: trainer step 2 (e2s-build) - predictions + GPU est first.
+- 2026-11-12 user: 'you are lead, make decisions'. Committed the tree as 6 commits 438fbd3..12ec835 (main, no push). Root *.npy scratch left untracked.
+- reach v7 ADOPTED: 64 near seeds, 300 rows (+.023 made). Store 69k uncut NP seed graphs first (reuse architect-decode's cuts if equal). v7 rows+kgroups rebuild in parallel with trainer step 2 (v6 data); final training on v7.
+- data-core final: 1 eval label (q773) to relabel WITHOUT 10.3M sids; 4 store ident pairs deferred to next store rebuild; poe test thread-dependence + flake assigned.
+- q773 C3 leak: same-key candidate row dropped (approved). poe fit made deterministic. data-core done for today.
+- ktrain red team: 2 blockers (prior in Muon shape group crashes phase B; StepBatches order) + readout fixes (paired gates vs mle, donor self-rivals, S2 leak 302 keys, lambda cross-fit, u AUCs, noise-gate by kind). No seed replicate; <2 paired SE = unresolved, decided by design. GPU e2e unit test allowed.
+- q773: my drop approval was too broad (C3 rule = retrieved only). Restoring as generated-only true row in the two pools.
+- CORRECTION: v7 NEAR is training-seed (truth-nearest) coverage, not serving reach. Serving lever = SERVE_SEEDS; measure on eval cells (as 19722).
+- serve-reach red team: CPU undercount (seed cache), analog search drift vs 10-01 (possible regression; cause+quality to measure), train/serve library-flag skew in reach.py (one definition), reach300 as served. Directed to e2s-reach.

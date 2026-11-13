@@ -631,6 +631,58 @@ No run trains on fwd-v2's outputs.
 
    Pass on the selection set: spectrum-dependent gain over base ≥ 2 SE on generated rivals, the NLL guard,
    and the e180 rule. A3 is read last.
+
+   **Step-2 plan as built** (`casmi.e2s.ksel`, `casmi.e2s.ktrain`, `casmi.e2s.kread`; predictions, cost and
+   outcomes in `data/tmp/e2s_20261109/train_predictions.txt`, "TRAINER STEP 2"). Two arms, as the lead set them:
+   (a) full = NLL + α · raw-u CE over the group's list + the separate prior head (λ cross-fitted at read time), and
+   (b) mle = the same model, data, steps and schedule, likelihood only. The mle arm runs first and is the full
+   arm's reference.
+   - **Deviation: fresh trunk, not a warm start from fwd-v2.** fwd-v2 trained on R, so a warm start begins with R
+     memorised. fwd-v2's train/val gap is ~.83 nats per spectrum against a 1.95 per-query margin, and the CE's units
+     are R members. Both arms start from the same seed. The likelihood model is built before the prior head, so its
+     initial weights are identical in both.
+   - **Length:** 16,400 steps at 600k NLL pairs, which is fwd-v2's likelihood pairs (5,180 × 1.9M). The NLL stream
+     is identical batch for batch in both arms; its digest is recorded, and the full arm checks it against mle's.
+     Phase A (85 %) is L members, plus the rank stream in the full arm. Phase B is L and R, NLL only.
+   - **Read sets:**
+     - S1: ksel's 882 validation queries, with slice, generated and 10-ppm window rivals and up to 6 donors. A
+       donor never has the truth's structure, and the swap read leaves the donor's own structure out of the rivals.
+       The query set can't be enlarged cheaply: its lists are the retired s0 tower's choice. More donors are the
+       cheap lever on the swap read's sampling SE.
+     - S2: 1,000 held-out kgroups lists. Their members train in no arm, and their structures (by key, or by store
+       row for drawn forms with no key) are dropped from every training list. No arm sees an S2 structure, even as
+       a rival.
+     - M: 1,000 R training members.
+   - **Probes on S2:**
+     - P1 is the source probe: reach_db rows, drawn form against database form.
+     - P2 is the doc's probe: drawn truths against drawn negatives.
+     - Both are read by the prior head's score, by u (a structure-only score from other members' spectra), by the
+       noise gate, and by a group-cross-fitted linear probe on the trunk's state.
+     - The noise gate's mean is also reported by row kind at each read. If P1 by the gate separates drawn from
+       database rows in the full arm beyond mle's, the full arm is rerun with the gate's molecule input detached
+       on the CE path (`--gate-detach`).
+   - **Gates, full against mle at the same step, paired.** Base is context only: a fresh trunk weaker than fwd-v2
+     must not disqualify the CE. Every gate is a paired delta over the same queries, rows or spectra, with its SE:
+     - the NLL guard: the mean per-spectrum NLL excess plus 2 SE (clustered by query), within .03 nats;
+     - the swap gate;
+     - the e180 rule;
+     - pass on generated rivals.
+     α steps down (.3 → .1 → 0) while the guard's gap is over the line and back up once it is well inside.
+   - **The prior** has its own AdamW and its own weight average. Both step only in steps with rank units, so in
+     phase B the prior and its average are frozen. NorMuon's stacks keep their membership.
+   - **Unresolved rule (pre-registered).** A delta under 2 paired SE is "unresolved". It is decided by the design
+     analysis, not by the run. There is no seed replicate. Run-to-run nondeterminism is a known limit: NorMuon
+     amplifies the atomics' noise about 20× on a toy (job 19941). The paired SEs measure query sampling, not
+     training-run noise.
+   - **Kill lines:**
+     - any overflow, or any nonfinite loss or gradient;
+     - loader wait over 20 % across 1,000 steps;
+     - S1 NLL over base + 1 nat per spectrum after 30 % of the steps;
+     - in the full arm, a donor RR gain over mle above .05 at two consecutive reads.
+   - **Runs:** a run directory is opened fresh. A checkpoint at each read (live weights, optimisers, EMA and state)
+     makes a run resumable, and a crash still writes its status. Before queueing, an end-to-end GPU test runs
+     prepare, mle, a killed-and-resumed mle and full on a toy fixture (`tests/test_e2s_ktrain.py`).
+   - **Not in step 2:** the M2 tautomer read and the pool/cls labels.
 3. **GPU, rung 2:** kinetics heads on the rung-1 trunk. Read: NLL vs rung 1, rank, cost per row.
 4. **GPU, rung 3:** scale per the cascade budget. Same reads.
 

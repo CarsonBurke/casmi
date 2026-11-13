@@ -89,6 +89,7 @@ one-hots, for 1410 parameters in total.
   against 8-fit LightGBM bags × 2 stages.
 - Folds: A3's 5 fold map, so the readout is cross-fitted. It is expected-tie RR with the class-mix
   headline and a paired, cell-stratified bootstrap against A3's OOF `rank_score`.
+- 2026-11-12: the fit is now deterministic and independent of the thread count. Losses are summed outside the numba kernels, and gradients over fixed `GRAD_BLOCK` blocks. Earlier recorded PoE numbers therefore differ from a refit in the last bits.
 Results below.
 
 ### 2026-11-05 — P4 implemented: local bond-lability forward model

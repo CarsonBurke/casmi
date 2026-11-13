@@ -10986,3 +10986,44 @@ members that are also evaluation candidates (not evaluation truths); blocked sha
 among all listed members, so the drawn form carries no blocked-skeleton signal. Cost (casmi.usage scope): 1,232 s
 wall (pred ~40 min), 0.32 CPU-h (pred 0.56-1.06), anon peak 15.6 GiB; packing was disk-bound (~118 GB random reads
 of the 438 GB mol_cache), which the warm-sample profile missed.
+
+### Why v6 misses truths, and reach v7 near seeds (2026-11-12, agent architect-decode; jobs 19921/19923; `data/tmp/onemiss_20261112/predictions.md`)
+
+Owners whose truth v6 does not generate within 300 rows (.149 of 45,056 parts_c owners), first cause that holds: no
+world structure one exchange away .042; only partners nearer than r (novelty) .026; an allowed partner not among the
+seeds .029; the truth's substituent outside the vocabulary (>= 5 world cores) .040; scored but the list filled first
+.012. The vocabulary tail is 3,009 substituents for 1,794 owners (<= 2 each), with a ceiling of <= .027 even at
+threshold 2, so it is not changed. Seeding all 64 near structures of the existing pool (v6: 16), measured on each
+owner's real list: within 300 rows .851 -> .874 (32 near: .864; held-out owners .853 -> .879), within 3000 .881;
+losses on made owners ~.002 (2-3 events); CPU per query .010 -> .043 mean (.006 -> .009 median), which includes
+~1.2 seeds per query built by RDKit (69,019 world NPs lack stored cuts). Decision: reach v7 = 64 near, 300 rows,
+after storing the 69k structures' seed graphs. Costs missed (cut timing on the wrong sample; a fork deadlock fixed
+with forkserver).
+
+### One skeleton definition across evaluation; store identity residue (2026-11-12, agent data-core; jobs 19925/19926/19931/19932; `data/tmp/datacore_20261112/predictions.md`)
+
+eval/candidates.label_truth, generate/repair and the repair/chimera studies now use certificate-v1 skeletons
+(ElementGraph remains only as the certificate's fallback for refused graphs and in studies/mmp_reach). Truth labels
+that change: 1 row (query 773, a deuterium-labelled diacylglycerol truth vs its unlabelled same-key candidate),
+gained in eval_v2g/pool, eval_v2/pool and eval_v2/candidates, so W1-era tables score that hit as a miss. Isomer
+store `ident`/`key_rows` under certificate-v1: 0 rows split, 4 identities (8 rows, explicit-[H] imine drawings in
+C18H12N4O/C18H12N4O2) would merge; fixing requires a full store-row cascade, deferred to the next store rebuild.
+Full suite 3054 passed, 1 failed (test_poe_hvp_cache: last-bit difference depending on NUMBA_NUM_THREADS); the
+test_inverse_acquisitions teardown error was a session-scoped source-proof fixture (now module-scoped).
+Follow-up (job 19939): label_truth reads stored skeletons where a sid exists and computes `skeleton_digest` only
+for same-formula rows otherwise, adding nothing to the stores; regenerated on the H/isotope-drawn rows, exactly the
+query-773 row changed in each table. Since 773 is C3 (truth absent from every database by construction), the
+same-key candidate is a leak in the C3 simulation and the row is dropped. test_poe_hvp_cache: the fit is now
+thread-count deterministic (losses summed outside numba's parallel kernels, gradient by fixed blocks), bit-identical
+at 1/4/8/24 threads; earlier poe figures differ in the last bits. The unexplained flake did not recur in 32 runs.
+Correction (job 19946 and after): the C3 rule removes retrieved truth-equivalents only, so the query-773 row is
+dropped from eval_v2/candidates but kept in the two pools as a generated-only true row (it is also a `move:methyl`
+generation hit). Derived tables (ranked_*, shortlist*) keep the old row as historical outputs. The poe fit is now
+thread-count deterministic; earlier recorded PoE numbers differ from a refit in the last bits.
+Correction (lead, 2026-11-12): NEAR sets the training owners' seeds (the truth's nearest seed-world structures under
+the novelty rollback), not serving's (`reach.serve`: spectral analogs and best database rows, SERVE_SEEDS = 50). The
+.851 -> .874 (v7 sealed: .872) is the made rate of training lists, not a hidden-set reach gain; serving reach is
+measured on the evaluation cells with serving's own seeds (job 19722 for v6's generator), and its lever is
+SERVE_SEEDS. v7 rows sealed (job 19935, `parts_v7/sealed/`): 78.90M rows, 34.04M decoy rows, made .872, short 0,
+claimed twice 0; 2.20 worker CPU-h (pred 1.75), 1,342 s. Serving at v7 lists (72 seeds) .0108 CPU-s/query vs .0078
+(24 seeds).
