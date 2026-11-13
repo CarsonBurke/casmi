@@ -79,25 +79,23 @@ def _ancestry(pid: int) -> list[int]:
     return out
 
 
-def dedicated(path: Path, ours: set[int] | None = None) -> bool:
-    """Whether every process in the cgroup is this process, one of its ancestors or descendants, or in `ours`
-    (descendants seen before: one orphaned in teardown, e.g. a pool's forkserver after its owner exited, is
-    reparented away); one that exited while being looked at is not counted against it. Never, if it has child
-    cgroups: their processes count in its totals but are not listed in its `cgroup.procs`. Adds the descendants
-    found to `ours`."""
-    if _stat(path / "cgroup.stat").get("nr_descendants", 0):
+def _nested(path: Path) -> bool:
+    """Whether the cgroup has child cgroups: their processes count in its totals but are not in its `cgroup.procs`."""
+    return _stat(path / "cgroup.stat").get("nr_descendants", 0) > 0
+
+
+def dedicated(path: Path) -> bool:
+    """Whether every process in the cgroup, and in no child cgroup, is this process, one of its ancestors or one of
+    its descendants (one that exited while being looked at is not counted against it). Asked once, when a job's
+    reading starts: a process joins a cgroup by being forked there, so later ones are the job's own (an orphan of
+    the job, reparented out of its ancestry in teardown, still is)."""
+    if _nested(path):
         return False
     me, above = os.getpid(), set(_ancestry(os.getpid()))
-    ours = set() if ours is None else ours
-    alone = True
     for pid in (int(p) for p in (path / "cgroup.procs").read_text().split()):
-        if pid in above or pid in ours:
-            continue
-        if me in _ancestry(pid):
-            ours.add(pid)
-        elif Path(f"/proc/{pid}").exists():
-            alone = False
-    return alone
+        if pid not in above and me not in _ancestry(pid) and Path(f"/proc/{pid}").exists():
+            return False
+    return True
 
 
 def _stat(path: Path) -> dict[str, int]:
@@ -107,7 +105,8 @@ def _stat(path: Path) -> dict[str, int]:
 class Scope:
     """A cgroup's CPU and memory, sampled every `interval` seconds by a thread: CPU since this object was made,
     `memory.peak` (the cgroup's lifetime peak, page cache included), the peak of anonymous memory and the file
-    pages at that moment, and whether the cgroup held this job alone at every sample (`dedicated`). `since` is when
+    pages at that moment, and whether the cgroup held this job alone (`dedicated`: at the first sample, and no
+    child cgroup since). `since` is when
     the CPU and anon readings start (`memory.peak` is the cgroup's lifetime's); `samples` counts the samples taken
     (0: nothing was read, the cgroup was gone first).
 
@@ -119,7 +118,7 @@ class Scope:
     def __init__(self, interval: float = 0.5, path: Path | None = None, whole: bool = False):
         self.path, self.interval = path or cgroup(), interval
         self.anon_peak = self.file_at_anon_peak = self.cpu = 0
-        self.memory_peak, self.alone, self._ours, self.samples = None, True, set(), 0
+        self.memory_peak, self.alone, self.samples = None, True, 0
         self.since = time.strftime("%Y-%m-%dT%H:%M:%S%z")
         self._lock = threading.Lock()
         self._stop = threading.Event()
@@ -141,7 +140,7 @@ class Scope:
             self.cpu = _stat(self.path / "cpu.stat")["usage_usec"] - self.cpu0
             peak = self.path / "memory.peak"
             self.memory_peak = int(peak.read_text()) if peak.exists() else None
-            self.alone = dedicated(self.path, self._ours) and self.alone
+            self.alone = self.alone and (dedicated(self.path) if self.samples == 0 else not _nested(self.path))
         except OSError:  # gone: the last sample stands
             return
         self.samples += 1

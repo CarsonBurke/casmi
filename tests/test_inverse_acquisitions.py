@@ -6,8 +6,10 @@ from casmi.inverse.acquisitions import AcquisitionConfig, AcquisitionReadout, sh
 _CUDA_CHECKS = set()
 
 
-@pytest.fixture(scope='session', autouse=True)
+@pytest.fixture(scope='module', autouse=True)
 def record_cuda_source_proof(request):
+    # Module scope: the proof binds the sources (all of src/casmi among them) across this module's CUDA checks.
+    # Session-scoped, its window was the whole suite, so any edit in the tree during a full run failed it.
     import importlib.util
     import json
     from pathlib import Path
