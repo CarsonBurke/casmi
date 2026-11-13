@@ -2,7 +2,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from casmi.analogs import FEATURES, analog_features, build_index, index_ready, search_analogs
+from casmi.analogs import FEATURES, AnalogIndex, analog_features, build_index, index_ready, search_analogs
 from casmi.chem import morgan_fingerprints, tanimoto
 from casmi.data.domains import DOMAINS
 from casmi.spectra import LIBS, SpectrumStore, build_spectrum_store
@@ -185,6 +185,24 @@ def test_empty_library_and_incomplete_index(store, tmp_path):
     assert not index_ready(target, usable, s)
     with pytest.raises(ValueError, match="incomplete"):
         search_analogs(queries, s, index, workers=2)
+
+
+def test_an_index_is_checked_against_the_receipt_stored_with_it(store, tmp_path):
+    s, _ = store
+    target = tmp_path / "index"
+    usable = np.ones(len(s), bool)
+    build_index(s, usable, target, workers=2)
+    index = AnalogIndex.published(target)
+    queries = pl.DataFrame({"qid": [0], "spectra": [[4]]}, schema={"qid": pl.UInt32, "spectra": pl.List(pl.Int64)})
+    assert not search_analogs(queries, s, index, workers=2).is_empty()
+    # A receipt read off the files as they are cannot fail, so it is refused.
+    sizes = tuple((str(p.relative_to(index.path)), p.stat().st_size) for p in index.path.rglob("*.npy"))
+    with pytest.raises(ValueError, match="no published generation"):
+        search_analogs(queries, s, AnalogIndex(index.path, sizes), workers=2)
+    payload = next(index.path.rglob("mols.npy"))
+    payload.write_bytes(payload.read_bytes()[:-8])
+    with pytest.raises(ValueError, match="incomplete"):
+        AnalogIndex.published(target)
 
 
 def test_withheld_spectra_search_as_an_index_built_without_them(store, tmp_path):

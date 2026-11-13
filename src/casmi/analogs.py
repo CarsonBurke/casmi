@@ -125,10 +125,19 @@ class AnalogIndex:
     path: Path
     files: tuple[tuple[str, int], ...]
 
+    @classmethod
+    def published(cls, out: Path) -> AnalogIndex:
+        """The generation published at `out`, with the file receipt `build_index` stored with it (`index.json`)."""
+        return _published(out)[1]
+
     def validate(self) -> None:
-        """Sizes detect missing/truncated payloads, not arbitrary same-size corruption."""
+        """Sizes detect missing/truncated payloads, not arbitrary same-size corruption. The receipt must be a
+        published generation's (it names the completion marker `build_index` writes last): one made from the files'
+        sizes as they are now could never fail."""
         if not self.files:
             raise ValueError("empty analog index file receipt")
+        if "complete" not in dict(self.files):
+            raise ValueError("analog index receipt is no published generation's: open one with AnalogIndex.published")
         for name, size in self.files:
             if (self.path / name).stat().st_size != size:
                 raise ValueError(f"incomplete analog index file: {name}")
