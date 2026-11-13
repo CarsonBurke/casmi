@@ -32,13 +32,14 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 from rdkit import Chem, DataStructs, RDLogger
-from rdkit.Chem import rdFingerprintGenerator, rdFMCS, rdMolHash
+from rdkit.Chem import rdFingerprintGenerator, rdFMCS
 
 from casmi.chem import _TAUTOMER, metric_key, parse_formula
 from casmi.eval.report import true_ranks
 from casmi.generate.edits import EDITS, apply_edit
 from casmi.metric import MAX_RANK
 from casmi.queries import read_queries
+from casmi.structure.skeleton import skeleton_of
 
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / "data/tmp/v12/reach"
@@ -91,10 +92,8 @@ def extract(args: argparse.Namespace) -> None:
 
 # ---------------------------------------------------------------------------------------------- edits
 
-def _skel(mol: Chem.Mol) -> str:
-    m = Chem.Mol(mol)
-    Chem.RemoveStereochemistry(m)
-    return rdMolHash.MolHash(m, rdMolHash.HashFunction.ElementGraph)
+def _skel(mol: Chem.Mol) -> int:
+    return skeleton_of(Chem.Mol(mol))  # `casmi.structure.skeleton`: the repository's one skeleton
 
 
 def _formula_of(mol: Chem.Mol) -> str:
@@ -118,7 +117,7 @@ class Layer:
     """A set of structures: smiles -> (skeleton hash, hill formula)."""
 
     def __init__(self) -> None:
-        self.items: dict[str, tuple[str, str]] = {}
+        self.items: dict[str, tuple[int, str]] = {}
 
     def add(self, smiles: str) -> None:
         if smiles in self.items:
@@ -164,7 +163,7 @@ def plus(formulas: set[str]) -> set[str]:
 
 def meets(a: Layer, b: Layer, keycache: dict[str, str | None]) -> bool:
     """Do layers share a structure (same metric key; checked on heavy-atom-skeleton matches only)?"""
-    by_skel: dict[str, list[str]] = {}
+    by_skel: dict[int, list[str]] = {}
     for s, (k, _) in b.items.items():
         by_skel.setdefault(k, []).append(s)
     for s, (k, _) in a.items.items():

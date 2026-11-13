@@ -28,14 +28,14 @@ from pathlib import Path
 
 import polars as pl
 from rdkit import Chem, RDLogger
-from rdkit.Chem import rdMolHash
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
 from casmi.chem import metric_key
-from casmi.eval.candidates import _hill, _skeletons
+from casmi.eval.candidates import _hill
 from casmi.generate import isomers
 from casmi.generate.repair import isomer_routes, new_routes, top_seeds
 from casmi.queries import read_queries
+from casmi.structure.skeleton import skeleton_digest, skeleton_of
 
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / "data/tmp/v12/repair"
@@ -86,10 +86,8 @@ def _routes() -> pl.DataFrame:
 
 # ---------------------------------------------------------------------------------------------- two steps
 
-def _skel(mol: Chem.Mol) -> str:
-    m = Chem.Mol(mol)
-    Chem.RemoveStereochemistry(m)
-    return rdMolHash.MolHash(m, rdMolHash.HashFunction.ElementGraph)
+def _skel(mol: Chem.Mol) -> int:
+    return skeleton_of(Chem.Mol(mol))  # `casmi.structure.skeleton`: the repository's one skeleton
 
 
 def find_truth(products: dict[str, str], true_smiles: str, true_key: str) -> str | None:
@@ -151,10 +149,10 @@ def truth_routes(routes: pl.DataFrame, truth: pl.DataFrame) -> pl.DataFrame:
     truth: same formula and heavy-atom skeleton (cheap), then the metric key (the routes' `key` is the
     InChIKey14 where no other product or candidate shares the skeleton)."""
     t = truth.filter(pl.col("absent"))
-    t = t.with_columns(true_skel=pl.Series(_skeletons(t["true_smiles"].to_list()), dtype=pl.String),
+    t = t.with_columns(true_skel=pl.Series([skeleton_digest(s) for s in t["true_smiles"].to_list()], dtype=pl.UInt64),
                        true_hill=pl.Series([_hill(f) for f in t["true_formula"].to_list()], dtype=pl.String))
     r = routes.select("qid", "smiles", "formula", "skel").unique(["qid", "smiles"]).join(
-        t.select("qid", "true_key", "true_skel", "true_hill"), on="qid").filter(pl.col("skel") == pl.col("true_skel"))
+        t.select("qid", "true_key", "true_skel", "true_hill"), on="qid").filter((pl.col("skel") == pl.col("true_skel")) & (pl.col("skel") != 0))
     r = r.with_columns(hill=pl.Series([_hill(f) for f in r["formula"].to_list()], dtype=pl.String)).filter(
         pl.col("hill") == pl.col("true_hill"))
     keys = [metric_key(s) for s in r["smiles"].to_list()]

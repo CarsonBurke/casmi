@@ -418,14 +418,51 @@ def sids(smiles: list[str], workers: int = 8) -> np.ndarray:
     return rows
 
 
-def skeletons(smiles: list[str], workers: int = 8) -> np.ndarray:
-    """The skeleton digest (`casmi.structure.skeleton`, uint64; 0: no skeleton) of each SMILES, by structure id."""
+def skeletons(smiles: list[str], workers: int = 8, *, extend: bool = True) -> np.ndarray:
+    """The skeleton digest (`casmi.structure.skeleton`, uint64; 0: no skeleton) of each SMILES, by structure id.
+    `extend`: the stores draw and digest the structures they lack (`sids`), for good. Without it they are read
+    only: a structure they lack gets `skeleton_digest` computed here and kept nowhere (for structures one path
+    meets once, e.g. evaluation candidates, whose skeleton is only a prefilter)."""
     if not smiles:
         return np.zeros(0, np.uint64)
-    rows = sids(smiles, workers)
+    if extend:
+        rows = sids(smiles, workers)
+        store = DigestStore()
+        check_skeleton(store.meta.get("skeleton"), store.root)
+        return np.asarray(store.skeleton[rows], np.uint64)
+    from casmi.structure.graph import graph_cache
+
     store = DigestStore()
-    check_skeleton(store.meta.get("skeleton"), store.root)
-    return np.asarray(store.skeleton[rows], np.uint64)
+    out, have = np.zeros(len(smiles), np.uint64), np.zeros(len(smiles), bool)
+    if len(store):  # an empty store (none built here) holds nothing to read
+        check_skeleton(store.meta.get("skeleton"), store.root)
+        series = pl.Series(smiles, dtype=pl.String)
+        found = graph_cache().found(series).filter(pl.col("row") < len(store))  # rows past the store: not digested
+        rows = series.to_frame("smiles").join(found, on="smiles", how="left", maintain_order="left")["row"]
+        have = rows.is_not_null().to_numpy()
+        out[have] = store.skeleton[rows.drop_nulls().to_numpy()]
+    lack = np.flatnonzero(~have)
+    if len(lack):
+        todo = [smiles[i] for i in lack.tolist()]
+        out[lack] = np.concatenate(list(_map_chunks(_skeleton_digests, todo, workers)))
+    return out
+
+
+def _skeleton_digests(smiles: list[str]) -> np.ndarray:
+    RDLogger.DisableLog("rdApp.*")
+    return np.array([skeleton_digest(s) for s in smiles], np.uint64)
+
+
+def _map_chunks(fn, items: list, workers: int, chunk: int = 4096):
+    """`fn` over chunks of `items`, in order: in this process, or in `workers` forkserver processes."""
+    chunks = [items[i:i + chunk] for i in range(0, len(items), chunk)]
+    if workers < 2 or len(chunks) < 2:
+        yield from map(fn, chunks)
+        return
+    import multiprocessing as mp
+
+    with mp.get_context("forkserver").Pool(min(workers, len(chunks))) as pool:
+        yield from pool.imap(fn, chunks)
 
 
 def main() -> None:

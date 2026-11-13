@@ -20,6 +20,26 @@ def test_label_truth_stereo_tautomer_and_isomer():
     assert label_truth(rows, truth, workers=1).to_list() == [True, False, False, True]
 
 
+# A tautomer pair of one metric key drawn with an explicit hydrogen atom on one side: RDKit's ElementGraph hash
+# (the skeleton before certificate-v1) kept that atom, so the old prefilter never compared their keys.
+IMINE = "[H]/N=C1\\C2=C(NCCC2=O)C2=NC=CC3=C4C=CC=CC4=NC1=C23"
+ENAMINE = "C1CN=C2C(=C(C3=NC4=CC=CC=C4C5=C3C2=NC=C5)N)C1=O"
+
+
+def test_label_truth_matches_a_tautomer_drawn_with_a_hydrogen_atom():
+    rows = pl.DataFrame({"qid": [0, 0, 0], "smiles": [IMINE, ENAMINE, "not a smiles"],
+                         "formula": ["C18H12N4O", "C18H12N4O", "C18H12N4O"]})
+    truth = pl.DataFrame({"qid": [0], "true_key": [metric_key(ENAMINE)], "true_formula": ["C18H12N4O"],
+                          "true_smiles": [ENAMINE]})
+    assert metric_key(IMINE) == metric_key(ENAMINE)
+    # An unparsable row has no skeleton (0) and matches nothing, not even another without one.
+    assert label_truth(rows, truth, workers=1).to_list() == [True, True, False]
+    # Labelling gives evaluation-only structures no structure id: the stores are read, never extended.
+    from casmi.structure.graph import graph_cache
+
+    assert len(graph_cache()) == 0
+
+
 def test_window_buckets_cover_boundaries():
     from casmi.eval.candidates import BUCKET, window_buckets
 

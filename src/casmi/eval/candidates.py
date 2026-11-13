@@ -12,21 +12,19 @@ to label the truth (rows at the true mass) and, later, to merge tautomers within
 from __future__ import annotations
 
 import argparse
-import multiprocessing as mp
 import time
 from pathlib import Path
 
 import duckdb
 import numpy as np
 import polars as pl
-from rdkit import Chem
-from rdkit.Chem import rdMolHash
 
 from casmi.cache import CACHE, cached_values
 from casmi.chem import metric_key, parse_adduct, parse_formula
 from casmi.data.library import reference_structures
 from casmi.exclusions import Exclusions
 from casmi.queries import read_queries
+from casmi.structure.digests import skeletons
 
 ROOT = Path(__file__).resolve().parents[3]
 DB = ROOT / "data/db/structures.parquet"
@@ -126,44 +124,27 @@ def _hill(formula: str | None) -> str | None:
     return "".join(f"{e}{counts[e] if counts[e] != 1 else ''}" for e in order if counts[e])
 
 
-def _skeletons(smiles: list[str]) -> list[str | None]:
-    out = []
-    for smi in smiles:
-        mol = Chem.MolFromSmiles(smi)
-        if mol is None:
-            out.append(None)
-            continue
-        Chem.RemoveStereochemistry(mol)  # the ElementGraph hash keeps stereo; the metric key does not
-        out.append(rdMolHash.MolHash(mol, rdMolHash.HashFunction.ElementGraph))
-    return out
-
-
-def skeletons(smiles: list[str], workers: int) -> list[str | None]:
-    """Heavy-atom graph hash (elements and connectivity; no H, bond orders, charges or stereo).
-
-    Tautomers always share it, so it is an exact, cheap prefilter for the expensive metric key.
-    """
-    chunks = [smiles[i : i + 4096] for i in range(0, len(smiles), 4096)]
-    with mp.get_context("forkserver").Pool(workers) as pool:
-        return [h for part in pool.imap(_skeletons, chunks) for h in part]
-
-
 def label_truth(rows: pl.DataFrame, truth: pl.DataFrame, workers: int) -> pl.Series:
     """`is_true` for (qid, smiles, formula) rows given truth (qid, true_key, true_formula, true_smiles).
 
     Exact and cheap: the metric key (tautomer canonicalisation, ~ms per structure) is computed only for
-    rows sharing the truth's formula and heavy-atom skeleton, both of which every tautomer shares.
+    rows sharing the truth's formula and skeleton (`casmi.structure.skeleton`), both of which every tautomer
+    shares. The skeleton is a prefilter only: a structure with an id in the structure stores reads its stored one;
+    the rest (most generated candidates) get `skeleton_digest` on the spot, for the same-formula rows alone, and
+    are not added to the stores. A structure with no skeleton (RDKit cannot parse it) matches nothing.
     """
     forms = pl.concat([rows["formula"], truth["true_formula"]]).unique().drop_nulls()
     hill = pl.DataFrame({"formula": forms, "hill": [_hill(f) for f in forms.to_list()]})
     truth = truth.join(hill.rename({"formula": "true_formula", "hill": "true_hill"}), on="true_formula")
-    truth = truth.with_columns(pl.Series("true_skel", skeletons(truth["true_smiles"].to_list(), workers)))
     r = (rows.select("qid", "smiles", "formula").with_row_index("row").join(hill, on="formula", how="left")
          .join(truth, on="qid"))
     same_formula = r.filter(pl.col("hill") == pl.col("true_hill"))
-    uniq = same_formula["smiles"].unique()
-    skel = pl.DataFrame({"smiles": uniq, "skel": skeletons(uniq.to_list(), workers)})
-    near = same_formula.join(skel, on="smiles").filter(pl.col("skel") == pl.col("true_skel"))
+    # One lookup for both sides: each costs a pass over the structure store's index.
+    uniq = pl.concat([same_formula["smiles"], truth["true_smiles"]]).unique().drop_nulls()
+    skel = pl.DataFrame({"smiles": uniq, "skel": skeletons(uniq.to_list(), workers, extend=False)})
+    near = (same_formula.join(skel, on="smiles")
+            .join(skel.rename({"smiles": "true_smiles", "skel": "true_skel"}), on="true_smiles")
+            .filter((pl.col("skel") == pl.col("true_skel")) & (pl.col("skel") != 0)))
     print(f"truth labelling: {same_formula.height} same-formula rows, {near.height} same-skeleton rows", flush=True)
     keys = metric_keys(near["smiles"].unique().to_list(), workers)
     hit = near.join(keys, on="smiles", how="left").filter(pl.col("key") == pl.col("true_key"))["row"]

@@ -29,8 +29,8 @@ SKELETON = "certificate-v1"
 def elementgraph_hash(mol: Chem.Mol) -> int:
     """A 64-bit hash of a molecule's heavy-atom skeleton (elements and connectivity; no hydrogens, bond orders,
     charges, stereo or isotope labels: what the metric key's first block ignores too, so structures of one key
-    share it), by RDKit's ElementGraph hash. Strips the molecule's stereo. Of a molecule without an isotope label
-    (every row of the store) it is `casmi.eval.candidates.skeletons`' graph, hashed."""
+    share it), by RDKit's ElementGraph hash. Strips the molecule's stereo. `skeleton_of`'s fallback only: the
+    certificate is the skeleton everywhere else."""
     Chem.RemoveStereochemistry(mol)  # the ElementGraph hash keeps stereo; the metric key does not
     if any(a.GetIsotope() for a in mol.GetAtoms()):  # a labelled structure is its unlabelled one under the metric
         mol = Chem.RWMol(mol)

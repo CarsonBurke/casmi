@@ -158,3 +158,31 @@ def test_store_appends_and_gives_new_structures_ids(tmp_path, monkeypatch):
         sids(["CCCCO"], workers=1)
     with pytest.raises(ValueError, match="rebuild it"):
         skeletons(database, workers=1)
+
+
+def test_skeletons_read_only_compute_what_the_stores_lack_and_add_nothing(tmp_path, monkeypatch):
+    """`skeletons(extend=False)`: stored skeletons by id where a structure has one, `skeleton_digest` for the rest,
+    the stores untouched (evaluation candidates seen once are not worth a structure id)."""
+    from casmi.cache import CSRCache
+    from casmi.structure import graph
+    from casmi.structure.digests import DigestStore, skeletons
+    from casmi.structure.skeleton import skeleton_digest
+
+    graphs = CSRCache(tmp_path / "graphs", graph._graph_chunk, graph.GROUPS)
+    monkeypatch.setattr(graph, "graph_cache", lambda: graphs)
+    database = ["CC(=O)C", "CC(O)=C", "c1ccccc1O"]
+    graphs.rows(pl.Series(database), workers=1)
+    store = DigestStore()
+    heap = np.frombuffer("".join(database).encode(), np.uint8)
+    off = np.r_[0, np.cumsum([len(s) for s in database])]
+    arrays = structure_digests(graphs.columns(), 0, np.array([0, 0, 2]), np.zeros(3, bool), heap, off)
+    # A stored skeleton that is not the SMILES' own computed one shows which path gave each value.
+    planted = arrays[0].copy()
+    planted[2] = 12345
+    store._append({"skeleton": planted, "identity": arrays[1], "route": arrays[2]}, arrays[3], database_rows=3,
+                  skeleton=SKELETON)
+    graphs.rows(pl.Series(["CCCC"]), workers=1)  # drawn but not digested: it has no stored skeleton
+    asked = ["c1ccccc1O", "CC1(C)CC1", "CCCC", "not a smiles", "CC(=O)C"]
+    got = skeletons(asked, workers=1, extend=False)
+    assert got.tolist() == [12345, skeleton_digest("CC1(C)CC1"), skeleton_digest("CCCC"), 0, int(planted[0])]
+    assert len(graphs) == 4 and len(DigestStore()) == 3

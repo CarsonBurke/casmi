@@ -33,10 +33,12 @@ from rdkit import RDLogger
 from casmi import chem
 from casmi.cache import CACHE, cached_values
 from casmi.chem import metric_key
-from casmi.eval.candidates import _hill, _skeletons, skeletons
+from casmi.eval.candidates import _hill
 from casmi.generate import edits, isomers
 from casmi.generate.pipeline import _identities
 from casmi.queries import read_queries
+from casmi.structure.digests import skeletons
+from casmi.structure.skeleton import skeleton_digest
 
 # Isomers depend on the edit definitions and the chemistry helpers they use: any change starts a new cache.
 ISOMER_CACHE = CACHE / "isomers_{}".format(
@@ -57,10 +59,11 @@ def _bounded_key(smiles: str) -> str | None:
         return None
 
 
-def _identities_and_skeletons(smiles: list[str]) -> list[tuple[str | None, str | None, float | None, str | None]]:
-    """(standard ik14, formula, monoisotopic mass, heavy-atom skeleton) of each product."""
+def _identities_and_skeletons(smiles: list[str]) -> list[tuple[str | None, str | None, float | None, int]]:
+    """(standard ik14, formula, monoisotopic mass, skeleton digest `casmi.structure.skeleton.skeleton_digest`;
+    0: none) of each product. Computed here, not read from the structure stores: products are seen once."""
     RDLogger.DisableLog("rdApp.*")
-    return [(*ident, skel) for ident, skel in zip(_identities(smiles), _skeletons(smiles), strict=True)]
+    return [(*ident, skeleton_digest(s)) for ident, s in zip(_identities(smiles), smiles, strict=True)]
 
 
 def _keys(smiles: list[str]) -> list[str | None]:
@@ -134,7 +137,7 @@ def _with_hill(df: pl.DataFrame) -> pl.DataFrame:
 
 def tautomer_keys(products: pl.DataFrame, pool: pl.LazyFrame, workers: int) -> tuple[pl.DataFrame, pl.DataFrame]:
     """Metric keys where they can matter, as `casmi.eval.candidates.label_truth` computes them: tautomers share
-    the formula and heavy-atom skeleton, so the key (tens of ms a structure) is computed only for products
+    the formula and skeleton (`casmi.structure.skeleton`; the pool's by structure id), so the key (tens of ms a structure) is computed only for products
     (qid, ik14, smiles, formula, skel) sharing both with another product of the query or with a candidate of
     the query in `pool` (qid, smiles, formula), and for those candidates. Returns (qid, ik14, key) of those
     products and the (qid, key) of those candidates."""
@@ -147,7 +150,8 @@ def tautomer_keys(products: pl.DataFrame, pool: pl.LazyFrame, workers: int) -> t
     rows = pool.select("qid", "smiles", "formula").join(wanted.lazy(), on=["qid", "formula"], how="semi").collect()
     rows = rows.join(pforms, on="formula")
     uniq = rows["smiles"].unique()
-    rows = rows.join(pl.DataFrame({"smiles": uniq, "skel": skeletons(uniq.to_list(), workers)}), on="smiles")
+    rows = rows.join(pl.DataFrame({"smiles": uniq, "skel": skeletons(uniq.to_list(), workers, extend=False)}), on="smiles").filter(
+        pl.col("skel") != 0)
     rows = rows.join(p.select("qid", "hill", "skel").unique(), on=["qid", "hill", "skel"], how="semi")
     keyed = p.join(pl.concat([shared, rows.select("qid", "hill", "skel")]).unique(), on=["qid", "hill", "skel"], how="semi")
     uniq = pl.concat([keyed["smiles"], rows["smiles"]]).unique()
@@ -171,7 +175,7 @@ def new_routes(seeds: pl.DataFrame, pool: pl.LazyFrame, ppm: float, workers: int
     uniq = routes["smiles"].unique().to_list()
     ident = pl.DataFrame([(s, *r) for s, r in zip(uniq, _map(_identities_and_skeletons, uniq, workers), strict=True)],
                          orient="row", schema={"smiles": pl.String, "ik14": pl.String, "formula": pl.String,
-                                               "mono": pl.Float64, "skel": pl.String})
+                                               "mono": pl.Float64, "skel": pl.UInt64})
     routes = (routes.join(ident, on="smiles").lazy()
               .filter(pl.col("ik14").is_not_null()
                       & ((pl.col("mono") - pl.col("query_mass")).abs() <= pl.col("query_mass") * ppm * 1e-6))
