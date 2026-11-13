@@ -1,6 +1,7 @@
 """`casmi.generate.reach`: the database-identity store the rows build reads, and serving's generated rows."""
 
 import dataclasses
+import json
 from types import SimpleNamespace
 
 import numpy as np
@@ -13,8 +14,11 @@ from casmi.generate import reach
 from casmi.generate.exchange import normal
 from casmi.generate.products import (
     Generator,
+    SeedGraphs,
+    cuts,
     database_identities,
     digests,
+    seed_of,
     skeleton_digest,
     write_substituents,
 )
@@ -137,7 +141,14 @@ def test_a_query_that_raises_or_runs_out_of_time_loses_only_its_own_rows(tables,
 
 
 def test_seeds_alternate_analogs_and_database_rows():
-    assert reach.seeds_of(["a", "b", "c"], ["x", "a"], 4) == [("a", True), ("x", False), ("b", True), ("c", True)]
+    assert reach.seeds_of(["a", "b", "c"], [("x", False), ("a", False)], 4) == [("a", True), ("x", False), ("b", True), ("c", True)]
+
+
+def test_a_seed_is_flagged_a_library_structure_as_training_flags_it():
+    # A database row the library holds is a library structure, as training's `_library` flags a world seed that is a
+    # library row; it is flagged whichever of its entries comes first.
+    assert reach.seeds_of(["a"], [("x", True), ("y", False)], 3) == [("a", True), ("x", True), ("y", False)]
+    assert reach.seeds_of(["b", "x"], [("x", False), ("y", False)], 3) == [("b", True), ("x", True), ("y", False)]
 
 
 def test_a_product_drawn_as_a_tautomeric_duplicate_is_its_representatives_row():
@@ -176,3 +187,32 @@ def test_a_product_that_is_a_rows_canonical_tautomer_is_that_row_read_from_the_s
     (store / "manifest.json").unlink()
     with pytest.raises(ValueError, match="an unnamed store build"):  # rows no build names are no build's
         reach.ServedRows(database, store)
+
+
+# --- seed graphs ---------------------------------------------------------------------------------------------
+
+def test_structures_cut_elsewhere_join_the_cuts_and_structures_arrow(tmp_path):
+    first, more = ["OC(=O)Cc1ccc(O)cc1", "COc1ccccc1CCN"], ["Oc1ccccc1CCN", "CCOC(=O)c1ccccc1"]
+    reach._add_cut_part(tmp_path, pl.DataFrame([reach._cut(s) for s in first], schema=reach.CUT_SCHEMA, orient="row"))
+    reach.write_structures(tmp_path / reach.GRAPHS, [reach.graph_batch(reach._cut(s) for s in first)[0]])
+    (tmp_path / reach.GRAPHS / "manifest.json").write_text('{"structures": 2}')
+    precut = tmp_path / "precut.parquet"
+
+    def write(smiles):
+        made = [(s, k, [c for c, *_ in cs], [u for _, u, *_ in cs]) for s in smiles for k, cs in [cuts(s)]]
+        pl.DataFrame(made, schema=["smiles", "key", "core", "sub"], orient="row").write_parquet(precut)
+
+    write([first[0], *more])  # one the cuts hold already: left
+    reach.extend_graphs(tmp_path, precut, 1)
+    graphs = SeedGraphs(tmp_path / reach.GRAPHS)
+    for s in [*first, *more]:
+        stored, made = graphs.seed(graphs.find(s)), seed_of(s)
+        assert stored.key == made.key and list(stored.cuts) == list(made.cuts) and np.array_equal(stored.label, made.label)
+    assert reach._cut_structures(tmp_path) == {*first, *more} and (tmp_path / "cuts/count").read_text() == "2"
+    manifest = json.loads((tmp_path / reach.GRAPHS / "manifest.json").read_text())
+    assert manifest["structures"] == 4 and manifest["extended"][0]["structures"] == 2 and manifest["extended"][0]["rebuilt"] == 2
+    key, cs = cuts("CCCCOC(=O)c1ccccc1")
+    pl.DataFrame([("CCCCOC(=O)c1ccccc1", key, [c for c, *_ in cs][1:], [u for _, u, *_ in cs][1:])],  # a cut missing
+                 schema=["smiles", "key", "core", "sub"], orient="row").write_parquet(precut)
+    with pytest.raises(ValueError, match="not the stored cuts"):
+        reach.extend_graphs(tmp_path, precut, 1)

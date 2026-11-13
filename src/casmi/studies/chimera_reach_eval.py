@@ -2,7 +2,7 @@
 
 The generation implementation and its checkpoints remain unchanged. Canonicalize
 every admitted structure and every potential truth-equivalent structure; formula
-and ElementGraph disagreement rule out metric equivalence exactly. Other raw
+and skeleton (`casmi.structure.skeleton`) disagreement rule out metric equivalence exactly. Other raw
 decoys need no metric key for reach. Off-budget null keys mean uncomputed, never
 failed. They must not be consumed as a complete structure-key cache.
 """
@@ -22,9 +22,9 @@ from rdkit import Chem, RDLogger
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
 from casmi.chem import hill, metric_key, parse_formula
-from casmi.eval.candidates import _skeletons
 from casmi.generate.repair import _limit_heap
 from casmi.queries import read_queries
+from casmi.structure.skeleton import skeleton_digest
 from casmi.studies.chimera_reach import (
     MECHANISMS,
     OUT,
@@ -78,12 +78,12 @@ def label_reach(rows: list[dict], truth_smiles: str, truth_formula: str, truth_k
     if (metric_key(truth_smiles) != truth_key
             or hill(parse_formula(CalcMolFormula(Chem.MolFromSmiles(truth_smiles)))) != true_formula):
         raise ValueError("truth structure/formula/key binding disagrees across query sources")
-    true_skeleton = _skeletons([truth_smiles])[0]
+    true_skeleton = skeleton_digest(truth_smiles)
     attempted = failed = near = near_failed = 0
     for row in rows:
         mol = Chem.MolFromSmiles(row["smiles"])
         same_formula = hill(parse_formula(CalcMolFormula(mol))) == true_formula
-        potential_truth = same_formula and _skeletons([row["smiles"]])[0] == true_skeleton
+        potential_truth = same_formula and true_skeleton != 0 and skeleton_digest(row["smiles"]) == true_skeleton
         near += int(potential_truth)
         if row["ik14"] in selected or potential_truth:
             attempted += 1

@@ -165,10 +165,10 @@ TABLES = ROOT / "data/tmp/reach_20261111/generator"  # `vocab_eval.py`'s tables 
 NOVELTY = (.262, .379, .426, .461, .5, .529, .558, .582, .608, .634, .66, .683, .705, .731, .75, .772, .797, .823,
            .853, .901, 1.)
 KNOWN = .25  # share of owners whose world is left whole
-NEAR, FAR, POOL = 16, 8, 64  # seeds per owner; near seeds are the first NEAR of POOL that can be cut
+NEAR, FAR, POOL = 64, 8, 64  # seeds per owner; near seeds are the first NEAR of POOL that can be cut (v7: all of it)
 SIZE = 2  # a far seed's heavy atoms are within this of the owner's (widened until there are 64 to draw from)
 ROWS, DECOY_ROWS, SELF_ROWS = BUDGET[0], BUDGET[1], 16  # rows kept: serving's budgets, a smaller one is a prefix (`order`)
-VERSION = 6  # of the rows' making (`_owner`, `products.Generator.products`, `build_order`): raise it when one changes what a part holds
+VERSION = 7  # of the rows' making (`_owner`, `products.Generator.products`, `build_order`): raise it when one changes what a part holds
 DECOY_FORMULAS = 2  # wrong formulas an owner is given rows in: the first of `slices.decoy_groups`' 
 SOURCES = ("np", "library")  # of a seed-world structure
 PART = 4096  # owners per part file
@@ -451,31 +451,47 @@ def _quiet() -> None:
     RDLogger.DisableLog("rdApp.*")
 
 
+def _cut_parts(out: Path) -> list[Path]:
+    return sorted((out / "cuts").glob("cuts_*.parquet"))
+
+
+def _cut_structures(out: Path) -> set[str]:
+    """The structures the cuts parts hold."""
+    paths = _cut_parts(out)
+    return set(pl.read_parquet(paths, columns=["smiles"])["smiles"].to_list()) if paths else set()
+
+
+def _add_cut_part(out: Path, table: pl.DataFrame) -> Path:
+    """`table` (`CUT_SCHEMA`) as the next cuts part, written whole, then named; `count` says how many there are."""
+    parts = out / "cuts"
+    parts.mkdir(parents=True, exist_ok=True)
+    path = parts / f"cuts_{len(_cut_parts(out)):04d}.parquet"
+    table.write_parquet(path.with_suffix(".tmp"))
+    path.with_suffix(".tmp").rename(path)
+    (parts / "count").write_text(str(len(_cut_parts(out))))  # `graphs` checks that the parts are all there
+    return path
+
+
 def build_cuts(out: Path, splits: Path, workers: int) -> None:
     """Stage 2: `products.cuts` of every owner and of every structure an owner's first seeds can be, by its
-    stored SMILES (`out`/cuts/; a rerun makes the parts that are missing)."""
+    stored SMILES (`out`/cuts/). Each structure is cut once ever: a rerun (a stopped one, or one after the
+    seeds asked for more structures) cuts those no part holds, into parts after the last."""
     start = time.time()
     store = IsomerStore(STORE, splits)
     corpus = pl.read_parquet(STRUCTURES, columns=["mol_id", "smiles"])
     ok = pl.read_parquet(out / "owners_r.parquet")["status"].is_null().to_numpy()
     used = _used(np.load(out / "pool.npy")[ok], np.load(out / "far.npy")[ok])
     world = _world_smiles(store, corpus, pl.read_parquet(out / "world.parquet"), used)
-    todo = sorted({*world.values(), *corpus["smiles"].filter(pl.Series(ok)).to_list()})
-    _log(start, f"{len(todo)} structures: {len(used)} seeds, {int(ok.sum())} owners")
-    parts = out / "cuts"
-    parts.mkdir(parents=True, exist_ok=True)
-    (parts / "count").write_text(str(len(range(0, len(todo), CUT_PART))))  # `rows` checks that the parts are all there
+    wanted = {*world.values(), *corpus["smiles"].filter(pl.Series(ok)).to_list()}
+    todo = sorted(wanted - _cut_structures(out))
+    _log(start, f"{len(wanted)} structures ({len(used)} seeds, {int(ok.sum())} owners), {len(todo)} not cut yet")
     # An executor, not `multiprocessing.Pool`: a worker the kernel kills ends the stage (a rerun resumes it)
     # where a pool would wait for its result for ever.
     with ProcessPoolExecutor(workers, mp.get_context("forkserver"), _quiet) as pool:
-        for n, lo in enumerate(range(0, len(todo), CUT_PART)):
-            path = parts / f"cuts_{n:04d}.parquet"
-            if path.exists():
-                continue
+        for lo in range(0, len(todo), CUT_PART):
             table = list(pool.map(_cut, todo[lo:lo + CUT_PART], chunksize=32))
-            pl.DataFrame(table, schema=CUT_SCHEMA, orient="row").write_parquet(path.with_suffix(".tmp"))
-            path.with_suffix(".tmp").rename(path)
-            _log(start, f"part {n}: {lo + len(table)} of {len(todo)}")
+            path = _add_cut_part(out, pl.DataFrame(table, schema=CUT_SCHEMA, orient="row"))
+            _log(start, f"{path.name}: {lo + len(table)} of {len(todo)}")
 
 
 def _cuts_of(out: Path, smiles: list[str]) -> dict[str, tuple[str | None, SeedCuts]]:
@@ -499,15 +515,17 @@ def _graph_row(cut: tuple) -> tuple:
     from the standardised structure the cuts were made from, rebuilt by putting its first cut's substituent back
     on its core (7 ms, where standardising again is 26), and the cuts that seed makes checked against the
     stored ones; from the SMILES (`products.seed_of`, as serving makes it) where they differ or there is no cut.
-    The last field: 0 rebuilt, 1 made from the SMILES, 2 rejected (no seed: `cuts.standardise` refuses it)."""
-    smiles, key, core, sub, atoms, formula = cut
-    stored = sorted(zip(core, sub, atoms, formula, strict=True))
+    The last field: 0 rebuilt, 1 made from the SMILES, 2 rejected (no seed: `cuts.standardise` refuses it). The
+    cuts are compared as (core, substituent) pairs: a core's heavy atoms and formula are its string's, so `cut`
+    may hold just (smiles, key, core, sub), as `extend_graphs`' cuts made elsewhere do."""
+    smiles, key, core, sub = cut[:4]
+    stored = sorted(zip(core, sub, strict=True))
     seed, how = None, 1
     if key is not None and core:
         std = couple(core[0], (sub[0],))
         mol = Chem.MolFromSmiles(std) if std is not None else None
         seed = seed_of_mol(key, mol) if mol is not None else None
-        if seed is not None and sorted(seed.cuts) == stored:
+        if seed is not None and _pairs(seed) == stored:
             how = 0
         else:
             seed = None
@@ -516,12 +534,16 @@ def _graph_row(cut: tuple) -> tuple:
         seed = seed_of(smiles)
         if seed is None:
             return (smiles_hash(smiles), smiles, None, None, *([],) * 9, 2)
-        if seed.key != key or sorted(seed.cuts) != stored:
+        if seed.key != key or _pairs(seed) != stored:
             raise ValueError(f"{smiles}: its cuts are not the stored cuts")
         std = std[0]
     core, sub, n_core, formula = (list(c) for c in zip(*seed.cuts, strict=True)) if seed.cuts else ([],) * 4
     return (smiles_hash(smiles), smiles, seed.key, std, seed.label.astype(np.int32).tolist(), seed.ends.ravel().tolist(),
             seed.bond.tolist(), core, sub, n_core, formula, seed.attach.tolist(), seed.lost.tolist(), how)
+
+
+def _pairs(seed: Seed) -> list[tuple[str, str]]:
+    return sorted((core, sub) for core, sub, *_ in seed.cuts)
 
 
 def graph_batch(cuts: Iterable[tuple]) -> tuple[pa.RecordBatch, np.ndarray]:
@@ -581,7 +603,7 @@ def build_graphs(out: Path, workers: int) -> None:
     start = time.time()
     directory = out / GRAPHS
     directory.mkdir(parents=True, exist_ok=True)
-    paths = sorted((out / "cuts").glob("cuts_*.parquet"))
+    paths = _cut_parts(out)
     if len(paths) != int((out / "cuts/count").read_text()):
         raise ValueError("the cuts are not all made: run `cuts` to the end")
     tasks = [(p, lo, GRAPH_CHUNK) for p in paths for lo in range(0, pl.scan_parquet(p).select(pl.len()).collect().item(), GRAPH_CHUNK)]
@@ -598,6 +620,43 @@ def build_graphs(out: Path, workers: int) -> None:
     manifest = {"structures": rows, "rebuilt": int(how[0]), "from_smiles": int(how[1]), "rejected": int(how[2]), "cuts": sorted((p.name, p.stat().st_size) for p in (out / "cuts").glob("cuts_*.parquet"))}
     (directory / "manifest.json").write_text(json.dumps(manifest, indent=1))
     _log(start, f"saved: {json.dumps({k: v for k, v in manifest.items() if k != 'cuts'})}")
+
+
+def _read_structures(directory: Path) -> pa.Table:
+    """structures.arrow, its cut columns decoded to strings (`GRAPH_SCHEMA`): what `write_structures` takes."""
+    table = pa.ipc.open_file(pa.memory_map(str(directory / "structures.arrow"))).read_all()  # mapped while the table lives
+    return table.cast(GRAPH_SCHEMA)
+
+
+def extend_graphs(out: Path, precut: Path, workers: int) -> None:
+    """Stage 2d: structures cut elsewhere, added to the cuts and to structures.arrow. `precut`: a parquet of
+    (smiles, key, core, sub) as `products.cuts` gives them (a uniform sample checked equal to it first). Each
+    is rebuilt from its first cut as `graphs` rebuilds a cut structure (`_graph_row`: its cuts must be the
+    precut's, else it is made from the SMILES and must agree), so it is not standardised again; its row joins
+    structures.arrow and its cuts (the seed's, with heavy atoms and formulas) a new cuts part. Structures the
+    cuts hold already are left. manifest.json lists each extension (file digest, counts)."""
+    start = time.time()
+    directory = out / GRAPHS
+    table = pl.read_parquet(precut, columns=["smiles", "key", "core", "sub"]).unique("smiles", keep="first", maintain_order=True)
+    table = table.filter(~pl.col("smiles").is_in(list(_cut_structures(out))))
+    rows = table.rows()
+    _log(start, f"{len(rows)} structures of {precut} to add")
+    if not rows:
+        return
+    with ProcessPoolExecutor(workers, mp.get_context("forkserver"), _quiet) as pool:
+        made = list(pool.map(graph_batch, [rows[i:i + GRAPH_CHUNK] for i in range(0, len(rows), GRAPH_CHUNK)]))
+    batches, how = [b for b, _ in made], sum(h for _, h in made)
+    _log(start, f"rebuilt {int(how[0])}, made from the SMILES {int(how[1])}, rejected {int(how[2])}")
+    added = pa.Table.from_batches(batches, GRAPH_SCHEMA)
+    part = _add_cut_part(out, pl.from_arrow(added.select(["smiles", "key", "core", "sub", "atoms", "formula"])).cast(CUT_SCHEMA))
+    n = write_structures(directory, [*_read_structures(directory).to_batches(), *batches])
+    manifest = json.loads((directory / "manifest.json").read_text())
+    manifest["structures"] = n
+    manifest["cuts"] = sorted((p.name, p.stat().st_size) for p in _cut_parts(out))
+    manifest.setdefault("extended", []).append({"precut": str(precut), "sha256": file_digest(precut)["sha256"], "part": part.name,
+                                                "structures": len(rows), "rebuilt": int(how[0]), "from_smiles": int(how[1]), "rejected": int(how[2])})
+    (directory / "manifest.json").write_text(json.dumps(manifest, indent=1))
+    _log(start, f"saved: structures.arrow holds {n} structures")
 
 
 # --- skeletons ---------------------------------------------------------------------------------------------
@@ -742,7 +801,8 @@ def _owner(mol: int) -> tuple[list, list[tuple], tuple, list, list[tuple], int]:
 
 def _library(from_library: bool, store_row: int) -> bool:
     """Whether a seed is given the library's rates: a library structure, also one the world has as a natural
-    product (a COCONUT or LOTUS identity), as serving flags every analog the library search returns."""
+    product (a COCONUT or LOTUS identity). Serving's definition is the same (`seeds_of`): every analog, and
+    every database row the library holds."""
     rows = _G["library_rows"]
     return from_library or (store_row >= 0 and bool(rows[min(np.searchsorted(rows, store_row), len(rows) - 1)] == store_row))
 
@@ -1207,7 +1267,7 @@ class Query:
     query: int
     groups: list[int]  # the database's formula groups, best first
     seeds: list[str | Seed | None]  # a SMILES, or its `Seed` read from structures.arrow (`stored_seeds`)
-    library: list[bool]  # per seed: a library structure (an analog), not a database row
+    library: list[bool]  # per seed: a library structure (an analog, or a database row the library holds: `seeds_of`)
 
 
 class ServedRows:
@@ -1270,15 +1330,18 @@ class ServedRows:
         return out
 
 
-def seeds_of(analogs: list[str], pool: list[str], n: int = SERVE_SEEDS) -> list[tuple[str, bool]]:
-    """Analog and pool seeds in turn (an analog first), a SMILES once, the first `n`: (SMILES, an analog)."""
-    flagged = [(s, True) for s in analogs], [(s, False) for s in pool]
+def seeds_of(analogs: list[str], pool: list[tuple[str, bool]], n: int = SERVE_SEEDS) -> list[tuple[str, bool]]:
+    """Analog and pool seeds in turn (an analog first), a SMILES once, the first `n`: (SMILES, a library
+    structure). `pool` is the best database rows as (SMILES, a library structure). A seed is flagged as a
+    library structure if it is one by any of its entries: every analog, and a database row the library holds.
+    That is training's definition (`_library`: a world seed that is a library row)."""
+    flagged = [(s, True) for s in analogs], list(pool)
     turn = [s for pair in zip(*flagged, strict=False) for s in pair]
     rest = flagged[0][len(pool):] if len(analogs) > len(pool) else flagged[1][len(analogs):]
-    first: dict[str, bool] = {}
-    for smiles, analog in [*turn, *rest]:
-        first.setdefault(smiles, analog)
-    return list(first.items())[:n]
+    library: dict[str, bool] = {}
+    for smiles, flag in [*turn, *rest]:
+        library[smiles] = library.get(smiles, False) or flag
+    return list(library.items())[:n]
 
 
 def stored_seeds(path: Path, smiles: list[str]) -> dict[str, Seed]:
@@ -1374,13 +1437,14 @@ def serve(database, queries: list[Query], tables: Path = TABLES, workers: int = 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("seeds", "cuts", "graphs", "rows", "deleted", "seal"))
+    ap.add_argument("stage", choices=("seeds", "cuts", "graphs", "extend", "rows", "deleted", "seal"))
     ap.add_argument("--splits", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--workers", type=int, default=16)
     ap.add_argument("--limit", type=int, help="rows, seal: the first LIMIT owners only, from their own parts directory")
     ap.add_argument("--parts", type=int, help="rows: the first PARTS parts only")
     ap.add_argument("--into", help="rows, seal: the parts directory's name under OUT (default parts, or parts_LIMIT)")
+    ap.add_argument("--precut", type=Path, help="extend: a parquet of (smiles, key, core, sub), `products.cuts` of each")
     args = ap.parse_args()
     if args.stage == "seeds":
         build_seeds(args.out, args.splits)
@@ -1388,6 +1452,8 @@ def main() -> None:
         build_cuts(args.out, args.splits, args.workers)
     elif args.stage == "graphs":
         build_graphs(args.out, args.workers)
+    elif args.stage == "extend":
+        extend_graphs(args.out, args.precut, args.workers)
     elif args.stage == "rows":
         build_rows(args.out, args.splits, args.workers, args.limit, args.parts, args.into)
     elif args.stage == "deleted":

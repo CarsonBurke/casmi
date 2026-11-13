@@ -25,8 +25,8 @@ import polars as pl
 from rdkit import Chem, RDLogger, rdBase
 
 from casmi.chem import hill, metric_key, mol_formula_and_mass, parse_formula
-from casmi.eval.candidates import _skeletons
 from casmi.generate.repair import _limit_heap
+from casmi.structure.skeleton import skeleton_digest
 from casmi.studies.chimera_candidates import prepare_tasks
 from casmi.studies.chimera_reach import (
     ROOT,
@@ -101,7 +101,7 @@ def official(smiles):
 
 @lru_cache(maxsize=65536)
 def skeleton(smiles):
-    return _skeletons([smiles])[0]
+    return skeleton_digest(smiles) or None  # 0: no skeleton
 
 
 def groups_with_donors(local):

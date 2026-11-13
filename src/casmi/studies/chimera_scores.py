@@ -20,7 +20,8 @@ import polars as pl
 from rdkit import RDLogger
 
 from casmi.chem import metric_key
-from casmi.eval.candidates import _hill, _skeletons
+from casmi.eval.candidates import _hill
+from casmi.structure.skeleton import skeleton_digest
 from casmi.studies.poe import SHORT
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -77,7 +78,12 @@ def _key_chunk(smiles: list[str]) -> list[str | None]:
     return [metric_key(s) for s in smiles]
 
 
-def structure_values(smiles: pl.Series, fn, workers: int) -> pl.DataFrame:
+def _skeleton_chunk(smiles: list[str]) -> list[int | None]:
+    """`skeleton_digest` of each SMILES; None where it does not parse."""
+    return [skeleton_digest(s) or None for s in smiles]
+
+
+def structure_values(smiles: pl.Series, fn, workers: int, dtype=pl.String) -> pl.DataFrame:
     """One pure structure computation per distinct admitted spelling, no labels."""
     values = smiles.unique(maintain_order=True).to_list()
     chunks = [values[i:i + 256] for i in range(0, len(values), 256)]
@@ -87,14 +93,14 @@ def structure_values(smiles: pl.Series, fn, workers: int) -> pl.DataFrame:
         with ProcessPoolExecutor(workers, mp_context=mp.get_context("forkserver")) as pool:
             computed = list(pool.map(fn, chunks))
     return pl.DataFrame({"smiles": values, "value": [x for chunk in computed for x in chunk]},
-                        schema={"smiles": pl.String, "value": pl.String})
+                        schema={"smiles": pl.String, "value": dtype})
 
 
 def identity_cleanup(candidates: pl.DataFrame, ids: pl.DataFrame, old: pl.DataFrame,
                      workers: int) -> tuple[pl.DataFrame, pl.DataFrame, pl.DataFrame, dict]:
     """Remove official-identity duplicates using no target fields or score ranks.
 
-    Every possibly equivalent old row is canonicalized; formula and ElementGraph
+    Every possibly equivalent old row is canonicalized; formula and skeleton (`casmi.structure.skeleton`)
     are necessary conditions for the project's tautomer identity. Invalid old
     SMILES cannot equal an admitted valid structure.
     """
@@ -109,7 +115,7 @@ def identity_cleanup(candidates: pl.DataFrame, ids: pl.DataFrame, old: pl.DataFr
     t = t.sort(KEYS).unique(["qid", "metric_key"], keep="first", maintain_order=True)
     after_new = t.height
     t = t.with_columns(pl.Series("_identity_formula", [_hill(s) for s in t["formula"]]))
-    t = t.join(structure_values(t["smiles"], _skeletons, workers).rename({"value": "skeleton"}),
+    t = t.join(structure_values(t["smiles"], _skeleton_chunk, workers, pl.UInt64).rename({"value": "skeleton"}),
                on="smiles", validate="m:1", maintain_order="left")
     if t["skeleton"].null_count():
         raise ValueError("admitted structure is unparsable")
@@ -117,7 +123,7 @@ def identity_cleanup(candidates: pl.DataFrame, ids: pl.DataFrame, old: pl.DataFr
         pl.Series("_identity_formula", [_hill(s) for s in old["formula"]]))
     relevant = relevant.join(t.select("qid", "_identity_formula").unique(),
                              on=["qid", "_identity_formula"], how="semi")
-    skel = structure_values(relevant["smiles"], _skeletons, workers).rename({"value": "skeleton"})
+    skel = structure_values(relevant["smiles"], _skeleton_chunk, workers, pl.UInt64).rename({"value": "skeleton"})
     near = relevant.join(skel, on="smiles").join(
         t.select("qid", "_identity_formula", "skeleton").unique(),
         on=["qid", "_identity_formula", "skeleton"], how="semi")
@@ -131,7 +137,7 @@ def identity_cleanup(candidates: pl.DataFrame, ids: pl.DataFrame, old: pl.DataFr
         "admitted_rows": before, "new_metric_duplicates_removed": before - after_new,
         "old_metric_overlaps_removed": after_new - t.height, "retained_rows": t.height,
         "old_rows_considered": relevant.height, "old_rows_canonicalized": near.height,
-        "identity_policy": "qid/formula/ElementGraph prefilter; current stereo-free tautomer metric; lowest ik14 representative; no backfill",
+        "identity_policy": "qid/formula/skeleton (certificate-v1) prefilter; current stereo-free tautomer metric; lowest ik14 representative; no backfill",
     }
 
 
