@@ -38,7 +38,6 @@ import json
 import time
 from pathlib import Path
 
-import numba
 import numpy as np
 import polars as pl
 from numba import njit, prange
@@ -153,14 +152,23 @@ def score_rows(theta, idx, frac, flags, rows, flag_off):
     return s
 
 
-@njit(parallel=True)
+GTOL = 1e-7  # gradient tolerance of `Combiner.fit`: its optimum is reached when max |grad| is within it
+GRAD_BLOCK = 1 << 14  # rows per partial sum of `grad_rows`: fixed, so the sum's order is the thread count's no more
+
+
 def grad_rows(g, idx, frac, flags, rows, flag_off, n_params):
-    """The transpose of `score_rows`: d loss / d theta from d loss / d s (per-thread partial sums)."""
+    """The transpose of `score_rows`: d loss / d theta from d loss / d s. Partial sums over fixed blocks of rows,
+    added in block order (numpy, outside the parallel kernel): the same bits whatever the thread count."""
+    return _grad_parts(g, idx, frac, flags, rows, flag_off, n_params, GRAD_BLOCK).sum(0)
+
+
+@njit(parallel=True, cache=True)
+def _grad_parts(g, idx, frac, flags, rows, flag_off, n_params, block):
     n, F = len(rows), idx.shape[1]
     B = flags.shape[1]
-    T = numba.get_num_threads()
+    T = (n + block - 1) // block
     part = np.zeros((T, n_params))
-    chunk = (n + T - 1) // T
+    chunk = block
     for t in prange(T):
         for i in range(t * chunk, min(n, (t + 1) * chunk)):
             r, gi = rows[i], g[i]
@@ -173,13 +181,18 @@ def grad_rows(g, idx, frac, flags, rows, flag_off, n_params):
             for b in range(B):
                 if flags[r, b]:
                     part[t, flag_off + b] += gi
-    return part.sum(0)
+    return part
+
+
+def list_nll(s, start, true, w, g):
+    """sum_q w_q (−log P(true | list q)) over the flat lists start[q]:start[q+1] of `s`; d/ds written to g.
+    Queries without a truth row (or with zero weight) contribute nothing. The per-query losses are summed by numpy,
+    outside the parallel kernel, whose own `sum` reduces in an order that varies from call to call."""
+    return _list_nll(s, start, true, w, g).sum()
 
 
 @njit(parallel=True, cache=True)
-def list_nll(s, start, true, w, g):
-    """sum_q w_q (−log P(true | list q)) over the flat lists start[q]:start[q+1] of `s`; d/ds written to g.
-    Queries without a truth row (or with zero weight) contribute nothing."""
+def _list_nll(s, start, true, w, g):
     Q = len(start) - 1
     loss = np.zeros(Q)
     for q in prange(Q):
@@ -204,11 +217,16 @@ def list_nll(s, start, true, w, g):
             if true[i]:
                 p -= np.exp(s[i] - lse_t)
             g[i] = w[q] * p
-    return loss.sum()
+    return loss
+
+
+def list_rank_loss(s, start, true, w, tau, kind, g):
+    """`_list_rank_loss`, its per-query losses summed by numpy (see `list_nll`)."""
+    return _list_rank_loss(s, start, true, w, tau, kind, g).sum()
 
 
 @njit(parallel=True, cache=True)
-def list_rank_loss(s, start, true, w, tau, kind, g):
+def _list_rank_loss(s, start, true, w, tau, kind, g):
     """sum_q w_q f(r_q), r_q = 1 + sum over non-truth rows of sigmoid((s_i - s_t) / tau) the smooth rank of the
     query's best truth row t; f = log r (kind 0) or 1 - 1/r (kind 1, smooth RR). d/ds written to g.
 
@@ -241,7 +259,7 @@ def list_rank_loss(s, start, true, w, tau, kind, g):
                 g[i] = d
                 acc += d
         g[t] = -acc
-    return loss.sum()
+    return loss
 
 
 @njit(parallel=True, cache=True)
@@ -422,16 +440,19 @@ class Combiner:
 
     def fit(self, L: Lists, w: np.ndarray, u0: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
         """Coordinates of the unique optimum by trust-region Newton (Krylov) on the exact Hessian; `u0` (e.g. the
-        neighbouring penalty's optimum) only changes the path."""
+        neighbouring penalty's optimum) only changes the path. Converged: the gradient is within `GTOL`, whether or
+        not the optimizer said so (at the float floor trust-krylov can stop on "a bad approximation" after reaching
+        it, and which happens turns on the last bits of the sums)."""
         self._hvp_cache = None
         x0 = np.zeros(self.n_coef) if u0 is None else u0
         r = minimize(self.objective, x0, args=(L, w), jac=True, hessp=self.hessp, method="trust-krylov",
-                     options={"maxiter": 200, "gtol": 1e-7})
+                     options={"maxiter": 200, "gtol": GTOL})
         if self.rank_loss is not None:
             r = minimize(self.rank_objective, r.x, args=(L, w), jac=True, method="L-BFGS-B",
-                         options={"maxiter": 500, "gtol": 1e-7})
-        return r.x, {"loss": float(r.fun), "iters": int(r.nit), "converged": bool(r.success),
-                     "message": str(r.message), "grad_max": float(np.abs(r.jac).max())}
+                         options={"maxiter": 500, "gtol": GTOL})
+        grad_max = float(np.abs(r.jac).max())
+        return r.x, {"loss": float(r.fun), "iters": int(r.nit), "converged": bool(r.success) or grad_max <= GTOL,
+                     "message": str(r.message), "grad_max": grad_max}
 
     def rank_objective(self, u: np.ndarray, L: Lists, w: np.ndarray) -> tuple[float, np.ndarray]:
         """`objective` with the list softmax replaced by `list_rank_loss` (same penalties and normalisation)."""
