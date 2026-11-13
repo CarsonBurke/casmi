@@ -1,0 +1,323 @@
+"""The fragment-kinetics loader (`casmi.e2s.kpack`) and its device side (`casmi.e2s.gpumatch`) against
+`casmi.forward.data.Collator`: the same padded layout field for field, the same item validity, the same match
+set and the same likelihood from a forward model; edges counted per instance and batches packed under every
+capacity. Also checks that fp16 serving agrees with float32 and that the compiled, CUDA-graphed step equals
+the eager one."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+import torch
+from test_forward import _shape, setup  # noqa: F401  (module fixture)
+
+from casmi.e2s.gpumatch import MATCHED, RaggedModel, count_edges, expand, match
+from casmi.e2s.kpack import (
+    COSTS,
+    Costs,
+    PackedSpectra,
+    PackedStore,
+    RaggedCollator,
+    RaggedShape,
+    copy_runs,
+    first_fit,
+    first_unique,
+    instances,
+    pack_instances,
+    pack_store,
+    ranges,
+    runs,
+    within,
+)
+from casmi.forward.data import BatchOverflow, BatchShape, Collator, MoleculeSource
+from casmi.forward.model import ForwardConfig, ForwardModel
+from casmi.molstore import MolStore
+
+ORDER = (2, 0, 1, 0, 2, 1)  # each molecule twice and shuffled: a packed store is any list of records
+
+
+@pytest.fixture(scope="module")
+def packed(setup, tmp_path_factory):  # noqa: F811
+    store, spectra = setup
+    out = tmp_path_factory.mktemp("packed")
+    pack_store([(store, i) for i in ORDER], out)
+    return PackedStore(out), spectra
+
+
+def batches(packed):
+    store, spectra = packed
+    n = len(spectra.adduct_id)
+    return [
+        [(i, [3 * (i % 3), 3 * (i % 3) + 1, 3 * (i % 3) + 2]) for i in range(len(store))],
+        [(1, [3, 5]), (4, [6]), (3, [0, 1, 2, 4])],  # spectra of another molecule (a swap) are allowed
+        [(5, list(range(n)))],
+    ]
+
+
+def ragged_of(bs: BatchShape, store, ps: PackedSpectra, items) -> RaggedShape:
+    """The `RaggedShape` whose device layout is `bs`, with room for `items`' distinct molecules and spectra."""
+    mols = np.unique([m for m, _ in items])
+    specs = np.unique([s for _, sp in items for s in sp])
+    atoms = store.atom_off[mols + 1] - store.atom_off[mols]
+    return RaggedShape(rows=bs.rows, row_len=bs.row_len, chunks=bs.chunks, chunk_len=bs.chunk_len, mols=bs.mols,
+                       atoms=bs.tokens, bonds=bs.bonds, formulas=bs.formulas, frags=bs.slots, codes=int((atoms ** 2).sum()) + 8,
+                       uspectra=len(specs) + 2, upeaks=int((ps.off[specs + 1] - ps.off[specs]).sum()) + 8,
+                       spectra=bs.spectra, item_rows=bs.item_rows, pairs=bs.pairs, peaks=bs.peaks, edges=bs.edges,
+                       peak_feats=bs.peak_feats)
+
+
+def collate_both(packed, items, slack=3, device="cpu"):
+    """Collator's batch (views) and the ragged path's expanded batch, matched, with the shapes and counts. Items
+    go in by decreasing size, where Collator's first-fit-decreasing token rows and the ragged path's first-fit in
+    arrival order (what its packer can admit by) are one placement."""
+    store, spectra = packed
+    items = sorted(items, key=lambda it: -int(store.atom_off[it[0] + 1] - store.atom_off[it[0]]))
+    bs = _shape(store, spectra, items, slack=slack)
+    ref = Collator(spectra, bs, max_peaks=64)([(MoleculeSource(store, m), s) for m, s in items])
+    ps = PackedSpectra.build(spectra, max_peaks=64, power=0.5)
+    rs = ragged_of(bs, store, ps, items)
+    new = RaggedCollator(store, ps, rs)(*instances(items))
+    v = rs.views(new["buf"].to(device))
+    model = RaggedModel(torch.nn.Identity(), rs)
+    b, info = model.expanded(v)
+    return bs, rs, bs.views(ref["buf"]), ref["n_spectra"], new, b, info
+
+
+def test_ranges_runs_and_first_unique():
+    off = np.array([0, 3, 3, 7, 9])
+    idx, lens = ranges(off, np.array([2, 0, 1, 3]))
+    np.testing.assert_array_equal(idx, [3, 4, 5, 6, 0, 1, 2, 7, 8])
+    np.testing.assert_array_equal(lens, [4, 3, 0, 2])
+    np.testing.assert_array_equal(within(np.array([2, 0, 3])), [0, 1, 0, 1, 2])
+    rs = runs(np.array([0, 3, 3, 9, 2]), np.array([3, 0, 4, 1, 1]))
+    assert rs == [(0, 7), (9, 10), (2, 3)]  # [0,3) [3,3) [3,7) merge; the rest do not
+    src = np.arange(20)
+    dst = np.zeros(10, np.int64)
+    assert copy_runs(dst, src, rs) == 9
+    np.testing.assert_array_equal(dst[:9], [0, 1, 2, 3, 4, 5, 6, 9, 2])
+    u, inv = first_unique(np.array([7, 3, 7, 1, 3]))
+    np.testing.assert_array_equal(u, [7, 3, 1])
+    np.testing.assert_array_equal(inv, [0, 1, 0, 2, 1])
+
+
+def test_packed_store_sorts_formulas_and_keeps_fragments(setup, packed):  # noqa: F811
+    store, _ = setup
+    p, _ = packed
+    for i, src in enumerate(ORDER):
+        fv, fm = p.formula_table(i)
+        assert (np.diff(fm) >= 0).all()
+        sv, sm = store.formula_table(src)
+        # Every fragment keeps its formula (vector) through the remap.
+        np.testing.assert_array_equal(fv[p.fragments(i)[4]], sv[store.fragments(src)[4]])
+        np.testing.assert_array_equal(np.sort(fm), np.sort(sm))
+        np.testing.assert_array_equal(p.atoms(i), store.atoms(src))
+        n = p.atom_off[i + 1] - p.atom_off[i]
+        assert len(p.code[p.code_off[i] : p.code_off[i + 1]]) == n * n
+
+
+def test_pack_store_chunks_and_sources_agree(setup, tmp_path):  # noqa: F811
+    """Chunked, from two source stores interleaved: the same store as one chunk from one source."""
+    store, _ = setup
+    other = MolStore(Path(store._mapped["status"].filename).parent)  # the same records, another source
+    refs = [(store if k % 2 else other, i) for k, i in enumerate(ORDER)]
+    pack_store(refs, tmp_path / "a", chunk=4)
+    pack_store([(store, i) for i in ORDER], tmp_path / "b", chunk=100)
+    a, b = PackedStore(tmp_path / "a"), PackedStore(tmp_path / "b")
+    for name in ("status", "atom_feat", "bonds", "formulas", "formula_mass", "frag_lo", "frag_formula", "frag_cut_bonds",
+                 "code", "code_off", "frag_off"):
+        np.testing.assert_array_equal(getattr(a, name), getattr(b, name), err_msg=name)
+
+
+def test_expand_equals_collator(packed):
+    """Without repeated molecules the device layout is `Collator`'s, field for field."""
+    for items in batches(packed):
+        bs, _, a, n, new, b, _ = collate_both(packed, items)
+        assert n == new["n_spectra"]
+        for name in bs.fields():
+            if name not in MATCHED:
+                torch.testing.assert_close(b[name], a[name], rtol=0, atol=0, equal_nan=True, msg=name)
+
+
+def edge_set(v):
+    real = v["e_peak"] != v["peak_spec"].shape[0] - 1
+    rows = zip(v["e_peak"][real].tolist(), v["e_item"][real].tolist(), v["e_dmz"][real].tolist(),
+               v["e_mz"][real].tolist(), strict=True)
+    return sorted(rows)
+
+
+def test_device_matching_equals_collator(packed):
+    for items in batches(packed):
+        bs, _, a, _, _, b, info = collate_both(packed, items)
+        assert info["edge_overflow"].item() == 0 and info["hit_overflow"].item() == 0
+        torch.testing.assert_close(b["item_valid"], a["item_valid"], rtol=0, atol=0)
+        assert edge_set(b) == edge_set(a)
+        assert info["edges"].item() == len(edge_set(a)) > 0
+        # Padding edges point at the dummy peak and row, as `Collator` pads them.
+        pad = b["e_peak"] == bs.peaks - 1
+        assert (b["e_item"][pad] == (bs.item_rows - 1) * 42).all() and (b["e_mz"][pad] == 100.0).all()
+
+
+def test_count_edges_per_instance(packed):
+    for items in batches(packed):
+        _, rs, a, n, new, _, _ = collate_both(packed, items)
+        counts, widest = count_edges(rs.views(new["buf"]), rs)
+        real = a["e_peak"] != a["peak_spec"].shape[0] - 1
+        ref = torch.bincount(a["peak_spec"][a["e_peak"][real].long()].long(), minlength=rs.spectra)
+        torch.testing.assert_close(counts, ref, rtol=0, atol=0)
+        assert 0 < widest.item() <= 16
+
+
+def test_edge_overflow_is_counted(packed):
+    items = batches(packed)[0]
+    _, rs, a, _, new, _, _ = collate_both(packed, items)
+    full = len(edge_set(a))
+    small = RaggedShape(**vars(rs) | {"edges": full - 5})
+    b, x = expand(small.views(new["buf"]), small)
+    _, info = match(b | x, small.edges)
+    assert info["edge_overflow"].item() == 5 and info["edges"].item() == full
+
+
+def model_and_cfg(spectra, device="cpu"):
+    torch.manual_seed(0)
+    cfg = ForwardConfig(d_model=64, n_layers=2, n_heads=4, d_pair=32, n_adducts=len(spectra.adducts))
+    return ForwardModel(cfg).to(device).eval()
+
+
+def test_same_likelihood_with_repeated_molecules(packed):
+    """A molecule repeated across items is shipped and encoded once; each instance's likelihood is the one
+    `Collator` gives the duplicated items."""
+    store, spectra = packed
+    model = model_and_cfg(spectra)
+    repeated = [(2, [0, 1]), (3, [4]), (2, [2, 3]), (5, [7]), (3, [4, 8])]
+    for items in [*batches(packed), repeated]:
+        bs, rs, a, n, new, _, _ = collate_both(packed, items)
+        with torch.no_grad():
+            la = model({k: a[k] for k in bs.fields()})["spec_ll"][:n]
+            lb = RaggedModel(model, rs)(rs.views(new["buf"]))["spec_ll"][:n]
+        torch.testing.assert_close(lb, la, rtol=1e-5, atol=1e-5)
+    _, rs, *_ = collate_both(packed, repeated)
+    v = rs.views(RaggedCollator(store, PackedSpectra.build(spectra, max_peaks=64), rs)(*instances(repeated))["buf"])
+    assert v["n"].tolist() == [3, 8]  # three distinct molecules, eight instances
+
+
+def test_pack_instances_respects_every_capacity_and_shares():
+    # Three molecules, two spectra; mol costs (mols, tokens, frags, bonds, formulas, codes).
+    mol = np.array([[1, 5, 10, 4, 3, 16], [1, 3, 6, 2, 2, 4], [1, 9, 20, 8, 5, 64]])
+    spec = np.array([[1, 7], [1, 4]])
+    i_mol = np.array([0, 0, 1, 2, 2, 1])
+    i_spec = np.array([0, 1, 0, 0, 1, 1])
+    inst = np.stack([np.ones(6, np.int64), mol[i_mol, 4], mol[i_mol, 2], spec[i_spec, 1], np.array([3, 2, 1, 5, 4, 2])], 1)
+    costs = Costs(i_mol, i_spec, mol, spec, inst)
+    limits = np.full(len(COSTS), 10**9)
+    limits[COSTS.index("frags")] = 30  # molecules 0 and 2 (10 + 20) fit together, not with 1
+    ends, totals = costs.pack(limits)
+    assert ends.tolist() == [3, 6]  # [m0 s0, m0 s1, m1 s0] then [m2 s0, m2 s1, m1 s1]
+    # The molecule shared by two instances of a batch counts once; so does a spectrum.
+    assert totals[0, COSTS.index("frags")] == 16 and totals[1, COSTS.index("frags")] == 26
+    assert totals[0, COSTS.index("uspectra")] == 2 and totals[0, COSTS.index("pairs")] == 26
+    assert totals[1, COSTS.index("edges")] == 11
+    limits[COSTS.index("edges")] = 4  # instance 3 alone has 5 edges
+    with pytest.raises(BatchOverflow):
+        pack_instances(costs, RaggedShape(rows=10**6, row_len=1, chunks=10**6, chunk_len=1, mols=10**6, atoms=10**6,
+                                          bonds=10**6, formulas=10**6, frags=10**6, codes=10**6, uspectra=10**6,
+                                          upeaks=10**6, spectra=10**6, item_rows=10**6, pairs=10**6, peaks=10**6, edges=4))
+
+
+def test_packed_batches_place_in_token_rows():
+    # Isomers of 86 tokens fit two to a 256-token row, wasting 84 a row: a total-token bound alone would admit
+    # 11 to 5 rows (946 <= 1024 tokens) where only 10 place. The packer places them as the collator does.
+    n = 40
+    atoms = np.full(n, 85)
+    mol = np.stack([np.ones(n, np.int64), atoms + 1, np.full(n, 10), np.full(n, 90), np.full(n, 5), atoms**2], 1)
+    inst = np.stack([np.ones(n, np.int64), mol[:, 4], mol[:, 2], np.full(n, 20), np.full(n, 3)], 1)
+    costs = Costs(np.arange(n), np.zeros(n, np.int64), mol, np.array([[1, 20]]), inst)
+    big = 10**6
+    shape = RaggedShape(rows=5, row_len=256, chunks=big, chunk_len=64, mols=big, atoms=1280, bonds=big, formulas=big,
+                        frags=big, codes=big, uspectra=big, upeaks=big, spectra=big, item_rows=big, pairs=big, peaks=big,
+                        edges=big)
+    ends = pack_instances(costs, shape)
+    assert np.diff(np.r_[0, ends]).tolist() == [10, 10, 10, 10]
+    for a, e in zip(np.r_[0, ends[:-1]], ends, strict=True):
+        row, _ = first_fit(atoms[a:e] + 1, 256, 5)
+        assert (row >= 0).all()
+    too_long = Costs(np.zeros(1, np.int64), np.zeros(1, np.int64), mol[:1] * [1, 4, 1, 1, 1, 1], np.array([[1, 20]]), inst[:1])
+    with pytest.raises(BatchOverflow, match="tokens"):  # 344 tokens: no row holds it
+        pack_instances(too_long, shape)
+    empty = Costs(np.zeros(0, np.int64), np.zeros(0, np.int64), mol[:0], np.zeros((0, 2), np.int64), inst[:0])
+    got_ends, got_totals = empty.pack(shape.limits(), shape.rows, shape.row_len)
+    assert got_ends.shape == (0,) and got_totals.shape == (0, len(COSTS))
+
+
+def test_spectra_left_out_of_a_build_are_refused(packed):
+    store, spectra = packed
+    ps = PackedSpectra.build(spectra, ids=np.array([0, 1]), max_peaks=64)
+    Costs.of(store, ps, np.array([0, 0]), np.array([0, 1]))
+    with pytest.raises(ValueError, match="did not keep"):
+        Costs.of(store, ps, np.array([0]), np.array([2]))
+
+
+def test_fit_and_pack_on_real_instances(packed):
+    """A fitted shape packs instances (edges counted) into batches that collate without overflow, in order."""
+    store, spectra = packed
+    ps = PackedSpectra.build(spectra, max_peaks=64)
+    items = [it for b in batches(packed) for it in b]
+    i_mol, i_spec = instances(items)
+    probe = RaggedShape.fit(Costs.of(store, ps, i_mol, i_spec), 10**6, 1.0, 64, 16)
+    # The probe shape holds every instance in one batch: count each one's edges there.
+    edges = count_edges(probe.views(RaggedCollator(store, ps, probe)(i_mol, i_spec)["buf"]), probe)[0][: len(i_mol)].numpy()
+    costs = Costs.of(store, ps, i_mol, i_spec, edges)
+    shape = RaggedShape.fit(costs, 400, 0.5, 64, 16)
+    ends = pack_instances(costs, shape)
+    assert len(ends) > 1 and ends[-1] == len(i_mol)
+    collate = RaggedCollator(store, ps, shape)
+    seen = 0
+    for a, b in zip(np.r_[0, ends[:-1]], ends, strict=True):
+        out = collate(i_mol[a:b], i_spec[a:b])
+        _, info = RaggedModel(torch.nn.Identity(), shape).expanded(shape.views(out["buf"]))
+        assert info["edge_overflow"].item() == 0 and info["hit_overflow"].item() == 0
+        seen += out["n_spectra"]
+    assert seen == len(i_mol)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_fp16_serving_matches_float32(packed):
+    """Trained in bf16, served in fp16 on a T4: the device path in fp16 autocast must agree with float32."""
+    _, spectra = packed
+    model = model_and_cfg(spectra, "cuda")
+    items = batches(packed)[2]
+    _, rs, _, n, new, _, _ = collate_both(packed, items)
+    wrapped = RaggedModel(model, rs)
+    v = rs.views(new["buf"].cuda())
+    with torch.no_grad():
+        full = wrapped(v)["spec_ll"][:n]
+        with torch.autocast("cuda", dtype=torch.float16):
+            half = wrapped(v)["spec_ll"][:n].float()
+    assert torch.isfinite(half).all()
+    assert (half - full).abs().max().item() <= 1e-2
+    assert torch.equal(torch.argsort(half), torch.argsort(full))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_compiled_graphed_step_equals_eager(packed):
+    """The served path: `RaggedModel` compiled and captured as a CUDA graph (expansion and matching inside the
+    step) gives the eager result, on two different batches through the same graph."""
+    from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static
+
+    store, spectra = packed
+    model = model_and_cfg(spectra, "cuda")
+    ps = PackedSpectra.build(spectra, max_peaks=64)
+    items = batches(packed)[2]
+    _, rs, *_ = collate_both(packed, items)
+    wrapped = RaggedModel(model, rs)
+    fwd = GraphedForward(wrapped, compile_static(wrapped), StaticBatch(rs, torch.device("cuda")), torch.float32)
+    collate = RaggedCollator(store, ps, rs)
+    for items in (batches(packed)[2], [(1, [3, 5]), (4, [6]), (1, [0])], batches(packed)[2]):
+        buf = collate(*instances(items))
+        out = fwd(buf["buf"].cuda())
+        n = buf["n_spectra"]
+        with torch.no_grad():
+            ref = wrapped(rs.views(buf["buf"].cuda()))["spec_ll"][:n]
+        torch.testing.assert_close(out["spec_ll"][:n], ref, rtol=1e-4, atol=1e-4)
+        assert out["edge_overflow"].item() == 0 and out["hit_overflow"].item() == 0
