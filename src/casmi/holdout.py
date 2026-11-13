@@ -138,6 +138,26 @@ def require_kept_from(ckpt: Path, state: Mapping[str, Any], run: Mapping[str, An
                          f"not {run['negatives'] or 'held-out-key masks'})")
 
 
+def initialised_binding(ckpt: Path, state: Mapping[str, Any], run: Mapping[str, Any], splits: str,
+                        legacy_negatives: str | None) -> dict[str, Any]:
+    """The split binding of a run of binding `run` that starts from the whole model `state` (loaded from `ckpt`),
+    after `require_kept_from`.
+
+    A run's own negatives always pass MoleculeData's held-out-key masks, and an audited manifest only narrows
+    them, so a run under a manifest trains a subset of what those masks allow. An initialiser trained under the
+    masks alone ("") is therefore kept from everything such a run's own negatives are, except what the masks
+    missed and the manifest catches, which its weights still carry: the run passes and records the initialiser's
+    "" as its `negatives`, the weaker exclusion its weights were exposed to. Every other difference raises as in
+    `require_kept_from`."""
+    bound = state.get("split_binding")
+    seen = bound["negatives"] if bound is not None else legacy_negatives
+    effective = dict(run)
+    if seen == "" and run["negatives"]:
+        effective["negatives"] = ""
+    require_kept_from(ckpt, state, effective, splits, legacy_negatives)
+    return effective
+
+
 def binding_changes(state: Mapping[str, Any], run: Mapping[str, Any]) -> list[str]:
     """What of a resumed checkpoint's split binding differs from the resuming run's `run` (none for a checkpoint
     without one); a binding written before a field existed is compared on the fields it has."""

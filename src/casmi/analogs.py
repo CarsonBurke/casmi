@@ -42,6 +42,7 @@ from ms_entropy.entropy_search.flash_entropy_search_core import FlashEntropySear
 
 from casmi.cache import FingerprintCache, locked
 from casmi.chem import morgan_cache, morgan_fingerprints, pack_morgan, tanimoto
+from casmi.data.library import reference_store, reference_structures
 from casmi.eval.library import eval_library
 from casmi.queries import read_queries
 from casmi.receipt import file_digest, write
@@ -206,12 +207,14 @@ def _index(path: Path) -> tuple[FlashEntropySearchCore, np.ndarray]:
     return core, np.load(path / "mols.npy")
 
 
-def _search_chunk(path: Path, precursors: list[float], peaks: list[np.ndarray], exclude: np.ndarray,
-                  k_spectra: int, k: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _search_chunk(path: Path, precursors: list[float], peaks: list[np.ndarray], exclude_mols: list[np.ndarray],
+                  exclude_rows: list[np.ndarray], k_spectra: int, k: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Per query spectrum, the top-k structures (mol_id, best hybrid similarity, that spectrum's place in the
-    index; -1 / 0 / -1 padded) among its `k_spectra` most similar library spectra, skipping structure
-    `exclude[i]` and zero similarity."""
+    index; -1 / 0 / -1 padded) among its `k_spectra` most similar library spectra, skipping structures
+    `exclude_mols[i]` and zero similarity. Library spectra `exclude_rows[i]` (store rows) are never among
+    them, as if the index had been built without them."""
     core, mols = _index(path)
+    rows = np.load(path / "rows.npy", mmap_mode="r") if any(len(r) for r in exclude_rows) else None
     out_mol = np.full((len(peaks), k), -1, np.int64)
     out_sim = np.zeros((len(peaks), k), np.float32)
     out_pos = np.full((len(peaks), k), -1, np.int64)
@@ -220,11 +223,13 @@ def _search_chunk(path: Path, precursors: list[float], peaks: list[np.ndarray], 
             continue
         sim = core.search_hybrid(precursor_mz=p, peaks=pk, ms2_tolerance_in_da=TOL_DA)
         top = np.flatnonzero(sim > 0)  # nearly all library spectra share nothing with the query
+        if len(exclude_rows[i]):
+            top = top[~np.isin(rows[top], exclude_rows[i])]
         if len(top) > k_spectra:  # keep everything tied with the k-th so the cut below is deterministic
             top = top[sim[top] >= -np.partition(-sim[top], k_spectra - 1)[k_spectra - 1]]
         top = top[np.lexsort((top, -sim[top]))][:k_spectra]  # by similarity, ties by library order
         m, s = mols[top], sim[top]
-        keep = m != exclude[i]
+        keep = ~np.isin(m, exclude_mols[i])
         m, s, top = m[keep], s[keep], top[keep]
         _, first = np.unique(m, return_index=True)  # best spectrum per structure (sorted by similarity)
         first = np.sort(first)[:k]
@@ -238,15 +243,23 @@ def search_analogs(queries: pl.DataFrame, qstore: SpectrumStore, index: AnalogIn
     query's spectra and the structure's library spectra) is most similar. With `rows`, also `lib_row`:
     that spectrum, as a row of the indexed store (for per-peak evidence, `casmi.peaks.analog_evidence`).
 
-    `queries` has qid, spectra (indices into `qstore`) and optionally `exclude_mol`, a structure
-    never returned for that query (the eval's leave-one-out: the query's own withheld structure).
+    `queries` has qid, spectra (indices into `qstore`) and optionally what that query never sees (the eval's
+    leave-one-out): `exclude_mol`, its own withheld structure, or lists of structures `exclude_mols` and of
+    library spectra (rows of the indexed store) `exclude_spectra` (`casmi.exclusions`).
     """
     index.validate()
     index = index.path
-    if "exclude_mol" not in queries.columns:
-        queries = queries.with_columns(exclude_mol=pl.lit(-1, pl.Int64))
-    qs = (queries.select("qid", "spectra", "exclude_mol").explode("spectra", empty_as_null=False).drop_nulls("spectra")
-          .rename({"spectra": "qidx"}).join(qstore.meta.with_row_index("qidx").select("qidx", "mode"), on="qidx"))
+    empty = pl.lit([], pl.List(pl.Int64))
+    if "exclude_mol" in queries.columns:
+        if "exclude_mols" in queries.columns:
+            raise ValueError("give a query's excluded structures as exclude_mol or exclude_mols, not both")
+        own = pl.col("exclude_mol").fill_null(-1).cast(pl.Int64)
+        queries = queries.with_columns(exclude_mols=pl.when(own >= 0).then(pl.concat_list(own)).otherwise(empty))
+    queries = queries.with_columns(**{c: pl.col(c).fill_null(empty).cast(pl.List(pl.Int64)) if c in queries.columns
+                                      else empty for c in ("exclude_mols", "exclude_spectra")})
+    qs = (queries.select("qid", "spectra", "exclude_mols", "exclude_spectra").explode("spectra", empty_as_null=False)
+          .drop_nulls("spectra").rename({"spectra": "qidx"})
+          .join(qstore.meta.with_row_index("qidx").select("qidx", "mode"), on="qidx"))
     hits = [pl.DataFrame(schema={"qid": queries.schema["qid"], "mol_id": pl.Int64, "sim": pl.Float32, "lib_row": pl.Int64})]
     with _pool(workers) as ex:
         for m in MODES:
@@ -254,12 +267,14 @@ def search_analogs(queries: pl.DataFrame, qstore: SpectrumStore, index: AnalogIn
             if sub.height == 0 or not (index / m / "mols.npy").exists():
                 continue
             qidx = sub["qidx"].to_numpy()
-            excl = sub["exclude_mol"].fill_null(-1).to_numpy()
+            excluded_mols = [np.asarray(x, np.int64) for x in sub["exclude_mols"].to_list()]
+            excluded_rows = [np.asarray(x, np.int64) for x in sub["exclude_spectra"].to_list()]
             prec = qstore.precursor_mz[qidx].astype(float).tolist()
             peaks = [_clean(*qstore.peaks(int(i)), p) for i, p in zip(qidx, prec, strict=True)]
             chunks = [slice(a, a + 32) for a in range(0, len(qidx), 32)]
             results = ex.map(_search_chunk, [index / m] * len(chunks), [prec[c] for c in chunks], [peaks[c] for c in chunks],
-                             [excl[c] for c in chunks], [k_spectra] * len(chunks), [k_analogs] * len(chunks))
+                             [excluded_mols[c] for c in chunks], [excluded_rows[c] for c in chunks], [k_spectra] * len(chunks),
+                             [k_analogs] * len(chunks))
             mol, sim, pos = (np.concatenate(x) for x in zip(*results, strict=True))
             lib_row = np.load(index / m / "rows.npy")[pos.ravel()]  # padding (-1) reads any row; dropped below
             hits.append(pl.DataFrame({"qid": np.repeat(sub["qid"].to_numpy(), mol.shape[1]), "mol_id": mol.ravel(),
@@ -332,9 +347,9 @@ def analog_features(cands: pl.DataFrame | pl.LazyFrame, analogs: pl.DataFrame, m
 def main() -> None:
     """Analog features for the eval pool.
 
-    The library is the eval library (`casmi.eval.library.eval_library`: withheld query spectra and
-    mirrors of C1 query spectra removed) with every structure kept, and each query excludes only
-    its own structure when it is unseen (C2/C3): leave-one-out, so other eval structures, notably the
+    The library is the eval library over the reference library (`casmi.eval.library.eval_library`: withheld
+    query spectra and mirrors of C1 query spectra removed) with every structure kept, and each query excludes
+    only its own structure, with all its spectra, when it is unseen (C2/C3): leave-one-out, so other eval structures, notably the
     Enveda congeners of the np pool, remain analogs as they will at test time.
     """
     ap = argparse.ArgumentParser()
@@ -348,7 +363,7 @@ def main() -> None:
                     help="read --analogs instead of searching (features for more rows of the same queries)")
     args = ap.parse_args()
 
-    mol_smiles = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "smiles"])
+    mol_smiles = reference_structures(["mol_id", "smiles"])
     if args.reuse_analogs:
         analogs = pl.read_parquet(args.analogs)
         feats = analog_features(pl.scan_parquet(args.pool), analogs, mol_smiles.cast({"mol_id": pl.Int64}), args.workers)
@@ -357,14 +372,14 @@ def main() -> None:
         print(f"analog features: {feats.height} candidate rows", flush=True)
         return
 
-    corpus = SpectrumStore()
+    reference = reference_store()  # query spectra index its first rows, the corpus
     queries = read_queries(args.queries)
-    usable = eval_library(corpus, queries, np.load(ROOT / "data/splits/train_excluded_spectra.npy"), None)
-    index = build_index(corpus, usable, args.index, args.workers)
+    usable = eval_library(reference, queries, np.load(ROOT / "data/splits/train_excluded_spectra.npy"), None)
+    index = build_index(reference, usable, args.index, args.workers)
     queries = queries.with_columns(
         exclude_mol=pl.when(pl.col("cls") != "C1").then(pl.col("mol_id").cast(pl.Int64)).otherwise(-1))
     # With each analog's best spectrum (`lib_row`), which the per-peak analog evidence reads (`casmi.peaks`).
-    analogs = search_analogs(queries.select("qid", "spectra", "exclude_mol"), corpus, index, args.workers, rows=True)
+    analogs = search_analogs(queries.select("qid", "spectra", "exclude_mol"), reference, index, args.workers, rows=True)
     args.analogs.parent.mkdir(parents=True, exist_ok=True)
     analogs.write_parquet(args.analogs)
     print(f"analogs: {analogs.height} for {analogs['qid'].n_unique()} queries", flush=True)

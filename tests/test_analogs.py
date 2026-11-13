@@ -185,3 +185,33 @@ def test_empty_library_and_incomplete_index(store, tmp_path):
     assert not index_ready(target, usable, s)
     with pytest.raises(ValueError, match="incomplete"):
         search_analogs(queries, s, index, workers=2)
+
+
+def test_withheld_spectra_search_as_an_index_built_without_them(store, tmp_path):
+    s, index = store
+    queries = pl.DataFrame({"qid": [0, 1], "spectra": [[4], [4]]}, schema={"qid": pl.UInt32, "spectra": pl.List(pl.Int64)})
+    withheld = queries.with_columns(exclude_spectra=pl.Series([[0], []], dtype=pl.List(pl.Int64)))
+    found = search_analogs(withheld, s, index, workers=2, rows=True)
+    masked = build_index(s, (s.mol_id != 9) & (np.arange(len(s)) != 0), tmp_path / "masked", workers=2)
+    assert found.filter(pl.col("qid") == 0).equals(search_analogs(queries.head(1), s, masked, workers=2, rows=True))
+    assert found.filter(pl.col("qid") == 1).equals(search_analogs(queries.tail(1), s, index, workers=2, rows=True))
+    # Structure 0's only positive spectrum is withheld, so it is no analog of query 0; lists generalize exclude_mol.
+    assert found.filter(pl.col("qid") == 0)["mol_id"].to_list() == [2]
+    both = search_analogs(queries.with_columns(exclude_mols=pl.Series([[0, 2], []], dtype=pl.List(pl.Int64))), s, index, 2)
+    assert both.filter(pl.col("qid") == 0).is_empty() and both.filter(pl.col("qid") == 1).height == 2
+    with pytest.raises(ValueError, match="not both"):
+        search_analogs(queries.with_columns(exclude_mol=pl.lit(0), exclude_mols=pl.lit([0])), s, index, 2)
+
+
+def test_library_matching_skips_each_querys_withheld_spectra(store):
+    from casmi.eval.library import library_features
+
+    s, _ = store
+    cands = pl.DataFrame({"qid": [0, 1], "ik14": ["A", "A"], "lib_mol_id": [0, 0]}, schema_overrides={"qid": pl.UInt32})
+    queries = pl.DataFrame({"qid": [0, 1], "spectra": [[4], [4]]}, schema={"qid": pl.UInt32, "spectra": pl.List(pl.Int64)})
+    usable = np.ones(len(s), bool)
+    plain = library_features(cands, queries, s, s, usable).sort("qid")
+    held = library_features(cands, queries, s, s, usable, pl.DataFrame({"qid": [0], "spectrum": [0]})).sort("qid")
+    assert plain["lib_n"].to_list() == [1, 1] and plain["lib_sim_max"].to_list()[0] > 0.8
+    assert held.row(1) == plain.row(1)
+    assert held.filter(pl.col("qid") == 0).select("lib_n", "lib_sim_max").rows() == [(0, None)]

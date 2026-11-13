@@ -13,6 +13,7 @@ import numpy as np
 import polars as pl
 from numba import njit, prange
 
+from casmi.data.library import reference_store
 from casmi.queries import read_queries
 from casmi.spectra import SpectrumStore
 from casmi.spectral import entropy_similarity
@@ -36,9 +37,9 @@ def _pair_sims(qa, qb, mz_q, in_q, off_q, prec_q, mz_l, in_l, off_l, prec_l):
 
 
 def library_features(cands: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, lstore: SpectrumStore,
-                     usable: np.ndarray) -> pl.DataFrame:
+                     usable: np.ndarray, withheld: pl.DataFrame | None = None) -> pl.DataFrame:
     """`cands` needs qid, ik14, lib_mol_id; `queries` needs qid, spectra (indices into `qstore`);
-    `usable` masks `lstore` spectra."""
+    `usable` masks `lstore` spectra, and `withheld` (qid, spectrum) further masks them per query."""
     lmeta = lstore.meta.with_row_index("lidx").select("lidx", "mol_id", "high_res", "mode")
     lib = lmeta.filter(pl.Series(usable) & pl.col("high_res")).select("lidx", pl.col("mol_id").alias("lib_mol_id"), "mode")
     qmeta = qstore.meta.with_row_index("qidx").select("qidx", "mode")
@@ -48,6 +49,10 @@ def library_features(cands: pl.DataFrame, queries: pl.DataFrame, qstore: Spectru
         .join(qs, on="qid")
         .join(lib, on=["lib_mol_id", "mode"])
     )
+    if withheld is not None:
+        pairs = pairs.join(withheld.select(pl.col("qid").cast(pairs.schema["qid"]),
+                                           pl.col("spectrum").cast(pairs.schema["lidx"]).alias("lidx")),
+                           on=["qid", "lidx"], how="anti")
     if pairs.height == 0:
         return cands.select("qid", "ik14").with_columns(
             lib_sim_max=pl.lit(None, pl.Float64), lib_sim_mean=pl.lit(None, pl.Float64),
@@ -120,10 +125,12 @@ def main() -> None:
     args = ap.parse_args()
     cands = pl.scan_parquet(args.pool).filter(pl.col("in_library")).select("qid", "ik14", "lib_mol_id").collect()
     queries = read_queries(args.queries)
-    corpus = SpectrumStore()
-    usable = eval_library(corpus, queries, np.load(ROOT / "data/splits/train_excluded_spectra.npy"),
+    # Query spectra index the corpus, the reference library's first rows; withholding by mol id also withholds a
+    # held-out structure's added spectra, and mirrors are found among them too.
+    reference = reference_store()
+    usable = eval_library(reference, queries, np.load(ROOT / "data/splits/train_excluded_spectra.npy"),
                           np.load(ROOT / "data/splits/train_excluded_mols.npy"))
-    feats = library_features(cands, queries.select("qid", "spectra"), corpus, corpus, usable)
+    feats = library_features(cands, queries.select("qid", "spectra"), reference, reference, usable)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     feats.write_parquet(args.out)
     print(f"library features: {feats.height} candidate rows, {feats['lib_sim_max'].is_not_null().sum()} with a match")
