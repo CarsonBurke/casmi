@@ -7,6 +7,8 @@ measurements go in [ABLATIONS.md](../ABLATIONS.md).
 |---|---|
 | Problem and ontology | [DESIGN.md](DESIGN.md) |
 | Implemented models, interfaces, selected artifacts | [data_model.md](data_model.md) |
+| Data registry: every store under data/, its key, builder, consumers; read before deriving anything | [data.md](data.md) |
+| Weight mechanisms, overfitting evidence and recursive-generalization limits | [Weight audit 2026-11-07](history/weight-reading-2026-11-07.md) |
 | Architecture graphs | [diagrams.md](diagrams.md) |
 | Canonical scientific action plan, evidence register and research bets | [research.md](research.md) |
 | Shared action/process architecture | [shared-actions-plan.md](shared-actions-plan.md) |
@@ -15,6 +17,8 @@ measurements go in [ABLATIONS.md](../ABLATIONS.md).
 | Evaluation contract | [validation.md](validation.md) |
 | Maintainer workflow, artifact lifecycle and current handoff | [maintenance.md](maintenance.md) |
 | Experiment lookup and record schema | [history/README.md](history/README.md) |
+| Ideas notepad: ambitious accuracy and speed ideas, before filtering | [ideas.md](ideas.md) |
+| Lead role: current directives, agents, decisions, next steps | [lead.md](lead.md) |
 
 Write for an agent resuming without context: definitions, decisions, mechanisms, unresolved questions,
 links to code/results. State uncertainty where it affects a decision; avoid repeated disclaimers.

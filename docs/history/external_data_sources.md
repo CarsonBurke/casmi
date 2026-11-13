@@ -1,5 +1,15 @@
 # External data and model sources (license audit)
 
+> [!IMPORTANT]
+> **October 17, 2026 Host Clarification Update (Topic 750330 & 748270):**
+> On October 17, competition host David officially removed the restriction against open-source non-commercial datasets:
+> *"We’ve received many inquiries regarding use of external data, and have decided to remove the restriction on noncommercial license open source data (for example, CC-BY-NC)... from here on, solutions can use external data that is open sourced with noncommercial provisions. External data that is not open source, is not freely available to all, or is proprietary remains against the rules. We have in particular received questions regarding NIST. NIST is not permitted, as it is not open or freely available and the data including derivatives such as model weights cannot be redistributed."*
+>
+> **Explicitly Approved Datasets & Pretrained Models:**
+> - **Candidate Databases & Prior Annotations:** PubChem, COCONUT, LOTUS (CC0/CC-BY), ChEBI, LIPID MAPS, and open-source natural product/metabolite databases (e.g. NPAtlas, HMDB).
+> - **Spectra & Pretrained Models:** MassSpecGym (v1/v1.5) and open models trained on it (GLACIER, ICEBERG, DreaMS, MIST-CF), Enveda-180 Zenodo release, GNPS-NIST14-MATCHES, CFM-ID 4, and public MoNA/MassBank/GNPS releases.
+> - **Strictly Disallowed:** NIST (NIST20/23/etc.) and proprietary instrument vendor libraries.
+
 Researched 2026-10-01. Every URL in the "Direct URL" columns returned HTTP 200 to a `curl -sIL` HEAD request on that date.
 Sizes come from server `Content-Length`, the FTP index, or the Zenodo and HuggingFace APIs. "M"/"G" in the PubChem listing are the
 FTP index's rounded units.
@@ -241,6 +251,36 @@ The competition train set already aggregates these. The question here is whether
 - **Last-Modified 2026-03-29.** Nothing newer was published by 2026-10-01.
 - License (https://ccms-ucsd.github.io/GNPSDocumentation/downloadlibraries/): "All GNPS Reference spectra contributed directly to GNPS by default will have the CC0 license." and "Third party libraries imported may not conform to the CC BY license and should be verified by users."
 - **Gotcha: the GNPS library set includes `GNPS-NIST14-MATCHES`** ("5,763 High confidence matches to NIST14 MS/MS library spectra", https://ccms-ucsd.github.io/GNPSDocumentation/gnpslibraries/). These are user spectra whose annotations come from NIST matching, which is arguably NIST-derived. Filter by `LIBRARYQUALITY`/library name and drop that library to be safe. Check whether the competition train set already drops it.
+
+**MassBank 2026.03 (MassBank/MassBank-data GitHub release), in use since November 8 as reference spectra.**
+`casmi.data.massbank` reads `MassBank_NISTformat.msp` (an MSP layout, not NIST data; sha256 `cf49e1b2…`) and the
+per-record licenses of the Bioschemas catalog `MassBank.json` (sha256 `104444a8…`) into `data/raw/massbank/`.
+- 139,006 records; 138,857 admissible. Refused: 149 without a license (all Metabolon). No record names NIST in its
+  accession, name or citation (a whole-word search of both MSP layouts finds none).
+- Licenses: CC BY 48,360; BY-NC-SA 33,476; BY-SA 20,912; dl-de/by-2-0 20,658; BY-NC 8,432; CC0 7,019. Vendor
+  contributors (Waters, Agilent, JEOL, GL Sciences) deposit their own measurements under these licenses and are kept;
+  the competition train set already holds NC and vendor MassBank records.
+- `casmi.data.library_build` adds 3,082 spectra (146 new structures) that pass the corpus filters and are no duplicate of
+  a corpus spectrum of their structure (`data/library/library.json` counts every filter). Models do not train on them.
+
+**Enveda-180 Zenodo release (record 21346580, DOI 10.5281/zenodo.21346580, 2026-07-13, CC BY 4.0, host-approved), an
+opt-in reference source since November 9.** Krettler, Kind, DeBloois, Killian, Prince, Taylor, Gadiya,
+Domingo-Fernández, "Enveda-180: generation of a large open multimodal MS/MS and ion mobility spectral library for
+drug-like small molecules". `casmi.data.enveda180` reads `data/raw/enveda180_zenodo/enveda-180-filtered.parquet`
+(md5 `d9554379…`; its `.gz` matches Zenodo's `8a802a36…`): 1,175,202 peak-filtered spectra, 184,088 molecules, Bruker
+timsTOF Pro 2, 33 ion labels.
+- Only the 3,717 molecules (14,341 spectra) whose InChIKey14 the competition file lacks are read; none shares a
+  metric key with a corpus structure, a MassBank-added structure, or a query or held-out structure of any
+  `data/splits*`. `casmi.data.library_build --enveda180` adds 13,911 spectra of 3,706 new structures as lib
+  `enveda-180_ext` (dropped: 394 dimer spectra, 36 duplicates). Without the flag the library is unchanged.
+- Every single-molecule ion label is kept, as the corpus keeps the competition file's: 8,207 added spectra are in
+  the corpus adduct vocabulary; the rest are loss, solvent and redox labels ([M+H2+H]+, [M+O+H]+, ...). Only 791 of
+  the 3,706 structures have an intact-molecule ion ([M+H]+, [M-H]-, Na, NH4, K, Cl, formate, acetate).
+- **9,082 of the 13,911 added spectra (2,628 structures) repeat a corpus spectrum of another structure** (same mode,
+  precursor within 3 mDa, binned cosine >= .9; 12,460 of the matching corpus rows are `enveda-180`, mostly [M+H]+):
+  the release and the competition file assign the same ion to different structures and adducts. 1,078 structures
+  (3,749 spectra) have no such repeat. Which assignment is right is not established; no ranking effect is measured.
+- Not downloaded: the unfiltered `enveda-180.parquet.gz` (2.64 GB against 0.37 GB filtered) and the MGF files.
 
 **Matchms-cleaned full GNPS + MoNA + MassBank + MSnLib:** record 19217442 (2026-03-25), **CC0** on Zenodo. `clean_spectra.mgf` is 4.12 GB and holds 1,855,770 spectra. Upstream mixed licenses still apply, same as above.
 

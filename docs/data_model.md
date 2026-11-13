@@ -19,8 +19,8 @@ copies. Exports and bounded readout/ranker contrasts completed; see [research](r
 | Field | Contract |
 |---|---|
 | qid | Query join key; loader supplies row index if absent, preserves existing IDs |
-| mol_id | Local to its corpus/test store |
-| spec_id | Source identifier; not necessarily a store row |
+| mol_id | Local to its corpus/test store; the reference library keeps corpus mol ids and appends new ones |
+| spec_id | Source identifier; not necessarily a store row. Library additions continue past the corpus's |
 | spectra | Row indices into the accompanying SpectrumStore |
 | ik14 | Standard connectivity key used for candidate/score joins |
 | metric key | Tautomer-canonical target equivalence; final answer deduplication |
@@ -34,10 +34,27 @@ int64 peak offsets, CE[n,6] with NaN for unknown, metadata and adduct vocabulary
 keep strongest 512, sort, base-peak normalize. Scorers apply further selection. Store uses the
 `enveda-np-examples` test proxy; inverse scoring normally remaps library to `unknown`, retaining domain.
 
+[Reference library](../src/casmi/data/library.py) (`data/library`, built by `uv run python -m casmi.data.library_build`): what
+library search, analogs and library-structure retrieval serve. It is the corpus at its mol ids and store rows, then
+the admissible [MassBank release](../src/casmi/data/massbank.py) spectra the corpus lacks: same cleaning and
+filters, a precursor consistent with the structure, and not a duplicate of a corpus spectrum of its structure (same
+peaks, binned cosine >= 0.9 at the same precursor, or a C1 mirror). Added rows have lib `massbank_ext`, which
+conditions as the trained `massbank` row (`casmi.spectra.LIB_ALIASES`); models still train on the corpus. Withholding
+a structure by mol id withholds its added spectra; no added spectrum mirrors a corpus spectrum.
+`--enveda180` also adds, after MassBank's rows and ids, the [Enveda-180 Zenodo release](../src/casmi/data/enveda180.py)'s
+spectra of molecules the competition file lacks (lib `enveda-180_ext`, conditioning as `enveda-180`; peak-filtered,
+every single-molecule ion label kept). Opt-in and unmeasured downstream: .65 of these spectra repeat a corpus spectrum
+that the competition file assigns to another structure, which the duplicate filter (same structure) does not see.
+Provenance and counts: [external data sources](history/external_data_sources.md).
+
 ## Candidate pool
 
 [Retrieval](../src/casmi/eval/candidates.py): median adduct-corrected neutral mass over spectra,
 10 ppm submission default; joins PubChem/COCONUT/LOTUS/corpus. Multiple formulas can survive.
+Additional explicitly permitted datasets under the host's Oct 17 ruling (Topic 750330 & 748270)
+include ChEBI, LIPID MAPS, open NP/metabolite databases (NPAtlas, HMDB), and open spectral collections
+(MassSpecGym v1.5, Enveda-180, GNPS-NIST14-MATCHES, MoNA, MassBank). Only proprietary/closed libraries
+(NIST, vendor-closed libraries) remain strictly disallowed.
 
 ```text
 neutral_mass = (precursor_mz*abs(charge) + charge*electron_mass - adduct_delta_mass)
@@ -158,8 +175,24 @@ Morgan similarity; ana_max = max(spectral similarity × structural similarity).
 
 [Ranker](../src/casmi/rank.py): LightGBM LambdaRank over raw scores, query gaps/percentiles,
 formula-group comparisons, mass error, log priors, membership and edit provenance. Missing evidence
-remains missing. [Submission](../src/casmi/submit.py): stage 1 → top 500 → forward/stage 2 → remaining
-stage-1 rows; metric-key deduplicate top-100 prelist → ≤25 SMILES. Stage-2 rows precede all others.
+remains missing. Stage 1 retains LightGBM; structured spline PoE is the selected development direction
+for Stage 2, with LightGBM retained as the benchmark.
+
+[Submission](../src/casmi/submit.py) supports an optional guided Stage-1 pass, scoring only new rows,
+then top 500 → forward/Stage 2 → remaining Stage-1 rows. The explicit `--stage2-backend poe` loads a
+portable [five-fold PoE artifact](../src/casmi/poe.py); historical invocations default to LightGBM.
+Artifact admission checks configured evidence producers and required assets before neural inference;
+candidate dtype/key checks precede forward scoring. Serving computes the arithmetic mean of five
+fold scores. Export validates individual held-out fold scores and OOF reciprocal ranks exactly;
+this does not validate the serving ensemble's full-chain accuracy.
+
+Optional [peak export](../src/casmi/forward/predict.py) and
+[five-head readout](../src/casmi/forward/readout.py) supply `fwd_readout`; `--envprior` supplies the
+trained environment evidence. Complete keyed joins preserve shortlist membership and row order.
+Stage-2 rows precede all others; metric-key deduplicate the top-100 prelist to ≤25 SMILES.
+The November 7 integration has passed pure orchestration tests and independent review; queued CUDA
+qualification and full-chain validation remain pending. Research-only chimera admission and the
+gate/v3/CSLS feature stack are not implicitly added by selecting PoE.
 
 ## Artifact scope
 

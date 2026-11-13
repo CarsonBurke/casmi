@@ -6,6 +6,90 @@ Dated protocols and the [October 14 ledger](history/task-ledger-2026-10-14.md) r
 not live execution instructions. The goal remains useful candidate support and final CASMI MRR,
 including C3, rather than completing a publication packet or maximizing an intermediate metric.
 
+## Current action, November 5
+
+Whole-system review and a compute-efficient redesign program replace the qualification-heavy forward track as
+the live plan. Direction (user): same or better score with substantially less compute, by exploiting that the
+formula is solved, the decision is within-formula isomer ordering, and the structure database is fixed.
+Verified defects D1–D6 (selection-confounded Oct 28 assay, metric key vs official scorer, A3 trainer only in
+scratch, main submit lacks the guided pass, undecayed fingerprint table, row-level tie counting), hypotheses,
+the P1–P8 program and a dated execution log: [compute-efficient redesign](history/compute-efficient-redesign-2026-11-05.md).
+
+## Current action, November 1
+
+Post-reboot live MLQ inspection finds no active leases or queued jobs. The completed15327
+comparison below remains the latest valid model result. Follow-up15358 failed after9.292s lease:
+the observed private-output footprint145,765,253bytes exceeded its128MiB budget during preparation.
+The private CUDA cache alone occupies144,661,832bytes. No FX, endpoint gate or hybrid readout was
+saved. This is a resource-estimation failure; numerical endpoint equivalence remains unassessed.
+The one-attempt protocol supplies no automatic retry. A revised qualification must budget cold
+driver/compiler caches separately and retain exact endpoint parity; observed cache size is only a
+lower bound on eventual storage. No job was launched during recovery.
+
+New bounded CPU analysis of the719,860byte saved paired-margin export excludes a tempting next
+experiment: raw convex blending cannot meet this panel's frozen55% absolute nomination bar.
+Both models have strictly negative margins on975/2130pairs, so even an optimistic pairwise oracle
+wins at most1155/2130=54.2254%. A consistent global or per-query convex weight cannot exceed that
+bound. This does not bound nonlinear rankers, changed normalization, MRR or another population.
+Prioritize new discriminating evidence over a blend sweep; retain fragment-relative discrimination
+as a component bet, with the weaker PubChemC2 ordering and measurement-block attribution unresolved.
+[Source-bound recovery and independent review](history/reboot-scientific-recovery-2026-11-01.json).
+
+Live Kaggle submission history remains unchanged: best W1 entry56972319 scores.484, latest
+W0probe56972386 scores.074. No listed A13/A3/v13 entry. A13 remains unidentified; A3 jobs14787/14788
+are now cancelled without attempts. Their older held/dependent descriptions below are historical.
+
+### October 28 result and originally queued follow-up
+
+Fresh paired forward job15327/12221 completed in107.415s, with source/fullgraph/native-repeat
+admission. On all2130selected A3-lost far pairs/281queries, pair-win improves .369953→.464319
+(367rescues/166losses), equal-query win .363557→.474827, delta+.1112695. The nomination stops:
+v3 remains below the frozen .55 absolute pair-win bar, despite passing the +.03 delta bar.
+No automatic secondary scoring, nomination, full-chain gain or architecture-causal conclusion.
+
+A new cheap cached experiment ranks the exact2411 scored candidates within the selected partial
+lists (2–62candidates, median5). Expected RR improves .393821→.476294; top-1 42→71queries,
+44rescues/15losses. This is untruncated partial-list RR, not MRR@25 or full-list performance.
+Truth is present by construction; this supplies no candidate-support or generative C3 result.
+Query win fractions improve on107queries, worsen on45, remain unchanged on129. Pub C3 is
+strongest (partialRR+.143977,16top1rescues/2losses); Pub C2 remains weak (pair-win .353428).
+NP top-1 improves only2/65, with a descriptive90% interval crossing zero.
+
+Current research bet: retain fragment-relative forward discrimination as a promising component
+direction, especially for novel C3 truths, while treating transfer into stage2 as unresolved.
+Before any new fit, distinguish conditional fragment-item allocation from noise/mass calibration
+using the saved native outputs and exact same buffers. A separately reviewed four-combination
+cached-head experiment is queued as15358:120s maximum,priority0/shared1,waiting behind PG15355
+(priority3). Existing PG priorities and holds are unchanged. It cannot rescue the failed nomination.
+Both original endpoints must reproduce all3072FP32 spectrum-score bytes on all3buffers, then exact
+2411acquisition sums/2130pair decisions before any hybrid is evaluated. Any mismatch stops unassessed.
+No new neural forward or long CPU ranker bag is needed. [Frozen protocol/source/review](history/forward-measurement-swap-2026-10-28.json).
+[Measured result and cached diagnostic](history/forward-primary-result-2026-10-28.json);
+[original recovery bindings](history/lead-recovery-2026-10-28.json).
+
+New cached StageA arithmetic changes the repair diagnosis. Among queries not newly reached, C3
+supplies56.59% of net deterioration but38.57% of gross losses; PubChem C2 alone supplies52.20%
+of gross losses despite174improving versus147worsening queries. Including newly reached truths,
+C3 contributes +.002707 overall; C2(-.004363) and C1(-.001413) outweigh that gain. C3-only
+protection misses substantial observed C2 cancellation.
+The saved plain-score repair-above-truth flag cannot causally split refit versus direct displacement
+of the mixed plain/cleared headline. Separate these readouts before another repair/ranker fit;
+the aggregate arithmetic neither admits the repair bag nor identifies a cause.
+[Bound result, source and review](history/repair-displacement-cells-2026-10-28.json).
+
+DiffMS remains a quarantined external diagnostic: released model,100draws,0/26 W1-absent truths,
+24runnable plus2unsupported charged failures; positive control3/24. This is not an equal-budget
+v13 comparison: v13 used4096draws plus512beam/context, and the external model is data-advantaged.
+No new sampler execution or external input into competition assets is authorized by this readout.
+Standalone component gains and stage2 increments also retain their distinct controls; simulator
+redundancy is a hypothesis, not an isolated explanation for the matched inverse swap's stage2 loss.
+
+Fresh authenticated Kaggle checks on October28 still list no A13/A3/v13 entry. A13's literal artifact
+identity remains unverified; A3 is the separate mined8x+env release track. Its production stage2
+boosters, overlay and validation/build receipts remain absent,14787held/14788dependent. Accessible
+own-notebook list omits the intended A3 slug; direct status is denied/inaccessible, not proof of
+global absence. No upload or held-job release occurred. [Actual API and artifact receipts](history/kaggle-a13-status-2026-10-28.json).
+
 ## Current priorities, October 22
 
 The [integrated plan](history/integrated-plan-2026-10-22.md) supersedes the priority tables and
@@ -140,18 +224,21 @@ review caught artifact, generation, spectrum, runtime and actual-import-route bi
 all are fixed in prepared source. It must reproduce the original3620-spectrum witness before
 model use, including intensities/CE/metadata, rather than infer history from matching costs.
 [Runner and adversarial scientific review](history/forward-primary-runner-readiness-2026-10-27.json).
-No native v3 outcome exists yet. Independently reviewed one-attempt scientific qualification15225
-is submitted atnormalpriority/shared1,660sTOTALcap includingstartup,645sINT/650sunconditional
-group-hardstop/655scleanup. Prospective source estimate147–615s (point310), not measuredv3latency;
-12GiBobservedCPU/8GiBownedstorage includingprivatecoldcaches/TMPDIR. Actual8GiBfree disk,
-22GiBfree GPU, original3620spectrumwitness andnativeFX/source/numerical admissions remain
-fail-closed withinlease. All6nativeoutputs (includinglog_item) arechecked; expected rawsavedoutputs
-plusinputs5.014GB,52modelcallsupper/40savedreplaydictionaries. All15cachecolumns havecurrent
-stability checks; no historicalgraph-byte orpermission inference. [Exact frozen source, budget,
-independent reviews and submission](history/forward-primary-qualified-launch-2026-10-27.json).
-The unchanged .55pairwin/+.03equal-query gates screen a rare large nomination effect; failure would
-not refute attention ormodestgains. Technical/cap failure isUNASSESSED; no retry/caprenewal or
-automaticStage2. This is separate from the A13/A3 Kaggle status request.
+October 28 recovery: job15225/attempt12135 **failed after5.24s**, before spectrum-witness
+reproduction, collation or model loading. The saved v2 configuration contains derived `shape`
+metadata written by the trainer; the runner incorrectly passed that envelope to strict
+`TrainConfig` overrides. This is a technical UNASSESSED result, with no native v3 or quality outcome.
+The original packet, gates and charge are preserved. A separate strict-envelope repair validates
+the complete derived-shape schema, removes only that metadata and retains strict nested overrides.
+Its proposed single attempt has654s maximum, keeping prior5.24s plus new maximum below the
+original660s allowance. Independent review approved the exact amendment; job15327 subsequently
+succeeded in107.415s at normal priority/shared1. Both arms used the newly fitted
+certificate-bound assay shape, native BF16/strictscatter/fullgraph CUDA and all-six-output byte-repeat
+controls. All2130pairs/281queries remain fixed. Nomination requires pairwin>=.55 and equal-query
+delta>=.03, followed by the separately qualified original secondary/near guard. A modest gain is
+not a nomination; a technical failure remains unassessed. No automaticStage2 or held-job release.
+[Original frozen source](history/forward-primary-qualified-launch-2026-10-27.json);
+[repair patch](history/forward-primary-config-repair-2026-10-28.patch).
 October 27 live Kaggle check: no later A13/A3/v13 entry is listed. W1ref56972319 remains the
 best recorded public score0.484; the latest entry is W0ref56972386,0.074, bothOctober8.
 A13 has no verified identity in the canonical records searched; do not equate it with A3 or v13.
@@ -779,6 +866,23 @@ structures. Compare fixed edits, unguided search and explanation-conditioned rep
 Measure new-key recall, independent rescoring, oracle/actual MRR and C1/C2 displacement. Rising optimized
 scores with flat correctness indicate exploitation. Recall gains with MRR losses implicate scoring/pool
 competition. Missing predicted ions drive repair only under a credible detection model.
+
+### Proposal: Fragment-residual targeted repair (exploratory direction)
+
+Rather than enumerating unguided combinatorial substitutions from a static vocabulary (as in Chimera),
+target cuts and attachments using unexplained spectral peaks against the seed's predicted fragmentation:
+1. *Unexplained peak isolation:* Identify prominent observed peaks in $S$ not explained by the forward
+   fragmentation tree of the seed structure $M_{\text{seed}}$.
+2. *Residual-formula matching:* Filter substituent candidates to those matching the formula shifts
+   implied by unexplained peaks and the exact precursor difference $\Delta F = F_{\text{query}} - F_{\text{seed\_core}}$.
+3. *Core locking:* Retain atoms contributing to verified high-intensity fragment peaks as an invariant core;
+   restrict bond cuts and substitutions to unassigned peripheral regions.
+
+*Uncertainties and failure modes:*
+- Simulator error: false-negative predicted peaks cause true substructures to be falsely flagged as unexplained.
+- Formula degeneracy: multiple subformulas match low-mass peaks within ppm tolerances, risking combinatorial drift.
+- Gate: must show improved reach and positive net MRR on absent C3 without increasing candidate budget (>300/query)
+  or displacing C1/C2 candidates in matched paired evaluation before any pipeline adoption.
 
 ## R4. Acquisition and chemistry transfer
 

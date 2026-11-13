@@ -7,6 +7,7 @@ Frozen records and protocols. [Current ontology](../DESIGN.md), [research](../re
 | Source | Contents | How to use it |
 |---|---|---|
 | [ABLATIONS.md](../../ABLATIONS.md) | Run results, diagnostics, dated decisions, calibration and amendments | Primary repository experiment record; inspect the full entry and artifacts |
+| [Weight audit 2026-11-07](weight-reading-2026-11-07.md) | Direct tensor/tree reading, saved training curves, red-team corrections and reproduction | Static mechanisms and scoped overfitting evidence; no causal or new ranking result |
 | [v7 plan](v7-plan.md) | Dated critic/retrieval protocol | Historical execution intent and gates, not the current optimum |
 | [v9 plan](v9-plan.md) | Dated critic/list-realism protocol | Keep recipe and evaluation scopes with its results |
 | [v10 plan](v10-plan.md) | Dated research/probe plan | Predictions and conditional gates as stated at the time |
@@ -25,7 +26,9 @@ Frozen records and protocols. [Current ontology](../DESIGN.md), [research](../re
 | [Alignment production sources](measured-alignment-production-sources-2026-10-15.json) | Exact common-relative array/corpus/bank roles and decoder config | Large declarations require runtime verification; not a correctness certificate |
 | [Competition metric notebook](casmi-mean-reciprocal-rank.ipynb) | Preserved reference implementation | Historical source snapshot; verify current metric parity separately |
 
-`reports/` and `research_notes/` contain prior proposal research, not measured outcomes.
+`reports/` and `research_notes/` also contain prior proposal research; do not treat proposals
+as measured outcomes. The weight audit's dark HTML and numerical evidence are under
+`reports/`, with its observations recorded in ABLATIONS.
 
 ## Selected evidence relevant to model design
 

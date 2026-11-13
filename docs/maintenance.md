@@ -1,5 +1,24 @@
 # Engineering maintenance
 
+## Current lead recovery, October 28
+
+Replacement lead session `820159bf` recovered the prior Claude research and Codex lead/maintenance
+transcripts before preparing changes. The only live CASMI peer, `dee87699`, reports no active job or
+reserved files. Its incomplete inverse acquisition journal and completed extraction remain preserved;
+the extraction must not be repeated. Main was `e5b32cd`, with five existing untracked files and one
+worktree. Their paths, sizes and hashes are retained in
+`data/tmp/forward_primary_recovery_20261028/recovery-start.json`. No oldlead request, FW16 action,
+held-job release or existing-artifact replacement occurred.
+
+The newer forward assay15225 had already failed at saved-config parsing in5.24s; prior queued-status
+text was stale. No model branch was reached. A separately owned strict-envelope repair and finite
+launch passed independent review. Job15327/12221 subsequently succeeded in107.415s, with unchanged
+scientific gates; combined actual lease with15225 is112.655s. The primary instrument and full
+denominators pass, but v3's .464319 pair-win fails the .55 nomination bar. Independent small-receipt
+review verifies source/compiler/state controls; raw binary parity was enforced by the reviewed
+producer and was not independently rerun. Current evidence is in the October28 ABLATIONS entries
+and `data/tmp/forward_primary_result_20261028/`; the old failed attempt is retained independently.
+
 The maintenance changes and research contracts are integrated on main. Research landed expected-tie
 reporting in `6c42e85` and checkpoint split bindings/forward scheduling in `94ff34d`; the previously
 reserved files are back under shared ownership. Root `*.npy` files and
@@ -50,6 +69,27 @@ IDs before replacement. Molecules omitted during test preparation because no spe
 receive the documented fallback. Failed writes retain the previous CSV.
 
 ## Release staging
+
+New Stage-2 development uses PoE explicitly; Stage-1 LightGBM and the Stage-2 LightGBM benchmark
+remain available. `python -m casmi.poe export` converts a specified completed study fit into a portable
+`poe_artifact.json` only after exact held-out score and OOF reciprocal-rank parity. It binds the feature
+recipe, statistics, coefficients, input/source hashes and runtime implementation. It does not choose
+a recipe or promote an experiment. Prediction reads no study data or truth labels.
+
+For PoE releases, `kaggle/build_assets.py --stage2-backend poe --ranker-s2 ARTIFACT ...` snapshots the
+artifact plus compatible source; `--readout` and `--envprior` are required when its raw feature schema
+needs those producers. `--ranker-guided` stages an optional existing guided Stage-1 ensemble with the
+same completion checks as the base ranker. The kernel verifies the backend and producer assets before
+inference; a declared new release fails closed on pipeline errors, preserving any previous CSV.
+Legacy release behavior is explicit. November 7 export/qualification jobs are recorded under
+`data/tmp/poe_release_20261107/`; no Kaggle upload or submission accompanies this integration.
+
+Base assets stage the reference library (`data/library`: structures and spectrum store) in place of the corpus,
+plus the corpus adduct vocabulary that test conversion reads. Rebuild the library
+(`uv run python -m casmi.data.library_build`) after any corpus rebuild. Releases declare the data files their source
+reads (`requires`). An overlay is staged against its base (`--base`), and staging refuses it when neither bundle
+holds those files. The kernel refuses the same at admission, which a placeholder commit run now performs. Base
+assets staged before November 8 lack the library: restage them, or let the overlay carry it with `--data`.
 
 `kaggle/build_assets.py` snapshots independent files (filesystem CoW where available), validates the
 completed model ensemble, and writes `casmi-release.json` with payload hashes/sizes. Managed rankers

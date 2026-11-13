@@ -6,12 +6,17 @@ Kaggle competition "Enveda CASMI 2026 molecule ID from mass spectra"
 (slug `enveda-CASMI26-molecule-id-mass-spectra`): identify molecular structures from MS/MS spectra and
 maximise the leaderboard score.
 
-Pipeline, roughly:
+What is served today (W1, public .484; the top of the board is about .54):
 
 1. Candidate retrieval/generation: a structure DB (PubChem, COCONUT, LOTUS) plus structural edits of seeds.
 2. Scoring: an inverse model (spectrum/structure compatibility), a forward model (structure -> spectrum
    likelihood, fragment-based), and spectral analogs.
 3. A learned ranker over those features.
+
+That pipeline is the baseline to beat, not the frame to work inside. The target is one model that replaces
+its parts: it reads a spectrum, has the whole structure database and spectral library available to its
+attention as cached latents, judges candidates and writes structures the database lacks
+(`docs/history/e2s-design-2026-11-11.md`; `docs/ideas.md`).
 
 Read `docs/README.md`: maintained ontology, implementation and research context. Frozen protocols
 and snapshots belong in `docs/history/`; experiments/results in `ABLATIONS.md`. Read
@@ -21,10 +26,48 @@ unresolved questions and evidence links. Preserve measurement scope; keep interp
 
 ## Data rules
 
-* Disallowed: NIST, NPAtlas, NPASS, HMDB. Never use them, even for features, priors or validation.
-* Allowed: PubChem, COCONUT, LOTUS, and the competition data.
+* Disallowed: NIST (and NIST-derived private spectra) and proprietary/closed vendor libraries. Never use them.
+* Allowed: PubChem, COCONUT, LOTUS, ChEBI, LIPID MAPS, MassSpecGym (v1/v1.5 and models like GLACIER/ICEBERG/DreaMS), Enveda-180, GNPS-NIST14-MATCHES, open-source non-commercial datasets (NPAtlas, HMDB per Oct 17 host clarification), and competition data.
 
 # Thinking and approach
 
 - Don't think about seeds. This is a very deterministic training loop what doesn't warrant multiple
 - Keep a reasonable epistemology. You should maintain uncertainty about what runs, diagnostics and architecture say about broader truths. Don't over-rely on ablation results. Things are often much more complicated than "X works or it doesn't", not to mention there are so many implementation details. There are no simple answers or easy conclusions without a good mental model (and those are often wrong as well).
+- Objective: leaderboard score of the final model at the deadline (2026-12-14). Gains to the served pipeline and intermediate submissions count only as steps toward it.
+- Choose direction by analysis: what a spectrum determines about a structure, what each component can learn from its inputs under its loss, where hidden-set weight is lost. Runs answer what analysis leaves open.
+- Assume published methods are in competing submissions. Adapting one is baseline work. Prefer designs that follow from properties of this problem and its data.
+- Pick the design with the highest expected final score, then reduce its cost (caching, shared computation, exact indexes, different factorisation). Cost and uncertainty are not grounds for picking a weaker design.
+- Evaluate a component standalone against what it is meant to replace. Its gain when fused with existing scores is a diagnostic.
+- The served pipeline, earlier designs, and proposals from the user or other agents are inputs. Replace instead of extending when analysis no longer supports them. State disagreement with the reason.
+- Subagent briefs carry the goal, the reasons and what is undecided. The agent chooses the method.
+
+# Compute and data
+
+The machine (24 cores, one GPU, ~380 GB free disk) is shared with other projects. Waste here is a correctness
+problem, not a style problem.
+
+- Per-structure and per-spectrum values (parses, graph arrays, certificates, skeletons, keys, fingerprints,
+  fragments) are computed once ever and read thereafter: `casmi.cache` and the stores listed in
+  `docs/data.md`. Check `docs/data.md` before deriving anything; extend an existing store rather than writing a
+  parallel one; register every new persistent artefact there (path, row set, builder, consumers, size).
+- Hot paths do not parse SMILES or call RDKit per row or per product. They read arrays. RDKit runs once per
+  distinct structure: in a store build when every structure needs the value, or lazily into a persistent cache keyed
+  by structure when only the structures a path touches do (cost the precompute against the lazy total).
+- Before queueing: write the job's estimated CPU-h / GPU-s and its analytic minimum (the work the answer
+  requires on this hardware) in the experiment's predictions. A gap over ~3x is a design problem to fix first.
+- Measure the answer, not by brute force: count, index or difference instead of enumerating and materialising.
+- CPU jobs over 0.5 CPU-h: at most 8 workers unless the lead approves more. Bound memory, record peak RSS.
+- Measure with `casmi.usage`, never `RUSAGE_CHILDREN` (blind to forkserver workers): `Scope` for the job's totals
+  (CPU, anon peak apart from page cache) under `systemd-run --scope`; `process()` returned from each worker task,
+  summed by `Workers`.
+- A job wrapped in `systemd-run --user --scope` needs the user bus, which mlq does not capture by default: submit
+  with `--env XDG_RUNTIME_DIR=/run/user/$(id -u) --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus`
+  (`scripts/e2s/submit.sh` does).
+- Set the mlq `--time-limit` to ~2-3x the predicted wall time, not a round default: a job far past its prediction
+  is a bug to diagnose, not to wait out. Schedule work items dynamically (one task each), so one slow item cannot
+  serialise a parallel run.
+- A redesign that makes a queued or running job's path obsolete stops that job at once.
+- No smoke runs: correctness via unit tests on small fixtures; cost via a profile of the real path on a
+  representative sample.
+- Scratch lives in the experiment's `data/tmp/<topic>_<date>/`; delete it when the experiment's entry is
+  written, keeping only what the entry cites.

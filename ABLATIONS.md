@@ -310,6 +310,19 @@ Clean, as checked by the audit:
 
 ## Completed ablations
 
+### MassBank reference spectra: reach, not MRR (2026-11-08)
+
+The reference library (`casmi.data.library`) adds 3,082 MassBank 2026.03 spectra (2,190 of 146 new structures;
+892 new spectra of 119 corpus structures). This is a CPU reach count. It is not an MRR change, which belongs to
+the held-out judge (`data/tmp/massbank_ext_20261108/scratch/reach.py`).
+- Eval: no C1 query structure gains spectra. Two C2 truths gain spectra, which the leave-one-out withholds by mol
+  id. For none of the 2,574 C2/C3 truths is a new structure a closer Morgan neighbour than the nearest corpus
+  structure (`nn_lib`), so the offline eval can barely see the addition.
+- Test-side proxy: of 440,744 COCONUT/LOTUS structures without corpus spectra (`casmi.studies.c2_reference`), 127
+  now have library spectra. In a sample of 5,000, 7 gain a closer neighbour, 3 of them crossing Tanimoto 0.7.
+- Cost: base assets grow 0.86 MB (+0.03 %). The runtime analog index covers 0.14 % more spectra, about a second of
+  the 15-minute Kaggle analog stage (an extrapolation, not a measurement).
+
 ### v12: forward variants, bias-report follow-ups, simulated natural products (2026-10-09)
 
 Plan and preregistration: `docs/history/v12-plan.md`. Logs and scripts: `data/tmp/v12/`. Code: `.worktrees/omni`.
@@ -6616,3 +6629,4360 @@ claim follows from incomplete-versus-complete elapsed times.
 [Exact actual receipt](docs/history/forward-batched-cost-result-2026-10-27.json), independent raw
 review SHA7355a99d9faf87ace9ed8b440acd318bb204c9203c64db46bedd74dbf514b4fe.
 No next-stage model was launched by this cost completion.
+
+### October 28: lead recovery and strict saved-config repair before fresh paired assay
+
+Recovered terminal15225/12135: exit2 after5.240s lease/4.537143s child, observedtreeRSS995,020,800bytes.
+`apply_overrides(TrainConfig(), saved_v2, ignore_unknown=False)` rejects derived `shape` metadata,
+which canonical training writes alongside `asdict(cfg)`. Failure preceded original-spectrum witness,
+collation and model loading; no native v3 score, numerical disagreement or scientific rejection.
+The old packet and all previous gates/charges are preserved.
+
+New owned packet `data/tmp/forward_primary_recovery_20261028/` validates the complete saved-shape
+dataclass schema and positive exact integer dimensions, removes only this recognized metadata, and
+retains strict training/nested-model options. It recomputes the assay shape against the existing cost
+certificate. Actual saved v2 JSON plus AST-derived current schemas reproduce the original failure and
+pass the corrected boundary;35 stdlib checks pass in0.082s, with no neural source executed.
+
+Proposed next discriminator: the unchanged full2130pair/281query selected-checkpoint v2/v3 contrast,
+nativeBF16/strictscatter/fullgraphCUDA, source/FX/all-six-output exact-repeat admissions. Prediction
+remains +.02 equal-query win delta and v3pairwin.391; nomination bars remain +.03 and.55, so this is
+a rare-large-effect nomination screen, not an architecture-causal or MRR test. Independent review
+approved the exact amendment; new job15327 is queued, one attempt:654s maximum plus prior5.24s actual<=659.24s under original
+660s allowance; no budget reset, training, extra data, Stage2 or held-job release. Existing shared
+MLQ work retains priority and concurrency. Technical failures remain UNASSESSED.
+
+Recovery evidence: prior lead user instruction2026-10-27T04:26:34.622Z in native01a145f2; maintenance
+native01a170a3; managedClaude9452f45a. Live peer dee87699 confirms no reservations/jobs. Five original
+untracked files are hash-inventoried and untouched. [Repair source difference](docs/history/forward-primary-config-repair-2026-10-28.patch).
+
+Independent review reproduced35/35runner checks. Finite-wrapper fixtures passed16/17; the0.15s
+hung-finisher fixture expires before reaching its target, including isolated reproduction. An
+unchanged-source1sphase-controlled fixture reaches the finisher and enforces its timeout. This
+test limitation is retained in `independent-review.json`; production limits were reduced, not relaxed.
+
+### October 28: repair C3 gains are outweighed by C1/C2 losses, cached diagnostic completed
+
+Question: does repair StageA's headline deterioration justify C3-only protection? Before reopening
+the3941byte saved aggregate, prediction was >=50% of net deterioration on not-newly-reached C3.
+This prediction used known StageA totals and one previously inspected NP-C3cell; it was not blind.
+ActualC3net share56.5897% meets that prediction, but C3gross loss share is38.5703%. PubChem C2
+alone supplies52.1962% of gross weighted negative change:174queries improve,147worsen, with
+weighted loss per worsening query1.5481x weighted gain per improving query. C3-only protection
+therefore leaves a substantial observed loss population. This does not identify a cause.
+The56.5897% denominator is deterioration among not-newly-reached queries, not total treatment
+deterioration. Including new-truth gains, class contributions are C3+.0027066, C2-.0043627 and
+C1-.0014128, summing to headline-.0030689. C3 is positive overall in this selected contrast.
+
+All2750original StageAqueries, Rfit0 versus RA1mean(A3fit0 plus3matched row-seedrefits), original
+headline weights, expected-tieRR@25,78%plain/22%NP-cleared. Other means not newly reached, including
+still-absent truths. The saved repair-above-truth flag is plain-only, so it cannot identify a causal
+direct-displacement/refit split for the mixed headline. Its2529query count includes847e180queries
+with zero headline weight; do not interpret count share as weighted exposure. No new uncertainty
+estimate follows from aggregate cells or this selected single-treatment fit.
+
+Cost about0.001s, one3941byte retained JSON plus producer-source reads; no originaldataset/Parquet
+scan, model, fit, resampling or GPU. Independent review and root arithmetic agree. Decision:
+no repairbag/ranker continuation from this result. Separate plain/cleared rescues/losses and the
+repair-above-truth cross-tab if retained exports permit; fresh pairedv2/v3 remains the next model
+discriminator. [Self-contained source/result/review](docs/history/repair-displacement-cells-2026-10-28.json).
+
+
+### October 28: paired forward v3 improves selected far rivals; nomination stops, cached partial ranking improves
+
+MLQ15327/12221 SUCCEEDED exit0:107.415slease,106.858185ssupervisor/106.739547schild.
+All2130fixed A3-lost farpairs/281queries/2411requests are scored in both arms,3actualbatches,
+5136acquisitionoccurrences. Pair-win v2.369953→v3.464319 (+.094366),367rescues/166regressions,
+622bothwin/975bothlose/no exactties. Equal-query win .363557→.474827, delta+.1112695;
+107queries improve,45worsen,129unchanged. Paired-querySE.0235133, descriptive90%normal interval
+[+.072594,+.149945]; selection/checkpoint/training uncertainty is not represented. Forecast+.02
+and v3pairwin.391 were too low. Frozen nomination FAILS: .464319<.55, despite delta>=.03.
+No secondary/full-pool scoring, nomination or adoption follows; old numerical failures stay failed.
+
+Independent small-receipt/source audit verifies all4compiled invocations,zero graphbreaks,FX0/2,
+exact2uniquecompilerprograms,source/runtimepins,unchangedmodelstates and exactacquisitionorder.
+Reviewed producer enforces all-six native output repeats and first-buffer qualification/full parity;
+independent review did not reread .pt/.npy payloads or rerun that GPU evidence. ObservedtreeRSS
+5,048,238,080bytes; ownoutput2,374,996,827bytes. Waitedleader CPU86.058141user+8.582059system,
+supervisorCPU15.588767s separately. GPUpeak and per-arm latency were not measured. Prior15225
+5.240s remains charged; combinedactual112.655s, below original660sallowance.
+
+New cheap cached experiment: exact scored primary partiallists (2–62candidates,median5), same
+storedtruthgraph and no insertedtruth/newcandidate/query. Untruncated expectedRR .393821→.476294
+(+.082473); partialtop1 42/281→71/281 (44rescues/15losses). This is NOTMRR@25 or full-listMRR.
+PubC3 is strongest:81queries/533pairs,partialRR+.143977,16top1rescues/2losses,pair-win.579737.
+PubC2 remainsweak:108queries/846pairs,partialRR+.045784,pair-win.353428. Both np/pub point
+estimates improve, but NPtop1's +2/65 descriptive90%interval crosseszero. All2130pairs arefar
+(a<.4); no near-rival inference. Dropping10mostfavorablequeries leaves+.078475 equal-querywin,
+a label-selected concentration check, not a deployment estimate. Prediction>=120improvedqueries
+missed(107); prediction positivepartialRR/top1 inbothpools passed only aspointestimates.
+
+Cost: one9,941,854byte SHA-verified originalpairfile read under16MiBcap, onlymetadata decoded;
+.639sextraction/.094sstdlibarithmetic. No fit/neuralrun/resampling or otheroriginaldata scans.
+Independent recomputation verifiesallwins/queryreadouts. Decision: selectedcheckpoint nomination
+closed; conditionalfragment-relative discrimination is now a useful componentresearch bet, with
+measurementcalibration and stage2transfer unresolved. Nextdistinctmechanismtest crosses saved
+itemallocation withnoise/masscalibration on the samebuffers, <=120snormal/shared1 MLQ, noNNforward,
+subject to exactendpointbyteparity beforehybrids. This cannot reopen the oldnomination gate.
+
+Evidence: `data/tmp/forward_primary_result_20261028/{admission-review,paired_diagnostic}/`;
+[bound result/current direction](docs/history/forward-primary-result-2026-10-28.json).
+
+
+### October 28: distinct cached item versus measurement-block intervention reviewed and queued
+
+MLQ15358queued,oneattempt/120soutercap,priority0/shared1,waitingforPG15355priority3. PGjobs,
+prioritiesandholdsunchanged. No otherqueuepolicychanges orheld14787/14788release. Fourcells cross
+v2/v3savedroundedconditionalitemallocation withv2/v3noisegate+masscalibration (threecheckpoint
+measurement tensors). Same3cachedbuffers/2411requests/2130pairs/281queries; no neuralforward,
+fit,originaldataexpansion,secondarypanel,nominationrescue orautomaticcontinuation.
+
+Predictionbeforehybridoutcomes: itemv3/blockv2 retains>=.05563475equal-querywingain, half ofthe
+observed+.1112695. Reportbothhybrids andinteraction; notanadditivecausalfraction. Bothoriginal
+endpoints must firstmatch EVERY3072FP32spectrumscore bit perbuffer, thenall2411originalordered
+CPUFP64sums and2130pairdecisions. Anyfailure isUNASSESSED; no tolerancewaiver/retry.
+
+Budget:105sINT/110shardstop/115scleanup inside120sMLQ,8GiBobservedCPU/4GiBallocatedGPU/128MiB
+ownedoutput. Conservativehash+mappedbinarylogicalcharge1,930,160,080bytes<2GiB; not measured
+physicalpage-faultI/O. Forecast30–60swall isprospective,notaguarantee. Nine runner andtwofinisher
+stdlibchecks plusRuffpass. Independentdesign/code/manifestreviewcaught andfixed missingtransitive
+fragments.py binding beforelaunch; actualimportedroutes andpositiveFX/nativeInductor evidence are
+mandatory. No payload/GPU executionduringpreparation; originalprimarynominationstaysfailed.
+
+[Exact frozen source, protocol, budgets, review and submission](docs/history/forward-measurement-swap-2026-10-28.json).
+
+Freshread-onlyKaggle APIs and localassetchecks stillfindnoA13/A3/v13listedentry; literalA13identity
+remainsunverified. A3productionstage2boosters/overlay/validationbuildreceiptsabsent,14787heldand
+14788dependent. Intendedownnotebookomittedfromlist/directstatusdenied,inaccessiblenotproofglobal
+absence. No upload/inference/release wasperformed. [Actualreceipt](docs/history/kaggle-a13-status-2026-10-28.json).
+
+### November 1: failed factor-swap recovery and convex-blend ceiling
+
+MLQ15358/12236 failed exit2 after9.292s lease,8.7903s supervisor. Private output reached
+145,765,253bytes above the128MiB admission threshold; surviving private CUDA cache files total
+144,661,832bytes. Payload/runtime receipts exist, but no FX, endpoint-gate or hybrid result.
+No numerical mismatch or mechanism conclusion follows. Independent review verifies38 source
+bindings and10 prior primary-result bindings. Cleanup reports no remaining owned children.
+No retry, resource-gate widening, cache deletion or new model execution during recovery.
+
+New CPU-only analysis reads the719,860byte SHA-bound saved per-pair export, not original data.
+Of2130pairs,975 have strictly negative margins under bothv2/v3;622 bothwin,367v3rescues,
+166v3regressions. Any mathematical convex mixture of these summed-LL scores with a shared
+truth/rival weight has pair-win<=1155/2130=.5422535, even allowing an inconsistent per-pair oracle.
+This excludes meeting the frozen.55 nomination gate through raw convex blending alone.
+It is a selected-panel mathematical ceiling, not an MRR or nonlinear-ranker ceiling. No alpha
+selection or fitting occurred. Independent reviewer reproduced the counts and bound.
+Live MLQ is empty; A3 jobs14787/14788 are cancelled, zero attempts. Kaggle API still shows best
+W1.484 and latestW0.074, with no newer listed A13/A3/v13 submission.
+[Executable source, exact receipts and review](docs/history/reboot-scientific-recovery-2026-11-01.json).
+
+### November 5–6: P6 convex spline PoE replaces A3's stage-2 bag on its own shortlist (completed)
+
+Protocol: [redesign log](docs/history/compute-efficient-redesign-2026-11-05.md#2026-11-05--p6-implemented-convex-spline-poe-on-a3s-shortlist),
+`src/casmi/studies/poe.py`. Frozen A3 shortlist (2,749 queries, 1.37M rows), A3's 5-fold map, headline
+weights `wh`, expected-tie RR@25 at 0.78 as-is / 0.22 NP-cleared. Reference: A3's OOF bag `rank_score`
+on identical rows. Paired, (pool, cls)-stratified bootstrap, 4,000 draws. 1,410 parameters, unique optimum;
+v2 = trust-region Newton on the exact Hessian, all 30 fits converged (grad ≤ 1.5e-8). Outputs
+`data/tmp/poe_20261105/poe_v2.{log,json}`.
+
+| smooth | headline | Δ vs A3 (.5649) | 90% CI | P(Δ>0) |
+|---|---|---|---|---|
+| 3 | .5841 | +.0192 | [−.0038, +.0432] | .91 |
+| 0.3 | .5880 | +.0231 | [+.0001, +.0473] | .95 |
+| 0.03 | .5946 | +.0297 | [+.0066, +.0536] | .98 |
+| 0.01 | .5962 | +.0313 | [+.0079, +.0549] | .99 |
+
+Cells at smooth 0.01 (mass, Δ): np/C1 .080 −.023, np/C2 .020 +.005, **np/C3 .145 +.196** (.354 → .550),
+pub/C1 .080 +.017, pub/C2 .430 −.011, pub/C3 .245 +.033. Familiar +.065, novel +.023.
+v1 (L-BFGS, knot-value ridge, different penalty geometry) gave .5988 / +.034 at smooth .01 and .5857 at .001.
+
+Measurement caveats: smooth was picked from 6 values on the same OOF readout. The curve is monotone, so the
+selection effect is small next to +.03 but not zero. The np/C3 cell is 97 queries. A3's bag also trains on
+`wh` (`rank.py:525`), so the gap is not an objective-weighting mismatch.
+
+np/C3 diagnosis (`data/tmp/poe_20261105/diag/`), CPU only:
+- Held-out truths carry no DB metadata (`in_*` = 0, `pc_*` = 0, organism counts null), so there is no direct leak.
+- Of A3's 97 np/C3 queries, 29 rank the truth first, 22 have exactly one rival above it and 8 have two;
+  none are exact ties. 21 of the rank-2–3 queries move to rank 1 under PoE.
+- A3's beating rival is usually an in-PubChem structure within a hair on `fwd_ll` and `inv_mean`.
+- PoE's per-group truth-minus-rivals contribution on np/C3: db −.89, gen +.56, env +.45, fwd +.26,
+  lib +.15, inv +.09. It ranks these truths despite DB membership pointing the other way, mostly through
+  generation-route and environment terms.
+
+Interpretation (revisable): a convex, query-relative combiner breaks C3 near-ties that the GBM bag gets
+wrong, and gives back some np/C1 and pub/C2. The substrate is A3's own shortlist and features, so this is a
+stage-2 replacement result, not a full-chain one. Whether np/C3's generation-route signal transfers to the
+test depends on how realistic the C3 simulation is (truth held out, analogs kept as seeds).
+
+### November 6: P4 local bond-lability forward v1 trails fwd-v2 by half at matched steps (culled)
+
+Protocol: [redesign log](docs/history/compute-efficient-redesign-2026-11-05.md#2026-11-05--p4-implemented-local-bond-lability-forward-model).
+`runs/forward/local_v1` (mlq 18046, `architecture=local`, 55.6k params, `d_atom` 64, 2 message-passing
+rounds, `d_frag` 32), same manifest, schedule and optimiser as the control `runs/forward/fcp_ctl`
+(fwd-v2 recipe). Autoculled at step 2960/8910: neither raw nor EMA `ranking_macro_mrr25` improved materially
+for 8 evaluations (val_ll is not monitored and kept improving); exit 3 is the cull.
+
+| EMA, step 2960 | local_v1 | fcp_ctl | fcp_ctl best (3552) |
+|---|---|---|---|
+| val_ll | −1.805 | −1.405 | −1.384 |
+| ranking macro MRR@25 | .131 (best EMA .143 at 1776; raw .144 at 1628) | .238 | .244 |
+| np/C2 (n 46) · np/C3 (n 40) | .163 · .055 | .164 · .212 | .176 · .218 |
+| pub/C2 (n 235) · pub/C3 (n 94) | .163 · .145 | .277 · .298 | .286 · .296 |
+
+- Ranking stops improving by step about 1200 while val_ll keeps improving slowly.
+- The deficit is clearest on pub (329 queries). The np cells hold 40–46 queries each, and the control's own
+  np/C2 swings between .12 and .22 over the same steps, so np/C2 matching the control and np/C3 drifting
+  down (.106 → .055) are within noise.
+- Compute: 2,555 s of wall time for 2,960 steps, including 20 evaluations at about 40–50 s per ranking pass
+  (raw + EMA), under shared load. Training per step is at least about 5× cheaper than fcp_ctl's about
+  2.7 s/step, but this run does not isolate the exact ratio.
+
+Reading (revisable): a sum of local cut-bond logits with a 2-round, 64-wide atom state can't represent
+what fwd-v2's pair-coded transformer uses on pub/C3 rivals. The val_ll gap (0.4 nats per peak) says it
+underfits; it is not a ranking-objective mismatch. Untested explanations: receptive field (2 hops),
+no fragment-level stability term, no pair/shortest-path geometry. Its standalone score is about half
+fwd-v2's, so it is unlikely to add to a stage-2 combiner either. That last point is untested.
+
+### November 6: P6's gain over A3 rests on the generation-route features (feature-group drops)
+
+Same protocol as the P6 entry above, smooth 0.03 (base .5946, +.0297 vs A3). Each arm drops one feature group
+from P6 and refits all 5 folds; A3's reference bag keeps every feature, so Δ is P6-minus-group vs full A3,
+not a matched ablation of both. mlq 18078–18082; `data/tmp/poe_20261105/abl_*.log`. The `inv` and `env`
+arms were cancelled for run economy (the per-group contribution read above already covers them roughly).
+
+| dropped | prefixes | headline | Δ vs A3 [90% CI] | np/C3 Δ | pub/C2 Δ | C1 Δ |
+|---|---|---|---|---|---|---|
+| none (P6 base) | | .5946 | +.030 [+.007, +.054] | +.192 | −.009 | −.012 |
+| generation/route/seed | `generated guided edit_kind guided_kind seed_ n_routes` | .5536 | −.011 [−.029, +.007] | −.003 | −.009 | −.021 |
+| database priors | `in_* pc_ coconut_ lotus_ formula_literature` | .5596 | −.005 [−.032, +.021] | +.203 | −.088 | −.007 |
+| forward | `fwd_` | .5173 | −.048 [−.080, −.015] | +.072 | −.103 | −.038 |
+| library/analogs | `lib_ ana_ in_library` | .5874 | +.023 [−.001, +.047] | +.157 | −.010 | −.017 |
+
+- **All of P6's np/C3 gain goes through the generation-route group.** Without it, np/C3 is .351 against A3's
+  .354. A3 has the same features but extracts less from them. Leakage audit #1 (above) flags exactly this
+  signal as simulation optimism: eval C3 truths keep known derivatives in COCONUT/LOTUS that regenerate
+  them through many routes, and a novel test compound mostly won't. The residual route-only C3 MRR after
+  v2's seed exclusions is .11 on np.
+- Outside C3 (the C1 and C2 cells, 0.61 of the mass), full P6 contributes −.006 to the headline vs A3
+  (−.009 averaged over that mass), mostly np/C1 (−.043) and pub/C2 (−.009). pub/C3's +.031 also disappears without the route group (−.016).
+- Forward evidence is the largest single contributor: −.077 off P6's headline, about half of it from pub/C2
+  (.430 × −.093). Database priors carry pub/C2: that cell falls .079 without them (headline −.035).
+
+Reading (revisable): the low-capacity convex combiner reaches about A3's quality off C3 with 1,410 parameters
+and seconds of fitting. That is the compute claim, and it mostly holds. Its headline gain, though, is a
+stronger reliance on the most simulation-exposed feature group, so the eval can't distinguish it from
+overfitting to the C3 simulation. It is not evidence of a better test score. A fair test would be P6 vs A3
+both without the route group, or both on a C3 split whose truths have no known derivatives (the
+novelty-capped slices of "Shifts the eval cannot measure").
+
+Zero-compute slice on the saved OOF RR (unweighted means, A3 / P6 / P6 without the route group), by the
+truth's `n_routes`: pub/C3 with ≤ 1 route (347 queries) .295 / .311 / .294; pub/C3 with ≥ 2 routes (238)
+.414 / .528 / .365; np/C3 ≤ 1 (23) .510 / .667 / .482; np/C3 ≥ 2 (74) .476 / .667 / .447. On pub, where n
+is readable, P6's gain is +.016 for truths that are not multiply regenerated and +.114 for those that are.
+That fits route exploitation. Conditioning on a truth attribute is a stratification, not an estimate of
+the test mix.
+
+### November 6: P5 list-conditional forward features nearly replace `fwd_*` inside P6 but add nothing to them
+
+Protocol: [redesign log](docs/history/compute-efficient-redesign-2026-11-05.md#2026-11-06--p6-gain-traced-to-route-features-p5-built).
+`src/casmi/studies/p5.py` re-aggregates the cached fwd-v2 per-peak densities within each (query, formula)
+group, with no training: `p5_resp_u`, `p5_resp_f`, `p5_borda` (one global noise share eps .5, since
+the dump has no gate). P6 at smooth 0.03 with `--extra` (mlq 18087, 18088); paired bootstrap on the saved OOF
+RR, `poe.readout`.
+
+| arm | headline | paired Δ [90% CI] | cells Δ |
+|---|---|---|---|
+| `p5_add` (base + P5) vs P6 base | .5953 | +.0006 [−.0034, +.0045] | all within ±.007 |
+| `p5_swap` (P5 instead of `fwd_*`) vs `abl_fwd` (no forward) | .5863 | +.069 [+.045, +.094] | pub/C2 +.091, np/C3 +.107, pub/C3 +.051, np/C1 −.006 |
+| `p5_swap` vs P6 base | | −.008 | np/C1 −.030, np/C3 −.014, pub/C3 −.010 |
+
+- Three gate-free, training-free aggregates recover about 90 % (.069 of .077) of what `fwd_ll`, `fwd_explained`
+  and the learned `fwd_readout` give P6, and pub/C2 fully (.700 vs .702). Standalone they are no better than
+  `fwd_ll` (same-formula RR `resp_f` .401 vs .398), so the combiner, not the aggregate, does the work.
+- They add nothing next to `fwd_*`. That is expected if both are readings of the same densities. The
+  "Same-formula losses" analysis puts the errors in those densities, which no re-aggregation can fix.
+- Untested: an exact P5 with fwd-v2's per-candidate gate. The cached dump omits the gate, and a global eps
+  tracks `fwd_ll` at only .75 within formula groups. The missing ~10 % may be the gate's.
+
+Reading (revisable): P5 doesn't open a new evidence channel. Within-formula forward discrimination is
+limited by the forward model's densities, not by how they are pooled. The compute angle is small: `fwd_readout`
+is already a cheap readout model.
+
+### November 6: P3 spectrum → fingerprint-feature likelihood, frozen and fine-tuned: no increment inside P6
+
+`src/casmi/studies/p3.py`, `data/tmp/p3_20261106/` (mlq 18095, 18099). The targets are the inverse model's
+own fingerprint features (count Morgan r3 / atom pairs / torsions, present or absent; 6,645 of 7,168 kept,
+training-molecule frequency in [.002, .998]). Training spectra are the inverse eligibility filter minus
+`train_excluded_*`: C2/C3 truths are never seen, and C1 truths are training molecules, as for the inverse
+model. The validation split is 5 % of molecules. A candidate's score is the log likelihood of its feature
+set, averaged over the query's spectra.
+
+| readout | training | val BCE (prior .1085) | same-formula RR (unweighted, 2,210 q) | in P6, Δ vs base [90% CI] |
+|---|---|---|---|---|
+| frozen v3_mined8x 512-d embedding → MLP probe | 69 s, 2 spectra/mol | .0858 | .095 | −.0026 [−.0073, +.0020] |
+| spectrum tower fine-tuned end to end, from v3_mined8x | 3 epochs × 876k spectra, 12.5 min | .0743 (still falling) | .196 | −.0007 [−.0049, +.0034] |
+| reference: `inv_mean` / `xe_mean` / `fwd_ll` | | | .244 / .382 / .398 | |
+
+- Within-formula Spearman of the fine-tuned score with `inv_mean` / `xe_mean` / `fwd_ll` is .22 / .16 / .07:
+  nearly independent orderings, yet no increment. pub/C3 is the only cell positive in both arms (+.007, +.008).
+- The frozen contrastive embedding keeps little substructure information (21 % of the feature entropy;
+  fine-tuning reaches 31 %).
+- Compute note: a candidate-free model (fixed fingerprint "molecule encoder", spectrum tower only) reaches
+  80 % of `inv_mean`'s same-formula RR after 12.5 min of fine-tuning.
+
+Reading (revisable): the independent part of this readout is mostly noise as far as ranking goes. What it
+knows that ranks the truth, `inv`/`xe`/`fwd` and the priors already carry. A longer fine-tune would raise
+the standalone figure, but nothing here suggests the increment would leave zero.
+
+### November 6: P7 spectrum-consistent edit admission: null; its whole target slice is worth +.0016
+
+`src/casmi/studies/p7.py`, `data/tmp/p7_20261106/` (CPU, seconds). Applied to A3's frozen shortlist and OOF scores,
+with no refit. A generated-only row (not in PubChem/COCONUT/LOTUS) whose every route attaches a group that is lost in
+MS/MS (acetyl, malonyl, prenyl, hexose, deoxyhexose, pentose, glucuronide, sulfate, galloyl, coumaroyl, caffeoyl)
+is rejected unless that group's neutral loss appears in one of the query's spectra. Rejected rows rank last. A
+query whose truths are all rejected scores 0. The scoping review put the repair round's −.0133 displacement on
+formula-preserving moves, which a delta rule cannot see. This experiment tests attaches only.
+
+| rule | rows rejected (of 907k generated/guided) | truth rows lost | loss seen: rival / truth rows | Δ vs A3 [90% CI] |
+|---|---|---|---|---|
+| precursor or any peak pair, 10 mDa | 8,759 | 5 | .68 / .78 | −.00003 [−.0004, +.0004] |
+| precursor only, 5 mDa | 23,580 | 13 | .17 / .37 | −.0018 [−.0055, +.0005] |
+| precursor only, 3 mDa | 23,978 | 14 | .17 / .34 | −.0018 [−.0055, +.0005] |
+| oracle: drop every lossy-attach-only rival, keep truths | 33,525 | 0 | | +.0016 [+.0009, +.0025] |
+
+- The rule discriminates (a likelihood ratio of about 2 with precursor losses), but only 90 truth rows have
+  lossy-attach-only support. Two thirds of them never show the loss from the precursor.
+- Peak-pair losses are seen in most queries by chance (the acetyl loss in 2,272 of 2,749).
+- The oracle bounds any soft or learned use of this signal on this shortlist at about +.0016. No P6 arm was run;
+  its bootstrap CI is ±.004.
+
+Reading (revisable): edit admission by neutral loss targets too little of the shortlist to matter. Generated
+rivals that displace truths are mostly not lossy attaches, and the moves that caused the repair displacement
+keep the formula. A subformula-annotation rule could test those moves; the cached peak descriptors don't carry
+subformulas.
+
+### November 6: LB-mix readout added to P6; every P6 arm re-read under it
+
+`casmi.studies.poe.readout` now also reports headline, Δ and its 90 % interval with the class weights rescaled
+to the LB calibration's reachable mix (C1 .20, C2 .61, C3 .19; pools kept in proportion within class;
+`poe.lb_mix`). It is computed from the saved OOF RR, so earlier arms are re-read without refits.
+
+| arm | Δ vs A3, headline [90% CI] | Δ vs A3, LB mix [90% CI] |
+|---|---|---|
+| P6 base (`poe_v2`) | +.030 [+.007, +.054] | +.010 [−.015, +.036] |
+| no route features (`abl_gen`) | −.011 [−.029, +.007] | −.011 [−.032, +.011] |
+| no DB priors (`abl_db`) | −.005 [−.032, +.021] | −.037 [−.067, −.007] |
+| no forward (`abl_fwd`) | −.048 [−.080, −.015] | −.067 [−.105, −.029] |
+| no library/analogs (`abl_lib`) | +.023 [−.001, +.047] | +.005 [−.021, +.032] |
+
+- Most of P6's headline gain is C3 weight. Under the LB mix it is +.010 and not resolved.
+- Candidate support under the two mixes, on A3's frozen scores (`/tmp/ideation_C/guided.py`, cached):
+  - Removing every generated-only row costs −.085 headline but −.022 under the LB mix, and lifts pub/C2 from
+    .711 to .760.
+  - Removing the plain (unguided) generated-only rows costs −.003 headline and gains +.002 under the LB mix.
+    That keeps 93 % of the rows, so it is no material compute saving.
+
+### November 6: P9 site-aware analog transfer v1: no increment
+
+`src/casmi/studies/transfer.py`, `data/tmp/transfer_20261106/` (CPU, 18 s for 2,749 queries × top 50). For up
+to 4 spectral analogs (similarity ≥ .5, non-isomeric), each of the analog's 30 strongest peaks is classed as
+shifted or unshifted by the exact formula delta in the query. Each candidate predicts a shift where A's
+explaining fragments (≤ 2 cuts, ±2 H) contain its change site, taken as the analog atoms whose radius-1
+environment the candidate lacks; an MCS map takes seconds on large NPs. The score is intensity-weighted
+agreement.
+
+- Coverage: 121k of 137k top-50 rows scored, in 1,911 truth formula groups.
+- Same-formula RR on those groups: `ts_mean` .242, against `fwd_ll` .446, `xe_mean` .427 and `ana_max` .367.
+- Truth vs its strongest rival ties on `ts_top` in 76 % of groups, because few analog peaks fall in exactly
+  one of the shifted/unshifted classes.
+- In P6 vs base: −.0038 [−.0081, +.0001] headline, −.0031 [−.0069, +.0005] LB mix.
+- An exploratory version on selected lost/won pairs (`/tmp/ideation_A/site.py`, MCS sites) broke 28–34 % of
+  ties, and picked the truth in 75 % of those vs `fwd_ll`'s 67 %. That selected-population number did not
+  carry over to the full lists.
+
+Reading (revisable): shift transfer from one measured analog spectrum is too sparse to rank near-isomers;
+a learned transfer (the analog's spectrum as forward-model input) is the untested strong form.
+
+### November 6: what the inverse model is worth inside P6 (feature-group drops, completed)
+
+P6 at smooth .03 on A3's shortlist. Paired against P6 base (`poe_v2`), using `/tmp/pair.py` on the saved OOF RR.
+The shortlist itself is still the inverse-built stage 1, so these are stage-2 contributions only.
+
+| drop | Δ headline [90% CI] | Δ LB mix [90% CI] | largest cells |
+|---|---|---|---|
+| `xe_*`, `joint_*` (cross head) | −.0086 [−.0155, −.0021] | −.0082 [−.0156, −.0014] | np/C1 −.015, np/C3 −.013, np/C2 −.012 |
+| `inv_*`, `xe_*`, `joint_*` | −.0207 [−.0321, −.0100] | −.0221 [−.0360, −.0095] | np/C2 −.052, pub/C2 −.031 |
+
+- Retiring the cross head (the 15.5 min Kaggle inverse stage) costs about .009 at stage 2 under either mix.
+  That is not free, but it is the size of a compute-for-accuracy trade worth pricing against the time budget.
+- The embedding score carries the other .012, mostly on C2.
+
+### November 6: architectural program — protocol frozen before new PoE fits
+
+Status: running. Code: `casmi.studies.{gate_profile,csls,stage1_audit,set_forward,analog_forward,chimera_reach}`;
+paired reader/arm recipes: `refactor_eval`, `refactor_program`. Outputs: `data/tmp/refactor_20261106/`.
+Existing working-tree edits and historical baselines are preserved. No new training or seed sweep.
+
+All Stage-2 contrasts use the frozen 1,371,319 A3 rows, 2,749 query order, five original folds,
+smooth .03, expected-tie RR@25 and the original 78/22 annotation-clearing mixture. Each arm is run
+with the full features and separately with `--drop generated guided edit_kind guided_kind seed_ n_routes`.
+Compare saved OOF RR directly to `poe_v2_oof_0.03.npy` / `abl_gen_oof_0.03.npy`, respectively,
+using `poe.readout(..., nboot=2000)`. Report headline, LB mix (.20/.61/.19), and cell-level paired
+90% intervals. These describe query sampling conditional on the fixed models, shortlist and fitted
+dependencies; they do not account for repeated arm selection or the historical guided-pool dependency.
+
+Pre-fit contrasts: gate profile add/swap (keeping fwd_readout); prescribed CSLS and a scale-consistent
+CSLS diagnostic (inv_mean is temperature-scaled, cosine hubs are not); v3_set swap, swap also removing
+fwd_readout, ensemble, and ensemble plus gate profile; continuous analog add; all-feature interaction.
+Every extra must have exactly the shortlist key set, unique keys, noncolliding numeric columns, and
+zero null/nonfinite values. Whole-query neutralization handles unsupported gate/forward rows so
+candidate-level featurization failures cannot become missingness signals. Preserve support counts.
+
+Predictions before fits: the multi-gate profile may expose gate disagreement but could be redundant
+with the existing readout; v3_set's selected A3-lost panel is insufficient to predict a full-shortlist win;
+CSLS may remove training-proximity tilt but can also remove useful spectral evidence; analog transfer
+should reduce ties only where analog fragments provide structural discrimination. None is presumed
+to improve the fused system. Correlation .75 does not attribute 25% of variance causally to the gate.
+Chimera's <=2 MCS operations do not guarantee reach by terminal single-bond substitutions.
+
+Promotion rule for this exploratory program: a candidate must have positive headline and LB-mix
+point deltas under both protocols, with route-free LB-mix lower 90% bound above zero; otherwise
+remain unpromoted. Select a synthesis only after these comparisons; all-feature interaction is
+reported independently of selection. Chimera continues to scoring only at >=5% absent pub/C3 reach
+with fewer than 300 new candidates/query. No full-chain or leaderboard adoption follows automatically.
+
+Environment corrections: installed mlq lacks `--gpus`/`--cpus`; use its supported max-parallel-runs
+(1 for exclusive GPU, at most 2 for memory-heavy CPU), bounded thread env, and memory caps where
+needed. Canonical query/spectrum paths are `data/splits/queries.parquet` and
+`data/corpus/spectra_store`; current forward CLI accepts `--queries`/`--spectra`. Current PoE has
+unconstrained spline coordinates, no `Design.unpack`, `load_shortlist` or `queries` helpers; preserve
+the historical implementation rather than changing the model being used as the control.
+
+Pre-fit amendment: the gate cache misses 654 decoys scattered across 442 queries; all 2,212 shortlisted
+truth rows have densities. Whole-query zeroing would suppress 220,902 rows, including 325 truth-present
+queries. Before completing any PoE fit, switch the authoritative export to centering each supported
+feature within its query and filling unsupported rows with zero. Preserve the raw and strict whole-query
+exports. Add a separate `gate_free` arm without either residual or fwd_readout: `gate_swap` alone retains
+fwd_ll algebraically via gf_ll_25 plus its residual. One strict-export fit was canceled before completion.
+User amendment: every remaining run is capped at 15 minutes, shorter for export/tests; any necessary
+scoring partitions must retain exact full-query coverage and report aggregate runtime separately.
+
+Initial executions: full Stage-1 control `18171` completed the unchanged 600-round/five-fold recipe
+on 37,748,464 base-pool pairs in 643.8 s (fit 492.2 s, OOF scoring 135.7 s). The first invocation
+`18167` rejected an obsolete `log_pc_sids` drop before fitting; corrected CLI removes that flag.
+Full v3_set scorer `18142` hit the 900 s limit without a saved score table; no quality result.
+Recovery partitions complete queries into eight disjoint score jobs, each capped at 15 minutes,
+then validates the union before diagnostics/PoE. The failed 15 minutes remain additional cost.
+Analog first attempt `18170` failed before Python because the queue omitted the systemd user bus
+environment; corrected `18178` explicitly supplies the verified user bus and completed in 90.045 s.
+It exports every shortlist row with zero nulls; analog-covered truth/rival LL ties are 30.75%
+(2,159 groups), improved over P9's reported 76% but above the <15% target. Candidate one-cut
+verification cannot transfer ring fragments requiring two cuts. Standalone covered RR@25 .18849;
+fusion results remain pending. These are complete runs, not reduced training or shortlist assays.
+Analog end-to-end queue wall time is 91.354 s; 90.045 s is the module's generation/diagnostic timer.
+P9's top-50/non-isomeric selection differs from this full-shortlist population, so the two tie rates
+are not a paired effect estimate. Invalid representations comprise 632 unparsable decoys and no
+truth rows, zero-filled as nonapplicable; this removes null-based leakage but not every potential
+candidate-support pattern. The same caveat applies to the gate's 654 unsupported decoys.
+
+Standalone gate scores (authoritative centered/neutral-imputed export; unweighted expected-tie
+RR@25 conditional on truth present, singleton groups included). All includes e180, whose headline
+weight is zero; cell counts are np/C1 40, pub/C2 770, pub/C3 429, np/C3 95; all 2,212.
+
+| score | all | np/C1 | pub/C2 | pub/C3 | np/C3 |
+|---|---:|---:|---:|---:|---:|
+| fwd_ll | .3983 | .2558 | .2812 | .3206 | .1911 |
+| gf_ll_02 | .3818 | .2784 | .2814 | .3117 | .1597 |
+| gf_ll_08 | .3980 | .2852 | .2887 | .3164 | .1722 |
+| gf_ll_25 | .4098 | .2875 | .2937 | .3266 | .1880 |
+| gf_ll_50 | .4189 | .2959 | .2984 | .3354 | .1964 |
+| gf_ll_80 | .4316 | .3139 | .3059 | .3466 | .2221 |
+| gf_exp_25 | .1064 | .0585 | .0885 | .0855 | .0539 |
+| gf_ll_hiw | .3211 | .2269 | .2204 | .2448 | .2294 |
+| fwd_gate_resid | .0255 | .0049 | .0286 | .0257 | .0071 |
+
+CSLS `18145`: 1,248,025 unique SMILES embedded in compiled BF16, 16,384 fixed training spectra,
+6,759 query spectra; 117.45 s module / 124.64 s queue wall. Exact key coverage and finite evidence.
+Inverse scale is 56.5876, so the literal cosine offset is much smaller than its CSLS-equivalent
+scaled-logit offset. Standalone expected-tie RR@25 (same 2,212 present-truth queries); novel means
+maxsim_train <.6, C2/C3 in np/pub (260 queries). Spearman is the mean within-query correlation
+against candidate training proximity on the frozen 372-query memo rival cohort, not all candidates.
+
+| score | all RR | novel RR | mean Spearman |
+|---|---:|---:|---:|
+| inv_mean | .24463 | .12768 | .19738 |
+| literal all-mean CSLS | .24426 | .12772 | .19739 |
+| literal top32 CSLS | .24388 | .12842 | .19661 |
+| scale-consistent all-mean | .23835 | .13405 | .19036 |
+| scale-consistent top32 | .22399 | .13590 | .12886 |
+
+The stronger correction reduces this measured tilt and improves this novel subset while hurting
+the overall standalone population. It does not isolate memorization causally; fusion decides the arm.
+Per-cell standalone values and provenance: `data/tmp/refactor_20261106/csls_report.json`.
+
+Analog paired diagnostic `18220` (0.500 s): choose the truth and highest-A3-score same-formula
+negative before joining either score table; retain 1,911 pairs where both old scores exist on both
+members. P9 ts_top/ts_mean ties 76.77%/64.10%, pair-win .54867/.56332; new LL ties 26.74%,
+pair-win .58163. With abs(margin)<=1e-8, new ties are 26.95%, so rounding does not explain most
+of the reduction. These are same-pair effects; no full-shortlist P9 RR can be recovered from top-50
+scores. New shift_diff is LL minus a query constant (range of their difference <=3.55e-15 on valid
+rows), so their relative transforms are redundant; zero-filled invalid rows are an exception.
+No promotion from these standalone/pair diagnostics.
+
+First complete PoE comparison: `gate_add_route_free` (`18148`) completed all five converged fits
+in 782.5 s including validation/readout. Against the frozen `abl_gen` OOF, headline .558370 vs
+.553608: +.004761 [.000599, .009045]; LB mix .653823 vs .647796: +.006026 [.001223, .011240].
+Paired 2,000-draw 90% intervals, unadjusted for program-level selection. Cell deltas: np/C1
++.006321 [.000131, .014624], pub/C2 +.009238 [.001702, .017933], pub/C3 +.006609
+[.001369, .012425], np/C3 -.007921 [-.019097, .000872]. Full protocol and replacement arms
+remain pending, so this does not yet pass the predeclared promotion rule. All fold gradients
+converged below 1e-7; exact command, input hashes and complete cells are in
+`data/tmp/refactor_20261106/gate_add_route_free_paired.json`.
+
+Matched full protocol `gate_add_full` (`18218`) completed in 668.7 s: headline .597257 vs
+.594619, +.002638 [-.001372, .006716]; LB mix .671111 vs .668738, +.002373
+[-.002586, .007287]. Full-protocol cell deltas: np/C1 +.027757 [.004396, .056313],
+pub/C2 +.001113 [-.005201, .007344], pub/C3 +.008171 [.002919, .013596],
+np/C3 -.005001 [-.012204, .001144]. This qualifies the gate-profile family for the predeclared
+combined test (positive point deltas under both protocols; route-free LB lower bound >0).
+The full-protocol increment remains unresolved; this is not a full-chain adoption decision.
+
+After both complete gate arms, cache the fixed-u scores inside PoE's Krylov HVP calls. All score,
+gradient, HVP and optimizer arithmetic is unchanged; complete five-fold synthetic fits reproduce
+coordinates, fit information and OOF RR exactly. The fixture's score calls fall 2,350 to 1,354;
+no full-workload speedup is claimed. Optional atomic `--resume` checkpoints preserve completed
+fold coordinates under 15-minute job limits; bindings reject changed inputs or sources.
+
+Stage-1 no-XE audit (`18173`, 26.56 s): matched current-code 600-round/five-fold rankers on the
+same unguided `data/eval_v2/pool.parquet`, hard negatives by joint_mean versus inv_mean. Control
+and no-XE walls 643.82 / 571.04 s. Recall@500 is 2010/2749 (.731175) versus 1999/2749
+(.727174): 11 losses, no rescues. Loss cells: pub/C3 8, np/C3 1, e180/C2 2; np/pub C1/C2
+unchanged. This base pool has no reached e180/C3 truths, unlike A3's guided shortlist; it is not
+an A3 full-chain no-XE experiment. Top-five reference overlap .648672; .648725 on 2,746 queries
+without a fifth-place boundary tie. Final guided edit-seed/product support was not rerun.
+Production ordinal ties are retained at the 500 cutoff; guided-reference ties are reported separately.
+
+| cheap formula budget | A3-present truth formulas retained (n=2212) | full-pool candidate rows retained |
+|---|---:|---:|
+| top 1 | .86528 | .54847 |
+| top 2 | .93580 | .66630 |
+| top 3 | .96293 | .73986 |
+
+This formula gate uses only equal-weight inv_mean/ana_max/lib_sim_max within-query percentiles,
+then the best candidate per formula; it is a fixed heuristic, not a fitted optimum. Formula accuracy
+after the existing shortlist does not establish cheap full-pool formula accuracy. Pub/C2/C3 top-one
+retention is only .8351/.8322; aggressive early formula filtering has material observed support cost.
+
+Exact logical compute counts: 37,748,464 candidate-query rows, 28,444,161 unique SMILES,
+93,375,128 spectrum-candidate pairs; shortlist 1,371,319 rows, 1,248,025 unique SMILES,
+3,374,453 spectrum-pairs. Shortlist-only CrossHead removes 27.671x logical pair work, not 27.671x
+end-to-end time. Current global cache-order dedup bounds full-pool valid graph encodes at
+28,444,161–28,446,464; an ideal additional within-call cache saves at most .0081%. A retained
+512-d global vector cannot supply CrossHead token/KV states, so a separate late cross pass must
+re-encode shortlist graphs unless those much larger states were retained. Exact T4 seconds saved
+are unmeasured: the old 71.5-minute aggregate lacks component, padding and matched-population timing.
+Full cell tables, formula costs and source-dependent W1 bounds: `stage1_report.json` in the run directory.
+
+Chimera reach completed: all 648 scoped tasks (137 v12 absent pub/C3, 511 A3 absent C3), no metric-key
+failures. Generation uses source query_mass (including the frozen simulated ppm errors), not the
+theoretical truth mass in splits/queries. Truth enters only reach labeling. Exact formula+ElementGraph
+prefiltering avoids canonicalizing proven nonmatches; all admitted rows and potential truth matches
+still receive real keys. Reused 88 completed all-key tasks; 926,566 keys computed, 5,557,841 off-budget
+nonmatching keys safely left uncomputed. Summed per-query worker elapsed times 12,480.95 s, not
+CPU-clock or end-to-end wall time; failed/canceled attempts are additional costs. Every run stayed
+within the 15-minute cap. Full protocol, bindings, counts and sensitivities: `chimera/report.json`
+and `chimera/reach.csv` in the run directory.
+
+Primary v12 reach, each mechanism admitted independently with at most 299 candidates, ordered by
+minimum source seed rank then ik14. Numerators are metric-key hits out of 137; all selection is
+truth-blind. Same-anchor standard-IK hits at K20 are 54, metric hits 55.
+
+| mechanism | K5 hits / mean candidates | K10 hits / mean candidates | K20 hits / mean candidates |
+|---|---:|---:|---:|
+| 1-site same-anchor | 52 / 22.61 | 54 / 41.04 | 55 / 69.13 |
+| 1-site adjacent ring-walk | 21 / 9.53 | 22 / 16.63 | 23 / 29.21 |
+| 2-site anchor-locked | 30 / 246.07 | 33 / 265.66 | 33 / 277.18 |
+| any mechanism | 35 / 247.31 | 37 / 267.23 | 37 / 278.00 |
+
+The frozen primary gate (K20, any, budget299) passes: 37/137 =27.01% metric reach, median/max299.
+Same-anchor alone is better at this budget: 55/137 =40.15%, median56/max299. Its unbounded mean
+70.77/max446 reaches the same55 truths; unbounded any reaches72/137 but needs mean8,647/median3,614
+products (max80,544). Mass/formula filtering does not remove constitutional-isomer combinatorics.
+On A3 absent pub/C3 (156), same-anchor reaches62/156 =39.74% at mean114.43/median91.5/max299;
+any299 reaches30/156 =19.23% at mean288.76. Unbounded any reaches78/156 at mean16,172.9 and
+max210,842. Two-site products crowd useful candidates out under the tested admission order.
+
+Decision before neural scoring: carry top20 same-anchor299 into the follow-on, retain broader
+mechanisms as reach controls. Generate for ALL 1,146 C3 queries (585pub,97np,464e180), including
+present truths, to measure displacement. Fresh compact single-site generation avoids the quadratic
+pair table and two-site assembly. Reuse only uncollapsed old records with verified inputs; collapsed
+cross-mechanism records can select a different tautomer representation and are not reused for neural
+inputs. Canonicalize exported rows uniformly; cached key availability is never a model feature.
+The next ranker assay uses matched controls/treatments dropping fwd_readout uniformly, both route
+protocols, and also reports against the mandatory original references. This remains a conditional
+C3-policy diagnostic with the historical pool/ranker nesting limitation, not a deployment-class policy.
+
+### November 7: gate-profile PoE results — completed contrasts
+
+Status: partial program results. Four complete five-fold OOF arms are available; no partial-fit
+scores enter this table. These use the centered/neutral-imputed, complete-key gate exports,
+the frozen A3 shortlist and the two original references. Values are arm-minus-matched-reference
+expected-tie RR@25, with paired 2,000-draw, cell-stratified 90% intervals. Headline and LB mixture
+retain the original 78/22 annotation-clearing mixture. Cell counts, including absent truths, are
+np/C1 40, np/C2 113, np/C3 97, pub/C1 136, pub/C2 778 and pub/C3 585. These differ from the
+truth-present standalone counts above; e180 has zero headline weight.
+
+| readout | add/full | add/route-free | swap/route-free | gate-free/full |
+|---|---:|---:|---:|---:|
+| headline | +0.002638 [-0.001372, +0.006716] | +0.004761 [+0.000599, +0.009045] | +0.002437 [-0.002483, +0.007294] | -0.004139 [-0.009792, +0.001366] |
+| LB mix | +0.002373 [-0.002586, +0.007287] | +0.006026 [+0.001223, +0.011240] | +0.002949 [-0.002990, +0.008892] | -0.002581 [-0.008826, +0.003334] |
+| np/C1 | +0.027757 [+0.004396, +0.056313] | +0.006321 [+0.000131, +0.014624] | +0.001729 [+0.000131, +0.003903] | +0.009704 [-0.025542, +0.044955] |
+| np/C2 | +0.000327 [-0.015149, +0.015955] | +0.007323 [-0.022322, +0.043729] | +0.005361 [-0.024243, +0.041868] | +0.002145 [-0.017742, +0.021387] |
+| np/C3 | -0.005001 [-0.012204, +0.001144] | -0.007921 [-0.019097, +0.000872] | -0.007278 [-0.017221, +0.000741] | -0.018190 [-0.038878, +0.001586] |
+| pub/C1 | -0.016830 [-0.034024, -0.001026] | -0.004180 [-0.017699, +0.007834] | -0.003300 [-0.017675, +0.009566] | -0.017293 [-0.038376, +0.002608] |
+| pub/C2 | +0.001113 [-0.005201, +0.007344] | +0.009238 [+0.001702, +0.017933] | +0.004727 [-0.005068, +0.014878] | -0.000372 [-0.007753, +0.007063] |
+| pub/C3 | +0.008171 [+0.002919, +0.013596] | +0.006609 [+0.001369, +0.012425] | +0.006030 [+0.000960, +0.012114] | -0.003184 [-0.010326, +0.003566] |
+
+Full-reference headline/LB values are .594619/.668738; route-free reference values are
+.553608/.647796. Complete measurements and exact input/source/reference hashes are
+`data/tmp/refactor_20261106/{gate_add_full,gate_add_route_free,gate_swap_route_free,gate_free_full}_paired.json`.
+The wrapper saves actual child commands there. Reproduction uses the common command below,
+substituting the table's tag, extra and drop arguments; all runs go through mlq with at most
+two memory-heavy jobs and a 15-minute per-attempt limit.
+
+```bash
+uv run python -m casmi.studies.poe --resume --smooth 0.03 \
+  --out data/tmp/refactor_20261106 --tag TAG --extra EXTRA [--drop PREFIX ...]
+```
+
+| tag | extra basename | drop prefixes | elapsed seconds |
+|---|---|---|---:|
+| gate_add_full | fwd_gate_profile.parquet | none | 668.678331 |
+| gate_add_route_free | fwd_gate_profile.parquet | generated guided edit_kind guided_kind seed_ n_routes | 782.518007 |
+| gate_swap_route_free | fwd_gate_profile.parquet | fwd_ll fwd_explained generated guided edit_kind guided_kind seed_ n_routes | 507.563821 |
+| gate_free_full | fwd_gate_free.parquet | fwd_ll fwd_explained fwd_readout | 567.592919 |
+
+Extras are under the same output directory. Elapsed time is the `refactor_program` fit/readout
+timer, which starts after extra-table validation; it excludes feature generation, queue waiting,
+and earlier canceled/failed attempts. This clarifies the earlier shorthand “including validation.”
+The replacement runs use the cached-HVP implementation; its source hashes differ from the add
+runs and remain recorded in each paired JSON. The cache changes reuse within an optimizer
+iteration, with unchanged score/gradient/HVP arithmetic; the recorded parity checks constrain
+that implementation change rather than supplying new performance evidence.
+
+Observed versus predicted: the profile adds a small increment under the route-free protocol,
+so complete redundancy with the existing readout is not supported by this contrast. The full
+protocol still includes zero in both mixture intervals; gains are uneven across cells and np/C3
+point estimates decrease. The add family meets the frozen exploratory synthesis gate (positive
+headline and LB points in both protocols, positive route-free LB lower bound). It advances to
+the combined test, with no full-chain adoption. `swap` retains the residual and fwd_readout;
+it cannot establish removal of learned gate information. The actual gate-free full arm has
+negative mixture points with intervals spanning zero; its route-free companion and the full
+swap remain pending, so neither replacement is promoted. Intervals condition on the frozen
+models/pools/folds and do not correct for repeated arm selection or the historical guided-pool
+dependency. A final all-family synthesis waits for the remaining complete arms.
+
+The gate-free route-free companion then completed: headline .549571 versus .553608 and
+LB mix .644293 versus .647796. Paired deltas, using the same protocol and populations:
+
+| readout | gate-free/route-free delta [90% CI] |
+|---|---:|
+| headline | -0.004037 [-0.014014, +0.004473] |
+| LB mix | -0.003504 [-0.015960, +0.007198] |
+| np/C1 | +0.007073 [-0.020652, +0.035480] |
+| np/C2 | +0.017518 [-0.009335, +0.053385] |
+| np/C3 | -0.015352 [-0.031395, -0.002462] |
+| pub/C1 | -0.009043 [-0.027441, +0.007485] |
+| pub/C2 | -0.004605 [-0.023666, +0.012580] |
+| pub/C3 | -0.000104 [-0.009734, +0.010388] |
+
+Command: the shared PoE command above with `--tag gate_free_route_free`, extra
+`data/tmp/refactor_20261106/fwd_gate_free.parquet`, and
+`--drop fwd_ll fwd_explained fwd_readout generated guided edit_kind guided_kind seed_ n_routes`.
+Elapsed fit/readout 448.425772 s; exact bindings and unrounded results:
+`data/tmp/refactor_20261106/gate_free_route_free_paired.json`. Both gate-free protocols now have
+negative headline/LB point estimates, and this recipe fails the promotion gate. The intervals
+leave small average gains unresolved, but supply no basis to replace the learned forward scores.
+The route-free np/C3 loss is an additional cell-level observation, without multiplicity correction.
+This revises the preceding pending status; the residual-bearing full swap remains pending.
+
+### November 7: continuous analog transfer — full-protocol PoE
+
+`analog_add_full` completed all five folds: headline .595020 versus .594619; LB mix .668725
+versus .668738. Same frozen-list, expected-tie RR@25 and paired bootstrap contract as the gate
+comparisons; the extra contains ana_fwd_ll, ana_fwd_shift_diff and ana_frag_cov on every row.
+
+| readout | analog add/full delta [90% CI] |
+|---|---:|
+| headline | +0.000401 [-0.004270, +0.004855] |
+| LB mix | -0.000013 [-0.005911, +0.005570] |
+| np/C1 | +0.022250 [+0.000000, +0.050000] |
+| np/C2 | +0.000287 [-0.002100, +0.002963] |
+| np/C3 | -0.004013 [-0.012874, +0.003565] |
+| pub/C1 | -0.002590 [-0.012024, +0.005896] |
+| pub/C2 | -0.003783 [-0.012813, +0.004051] |
+| pub/C3 | +0.004200 [-0.000195, +0.008964] |
+
+Exact command:
+
+```bash
+uv run python -m casmi.studies.poe --resume --smooth 0.03 \
+  --out data/tmp/refactor_20261106 --tag analog_add_full \
+  --extra data/tmp/refactor_20261106/analog_forward_extra.parquet
+```
+
+Elapsed fit/readout 490.455524 s, excluding extra validation, upstream feature generation and
+queue waiting. Artifacts: `data/tmp/refactor_20261106/analog_add_full_paired.json` and its
+OOF array/log, with exact source/input/reference bindings. The lower pair tie rate did not
+produce a resolved fused gain in this full-protocol contrast: the LB point is effectively flat,
+and both mixture intervals span zero. The route-free arm is pending; no promotion decision
+is made from one protocol. This constrains the implemented continuous-transfer recipe on the
+fixed shortlist, including its one-cut candidate verification and redundant LL/shift-difference
+relative readouts. It does not test richer fragment alignment or a learned analog-conditioned
+forward model. Intervals remain conditional and unadjusted for program-level selection.
+
+### November 7: literal CSLS offsets — both PoE protocols complete
+
+The prescribed cosine-offset extra (inv_csls_all, inv_csls_top32, neg_hub_top32) completed both
+five-fold contrasts. Full headline/LB: .594574/.669972 against .594619/.668738; route-free:
+.556098/.650444 against .553608/.647796. Same frozen-list metric and paired bootstrap contract:
+
+| readout | literal CSLS/full delta [90% CI] | literal CSLS/route-free delta [90% CI] |
+|---|---:|---:|
+| headline | -0.000045 [-0.002865, +0.004027] | +0.002490 [-0.001757, +0.007356] |
+| LB mix | +0.001234 [-0.002244, +0.006582] | +0.002648 [-0.002943, +0.008964] |
+| np/C1 | -0.001494 [-0.005006, +0.000524] | +0.004679 [-0.000393, +0.011252] |
+| np/C2 | -0.003998 [-0.011764, +0.000513] | +0.000976 [-0.000099, +0.002804] |
+| np/C3 | -0.001034 [-0.003349, +0.001570] | +0.002029 [-0.001394, +0.006509] |
+| pub/C1 | -0.003754 [-0.011654, +0.002700] | -0.003596 [-0.013016, +0.003495] |
+| pub/C2 | +0.004405 [-0.001786, +0.012485] | +0.003620 [-0.005983, +0.013709] |
+| pub/C3 | -0.005260 [-0.009557, -0.001713] | +0.002179 [-0.001888, +0.007161] |
+
+Shared command: `uv run python -m casmi.studies.poe --resume --smooth 0.03 --out data/tmp/refactor_20261106`
+with `--extra data/tmp/refactor_20261106/csls_extra.parquet`; full uses `--tag csls_add_full`
+and no drops, route-free uses `--tag csls_add_route_free` and
+`--drop generated guided edit_kind guided_kind seed_ n_routes`. Actual fit/readout elapsed:
+445.026310 s full, 343.227490 s route-free. Extras, source/reference hashes, commands and complete
+precision: `data/tmp/refactor_20261106/csls_add_{full,route_free}_paired.json`. Timers exclude
+extra validation, feature generation and queue waiting.
+
+Decision: literal CSLS is unpromoted under the frozen rule. Full headline is effectively flat
+(slightly negative point), and the route-free LB lower bound is below zero. The data do not
+resolve an average incremental effect of this recipe; the full pub/C3 loss is a cell-level
+observation before multiplicity correction. The literal correction barely changed the measured
+training-proximity tilt in the standalone assay above, while the scale-consistent diagnostic
+changed it more. Those scaled fusion controls remain pending, so these results do not settle
+the hubness hypothesis or justify retiring that separate contrast. All intervals retain the
+fixed-pool and repeated-selection limitations of the program.
+
+### November 7: scoring-bundle recovery — path failure before chimera CPU scoring
+
+Bundle `18260` ran chimera preparation and a separate v3_set GPU branch under the shared
+28 GB/no-swap cap, with at most two heavy child processes. Preparation retained 143,394 of
+147,486 admitted rows after removing 3,043 within-new metric duplicates and 1,049 old-pool
+metric overlaps. Module time 40.977868 s; supervised child wall 42.132306 s. The following
+CPU stage failed while hashing references, before its scoring function ran: it assumed the
+nonexistent `data/eval_v2g/analogs.parquet`. The intended historical analog reference table is
+`data/eval_v2/analogs_k.parquet`. This is an implementation/path defect, with no model-quality
+measurement. Failure evidence: `data/tmp/refactor_20261106/bundles/v3_2_3_prepare/cpu_001_chimera_cpu.stderr.log`;
+the prior preparation receipt is preserved in that bundle's `cpu_000_chimera_prepare.stdout.log`.
+
+The GPU branch continued independently: v3_set shard 2 completed all 170,877 rows / 344 queries
+in 79.808944 module seconds; its saved scores and bindings remain valid. This is partial coverage,
+not a full-shortlist quality result. Correct both reference-path sites, review the correction and
+refresh source-bound prepare/CPU receipts before neural chimera scoring. The queued next bundle's
+CPU sequence becomes prepare → CPU scoring → route-free analog fit; gate_swap_full is moved to
+`18277`. Queued duplicate jobs were canceled without discarding executed GPU scores. Each bundle
+retains the 840 s inner / 900 s outer limit; bundle wall and individual module timers are distinct.
+
+Before `18261` started, its plan was amended atomically: the serial GPU track runs v3_set
+shards 5/6/7, then chimera inverse/forward; the CPU track refreshes preparation, scores CPU
+features, then fits route-free analog PoE. The separate neural-chimera/scaled-CSLS bundle is
+held as recovery rather than duplicated. Observed v3_set shards 2/3 child walls (85.6/71.35 s)
+motivated fitting these stages within the same capped bundle; these are planning observations,
+not neural-chimera completion or an end-to-end runtime claim.
+
+CSLS proximity-coverage audit: the existing candidate train-similarity caches cover 134,052
+shortlist rows (9.7754%), selected from historical top-25 lists. They do not supply a full-shortlist
+train_sim variable. The reported 372-query memo-cohort correlations remain a selected diagnostic;
+neither they nor that cache union establish all-shortlist tilt reduction or a causal correction.
+Obtaining that broader correlation would require a new candidate-to-training distance calculation.
+
+Queue amendment while two unrelated small-memory GPU RL jobs (`18275`/`18276`) run: cancel
+the unstarted gate_swap_full job `18277` and submit the identical CPU-only arm as `18278`,
+with `max-parallel-runs=3`, MemoryMax=28G, MemorySwapMax=0 and a 15-minute limit. This admits
+one memory-heavy CASMI CPU fit beside those two GPU jobs; it is not a three-heavy-job policy.
+Other standalone PoE jobs retain max-parallel-runs=2 and GPU bundles remain exclusive at 1.
+The temporary hold on `18261` was released after CPU admission. This queue adaptation changes
+no candidate, source, fit or readout recipe; the unstarted cancellation supplies no quality result.
+
+Synthesis-choice clarification, recorded after the gate and literal-CSLS results above but before
+remaining v3_set/scaled-CSLS outputs: the original family qualification gate is unchanged—positive
+headline and LB point deltas under both protocols, and route-free LB lower 90% bound above zero.
+Choose the first qualifying v3 variant in the fixed order v3_add → v3_swap → v3_swap_all;
+choose literal then scaled CSLS by the same first-qualifying rule. Gate_add is selected for the
+gate family, since it already qualifies; its swap/free variants remain diagnostics. Analog has
+its requested additive arm. Each selected variant retains its exact extra/drop recipe. Keep
+swap/scaling contrasts visible separately, without picking the numerically largest variant delta
+or searching combinations for a favorable readout. If at least two families qualify, evaluate
+their selected arms jointly under both protocols.
+If only gate qualifies, its existing gate_add pair is the selected-synthesis result; all_features
+remains the separately declared exploratory interaction test. This choice clarification was not
+registered before the already completed gate/CSLS results. Selected-result intervals remain
+conditional and unadjusted for selection; no selection-adjusted inference is claimed.
+Gate-profile residuals can algebraically reconstruct the old fwd_ll even if a selected v3 swap
+drops its explicit column. Such a combined result tests feature fusion, not pure architectural
+retirement of learned-gate information.
+
+Before chimera ranker fitting, amend the earlier uniform-fwd_readout-drop plan to a matched
+readout-preserving contrast. `casmi.studies.chimera_readout` reuses frozen fold heads for original
+and expanded C3 lists in compiled BF16, retaining original non-C3 readouts and checking the
+original query/fold bindings. The producer was reviewed at source prefix b09ac12f; 27 combined
+chimera tests passed, including seven new readout tests. This verifies the producer's contracts,
+not a generator-quality result. Fit control and treatment under both route protocols; report
+treatment-minus-matched-control separately from each arm's mandatory original-reference delta,
+so a shared BF16 readout shift is not attributed to generation. The four no-readout fits are
+not run; their implementation remains available but supplies no measured control.
+
+Queued bundle `18280` follows successful merge/preparation `18274`, with serial GPU density
+dump → readout heads and a CPU scaled-CSLS fit. It retains the exclusive lease, shared
+MemoryMax=28G/MemorySwapMax=0 scope and 840/900 s inner/outer limits. The short merge/preparation lease is exclusive to avoid
+a new long PoE blocking the dependent GPU producer. This supersedes the earlier follow-on
+readout policy before any chimera PoE result is selected.
+
+### November 7: gate-profile contrasts complete
+
+The residual-bearing full swap (`18278`) completed all five folds: headline .595961 versus
+.594619, LB mix .669773 versus .668738. Same frozen-list and paired 2,000-draw interval contract:
+
+| readout | gate swap/full delta [90% CI] |
+|---|---:|
+| headline | +0.001342 [-0.002762, +0.005430] |
+| LB mix | +0.001035 [-0.004023, +0.006018] |
+| np/C1 | +0.015695 [-0.015418, +0.048628] |
+| np/C2 | +0.003211 [-0.013174, +0.021451] |
+| np/C3 | -0.002585 [-0.009444, +0.003071] |
+| pub/C1 | -0.017380 [-0.035520, -0.001061] |
+| pub/C2 | +0.001149 [-0.004525, +0.006834] |
+| pub/C3 | +0.005275 [+0.001253, +0.009577] |
+
+Command: `uv run python -m casmi.studies.poe --resume --smooth 0.03 --out data/tmp/refactor_20261106`
+with `--tag gate_swap_full --extra data/tmp/refactor_20261106/fwd_gate_profile.parquet
+--drop fwd_ll fwd_explained`. Fit/readout elapsed 377.544145 s; bindings and unrounded results:
+`data/tmp/refactor_20261106/gate_swap_full_paired.json`. As above, this timer excludes extra
+validation, generation, waiting and other attempts.
+
+All six gate contrasts are complete. Gate_add is the qualified/preferred synthesis arm.
+Residual-bearing swap has positive mixture points in both protocols but unresolved intervals,
+and fails the route-free LB lower-bound gate. Pure gate-free replacement has negative mixture
+points in both protocols. Neither replacement is promoted. Swapping explicit columns while
+keeping their algebraic residual/readout does not retire their information; the added profile's
+qualification concerns evidence fusion on this fixed substrate.
+
+Pending status at this entry: readout producer bundle `18280`, matched full-readout preparation
+`18281`, four control/treatment fits `18282`–`18285`, and comparison `18286` are queued, not
+completed quality evidence. The restored-readout fits replace the unrun no-readout fit plan.
+Remaining v3/scaled-CSLS/analog route-free comparisons and final synthesis are still pending.
+
+Chimera calibration prerequisite, added before any C3 MRR claim: a read-only audit found no
+numerical parity evidence between the current main v2 scorer and the historical W1 density/LL
+artifacts. The older P1 parity check compared archived implementations against archived
+implementations; it does not establish this new boundary. Append 96 truth-blind old C3 candidates,
+using their exact W1-source SMILES, to the new density dump through an additive calibration
+helper. Compare their LL, explained share, peak support, float16 density tails and ordering
+before running/interpreting the readout heads. The frozen scorer, evaluator and b09ac12f readout
+producer remain unchanged. If the predeclared calibration envelope fails, stop interpretation
+of the full-readout comparison and diagnose the discrepancy; no generator-MRR conclusion is
+available from a failed calibration.
+
+Calibration thresholds frozen before measurement: eight queries in each of np/pub/e180, four
+same-formula candidates per query, give 96 truth-blind rows with hashed selection. Pooled
+Pearson r over physical LL values must be >=.99999. Normalized candidate error is
+`abs(LL_current - LL_W1) / SD_q(LL_W1)`, using all finite historical SHORT rows of that query
+and sample SD (ddof=1). Retain raw query offsets: no centering. Median error must be <=.001,
+95th percentile <=.01, maximum <=.05; all LL values must be finite and float16 density finite-support
+masks must match exactly. Exclude low/zero-SD queries at preparation with their count recorded.
+Report query/pool/formula/within-query correlations, pair ordering, explained-share differences,
+90/95/99/max error tails, density bit/absolute/ULP differences. Density errors exceeding
+`max(1 float16 ULP, 1e-4 absolute)` flag review before any parity claim, rather than silently
+passing from the LL gate alone. Pre-measurement prediction: algebraically equivalent
+mixed-precision scoring passes. A failure also confounds attributing current-v3 versus
+historical-v2 differences purely to architecture; a complete PoE contrast can still measure the
+tested scoring recipe's predictive effect without isolating fragment-set attention.
+
+The calibration gate will not be relaxed after observing results. If it fails, diagnose first;
+possible subsequent contrasts are a frozen-W1 new-row producer or a current-code rescore of
+ALL C3 LL/explained/densities/readout for matched control and treatment, retaining separate
+original-reference shifts. Neither contingency is selected, performed or queued at this point.
+
+Queue critical short leases `18262`/`18274`/`18280`/`18281` move to priority 12 from 11 so
+bounded inference/preparation is not repeatedly delayed by newly queued long GPU training at
+priority 11. This does not modify or preempt external jobs; exclusive GPU and memory caps remain.
+
+### November 7: continuous analog transfer — route-free result and decision
+
+`analog_add_route_free` completed all five folds: headline .550161 versus .553608, LB mix
+.642135 versus .647796. Same frozen-list, expected-tie RR@25 and paired 2,000-draw contract:
+
+| readout | analog add/route-free delta [90% CI] |
+|---|---:|
+| headline | -0.003447 [-0.011713, +0.002966] |
+| LB mix | -0.005662 [-0.016476, +0.002417] |
+| np/C1 | -0.006946 [-0.026736, +0.005790] |
+| np/C2 | -0.000421 [-0.001432, +0.000412] |
+| np/C3 | -0.005210 [-0.012326, -0.000029] |
+| pub/C1 | -0.000564 [-0.001956, +0.000811] |
+| pub/C2 | -0.009418 [-0.028257, +0.003840] |
+| pub/C3 | +0.008012 [+0.000035, +0.017309] |
+
+Command: `uv run python -m casmi.studies.poe --resume --smooth 0.03 --out data/tmp/refactor_20261106`
+with `--tag analog_add_route_free --extra data/tmp/refactor_20261106/analog_forward_extra.parquet
+--drop generated guided edit_kind guided_kind seed_ n_routes`. Fit/readout elapsed 346.997513 s;
+full precision and bindings: `data/tmp/refactor_20261106/analog_add_route_free_paired.json`.
+The timer excludes validation/generation/waiting, as for earlier arms.
+
+Decision: this analog recipe is unpromoted. Full-protocol LB was effectively flat; route-free
+headline/LB points are negative, with wide intervals spanning zero. Reduced ties on identical
+pairs did not establish improved fused ranking under either protocol. Pub/C3 and np/C3 move
+in opposite directions in the route-free point estimates; their near-zero interval endpoints
+are unadjusted cell observations. LL-minus-query-constant shift_diff remains redundant on valid
+rows; no extra LL-only arm is scheduled because the requested family fails the synthesis gate.
+That control remains unmeasured, and richer transfer/alignment models remain outside this contrast.
+
+Chimera inverse producer completed: `uv run python -m casmi.studies.chimera_scores inverse
+--workers 8`, compiled torch.bfloat16, 139,089 rows / 1,135 queries in 61.814089 module seconds.
+Producer receipt: `data/tmp/refactor_20261106/chimera_stage2/inverse_00of01.json`; actual command:
+`bundles/v3_5_6_7_analog/gpu_003_chimera_inverse.command.json` under the run directory.
+The six inverse score columns passed the finite/non-null consumer check. Forward scoring and
+the separate historical/current calibration remain pending; this producer completion is no
+generator-ranking result.
+
+### November 7: v3_set full-shortlist scoring and standalone readout
+
+All eight query-disjoint GPU shards merged successfully (`18262`): exactly 1,371,319 unique
+UInt32-qid/String-ik14 keys over 2,749 queries, identical to A3. Raw scoring has 654 unsupported
+decoys across 442 queries, no unsupported truth and no wholly unsupported query. Center each
+feature within its finite query values and impute only unsupported rows at zero. The exported
+`v3_set_only.parquet` / `v3_set_extra.parquet` have finite non-null Float64 features, including
+renamed v3_ll/v3_explained and the ensemble's v3_ll_diff; no shortlist column collision.
+Nine focused tests and Ruff pass; the coverage policy was independently reviewed.
+
+Standalone scores below are unweighted within-formula expected-tie RR@25 / expected top-1.
+All-query readouts count absent truths as zero. The complete-evidence subset excludes queries
+with any unsupported row; it is a diagnostic rather than the exported coverage policy.
+
+| scope | n | fwd-v2 RR / top-1 | v3_set RR / top-1 | equal-LL mean RR / top-1 |
+|---|---:|---:|---:|---:|
+| all queries | 2749 | .320504504 / .234994543 | .306192510 / .215351037 | .335459165 / .248453983 |
+| truth present | 2212 | .398312334 / .292043400 | .380525863 / .267631103 | .416897489 / .308770344 |
+| complete-evidence truth present | 1887 | .382406190 / .279279279 | .363251559 / .252782194 | .398801091 / .290937997 |
+| selected hard panel, full shortlist | 281 | .129735582 / .071174377 | .146045908 / .071174377 | .154593651 / .085409253 |
+
+| truth-present cell | n | fwd-v2 RR / top-1 | v3_set RR / top-1 | equal-LL mean RR / top-1 |
+|---|---:|---:|---:|---:|
+| np/C1 | 40 | .255797987 / .175000000 | .222048834 / .100000000 | .298605075 / .225000000 |
+| pub/C2 | 770 | .281193655 / .176623377 | .261934497 / .150649351 | .302513879 / .193506494 |
+| pub/C3 | 429 | .320645471 / .216783217 | .284686169 / .177156177 | .328354000 / .219114219 |
+| np/C3 | 95 | .191107337 / .105263158 | .171964751 / .094736842 | .202660785 / .126315789 |
+
+Prediction versus observation: the full-list standalone v3 score is worse than v2 on present
+truths (-.017786470 RR), while their simple mean improves +.018585155. On the selected hard
+281 queries, the full-list v3 gain is +.016310326; this is not the historical partial-list
+.122→.205 assay. Selection on A3 losses and a changed competitor list prevent treating that
+older gain as a full-shortlist forecast. The blend suggests complementary ordering on this
+substrate, not a fused-system win. PoE swaps/ensemble/gate/all-feature arms remain pending.
+This is a checkpoint/scoring-recipe contrast; current-versus-historical scorer calibration
+remains a separate condition for attributing a difference specifically to fragment-set attention.
+
+Commands, all through mlq, with `I=0..7`:
+
+```bash
+uv run python -m casmi.studies.set_forward --score-shard I --n-shards 8 --workers 8
+uv run python -m casmi.studies.set_forward --merge-shards --n-shards 8
+```
+
+| shard | wrapper elapsed seconds |
+|---|---:|
+| 0 | 204.686801 |
+| 1 | 169.651247 |
+| 2 | 79.808944 |
+| 3 | 66.431291 |
+| 4 | 77.702121 |
+| 5 | 116.637447 |
+| 6 | 164.813262 |
+| 7 | 107.007137 |
+
+Successful shard timers sum to 986.738249 s (16.45 min), with a 204.686801 s maximum per part.
+They include preprocessing/compilation/inference, exclude initial imports/final receipt writing,
+and are not GPU-kernel timings or end-to-end queue wall. Charge the earlier monolithic `18142`
+900 s timeout separately; it emitted no score export. Shards 0/1 ran as `18194`/`18195`; later
+shards ran in exclusive bundles `18260`/`18261`, with source bindings unchanged across parts.
+Prepare/merge/audit/export time was 1.257463 s before final JSON writing. Full provenance,
+all-query/selected-hard cell tables and raw precision: `data/tmp/refactor_20261106/v3_set_diagnostics.json`
+and `v3_set_shards/part_00I_of_008.json` in that directory. No neural training or seed sweep.
+
+Chimera forward production also completed: `uv run python -m casmi.studies.chimera_scores forward
+--workers 8`, compiled torch.bfloat16, 142,550 rows / 1,136 queries, 76.961504 receipt seconds.
+Receipt: `data/tmp/refactor_20261106/chimera_stage2/forward_00of01.json`. Bundle-supervised child
+durations are 65.864185 s inverse / 80.687525 s forward (their process scope differs from the
+module timers). Bundle `18261` succeeded within its 840 s inner limit; cached and new neural
+tables jointly provide finite coverage of all 143,394 prepared keys. Numerical parity and
+readout qualification remain pending.
+
+The additive calibration helper is frozen/reviewed at SHA256
+`f9b22bb7461ff2d321f76b142939a796db230d9d95eb047f134b051b571e4dd5`; 13 focused parity/readout
+tests pass, including six new tests. This is contract evidence before measured GPU parity.
+Its exact planned sequence is:
+
+```bash
+uv run python -m casmi.studies.chimera_readout_parity prepare
+uv run python -m casmi.studies.chimera_readout dump \
+  --candidates data/tmp/refactor_20261106/chimera_readout/calibration/augmented_candidates.parquet
+uv run python -m casmi.studies.chimera_readout_parity compare
+# heads run only after a passing comparison
+uv run python -m casmi.studies.chimera_readout heads
+```
+
+Calibration artifacts are written under `data/tmp/refactor_20261106/chimera_readout/calibration/`
+(`prepare.json`, `comparison.json`, `compared_rows.parquet`). The dump input will contain
+143,490 rows: 143,394 prepared candidates plus 96 calibration rows. The original b09ac12f
+producer remains unchanged. Merge/preparation `18274` now also runs parity preparation;
+`18280` runs augmented dump → comparison → heads, stopping the GPU track on comparison failure.
+
+Queue scheduling amendment: `18274` is CPU-only max-parallel-runs=2 at priority 14; only the
+two v3_add fits `18267`/`18268` move to max-parallel-runs=3 at priority 13 to backfill beside
+one unrelated small-memory GPU training job. Thus at most two CASMI heavy CPU fits overlap.
+All other PoEs remain at 2 and GPU bundles exclusive at 1; their declarations prevent a third
+heavy fit after the external job ends. No external job is modified/preempted. Queued recovery
+`18273` is canceled after completed neural work, without discarding scores. These are scheduling
+changes, not changes to candidates, fitted recipes, mathematical readouts or selection order.
+
+### November 7: chimera expanded-pool support — candidate oracle only
+
+Default evaluator preparation completed in 23.801112 s: the original 1,371,319-row prefix is
+unchanged and the expanded table has 1,514,713 rows. This prepares the earlier no-readout
+capability; its four fits remain unrun. Its support geometry also applies before readout
+rebuilding, which changes features rather than candidate identities.
+
+| scope | queries | old metric-key reach | expanded reach | newly reached | new rows | mean / median new rows |
+|---|---:|---:|---:|---:|---:|---:|
+| pub/C3 | 585 | 429 | 491 | 62 | 68,887 | 117.755556 / 95 |
+| np/C3 | 97 | 95 | 96 | 1 | 9,062 | 93.422680 / 70 |
+| e180/C3 | 464 | 111 | 311 | 200 | 65,445 | 141.045259 / 123 |
+| all C3 | 1146 | 635 | 898 | 263 | 143,394 | 125.125654 / 105 |
+
+All-C3 metric-key recall rises .554101→.783595. The weighted candidate-oracle ceiling rises
+headline .876684→.915734, delta +.039050 [.028811, .050470]; LB .937784→.956803,
+delta +.019019 [.014032, .024581], paired 2,000-draw 90% intervals. This oracle puts any
+present truth first; these are available-support ceilings, not achieved MRR increments.
+The generation policy is conditional on the declared C3 class and cannot establish deployment
+performance or a useful ranker after adding rivals. Source: `data/tmp/refactor_20261106/chimera_stage2/preparation.json`
+and its support table/bindings. Exact default preparation command is recorded in
+`bundles/chimera_merge_prepare/` under the run directory.
+
+Calibration preparation also completed in 1.033035 s: 96 hash-selected rows across 24 queries,
+143,394 new rows, zero excluded zero-SD queries; normalization and prospective thresholds match
+the declared envelope. Source: `data/tmp/refactor_20261106/chimera_readout/calibration/prepare.json`.
+This is selection/preparation evidence; GPU LL/density compatibility remains unmeasured.
+
+### November 7: v3_set additive PoE — route-free result
+
+`v3_add_route_free` completed five converged folds: headline .564717 versus .553608 and
+LB mix .658776 versus .647796. The full-protocol companion is still running. Same frozen-list,
+expected-tie and paired 2,000-draw 90% interval contract:
+
+| readout | v3 ensemble/route-free delta [90% CI] |
+|---|---:|
+| headline | +0.011109 [+0.003160, +0.018796] |
+| LB mix | +0.010980 [+0.001564, +0.019962] |
+| np/C1 | +0.003323 [-0.001980, +0.012073] |
+| np/C2 | +0.009854 [-0.001503, +0.025543] |
+| np/C3 | +0.001298 [-0.012251, +0.013493] |
+| pub/C1 | +0.012803 [+0.002660, +0.022968] |
+| pub/C2 | +0.011821 [-0.003555, +0.026238] |
+| pub/C3 | +0.017755 [+0.004672, +0.032563] |
+
+Command: `uv run python -m casmi.studies.poe --resume --smooth 0.03 --out data/tmp/refactor_20261106`
+with `--tag v3_add_route_free --extra data/tmp/refactor_20261106/v3_set_extra.parquet
+--drop generated guided edit_kind guided_kind seed_ n_routes`. Fit/readout elapsed 402.475567 s;
+queue-attempt wall 404.565 s, under mixed host load. This is not a performance-speedup contrast.
+All five fits converged, maximum reported gradient 9.965e-9. Source:
+`data/tmp/refactor_20261106/v3_add_route_free_paired.json`, its OOF/log and resume receipts.
+
+The ensemble adds route-free evidence despite the v3 likelihood's worse standalone RR. That
+supports complementary ordering for this checkpoint/scorer recipe on the fixed lists, not a
+claim that v3 alone improves ranking or that attention is the isolated cause. Both mixture
+intervals are positive before program-level selection adjustment. Family qualification and
+the ordered synthesis decision await the complete full-protocol companion; producer-calibration
+and historical pool-dependency limitations remain separate.
+
+The full-protocol v3 ensemble companion then completed five converged folds: headline .596435
+versus .594619, LB mix .669628 versus .668738.
+
+| readout | v3 ensemble/full delta [90% CI] |
+|---|---:|
+| headline | +0.001816 [-0.005954, +0.009122] |
+| LB mix | +0.000890 [-0.009174, +0.010562] |
+| np/C1 | +0.002725 [-0.026000, +0.028908] |
+| np/C2 | +0.007301 [-0.008804, +0.026126] |
+| np/C3 | +0.003920 [-0.003767, +0.013919] |
+| pub/C1 | +0.003452 [-0.013904, +0.020075] |
+| pub/C2 | -0.001333 [-0.017747, +0.013258] |
+| pub/C3 | +0.004820 [-0.001401, +0.011014] |
+
+Command: the same shared `.03 --resume` PoE command and output directory, with
+`--tag v3_add_full --extra data/tmp/refactor_20261106/v3_set_extra.parquet` and no drops.
+Fit/readout timer 510.461837 s, queue-attempt wall 512.115 s; maximum fold gradient 1.48346e-8.
+All cells and exact bindings: `data/tmp/refactor_20261106/v3_add_full_paired.json`.
+Mixed-load wall times do not establish a speedup.
+
+Both protocols are now complete. V3_add meets the frozen numerical synthesis criterion:
+positive headline/LB points in both and a positive route-free LB lower bound. Under the ordered
+variant rule, it is the preferred v3 family arm; later swap contrasts do not replace it merely
+by obtaining a larger point estimate. The full-protocol intervals remain wide and include zero,
+so qualification for the exploratory combination is not a resolved full-protocol improvement
+or a deployment adoption. Gate_add and v3_add are the currently qualifying families; the
+selected combination and independently declared all-feature interaction still need their own
+complete paired evaluations. All selected-result uncertainty remains conditional/unadjusted.
+
+For the currently qualified families, the selected synthesis is the already queued `v3_gate`
+pair, adding v3_set_extra plus the gate profile while retaining the original forward scores.
+Scaled CSLS is still pending and would enter the final set if it qualifies under the fixed
+literal→scaled order. `all_features` remains the separate
+exploratory interaction, not the selected evidence set; literal CSLS and analog did not qualify.
+At the user's subsequent request to protect the meta workloads, no further queue-priority
+promotions are permitted. Pending CASMI jobs were audited/restored to priority 0, with standalone
+heavy CPU max-parallel-runs=2 and exclusive GPU bundles=1; none was active at that audit.
+Earlier priority/backfill episodes above are historical operations, not the current policy.
+
+### November 7: Polars clearing guard — source transition without a new experiment
+
+After both v3_add jobs completed and no CASMI fit remained active, replace only the annotation-
+clearing safety check with columnwise Polars comparisons. It preserves the old check's semantics
+while avoiding whole N×F Float64 NumPy copies of as-is/cleared features and their N×F difference
+matrix. Scratch now scales with one column pair, O(N); feature construction, optimizer/readout
+arithmetic and CLI are unchanged. Normalized AST comparison found no other
+change apart from the helper and guard call. This is not a claim that all PoE NumPy work was removed.
+
+The pre-transition source is archived as
+`data/tmp/refactor_20261106/source_snapshots/poe_pre_polars_guard.py`, SHA256
+`0a6ea67ca4150940a5f789c5aa9b0e5aa7beb03764b04a352213edbc86d13b55`, verified against the
+completed v3_add_full binding. New source SHA256:
+`1431b199720c04ca8ac7aa0769e154731d3d42bcaee9e148c590d1ad117c5f9d`.
+Twenty-four old-versus-new guard semantic tests passed in 3.55 s; Ruff and independent review
+passed. No peak-RSS or speed benchmark, heavy job or new experimental fit was run for this change.
+Transition receipt: `data/tmp/refactor_20261106/source_snapshots/poe_polars_guard_transition.json`.
+Future unstarted fits bind the new source; completed arm files retain their actual earlier
+source hashes and results. No queue setting changed; all pending jobs stay priority 0.
+
+### November 7: prospective Phase 2/3 protocol — gated and unrun
+
+The [canonical continuation draft](docs/history/codex_phase2_global_optimum.md) records the
+forward/chimera controls and proposed inverse objectives. It is not a frozen launch protocol
+or a result. No Phase 2/3 source edits, shared-model changes or heavy compute precede completion
+of the queued Phase 1 arms and synthesis. Outstanding definitions/exposure audits remain explicit.
+
+CleanRL `18294` was made exclusive (managed limit 1). Overlapping CSLS
+`18155` was stopped, exit 143, retaining two converged fold checkpoints solely for exact recovery; there
+is no complete OOF quality result. Deferred resume `18298` was submitted at priority 0, max2,
+15-minute limit, after-terminal `18294`, which has since ended. All pending CASMI work remains default priority, with
+no priority promotions. Read-only inspection/documentation is allowed during the exclusive run;
+no model/shared-source changes or compute are authorized during a declared resource stop.
+Subsequently **all pending CASMI leases were set to max-parallel-runs=1**, priority 0 unchanged,
+so later CleanRL jobs cannot overlap CASMI even if their own declaration permits three.
+Standalone CPU fits are serialized; only explicit bounded internal batching can use up to two
+heavy children within an exclusive CASMI lease. No external job was modified or preempted.
+
+Later November 7 operational snapshot: the queue was paused=True, with active CleanRL
+`18302`/`18306`, no active CASMI and 15 pending CASMI. This records observed state without
+attributing the pause to a user instruction. Do not unpause or modify external workloads.
+The continuation draft remains prospective; no Phase 2/3 implementation or compute was run.
+
+### November 7, 18:48 UTC: v3 replacement contrasts and queue check-in
+
+Three more five-fold OOF contrasts completed on the same frozen A3 shortlist, expected-tie
+RR@25, 78/22 annotation clearing and original full/route-free references. Values below are
+arm-minus-reference point deltas with paired 2,000-draw, cell-stratified 90% intervals.
+
+| readout | v3_swap/full | v3_swap/route-free | v3_swap_all/full |
+|---|---:|---:|---:|
+| headline | +0.002104 [-0.002904, +0.006969] | +0.006012 [-0.000784, +0.012750] | -0.013648 [-0.031239, +0.005916] |
+| LB mix | +0.001944 [-0.004332, +0.008134] | +0.005879 [-0.001405, +0.013477] | -0.008935 [-0.031923, +0.017583] |
+| np/C1 | +0.012058 [-0.002750, +0.032108] | -0.008953 [-0.033953, +0.006573] | -0.019363 [-0.054376, +0.012595] |
+| np/C2 | +0.014224 [+0.002588, +0.031261] | +0.022154 [-0.001023, +0.057976] | -0.003150 [-0.028661, +0.021809] |
+| np/C3 | -0.002754 [-0.012036, +0.006334] | -0.008670 [-0.025238, +0.006050] | -0.045198 [-0.070389, -0.021542] |
+| pub/C1 | -0.002499 [-0.016500, +0.010200] | +0.005140 [-0.003011, +0.013415] | -0.005747 [-0.027553, +0.015241] |
+| pub/C2 | +0.000242 [-0.010431, +0.009688] | +0.007498 [-0.004287, +0.019328] | -0.001879 [-0.039590, +0.043246] |
+| pub/C3 | +0.005509 [+0.001519, +0.010230] | +0.015943 [+0.004401, +0.029826] | -0.017230 [-0.028018, -0.007733] |
+
+Full-reference headline/LB remains .594619/.668738; route-free .553608/.647796. Absolute
+headline/LB readouts are .596723/.670682 for v3_swap/full, .559621/.653675 route-free, and
+.580971/.659803 for v3_swap_all/full. Complete precision, commands, feature/source/reference
+hashes and all cells: `data/tmp/refactor_20261106/{v3_swap_full,v3_swap_route_free,v3_swap_all_full}_paired.json`.
+
+Shared command: `uv run python -m casmi.studies.poe --resume --smooth 0.03 --out data/tmp/refactor_20261106`,
+with `--extra data/tmp/refactor_20261106/v3_set_only.parquet` and the following exact tag/drops:
+
+| tag | drop prefixes | fit/readout seconds |
+|---|---|---:|
+| v3_swap_full | fwd_ll fwd_explained | 255.842888 |
+| v3_swap_route_free | fwd_ll fwd_explained generated guided edit_kind guided_kind seed_ n_routes | 199.265161 |
+| v3_swap_all_full | fwd_ll fwd_explained fwd_readout | 232.324996 |
+
+All three bind PoE source `1431b199720c04ca8ac7aa0769e154731d3d42bcaee9e148c590d1ad117c5f9d`
+and the complete-key v3_set_only extra (SHA256
+`8ff2fa84de9e0605321c8f51ed38e8f3bcff152c047269edf6c32cd8c326c7b8`). Timers are wrapper
+fit/readout elapsed, excluding extra validation, upstream scoring, queue waiting and other
+attempts. Different features/host load prevent interpreting these times as a measured Polars
+speedup or an architectural inference-speed comparison.
+
+Decision: v3_swap does not qualify because its route-free LB lower bound remains below zero,
+despite positive mixture points. It also retains the old v2 readout, so it is not full forward
+retirement. Removing that readout in v3_swap_all/full gives negative headline/LB points; C3
+cell losses are unadjusted observations, not a general rejection of fragment-set attention.
+Its route-free companion is running, so no completed two-protocol interpretation is claimed
+for that variant. The already qualified v3_add remains preferred under the frozen ordering.
+Selected v3_gate synthesis, all_features interaction, scaled CSLS, and chimera calibration/
+heads/ranking are still pending; Phase 2/3 has not started. All intervals remain conditional
+and unadjusted for program-level selection and inherited guided-pool dependencies.
+
+Queue snapshot at 18:48 UTC: unpaused, only CASMI `18266` active at priority 0/exclusive1,
+with CleanRL `18312` queued at priority 11. There is no CASMI/CleanRL overlap or priority
+promotion. The earlier paused snapshot is a historical event; no queue or source setting was
+changed by this documentation update.
+
+### November 7, 19:46 UTC: feature program complete; synthesis and calibration decision
+
+All 22 prescribed feature arms have complete five-fold OOF outputs. The seven final comparisons
+use the same frozen A3 rows/folds, expected-tie RR@25, 78/22 annotation clearing and original
+matched references. The durable [results JSON](docs/history/refactor-poe-results-2026-11-06.json)
+contains all 22 absolute readouts, headline/LB and all six cell deltas/CIs, exact child commands,
+feature/source/reference bindings and scope. Values below are paired 2,000-draw 90% intervals;
+they remain conditional and unadjusted for program-level selection.
+
+
+**Scaled CSLS.**
+
+| readout | csls_scaled_full | csls_scaled_route_free |
+|---|---:|---:|
+| headline | +0.001003 [-0.002257, +0.005157] | +0.003200 [-0.001816, +0.008498] |
+| LB mix | +0.002597 [-0.001321, +0.007819] | +0.004357 [-0.002009, +0.011419] |
+| np/C1 | -0.000676 [-0.004384, +0.002095] | +0.005563 [+0.000000, +0.012410] |
+| np/C2 | +0.002425 [-0.001670, +0.008023] | +0.019192 [+0.000389, +0.053443] |
+| np/C3 | +0.001420 [-0.002571, +0.006685] | +0.001260 [-0.005162, +0.007317] |
+| pub/C1 | +0.000154 [-0.007451, +0.006489] | -0.004519 [-0.013774, +0.002398] |
+| pub/C2 | +0.005618 [-0.001095, +0.013922] | +0.006432 [-0.004374, +0.018268] |
+| pub/C3 | -0.006622 [-0.012984, -0.001205] | -0.000864 [-0.005041, +0.003671] |
+
+
+**V3 swap without any original forward score.**
+
+| readout | v3_swap_all_route_free |
+|---|---:|
+| headline | -0.020460 [-0.037029, -0.003656] |
+| LB mix | -0.017434 [-0.038111, +0.004791] |
+| np/C1 | -0.025776 [-0.059428, +0.004333] |
+| np/C2 | -0.017211 [-0.040005, +0.003562] |
+| np/C3 | -0.064436 [-0.096904, -0.033295] |
+| pub/C1 | +0.011273 [-0.010870, +0.034320] |
+| pub/C2 | -0.016833 [-0.050943, +0.018923] |
+| pub/C3 | -0.009755 [-0.023713, +0.005804] |
+
+
+**Selected gate + v3 synthesis.**
+
+| readout | v3_gate_full | v3_gate_route_free |
+|---|---:|---:|
+| headline | -0.000660 [-0.008025, +0.006238] | +0.012275 [+0.004110, +0.020153] |
+| LB mix | -0.001833 [-0.011245, +0.007048] | +0.011402 [+0.001911, +0.020516] |
+| np/C1 | +0.015308 [-0.000070, +0.035315] | +0.013138 [+0.003201, +0.024549] |
+| np/C2 | -0.002163 [-0.024758, +0.019829] | +0.026387 [+0.001171, +0.064015] |
+| np/C3 | -0.006125 [-0.018947, +0.005013] | -0.000305 [-0.014818, +0.012753] |
+| pub/C1 | -0.012860 [-0.031721, +0.005597] | +0.013803 [-0.000476, +0.028165] |
+| pub/C2 | -0.004348 [-0.019857, +0.009326] | +0.008900 [-0.006323, +0.023533] |
+| pub/C3 | +0.007925 [+0.001719, +0.014229] | +0.023711 [+0.010470, +0.038324] |
+
+
+**All-feature interaction.**
+
+| readout | all_features_full | all_features_route_free |
+|---|---:|---:|
+| headline | -0.002241 [-0.010576, +0.005968] | +0.007673 [-0.001651, +0.016812] |
+| LB mix | -0.003722 [-0.014229, +0.006611] | +0.007017 [-0.004079, +0.017930] |
+| np/C1 | +0.017125 [-0.017125, +0.054125] | -0.006684 [-0.041625, +0.024716] |
+| np/C2 | +0.002713 [-0.016830, +0.022949] | +0.025081 [-0.000560, +0.062668] |
+| np/C3 | -0.008723 [-0.023468, +0.004483] | -0.011558 [-0.030013, +0.003311] |
+| pub/C1 | -0.006784 [-0.023963, +0.010684] | +0.007984 [-0.009564, +0.023816] |
+| pub/C2 | -0.008858 [-0.026500, +0.006041] | +0.007408 [-0.010261, +0.024061] |
+| pub/C3 | +0.007946 [-0.000186, +0.016254] | +0.022672 [+0.009721, +0.037300] |
+
+
+**Commands and completed-invocation runtime.** Each uses
+`uv run python -m casmi.studies.poe --resume --smooth 0.03 --out data/tmp/refactor_20261106`
+plus `--tag` equal to the table name, the listed extras under that directory, and the listed
+`--drop` prefixes (none when blank). Actual absolute argv and hashes remain in each paired JSON.
+
+| tag | extra basenames | drop prefixes | elapsed seconds |
+|---|---|---|---:|
+| csls_scaled_full | csls_scaled_extra.parquet | none | 306.587351 |
+| csls_scaled_route_free | csls_scaled_extra.parquet | generated guided edit_kind guided_kind seed_ n_routes | 148.205827 |
+| v3_swap_all_route_free | v3_set_only.parquet | fwd_ll fwd_explained fwd_readout generated guided edit_kind guided_kind seed_ n_routes | 331.214328 |
+| v3_gate_full | v3_set_extra.parquet, fwd_gate_profile.parquet | none | 648.434545 |
+| v3_gate_route_free | v3_set_extra.parquet, fwd_gate_profile.parquet | generated guided edit_kind guided_kind seed_ n_routes | 323.077092 |
+| all_features_full | fwd_gate_profile.parquet, csls_extra.parquet, v3_set_extra.parquet, analog_forward_extra.parquet | none | 481.349003 |
+| all_features_route_free | fwd_gate_profile.parquet, csls_extra.parquet, v3_set_extra.parquet, analog_forward_extra.parquet | generated guided edit_kind guided_kind seed_ n_routes | 413.019372 |
+
+All seven bind the post-Polars-guard PoE source 1431b199. Across all 22 arms, completed-wrapper
+timers sum to 9230.287799 s, largest 782.518007 s. This sum is neither total
+program compute nor end-to-end wall time. Extra validation, imports/startup, upstream generation,
+waiting and other attempts are excluded. In particular, CSLS scaled route-free stopped after
+two converged folds: job 18155 consumed 112.043 s (exit 143), resumed 18298 consumed 151.195 s,
+263.238 s across attempts; final wrapper 148.205827 s restored folds 0/1 rather than fitting five
+new folds. Nested bundle/module/child timers overlap and must not be summed indiscriminately.
+The earlier failed 900 s monolithic v3 attempt and 986.738249 s successful shard wrappers remain
+separate costs. No measured Polars/model speedup, full-program compute total, peak-RSS saving or
+exact T4 counterfactual time is inferred from these measurements.
+
+
+**Selection and decision.** Gate_add and v3_add separately met the frozen local qualification
+rule. Their selected combination was the already declared v3_gate pair, not a search over
+combinations. The combination scores full headline .593959 / LB .666905 versus .594619 /
+.668738: both full-protocol point deltas are negative, with wide intervals. Route-free scores
+.565884 / .659199 versus .553608 / .647796, with positive headline and LB intervals. The joint
+fusion therefore fails the full-protocol promotion rule: keep the original full PoE baseline
+unchanged. Individual qualification did not imply a qualifying combination or deployment gain.
+Scaled CSLS also fails the route-free LB lower-bound gate, so it adds no family to synthesis.
+All_features is negative in full points and uncertain route-free; retire that recipe as tested.
+V3_swap_all now has negative points in both protocols; it is not a replacement. These decisions
+concern the tested recipes, not broad rejection of hubness correction, measured analogs, or
+fragment-set modeling. No post-hoc largest-delta variant replaces the ordered selection.
+
+
+**Chimera compatibility failed; ranking remains unmeasured.** The current compiled-BF16 dump
+was valid: 143,490 supported rows, 28,056,968 peak pairs, 73.584721 module seconds (82.953930 child
+wall). The comparison took 7.272038 child-wall seconds and failed the unchanged f9 LL envelope
+on 96 old rows /24 queries. Pearson .999997051 passed .99999, but normalized raw-LL median
+.001996614 exceeded .001 and p95 .015294120 exceeded .01; maximum .026746100 passed .05.
+Absolute LL median/max were .003923535/.070157960. Physical support matched exactly, but density
+bit agreement was .410782993, 10,440/20,792 values exceeded the declared density warning, and
+one of 144 candidate pair orders strictly reversed. High correlation did not constitute a pass;
+heads were correctly skipped and no generated-candidate ranking MRR is available.
+
+
+The subsequently measured archived-W1 reference-only probe 18322 also failed, rather than
+validating recovery: 96 supported rows, 34.441769 module seconds /41.242 job-wall seconds.
+Pearson .999971333 missed .99999; normalized median/p95/max .007819751/.054608679/.070196745
+all exceeded .001/.01/.05. Support still matched; density bit agreement .378991920 with 12,309
+warning values and one strict reversal in 144 pairs. Both failure artifacts are immutable and
+thresholds are not relaxed. The cause remains unidentified; this is not an established model-
+semantics explanation or a generator-quality verdict. A matched current-producer ALL-C3
+evidence/readout control+treatment is under assessment, not performed here.
+
+
+Primary evidence: `data/tmp/refactor_20261106/chimera_readout/{dump.json,calibration/comparison.json}`
+and `chimera_readout_legacy_probe/{dump.json,calibration/comparison.json}` under the same run
+directory; the durable results JSON preserves both pooled/tail/support/order summaries and
+artifact hashes. Full legacy expansion and heads did not run after the failed reference probe.
+The mixed-current/archived boundary also limits pure architectural attribution of v3 comparisons;
+their fixed-list OOF recipe effects remain measurements, not isolated attention effects.
+
+
+At the 19:46 UTC status snapshot, queue was unpaused and empty, with zero active jobs. That is
+a dated observation; the later recovery probe is recorded above. All further work stays default
+priority/exclusive leases/<=15 min, with no overlap into other workloads. Only the feature branch
+and its synthesis are complete: Phase 1 C3 compatibility/ranking remains open. Phase 2/3 has not
+started and stays gated on C3 completion plus final Phase 1 synthesis. No model/source/queue
+changes were made by this documentation update.
+
+### November 7, Iteration 2: explicit continuation override and first outcomes
+
+User directive `cagents10891558` explicitly opened the previous Phase 1 completion gate. It
+authorizes current mixed-producer conditional readout heads and all eight C3 control/treatment
+fits (restored readout and no-readout modes), despite the failed f9 calibration. This is a
+user-authorized change in continuation policy, **not** a passed parity test, a relaxed numerical
+threshold, or proof that BF16 caused the disagreement. The two immutable failed calibrations
+and the frozen 22-arm feature record above remain unchanged. Code execution/implementation
+has begun; statements that Phase 2/3 was unstarted were true at their earlier snapshots and are
+superseded by this dated authorization. No new system is adopted from authorization alone.
+
+Latest authorized resources: all jobs default priority (no boosts), <=15 minutes per run,
+GPU jobs declare max-parallel-runs=1 and heavy CPU concurrency is at most two; use the declared 28G
+scopes/thread bounds and respect other workloads. This supersedes earlier temporary resource
+settings, not external ownership. This documentation update submits/cancels no jobs and edits
+no model, shared source or measured input.
+
+**Completed no-readout C3 comparison.** Source:
+`data/tmp/refactor_20261106/chimera_stage2/stage2_report.json`
+(SHA256 `b25f40ad2783909979959233935544c1a29b4688d68e33e28be0ade6212bc509`).
+Both arms omit fwd_readout; the original 2,749 queries/folds, 78/22 annotation clearing,
+expected-tie RR@25 and paired 2,000-draw 90% intervals remain. Treatment has 1,514,713 rows
+versus 1,371,319 original rows, with generation only on the declared 1,146 C3 queries. The
+report field `generator_increment` is interpreted here as **conditional mixed-producer
+treatment-minus-control plus pool/refit effects**, not pure generator causality: only new rows
+carry current-scorer evidence against cached old rows, and the failed calibration still matters.
+
+| readout | treatment minus matched control/full | treatment minus matched control/route-free |
+|---|---:|---:|
+| headline | +0.012212 [+0.006302, +0.018387] | -0.000716 [-0.010866, +0.009290] |
+| LB mix | +0.004343 [+0.000525, +0.008084] | -0.006844 [-0.017979, +0.002516] |
+| np/C1 | -0.005875 [-0.013000, +0.000000] | -0.009785 [-0.019952, -0.001987] |
+| np/C2 | -0.003819 [-0.010591, +0.002837] | -0.003620 [-0.007226, -0.000905] |
+| np/C3 | +0.004774 [-0.007388, +0.019946] | -0.020090 [-0.044252, +0.002298] |
+| pub/C1 | +0.003562 [-0.003354, +0.011866] | -0.012919 [-0.023369, -0.002930] |
+| pub/C2 | -0.003743 [-0.007939, +0.000056] | -0.013513 [-0.031525, +0.001143] |
+| pub/C3 | +0.054610 [+0.032702, +0.077218] | +0.040334 [+0.013590, +0.066396] |
+
+Mandatory original-reference comparisons keep the omitted-readout/control shift visible:
+
+| comparison | headline delta [90% CI] | LB delta [90% CI] |
+|---|---:|---:|
+| full/control_vs_frozen | -0.013573 [-0.023844, -0.004522] | -0.010946 [-0.023303, -0.000883] |
+| full/treatment_vs_frozen | -0.001361 [-0.013247, +0.009517] | -0.006603 [-0.019952, +0.004191] |
+| route_free/control_vs_frozen | -0.008432 [-0.018640, +0.000536] | -0.006683 [-0.019680, +0.005016] |
+| route_free/treatment_vs_frozen | -0.009148 [-0.024149, +0.005200] | -0.013527 [-0.031366, +0.003223] |
+
+Full matched headline/LB improve, but the route-free matched points do not. Treatment versus
+the original mandatory references is not a resolved gain under either protocol. C1/C2 changes
+can arise from ranker refitting even though generation is C3-only. Known-C3 application remains
+a conditional simulation policy, and all intervals condition on fitted dependencies and repeated
+inspection. No deployment or pure chemical-mechanism claim follows.
+
+**New-support cohort must retain its weights.** The 263 newly reached truths contain only
+63 positive-headline-weight np/pub queries (62 pub, 1 np); 200 are zero-headline-weight e180.
+Saved support/OOF arrays give the descriptive points below; rescue means positive saved mixed
+OOF RR@25 from an old zero RR. No new model or fit was run for this small aggregation.
+
+| new-support cohort | n | rescued/full | rescued/route-free | headline contribution/full | headline contribution/route-free | LB contribution/full | LB contribution/route-free |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| pub | 62 | 59 | 54 | +.012976926 | +.014435254 | +.006320266 | +.007030528 |
+| np | 1 | 1 | 1 | +.000746780 | +.000746780 | +.000363711 | +.000363711 |
+| np+pub | 63 | 60 | 55 | +.013723706 | +.015182034 | +.006683977 | +.007394239 |
+| e180 | 200 | 199 | 193 | 0 | 0 | 0 | 0 |
+
+The np/pub cohort has headline mass .039050065 and LB mass .019018896. Its within-cohort
+headline-weighted RR is .351438758 full / .388783828 route-free. The 259/263 and 248/263
+all-new rescue counts must not substitute for the weighted 60/63 and 55/63 readouts. Positive
+new-support contribution coexists with costs elsewhere, especially route-free; the net matched
+LB remains -.006844 there. Source arrays: `query_support.parquet` and
+`chimera_{control,treatment}_{full,route_free}_oof_0.03.npy` under the same MAIN directory.
+
+**Fit/runtime and restored-readout status.** The completed no-readout commands are
+`casmi.studies.poe --shortlist <control or expanded_short> --resume --smooth .03`, tags below,
+with `--drop fwd_readout` and additionally the six original route prefixes for route-free.
+Actual child argv, bound inputs and original-reference paired readouts remain in each tag
+`_paired.json` in MAIN. Timers are completed wrapper fit/readout, not aggregate queue/producer cost.
+
+| tag | seconds |
+|---|---:|
+| chimera_control_full | 378.302309 |
+| chimera_control_route_free | 323.798623 |
+| chimera_treatment_full | 444.500544 |
+| chimera_treatment_route_free | 383.106692 |
+
+Current heads job 18335 completed in 26.275332 module seconds (compiled BF16 MLP/FP32
+reductions, original fold heads, zero fold mismatches). Restored preparation 18336 completed
+in 29.992266 s: all 143,394 new readouts are finite/non-null; old non-readout columns, old-null
+masks and non-C3 values are preserved. Mean absolute old-C3 treatment-versus-control readout
+shift is .841847457 raw score units, versus .017418094 rebuilt-control-versus-stored shift.
+These are raw readout/context differences, not MRR or evidence that all drift disappeared.
+Matched readout controls address shared rebuilding changes but cannot remove new-row-only
+scorer drift. Restored fits 18337–18340 remain pending at this entry. Evidence:
+`chimera_readout/heads.json` and MAIN `preparation_readout.json`.
+
+**Fresh one-site reach is now measured.** Source:
+`data/tmp/refactor_20261107/chimera_one_site/reach/report.json`, complete source SHA256
+`4130b40398ef484beccffa639e4e1bc7daeff5aec8f60ffd0ca624f60aeb4dff`. New uniform raw-SMILES metric keys and old IK/metric overlap removal
+precede budget 299; all one-site route provenance is retained, M1 is only an adjacent aromatic
+bond walk. K5/10 use frozen top20 generation prefixes. This resolves the earlier collapsed-
+artifact caveat for this new producer, not retroactively for the old table.
+
+| cohort | K | fresh M0 metric hits | fresh M0+M1 hits | new / lost |
+|---|---:|---:|---:|---:|
+| v12_absent_pub_C3/pub | 5 | 52/137 | 55/137 | 3 / 0 |
+| v12_absent_pub_C3/pub | 10 | 54/137 | 57/137 | 3 / 0 |
+| v12_absent_pub_C3/pub | 20 | 55/137 | 58/137 | 3 / 0 |
+| a3_absent_C3/pub | 5 | 54/156 | 58/156 | 4 / 0 |
+| a3_absent_C3/pub | 10 | 58/156 | 62/156 | 4 / 0 |
+| a3_absent_C3/pub | 20 | 62/156 | 66/156 | 4 / 0 |
+| a3_absent_C3/np | 5 | 1/2 | 1/2 | 0 / 0 |
+| a3_absent_C3/np | 10 | 1/2 | 1/2 | 0 / 0 |
+| a3_absent_C3/np | 20 | 1/2 | 1/2 | 0 / 0 |
+
+M0 recovered query IDs exactly match frozen M0 at every K/cohort. The claim 65/156 remains
+unreproduced; the new union is 66/156, not a correction of M0 to 65. At K20, mean/median/max
+candidates are v12 M0 65.788/54/299 → union 88.088/72/299; A3 pub 109.660/89/299 →
+133.987/115/299; np 171.5/171.5/299 →202/202/299. There are 295 query tasks, 48,666 raw
+products and 403,550 actual routes; 10,708 old-IK and 332 old-metric overlaps removed, zero
+IK-distinct metric collisions. Four job walls 65.650/76.761/72.957/51.139 s sum 266.507 s; this
+is not end-to-end wall. Total per-task worker elapsed is 1287.761286 s, not CPU-clock time.
+Shared-cgroup peaks were 6.5/5.6/5.6/6.1 GiB. Source/input/output hashes, five tests/Ruff and
+independent review passed. This is reach evidence; all-C3 generated-candidate model impact is
+not measured for this new union yet.
+
+**Implementation state, not efficacy.** WS9 core has 22 passing CPU tests and two actual
+compiled-BF16 FP/GraphTower/CUDA-capture tests (18360, 53.69 s). Default-off compatibility,
+differentiable mean/top-K correction of both CEs, static masked three-term SIGReg and the
+unchanged unweighted pretraining path are qualified in those tests. The corrected cohort
+prepare/admission 18382/18383 and four-condition effectiveness probe remain pending. No
+val_mrr, val_hard_mrr or mismatch-bias improvement is claimed.
+
+Compact Part 1 uses four **extra columns**: gf_ll_80, v3_ll, inv_csls_top32_scaled and
+fwd_v3_gf80_blend=.6*z_q(gf_ll_80)+.4*z_q(v3_ll). The blend is dependent, not orthogonal;
+its historical filename is not evidence otherwise. Existing PoE base features stay. Global
+ridge 1e-5/.001/.003 comparisons require same-ridge no-extra controls; frozen default-ridge
+controls are reused (six compact fits plus four stronger-ridge controls). OOF ensembles must
+combine candidate scores before reranking, never average reciprocal ranks. Jobs 18349–18359
+are pending at this entry; no ridge/ensemble adoption is claimed.
+
+Forward implementation is additive in `forward/v4*`, leaving shared Phase 1 forward/Poe
+sources untouched. Active A–D knobs and the still-unfrozen exposure proposal are in the
+[updated canonical program](docs/history/codex_phase2_global_optimum.md#iteration-2-authorization-active-controls-and-measured-status).
+Roster/data and CUDA training qualification remain pending; source execution is authorized
+and underway, not a completed four-arm training result.
+
+**Subsequent completed compact/ridge cases (still no adoption).** All values are versus the
+mandatory original reference of the same protocol, not an unmatched stronger-ridge control.
+
+| readout | compact/full/ridge 1e-5 | compact/route-free/ridge 1e-5 | baseline/full/ridge .001 |
+|---|---:|---:|---:|
+| headline | -0.001164 [-0.007631, +0.004532] | +0.008772 [+0.001424, +0.015671] | -0.000404 [-0.004739, +0.004601] |
+| LB mix | -0.001645 [-0.009762, +0.005321] | +0.007666 [-0.001376, +0.016004] | +0.002292 [-0.002287, +0.007651] |
+| np/C1 | +0.017214 [+0.002989, +0.036475] | +0.004672 [+0.000000, +0.010445] | +0.004125 [-0.022792, +0.032375] |
+| np/C2 | -0.001851 [-0.023379, +0.019746] | +0.011537 [-0.000238, +0.027306] | +0.012969 [+0.004137, +0.025229] |
+| np/C3 | -0.011890 [-0.024587, -0.000775] | +0.004172 [-0.007195, +0.014989] | -0.010420 [-0.026921, +0.004575] |
+| pub/C1 | -0.005228 [-0.019962, +0.007634] | +0.007109 [-0.003614, +0.016958] | -0.006841 [-0.023048, +0.008054] |
+| pub/C2 | -0.004759 [-0.018902, +0.006278] | +0.006629 [-0.008296, +0.020325] | +0.006507 [+0.001425, +0.013230] |
+| pub/C3 | +0.006854 [+0.001706, +0.012366] | +0.016911 [+0.005186, +0.030759] | -0.007065 [-0.013766, -0.001190] |
+
+Exact wrapper command is `uv run python -m casmi.studies.compact_poe fit --out data/tmp/refactor_20261106`
+plus the listed arm/protocol/ridge. Reports are the three tag `_paired.json` files in that
+directory; all contain fold diagnostics and mandatory/same-ridge comparisons.
+
+| tag | job | arm / protocol / ridge | job-attempt wall s | fold 0 linear-coordinate L2 |
+|---|---:|---|---:|---:|
+| compact_full_r1e-05 | 18350 | compact / full / 1e-05 | 310.649 | 31.406317 |
+| compact_route_free_r1e-05 | 18351 | compact / route_free / 1e-05 | 313.103 | 31.230963 |
+| baseline_full_r0.001 | 18352 | baseline / full / 0.001 | 163.938 | 1.489672 |
+
+Job wall is queue-attempt created-to-finished time, including wrapper overhead, not a fit-only
+GPU/kernel timer. The stronger baseline ridge shrinks the reported coordinate norm; that is
+not proof of better ranking, less leakage or a repaired Hessian. Default-ridge compact does
+not qualify: full points are negative and route-free LB uncertainty spans zero. The remaining
+matched-ridge matrix and score-level ensemble must complete before any new selection claim.
+
+
+Forward resource pilot 18366 also failed before training effectiveness could be assessed:
+a full atomic batch required about 2.172M edges beyond the 2M capacity, after 311 s. No owner
+was removed. The observed 260,552-owner/3,438-logical-batch roster is not a completed training
+run; capacity/cost audit must be corrected before the proposed common two-pass exposure can
+be frozen. No inference about the bidirectional/ranking objective follows from this allocation
+failure. This is a charged implementation/resource failure, not an undertrained negative result.
+
+Pre-production v4 mathematical hold: inventory 18391 was held before any attempt after a
+red-team example showed integrated Gaussian P versus delta/floor-bin Q on the .01 Da grid
+can favor a wrong nearby item at a grid boundary (100.0 versus 100.002, query 100+/-1e-6).
+The subsequent completed math audit and physical recipe v2 authorization are recorded below.
+No v4 GPU feature or quality output was produced. Physical freeze1 is preserved; a correction
+requires a new recipe/namespace before production, not post-quality tuning or a retroactive
+explanation of f9 numerical disagreement.
+
+**Five of ten compact/ridge fits complete.** Two further no-extra ridge controls now have
+complete paired results; remaining compact/matched controls and score replays are pending.
+
+| readout | baseline/route-free/ridge .001 | baseline/full/ridge .003 |
+|---|---:|---:|
+| headline | +0.005112 [+0.001373, +0.009039] | -0.003612 [-0.012118, +0.004498] |
+| LB mix | +0.007842 [+0.003175, +0.012859] | +0.003008 [-0.003614, +0.010060] |
+| np/C1 | +0.008760 [+0.000893, +0.018100] | +0.006458 [-0.022500, +0.035687] |
+| np/C2 | +0.021973 [+0.002593, +0.056471] | +0.014387 [+0.004499, +0.028122] |
+| np/C3 | -0.000694 [-0.009109, +0.007086] | -0.033375 [-0.080304, +0.001614] |
+| pub/C1 | +0.008846 [-0.001345, +0.019959] | -0.017237 [-0.037765, +0.001514] |
+| pub/C2 | +0.010438 [+0.002823, +0.019207] | +0.013857 [+0.006909, +0.022602] |
+| pub/C3 | -0.004565 [-0.007638, -0.001728] | -0.016962 [-0.028193, -0.007062] |
+Commands use the same compact_poe fit wrapper, arm=baseline: route_free/ridge .001 is job 18354
+(107.393 s attempt wall), full/ridge .003 is job 18356 (114.443 s). Files are
+baseline_route_free_r0.001_paired.json and baseline_full_r0.003_paired.json under
+`data/tmp/refactor_20261106/`; each contains fold/metric/matched-reference diagnostics.
+The route-free baseline ridge .001 already improves both paired mixture intervals, so any claim
+that compact features caused the gain needs the corresponding same-ridge compact comparison.
+Do not compare different-ridge coordinate norms as though only feature content changed.
+
+Recovered frozen-default linear norms were full [28.909,26.335,29.071,24.935,26.177] and
+route-free [29.019,26.672,28.368,25.241,24.977]. Default compact norms are full
+[31.406,27.533,31.010,26.269,27.964] and route-free [31.231,27.710,30.395,26.561,26.971].
+Large weak-ridge slopes therefore predate compact; the increase is not a uniquely new norm
+explosion. Compact training NLL is lower in all five matched folds (full baseline 1.296–1.342
+versus compact 1.215–1.279; route-free 1.527–1.601 versus 1.468–1.535), while stronger ridge
+shrinks linear coordinates and redistributes curvature. These are descriptive fit diagnostics,
+not proof that collinearity caused OOF regression or that lower NLL/norm improves ranking.
+The user's diagnosis remains a hypothesis; geometry and the full controlled matrix await
+completion. All 25 completed folds converged, max reported gradient <=1.611e-8.
+
+Existing *_attempts.jsonl records give PoE-subprocess times (excluding validation/paired
+readout, different from queue-attempt wall): default compact full 309.122046 s, route-free
+310.605336 s; baseline full .001: 160.434098 s, route-free .001: 105.158686 s, full .003: 112.681421 s.
+No mixed-load speedup is inferred.
+
+Planned score ensemble members are base,gate_add,v3_add,v3_swap,csls_scaled, .2 each, applied
+to candidate as-is/cleared scores before reranking. Each replay must first reproduce its
+original OOF RR exactly. Planned artifacts are MAIN
+score_replay/{base,gate_add,v3_add,v3_swap,csls_scaled}_{P}.{npz,json} and
+ensemble_{P}{.json,_oof.npy,_scores.npz}; no replay/ensemble result exists at this entry.
+
+
+**Six of ten compact/ridge fits complete.** Baseline route-free ridge .003 is now complete;
+four strong-ridge compact fits and score replays remain pending. All intervals below are
+2,000-draw paired 90% CIs against the frozen route-free reference, not same-ridge feature effects.
+
+| readout | baseline/route-free/ridge .003 |
+|---|---:|
+| headline | +0.001194 [-0.003751, +0.005989] |
+| LB mix | +0.005777 [+0.001075, +0.010893] |
+| np/C1 | +0.009525 [+0.002634, +0.018589] |
+| np/C2 | +0.028344 [+0.005428, +0.065022] |
+| np/C3 | -0.020770 [-0.044859, -0.001145] |
+| pub/C1 | +0.010085 [-0.003363, +0.024132] |
+| pub/C2 | +0.009395 [+0.002180, +0.017428] |
+| pub/C3 | -0.008031 [-0.012026, -0.004433] |
+
+Evidence: `data/tmp/refactor_20261106/baseline_route_free_r0.003_paired.json`; same wrapper
+`uv run python -m casmi.studies.compact_poe fit --out data/tmp/refactor_20261106 --arm baseline --protocol route_free --ridge .003`.
+The completed PoE-subprocess portion took 104.002553 s, excluding validation/paired readout.
+Five folds converged, max gradient 7.469e-9; linear norms .480–.537, curvature norms
+1.554–1.702, training NLL 1.567–1.637. Positive LB mix coexists with negative pub/C3 and
+np/C3 cell intervals; it is not a uniform C3 improvement. No compact or ridge recipe is adopted.
+
+Tiny saved-theta attribution also limits the norm story: the largest linear coordinate is the
+old joint_max.z in all four default recipes (frozen full 8.66–11.10 versus compact 7.49–10.24;
+frozen route-free 7.94–9.93 versus compact 6.79–8.99). The new CSLS-scaled fgap is eighth by
+mean squared linear coefficient, about 2.9%/3.2% of full/route-free linear norm squared.
+These are descriptive coordinates; aggregate norms do not identify a dependent-blend cause.
+
+**V4 physical audit measured; version 2 authorized before quality runs.**
+`data/tmp/forward_v4_20261107/bin_phase_audit.json`, reproduced by
+`casmi.studies.v4_bin_phase_audit --manifest <measurement manifest> --out <audit.json>`, fixes
+true/rival ions at 100.0/100.002 Da and checkpoint-native sigma at 100 Da of .000992539 Da.
+On a .01 Da grid with origin zero, changing measured m/z from 100-1e-6 to 100+1e-6 leaves
+continuous true-ion log-density advantage positive (+2.032211/+2.028150 nats), but the centroid-
+delta target reverses the binned preferences:
+
+| target and true-minus-rival score | q=100-1e-6 | q=100+1e-6 |
+|---|---:|---:|
+| centroid delta, negative JS | +.420507 | -.205309 |
+| centroid delta, negative reverse KL | +7.182451 | -6.007229 |
+| same-width Gaussian Q, negative JS | +.173628 | +.173213 |
+| same-width Gaussian Q, negative reverse KL | +.588380 | +.586842 |
+
+The user-authorized correction is a new physical recipe v2 with candidate-independent
+Gaussian observed targets at the same frozen measurement width. Grid width .01 Da, eta .02,
+loss weights, native parent widths and finite +/-8-sigma accounting stay unchanged; Q-tail
+cells must enter the corrected capacity certificate. Inventory 18391 and atomic certificate
+18393 were held before attempts. Version 1 and its counterexample remain archived. This
+removes the demonstrated toy flip; it proves neither full grid-origin invariance nor a proper
+censored-spectrum likelihood, and says nothing about the separate f9 disagreement. No v4
+production GPU feature or training-efficacy output exists at this entry.
+
+
+**Common legacy-parent provenance limit for A–D.** The actual v4 pilot warns that parent
+`runs/forward/v3_set/best.pt` (EMA 5772) predates split-content bindings: its split path was
+checked, but historical contents and held-out identity are unverified. The corrected current
+training roster/exclusions do not establish parent blindness retroactively. All four controls
+share this parent, so the authorized experiment remains a matched continuation assay with a
+common provenance limit, not fresh independent held-out evidence or a newly imposed block.
+GPU jobs declare max-parallel-runs=1; heavy CPU concurrency remains <=2 at default priority.
+External exclusive jobs retain their ownership/priorities; absence of all meta workloads is
+not a separate admission requirement.
+
+
+**Restored-readout controls complete; treatments still running.** Rebuilding C3 readout on
+only original candidates gives headline .595136239 full / .553969686 route-free. The table
+shows control-minus-original-reference deltas with 2,000-draw paired 90% CIs across all 2,749
+queries, original five folds/weights, expected-tie RR@25 and 78/22 NP clearing. E180 stays in
+arrays with zero headline weight. These are reproduction/readout/refit shifts, not generator
+evidence or an isolated precision effect; all other old evidence is unchanged.
+
+| readout | restored control/full | restored control/route-free |
+|---|---:|---:|
+| headline | +0.000517 [-0.000086, +0.001297] | +0.000361 [-0.000063, +0.000969] |
+| LB mix | +0.000328 [-0.000150, +0.000938] | +0.000493 [-0.000004, +0.001279] |
+| np/C1 | +0.002750 [+0.000000, +0.008250] | +0.000000 [+0.000000, +0.000000] |
+| np/C2 | -0.000528 [-0.001591, +0.000000] | +0.000000 [+0.000000, +0.000000] |
+| np/C3 | +0.000463 [+0.000018, +0.001289] | +0.000612 [-0.000018, +0.001761] |
+| pub/C1 | -0.000707 [-0.001663, +0.000000] | +0.000000 [+0.000000, +0.000000] |
+| pub/C2 | -0.000105 [-0.000347, +0.000018] | +0.000848 [-0.000005, +0.002260] |
+| pub/C3 | +0.001396 [-0.000321, +0.004326] | -0.000375 [-0.000954, +0.000093] |
+
+Receipts: MAIN `chimera_readout_control_{full,route_free}_paired.json`; references are original
+`poe_v2_oof_0.03.npy` / `abl_gen_oof_0.03.npy`. Fit/readout wrapper timers are 398.778072 /
+309.444764 s, excluding initial binding hashes and queue-attempt overhead. Each receipt retains
+actual command, input/source hashes and outputs. Treatment fits 18339/18340 are still running
+at this entry; no restored treatment-minus-control result or adoption is claimed.
+
+
+**All eight MAIN fits complete; restored matched bootstrap still queued.** Restored treatment
+headline/LB points are .610544078/.675175577 full and .566965331/.653544008 route-free.
+Below are treatment-minus-original-reference paired 90% CIs, not the pending matched intervals.
+
+| readout | restored treatment/full | restored treatment/route-free |
+|---|---:|---:|
+| headline | +0.015925 [+0.008538, +0.024405] | +0.013357 [+0.004411, +0.023185] |
+| LB mix | +0.006437 [+0.001088, +0.012097] | +0.005748 [-0.000408, +0.012270] |
+| np/C1 | -0.004875 [-0.029958, +0.018792] | -0.022167 [-0.048477, -0.002440] |
+| np/C2 | -0.001738 [-0.007934, +0.005785] | -0.007687 [-0.016872, -0.001668] |
+| np/C3 | -0.002859 [-0.023026, +0.017974] | -0.017492 [-0.042404, +0.005615] |
+| pub/C1 | -0.004947 [-0.010600, -0.000854] | -0.002066 [-0.014401, +0.009963] |
+| pub/C2 | -0.001846 [-0.007647, +0.003809] | +0.002285 [-0.003943, +0.009045] |
+| pub/C3 | +0.073215 [+0.047529, +0.100186] | +0.069325 [+0.037604, +0.103146] |
+
+Treatment-minus-restored-control **points only** are headline +0.01540784,
+LB +0.00610907 full; headline
++0.01299565, LB +0.00525477 route-free.
+Matched bootstrap/cell/cohort report job 18341 is queued at default priority; do not substitute
+original-reference CIs for it. Actual receipts are MAIN
+`chimera_readout_treatment_{full,route_free}_paired.json`, with fit/readout wrapper timers
+440.201013/368.226239 s (initial bindings and queue overhead excluded). Actual commands, hashes,
+original references and all output identities remain in the receipts.
+
+This assay expands only queries with a **known C3 bucket**. Neither all-query expansion nor a
+deployable router was tested. The explicit mixed-producer waiver, failed f9 envelope, new-only
+scorer drift and pool/refit/readout-context effects remain; positive restored points do not
+isolate generator causality or resolve numerical parity. Route-free original-reference LB's
+interval still spans zero, and matched intervals are not yet available. No deployment or final
+promotion decision follows from this partial reporting state.
+
+**Fresh all-C3 one-site production is complete, scoring pending.** Frozen source 4130 produced
+all 1,146 C3 tasks including present-truth queries. Artifact:
+`data/tmp/refactor_20261107/chimera_one_site/c3/{manifest,report}.json` and each policy's
+`new_rows.parquet`/`provenance.parquet`. M0 has 144,021 new rows across 1,136 queries; M0+M1 has
+183,697 across 1,142. The 10/4 zero-output queries are retained, expected outcomes. There are
+269,441 raw products/2,442,466 routes; 55,830 old-IK and 1,594 old-metric overlaps were removed
+before budget. Exported CORE keys are non-null/unique with no metric duplicates, maximum 299
+candidates/query and zero IK-distinct metric collisions. Distinct physical union is 191,059;
+shared exact CORE is 136,659, while 149 shared (qid,IK) entries have different SMILES. Under
+budget/representative competition M0+M1 displaces 7,188 M0 metric candidates despite losing no
+recovered absent-pub truth. It is a fresh comparison, not a guaranteed candidate superset.
+
+Exact reuse from the previous 143,394-row cache covers 142,252 CORE identities, leaving 48,807
+novel NN rows for both policies. Helper job 18395 was held because inverse model source changed;
+source-family-aware cache validation/cold recomputation in union_v2 is under review. Old helper
+receipts are preserved. No fresh-policy Stage-2 ranking result exists yet.
+
+Commands were `uv run python -m casmi.studies.chimera_one_site c3 --workers 8 --shards 4 --shard i`
+for i=0..3, jobs 18384–18387. Leader walls 254.612/240.260/162.715/182.723 s sum 840.310 s,
+not end-to-end wall; shared-cgroup peaks 4.8/4.7/5.0/4.8 GiB. All source/input/output hashes
+were verified. Conditional known-C3 generation policy and model-transfer limits still apply.
+
+**Isotope exposure audit, not a silent source repair.**
+`data/tmp/refactor_20261107/chimera_one_site/isotope_inventory.json` found zero isotope atoms
+in retained seed/local/analog/v12/vocabulary inputs and zero in 48,666 existing reach raw
+products; lexical checks cover already-unparseable skipped strings and the wider source tables.
+Nine isotopic corpus structures are outside the selected analog pool. Thus zero current routes/
+products are exposed to isotope suppression. Project mass write/read agrees exactly; maximum
+RDKit-exact versus recorded-mono difference is 2.194e-6 Da with cause unestablished. The generic
+future-input hazard of isomericSmiles=False remains and needs a separately versioned fix before
+broader inputs, without editing source 4130 or its current receipts. The audit took 8.55 s plus
+.34 s lexical validation, one CPU core, no neural model/truth-graph use; it is not a full resource
+or chemistry validation certificate.
+
+**Compact geometry and score replay coverage.** `data/tmp/refactor_20261106/compact_geometry.json`
+contains five training-fold diagnostics (692,974–700,462 unweighted candidate rows/fold).
+Raw gf80/v3 correlation is .9650–.9681; four-column correlation rank is 4, smallest eigenvalue
+.03187–.03492. The twelve imputed/standardized/clipped continuous inputs have rank 12 at tolerance
+1e-10, smallest eigenvalue .001655–.001884, largest 7.2246–7.2404, condition number 3,836–4,375.
+Blend.z correlation is .97852–.98054 with gf80.z and .96031–.96418 with v3.z; the measured
+CSLS.z versus gf80.z/v3.z correlations are .580–.602. Redundancy is clear; these features are
+not orthogonal. Full rank does not negate the deterministic within-query blend because query
+SDs differ and subsequent transforms/clipping are nonlinear. This is pre-spline row geometry,
+not a query-weighted model Hessian or causal explanation of OOF generalization.
+
+Actual replay output is `data/tmp/refactor_iter2_20261107/score_replay/`, superseding the earlier
+planned MAIN path. Eight receipts have rr_exact=true: all five full components and route-free
+base/gate_add/v3_add. Each binds 1,371,319 rows, five theta files, identical shortlist/query/fold
+hashes and exact original individual OOF RR before publishing candidate s/sc arrays. Route-free
+v3_swap/CSLS and the actual equal-score ensembles remain pending at this entry.
+
+WS8 fingerprint decay/dropout default-off core passed implementation review and 36 CPU tests;
+actual four-variant GPU qualification 18401 is queued. These are compatibility/implementation
+checks, not ranking efficacy. Parent and cache provenance limits are unchanged.
+
+
+## Weight-first checkpoint reading, 2026-11-07
+
+ID/status: `weight-reading-20261107`, completed static diagnosis; no model execution,
+training, weight edit, new ranking score or adoption. User requested direct weight reading,
+independent red team, sub-review and a report; code-based semantic checks were separated
+from the main reading. Protocol: `docs/history/weight-reading-protocol-2026-11-07.md`;
+pre-unblinding predictions: `docs/history/weight-reading-predictions-2026-11-07.md`.
+
+Targets: research inverse `runs/inverse/v3_mined8x/best.pt` (EMA6156, SHA256
+`7073e34b02752e7879197e69b5ceb42f781b1afd2fb8af49e65b5d6231a611f9`),
+submitted incumbent `runs/inverse/v3_frag/best.pt` (EMA5130,
+`844936b437742a5db9aa3fc191ade000964e5b0de919f25af34a3d274da803f7`),
+`runs/forward/v2/best.pt` (EMA5180,
+`e8a7d6f43cea866c33f735410274ab9a4eeb45ce1d763ea49ad31e02c0171a74`),
+and five-fold `data/models/readout_fwd_v2_g.pt`
+(`5c4078a7f3bb976f5a50e01949706ab6823e2aed56fb6ba678901efae5badec5`).
+Supplementary exploratory reading covered all15 W1 stage1/guided-stage1/stage2
+LightGBM text files (600trees/fold); hashes and explicit feature-family rules retained.
+No common initializer is bound by the inverse metadata, so numerical comparisons are
+checkpoint endpoint differences, not measured training updates.
+
+Observation:665 saved tensors inventoried; all floating coordinates finite. Repeated
+inverse frequency index30 has analytic period1.00113Da, holding8.03%/9.65%/9.50%
+of peak/loss/precursor Fourier-map weight energy. The fragment-code map's first four
+singular directions hold93.66% energy; reserved zero rows31–40 are unreachable
+three-cut codes in the selected two-cut recipe. Annotation69 holds21.04% raw matrix
+weight energy but represents signed error/10ppm, requiring a units correction.
+Forward item-output mean-row energy44.68%; centered participation rank13.673 versus
+raw4.394. Across-fragment normalization makes this shared direction potentially useful
+fragment propensity, not a removable gauge. Forward formula-map halves are
+log1p(count)/presence: the initial fragment/complement hypothesis was falsified.
+Readout final-score vectors put96.40–98.62% energy along the middle matrix's leading
+left singular vector; input2 (candidate-relative peak-density deficit) has the largest
+first-map column norm in all5folds. Readout aliases receive54.53% of stage2 training
+split gain; this is not causal importance. Domain calibration defaults correspond to
+excluded low-resolution/unknown domains, not demonstrated competition failures.
+
+Interpretation/decision: specific candidate-list/calibration/fragment-propensity tests
+are motivated; no behavioral bottleneck, failed molecule class, causal importance,
+new generalization claim or justified surgical edit is established. No model change
+adopted. Independent weight-only and staged-source semantic red teams completed;
+fresh final sub-review and presentation checks are recorded in the final report.
+
+Artifacts/code: `reports/weight-reading-2026-11-07.html`, portable evidence JSON and
+standalone SVGs alongside it; `scripts/weight_reading{,_controls,_trees}.py` and
+`scripts/render_weight_reading.py`; full static data in
+`data/tmp/weight_reading_20261107/`. Static small-matrix CPU artifact algebra used
+2threads, no GPU or model forward pass. Checkpoint/script/tree hashes, independent
+float32/float64 rank agreement, report links/anchors and JavaScript syntax passed.
+Other in-progress workspace changes were preserved.
+
+
+**User-requested extension, same date.** Added a dark report and read the complete
+Goodfire essay `https://already-clean.goodfire.com/` (downloaded text/appendix/figure
+captions27,084words; source SHA256 recorded in the portable report evidence).
+Existing TensorBoard events and within-run best/final EMA endpoints were examined
+only after the original weight-first predictions; no new model execution or training.
+`weight_reading_training.py` retains all scalar trajectories, event/config hashes,
+raw/EMA distinction, selected steps and duplicate audit (one event file/run, no
+repeated scalar steps). `weight_reading_endpoints.py` checks equal saved configs and
+baseline-specific EMA tensor order/count/shape before comparing hashed endpoints.
+
+Forward v2 online train NLL improves .601670@5100→.556529@6300 while EMA validation
+LL falls −1.373019@5180→−1.388463@6364. This is a late density-objective overfitting
+signal with selection/sampling uncertainty; it is not proof of exact-example
+memorization or poorer ranking. Raw validation LL is a noisy plateau: its favorable
+maximum−1.388943@5032 is above final−1.402040, but raw at EMA selection5180 is
+−1.406531, below final. Do not present maximum-to-final raw decline as independent
+proof of a sustained raw trend. No forward ranking scalar trajectory is saved.
+
+Inverse v3_frag raw joint validation MRR improves .747185@5130→.755293@7182 while
+EMA joint changes .760536→.758232. Its last raw cross interval falls .766205@6156→
+.763181@7182 alongside improving train cross CE (.151311@6100→.123910@7100), a
+localized late-head effect. Mined8x EMA hard joint falls .691899@6156→.686522@7182;
+raw hard joint changes .684609→.684074, and raw hard cross improves .691709→.695909.
+A blanket inverse-ranking-overfit verdict is unsupported. These historical isomer
+validation MRRs use untruncated midrank RR averaged over spectra, not expected-tie
+RR@25 or deployment MRR. Scalar logs do not preserve per-query uncertainty/population
+sizes or independently establish the old producer's exact source bytes.
+
+Best/final EMA parameter drift is distributed (forward graph10.59%, other heads11.02%,
+conditions4.37% relative Frobenius drift); it does not identify the cause of the dev
+likelihood change. Each run retains only best.pt and last.pt, with no dense checkpoint
+sequence or native-neuron response history inspected. Recursive generalization is
+therefore unestablished; the report distinguishes testable candidate mechanisms from
+observed developmental branching. First fresh sub-review found no material defect in
+the original static pass; expanded content receives a focused follow-up review.
+
+
+**Final review/validation.** Fresh independent sub-review reproduced key weight
+calculations and independently decoded saved event trajectories; no material
+quantitative or semantic defect found. Its minor scalar-completeness finding was
+accepted by removing tag filtering: all36/36,72/72,41/41 scalar tags and their points
+are now retained, including gradient/noise/logit/measurement diagnostics. Main quoted
+numbers are unchanged. All six analysis/render script hashes match receipts.
+The dark report was checked in a real background browser:665 tensor entries,5SVGs,
+filtering and lazy numeric expansion work; source/target/link/anchor and JavaScript
+checks passed. Remaining limits are no native-neuron activation history, no causal
+intervention or new outer-ranking test, and incomplete historical producer binding.
+
+
+### November 7, Iteration 2: completed matched C3, compact matrix and score ensembles
+
+**Restored-readout matched bootstrap is complete.** The final `stage2_readout_report.json`
+and `iteration2_conditional_report.json` under `data/tmp/refactor_20261106/chimera_stage2/`
+bind all eight MAIN fits, both original references and both failed calibration reports.
+The following is restored treatment minus restored control, with paired 2,000-draw 90% CIs,
+original five folds/weights, expected-tie RR@25 and 78/22 NP clearing across all 2,749 queries.
+
+| readout | restored/full, matched | restored/route-free, matched |
+|---|---:|---:|
+| headline | +0.015408 [+0.008081, +0.023865] | +0.012996 [+0.004087, +0.022753] |
+| LB mix | +0.006109 [+0.000649, +0.011965] | +0.005255 [-0.001042, +0.011645] |
+| np/C1 | -0.007625 [-0.033552, +0.017167] | -0.022167 [-0.048477, -0.002440] |
+| np/C2 | -0.001210 [-0.007214, +0.006256] | -0.007687 [-0.016872, -0.001668] |
+| np/C3 | -0.003322 [-0.023422, +0.017387] | -0.018104 [-0.043280, +0.005048] |
+| pub/C1 | -0.004240 [-0.009867, -0.000415] | -0.002066 [-0.014401, +0.009963] |
+| pub/C2 | -0.001741 [-0.007545, +0.003946] | +0.001437 [-0.004912, +0.008325] |
+| pub/C3 | +0.071819 [+0.046514, +0.098679] | +0.069700 [+0.038051, +0.103363] |
+
+The restored full interval is positive for headline and LB; the route-free headline interval is
+positive while LB spans zero. The final report confirms the earlier original-reference tables
+and no-readout result; it does not turn this into a pure generator effect. Generation targets
+known C3 queries, the policy was chosen on an overlapping reach screen, seed/pool/ranker
+construction is not fully nested, and matched readout controls do not remove new-only neural-
+producer drift. Both f9 failures remain failures under the explicit continuation waiver.
+All intervals condition on selected fitted arms; no deployable class router/all-query policy
+or fresh independent outer holdout is tested.
+
+Restored weighted headline contributions separate recovered support from other changes:
+
+| cohort | n | full contribution | route-free contribution |
+|---|---:|---:|---:|
+| C3_newly_reached | 263 | +0.017853131 | +0.020209549 |
+| C3_old_truth_present | 635 | -0.000723614 | -0.005739936 |
+| C3_still_absent | 248 | +0.000000000 | +0.000000000 |
+
+The new-support cohort includes 200 zero-headline-weight e180 queries and only 63 positive-
+weight np/pub queries; its raw unweighted MRR/rescue count is not a leaderboard readout. Old-
+truth-present C3 contributes negative headline points in both protocols. Changes outside C3
+also occur through refitting. Saved per-query/cohort accounting is descriptive, not a causal
+partition of chemistry versus scorer/refit effects. Heads/preparation/eight fit timers above
+remain charged; this final bootstrap report does not introduce another model fit.
+
+**All ten compact/ridge fits are complete.** The remaining four arms are below versus the
+mandatory frozen reference at default ridge. The second table compares each to its same-ridge
+no-extra control, isolating the fitted feature-recipe contrast within that ridge.
+
+| readout | compact/full/.001 | compact/route-free/.001 | compact/full/.003 | compact/route-free/.003 |
+|---|---:|---:|---:|---:|
+| headline | +0.002010 [-0.004952, +0.008564] | +0.006470 [-0.001702, +0.014168] | -0.001517 [-0.012318, +0.009298] | +0.004934 [-0.002905, +0.012283] |
+| LB mix | +0.003481 [-0.005487, +0.011957] | +0.008804 [-0.000213, +0.016933] | +0.003245 [-0.008862, +0.016799] | +0.008445 [-0.000394, +0.016691] |
+| np/C1 | +0.020349 [+0.003327, +0.044184] | +0.011467 [+0.002744, +0.021429] | +0.023692 [+0.004636, +0.048190] | +0.011583 [+0.002750, +0.021505] |
+| np/C2 | +0.019207 [+0.006123, +0.037590] | +0.029802 [+0.004401, +0.067355] | +0.019066 [+0.001993, +0.041456] | +0.032470 [+0.007219, +0.070001] |
+| np/C3 | -0.011166 [-0.023129, +0.000819] | -0.017121 [-0.043038, +0.005336] | -0.036923 [-0.075893, -0.005174] | -0.017246 [-0.043185, +0.005237] |
+| pub/C1 | -0.006500 [-0.025663, +0.011413] | +0.020873 [+0.010711, +0.032121] | -0.010610 [-0.031745, +0.008939] | +0.014223 [+0.002008, +0.027454] |
+| pub/C2 | +0.003549 [-0.011218, +0.016518] | +0.008473 [-0.005858, +0.021971] | +0.007647 [-0.011683, +0.028958] | +0.010459 [-0.003970, +0.024258] |
+| pub/C3 | +0.002493 [-0.002550, +0.008028] | +0.008673 [-0.005359, +0.024414] | -0.003604 [-0.009850, +0.002549] | +0.000921 [-0.010909, +0.012816] |
+
+Same-ridge compact minus no-extra control:
+
+| readout | compact/full/.001 | compact/route-free/.001 | compact/full/.003 | compact/route-free/.003 |
+|---|---:|---:|---:|---:|
+| headline | +0.002414 [-0.005359, +0.009753] | +0.001358 [-0.006862, +0.009175] | +0.002094 [-0.007567, +0.012810] | +0.003740 [-0.003590, +0.010564] |
+| LB mix | +0.001189 [-0.008214, +0.009815] | +0.000962 [-0.007748, +0.009381] | +0.000237 [-0.012192, +0.014094] | +0.002669 [-0.006178, +0.010747] |
+| np/C1 | +0.016224 [+0.002700, +0.036247] | +0.002706 [+0.000000, +0.006494] | +0.017233 [+0.001127, +0.037987] | +0.002058 [+0.000116, +0.005275] |
+| np/C2 | +0.006239 [-0.002548, +0.018830] | +0.007829 [-0.003816, +0.023086] | +0.004679 [-0.007303, +0.018610] | +0.004127 [-0.009014, +0.020434] |
+| np/C3 | -0.000746 [-0.019802, +0.018969] | -0.016427 [-0.041372, +0.004414] | -0.003548 [-0.016886, +0.008580] | +0.003524 [-0.008326, +0.014790] |
+| pub/C1 | +0.000342 [-0.011063, +0.010955] | +0.012027 [+0.004087, +0.021085] | +0.006628 [-0.003461, +0.016093] | +0.004138 [-0.000771, +0.009801] |
+| pub/C2 | -0.002958 [-0.018160, +0.010792] | -0.001964 [-0.016807, +0.011756] | -0.006210 [-0.025877, +0.015709] | +0.001064 [-0.013618, +0.014409] |
+| pub/C3 | +0.009558 [+0.002008, +0.018321] | +0.013238 [-0.000966, +0.029272] | +0.013358 [+0.002658, +0.025968] | +0.008952 [-0.003348, +0.021255] |
+
+Every same-ridge headline/LB interval spans zero. The compact recipe therefore has no resolved
+increment over these stronger-ridge controls; the route-free .001 baseline gain cannot be
+credited to compact features. Positive or negative cell contrasts do not establish a global
+collinearity cause. The measured geometry and old-coordinate attribution above limit that
+hypothesis; numerical convergence is not evidence of generalization.
+
+Commands remain `casmi.studies.compact_poe fit --out data/tmp/refactor_20261106 --arm compact`
+with protocol/ridge per tag; actual child argv in each `_attempts.jsonl` uses `poe --resume
+--smooth .03 --ridge ... --extra compact_ortho_extra.parquet` and six route-prefix drops for
+route-free. Added completed PoE-subprocess timers, excluding paired readout/binding/queue cost:
+
+| tag | PoE subprocess s |
+|---|---:|
+| compact_full_r0.001 | 165.356795 |
+| compact_route_free_r0.001 | 127.269363 |
+| compact_full_r0.003 | 133.957441 |
+| compact_route_free_r0.003 | 99.677007 |
+
+All 50 folds converged, max reported gradient 1.61e-08.
+The ten recorded PoE-subprocess portions sum 1628.264748 s; this is neither end-to-end wall
+nor total experiment cost. No compact recipe is promoted from this controlled matrix.
+
+**The equal candidate-score ensembles are measured.** Actual directory is
+`data/tmp/refactor_iter2_20261107/score_replay/`, not the earlier planned MAIN path. All ten
+individual replays pass exact saved-OOF RR equality before publication. Each protocol blends
+base/gate_add/v3_add/v3_swap/csls_scaled candidate as-is and cleared scores at .2 each, then
+reranks and applies clearing; it never averages reciprocal ranks. Original fold bindings and
+all 1,371,319 rows are retained. `ensemble_{full,route_free}.json` reports:
+
+| readout | equal-score/full | equal-score/route-free |
+|---|---:|---:|
+| headline | +0.005928 [+0.001377, +0.010757] | +0.010027 [+0.004924, +0.015332] |
+| LB mix | +0.006713 [+0.000771, +0.012981] | +0.010084 [+0.003917, +0.016479] |
+| np/C1 | +0.016183 [+0.002750, +0.035433] | +0.005538 [+0.000931, +0.011969] |
+| np/C2 | +0.009727 [-0.002073, +0.024869] | +0.010638 [-0.001646, +0.026984] |
+| np/C3 | +0.003141 [-0.001790, +0.009737] | +0.004353 [-0.002756, +0.011146] |
+| pub/C1 | +0.000640 [-0.008431, +0.009230] | +0.007328 [+0.002482, +0.013275] |
+| pub/C2 | +0.007043 [-0.003121, +0.016649] | +0.011329 [+0.000743, +0.021825] |
+| pub/C3 | +0.003699 [+0.000242, +0.007619] | +0.013402 [+0.004927, +0.023163] |
+
+The full headline/LB points are .600547474/.675450806 and route-free .563635241/.657880310.
+Both paired headline/LB intervals are positive. This supports retaining the specified equal-
+score ensemble as a research candidate, with selection-conditional intervals and inherited
+pool/provenance limits; it does not establish a deployed pipeline or validate reusing a
+full-protocol recipe as route-free. No weight search or post-hoc component pruning is implied.
+Replay/ensemble JSONs have no complete fresh-fit or total end-to-end runtime field, so no such
+cost or speedup is asserted; the original component fit costs remain separately recorded.
+
+**Cohort admission and implementation scope.** Corrected probe admission 18383 is complete:
+`data/tmp/refactor_20261106/sigreg_probe_v2/{plan,cohort_admission}.json` binds the original
+isomer-evaluation spectrum IDs exactly (SHA256
+5c5a4ed695fcd586f7beb7ba6fbf3182bfeed9f12c4570e27f1a2490bf96e640), with 263,236 training
+owners/509,527 selected examples and 1,914,339 eligible spectra. Identity-equivalent decoy
+removal excludes 882 rows; resulting usable validation is 880 owners/2,981 spectra, 86,776
+candidate pairs, six queries without decoys and 2,691 mismatch pairs. The admission asserts
+all validation/mismatch molecules usable. These are checked eligibility changes, not evidence
+of improved ranking or an unchanged final evaluation population.
+
+The v4 A–D owner cohort differs: complete positive-plus-three usable identity-safe hard groups
+retain 260,552 of 263,236 eligible owners, excluding 2,684 without three rivals. All A–D share
+that restricted NLL cohort; restriction is not unique to D or a budget-induced owner drop.
+The proposed two owner-passes use this 260,552-owner population and remain unfrozen until packing/
+cost qualification. Current roster/exclusions still do not establish legacy parent blindness.
+Five trainer compile calls now explicitly request fullgraph=True; eight trainer CPU tests
+passed, while actual v4 GPU training qualification remains pending at this entry.
+
+The gate diagnostic's measured within-formula correlation near .75 is not a 25% causal variance
+attribution. If Pearson, squared correlation .5625 describes a linear projection; rank
+correlation does not supply a variance decomposition. Candidate-dependent gate distortion
+remains a hypothesis distinguished by the measured recipe contrasts, not that arithmetic.
+
+
+**Completed CUDA and spectrum-cache prerequisites; effectiveness still pending.** Read-only
+queue receipts show 18383, 18401 and 18403 succeeded. Job 18401 ran
+`uv run pytest -q tests/test_inverse_fp_regularization.py tests/test_sigreg_infonce.py -m gpu`
+inside the declared 28G/no-swap scope: four GPU tests passed, 36 deselected, in 62.06 s
+(attempt 14695). The two test families each cover FP and GraphTower paths: compiled BF16,
+captured sparse-dropout/FP-AdamW behavior and actual raw-API/SIGReg CUDA-graph RNG replay.
+This qualifies the tested execution/default-off contracts, not four trained models or ranking
+effectiveness. Job 18403 ran `casmi.studies.sigreg_infonce_probe extract-spec --workers 4 --out
+data/tmp/refactor_20261106/sigreg_probe_v2 --session-minutes 11`, 501 batches. Receipt
+`sigreg_probe_v2/spec_features.json` is complete: 512,508 rows by 384 raw projection-input
+features, native BF16 encoder values exactly stored as float32, extraction timer 33.888278 s,
+SHA256 1ee70c7c69bc2223546b0c80d6db8f0ab02ceb018649cf77345002190bf56640. This clock is cache
+extraction, not a complete four-condition training/evaluation budget. Molecule raw-feature
+extraction, head adaptation and val/held-hard/mismatch effectiveness are not completed by these
+receipts. No capacity-recovery or regularization-efficacy claim follows.
+
+**Serving integration is separate from scientific selection.**
+`data/tmp/poe_release_20261107/integration_status.json` binds the new Stage-2 runtime/exporter
+`casmi.poe`, gate-free density cache in forward prediction, streamed five-head forward readout,
+optional guided/PoE versus LightGBM submit backend and explicit builder/kernel assets.
+Pure integration checks passed 177 tests/three GPU tests deselected in 4.78 s; Ruff/diffcheck
+and independent review passed after concrete API/asset/preflight/producer-registry repairs.
+CUDA readout/peak qualifications 18458/18459 and replay-gated full/route-free baseline exports
+18460/18461 are queued at default priority, <=15 min. No completed export, label-free end-to-end
+candidate-admission check, serving-ensemble/full-chain validation, Kaggle upload or submission
+is claimed. This engineering implementation does not automatically promote any research recipe.
+
+**V4 static capacity certificate improved; packing/GPU cost remains pending.**
+`data/tmp/forward_v4_20261107/atomic_budget_inventory_v2.json` binds Gaussian-observed recipe v2
+and all eligible acquisitions, not just epoch0. It certifies conservative upper bounds of
+7,113,120 edges and 646,340 bins beneath the declared 16M-edge capacity (2.223900 s, no neural
+execution/Gaussian probability buffers). This supersedes the earlier failed 2M-cap resource
+assumption without dropping owners; it does not prove GPU memory or end-to-end step cost.
+Full roster packing job 18463 is queued. Native compiled training/evaluation/resume qualification
+and an actual exposure/cost conversion must still precede frozen A–D effectiveness runs.
+
+Remaining measured-versus-pending boundary: the fresh one-site source still has reach M0
+62/156 versus M0+M1 66/156, but no completed fresh-policy MRR; exact-core/source-aware reuse
+and novel-candidate scoring precede that comparison. The frozen-control-theta/stats diagnostic
+is implemented separately, with no completed result consumed here; until then pooled-refit
+and fixed-ranker pool/context increments are not empirically separated. Current known-C3
+routing, scorer parity failures and historical selection dependencies remain even afterward.
+
+
+### November 7, Iteration 2: fixed-ranker diagnostics and serving parity qualified
+
+**Four MAIN fixed-control-ranker reports are complete.** Each report freezes the literal
+already-fitted matched control fold theta and control-only training statistics before scoring
+the expanded pool/context. All four pass exact original control OOF RR replay and unchanged
+non-C3 raw rows/features/RR. This removes the *additional* pool refit, not historical control
+fitting, new-only producer drift, readout-context changes or known-C3 policy selection.
+`frozen_increment` is frozen expanded pool minus its control; `refit_minus_frozen` is the
+already-completed refitted treatment minus that frozen expanded-pool score. Headline/LB
+points add to the previously reported matched increment; their CIs must not be added.
+
+| MAIN policy/protocol | frozen increment headline | frozen increment LB | refit-minus-frozen headline | refit-minus-frozen LB | helper s |
+|---|---:|---:|---:|---:|---:|
+| no readout/full | -0.002112 [-0.013352, +0.008427] | -0.001029 [-0.006503, +0.004104] | +0.014325 [+0.005382, +0.023997] | +0.005371 [+0.000198, +0.010583] | 15.905508 |
+| no readout/route-free | +0.005563 [-0.001531, +0.012962] | +0.002710 [-0.000746, +0.006313] | -0.006279 [-0.014015, +0.000304] | -0.009553 [-0.019622, -0.000876] | 15.070497 |
+| restored/full | +0.002810 [-0.009383, +0.014600] | +0.001369 [-0.004570, +0.007111] | +0.012598 [+0.002380, +0.023580] | +0.004740 [-0.001824, +0.011148] | 17.426906 |
+| restored/route-free | +0.011775 [+0.003426, +0.020706] | +0.005735 [+0.001669, +0.010085] | +0.001221 [-0.002706, +0.005168] | -0.000480 [-0.005208, +0.004264] | 16.877941 |
+
+Source is `data/tmp/refactor_20261106/chimera_stage2/frozen_control/{frozen_full,
+frozen_route_free,frozen_readout_full,frozen_readout_route_free}.json`, each retaining all
+six cell CIs, original-reference comparisons, cohorts, exact control/statistics bindings and
+per-query/new-truth outputs. Timers cover this helper, not original fits or NN scoring.
+
+Full fixed-ranker headline/LB intervals span zero under both readout policies; the full
+refit-minus-frozen headline intervals are positive. This changes the interpretation of the
+full refitted gain: the admitted pool under the literal control ranker is not itself a resolved
+positive effect. Restored route-free has positive frozen headline/LB intervals, while its
+additional-refit intervals span zero. These are measured recipe/context contrasts, not an
+isolated causal decomposition of generator chemistry, scorer error or transferable refitting.
+No general rule that refitting helps or harms follows from these four cases.
+
+**Fresh policy reports completed; direct policy comparison still queued.** Jobs 18431/18433
+finished M0+M1 restored treatments: original-reference full headline +.013085 [.006933,.019862],
+LB+.006294 [.000985,.011863]; route-free headline+.007127 [-.001580,.015903],
+LB+.002514 [-.003125,.007959]. Actual fit/readout wrapper times are 444.282569/381.183947 s.
+All four source-aware fresh readout/report jobs 18476–18479 have now succeeded. The table uses
+treatment minus its matched control, not M0+M1 minus M0:
+
+| fresh policy/readout | protocol | matched headline | matched LB |
+|---|---|---:|---:|
+| m0_299/no_readout | full | +0.011706 [+0.005733, +0.017852] | +0.004094 [+0.000289, +0.007794] |
+| m0_299/no_readout | route_free | -0.000151 [-0.010109, +0.009761] | -0.005928 [-0.017014, +0.003259] |
+| m0_299/restored | full | +0.015334 [+0.007913, +0.023720] | +0.006069 [+0.000597, +0.011861] |
+| m0_299/restored | route_free | +0.012784 [+0.003808, +0.022614] | +0.005226 [-0.001010, +0.011599] |
+| m01_299/no_readout | full | +0.012033 [+0.006655, +0.017605] | +0.004250 [+0.000201, +0.008396] |
+| m01_299/no_readout | route_free | -0.001903 [-0.012424, +0.008335] | -0.006676 [-0.017767, +0.002771] |
+| m01_299/restored | full | +0.012568 [+0.006421, +0.019308] | +0.005965 [+0.000519, +0.011643] |
+| m01_299/restored | route_free | +0.006765 [-0.001877, +0.015566] | +0.002021 [-0.003566, +0.007445] |
+
+Evidence: `data/tmp/refactor_20261107/chimera_one_site/evaluation/{m0_299,m01_299}/
+{no_readout,restored}/stage2{_readout}_report.json` (the no-readout file is `stage2_report.json`).
+Each report includes all six cells and frozen-reference/control/treatment comparisons, and
+binds physical evidence to the actual fresh source/representatives. Current inverse parity is
+marked unavailable rather than established; forward f9 failures and the explicit mixed-
+producer waiver remain. Extra reach (M0 62/156 versus M0+M1 66/156), different representatives
+and budget displacement do not guarantee ranking gains. Direct paired M0+M1-minus-M0 reports
+18480/18481 remain queued at this read-only snapshot; do not interpret differences between
+these separately reported CIs as a paired policy test. Known-C3-only and historical selection
+limitations still apply.
+
+**Serving CUDA qualification and exact baseline exports passed.** Bound evidence:
+`data/tmp/poe_release_20261107/integration_status.json`, plus qualification/export submission
+journals and the full/route-free artifact directories. Status now records:
+
+| job/result | test/internal s | lease s | measured check |
+|---|---:|---:|---|
+| 18458 streamed readout CUDA | 13.42 | 15.893 | 1 GPU test; BF16 per-head max abs 5.149841e-6; mean-ensemble max abs 6.198883e-6 |
+| 18459 graph/local peak CUDA | 36.70 | 40.494 | 2 GPU tests; both architectures qualified |
+| 18460 full baseline export | — | 16.791 | exact all-five-fold as-is/cleared scores and OOF RR |
+| 18461 route-free baseline export | — | 14.543 | exact all-five-fold as-is/cleared scores and OOF RR |
+
+Both exports cover 1,371,319 rows/2,749 queries. These exact replay-gated baseline exports do
+not prove the near-tolerance GPU head computations are bitwise equal or automatically select
+a new research recipe. Concrete staging with bound upstream models, label-free end-to-end
+candidate admission and full-chain/serving-ensemble accuracy remain pending. Status explicitly
+records no Kaggle upload or submission.
+
+**Both raw-feature caches complete; objective quality remains unmeasured.** Molecule cache
+18404 now has `sigreg_probe_v2/mol_features.json` complete: 475 batches, 1,889,571 by 256 raw
+projection inputs, internal extraction 122.019532 s, SHA256
+4e4b09868a3efd93583516cc930c22811d9d22ad510a8091667937223d222c6c. Lease wall was 128.693 s.
+For cost scope, admission 18383 wall 11.395 s, CUDA 18401 wall 66.293 s versus test 62.06 s, and
+spectrum 18403 wall 38.394 s versus internal 33.888278 s. These setup/qualification costs are
+charged separately from any future head adaptation. WS9 budget 18482 and loss-mass audit 18483
+are queued; no four-condition effectiveness result, mismatch win-rate correction or semantic
+capacity recovery is claimed.
+
+**V4 packing failed a concrete index contract, not a demonstrated OOM.** Job 18463 failed
+exit 1 after committing 164/3,438 logical batches. The stack reaches v4_data.grid_distribution:
+`np.add.at(weights, np.searchsorted(bins,target_cells), target_mass)`, then index 1944 exceeds
+array size 1944. The endpoint/zero-measure Gaussian support case is being corrected in a new
+version with pure-math fixtures; no frozen old failure is erased. Durable evidence:
+`data/tmp/forward_v4_20261107_gaussian_v2_parallel/{packing_audit,parallel_packing_sessions}.json`
+and attempt 14722 stderr. Worker-session wall 47.818828 s differs from lease 52.94 s. Cgroup peak
+reached its 28 GiB limit, but the observed exception is IndexError; that peak alone does not
+establish an OOM. Per-worker summed RSS is not physical aggregate RAM. The static bound did
+not validate this bin-index mapping or establish runtime memory/step cost. Qualification 6A 18475
+was held before any attempt pending the versioned repair. No trained-objective negative result
+or GPU quality run follows from this failed packing attempt.
+
+**Sequencing retained.** The requested joint follow-up from the weight-reading documents
+begins only after Kaggle submission. This entry records that ordering; no such follow-up
+analysis/work has begun and no submission is claimed here.
+
+
+### November 7, Iteration 2: fresh-policy decision and WS9 pre-update correction
+
+Direct policy comparisons 18480/18481 are complete. These are actual M0+M1 minus fresh M0
+endpoints at the same 299 budget, with original folds/weights and 2,000-draw paired 90% CIs:
+
+| readout policy | protocol | M0+M1-minus-M0 headline | M0+M1-minus-M0 LB |
+|---|---|---:|---:|
+| no_readout | full | +0.000326 [-0.001971, +0.002823] | +0.000156 [-0.001681, +0.002383] |
+| no_readout | route_free | -0.001752 [-0.003785, +0.000129] | -0.000748 [-0.002536, +0.001016] |
+| restored | full | -0.002766 [-0.006296, +0.000658] | -0.000103 [-0.002413, +0.002379] |
+| restored | route_free | -0.006018 [-0.010663, -0.001708] | -0.003204 [-0.007098, +0.000374] |
+
+Artifacts: `data/tmp/refactor_20261107/chimera_one_site/evaluation/comparison_{no_readout,
+restored}.json`, including all six cell intervals, whole-C3/weighted-cohort and endpoint bindings.
+The tested M0+M1 policy is not promoted: it adds absent-pub reach 62→66 but does not resolve a
+positive ranking increment; restored route-free headline declines. This is not evidence that
+ring-walk chemistry is universally harmful. Admission budget/representative changes, new-only
+producer drift, selected known-C3 scope and historical pool/refit dependencies remain part of
+the contrast. M0+M1 is not a strict candidate superset.
+
+**Loss audit revises the negative-count story.** Bound report
+`data/tmp/refactor_20261106/sigreg_probe_loss_audit.json` and its separate exact-logit payload
+use the first four complete 256-row batches from the fixed epoch0 probe stream with original
+checkpoint heads; no optimizer/update, with actual CUDA-graph capture. Means are:
+
+| logit-probability statistic | raw | alpha1/top32 corrected |
+|---|---:|---:|
+| positive, total mass | 0.745868 | 0.713415 |
+| owned same-formula, total mass | 0.228795 | 0.257945 |
+| other-owner same-formula, total mass | 0.003488 | 0.003198 |
+| different-formula, total mass | 0.021850 | 0.025442 |
+| owned fraction of negative mass | 0.901143 | 0.900482 |
+| same-formula fraction of negative mass | 0.914610 | 0.911449 |
+| global CE | 0.446862 | 0.525567 |
+| owned-formula CE | 0.401536 | 0.471485 |
+
+Fraction rows are averages of per-row fractions, not ratios of the displayed mean masses.
+Mean negative counts are 14.863 owned, .929 other-owner/same-formula and 4,044.199 different-
+formula. Despite that count imbalance, owned slots receive 90.11% of raw negative probability
+mass and same-formula slots 91.46%; different formulas receive only 2.18% of total softmax mass.
+Thus the earlier 99.6%-negative-count argument does not establish coarse-formula domination,
+absence of isomer training or allocated semantic capacity. Global CE already contains owned
+rivals. These logit-gradient probability diagnostics are not parameter-gradient attribution,
+all-training-history averages or evidence that the proposed objectives improve quality.
+Global/owned audit CEs use identical all-counted-row weights; actual iso training averages
+only owned-discriminative rows, so their reduction conventions must not be conflated.
+The audit took 10.340815 s internally.
+
+**A matched head-probe budget was frozen, then its pre-update diagnostic failed.** Functional/
+timing admission 18482 passed: 35.088139 s internal/39.893 s lease, four finite captured arms,
+with fresh SIGReg replay RNG. Quality exposure is two complete epochs, 3,984 updates/arm,
+15,936 total, batch 256/lr1e-4, four prescribed cumulative arms and 11-minute sessions; no
+validation-based arm/checkpoint selection. This is head adaptation on fixed 384/256 inputs,
+not graph-encoder retraining or demonstrated entropy recovery. Timing estimates are not
+completed quality-run costs.
+
+Quality 18486 failed before optimizer updates/retained weights after 21.592 s: the diagnostic
+called retain_graph=True on a compiled graph with donated buffers. The reviewed correction
+uses fresh compiled forwards per component with identical restored RNG, retain_graph=False
+and outer RNG restoration, preserving objective/order/extractor/exposure. Seven CPU tests
+passed; source a244 replaces the archived 4c71 diagnostic source. Original freeze is preserved;
+`sigreg_probe_v2/quality_exposure_freeze_v2.json` records this pre-update amendment. GPU fix
+qualification 18495 and dependent quality 18496 are queued; no objective-effectiveness result
+exists. Failure is charged as implementation work, not a negative learning result.
+
+V4 endpoint-index geometry repair (shared v4_data 13220c76/packing b268e223) passed 19 reviewed
+pure-math tests without changing the physical Gaussian P/Q law. New clean-prefix packing
+18487 is running in gaussian_v3_parallel at 8M-edge/1M-bin caps, four workers/12-minute sessions;
+the dated snapshot is 725/3,438 batches at 335 s, not completion or GPU-quality evidence.
+A new versioned 6A protocol archives the old study: old 18475 was cancelled before any attempt;
+18488 protocol freeze and18489 first 64-way shard are queued. Packing/cost/exposure and model
+quality remain distinct obligations.
+
+Release rehearsal helper `casmi/rehearsal.py` (6007) passed independent review/192 pure tests.
+Pristine-base 18491, clone 18492 and first all 400-query preparation 18494 are queued under the
+bound candidate recipe; actual CSV/upload/submission is not complete. Production recipe and
+integration status remain in `data/tmp/poe_release_20261107/`. The requested joint weight-
+reading follow-up remains sequenced after confirmed Kaggle submission; this is an ordering
+record only, not a new analysis or execution of that follow-up.
+
+## 2026-11-08: P6 LB regression diagnosed; Stage-2 repairs; served-row panel selects A3 LightGBM (completed, not submitted)
+
+**Miss.** P6 (A3 base + `poe_v2` PoE) scored public 0.408 against W1 0.484; the posterior judge had predicted
+P6 - W1 +.016 [-.006, +.040] and, given the result, still predicts .457 (structural misfit, not noise; paired SE
+~.02-.025). Diagnosis (`data/tmp/lb_diag_20261108/diagnosis.md`): P6 learned simulation regeneration density.
+np/pub truths are regenerated by many guided routes (27-36% of truths >= 5 routes vs 2-4% of decoys; e180, the
+realistic-coverage pool: 8% vs 1%), and the headline weights (C3 .39, e180 0) reward a large DB-membership
+intercept (in_pubchem -3.36) plus route terms. The judge's components inherit this bias (P6 - W1: C3 +.102, C2 +.028,
+U/e180 -.076 at ~5% weight) and its 14 calibration LBs never varied along this direction.
+
+**Repairs** (`casmi.studies.poe` options `--train-mix lb --e180 --clear members --dppm --dbgap --extra`; outputs
+`data/tmp/stage2_repair_20261108/`; LB-mix OOF vs A3 bag, 90% CI):
+full_lme_dppm +.018 [-.009, +.046]; dbgap adds nothing; route-free arms +.007 to +.011. Curated-DB membership
+(HMDB/ChEBI/LIPID MAPS/NPAtlas, `casmi.data.curated`) first read +.022, but NP clearing left the flags on cleared
+truths (real non-NP truths are 0.1-0.4% members); with the flags added to `rank.NP_DB` the gain vanishes
+(full_lme_dppm_ext2 +.0166). Every repair still loses C3 by .09-.27 (unweighted strata).
+
+**Served-row panel** (`scripts/lb_diag/stage2_panel.py`; local rehearsal of the P6 release on the 400 visible test
+molecules, whose truths are recovered from train; all combiners score the identical 200,000 shortlisted rows).
+Parity: P6 reproduces the Kaggle kernel's visible output (MRR .6896 vs .689, top-1 .544 vs .5425, guided-only
+top-1 30.8% vs 30.5%). Visible MRR / top-1 / guided-only-new top-1: A3 LightGBM s2 (`ranker_mined8x_g_s2_env`)
+.980 / .962 / 0.8%; rf_lme_dppm_ext2 .839 / .724 / 3.8%; full_lme_dppm .806 / .674 / 4.8%; P6 .690 / .544 / 30.8%;
+Stage-1 guided .991. Every visible truth has an exact library spectrum (lib_sim_max 1.0, always the query max): the
+set is an extreme-C1 regime, not an LB estimate. It shows the PoE family under-uses library similarity (weight
+reading: library family within-query SD 0.13 nats) and still promotes generated products, independent of the
+simulation's route bias.
+
+**Decision.** LB candidate: the P6 recipe with the A3 LightGBM Stage 2 (overlay `data/kaggle/casmi-a3-lgbm-20261108`,
+models byte-identical to the panel's; kernel admission verified locally). Not uploaded or submitted. PoE stays a
+research path until it (a) represents library evidence without query-relative clipping and (b) passes this
+served-row panel. The LB-mix judge must not be used to promote a model that changes reliance on provenance/route
+features; such models are out of its support.
+
+## 2026-11-08: DreaMS embeddings as PoE evidence (completed, negative)
+
+DreaMS (MassSpecGym checkpoint, re-implemented in PyTorch, BF16; FP32 matches the official export, cos >= 0.99996)
+embedded all 2.08M high-res spectra. Four Stage-2 columns from best same-polarity cosine over the eval analog
+index's library (268k structures; C1 query spectra masked, C2/C3 truth mol_id excluded per query): dre_self,
+dre_nbr (Tanimoto >= 0.7), dre_kern (Tanimoto-kernel mean), dre_ana (expected Tanimoto under a label-free softmax).
+PoE arm minus matched reference (`full_lme_dppm` recipe + `--extra`): all four LB-mix -0.0034 [-0.0107, +0.0031],
+e180/C2 +0.0032 [-0.0016, +0.0079]; transfer-only (kern + ana) -0.0051 [-0.0124, +0.0014]. dre_ana duplicates
+ana_max (Spearman 0.79) and ranks truths worse; in-fold loss gains (~0.025/fold) do not transfer. Not served (would
+need ~4 GB of library embeddings plus FP16 T4 inference). Untested follow-ups: DreaMS inside analog retrieval,
+positive mode only, the label-free SSL checkpoint. Outputs `data/tmp/dreams_20261108/`; scripts `scripts/dreams/`.
+
+## 2026-11-08: library-masked served-row panel (completed)
+
+The served-row panel above, with each visible truth's own spectra withheld from Stage 2
+(`scripts/lb_diag/stage2_panel.py mask`): truth rows lose library similarity/membership, and the analog search
+excludes the truth's structure (the eval's leave-one-out). Stage 1 and the shortlist are unchanged (still saw the
+library), and visible truths are training molecules, so absolute values stay optimistic; only comparisons count.
+Visible MRR / top-1 / guided-only-new top-1 (n 399): A3 LightGBM .931 / .887 / 2.8%; rf_lme_dppm_ext2
+.928 / .877 / 0.5%; full_lme_dppm .923 / .870 / 0.5%; ext2 identical to full; P6 .757 / .629 / 23.8%. Paired:
+A3 - rf +.0026 ± .0100, rf - full +.0051 ± .0032, A3 - P6 +.174 ± .015. The unmasked A3 lead (+.14) was the
+exact-library-match regime; with it removed, the repaired PoE is level with A3, and P6 still promotes guided-only
+structures. Outputs `data/tmp/lb_diag_20261108/panel_masked/`.
+
+## 2026-11-08: C3 de novo comparison: v13 vs edit generators vs DiffMS (completed)
+
+Oracle formula; hit = metric-key match; T = best Morgan Tanimoto. Panel A is novelty-capped (n 77; nearest allowed
+DB structure < .65), panel B is matched standard C3 (n 77). Hits @1000 A/B: edit_chim 23/25, edit_gen 16/32,
+v13 9/20 (v13@100: 1/10). v13 adds novel truths neither edit arm reaches (112, 573, 1429, 1459; 428). DiffMS-MSG
+@100 was capped to one 15-min GPU run: 15 ok queries, 5 hits, all truths in its MSG training set; 1000 draws gained
+nothing (n 10); formula validity .35 vs v13 .58; ~27 GPU-s/100 draws vs v13 21.8 GPU-s/query. DiffMS-CANOPUS 0
+hits. Decision: do not adopt DiffMS; add v13@1000 as an extra C3 candidate source next to edits, pending MRR@25
+under the common scorer. Report `data/tmp/denovo_compare_20261108/REPORT.md`; scripts `scripts/denovo_compare/`.
+
+## 2026-11-08: MRR-respecting PoE objectives (completed, negative vs softmax)
+
+Smooth-rank objectives replace the listwise softmax in `casmi.studies.poe` (`--rank-loss`; r = 1 + sum
+sigmoid((s_j - s_t)/tau), tau 1, L-BFGS warm-started from the softmax optimum), on the `abs` recipe (repaired
+full recipe + `--absolute`). LB mix vs A3: softmax `abs` +.0178; log r +.0071 [-.019, +.035]; 1 - 1/r +.0088
+[-.020, +.037]. Both gain on C1/C2 (1 - 1/r: pub/C2 +.049) and lose heavily on C3 (1 - 1/r pub/C3 -.115,
+np/C3 -.135 vs A3; softmax loses less): the expected behaviour of a bounded-rank surrogate, whose gradient vanishes
+for truths ranked far down, i.e. it gives up on hard queries. Not pursued; softmax remains the PoE objective.
+
+**Follow-up release.** `rf_lme_dppm_ext2` (LB-mix + e180 weights, clipped dppm, members NP clearing, no
+route/provenance features, curated flags) re-exported under the current runtime (`artifacts_current/`, scores
+identical to the bound original on both panels) and released as overlay `casmi-rf-poe-20261108`, kernel
+`marvintmb/casmi-rf-poe-run-20261108`, alongside the A3 LightGBM run.
+
+## 2026-11-08: same-formula list objective for the inverse model (planned; GPU estimate before training)
+
+The A3 inverse (`v3_mined8x`) is trained on in-batch retrieval plus a 16-slot cross softmax. Serving instead ranks
+about 450 same-formula candidates per query, 71–72 % of them generated near-isomers, with every spectrum
+conditioned as library "unknown". The timsTOF domain token is an enveda-180 identity: every timsTOF training
+spectrum is enveda-180, and library dropout never drops the domain. On npx, a frozen qtof swap gains +.069.
+
+The new `objective="lists"` (`casmi.inverse.lists`) fine-tunes from `v3_mined8x` (EMA, step 6156).
+- **Groups.** Each group is an anchor plus up to 3 training structures of its formula, up to 4 spectra between them.
+- **Shared list.** Each group shares one 24-molecule list: its own structures, then rivals.
+  - ANCE: 50 % of the rival slots, re-mined at steps 0 and 1500 by the current retrieval score.
+  - Generated same-formula near-isomers: 60 % of the rest.
+  - Database: the remainder (hard, mined same-formula, formula decoys and training classmates).
+- **Loss.** List CE of retrieval + cross, plus 0.5 CE of each part alone, plus 0.25 in-batch retrieval CE.
+- **Sampling.** Anchors are novelty-balanced (b = .5 over leave-one-out training-proximity bins).
+- **Domain dropout.** New `domain_dropout` = .1 drops library and domain jointly to "unknown". `serve_domain` is
+  set to "unknown" a priori, not selected on npx.
+- **Validation.** Selection is on `val_sf_mrr` (same-formula decoys of every kind) under serving conditioning.
+  The npx slice is logged as native / qtof / unknown domain, and the step-0 evaluation of `v3_mined8x` is the
+  paired baseline.
+- **Exclusions.** The negative-exclusion manifest is extended to the mined and generated tables:
+  `data/tmp/inv_sameformula_20261108/exclusions`.
+
+Estimated GPU-minutes:
+
+| Item | Estimate |
+|---|---|
+| Training, 3,000 steps in 3 chained ≤15-min jobs (about 13 train, 6 mining, 5 eval, 12 startup/compile) | ≤ 45 |
+| Scoring the full 41.5M-row guided pool for the readout and the Stage-1 check | ~20 |
+| Optional: `v3_mined8x` qtof-swap on the 23.3M same-formula rows | ~10 |
+| **Total** | **~75** |
+
+## 2026-11-08: weight-space reading of inverse, forward, readouts and PoE (completed analysis; one check pending)
+
+Frozen-weight readings and probes; no training. Full record [weight-space-2026-11-08.md](docs/history/weight-space-2026-11-08.md),
+report `reports/weight-space-2026-11-08.html`, outputs `data/tmp/weight_space_20261108/`, scripts `scripts/weight_space/`.
+
+* **PoE class prior.** `wh` (C3 .39) buys a global DB intercept (in_pubchem -3.36, guided -2.16). LB-mix refit:
+  in_pubchem -1.81, LB-mix OOF +.013 [+.003, +.024], e180/C2 .762 -> .841 (not independent: C2 upweighted). Code
+  drift ruled out (current code reproduces poe_v2 and the refit exactly). Routes read truth regeneration density
+  (median 3-7 vs 1); route-free is +.02 on e180/C2. abs_ppm scaled by a 136 ppm SD (unused in 0-10 ppm). NP
+  clearing leaks a truth marker through asymmetric provenance fields.
+* **Inverse domain shortcut.** All training timstof spectra are enveda-180; lib_dropout drops only the library, so
+  test conditioning (timstof + unknown) is an enveda-180 identity. Replacing the timstof row on held-out
+  enveda-np-examples (npx): W1 +.077 [.046, .107], A3 +.069 [.035, .103] within-formula sum MRR (not LB MRR@25).
+  Pending: e180 under test conditioning (mlq 18722/18723) and Stage-2 interaction; not a serving change yet.
+* **Forward domain row is the opposite**: replacing timstof on np costs -.027 [-.052, -.006] (qtof) to -.051
+  (never-trained); keep it. Forward library row for test spectra (enveda-np-examples) is at init (lib_dropout 0);
+  no alternative row is better; retrain with library dropout (pub analogue -.02 to -.03).
+* **Readouts** g and mined8x_g are the same function (swap -.001); all readout gain is within-formula.
+
+## 2026-11-08: A3 LightGBM release run and submission
+
+Kernel `marvintmb/casmi-a3-lgbm-run-20261108` v1 (overlay `casmi-a3-lgbm-20261108` on `casmi-poe-assets-20261107`,
+CASMI_FULL=1) completed in ~3.9 h. Visible-test MRR .9777 / top-1 .960 (n 400), matching the served-row panel's
+.9802 (n 399). Submitted as 58151191: **LB .455**, below the forecast (~.49, .46-.52), below W1 (.484) and above
+P6 (.408). A separate, undescribed submission 58154022 (not from this workstream) also scored .455. The offline
+judges ranked A3 above W1 (+.0134) and P6 above A3; the LB orders W1 > A3 > P6. Third consecutive overprediction:
+no offline or visible-test judge is trusted for promotion until the held-out served judge reproduces this order.
+
+Route-free PoE run `marvintmb/casmi-rf-poe-run-20261108` v1: visible MRR .8393 / top-1 .7275 (panel .8390);
+submitted 2026-11-09 (LB pending).
+
+## 2026-11-08: retrieval-augmented forward model rag_v1 (completed, negative: ties fwd-v2)
+
+A MARASON-style forward model: fwd-v2 conditioned on the measured spectra of the target's nearest library
+structure (`casmi.forward.reference`, `casmi.forward.rag`, assays `casmi.forward.rag_eval`). Matching is sparse.
+Fragment formulas use linear keys, and a hash join on u and u - delta gives the same and shifted channels with no
+dense matcher. Atoms are mapped through Weisfeiler-Lehman radius-0..3 environments. The reference side is fully
+precomputed: a pool of 1.91M spectra over 263k molecules, 237M annotations, and GPU Tanimoto neighbours.
+
+- **Learned gate.** A learned per-(spectrum, fragment) gate over {same, shift, none} feeds an additive copy term
+  into the item head.
+- **Initialisation.** New modules are zero-initialised, and the model warm-starts from `runs/forward/v2/best.pt`.
+- **Library alias.** Training uses reference dropout 0.15, and enveda-np-examples is aliased to enveda-180.
+- **Leakage controls.** The pool is the trainer's own training spectra. Training is leave-self-out by metric key.
+  Scoring adds `exclude_listed`: no reference is a candidate of the same list. This came from the leakage red team:
+  without it, C1 decoys took the truth's library spectra.
+- **Selection.** Selection uses FCP dev rows re-collated with references (`data/tmp/ragfwd_20261108/dev`).
+- **Readout.** The readout is FCP outer plus e180 same-formula lists. The headline is the equal-cell macro over
+  np/pub C2/C3. It is compared against fwd-v2 by truth-reference-similarity bin, with these controls:
+  - no reference;
+  - shuffled references at matched similarity;
+  - fwd-v2 plus a similarity prior fitted on dev;
+  - fwd-v2 with the library alias;
+  - the leave-self-out rule.
+
+Measured train step (local GPU, BF16, compiled, CUDA graph):
+
+| Model | ms/step | Peak memory |
+|---|---|---|
+| fwd-v2 | 88.4 | 13.2 GiB |
+| rag | 98.7 (+12%) | 16.0 GiB |
+
+Loader throughput is 3.8 batches/s (fwd-v2) and 4.2 batches/s (rag) at load average ~170, so training is loader-bound
+either way.
+
+Estimated GPU-minutes (also in `data/tmp/ragfwd_20261108/plan.json`):
+
+| Item | Estimate |
+|---|---|
+| Neighbours (corpus, dev, report) | 6 |
+| Step benches | 10 |
+| rag_v1 fine-tune: 10 epochs, 1 eval per epoch, ≤3 chained 15-min sessions | ≤ 30 |
+| Report scoring, 6 arms of ~5 min | 30 |
+| Dev scoring for the prior | 2 |
+| **Total** | **~78** |
+
+**Result (2026-11-09).** Used about 85 GPU-min: about 68 before the replays (neighbours, benches, 3 training
+sessions totalling 45 min, dev scoring) plus 17 for the report replays. Training autoculled at step 2970; the best
+EMA dev macro is .2590 at step 1188, against fwd-v2's .2605. Report readout (`data/tmp/ragfwd_20261108/results/`)
+gives delta MRR@25 against fwd-v2 with paired 95% CIs. n counts queries with candidates; 12 queries with no rows
+are dropped (FCP counts them as 0), and 147 np/pub and 370 e180 queries have no truth in the shortlist (RR 0 in
+every arm).
+
+| Readout | n | fwd-v2 | rag | rag, no reference | fwd-v2 + similarity prior |
+|---|---|---|---|---|---|
+| np/pub C2/C3 macro | 1149 | .221 | +.008 [−.015, +.030] | +.006 [−.014, +.026] | +.202 [+.169, +.236] |
+| e180 C2/C3 macro | 998 | .418 | −.004 [−.015, +.006] | +.003 [−.005, +.011] | −.040 [−.058, −.023] |
+| e180, truth similarity .4–.6 | 229 | .646 | −.037 [−.090, +.010] | −.012 [−.060, +.029] | −.195 [−.272, −.121] |
+| e180, truth similarity .8–1 | 52 | .702 | +.024 [−.070, +.110] | +.035 [−.040, +.112] | +.182 [+.076, +.293] |
+| np/pub, truth one-site delta | 780 | .258 | +.012 [−.015, +.038] | +.006 [−.016, +.028] | +.230 [+.195, +.267] |
+| np/pub, truth multi-site delta | 222 | .200 | −.008 [−.070, +.052] | +.005 [−.053, +.062] | +.163 [+.086, +.250] |
+
+- **No pathway gain.** Within each similarity bin, pool and cell, rag is within noise of both fwd-v2 and its own
+  no-reference arm. Excluding the 34 queries with a pool near-copy (similarity ≥ .95) changes nothing.
+  - The shuffled-reference control (only the qid % 4 = 0 shard, 549 queries) is also null.
+  - Red team: the pathway is not inert. Rank changes against no-reference are .06 RR per query, with
+    content-dependent effects (shuffled references move scores less than real ones). The net effect is zero.
+- **The similarity prior is the library-series artefact, not a leak.** No truth or truth metric key or ik14 is
+  among its served neighbours. The gain sits in truths whose nearest pool structure is ≥ .7 (+.028 below .7) and
+  reverses on e180.
+- **Relation breakdown (Gemini critique).** Atom-mapped sites come from `casmi.forward.rag_relations` on truth plus
+  4 rivals per query. `exclude_listed` leaves almost no same-formula references (1 truth); truths split into
+  1350 one-site and 368 multi-site deltas.
+  - A local per-fragment shift channel raises the truth's reach but raises the rivals' more: the share of queries
+    where the truth reaches more of the query falls from 81% to 69% (e180) and from 61% to 46% (np/pub). So
+    whole-molecule shifts were not what held rag back, and a local-shift retrain is not recommended.
+- **Not adopted.**
+
+## 2026-11-09: held-out served rehearsal judge (completed, does not anchor)
+
+The served pipeline was run on 207 eval held-out queries (533 spectra), drawn to LB_MIX with per-query exclusions:
+C1 drops its own spectra, C2 the truth's library spectra, and in C3 the truth is absent from every DB. Folds were
+held out. Data and scripts are in `data/tmp/heldout_rehearsal_20261108/` and `scripts/heldout_rehearsal/`.
+
+| Combiner | Served lb_mix [90% CI] | − A3 [90% CI] |
+|---|---|---|
+| Stage-1 guided | .647 [.603, .688] | −.034 [−.067, −.002] |
+| A3 LightGBM | .681 [.638, .723] | – |
+| P6 | .688 [.643, .731] | +.006 [−.024, +.036] |
+| rf_lme_dppm_ext2 | .687 [.648, .722] | +.006 [−.023, +.036] |
+| full_lme_dppm | .689 [.648, .728] | +.008 [−.024, +.038] |
+
+- **Served ≈ offline.** Served reciprocal ranks equal the offline OOF ones on 86% of queries. Truth route counts in
+  the top 500 match on 99%.
+- **The judge does not reproduce the LB order** (W1 .484 > A3 .455 > P6 .408). It puts P6 ≥ A3, all of P6's lead
+  coming from C3.
+- **Offline W1 would also fail.** On the same draws W1 is −.027 [−.044, −.010] below A3, so W1 was not rehearsed.
+- **Conclusion:** the LB gap is not a serving-path artefact. Eval held-out queries, whose truths come from public
+  libraries, differ from the hidden test population. No eval-query rehearsal at this mix can be a promotion judge.
+- **Next:** a stratum scan (pool × class × truth popularity/prior × instrument) for populations that reproduce the
+  LB order. Hypothesis: A3's env-prior and popularity features overfit to the popular truths of public libraries.
+
+## 2026-11-09: LB forensics — probe population and A3 - W1 mechanisms (completed analysis, CPU only)
+
+Details: [lb-forensics](docs/history/lb-forensics-2026-11-09.md). Scripts are in `scripts/lb_forensics/` and outputs in
+`data/tmp/lb_forensics_20261109/`. The public split's paired SD is about .013, so single LB differences below .025 are noise.
+
+- **Population.** NP-last ranks non-members by popularity, so obscure PubChem-only truths score ~0 under it, exactly as
+  e180 C2 truths do offline. Its .010 therefore caps *popular* non-members at about .05 (95%: .07-.08). It does not
+  mean that almost every truth is an NP member.
+  - Members .30-.68. Reachable no-DB truths .04-.17 (2 SE: 0 possible).
+  - The rest is obscure, synthetic-like non-members, as in e180. The visible test molecules are all enveda-180.
+  - This contradicts `NON_NP_SHARE` .22 popular clearing: cleared truths keep NP structure (env_ratio +0.8..+1.1 vs
+    e180 -0.89). It also contradicts `TRAIN_POOLS` np/pub only, whose "e180 costs .024" was measured on a headline
+    that weights e180 at 0.
+- **Calibrated judge.** Stratum mixture on the simplex.
+  - Effective dof ~4, pinned by the 4 probes; the weights are invariant to the system error tau.
+  - LOO RMSE .025 vs LB_MIX .030/.037. Without P6 it is .024 vs .023; leave-family-out .046 vs .041.
+  - It predicts A3 > W1. It is a veto for stratum regressions above .05 only, not a gate.
+  - No probe-consistent mixture of eval cells gives W1 - A3 above +.015 (LB +.029).
+- **Mechanism.** Exact per-query RR split by the kind of rival that moves past the truth (`mechanism_decomp.py`).
+  - The env prior costs e180 C2 -.017 +- .007. All of it comes from guided-generated products that are more
+    NP-typical than the synthetic truth. On pub C1 it lifts NP members over library truths (-.011).
+  - Its offline gain is eval C3 (+.02..+.05) on deleted NP-DB truths.
+  - mined8x + A3 stage 1 help e180 C2 (+.004..+.032) and cost C1 / np C2 (-.01..-.05, small cells).
+  - Near-duplicate library leakage: not supported (C2 RR flat in truth library coverage above .6).
+  - Serving-path audit: A3/P6 served `data/corpus`, identical to W1. Untested: T4 fp16 and the 5-fold-mean readout.
+- **Reading of the LB result.** A3 < W1 is real at about 2.3 SD; the size of the gap is not resolved.
+  - The best supported share is -.01..-.02, from the env prior plus non-transferring simulated-C3 gains.
+  - The rest is within noise. The strata reproducing W1 > A3 > P6 are e180 x C2, PubChem-only and low NP-likeness.
+- **Fixes implied.**
+  1. Put e180 into ranker training and retire popular clearing.
+  2. Ship without env unless it is retrained with (1).
+  3. Train with a C3 share near the probe-implied reachable share, not .39, or use the label-shift adaptation.
+  4. fp16 and fold-mean parity checks.
+  - RFX2, trained with e180, is +.053 +- .009 on e180 C2. It was pre-registered at .461 [.42, .50] and predicted > A3.
+
+## 2026-11-09: fit fwd-v2's untrained enveda-np-examples library row (completed, negative)
+
+All fwd-v2 weights were frozen except library row 1, which serves the hidden test's library. The row was fitted
+under the native timstof domain. Arms: (a) all libraries, (b) enveda-180 only. A test-matched arm collapses to
+(b), because data/test is copied enveda-180. Scoring used the W1 shortlist, with only np rescored and spliced into
+the production dump. Results are paired against fwd-v2's random row (95% CI):
+
+| np (248) | (a) all libraries | (b) enveda-180 |
+|---|---|---|
+| readout RR | −.009 [−.042, +.024] | −.003 [−.031, +.025] |
+| fwd_ll RR | −.044 [−.084, −.007] | −.045 [−.087, −.011] |
+| truth log-likelihood, nats/spectrum | +.171 [+.148, +.194] | +.124 [+.102, +.146] |
+
+- **Not adopted.** The fitted row explains np spectra much better, but the gain is shared by all isomers, so
+  ranking gets worse. Library dropout showed the same pattern.
+- **Reading:** forward likelihood is misaligned with discrimination. One suspect is the candidate-dependent noise
+  gate (`forward/model.py` noise_head reads the candidate's glob). A gate-redesign follow-up is running.
+- **Cost:** about 1,456 GPU-s, including a 901 s fit slowed by the host disk stall.
+- **Code:** `forward/train.py` gains fit_lib / init / libs options; an Inductor `attention_bias` fix in
+  `model.py`; tests. Scratch outputs are in `data/tmp/librow_20261108/`.
+
+## 2026-11-09: candidate-independent per-peak noise gate for the forward model (running)
+
+**Defect.** fwd-v2's noise gate is `noise_head(cat[glob[spec_mol], cond])`, where glob is the candidate's state.
+Each candidate therefore sets its own noise share for the same observed spectrum, which is a likelihood loophole
+when candidates are compared. Fixing the gate post hoc already helps: gf_ll_25 gives .4098 and gf_ll_80 .4316,
+against fwd_ll's .3983 (gate profile, above).
+
+**Design** (`ForwardConfig.noise_gate = "peak"`; the default "molecule" is unchanged).
+- `PeakNoise` gives each observed peak a noise logit from the measured spectrum and acquisition only:
+  - 14 `peak_features` (`forward/data.py`): position relative to the precursor, intensity and rank, peak count,
+    13C isotope relations, and the mass defect of the peak and of its neutral loss;
+  - the acquisition condition `cond` (adduct, library, domain, mode, CE, precursor);
+  - 2 rounds of mean/max set pooling over the spectrum.
+- Each peak's density is sigmoid(t_p)/range + sigmoid(-t_p) * q_c(p). The candidate enters only through q_c.
+- The gate re-encodes the acquisition condition itself (`noise_logits`). So the retrieval model's cond, which
+  carries the candidate's reference, never reaches it.
+- The gate and its condition run in float32 under autocast. In BF16, packing (batch position and neighbours)
+  moved a spectrum's logits by about 1e-3, a small candidate-dependent term. Tests pin invariance across
+  candidates and across batch layouts. The A3 report fails if a query peak's logit differs across candidates
+  by more than 1e-4.
+- Init: zero output weights with the bias at the preimage of -1.2 under the 6 tanh bound. The model starts at
+  a constant gate near fwd-v2's mean (-1.2). `train.initialise` drops noise_head and loads everything else from
+  fwd-v2.
+
+**Protocol.**
+- Fine-tune from runs/forward/v2/best.pt with `data/tmp/fgate_20261109/fgate_v1.json`:
+  5 epochs, lr 2e-4, muon .0025, chained 11-min sessions (at most 3), BF16 and compiled.
+- Selection is on the six-cell dev macro (`studies/fgate_dev`): FCP np/pub C2/C3 plus 80 + 80 seeded e180
+  C2/C3 queries.
+- Standalone RR@25 uses the gate-profile protocol on the A3 truth-present formula groups, against fwd_ll and
+  gf_ll_80, in np/pub/e180 x C2/C3 cells. Every cell, macro and paired interval is also read without the
+  selection queries ("unselected"). These overlap A3 in npC2 46/113, npC3 40/95, pubC2 235/770 and
+  pubC3 90/429, plus the e180 sample.
+
+**GPU estimate before queuing.**
+
+| item | GPU-s |
+|---|---|
+| training, 3 sessions | ≤ 2,700 |
+| v2 dev baseline | ~120 |
+| A3 scoring and peak export, 839k rows | ≤ 1,800 |
+| readout variants | ≤ 900 |
+| **total** | **≤ ~5,500** |
+
+## 2026-11-09: test-time prior adaptation (label-shift EM) on Stage 2: do not serve
+
+**Question.** Offline evaluation overpredicts the LB, and the probes point to a shift in the candidate-side prior.
+Can a transductive label-shift correction of the Stage-2 posterior (Saerens et al. 2002), fitted without labels on
+all served queries at once, recover that shift?
+
+**Method** (`src/casmi/prior_shift.py`).
+- The prior is log-linear over candidate patterns, read from candidate attributes only:
+  - origin: COCONUT/LOTUS, PubChem-only, edit-generated, other;
+  - popularity bin;
+  - generation routes;
+  - library membership;
+  - env_ratio level (synthetic-typical, neutral, NP-typical).
+- Each list also gets a null "truth not shortlisted" class. That makes 12 tilts plus the null.
+- Calibration is bias-corrected temperature scaling ("bias" variant) or temperature only ("temp" variant),
+  fitted on out-of-fold eval scores under the LB-mix source weights. Member truths also enter as NP-cleared
+  copies at share .22.
+- The source mass the tilt normalises by is cross-fitted by the frozen query folds.
+- The tilt is fitted by MAP with a Gaussian ridge toward no shift. Serving keeps the raw scores when the fit
+  fails or |θ| exceeds 4.
+- Wiring sits behind an optional `prior_shift.json` asset (`submit --prior-shift`, `build_assets --prior-shift`,
+  the kernel stage-2 asset map). Nothing is staged by default.
+
+**Validation** (CPU; `scripts/prior_shift/`; outputs in `data/tmp/prior_shift_20261109/`).
+- Systems: A3, P6 and W1, each on its own OOF shortlist (3805 instances).
+- Scenarios reweight eval instances by truth attributes:
+  - pure bin label shifts;
+  - class mix;
+  - non-member share;
+  - e180 share .3 or .5 of the whole population, which is where forensics places the hidden test.
+- Each replicate bootstraps the eval queries (Poisson), draws 400 served queries and fits the tilt on them without
+  labels. There are 100 replicates over ridges 0 to 100.
+- A separate run bootstraps the source fits (`source_boot.py`, 12 refits per system).
+- Calibration (calibrated θ = 0 minus raw) and tilt (adapted minus calibrated) are reported separately.
+- The ridge rule was fixed before the results were read (`select.py`). It picked the bias variant at ridge 30.
+  Its no-shift p95 gate rests on about 5 tail points, so it is a screen, not a proof of safety.
+
+**Results** (MRR@25; tilt at ridge 30, bias variant; ranges are 5 to 95 % over source refits).
+
+| tilt minus calibrated | none | e180 .3 | e180 .5 | e180 .5 + non-member .5 | non-member .5 | c3-heavy |
+|---|---|---|---|---|---|---|
+| W1 | +.000 [-.004, +.003] | -.008 [-.015, -.002] | -.015 [-.022, -.011] | -.003 | +.009 | +.001 |
+| A3 | -.001 | -.006 [-.011, +.001] | -.013 [-.018, -.009] | -.001 | +.010 | +.001 |
+| P6 | -.001 | +.003 | +.002 [-.003, +.004] | +.013 | +.013 | +.004 |
+
+- **Why the tilt fails on e180.** The tilt recovers pure bin shifts and the non-member share. On the e180 mixes it
+  moves mass the wrong way: COCONUT/LOTUS share .11 against .31 true, synthetic-env share .48 against .32. e180
+  changes the instrument and the candidate lists, which is conditional shift. EM explains it as a prior
+  change.
+- **Null mass is the main estimation error.** e180 truths fall out of the shortlist about twice as often as the
+  null logit fitted on np/pub predicts: truth absent .22 against .10 to .12 estimated at e180 .5. The same holds
+  for c3-heavy, .157 against .065.
+- **Calibration alone is not a robust gain.**
+  - W1: +.0125 at the source mix, but -.006 on c3-heavy and on e180 .5 + non-member .5.
+  - A3: +.004 at the source mix, but -.012 on c3-heavy.
+  - P6: +.004 at the source mix, +.007 to +.009 on the e180 mixes, but -.026 on c3-heavy.
+  - Its gain exists only near the source mix.
+- **Ceiling.** The label-fitted hindsight tilt (log-loss optimum) moves MRR only -.005 to +.038 against the calibrated
+  ranking. It is about +.01 on the e180 mixes.
+- **Without a ridge.** At ridge 0, 34 to 46 % of no-shift fits fail and fall back to raw scores.
+- **Probe-consistent mixes** (150; 4 pure probes, χ² ≤ 4). No mix reproduces W1 > A3 > P6, raw or adapted. They
+  need an unreachable share near .37 and put e180 at a median .06, not forensics' .3 to .6. They are a weak
+  check. On them the tilt gives W1 +.001 (p05 -.005) and P6 +.004 (p05 +.000).
+- **Visible test** (all e180; A3 served rows).
+  - The estimated prior points the right way: PubChem-only .80, synthetic-env .52.
+  - On the masked panel the tilt still costs -.009 ± .007.
+  - On the as-served panel it falls back, because the library tilt is above 4.
+  - Fold-mean and single-fold score spreads agree (ratio 1.01), so the calibration scale carries over to serving.
+
+**Decision.**
+- Do not serve the tilt on W1- or A3-like stacks: under the e180-heavy shifts the LB evidence points to, it
+  loses to calibrated θ = 0 beyond source-fit noise.
+- Do not serve the calibration either: it gains only near the source mix.
+- P6's small, consistent tilt gain does not offset P6's own LB deficit.
+- Not evaluated: the e180-retrained Stage 2 and the interaction-constrained (spectral + prior) Stage 2. Add them
+  with `extract.py --ranked NAME=PATH`.
+- The EM does not require a separable score, because it tilts the calibrated posterior. Separability would not
+  remove the conditional shift found here: that sits in the spectral and recall terms, not the prior.
+
+## 2026-11-09: part-coupling reachability of no-DB truths (completed probe, CPU only)
+
+**Question.** Are no-DB (C3) truths one hydrolytic coupling (ester, amide, acetal) of two parts that are
+themselves available: in the structure DB, or carried by other enveda-180 molecules?
+
+**Method.** `data/tmp/parts_probe/{cuts,probe,bb}.py`. Stereo stripped; each matching bond is hydrolysed into two
+parts keyed by InChIKey14; ring-opening cuts are dropped. Truths from `data/splits/queries.parquet`; "reached"
+means the truth is a row of `data/eval/pool.parquet` (qid = row index; formulas agree on all 2,428 truth rows).
+Parts under 90 Da count as available, since the DB starts at 90 Da. Recall upper bounds only: no candidate
+sets were built or ranked.
+
+| pool, C3 | n | any such bond | both parts in DB | both in DB, large part in COCONUT/LOTUS |
+|---|---|---|---|---|
+| e180, unreached | 464 | .808 | .707 | .037 |
+| pub, unreached | 191 | .497 | .325 | .183 |
+| pub, reached | 394 | .566 | .442 | .386 |
+| np, unreached | 10 | .5 | .3 | .1 |
+| np, reached | 87 | .494 | .333 | .276 |
+
+- `data/eval/pool.parquet` holds 0 of the 464 e180 C3 truths (e180 C2 .968). 464 of the 1,000 sampled e180
+  eval molecules are in no DB.
+- Enveda-180 as a combinatorial collection: both parts of some cut occur in at least one *other* enveda-180
+  molecule for .690 of e180 C3 truths and .685 of e180 C2 truths (179,758 molecules; 98,035 distinct parts,
+  29,767 in two or more molecules).
+- Candidate volume, mass only: with the 9,654 shared parts from a 30k-molecule sample, pairs with
+  m(A) + m(B) - H2O within 10 ppm of the query number 7.8k (median), 19k (p90) per e180 query. No reaction-role
+  typing, exact-formula or peak filter was applied; the full vocabulary is about 3x larger.
+
+**Scope.** Whether the hidden set holds e180-like no-DB truths is not established: forensics puts the obscure
+non-member plus unreachable block at .3 to .6, the probe-consistent mixes put e180 near .06 with unreachable
+near .37. Not measured: ranking among coupled candidates, the cost to C2 rows, other disconnections
+(sulfonamide, N-alkylation, urea, C-C couplings).
+
+**Follow-up: part ions in the truth's own spectra** (`data/tmp/parts_probe/peaks.py`). C3 truths, [M+H]+ spectra
+pooled per molecule, peaks >= 1 % of base, 10 ppm; a cut counts when either part (>= 4 heavy atoms) appears
+protonated or as its dehydrated cation. Control: the cuts of another, randomly paired truth.
+
+| pool | n | has a cut | part ion seen | seen, given a cut | control | median peaks |
+|---|---|---|---|---|---|---|
+| e180 | 435 | .816 | .683 | .837 | .041 | 76 |
+| pub | 494 | .516 | .364 | .706 | .045 | 123 |
+| np | 96 | .500 | .375 | .750 | .156 | 2,416 |
+
+Scope: one-cut, two-part case only. It does not test deeper block trees, and a peak match fixes the part's
+formula, not its structure.
+
+## 2026-11-09: two-part generator with a network-free composed-spectrum ranker (completed probe, CPU only)
+
+**Question.** Can no-DB truths be generated as two parts of other measured molecules, and ranked with no model
+by composing the parts' measured peaks?
+
+**Method.** `data/tmp/parts_probe/compose.py` (ester/amide/acetal, role-typed) and `compose2.py` (any acyclic
+single bond; a part is a fragment with its attachment atom marked, so a pair is one exact molecule).
+- Vocabulary: parts of enveda-180 molecules outside every eval pool that have [M+H]+ spectra.
+- Admission: part masses close on the query within 3 ppm, the bond-end pair is one seen in the vocabulary, and
+  one part's ion (radical-cation mass, or plus 2H) is a query peak (>= 1 % of base, 0.005 Da bins, ±1 bin).
+- Part signature: share of up to 30 other parents with a peak in each bin at or below the part's ion (bins under
+  .3 dropped when 4 or more parents). Candidate spectrum: bin-wise max of the two signatures. Score: cosine with
+  the query's pooled sqrt-intensity [M+H]+ peaks. Expected-tie rank; a truth with several cuts keeps its best.
+
+| e180 C3 | n | truth has a cut | both parts in vocabulary | reached after peak key | keyed candidates, median / p90 | reached: top-1 / top-25 / MRR@25 | all: MRR@25 |
+|---|---|---|---|---|---|---|---|
+| hydrolysable bonds (`compose.py`) | 464 | .746 | – | .580 | 855 / 8,885 | .309 / .874 / .456 | .265 |
+| any acyclic single bond (`compose2.py`) | 435 | 1.000 | .954 | .915 | 28,872 / 174,948 | .244 / .776 / .370 | .338 |
+
+The served pool holds none of these truths, so the reference is 0. The 464 vs 435 difference is truths without
+[M+H]+ spectra, which `compose.py` counted as misses.
+
+**Scope.**
+- Candidate sets are not deduplicated by molecule (one molecule can arise from several cuts); deduplication can
+  only remove rivals.
+- No DB candidates compete here. The interaction with C2 rows and with fwd-v2 scoring is not measured.
+- e180 only: the vocabulary and the queries come from the same collection. Whether hidden truths do is open.
+
+**Same probe on pub and np C3, all-library vocabulary** (`compose2.py pub,np all 3`; parts and signatures from
+every corpus molecule outside the eval pools with [M+H]+ spectra, 242,622 molecules, 621,160 parts; instruments
+mixed; no structure-DB parts, since those have no spectra).
+
+| pool C3 | n | truth has a cut | both parts in vocabulary | reached | keyed candidates, median / p90 | reached: top-1 / top-25 / MRR@25 | all: MRR@25 |
+|---|---|---|---|---|---|---|---|
+| pub | 494 | .785 | .512 | .391 | 6,580 / 118,559 | .155 / .596 / .260 | .102 |
+| np | 96 | .635 | .479 | .438 | 7,170 / 248,953 | .048 / .429 / .102 | .045 |
+
+Split by whether the served pool already holds the truth: pub unserved (172) reached .297, top-25 .203, MRR@25
+.086; pub served (322) reached .441, MRR@25 .110; np unserved n = 10. So the measured-part ranker is far weaker
+off enveda-180 (cross-instrument signatures, sparser parents), and the vocabulary limits reach to about half.
+
+**Generated pairs against database candidates under the one network-free scorer** (`mixed.py 100`; scores in
+`data/tmp/parts_probe/mixed_scores.pkl`). e180 samples: 89 C2, 94 C3. Every molecule is scored by its best
+single cut; database rivals are the served pool's non-generated rows, capped at 4,000 per query; generated
+rivals are the keyed pairs (median 34k to 40k). Pairs that rebuild another database row are not merged, which
+overstates the C2 damage. "e180 mix" weights C2 .536, C3 .464.
+
+| policy | C2 MRR@25 | C3 MRR@25 | e180 mix |
+|---|---|---|---|
+| database rows only | .677 | .000 | .363 |
+| pooled, no prior | .242 | .395 | .313 |
+| pooled, +.05 cosine on database rows | .513 | .369 | .446 |
+| pooled, +.10 | .618 | .321 | .480 |
+| pooled, +.20 | .669 | .209 | .456 |
+| interleave the two lists | .632 | .198 | .431 |
+| gate on best-score gap > .10, leader first | .611 | .240 | .439 |
+| oracle membership gate | .677 | .402 | .549 |
+
+- The scorer has no parameters and reaches .677 on C2 among database isomers (served stack: .84 to .89 on all
+  536, full pool, with every channel).
+- The damage is one-sided: generated rivals bury database truths; database rivals cost generated truths .005.
+- One constant prior recovers +.117 over database-only on this mix; it was chosen on these 183 queries.
+- Not measured: the same competition under fwd-v2 / the served ranker, and any other class mix.
+
+**What the probe's pooling costs** (`data/tmp/parts_probe/unpooled.py 80 2000 1000`; scores in `unpooled.pkl`).
+Same network-free scorer, e180 samples (75 C2 with a served truth, 72 C3 with [M+H]+ spectra). C2: truth against
+up to 2,000 served database rows. C3: true pair within the pooled scorer's top-1,000 generated pairs (truth
+shortlisted for .931), so these C3 figures are reranks of that shortlist.
+
+| variant | C2 MRR@25 | C2 top-1 | C3 MRR@25 | C3 top-1 |
+|---|---|---|---|---|
+| A pooled query, presence signature (the earlier probes) | .772 | .707 | .411 | .292 |
+| B per collision energy, presence | .763 | .667 | .445 | .375 |
+| C per energy, mean sqrt-intensity signature | .811 | .747 | .516 | .458 |
+| D = C + each part's shared neutral losses | .831 | .773 | .499 | .375 |
+| E = D over all cuts of the candidate (database rows only) | .833 | .787 | – | – |
+
+Paired against A (± 1 SE): C2 B -.010 ± .013, C +.039 ± .022, D +.059 ± .029, E +.061 ± .031; C3 B +.034 ±
+.032, C +.105 ± .045, D +.088 ± .054. D against C on C3: -.017 ± .047.
+- Intensity-weighted, per-energy signatures are the supported gain (C3 +.105, about 2.3 SE; C2 +.039, 1.8 SE).
+  Splitting by energy with presence only is not distinguishable from pooling at this n. The loss side adds
+  +.020 on C2 and -.017 on C3, neither resolved; the all-cuts union adds nothing over the best cut.
+- A's C2 here (.772, 2,000 rivals, another sample) is not comparable to the .677 of `mixed.py` (4,000 rivals).
+
+## 2026-11-09: fix 1, Stage 2 refit of W1's stack with e180 in training (completed, no arm passes the pre-registered gate)
+
+Setup: W1's guided Stage-1 table, score tables, folds and hard-negative settings. Only Stage 2 changes.
+Arms (`scripts/e180fix/s2.sh`):
+- pools np/pub/e180;
+- non-NP clearing .22 or 0;
+- env prior yes or no;
+- `casmi.rank --factorize` (LightGBM `interaction_constraints`: spectral and prior features in separate trees, with query shape in both);
+- control w1n: W1 with clearing dropped and no e180.
+
+Scoring: OOF, paired vs W1 (`scripts/e180fix/evaluate.py`; `data/tmp/e180fix_20261109/cells.md`). The decision rules were written before scoring (docs/history/lb-forensics-2026-11-09.md §5).
+
+| cell (n) | e180n | e180c | e180n_env | e180n_fac | e180n_env_fac | w1n |
+|---|---|---|---|---|---|---|
+| e180 x C2 (536) | +.029 | +.039 | +.037 | +.038 [+.025, +.051] | +.031 | -.144 |
+| NP members np/pub C1+C2 (999) | +.009 | -.010 | +.012 | -.007 | -.006 | +.014 |
+| np C2 (113) | +.020 | -.004 | +.028 | -.027 [-.061, +.005] | -.021 | +.020 |
+| np C3 (97) | -.095 | -.091 | -.054 | +.027 | +.048 | .000 |
+| C3 np+pub (682) | -.048 | -.048 | -.035 | +.022 | +.041 | +.008 |
+| all (2749) | -.004 | -.012 | +.001 | +.009 | +.012 | -.016 |
+
+- **Clearing was W1's proxy for non-NP truths.** Without it and without e180, e180 x C2 falls by .144. With e180 in training, clearing costs NP members .019. Decision: drop it.
+- **Unconstrained e180 training costs C3 .035-.095** on every C3 route.
+  - Factorization recovers np/pub C3 (+.071 vs its twin) but costs np C2 .048 and NP members .016.
+  - e180 C3 still loses in every e180-trained arm.
+  - There is no no-e180 factorized control.
+  - The partition leaks: `guided_sim` is in the prior block, and ppm is shared.
+- **The env prior's sign on e180 x C2 depends on the constraint:** +.008 unfactorized, -.008 factorized. Decision: not kept. W1's kernel cannot serve it anyway.
+- **Gate:** no arm passes. The unfactorized arms fail on C3. The factorized arms fail only on the np C2 point bound of .015, with intervals that include 0. Rule 3 read literally also rejects env.
+  The best candidate, chosen after scoring and labelled as such, is e180n_fac. It is a drop-in for W1's `ranker_s2/fold*.txt`: identical feature lists, no code change.
+- **LB pre-registration** (`data/tmp/e180fix_20261109/PREREG_e180n_fac.md`): point .487, 90% interval .44-.53. The expected gain over W1 is -.001 to +.007, which is below the public-LB noise. The judge's primary basis prefers e180n and e180n_env to this arm.
+- **Recall is the binding constraint, not the ranker.** Every arm shares W1's pool. 76% of e180 C3 truths are absent, and 75% of those need part coupling, which the edit grammar lacks.
+- Not measured: a corrected partition (`guided_sim` moved to spectral), a no-e180 factorized control, a factorization that shares membership features across both blocks; a bidirectional C3 seed-exclusion re-simulation.
+
+## 2026-11-09: fix 1 levers, corrected factorization, its no-e180 control, membership sharing, query-shape placement (completed, no arm passes)
+
+Pre-registered and committed before fitting (docs/history/lb-forensics-2026-11-09.md §5b, §5c). Rules unchanged from §5, 20 threads, serial fits.
+
+| cell (n), vs W1 | fx | fx_noe | fxm | fx_shs | fx_sh0 | fxm_sh0 | fxdb |
+|---|---|---|---|---|---|---|---|
+| e180 x C2 (536) | +.038 | -.196 | +.039 | +.041 | +.038 | +.041 | +.038 |
+| NP members (999) | -.013 | +.008 | -.005 | -.010 | -.011 | -.005 | -.005 |
+| np C2 (113) | -.043 | -.008 | -.024 | -.042 | -.043 | -.019 | -.020 |
+| C3 np+pub (682) | +.021 | +.033 | -.051 | +.021 | +.020 | -.053 | -.051 |
+
+- **The e180 effect with factorization (fx - fx_noe):** e180 x C2 +.234; NP members -.022, np C2 -.036. The prior learns that PubChem-only rows can be true, which costs NP members.
+- **Spectral x membership interactions** (fxm - fx) cost C3 .072 and help np C2 .019.
+  - Keeping `generated` out of the shared set (fxdb) changes nothing: `generated` and database membership agree on 37.5M of 41.5M rows. The pre-registered prediction was falsified.
+- **Query shape** (fx_shs, fx_sh0 vs fx) moves no cell by more than .004. The e180 gain does not come through query-shape conditioning.
+- The trade between np C2 and C3 sits in one interaction family. None of the 14 arms passes. Fix 1 is not released.
+
+## 2026-11-09: `casmi.generate.partspec`, the part-spectrum generator and scorer as a module (completed, CPU only)
+
+Code: `src/casmi/generate/partspec.py`, `tests/test_partspec.py`. Index: `data/tmp/partspec/index` (412,104 parts of 166,409 enveda-180 molecules outside the eval pools; [M+H]+ only; build 50 s). Scorer is variant C of "What the probe's pooling costs" (per energy class, mean sqrt intensity, bins at or below the part ion). Generated pairs are pre-ranked by a separable bound (composed cosine if the two signatures share no bin), the best 2,000 rescored exactly; ranks are over molecules, not pairs.
+
+| e180 sample, truth's exact mass at 3 ppm, own molecule withheld | n | MRR@25 | top-1 | top-25 |
+|---|---|---|---|---|
+| C2 among served database rows (cap 2,000), sample seed 1 | 86 | .828 | .767 | .930 |
+| C3 among generated molecules, sample seed 1 | 90 | .409 | .311 | .711 |
+| C2, sample seed 0 (ranked before the molecule dedup) | 83 | .795 | .699 | .952 |
+| C3, sample seed 0 (ranked over pairs) | 92 | .418 | .293 | .761 |
+
+- 8-10% of sampled C3 queries have no [M+H]+ spectrum at a known energy class and are skipped (not in n); C2 also drops queries whose truth is not a served database row. The test store has 193 [M-H]- of 1,209 spectra; no negative-mode index exists.
+- C3: truth joined .911 (seed 1) / .967 (seed 0); the bound's top 2,000 lost none of them. On 40 reached C3 queries the truth's rank is identical with 500, 1,000, 2,000 or 8,000 bound-ranked rivals (MRR@25 .392 each): all rivals that beat the truth are in the bound's top 500. Ranking by the bound alone: .407 (seed 1).
+- **Paired against the probe on shared queries:** C2 -.003 +- .019 (n=70); C3 -.092 +- .030 (n=71). The probe built the query from every [M+H]+ spectrum of the molecule; an eval query holds a subset (of 300 e180 queries, 47 have all four classes against 168 molecules that do), as test queries do. Truth scores agree exactly where the query has all four classes. So the probe's C3 .516, and both arms of its +.105 per-energy gain, were measured on richer queries than real ones; the gain is not re-measured on real queries.
+  - Two explanations I tried first were wrong: rival-set size (see above) and parent sampling (evenly spaced 30 parents .414, 200 parents .411, first 30 by mol_id .409).
+- Scores can exceed 1 (max seen 1.13): a query peak is spread over three bins and a signature occupying adjacent bins is credited for each. Inherited from the probe; not fixed.
+- **`rows` over all 1,000 e180 eval queries, masses from the query's own [M+H]+ precursors at 5 ppm, 500 molecules per query** (`data/tmp/partspec/rows_e180.parquet`, 14 min): C3 (464) truth in the 500 .793, top-25 .623, top-1 .216, MRR@25 .306; C2 (536, truth competing only with generated rivals) in the 500 .780, MRR@25 .266. Lower than the exact-mass sample; whether from precursor error beyond 5 ppm or the wider window's extra rivals is not separated. The served pipeline solves the formula for 98-100%, so its formula masses should replace the precursor masses.
+- Not measured: anything under the served stage 2 or against W1; pooling with database rows using this scorer (the earlier offset result used the pooled scorer and rich queries); np/pub.
+
+## 2026-11-09: e180 C3 is a simulated deletion; the hidden no-DB class is not e180-like (completed, CPU only)
+
+Lead takeover check of the premise behind part coupling and `partspec` ("464 of 1,000 e180 eval molecules are in no DB").
+
+- Lookup of every e180 eval truth's InChIKey first block in the raw dump `data/raw/pubchem/CID-InChI-Key.gz`: C3 443 of 464 (.955), C2 519 of 536 (.968) are PubChem compounds; median CID 1.2e8. Table: `data/tmp/lead_20261109/{e180_ik14.parquet,e180_pc_hits.tsv}`. Confirmed independently by session 755914b0.
+- So e180 C3 is the split's deletion of PubChem rows. A hidden e180-like truth is served from PubChem (host class 2), and about 4% of e180 truths are outside PubChem in either class.
+- Consequences: the recombined-row admission chain is stopped (no GPU spent). e180 C3 numbers in "part-coupling reachability", "two-part generator" and "`casmi.generate.partspec`" measure regeneration of withheld vendor compounds. Kept: the part-spectrum score as a feature on served database rows (e180 C2 .83 with no parameters), to be measured paired against W1.
+- Not established: what the hidden class 3 is. The host's definition is "not in PubChem"; public notebooks estimate its share near .39 without showing a derivation.
+
+## 2026-11-09: lead takeover: temporal reach of new natural products, partition probes, fork-and-fuse dropped
+
+Code: `src/casmi/studies/temporal_reach.py` (job 19211, CPU, 12 min, peak RSS main 1.2 GiB), `data/tmp/lead_20261109/probe_sim.py` (job 19209). Outputs: `data/tmp/lead_20261109/{temporal/y2017,probe_sim.parquet}`.
+
+**Temporal reach.** Question: of NP structures first reported in 2017 or later, how many are one edit of the served edit vocabulary away from a structure known before 2017? Target = first dated reference >= 2017 and no CID <= 125M (13,472); control = known before the cut (26,939); 3,000 sampled each; seeds restricted to structures known at the cut (strict) or to any database row (loose). Two steps not run (did not fit 15 min).
+
+| group | world | NP seed | PubChem-only seed | none |
+|---|---|---|---|---|
+| control | strict | .490 | .064 | .446 |
+| target | strict | .240 | .035 | .725 |
+| control | loose | .507 | .082 | .411 |
+| target | loose | .264 | .060 | .675 |
+
+- Predicted before the run: control strict about .65, target strict about .40, target loose about .50. All three were too high; target reach is half the control's.
+- A new NP has a median of 1 seed (mean 1.9). Leading edits for targets: attach/move hydroxyl (309/182), attach/move methyl (196/127), oxidise C-C (72), acetyl (63), methoxy (59).
+- So the one-edit generator's recall ceiling on newly reported NPs is about .28 to .33 before any ranking. Not measured: two-step reach, reach by scaffold-level recombination, whether the hidden class 3 resembles post-2017 NPs.
+- The job's printed "strict" table was wrong (column collision with the sample's own `strict` flag; fixed). The strict rows above are recomputed from `reach.parquet`.
+
+**Offline stand-in for two LB probes** (served W1 ranking `data/eval_v2g/ranked_v3frag_g_s2.parquet`, MRR@25). `known_first` moves generated rows below all database rows; `pconly_last` moves rows that are in PubChem and in no NP database or library below all others; `novel_first` is W0.
+
+| pool, class | n | w1 | known_first | novel_first | pconly_last |
+|---|---|---|---|---|---|
+| e180 C2 | 536 | .840 | .864 | .004 | .004 |
+| e180 C3 | 464 | .165 | .000 | .202 | .182 |
+| np C1 | 40 | .920 | .922 | .185 | .925 |
+| np C2 | 113 | .822 | .851 | .126 | .836 |
+| np C3 | 97 | .449 | .000 | .734 | .485 |
+| pub C1 | 136 | .767 | .784 | .048 | .776 |
+| pub C2 | 778 | .747 | .764 | .025 | .756 |
+| pub C3 | 585 | .317 | .000 | .509 | .357 |
+
+- Generated rows cost database truths .02 to .03 and earn all of C3. Median query: 13,050 candidates, 3,750 generated, 7,331 PubChem-only.
+- W0 scored .074 on the LB. With database truths at about .05 under `novel_first` and generated-found truths at about .6, that puts the hidden share of truths our generator finds near .07 (rough; both rates are offline).
+
+**LB predictions, written before submitting** (W1 = .484; kernels `marvintmb/casmi-submit-v10-{known-first,pconly-last}` v1, W1 assets with only the mode changed):
+
+- `known-first`: .469, range .455 to .485. Reading: LB - .484 = +.02 x (database-truth share) - (W1's MRR mass on generated truths). Below .455 means generation earns more than .04 today; above .484 means it earns nothing.
+- `pconly-last`: .38, range .25 to .45. Reading: hidden share of PubChem-only truths is about (.496 - LB) / .75. This is the population e180 C2 stands for.
+
+**Fork-and-fuse of the public ensemble is dropped.** Host ruling (forum): every weight and intermediate needs its training or generation code and permitted data, including weights shared by other competitors; non-reproducible submissions can be removed regardless of rank. The public .477 to .484 notebooks sit on intermediates without that. Ideas that are rebuildable are ported instead: metric-identity dedup of the 25 slots, rank-2 hedged insertion, gated rank-1 moves. Report: `data/tmp/public_nb_20261109/REPORT.md`.
+
+## 2026-11-09: part-spectrum score as a feature of W1's served rows (completed, CPU only, no gain)
+
+Follows "e180 C3 is a simulated deletion": `partspec` kept only as a feature on served database rows. The claim "464 of 1,000 e180 eval molecules are in no DB" ("part-coupling reachability" and the entries built on it) is wrong, as that entry establishes; re-verified independently (`data/tmp/partspec/e180_pc_hits.tsv`): 443/464 C3 and 519/536 C2 truths are PubChem compounds.
+
+Code: `python -m casmi.studies.partspec_admit feature` (`PartSpectra.score_smiles`, best cut, the query's own molecule withheld from the index) over W1's stage-2 shortlist (`data/eval_v2g/shortlist_v3_frag_nosid_f.parquet`, 1,371,319 rows, 40 s) -> `data/tmp/partspec/admit_work/shortlist_partspec.parquet`; `scripts/partspec/fuse.py` -> `fuse.json`, `fuse_per_query.parquet`. Arms against the stored W1 stage-2 score, paired per query, W1's query folds: `blend` (s2 + w x partspec deficit to the query's best, w chosen on the other folds from 0 to 32), `s3` (LightGBM lambdarank, 100 rounds boosted from s2 as initial score, over s2, its rank, partspec, has-cut, gap, rank, z, the query's cut share and best), `s3_nppub` (same, fit on np and pub only). No stage-1 or stage-2 refit of W1's own stack with the column was run.
+
+Prediction before running: a small gain on e180 C2 (+.01 to +.02), nothing on np/pub. Result: nothing anywhere.
+
+| cell | n | W1 | rows with a cut | truth has a cut | query has no usable spectrum | blend | s3 | s3_nppub |
+|---|---|---|---|---|---|---|---|---|
+| e180 C2 | 536 | .840 | .18 | .80 | .11 | +.000 [-.007, +.008] | -.001 [-.007, +.005] | -.003 [-.006, +.001] |
+| e180 C3 | 464 | .165 | .19 | .21 | .09 | +.003 [-.001, +.007] | +.000 [-.004, +.005] | -.003 [-.006, +.001] |
+| np | 250 | .688 | .03 | .04 | .40 | -.001 [-.002, +.000] | -.001 [-.002, +.000] | -.002 [-.005, +.000] |
+| pub | 1,500 | .569 | .01 | .01 | .86 | +.000 [+.000, +.001] | +.000 [-.000, +.001] | -.001 [-.002, -.000] |
+
+Brackets: 95% paired bootstrap over queries. Headline (W1 .5430): blend +.0001 [-.0000, +.0002], s3 -.0009 [-.0024, +.0000], s3_nppub -.0025 [-.0054, -.0002] (90%). Blend weights chosen per fold: 1, 2, 1, 1, 1 (the np+pub sweep is flat from 0 to 4 and falls from 8). Gain share of the part-spectrum columns: .30 in `s3`, .13 in `s3_nppub`; used, not useful.
+
+Why, from the truth rows (queries with a usable spectrum, truth in the shortlist):
+
+- e180 C2, truth has a cut (428): W1 ranks it first for .827, partspec alone for .495 (MRR .892 vs .644). Of W1's 74 misses partspec ranks the truth first in 18 and better than W1 in 24; of W1's 354 hits partspec ranks the truth below first in 160. The .83 measured for partspec alone in the module entry was against mass-matched database rows; W1's best 500 are harder rivals.
+- np + pub: the truth has an indexed cut in 20 of 602 such queries (parts are measured on enveda-180 molecules only), and 80% of np+pub queries have no [M+H]+ spectrum at 20/40/60/merged at all (other instruments and energies), so the column is absent there. The offline np/pub cells therefore say nothing about part spectra of in-domain molecules; the hidden test is timsTOF at 20/40/60, where the spectrum side would be covered for [M+H]+ (79% of test spectra) and the part side depends on how many hidden molecules cut into enveda-180 parts, which is unknown.
+- A first run reported the blend collapsing (headline .136). That was a bug, not a result: in polars `NaN > 0` is true, so rows of queries without a usable spectrum were marked as having a cut. Fixed before the numbers above.
+
+**The 38 e180 eval truths that are not PubChem compounds** (21 C3, 17 C2; `rows_e180.parquet`, masses from the precursor at 5 ppm, 500 molecules per query, ranked by partspec alone): rows generated for 33, truth among the 500 for 26, top-25 for 19, top-1 for 5, MRR@25 .210 (C3 .218, C2 .201). These are withheld members of the same library the parts come from, so this bounds regeneration within enveda-180, not reach on hidden molecules.
+
+Reading (revisable): on served rows W1's forward and analog features already carry what a parameter-free part signature knows; where the two disagree partspec is more often the wrong one. Not tested: the column inside W1's own stage-1/stage-2 fit, a learned part-spectrum model, other adducts. `rows` at formula masses (`partspec_admit rows`) was never completed (a 12-worker fork pool hung; pools now use spawn) and the admission chain is stopped.
+
+## 2026-11-09: Enveda-180 Zenodo release against train and the local test file (completed, CPU only)
+
+Data: `data/raw/enveda180_zenodo/enveda-180-filtered.parquet` (Zenodo 21346580, CC BY 4.0, host-approved; 1,175,202 spectra, 184,088 molecules by InChIKey14, with RT, CCS, Enamine catalogue id, PubChem CID). Scripts: `data/tmp/lead_20261109/zenodo/{match,match_train}.py` (job 19217).
+
+- 3,717 Zenodo molecules (14,341 spectra) are absent from competition train; .75 of them carry no PubChem CID (.016 over the whole release). Their spectra are mostly loss ions: [M-H2O+H]+ 2,821, [M+H]+ 1,380, [M-NH3+H]+ 1,115. Not yet in our corpus or library.
+- **The local `data/raw/competition/test.parquet` is a placeholder cut from train**: every one of its 400 molecules has an enveda-180 train spectrum with the same adduct at binned cosine >= .95. Nothing measured on that file says anything about the hidden set. The test has no RT or CCS columns.
+- 11 placeholder molecules match (cosine >= .8) a Zenodo ion filed under a different adduct of an absent-from-train molecule ([M-O+H]+, [M+H2+H]+, [M-H2O+H]+). I first read this as a route to hidden truths; with the placeholder finding it only shows that Zenodo's odd-adduct rows include ions of other measured molecules.
+- Two earlier attempts at `match_train.py` were killed by systemd-oomd (a 1,213 x 2.4M `join_where` materialised the cross product; 14.7 GiB swap). Replaced by a sorted window search and run through mlq.
+
+## 2026-11-09: transductive rerank across queries, first test (completed, CPU only; negative)
+
+Script: `data/tmp/lead_20261109/transduct/v0.py` (job 19260). Idea: hidden natural products may come in analog families (250 enveda-np-examples: .44 have another example at Morgan Tanimoto >= .5, .19 at >= .7; random 250 GNPS .17 / .01; random 250 enveda-180 .01 / .00), so a query's candidates could borrow support from spectrally similar queries.
+
+- Neighbours: top 5 same-pool queries by merged-spectrum cosine plus neutral-loss cosine, >= .5. .55 to .78 of queries have one.
+- Truth Tanimoto of neighbour pairs by spectral similarity (random same-pool pair .12): np .21 at .5-.6, .30 at .8-.9, .55 at .9-1 (26 pairs); pub .22 rising to .56; e180 .17 rising to .27. Spectral neighbours are mostly not close analogs.
+- Rerank within W1's top 100: score = -log(rank) + lambda x sum over neighbours of w x Tanimoto(candidate, neighbour's top-10 candidates, discounted by rank), and an oracle that uses the neighbours' truths.
+
+| pool, class | n | W1 | neighbours' top candidates, best lambda | neighbours' truths (oracle), best lambda |
+|---|---|---|---|---|
+| np C3 | 97 | .449 | .471 | .479 |
+| np C2 | 113 | .822 | .825 | .825 |
+| pub C3 | 585 | .317 | .319 | .320 |
+| e180 C2 / C3 | 536 / 464 | .840 / .165 | .840 / .165 | .841 / .165 |
+
+- Predicted before the run: oracle +.05 to +.10 on np C3, realistic +.01 to +.03 on np, zero on e180. The oracle came in at +.03 with lambda chosen on the same 97 queries; everything else is zero. Reranking by similarity to neighbours does not order same-formula isomers, even with the neighbours' answers known.
+- Not tested: using a neighbour's answer as a generation seed for truths the pool does not contain.
+
+## 2026-11-09: Enveda-180 Zenodo molecules as an opt-in reference-library source (ingestion only; nothing rebuilt or scored)
+
+Code: `casmi.data.enveda180` (reader), `casmi.data.library_build --enveda180` (opt-in; the default build and `data/library` are unchanged), lib `enveda-180_ext` aliased to the `enveda-180` conditioning row. Scripts: `data/tmp/lead_20261109/zenodo_ingest/{survey,evidence,dryrun,mirrors}.py` (jobs 19268, 19279; the dry run of both sources took 72 s, 3.9 GB peak RSS, and wrote no library).
+
+- Read: the 14,341 spectra of the 3,717 molecules whose InChIKey14 competition train lacks. `normalized_smiles` (RDKit Normalizer, stereo removed, canonical) reproduces train's spelling on 181,176 of 181,176 (release SMILES, train SMILES) pairs of shared molecules.
+- Kept by the library filters: 13,911 spectra, 3,706 new structures (positive 12,993, negative 918; all high-res, precursor error p99 5.1 ppm, max 6.6). Dropped: 394 dimer spectra ([2M+Na]+ 235, [2M+H]+ 106, [2M-H]- 51, [2M+Hac-H]- 2) and 36 duplicates. MassBank's 3,082 rows and 146 structures keep their spec ids, mol ids and order; the Enveda rows follow them.
+- Adducts: every single-molecule label is kept. 8,207 kept spectra are in the corpus adduct vocabulary ([M-H2O+H]+ 2,820, [M+H]+ 1,376, [M-NH3+H]+ 1,115, [M-H4O2+H]+ 921, [M+NH4]+ 874, [M-H2O-H]- 561, [M-H]- 221, [M+Na]+ 156, ...); 5,704 are not (adduct id -1: [M-CH3OH+H]+ 700, [M-H2+H]+ 664, [M+H2+H]+ 631, [M+O+H]+ 538, [M+2H2+H]+ 466, ...). Only 791 of the 3,706 structures have an intact-molecule ion ([M+H]+, [M-H]-, Na, NH4, K, Cl, formate, acetate).
+- Integrity: 0 of the new metric keys occur among corpus structures, MassBank-added structures, or the queries and held-out structures of the 11 `data/splits*` sets; 0 added rows land on a corpus mol id. A release structure that did share a corpus key would take the corpus mol id and be withheld with it (unit-tested).
+- **Not expected: 9,082 of the 13,911 kept spectra (2,628 of 3,706 structures) repeat a corpus spectrum of a different structure** (same mode, precursor within 3 mDa, binned cosine >= .9; >= .95: 6,315). The partner is an `enveda-180` train row in 12,460 of 12,556 matching pairs, usually its [M+H]+ against the release's [M-H2O+H]+ (2,074), [M+NH4]+ (818), [M-H4O2+H]+ (761), [M+H2+H]+ (515). The two files assign one ion to two structures. 13 of the 2,750 `data/splits` queries hold such a spectrum, so with the source on, library search has an unwithheld near-identical row under a structure that is not the truth, in evaluation and at serving alike. 1,078 structures (3,749 spectra) have no repeat; 198 of those have an intact-molecule ion.
+- Shared molecules (180,371), not ingested: 78,439 release spectra sit in (molecule, ion, CE) cells train lacks, about 66k of them in ion types train never uses; 71,028 train enveda-180 spectra sit in cells the filtered release lacks, and 2,618 train enveda-180 molecules are absent from it. The filtered release has a median 14 peaks per spectrum against train's 138.
+- Not measured: any ranking effect (library search, analogs, `in_library`, candidate pools), which assignment of a repeated ion is right, the unfiltered release (not downloaded).
+
+## 2026-11-09: forward-model todo list: GLACIER-style fragment decoding, MARASON-style neural matching, released checkpoints (proposed; nothing run)
+
+Why these are open. Neither published mechanism has had a test that matches its design:
+
+- **Fragment attention.** FCP (October 9–24) added fragment-conditioned queries to the existing 4-head atom pool,
+  with no fragment-to-fragment attention; fwd-v3 (`frag_layers=2`) added fragment-set attention with shared
+  pooling. The two were never combined (the FCP plan forbade it). FCP's arms were culled early at unequal
+  exposure; at matched 2,960 steps the query arm was +.0031 with better likelihood. Its −.0335 is a readout-head
+  contrast on 246 queries (raw score −.0042), and np carries it in the all-fold0 breakdown (−.217 on 47 np
+  queries, +.036 on 293 pub). fwd-v3 tied on likelihood and was autoculled at step 6,216 of 8,910, yet added
+  +.011 [+.003, +.019] route-free in the PoE (+.002 full protocol).
+- **Reference matching.** rag_v1 (November 8) matched reference to target fragments by a formula hash join and
+  WL atom environments, with a learned 3-way gate, in a 45-minute warm-started fine-tune. MARASON's dense learned
+  matcher was not built. In MARASON's Table 3 the fixed matchers take half or less of the neural matcher's cosine gain
+  (.739 no RAG, .742–.746 fixed, .753–.757 neural).
+- **Released checkpoints.** No MassSpecGym-trained GLACIER or ICEBERG checkpoint has been scored. The October 9
+  audit stopped under the data rules of that date; hosts have since approved them (742991, 745841, 748882).
+
+Predictions below are recorded before any run. Deltas are MRR@25 against the matched control unless stated.
+Suggested order: T1, T2, T4's gate, T3, T4.
+
+**T1. Released MSG-trained GLACIER and ICEBERG as stage-2 evidence.** Cheapest item, largest predicted gain.
+- Question: do their scores add to W1/A3's stack on our frozen lists?
+- Treatment / control: score the frozen shortlists with each released MassSpecGym checkpoint; add
+  likelihood/cosine features to stage 2 and to the PoE, addition and replacement of `fwd_ll`. Control is the
+  unchanged stack under the same folds.
+- Preconditions: redo the provenance audit under the current AGENTS.md. ICEBERG 2.1's NIST'23 weights are
+  excluded; only MassSpecGym-trained weights qualify. 753662 requires reproducibility of intermediates. Check
+  Kaggle runtime. GLACIER's MSG config is [M+H]+ only; ICEBERG's is [M+H]+ and [M+Na]+.
+- Prediction: full-protocol headline +.005 to +.012, P(positive 90 % lower bound) about .5; larger on pub than
+  np or e180; near zero on negative mode (no coverage). Public notebooks report +.006 to +.013 LB from these.
+- Also serves T3: if a full GLACIER adds nothing to our stack, T3's ceiling is low.
+
+**T2. Pooling ablated downward (diagnostic, not a predicted gain).**
+- Question: is fragment pooling a binding limit at all?
+- Treatment / control: fwd-v2 recipe with (a) the attention-pool block removed (means, cuts, formula, global
+  only), (b) the inside/complement mean blocks removed. Control is a fresh matched fwd-v2. Fixed step count in
+  every arm, no ranking-plateau cull.
+- Prediction: (a) loses under .005 on the np/pub C2/C3 macro and under .005 nats of `val_ll`. If so, richer
+  pooling alone is the wrong lever and T3 rests on fragment-to-fragment interaction and the objective.
+
+**T3. GLACIER-style fragment decoder, combined.**
+- Hypothesis: fragment states that attend to their own atoms and to other fragments, over several layers, order
+  shared-ion intensities between isomers better than one conditional pool or two set layers alone.
+- Treatment: 2–4 decoder layers, each a fragment-to-member-atom attention (`pooling.fragment_attention`)
+  followed by a `FragmentSetBlock`. Arms: both; queries only; set only; capacity-matched constant-query (PMA)
+  control; fresh `fcp_ctl`. A second factor, after the first readout: same-formula contrastive fine-tune
+  (GLACIER's last stage) on the best arm and on the control.
+- Protocol changes from FCP: equal fixed exposure with a matched-step readout; decide on the raw forward score
+  over reserved same-formula lists and on PoE addition, not on a readout head; report np and pub separately.
+- Cost: set layers were 4.7× a step and fast_v3 failed the 1.5× gate. Either amend the budget before training
+  or bound set attention (same-formula and nested relations, or top-K fragments by a first-pass logit).
+- Prediction: standalone macro +.005 to +.015 over the control, P(≥ +.01) about .3; PoE addition route-free at
+  least fwd-v3's +.011, full protocol 0 to +.005. Likelihood improves more reliably than ranking. `joint_rank`
+  already gave a listwise forward head +.001, so the contrastive factor is predicted small on its own.
+
+**T4. MARASON-style neural fragment matching in the retrieval-augmented forward model.**
+- Gate first (CPU, saved rag_v1 tables): on reserved lists, how often do the truth and its top-5 rivals retrieve
+  the same reference structure? If most do, any matcher has to separate candidates by alignment differences
+  alone; record the share and the rag − no-reference delta by shared versus distinct reference before building.
+- Treatment: a separate matching encoder over fragment states (inside, complement, cut count, formula, neutral
+  loss) with nesting/DAG propagation; cosine similarities and a softmax over the reference's annotated
+  fragments; the item head receives the matched reference embedding, matched intensities, match score and
+  reference Tanimoto; no-reference fallback at Tanimoto ≤ .2. Full training schedule, not a 45-minute fine-tune.
+  Second factor: train with same-formula rivals that share the reference in the loss, so the matcher is
+  rewarded for discriminating, not only for likelihood.
+- Controls: rag_v1's sparse matcher at equal exposure, no reference, shuffled reference at matched similarity.
+  Keep `exclude_listed` and leave-self-out.
+- Prediction: positive where the truth's reference similarity is ≥ .5 (e180 bins +.01 to +.03); np/pub macro 0
+  to +.01, P(95 % interval excludes zero) about .2. Main risk, from rag_v1's shift-channel analysis: softer
+  matching raises rivals' reach more than the truth's. The shared-reference loss is the part I expect to matter.
+
+## 2026-11-09: second lead takeover: orphaned results recorded, two pre-registrations (nothing new run yet)
+
+The previous lead and the weight-space lead both stopped without a handoff. Finished outputs nobody had read:
+
+- **Inverse zero-row domain remap, end to end** (`data/tmp/weight_space_20261108/domain_e2e/compare.json`,
+  prereg in the same directory; A3 recipe, control A3's stored chain). LightGBM Stage 2 single fit, arm minus
+  control: np +.0195 [+.005, +.033], pub +.003 [−.001, +.007], e180 +.002 [−.004, +.008]; np/C3 +.041.
+  Stage 1: np +.032 [+.018, +.046]. The pre-registered serving rule (np interval excludes 0, e180 > −.01)
+  passes on LightGBM. The weighted headline and LB mix are negative (−.003, −.011): pub/C1 −.015 (unweighted,
+  n 136, 27 queries changed, five carry −.013) and weighted pub/C2 −.024 (unweighted +.001; effective n 99, five
+  queries carry −.021; the same cell was +.015 at Stage 1 with five queries carrying +.017). The pub inverse
+  inputs are identical in both arms, so these are refit flips of a few queries, as large as the effect. The np
+  gain is mostly the simulated class: np/C1 +.004, np/C2 +.007, np/C3 +.041. PoE arms: np +.019 (`poe_v2`),
+  +.010 [−.001, +.020] (`full_lme_dppm`).
+- Correction to the `sf_lists_a` table below: .253 → .424 mixes conditionings. Like for like under the unknown
+  domain it is .364 → .424; the rest is the remap. Pre-registration A's control (W1, v3_frag) does not isolate
+  the list objective from `v3_mined8x`, which the forensics put at np C2 −.037 ± .019 at Stage 2.
+- **`runs/inverse/sf_lists_a`** (same-formula list objective with joint library/domain dropout, planned above;
+  2,914 steps from `v3_mined8x`, completed 19:31). Step 0 is `v3_mined8x` itself. Same-formula MRR:
+
+  | panel, conditioning | `v3_mined8x` | `sf_lists_a` |
+  |---|---|---|
+  | val, served | .548 | .584 |
+  | npx, native timstof (what W1/A3 serve) | .253 | .364 |
+  | npx, unknown domain (`serve_domain`) | .364 | .424 |
+  | npx, qtof | .404 | .452 |
+
+  Mixed-decoy `val_mrr` .751 → .742. No pool scoring, Stage 1 or Stage 2 has been run on it.
+- **`runs/forward/fgate_v1`** (candidate-independent noise gate, "running" above; completed). Standalone RR@25 on
+  the 2,212 A3 truth-present groups (`data/tmp/fgate_20261109/a3/report.json`): `fwd_ll` .398, post-hoc
+  `gf_ll_80` .432, retrained `fg_ll` .415, `fg_ll` with the gate logit shifted +4 .442, readouts on fgate peaks
+  .459 (query) / .460 (rival5). The retrained gate does not beat the fixed 80 % gate on its own; raising the
+  noise share helps monotonically over the tested range. No Stage-2 result.
+- **np-examples membership** (my count): 250 of 250 np-pool truths are PubChem compounds and 249 are in COCONUT;
+  each has spectra in 3 to 9 public libraries. The np pool's C3 is a simulated deletion like e180's.
+- **Kaggle**: the CLI's OAuth token stopped refreshing at 04:28 UTC on 2026-11-10; submissions 58180352,
+  58180353 and 58169834 were still pending at the last successful read. Needs an interactive `kaggle auth login`.
+
+### Pre-registration A: `sf_lists_a` through W1's chain (GPU ≤ 45 min in ≤15-min jobs; before any pool score)
+
+- Treatment: inverse scores of the full guided pool (`data/eval_v2g/pool.parquet`) from `sf_lists_a` under its
+  `serve_domain`, then W1's recipe unchanged: Stage 1 refit, shortlist 500, fwd-v2 on rows new to W1's union,
+  readout refit, Stage 2 single fit. Control: W1's stored chain (`ranked_v3_frag_hn_nosid`,
+  `ranked_v3frag_g_s2`). No env prior, no PoE. The generated pool is W1's (seeded from v3_frag's Stage 1), so a
+  served run would differ in which rows are generated.
+- GPU estimate: inverse 41.5M rows about 1,300 s; forward on new shortlist rows ≤ 600 s; readout ≤ 600 s.
+- Predictions, Stage 2 arm minus control: np +.02 to +.05; pub −.005 to +.010; e180 −.010 to +.010; np/C2
+  and np/C3 both positive. Stage 1: np +.04 to +.08.
+- Rule: release candidate if the np 90 % interval excludes 0, pub ≥ −.005 and e180 ≥ −.010. LB forecast if
+  released: .490 to .510 against W1 .484; the public board resolves about ±.03, so a result inside that band
+  neither confirms nor refutes.
+- Second arm, only after the first is read: add fgate (`fg_ll`, rival5 readout) to the same shortlist.
+
+### Pre-registration B: matched-pair substituent exchange, reach on the temporal benchmark (CPU only)
+
+The one-edit grammar (14 groups, 4 redox, 6 moves) reaches .275 of post-2017 natural products from the pre-2017
+world, and chimera's vocabulary is 62 hand-written terminal groups. This study replaces the vocabulary with one
+read from the data.
+
+- **World.** `temporal_reach`'s strict pre-2017 world (COCONUT/LOTUS structures dated before 2017 plus PubChem
+  CIDs below the cut). Targets and controls: the saved 3,000 + 3,000 (`data/tmp/lead_20261109/temporal/y2017`).
+- **Index.** Every world natural product is cut at each acyclic single bond between heavy atoms, and at each
+  heavy atom carrying a hydrogen (the H "substituent"). A cut gives (core with attachment mark, substituent with
+  attachment mark). Vocabulary: substituents seen on at least 5 distinct world cores.
+- **Reach.** A target is reached at one substitution if it has a cut whose core (≥ 50 % of its heavy atoms)
+  occurs in the world with any other substituent at the same marked atom, and whose substituent is in the
+  vocabulary. Read separately: substituent removed (seed contains the truth), H to group, group to group, and
+  the same with the mark ignored (core matches at any site). Two substitutions on one core likewise.
+- **Cost side.** For reached targets, the number of distinct products a generator would emit for the truth's
+  formula from the truth's core family (all world seeds sharing a core with ≥ 50 % of atoms, all vocabulary
+  substituents of the complementary formula), and the same from the 20 nearest world structures only.
+- **Predictions.** One substitution, strict world: targets .50 (.42 to .60) against the grammar's .275;
+  controls .75. Two substitutions: targets .70. Mark-free adds ≤ .05. Median products per reached target from
+  the 20 nearest seeds: below 2,000.
+- **Rule.** Build the generator if one-substitution target reach is ≥ .40 and the median product count from 20
+  seeds is ≤ 5,000. Below .35, the vocabulary is not the limit and the bet moves to seed retrieval and ranking.
+
+### Result: `known-first` probe on W1 scored .474 (2026-11-10)
+
+Kaggle CLI auth was restored by the user. Submission 58180352 (`known-first`, W1 assets with database rows
+ordered ahead of generated rows): public LB **.474** against the prediction .469 (.455 to .485) and W1 .484.
+
+- The difference to W1 is −.010, inside the public board's noise (a single difference under about .025 is not
+  resolved). The score is inside the predicted range, so the model that produced the prediction is not
+  contradicted; it is also not sharply confirmed.
+- Reading under the registered formula: W1's MRR mass on generated truths, net of the gain on database truths,
+  is about .01, and anything from 0 to about .035 is compatible. It agrees with W0 (.074 novel-first) and with
+  the forensics range for generator-reachable non-database truths (.04 to .17 share, 0 not excluded).
+- What it does not say: how much a generator that reaches more truths would earn. It measures the present
+  generator's ranked contribution only.
+- `pconly-last` (58180353) and the route-free PoE (58169834) are still pending on Kaggle.
+
+### Result: `pconly-last` probe on W1 scored .426 (2026-11-10)
+
+- Predicted .38, range .25 to .45: inside the range, .046 above the point. The point was too pessimistic
+  about how many hidden truths are PubChem-only.
+- Under the registered formula the hidden public share of PubChem-only truths is about (.496 - .426) / .75 =
+  .09, roughly 12 of about 133 molecules. The formula assumes demoted truths fall to near zero and the others
+  gain .012; neither is checked on the LB, and a .058 drop is about two noise widths, so read the share as .05
+  to .14.
+- Consequence: the population e180 C2 stands for is a minority of the public set. The pre-set bar for
+  prioritising the PubChem-only fix (`e180n_fac`, fix 1) was a share of .2 or more; it is not met. Together
+  with `known-first` (.474) this puts most of the public truths in NP databases or libraries and ranked from
+  database rows; the room is in ranking those and in truths no system reaches (Z about .30).
+- Route-free PoE (58169834) is still pending.
+
+## 2026-11-09: E2S, one evidence-to-structure model (pre-registration; nothing built)
+
+User direction: read AlphaFold 3, consider flow matching and large objective/architecture changes; do not
+index on what the literature has already shown. Design, sources and risks: `docs/history/e2s-design-2026-11-09.md`.
+One model replaces inverse rerank, forward, readout, LightGBM and the edit grammar: a spectrum trunk run once
+per query, a cheap permutation-equivariant candidate module run on many (candidate, noise) copies, a discrete
+bond flow at all noise levels, a peak-by-atom membership head, and a ranking head trained on stopped states.
+
+- **Stage 1 gate (scorer).** Standalone same-formula RR@25 on the 2,212 truth-present groups (`fwd_ll` .398,
+  readout .459). Predicted: confidence logit .44 (.36 to .52); with the conditional-minus-unconditional bond
+  likelihood ratio .47 (.38 to .56). P(beats readout on first full training) = .4. P(likelihood ratio adds) = .5.
+  Stage 2 with E2S columns added to W1's: np +.01 to +.04, pub +.005 to +.03, e180 C2 +.01 to +.04. Below .40
+  after the first training sized by measured throughput (GPU-hours stated before the run; job length follows
+  need, with measured loader throughput and exact resume as the admission bar): one defect hunt, then recorded
+  as failed.
+- **Stage 2 gate (generator).** Temporal benchmark, 1,000 products from the 20 nearest pre-2017 seeds; grammar
+  .275. Predicted .35 (.22 to .50); P(above grammar) = .55. np/pub C2 change with products admitted: within
+  +/-.01 (the claim most likely to be wrong).
+- Selection metric: e180 x C2, PubChem-only and low NP-likeness strata, scaffold-disjoint; np/pub C2 as veto.
+
+### E2S build started (2026-11-10; four parallel streams, new files only, nothing measured yet)
+
+- `e2s-build`: `casmi.e2s.{graphs,model,flow,train,score}` and the first falsifier (low-noise bond likelihood
+  ratio and confidence logit vs `fwd_ll` .398 / readout .459, standalone same-formula RR@25).
+- `e2s-isomers`: formula-indexed memory-mapped store over the 91M database, so ranking lists are real
+  same-formula isomers (nearest by fingerprint mixed with uniform) and the unconditional half of the flow
+  draws database structures. Lead's prediction before the numbers: at least .8 of corpus training molecules
+  have 8 or more database isomers, and nearest-isomer Tanimoto is higher than in `decoys`/`hard`/`mined`.
+- `e2s-coupling`: element-preserving atom bijection between same-formula molecules minimising differing bond
+  entries (the seed-coupled flow source). Decides stage 2. Lead's prediction: of post-2017 natural products,
+  .35 to .55 have a pre-2017 same-formula seed within 6 differing entries; .2 to .4 have no same-formula seed
+  and need a formula-changing source.
+- `e2s-membership`: (peak, atom) targets from `MolStore` fragments. Lead's prediction: network-free
+  membership statistics rank below `fwd_ll` standalone (.25 to .38); the head is worth keeping only if it
+  adds to the flow as an auxiliary, which the first statistic cannot show.
+- Job-length rule as corrected by the user: length follows need; admission bar is measured loader throughput,
+  measured memory and exact resume.
+
+### E2S pre-registration, revision 1 (2026-11-10; after red-team, before any training)
+
+Full list of changes: `docs/history/e2s-design-2026-11-09.md`, "Revision 1". What changes in the registered
+gates:
+
+- The pooled stage 1 gate above (.44 / .47 against `fwd_ll` .398, readout .459) is withdrawn as the reading:
+  the pooled number is e180-driven (629 e180 groups at .70 on `fwd_ll`, np/pub at .19 to .32). Gate: np/pub
+  C2/C3 macro same-formula RR@25 (`fwd_ll` .250, `gf_ll_80` .279), e180 separate, plus scaffold-novel e180 C2
+  and pub C2.
+- First experiment (frozen inverse encoder, 4-block candidate module, masked flow with rival-contrast
+  masking, k=8 pseudo-likelihood ratio, `data/tmp/fgate_20261109/a3` rows): predicted np/pub macro .27 (.20
+  to .34); P(at or above .28) = .4; predicted information gain on rival-difference regions above 0 with
+  probability .75. Below .22 with gain near 0: repeated once with a trainable trunk; only then recorded as
+  failed.
+- Full model: predicted np/pub macro .31 (.25 to .40) for the ratio plus confidence logit.
+- Failure rule is stated in passes over the training structures (10 to 20 planned), not hours.
+- Verified by the red-team and not known before: the planned alphabet round-trips the metric key for only
+  .874 of molecules (1.000 with hydrogen count and charge as node variables); held-out truths sit in all
+  three decoy tables; 66-88 % of C2/C3 truths share a Murcko scaffold with training.
+
+### E2S first experiment: gate restated before any training (2026-11-10)
+
+The correctness red-team measured that a 32-atom cap covers only 67 to 78 % of np/pub C2/C3 truths (96 to 98 %
+at 64), so the revision-1 thresholds (.28 / .22 against all-query references .250 / .279) cannot be read as
+written. Restated: the gate is read on queries whose truth is scored, with `fwd_ll` and `gf_ll_80` recomputed
+on the same queries on the A3 frozen shortlist (`data/tmp/repair_top_20261025/gate/a3_short.parquet`; the
+.398 / .459 references are on that shortlist, not W1's). Pass: np/pub C2/C3 macro at or above `gf_ll_80`
+with validation rival-region information gain clearly above 0. Fail: more than .03 below `fwd_ll` with gain
+near 0. Between: undecided; the trainable-trunk run decides. C1 cells are excluded (the frozen trunk,
+`runs/inverse/v3_frag/best.pt`, trained on C1 truths' spectra and carries no split binding). My point
+prediction is unchanged in relative terms: slightly above `fwd_ll`, P(pass) = .4.
+
+Known before training, from the code review: `train.main` had never run end to end (startup crash); rival
+regions did not exist for held-out owners, so the health metric would have been train-only; the truth's SMILES
+string order was a weak channel into mask shapes (14.1 % of truth rows vs .04 % of others share a corpus
+string). All three are being fixed before the first run.
+
+### Result: E2S seed coupling, how far truths are from available seeds (2026-11-10, CPU)
+
+Code `src/casmi/e2s/coupling.py`; tables `data/tmp/e2s_20261109/coupling/tables/all.md`; predictions written
+first in `data/tmp/e2s_20261109/coupling/PREDICTIONS.md`. `n_diff` = differing bond entries plus differing
+node variables (hydrogen count, charge) under the best element-preserving atom bijection found; one moved
+substituent costs 4. Solver agrees with exhaustive search on 8,000 of 8,000 small pairs; at 20 ms it is at
+the best-known count for .975 of 1,500 eval pairs and is short mostly above 20 entries.
+
+- **Served shortlists are dense with near-isomers of the truth.** Best of the top 20 same-formula rows by
+  served score is within 6 of the truth for e180 .797, np .968, pub .917 (median 4 in every cell). Where the
+  truth is absent from the shortlist (534 queries): .500 within 4, .599 within 6, .723 within 8 (e180 C3
+  .581, pub C3 .695). e180 C3 is a simulated deletion, so this is not a novel-structure number.
+- **Temporal benchmark (3,000 post-2017 natural products against the pre-2017 world):** best of 20 nearest
+  same-formula seeds within 6: .279; within 12: .503; controls .517 within 6. Targets no one-step grammar edit
+  reaches (2,174): .163 within 6, .395 within 12. No same-formula seed at all: .056 (.160 with NP seeds only).
+- **Lead's predictions were wrong on both counts.** Predicted .35 to .55 within 6: measured .279. Predicted
+  .2 to .4 with no same-formula seed: measured .056. Same-formula seeds almost always exist; they are farther
+  than I assumed. Formula-changing sources are not shown to be needed for a material share.
+- **Truth-to-mined-rival distribution** (101,821 pairs, held-out keys removed), the trainer's noise schedule:
+  n_diff p10/p50/p90 = 8/16/26, bond part 6/12/19; rank-0 rivals median 8 (41 % within 6); grows with size
+  (median 8 at 15 atoms or fewer, 26 at 30 to 40). 15.0 % of mined rivals have another formula.
+- **Fingerprint similarity predicts n_diff** (Spearman about -.7 over pairs, -.6 to -.66 within a query);
+  below Tanimoto .4 almost nothing is within 6. Retrieval can pick seeds.
+- **Tautomer canonicalisation buys nothing on these sets** and inflates 7 % of one-move pairs.
+- Reading for stage 2: on eval-like absent truths a 6-entry seed-coupled move covers .6; on truly novel
+  natural products .28 (.50 at 12 entries), about the grammar's one-edit reach (.275) at 6 and well above it
+  at 12. The generator must therefore work at 8 to 12 entries, not 1 to 6, to beat the grammar on reach; how
+  many products that takes per query is the open cost.
+- Not done: deep seed search (200 seeds, job 19445), cross-formula n_diff, solver ablation.
+
+### E2S stage 2: design recorded and decoder study pre-registered (2026-11-10, before stage 1 has trained)
+
+Design: `docs/history/e2s-design-2026-11-09.md`, "Stage 2 design". Localisation head on seeds, exact
+valence/formula-constrained top-N decoding of masked regions in place of rollouts, recycling.
+
+Model-free decoder study (uniform logits, temporal y2017 targets and their 20 seeds, CPU). Lead predictions:
+- Valid completions of the true difference region, regions of 8 to 12 entries: median 60 (20 to 600), p90 2,000.
+- True regions that are connected in the seed graph and fit in a radius-2 ball: .6 (.4 to .8) of pairs within
+  12 entries.
+- Reach by enumerating every compact region up to 12 entries over 20 seeds: .40 (.30 to .50) of targets, at a
+  median above 10^5 distinct products per query, so unusable without localisation and logits.
+Reading: if the true region has a median above 5,000 valid completions, exact decoding does not prune enough
+and the stage needs a sequential (autoregressive within region) model instead of factorised logits.
+
+### Known defect: isotope-labelled truths never match in `label_truth` (2026-11-10, not fixed)
+
+`casmi.eval.candidates._skeletons` keeps isotope labels while `metric_key` drops them, so a labelled truth never
+matches its unlabelled candidate. One real query is affected (mol 78926, pub C3, a deuterated diacylglycerol;
+the only labelled structure among the 3,474 `train_excluded` molecules). It scores 0 in every offline arm, so
+paired comparisons are unaffected; left unfixed while the perf integration replays bind this file.
+
+### Result: E2S seed coupling, deeper and cross-formula seeds (2026-11-10)
+
+Source: `data/tmp/e2s_20261109/coupling/REPORT.md`, tables `deep.md` and `across.md`. Temporal y2017.
+- Deeper search does not help: 20 to 200 nearest seeds moves unreached targets from .140 to .142 within 6 and
+  .385 to .403 within 12 (agent predicted .20 / .47). The n_diff-nearest seed is in the Tanimoto top 20 for .869
+  of targets; the near isomers are not in the pre-2017 world.
+- Seeds one group away in formula (O, CH2, H2 shifts) are closer than isomers: on 520 sampled targets best seed
+  within 6 for .446 and within 12 for .762, against .352 / .596 for same-formula seeds; better of the two .550
+  within 6 (agent predicted .40). C2H2O and hexose seeds are never within 6.
+- The 169 targets with no same-formula seed are not rescued: .053 within 6, .101 within 12 (median 55 heavy
+  atoms, nearest Tanimoto .30).
+- Cross-formula counts are upper bounds: solver exact only to 8 atoms; n_diff(a,b) differs from n_diff(b,a) in
+  36 of 170 unrelated pairs (max gap 4). The lower bound proves 59 % of pairs at 6 or less.
+Consequence for stage 2 (changes the design recorded above, which excluded other formulas): seeds differing by
+O, CH2 or H2 must be admitted, so the flow needs atom insertion and deletion for one small group, not only
+same-formula infill. Top-20 retrieval depth is enough.
+
+### Result: `sf_lists_a` inverse through W1's chain (Pre-registration A; 2026-11-10)
+
+Source: `data/tmp/chain_sf_20261109/REPORT.md` (one seed, single Stage-2 fits, 90 % paired bootstrap).
+- Stage 2, arm minus refit-only control: np +.0351 [+.0160, +.0548], pub +.0098, e180 -.0014. The
+  pre-registered rule passes. Against the jittered whole-path control np is +.0187 [-.0003, +.0387]; that
+  control alone moves np by +.012, so single-fit np noise is about .01.
+- Weighted reads are flat: headline +.0051 [-.0085, +.0186], LB-mix +.0009 [-.0152, +.0171]. The .490 to .510
+  LB forecast is not supported.
+- Gain is np/C2 +.047 and np/C3 +.040 (five queries carry about two thirds of each weighted delta); weighted
+  pub/C2 -.006, pub/C3 -.003, within noise.
+- Pass-through: raw within-formula inverse gain np +.249 becomes +.039 at Stage 1 and +.035 at Stage 2; pub
+  +.093 becomes +.023 then +.010. Where the truth is still outranked, the top rival has the truth's formula
+  (99 to 100 %), is mostly a generated row that is also a database compound, and the forward features side
+  with the rival more often than the new inverse does (np 20 of 25).
+- Unchecked: whether `sf_lists_a`'s training saw the 250 np truths more directly than v3_frag's (raw np
+  whole-pool MRR .125 to .375). The pool and generated rows are W1's, not regenerated from the new inverse.
+Reading: the rule passes but the LB-weighted read is flat, so this is not worth a release on its own. It
+repeats the standing pattern: a much better within-formula scorer loses most of its gain in the stages after
+it, and the forward features are what hold the rival up. No release until the np exposure check is done.
+
+### Result: E2S isomer store built (2026-11-10)
+
+Source: `data/tmp/e2s_20261109/isomers/REPORT.md`; store `data/e2s/isomers` (32 GB, memory-mapped).
+- 90,821,723 of 91,048,415 DB rows in 2,925,791 formulas (agent predicted 1.0 to 1.5M); .41 % tautomeric
+  duplicates (predicted 2 to 4 %). A structure's formula holds a median 1,063 others.
+- Coverage: 93.7 % of corpus structures and 87.6 % of truth-present eval truths have 64 or more DB isomers.
+- Hardness (median anchor-to-row Tanimoto): uniform .16, `mined` .219, `hard` .289, stored-kNN hard draws
+  .347, exact 8 nearest .44 (.51 on eval truths).
+- Throughput, one thread: random 4.2M draws/s, stored-kNN hard draws 23.7M; on-demand hard scans 40 to 70k and
+  `draw_multi` 31k miss the 200k target (measured on a partly cold cache).
+- Masks block 1,019,536 rows (held-out identities, served-shortlist rows, 64 nearest isomers of each held-out
+  structure); 0 blocked rows in 319,569 distinct draws. 26 % of training anchors lose at least one of their 16
+  nearest isomers to the mask.
+- Not re-reviewed after the nine review fixes (tests only). Scratch `data/tmp/e2s_20261109/isomers/map` (26 GB)
+  is needed only to rebuild.
+
+### Result: E2S peak-to-atom membership targets (2026-11-10)
+
+Source: `data/tmp/e2s_20261109/membership/REPORT.md`; store `data/e2s/membership/corpus` (6.68 GB, 318 s build).
+- Coverage: .464 of peaks and .819 of intensity explained; 7.5 matching fragments per explained peak; 17 % of
+  explained peaks have a unique fragment. e180 intensity explained .91 (agent predicted .65).
+- Discrimination, pre-registered primary (`expl_intensity`): np/pub C2/C3 macro .0115 (predicted .17), e180 .038
+  (predicted .30). Chance is about .01; `fwd_ll` is .2504 / .6884. The other pre-registered statistics are at
+  or below chance.
+- Cross-fitted with forward likelihood: .2646 / .7110 against .2504 / .6884 (+.014 / +.023, no interval, pub
+  C2/C3 flat). The readout adds +.071.
+Reading: almost every same-formula candidate explains the same peaks by some fragment, so network-free
+membership carries no ranking signal, and the targets are ambiguous (7.5 alternatives per peak). The
+membership head is demoted from a default part of stage 1 to an optional arm, run only if the flow scorer
+passes and only against a no-membership control. Whether it helps as a learned auxiliary is untested.
+
+### E2S revision 2: chain-rule score, pairwise tournament, experiment J withdrawn (2026-11-10)
+
+Design: `docs/history/e2s-design-2026-11-09.md`, "Revision 2". Reasoned, not measured: block pseudo-likelihood
+conditions every factor on the candidate's own remaining structure and so cannot charge a wrong scaffold;
+the nested (chain-rule) masks estimate log p(G|S) - log p(G) at the same cost, and between two aligned
+candidates the difference reduces exactly to the masked difference region. The frozen-trunk 4-block "J" is
+withdrawn before running; its gate text above no longer applies. The first training is the full model
+(trained trunk from the inverse encoder, 8 blocks, buckets 32 and 64), budget 8 GPU-hours.
+Lead prediction for that model on the A3 shortlist, np/pub C2/C3 macro: chain-rule score alone near `fwd_ll`
+(.25, range .18 to .32); with the tournament on the top 16, above `gf_ll_80` (.279), P = .5.
+
+### Interim: substituent-exchange reach (Pre-registration B), reach side only (2026-11-10)
+
+`data/tmp/mmp_20261109/tables.md`. NP seed world 324,191 molecules, 3,000 targets / 3,000 controls, one
+exchange, vocabulary count >= 5: target reach .451 (tautomer-aware .464; without 24 leaked targets .450/.461),
+controls .742; the grammar reaches .275 (any seed). From the 20 nearest seeds, truth-picked (upper bound) .454.
+Predicted .50 (.42 to .60): inside the range, above the .40 bar. Cost side (median distinct products, job
+19481) and two exchanges (19482, 19483) not in yet; no build decision until the cost number.
+
+### E2S revision 3 designed: judge heads, seed editing, structure-only copies (2026-11-10, no run yet)
+
+`docs/history/e2s-design-2026-11-09.md`, "Revision 3". Motive: `t1` at half way has rival gain rising (2.8 nats)
+and pairwise accuracy .73 while chain-rule RR among 8 is flat at .42; the model is never shown a wrong
+structure nor asked to rank. Model heads are in (`judge`, `atom_err`, `pair_err`, self-conditioning input,
+default off). Data, losses and the warm-started run are to do; predictions get registered before that run.
+
+### Substituent exchange (Pre-registration B): cost side, provisional (2026-11-10)
+
+Rule: build if one-exchange reach >= .40 and median distinct products <= 5,000. Reach .451 string / .464 key
+(recorded above). Cost, 200 reached targets, 20 nearest world NPs as seeds, vocabulary count >= 5: median
+1,328 distinct product SMILES of the target's formula (p90 4,899, max 15,335), truth among them .955; count
+>= 20: 662 / 2,269 / .900; count >= 100: 298 / 983 / .860. Both bars pass, so the rule says build.
+
+Limits: the seeds were chosen by Tanimoto to the truth, so this is the cost and reach of an oracle seed
+picker (.454 over all 3,000 targets); reach from retrieved seeds is not measured. The count is distinct
+SMILES from a scratch script (`data/tmp/mmp_20261109/near_smiles.py`), an upper bound on distinct keys; the
+module's keyed cost, the all-seeds-per-core cost and the two-exchange estimate (pre-registered .70) are
+queued (19483, 19517-19521). 40 unreached targets read by hand, one annotator: 16 several substituent
+changes, 9 ring change, 7 new scaffold, 7 rare substituent, 1 peptide. Reach falls with size (.70 under 16
+heavy atoms, .39 over 40) and with distance (.08 at nearest-NP Tanimoto .4-.5, .82 at .8-.9).
+
+Use: the exchange products are a candidate source for the E2S judge (Revision 3), not a separate ranker.
+
+### W1 loss budget by cause (2026-11-10, diagnostic, no model change)
+
+`casmi.studies.loss_budget errors` on the served table `data/eval_v2g/ranked_v3frag_g_s2.parquet`
+(output `data/tmp/diag_20261110/w1_errors.txt`; headline .5415 under the study's weights, loss .4585).
+Truth absent from the pool .107 (pub C3 .102), cut before the final list .016, outranked .336. Of the
+outranked loss .323 is to a same-formula candidate and .013 to another formula. By the winner's Tanimoto to
+the truth: under .4 .164, .4-.6 .065, .6-.8 .073, .8 and over .021. By rank of the truth: rank 2 .046,
+3-5 .093, 6-20 .077, over 20 .120. Largest cells: pub C2 loses .134 of its .430 weight to ranking; np C3
+.097 of .145; pub C3 .079 to ranking and .102 to absence.
+
+Reading: the served rankers' loss is same-formula isomer ranking, and half of it is to structures unlike the
+truth, not to near-twins. That is the case a spectrum-by-structure cross-encoder (the E2S judge) is built
+for; whether it wins there is what the shortlist scoring measures.
+
+### E2S t1 scored at step ~240k, before training ends (2026-11-10, pre-registered while job 19525 runs)
+
+`runs/e2s/t1/best.pt` (EMA, best validation rr .451) on the frozen A3 rows, passes cond/uncond/tour, run beside
+the trainer. Prediction unchanged from Revision 2 for the np/pub C2/C3 macro: `e2s_lr` .25 (.18-.32), i.e. near
+`fwd_ll`; `e2s_tour_lr` at or above `gf_ll_80` (.279) with P = .5. C3 cells: `e2s_tour_lr` within .03 of
+`gf_ll_80` on np C3, below it on pub C3 (training chemistry is furthest there). Validation says the chain-rule
+rank has been flat since step 90k while pairwise accuracy rose to .73, so if the tournament does not lift the
+macro by at least .02 over `e2s_lr` the pairwise signal is not reaching the ranking and Revision 3's judge is the
+fix to test, not more of this training. Use decided by the result: any cell where E2S alone beats the best
+single reference makes it a Stage-2 feature at once (agent e2s-serve is building that path).
+
+### Per-stage ranker diagnostic on the served shortlist (2026-11-10, diagnostic)
+
+`data/tmp/serve_20261110/stage_diagnostic.md` (agent e2s-serve; shortlist `shortlist_v3_frag_nosid_f`, 2,215
+queries with the truth in it, RR@25 unweighted, same rows for every score). RR of the truth under one score
+alone / after Stage 1 / after Stage 2:
+
+| cell | joint_mean | fwd_ll | gf_ll_80 | stage 1 | stage 2 |
+| --- | --- | --- | --- | --- | --- |
+| np C1 | .151 | .260 | .318 | .893 | .920 |
+| np C2 | .148 | .215 | .266 | .808 | .822 |
+| np C3 | .094 | .190 | .227 | .366 | .459 |
+| pub C1 | .282 | .278 | .319 | .762 | .767 |
+| pub C2 | .251 | .279 | .313 | .721 | .755 |
+| pub C3 | .264 | .319 | .355 | .322 | .433 |
+| e180 C2 | .515 | .699 | .743 | .773 | .873 |
+| e180 C3 | .469 | .673 | .740 | .534 | .690 |
+
+Two readings. (1) On np/pub the spectrum models alone place the truth at RR .15-.36 (median rank 8-35 of
+~500); C1/C2's .72-.92 comes from Stage 1's non-spectral evidence. The spectrum-reading part of the system is
+weak exactly where the leaderboard weight is, which is the room a judge has. (2) Stage 1 lowers C3 truths
+below what `gf_ll_80` alone gives (pub C3 .322 vs .355, e180 C3 .534 vs .740) and Stage 2 does not fully
+recover e180 C3 (.690). Of the C3 truths some single score ranks first, Stage 2 demotes 73 of 149 (pub),
+27 of 82 (e180), 9 of 17 (np); in C1/C2 it demotes 84 of 709. The trees' evidence for known compounds
+works against truths without it. Not yet tested: a ranker conditioned on a per-query "truth is novel" belief.
+
+### E2S t1 scored: result (2026-11-10; prediction above falsified)
+
+`data/tmp/serve_20261110/e2s/measure_t1_240k.txt` (job 19525; the checkpoint was `runs/e2s/t1/best.pt` at step
+258,000, EMA, not 240k as the directory says; A3 frozen shortlist, same-formula RR@25, 2,153 scored queries).
+
+| cell | fwd_ll | gf_ll_80 | e2s_lr | e2s_tour_lr | pll_cond |
+| --- | --- | --- | --- | --- | --- |
+| np/pub C2/C3 macro | .257 | .286 | .021 | .040 | .043 |
+| e180 C2/C3 macro | .688 | .741 | .053 | .186 | .082 |
+| all | .407 | .441 | .038 | .103 | .062 |
+
+Predicted `e2s_lr` .25 (.18-.32) on the np/pub macro; got .021. The miss is a factor of ten: I read rank among
+8 mined rivals (.45, chance .34) as if it carried to ~500 candidates. The ratio separates the truth from the
+average row (+3.8 nats vs -0.5) and not from the best rivals. The conditional likelihood alone (.043) ranks
+better than the ratio (.021), so subtracting the unconditional term adds more noise than it removes. Not
+checked: whether any of this is a scorer defect rather than the model (masks are a function of the structure,
+so cond and uncond terms are twinned; the judge pass will be the first independent reading of the same weights).
+By the rule registered above (tournament lift .019 < .02) the judge is the fix to test. Decision: t1's last
+99k denoising steps are not run; ~4.3 GPU-hours of denoising produced a ranker near chance on the real task.
+Scoring cost: cond 1,166 s at 5,572 copies/s, uncond 618 s, tour 530 s with 94% loader wait (couplings in the
+loader); a judge pass is one copy per candidate, 8x fewer than the chain rule.
+
+### E2S judge arms J and JD (2026-11-10, pre-registered 21:25 before either arm starts)
+
+From `t1_best_246k.pt`, 18,001 steps each: J judge-only (listwise among 16, error weight 0), JD alternating
+judge and denoising steps. Decision metric: same-formula RR@25 on the A3 frozen rows, np/pub C2/C3 macro, each
+arm's `best_judge.pt`, against fwd_ll .257, gf_ll_80 .286, joint_mean .24 (chance about .01; t1's e2s_lr .021).
+Rank among 8 mined rivals is a training monitor only: it is the reading that failed to carry for t1.
+Predictions: lead, J .10-.20; agent e2s-build, J .05-.15 (central .09), JD within .02 of J and not above it,
+validation judge_rr among 8 at .55-.65 (J) and .52-.62 (JD). Control: `judge_swap` (another query's spectra);
+a judge whose macro is not at least twice its swap's is ranking by structure prior. Falsifier: J below .08
+means the candidate module is not reading the spectrum and the architecture, not the loss, is at fault.
+Cost estimate: 2,300-3,500 GPU-s per arm on a shared card plus 400-500 GPU-s of scoring.
+
+Step profile behind the arms (`data/tmp/e2s_20261109/profile/t1.json`, job 19544, card shared with one other
+job): forward + backward of one t1 batch 115 ms eager / 48 ms compiled at 32 atoms, 91 / 37 ms at 64 atoms,
+11 GiB. Forward time is spread (triangle 9, transition 7, attention 4, co-fragment 4, cross 4, trunk 3-5 ms);
+the compiled kernels are many fused LayerNorm and matmul kernels of 1-4 ms with no single one above 10%. So
+there is no order of magnitude left in kernels; padding (buckets) and the number of copies per candidate are
+where the step-level factors are. t1 logged 10 steps/s (100 ms) while sharing the card; the gap to 37-48 ms
+is not attributed.
+
+### Molecular-network seeds (2026-11-10, study; `data/tmp/netseed_20261110/tables.md`, `casmi.studies.netseed`)
+
+Question: do modified-cosine links between queries, or from queries to the library, supply generator seeds
+retrieval does not. Links at score >= .7 with >= 6 matched peaks; own structures removed by key and tautomer.
+Query to query: e180 C3 best neighbour within Tanimoto .7 or 6 edits of the truth for 0 of 179 linked queries;
+np C3 .20/.35, pub C3 .24/.12; with a realistic seed (the neighbour's served answer must be right) at most one
+query per cell gains. Query to library: the best link is one exchange from the truth for .34 (e180 C3), .36
+(np C3), .45 (pub C3) of linked queries, but it is already among the 25 analog rows for 81-91% of them; of
+truth-absent queries the shortlist seeds do not cover, library links add .185 (e180) and .069 (pub) by
+exchange-or-move, mostly the analog rows again. Only 5% of different-mass linked pairs are a named tailoring
+difference (predicted .25-.35). Predictions missed on tailoring share and np/pub connectivity. The visible
+`data/test` is an enveda-180 placeholder and says nothing about hidden-test connectivity. Decision: no
+network build; give the exchange generator the analog rows (any formula) as seeds.
+
+### E2S judge arm J: result (2026-11-10; job 19550 + 19551; `data/tmp/e2s_20261109/j1/score/`)
+
+Judge-only, 18,001 steps from `t1_best_246k.pt`, 1,159 s of training alone on the card (21.5-22 steps/s) plus
+168 s of scoring: about 1,330 GPU-s. A3 same-formula RR@25, scored queries, `best_judge.pt` (EMA, step 18k):
+
+| cell | judge | judge, swapped spectra | fwd_ll | gf_ll_80 | joint_mean |
+| --- | --- | --- | --- | --- | --- |
+| np/pub C2/C3 macro | .174 | .029 | .257 | .286 | .242 |
+| e180 C2/C3 macro | .415 | .013 | .688 | .741 | .566 |
+| all scored | .272 | .027 | .407 | .441 | .385 |
+
+Inside the lead's .10-.20, above e2s-build's .05-.15, clear of the .08 falsifier; 6x its swap control and 8x
+t1's chain-rule score after a fifteenth of the GPU time. Still below every reference (judge - fwd_ll -.134,
+90% interval -.150 to -.120). Validation judge_rr among 8 was still rising (.59 at 3k, .70 at 18k).
+
+Fusion check (`data/tmp/diag_20261110/judge_fuse.py`; per-query z-scores summed with fixed weights, not fitted,
+weights read after the fact; all queries the judge scored, unscored rows last): np/pub C2/C3 macro gf_ll_80
+.286; + .25 judge .375; + .5 inverse .397; + .5 inverse + .5 judge .406; fwd_readout .329, + .5 judge .389.
+e180 macro: gf .741, + .25 judge .744, + inverse .729, + inverse + judge .718. So the judge adds .09 to the
+forward score alone but only .009 once the inverse score is in: at this stage it carries about what the
+inverse model (whose trunk it reads through) already does. The bar for the next arm is therefore the fused
+number against .397 and standalone against .242, not the forward score alone.
+
+### Pair translation: four measurements (2026-11-10, pre-registered 23:05 before any of them is read)
+
+Question: does "translation from a reference" hold as a formulation: (reference structure, its spectrum, query
+spectrum, exact formula difference) -> query structure (`docs/ideas.md` 31, 32, 35). Code
+`casmi.studies.pair_translation` and `casmi.studies.exchange_bench`; outputs `data/tmp/serve_20261110/pairs/`
+and `.../exchange/`; mlq, 3 workers. Exchange = `mmp_reach`'s: one substituent (a hydrogen included) at an
+acyclic single bond or a hydrogen swapped on a shared core, structures as stereo-free canonical tautomers,
+cores compared as strings (a lower bound: two tautomer forms of one core do not match).
+
+Known before writing (not outcomes): 270,690 library molecules are not held out (`e2s.data.held_out_keys`
+removes 3,650), 266,793 of them with spectra; 29.4 single cuts and 155 double cuts per molecule (samples of 60
+and 25); reach shards 0-1 exist but only their uncut-seed counts were read.
+
+1. Library pairs. Unordered pairs of non-held library molecules that share a singly marked core (one
+   exchange; ordered a -> b additionally needs b's core to be at least half of b, and "generator" needs b's
+   substituent in the vocabulary at >= 5 cores), or a doubly marked core that is at least half of both (within
+   two); counted with any spectra, a shared ion mode, a shared adduct; Morgan Tanimoto of every such pair, and
+   Tanimoto bands of all pairs estimated from 10,000 anchor molecules against the whole library.
+   Predictions. Share of molecules with a one-exchange partner .55 (.45-.70): the network study found the
+   single best spectral link one exchange away for .34-.45 of linked C3 queries, which bounds it from below
+   since only one link per query was read. Pair count: no mechanism for partners per molecule; guess 3e5-3e6
+   unordered one-exchange pairs, recorded as a guess. Median Tanimoto of one-exchange pairs .60 (.52-.68): a
+   23-atom molecule sets about 45 bits and one changed substituent changes the radius-2 environments within
+   two bonds of the site, about 10 bits on each side, (45-10)/(45+10) = .64; so the >= .7 band holds fewer than
+   half of the one-exchange pairs and Tanimoto bands and exchanges are different populations. Shared
+   [M+H]+ or [M-H]- spectra for .60-.75 of pairs ([M+H]+ is 60% of spectra, [M-H]- 21%).
+2. Localisation. Ordered one-exchange generator pairs a -> b (one random reference a per target b) with
+   high-resolution spectra of one adduct, [M+H]+ or [M-H]-; each molecule's spectra of that adduct pooled.
+   A peak of a is unshifted if b has a peak at its m/z, shifted if b has one at m/z + (mass b - mass a) (0.01
+   Da; both: dropped). Peaks of a are explained by `casmi.fragments` atom sets (<= 3 cut bonds, H shifts
+   -3..3, the forward model's tolerance). A candidate site is a cut of a for which the generator emits a
+   product of b's formula; its marker is the substituent's atoms (the attachment atom for a hydrogen). Site
+   score = sum over shifted peaks of weight x share of explanations that contain the marker + sum over
+   unshifted peaks of weight x share that avoid it. Read: the true product's place among the distinct
+   products ranked by their site's score (expected over ties: top 1/5/25), against uniform chance, against
+   the same score with the shifted/unshifted labels permuted among the peaks, and against the generator's own
+   order. Pairs of one formula (difference zero) have no shift and are counted apart.
+   Predictions. A peak gives one bit per site (marker inside the fragment or not), so sites with the same
+   membership in every explained fragment tie. Fragments of <= 3 cuts that are observed are mostly losses of
+   whole substituents and ring systems, so positions on one ring are not separated: the true site's tie class
+   holds >= 3 sites at the median. With 8-12 candidate sites chance for the top site is .08-.12 and the score
+   gets .20-.30 (2-3x chance); the permuted control stays within 1.3x chance. Evidence (>= 1 shifted and >= 1
+   unshifted explained peak) in .5-.7 of pairs (assumed, not derived). The mechanism fails if the score is
+   not clear of the permuted control, and is too coarse for a 25-slot list if the tie class is the limit.
+3. Positions. For every evaluation C3 truth a seed reaches by one exchange (reach shards), the distinct
+   products (InChIKey blocks) the generator emits from that one seed for the truth's formula, the distinct
+   sites, and the products at the truth's site. Predictions: analog seeds (formula differs) median 12-20
+   products, <= 25 for .60-.75 of (truth, seed): six truth-absent queries gave 98-313 products over 6-18
+   productive analog seeds, 8-25 per seed. Pool seeds (same formula, so only isomeric substituents) wider and
+   weakly derived: median 10-30, <= 25 for about .5.
+4. Reach (pool, analog, pool+analog at equal total seeds; earlier pool/world predictions in
+   `data/tmp/serve_20261110/predictions.txt`). Analog seeds alone at 25, truth absent: e180 .08-.12, pub
+   .03-.05: the network study's .185 / .069 are exchange-or-move over uncovered queries and with any
+   vocabulary; exchange alone at count >= 5 is taken as about .6 of that. Pool+analog at 50: e180 .10-.15,
+   pub .08-.12.
+
+### E2S judge arm JD: result (2026-11-11)
+
+`data/tmp/e2s_20261109/jd1/score/measure.json`, A3 frozen shortlist, same-formula RR@25, np/pub C2/C3 macro:
+JD .174 on scored queries, .168 on all; arm J was .174. The dense-supervision arm does not differ from J.
+Both are below `joint_mean` .242 and `gf_ll_80` .286. The judge arms are not continued as standalone scores;
+the judge stays in the design only as the top-rows stage of the slice scorer
+(`docs/history/e2s-design-2026-11-11.md`).
+
+### What a spectrum determines: rival similarity, replicate oracle, prior (2026-11-11, diagnostic, CPU)
+
+Scripts and outputs `data/tmp/lead_20261111/` (`rivals.py`, `rivals_read.py`, `dist.py`, `single.py`,
+`replicate_oracle.py`, `replicate_read.py`). A3 shortlist, 839,465 rows, 2,212 queries with the truth present,
+same-formula rows only. Similarity = Morgan radius 2, 2048 bits, Tanimoto to the query's truth. RR policy of
+`rivals_read.py`/`dist.py`: nulls last, best true row, ties half; it gives `fwd_readout` np C2 .286, np C3
+.289, pub C2 .333, pub C3 .379, e180 C2 .770 (reference policy macro .329 / .759). `single.py` uses
+`fgate_standalone.per_query` unchanged.
+
+Predictions written before reading. (a) At least half of the rivals that outrank the truth on np/pub have
+Tanimoto under .4, and removing rivals under .4 lifts `fwd_readout` from .33 to .5 or more. (b) np/pub weakness
+follows novelty: RR rises with `maxsim_train`. (c) Before the pluskal oracle: measured rivals under .5 beat the
+replicate at most .03 of the time. Outcomes: (a) half wrong, (b) wrong, (c) held.
+
+`fwd_readout`, rivals per query / rivals above the truth per query / share above, by band:
+
+| band | e180 | np | pub |
+| --- | --- | --- | --- |
+| under .3 | 201 / 1.17 / .006 | 216 / 9.24 / .043 | 199 / 14.9 / .075 |
+| .3-.5 | 77 / .68 / .009 | 125 / 8.77 / .070 | 96 / 7.23 / .075 |
+| .5-.7 | 24 / .72 / .030 | 77 / 8.91 / .116 | 54 / 5.73 / .105 |
+| .7-.85 | 1.2 / .17 / .143 | 16.7 / 2.88 / .173 | 22.5 / 2.88 / .128 |
+| .85 and over | .05 / .005 / .10 | 2.2 / .49 / .226 | 30.6 / 2.20 / .072 |
+
+RR if only rivals at or above a cut could outrank (`fwd_readout`; actual / .3 / .5 / .7 / .85): np C2 .286 /
+.342 / .509 / .732 / .920; np C3 .289 / .326 / .475 / .754 / .942; pub C2 .333 / .373 / .463 / .665 / .863;
+pub C3 .379 / .420 / .528 / .706 / .869; e180 C2 .770 / .783 / .810 / .926 / .997. So (a): 59 % of np rivals
+above the truth are under .5 (under .4 not tabulated), but removing everything under .5 reaches only .47-.53.
+Rivals outrank at every band; a band-rate Poisson model of RR predicts e180 .40 against the actual .77, so
+errors are concentrated in queries, not independent across rivals. Per query (`dist.py`, `fwd_readout`):
+top-1 e180 .66, np .20, pub .24; 25 or more rivals above the truth e180 .02, np .29, pub .27; share of rivals
+under .5 above the truth, median / p75 / p90: np .006 / .041 / .156, pub .002 / .062 / .546. The worst np
+queries by hand: methoxyflavones, anthraquinones, steroids and triterpenoids, bile acids, glycerolipids.
+`rank_score` (W1) outrank shares are flat across bands on np (.015-.030).
+
+(b) `fwd_readout` RR by `maxsim_train` band (C2/C3; .4-.55 / .55-.7 / .7-.85 / .85-1): np .19 / .30 / .33 /
+.20; pub .36 / .37 / .39 / .28; e180 .75 / .75 / .80 / .81. No rise. Near-rival counts rise with
+`maxsim_train` (np 21 / 49 / 77 / 202), which may hide one.
+
+Explained intensity (`fwd_explained`), truth / rivals: e180 .751 / .618, np .734 / .703, pub .704 / .655. On np
+the rivals' fragments account for the spectrum almost as well as the truth's. Untested reading: on
+natural-product isomers the evidence is in intensities, not in which subformulas are reachable.
+
+Replicate oracle. Groups of two or more spectra of one molecule under one adduct and collision-energy set;
+query = one spectrum, the truth's score = cosine (sqrt intensity, 0.005 Da) to its replicate, a rival's = cosine
+of its measured spectrum under the same adduct and energy; rivals = other molecules of the formula in the
+same library. Share of rivals at or above the replicate:
+
+| band | enveda-180 timsTOF (7,048 queries, 282k rival rows) | pluskal_ms2 Orbitrap (211k queries, 1.44M rows) |
+| --- | --- | --- |
+| under .3 | .001 | .002 |
+| .3-.5 | .011 | .011 |
+| .5-.7 | .094 | .050 |
+| .7-.85 | .203 | .101 |
+| .85 and over | .625 (n=16) | .161 |
+
+Replicate cosine median .964 / .992 (pluskal replicates are probably same-run, so its rates are a lower
+bound on confusion). This is one spectrum against one spectrum with cosine; it is a reference level, not a
+ceiling (the served readout on e180 is below it at .5-.85 with several spectra per query). Scope: rivals are
+molecules that happen to be measured in the same library, not the database slice.
+
+Single columns, reference policy (`single.py`): log literature count np C1 .836, np C2 .848, np C3 .001, pub
+C1 .482, pub C2 .396, pub C3 .005, e180 .02; `ana_wmean` .44 / .40 np C2 / C3, .29 / .28 pub; z-sum of
+`fwd_readout` + .5 `joint_mean` .390 np C2, .333 np C3, .440 pub C2, .502 pub C3; z-sum of spectrum + prior
+(literature, organisms, NP-likeness) + analog np C2 .921 (W1 `rank_score` .820, n=113), np C1 .944 (.935), pub
+C2 .519 (.760), C3 cells .08-.12 (.47-.49). An unfitted sum, so the np C2 excess over W1 is a lead, not a
+result.
+
+Use: design `docs/history/e2s-design-2026-11-11.md` (whole-slice softmax as the training loss, intensity in
+the likelihood, gated prior head, reference spectra as evidence).
+
+### Red-team of the single design (2026-11-11, independent agent, CPU)
+
+Scripts `data/tmp/redteam_20261111/`. It reproduced every table of the entry above (`rederive.py`) and found
+three of its readings wrong or incomplete. Corrections to that entry:
+
+- **Rival kind.** The band tables pool database and generated rows. Per np query, 303 rivals are in no
+  database and 23.5 of them outrank the truth (.078); 135 are database rows, 6.8 above (.051); pub 276 / 24.1
+  (.087) and 127 / 8.9 (.070); e180 159 / 1.9 (.012) and 144 / .84 (.006) (lead re-check on A3, same numbers
+  as the red-team's by-kind table). `fwd_readout` RR by rival set, all / no generated / database only /
+  NP-member only: np C2 .286 / .506 / .577 / .794; pub C2 .333 / .595 / .630 / .770; e180 C2 .747 / .747 /
+  .904 / -. "Every database isomer as a negative" addresses the smaller part.
+- **Oracle floor.** For pluskal natural-product database members, measured far rivals beat the replicate
+  .009 (under .3) and .028 (.3-.5); non-members .002 / .007. The served readout on np database rows is about
+  .042: about 3x, not 10-40x. The lead's ".03" falsifier sat at the oracle rate and is replaced by a ratio
+  per band and adduct.
+- **Concentration.** 15 % of np and 21 % of pub queries carry 78 % / 87 % of far-above rows. Bad-query share
+  by library: spectraverse .555, riken .305, gnps .162, pluskal .102, massbank .087; without an [M+H]+ or
+  [M-H]- spectrum .28 (np) / .40 (pub) against .13 / .18. On pub the truth explains .52 of intensity in bad
+  queries, .77 in good ones.
+- **Popularity.** Literature count over the whole slice: np examples .809, library NP members .389, library
+  non-members .152, e180 .004; leaderboard prior-only probe .12. The np pool's .85 does not describe the
+  hidden set.
+- **Intensity hypothesis: not supported as stated.** Oracle RR among measured rivals, full cosine / presence
+  at 1 % of base / shared-peak intensity only: e180 .953 / .932 / .821; pluskal NP members .948 / .930 / .910;
+  near rivals only (Tanimoto .5 or more) NP .858 / .812 / .840, e180 .847 / .811 / .833. Presence of observed
+  peaks carries most of the separation; intensities add .04-.05 among near rivals, the same on e180 and NP.
+  Explained intensity as a score gives .05-.08 on np/pub: the reachable set is uninformative everywhere; which
+  reachable fragments form is the information.
+- **Gate.** C2 vs C3 from per-query aggregates of current spectrum scores: CV AUC np .56-.62, pub .64-.65,
+  e180 .83-.85.
+- Stands: Tanimoto is not producing the far-rival result (tautomer canonicalisation moves 5.5 % of far
+  rivals to .5 or more; scaffold and count fingerprints agree); 334 of 2,212 queries have several
+  metric-equivalent true rows and distance should be to the nearest; no rise with `maxsim_train`.
+
+Not measured by anyone: what the leaderboard's zero stratum (.22 in the fitted mixture) consists of.
+Design updated: `docs/history/e2s-design-2026-11-11.md`.
+
+### Zero stratum: what scores zero offline, and what the judge's Z is (2026-11-11, agent e2s-reach, CPU)
+
+Scripts and tables `data/tmp/reach_20261111/` (`scripts/zero_table.py`, `zero_read.py`, `z_alias.py`,
+`taut_key.py`, `probe_pred.py`; predictions written before each read in `predictions.md`). Scope: W1 ranking
+of `data/eval_v2g/pool.parquet`; the mass-window claim on np and e180 (timsTOF) only.
+
+Predictions: timsTOF truths outside the served 10 ppm window under .01; C2 zeros .02-.05; Z aliased with a
+scale on RR or with e180-C3 weight (rmse within .005); metric-key non-convergence .02-.06 on np/pub.
+Outcomes: window 0 of 1,250 queries; C2 zeros .018-.049; alias held; key 1 of 850 (prediction too high).
+
+| cell | n | RR | zero | absent | rank>25 | rank 26-50 |
+| --- | --- | --- | --- | --- | --- | --- |
+| e180 C2 | 536 | .840 | .049 | .028 | .021 | .006 |
+| e180 C3 | 464 | .165 | .763 | .761 | .002 | 0 |
+| np C1 | 40 | .920 | 0 | 0 | 0 | 0 |
+| np C2 | 113 | .822 | .018 | 0 | .018 | .009 |
+| np C3 | 97 | .449 | .165 | .010 | .155 | .031 |
+| pub C1 | 136 | .767 | .044 | 0 | .044 | .037 |
+| pub C2 | 779 | .746 | .047 | .012 | .036 | .015 |
+| pub C3 | 585 | .317 | .366 | .234 | .132 | .050 |
+
+- Formula/adduct: no truth outside the window on timsTOF pools; 1 of 3,384 spectra over 10 ppm off. pub has
+  50 permanently charged cations labelled [M+H]+ that the database excludes (6 of 9 "pub C2 absent").
+- Queries with no [M+H]+ / [M-H]- spectrum: 13 % of np queries (28 % of np spectra), 15 % pub, 2 % e180. W1 RR
+  on them against the rest: np C2 .806 / .825, np C3 .271 / .477 (n 13), e180 C2 .354 / .851 (n 12).
+- e180 "C2 absent" (15 of 536): truths missing from `structures.parquet`; 4 of 4 checked are non-live PubChem
+  CIDs absent from the dump.
+- 3 pool rows (qids 773, 1711, 2295) carry the truth's ik14 with is_true false on generated rows; unexplained.
+- Z in the leaderboard fit: free .22 (chi2 3.39); forced 0 puts .43 on e180-C3-like (chi2 6.89); a scale s on
+  all non-probe systems' stratum means absorbs it (s .85 -> Z .12, s .70 -> Z 0, rmse .0266 against .0227).
+  Differences are below the fit's per-system error. Z is not a stratum; it is "ranked systems score 20-30 %
+  below what the probe-pinned composition earns at eval RR".
+
+Reading (reasoned, the agent's confidence about .65): the zero weight is mostly non-database truths the
+one-edit generator does not reach, about .30 of the hidden set (known-first .474 at database-truth RR .70-.75
+gives a database share .63-.68). Alternative fitting the same points: hidden ranking 20-30 % worse in every
+stratum with a smaller non-database share. Not separable offline.
+
+Probes designed, not submitted (one molecule at rank 1 is .0075 of the public score; under about .04 is
+noise): P-A W1 top-1 plus 24 junk rows (compositional readings predict .39-.41; uniformly worse ranking
+under .33); P-B W1 ranks 26-50 (predict .004-.009; over .02 means truths sit in the list beyond 25);
+P-C W1 top 25 reversed (bounds hit@25 to about +-.03; predict .56-.62).
+
+### Rank by rival source under W1, and seed formula differences (2026-11-11, agent e2s-reach, CPU)
+
+`data/tmp/reach_20261111/scripts/above_by_source.py`, `delta_cover.py`; predictions in `predictions.md`.
+"Generated" = in none of PubChem, COCONUT, LOTUS, library. W1 ranking of eval_v2g, in-list truths.
+
+RR@25 under W1 / counting only database rows above the truth / only generated rows above:
+
+| cell | W1 | database only | generated only |
+| --- | --- | --- | --- |
+| np C2 | .820 | .855 | .938 |
+| pub C2 | .752 | .771 | .909 |
+| e180 C2 | .864 | .892 | .928 |
+| np C3 | .454 | .482 | .742 |
+| pub C3 | .414 | .479 | .664 |
+| e180 C3 | .690 | .754 | .846 |
+
+Under the fused ranker both C2 and C3 truths lose mostly to database rows; the "most above-truth rivals are
+generated" result of the red-team entry is for `fwd_readout` alone. Truths beyond rank 25 (np C3 15, pub C3
+77) have about as many generated as database rows above (medians 55 / 57 np, 33 / 34 pub).
+
+Seed formula difference, 1,391 temporal targets reached by one exchange (.46 of 3,000 post-2017 natural
+products). Prediction: same-formula seed .25-.35, 13 neighbour slices cover .85 or more. Outcome: same
+formula .084; -O .216, -CH2 .152, +CH2 .113, +O .087; 13 slices .64, 30 .74, 60 .83. Wrong: novel natural
+products are mostly a known one plus a group from a long tail, usually with a lighter seed. Eval C3 (deleted
+known compounds with database isomers) overstates hidden reach by about .76 / .46.
+
+### Third lead takeover (2026-11-11 14:15 MST; nothing new measured)
+
+The lead session and its four agents stopped at about 11:45 on a usage limit; their mlq jobs continued. State
+recovered from the lead transcript (cagents session `87da2f9c`) and the agents' transcripts; resume notes and a
+transcript reader are in `data/tmp/lead_20261111b/`. Restarted with the same names and scopes: `e2s-build`
+(slice graphs 19575 and slice benchmark 19581 succeeded; index build, `slicetrain.py`, `slicescore.py` not yet
+done), `e2s-reach` (M1 state unknown, M2-M4, `casmi.generate.reach` and the training-row table pending),
+`e2s-pairs` (outputs under `data/tmp/serve_20261110/pairs/` written 12:47-14:04 by a chain whose code version
+is unverified), `perf-integrate` (verdict only; no new optimisation work). Probes P-A / P-B / P-C: specified,
+not built, not submitted, waiting for the user.
+
+Correction owed by the previous lead: the references `fwd_readout` .329 and `gf_ll_80` .286 (np/pub C2/C3
+same-formula macro, A3) are on the 2,153 scored queries; on all 2,212 truth-present queries they are .322 and
+.279 (`casmi.e2s.evaluate`).
+
+### Pair translation: result (2026-11-11; agent e2s-pairs)
+
+Module `src/casmi/studies/pair_translation.py` final at 11:18, jobs 19576-19580 12:47-14:15; per target, top-1,
+pairs with a formula difference; report `data/tmp/serve_20261110/pairs/pair_translation.md`; tie-break run
+`data/tmp/serve_20261110/scratch/site_then_order_{eval,library}.parquet` (jobs 19592-19593, not pre-registered);
+reviewed by an independent agent. Report tables are pair-weighted; figures here are per target from scratch readers.
+1. Library pairs (264,463 molecules). Any one-exchange partner: .942 of molecules are a target (30.3M unordered pairs,
+   median Tanimoto .25, top 1 % of targets hold .52 of pairs): hub-driven. Non-hub: substituents <= 3 atoms .280
+   (86,705 pairs, Tanimoto .73, top 1 % .085); <= 8 atoms .688 (0.99M, .51, .18); core >= .75 of target .454.
+   Shared [M+H]+/[M-H]- .66 of pairs. One-exchange pairs are 6-21 % of all pairs per Tanimoto band >= .4.
+   Predictions: share .55 depends on definition (.28-.94); pair count and median Tanimoto missed on the loose
+   definition; shared adduct held.
+2. Localisation, eval (2,386 pairs, 532 of 1,146 C3 targets; median 48 products, 5 sites): chance .102, score .243,
+   permuted .209, reference-only (free_) .216, generator order .301. Ties by generator order: score .335, permuted
+   .287, free_ .282, order .301, true site known .485; score - order +.033+-.012, - free_ +.053+-.011.
+   By larger substituent: 1-3 atoms (264 targets) .532 vs order .383, free_ .421, known site .737; 4-8 .328 vs
+   .330; 9+ .240 vs .245. By candidate sites: 1-2 -.011, 3-5 +.007, 6-10 +.068, 11+ +.106+-.024 over order.
+   Truth absent (201 targets) .302 vs order .284 (+.018+-.018). Library (18,749 targets, any draw) replicates:
+   1-3 atoms .544 vs order .410, free_ .391; 4-8 +.008; 9+ -.006 over order. Structure-only heuristic .119 vs
+   chance .105 (weak baseline). Coverage of target peak weight by the reaching reference .67-.85 vs .08-.16 for a
+   random mass-matched decoy, but .76 vs .49 against non-reaching analog seeds of the same query (reviewer).
+   Reviewer's null (reference's theoretical ions in place of its measured peaks, 1-3 atoms): .470, so measured
+   intensities add +.062+-.023 and reference structure + target spectrum +.087+-.025 over order (reviewer-run,
+   `/var/tmp/rt_d.py`, outputs deleted, not re-run). Predictions: ".20-.30, 2-3x chance" held numerically with a
+   wrong premise (sites median 4-6 not 8-12, true-site tie class 1 not >= 3; the limit is isomeric products at one
+   site); "permuted within 1.3x chance" wrong (2x); P5 missed (judge 1.1x chance); P6 coverage above range.
+3. Positions (29,619 reaching pairs, 907 queries). Analog seeds, truth absent: median 33 (e180) / 46 (pub)
+   products per seed, <= 25 in .45 / .42 (predicted 12-20 and .60-.75: missed, about 2x more products).
+4. Reach, cores >= 5, analog 25 seeds, truth absent: e180 .459 (same without held-out seeds), pub .423 / .401
+   (predicted .08-.12 and .03-.05: missed 4-10x; P8's 10-20 % fall from held seeds: 0 % / 5 %). Run by the
+   predecessor agent, read but not re-run.
+Reading. Heuristic lifts over free_/permuted/order are lower bounds on what a learned model could take from the
+labels; all are conditional on a seed that reaches the truth (median 2 of 25 seeds do), so upper bounds for
+serving. Supported: candidate-reference atom correspondence with the query's peaks read at unshifted and shifted
+subformulae (needs the reference's structure only); gain concentrated where candidate sites are many (small
+edits). The reference's measured intensities are the smaller part (+.06 on 1-3 atom edits, ~0 for 4+).
+Touched: 552 of 1,146 C3 queries have a reaching analog seed with spectra (.48; truth absent 211 of 491), 264
+(.23; 74 of 491) one with a 1-3 atom edit. Untested: whether a reference spectrum separates isomeric
+substituents at a known site (the heuristic scores all products at one site equally by construction); all 25
+seeds' products scored together with and without measured reference peaks; any learned model. 301 of 552 eval
+queries pool two or more spectra, hidden queries may be single. Edit-size and site-count strata were not
+pre-registered (they replicate on the library).
+Consequence for the design (lead): the judge's reference input is built as two separable channels, (a)
+candidate-reference atom correspondence with the query read at shifted subformulae, (b) the reference's measured
+intensities; each removed in the full model. Whole-spectrum agreement with a reference is not added as a signal
+(not separable from the served analog similarity, AUC .80 vs .74 at 142 queries).
+
+### Evaluation rivals in training negatives: found before the first slice-scorer training (2026-11-11; e2s-build, independent reviewer)
+
+Measured by the reviewer (scripts `/var/tmp/claude-review/`), nothing trained yet.
+- A3's shortlist was not in the isomer store's mask lists: of 98,638 in-database non-truth keys A3 has, W1 lacks
+  and the store holds, 22 % were blocked (W1's: 100 %). Any model trained on store draws could train A3 rivals as
+  negatives; A3-table numbers of such models are biased upward by an unmeasured amount. Which earlier arms (old
+  e2s trainer: J/JD .174, t1 .021) are affected has not been checked.
+- One-edit generated rows were filtered by held-out keys only: 127,119 of 3,845,965 rows (68,503 keys) equal an
+  evaluation non-truth candidate's ik14, touching 2,371 of 2,749 queries (47,631 of the matched evaluation rows
+  are generated, not in a database). Lower bound (ik14 against the metric key).
+- At initialisation a decoy formula scores more than 5 nats above the true formula for 17.3 % of queries (n 320);
+  a single bounded softmax then leaves those queries about 6 % of their gradient.
+Changes (code and tests, not yet run on GPU): `build_masks` takes A3 as a competitor list and writes `keys.npy`
+(`IsomerStore.blocked_keys()`); `slices.generated_rows` drops those keys; index manifest bound to the masks'
+digest; `slice_loss` bounds p(formula) and p(truth | formula) separately; no checkpoint on non-finite statistics;
+token proposal tables rebuilt with a recorded producer from training spectra only. Jobs 19600 (masks), 19601
+(proposal). Open: the same filter on e2s-reach's generated-row table and other streams' generated negatives.
+s0 predictions before training (`data/tmp/e2s_20261109/train_predictions.txt`): headline .30-.42 (W1 .5415); A3
+same-formula np/pub C2/C3 macro .12-.22; e180 .45-.65; 3-4 GPU-hours.
+
+### Reach M1 (read) and M2 (partial) (2026-11-11; agent e2s-reach; pre-registration `data/tmp/reach_20261111/predictions.md`)
+
+M1: 3,000 post-2017 natural products, 20 truth-picked seeds, one exchange at the truth's formula. Reach of all
+targets within 25 / 100 / 300 / 1,000 / 3,000 products: served order .335 / .397 / .425 / .449 / .456 (ceiling
+.459); best rate order .364 / .412 / .433 / .450 / .456. Predicted served .25 / .38 / .44 at 300 / 1,000 / 3,000:
+wrong at 300 (.425). With oracle seeds, 25 products hold about three quarters of what is reachable; product order
+within a seed list is not where reach is lost.
+M2, PARTIAL (765 of 1,146 eval C3 queries, cells incomplete, job 19598 running; retrieved seeds, 50 pool+analog;
+reach within N non-database products; served / robin / rate-ordered). At 25: pub in-pool .30 / .38 / .62; np
+.43 / .55 / .72; pub absent .26 / .31 / .45; e180 absent .20 / .18 / .29. At 300: pub absent .46 / .49 / .54;
+e180 absent .43 / .41 / .41; np .71 / .75 / .79. Predicted at 300: pub absent .40, e180 absent .40, np .60 (held
+or exceeded). Database share of products .01-.03 (predicted .15-.30: wrong). With retrieved seeds the
+transformation rate sorts (unrelated seeds' products go down), unlike M1 with oracle seeds. e180 truths come from
+library analog seeds (.41 at 300 alone; same-formula pool rows .21; NP-neighbour seeds .01). Novelty-matched
+reweighting not done. M3, M4 not started.
+Cost facts: generator canonicalisation 2.1 ms median, 10.6 ms mean, p99 264 ms per product; training-row builder
+about 110 kept rows/s per core (47 CPU-h for 273k owners), not started at that cost. Products carry the canonical
+tautomer SMILES of the one Canonicalize call (about .002 are not a fixed point of a second call).
+
+### Featurisation and generator cost changes before s0 (2026-11-11; lead decision, measurements by e2s-serve, e2s-build, e2s-reach)
+
+Decision: database rows are graphed as the store's stored drawing ("drawn"), not the metric's canonical tautomer;
+generated rows as coupled by the generator; the truth as its store row's drawing when the store holds it. Identity
+(labels, masks, dedup of the output) stays on exact metric keys. No checkpoint is trained on canonical graphs.
+- Store sample (3,000-6,000 representatives across the mass range, three samples; e2s-serve): canonical graph
+  6.1-8.4 ms/row (under 300 Da 1.2 ms, 450-600 13.6, over 800 94; rows with >= 20 tautomers are 5.3 % of rows and
+  82 % of the time), drawn 0.26-0.39 ms/row; graphs identical for 93.6 % (3,730 of 3,984). The store kept metric
+  keys for 3,045,218 of 90,821,723 rows only. Full pack: 150-210 core-hours canonical, 7-10 drawn; about 23 GB.
+- One-edit generated rows (300; e2s-build): 14.91 ms/row canonical (median 1.76, max 760) against 0.36 drawn.
+  Job 19590 (canonical graphing) cancelled with about 70 core-hours left; drawn index about 1.9 core-hours.
+- Generator (12,776 products of 150 library owners; e2s-reach): metric canonical tautomer 9-12 ms mean per product
+  (median 1.5, p99 384), about 90 % of product cost. Product as coupled is the canonical tautomer for .955 (.978 on
+  a 300-owner sample); plain InChIKey equals the metric key for .974. A product's skeleton hash is unique against
+  other products, owner and same-formula database rows for .843, so the exact key is computed for the rest only.
+  Rejected: capped enumeration (cap 64 exact for .977 at 1.4x; cap 16 drops .09), screening by seed cost (loses 11
+  of 91 truths). Row builder 0.62 -> 0.113 CPU-s per owner with seed cuts made once (630k distinct seeds, about
+  4 CPU-h); 74 rows per owner; made .54 of owners; rows in a database .044. Serving: about 1.1 ms per product.
+Unmeasured: the effect on ranking of seeing a non-canonical tautomer for a few percent of rows (no canonical-graph
+checkpoint will exist to compare against). Test set: all 400 visible masses are 246-439 Da.
+Kaggle limits read from current docs (e2s-serve): 200 GB per dataset, T4 x2 session 4 cores / 29 GB RAM,
+/kaggle/working 20 GB, GPU notebook <= 9 h, internet off. Visible test at 10 ppm: 13,402 (query, formula) cells,
+4.0M unique structures, median 10,439 rows per query; truth within 10 ppm e180 1000/1000, np 250/250, pub 92.9 %.
+
+### Reach M2: full read (2026-11-11; agent e2s-reach; table `data/tmp/reach_20261111/m2_read.txt`, script `scripts/m2_read.py`)
+
+1,146 eval C3 queries, 50 retrieved seeds, products at the truth's formula (given, not inferred), budget counted in
+products in no database. Supersedes the partial entry above.
+1. Reach, pool+analog seeds, served / robin / rate-ordered. B=25: pub absent (n 137) .26/.31/.45; e180 absent
+   (353) .22/.19/.29; np (96) .42/.54/.70; pub in-pool (448) .33/.39/.64; e180 in-pool (111) .48/.29/.62. B=300:
+   pub absent .50/.50/.55; e180 absent .45/.45/.45; np .74/.75/.78; pub in-pool .59/.66/.71. Any budget: pub
+   absent .56, e180 absent .51, np .80; 1,000 adds .01-.05 over 300, 3,000 .01-.02 over 1,000.
+2. Rate-ordered reach by seed source at 25/50/100/300. e180 absent: analog .32/.35/.38/.44; pool .11/.13/.16/.19;
+   NP-member pool seeds .05/.05/.06/.07. pub absent: analog .40/.43/.43/.43; pool .21/.23/.25/.29. np: analog .68
+   flat; pool .37/.41/.44/.51. Place of a made truth under the rate order, median/q75/q90: np 1/4/33, pub absent
+   2/14/81, e180 absent 19/105/414.
+3. Products already in a database: .01-.03 in every cell (predicted .15-.30).
+4. W1's lists (all C3): truth listed e180 .24, np .99, pub .77. Rate-ordered reach at 300 / already in W1's list /
+   new: e180 .52/.19/.34; pub .67/.55/.13; np .78/.77/.01. Reached truths that W1 lists: .90-.99 within W1's 25,
+   mean RR e180 .72, np .51, pub .47; listed truths the exchange does not reach: RR np .24, pub .27.
+5. Reach by the truth's nearest library structure (Tanimoto; pool+analog at 300): <= .5 (n 91) .28; .5-.6 (180)
+   .31; .6-.7 (264) .56; .7-.8 (306) .72; > .8 (305) .86. np+pub reweighted to temporal nearest-neighbour
+   quantiles: .51-.61 at 300; with oracle NP seeds the reweighted truths are made for .68-.74 against .46 for real
+   post-2017 targets (M1), so a deleted known compound is easier than a novel one at equal similarity.
+Predictions at 300: pub absent .40 (got .55), e180 absent .40 (.45), np .60 (.78), novelty-matched .25-.30
+(.51-.61), database share .15-.30 (.01-.03). Rate prior at 300 predicted +.08, got +.01 (+.03 at 25) in M1.
+Reading (e2s-reach; lead agrees with the scope stated): reach comes through library analog seeds, not NP seeds;
+at a fixed formula a seed yields few products, so 300 is within .05 of all that one exchange of these seeds makes
+and further reach needs other seeds or a second kind of move. On e180-like truths the gap to W1 is generation
+(.34 of queries newly reachable); on np/pub-like truths the truth is already listed and the loss is its rank.
+Estimate for a novel natural product from retrieved seeds, scaled by the M1 ratio (reasoned, not measured):
+.35-.40 within 300, .27-.30 within 25; M4 (188 post-2017 NPs with spectra, rolled-back world) measures it.
+Not covered: formula uncertainty at serving (products are generated per formula hypothesis); reach is not rank.
+
+### Truth membership in the 90.8M store by source (2026-11-11; agent e2s-serve; scripts `data/tmp/e2s_serve_20261111/truth_sources.py`, `formula_absent.py`)
+
+Store = `data/db/structures.parquet` (PubChem dumps, COCONUT 10-2026, LOTUS) only; no spectral corpus or evaluation
+table is read when it is built; 0 of 90,821,723 rows lack a source bit. Membership by stored key in the truth's
+formula group. n; in store; PubChem; COCONUT; LOTUS; PubChem-only; PubChem without literature/patent link:
+  e180 C2 536; 517; 517; 0; 0; 517; 497        e180 C3 464; 444; 444; 0; 0; 444; 430
+  np C1 40; 40; 40; 40; 29; 0; 0               np C2 113; 110; 110; 110; 92; 0; 0      np C3 97; 97; 97; 96; 81; 1; 0
+  pub C1 136; 128; 128; 128; 75; 0; 0          pub C2 779; 740; 739; 738; 312; 0; 0    pub C3 585; 562; 561; 559; 245; 0; 0
+Rows within 10 ppm of an in-store truth's mass (median / p90; formulas in the window, median): e180 10,481 /
+17,755 / 29; np 5,214 / 12,908 / 28; pub 4,822 / 12,190 / 32. e180: depositor records median 3, 263 of 1,000 with
+at most 1, literature count 0 for 990. Truth's formula has no store group: 7 of 2,750 (all pub); of the 112 truths
+outside the store, 7 (e180 0/39, np 0/3, pub 7/70).
+Reading. e180 C3's ".761 truth in no list" (design doc, finding 1) is about W1's shortlists, not database
+membership: 96 % of e180 truths are PubChem rows, nearly all with no literature or patent link, so on e180 a
+whole-slice scorer has the truth in its candidate set and the task is rank 1 among about 10k rows. np/pub
+membership is by construction of those pools (COCONUT). Whether hidden truths share e180's membership is not
+shown by these tables; the hidden zero stratum (about .22 under the fitted mixture) could be PubChem-only rows
+that W1 never lists as well as non-database truths. The earlier reading "non-database share about .3" was drawn
+from list absence and is not supported as stated. Probes P-A/P-B do not separate these two either.
+
+### Reach M4: post-2017 natural products under temporal rollback (2026-11-11; agent e2s-reach; `data/tmp/reach_20261111/m4_temporal.parquet`, `m4_seeds.parquet`, `m4_deep.parquet`, `predictions.md` "M4 outcome")
+
+185 post-2017 natural products with library spectra (157 with a high-resolution spectrum), analog seeds only,
+2017 vocabulary and rates, one exchange. Rollback: none / loose (the 195 library structures dated as late as
+the target removed) / strict (only structures known before 2017 kept; removes 42 % of the library).
+Truth within the first 300 products, high-res 157: .586 / .414 / .299; within 25: .541 / .369 / .268; made at
+3,000: .599 / .427 / .306. All 185: .497 / .351 / .254; the 28 low-resolution targets are reached 0 times under
+every rollback (their analog lists are ties of unrelated structures).
+Predictions (all 185): none .50-.60 (got .497); loose .40-.50 (.351, miss); strict .27-.40 (.254, miss); 25 vs 50
+seeds lose at most .04 (.013); 3,000 vs 300 at most .04 (.01). The misses: low-res targets were not anticipated,
+and 195 late structures (0.07 % of the library) carry 27 of the 92 truths reached without rollback.
+Reading (e2s-reach). The seed that reaches a new natural product is often a compound reported with it, so eval
+C3 without rollback overstates reach for a hidden store-absent truth by about .17-.29. Reach for such a truth
+with a high-res spectrum is bracketed .30 (strict) to .41 (loose). Reach saturates by about 100 products with
+analog seeds (25 products hold .89-.92 of what 3,000 make); the budget is not the lever, the seeds are.
+.59-.70 of these truths are not one exchange from any retrieved seed; cause shares are job 19653.
+Lead note. The share of hidden queries this applies to is not known (see "Truth membership" above: the
+"non-database share about .3" is not supported as stated), so "reach x share" has no measured second factor.
+The loose/strict bracket assumes the hidden set's co-reported compounds are as absent from the library as in
+the rollback; if the organisers' compounds have library relatives the no-rollback figure is the nearer one.
+
+### E2S serving path, local rehearsal on the full pack (2026-11-11; agent e2s-serve; job 19668; `data/tmp/e2s_serve_20261111/rehearse_full/work/all_0.json`, `tower.json`, `e2s_timing.json`, `tower_profile2.json`, `tower_levers.json`)
+
+Kernel script in timing mode, 400 visible queries, full drawn pack (90.8M rows), untrained new tower
+(pair_blocks 1), fp32, compiled, RTX 5090, 2 loader workers. Total 181 s. Predicted 3-7 min.
+Stage seconds: load pack + windows 4.4 (page-cached, not a cold read); tower 52.3 device (4,005,850 unique
+structures of 4,575,596 entries, 76.6k structures/s); readout 10.7 (13,402 cells); loader wait 15.9 (score stage
+80.7); generation 91.2 wall (161 CPU-s, 0.40 CPU-s a query, pool seeds only, no analog seeds); score generated
+4.5 (106,552 new structures; 2,882 of 109,434 products already in the database); write 0.75.
+Memory: 3.1 GiB RSS main, 1.9 GiB largest child, 5.5 GiB GPU. Every query got 25 answers, 0 non-finite.
+Tower rates (structures/s, width 32; job 19662 shared the card, so lower bounds): old tower eager fp32 16.2k,
+compiled fp32 29.3k, compiled fp16 47.9k (clean, job 19651); new pair_blocks 1 eager fp32 29.4k, compiled fp32
+79.7k, compiled fp16 108.9k; new pair_blocks 4 eager 16.7k. Eager fp16 = bf16 = fp32 within 3 % (19668).
+One dynamic-shape compile (16 s) covers all widths and batch sizes. Compiled vs eager slots differ 2.6e-6 with
+TF32 off, 9.5e-4 with it on (slot max 2.5): the gap is TF32, not the compiler. Warm collation 430-485k/s/worker.
+Not measured: anything on a T4 (compile availability, bf16 rate, 4-core generation, cold pack read), analog
+search time, rank agreement of half precision or TF32 on trained weights. Generation and scoring ran serially.
+Second rehearsal of the reworked timing kernel (job 19676, 744 s for all steps, GPU shared with s0 training
+throughout, so contended): full path bf16 136.4 s (tower 28.1 s = 142.6k structures/s, readout 12.7, generation
+76.4); fp16 204.0 s (tower 74.6, readout 38.7); fp32 199.3 s (tower 74.7, readout 32.7). The bench in the same
+job gives fp16 = bf16 = 132k/s compiled at width 32 (fp32 75.5k; eager 36.7k / 42.6k / 43.1k), so the bf16 run's
+2.7x lead is read as contention, not precision. First compiled call 6.6 s, 1.6-1.7 s per further precision.
+Compiled peak GPU memory 1.7 GiB half precision, 3.4 GiB fp32. Predictions (`predictions.txt`): readout 45-120 s
+(got 10.7); bf16 total 150-180 s (136); compiled/eager 1.8-3x (1.75x fp32, 3.1-3.6x half); bf16 = fp16 within
+15 % held at widths 32 and 48, failed at others by up to 1.6x either way. torch.compile's default worker pool
+(one process a core, about 0.4 GiB each) was part of the memory load behind the oomd kills; serving now compiles
+in-process and e2s jobs run with TORCHINDUCTOR_COMPILE_THREADS=2.
+Third rehearsal (job 19694, 1,182 s for all steps; review fixes, per-step cold compiler caches; GPU heavily
+shared, bench compiled fp16 at width 32 was 65k/s against 132k in 19676, so not rate readings): full path fp16
+222.4 s, fp32 234.7 s, bf16 212.8 s, fp16 repeat 223.5 s. Cold compile 25-32 s per precision in the bench and
+about 34 s inside each full path (19676's 1.6 s for a second precision was an on-disk cache hit); one compiled
+graph per process; peak GPU 6.58 GiB over all bench cells (eager fp32). 19668 remains the only uncontended
+full-path number (fp32, 181.5 s) and predates the per-step cold compile.
+
+### Reach training table: 5,000-owner smoke (2026-11-11; agent e2s-reach; `data/decoys/reach/splits/parts_5000/`, `data/tmp/reach_20261111/predictions.md`)
+
+reach.py VERSION 3 (held-out owners built without skeleton blocking, column `unblocked`), 300 rows/owner, job 19695.
+Cost at 6 workers on a loaded machine: part 0 (3,630 held-out + 466 training owners) 0.67 worker-s/owner; part 1
+(904 training) 0.43 (predicted .30-.45). Full build of 273,179 owners about 5.5-7 h wall; idle figure was 0.338
+CPU-s/owner. Parent peak 6.7 GiB, workers 0.5 GiB each.
+Share of generated rows that are database structures: held-out unblocked .034 (.008 when masked; predicted
+.05-.15), training .021. Truth made for .54 (novel) / .62 (known) of training owners against .72 / .78 of
+held-out owners; held-out owners' top seed is an NP-database row .58 of the time against .10-.18 for training
+owners, mean top-seed Tanimoto .69-.74 against .63-.70 (read as population difference, not tested further).
+Decoy-formula rows (448 training owners, 894 formula lists): median 8 rows per wrong formula, mean 40, .27 of
+formulas none, .025 full (predicted near-full). Serving will see the same asymmetry, so the count of generated
+rows in a formula is itself formula evidence at serving; lists are not padded.
+
+### E2S slice scorer s0: training trajectory (2026-11-11; agent e2s-build; `runs/e2s/s0`, log `data/tmp/e2s_20261109/logs/slicetrain-s0.log`, predictions `data/tmp/e2s_20261109/train_predictions.txt`)
+
+Tower + factorised likelihood, pair_blocks=1, 5.03M parameters, 4 epochs (38,772 steps, 16-17.5 steps/s, GPU
+7.7 GiB), bf16 autocast, gradient of the mean loss clipped at 1.0 then scaled by queries/41 (per-bucket norms
+3-117, so the clip always binds). Completed 19:17 MST after eight losses of the queue daemon to systemd-oomd
+(resumed from 5-minute checkpoints; jobs 19664 ... 19700).
+Validation only: 877 held-out queries on 32-row sampled lists. Not comparable with the evaluation, A3 or W1.
+
+| step | rr | e180 | other | top1 | rr_swap (chance .030) | rr_vs_generated | rr_vs_np |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | .056 | | | | | | |
+| 9,692 | .368 | .578 | .259 | | | | |
+| 16,961 | .484 | .815 | .312 | | | | |
+| 24,230 | .564 | .886 | .397 | | | | |
+| 29,076 | .611 | .925 | .448 | .531 | .156 | .527 | .871 |
+| 38,772 | .660 | .948 | .511 | .584 | .175 | .580 | .896 |
+
+Final: rr without [M+H]+/[M-H]- .571; rr_vs_uniform .813; rr_vs_decoy .955; EMA rr .665; best selection .7351.
+Still rising at the last epoch (cosine schedule ended). rr under swapped spectra is about 6x chance and rose
+through training: some of the score is a function of the candidate alone; size not yet separated.
+Open: an early scoring-path smoke (job 19689, step-4,846 EMA weights, 83 queries, ~450-row evaluation lists)
+read same-formula .040 against `fwd_readout` .473. The full pre-registered evaluation and the split of that gap
+(list size and rival kind against pool shift) are pending; no claim about the scorer against W1 until then.
+
+### E2S slice scorer s0: full evaluation (2026-11-11; agent e2s-build; job 19706; `data/tmp/e2s_20261109/s0/score/{scores.parquet,report.json,evaluate.json,score.json}`, log `data/tmp/e2s_20261109/logs/slicescore-s0.log`)
+
+Weights: `runs/e2s/s0/best.pt` (EMA at step 38,768). Likelihood term alone, no prior, no judge, no references.
+482 s wall, 1.60M rows at 11.3k rows/s (loader wait .61), GPU 4.8 GiB. Every registered prediction missed low
+(headline .30-.42; np/pub same-formula .12-.22; e180 macro .45-.65).
+
+Replacement (W1 shortlist reordered by the score, study weights): .080 against W1 .5415; paired per-query
+difference -.427 [-.440, -.413], n 2,749. Cells new / W1: e180 C2 .342 / .840, e180 C3 .072 / .165, np C1
+.062 / .917, np C2 .065 / .812, np C3 .045 / .449, pub C1 .123 / .760, pub C2 .121 / .725, pub C3 .096 / .317.
+The headline also lacks any popularity term; the same-formula readings are the comparison of likelihoods.
+
+Same formula, A3 shortlist (n 2,210): all | np-pub C2/C3 macro | e180 C2/C3 macro
+
+| score | all | np/pub | e180 |
+| --- | --- | --- | --- |
+| s0 | .190 | .097 | .335 |
+| gf_ll_80 | .432 | .279 | .741 |
+| fwd_readout | .462 | .322 | .759 |
+
+Rivals of one source within the truth's formula (s0 / fwd_readout / chance):
+
+| rivals | all | np/pub macro | e180 macro |
+| --- | --- | --- | --- |
+| database (n 2,197) | .434 / .685 / .085 | .270 / .566 / .083 | .693 / .885 / .055 |
+| NP members (n 1,864) | .623 / .792 / .237 | .486 / .721 / .200 | .996 / .998 / .328 |
+| generated (n 2,203) | .237 / .515 / .028 | .141 / .381 / .020 | .384 / .816 / .034 |
+
+s0 is below `fwd_readout` against every rival source; the largest gap is against generated rows.
+Swap control: own .188, swapped .013, chance .016 (509 same-formula donors: .164 / .012 / .011): at chance
+under another spectrum on evaluation lists. Validation's rr_swap .175 is on validation lists and does not
+carry over (cause not separated).
+Adducts: queries with an [M+H]+ or [M-H]- spectrum (n 1,962) .207 against fwd_readout .499; without (n 248)
+.040 against .169.
+Cached int8 tier: top 256 keeps the truth for .884 of queries, top 64 .640; reordering only the top 256 gives
+the same score.
+Corpus-drawn truths: evaluation 9 of 2,212; too few to matter here.
+Correction to the trajectory entry above: validation lists hold 512 candidates and training lists 256 (32 was
+the scoring slot size). A validation list is up to 64 nearest database isomers, up to a quarter one-edit
+generated rows, up to an eighth NP members, the rest uniform isomers. Job 19692 (step-4,846 weights, each
+evaluation truth against 31 uniform isomers through the scoring path): rr .416, chance .130, so the scoring
+path reproduces the validation regime. Validation sel .735 measures separation from mostly uniform isomers.
+Not established: whether the gap to `fwd_readout` is rival distribution in training, fit (5.03M parameters,
+about 40 GPU-minutes, loss still falling) or the factorised slot form. Job 19713 splits rival kind from pool;
+a reading on training molecules against their near rivals is requested to separate fit from generalisation.
+
+### E2S slice scorer s0: gap study, scoring noise, loader (2026-11-11; agent e2s-build; `data/tmp/e2s_20261109/s0/gap/{read.txt,peaks.txt,gap.json}`; jobs 19713-19736; `scripts/e2s/precision_probe.py`, `loader_profile.py`)
+
+Weights `runs/e2s/s0/best.pt` (EMA step 38,768). RR@25.
+Fit against generalisation, same nested rival sets, pool other (not e180-only): training sample (1,000) /
+validation (582): whole slice .529 / .249 (training reweighted to validation's library mix .42), database
+.555 / .320, one-edit generated .818 / .565, uniform-255 .712 / .459, nearest-8 .717 / .538, nearest-64
+.625 / .382 (reweighted .52), nearest-450 .587 / .337. e180-only: whole slice .715 / .712, nearest-64
+.793 / .768. By library (training / validation): gnps only .62 / .33, pluskal only .63 / .27, spectraverse
+.20 / .19. Training molecules lose to their own near rivals after 4 epochs; a gap of .14-.17 (+-.02) to
+held-out molecules sits on top, in gnps and pluskal.
+Identical A3 rows, s0 / `fwd_readout` (truths in A3: 629 e180, 1,331 pub, 248 np; readout heads not verified
+out-of-fold and use listwise features):
+
+| pool | all | database | generated | nearest-8 | nearest-64 |
+| --- | --- | --- | --- | --- | --- |
+| e180 | .353 / .767 | .719 / .899 | .399 / .809 | .795 / .917 | .729 / .901 |
+| pub | .131 / .332 | .340 / .601 | .180 / .384 | .510 / .709 | .362 / .616 |
+| np | .046 / .246 | .185 / .475 | .081 / .301 | .388 / .595 | .199 / .488 |
+
+Deciding peaks, truth-losing near pairs on np/pub (257 pairs, mean score difference -2.46): a peak only the
+truth can form within 3 breaks exists in .463 of pairs, rival-only in .416; intensity shares truth-only .025,
+rival-only .015, both .745, unmatched .164; -2.405 of the deficit is on peaks both can form. Generated rivals
+(273 pairs): -2.60 of -2.72. Part of this is mechanical (log Z is spread over matched peaks). Formability
+within 3 breaks at formula level separates few near pairs. Fragment-slot cost if wanted: k<=3 enumeration
+median 453 fragments / 208 formulas, 0.20 ms a database structure, about 150 GB of keys for 90.8M.
+Validation against evaluation on like rival sets: pub nearest-64 .353 against validation .382; np .184.
+Spectrum swap on validation: other .052 (chance .013), e180 .022 (.004); donors under Tanimoto .3 .012 (.005).
+Queries without [M+H]+/[M-H]-: 16.4 % of training spectra but 3.3 % of training molecules have no proton
+spectrum; training-molecule rr .186 (79 queries) against .55-.72; evaluation database rr .133 against .402;
+identical rows s0 .206, `fwd_readout` .492, chance .110. [M+NH4]+ .110 (98), [M+Na]+ .141 (58),
+[M+CH2O2-H]- .176 (53), [M-H2O+H]+ .113 (20).
+Scoring noise: the sampled-token estimate of log Z moves a row's score by a median 2.2 nats (p99 18) between
+draws at fixed weights; validation RR .4042 against .4100, mean per-query change .079, .41 of queries change.
+s0 differences under about .01 RR on 882 queries are inside this. The noise is the size of the near-pair
+deficit above, so the pair reading and the s0 evaluation both carry it.
+Slot size: bf16 on the query side (token embeddings, tau about 16) made scores depend on batch shape (32
+against 256 a slot: median .4 nats, max 25). Query side now float32: median 3e-5, p99 .035, RR .4085 / .4084;
+387 of 2.72M rows still differ by more than .5 (unlocated). Default 256 a slot; warm scoring 77.5k rows/s.
+Loader: subformula lookup indexed (exact), training batch 266 -> 81-86 ms per worker (like-for-like before
+about 163 ms); scoring build at 256 a slot 45-47 ms. Validation buffers file-mapped.
+Reading (revisable): underfitting is best supported; the rival kind in training explains the generated
+cells; a form limit is not excluded and the log Z estimate is a candidate for one.
+
+### E2S s0, exact log Z (2026-11-11; agent e2s-build; jobs 19755/19756/19757; `data/tmp/e2s_20261109/s0/gap_exact/`)
+
+s0 rescored with Z summed over each query formula's whole subformula space (`casmi.e2s.exactscore`; no token
+draw), at fixed weights. Paired against sampled Z: validation e180 .712 -> .734, other .249 -> .260, near64
+(truth in store) .510 -> .524. Training molecules: near64 e180 .793 -> .811, other .625 -> .639; the
+train-validation gap is unchanged. Evaluation: pub all +.010 +- .003, e180 +.034 +- .009, np -.004 +- .006.
+Predicted near64 jump of >= .05 did not happen. On identical A3 rows (all / near64): pub s0-exact .140/.374,
+fwd_ll .280/.576, fwd_readout .332/.616; np .042/.197, .164/.414, .246/.488; e180 .388/.746, .695/.878,
+.767/.901. No-proton (245 q) database rivals .220 vs fwd_ll .472. Exact Z is worth +.01 to +.03 and closes
+about 5 % of the deficit; about 80 % of the deficit to fwd_readout is already present against fwd_ll (plain
+fwd-v2 likelihood), so it lies in the likelihood, not in the listwise head. Note: the two sampled tables
+compared were the same draw. Cost of exact Z: 165-534 GPU-s per 2.7-8.3M rows.
+Reading (reasoned, not separated yet): s0 trains only the per-query candidate softmax, with no per-peak
+likelihood term, whereas fwd-v2 trains maximum likelihood on every peak over each candidate's own enumerated
+bond-cut fragments; and s0's subformulas reach the structure only through 16 slot vectors, not through the
+atoms and bonds that form them.
+
+### Fragment-kinetics falsifiers E1 and E2 (2026-11-11; agent architect-wild; CPU; `data/tmp/kinetics_20261111/`, predictions in `predictions.md`)
+
+Design: `docs/history/fragment-kinetics-design-2026-11-11.md`.
+E1 genealogy oracle. Peaks annotated by subformula (max(10 ppm, .003 Da)); constraints are energy-ordered
+parent->daughter edges (single-CE spectra at >= 2 energies) and complementary pairs (heavy formulas summing to
+M, up to 4 waters); a candidate satisfies them through <= 3-cut fragment masks. Queries with any constraint:
+e180 .917, np .804, pub .635 (energy edges alone .61 / .31 / .11). s0 near-lost np/pub pairs (257), constraints
+with every peak formable in both: W 53 / L 18 / T 85, W/decided .746 (pre-registered pass >= .60; W/all .206).
+Energy edges: truth .996 vs rival .995 satisfied, 1 pair decided: no information. Complementary pairs carry
+all of it (truth .745 vs rival .639). s0-won np/pub .614; e180 independent near rivals .787 (decided .106).
+Post-hoc control (added after reading): observed bipartitions .656 vs unobserved-but-formable .514 (e180 .825
+vs .460): spectral, not a structure prior. Net (W-L)/pairs .14. Predicted kill (.45-.58): missed.
+Not tested: whether fwd_readout (which pools complement states per cut) already uses it.
+E2 scalar energy. 2,849 molecule-adduct groups in pluskal (Orbitrap) and Enveda-180 (timsTOF); best cosine
+against Orbitrap single energies and adjacent mixtures: [M+H]+ 20/40/60 eV .908/.857/.768, [M-H]-
+.914/.839/.777, pooled .839 (kill < .70); monotone for .997 of molecules; log o* ~ a_e + .7 log mass;
+class-median spread <= .054 (kill > .34); residual IQR .11-.25. 60 eV censored at the Orbitrap top (~39 eV) for
+.94 / .83 of spectra. Best match (.86 at 40 eV) below same-instrument replicates (.96): a scalar temperature
+explains much of the cross-instrument difference, not all; overlap molecules mostly aromatic drug-like.
+Design consequence: energy genealogy dropped; complementary-pair consistency kept pending a test on
+fwd_readout's losing pairs; energy as temperature kept with a mass term, a residual instrument channel and
+dropout on it.
+
+### Generator wide_cond_lift: leakage red-team and truth-free seed search (2026-11-11; agent e2s-reach; jobs 19722, 19760; `data/tmp/reach_20261111/`)
+
+Red-team (independent subagent, code and data only): no leak. Checked: no truth's (core, substituent) pair
+enters from non-held-out structures; rates_lib source; analog seeds (truth's own mol and spectra removed);
+noe180 filters (43 stray structures, no truth affected). Random tie order leaves reach@25/@300 unchanged
+(overall served .512/.623 -> wide_cond_lift .659/.745; e180 absent .289/.445 -> .659/.771; noe180
+.102/.173 -> .251/.322). Scope caveat: 334 of the 353 "e180 absent" truths are PubChem compounds deleted by
+the C3 split, i.e. database rows at deployment; on the 19 truths in no database @300 goes .526 -> .684. The
+bound for a hidden truth with no database row is noe180 (.173 -> .323).
+Truth-free seed search (19760; reach@300 all / pub absent / pub in pool / e180 absent): current 50 seeds
+.745/.555/.725/.771; +25 s0-scored rows .777/.620/.788/.759; score minus formula median .784/.635/.799/.765;
++25 random rows .753/.613/.761/.728. Opening neighbour formulas does most of the pub-absent gain; the score
+adds +.03-.04 over random on pub in pool, ~0 on pub absent; where seeds already hold the series extra seeds
+cost .01-.03 and double exchanges. Predictions 7 held / 4 missed (predictions.md).
+Generator unified: casmi.generate.products.Generator serves training rows (reach.py VERSION 4, parts_wcl/) and
+serving (e2s/generated.py); budgets 300/100/100, 2.0 CPU-s per list.
+
+### E1 on fwd_readout's near-pair losses (2026-11-11; agent architect-wild; CPU; `data/tmp/kinetics_20261111/e1_fwd.py`, `e1_fwd/`)
+
+A3 rows (`a3_short.parquet`); truth = best true row by fwd_readout; same-formula rivals with Tanimoto >= .5;
+lost = rival above the truth (at most 10 per query); E1 variant B. Complementary pairs, np/pub lost (6,220
+pairs, 1,036 queries): W 289 / L 316, W/decided .478 (pre-registered bar .60: FAIL), decided .098, W/all .047;
+queries whose every capped lost near pair is won .012. np .494 (decided .163), pub .471 (.084). Controls:
+np/pub won .540, e180 won .752, e180 lost 1/4 (decided .010). Energy-ordered nesting decided .002. Prediction
+(.58-.70) missed low. Reading: the s0-pair signal (.746) is already in fwd-v2 (which pools complement states
+per cut; mechanism not tested directly) and is at chance where its readout fails. Complementary-pair and
+genealogy channels dropped from the fragment-kinetics design.
+
+### E3: discriminative fine-tune of fwd-v2 (2026-11-12; agent e2s-build; `casmi.e2s.fwdrank`, `scripts/e2s/e3_read.py`; jobs 19770, 19776-19779; `data/tmp/e2s_20261109/e3/{build.json,read/read.json}`; predictions `data/tmp/e2s_20261109/train_predictions.txt`)
+
+Leak re-check: generated rows filtered by held-out keys only: 158,283 rows (86,350 keys) equal an A3 non-truth
+key (earlier count 127,119 / 68,503, same leak, difference not reconciled); under current masks 0 of 3,463,533.
+E3 pools (940,413 rows): 0 A3 keys, 0 held-out keys, 0 blocked rows; 1,576 database rows sharing a blocked
+skeleton dropped.
+Setup: fwd-v2 EMA weights, 23,916 training molecules, 40-rival pools (12 nearest, 16 generated, 4 NP, rest
+uniform), 9,000 steps at 0.25x lr. Rank arm: truth + 31 rivals, loss NLL + CE (pools ~39, so near-whole-pool;
+"self-mining" decided only ~8 rows). Control: same queries, truth NLL only. ~1.4 GPU-h total.
+A3 identical rows (839,436), RR@25 within formula, np/pub C2/C3 macro, base / mle / rank / fwd_readout:
+generated .301/.260/.368/.381; database .504/.486/.528/.566; near64 .524/.510/.554/.586; all
+.250/.214/.302/.322. e180: generated .740/.689/.669/.816; all .688/.643/.612/.759.
+Paired, np/pub generated: rank-mle +.108 +- .013; rank-base +.067 +- .014; mle-base -.041 +- .010.
+Swap control (320 np/pub queries with a same-formula donor): rank-mle vs generated +.068 own spectra, +.030
++- .008 donor spectra; rank-base +.035 own, +.026 donor => spectrum-dependent part +.009 +- .023. Rank-arm NLL
++0.19 nats/spectrum over control; training-list top-1 .81 -> .975 (memorised pools). Without 134 skeleton-
+overlap queries: rank-mle +.080, rank-base +.046.
+Reading (lead): formally above the kill line (+.05), but the gain over the untouched model is mostly a
+structure-only cue (generated rows look generated), it does not reach fwd_readout, and e180 drops -.07. The
+hard-negative premise as tested is NOT supported as spectrum evidence. A ranking loss over structures learns
+any per-candidate prior it can; the objective must make structure-only terms cancel.
+Fragment cost (40 val queries): enumeration 1.45 ms/row (predicted .2-.6), median 585 fragments (p90 1,539),
+GPU warm 1.7k rows/s (31k row-spectrum pairs/s, 3.2 GiB), wall 529 rows/s: loader-bound.
+
+### Probes P-A/P-B on W1 and E2S T4 timing (2026-11-12, agent kaggle-ops; `data/tmp/kaggle_ops_20261112/`)
+
+P-A top-1 only (58262076) 0.417 vs pred 0.39-0.41; ranking-level reading (<0.33) not met; top1/MRR 0.862 vs
+offline 0.856. P-B ranks 26-50 (58262078) 0.012 vs pred 0.004-0.009, under the 0.02 bar. Neither
+design-changing reading triggered: the hidden loss is truths absent from the lists, not ranked low. P-C not
+submitted (dominated by ranks 20-25; does not bound hit@25).
+T4 timing (kernel marvintmb/casmi-e2s-timing-run v1, 66 min vs pred 40-80): `all` step fp16 on 2xT4 517 s
+(pred 5-10 min); tower 24.9k structures/s on both GPUs (pred 35-70k, low: 4 slow vCPUs shared); single T4
+17.2k/s alone; generation 1.2 CPU-s/query (3x local); fp32 only 1.08x slower; bf16 emulated (3-5x slower,
+skipped); peak GPU 2.8 GiB fp16. Serving ~9 min vs 9 h limit. CPU is the T4 bottleneck; cold gcsfuse read
+of the 21.6 GiB pack unmeasured in the timed step (estimated minutes). Fix: kernel slug must differ from the
+dataset slug (409 otherwise; `kaggle/e2s/build.py`).
+
+### Generator wide_cond_lift: PubChem-out arm, parts 0-10, full build (2026-11-12, agent e2s-reach; `data/tmp/reach_20261111/predictions.md`; jobs 19761, 19775, 19780, 19781)
+
+Substituent-exchange generator wide_cond_lift (universe vocabulary, library-conditioned rates, seed excess
+term): eval C3 reach@300 .623 -> .745; red-team found no leak and no tie effect. e180-absent truths (353):
+@25/@300/made main .660/.771/.847, nocore .337/.436/.555, noe180 .249/.323/.360, nopub .040/.062/.099
+(served generator nopub .045 @300; pred .10-.22, missed low). With the truth's public series members out of
+seeds and tables the gain is ~+.02: the e180 reach is the registered series. Whether hidden truths outside
+every database have public series members is unmeasured. Natural products +.01. A truth-free s0 seed search
+adds +.03 overall, deferred to serving with the new model. Seed order (19774) within .015 everywhere.
+Cost smoke (19761): 0.44 owner-CPU-s per owner, made .867, no 10x waste (profile: metric keys 47%).
+Rows v4 parts 0-10 (19780): 11.87M rows, made .851 (pred .65-.80 for training parts, high), short .013,
+peak 7.0 GiB; sealed first 45,056 owners into `parts_wcl/sealed/`. Full build queued as 19781.
+
+### fwd-v2 scorer step on T4 (2026-11-12, agent kaggle-ops; `data/tmp/kaggle_ops_20261112/fwdstep/`; kernel marvintmb/casmi-fwdstep-bench-run v1-v2)
+
+fwd-v2 scorer step, T4 fp16, compiled + CUDA-graphed: fragcost shape (18.4 spectra/row) 3.55 ms/row (5.1k
+pairs/s, pred 6-8k); serving shape (3.76 spectra/row) 0.74-0.86 ms/row (1.2-1.35k rows/s). K=1024 over 400
+queries ~5-6 min model time per T4. Two T4s 2.0x with one process per GPU; single-process multi-GPU graph
+capture fails (cudaErrorStreamCaptureUnsupported). fp16 vs fp32: top-1 identical, within-query Spearman
+>= .9997, per-spectrum |d| p99 < .008 nats; fp32 2.5x slower. Peak 3.1-4.4 GiB fp16, 7.6 GiB fp32. 5090 ~
+7.5-10x a T4 (contended; clean rerun 19802 cancelled as not decision-relevant). Not measured on T4: CPU
+collation (~450 rows/s per core locally, so 4 vCPU ~ GPU rate: collation must move to the GPU step).
+
+### Decode design: spectrum-read parts assembly for non-database truths (2026-11-12, agent architect-decode; `docs/history/decode-design-2026-11-12.md`; `data/tmp/decode_20261112/predictions.md`; jobs 19789, 19791)
+
+KILLED. F2: core ion in the truth's own spectrum .16 / .11 loose/strict (high-res .21 / .13) vs a per-shift
++-CH2 control of .04-.10; kill line .35 (pred .45). Method works where the cut is labile: aglycone ion of 300
+library O-glycosides .64 vs control .23-.26. F1 passes (held core >= 1/3 of truth .48 / .51) only through
+multi-site small-substituent truths; restricted to labile cuts (C-O, C-N, C-S) .15, under .25. M4 (185
+post-2017 NPs) split: one exchange from a public structure .71 / .59, multi-site (public core >= 1/2 plus 2-3
+small edits) .13 / .19, no public series .16 / .22. Inferred hidden weight (assumes hidden non-DB truths
+resemble new NPs; unprobed): no-series .05-.07, unreachable by any writer measured (v13 9/77 @1000);
+multi-site ~.05 -> e2s-reach (holder retrieval + 2-3-site edits); one-exchange misses ~.09. Probes cannot
+separate "truth absent from pool" (~.2-.33) from uniformly worse ranking. `casmi.e2s.decode` closed as a de
+novo writer. Reading (lead): the spectrum shows the labile pieces and the database holds the non-labile ones;
+a writer must get structure from retrieval, not from peaks.
+
+### Fragment-kinetics trainer: step 0 (PMI at zero training) and step-1 loader gate (2026-11-12, agent e2s-build; `docs/history/fragment-kinetics-trainer-2026-11-12.md`; `data/tmp/e2s_20261109/train_predictions.txt`; jobs 19805, 19809, 19824, 19825)
+
+Step 0, fwd-v2 units, zero training, RR@25 own spectra: raw .663 / ctr_half .508 / ctr .430 / pmi .387;
+own-swap raw .595, ctr_half .550, ctr .468, pmi .418 (swap chance ~.04). Banks up to 48 (19805): 4-15 raw .682
+vs ctr_half .630; 16+ .842 vs .810. Centring loses at every bank size; about half noise, the rest real signal
+removed. Decision (lead): rank on raw u; remove the structure cue at the data level (source parity: truths
+reached by the generator presented as generated rows; probe AUC generated-truth vs generated-negative at
+chance) plus the swap gate and a separate prior head. Reason: a learned "looks generated" penalty would
+remove exactly the non-database truths the generator exists to reach.
+Step 1 gate (19825, machine load 60-65): equality old Collator vs new path max |d spec_ll| 1e-5 fp32 (10,334
+spectra), fp16 max .045; in-graph matching GPU 666 us/row (fragcost shape), group shape 3,188 us/row (~37 us
+per pair), pair-slot fill .69-.71. Loader FAILS: 12,455 us/row one process (target <= 10), only ~1.2x better
+than the old Collator: the batch buffer is O(pairs) (2.4 MB/row). Fix: ship per-molecule arrays (~27 KB/row),
+expand pairs and items on the device with query-level sharing. Device matcher dropped 288,684 edges on
+fragcost (no split as the CPU Collator does): zero overflow becomes a hard invariant.
+Tautomers: rows read as drawn (drawn != canonical: truths .074, reach generated .027, reach db .013;
+canonicalising costs 5-13 ms/row, 130-330 CPU-h for the store). M2 on fwd-v2: per-query |d| p50 .80 vs
+margin 1.95, win flips .26, drawn wins .705 vs canonical .659. HetAtomTautomer hash rejected (invariant on
+41-54 % of changed rows).
+
+### fwd-v2 step precision: FiLM/condition encoder in fp32 (2026-11-12, agent e2s-build; jobs 19861, 19876, 19877; `data/tmp/e2s_20261109/train_predictions.txt`)
+
+Cause of bf16 error: not reductions (already fp32) but bf16 rounding of FiLM's input (one row per spectrum,
+shifts all its pairs together, survives the item head's LayerNorm); fp32 outputs on bf16 inputs do not help
+(.12-.20). Fix: condition encoder + FiLM in fp32 under any autocast. Group set GPU 1,236 -> 1,240 us/row
+(+0.3 %). Max / p99 |d spec_ll| vs fp32: fragcost .46/.16 -> .12/.042; group .42/.14 -> .074/.033. fp16
+(T4 serving) .055/.073 -> .010/.014. Molecule encoder + fragment MLPs also fp32: .074/.070 at +22 %; all
+fp32: +29 % (step is gather/scatter-bound; pred +150-300 %, wrong). Decision (lead): fix alone; rank
+agreement vs fp32 reported per checkpoint.
+
+### Reach rows v6, decision C (2026-11-12, agent e2s-reach; job 19878; `data/tmp/reach_20261111/{predictions.md,compare_parts_c.txt}`)
+
+Reach rows v6 (deterministic work budget of 16 exchanges per product instead of a clock, exact masks via the
+skeleton certificate, database rows matched by graph equality as drawn or as canonical tautomer, tautomer
+pairs kept), parts 0-10 vs v5 `wide_cond_lift`, 44,465 owners: database matches missed 0.54 % main / 0.47 %
+wrong-formula (kill line 5 %); truth generated for .852 of owners (v5 .851); 0 lists cut short (v5 591); 2.5
+extra tautomer rows per owner (2 owners lose the truth past place 300 to them); 0 rows claimed twice, 1 of
+12.36M old rows missing. Cost <= 0.38 CPU-h, 6.4 min wall at 8 workers (pred 5-9 min); RDKit products 1.28
+per owner. Serving 0.057 CPU-s per query with stored seeds (was ~0.4 locally / 1.2 on Kaggle). Full build
+(~1.75 CPU-h vs ~1.4 minimum) waits for the skeleton-definition switch so it is built once.
+
+### Data layer: graph_drawn, DigestStore and the certificate skeleton masks (2026-11-12, agent data-core; jobs 19881/19882/19886/19887/19888/19891; `data/tmp/datacore_20261112/{predictions.md,attribution/}`)
+
+graph_drawn (one graph per isomer-store row, 90,821,723 rows, RDKit bond order): 27 min wall at 8 workers (pred
+30-40), 36 GB, 0 of 100k sampled rows differ from RDKit's `drawn_graph`; worker CPU unrecorded (<= 3.4 CPU-h, min
+2.0). DigestStore (skeleton + identity by sid): 0.97 CPU-h, 8.6 min (pred ~1.0 / ~8), 66,894 RDKit rows, 28.8
+CPU-s (was 1,364), 0 duplicate disagreements, peak RSS 11.6 GB (pred 6: chunk copies uncounted); equal to the
+interim arrays on all rows and to reach's `db.npy` on its 59.7M. Mask attribution: today's code on the old
+skeleton reproduces the live masks byte for byte (code drift 0); the certificate definition gains 3 competitor /
+blocked rows (32661968, 32662240, 37653091: tautomers of listed structures that the RDKit skeleton hash split
+into separate classes, i.e. leaks under the old masks), loses 0; skels +632 (634 listed decoys RDKit cannot
+sanitise, previously hashed to 0 and dropped; they block 0 store rows). Outside the store: 16,586 corpus truths
+by identity, 910,195 of 1,858,642 listed candidates by SMILES (both get sids). Switch to tag `certificate-v1`
+approved.
+
+### Decode reach of 2-3-site edits from core holders, M4 (2026-11-12, agent architect-decode; job 19890; `data/tmp/decode_20261112/predictions.md`, `out/kcount.parquet`)
+
+Small 2-3-site edits (vocabulary of 48, <= 4 heavy atoms, rates from mmp_20261109) from structures holding the
+truth's core, M4 (185): reach @3000 loose .335 / strict .238 (holders from analogs), .330 / .259 (store core
+lookup); the 2-3-site share of it is .022-.076, and on the multi-site class (one-edit cause absent, held core >=
+1/2: 24 loose / 35 strict) .000-.086 @3000. Single-site routes give almost all reach (holder place by best k:
+k=1 median 2-5, k=2 53-602, k=3 686-3,285). Counted exactly (no enumeration; fixtures), 134 CPU-s for 185 truths
+(est <= 250, min ~60). Decision: no k-site extension of the generator (at most ~.05 x .09 of hidden weight, ranked
+deep). Straggler cause of 19875 (cancelled): per-truth blow-ups on a 124-atom macrolide and a 64-drawing
+lipopeptide, fixed by exact memoisation (20-191 s -> 1-10 s, outputs identical).
+
+Full v6 build on certificate-v1 (2026-11-12, jobs 19899/19900; sealed 18:31 at `data/decoys/reach/splits`): 274,194
+owners, 72.86M rows, 24.72M decoy rows; truth made .850, 0 lists cut short, database share .027, 0 claimed twice,
+masks dropped .010; parts 0-10 equal to parts_c row for row (16.7M). 1,003 s wall at 8 workers (pred 25-32 min);
+owner work 1.23 CPU-h measured, total <= 2.2 CPU-h (tautomer digests of 1.21M store rows untimed); peak RSS 6.7 GiB
+main, worker peak unmeasured (RUSAGE_CHILDREN misses forkserver workers). Serving (`reach.serve`, stored seeds, pack `identity` + tautomer-digest store
+`skeletons/identities_v1`, 1.58M rows, 28 MB): 0.008-0.012 CPU-s/query mean, p95 .014-.020, max .37-.59 (RDKit
+tautomers of rows the store lacks), vs 0.057 before the switch; without the store .015-.017. Tautomer-only matches
+are 3.2 % of owner-list / 2.0 % of decoy-list database hits, so the canonical-tautomer branch stays.
+
+### kgroups full build on reach v6 / certificate-v1 (2026-11-12, agent e2s-build; job 19920; `data/tmp/e2s_20261109/train_predictions.txt`)
+
+Trainer data for the fragment-kinetics single trainer (`data/e2s/kgroups`, 36 GB packed + 1.6 GB spectra):
+1,322,367 records, 262,318 members, 20,000 list groups of 34,480 eligible (none short). Leak checks (A3 keys,
+held-out keys, blocked store rows, blocked skeletons on database and drawn rows, member identity) all 0; 3,858 of
+2.44M database rows (0.16 %) dropped on blocked skeletons. 12,767 drawn truths sit on a blocked skeleton: training
+members that are also evaluation candidates (not evaluation truths); blocked share among drawn truths .376 vs .373
+among all listed members, so the drawn form carries no blocked-skeleton signal. Cost (casmi.usage scope): 1,232 s
+wall (pred ~40 min), 0.32 CPU-h (pred 0.56-1.06), anon peak 15.6 GiB; packing was disk-bound (~118 GB random reads
+of the 438 GB mol_cache), which the warm-sample profile missed.
