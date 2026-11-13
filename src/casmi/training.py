@@ -105,7 +105,8 @@ def make_optimizers(model: torch.nn.Module, hidden: list[torch.nn.Parameter], cf
                     lr_scale: dict[int, float] | None = None) -> list[torch.optim.Optimizer]:
     """Muon or NorMuon (`cfg.optimizer`, casmi.optim) on the `hidden` weight matrices and AdamW on every
     other trained parameter (`requires_grad`), capturable in a CUDA graph (device learning rates, see device_lrs).
-    `lr_scale` (parameter id -> factor) scales some parameters' learning rates (their own groups).
+    `lr_scale` (parameter id -> factor) scales some parameters' learning rates (their own groups). An optimiser
+    with no parameters to train is left out (a run that trains no hidden matrix has AdamW alone).
 
     Muon's weights take decoupled weight decay `cfg.muon_wd` (cautious for NorMuon). Without it their
     norms grow without bound: orthogonalised updates have a fixed size whatever the weight's, and in the
@@ -125,8 +126,11 @@ def make_optimizers(model: torch.nn.Module, hidden: list[torch.nn.Parameter], cf
     normuon = cfg.optimizer == "normuon"
     muon_groups = [{"params": ps, "lr": cfg.muon_lr * k} for k, ps in by_scale(hidden).items()]
     adam_groups = [g | {"lr": cfg.lr * k} for k, ps in by_scale(rest).items() for g in param_groups(ps, model, cfg.weight_decay)]
-    opts = [Muon(muon_groups, lr=cfg.muon_lr, momentum=0.95, normuon=normuon, weight_decay=cfg.muon_wd),
-            torch.optim.AdamW(adam_groups, lr=cfg.lr, betas=(0.9, 0.98), fused=True, capturable=True)]
+    opts = []
+    if muon_groups:
+        opts.append(Muon(muon_groups, lr=cfg.muon_lr, momentum=0.95, normuon=normuon, weight_decay=cfg.muon_wd))
+    if adam_groups:
+        opts.append(torch.optim.AdamW(adam_groups, lr=cfg.lr, betas=(0.9, 0.98), fused=True, capturable=True))
     device_lrs(opts)
     return opts
 

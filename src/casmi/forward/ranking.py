@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -15,10 +16,11 @@ import polars as pl
 import torch
 
 from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static
-from casmi.forward.data import BatchShape
+from casmi.forward.data import N_PEAK_FEATURES
+from casmi.forward.rag import shape_from
 
 ROOT = Path(__file__).resolve().parents[3]
-CELLS = ("npC2", "npC3", "pubC2", "pubC3")
+CELLS = ("npC2", "npC3", "pubC2", "pubC3")  # a manifest's default cells; it may list its own (`"cells"`)
 
 
 def sha256(path: Path) -> str:
@@ -61,8 +63,9 @@ def query_ranks(queries: pl.DataFrame, candidates: pl.DataFrame, scores: np.ndar
     return pl.DataFrame(records, schema_overrides={"qid": pl.UInt32, "rank": pl.Int64})
 
 
-def ranking_metrics(queries: pl.DataFrame, candidates: pl.DataFrame, scores: np.ndarray) -> dict[str, float]:
-    """Equal-cell all-query metrics. Same-formula candidates come from actual W1.
+def ranking_metrics(queries: pl.DataFrame, candidates: pl.DataFrame, scores: np.ndarray,
+                    cells: tuple[str, ...] = CELLS) -> dict[str, float]:
+    """Equal-cell all-query metrics over `cells`. Same-formula candidates come from actual W1.
 
     Missing/unusable truths contribute zero, ties use frozen order, and metric-key
     duplicates collapse after sorting. No truth insertion. Nonfinite predictions
@@ -70,7 +73,7 @@ def ranking_metrics(queries: pl.DataFrame, candidates: pl.DataFrame, scores: np.
     """
     ranks = query_ranks(queries, candidates, scores)
     out: dict[str, float] = {}
-    for cell in CELLS:
+    for cell in cells:
         rows = ranks.filter(pl.col("cell") == cell)
         if rows.is_empty():
             raise ValueError(f"frozen development cell {cell} is empty")
@@ -79,8 +82,8 @@ def ranking_metrics(queries: pl.DataFrame, candidates: pl.DataFrame, scores: np.
             name = "mrr25" if metric == "rr25" else metric
             out[f"ranking/{cell}/{name}"] = float(rows[metric].mean() if metric in ("rr25", "top1")
                                                 else rows[metric].sum())
-    out["ranking_macro_mrr25"] = float(np.mean([out[f"ranking/{c}/mrr25"] for c in CELLS]))
-    out["ranking_macro_top1"] = float(np.mean([out[f"ranking/{c}/top1"] for c in CELLS]))
+    out["ranking_macro_mrr25"] = float(np.mean([out[f"ranking/{c}/mrr25"] for c in cells]))
+    out["ranking_macro_top1"] = float(np.mean([out[f"ranking/{c}/top1"] for c in cells]))
     out["ranking/nonfinite_candidates"] = float((~np.isfinite(scores)).sum())
     return out
 
@@ -96,6 +99,7 @@ class RankingEvaluator:
     def __init__(self, manifest_path: Path, train_cfg, spectra=None, device=None):
         self.manifest_path = resolve(manifest_path)
         self.manifest = json.loads(self.manifest_path.read_text())
+        self.cells = tuple(self.manifest.get("cells", CELLS))
         if self.manifest["status"] != "ready":
             raise ValueError("ranking manifest preparation incomplete")
         self.cfg = train_cfg
@@ -117,7 +121,22 @@ class RankingEvaluator:
             for name in ("buffer", "owner"):
                 if sha256(resolve(record[name])) != record[f"{name}_sha256"]:
                     raise ValueError(f"frozen replay file changed: {record[name]}")
-        self.shape = BatchShape(**self.prepared["shape"])
+        self.shape = shape_from(self.prepared["shape"])
+        per_peak = getattr(getattr(train_cfg, "model", None), "noise_gate", "molecule") == "peak"
+        if per_peak and self.shape.peak_feats != N_PEAK_FEATURES:  # models without the gate ignore the field
+            raise ValueError("ranking batches were collated without the per-peak spectrum features the model reads")
+        # Batches collated with references hold one reference recipe; only the training-time dropout may differ.
+        reference = self.manifest.get("reference")
+        if (reference is not None) != (getattr(train_cfg, "architecture", "graph") == "rag"):
+            raise ValueError("ranking manifest and model disagree on reference conditioning")
+        if reference is not None:
+            frozen = {k: v for k, v in reference["rag"].items() if k != "ref_dropout"}
+            current = {k: v for k, v in asdict(train_cfg.rag).items() if k != "ref_dropout"}
+            if frozen != current:
+                raise ValueError(f"ranking reference recipe mismatch: {frozen} != {current}")
+            for path, digest in reference["files"].items():  # neighbours, pool, structure keys
+                if sha256(resolve(path)) != digest:
+                    raise ValueError(f"frozen reference input changed: {path}")
         self.forward = None
         self.model = None
         self.parameter_storage = None
@@ -150,7 +169,7 @@ class RankingEvaluator:
                 scores = np.full(len(self.candidates), np.nan)
                 scores[np.asarray(self.prepared["candidate_indices"], dtype=int)] = ll.cpu().numpy()
                 self.last_scores = scores
-                result = ranking_metrics(self.queries, self.candidates, scores)
+                result = ranking_metrics(self.queries, self.candidates, scores, self.cells)
                 result["ranking_seconds"] = time.monotonic() - start
                 result["ranking_candidates_per_second"] = self.prepared["n_items"] / result["ranking_seconds"]
                 return result
@@ -199,7 +218,7 @@ def main() -> None:
                                          if entry["path"].endswith(".py")},
         "source_hashes": {str(path.relative_to(ROOT)): sha256(path)
                           for path in [ROOT / "src/casmi" / name for name in (
-                              "forward/model.py", "forward/pooling.py", "forward/ranking.py", "forward/train.py",
+                              "forward/model.py", "forward/local.py", "forward/pooling.py", "forward/ranking.py", "forward/train.py",
                               "forward/data.py", "forward/graph.py", "forward/score.py", "cuda_graph.py", "chem.py")]},
     }
     metrics["checkpoint_sha256"] = sha256(resolve(args.ckpt))

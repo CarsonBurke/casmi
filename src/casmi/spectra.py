@@ -13,13 +13,19 @@ from casmi.data.domains import DOMAIN_INDEX
 
 ROOT = Path(__file__).resolve().parents[2]
 CORPUS = ROOT / "data/corpus"
+# The serving reference library (`casmi.data.library`): the corpus's structures and spectra, at their corpus mol ids
+# and store rows, followed by admissible public spectra the corpus lacks.
+LIBRARY = ROOT / "data/library"
 
 # "unknown" holds spectra of a library models never trained on (casmi.inverse.model.SpectrumEncoder).
 LIBS = (
     "enveda-180", "enveda-np-examples", "pluskal_ms2", "riken", "gnps", "massbank",
     "mona", "spectraverse", "msdial", "drug_plus", "masaryk", "unknown",
 )
-LIB_INDEX = {lib: i for i, lib in enumerate(LIBS)}
+# Libraries of the serving library beyond the training corpus share the embedding row of the library whose records
+# they extend (same source and conventions); a row of their own would be untrained.
+LIB_ALIASES = {"massbank_ext": "massbank", "enveda-180_ext": "enveda-180"}
+LIB_INDEX = {lib: i for i, lib in enumerate(LIBS)} | {alias: LIBS.index(lib) for alias, lib in LIB_ALIASES.items()}
 MAX_CE_VALUES = 6
 
 
@@ -97,8 +103,9 @@ def build_spectrum_store(
 class SpectrumStore:
     def __init__(self, path: Path = CORPUS / "spectra_store"):
         self.path = Path(path)
-        self.mz = np.load(self.path / "mz.npy", mmap_mode="r")
-        self.intensity = np.load(self.path / "intensity.npy", mmap_mode="r")
+        # Plain views of the maps: `np.memmap` slicing costs microseconds a call (`casmi.molstore.MolStore`).
+        self.mz = np.asarray(np.load(self.path / "mz.npy", mmap_mode="r"))
+        self.intensity = np.asarray(np.load(self.path / "intensity.npy", mmap_mode="r"))
         self.peak_off = np.load(self.path / "peak_off.npy")
         self.ce = np.load(self.path / "ce.npy")
         self.meta = pl.read_parquet(self.path / "meta.parquet")

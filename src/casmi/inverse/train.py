@@ -20,6 +20,8 @@ import json
 import math
 import sys
 import time
+import uuid
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path
@@ -36,8 +38,15 @@ from casmi.checkpoint import Checkpointer, save_atomic
 from casmi.config import parse_config
 from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, compile_static, use_expandable_segments
 from casmi.forward.model import scatter_lse
-from casmi.holdout import STRUCTURES, binding_changes, require_kept_from, resolve, split_binding
-from casmi.inverse.annotate import formula_counts
+from casmi.holdout import (
+    STRUCTURES,
+    binding_changes,
+    initialised_binding,
+    require_kept_from,
+    resolve,
+    split_binding,
+)
+from casmi.inverse.annotate import N_ELEMENTS, formula_counts
 from casmi.inverse.data import (
     FingerprintRows,
     FingerprintStore,
@@ -47,10 +56,12 @@ from casmi.inverse.data import (
     pack_first_fit,
     spectrum_sizes,
 )
-from casmi.inverse.model import FP_DIM, GraphTower, InverseConfig, InverseModel, hidden_matrices
+from casmi.inverse.model import FP_DIM, GraphTower, InverseConfig, InverseModel
+from casmi.inverse.objectives import SUPERVISED_STATS, SIGReg, supervised_contrastive_loss
+from casmi.inverse.regularization import make_inverse_optimizers
 from casmi.molgraph import GraphStore, graph_cache
-from casmi.receipt import file_digest
-from casmi.spectra import MAX_CE_VALUES, SpectrumStore
+from casmi.receipt import differences, file_digest
+from casmi.spectra import LIB_INDEX, MAX_CE_VALUES, SpectrumStore
 from casmi.training import (
     EMA,
     GradNorms,
@@ -59,12 +70,16 @@ from casmi.training import (
     ema_decay,
     group_by_mol,
     lr_at,
-    make_optimizers,
     set_lr_scale,
 )
 
 ROOT = Path(__file__).resolve().parents[3]
 AUTOCULL_EXIT = 3
+# The npx slice's domain conditionings (label -> domain; "": the spectra's own, timsTOF).
+NPX_DOMAINS = {"native": "", "qtof": "qtof", "unknown": "unknown"}
+# Model config fields a run started from a whole model (`init_model`) may set apart from it: training recipe and
+# serving conditioning, no tensor.
+RECIPE_FIELDS = ("dropout", "lib_dropout", "domain_dropout", "serve_domain")
 
 
 @dataclass
@@ -76,6 +91,8 @@ class InverseTrainConfig:
     epochs: float = 7.0  # validation peaks by epoch 7; longer runs memorise (MRR falls, CE rises)
     lr: float = 5e-4
     weight_decay: float = 0.05
+    fp_weight_decay: float = 0.0  # explicit AdamW decay of the raw fingerprint projection only
+    fp_bit_dropout: float = 0.0  # training-only dropout of sparse log1p count amplitudes
     optimizer: str = "normuon"  # or "muon" (casmi.training.make_optimizers)
     muon_lr: float = 0.005  # 0.02 was too high: lower validation MRR, raw weights far behind the EMA
     muon_wd: float = 0.05  # decoupled, lr-scaled (cautious for normuon)
@@ -98,10 +115,49 @@ class InverseTrainConfig:
     # Molecules whose only spectra are enveda-180's (synthetic screening chemistry, 65 % of the
     # structures) enter each epoch as a random share of them; NP structures every time.
     e180_share: float = 1.0
+    # And this many its mined decoys (`data/decoys/mined.parquet`: the structures of its mass window, of any formula,
+    # an inverse model ranks highest for its spectra), best first, taking same-formula decoy slots like `hard`.
+    mined: int = 0
+    # Whether the mined decoys are negatives of the retrieval loss too, or of the cross head alone (`v3_mined8x`:
+    # the cross head alone).
+    mined_retrieval: bool = True
     # Near-mass decoys of other formulas per spectrum (casmi.data.foreign): what a test query also
     # retrieves. Spectrum i owns 1 + decoys + foreign molecule slots.
     foreign: int = 0
+    # "contrastive" (the batch layout above) or "lists": each spectrum ranks its structure among a list of
+    # `list_size` same-formula rivals of the kind a test query's shortlist holds (`casmi.inverse.lists`).
+    objective: str = "contrastive"
+    list_size: int = 24  # molecules per list: the group's structures, then their rivals
+    list_groups: int = 64  # formula groups per batch (batch_mols spectra in all)
+    group_spectra: int = 4  # spectra per group: of distinct training structures of the formula where there are
+    list_hard: float = 0.5  # share of a list's rival slots taken from the current model's mined rivals
+    list_generated: float = 0.6  # share of the other rival slots taken from the generator's products
+    list_inv_weight: float = 0.5  # list cross-entropy of the retrieval score alone, relative to the joint score's
+    list_cross_weight: float = 0.5  # list cross-entropy of the cross head alone
+    batch_weight: float = 0.25  # in-batch retrieval cross-entropy against every molecule of the batch
+    refresh_steps: int = 0  # mine rivals with the current model every this many steps (from step 0); 0: never
+    refresh_keep: int = 32  # mined rivals kept per structure
+    refresh_spectra: int = 2  # training spectra per structure whose mean embedding mines its rivals
+    # A training structure's chance of anchoring a group: (1 - b) uniform + b uniform over its novelty bin
+    # (`casmi.inverse.novelty`, `novelty` its table), so that structures far from the rest of training count as
+    # much as the familiar ones a test truth rarely is.
+    novelty: str = ""
+    novelty_balance: float = 0.0
+    # A whole model to start from (its "model" weights; the model config must be identical): optimisers, EMA and
+    # schedule start fresh. It must have been kept from what this run is kept from (`casmi.holdout`).
+    init_model: str = ""
+    # Validate spectra conditioned as test spectra (every library as `unseen_lib`, as `casmi.inverse.score`
+    # serves them) instead of their own libraries.
+    serving_condition: bool = False
+    # Also validate (not select on) the held-out structures' enveda-np-examples spectra, timsTOF natural products of
+    # a library without training spectra (the test's), at most this many per structure (0: not), conditioned as
+    # test spectra with their own domain, as qtof and as the unknown domain (`npx_{native,qtof,unknown}_*`).
+    npx_spectra_per_mol: int = 0
     cross_weight: float = 1.0  # the cross head's loss, relative to the retrieval loss
+    iso_infonce_weight: float = 0.0
+    csls_alpha: float = 0.0
+    csls_topk: int = 0
+    sigreg_weight: float = 0.0
     graph_row_len: int = 136  # graph tower token rows: a molecule of MAX_ATOMS atoms and its global token
     # Fingerprint entries per batch: this quantile over full batches; decoys beyond it are dropped.
     entry_quantile: float = 0.99
@@ -137,11 +193,70 @@ class InverseTrainConfig:
     session_eval_reserve_minutes: float = 8.0  # raw+EMA ranking, checkpoint and shutdown budget
 
 
-# Molecule sources: corpus structures, same-formula decoys, near-mass decoys, hard same-formula decoys.
-OWNER, DECOY, FOREIGN, HARD = 0, 1, 2, 3
-# The structure table of each source, in that order.
+OBJECTIVE_DEFAULTS = {"iso_infonce_weight": 0.0, "csls_alpha": 0.0, "csls_topk": 0, "sigreg_weight": 0.0,
+                      "fp_weight_decay": 0.0, "fp_bit_dropout": 0.0, "mined": 0, "mined_retrieval": True,
+                      "objective": "contrastive", "list_size": 24, "list_groups": 64, "group_spectra": 4,
+                      "list_hard": 0.5, "list_generated": 0.6, "list_inv_weight": 0.5, "list_cross_weight": 0.5,
+                      "batch_weight": 0.25, "refresh_steps": 0, "refresh_keep": 32, "refresh_spectra": 2,
+                      "novelty": "", "novelty_balance": 0.0, "init_model": "", "serving_condition": False,
+                      "npx_spectra_per_mol": 0}
+
+
+def canonical_objective_config(config: dict | None):
+    if config is None:
+        return None
+    return OBJECTIVE_DEFAULTS | config
+
+
+def supervised_enabled(cfg: InverseTrainConfig) -> bool:
+    return bool(cfg.iso_infonce_weight or cfg.csls_alpha or cfg.sigreg_weight)
+
+
+def validate_objective_config(cfg: InverseTrainConfig) -> None:
+    for name in ("iso_infonce_weight", "csls_alpha", "sigreg_weight", "fp_weight_decay", "fp_bit_dropout"):
+        value = getattr(cfg, name)
+        if not isinstance(value, int | float) or isinstance(value, bool) or not math.isfinite(value) or value < 0:
+            raise ValueError(f"{name} must be finite and nonnegative")
+    if cfg.fp_bit_dropout >= 1:
+        raise ValueError("fp_bit_dropout must be less than one")
+    if not isinstance(cfg.csls_topk, int) or isinstance(cfg.csls_topk, bool) or cfg.csls_topk < 0:
+        raise ValueError("csls_topk must be a nonnegative integer")
+    if cfg.mined and not cfg.mined_retrieval and supervised_enabled(cfg):
+        raise ValueError("cross-only mined decoys are not implemented for the supervised objectives")
+    if cfg.objective not in ("contrastive", "lists"):
+        raise ValueError(f"unknown objective {cfg.objective}")
+    if cfg.objective == "lists":
+        if supervised_enabled(cfg) or cfg.hard or cfg.mined or cfg.foreign:
+            raise ValueError("the list objective samples its own rivals; contrastive options do not apply")
+        if cfg.batch_mols != cfg.list_groups * cfg.group_spectra or cfg.group_spectra >= cfg.list_size:
+            raise ValueError("lists need batch_mols = list_groups * group_spectra and group_spectra < list_size")
+        if cfg.model.mol_tower != "graph" or cfg.ranking_manifest:
+            raise ValueError("the list objective is for the graph tower, validated on isomer sets")
+        for name in ("list_hard", "list_generated", "novelty_balance"):
+            if not 0 <= getattr(cfg, name) <= 1:
+                raise ValueError(f"{name} is a share")
+        if cfg.novelty_balance and not cfg.novelty:
+            raise ValueError("novelty_balance needs the novelty table")
+        if not cfg.negative_exclusions:
+            # Stored keys alone let held-out-equivalent mined and generated rows through.
+            raise ValueError("the list objective trains on mined and generated decoys: it needs an audited manifest")
+    if cfg.select.startswith("npx"):  # npx structures are evaluation queries: logged, never selected on
+        raise ValueError(f"select {cfg.select} would pick weights on evaluation queries")
+
+
+# Molecule sources: corpus structures, same-formula decoys, near-mass decoys, hard same-formula decoys, mined decoys
+# (a model's best-ranked structures of each structure's mass window, `casmi.data.mined`) and generated decoys (the
+# candidate generator's near-isomers of each structure, `casmi.data.generated`).
+OWNER, DECOY, FOREIGN, HARD, MINED, GENERATED = 0, 1, 2, 3, 4, 5
+# The structure table of each source, in that order, and its fingerprint store.
 TABLES = ("data/corpus/structures.parquet", "data/decoys/decoys.parquet", "data/decoys/foreign.parquet",
-          "data/decoys/hard.parquet")
+          "data/decoys/hard.parquet", "data/decoys/mined.parquet", "data/decoys/generated_far.parquet")
+FP_STORES = ("data/corpus/fp", "data/decoys/fp", "data/decoys/foreign_fp", "data/decoys/hard_fp",
+             "data/decoys/mined_fp", "data/decoys/generated_far_fp")
+# Decoy tables owned row by row by a structure (column mol_id), and each negative table's name in a
+# negative-exclusion manifest (`casmi.inverse.exclusions`).
+OWNED = (FOREIGN, HARD, MINED, GENERATED)
+EXCLUSION_NAMES = {DECOY: "decoys", FOREIGN: "foreign", HARD: "hard", MINED: "mined", GENERATED: "generated"}
 
 
 def owner_ranges(mol_id: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
@@ -151,19 +266,43 @@ def owner_ranges(mol_id: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray]:
     return hi - counts, hi
 
 
+def table_arrays(table: Path, cache) -> dict[str, np.ndarray]:
+    """Per row of a structure table: its metric key's hash (`hash`), formula (`formula`), row in the graph `cache`
+    (`graph_row`) and heavy atoms there (`atoms`; 0: no graph). Tens of millions of rows, so computed once per
+    version of the table (`casmi.cache.file_arrays`) and generation of the graph cache."""
+    from casmi.cache import file_arrays
+    from casmi.inverse.annotate import ELEMENTS
+
+    def compute() -> dict[str, np.ndarray]:
+        t = pl.read_parquet(table, columns=["key", "formula", "smiles"])
+        rows = cache.rows(t["smiles"])
+        uniq, inverse = np.unique(rows, return_inverse=True)  # in cache order: the records are read from disk
+        return {"hash": np.array([key_hash(k) for k in t["key"].to_list()], np.int64),
+                "formula": formula_counts(t["formula"].to_list()), "graph_row": rows,
+                "atoms": GraphStore.cached(cache).atoms(uniq)[inverse].astype(np.uint8)}
+
+    generation = cache.generation()
+    if generation is None:  # the cache's first rows: nothing identifies them until they are written
+        return compute()
+    return file_arrays(cache.root.parent / f"table_arrays_{'.'.join(ELEMENTS)}_{cache.root.name}.{generation}", table,
+                       compute)
+
+
 def enabled_training_sources(cfg: InverseTrainConfig) -> tuple[int, ...]:
     # Historical isomer evaluation reads foreign/hard lists even when not sampled
     # for training. Frozen shortlist evaluation owns its own candidate mapping.
+    extra = (*((MINED,) if cfg.mined or cfg.objective == "lists" else ()),
+             *((GENERATED,) if cfg.objective == "lists" else ()))
     if not cfg.ranking_manifest:
-        return OWNER, DECOY, FOREIGN, HARD
-    return (OWNER, DECOY, *((FOREIGN,) if cfg.foreign else ()), *((HARD,) if cfg.hard else ()))
+        return OWNER, DECOY, FOREIGN, HARD, *extra
+    return (OWNER, DECOY, *((FOREIGN,) if cfg.foreign else ()), *((HARD,) if cfg.hard else ()), *extra)
 
 
 class MoleculeData:
     """Molecules by source (OWNER corpus structures, DECOY same-formula decoys, FOREIGN near-mass decoys
-    of other formulas, HARD the structure's most similar isomers): fingerprints, graphs (for the graph
-    tower), metric-key hashes and formulas (the cross head's annotations), with each structure's decoys
-    of every kind.
+    of other formulas, HARD the structure's most similar isomers, MINED its model-mined competitors, GENERATED the
+    candidate generator's near-isomers of it): fingerprints, graphs (for the graph tower), metric-key hashes and
+    formulas (the cross head's annotations), with each structure's decoys of every kind.
 
     Structures in `held_out` (mol ids: validation and evaluation-query structures) are never trained as
     decoys of any kind (by metric key): as negatives they would be trained as wrong answers, depressing exactly the
@@ -173,54 +312,72 @@ class MoleculeData:
     def __init__(self, held_out: np.ndarray, graphs: bool, negative_exclusions: str | Path | None = None,
                  enabled_sources: tuple[int, ...] = (OWNER, DECOY, FOREIGN, HARD)):
         enabled = frozenset(enabled_sources)
-        if not {OWNER, DECOY} <= enabled or not enabled <= {OWNER, DECOY, FOREIGN, HARD}:
+        if not {OWNER, DECOY} <= enabled or not enabled <= set(range(len(TABLES))):
             raise ValueError("enabled molecule sources require owners/decoys and known source IDs")
         self.enabled_sources = enabled
-        optional_schema = {"mol_id": pl.Int64, "formula": pl.String, "key": pl.String, "smiles": pl.String}
-        structures = pl.read_parquet(ROOT / TABLES[OWNER], columns=["mol_id", "key", "formula", "smiles"])
+        structures = pl.read_parquet(ROOT / TABLES[OWNER], columns=["mol_id", "formula"])
         assert (structures["mol_id"].to_numpy() == np.arange(structures.height)).all()
-        decoys = pl.read_parquet(ROOT / TABLES[DECOY], columns=["formula", "key", "smiles"]).with_row_index("row")
-        foreign = (pl.read_parquet(ROOT / TABLES[FOREIGN], columns=list(optional_schema))
-                   if FOREIGN in enabled else pl.DataFrame(schema=optional_schema))
-        hard = (pl.read_parquet(ROOT / TABLES[HARD], columns=list(optional_schema))
-                if HARD in enabled else pl.DataFrame(schema=optional_schema))
-        assert foreign["mol_id"].is_sorted() and hard["mol_id"].is_sorted()
+        decoys = pl.read_parquet(ROOT / TABLES[DECOY], columns=["formula"]).with_row_index("row")
         n = structures.height
         ranges = decoys.group_by("formula").agg(pl.col("row").min().alias("lo"), (pl.col("row").max() + 1).alias("hi"))
-        r = structures.select("mol_id", "formula", "key").join(ranges, on="formula", how="left").sort("mol_id")
+        r = structures.select("mol_id", "formula").join(ranges, on="formula", how="left").sort("mol_id")
         self.lo = r["lo"].fill_null(0).to_numpy().astype(np.int64)
         self.hi = r["hi"].fill_null(0).to_numpy().astype(np.int64)
-        self.f_lo, self.f_hi = owner_ranges(foreign["mol_id"].to_numpy(), n)
-        self.h_lo, self.h_hi = owner_ranges(hard["mol_id"].to_numpy(), n)
-        tables = (structures, decoys, foreign, hard)
-        fp_paths = ("data/corpus/fp", "data/decoys/fp", "data/decoys/foreign_fp", "data/decoys/hard_fp")
-        self.fps = [FingerprintStore.load(ROOT / path) if source in enabled else
-                    FingerprintStore(np.empty(0, np.int16), np.empty(0, np.uint8), np.zeros(1, np.int64))
-                    for source, path in enumerate(fp_paths)]
+        empty = FingerprintStore(np.empty(0, np.int16), np.empty(0, np.uint8), np.zeros(1, np.int64))
+        self.fps = [FingerprintStore.load(ROOT / path) if source in enabled else empty
+                    for source, path in enumerate(FP_STORES)]
         self.fp_len = [np.diff(f.off) for f in self.fps]
-        self.hashes = [np.array([key_hash(k) for k in t["key"].to_list()], np.int64) for t in tables]
-        self.formulas = [formula_counts(t["formula"].to_list()) for t in tables]
         cache = graph_cache()
-        self.graph_rows = [cache.rows(t["smiles"]) if source in enabled else np.empty(0, np.int64)
-                           for source, t in enumerate(tables)]
         store = GraphStore.cached(cache)
-        # Structures without a graph (casmi.molgraph) are neither trained on nor decoys, for either tower,
-        # so that the fingerprint and graph towers are validated on the same candidate sets.
-        self.usable = [store.atoms(g) > 0 for g in self.graph_rows]
-        self.decoy_ok = self.usable[DECOY] & ~np.isin(self.hashes[DECOY], self.hashes[OWNER][held_out])
-        self.foreign_ok = self.usable[FOREIGN] & ~np.isin(self.hashes[FOREIGN], self.hashes[OWNER][held_out])
-        self.hard_ok = self.usable[HARD] & ~np.isin(self.hashes[HARD], self.hashes[OWNER][held_out])
+        # Per table row: metric-key hash, formula, graph row and atoms (cached per table version, `table_arrays`).
+        # Structures without a graph (casmi.molgraph) are neither trained on nor decoys, for either tower, so that
+        # the fingerprint and graph towers are validated on the same candidate sets.
+        self.hashes, self.formulas, self.graph_rows, self.usable = [], [], [], []
+        self.owned, self.same_formula = {}, {}
+        for source, table in enumerate(TABLES):
+            if source in enabled:
+                arrays = table_arrays(ROOT / table, cache)
+                assert len(self.fp_len[source]) == len(arrays["hash"]), f"{FP_STORES[source]} does not match {table}"
+            else:
+                arrays = {"hash": np.zeros(0, np.int64), "formula": np.zeros((0, N_ELEMENTS), np.int16),
+                          "graph_row": np.zeros(0, np.int64), "atoms": np.zeros(0, np.uint8)}
+            self.hashes.append(arrays["hash"])
+            self.formulas.append(arrays["formula"])
+            self.graph_rows.append(arrays["graph_row"])
+            self.usable.append(arrays["atoms"] > 0)
+            if source in OWNED:
+                self._load_owned(source, source in enabled, n)
+        self.f_lo, self.f_hi = self.owned[FOREIGN][:2]
+        self.h_lo, self.h_hi = self.owned[HARD][:2]
+        self.ok = {source: self.usable[source] & ~np.isin(self.hashes[source], self.hashes[OWNER][held_out])
+                   for source in EXCLUSION_NAMES}
+        self.decoy_ok, self.foreign_ok, self.hard_ok = self.ok[DECOY], self.ok[FOREIGN], self.ok[HARD]
         if negative_exclusions:
             from casmi.inverse.provenance import negative_exclusion_masks
-            names = {DECOY: "decoys", FOREIGN: "foreign", HARD: "hard"}
-            allowed = {DECOY: self.decoy_ok, FOREIGN: self.foreign_ok, HARD: self.hard_ok}
+            names = {source: name for source, name in EXCLUSION_NAMES.items() if source in enabled}
             masks = negative_exclusion_masks(ROOT, Path(negative_exclusions), held_out,
-                                             {name: len(allowed[source]) for source, name in names.items() if source in enabled},
-                                             {name: TABLES[source] for source, name in names.items() if source in enabled})
+                                             {name: len(self.ok[source]) for source, name in names.items()},
+                                             {name: TABLES[source] for source, name in names.items()})
             for source, name in names.items():
-                if source in enabled:
-                    allowed[source] &= ~masks[name]
+                self.ok[source] &= ~masks[name]
         self.graphs = store if graphs else None
+
+    def _load_owned(self, source: int, enabled: bool, n: int) -> None:
+        """An owned decoy table's owner ranges and same-formula rows (none if not enabled)."""
+        if not enabled:
+            self.owned[source] = (np.zeros(n, np.int64), np.zeros(n, np.int64), None)
+            self.same_formula[source] = np.zeros(0, bool)
+            return
+        path = ROOT / TABLES[source]
+        schema = pl.read_parquet_schema(path)
+        t = pl.read_parquet(path, columns=["mol_id", *(["same_formula"] if "same_formula" in schema else [])])
+        owner = t["mol_id"].to_numpy().astype(np.int64)
+        # An extended generated table (`casmi.data.generated --far`) is its base's rows, then its far rows, each
+        # sorted by owner.
+        order = None if t["mol_id"].is_sorted() else np.argsort(owner, kind="stable")
+        self.owned[source] = (*owner_ranges(owner, n), order)
+        self.same_formula[source] = (t["same_formula"].to_numpy() if "same_formula" in t.columns else
+                                     (self.formulas[source] == self.formulas[OWNER][owner]).all(1))
 
     @property
     def formula(self) -> np.ndarray:
@@ -231,22 +388,32 @@ class MoleculeData:
         structure, while validation ranks against every one (other held-out isomers are among the
         hardest competitors)."""
         rows = np.arange(self.lo[m], self.hi[m])
-        ok = self.decoy_ok if train else self.usable[DECOY]
+        ok = self.ok[DECOY] if train else self.usable[DECOY]
         return rows[(self.hashes[DECOY][rows] != self.hashes[OWNER][m]) & ok[rows]]
 
+    def owned_rows(self, source: int, m: int, train: bool = True, same_formula: bool = False) -> np.ndarray:
+        """Rows of structure m in an owned decoy table (another metric key than m's), in the table's order (best
+        first for the mined ones); for training, never a held-out structure, as for `decoy_rows`; with
+        `same_formula`, only those of m's formula."""
+        lo, hi, order = self.owned[source]
+        rows = np.arange(lo[m], hi[m]) if order is None else order[lo[m] : hi[m]]
+        keep = (self.ok[source] if train else self.usable[source])[rows]
+        keep &= self.hashes[source][rows] != self.hashes[OWNER][m]
+        if same_formula:
+            keep &= self.same_formula[source][rows]
+        return rows[keep]
+
     def foreign_rows(self, m: int, train: bool = True) -> np.ndarray:
-        """Near-mass decoy rows of structure m (another formula, so never its key); for training, never a
-        held-out structure, as for `decoy_rows`."""
-        rows = np.arange(self.f_lo[m], self.f_hi[m])
-        ok = self.foreign_ok if train else self.usable[FOREIGN]
-        return rows[ok[rows]]
+        """Near-mass decoy rows of structure m (another formula, so never its key)."""
+        return self.owned_rows(FOREIGN, m, train)
 
     def hard_rows(self, m: int, train: bool = True) -> np.ndarray:
-        """Hard decoy rows of structure m (another metric key, by construction); for training, never a
-        held-out structure, as for `decoy_rows`."""
-        rows = np.arange(self.h_lo[m], self.h_hi[m])
-        ok = self.hard_ok if train else self.usable[HARD]
-        return rows[ok[rows]]
+        """Hard decoy rows of structure m (another metric key, by construction)."""
+        return self.owned_rows(HARD, m, train)
+
+    def mined_rows(self, m: int, train: bool = True) -> np.ndarray:
+        """Mined decoy rows of structure m, best first."""
+        return self.owned_rows(MINED, m, train)
 
     def _per_source(self, table: list[np.ndarray], src: np.ndarray, rows: np.ndarray) -> np.ndarray:
         out = np.empty((len(src), *table[0].shape[1:]), table[0].dtype)
@@ -283,12 +450,15 @@ def make_shape(cfg: InverseTrainConfig, entries: int, rows: int, graph_rows: int
                         entries=entries, ce_values=MAX_CE_VALUES, graph_rows=graph_rows, graph_row_len=cfg.graph_row_len,
                         cross_peaks=cfg.model.cross_peaks if cfg.model.cross_layers else 0,
                         fragment_cuts=cfg.model.fragment_cuts,
-                        fragment_alternatives=cfg.model.fragment_alternatives)
+                        fragment_alternatives=cfg.model.fragment_alternatives,
+                        cross_only=bool(cfg.mined and not cfg.mined_retrieval),
+                        formula_metadata=bool(cfg.iso_infonce_weight or cfg.sigreg_weight))
 
 
 class ContrastiveBatches(IterableDataset):
     """Shuffles training molecules each epoch into batches of `batch_mols`, each molecule with one
-    sampled spectrum and up to `decoys` sampled same-formula decoys (`hard` of them its hard decoys).
+    sampled spectrum and up to `decoys` sampled same-formula decoys (`mined` of them its mined decoys, `hard`
+    its hard decoys).
     Molecules in `downsampled` are sampled at `e180_share` the rate of the others. Every batch draws from
     its own random stream, so a loader worker builds only its own batches and batches do not depend on
     the worker count. The
@@ -297,7 +467,7 @@ class ContrastiveBatches(IterableDataset):
 
     def __init__(self, groups: dict[int, np.ndarray], mols: MoleculeData, spectra: SpectrumStore,
                  cfg: InverseTrainConfig, seed: int, downsampled: np.ndarray | None = None):
-        assert cfg.hard <= cfg.decoys, "hard decoys take same-formula decoy slots"
+        assert cfg.hard + cfg.mined <= cfg.decoys, "hard and mined decoys take same-formula decoy slots"
         self.mol_ids = np.array(sorted(groups))
         down = np.isin(self.mol_ids, downsampled if downsampled is not None else [])
         self.kept, self.down = self.mol_ids[~down], self.mol_ids[down]
@@ -339,16 +509,24 @@ class ContrastiveBatches(IterableDataset):
         src, rows, slots = [], [], []
         hashes = self.mols.hashes
         for i, m in enumerate(chunk.tolist()):
+            if cfg.mined:
+                g = self.mols.mined_rows(m)
+                g = rng.choice(g, min(cfg.mined, len(g)), replace=False)
+                taken = hashes[MINED][g]  # one structure can be a decoy of several kinds
+            else:
+                g = taken = np.zeros(0, np.int64)
             h = self.mols.hard_rows(m) if cfg.hard else np.zeros(0, np.int64)
+            h = h[~np.isin(hashes[HARD][h], taken)]
             h = rng.choice(h, min(cfg.hard, len(h)), replace=False)
             d = self.mols.decoy_rows(m)
-            d = d[~np.isin(hashes[DECOY][d], hashes[HARD][h])]  # a hard decoy may also be a random one
-            d = rng.choice(d, min(cfg.decoys - len(h), len(d)), replace=False)
+            d = d[~np.isin(hashes[DECOY][d], np.r_[hashes[HARD][h], taken])]
+            d = rng.choice(d, min(cfg.decoys - len(h) - len(g), len(d)), replace=False)
             f = self.mols.foreign_rows(m)
+            f = f[~np.isin(hashes[FOREIGN][f], taken)]
             f = rng.choice(f, min(cfg.foreign, len(f)), replace=False)
-            n = len(h) + len(d)
-            src += [OWNER] + [HARD] * len(h) + [DECOY] * len(d) + [FOREIGN] * len(f)
-            rows += [m, *h.tolist(), *d.tolist(), *f.tolist()]
+            n = len(g) + len(h) + len(d)
+            src += [OWNER] + [MINED] * len(g) + [HARD] * len(h) + [DECOY] * len(d) + [FOREIGN] * len(f)
+            rows += [m, *g.tolist(), *h.tolist(), *d.tolist(), *f.tolist()]
             slots += [i * C, *(i * C + 1 + np.arange(n)).tolist(), *(i * C + 1 + cfg.decoys + np.arange(len(f))).tolist()]
         p = cfg.peak_dropout
         drop = rng.random((len(chunk), cfg.max_peaks)) < p if p > 0 else None
@@ -365,8 +543,9 @@ class ContrastiveBatches(IterableDataset):
         src, rows, slots = src[keep], rows[keep], slots[keep]
         formulas = np.repeat(mols.formula[chunk][:, None], C, 1)
         formulas.reshape(B * C, -1)[slots] = mols.formula_of(src, rows)
+        cross_only = slots[src == MINED] if shape.cross_only else None
         buf, _ = shape.collate(self.spectra, spec, mols.batch(src, rows, slots), target_hash=mols.hashes[OWNER][chunk],
-                               drop=drop, formulas=formulas)
+                               drop=drop, formulas=formulas, cross_only=cross_only)
         return buf
 
     def __iter__(self):
@@ -398,13 +577,19 @@ def fit_capacity(ds: ContrastiveBatches, n: int = 256) -> tuple[int, int, int]:
 
 
 def contrastive_loss(out: dict[str, torch.Tensor], scale: torch.Tensor, batch: dict[str, torch.Tensor],
-                     cross_weight: float) -> tuple[torch.Tensor, torch.Tensor]:
+                     cross_weight: float, *, iso_infonce_weight: float = 0.0,
+                     csls_alpha: float = 0.0, csls_topk: int = 0,
+                     sigreg_weight: float = 0.0, sigreg: SIGReg | None = None) -> tuple[torch.Tensor, torch.Tensor]:
     """The loss and its parts (summed over valid spectra by `stats_names`' order, divided by their count).
 
     Retrieval: cross-entropy of each valid spectrum's positive (molecule slot i * C for spectrum i)
-    against every valid molecule slot not sharing its metric key. Cross head: cross-entropy of the
+    against every valid molecule slot not sharing its metric key nor marked `mol_cross_only`. Cross head: cross-entropy of the
     positive among the spectrum's own valid slots. A spectrum counts when it and its positive are valid.
     Logits are float32: bf16 would quantise scale * cosine in steps of up to 0.4 at scale 100."""
+    if iso_infonce_weight or csls_alpha or sigreg_weight:
+        return supervised_contrastive_loss(
+            out, scale, batch, cross_weight, iso_infonce_weight=iso_infonce_weight,
+            csls_alpha=csls_alpha, csls_topk=csls_topk, sigreg_weight=sigreg_weight, sigreg=sigreg)
     spec, mol = out["spec"], out["mol"]
     with torch.autocast("cuda", enabled=False):
         logits = scale * spec.float() @ mol.float().T  # (B, M)
@@ -414,6 +599,8 @@ def contrastive_loss(out: dict[str, torch.Tensor], scale: torch.Tensor, batch: d
     positive = torch.arange(M, device=spec.device)[None, :] == target[:, None]
     valid = batch["mol_valid"]
     exclude = ((batch["mol_hash"][None, :] == batch["target_hash"][:, None]) | ~valid[None, :]) & ~positive
+    if "mol_cross_only" in batch:
+        exclude = exclude | batch["mol_cross_only"][None, :]
     logits = logits.masked_fill(exclude, -torch.inf)
     counted = batch["spec_valid"] & valid[target]
     w = counted.float() / counted.sum().clamp(min=1)
@@ -430,8 +617,8 @@ def contrastive_loss(out: dict[str, torch.Tensor], scale: torch.Tensor, batch: d
     return loss, torch.stack(stats)
 
 
-def stats_names(cross: bool) -> list[str]:
-    return ["loss", "acc"] + (["cross_loss", "cross_acc"] if cross else [])
+def stats_names(cross: bool, *, supervised: bool = False) -> list[str]:
+    return ["loss", "acc"] + (["cross_loss", "cross_acc"] if cross else []) + (SUPERVISED_STATS if supervised else [])
 
 
 class ContrastiveStep(GraphedStep):
@@ -499,7 +686,8 @@ def isomer_candidates(val_specs: np.ndarray, mol_id: np.ndarray, mols: MoleculeD
     """The validation spectra (at most `per_mol` per structure, a fixed random subset, of structures with a
     same-formula decoy) and, for each in order, its candidates: (spectra, candidate source, candidate
     row), the candidates of spectrum k being the true structure, then its same-formula decoys, near-mass
-    decoys and the hard decoys not among the same-formula ones."""
+    decoys and the hard decoys not among the same-formula ones, then (where loaded) its same-formula mined and
+    generated decoys not among those. A structure's spectra are consecutive and have the same candidates."""
     rng = np.random.default_rng(0)
     groups = group_by_mol(val_specs, mol_id)
     groups = {m: s for m, s in groups.items() if len(mols.decoy_rows(m, train=False))}  # nothing to rank against
@@ -508,14 +696,30 @@ def isomer_candidates(val_specs: np.ndarray, mol_id: np.ndarray, mols: MoleculeD
     for m in mol_id[specs].tolist():
         d, f, h = mols.decoy_rows(m, train=False), mols.foreign_rows(m, train=False), mols.hard_rows(m, train=False)
         h = h[~np.isin(mols.hashes[HARD][h], mols.hashes[DECOY][d])]
-        src.append(np.r_[OWNER, np.full(len(d), DECOY), np.full(len(f), FOREIGN), np.full(len(h), HARD)])
-        rows.append(np.r_[m, d, f, h])
+        seen = np.r_[mols.hashes[DECOY][d], mols.hashes[HARD][h]]
+        extra_src, extra_rows = [], []
+        for source in (MINED, GENERATED):
+            if source in mols.enabled_sources:
+                g = mols.owned_rows(source, m, train=False, same_formula=True)
+                hashes = mols.hashes[source][g]
+                _, first = np.unique(hashes, return_index=True)
+                keep = np.sort(first[~np.isin(hashes[first], seen)])
+                extra_src.append(np.full(len(keep), source))
+                extra_rows.append(g[keep])
+                seen = np.r_[seen, hashes[keep]]
+        src.append(np.r_[OWNER, np.full(len(d), DECOY), np.full(len(f), FOREIGN), np.full(len(h), HARD), *extra_src])
+        rows.append(np.r_[m, d, f, h, *extra_rows])
     return specs, np.concatenate(src), np.concatenate(rows).astype(np.int64)
 
 
 # Candidate sets of the validation metrics: prefix -> candidate sources ranked (the true structure's
-# among them): same-formula decoys; plus hard decoys; plus near-mass decoys of other formulas.
-ISOMER_SETS = {"val": (OWNER, DECOY), "val_hard": (OWNER, DECOY, HARD), "val_mixed": (OWNER, DECOY, FOREIGN)}
+# among them): same-formula decoys; plus hard decoys; plus near-mass decoys of other formulas; and the same-formula
+# candidates of every kind a test query's shortlist holds (database isomers, model-mined and generated ones), where
+# the mined and generated decoys are loaded.
+ISOMER_SETS = {"val": (OWNER, DECOY), "val_hard": (OWNER, DECOY, HARD), "val_mixed": (OWNER, DECOY, FOREIGN),
+               "val_sf": (OWNER, DECOY, HARD, MINED, GENERATED)}
+# Cross-head weights of the summed score also reported (`val_sum{w}_mrr`): the plain sum is not the best mix.
+CROSS_WEIGHTS = (2.0, 4.0)
 
 
 def rank_true(score: torch.Tensor, among: torch.Tensor, cand_spec: torch.Tensor, first: torch.Tensor,
@@ -536,33 +740,64 @@ class IsomerEval:
     subset) by the retrieval score, the cross head and their sum: among all its same-formula decoys
     (`val_isomer_*`, `val_cross_*`, `val_sum_mrr`; `val_mrr` is the sum's with a cross head, else the
     retrieval score's), among those and its hard decoys (`val_hard_*`, `val_hard_mrr` as `val_mrr`), as a
-    test query's truth competes with its database relatives, and among the same-formula decoys and its
-    near-mass decoys of other formulas (`val_mixed_*`), as a test query mixes formulas.
+    test query's truth competes with its database relatives, among the same-formula decoys and its
+    near-mass decoys of other formulas (`val_mixed_*`), as a test query mixes formulas, and, with the mined and
+    generated decoys loaded, among the same-formula candidates of every kind (`val_sf_*`, `val_sf_mrr`).
 
     Each spectrum's candidates (the true structure, then its decoys) are scored in units of up to C,
     laid out as training batches lay out a spectrum and its slots; batches of units are collated by
-    loader workers and run through a GraphedForward."""
+    loader workers and run through a GraphedForward. With shared lists (`InverseShape.pairs`) the spectra of a
+    structure, whose candidates are the same, share each unit (`unit_specs`): its molecules are encoded once
+    for all of them. `prefix` names the metrics of another population than the validation split."""
 
     def __init__(self, val_specs: np.ndarray, mol_id: np.ndarray, mols: MoleculeData, spectra: SpectrumStore,
-                 shape: InverseShape, per_mol: int, workers: int):
-        self.mols, self.spectra, self.shape, self.workers = mols, spectra, shape, workers
+                 shape: InverseShape, per_mol: int, workers: int, prefix: str = ""):
+        self.mols, self.spectra, self.shape, self.workers, self.prefix = mols, spectra, shape, workers, prefix
         self.specs, self.cand_src, self.cand_row = isomer_candidates(val_specs, mol_id, mols, per_mol)
         self.cand_spec = np.cumsum(self.cand_src == OWNER) - 1  # each spectrum's candidates start with its own
         self.n_cands = np.bincount(self.cand_spec, minlength=len(self.specs))
         self.first = np.r_[0, np.cumsum(self.n_cands)[:-1]]
         self.cand_formula = mols.formula_of(self.cand_src, self.cand_row)
         self.C = C = shape.slots_per_spectrum
-        units = [(k, a, min(a + C, self.first[k] + n)) for k, n in enumerate(self.n_cands.tolist())
-                 for a in range(int(self.first[k]), int(self.first[k]) + n, C)]
+        # Spectra sharing a unit: consecutive spectra of one structure, as many as a batch's spectra per unit.
+        per_unit = shape.spectra // shape.max_units if shape.pairs else 1
+        owner = self.cand_row[self.first]
+        leads = [k for k in range(len(self.specs))
+                 if k == 0 or owner[k] != owner[k - 1] or (k - self._lead(k, owner)) % per_unit == 0]
+        units, self.unit_specs = [], []
+        for j, k in enumerate(leads):
+            end = leads[j + 1] if j + 1 < len(leads) else len(self.specs)
+            n = int(self.n_cands[k])
+            for a in range(int(self.first[k]), int(self.first[k]) + n, C):
+                units.append((k, a, min(a + C, self.first[k] + n)))
+                self.unit_specs.append(np.arange(k, end))
         self.units = np.array(units, np.int64)
         self.plans = self._plan()
 
-    def _fits(self, units: np.ndarray) -> bool:
+    def _lead(self, k: int, owner: np.ndarray) -> int:
+        """The first spectrum of spectrum k's structure."""
+        while k > 0 and owner[k - 1] == owner[k]:
+            k -= 1
+        return k
+
+    def _rows(self, plan: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """A batch's spectrum rows: (spectrum of each, its unit within the batch)."""
+        specs = getattr(self, "unit_specs", None)
+        if specs is None:  # one spectrum per unit
+            return self.units[plan, 0], np.arange(len(plan))
+        rows = [specs[u] for u in plan.tolist()]
+        return np.concatenate(rows), np.repeat(np.arange(len(plan)), [len(r) for r in rows])
+
+    def _fits(self, plan: np.ndarray) -> bool:
         sh, m = self.shape, self.mols
+        units = self.units[plan]
         idx = np.concatenate([np.arange(a, b) for _, a, b in units])
         if m.fp_lengths(self.cand_src[idx], self.cand_row[idx]).sum() > sh.entries:
             return False
-        sizes = spectrum_sizes(self.spectra, self.specs[units[:, 0]], sh.peaks)
+        rows, _ = self._rows(plan)
+        if len(rows) > sh.spectra:
+            return False
+        sizes = spectrum_sizes(self.spectra, self.specs[rows], sh.peaks)
         if (pack_first_fit(sizes, sh.row_len, sh.rows)[0] < 0).any():
             return False
         if not sh.graph_rows:
@@ -571,11 +806,11 @@ class IsomerEval:
         return (pack_first_fit(atoms + 1, sh.graph_row_len, sh.graph_rows)[0] >= 0).all()
 
     def _plan(self) -> list[np.ndarray]:
-        """Unit indices per batch: up to `spectra` units, fewer where they would overflow the shape."""
+        """Unit indices per batch: up to `max_units` units, fewer where they would overflow the shape."""
         plans, a = [], 0
         while a < len(self.units):
-            b = min(a + self.shape.spectra, len(self.units))
-            while not self._fits(self.units[a:b]):
+            b = min(a + self.shape.max_units, len(self.units))
+            while not self._fits(np.arange(a, b)):
                 if b == a + 1:
                     raise ValueError("a frozen candidate scoring unit exceeds the training shape")
                 b = a + max(1, (b - a) * 7 // 8)
@@ -588,13 +823,22 @@ class IsomerEval:
 
     def __getitem__(self, i: int) -> dict:
         units = self.units[self.plans[i]]
+        rows, row_unit = self._rows(self.plans[i])
         idx = [np.arange(a, b) for _, a, b in units]
         slots = np.concatenate([u * self.C + np.arange(len(x)) for u, x in enumerate(idx)])
         idx = np.concatenate(idx)
-        formulas = np.zeros((len(units), self.C, self.cand_formula.shape[1]), self.cand_formula.dtype)
-        formulas.reshape(-1, formulas.shape[2])[slots] = self.cand_formula[idx]
+        unit_formulas = np.zeros((len(units), self.C, self.cand_formula.shape[1]), self.cand_formula.dtype)
+        unit_formulas.reshape(-1, unit_formulas.shape[2])[slots] = self.cand_formula[idx]
         batch = self.mols.batch(self.cand_src[idx], self.cand_row[idx], slots)
-        buf, dropped = self.shape.collate(self.spectra, self.specs[units[:, 0]].tolist(), batch, formulas=formulas)
+        pair_mol = None
+        if self.shape.pairs:
+            pair_mol = np.full((len(units), self.C), -1, np.int64)
+            pair_mol.reshape(-1)[slots] = slots
+            pair_mol = pair_mol[row_unit]
+        else:
+            assert len(rows) == len(units), "without shared lists each spectrum owns its unit"
+        buf, dropped = self.shape.collate(self.spectra, self.specs[rows].tolist(), batch,
+                                          formulas=unit_formulas[row_unit], pair_mol=pair_mol)
         assert dropped == 0, "an evaluation batch overflowed its graph rows"
         return {"index": i, "buf": buf}
 
@@ -607,33 +851,50 @@ class IsomerEval:
         C = self.C
         loader = DataLoader(self, batch_size=None, shuffle=False, num_workers=self.workers, pin_memory=False)
         for item in loader:
-            units = self.units[self.plans[item["index"]]]
+            plan = self.plans[item["index"]]
+            units = self.units[plan]
+            rows, row_unit = self._rows(plan)
             out = forward(item["buf"])
-            u = torch.from_numpy(np.repeat(np.arange(len(units)), units[:, 2] - units[:, 1])).to(device)
-            c = torch.from_numpy(np.concatenate([np.arange(b - a) for _, a, b in units])).to(device)
-            dest = torch.from_numpy(np.concatenate([np.arange(a, b) for _, a, b in units])).to(device)
-            bi[dest] = scale * (out["spec"][u].float() * out["mol"][u * C + c].float()).sum(-1)
+            length = (units[:, 2] - units[:, 1])[row_unit]
+            r = np.repeat(np.arange(len(rows)), length)
+            c = np.concatenate([np.arange(L) for L in length.tolist()])
+            u = row_unit[r]
+            # Spectrum k's candidate at the unit's offset into its lead spectrum's candidates.
+            dest = self.first[rows[r]] + units[u, 1] - self.first[units[u, 0]] + c
+            r, c, u, dest = (torch.from_numpy(x).to(device) for x in (r, c, u, dest))
+            bi[dest] = scale * (out["spec"][r].float() * out["mol"][u * C + c].float()).sum(-1)
             if cross is not None:
-                cross[dest] = out["cross"][u, c].float()
+                cross[dest] = out["cross"][r, c].float()
         return bi, cross
 
     def among(self, prefix: str, device) -> torch.Tensor:
         return torch.from_numpy(np.isin(self.cand_src, ISOMER_SETS[prefix])).to(device)
 
+    def sets(self) -> list[str]:
+        """The candidate sets measured: those whose sources are loaded."""
+        loaded = self.mols.enabled_sources
+        return [k for k, sources in ISOMER_SETS.items() if k != "val_sf" or {MINED, GENERATED} <= loaded]
+
     @torch.no_grad()
     def __call__(self, forward: GraphedForward, scale: float, device) -> dict[str, float]:
         bi, cross = self.scores(forward, scale, device)
         metrics = {}
-        for prefix in ISOMER_SETS:
+        for prefix in self.sets():
             among = self.among(prefix, device)
             metrics |= {f"{prefix}_isomer_{k}": v for k, v in self._rank(bi, among, device).items()}
             if cross is not None:
                 metrics |= {f"{prefix}_cross_{k}": v for k, v in self._rank(cross, among, device).items()}
                 metrics[f"{prefix}_sum_mrr"] = self._rank(bi + cross, among, device)["mrr"]
-        for prefix in ("val", "val_hard"):
+                for w in CROSS_WEIGHTS:
+                    metrics[f"{prefix}_sum{w:g}_mrr"] = self._rank(bi + w * cross, among, device)["mrr"]
             metrics[f"{prefix}_mrr"] = metrics[f"{prefix}_sum_mrr" if cross is not None else f"{prefix}_isomer_mrr"]
+        metrics.pop("val_mixed_mrr", None)
         metrics["val_decoys"] = float((self.cand_src == DECOY).sum() / len(self.specs))
         metrics["val_hard_decoys"] = float((self.cand_src == HARD).sum() / len(self.specs))
+        if "val_sf" in self.sets():
+            metrics["val_sf_decoys"] = float(np.isin(self.cand_src, (DECOY, HARD, MINED, GENERATED)).sum() / len(self.specs))
+        if self.prefix:
+            metrics = {k.replace("val", self.prefix, 1): v for k, v in metrics.items()}
         return metrics
 
     def ranks(self, score: torch.Tensor, among: torch.Tensor, device) -> tuple[torch.Tensor, torch.Tensor]:
@@ -645,6 +906,24 @@ class IsomerEval:
         """MRR and cross-entropy of the true structure among the candidates `among`."""
         rr, ce = self.ranks(score, among, device)
         return {"mrr": rr.mean().item(), "ce": ce.mean().item()}
+
+
+@contextmanager
+def conditioned(model: InverseModel, serving: bool, domain: str = ""):
+    """Spectra conditioned as test spectra (every library as `unseen_lib`, the domain as `domain`, "": their own)
+    inside the block, with `serving`; the buffers are updated in place, so captured graphs see it."""
+    encoder = model.spec
+    if not serving:
+        yield
+        return
+    seen, domain_as = encoder.lib_seen.clone(), encoder.domain_as.clone()
+    try:
+        encoder.lib_seen.zero_()
+        encoder.condition_domain_as(domain)
+        yield
+    finally:
+        encoder.lib_seen.copy_(seen)
+        encoder.domain_as.copy_(domain_as)
 
 
 def kept_from(cfg: InverseTrainConfig, structures: Path = STRUCTURES, *, selection: bool = True) -> dict:
@@ -714,6 +993,7 @@ def write_run_state(run: Path, status: str, step: int, total: int, best: float, 
 def main(argv: list[str] | None = None) -> None:
     session_start = time.monotonic()
     cfg = parse_config(InverseTrainConfig(), argv)
+    validate_objective_config(cfg)
     evaluated = torch.load(ROOT / cfg.evaluate, map_location="cpu", weights_only=False) if cfg.evaluate else None
     if evaluated is not None:
         cfg.model = InverseConfig(**evaluated["config"]["model"])
@@ -742,14 +1022,38 @@ def main(argv: list[str] | None = None) -> None:
     groups = group_by_mol(np.nonzero(train)[0], spectra.mol_id)
     libs = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "libs"])
     e180_only = libs.filter(pl.col("libs") == pl.lit(["enveda-180"]))["mol_id"].to_numpy()
-    ds = ContrastiveBatches(groups, mols, spectra, cfg, cfg.seed, downsampled=e180_only)
-    shape = ds.shape = make_shape(cfg, *fit_capacity(ds))
+    lists = cfg.objective == "lists"
+    if lists:
+        from casmi.inverse import lists as list_objective
+        mol_ids = np.array(sorted(groups))
+        weights = list_objective.anchor_weights(mol_ids, cfg, e180_only, ROOT)
+        ds = list_objective.ListBatches(groups, mols, spectra, cfg, cfg.seed, weights)
+        shape = ds.shape = list_objective.list_shape(cfg, *list_objective.fit_list_capacity(ds))
+    else:
+        ds = ContrastiveBatches(groups, mols, spectra, cfg, cfg.seed, downsampled=e180_only)
+        shape = ds.shape = make_shape(cfg, *fit_capacity(ds))
     if cfg.ranking_manifest:
         from casmi.inverse.ranking import ShortlistEval
         isomer_eval = ShortlistEval(Path(cfg.ranking_manifest), spectra, shape, cfg.workers)
     else:
         isomer_eval = IsomerEval(val, spectra.mol_id, mols, spectra, shape, cfg.val_spectra_per_mol, cfg.workers)
-    (run / "config.json").write_text(json.dumps(asdict(cfg) | {"shape": asdict(shape)}, indent=2))
+    npx_eval = None
+    if cfg.npx_spectra_per_mol:
+        npx = ok & (spectra.lib_id == LIB_INDEX["enveda-np-examples"]) & np.isin(spectra.mol_id, held_out)
+        npx_eval = IsomerEval(np.flatnonzero(npx), spectra.mol_id, mols, spectra, shape, cfg.npx_spectra_per_mol,
+                              cfg.workers, prefix="npx")
+
+    def validate(forward: GraphedForward, scale: float) -> dict[str, float]:
+        """The validation metrics (as test spectra are conditioned, with `serving_condition`) and the npx slice's."""
+        with conditioned(model, cfg.serving_condition, cfg.model.serve_domain):
+            metrics = isomer_eval(forward, scale, device)
+        if npx_eval is not None:
+            for label, domain in NPX_DOMAINS.items():
+                with conditioned(model, True, domain):
+                    metrics |= {k.replace("npx", f"npx_{label}", 1): v
+                                for k, v in npx_eval(forward, scale, device).items() if not k.endswith("_decoys")}
+        return metrics
+    (run / "config.json").write_text(json.dumps(asdict(cfg) | {"shape": shape.record()}, indent=2))
 
     steps_per_epoch = len(ds)
     total = int(cfg.epochs * steps_per_epoch)
@@ -765,16 +1069,32 @@ def main(argv: list[str] | None = None) -> None:
         require_kept_from(ROOT / cfg.evaluate, evaluated, binding, cfg.splits,
                           legacy_negatives=trained_negatives(ROOT / cfg.evaluate, evaluated["config"]), selection=False)
         model.load_state_dict(evaluated["model"])
+        model.eval()
         forward = GraphedForward(model, compile_static(model, cfg.compile_mode), StaticBatch(shape, device), torch.bfloat16)
-        metrics = isomer_eval(forward, model.scale().item(), device)
+        metrics = validate(forward, model.scale().item())
         print(" ".join(f"{k} {v:.4f}" for k, v in metrics.items()), flush=True)
         (run / "eval.json").write_text(json.dumps({"checkpoint": cfg.evaluate} | metrics, indent=2))
         return
+    if cfg.init_model:
+        # The whole model, kept from what this run is kept from; a run under an audited manifest started from one
+        # trained under the held-out-key masks alone records those (`initialised_binding`).
+        initial = torch.load(ROOT / cfg.init_model, map_location="cpu", weights_only=False)
+        architecture = {k: v for k, v in asdict(cfg.model).items() if k not in RECIPE_FIELDS}
+        recorded = asdict(InverseConfig(**initial["config"]["model"]))  # fields added since at their defaults
+        if changed := differences({k: recorded[k] for k in architecture}, architecture):
+            raise ValueError(f"{cfg.init_model} has another model architecture; differs in {', '.join(changed)}")
+        binding = initialised_binding(ROOT / cfg.init_model, initial, binding, cfg.splits,
+                                      legacy_negatives=trained_negatives(ROOT / cfg.init_model, initial["config"]))
+        model.load_state_dict(initial["model"])
+        model.spec.set_seen_libs(spectra.lib_id[train])
+        print(f"model from {cfg.init_model} ({initial.get('weights', 'raw')} weights, step {initial['step']}); "
+              f"negatives recorded as {binding['negatives'] or 'held-out-key masks'}", flush=True)
+        del initial
     if cfg.init_common:
         transfer_common_state(model, ROOT / cfg.init_common)
         model.spec.set_seen_libs(spectra.lib_id[train])
         torch.manual_seed(cfg.seed)  # added modules must not shift training dropout RNG
-    opts = make_optimizers(model, hidden_matrices(model), cfg)
+    opts = make_inverse_optimizers(model, cfg)
     ema = EMA(list(model.parameters()), ema_decay(cfg, steps_per_epoch)) if cfg.ema_epochs > 0 else None
     warmup = max(1, round(cfg.warmup_epochs * steps_per_epoch))
     eval_every = max(1, round(cfg.eval_every_epochs * steps_per_epoch))
@@ -788,13 +1108,14 @@ def main(argv: list[str] | None = None) -> None:
         metrics_spec |= {f"ema_{k}": v for k, v in metrics_spec.items()}
     hook = AutoCullHook(metrics_spec, warmup_evaluations=cfg.cull_warmup, patience_evaluations=cfg.cull_patience)
     step, best, in_epoch = 0, -math.inf, 0
+    attempt = uuid.uuid4().hex  # a fresh start's; a resumed run continues its checkpoint's
     ckpt = run / "last.pt"
     if ckpt.exists():
         state = torch.load(ckpt, map_location="cpu", weights_only=False)
-        if state.get("config") != asdict(cfg):
+        if canonical_objective_config(state.get("config")) != asdict(cfg):
             raise SystemExit(f"{ckpt} recipe differs from the resumed configuration")
-        if state.get("shape") != asdict(shape):
-            raise SystemExit(f"{ckpt} was written for batch shape {state.get('shape')}, not {asdict(shape)}")
+        if state.get("shape") != shape.record():
+            raise SystemExit(f"{ckpt} was written for batch shape {state.get('shape')}, not {shape.record()}")
         if changed := binding_changes(state, binding):
             raise SystemExit(f"{ckpt} was kept from other data than this run's splits; differs in {', '.join(changed)}")
         model.load_state_dict(state["model"])
@@ -805,18 +1126,30 @@ def main(argv: list[str] | None = None) -> None:
             ema.load_state_dict(state["ema"])
         hook.load_state_dict(state["hook"])
         step, best, ds.epoch, in_epoch = state["step"], state["best"], state["epoch"], state["in_epoch"]
+        attempt = state.get("attempt", attempt)
         torch.set_rng_state(state["rng_cpu"])
         torch.cuda.set_rng_state(state["rng_cuda"])
     checkpointer = Checkpointer(ckpt, lambda: {
         "model": model.state_dict(), "opt": [opt.state_dict() for opt in opts], "hook": hook.state_dict(),
         "ema": ema.state_dict() if ema is not None else None, "step": step, "best": best, "epoch": ds.epoch,
         "in_epoch": in_epoch, "rng_cpu": torch.get_rng_state(), "rng_cuda": torch.cuda.get_rng_state(),
-        "config": asdict(cfg), "shape": asdict(shape), "split_binding": binding}, cfg.checkpoint_minutes)
+        "config": asdict(cfg), "shape": shape.record(), "split_binding": binding, "attempt": attempt},
+        cfg.checkpoint_minutes)
 
-    fwd = compile_static(model, cfg.compile_mode)
+    forward_model = partial(model, return_raw=True) if cfg.sigreg_weight else model
+    fwd = compile_static(forward_model, cfg.compile_mode)
     batch = StaticBatch(shape, device)
-    loss_fn = torch.compile(partial(contrastive_loss, cross_weight=cfg.cross_weight), dynamic=False)
-    names = stats_names(cross)
+    regularizer = SIGReg(256).to(device) if cfg.sigreg_weight else None
+    if lists:
+        loss_fn = torch.compile(partial(list_objective.list_loss, inv_weight=cfg.list_inv_weight,
+                                        cross_weight=cfg.list_cross_weight, batch_weight=cfg.batch_weight), dynamic=False)
+        names = list_objective.STATS
+    else:
+        loss_fn = torch.compile(partial(
+            contrastive_loss, cross_weight=cfg.cross_weight, iso_infonce_weight=cfg.iso_infonce_weight,
+            csls_alpha=cfg.csls_alpha, csls_topk=cfg.csls_topk, sigreg_weight=cfg.sigreg_weight,
+            sigreg=regularizer), dynamic=False)
+        names = stats_names(cross, supervised=supervised_enabled(cfg))
     train_step = ContrastiveStep(model, fwd, loss_fn, opts, ema, batch, len(names))
     # A resumed session may evaluate before its three train warmups finish.
     # Keep evaluation eager until it can share the training graph's pool.
@@ -824,22 +1157,97 @@ def main(argv: list[str] | None = None) -> None:
                                  capture_ready=lambda: train_step.graph is not None)
     writer = SummaryWriter(run / "tb")
     if step == 0:
-        writer.add_text("config", f"```\n{json.dumps(asdict(cfg) | {'shape': asdict(shape)}, indent=2)}\n```")
+        writer.add_text("config", f"```\n{json.dumps(asdict(cfg) | {'shape': shape.record()}, indent=2)}\n```")
     print(f"train {len(groups)} molecules / {int(train.sum())} spectra; val {len(val)} spectra; "
           f"{sum(p.numel() for p in model.parameters()) / 1e6:.2f}M parameters; {steps_per_epoch} steps/epoch, "
           f"{total} total; {shape}", flush=True)
 
     def evaluate() -> dict[str, float]:
-        return isomer_eval(eval_forward, model.scale().item(), device)
+        return validate(eval_forward, model.scale().item())
+
+    def pause(message: str) -> None:
+        checkpointer.maybe_save(force=True)
+        checkpointer.close()  # last.pt durable before the state announcing it
+        write_run_state(run, "paused", step, total, best)
+        writer.close()
+        print(message, flush=True)
+
+    def selected(metrics: dict[str, float], kind: str) -> tuple:
+        return kind, metrics[cfg.select], {k: v.clone() for k, v in model.state_dict().items()}, \
+            isomer_eval.last_scores.copy() if cfg.ranking_manifest else None, dict(metrics)
+
+    def keep_best(candidates: list[tuple]) -> None:
+        nonlocal best
+        kind, value, weights, selected_scores, selected_metrics = max(candidates, key=lambda c: c[1])
+        if value <= best:
+            return
+        best = value
+        save_atomic({"model": weights, "config": asdict(cfg), "step": step, "weights": kind,
+                     "selection": cfg.select, "selection_value": value,
+                     "metrics": selected_metrics, "split_binding": binding}, run / "best.pt")
+        if selected_scores is not None:
+            from casmi.forward.ranking import query_ranks
+            scores = isomer_eval.candidates.with_columns(pl.Series("joint_mean", selected_scores))
+            ranks = query_ranks(isomer_eval.queries, isomer_eval.candidates, selected_scores)
+            for name, frame in (("best_scores.parquet", scores), ("best_ranks.parquet", ranks)):
+                temporary = run / (name + ".tmp")
+                frame.write_parquet(temporary)
+                temporary.replace(run / name)
+            temporary = run / "best_metrics.json.tmp"
+            temporary.write_text(json.dumps({"step": step, "weights": kind, "selection": cfg.select,
+                                             "selection_value": value,
+                                             "metrics": selected_metrics}, indent=2, allow_nan=False) + "\n")
+            temporary.replace(run / "best_metrics.json")
+
+    def record(metrics: dict[str, float]) -> None:
+        for k, v in metrics.items():
+            writer.add_scalar(f"val/{k}", v, step)
+        writer.flush()
+        print(f"eval step {step}: " + " ".join(f"{k} {v:.4f}" for k, v in metrics.items()), flush=True)
+        with (run / "metrics.jsonl").open("a") as stream:
+            stream.write(json.dumps({"step": step, "metrics": metrics}, allow_nan=False) + "\n")
 
     write_run_state(run, "running", step, total, best)
+    if step == 0 and cfg.init_model:
+        # The starting model's validation, the paired baseline of every later one (its EMA is itself); it is a
+        # candidate for the best weights like any other.
+        t_eval = time.time()
+        metrics = evaluate()
+        if cfg.serving_condition and cfg.model.serve_domain:
+            # The initialiser as it was served (its own domain): its row of serve_domain may never have been trained,
+            # so the served baseline is this one, logged beside the serve_domain one.
+            with conditioned(model, True, ""):
+                metrics |= {f"native_{k}": v for k, v in isomer_eval(eval_forward, model.scale().item(), device).items()
+                            if not k.endswith("_decoys")}
+        torch.cuda.empty_cache()
+        record(metrics)
+        keep_best([selected(metrics, "init")])
+        print(f"initial evaluation {time.time() - t_eval:.0f}s", flush=True)
+    refresh = cfg.refresh_steps if lists else 0
+    if lists:
+        ds.rivals = list_objective.Rivals.latest(run, attempt, step)
     t0 = time.time()
     while step < total:
+        if refresh and (ds.rivals is None or step % refresh == 0 and ds.rivals.step != step):
+            if cfg.session_minutes > 0 and step > 0 and \
+                    time.monotonic() - session_start + 60 * cfg.session_eval_reserve_minutes >= 60 * cfg.session_minutes:
+                pause(f"session paused before mining rivals at step {step}/{total}")
+                return
+            t_mine = time.time()
+            ds.rivals = list_objective.mine_rivals(model, ds, cfg, device, step, cfg.workers)
+            ds.rivals.save(list_objective.Rivals.path(run, attempt, step))
+            torch.cuda.empty_cache()
+            counts = ds.rivals.hi - ds.rivals.lo
+            writer.add_scalar("perf/mine_seconds", time.time() - t_mine, step)
+            print(f"mined rivals at step {step} in {time.time() - t_mine:.0f}s: {counts[ds.mol_ids].mean():.1f} per "
+                  f"structure", flush=True)
+            t0 = time.time()
         if in_epoch >= steps_per_epoch:
             ds.epoch += 1
             in_epoch = 0
         ds.skip = in_epoch
-        ds.stop = in_epoch + min(eval_every - step % eval_every, total - step, steps_per_epoch - in_epoch)
+        ds.stop = in_epoch + min(eval_every - step % eval_every, total - step, steps_per_epoch - in_epoch,
+                                 refresh - step % refresh if refresh else total)
         loader = DataLoader(ds, batch_size=None, num_workers=cfg.workers, pin_memory=False,
                             **({"prefetch_factor": 2} if cfg.workers else {}))
         for item in loader:
@@ -897,41 +1305,15 @@ def main(argv: list[str] | None = None) -> None:
         evaluating = step % eval_every == 0 or step == total
         if evaluating:
             metrics = evaluate()
-            raw_scores = isomer_eval.last_scores.copy() if cfg.ranking_manifest else None
-            candidates = [("raw", metrics[cfg.select], model.state_dict(), raw_scores, dict(metrics))]
+            candidates = [selected(metrics, "raw")]
             if ema is not None:
                 with ema.applied():
                     m = evaluate()
-                    ema_scores = isomer_eval.last_scores.copy() if cfg.ranking_manifest else None
-                    candidates.append(("ema", m[cfg.select], {k: v.clone() for k, v in model.state_dict().items()},
-                                       ema_scores, dict(m)))
+                    candidates.append(selected(m, "ema"))
                 metrics |= {f"ema_{k}": v for k, v in m.items() if not k.endswith("_decoys")}
-            for k, v in metrics.items():
-                writer.add_scalar(f"val/{k}", v, step)
-            writer.flush()
-            print(f"eval step {step}: " + " ".join(f"{k} {v:.4f}" for k, v in metrics.items()), flush=True)
+            record(metrics)
             decision = hook(**{k: metrics[k] for k in metrics_spec})
-            with (run / "metrics.jsonl").open("a") as stream:
-                stream.write(json.dumps({"step": step, "metrics": metrics}, allow_nan=False) + "\n")
-            kind, selected, weights, selected_scores, selected_metrics = max(candidates, key=lambda c: c[1])
-            if selected > best:
-                best = selected
-                save_atomic({"model": weights, "config": asdict(cfg), "step": step, "weights": kind,
-                             "selection": cfg.select, "selection_value": selected,
-                             "metrics": selected_metrics, "split_binding": binding}, run / "best.pt")
-                if selected_scores is not None:
-                    from casmi.forward.ranking import query_ranks
-                    scores = isomer_eval.candidates.with_columns(pl.Series("joint_mean", selected_scores))
-                    ranks = query_ranks(isomer_eval.queries, isomer_eval.candidates, selected_scores)
-                    for name, frame in (("best_scores.parquet", scores), ("best_ranks.parquet", ranks)):
-                        temporary = run / (name + ".tmp")
-                        frame.write_parquet(temporary)
-                        temporary.replace(run / name)
-                    temporary = run / "best_metrics.json.tmp"
-                    temporary.write_text(json.dumps({"step": step, "weights": kind, "selection": cfg.select,
-                                                     "selection_value": selected,
-                                                     "metrics": selected_metrics}, indent=2, allow_nan=False) + "\n")
-                    temporary.replace(run / "best_metrics.json")
+            keep_best(candidates)
             t0 = time.time()
         checkpointer.maybe_save(force=evaluating)
         if evaluating and decision.should_cull:

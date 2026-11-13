@@ -22,7 +22,7 @@ import sys
 import time
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from pathlib import Path
 
@@ -36,12 +36,23 @@ from casmi.checkpoint import Checkpointer, save_atomic
 from casmi.config import parse_config
 from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static, use_expandable_segments
 from casmi.data.domains import DOMAIN_INDEX
-from casmi.forward.data import BatchOverflow, BatchShape, Collator, MoleculeSource, item_costs, pack_greedy
+from casmi.forward.data import (
+    N_PEAK_FEATURES,
+    BatchOverflow,
+    BatchShape,
+    Collator,
+    MoleculeSource,
+    item_costs,
+    pack_greedy,
+)
 from casmi.forward.graph import TrainStep
-from casmi.forward.model import ForwardConfig, ForwardModel
-from casmi.holdout import STRUCTURES, binding_changes, split_binding
+from casmi.forward.local import LocalConfig, LocalForwardModel
+from casmi.forward.model import NOISE_GATES, ForwardConfig, ForwardModel
+from casmi.forward.rag import RagForwardModel, RagSettings, RefBatchShape, make_rag_collator, shape_from
+from casmi.forward.reference import Neighbours
+from casmi.holdout import STRUCTURES, binding_changes, require_kept_from, split_binding
 from casmi.molstore import MolStore
-from casmi.spectra import SpectrumStore
+from casmi.spectra import LIB_INDEX, SpectrumStore
 from casmi.training import (
     EMA,
     device_lrs,
@@ -59,7 +70,12 @@ AUTOCULL_EXIT = 3
 
 @dataclass
 class TrainConfig:
+    # "graph": ForwardModel (graph transformer, `model`); "local": LocalForwardModel (`local`); "rag":
+    # RagForwardModel (`model` plus the reference side `rag`, casmi.forward.rag)
+    architecture: str = "graph"
     model: ForwardConfig = field(default_factory=ForwardConfig)
+    local: LocalConfig = field(default_factory=LocalConfig)
+    rag: RagSettings = field(default_factory=RagSettings)
     molstore: str = "data/molstore/corpus"
     splits: str = "data/splits"
     run_dir: str = "runs/forward/base"
@@ -103,6 +119,46 @@ class TrainConfig:
     cull_patience: int = 8
     cull_min_delta: float = 0.005
     ranking_cull_min_delta: float = 0.003
+    # Start from this checkpoint's weights (`initialise`): a model of this recipe, kept from this run's held-out data.
+    init: str = ""
+    # Fit one library's condition embedding row of the `init` model and nothing else (`train_only_lib_row`), with every
+    # training and validation spectrum conditioned as that library: a row for spectra of a library the model never
+    # trained on (the competition test's, `casmi.data.test_set.PROXY_LIB`) from the spectra it did train on.
+    fit_lib: str = ""
+    libs: list[str] = field(default_factory=list)  # train and validate on these libraries' spectra only; empty: all
+
+
+@dataclass(frozen=True)
+class Schedule:
+    """An epoch's batches as flat arrays: item i is molecule `mol[i]` with spectra
+    `spec[spec_off[i]:spec_off[i + 1]]`, batch j items `ends[j - 1]:ends[j]`. Forked loader workers share it
+    through copy-on-write: arrays carry no per-object reference counts, so reading them dirties no pages,
+    and a batch's Python lists exist only while it is collated."""
+
+    mol: np.ndarray
+    spec_off: np.ndarray
+    spec: np.ndarray
+    ends: np.ndarray
+
+    @classmethod
+    def pack(cls, items: list[tuple[int, list[int]]], ends: np.ndarray) -> Schedule:
+        counts = np.fromiter((len(s) for _, s in items), np.int64, len(items))
+        return cls(np.fromiter((m for m, _ in items), np.int64, len(items)), np.r_[0, np.cumsum(counts)],
+                   np.fromiter((x for _, s in items for x in s), np.int64, int(counts.sum())),
+                   np.asarray(ends, np.int64))
+
+    def __len__(self) -> int:
+        return len(self.ends)
+
+    def __getitem__(self, j):
+        if isinstance(j, slice):
+            return [self[k] for k in range(*j.indices(len(self)))]
+        j = range(len(self))[j]
+        a, b = (int(self.ends[j - 1]) if j else 0), int(self.ends[j])
+        return [(int(self.mol[i]), self.spec[self.spec_off[i] : self.spec_off[i + 1]].tolist()) for i in range(a, b)]
+
+    def __iter__(self) -> Iterator[list[tuple[int, list[int]]]]:
+        return (self[j] for j in range(len(self)))
 
 
 class MoleculeBatchSampler:
@@ -111,8 +167,10 @@ class MoleculeBatchSampler:
     dimension; set from the BatchShape before use).
 
     The training loop sets `epoch` and `skip` (batches already consumed in that epoch, for exact
-    resumption); workers receive a fresh copy every epoch. With `all_spectra` (evaluation, no shuffle),
-    every spectrum is used: a molecule's spectra are split into items of `spectra_per_mol`.
+    resumption); workers receive a fresh copy every epoch. An epoch's schedule is a pure function of
+    (seed, epoch, limits) and is kept once built: `make_loader`'s loader builds it in the main process
+    before its workers start, so they inherit it rather than each rebuilding it. With `all_spectra` (evaluation,
+    no shuffle), every spectrum is used: a molecule's spectra are split into items of `spectra_per_mol`.
     """
 
     def __init__(self, groups: dict[int, np.ndarray], store: MolStore, n_peaks: np.ndarray, cfg: TrainConfig, seed: int,
@@ -128,6 +186,7 @@ class MoleculeBatchSampler:
         self.limits: np.ndarray | None = None
         self.epoch = 0
         self.skip = 0
+        self._schedule: tuple[tuple, Schedule] | None = None
 
     def items(self) -> list[tuple[int, list[int]]]:
         rng = np.random.default_rng((self.seed, self.epoch))
@@ -147,20 +206,27 @@ class MoleculeBatchSampler:
     def costs(self, items: list[tuple[int, list[int]]]) -> np.ndarray:
         return item_costs(self.store, self.n_peaks, items, self.cfg.max_peaks)
 
-    def batches(self) -> list[list[tuple[int, list[int]]]]:
-        items = self.items()
-        ends = pack_greedy(self.costs(items), self.limits)
-        return [items[a:b] for a, b in zip(np.r_[0, ends[:-1]], ends, strict=True)]
-
-    def __iter__(self):
-        for i, b in enumerate(self.batches()[self.skip :]):
-            yield self.skip + i, b
+    def batches(self) -> Schedule:
+        """This epoch's batches (built once per (epoch, limits))."""
+        key = (self.epoch, None if self.limits is None else self.limits.tobytes())
+        if self._schedule is None or self._schedule[0] != key:
+            items = self.items()
+            self._schedule = (key, Schedule.pack(items, pack_greedy(self.costs(items), self.limits)))
+        return self._schedule[1]
 
 
 def fit_shape(sampler: MoleculeBatchSampler, cfg: TrainConfig) -> BatchShape:
     """The static batch shape for this data (deterministic, so a resumed run gets the same one)."""
-    return BatchShape.fit(sampler.costs(sampler.items()), cfg.pair_budget, cfg.shape_quantile, cfg.row_len,
-                          cfg.chunk_len, cfg.edges_per_peak)
+    return fit_batch_shape(sampler.costs(sampler.items()), cfg, cfg.pair_budget)
+
+
+def fit_batch_shape(costs: np.ndarray, cfg: TrainConfig, pair_budget: int) -> BatchShape:
+    """`BatchShape.fit` for items of these costs under `cfg`'s recipe (with the reference fields for "rag", the
+    per-peak spectrum features for a per-peak noise model)."""
+    shape = BatchShape.fit(costs, pair_budget, cfg.shape_quantile, cfg.row_len, cfg.chunk_len, cfg.edges_per_peak)
+    if cfg.architecture != "local" and cfg.model.noise_gate == "peak":
+        shape = replace(shape, peak_feats=N_PEAK_FEATURES)
+    return RefBatchShape.extend(shape, cfg.rag.ref_entries_per_spectrum) if cfg.architecture == "rag" else shape
 
 
 def collate_fitting(collator: Collator, items: list[tuple[MoleculeSource, list[int]]]) -> list[tuple[list, dict]]:
@@ -193,33 +259,137 @@ class StoreCollator:
 
 
 class _SamplerDataset(torch.utils.data.IterableDataset):
-    """Yields the sampler's (index, batch) pairs, sharded round-robin across loader workers (order preserved)."""
+    """Yields the sampler's (index, batch) pairs from `skip` on, sharded round-robin across loader workers
+    (order preserved); a worker materialises only its own batches."""
 
     def __init__(self, sampler: MoleculeBatchSampler):
         self.sampler = sampler
 
     def __iter__(self):
         info = torch.utils.data.get_worker_info()
-        for i, b in enumerate(self.sampler):
-            if info is None or i % info.num_workers == info.id:
-                yield b
+        schedule, skip = self.sampler.batches(), self.sampler.skip
+        for k, i in enumerate(range(skip, len(schedule))):
+            if info is None or k % info.num_workers == info.id:
+                yield i, schedule[i]
 
 
-def make_loader(sampler: MoleculeBatchSampler, store, collator, workers: int) -> DataLoader:
-    return DataLoader(
+class ScheduledLoader:
+    """A `DataLoader` over a sampler's epoch that builds the epoch's schedule in this process before each
+    pass starts its workers (forked, they inherit it; `MoleculeBatchSampler.batches`)."""
+
+    def __init__(self, loader: DataLoader, sampler: MoleculeBatchSampler):
+        self.loader = loader
+        self.sampler = sampler
+
+    def __iter__(self):
+        self.sampler.batches()
+        return iter(self.loader)
+
+
+def make_loader(sampler: MoleculeBatchSampler, store, collator, workers: int) -> ScheduledLoader:
+    return ScheduledLoader(DataLoader(
         _SamplerDataset(sampler), batch_size=1, collate_fn=StoreCollator(store, collator),
         num_workers=workers, pin_memory=True, persistent_workers=False,
         prefetch_factor=4 if workers else None,
         # Iterator creation must not advance dropout RNG, including after a session resume.
         generator=torch.Generator().manual_seed(sampler.seed),
-    )
+    ), sampler)
 
 
-def hidden_matrices(model: ForwardModel) -> list[torch.nn.Parameter]:
+class ReplayLoader:
+    """A loader over a fixed input (the validation set): the first pass collates through `loader` and keeps
+    the items, later passes replay them, so repeated evaluations never re-collate identical batches."""
+
+    def __init__(self, loader: Iterable[dict]):
+        self.loader = loader
+        self.items: list[dict] | None = None
+
+    def __iter__(self) -> Iterator[dict]:
+        if self.items is None:
+            self.items = list(self.loader)
+        return iter(self.items)
+
+
+def build_model(cfg: TrainConfig, pair_lse_backend: str = "scatter") -> ForwardModel | LocalForwardModel:
+    if cfg.architecture == "graph":
+        return ForwardModel(cfg.model, pair_lse_backend=pair_lse_backend)
+    if cfg.architecture == "rag":
+        return RagForwardModel(cfg.model, cfg.rag, pair_lse_backend=pair_lse_backend)
+    if cfg.architecture == "local":
+        if pair_lse_backend != "scatter":
+            raise ValueError("the local forward model reduces pairs by scatter only")
+        return LocalForwardModel(cfg.local)
+    raise ValueError(f"unknown forward architecture {cfg.architecture!r}")
+
+
+def make_collator(spectra: SpectrumStore, shape: BatchShape, cfg: TrainConfig,
+                  neighbours: Neighbours | None = None) -> Collator:
+    """The recipe's collator. For "rag", `neighbours` are the target store's (default: the training corpus's,
+    `cfg.rag.neighbours`)."""
+    kwargs = {"max_peaks": cfg.max_peaks, "intensity_power": cfg.intensity_power}
+    if cfg.architecture == "rag":
+        if neighbours is None:
+            neighbours = Neighbours.load(ROOT / cfg.rag.reference_dir / cfg.rag.neighbours)
+        return make_rag_collator(spectra, shape, cfg.rag, neighbours, **kwargs)
+    return Collator(spectra, shape, pair_codes=cfg.architecture != "local", **kwargs)
+
+
+def hidden_matrices(model: ForwardModel | LocalForwardModel) -> list[torch.nn.Parameter]:
     """Weights Muon applies to: Linear layers between hidden states, i.e. not the item head (an output
     layer over a large vocabulary) and not the narrow score / gate projections."""
     return [m.weight for m in model.modules()
-            if isinstance(m, torch.nn.Linear) and min(m.weight.shape) >= 16 and m is not model.item_out]
+            if isinstance(m, torch.nn.Linear) and min(m.weight.shape) >= 16
+            and not any(m is out for out in getattr(model, "output_layers", (model.item_out,)))]
+
+
+def initialise(model: ForwardModel | LocalForwardModel, ckpt: Path, cfg: TrainConfig, binding: dict) -> None:
+    """Loads the weights of `ckpt` into `model`, a model of the same recipe kept from what this run (of split binding
+    `binding`) is kept from (`casmi.holdout.require_kept_from`; the forward trainer sees no negatives).
+
+    A retrieval-augmented run also starts from a plain graph model of its `model` recipe: its reference modules
+    enter at zero, so it starts as exactly that model. A run may also replace the noise model (`ForwardConfig.
+    noise_gate`) of an otherwise identical recipe: the old gate's parameters are dropped and the new gate starts
+    from its own initialisation."""
+    state = torch.load(ckpt, map_location="cpu", weights_only=False)
+    recorded = state["config"]
+    architecture = recorded.get("architecture", "graph")
+    extends = architecture == "graph" and cfg.architecture == "rag"
+    if architecture in ("graph", "rag"):
+        base = ForwardConfig(**recorded["model"])
+        regated = base.noise_gate != cfg.model.noise_gate
+        gate_fields = {k: getattr(cfg.model, k) for k in ("noise_gate", "noise_dim", "noise_layers")}
+        same = (replace(base, **gate_fields) if regated else base) == cfg.model
+    else:
+        regated, same = False, LocalConfig(**recorded["local"]) == cfg.local
+    if not same or not (architecture == cfg.architecture or extends):
+        raise ValueError(f"{ckpt} is a model of another recipe than this run's")
+    require_kept_from(ckpt, state, binding, cfg.splits, None)
+    if not extends and not regated:
+        model.load_state_dict(state["model"])
+        return
+    weights = state["model"]
+    if regated:
+        old = NOISE_GATES[base.noise_gate]
+        weights = {k: v for k, v in weights.items() if k.split(".")[0] != old}
+    missing, unexpected = model.load_state_dict(weights, strict=False)
+    added = set(RagForwardModel.REFERENCE_MODULES) if extends else set()
+    if regated:
+        added.add(NOISE_GATES[cfg.model.noise_gate])
+    if unexpected or set(missing) != {name for name in model.state_dict() if name.split(".")[0] in added}:
+        raise ValueError(f"{ckpt}: not the base of this model ({missing}, {unexpected})")
+
+
+def train_only_lib_row(model: ForwardModel | LocalForwardModel, lib: str) -> None:
+    """Freezes every parameter of `model` but its library embedding, whose gradient is masked to the row of `lib`.
+    Embeddings take no weight decay (`casmi.training.param_groups`), so AdamW leaves every other row bitwise as it
+    was: their moments stay zero."""
+    for p in model.parameters():
+        p.requires_grad_(False)
+    weight = model.cond.lib.weight
+    weight.requires_grad_(True)
+    row = torch.zeros_like(weight[:, :1])
+    row[LIB_INDEX[lib]] = 1
+    weight.register_hook(lambda grad: grad * row)
 
 
 @dataclass
@@ -298,7 +468,7 @@ def model_record(model: dict, cfg: TrainConfig, shape: BatchShape, progress: Pro
             "batches": progress.batches, "split_binding": binding, **extra}
 
 
-def resume_record(model: ForwardModel, opts: list, hook: AutoCullHook, ema: EMA | None, progress: Progress,
+def resume_record(model: ForwardModel | LocalForwardModel, opts: list, hook: AutoCullHook, ema: EMA | None, progress: Progress,
                   sampler: MoleculeBatchSampler, best: float, status: str, selection_metric: str,
                   evaluations: list[dict], cfg: TrainConfig, shape: BatchShape, binding: dict) -> dict:
     """last.pt: everything a session resumes from, at its place in the schedule and in every random stream."""
@@ -376,6 +546,8 @@ def main(argv: list[str] | None = None) -> None:
     cfg = parse_config(TrainConfig(), argv)
     if cfg.session_minutes < 0:
         raise ValueError("session_minutes must be non-negative")
+    if cfg.fit_lib and not cfg.init:
+        raise ValueError("fit_lib fits a row of a trained model: set init")
     session_start = time.monotonic()
     use_expandable_segments()
 
@@ -386,8 +558,12 @@ def main(argv: list[str] | None = None) -> None:
 
     spectra = SpectrumStore()
     store = MolStore(ROOT / cfg.molstore)
-    cfg.model.n_adducts = len(spectra.adducts)
+    cfg.model.n_adducts = cfg.local.n_adducts = len(spectra.adducts)
     ok = eligible_spectra(spectra, store, cfg)
+    if cfg.libs:
+        ok &= np.isin(spectra.lib_id, [LIB_INDEX[lib] for lib in cfg.libs])
+    if cfg.fit_lib:
+        spectra.lib_id = np.full_like(spectra.lib_id, LIB_INDEX[cfg.fit_lib])
     splits = ROOT / cfg.splits
     train_mask = ok.copy()
     train_mask[np.isin(spectra.mol_id, np.load(splits / "train_excluded_mols.npy"))] = False
@@ -403,9 +579,9 @@ def main(argv: list[str] | None = None) -> None:
     val_sampler = MoleculeBatchSampler(val_groups, store, n_peaks, cfg, 0, shuffle=False, all_spectra=True)
     shape = fit_shape(sampler, cfg)
     sampler.limits = val_sampler.limits = shape.limits()
-    collator = Collator(spectra, shape, max_peaks=cfg.max_peaks, intensity_power=cfg.intensity_power)
+    collator = make_collator(spectra, shape, cfg)
     train_loader = make_loader(sampler, store, collator, cfg.workers)
-    val_loader = make_loader(val_sampler, store, collator, cfg.workers)
+    val_loader = ReplayLoader(make_loader(val_sampler, store, collator, cfg.workers))
     (run / "config.json").write_text(json.dumps(asdict(cfg) | {"shape": asdict(shape)}, indent=2))
 
     epoch0 = sampler.batches()
@@ -415,11 +591,16 @@ def main(argv: list[str] | None = None) -> None:
     # the same gradient weight whatever the size of the batch it lands in.
     spectra_per_batch = sum(len(sp) for b in epoch0 for _, sp in b) / steps_per_epoch
 
-    model = ForwardModel(cfg.model).to(device)
+    model = build_model(cfg).to(device)
+    if cfg.init:
+        initialise(model, ROOT / cfg.init, cfg, binding)
+    if cfg.fit_lib:
+        train_only_lib_row(model, cfg.fit_lib)
+    trained = [p for p in model.parameters() if p.requires_grad]
     # Additional treatment modules must not change dropout/sampling random streams.
     torch.manual_seed(cfg.seed)
-    opts = make_optimizers(model, hidden_matrices(model), cfg)
-    ema = EMA(list(model.parameters()), ema_decay(cfg, steps_per_epoch)) if cfg.ema_epochs > 0 else None
+    opts = make_optimizers(model, [p for p in hidden_matrices(model) if p.requires_grad], cfg)
+    ema = EMA(trained, ema_decay(cfg, steps_per_epoch)) if cfg.ema_epochs > 0 else None
     warmup = max(1, round(cfg.warmup_epochs * steps_per_epoch))
     eval_every = max(1, round(cfg.eval_every_epochs * steps_per_epoch))
     selection_metric = "ranking_macro_mrr25" if cfg.ranking_manifest else "val_ll"
@@ -458,7 +639,8 @@ def main(argv: list[str] | None = None) -> None:
             if previous_value != current_config.get(key):
                 raise ValueError(f"cannot resume with changed training config: {key}")
         evaluations = state.get("evaluations", [])
-        if state.get("shape") != asdict(shape):
+        # Recorded shapes predating optional fields (`BatchShape.peak_feats`) lack them; compare as shapes.
+        if "shape" not in state or shape_from(state["shape"]) != shape:
             raise SystemExit(f"{ckpt} was written for batch shape {state.get('shape')}, not {asdict(shape)}")
         if changed := binding_changes(state, binding):
             raise SystemExit(f"{ckpt} was kept from other data than this run's splits; differs in {', '.join(changed)}")
@@ -494,7 +676,8 @@ def main(argv: list[str] | None = None) -> None:
     if progress.step == 0:
         writer.add_text("config", f"```\n{json.dumps(asdict(cfg) | {'shape': asdict(shape)}, indent=2)}\n```")
     print(f"train {len(train_groups)} molecules / {int(train_mask.sum())} spectra; val {len(val_groups)} molecules / "
-          f"{len(val_specs)} spectra; {sum(p.numel() for p in model.parameters()) / 1e6:.2f}M parameters; "
+          f"{len(val_specs)} spectra; {sum(p.numel() for p in model.parameters()) / 1e6:.2f}M parameters "
+          f"({sum(p.numel() for p in trained):,} in trained tensors); "
           f"{steps_per_epoch} batches/epoch, {total} total, {spectra_per_batch:.0f} spectra/batch; {shape}", flush=True)
 
     t0, seen, split_batches = time.time(), 0, 0

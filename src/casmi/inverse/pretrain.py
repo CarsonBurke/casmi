@@ -61,6 +61,7 @@ from casmi.forward.data import N_BOND_CODES
 from casmi.holdout import STRUCTURES, split_binding
 from casmi.inverse.data import pack_first_fit
 from casmi.inverse.model import TOWER_TOKENS, GraphTower, InverseConfig, hidden_matrices
+from casmi.inverse.objectives import SIGReg
 from casmi.inverse.train import DECOY, FOREIGN, HARD, OWNER, MoleculeData
 from casmi.molgraph import HEADER, GraphStore, pack_graphs, reset_graphs
 from casmi.molstore import N_ATOM_FEAT
@@ -213,32 +214,6 @@ def _mask_subgraphs(data, off, tok, rate, seed, masked):
     return atom_tok
 
 
-class SIGReg(nn.Module):
-    """Sketched isotropic Gaussian regulariser (LeJEPA): along `slices` random unit directions, the
-    Epps-Pulley distance between the empirical characteristic function of the projected samples and
-    the standard normal's, by trapezoidal quadrature over t in [0, 3] weighted by exp(-t^2 / 2)
-    (the integrand is even in t, so half the range, doubled). Scaled by the sample count, as the test
-    statistic is; the mean over slices."""
-
-    def __init__(self, slices: int, knots: int = 17):
-        super().__init__()
-        self.slices = slices
-        t = torch.linspace(0, 3, knots)
-        dt = 3 / (knots - 1)
-        w = torch.full((knots,), 2 * dt)
-        w[[0, -1]] = dt
-        phi = torch.exp(-t.square() / 2)
-        self.register_buffer("t", t)
-        self.register_buffer("phi", phi)
-        self.register_buffer("w", w * phi)
-
-    def forward(self, z: torch.Tensor) -> torch.Tensor:
-        """z (N, D) float32."""
-        a = torch.randn(z.shape[-1], self.slices, device=z.device)
-        a = a / a.norm(dim=0)
-        x = (z @ a)[..., None] * self.t  # (N, slices, knots)
-        err = (x.cos().mean(0) - self.phi).square() + x.sin().mean(0).square()
-        return (err @ self.w * z.shape[0]).mean()
 
 
 # Atom features (`casmi.molstore.atom_features`) from which, with its visible bonds, an atom's bond to a

@@ -11,7 +11,15 @@ from torch import nn
 
 from casmi.chem import ELEMENTS
 from casmi.data.domains import DOMAINS
-from casmi.forward.data import ITEMS, MAX_SPD, N_BOND_CODES, N_SPD_CODES, SPD_MASKED, SPD_SELF
+from casmi.forward.data import (
+    ITEMS,
+    MAX_SPD,
+    N_BOND_CODES,
+    N_PEAK_FEATURES,
+    N_SPD_CODES,
+    SPD_MASKED,
+    SPD_SELF,
+)
 from casmi.forward.fragset import FragmentContext, FragmentSetBlock, atom_counts, runs
 from casmi.forward.pooling import fragment_attention
 from casmi.forward.reductions import check_pair_lse_backend, dense_segment_lse, require_segment_inference
@@ -47,6 +55,14 @@ class ForwardConfig:
     disc_hidden: int = 64
     frag_layers: int = 0
     frag_heads: int = 4
+    # The likelihood's noise component (`NOISE_GATES`). "molecule" (fwd-v2): one noise share per (spectrum,
+    # candidate) from the candidate's global state and the conditions, so each candidate hypothesis sets
+    # how much of the observed spectrum it writes off as noise. "peak": a noise probability per observed peak
+    # from the measured spectrum and its acquisition alone (`PeakNoise`); the candidate enters the
+    # likelihood only through its item distribution. noise_dim/noise_layers size `PeakNoise`.
+    noise_gate: str = "molecule"
+    noise_dim: int = 128
+    noise_layers: int = 2
 
     def __post_init__(self):
         inactive = {"film_centre": False, "film_centre_decay": 0.99,
@@ -61,6 +77,8 @@ class ForwardConfig:
         if (not isinstance(self.frag_heads, int) or isinstance(self.frag_heads, bool)
                 or self.frag_heads <= 0 or (self.frag_layers and self.d_pair % self.frag_heads)):
             raise ValueError("frag_heads must divide d_pair")
+        if self.noise_gate not in NOISE_GATES:
+            raise ValueError(f"noise_gate must be one of {sorted(NOISE_GATES)}")
 
 
 # Integer batch fields used as indices (sent as narrow integers, widened on the GPU).
@@ -70,6 +88,12 @@ INDEX_FIELDS = frozenset({
     "lib_id", "domain_id", "mode", "row_spec", "pair_frag", "pair_row", "peak_spec", "e_peak", "e_item",
 })
 NOISE_GATE_BOUND = 6.0  # noise share within sigmoid(+-6) = 0.25 % .. 99.75 %
+# Each gate's own parameters (top-level module names): what a model of another gate drops or initialises.
+NOISE_GATES = {"molecule": "noise_head", "peak": "peak_noise"}
+# PeakNoise's initial logit everywhere: fwd-v2's mean spectrum gate on its training data (about -1.2, a noise
+# share near .23), so fine-tuning from fwd-v2 starts at a fixed gate near its own. This is the bounded logit; the
+# output bias is its preimage under NOISE_GATE_BOUND * tanh(raw / NOISE_GATE_BOUND).
+PEAK_NOISE_INIT = -1.2
 # Item logits are soft-capped (cap * tanh(z / cap), as in modded-nanogpt), bounding how far relative
 # logit gaps can grow; uncapped, the largest raw logit drifted past 30 and kept rising.
 LOGIT_CAP = 30.0
@@ -133,26 +157,36 @@ class MoleculeEncoder(nn.Module):
 
     def attention_bias(self, pair_code: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
         """(rows, heads, L, L) bias from the pair codes. A one-hot matmul rather than an embedding lookup:
-        its backward is one small GEMM instead of millions of atomic adds into a few dozen rows."""
+        its backward is one small GEMM instead of millions of atomic adds into a few dozen rows.
+
+        The GEMM is batched head-major, so the bias comes out in the layout attention reads. Computed
+        position-major and permuted, Inductor (torch 2.14) hands the permuted buffer to the first layer's
+        efficient attention, which needs a dense last dimension, whenever the bias is not needed for the
+        backward (a run that trains none of the encoder: `casmi.forward.train.train_only_lib_row`)."""
+        rows, L, _ = pair_code.shape
         spd, bond = pair_code // N_BOND_CODES, pair_code % N_BOND_CODES
         zero = self.virtual_bias.new_zeros(1, self.heads)
         table = torch.cat([self.spd_bias.weight, self.virtual_bias, zero, self.bond_bias.weight, zero])
-        codes = torch.arange(N_SPD_CODES + N_BOND_CODES, device=pair_code.device)
+        codes = torch.arange(N_SPD_CODES + N_BOND_CODES, device=pair_code.device)[:, None, None]
         masked = spd == SPD_MASKED
         spd = torch.where(masked, SPD_SELF, spd)  # masked below; the zero row meanwhile
-        onehot = ((spd[..., None] == codes) | (bond[..., None] + N_SPD_CODES == codes)).to(dtype)
-        bias = (onehot @ table.to(dtype)).masked_fill(masked[..., None], -torch.inf)
-        return bias.permute(0, 3, 1, 2).contiguous()
+        onehot = ((spd[:, None] == codes) | (bond[:, None] + N_SPD_CODES == codes)).to(dtype)  # (rows, codes, L, L)
+        bias = torch.bmm(table.T.to(dtype).expand(rows, -1, -1), onehot.flatten(2)).view(rows, self.heads, L, L)
+        return bias.masked_fill(masked[:, None], -torch.inf)
 
     def forward(self, tok_feat: torch.Tensor, tok_kind: torch.Tensor, pair_code: torch.Tensor, mol_tok: torch.Tensor,
                 glob: torch.Tensor | None = None, tok_mol: torch.Tensor | None = None,
-                hide: torch.Tensor | None = None, unknown: torch.Tensor | None = None):
+                hide: torch.Tensor | None = None, unknown: torch.Tensor | None = None,
+                extra: torch.Tensor | None = None):
         """Token states (flat) and each molecule's global-token state. With `global_input`, `glob`
         (molecules, d) holds the global tokens' inputs and `tok_mol` each token's molecule. Where `hide`
         (flat tokens, atom features; bool) is set, the learned `unknown` (atom features, d) stands in for
-        that feature's embedding (masked-atom pretraining)."""
+        that feature's embedding (masked-atom pretraining). `extra` (flat tokens, d) is added to the token
+        embeddings (per-atom conditioning, e.g. `casmi.forward.rag`'s reference correspondence)."""
         rows, L, _ = pair_code.shape
         x = embed_sum(tok_feat, self.atom_emb, hide, unknown)
+        if extra is not None:
+            x = x + extra.to(x.dtype)
         g = self.global_tok.view(1, -1) if glob is None else glob[tok_mol]
         x = torch.where((tok_kind == 1)[:, None], g.to(x.dtype), x).view(rows, L, -1)
         bias = self.attention_bias(pair_code, x.dtype)
@@ -160,6 +194,60 @@ class MoleculeEncoder(nn.Module):
             x = layer(x, bias)
         x = self.ln(x).view(rows * L, -1)
         return x, x[mol_tok]
+
+
+def mixture_likelihood(batch: dict[str, torch.Tensor], row_logits: torch.Tensor, t: torch.Tensor,
+                       offset_ppm: torch.Tensor, log_sigma_ppm: torch.Tensor, log_sigma_abs: torch.Tensor,
+                       *, per_peak: bool = False) -> dict:
+    """Per-spectrum weighted peak log-likelihood under the item/noise mixture and the measurement model.
+
+    `row_logits` (rows, ITEMS) are each (spectrum, fragment formula) row's item logits; `t` the bounded
+    noise-gate logit: per spectrum (spectra,), or with `per_peak` per observed peak (peaks,). Two-component
+    mixture: a noise share sigmoid(t) and the item distribution (a softmax over the spectrum's valid items).
+    The gate logit is bounded, so neither component's share can underflow and starve the other of gradient,
+    and item logits are shift-invariant.
+
+    Per spectrum, `log_item` carries the item share log sigmoid(-t) and `log_noise` (spectra,) is the noise
+    share. Per peak, `log_item` is the gate-free item distribution and `peak_log_noise` (peaks,) each peak's
+    noise share: peak p's density is sigmoid(t_p) / range + sigmoid(-t_p) * item density at p.
+    """
+    item_valid = ((batch["item_valid"][:, None] >> torch.arange(ITEMS, device=row_logits.device)) & 1) == 1
+    row_logits = row_logits.masked_fill(~item_valid, -torch.inf)
+    row_spec = batch["row_spec"]
+    S = batch["spec_valid"].shape[0] if per_peak else t.shape[0]
+    spec_lse = scatter_lse(torch.logsumexp(row_logits, -1), row_spec, S)
+    spec_lse = torch.where(torch.isfinite(spec_lse), spec_lse, torch.zeros_like(spec_lse))  # spectra without items
+    if per_peak:
+        log_item = row_logits - spec_lse[row_spec, None]  # (R, ITEMS), gate-free
+        log_noise = F.logsigmoid(t)  # (Q,)
+    else:
+        log_item = row_logits - spec_lse[row_spec, None] + F.logsigmoid(-t)[row_spec, None]  # (R, ITEMS)
+        log_noise = F.logsigmoid(t)  # (S,)
+
+    # Peak likelihoods under the measurement model.
+    peak_spec = batch["peak_spec"]
+    Q = peak_spec.shape[0]
+    e_peak = batch["e_peak"]
+    e_spec = peak_spec[e_peak]
+    dom = batch["domain_id"][e_spec]
+    mode = batch["mode"][e_spec]
+    mz = batch["e_mz"]
+    d = batch["e_dmz"] - offset_ppm[dom, mode] * mz * 1e-6
+    var = (torch.exp(log_sigma_ppm[dom]) * mz * 1e-6) ** 2 + torch.exp(log_sigma_abs) ** 2
+    log_gauss = -0.5 * d * d / var - 0.5 * torch.log(2 * math.pi * var)
+    e_lp = log_item.view(-1)[batch["e_item"]] + log_gauss
+    peak_items = scatter_lse(e_lp, e_peak, Q)
+    if per_peak:
+        peak_items = peak_items + F.logsigmoid(-t)
+        peak_noise = log_noise - batch["log_range"][peak_spec]
+    else:
+        peak_noise = log_noise[peak_spec] - batch["log_range"][peak_spec]
+    peak_ll = torch.logaddexp(peak_items, peak_noise)
+    w = batch["peak_w"]
+    spec_ll = torch.zeros(S, device=w.device).index_add_(0, peak_spec, w * peak_ll)
+    explained = torch.zeros(S, device=w.device).index_add_(0, peak_spec, w * torch.sigmoid(peak_items - peak_noise))
+    noise = "peak_log_noise" if per_peak else "log_noise"
+    return {"spec_ll": spec_ll, "explained": explained, noise: log_noise, "log_item": log_item, "noise_gate": t.detach()}
 
 
 class ConditionEncoder(nn.Module):
@@ -174,7 +262,8 @@ class ConditionEncoder(nn.Module):
         # Normalised output: the condition scales FiLM and the noise gate, so its magnitude must not drift.
         self.out = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d), nn.GELU(), nn.Linear(d, d), nn.LayerNorm(d))
 
-    def forward(self, adduct_id, lib_id, domain_id, mode, ce, precursor_mz):
+    def forward(self, adduct_id, lib_id, domain_id, mode, ce, precursor_mz, extra=None):
+        """The normalised condition per spectrum; `extra` (spectra, d) joins the summed embeddings."""
         known = torch.isfinite(ce)
         n = known.sum(1, keepdim=True).clamp(min=1)
         vals = torch.where(known, ce, torch.zeros_like(ce))
@@ -188,7 +277,56 @@ class ConditionEncoder(nn.Module):
                            torch.sin(ang) * has, torch.cos(ang) * has], 1)
         adduct = torch.where(adduct_id >= 0, adduct_id, torch.full_like(adduct_id, self.adduct.num_embeddings - 1))
         h = self.adduct(adduct) + self.lib(lib_id) + self.domain(domain_id) + self.mode(mode) + self.ce(feats)
-        return self.out(h)
+        return self.out(h if extra is None else h + extra)
+
+
+class PeakNoise(nn.Module):
+    """Noise logit of every observed peak from the measured spectrum and its acquisition alone.
+
+    Whether a peak is noise is a property of the measurement, not of a structure hypothesis: every candidate
+    for a spectrum is scored under the same per-peak noise probabilities and differs only in its item
+    distribution. Inputs are the peak's `casmi.forward.data.peak_features` (position, intensity and rank,
+    isotope relations, mass defects) and the acquisition condition, which must not carry candidate
+    information. Peaks see their spectrum through `layers` rounds of set pooling (mean and max over the
+    spectrum's peaks), cheap next to the (spectrum, fragment) pairs; pairwise mass relations beyond the 13C
+    isotope features are left out. Starts as the constant logit PEAK_NOISE_INIT (zero output weights, zero
+    residual branches)."""
+
+    def __init__(self, cfg: ForwardConfig):
+        super().__init__()
+        d = cfg.noise_dim
+        self.peak_in = nn.Linear(N_PEAK_FEATURES, d)
+        self.cond_in = nn.Linear(cfg.d_model, d)
+        self.norms = nn.ModuleList(nn.LayerNorm(d) for _ in range(cfg.noise_layers))
+        self.mlps = nn.ModuleList(
+            nn.Sequential(nn.Linear(3 * d, cfg.ffn_mult * d), nn.GELU(), nn.Linear(cfg.ffn_mult * d, d))
+            for _ in range(cfg.noise_layers))
+        self.ln = nn.LayerNorm(d)
+        self.out = nn.Linear(d, 1)
+        for lin in [m[-1] for m in self.mlps] + [self.out]:
+            nn.init.zeros_(lin.weight)
+            nn.init.zeros_(lin.bias)
+        nn.init.constant_(self.out.bias, NOISE_GATE_BOUND * math.atanh(PEAK_NOISE_INIT / NOISE_GATE_BOUND))
+
+    def forward(self, peak_feat: torch.Tensor, peak_spec: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
+        """(peaks,) float32 raw logits; `cond` (spectra, d_model) the acquisition condition.
+
+        Runs in float32 under any autocast. Every candidate of a spectrum must get the same gate, but packing places
+        a spectrum's peaks at different batch positions and among different neighbours. Low-precision matmul
+        tiling and atomic pooling then perturb the logits (about 1e-3 in BF16), which is a small
+        candidate-dependent term. The module costs O(peaks), negligible next to the (spectrum, fragment) pairs."""
+        with torch.autocast(peak_feat.device.type, enabled=False):
+            S = cond.shape[0]
+            h = self.peak_in(peak_feat.float()) + self.cond_in(cond.float())[peak_spec]
+            count = h.new_zeros(S).index_add_(0, peak_spec, h.new_ones(peak_spec.shape))
+            for norm, mlp in zip(self.norms, self.mlps, strict=True):
+                x = norm(h)
+                mean = x.new_zeros(S, x.shape[1]).index_add_(0, peak_spec, x) / count.clamp(min=1)[:, None]
+                top = x.new_full((S, x.shape[1]), -torch.inf).scatter_reduce(
+                    0, peak_spec[:, None].expand_as(x), x, reduce="amax", include_self=True)
+                top = torch.where(torch.isfinite(top), top, torch.zeros_like(top))  # spectra without peaks
+                h = h + mlp(torch.cat([x, mean[peak_spec], top[peak_spec]], -1))
+            return self.out(self.ln(h)).squeeze(-1)
 
 
 class ForwardModel(nn.Module):
@@ -226,7 +364,11 @@ class ForwardModel(nn.Module):
         # Final projection in float32: bf16 logits are quantised at ~0.05 nats, comparable to the
         # likelihood gaps between close isomers.
         self.item_out = nn.Linear(dp, ITEMS)
-        self.noise_head = nn.Sequential(nn.Linear(2 * d, d), nn.GELU(), nn.Linear(d, 1))
+        if cfg.noise_gate == "molecule":
+            self.noise_head = nn.Sequential(nn.Linear(2 * d, d), nn.GELU(), nn.Linear(d, 1))
+        else:
+            with torch.random.fork_rng(devices=[]):
+                self.peak_noise = PeakNoise(cfg)
         # Measurement model: per (domain, mode) calibration offset and per-domain accuracy.
         self.offset_ppm = nn.Parameter(torch.zeros(len(DOMAINS), 2))
         self.log_sigma_ppm = nn.Parameter(torch.full((len(DOMAINS),), math.log(4.0)))
@@ -243,10 +385,13 @@ class ForwardModel(nn.Module):
                 nn.init.zeros_(self.fragment_query[-1].weight)
                 nn.init.zeros_(self.fragment_query[-1].bias)
 
-    def fragment_states(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
-        """States of every fragment slot (padding slots included) and of every molecule."""
+    def fragment_states(self, batch: dict[str, torch.Tensor],
+                        tok_extra: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+        """States of every fragment slot (padding slots included) and of every molecule; `tok_extra` is
+        `MoleculeEncoder`'s per-token `extra`."""
         atom = batch["tok_kind"] == 2
-        atom_h, glob = self.mol(batch["tok_feat"], batch["tok_kind"], batch["pair_code"], batch["mol_tok"])
+        atom_h, glob = self.mol(batch["tok_feat"], batch["tok_kind"], batch["pair_code"], batch["mol_tok"],
+                                extra=tok_extra)
         # Zero the global and padding tokens' states, so pooling sees atoms only.
         atom_h = atom_h * atom[:, None].to(atom_h.dtype)
         T, d = atom_h.shape
@@ -396,11 +541,16 @@ class ForwardModel(nn.Module):
         """
         batch = {k: v.long() if k in INDEX_FIELDS else v for k, v in batch.items()}
         frag, glob = self.fragment_states(batch)
-        cond = self.cond(batch["adduct_id"], batch["lib_id"], batch["domain_id"], batch["mode"], batch["ce"], batch["precursor_mz"])
-        S = cond.shape[0]
+        # The condition and its FiLM in float32 whatever the caller's autocast: one row per spectrum, but every pair
+        # of the spectrum is shifted by beta, and the item head's LayerNorm does not remove that shift per item.
+        # Against fp32, bf16 rounding here moved spec_ll by up to .46 nats; with these two in float32, .12 (fp16
+        # autocast: .055 -> .010), for +0.3 % step time (docs/history/fragment-kinetics-trainer-2026-11-12.md).
+        with torch.autocast(frag.device.type, enabled=False):
+            cond = self.cond(batch["adduct_id"], batch["lib_id"], batch["domain_id"], batch["mode"], batch["ce"],
+                             batch["precursor_mz"])
+            gamma, beta = self.film(cond).chunk(2, -1)
         row_spec = batch["row_spec"]
         pair_spec = row_spec[batch["pair_row"]]
-        gamma, beta = self.film(cond).chunk(2, -1)
         # With zero blocks this is the unchanged main projection/order; do not
         # replace the baseline by the archived factorization/likelihood recipe.
         projected = self.frag_proj(frag)
@@ -417,35 +567,27 @@ class ForwardModel(nn.Module):
         else:
             row_logits = dense_segment_lse(logits, batch["pair_row"], batch["pair_segment_order"],
                                            batch["pair_segment_lengths"])
-        item_valid = ((batch["item_valid"][:, None] >> torch.arange(ITEMS, device=logits.device)) & 1) == 1
-        row_logits = row_logits.masked_fill(~item_valid, -torch.inf)
-        # Two-component mixture per spectrum: a noise share sigmoid(t) and the item distribution (a softmax
-        # over the spectrum's items). The gate logit is bounded, so neither component's share can underflow
-        # and starve the other of gradient, and item logits are shift-invariant.
-        raw = self.noise_head(torch.cat([glob[batch["spec_mol"]], cond], -1)).float().squeeze(-1)
-        t = NOISE_GATE_BOUND * torch.tanh(raw / NOISE_GATE_BOUND)
-        spec_lse = scatter_lse(torch.logsumexp(row_logits, -1), row_spec, S)
-        spec_lse = torch.where(torch.isfinite(spec_lse), spec_lse, torch.zeros_like(spec_lse))  # spectra without items
-        log_item = row_logits - spec_lse[row_spec, None] + F.logsigmoid(-t)[row_spec, None]  # (R, ITEMS)
-        log_noise = F.logsigmoid(t)  # (S,)
+        t = self.noise_logits(batch, glob, cond)
+        return mixture_likelihood(batch, row_logits, t, self.offset_ppm, self.log_sigma_ppm, self.log_sigma_abs,
+                                  per_peak=self.per_peak_noise) | {"logit_absmax": raw_logits.detach().abs().amax()}
 
-        # Peak likelihoods under the measurement model.
-        peak_spec = batch["peak_spec"]
-        Q = peak_spec.shape[0]
-        e_peak = batch["e_peak"]
-        e_spec = peak_spec[e_peak]
-        dom = batch["domain_id"][e_spec]
-        mode = batch["mode"][e_spec]
-        mz = batch["e_mz"]
-        d = batch["e_dmz"] - self.offset_ppm[dom, mode] * mz * 1e-6
-        var = (torch.exp(self.log_sigma_ppm[dom]) * mz * 1e-6) ** 2 + torch.exp(self.log_sigma_abs) ** 2
-        log_gauss = -0.5 * d * d / var - 0.5 * torch.log(2 * math.pi * var)
-        e_lp = log_item.view(-1)[batch["e_item"]] + log_gauss
-        peak_items = scatter_lse(e_lp, e_peak, Q)
-        peak_noise = log_noise[peak_spec] - batch["log_range"][peak_spec]
-        peak_ll = torch.logaddexp(peak_items, peak_noise)
-        w = batch["peak_w"]
-        spec_ll = torch.zeros(S, device=w.device).index_add_(0, peak_spec, w * peak_ll)
-        explained = torch.zeros(S, device=w.device).index_add_(0, peak_spec, w * torch.sigmoid(peak_items - peak_noise))
-        return {"spec_ll": spec_ll, "explained": explained, "log_noise": log_noise, "log_item": log_item,
-                "noise_gate": t.detach(), "logit_absmax": raw_logits.detach().abs().amax()}
+    @property
+    def per_peak_noise(self) -> bool:
+        return self.cfg.noise_gate == "peak"
+
+    def noise_logits(self, batch: dict[str, torch.Tensor], glob: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
+        """Bounded noise-gate logits, `mixture_likelihood`'s `t`: per spectrum from each spectrum's molecule
+        (`glob`) and `cond` ("molecule"), or per peak from the spectrum alone ("peak", `PeakNoise`).
+
+        "peak" ignores `glob` and `cond`. It re-encodes the acquisition condition from the batch's acquisition
+        fields, in float32 like `PeakNoise`. A condition that carries candidate information, such as a reference
+        retrieved for the candidate (`casmi.forward.rag`), would reopen the per-candidate noise loophole.
+        Low-precision batch-shape-dependent rounding would also let packing reach the gate."""
+        if self.per_peak_noise:
+            with torch.autocast(batch["peak_feat"].device.type, enabled=False):
+                acquisition = self.cond(batch["adduct_id"], batch["lib_id"], batch["domain_id"], batch["mode"],
+                                        batch["ce"], batch["precursor_mz"])
+            raw = self.peak_noise(batch["peak_feat"], batch["peak_spec"], acquisition)
+        else:
+            raw = self.noise_head(torch.cat([glob[batch["spec_mol"]], cond], -1)).float().squeeze(-1)
+        return NOISE_GATE_BOUND * torch.tanh(raw / NOISE_GATE_BOUND)

@@ -47,10 +47,12 @@ class TrainStep(GraphedStep):
         with torch.no_grad():
             norms = self.grad_norms()
             valid = self.batch.views["spec_valid"]
-            gate = out["noise_gate"]
             n = valid.sum()
-            gate_stats = [torch.where(valid, gate, 0).sum() / n.clamp(min=1), torch.where(valid, gate, torch.inf).amin(),
-                          torch.where(valid, gate, -torch.inf).amax(), out["logit_absmax"]]
+            gate = out["noise_gate"]  # per spectrum, or per peak (`mixture_likelihood`)
+            real = self.batch.views["peak_w"] > 0 if "peak_log_noise" in out else valid
+            gate_stats = [torch.where(real, gate, 0).sum() / real.sum().clamp(min=1),
+                          torch.where(real, gate, torch.inf).amin(), torch.where(real, gate, -torch.inf).amax(),
+                          out["logit_absmax"]]
             self.diag.copy_(torch.stack(norms + gate_stats))
             self.grad_norm.copy_(torch.nn.utils.clip_grad_norm_(self.params, self.max_grad_norm, foreach=True))
             for opt in self.opts:

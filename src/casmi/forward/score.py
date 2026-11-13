@@ -18,13 +18,13 @@ from casmi.config import apply_overrides
 from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static, use_expandable_segments
 from casmi.device import amp_dtype
 from casmi.forward.data import (
-    BatchShape,
     Collator,
     MoleculeSource,
     SegmentBatchShape,
     item_costs,
     pack_greedy,
 )
+from casmi.forward.local import LocalConfig, LocalForwardModel
 from casmi.forward.model import ForwardConfig, ForwardModel
 from casmi.forward.reductions import (
     PAIR_LSE_BACKENDS,
@@ -36,7 +36,7 @@ from casmi.forward.reductions import (
     strict_numerics_admitted,
     validate_segment_fields,
 )
-from casmi.forward.train import TrainConfig, collate_fitting
+from casmi.forward.train import TrainConfig, build_model, collate_fitting, fit_batch_shape, make_collator
 from casmi.molstore import MolStore, mol_cache
 from casmi.queries import read_queries
 from casmi.spectra import SpectrumStore
@@ -69,7 +69,7 @@ class PackedItems(IterableDataset):
         return len(self.batches)
 
 
-def load_model(ckpt: Path, device: torch.device, *, pair_lse_backend: str = "scatter") -> tuple[ForwardModel, TrainConfig]:
+def load_model(ckpt: Path, device: torch.device, *, pair_lse_backend: str = "scatter") -> tuple[ForwardModel | LocalForwardModel, TrainConfig]:
     """The checkpoint's model (eval mode, on `device`) and its training configuration."""
     backend = check_pair_lse_backend(pair_lse_backend)
     if backend != "scatter":
@@ -80,17 +80,24 @@ def load_model(ckpt: Path, device: torch.device, *, pair_lse_backend: str = "sca
         require_strict_numerics()  # capability queries can initialize CUDA
         require_native_bf16()
     state = torch.load(ckpt, map_location=device, weights_only=False)
-    model = ForwardModel(ForwardConfig(**state["config"]["model"]), pair_lse_backend=backend).to(device)
-    model.load_state_dict(state["model"])
+    config = state["config"]
     train_cfg = TrainConfig()
-    apply_overrides(train_cfg, state["config"], ignore_unknown=True)  # older runs had other batching options
+    apply_overrides(train_cfg, config, ignore_unknown=True)  # older runs had other batching options
+    # Model recipes are strict: an unknown architecture field fails rather than being dropped.
+    train_cfg.model = ForwardConfig(**config["model"])
+    if "local" in config:
+        train_cfg.local = LocalConfig(**config["local"])
+    model = build_model(train_cfg, pair_lse_backend=backend).to(device)
+    model.load_state_dict(state["model"])
     return model.eval(), train_cfg
 
 
 @torch.no_grad()
 def score_items(model, store, spectra: SpectrumStore, items, train_cfg: TrainConfig, workers=14,
-                *, pair_lse_backend: str | None = None):
-    """Per item: summed log-likelihood over its spectra and mean explained intensity fraction."""
+                *, pair_lse_backend: str | None = None, neighbours=None):
+    """Per item: summed log-likelihood over its spectra and mean explained intensity fraction. A
+    retrieval-augmented model reads `neighbours` (`casmi.forward.reference.Neighbours`, rows of `store`;
+    None scores every item without a reference)."""
     model_backend = getattr(model, "pair_lse_backend", "scatter")
     backend = check_pair_lse_backend(pair_lse_backend if pair_lse_backend is not None else model_backend)
     if backend != model_backend:
@@ -108,11 +115,15 @@ def score_items(model, store, spectra: SpectrumStore, items, train_cfg: TrainCon
     R = train_cfg.spectra_per_mol
     units = [(i, m, specs[j : j + R]) for i, (m, specs) in enumerate(items) for j in range(0, len(specs), R)]
     costs = item_costs(store, n_peaks, [(m, specs) for _, m, specs in units], train_cfg.max_peaks)
-    shape = BatchShape.fit(costs, train_cfg.pair_budget, train_cfg.shape_quantile, train_cfg.row_len,
-                           train_cfg.chunk_len, train_cfg.edges_per_peak)
+    shape = fit_batch_shape(costs, train_cfg, train_cfg.pair_budget)
     if backend != "scatter":
         shape = SegmentBatchShape(**vars(shape))
-    collator = Collator(spectra, shape, max_peaks=train_cfg.max_peaks, intensity_power=train_cfg.intensity_power)
+    if train_cfg.architecture == "rag":
+        from casmi.forward.rag import make_rag_collator
+        collator = make_rag_collator(spectra, shape, train_cfg.rag, neighbours, max_peaks=train_cfg.max_peaks,
+                                     intensity_power=train_cfg.intensity_power)
+    else:
+        collator = make_collator(spectra, shape, train_cfg)
     ds = PackedItems(store, collator, units, costs)
     loader = DataLoader(ds, batch_size=None, num_workers=workers, pin_memory=True, prefetch_factor=4)
     forward = GraphedForward(model, compile_static(model, train_cfg.compile_mode), StaticBatch(shape, device), precision)

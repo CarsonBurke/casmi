@@ -11,7 +11,7 @@ def small(**extra):
     return ForwardConfig(d_model=16, d_pair=8, n_heads=4, n_layers=6, **extra)
 
 
-def test_active_fragment_blocks_preserve_shared_schema_and_require_all_trained_keys():
+def test_active_fragment_blocks_preserve_shared_schema_and_require_all_trained_keys(deny_cuda):
     with torch.device('meta'):
         baseline = ForwardModel(small())
         active = ForwardModel(small(frag_layers=2))
@@ -29,7 +29,6 @@ def test_active_fragment_blocks_preserve_shared_schema_and_require_all_trained_k
     with pytest.raises(RuntimeError, match='frag_set.0.rel_bias'):
         restored.load_state_dict(incomplete, strict=True)
     assert all(t.device.type == 'meta' for t in a.values())
-    assert not torch.cuda.is_initialized()
 
 
 def test_unknown_or_unsupported_historical_recipe_is_never_silently_filtered():

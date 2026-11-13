@@ -46,9 +46,10 @@ def test_evaluation_randomness_cannot_perturb_training_even_when_it_fails():
 
 class EmptySampler:
     seed = 7
+    skip = 0
 
-    def __iter__(self):
-        return iter(())
+    def batches(self):
+        return []
 
 
 def test_recreated_session_loader_does_not_consume_training_rng():

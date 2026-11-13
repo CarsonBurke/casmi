@@ -31,6 +31,9 @@ def test_disabled_sources_do_not_load_and_preserve_training_plans(monkeypatch):
         n = 3 if str(path).endswith('decoys/fp') else 2
         return FingerprintStore(np.arange(n, dtype=np.int16), np.ones(n, np.uint8), np.arange(n + 1))
     class Cache:
+        def generation(self):
+            return None  # an unwritten cache: the tables' arrays are computed, not read from file_arrays
+
         def rows(self, smiles):
             graph_reads.extend(smiles.to_list())
             return np.arange(len(smiles))
@@ -44,7 +47,7 @@ def test_disabled_sources_do_not_load_and_preserve_training_plans(monkeypatch):
     fp_reads.clear()
     graph_reads.clear()
     subset = train.MoleculeData(np.array([1]), graphs=True, enabled_sources=(train.OWNER, train.DECOY))
-    assert table_reads == [train.OWNER, train.DECOY]
+    assert sorted(set(table_reads)) == [train.OWNER, train.DECOY]  # enabled sources only (each may be read twice: rows, then table_arrays)
     assert fp_reads == ['fp', 'fp']
     assert not any(s.startswith(('foreign', 'hard')) for s in graph_reads)
     assert subset.foreign_rows(0).size == subset.hard_rows(0).size == 0

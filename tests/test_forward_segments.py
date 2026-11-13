@@ -122,7 +122,7 @@ def test_actual_collation_appends_valid_all_pair_descriptors_only():
         validate_segment_fields(v)
 
 
-def test_meta_state_schema_unchanged_and_backend_not_checkpoint_config():
+def test_meta_state_schema_unchanged_and_backend_not_checkpoint_config(deny_cuda):
     cfg = ForwardConfig(n_adducts=22)
     with torch.device('meta'):
         default = ForwardModel(cfg)
@@ -133,7 +133,6 @@ def test_meta_state_schema_unchanged_and_backend_not_checkpoint_config():
                    for k, v in experimental.state_dict().items())
         result = experimental.load_state_dict(default.state_dict(), strict=True)
         assert not result.missing_keys and not result.unexpected_keys
-    assert not torch.cuda.is_initialized()
 
 
 def test_inference_grad_and_unknown_backend_guards(monkeypatch):
@@ -301,7 +300,6 @@ print('isolated CPU compiler fixture passed without CUDA initialization')
     result = subprocess.run([sys.executable, '-B', '-c', script], capture_output=True, text=True, timeout=30, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'passed without CUDA initialization' in result.stdout
-    assert not torch.cuda.is_initialized()
 
 
 def test_generic_compile_default_route_and_malformed_hooks_fail_closed(monkeypatch):
@@ -420,7 +418,7 @@ def test_public_replay_validates_fresh_policy_before_every_mock_replay(monkeypat
     assert len(replay_count) == 1
 
 
-def test_experimental_host_guard_requires_actual_or_declared_bf16_no_neural_forward(monkeypatch):
+def test_experimental_host_guard_requires_actual_or_declared_bf16_no_neural_forward(monkeypatch, deny_cuda):
     monkeypatch.setattr(reductions, '_STRICT_STARTUP_ADMITTED', True)
     monkeypatch.setattr(torch, 'are_deterministic_algorithms_enabled', lambda: True)
     monkeypatch.setattr(torch, 'is_deterministic_algorithms_warn_only_enabled', lambda: False)
@@ -448,4 +446,3 @@ def test_experimental_host_guard_requires_actual_or_declared_bf16_no_neural_forw
     model.eval()
     with torch.enable_grad(), pytest.raises(RuntimeError, match='inference-only'):
         model._validate_forward(batch)
-    assert not torch.cuda.is_initialized()

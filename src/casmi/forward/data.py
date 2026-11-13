@@ -39,6 +39,14 @@ I_O = ELEMENT_INDEX["O"]
 
 MATCH_PPM = 30.0
 MATCH_ABS = 0.003
+C13_SHIFT = 1.0033548
+
+# Per-peak features of the measured spectrum alone (`peak_features`), read by a spectrum-side noise model
+# (`casmi.forward.model.PeakNoise`). Nothing here depends on a candidate structure.
+PEAK_FEATURES = ("mz_over_precursor", "loss_100", "log_mz", "rel_intensity", "log_rel_intensity", "rank",
+                 "log_n_peaks", "isotope_of_stronger", "has_isotope", "defect_sin", "defect_cos",
+                 "loss_defect_sin", "loss_defect_cos", "precursor")
+N_PEAK_FEATURES = len(PEAK_FEATURES)
 
 
 @njit(cache=True)
@@ -73,6 +81,60 @@ def item_table(formula_mass, formula_h, formula_o, charge, carrier_mass, carrier
                     mz[u, j] = m
                     valid[u, j] = True
     return mz, valid
+
+
+def peak_features(mz: np.ndarray, intensity: np.ndarray, precursor_mz: float, tol_ppm: float = MATCH_PPM,
+                  tol_abs: float = MATCH_ABS) -> np.ndarray:
+    """(peaks, N_PEAK_FEATURES) float32 description of each peak within its own spectrum (`PEAK_FEATURES`):
+    position relative to the precursor, intensity and intensity rank, peak count, 13C isotope relations
+    with the spectrum's other peaks, and the fractional mass of the peak and of its neutral loss (mass
+    defects: chemically implausible ones mark noise). Computed in float64, compiled: it runs per collated
+    spectrum."""
+    return _peak_features(np.asarray(mz, np.float64), np.asarray(intensity, np.float64), float(precursor_mz),
+                          float(tol_ppm), float(tol_abs))
+
+
+@njit(cache=True)
+def _peak_features(mz, it, precursor_mz, tol_ppm, tol_abs):
+    n = len(mz)
+    out = np.zeros((n, N_PEAK_FEATURES), np.float32)
+    if n == 0:
+        return out
+    top = max(it.max(), np.finfo(np.float64).tiny)
+    rank = np.empty(n)
+    rank[np.argsort(-it, kind="mergesort")] = np.arange(n)  # stable: ties ranked in peak order
+    two_pi = 2 * np.pi
+    precursor_tol = max(tol_ppm * 1e-6 * precursor_mz, tol_abs)
+    for i in range(n):
+        tol = max(tol_ppm * 1e-6 * mz[i], tol_abs)
+        isotope_of_stronger = False
+        for j in range(n):  # i is j's +1 isotope, j stronger
+            if abs(mz[i] - mz[j] - C13_SHIFT) <= tol and it[j] > it[i]:
+                isotope_of_stronger = True
+                break
+        has_isotope = False
+        for k in range(n):  # k is i's +1 isotope (tolerance at k's mass)
+            if abs(mz[k] - mz[i] - C13_SHIFT) <= max(tol_ppm * 1e-6 * mz[k], tol_abs):
+                has_isotope = True
+                break
+        rel = it[i] / top
+        loss = precursor_mz - mz[i]
+        f = out[i]
+        f[0] = mz[i] / precursor_mz
+        f[1] = loss / 100
+        f[2] = np.log(max(mz[i], 1.0) / 100)
+        f[3] = rel
+        f[4] = np.log(max(rel, 1e-6)) / 5
+        f[5] = rank[i] / n
+        f[6] = np.log(n) / 5
+        f[7] = isotope_of_stronger
+        f[8] = has_isotope
+        f[9] = np.sin(two_pi * mz[i])
+        f[10] = np.cos(two_pi * mz[i])
+        f[11] = np.sin(two_pi * loss)
+        f[12] = np.cos(two_pi * loss)
+        f[13] = abs(loss) <= precursor_tol
+    return out
 
 
 @njit(cache=True)
@@ -227,6 +289,9 @@ class BatchShape:
     pairs: int
     peaks: int
     edges: int
+    # Columns of the per-peak spectrum features (`peak_features`): N_PEAK_FEATURES for a model with a
+    # spectrum-side noise model, else 0 (no field; the layout of every earlier batch).
+    peak_feats: int = 0
 
     @property
     def tokens(self) -> int:
@@ -277,7 +342,7 @@ class BatchShape:
             "e_item": (i32, (self.edges,)),
             "e_dmz": (f32, (self.edges,)),
             "e_mz": (f32, (self.edges,)),
-        }
+        } | ({"peak_feat": (f32, (self.peaks, self.peak_feats))} if self.peak_feats else {})
 
     def layout(self) -> tuple[Layout, int]:
         """The fields in one flat buffer (casmi.batchbuf)."""
@@ -388,15 +453,29 @@ def pack_rows(sizes: np.ndarray, row_len: int, rows: int) -> tuple[np.ndarray, n
     return row, off
 
 
+@dataclass(frozen=True)
+class Placement:
+    """Where `Collator` put a batch's items: each molecule's first fragment slot and first spectrum, each
+    spectrum's first item row, and the real spectrum and row counts."""
+
+    frag_slot: np.ndarray
+    spec_start: np.ndarray
+    row_start: np.ndarray
+    n_spec: int
+    n_rows: int
+
+
 class Collator:
     """Turns a list of (molecule source, spectrum ids) into one flat buffer of `shape` (see BatchShape):
     {"buf": uint8 tensor, "n_spectra": real spectra, in item order}. Raises BatchOverflow if the items
-    do not fit."""
+    do not fit. Without `pair_codes` (models that never read them, e.g. `casmi.forward.local`), `pair_code`
+    is left zero and no shortest paths are computed."""
 
     def __init__(self, spectra: SpectrumStore, shape: BatchShape, max_peaks: int = 128, intensity_power: float = 0.5,
-                 tol_ppm: float = MATCH_PPM, tol_abs: float = MATCH_ABS):
+                 tol_ppm: float = MATCH_PPM, tol_abs: float = MATCH_ABS, pair_codes: bool = True):
         self.spectra = spectra
         self.shape = shape
+        self.pair_codes = pair_codes
         self.max_peaks = max_peaks
         self.power = intensity_power
         self.tol_ppm = tol_ppm
@@ -416,8 +495,34 @@ class Collator:
             mz, it = mz[keep], it[keep]
         return np.asarray(mz, np.float64), np.asarray(it, np.float32)
 
+    def match(self, s: int, formula_mass: np.ndarray, formula_h: np.ndarray, formula_o: np.ndarray,
+              order: np.ndarray) -> tuple[np.ndarray, ...]:
+        """Spectrum `s` against a molecule's formula table (masses, H and O counts, mass order): the item
+        validity (U, ITEMS), the strongest peaks (m/z, intensity) and their (peak, flat item, m/z error)
+        matches."""
+        sp = self.spectra
+        a = int(sp.adduct_id[s])
+        assert a >= 0, f"spectrum {s} has an adduct outside the vocabulary"
+        charge = int(sp.adducts.charge[a])
+        assert abs(charge) == 1, f"spectrum {s}: only singly charged ions are modelled"
+        imz, ivalid = item_table(formula_mass, formula_h, formula_o, charge, float(sp.adducts.carrier_mass[a]),
+                                 int(self.carrier_h[a]), N_LOSS - 1)
+        # A fragment ion cannot be heavier than its precursor (H-shifted items can be, nominally).
+        p_mz = float(sp.precursor_mz[s])
+        ivalid &= imz <= p_mz + max(self.tol_ppm * 1e-6 * p_mz, self.tol_abs)
+        mz, it = self.peaks(s)
+        pk, item, d = match_peaks(imz, ivalid, formula_mass, order, mz, self.tol_ppm, self.tol_abs)
+        return ivalid, mz, it, pk, item, d
+
+    def extend(self, v: dict[str, np.ndarray], batch: list[tuple[MoleculeSource, list[int]]],
+               placement: Placement) -> None:
+        """Fill a subclass's own fields of a collated batch (before padding); raise BatchOverflow if they do
+        not fit. The base collator has none."""
+
     def __call__(self, batch: list[tuple[MoleculeSource, list[int]]]) -> dict:
         sp, shape = self.spectra, self.shape
+        if shape.peak_feats not in (0, N_PEAK_FEATURES):
+            raise ValueError(f"batch shape has {shape.peak_feats} peak feature columns, not {N_PEAK_FEATURES}")
         L, K = shape.row_len, shape.chunk_len
         n_mols = len(batch)
         if n_mols > shape.mols:
@@ -430,9 +535,10 @@ class Collator:
 
         # Token rows: global token then atoms per molecule; pair codes default to masked, self on the diagonal.
         code = v["pair_code"]
-        code[:] = SPD_MASKED * N_BOND_CODES + NO_BOND
-        diag = np.arange(L)
-        code[:, diag, diag] = SPD_SELF * N_BOND_CODES + NO_BOND
+        if self.pair_codes:
+            code[:] = SPD_MASKED * N_BOND_CODES + NO_BOND
+            diag = np.arange(L)
+            code[:, diag, diag] = SPD_SELF * N_BOND_CODES + NO_BOND
         n_bonds = n_formulas = 0
         bond_base, formula_base = np.zeros(n_mols, np.int64), np.zeros(n_mols, np.int64)
         mol_formula_mass, mol_formula_order, mol_formula_h, mol_formula_o = [], [], [], []
@@ -448,14 +554,15 @@ class Collator:
             v["mol_atoms"][b] = n
             bonds, bfeat = st.bond_arrays(i)
             bonds = bonds.astype(np.int64)
-            spd = np.empty((n, n), np.int64)
-            shortest_paths(n, bonds, spd)
-            bond_type = np.zeros((n, n), np.int64)
-            bond_type[bonds[:, 0], bonds[:, 1]] = bfeat[:, 0]
-            bond_type[bonds[:, 1], bonds[:, 0]] = bfeat[:, 0]
-            code[r, o + 1 : o + 1 + n, o + 1 : o + 1 + n] = spd * N_BOND_CODES + bond_type
-            code[r, o, o + 1 : o + 1 + n] = SPD_GLOBAL_OUT * N_BOND_CODES + NO_BOND
-            code[r, o + 1 : o + 1 + n, o] = SPD_GLOBAL_IN * N_BOND_CODES + NO_BOND
+            if self.pair_codes:
+                spd = np.empty((n, n), np.int64)
+                shortest_paths(n, bonds, spd)
+                bond_type = np.zeros((n, n), np.int64)
+                bond_type[bonds[:, 0], bonds[:, 1]] = bfeat[:, 0]
+                bond_type[bonds[:, 1], bonds[:, 0]] = bfeat[:, 0]
+                code[r, o + 1 : o + 1 + n, o + 1 : o + 1 + n] = spd * N_BOND_CODES + bond_type
+                code[r, o, o + 1 : o + 1 + n] = SPD_GLOBAL_OUT * N_BOND_CODES + NO_BOND
+                code[r, o + 1 : o + 1 + n, o] = SPD_GLOBAL_IN * N_BOND_CODES + NO_BOND
             nb = len(bonds)
             if n_bonds + nb > shape.bonds:
                 raise BatchOverflow("bonds")
@@ -508,24 +615,17 @@ class Collator:
         S_dummy, R_dummy, Q_dummy = shape.spectra - 1, shape.item_rows - 1, shape.peaks - 1
         n_spec = n_rows = n_pairs = n_peaks = n_edges = 0
         bits = np.int64(1) << np.arange(ITEMS, dtype=np.int64)
+        spec_start, row_start = np.zeros(n_mols, np.int64), []
         for b, (_, specs) in enumerate(batch):
             U = len(mol_formula_mass[b])
             F = len(frag_formula[b])
+            spec_start[b] = n_spec
             for s in specs:
-                a = int(sp.adduct_id[s])
-                assert a >= 0, f"spectrum {s} has an adduct outside the vocabulary"
+                row_start.append(n_rows)
+                ivalid, mz, it, pk, item, d = self.match(s, mol_formula_mass[b], mol_formula_h[b], mol_formula_o[b],
+                                                         mol_formula_order[b])
+                a, p_mz = int(sp.adduct_id[s]), float(sp.precursor_mz[s])
                 charge = int(sp.adducts.charge[a])
-                assert abs(charge) == 1, f"spectrum {s}: only singly charged ions are modelled"
-                imz, ivalid = item_table(
-                    mol_formula_mass[b], mol_formula_h[b], mol_formula_o[b], charge,
-                    float(sp.adducts.carrier_mass[a]), int(self.carrier_h[a]), N_LOSS - 1,
-                )
-                # A fragment ion cannot be heavier than its precursor (H-shifted items can be, nominally).
-                p_mz = float(sp.precursor_mz[s])
-                ivalid &= imz <= p_mz + max(self.tol_ppm * 1e-6 * p_mz, self.tol_abs)
-                mz, it = self.peaks(s)
-                pk, item, d = match_peaks(imz, ivalid, mol_formula_mass[b], mol_formula_order[b], mz, self.tol_ppm,
-                                          self.tol_abs)
                 if (n_spec + 1 > S_dummy or n_rows + U > R_dummy or n_pairs + F > shape.pairs - 1
                         or n_peaks + len(mz) > Q_dummy or n_edges + len(pk) > shape.edges):
                     raise BatchOverflow("spectra")
@@ -544,6 +644,8 @@ class Collator:
                 v["pair_row"][n_pairs : n_pairs + F] = frag_formula[b] + n_rows
                 v["peak_spec"][n_peaks : n_peaks + len(mz)] = n_spec
                 v["peak_w"][n_peaks : n_peaks + len(mz)] = w / w.sum()
+                if shape.peak_feats:
+                    v["peak_feat"][n_peaks : n_peaks + len(mz)] = peak_features(mz, it, p_mz, self.tol_ppm, self.tol_abs)
                 e = slice(n_edges, n_edges + len(pk))
                 v["e_peak"][e] = pk + n_peaks
                 v["e_item"][e] = item + n_rows * ITEMS
@@ -554,6 +656,8 @@ class Collator:
                 n_pairs += F
                 n_peaks += len(mz)
                 n_edges += len(pk)
+
+        self.extend(v, batch, Placement(frag_slot, spec_start, np.array(row_start, np.int64), n_spec, n_rows))
 
         # Padding: every padded element points at the dummy spectrum / row / peak, whose one valid item is
         # reached by the padded pairs (there is always at least one), so all of it stays finite; padded

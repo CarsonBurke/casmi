@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import multiprocessing as mp
 import zlib
-from dataclasses import dataclass
+from dataclasses import InitVar, asdict, dataclass
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +14,7 @@ from tqdm import tqdm
 
 from casmi.batchbuf import Fields, Layout, layout, views
 from casmi.cache import CACHE, FingerprintCache
-from casmi.inverse.annotate import N_ANN, annotate_spectrum, ion_deltas
+from casmi.inverse.annotate import N_ANN, N_ELEMENTS, annotate_spectrum, ion_deltas
 from casmi.inverse.atom_masks import ATOM_MASK_BYTES, pack_atom_masks
 from casmi.inverse.fragments import (
     N_FRAGMENT_STATS,
@@ -262,6 +262,38 @@ class InverseShape:
     cross_peaks: int = 0
     fragment_cuts: int = 0
     fragment_alternatives: int = 0
+    # Shared candidate lists (0: the training layout, spectrum i owning molecule slots i * C .. i * C + C - 1):
+    # each spectrum's `pairs` list slots name molecules (`pair_mol`), which several spectra's lists can share, so a
+    # molecule's tower states serve every list it is in (`casmi.inverse.train` list objective). `pair_pos` is the
+    # slot of each spectrum's own structure.
+    pairs: int = 0
+    # Whether some molecule slots are negatives of the cross head alone (`mol_cross_only`: left out of the
+    # retrieval loss; `casmi.inverse.train` `mined_retrieval`).
+    cross_only: bool = False
+    # Constructor-only opt-in: default asdict/layout stay byte-for-byte legacy.
+    formula_metadata: InitVar[bool] = False
+
+    def __post_init__(self, formula_metadata: bool):
+        object.__setattr__(self, "_formula_metadata", bool(formula_metadata))
+
+    def __eq__(self, other):
+        if other.__class__ is not self.__class__:
+            return NotImplemented
+        return self.record() == other.record()
+
+    def __hash__(self):
+        return hash(tuple(self.record().items()))
+
+    def record(self) -> dict:
+        """The shape as recorded in configs and checkpoints; a field at its legacy default is left out, so
+        shapes recorded before it existed compare equal."""
+        value = asdict(self)
+        for name in ("pairs", "cross_only"):  # fields after the legacy ones, left out at their defaults
+            if not value[name]:
+                del value[name]
+        if self._formula_metadata:
+            value["formula_metadata"] = True
+        return value
 
     def fields(self) -> Fields:
         S, R, L, M, N = self.spectra, self.rows, self.row_len, self.mols, self.entries
@@ -284,6 +316,12 @@ class InverseShape:
             "mol_hash": (np.int64, (M,)),
             "mol_valid": (np.bool_, (M,)),
         }
+        if self.cross_only:
+            fields["mol_cross_only"] = (np.bool_, (M,))
+        if self.pairs:
+            fields |= {"pair_mol": (np.int16, (S, self.pairs)), "pair_pos": (np.int16, (S,))}
+        if self._formula_metadata:
+            fields["mol_formula"] = (np.int16, (M, N_ELEMENTS))
         if self.graph_rows:
             G, GL = self.graph_rows, self.graph_row_len
             fields |= {
@@ -322,8 +360,14 @@ class InverseShape:
 
     @property
     def slots_per_spectrum(self) -> int:
-        """C: spectrum i owns molecule slots i * C .. i * C + C - 1 (training layout; the cross head's pairs)."""
-        return (self.mols - 1) // self.spectra
+        """C: the cross head's pairs per spectrum. In the training layout spectrum i owns molecule slots
+        i * C .. i * C + C - 1; with shared lists (`pairs`) its slots name molecules through `pair_mol`."""
+        return self.pairs or (self.mols - 1) // self.spectra
+
+    @property
+    def max_units(self) -> int:
+        """Spectra a batch can give C distinct molecules of their own (evaluation units)."""
+        return min(self.spectra, (self.mols - 1) // self.slots_per_spectrum)
 
     def layout(self) -> tuple[Layout, int]:
         """The fields in one flat buffer (casmi.batchbuf)."""
@@ -334,13 +378,17 @@ class InverseShape:
 
     def collate(self, spectra: SpectrumStore, spec_ids: list[int], mols: MolBatch | None,
                 target_hash: np.ndarray | None = None, drop: np.ndarray | None = None,
-                formulas: np.ndarray | None = None) -> tuple[torch.Tensor, int]:
+                formulas: np.ndarray | None = None, pair_mol: np.ndarray | None = None,
+                pair_pos: np.ndarray | None = None, cross_only: np.ndarray | None = None) -> tuple[torch.Tensor, int]:
         """One flat uint8 batch and how many of `mols` it left out. Spectra go in the first slots (those
         that fit no row are invalid), molecules in their `slots` (molecules beyond the graph rows are
         left out, i.e. invalid). `target_hash` (metric keys of the spectra's true structures) and peak
         dropout `drop` (`pack_spectra`) are for training. `formulas` (spectra, slots_per_spectrum,
         elements): the neutral formula of each spectrum's molecule slots, which its cross-head queries
-        are annotated against pair by pair."""
+        are annotated against pair by pair. With shared lists (`pairs`), `pair_mol` (spectra, pairs) holds
+        the molecule slot of each list slot (-1: none) and `pair_pos` (spectra,) each spectrum's own slot;
+        without them every spectrum's list is its own C slots, as in the training layout. `cross_only`: molecule
+        slots that are negatives of the cross head alone (`mol_cross_only`)."""
         nbytes = self.layout()[1]
         buf = np.zeros(nbytes, np.uint8)
         v = self.views(buf)
@@ -376,10 +424,29 @@ class InverseShape:
                 fit = pack_graphs(mols.graphs, mols.graph_rows, slots, v, pack_first_fit)
                 v["mol_valid"][slots[~fit]] = False
                 dropped = int((~fit).sum())
+        if cross_only is not None:
+            assert self.cross_only, "cross-only negatives need a shape with `cross_only`"
+            v["mol_cross_only"][cross_only] = True
+        if self.pairs:
+            C = self.pairs
+            if pair_mol is None:  # each spectrum's own consecutive slots (evaluation units)
+                pair_mol = np.full((n, C), -1, np.int64)
+                if mols is not None:
+                    slots = np.asarray(mols.slots, np.int64)
+                    pair_mol.reshape(-1)[slots] = slots
+            assert pair_mol.shape == (n, C) and (pair_mol < self.mols - 1).all()
+            v["pair_mol"][:] = self.mols - 1
+            v["pair_mol"][:n] = np.where(pair_mol >= 0, pair_mol, self.mols - 1)
+            if pair_pos is not None:
+                v["pair_pos"][:n] = pair_pos
+        if self._formula_metadata:
+            if formulas is None or formulas.shape != (n, self.slots_per_spectrum, N_ELEMENTS):
+                raise ValueError("enabled formula metadata needs exact (spectra, slots, elements) counts")
+            v["mol_formula"][: n * self.slots_per_spectrum] = formulas.reshape(-1, N_ELEMENTS)
         if self.cross_peaks:
             query_mz, deltas = self._cross_queries(v, spectra, spec_ids, formulas)
             if self.fragment_cuts and mols is not None:
-                self._fragments(v, mols, query_mz, deltas)
+                self._fragments(v, mols, query_mz, deltas, pair_mol if self.pairs else None)
         return torch.from_numpy(buf), dropped
 
     def _cross_queries(self, v: dict, spectra: SpectrumStore, spec_ids: list[int],
@@ -418,28 +485,39 @@ class InverseShape:
                 v["x_ann"][k, slot_of.ravel() == u, : 1 + q] = ann
         return query_mz, all_deltas
 
-    def _fragments(self, v: dict, mols: MolBatch, query_mz: np.ndarray, deltas: np.ndarray) -> None:
-        """Each (spectrum, molecule slot) pair's fragment evidence: every query's match among the
-        molecule's fragments (`casmi.inverse.fragments.match_fragments`)."""
+    def _fragments(self, v: dict, mols: MolBatch, query_mz: np.ndarray, deltas: np.ndarray,
+                   pair_mol: np.ndarray | None = None) -> None:
+        """Each (spectrum, list slot) pair's fragment evidence: every query's match among the molecule's
+        fragments (`casmi.inverse.fragments.match_fragments`). A pair is (spectrum i, slot c) at flat index
+        i * C + c; its molecule is slot i * C + c in the training layout, `pair_mol[i, c]` with shared lists."""
         data, off = mols.graphs.gather(mols.graph_rows)
         frag_off, masses, cuts, masks = molecule_fragments(data, off, self.fragment_cuts)
         C, Lq = self.slots_per_spectrum, 1 + self.cross_peaks
         slots = np.asarray(mols.slots, np.int64)
-        code = np.zeros((len(slots), Lq), np.uint8)
-        mask = np.zeros((len(slots), Lq, 2), np.uint64)
-        stat = np.zeros((len(slots), Lq, N_FRAGMENT_STATS), np.float32)
+        if pair_mol is None:
+            pair, pair_molecule = slots, np.arange(len(slots))
+        else:
+            position = np.full(self.mols, -1, np.int64)  # molecule slot -> its row in `mols`
+            position[slots] = np.arange(len(slots))
+            pair = np.flatnonzero(pair_mol.reshape(-1) >= 0)
+            pair_molecule = position[pair_mol.reshape(-1)[pair]]
+            keep = pair_molecule >= 0
+            pair, pair_molecule = pair[keep], pair_molecule[keep]
+        code = np.zeros((len(pair), Lq), np.uint8)
+        mask = np.zeros((len(pair), Lq, 2), np.uint64)
+        stat = np.zeros((len(pair), Lq, N_FRAGMENT_STATS), np.float32)
         n_mz = np.where(np.isnan(deltas[:, 0]), 0, v["x_len"]).astype(np.int64)  # spectra left out: none
-        match_fragments(frag_off, masses, cuts, masks, np.arange(len(slots)), slots // C, query_mz, n_mz, deltas, code,
+        match_fragments(frag_off, masses, cuts, masks, pair_molecule, pair // C, query_mz, n_mz, deltas, code,
                         mask, stat)
-        v["x_frag"].reshape(-1, Lq)[slots] = code
-        v["x_fatoms"].reshape(-1, Lq, MAX_ATOMS)[slots] = unpack_atoms(mask)
-        v["x_fstat"].reshape(-1, Lq, N_FRAGMENT_STATS)[slots] = stat
+        v["x_frag"].reshape(-1, Lq)[pair] = code
+        v["x_fatoms"].reshape(-1, Lq, MAX_ATOMS)[pair] = unpack_atoms(mask)
+        v["x_fstat"].reshape(-1, Lq, N_FRAGMENT_STATS)[pair] = stat
         if self.fragment_alternatives:
-            alt = alternatives((frag_off, masses, cuts, masks), np.arange(len(slots)), slots // C,
+            alt = alternatives((frag_off, masses, cuts, masks), pair_molecule, pair // C,
                                query_mz, n_mz, deltas, self.fragment_alternatives)
             alt["mask"] = pack_atom_masks(alt["mask"])
             for name, values in alt.items():
-                v[f"x_alt_{name}"].reshape((-1, *values.shape[1:]))[slots] = values
+                v[f"x_alt_{name}"].reshape((-1, *values.shape[1:]))[pair] = values
 
 if __name__ == "__main__":
     import polars as pl

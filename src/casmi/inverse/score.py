@@ -21,6 +21,7 @@ import torch
 from torch.utils.data import DataLoader, Dataset
 from tqdm import tqdm
 
+from casmi.data.domains import DOMAINS
 from casmi.device import amp_dtype
 from casmi.inverse.annotate import N_ANN, annotate_keys, formula_counts, ion_deltas
 from casmi.inverse.atom_masks import pack_atom_masks
@@ -49,16 +50,21 @@ from casmi.spectra import SpectrumStore
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def load_inverse(ckpt: Path, device, unseen_lib: str = "unknown", own_library: bool = False) -> tuple[InverseModel, dict]:
+def load_inverse(ckpt: Path, device, unseen_lib: str = "unknown", own_library: bool = False,
+                 domain: str | None = None) -> tuple[InverseModel, dict]:
     """The model in eval mode, conditioning every spectrum as a test spectrum, whose library is never a
     training library: as `unseen_lib` (SpectrumEncoder.condition_unseen_as). With `own_library`,
-    spectra of training libraries keep their library's conditioning instead."""
+    spectra of training libraries keep their library's conditioning instead. Test spectra are conditioned as
+    `domain` too (None: the model's `serve_domain`; "": their own domain)."""
     state = torch.load(ckpt, map_location=device, weights_only=False)
     model = InverseModel(InverseConfig(**state["config"]["model"])).to(device)
     model.load_state_dict(state["model"])
     model.spec.condition_unseen_as(unseen_lib)
+    if own_library and domain is not None:
+        raise ValueError("a domain conditions test spectra; own_library keeps every spectrum's own conditioning")
     if not own_library:
         model.spec.condition_all_as_unseen()
+        model.spec.condition_domain_as(model.cfg.serve_domain if domain is None else domain)
     return model.eval(), state["config"]
 
 
@@ -641,9 +647,13 @@ def main() -> None:
     ap.add_argument("--unseen-lib", default="unknown", help="library to condition spectra as (test spectra have none)")
     ap.add_argument("--own-library", action="store_true",
                     help="condition spectra of training libraries as their library (eval queries only; the test cannot)")
+    ap.add_argument("--domain", choices=("", *DOMAINS), default=None,
+                    help='condition spectra as this acquisition domain ("": their own; default: the model\'s serve_domain)')
     args = ap.parse_args()
+    if args.domain is not None and args.own_library:
+        ap.error("--domain conditions test spectra; --own-library keeps every spectrum's own conditioning")
     device = torch.device("cuda")
-    model, cfg = load_inverse(args.ckpt, device, args.unseen_lib, args.own_library)
+    model, cfg = load_inverse(args.ckpt, device, args.unseen_lib, args.own_library, args.domain)
     columns = ["qid", "ik14", "smiles"] + (["formula"] if cfg["model"].get("mol_tower") == "graph" else [])
     cands = pl.read_parquet(args.candidates, columns=columns)
     queries = read_queries(args.queries)

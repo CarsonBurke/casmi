@@ -122,7 +122,8 @@ def _shape(store, spectra, items, slack: int = 0, **kw) -> BatchShape:
     """A shape that fits `items` in one batch, every dimension `slack` larger than needed."""
     costs = item_costs(store, np.diff(spectra.peak_off), items, 64)
     shape = BatchShape.fit(costs, int(costs[:, COSTS.index("pairs")].sum()), 1.0, kw.get("row_len", 64), kw.get("chunk_len", 16), 64.0)
-    return BatchShape(**{k: v + slack if k not in ("row_len", "chunk_len") else v for k, v in vars(shape).items()})
+    fixed = ("row_len", "chunk_len", "peak_feats")  # layout parameters, not capacities
+    return BatchShape(**{k: v + slack if k not in fixed else v for k, v in vars(shape).items()})
 
 
 def _collate(store, spectra, items, shape=None):
@@ -300,3 +301,89 @@ def test_captured_step_matches_eager_steps(setup, deterministic):
                        + norms + [step.diag.clone(), step.totals.clone()])
     for a, b in zip(*results, strict=True):
         assert torch.equal(a, b)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+def test_lib_row_fit_trains_only_its_row(setup, monkeypatch):
+    """A captured library-row fit trains that row toward the spectra and leaves every other weight bitwise as it was."""
+    from casmi.cuda_graph import StaticBatch, compile_static
+    from casmi.forward.graph import TrainStep
+    from casmi.forward.train import TrainConfig, hidden_matrices, train_only_lib_row
+    from casmi.training import EMA, make_optimizers, set_lr_scale
+
+    store, spectra = setup
+    row = LIB_INDEX["enveda-np-examples"]
+    monkeypatch.setattr(spectra, "lib_id", np.full_like(spectra.lib_id, row))
+    items = [(i, [3 * i, 3 * i + 1, 3 * i + 2]) for i in range(len(store))]
+    shape = _shape(store, spectra, items)
+    buf = Collator(spectra, shape, max_peaks=64)([(MoleculeSource(store, m), s) for m, s in items])["buf"]
+    cfg = TrainConfig(model=ForwardConfig(d_model=32, n_layers=2, n_heads=4, d_pair=16, n_adducts=len(spectra.adducts)),
+                      lr=0.05)
+    torch.manual_seed(0)
+    model = ForwardModel(cfg.model).cuda()
+    before = {k: v.clone() for k, v in model.state_dict().items()}
+    train_only_lib_row(model, "enveda-np-examples")
+    trained = [p for p in model.parameters() if p.requires_grad]
+    assert trained == [model.cond.lib.weight]
+    opts = make_optimizers(model, [p for p in hidden_matrices(model) if p.requires_grad], cfg)
+    assert [type(opt) for opt in opts] == [torch.optim.AdamW]
+    ema = EMA(trained, 0.9)
+    batch = StaticBatch(shape, torch.device("cuda"))
+    # Compiled, as the trainer runs it: Inductor's graph differs when the encoder needs no gradient.
+    step = TrainStep(model, compile_static(model), opts, ema, batch, 3.0 * len(store), warmup=1)
+    set_lr_scale(opts, 1.0)
+    nll = []
+    for _ in range(30):
+        step.totals.zero_()
+        step(buf)
+        nll.append(step.totals[0].item())
+    assert step.graph is not None
+    assert nll[-1] < nll[0]
+    for state in (model.state_dict(), dict(model.state_dict(), **{"cond.lib.weight": ema.avg[0]})):
+        for k, v in state.items():
+            if k == "cond.lib.weight":
+                others = torch.arange(len(v), device=v.device) != row
+                assert torch.equal(v[others], before[k][others]) and not torch.equal(v[row], before[k][row])
+            else:
+                assert torch.equal(v, before[k]), k
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_attention_bias_is_the_pair_code_lookup(dtype):
+    """The head-major one-hot GEMM is each pair's spd row plus its bond row, exactly (two terms at most)."""
+    from casmi.forward.data import MAX_SPD, N_BOND_CODES, SPD_MASKED
+
+    torch.manual_seed(0)
+    enc = ForwardModel(ForwardConfig(d_model=32, n_layers=1, n_heads=4, d_pair=16)).mol
+    for p in (enc.spd_bias.weight, enc.virtual_bias, enc.bond_bias.weight):
+        torch.nn.init.normal_(p)
+    spd = torch.randint(0, SPD_MASKED + 1, (3, 16, 16))
+    bond = torch.randint(0, N_BOND_CODES, (3, 16, 16))
+    bias = enc.attention_bias(spd * N_BOND_CODES + bond, dtype)
+    spd_rows = torch.cat([enc.spd_bias.weight, enc.virtual_bias, torch.zeros(1, 4)])  # codes 0..SPD_SELF
+    bond_rows = torch.cat([enc.bond_bias.weight, torch.zeros(1, 4)])
+    masked = spd == SPD_MASKED
+    ref = (spd_rows.to(dtype)[torch.where(masked, MAX_SPD + 4, spd)].float() + bond_rows.to(dtype)[bond].float()).to(dtype)
+    ref = ref.masked_fill(masked[..., None], -torch.inf).permute(0, 3, 1, 2)
+    assert bias.shape == ref.shape and bias.is_contiguous()
+    assert torch.equal(bias, ref)
+
+
+def test_initialise_requires_same_recipe(setup, tmp_path):
+    from casmi.forward.train import TrainConfig, initialise
+
+    _, spectra = setup
+    recipe = ForwardConfig(d_model=32, n_layers=2, n_heads=4, d_pair=16, n_adducts=len(spectra.adducts))
+    cfg = TrainConfig(model=recipe)
+    torch.manual_seed(0)
+    source = ForwardModel(recipe)
+    ckpt = tmp_path / "best.pt"
+    torch.save({"model": source.state_dict(), "config": {"model": vars(recipe), "splits": cfg.splits}}, ckpt)
+    binding = {"negatives": None, "selected_on": None}  # a checkpoint without a binding is checked on its split path
+    torch.manual_seed(1)
+    model = ForwardModel(recipe)
+    initialise(model, ckpt, cfg, binding)
+    assert all(torch.equal(a, b) for a, b in zip(model.state_dict().values(), source.state_dict().values(), strict=True))
+    other = ForwardConfig(**vars(recipe) | {"relu2": False})
+    with pytest.raises(ValueError, match="another recipe"):
+        initialise(ForwardModel(other), ckpt, TrainConfig(model=other), binding)

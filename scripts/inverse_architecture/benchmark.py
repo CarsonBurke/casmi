@@ -12,7 +12,7 @@ import resource
 import sys
 import time
 from dataclasses import asdict
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 
 import numpy as np
@@ -40,17 +40,21 @@ from casmi.inverse.train import (
 )
 from casmi.spectra import SpectrumStore
 from casmi.training import EMA, ema_decay, group_by_mol, make_optimizers
+from casmi.usage import Scope, process
+
+
+@cache
+def job_scope() -> Scope:
+    """The job's cgroup totals (DataLoader workers included), from the first call on: call it as the job starts."""
+    return Scope()
 
 
 def host_usage() -> dict:
-    """Process counters; memory pressure is explicitly machine-wide."""
-    usage = resource.getrusage(resource.RUSAGE_SELF)
-    children = resource.getrusage(resource.RUSAGE_CHILDREN)
-    return {'process_cpu_seconds': usage.ru_utime + usage.ru_stime,
-            'reaped_workers_cpu_seconds': children.ru_utime + children.ru_stime,
-            'process_peak_rss_bytes': usage.ru_maxrss * 1024,
-            'process_major_faults': usage.ru_majflt,
-            'reaped_workers_major_faults': children.ru_majflt,
+    """This process's counters (`casmi.usage.process`), the job cgroup's (`casmi.usage.Scope`, which counts the
+    DataLoader workers whether or not they have been reaped); memory pressure is explicitly machine-wide."""
+    return {'process': process(),
+            'process_major_faults': resource.getrusage(resource.RUSAGE_SELF).ru_majflt,
+            'scope': job_scope().report(),
             'machine_memory_pressure': Path('/proc/pressure/memory').read_text().strip()}
 
 
@@ -66,6 +70,7 @@ def progress(path: Path, phase: str, started: float) -> None:
 
 def main():
     started = time.monotonic()
+    job_scope()
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--config', type=Path, required=True)
     ap.add_argument('--out', type=Path, required=True)

@@ -545,6 +545,7 @@ def main():
     if not 10 <= args.iterations <= 100 or not 0 < args.soft_seconds <= 110:
         raise ValueError('require 10..100 measured steps and <=110s cooperative budget')
     args.out.parent.mkdir(parents=True, exist_ok=True)
+    core.job_scope()
     if args.phase == 'join':
         join(args)
         return

@@ -25,6 +25,7 @@ def _private_caches(tmp_path, monkeypatch):
     import casmi.inverse.data as inverse_data
     import casmi.molgraph as molgraph
     import casmi.molstore as molstore
+    import casmi.structure.graph as structure_graph
 
     cache = tmp_path / "cache"
     monkeypatch.setattr(candidates, "KEY_CACHE", cache / "metric_keys")
@@ -34,3 +35,31 @@ def _private_caches(tmp_path, monkeypatch):
     monkeypatch.setattr(chem, "CACHE", cache)
     monkeypatch.setattr(molgraph, "CACHE", cache)
     monkeypatch.setattr(molstore, "CACHE", cache)
+    monkeypatch.setattr(structure_graph, "CACHE", cache)
+
+
+@pytest.fixture
+def deny_cuda(monkeypatch):
+    """The test's code path must not touch CUDA. Other tests in the same process may already have initialised it,
+    so trap any attempt (`torch.cuda._lazy_init` is called on every CUDA entry) instead of reading the global flag."""
+    import torch
+
+    was = torch.cuda.is_initialized()
+
+    def deny():
+        raise AssertionError("code path attempted CUDA initialisation")
+
+    monkeypatch.setattr(torch.cuda, "_lazy_init", deny)
+    yield
+    assert torch.cuda.is_initialized() == was
+
+
+@pytest.fixture(autouse=True)
+def _fresh_dynamo():
+    """Compiled code objects and their recompile counts are process-global: without a reset, one test's compiles
+    count against another's `recompile_limit` (a hard failure under fullgraph)."""
+    yield
+    import sys
+
+    if "torch" in sys.modules:
+        sys.modules["torch"]._dynamo.reset()

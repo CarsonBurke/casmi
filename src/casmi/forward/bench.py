@@ -7,7 +7,7 @@
 
 Steps/s of the training run is min(loader, step) when the machine is otherwise idle.
 
-    uv run python -m casmi.forward.bench collate|loader|step [--batches N] [--set key=value ...]
+    uv run python -m casmi.forward.bench collate|loader|step [--batches N] [--config run.json] [--set key=value ...]
 """
 
 from __future__ import annotations
@@ -20,16 +20,17 @@ import torch
 
 from casmi.config import parse_config
 from casmi.cuda_graph import StaticBatch, compile_static, use_expandable_segments
-from casmi.forward.data import COSTS, Collator
+from casmi.forward.data import COSTS
 from casmi.forward.graph import TrainStep
-from casmi.forward.model import ForwardModel
 from casmi.forward.train import (
     ROOT,
     MoleculeBatchSampler,
     StoreCollator,
     TrainConfig,
+    build_model,
     fit_shape,
     hidden_matrices,
+    make_collator,
     make_loader,
 )
 from casmi.molstore import MolStore
@@ -40,13 +41,13 @@ from casmi.training import EMA, eligible_spectra, ema_decay, group_by_mol, make_
 def setup(cfg: TrainConfig):
     spectra = SpectrumStore()
     store = MolStore(ROOT / cfg.molstore)
-    cfg.model.n_adducts = len(spectra.adducts)
+    cfg.model.n_adducts = cfg.local.n_adducts = len(spectra.adducts)
     ok = eligible_spectra(spectra, store, cfg)
     groups = group_by_mol(np.nonzero(ok)[0], spectra.mol_id)
     sampler = MoleculeBatchSampler(groups, store, np.diff(spectra.peak_off), cfg, cfg.seed)
     shape = fit_shape(sampler, cfg)
     sampler.limits = shape.limits()
-    collator = Collator(spectra, shape, max_peaks=cfg.max_peaks, intensity_power=cfg.intensity_power)
+    collator = make_collator(spectra, shape, cfg)
     return spectra, store, sampler, collator
 
 
@@ -55,9 +56,11 @@ def main() -> None:
     ap.add_argument("mode", choices=["collate", "loader", "step"])
     ap.add_argument("--batches", type=int, default=200)
     ap.add_argument("--profile", action="store_true", help="step: profile 20 steps with torch.profiler")
+    ap.add_argument("--config", default=None, help="a training config to start from (as casmi.forward.train)")
     ap.add_argument("--set", nargs="*", default=[])
     args = ap.parse_args()
-    cfg = parse_config(TrainConfig(), ["--set", *args.set] if args.set else [])
+    cfg = parse_config(TrainConfig(), [*(["--config", args.config] if args.config else []),
+                                       *(["--set", *args.set] if args.set else [])])
     use_expandable_segments()
     spectra, store, sampler, collator = setup(cfg)
     shape = collator.shape
@@ -95,7 +98,7 @@ def main() -> None:
     device = torch.device("cuda")
     it = iter(loader)
     held = [p for _ in range(16) for p in next(it)["parts"]]
-    model = ForwardModel(cfg.model).to(device)
+    model = build_model(cfg).to(device)
     opts = make_optimizers(model, hidden_matrices(model), cfg)
     set_lr_scale(opts, 0.1)
     ema = EMA(list(model.parameters()), ema_decay(cfg, len(sampler.batches()))) if cfg.ema_epochs > 0 else None

@@ -1,0 +1,290 @@
+"""Fingerprint policy tests; actual neural execution requires an explicit queued CUDA lease."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import asdict
+
+import numpy as np
+import pytest
+import torch
+
+from casmi.inverse.model import FP_DIM, InverseConfig, InverseModel, fingerprint_matrix, hidden_matrices
+from casmi.inverse.regularization import (
+    fingerprint_encoder,
+    make_inverse_optimizers,
+    override_fingerprint_decay,
+)
+from casmi.inverse.train import InverseTrainConfig, canonical_objective_config, validate_objective_config
+
+
+def test_zero_sparse_dropout_is_exact_legacy_math_and_does_not_consume_rng():
+    idx, count, row = torch.tensor([1, 2, 3, 0]), torch.tensor([1, 7, 255, 0]), torch.tensor([0, 1, 1, 2])
+    rng = torch.get_rng_state()
+    got = fingerprint_matrix(idx, count, row, 3, torch.bfloat16)
+    expected = torch.zeros(3, FP_DIM, dtype=torch.bfloat16)
+    expected.index_put_((row.long(), idx.long()), torch.log1p(count.float()).to(torch.bfloat16))
+    assert torch.equal(got, expected) and torch.equal(rng, torch.get_rng_state())
+
+
+def test_sparse_dropout_drops_bits_after_log_and_preserves_shape_padding_and_expectation():
+    idx = torch.arange(FP_DIM).repeat(8)
+    row = torch.arange(8).repeat_interleave(FP_DIM)
+    count = torch.full_like(idx, 3)
+    count[-FP_DIM:] = 0  # an entire dummy row remains zero under any mask
+    rng = torch.get_rng_state()
+    try:
+        torch.manual_seed(0)
+        got = fingerprint_matrix(idx, count, row, 8, torch.float32, 0.5)
+    finally:
+        torch.set_rng_state(rng)
+    amplitude = 2 * torch.log1p(torch.tensor(3.0))
+    assert got.shape == (8, FP_DIM) and not got[-1].any()
+    assert torch.all((got == 0) | (got == amplitude))
+    assert abs(got[:-1].mean().item() - amplitude.item() / 2) < 0.02
+
+
+def test_adamw_override_changes_only_fingerprint_and_preserves_other_group_metadata():
+    fp, bias, norm, embedding, linear = [
+        torch.nn.Parameter(torch.empty(2, 2, device="meta")) for _ in range(5)
+    ]
+    optimizer = torch.optim.AdamW(
+        [
+            {"params": [linear], "weight_decay": 0.05, "lr": 0.01},
+            {
+                "params": [fp, bias, norm, embedding],
+                "weight_decay": 0.0,
+                "lr": torch.tensor(0.02, device="meta"),
+                "base_lr": 0.02,
+                "betas": (0.8, 0.9),
+            },
+        ]
+    )
+    old_decay, old_plain = optimizer.param_groups
+    old_lr = old_plain["lr"]
+    override_fingerprint_decay(optimizer, fp, 0.1)
+    assert optimizer.param_groups[:2] == [old_decay, old_plain]
+    assert old_decay["params"][0] is linear and old_decay["weight_decay"] == 0.05
+    assert all(a is b for a, b in zip(old_plain["params"], [bias, norm, embedding], strict=True))
+    assert old_plain["weight_decay"] == 0 and old_plain["lr"] is old_lr
+    added = optimizer.param_groups[-1]
+    assert added["params"] == [fp] and added["weight_decay"] == 0.1
+    assert added["lr"] is not old_lr and added["base_lr"] == 0.02 and added["betas"] == (0.8, 0.9)
+    for key in old_plain.keys() - {"params", "weight_decay", "lr"}:
+        assert added[key] == old_plain[key]
+    assert sum(len(g["params"]) for g in optimizer.param_groups) == 5
+
+
+def test_zero_override_preserves_optimizer_groups_identity_and_state_layout():
+    fp, bias = [torch.nn.Parameter(torch.empty(2, device="meta")) for _ in range(2)]
+    optimizer = torch.optim.AdamW([{"params": [fp, bias], "weight_decay": 0.0}])
+    groups, group, params = (
+        optimizer.param_groups,
+        optimizer.param_groups[0],
+        optimizer.param_groups[0]["params"],
+    )
+    before = optimizer.state_dict()
+    override_fingerprint_decay(optimizer, fp, 0.0)
+    assert optimizer.param_groups is groups and groups[0] is group and group["params"] is params
+    assert optimizer.state_dict() == before
+
+
+def test_singleton_override_needs_no_extra_group_and_missing_parameter_is_rejected():
+    fp, other = [torch.nn.Parameter(torch.empty(2, device="meta")) for _ in range(2)]
+    optimizer = torch.optim.AdamW([{"params": [fp], "weight_decay": 0.0}])
+    override_fingerprint_decay(optimizer, fp, 0.2)
+    assert len(optimizer.param_groups) == 1 and optimizer.param_groups[0]["weight_decay"] == 0.2
+    with pytest.raises(ValueError, match="exactly one"):
+        override_fingerprint_decay(optimizer, other, 0.2)
+
+
+@pytest.mark.parametrize("graph", [False, True])
+def test_default_factory_delegates_legacy_groups_and_keeps_raw_table_out_of_muon(monkeypatch, graph):
+    # Construction on meta inspects policy and state only; no neural CPU execution.
+    with torch.device("meta"):
+        model = InverseModel(InverseConfig(mol_tower="graph" if graph else "fp"))
+    encoder = fingerprint_encoder(model)
+    state_keys = tuple(model.state_dict())
+    hidden = hidden_matrices(model)
+    assert all(p is not encoder.fp_weight for p in hidden)
+    cfg = InverseTrainConfig(model=model.cfg)
+    sentinel = [object(), object()]
+    seen = []
+
+    def legacy_factory(m, h, c):
+        seen.append((m, h, c))
+        return sentinel
+
+    monkeypatch.setattr("casmi.inverse.regularization.make_optimizers", legacy_factory)
+    rng = torch.get_rng_state()
+    assert make_inverse_optimizers(model, cfg) is sentinel
+    assert seen[0][0] is model and seen[0][2] is cfg
+    assert all(a is b for a, b in zip(seen[0][1], hidden, strict=True))
+    assert encoder.fp_bit_dropout == 0.0 and tuple(model.state_dict()) == state_keys
+    assert torch.equal(rng, torch.get_rng_state())
+    assert "fp_bit_dropout" not in asdict(model.cfg)
+
+
+def test_legacy_config_only_fills_known_zero_defaults_and_retains_ws9_fields():
+    cfg = asdict(InverseTrainConfig(iso_infonce_weight=1.0, csls_alpha=1.0, csls_topk=32, sigreg_weight=0.05))
+    legacy = {k: v for k, v in cfg.items() if k not in {"fp_weight_decay", "fp_bit_dropout"}}
+    assert canonical_objective_config(legacy) == cfg
+    changed = dict(legacy, fp_weight_decay=0.1)
+    assert canonical_objective_config(changed) != cfg
+    assert canonical_objective_config(dict(legacy, unknown_legacy_field=9))["unknown_legacy_field"] == 9
+
+
+@pytest.mark.parametrize(
+    "name,value",
+    [
+        ("fp_weight_decay", -1),
+        ("fp_weight_decay", float("inf")),
+        ("fp_weight_decay", True),
+        ("fp_bit_dropout", -0.1),
+        ("fp_bit_dropout", 1.0),
+        ("fp_bit_dropout", float("nan")),
+    ],
+)
+def test_invalid_fingerprint_recipe_is_rejected_before_neural_execution(name, value):
+    cfg = InverseTrainConfig()
+    setattr(cfg, name, value)
+    with pytest.raises(ValueError, match=name):
+        validate_objective_config(cfg)
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(
+    os.environ.get("CASMI_WS8_CUDA_TESTS") != "1", reason="root must admit a queued CUDA lease explicitly"
+)
+@pytest.mark.parametrize("graph_tower", [False, True])
+def test_compiled_bf16_train_eval_and_captured_sparse_dropout_with_fp_adamw(graph_tower):
+    from casmi.cuda_graph import StaticBatch
+    from casmi.inverse.data import InverseShape
+    from casmi.training import make_optimizers, set_lr_scale
+
+    assert torch.cuda.is_available()
+    shape = InverseShape(
+        spectra=3,
+        rows=3,
+        row_len=8,
+        peaks=2,
+        mols=10,
+        entries=1024,
+        ce_values=1,
+        graph_rows=3 if graph_tower else 0,
+        graph_row_len=24,
+    )
+    buf = np.zeros(shape.layout()[1], np.uint8)
+    views = shape.views(buf)
+    views["fp_row"][:] = 9
+    views["mol_valid"][:9] = True
+    views["fp_idx"][: 9 * 96] = np.tile(np.arange(96), 9)
+    views["fp_val"][: 9 * 96] = 3
+    views["fp_row"][: 9 * 96] = np.repeat(np.arange(9), 96)
+    if graph_tower:
+        from casmi.inverse.data import pack_first_fit
+        from casmi.molgraph import GraphStore, encode, pack_graphs, reset_graphs
+
+        records = [encode(s) for s in ["CO", "CC", "CN", "CCO", "CCC", "CCN", "CCCO", "CCCC", "CCCN"]]
+        graphs = GraphStore(
+            np.concatenate(records), np.r_[0, np.cumsum([len(x) for x in records])].astype(np.int64)
+        )
+        reset_graphs(views, 9)
+        assert pack_graphs(graphs, np.arange(9), np.arange(9), views, pack_first_fit).all()
+    with torch.device("cuda"):
+        model = InverseModel(
+            InverseConfig(
+                d_model=32,
+                n_layers=1,
+                n_heads=4,
+                d_embed=16,
+                mol_hidden=64,
+                dropout=0.0,
+                lib_dropout=0.0,
+                mol_tower="graph" if graph_tower else "fp",
+                graph_d=16,
+                graph_layers=1,
+                graph_heads=4,
+            )
+        )
+    keys = tuple(model.state_dict())
+    encoder = fingerprint_encoder(model)
+    zero = InverseTrainConfig(model=model.cfg)
+    legacy_opts = make_optimizers(model, hidden_matrices(model), zero)
+    rng = torch.cuda.get_rng_state()
+    zero_opts = make_inverse_optimizers(model, zero)
+    assert torch.equal(rng, torch.cuda.get_rng_state())
+    for old, new in zip(legacy_opts, zero_opts, strict=True):
+        old_state = old.state_dict()
+        new.load_state_dict(old_state)  # the old optimizer state needs no group migration
+        for left, right in zip(old_state["param_groups"], new.state_dict()["param_groups"], strict=True):
+            assert left.keys() == right.keys()
+            for key in left:
+                if isinstance(left[key], torch.Tensor):
+                    assert torch.equal(left[key], right[key])
+                else:
+                    assert left[key] == right[key]
+    static = StaticBatch(shape, torch.device("cuda"))
+    static.load(torch.from_numpy(buf).cuda())
+    forward = torch.compile(model.molecules, dynamic=False, fullgraph=True)
+    with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+        legacy = forward(static.views)[0].clone()
+        rng = torch.cuda.get_rng_state()
+        same = forward(static.views)[0]
+    assert torch.equal(legacy, same) and torch.equal(rng, torch.cuda.get_rng_state())
+    cfg = InverseTrainConfig(model=model.cfg, fp_weight_decay=0.1, fp_bit_dropout=0.5)
+    opts = make_inverse_optimizers(model, cfg)
+    assert tuple(model.state_dict()) == keys
+    assert all(p is not encoder.fp_weight for g in opts[0].param_groups for p in g["params"])
+    fp_group = next(g for g in opts[1].param_groups if any(p is encoder.fp_weight for p in g["params"]))
+    assert len(fp_group["params"]) == 1 and fp_group["weight_decay"] == 0.1
+    # A zero gradient isolates the actual decoupled AdamW decay; no statistical efficacy claim.
+    before = encoder.fp_weight.detach().clone()
+    encoder.fp_weight.grad = torch.zeros_like(encoder.fp_weight)
+    opts[1].step()
+    torch.testing.assert_close(
+        encoder.fp_weight, before * (1 - cfg.lr * cfg.fp_weight_decay), atol=1e-7, rtol=1e-6
+    )
+    state = opts[1].state_dict()
+    replacement = make_inverse_optimizers(model, cfg)[1]
+    replacement.load_state_dict(state)
+    assert len(replacement.param_groups) == len(opts[1].param_groups)
+    torch.testing.assert_close(
+        replacement.state[encoder.fp_weight]["exp_avg"], opts[1].state[encoder.fp_weight]["exp_avg"]
+    )
+    set_lr_scale(opts, 0.0)
+    model.eval()
+    with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+        first = forward(static.views)[0].clone()
+        rng = torch.cuda.get_rng_state()
+        second = forward(static.views)[0]
+    assert torch.equal(first, second) and torch.equal(rng, torch.cuda.get_rng_state())
+    model.train()
+    target = torch.randn(9, 16, device="cuda")
+
+    def step():
+        for opt in opts:
+            opt.zero_grad(set_to_none=False)
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            output = forward(static.views)[0]
+            loss = (output[:9].float() * target).sum()
+        loss.backward()
+        for opt in opts:
+            opt.step()
+        return loss
+
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        for _ in range(3):
+            step()
+    torch.cuda.current_stream().wait_stream(stream)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        loss = step()
+    losses = []
+    for _ in range(4):
+        graph.replay()
+        losses.append(loss.item())
+    assert all(np.isfinite(losses)) and len(set(losses)) > 1
+    assert encoder.fp_weight.grad.isfinite().all()

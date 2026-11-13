@@ -38,7 +38,8 @@ def peak_descriptors(mz, intensity, precursor_mz, tol_ppm, tol_abs):
 
 
 def gate_free_density(out, batch, model):
-    """Density relative to uniform, excluding the candidate's learned noise gate."""
+    """Density relative to uniform, excluding the learned noise gate (per spectrum, or a per-peak gate,
+    whose `log_item` is already gate-free)."""
     from casmi.forward.model import scatter_lse
     peak_spec = batch['peak_spec'].long()
     e_peak = batch['e_peak'].long()
@@ -48,9 +49,12 @@ def gate_free_density(out, batch, model):
     dmz = batch['e_dmz'] - model.offset_ppm[dom, mode] * mz * 1e-6
     var = (model.log_sigma_ppm[dom].exp() * mz * 1e-6).square() + model.log_sigma_abs.exp().square()
     gaussian = -.5 * dmz.square() / var - .5 * torch.log(2 * torch.pi * var)
-    # log_noise = log(sigmoid(t)); expm1 is stable over the bounded gate.
-    gate = torch.log(-torch.expm1(out['log_noise']))
-    log_dist = out['log_item'] - gate[batch['row_spec'].long(), None]
+    if 'peak_log_noise' in out:
+        log_dist = out['log_item']
+    else:
+        # log_noise = log(sigmoid(t)); expm1 is stable over the bounded gate.
+        gate = torch.log(-torch.expm1(out['log_noise']))
+        log_dist = out['log_item'] - gate[batch['row_spec'].long(), None]
     edge = log_dist.reshape(-1)[batch['e_item'].long()] + gaussian
     return scatter_lse(edge, e_peak, len(peak_spec)) + batch['log_range'][peak_spec]
 
@@ -136,7 +140,8 @@ def verify_candidate_cache(path):
 
 def prepared_plan(args, cfg):
     """Full original shortlist and prepared fragments; no hidden cache build in a GPU lease."""
-    from casmi.forward.data import BatchShape, Collator, item_costs
+    from casmi.forward.data import item_costs
+    from casmi.forward.train import fit_batch_shape, make_collator
     from casmi.molstore import MolStore
     from casmi.queries import read_queries
     from casmi.spectra import SpectrumStore
@@ -174,8 +179,11 @@ def prepared_plan(args, cfg):
             bases.append(per_spec[start:end])
             spectrum_positions.append(acquisition_offsets[i] + np.arange(start, end))
     costs = item_costs(store, lengths, [(m, s) for _, m, s in units], cfg.max_peaks)
-    shape = BatchShape.fit(costs, cfg.pair_budget, cfg.shape_quantile, cfg.row_len, cfg.chunk_len, cfg.edges_per_peak)
-    collator = Collator(spectra, shape, max_peaks=cfg.max_peaks, intensity_power=cfg.intensity_power)
+    if cfg.architecture == 'rag':
+        raise ValueError('transfer export does not bind retrieval neighbours for its spectra')
+    # The recipe's shape and collator: per-peak noise models need the spectrum peak features.
+    shape = fit_batch_shape(costs, cfg, cfg.pair_budget)
+    collator = make_collator(spectra, shape, cfg)
     return dict(candidates=candidates, spectra=spectra, queries=queries, store=store, ok=ok, items=items,
                 counts=counts, offsets=offsets, acquisition_counts=acquisition_counts,
                 acquisition_offsets=acquisition_offsets, units=units, bases=bases,
