@@ -86,6 +86,10 @@ class Muon(torch.optim.Optimizer):
     the first weight of each shape. The step is scaled by sqrt(max(1, out / in)) as in torch.optim.Muon
     and modded-nanogpt. `weight_decay` is decoupled and scaled by the scheduled lr (as in AdamW); for
     NorMuon it is cautious.
+
+    A shape's stack is the group's weights of that shape that have a gradient. Its membership must not change
+    between steps: the state rows belong to positions in the stack, so a weight without a gradient on one step
+    (a head its loss skips) would shift every later weight onto another's momentum. `step` raises if it changes.
     """
 
     def __init__(self, params, lr: float = 0.02, momentum: float = 0.95, weight_decay: float = 0.0,
@@ -96,6 +100,7 @@ class Muon(torch.optim.Optimizer):
                 if p.ndim != 2:
                     raise ValueError(f"Muon takes 2-D weights, got shape {tuple(p.shape)}")
             group["lr"] = torch.tensor(float(group["lr"]), device=group["params"][0].device)
+        self._stacks: dict[tuple[int, torch.Size], tuple[int, ...]] = {}
 
     @torch.no_grad()
     def step(self, closure=None):
@@ -109,6 +114,10 @@ class Muon(torch.optim.Optimizer):
                 if p.grad is not None:
                     by_shape.setdefault(p.shape, []).append(p)
             for shape, ps in by_shape.items():
+                members = tuple(id(p) for p in ps)
+                if self._stacks.setdefault((id(group), shape), members) != members:
+                    raise RuntimeError(f"Muon: the {tuple(shape)} stack's weights changed between steps (a weight "
+                                       "without a gradient); give such weights their own optimiser")
                 state = self.state[ps[0]]
                 if not state:
                     state["momentum_buffer"] = torch.zeros(len(ps), *shape, device=ps[0].device, dtype=ps[0].dtype)

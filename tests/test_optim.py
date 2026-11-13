@@ -80,3 +80,16 @@ def test_normuon_step_matches_reference(shape):
     assert torch.allclose(w.detach()[clear], expected[clear], atol=1e-3)
     # Coordinates whose update grows the weight are not decayed.
     assert 0.2 < mask.float().mean() < 0.8
+
+
+@cuda
+def test_muon_refuses_a_stack_whose_weights_change():
+    """Two same-shape weights share a stack and its state rows; a step where one has no gradient would move the
+    other onto its momentum row, so it raises (a head its loss skips needs its own optimiser)."""
+    a, b = (torch.nn.Parameter(torch.randn(16, 16, device="cuda")) for _ in range(2))
+    opt = Muon([a, b], lr=0.02)
+    a.grad, b.grad = torch.randn_like(a), torch.randn_like(b)
+    opt.step()
+    a.grad, b.grad = None, torch.randn_like(b)
+    with pytest.raises(RuntimeError, match="changed between steps"):
+        opt.step()

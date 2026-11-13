@@ -383,11 +383,15 @@ class RaggedShape:
         unlimited = np.full(len(COSTS), np.iinfo(np.int64).max // 4)
         unlimited[COSTS.index("pairs")] = pair_budget
         _, totals = costs.pack(unlimited)
-        full = totals[:-1] if len(totals) > 1 else totals  # the last batch is partial
         single = np.r_[costs.mol.max(0), costs.spec.max(0), costs.inst.max(0)]
-        caps = np.maximum(np.ceil(np.quantile(full, quantile, axis=0)), single).astype(np.int64)
-        caps[COSTS.index("pairs")] = max(pair_budget, int(single[COSTS.index("pairs")]))
-        c = dict(zip(COSTS, caps.tolist(), strict=True))
+        caps = fit_caps(totals, single, COSTS.index("pairs"), pair_budget, quantile)
+        return cls.from_caps(dict(zip(COSTS, caps.tolist(), strict=True)), row_len, chunk_len, peak_feats)
+
+    @classmethod
+    def from_caps(cls, c: dict[str, int], row_len: int, chunk_len: int, peak_feats: int = 0, **extra) -> RaggedShape:
+        """The shape holding batches whose `COSTS` totals are at most `c`: token rows and fragment chunks with a row
+        of slack for first-fit placement and per-row chunk padding, every count rounded up to 64, one more
+        instance, item row, pair and peak for the inert dummy. `extra`: a subclass's own fields."""
         up = lambda x: -(-int(max(x, 1)) // 64) * 64  # noqa: E731
         rows = -(-c["tokens"] // row_len) + 1
         chunks = -(-c["frags"] // chunk_len) + rows
@@ -395,7 +399,17 @@ class RaggedShape:
                    atoms=rows * row_len, bonds=up(c["bonds"]), formulas=up(c["formulas"]), frags=up(c["frags"]),
                    codes=up(c["codes"]), uspectra=up(c["uspectra"]), upeaks=up(c["upeaks"]), spectra=up(c["spectra"] + 1),
                    item_rows=up(c["item_rows"] + 1), pairs=up(c["pairs"] + 1), peaks=up(c["peaks"] + 1),
-                   edges=up(c["edges"]), peak_feats=peak_feats)
+                   edges=up(c["edges"]), peak_feats=peak_feats, **extra)
+
+
+def fit_caps(totals: np.ndarray, single: np.ndarray, budget_dim: int, budget: int, quantile: float) -> np.ndarray:
+    """Capacities from the totals of batches packed under `budget` in dimension `budget_dim` alone: each other
+    dimension at its `quantile` over the full batches (the last is partial), and at least `single`, the largest
+    one item; the budget dimension at the budget (or the largest item, if larger)."""
+    full = totals[:-1] if len(totals) > 1 else totals
+    caps = np.maximum(np.ceil(np.quantile(full, quantile, axis=0)), single).astype(np.int64)
+    caps[budget_dim] = max(budget, int(single[budget_dim]))
+    return caps
 
 
 @njit(cache=True)
