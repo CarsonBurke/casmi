@@ -2,7 +2,7 @@
 
 Queries come from the eval splits (or the test set). The query mass is the median neutral mass
 implied by its spectra's precursor m/z and adducts. Candidates from PubChem ∪ COCONUT ∪ LOTUS and
-the training library are rows keyed by standard InChIKey14. The competition's metric key (the
+the reference library (`casmi.data.library`) are rows keyed by standard InChIKey14. The competition's metric key (the
 InChIKey14 of the RDKit tautomer-canonical form) is expensive, so it is computed only where needed:
 to label the truth (rows at the true mass) and, later, to merge tautomers within a ranked shortlist.
 
@@ -24,6 +24,8 @@ from rdkit.Chem import rdMolHash
 
 from casmi.cache import CACHE, cached_values
 from casmi.chem import metric_key, parse_adduct, parse_formula
+from casmi.data.library import reference_structures
+from casmi.exclusions import Exclusions
 from casmi.queries import read_queries
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -169,22 +171,28 @@ def label_truth(rows: pl.DataFrame, truth: pl.DataFrame, workers: int) -> pl.Ser
 
 
 def library_structures(exclude_mols: np.ndarray | None = None) -> pl.DataFrame:
-    """Training-library structures (lib_mol_id, smiles, formula, mono, train_ik14s), minus `exclude_mols`."""
-    structures = pl.read_parquet(ROOT / "data/corpus/structures.parquet",
-                                 columns=["mol_id", "smiles", "formula", "mass", "train_ik14s"])
+    """Reference-library structures (`casmi.data.library`: lib_mol_id, smiles, formula, mono, train_ik14s), minus
+    `exclude_mols`."""
+    structures = reference_structures(["mol_id", "smiles", "formula", "mass", "train_ik14s"])
     if exclude_mols is not None:
         structures = structures.filter(~pl.col("mol_id").is_in(exclude_mols.tolist()))
     return structures.select("smiles", "formula", pl.col("mass").alias("mono"), pl.col("mol_id").alias("lib_mol_id"),
                              "train_ik14s")
 
 
-def build_candidates(masses: pl.DataFrame, library: pl.DataFrame, ppm: float, threads: int = 16) -> pl.DataFrame:
+def build_candidates(masses: pl.DataFrame, library: pl.DataFrame, ppm: float, threads: int = 16,
+                     exclusions: Exclusions | None = None) -> pl.DataFrame:
     """Every DB and library structure within `ppm` of each query mass, one row per (qid, ik14).
 
     Rows are keyed by standard InChIKey14 (unique in the DB). A library structure attaches to every DB
-    row sharing one of its ik14s; one with no DB row becomes its own row.
+    row sharing one of its ik14s; one with no DB row becomes its own row. With `exclusions`, a query sees
+    neither its withheld library structures nor any record of its absent structures (`casmi.exclusions`).
     """
     db, lib = retrieve(masses, ppm, library.drop("train_ik14s"), threads)
+    if exclusions is not None:
+        lib = exclusions.library(lib)
+        db = db.filter(~exclusions.absent_rows(db, threads))
+        lib = lib.filter(~exclusions.absent_rows(lib, threads))
     lib = lib.join(library.select("lib_mol_id", "train_ik14s"), on="lib_mol_id").explode("train_ik14s").rename(
         {"train_ik14s": "ik14"}).unique(["qid", "ik14"], keep="first")
     cands = db.drop("cid").join(lib.select("qid", "ik14", "lib_mol_id"), on=["qid", "ik14"], how="left")

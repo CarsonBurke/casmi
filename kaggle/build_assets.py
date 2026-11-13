@@ -15,15 +15,26 @@ inverse checkpoint with the ranker trained on its scores (`casmi.rank --model-ou
 (data/kaggle/SLUG). When attached, the kernel runs its source instead of the assets', and its models
 instead of the assets' models; code and model changes need no new 6 GB assets version. `--data` adds
 repository-relative data files, which replace the assets' copies (e.g. a database with a new column).
+Releases declare the data files their source reads at test time (`REQUIRED`, as `requires`). An overlay is staged
+against the base assets it runs on (`--base`), and staging refuses one whose files neither holds; the kernel refuses
+the same at admission, before any run. Source that serves the reference library (`casmi.data.library`) thus needs
+assets staged with it (`DATA`) or an overlay that adds it (`--data data/library/structures.parquet
+data/library/spectra_store`).
 
 An ensemble's further inverse models are given as `name=path` and staged as `inverse_<name>.pt`, where
 `casmi.submit` finds them (their ranker was trained on `casmi.rank --scores name=...` tables).
 
-`--forward` and `--ranker-s2` (together) stage the forward checkpoint and the stage-2 boosters trained on
-its scores over `--ranker`'s shortlist (`casmi.rank --rerank`); `casmi.submit` runs stage 2 when they exist.
+`--forward` and `--ranker-s2` (together) stage the forward checkpoint and the stage-2 artifact trained on
+its scores over `--ranker`'s shortlist. Declare `--stage2-backend poe` for a production PoE artifact;
+`lightgbm` retains the benchmark/legacy booster backend. The release declares this choice explicitly.
+PoE artifacts using `fwd_readout` require `--readout` (the saved five-head checkpoint); `env_ratio`,
+`env_np`, `env_np_min` or `env_seen` require `--envprior` (the fitted environment-count NPZ). These are snapshotted
+and declared as feature-producer assets, never replaced with constant features.
+`--ranker-guided` optionally stages the deployed-W1 guided Stage-1 LightGBM ensemble under the same
+completion/fold-count checks as the base Stage-1 ranker, with explicit `--guided-k 20 --guided-refs 5`.
 
-    uv run python kaggle/build_assets.py --overlay casmi-overlay-s2 --inverse runs/inverse/v3_frag/best.pt \
-        --ranker data/models/ranker_v3_frag_hn_nosid --forward runs/forward/v2/best.pt \
+    uv run python kaggle/build_assets.py --overlay casmi-overlay-s2 --base data/kaggle/assets \
+        --inverse runs/inverse/v3_frag/best.pt --ranker data/models/ranker_v3_frag_hn_nosid --forward runs/forward/v2/best.pt \
         --ranker-s2 data/models/ranker_v3_frag_s2 --legacy-folds 5
 
 Managed rankers require their completed content manifest. Older unreceipted fold directories require
@@ -31,9 +42,9 @@ Managed rankers require their completed content manifest. Older unreceipted fold
 Staging writes a content manifest, preserves the prior staged directory, and never hard-links live inputs.
 The current kernel requires these manifests for both base assets and overlays.
 
-    uv run python kaggle/build_assets.py --overlay casmi-overlay-np-prior --mode np-prior
-    uv run python kaggle/build_assets.py --overlay casmi-overlay-x --inverse runs/inverse/a/best.pt \
-        b=runs/inverse/b/best.pt --ranker data/models/ranker_x --data data/db/structures.parquet
+    uv run python kaggle/build_assets.py --overlay casmi-overlay-np-prior --base data/kaggle/assets --mode np-prior
+    uv run python kaggle/build_assets.py --overlay casmi-overlay-x --base data/kaggle/assets \
+        --inverse runs/inverse/a/best.pt b=runs/inverse/b/best.pt --ranker data/models/ranker_x --data data/db/structures.parquet
 """
 
 from __future__ import annotations
@@ -48,6 +59,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 from casmi.cache import locked
+from casmi.data import curated as curated_db
+from casmi.data.library import STORE_FILES
 from casmi.ranker_artifact import CONTRACT, MANIFEST, load_boosters
 from casmi.receipt import file_digest
 from casmi.submit import inverse_models
@@ -56,10 +69,20 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "data/kaggle/assets"
 WHEELS = ("polars==1.44.2", "polars-runtime-32==1.44.2", "duckdb==1.5.6", "rdkit==2026.3.3", "ms-entropy==1.5.2",
           "lightgbm==4.7.0")
-DATA = ("data/db/structures.parquet", "data/corpus/structures.parquet", "data/corpus/spectra_store")
+# The reference library (`casmi.data.library`: the corpus plus MassBank spectra it lacks) replaces the corpus it starts
+# with; test conversion still reads the training store's adduct vocabulary (`casmi.data.test_set`).
+DATA = ("data/db/structures.parquet", "data/library/structures.parquet", "data/library/spectra_store",
+        "data/corpus/spectra_store/adducts.txt")
+# The files of `DATA` the source reads at test time: a release's assets and overlay together must hold every one.
+REQUIRED = ("data/db/structures.parquet", "data/library/structures.parquet",
+            *(f"data/library/spectra_store/{name}" for name in STORE_FILES), "data/corpus/spectra_store/adducts.txt")
 MODELS = {"inverse": "data/models/inverse.pt", "ranker": "data/models/ranker",
-          "forward": "data/models/forward.pt", "ranker_s2": "data/models/ranker_s2"}
+          "ranker_guided": "data/models/ranker_guided",
+          "forward": "data/models/forward.pt", "ranker_s2": "data/models/ranker_s2",
+          "readout": "data/models/readout.pt", "envprior": "data/models/envprior.npz",
+          "curated": "data/db/curated_flags.parquet", "prior_shift": "data/models/prior_shift.json"}
 RELEASE = "casmi-release.json"
+POE_MANIFEST = "poe_artifact.json"
 
 
 def _identity(path: Path) -> tuple[int, ...]:
@@ -120,6 +143,44 @@ def validate_ranker(path: Path, legacy_folds: int | None) -> dict:
             "producer_provenance": "recorded" if managed else "unavailable; explicit fold count only"}
 
 
+def validate_stage2(path: Path, backend: str, legacy_folds: int | None,
+                    runtime_source: Path | None = None, readout: Path | None = None,
+                    envprior: Path | None = None, curated: Path | None = None) -> dict:
+    if backend == "lightgbm":
+        return validate_ranker(path, legacy_folds)
+    if backend != "poe":
+        raise ValueError(f"unknown stage-2 backend: {backend}")
+    from casmi.poe import load_ranker
+
+    load_ranker(path)  # Schema/parameters/provenance validation only; no inference or data loading.
+    manifest = path / POE_MANIFEST if path.is_dir() else path
+    metadata = json.loads(manifest.read_text())
+    schema = metadata.get("raw_schema", {})
+    required = {"readout": "fwd_readout" in schema,
+                "envprior": bool({"env_ratio", "env_np", "env_np_min", "env_seen"} & set(schema)),
+                "curated": bool(curated_db.COLUMNS & set(schema))}
+    for name, supplied in (("readout", readout), ("envprior", envprior), ("curated", curated)):
+        if required[name] and (supplied is None or not supplied.is_file()):
+            source = "the curated membership table" if name == "curated" else f"--{name}"
+            raise ValueError(f"PoE raw_schema requires {source} with its feature-producer artifact")
+    if runtime_source is not None and metadata["runtime_source_sha256"] != file_digest(runtime_source)["sha256"]:
+        raise ValueError("PoE artifact does not match the staged runtime source")
+    return {"folds": metadata["model_count"], "kind": "poe", "manifest": POE_MANIFEST,
+            "aggregation": metadata["aggregation"], "runtime_source_sha256": metadata["runtime_source_sha256"],
+            "required_assets": [name for name, needed in required.items() if needed]}
+
+
+def stage2_header(out: Path, backend: str, enabled: bool) -> dict | None:
+    if not enabled:
+        return None
+    manifest = POE_MANIFEST if backend == "poe" else MANIFEST
+    relative = f'{MODELS["ranker_s2"]}/{manifest}'
+    return {"backend": backend, "artifact": MODELS["ranker_s2"],
+            "manifest": relative if (out / relative).is_file() else None,
+            "assets": {name: MODELS[name] for name in ("readout", "envprior", "curated", "prior_shift")
+                       if (out / MODELS[name]).is_file()}}
+
+
 def inverse_path(name: str | None) -> str:
     if name is not None and (not name or "/" in name or "\\" in name or name in {".", ".."}):
         raise ValueError("inverse ensemble names must be nonempty labels without path separators")
@@ -127,19 +188,52 @@ def inverse_path(name: str | None) -> str:
 
 
 def snapshot_models(out: Path, inverse: dict[str | None, Path], ranker: Path, forward: Path | None,
-                ranker_s2: Path | None, legacy_folds: int | None = None) -> dict:
+                ranker_s2: Path | None, legacy_folds: int | None = None, stage2_backend: str = "lightgbm",
+                readout: Path | None = None, envprior: Path | None = None, ranker_guided: Path | None = None,
+                prior_shift: Path | None = None) -> dict:
     validation = {"stage1": validate_ranker(ranker, legacy_folds)}
+    if ranker_guided is not None:
+        validation["stage1_guided"] = validate_ranker(ranker_guided, legacy_folds)
+    curated = None
     if forward is not None:
-        validation["stage2"] = validate_ranker(ranker_s2, legacy_folds)
+        validation["stage2"] = validate_stage2(ranker_s2, stage2_backend, legacy_folds, readout=readout,
+                                               envprior=envprior, curated=curated_db.TABLE)
+        # The curated table is a fixed data producer, staged only when the artifact consumes it.
+        curated = curated_db.TABLE if "curated" in validation["stage2"].get("required_assets", ()) else None
+        if prior_shift is not None:
+            from casmi.prior_shift import PriorShift
+
+            PriorShift.load(prior_shift)  # format and calibration validation only
+            validation["prior_shift"] = file_digest(prior_shift)
+    elif prior_shift is not None:
+        raise ValueError("a prior-shift artifact adapts Stage 2 and requires it")
     for name, ckpt in inverse.items():
         snapshot(ckpt, out / inverse_path(name))
     snapshot(ranker, out / MODELS["ranker"])
     # Recheck copied artifacts, closing validation-to-copy mutation races.
     validate_ranker(out / MODELS["ranker"], legacy_folds)
+    if ranker_guided is not None:
+        snapshot(ranker_guided, out / MODELS["ranker_guided"])
+        validate_ranker(out / MODELS["ranker_guided"], legacy_folds)
     if forward is not None:
         snapshot(forward, out / MODELS["forward"])
-        snapshot(ranker_s2, out / MODELS["ranker_s2"])
-        validate_ranker(out / MODELS["ranker_s2"], legacy_folds)
+        for name, source in (("readout", readout), ("envprior", envprior), ("curated", curated),
+                             ("prior_shift", prior_shift)):
+            if source is not None:
+                snapshot(source, out / MODELS[name])
+        target = out / MODELS["ranker_s2"]
+        snapshot(ranker_s2, target / POE_MANIFEST if stage2_backend == "poe" and ranker_s2.is_file() else target)
+        validate_stage2(target, stage2_backend, legacy_folds,
+                        out / "src/casmi/poe.py" if stage2_backend == "poe" else None,
+                        out / MODELS["readout"] if readout is not None else None,
+                        out / MODELS["envprior"] if envprior is not None else None,
+                        out / MODELS["curated"] if curated is not None else None)
+        if prior_shift is not None:
+            from casmi.prior_shift import PriorShift
+
+            PriorShift.load(out / MODELS["prior_shift"])
+            if file_digest(out / MODELS["prior_shift"]) != validation["prior_shift"]:
+                raise ValueError("prior-shift artifact changed while it was staged")
     return validation
 
 
@@ -198,8 +292,25 @@ def publish(out: Path, build: Callable[[Path], None]) -> None:
     print(f"staged {out}", flush=True)
 
 
+def require_data(roots: list[Path]) -> None:
+    """Refuse a release whose bundles (`roots`) together lack a file its source reads (`REQUIRED`), or one of
+    which holds only part of the reference library (structures and store come from one build)."""
+    missing = [rel for rel in REQUIRED if not any((root / rel).is_file() for root in roots)]
+    if missing:
+        raise ValueError(f"the release source reads data that neither its assets nor its overlay holds: {missing}")
+    library = [rel for rel in REQUIRED if rel.startswith("data/library/")]
+    for root in roots:
+        held = [rel for rel in library if (root / rel).is_file()]
+        if held and len(held) < len(library):
+            raise ValueError(f"{root} holds part of the reference library ({held}); stage all of data/library")
+
+
 def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Path | None, forward: Path | None,
-                  ranker_s2: Path | None, mode: str, data: list[str], legacy_folds: int | None = None) -> None:
+                  ranker_s2: Path | None, mode: str, data: list[str], base: Path, legacy_folds: int | None = None,
+                  stage2_backend: str = "lightgbm", readout: Path | None = None, envprior: Path | None = None,
+                  ranker_guided: Path | None = None, guided_k: int = 20, guided_refs: int = 5,
+                  prior_shift: Path | None = None) -> None:
+    """Stage overlay `slug` for the staged base assets `base`."""
     if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
         raise ValueError("overlay slug must be a single dataset name other than assets")
     for rel in data:
@@ -207,16 +318,23 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
         if (path.is_absolute() or ".." in path.parts or len(path.parts) < 2 or path.parts[0] != "data"
                 or path.parts[1] in {"models", "kaggle"}):
             raise ValueError(f"overlay data must be repository-relative data paths outside models and kaggle: {rel}")
+    if not (base / "casmi-assets.json").is_file() or not (base / RELEASE).is_file():
+        raise ValueError(f"{base} is not staged base assets")
 
     def build(out: Path) -> None:
         copy_source(out)
-        validation = snapshot_models(out, inverse, ranker, forward, ranker_s2, legacy_folds) if inverse else {}
+        validation = snapshot_models(out, inverse, ranker, forward, ranker_s2, legacy_folds, stage2_backend,
+                                     readout, envprior, ranker_guided, prior_shift) if inverse else {}
         for rel in data:
             snapshot(ROOT / rel, out / rel)
+        require_data([base, out])
         _write_json(out / "casmi-overlay.json",
                     {"inverse": {str(k): str(v) for k, v in (inverse or {}).items()}, "ranker": str(ranker),
                      "forward": str(forward), "ranker_s2": str(ranker_s2), "mode": mode, "data": data,
-                     "ranker_validation": validation})
+                     "requires": list(REQUIRED),
+                     "ranker_validation": validation, "stage2": stage2_header(out, stage2_backend, forward is not None),
+                     "stage1_guided": MODELS["ranker_guided"] if ranker_guided is not None else None,
+                     "guided_k": guided_k, "guided_refs": guided_refs})
         _write_json(out / "dataset-metadata.json",
                     {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
 
@@ -227,12 +345,22 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--inverse", nargs="+", help="primary path and optional name=path checkpoints")
     ap.add_argument("--ranker", type=Path)
+    ap.add_argument("--ranker-guided", type=Path, help="optional deployed-W1 guided Stage-1 LightGBM ensemble")
+    ap.add_argument("--guided-k", type=int, default=20)
+    ap.add_argument("--guided-refs", type=int, default=5)
     ap.add_argument("--forward", type=Path)
     ap.add_argument("--ranker-s2", type=Path)
+    ap.add_argument("--stage2-backend", choices=["poe", "lightgbm"], default="lightgbm",
+                    help="explicit stage-2 artifact backend; lightgbm retains the legacy benchmark")
+    ap.add_argument("--readout", type=Path, help="fixed five-head forward readout checkpoint, required by fwd_readout")
+    ap.add_argument("--envprior", type=Path, help="environment-prior counts NPZ required by env_* evidence")
+    ap.add_argument("--prior-shift", type=Path,
+                    help="casmi.prior_shift artifact calibrated on this Stage 2's held-out scores (test-time adaptation)")
     ap.add_argument("--legacy-folds", type=int, help="explicit fold count from an unmanaged ranker's recipe; not provenance")
     ap.add_argument("--overlay", metavar="SLUG")
     ap.add_argument("--mode", default="ranker", choices=["ranker", "prior", "np-prior", "np-last"])
     ap.add_argument("--data", nargs="*", default=[])
+    ap.add_argument("--base", type=Path, help="the staged base assets an overlay runs on (required with --overlay)")
     args = ap.parse_args()
     try:
         inverse = None if args.inverse is None else inverse_models(args.inverse)
@@ -242,21 +370,34 @@ def main() -> None:
         ap.error("one inverse model must be primary (given without a name)")
     if (inverse is None) != (args.ranker is None):
         ap.error("--inverse and --ranker go together")
+    if args.ranker_guided is not None and (args.ranker is None or args.guided_k < 1 or args.guided_refs < 1):
+        ap.error("--ranker-guided requires a stage-1 ranker and positive --guided-k/--guided-refs")
     if (args.forward is None) != (args.ranker_s2 is None):
         ap.error("--forward and --ranker-s2 go together")
     if args.forward is not None and args.ranker is None:
         ap.error("stage 2 requires a stage-1 ranker")
+    if args.stage2_backend == "poe" and args.forward is None:
+        ap.error("--stage2-backend poe requires --forward and --ranker-s2")
+    if (args.readout is not None or args.envprior is not None or args.prior_shift is not None) and args.forward is None:
+        ap.error("--readout, --envprior and --prior-shift require stage 2")
     if args.overlay:
-        stage_overlay(args.overlay, inverse, args.ranker, args.forward, args.ranker_s2, args.mode, args.data, args.legacy_folds)
+        if args.base is None:
+            ap.error("--overlay requires --base, the staged base assets it runs on")
+        stage_overlay(args.overlay, inverse, args.ranker, args.forward, args.ranker_s2, args.mode, args.data,
+                      args.base, args.legacy_folds, args.stage2_backend, args.readout, args.envprior,
+                      args.ranker_guided, args.guided_k, args.guided_refs, args.prior_shift)
         return
     if inverse is None or args.data:
         ap.error("base assets require a model pair and use DATA rather than --data")
 
     def build(out: Path) -> None:
         copy_source(out)
-        validation = snapshot_models(out, inverse, args.ranker, args.forward, args.ranker_s2, args.legacy_folds)
+        validation = snapshot_models(out, inverse, args.ranker, args.forward, args.ranker_s2, args.legacy_folds,
+                                     args.stage2_backend, args.readout, args.envprior, args.ranker_guided,
+                                     args.prior_shift)
         for rel in DATA:
             snapshot(ROOT / rel, out / rel)
+        require_data([out])
         wheels = out / "wheels"
         wheels.mkdir()
         platforms = [a for p in ("manylinux_2_28_x86_64", "manylinux2014_x86_64") for a in ("--platform", p)]
@@ -267,9 +408,12 @@ def main() -> None:
         missing = [w for w in WHEELS if not any(n.lower().startswith(w.split("==")[0].replace("-", "_") + "-") for n in got)]
         if missing:
             raise ValueError(f"wheels not downloaded: {missing}")
-        _write_json(out / "casmi-assets.json", {"wheels": got, "data": DATA,
+        _write_json(out / "casmi-assets.json", {"wheels": got, "data": DATA, "requires": list(REQUIRED),
                     "inverse": {str(k): str(v) for k, v in inverse.items()}, "ranker": str(args.ranker),
-                    "forward": str(args.forward), "ranker_s2": str(args.ranker_s2), "ranker_validation": validation})
+                    "forward": str(args.forward), "ranker_s2": str(args.ranker_s2), "ranker_validation": validation,
+                    "stage2": stage2_header(out, args.stage2_backend, args.forward is not None),
+                    "stage1_guided": MODELS["ranker_guided"] if args.ranker_guided is not None else None,
+                    "guided_k": args.guided_k, "guided_refs": args.guided_refs})
         _write_json(out / "dataset-metadata.json",
                     {"title": "casmi-assets", "id": "marvintmb/casmi-assets", "licenses": [{"name": "other"}]})
 

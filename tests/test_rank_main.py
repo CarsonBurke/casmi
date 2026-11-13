@@ -222,3 +222,120 @@ def test_partial_fit_retry_trains_only_uncommitted_fold(inputs, tmp_path, monkey
     assert len(calls) == 1
     assert all((models / f"fold{f}.txt").read_bytes() == retained[f] for f in retained)
     assert len(load_boosters(models, allow_legacy=False)) == FOLDS
+
+
+def test_train_folds_spreads_one_fit_over_invocations(inputs, tmp_path, monkeypatch):
+    """--train-folds trains only the named folds and leaves the ensemble incomplete; the plain rerun trains the
+    rest under the same receipt and scores exactly as a single-invocation fit."""
+    from casmi.ranker_artifact import load_boosters
+
+    split_dir, whole_dir = tmp_path / "split", tmp_path / "whole"
+    base = ["--pool", inputs["pool"], "--queries", inputs["queries"], "--scores", inputs["inv"], "--no-report"]
+    real_train, calls = rank.lgb.train, []
+
+    def counted_train(*args, **kwargs):
+        calls.append(1)
+        return real_train(*args, **kwargs)
+
+    monkeypatch.setattr(rank.lgb, "train", counted_train)
+    _run(monkeypatch, *base, "--out", tmp_path / "split.parquet", "--model-out", split_dir, "--train-folds", "0", "2")
+    assert len(calls) == 2 and not (tmp_path / "split.parquet").exists()
+    assert (split_dir / "fold0.json").exists() and (split_dir / "fold2.json").exists()
+    assert not (split_dir / "fold1.json").exists() and not (split_dir / "manifest.json").exists()
+    _run(monkeypatch, *base, "--out", tmp_path / "split.parquet", "--model-out", split_dir, "--train-folds", "0")
+    assert len(calls) == 2  # already trained: nothing to do
+    _run(monkeypatch, *base, "--out", tmp_path / "split.parquet", "--model-out", split_dir)
+    assert len(calls) == 3 and (split_dir / "manifest.json").exists()
+    _run(monkeypatch, *base, "--out", tmp_path / "whole.parquet", "--model-out", whole_dir)
+    for f in range(FOLDS):
+        assert (split_dir / f"fold{f}.txt").read_bytes() == (whole_dir / f"fold{f}.txt").read_bytes()
+    assert len(load_boosters(split_dir, allow_legacy=False)) == FOLDS
+    split, whole = pl.read_parquet(tmp_path / "split.parquet"), pl.read_parquet(tmp_path / "whole.parquet")
+    assert split["rank_score"].to_numpy().tobytes() == whole["rank_score"].to_numpy().tobytes()
+
+
+def test_train_folds_requires_model_out(inputs, tmp_path, monkeypatch):
+    with pytest.raises(SystemExit):
+        _run(monkeypatch, "--pool", inputs["pool"], "--queries", inputs["queries"], "--scores", inputs["inv"],
+             "--out", tmp_path / "o.parquet", "--train-folds", "0")
+
+
+def test_factorized_constraints_partition_spectral_and_prior():
+    names = ["inv_mean", "inv_mean_gap", "fwd_readout_pct", "ana_t1", "spec_n", "guided_sim", "ppm", "in_coconut",
+             "log_pc_literature", "prior_gap", "env_np", "edit_kind", "formula_share", "n_cands", "query_mass"]
+    at = {n: i for i, n in enumerate(names)}
+    spectral, prior = (set(b) for b in rank.factorized_constraints(names))
+    shape = {at["n_cands"], at["query_mass"]}
+    assert spectral & prior == shape and spectral | prior == set(range(len(names)))
+    assert {names[i] for i in spectral - shape} == {"inv_mean", "inv_mean_gap", "fwd_readout_pct", "ana_t1",
+                                                     "spec_n", "guided_sim", "ppm"}
+    assert at["formula_share"] in prior - shape
+    with pytest.raises(ValueError):
+        rank.factorized_constraints(["inv_mean", "ppm"])
+
+
+@pytest.mark.parametrize(("shape", "in_spectral", "in_prior"),
+                         [("both", True, True), ("spectral", True, False), ("none", False, False)])
+def test_factorized_constraints_place_shared_and_shape(shape, in_spectral, in_prior):
+    names = ["inv_mean", "ppm", "in_coconut", "generated", "log_pc_literature", "n_cands", "n_formulas"]
+    spectral, prior = (set(b) for b in rank.factorized_constraints(
+        names, rank.Factorization(shared=("in_coconut", "generated"), shape=shape)))
+    assert spectral & prior >= {2, 3} and 4 in prior - spectral and {0, 1} <= spectral - prior
+    assert ({5, 6} <= spectral) is in_spectral and ({5, 6} <= prior) is in_prior
+    assert not {5, 6} & (spectral | prior) or in_spectral
+    with pytest.raises(ValueError):
+        rank.factorized_constraints(names, rank.Factorization(shared=("not_a_feature",)))
+    with pytest.raises(ValueError):
+        rank.Factorization(shared=("n_cands",))
+    with pytest.raises(ValueError):
+        rank.Factorization(shape="prior")
+
+
+def test_factorize_fits_each_tree_on_one_block(inputs, tmp_path, monkeypatch):
+    """--factorize: no tree splits on both a spectral and a prior feature (where an unconstrained fit of the same
+    data does), both blocks are used, and the receipt records the setting."""
+    from casmi.ranker_artifact import load_boosters
+
+    pool = pl.read_parquet(inputs["pool"])  # a prior signal as well as the spectral one: truths are better studied
+    pool.with_columns(pl.col("pc_literature") + 6 * pl.col("is_true").cast(pl.Int64)).write_parquet(inputs["pool"])
+
+    def trees(model: str, *flags: str, how: rank.Factorization = rank.SPLIT
+              ) -> tuple[list[set[int]], set[int], set[int]]:
+        _run(monkeypatch, "--pool", inputs["pool"], "--queries", inputs["queries"], "--scores", inputs["inv"],
+             "--no-report", "--out", tmp_path / f"{model}.parquet", "--model-out", tmp_path / model, *flags)
+        boosters = load_boosters(tmp_path / model, allow_legacy=False)
+        spectral, prior = (set(b) for b in rank.factorized_constraints(boosters[0].feature_name(), how))
+
+        def used(node: dict) -> set[int]:
+            if "split_feature" not in node:
+                return set()
+            return {node["split_feature"]} | used(node["left_child"]) | used(node["right_child"])
+
+        return [used(t["tree_structure"]) for b in boosters for t in b.dump_model()["tree_info"]], spectral, prior
+
+    def mixed(t: set[int], spectral: set[int], prior: set[int]) -> bool:
+        return not (t <= spectral or t <= prior)
+
+    free, spectral, prior = trees("free")
+    assert any(mixed(t, spectral, prior) for t in free)
+    fact, spectral, prior = trees("fact", "--factorize")
+    shape = spectral & prior
+    assert any(t & (spectral - shape) for t in fact) and any(t & (prior - shape) for t in fact)
+    assert not any(mixed(t, spectral, prior) for t in fact)
+    assert json.loads((tmp_path / "fact" / "contract.json").read_text())["receipt"]["config"]["factorize"] is True
+    # query shape in neither block: the fit never splits on it, and the booster keeps the full feature contract
+    how = rank.Factorization(shared=("in_coconut",), shape="none")
+    fact, spectral, prior = trees("noshape", "--factorize", "--factor-shared", "in_coconut", "--factor-shape", "none",
+                                  how=how)
+    n = len(load_boosters(tmp_path / "noshape", allow_legacy=False)[0].feature_name())
+    unconstrained = set(range(n)) - spectral - prior
+    assert unconstrained  # the query-shape features
+    assert not any(mixed(t, spectral, prior) for t in fact) and not any(t & unconstrained for t in fact)
+    config = json.loads((tmp_path / "noshape" / "contract.json").read_text())["receipt"]["config"]
+    assert config["factor_shared"] == ["in_coconut"] and config["factor_shape"] == "none"
+
+
+def test_factor_flags_require_factorize(inputs, tmp_path, monkeypatch):
+    with pytest.raises(SystemExit):
+        _run(monkeypatch, "--pool", inputs["pool"], "--queries", inputs["queries"], "--scores", inputs["inv"],
+             "--out", tmp_path / "o.parquet", "--factor-shape", "none")

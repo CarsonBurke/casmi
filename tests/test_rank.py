@@ -92,7 +92,7 @@ def test_merge_generated_marks_and_adds():
 
 
 def test_saved_boosters_predict_like_the_folds(tmp_path):
-    from casmi.rank import predict, save_boosters
+    from casmi.rank import predict, query_folds, save_boosters
 
     cands, queries = _synthetic(n_q=120)
     oof, _, boosters = fit_oof(cands, queries, folds=3, rounds=20, max_neg=None)
@@ -101,6 +101,14 @@ def test_saved_boosters_predict_like_the_folds(tmp_path):
     x, names = features(cands)
     expect = np.mean([b.predict(x.select(names).to_numpy()) for b in boosters], 0)
     assert np.allclose(s, expect)
+    # An eval query is scored out of fold by the booster that held it out, as `fit_oof` scored it.
+    qids = cands["qid"].to_numpy()
+    fold = query_folds(len(np.unique(qids)), 3)[np.unique(qids, return_inverse=True)[1]]
+    held = np.where(qids < 100, fold, -1)
+    s = predict(tmp_path, cands.drop("is_true"), held)
+    assert np.allclose(s[qids < 100], oof[qids < 100]) and np.allclose(s[qids >= 100], expect[qids >= 100])
+    with pytest.raises(ValueError, match="held-out folds"):
+        predict(tmp_path, cands.drop("is_true"), np.full(cands.height, 3))
 
 
 def test_non_np_truths_scored_and_trained_on():

@@ -56,6 +56,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic, process_time
 
@@ -118,7 +119,9 @@ NP_DB = {"in_coconut": False, "in_lotus": False, "np_likeness": None, "coconut_o
          "coconut_collections": None, "lotus_organisms": None, "np_pathway": None,
          "generated": False, "n_routes": 0, "edit_kind": None, "edit_name": None,
          "seed_np_likeness": None, "seed_organisms": None, "seed_literature": None,
-         "edit_prec_np": None, "site_prec_np": None}
+         "edit_prec_np": None, "site_prec_np": None,
+         # Curated metabolite/NP databases (`casmi.data.curated`): 0.1-0.4 % of non-member truths are in each.
+         "in_hmdb": False, "in_chebi": False, "in_lipidmaps": False, "in_npatlas": False}
 NON_NP_QID = 1 << 24  # added to a query's qid for its cleared training copy
 
 
@@ -397,6 +400,58 @@ PARAMS = {
 }
 
 
+# Feature families read from the query's spectra: candidate-vs-spectrum scores in every relativised form, the
+# spectra's own context, and the measured precursor's mass error for the candidate's formula (`ppm`). `guided_sim`
+# is the guided seed's similarity to the query's best Stage-1 candidates, so it is spectrum-derived too. Every other
+# candidate feature is prior knowledge about the candidate (databases, popularity, NP annotations, generation
+# routes, environment, how populated its formula is). `QUERY_SHAPE` features are constant within a query, so a
+# ranking objective reads them only through interactions; `MEMBERSHIP` says which databases list the candidate.
+SPECTRAL = ("inv_", "xe_", "joint_", "fwd_", "comb_readout", "omni_", "lib_sim_", "lib_frag_", "ana_", "tana_", "spec_")
+SPECTRAL_NAMES = ("guided_sim", "ppm", "abs_ppm")
+QUERY_SHAPE = ("query_mass", "n_cands", "n_formulas")
+MEMBERSHIP = ("in_pubchem", "in_coconut", "in_lotus", "in_library", "generated")
+SHAPE_BLOCKS = ("both", "spectral", "none")
+
+
+@dataclass(frozen=True)
+class Factorization:
+    """How `factorized_constraints` splits the features: `shared` names enter both blocks, and the query-shape
+    features enter `shape` = both blocks, the spectral block alone, or neither (LightGBM then never splits on them,
+    so the booster keeps its feature contract but ignores them)."""
+    shared: tuple[str, ...] = ()
+    shape: str = "both"
+
+    def __post_init__(self) -> None:
+        if self.shape not in SHAPE_BLOCKS:
+            raise ValueError(f"shape block must be one of {SHAPE_BLOCKS}, not {self.shape!r}")
+        if set(self.shared) & set(QUERY_SHAPE):
+            raise ValueError("query-shape features are placed by `shape`, not shared")
+
+
+SPLIT = Factorization()
+
+
+def factorized_constraints(names: list[str], how: Factorization = SPLIT) -> list[list[int]]:
+    """LightGBM `interaction_constraints` splitting the features `names` into a spectral-evidence block
+    (`SPECTRAL` prefixes, `SPECTRAL_NAMES`) and a prior block (the rest), with `how.shared` in both and the
+    query-shape features where `how.shape` puts them. Every tree then reads one block, so the score is a spectral
+    term plus a prior term: the prior can shift a candidate but cannot gate how spectral evidence is read, and a
+    test-time change of prior moves only its own term."""
+    unknown = set(how.shared) - set(names)
+    if unknown:
+        raise ValueError(f"cannot share unknown features: {sorted(unknown)}")
+    shape = [i for i, n in enumerate(names) if n in QUERY_SHAPE]
+    shared = [i for i, n in enumerate(names) if n in how.shared]
+    spectral = [i for i, n in enumerate(names)
+                if n not in QUERY_SHAPE and n not in how.shared and (n.startswith(SPECTRAL) or n in SPECTRAL_NAMES)]
+    prior = [i for i in range(len(names)) if i not in shape and i not in shared and i not in spectral]
+    if not spectral or not prior:
+        raise ValueError("factorizing needs both spectral and prior features")
+    spectral_shape = shape if how.shape in ("both", "spectral") else []
+    prior_shape = shape if how.shape == "both" else []
+    return [sorted(spectral + shared + spectral_shape), sorted(prior + shared + prior_shape)]
+
+
 def _dataset(x: np.ndarray, names: list[str], label: np.ndarray, qids: np.ndarray, weight: np.ndarray,
              params: dict) -> lgb.Dataset:
     """The constructed training set (rows grouped by query, in qid order), its raw rows freed."""
@@ -478,7 +533,9 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
             popularity: pl.DataFrame | None = None,
             class_mix: dict[str, float] = CLASS_MIX,
             fold_map: pl.DataFrame | None = None,
-            artifact: RankerArtifact | None = None) -> list[lgb.Booster]:
+            artifact: RankerArtifact | None = None,
+            train_folds: tuple[int, ...] | None = None,
+            factorize: Factorization | None = None) -> list[lgb.Booster | None]:
     """Fit the per-fold boosters, saving each completed fold before any optional scoring.
 
     Folds split queries; training uses only queries whose true structure is among the candidates, with
@@ -494,6 +551,12 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
     are split by `query_folds`. The caller supplying `artifact` must bind its receipt to the exact
     candidate/query data, fold map, fit settings, code and numeric library versions; this function
     cannot establish input provenance from a pre-existing artifact alone.
+
+    `train_folds` trains only those of the pending folds (each saved to `artifact`, which it requires) and leaves
+    the ensemble incomplete, so one fit can be spread over several bounded invocations of the same receipt; the
+    boosters of untrained folds are returned as None. Each fold keeps its thread share (`num_threads // folds`),
+    so the boosters are those of a single invocation. `factorize` fits spectral-evidence and prior trees apart
+    as it describes (`factorized_constraints`).
     """
     wall, cpu = monotonic(), process_time()
     if folds < 2 or rounds < 1:
@@ -508,11 +571,18 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
     unknown = set(drop) - set(names)
     assert not unknown, f"cannot drop unknown features: {sorted(unknown)}"
     names = [n for n in names if n not in drop]
+    if factorize is not None:
+        params["interaction_constraints"] = factorized_constraints(names, factorize)
     if artifact is not None and (artifact.folds != folds or artifact.features != names):
         raise ValueError("ranker artifact does not match the fit's folds/features")
     boosters = [None] * folds if artifact is None else [artifact.load_fold(f) for f in range(folds)]
-    pending = [f for f in range(folds) if boosters[f] is None]
+    if train_folds is not None and (artifact is None or not set(train_folds) <= set(range(folds))):
+        raise ValueError(f"train_folds needs an artifact and fold indices in 0..{folds - 1}")
+    pending = [f for f in range(folds) if boosters[f] is None and (train_folds is None or f in train_folds)]
     progress(f"fit start: {len(pending)}/{folds} folds to train, {len(cands)} candidates, {len(names)} features")
+    if not pending and train_folds is not None:
+        progress("requested folds already trained")
+        return boosters
     if not pending:
         artifact.complete()
         progress("inference ensemble already complete")
@@ -589,9 +659,11 @@ def fit_boosters(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rou
     with ThreadPoolExecutor(folds) as pool:
         for f, booster in zip(pending, pool.map(train_fold, pending), strict=True):
             boosters[f] = booster
-    if artifact is not None:
+    if artifact is not None and all(b is not None for b in boosters):
         artifact.complete()
-    progress("inference ensemble complete")
+        progress("inference ensemble complete")
+    else:
+        progress(f"folds {pending} trained; ensemble incomplete")
     return boosters
 
 
@@ -641,10 +713,12 @@ def fit_oof(cands: pl.DataFrame, queries: pl.DataFrame, folds: int = 5, rounds: 
             non_np_share: float = 0.0, hard_neg: int = 0, hard_by: str = "inv_mean",
             popularity: pl.DataFrame | None = None, class_mix: dict[str, float] = CLASS_MIX,
             fold_map: pl.DataFrame | None = None,
-            artifact: RankerArtifact | None = None) -> tuple[np.ndarray, np.ndarray, list[lgb.Booster]]:
+            artifact: RankerArtifact | None = None,
+            factorize: Factorization | None = None) -> tuple[np.ndarray, np.ndarray, list[lgb.Booster]]:
     """Fit the ranker and compute its OOF scores; use fit_boosters for inference export alone."""
     boosters = fit_boosters(cands, queries, folds, rounds, params, seed, max_neg, drop, pools,
-                            non_np_share, hard_neg, hard_by, popularity, class_mix, fold_map, artifact)
+                            non_np_share, hard_neg, hard_by, popularity, class_mix, fold_map, artifact,
+                            factorize=factorize)
     oof, non_np = score_oof(cands, boosters, seed=seed, fold_map=fold_map,
                            num_threads=(params or {}).get("num_threads"))
     return oof, non_np, boosters
@@ -660,16 +734,27 @@ def save_boosters(boosters: list[lgb.Booster], out: Path, made: dict) -> None:
     artifact.complete()
 
 
-def predict(model_dir: Path, cands: pl.DataFrame) -> np.ndarray:
+def predict(model_dir: Path, cands: pl.DataFrame, held_out: np.ndarray | None = None) -> np.ndarray:
     """Test-time score: the mean of the fold boosters' predictions (each was trained on 4/5 of the
-    eval queries; averaging them is a bagged ensemble)."""
+    eval queries; averaging them is a bagged ensemble). `held_out` (per row: the fold that held out its
+    query, or -1 for a query no fold trained on) scores an eval query by its held-out booster alone, its
+    out-of-fold score (`score_oof`), and the other rows by the mean."""
     boosters = load_boosters(model_dir)
     x, names = features(cands)
     expected = boosters[0].feature_name()
     missing = set(expected) - set(names)
     assert not missing, f"features missing at test time: {sorted(missing)}"
     m = x.select(expected).to_numpy()
-    return np.mean([b.predict(m) for b in boosters], 0)
+    if held_out is None:
+        return np.mean([b.predict(m) for b in boosters], 0)
+    if len(held_out) != len(m) or held_out.min(initial=-1) < -1 or held_out.max(initial=-1) >= len(boosters):
+        raise ValueError(f"held-out folds must be one per row, in -1..{len(boosters) - 1}")
+    out = np.empty(len(m))
+    for fold in np.unique(held_out):
+        rows = held_out == fold
+        out[rows] = (boosters[fold].predict(m[rows]) if fold >= 0
+                     else np.mean([b.predict(m[rows]) for b in boosters], 0))
+    return out
 
 
 def importance(boosters: list[lgb.Booster]) -> pl.DataFrame:
@@ -702,6 +787,15 @@ def main() -> None:
                     help="training weight of each class as C1=.. C2=.. C3=..")
     ap.add_argument("--rerank", type=Path, default=None, help="stage 2 over this stage-1 table's shortlist")
     ap.add_argument("--top", type=int, default=500, help="stage-2 shortlist size per query")
+    ap.add_argument("--train-folds", type=int, nargs="+", default=None,
+                    help="train only these folds into --model-out and stop (the ensemble stays incomplete); "
+                         "rerun without it to resume the rest and score")
+    ap.add_argument("--factorize", action="store_true",
+                    help="fit spectral-evidence and prior features in separate trees (factorized_constraints)")
+    ap.add_argument("--factor-shared", nargs="*", default=[],
+                    help="with --factorize: features in both blocks (e.g. the MEMBERSHIP features)")
+    ap.add_argument("--factor-shape", choices=SHAPE_BLOCKS, default="both",
+                    help="with --factorize: the blocks the query-shape features enter")
     ap.add_argument("--fold-map", type=Path, default=None,
                     help="(qid, fold) parquet fixing each query's fold (default: stage 1 splits its queries; stage 2 "
                          "takes the --rerank table's split)")
@@ -710,8 +804,16 @@ def main() -> None:
         ap.error("--folds must be at least two and --rounds must be positive")
     if args.model_only and args.model_out is None:
         ap.error("--model-only requires --model-out")
+    if args.train_folds is not None and args.model_out is None:
+        ap.error("--train-folds requires --model-out")
     if not args.model_only and args.out is None:
         ap.error("--out is required unless --model-only")
+    if not args.factorize and (args.factor_shared or args.factor_shape != "both"):
+        ap.error("--factor-shared and --factor-shape require --factorize")
+    try:
+        factorize = Factorization(tuple(args.factor_shared), args.factor_shape) if args.factorize else None
+    except ValueError as e:
+        ap.error(str(e))
 
     queries = read_queries(args.queries)
     if args.rerank is None:
@@ -737,7 +839,8 @@ def main() -> None:
     inputs = {"pool": args.pool, "queries": args.queries, "scores": [s.rpartition("=")[2] for s in args.scores],
               **({} if args.rerank is None else {"rerank": args.rerank})}
     config = {**{k: v for k, v in vars(args).items() if k not in ("pool", "queries", "scores", "rerank", "out",
-                                                                  "model_out", "fold_map", "model_only", "no_report")},
+                                                                  "model_out", "fold_map", "model_only", "no_report",
+                                                                  "train_folds")},
               "score_names": [s.rpartition("=")[0] for s in args.scores], "num_threads": PARAMS["num_threads"]}
     made = receipt(inputs, config, {"folds": folds})
     names = features(cands.head(0))[1]
@@ -749,8 +852,10 @@ def main() -> None:
     boosters = fit_boosters(cands, queries, args.folds, args.rounds, max_neg=args.max_neg,
                             drop=tuple(args.drop), pools=pools, non_np_share=args.non_np_share,
                             hard_neg=args.hard_neg, hard_by=args.hard_by, popularity=popularity,
-                            class_mix=parse_mix(args.class_mix), fold_map=folds, artifact=artifact)
-    if args.model_only:
+                            class_mix=parse_mix(args.class_mix), fold_map=folds, artifact=artifact,
+                            train_folds=None if args.train_folds is None else tuple(args.train_folds),
+                            factorize=factorize)
+    if args.model_only or args.train_folds is not None:
         return
     oof, oof_non_np = score_oof(cands, boosters, fold_map=folds)
     if args.rerank is None:

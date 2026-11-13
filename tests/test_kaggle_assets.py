@@ -2,7 +2,9 @@
 
 import importlib.util
 import json
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -89,18 +91,65 @@ def test_managed_incomplete_ranker_rejected_even_with_legacy_override(builder, t
         builder.validate_ranker(tmp_path, 1)
 
 
+def staged_base(builder, root, files=None):
+    """Published base assets holding `files` (every required data file by default)."""
+    def build(out):
+        (out / "casmi-assets.json").write_text("{}")
+        for rel in builder.REQUIRED if files is None else files:
+            (out / rel).parent.mkdir(parents=True, exist_ok=True)
+            (out / rel).write_text("fixture")
+    builder.publish(root, build)
+    return root
+
+
+def test_overlay_requires_its_source_data_from_the_base_or_itself(builder, tmp_path, monkeypatch):
+    """An overlay whose source reads the reference library is refused at staging on a base without it."""
+    (tmp_path / "src/casmi").mkdir(parents=True)
+    (tmp_path / "src/casmi/__init__.py").write_text("fixture = 1\n")
+    monkeypatch.setattr(builder, "ROOT", tmp_path)
+    assert {f"data/library/spectra_store/{f}" for f in ("mz.npy", "meta.parquet")} <= set(builder.REQUIRED)
+    old = staged_base(builder, tmp_path / "old", [r for r in builder.REQUIRED if not r.startswith("data/library/")])
+    with pytest.raises(ValueError, match="neither its assets nor its overlay"):
+        builder.stage_overlay("code", None, None, None, None, "ranker", [], old)
+    assert not (tmp_path / "data/kaggle/code").exists()
+    with pytest.raises(ValueError, match="not staged base assets"):
+        builder.stage_overlay("code", None, None, None, None, "ranker", [], tmp_path / "src")
+
+    # The overlay may carry the library itself.
+    for rel in builder.REQUIRED:
+        if rel.startswith("data/library/"):
+            (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / rel).write_text("library")
+    builder.stage_overlay("code", None, None, None, None, "ranker", ["data/library"], old)
+    header = json.loads((tmp_path / "data/kaggle/code/casmi-overlay.json").read_text())
+    assert header["requires"] == list(builder.REQUIRED)
+    builder.stage_overlay("code", None, None, None, None, "ranker", [], staged_base(builder, tmp_path / "new"))
+    # A library comes whole: a structures table over another build's store is refused.
+    with pytest.raises(ValueError, match="part of the reference library"):
+        builder.stage_overlay("code", None, None, None, None, "ranker", ["data/library/structures.parquet"],
+                              tmp_path / "new")
+
+
+def test_overlay_cli_requires_its_base(builder, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["build_assets.py", "--overlay", "fixture", "--mode", "prior"])
+    monkeypatch.setattr(builder, "publish", lambda *a: pytest.fail("published an overlay without its base"))
+    with pytest.raises(SystemExit):
+        builder.main()
+
+
 def test_prior_overlay_has_verified_source_and_rejects_path_escape(builder, tmp_path, monkeypatch):
     (tmp_path / "src/casmi").mkdir(parents=True)
     (tmp_path / "src/casmi/__init__.py").write_text("fixture = 1\n")
     monkeypatch.setattr(builder, "ROOT", tmp_path)
-    builder.stage_overlay("prior", None, None, None, None, "prior", [])
+    base = staged_base(builder, tmp_path / "base")
+    builder.stage_overlay("prior", None, None, None, None, "prior", [], base)
     release = tmp_path / "data/kaggle/prior"
     manifest = json.loads((release / builder.RELEASE).read_text())
     assert set(manifest["files"]) == {"src/casmi/__init__.py", "casmi-overlay.json"}
     with pytest.raises(ValueError, match="single dataset"):
-        builder.stage_overlay("../escape", None, None, None, None, "prior", [])
+        builder.stage_overlay("../escape", None, None, None, None, "prior", [], base)
     with pytest.raises(ValueError, match="repository-relative"):
-        builder.stage_overlay("prior", None, None, None, None, "prior", ["../escape"])
+        builder.stage_overlay("prior", None, None, None, None, "prior", ["../escape"], base)
 
 
 @pytest.mark.parametrize("mutation", ["change_first", "add_file", "delete_first"])
@@ -131,7 +180,7 @@ def test_tree_snapshot_rejects_changes_outside_current_file(builder, tmp_path, m
 @pytest.mark.parametrize("data", ["data/models/ranker", "data/models", "data", "data/kaggle/other"])
 def test_overlay_data_cannot_override_validated_models_or_include_release_tree(builder, data):
     with pytest.raises(ValueError, match="repository-relative"):
-        builder.stage_overlay("fixture", None, None, None, None, "prior", [data])
+        builder.stage_overlay("fixture", None, None, None, None, "prior", [data], Path("unused"))
 
 
 def test_source_symlink_directory_and_staged_symlink_rejected(builder, tmp_path):
@@ -199,3 +248,205 @@ def test_file_symlink_retarget_and_restore_during_snapshot_is_detected(builder, 
     monkeypatch.setattr(builder.subprocess, "run", retarget_copy_restore)
     with pytest.raises(ValueError, match="changed while snapshotting"):
         builder.snapshot(source, tmp_path / "snapshot")
+
+
+def test_poe_snapshot_validates_artifact_and_retains_stage1_booster_path(builder, tmp_path, monkeypatch):
+    source, out = tmp_path / "live", tmp_path / "staged"
+    source.mkdir()
+    out.mkdir()
+    runtime = out / "src/casmi/poe.py"
+    runtime.parent.mkdir(parents=True)
+    runtime.write_text("# fake production runtime\n")
+    artifact = source / "poe.json"
+    artifact.write_text(json.dumps({"model_count": 5, "aggregation": "arithmetic_mean_scores",
+                                    "runtime_source_sha256": builder.file_digest(runtime)["sha256"]}))
+    inverse, forward, ranker = source / "inverse.pt", source / "forward.pt", source / "stage1"
+    inverse.write_bytes(b"fixture inverse")
+    forward.write_bytes(b"fixture forward")
+    ranker.mkdir()
+    (ranker / "fold0.txt").write_text("stage1 fixture")
+    boosters, poes = [], []
+    monkeypatch.setattr(builder, "validate_ranker", lambda p, n: boosters.append(p) or {"folds": 5})
+    monkeypatch.setitem(sys.modules, "casmi.poe", SimpleNamespace(load_ranker=lambda p: poes.append(p)))
+    validation = builder.snapshot_models(out, {None: inverse}, ranker, forward, artifact, 5, "poe")
+    assert boosters == [ranker, out / "data/models/ranker"]
+    assert poes == [artifact, out / "data/models/ranker_s2"]
+    staged = out / "data/models/ranker_s2/poe_artifact.json"
+    assert staged.read_bytes() == artifact.read_bytes()
+    assert staged.stat().st_ino != artifact.stat().st_ino
+    assert validation["stage2"]["kind"] == "poe"
+    assert builder.stage2_header(out, "poe", True) == {
+        "backend": "poe", "artifact": "data/models/ranker_s2", "manifest": "data/models/ranker_s2/poe_artifact.json",
+        "assets": {}}
+
+
+def test_poe_validation_never_falls_back_to_lightgbm(builder, tmp_path, monkeypatch):
+    def invalid(path):
+        raise ValueError("invalid PoE fixture")
+
+    monkeypatch.setitem(sys.modules, "casmi.poe", SimpleNamespace(load_ranker=invalid))
+    monkeypatch.setattr(builder, "validate_ranker", lambda *a: pytest.fail("silent booster fallback"))
+    with pytest.raises(ValueError, match="invalid PoE fixture"):
+        builder.validate_stage2(tmp_path, "poe", 5)
+
+
+def test_poe_snapshot_rejects_runtime_source_mismatch(builder, tmp_path, monkeypatch):
+    artifact, runtime = tmp_path / "poe.json", tmp_path / "poe.py"
+    artifact.write_text(json.dumps({"runtime_source_sha256": "0" * 64}))
+    runtime.write_text("# different source\n")
+    monkeypatch.setitem(sys.modules, "casmi.poe", SimpleNamespace(load_ranker=lambda p: None))
+    with pytest.raises(ValueError, match="staged runtime source"):
+        builder.validate_stage2(artifact, "poe", None, runtime)
+
+
+def test_poe_cli_requires_explicit_stage2_pair(builder, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["build_assets.py", "--stage2-backend", "poe", "--overlay", "fixture"])
+    monkeypatch.setattr(builder, "publish", lambda *a: pytest.fail("published incomplete PoE release"))
+    with pytest.raises(SystemExit):
+        builder.main()
+
+
+@pytest.mark.parametrize("feature,asset", [("fwd_readout", "readout"), ("env_ratio", "envprior"),
+                                          ("env_np", "envprior"), ("env_np_min", "envprior"), ("env_seen", "envprior")])
+def test_poe_required_feature_assets_are_not_optional(builder, tmp_path, monkeypatch, feature, asset):
+    artifact = tmp_path / "artifact.json"
+    artifact.write_text(json.dumps({"raw_schema": {feature: "numeric"}, "model_count": 5,
+                                   "aggregation": "arithmetic_mean_scores", "runtime_source_sha256": "0" * 64}))
+    monkeypatch.setitem(sys.modules, "casmi.poe", SimpleNamespace(load_ranker=lambda p: None))
+    with pytest.raises(ValueError, match=f"requires --{asset}"):
+        builder.validate_stage2(artifact, "poe", None)
+    producer = tmp_path / "producer.fixture"
+    producer.write_bytes(b"tiny source-bound producer fixture")
+    result = builder.validate_stage2(artifact, "poe", None, **{asset: producer})
+    assert result["required_assets"] == [asset]
+
+
+def test_poe_curated_membership_table_is_staged_when_consumed(builder, tmp_path, monkeypatch):
+    table = tmp_path / "curated_flags.parquet"
+    table.write_bytes(b"tiny table fixture")
+    monkeypatch.setattr(builder.curated_db, "TABLE", table)
+    artifact = tmp_path / "artifact.json"
+    artifact.write_text(json.dumps({"raw_schema": {"in_hmdb": "boolean"}, "model_count": 5,
+                                   "aggregation": "arithmetic_mean_scores", "runtime_source_sha256": "0" * 64}))
+    monkeypatch.setitem(sys.modules, "casmi.poe", SimpleNamespace(load_ranker=lambda p: None))
+    with pytest.raises(ValueError, match="curated membership table"):
+        builder.validate_stage2(artifact, "poe", None)
+    inverse, forward, ranker = tmp_path / "inverse.pt", tmp_path / "forward.pt", tmp_path / "stage1"
+    for path in (inverse, forward):
+        path.write_bytes(b"fixture")
+    ranker.mkdir()
+    monkeypatch.setattr(builder, "validate_ranker", lambda p, n: {"folds": 5})
+    out = tmp_path / "staged"
+    runtime = out / "src/casmi/poe.py"
+    runtime.parent.mkdir(parents=True)
+    runtime.write_text("# tiny runtime fixture\n")
+    artifact.write_text(json.dumps({**json.loads(artifact.read_text()),
+                                    "runtime_source_sha256": builder.file_digest(runtime)["sha256"]}))
+    result = builder.snapshot_models(out, {None: inverse}, ranker, forward, artifact, 5, "poe")
+    assert result["stage2"]["required_assets"] == ["curated"]
+    assert (out / builder.MODELS["curated"]).read_bytes() == b"tiny table fixture"
+    assert builder.stage2_header(out, "poe", True)["assets"] == {"curated": builder.MODELS["curated"]}
+
+
+def test_guided_stage1_uses_same_validation_before_and_after_snapshot(builder, tmp_path, monkeypatch):
+    ranker, guided = tmp_path / "ranker", tmp_path / "guided"
+    for path in (ranker, guided):
+        path.mkdir()
+        (path / "fold0.txt").write_text("tiny booster fixture")
+    inverse = tmp_path / "inverse.pt"
+    inverse.write_bytes(b"fixture")
+    out = tmp_path / "release"
+    calls = []
+    monkeypatch.setattr(builder, "validate_ranker", lambda p, n: calls.append((p, n)) or {"folds": n})
+    validation = builder.snapshot_models(out, {None: inverse}, ranker, None, None, 5, ranker_guided=guided)
+    assert calls == [(ranker, 5), (guided, 5), (out / "data/models/ranker", 5), (out / "data/models/ranker_guided", 5)]
+    assert validation["stage1"] == validation["stage1_guided"] == {"folds": 5}
+    assert (out / "data/models/ranker_guided/fold0.txt").stat().st_ino != (guided / "fold0.txt").stat().st_ino
+
+
+def test_guided_cli_requires_positive_budgets(builder, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["build_assets.py", "--inverse", "fixture.pt", "--ranker", "base",
+                                       "--ranker-guided", "guided", "--guided-k", "0"])
+    monkeypatch.setattr(builder, "publish", lambda *a: pytest.fail("published invalid guided configuration"))
+    with pytest.raises(SystemExit):
+        builder.main()
+
+
+@pytest.mark.parametrize("raw,feature,asset", [("fwd_readout", "fwd_readout.z", "readout"),
+    ("env_ratio", "env_ratio.z", "envprior"), ("env_np", "env_np.z", "envprior"),
+    ("env_np_min", "env_np_min.z", "envprior"), ("env_seen", "env_seen.log", "envprior")])
+def test_real_poe_artifact_dependency_snapshot_and_kernel_contract(builder, tmp_path, monkeypatch, raw, feature, asset):
+    from casmi import poe
+
+    def no_scoring(*args, **kwargs):
+        pytest.fail("release admission must never score candidates")
+
+    monkeypatch.setattr(poe.PoERanker, "score_candidates", no_scoring)
+    evidence = [] if feature.endswith(".log") else [raw]
+    kinds = {"edit_kind": [], "guided_kind": []}
+    manifest = {"format": "casmi-poe", "version": 1, "runtime_source_sha256": poe.file_hash(Path(poe.__file__)),
+        "model_count": 5, "aggregation": "arithmetic_mean_scores", "continuous": [feature], "flags": [],
+        "raw_schema": poe.requirements([feature], [], evidence, kinds), "kind_vocab": kinds,
+        "recipe": {"evidence": evidence, "knots": 17, "clip": 5., "unknown_category": "all_zero_one_hot",
+                   "normalization": "query_sample_sd; training_rows_population_sd; null_or_nan_training_mean; float32_fraction"},
+        "folds": [{"fold": k, "stats": {feature: [0., 1.]}, "theta": [0.] * 17} for k in range(5)],
+        "validation": {"exact_fold_scores": True, "exact_oof_rr": True}, "provenance": {"scope": "tiny metadata fixture"}}
+    artifact = tmp_path / "artifact.json"
+    artifact.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match=f"requires --{asset}"):
+        builder.validate_stage2(artifact, "poe", None)
+    producer, inverse, forward, ranker = [tmp_path / name for name in ("producer", "inverse.pt", "forward.pt", "stage1")]
+    for path in (producer, inverse, forward):
+        path.write_bytes(b"tiny non-neural fixture")
+    ranker.mkdir()
+    (ranker / "fold0.txt").write_text("tiny Stage-1 fixture")
+    out = tmp_path / "staged"
+    runtime = out / "src/casmi/poe.py"
+    runtime.parent.mkdir(parents=True)
+    runtime.write_bytes(Path(poe.__file__).read_bytes())
+    monkeypatch.setattr(builder, "validate_ranker", lambda p, n: {"folds": 5})
+    result = builder.snapshot_models(out, {None: inverse}, ranker, forward, artifact, 5, "poe", **{asset: producer})
+    assert result["stage2"]["required_assets"] == [asset]
+    assert poe.load_ranker(out / "data/models/ranker_s2").schema == manifest["raw_schema"]
+    builder._write_json(out / "casmi-assets.json", {"stage2": builder.stage2_header(out, "poe", True)})
+    spec = importlib.util.spec_from_file_location("casmi_real_poe_kernel_fixture", ROOT / "kaggle/kernel/casmi_submit.py")
+    kernel = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(kernel)
+    argv = kernel.stage2_arguments(out, None)
+    assert argv[argv.index(f"--{asset}") + 1] == builder.MODELS[asset]
+
+
+def test_prior_shift_snapshot_is_validated_staged_and_declared(builder, tmp_path, monkeypatch):
+    import numpy as np
+
+    from casmi.prior_shift import Calibration, Patterns, manifest
+
+    patterns = Patterns(("origin", "library"))
+    mass = np.full(patterns.count, 0.9 / patterns.count)
+    cal = Calibration(patterns, 1.0, np.zeros(patterns.dims), -2.0, mass, 0.1)
+    source, out = tmp_path / "live", tmp_path / "staged"
+    source.mkdir()
+    out.mkdir()
+    shift = source / "prior_shift.json"
+    shift.write_text(json.dumps(manifest(cal, 3.0, {}, 500)))
+    inverse, forward, ranker, ranker_s2 = (source / "inverse.pt", source / "forward.pt", source / "stage1",
+                                           source / "stage2")
+    inverse.write_bytes(b"fixture inverse")
+    forward.write_bytes(b"fixture forward")
+    for d in (ranker, ranker_s2):
+        d.mkdir()
+        (d / "fold0.txt").write_text("fixture booster")
+    monkeypatch.setattr(builder, "validate_ranker", lambda p, n: {"folds": 5})
+    monkeypatch.setattr(builder, "validate_stage2", lambda *a, **k: {"kind": "lightgbm"})
+    validation = builder.snapshot_models(out, {None: inverse}, ranker, forward, ranker_s2, 5, prior_shift=shift)
+    staged = out / builder.MODELS["prior_shift"]
+    assert staged.read_bytes() == shift.read_bytes()
+    assert validation["prior_shift"] == builder.file_digest(shift)
+    assert builder.stage2_header(out, "lightgbm", True)["assets"]["prior_shift"] == builder.MODELS["prior_shift"]
+    with pytest.raises(ValueError, match="requires it"):
+        builder.snapshot_models(tmp_path / "other", {None: inverse}, ranker, None, None, 5, prior_shift=shift)
+    bad = json.loads(shift.read_text())
+    bad["calibration"]["source_null"] = 0.5
+    shift.write_text(json.dumps(bad))
+    with pytest.raises(ValueError, match="sum to one"):
+        builder.snapshot_models(tmp_path / "third", {None: inverse}, ranker, forward, ranker_s2, 5, prior_shift=shift)
