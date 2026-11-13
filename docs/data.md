@@ -1,0 +1,220 @@
+# Data registry
+
+Every persistent store and derived artefact under `data/`, what it holds, who builds and reads it, and where the
+same value is held twice. Check here before deriving any per-structure or per-spectrum value (AGENTS.md
+"Compute and data"); register every new persistent artefact here.
+
+Snapshot 2026-11-12. RDKit 2026.03.3. Disk: 3.7T, 617 GB free (83 %) after the approved cleanup of 2026-11-12
+("Removed 2026-11-12" below).
+
+Conventions:
+- **Size** is `du` (apparent). The filesystem is btrfs and several trees are reflinked copies, so where it
+  matters the btrfs **exclusive** size (what deleting the path alone frees, `btrfs filesystem du -s`) is given as
+  `excl`.
+- **Rows** come from parquet metadata, CSR index parts or `meta.json`. **Fields** come from file headers and
+  builder code.
+- Marks: **V** means verified (file metadata, `meta.json` or index opened, or the builder code read). **I** means
+  inferred (names, docstrings, a grep with no code read).
+- "keyed by SMILES" means the exact stored string. Two drawings of one compound are two rows.
+- The mount is `noatime`, so access times say nothing. Staleness here comes from mtime and from a grep for
+  readers.
+
+## Where to read a per-structure value
+
+| value | definition | read it from | do not |
+|---|---|---|---|
+| drawn graph: element, H, charge, bonds and type | stereo removed, no tautomer search | DB rows: `data/e2s/pack` `g_atom`/`g_bond` by store row (90.4M). Other structures: `e2s_graphs_drawn_max96` by SMILES. **Superseded** by `graph_drawn_a9_b3_387346d8e26b` (`casmi.structure.graph`, below; built 2026-11-12, every DB row by sid) **V**; old stores stay until their readers migrate (step 5) | parse the database again |
+| atom and bond features, 9 + 3 (`molstore.atom_features`) | drawn | `molgraph_a9_b3_max128` (47.3M SMILES) or `molstore_k3_*` `atom_feat`/`bond_feat`. **Superseded** by `graph_drawn_a9_b3_387346d8e26b` (H and charge unclipped; `structure.graph.clipped` gives molgraph's form); `mol_cache()` now fills misses from it **V** | derive them from pack arrays: hybridisation and conjugation agree on 99.8 % of rows only, and records need RDKit's bond order |
+| canonical-tautomer graph | the metric's tautomer | `e2s_graphs_taut_max96` (**removed 2026-11-12**). No reader: E2S reads rows as drawn and `casmi.e2s` has no tautomer path (2026-11-12) | extend it (7-15 ms per row) |
+| bond-cleavage fragments (k ≤ 3) and their formulas | drawn graph | `molstore_k3_f8192_*` by SMILES (14.5M) | enumerate again for a row the cache holds. Enumeration is numba over (element, H, bonds): from pack arrays it needs no RDKit |
+| skeleton, certificate digest (`casmi.structure.skeleton.skeleton_of`; definition tag `SKELETON = "certificate-v1"`, recorded by every store of skeletons and checked by every reader: `IsomerStore` (store meta and masks manifest), `Pack`, reach rows' inputs via `kgroups.Reach.check`, `DigestStore`; a mismatch raises) | heavy atoms and bonds, exact; RDKit's ElementGraph hash where a certificate is refused | DB rows: `data/e2s/isomers/skel.npy` (installed 2026-11-12 from the DigestStore; equal to it on all 90.8M rows) **V**, the pack's link to it. Every structure by sid: `casmi.structure.digests.DigestStore`, `graph_drawn_a9_b3_387346d8e26b/digests_910c9be1810a/` (built as `digests_35161c1b5981`, renamed when the code digest changed in the unparsable branch only, which no row took) **V**; a tautomeric duplicate's is its representative's (375,584 checked: 0 disagree) **V**. Structures of no DB row: `digests.skeletons(smiles)` (ids by `sids`, appending what the stores lack); the 910,192 listed evaluation structures outside the store have sids since 2026-11-12 (job 19897; graph_drawn and DigestStore 91,731,933 rows) **V** | parse with RDKit per SMILES and compare with these: a per-SMILES skeleton is `skeleton_digest`, equal by test but not checked against the tag |
+| skeleton, RDKit `ElementGraph` hash (blake2b → uint64), **retired** 2026-11-12 | heavy atoms and connectivity; parts tautomers RDKit cannot sanitise alike (3 classes in the masks) | none: `skel_elementgraph.npy` and `masks_elementgraph_20261111/` were deleted 2026-11-12 (lead-approved, after reach 19899/19900 and kgroups 19920 passed on the certificate masks) | read it: no reader is left, and the tag check refuses a store or masks of it |
+| metric key (stereo-free, tautomer-canonical InChIKey14) | `chem.metric_key`, 5-15 ms | `metric_keys_nostereo` via `eval.candidates.metric_keys` (19.3M SMILES); `isomers/key` (3.0M DB rows in shared formula and skeleton classes); the `key` column of corpus, library and decoy tables | call `metric_key` raw on a table that has a `key` column |
+| standard InChIKey14, formula, mono mass | drawn | DB rows: `db/structures.parquet`, `isomers/ik14.npy`. Products: `identities` | |
+| identity digest, drawn (`products.database_identities`[0]) and tautomer ([1]) | certificate | drawn, every DB row: `data/tmp/datacore_20261112/digests/identity.npy` (interim) **V**; stable: `DigestStore.identity` (a duplicate's is its own drawing's, equal to its representative's on 3 of 375,599 rows; equal to the interim on every row) **V**. Tautomer: the tautomer-digest store, reach `skeletons/identities_v1` (`reach.read_identities`: row i64, drawn u64, canonical u64; `manifest.json` names the store build; rows of another build, or of none, are refused). Extended lazily, once ever a row, by each rows build for the rows its products' skeletons reach (1,576,991 rows, 28 MB, after the full v6 build); read by the rows builds and by serving (`reach.serve(..., identities=)`, `ServedRows`), which makes a row it lacks once a process. Not made for every row: 3,000 uniform rows take 5.5 ms each (median 0.9, p99 126, max 957), ~140 CPU-h for 90.8M, against ~0.025 CPU-s a served query. Kept in the definition: 3.2% of parts_c owner-list database hits (11,101 of 350,743) and 2.0% of decoy-list hits (1,015 of 50,521) match only as the row's tautomer | `DigestStore.identity` equals reach's stored drawn digest on all 371,482 rows **V** |
+| seed graph and cuts (`products.Seed`: atom labels, elements, bonds, attach points; per cut core, substituent, atoms, formula) | drawn, as `products.seed_of` makes it | reach `graphs/structures.arrow` (`products.SeedGraphs`, by `smiles_hash`; 659,737 seed-world and corpus structures) **V** | `seed_of` on a stored SMILES (RDKit, ~2 ms) |
+| Morgan r2/2048 bits | `chem.morgan_fingerprints` | DB rows: `isomers/fp.npy` (dense, 90.8M). Others: `morgan2-2048` (35.2M SMILES) | call `morgan_fingerprints` on database SMILES |
+| inverse fingerprint (count Morgan r3/4096 + AP 2048 + TT 1024) | `inverse.model.fingerprint` | `fp_morgan3-4096_ap2048_tt1024` (38.0M SMILES). Training tables: `decoys/*_fp`, `corpus/fp` (row = table row) | |
+| per-spectrum peaks | | `corpus/spectra_store`, `library/spectra_store` (`spectra.SpectrumStore`) | |
+
+## `casmi.structure`: the canonical per-structure layer (data-core, in progress)
+
+| module | what |
+|---|---|
+| `structure.certify` | canonical certificates (moved from `generate.certify`): identity labels, skeleton certificate, digests |
+| `structure.digests` | `skeletons(smiles)`: the skeleton of any structure by its sid, checked against the tag. `batch_digests`/`graph_digests`: skeleton and drawn-identity digests of CSR drawn graphs in numba; flags rows for RDKit (refused, unfoldable H; the caller adds radicals, isotopes, other bond types). `rdkit_digests(smiles, refused)`: the RDKit fallback, never re-running a certificate search known refused (refused rows cost 78 ms with it, ~0.4 without). `DigestStore` / `build` (`python -m casmi.structure.digests build`): per sid skeleton, identity, route; append-only (`meta.json` the commit record and the skeleton tag; `extend` refuses a store of another tag). `sids(smiles)`: structure ids, appending what graph_drawn and the store lack (`DigestStore.extend`) |
+| `structure.skeleton` | `skeleton_of`, `skeleton_digest` (moved from `generate.products`, which re-exports them) and `elementgraph_hash` (the old `isomers._skeleton`: RDKit's hash, the certificate's fallback for a refused graph); `SKELETON` (the definition tag) and `check_skeleton` |
+| `structure.graph` | `drawn_graph` (molgraph's 9 + 3 features, H and charge exact, RDKit bond order) and `graph_cache`: `graph_drawn_a9_b3_<digest>`, a CSRCache whose rows 0..90,821,722 are the isomer-store rows in order (`build`; `database.json` records the store build); other structures append after. Built 2026-11-12: 36 GB, 2.375G atoms, 2.551G bonds, 26,715,861 rows copied from molgraph, 0 without a graph, 100k sampled rows equal to `drawn_graph` (0 wrong), 27 min wall on 8 workers **V** |
+| `structure.features` | the same features derived in numba from (element, H, charge, bonds); a cross-check, 99.72 % row parity |
+| `molstore.record_from_graph` | a shared-store record from a drawn graph without RDKit; equal to `process_smiles` (test pinned to digest `b370d7adc364`) |
+
+Measurements behind it (2026-11-12, `data/tmp/datacore_20261112/`): table fingerprint stores are 48 % covered by
+the keyed fp cache (corpus 98.5 %, decoys 86.9 %, hard 59.2 %, mined 47.1 %, foreign 40.8 %, generated 28.6 %); DB
+rows: 29.4 % in molgraph, 21.2 % in the fp cache; no DB row has an atom with H > 4, 1,922 have |charge| > 2 (molgraph
+clips them), 4 have explicit H atoms, 1.67 % have > 64 atoms, 56,064 are radical.
+
+## `data/cache/rdkit-2026.03.3/` (`casmi.cache`: append-only, keyed by SMILES, shared by every run)
+
+CSR caches hold `index/*.parquet` (smiles, row) plus `<column>.bin` and offsets. `CSRCache.rows` finds SMILES with `found`, a streaming semi join reading the index in morsels against a hash table of the wanted SMILES only (since 2026-11-12: 1.2 s and +5.1 GB for 1.86M SMILES against graph_drawn's 91.7M rows; the in-memory joins it replaces loaded the whole index, 3.5 s and +14.6 GB, job 19901) **V**. Value caches are parquet parts of
+(key, values).
+
+| path | size | rows, key | contents | builder | consumers | status |
+|---|---|---|---|---|---|---|
+| `molstore_k3_f8192_b370d7adc364` | 438G (excl 365G) | 14.47M SMILES **V** | Graph: `atom_feat` (A,9) i8, `bonds` (B,2) i16, `bond_feat` (B,3) i8. Fragments: `frag_lo/hi` u64 atom masks, `frag_cuts` i8, `frag_cut_bonds` (F,3) i16, `frag_formula` i32 → per-molecule `formulas` (U,16) i16, `formula_mass` f64. `status` i8 (0 ok 14.15M, 1 truncated 324k, 2 unusable 864). Drawn. 771 fragments and 279 per-molecule formulas per molecule **V** | `molstore.mol_cache().rows()` (CSRCache, `process_smiles`: RDKit parse and features, numba enumeration; ~1-5 ms per row) **V** | forward/score `candidate_store`, v4_data, v4_budget, rag_eval; e2s/kgroups (extends it through `kgroups.records`, ≤ 8 workers; no private store since 2026-11-12); studies/chimera_fault; scripts/fcp/prepare **I** | current. Bytes: formulas 129G, frag_hi 89G (sampled 3.3 % nonzero: 1.3 % of molecules have > 64 atoms) **V**, frag_lo 89G, cut_bonds 67G, frag_formula 45G, formula_mass 32G |
+| `molstore_k3_f8192_901c868be249` | symlink | | → b370 | perf-integrate worktree digest | | stale alias |
+| `molgraph_a9_b3_max128` | 20G | 47.34M SMILES **V** | Byte record per structure: n, m, atom_feat (n×9 u8), bonds (m×2 u8), bond_feat (m×3 u8). Empty when unparsable, > 128 atoms or bad element. Drawn **V** | `molgraph.graph_cache()` (`encode`) **V** | inverse train (`MoleculeData`), ranking, score; studies csls, sigreg; scripts/inverse_architecture **I** | current. The same featurisation as molstore `atom_feat`/`bond_feat` |
+| `molgraph_a9_b3_max128` (append, 2026-11-12) | +166M (~465 B a record) | +356,085 SMILES; 47,699,868 rows after it (`off.bin`) **V** | the same records, for the reach_20261111 universe structures (canonical form) the store lacked | `graph_cache().rows(smiles, workers=4)` in decode `kcount.py prep` (job 19850, 0.07 CPU-h) **V** | decode reach count (`data/tmp/decode_20261112`: skeleton and frame keys per universe row) **I** | current; rows are part of the store above, not a separate store |
+| `table_arrays_<ELEMENTS>_molgraph_a9_b3_max128.<gen>` | 1.6G | one subdirectory per training table version | per table row: metric-key hash, formula, graph row, atoms | `inverse.train.table_arrays` (`cache.file_arrays`) **V** | inverse/train only | current |
+| `fp_morgan3-4096_ap2048_tt1024` | 32G | 38.00M SMILES **V** | CSR `idx` u16, `val` u8, `off` | `inverse.data.fp_cache()` **V** | inverse score, ranking; studies csls, p3; scripts/inverse_architecture **I** | current (inverse/W1) |
+| `morgan2-2048` | 3.9G | 35.20M SMILES **V** | CSR on-bit indices u16 | `chem.morgan_cache()` **V** | analogs, transductive, studies/loss_budget, scripts v13, dreams **I** | current. Duplicates `isomers/fp.npy` for DB rows |
+| `e2s_graphs_drawn_max96` | 4.9G | 28.99M SMILES **V** | `status` u8; `atom` (A,3) i8 = element, H, charge; `bond` (B,3) u8 = i<j, type. Drawn, stereo removed | `e2s.graphs.graph_cache()` (the only reading since 2026-11-12, `graphs.READING`); CLI `python -m casmi.e2s.graphs` **V** | `Graphs()` in e2s/data, score, regions, wrongs; coupling `mol_tensors` **V** | current. A projection of molgraph (H capped at 4 and charge clipped to ±2 there) |
+| `e2s_graphs_taut_max96` | 3.7G | 20.88M SMILES committed (offsets hold 20.98M: an interrupted append, truncated by the next one) **V** | as drawn, but the canonical tautomer | none since 2026-11-12: the canonical path was removed from `casmi.e2s` **V** | none **V** | **removed 2026-11-12** (lead; listed in `data/tmp/archive/deleted_2026-11-12.txt`) |
+| `metric_keys_nostereo` | 351M | 19.35M SMILES **V** | (smiles, key) | `eval.candidates.metric_keys` (`cached_values`) **V** | most-shared cache: data/{decoys,foreign,hard,generated}, eval candidates and pool, inverse/exclusions, forward v4_data and reference, generate pipeline, editprior, reach, e2s regions and isomers, scripts **I** | current |
+| `identities` | 1.4G | 71.04M SMILES **V** | (smiles, ik14, formula, mono) | `generate.pipeline.IDENTITY_CACHE` **V** | generate guided, couple; studies partspec_admit; denovo/bench **I** | current |
+| `edit_products_659dae6b4fb3` (+ alias `_4580…`) | 56M | 922k (edit, seed) tasks **V** | products list | `generate.pipeline.EDIT_CACHE` | guided, denovo/bench **I** | current. The alias is a perf-worktree hash |
+| `couplings_2ad0af43291b` | 73M | 4.53M tasks **V** | coupled SMILES | `generate.couple` | couple, studies/parts_coupling **I** | current |
+| `hydrolysis_11c0c43a7547`, `role_sites_11c0c43a7547` | 21M | 645k, 340k **V** | cuts, sites | `generate.couple` | | **stale** code hash (current `_CODE` is `2ad0…`) **I** |
+| `part_identities` | 5M | 334k **V** | (smiles, formula, mono) | `generate.couple` | couple | a subset of what `identities` holds |
+| `isomers_8f475a3f6d78` / `isomers_43f778b8f254` | 4M / 92M | 1k / 47k seeds **V** | products, ops, spans | `generate.repair.ISOMER_CACHE` | repair, studies/repair_gate | 8f47 current; **43f7 stale** **I** |
+
+## `data/e2s/` (E2S stores; `casmi.e2s` package)
+
+| path | size | rows, key | contents | builder | consumers | status |
+|---|---|---|---|---|---|---|
+| `isomers` | 32G (excl 24.8G) | 90,821,723 DB rows of 91.05M (dropped: 212k > 96 atoms, 15k unparsable), 2,925,791 formula groups by mass **V** | `fp` (N,32) u64 Morgan r2/2048 (22G); `skel` u64 certificate skeleton (`structure.skeleton`, tag `certificate-v1` in `meta.json`; `describe` 2 since 2026-11-12, `skeleton_installed` records the swap; the ElementGraph array it replaced was deleted 2026-11-12); `ident` u32; `ik14` S14; `key_rows`/`key` (3.05M metric keys); `flags`, `atoms`, `np_likeness`; `smiles_heap`/`off` (DB SMILES as drawn); `db_row`/`db_to_row`; strata; `anchors/` (corpus by mol id); `masks/splits/` (certificate masks since 2026-11-12: blocked 1,632,314, skels 1,590,445; the manifest carries the tag; the ElementGraph masks were deleted 2026-11-12) **V** | `python -m casmi.e2s.isomers map\|index\|keys\|write\|anchors\|masks\|stats` (scripts/e2s/isomers_submit.sh). `map` runs `describe` per DB row (parse, formula, Morgan, skeleton) **V** | `IsomerStore` in pack, slices, kgroups, wrongs, generate/reach (9 sites), scripts/e2s **I** | current; `build a8aca4…` |
+| `kgroups` | 38G (packed 36G, spectra 1.6G; built 2026-11-12, job 19920, on reach v6 and certificate-v1 masks) | 1,322,367 packed records; 262,318 members, 20,000 list groups, 1,202,578 candidates: every member truth and list candidate, one record per distinct SMILES; `spectra/` the members' spectra | `members.parquet`, `cands.parquet`, `packed/` (`kpack.PackedStore`: molstore records re-laid for the ragged loader, formulas sorted by mass, plus pair codes), `spectra/` (`kpack.PackedSpectra`), `build.json` | `python -m casmi.e2s.kgroups --out data/e2s/kgroups` (mlq; CPU-h written in predictions before queueing, ≤ 8 workers). Records come from `molstore_k3_*` (`mol_cache`, extended through `kgroups.records`); `kpack.pack_store` re-lays them | the fragment-kinetics trainer (`casmi.e2s.kpack` `RaggedCollator`) | current; rebuild when reach, the masks or the splits change (`Reach.check` binds them). `packed/` is a layout of molstore rows for this build's row order, not a second featurisation |
+| `pack` | 15G (excl 0: reflinked into e2s_serve rehearsals) | the store's rows; graphs for the 90,446,124 representatives **V** | links to the isomer store's per-row arrays (`ident` linked 2026-11-12: a row's representative, for serving's identity matching), `identity` (u64, each row's drawn identity digest, copied from the DigestStore; `meta.json` `identity.code` is the digests' code, which `Pack` checks; equal to `products.digests` on 4,000 sampled rows) **V**, plus `g_atom` (A,3) i8, `g_bond` (B,3) u8 and `g_status`, in drawn form (`graph_digest 6c7ae5…`); `meta.json` carries the skeleton tag, which `Pack` checks **V** | `python -m casmi.e2s.pack graphs\|assemble` (0.26 ms per row, ~7 CPU-h) **V** | `generate.reach` serving (`ServedRows`: `skel`, `ident`, `identity` (the drawn digest, `DigestStore.identity`'s), `smiles` for a tautomer the store lacks); its slice-scorer stack was retired (`data/tmp/archive/e2s-slice-scorer-2026-11-12.tgz`); `tests/test_e2s_pack` **I** | current; kept for a serving cascade |
+| `membership/corpus` | 6.3G (arrays; build scratch `chunks/` removed 2026-11-12) | 274,194 corpus molecules, 2.18M spectra **V** | per-molecule atoms and fragments on the **tautomer** graph (`tautomer: true`); per-spectrum peak and fragment matches, alternatives **V** | `python -m casmi.e2s.membership build`: 318 s × 12 workers ≈ 1.1 CPU-h **V** | its own module only (`coverage`, `discriminate`) **I** | tautomer form, against the drawn decision; **refused** by `MembershipStore` since 2026-11-12 (tautomer form, no recorded reading): rebuild as drawn if needed |
+| `seeds` | 1.9G | 2,187,858 library spectra **V** | ms-entropy flash index (positive/negative) | `python -m casmi.e2s.seeds build` **I** | the serving cascade's generation stage (reach seeds; `seeds.analog_seeds`); e2s/serve and kaggle/e2s/build retired 2026-11-12 **I** | current |
+| `top_analogs` | 6M | 3 parts **V** | owner analog lists | no builder in the repo (`/var/tmp/e2s_top_scratch`) **I** | none in the repo | retired staged-judge pipeline (lead.md) **I** |
+
+## `data/decoys/` (training tables of the inverse model and E2S lists)
+
+| path | size | rows | contents | builder | consumers | status |
+|---|---|---|---|---|---|---|
+| `decoys.parquet` + `fp/` | 54M + 1.8G | 2.36M **V** | formula, key, smiles, source; CSR inverse fingerprint per table row | `python -m casmi.data.decoys`; `casmi.inverse.data` main **I** | inverse train `TABLES`/`FP_STORES`, v4_data, e2s isomers `--decoys`, scripts **I** | current |
+| `foreign.parquet` + `foreign_fp/` | 113M + 2.8G | 4.32M **V** | mol_id, formula, key, smiles | `casmi.data.foreign` | inverse train, e2s regions, isomers | current |
+| `hard.parquet` + `hard_fp/` | 191M + 5.8G | 8.55M **V** | + tanimoto | `casmi.data.hard` | inverse train, v4_data, e2s regions, isomers | current |
+| `mined.parquet` + `mined_fp/` + `mined_owners` | 316M + 8.8G | 12.76M **V** | + score, rank | **no builder in the tree** (`casmi.data.mined` is cited but absent) **I** | inverse train, exclusions, e2s regions, isomers | current; not reproducible |
+| `generated.parquet` + `generated_fp/` + owners | 79M + 2.7G | 3.53M **V** | + tanimoto, same_formula, edit_name | `casmi.data.generated` | none (scripts/datacore/measure0 archived in `data/tmp/archive/datacore-skeleton-switch-2026-11-12.tgz`; e2s/slices' generated rows retired 2026-11-12: kgroups reads reach v6) | v4 generator; superseded by reach |
+| `generated_far.parquet` + `_fp/` + owners | 109M + 3.7G | 4.68M **V** | + far | `casmi.data.generated --far 128` | inverse train, exclusions | current |
+| `reach/splits` | 4.3G | 659,737 seed structures, 702k world rows, 41 cut parts, 274,194 owners **V** | `graphs/structures.arrow` (1.9G; `encode_structures`' form since 2026-11-12: core/sub/formula dictionary-encoded, read from Arrow buffers by `products.SeedGraphs` with no RDKit; `subs.parquet` removed, the generator's `substituents.parquet` replaces it), `cuts/` (273M), `skeletons/` (`identities_v1/`, reach's store-row identity cache; the old skeletons stage's `db.npy`, `blocked.npy`, `mismatch.parquet` and `manifest.json` (706 MB, unread since the skeleton switch: reach and kgroups read `store.skel` and `store.blocked_skeletons()`) were deleted 2026-11-12, with the lead's approval, after reach rows 19899/19900 and kgroups 19920 passed), `owners_r.parquet`, `world.parquet`, `pool.npy`/`pool_sim.npy`/`far.npy` (owner × seed-world index, f32 sims), `far_sim.npy` (274,194 × 8 f64: each far seed's Tanimoto to its owner, NaN past the end; 20 s, `reach._far_sims`), `deleted.parquet`. Rows: `parts` (v5, 361M), `parts_5000`, `parts_wcl` (v5 wide_cond_lift, 896M), `parts_wcl_1000`, `parts_c` (v6, decision C: work budget, exact masks and truth; job 19878, parts 0-10, 380M; tables sealed in `parts_c/sealed/`, 45,056 owners, 11.97M rows) **V**, `parts_v3` (v3, superseded), `parts` (v6 full, after the skeleton switch: job 19899, 67 parts, 2.3G, 1,003 s wall on 8 workers, owners' CPU 1.23 CPU-h (store rows' digests not timed; since then `rows` times them in the workers and logs workers' CPU-h and peak RSS from inside them), peak 6.7 GiB main, workers' peak not measured; parts 0-10 equal `parts_c` row for row). Sealed tables in the splits root (job 19900, 2026-11-12 18:31; `manifest.json` holds each table's sha256, re-checked): 274,194 owners, 72.86M rows, 4.19M self rows, 24.72M decoy rows **V** | `python -m casmi.generate.reach seeds\|cuts\|graphs\|rows\|deleted\|seal` (`rows` writes `far_sim.npy` if absent; the `skeletons` stage was removed with the skeleton switch) **V** | e2s/kgroups `REACH`, e2s/kdraw (`SeedGraphs`), scripts/e2s/tautomer_check **I** | current (e2s-reach). v4/v5 `parts*`, `parts_wcl*`, `parts_5000`, `parts_v3` and `parts_c` are superseded by the sealed full v6 tables. Serving entry point: `reach.serve` (`ServedRows`, `stored_seeds`, `seeds_of`), tests/test_generate_reach.py |
+
+The `*_fp` directories hold the same fingerprint definition as `fp_morgan3-4096_ap2048_tt1024`, in table-row order
+(25.8G including `corpus/fp`). The keyed cache holds 48 % of their 36.5M rows (measured 2026-11-12, `data/tmp/datacore_20261112/coverage.json`).
+
+## `data/molstore/` (standalone `MolStore`s in fixed row order; `molstore.build_store`, CLI `python -m casmi.molstore`)
+
+| path | size (excl) | rows | consumers | status |
+|---|---|---|---|---|
+| `corpus` | 7.5G | corpus structures by mol id **I** | forward train (`TrainConfig.molstore`), bench, rag, reference, v4_data; e2s kgroups (`training_spectra`); action_evidence (sha-pinned) **I** | current: fwd-v2 training store |
+| `fcp_dev` | 6.0G | FCP dev candidates | forward/rag_eval `dev` set, scripts/fcp, weight_space **I** | frozen FCP; mtime 10-09 |
+
+These hold the same records as `molstore_k3_*` for the same SMILES. The FCP protocol needs file-hash-stable
+stores (maintenance.md), which is why they are separate.
+
+## Corpus, library, database, splits
+
+| path | size | rows, key | contents | builder | consumers |
+|---|---|---|---|---|---|
+| `db/structures.parquet` | 2.5G | 91,048,415, one per standard ik14, sorted by mass **V** | ik14, smiles, formula, mono, source flags, cid, PubChem counts, coconut_id, np_likeness | `casmi.data.structure_db` | candidates, generate, e2s/isomers, denovo, data/*, kaggle/build_assets **I** |
+| `db/pc_sids.parquet`, `curated_flags.parquet` | 845M, 3M | 91.03M **V** | ik14 → pc_sids; curated flags | structure_db, `casmi.data.curated` | kaggle kernel (flags) **I** |
+| `corpus/structures.parquet` | 12M | 274,194 by mol_id **V** | mol_id, **key** (metric key), smiles, formula, mass, charge, n_heavy, train_ik14s, libs | `python -m casmi.data.corpus` | about 60 modules **I** |
+| `corpus/spectra.parquet`, `spectra_store/` | 2.3G, 3.2G | 2,184,776 spectra by spec_id **V** | metadata; mz, intensity, peak_off, ce (`SpectrumStore`) | `casmi.data.corpus` | about 100 call sites (`spectra.CORPUS`) **I** |
+| `corpus/fp` | 196M | corpus rows | inverse fingerprint CSR | `casmi.inverse.data` main | inverse train, studies/p3 |
+| `library/` | 3.2G (excl 0: reflinked with corpus) | 274,340 structures; corpus + 3,082 MassBank-ext spectra **V** | same layout as the corpus | `casmi.data.library_build` | analogs, submit, rehearsal, eval/library, e2s/seeds, kaggle **I** |
+| `splits/` (+ `splits_{npf0-4,npv,npall,rf,rf2,v1}`) | < 1M each | queries, folds | | `casmi.data.splits`; the variants have no builder in the tree | `splits/` is core; the variants are passed only by `--set splits=` **I** |
+| `raw/` | 31G | source downloads (PubChem 23G, MoNA, COCONUT…) | | `casmi.data.*` downloaders | builders |
+| `denovo/corpus` | 10.5G | v13 de novo corpus: corpus.parquet, fps, embed, vocab **V** | | `python -m casmi.denovo.corpus` | denovo bench/evaluate, scripts/v13 **I**. v13 line; mtime 10-11 |
+
+## Evaluation stores (`data/eval`, `data/eval_v2`, `data/eval_v2g`)
+
+| path | size | contents | builder | consumers | status |
+|---|---|---|---|---|---|
+| `eval_v2g/pool.parquet` | 1.2G | 41,518,496 (qid, DB row columns) **V** | `eval.pool --guided` via `data/tmp/guided/chain.sh` (not in scripts/) **I** | transductive, eval/extend, generate/repair, about 12 studies and scripts **I** | live W1 evaluation set **I** |
+| `eval_v2g/shortlist_v3_frag_nosid_f.parquet` | 31M | W1 shortlist | `eval.shortlist` | envprior, rag_eval, e2s isomers and kgroups (`A3_SHORT`), inverse_architecture | current |
+| `eval_v2g/{scores,peaks}` | 2.5G, 5.0G | per-candidate model scores and peak evidence | inverse.score, forward.score, analogs | rank, studies | current |
+| `eval_v2g/ranked_*` (8) | 6.6G | ranked outputs | `casmi.rank` | `ranked_v3frag_g_s2` (16 refs), `ranked_v3_frag_hn_nosid` (22) | others unreferenced |
+| `eval_v2/pool.parquet`, `candidates.parquet` | 1.1G, 527M | 37.7M and 22.0M rows **V** | eval.pool, eval.candidates | guided, shortlist, studies | v2 set (Oct) |
+| `eval_v2/{scores,peaks,analog_index}` | 7.5G, 4.8G, 1.9G | | | studies and scripts | mtime ≤ 10-12 |
+| `eval_v2/ranked_*` (27) | 18G | ranked outputs, 2026-10-02 to 10-12 | `casmi.rank` | 4 referenced by code (`ranked_v3_frag_hn_nosid`, `ranked_v3_frag_hn`, `ranked`, `ranked_e7`); the rest named in docs or ABLATIONS.md | kept: every file whose name appears in code, docs or ABLATIONS.md (57 others removed 2026-11-12) |
+| `eval/` (v1) | 5.4G | v1 pool, candidates, scores | CLI defaults | live CLI defaults in `eval/library.py` (real runs pass `--pool`) **V** | superseded by v2/v2g; kept while those defaults point here |
+
+## Kaggle, models, other
+
+| path | size (excl) | contents | consumers | status |
+|---|---|---|---|---|
+| `kaggle/assets` | 6.0G (0, reflinked) | W1 release tree: src, wheels, data (corpus, db, models, analog indexes) | build_assets, rehearsal | current |
+| `kaggle/casmi-poe-assets-20261107`, overlays `casmi-overlay-*`, `casmi-a3-lgbm`, `casmi-rf-poe` | 6.0G (0) + ~2G | released datasets and overlays | heldout_rehearsal runtime, scripts | release provenance |
+| `models/` | 0.9G | inverse.pt (+ .bak), rankers, readouts | rank, submit | current |
+
+## `data/tmp/` topics over ~5 GB (scratch; `excl` = btrfs exclusive)
+
+| topic | excl | what | read by current code | status |
+|---|---|---|---|---|
+| `perf_20261109` | 87G apparent | `perf-integrate/e2e` W1 replays (74G) and perf-integrate's small reports; the other perf-* trees were removed 2026-11-12 | none. lead.md: perf-integrate STOPPED; rerun the gate on `e2e/` only "if W1 speed ever matters" | kept (lead decision on `e2e/`) |
+| `reach_20261111` | 0.7G | `generator/` (the frozen generator tables, `Generator.FILES`: `vocabulary`, `rates`, `rates_lib`, and `substituents.parquet`, `products.write_substituents`' per-substituent graph table), vocab and seed evaluations, `predictions.md`, one-off scripts (`encode_structures.py`, `far_sim_f64.py`) | `generate.reach.TABLES` (reach rows), kaggle/e2s/build (serving release), e2s generated | `generator/` is a build input: keep. The rest is scratch (e2s-reach) |
+| `e2s_serve_20261111` | ~3.3G (rehearse_full, full2, full3 share 10.6G with the pack; each ~0.01-0.3G exclusive) | serving rehearsals (pack_dev and pack_drawn_try removed 2026-11-12) | none (ABLATIONS cites) | old rehearsals free ~nothing |
+| `e2s_20261109` | 47G | `isomers/map` 26G (isomer-store build scratch: describe output per DB row group), `isomers/index`+`keys` 1.7G, `e3/molstore` 10.5G (E3's private molstore; unread since fwdrank's retirement 2026-11-12, kept: ABLATIONS cites E3), `s0` 3.5G, `pmi0` 2.2G, tautomer, slices, membership, logs | slices `INDEX` (`SliceIndex`: kgroups' NP members and masks digest; rebuilt 2026-11-12 on the certificate-v1 masks, 2 MB; its graph map, generated rows and token proposal were removed), e2s train, evaluate, scripts/e2s | live topic. `isomers/map` is reusable only to re-run `write` |
+| `fgate_20261109` | 0.9G | dev sample and protocol; a3; readout (`dev/batches` removed 2026-11-12) | fgate_standalone reads `dev/sample.parquet` and `protocol.json` only | current |
+| `ragfwd_20261108` | 1.8G | `ref/` 1.5G, eval, scores (`dev/batches` and `collated` removed 2026-11-12) | forward/rag `reference_dir` = `ref/`; rag_eval `eval/` | current |
+| `fcp` | 34.3G | `batches/` 35G; protocol, dev candidates, snapshots | v4_train `protocol.json`; provenance sha-pins; scripts/fcp/replay_batches | frozen FCP replay; `batches/` lead decides |
+| `lb_diag_20261108` | 2.4G | runtime tree (reflinked), phases | ~15 scripts | keep (small) |
+| `heldout_rehearsal_20261108` | 7.9G | runtime 14G, phases | e2s/evaluate `STRATA`, scripts | keep strata; runtime is release copy |
+| `e180fix_20261109` | 11.8G | ranked_* (830M each) | scripts/e180fix | lead decides |
+| `chain_sf_20261109` | 10.1G | scores, sf, ctlj, cands | scripts/chain_sf | lead decides |
+| `refactor_20261106` | 9.6G | chimera and sigreg probe outputs | about 10 studies/chimera_* | lead decides |
+| `weight_space_20261108` | 9.4G | domain_e2e, phase2, poe | scripts/weight_space | lead decides |
+| `dreams_20261108` | 7.3G | DreaMS embeddings and downloads | scripts/dreams | lead decides |
+| `repair_top_20261025` | 6.7G | `gate/{a3_short,fold_map}.parquet` (widely read), pool 1.3G, scores 2.3G, ranked, scratch | `gate/` by about 25 files | kept whole (lead decision 2026-11-12) |
+| `w2_p1_20261022` | 5.7G | scores, parity, ranked | studies p5, p7, chimera_*; scripts | lead decides |
+| `v13`, `v12` | 5.1G, 4.4G | de novo v13 execution roots; v12 studies | denovo prepare and bench; studies repair_gate and chimera | lead decides |
+
+## Same value, several stores
+
+1. **Drawn graph** in four stores: `molgraph` (47.3M), `molstore` atom/bond (14.5M), `e2s_graphs_drawn` (29.0M), pack
+   `g_*` (90.4M DB rows). One RDKit featurisation, four layouts.
+2. **Tautomer graph** (`e2s_graphs_taut`, membership) next to the drawn decision.
+3. **Skeleton**: one stored definition since 2026-11-12, the certificate digest (`structure.skeleton`, tag
+   `certificate-v1`: `isomers/skel`, its masks, the pack, reach rows, `DigestStore`). The RDKit ElementGraph string
+   (`eval.candidates.skeletons`, uncached) remains inside evaluation code (`eval.candidates`, `generate.repair`,
+   studies), compared only with itself; its uint64 hash is retired (`skel_elementgraph.npy`, kept until the rebuilds
+   pass).
+4. **Metric key**: `metric_keys_nostereo`, `isomers/key`, the `key` column of corpus, decoy and library tables, and
+   private `structure_keys.parquet` files (`forward.reference`).
+5. **Morgan r2/2048**: `isomers/fp.npy` (all DB rows), `morgan2-2048`, private `structure_morgan.npy`, and uncached
+   calls.
+6. **Inverse fingerprint**: `fp_morgan3…` cache and the per-table `*_fp` stores.
+7. **Fragment records**: `molstore_k3_*`, `data/molstore/{corpus,fcp_dev}`, `e2s_20261109/e3/molstore`, membership
+   (tautomer form).
+8. **Formula and mass**: `identities`, `part_identities`, molstore per-molecule `formulas`, isomer group formulas, and
+   the DB columns.
+
+## Removed 2026-11-12
+
+The user approved the cleanup list and the lead deleted 79 paths. The full list with sizes is in
+`data/tmp/archive/deleted_2026-11-12.txt`. In summary:
+- `data/tmp/perf_20261109`: perf-generate, perf-inverse, perf-serve, perf-stage, `perf-integrate/{e2e-heldout-superseded,prebuilt}`.
+- `data/molstore/{eval_v2_shortlist,val_isomer}`, `data/inverse_architecture`, `data/sim/v2`,
+  `data/kaggle/assets.previous-83ed…`, `data/e2s/pack_test_drawn`, `data/e2s/membership/corpus/chunks`.
+- `data/tmp`: `fcp_transfer_v3/cache`, `fgate_20261109/dev/batches`, `ragfwd_20261108/{dev/batches,collated}`,
+  `diffms_compare_20261024`, `serving_parity_20261109`, `measured_alignment_execution_20261016`,
+  `e2s_serve_20261111/{pack_dev,pack_drawn_try}`.
+- 57 `data/eval_v2/ranked_*.parquet` files named nowhere in code, docs or ABLATIONS.md.
+
+Code, same day (untracked, so archived before deletion): the slice-scorer stack (scorer, slicedata, slicetrain,
+slicescore, exactscore, slicereport, tokens, serve, slots, servebench, judge, generated) and `prior`, E3's `fwdrank`,
+`kaggle/e2s/`, 11 scripts under `scripts/e2s/` and 7 tests, with `slices.generated_rows` and the token proposal.
+Archive: `data/tmp/archive/e2s-slice-scorer-2026-11-12.tgz` (paths relative to the repo root; `pre-edit/` holds
+slices.py, kgroups.py and test_e2s_kgroups.py as they were); `prior.py`, and pack.py, slices.py, seeds.py before
+the slice index's graph map and `pack --reuse` were dropped, are in `e2s-prior-graphmap-2026-11-12.tgz`. Paths
+are listed in `deleted_2026-11-12.txt`.
+
+Later the same day (data-core, lead-approved once reach 19899/19900 and kgroups 19920 passed on the certificate-v1
+masks): `data/e2s/isomers/skel_elementgraph.npy` (693M, btrfs-exclusive 0: shared extents) and
+`data/e2s/isomers/masks_elementgraph_20261111/` (359M), the retired ElementGraph skeletons and masks; listed in
+`deleted_2026-11-12.txt`.
+
+Kept from the proposed list, by the lead's decision: `perf-integrate/e2e`; `data/eval` (live CLI defaults);
+`repair_top_20261025`; `e2s_20261109/isomers/map`; all of tier B; and every `eval_v2/ranked_*` whose name
+appears anywhere.

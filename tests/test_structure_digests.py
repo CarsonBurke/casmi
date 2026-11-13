@@ -1,0 +1,160 @@
+import json
+
+import numpy as np
+import polars as pl
+import pytest
+from rdkit import Chem
+from rdkit.Chem import Descriptors
+from structure_cases import SMILES
+
+from casmi.chem import ELEMENT_INDEX
+from casmi.e2s.graphs import tensors
+from casmi.generate.products import digests, skeleton_of
+from casmi.structure.digests import (
+    ATOMIC_NUMBER,
+    DUPLICATE,
+    IDENTITY_REFUSED,
+    RADICAL,
+    SKELETON_REFUSED,
+    UNFOLDABLE,
+    batch_digests,
+    graph_digests,
+    rdkit_digests,
+    row_digests,
+    structure_digests,
+)
+from casmi.structure.graph import _graph_chunk
+from casmi.structure.skeleton import SKELETON
+
+EXPLICIT_H = ["[H]/N=C/C", "[H]/N=C(/C)C", "C/N=N/[H]", "[H]/N=C/c1ccccc1", "[H]C([H])([H])O", "[H]/C(C)=C(/[H])C", "[H]N1C=CC=C1", "C[C@H](N)C(=O)O", "[H]OC(=O)C"]
+# store rows whose certificate searches pass `certify.LEAVES`: the skeleton's only, and both
+REFUSED = {"C1CCC(CC1)C(C2CCCCC2)(C3=CC=CC=C3)C(C4CCCCC4)(C5CCCCC5)C6=CC=CC=C6": SKELETON_REFUSED,
+           "CCP(CC)(CC)(CC)OP(=O)(OP(CC)(CC)(CC)CC)OP(CC)(CC)(CC)CC": SKELETON_REFUSED | IDENTITY_REFUSED}
+
+
+def _pack_form(smiles: str) -> tuple[np.ndarray, np.ndarray]:
+    """The drawn graph as the pack holds it (`casmi.e2s.pack`): atoms (element, H, charge), bonds (i, j, type)."""
+    t = tensors(smiles)
+    i, j = np.nonzero(np.triu(t.bonds))
+    return np.stack([t.element, t.hs, t.charge], 1).astype(np.int8), np.stack([i, j, t.bonds[i, j]], 1).astype(np.uint8)
+
+
+def _kernel(atom: np.ndarray, bond: np.ndarray) -> tuple:
+    return row_digests(atom[:, 0], atom[:, 1], atom[:, 2], bond[:, :2], bond[:, 2], ATOMIC_NUMBER)
+
+
+def _rdkit(smiles: str) -> tuple[int, int]:
+    """(skeleton, drawn identity) as `casmi.generate.products` gives them (`database_identities`' reading)."""
+    mol = Chem.MolFromSmiles(smiles)
+    Chem.RemoveStereochemistry(mol)
+    mol = Chem.RemoveHs(mol)
+    return skeleton_of(mol), digests(mol)[0]
+
+
+def _graph_columns(smiles: list[str]) -> dict[str, np.ndarray]:
+    """Drawn graph store columns (`casmi.structure.graph`) of `smiles`, as `CSRCache.columns` gives them."""
+    cols, lengths = _graph_chunk(smiles)
+    return {**cols, **{k: np.r_[0, np.cumsum(v)] for k, v in lengths.items()}}
+
+
+@pytest.mark.parametrize("smiles", [*SMILES, *EXPLICIT_H])
+def test_digests_match_products(smiles):
+    skeleton, ident, flags = _kernel(*_pack_form(smiles))
+    assert flags == 0
+    assert (int(skeleton), int(ident)) == _rdkit(smiles)
+
+
+def test_kept_hydrogen_is_flagged():
+    for smiles in ("[H][H]", "[H+].[Cl-]", "[H-].[Na+]"):
+        assert _kernel(*_pack_form(smiles))[2] & UNFOLDABLE, smiles
+
+
+def test_batch_matches_rows():
+    graphs = [_pack_form(s) for s in [*SMILES[:8], *EXPLICIT_H]]
+    atom = np.concatenate([a for a, _ in graphs])
+    bond = np.concatenate([b for _, b in graphs])
+    atom_off = np.r_[0, np.cumsum([len(a) for a, _ in graphs])]
+    bond_off = np.r_[0, np.cumsum([len(b) for _, b in graphs])]
+    rows = np.array([9, 0, 3, 12], np.int64)
+    skeleton, ident, flags = batch_digests(atom[:, 0], atom[:, 1], atom[:, 2], atom_off, bond[:, :2], bond[:, 2],
+                                           bond_off, rows)
+    for t, r in enumerate(rows.tolist()):
+        assert (skeleton[t], ident[t], flags[t]) == _kernel(*graphs[r])
+
+
+def test_hydrogen_atoms_are_folded():
+    """The imine hydrogens above stay atoms of their own in the drawn graph, so their digests exercise the fold."""
+    assert sum(int((_pack_form(s)[0][:, 0] == ELEMENT_INDEX["H"]).sum()) for s in EXPLICIT_H) == 4
+
+
+def test_graph_store_digests_match_products():
+    smiles = [*SMILES, *EXPLICIT_H]
+    skeleton, ident, flags = graph_digests(_graph_columns(smiles), np.arange(len(smiles)))
+    assert not flags.any()
+    assert [(int(s), int(i)) for s, i in zip(skeleton, ident, strict=True)] == [_rdkit(s) for s in smiles]
+
+
+@pytest.mark.parametrize("smiles", [*SMILES[:10], *EXPLICIT_H, "[CH2]CC", "C[N+](C)(C)[O-]"])
+def test_rdkit_digests_match_products(smiles):
+    assert rdkit_digests(smiles) == _rdkit(smiles)
+
+
+def test_refused_rows_are_flagged_and_not_searched_again():
+    cols = _graph_columns(list(REFUSED))
+    _, _, flags = graph_digests(cols, np.arange(len(REFUSED)))
+    assert flags.tolist() == list(REFUSED.values())
+    for smiles, refused in REFUSED.items():
+        assert rdkit_digests(smiles, refused) == rdkit_digests(smiles) == _rdkit(smiles)
+
+
+def test_structure_digests_route_copy_and_match_products():
+    smiles = ["CC(=O)C", "CC(O)=C", "Oc1ccccn1", "O=c1cccc[nH]1", "[CH2]C(C)C", *REFUSED, "CCO"]
+    rep = np.array([0, 0, 2, 2, 4, 5, 6, 7])  # two tautomer pairs, each one representative and one duplicate
+    heap = np.frombuffer("".join(smiles).encode(), np.uint8)
+    off = np.r_[0, np.cumsum([len(s.encode()) for s in smiles])]
+    radical = np.array([Descriptors.NumRadicalElectrons(Chem.MolFromSmiles(s)) > 0 for s in smiles])
+    skeleton, identity, route, report = structure_digests(_graph_columns(smiles), 0, rep, radical, heap, off, chunk=3)
+    want = [_rdkit(s) for s in smiles]
+    assert identity.tolist() == [i for _, i in want]  # a duplicate's identity is its own drawing's
+    assert skeleton.tolist() == [want[r][0] for r in rep]  # its skeleton its representative's
+    assert skeleton.tolist() == [s for s, _ in want]  # which is its own
+    assert (route[[1, 3]] & DUPLICATE).all() and route[4] & RADICAL
+    assert route[5] & SKELETON_REFUSED and route[6] & IDENTITY_REFUSED
+    assert report["duplicate_skeleton_disagreements"] == 0 and report["duplicate_skeletons_checked"] == 2
+    assert report["rdkit_rows"] == 3
+
+
+def test_store_appends_and_gives_new_structures_ids(tmp_path, monkeypatch):
+    """Database ids first, then `sids` draws and digests structures the stores lack, and reads the rest."""
+    from casmi.cache import CSRCache
+    from casmi.structure import graph
+    from casmi.structure.digests import DigestStore, sids, skeletons
+
+    graphs = CSRCache(tmp_path / "graphs", graph._graph_chunk, graph.GROUPS)
+    monkeypatch.setattr(graph, "graph_cache", lambda: graphs)
+    database = ["CC(=O)C", "CC(O)=C", "c1ccccc1O"]
+    assert graphs.rows(pl.Series(database), workers=1).tolist() == [0, 1, 2]
+    store = DigestStore()
+    assert str(store.root).startswith(str(graphs.root)) and len(store) == 0
+    heap = np.frombuffer("".join(database).encode(), np.uint8)
+    off = np.r_[0, np.cumsum([len(s) for s in database])]
+    arrays = structure_digests(graphs.columns(), 0, np.array([0, 0, 2]), np.zeros(3, bool), heap, off)
+    store._append(dict(zip(("skeleton", "identity", "route"), arrays[:3], strict=True)), arrays[3], database_rows=3,
+                  skeleton=SKELETON)
+    with open(store.root / "route.bin", "ab") as f:  # an append that died before its commit
+        f.write(b"junk")
+    new = ["CC1(C)CC1", "[CH2]CC"]  # the graph store appends what it lacks in sorted order
+    assert sids([database[2], new[1], new[0], database[0]], workers=1).tolist() == [2, 4, 3, 0]
+    assert len(store) == 5 and store.meta["database_rows"] == 3 and len(store.meta["appends"]) == 2
+    want = [_rdkit(s) for s in [*database, *new]]
+    assert store.identity.tolist() == [i for _, i in want]
+    assert store.skeleton.tolist() == [want[0][0], want[0][0], *[s for s, _ in want[2:]]]
+    assert store.route[4] & RADICAL and store.route[1] & DUPLICATE
+    assert sids(new, workers=1).tolist() == [3, 4] and len(store) == 5
+    # Rows of another skeleton definition are not extended under this one, nor read as its skeletons.
+    meta = json.loads((store.root / "meta.json").read_text())
+    (store.root / "meta.json").write_text(json.dumps(meta | {"skeleton": "elementgraph"}))
+    with pytest.raises(ValueError, match="rebuild it"):
+        sids(["CCCCO"], workers=1)
+    with pytest.raises(ValueError, match="rebuild it"):
+        skeletons(database, workers=1)

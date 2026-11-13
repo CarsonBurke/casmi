@@ -147,6 +147,37 @@ def process_smiles(smiles: str, max_k: int = MAX_K, max_fragments: int = MAX_FRA
     )
 
 
+def record_from_graph(atom_feat: np.ndarray, bonds: np.ndarray, bond_feat: np.ndarray, hydrogens: np.ndarray,
+                      max_k: int = MAX_K, max_fragments: int = MAX_FRAGMENTS) -> MolRecord:
+    """`process_smiles`'s record from the structure's featurised graph, without RDKit: `atom_feat` as
+    `atom_features` gives it, `bonds` and `bond_feat` as `bond_features` does (RDKit's bond order, which
+    `frag_cut_bonds` indexes), and the exact hydrogen counts (`atom_feat` clips them at 4). A graph of no atoms
+    is an unusable molecule.
+
+    The fragment half repeats `process_smiles`'s: that function's source names the shared store
+    (`_featuriser_digest`), so it is left as it is, and `tests/test_molstore.py` holds the two equal record for
+    record."""
+    n = len(atom_feat)  # charges as atom_feat clips them: fragmenting reads elements, hydrogens and bonds alone
+    if not 0 < n <= fragments.MAX_ATOMS:
+        return _empty_record()
+    graph = fragments.MolGraph(atom_feat[:, 0].astype(np.int8), np.asarray(hydrogens, np.int8),
+                               (atom_feat[:, 3].astype(np.int8) - 2), np.asarray(bonds, np.int16).reshape(-1, 2),
+                               bond_feat[:, 0].astype(np.int8), bond_feat[:, 2].astype(np.bool_))
+    status = 0
+    frags = fragment(graph, max_k, max_fragments)
+    if frags.overflowed:
+        frags = fragment(graph, max_k - 1, max_fragments)
+        status = 1
+        if frags.overflowed:
+            return _empty_record()
+    uniq, inverse = unique_formulas(frags.formulas)
+    cut_bonds = np.full((len(frags.lo), MAX_K), -1, np.int16)
+    cut_bonds[:, : frags.cut_bonds.shape[1]] = frags.cut_bonds
+    return MolRecord(status, np.asarray(atom_feat, np.int8), graph.bonds, np.asarray(bond_feat, np.int8), frags.lo,
+                     frags.hi, frags.n_cuts, cut_bonds, inverse.astype(np.int32).ravel(), uniq.astype(np.int16),
+                     uniq.astype(np.float64) @ ELEMENT_MASSES)
+
+
 # Record columns by the row offsets they share (`casmi.cache.Groups`): the store's arrays.
 GROUPS = {
     "atom_off": {"atom_feat": (np.int8, (N_ATOM_FEAT,))},
@@ -213,21 +244,74 @@ def _without_docstrings(tree: ast.Module) -> ast.Module:
 def mol_cache() -> CSRCache:
     """The candidate molecules' records shared across runs, keyed by exact SMILES (an InChIKey prefix would
     merge stereoisomers, whose atom order and so records can differ). The name pins the featuriser and
-    the fragment limits, which decide a molecule's status."""
-    return CSRCache(CACHE / f"molstore_k{MAX_K}_f{MAX_FRAGMENTS}_{_featuriser_digest()}", _record_columns, GROUPS)
+    the fragment limits, which decide a molecule's status. Records it lacks are made from the drawn-graph
+    store (`GraphRecordCache`)."""
+    from casmi.structure.graph import graph_cache
+
+    return GraphRecordCache(CACHE / f"molstore_k{MAX_K}_f{MAX_FRAGMENTS}_{_featuriser_digest()}", graph_cache())
+
+
+class GraphRecordCache(CSRCache):
+    """A shared record store whose new records are made from drawn graphs (`casmi.structure.graph`) without RDKit
+    (`record_from_graph`): the graph store holds every database row already and parses only the structures it
+    lacks, once for every store that reads them. Records equal `process_smiles`'s (`tests/test_molstore.py`). A
+    graph store without its database rows (`database.json`; not built, or not shipped) is not used: records are
+    `process_smiles`'s then, and the graph store is left for its database rows to come first."""
+
+    def __init__(self, root: Path, graphs: CSRCache):
+        super().__init__(root, _record_columns, GROUPS)
+        self.graphs = graphs
+
+    def plan(self, smiles: list[str], chunk: int, workers: int):
+        if not (self.graphs.root / "database.json").exists():
+            return None, None
+        import polars as pl
+
+        rows = self.graphs.rows(pl.Series(smiles, dtype=pl.String), workers)
+        return _graph_record_columns, [(str(self.graphs.root), rows[i:i + chunk]) for i in range(0, len(smiles), chunk)]
+
+
+_GRAPHS: dict[str, dict[str, np.ndarray]] = {}  # per worker: the graph store's columns, by root
+
+
+def _graph_record_columns(task: tuple[str, np.ndarray]) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """`_record_columns` of the structures at these rows of a drawn-graph store. Packs records as
+    `_record_columns` does (whose source names the store, so it is not shared)."""
+    from casmi.structure.graph import GROUPS as GRAPH_GROUPS
+    from casmi.structure.graph import HS, clipped
+
+    root, rows = task
+    cols = _GRAPHS.get(root)
+    if cols is None or len(cols["status"]) <= int(rows.max()):
+        cols = _GRAPHS[root] = CSRCache(Path(root), None, GRAPH_GROUPS).columns()
+    recs = []
+    for r in rows.tolist():
+        a = np.asarray(cols["atom"][cols["atom_off"][r]:cols["atom_off"][r + 1]])
+        b = slice(cols["bond_off"][r], cols["bond_off"][r + 1])
+        recs.append(record_from_graph(clipped(a), cols["bond"][b], cols["bond_feat"][b], a[:, HS]))
+    values = {name: np.concatenate([np.asarray(getattr(r, name), dtype).reshape(-1, *shape) for r in recs])
+              for name, (dtype, shape) in COLUMNS.items()}
+    lengths = {g: np.array([len(getattr(r, next(iter(cols_)))) for r in recs], np.int64)
+               for g, cols_ in GROUPS.items() if g is not None}
+    return values, lengths
 
 
 class MolStore:
     """Read-only view over packed records (memory-mapped): the store `build_store` wrote at a path, or the
-    committed rows of a shared store (`mol_cache`), molecule i being its row i."""
+    committed rows of a shared store (`mol_cache`), molecule i being its row i.
+
+    Columns are plain ndarray views of their maps: slicing a `np.memmap` costs several microseconds of
+    subclass bookkeeping per call, which collation does hundreds of thousands of times a batch. The maps
+    themselves stay in `_mapped` for page-cache advice (`read_ahead`)."""
 
     def __init__(self, source: Path | CSRCache):
         if isinstance(source, CSRCache):
             arrays = source.columns()
         else:
             arrays = {n: np.load(Path(source) / f"{n}.npy", mmap_mode="r") for n in (*COLUMNS, *(g for g in GROUPS if g))}
+        self._mapped = arrays
         for name, array in arrays.items():
-            setattr(self, name, array)
+            setattr(self, name, np.asarray(array))
         self._random = False  # whether the kernel was told the reads are random (`read_ahead`)
 
     def __len__(self) -> int:
@@ -239,7 +323,7 @@ class MolStore:
         read this way is read at random, and from the first call the kernel is told so
         (`casmi.cache.random_access`): its own read-ahead around each page fault, megabytes a fault on these
         files, is several times what the batch needs."""
-        columns = [(getattr(self, name), getattr(self, group)) for group, cols in GROUPS.items() if group is not None for name in cols]
+        columns = [(self._mapped[name], getattr(self, group)) for group, cols in GROUPS.items() if group is not None for name in cols]
         if not self._random:
             for column, _ in columns:
                 random_access(column)

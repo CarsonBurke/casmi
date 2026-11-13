@@ -7,14 +7,21 @@ from rdkit import Chem
 from casmi.cache import CSRCache
 from casmi.forward.score import candidate_store
 from casmi.fragments import fragment, mol_graph
+from casmi.molgraph import HEADER, encode
 from casmi.molstore import (
     COLUMNS,
     GROUPS,
     MAX_K,
+    N_ATOM_FEAT,
+    N_BOND_FEAT,
+    MolRecord,
     MolStore,
+    _featuriser_digest,
     _record_columns,
     _without_docstrings,
     build_store,
+    process_smiles,
+    record_from_graph,
     unique_formulas,
 )
 
@@ -106,3 +113,58 @@ def test_featuriser_identity_ignores_docstrings_and_comments():
     c = 'def f(x):\n    """Doc."""\n    return x + 2\n'
     ident = [ast.dump(_without_docstrings(ast.parse(s))) for s in (a, b, c)]
     assert ident[0] == ident[1] != ident[2]
+
+
+# Beyond `SMILES`: more than 64 atoms (fragments reach `frag_hi`), a cage, a charged aromatic ring, NH4+ (4 H, the
+# clip) and a fragment count over `MAX_FRAGMENTS` at three cuts (status 1).
+GRAPH_SMILES = [*SMILES, "C" * 70 + "O", "C12C3C4C1C5C2C3C45", "c1cc[n+](C)cc1", "[NH4+].[Cl-]", "C1CC2CCC1CC2",
+                "CC(C)" * 40 + "C"]
+
+
+def _decode(record: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(atom_feat, bonds, bond_feat) of a molgraph byte record (`casmi.molgraph.encode`)."""
+    n, m = int(record[0]), int(record[1]) + 256 * int(record[2])
+    at = HEADER + n * N_ATOM_FEAT
+    return (record[HEADER:at].astype(np.int8).reshape(n, N_ATOM_FEAT), record[at:at + 2 * m].astype(np.int16).reshape(m, 2),
+            record[at + 2 * m:at + 5 * m].astype(np.int8).reshape(m, N_BOND_FEAT))
+
+
+def test_record_from_graph_is_process_smiles():
+    """The shared store's record of a SMILES, made from its molgraph record (and exact hydrogen counts) without
+    RDKit, equals the one `process_smiles` parses for, every column; under the store's featuriser digest, since
+    `record_from_graph` repeats `process_smiles`'s fragment half outside it."""
+    assert _featuriser_digest() == "b370d7adc364", "the featuriser changed: check record_from_graph still matches"
+    statuses = set()
+    for smiles in GRAPH_SMILES:
+        mol = Chem.MolFromSmiles(smiles)
+        hydrogens = np.array([a.GetTotalNumHs() for a in mol.GetAtoms()], np.int8) if mol else np.zeros(0, np.int8)
+        got, want = record_from_graph(*_decode(encode(smiles)), hydrogens), process_smiles(smiles)
+        statuses.add(want.status)
+        for name in MolRecord.__dataclass_fields__:
+            a, b = getattr(got, name), getattr(want, name)
+            assert np.asarray(a).dtype == np.asarray(b).dtype or name == "status", (smiles, name)
+            np.testing.assert_array_equal(a, b, err_msg=f"{smiles}: {name}")
+    assert statuses == {0, 1, 2}
+
+
+def test_graph_filled_cache_records_match_built_store(tmp_path):
+    """Records the shared store makes from drawn graphs (`GraphRecordCache`) are byte-identical to the ones
+    `process_smiles` makes; the graph store parses what it lacks (once) and is used only once its database rows
+    are in (`database.json`)."""
+    from casmi.molstore import GraphRecordCache
+    from casmi.structure.graph import GROUPS as GRAPH_GROUPS
+    from casmi.structure.graph import _graph_chunk
+
+    build_store(GRAPH_SMILES, tmp_path / "ref", workers=2)
+    ref = MolStore(tmp_path / "ref")
+    graphs = CSRCache(tmp_path / "graphs", _graph_chunk, GRAPH_GROUPS)
+    cache = GraphRecordCache(tmp_path / "records", graphs)
+    rows = cache.rows(pl.Series(GRAPH_SMILES[:4]), workers=2)  # no database rows yet: process_smiles
+    assert len(graphs) == 0
+    graphs.rows(pl.Series(GRAPH_SMILES[2:8]), workers=2)
+    (graphs.root / "database.json").write_text("{}")
+    rows = np.r_[rows, cache.rows(pl.Series(GRAPH_SMILES[4:]), workers=2, chunk=3)]
+    assert len(graphs) == len(GRAPH_SMILES) - 2  # the graphs of 0 and 1 were never needed
+    store = MolStore(cache)
+    for k, smiles in enumerate(GRAPH_SMILES):
+        assert _record(store, int(rows[k])) == _record(ref, k), smiles

@@ -74,9 +74,12 @@ def _parts(root: Path, schema: dict) -> pl.LazyFrame:
 
 
 def _imap(fn: Callable, items: list, workers: int, chunk: int, desc: str) -> Iterator:
-    chunks = [items[i : i + chunk] for i in range(0, len(items), chunk)]
+    return _imap_tasks(fn, [items[i : i + chunk] for i in range(0, len(items), chunk)], workers, desc)
+
+
+def _imap_tasks(fn: Callable, tasks: list, workers: int, desc: str) -> Iterator:
     with mp.get_context("forkserver").Pool(workers) as pool:
-        yield from tqdm(pool.imap(fn, chunks), total=len(chunks), desc=desc)
+        yield from tqdm(pool.imap(fn, tasks), total=len(tasks), desc=desc)
 
 
 def cached_values(root: Path, keys: list[str], compute: Callable[[list[str]], list[tuple]], schema: dict,
@@ -206,23 +209,54 @@ class CSRCache:
                              else np.zeros((0, *shape), dtype))
         return out
 
+    def found(self, smiles: pl.Series) -> pl.DataFrame:
+        """The index entries (smiles, row) of those of `smiles` the cache holds: a streaming semi join, so the
+        index is read in morsels against a hash table of `smiles` only. In memory, the join loads the whole index
+        (+14.6 GB at graph_drawn's 91.7M rows, 3.5 s); streaming it, +3.9 GB, 1.2 s (1.86M SMILES; an `is_in`
+        filter: +4.2 GB, 102 s)."""
+        want = smiles.unique().to_frame("smiles").lazy()
+        return self.index().join(want, on="smiles", how="semi").collect(engine="streaming")
+
     def rows(self, smiles: pl.Series, workers: int = 20, chunk: int = 4096, commit_rows: int = 1 << 20) -> np.ndarray:
         """Cache row of every entry of `smiles`, computing those not cached yet."""
-        want = smiles.unique().to_frame("smiles").lazy()
-
-        def missing() -> list[str]:
-            return sorted(want.join(self.index(), on="smiles", how="anti").collect()["smiles"].to_list())
-
-        if missing():  # checked again under the lock, so a run needing nothing new never waits on an append
+        want = smiles.unique()
+        found = self.found(want)
+        if len(found) < len(want):  # checked again under the lock, so a run needing nothing new never waits on one
             with locked(self.root / "lock"):
-                if todo := missing():
-                    self._append(todo, len(self), workers, chunk, commit_rows)
-        found = self.index().join(want, on="smiles", how="semi").collect()
+                found = self.found(want)
+                todo = sorted(set(want.to_list()) - set(found["smiles"].to_list()))
+                if todo:
+                    n = len(self)
+                    self._append(todo, n, workers, chunk, commit_rows, *self.plan(todo, chunk, workers))
+                    found = pl.concat([found, pl.DataFrame({"smiles": todo, "row": np.arange(n, n + len(todo))},
+                                                           schema=found.schema)])
         rows = smiles.to_frame("smiles").join(found, on="smiles", how="left", maintain_order="left")["row"]
         assert rows.null_count() == 0
         return rows.to_numpy()
 
-    def _append(self, smiles: list[str], n: int, workers: int, chunk: int, commit_rows: int) -> None:
+    def plan(self, smiles: list[str], chunk: int, workers: int) -> tuple[Callable | None, list | None]:
+        """How `rows` computes the records of `smiles` it appends: (compute, one task per chunk) as `extend` takes
+        them, or (None, None) for `compute_chunk` over the SMILES. A cache that derives its records from another
+        store's (`casmi.molstore.mol_cache`) resolves them here, once, and hands workers what to read."""
+        return None, None
+
+    def extend(self, smiles: list[str], compute: Callable, tasks: list, chunk: int, workers: int = 20,
+               commit_rows: int = 1 << 20) -> np.ndarray:
+        """Appends `smiles`, in this order, as rows `len(self)` on: a store whose rows follow another's order (a
+        database's rows first). The rows of chunk i (`smiles[i * chunk:(i + 1) * chunk]`) are `compute(tasks[i])`,
+        which returns what `compute_chunk` returns for those SMILES (and must equal it: the cache's later rows are
+        `compute_chunk`'s); a task can carry what spares recomputing them. None of `smiles` may be cached already.
+        Returns their rows."""
+        assert len(tasks) == -(-len(smiles) // chunk)
+        with locked(self.root / "lock"):
+            n = len(self)
+            if n:
+                assert self.found(pl.Series(smiles, dtype=pl.String)).is_empty(), f"{self.root.name}: some SMILES are cached already"
+            self._append(smiles, n, workers, chunk, commit_rows, compute, tasks)
+        return np.arange(n, n + len(smiles))
+
+    def _append(self, smiles: list[str], n: int, workers: int, chunk: int, commit_rows: int,
+                compute: Callable | None = None, tasks: list | None = None) -> None:
         (self.root / "index").mkdir(parents=True, exist_ok=True)
         ends, sizes = {}, {}  # per group its committed entries; per file its committed bytes
         for group, cols in self.groups.items():
@@ -251,7 +285,10 @@ class CSRCache:
                 pending.clear()
 
             starts = range(0, len(smiles), chunk)
-            results = _imap(self.compute_chunk, smiles, workers, chunk, self.root.name)
+            if tasks is None:
+                results = _imap(self.compute_chunk, smiles, workers, chunk, self.root.name)
+            else:
+                results = _imap_tasks(compute, tasks, workers, self.root.name)
             for start, (values, lengths) in zip(starts, results, strict=True):
                 rows = len(smiles[start : start + chunk])
                 for group, cols in self.groups.items():  # a malformed chunk would corrupt every later row
