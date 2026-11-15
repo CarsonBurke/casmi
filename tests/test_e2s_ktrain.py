@@ -20,7 +20,7 @@ from casmi.e2s.ktrain import (
     CostTables,
     Groups,
     KCollator,
-    KForward,
+    KConfig,
     KLoss,
     KNet,
     KRead,
@@ -100,8 +100,10 @@ def test_pack_items_keeps_items_whole_under_limits():
 
 
 @pytest.mark.parametrize("frag_layers", [0, 1])
-def test_kforward_parts_equal_forward_model(packed, frag_layers):  # noqa: F811
-    """`KForward.parts` copies `ForwardModel._forward_tensor`'s body: the same outputs from the same weights."""
+def test_kread_equals_ragged_forward_model(packed, frag_layers):  # noqa: F811
+    """`KForward.parts` copies `ForwardModel._forward_tensor`'s body with fused matching and likelihood: a read
+    (`KRead`) gives the outputs of `RaggedModel` over `ForwardModel` (match, then `mixture_likelihood`) from the same
+    weights."""
     store, spectra = packed
     ps = PackedSpectra.build(spectra, max_peaks=64)
     torch.manual_seed(0)
@@ -109,15 +111,17 @@ def test_kforward_parts_equal_forward_model(packed, frag_layers):  # noqa: F811
     ref = ForwardModel(cfg).eval()
     for p in ref.parameters():  # zero-initialised outputs would hide differences
         p.data.add_(0.02 * torch.randn_like(p))
-    new = KForward(cfg).eval()
-    new.load_state_dict(ref.state_dict())
+    net = KNet(cfg).eval()
+    net.f.load_state_dict(ref.state_dict())
     i_mol, i_spec = np.array([0, 1, 2, 3, 5, 5]), np.array([0, 3, 6, 1, 7, 8])
     rs = holding_shape(store, ps, i_mol, i_spec)
     v = rs.views(RaggedCollator(store, ps, rs)(i_mol, i_spec)["buf"])
     with torch.no_grad():
-        a, b = RaggedModel(ref, rs)(v), RaggedModel(new, rs)(v)
-    for k in a:
-        torch.testing.assert_close(b[k], a[k], rtol=0, atol=0, msg=k)
+        a, b = RaggedModel(ref, rs)(v), KRead(net, rs, 4)(v)
+    assert int(a["edges"]) > 0
+    for ka, kb in (("spec_ll", "spec_ll"), ("noise_gate", "gate"), ("edges", "edges"), ("edge_overflow", "edge_overflow"),
+                   ("hit_overflow", "hit_overflow")):
+        torch.testing.assert_close(b[kb], a[ka], rtol=0, atol=0, msg=ka)
 
 
 def rank_case(toy):
@@ -389,14 +393,71 @@ def test_step_batches_come_out_in_step_order_from_any_start():
 
     from casmi.e2s.ktrain import StepBatches
 
-    plan = SimpleNamespace(nll=SimpleNamespace(batch=lambda s: s), rank=SimpleNamespace(batch=lambda s: -s))
-    collate = lambda nll, rank: (nll, rank)  # noqa: E731
+    bucket = np.arange(64) % 3
+    plan = SimpleNamespace(nll=SimpleNamespace(batch=lambda s: s), rank=SimpleNamespace(batch=lambda s: -s), comb_bucket=bucket)
+    collates = [lambda nll, rank=None, b=b: (b, nll, rank) for b in range(3)]
     for workers in (2, 3):
         for start in (7, 8, 31):
-            got = list(DataLoader(StepBatches(plan, collate, start, start + 10, True), batch_size=None, num_workers=workers))
-            assert [int(s) for s, _ in got] == list(range(start, start + 10)), (workers, start)
-            assert all(int(n) == int(s) and int(r) == -int(s) for s, (n, r) in got)
+            got = list(DataLoader(StepBatches(plan, collates, start, start + 10, True), batch_size=None, num_workers=workers))
+            assert [int(s) for s, _, _ in got] == list(range(start, start + 10)), (workers, start)
+            assert all(int(n) == int(s) and int(r) == -int(s) and int(c) == int(b) == bucket[int(s)] for s, b, (c, n, r) in got)
+    got = list(DataLoader(StepBatches(plan, collates, 5, 9, False), batch_size=None, num_workers=2))
+    assert [(int(s), int(b), int(n), r) for s, b, (_, n, r) in got] == [(s, 0, s, None) for s in range(5, 9)]
 
+
+def test_bucket_caps_is_the_optimal_partition():
+    """Against brute force over every choice of caps among the values: the least padded total, the largest value
+    always a cap."""
+    import itertools
+
+    from casmi.e2s.ktrain import bucket_caps
+
+    rng = np.random.default_rng(0)
+    for _ in range(40):
+        need = rng.integers(1, 30, rng.integers(1, 40))
+        vals = np.unique(need)
+        for k in (1, 2, 3, 4):
+            caps = bucket_caps(need, k)
+            assert len(caps) <= k and caps[-1] == need.max() and (np.diff(caps) > 0).all()
+            cost = lambda c, need=need: np.asarray(c)[np.searchsorted(c, need)].sum()  # noqa: E731
+            best = min(cost(list(c) + [vals[-1]]) for j in range(min(k, len(vals))) for c in itertools.combinations(vals[:-1], j))
+            assert cost(caps) == best, (need, k, caps)
+
+
+
+def test_read_set_packs_by_row_then_spectrum_and_indexes_positions(toy):
+    """A read set packs its unique keys in key order (by row, then spectrum: a row's spectra share its encoding);
+    `index` gives each (row, spectrum)'s position."""
+    from casmi.e2s.ktrain import ReadSet, keys_of
+
+    store, ps, _, _ = toy
+    rows, spec = np.array([3, 0, 1, 0, 2, 1, 3, 0]), np.array([0, 4, 2, 1, 5, 3, 6, 4])
+    rs = ReadSet("t", store, ps, keys_of(rows, spec), None)
+    assert list(zip(rs.i_mol.tolist(), rs.i_spec.tolist(), strict=True)) == [(0, 1), (0, 4), (1, 2), (1, 3), (2, 5), (3, 0), (3, 6)]
+    at = rs.index(rows, spec)
+    assert (rs.i_mol[at] == rows).all() and (rs.i_spec[at] == spec).all()
+
+
+def test_layout_need_is_what_the_collator_lays_out(toy):
+    """A batch's token rows and fragment chunks by `_combined_layout` (no rank part, as `Reader` sizes its read shapes):
+    the collator fits it in a shape of exactly those, and not in one chunk fewer."""
+    from dataclasses import replace
+
+    from casmi.e2s.kpack import BatchOverflow
+    from casmi.e2s.ktrain import _combined_layout
+
+    store, ps, _, _ = toy
+    i_mol, i_spec = np.array([2, 0, 1, 0, 5, 3]), np.array([6, 0, 3, 1, 4, 2])
+    shape = holding_shape(store, ps, i_mol, i_spec)
+    shape = replace(shape, rows=shape.rows + 3, chunks=shape.chunks + 8, atoms=(shape.rows + 3) * shape.row_len)
+    ct = CostTables(store, ps, None)
+    z = np.zeros(0, np.int64)
+    need = _combined_layout(np.array([len(i_mol)]), i_mol, z, z, z, z, z, ct.atoms, ct.frags, shape.row_len, shape.chunk_len, shape.rows)
+    rows, chunks = (int(x) for x in need[0])
+    assert 0 < rows < shape.rows and 0 < chunks < shape.chunks
+    RaggedCollator(store, ps, replace(shape, rows=rows, chunks=chunks, atoms=rows * shape.row_len))(i_mol, i_spec)
+    with pytest.raises(BatchOverflow):
+        RaggedCollator(store, ps, replace(shape, rows=rows, chunks=chunks - 1, atoms=rows * shape.row_len))(i_mol, i_spec)
 
 # Toy kgroups (rows of the toy store 0-5 are molecules 2, 0, 1, 0, 2, 1; molecule m's spectra are 3m, 3m + 1, 3m + 2):
 # list groups 0, 1 (held out: S2) and 2, and group 3 without a list. Group 0 lists S2's truth key K103 as a rival,
@@ -449,6 +510,19 @@ def test_donors_skip_the_truths_structure_and_match_adduct_and_energy():
     assert [x["mol_id"] for x in donors_of(own, pool, adduct, ce, 6, "SAME")] == [9, 8, 10]
 
 
+def test_model_size_overrides_keep_everything_else_and_refuse_bad_sizes():
+    base = ForwardConfig(noise_gate="peak")
+    assert KConfig().model(base) == base  # 0 everywhere: fwd-v2's own config
+    big = KConfig(d_model=512, n_layers=12, d_pair=256).model(base)
+    assert (big.d_model, big.n_layers, big.d_pair, big.n_heads) == (512, 12, 256, base.n_heads)
+    assert dataclasses.replace(big, d_model=base.d_model, n_layers=base.n_layers, d_pair=base.d_pair) == base
+    for bad in ({"d_pair": 192}, {"d_pair": 8}, {"n_layers": -1}):
+        with pytest.raises(ValueError):
+            KConfig(**bad)
+    with pytest.raises(ValueError, match="divide"):
+        KConfig(d_model=384, n_heads=5).model(base)
+
+
 def test_next_alpha_follows_the_current_gap():
     from casmi.e2s.ktrain import next_alpha
 
@@ -463,22 +537,26 @@ def test_next_alpha_follows_the_current_gap():
 # --------------------------------------------------------------------------------------------------------- GPU
 
 
-def gpu_net(n_adducts: int, prior: bool = True) -> KNet:
+def gpu_net(n_adducts: int, prior: bool = True, frag_layers: int = 0) -> KNet:
     torch.manual_seed(0)
-    net = KNet(ForwardConfig(d_model=64, n_layers=2, n_heads=4, d_pair=32, n_adducts=n_adducts), 32 if prior else 0)
+    # Two fragment-context heads: flex_attention on the GPU needs a head width of at least 16.
+    net = KNet(ForwardConfig(d_model=64, n_layers=2, n_heads=4, d_pair=32, n_adducts=n_adducts, frag_layers=frag_layers,
+                             frag_heads=2), 32 if prior else 0)
     for p in net.parameters():
         p.data.add_(0.02 * torch.randn_like(p))
     return net.cuda()
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
-def test_compiled_graphed_reads_equal_eager(toy):
+@pytest.mark.parametrize("frag_layers", [0, 1])
+def test_compiled_graphed_reads_equal_eager(toy, frag_layers):
     """The read path: `KRead` compiled and captured, in fp32 (the agreement read; autocast to fp32 must be fp32) and
-    bf16, against the eager fp32 forward, on two batches through the same graphs sharing one pool."""
+    bf16, against the eager fp32 forward, on two batches through the same graphs sharing one pool. With fragment
+    context layers too, whose projection stays fp32 under bf16 autocast."""
     from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static
 
     store, ps, _, n_adducts = toy
-    net = gpu_net(n_adducts).eval()
+    net = gpu_net(n_adducts, frag_layers=frag_layers).eval()
     cases = [(np.array([0, 1, 2, 3, 5, 5]), np.array([0, 3, 6, 1, 7, 8])), (np.array([4, 2]), np.array([2, 5]))]
     rs = holding_shape(store, ps, *cases[0])
     read = KRead(net, rs, 4)
@@ -636,12 +714,18 @@ def kdirs(setup, tmp_path_factory):  # noqa: F811
 
 @pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
-def test_prepare_and_both_arms_end_to_end(kdirs):
+def test_prepare_and_both_arms_end_to_end(kdirs, deterministic, monkeypatch):
     """`prepare`, then `train` of the mle arm, a killed and resumed copy of it, and the full arm, on the toy stores:
-    41 steps (phase B from step 31), reads at 10, 20, 30, 31, 40 and 41, gradient cosines every 5 phase-A steps. A
+    41 steps (phase B from step 31), reads at 10, 20, 30, 31, 40 and 41 (full at 30, 31 and 41), gradient cosines every 5 phase-A steps. A
     correctness test of the loop (step order, the phase switch, the prior's optimiser, the reads against the mle arm,
-    run directories opened fresh, resume), not of what the model learns."""
+    run directories opened fresh, resume), not of what the model learns. Deterministic kernels (no atomics, no
+    on-device autotuning), so a resumed run must match the uninterrupted one exactly: with atomics, NorMuon amplifies
+    their noise past any tolerance that would still catch a lost optimiser or average state."""
     import json
+
+    import torch._inductor.config
+
+    monkeypatch.setattr(torch._inductor.config, "deterministic", True)
 
     from casmi.e2s.ktrain import KConfig, next_alpha, prepare, train
 
@@ -683,10 +767,10 @@ def test_prepare_and_both_arms_end_to_end(kdirs):
     assert [r["step"] for r in load("mle_r", "reads.jsonl")] == reads
     after = load("mle_r", "log.jsonl")[len(before):]
     assert sum(r["steps"] for r in before) == 20 and sum(r["steps"] for r in after) == 21
-    # Weights, optimisers and average restored: the resumed run ends where the uninterrupted one does, up to the
-    # run-to-run noise of atomics, far closer than the training between steps 20 and 41 moved it.
-    nll = lambda d, s: np.load(root / d / "reads" / f"{s}.npz")["nll"].astype(np.float64)  # noqa: E731
-    assert np.abs(nll("mle_r", 41) - nll("mle", 41)).mean() < 0.1 * np.abs(nll("mle", 41) - nll("mle", 20)).mean()
+    # Weights, optimisers, average and stream restored: every read of the resumed run is the uninterrupted run's.
+    nll = lambda d, s: np.load(root / d / "reads" / f"{s}.npz")["nll"]  # noqa: E731
+    for s in reads:
+        np.testing.assert_array_equal(nll("mle_r", s), nll("mle", s), err_msg=f"read {s}")
     assert json.loads((root / "mle_r/plan.json").read_text())["nll"]["digest"] == json.loads(
         (root / "mle/plan.json").read_text())["nll"]["digest"]
 
@@ -701,6 +785,9 @@ def test_prepare_and_both_arms_end_to_end(kdirs):
     assert sum("grad_cos" in r for r in a) == 7 and not any("grad_cos" in r for r in b)  # steps 0, 5, ..., 30
     rd = load("full", "reads.jsonl")
     assert [r["step"] for r in rd] == reads and all(r["reference"] == "mle" for r in rd)
+    # S1 at every read; the diagnostics (S2, memo, probes, fp32) at every 3rd read's step, the boundary and the end.
+    assert full.full_reads() == {30, 31, 41}
+    assert all(("s2" in r) == ("probe" in r) == ("fp32" in r) == (r["step"] in {30, 31, 41}) for r in rd)
     # alpha: each phase-A read moves it by the guard's gap (`next_alpha`); the logged steps use the current one.
     i, prev = 0, 0
     for r in rd:

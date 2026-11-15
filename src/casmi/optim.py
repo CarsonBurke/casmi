@@ -73,10 +73,14 @@ def _normuon_update(p, buf, second, grad, lr, momentum: float, beta2: float, sca
     p.sub_(lr * scale * v.to(p.dtype) + lr * weight_decay * p * mask)
 
 
-# Shapes are symbolic and the float hyperparameters are graph inputs, so every weight shape and setting
-# shares a few compiled graphs (stack size 1 or more, wide or tall).
-_muon_step = torch.compile(_muon_update, dynamic=True, fullgraph=True)
-_normuon_step = torch.compile(_normuon_update, dynamic=True, fullgraph=True)
+# A graph per stack shape (stack size, out, in), its kernels tuned to it. Not one dynamic-shape graph for all:
+# Inductor tunes a dynamic graph's kernels (e.g. split or serial reductions) for the sizes it first compiles at, and
+# its on-disk cache hands that choice to every later process. After a toy model's compile, the trainer's NorMuon
+# step on its 38 hidden matrices ran in 6.5 ms against 1.8 ms compiled fresh (jobs 20233, 20234).
+# The float hyperparameters are constants of a graph too: only the lr (a device tensor) may change between steps.
+# Up to 64 graphs each, over Dynamo's default limit (a model here has 8-16 stack shapes).
+_muon_step = torch.compile(_muon_update, dynamic=False, fullgraph=True, recompile_limit=64)
+_normuon_step = torch.compile(_normuon_update, dynamic=False, fullgraph=True, recompile_limit=64)
 
 
 class Muon(torch.optim.Optimizer):
@@ -85,7 +89,8 @@ class Muon(torch.optim.Optimizer):
     Same-shape weights are updated as one stack; state (momentum, NorMuon's second moment) lives with
     the first weight of each shape. The step is scaled by sqrt(max(1, out / in)) as in torch.optim.Muon
     and modded-nanogpt. `weight_decay` is decoupled and scaled by the scheduled lr (as in AdamW); for
-    NorMuon it is cautious.
+    NorMuon it is cautious. Only the learning rate may change between steps (a group's other settings are
+    constants of its compiled update: changing them recompiles it).
 
     A shape's stack is the group's weights of that shape that have a gradient. Its membership must not change
     between steps: the state rows belong to positions in the stack, so a weight without a gradient on one step

@@ -13,8 +13,9 @@ Data (`casmi.e2s.kgroups`, read sets `casmi.e2s.ksel`). Members of the held-out 
                `rank_pairs`. A unit is atomic: all its (row, spectrum) instances are in one batch. Units of a group
                are adjacent, so the batch encodes the shared list once.
 Both arms see the same NLL stream, batch for batch (the plan's digest is recorded and the full arm checks it
-against the mle arm's). A phase-A step of the full arm is one batch of both streams in one static shape; every
-other step is an NLL batch alone in its own shape.
+against the mle arm's). A phase-A step of the full arm is one batch of both streams in the smallest of
+`comb_shapes` static shapes that holds it (its fragment slots vary twofold between steps; `bucket_caps`); every other
+step is an NLL batch alone in its own shape.
 
 Objective. Per unit q with spectra S_q and list C_g, u(c) = sum over x in S_q of log p(x | c) (raw, no PMI);
   loss = NLL / spectra per batch + alpha * CE_q(u, truth) / units per batch + CE_q(prior, truth) / units per batch.
@@ -31,9 +32,9 @@ same-shape stacks never change membership (`casmi.optim.Muon` raises if they do)
 Each step is one CUDA graph (expansion and matching on the device, `casmi.e2s.gpumatch`; the model, loss,
 backward, clipping, optimisers and EMA), compiled with `casmi.cuda_graph.compile_static`, bf16 autocast. The
 gradient cosine of the two losses on the likelihood model's parameters is a second graph on the same batch every
-`diag_every` steps. Reads (`Reader`) run the EMA weights through captured graphs of one eval shape, bf16 and, on S1's
-own lists, fp32. No graph keeps persistent state in its pool (parameters, optimiser state, EMA, totals and the
-schedule's tensors are all allocated outside capture), so the graphs share one pool and never run concurrently.
+`diag_every` steps. Reads (`Reader`) run the EMA weights through captured graphs of a few eval shapes (each batch the
+smallest that holds its fragment chunks), bf16 and, on S1's own lists (a read set of their own), fp32. No graph keeps persistent state in its pool (parameters, optimiser state, EMA, totals and the
+schedule's tensors are all allocated outside capture), so the graphs share one pool (`torch.cuda.graph_pool_handle`) and never run concurrently.
 
 Writes `run_dir` (default runs/e2s/ktrain/<arm>/; it must not exist): config.json, plan.json, index.npz, log.jsonl,
 reads.jsonl, reads/<step>.npz (`casmi.e2s.kread`'s raw read), ema_<step>.pt, ckpt.pt (at each read: live weights,
@@ -49,7 +50,9 @@ import argparse
 import contextlib
 import hashlib
 import json
+import shutil
 import time
+from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
@@ -59,10 +62,11 @@ import torch
 from numba import njit
 from torch import nn
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
+from torch.utils.tensorboard import SummaryWriter
 
 from casmi.checkpoint import save_atomic
-from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, compile_static, use_expandable_segments
-from casmi.e2s.gpumatch import RaggedModel, count_edges
+from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, compiled, use_expandable_segments
+from casmi.e2s.gpumatch import RaggedModel, count_edges, expand
 from casmi.e2s.kpack import (
     COSTS,
     INST_COSTS,
@@ -78,8 +82,10 @@ from casmi.e2s.kpack import (
     ranges,
     within,
 )
-from casmi.forward.model import INDEX_FIELDS, LOGIT_CAP, ForwardModel, mixture_likelihood, scatter_lse
+from casmi.forward.model import INDEX_FIELDS, LOGIT_CAP, ForwardConfig, ForwardModel, scatter_lse
 from casmi.forward.train import hidden_matrices
+from casmi.kernels.match_lik import match_likelihood
+from casmi.kernels.pair_lse import pair_lse
 from casmi.training import (
     EMA,
     Waited,
@@ -113,19 +119,34 @@ class KConfig:
     cands: int = 64  # the longest list
     alphas: tuple[float, ...] = (0.3, 0.1, 0.0)
     prior_hidden: int = 256
+    # The likelihood model's size; 0 keeps fwd-v2's (d 256, 6 layers, 8 heads, d_pair 128, 4 attention-pooling
+    # heads). Everything else in its config (and the optimiser and schedule) is fwd-v2's. d_pair must be a power of
+    # two >= 16 (the fused read head); the fused fragment pooling takes at most 64 features per pooling head, so a
+    # wider model needs more pooling heads (d 512: 8).
+    d_model: int = 0
+    n_layers: int = 0
+    n_heads: int = 0
+    d_pair: int = 0
+    attn_pool_heads: int = 0
     read_every: int = 1500
+    # S2, memorisation, probes and the fp32 agreement (diagnostics: they gate nothing) at the multiples of
+    # `full_read_every * read_every`, the boundary and the last step; S1's bf16 read (every gate and kill line) at
+    # every read.
+    full_read_every: int = 3
     diag_every: int = 200
     log_every: int = 100
     shape_quantile: float = 0.99
+    comb_shapes: int = 3  # static shapes of the combined step, one chosen per step (`bucket_caps`)
+    read_shapes: int = 3  # static shapes of the reads, one chosen per read batch (`bucket_caps`)
     row_len: int = 256
     chunk_len: int = 256
     count_hits: int = 16
-    workers: int = 6
+    workers: int = 2  # one sustains a 10 ms step at the largest shape (data/tmp/fast_20261114/agents/loader); two for host load
     seed: int = 0
     compile_mode: str = "default"
     lambdas: tuple[float, ...] = (0.0, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0)
     # Kill lines (the run stops, result.json names the line).
-    kill_wait: float = 0.20  # loader wait share over `kill_wait_steps`
+    kill_wait: float = 0.20  # GPU idle share (wall time the step graphs did not cover) over `kill_wait_steps`
     kill_wait_steps: int = 1000
     kill_nll: float = 1.0  # S1 truth NLL per spectrum over base's, nats, after `kill_nll_after` of the steps
     kill_nll_after: float = 0.30
@@ -142,6 +163,26 @@ class KConfig:
     mle_dir: str = str(RUNS / "mle")
     resume: bool = False
 
+    def __post_init__(self):
+        if self.read_every < 1 or self.full_read_every < 1:
+            raise ValueError("read_every and full_read_every must be positive")
+        if min(self.d_model, self.n_layers, self.n_heads, self.d_pair, self.attn_pool_heads) < 0:
+            raise ValueError("model sizes are nonnegative (0 keeps fwd-v2's)")
+        if self.d_pair and (self.d_pair < 16 or self.d_pair & (self.d_pair - 1)):
+            raise ValueError("d_pair must be a power of two >= 16")
+
+    def model(self, base: ForwardConfig) -> ForwardConfig:
+        """fwd-v2's model config `base` with this run's size overrides."""
+        sizes = {k: getattr(self, k) for k in ("d_model", "n_layers", "n_heads", "d_pair", "attn_pool_heads")
+                 if getattr(self, k)}
+        cfg = replace(base, **sizes)
+        if cfg.d_model % cfg.n_heads:
+            raise ValueError(f"n_heads {cfg.n_heads} must divide d_model {cfg.d_model}")
+        if cfg.d_model % cfg.attn_pool_heads or cfg.d_model // cfg.attn_pool_heads > 64:
+            raise ValueError(f"attn_pool_heads {cfg.attn_pool_heads} must divide d_model {cfg.d_model} into at most "
+                             "64 features a head (the fused fragment pooling)")
+        return cfg
+
     @property
     def boundary(self) -> int:
         """The first phase-B step."""
@@ -149,6 +190,11 @@ class KConfig:
 
     def read_steps(self) -> list[int]:
         return sorted({*range(self.read_every, self.steps, self.read_every), self.boundary, self.steps})
+
+    def full_reads(self) -> set[int]:
+        """The read steps that read every set (`Reader.__call__`'s `full`)."""
+        return {*range(self.full_read_every * self.read_every, self.steps, self.full_read_every * self.read_every),
+                self.boundary, self.steps}
 
 
 # ---------------------------------------------------------------------------------------------------------- data
@@ -439,13 +485,13 @@ def _place(m, b, seen, free, tot, atoms, frags) -> int:
 
 @njit(cache=True)
 def _combined_layout(n_end, n_item, r_end, r_unit, unit_group, g_off, l_row, atoms, frags, row_len, chunk_len, max_rows):
-    """The token rows and fragment chunks `RaggedCollator` needs for each step b: NLL batch b's molecules, then rank
-    batch b's (each unit's list rows in list order), distinct molecules placed first-fit in order of first
-    appearance. Returns the largest over steps, or (-1, -1) if a step needs more than `max_rows`."""
+    """The token rows and fragment chunks `RaggedCollator` needs for each step b (rows (steps, 2)): NLL batch b's
+    molecules, then rank batch b's (each unit's list rows in list order), distinct molecules placed first-fit in
+    order of first appearance. A step that needs more than `max_rows` rows gets (-1, -1)."""
     seen = np.full(len(atoms), -1, np.int64)
     free = np.empty(max_rows, np.int64)
     tot = np.empty(max_rows, np.int64)
-    need_rows, need_chunks = 0, 0
+    need = np.empty((len(n_end), 2), np.int64)
     for b in range(len(n_end)):
         free[:] = row_len
         tot[:] = 0
@@ -453,21 +499,55 @@ def _combined_layout(n_end, n_item, r_end, r_unit, unit_group, g_off, l_row, ato
         for i in range(n_end[b - 1] if b else 0, n_end[b]):
             r = _place(n_item[i], b, seen, free, tot, atoms, frags)
             if r == -1:
-                return -1, -1
+                used = -1
+                break
             used = max(used, r + 1)
-        for u in range(r_end[b - 1] if b else 0, r_end[b]):
-            grp = unit_group[r_unit[u]]
-            for c in range(g_off[grp], g_off[grp + 1]):
-                r = _place(l_row[c], b, seen, free, tot, atoms, frags)
-                if r == -1:
-                    return -1, -1
-                used = max(used, r + 1)
+        if used >= 0 and len(r_end):
+            for u in range(r_end[b - 1] if b else 0, r_end[b]):
+                grp = unit_group[r_unit[u]]
+                for c in range(g_off[grp], g_off[grp + 1]):
+                    r = _place(l_row[c], b, seen, free, tot, atoms, frags)
+                    if r == -1:
+                        used = -1
+                        break
+                    used = max(used, r + 1)
+                if used < 0:
+                    break
+        if used < 0:
+            need[b] = -1
+            continue
         chunks = 0
         for r in range(used):
             chunks += -(-tot[r] // chunk_len)
-        need_rows = max(need_rows, used)
-        need_chunks = max(need_chunks, chunks)
-    return need_rows, need_chunks
+        need[b, 0], need[b, 1] = used, chunks
+    return need
+
+
+def bucket_caps(need: np.ndarray, k: int) -> np.ndarray:
+    """At most `k` caps on `need` (one value a step) minimising the sum over steps of the smallest cap that holds the
+    step: the padded work of `k` static shapes, one chosen per step. Exact (dynamic programme over distinct values)."""
+    if k < 1:
+        raise ValueError(f"bucket_caps needs at least one shape, not {k}")
+    vals, counts = np.unique(need, return_counts=True)
+    u = len(vals)
+    k = min(k, u)
+    # cost[j][i]: best padded sum of the steps with values vals[: i + 1] in j + 1 buckets, the last capped at vals[i].
+    cum = np.r_[0, np.cumsum(counts)]
+    cost = np.full((k, u), np.inf)
+    arg = np.zeros((k, u), np.int64)
+    cost[0] = vals * cum[1:]
+    for j in range(1, k):
+        for i in range(j, u):
+            # the last bucket holds vals[p + 1 : i + 1], capped at vals[i]
+            prev = cost[j - 1, j - 1 : i] + vals[i] * (cum[i + 1] - cum[j : i + 1])
+            p = int(np.argmin(prev))
+            cost[j, i], arg[j, i] = prev[p], p + j - 1
+    j = int(np.argmin(cost[:, -1]))
+    caps, i = [], u - 1
+    while j >= 0:
+        caps.append(vals[i])
+        i, j = arg[j, i], j - 1
+    return np.array(caps[::-1], np.int64)
 
 
 @dataclass
@@ -475,7 +555,8 @@ class Plan:
     nll: Stream
     rank: Stream | None
     nll_shape: KShape
-    comb_shape: KShape | None
+    comb_shapes: tuple[KShape, ...]  # phase A of the full arm: smallest first; each step takes `comb_bucket`'s
+    comb_bucket: np.ndarray | None  # per phase-A step, its index into `comb_shapes`
     steps_per_epoch: int
     nll_per_batch: float
     units_per_batch: float
@@ -554,31 +635,48 @@ def build_plan(cfg: KConfig, g: Groups, ct: CostTables) -> Plan:
     b_stream, b_epochs = packed(lambda e: nll_epoch(pool_b, 1, e), nll_parts, lim_n, nll_shape.rows, cfg.steps - cfg.boundary)
     nll = Stream(np.r_[a_stream.item, b_stream.item], np.r_[a_stream.spec_off, b_stream.spec_off[1:] + a_stream.spec_off[-1]],
                  np.r_[a_stream.spec, b_stream.spec], np.r_[a_stream.ends, b_stream.ends + len(a_stream.item)])
+    # The packer bounds fragments, not the chunks each token row rounds them up to, so the shape's chunks carry a
+    # row's worth of slack each; cut them to the most any NLL step lays out (the same stream in both arms).
+    z = np.zeros(0, np.int64)
+    nll_need = _combined_layout(nll.ends, nll.item, z, z, z, z, z, ct.atoms, ct.frags, cfg.row_len, cfg.chunk_len,
+                                nll_shape.rows)
+    assert (nll_need[:, 0] > 0).all(), "an NLL step needs more token rows than its shape has"
+    nll_shape = replace(nll_shape, chunks=int(nll_need[:, 1].max()))
     first_epoch = len(nll_epoch(pool_a, 0, 0)[0])
     steps_per_epoch = int(np.searchsorted(a_stream.ends, first_epoch) + 1)
     n_inst = np.diff(np.r_[0, nll.spec_off[nll.ends]])
     info = {"nll": {"members_a": len(pool_a), "members_b": len(pool_b), "epochs_a": a_epochs, "epochs_b": b_epochs,
                     "steps_per_epoch_a": steps_per_epoch, "instances_per_batch": float(n_inst.mean()),
                     "caps": caps_dict(nll_caps), "digest": nll.digest()}}
-    rank = comb = None
+    rank = comb_bucket = None
+    comb_shapes: tuple[KShape, ...] = ()
     units_per_batch = 0.0
     if cfg.arm == "full":
         r0 = rank_epoch(0)
         r_caps = stream_caps(ct, [rank_parts(*r0)], cfg.rank_pairs, cfg.shape_quantile)
         r_shape = KShape.from_caps(caps_dict(r_caps), cfg.row_len, cfg.chunk_len, units=int(r_caps[-1]), cands=cfg.cands)
         rank, r_epochs = packed(rank_epoch, rank_parts, r_shape.unit_limits(), r_shape.rows, cfg.boundary)
-        both = caps_dict(nll_shape.limits() + r_shape.limits())
+        both = caps_dict(lim_n + r_shape.limits())  # the limits the NLL stream was packed under
         comb = KShape.from_caps(both, cfg.row_len, cfg.chunk_len, units=r_shape.units, cands=cfg.cands)
-        rows, chunks = _combined_layout(nll.ends[: cfg.boundary], nll.item, rank.ends, rank.item, g.group, g.g_off, g.l_row,
-                                        ct.atoms, ct.frags, cfg.row_len, cfg.chunk_len, comb.rows + 64)
-        assert rows > 0, "a combined step needs more token rows than allowed"
-        comb = replace(comb, rows=rows, chunks=chunks, atoms=rows * cfg.row_len)
+        need = _combined_layout(nll.ends[: cfg.boundary], nll.item, rank.ends, rank.item, g.group, g.g_off, g.l_row,
+                                ct.atoms, ct.frags, cfg.row_len, cfg.chunk_len, comb.rows + 64)
+        assert (need[:, 0] > 0).all(), "a combined step needs more token rows than allowed"
+        # Fragment slots dominate a step's work and vary twofold between steps (the lists' molecules), so the step
+        # takes the smallest of a few shapes that holds it; each shape's token rows are the most its steps need.
+        caps = bucket_caps(need[:, 1], cfg.comb_shapes)
+        comb_bucket = np.searchsorted(caps, need[:, 1])
+        rows = [int(need[comb_bucket == b, 0].max()) for b in range(len(caps))]
+        comb_shapes = tuple(replace(comb, rows=r, chunks=int(c), atoms=r * cfg.row_len) for c, r in zip(caps, rows, strict=True))
+        info["comb"] = {"chunks": caps.tolist(), "rows": [s.rows for s in comb_shapes],
+                        "steps": np.bincount(comb_bucket, minlength=len(caps)).tolist(),
+                        "chunks_needed": {"mean": float(need[:, 1].mean()), "max": int(need[:, 1].max())},
+                        "chunks_padded_mean": float(caps[comb_bucket].mean())}
         units_per_batch = float(np.diff(np.r_[0, rank.ends]).mean())
         info["rank"] = {"units": len(units), "spectra_per_unit": float(k_rank.mean()), "capped_units": int((k_rank < np.minimum(
             cfg.spectra_per_mol, np.diff(g.spec_off)[units])).sum()), "epochs": r_epochs, "units_per_batch": units_per_batch,
             "caps": caps_dict(r_caps) | {UNITS: int(r_caps[-1])}, "digest": rank.digest()}
     info["seconds"] = time.monotonic() - t0
-    return Plan(nll, rank, nll_shape, comb, steps_per_epoch, float(n_inst.mean()), units_per_batch, info)
+    return Plan(nll, rank, nll_shape, comb_shapes, comb_bucket, steps_per_epoch, float(n_inst.mean()), units_per_batch, info)
 
 
 class KCollator:
@@ -599,7 +697,7 @@ class KCollator:
         r_mol, r_spec, item_off, cell = rank_instances(g, units, off, spec)
         i_mol = np.r_[n_mol, r_mol]
         res = self.base(i_mol, np.r_[n_spec, r_spec], out)
-        v = sh.views(res["buf"].numpy())
+        v = self.base.views(res["buf"].numpy())
         U, C = sh.units, sh.cands
         nu, nn_ = len(units), len(n_mol)
         assert nu <= U
@@ -614,7 +712,7 @@ class KCollator:
             v[k][:] = 0
         v["q_truth"][:nu] = g.truth_pos[units]
         v["q_n"][:nu] = n
-        _, im = first_unique(i_mol)
+        im = v["i_mol"][: len(i_mol)]
         first = nn_ + item_off[:-1]  # each unit's first instance; its cells' first instances k apart
         k = np.diff(off)
         q = np.repeat(np.arange(nu), n)
@@ -627,58 +725,89 @@ class KCollator:
 
 class StepBatches(IterableDataset):
     """Steps [start, stop) collated, round-robin over workers: worker w takes the steps start + w + k * workers,
-    which the DataLoader, reading its workers in turn from worker 0, then yields in order."""
+    which the DataLoader, reading its workers in turn from worker 0, then yields in order. Each step comes with its
+    shape's index: `collates[i]` collates shape i's batches (combined steps: `Plan.comb_bucket`; NLL steps: 0)."""
 
-    def __init__(self, plan: Plan, collate: KCollator, start: int, stop: int, with_rank: bool):
-        self.plan, self.collate, self.start, self.stop, self.with_rank = plan, collate, start, stop, with_rank
+    def __init__(self, plan: Plan, collates: list[KCollator], start: int, stop: int, with_rank: bool):
+        self.plan, self.collates, self.start, self.stop, self.with_rank = plan, collates, start, stop, with_rank
 
     def __iter__(self):
         info = get_worker_info()
-        for s in range(self.start, self.stop):
-            if info is None or (s - self.start) % info.num_workers == info.id:
-                rank = self.plan.rank.batch(s) if self.with_rank else None
-                yield s, self.collate(self.plan.nll.batch(s), rank)
+        start = self.start + (info.id if info else 0)
+        stride = info.num_workers if info else 1
+        for s in range(start, self.stop, stride):
+            if self.with_rank:
+                b = int(self.plan.comb_bucket[s])
+                yield s, b, self.collates[b](self.plan.nll.batch(s), self.plan.rank.batch(s))
+            else:
+                yield s, 0, self.collates[0](self.plan.nll.batch(s))
 
 
 # --------------------------------------------------------------------------------------------------------- model
 
 
-class KForward(ForwardModel):
-    """`ForwardModel` that also returns its molecule states (the prior head's and the probes' input). `parts` is
-    `ForwardModel._forward_tensor`'s body with `glob` kept; `tests/test_e2s_ktrain.py` asserts the outputs equal."""
+_COMPILES: Counter = Counter()
 
-    def parts(self, batch: dict[str, torch.Tensor], gate_detach: torch.Tensor | None = None
-              ) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
-        """`gate_detach` (per spectrum instance, bool): instances whose noise gate reads their molecule's state
-        detached (the state's other uses, and the same molecule's other instances, keep its gradient)."""
+
+def compile_counted(model: nn.Module, mode: str):
+    """`compiled`, with room for every compile of the model's class in this process: each instance (a shape) is
+    another specialisation of one code object, and a process may compile several (a shape a bucket, bf16 and fp32
+    reads; a test runs several arms in one process). Two a compile: a graph's warm-up and capture may differ in
+    grad mode. Past that, an error rather than Dynamo's silent fall back to eager."""
+    _COMPILES[type(model)] += 1
+    return compiled(model, 2 * _COMPILES[type(model)], mode)
+
+
+MATCH_INFO = ("edges", "edge_overflow", "hit_overflow")  # the matching's counts, which a batch needs zero
+
+
+class KForward(ForwardModel):
+    """`ForwardModel` on an expanded, unmatched `RaggedShape` batch (`gpumatch.expand`'s two dicts, merged): matching
+    and the mixture likelihood run fused (`casmi.kernels.match_lik`), and its molecule states are returned too (the
+    prior head's and the probes' input). `parts` is `ForwardModel._forward_tensor`'s body with `glob` kept and the
+    fused likelihood; `tests/test_e2s_ktrain.py` asserts the outputs equal `RaggedModel` over `ForwardModel`."""
+
+    def parts(self, batch: dict[str, torch.Tensor], edges: int, hits: int, gate_detach: torch.Tensor | None = None,
+              read: bool = False) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
+        """`edges`, `hits`: the shape's edge capacity and window cap. `gate_detach` (per spectrum instance, bool):
+        instances whose noise gate reads their molecule's state detached (the state's other uses, and the same
+        molecule's other instances, keep its gradient). `read`: forward only (no autograd), the pair head and its
+        row log-sum-exp fused (`casmi.kernels.pair_lse`: no per-pair intermediates; the same function, its
+        rounding within ~1e-5 of the compiled torch sequence). Outputs include the matching's "edges",
+        "edge_overflow" and "hit_overflow", which the caller must find zero."""
         batch = {k: v.long() if k in INDEX_FIELDS else v for k, v in batch.items()}
         frag, glob = self.fragment_states(batch)
         with torch.autocast(frag.device.type, enabled=False):
             cond = self.cond(batch["adduct_id"], batch["lib_id"], batch["domain_id"], batch["mode"], batch["ce"],
                              batch["precursor_mz"])
             gamma, beta = self.film(cond).chunk(2, -1)
-        pair_spec = batch["row_spec"][batch["pair_row"]]
         projected = self.frag_proj(frag)
         if self.cfg.frag_layers:
             projected = self.fragment_context(projected, batch, glob)
-        h = projected[batch["pair_frag"]] * (1 + torch.tanh(gamma[pair_spec])) + beta[pair_spec]
-        hidden = self.item_hidden(h)
-        with torch.autocast(h.device.type, enabled=False):
-            raw_logits = self.item_out(hidden.float())
-            logits = LOGIT_CAP * torch.tanh(raw_logits / LOGIT_CAP)
         assert self.pair_lse_backend == "scatter"
-        row_logits = scatter_lse(logits, batch["pair_row"], batch["row_spec"].shape[0])
+        if read:
+            norm = self.item_hidden[2]
+            row_logits, logit_absmax = pair_lse(
+                projected, gamma, beta, self.item_hidden[1].weight, self.item_hidden[1].bias, norm.weight, norm.bias,
+                self.item_out.weight, self.item_out.bias, batch["pair_frag"], batch["pair_row"], batch["row_spec"],
+                eps=norm.eps, cap=LOGIT_CAP)
+        else:
+            pair_spec = batch["row_spec"][batch["pair_row"]]
+            h = projected[batch["pair_frag"]] * (1 + torch.tanh(gamma[pair_spec])) + beta[pair_spec]
+            hidden = self.item_hidden(h)
+            with torch.autocast(h.device.type, enabled=False):
+                raw_logits = self.item_out(hidden.float())
+                logits = LOGIT_CAP * torch.tanh(raw_logits / LOGIT_CAP)
+            row_logits = scatter_lse(logits, batch["pair_row"], batch["row_spec"].shape[0])
+            logit_absmax = raw_logits.detach().abs().amax()
         if gate_detach is None:
             t = self.noise_logits(batch, glob, cond)
         else:  # states [live; detached], each instance indexing the copy it reads
             mol = batch["spec_mol"] + gate_detach.long() * glob.shape[0]
             t = self.noise_logits(batch | {"spec_mol": mol}, torch.cat([glob, glob.detach()]), cond)
-        out = mixture_likelihood(batch, row_logits, t, self.offset_ppm, self.log_sigma_ppm, self.log_sigma_abs,
-                                 per_peak=self.per_peak_noise)
-        return out | {"logit_absmax": raw_logits.detach().abs().amax()}, glob
-
-    def _forward_tensor(self, batch):
-        return self.parts(batch)[0]
+        out = match_likelihood(batch, row_logits, t, self.offset_ppm, self.log_sigma_ppm, self.log_sigma_abs,
+                               edges=edges, hits=hits, per_peak=self.per_peak_noise)
+        return out | {"logit_absmax": logit_absmax}, glob
 
 
 class Prior(nn.Module):
@@ -723,13 +852,13 @@ class KLoss(RaggedModel):
         self.prior, self.gate_detach = net.prior, gate_detach and bool(shape.units)
 
     def _forward_tensor(self, v):
-        b, info = self.expanded(v)
+        b, x = expand(v, self.shape)
         valid = b["spec_valid"]
         # The rank instances' gates read their molecules' states detached: the CE's path into the gate stops there.
         detach = valid & (v["i_nll"] == 0) if self.gate_detach else None
-        out, glob = self.model.parts(b, detach)
+        out, glob = self.model.parts(b | x, self.shape.edges, self.hits, detach)
         spec_ll = out["spec_ll"].float()
-        res = {"logit_absmax": out["logit_absmax"], **info}
+        res = {k: out[k] for k in ("logit_absmax", *MATCH_INFO)}
         sh = self.shape
         if not sh.units:
             return res | {"nll": -(spec_ll * valid).sum(), "n_nll": valid.sum()}
@@ -761,11 +890,12 @@ class KRead(RaggedModel):
         self.prior = net.prior
 
     def _forward_tensor(self, v):
-        b, info = self.expanded(v)
-        out, glob = self.model.parts(b)
+        b, x = expand(v, self.shape)
+        out, glob = self.model.parts(b | x, self.shape.edges, self.hits, read=True)
         g = glob.float()
         prior = self.prior(g) if self.prior is not None else torch.zeros(g.shape[0], device=g.device)
-        return {"spec_ll": out["spec_ll"].float(), "gate": out["noise_gate"].float(), "glob": g, "prior": prior, **info}
+        return {"spec_ll": out["spec_ll"].float(), "gate": out["noise_gate"].float(), "glob": g, "prior": prior,
+                **{k: out[k] for k in MATCH_INFO}}
 
 
 TOTALS = ("nll", "n_nll", "ce", "prior_ce", "units", "top1", "edge_overflow", "hit_overflow", "nonfinite", "grad_norm",
@@ -780,7 +910,8 @@ class KStep(GraphedStep):
     updates (the prior's, too, only where it steps: its average is over its own training steps)."""
 
     def __init__(self, net: KNet, fwd, opts: tuple[list, list], emas: list[EMA], batch: StaticBatch, nll_per: float,
-                 units_per: float, alpha: torch.Tensor, pool=lambda: None, max_grad_norm: float = 1.0, warmup: int = 3):
+                 units_per: float, alpha: torch.Tensor, totals: torch.Tensor | None = None, pool=lambda: None,
+                 max_grad_norm: float = 1.0, warmup: int = 3):
         super().__init__(batch, warmup, pool)
         self.fwd, self.emas, self.alpha = fwd, emas, alpha
         self.f_opts, self.prior_opts = opts
@@ -788,7 +919,7 @@ class KStep(GraphedStep):
         self.params = [p for p in net.f.parameters() if p.requires_grad]
         self.prior_params = [p for p in net.prior.parameters() if p.requires_grad] if self.prior_opts else []
         self.nll_per, self.units_per, self.max_grad_norm = nll_per, max(units_per, 1.0), max_grad_norm
-        self.totals = torch.zeros(len(TOTALS), dtype=torch.float64, device=alpha.device)
+        self.totals = torch.zeros(len(TOTALS), dtype=torch.float64, device=alpha.device) if totals is None else totals
 
     def _prepare(self) -> None:
         for opt in self.opts:
@@ -829,10 +960,14 @@ class GradCosine(GraphedStep):
         self.cos = torch.zeros(3, device=self.params[0].device)  # cosine, |g_nll|, |g_ce|
 
     def _body(self) -> None:
-        with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-            out = self.fwd(self.batch.views)
-        g1 = torch.autograd.grad(out["nll"] / self.nll_per, self.params, retain_graph=True, allow_unused=True)
-        g2 = torch.autograd.grad(out["ce"] / self.units_per, self.params, allow_unused=True)
+        # One forward per gradient: the compiled forward is shared with the step, whose backward donates its buffers,
+        # so a graph cannot be retained for a second backward.
+        grads = []
+        for key, per in (("nll", self.nll_per), ("ce", self.units_per)):
+            with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+                out = self.fwd(self.batch.views)
+            grads.append(torch.autograd.grad(out[key] / per, self.params, allow_unused=True))
+        g1, g2 = grads
         with torch.no_grad():
             pairs = [(a, b) for a, b in zip(g1, g2, strict=True) if a is not None and b is not None]
             dot = sum((a.float() * b.float()).sum() for a, b in pairs)
@@ -897,41 +1032,46 @@ def keys_of(rows, spectra) -> np.ndarray:
 
 
 class ReadSet:
-    """One store's read instances: unique (row, spectrum) keys sorted by row, then spectrum (a molecule's spectra
-    share its encoding), packed under the eval shape."""
+    """One store's read instances: unique (row, spectrum) `keys`, sorted, which is also their packing order (by row,
+    then spectrum: a molecule's spectra share its encoding). Positions (`index`, the read's arrays) are key order."""
 
     def __init__(self, name: str, store: PackedStore, spectra: PackedSpectra, keys: np.ndarray, ct: CostTables | None):
         self.name, self.store, self.spectra = name, store, spectra
         self.keys = np.unique(keys)
         self.i_mol, self.i_spec = (self.keys >> 32), (self.keys & 0xFFFFFFFF)
         self.costs = None if ct is None else Costs.of(store, spectra, self.i_mol, self.i_spec, ct.inst(self.i_mol, self.i_spec)[:, -1])
-        self.ends = None
+        self.ends = self.buckets = None
 
     def index(self, rows, spectra) -> np.ndarray:
+        """Positions of the (row, spectrum) instances."""
         k = keys_of(rows, spectra)
-        pos = np.searchsorted(self.keys, k)
-        assert (self.keys[np.minimum(pos, len(self.keys) - 1)] == k).all()
-        return pos
+        at = np.searchsorted(self.keys, k)
+        assert (self.keys[np.minimum(at, len(self.keys) - 1)] == k).all()
+        return at
 
 
 class ReadBatches(IterableDataset):
-    """Batches (starts, ends) of a read set, round-robin over workers; each with its distinct molecules (store rows,
-    in the collator's order)."""
+    """Batches (starts, ends) of a read set, round-robin over workers; each with its read shape (`buckets`, an index
+    into `collates`) and its distinct molecules (store rows, in the collator's order)."""
 
-    def __init__(self, rs: ReadSet, collate: RaggedCollator, starts: np.ndarray, ends: np.ndarray):
-        self.rs, self.collate, self.starts, self.ends = rs, collate, starts, ends
+    def __init__(self, rs: ReadSet, collates: list[RaggedCollator], starts: np.ndarray, ends: np.ndarray, buckets: np.ndarray):
+        self.rs, self.collates, self.starts, self.ends, self.buckets = rs, collates, starts, ends, buckets
 
     def __iter__(self):
         info = get_worker_info()
-        for b, (a, e) in enumerate(zip(self.starts, self.ends, strict=True)):
+        for b, (a, e, k) in enumerate(zip(self.starts, self.ends, self.buckets, strict=True)):
             if info is None or b % info.num_workers == info.id:
                 mols, _ = first_unique(self.rs.i_mol[a:e])
-                yield a, e, mols, self.collate(self.rs.i_mol[a:e], self.rs.i_spec[a:e])["buf"]
+                yield int(a), int(e), int(k), mols, self.collates[k](self.rs.i_mol[a:e], self.rs.i_spec[a:e])["buf"]
 
 
 class Reader:
-    """S1 (own and donor reads, ksel's store), S2 and the memorisation sample (kgroups' store) through one eval shape;
-    S1's own instances again in fp32. `__call__` returns the raw read (`casmi.e2s.kread`) and the probe rows' states."""
+    """S1 (own and donor reads, ksel's store), S2 and the memorisation sample (kgroups' store), packed under one eval
+    shape and each batch read at the smallest of `read_shapes` shapes that holds its token rows and fragment chunks
+    (the read shape is fitted to pairs, so fragment slots run ~3x padded at one shape); S1's own instances again in
+    fp32, as a read set of their own ("s1_own": packed alone, so the fp32 read runs only their batches and the bf16
+    read keeps each S1 row's own and donor spectra in one batch). `__call__` returns the raw read
+    (`casmi.e2s.kread`) and the probe rows' states."""
 
     def __init__(self, cfg: KConfig, g: Groups, hits: int, device, with_counts: bool = True):
         self.cfg, self.g, self.hits, self.device = cfg, g, hits, device
@@ -953,7 +1093,10 @@ class Reader:
         t = self.terms
         kg_keys = np.r_[keys_of(self.s2_terms["row"], self.s2_terms["spectrum"]),
                         keys_of(self.memo_terms["row"], self.memo_terms["spectrum"])]
+        own_t = t.filter(pl.col("read") == 0)
         self.sets = {"s1": ReadSet("s1", s1_store, s1_spec, keys_of(t["row"], t["spectrum"]), ct_s1 if with_counts else None),
+                     "s1_own": ReadSet("s1_own", s1_store, s1_spec, keys_of(own_t["row"], own_t["spectrum"]),
+                                       ct_s1 if with_counts else None),
                      "kg": ReadSet("kg", kg_store, kg_spec, kg_keys, ct_kg if with_counts else None)}
         if not with_counts:
             return
@@ -962,63 +1105,83 @@ class Reader:
                                            COSTS.index("pairs"), cfg.eval_pairs, cfg.shape_quantile)
                                   for rs in self.sets.values()])
         self.shape = KShape.from_caps(caps_dict(caps), cfg.row_len, cfg.chunk_len)
-        for rs in self.sets.values():
+        z = np.zeros(0, np.int64)
+        need = {}
+        for (name, rs), ct in zip(self.sets.items(), (ct_s1, ct_s1, ct_kg), strict=True):
             rs.ends = pack_instances(rs.costs, self.shape)
-        # S1's own instances (read 0), for the fp32 agreement read: the batches holding any.
-        s1 = self.sets["s1"]
-        own_t = t.filter(pl.col("read") == 0)
-        self.own = np.zeros(len(s1.keys), bool)
-        self.own[s1.index(own_t["row"], own_t["spectrum"])] = True
-        starts = np.r_[0, s1.ends[:-1]]
-        self.own_batches = np.flatnonzero(np.add.reduceat(self.own, starts) > 0)
+            need[name] = _combined_layout(rs.ends, rs.i_mol, z, z, z, z, z, ct.atoms, ct.frags, cfg.row_len, cfg.chunk_len,
+                                          self.shape.rows)
+            assert (need[name][:, 0] > 0).all(), "a read batch's molecules do not place as packed"
+        every = np.concatenate(list(need.values()))
+        chunks = bucket_caps(every[:, 1], cfg.read_shapes)
+        bucket = np.searchsorted(chunks, every[:, 1])
+        self.shapes = tuple(replace(self.shape, rows=r, chunks=int(c), atoms=r * cfg.row_len) for c, r in zip(
+            chunks, (int(every[bucket == b, 0].max()) for b in range(len(chunks))), strict=True))
+        for name, rs in self.sets.items():
+            rs.buckets = np.searchsorted(chunks, need[name][:, 1])
+        self.layout = {"chunks": chunks.tolist(), "rows": [sh.rows for sh in self.shapes], "batches": np.bincount(bucket).tolist(),
+                       "chunks_needed_mean": float(every[:, 1].mean()), "chunks_padded_mean": float(chunks[bucket].mean()),
+                       "chunks_one_shape": self.shape.chunks}
 
     def graphs(self, net: KNet, pool) -> None:
-        """The bf16 and fp32 read graphs (one static batch; their pool `pool`)."""
-        batch = StaticBatch(self.shape, self.device)
-        self.bf16 = GraphedForward(*self._compiled(net), batch, torch.bfloat16, pool=pool)
-        self.fp32 = GraphedForward(*self._compiled(net), batch, torch.float32, pool=pool)
-        self.collate = {k: RaggedCollator(rs.store, rs.spectra, self.shape) for k, rs in self.sets.items()}
+        """Per read shape a bf16 read graph, and an fp32 one for the shapes S1's own batches take (a static batch a
+        shape; their pool `pool`)."""
+        fp32 = set(self.sets["s1_own"].buckets.tolist())
+        self.bf16, self.fp32 = [], []
+        for b, shape in enumerate(self.shapes):
+            batch = StaticBatch(shape, self.device)
+            self.bf16.append(GraphedForward(*self._compiled(net, shape), batch, torch.bfloat16, pool=pool))
+            self.fp32.append(GraphedForward(*self._compiled(net, shape), batch, torch.float32, pool=pool) if b in fp32 else None)
+        self.collate = {k: [RaggedCollator(rs.store, rs.spectra, sh) for sh in self.shapes] for k, rs in self.sets.items()}
 
-    def _compiled(self, net: KNet):
-        read = KRead(net, self.shape, self.hits)
-        return read, compile_static(read, self.cfg.compile_mode)
+    def _compiled(self, net: KNet, shape: KShape):
+        read = KRead(net, shape, self.hits)
+        return read, compile_counted(read, self.cfg.compile_mode)
 
-    def _run(self, name: str, fwd: GraphedForward, batches: np.ndarray | None = None, glob_rows: np.ndarray | None = None):
-        """Per key of read set `name` its log-likelihood (NaN outside `batches`, default all); per store row its prior
-        score and, for `glob_rows`, its state; and the overflow count."""
+    def _run(self, name: str, fwds: list[GraphedForward], batches: np.ndarray | None = None, glob_rows: np.ndarray | None = None):
+        """Per key of read set `name` its log-likelihood (NaN outside `batches`, default all) by `fwds` (a graph a read
+        shape); per store row its prior score and, for `glob_rows`, its state; and the overflow count."""
         rs = self.sets[name]
-        starts, ends = np.r_[0, rs.ends[:-1]], rs.ends
+        starts, ends, buckets = np.r_[0, rs.ends[:-1]], rs.ends, rs.buckets
         if batches is not None:
-            starts, ends = starts[batches], ends[batches]
-        ll = np.full(len(rs.keys), np.nan, np.float32)
-        gate = np.full(len(rs.keys), np.nan, np.float32)
-        prior, glob, over = {}, {}, 0
-        loader = DataLoader(ReadBatches(rs, self.collate[name], starts, ends), batch_size=None,
+            starts, ends, buckets = starts[batches], ends[batches], buckets[batches]
+        # The outputs stay on the device (copies taken in stream order, before the next replay overwrites the static
+        # outputs) and come to the host once: no per-batch synchronisation, so collation and copies overlap replays.
+        spans, mol_ids, want_ids, lls, gates, priors, globs = [], [], [], [], [], [], []
+        over = torch.zeros((), dtype=torch.int64, device=self.device)
+        loader = DataLoader(ReadBatches(rs, self.collate[name], starts, ends, buckets), batch_size=None,
                             num_workers=self.cfg.workers, pin_memory=True, prefetch_factor=4)
-        for a, e, mols, buf in loader:
-            out = fwd(buf)
-            ll[a:e] = out["spec_ll"][: e - a].cpu().numpy()
-            gate[a:e] = out["gate"][: e - a].cpu().numpy()
-            prior.update(zip(mols.tolist(), out["prior"][: len(mols)].cpu().tolist(), strict=True))
+        for a, e, k, mols, buf in loader:
+            out = fwds[k](buf)
+            spans.append((a, e))
+            lls.append(out["spec_ll"][: e - a].clone())
+            gates.append(out["gate"][: e - a].clone())
+            mol_ids.append(mols)
+            priors.append(out["prior"][: len(mols)].clone())
             if glob_rows is not None:
                 want = np.flatnonzero(np.isin(mols, glob_rows))
                 if len(want):
-                    states = out["glob"][torch.from_numpy(want).to(self.device)].cpu().numpy()
-                    glob.update(zip(mols[want].tolist(), states, strict=True))
-            over += int(out["edge_overflow"]) + int(out["hit_overflow"])
-        return ll, gate, prior, glob, over
+                    want_ids.append(mols[want])
+                    globs.append(out["glob"][torch.from_numpy(want).to(self.device, non_blocking=True)])
+            over += out["edge_overflow"].long() + out["hit_overflow"].long()
+        ll = np.full(len(rs.keys), np.nan, np.float32)
+        gate = np.full(len(rs.keys), np.nan, np.float32)
+        at = np.concatenate([np.arange(a, e) for a, e in spans]) if spans else np.zeros(0, np.int64)
+        if spans:
+            ll[at] = torch.cat(lls).cpu().numpy()
+            gate[at] = torch.cat(gates).cpu().numpy()
+        prior = dict(zip(np.concatenate(mol_ids).tolist(), torch.cat(priors).cpu().tolist(), strict=True)) if spans else {}
+        glob = dict(zip(np.concatenate(want_ids).tolist(), torch.cat(globs).cpu().numpy(), strict=True)) if globs else {}
+        return ll, gate, prior, glob, int(over)
 
     @torch.no_grad()
-    def __call__(self) -> tuple[dict[str, np.ndarray], np.ndarray]:
+    def __call__(self, full: bool = True) -> tuple[dict[str, np.ndarray], np.ndarray | None]:
         """The raw read (`casmi.e2s.kread`), and the states of `probe_rows` (kept out of the saved read: 256 floats
-        a row)."""
+        a row). Without `full`, S1's bf16 read alone (its fields; no probe states): what every gate and kill line
+        reads."""
         t0 = time.monotonic()
         ll1, gate1, prior1, _, over1 = self._run("s1", self.bf16)
-        llk, gatek, priork, globk, overk = self._run("kg", self.bf16, glob_rows=self.probe_rows)
-        t1 = time.monotonic()
-        ll32, _, _, _, over32 = self._run("s1", self.fp32, self.own_batches)
-        t2 = time.monotonic()
-        s1, kg = self.sets["s1"], self.sets["kg"]
+        s1, s1_own, kg = self.sets["s1"], self.sets["s1_own"], self.sets["kg"]
         t = self.terms
         cells, R = self.lists.height, self.n_reads
         idx = s1.index(t["row"], t["spectrum"])
@@ -1026,16 +1189,26 @@ class Reader:
         n = np.bincount(flat, minlength=cells * R)
         u = np.where(n > 0, np.bincount(flat, weights=ll1[idx], minlength=cells * R), np.nan).reshape(cells, R)
         own = t["read"].to_numpy() == 0
-        u32 = np.bincount(flat[own] // R, weights=ll32[idx[own]], minlength=cells)
         n_own = np.bincount(flat[own] // R, minlength=cells)
         gate_own = np.bincount(flat[own] // R, weights=gate1[idx[own]], minlength=cells) / np.maximum(n_own, 1)
         is_true = self.lists["is_true"].to_numpy()[t["cell"].to_numpy()]
         truth_own = own & is_true  # the NLL guard's spectra, in term order (the same every read)
-        res = {"s1_u": u.astype(np.float32), "s1_u32": u32.astype(np.float32), "s1_gate": gate_own.astype(np.float32),
+        res = {"s1_u": u.astype(np.float32), "s1_gate": gate_own.astype(np.float32),
                "s1_prior": np.array([prior1[r] for r in self.lists["row"].to_list()], np.float32),
-               "nll": -ll1[idx[truth_own]], "nll32": -ll32[idx[truth_own]],
-               "ll_absdiff_max": np.float32(np.max(np.abs(ll32[self.own] - ll1[self.own]))),
-               "overflow": np.int64(over1 + overk + over32), "seconds": np.array([t1 - t0, t2 - t1])}
+               "nll": -ll1[idx[truth_own]], "overflow": np.int64(over1), "seconds": np.array([time.monotonic() - t0])}
+        if not full:
+            assert res["overflow"] == 0, "a read batch overflowed"
+            return res, None
+        t1 = time.monotonic()
+        llk, gatek, priork, globk, overk = self._run("kg", self.bf16, glob_rows=self.probe_rows)
+        t2 = time.monotonic()
+        ll32, _, _, _, over32 = self._run("s1_own", self.fp32)
+        t3 = time.monotonic()
+        idx32 = s1_own.index(t["row"].to_numpy()[own], t["spectrum"].to_numpy()[own])
+        res |= {"s1_u32": np.bincount(flat[own] // R, weights=ll32[idx32], minlength=cells).astype(np.float32),
+                "nll32": -ll32[s1_own.index(t["row"].to_numpy()[truth_own], t["spectrum"].to_numpy()[truth_own])],
+                "ll_absdiff_max": np.float32(np.max(np.abs(ll32 - ll1[s1.index(s1_own.i_mol, s1_own.i_spec)]))),
+                "overflow": np.int64(over1 + overk + over32), "seconds": np.array([t1 - t0, t2 - t1, t3 - t2])}
         for name, terms in (("s2", self.s2_terms), ("memo", self.memo_terms)):
             ix = kg.index(terms["row"], terms["spectrum"])
             nc = int(terms["cell"].max()) + 1
@@ -1101,18 +1274,19 @@ def count_universe(store: PackedStore, spectra: PackedSpectra, keys: np.ndarray,
     costs = Costs.of(store, spectra, i_mol, i_spec)
     shape = RaggedShape.fit(costs, cfg.count_pairs, 1.0, cfg.row_len, cfg.chunk_len)
     ends = pack_instances(costs, shape)
-    edges = np.zeros(len(keys), np.int32)
-    widest = 0
     t0 = time.monotonic()
     loader = DataLoader(CountBatches(i_mol, i_spec, ends, RaggedCollator(store, spectra, shape)), batch_size=None,
                         num_workers=cfg.workers, pin_memory=True, prefetch_factor=4)
+    counted = torch.zeros(len(keys), dtype=torch.int32, device="cuda")  # on the device until the pass ends: no sync a batch
+    wide = torch.zeros((), dtype=torch.int64, device="cuda")
     with torch.no_grad():
         for b, (a, e, buf) in enumerate(loader):
             n, w = count_edges(shape.views(buf.cuda(non_blocking=True)), shape, cfg.count_hits)
-            edges[a:e] = n[: e - a].cpu().numpy()
-            widest = max(widest, int(w))
+            counted[a:e] = n[: e - a]
+            wide = torch.maximum(wide, w.long())
             if b % 500 == 0:
                 log(f"  {out.name}: batch {b}/{len(ends)}")
+    edges, widest = counted.cpu().numpy(), int(wide)
     assert widest <= cfg.count_hits, f"a window of {widest} rows: count with more hits"
     np.savez(out, keys=keys, edges=edges, widest=np.int64(widest), hits=np.int64(cfg.count_hits))
     pairs = int(costs.inst[:, INST_COSTS.index("pairs")].sum())
@@ -1155,7 +1329,8 @@ def prepare(cfg: KConfig) -> None:
     net.f.load_state_dict(model.state_dict())
     del model
     reader = Reader(cfg, g, hits, torch.device("cuda"))
-    reader.graphs(net, lambda: None)
+    handle = torch.cuda.graph_pool_handle()  # the read graphs' one pool: they never run concurrently
+    reader.graphs(net, lambda: handle)
     base.mkdir(parents=True, exist_ok=True)
     index = reader.index()
     np.savez(base / "index.npz", **index)
@@ -1165,7 +1340,8 @@ def prepare(cfg: KConfig) -> None:
 
     res["base"] = kread.summarise(index, raw, raw, cfg.lambdas, glob=glob, tol=cfg.nll_tol)
     res["hits"] = hits
-    res["read_shape"] = asdict(reader.shape)
+    res["read_shapes"] = [asdict(sh) for sh in reader.shapes]
+    res["read_layout"] = reader.layout
     res["read_batches"] = {k: len(rs.ends) for k, rs in reader.sets.items()}
     res["seconds"] = time.monotonic() - t0
     res["peak_vram_gib"] = torch.cuda.max_memory_reserved() / 2**30
@@ -1199,6 +1375,73 @@ def same_index(index: dict[str, np.ndarray], path: Path, name: str) -> None:
         f"{name}'s read index ({path}) differs from this run's: its reads cannot be paired with this run's")
 
 
+# TensorBoard (<run>/tb). A read is of the averaged weights; its headline numbers go under the val/ names the
+# older trainers (`casmi.e2s.train`) use, so runs compare on one chart, and every numeric field of the read goes
+# under read/ by its path.
+READ_TAGS = {"sel/sel": "val/sel", "s1/all/own/rr/all": "val/rr", "s1/all/own/rr/e180": "val/rr_e180",
+             "s1/all/own/rr/other": "val/rr_other", "s1/all/own/top1/all": "val/top1",
+             "s1/all/swap/rr/all": "val/rr_swap", "s1/generated/own/rr/all": "val/rr_vs_generated",
+             "nll/mean": "val/nll"}
+TRAIN_TAGS = {"nll": "train/nll", "ce": "train/ce", "prior_ce": "train/prior_ce", "train_top1": "train/top1",
+              "grad_norm": "train/grad_norm", "prior_grad_norm": "train/prior_grad_norm",
+              "logit_absmax": "train/logit_absmax", "alpha": "train/alpha", "lr": "train/lr",
+              "grad_cos": "train/grad_cos", "grad_nll": "train/grad_nll", "grad_ce": "train/grad_ce",
+              "ms_per_step": "perf/ms_per_step", "loader_wait": "perf/loader_wait", "gpu_idle": "perf/gpu_idle",
+              "edge_overflow": "perf/edge_overflow", "hit_overflow": "perf/hit_overflow"}
+
+
+def numeric_leaves(d: dict, prefix: str) -> dict[str, float]:
+    """Every int or float leaf of a nested record, keyed by its path under `prefix` (booleans and strings left out)."""
+    out = {}
+    for k, v in d.items():
+        tag = f"{prefix}/{k}"
+        if isinstance(v, dict):
+            out |= numeric_leaves(v, tag)
+        elif isinstance(v, int | float) and not isinstance(v, bool):
+            out[tag] = float(v)
+    return out
+
+
+def train_scalars(rec: dict) -> dict[str, float]:
+    """A log.jsonl record's TensorBoard scalars."""
+    return {tag: float(rec[k]) for k, tag in TRAIN_TAGS.items() if k in rec} | {"perf/steps_per_s": 1e3 / rec["ms_per_step"]}
+
+
+def read_scalars(summ: dict) -> dict[str, float]:
+    """A reads.jsonl record's TensorBoard scalars."""
+    leaves = numeric_leaves({k: v for k, v in summ.items() if k != "step"}, "read")
+    return {tag: leaves[f"read/{path}"] for path, tag in READ_TAGS.items() if f"read/{path}" in leaves} | leaves
+
+
+class Board:
+    """The run's TensorBoard writer, rebuilt from its JSONL logs when opened: tb/ always shows exactly what
+    log.jsonl and reads.jsonl hold (a resumed run truncates those to its checkpoint first)."""
+
+    def __init__(self, out: Path):
+        shutil.rmtree(out / "tb", ignore_errors=True)
+        self.writer = SummaryWriter(out / "tb")
+        for name, scalars in (("log.jsonl", train_scalars), ("reads.jsonl", read_scalars)):
+            if (out / name).exists():
+                for line in (out / name).read_text().splitlines():
+                    self.add(json.loads(line), scalars, flush=False)
+        self.writer.flush()
+
+    def add(self, rec: dict, scalars, flush: bool = True) -> None:
+        for tag, v in scalars(rec).items():
+            self.writer.add_scalar(tag, v, rec["step"])
+        if flush:
+            self.writer.flush()
+
+    def train(self, rec: dict) -> None:
+        self.add(rec, train_scalars)
+
+    def read(self, summ: dict) -> None:
+        self.add(summ, read_scalars)
+
+    def close(self) -> None:
+        self.writer.close()
+
+
 def truncate_jsonl(path: Path, upto: int) -> None:
     """Drops the records after step `upto` (a resumed run redoes them)."""
     if path.exists():
@@ -1223,6 +1466,7 @@ def train(cfg: KConfig) -> None:
     device = torch.device("cuda")
     hits = int(json.loads((base_dir / "prepare.json").read_text())["hits"])
     _, tcfg = load_model(Path(cfg.fwd), torch.device("cpu"))
+    model_cfg = cfg.model(tcfg.model)
     g = Groups.load(held_groups(sel, groups), groups)
     store, spectra = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
     plan = build_plan(cfg, g, CostTables(store, spectra, groups / "edges.npz"))
@@ -1230,23 +1474,32 @@ def train(cfg: KConfig) -> None:
     reader = Reader(cfg, g, hits, device)
     index = reader.index()
     same_index(index, base_dir / "index.npz", "base")
-    log(f"read shape {asdict(reader.shape)}")
+    log(f"read shapes {[asdict(sh) for sh in reader.shapes]}; layout {reader.layout}")
     if cfg.arm == "full":
         mle = json.loads((mle_dir / "plan.json").read_text())
         assert mle["nll"]["digest"] == plan.info["nll"]["digest"], "the mle arm saw another NLL stream"
-        mle_steps = {json.loads(r)["step"] for r in (mle_dir / "reads.jsonl").read_text().splitlines()}
-        assert set(cfg.read_steps()) <= mle_steps, "the mle arm has not read at every step this arm reads"
+        mle_model = json.loads((mle_dir / "config.json").read_text())["model"]
+        assert mle_model == asdict(model_cfg), "the mle arm is another model: the reference must be this arm's size"
+        mle_reads = [json.loads(r) for r in (mle_dir / "reads.jsonl").read_text().splitlines()]
+        assert set(cfg.read_steps()) <= {r["step"] for r in mle_reads}, "the mle arm has not read at every step this arm reads"
+        # A full read compares S2 against the mle arm's S2 read at the same step.
+        assert cfg.full_reads() <= {r["step"] for r in mle_reads if "s2" in r}, \
+            "the mle arm has not read S2 at every step this arm reads it (its full_read_every or steps differ)"
         same_index(index, mle_dir / "index.npz", "the mle arm")
     digests = lambda info: (info["nll"]["digest"], info.get("rank", {}).get("digest"))  # noqa: E731
     if cfg.resume:
         saved = json.loads((out / "plan.json").read_text())
         assert digests(saved) == digests(plan.info), "the plan differs from the run's: a resumed run must see its streams"
+        schedule = ("steps", "phase_b", "read_every", "full_read_every")
+        run_cfg = json.loads((out / "config.json").read_text())
+        assert all(run_cfg[k] == getattr(cfg, k) for k in schedule), f"a resumed run keeps its read schedule {schedule}"
+        assert run_cfg["model"] == asdict(model_cfg), "a resumed run keeps its model"
     else:
         (out / "reads").mkdir(parents=True)
         (out / "config.json").write_text(json.dumps(asdict(cfg) | {"train": {k: getattr(tcfg, k) for k in (
             "lr", "muon_lr", "weight_decay", "muon_wd", "optimizer", "ema_epochs", "warmup_epochs", "min_lr_frac")},
-            "model": asdict(tcfg.model), "hits": hits}, indent=1) + "\n")
-        shapes = {"nll": asdict(plan.nll_shape)} | ({"comb": asdict(plan.comb_shape)} if plan.comb_shape else {})
+            "model": asdict(model_cfg), "hits": hits}, indent=1) + "\n")
+        shapes = {"nll": asdict(plan.nll_shape)} | ({"comb": [asdict(sh) for sh in plan.comb_shapes]} if plan.comb_shapes else {})
         (out / "plan.json").write_text(json.dumps(plan.info | {"shapes": shapes}, indent=1) + "\n")
         np.savez(out / "index.npz", **index)
     base_raw = dict(np.load(base_dir / "read.npz"))
@@ -1254,10 +1507,10 @@ def train(cfg: KConfig) -> None:
     result: dict = {"status": "running"}
     state = {"alpha_i": 0, "donor_high": 0, "step": 0, "edge_overflow": 0, "hit_overflow": 0}
     progress = [0]  # steps done (the checkpoint's are state["step"])
-    reads_log = train_log = None
+    reads_log = train_log = board = None
     try:
         torch.manual_seed(cfg.seed)  # the same likelihood model in both arms: the prior is built after it
-        net = KNet(tcfg.model, cfg.prior_hidden if cfg.arm == "full" else 0).to(device)
+        net = KNet(model_cfg, cfg.prior_hidden if cfg.arm == "full" else 0).to(device)
         f_opts, prior_opts = net.optimizers(tcfg)
         all_opts = [*f_opts, *prior_opts]
         decay = ema_decay(tcfg, plan.steps_per_epoch)
@@ -1278,32 +1531,32 @@ def train(cfg: KConfig) -> None:
             log(f"resumed at step {state['step']}")
         progress[0] = state["step"]
         reads_log, train_log = (out / "reads.jsonl").open("a"), (out / "log.jsonl").open("a")
+        board = Board(out)
         alpha = torch.tensor(cfg.alphas[state["alpha_i"]], device=device)
-        graphs: dict[str, tuple] = {}
-        owner: list[GraphedStep] = []
-        pool = lambda: owner[0].graph_pool() if owner else None  # noqa: E731
+        totals = torch.zeros(len(TOTALS), dtype=torch.float64, device=device)  # every step graph adds to it
+        graphs: dict[tuple, tuple] = {}
+        handle = torch.cuda.graph_pool_handle()  # one pool for every graph: they never run concurrently
+        pool = lambda: handle  # noqa: E731
 
-        def step_graph(name: str, shape: KShape):
-            """The step graph of `shape` (one per shape; the first owns the pool every later graph shares). The prior
-            trains, and its average moves, where the shape has rank units."""
-            if name not in graphs:
+        def step_graph(key: tuple, shape: KShape):
+            """The step graph of `shape` (one per shape) and its gradient-cosine graph (shapes with rank units;
+            captured at its first use). The prior trains, and its average moves, where the shape has rank units."""
+            if key not in graphs:
                 batch = StaticBatch(shape, device)
-                fwd = compile_static(KLoss(net, shape, hits, cfg.gate_detach), cfg.compile_mode)
+                fwd = compile_counted(KLoss(net, shape, hits, cfg.gate_detach), cfg.compile_mode)
                 opts = (f_opts, prior_opts if shape.units else [])
                 step = KStep(net, fwd, opts, emas if shape.units else emas[:1], batch, plan.nll_per_batch,
-                             plan.units_per_batch, alpha, pool)
+                             plan.units_per_batch, alpha, totals, pool)
                 diag = GradCosine(net, fwd, batch, plan.nll_per_batch, plan.units_per_batch, pool) if shape.units else None
-                graphs[name] = (step, diag)
-                if not owner:
-                    owner.append(step)
-            return graphs[name]
+                graphs[key] = (step, diag)
+            return graphs[key]
 
         def do_read(step: int) -> dict:
             t = time.monotonic()
             with contextlib.ExitStack() as averaged:
                 for ema in emas:
                     averaged.enter_context(ema.applied())
-                raw, glob = reader()
+                raw, glob = reader(full=step in full_reads)
                 ema_weights = {k: v.detach().cpu() for k, v in net.state_dict().items()}
             np.savez(out / "reads" / f"{step}.npz", **raw)
             mle_raw = dict(np.load(mle_dir / "reads" / f"{step}.npz")) if cfg.arm == "full" else None
@@ -1311,9 +1564,10 @@ def train(cfg: KConfig) -> None:
             summ |= {"step": step, "alpha": float(alpha.item()), "read_seconds": time.monotonic() - t,
                      "train_overflow": {k: state[k] for k in ("edge_overflow", "hit_overflow")}}
             save_atomic({"model": ema_weights, "weights": "ema", "step": step, "config": asdict(cfg),
-                         "model_config": asdict(tcfg.model)}, out / f"ema_{step}.pt")
+                         "model_config": asdict(model_cfg)}, out / f"ema_{step}.pt")
             reads_log.write(json.dumps(summ, default=float) + "\n")
             reads_log.flush()
+            board.read(json.loads(json.dumps(summ, default=float)))
             log(f"read {step}: " + json.dumps({k: summ.get(k) for k in ("sel", "vs_ref", "nll", "swap_gate", "pass", "probe")},
                                               default=float))
             if cfg.arm == "full" and step < cfg.boundary:
@@ -1333,36 +1587,51 @@ def train(cfg: KConfig) -> None:
             result.update(status="killed", reason=reason, step=step)
             raise _Killed(reason)
 
-        read_at = set(cfg.read_steps())
+        read_at, full_reads = set(cfg.read_steps()), cfg.full_reads()
         first = state["step"]
         phases = [("A", 0, cfg.boundary, cfg.arm == "full"), ("B", cfg.boundary, cfg.steps, False)]
         for phase, start, stop, with_rank in phases:
             start = max(start, first)
             if start >= stop:
                 continue
-            shape = plan.comb_shape if with_rank else plan.nll_shape
-            graph, diag = step_graph("comb" if with_rank else "nll", shape)
+            shapes = plan.comb_shapes if with_rank else (plan.nll_shape,)
             if not hasattr(reader, "bf16"):
                 reader.graphs(net, pool)
-            loader = Waited(DataLoader(StepBatches(plan, KCollator(store, spectra, shape, g), start, stop, with_rank),
+            collates = [KCollator(store, spectra, sh, g) for sh in shapes]
+            loader = Waited(DataLoader(StepBatches(plan, collates, start, stop, with_rank),
                                        batch_size=None, num_workers=cfg.workers, pin_memory=True, prefetch_factor=4))
-            t_log, waits, expect = time.monotonic(), [], start
-            for step, batch in loader:
+            # GPU busy time per log window, from events around each step's work. The host's wait on the loader is
+            # reported too, but it is not the GPU's loss: graph replays are asynchronous, so the host waits while
+            # queued steps still run.
+            marks = [(torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True))
+                     for _ in range(cfg.log_every)]
+            t_log, waits, expect, n_marked = time.monotonic(), [], start, 0
+            for step, b, batch in loader:
                 assert step == expect, f"step {step} arrived where {expect} was due"
                 expect += 1
+                graph, diag = step_graph(("comb", b) if with_rank else ("nll",), shapes[b])
                 set_lr_scale(all_opts, lr_at(step, cfg.steps, warmup, tcfg) / tcfg.lr)
                 cos = None
+                if n_marked < len(marks):
+                    marks[n_marked][0].record()
                 if diag is not None and step % cfg.diag_every == 0:
                     diag(batch["buf"])
                     cos = diag.cos.tolist()
                 graph(batch["buf"])
+                if n_marked < len(marks):
+                    marks[n_marked][1].record()
+                    n_marked += 1
                 progress[0] = step + 1
                 if (step + 1) % cfg.log_every == 0 or step + 1 == stop or cos is not None:
-                    tot = dict(zip(TOTALS, graph.totals.tolist(), strict=True))  # synchronises
-                    graph.totals.zero_()
+                    tot = dict(zip(TOTALS, totals.tolist(), strict=True))  # synchronises
+                    totals.zero_()
                     wall, wait = time.monotonic() - t_log, loader.take()
                     t_log = time.monotonic()
-                    waits.append((step, wait, wall))
+                    busy = sum(a.elapsed_time(e) for a, e in marks[:n_marked]) / 1e3
+                    idle = max(wall - busy, 0.0)
+                    n_marked = 0
+                    if step + 1 - start > cfg.log_every:  # a loader's first window is its startup (workers, cold pages)
+                        waits.append((step, idle, wall))
                     for k in ("edge_overflow", "hit_overflow"):
                         state[k] += int(tot[k])
                     n, units = max(tot["steps"], 1), max(tot["units"], 1)
@@ -1371,19 +1640,20 @@ def train(cfg: KConfig) -> None:
                            "ce": tot["ce"] / units, "prior_ce": tot["prior_ce"] / units, "train_top1": tot["top1"] / units,
                            "grad_norm": tot["grad_norm"] / n, "prior_grad_norm": tot["prior_grad_norm"] / n,
                            "logit_absmax": tot["logit_absmax"], "steps": tot["steps"],
-                           "ms_per_step": 1e3 * wall / n, "loader_wait": wait / max(wall, 1e-9),
+                           "ms_per_step": 1e3 * wall / n, "loader_wait": wait / max(wall, 1e-9), "gpu_idle": idle / max(wall, 1e-9),
                            "edge_overflow": tot["edge_overflow"], "hit_overflow": tot["hit_overflow"]}
                     if cos is not None:
                         rec |= dict(zip(("grad_cos", "grad_nll", "grad_ce"), cos, strict=True))
                     train_log.write(json.dumps(rec) + "\n")
                     train_log.flush()
+                    board.train(rec)
                     if tot["edge_overflow"] or tot["hit_overflow"]:
                         kill("overflow", step + 1)
                     if tot["nonfinite"]:
                         kill("non-finite loss or gradient", step + 1)
                     recent = [(w, t) for s_, w, t in waits if s_ > step - cfg.kill_wait_steps]
                     if step - start >= cfg.kill_wait_steps and sum(w for w, _ in recent) > cfg.kill_wait * sum(t for _, t in recent):
-                        kill("loader wait", step + 1)
+                        kill("GPU idle", step + 1)
                 if step + 1 in read_at:
                     summ = do_read(step + 1)
                     t_log = time.monotonic()
@@ -1407,7 +1677,7 @@ def train(cfg: KConfig) -> None:
         result["seconds"] = time.monotonic() - t_start
         result["peak_vram_gib"] = torch.cuda.max_memory_reserved() / 2**30
         (out / "result.json").write_text(json.dumps(result, indent=1) + "\n")
-        for f in (reads_log, train_log):
+        for f in (reads_log, train_log, board):
             if f is not None:
                 f.close()
     log(json.dumps(result))
@@ -1415,7 +1685,7 @@ def train(cfg: KConfig) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("prepare", "train", "plan"))
+    ap.add_argument("stage", choices=("prepare", "train", "plan", "tb"))
     for f, v in asdict(KConfig()).items():
         if isinstance(v, bool):
             ap.add_argument(f"--{f.replace('_', '-')}", action=argparse.BooleanOptionalAction, default=v)
@@ -1430,6 +1700,8 @@ def main() -> None:
         prepare(cfg)
     elif args.stage == "train":
         train(cfg)
+    elif args.stage == "tb":  # rebuild a run's tb/ from its JSONL logs (runs from before the writer existed)
+        Board(Path(cfg.run_dir)).close()
     else:  # the plan alone (CPU): sizes for the predictions
         groups = Path(cfg.groups)
         g = Groups.load(held_groups(Path(cfg.sel), groups), groups)
@@ -1438,7 +1710,7 @@ def main() -> None:
         plan = build_plan(cfg, g, CostTables(store, spectra, edges if edges.exists() else None))
         print(json.dumps(plan.info | {"dropped_s2_rows": g.dropped_s2, "edges_counted": edges.exists(),
                                       "nll_shape": asdict(plan.nll_shape)} |
-                         ({"comb_shape": asdict(plan.comb_shape)} if plan.comb_shape else {}), indent=1))
+                         ({"comb_shapes": [asdict(sh) for sh in plan.comb_shapes]} if plan.comb_shapes else {}), indent=1))
 
 
 if __name__ == "__main__":

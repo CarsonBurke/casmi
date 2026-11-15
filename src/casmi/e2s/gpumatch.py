@@ -101,7 +101,8 @@ def _put(n: int, fill, dtype, *puts: tuple[torch.Tensor, torch.Tensor], trail: t
 
 def expand(v: dict[str, torch.Tensor], shape) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
     """The `BatchShape` fields of a `RaggedShape` batch (`shape`), but for `item_valid` and the edges (`match`),
-    in `BatchShape`'s dtypes and laid out as `Collator` lays out the same items; and what `match` needs besides:
+    in `BatchShape`'s dtypes and laid out as `Collator` lays out the same items (but for the order of an
+    instance's pairs: by formula row here, so each row's pairs are contiguous); and what `match` needs besides:
     per item row its formula's mass, H and O counts; per peak its m/z; per instance its charge, carrier and
     precursor m/z (float64)."""
     bs = shape.batch_shape()
@@ -187,11 +188,16 @@ def expand(v: dict[str, torch.Tensor], shape) -> tuple[dict[str, torch.Tensor], 
     x["row_mass"] = torch.where(rv, fmass[fidx], 0.0)
     x["row_h"] = torch.where(rv, b["formula_vec"][fidx, I_H].long(), 0)
     x["row_o"] = torch.where(rv, b["formula_vec"][fidx, I_O].long(), 0)
-    # Pairs: per instance, every fragment of its molecule against the instance's row of the fragment's formula.
+    # Pairs: per instance, every fragment of its molecule against the instance's row of the fragment's formula,
+    # the fragments taken in formula order (a stable sort of the batch's fragments by molecule, then formula). So
+    # `pair_row` is nondecreasing (the padding pairs, last, read the dummy row R - 1) and an item row's pairs are
+    # one contiguous run, which segmented row reductions rely on.
+    by_formula = torch.sort(torch.where(fv, fm * shape.formulas + v["frag_formula"].long(), torch.iinfo(torch.int64).max),
+                            stable=True).indices
     ps, pl, pv, _ = segments(torch.where(ivalid, nf[im], 0), P)
     pm = im[ps]
-    b["pair_frag"] = torch.where(pv, slot0[pm] + pl, 0).int()
-    fr = (fstart[pm] + pl).clamp(max=shape.frags - 1)
+    fr = by_formula[(fstart[pm] + pl).clamp(max=shape.frags - 1)]
+    b["pair_frag"] = torch.where(pv, slot0[pm] + fr - fstart[pm], 0).int()
     b["pair_row"] = torch.where(pv, v["frag_formula"][fr].long() + rstart[ps], R - 1).int()
     # Peaks: per instance, its spectrum's.
     npk = v["s_peaks"].long()

@@ -131,13 +131,17 @@ def test_pack_store_chunks_and_sources_agree(setup, tmp_path):  # noqa: F811
 
 
 def test_expand_equals_collator(packed):
-    """Without repeated molecules the device layout is `Collator`'s, field for field."""
+    """Without repeated molecules the device layout is `Collator`'s, field for field, but for the order of an
+    instance's pairs: the same (row, fragment) pairs, sorted by row, so `pair_row` is nondecreasing."""
     for items in batches(packed):
         bs, _, a, n, new, b, _ = collate_both(packed, items)
         assert n == new["n_spectra"]
         for name in bs.fields():
-            if name not in MATCHED:
+            if name not in (*MATCHED, "pair_row", "pair_frag"):
                 torch.testing.assert_close(b[name], a[name], rtol=0, atol=0, equal_nan=True, msg=name)
+        assert (b["pair_row"].diff() >= 0).all()
+        pairs = lambda v: sorted(zip(v["pair_row"].tolist(), v["pair_frag"].tolist(), strict=True))  # noqa: E731
+        assert pairs(b) == pairs(a)
 
 
 def edge_set(v):

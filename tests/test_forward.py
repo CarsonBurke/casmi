@@ -387,3 +387,22 @@ def test_initialise_requires_same_recipe(setup, tmp_path):
     other = ForwardConfig(**vars(recipe) | {"relu2": False})
     with pytest.raises(ValueError, match="another recipe"):
         initialise(ForwardModel(other), ckpt, TrainConfig(model=other), binding)
+
+
+def test_rows_to_chunks_is_the_one_hot_product_bitwise():
+    """Forward and backward of `rows_to_chunks` equal the one-hot product's exactly (float32), rows with many chunks
+    and rows with none."""
+    from casmi.forward.model import rows_to_chunks
+
+    torch.manual_seed(0)
+    rows, f = 7, 33
+    chunk_row = torch.tensor([0, 0, 0, 1, 3, 3, 4, 4, 4, 4, 6], dtype=torch.int64)
+    x = torch.randn(rows, f, dtype=torch.float64).float().requires_grad_()
+    y = x.detach().clone().requires_grad_()
+    onehot = (chunk_row[:, None] == torch.arange(rows)).float()
+    grad = torch.randn(len(chunk_row), f)
+    a, b = rows_to_chunks(x, chunk_row), onehot @ y
+    assert torch.equal(a, b)
+    a.backward(grad)
+    b.backward(grad)
+    assert torch.equal(x.grad, y.grad)

@@ -76,7 +76,7 @@ from torch.utils.tensorboard import SummaryWriter
 
 from casmi.checkpoint import Checkpointer, save_atomic
 from casmi.config import parse_config
-from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, use_expandable_segments
+from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, compiled, use_expandable_segments
 from casmi.e2s.data import (
     COND,
     EDIT,
@@ -113,7 +113,6 @@ from casmi.e2s.model import E2SConfig, E2SModel, hidden_matrices, load_trunk, tr
 from casmi.e2s.score import (
     NEW_WEIGHTS,
     SharedPool,
-    compiled,
     contrast_sums,
     copy_sums,
     load_weights,

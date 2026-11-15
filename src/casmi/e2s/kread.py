@@ -38,6 +38,7 @@ member of the list, both truths left out of the rivals) RR and top1, split by wh
            from database rows (P1 by the gate) would let the CE use the gate as a source cue.
 Memorisation: the truth-minus-best-rival margin per spectrum of R training members (memo) against S2 members'.
 fp32: top1 agreement and Spearman per query of bf16 against fp32 on S1's own lists; max |d log-likelihood|.
+S2, memorisation, probes, S2's gates and fp32 are diagnostics: only the full reads (`KConfig.full_reads`) carry them.
 """
 
 from __future__ import annotations
@@ -245,6 +246,8 @@ def gate_means(index: dict, raw: dict) -> dict:
     """The noise gate's mean logit by row kind: S1 (own reads), S2 by kind and drawn."""
     s1 = pl.DataFrame({"kind": index["s1_kind"], "gate": raw["s1_gate"].astype(np.float64)})
     out = {"s1": {S1_KINDS[k]: float(v) for k, v in s1.group_by("kind").agg(pl.col("gate").mean()).sort("kind").iter_rows()}}
+    if "s2_gate" not in raw:
+        return out
     s2 = group_reads(index, raw, "s2").group_by("kind", "drawn").agg(pl.col("gate").mean(), n=pl.len()).sort("kind", "drawn")
     out["s2"] = {f"{S2_KINDS[k]}_{'drawn' if d else 'db'}": {"mean": float(m), "n": int(n)} for k, d, m, n in s2.iter_rows()}
     return out
@@ -360,9 +363,13 @@ def summarise(index: dict, raw: dict, base: dict, lambdas, mle: dict | None = No
                   "base": nll_guard(raw["nll"], base["nll"], tol, index.get("nll_q")),
                   "noise_unpaired": nll_noise(base["nll"])}
     out["eligible"] = bool(out["nll"]["guard"]["ok"] and out["swap_gate"]["ok"] and out["e180_rule"]["ok"])
+    out["gate"] = gate_means(index, raw)
+    out["overflow"] = int(raw["overflow"])
+    out["read_seconds_gpu"] = raw["seconds"].tolist()
+    if "s2_u" not in raw:  # an S1-only read (`ktrain.Reader`): the diagnostics below are not in it
+        return out
     out["fp32"] = fp32_agreement(index, raw)
     out["probe"] = probes(index, raw, glob)
-    out["gate"] = gate_means(index, raw)
     # S2 and memorisation.
     s2, s2r, s2b = s2_reads(index, raw), s2_reads(index, mle if mle is not None else base), s2_reads(index, base)
     dr = s2["drawn"]
@@ -374,8 +381,6 @@ def summarise(index: dict, raw: dict, base: dict, lambdas, mle: dict | None = No
     mm, ms = margins(group_reads(index, raw, "memo")), margins(group_reads(index, raw, "s2"))
     out["memo"] = {"margin_memo": float(mm.mean()), "margin_s2": float(ms.mean()), "gap": float(mm.mean() - ms.mean()),
                    "se": float(np.sqrt(mm.var(ddof=1) / len(mm) + ms.var(ddof=1) / len(ms))), "unit": "nats per spectrum"}
-    out["overflow"] = int(raw["overflow"])
-    out["read_seconds_gpu"] = raw["seconds"].tolist()
     return out
 
 

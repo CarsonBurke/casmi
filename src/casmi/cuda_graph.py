@@ -103,6 +103,17 @@ def compile_static(model: torch.nn.Module, mode: str = "default", *, fullgraph: 
     return _GuardedStaticForward(compiled, validate)
 
 
+
+def compiled(model: torch.nn.Module, variants: int, mode: str = "default"):
+    """`compile_static(model)` with room for `variants` specialisations of its forward (one per batch shape and
+    gradient mode, counted over every instance of the model's class the process compiles: Dynamo's limit is per code
+    object). Past Dynamo's recompile limit a call would otherwise run uncompiled without a word; here that is an
+    error."""
+    torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, variants)
+    torch._dynamo.config.fail_on_recompile_limit_hit = True
+    return compile_static(model, mode)
+
+
 def capture(fn, pool=None) -> torch.cuda.CUDAGraph:
     graph = torch.cuda.CUDAGraph()
     # thread_local: the DataLoader's pin-memory thread keeps calling CUDA while the graph is captured.
