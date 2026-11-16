@@ -260,12 +260,14 @@ class OmniModel(nn.Module):
         name = {id(p): n for m in (self.structure.encoder, self.emission) for n, p in m.named_parameters()}
         return sorted(params, key=lambda p: order.get(name.get(id(p)), len(order)))
 
-    def optimizers(self, tcfg) -> dict[str, list[torch.optim.Optimizer]]:
+    def optimizers(self, tcfg, lr_scale: dict[int, float] | None = None) -> dict[str, list[torch.optim.Optimizer]]:
         """Per `param_sets` set its optimisers, as `KNet.optimizers`' sides: NorMuon on the hidden matrices (Linear
         layers between hidden states: fwd-v2's `hidden_matrices` rule, each part declaring its output layers),
         AdamW on the rest; the prior head's own AdamW (`prior_optimizers`). A step steps the sets whose losses it
-        carries (`ParamSet.losses`)."""
-        return {k: prior_optimizers(self.prior, tcfg) if k == "prior" else make_optimizers(self, s.hidden, tcfg, params=s.params)
+        carries (`ParamSet.losses`). `lr_scale`: `make_optimizers`' (parameter id -> learning-rate factor, in groups
+        of their own)."""
+        return {k: prior_optimizers(self.prior, tcfg) if k == "prior"
+                else make_optimizers(self, s.hidden, tcfg, lr_scale=lr_scale, params=s.params)
                 for k, s in self.param_sets().items()}
 
     def forward_parts(self, v: dict[str, torch.Tensor], shape: OmniShape, hits: int,

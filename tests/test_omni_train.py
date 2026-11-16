@@ -310,13 +310,121 @@ def test_load_kinetics_takes_s_and_e_strictly_and_leaves_q_and_r_fresh(tmp_path)
             load_kinetics(fresh(), tmp_path / "bad.pt")
 
 
+def _kin_run(tmp_path, cfg, adducts, step, steps=10, epoch=3):
+    """`_kin_checkpoint` at `step` in a rung 2 run directory: its config.json (steps, train fields) and plan.json."""
+    run = tmp_path / "kin"
+    run.mkdir(exist_ok=True)
+    train = {"lr": 4e-4, "muon_lr": 5e-3, "weight_decay": 0.05, "muon_wd": 0.05, "optimizer": "normuon",
+             "ema_epochs": 0.5, "warmup_epochs": 1.0, "min_lr_frac": 0.05}
+    (run / "config.json").write_text(json.dumps({"steps": steps, "train": train}))
+    (run / "plan.json").write_text(json.dumps({"nll": {"steps_per_epoch_a": epoch}}))
+    path = run / f"ema_{step}.pt"
+    _kin_checkpoint(path, cfg, adducts)
+    ck = torch.load(path, weights_only=False)
+    torch.save(ck | {"step": step}, path)
+    return path, train
+
+
+def test_warm_start_groups_and_schedule(tmp_path):
+    """The warm start's optimisers (`warm_optimizers`): every parameter `load_kinetics` fills sits in a group marked
+    warm and based at the checkpoint's last rates (`kinetics_lr`: NorMuon's matrices at its muon_lr, the rest at its
+    lr), every other (Q, R) in an unmarked group at the run's; `set_lrs` then gives the loaded groups
+    `warm_lr_scale` (from the checkpoint's rate, up to the multiple over the warm-up, cosine back to it at the end)
+    and the fresh ones the run's schedule, at steps 0, 100, 700 and the last."""
+    import math
+
+    from casmi.forward.model import ForwardConfig
+    from casmi.forward.train import TrainConfig
+    from casmi.omni.model import OmniConfig, OmniModel
+    from casmi.omni.train import (
+        kinetics_lr,
+        kinetics_parts,
+        load_kinetics,
+        lr_at,
+        set_lrs,
+        warm_lr_scale,
+        warm_optimizers,
+    )
+    from casmi.optim import Muon
+
+    adducts = ("[M+H]+", "[M-H]-")
+    cfg = ForwardConfig(d_model=64, n_layers=2, n_heads=4, d_pair=32, n_adducts=2, noise_gate="peak", noise_dim=16,
+                        library=False)
+    path, train = _kin_run(tmp_path, cfg, adducts, step=7)
+    kin = kinetics_lr(path)
+    scale = lr_at(6, 10, 3, TrainConfig(model=cfg, lr=train["lr"], min_lr_frac=train["min_lr_frac"])) / train["lr"]
+    assert kin == pytest.approx({"lr": 4e-4 * scale, "muon_lr": 5e-3 * scale, "scale": scale})
+    # A run's last checkpoint took its last step at the floor (min_lr_frac), as kin's ema_16400 did.
+    last = kinetics_lr(_kin_run(tmp_path, cfg, adducts, step=2000, steps=2000)[0])
+    assert last["scale"] == pytest.approx(0.05, abs=1e-6) and last["lr"] == pytest.approx(2e-5, rel=1e-4)
+
+    torch.manual_seed(0)
+    net = OmniModel(OmniConfig(cfg, emission="kinetics", adducts=adducts, prior="none", query=True, readout=True,
+                               matching="donor"))
+    load_kinetics(net, path)
+    tcfg = TrainConfig(model=cfg, optimizer="normuon", lr=1e-3, muon_lr=2e-2, min_lr_frac=0.1)
+    opts = [o for os in warm_optimizers(net, tcfg, kin).values() for o in os]
+    loaded = {id(p) for _, m in kinetics_parts(net).values() for p in m.parameters()}
+    fresh = {id(p) for m in (net.query, net.readout) for p in m.parameters()}
+    assert loaded and fresh and not loaded & fresh
+    seen = []
+    for o in opts:
+        for g in o.param_groups:
+            ids = [id(p) for p in g["params"]]
+            seen += ids
+            assert set(ids) <= (loaded if g["warm"] else set(seen) - loaded)
+            muon = isinstance(o, Muon)
+            want = (kin["muon_lr"] if muon else kin["lr"]) if g["warm"] else (tcfg.muon_lr if muon else tcfg.lr)
+            assert g["base_lr"] == pytest.approx(want)
+    assert len(seen) == len(set(seen)) and set(seen) == {id(p) for p in net.parameters()}
+    assert any(g["warm"] for o in opts for g in o.param_groups if isinstance(o, Muon))
+
+    total, warmup, mult = 4000, 694, 4.0
+    want_warm = {0: 1.03, 100: 4.0, 700: 1 + 1.5 * (1 + math.cos(math.pi * 600 / 3900)), total - 1: 1.0}
+    for step, w in want_warm.items():
+        f = lr_at(step, total, warmup, tcfg) / tcfg.lr
+        assert warm_lr_scale(step, total, 100, mult) == pytest.approx(w, abs=1e-5)
+        set_lrs(opts, f, warm_lr_scale(step, total, 100, mult))
+        for o in opts:
+            for g in o.param_groups:
+                assert float(g["lr"]) == pytest.approx(g["base_lr"] * (w if g["warm"] else f), rel=1e-6, abs=1e-12)
+    assert warm_lr_scale(99, total, 100, mult) == pytest.approx(4.0)  # the multiple at the warm-up's end
+
+    # A resume (`Run.load`) from a checkpoint saved before the marks: the loaded groups are the saved ones, the marks
+    # this run's again.
+    from types import SimpleNamespace
+
+    from casmi.omni.train import Run
+
+    marks = [g["warm"] for o in opts for g in o.param_groups]
+    old = []
+    for o in opts:
+        sd = o.state_dict()
+        old.append(sd | {"param_groups": [{k: v for k, v in g.items() if k != "warm"} for g in sd["param_groups"]]})
+    Run.load(SimpleNamespace(net=net, all_opts=opts, emas={}), {"model": net.state_dict(), "opts": old, "emas": [],
+                                                                 "state": {}})
+    assert [g["warm"] for o in opts for g in o.param_groups] == marks
+    set_lrs(opts, 1.0, 1.0)
+
+    plain = [o for os in warm_optimizers(net, tcfg, None).values() for o in os]  # no warm start: no warm group
+    assert not any(g["warm"] for o in plain for g in o.param_groups)
+
+
+def test_warm_lr_needs_init():
+    with pytest.raises(ValueError, match="warm_lr_mult"):
+        OConfig(**(LADDER["omni-full2"] | {"init": ""}))
+    with pytest.raises(ValueError, match="warm_lr_mult"):
+        OConfig(**(LADDER["omni-full2"] | {"warm_lr_mult": 0.5}))
+    assert OConfig(**LADDER["omni-full"]).warm_lr_mult == 0  # omni-full's recipe: everything on the run's schedule
+
+
 def test_rung_2s_kin_checkpoint_loads_into_the_whole_model():
     """rung 2's kin checkpoint (`LADDER["omni-full"]`'s `init`) loads into the whole model's network as the run
     builds it: every S and E key, nothing dropped but the library's and the gate Q replaces."""
     from casmi.e2s import ktrain
     from casmi.forward.score import load_model
     from casmi.omni.model import OmniModel
-    from casmi.omni.train import KIN_LIBRARY, kinetics_adducts, load_kinetics
+    from casmi.omni.train import KIN_LIBRARY, kinetics_adducts, kinetics_lr, load_kinetics
 
     cfg = OConfig(**LADDER["omni-full"])
     if not Path(cfg.init).exists() or not ktrain.FWD_V2.exists() or not cfg.base_path().exists():
@@ -328,6 +436,7 @@ def test_rung_2s_kin_checkpoint_loads_into_the_whole_model():
     assert rec["step"] == 16_400 and rec["weights"] == "ema"
     assert all(k.startswith((*KIN_LIBRARY, "cond.", "peak_noise.")) for k in rec["dropped"])
     assert rec["loaded"]["encoder"] and rec["loaded"]["rows"] and rec["loaded"]["emission"]
+    assert kinetics_lr(Path(cfg.init)) == pytest.approx({"lr": 2e-5, "muon_lr": 2.5e-4, "scale": 0.05}, rel=1e-6)
 
 
 # ------------------------------------------------------------------------------------------------------- GPU

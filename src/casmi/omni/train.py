@@ -70,6 +70,7 @@ import contextlib
 import gc
 import json
 import logging
+import math
 import time
 from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
@@ -105,7 +106,7 @@ from casmi.omni import data as odata
 from casmi.omni.contracts import OmniShape, cell_sum
 from casmi.omni.model import EMISSIONS, MATCHINGS, OmniConfig, OmniLoss, OmniModel, OmniRead
 from casmi.omni.prior import ScalarPrior, molecule_classes
-from casmi.training import EMA, Waited, ema_decay, lr_at, set_lr_scale
+from casmi.training import EMA, Waited, ema_decay, lr_at
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNS = ROOT / "runs/omni/ladder"
@@ -157,6 +158,10 @@ LADDER["omni-full"] = LADDER["prior"] | {
 # Its control at the same steps, units and reads: kin warm with its own gate (Q off) and no R, the library dropped
 # alike, so omni-full minus it is Q's and R's effect, and its step-0 read the library's removal alone.
 LADDER["omni-full-control"] = LADDER["omni-full"] | {"query": False, "readout": False}
+# Both again with the warm start's own schedule (`OConfig.warm_lr_mult`): what was loaded from kin's last rate,
+# what is fresh the run's.
+LADDER["omni-full2"] = LADDER["omni-full"] | {"warm_lr_mult": 4.0, "warm_lr_warmup": 100}
+LADDER["omni-full-control2"] = LADDER["omni-full-control"] | {"warm_lr_mult": 4.0, "warm_lr_warmup": 100}
 
 
 @dataclass
@@ -221,6 +226,17 @@ class OConfig(KConfig):
     base_read: str = "read.npz"
     # A rung 2 kinetics checkpoint (`ktrain`'s ema_<step>.pt) S and E start from (`load_kinetics`); "": all fresh.
     init: str = ""
+    # The warm start's schedule for what `init` loaded (`warm_lr_scale`): from the checkpoint's own learning rate
+    # (`kinetics_lr`), up over `warm_lr_warmup` steps to `warm_lr_mult` times it, cosine back down to it at the end;
+    # what is fresh (Q, R, the prior) keeps the run's schedule. 0: none, everything on the run's schedule (omni-full's
+    # recipe, 2026-11-15). Re-warming a converged net to the full peak (20x
+    # rung 2's last rate) undid its anneal: the control lost .6 nats of train NLL by step 800 and never recovered
+    # (omni-full-control, 2026-11-15). 4: on rung 2's own anneal (kin, phase A, train NLL over 5 log windows), at
+    # 4x its final rate (8.0e-5, step 12300) the train NLL sat .024 above phase A's best, at 4.75x (step 11800) .039:
+    # 4x is the largest multiple within the NLL guard's tol (.03), an upper bound on the rate's own cost (those
+    # steps had also trained less).
+    warm_lr_mult: float = 0.0
+    warm_lr_warmup: int = 100
     # The reads' reference: "mle" (`mle_dir`, a reference run read at every step this run reads) or "base" (fwd-v2's
     # read, `base_dir`: one read, valid at any step).
     reference: str = "mle"
@@ -246,6 +262,10 @@ class OConfig(KConfig):
             raise ValueError("Q and R read per query: --read-layout query")
         if self.read_layout == "query" and self.lattice:
             raise NotImplementedError("per-query reads of lattice rows: not built (the lattice op has not landed)")
+        if not (self.warm_lr_mult == 0 or self.warm_lr_mult >= 1) or self.warm_lr_warmup < 1:
+            raise ValueError("warm_lr_mult is 0 (off) or at least 1 (the checkpoint's own rate); warm_lr_warmup a step or more")
+        if self.warm_lr_mult and not self.init:
+            raise ValueError("warm_lr_mult schedules what --init loads: give --init")
         if not 0 <= self.fast_reads < 1 or (self.fast_reads and self.read_layout != "query"):
             raise ValueError("fast_reads is a share in [0, 1), with the query read layout")
         if self.arm not in ("full", "mle"):
@@ -372,6 +392,64 @@ KIN_LIBRARY = ("cond.lib.", "acquisition.r_lib", "acquisition.log_t_lib")
 KIN_FIELDS = frozenset({"library", "head", "adducts"})
 
 
+def kinetics_parts(net: OmniModel) -> dict[str, tuple[str, nn.Module]]:
+    """The parts `load_kinetics` fills, each whole: name -> (its keys' prefix in the checkpoint, the module)."""
+    return {"encoder": ("", net.structure.encoder), "rows": ("kinetics.", net.structure.rows), "emission": ("", net.emission)}
+
+
+def kinetics_lr(path: Path) -> dict[str, float]:
+    """The learning rates the rung 2 run of checkpoint `path` (`ktrain`'s ema_<step>.pt in its run directory) took
+    its last step at: its schedule (`lr_at` over its config.json's steps and train fields, warmup in its plan's
+    phase-A epochs) at the checkpoint's step. {"lr": AdamW's, "muon_lr": NorMuon's, "scale": of its peak}."""
+    from types import SimpleNamespace
+
+    run = path.parent
+    conf = json.loads((run / "config.json").read_text())
+    t = SimpleNamespace(**conf["train"])
+    epoch = json.loads((run / "plan.json").read_text())["nll"]["steps_per_epoch_a"]
+    step = torch.load(path, map_location="cpu", mmap=True, weights_only=False)["step"]
+    if step < 1:
+        raise ValueError(f"{path}: a checkpoint before any step has no last learning rate")
+    scale = lr_at(step - 1, conf["steps"], max(1, round(t.warmup_epochs * epoch)), t) / t.lr
+    return {"lr": t.lr * scale, "muon_lr": t.muon_lr * scale, "scale": scale}
+
+
+def warm_lr_scale(step: int, total: int, warmup: int, mult: float) -> float:
+    """The loaded parameters' learning rate over the checkpoint's own (`OConfig.warm_lr_mult`): linear from 1 to
+    `mult` over `warmup` steps, then cosine back to 1 at `total`."""
+    if step < warmup:
+        return 1 + (mult - 1) * (step + 1) / warmup
+    t = min(1.0, (step - warmup) / max(1, total - warmup))
+    return 1 + (mult - 1) * 0.5 * (1 + math.cos(math.pi * t))
+
+
+def warm_optimizers(net: OmniModel, tcfg, kin: dict[str, float] | None) -> dict[str, list[torch.optim.Optimizer]]:
+    """`net`'s optimisers (`OmniModel.optimizers`), every group marked "warm" or not; with `kin` (`kinetics_lr`) what
+    `load_kinetics` fills (`kinetics_parts`) in groups of its own based at the checkpoint's last rates (NorMuon's
+    matrices at its muon_lr, the rest at its lr), marked warm (`set_lrs`)."""
+    warm, lr_scale = set(), None
+    if kin is not None:
+        warm = {id(p) for _, m in kinetics_parts(net).values() for p in m.parameters()}
+        hidden = {id(p) for ps in net.param_sets().values() for p in ps.hidden}
+        lr_scale = {i: kin["muon_lr"] / tcfg.muon_lr if i in hidden else kin["lr"] / tcfg.lr for i in warm}
+    opts = net.optimizers(tcfg, lr_scale)
+    for opt in (o for os in opts.values() for o in os):
+        for g in opt.param_groups:
+            ids = {id(p) for p in g["params"]}
+            if ids & warm and not ids <= warm:  # `make_optimizers` groups by factor: kin's rate equal to the run's
+                raise ValueError("a group holds both loaded and fresh parameters: the checkpoint's last rate is the "
+                                 "run's own, so its groups merged")
+            g["warm"] = bool(ids & warm)
+    return opts
+
+
+def set_lrs(opts: list[torch.optim.Optimizer], fresh: float, warm: float) -> None:
+    """Every group's learning rate: its base (`base_lr`) times `warm` in the warm start's groups, `fresh` in the rest."""
+    for opt in opts:
+        for g in opt.param_groups:
+            g["lr"].fill_(g["base_lr"] * (warm if g["warm"] else fresh))
+
+
 def load_kinetics(net: OmniModel, path: Path) -> dict:
     """Rung 2's kinetics network (`ktrain`'s ema_<step>.pt: `KNet`'s forward model under `f.`) into S and E, in
     place, each part strictly: the encoder's keys into S's encoder, `kinetics.*` into S's rows, the emission's (the
@@ -388,7 +466,7 @@ def load_kinetics(net: OmniModel, path: Path) -> dict:
     if stray := [k for k in ck["model"] if not k.startswith("f.")]:
         raise ValueError(f"{path}: keys outside the forward model: {stray[:5]}")
     state = {k.removeprefix("f."): t for k, t in ck["model"].items()}
-    parts = {"encoder": ("", net.structure.encoder), "rows": ("kinetics.", net.structure.rows), "emission": ("", net.emission)}
+    parts = kinetics_parts(net)
     owned = {name: {pre + k for k in m.state_dict()} for name, (pre, m) in parts.items()}
     if sum(map(len, owned.values())) != len(set().union(*owned.values())):
         raise AssertionError("S's and E's keys overlap: the mapping would be ambiguous")
@@ -1009,7 +1087,9 @@ class Run:
         # Loaded in place (no draw): the averages and optimiser states start from the loaded weights.
         self.init = load_kinetics(self.net, Path(cfg.init)) if cfg.init else None
         self.param_sets = self.net.param_sets()  # in checkpoint order (core first, prior last: rung 1's)
-        self.opt_sets = self.net.optimizers(inp.tcfg)
+        if self.init is not None and cfg.warm_lr_mult:
+            self.init["lr"] = kinetics_lr(Path(cfg.init))
+        self.opt_sets = warm_optimizers(self.net, inp.tcfg, self.init["lr"] if self.init and cfg.warm_lr_mult else None)
         self.all_opts = [o for s in self.param_sets for o in self.opt_sets[s]]
         decay = ema_decay(inp.tcfg, inp.plan.steps_per_epoch)
         self.emas = {s: EMA(ps.params, decay) for s, ps in self.param_sets.items()}
@@ -1037,7 +1117,12 @@ class Run:
         """A checkpoint's weights, optimiser states and averages, loaded in place (before any capture)."""
         self.net.load_state_dict(ck["model"])
         for opt, sd in zip(self.all_opts, ck["opts"], strict=True):
+            # A loaded group is the saved one (its params aside): the warm marks (`warm_optimizers`) are this run's
+            # structure, put back (a checkpoint from before them has none).
+            warm = [g["warm"] for g in opt.param_groups]
             opt.load_state_dict(sd)
+            for g, w in zip(opt.param_groups, warm, strict=True):
+                g["warm"] = w
         for ema, sd in zip(self.emas.values(), ck["emas"], strict=True):
             ema.load_state_dict(sd)
         return ck["state"]
@@ -1112,6 +1197,16 @@ class Run:
                     p.grad = None
             torch.cuda.set_rng_state(rng, self.device)
 
+    def warm_scale(self, step: int) -> float:
+        """The loaded parameters' rate at `step` over the checkpoint's last (`warm_lr_scale`)."""
+        return warm_lr_scale(step, self.cfg.steps, self.cfg.warm_lr_warmup, self.cfg.warm_lr_mult)
+
+    def set_lrs(self, step: int) -> None:
+        """Every group's learning rate at `step`: the run's schedule (`lr_at`), the warm start's loaded groups
+        their own (`warm_scale`) over their base, the checkpoint's last rates."""
+        fresh = lr_at(step, self.cfg.steps, self.warmup, self.inp.tcfg) / self.inp.tcfg.lr
+        set_lrs(self.all_opts, fresh, self.warm_scale(step) if self.init is not None and self.cfg.warm_lr_mult else fresh)
+
     def prewarm(self, phases: list[tuple[str, int, int, bool]], reads: list[tuple[GraphedStep, torch.Tensor]] = ()) -> dict:
         """Every graph the run will capture warmed before any captures (`cuda_graph.prewarm`): per phase (name, start,
         stop, with rank) each of its shapes' step graph (and gradient-cosine graph) on the first step of the phase that
@@ -1183,7 +1278,7 @@ class Run:
             graph, diag = self.step_graph(("comb", b) if with_rank else ("nll",), shapes[b])
             if with_rank and not self.gauge_sized:
                 self.size_gauge(shapes[b], graph, batch["buf"])
-            set_lr_scale(self.all_opts, lr_at(step, cfg.steps, self.warmup, tcfg) / tcfg.lr)
+            self.set_lrs(step)
             cos = None
             if n_marked < len(marks):
                 marks[n_marked][0].record()
@@ -1205,8 +1300,10 @@ class Run:
                 busy = sum(a.elapsed_time(e) for a, e in marks[:n_marked]) / 1e3
                 n_marked = 0
                 n, units = max(tot["steps"], 1), max(tot["units"], 1)
-                rec = {"step": step + 1, "phase": phase, "lr": lr_at(step, cfg.steps, self.warmup, tcfg),
-                       "alpha": float(self.alpha.item()) if with_rank else 0.0, "nll": tot["nll"] / max(tot["n_nll"], 1),
+                rec = {"step": step + 1, "phase": phase, "lr": lr_at(step, cfg.steps, self.warmup, tcfg)}
+                if self.init is not None and cfg.warm_lr_mult:
+                    rec["warm_lr"] = self.init["lr"]["lr"] * self.warm_scale(step)
+                rec |= {"alpha": float(self.alpha.item()) if with_rank else 0.0, "nll": tot["nll"] / max(tot["n_nll"], 1),
                        "ce": tot["ce"] / units, "qce": tot["qce"] / units, "prior_ce": tot["prior_ce"] / units,
                        "train_top1": tot["top1"] / units, "grad_norm": tot["grad_norm"] / n,
                        "prior_grad_norm": tot["prior_grad_norm"] / n, "readout_grad_norm": tot["readout_grad_norm"] / n,
