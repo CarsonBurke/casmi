@@ -102,11 +102,14 @@ def set_lr_scale(opts: list[torch.optim.Optimizer], scale: float) -> None:
 
 
 def make_optimizers(model: torch.nn.Module, hidden: list[torch.nn.Parameter], cfg,
-                    lr_scale: dict[int, float] | None = None) -> list[torch.optim.Optimizer]:
+                    lr_scale: dict[int, float] | None = None,
+                    params: list[torch.nn.Parameter] | None = None) -> list[torch.optim.Optimizer]:
     """Muon or NorMuon (`cfg.optimizer`, casmi.optim) on the `hidden` weight matrices and AdamW on every
     other trained parameter (`requires_grad`), capturable in a CUDA graph (device learning rates, see device_lrs).
-    `lr_scale` (parameter id -> factor) scales some parameters' learning rates (their own groups). An optimiser
-    with no parameters to train is left out (a run that trains no hidden matrix has AdamW alone).
+    `lr_scale` (parameter id -> factor) scales some parameters' learning rates (their own groups). `params`: the
+    parameters to train, a subset of `model`'s (default all of them; `hidden` must lie within it), where one
+    model's parameters are split across optimisers stepped by different losses. An optimiser with no parameters to
+    train is left out (a run that trains no hidden matrix has AdamW alone).
 
     Muon's weights take decoupled weight decay `cfg.muon_wd` (cautious for NorMuon). Without it their
     norms grow without bound: orthogonalised updates have a fixed size whatever the weight's, and in the
@@ -115,7 +118,7 @@ def make_optimizers(model: torch.nn.Module, hidden: list[torch.nn.Parameter], cf
         raise ValueError(f"unknown optimizer {cfg.optimizer}; one of {OPTIMIZERS}")
     lr_scale = lr_scale or {}
     ids = {id(p) for p in hidden}
-    rest = [p for p in model.parameters() if id(p) not in ids and p.requires_grad]
+    rest = [p for p in (model.parameters() if params is None else params) if id(p) not in ids and p.requires_grad]
 
     def by_scale(params: list[torch.nn.Parameter]) -> dict[float, list[torch.nn.Parameter]]:
         out: dict[float, list[torch.nn.Parameter]] = {}
