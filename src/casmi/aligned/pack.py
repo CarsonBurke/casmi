@@ -82,20 +82,21 @@ def top_peaks(mz: np.ndarray, inten: np.ndarray, off: np.ndarray, rows: np.ndarr
             out_w[o + j] = np.sqrt(max(x[keep[j]], 0.0) / top) if top > 0 else 0.0
 
 
-def _spell(task: tuple[int, str]) -> tuple[int, list[np.ndarray], dict]:
-    """A molecule's distinct spellings as token ids (BOS..EOS), those inside the vocabulary and MAX_LEN: the
-    canonical one (`casmi.denovo.corpus`'s) first, then random ones; and whether the canonical one is among them."""
+def _spell(task: tuple[int, str, int]) -> tuple[int, list[np.ndarray], bool, dict]:
+    """A structure's (id, SMILES, random spellings to draw) distinct spellings as token ids (BOS..EOS), those inside
+    the vocabulary and MAX_LEN: the canonical one (`casmi.denovo.corpus`'s) first, then the random ones; and whether
+    the canonical one is among them."""
     from rdkit import Chem
 
     from casmi.denovo.tokens import random_smiles, stereo_free
 
-    mol_id, smiles = task
+    mol_id, smiles, draws = task
     mol = Chem.MolFromSmiles(smiles)
     out: dict[bytes, np.ndarray] = {}
     canonical = False
     if mol is not None:
         rng = np.random.default_rng([mol_id, 0xA119])
-        for i in range(SPELLINGS + 1):
+        for i in range(draws + 1):
             ids = _VOCAB.encode(Chem.MolToSmiles(stereo_free(mol)) if i == 0 else random_smiles(mol, rng))
             if ids is not None and len(ids) <= MAX_LEN:
                 out.setdefault(ids.tobytes(), ids.astype(np.uint8))
@@ -222,7 +223,7 @@ def build(out: Path, workers: int, sample: int) -> None:
         # Spellings of every molecule (a query's is a teacher-forced target, never a training row).
         train_mol = np.zeros(len(mol_ids), bool)
         train_mol[mol[(role & ROLE_TRAIN) > 0]] = True
-        tasks = list(zip(st["mol_id"].to_list(), st["smiles"].to_list(), strict=True))
+        tasks = [(m, smiles, SPELLINGS) for m, smiles in zip(st["mol_id"].to_list(), st["smiles"].to_list(), strict=True)]
         tokens = vocab().tokens
         (out / "vocab.json").write_text(json.dumps({"tokens": tokens}) + "\n")
         spelled: dict[int, list[np.ndarray]] = {}

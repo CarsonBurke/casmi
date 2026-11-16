@@ -11,6 +11,7 @@ import torch
 from casmi import usage
 from casmi.aligned.annotate import ALTS, ERR_UNIT, annotate_top
 from casmi.aligned.pack import ROLE_EVAL, ROLE_S1, ROLE_TRAIN, WriterPack, held_out_rows, top_peaks
+from casmi.aligned.score import SLOTS, ScoreBucket, Scorer, ScoreShape, aggregate, fill_tokens
 from casmi.aligned.wdata import (
     Batches,
     Bucket,
@@ -399,3 +400,43 @@ def test_nearest_neighbour_scan_is_exact_despite_its_pruning():
     usable = rng.random(400) < 0.7
     want = (tanimoto(queries, rows) * usable).max(1)
     np.testing.assert_allclose(nearest(queries, rows, usable), want)
+
+
+def test_scorer_reads_each_spelling_as_the_writer_teaches_it(pack):
+    c = small_config()
+    torch.manual_seed(0)
+    model = Writer(c, VOCAB).eval()
+    shape = ScoreShape(ScoreBucket(16, 5), c)
+    buf, v = shape.empty(VOCAB.pad)
+    rows = evidence_rows(pack, c, [np.array([0, 1]), np.array([4])])
+    for k, x in rows.items():
+        v[k][:2] = x
+    v["formula"][:2] = pack.m_formula[[0, 2]]
+    spellings = np.array([0, 3, 0, 3])  # CCO and c1ccccc1CCCCO, of queries 0, 1, 1, 0
+    for i, slot in enumerate((0, 1, 1, 0)):
+        fill_tokens(v["tokens"], v["owner"], i, slot, pack.sp_tok, np.asarray(pack.sp_off), spellings[i:i + 1])
+    t = {k: torch.from_numpy(x) for k, x in v.items()}
+    assert t["formula"].shape[0] == SLOTS
+    with torch.no_grad():
+        out = Scorer(model)(t["tokens"], t["owner"], t["formula"], {k: t[k] for k in EVIDENCE})
+        owner = t["owner"][:4].long()
+        tokens = torch.cat([t["tokens"][:4], t["tokens"][:4]]).long()
+        logits = model(tokens[:, :-1], torch.cat([t["formula"][owner], t["formula"][owner]]),
+                       {k: t[k][owner] for k in EVIDENCE})
+        want = teacher_sums(logits, tokens[:, 1:], VOCAB.pad)
+    torch.testing.assert_close(out[:4, 0], want[:4, 0], rtol=1e-4, atol=1e-4)
+    torch.testing.assert_close(out[:4, 1], want[4:, 0], rtol=1e-4, atol=1e-4)
+    torch.testing.assert_close(out[:4, 2], want[:4, 1])
+    assert out[4].tolist() == [0, 0, 0]  # an empty row
+    assert not torch.isclose(out[0, 0], out[3, 0])  # one spelling under two queries' memories
+
+
+def test_aggregate_sums_spellings_and_keeps_the_canonical_apart():
+    table_row = np.array([0, 0, 2, 2, 2, 3])
+    first = np.array([True, False, True, False, False, False])
+    nll = np.array([[1.0, 5.0], [2.0, 9.0], [3.0, 4.0], [3.0, 9.0], [3.0, 9.0], [0.5, 9.0]])
+    out = aggregate(table_row, first, nll, 5)
+    np.testing.assert_allclose(out["writer"], [np.logaddexp(-1, -2), np.nan, -3 + np.log(3), -0.5, np.nan])
+    np.testing.assert_allclose(out["writer_canon"], [-1, np.nan, -3, np.nan, np.nan])
+    np.testing.assert_allclose(out["writer_prior"], [-5, np.nan, -4, np.nan, np.nan])
+    np.testing.assert_allclose(out["writer_pmi"], [4, np.nan, 1, np.nan, np.nan])
