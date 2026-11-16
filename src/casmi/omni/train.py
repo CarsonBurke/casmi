@@ -1674,13 +1674,8 @@ def steady(windows: list[dict]) -> dict:
             "loader_wait": share("loader_wait"), "steps": int(sum(w["steps"] for w in ws))}
 
 
-def attribute(events, time: str = "self_device_time_total") -> dict[str, float]:
-    """Profiler events (`torch.profiler.profile().events()`) summed by part, in ms of `time` (each op's own kernels by
-    default): an op inside a `SCOPE` record_function scope is that scope's forward ("fwd:<name>", the innermost); a
-    backward node's ops are the backward of the scope its forward op ran in ("bwd:<name>", matched by the autograd
-    sequence number; "bwd:other" where none, e.g. the gradients' accumulation); the rest "other". Host events alone
-    are summed: a device event (a kernel, a scope's device-side annotation) is already in the self time of the host
-    op that launched it, so counting it too would count each kernel twice."""
+def _parts_of(events) -> list[tuple[object, str]]:
+    """Each host event of profiler `events` with its part (`attribute`)."""
     from torch.autograd import DeviceType
 
     def up(e):
@@ -1705,13 +1700,38 @@ def attribute(events, time: str = "self_device_time_total") -> dict[str, float]:
     for e, k in zip(events, kinds, strict=True):
         if k is not None and k[0] == "fwd" and e.sequence_nr >= 0:
             scope_of.setdefault(e.sequence_nr, k[1])
-    out: dict[str, float] = {}
+    out = []
     for e, k in zip(events, kinds, strict=True):
         name = ("other" if k is None else f"fwd:{k[1]}" if k[0] == "fwd" else f"bwd:{scope_of.get(k[1], 'other')}")
         if name in ("fwd:backward", "fwd:optimiser"):  # the scopes' own ops (backward's launch, the optimiser)
             name = name.removeprefix("fwd:")
+        out.append((e, name))
+    return out
+
+
+def attribute(events, time: str = "self_device_time_total") -> dict[str, float]:
+    """Profiler events (`torch.profiler.profile().events()`) summed by part, in ms of `time` (each op's own kernels by
+    default): an op inside a `SCOPE` record_function scope is that scope's forward ("fwd:<name>", the innermost); a
+    backward node's ops are the backward of the scope its forward op ran in ("bwd:<name>", matched by the autograd
+    sequence number; "bwd:other" where none, e.g. the gradients' accumulation); the rest "other". Host events alone
+    are summed: a device event (a kernel, a scope's device-side annotation) is already in the self time of the host
+    op that launched it, so counting it too would count each kernel twice."""
+    out: dict[str, float] = {}
+    for e, name in _parts_of(events):
         out[name] = out.get(name, 0.0) + getattr(e, time) / 1e3
     return dict(sorted(out.items(), key=lambda kv: -kv[1]))
+
+
+def kernels_by_part(events) -> dict[str, dict[str, float]]:
+    """Per part (`attribute`'s) the ms of each (launching op, kernel) pair, "op | kernel": the kernels `attribute`
+    sums as each op's own device time, by name."""
+    out: dict[str, dict[str, float]] = {}
+    for e, name in _parts_of(events):
+        for k in e.kernels:
+            key = f"{e.name} | {k.name}"
+            part = out.setdefault(name, {})
+            part[key] = part.get(key, 0.0) + k.duration / 1e3
+    return out
 
 
 @contextlib.contextmanager
@@ -1740,12 +1760,12 @@ def part_scopes(net: nn.Module):
             h.remove()
 
 
-def profile_parts(run: Run, phase_steps: tuple[int, int], with_rank: bool, n: int) -> dict:
+def profile_parts(run: Run, phase_steps: tuple[int, int], with_rank: bool, n: int, top: int = 8) -> dict:
     """Per step the kernel time of each part (`attribute`: S, Q, E, R, prior forward and backward, the loss's own
     ops, the optimiser) over `n` real steps from `phase_steps[0]` (collated in-process), each run eagerly as the
     step graph runs it (`OmniStep`'s body, uncompiled OmniLoss, own totals), after one unprofiled warm step; and the
-    eager step's wall time. Eager: kernel time an inductor-fused graph would spend on elementwise ops is
-    overstated, launch gaps are not counted."""
+    eager step's wall time; each part's `top` costliest kernels by name (`kernels_by_part`). Eager: kernel time an
+    inductor-fused graph would spend on elementwise ops is overstated, launch gaps are not counted."""
     from torch.profiler import ProfilerActivity, profile
 
     plan, cfg = run.inp.plan, run.cfg
@@ -1763,7 +1783,7 @@ def profile_parts(run: Run, phase_steps: tuple[int, int], with_rank: bool, n: in
         return steps[b]
 
     batches = list(odata.OmniStepBatches(plan, run.collates(shapes), start, stop, with_rank))
-    walls, parts, profiled = [], {}, 0
+    walls, parts, kernels, profiled = [], {}, {}, 0
     with part_scopes(run.net):
         for i, (_, b, batch) in enumerate(batches):
             st = step_of(b)
@@ -1780,8 +1800,12 @@ def profile_parts(run: Run, phase_steps: tuple[int, int], with_rank: bool, n: in
                 st._body()
                 torch.cuda.synchronize()
             walls.append(time.perf_counter() - t)
-            for k, v in attribute(prof.events()).items():
+            events = prof.events()
+            for k, v in attribute(events).items():
                 parts[k] = parts.get(k, 0.0) + v
+            for part, ks in kernels_by_part(events).items():
+                for k, v in ks.items():
+                    kernels.setdefault(part, {})[k] = kernels.get(part, {}).get(k, 0.0) + v
             profiled += 1
     per = {k: v / max(profiled, 1) for k, v in sorted(parts.items(), key=lambda kv: -kv[1])}
     kernel = sum(per.values())
@@ -1797,7 +1821,11 @@ def profile_parts(run: Run, phase_steps: tuple[int, int], with_rank: bool, n: in
     return {"steps": profiled, "shapes": sorted({int(b) for _, b, _ in batches}), "kernels_recorded": not no_kernels,
             "kernel_ms_per_step": kernel,
             "eager_wall_ms_per_step": 1e3 * float(np.mean(walls)) if walls else float("nan"),
-            "ms_per_step": per, "by_part_ms": dict(sorted(by_part.items(), key=lambda kv: -kv[1])),
+            "ms_per_step": per,
+            # Each part's costliest kernels (ms per step): what a part's time is spent on, by name.
+            "top_kernels": {p: dict(sorted(((k, v / profiled) for k, v in ks.items()), key=lambda kv: -kv[1])[:top])
+                            for p, ks in kernels.items()} if profiled else {},
+            "by_part_ms": dict(sorted(by_part.items(), key=lambda kv: -kv[1])),
             "by_part_share": {k: v / kernel for k, v in sorted(by_part.items(), key=lambda kv: -kv[1])} if kernel else {}}
 
 

@@ -119,6 +119,15 @@ def test_profile_attributes_each_parts_forward_and_backward():
     total = sum(e.self_cpu_time_total for e in prof.events()) / 1e3
     assert sum(parts.values()) == pytest.approx(total)
     assert not net.structure._forward_hooks and not net.structure._forward_pre_hooks  # removed on exit
+    # Kernels by name land on the part of the op that launched them, keyed "op | kernel", in ms.
+    from casmi.omni.train import _parts_of, kernels_by_part
+
+    events = prof.events()
+    assert kernels_by_part(events) == {}  # the CPU profiler records no kernels
+    (op, _), *_ = [(e, p) for e, p in _parts_of(events) if p == "bwd:Q"]
+    op.append_kernel("index_put_kernel", 0, 1500.0)
+    op.append_kernel("index_put_kernel", 0, 500.0)
+    assert kernels_by_part(events) == {"bwd:Q": {f"{op.name} | index_put_kernel": pytest.approx(2.0)}}
 
 
 _CACHE_PROBE = """
