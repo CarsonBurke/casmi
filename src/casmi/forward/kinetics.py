@@ -53,8 +53,10 @@ from casmi.e2s.gpumatch import (
 )
 from casmi.forward.data import C13_SHIFT, I_H, I_O, ITEMS, MATCH_ABS, MATCH_PPM, N_PEAK_FEATURES
 from casmi.forward.isotopes import ISOTOPES, WEIGHT_SUMS, centroids, order_log_shares, pair_weights, weights
-from casmi.forward.model import LOGIT_CAP, cap_stats, merge_cap
+from casmi.forward.model import CAP_NEAR, CAP_STATS, LOGIT_CAP, cap_stats, merge_cap
+from casmi.kernels import kinetic_rows
 from casmi.kernels.gather import gather, segment_pool
+from casmi.kernels.kinetic_rows import kinetic_row_logits
 from casmi.kernels.match_lik import match_likelihood
 from casmi.spectra import MAX_CE_VALUES
 
@@ -75,6 +77,11 @@ ISOTOPE_ORDERS = 3  # monoisotopic, +1, +2
 # Domains whose energies are in eV (laboratory frame, so scaled by the precursor's mass): the rest report NCE.
 EV_DOMAINS = frozenset({"timstof", "qtof", "qqq"})
 INVALID = -1e4  # the logit of an invalid item (an exact zero under exp in float32)
+# The fused row path's layout (`casmi.kernels.kinetic_rows`, which hard-codes it): the same as the dense path's.
+assert (N_ENERGIES, R_DIM, RHO_KNOTS, len(ADDUCT_CLASSES), ROW_TERMS, INVALID) == (
+    kinetic_rows.K_E, kinetic_rows.R_DIM, kinetic_rows.KNOTS, kinetic_rows.CLASSES, kinetic_rows.ROW_TERMS,
+    kinetic_rows.INVALID)
+assert (LOGIT_CAP, CAP_NEAR, len(CAP_STATS)) == (kinetic_rows.CAP, kinetic_rows.NEAR, kinetic_rows.STATS_W - 1)
 
 
 def adduct_tables(names: tuple[str, ...]) -> dict[str, np.ndarray]:
@@ -117,8 +124,15 @@ def lookup(table: torch.Tensor, idx: torch.Tensor) -> torch.Tensor:
 
 
 def _sum_rows(table: torch.Tensor, counts: torch.Tensor) -> torch.Tensor:
-    """Isotope sums (`casmi.forward.isotopes`) of compositions `counts` (..., elements), negatives clamped to 0."""
-    return counts.clamp(min=0).to(table.dtype) @ table
+    """Isotope sums (`casmi.forward.isotopes`) of compositions `counts` (..., elements), negatives clamped to 0: per
+    element in a fixed order, not a matmul (with six output columns a GEMM runs at a sliver of its tiles' rate, and
+    float64 tiles are slow; ~3 ms a step at omni-full's rows). Each row's sums are then the same bits however the rows
+    are batched, so the item rows' (`isotope_shares`) and their table rows' (the fused path's) agree."""
+    c = counts.clamp(min=0).to(table.dtype)
+    out = c[..., :1] * table[0]
+    for e in range(1, table.shape[0]):
+        out = out + c[..., e : e + 1] * table[e]
+    return out
 
 
 def composition(v: dict[str, torch.Tensor]) -> torch.Tensor:
@@ -403,6 +417,8 @@ INST_LAYOUT = (("u1", N_ENERGIES), ("u2", N_ENERGIES), ("log_pi", N_ENERGIES), (
                ("tau_slope", RHO_KNOTS), ("precursor", 1), ("precursor_slope", 1), ("log_floor", 1),
                ("log_detect", 1), ("log_t", 2))
 INST_WIDTH = sum(w for _, w in INST_LAYOUT)
+assert INST_WIDTH == kinetic_rows.INST_W and [n for n, _ in INST_LAYOUT] == [
+    "u1", "u2", "log_pi", "r", "tau", "tau_slope", "precursor", "precursor_slope", "log_floor", "log_detect", "log_t"]
 
 
 def merge_normaliser(z: torch.Tensor, kin: torch.Tensor) -> torch.Tensor:
@@ -481,8 +497,9 @@ class Emission(nn.Module):
     their detected mass the likelihood's item normaliser (`match_likelihood`'s `log_extra`), times the row's weight,
     with no matching: a row shipped there weighs what it would as an item row that explains no peak."""
 
-    def __init__(self, adducts: tuple[str, ...]):
+    def __init__(self, adducts: tuple[str, ...], fused: bool = True):
         super().__init__()
+        self.fused = fused  # the item rows' fused kernels on CUDA (`casmi.kernels.kinetic_rows`); else the dense path
         for k, t in adduct_tables(adducts).items():
             self.register_buffer(f"adduct_{k}", torch.as_tensor(t), persistent=False)
         self.register_buffer("isotopes", torch.as_tensor(ISOTOPES, dtype=torch.float32), persistent=False)
@@ -601,6 +618,8 @@ class Emission(nn.Module):
         log_floor = torch.log(w_min.clamp(min=1e-30)) + spec.floor_shift
         per_u = torch.cat([spec.u1, spec.u2, spec.log_pi, spec.r, spec.tau, spec.tau_slope, spec.precursor[:, None],
                            spec.precursor_slope[:, None], log_floor[:, None], spec.log_detect[:, None], spec.log_t], -1)
+        if norm is None and self.fused and terms.is_cuda:
+            return self._fused_row_logits(terms, per_u, cls, b)
         inst = gather(per_u, b["inst_spec"])  # (S, INST_WIDTH): per instance its spectrum's (INST_LAYOUT)
         item = self._kinetics(terms, inst, cls, b, b)
         total = segment_pool(torch.where(item.valid[..., None], torch.exp(item.capped), 0.0).sum(1), item.rs, S)
@@ -618,6 +637,53 @@ class Emission(nn.Module):
         logits = _Permute.apply(log_q.permute(2, 0, 1).reshape(ISOTOPE_ORDERS * R, ITEMS), rows["iso_perm"],
                                 rows["iso_inv"])
         return rows, logits.contiguous(), extra, absmax, cap
+
+    def _fused_row_logits(self, terms: torch.Tensor, per_u: torch.Tensor, cls: torch.Tensor,
+                          b: dict[str, torch.Tensor]):
+        """`_row_logits` without normaliser rows, fused (`casmi.kernels.kinetic_rows`): the same numbers, with no
+        (rows, ITEMS, N_ENERGIES) or (rows, ITEMS, orders) tensor forward or backward. `per_u` the distinct spectra's
+        acquisition terms (`INST_LAYOUT`), `cls` each instance's adduct class. Here only the geometry, constant per
+        batch: each row's valid items and items at the precursor (bit masks, from the float64 item table as
+        `_kinetics`), the spline coordinate's float32 inputs, and the isotope sums `isotope_shares` reads."""
+        S = b["spec_valid"].shape[0]
+        rs = b["row_spec"].long()
+        fidx = b["row_formula"].long()
+        with torch.no_grad():
+            plain = None
+            if "row_lattice" in b:
+                plain = torch.where(b["row_lattice"], COL_EITHER | COL_PLAIN, COL_ALL).to(torch.int8)
+            m, valid = item_table(b["row_mass"], b["row_h"], b["row_o"], b["spec_charge"][rs],
+                                  b["spec_carrier_mass"][rs], b["spec_carrier_h"][rs], b["spec_pmz"][rs], cols=plain)
+            valid &= (b["spec_valid"][rs] & (rs < S - 1))[:, None]
+            pmz = b["spec_pmz"][rs][:, None]
+            at_precursor = (m - pmz).abs() <= torch.clamp(MATCH_PPM * 1e-6 * pmz, min=MATCH_ABS)
+            bit = torch.bitwise_left_shift(torch.ones((), dtype=torch.int64, device=rs.device),
+                                           torch.arange(ITEMS, device=rs.device))
+            vbits, pbits = ((x.long() * bit).sum(1) for x in (valid, at_precursor))
+            charge = b["spec_charge"].float()
+            carrier_mass = b["spec_carrier_mass"].float()
+            carrier_mass = torch.where(torch.isnan(carrier_mass), 0.0, carrier_mass)
+            # The isotope sums (`isotope_shares`): per table row its composition's, per instance its precursor's and
+            # its carrier's (signed, H apart), an H's and an O's.
+            tab, q = self.isotopes, list(WEIGHT_SUMS)
+            ad = b["adduct_id"].long()
+            carrier = self.adduct_carrier[ad].float()
+            noh = carrier * (torch.arange(carrier.shape[1], device=rs.device) != I_H)
+            prec = _sum_rows(tab, b["formula_vec"][b["inst_mol_formula"]].float() + self.adduct_delta[ad].float())
+            iso = torch.cat([prec[:, q], (noh.to(tab.dtype) @ tab)[:, q], torch.sign(charge)[:, None],
+                             carrier[:, I_H, None], self.adduct_has_carrier[ad].float()[:, None]], 1)
+            sform = _sum_rows(tab, composition(b).float())[:, q].contiguous()
+            # The rows in table-key order (table row, then adduct class): where the backward writes their table
+            # gradients, so the sums over each key read contiguous rows.
+            key = fidx * len(ADDUCT_CLASSES) + cls[rs]
+            key_sorted, order = torch.sort(key, stable=True)
+            key_pos = torch.empty_like(order).scatter_(0, order, torch.arange(order.shape[0], device=rs.device))
+        rows = self.rows(b)
+        logits, absmax, cap = kinetic_row_logits(
+            terms.contiguous(), per_u.contiguous(), rs, b["inst_spec"].long(), fidx, cls[rs], vbits, pbits,
+            b["row_mass"].float(), charge, carrier_mass, b["spec_pmz"].clamp(min=1.0).float(), iso, sform,
+            tab[I_H, q].contiguous(), tab[I_O, q].contiguous(), rows["iso_inv"], key_sorted, key_pos)
+        return rows, logits, None, absmax, cap
 
     def _kinetics(self, terms: torch.Tensor, inst: torch.Tensor, cls: torch.Tensor, b: dict[str, torch.Tensor],
                   r: dict[str, torch.Tensor]) -> _RowKinetics:

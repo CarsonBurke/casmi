@@ -9,7 +9,9 @@
   sampled row is paid for in the normalisers alone: shipped there with weight 1 it changes no other edge's
   predicted share from what it does as an item row (the normaliser is exact when everything is shipped); its weight
   scales it; it explains no peak.
-- `OmniModel` runs the kinetics emission end to end, S's row head included (and its lattice head)."""
+- `OmniModel` runs the kinetics emission end to end, S's row head included (and its lattice head).
+- The fused row path (`casmi.kernels.kinetic_rows`) is the dense one: logits, the largest |logit|, the caps' depth
+  and every gradient, lattice rows' plain items included."""
 
 from __future__ import annotations
 
@@ -472,3 +474,42 @@ def test_the_emission_reports_how_deep_its_logits_and_gate_sit_in_their_caps(cas
     assert stats[0]["over"] < stats[1]["over"] < stats[2]["over"]
     # With Q, the gate's depth is Q's (here none reported: echo's QueryOut carries no gate_cap).
     assert run(em, shape, v, batch, terms_of(shape), echo(em, batch, shape)).gate_cap is None
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_the_fused_row_path_is_the_dense_one(case):
+    """`casmi.kernels.kinetic_rows` against `casmi.forward.kinetics.Emission`'s dense row path, both on CUDA: the
+    sorted sub-row logits, the largest |logit| before the cap, the valid logits' depth in it (`cap_stats`; row terms
+    scaled so some pass the cap), and a random readout's gradient in the row terms and every acquisition term. With
+    lattice rows, their item rows (a lattice row's plain items) without the sampled normaliser rows, which the fused
+    path does not take."""
+    from casmi.forward.model import CAP_STATS
+
+    em, shape, v, batch, _ = case
+    dev = torch.device("cuda")
+    gem = copy.deepcopy(em).to(dev)
+    gv, gb = ({k: t.to(dev) for k, t in d.items()} for d in (v, batch))
+    if shape.lattice:
+        gb = gb | merge_lattice(gb, gv, shape, index_of(gv, shape), sampled=False)
+        assert "norm_spec" not in gb and bool(gb["row_lattice"].any())
+    with torch.no_grad():
+        spec = gem.spectrum_terms(gb, gv, None)
+    up = torch.randn(3 * gb["row_spec"].shape[0], ITEMS, device=dev, generator=torch.Generator(dev).manual_seed(2))
+    for scale in (1.0, 30.0):
+        terms = (terms_of(shape) * scale).detach().to(dev)
+        got = {}
+        for fused in (False, True):
+            gem.observe.fused = fused
+            t = terms.clone().requires_grad_()
+            sp = type(spec)(*(x.clone().requires_grad_() for x in spec))
+            _, logits, extra, absmax, cap = gem.observe.row_logits(t, sp, gb)
+            assert extra is None
+            (logits * up).sum().backward()
+            got[fused] = {"logits": logits.detach(), "absmax": absmax, "cap": cap, "terms": t.grad} | {
+                k: x.grad for k, x in zip(sp._fields, sp, strict=True)}
+        assert got[True]["cap"].dtype == torch.float64
+        if scale > 1:  # the caps' counts see logits on both sides of the cap
+            over = dict(zip(CAP_STATS, got[False]["cap"].tolist(), strict=True))["over"]
+            assert 0 < over < dict(zip(CAP_STATS, got[False]["cap"].tolist(), strict=True))["n"]
+        for k, ref in got[False].items():
+            torch.testing.assert_close(got[True][k], ref, rtol=1e-4, atol=1e-4, msg=lambda m, k=k, s=scale: f"{k} x{s}: {m}")
