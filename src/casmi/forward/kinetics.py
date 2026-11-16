@@ -53,7 +53,7 @@ from casmi.e2s.gpumatch import (
 )
 from casmi.forward.data import C13_SHIFT, I_H, I_O, ITEMS, MATCH_ABS, MATCH_PPM, N_PEAK_FEATURES
 from casmi.forward.isotopes import ISOTOPES, WEIGHT_SUMS, centroids, order_log_shares, pair_weights, weights
-from casmi.forward.model import LOGIT_CAP, cap_stats
+from casmi.forward.model import LOGIT_CAP, cap_stats, merge_cap
 from casmi.kernels.gather import gather, segment_pool
 from casmi.kernels.match_lik import match_likelihood
 from casmi.spectra import MAX_CE_VALUES
@@ -611,7 +611,7 @@ class Emission(nn.Module):
             z, extra = norm.normalise(terms, inst, cls, z)
             absmax = torch.maximum(absmax, norm.absmax)
             if getattr(norm, "cap", None) is not None:  # a fused op may not report it (`LatticeNorm`): items' alone
-                cap = cap + norm.cap
+                cap = merge_cap(cap, norm.cap)
         log_q = self._detected(b, item, z)
         rows = self.rows(b)
         R = item.rs.shape[0]

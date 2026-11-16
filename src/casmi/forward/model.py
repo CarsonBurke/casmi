@@ -106,21 +106,43 @@ PEAK_NOISE_INIT = -1.2
 # Item logits are soft-capped (cap * tanh(z / cap), as in modded-nanogpt), bounding how far relative
 # logit gaps can grow; uncapped, the largest raw logit drifted past 30 and kept rising.
 LOGIT_CAP = 30.0
-# How deep a soft-capped quantity sits in its cap (`cap_stats`): counts and |x| sums of its entries before the cap.
-CAP_STATS = ("n", "near", "over", "near_abs", "over_abs")
+# How deep a soft-capped quantity sits in its cap (`cap_stats`), over its valid entries before the cap: counts and
+# |x| sums (summed over batches), then the signed extremes (CAP_EXTREMES: max, min; reduced so).
+CAP_STATS = ("n", "near", "over", "near_abs", "over_abs", "max", "min")
+CAP_EXTREMES = {"max": torch.maximum, "min": torch.minimum}
 CAP_NEAR = 0.8  # "near" the cap: |x| over 0.8 cap, where cap * tanh(x / cap)'s gradient is sech^2(0.8) = .56 or less
+_CAP_SUMS = len(CAP_STATS) - len(CAP_EXTREMES)
 
 
 def cap_stats(raw: torch.Tensor, cap: float, valid: torch.Tensor | None = None) -> torch.Tensor:
-    """(len(CAP_STATS),) float64, summable over batches and steps: of the entries of `raw` (before the soft cap
-    cap * tanh(raw / cap)) that `valid` (broadcast to raw; None: all) marks, how many there are, how many have |x|
-    over CAP_NEAR cap and over cap, and the sums of those |x|. Detached, on the device: no synchronisation."""
-    a = raw.detach().abs().float()
+    """(len(CAP_STATS),) float64: of the entries of `raw` (before the soft cap cap * tanh(raw / cap)) that `valid`
+    (broadcast to raw; None: all) marks, how many there are, how many have |x| over CAP_NEAR cap and over cap, the
+    sums of those |x|, and the largest and smallest x, signed (-inf, inf: none). `merge_cap` joins two. Detached, on
+    the device: no synchronisation."""
+    x = raw.detach().float()
+    if not x.numel():
+        return cap_empty(x.device)
+    a = x.abs()
     on = torch.ones_like(a, dtype=torch.bool) if valid is None else valid.expand_as(a)
     near, over = on & (a > CAP_NEAR * cap), on & (a > cap)
     counts = torch.stack([on.sum(), near.sum(), over.sum()]).double()
     sums = torch.stack([torch.where(near, a, 0.0).sum(), torch.where(over, a, 0.0).sum()]).double()
-    return torch.cat([counts, sums])
+    ends = torch.stack([torch.where(on, x, -torch.inf).amax(), torch.where(on, x, torch.inf).amin()]).double()
+    return torch.cat([counts, sums, ends])
+
+
+def cap_empty(device: torch.device | str) -> torch.Tensor:
+    """The `cap_stats` of no entries (0 counts and sums, extremes -inf and inf): `merge_cap`'s identity. Device fills
+    alone, so a CUDA graph may capture it."""
+    e = torch.zeros(len(CAP_STATS), dtype=torch.float64, device=device)
+    e[_CAP_SUMS], e[_CAP_SUMS + 1] = -math.inf, math.inf
+    return e
+
+
+def merge_cap(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+    """Two `cap_stats` (..., len(CAP_STATS)) joined: the counts and sums added, the extremes reduced."""
+    ends = [f(a[..., i], b[..., i]) for i, f in enumerate(CAP_EXTREMES.values(), _CAP_SUMS)]
+    return torch.cat([a[..., :_CAP_SUMS] + b[..., :_CAP_SUMS], torch.stack(ends, -1)], -1)
 
 
 class _RowsToChunks(torch.autograd.Function):

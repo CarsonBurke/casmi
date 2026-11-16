@@ -102,7 +102,7 @@ from casmi.e2s.ktrain import (
     stream_caps,
     truncate_jsonl,
 )
-from casmi.forward.model import CAP_STATS
+from casmi.forward.model import CAP_EXTREMES, CAP_STATS, cap_empty
 from casmi.omni import data as odata
 from casmi.omni.contracts import OmniShape, cell_sum
 from casmi.omni.model import EMISSIONS, MATCHINGS, OmniConfig, OmniLoss, OmniModel, OmniRead
@@ -500,24 +500,57 @@ def kinetics_adducts(cfg: OConfig, model_cfg) -> tuple[str, ...]:
 
 
 # raw_ce, raw_top1: C1's diagnostic, the candidate direction on raw scores (`OmniLoss`'s, out of the loss; rung 1's
-# list CE is raw already). The soft caps' depth (`CAPPED`: E's item logits, the per-peak gate; `cap_stats`' sums).
-# logit_absmax last: a running max, not a sum.
+# list CE is raw already). The soft caps' depth (`CAPPED`: E's item logits, the per-peak gate; `cap_stats`). The
+# largest item |logit| last (logit_absmax): the pair emission's only logit extreme. Totals are sums but for the
+# extremes (`TOTALS_REDUCE`), which reduce by max or min.
 CAPPED = ("logit", "gate")
 CAP_TOTALS = tuple(f"{m}_cap_{k}" for m in CAPPED for k in CAP_STATS)
 TOTALS = ("nll", "n_nll", "ce", "qce", "prior_ce", "units", "top1", "edge_overflow", "hit_overflow", "nonfinite",
           "grad_norm", "prior_grad_norm", "readout_grad_norm", "steps", "raw_ce", "raw_top1", "gauge", "gauge_spread",
           *CAP_TOTALS, "logit_absmax")
+TOTALS_REDUCE = {f"{m}_cap_{k}": k for m in CAPPED for k in CAP_EXTREMES} | {"logit_absmax": "max"}
+
+
+class Totals:
+    """A log window's totals (`TOTALS`), float64 on the device (`t`): `fold` adds a step's, in place (a CUDA graph
+    captures it), `take` reads and restarts them (each reduction's identity: 0 for a sum, -inf for a max, inf for a
+    min)."""
+
+    def __init__(self, device: torch.device | str):
+        start = {"max": -math.inf, "min": math.inf}
+        self.init = torch.tensor([start.get(TOTALS_REDUCE.get(k), 0.0) for k in TOTALS], dtype=torch.float64,
+                                 device=device)
+        self.t = self.init.clone()
+        self.is_max, self.is_min = (torch.tensor([TOTALS_REDUCE.get(k) == r for k in TOTALS], device=device)
+                                    for r in ("max", "min"))
+
+    def fold(self, now: torch.Tensor) -> None:
+        t = self.t
+        t.copy_(torch.where(self.is_max, torch.maximum(t, now), torch.where(self.is_min, torch.minimum(t, now), t + now)))
+
+    def reset(self) -> None:
+        self.t.copy_(self.init)
+
+    def take(self) -> dict[str, float]:
+        tot = dict(zip(TOTALS, self.t.tolist(), strict=True))  # synchronises
+        self.reset()
+        return tot
 
 
 def cap_record(tot: dict[str, float]) -> dict[str, float]:
-    """A log window's soft-cap depths from its totals (`CAP_TOTALS`): per capped quantity (`CAPPED`) the share of
-    its valid entries over CAP_NEAR of the cap ("near") and over the cap ("over"), and their mean |x| before the cap;
-    nothing for a quantity with no entries (not reported), a mean only where its share is not 0."""
+    """A log window's soft-cap depths from its totals (`CAP_TOTALS`): per capped quantity (`CAPPED`) the largest
+    and smallest of its valid entries before the cap, signed ({m}_max, {m}_min), the share of them over CAP_NEAR of
+    the cap ("near") and over the cap ("over"), and those entries' mean |x|; nothing for a quantity with no entries
+    (not reported), a mean only where its share is not 0. The largest item |logit| over every entry (logit_absmax)
+    only where the item logits report no depth (the pair emission): superseded by the signed valid extremes."""
     rec = {}
     for m in CAPPED:
         n = tot[f"{m}_cap_n"]
         if not n:
+            if m == "logit":
+                rec["logit_absmax"] = tot["logit_absmax"]
             continue
+        rec |= {f"{m}_{k}": tot[f"{m}_cap_{k}"] for k in CAP_EXTREMES}
         for k in ("near", "over"):
             c = tot[f"{m}_cap_{k}"]
             rec[f"{m}_cap_{k}_share"] = c / n
@@ -543,14 +576,14 @@ PARTS = {"structure": "S", "query": "Q", "emission": "E", "readout": "R", "edit"
 
 class OmniStep(GraphedStep):
     """One optimisation step as a CUDA graph (`ktrain.KStep`'s, generalised): forward, the loss (module docstring),
-    backward, per-set clipping, the given sets' optimisers and averages; `totals` (`TOTALS`) accumulate on the
+    backward, per-set clipping, the given sets' optimisers and averages; `totals` (`Totals`) fold on the
     device. `sets`: (name, optimisers, parameters) of the sets this step trains (`step_sets`); `emas` their averages.
     Totals' grad norms: "core" (grad_norm), "prior" (prior_grad_norm), every other set's together
     (readout_grad_norm: R and the state projections). `alpha`, `gauge_weight` device tensors (no recapture): the
     matching is CE + qce_weight QCE + gauge_weight gauge (R's gauge pin, `objective.gauge`)."""
 
     def __init__(self, fwd, sets: list[tuple[str, list, list]], emas: list[EMA], batch: StaticBatch, nll_per: float,
-                 units_per: float, alpha: torch.Tensor, qce_weight: float = 1.0, totals: torch.Tensor | None = None,
+                 units_per: float, alpha: torch.Tensor, qce_weight: float = 1.0, totals: Totals | None = None,
                  pool=lambda: None, max_grad_norm: float = 1.0, warmup: int = 3,
                  gauge_weight: torch.Tensor | None = None):
         super().__init__(batch, warmup, pool)
@@ -558,7 +591,9 @@ class OmniStep(GraphedStep):
         self.gauge_weight = torch.zeros((), device=alpha.device) if gauge_weight is None else gauge_weight
         self.opts = [o for _, opts, _ in sets for o in opts]
         self.nll_per, self.units_per, self.max_grad_norm = nll_per, max(units_per, 1.0), max_grad_norm
-        self.totals = torch.zeros(len(TOTALS), dtype=torch.float64, device=alpha.device) if totals is None else totals
+        dev = alpha.device
+        self.totals = Totals(dev) if totals is None else totals
+        self.no_cap = cap_empty(dev)  # a capped quantity the step does not report (`cap_stats` of no entries)
 
     def _prepare(self) -> None:
         for opt in self.opts:
@@ -592,14 +627,13 @@ class OmniStep(GraphedStep):
             bad = ~torch.isfinite(loss)
             for g in norms.values():
                 bad = bad | ~torch.isfinite(g)
-            cap = lambda k: out[k] if k in out else zero.double().expand(len(CAP_STATS))  # noqa: E731
-            self.totals += torch.cat([
+            now = torch.cat([
                 torch.stack([get("nll"), get("n_nll"), get("ce"), get("qce"), get("prior_ce"), get("units"), get("top1"),
                              get("edge_overflow"), get("hit_overflow"), bad.double(), norm("core"), norm("prior"), aux,
                              torch.ones((), dtype=torch.float64, device=loss.device), get("raw_ce"), get("raw_top1"),
                              get("gauge"), get("gauge_spread")]),
-                *(cap(f"{m}_cap") for m in CAPPED), zero.double()[None]])
-            self.totals[-1] = torch.maximum(self.totals[-1], out["logit_absmax"].double())
+                *(out.get(f"{m}_cap", self.no_cap) for m in CAPPED), out["logit_absmax"].double()[None]])
+            self.totals.fold(now)
 
 
 class GradCosine(GraphedStep):
@@ -1053,7 +1087,8 @@ TRAIN_TAGS = ktrain.TRAIN_TAGS | {"qce": "train/qce", "readout_grad_norm": "trai
                                   "gauge_spread": "train/gauge_spread", "gauge_weight": "train/gauge_weight",
                                   "instances_per_s": "perf/instances_per_s", "nll_epochs": "perf/epochs",
                                   "unit_epochs": "perf/unit_epochs"} | {
-    f"{m}_cap_{k}_{s}": f"train/{m}_cap_{k}_{s}" for m in CAPPED for k in ("near", "over") for s in ("share", "mean")}
+    f"{m}_cap_{k}_{s}": f"train/{m}_cap_{k}_{s}" for m in CAPPED for k in ("near", "over") for s in ("share", "mean")} | {
+    f"{m}_{k}": f"train/{m}_{k}" for m in CAPPED for k in CAP_EXTREMES}
 
 
 def train_scalars(rec: dict) -> dict[str, float]:
@@ -1062,9 +1097,15 @@ def train_scalars(rec: dict) -> dict[str, float]:
 
 class OmniBoard(ktrain.Board):
     """Rung 1's TensorBoard writer (its tags; reads under val/ and read/), with the omni losses: rebuilt from the
-    JSONL logs when opened, as rung 1's."""
+    JSONL logs when opened, as rung 1's; logit_absmax described as superseded."""
 
     LOGS = (("log.jsonl", train_scalars), ("reads.jsonl", read_scalars))
+    DESCRIPTIONS = {
+        "train/logit_absmax": "Superseded by train/logit_max and train/logit_min: the signed extremes of the valid "
+        "item logits before the cap. This is the largest |logit| over every entry, padding columns included; where "
+        "those are logged (the kinetics emission) it is not, so it shows runs from before them and the pair "
+        "emission's.",
+    }
 
     def train(self, rec: dict) -> None:
         self.add(rec, train_scalars)
@@ -1147,7 +1188,7 @@ class Run:
         units = info.get("units", {})
         per_epoch = units["counts"]["units"] / units["epochs"] if units else 0
         self.unit_epochs = np.cumsum(self.counts["units"]) / per_epoch if per_epoch else None
-        self.totals = torch.zeros(len(TOTALS), dtype=torch.float64, device=device)
+        self.totals = Totals(device)
         self.graphs: dict[tuple, tuple] = {}
         handle = torch.cuda.graph_pool_handle()
         self.pool = lambda: handle
@@ -1231,7 +1272,7 @@ class Run:
                 for e, (avg, n) in zip(self.emas.values(), emas, strict=True):
                     torch._foreach_copy_(e.avg, avg)
                     e.n.copy_(n)
-                self.totals.zero_()
+                self.totals.reset()
                 for p in self.net.parameters():
                     p.grad = None
             torch.cuda.set_rng_state(rng, self.device)
@@ -1332,8 +1373,7 @@ class Run:
                 marks[n_marked][1].record()
                 n_marked += 1
             if (step + 1) % cfg.log_every == 0 or step + 1 == stop or cos is not None:
-                tot = dict(zip(TOTALS, self.totals.tolist(), strict=True))  # synchronises
-                self.totals.zero_()
+                tot = self.totals.take()  # synchronises
                 wall, wait = time.monotonic() - t_log, loader.take()
                 t_log = time.monotonic()
                 busy = sum(a.elapsed_time(e) for a, e in marks[:n_marked]) / 1e3
@@ -1346,7 +1386,7 @@ class Run:
                        "ce": tot["ce"] / units, "qce": tot["qce"] / units, "prior_ce": tot["prior_ce"] / units,
                        "train_top1": tot["top1"] / units, "grad_norm": tot["grad_norm"] / n,
                        "prior_grad_norm": tot["prior_grad_norm"] / n, "readout_grad_norm": tot["readout_grad_norm"] / n,
-                       "logit_absmax": tot["logit_absmax"], "steps": tot["steps"], "ms_per_step": 1e3 * wall / n,
+                       "steps": tot["steps"], "ms_per_step": 1e3 * wall / n,
                        "loader_wait": wait / max(wall, 1e-9), "gpu_idle": max(wall - busy, 0.0) / max(wall, 1e-9),
                        "edge_overflow": tot["edge_overflow"], "hit_overflow": tot["hit_overflow"],
                        "instances_per_s": inst / max(wall, 1e-9), "nll_epochs": float(self.nll_epochs[step]),

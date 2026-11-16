@@ -35,6 +35,7 @@ import shutil
 from pathlib import Path
 
 from torch.utils.tensorboard import SummaryWriter as _TorchWriter
+from torch.utils.tensorboard.summary import scalar
 
 TEXT = "text_summary"
 READ_SECTIONS = {"nll": "nll", "gate": "gates", "probe": "probe", "e180_rule": "read_vs_ref", "fp32": "read_diag",
@@ -90,9 +91,16 @@ class SummaryWriter(_TorchWriter):
             raise ValueError(f"tags {self._sources[flat]!r} and {tag!r} both map to {flat!r}")
         return flat
 
-    def add_scalar(self, tag, *args, **kwargs) -> None:
-        if (flat := self._flat(tag)) is not None:
-            super().add_scalar(flat, *args, **kwargs)
+    def add_scalar(self, tag, scalar_value, global_step=None, *args, description: str | None = None, **kwargs) -> None:
+        """torch's, and with `description` the value as a tensor summary that carries it (TensorBoard shows it with
+        the chart; a simple value has no metadata)."""
+        if (flat := self._flat(tag)) is None:
+            return
+        if description is None:
+            return super().add_scalar(flat, scalar_value, global_step, *args, **kwargs)
+        s = scalar(flat, scalar_value, new_style=True)
+        s.value[0].metadata.summary_description = description
+        self._get_file_writer().add_summary(s, global_step)
 
     def add_histogram(self, tag, *args, **kwargs) -> None:
         if (flat := self._flat(tag)) is not None:

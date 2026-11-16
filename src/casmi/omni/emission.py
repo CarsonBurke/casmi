@@ -81,7 +81,8 @@ class PairHead(FusedPairHead, nn.Module):
                 gate_detach: torch.Tensor | None = None, read: bool = False) -> EmissionOut:
         """`FusedPairHead.emit` on S's trunk states. With `q`, its per-peak gate (taken to the instance peaks by
         the batch's peak_u) replaces fwd-v2's, and the instance gate is its peak-weighted mean (the gate a spectrum's
-        peaks carry, as rung 2 reports it)."""
+        peaks carry, as rung 2 reports it); Q's gate depth (`QueryOut.gate_cap`) passes through. The item logits
+        report their largest |x| alone (`logit_absmax`: rung 2's `emit` reports no more)."""
         gate = None if q is None else gather(q.gate[:, None], batch["peak_u"])[:, 0].float()  # atomic-free backward
         out = self.emit(batch, s.frag, s.glob, edges, hits, None if q is not None else gate_detach, read, gate)
         if q is None:
@@ -90,7 +91,7 @@ class PairHead(FusedPairHead, nn.Module):
             S = batch["spec_valid"].shape[0]
             inst = segment_pool((batch["peak_w"] * gate)[:, None], batch["peak_spec"], S)[:, 0]  # deterministic
         return EmissionOut(out["spec_ll"], inst, out["logit_absmax"], out["edges"], out["edge_overflow"],
-                           out["hit_overflow"])
+                           out["hit_overflow"], gate_cap=None if q is None else q.gate_cap)
 
 
 class Emission(nn.Module):

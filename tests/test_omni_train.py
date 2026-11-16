@@ -539,7 +539,7 @@ def test_control_step_is_kstep(toy, deterministic, monkeypatch):  # noqa: F811
         want = {kname[id(p)]: x for p, x in zip(b.params, b.avg, strict=True)}
         assert got.keys() == want.keys() and all(torch.equal(got[k], want[k]) for k in got)
     for os_step, ks_step in ((oa, ka), (ob, kb)):
-        o = dict(zip(TOTALS, os_step.totals.tolist(), strict=True))
+        o = dict(zip(TOTALS, os_step.totals.t.tolist(), strict=True))
         k = dict(zip(K_TOTALS, ks_step.totals.tolist(), strict=True))
         assert all(o[x] == k[x] for x in K_TOTALS), {x: (o[x], k[x]) for x in K_TOTALS if o[x] != k[x]}
         assert o["qce"] == 0 and o["readout_grad_norm"] == 0
@@ -718,6 +718,9 @@ def test_the_whole_model_reads_fast_then_full_and_culls(kdirs, deterministic, mo
     assert all(r["instances_per_s"] > 0 for r in log)
     assert all(np.diff([r["nll_epochs"] for r in log]) > 0) and all(np.diff([r["unit_epochs"] for r in log]) > 0)
     assert res["gauge_weight"] is None and all(r["qce"] > 0 and "gauge" not in r for r in log)  # no R: no pin
+    # The pair emission reports its logits' all-entry |max| alone; Q's gate passes its depth and signed extremes on.
+    assert all("logit_absmax" in r and "logit_max" not in r and "logit_cap_near_share" not in r for r in log)
+    assert all(-np.inf < r["gate_min"] <= r["gate_max"] < np.inf and "gate_cap_near_share" in r for r in log)
     prior = res["with_prior"]  # the scalar prior, fitted on the last full read (`train.fit_prior`)
     assert prior["step"] == 41 and prior["served"] == "none" and set(prior["betas"]) == {"s1", "s2"}
     assert np.isfinite(prior["s1_with_s2_prior"]["sel"]) and set(prior["non_natural_share"]) == {"truths", "s1", "s2"}
@@ -819,23 +822,61 @@ def test_cull_on_the_recorded_ladder_runs(run):
 
 
 def test_cap_stats_and_their_log_record():
-    """`cap_stats` counts the valid entries near (|x| > CAP_NEAR cap) and over the cap, with their |x| sums; the
-    step totals them (`CAP_TOTALS`) and the log record (`cap_record`) turns a window's sums into shares and means,
-    leaving out what has no entries; every record key has its TensorBoard tag."""
-    from casmi.forward.model import CAP_STATS, cap_stats
-    from casmi.omni.train import CAP_TOTALS, TOTALS, TRAIN_TAGS, cap_record
+    """`cap_stats` counts the valid entries near (|x| > CAP_NEAR cap) and over the cap, with their |x| sums, and
+    takes their signed extremes; `merge_cap` joins two (`cap_empty` its identity); a log window's `Totals` sum the
+    counts and reduce the extremes, and its record (`cap_record`) turns them into shares, means and the extremes,
+    leaving out what has no entries (the item logits' all-entry |max| stands in only there); every record key has
+    its TensorBoard tag."""
+    from casmi.forward.model import CAP_STATS, cap_empty, cap_stats, merge_cap
+    from casmi.omni.train import CAP_TOTALS, TOTALS, TRAIN_TAGS, Totals, cap_record
 
+    inf = float("inf")
     raw = torch.tensor([[-35.0, 25.0, 1.0], [40.0, -24.5, 50.0]])
     valid = torch.tensor([[True], [False]])  # the second row's entries are padding: never counted
     got = cap_stats(raw, 30.0, valid)
-    assert got.dtype == torch.float64 and got.tolist() == [3.0, 2.0, 1.0, 60.0, 35.0]
-    assert cap_stats(raw, 30.0).tolist() == [6.0, 5.0, 3.0, 174.5, 125.0]
+    assert got.dtype == torch.float64 and got.tolist() == [3.0, 2.0, 1.0, 60.0, 35.0, 25.0, -35.0]
+    every = cap_stats(raw, 30.0)
+    assert every.tolist() == [6.0, 5.0, 3.0, 174.5, 125.0, 50.0, -35.0]
+    none = [0.0, 0.0, 0.0, 0.0, 0.0, -inf, inf]
+    assert cap_stats(raw, 30.0, torch.zeros(2, 1, dtype=torch.bool)).tolist() == none == cap_empty("cpu").tolist()
+    assert cap_stats(raw[:0], 30.0).tolist() == none
+    assert merge_cap(got, every).tolist() == [9.0, 7.0, 4.0, 234.5, 160.0, 50.0, -35.0]
+    assert torch.equal(merge_cap(got, cap_empty("cpu")), got) and torch.equal(merge_cap(cap_empty("cpu"), got), got)
+
     assert TOTALS[-1] == "logit_absmax" and set(CAP_TOTALS) <= set(TOTALS)
-    tot = dict(zip(CAP_TOTALS, [*(2 * got).tolist(), 0.0, 0.0, 0.0, 0.0, 0.0], strict=True))
+    totals = Totals("cpu")
+    for absmax in (40.0, 50.0):  # two steps: logits reported, the gate not (`OmniStep`'s `cap_empty`)
+        now = dict.fromkeys(TOTALS, 1.0) | dict(zip(CAP_TOTALS, [*got.tolist(), *none], strict=True))
+        totals.fold(torch.tensor([(now | {"logit_absmax": absmax})[k] for k in TOTALS], dtype=torch.float64))
+    tot = totals.take()
+    assert tot["steps"] == 2 and tot["logit_absmax"] == 50.0 and (tot["gate_cap_max"], tot["gate_cap_min"]) == (-inf, inf)
+    assert torch.equal(totals.t, totals.init)  # restarted
     rec = cap_record(tot)
-    assert rec == {"logit_cap_near_share": 2 / 3, "logit_cap_near_mean": 30.0, "logit_cap_over_share": 1 / 3,
-                   "logit_cap_over_mean": 35.0}  # no gate entries: no gate keys
-    tot["gate_cap_n"] = 4.0
+    assert rec == {"logit_max": 25.0, "logit_min": -35.0, "logit_cap_near_share": 2 / 3, "logit_cap_near_mean": 30.0,
+                   "logit_cap_over_share": 1 / 3, "logit_cap_over_mean": 35.0}  # no gate entries: no gate keys
+    tot |= {"gate_cap_n": 4.0, "gate_cap_max": 2.0, "gate_cap_min": -7.0}
     assert cap_record(tot)["gate_cap_near_share"] == 0 and "gate_cap_near_mean" not in cap_record(tot)
-    assert set(cap_record(tot)) <= set(TRAIN_TAGS) and len(CAP_STATS) == 5
+    assert cap_record(tot)["gate_min"] == -7.0
+    no_depth = cap_record(tot | {"logit_cap_n": 0.0})  # the pair emission: its all-entry |max| alone
+    assert no_depth["logit_absmax"] == 50.0 and "logit_max" not in no_depth
+    assert set(cap_record(tot)) | set(no_depth) <= set(TRAIN_TAGS) and len(CAP_STATS) == 7
     assert all(TRAIN_TAGS[k].count("/") == 1 for k in rec)  # `casmi.tb`'s flat section/name
+
+
+def test_the_board_marks_the_superseded_logit_absmax(tmp_path):
+    """`OmniBoard` writes a tag of `DESCRIPTIONS` with its description (rebuilt from log.jsonl), every other as a
+    plain scalar."""
+    from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+
+    from casmi.omni.train import OmniBoard
+
+    recs = [{"step": 10, "ms_per_step": 100.0, "logit_absmax": 40.0},
+            {"step": 20, "ms_per_step": 100.0, "logit_max": 25.0, "logit_min": -35.0}]
+    (tmp_path / "log.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs))
+    OmniBoard(tmp_path).close()
+    ea = EventAccumulator(str(tmp_path / "tb"))
+    ea.Reload()
+    assert "superseded" in ea.SummaryMetadata("train/logit_absmax").summary_description.lower()
+    assert [(e.step, e.tensor_proto.float_val[0]) for e in ea.Tensors("train/logit_absmax")] == [(10, 40.0)]
+    assert {"train/logit_max", "train/logit_min"} <= set(ea.Tags()["scalars"])
+    assert [(e.step, e.value) for e in ea.Scalars("train/logit_min")] == [(20, -35.0)]

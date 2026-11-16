@@ -447,7 +447,8 @@ def test_compiled_graphed_emission_equals_the_cpu_reference(case):
 
 def test_the_emission_reports_how_deep_its_logits_and_gate_sit_in_their_caps(case):
     """`EmissionOut.logit_cap` and `gate_cap` (`casmi.forward.model.cap_stats`): the valid item logits' and the
-    emission's own gate's counts and |x| sums near and over their caps, consistent with logit_absmax; row terms
+    emission's own gate's counts and |x| sums near and over their caps and their signed extremes, consistent with
+    logit_absmax (over every entry, so at least the valid extremes' |x|) and the over-cap counts; row terms
     scaled up push a growing share of the logits past the cap, and the count of valid logits does not move."""
     from casmi.forward.model import CAP_NEAR, CAP_STATS, LOGIT_CAP, NOISE_GATE_BOUND
 
@@ -461,9 +462,12 @@ def test_the_emission_reports_how_deep_its_logits_and_gate_sit_in_their_caps(cas
         assert s["n"] >= s["near"] >= s["over"] >= 0
         assert s["near_abs"] >= CAP_NEAR * LOGIT_CAP * s["near"] and s["over_abs"] >= LOGIT_CAP * s["over"]
         assert s["over_abs"] <= float(out.logit_absmax) * s["over"] * (1 + 1e-6)
+        assert s["min"] <= s["max"] and max(-s["min"], s["max"]) <= float(out.logit_absmax)
+        assert (max(-s["min"], s["max"]) > LOGIT_CAP) == (s["over"] > 0)
         stats.append(s)
         g = dict(zip(CAP_STATS, out.gate_cap.tolist(), strict=True))  # the emission's own gate (Q off)
         assert g["n"] == int(batch["up_valid"].sum()) and g["near_abs"] >= CAP_NEAR * NOISE_GATE_BOUND * g["near"]
+        assert -math.inf < g["min"] <= g["max"] < math.inf
     assert len({s["n"] for s in stats}) == 1
     assert stats[0]["over"] < stats[1]["over"] < stats[2]["over"]
     # With Q, the gate's depth is Q's (here none reported: echo's QueryOut carries no gate_cap).

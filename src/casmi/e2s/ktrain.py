@@ -1496,6 +1496,7 @@ class Board:
     appended since (a run whose own code writes no tb/: `tb --follow`)."""
 
     LOGS = (("log.jsonl", train_scalars), ("reads.jsonl", read_scalars))
+    DESCRIPTIONS: dict[str, str] = {}  # tags' descriptions, written with each value (TensorBoard shows them)
 
     def __init__(self, out: Path, tb: Path | None = None):
         self.out, self.tb, self.writer = out, tb or out / "tb", None
@@ -1529,7 +1530,7 @@ class Board:
 
     def add(self, rec: dict, scalars, flush: bool = True) -> None:
         for tag, v in scalars(rec).items():
-            self.writer.add_scalar(tag, v, rec["step"])
+            self.writer.add_scalar(tag, v, rec["step"], description=self.DESCRIPTIONS.get(tag))
         if flush:
             self.writer.flush()
 
