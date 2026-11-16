@@ -1,0 +1,323 @@
+"""The aligned writer on small fixtures: annotation, the held-out filter, batches and the model's contracts (CPU)."""
+
+import itertools
+import json
+
+import numpy as np
+import polars as pl
+import pytest
+import torch
+
+from casmi import usage
+from casmi.aligned.annotate import ALTS, ERR_UNIT, annotate_top
+from casmi.aligned.pack import ROLE_EVAL, ROLE_S1, ROLE_TRAIN, WriterPack, held_out_rows, top_peaks
+from casmi.aligned.wdata import (
+    Batches,
+    Bucket,
+    Shape,
+    bucket_of,
+    evidence_rows,
+    query_batches,
+    train_role_only,
+)
+from casmi.aligned.writer import (
+    ABSENT,
+    EVIDENCE,
+    HEAVY_COLUMNS,
+    N_ELEMENTS,
+    Writer,
+    WriterConfig,
+    teacher_sums,
+)
+from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELEMENTS
+from casmi.denovo.model import DecodeCache
+from casmi.denovo.tokens import HEAVY, Vocab
+from casmi.inverse.annotate import M_H, RDBE_WEIGHT, TOL_ABS, TOL_PPM, formula_counts, ion_deltas
+
+PROTON = ion_deltas(1, float("nan"))
+
+
+def brute(formula: np.ndarray, mz: float, deltas: np.ndarray) -> list[tuple[float, tuple, int]]:
+    """Every (|error|, counts, kind) subformula of `formula` within tolerance of `mz`, by enumeration."""
+    out = []
+    tol = max(TOL_PPM * 1e-6 * mz, TOL_ABS)
+    for counts in itertools.product(*(range(int(n) + 1) for n in formula)):
+        m = float(np.dot(counts, ELEMENT_MASSES))
+        rdbe = 1.0 + sum(c * RDBE_WEIGHT[e] for e, c in enumerate(counts) if e != ELEMENT_INDEX["H"]) - 0.5 * counts[ELEMENT_INDEX["H"]]
+        if rdbe < -1.0:
+            continue
+        for k, d in enumerate(deltas):
+            if not np.isnan(d) and abs(mz - d - m) <= tol:
+                out.append((abs(mz - d - m), counts, k))
+    return sorted(out)
+
+
+def annotate(formula: np.ndarray, mz: np.ndarray, deltas: np.ndarray):
+    alt = np.zeros((len(mz), ALTS, N_ELEMENTS), np.uint8)
+    err, kind = np.zeros((len(mz), ALTS), np.int16), np.zeros((len(mz), ALTS), np.uint8)
+    n = np.zeros(len(mz), np.uint8)
+    annotate_top(formula.astype(np.int64), mz, deltas, alt, err, kind, n)
+    return alt, err, kind, n
+
+
+def test_annotation_is_the_nearest_subformulas_in_order():
+    formula = formula_counts(["C7H10N2O3S"])[0]
+    rng = np.random.default_rng(0)
+    true = np.array([rng.integers(0, f + 1) for f in formula])
+    true[ELEMENT_INDEX["H"]] = min(true[ELEMENT_INDEX["H"]], 6)
+    mz = np.array([float(np.dot(true, ELEMENT_MASSES)) + PROTON[0] + 3e-4, 58.0651, 20.0, 141.0328, 97.0284])
+    alt, err, kind, n = annotate(formula, mz, PROTON)
+    for q, m in enumerate(mz):
+        want = brute(formula, m, PROTON)
+        assert n[q] == len(want)
+        for a, (e_abs, counts, k) in enumerate(want[:ALTS]):
+            assert tuple(alt[q, a]) == counts and kind[q, a] == k
+            assert abs(abs(err[q, a]) * ERR_UNIT * m - e_abs) < ERR_UNIT * m
+        assert not alt[q, len(want):].any()
+    assert n[2] == 0  # no ion of this formula weighs 20
+
+
+def test_annotation_keeps_the_carrier_ion_apart():
+    formula = formula_counts(["C6H12O6"])[0]
+    sodium = ion_deltas(1, float(ELEMENT_MASSES[ELEMENT_INDEX["Na"]]))
+    ion = formula_counts(["C3H6O3"])[0]
+    mz = np.array([float(np.dot(ion, ELEMENT_MASSES)) + sodium[1], float(np.dot(ion, ELEMENT_MASSES)) + sodium[0]])
+    alt, _, kind, n = annotate(formula, mz, sodium)
+    assert n.min() >= 1 and (kind[0, 0], kind[1, 0]) == (1, 0)
+    assert tuple(alt[0, 0]) == tuple(ion) and abs(M_H - 1.00783) < 1e-4
+
+
+def test_top_peaks_keeps_the_heaviest_in_mass_order():
+    mz = np.array([10.0, 20, 30, 40, 50, 60, 70])
+    inten = np.array([1.0, 9, 4, 4, 16, 0, 2], np.float32)
+    off = np.array([0, 5, 7])
+    out_mz, out_w = np.zeros(5), np.zeros(5, np.float32)
+    top_peaks(mz, inten, off, np.array([0, 1]), 3, out_mz, out_w, np.array([0, 3, 5]))
+    assert out_mz.tolist() == [20, 30, 50, 60, 70]  # the tie at intensity 4 keeps the lower mass
+    np.testing.assert_allclose(out_w, [0.75, 0.5, 1, 0, 1])
+
+
+def test_held_out_rows_finds_tautomers_the_plain_key_misses():
+    from casmi.chem import metric_key
+
+    held = pl.DataFrame({"smiles": ["Oc1ccccn1"], "formula": ["C5H5NO"]})
+    held = held.with_columns(key=pl.Series([metric_key("Oc1ccccn1")]))
+    structures = pl.DataFrame({"smiles": ["O=c1cccc[nH]1", "Oc1cccnc1", "CCO", "Oc1ccccn1"],
+                               "formula": ["C5H5NO", "C5H5NO", "C2H6O", "C5H5NO"]})
+    assert held_out_rows(structures, held, 2, usage.Workers()).tolist() == [True, False, False, True]
+
+
+# A pack on disk: 5 molecules (0-2 train, 3 an S1 query, 4 an evaluation query), spectra with 1-6 peaks.
+VOCAB = Vocab.build({"C", "O", "N", "(", ")", "=", "c", "1"})
+SMALL = (Bucket(8, 3, 4), Bucket(16, 2, 3))
+
+
+def write_pack(path, config: WriterConfig) -> WriterPack:
+    rng = np.random.default_rng(1)
+    smiles = ["CCO", "CC(=O)N", "c1ccccc1CCCCO", "CCN", "OCCO"]
+    formulas = ["C2H6O", "C2H5NO", "C10H14O", "C2H7N", "C2H6O2"]
+    s_mol = np.array([0, 0, 0, 1, 2, 2, 3, 4, 4], np.int32)
+    s_role = np.array([ROLE_TRAIN] * 6 + [ROLE_S1] + [ROLE_EVAL] * 2, np.uint8)
+    n_peaks = np.array([1, 6, 3, 2, 5, 4, 3, 2, 6])
+    off = np.concatenate([[0], np.cumsum(n_peaks)])
+    P = int(off[-1])
+    arrays = {"peak_off": off, "p_mz": np.sort(rng.uniform(30, 150, P)).astype(np.float32),
+              "p_w": rng.uniform(0.05, 1, P).astype(np.float32), "p_n": rng.integers(0, 6, P).astype(np.uint8),
+              "p_alt": rng.integers(0, 3, (P, ALTS, N_ELEMENTS)).astype(np.uint8),
+              "p_err": rng.integers(-100, 100, (P, ALTS)).astype(np.int16), "p_kind": rng.integers(0, 2, (P, ALTS)).astype(np.uint8),
+              "s_adduct": rng.integers(0, config.adducts, len(s_mol)).astype(np.int16), "s_domain": np.zeros(len(s_mol), np.int8),
+              "s_charge": np.ones(len(s_mol), np.int8), "s_ce": np.full((len(s_mol), 6), np.nan, np.float32),
+              "s_pmz": rng.uniform(100, 200, len(s_mol)), "s_mol": s_mol, "s_role": s_role,
+              "m_formula": formula_counts(formulas)}
+    arrays["s_ce"][::2, 0] = 20.0
+    spellings = [[VOCAB.encode(s).astype(np.uint8)] for s in smiles]
+    spellings[1].append(VOCAB.encode("NC(C)=O").astype(np.uint8))
+    flat = [x for xs in spellings for x in xs]
+    arrays |= {"sp_tok": np.concatenate(flat), "sp_off": np.concatenate([[0], np.cumsum([len(x) for x in flat])]),
+               "m_sp": np.concatenate([[0], np.cumsum([len(xs) for xs in spellings])])}
+    prior = [VOCAB.encode(s).astype(np.uint8) for s in ("CO", "CCCO", "CC(C)O", "c1ccccc1O", "OCCCCCCCCO")]
+    arrays |= {"prior_tok": np.concatenate(prior), "prior_off": np.concatenate([[0], np.cumsum([len(x) for x in prior])]),
+               "prior_formula": formula_counts(["CH4O", "C3H8O", "C3H8O", "C6H6O", "C8H18O2"]), "prior_np": np.zeros(5, bool)}
+    path.mkdir()
+    for k, x in arrays.items():
+        np.save(path / f"{k}.npy", x)
+    pl.DataFrame({"mol_id": [10, 11, 12, 13, 14], "key": list("abcde"), "formula": formulas,
+                  "train": [True, True, True, False, False], "spellings": [1, 2, 1, 1, 1],
+                  "e180": [True, False, False, True, False]}).write_parquet(path / "molecules.parquet")
+    pl.DataFrame({"set": ["s1", "eval"], "qid": [0, 14], "mol_id": [13, 14], "pool": ["e180", "np"], "cls": ["", "C3"],
+                  "spectra": [[6], [7, 8]], "mol": [3, 4]}).write_parquet(path / "queries.parquet")
+    (path / "build.json").write_text(json.dumps({}))
+    (path / "vocab.json").write_text(json.dumps({"tokens": VOCAB.tokens}))
+    return WriterPack(path)
+
+
+def small_config(**kw) -> WriterConfig:
+    return WriterConfig(**({"vocab": len(VOCAB.tokens), "pad": VOCAB.pad, "adducts": 4, "d": 32, "heads": 4, "enc_layers": 2,
+                            "dec_layers": 2, "max_len": 16, "spectra": 2, "peaks": 6, "d_alt": 8, "mass_bands": 4} | kw))
+
+
+@pytest.fixture
+def pack(tmp_path):
+    return write_pack(tmp_path / "wpack", small_config())
+
+
+def test_training_batches_hold_training_molecules_and_respect_quotas(pack):
+    c = small_config()
+    assert train_role_only(pack)
+    mols, _ = pack.train_spectra()
+    assert mols.tolist() == [0, 1, 2]
+    train_tokens = {bytes(pack.sp_tok[pack.sp_off[s]:pack.sp_off[s + 1]]) for m in mols for s in range(pack.m_sp[m], pack.m_sp[m + 1])}
+    stream = iter(Batches(pack.path, c, SMALL))
+    seen = set()
+    for _ in range(12):
+        b, buf = next(stream)
+        seen.add(b)
+        bucket = SMALL[b]
+        v = Shape(bucket, c).views(buf.numpy())
+        for i in range(bucket.queries):
+            tok = v["tokens"][i]
+            n = int((tok != VOCAB.pad).sum())
+            assert bytes(tok[:n]) in train_tokens and (tok[n:] == VOCAB.pad).all()
+            assert bucket_of(np.array([n]), SMALL)[0] == b
+            k = int((v["s_adduct"][i] >= 0).sum())
+            slots = v["p_slot"][i]
+            kept = slots[slots != ABSENT]
+            assert 1 <= k <= c.spectra and (np.bincount(kept, minlength=k)[:k] <= c.peaks // k).all()
+            assert (np.diff(kept) >= 0).all() and (v["p_w"][i][slots != ABSENT] > 0).all()
+        for i in range(bucket.queries, bucket.queries + bucket.alone):
+            n = int((v["tokens"][i] != VOCAB.pad).sum())
+            assert bucket_of(np.array([n]), SMALL)[0] == b and v["formula"][i].any()
+    assert seen == {0, 1}
+
+
+def test_quota_keeps_a_spectrums_heaviest_peaks(pack):
+    c = small_config(peaks=3)
+    (b, buf, which), = query_batches(pack, c, [np.array([1])], np.array([3]), SMALL)
+    v = Shape(SMALL[b], c).views(buf.numpy())
+    a = int(pack.peak_off[1])
+    heaviest = np.sort(np.argsort(-pack.p_w[a:a + 6], kind="stable")[:3]) + a
+    np.testing.assert_array_equal(v["p_mz"][0, :3], pack.p_mz[heaviest])
+    np.testing.assert_array_equal(v["p_alt"][0, :3], pack.p_alt[heaviest])
+    assert which.tolist() == [0]
+    rows = evidence_rows(pack, c, [np.array([1]), np.zeros(0, np.int64)])
+    for k, x in rows.items():
+        np.testing.assert_array_equal(x[0], v[k][0])
+    assert (rows["p_slot"][1] == ABSENT).all() and (rows["s_adduct"][1] == -1).all()
+
+
+def test_read_batches_pair_each_query_with_its_formula_only_row(pack):
+    c = small_config()
+    q = pack.queries
+    batches = query_batches(pack, c, [np.asarray(x) for x in q["spectra"].to_list()] + [np.zeros(0, np.int64)],
+                            np.array([3, 4, 0]), SMALL)
+    covered = np.concatenate([w for _, _, w in batches])
+    assert sorted(covered.tolist()) == [0, 1]  # the query without spectra is left out
+    for b, buf, which in batches:
+        v = Shape(SMALL[b], c).views(buf.numpy())
+        n, queries = len(which), SMALL[b].queries
+        np.testing.assert_array_equal(v["tokens"][:n], v["tokens"][queries:queries + n])
+        np.testing.assert_array_equal(v["formula"][:n], v["formula"][queries:queries + n])
+        assert (v["tokens"][n:queries] == VOCAB.pad).all()
+
+
+def batch_tensors(pack, c):
+    _, buf = next(iter(Batches(pack.path, c, SMALL[1:])))
+    v = Shape(SMALL[1], c).views(buf.clone())
+    return v, SMALL[1]
+
+
+def randomised(model: Writer) -> Writer:
+    """Residual branches start at zero; give them weight so a wrong path cannot hide behind the identity."""
+    torch.manual_seed(0)
+    for block in (*model.encoder, *model.decoder):
+        for name in ("out", "cross_out"):
+            if hasattr(block, name):
+                torch.nn.init.normal_(getattr(block, name).weight, std=0.05)
+        torch.nn.init.normal_(block.ffn[-1].weight, std=0.05)
+    return model.eval()
+
+
+def test_writer_is_causal_ignores_padding_and_steps_as_it_teaches(pack):
+    c = small_config()
+    model = randomised(Writer(c, VOCAB))
+    v, bucket = batch_tensors(pack, c)
+    evidence = {k: v[k] for k in EVIDENCE}
+    tokens = v["tokens"][:, :-1]
+    with torch.no_grad():
+        logits = model(tokens, v["formula"], evidence)
+        assert logits.shape == (bucket.queries + bucket.alone, bucket.length - 1, c.vocab)
+
+        later = tokens.clone()
+        later[:, 3:] = VOCAB.index["C"]
+        torch.testing.assert_close(model(later, v["formula"], evidence)[:, :3], logits[:, :3])
+
+        # Padding peaks and absent spectra carry no information.
+        noisy = {k: x.clone() for k, x in evidence.items()}
+        pad = noisy["p_slot"] == ABSENT
+        assert pad.any()
+        noisy["p_mz"][pad], noisy["p_alt"][pad], noisy["p_n"][pad] = 77.7, 2, 3
+        noisy["s_pmz"][noisy["s_adduct"] < 0] = 500.0
+        torch.testing.assert_close(model(tokens, v["formula"], noisy), logits, atol=1e-5, rtol=1e-4)
+
+        # A formula-only row does not depend on its batch.
+        alone = model(tokens[bucket.queries:], v["formula"][bucket.queries:], {k: x[:0] for k, x in evidence.items()})
+        torch.testing.assert_close(alone, logits[bucket.queries:], atol=1e-5, rtol=1e-4)
+
+        # The evidence matters to a query row.
+        other = {k: x.roll(1, 0) for k, x in evidence.items()}
+        assert not torch.allclose(model(tokens, v["formula"], other)[:bucket.queries], logits[:bucket.queries], atol=1e-4)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="the cached decoder path needs CUDA: queue with mlq")
+def test_cached_steps_reproduce_the_teacher_forced_logits(pack):
+    c = small_config()
+    model = randomised(Writer(c, VOCAB)).cuda()
+    v, bucket = batch_tensors(pack, c)
+    v = {k: x.cuda() for k, x in v.items()}
+    evidence = {k: v[k] for k in EVIDENCE}
+    tokens, formula = v["tokens"][:bucket.queries, :-1], v["formula"][:bucket.queries]
+    with torch.no_grad():
+        logits = model(tokens, formula, evidence)
+        memory, mask = model.encode(formula, **evidence)
+        cross = [block.project_cached_memory(memory) for block in model.decoder]
+        shape = (bucket.queries, c.heads, bucket.length, c.d // c.heads)
+        cache = DecodeCache([memory.new_zeros(shape) for _ in cross], [memory.new_zeros(shape) for _ in cross], cross,
+                            mask, torch.zeros((), dtype=torch.long, device="cuda"))
+        remaining = model.heavy(formula)
+        for t in range(6):
+            token = tokens[:, t].long()
+            remaining = remaining - model.token_atoms[token]
+            torch.testing.assert_close(model.step(token, remaining, cache), logits[:, t], atol=1e-4, rtol=1e-3)
+
+
+def test_heavy_columns_follow_the_decoding_order():
+    assert [ELEMENTS[i] for i in HEAVY_COLUMNS] == list(HEAVY)
+
+
+def test_teacher_sums_count_only_targets():
+    logits = torch.zeros(2, 3, 5)
+    targets = torch.tensor([[1, 2, 0], [0, 0, 0]])
+    sums = teacher_sums(logits, targets, pad=0)
+    torch.testing.assert_close(sums, torch.tensor([[2 * np.log(5.0), 2.0], [0.0, 0.0]], dtype=torch.float32))
+
+
+def test_dev_record_weighs_the_two_populations_equally():
+    from casmi.aligned.wtrain import dev_record
+
+    nll = np.array([[10.0, 14, 5], [20, 22, 5], [40, 50, 9], [np.nan, np.nan, np.nan]])
+    rec = dev_record(nll, np.array([True, True, False, False]))
+    assert (rec["queries"], rec["left_out"]) == (3, 1)
+    assert rec["nll"] == 0.5 * (15 + 40) and rec["evidence"] == 0.5 * (3 + 10)
+
+
+def test_nearest_neighbour_scan_is_exact_despite_its_pruning():
+    from casmi.aligned.novelty import nearest
+    from casmi.chem import tanimoto
+
+    rng = np.random.default_rng(3)
+    rows = rng.integers(0, 1 << 63, (400, 4), dtype=np.uint64) & rng.integers(0, 1 << 63, (400, 4), dtype=np.uint64)
+    rows[::7] |= rng.integers(0, 1 << 63, (len(rows[::7]), 4), dtype=np.uint64)  # a spread of bit counts
+    queries = rows[:20] ^ (np.uint64(1) << rng.integers(0, 63, (20, 4)).astype(np.uint64))
+    usable = rng.random(400) < 0.7
+    want = (tanimoto(queries, rows) * usable).max(1)
+    np.testing.assert_allclose(nearest(queries, rows, usable), want)

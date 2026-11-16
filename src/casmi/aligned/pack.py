@@ -1,0 +1,361 @@
+"""The writer's store: what the de novo head trains and is read from, computed once (`docs/data.md`, "aligned").
+
+    python -m casmi.aligned.pack build [--out data/aligned/wpack] [--workers 8] [--sample N]
+
+Rows:
+  spectra    corpus spectra with a known adduct that are a training spectrum (below), an S1 query's own
+             (`data/e2s/ksel`) or an evaluation query's (`data/splits/queries.parquet`). Per spectrum its `PEAKS`
+             most intense peaks in m/z order, each with weight sqrt(intensity / base peak) and its `ALTS` nearest ion
+             subformulas under the molecule's own formula (`casmi.aligned.annotate`); its adduct, domain, charge,
+             collision energies and precursor m/z.
+  molecules  the corpus molecules those spectra belong to: formula counts, metric key, whether it trains, and
+             `SPELLINGS` random stereo-free SMILES as token ids (`casmi.denovo.tokens`, the de novo corpus's
+             vocabulary, BOS and EOS included). A query's molecule is spelled too (teacher-forced reads); only
+             `train` molecules reach a training batch. RDKit runs here, once per molecule, never in a loader.
+  prior      `data/denovo/corpus`'s usable structures as token ids with BOS and EOS, formula counts and the
+             natural-product flag. Left out: its `excluded` rows (query and recent equivalents) and every row
+             whose metric key is held out. The corpus keys rows by plain InChIKey14, which differs from the metric
+             key on ~4% of rows, so rows of a held-out formula and skeleton get their metric key computed here.
+
+Training spectra: high resolution, at least `MIN_PEAKS` peaks, precursor within `MAX_PPM`, outside
+`train_excluded_mols`, `train_excluded_spectra` and `val_spectra`, of a molecule whose metric key is not held out
+(`casmi.e2s.data.held_out_keys`: every query key and every excluded molecule's) and whose formula parses. A molecule
+is usable (as a training row or a teacher-forced target) with at least one spelling inside the vocabulary and
+`MAX_LEN`.
+
+Files (OUT): spectra.parquet (row order: spec_id, mol, role bits, n_peaks), peak_off.npy, p_mz.npy (f32), p_w.npy
+(f32), p_n.npy (u8: subformulas that fit, capped), p_alt.npy (u8 (peaks, ALTS, 16)), p_err.npy (i16, 0.1 ppm),
+p_kind.npy (u8), s_*.npy per spectrum, molecules.parquet (row order: mol_id, key, formula, train, spellings, e180),
+m_formula.npy (i16 (mols, 16)), sp_tok.npy (u8), sp_off.npy, m_sp.npy ((mols + 1,) spelling ranges), prior_tok.npy,
+prior_off.npy, prior_formula.npy, prior_np.npy, vocab.json (the token vocabulary), queries.parquet (set, qid, mol, pool, cls, spectra: pack rows),
+build.json (counts, annotation statistics, CPU and memory).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import multiprocessing as mp
+import os
+import time
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+from numba import njit, set_num_threads
+
+from casmi import usage
+from casmi.aligned.annotate import ALTS, annotate_spectra
+from casmi.inverse.annotate import N_ELEMENTS, formula_counts, ion_deltas
+from casmi.spectra import SpectrumStore
+
+ROOT = Path(__file__).resolve().parents[3]
+OUT = ROOT / "data/aligned/wpack"
+SPLITS = ROOT / "data/splits"
+STRUCTURES = ROOT / "data/corpus/structures.parquet"
+S1 = ROOT / "data/e2s/ksel/queries.parquet"
+PRIOR = ROOT / "data/denovo/corpus"
+PEAKS = 64
+SPELLINGS = 16
+MAX_LEN = 162  # tokens of a spelling, BOS and EOS included (the de novo corpus's longest is 160 without them)
+MIN_PEAKS = 3
+MAX_PPM = 20.0
+ROLE_TRAIN, ROLE_S1, ROLE_EVAL = 1, 2, 4
+CHUNK = 100_000  # spectra annotated at a time
+
+
+@njit(cache=True)
+def top_peaks(mz: np.ndarray, inten: np.ndarray, off: np.ndarray, rows: np.ndarray, peaks: int,
+              out_mz: np.ndarray, out_w: np.ndarray, out_off: np.ndarray) -> None:
+    """Spectrum rows[i]'s `peaks` most intense peaks (ties: lower m/z) in m/z order into out_*[out_off[i]:], with
+    weight sqrt(intensity / the spectrum's largest). `out_off` must hold the cumulative kept counts."""
+    for i in range(len(rows)):
+        a, b = off[rows[i]], off[rows[i] + 1]
+        x = inten[a:b]
+        keep = np.argsort(-x, kind="mergesort")[:peaks]
+        keep.sort()
+        top = x.max() if b > a else 1.0
+        o = out_off[i]
+        for j in range(len(keep)):
+            out_mz[o + j] = mz[a + keep[j]]
+            out_w[o + j] = np.sqrt(max(x[keep[j]], 0.0) / top) if top > 0 else 0.0
+
+
+def _spell(task: tuple[int, str]) -> tuple[int, list[np.ndarray], dict]:
+    """A molecule's distinct random spellings as token ids (BOS..EOS), those inside the vocabulary and MAX_LEN."""
+    from rdkit import Chem
+
+    from casmi.denovo.tokens import random_smiles
+
+    mol_id, smiles = task
+    mol = Chem.MolFromSmiles(smiles)
+    out: dict[bytes, np.ndarray] = {}
+    if mol is not None:
+        rng = np.random.default_rng([mol_id, 0xA119])
+        for _ in range(SPELLINGS):
+            ids = _VOCAB.encode(random_smiles(mol, rng))
+            if ids is not None and len(ids) <= MAX_LEN:
+                out[ids.tobytes()] = ids.astype(np.uint8)
+    return mol_id, list(out.values()), usage.process()
+
+
+def _init_spell(tokens: tuple[str, ...]) -> None:
+    global _VOCAB
+    from casmi.denovo.tokens import Vocab
+
+    _VOCAB = Vocab(tokens)
+
+
+def vocab():
+    from casmi.denovo.tokens import Vocab
+
+    return Vocab(tuple(json.loads((PRIOR / "vocab.json").read_text())["tokens"]))
+
+
+def held_out_keys() -> np.ndarray:
+    from casmi.e2s.data import held_out_keys as keys
+
+    return np.asarray(keys(SPLITS))
+
+
+def select(spectra: SpectrumStore, structures: pl.DataFrame) -> tuple[np.ndarray, np.ndarray, pl.DataFrame]:
+    """The pack's corpus spectra (ascending) with their role bits, and the query table (set, qid, mol_id, pool, cls,
+    spectra as corpus ids)."""
+    m = spectra.meta
+    known = (m["adduct_id"] >= 0).to_numpy()
+    usable = known & m.select((pl.col("high_res") & (pl.col("n_peaks") >= MIN_PEAKS)
+                               & (pl.col("ppm").abs() <= MAX_PPM)).fill_null(False)).to_series().to_numpy()
+    formulas = formula_counts(structures["formula"].to_list())
+    by_mol = np.zeros(int(structures["mol_id"].max()) + 1, bool)
+    held = np.isin(structures["key"].to_numpy(), held_out_keys())
+    by_mol[structures["mol_id"].to_numpy()] = ~held & (formulas.sum(1) > 0)
+    train = usable & by_mol[spectra.mol_id]
+    train[np.isin(spectra.mol_id, np.load(SPLITS / "train_excluded_mols.npy"))] = False
+    train[np.load(SPLITS / "train_excluded_spectra.npy")] = False
+    train[np.load(SPLITS / "val_spectra.npy")] = False
+    s1 = pl.read_parquet(S1, columns=["qid", "mol_id", "e180", "own"])
+    ev = pl.read_parquet(SPLITS / "queries.parquet", columns=["mol_id", "pool", "cls", "spectra"])
+    queries = pl.concat([
+        s1.select(set=pl.lit("s1"), qid=pl.col("qid").cast(pl.Int64), mol_id="mol_id",
+                  pool=pl.when("e180").then(pl.lit("e180")).otherwise(pl.lit("other")), cls=pl.lit(""), spectra="own"),
+        ev.select(set=pl.lit("eval"), qid=pl.col("mol_id"), mol_id="mol_id", pool="pool", cls="cls", spectra="spectra"),
+    ])
+    role = train.astype(np.uint8) * ROLE_TRAIN
+    for name, bit in (("s1", ROLE_S1), ("eval", ROLE_EVAL)):
+        ids = queries.filter(pl.col("set") == name)["spectra"].explode(empty_as_null=False).to_numpy()
+        assert not train[ids].any(), f"a {name} query spectrum is a training spectrum"
+        role[ids[known[ids]]] |= bit
+    rows = np.flatnonzero(role)
+    return rows, role[rows], queries
+
+
+def build(out: Path, workers: int, sample: int) -> None:
+    start = time.monotonic()
+    out.mkdir(parents=True, exist_ok=True)
+    set_num_threads(workers)
+    with usage.Scope() as scope:
+        spectra = SpectrumStore()
+        structures = pl.read_parquet(STRUCTURES, columns=["mol_id", "key", "smiles", "formula", "libs"])
+        rows, role, queries = select(spectra, structures)
+        if sample:  # a profile of the real path on an evenly spaced sample of the rows
+            pick = np.linspace(0, len(rows) - 1, sample).astype(np.int64)
+            rows, role = rows[pick], role[pick]
+        mol_ids, mol = np.unique(spectra.mol_id[rows], return_inverse=True)
+        st = structures.join(pl.DataFrame({"mol_id": mol_ids.astype(np.uint32)}), on="mol_id", how="right",
+                             maintain_order="right")
+        assert st["formula"].null_count() == 0, "a pack molecule outside the corpus structures"
+        m_formula = formula_counts(st["formula"].to_list())
+        np.save(out / "m_formula.npy", m_formula)
+
+        # Peaks: the top PEAKS of each spectrum, then their subformulas, in chunks straight into the files.
+        n_raw = np.diff(spectra.peak_off)[rows]
+        kept = np.minimum(n_raw, PEAKS)
+        off = np.concatenate([[0], np.cumsum(kept)]).astype(np.int64)
+        P = int(off[-1])
+        np.save(out / "peak_off.npy", off)
+        files = {k: np.lib.format.open_memmap(out / f"{k}.npy", "w+", dt, shape)
+                 for k, dt, shape in (("p_mz", np.float32, (P,)), ("p_w", np.float32, (P,)), ("p_n", np.uint8, (P,)),
+                                      ("p_alt", np.uint8, (P, ALTS, N_ELEMENTS)), ("p_err", np.int16, (P, ALTS)),
+                                      ("p_kind", np.uint8, (P, ALTS)))}
+        charge, carrier = spectra.adducts.charge, spectra.adducts.carrier_mass
+        ad = spectra.adduct_id[rows]
+        deltas = np.stack([ion_deltas(int(charge[a]), float(carrier[a])) for a in range(len(charge))])[ad]
+        hist = np.zeros(ALTS + 2, np.int64)  # peaks by subformulas that fit: 0..ALTS, more
+        weight = np.zeros(2)  # peak weight in all, annotated
+        for a in range(0, len(rows), CHUNK):
+            b = min(a + CHUNK, len(rows))
+            o = off[a:b + 1] - off[a]
+            n = int(o[-1])
+            mz, w = np.zeros(n), np.zeros(n, np.float32)
+            top_peaks(spectra.mz, spectra.intensity, spectra.peak_off, rows[a:b], PEAKS, mz, w, o)
+            alt, err = np.zeros((n, ALTS, N_ELEMENTS), np.uint8), np.zeros((n, ALTS), np.int16)
+            kind, fit = np.zeros((n, ALTS), np.uint8), np.zeros(n, np.uint8)
+            annotate_spectra(m_formula[mol[a:b]], deltas[a:b], mz, o, alt, err, kind, fit)
+            s = slice(int(off[a]), int(off[b]))
+            for k, x in (("p_mz", mz), ("p_w", w), ("p_n", fit), ("p_alt", alt), ("p_err", err), ("p_kind", kind)):
+                files[k][s] = x
+            hist += np.bincount(np.minimum(fit, ALTS + 1), minlength=ALTS + 2)
+            weight += [w.sum(), w[fit > 0].sum()]
+            print(f"annotated {b}/{len(rows)} spectra, {time.monotonic() - start:.0f}s", flush=True)
+        for f in files.values():
+            f.flush()
+        np.save(out / "s_adduct.npy", ad.astype(np.int16))
+        np.save(out / "s_domain.npy", spectra.domain_id[rows].astype(np.int8))
+        np.save(out / "s_charge.npy", charge[ad].astype(np.int8))
+        np.save(out / "s_ce.npy", spectra.ce[rows].astype(np.float32))
+        np.save(out / "s_pmz.npy", spectra.precursor_mz[rows].astype(np.float64))
+        np.save(out / "s_mol.npy", mol.astype(np.int32))
+        np.save(out / "s_role.npy", role)
+        pl.DataFrame({"spec_id": rows, "mol": mol.astype(np.int32), "role": role, "n_peaks": kept.astype(np.int32),
+                      "n_raw_peaks": n_raw.astype(np.int32)}).write_parquet(out / "spectra.parquet")
+
+        # Spellings of every molecule (a query's is a teacher-forced target, never a training row).
+        train_mol = np.zeros(len(mol_ids), bool)
+        train_mol[mol[(role & ROLE_TRAIN) > 0]] = True
+        tasks = list(zip(st["mol_id"].to_list(), st["smiles"].to_list(), strict=True))
+        tokens = vocab().tokens
+        (out / "vocab.json").write_text(json.dumps({"tokens": tokens}) + "\n")
+        spelled: dict[int, list[np.ndarray]] = {}
+        pool_usage = usage.Workers()
+        with mp.get_context("forkserver").Pool(workers, _init_spell, (tokens,)) as pool:
+            for mol_id, ids, used in pool.imap_unordered(_spell, tasks, chunksize=256):
+                spelled[mol_id] = ids
+                pool_usage.add(used)
+        counts = np.array([len(spelled.get(int(i), ())) for i in mol_ids])
+        m_sp = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
+        flat = [ids for i in mol_ids for ids in spelled.get(int(i), ())]
+        sp_off = np.concatenate([[0], np.cumsum([len(x) for x in flat])]).astype(np.int64)
+        np.save(out / "sp_tok.npy", np.concatenate(flat) if flat else np.zeros(0, np.uint8))
+        np.save(out / "sp_off.npy", sp_off)
+        np.save(out / "m_sp.npy", m_sp)
+        st.select("mol_id", "key", "formula", train=pl.Series(train_mol), spellings=pl.Series(counts.astype(np.int32)),
+                  e180=pl.col("libs").list.contains("enveda-180")).write_parquet(out / "molecules.parquet")
+        row_of = np.full(len(spectra), -1, np.int64)
+        row_of[rows] = np.arange(len(rows))
+        mol_of = {int(m): i for i, m in enumerate(mol_ids)}
+        q = queries.with_columns(
+            spectra=pl.col("spectra").map_elements(lambda s: [int(r) for r in row_of[np.asarray(s)] if r >= 0],
+                                                   return_dtype=pl.List(pl.Int64)),
+            mol=pl.col("mol_id").map_elements(lambda m: mol_of.get(int(m), -1), return_dtype=pl.Int64))
+        q.write_parquet(out / "queries.parquet")
+
+        held = structures.filter(pl.col("key").is_in(held_out_keys().tolist()))
+        prior = build_prior(out, sample, held, workers, pool_usage)
+        report = {"spectra": len(rows), "peaks": P, "molecules": len(mol_ids),
+                  "roles": {k: int(((role & b) > 0).sum()) for k, b in (("train", ROLE_TRAIN), ("s1", ROLE_S1), ("eval", ROLE_EVAL))},
+                  "train_molecules": int(train_mol.sum()), "train_molecules_spelled": int((counts[train_mol] > 0).sum()),
+                  "query_molecules_spelled": int((counts[~train_mol] > 0).sum()),
+                  "spellings": int(counts.sum()), "queries_without_spectra": int((q["spectra"].list.len() == 0).sum()),
+                  "peaks_by_fits": hist.tolist(), "annotated_weight_share": float(weight[1] / max(weight[0], 1e-9)),
+                  "prior": prior, "sample": sample, "workers": workers, "peaks_kept": PEAKS, "alts": ALTS,
+                  "seconds": time.monotonic() - start, "main": usage.process(), "pool": pool_usage.report()}
+    report["scope"] = scope.report()
+    (out / "build.json").write_text(json.dumps(report, indent=1) + "\n")
+    print(json.dumps(report, indent=1))
+
+
+def _skeletons(smiles: list[str]) -> tuple[np.ndarray, dict]:
+    from casmi.structure.skeleton import skeleton_digest
+
+    return np.array([skeleton_digest(x) for x in smiles], np.uint64), usage.process()
+
+
+def _metric_keys(smiles: list[str]) -> tuple[list[str | None], dict]:
+    from casmi.chem import metric_key
+
+    return [metric_key(x) for x in smiles], usage.process()
+
+
+def held_out_rows(structures: pl.DataFrame, held: pl.DataFrame, workers: int, pool_usage: usage.Workers) -> np.ndarray:
+    """Which of `structures` (smiles, formula) have a held-out metric key (`held`: key, smiles, formula of the
+    held-out molecules). Tautomers share formula and skeleton, so only rows sharing both with a held-out molecule
+    get a metric key (3.6 ms each; a skeleton is ~0.3 ms)."""
+    row_bytes = lambda f: np.ascontiguousarray(formula_counts(f)).view(f"V{2 * N_ELEMENTS}").ravel()  # noqa: E731
+    rows = np.flatnonzero(np.isin(row_bytes(structures["formula"].to_list()), row_bytes(held["formula"].to_list())))
+    chunks = lambda xs, n: [xs[i:i + n] for i in range(0, len(xs), n)]  # noqa: E731
+    with mp.get_context("forkserver").Pool(workers) as pool:
+        def run(fn, items: list[str], n: int) -> list:
+            parts = []
+            for part, used in pool.imap(fn, chunks(items, n)):
+                parts.append(part)
+                pool_usage.add(used)
+            return parts
+
+        held_skel = np.concatenate(run(_skeletons, held["smiles"].to_list(), 512))
+        skel = np.concatenate(run(_skeletons, structures["smiles"].gather(rows).to_list(), 4096) or [np.zeros(0, np.uint64)])
+        rows = rows[np.isin(skel, held_skel)]
+        keys = [k for part in run(_metric_keys, structures["smiles"].gather(rows).to_list(), 256) for k in part]
+    out = np.zeros(len(structures), bool)
+    out[rows] = pl.Series(keys, dtype=pl.String).is_in(held["key"].to_list()).fill_null(False).to_numpy()
+    return out
+
+
+def build_prior(out: Path, sample: int, held: pl.DataFrame, workers: int, pool_usage: usage.Workers) -> dict:
+    """The de novo corpus's usable rows as flat token ids (BOS..EOS), formula counts and the natural-product flag."""
+    v = vocab()
+    lf = pl.scan_parquet(PRIOR / "corpus.parquet").filter(~pl.col("excluded")).select("formula", "np", "tokens", "smiles")
+    if sample:
+        lf = lf.head(sample * 4)
+    t = lf.collect()
+    leak = held_out_rows(t, held, workers, pool_usage)
+    t = t.filter(~pl.Series(leak)).drop("smiles")
+    assert t["tokens"].list.max().max() < len(v.tokens) <= 255
+    lens = t["tokens"].list.len().to_numpy().astype(np.int64) + 2
+    off = np.concatenate([[0], np.cumsum(lens)])
+    tok = np.empty(int(off[-1]), np.uint8)
+    tok[off[:-1]] = v.bos
+    tok[off[1:] - 1] = v.eos
+    body = np.ones(len(tok), bool)
+    body[off[:-1]] = body[off[1:] - 1] = False
+    tok[body] = t["tokens"].explode(empty_as_null=False).to_numpy().astype(np.uint8)
+    np.save(out / "prior_tok.npy", tok)
+    np.save(out / "prior_off.npy", off)
+    np.save(out / "prior_formula.npy", formula_counts(t["formula"].to_list()))
+    np.save(out / "prior_np.npy", t["np"].to_numpy())
+    return {"rows": len(t), "natural_products": int(t["np"].sum()), "tokens": len(tok),
+            "held_out_by_metric_key": int(leak.sum())}
+
+
+class WriterPack:
+    """The store, memory-mapped: per spectrum arrays (`s_*`, `peak_off`), per peak arrays (`p_*`), per molecule
+    (`m_formula`, the spelling ranges `m_sp`, `sp_off`, `sp_tok`), the prior rows and the query table."""
+
+    def __init__(self, path: Path = OUT):
+        self.path = Path(path)
+        load = lambda k: np.load(self.path / f"{k}.npy", mmap_mode="r")  # noqa: E731
+        for k in ("peak_off", "p_mz", "p_w", "p_n", "p_alt", "p_err", "p_kind", "s_adduct", "s_domain", "s_charge",
+                  "s_ce", "s_pmz", "s_mol", "s_role", "m_formula", "sp_tok", "sp_off", "m_sp", "prior_tok",
+                  "prior_off", "prior_formula", "prior_np"):
+            setattr(self, k, load(k))
+        self.molecules = pl.read_parquet(self.path / "molecules.parquet")
+        self.queries = pl.read_parquet(self.path / "queries.parquet")
+        self.build = json.loads((self.path / "build.json").read_text())
+        from casmi.denovo.tokens import Vocab
+
+        self.vocab = Vocab(tuple(json.loads((self.path / "vocab.json").read_text())["tokens"]))
+
+    def train_spectra(self) -> tuple[np.ndarray, np.ndarray]:
+        """Training molecules that have a spelling, as (mols, CSR offsets into `spectra`), and their training
+        spectra (pack rows) grouped by molecule."""
+        rows = np.flatnonzero((np.asarray(self.s_role) & ROLE_TRAIN) > 0)
+        mol = np.asarray(self.s_mol)[rows]
+        spelled = np.diff(np.asarray(self.m_sp)) > 0
+        rows, mol = rows[spelled[mol]], mol[spelled[mol]]
+        order = np.argsort(mol, kind="stable")
+        mols, starts = np.unique(mol[order], return_index=True)
+        self.train_rows = rows[order]
+        return mols, np.concatenate([starts, [len(order)]]).astype(np.int64)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("stage", choices=("build",))
+    ap.add_argument("--out", type=Path, default=OUT)
+    ap.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 1))
+    ap.add_argument("--sample", type=int, default=0, help="profile: this many evenly spaced spectra, 4x as many prior rows")
+    args = ap.parse_args()
+    build(args.out, min(args.workers, 8), args.sample)
+
+
+if __name__ == "__main__":
+    main()
