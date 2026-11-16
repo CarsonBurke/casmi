@@ -89,7 +89,7 @@ class OmniConfig:
     prior_hidden: int = 256  # "head": rung 1's `KConfig.prior_hidden`
     gate_detach: bool = False  # "pair" without Q: rung 1's `KConfig.gate_detach`
     readout_grad: bool = False  # R reads S's row states and E's edge numbers with their gradient (an arm; C1)
-    readout_list: bool = False  # R's list term, R_list (`casmi.omni.readout`); its inputs are detached in every arm
+    readout_list: bool = False  # R's list term, R_list (`casmi.omni.readout`); its evidence detached in every arm
     adducts: tuple[str, ...] = ()  # the spectra's adduct vocabulary ("kinetics")
     d_row: int = 128
     d_psi: int = 32

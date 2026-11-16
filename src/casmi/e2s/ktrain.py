@@ -265,14 +265,24 @@ class Groups:
 
 
 def held_groups(sel: Path = SEL, groups: Path = GROUPS) -> np.ndarray:
-    """S2's list groups: ksel's, or (before ksel is built: the plan stage) the same draw replayed."""
-    if (sel / "s2.parquet").exists():
-        return np.unique(pl.read_parquet(sel / "s2.parquet", columns=["group"])["group"].to_numpy())
-    from casmi.e2s.ksel import SelConfig, draw_held
-
-    sc = SelConfig()
-    list_groups = np.unique(pl.read_parquet(groups / "cands.parquet", columns=["group"])["group"].to_numpy())
-    return draw_held(np.random.default_rng(sc.seed), list_groups, sc.heldout)
+    """S2's list groups, as written: ksel's `s2.parquet` (its one draw, `ksel.draw_held`) and the copy a list
+    source pins beside its lists (`groups`/s2.parquet: kgroups_all holds ksel's), which must agree where both
+    exist. Never drawn again here: a replay over another source's lists (kgroups_all lists every eligible group)
+    would draw another S2. Raises if neither file exists, if they differ, or if a held group has no list in
+    `groups`."""
+    found = {p: np.unique(pl.read_parquet(p, columns=["group"])["group"].to_numpy())
+             for p in (sel / "s2.parquet", groups / "s2.parquet") if p.exists()}
+    if not found:
+        raise FileNotFoundError(f"no S2 set: neither {sel / 's2.parquet'} nor {groups / 's2.parquet'} exists "
+                                "(build ksel, or copy its s2.parquet beside the lists)")
+    (first, held), *rest = found.items()
+    for p, other in rest:
+        if not np.array_equal(held, other):
+            raise ValueError(f"S2 sets differ: {first} and {p}")
+    listed = np.unique(pl.read_parquet(groups / "cands.parquet", columns=["group"])["group"].to_numpy())
+    if not np.isin(held, listed).all():
+        raise ValueError(f"{int((~np.isin(held, listed)).sum())} S2 groups have no list in {groups}")
+    return held
 
 
 def pick(off: np.ndarray, spec: np.ndarray, order: np.ndarray, k: np.ndarray, rng: np.random.Generator):

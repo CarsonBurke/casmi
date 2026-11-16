@@ -152,6 +152,8 @@ def test_table_reads_are_the_training_reads(kdirs, deterministic):  # noqa: F811
                                                  "members": 3, "cands": 8, "read_layout": "query"})
     if not edges.exists():
         otrain.prepare(cfg)
+    if not cfg.query_read_edges().exists():  # another test prepared `edges` for instance reads
+        otrain.prepare_read_edges(cfg)
     inp = otrain.inputs(cfg)
     run = otrain.Run(cfg, inp, torch.device("cuda"))
     q = otrain.QueryReader(cfg, inp.g, inp.hits, run.device, inp.raw_peaks)

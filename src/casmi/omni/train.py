@@ -466,7 +466,7 @@ class OConfig(KConfig):
         else:
             src = Path(self.edges_dir) / "count.json" if self.emission == "kinetics" else Path(self.base_dir) / "prepare.json"
         hits = int(json.loads(src.read_text())["hits"])
-        for path in (self.edges_path(), self.query_read_edges()):
+        for path in (self.edges_path(), *((self.query_read_edges(),) if self.read_layout == "query" else ())):
             if path.exists():
                 hits = max(hits, int(np.load(path)["widest"]))
         return hits
@@ -1018,7 +1018,7 @@ class QueryLayout:
             if lists is not None:
                 live = out["list_cell"] < self.shape.cells  # the rest: padding instance peaks
                 inst = out["list_inst"][live]
-                lists.add(int(rs.u_query[e]) if e < len(rs) else past,
+                lists.add(int(rs.u_query[a]), int(rs.u_query[e]) if e < len(rs) else past,
                           cell=dev(rs.i_cell[ia:ie])[inst], query=dev(i_query[ia:ie])[inst],
                           spectrum=dev(rs.i_spec[ia:ie])[inst], pos=out["list_pos"][live],
                           log_mass=out["list_log_mass"][live], explained=out["list_explained"][live],
@@ -2439,7 +2439,8 @@ def prepare(cfg: OConfig) -> None:
     2's count (`edges_dir`: the NLL and the reads, under its isotope rows) and the lacking instances the rank units'
     lists and the group units', counted under the same rows and window cap. `edges_base` replaces either base (a
     previous prepare's, on a store whose rows it counted). Rung 1's prepare (base read, ksel's counts) must have
-    run, and rung 2's count for the kinetics emission. Then the S1 reads' (`prepare_read_edges`)."""
+    run, and rung 2's count for the kinetics emission. Then, for an arm that reads per query, S1's reads'
+    (`prepare_read_edges`)."""
     t0 = time.monotonic()
     log = lambda m: print(f"[{time.monotonic() - t0:7.0f}s] {m}", flush=True)  # noqa: E731
     groups, sel = Path(cfg.groups), Path(cfg.sel)
@@ -2457,15 +2458,16 @@ def prepare(cfg: OConfig) -> None:
                                                           with_counts=False), cfg))
     keys = np.unique(np.concatenate(universe))
     store, spectra = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
-    top_up(cfg, base, out, keys, store, spectra, log)
-    prepare_read_edges(cfg, log)
+    top_up(cfg, base, out, keys, store, spectra, log, t0)
+    if cfg.read_layout == "query":
+        prepare_read_edges(cfg, log)
 
 
 def prepare_read_edges(cfg: OConfig, log=print) -> None:
     """ksel's counted edges for every per-query S1 read instance (`OConfig.query_read_edges`): the rung's count (the
-    instance reads', `OConfig.read_edges`) plus the instances it lacks, the full reads' window rows under donor
-    spectra (`QueryReader`; `ktrain.s1_terms`' keep_window). The `prepare` stage runs it after kgroups' counts; the
-    `read-edges` stage alone."""
+    instance reads', `OConfig.rung_read_edges`) plus the instances it lacks, the full reads' window rows under donor
+    spectra (`QueryReader`; `ktrain.s1_terms`' keep_window). The `prepare` stage runs it after kgroups' counts for an
+    arm that reads per query; the `read-edges` stage alone, for any."""
     if cfg.lattice:
         raise ValueError("lattice arms' reads are counted by the lattice stage")
     sel = Path(cfg.sel)
@@ -2477,10 +2479,11 @@ def prepare_read_edges(cfg: OConfig, log=print) -> None:
 
 
 def top_up(cfg: OConfig, base: Path, out: Path, keys: np.ndarray, store: PackedStore, spectra: PackedSpectra,
-           log) -> None:
-    """`out` (and its .json record): `base`'s counted edges plus those of the `keys` (unique, sorted) it lacks,
-    counted as it was (`ktrain.count_universe` at its window cap; the kinetics emission's isotope rows)."""
-    t0 = time.monotonic()
+           log, t0: float | None = None) -> None:
+    """`out` (and its .json record, its seconds since `t0`: the caller's start, else its own): `base`'s counted
+    edges plus those of the `keys` (unique, sorted) it lacks, counted as it was (`ktrain.count_universe` at its
+    window cap; the kinetics emission's isotope rows)."""
+    t0 = time.monotonic() if t0 is None else t0
     assert out != base, "a top-up writes its own edge file, not its base"
     have = np.load(base)
     missing = np.setdiff1d(keys, have["keys"], assume_unique=True)

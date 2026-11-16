@@ -266,7 +266,7 @@ def test_kinetics_counts_are_rung2s_plus_prepares(tmp_path):
     assert query.read_edges()[1] == tmp_path / "sel/edges_query.npz"
     (tmp_path / "sel").mkdir()
     np.savez(tmp_path / "sel/edges_query.npz", widest=np.int64(9))  # a donor read's window wider still
-    assert query.hits() == 9
+    assert query.hits() == 9 and pair_.hits() == 5  # instance reads never read it
     assert dataclasses.replace(pair_, units="group").edges_path() == EDGES
     with pytest.raises(ValueError, match="per query"):  # Q and R read per query (`QueryReader`)
         dataclasses.replace(mle, query=True)
@@ -687,6 +687,8 @@ def test_query_reads_are_the_instance_reads_with_q_and_r_off(kdirs, deterministi
                                                          "members": 3, "cands": 8})
     if not edges.exists():
         otrain.prepare(cfg)
+    if not cfg.query_read_edges().exists():  # `prepare` counts them for per-query arms; this one reads both ways
+        otrain.prepare_read_edges(cfg)
     inp = otrain.inputs(cfg)
     run = otrain.Run(cfg, inp, torch.device("cuda"))
     a = otrain.OmniReader(cfg, inp.g, inp.hits, run.device, inp.raw_peaks)
@@ -733,6 +735,8 @@ def test_the_whole_model_reads_fast_then_full_and_culls(kdirs, deterministic, mo
               "members": 3, "cands": 8, "phase_b": 0.0, "steps": 41}
     if not edges.exists():
         otrain.prepare(OConfig(**whole))
+    if not OConfig(**whole).query_read_edges().exists():  # another test prepared `edges` for instance reads
+        otrain.prepare_read_edges(OConfig(**whole))
     load = lambda d, f: [json.loads(x) for x in (root / d / f).read_text().splitlines()]  # noqa: E731
 
     cfg = OConfig(**whole | {"run_dir": str(root / "omni_whole"), "cull_after": 10**9})

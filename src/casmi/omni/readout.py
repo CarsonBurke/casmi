@@ -56,8 +56,9 @@ the best explained L_p there (<= 0), rank where c's L_p stands among the explain
 share); the peak's own terms its gate terms, its log weight and a projection of q_p (fwd_readout's descriptors'
 role). The list size is no input: training lists are ~60 rows, W1's ~430, and the statistics are shares and
 differences, which a list of 60 estimates as well as one of 500 (the design note's CPU check). Every input is the
-cell's own edge evidence or the other rows' evidence at the same peak (C2), all detached: the statistics carry no
-gradient in any arm, so R's loss trains h_list and the q_p projection alone.
+cell's own edge evidence or the other rows' evidence at the same peak (C2). The evidence (explained, L_p and the
+statistics) is detached in every arm; the own terms are not: the gate and q_p are Q's (`q.gate`, `q.state`), so
+R_list's loss reaches Q through them as R_cell's does, and trains h_list and its q_p projection.
 
 A list is every cell scored against one spectrum slot, so its key is the distinct peak (`peak_u`). In training a unit
 is a list and is whole in its batch (each member's own slots, so a member's key segment is exactly the unit's
@@ -91,7 +92,6 @@ LIST_Q = 8  # R_list's projection of q_p
 LIST_PEAK = 4 + LIST_Q  # a peak's own terms in R_list: gate, logsigmoid(+-gate), log weight; the q_p projection
 LIST_IN = 5 + LIST_PEAK  # explained, L_p, reach, rel, rank; the peak's own terms
 LIST_HIDDEN = 32
-L_SPAN = 4096.0  # `list_stats`' sort key: L_p clamped to (-L_SPAN / 2, L_SPAN / 2), a key's values in one span
 
 
 def _amax(x: torch.Tensor, idx: torch.Tensor, rows: int) -> torch.Tensor:
@@ -159,28 +159,36 @@ def list_stats(key: torch.Tensor, log_mass: torch.Tensor, explained: torch.Tenso
     an element is one (cell, peak) of a list, distinct (a caller with repeats dedups first, `list_post`). Keys outside
     [0, keys) are dead: they count nowhere and read zeros. rel and rank are 0 on unexplained elements.
 
-    Static shapes, no atomics: segment counts, a scatter amax (order-free), and the rank from one sort of a float64
-    key (key * L_SPAN + L_p, an unexplained element at its key's floor, below every explained one) and two
-    `searchsorted`: within its key, the elements above c's value and those tied with it. float64 resolves L_p in that
-    key to ~1e-6 for keys below ~1e6 (a step's distinct peaks are ~1e4; a read's are one query's)."""
+    Static shapes, no atomics: segment counts, a scatter amax (order-free), and the rank from one sort of an exact
+    int64 key (`_sort_key`: the list peak in the high 32 bits, L_p's order-preserving fp32 bits in the low, an
+    unexplained element at its key's floor below every explained one) and two `searchsorted`: within its key, the
+    elements above c's value and those tied with it. Exact for any key and any finite L_p: ties are equal fp32
+    values, whatever their magnitude."""
     live = (key >= 0) & (key < keys)
     k = torch.where(live, key, keys)
     ex = explained & live
     counts = segment_pool(torch.stack([live.float(), ex.float()], -1), k, keys)
     kc = k.clamp(max=keys - 1)
-    lm = log_mass.float().clamp(-(L_SPAN / 2 - 1), L_SPAN / 2 - 1)
+    lm = log_mass.float()
     best = _amax(torch.where(ex, lm, -torch.inf), torch.where(ex, k, keys), keys)
     n_ex = counts[kc, 1]
     reach = torch.where(live, n_ex / counts[kc, 0].clamp(min=1), 0.0)
     rel = torch.where(ex, lm - best[kc], 0.0)
-    base = k.double() * L_SPAN
-    value = base + torch.where(ex, lm.double(), -L_SPAN / 2)
+    base = k << 32
+    value = base | torch.where(ex, _sort_key(lm), 0)
     s = torch.sort(value).values
     above = torch.searchsorted(s, value, right=True)
     tied = above - torch.searchsorted(s, value) - 1
-    greater = torch.searchsorted(s, base + L_SPAN / 2) - above
+    greater = torch.searchsorted(s, base + (1 << 32)) - above
     rank = torch.where(ex, (greater + 0.5 * tied).float() / n_ex.clamp(min=1), 0.0)
     return torch.stack([reach, rel, rank], -1)
+
+
+def _sort_key(x: torch.Tensor) -> torch.Tensor:
+    """int64 in [1, 2**32): finite fp32 `x` mapped order-preservingly to its bits (negatives' bits complemented,
+    positives' sign bit set; -0.0 as +0.0), so equal values tie exactly and 0 sits below every finite value."""
+    b = (x.float() + 0.0).view(torch.int32).long() & 0xFFFFFFFF
+    return torch.where(b >= 1 << 31, b ^ 0xFFFFFFFF, b | 1 << 31)
 
 
 class ListHead(nn.Module):
@@ -229,7 +237,7 @@ def shuffled(group: torch.Tensor, pos: torch.Tensor, log_mass: torch.Tensor, exp
     """(L_p, explained) with each `group`'s values (a cell's peaks of one spectrum) permuted at random over its
     positions: every candidate keeps how much it explains, but no longer which peaks, independently of the others,
     so the list statistics read evidence with no alignment between candidates. `list_post` on it is the reads'
-    diagnostic of R_list's candidate-only part (`ListDiagnostic`)."""
+    diagnostic of R_list's candidate-only part (`ListReads`)."""
     order_pos = torch.argsort(pos, stable=True)
     order_pos = order_pos[torch.argsort(group[order_pos], stable=True)]
     noise = torch.rand(len(group), generator=generator, device=group.device)
@@ -242,55 +250,67 @@ def shuffled(group: torch.Tensor, pos: torch.Tensor, log_mass: torch.Tensor, exp
 
 class ListReads:
     """A read pass's R_list (module docstring, the list term): per batch the reader hands `add` its live instance
-    peaks' inputs (`OmniRead`'s "list_*") with each one's cell id, query and spectrum (the caller's ids), and the
-    first query not yet complete; every complete query's lists go through `list_post` then and leave the buffer, so
-    memory is bounded by the largest query, however large the pass. `result` gives per cell id its R_list and per
-    query the diagnostic: the standard deviation of R_list over the query's cells, as read and with each cell's
-    evidence shuffled over its spectrum's peaks (`shuffled`), the size of the part of R_list that tells candidates
-    apart by how much they explain rather than by which peaks: what training's centring leaves untrained."""
+    peaks' inputs (`OmniRead`'s "list_*") with each one's cell id, query and spectrum (the caller's ids), and two
+    host ints, the batch's first query and the first query not yet complete; every complete query's lists go through
+    `list_post` then and leave the buffer, so memory is bounded by the largest query, however large the pass, and a
+    batch's inputs are concatenated once more at most (the remainder of a query that spans batches). `result` gives
+    per cell id its R_list and per query the diagnostic: the standard deviation of R_list over the query's cells, as
+    read and with each cell's evidence shuffled over its spectrum's peaks (`shuffled`), the size of the part of
+    R_list that tells candidates apart by how much they explain rather than by which peaks: what training's centring
+    leaves least constrained. Each flush syncs the host (`torch.unique`); the reader's masking of the live inputs
+    syncs once a batch too."""
 
     FIELDS = ("cell", "query", "spectrum", "pos", "log_mass", "explained", "own", "w")
 
     def __init__(self, head: ListHead, seed: int = 0):
         self.head = head
-        self.buf: dict[str, list[torch.Tensor]] = {k: [] for k in self.FIELDS}
+        self.buf: list[tuple[int, dict[str, torch.Tensor]]] = []  # (first query, its inputs) per part
         self.ids: list[torch.Tensor] = []
         self.r: list[torch.Tensor] = []
         self.diag: list[torch.Tensor] = []  # (query, cells, sd, sd shuffled) per query
         self.gen: torch.Generator | None = None
         self.seed = seed
 
-    def add(self, complete_below: int, **parts: torch.Tensor) -> None:
-        """One batch's live instance peaks (`FIELDS`, each (M,) but own (M, LIST_PEAK)); queries below
-        `complete_below` have every cell read (the reader's batches run in query order)."""
-        for k in self.FIELDS:
-            self.buf[k].append(parts[k])
-        query = torch.cat(self.buf["query"])
-        done = query < complete_below
-        if done.any():
-            self._flush(done)
+    def add(self, first: int, complete_below: int, **parts: torch.Tensor) -> None:
+        """One batch's live instance peaks (`FIELDS`, each (M,) but own (M, LIST_PEAK)), none of a query below
+        `first`; queries below `complete_below` have every cell read (the reader's batches run in query order)."""
+        self.buf.append((first, {k: parts[k] for k in self.FIELDS}))
+        if self.buf[0][0] < complete_below:
+            self._flush(complete_below)
 
     def result(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """(cell ids, R_list, diagnostic (queries, 4): query, cells, sd, sd shuffled); flushes what is left."""
-        if self.buf["query"]:
-            self._flush(torch.ones(sum(len(t) for t in self.buf["query"]), dtype=torch.bool,
-                                   device=self.buf["query"][0].device))
+        if self.buf:
+            self._flush(None)
         dev = self.head.h[0].weight.device
         cat = lambda xs, dt: torch.cat(xs) if xs else torch.zeros(0, dtype=dt, device=dev)  # noqa: E731
         return cat(self.ids, torch.int64), cat(self.r, torch.float32), cat(self.diag, torch.float64).view(-1, 4)
 
-    def _flush(self, done: torch.Tensor) -> None:
-        x = {k: torch.cat(v) for k, v in self.buf.items()}
-        self.buf = {k: [t[~done]] for k, t in x.items()}
-        x = {k: t[done] for k, t in x.items()}
+    def _flush(self, complete_below: int | None) -> None:
+        """Every buffered query below `complete_below` (None: all of them)."""
+        ready = [p for f, p in self.buf if complete_below is None or f < complete_below]
+        later = [(f, p) for f, p in self.buf if complete_below is not None and f >= complete_below]
+        x = {k: torch.cat([p[k] for p in ready]) for k in self.FIELDS}
+        if complete_below is None:
+            self.buf = later
+        else:
+            done = x["query"] < complete_below
+            self.buf = [(complete_below, {k: t[~done] for k, t in x.items()})] + later
+            x = {k: t[done] for k, t in x.items()}
+        if not len(x["query"]):
+            return
         if self.gen is None:
             self.gen = torch.Generator(device=x["query"].device).manual_seed(self.seed)
-        _, key = torch.unique(torch.stack([x["query"], x["spectrum"], x["pos"]], -1), dim=0, return_inverse=True)
+        peak, key = torch.unique(torch.stack([x["query"], x["spectrum"], x["pos"]], -1), dim=0, return_inverse=True)
         args = (x["own"], x["w"])
         ids, r = list_post(self.head, x["cell"], key, x["log_mass"], x["explained"], *args)
-        _, group = torch.unique(torch.stack([x["cell"], x["spectrum"]], -1), dim=0, return_inverse=True)
-        lm, ex = shuffled(group, x["pos"], x["log_mass"], x["explained"], self.gen)
-        ids_s, r_s = list_post(self.head, x["cell"], key, lm, ex, *args)
+        # The shuffle per distinct (cell, list peak), so a repeated spectrum's copies stay one (`list_post`).
+        uniq, inv = torch.unique(x["cell"] * len(peak) + key, return_inverse=True)
+        one = torch.full((len(uniq),), len(inv), dtype=torch.int64, device=inv.device).scatter_reduce(
+            0, inv, torch.arange(len(inv), device=inv.device), "amin")
+        _, group = torch.unique(torch.stack([x["cell"][one], x["spectrum"][one]], -1), dim=0, return_inverse=True)
+        lm, ex = shuffled(group, x["pos"][one], x["log_mass"][one], x["explained"][one], self.gen)
+        ids_s, r_s = list_post(self.head, x["cell"], key, lm[inv], ex[inv], *args)
         assert torch.equal(ids, ids_s)
         self.ids.append(ids)
         self.r.append(r)

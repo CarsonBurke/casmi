@@ -958,6 +958,11 @@ class OmniCollator:
         rep = np.repeat(np.arange(nu), np.diff(item_off))
         v["i_cell"][:] = U * K * C
         v["i_cell"][nn_ : nn_ + nr] = (rep * K + mem) * C + col
+        # No cell lists a spectrum twice: R's list term counts each (cell, peak) of a step once (`readout.list_stats`
+        # takes the step's elements as distinct; a read dedups its swap repeats, `readout.list_post`).
+        pair = (v["i_cell"][nn_ : nn_ + nr].astype(np.int64) << 32) | np.asarray(r_spec, np.int64)
+        if len(np.unique(pair)) != nr:
+            raise ValueError("a unit cell lists a spectrum twice")
         v["i_nll"][:] = 0
         v["i_nll"][:nn_] = 1
         for f in ("q_truth", "q_n", "q_mol", "q_prior", "q_k", "q_logw", "q_query"):
