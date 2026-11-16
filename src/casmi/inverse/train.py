@@ -37,7 +37,7 @@ from casmi.autocull import AutoCullHook, MetricSpec
 from casmi.checkpoint import Checkpointer, save_atomic
 from casmi.config import parse_config
 from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, compile_static, use_expandable_segments
-from casmi.forward.model import scatter_lse
+from casmi.forward.likelihood import scatter_lse
 from casmi.holdout import (
     STRUCTURES,
     binding_changes,

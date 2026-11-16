@@ -336,10 +336,11 @@ def make_collator(spectra: SpectrumStore, shape: BatchShape, cfg: TrainConfig,
 
 def hidden_matrices(model: ForwardModel | LocalForwardModel) -> list[torch.nn.Parameter]:
     """Weights Muon applies to: Linear layers between hidden states, i.e. not the item head (an output
-    layer over a large vocabulary) and not the narrow score / gate projections."""
+    layer over a large vocabulary) and not the narrow score / gate projections. A model declares its output layers
+    (`output_layers`); one that does not has the item head alone."""
+    outs = model.output_layers if hasattr(model, "output_layers") else (model.item_out,)
     return [m.weight for m in model.modules()
-            if isinstance(m, torch.nn.Linear) and min(m.weight.shape) >= 16
-            and not any(m is out for out in getattr(model, "output_layers", (model.item_out,)))]
+            if isinstance(m, torch.nn.Linear) and min(m.weight.shape) >= 16 and not any(m is out for out in outs)]
 
 
 def initialise(model: ForwardModel | LocalForwardModel, ckpt: Path, cfg: TrainConfig, binding: dict) -> None:

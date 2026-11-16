@@ -80,6 +80,7 @@ class LocalForwardModel(nn.Module):
         nn.init.zeros_(self.film.bias)
         self.item_hidden = nn.Linear(df, df)
         self.item_out = nn.Linear(df, ITEMS)
+        self.output_layers = (self.item_out,)
         self.noise_head = nn.Sequential(nn.Linear(cfg.d_cond, cfg.d_cond), nn.GELU(), nn.Linear(cfg.d_cond, 1))
         self.offset_ppm = nn.Parameter(torch.zeros(len(DOMAINS), 2))
         self.log_sigma_ppm = nn.Parameter(torch.full((len(DOMAINS),), math.log(4.0)))
