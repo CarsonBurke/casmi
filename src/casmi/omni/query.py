@@ -65,6 +65,7 @@ from casmi.data.domains import DOMAINS
 from casmi.forward.fragset import BLOCK, _flex, run_block_mask
 from casmi.forward.model import NOISE_GATE_BOUND, PEAK_NOISE_INIT, ConditionEncoder, ForwardConfig
 from casmi.inverse.model import Fourier
+from casmi.kernels.gather import injective_gather
 from casmi.omni.contracts import DROP_BITS, PEAK_POWER, R_DIM, OmniShape, QueryOut
 from casmi.transformer import ReLU2
 
@@ -111,9 +112,10 @@ def rotate(x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor, swap: torch.Te
     """x (1, heads, N, hd) rotated pairwise: x cos + x[swap] sin, with `cos`, `sin` (heads, N, hd) the full-width
     tables (1 and 0 on unrotated dims, sin signed; `Query.forward`). In float32, returned in x's dtype. No
     concatenation: under compiled inference flex attention fuses its inputs' pointwise producers into its kernel,
-    which cannot take a masked load."""
+    which cannot take a masked load. swap is an involution, so it is its own inverse, and the swapped term's backward
+    is a gather by swap rather than an fp32 index_put (`injective_gather`)."""
     xf = x.float()
-    return (xf * cos + xf[..., swap] * sin).to(x.dtype)
+    return (xf * cos + injective_gather(xf, swap, None, dim=-1) * sin).to(x.dtype)
 
 
 class Layout:
@@ -122,7 +124,13 @@ class Layout:
     Sequence positions: slot s at start[s] + s, its j-th peak at start[s] + s + 1 + j (start: the cumulative peak
     counts), then padding to a whole number of blocks: N = Su + Pu rounded up to BLOCK. Keys of the cross attention:
     the valid slot tokens (`u_valid`) compacted in slot order, padded to K (a whole number of blocks). Everything is
-    built by gathers and scans, no scatter (the sequence is read per position)."""
+    built by gathers and scans, no scatter (the sequence is read per position).
+
+    Each gather between the sequence and the slots, peaks or keys is one-to-one on its kept entries, and the layout
+    holds both directions, so Q's gathers are `injective_gather`s whose backward is a gather too, never an atomic
+    scatter. The pairs are: a slot's token (tok_pos) against a position's slot (seq_slot, kept where is_tok); a valid
+    peak's position (peak_pos, kept where up_valid) against a position's peak (seq_peak, kept where is_peak); and a
+    key's position (key_pos, kept where key_valid) against a position's key (tok_key, kept where tok_key_valid)."""
 
     def __init__(self, v: dict[str, torch.Tensor], shape: OmniShape, index: dict[str, torch.Tensor]):
         Su, Pu = shape.uspectra, shape.upeaks
@@ -169,6 +177,9 @@ class Layout:
         self.key_valid = j < n_valid[-1]
         self.key_slot = torch.searchsorted(n_valid, j, right=True).clamp(max=Su - 1)
         self.key_run = torch.cumsum((~self.key_valid | new[self.key_slot]).to(torch.int32), 0, dtype=torch.int32)
+        self.key_pos = self.tok_pos[self.key_slot]
+        self.tok_key = (n_valid - 1).clamp(min=0)[s]  # a valid slot's key: the valid slots before it
+        self.tok_key_valid = self.is_tok & valid[s]
         # Rotary positions (Da): a slot token at its precursor m/z, a peak at its own, padding at 0.
         self.mz = torch.where(self.is_tok, v["s_pmz"][s], torch.where(self.is_peak, v["p_mz"][self.seq_peak], 0.0))
         self.cuda = dev.type == "cuda"
@@ -220,7 +231,7 @@ class QueryBlock(nn.Module):
         a = lay.attend(rotate(q, cos, sin, swap), rotate(k, cos, sin, swap), v, cross=False)
         x = x + self.out(a[0].transpose(0, 1).reshape(N, d))
         h = self.ln2(x)
-        tok = torch.where(lay.key_valid[:, None], h[lay.tok_pos[lay.key_slot]], 0.0)
+        tok = injective_gather(h, lay.key_pos, lay.tok_key, lay.key_valid, lay.tok_key_valid)
         (q,) = self._heads(self.cross_q(h), 1)
         k, v = self._heads(self.cross_kv(tok), 2)
         q, k = F.rms_norm(q, (hd,)), F.rms_norm(k, (hd,))
@@ -273,8 +284,8 @@ class Query(nn.Module):
         lay = Layout(v, shape, index)
         with torch.autocast(v["p_w"].device.type, enabled=False):
             peak, slot, dom = self.features(v, shape, lay)
-            x = torch.where(lay.is_tok[:, None], slot[lay.seq_slot],
-                            torch.where(lay.is_peak[:, None], peak[lay.seq_peak], 0.0))
+            x = torch.where(lay.is_tok[:, None], injective_gather(slot, lay.seq_slot, lay.tok_pos, lay.is_tok),
+                            injective_gather(peak, lay.seq_peak, lay.peak_pos, lay.is_peak, lay.up_valid))
             ang = self.rotary_angles(lay.mz)
             cos = torch.where(self.rot_rotated, ang.cos()[..., self.rot_pair], 1.0)
             sin = ang.sin()[..., self.rot_pair] * self.rot_sign
@@ -330,7 +341,8 @@ class Query(nn.Module):
 
     def heads_out(self, h: torch.Tensor, dom: torch.Tensor, lay: Layout, shape: OmniShape) -> QueryOut:
         sv, pv = lay.u_valid, lay.up_valid
-        tok, pk = h[lay.tok_pos], h[lay.peak_pos]
+        tok = injective_gather(h, lay.tok_pos, lay.seq_slot, inv_keep=lay.is_tok)
+        pk = injective_gather(h, lay.peak_pos, lay.seq_peak, lay.up_valid, lay.is_peak)  # padding peaks: zeros
         qi = lay.query
         cnt = torch.zeros(shape.queries, device=h.device).index_add(0, qi, sv.float())
         mean = torch.zeros(shape.queries, self.d, device=h.device).index_add(0, qi, tok * sv[:, None].float())

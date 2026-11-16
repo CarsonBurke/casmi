@@ -9,6 +9,9 @@ those rows. They are also nondeterministic, and in bf16 every addition rounds to
 row's output gradient rows in fp32 with a blocked segmented reduction (`segment_sum`), balanced however the rows
 are skewed. It reads the gradient once and is deterministic and atomic-free. It is static-shaped and has no host synchronisation, so it
 compiles and is CUDA-graph safe.
+
+`injective_gather` covers the case where no two outputs share a source and the inverse map is known: there the
+backward is itself a gather by the inverse, with no sort at all.
 """
 
 from __future__ import annotations
@@ -207,3 +210,47 @@ def segment_pool(x: torch.Tensor, idx: torch.Tensor, rows: int) -> torch.Tensor:
     """(rows, F): the sum of the rows of `x` (M, F) with each index of `idx` (M,), deterministic (fp32 accumulation),
     indices outside [0, rows) dropped; differentiable in `x`."""
     return _SegmentPool.apply(x, idx, rows)
+
+
+def _keep(mask: torch.Tensor | None, out: torch.Tensor, dim: int) -> torch.Tensor:
+    if mask is None:
+        return out
+    shape = [1] * out.dim()
+    shape[dim] = -1
+    return torch.where(mask.view(shape), out, 0.0)
+
+
+class _InjectiveGather(torch.autograd.Function):
+    """`injective_gather`: the forward gathers by `idx`, and the backward gathers the gradient by `inv`. The backward
+    is the same Function with the two maps exchanged, so it is differentiable again."""
+
+    @staticmethod
+    def forward(ctx, x, idx, inv, keep, inv_keep, dim):
+        ctx.save_for_backward(idx, inv, keep, inv_keep)
+        ctx.dim = dim
+        return _keep(keep, x.index_select(dim, idx), dim)
+
+    @staticmethod
+    def backward(ctx, grad):
+        idx, inv, keep, inv_keep = ctx.saved_tensors
+        back = (idx, None) if inv is None else (inv, idx)
+        return injective_gather(grad, *back, inv_keep, keep, ctx.dim), None, None, None, None, None
+
+
+def injective_gather(x: torch.Tensor, idx: torch.Tensor, inv: torch.Tensor | None,
+                     keep: torch.Tensor | None = None, inv_keep: torch.Tensor | None = None,
+                     dim: int = 0) -> torch.Tensor:
+    """`x.index_select(dim, idx)` with the entries where `keep` is False set to exactly zero, for a map that is
+    one-to-one on the kept entries and comes with its inverse. Entry i (kept) reads source j = idx[i], and source j
+    is read by kept entry inv[j] if `inv_keep[j]`, else by none. idx and inv are (n,) and (x.shape[dim],), and keep
+    and inv_keep are bool masks of the same lengths (None: every entry). inv None means idx is an involution, its
+    own inverse; it is passed once because Dynamo cannot trace one tensor given to two inputs of a Function.
+
+    The gradient of a gather scatters each output entry back to its source. Autograd does that with an fp32
+    `index_put_(accumulate=True)`: atomics, and a masked-out entry that reads a dummy source (row 0) still adds its
+    zero there, so the dummies pile contended atomics onto a few addresses. When no two kept entries share a source
+    the scatter is a gather by the inverse map. The backward here is exactly that gather (masked by `inv_keep`):
+    atomic-free, deterministic, and fused by Inductor like any gather. Unlike `gather`, it needs no sort. The caller
+    owns the claim that `inv` inverts `idx` on the kept entries, which is checked only in tests (a wrong inverse
+    gives wrong gradients silently)."""
+    return _InjectiveGather.apply(x, idx, inv, keep, inv_keep, dim)

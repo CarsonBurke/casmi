@@ -6,14 +6,17 @@ attention path (eager, compiled, captured) against the CPU's dense one, forward 
 from __future__ import annotations
 
 import dataclasses
+import re
 
 import numpy as np
 import pytest
 import torch
 
+from casmi.forward.fragset import BLOCK
 from casmi.forward.model import PEAK_NOISE_INIT
+from casmi.omni import query as query_module
 from casmi.omni.contracts import PEAK_POWER, R_DIM, OmniShape, spectrum_index
-from casmi.omni.query import RHO_INIT, Query
+from casmi.omni.query import RHO_INIT, Layout, Query
 from casmi.spectra import MAX_CE_VALUES
 
 needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
@@ -431,3 +434,113 @@ def test_rotary_angles_are_the_float64_phases():
     ref = torch.remainder(mz[None, :, None] * q.freqs[:, None, :], 2 * np.pi)
     d = torch.remainder(got - ref + np.pi, 2 * np.pi) - np.pi
     assert d.abs().max() < 2e-4
+
+
+def toy_layouts():
+    """Batches whose layouts stress Q's gathers: empty slots at a query's start, inside it and at its end (with
+    padding slots, peaks and queries after them), and an all-peak layout: one spectrum whose token and peaks fill
+    whole blocks exactly, with no padding position, padding slot or padding peak."""
+    rng = np.random.default_rng(21)
+    holed = [list(q) for q in random_queries(rng, 5, max_spectra=4, max_peaks=200)]
+    holed[0].insert(0, empty(holed[0][0]))
+    holed[2].insert(1, empty(holed[2][0]))
+    holed[4].append(empty(holed[4][0]))
+    (full,) = random_queries(np.random.default_rng(22), 1, max_spectra=1)
+    k = 2 * BLOCK - 1
+    mz = np.sort(rng.uniform(40, full[0]["pmz"], k))
+    full = [[full[0] | {"mz": mz, "it": rng.random(k) + 1.0, "raw": k}]]
+    return [pack(holed), pack(full, caps=(1, k, 1))]
+
+
+def plain_gather(x, idx, inv, keep=None, inv_keep=None, dim=0):
+    """Q's gathers as autograd's plain indexing (a scatter in the backward): the reference `injective_gather`
+    replaces."""
+    out = x.index_select(dim, idx)
+    if keep is None:
+        return out
+    shape = [1] * out.dim()
+    shape[dim] = -1
+    return torch.where(keep.view(shape), out, 0.0)
+
+
+def test_layout_gathers_are_inverse_pairs():
+    """Each `injective_gather` in Q is one-to-one on its kept entries and the layout's inverse inverts it exactly
+    (as many kept sources as kept entries, each kept entry's source read back by that entry): what makes the backward
+    a gather. Also checked: swap (rotate) is an involution, and the all-peak layout has no padding at all."""
+    for v, shape in toy_layouts():
+        lay = Layout(v, shape, spectrum_index(v, shape))
+        for idx, keep, inv, inv_keep in ((lay.seq_slot, lay.is_tok, lay.tok_pos, None),
+                                          (lay.seq_peak, lay.is_peak, lay.peak_pos, lay.up_valid),
+                                          (lay.key_pos, lay.key_valid, lay.tok_key, lay.tok_key_valid)):
+            keep = torch.ones_like(idx, dtype=torch.bool) if keep is None else keep
+            inv_keep = torch.ones_like(inv, dtype=torch.bool) if inv_keep is None else inv_keep
+            assert int(keep.sum()) == int(inv_keep.sum())
+            entries, sources = torch.arange(len(idx))[keep], torch.arange(len(inv))[inv_keep]
+            assert torch.equal(inv[idx[keep]], entries) and inv_keep[idx[keep]].all()
+            assert torch.equal(idx[inv[inv_keep]], sources) and keep[inv[inv_keep]].all()
+        if shape.uspectra == 1:
+            assert (lay.is_tok | lay.is_peak).all() and lay.up_valid.all()
+            assert shape.uspectra + shape.upeaks == lay.N
+    swap = Query(64, 1, 8, 16, N_ADDUCTS, 4).rot_swap
+    assert torch.equal(swap[swap], torch.arange(len(swap)))
+
+
+def test_injective_gathers_equal_plain_indexing(monkeypatch):
+    """Q with its gathers' backward as gathers by the inverse equals Q with autograd's plain indexing, forward and
+    every parameter's gradient, on the toy layouts (empty slots, padding, all-peak). A peak's head input is now
+    exactly zero on padding peaks rather than a padding position's state, which every head masks."""
+    def outputs(gather, v, shape):
+        monkeypatch.setattr(query_module, "injective_gather", gather)
+        net = perturbed(layers=2).train()
+        o = run(net, v, shape)
+        (o.z.square().sum() + o.du1.sum() + o.du2.sum() + o.dr.square().sum() + o.floor_shift.sum()
+         + o.log_rho.sum() + o.gate.square().sum() + o.state.square().sum()).backward()
+        return o, {n: p.grad for n, p in net.named_parameters()}
+
+    real = query_module.injective_gather
+    for v, shape in toy_layouts():
+        (a, ga), (b, gb) = outputs(real, v, shape), outputs(plain_gather, v, shape)
+        for f, x, y in zip(a._fields, a, b, strict=True):
+            torch.testing.assert_close(x, y, atol=1e-6, rtol=0, msg=f)
+        for n, g in ga.items():
+            torch.testing.assert_close(g, gb[n], atol=1e-6, rtol=1e-6, msg=n)
+
+
+def scatters(net, v, shape) -> list[str]:
+    """The source lines of the scatters (index_put, index_add) in Q's AOT backward graph, traced on the CPU."""
+    from torch._dynamo.backends.common import aot_autograd
+    from torch._functorch.aot_autograd import make_boxed_func
+
+    graphs = {}
+
+    def keep(name):
+        def compiler(gm, _):
+            graphs[name] = gm
+            return make_boxed_func(gm.forward)
+        return compiler
+
+    torch._dynamo.reset()
+    f = torch.compile(net, backend=aot_autograd(fw_compiler=keep("fw"), bw_compiler=keep("bw")), fullgraph=True,
+                      dynamic=False)
+    o = f(v, shape, spectrum_index(v, shape))
+    (o.z.sum() + o.du1.sum() + o.gate.sum() + o.state.sum()).backward()
+    torch._dynamo.reset()
+    lines = []
+    for n in graphs["bw"].graph.nodes:
+        if n.op == "call_function" and re.search(r"index_put|index_add", str(n.target)):
+            code = [x.strip() for x in n.meta.get("stack_trace", "").splitlines() if x.strip().strip("^~ ")]
+            lines.append(code[-1])
+    return lines
+
+
+def test_backward_has_no_scatter_from_the_layout_gathers(monkeypatch):
+    """Q's AOT backward graph holds no scatter from the sequence assembly, rotate or the token and peak reads: what
+    is left is z[qi], a many-to-one read (a query's latent to each of its slots) of a few rows. The plain-indexing
+    reference shows that the check catches the scatters (one per gather: two for the assembly, two per block for
+    rotate plus one for its key tokens, two for the heads)."""
+    v, shape = toy_layouts()[0]
+    layers = 2
+    (left,) = scatters(perturbed(layers=layers).train(), v, shape)
+    assert "z[qi]" in left
+    monkeypatch.setattr(query_module, "injective_gather", plain_gather)
+    assert len(scatters(perturbed(layers=layers).train(), v, shape)) == 1 + 2 + 3 * layers + 2
