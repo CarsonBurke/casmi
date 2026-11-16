@@ -323,7 +323,7 @@ class MolStore:
         read this way is read at random, and from the first call the kernel is told so
         (`casmi.cache.random_access`): its own read-ahead around each page fault, megabytes a fault on these
         files, is several times what the batch needs."""
-        columns = [(self._mapped[name], getattr(self, group)) for group, cols in GROUPS.items() if group is not None for name in cols]
+        columns = self._record_columns()
         if not self._random:
             for column, _ in columns:
                 random_access(column)
@@ -331,6 +331,10 @@ class MolStore:
         mols = np.unique(mols)
         for column, off in columns:
             read_ahead(column, off[mols], off[mols + 1])
+
+    def _record_columns(self) -> list[tuple[np.ndarray, np.ndarray]]:
+        """(map, row offsets) of every column holding variable-length records: what `read_ahead` reads."""
+        return [(self._mapped[name], getattr(self, group)) for group, cols in GROUPS.items() if group is not None for name in cols]
 
     def atoms(self, i: int) -> np.ndarray:
         return self.atom_feat[self.atom_off[i] : self.atom_off[i + 1]]

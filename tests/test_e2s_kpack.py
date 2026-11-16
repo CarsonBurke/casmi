@@ -325,3 +325,36 @@ def test_compiled_graphed_step_equals_eager(packed):
             ref = wrapped(rs.views(buf["buf"].cuda()))["spec_ll"][:n]
         torch.testing.assert_close(out["spec_ll"][:n], ref, rtol=1e-4, atol=1e-4)
         assert out["edge_overflow"].item() == 0 and out["hit_overflow"].item() == 0
+
+
+def test_read_ahead_asks_for_exactly_the_records_and_peaks_and_leaves_them_as_they_are(packed, tmp_path, monkeypatch):
+    """`PackedStore.read_ahead` covers every record column, the pair codes included; `PackedSpectra.read_ahead` every
+    per-peak column of a loaded pack; each its rows' exact entry ranges, the maps advised random. Then for real."""
+    import casmi.e2s.kpack as kpack
+    import casmi.molstore as molstore
+    from casmi.molstore import GROUPS
+
+    store, spectra = packed
+    ps = PackedSpectra.build(spectra, max_peaks=64, features=True)
+    ps.save(tmp_path)
+    ps = PackedSpectra.load(tmp_path)
+    rows, specs = np.array([4, 1, 4, 0]), np.array([7, 2, 2])
+    asked, randoms = {}, []
+    monkeypatch.setattr(store, "_random", False)  # advised on a store's first read-ahead
+    for mod in (kpack, molstore):
+        monkeypatch.setattr(mod, "read_ahead", lambda col, a, b: asked.setdefault(Path(col.filename).stem, (a.tolist(), b.tolist())))
+        monkeypatch.setattr(mod, "random_access", lambda col: randoms.append(Path(col.filename).stem))
+    store.read_ahead(rows)
+    ps.read_ahead(specs)
+    u, s = np.unique(rows), np.unique(specs)
+    want = {name: (off[u].tolist(), off[u + 1].tolist()) for g, names in GROUPS.items() if g is not None
+            for name in names for off in [np.asarray(getattr(store, g))]}
+    want["code"] = (store.code_off[u].tolist(), store.code_off[u + 1].tolist())
+    want |= {k: (ps.off[s].tolist(), ps.off[s + 1].tolist()) for k in ("mz", "w", "feat")}
+    assert asked == want and sorted(randoms) == sorted(want)
+    monkeypatch.undo()
+    before = [np.array(x) for x in (store.code, store.atom_feat, ps.mz, ps.feat)]
+    store.read_ahead(rows)
+    ps.read_ahead(specs)
+    PackedSpectra.build(spectra, max_peaks=64).read_ahead(specs)  # in memory: nothing to ask for
+    assert all((np.array(x) == b).all() for x, b in zip((store.code, store.atom_feat, ps.mz, ps.feat), before, strict=True))

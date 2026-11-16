@@ -687,6 +687,14 @@ class KCollator:
         self.shape, self.g = shape, g
         self.nbytes = self.base.nbytes
 
+    def read_ahead(self, nll: tuple, rank: tuple | None = None) -> None:
+        """Starts reading what collating this step will read into the page cache (`RaggedCollator.read_ahead`)."""
+        n_mol, n_spec, _ = nll_instances(*nll)
+        if rank is None:
+            return self.base.read_ahead(n_mol, n_spec)
+        r_mol, r_spec, *_ = rank_instances(self.g, *rank)
+        self.base.read_ahead(np.r_[n_mol, r_mol], np.r_[n_spec, r_spec])
+
     def __call__(self, nll: tuple, rank: tuple | None = None, out: np.ndarray | None = None) -> dict:
         n_mol, n_spec, _ = nll_instances(*nll)
         if rank is None:
@@ -726,21 +734,44 @@ class KCollator:
 class StepBatches(IterableDataset):
     """Steps [start, stop) collated, round-robin over workers: worker w takes the steps start + w + k * workers,
     which the DataLoader, reading its workers in turn from worker 0, then yields in order. Each step comes with its
-    shape's index: `collates[i]` collates shape i's batches (combined steps: `Plan.comb_bucket`; NLL steps: 0)."""
+    shape's index: `collates[i]` collates shape i's batches (combined steps: `Plan.comb_bucket`; NLL steps: 0).
 
-    def __init__(self, plan: Plan, collates: list[KCollator], start: int, stop: int, with_rank: bool):
+    With `read_ahead` (the default), a worker asks for its next step's records before collating the current one
+    (`KCollator.read_ahead`: exactly the byte ranges it will read, the maps advised random). Without it, a store
+    larger than the page cache is read one blocking page fault at a time, each reading ahead megabytes the step does
+    not use (`casmi.e2s.kio`, which measures both: off is its baseline)."""
+
+    def __init__(self, plan: Plan, collates: list[KCollator], start: int, stop: int, with_rank: bool,
+                 read_ahead: bool = True):
         self.plan, self.collates, self.start, self.stop, self.with_rank = plan, collates, start, stop, with_rank
+        self.read_ahead = read_ahead
+
+    def step(self, s: int) -> tuple[int, tuple]:
+        """Step s's shape index and its batches (its collation's arguments)."""
+        if self.with_rank:
+            return int(self.plan.comb_bucket[s]), (self.plan.nll.batch(s), self.plan.rank.batch(s))
+        return 0, (self.plan.nll.batch(s),)
+
+    def collate(self, s: int, b: int, batches: tuple) -> dict:
+        return self.collates[b](*batches)
+
+    def _next(self, s: int) -> tuple[int, tuple]:
+        b, batches = self.step(s)
+        if self.read_ahead:
+            self.collates[b].read_ahead(*batches)
+        return b, batches
 
     def __iter__(self):
         info = get_worker_info()
-        start = self.start + (info.id if info else 0)
-        stride = info.num_workers if info else 1
-        for s in range(start, self.stop, stride):
-            if self.with_rank:
-                b = int(self.plan.comb_bucket[s])
-                yield s, b, self.collates[b](self.plan.nll.batch(s), self.plan.rank.batch(s))
-            else:
-                yield s, 0, self.collates[0](self.plan.nll.batch(s))
+        steps = range(self.start + (info.id if info else 0), self.stop, info.num_workers if info else 1)
+        if not steps:
+            return
+        nxt = self._next(steps[0])
+        for i, s in enumerate(steps):
+            b, batches = nxt
+            if i + 1 < len(steps):
+                nxt = self._next(steps[i + 1])  # read while this step collates
+            yield s, b, self.collate(s, b, batches)
 
 
 # --------------------------------------------------------------------------------------------------------- model
@@ -1415,15 +1446,39 @@ def read_scalars(summ: dict) -> dict[str, float]:
 
 class Board:
     """The run's TensorBoard writer, rebuilt from its JSONL logs when opened: tb/ always shows exactly what
-    log.jsonl and reads.jsonl hold (a resumed run truncates those to its checkpoint first)."""
+    log.jsonl and reads.jsonl hold (a resumed run truncates those to its checkpoint first). `sync` adds the records
+    appended since (a run whose own code writes no tb/: `tb --follow`)."""
+
+    LOGS = (("log.jsonl", train_scalars), ("reads.jsonl", read_scalars))
 
     def __init__(self, out: Path):
-        shutil.rmtree(out / "tb", ignore_errors=True)
-        self.writer = SummaryWriter(out / "tb")
-        for name, scalars in (("log.jsonl", train_scalars), ("reads.jsonl", read_scalars)):
-            if (out / name).exists():
-                for line in (out / name).read_text().splitlines():
-                    self.add(json.loads(line), scalars, flush=False)
+        self.out, self.writer = out, None
+        self.rebuild()
+
+    def rebuild(self) -> None:
+        if self.writer is not None:
+            self.writer.close()
+        shutil.rmtree(self.out / "tb", ignore_errors=True)
+        self.writer = SummaryWriter(self.out / "tb")
+        self.offsets = dict.fromkeys((name for name, _ in self.LOGS), 0)
+        self.sync()
+
+    def sync(self) -> None:
+        """Adds every complete record appended to the logs since the last sync; rebuilds if a log was truncated (a
+        resume)."""
+        paths = [self.out / name for name, _ in self.LOGS]
+        if any(p.exists() and p.stat().st_size < self.offsets[p.name] for p in paths):
+            return self.rebuild()
+        for name, scalars in self.LOGS:
+            if not (self.out / name).exists():
+                continue
+            with open(self.out / name, "rb") as f:
+                f.seek(self.offsets[name])
+                data = f.read()
+            done = data.rfind(b"\n") + 1  # a record still being written waits for the next sync
+            for line in data[:done].decode().splitlines():
+                self.add(json.loads(line), scalars, flush=False)
+            self.offsets[name] += done
         self.writer.flush()
 
     def add(self, rec: dict, scalars, flush: bool = True) -> None:
@@ -1686,6 +1741,7 @@ def train(cfg: KConfig) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("stage", choices=("prepare", "train", "plan", "tb"))
+    ap.add_argument("--follow", type=float, default=0.0, help="tb: seconds between syncs of a live run (0: once)")
     for f, v in asdict(KConfig()).items():
         if isinstance(v, bool):
             ap.add_argument(f"--{f.replace('_', '-')}", action=argparse.BooleanOptionalAction, default=v)
@@ -1701,7 +1757,13 @@ def main() -> None:
     elif args.stage == "train":
         train(cfg)
     elif args.stage == "tb":  # rebuild a run's tb/ from its JSONL logs (runs from before the writer existed)
-        Board(Path(cfg.run_dir)).close()
+        board = Board(Path(cfg.run_dir))
+        try:
+            while args.follow:  # and keep adding what a live run without its own writer appends (until killed)
+                time.sleep(args.follow)
+                board.sync()
+        finally:
+            board.close()
     else:  # the plan alone (CPU): sizes for the predictions
         groups = Path(cfg.groups)
         g = Groups.load(held_groups(Path(cfg.sel), groups), groups)
