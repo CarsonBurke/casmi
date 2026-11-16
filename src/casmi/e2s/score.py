@@ -54,7 +54,7 @@ import polars as pl
 import torch
 from torch.utils.data import DataLoader
 
-from casmi.cuda_graph import GraphedStep, StaticBatch, compile_static, use_expandable_segments
+from casmi.cuda_graph import GraphedStep, StaticBatch, compiled, use_expandable_segments
 from casmi.e2s.data import (
     COND,
     ROLES,
@@ -157,15 +157,6 @@ def tournament(pairs: np.ndarray, d: np.ndarray, score: np.ndarray) -> tuple[np.
     combined = score.copy()
     combined[rows[np.lexsort((-score[rows], -tour[rows], label[rows]))]] = score[rows[np.lexsort((-score[rows], label[rows]))]]
     return tour, combined
-
-
-def compiled(model: torch.nn.Module, variants: int, mode: str = "default"):
-    """`compile_static(model)` with room for `variants` specialisations of its forward (one per batch shape and
-    gradient mode). Past Dynamo's recompile limit a call would otherwise run uncompiled without a word; here
-    that is an error."""
-    torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, variants)
-    torch._dynamo.config.fail_on_recompile_limit_hit = True
-    return compile_static(model, mode)
 
 
 class SharedPool:

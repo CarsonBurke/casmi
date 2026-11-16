@@ -6,13 +6,17 @@ is replayed. A step costs one copy and one launch and never synchronises with th
 the graph through device tensors (e.g. optimisers' learning rates).
 
 The first calls run eagerly on a side stream (compilation, optimiser state, cuBLAS workspaces); these
-are real calls. Then the next call is captured and replayed.
+are real calls. Then the next call is captured and replayed. Graphs of several shapes share one pool
+(`torch.cuda.graph_pool_handle`; they never replay concurrently), so the pool holds the largest graph's
+working set, not their sum; `prewarm` runs every graph's warm-up before any captures, so no eager call's
+activations ever sit beside a captured pool.
 """
 
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Iterable
 from typing import Protocol
 
 import torch
@@ -101,6 +105,17 @@ def compile_static(model: torch.nn.Module, mode: str = "default", *, fullgraph: 
         compile_options['backend'] = observed_inductor
     compiled = torch.compile(tensor_forward, **compile_options)
     return _GuardedStaticForward(compiled, validate)
+
+
+
+def compiled(model: torch.nn.Module, variants: int, mode: str = "default"):
+    """`compile_static(model)` with room for `variants` specialisations of its forward (one per batch shape and
+    gradient mode, counted over every instance of the model's class the process compiles: Dynamo's limit is per code
+    object). Past Dynamo's recompile limit a call would otherwise run uncompiled without a word; here that is an
+    error."""
+    torch._dynamo.config.recompile_limit = max(torch._dynamo.config.recompile_limit, variants)
+    torch._dynamo.config.fail_on_recompile_limit_hit = True
+    return compile_static(model, mode)
 
 
 def capture(fn, pool=None) -> torch.cuda.CUDAGraph:
@@ -193,6 +208,26 @@ class GraphedStep:
     def graph_pool(self):
         """Memory pool of the captured graph, for sharing with another graph that never runs concurrently."""
         return None if self.graph is None else self.graph.pool()
+
+
+def prewarm(calls: Iterable[tuple[GraphedStep, torch.Tensor]]) -> list[float]:
+    """Every graph's warm-up calls (`GraphedStep.warmup`, each on its batch buffer), all before any of them
+    captures, the allocator's cache emptied after each graph's (each warms on its own side stream, whose
+    cached blocks no other stream reuses). Called before the first capture into a shared pool, no eager call
+    then runs beside a captured pool: the pool peaks at its largest graph, not at a graph plus another's
+    warm-up. Each graph's next call captures. The calls are real (a step steps): a caller that must not
+    advance undoes them. Returns each graph's seconds (its compile, when its first call compiles)."""
+    seconds = []
+    for g, buf in calls:
+        if g.graph is not None:
+            raise RuntimeError("prewarm after a capture: its warm-up would run beside the captured pool")
+        t = time.perf_counter()
+        while g.calls < g.warmup:
+            g(buf)
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+        seconds.append(time.perf_counter() - t)
+    return seconds
 
 
 class GraphedForward(GraphedStep):
