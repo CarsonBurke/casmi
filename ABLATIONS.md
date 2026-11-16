@@ -11027,3 +11027,17 @@ measured on the evaluation cells with serving's own seeds (job 19722 for v6's ge
 SERVE_SEEDS. v7 rows sealed (job 19935, `parts_v7/sealed/`): 78.90M rows, 34.04M decoy rows, made .872, short 0,
 claimed twice 0; 2.20 worker CPU-h (pred 1.75), 1,342 s. Serving at v7 lists (72 seeds) .0108 CPU-s/query vs .0078
 (24 seeds).
+
+## 2026-11-15: omni R, a check of its candidate-only part (proposed; nothing run)
+
+R (`casmi.omni.readout`) scores a (query, candidate) cell from the candidate's (row, peak) edges. Under the
+donor-centred objective (`casmi.omni.objective`) any part of R that depends on the candidate alone cancels in both
+matching directions, so it gets no gradient. It is not constrained to 0, though, and it enters the raw score that
+inference ranks. It starts at 0 (zero-initialised output) and moves only through parameters it shares with the
+query-dependent part; weight decay bounds it.
+- Check, on the +R ladder arm's evaluation cells: R's variance over queries with the candidate fixed, against its
+  variance over candidates with the query fixed; and the rank change when R is replaced by R minus its per-candidate
+  mean over queries.
+- Prediction: the per-candidate mean is under 10 % of R's variance over candidates, and the rank change is under .005
+  MRR. If it is larger, R has a structure-only term the objective cannot see (C1), and inference should rank on the
+  centred R.

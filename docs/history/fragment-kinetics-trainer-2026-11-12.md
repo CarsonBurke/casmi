@@ -681,8 +681,47 @@ No run trains on fwd-v2's outputs.
      - in the full arm, a donor RR gain over mle above .05 at two consecutive reads.
    - **Runs:** a run directory is opened fresh. A checkpoint at each read (live weights, optimisers, EMA and state)
      makes a run resumable, and a crash still writes its status. Before queueing, an end-to-end GPU test runs
-     prepare, mle, a killed-and-resumed mle and full on a toy fixture (`tests/test_e2s_ktrain.py`).
+     prepare, mle, a killed-and-resumed mle and full on a toy fixture (`tests/test_e2s_ktrain.py`). It
+     runs with deterministic kernels, and the resumed run's reads must equal the uninterrupted run's bitwise.
    - **Not in step 2:** the M2 tautomer read and the pool/cls labels.
+   - **Shapes and cost (make-fast, 2026-11-13; `train_predictions.txt`, "MAKE-FAST"):**
+     - Combined steps take one of 3 static shapes, cut by fragment-chunk need (`bucket_caps`, an exact DP). The
+       graphed step averages ~62 ms, down from 86.4 ms at one shape.
+     - Reads take one of `read_shapes` (3) shapes, cut the same way. S1's own instances form a read set of their
+       own, packed and bucketed independently, so the fp32 read covers only them. Read outputs stay on the device,
+       with one host copy per pass.
+     - Fragment states: a slot's cut feature depends only on the cut bond and which endpoint is inside, so it is
+       computed once per directed bond (a directed bond is cut in ~36 slots), not per slot. frag_mlp's first layer
+       is applied blockwise by what each block varies with (per slot, per directed bond, per formula row, per
+       molecule) and summed per slot. The same function of the same parameters. Gathers whose backward would be
+       contended atomics use `casmi.kernels.gather`: a deterministic, load-balanced fp32 segmented sum.
+     - Fused kernels (`casmi.kernels`, deterministic, no float atomics, each with a CPU path):
+       - fragment pooling from the bit masks (`frag_pool`), written packed as frag_mlp's first layer reads it;
+       - matching with the mixture likelihood (`match_lik`), for training and reads. Its compact matcher was
+         rewritten (~2.8x), with bit-identical edges;
+       - for reads only, the pair head with its row log-sum-exp (`pair_lse`): FiLM, both linears, LayerNorm and
+         the cap in registers, no per-pair intermediates. It relies on `expand` emitting each instance's pairs in
+         formula-row order (`pair_row` nondecreasing). Training keeps the autograd path: a fused backward lost to
+         cuBLAS.
+     - Tiered reads: S1's bf16 read (alpha, the NLL guard, both kill lines) runs at every read. S2, memo, the probes
+       and the fp32 agreement are diagnostics that gate nothing, and they run at the multiples of
+       `full_read_every * read_every`, the boundary and the last step: 5 of 12 reads (`KConfig.full_reads`). The
+       full arm requires the mle arm's S2 read at each of its own full reads.
+     - The cut-count block of frag_mlp's first layer is a lookup (`gather`), not a one-hot GEMM. Inductor had folded
+       the running sum into that GEMM as a full-size addmm bias: a ~1 GB copy plus a K=4 SIMT GEMM per large batch.
+     - NorMuon's update compiles one graph per stack shape. A dynamic-shape graph's kernels are tuned at the sizes
+       that first compiled it, and Inductor's on-disk cache passed a toy model's tuning to the trainer: 6.5 against
+       1.5 ms per optimiser step.
+     - Measured (`train_predictions.txt`, "MAKE-FAST", rounds 2-4):
+       - graphed NLL step 33.0 -> 23.4 ms;
+       - combined buckets 57.4 / 64.3 / 91.9 -> 40.1 / 43.3 / 56.7 ms;
+       - read batches (bf16, graphed, by read shape) 19.4 / 25.4 / 32.1 -> 6.4 / 7.9 / 9.8 ms;
+       - the read sample's GPU time per pass is ~4.3 s bf16 (13.7 s before) and ~8.7 s fp32 (20.3 s before).
+       The read loader alone takes ~3.1 s per pass uncontended, so reads stay GPU-bound when the host is free.
+     - Estimate: ~1,320 GPU-s over both arms plus compiles (~5,000 at the start of make-fast): training ~1,030,
+       reads ~290.
+     - The step is not at an algorithmic floor. Its profile is flat; the largest terms are the per-slot frag_mlp
+       GEMMs and their epilogues, the pooling, and the backward's segmented sums.
 3. **GPU, rung 2:** kinetics heads on the rung-1 trunk. Read: NLL vs rung 1, rank, cost per row.
 4. **GPU, rung 3:** scale per the cascade budget. Same reads.
 
