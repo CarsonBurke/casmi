@@ -4,7 +4,7 @@ planned against while anyone keeps landing CPU-tested changes in the live tree.
     snap_submit.py NAME LIMIT [--snapshot HASH] [mlq submit options ...] -- COMMAND ...
     snap_submit.py --prune
 
-The code (`FROZEN`: src, tests, scripts, configs, pyproject.toml; caches excluded) is copied to .snap/<hash>/ in
+The code (`FROZEN`: src, tests, scripts, configs, pyproject.toml, as git lists them) is copied to .snap/<hash>/ in
 the worktree (gitignored). <hash> is the first 12 hex digits of a SHA-256 over the code's relative paths and
 bytes, so an unchanged tree reuses its snapshot. The snapshot also holds `data` and `runs` as links to this
 worktree's targets. Modules find them as ROOT / "data" from their own file (ROOT = parents[N]), relative data/ and
@@ -14,10 +14,20 @@ make no cycle for anything that walks data/. The job runs with --cwd the snapsho
 A comparison chain (A against B, a sweep) passes one `--snapshot HASH` to every member: the first submit prints
 it. As `scripts/e2s/submit.sh`: priority 2 unless given, output teed to .snap/logs/NAME.log, wall time and peak
 RSS to .snap/rss.jsonl, torch.compile's pool at 2 workers. Every submit is recorded in .snap/jobs.jsonl (job,
-hash, time), and prunes first: a snapshot older than `KEEP` that no queued, held or running job of the record
-uses is deleted. A first compile in a new snapshot misses inductor's cache (keyed by source path), so expect the
-first step's compile to be cold. Run from inside a snapshot (its own scripts/omni/snap_submit.py), this script
-still freezes and records against the worktree that holds the snapshot (`TREE`)."""
+hash, time and the snapshot's `provenance`), and prunes first: a snapshot older than `KEEP` that no queued, held
+or running job of the record uses is deleted. Inductor's caches key on graph content, not source path, so a first
+compile in a new snapshot misses only for graphs whose content changed (job 20787: the same bytes at another path
+hit every fx and aot entry, with prewarm unchanged). Run from inside a snapshot (its own
+scripts/omni/snap_submit.py), this script still freezes and records against the worktree that holds the snapshot
+(`TREE`).
+
+Provenance traces each result to a commit plus an exact patch. A snapshot is stamped when it is built: the
+worktree's HEAD and a dirty flag go to WORKTREE.json, and a dirty tree also records the sha256 of its patch and
+its untracked files. The patch itself is saved as WORKTREE.diff, a binary `git diff` from HEAD to the whole
+working tree, untracked files included, so `git apply` on a checkout of HEAD rebuilds it. The stamp belongs to the
+snapshot and not to the submit. A reuse (an unchanged tree, or `--snapshot HASH`) records the build's stamp,
+because the live tree's HEAD and patch may have moved since (a checkpoint commit leaves the code and so the hash
+alone). A build retries if the tree's HEAD or patch changed while it was copied."""
 
 from __future__ import annotations
 
@@ -35,7 +45,6 @@ _HOME = Path(__file__).resolve().parents[2]  # the worktree, or a snapshot of it
 TREE = _HOME.parents[1] if _HOME.parent.name == ".snap" else _HOME
 FROZEN = ("src", "tests", "scripts", "configs", "pyproject.toml")
 LINKS = ("data", "runs")
-SKIP = {"__pycache__", ".pytest_cache", ".ruff_cache"}
 SNAP = TREE / ".snap"
 KEEP = 24 * 3600  # seconds a snapshot no live job uses is kept
 LIVE = {"queued", "held", "running"}
@@ -43,47 +52,79 @@ PYTHON = "/home/marvin/Documents/repositories/casmi/.venv/bin/python"
 
 
 def files() -> list[Path]:
-    """The code's files, relative to the worktree, in a fixed order."""
-    out = []
-    for name in FROZEN:
-        top = TREE / name
-        if top.is_file():
-            out.append(Path(name))
-            continue
-        for dirpath, dirnames, filenames in os.walk(top):
-            dirnames[:] = sorted(d for d in dirnames if d not in SKIP)
-            out += [Path(dirpath, f).relative_to(TREE) for f in sorted(filenames) if not f.endswith(".pyc")]
-    return out
+    """The code's files as git sees them (tracked or untracked, never ignored, so caches stay out), relative to the
+    worktree, in a fixed order. Freezing exactly git's view is what lets HEAD plus WORKTREE.diff rebuild a
+    snapshot."""
+    listed = git("ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", *FROZEN).decode().split("\0")
+    return sorted({Path(f) for f in listed if f and (TREE / f).is_file()})
 
 
-def content_hash(paths: list[Path]) -> str:
+def content_hash(paths: list[Path], base: Path) -> str:
     h = hashlib.sha256()
     for p in paths:
-        h.update(str(p).encode() + b"\0" + (TREE / p).read_bytes() + b"\0")
+        h.update(str(p).encode() + b"\0" + (base / p).read_bytes() + b"\0")
     return h.hexdigest()[:12]
 
 
-def snapshot() -> Path:
-    """This tree's snapshot, made if absent (built aside and renamed in, so concurrent submits never see half of
-    one)."""
-    paths = files()
-    dst = SNAP / content_hash(paths)
-    if dst.exists():
-        os.utime(dst)  # in use again: its age (`prune`) counts from now
+def git(*args: str, env: dict | None = None) -> bytes:
+    return subprocess.run(["git", "-C", str(TREE), *args], capture_output=True, check=True,
+                          env=None if env is None else os.environ | env).stdout
+
+
+def provenance() -> tuple[dict, bytes]:
+    """The worktree's HEAD, dirty flag and, if dirty, its patch from HEAD (with its sha256 and untracked files).
+    The patch is staged into a throwaway index, so untracked files enter it as additions (as .gitignore allows)
+    and the worktree's own index is untouched."""
+    head = git("rev-parse", "HEAD").decode().strip()
+    with tempfile.TemporaryDirectory() as d:
+        index = {"GIT_INDEX_FILE": str(Path(d) / "index")}
+        git("read-tree", "HEAD", env=index)
+        git("add", "-A", env=index)
+        patch = git("diff", "--cached", "--binary", "HEAD", env=index)
+    record = {"head": head, "dirty": bool(patch)}
+    if patch:
+        untracked = git("ls-files", "--others", "--exclude-standard", "-z").decode().split("\0")
+        record |= {"diff_sha256": hashlib.sha256(patch).hexdigest(), "untracked": sorted(filter(None, untracked))}
+    return record, patch
+
+
+def snapshot(tries: int = 3) -> Path:
+    """This tree's snapshot, made and stamped if absent (built aside and renamed in, so concurrent submits never
+    see half of one). The name hashes the copy, not the tree, so it always names what the snapshot holds. The stamp
+    is taken on both sides of the copy and must agree, so the patch describes the copied code."""
+    for _ in range(tries):
+        paths = files()
+        dst = SNAP / content_hash(paths, TREE)
+        if dst.exists():
+            os.utime(dst)  # in use again: its age (`prune`) counts from now
+            return dst
+        SNAP.mkdir(parents=True, exist_ok=True)
+        tmp = Path(tempfile.mkdtemp(dir=SNAP, prefix=".build-"))
+        tmp.chmod(0o755)
+        record, patch = provenance()
+        for p in paths:
+            (tmp / p).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(TREE / p, tmp / p)
+        dst = SNAP / content_hash(paths, tmp)
+        if provenance() != (record, patch):  # the tree moved under the copy
+            shutil.rmtree(tmp)
+            continue
+        for name in LINKS:
+            (tmp / name).symlink_to((TREE / name).resolve())
+        (tmp / "WORKTREE.json").write_text(json.dumps(record, indent=1) + "\n")
+        if patch:
+            (tmp / "WORKTREE.diff").write_bytes(patch)
+        try:
+            tmp.rename(dst)
+        except OSError:  # another submit made the same snapshot first
+            shutil.rmtree(tmp)
         return dst
-    SNAP.mkdir(parents=True, exist_ok=True)
-    tmp = Path(tempfile.mkdtemp(dir=SNAP, prefix=".build-"))
-    tmp.chmod(0o755)
-    for p in paths:
-        (tmp / p).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(TREE / p, tmp / p)
-    for name in LINKS:
-        (tmp / name).symlink_to((TREE / name).resolve())
-    try:
-        tmp.rename(dst)
-    except OSError:  # another submit made the same snapshot first
-        shutil.rmtree(tmp)
-    return dst
+    raise SystemExit(f"the tree kept changing during {tries} snapshot attempts")
+
+
+def stamp(snap: Path) -> dict:
+    """The provenance a snapshot was built with (`snapshot`)."""
+    return json.loads((snap / "WORKTREE.json").read_text())
 
 
 def state(job: int) -> str | None:
@@ -121,6 +162,7 @@ def submit(argv: list[str]) -> None:
         os.utime(snap)
     else:
         snap = snapshot()
+    record = stamp(snap)
     if "--priority" not in opts:
         opts += ["--priority", "2"]
     logs = SNAP / "logs"
@@ -136,8 +178,9 @@ def submit(argv: list[str]) -> None:
                          capture_output=True, text=True, check=True)
     job = json.loads(out.stdout)["id"]
     with open(SNAP / "jobs.jsonl", "a") as f:
-        f.write(json.dumps({"job": job, "hash": snap.name, "name": name, "time": time.time()}) + "\n")
-    print(json.dumps({"job": job, "snapshot": snap.name, "cwd": str(snap), "log": str(logs / f"{name}.log")}))
+        f.write(json.dumps({"job": job, "hash": snap.name, "name": name, "time": time.time(), **record}) + "\n")
+    print(json.dumps({"job": job, "snapshot": snap.name, "cwd": str(snap), "log": str(logs / f"{name}.log"),
+                      "head": record["head"], "dirty": record["dirty"]}))
 
 
 if __name__ == "__main__":
