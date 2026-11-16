@@ -111,6 +111,16 @@ is a function of m/z and F); whether it helps is an arm (m/z-only tokens), not a
   evidence on the prior rows against formula-only prior rows.
 - **Formula:** v0 reads under the true formula. The system read uses W1's top formula and counts C3 truths whose
   formula no database row has (published formula-known inflation is 10-25% relative).
+- **Scorer (added before any run):** the writer's likelihood of each row of W1's same-formula shortlist groups
+  (`casmi.aligned.score`, 825,277 rows of 2,215 queries; scores in `casmi.omni.evaluate report`'s layout, so the
+  same code reads it and `fwd_readout`): summed over a candidate's spellings with spectra (`writer`), its canonical
+  spelling with spectra and under the formula alone, and their difference (`writer_pmi`, what the spectra add). This
+  separates the writer's learned structure prior from its use of the spectrum on the cells where the earlier
+  aggregate reading got that wrong. 84k of the table's 768,605 distinct candidates are prior rows, and the truths
+  never are, so the raw likelihood carries a small bias against truths that `writer_pmi` does not.
+- **Spelling (fixed before any run):** prior rows are canonical spellings; measured molecules were spelled randomly,
+  so a formula-only and a with-spectra likelihood of one target differed by spelling style. Each molecule's first
+  spelling is now canonical, drawn half the time in training and teacher-forced in every read.
 - **System read (after reach):** samples added to the pool and priced by a stated rule, MRR@25 on C3 cells against
   W1. The rule: a generated structure's score is the writer's log probability plus a per-source offset fitted on S1
   (never on the evaluation queries), entering W1's list by that score.
@@ -127,6 +137,12 @@ is a function of m/z and F); whether it helps is an arm (m/z-only tokens), not a
   nats per structure on non-e180 queries; under 2 means the decoder is not using the peaks.
 - e180 whole-cell reach@128: .40-.70. Reach grows with k: @1000 about 1.6x @128 (1,024 samples bound it).
 - Synthesised evidence on prior rows (arm): +.03 to +.08 reach@128 on np/pub, most in the low-neighbour band.
+- Scorer on W1's same-formula groups (RR@25, against `fwd_readout` .768 e180, .29 np C3, .37 pub C3, .33 pub C2, .28
+  np C2): `writer` .45-.65 on e180 (below the forward model: 53M parameters, one pass, no fragment grounding),
+  .15-.30 on np/pub C2/C3; `writer_pmi` within .05 of `writer` on e180 and below it on np/pub (where the learned
+  prior should carry part of the ranking). `writer` above `fwd_readout` on any np/pub cell would be a surprise worth
+  a system read at once. `writer_pmi` under .10 on np/pub means the spectra barely order same-formula candidates
+  there, whatever `evidence` says.
 - m/z-only arm: within .02 of annotated on e180, .03-.06 below on np/pub (annotation matters more where formulas are
   large and training molecules few). No difference anywhere means the annotation is redundant with m/z and F.
 - Compute, v0: ~53M parameters, 30k steps of ~21k target tokens (7.7M query rows, 11.5M prior rows), predicted
