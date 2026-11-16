@@ -13,7 +13,17 @@ import pytest
 import torch
 from test_forward import _shape, setup  # noqa: F401  (module fixture)
 
-from casmi.e2s.gpumatch import MATCHED, RaggedModel, count_edges, expand, match
+from casmi.e2s.gpumatch import (
+    MATCHED,
+    EdgeCount,
+    RaggedModel,
+    _search,
+    _windows,
+    count_edges,
+    expand,
+    match,
+    peak_edges,
+)
 from casmi.e2s.kpack import (
     COSTS,
     Costs,
@@ -31,7 +41,7 @@ from casmi.e2s.kpack import (
     runs,
     within,
 )
-from casmi.forward.data import BatchOverflow, BatchShape, Collator, MoleculeSource
+from casmi.forward.data import MATCH_ABS, MATCH_PPM, BatchOverflow, BatchShape, Collator, MoleculeSource
 from casmi.forward.model import ForwardConfig, ForwardModel
 from casmi.molstore import MolStore
 
@@ -131,13 +141,17 @@ def test_pack_store_chunks_and_sources_agree(setup, tmp_path):  # noqa: F811
 
 
 def test_expand_equals_collator(packed):
-    """Without repeated molecules the device layout is `Collator`'s, field for field."""
+    """Without repeated molecules the device layout is `Collator`'s, field for field, but for the order of an
+    instance's pairs: the same (row, fragment) pairs, sorted by row, so `pair_row` is nondecreasing."""
     for items in batches(packed):
         bs, _, a, n, new, b, _ = collate_both(packed, items)
         assert n == new["n_spectra"]
         for name in bs.fields():
-            if name not in MATCHED:
+            if name not in (*MATCHED, "pair_row", "pair_frag"):
                 torch.testing.assert_close(b[name], a[name], rtol=0, atol=0, equal_nan=True, msg=name)
+        assert (b["pair_row"].diff() >= 0).all()
+        pairs = lambda v: sorted(zip(v["pair_row"].tolist(), v["pair_frag"].tolist(), strict=True))  # noqa: E731
+        assert pairs(b) == pairs(a)
 
 
 def edge_set(v):
@@ -162,11 +176,67 @@ def test_device_matching_equals_collator(packed):
 def test_count_edges_per_instance(packed):
     for items in batches(packed):
         _, rs, a, n, new, _, _ = collate_both(packed, items)
-        counts, widest = count_edges(rs.views(new["buf"]), rs)
+        counts, widest, trimmed = count_edges(rs.views(new["buf"]), rs)
         real = a["e_peak"] != a["peak_spec"].shape[0] - 1
         ref = torch.bincount(a["peak_spec"][a["e_peak"][real].long()].long(), minlength=rs.spectra)
         torch.testing.assert_close(counts, ref, rtol=0, atol=0)
-        assert 0 < widest.item() <= 16
+        assert 0 < widest.item() <= 16 and trimmed.item() == 0
+
+
+def test_peak_edges_is_exact_inside_the_search_widening(packed):
+    """Peaks moved to just outside a row's exact window, within `_search`'s 1e-6 Da widening of it (half below, half
+    above): the prefix count less its trimmed ends is `match`'s count at an unbounded window cap, peak by peak."""
+    for items in batches(packed):
+        _, rs, *_, new, _, _ = collate_both(packed, items)
+        b, x = expand(rs.views(new["buf"]), rs)
+        bx = b | x
+        valid, at, *_ = _search(bx, MATCH_PPM, MATCH_ABS)
+        m = at(torch.arange(len(valid))[:, None], torch.arange(valid.shape[1])[None, :])
+        rs_row, ps = bx["row_spec"].long(), bx["peak_spec"].long()
+        mz = bx["peak_mz"].clone()
+        moved = 0
+        for q in range(len(mz)):
+            cand = m[(rs_row == ps[q])[:, None] & valid]
+            if not len(cand):
+                continue
+            t = cand[torch.argmin((cand - mz[q]).abs())]
+            sign = 1.0 if q % 2 else -1.0  # the row sits above the window, or below it
+            w = max(MATCH_PPM * 1e-6 * float(t), MATCH_ABS)
+            for _ in range(3):  # w depends on the peak's m/z
+                mz[q] = t + sign * (w + 4e-7)
+                w = max(MATCH_PPM * 1e-6 * float(mz[q]), MATCH_ABS)
+            moved += 1
+        assert moved > 0
+        bx = bx | {"peak_mz": mz}
+        per_peak, widest, trimmed = peak_edges(bx)
+        hits = int(_windows(bx, 1, MATCH_PPM, MATCH_ABS)[5].max())
+        *_, ok, count, real = _windows(bx, hits, MATCH_PPM, MATCH_ABS)
+        torch.testing.assert_close(per_peak, ok.sum((1, 2)), rtol=0, atol=0)
+        assert trimmed.item() == 0 and widest.item() == (count * real[:, None]).max().item()
+        valid, _, lo, hi, *_ = _search(bx, MATCH_PPM, MATCH_ABS)
+        prefix = torch.nn.functional.pad(torch.cumsum(valid.T.long(), 1), (1, 0))
+        widened = ((prefix.gather(1, hi) - prefix.gather(1, lo)) * real).sum()
+        assert widened.item() > per_peak.sum().item()  # the moved rows were in the widening, and trimmed
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_graphed_edge_count_equals_eager(packed):
+    """`EdgeCount` (compiled, one CUDA graph) gives `count_edges`' eager counts on different batches through one
+    graph, and accumulates the widest window."""
+    store, spectra = packed
+    ps = PackedSpectra.build(spectra, max_peaks=64, power=0.5)
+    _, rs, *_ = collate_both(packed, batches(packed)[2])
+    counter = EdgeCount(rs, torch.device("cuda"))
+    collate = RaggedCollator(store, ps, rs)
+    widest = 0
+    for items in (batches(packed)[2], [(1, [3, 5]), (4, [6]), (1, [0])], batches(packed)[2], [(5, [0, 1])]):
+        buf = collate(*instances(items))["buf"]
+        got = counter(buf.cuda()).clone()
+        ref, w, trimmed = count_edges(rs.views(buf.cuda()), rs)
+        torch.testing.assert_close(got, ref, rtol=0, atol=0)
+        assert trimmed.item() == 0
+        widest = max(widest, w.item())
+    assert counter.graph is not None and counter.widest_max.item() == widest and counter.trimmed_total.item() == 0
 
 
 def test_edge_overflow_is_counted(packed):
