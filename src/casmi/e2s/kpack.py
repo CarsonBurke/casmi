@@ -11,8 +11,8 @@ like a `MolStore`, so `casmi.forward.data.Collator` runs on it unchanged (the re
 
 A batch is a list of instances, (molecule, spectrum) pairs to score. `RaggedCollator` ships each distinct
 molecule and each distinct spectrum of the batch once, in compact arrays (`RaggedShape`), plus the instance
-table and the token-row and fragment-slot placement of each molecule; its bulk work is one slice copy per run
-of adjacent records. Everything shaped by instances (item rows, pairs, peaks, edges) and the padded layout a
+table and the token-row and fragment-slot placement of each molecule; its bulk work is one compiled memcpy per
+run of adjacent records. Everything shaped by instances (item rows, pairs, peaks, edges) and the padded layout a
 forward model reads (`casmi.forward.data.BatchShape`) are built on the device, inside the compiled step
 (`casmi.e2s.gpumatch.expand`). `pack_instances` packs instances into batches under every capacity, edges
 included (counted once per instance: `casmi.e2s.gpumatch.count_edges`), so a batch never overflows.
@@ -27,8 +27,11 @@ from pathlib import Path
 import numpy as np
 import torch
 from numba import njit
+from numba.core import cgutils, types
+from numba.extending import intrinsic
 
 from casmi.batchbuf import layout, views
+from casmi.cache import random_access, read_ahead
 from casmi.chem import ELEMENTS
 from casmi.forward.data import (
     MATCH_ABS,
@@ -79,6 +82,45 @@ def copy_runs(dst: np.ndarray, src: np.ndarray, rs: list[tuple[int, int]]) -> in
         dst[pos : pos + b - a] = src[a:b]
         pos += b - a
     return pos
+
+
+@intrinsic
+def _copy_nonoverlapping(typingctx, dst, src, dst0, src0, n):
+    """A contiguous copy lowered to memcpy: columns and batch buffers never overlap.
+
+    Numba slice assignment allows aliasing and can allocate a temporary per slice; scalar loops over narrow
+    integer columns can miss vectorisation. This gives each run the same libc copy as numpy without Python.
+    """
+    if dst.ndim != 1 or src.ndim != 1 or dst.layout != "C" or src.layout != "C" or dst.dtype != src.dtype:
+        raise TypeError("copy needs flat contiguous arrays of the same dtype")
+
+    def codegen(context, builder, sig, args):
+        dest = context.make_array(sig.args[0])(context, builder, args[0])
+        source = context.make_array(sig.args[1])(context, builder, args[1])
+        cgutils.raw_memcpy(builder, builder.gep(dest.data, [args[2]]), builder.gep(source.data, [args[3]]),
+                           args[4], dest.itemsize)
+        return context.get_dummy_value()
+
+    return types.void(dst, src, dst0, src0, n), codegen
+
+
+@njit(cache=True, nogil=True)
+def _copy_rows(dst, src, offsets, rows, width):
+    """Copy CSR rows into a flat column without Python slices or an expanded gather index.
+
+    Adjacent source rows become one run, including empty rows. `width` is the number of scalars per CSR
+    entry; source and destination have the same dtype (mask columns use a uint64 destination view).
+    """
+    pos, i = 0, 0
+    while i < len(rows):
+        a, b = offsets[rows[i]], offsets[rows[i] + 1]
+        i += 1
+        while i < len(rows) and offsets[rows[i]] == b:
+            b = offsets[rows[i] + 1]
+            i += 1
+        n = (b - a) * width
+        _copy_nonoverlapping(dst, src, pos, a * width, n)
+        pos += n
 
 
 def first_unique(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -204,13 +246,18 @@ def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192) -
 
 
 class PackedStore(MolStore):
-    """A `pack_store` directory: a `MolStore` whose formulas are sorted by mass, plus `code` / `code_off`."""
+    """A `pack_store` directory: a `MolStore` whose formulas are sorted by mass, plus `code` / `code_off` (which
+    `read_ahead` reads too)."""
 
     def __init__(self, path: Path):
         super().__init__(path)
         assert json.loads((Path(path) / "packed.json").read_text())["formulas_sorted_by_mass"]
-        self.code = np.asarray(np.load(Path(path) / "code.npy", mmap_mode="r"))
+        self._mapped["code"] = np.load(Path(path) / "code.npy", mmap_mode="r")
+        self.code = np.asarray(self._mapped["code"])
         self.code_off = np.load(Path(path) / f"{CODE_GROUP}.npy")
+
+    def _record_columns(self) -> list[tuple[np.ndarray, np.ndarray]]:
+        return [*super()._record_columns(), (self._mapped["code"], self.code_off)]
 
 
 @dataclass
@@ -271,6 +318,16 @@ class PackedSpectra:
                    ce=np.asarray(spectra.ce, np.float32), precursor_mz=np.asarray(spectra.precursor_mz, np.float64),
                    charge=np.asarray(ad.charge, np.int64)[a], carrier_mass=np.asarray(ad.carrier_mass, np.float64)[a],
                    carrier_h=carrier_h[a], kept=keep)
+
+    def read_ahead(self, ids: np.ndarray) -> None:
+        """Starts reading these spectra's peaks (every per-peak column) into the page cache, the maps advised random
+        (`MolStore.read_ahead`, the same contract; the advice is idempotent, so given on every call). Nothing for a
+        pack built in memory."""
+        ids = np.unique(np.asarray(ids, np.int64))
+        for column in (self.mz, self.w, self.feat):
+            if column is not None:
+                random_access(column)
+                read_ahead(column, self.off[ids], self.off[ids + 1])
 
     def check(self, ids: np.ndarray) -> None:
         """Raises unless every spectrum of `ids` was kept: one left out would collate as a spectrum without peaks."""
@@ -557,12 +614,37 @@ class RaggedCollator:
             raise ValueError("the shape carries peak features; build PackedSpectra with features=True")
         self.store, self.spectra, self.shape = store, spectra, shape
         self.layout, self.nbytes = shape.layout()
+        self._fields = [(k, d, s, o, o + int(np.prod(s)) * d.itemsize) for k, (d, s, o) in self.layout.items()]
+        # Keep ndarray views of the existing maps, not memmap subclasses (whose slicing runs Python hooks).
+        # Only selected rows are copied; these are views, not a second store or an expanded gather index.
+        self._columns = []
+        for group, names in GROUPS.items():
+            if group is not None:
+                offsets = np.asarray(getattr(store, group))
+                for name in names:
+                    src = np.asarray(getattr(store, name))
+                    self._columns.append((name, src.reshape(-1), offsets, int(np.prod(src.shape[1:]))))
+        self._columns.append(("code", np.asarray(store.code).reshape(-1), np.asarray(store.code_off), 1))
+        self._peaks = [("p_mz", np.asarray(spectra.mz), 1), ("p_w", np.asarray(spectra.w), 1)]
+        if shape.peak_feats:
+            self._peaks.append(("p_feat", np.asarray(spectra.feat).reshape(-1), shape.peak_feats))
+
+    def read_ahead(self, i_mol: np.ndarray, i_spec: np.ndarray) -> None:
+        """Starts reading what collating these instances will read (their molecules' records, their spectra's
+        peaks) into the page cache, without waiting (`PackedStore.read_ahead`, `PackedSpectra.read_ahead`): call it
+        for the next batch while collating this one."""
+        self.store.read_ahead(i_mol)
+        self.spectra.read_ahead(i_spec)
+
+    def views(self, buf: np.ndarray) -> dict[str, np.ndarray]:
+        """Views of a host batch using this collator's cached layout; no per-batch shape arithmetic."""
+        return {k: buf[o:e].view(d).reshape(s) for k, d, s, o, e in self._fields}
 
     def __call__(self, i_mol: np.ndarray, i_spec: np.ndarray, out: np.ndarray | None = None) -> dict:
         st, sp, shape = self.store, self.spectra, self.shape
         L, K = shape.row_len, shape.chunk_len
         buf = np.empty(self.nbytes, np.uint8) if out is None else out
-        v = shape.views(buf)
+        v = self.views(buf)
         for k in self.SMALL:
             v[k][...] = 0
         mols, im = first_unique(np.asarray(i_mol, np.int64))
@@ -604,25 +686,17 @@ class RaggedCollator:
         v["n"][:] = (nm, n_inst)
         for k, x in (("tok0", row * L + off), ("atoms", na), ("bonds", nb), ("formulas", nu), ("frags", nf), ("slot0", slot0)):
             v[f"m_{k}"][:nm] = x
-        for g, names in GROUPS.items():
-            if g is not None:
-                off_g = getattr(st, g)
-                rs = runs(off_g[mols], off_g[mols + 1] - off_g[mols])
-                for name in names:
-                    dst = v[name].view(np.uint64) if name in ("frag_lo", "frag_hi") else v[name]
-                    copy_runs(dst, getattr(st, name), rs)
-        copy_runs(v["code"], st.code, runs(st.code_off[mols], na * na))
+        for name, src, offsets, width in self._columns:
+            dst = v[name].view(src.dtype).reshape(-1)
+            _copy_rows(dst, src, offsets, mols, width)
 
         ns = len(specs)
         for k, x in (("adduct", sp.adduct_id), ("lib", sp.lib_id), ("domain", sp.domain_id), ("charge", sp.charge),
                      ("ce", sp.ce), ("pmz", sp.precursor_mz), ("carrier_mass", sp.carrier_mass), ("carrier_h", sp.carrier_h)):
             v[f"s_{k}"][:ns] = x[specs]
         v["s_peaks"][:ns] = npk
-        rs = runs(sp.off[specs], npk)
-        copy_runs(v["p_mz"], sp.mz, rs)
-        copy_runs(v["p_w"], sp.w, rs)
-        if shape.peak_feats:
-            copy_runs(v["p_feat"], sp.feat, rs)
+        for name, src, width in self._peaks:
+            _copy_rows(v[name].reshape(-1), src, sp.off, specs, width)
         v["i_mol"][:n_inst] = im
         v["i_spec"][:n_inst] = isp
         return {"buf": torch.from_numpy(buf), "n_spectra": n_inst}

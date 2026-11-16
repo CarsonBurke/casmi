@@ -38,6 +38,7 @@ member of the list, both truths left out of the rivals) RR and top1, split by wh
            from database rows (P1 by the gate) would let the CE use the gate as a source cue.
 Memorisation: the truth-minus-best-rival margin per spectrum of R training members (memo) against S2 members'.
 fp32: top1 agreement and Spearman per query of bf16 against fp32 on S1's own lists; max |d log-likelihood|.
+S2, memorisation, probes, S2's gates and fp32 are diagnostics: only the full reads (`KConfig.full_reads`) carry them.
 """
 
 from __future__ import annotations
@@ -245,6 +246,8 @@ def gate_means(index: dict, raw: dict) -> dict:
     """The noise gate's mean logit by row kind: S1 (own reads), S2 by kind and drawn."""
     s1 = pl.DataFrame({"kind": index["s1_kind"], "gate": raw["s1_gate"].astype(np.float64)})
     out = {"s1": {S1_KINDS[k]: float(v) for k, v in s1.group_by("kind").agg(pl.col("gate").mean()).sort("kind").iter_rows()}}
+    if "s2_gate" not in raw:
+        return out
     s2 = group_reads(index, raw, "s2").group_by("kind", "drawn").agg(pl.col("gate").mean(), n=pl.len()).sort("kind", "drawn")
     out["s2"] = {f"{S2_KINDS[k]}_{'drawn' if d else 'db'}": {"mean": float(m), "n": int(n)} for k, d, m, n in s2.iter_rows()}
     return out
@@ -258,32 +261,45 @@ def margins(df: pl.DataFrame) -> np.ndarray:
 
 
 def s2_reads(index: dict, raw: dict) -> dict[str, np.ndarray]:
-    """S2 per member: own RR and top1; swap (mean over the list's other members as donors, both truths left out
-    of the rivals); whether its truth is listed drawn."""
+    """S2 per member (in member order): own RR and top1; swap (mean over the list's other members as donors, both
+    truths left out of the rivals); whether its truth is listed drawn. A member's rows are its list in position
+    order (`group_reads`), every member of a group over the same list, so a list offset is a position in each."""
     df = group_reads(index, raw, "s2")
-    members = {int(d["m"][0]): d for d in df.partition_by("m", maintain_order=True)}
-    out = {k: [] for k in ("own_rr", "own_top1", "swap_rr", "swap_top1", "drawn")}
-    groups: dict[int, list[int]] = {}
-    for m, d in members.items():
-        groups.setdefault(int(d["group"][0]), []).append(m)
-    one = lambda v, t, riv: rr_top1(np.array([(v[riv] > v[t]).sum()]), np.array([(v[riv] == v[t]).sum()]))  # noqa: E731
-    for m, d in members.items():
-        u, truth = d["u"].to_numpy(), int(d["truth"][0])
-        out["drawn"].append(bool(d["drawn"][truth]))
-        rr, top1 = one(u, truth, np.arange(len(u)) != truth)
-        out["own_rr"].append(rr[0])
-        out["own_top1"].append(top1[0])
-        srr, stop = [], []
-        for m2 in groups[int(d["group"][0])]:
-            if m2 == m:
-                continue
-            v, t2 = members[m2]["u"].to_numpy(), int(members[m2]["truth"][0])
-            a, b = one(v, truth, (np.arange(len(v)) != truth) & (np.arange(len(v)) != t2))
-            srr.append(a[0])
-            stop.append(b[0])
-        out["swap_rr"].append(np.mean(srr) if srr else np.nan)
-        out["swap_top1"].append(np.mean(stop) if stop else np.nan)
-    return {k: np.asarray(v) for k, v in out.items()}
+    m, u = df["m"].to_numpy(), df["u"].to_numpy()
+    _, start, count = np.unique(m, return_index=True, return_counts=True)  # sorted by m: each member's rows contiguous
+    mi = np.repeat(np.arange(len(start)), count)
+    off = np.arange(len(m)) - start[mi]
+    truth = df["truth"].to_numpy()[start].astype(np.int64)
+    group = df["group"].to_numpy()[start]
+
+    def rank(rows: np.ndarray, of: np.ndarray, t: np.ndarray, rival: np.ndarray, n: int):
+        """RR and top1 per unit `of` (n of them) of score row `t`'s u among rows `rows` that are rivals."""
+        v, vt = u[rows], u[t]
+        better = np.bincount(of, weights=rival & (v > vt), minlength=n).astype(np.int64)
+        tied = np.bincount(of, weights=rival & (v == vt), minlength=n).astype(np.int64)
+        return rr_top1(better, tied)
+
+    rows = np.arange(len(m))
+    own_rr, own_top1 = rank(rows, mi, (start + truth)[mi], off != truth[mi], len(start))
+    # Every ordered pair (a, b) of members of one group, a != b: a's truth under b's spectra.
+    order = np.argsort(group, kind="stable")
+    _, g_start, g_count = np.unique(group[order], return_index=True, return_counts=True)
+    per = np.repeat(g_count, g_count)  # each member's group size, in `order`
+    a = np.repeat(order, per)
+    first = np.repeat(np.repeat(g_start, g_count), per)
+    b = order[first + np.arange(len(a)) - np.repeat(np.cumsum(per) - per, per)]
+    a, b = a[a != b], b[a != b]
+    pi = np.repeat(np.arange(len(a)), count[b])  # pair of each expanded row
+    p_rows = start[b][pi] + np.arange(len(pi)) - np.repeat(np.cumsum(count[b]) - count[b], count[b])
+    p_off = p_rows - start[b][pi]
+    rival = (p_off != truth[a][pi]) & (p_off != truth[b][pi])
+    s_rr, s_top1 = rank(p_rows, pi, start[b][pi] + truth[a][pi], rival, len(a))
+    n_pairs = np.bincount(a, minlength=len(start))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        swap_rr = np.where(n_pairs > 0, np.bincount(a, weights=s_rr, minlength=len(start)) / n_pairs, np.nan)
+        swap_top1 = np.where(n_pairs > 0, np.bincount(a, weights=s_top1, minlength=len(start)) / n_pairs, np.nan)
+    return {"own_rr": own_rr, "own_top1": own_top1, "swap_rr": swap_rr, "swap_top1": swap_top1,
+            "drawn": df["drawn"].to_numpy()[start + truth].astype(bool)}
 
 
 def fp32_agreement(index: dict, raw: dict) -> dict:
@@ -360,9 +376,13 @@ def summarise(index: dict, raw: dict, base: dict, lambdas, mle: dict | None = No
                   "base": nll_guard(raw["nll"], base["nll"], tol, index.get("nll_q")),
                   "noise_unpaired": nll_noise(base["nll"])}
     out["eligible"] = bool(out["nll"]["guard"]["ok"] and out["swap_gate"]["ok"] and out["e180_rule"]["ok"])
+    out["gate"] = gate_means(index, raw)
+    out["overflow"] = int(raw["overflow"])
+    out["read_seconds_gpu"] = raw["seconds"].tolist()
+    if "s2_u" not in raw:  # an S1-only read (`ktrain.Reader`): the diagnostics below are not in it
+        return out
     out["fp32"] = fp32_agreement(index, raw)
     out["probe"] = probes(index, raw, glob)
-    out["gate"] = gate_means(index, raw)
     # S2 and memorisation.
     s2, s2r, s2b = s2_reads(index, raw), s2_reads(index, mle if mle is not None else base), s2_reads(index, base)
     dr = s2["drawn"]
@@ -374,8 +394,6 @@ def summarise(index: dict, raw: dict, base: dict, lambdas, mle: dict | None = No
     mm, ms = margins(group_reads(index, raw, "memo")), margins(group_reads(index, raw, "s2"))
     out["memo"] = {"margin_memo": float(mm.mean()), "margin_s2": float(ms.mean()), "gap": float(mm.mean() - ms.mean()),
                    "se": float(np.sqrt(mm.var(ddof=1) / len(mm) + ms.var(ddof=1) / len(ms))), "unit": "nats per spectrum"}
-    out["overflow"] = int(raw["overflow"])
-    out["read_seconds_gpu"] = raw["seconds"].tolist()
     return out
 
 
