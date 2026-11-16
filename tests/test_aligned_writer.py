@@ -15,9 +15,11 @@ from casmi.aligned.wdata import (
     Batches,
     Bucket,
     Shape,
+    Templates,
     bucket_of,
     evidence_rows,
     query_batches,
+    synth_peaks,
     train_role_only,
 )
 from casmi.aligned.writer import (
@@ -128,7 +130,7 @@ def write_pack(path, config: WriterConfig) -> WriterPack:
               "s_adduct": rng.integers(0, config.adducts, len(s_mol)).astype(np.int16), "s_domain": np.zeros(len(s_mol), np.int8),
               "s_charge": np.ones(len(s_mol), np.int8), "s_ce": np.full((len(s_mol), 6), np.nan, np.float32),
               "s_pmz": rng.uniform(100, 200, len(s_mol)), "s_mol": s_mol, "s_role": s_role,
-              "m_formula": formula_counts(formulas)}
+              "adduct_deltas": np.stack([ion_deltas(1, float("nan"))] * config.adducts), "m_formula": formula_counts(formulas)}
     arrays["s_ce"][::2, 0] = 20.0
     spellings = [[VOCAB.encode(s).astype(np.uint8)] for s in smiles]
     spellings[1].append(VOCAB.encode("NC(C)=O").astype(np.uint8))
@@ -188,6 +190,81 @@ def test_training_batches_hold_training_molecules_and_respect_quotas(pack):
             n = int((v["tokens"][i] != VOCAB.pad).sum())
             assert bucket_of(np.array([n]), SMALL)[0] == b and v["formula"][i].any()
     assert seen == {0, 1}
+
+
+def test_synthesised_peaks_take_the_templates_weights_errors_and_unannotated_peaks():
+    ion_mz = np.array([100.0, 200.0, 300.0, 0.0], np.float32)
+    ion_logp = np.log(np.array([0.7, 0.2, 0.1, 1.0], np.float32))
+    t_mz = np.array([50.0, 60.0, 70.0, 400.0], np.float32)
+    t_w, t_n = np.array([0.3, 1.0, 0.5, 0.2], np.float32), np.array([1, 2, 0, 0], np.uint8)
+    t_err = np.array([100, -200, 7, 7], np.int16)
+    mz, w = np.empty(8), np.empty(8, np.float32)
+    n = synth_peaks(ion_mz, ion_logp, np.zeros(4), t_mz, t_w, t_n, t_err, 350.0, mz, w)
+    # Two annotated template peaks: the two likeliest ions, the likelier with the heavier weight and its error; the
+    # absent ion is never drawn; of the unannotated peaks the one below the precursor is kept.
+    np.testing.assert_allclose(mz[:n], [100.0 * (1 - 200 * ERR_UNIT), 200.0 * (1 + 100 * ERR_UNIT), 70.0])
+    np.testing.assert_array_equal(w[:n], np.array([1.0, 0.3, 0.5], np.float32))
+    # The draw follows the Gumbel order, and stops at the ions there are.
+    n = synth_peaks(ion_mz, ion_logp, np.array([0.0, 5.0, 0.0, 9.0]), t_mz, t_w, np.array([1, 1, 1, 1], np.uint8), t_err, 350.0, mz, w)
+    np.testing.assert_allclose(mz[:n], [200.0 * (1 - 200 * ERR_UNIT), 100.0 * (1 + 7 * ERR_UNIT), 300.0 * (1 + 100 * ERR_UNIT)])
+
+
+def write_synth(path, pack: WriterPack, ions: int = 5) -> None:
+    """Two simulated acquisitions per prior row: fragments of the row's own formula, protonated; row 1 has none and
+    row 3 only the second."""
+    rows = len(pack.prior_off) - 1
+    ion_mz, ion_logp = np.zeros((rows, 2, ions), np.float32), np.full((rows, 2, ions), -np.inf, np.float16)
+    for r in range(rows):
+        f = np.asarray(pack.prior_formula[r], np.int64)
+        for cond in range(2):
+            for j in range(min(ions, int(f[ELEMENT_INDEX["C"]]))):
+                sub_f = f.copy()
+                sub_f[ELEMENT_INDEX["C"]] -= j
+                ion_mz[r, cond, j] = float(np.dot(sub_f, ELEMENT_MASSES)) + PROTON[0]
+                ion_logp[r, cond, j] = -float(j)
+    ion_mz[3, 0] = 0
+    ok = np.ones(rows, bool)
+    ok[1] = False
+    path.mkdir()
+    for k, x in {"ion_mz": ion_mz, "ion_logp": ion_logp, "cond_adduct": np.full((rows, 2), 2, np.int16),
+                 "cond_ce": np.full((rows, 2), 30.0, np.float32), "ok": ok,
+                 "cond_pmz": np.asarray(pack.prior_formula, np.float64) @ np.asarray(ELEMENT_MASSES) + PROTON[0]}.items():
+        np.save(path / f"{k}.npy", x[:, None].repeat(2, 1) if k == "cond_pmz" else x)
+
+
+def test_synthesised_rows_are_flagged_annotated_prior_structures(pack, tmp_path):
+    c = small_config(sources=2)
+    write_synth(tmp_path / "synth", pack)
+    buckets = (Bucket(8, 3, 2, 3), Bucket(16, 2, 2, 2))
+    templates = Templates(pack)
+    assert sorted(templates.rows.tolist()) == [0, 1, 2] and (np.diff(templates.pmz) >= 0).all()
+    prior = {bytes(pack.prior_tok[pack.prior_off[r]:pack.prior_off[r + 1]]): r for r in range(len(pack.prior_off) - 1)}
+    stream = iter(Batches(pack.path, c, buckets, synth=tmp_path / "synth"))
+    drawn = set()
+    for _ in range(12):
+        b, buf = next(stream)
+        bucket = buckets[b]
+        v = Shape(bucket, c).views(buf.numpy())
+        assert v["source"].tolist() == [0] * bucket.queries + [1] * bucket.synth
+        for i in range(bucket.queries, bucket.evidence):
+            tok = v["tokens"][i]
+            r = prior[bytes(tok[:int((tok != VOCAB.pad).sum())])]
+            drawn.add(r)
+            np.testing.assert_array_equal(v["formula"][i], pack.prior_formula[r])
+            k = int((v["s_adduct"][i] >= 0).sum())
+            assert 1 <= k <= (1 if r == 3 else 2) and (v["s_adduct"][i, :k] == 2).all() and (v["s_ce"][i, :k] == 30).all()
+            slots = v["p_slot"][i]
+            peak = slots != ABSENT
+            assert (np.bincount(slots[peak], minlength=k)[:k] <= c.peaks // k).all() and (np.diff(slots[peak]) >= 0).all()
+            # A peak the simulator emitted is a fragment of the structure's formula, and is annotated as one.
+            assert (v["p_n"][i][peak] > 0).any()
+            fits = v["p_alt"][i][peak][v["p_n"][i][peak] > 0][:, 0]
+            assert (fits <= pack.prior_formula[r]).all()
+        for i in range(bucket.evidence, bucket.rows):
+            assert v["formula"][i].any()
+    assert drawn and 1 not in drawn
+    with pytest.raises(ValueError):
+        Batches(pack.path, c, buckets)
 
 
 def test_quota_keeps_a_spectrums_heaviest_peaks(pack):

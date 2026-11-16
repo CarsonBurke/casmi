@@ -2,8 +2,9 @@
 
     python -m casmi.aligned.wtrain --out runs/aligned/NAME [--steps N] [--pack data/aligned/wpack] [--config JSON]
 
-A step is one batch of one length bucket (`casmi.aligned.wdata`): queries with spectra and prior structures with their
-formula alone, one decoder pass over both. The loss is the sum of the two groups' mean next-token negative log
+A step is one batch of one length bucket (`casmi.aligned.wdata`): queries with spectra, prior structures with
+synthesised spectra (under `--recipe '{"synth": STORE}'`, `casmi.aligned.synth`) and prior structures with their
+formula alone, one decoder pass over all. The loss is the sum of the groups' mean next-token negative log
 likelihoods. Each bucket's step is one CUDA graph (bf16, compiled); the graphs share a pool.
 
 The development read, every `eval_every` steps on the averaged weights: the S1 queries (`data/e2s/ksel`, disjoint from
@@ -30,7 +31,7 @@ import torch
 
 from casmi.aligned.pack import OUT as PACK
 from casmi.aligned.pack import WriterPack
-from casmi.aligned.wdata import BUCKETS, Batches, Bucket, Shape, query_batches, train_role_only
+from casmi.aligned.wdata import BUCKETS, SYNTH_BUCKETS, Batches, Bucket, Shape, query_batches, train_role_only
 from casmi.aligned.writer import EVIDENCE, Writer, WriterConfig, teacher_sums
 from casmi.autocull import AutoCullHook, MetricSpec
 from casmi.checkpoint import Checkpointer, save_atomic
@@ -52,21 +53,26 @@ class Recipe:
     eval_every: int = 1_000
     log_every: int = 100
     workers: int = 6
+    synth: str = ""  # a store of synthesised spectra of the prior rows: train on `SYNTH_BUCKETS`
     cull_warmup: int = 4  # development reads before patience starts
     cull_patience: int = 4
     cull_min_delta: float = 0.05  # nats per structure
 
 
-def group_losses(sums: torch.Tensor, queries: int) -> torch.Tensor:
-    """(2, 2): summed negative log likelihood and target count of the query rows and of the formula-only rows."""
-    return torch.stack([sums[:queries].sum(0), sums[queries:].sum(0)])
+GROUPS = ("queries", "synth", "formula_only")
+
+
+def group_losses(sums: torch.Tensor, bucket: Bucket) -> torch.Tensor:
+    """(3, 2): summed negative log likelihood and target count of each of `GROUPS`' rows."""
+    q, e = bucket.queries, bucket.evidence
+    return torch.stack([sums[:q].sum(0), sums[q:e].sum(0), sums[e:].sum(0)])
 
 
 class TrainStep(GraphedStep):
     def __init__(self, model: Writer, forward, opts, ema: EMA, shape: Shape, totals: torch.Tensor, pool):
         super().__init__(StaticBatch(shape, totals.device), warmup=2, pool=pool)
         self.model, self.forward, self.opts, self.ema, self.totals = model, forward, opts, ema, totals
-        self.queries = shape.bucket.queries
+        self.bucket = shape.bucket
 
     def _body(self) -> None:
         for opt in self.opts:
@@ -74,8 +80,8 @@ class TrainStep(GraphedStep):
         v = self.batch.views
         with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
             logits = self.forward(v["tokens"][:, :-1], v["formula"], {k: v[k] for k in EVIDENCE})
-        groups = group_losses(teacher_sums(logits, v["tokens"][:, 1:].long(), self.model.config.pad), self.queries)
-        (groups[:, 0] / groups[:, 1]).sum().backward()
+        groups = group_losses(teacher_sums(logits, v["tokens"][:, 1:].long(), self.model.config.pad), self.bucket)
+        (groups[:, 0] / groups[:, 1].clamp(min=1)).sum().backward()  # a group the bucket has no rows of adds 0
         for opt in self.opts:
             opt.step()
         self.ema.update()
@@ -88,7 +94,7 @@ class ReadStep(GraphedStep):
     def __init__(self, model: Writer, forward, shape: Shape, device: torch.device, pool):
         super().__init__(StaticBatch(shape, device), warmup=1, pool=pool)
         self.model, self.forward = model, forward
-        self.out = torch.zeros(shape.bucket.queries + shape.bucket.alone, 2, device=device)
+        self.out = torch.zeros(shape.bucket.rows, 2, device=device)
 
     def _body(self) -> None:
         v = self.batch.views
@@ -129,7 +135,8 @@ def run(args: argparse.Namespace) -> None:
     pack = WriterPack(args.pack)
     assert train_role_only(pack), "a training batch could draw a spectrum or molecule outside the training role"
     vocab = pack.vocab
-    config = WriterConfig(**({"vocab": len(vocab.tokens), "pad": vocab.pad, "adducts": int(np.asarray(pack.s_adduct).max()) + 1}
+    config = WriterConfig(**({"vocab": len(vocab.tokens), "pad": vocab.pad, "adducts": len(pack.adduct_deltas),
+                              "sources": 2 if recipe.synth else 1}
                              | (json.loads(args.config) if args.config else {})))
     use_expandable_segments()
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported(including_emulation=False):
@@ -166,18 +173,20 @@ def run(args: argparse.Namespace) -> None:
     parameters = sum(p.numel() for p in model.parameters())
     print(json.dumps({"parameters": parameters, "config": asdict(config), "recipe": asdict(recipe), "resumed_at": step}), flush=True)
 
-    shapes = [Shape(b, config) for b in BUCKETS]
-    forward = compiled(model, variants=2 * len(shapes))
+    buckets = SYNTH_BUCKETS if recipe.synth else BUCKETS
+    shapes = [Shape(b, config) for b in buckets]
+    forward = compiled(model, variants=len(shapes) + len(BUCKETS))
     handle = torch.cuda.graph_pool_handle()
-    totals = torch.zeros(2, 2, device=device, dtype=torch.float64)
+    totals = torch.zeros(len(GROUPS), 2, device=device, dtype=torch.float64)
     train = [TrainStep(model, forward, opts, ema, s, totals, lambda: handle) for s in shapes]
-    reads = [ReadStep(model, forward, s, device, lambda: handle) for s in shapes]
+    reads = [ReadStep(model, forward, Shape(b, config), device, lambda: handle) for b in BUCKETS]
 
     s1 = pack.queries.filter(set="s1")
     dev = query_batches(pack, config, [np.asarray(x) for x in s1["spectra"].to_list()], s1["mol"].to_numpy())
     dev_e180 = (s1["pool"] == "e180").to_numpy()
 
-    loader = torch.utils.data.DataLoader(Batches(args.pack, config, entropy=step), batch_size=None,
+    loader = torch.utils.data.DataLoader(Batches(args.pack, config, buckets, step, Path(recipe.synth) if recipe.synth else None),
+                                         batch_size=None,
                                          num_workers=recipe.workers, prefetch_factor=8, pin_memory=True,
                                          multiprocessing_context="forkserver", persistent_workers=True)
     batches = Waited(loader)
@@ -237,14 +246,14 @@ def run(args: argparse.Namespace) -> None:
                 raise FloatingPointError(f"non-finite training loss by step {step}")
             seconds = time.perf_counter() - began
             rate = (step - logged) / seconds
-            for name, (nll, n) in zip(("queries", "formula_only"), sums, strict=True):
-                writer.add_scalar(f"train/nll_per_token_{name}", nll / n, step)
+            per_token = {name: nll / n for name, (nll, n) in zip(GROUPS, sums, strict=True) if n}
+            for name, x in per_token.items():
+                writer.add_scalar(f"train/nll_per_token_{name}", x, step)
             writer.add_scalar("speed/steps_per_s", rate, step)
             writer.add_scalar("speed/loader_wait_share", batches.take() / seconds, step)
             writer.add_scalar("train/lr_scale", lr_at(step, recipe.steps, recipe.warmup, recipe) / recipe.lr, step)
             if step % (10 * recipe.log_every) == 0:
-                print(json.dumps({"step": step, "nll_token_queries": sums[0, 0] / sums[0, 1],
-                                  "nll_token_formula_only": sums[1, 0] / sums[1, 1], "steps_per_s": rate}), flush=True)
+                print(json.dumps({"step": step, "nll_token": per_token, "steps_per_s": rate}), flush=True)
             began, logged = time.perf_counter(), step
         if step % recipe.eval_every == 0 or step == recipe.steps:
             evaluate()

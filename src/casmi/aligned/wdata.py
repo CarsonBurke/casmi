@@ -1,7 +1,8 @@
 """The writer's batches, from the pack's arrays alone (`casmi.aligned.pack`): no RDKit, no parsing.
 
-A batch is one flat buffer (`casmi.batchbuf`) of one static shape, a `Bucket`: `queries` structures with spectra and
-`alone` structures with their formula only, every structure at most `length` tokens. Structure lengths are skewed
+A batch is one flat buffer (`casmi.batchbuf`) of one static shape, a `Bucket`: `queries` structures with measured
+spectra, `synth` prior structures with synthesised spectra and `alone` prior structures with their formula only, in
+that order, every structure at most `length` tokens. Structure lengths are skewed
 (median 44 tokens, 1% over 116), so the shapes are a few length buckets of about equal token mass and a row goes to
 the shortest that holds it.
 
@@ -9,6 +10,14 @@ Training (`Batches`): a query is a training molecule (half of the draws from Env
 rest: the two populations the selection read weighs equally), 1..`spectra` of its training spectra (the count drawn
 from the evaluation queries' distribution), one of its spellings. The formula-only rows are prior structures of the
 same bucket, drawn uniformly within it.
+
+Synthesised rows (`SynthStore`, built by `casmi.aligned.synth`): a prior structure with 1..C of its simulated
+acquisitions. The simulator gives each acquisition's ions and their probabilities; what a measured spectrum adds to
+that is taken from a measured one, a training spectrum of about the same precursor m/z drawn as the template
+(`synth_peaks`): as many ions as the template has annotated peaks are drawn in proportion to their probabilities, take
+the template's annotated weights in order and its mass errors, and the template's unannotated peaks below the
+precursor are added as they are. The peaks are then annotated under the structure's formula like measured ones, so
+chance fits and ambiguity arise as they do in measured spectra. Nothing about the noise is a parameter.
 
 Reads (`query_batches`): given queries (pack spectrum rows and a molecule each), their batches in the same shapes; the
 formula-only half holds the same structures, so one forward pass reads both the conditional and the formula-only
@@ -21,11 +30,13 @@ order.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 import torch
 from numba import njit
 
+from casmi.aligned.annotate import ERR_UNIT, annotate_top
 from casmi.aligned.pack import ROLE_TRAIN, WriterPack
 from casmi.aligned.writer import ABSENT, N_ELEMENTS, WriterConfig
 from casmi.batchbuf import layout, views
@@ -36,11 +47,21 @@ class Bucket:
     length: int  # tokens, BOS and EOS included
     queries: int
     alone: int
+    synth: int = 0
+
+    @property
+    def evidence(self) -> int:
+        """Rows with spectra: the queries, then the synthesised."""
+        return self.queries + self.synth
+
+    @property
+    def rows(self) -> int:
+        return self.evidence + self.alone
 
     def fields(self, c: WriterConfig) -> dict:
-        b, s, t, a = self.queries, c.spectra, c.peaks, c.alts
-        return {"tokens": (np.uint8, (b + self.alone, self.length)), "formula": (np.int16, (b + self.alone, N_ELEMENTS)),
-                "s_adduct": (np.int16, (b, s)), "s_ce": (np.float32, (b, s)), "s_pmz": (np.float32, (b, s)),
+        b, s, t, a = self.evidence, c.spectra, c.peaks, c.alts
+        return {"tokens": (np.uint8, (self.rows, self.length)), "formula": (np.int16, (self.rows, N_ELEMENTS)),
+                "source": (np.uint8, (b,)), "s_adduct": (np.int16, (b, s)), "s_ce": (np.float32, (b, s)), "s_pmz": (np.float32, (b, s)),
                 "p_slot": (np.uint8, (b, t)), "p_mz": (np.float32, (b, t)), "p_w": (np.float32, (b, t)),
                 "p_n": (np.uint8, (b, t)), "p_alt": (np.uint8, (b, t, a, N_ELEMENTS)), "p_err": (np.int16, (b, t, a)),
                 "p_kind": (np.uint8, (b, t, a))}
@@ -48,6 +69,9 @@ class Bucket:
 
 # About 21k target tokens a batch; a third of them queries'.
 BUCKETS = (Bucket(56, 256, 384), Bucket(88, 160, 240), Bucket(162, 88, 128))
+# With synthesised rows: the same token mass, evidence rows split evenly between measured and synthesised.
+SYNTH_BUCKETS = (Bucket(56, 192, 192, 192), Bucket(88, 120, 120, 120), Bucket(162, 64, 64, 64))
+TEMPLATE_WINDOW = 64  # a template is drawn among this many training spectra either side in precursor m/z
 
 
 @dataclass(frozen=True)
@@ -97,6 +121,105 @@ def fill_query(i, rows, quota, peak_off, P_mz, P_w, P_n, P_alt, P_err, P_kind, S
             t += 1
 
 
+@njit(cache=True, nogil=True)
+def synth_peaks(ion_mz, ion_logp, gumbel, t_mz, t_w, t_n, t_err, pmz, out_mz, out_w):
+    """A synthesised spectrum's peaks (unordered) into out_*; returns their count. ion_* (K,): a simulated
+    acquisition's ions (m/z 0: absent) and log probabilities; gumbel (K,) standard Gumbel draws; t_* the template's
+    peaks (m/z, weight, subformulas that fit, nearest subformula's mass error in `ERR_UNIT`).
+
+    Ions are drawn without replacement in proportion to probability (the Gumbel order), one per annotated template
+    peak; the i-th drawn takes the i-th heaviest annotated weight and that peak's mass error. The template's
+    unannotated peaks below `pmz` follow unchanged."""
+    K = len(ion_mz)
+    key = np.full(K, -np.inf)
+    for j in range(K):
+        if ion_mz[j] > 0:
+            key[j] = ion_logp[j] + gumbel[j]
+    order = np.argsort(-key)
+    real = np.flatnonzero(t_n > 0)
+    real = real[np.argsort(-t_w[real], kind="mergesort")]
+    n = 0
+    for j in range(min(len(real), K)):
+        ion = order[j]
+        if key[ion] == -np.inf:
+            break
+        out_mz[n] = ion_mz[ion] * (1.0 + t_err[real[j]] * ERR_UNIT)
+        out_w[n] = t_w[real[j]]
+        n += 1
+    for p in range(len(t_mz)):
+        if t_n[p] == 0 and t_mz[p] < pmz:
+            out_mz[n] = t_mz[p]
+            out_w[n] = t_w[p]
+            n += 1
+    return n
+
+
+@njit(cache=True, nogil=True)
+def fill_synth(i, slot, t, quota, formula, deltas, adduct, ce, pmz, ion_mz, ion_logp, gumbel, t_mz, t_w, t_n, t_err,
+               s_adduct, s_ce, s_pmz, p_slot, p_mz, p_w, p_n, p_alt, p_err, p_kind):
+    """Batch row i's spectrum slot `slot` from one simulated acquisition (`synth_peaks`), its `quota` heaviest peaks
+    in m/z order from peak position t on, annotated under `formula` (int64 element counts) and the adduct's ion
+    `deltas`. Returns the next free peak position."""
+    s_adduct[i, slot] = adduct
+    s_ce[i, slot] = ce
+    s_pmz[i, slot] = pmz
+    mz = np.empty(len(ion_mz) + len(t_mz))
+    w = np.empty(len(mz), np.float32)
+    n = synth_peaks(ion_mz, ion_logp, gumbel, t_mz, t_w, t_n, t_err, pmz, mz, w)
+    keep = np.argsort(-w[:n], kind="mergesort")[:quota]
+    keep = keep[np.argsort(mz[keep], kind="mergesort")]
+    q = len(keep)
+    if q == 0:
+        return t
+    kept = mz[keep]
+    A, E = p_alt.shape[2], p_alt.shape[3]
+    alt, err = np.zeros((q, A, E), np.uint8), np.zeros((q, A), np.int16)
+    kind, fit = np.zeros((q, A), np.uint8), np.zeros(q, np.uint8)
+    annotate_top(formula, kept, deltas, alt, err, kind, fit)
+    for j in range(q):
+        p_slot[i, t] = slot
+        p_mz[i, t] = kept[j]
+        p_w[i, t] = w[keep[j]]
+        p_n[i, t] = fit[j]
+        p_alt[i, t] = alt[j]
+        p_err[i, t] = err[j]
+        p_kind[i, t] = kind[j]
+        t += 1
+    return t
+
+
+class SynthStore:
+    """Simulated acquisitions of the pack's prior rows (`casmi.aligned.synth`), memory-mapped: per row and condition
+    the K most probable ions (`ion_mz` 0 and `ion_logp` -inf where absent) and the acquisition (`cond_*`)."""
+
+    def __init__(self, path: Path):
+        self.path = Path(path)
+        for k in ("ion_mz", "ion_logp", "cond_adduct", "cond_ce", "cond_pmz", "ok"):
+            setattr(self, k, np.load(self.path / f"{k}.npy", mmap_mode="r"))
+
+    def conditions(self) -> np.ndarray:
+        """(rows, C): whether the row has ions under the condition."""
+        return np.asarray(self.ok)[:, None] & (np.asarray(self.ion_mz[:, :, 0]) > 0)
+
+
+class Templates:
+    """The training spectra whose peak counts, weights, mass errors and unannotated peaks synthesised spectra take
+    (`synth_peaks`): those of Enveda-180 molecules, the instrument the simulated conditions are drawn from, ordered
+    by precursor m/z."""
+
+    def __init__(self, pack: WriterPack):
+        rows = np.flatnonzero((np.asarray(pack.s_role) & ROLE_TRAIN) > 0)
+        rows = rows[pack.molecules["e180"].to_numpy()[np.asarray(pack.s_mol)[rows]]]
+        pmz = np.asarray(pack.s_pmz)[rows]
+        order = np.argsort(pmz, kind="stable")
+        self.rows, self.pmz = rows[order], pmz[order]
+
+    def draw(self, pmz: float, rng: np.random.Generator) -> int:
+        """A pack spectrum row with a precursor m/z near `pmz`."""
+        at = int(np.searchsorted(self.pmz, pmz)) + int(rng.integers(-TEMPLATE_WINDOW, TEMPLATE_WINDOW + 1))
+        return int(self.rows[min(max(at, 0), len(self.rows) - 1)])
+
+
 def _evidence(pack: WriterPack) -> tuple:
     return (pack.peak_off, pack.p_mz, pack.p_w, pack.p_n, pack.p_alt, pack.p_err, pack.p_kind, pack.s_adduct,
             pack.s_ce, pack.s_pmz)
@@ -120,8 +243,11 @@ def spectra_counts(pack: WriterPack) -> np.ndarray:
 class Batches(torch.utils.data.IterableDataset):
     """An endless stream of (bucket index, buffer) training batches; each DataLoader worker draws its own."""
 
-    def __init__(self, path, config: WriterConfig, buckets: tuple[Bucket, ...] = BUCKETS, entropy: int = 0):
-        self.path, self.config, self.buckets, self.entropy = path, config, buckets, entropy
+    def __init__(self, path, config: WriterConfig, buckets: tuple[Bucket, ...] = BUCKETS, entropy: int = 0,
+                 synth: Path | None = None):
+        if (synth is None) != all(b.synth == 0 for b in buckets):
+            raise ValueError("synthesised rows need a store, and a store buckets that hold them")
+        self.path, self.config, self.buckets, self.entropy, self.synth = path, config, buckets, entropy, synth
 
     def __iter__(self):
         info = torch.utils.data.get_worker_info()
@@ -140,6 +266,14 @@ class Batches(torch.utils.data.IterableDataset):
         prior_bucket = bucket_of(np.diff(prior_off), self.buckets)
         prior_rows = [np.flatnonzero(prior_bucket == b) for b in range(len(self.buckets))]
         evidence = _evidence(pack)
+        if self.synth is not None:
+            store, templates = SynthStore(self.synth), Templates(pack)
+            assert len(store.ok) == len(prior_off) - 1, "the synthesised store is of another pack's prior rows"
+            has = store.conditions()
+            synth_rows = [rows[has[rows].any(1)] for rows in prior_rows]
+            deltas = np.asarray(pack.adduct_deltas)
+            peak_off, P_mz, P_w, P_n, P_err = pack.peak_off, pack.p_mz, pack.p_w, pack.p_n, pack.p_err
+            ions = store.ion_mz.shape[2]
         shapes = [Shape(b, c) for b in self.buckets]
         open_ = [shape.empty(pad) for shape in shapes]
         filled = [0] * len(shapes)
@@ -160,7 +294,26 @@ class Batches(torch.utils.data.IterableDataset):
             fill_query(i, chosen, c.peaks // k, *evidence, *_targets(v))
             filled[b] += 1
             if filled[b] == self.buckets[b].queries:
-                q = self.buckets[b].queries
+                q, n_synth = self.buckets[b].queries, self.buckets[b].synth
+                for i, r in enumerate(synth_rows[b][rng.integers(len(synth_rows[b]), size=n_synth)] if n_synth else ()):
+                    tok = pack.prior_tok[prior_off[r]:prior_off[r + 1]]
+                    v["tokens"][q + i, :len(tok)] = tok
+                    v["formula"][q + i] = pack.prior_formula[r]
+                    v["source"][q + i] = 1
+                    conds = np.flatnonzero(has[r])
+                    k = min(int(rng.choice(len(counts), p=counts)), len(conds))
+                    formula = pack.prior_formula[r].astype(np.int64)
+                    t = 0
+                    for slot, cond in enumerate(np.sort(rng.choice(conds, k, replace=False))):
+                        pmz = float(store.cond_pmz[r, cond])
+                        template = templates.draw(pmz, rng)
+                        a, z = peak_off[template], peak_off[template + 1]
+                        adduct = int(store.cond_adduct[r, cond])
+                        t = fill_synth(q + i, slot, t, c.peaks // k, formula, deltas[adduct], adduct,
+                                       store.cond_ce[r, cond], pmz, store.ion_mz[r, cond],
+                                       store.ion_logp[r, cond].astype(np.float32), rng.gumbel(size=ions),
+                                       P_mz[a:z], P_w[a:z], P_n[a:z], P_err[a:z, 0], *_targets(v))
+                q += n_synth
                 for i, r in enumerate(prior_rows[b][rng.integers(len(prior_rows[b]), size=self.buckets[b].alone)]):
                     tok = pack.prior_tok[prior_off[r]:prior_off[r + 1]]
                     v["tokens"][q + i, :len(tok)] = tok
@@ -185,6 +338,7 @@ def query_batches(pack: WriterPack, config: WriterConfig, spectra: list[np.ndarr
     evidence = _evidence(pack)
     out = []
     for b, shape in enumerate(Shape(x, config) for x in buckets):
+        assert shape.bucket.synth == 0, "reads hold measured spectra alone"
         size = min(shape.bucket.queries, shape.bucket.alone)
         todo = np.flatnonzero((bucket == b) & has)
         for start in range(0, len(todo), size):

@@ -9,7 +9,9 @@ The memory the decoder attends to is one row of tokens per query:
             each as the fragment's element counts f, the complementary loss F - f, the mass error and the ion kind;
             plus its spectrum's token, so a peak carries its acquisition
 
-A structure without spectra (a prior row, or a query read formula-only) has the formula token alone. The decoder is
+A structure without spectra (a prior row, or a query read formula-only) has the formula token alone. With
+`sources` 2 a row's spectrum tokens also carry whether its spectra were measured or synthesised
+(`casmi.aligned.wdata`), so what is particular to simulated peaks need not be read into measured ones. The decoder is
 `casmi.denovo`'s block (self-attention, cross-attention to the memory, KV-cached steps), fed the heavy atoms still to
 be written, so `casmi.denovo.fast_decode.DecodeWorkspace` decodes from it unchanged.
 
@@ -36,7 +38,7 @@ from casmi.transformer import ReLU2, TransformerBlock
 N_ELEMENTS = len(ELEMENTS)
 HEAVY_COLUMNS = tuple(ELEMENTS.index(e) for e in HEAVY)  # a formula's heavy-atom counts in decoding order
 ABSENT = 255  # `p_slot` of a padding peak
-EVIDENCE = ("s_adduct", "s_ce", "s_pmz", "p_slot", "p_mz", "p_w", "p_n", "p_alt", "p_err", "p_kind")
+EVIDENCE = ("source", "s_adduct", "s_ce", "s_pmz", "p_slot", "p_mz", "p_w", "p_n", "p_alt", "p_err", "p_kind")
 
 
 @dataclass
@@ -56,6 +58,7 @@ class WriterConfig:
     alts: int = ALTS
     d_alt: int = 128
     mass_bands: int = 32
+    sources: int = 1  # 2: rows are flagged measured (0) or synthesised (1)
 
     @property
     def memory(self) -> int:
@@ -96,6 +99,9 @@ class Writer(nn.Module):
         self.adduct = nn.Embedding(c.adducts, c.d)
         self.slot = nn.Embedding(c.spectra, c.d)
         self.acquisition = nn.Linear(2 + m, c.d)
+        self.source = nn.Embedding(c.sources, c.d) if c.sources > 1 else None
+        if self.source is not None:
+            nn.init.zeros_(self.source.weight)
         self.alt = nn.Sequential(nn.Linear(4 * N_ELEMENTS + 3, c.d_alt), ReLU2())
         self.alt_rank = nn.Parameter(torch.zeros(c.alts, c.d_alt))
         self.peak = nn.Linear(c.alts * c.d_alt + 2 * m + 2, c.d)
@@ -136,10 +142,11 @@ class Writer(nn.Module):
         mask = torch.ones(x.shape[:2], dtype=torch.bool, device=x.device)
         return self._run(x, mask), mask
 
-    def encode(self, formula: torch.Tensor, s_adduct: torch.Tensor, s_ce: torch.Tensor, s_pmz: torch.Tensor,
+    def encode(self, formula: torch.Tensor, source: torch.Tensor, s_adduct: torch.Tensor, s_ce: torch.Tensor, s_pmz: torch.Tensor,
                p_slot: torch.Tensor, p_mz: torch.Tensor, p_w: torch.Tensor, p_n: torch.Tensor, p_alt: torch.Tensor,
                p_err: torch.Tensor, p_kind: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """The memory (B, `config.memory`, d) and its mask. formula (B, E) counts; per spectrum slot (B, S): adduct id
+        """The memory (B, `config.memory`, d) and its mask. formula (B, E) counts; source (B,) of the row's spectra
+        (0 measured, 1 synthesised; read only under `config.sources` > 1); per spectrum slot (B, S): adduct id
         (-1: no spectrum), first collision energy (NaN: unknown), precursor m/z; per peak (B, T): its spectrum's slot
         (`ABSENT`: padding), m/z, weight, subformulas that fit, and the `alts` nearest (B, T, A[, E])."""
         c = self.config
@@ -150,6 +157,8 @@ class Writer(nn.Module):
         spec = self.acquisition(torch.cat([torch.log1p(ce.clamp(min=0))[..., None] / 5, known[..., None].float(),
                                            self.mass(s_pmz)], -1))
         spec = spec + self.adduct(s_adduct.clamp(min=0).long()) + self.slot.weight
+        if self.source is not None:
+            spec = spec + self.source(source.long())[:, None]
 
         peak = p_slot != ABSENT
         slot = torch.where(peak, p_slot, 0).long()

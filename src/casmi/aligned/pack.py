@@ -25,7 +25,7 @@ is usable (as a training row or a teacher-forced target) with at least one spell
 
 Files (OUT): spectra.parquet (row order: spec_id, mol, role bits, n_peaks), peak_off.npy, p_mz.npy (f32), p_w.npy
 (f32), p_n.npy (u8: subformulas that fit, capped), p_alt.npy (u8 (peaks, ALTS, 16)), p_err.npy (i16, 0.1 ppm),
-p_kind.npy (u8), s_*.npy per spectrum, molecules.parquet (row order: mol_id, key, formula, train, spellings, e180),
+p_kind.npy (u8), s_*.npy per spectrum, adduct_deltas.npy ((adducts, 2) ion deltas by adduct id), molecules.parquet (row order: mol_id, key, formula, train, spellings, e180),
 m_formula.npy (i16 (mols, 16)), sp_tok.npy (u8), sp_off.npy, m_sp.npy ((mols + 1,) spelling ranges), prior_tok.npy,
 prior_off.npy, prior_formula.npy, prior_np.npy, vocab.json (the token vocabulary), queries.parquet (set, qid, mol, pool, cls, spectra: pack rows),
 build.json (counts, annotation statistics, CPU and memory).
@@ -149,6 +149,11 @@ def select(spectra: SpectrumStore, structures: pl.DataFrame) -> tuple[np.ndarray
     return rows, role[rows], queries
 
 
+def adduct_deltas(adducts) -> np.ndarray:
+    """(adducts, 2): each adduct id's `ion_deltas`, what the annotator needs to read a peak under that adduct."""
+    return np.stack([ion_deltas(int(c), float(m)) for c, m in zip(adducts.charge, adducts.carrier_mass, strict=True)])
+
+
 def build(out: Path, workers: int, sample: int) -> None:
     start = time.monotonic()
     out.mkdir(parents=True, exist_ok=True)
@@ -177,9 +182,10 @@ def build(out: Path, workers: int, sample: int) -> None:
                  for k, dt, shape in (("p_mz", np.float32, (P,)), ("p_w", np.float32, (P,)), ("p_n", np.uint8, (P,)),
                                       ("p_alt", np.uint8, (P, ALTS, N_ELEMENTS)), ("p_err", np.int16, (P, ALTS)),
                                       ("p_kind", np.uint8, (P, ALTS)))}
-        charge, carrier = spectra.adducts.charge, spectra.adducts.carrier_mass
         ad = spectra.adduct_id[rows]
-        deltas = np.stack([ion_deltas(int(charge[a]), float(carrier[a])) for a in range(len(charge))])[ad]
+        table = adduct_deltas(spectra.adducts)
+        np.save(out / "adduct_deltas.npy", table)
+        deltas = table[ad]
         hist = np.zeros(ALTS + 2, np.int64)  # peaks by subformulas that fit: 0..ALTS, more
         weight = np.zeros(2)  # peak weight in all, annotated
         for a in range(0, len(rows), CHUNK):
@@ -201,7 +207,7 @@ def build(out: Path, workers: int, sample: int) -> None:
             f.flush()
         np.save(out / "s_adduct.npy", ad.astype(np.int16))
         np.save(out / "s_domain.npy", spectra.domain_id[rows].astype(np.int8))
-        np.save(out / "s_charge.npy", charge[ad].astype(np.int8))
+        np.save(out / "s_charge.npy", spectra.adducts.charge[ad].astype(np.int8))
         np.save(out / "s_ce.npy", spectra.ce[rows].astype(np.float32))
         np.save(out / "s_pmz.npy", spectra.precursor_mz[rows].astype(np.float64))
         np.save(out / "s_mol.npy", mol.astype(np.int32))
@@ -324,7 +330,7 @@ class WriterPack:
         self.path = Path(path)
         load = lambda k: np.load(self.path / f"{k}.npy", mmap_mode="r")  # noqa: E731
         for k in ("peak_off", "p_mz", "p_w", "p_n", "p_alt", "p_err", "p_kind", "s_adduct", "s_domain", "s_charge",
-                  "s_ce", "s_pmz", "s_mol", "s_role", "m_formula", "sp_tok", "sp_off", "m_sp", "prior_tok",
+                  "s_ce", "s_pmz", "s_mol", "s_role", "adduct_deltas", "m_formula", "sp_tok", "sp_off", "m_sp", "prior_tok",
                   "prior_off", "prior_formula", "prior_np"):
             setattr(self, k, load(k))
         self.molecules = pl.read_parquet(self.path / "molecules.parquet")
