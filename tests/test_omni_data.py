@@ -1,0 +1,652 @@
+"""`casmi.omni.data`: truth deletion and the metric-duplicate rule on a hand-built group, the formula-group unit
+stream's invariants and packing, the collated unit fields against the instances they encode (and `OmniLoss` reading
+them), the control's plan and buffers as rung 1's, and the per-query slot layout."""
+
+from __future__ import annotations
+
+import dataclasses
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import torch
+from test_e2s_kpack import packed, setup  # noqa: F401  (module fixtures)
+from test_e2s_ktrain import KG_MEMBERS, holding_shape, rank_case, toy, write_kgroups  # noqa: F401
+
+from casmi.e2s import ktrain
+from casmi.e2s.kpack import PackedSpectra, first_unique
+from casmi.e2s.ktrain import CostTables, Groups, KCollator, KConfig
+from casmi.forward.data import BatchOverflow
+from casmi.omni import data as odata
+from casmi.omni.contracts import DROP_BITS, OmniShape
+from casmi.omni.data import NEAREST, TRUTH, Lists, OmniCollator, UnitConfig, unit_epoch, unit_instances
+
+a = lambda *x: np.array(x, np.int64)  # noqa: E731
+
+# One list group of three members (10 and 11 listed in drawn form, 12 in database form) and a group with one member.
+# Entries: the three truths; NEAREST rows of 10 (two), 11 and 12; a row with 12's truth key; member 10's database
+# store row (0) under another kind; a plain rival.
+HAND = [  # row, kind, owner, key, drawn, near (a mined table's)
+    (10, TRUTH, 10, 0, True, -1), (11, TRUTH, 11, 1, True, -1), (2, TRUTH, 12, 2, False, -1),
+    (20, NEAREST, 10, 3, False, 10), (21, NEAREST, 10, 4, False, 10), (22, NEAREST, 11, 5, False, 11),
+    (23, NEAREST, 12, 6, False, 12), (24, 2, 11, 2, False, -1), (0, 3, 10, 7, False, -1), (25, 3, 12, -1, False, -1),
+    (26, TRUTH, 13, 8, False, -1)]
+
+
+def hand() -> tuple[Groups, Lists, SimpleNamespace]:
+    col = lambda i: np.array([e[i] for e in HAND])  # noqa: E731
+    g = Groups(mol_id=a(10, 11, 12, 13), row=a(0, 1, 2, 3), list_row=a(10, 11, 2, 26), group=a(0, 0, 0, 1),
+               is_r=np.array([False, True, True, True]), held=np.zeros(4, bool), e180=np.zeros(4, bool),
+               spec_off=a(0, 3, 6, 9, 12), spec=np.arange(12), truth_pos=a(0, 1, 2, 0), g_off=a(0, 10, 11),
+               l_row=col(0), l_kind=col(1), l_owner=col(2), l_drawn=col(4).astype(bool))
+    lists = Lists.of_groups(g, col(3))
+    return g, lists, SimpleNamespace(frags=np.ones(32, np.int64))
+
+
+def one_unit(g, lists, ct, **kw):
+    us, counts = unit_epoch(g, lists, ct, UnitConfig(**{"spectra_per_mol": 2} | kw), 0)
+    assert len(us) == 1 and us.group.tolist() == [0]  # group 1's single member is not a unit
+    return us, counts
+
+
+@pytest.mark.parametrize(("share", "near", "kept"), [
+    (1.0, 1, [0, 1, 2, 4, 6, 9]),      # 10's first NEAREST and 11's go; 12 (database form) is never deleted
+    (1.0, 2, [0, 1, 2, 6, 9]),         # both of 10's
+    (0.0, 1, [0, 1, 2, 3, 4, 5, 6, 9]),  # no deletion: only the metric duplicates (7: 12's key; 8: 10's store row)
+])
+def test_truth_deletion_removes_exactly_the_deleted_members_near_rows(share, near, kept):
+    g, lists, ct = hand()
+    us, counts = one_unit(g, lists, ct, delete_share=share, delete_near=near)
+    assert us.col.tolist() == kept
+    assert us.member.tolist() == [0, 1, 2] and us.deleted.tolist() == [share == 1.0, share == 1.0, False]
+    assert lists.row[us.col[us.truth]].tolist() == [10, 11, 2]  # every member keeps its truth column
+    assert counts["metric_dups_dropped"] == 2 and counts["near_rows_deleted"] == 8 - len(kept)
+    # A member's spectra are its own, distinct, at most spectra_per_mol.
+    for i, m in enumerate(us.member):
+        s = us.spec[us.spec_off[i] : us.spec_off[i + 1]]
+        assert len(s) == 2 and len(set(s)) == 2 and set(s) <= set(g.spec[g.spec_off[m] : g.spec_off[m + 1]])
+
+
+def test_mined_near_column_is_what_deletion_reads():
+    """With a mined table's lists, a deleted member loses every row marked near it, whatever delete_near."""
+    g, lists, ct = hand()
+    mined = dataclasses.replace(lists, near=np.array([e[5] for e in HAND]), weighted=True)
+    us, counts = one_unit(g, mined, ct, delete_share=1.0, delete_near=1)
+    assert us.col.tolist() == [0, 1, 2, 6, 9] and counts["near_rows_deleted"] == 3
+
+
+def test_r_only_units_and_budget():
+    g, lists, ct = hand()
+    us, _ = unit_epoch(g, lists, ct, UnitConfig(unit_members="r", delete_share=0.0), 0)
+    assert us.member.tolist() == [1, 2] and us.truth.tolist() == [1, 2]  # columns 0 (10's truth) stays a rival
+    # A budget of one spectrum per member for two members (list of 8 one-fragment rows, 16 pairs): k = 2.
+    us, counts = unit_epoch(g, lists, ct, UnitConfig(delete_share=0.0, rank_pairs=16), 0)
+    assert us.k.tolist() == [2] and counts["members_dropped_budget"] == 1 and np.diff(us.spec_off).tolist() == [1, 1]
+    us, counts = unit_epoch(g, lists, ct, UnitConfig(delete_share=0.0, rank_pairs=8), 0)
+    assert len(us) == 0 and counts["groups_dropped_budget"] == 1
+
+
+def test_unit_instances_are_member_major_columns_c_major():
+    g, lists, ct = hand()
+    us, _ = one_unit(g, lists, ct, delete_share=0.0)
+    i_mol, i_spec, item_off, mem, col = unit_instances(us, lists)
+    n = len(us.col)
+    assert item_off.tolist() == [0, 3 * 2 * n] and mem.tolist() == np.repeat([0, 1, 2], 2 * n).tolist()
+    assert col.tolist() == np.tile(np.repeat(np.arange(n), 2), 3).tolist()
+    assert np.array_equal(i_mol, lists.row[us.col[col]])
+    assert np.array_equal(i_spec, us.spec[us.spec_off[mem] + np.tile([0, 1], 3 * n)])
+
+
+# ------------------------------------------------------------------------------------------- toy store and plan
+
+
+@pytest.fixture(scope="module")
+def kg(packed, tmp_path_factory):  # noqa: F811
+    """test_e2s_ktrain's toy kgroups (group 1 held out as S2) over the packed toy store."""
+    store, spectra = packed
+    d = tmp_path_factory.mktemp("kg")
+    write_kgroups(d)
+    g = Groups.load(np.array([1]), d)
+    key, vocab = odata.list_keys(d, g)
+    ps = PackedSpectra.build(spectra, max_peaks=64)
+    return d, store, ps, g, Lists.of_groups(g, key), vocab
+
+
+def test_list_keys_join_kgroups_cands(kg):
+    _, _, _, g, lists, vocab = kg
+    keys = [vocab[k] if k >= 0 else "" for k in lists.key]
+    # Group 0 without S2's two rows (K103, row 4), group 1 whole, group 2 (`test_groups_drop_s2_truth_keys...`).
+    assert keys[: g.g_off[1]] == ["K100", "K101", "K102", "X0"]
+    assert keys[g.g_off[2] : g.g_off[3]] == ["K105", "K106", "", "X4"]
+
+
+def toy_cfg(**kw) -> KConfig:
+    from casmi.omni.train import OConfig
+
+    return OConfig(**{"steps": 40, "phase_b": 0.25, "spectra_per_mol": 2, "nll_pairs": 8_000, "rank_pairs": 20_000,
+                      "cands": 8, "members": 3} | kw)
+
+
+def test_unit_stream_epochs_and_packing(kg):
+    """Group units over the toy: groups 0 (members 100-102) and 2 (105, 106) each epoch, group 1 (S2) never; units
+    whole in batches under the shape's limits; the stream a function of the seed."""
+    _, store, ps, g, lists, _ = kg
+    ct = CostTables(store, ps, None)
+    cfg = toy_cfg(arm="full", units="group", matching="donor")
+    plan = odata.build_plan(cfg, g, ct, lists)
+    us = plan.rank
+    assert plan.units == "group" and len(us.ends) == cfg.boundary
+    ep = plan.info["units"]["epochs"]
+    assert sorted(us.group[:2].tolist()) == [0, 2] and set(us.group.tolist()) == {0, 2}
+    assert len(us) <= 2 * ep and plan.info["units"]["members_k"] == 3
+    mol = g.mol_id[us.member]
+    for u in range(len(us)):
+        m = slice(us.m_off[u], us.m_off[u + 1])
+        assert set(mol[m]) == ({100, 101, 102} if us.group[u] == 0 else {105, 106})
+        assert all(lists.owner[us.col[us.c_off[u] + t]] == x for t, x in zip(us.truth[m], mol[m], strict=True))
+    for b in range(len(us.ends)):
+        sh = plan.comb_shapes[plan.comb_bucket[b]]
+        part = us.batch(b)
+        assert len(part) <= sh.units and (part.k <= sh.members).all() and (part.n <= sh.cands).all()
+    again = odata.build_plan(cfg, g, ct, lists).rank
+    assert again.digest() == us.digest() and plan.info["nll"]["digest"] == ktrain.build_plan(
+        dataclasses.replace(cfg, arm="mle"), g, ct).info["nll"]["digest"]
+    other = odata.build_plan(dataclasses.replace(cfg, seed=1), g, ct, lists).rank
+    assert other.digest() != us.digest()
+
+
+@pytest.mark.parametrize("units", ["group", "rank"])
+def test_step_negatives_count_every_terms_rows_without_spectra(kg, units, monkeypatch):
+    """Per phase-A step, brute force over its batch: each term (a member) against its list less its truth, and of
+    those the rows without spectra; none for the mle arm. The toy's every list row is a measured molecule's (a
+    member's database or list form), so the count runs against every other one of them taken as unmeasured."""
+    _, store, ps, g, lists, _ = kg
+    ct = CostTables(store, ps, None)
+    nspec = np.diff(g.spec_off)
+    measured = np.unique(np.r_[g.row[nspec > 0], g.list_row[nspec > 0]])
+    np.testing.assert_array_equal(odata.spectral_rows(g), measured)
+    assert np.isin(lists.row, measured).all()
+    monkeypatch.setattr(odata, "spectral_rows", lambda g: measured[::2])
+    spectral = set(measured[::2].tolist())
+    cfg = toy_cfg(arm="full", units=units, **({"matching": "donor"} if units == "group" else {}))
+    plan = odata.build_plan(cfg, g, ct, lists)
+    want = []
+    for s in range(cfg.boundary):
+        neg = bare = 0
+        if units == "group":
+            part = plan.rank.batch(s)
+            for u in range(len(part)):
+                rows = lists.row[part.col[part.c_off[u] : part.c_off[u + 1]]].tolist()
+                neg += part.k[u] * (len(rows) - 1)
+                bare += part.k[u] * sum(r not in spectral for r in rows)
+        else:
+            for m in plan.rank.batch(s)[0]:
+                rows = g.l_row[g.g_off[g.group[m]] : g.g_off[g.group[m] + 1]].tolist()
+                neg += len(rows) - 1
+                bare += sum(r not in spectral for r in rows)
+        want.append((neg, bare))
+    np.testing.assert_array_equal(plan.negatives, np.array(want))
+    assert plan.negatives[:, 0].sum() > 0 and 0 < plan.negatives[:, 1].sum() < plan.negatives[:, 0].sum()
+    assert plan.info["negatives"]["term_share"] == plan.negatives[:, 1].sum() / plan.negatives[:, 0].sum()
+    assert odata.build_plan(toy_cfg(arm="mle"), g, ct, lists).negatives is None
+
+
+@pytest.mark.parametrize("arm", ["mle", "full"])
+def test_control_plan_is_rung1s(kg, arm):
+    _, store, ps, g, lists, _ = kg
+    ct = CostTables(store, ps, None)
+    cfg = toy_cfg(arm=arm)
+    ref, got = ktrain.build_plan(cfg, g, ct), odata.build_plan(cfg, g, ct, lists)
+    assert got.info["nll"] == ref.info["nll"] and got.info.get("rank") == ref.info.get("rank")
+    assert got.nll_per_batch == ref.nll_per_batch and got.units_per_batch == ref.units_per_batch
+    assert got.nll_shape.layout() == ref.nll_shape.layout()
+    assert [s.layout() for s in got.comb_shapes] == [s.layout() for s in ref.comb_shapes]
+
+
+def test_control_collation_is_kcollators_byte_for_byte(toy):  # noqa: F811
+    store, ps, g, _ = toy
+    shape, nll, rank, _ = rank_case(toy)
+    om = OmniShape(**dataclasses.asdict(shape))
+    for r in (rank, None):
+        sh = om if r is not None else dataclasses.replace(om, units=0)
+        ks = shape if r is not None else dataclasses.replace(shape, units=0)
+        kc, oc = KCollator(store, ps, ks, g), OmniCollator(store, ps, sh, g)
+        assert oc.nbytes == kc.nbytes
+        for fill in (0, 0xA5):  # the same bytes, padding too: collated into equally filled buffers
+            ref = kc(nll, r, np.full(kc.nbytes, fill, np.uint8))["buf"]
+            assert torch.equal(oc(nll, r, np.full(oc.nbytes, fill, np.uint8))["buf"], ref)
+
+
+def unit_batch(kg, **kw):
+    """One batch: an NLL item (row 0, two spectra) and one epoch's units, in a shape holding all of it."""
+    _, store, ps, g, lists, _ = kg
+    ct = CostTables(store, ps, None)
+    us, _ = unit_epoch(g, lists, ct, UnitConfig(members=3, cands=8, spectra_per_mol=2, delete_share=0.0), 0)
+    nll = (a(0), a(0, 2), a(0, 1))
+    r_mol, r_spec, *_ = unit_instances(us, lists)
+    n_mol = np.repeat(nll[0], np.diff(nll[1]))
+    rs = holding_shape(store, ps, np.r_[n_mol, r_mol], np.r_[nll[2], r_spec])
+    sh = OmniShape(**dataclasses.asdict(rs) | {"units": 2, "members": 3, "cands": 8} | kw)
+    return store, ps, g, lists, us, nll, sh
+
+
+def test_unit_collation_fields_encode_the_instances(kg):
+    store, ps, g, lists, us, nll, sh = unit_batch(kg)
+    v = sh.views(OmniCollator(store, ps, sh, g, lists)(nll, us)["buf"].numpy())
+    U, K, C = sh.units, sh.members, sh.cands
+    r_mol, r_spec, item_off, mem, col = unit_instances(us, lists)
+    nn_, nr = 2, len(r_mol)
+    mols, _ = first_unique(np.r_[0, 0, r_mol])
+    specs = np.unique(np.r_[nll[2], r_spec])
+    assert v["i_nll"][:nn_].all() and not v["i_nll"][nn_:].any()
+    unit = np.repeat(np.arange(len(us)), np.diff(item_off))
+    cell = v["i_cell"][nn_ : nn_ + nr]
+    assert np.array_equal(cell, (unit * K + mem) * C + col) and (v["i_cell"][:nn_] == U * K * C).all()
+    # Each cell's instances are its column's row against its member's spectra.
+    assert np.array_equal(mols[v["i_mol"][nn_ : nn_ + nr]], lists.row[us.col[us.c_off[unit] + col]])
+    assert np.array_equal(specs[v["i_spec"][nn_ : nn_ + nr]], r_spec)
+    assert v["q_n"].tolist() == us.n.tolist() and v["q_k"].tolist() == us.k.tolist()
+    slot = np.repeat(np.arange(len(us)), us.k) * K + (np.arange(len(us.member)) - np.repeat(us.m_off[:-1], us.k))
+    assert np.array_equal(v["q_truth"][slot], us.truth)
+    for u in range(len(us)):
+        n = us.n[u]
+        assert np.array_equal(mols[v["q_mol"][u * C : u * C + n]], lists.row[us.col[us.c_off[u] : us.c_off[u + 1]]])
+        for i in range(us.k[u]):
+            ent = us.col[us.c_off[u] : us.c_off[u + 1]]
+            me = g.mol_id[us.member[us.m_off[u] + i]]
+            want = (lists.kind[ent] != TRUTH) | (lists.owner[ent] == me)
+            assert np.array_equal(v["q_prior"][((u * K + i) * C) : ((u * K + i) * C) + n].astype(bool), want)
+
+
+def test_unit_collation_host_checks(kg):
+    store, ps, g, lists, us, nll, sh = unit_batch(kg)
+    col = OmniCollator(store, ps, sh, g, lists)
+    bad = dataclasses.replace(us, truth=us.truth.copy())
+    bad.truth[1] = bad.truth[0]
+    with pytest.raises(ValueError, match="share a truth"):
+        col(nll, bad)
+    bad.truth[1] = us.n[0]
+    with pytest.raises(ValueError, match="outside its list"):
+        col(nll, bad)
+    with pytest.raises(BatchOverflow, match="units"):
+        OmniCollator(store, ps, dataclasses.replace(sh, members=2), g, lists)(nll, us)
+
+
+def test_omni_loss_reads_collated_units(kg):
+    """The contract between this collator and `OmniLoss`: donor matching on the collated units gives a finite CE and
+    query CE over every member and a prior CE; list CE (rung 1's objective on K members) too."""
+    from casmi.forward.model import ForwardConfig
+    from casmi.omni.model import OmniConfig, OmniLoss, OmniModel
+
+    store, ps, g, lists, us, nll, sh = unit_batch(kg)
+    v = sh.views(OmniCollator(store, ps, sh, g, lists)(nll, us)["buf"])
+    mc = ForwardConfig(d_model=32, n_layers=1, n_heads=4, d_pair=16, n_adducts=int(ps.adduct_id.max()) + 1)
+    for matching in ("donor", "list"):
+        torch.manual_seed(0)
+        net = OmniModel(OmniConfig(mc, matching=matching, prior="head", prior_hidden=16))
+        out = OmniLoss(net, sh, 8)(v)
+        assert out["units"].item() == len(us.member), matching
+        for k in ("nll", "ce", "prior_ce") + (("qce",) if matching == "donor" else ()):
+            assert torch.isfinite(out[k]).all() and out[k].item() > 0, (matching, k)
+
+
+def test_query_slots_keep_each_query_contiguous_and_point_at_its_spectra(kg):
+    _, store, ps, g, _, _ = kg
+    nll = (a(0, 1, 3), a(0, 2, 4, 6), a(0, 1, 3, 4, 3, 5))  # rows 0, 1, 3; row 3 shares spectrum 3 with row 1
+    n_mol = np.repeat(nll[0], np.diff(nll[1]))
+    rs = holding_shape(store, ps, n_mol, nll[2])
+    sh = OmniShape(**dataclasses.asdict(rs) | {"queries": 4, "uspectra": 8, "spectra": 8, "upeaks": 2 * rs.upeaks})
+    raw = np.diff(ps.off).astype(np.int32) * 3
+    v = sh.views(OmniCollator(store, ps, sh, g, raw_peaks=raw)(nll)["buf"].numpy())
+    q = np.repeat(np.arange(3), 2)
+    slot = v["i_spec"][:6]
+    assert v["n_omni"].tolist()[:2] == [3, 0]
+    assert v["s_query"][slot].tolist() == q.tolist() and (np.diff(v["s_query"][: slot.max() + 1]) >= 0).all()
+    assert slot.max() + 1 == 6  # (query, spectrum) slots: spectrum 3 twice, once per query
+    np.testing.assert_array_equal(v["s_pmz"][slot], ps.precursor_mz[nll[2]])
+    np.testing.assert_array_equal(v["s_peaks"][slot], np.diff(ps.off)[nll[2]])
+    np.testing.assert_array_equal(v["s_raw_peaks"][slot], raw[nll[2]])
+    with pytest.raises(ValueError, match="contiguous"):
+        odata.write_slots(v, ps, a(0, 1, 2), a(0, 1, 0), 2, sh)  # query 0 resumes after query 1
+    with pytest.raises(BatchOverflow, match="queries"):
+        odata.write_slots(v, ps, a(0, 1), a(0, 1), 5, sh)
+
+
+def test_omni_universe_holds_every_unit_instance(kg):
+    _, store, ps, g, lists, _ = kg
+    keys = odata.omni_universe(g, lists, "all")
+    ct = CostTables(store, ps, None)
+    for e in range(3):
+        us, _ = unit_epoch(g, lists, ct, UnitConfig(members=3, cands=8, delete_share=0.5), e)
+        i_mol, i_spec, *_ = unit_instances(us, lists)
+        assert np.isin(ktrain.keys_of(i_mol, i_spec), keys).all()
+    assert len(keys) == len(np.unique(keys)) and not np.isin(
+        ktrain.keys_of(np.repeat(g.row[g.held], 1), g.spec[g.spec_off[np.flatnonzero(g.held)]]), keys).all()
+
+
+def test_single_dataset_units_never_mix_classes_and_draw_spectrum_counts(kg):
+    """With `single_dataset`, group 0's e180 members (100, 101) form a unit of their own and its lone other member
+    (102) none; group 2 (105, 106, neither e180) stays whole. Drawn spectrum counts follow the weights, capped by a
+    member's spectra; the instances stay in the omni universe (no recount: units only subset it)."""
+    _, store, ps, g, lists, _ = kg
+    ct = CostTables(store, ps, None)
+    e180 = np.isin(g.mol_id, [100, 101])
+    g2 = dataclasses.replace(g, e180=e180)
+    keys = odata.omni_universe(g2, lists, "all")
+    nspec = np.diff(g.spec_off)
+    for e in range(4):
+        us, counts = unit_epoch(g2, lists, ct, UnitConfig(members=3, cands=8, single_dataset=True,
+                                                          spectra_counts=(0, 1, 1)), e)
+        units = {(int(us.group[u]), frozenset(g.mol_id[us.member[us.m_off[u] : us.m_off[u + 1]]].tolist()))
+                 for u in range(len(us))}
+        assert units == {(0, frozenset({100, 101})), (2, frozenset({105, 106}))}
+        for u in range(len(us)):  # one class a unit
+            assert len(set(e180[us.member[us.m_off[u] : us.m_off[u + 1]]].tolist())) == 1
+        assert counts["members_dropped_dataset"] == 1
+        k = np.diff(us.spec_off)
+        assert ((k == np.minimum(2, nspec[us.member])) | (k == np.minimum(3, nspec[us.member]))).all()
+        i_mol, i_spec, *_ = unit_instances(us, lists)
+        assert np.isin(ktrain.keys_of(i_mol, i_spec), keys).all()
+    us, _ = unit_epoch(g2, lists, ct, UnitConfig(members=3, cands=8), 0)  # off: group 0 whole
+    assert sorted(g.mol_id[us.member[us.m_off[u] : us.m_off[u + 1]]].tolist() for u in range(len(us)))[0] == [100, 101, 102]
+
+
+POISON = 0xA5
+
+
+def omni_fields(sh: OmniShape) -> set[str]:
+    """The fields the omni contract adds to `KShape`'s (which the collator must write in full)."""
+    base = ktrain.KShape(**{f: getattr(sh, f) for f in ktrain.KShape.__dataclass_fields__}).layout()[0]
+    return set(sh.layout()[0]) - set(base)
+
+
+@pytest.mark.parametrize("units", [True, False])
+@pytest.mark.parametrize("queries", [True, False])
+def test_every_omni_field_is_written_in_full(kg, units, queries):
+    """Collated into a poisoned buffer, every field the omni contract adds (`OmniShape` less `KShape`), every slot
+    field and every field `RaggedCollator` writes in full holds no poison byte: padding included, for unit and NLL-only batches, with and
+    without queries; two steps' dropout bits differ and a step's are redrawn the same."""
+    from casmi.e2s.kpack import RaggedCollator
+
+    store, ps, g, lists, us, nll, sh = unit_batch(kg)
+    # Slots: a spectrum in two queries is two slots (the plan's summed stream limits hold them; this shape is fitted).
+    extra = {"queries": 16 if queries else 0, "drop": True, "prior_inputs": True, "weighted": units,
+             "uspectra": 2 * sh.uspectra, "upeaks": 2 * sh.upeaks}
+    sh = dataclasses.replace(sh, **extra) if units else OmniShape(**dataclasses.asdict(sh) | extra | {"units": 0,
+                                                                                                       "members": 1})
+    sh = dataclasses.replace(sh, raw_peaks=True)  # the kinetics shapes' flag; queries imply it
+    raw = np.diff(ps.off).astype(np.int32) + 7
+    n_rows = len(store)
+    oc = OmniCollator(store, ps, sh, g, lists, prior=(np.arange(n_rows, dtype=np.uint8), np.ones(n_rows, np.float32)),
+                      raw_peaks=raw, dropout=0.5, seed=0)
+    with pytest.raises(ValueError, match="for its step"):
+        oc(nll, us if units else None)
+    # Every slot field (s_*) too: with queries the slot writer owns them, and an index field's padding is gathered.
+    want = omni_fields(sh) | set(RaggedCollator.SMALL) | {f for f in sh.layout()[0] if f.startswith("s_")}
+    assert {"s_drop", "m_class", "m_lit"} <= want and ("s_query" in want) == ("n_omni" in want) == queries
+    drops = []
+    for step in (3, 4, 3):
+        buf = np.full(oc.nbytes, POISON, np.uint8)
+        v = sh.views(oc(nll, us if units else None, buf, step=step)["buf"].numpy())
+        for f in sorted(want):
+            assert not (v[f].reshape(-1).view(np.uint8) == POISON).all(axis=-1 if v[f].ndim == 0 else None), f
+            b = v[f].reshape(-1).view(np.uint8).reshape(v[f].size, -1) if v[f].size else np.zeros((0, 1), np.uint8)
+            assert not (b == POISON).all(1).any(), f"{f}: an element still poisoned"
+        drops.append(v["s_drop"].copy())
+        if "s_raw_peaks" in v:
+            slot = v["i_spec"][: 2 + (len(unit_instances(us, lists)[0]) if units else 0)]
+            spec = np.r_[nll[2], unit_instances(us, lists)[1]] if units else nll[2]
+            assert np.array_equal(v["s_raw_peaks"][slot], raw[spec])
+    assert np.array_equal(drops[0], drops[2]) and not np.array_equal(drops[0], drops[1])
+    assert set(np.unique(drops[0])) <= {0, 2, 4, 6}  # `DROP_BITS`: the domain's and the adduct's, no library bit
+    assert all(0.3 < ((drops[0] & bit) > 0).mean() < 0.7 for bit in DROP_BITS.values())
+
+
+def test_read_collation_is_raggeds_plus_raw_peaks(kg):
+    """A kinetics read batch: `RaggedCollator`'s buffer where it writes, every slot field written in full (padding
+    0), each slot's raw count its spectrum's; plain read shapes only."""
+    from casmi.e2s.kpack import RaggedCollator
+
+    _, store, ps, _, _, _ = kg
+    i_mol, i_spec = a(0, 0, 1, 2), a(2, 0, 1, 2)
+    rs = holding_shape(store, ps, i_mol, i_spec)
+    sh = OmniShape(**dataclasses.asdict(rs) | {"uspectra": 2 * rs.uspectra, "raw_peaks": True})
+    raw = np.diff(ps.off).astype(np.int32) + 7
+    rc = odata.ReadCollator(store, ps, sh, raw)
+    v = sh.views(rc(i_mol, i_spec, np.full(rc.nbytes, POISON, np.uint8))["buf"].numpy())
+    ref = sh.views(RaggedCollator(store, ps, sh)(i_mol, i_spec, np.zeros(rc.nbytes, np.uint8))["buf"].numpy())
+    specs = np.unique(i_spec)
+    assert np.array_equal(v["s_raw_peaks"][: len(specs)], raw[specs]) and not v["s_raw_peaks"][len(specs):].any()
+    for f in {f for f in sh.layout()[0] if f.startswith("s_")} | set(RaggedCollator.SMALL):
+        b = v[f].reshape(-1).view(np.uint8).reshape(v[f].size, -1)
+        assert not (b == POISON).all(1).any(), f"{f}: an element still poisoned"
+        if f != "s_raw_peaks":
+            np.testing.assert_array_equal(v[f], ref[f], err_msg=f)
+    # With lattice rows: each instance's own (selected plus sampled), drawn from its keys, so every read the same.
+    from casmi.omni.lattice import Lattice
+
+    n = Lattice(store, ps, sh.lattice_sample).counts(i_mol, i_spec)
+    lt = odata.ReadCollator(store, ps, dataclasses.replace(sh, lattice=int(n.sum()) + 8), raw)
+    x, y = (lt(i_mol, i_spec)["buf"].numpy() for _ in range(2))
+    w = lt.shape.views(x)
+    assert np.array_equal(x, y) and np.array_equal((w["i_lattice"] + w["i_lattice_rest"])[: len(n)], n)
+    assert not w["lattice_mass"][n.sum():].any()
+    with pytest.raises(ValueError, match="raw peak counts"):
+        odata.ReadCollator(store, ps, sh)
+    with pytest.raises(ValueError, match="plain read shape"):
+        odata.ReadCollator(store, ps, dataclasses.replace(sh, drop=True), raw)
+
+
+def test_lattice_counts_bound_every_step_and_collate_whole(kg, setup, tmp_path):  # noqa: F811
+    """Prepared lattice counts (`count_lattice`, over worker processes) are `Lattice.counts`; the plan's lattice
+    capacities hold every step (NLL and combined); each step collates its instances' rows whole (selected plus
+    sampled: the prepared counts), its draws a function of the step, and a fresh batch holds no non-finite number
+    anywhere."""
+    from test_e2s_kpack import ORDER
+
+    from casmi.e2s.kpack import pack_store
+    from casmi.omni.lattice import Lattice
+
+    _, _, ps, g, lists, _ = kg
+    store_dir = tmp_path / "packed"
+    pack_store([(setup[0], i) for i in ORDER], store_dir)
+    store = odata.PackedStore(store_dir)
+    ps.save(tmp_path / "spectra")
+    ps = PackedSpectra.load(tmp_path / "spectra")
+    cfg = toy_cfg(arm="full", units="group", matching="donor")
+    ct = CostTables(store, ps, None)
+    keys = np.unique(np.r_[ktrain.kgroups_universe(g, SimpleNamespace(sets={"kg": SimpleNamespace(keys=np.zeros(0, np.int64))}),
+                                                   cfg), odata.omni_universe(g, lists, "all")])
+    n = odata.count_lattice(store_dir, tmp_path / "spectra", keys, 8, workers=2, chunk=7, log=lambda m: None)
+    assert np.array_equal(n, Lattice(store, ps, 8).counts(keys >> 32, keys & 0xFFFFFFFF)) and n.sum() > 0
+    np.savez(tmp_path / "lattice.npz", keys=keys, lattice=n, sample=np.int64(8))
+    lc = odata.LatticeCounts(tmp_path / "lattice.npz")
+    plan = odata.build_plan(cfg, g, ct, lists, lc)
+    assert plan.nll_shape.lattice > 0 and all(sh.lattice > 0 for sh in plan.comb_shapes)
+    assert plan.info["lattice"]["nll"] == plan.nll_shape.lattice and plan.nll_shape.lattice_sample == 8
+    coll = [OmniCollator(store, ps, sh, g, lists) for sh in plan.comb_shapes]
+    for s in range(cfg.boundary):
+        b = int(plan.comb_bucket[s])
+        sh, nll, us = plan.comb_shapes[b], plan.nll.batch(s), plan.rank.batch(s)
+        v = sh.views(coll[b](nll, us, step=s)["buf"].numpy())
+        r_mol, r_spec, *_ = unit_instances(us, lists)
+        i_mol, i_spec, _ = ktrain.nll_instances(*nll)
+        want = lc(np.r_[i_mol, r_mol], np.r_[i_spec, r_spec])
+        got = v["i_lattice"] + v["i_lattice_rest"]  # selected + sampled rows: the prepared count
+        assert np.array_equal(got[: len(want)], want) and not got[len(want):].any()
+        assert (v["i_lattice_rest"] <= v["i_lattice_unseen"]).all() and not v["i_lattice_unseen"][len(want):].any()
+        assert not v["lattice"][want.sum():].any() and not v["lattice_mass"][want.sum():].any()
+        ns = len(np.unique(np.r_[i_spec, r_spec]))
+        for f, x in v.items():
+            if x.dtype.kind == "f":  # real slots encode absence as NaN (s_ce's energies, s_carrier_mass): theirs
+                assert np.isfinite(x[ns:] if f.startswith("s_") else x).all(), f
+    sh, nll, us = plan.comb_shapes[int(plan.comb_bucket[0])], plan.nll.batch(0), plan.rank.batch(0)
+    c = coll[int(plan.comb_bucket[0])]
+    assert np.array_equal(c(nll, us, step=0)["buf"].numpy(), c(nll, us, step=0)["buf"].numpy())
+    with pytest.raises(KeyError, match="lattice"):
+        lc(np.array([10**6]), np.array([0]))
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_lattice_edges_count_the_lattice_rows(kg, setup, tmp_path):  # noqa: F811
+    """`train.count_lattice_edges`: per key the edges over formula and selected lattice rows (and their isotope
+    sub-rows), so never fewer than the formula rows' alone (`isotope_rows`, rung 2's count), and more where a
+    selected lattice row annotates a peak."""
+    from test_e2s_kpack import ORDER
+
+    from casmi.e2s.kpack import pack_store
+    from casmi.forward.isotopes import ISOTOPES
+    from casmi.forward.kinetics import adduct_tables, isotope_rows
+    from casmi.omni import train as otrain
+
+    _, _, ps, g, lists, _ = kg
+    store_dir = tmp_path / "packed"
+    pack_store([(setup[0], i) for i in ORDER], store_dir)
+    store = odata.PackedStore(store_dir)
+    ps.save(tmp_path / "spectra")
+    ps = PackedSpectra.load(tmp_path / "spectra")
+    names = tuple(setup[1].adducts.names)
+    keys = odata.omni_universe(g, lists, "all")
+    n = odata.count_lattice(store_dir, tmp_path / "spectra", keys, 8, workers=1, log=lambda m: None)
+    np.savez(tmp_path / "lattice.npz", keys=keys, lattice=n, sample=np.int64(8))
+    cfg = toy_cfg(arm="full", emission="kinetics", lattice=True, workers=0, count_pairs=20_000)
+    lat = otrain.count_lattice_edges(store, ps, keys, odata.LatticeCounts(tmp_path / "lattice.npz"), cfg,
+                                     tmp_path / "e_lat.npz", lambda m: None, names)
+    tabs = adduct_tables(names)
+    carrier, has = (torch.as_tensor(tabs[k], device="cuda") for k in ("carrier", "has_carrier"))
+    iso = torch.as_tensor(ISOTOPES, device="cuda")  # made before the count's capture: a host copy inside breaks it
+    rows = lambda bx: isotope_rows(bx, carrier, has, iso)  # noqa: E731
+    ktrain.count_universe(store, ps, keys, cfg, tmp_path / "e_iso.npz", lambda m: None, rows)
+    a, b = np.load(tmp_path / "e_lat.npz")["edges"], np.load(tmp_path / "e_iso.npz")["edges"]
+    assert lat["lattice_cap"] >= n.sum() // max(lat["batches"], 1) and (a >= b).all() and (a > b).any()
+
+
+def test_corpus_counts_mark_the_corpus_cut(tmp_path, monkeypatch, kg):
+    """A spectrum the corpus holds at its own cap (512) reads as cut (513 > any kept count); the rest as they are."""
+    import casmi.spectra
+
+    _, _, ps, _, _, _ = kg
+    n = len(ps.off) - 1
+    counts = np.r_[np.arange(n - 1) + 3, 512]
+    (tmp_path / "spectra_store").mkdir()
+    np.save(tmp_path / "spectra_store/peak_off.npy", np.r_[0, np.cumsum(counts)])
+    monkeypatch.setattr(casmi.spectra, "CORPUS", tmp_path)
+    got = odata.corpus_peak_counts(ps)
+    assert got.tolist() == [*counts[:-1].tolist(), 513]
+    np.save(tmp_path / "spectra_store/peak_off.npy", np.r_[0, np.cumsum(counts[:-1])])
+    with pytest.raises(ValueError, match="not its rows"):
+        odata.corpus_peak_counts(ps)
+
+
+def test_unit_shape_rows_place_every_unit_and_overflow_is_signalled(kg):
+    _, store, ps, g, lists, _ = kg
+    ct = CostTables(store, ps, None)
+    ucfg = UnitConfig(members=3, cands=8, delete_share=0.0)
+    us, _ = unit_epoch(g, lists, ct, ucfg, 0)
+    L = int(ct.atoms.max()) + 1  # the largest molecule fills a row
+    rows = odata.unit_rows(us, lists, ct, L)
+    assert rows >= 2
+    from casmi.e2s.kpack import first_fit
+
+    for u in range(len(us)):
+        mols, _ = first_unique(lists.row[us.col[us.c_off[u] : us.c_off[u + 1]]])
+        assert (first_fit(ct.atoms[mols] + 1, L, rows)[0] >= 0).all()
+    tiny = np.ones(len(ktrain.COSTS) + 1, np.int64)
+    with pytest.raises(odata.UnitOverflow) as e:
+        odata.pack_units(g, lists, ct, ucfg, tiny, 1, 8, 3)
+    assert e.value.epoch == 0
+
+
+@pytest.mark.parametrize("workers", [0, 2])
+def test_step_batches_read_ahead_is_the_units_and_leaves_the_batches_as_they_are(kg, tmp_path, workers, monkeypatch):
+    """`OmniStepBatches` over unit steps (spectra memory-mapped, as a run maps them): with read-ahead (the default)
+    the same bytes in the same order as without, each step's dropout bits its own; in one process it asks for
+    exactly each step's instances (its NLL item and its units' rows and spectra)."""
+    from torch.utils.data import DataLoader
+
+    store, ps, g, lists, us, nll, sh = unit_batch(kg, drop=True)
+    ps.save(tmp_path)
+    ps = PackedSpectra.load(tmp_path)
+    plan = SimpleNamespace(nll=SimpleNamespace(batch=lambda s: nll), rank=SimpleNamespace(batch=lambda s: us),
+                           comb_bucket=np.zeros(16, np.int64))
+    collates = [OmniCollator(store, ps, sh, g, lists, dropout=0.5, seed=0)]
+
+    def run(ahead):
+        ds = odata.OmniStepBatches(plan, collates, 3, 9, True, read_ahead=ahead)
+        return [(int(s), int(b), x["buf"].numpy().tobytes()) for s, b, x in DataLoader(ds, batch_size=None, num_workers=workers)]
+
+    want = run(False)
+    assert [s for s, *_ in want] == list(range(3, 9)) and want[0][2] != want[1][2]  # the steps' own dropout bits
+    assert run(True) == want
+    asked = []
+    monkeypatch.setattr(store, "read_ahead", lambda rows: asked.append(("rows", np.unique(rows).tolist())))
+    monkeypatch.setattr(ps, "read_ahead", lambda specs: asked.append(("specs", np.unique(specs).tolist())))
+    assert len(list(odata.OmniStepBatches(plan, collates, 3, 5, True))) == 2
+    r_mol, r_spec, *_ = unit_instances(us, lists)
+    rows = np.unique(np.r_[np.repeat(nll[0], np.diff(nll[1])), r_mol]).tolist()
+    specs = np.unique(np.r_[nll[2], r_spec]).tolist()
+    assert asked == [("rows", rows), ("specs", specs)] * 2
+
+
+def test_query_cells_refuse_terms_that_are_not_per_query():
+    cell, query, row, spec = a(0, 0, 1, 1), a(0, 0, 0, 0), a(5, 5, 6, 6), a(3, 4, 3, 4)
+    qc = odata.QueryCells.of_terms(cell, query, row, spec)
+    assert qc.cell.tolist() == [0, 1] and qc.row.tolist() == [5, 6] and qc.spec.tolist() == [3, 4]
+    with pytest.raises(ValueError, match="every spectrum"):  # cell 1 lacks spectrum 4 of its query
+        odata.QueryCells.of_terms(a(0, 0, 1), a(0, 0, 0), a(5, 5, 6), a(3, 4, 3))
+    with pytest.raises(ValueError, match="every spectrum"):  # cell 1 under two queries
+        odata.QueryCells.of_terms(a(0, 1, 1), a(0, 0, 1), a(5, 6, 6), a(3, 3, 4))
+    # A repeated spectrum (a donor read's matched spectra) is kept, once per repeat, if every cell repeats it.
+    qc = odata.QueryCells.of_terms(a(1, 0, 0, 1, 0, 1), a(0, 0, 0, 0, 0, 0), a(6, 5, 5, 6, 5, 6), a(3, 3, 4, 4, 3, 3))
+    assert qc.cell.tolist() == [0, 1] and qc.spec.tolist() == [3, 3, 4] and qc.spec_off.tolist() == [0, 3]
+    with pytest.raises(ValueError, match="every spectrum"):  # cell 1 repeats spectrum 3, cell 0 does not
+        odata.QueryCells.of_terms(a(0, 0, 1, 1, 1), a(0, 0, 0, 0, 0), a(5, 5, 6, 6, 6), a(3, 4, 3, 3, 4))
+
+
+@pytest.mark.parametrize("queries", [False, True])
+def test_query_read_units_hold_each_query_whole_and_encode_its_cells(kg, queries):
+    """Three queries (cells 10..; query 1 has more cells than C, so two units) packed as one batch: each instance
+    its cell's row against one of its query's spectra, in its unit's grid cell; per unit its column count and per
+    column its molecule; with Q the slots per (query, spectrum), a query's two units sharing them."""
+    _, store, ps, _, _, _ = kg
+    C = 3
+    # query: (spectra, rows of its cells)
+    spec = {0: [0, 2], 1: [1], 2: [2, 3]}
+    rows = {0: [0, 1], 1: [2, 3, 4, 0], 2: [1]}
+    terms = [(10 + 10 * q + i, q, r, s) for q in spec for i, r in enumerate(rows[q]) for s in spec[q]]
+    cell, query, row, sp = (np.array(x, np.int64) for x in zip(*terms, strict=True))
+    qc = odata.QueryCells.of_terms(cell, query, row, sp)
+    rs = odata.QueryReadSet("t", store, ps, qc, C)
+    assert rs.u_query.tolist() == [0, 1, 1, 2] and np.diff(rs.u_off).tolist() == [2, 3, 1, 1]
+    rs.ends = a(len(rs))
+    base = holding_shape(store, ps, rs.i_mol, rs.i_spec)
+    sh = OmniShape(**dataclasses.asdict(base) | {"units": 4, "cands": C, "queries": 4 if queries else 0,
+                                                 "uspectra": 2 * base.uspectra, "upeaks": 2 * base.upeaks,
+                                                 "raw_peaks": True})
+    raw = np.diff(ps.off).astype(np.int32) + 5
+    v = sh.views(odata.QueryReadCollator(store, ps, sh, raw)(rs, 0)["buf"].numpy())
+    n = len(rs.i_mol)
+    assert v["n"][1] == n and v["q_n"][:4].tolist() == [2, 3, 1, 1] and not v["q_n"][4:].any()
+    assert not v["i_nll"].any() and (v["i_cell"][n:] == 4 * C).all()
+    ids, pos = rs.cells_of(0)
+    by_pos = dict(zip(pos.tolist(), ids.tolist(), strict=True))
+    mols = first_unique(rs.i_mol)[0]
+    for t in range(n):  # every instance: its cell's row, a spectrum of the cell's query
+        c = by_pos[int(v["i_cell"][t])]
+        assert mols[v["i_mol"][t]] == row[cell == c][0] == rs.i_mol[t]
+        assert rs.i_cell[t] == c and rs.i_spec[t] in spec[int(query[cell == c][0])]
+    for p, c in by_pos.items():
+        assert mols[v["q_mol"][p]] == row[cell == c][0]
+    if queries:
+        assert v["n_omni"].tolist()[:2] == [3, 4] and v["q_query"][:4].tolist() == [0, 1, 1, 2]
+        slot = v["i_spec"][:n]
+        q_of = rs.u_query[np.searchsorted(rs.item_off, np.arange(n), side="right") - 1]
+        assert v["s_query"][slot].tolist() == q_of.tolist()
+        np.testing.assert_array_equal(v["s_pmz"][slot], ps.precursor_mz[rs.i_spec])
+        assert slot.max() + 1 == sum(len(x) for x in spec.values())  # query 1's two units share its one slot
+        np.testing.assert_array_equal(v["s_raw_peaks"][slot], raw[rs.i_spec])
+    with pytest.raises(BatchOverflow, match="units"):
+        odata.QueryReadCollator(store, ps, dataclasses.replace(sh, units=3), raw)(rs, 0)
+    with pytest.raises(ValueError, match="per-query read shape"):
+        odata.QueryReadCollator(store, ps, dataclasses.replace(sh, drop=True), raw)

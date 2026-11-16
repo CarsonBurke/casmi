@@ -1,0 +1,629 @@
+"""`casmi.omni.train`: the ladder's flag sets, the control's optimiser sets and step against rung 1's (`KNet.optimizers`,
+`KStep`), and end to end on the toy stores: the control arms reproduce rung 1's mle and full runs read for read, and
+the matching arm (group units, donor matching) runs, is killed, and resumes bitwise."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import warnings
+from pathlib import Path
+
+import numpy as np
+import pytest
+import torch
+from test_e2s_kpack import packed, setup  # noqa: F401  (module fixtures)
+from test_e2s_ktrain import kdirs, rank_case, toy  # noqa: F401
+from test_omni import pair, rung1_name
+
+from casmi.omni.train import LADDER, OConfig, parse
+
+
+def test_ladder_is_cumulative_and_explicit_flags_win():
+    assert LADDER["control-mle"] == {"arm": "mle"}
+    assert LADDER["matching"] == {"arm": "full", "emission": "kinetics", "matching": "donor", "units": "group"}
+    assert LADDER["prior"]["readout"] and LADDER["prior"]["query"] and LADDER["prior"]["prior"] == "scalar"
+    assert not any(LADDER[n].get("lattice") for n in LADDER)  # not before S's faster enumeration
+    stage, cfg, _ = parse(["train", "--ladder", "matching", "--emission", "pair", "--no-lattice", "--steps", "7"])
+    assert stage == "train" and cfg.name == "matching" and cfg.arm == "full" and cfg.matching == "donor"
+    assert cfg.emission == "pair" and not cfg.lattice and cfg.steps == 7
+    _, cfg, _ = parse(["plan"])
+    assert cfg == OConfig()  # no preset, no flag: the defaults (rung 1's full arm)
+    _, cfg, _ = parse(["train", "--ladder", "control", "--alphas", "0.5,0"])
+    assert cfg.alphas == (0.5, 0.0)
+
+
+def test_matching_weight_reports_the_guards_zero():
+    from casmi.omni.train import matching_weight
+
+    got = matching_weight(OConfig(arm="full"), [1500, 1700, 7800])
+    assert got == {"steps": {"0.3": 1500, "0.1": 1700, "0.0": 7800}, "combined_steps": 11000, "zero_share": 7800 / 11000}
+    assert matching_weight(OConfig(arm="mle"), [0, 0, 0]) is None
+
+
+def test_cull_lines_each_need_two_reads_and_wait_for_cull_after():
+    """Each autocull line (`train.cull`) fires on its second consecutive read from `cull_after` on, and not at all
+    with the cull off; the gain line compares sel with two reads before."""
+    from casmi.omni.train import CULL_STATE, cull
+
+    def summ(sel, vs=(0.0, 0.01), excess=0.0, own=0.02, swap=0.0):
+        return {"sel": {"sel": sel}, "vs_ref": {"sel": {"mean": vs[0], "se": vs[1]}},
+                "nll": {"guard": {"excess": excess, "tol": 0.01, "se": 0.001}},
+                "s1": {"all": {"own_vs_ref": {"rr": {"mean": own}}}}, "swap_gate": {"gain": swap}}
+
+    def verdicts(reads, **flags):
+        cfg, c = OConfig(**LADDER["omni-full"] | {"cull_after": 3} | flags), json.loads(json.dumps(CULL_STATE))
+        return [cull(cfg, c, step, summ(0.5 + 0.01 * step, **kw)) for step, kw in reads]
+
+    assert verdicts([(s, {}) for s in range(1, 7)]) == [None] * 6
+    low = {"vs": (-0.05, 0.01)}  # 5 SE below
+    got = verdicts([(1, low), (2, low), (3, {}), (4, low), (5, low)])
+    assert got[:4] == [None] * 4 and got[4].startswith("sel below")  # reads before cull_after do not count
+    assert verdicts([(3, low), (4, low)], cull=False) == [None, None]
+    got = verdicts([(3, {"excess": 0.02}), (4, {"excess": 0.02})])
+    assert got == [None, "NLL excess over tol + 2 SE at two consecutive reads"]
+    assert verdicts([(3, {"excess": 0.011}), (4, {"excess": 0.011})]) == [None, None]  # within tol + 2 SE
+    got = verdicts([(3, {"swap": 0.01}), (4, {"swap": 0.01}), (5, {"own": -0.01, "swap": 1.0})])
+    assert got == [None, "swap share of the own-spectra gain over 1/3 at two consecutive reads", None]
+    cfg, c = OConfig(**LADDER["omni-full"] | {"cull_after": 3}), json.loads(json.dumps(CULL_STATE))
+    got = [cull(cfg, c, s, summ(x)) for s, x in ((3, 0.5), (4, 0.505), (5, 0.502))]
+    assert got[:2] == [None, None] and got[2] == "sel gained under 0.003 over two reads"
+
+
+def test_bench_steady_is_weighted_by_wall_time():
+    from casmi.omni.train import steady
+
+    w = lambda ms, n, idle, wait, first=False, cos=False: {  # noqa: E731
+        "ms_per_step": ms, "steps": n, "gpu_idle": idle, "loader_wait": wait, "first_window": first} | (
+        {"grad_cos": 0.5} if cos else {})
+    got = steady([w(5000.0, 9, 0.9, 0.9, first=True), w(40.0, 99, 0.0, 0.5), w(140.0, 1, 0.1, 0.0, cos=True)])
+    assert got["steps"] == 100 and got["ms_per_step"] == pytest.approx((40 * 99 + 140) / 100)
+    assert got["ms_per_plain_step"] == 40.0
+    assert got["gpu_idle"] == pytest.approx(14 / (40 * 99 + 140)) and got["loader_wait"] == pytest.approx(
+        0.5 * 40 * 99 / (40 * 99 + 140))
+
+
+def test_profile_attributes_each_parts_forward_and_backward():
+    """`attribute` under `part_scopes` (CPU time: the CPU profiler): the forward and the backward of each part land
+    on that part, the optimiser on its scope, and a part's ops once each."""
+    from torch import nn
+    from torch.autograd import DeviceType
+    from torch.autograd.profiler_util import FunctionEvent
+    from torch.profiler import ProfilerActivity, profile, record_function
+
+    from casmi.omni.train import SCOPE, attribute, part_scopes
+
+    class Net(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.structure, self.query = nn.Linear(32, 512), nn.Linear(512, 8)
+
+        def forward(self, x):
+            return self.query(torch.relu(self.structure(x)))
+
+    net, x = Net(), torch.randn(256, 32)
+    opt = torch.optim.SGD(net.parameters(), lr=0.1)
+    with part_scopes(net), profile(activities=[ProfilerActivity.CPU]) as prof:
+        with record_function(SCOPE + "loss"):
+            loss = net(x).square().mean()
+        with record_function(SCOPE + "backward"):
+            loss.backward()
+        with record_function(SCOPE + "optimiser"):
+            opt.step()
+    parts = attribute(prof.events(), "self_cpu_time_total")
+    # A device event (a kernel: its launching op's self time holds it already) is not counted again.
+    kernel = FunctionEvent(id=10**9, name="kernel", thread=0, start_us=0, end_us=1e6, device_type=DeviceType.CUDA)
+    assert attribute([*prof.events(), kernel], "self_cpu_time_total") == parts
+    assert {"fwd:S", "bwd:S", "fwd:Q", "bwd:Q", "fwd:loss", "bwd:loss", "optimiser"} <= set(parts), parts
+    assert all(v >= 0 for v in parts.values())
+    total = sum(e.self_cpu_time_total for e in prof.events()) / 1e3
+    assert sum(parts.values()) == pytest.approx(total)
+    assert not net.structure._forward_hooks and not net.structure._forward_pre_hooks  # removed on exit
+
+
+_CACHE_PROBE = """
+import json, sys
+import torch
+from casmi.omni.train import _Bypasses, compile_record
+_Bypasses.installed()
+class F(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, x):
+        return x * {A}
+    @staticmethod
+    def backward(ctx, g):
+        return g * {K}
+torch.manual_seed(0)
+x = torch.randn(8, requires_grad=True)
+y = torch.compile(lambda x: F.apply(x).sin())(x)
+y.sum().backward()
+right = torch.allclose(y, torch.sin({A} * x)) and torch.allclose(x.grad, {K} * torch.cos({A} * x))
+print(json.dumps({"caches": compile_record()["caches"], "right": right}))
+"""
+
+
+def test_compile_cache_holds_custom_autograd_functions_and_misses_on_their_edit(tmp_path):
+    """A graph with an `autograd.Function` (`_Bypasses.installed`) is cached: a second process hits; one whose
+    function's backward differs, and one whose forward differs, each misses and computes its own output and
+    gradient; the first's entry hits again (CPU, inductor's C++ backend, a fresh cache directory)."""
+    import os
+    import subprocess
+    import sys
+
+    env = os.environ | {"TORCHINDUCTOR_CACHE_DIR": str(tmp_path / "cache"), "CUDA_VISIBLE_DEVICES": "",
+                        "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src")}
+
+    def run(a, k):
+        code = _CACHE_PROBE.replace("{A}", str(a)).replace("{K}", str(k))
+        out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
+        return json.loads(out.stdout.strip().splitlines()[-1])
+
+    first, again, backward, forward, back = run(2, 3), run(2, 3), run(2, 4), run(5, 3), run(2, 3)
+    assert all(r["right"] for r in (first, again, backward, forward, back))
+    assert first["caches"].get("autograd_cache_saved") and "autograd_cache_bypass" not in first["caches"]
+    assert again["caches"].get("autograd_cache_hit") == 1 and back["caches"].get("autograd_cache_hit") == 1
+    assert backward["caches"].get("autograd_cache_miss") == 1 and forward["caches"].get("autograd_cache_miss") == 1
+
+
+def test_config_refuses_what_is_not_built():
+    with pytest.raises(ValueError, match="group units"):
+        OConfig(matching="donor")
+    with pytest.raises(ValueError, match="edit"):
+        OConfig(edit=True)
+    with pytest.raises(ValueError, match="unit_members"):
+        OConfig(unit_members="l")
+    from casmi.forward.model import ForwardConfig
+
+    mc = ForwardConfig(d_model=32, n_layers=1, n_heads=4, d_pair=16, n_adducts=3)
+    assert OConfig().omni(mc).prior == "head"
+    assert OConfig(arm="mle").omni(mc).prior == "none" and OConfig(prior="scalar").omni(mc).prior == "none"
+
+
+def test_kinetics_counts_are_rung2s_plus_prepares(tmp_path):
+    """Under the kinetics emission the mle arm reads rung 2's count as it is (training and reads, its window cap); a
+    full arm's training counts are `prepare`'s (rung 2's lacks the lists); the pair emission keeps rung 1's."""
+    from casmi.omni.train import EDGES, EDGES_KINETICS, OmniReader
+
+    d = tmp_path / "kin"
+    d.mkdir()
+    (d / "count.json").write_text(json.dumps({"hits": 7}))
+    (tmp_path / "prepare.json").write_text(json.dumps({"hits": 3}))
+    mle = OConfig(arm="mle", emission="kinetics", edges_dir=str(d), base_dir=str(tmp_path))
+    assert mle.edges_path() == d / "kgroups.npz" and mle.read_edges() == (d / "kgroups.npz", d / "ksel.npz")
+    assert mle.hits() == 7
+    full = dataclasses.replace(mle, arm="full")
+    assert full.edges_path() == EDGES_KINETICS and dataclasses.replace(full, units="group").edges_path() == EDGES_KINETICS
+    pair_ = OConfig(base_dir=str(tmp_path), groups=str(tmp_path))
+    assert pair_.read_edges() is None and pair_.hits() == 3 and pair_.edges_path() == tmp_path / "edges.npz"
+    np.savez(tmp_path / "edges.npz", widest=np.int64(5))  # training instances wider than the reads': the wider
+    assert pair_.hits() == 5
+    assert dataclasses.replace(pair_, units="group").edges_path() == EDGES
+    with pytest.raises(ValueError, match="per query"):  # Q and R read per query (`QueryReader`)
+        dataclasses.replace(mle, query=True)
+    with pytest.raises(ValueError, match="QueryReader"):
+        OmniReader.check(dataclasses.replace(mle, query=True, read_layout="query"))
+    assert dataclasses.replace(mle, lattice_dir=str(d)).lattice_paths() == (d / "kgroups.npz", d / "ksel.npz")
+
+
+def test_control_trains_knets_two_sides_in_the_right_steps(toy):  # noqa: F811
+    """Every switch off, a combined step trains "core" and "prior" (`KStep`'s two sides) and an NLL-only step "core"
+    alone; with R on, the combined step adds R's sets and the NLL-only step still trains "core" alone."""
+    from casmi.forward.train import TrainConfig
+    from casmi.omni.contracts import OmniShape
+    from casmi.omni.model import OmniConfig, OmniModel
+    from casmi.omni.train import step_sets
+
+    _, _, _, n_adducts = toy
+    net, omni = pair(n_adducts)
+    tcfg = TrainConfig(model=net.f.cfg, optimizer="normuon")
+    shape, *_ = rank_case(toy)
+    comb, only = OmniShape(**dataclasses.asdict(shape)), OmniShape(**dataclasses.asdict(shape) | {"units": 0})
+    ps, opts = omni.param_sets(), omni.optimizers(tcfg)
+    assert [k for k, _, _ in step_sets(ps, opts, comb)] == ["core", "prior"]
+    assert [k for k, _, _ in step_sets(ps, opts, only)] == ["core"]
+    f_opts, p_opts = net.optimizers(tcfg)
+    assert [type(o).__name__ for o in opts["core"]] == [type(o).__name__ for o in f_opts]
+    assert len(opts["prior"]) == len(p_opts)
+    # R reads the kinetics emission's edge table: a kinetics model (two adducts named; the shapes are not run).
+    kin = dataclasses.replace(net.f.cfg, n_adducts=2, noise_gate="peak", noise_dim=16)
+    r = OmniModel(OmniConfig(kin, emission="kinetics", adducts=("[M+H]+", "[M-H]-"), query=True, readout=True,
+                             matching="donor", prior="head", prior_hidden=16))
+    ps = r.param_sets()
+    sets = [k for k, _, _ in step_sets(ps, r.optimizers(tcfg), comb)]
+    r_sets = {k for k, p in ps.items() if p.losses == {"units"}} - {"prior"}  # R's side (and Q's state projection)
+    assert r_sets and sets[0] == "core" and set(sets[1:-1]) == r_sets and sets[-1] == "prior"
+    assert [k for k, _, _ in step_sets(ps, r.optimizers(tcfg), only)] == ["core"]
+
+
+def _kin_checkpoint(path, cfg, adducts, seed=1):
+    """A rung 2 kinetics checkpoint as `ktrain` writes it (`KNet`'s forward model under `f.`, its library weights
+    with it), from a Q-off kinetics omni model's S and E (perturbed: zero-initialised outputs would hide a miss)."""
+    from casmi.omni.model import OmniConfig, OmniModel
+
+    torch.manual_seed(seed)
+    src = OmniModel(OmniConfig(cfg, emission="kinetics", adducts=adducts, prior="none"))
+    for p in src.parameters():
+        p.data.add_(0.02 * torch.randn_like(p))
+    f = {f"f.{k}": t for k, t in src.structure.encoder.state_dict().items()}
+    f |= {f"f.kinetics.{k}": t for k, t in src.structure.rows.state_dict().items()}
+    f |= {f"f.{k}": t for k, t in src.emission.state_dict().items()}
+    lib = {"f.cond.lib.weight": torch.randn(3, cfg.d_model), "f.acquisition.r_lib": torch.randn(3),
+           "f.acquisition.log_t_lib": torch.randn(3)}
+    torch.save({"model": f | lib, "weights": "ema", "step": 7, "config": {},
+                "model_config": dataclasses.asdict(cfg) | {"library": True, "head": "kinetics", "adducts": adducts}}, path)
+    return src
+
+
+def test_load_kinetics_takes_s_and_e_strictly_and_leaves_q_and_r_fresh(tmp_path):
+    """`load_kinetics`: S's encoder and rows and E (with Q off, its own gate too) hold the checkpoint's weights; with
+    Q on the checkpoint's gate is dropped and Q, R keep the draws a fresh model of the seed has; the library's weights
+    are dropped in both. A stray key, a part's missing key, another trunk or other adducts refuse."""
+    from casmi.forward.model import ForwardConfig
+    from casmi.omni.model import OmniConfig, OmniModel
+    from casmi.omni.train import load_kinetics
+
+    adducts = ("[M+H]+", "[M-H]-")
+    cfg = ForwardConfig(d_model=64, n_layers=2, n_heads=4, d_pair=32, n_adducts=2, noise_gate="peak", noise_dim=16,
+                        library=False)
+    path = tmp_path / "ema_7.pt"
+    src = _kin_checkpoint(path, cfg, adducts)
+    want = {**{f"structure.{k}": t for k, t in src.structure.state_dict().items()},
+            **{f"emission.{k}": t for k, t in src.emission.state_dict().items()}}
+
+    def fresh(**kw):
+        torch.manual_seed(0)
+        return OmniModel(OmniConfig(cfg, emission="kinetics", adducts=adducts, prior="none", **kw))
+
+    off = fresh()
+    rec = load_kinetics(off, path)
+    assert rec["step"] == 7 and set(rec["dropped"]) == {"cond.lib.weight", "acquisition.r_lib", "acquisition.log_t_lib"}
+    assert off.emission.cond is not None and set(off.state_dict()) == set(want)
+    for k, v in off.state_dict().items():
+        torch.testing.assert_close(v, want[k], rtol=0, atol=0, msg=k)
+
+    on_kw = {"query": True, "readout": True, "matching": "donor"}
+    on, ref = fresh(**on_kw), fresh(**on_kw).state_dict()
+    rec = load_kinetics(on, path)
+    assert any(k.startswith("cond.") and "lib" not in k for k in rec["dropped"])
+    assert any(k.startswith("peak_noise.") for k in rec["dropped"])
+    for k, v in on.state_dict().items():
+        torch.testing.assert_close(v, want[k] if k in want else ref[k], rtol=0, atol=0, msg=k)
+    assert any(k.startswith("query.") for k in ref) and any(k.startswith("readout.") for k in ref)
+
+    ck = torch.load(path, weights_only=False)
+    cases = {"keys of no part": {**ck, "model": ck["model"] | {"f.bogus": torch.zeros(1)}},
+             "missing": {**ck, "model": {k: t for k, t in ck["model"].items() if not k.startswith("f.kinetics.")}},
+             "another trunk": {**ck, "model_config": ck["model_config"] | {"d_pair": 16}},
+             "not a kinetics network": {**ck, "model_config": ck["model_config"] | {"adducts": adducts[::-1]}}}
+    for match, bad in cases.items():
+        torch.save(bad, tmp_path / "bad.pt")
+        with pytest.raises(ValueError, match=match):
+            load_kinetics(fresh(), tmp_path / "bad.pt")
+
+
+def test_rung_2s_kin_checkpoint_loads_into_the_whole_model():
+    """rung 2's kin checkpoint (`LADDER["omni-full"]`'s `init`) loads into the whole model's network as the run
+    builds it: every S and E key, nothing dropped but the library's and the gate Q replaces."""
+    from casmi.e2s import ktrain
+    from casmi.forward.score import load_model
+    from casmi.omni.model import OmniModel
+    from casmi.omni.train import KIN_LIBRARY, kinetics_adducts, load_kinetics
+
+    cfg = OConfig(**LADDER["omni-full"])
+    if not Path(cfg.init).exists() or not ktrain.FWD_V2.exists() or not cfg.base_path().exists():
+        pytest.skip("needs rung 2's kin run and the fwd-v2 checkpoint")
+    _, tcfg = load_model(ktrain.FWD_V2, torch.device("cpu"))
+    model = cfg.model(tcfg.model)
+    net = OmniModel(cfg.omni(model, kinetics_adducts(cfg, model)))
+    rec = load_kinetics(net, Path(cfg.init))
+    assert rec["step"] == 16_400 and rec["weights"] == "ema"
+    assert all(k.startswith((*KIN_LIBRARY, "cond.", "peak_noise.")) for k in rec["dropped"])
+    assert rec["loaded"]["encoder"] and rec["loaded"]["rows"] and rec["loaded"]["emission"]
+
+
+# ------------------------------------------------------------------------------------------------------- GPU
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_control_step_is_kstep(toy, deterministic, monkeypatch):  # noqa: F811
+    """`OmniStep` with every switch off against `KStep`, from the same weights, with the real optimisers (NorMuon,
+    AdamW, the prior's AdamW) and averages: captured steps on a combined batch, then on an NLL-only batch (the prior
+    and its average frozen), deterministic kernels. The weights, the averages and the totals agree bitwise."""
+    import torch._inductor.config
+
+    from casmi.cuda_graph import StaticBatch, compile_static
+    from casmi.e2s.ktrain import TOTALS as K_TOTALS
+    from casmi.e2s.ktrain import KCollator, KLoss, KShape, KStep
+    from casmi.forward.train import TrainConfig
+    from casmi.omni.contracts import OmniShape
+    from casmi.omni.model import OmniLoss
+    from casmi.omni.train import TOTALS, OmniStep
+    from casmi.training import EMA
+
+    monkeypatch.setattr(torch._inductor.config, "deterministic", True)
+    store, ps, g, n_adducts = toy
+    shape, nll, rank, _ = rank_case(toy)
+    nll_shape = KShape(**{**dataclasses.asdict(shape), "units": 0})
+    comb = KCollator(store, ps, shape, g)(nll, rank)["buf"].cuda()
+    only = KCollator(store, ps, nll_shape, g)(nll)["buf"].cuda()
+    net, omni = pair(n_adducts)
+    net, omni = net.cuda(), omni.cuda()
+    tcfg = TrainConfig(model=net.f.cfg, optimizer="normuon")
+    dev = torch.device("cuda")
+
+    f_opts, p_opts = net.optimizers(tcfg)
+    k_emas = [EMA(list(net.f.parameters()), 0.9), EMA(list(net.prior.parameters()), 0.9)]
+    k_alpha = torch.tensor(0.3, device=dev)
+    ka = KStep(net, compile_static(KLoss(net, shape, 4)), (f_opts, p_opts), k_emas, StaticBatch(shape, dev), 3.0, 3.0,
+               k_alpha, warmup=1)
+    kb = KStep(net, compile_static(KLoss(net, nll_shape, 4)), (f_opts, []), k_emas[:1], StaticBatch(nll_shape, dev), 3.0,
+               3.0, k_alpha, warmup=1, pool=lambda: ka.graph_pool())
+
+    ps, sets = omni.param_sets(), omni.optimizers(tcfg)
+    assert list(ps) == ["core", "prior"]
+    params = {k: p.params for k, p in ps.items()}
+    o_emas = {k: EMA(params[k], 0.9) for k in ps}
+    o_alpha = torch.tensor(0.3, device=dev)
+    os_, on_ = OmniShape(**dataclasses.asdict(shape)), OmniShape(**dataclasses.asdict(nll_shape))
+    oa = OmniStep(compile_static(OmniLoss(omni, os_, 4)), [(s, sets[s], params[s]) for s in ("core", "prior")],
+                  [o_emas["core"], o_emas["prior"]], StaticBatch(os_, dev), 3.0, 3.0, o_alpha, warmup=1)
+    ob = OmniStep(compile_static(OmniLoss(omni, on_, 4)), [("core", sets["core"], params["core"])], [o_emas["core"]],
+                  StaticBatch(on_, dev), 3.0, 3.0, o_alpha, warmup=1, pool=lambda: oa.graph_pool())
+
+    for i in range(6):
+        for step, buf in ((ka, comb), (oa, comb)) if i < 4 else ((kb, only), (ob, only)):
+            step(buf)
+        if i == 2:
+            k_alpha.fill_(2.0), o_alpha.fill_(2.0)
+    ref = dict(net.named_parameters())
+    for n, p in omni.named_parameters():
+        assert torch.equal(p, ref[rung1_name(n)]), n
+    for (a, b) in ((o_emas["core"], k_emas[0]), (o_emas["prior"], k_emas[1])):
+        name = {id(p): rung1_name(n) for n, p in omni.named_parameters()}
+        kname = {id(p): n for n, p in net.named_parameters()}
+        got = {name[id(p)]: x for p, x in zip(a.params, a.avg, strict=True)}
+        want = {kname[id(p)]: x for p, x in zip(b.params, b.avg, strict=True)}
+        assert got.keys() == want.keys() and all(torch.equal(got[k], want[k]) for k in got)
+    for os_step, ks_step in ((oa, ka), (ob, kb)):
+        o = dict(zip(TOTALS, os_step.totals.tolist(), strict=True))
+        k = dict(zip(K_TOTALS, ks_step.totals.tolist(), strict=True))
+        assert all(o[x] == k[x] for x in K_TOTALS), {x: (o[x], k[x]) for x in K_TOTALS if o[x] != k[x]}
+        assert o["qce"] == 0 and o["readout_grad_norm"] == 0
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_control_and_matching_end_to_end(kdirs, deterministic, monkeypatch):  # noqa: F811
+    """On the toy stores (`test_e2s_ktrain`'s end-to-end setup): rung 1's prepare, mle and full runs, without the
+    library embedding (no omni arm has it: `ForwardConfig.library`); then omni's control-mle and control runs, which
+    must read exactly what those rung 1 runs read at every read step (the same plan, batches, network, steps and
+    reads); then omni's prepare (the group units' edges) and the matching arm (group units,
+    donor matching, pair emission), uninterrupted and killed at its read of step 20 then resumed, which must agree
+    bitwise read for read. Deterministic kernels, as rung 1's test."""
+    import torch._inductor.config
+
+    from casmi.e2s import ktrain
+    from casmi.omni import train as otrain
+
+    monkeypatch.setattr(torch._inductor.config, "deterministic", True)
+    kmodel = ktrain.KConfig.model  # rung 1 minus the library: the control's reference
+    monkeypatch.setattr(ktrain.KConfig, "model", lambda self, b: dataclasses.replace(kmodel(self, b), library=False))
+    root, groups, sel, fwd = kdirs
+    base = dict(steps=41, phase_b=0.25, workers=2, spectra_per_mol=2, nll_pairs=8_000, rank_pairs=20_000,
+                eval_pairs=20_000, count_pairs=20_000, read_every=10, diag_every=5, log_every=5, prior_hidden=16,
+                kill_nll=1e9, kill_donor=1e9, groups=str(groups), sel=str(sel), fwd=str(fwd), base_dir=str(root / "base"),
+                mle_dir=str(root / "mle"))
+    reads = [10, 20, 30, 31, 40, 41]
+    load = lambda d, f: [json.loads(x) for x in (root / d / f).read_text().splitlines()]  # noqa: E731
+    raw = lambda d, s: dict(np.load(root / d / "reads" / f"{s}.npz"))  # noqa: E731
+    if not (root / "base/prepare.json").exists():
+        ktrain.prepare(ktrain.KConfig(arm="mle", **base))
+    for arm in ("mle", "full"):
+        if not (root / arm / "result.json").exists():
+            ktrain.train(ktrain.KConfig(arm=arm, run_dir=str(root / arm), **base))
+
+    for ladder, ref in (("control-mle", "mle"), ("control", "full")):
+        run = f"omni_{ref}"
+        otrain.train(OConfig(**otrain.LADDER[ladder] | {"ladder": ladder, "run_dir": str(root / run)} | base))
+        assert json.loads((root / run / "result.json").read_text())["status"] == "done"
+        assert json.loads((root / run / "plan.json").read_text())["nll"] == json.loads(
+            (root / ref / "plan.json").read_text())["nll"]
+        assert [r["step"] for r in load(run, "reads.jsonl")] == reads
+        la, lb = load(run, "log.jsonl"), load(ref, "log.jsonl")  # the steps first: a read differs after them
+        for x, y in zip(la, lb, strict=True):
+            for k in ("step", "nll", "ce", "prior_ce", "train_top1", "grad_norm", "prior_grad_norm", "alpha"):
+                assert x[k] == y[k], (ladder, x["step"], k, x[k], y[k])
+        for s in reads:
+            a, b = raw(run, s), raw(ref, s)
+            assert a.keys() == b.keys()
+            for k in a.keys() - {"seconds"}:  # the read's wall time, not a number it computes
+                np.testing.assert_array_equal(a[k], b[k], err_msg=f"{ladder} read {s}: {k}")
+
+    edges = root / "omni_edges.npz"
+    match = dict(otrain.LADDER["matching"]) | {"emission": "pair", "ladder": "matching",
+                                                 "edges": str(edges), "members": 3, "cands": 8}
+    otrain.prepare(OConfig(**match | base))
+    have, new = np.load(groups / "edges.npz"), np.load(edges)
+    assert np.isin(have["keys"], new["keys"]).all() and len(new["keys"]) >= len(have["keys"])
+    cfg = OConfig(**match | base | {"run_dir": str(root / "omni_match")})
+    otrain.train(cfg)
+    res = json.loads((root / "omni_match/result.json").read_text())
+    assert res["status"] == "done", res
+    plan = json.loads((root / "omni_match/plan.json").read_text())
+    assert plan["units"]["members_k"] == 3 and plan["nll"] == json.loads((root / "mle/plan.json").read_text())["nll"]
+    log = load("omni_match", "log.jsonl")
+    a, b = [r for r in log if r["phase"] == "A"], [r for r in log if r["phase"] == "B"]
+    assert sum(r["steps"] for r in a) == 31 and sum(r["steps"] for r in b) == 10
+    assert all(r["ce"] > 0 and r["qce"] > 0 and r["prior_ce"] > 0 for r in a)
+    assert all(r["raw_ce"] > 0 and 0 <= r["raw_top1"] <= 1 and r["neg_bare_share"] == 0 for r in a)  # toy: all measured
+    assert not any("raw_ce" in r for r in b)
+    assert res["matching_weight"]["combined_steps"] == 31 and sum(res["matching_weight"]["steps"].values()) == 31
+    assert all(r["ce"] == 0 and r["qce"] == 0 and r["prior_grad_norm"] == 0 for r in b)
+    assert sum("grad_cos" in r for r in a) == 7
+    assert all(r["reference"] == "mle" for r in load("omni_match", "reads.jsonl"))
+
+    cut = dataclasses.replace(cfg, run_dir=str(root / "omni_match_r"), kill_nll=-1e9, kill_nll_after=0.45)
+    otrain.train(cut)
+    killed = json.loads((root / "omni_match_r/result.json").read_text())
+    assert killed["status"] == "killed" and killed["step"] == 20
+    otrain.train(dataclasses.replace(cut, kill_nll=1e9, resume=True))
+    resumed = json.loads((root / "omni_match_r/result.json").read_text())
+    assert resumed["status"] == "done" and resumed["matching_weight"] == res["matching_weight"]
+    for s in reads:
+        a, b = raw("omni_match_r", s), raw("omni_match", s)
+        assert a.keys() == b.keys()
+        for k in a.keys() - {"seconds"}:
+            np.testing.assert_array_equal(a[k], b[k], err_msg=f"resumed read {s}: {k}")
+    ck = torch.load(root / "omni_match_r/ckpt.pt", map_location="cpu", weights_only=False)
+    assert ck["state"]["step"] == 41 and len(ck["opts"]) == 3 and len(ck["emas"]) == 2
+
+
+def _toy_base(kdirs):  # noqa: F811
+    """The toy runs' shared flags, and rung 1's prepare and mle run (`test_control_and_matching_end_to_end`'s)."""
+    from casmi.e2s import ktrain
+
+    root, groups, sel, fwd = kdirs
+    base = dict(steps=41, phase_b=0.25, workers=2, spectra_per_mol=2, nll_pairs=8_000, rank_pairs=20_000,
+                eval_pairs=20_000, count_pairs=20_000, read_every=10, diag_every=5, log_every=5, prior_hidden=16,
+                kill_nll=1e9, kill_donor=1e9, groups=str(groups), sel=str(sel), fwd=str(fwd), base_dir=str(root / "base"),
+                mle_dir=str(root / "mle"))
+    if not (root / "base/prepare.json").exists():
+        ktrain.prepare(ktrain.KConfig(arm="mle", **base))
+    return root, base
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_query_reads_are_the_instance_reads_with_q_and_r_off(kdirs, deterministic):  # noqa: F811
+    """With Q and R off a cell's score is rung 1's plain sum, so the per-query layout (`QueryReader`) reads what the
+    instance layout (`OmniReader`) reads, field for field, on one network: fp32's tightly, bf16's to its rounding
+    (other batches, other reduction orders)."""
+    from casmi.omni import train as otrain
+
+    root, base = _toy_base(kdirs)
+    edges = root / "omni_edges.npz"
+    cfg = OConfig(**otrain.LADDER["matching"] | base | {"emission": "pair", "ladder": "matching", "edges": str(edges),
+                                                         "members": 3, "cands": 8})
+    if not edges.exists():
+        otrain.prepare(cfg)
+    inp = otrain.inputs(cfg)
+    run = otrain.Run(cfg, inp, torch.device("cuda"))
+    a = otrain.OmniReader(cfg, inp.g, inp.hits, run.device, inp.raw_peaks)
+    b = otrain.QueryReader(dataclasses.replace(cfg, read_layout="query"), inp.g, inp.hits, run.device, inp.raw_peaks)
+    for k, v in a.index().items():
+        np.testing.assert_array_equal(v, b.index()[k], err_msg=k)
+    a.graphs(run.net, run.pool)
+    b.graphs(run.net, run.pool)
+    (ra, ga), (rb, gb) = a(full=True), b(full=True)
+    assert ra.keys() == rb.keys() - {"s1_conf_u"} and ra["overflow"] == rb["overflow"] == 0
+    for k in ("s1_u32", "nll32"):
+        np.testing.assert_allclose(rb[k], ra[k], rtol=1e-5, atol=1e-3, err_msg=k)
+    for k in ra.keys() - {"s1_u32", "nll32", "seconds", "overflow", "ll_absdiff_max"}:
+        np.testing.assert_allclose(rb[k], ra[k], rtol=2e-2, atol=0.5, err_msg=k)
+    np.testing.assert_allclose(gb, ga, rtol=2e-2, atol=2e-2)
+    assert np.isnan(ra["s1_u"]).sum() == np.isnan(rb["s1_u"]).sum()
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_the_whole_model_reads_fast_then_full_and_culls(kdirs, deterministic, monkeypatch):  # noqa: F811
+    """The whole model (`LADDER["omni-full"]`) on the toy stores, under the pair emission and so without R (the toy
+    has no kinetics edges, and R reads the kinetics emission's edge table): per-query reads against the base read,
+    fast S1-subset reads at every read step and the full read at the last, the throughput logged, the scalar prior
+    fitted on the last read; the bench on the same plan (step timing, profile by part, reads by stage); then with
+    the autocull on from the start and a gain no read can make, culled at the third read with its reason and a full
+    read where it stops."""
+    import torch._inductor.config
+
+    from casmi.omni import train as otrain
+
+    monkeypatch.setattr(torch._inductor.config, "deterministic", True)
+    # Q's shapes carry raw peak counts, read from the corpus the pack was built from; the toy pack's own are its counts
+    # (none cut).
+    monkeypatch.setattr(otrain.odata, "corpus_peak_counts", lambda spectra: np.diff(spectra.off).astype(np.int32))
+    root, base = _toy_base(kdirs)
+    edges = root / "omni_edges.npz"
+    # Fresh (the pair emission: no rung 2 network to start from), against the toy's base read.
+    whole = otrain.LADDER["omni-full"] | base | {"init": "", "base_read": "read.npz"}
+    whole |= {"emission": "pair", "readout": False, "neardup": "", "ladder": "omni-full", "edges": str(edges),
+              "members": 3, "cands": 8, "phase_b": 0.0, "steps": 41}
+    if not edges.exists():
+        otrain.prepare(OConfig(**whole))
+    load = lambda d, f: [json.loads(x) for x in (root / d / f).read_text().splitlines()]  # noqa: E731
+
+    cfg = OConfig(**whole | {"run_dir": str(root / "omni_whole"), "cull_after": 10**9})
+    otrain.train(cfg)
+    res = json.loads((root / "omni_whole/result.json").read_text())
+    assert res["status"] == "done", res
+    reads = load("omni_whole", "reads.jsonl")
+    assert [(r["step"], r["read"]) for r in reads] == [(10, "fast"), (20, "fast"), (30, "fast"), (40, "fast"), (41, "full")]
+    n_fast, n_full = reads[0]["queries"], reads[-1]["queries"]
+    assert 0 < n_fast < n_full and all(r["reference"] == "base" for r in reads)
+    assert "s2" in reads[-1] and not any("s2" in r for r in reads[:-1])
+    log = load("omni_whole", "log.jsonl")
+    assert all(r["instances_per_s"] > 0 for r in log)
+    assert all(np.diff([r["nll_epochs"] for r in log]) > 0) and all(np.diff([r["unit_epochs"] for r in log]) > 0)
+    assert res["gauge_weight"] is None and all(r["qce"] > 0 and "gauge" not in r for r in log)  # no R: no pin
+    prior = res["with_prior"]  # the scalar prior, fitted on the last full read (`train.fit_prior`)
+    assert prior["step"] == 41 and prior["served"] == "none" and set(prior["betas"]) == {"s1", "s2"}
+    assert np.isfinite(prior["s1_with_s2_prior"]["sel"]) and set(prior["non_natural_share"]) == {"truths", "s1", "s2"}
+    assert set(prior["s1_rr_by_source"]) >= {"none", "s1", "s2"} and set(prior["s2_rr_by_source"]) >= {"none", "s1", "s2"}
+    assert "np_conformed" in reads[-1] or not any(~np.load(root / "omni_whole/index.npz")["s1_e180"].astype(bool))
+    assert (root / "omni_whole/reads/41_prior.npz").exists() and (root / "omni_whole/prior_fit.json").exists()
+
+    # The bench on the same plan: the step timing, the eager profile by part and the reads by stage.
+    bench = otrain.bench(OConfig(**whole), 0, 12, profile_steps=2)
+    assert np.isfinite(bench["steady"]["ms_per_step"]) and "error" not in bench["profile"], bench["profile"]
+    prof = bench["profile"]
+    assert {"S", "Q", "E", "optimiser"} <= set(prof["by_part_ms"]), prof
+    assert prof["steps"] == 2 and prof["eager_wall_ms_per_step"] > 0, prof
+    if prof["kernels_recorded"]:  # else CUPTI was unusable in this process (logged): the attribution is the CPU test's
+        assert sum(prof["by_part_share"].values()) == pytest.approx(1.0), prof
+        # One stream: the kernels' time within the eager step's wall (each kernel counted once).
+        assert prof["kernel_ms_per_step"] <= prof["eager_wall_ms_per_step"], prof
+    else:
+        warnings.warn(f"the profiler recorded no CUDA kernels: {prof}", stacklevel=1)
+    assert "error" not in bench["reads"] and bench["reads"]["full_s"] > 0 and bench["reads"]["fast_1_s"] > 0, bench["reads"]
+
+    # The gain line fires at the third read at the latest (the swap line, which the toy may cross, at the second).
+    otrain.train(dataclasses.replace(cfg, run_dir=str(root / "omni_whole_c"), cull_after=0, cull_gain=1e9,
+                                     cull_se=1e9, nll_tol=1e9))
+    culled = json.loads((root / "omni_whole_c/result.json").read_text())
+    assert culled["status"] == "culled" and culled["step"] in (20, 30), culled
+    assert culled["reason"].startswith(("sel gained under", "swap share")), culled
+    reads = load("omni_whole_c", "reads.jsonl")
+    at = culled["step"]
+    assert [(r["step"], r["read"]) for r in reads] == [(s, "fast") for s in range(10, at + 1, 10)] + [(at, "full")]
+    assert culled["last_read"]["read"] == "full" and culled["with_prior"]["step"] == at
+
+
+def test_the_kinetics_arms_network_is_rung_2s_kin_field_for_field():
+    """The emission arm's port check reads against rung 2's kinetics run (`runs/e2s/ktrain/kin`): its model config
+    must be kin's field for field (the head and its adducts are `OmniConfig`'s emission and adducts here) but the
+    library embedding, which no arm has, and the emission's own gate (Q off) kin's module for module but its library
+    rows, from the same fwd-v2 checkpoint. A gate sized otherwise
+    (fwd-v2's noise_dim, the trunk's ffn_mult) would fail the port before it ran."""
+    from casmi.e2s import ktrain
+    from casmi.forward.score import load_model
+    from casmi.omni.model import OmniModel
+    from casmi.omni.train import kinetics_adducts
+
+    kin = ktrain.RUNS / "kin"
+    if not (kin / "config.json").exists() or not ktrain.FWD_V2.exists():
+        pytest.skip("needs rung 2's kin run and the fwd-v2 checkpoint")
+    want = json.loads((kin / "config.json").read_text())["model"]
+    _, tcfg = load_model(ktrain.FWD_V2, torch.device("cpu"))
+    cfg = OConfig(**LADDER["emission"])
+    model = cfg.model(tcfg.model)
+    omni = cfg.omni(model, kinetics_adducts(cfg, model))
+    mine = dataclasses.asdict(model) | {"head": omni.emission, "adducts": list(omni.adducts)}
+    assert omni.model == model and mine.pop("library") is False and want.pop("library", True) is True  # kin's: fwd-v2's
+    assert mine == want
+    gate = OmniModel(dataclasses.replace(omni, query=False, readout=False)).emission
+    ema = sorted(kin.glob("ema_*.pt"), key=lambda p: int(p.stem.split("_")[1]))[-1]
+    state = torch.load(ema, map_location="cpu", mmap=True, weights_only=False)["model"]
+    for name in ("peak_noise", "cond"):
+        ref = {k.removeprefix(f"f.{name}."): t.shape for k, t in state.items()
+               if k.startswith(f"f.{name}.") and not k.startswith("f.cond.lib.")}
+        assert {k: t.shape for k, t in getattr(gate, name).state_dict().items()} == ref, name
