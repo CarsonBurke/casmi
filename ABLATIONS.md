@@ -11042,7 +11042,7 @@ query-dependent part; weight decay bounds it.
   MRR. If it is larger, R has a structure-only term the objective cannot see (C1), and inference should rank on the
   centred R.
 
-## 2026-11-16: aligned writer v0 (de novo head; queued, job 20886)
+## 2026-11-16: aligned writer v0 (de novo head; queued, job 20891)
 
 Design, measurements, reads and predictions: `docs/history/aligned-design-2026-11-16.md` (red-teamed before any run;
 its per-cell table replaces an earlier aggregate reading that W1's lead is mostly prior). Code `src/casmi/aligned/`
@@ -11055,3 +11055,11 @@ its per-cell table replaces an earlier aggregate reading that W1's lead is mostl
 - Truth novelty (`data/aligned/novelty.parquet`): median nearest neighbour .70 e180, .82-.84 np/pub; ≥ .7 for .47-.52
   e180, .83-.98 np/pub; < .5 for under .015 of any cell. Reach is read by band.
 - 11 evaluation truths have no spelling within the vocabulary and 162 tokens (6 pub C2, 5 pub C3): unreachable.
+- Requeued before it started (20886 cancelled, never ran): it spelled query rows randomly and prior rows canonically,
+  so `evidence` (formula-only minus with-spectra nats, read on a random spelling) would have counted the spelling
+  style as evidence. Now each molecule's first spelling is the canonical one (266,200 of 266,527 molecules have it
+  inside the vocabulary and length; 4,368,287 spellings), training draws it half the time and reads teacher-force
+  it. Pack spelling files rebuilt (197 s, 0.21 CPU-h, anon peak 5.3 GiB); spectra, peak and prior files
+  byte-identical. Commit da83b2a, snapshot 2501a61a53ec.
+- Staged, not in v0: prior structures with synthesised spectra as a third row group
+  (`wtrain --recipe '{"synth": STORE}'`, commit 8dcbf52; the store is being built by `casmi.aligned.synth`).
