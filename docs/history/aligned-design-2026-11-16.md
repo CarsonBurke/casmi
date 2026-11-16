@@ -55,6 +55,22 @@ So the order is: (1) the writer (structures no list holds), (2) whole-window sco
 holds), (3) the within-list scorer. Other agents are iterating the omni scorer ladder; this worktree starts where
 nothing is being built.
 
+### What W1's generators already reach (2026-11-16, `data/aligned/w1pool.parquet`, `casmi.aligned.reads pool`)
+
+W1's pool is ~12-17k rows a query, 2.5k (e180) to 6.3k (np C3) of them made (structural edits or the guided
+generator). Share of C3 truths (never retrievable) among the made rows' top k by W1's final order (its full ranker,
+so a generous control), and in the pool at all:
+
+| cell | n | @1 | @10 | @128 | @1000 | in pool | truths outside the pool |
+|---|---|---|---|---|---|---|---|
+| e180 C3 | 464 | .140 | .233 | .239 | .239 | .239 | 353 |
+| np C3 | 97 | .278 | .784 | .938 | .990 | .990 | 1 |
+| pub C3 | 585 | .202 | .581 | .733 | .754 | .768 | 136 |
+
+So on np and pub C3 the made rows already hold most truths within 128, and a writer's reach there competes with
+that. e180 C3 is where generation is missing: three quarters of its truths are in no pool row, and those the pool
+holds are all inside the top 128. The writer's value as a source is read first on those 353 (and pub C3's 136).
+
 ## The model
 
 One network, shared trunks, three heads. Built and measured head by head; each head is read standalone against

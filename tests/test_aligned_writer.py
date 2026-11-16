@@ -11,6 +11,7 @@ import torch
 from casmi import usage
 from casmi.aligned.annotate import ALTS, ERR_UNIT, annotate_top
 from casmi.aligned.pack import ROLE_EVAL, ROLE_S1, ROLE_TRAIN, WriterPack, held_out_rows, top_peaks
+from casmi.aligned.reads import reach_tables
 from casmi.aligned.score import SLOTS, ScoreBucket, Scorer, ScoreShape, aggregate, fill_tokens
 from casmi.aligned.wdata import (
     Batches,
@@ -440,3 +441,19 @@ def test_aggregate_sums_spellings_and_keeps_the_canonical_apart():
     np.testing.assert_allclose(out["writer_canon"], [-1, np.nan, -3, np.nan, np.nan])
     np.testing.assert_allclose(out["writer_prior"], [-5, np.nan, -4, np.nan, np.nan])
     np.testing.assert_allclose(out["writer_pmi"], [4, np.nan, 1, np.nan, np.nan])
+
+
+def test_reach_tables_read_cells_missing_pool_truths_and_novelty_bands():
+    rows = pl.DataFrame({"mol_id": [1, 2, 3, 4], "pool": ["pub"] * 4, "cls": ["C3"] * 4, "rank": [1, 200, None, 5]},
+                        schema_overrides={"rank": pl.Int64})
+    w1 = pl.DataFrame({"mol_id": [1, 2, 3, 4], "truth_rank": [3, None, None, 9], "truth_made_rank": [2, None, None, 500]},
+                      schema_overrides={"truth_rank": pl.UInt32, "truth_made_rank": pl.UInt32})
+    novelty = pl.DataFrame({"set": ["eval"] * 4 + ["s1"], "mol_id": [1, 2, 3, 4, 1], "prior_nn": [0.9, 0.3, 0.65, 0.2, 0.0],
+                            "train_nn": [0.1, 0.55, 0.2, 0.72, 0.0]})
+    t = reach_tables(rows, w1, novelty)
+    assert t["cells"].row(0, named=True) == {"pool": "pub", "cls": "C3", "n": 4, "reach@1": 0.25, "reach@10": 0.5,
+                                             "reach@128": 0.5, "reach@1000": 0.75, "w1_made@1": 0.0, "w1_made@10": 0.25,
+                                             "w1_made@128": 0.25, "w1_made@1000": 0.5}
+    outside = t["outside_w1_pool"].row(0, named=True)
+    assert (outside["n"], outside["reach@128"], outside["reach@1000"]) == (2, 0.0, 0.5)
+    assert t["by_novelty"]["n"].to_list() == [1, 1, 1, 1] and t["by_novelty"]["reach@10"].to_list() == [0.0, 0.0, 1.0, 1.0]
