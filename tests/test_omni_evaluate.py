@@ -100,18 +100,34 @@ def test_table_reader_reads_every_cell_once(toy, tmp_path):  # noqa: F811
         assert len(np.unique(pos)) == len(pos) and pos.max() < (e - a) * cfg.cands
 
 
-def test_run_config_is_the_runs_own_with_its_paths_in_this_tree():
-    """A run's recorded config (`asdict`, through JSON) back as its `OConfig`, its snapshot paths as this tree's."""
+def test_run_config_reads_a_snapshots_paths_as_the_same_files_from_anywhere(tmp_path, monkeypatch):
+    """A run's recorded config (`asdict`, through JSON) back as its `OConfig`. The run ran in snapshot `a`, since
+    pruned; it is read from the tree and from another snapshot `b` (whose ROOT is `.snap/b`, as a job's is), each
+    with runs and data linked as `snap_submit` links them. Its paths are the same files either way; names, unset
+    paths ("") and relative paths are kept."""
     import json
 
-    snap = ev.otrain.ROOT / ".snap/0123456789ab"
+    main = tmp_path / "main"
+    for d in ("runs/forward/v2", "runs/e2s/ktrain/kin", "data/e2s/ksel"):
+        (main / d).mkdir(parents=True)
+    tree = tmp_path / "tree"
+    for b in (tree, tree / ".snap/b"):
+        b.mkdir(parents=True)
+        for name in ("runs", "data"):
+            (b / name).symlink_to(main / name)
+    ran = tree / ".snap/a"  # never made: pruned
     cfg = OConfig(**LADDER["omni-full"] | {"ladder": "omni-full"})
-    recorded = json.loads(json.dumps(dataclasses.asdict(cfg) | {"init": str(snap / "runs/e2s/ktrain/kin/ema_16400.pt"),
-                                                                "fwd": str(snap / "runs/forward/v2/best.pt")}))
-    back = ev.run_config(recorded)
-    assert back == dataclasses.replace(cfg, init=str(ev.otrain.ROOT / "runs/e2s/ktrain/kin/ema_16400.pt"),
-                                       fwd=str(ev.otrain.ROOT / "runs/forward/v2/best.pt"))
-    assert ev.in_tree("/elsewhere/runs/x") == "/elsewhere/runs/x"
+    paths = {"init": "runs/e2s/ktrain/kin/ema_16400.pt", "fwd": "runs/forward/v2/best.pt", "sel": "data/e2s/ksel"}
+    recorded = json.loads(json.dumps(dataclasses.asdict(cfg) | {k: str(ran / v) for k, v in paths.items()}
+                                     | {"edges": "", "base_read": "read.npz"}))
+    read = []
+    for root in (tree, tree / ".snap/b"):
+        monkeypatch.setattr(ev.otrain, "ROOT", root)
+        read.append(ev.run_config(recorded))
+    assert read[0] == read[1]
+    assert {k: getattr(read[0], k) for k in paths} == {k: str(main / v) for k, v in paths.items()}
+    assert (read[0].edges, read[0].base_read, read[0].ladder) == ("", "read.npz", "omni-full")
+    assert read[0].lambdas == cfg.lambdas  # JSON's list back as the tuple
 
 
 def test_network_takes_one_checkpoint_of_the_right_kind(tmp_path):

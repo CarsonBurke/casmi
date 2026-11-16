@@ -26,7 +26,8 @@ The edges are counted once under the kinetics emission's isotope rows (`count`),
 Readings (`report`), each per cell (pool x class, as the s0 evaluation's) and paired per query against the
 reference (mean difference with a 90% query-bootstrap interval, `casmi.e2s.evaluate.paired`):
   same formula   unweighted RR@25 among the truth's formula, expected ties, unscored rows last
-                 (`casmi.e2s.evaluate.same_formula`), beside fwd-v2's `fwd_ll` and `fwd_readout` on the same rows.
+                 (`casmi.e2s.evaluate.same_formula`), beside fwd-v2's `fwd_ll` and `fwd_readout` on the same rows,
+                 each also a paired rival: `fwd_readout` is the score W1's stage 2 holds.
   headline       W1 with each truth-present formula group's shortlist rows reordered by the score: the group keeps
                  W1's positions (the sorted W1 scores, `rank_score` and its non-NP twin each) and the score decides
                  which row takes which (`within_formula`). So the score changes nothing across formulas, the one
@@ -171,12 +172,18 @@ class TableReader(otrain.QueryLayout):
 
 
 def in_tree(path: str) -> str:
-    """A path a run recorded inside a snapshot (`scripts/omni/snap_submit.py`: `<tree>/.snap/<hash>/...`, whose
-    data and runs are the tree's, linked) as this tree's own: snapshots are pruned, the files they link are not."""
-    parts = Path(path).parts
-    if ".snap" not in parts:
+    """A path a run recorded as the file it names, the same from the tree and from any snapshot of it. A run in a
+    snapshot (`scripts/omni/snap_submit.py`: `<tree>/.snap/<hash>/...`, its data and runs links to the tree's)
+    records paths through that snapshot, which is pruned while the files it links are not: the part after the
+    innermost `.snap/<hash>` is read in this tree (ROOT, itself a snapshot when this runs in one), then resolved
+    through the links. A string that is not an absolute path (a name, or "" for unset) is no path and is kept."""
+    p = Path(path)
+    if not p.is_absolute():
         return path
-    return str(otrain.ROOT.joinpath(*parts[parts.index(".snap") + 2 :]))
+    if ".snap" in p.parts:
+        snap = len(p.parts) - 1 - p.parts[::-1].index(".snap")
+        p = otrain.ROOT.joinpath(*p.parts[snap + 2 :])
+    return str(p.resolve())
 
 
 def run_config(recorded: dict) -> otrain.OConfig:
@@ -318,7 +325,7 @@ def headline(w1: pl.DataFrame, queries: pl.DataFrame, scores: dict[str, pl.DataF
     """W1 with its truth-present formula groups reordered by each score (`within_formula`, shortlist rows alone),
     beside W1 and W1 reordered by each `context` score (fwd-v2's on the same rows): the headline under both tie
     definitions, the cell table under midrank ties, and per query the expected-tie RR without the mix paired against
-    W1, and each of `scores` against `reference`'s."""
+    W1, and each of `scores` against `reference`'s and each context score's."""
     systems, cover = {"W1": w1}, {}
     short = w1.filter("short")
     for name, s in (scores | (context or {})).items():
@@ -330,7 +337,8 @@ def headline(w1: pl.DataFrame, queries: pl.DataFrame, scores: dict[str, pl.DataF
     rr = {n: meta.join(e2s_eval.expected_rr(c), on="qid", how="left").with_columns(pl.col("rr").fill_null(0.0))
           for n, c in systems.items()}
     rng = np.random.default_rng(0)
-    pairs = {(n, "W1") for n in systems if n != "W1"} | {(n, reference) for n in scores if reference and n != reference}
+    pairs = {(n, "W1") for n in systems if n != "W1"} | {(n, r) for n in scores for r in rivals(scores, reference, context)
+                                                          if r != n}
     return {
         "coverage": cover,
         "headline": {e2s_eval.HEADLINE.format(share=NON_NP_SHARE, ties=ties):
@@ -341,19 +349,26 @@ def headline(w1: pl.DataFrame, queries: pl.DataFrame, scores: dict[str, pl.DataF
     }
 
 
-def same_formula(t: pl.DataFrame, scores: dict[str, pl.DataFrame], reference: str | None) -> dict:
+def rivals(scores: dict, reference: str | None, context: dict | None) -> list[str]:
+    """What each score is paired against: `reference`'s score, then each context score (fwd-v2's, the score
+    W1's stage 2 already holds, so the pair is what the network adds over it)."""
+    return [*([reference] if reference else []), *(context or {})]
+
+
+def same_formula(t: pl.DataFrame, scores: dict[str, pl.DataFrame], reference: str | None,
+                 context: dict[str, pl.DataFrame]) -> dict:
     """`casmi.e2s.evaluate.same_formula` of each score on the table's rows (beside fwd-v2's `fwd_ll` and
-    `fwd_readout`), and each score paired per query against `reference`'s under the same policy (unscored last)."""
+    `fwd_readout`), and each score paired per query against `reference`'s and each `context` score's under the same
+    policy (unscored last)."""
     meta = pl.read_parquet(QUERIES, columns=["qid", "pool", "cls"])
     rows = t.select(*KEYS, "formula", "is_true", *e2s_eval.REFERENCES["W1"])
     out = {n: e2s_eval.same_formula(rows, s, e2s_eval.REFERENCES["W1"], meta) for n, s in scores.items()}
-    if reference:
-        per = {n: per_query(e2s_eval.attach(rows, s.select(*KEYS, "score")).with_columns(e2s_eval.last("score")),
-                                     "score").join(meta, on="qid") for n, s in scores.items()}
-        rng = np.random.default_rng(0)
-        out["paired"] = {f"{n} - {reference}": e2s_eval.paired(per[n].join(per[reference].select("qid", rr_ref="rr"),
-                                                                           on="qid"), rng)
-                         for n in scores if n != reference}
+    per = {n: per_query(e2s_eval.attach(rows, s.select(*KEYS, "score"))
+                        .with_columns(e2s_eval.last("score")), "score").join(meta, on="qid")
+           for n, s in (scores | context).items()}
+    rng = np.random.default_rng(0)
+    out["paired"] = {f"{n} - {r}": e2s_eval.paired(per[n].join(per[r].select("qid", rr_ref="rr"), on="qid"), rng)
+                     for n in scores for r in rivals(scores, reference, context) if r != n}
     return out
 
 
@@ -363,7 +378,7 @@ def report(out: Path, names: list[str], reference: str | None) -> dict:
     context = {c: t.select(*KEYS, score=pl.col(c).cast(pl.Float64), score_non_np=pl.col(c).cast(pl.Float64))
                for c in e2s_eval.REFERENCES["W1"]}
     w1, queries = w1_view()
-    return {"same_formula": same_formula(t, scores, reference),
+    return {"same_formula": same_formula(t, scores, reference, context),
             "headline": headline(w1, queries, scores, reference, context)}
 
 
