@@ -203,8 +203,10 @@ LADDER["omni-e1-units"] = LADDER["omni-e1"] | {"nll": "units", "schedule_pairs":
 # The matching alone (no likelihood term anywhere): why have the NLL at all. Its NLL is read, not held to (kill line
 # and cull line off: `OConfig.has_nll`).
 LADDER["omni-e1-match"] = LADDER["omni-e1"] | {"nll": "none", "schedule_pairs": 600_000}
-# List context in R (`readout.py`'s list term; data/tmp/omni_20261116/list_r_design.md): omni-e1 with R_list.
+# List context in R (`readout.py`'s list term; data/tmp/omni_20261116/list_r_design.md): R_list on each stream,
+# read against its stream's run. The single stream is the baseline (omni-e1-units won the e1 round).
 LADDER["omni-e1-list"] = LADDER["omni-e1"] | {"readout_list": True}
+LADDER["omni-e1-units-list"] = LADDER["omni-e1-units"] | {"readout_list": True}
 assert not any(k in p and t in p for p in LADDER.values() for k, t in EPOCH_TWINS.items()), "a preset gives both twins"
 
 

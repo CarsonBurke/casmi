@@ -42,7 +42,8 @@ def test_a_length_is_given_in_steps_or_unit_epochs_never_both():
     assert cfg.unit_epochs == 2.0 and cfg.steps == OConfig().steps  # the plan sizes the steps (`OConfig.sized`)
     with pytest.raises(SystemExit):
         parse(["train", "--steps", "5", "--unit-epochs", "1"])
-    for name in ("omni-e1", "omni-e1-control", "omni-e1-a200k", "omni-e1-units", "omni-e1-match"):
+    for name in ("omni-e1", "omni-e1-control", "omni-e1-a200k", "omni-e1-units", "omni-e1-match", "omni-e1-list",
+                 "omni-e1-units-list"):
         assert OConfig(**LADDER[name]).unit_epochs == 1.0
     with pytest.raises(ValueError, match="nll none"):
         OConfig(**LADDER["omni-e1-match"] | {"diag_every": 10})

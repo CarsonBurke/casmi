@@ -166,8 +166,8 @@ def test_table_reads_are_the_training_reads(kdirs, deterministic):  # noqa: F811
     rs = odata.QueryReadSet("table", PackedStore(sel / "packed"), PackedSpectra.load(sel / "spectra"), own, cfg.cands)
     t = ev.TableReader(cfg, inp.hits, run.device, rs, sel / "edges.npz", inp.raw_peaks)
     t.graphs(run.net, run.pool)
-    got, over = t()
-    assert over == 0
+    got, over, lists = t()
+    assert over == 0 and lists is None  # no list term in this arm
     ids = np.unique(own.cell)
     assert np.isfinite(got[ids]).all()
     np.testing.assert_allclose(got[ids], want[ids], rtol=2e-2, atol=0.5)
