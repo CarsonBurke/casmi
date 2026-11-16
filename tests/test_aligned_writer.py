@@ -206,6 +206,8 @@ def test_synthesised_peaks_take_the_templates_weights_errors_and_unannotated_pea
     # Two annotated template peaks: the two likeliest ions, the likelier with the heavier weight and its error; the
     # absent ion is never drawn; of the unannotated peaks the one below the precursor is kept.
     np.testing.assert_allclose(mz[:n], [100.0 * (1 - 200 * ERR_UNIT), 200.0 * (1 + 100 * ERR_UNIT), 70.0])
+    t_far = np.array([100, -900, 7, 7], np.int16)  # a 90 ppm error is clipped to the 20 ppm tolerance
+    assert synth_peaks(ion_mz, ion_logp, np.zeros(4), t_mz, t_w, t_n, t_far, 350.0, mz, w) == 3 and mz[0] == 100.0 * (1 - 200 * ERR_UNIT)
     np.testing.assert_array_equal(w[:n], np.array([1.0, 0.3, 0.5], np.float32))
     # The draw follows the Gumbel order, and stops at the ions there are.
     n = synth_peaks(ion_mz, ion_logp, np.array([0.0, 5.0, 0.0, 9.0]), t_mz, t_w, np.array([1, 1, 1, 1], np.uint8), t_err, 350.0, mz, w)
@@ -230,7 +232,7 @@ def write_synth(path, pack: WriterPack, ions: int = 5) -> None:
     ok[1] = False
     path.mkdir()
     for k, x in {"ion_mz": ion_mz, "ion_logp": ion_logp, "cond_adduct": np.full((rows, 2), 2, np.int16),
-                 "cond_ce": np.full((rows, 2), 30.0, np.float32), "ok": ok,
+                 "cond_ce": np.full((rows, 2), 30.0, np.float32), "present": ok[:, None] & (ion_mz[:, :, 0] > 0),
                  "cond_pmz": np.asarray(pack.prior_formula, np.float64) @ np.asarray(ELEMENT_MASSES) + PROTON[0]}.items():
         np.save(path / f"{k}.npy", x[:, None].repeat(2, 1) if k == "cond_pmz" else x)
 
@@ -240,7 +242,8 @@ def test_synthesised_rows_are_flagged_annotated_prior_structures(pack, tmp_path)
     write_synth(tmp_path / "synth", pack)
     buckets = (Bucket(8, 3, 2, 3), Bucket(16, 2, 2, 2))
     templates = Templates(pack)
-    assert sorted(templates.rows.tolist()) == [0, 1, 2] and (np.diff(templates.pmz) >= 0).all()
+    assert sorted(templates.all[0].tolist()) == [0, 1, 2] and (np.diff(templates.all[1]) >= 0).all()
+    assert {templates.draw(2, 30.0, m, np.random.default_rng(i)) for i in range(40) for m in (0.0, 1e4)} == {0, 1, 2}
     prior = {bytes(pack.prior_tok[pack.prior_off[r]:pack.prior_off[r + 1]]): r for r in range(len(pack.prior_off) - 1)}
     stream = iter(Batches(pack.path, c, buckets, synth=tmp_path / "synth"))
     drawn = set()
@@ -259,6 +262,9 @@ def test_synthesised_rows_are_flagged_annotated_prior_structures(pack, tmp_path)
             slots = v["p_slot"][i]
             peak = slots != ABSENT
             assert (np.bincount(slots[peak], minlength=k)[:k] <= c.peaks // k).all() and (np.diff(slots[peak]) >= 0).all()
+            for slot in range(k):  # a spectrum's peaks ascend in m/z and its heaviest weighs 1, as a measured one's
+                mine = slots == slot
+                assert (np.diff(v["p_mz"][i][mine]) >= 0).all() and v["p_w"][i][mine].max() == 1
             # A peak the simulator emitted is a fragment of the structure's formula, and is annotated as one.
             assert (v["p_n"][i][peak] > 0).any()
             fits = v["p_alt"][i][peak][v["p_n"][i][peak] > 0][:, 0]
@@ -405,8 +411,7 @@ def test_nearest_neighbour_scan_is_exact_despite_its_pruning():
 
 def test_scorer_reads_each_spelling_as_the_writer_teaches_it(pack):
     c = small_config()
-    torch.manual_seed(0)
-    model = Writer(c, VOCAB).eval()
+    model = randomised(Writer(c, VOCAB))
     shape = ScoreShape(ScoreBucket(16, 5), c)
     buf, v = shape.empty(VOCAB.pad)
     rows = evidence_rows(pack, c, [np.array([0, 1]), np.array([4])])
@@ -429,7 +434,8 @@ def test_scorer_reads_each_spelling_as_the_writer_teaches_it(pack):
     torch.testing.assert_close(out[:4, 1], want[4:, 0], rtol=1e-4, atol=1e-4)
     torch.testing.assert_close(out[:4, 2], want[:4, 1])
     assert out[4].tolist() == [0, 0, 0]  # an empty row
-    assert not torch.isclose(out[0, 0], out[3, 0])  # one spelling under two queries' memories
+    assert not torch.isclose(out[0, 0], out[2, 0], atol=1e-3)  # one spelling under two queries' memories
+    assert not torch.isclose(out[0, 0], out[0, 1], atol=1e-3)  # and with against without its spectra
 
 
 def test_aggregate_sums_spellings_and_keeps_the_canonical_apart():
@@ -472,3 +478,28 @@ def test_the_mz_only_arm_reads_no_annotation(pack):
         with torch.no_grad():
             same = torch.allclose(model.encode(formula, **rows)[0], model.encode(formula, **other)[0], atol=1e-6)
         assert same != annotated
+
+
+def test_training_draws_the_canonical_spelling_about_half_the_time(pack):
+    c = small_config()
+    first = bytes(pack.sp_tok[pack.sp_off[1]:pack.sp_off[2]])  # molecule 1: canonical, then one other spelling
+    second = bytes(pack.sp_tok[pack.sp_off[2]:pack.sp_off[3]])
+    seen = {first: 0, second: 0}
+    stream = iter(Batches(pack.path, c, SMALL))
+    for _ in range(600):
+        b, buf = next(stream)
+        v = Shape(SMALL[b], c).views(buf.numpy())
+        for tok in v["tokens"][: SMALL[b].queries]:
+            key = bytes(tok[: int((tok != VOCAB.pad).sum())])
+            if key in seen:
+                seen[key] += 1
+    share = seen[first] / (seen[first] + seen[second])  # canonical: half outright plus half of the uniform draws
+    assert sum(seen.values()) > 300 and 0.65 < share < 0.85
+
+
+def test_group_losses_split_rows_at_the_buckets_boundaries():
+    from casmi.aligned.wtrain import group_losses
+
+    sums = torch.arange(12.0).view(6, 2)
+    assert group_losses(sums, Bucket(8, 2, 3, 1)).tolist() == [[2, 4], [4, 5], [24, 27]]
+    assert group_losses(sums, Bucket(8, 2, 4)).tolist() == [[2, 4], [0, 0], [28, 32]]

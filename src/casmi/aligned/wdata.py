@@ -15,11 +15,14 @@ same bucket, drawn uniformly within it.
 
 Synthesised rows (`SynthStore`, built by `casmi.aligned.synth`): a prior structure with 1..C of its simulated
 acquisitions. The simulator gives each acquisition's ions and their probabilities; what a measured spectrum adds to
-that is taken from a measured one, a training spectrum of about the same precursor m/z drawn as the template
-(`synth_peaks`): as many ions as the template has annotated peaks are drawn in proportion to their probabilities, take
-the template's annotated weights in order and its mass errors, and the template's unannotated peaks below the
-precursor are added as they are. The peaks are then annotated under the structure's formula like measured ones, so
-chance fits and ambiguity arise as they do in measured spectra. Nothing about the noise is a parameter.
+that is taken from a measured one, a training spectrum of the same adduct and collision energy and about the same
+precursor m/z drawn as the template (`Templates`, `synth_peaks`): as many ions as the template has annotated peaks are
+drawn in proportion to their probabilities, take the template's annotated weights in order and its mass errors, and
+the template's unannotated peaks below the precursor are added as they are. The peaks are then annotated under the
+structure's formula like measured ones. Nothing about the noise is a parameter. Known differences from measured
+spectra (review, 2026-11-16): a copied unannotated peak fits the new formula by chance less often than measured
+noise does; copied isotope peaks no longer sit beside an ion; every structure gets Enveda-180's noise; structures
+outside the templates' precursor range (225-544 m/z) take the nearest templates' style.
 
 Reads (`query_batches`): given queries (pack spectrum rows and a molecule each), their batches in the same shapes; the
 formula-only half holds the same structures, so one forward pass reads both the conditional and the formula-only
@@ -42,6 +45,7 @@ from casmi.aligned.annotate import ERR_UNIT, annotate_top
 from casmi.aligned.pack import ROLE_TRAIN, WriterPack
 from casmi.aligned.writer import ABSENT, N_ELEMENTS, WriterConfig
 from casmi.batchbuf import layout, views
+from casmi.inverse.annotate import TOL_PPM
 
 
 @dataclass(frozen=True)
@@ -73,7 +77,8 @@ class Bucket:
 BUCKETS = (Bucket(56, 256, 384), Bucket(88, 160, 240), Bucket(162, 88, 128))
 # With synthesised rows: the same token mass, evidence rows split evenly between measured and synthesised.
 SYNTH_BUCKETS = (Bucket(56, 192, 192, 192), Bucket(88, 120, 120, 120), Bucket(162, 64, 64, 64))
-TEMPLATE_WINDOW = 64  # a template is drawn among this many training spectra either side in precursor m/z
+TEMPLATE_WINDOW = 129  # a template is drawn among this many training spectra nearest in precursor m/z
+MAX_ERR = TOL_PPM * 1e-6 / ERR_UNIT  # a transferred mass error stays inside the annotator's relative tolerance
 
 
 @dataclass(frozen=True)
@@ -130,8 +135,9 @@ def synth_peaks(ion_mz, ion_logp, gumbel, t_mz, t_w, t_n, t_err, pmz, out_mz, ou
     peaks (m/z, weight, subformulas that fit, nearest subformula's mass error in `ERR_UNIT`).
 
     Ions are drawn without replacement in proportion to probability (the Gumbel order), one per annotated template
-    peak; the i-th drawn takes the i-th heaviest annotated weight and that peak's mass error. The template's
-    unannotated peaks below `pmz` follow unchanged."""
+    peak; the i-th drawn takes the i-th heaviest annotated weight and that peak's mass error (a low-m/z template
+    peak's can exceed the relative tolerance, which is absolute there: clipped to it). The template's unannotated
+    peaks below `pmz` follow unchanged."""
     K = len(ion_mz)
     key = np.full(K, -np.inf)
     for j in range(K):
@@ -145,7 +151,7 @@ def synth_peaks(ion_mz, ion_logp, gumbel, t_mz, t_w, t_n, t_err, pmz, out_mz, ou
         ion = order[j]
         if key[ion] == -np.inf:
             break
-        out_mz[n] = ion_mz[ion] * (1.0 + t_err[real[j]] * ERR_UNIT)
+        out_mz[n] = ion_mz[ion] * (1.0 + min(max(float(t_err[real[j]]), -MAX_ERR), MAX_ERR) * ERR_UNIT)
         out_w[n] = t_w[real[j]]
         n += 1
     for p in range(len(t_mz)):
@@ -160,8 +166,8 @@ def synth_peaks(ion_mz, ion_logp, gumbel, t_mz, t_w, t_n, t_err, pmz, out_mz, ou
 def fill_synth(i, slot, t, quota, formula, deltas, adduct, ce, pmz, ion_mz, ion_logp, gumbel, t_mz, t_w, t_n, t_err,
                s_adduct, s_ce, s_pmz, p_slot, p_mz, p_w, p_n, p_alt, p_err, p_kind):
     """Batch row i's spectrum slot `slot` from one simulated acquisition (`synth_peaks`), its `quota` heaviest peaks
-    in m/z order from peak position t on, annotated under `formula` (int64 element counts) and the adduct's ion
-    `deltas`. Returns the next free peak position."""
+    in m/z order from peak position t on, weights relative to the heaviest as a measured spectrum's are, annotated
+    under `formula` (int64 element counts) and the adduct's ion `deltas`. Returns the next free peak position."""
     s_adduct[i, slot] = adduct
     s_ce[i, slot] = ce
     s_pmz[i, slot] = pmz
@@ -174,6 +180,7 @@ def fill_synth(i, slot, t, quota, formula, deltas, adduct, ce, pmz, ion_mz, ion_
     if q == 0:
         return t
     kept = mz[keep]
+    top = w[keep].max()
     A, E = p_alt.shape[2], p_alt.shape[3]
     alt, err = np.zeros((q, A, E), np.uint8), np.zeros((q, A), np.int16)
     kind, fit = np.zeros((q, A), np.uint8), np.zeros(q, np.uint8)
@@ -181,7 +188,7 @@ def fill_synth(i, slot, t, quota, formula, deltas, adduct, ce, pmz, ion_mz, ion_
     for j in range(q):
         p_slot[i, t] = slot
         p_mz[i, t] = kept[j]
-        p_w[i, t] = w[keep[j]]
+        p_w[i, t] = w[keep[j]] / top
         p_n[i, t] = fit[j]
         p_alt[i, t] = alt[j]
         p_err[i, t] = err[j]
@@ -192,34 +199,45 @@ def fill_synth(i, slot, t, quota, formula, deltas, adduct, ce, pmz, ion_mz, ion_
 
 class SynthStore:
     """Simulated acquisitions of the pack's prior rows (`casmi.aligned.synth`), memory-mapped: per row and condition
-    the K most probable ions (`ion_mz` 0 and `ion_logp` -inf where absent) and the acquisition (`cond_*`)."""
+    the K most probable ions (`ion_mz` 0 and `ion_logp` -inf where absent), the acquisition (`cond_*`) and whether
+    it has any ion (`present`)."""
 
     def __init__(self, path: Path):
         self.path = Path(path)
-        for k in ("ion_mz", "ion_logp", "cond_adduct", "cond_ce", "cond_pmz", "ok"):
+        for k in ("ion_mz", "ion_logp", "cond_adduct", "cond_ce", "cond_pmz", "present"):
             setattr(self, k, np.load(self.path / f"{k}.npy", mmap_mode="r"))
-
-    def conditions(self) -> np.ndarray:
-        """(rows, C): whether the row has ions under the condition."""
-        return np.asarray(self.ok)[:, None] & (np.asarray(self.ion_mz[:, :, 0]) > 0)
 
 
 class Templates:
     """The training spectra whose peak counts, weights, mass errors and unannotated peaks synthesised spectra take
-    (`synth_peaks`): those of Enveda-180 molecules, the instrument the simulated conditions are drawn from, ordered
-    by precursor m/z."""
+    (`synth_peaks`): those of Enveda-180 molecules, the instrument the simulated conditions are drawn from. A
+    template shares the simulated acquisition's adduct and collision energy (which set a measured spectrum's weight
+    profile: the precursor's weight falls from .57 under 25 eV to 0 over 45) where that stratum has
+    `TEMPLATE_WINDOW` spectra, and is drawn among the `TEMPLATE_WINDOW` nearest in precursor m/z."""
 
     def __init__(self, pack: WriterPack):
         rows = np.flatnonzero((np.asarray(pack.s_role) & ROLE_TRAIN) > 0)
         rows = rows[pack.molecules["e180"].to_numpy()[np.asarray(pack.s_mol)[rows]]]
-        pmz = np.asarray(pack.s_pmz)[rows]
-        order = np.argsort(pmz, kind="stable")
-        self.rows, self.pmz = rows[order], pmz[order]
+        rows = rows[np.argsort(np.asarray(pack.s_pmz)[rows], kind="stable")]
+        self.all = (rows, np.asarray(pack.s_pmz)[rows])
+        adduct, ce = np.asarray(pack.s_adduct)[rows], self._level(np.asarray(pack.s_ce)[rows, 0])
+        self.strata = {}
+        for a, e in {*zip(adduct.tolist(), ce.tolist(), strict=True)}:
+            members = (adduct == a) & (ce == e)
+            if members.sum() >= TEMPLATE_WINDOW:
+                self.strata[a, e] = (rows[members], self.all[1][members])
 
-    def draw(self, pmz: float, rng: np.random.Generator) -> int:
-        """A pack spectrum row with a precursor m/z near `pmz`."""
-        at = int(np.searchsorted(self.pmz, pmz)) + int(rng.integers(-TEMPLATE_WINDOW, TEMPLATE_WINDOW + 1))
-        return int(self.rows[min(max(at, 0), len(self.rows) - 1)])
+    @staticmethod
+    def _level(ce):
+        """A collision energy as a stratum key (unknown: -1)."""
+        return np.where(np.isfinite(ce), np.round(ce, 1), -1.0)
+
+    def draw(self, adduct: int, ce: float, pmz: float, rng: np.random.Generator) -> int:
+        """A pack spectrum row of the acquisition's stratum with a precursor m/z near `pmz`."""
+        rows, masses = self.strata.get((adduct, float(self._level(ce))), self.all)
+        window = min(TEMPLATE_WINDOW, len(rows))
+        first = min(max(int(np.searchsorted(masses, pmz)) - window // 2, 0), len(rows) - window)
+        return int(rows[first + rng.integers(window)])
 
 
 def _evidence(pack: WriterPack) -> tuple:
@@ -271,9 +289,10 @@ class Batches(torch.utils.data.IterableDataset):
         evidence = _evidence(pack)
         if self.synth is not None:
             store, templates = SynthStore(self.synth), Templates(pack)
-            assert len(store.ok) == len(prior_off) - 1, "the synthesised store is of another pack's prior rows"
-            has = store.conditions()
+            has = np.asarray(store.present)
+            assert len(has) == len(prior_off) - 1, "the synthesised store is of another pack's prior rows"
             synth_rows = [rows[has[rows].any(1)] for rows in prior_rows]
+            assert all(len(rows) for rows in synth_rows), "a bucket without a synthesised structure"
             deltas = np.asarray(pack.adduct_deltas)
             peak_off, P_mz, P_w, P_n, P_err = pack.peak_off, pack.p_mz, pack.p_w, pack.p_n, pack.p_err
             ions = store.ion_mz.shape[2]
@@ -308,10 +327,9 @@ class Batches(torch.utils.data.IterableDataset):
                     formula = pack.prior_formula[r].astype(np.int64)
                     t = 0
                     for slot, cond in enumerate(np.sort(rng.choice(conds, k, replace=False))):
-                        pmz = float(store.cond_pmz[r, cond])
-                        template = templates.draw(pmz, rng)
+                        pmz, adduct = float(store.cond_pmz[r, cond]), int(store.cond_adduct[r, cond])
+                        template = templates.draw(adduct, float(store.cond_ce[r, cond]), pmz, rng)
                         a, z = peak_off[template], peak_off[template + 1]
-                        adduct = int(store.cond_adduct[r, cond])
                         t = fill_synth(q + i, slot, t, c.peaks // k, formula, deltas[adduct], adduct,
                                        store.cond_ce[r, cond], pmz, store.ion_mz[r, cond],
                                        store.ion_logp[r, cond].astype(np.float32), rng.gumbel(size=ions),
