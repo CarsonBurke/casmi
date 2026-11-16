@@ -59,6 +59,7 @@ class WriterConfig:
     d_alt: int = 128
     mass_bands: int = 32
     sources: int = 1  # 2: rows are flagged measured (0) or synthesised (1)
+    annotated: bool = True  # False: a peak is its m/z, loss from the precursor and weight alone (the m/z-only arm)
 
     @property
     def memory(self) -> int:
@@ -162,7 +163,7 @@ class Writer(nn.Module):
 
         peak = p_slot != ABSENT
         slot = torch.where(peak, p_slot, 0).long()
-        fits = p_n.long()
+        fits = p_n.long() if c.annotated else torch.zeros_like(p_n, dtype=torch.long)
         present = torch.arange(c.alts, device=p_n.device) < fits[..., None]  # (B, T, A)
         ion = p_alt.float()
         loss = total[:, None, None, :] - ion

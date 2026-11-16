@@ -457,3 +457,18 @@ def test_reach_tables_read_cells_missing_pool_truths_and_novelty_bands():
     outside = t["outside_w1_pool"].row(0, named=True)
     assert (outside["n"], outside["reach@128"], outside["reach@1000"]) == (2, 0.0, 0.5)
     assert t["by_novelty"]["n"].to_list() == [1, 1, 1, 1] and t["by_novelty"]["reach@10"].to_list() == [0.0, 0.0, 1.0, 1.0]
+
+
+def test_the_mz_only_arm_reads_no_annotation(pack):
+    c = small_config()
+    rows = {k: torch.from_numpy(x) for k, x in evidence_rows(pack, c, [np.array([0, 1])]).items()}
+    formula = torch.from_numpy(np.asarray(pack.m_formula[[0]]))
+    other = dict(rows)
+    for k in ("p_n", "p_alt", "p_err", "p_kind"):
+        other[k] = torch.randint_like(rows[k], 0, 2)
+    for annotated in (True, False):
+        torch.manual_seed(0)
+        model = Writer(small_config(annotated=annotated), VOCAB).eval()
+        with torch.no_grad():
+            same = torch.allclose(model.encode(formula, **rows)[0], model.encode(formula, **other)[0], atol=1e-6)
+        assert same != annotated
