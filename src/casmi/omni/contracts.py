@@ -61,7 +61,7 @@ Static shapes. Everything a graph reads is a capacity of `OmniShape`; per-step v
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import NamedTuple, Protocol
+from typing import TYPE_CHECKING, NamedTuple, Protocol
 
 import numpy as np
 import torch
@@ -78,6 +78,9 @@ from casmi.forward.kinetics import (  # noqa: F401
     RHO_KNOTS,
     ROW_TERMS,
 )
+
+if TYPE_CHECKING:
+    from casmi.omni.readout import ListInputs
 
 # --------------------------------------------------------------------------------------------- kinetic numbers
 # The emission's per-row layout (`docs/history/e2s-target-design-2026-11-15.md`, section 4) is rung 2's
@@ -476,7 +479,9 @@ class OmniOut(NamedTuple):
     """`OmniModel`'s forward. prior: (mols,) float32 log prior of each batch molecule, from the detached molecule
     states (rung 1's: the prior trains on them, never into them; zeros without a prior). readout:
     (cells,) float32 R(i, c), None with R off. edit: (options,) float32 G's logits, None with G off. log_rho:
-    (uspectra,) float32, None with Q off (rho = 1); rho: (S,) float32 its exp per instance, None with Q off."""
+    (uspectra,) float32, None with Q off (rho = 1); rho: (S,) float32 its exp per instance, None with Q off.
+    readout_list: in a read with R's list term, its inputs per instance peak (`casmi.omni.readout.ListInputs`; the
+    reader adds R_list over whole lists), else None (a step adds R_list to `readout` itself)."""
 
     s: StructureOut
     e: EmissionOut
@@ -485,3 +490,4 @@ class OmniOut(NamedTuple):
     edit: torch.Tensor | None
     log_rho: torch.Tensor | None
     rho: torch.Tensor | None
+    readout_list: ListInputs | None = None

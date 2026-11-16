@@ -53,7 +53,9 @@ class Case:
 
     def run(self, r: Readout, **kw) -> torch.Tensor:
         c = dataclasses.replace(self, **kw)
-        return r(c.s, c.q, c.e, c.batch, c.v, c.shape, c.u)
+        out, lists = r(c.s, c.q, c.e, c.batch, c.v, c.shape, c.u)
+        assert lists is None
+        return out
 
     def table(self, **fields) -> EmissionOut:
         return self.e._replace(table=self.e.table._replace(**fields))
@@ -130,8 +132,10 @@ def case(seed: int = 0, explain: float = 0.6, pad_edges: int = 7, drop_cells=())
                  floor_shift=torch.zeros(1), log_rho=torch.zeros(1), gate=q_gate,
                  state=torch.tensor(rng.normal(size=(Pu, D_Q)), dtype=torch.float32))
     w = np.r_[rng.uniform(0.05, 1.0, Pu)[peak_u[:P_real]], np.zeros(P - P_real)]  # a distinct peak's weight
-    batch = {"peak_u": t(peak_u), "peak_spec": t(peak_spec), "peak_w": torch.tensor(w, dtype=torch.float32)}
-    v = {"i_cell": t(inst_cell + [cells], torch.int32), "n": t([4, n_inst])}
+    batch = {"peak_u": t(peak_u), "peak_spec": t(peak_spec), "peak_w": torch.tensor(w, dtype=torch.float32),
+             "inst_spec": t(inst_slot + [0])}
+    v = {"i_cell": t(inst_cell + [cells], torch.int32), "n": t([4, n_inst]),
+         "s_peaks": t([len(sp) for sp in slot_peaks], torch.int32)}
     k = torch.tensor([2, 2])
     nl = torch.tensor(n_list)
     member = torch.ones(U, K, dtype=torch.bool)
@@ -541,8 +545,8 @@ def test_removing_one_cells_edges_moves_that_cell_alone(units_case):
     f["peak"], f["table_row"] = torch.where(pad, P, f["peak"]), torch.where(pad, T, f["table_row"])
     cut = EdgeTable(**f, n=torch.tensor(m))
     with torch.no_grad():
-        full = net.readout(out.s, q, out.e, batch, v, shape, u)
-        moved = net.readout(out.s, q, out.e._replace(table=cut), batch, v, shape, u)
+        full = net.readout(out.s, q, out.e, batch, v, shape, u)[0]
+        moved = net.readout(out.s, q, out.e._replace(table=cut), batch, v, shape, u)[0]
     torch.testing.assert_close(full, out.readout)
     diff = (moved - full).abs() > 0
     others = torch.arange(shape.cells) != target

@@ -155,6 +155,67 @@ def test_unit_stream_epochs_and_packing(kg):
     assert other.digest() != us.digest()
 
 
+def test_unit_epochs_size_the_run_and_pack_no_more_than_they_need(kg):
+    """`unit_epochs` packs that many epochs of units (the last cut at its share of its batches) and the run is their
+    batches plus phase B's share; the step counts' twins follow (`OConfig.sized`); the NLL stream is rung 1's at the
+    sized steps."""
+    _, store, ps, g, lists, _ = kg
+    ct = CostTables(store, ps, None)
+    cfg = toy_cfg(arm="full", units="group", matching="donor", phase_b=0.25, rank_pairs=15_000)  # two steps a unit epoch
+    one = odata.build_plan(dataclasses.replace(cfg, unit_epochs=1.0), g, ct, lists)
+    E = one.info["units"]["epoch_steps"]
+    assert one.info["units"]["epochs"] == 1 and len(one.rank.ends) == E > 1
+    steps = len(one.nll.ends)
+    assert round(steps * 0.75) == E and round((steps - 1) * 0.75) < E  # the fewest steps whose phase A is E
+    assert one.nll.digest() == ktrain.build_plan(dataclasses.replace(cfg, arm="mle", steps=steps), g, ct).nll.digest()
+    half = odata.build_plan(dataclasses.replace(cfg, unit_epochs=1.5), g, ct, lists)
+    assert half.info["units"]["epochs"] == 2 and len(half.rank.ends) == E + max(1, round(0.5 * E))
+    assert half.rank.slice(0, int(one.rank.ends[-1])).digest() == dataclasses.replace(one.rank, ends=a()).digest()
+    sized = dataclasses.replace(cfg, unit_epochs=1.0, read_epochs=0.25, cull_epochs=0.5).sized(one)
+    assert sized.steps == steps and sized.read_every == -(-E // 4) and sized.cull_after == round(E / 2)
+    assert sized.read_steps()[-1] == steps and steps - sized.read_steps()[-2] >= 1
+    assert cfg.sized(one) is cfg  # nothing in unit epochs: as given
+
+
+def test_one_stream_passes_every_member_once_an_epoch(kg):
+    """`nll="units"`: an epoch is its units and every other training member as a solo item (database form), each
+    once, interleaved into the same steps under one budget; the NLL's normaliser is the solo instances plus the
+    truth spectra a step. `nll="none"`: the units alone, no NLL items."""
+    _, store, ps, g, lists, _ = kg
+    ct = CostTables(store, ps, None)
+    cfg = toy_cfg(arm="full", units="group", matching="donor", phase_b=0.0, rank_pairs=15_000, unit_epochs=1.0)
+    plan = odata.build_plan(dataclasses.replace(cfg, nll="units"), g, ct, lists)
+    us, solo = plan.rank, plan.nll
+    assert plan.nll_shape is None and len(solo.ends) == len(us.ends) == plan.info["units"]["epoch_steps"]
+    alone = ~g.held & (np.diff(g.spec_off) > 0)
+    assert len(us.member) == len(set(us.member.tolist())) and alone[us.member].all()
+    alone[us.member] = False
+    assert alone.any() and sorted(solo.item.tolist()) == sorted(g.row[alone].tolist())
+    assert (np.diff(solo.spec_off) == np.minimum(2, np.diff(g.spec_off)[alone].min())).all()  # spectra_per_mol 2
+    truths = np.add.reduceat(np.diff(us.spec_off), us.m_off[:-1])
+    per = [solo.batch(b)[1][-1] + truths[(us.ends[b - 1] if b else 0) : us.ends[b]].sum() for b in range(len(us.ends))]
+    assert plan.nll_per_batch == pytest.approx(np.mean(per))
+    none = odata.build_plan(dataclasses.replace(cfg, nll="none", diag_every=0, alphas=(1.0,)), g, ct, lists)
+    assert len(none.nll.item) == 0 and none.nll_per_batch == 0 and none.rank.digest() == odata.build_plan(
+        cfg, g, ct, lists).rank.digest()  # the units of the two-stream run, alone
+
+
+def test_schedule_epoch_is_rung_1s_at_schedule_pairs(kg):
+    """The schedule's epoch at `schedule_pairs` is rung 1's own count for a run of that batch, whatever the run's
+    NLL share; at its own batch the stream's."""
+    _, store, ps, g, lists, _ = kg
+    ct = CostTables(store, ps, None)
+    cfg = toy_cfg(arm="full", units="group", matching="donor")
+    for pairs in (1_000, 8_000):  # two steps an NLL epoch, one
+        assert odata.nll_epoch_steps(cfg, g, ct, pairs) == ktrain.build_plan(
+            dataclasses.replace(cfg, arm="mle", nll_pairs=pairs), g, ct).steps_per_epoch
+    small = odata.build_plan(dataclasses.replace(cfg, nll_pairs=1_000, schedule_pairs=8_000), g, ct, lists)
+    assert small.steps_per_epoch == odata.build_plan(cfg, g, ct, lists).steps_per_epoch
+    assert small.info["nll"]["steps_per_epoch_a"] > small.steps_per_epoch
+    one = odata.build_plan(dataclasses.replace(cfg, nll="units", phase_b=0.0), g, ct, lists)
+    assert one.steps_per_epoch == odata.nll_epoch_steps(cfg, g, ct, cfg.nll_pairs)
+
+
 @pytest.mark.parametrize("units", ["group", "rank"])
 def test_step_negatives_count_every_terms_rows_without_spectra(kg, units, monkeypatch):
     """Per phase-A step, brute force over its batch: each term (a member) against its list less its truth, and of
@@ -274,9 +335,10 @@ def test_unit_collation_host_checks(kg):
 
 def test_omni_loss_reads_collated_units(kg):
     """The contract between this collator and `OmniLoss`: donor matching on the collated units gives a finite CE and
-    query CE over every member and a prior CE; list CE (rung 1's objective on K members) too."""
+    query CE over every member and a prior CE; list CE (rung 1's objective on K members) too; and the NLL of the
+    units' truth cells is exactly theirs."""
     from casmi.forward.model import ForwardConfig
-    from casmi.omni.model import OmniConfig, OmniLoss, OmniModel
+    from casmi.omni.model import OmniConfig, OmniLoss, OmniModel, OmniRead
 
     store, ps, g, lists, us, nll, sh = unit_batch(kg)
     v = sh.views(OmniCollator(store, ps, sh, g, lists)(nll, us)["buf"])
@@ -288,6 +350,16 @@ def test_omni_loss_reads_collated_units(kg):
         assert out["units"].item() == len(us.member), matching
         for k in ("nll", "ce", "prior_ce") + (("qce",) if matching == "donor" else ()):
             assert torch.isfinite(out[k]).all() and out[k].item() > 0, (matching, k)
+        # The units' truth cells' NLL: each member's spectra under its own truth column (host-side, from the
+        # instances the collator encoded), the read forward's per-instance log-likelihood summed over them.
+        with torch.no_grad():
+            ll = OmniRead(net, sh, 8)(v)["spec_ll"].double()
+        _, r_spec, item_off, mem, col = unit_instances(us, lists)
+        unit = np.repeat(np.arange(len(us)), np.diff(item_off))
+        truth = col == us.truth[us.m_off[unit] + mem]
+        assert out["n_unit_nll"].item() == int(np.diff(us.spec_off).sum()) == truth.sum(), matching
+        want = -ll[2 : 2 + len(col)][torch.as_tensor(truth)].sum()
+        assert out["unit_nll"].item() == pytest.approx(want.item(), rel=1e-4), matching
 
 
 def test_query_slots_keep_each_query_contiguous_and_point_at_its_spectra(kg):

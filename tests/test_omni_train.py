@@ -33,6 +33,23 @@ def test_ladder_is_cumulative_and_explicit_flags_win():
     assert cfg.alphas == (0.5, 0.0)
 
 
+def test_a_length_is_given_in_steps_or_unit_epochs_never_both():
+    """Each of `EPOCH_TWINS` is one length: given, a flag replaces its twin's preset; both given is an error."""
+    _, cfg, _ = parse(["train", "--ladder", "omni-e1", "--steps", "500", "--read-every", "100"])
+    assert (cfg.steps, cfg.unit_epochs, cfg.read_every, cfg.read_epochs) == (500, 0.0, 100, 0.0)
+    assert cfg.cull_epochs == 0.5  # the twin not given keeps the preset's
+    _, cfg, _ = parse(["train", "--ladder", "omni-full2", "--unit-epochs", "2"])
+    assert cfg.unit_epochs == 2.0 and cfg.steps == OConfig().steps  # the plan sizes the steps (`OConfig.sized`)
+    with pytest.raises(SystemExit):
+        parse(["train", "--steps", "5", "--unit-epochs", "1"])
+    for name in ("omni-e1", "omni-e1-control", "omni-e1-a200k", "omni-e1-units", "omni-e1-match"):
+        assert OConfig(**LADDER[name]).unit_epochs == 1.0
+    with pytest.raises(ValueError, match="nll none"):
+        OConfig(**LADDER["omni-e1-match"] | {"diag_every": 10})
+    with pytest.raises(ValueError, match="one stream"):
+        OConfig(**LADDER["omni-e1-units"] | {"phase_b": 0.5})
+
+
 def test_matching_weight_reports_the_guards_zero():
     from casmi.omni.train import matching_weight
 
@@ -225,7 +242,9 @@ def test_config_refuses_what_is_not_built():
 
 def test_kinetics_counts_are_rung2s_plus_prepares(tmp_path):
     """Under the kinetics emission the mle arm reads rung 2's count as it is (training and reads, its window cap); a
-    full arm's training counts are `prepare`'s (rung 2's lacks the lists); the pair emission keeps rung 1's."""
+    full arm's training counts are `prepare`'s (rung 2's lacks the lists); the pair emission keeps rung 1's. Per-query
+    reads take ksel's from `prepare_read_edges` (plus the full reads' window rows under donor spectra), beside the
+    count it tops up; their widest window widens the cap as the training instances' does."""
     from casmi.omni.train import EDGES, EDGES_KINETICS, OmniReader
 
     d = tmp_path / "kin"
@@ -237,10 +256,17 @@ def test_kinetics_counts_are_rung2s_plus_prepares(tmp_path):
     assert mle.hits() == 7
     full = dataclasses.replace(mle, arm="full")
     assert full.edges_path() == EDGES_KINETICS and dataclasses.replace(full, units="group").edges_path() == EDGES_KINETICS
-    pair_ = OConfig(base_dir=str(tmp_path), groups=str(tmp_path))
-    assert pair_.read_edges() is None and pair_.hits() == 3 and pair_.edges_path() == tmp_path / "edges.npz"
+    assert dataclasses.replace(full, read_layout="query").read_edges() == (d / "kgroups.npz", d / "ksel_query.npz")
+    pair_ = OConfig(base_dir=str(tmp_path), groups=str(tmp_path), sel=str(tmp_path / "sel"))
+    assert pair_.read_edges() == (tmp_path / "edges.npz", tmp_path / "sel/edges.npz")
+    assert pair_.hits() == 3 and pair_.edges_path() == tmp_path / "edges.npz"
     np.savez(tmp_path / "edges.npz", widest=np.int64(5))  # training instances wider than the reads': the wider
     assert pair_.hits() == 5
+    query = dataclasses.replace(pair_, read_layout="query")
+    assert query.read_edges()[1] == tmp_path / "sel/edges_query.npz"
+    (tmp_path / "sel").mkdir()
+    np.savez(tmp_path / "sel/edges_query.npz", widest=np.int64(9))  # a donor read's window wider still
+    assert query.hits() == 9
     assert dataclasses.replace(pair_, units="group").edges_path() == EDGES
     with pytest.raises(ValueError, match="per query"):  # Q and R read per query (`QueryReader`)
         dataclasses.replace(mle, query=True)
@@ -651,7 +677,8 @@ def _toy_base(kdirs):  # noqa: F811
 def test_query_reads_are_the_instance_reads_with_q_and_r_off(kdirs, deterministic):  # noqa: F811
     """With Q and R off a cell's score is rung 1's plain sum, so the per-query layout (`QueryReader`) reads what the
     instance layout (`OmniReader`) reads, field for field, on one network: fp32's tightly, bf16's to its rounding
-    (other batches, other reduction orders)."""
+    (other batches, other reduction orders). Its full S1 read also scores the window rows under donor spectra (the
+    instance reads leave them NaN), which no swap rival set holds."""
     from casmi.omni import train as otrain
 
     root, base = _toy_base(kdirs)
@@ -672,6 +699,9 @@ def test_query_reads_are_the_instance_reads_with_q_and_r_off(kdirs, deterministi
     assert ra.keys() == rb.keys() - {"s1_conf_u"} and ra["overflow"] == rb["overflow"] == 0
     for k in ("s1_u32", "nll32"):
         np.testing.assert_allclose(rb[k], ra[k], rtol=1e-5, atol=1e-3, err_msg=k)
+    window = (b.lists["kind"] == "window").to_numpy()[:, None] & (np.arange(b.n_reads) > 0)
+    assert np.isnan(ra["s1_u"][window]).all() and np.isfinite(rb["s1_u"][window]).any()
+    rb["s1_u"] = np.where(window, np.nan, rb["s1_u"])
     for k in ra.keys() - {"s1_u32", "nll32", "seconds", "overflow", "ll_absdiff_max"}:
         np.testing.assert_allclose(rb[k], ra[k], rtol=2e-2, atol=0.5, err_msg=k)
     np.testing.assert_allclose(gb, ga, rtol=2e-2, atol=2e-2)

@@ -19,7 +19,8 @@ read against.
   lattice     fragment formula rows only                       + lattice rows (psi(c) x e(u, a)); needs kinetics
   query       spectra independent, rho = 1, the emission's     Q: z, u-axis offsets, rho_x, per-peak gate and q_p;
               own gate
-  readout     R = 0                                            R(i, c) from (row, peak) edges; needs Q (q_p)
+  readout     R = 0                                            R(i, c) from (row, peak) edges; needs Q (q_p);
+                                                                readout_list adds the list term R_list
   edit        no edit stream                                   G's (seed, cut, delta) logits (not built: H1);
                                                                 needs Q
   matching    "list": per member a raw-s CE over its list      "donor": query direction + donor-centred
@@ -88,6 +89,7 @@ class OmniConfig:
     prior_hidden: int = 256  # "head": rung 1's `KConfig.prior_hidden`
     gate_detach: bool = False  # "pair" without Q: rung 1's `KConfig.gate_detach`
     readout_grad: bool = False  # R reads S's row states and E's edge numbers with their gradient (an arm; C1)
+    readout_list: bool = False  # R's list term, R_list (`casmi.omni.readout`); its inputs are detached in every arm
     adducts: tuple[str, ...] = ()  # the spectra's adduct vocabulary ("kinetics")
     d_row: int = 128
     d_psi: int = 32
@@ -118,6 +120,8 @@ class OmniConfig:
             raise ValueError("R and G read Q's peak states (q_p): readout and edit need query")
         if (self.readout or self.edit) and self.d_q < 1:
             raise ValueError("R and G read Q's peak states: d_q > 0")
+        if self.readout_list and not self.readout:
+            raise ValueError("R's list term is part of R: readout_list needs readout")
         if self.readout and self.emission != "kinetics":
             raise ValueError("R reads the kinetics emission's edge table: readout needs emission 'kinetics'")
         if self.prior == "head" and self.prior_hidden < 1:
@@ -179,7 +183,8 @@ class OmniModel(nn.Module):
                          if kinetics else pair)
         self.query = _fresh(cfg.query, Query, cfg.query_dim, cfg.query_layers, cfg.d_z,
                             cfg.d_q if cfg.readout or cfg.edit else 0, cfg.model.n_adducts, cfg.query_heads)
-        self.readout = _fresh(cfg.readout, Readout, cfg.d_row, cfg.d_q, cfg.readout_dim, cfg.readout_heads)
+        self.readout = _fresh(cfg.readout, Readout, cfg.d_row, cfg.d_q, cfg.readout_dim, cfg.readout_heads,
+                              cfg.readout_list)
         self.edit = _fresh(cfg.edit, EditHead, cfg.d_row, cfg.d_q, cfg.edit_dim)
 
     # The pair-reduction protocol `RaggedModel` checks (scatter reduction; nothing of a batch to admit).
@@ -290,7 +295,7 @@ class OmniModel(nn.Module):
             prior = self.scalar_prior(v["m_class"], v["m_lit"])
         else:
             prior = torch.zeros(glob.shape[0], device=glob.device)
-        readout = edit = None
+        readout = edit = lists = None
         if self.readout is not None:
             rs, re = s, e
             if not cfg.readout_grad:  # C1: R's loss trains R alone, never S's or E's numbers (Q's inputs keep theirs)
@@ -298,12 +303,12 @@ class OmniModel(nn.Module):
                 rs = s if s.row_state is None else s._replace(row_state=s.row_state.detach())
                 re = e._replace(table=t._replace(dmz=t.dmz.detach(), ppm=t.ppm.detach(),
                                                  log_share=t.log_share.detach()))
-            readout = self.readout(rs, q, re, batch, v, shape, units(v, shape) if shape.units else None)
+            readout, lists = self.readout(rs, q, re, batch, v, shape, units(v, shape) if shape.units else None, read)
         if self.edit is not None:
             edit = self.edit(s, q, batch, edits(v, shape))
         if q is None:
-            return OmniOut(s, e, prior, readout, edit, None, None)
-        return OmniOut(s, e, prior, readout, edit, q.log_rho, torch.exp(q.log_rho)[batch["inst_spec"]])
+            return OmniOut(s, e, prior, readout, edit, None, None, lists)
+        return OmniOut(s, e, prior, readout, edit, q.log_rho, torch.exp(q.log_rho)[batch["inst_spec"]], lists)
 
     def scores(self, out: OmniOut, v: dict[str, torch.Tensor], shape: OmniShape) -> Scores:
         """The unit grids (`contracts.Scores`, (U, K, C) each): per cell the rho-weighted sum of member i's
@@ -334,7 +339,8 @@ class OmniLoss(RaggedModel):
     """The training step's forward on an `OmniShape` batch (`KLoss`'s, generalised): sums of the NLL over the
     likelihood's instances, the matching CEs (`objective.list_ce` or `objective.matching`), rung 1's prior CE, G's
     edit CE; and the counts and diagnostics a step totals. Keys: nll, n_nll, ce, units, top1, prior_ce (rung 1's);
-    qce (donor matching); edit_ce, edit_pairs (G); logit_absmax, logit_cap and gate_cap (where E reports them:
+    with units unit_nll, n_unit_nll (the NLL of the units' truth cells, as nll; a loss only with the trainer's
+    `unit_nll`); qce (donor matching); edit_ce, edit_pairs (G); logit_absmax, logit_cap and gate_cap (where E reports them:
     `EmissionOut`) and `MATCH_INFO`."""
 
     def __init__(self, net: OmniModel, shape: OmniShape, hits: int):
@@ -362,6 +368,12 @@ class OmniLoss(RaggedModel):
         is_nll = valid & (v["i_nll"] == 1)
         res |= {"nll": objective.nll(spec_ll, is_nll), "n_nll": is_nll.sum()}
         u = units(v, sh)
+        # The units' truth cells: each member's spectra under its own truth column, stream A's quantity (the plain
+        # log-likelihood, rho out of it) on the unit's members and the list's form of their truths.
+        cell = v["i_cell"].long()
+        slot = (cell // sh.cands).clamp(max=sh.units * sh.members - 1)
+        truth = valid & (cell < sh.cells) & (cell % sh.cands == u.truth.view(-1)[slot])
+        res |= {"unit_nll": objective.nll(spec_ll, truth), "n_unit_nll": truth.sum()}
         s = net.scores(out, v, sh)
         res |= objective.list_ce(s.raw, u) if net.cfg.matching == "list" else objective.matching(s, u)
         if net.prior is not None:
@@ -373,7 +385,8 @@ class OmniLoss(RaggedModel):
 
 class OmniRead(RaggedModel):
     """The read forward (`KRead`'s): per instance its log-likelihood and gate; per distinct molecule its state and
-    log prior; with Q per slot its log rho; with R per cell its logit."""
+    log prior; with Q per slot its log rho; with R per cell its logit (R_cell alone with the list term, whose inputs
+    per instance peak are "list_<field>" of `ListInputs`: the reader adds R_list over whole lists, `list_post`)."""
 
     def __init__(self, net: OmniModel, shape: OmniShape, hits: int):
         super().__init__(net, shape, hits)
@@ -388,4 +401,6 @@ class OmniRead(RaggedModel):
             res["log_rho"] = out.log_rho
         if out.readout is not None:
             res["readout"] = out.readout
+        if out.readout_list is not None:  # R's list term's inputs, per instance peak (`LIST_READ`)
+            res |= {f"list_{k}": t for k, t in out.readout_list._asdict().items()}
         return res

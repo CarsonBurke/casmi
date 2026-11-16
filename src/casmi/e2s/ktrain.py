@@ -1045,16 +1045,20 @@ def s1_tables(sel: Path = SEL) -> tuple[pl.DataFrame, pl.DataFrame, int]:
     return lists, queries, reads
 
 
-def s1_terms(lists: pl.DataFrame, queries: pl.DataFrame, reads: int) -> pl.DataFrame:
+def s1_terms(lists: pl.DataFrame, queries: pl.DataFrame, reads: int, keep_window: bool = False) -> pl.DataFrame:
     """(cell, read, row, spectrum) of every S1 term: read 0 the query's own spectra, read 1 + d donor d's. Donor
-    reads leave out the window's rows: no rival set of a swap read holds them (`casmi.e2s.kread.S1.swap`)."""
+    reads leave out the window's rows (no rival set of a swap read holds them: `casmi.e2s.kread.S1.swap`) unless
+    `keep_window`: a score that reads its whole list (omni's R_list) must see under a donor's spectra the list it
+    sees under the query's own, or the swap control measures the change of list along with the spectra."""
     qrs = []
     for q, own, donors in queries.select("q", "own", "donors").iter_rows():
         qrs += [(q, 0, s) for s in own]
         qrs += [(q, 1 + d, s) for d, don in enumerate(donors) for s in don["spectra"] if s >= 0]
     qrs = pl.DataFrame(qrs, schema={"q": pl.UInt32, "read": pl.Int64, "spectrum": pl.Int64}, orient="row")
     cells = lists.with_row_index("cell").select("cell", "q", "row", "kind")
-    t = cells.join(qrs, on="q").filter((pl.col("read") == 0) | (pl.col("kind") != "window"))
+    t = cells.join(qrs, on="q")
+    if not keep_window:
+        t = t.filter((pl.col("read") == 0) | (pl.col("kind") != "window"))
     return t.select("cell", "read", "row", "spectrum").sort("cell", "read", "spectrum")
 
 

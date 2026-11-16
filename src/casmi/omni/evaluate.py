@@ -23,6 +23,8 @@ off), bf16. Two kinds of network: an omni run's checkpoint (`--ckpt`: an ema_<st
 rung 2 kinetics checkpoint (`--kin`) read as the whole model's control reads it (`KIN_NETWORK`: S and E loaded,
 its own gate, no Q and no R, the library's weights dropped, as every omni arm drops them: `train.load_kinetics`).
 The edges are counted once under the kinetics emission's isotope rows (`count`), the reads' window cap the widest.
+With R's list term R_list is added per query over its whole list (`train.QueryLayout._run_q`), and
+scores/<name>_lists.parquet holds its spread across each query's rows, as read and shuffled (`readout.ListReads`).
 
 Readings (`report`), each per cell (pool x class, as the s0 evaluation's) and paired per query against the
 reference (mean difference with a 90% query-bootstrap interval, `casmi.e2s.evaluate.paired`):
@@ -153,8 +155,9 @@ def read_cells(t: pl.DataFrame, q: pl.DataFrame) -> odata.QueryCells:
 class TableReader(otrain.QueryLayout):
     """A candidate table's read set (`read_cells` in a `data.QueryReadSet` of `cfg.cands` columns) read as the
     training reads are (`train.QueryLayout`: one unit shape at `eval_pairs`, `read_shapes` graphs by fragment
-    chunks), bf16 alone. Call it for the score of each cell id (NaN for ids it does not read) and the overflow
-    count."""
+    chunks), bf16 alone. Call it for the score of each cell id (NaN for ids it does not read; R_list added per
+    query with R's list term), the overflow count and R_list's diagnostic per query (`readout.ListReads`; None
+    without the list term)."""
 
     def __init__(self, cfg: otrain.OConfig, hits: int, device, rs: odata.QueryReadSet, edges: Path,
                  raw_peaks: np.ndarray | None):
@@ -166,10 +169,10 @@ class TableReader(otrain.QueryLayout):
         self._fit(cfg)
 
     @torch.no_grad()
-    def __call__(self) -> tuple[np.ndarray, int]:
+    def __call__(self) -> tuple[np.ndarray, int, np.ndarray | None]:
         (name,) = self.qsets
         r = self._run_q(name, self.bf16)
-        return r["score"], r["over"]
+        return r["score"], r["over"], r["lists"]
 
 
 def in_tree(path: str) -> str:
@@ -249,7 +252,8 @@ def score(out: Path, name: str, ckpt: Path | None = None, kin: Path | None = Non
     net = net.to(device)
     t = pl.read_parquet(out / "table.parquet")
     store, spectra = PackedStore(out / "packed"), PackedSpectra.load(out / "spectra")
-    rs = odata.QueryReadSet("table", store, spectra, read_cells(t, pl.read_parquet(out / "queries.parquet")), cfg.cands)
+    queries = pl.read_parquet(out / "queries.parquet")
+    rs = odata.QueryReadSet("table", store, spectra, read_cells(t, queries), cfg.cands)
     counted = count(out, cfg, np.unique(keys_of(rs.i_mol, rs.i_spec)), log)
     reader = TableReader(cfg, counted["widest"], device, rs, out / "edges.npz", odata.corpus_peak_counts(spectra))
     log(f"{len(rs.cell)} cells; layout {reader.layout}")
@@ -258,7 +262,7 @@ def score(out: Path, name: str, ckpt: Path | None = None, kin: Path | None = Non
     t1 = time.monotonic()
     otrain.prewarm(reader.warm_inputs())
     t2 = time.monotonic()
-    by_cell, over = reader()
+    by_cell, over, lists = reader()
     t3 = time.monotonic()
     assert over == 0, "a read batch overflowed"
     s = np.full(t.height, np.nan)
@@ -266,10 +270,15 @@ def score(out: Path, name: str, ckpt: Path | None = None, kin: Path | None = Non
     (out / "scores").mkdir(exist_ok=True)
     t.select(*KEYS).with_columns(score=pl.Series(s).fill_nan(None)).write_parquet(out / "scores" / f"{name}.parquet")
     res = {"network": record, "config": {"ladder": cfg.ladder, "query": cfg.query, "readout": cfg.readout,
+                                         "readout_list": cfg.readout_list,
                                          "emission": cfg.emission, "cands": cfg.cands, "eval_pairs": cfg.eval_pairs},
            "cells": len(rs.cell), "scored": int(np.isfinite(s).sum()), "hits": counted["widest"],
            "layout": reader.layout, "seconds": {"setup": t1 - t0, "graphs": t2 - t1, "read": t3 - t2},
            "peak_vram_gib": torch.cuda.max_memory_reserved(device) / 2**30}
+    if lists is not None:  # R_list's spread across each query's candidates, as read and shuffled; per query too
+        res["lists"] = otrain.list_summary(lists)
+        pl.DataFrame({"qid": queries["qid"].gather(lists[:, 0].astype(np.int64)), "cells": lists[:, 1].astype(np.int64),
+                      "sd": lists[:, 2], "sd_shuffled": lists[:, 3]}).write_parquet(out / "scores" / f"{name}_lists.parquet")
     (out / "scores" / f"{name}.json").write_text(json.dumps(res, indent=1, default=float) + "\n")
     log(json.dumps(res, default=float))
 

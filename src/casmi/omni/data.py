@@ -5,7 +5,7 @@ Built on rung 1's data layer (`casmi.e2s.ktrain`: `Groups`, `CostTables`, the wh
 `KCollator`, `StepBatches`), imported, not restated. The store is `kpack.PackedStore` at `KConfig.groups`: kgroups'
 pack or its access-ordered copy (`casmi.e2s.kcompact`, the same ids), so nothing here depends on the layout.
 
-Streams.
+Streams. Two by default (`OConfig.nll` "stream": A beside B); one with `nll` "units" or "none" (below).
   A, NLL      rung 1's, unchanged (`ktrain.build_plan`'s NLL stream, its digest the control's): every training
               member once an epoch with up to `spectra_per_mol` spectra; phase A on L's members, phase B on L and R.
   B, units    either rung 1's rank stream (`units="rank"`: one R member against its group's list, K = 1; the
@@ -24,6 +24,14 @@ Streams.
               takes min(spectra_per_mol, its spectra, floor(rank_pairs / list fragments / k)); a list too large for
               one spectrum per member keeps its first members that fit (counted).
   C, edit     G's teacher-forced pairs: not built (H1 failed; `casmi.omni.edit`). A config with G on is refused.
+  One stream  (`nll` "units", group units only) no stream A: an epoch is its units plus every other non-held member
+              with spectra as a solo item (`solo_epoch`: database form, no list, K = 1, the spectra-count rule of
+              A's), interleaved at random into one sequence and packed under the units' budget (`mixed_parts`; a solo
+              is an NLL item of the step). The NLL is the solos' plus each unit member's in its truth cell
+              (`OmniLoss`'s "unit_nll"), normalised by their mean spectra a step. `nll` "none": the units alone.
+Length. `steps` (the plan packs that many) or `unit_epochs` (the plan packs that many passes over the units, the
+last cut to its share; the steps follow: `OConfig.sized`). The schedule's epoch (warmup, the averages' horizon) is
+rung 1's NLL epoch at `schedule_pairs` (`nll_epoch_steps`), else at `nll_pairs`.
 
 Lists (`Lists`). kgroups' lists by default, or a mined table (`Lists.mined`, the hook of the offline negative-mining
 rounds, C4): per group the kgroups truths (in list order) then the table's rows for the group, with per row a
@@ -70,6 +78,7 @@ from casmi.e2s.kpack import (
     _copy_rows,
     first_fit,
     first_unique,
+    ranges,
     within,
 )
 from casmi.e2s.ktrain import (
@@ -411,34 +420,124 @@ class UnitOverflow(Exception):
         self.epoch = epoch
 
 
+def solo_epoch(g: Groups, ucfg: UnitConfig, us: UnitStream, epoch: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """One epoch's solo members (the one stream, `nll="units"`): every training member (not held out, L and R) that
+    is in none of the epoch's units `us`, in a random order, each a likelihood item of its database form (stream A's
+    `row`) with its spectra drawn by the units' rule (`UnitConfig.spectra_counts`, else `spectra_per_mol`; capped by
+    its spectra), from (seed, 4, epoch). (rows, spec_off, spec), stream A's item form."""
+    rng = np.random.default_rng((ucfg.seed, 4, epoch))
+    alone = ~g.held & (np.diff(g.spec_off) > 0)
+    alone[us.member] = False
+    order = rng.permutation(np.flatnonzero(alone))
+    p_spec = np.asarray(ucfg.spectra_counts, np.float64)
+    want = (rng.choice(len(p_spec), size=len(order), p=p_spec / p_spec.sum()) + 1 if len(p_spec)
+            else np.full(len(order), ucfg.spectra_per_mol))
+    off, spec = pick(g.spec_off, g.spec, order, want, rng)
+    return g.row[order], off, spec
+
+
+def mixed_parts(us: UnitStream, solo: tuple, lists: Lists, is_solo: np.ndarray):
+    """The packer's input for an epoch's units and solo items interleaved (`is_solo` per item in order: units and
+    solos each keep their own order): instances, items and the item cost (units: one each, solos none)."""
+    u_mol, u_spec, u_off, _, _ = unit_instances(us, lists)
+    s_mol, s_spec, s_off = nll_instances(*solo)
+    off = np.r_[u_off, s_off[1:] + u_off[-1]]
+    idx = np.empty(len(is_solo), np.int64)
+    idx[~is_solo] = np.arange(len(us))
+    idx[is_solo] = len(us) + np.arange(int(is_solo.sum()))
+    inst, lens = ranges(off, idx)
+    return (np.r_[u_mol, s_mol][inst], np.r_[u_spec, s_spec][inst], np.r_[0, np.cumsum(lens)].astype(np.int64),
+            (~is_solo).astype(np.int64)[:, None])
+
+
+def epoch_items(g: Groups, lists: Lists, ct: CostTables, ucfg: UnitConfig, epoch: int, solos: bool) -> dict:
+    """Epoch `epoch`'s items: its units (`unit_epoch`) and their counts; with `solos` its solo members (`solo_epoch`)
+    and the interleaving (per item whether it is a solo, from (seed, 5, epoch): an epoch's steps each take their
+    share of both)."""
+    us, counts = unit_epoch(g, lists, ct, ucfg, epoch)
+    if not len(us):
+        raise ValueError("no group has two eligible members: there are no units")
+    out = {"units": us, "counts": counts, "solo": None, "is_solo": np.zeros(len(us), bool)}
+    if solos:
+        solo = solo_epoch(g, ucfg, us, epoch)
+        out["solo"], out["is_solo"] = solo, np.random.default_rng((ucfg.seed, 5, epoch)).permutation(
+            np.r_[np.zeros(len(us), bool), np.ones(len(solo[0]), bool)])
+        out["counts"] = counts | {"solos": len(solo[0]), "solo_spectra": int(solo[1][-1])}
+    return out
+
+
+def epoch_parts(items: dict, lists: Lists):
+    """`epoch_items`' packer input: its units' (`unit_parts`), or units and solos interleaved (`mixed_parts`)."""
+    if items["solo"] is None:
+        return unit_parts(items["units"], lists)
+    return mixed_parts(items["units"], items["solo"], lists, items["is_solo"])
+
+
 def pack_units(g: Groups, lists: Lists, ct: CostTables, ucfg: UnitConfig, limits: np.ndarray, rows: int,
-               row_len: int, n_batches: int, cache: dict | None = None) -> tuple[UnitStream, int, dict]:
-    """Whole epochs of units, packed in order, until `n_batches` batches (the last epoch cut there): the stream,
-    its epochs and the summed counts. `cache`: epoch -> `unit_epoch`'s result, filled as epochs are drawn. Raises
-    `UnitOverflow` where a unit alone does not fit."""
+               row_len: int, n_batches: int = 0, epochs: float = 0.0, cache: dict | None = None,
+               solos: bool = False) -> tuple[UnitStream, Stream | None, int, dict, int]:
+    """Epochs of units (with `solos`, and their solo members: `epoch_items`), each packed whole in order, until
+    `n_batches` batches (the last epoch cut there) or, with `epochs` instead, that many epochs (a fraction of the
+    last one's batches, at least one): the units (`ends` per batch), the solo items as a likelihood stream (None
+    without), the epochs drawn, their summed counts and epoch 0's batches (whole: the run's unit epoch). `cache`:
+    epoch -> `epoch_items`' result, filled as epochs are drawn. Raises `UnitOverflow` where an item alone does not
+    fit."""
+    if (n_batches > 0) == (epochs > 0):
+        raise ValueError("pack units to n_batches or to epochs: one of them, positive")
     cache = {} if cache is None else cache
-    parts, ends, n_units, e = [], [], 0, 0
+    u_parts, s_parts, u_ends, s_ends, n_u, n_s, e, epoch_steps = [], [], [], [], 0, 0, 0, 0
     counts: dict[str, int] = {}
-    while len(ends) < n_batches:
+    while len(u_ends) < n_batches if n_batches else e < epochs:
         if e not in cache:
-            cache[e] = unit_epoch(g, lists, ct, ucfg, e)
-        us, c = cache[e]
-        e += 1
-        if not len(us):
-            raise ValueError("no group has two eligible members: stream B would be empty")
-        en, _, over = pack_items(ct, *unit_parts(us, lists), limits, rows, row_len)
+            cache[e] = epoch_items(g, lists, ct, ucfg, e, solos)
+        it = cache[e]
+        en, _, over = pack_items(ct, *epoch_parts(it, lists), limits, rows, row_len)
         if over.any():
-            raise UnitOverflow(e - 1)
-        en = en[: n_batches - len(ends)]
-        keep = int(en[-1])
-        parts.append(us.slice(0, keep))
-        ends += (en + n_units).tolist()
-        n_units += keep
-        for k, v in c.items():
-            counts[k] = counts.get(k, 0) + v
-    out = UnitStream.concat(parts)
-    out.ends = np.asarray(ends, np.int64)
-    return out, e, counts
+            raise UnitOverflow(e)
+        epoch_steps = epoch_steps or len(en)
+        en = en[: n_batches - len(u_ends)] if n_batches else en[: max(1, round(min(1.0, epochs - e) * len(en)))]
+        e += 1
+        solo_before = np.r_[0, np.cumsum(it["is_solo"])]
+        su = solo_before[en]  # solos (and so units) in the epoch's first batches
+        uu = en - su
+        u_parts.append(it["units"].slice(0, int(uu[-1])))
+        u_ends += (uu + n_u).tolist()
+        n_u += int(uu[-1])
+        if solos:
+            rows_, off, spec = it["solo"]
+            k = int(su[-1])
+            s_parts.append((rows_[:k], off[: k + 1], spec[: off[k]]))
+            s_ends += (su + n_s).tolist()
+            n_s += k
+        for k_, v in it["counts"].items():
+            counts[k_] = counts.get(k_, 0) + v
+    units = UnitStream.concat(u_parts)
+    units.ends = np.asarray(u_ends, np.int64)
+    solo = None
+    if solos:
+        base = np.cumsum([0] + [int(o[-1]) for _, o, _ in s_parts])
+        solo = Stream(np.concatenate([r for r, _, _ in s_parts]),
+                      np.r_[0, np.concatenate([o[1:] + b for (_, o, _), b in zip(s_parts, base, strict=False)])].astype(np.int64),
+                      np.concatenate([sp for _, _, sp in s_parts]), np.asarray(s_ends, np.int64))
+    return units, solo, e, counts, epoch_steps
+
+
+def nll_epoch_steps(cfg, g: Groups, ct: CostTables, pairs: int) -> int:
+    """The steps one phase-A NLL epoch takes in batches of `pairs` pairs: `ktrain.build_plan`'s own count (its
+    `steps_per_epoch`, the schedule's epoch: warmup and the averages' horizon) for a run whose `nll_pairs` is `pairs`,
+    without packing that run. Rung 1's draws and packer, restated here only in their order (pinned by the tests)."""
+
+    def epoch(pool, phase):
+        rng = np.random.default_rng((cfg.seed, 0, phase, 0))
+        order = rng.permutation(pool)
+        off, spec = pick(g.spec_off, g.spec, order, np.full(len(order), cfg.spectra_per_mol), rng)
+        i_mol, i_spec, item_off = nll_instances(g.row[order], off, spec)
+        return i_mol, i_spec, item_off, np.zeros((len(order), 0), np.int64)
+
+    a = epoch(np.flatnonzero(~g.held & ~g.is_r), 0)
+    caps = stream_caps(ct, [a, epoch(np.flatnonzero(~g.held), 1)], pairs, cfg.shape_quantile)
+    shape = ktrain.KShape.from_caps(caps_dict(caps), cfg.row_len, cfg.chunk_len, cands=cfg.cands)
+    return len(pack_items(ct, *a, shape.limits(), shape.rows, cfg.row_len)[0])
 
 
 # ------------------------------------------------------------------------------------------------------- plan
@@ -448,7 +547,11 @@ def pack_units(g: Groups, lists: Lists, ct: CostTables, ucfg: UnitConfig, limits
 class OmniPlan(Plan):
     """`ktrain.Plan` with stream B either rung 1's rank stream (`units == "rank"`) or a `UnitStream`; every shape an
     `OmniShape` (with Q's and the prior's fields when the config reads them). `negatives`: per phase-A step of the
-    combined stream, its candidate-direction negatives and how many of them have no spectra (`step_negatives`)."""
+    combined stream, its candidate-direction negatives and how many of them have no spectra (`step_negatives`).
+    `steps_per_epoch` is the schedule's epoch (`_with_schedule`), not necessarily the NLL stream's. Without stream A
+    (`nll` "units" or "none") `nll` is the solo members packed with the units (`nll="units"`; no items with "none")
+    and `nll_shape` is None (no NLL-only step); `nll_per_batch` is then the NLL's normaliser, the solo instances and
+    the units' truth spectra a step (0 with "none")."""
 
     units: str = "rank"
     negatives: np.ndarray | None = None
@@ -502,35 +605,50 @@ def build_plan(cfg, g: Groups, ct: CostTables, lists: Lists | None = None,
         q_comb = None
         if plan.rank is not None:
             q_comb = int((np.diff(np.r_[0, plan.nll.ends[: cfg.boundary]]) + np.diff(np.r_[0, plan.rank.ends])).max())
-        plan = _with_lattice(_omni_shapes(plan, query, prior_inputs, drop, q_nll, q_comb, weighted=False), g, None,
-                             lattice)
+        plan = _with_lattice(_omni_shapes(_with_schedule(plan, cfg, g, ct), query, prior_inputs, drop, q_nll, q_comb,
+                                          weighted=False), g, None, lattice)
         return _with_negatives(plan, g, None)
     assert lists is not None, "group units need their lists"
-    base = ktrain.build_plan(replace(cfg, arm="mle"), g, ct)
-    nll, nll_shape = base.nll, base.nll_shape
     ucfg = unit_config(cfg)
+    one = cfg.nll != "stream"  # one stream: the units carry the NLL (and the solo members, `nll="units"`), or none
+    solos = cfg.nll == "units"
     # The unit shape is fitted over the epochs the stream uses (a unit's spectra are redrawn each epoch, so epoch
     # 0's largest unit need not bound a later one's): fitted on epoch 0, refitted with each epoch that overflows.
-    cache = {0: unit_epoch(g, lists, ct, ucfg, 0)}
+    cache = {0: epoch_items(g, lists, ct, ucfg, 0, solos)}
     fitted = [0]
+    length = {"epochs": cfg.unit_epochs} if cfg.unit_epochs else {"n_batches": cfg.boundary}
     while True:
-        u_caps = stream_caps(ct, [unit_parts(cache[e][0], lists) for e in fitted], cfg.rank_pairs, cfg.shape_quantile)
-        K = int(min(ucfg.members, max(cache[e][0].k.max() for e in fitted)))
+        u_caps = stream_caps(ct, [epoch_parts(cache[e], lists) for e in fitted], cfg.rank_pairs, cfg.shape_quantile)
+        K = int(min(ucfg.members, max(cache[e]["units"].k.max() for e in fitted)))
         u_shape = OmniShape.from_caps(caps_dict(u_caps), cfg.row_len, cfg.chunk_len, units=int(u_caps[-1]),
                                       cands=cfg.cands, members=K)
-        rows = max(unit_rows(cache[e][0], lists, ct, cfg.row_len) for e in fitted)
+        rows = max(unit_rows(cache[e]["units"], lists, ct, cfg.row_len) for e in fitted)
         if rows > u_shape.rows:  # chunks carry a row's padding each (`RaggedShape.from_caps`)
             u_shape = replace(u_shape, rows=rows, atoms=rows * cfg.row_len, chunks=u_shape.chunks + rows - u_shape.rows)
         try:
-            units, u_epochs, counts = pack_units(g, lists, ct, ucfg, u_shape.unit_limits(), u_shape.rows, cfg.row_len,
-                                                 cfg.boundary, cache)
+            units, solo, u_epochs, counts, epoch_steps = pack_units(
+                g, lists, ct, ucfg, u_shape.unit_limits(), u_shape.rows, cfg.row_len, cache=cache, solos=solos, **length)
             break
         except UnitOverflow as e:
             assert e.epoch not in fitted
             fitted.append(e.epoch)
-    # The limits the NLL stream was packed under: its shape before `ktrain.build_plan` cut its chunks to the most an
-    # NLL step lays out (the fragment limit, (chunks - rows) chunk_len, falls with that cut; rung 1's `lim_n` too).
-    lim_n = ktrain.KShape.from_caps(base.info["nll"]["caps"], cfg.row_len, cfg.chunk_len, cands=cfg.cands).limits()
+    if cfg.unit_epochs:  # the run's length from its units: phase A is their batches, phase B its share after them
+        cfg = replace(cfg, steps=run_steps(len(units.ends), cfg.phase_b))
+    if not one:  # stream A beside the units: rung 1's NLL stream, its own budget and shape
+        # Rung 1's NLL stream alone (its arm "mle"), at the run's steps (sized above: no unit epochs left to size).
+        base = ktrain.build_plan(replace(cfg, arm="mle", unit_epochs=0.0, read_epochs=0.0, cull_epochs=0.0), g, ct)
+        nll, nll_shape, info = base.nll, base.nll_shape, dict(base.info)
+        # The limits the NLL stream was packed under: its shape before `ktrain.build_plan` cut its chunks to the most
+        # an NLL step lays out (the fragment limit, (chunks - rows) chunk_len, falls with that cut; rung 1's `lim_n`).
+        lim_n = ktrain.KShape.from_caps(base.info["nll"]["caps"], cfg.row_len, cfg.chunk_len, cands=cfg.cands).limits()
+        epoch = base.steps_per_epoch
+    else:  # the units' own steps: the solo members packed with them (`nll="units"`), else nothing beside them
+        z = np.zeros(0, np.int64)
+        nll = solo if solo is not None else Stream(z, np.zeros(1, np.int64), z, np.zeros(cfg.steps, np.int64))
+        nll_shape, lim_n, epoch = None, np.zeros(len(u_shape.limits()), np.int64), 0
+        solo_counts = {k: counts.pop(k, 0) for k in ("solos", "solo_spectra")}
+        info = {"nll": {"source": cfg.nll, "members_a": solo_counts["solos"] // max(u_epochs, 1), "members_b": 0,
+                        "spectra_per_epoch": solo_counts["solo_spectra"] / max(u_epochs, 1), "digest": nll.digest()}}
     comb = OmniShape.from_caps(caps_dict(lim_n + u_shape.limits()), cfg.row_len, cfg.chunk_len, units=u_shape.units,
                                cands=cfg.cands, members=K)
     ar = np.arange(len(units), dtype=np.int64)
@@ -541,27 +659,57 @@ def build_plan(cfg, g: Groups, ct: CostTables, lists: Lists | None = None,
     bucket = np.searchsorted(caps, need[:, 1])
     rows = [int(need[bucket == b, 0].max()) for b in range(len(caps))]
     comb_shapes = tuple(replace(comb, rows=r, chunks=int(c), atoms=r * cfg.row_len) for c, r in zip(caps, rows, strict=True))
-    info = dict(base.info)
+    starts = np.r_[0, units.ends[:-1]]
     per_batch = np.diff(np.r_[0, units.ends])
-    terms = np.add.reduceat(units.k, np.r_[0, units.ends[:-1]]) if len(units.ends) else np.zeros(0)
-    terms = np.where(per_batch > 0, terms, 0)
+    batch_sum = lambda x: np.where(per_batch > 0, np.add.reduceat(x, np.minimum(starts, len(x) - 1)), 0)  # noqa: E731
+    terms = batch_sum(units.k)
+    # A member's truth cell holds its spectra once each: the units' truth spectra a step.
+    truths = batch_sum(np.add.reduceat(np.diff(units.spec_off), units.m_off[:-1]))
+    a_inst = np.diff(np.r_[0, nll.spec_off[nll.ends[: cfg.boundary]]])
+    if one:  # the NLL's normaliser: per step the solo items' instances and the truth spectra, averaged
+        info["nll"]["spectra_per_batch"] = {"solo": float(a_inst.mean()), "truth": float(truths.mean())}
     info["comb"] = {"chunks": caps.tolist(), "rows": rows, "steps": np.bincount(bucket, minlength=len(caps)).tolist(),
                     "chunks_needed": {"mean": float(need[:, 1].mean()), "max": int(need[:, 1].max())},
                     "chunks_padded_mean": float(caps[bucket].mean())}
-    info["units"] = {"config": asdict(ucfg), "epochs": u_epochs, "fitted_epochs": fitted, "units": len(units), "members_k": K,
-                     "k_mean": float(units.k.mean()), "units_per_batch": float(per_batch.mean()),
-                     "terms_per_batch": float(terms.mean()), "spectra_per_member": float(np.diff(units.spec_off).mean()),
-                     "cols_mean": float(units.n.mean()), "counts": counts, "caps": caps_dict(u_caps) | {"units": int(u_caps[-1])},
-                     "mined": lists.weighted, "digest": units.digest()}
-    info["seconds"] = time.monotonic() - t0
+    info["units"] = {"config": asdict(ucfg), "epochs": u_epochs, "epoch_steps": epoch_steps, "fitted_epochs": fitted,
+                     "units": len(units), "members_k": K, "k_mean": float(units.k.mean()),
+                     "units_per_batch": float(per_batch.mean()), "terms_per_batch": float(terms.mean()),
+                     "spectra_per_member": float(np.diff(units.spec_off).mean()),
+                     "truth_spectra_per_batch": float(truths.mean()), "cols_mean": float(units.n.mean()),
+                     "counts": counts, "caps": caps_dict(u_caps) | {"units": int(u_caps[-1])}, "mined": lists.weighted,
+                     "digest": units.digest()}
+    nll_per = float((a_inst + truths).mean()) if solos else 0.0 if one else base.nll_per_batch
     plan = OmniPlan(nll=nll, rank=units, nll_shape=nll_shape, comb_shapes=comb_shapes, comb_bucket=bucket,
-                    steps_per_epoch=base.steps_per_epoch, nll_per_batch=base.nll_per_batch,
-                    units_per_batch=float(terms.mean()), info=info, units="group")
+                    steps_per_epoch=epoch, nll_per_batch=nll_per, units_per_batch=float(terms.mean()), info=info,
+                    units="group")
+    plan = _with_schedule(plan, cfg, g, ct)
+    plan.info["seconds"] = time.monotonic() - t0
     q_nll = int(np.diff(np.r_[0, nll.ends]).max())
     q_comb = int((np.diff(np.r_[0, nll.ends[: cfg.boundary]]) + terms).max())
     plan = _with_lattice(_omni_shapes(plan, query, prior_inputs, drop, q_nll, q_comb, weighted=lists.weighted), g,
                          lists, lattice)
     return _with_negatives(plan, g, lists)
+
+
+def run_steps(combined: int, phase_b: float) -> int:
+    """The steps of a run whose phase A (`KConfig.boundary`) is `combined` steps: the fewest whose boundary is it."""
+    steps = combined
+    while round(steps * (1 - phase_b)) < combined:
+        steps += 1
+    assert round(steps * (1 - phase_b)) == combined, (combined, phase_b)
+    return steps
+
+
+def _with_schedule(plan: OmniPlan, cfg, g: Groups, ct: CostTables) -> OmniPlan:
+    """The plan with the schedule's epoch (`OmniPlan.steps_per_epoch`): the phase-A NLL epoch at `schedule_pairs`
+    (else `nll_pairs`) pairs a batch, `nll_epoch_steps`, unless that is the plan's own stream A's (already counted).
+    One stream (no stream A) has no NLL epoch of its own: its schedule is counted at that batch all the same, so it
+    is the two-stream run's of the same `nll_pairs` (omni-full2's 694 steps at 600k)."""
+    pairs = cfg.schedule_pairs or cfg.nll_pairs
+    if pairs != cfg.nll_pairs or not plan.steps_per_epoch:
+        plan.steps_per_epoch = nll_epoch_steps(cfg, g, ct, pairs)
+    plan.info["schedule"] = {"pairs": pairs, "steps_per_epoch": plan.steps_per_epoch}
+    return plan
 
 
 def _with_negatives(plan: OmniPlan, g: Groups, lists: Lists | None) -> OmniPlan:
@@ -593,7 +741,7 @@ def _omni_shapes(plan: OmniPlan, query: bool, prior_inputs: bool, drop: bool, q_
     conv = lambda sh, nq, units: OmniShape(**asdict(sh) | {  # noqa: E731
         "prior_inputs": prior_inputs, "queries": up(nq) if query else 0, "weighted": weighted and units, "drop": drop,
         "raw_peaks": drop})
-    plan.nll_shape = conv(plan.nll_shape, q_nll, False)
+    plan.nll_shape = None if plan.nll_shape is None else conv(plan.nll_shape, q_nll, False)
     plan.comb_shapes = tuple(conv(sh, q_comb, True) for sh in plan.comb_shapes)
     plan.info["shapes_omni"] = {"queries": bool(query), "prior_inputs": prior_inputs, "weighted": weighted, "drop": drop}
     return plan
