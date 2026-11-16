@@ -145,6 +145,7 @@ def write_pack(path, config: WriterConfig) -> WriterPack:
         np.save(path / f"{k}.npy", x)
     pl.DataFrame({"mol_id": [10, 11, 12, 13, 14], "key": list("abcde"), "formula": formulas,
                   "train": [True, True, True, False, False], "spellings": [1, 2, 1, 1, 1],
+                  "canonical": [True, True, False, True, True],
                   "e180": [True, False, False, True, False]}).write_parquet(path / "molecules.parquet")
     pl.DataFrame({"set": ["s1", "eval"], "qid": [0, 14], "mol_id": [13, 14], "pool": ["e180", "np"], "cls": ["", "C3"],
                   "spectra": [[6], [7, 8]], "mol": [3, 4]}).write_parquet(path / "queries.parquet")

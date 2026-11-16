@@ -8,7 +8,9 @@ the shortest that holds it.
 
 Training (`Batches`): a query is a training molecule (half of the draws from Enveda-180 molecules, half from the
 rest: the two populations the selection read weighs equally), 1..`spectra` of its training spectra (the count drawn
-from the evaluation queries' distribution), one of its spellings. The formula-only rows are prior structures of the
+from the evaluation queries' distribution), one of its spellings: the canonical one half the time (the prior rows'
+spelling and the one reads teacher-force, so a likelihood with spectra and one without differ by the spectra and not
+by the spelling), a random one otherwise. The formula-only rows are prior structures of the
 same bucket, drawn uniformly within it.
 
 Synthesised rows (`SynthStore`, built by `casmi.aligned.synth`): a prior structure with 1..C of its simulated
@@ -262,6 +264,7 @@ class Batches(torch.utils.data.IterableDataset):
         counts = counts / counts.sum()
         m_sp, sp_off, sp_tok = np.asarray(pack.m_sp), np.asarray(pack.sp_off), pack.sp_tok
         m_formula = np.asarray(pack.m_formula)
+        canonical = pack.molecules["canonical"].to_numpy()
         prior_off = np.asarray(pack.prior_off)
         prior_bucket = bucket_of(np.diff(prior_off), self.buckets)
         prior_rows = [np.flatnonzero(prior_bucket == b) for b in range(len(self.buckets))]
@@ -281,7 +284,7 @@ class Batches(torch.utils.data.IterableDataset):
             g = groups[int(rng.random() < 0.5)]
             j = g[rng.integers(len(g))]
             mol = mols[j]
-            spelling = rng.integers(m_sp[mol], m_sp[mol + 1])
+            spelling = m_sp[mol] if canonical[mol] and rng.random() < 0.5 else rng.integers(m_sp[mol], m_sp[mol + 1])
             tok = sp_tok[sp_off[spelling]:sp_off[spelling + 1]]
             b = int(bucket_of(np.array([len(tok)]), self.buckets)[0])
             own = rows[off[j]:off[j + 1]]
@@ -325,7 +328,7 @@ class Batches(torch.utils.data.IterableDataset):
 def query_batches(pack: WriterPack, config: WriterConfig, spectra: list[np.ndarray], mols: np.ndarray,
                   buckets: tuple[Bucket, ...] = BUCKETS) -> list[tuple[int, torch.Tensor, np.ndarray]]:
     """Read batches (bucket index, buffer, the queries' positions in the input) of queries given as pack spectrum
-    rows and a pack molecule each, the target a molecule's first spelling. A query's first `config.spectra` spectra
+    rows and a pack molecule each, the target a molecule's first spelling (its canonical one, where it has one). A query's first `config.spectra` spectra
     are read. Row i of a batch's formula-only half is its query half's row i without the spectra. Queries without a
     spectrum or a spelling inside the buckets are left out."""
     pad = pack.vocab.pad

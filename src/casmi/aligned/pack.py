@@ -9,8 +9,9 @@ Rows:
              subformulas under the molecule's own formula (`casmi.aligned.annotate`); its adduct, domain, charge,
              collision energies and precursor m/z.
   molecules  the corpus molecules those spectra belong to: formula counts, metric key, whether it trains, and
-             `SPELLINGS` random stereo-free SMILES as token ids (`casmi.denovo.tokens`, the de novo corpus's
-             vocabulary, BOS and EOS included). A query's molecule is spelled too (teacher-forced reads); only
+             its stereo-free SMILES as token ids (`casmi.denovo.tokens`, the de novo corpus's vocabulary, BOS and
+             EOS included): the canonical one first (the spelling of every prior row, so a structure reads the same
+             with and without spectra), then `SPELLINGS` random ones. A query's molecule is spelled too (teacher-forced reads); only
              `train` molecules reach a training batch. RDKit runs here, once per molecule, never in a loader.
   prior      `data/denovo/corpus`'s usable structures as token ids with BOS and EOS, formula counts and the
              natural-product flag. Left out: its `excluded` rows (query and recent equivalents) and every row
@@ -25,7 +26,7 @@ is usable (as a training row or a teacher-forced target) with at least one spell
 
 Files (OUT): spectra.parquet (row order: spec_id, mol, role bits, n_peaks), peak_off.npy, p_mz.npy (f32), p_w.npy
 (f32), p_n.npy (u8: subformulas that fit, capped), p_alt.npy (u8 (peaks, ALTS, 16)), p_err.npy (i16, 0.1 ppm),
-p_kind.npy (u8), s_*.npy per spectrum, adduct_deltas.npy ((adducts, 2) ion deltas by adduct id), molecules.parquet (row order: mol_id, key, formula, train, spellings, e180),
+p_kind.npy (u8), s_*.npy per spectrum, adduct_deltas.npy ((adducts, 2) ion deltas by adduct id), molecules.parquet (row order: mol_id, key, formula, train, spellings, canonical: its first spelling is the canonical one, e180),
 m_formula.npy (i16 (mols, 16)), sp_tok.npy (u8), sp_off.npy, m_sp.npy ((mols + 1,) spelling ranges), prior_tok.npy,
 prior_off.npy, prior_formula.npy, prior_np.npy, vocab.json (the token vocabulary), queries.parquet (set, qid, mol, pool, cls, spectra: pack rows),
 build.json (counts, annotation statistics, CPU and memory).
@@ -82,21 +83,24 @@ def top_peaks(mz: np.ndarray, inten: np.ndarray, off: np.ndarray, rows: np.ndarr
 
 
 def _spell(task: tuple[int, str]) -> tuple[int, list[np.ndarray], dict]:
-    """A molecule's distinct random spellings as token ids (BOS..EOS), those inside the vocabulary and MAX_LEN."""
+    """A molecule's distinct spellings as token ids (BOS..EOS), those inside the vocabulary and MAX_LEN: the
+    canonical one (`casmi.denovo.corpus`'s) first, then random ones; and whether the canonical one is among them."""
     from rdkit import Chem
 
-    from casmi.denovo.tokens import random_smiles
+    from casmi.denovo.tokens import random_smiles, stereo_free
 
     mol_id, smiles = task
     mol = Chem.MolFromSmiles(smiles)
     out: dict[bytes, np.ndarray] = {}
+    canonical = False
     if mol is not None:
         rng = np.random.default_rng([mol_id, 0xA119])
-        for _ in range(SPELLINGS):
-            ids = _VOCAB.encode(random_smiles(mol, rng))
+        for i in range(SPELLINGS + 1):
+            ids = _VOCAB.encode(Chem.MolToSmiles(stereo_free(mol)) if i == 0 else random_smiles(mol, rng))
             if ids is not None and len(ids) <= MAX_LEN:
-                out[ids.tobytes()] = ids.astype(np.uint8)
-    return mol_id, list(out.values()), usage.process()
+                out.setdefault(ids.tobytes(), ids.astype(np.uint8))
+                canonical |= i == 0
+    return mol_id, list(out.values()), canonical, usage.process()
 
 
 def _init_spell(tokens: tuple[str, ...]) -> None:
@@ -222,10 +226,13 @@ def build(out: Path, workers: int, sample: int) -> None:
         tokens = vocab().tokens
         (out / "vocab.json").write_text(json.dumps({"tokens": tokens}) + "\n")
         spelled: dict[int, list[np.ndarray]] = {}
+        has_canonical: set[int] = set()
         pool_usage = usage.Workers()
         with mp.get_context("forkserver").Pool(workers, _init_spell, (tokens,)) as pool:
-            for mol_id, ids, used in pool.imap_unordered(_spell, tasks, chunksize=256):
+            for mol_id, ids, canonical, used in pool.imap_unordered(_spell, tasks, chunksize=256):
                 spelled[mol_id] = ids
+                if canonical:
+                    has_canonical.add(mol_id)
                 pool_usage.add(used)
         counts = np.array([len(spelled.get(int(i), ())) for i in mol_ids])
         m_sp = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
@@ -235,6 +242,7 @@ def build(out: Path, workers: int, sample: int) -> None:
         np.save(out / "sp_off.npy", sp_off)
         np.save(out / "m_sp.npy", m_sp)
         st.select("mol_id", "key", "formula", train=pl.Series(train_mol), spellings=pl.Series(counts.astype(np.int32)),
+                  canonical=pl.col("mol_id").is_in(list(has_canonical)),
                   e180=pl.col("libs").list.contains("enveda-180")).write_parquet(out / "molecules.parquet")
         row_of = np.full(len(spectra), -1, np.int64)
         row_of[rows] = np.arange(len(rows))
@@ -250,7 +258,7 @@ def build(out: Path, workers: int, sample: int) -> None:
         report = {"spectra": len(rows), "peaks": P, "molecules": len(mol_ids),
                   "roles": {k: int(((role & b) > 0).sum()) for k, b in (("train", ROLE_TRAIN), ("s1", ROLE_S1), ("eval", ROLE_EVAL))},
                   "train_molecules": int(train_mol.sum()), "train_molecules_spelled": int((counts[train_mol] > 0).sum()),
-                  "query_molecules_spelled": int((counts[~train_mol] > 0).sum()),
+                  "query_molecules_spelled": int((counts[~train_mol] > 0).sum()), "molecules_with_canonical": len(has_canonical),
                   "spellings": int(counts.sum()), "queries_without_spectra": int((q["spectra"].list.len() == 0).sum()),
                   "peaks_by_fits": hist.tolist(), "annotated_weight_share": float(weight[1] / max(weight[0], 1e-9)),
                   "prior": prior, "sample": sample, "workers": workers, "peaks_kept": PEAKS, "alts": ALTS,
