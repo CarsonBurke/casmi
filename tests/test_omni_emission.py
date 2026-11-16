@@ -382,6 +382,7 @@ def test_omni_model_runs_the_kinetics_emission(packed, case):  # noqa: F811
     shape, v = dataclasses.replace(shape, raw_peaks=True), v | {"s_raw_peaks": v["s_peaks"].clone()}
     loss = OmniLoss(omni, shape, 16)._forward_tensor(v)
     assert torch.isfinite(loss["nll"]) and int(loss["edge_overflow"]) == 0 and int(loss["hit_overflow"]) == 0
+    assert loss["logit_cap"][0] > 0 and loss["gate_cap"][0] == int(batch["up_valid"].sum())  # the caps' monitors
     loss["nll"].backward()
     grads = {n: p.grad for n, p in omni.named_parameters()}
     assert grads["emission.acquisition.t0"] is not None and grads["emission.peak_noise.out.bias"] is not None
@@ -442,3 +443,28 @@ def test_compiled_graphed_emission_equals_the_cpu_reference(case):
     graph.replay()
     torch.cuda.synchronize()
     assert torch.equal(gt.grad, first)
+
+
+def test_the_emission_reports_how_deep_its_logits_and_gate_sit_in_their_caps(case):
+    """`EmissionOut.logit_cap` and `gate_cap` (`casmi.forward.model.cap_stats`): the valid item logits' and the
+    emission's own gate's counts and |x| sums near and over their caps, consistent with logit_absmax; row terms
+    scaled up push a growing share of the logits past the cap, and the count of valid logits does not move."""
+    from casmi.forward.model import CAP_NEAR, CAP_STATS, LOGIT_CAP, NOISE_GATE_BOUND
+
+    em, shape, v, batch, _ = case
+    stats = []
+    for scale in (1.0, 100.0, 1000.0):
+        with torch.no_grad():
+            out = run(em, shape, v, batch, terms_of(shape) * scale)
+        s = dict(zip(CAP_STATS, out.logit_cap.tolist(), strict=True))
+        assert out.logit_cap.dtype == torch.float64 and s["n"] > 0 and s["n"] == int(s["n"])
+        assert s["n"] >= s["near"] >= s["over"] >= 0
+        assert s["near_abs"] >= CAP_NEAR * LOGIT_CAP * s["near"] and s["over_abs"] >= LOGIT_CAP * s["over"]
+        assert s["over_abs"] <= float(out.logit_absmax) * s["over"] * (1 + 1e-6)
+        stats.append(s)
+        g = dict(zip(CAP_STATS, out.gate_cap.tolist(), strict=True))  # the emission's own gate (Q off)
+        assert g["n"] == int(batch["up_valid"].sum()) and g["near_abs"] >= CAP_NEAR * NOISE_GATE_BOUND * g["near"]
+    assert len({s["n"] for s in stats}) == 1
+    assert stats[0]["over"] < stats[1]["over"] < stats[2]["over"]
+    # With Q, the gate's depth is Q's (here none reported: echo's QueryOut carries no gate_cap).
+    assert run(em, shape, v, batch, terms_of(shape), echo(em, batch, shape)).gate_cap is None

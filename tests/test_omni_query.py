@@ -143,7 +143,11 @@ def test_shapes_and_initial_outputs():
     assert out.z.shape == (Q, 8) and out.dr.shape == (Su, R_DIM) and out.state.shape == (Pu, 16)
     assert all(getattr(out, f).shape == (Su,) for f in ("du1", "du2", "floor_shift", "log_rho"))
     assert out.gate.shape == (Pu,)
-    assert all(t.dtype == torch.float32 and torch.isfinite(t).all() for t in out)
+    outputs = out._asdict()
+    gate_cap = outputs.pop("gate_cap")  # a monitor (`cap_stats`): float64 sums, its count every valid peak's
+    assert all(t.dtype == torch.float32 and torch.isfinite(t).all() for t in outputs.values())
+    up_valid = Layout(v, shape, spectrum_index(v, shape)).up_valid
+    assert gate_cap.dtype == torch.float64 and gate_cap[0] == int(up_valid.sum()) > 0
     # Zero offsets, a uniform rho and the emission's initial gate: Q on starts from the acquisition model.
     for f in ("du1", "du2", "dr", "floor_shift"):
         assert (getattr(out, f) == 0).all(), f
@@ -421,6 +425,9 @@ def test_compiled_and_captured_equals_eager():
         with torch.autocast("cuda", dtype=torch.bfloat16):
             half = comp(v, shape, idx)
         for f, x, y in zip(ref2._fields, half, ref2, strict=True):
+            if f == "gate_cap":  # a monitor: float64 sums, whose counts may move with bf16's rounding near a threshold
+                assert x.dtype == torch.float64 and x[0] == y[0], f
+                continue
             assert x.dtype == torch.float32, f
             torch.testing.assert_close(x, y, atol=5e-2, rtol=5e-2, msg=f)
 

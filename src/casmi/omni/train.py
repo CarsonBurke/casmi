@@ -102,6 +102,7 @@ from casmi.e2s.ktrain import (
     stream_caps,
     truncate_jsonl,
 )
+from casmi.forward.model import CAP_STATS
 from casmi.omni import data as odata
 from casmi.omni.contracts import OmniShape, cell_sum
 from casmi.omni.model import EMISSIONS, MATCHINGS, OmniConfig, OmniLoss, OmniModel, OmniRead
@@ -499,10 +500,30 @@ def kinetics_adducts(cfg: OConfig, model_cfg) -> tuple[str, ...]:
 
 
 # raw_ce, raw_top1: C1's diagnostic, the candidate direction on raw scores (`OmniLoss`'s, out of the loss; rung 1's
-# list CE is raw already). logit_absmax last: a running max, not a sum.
+# list CE is raw already). The soft caps' depth (`CAPPED`: E's item logits, the per-peak gate; `cap_stats`' sums).
+# logit_absmax last: a running max, not a sum.
+CAPPED = ("logit", "gate")
+CAP_TOTALS = tuple(f"{m}_cap_{k}" for m in CAPPED for k in CAP_STATS)
 TOTALS = ("nll", "n_nll", "ce", "qce", "prior_ce", "units", "top1", "edge_overflow", "hit_overflow", "nonfinite",
           "grad_norm", "prior_grad_norm", "readout_grad_norm", "steps", "raw_ce", "raw_top1", "gauge", "gauge_spread",
-          "logit_absmax")
+          *CAP_TOTALS, "logit_absmax")
+
+
+def cap_record(tot: dict[str, float]) -> dict[str, float]:
+    """A log window's soft-cap depths from its totals (`CAP_TOTALS`): per capped quantity (`CAPPED`) the share of
+    its valid entries over CAP_NEAR of the cap ("near") and over the cap ("over"), and their mean |x| before the cap;
+    nothing for a quantity with no entries (not reported), a mean only where its share is not 0."""
+    rec = {}
+    for m in CAPPED:
+        n = tot[f"{m}_cap_n"]
+        if not n:
+            continue
+        for k in ("near", "over"):
+            c = tot[f"{m}_cap_{k}"]
+            rec[f"{m}_cap_{k}_share"] = c / n
+            if c:
+                rec[f"{m}_cap_{k}_mean"] = tot[f"{m}_cap_{k}_abs"] / c
+    return rec
 def step_losses(shape: OmniShape) -> frozenset[str]:
     """The losses a step of `shape` carries (`OmniLoss`): the NLL always, the matching with units, G's CE with edits."""
     return frozenset({"nll"} | ({"units"} if shape.units else set()) | ({"edit"} if shape.edits else set()))
@@ -571,11 +592,13 @@ class OmniStep(GraphedStep):
             bad = ~torch.isfinite(loss)
             for g in norms.values():
                 bad = bad | ~torch.isfinite(g)
-            self.totals += torch.stack([get("nll"), get("n_nll"), get("ce"), get("qce"), get("prior_ce"), get("units"),
-                                        get("top1"), get("edge_overflow"), get("hit_overflow"), bad.double(),
-                                        norm("core"), norm("prior"), aux,
-                                        torch.ones((), dtype=torch.float64, device=loss.device), get("raw_ce"),
-                                        get("raw_top1"), get("gauge"), get("gauge_spread"), zero.double()])
+            cap = lambda k: out[k] if k in out else zero.double().expand(len(CAP_STATS))  # noqa: E731
+            self.totals += torch.cat([
+                torch.stack([get("nll"), get("n_nll"), get("ce"), get("qce"), get("prior_ce"), get("units"), get("top1"),
+                             get("edge_overflow"), get("hit_overflow"), bad.double(), norm("core"), norm("prior"), aux,
+                             torch.ones((), dtype=torch.float64, device=loss.device), get("raw_ce"), get("raw_top1"),
+                             get("gauge"), get("gauge_spread")]),
+                *(cap(f"{m}_cap") for m in CAPPED), zero.double()[None]])
             self.totals[-1] = torch.maximum(self.totals[-1], out["logit_absmax"].double())
 
 
@@ -1029,7 +1052,8 @@ TRAIN_TAGS = ktrain.TRAIN_TAGS | {"qce": "train/qce", "readout_grad_norm": "trai
                                   "neg_bare_share": "train/neg_bare_share", "gauge": "train/gauge",
                                   "gauge_spread": "train/gauge_spread", "gauge_weight": "train/gauge_weight",
                                   "instances_per_s": "perf/instances_per_s", "nll_epochs": "perf/epochs",
-                                  "unit_epochs": "perf/unit_epochs"}
+                                  "unit_epochs": "perf/unit_epochs"} | {
+    f"{m}_cap_{k}_{s}": f"train/{m}_cap_{k}_{s}" for m in CAPPED for k in ("near", "over") for s in ("share", "mean")}
 
 
 def train_scalars(rec: dict) -> dict[str, float]:
@@ -1326,7 +1350,7 @@ class Run:
                        "loader_wait": wait / max(wall, 1e-9), "gpu_idle": max(wall - busy, 0.0) / max(wall, 1e-9),
                        "edge_overflow": tot["edge_overflow"], "hit_overflow": tot["hit_overflow"],
                        "instances_per_s": inst / max(wall, 1e-9), "nll_epochs": float(self.nll_epochs[step]),
-                       "first_window": step + 1 - start <= cfg.log_every}
+                       "first_window": step + 1 - start <= cfg.log_every} | cap_record(tot)
                 inst = 0
                 if with_rank:  # C1: ce and train_top1 are what training ranks (donor-centred under donor matching)
                     rec |= {"raw_ce": tot[raw[0]] / units, "raw_top1": tot[raw[1]] / units,
@@ -1787,15 +1811,17 @@ def cull(cfg: OConfig, c: dict, step: int, summ: dict, trace: dict) -> str | Non
     c["swap_over"] = c["swap_over"] + 1 if own > 0 and swap > own / 3 else 0
     last, two = c["trend"]["vs_last"], c["trend"]["vs_two_before"]
     k = cfg.cull_trend_se
-    rising = last is not None and last["sel"]["mean"] > k * last["sel"]["se"]
-    falling = last is not None and last["nll"]["mean"] < -k * last["nll"]["se"]
+    # An SE the reads cannot give (a population of fewer than two queries a half): no trend for the guards, which then
+    # fire as without one; the gain line then judges the gain alone.
+    rising = last is not None and math.isfinite(last["sel"]["se"]) and last["sel"]["mean"] > k * last["sel"]["se"]
+    falling = last is not None and math.isfinite(last["nll"]["se"]) and last["nll"]["mean"] < -k * last["nll"]["se"]
     if c["below"] >= 2 and not rising:
         return f"sel below the reference by over {cfg.cull_se} SE at two consecutive reads, not rising"
     if c["nll_over"] >= 2 and not falling:
         return "NLL excess over tol + 2 SE at two consecutive reads, not falling"
     if c["swap_over"] >= 2:
         return "swap share of the own-spectra gain over 1/3 at two consecutive reads"
-    if two is not None and two["sel"]["mean"] + k * two["sel"]["se"] < cfg.cull_gain:
+    if two is not None and two["sel"]["mean"] + k * np.nan_to_num(two["sel"]["se"]) < cfg.cull_gain:
         return f"sel gained under {cfg.cull_gain} by over {k} SE over two reads"
     return None
 

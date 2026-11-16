@@ -40,7 +40,14 @@ from casmi.e2s.ktrain import FusedPairHead
 from casmi.forward.data import I_H, I_O
 from casmi.forward.kinetics import Acquisition, SpectrumTerms, peak_features
 from casmi.forward.kinetics import Emission as KineticEmission
-from casmi.forward.model import NOISE_GATE_BOUND, NOISE_GATES, ConditionEncoder, ForwardConfig, PeakNoise
+from casmi.forward.model import (
+    NOISE_GATE_BOUND,
+    NOISE_GATES,
+    ConditionEncoder,
+    ForwardConfig,
+    PeakNoise,
+    cap_stats,
+)
 from casmi.kernels.gather import gather, segment_pool
 from casmi.omni.contracts import EdgeTable, EmissionOut, OmniShape, QueryOut, StructureOut, lattice_index
 
@@ -117,6 +124,10 @@ class Emission(nn.Module):
         """The emission's own bounded noise logits per distinct peak (upeaks,), Q's `gate` layout: `PeakNoise` once
         per distinct spectrum on device peak features and the acquisition, float32 (rung 2's
         `ForwardModel.spectrum_noise`). Nothing of any candidate enters."""
+        return self._peak_gate(batch)[0]
+
+    def _peak_gate(self, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor]:
+        """`peak_gate`, and the valid peaks' depth in the bound (`cap_stats`)."""
         x = batch
         with torch.autocast(x["up_mz"].device.type, enabled=False):
             feat = peak_features(x["up_mz"], x["up_w"], x["up_spec"], x["u_pmz"], x["u_peaks"])
@@ -124,7 +135,7 @@ class Emission(nn.Module):
                              x["u_pmz"].float())
             cond = torch.cat([cond, cond.new_zeros(1, cond.shape[1])])  # padding peaks' spectrum Su
             raw = self.peak_noise(feat, x["up_spec"], cond)
-            return NOISE_GATE_BOUND * torch.tanh(raw / NOISE_GATE_BOUND)
+            return NOISE_GATE_BOUND * torch.tanh(raw / NOISE_GATE_BOUND), cap_stats(raw, NOISE_GATE_BOUND, x["up_valid"])
 
     def spectrum_terms(self, batch: dict[str, torch.Tensor], v: dict[str, torch.Tensor],
                        q: QueryOut | None) -> SpectrumTerms:
@@ -154,9 +165,9 @@ class Emission(nn.Module):
         if gate_detach is not None:
             raise ValueError("gate_detach is fwd-v2's molecule gate's: the kinetics gate is per peak")
         if q is not None:
-            per_peak = q.gate.float()
+            per_peak, gate_cap = q.gate.float(), q.gate_cap
         elif self.peak_noise is not None:
-            per_peak = self.peak_gate(batch)
+            per_peak, gate_cap = self._peak_gate(batch)
         else:
             raise ValueError("no gate: Q is off and the emission was built without its own (`gate`)")
         gate = gather(per_peak[:, None], batch["peak_u"])[:, 0]  # each instance's peaks read their distinct peak's
@@ -176,7 +187,7 @@ class Emission(nn.Module):
             t = out["table"] | {"table_row": out["table"]["row"]}
             table = EdgeTable(**{k: t[k] for k in EdgeTable._fields})
         return EmissionOut(out["spec_ll"], out["noise_gate"], out["logit_absmax"], out["edges"], out["edge_overflow"],
-                           out["hit_overflow"], table)
+                           out["hit_overflow"], table, out["logit_cap"], gate_cap)
 
     def edge_rows(self, v: dict[str, torch.Tensor], shape: OmniShape):
         """`casmi.e2s.gpumatch.count_edges`' `rows` for a batch `v` of `shape`: the item rows this emission matches

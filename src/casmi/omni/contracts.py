@@ -345,7 +345,9 @@ class LatticeNorm(Protocol):
     with the unseen rows' summed exp(logit) per energy (where(finite, logaddexp), as `NormaliserRows.normalise`), and
     (S,) the log of the unseen rows' summed detected mass under the merged z: the likelihood's item normaliser's
     extra term (log_extra), -inf where an instance has no unseen row. Set by it: absmax, () float32, the unseen rows'
-    largest |logit| before the cap (joined to the emission's monitor); overflow, () int64, the instances dropped past
+    largest |logit| before the cap (joined to the emission's monitor); optionally cap, (len(CAP_STATS),) float64,
+    their depth in it (`casmi.forward.model.cap_stats`; joined to the emission's, which without it counts the item
+    rows' alone); overflow, () int64, the instances dropped past
     `OmniShape.lattice_box` or `lattice_combos` (`OmniLoss`'s unseen_overflow, which must read 0); unseen_max, (S,)
     float32, per instance its unseen rows' largest capped logit (-inf for none), the monitor that sets it against
     the selected rows' logsumexp (unseen mass a step's rows would not see)."""
@@ -394,7 +396,8 @@ class QueryOut(NamedTuple):
     spectrum's log-likelihood in every query sum (matching scores, the decision rule), never in the NLL training loss
     (where it would shrink trivially). Per distinct peak (upeaks,): gate, the bounded noise logit (|t| <=
     `casmi.forward.model.NOISE_GATE_BOUND`; E reads it through the batch's peak_u), and state (upeaks, d_q),
-    q_p, R's and G's peak input (None where neither runs)."""
+    q_p, R's and G's peak input (None where neither runs). gate_cap (len(CAP_STATS),) float64: how deep the valid
+    peaks' gate logits sit in the bound (`casmi.forward.model.cap_stats`), a monitor (None: not reported)."""
 
     z: torch.Tensor
     du1: torch.Tensor
@@ -404,6 +407,7 @@ class QueryOut(NamedTuple):
     log_rho: torch.Tensor
     gate: torch.Tensor
     state: torch.Tensor | None
+    gate_cap: torch.Tensor | None = None
 
 
 class EdgeTable(NamedTuple):
@@ -438,7 +442,9 @@ class EmissionOut(NamedTuple):
     (rung 1's "spec_ll"). gate (S,) float32: the instance's noise logit, rung 1's "noise_gate" (the molecule gate's
     per instance, or the peak-weighted mean of a per-peak gate). logit_absmax () float32: the largest item logit
     before its cap. edges, edge_overflow, hit_overflow () int64: the matching's counts (overflows must be 0). table:
-    the edges themselves where R runs, else None."""
+    the edges themselves where R runs, else None. Monitors (None: not reported), (len(CAP_STATS),) float64 each
+    (`casmi.forward.model.cap_stats`): logit_cap, how deep the valid item logits sit in their cap; gate_cap, the
+    per-peak gate logits in their bound (Q's or the emission's own)."""
 
     spec_ll: torch.Tensor
     gate: torch.Tensor
@@ -447,6 +453,8 @@ class EmissionOut(NamedTuple):
     edge_overflow: torch.Tensor
     hit_overflow: torch.Tensor
     table: EdgeTable | None = None
+    logit_cap: torch.Tensor | None = None
+    gate_cap: torch.Tensor | None = None
 
 
 class Scores(NamedTuple):

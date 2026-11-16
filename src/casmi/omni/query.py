@@ -63,7 +63,7 @@ from torch import nn
 
 from casmi.data.domains import DOMAINS
 from casmi.forward.fragset import BLOCK, _flex, run_block_mask
-from casmi.forward.model import NOISE_GATE_BOUND, PEAK_NOISE_INIT, ConditionEncoder, ForwardConfig
+from casmi.forward.model import NOISE_GATE_BOUND, PEAK_NOISE_INIT, ConditionEncoder, ForwardConfig, cap_stats
 from casmi.inverse.model import Fourier
 from casmi.kernels.gather import injective_gather
 from casmi.omni.contracts import DROP_BITS, PEAK_POWER, R_DIM, OmniShape, QueryOut
@@ -349,8 +349,10 @@ class Query(nn.Module):
         z = torch.where((cnt > 0)[:, None], self.z_out(mean / cnt.clamp(min=1)[:, None]), 0.0)
         so = self.spec_out(torch.cat([tok, z[qi]], -1)) + self.domain_out(dom)
         so = torch.where(sv[:, None], so, 0.0)
-        gate = NOISE_GATE_BOUND * torch.tanh(self.gate_out(pk).squeeze(-1) / NOISE_GATE_BOUND)
+        raw = self.gate_out(pk).squeeze(-1)
+        gate = NOISE_GATE_BOUND * torch.tanh(raw / NOISE_GATE_BOUND)
         return QueryOut(z=z, du1=so[:, 0], du2=so[:, 1], dr=so[:, 2 : 2 + R_DIM], floor_shift=so[:, 2 + R_DIM],
                         log_rho=torch.where(sv, F.logsigmoid(so[:, -1]), 0.0),
                         gate=torch.where(pv, gate, PEAK_NOISE_INIT),
-                        state=None if self.state_out is None else torch.where(pv[:, None], self.state_out(pk), 0.0))
+                        state=None if self.state_out is None else torch.where(pv[:, None], self.state_out(pk), 0.0),
+                        gate_cap=cap_stats(raw, NOISE_GATE_BOUND, pv))

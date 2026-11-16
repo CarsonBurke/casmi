@@ -53,6 +53,7 @@ from casmi.e2s.gpumatch import (
 )
 from casmi.forward.data import C13_SHIFT, I_H, I_O, ITEMS, MATCH_ABS, MATCH_PPM, N_PEAK_FEATURES
 from casmi.forward.isotopes import ISOTOPES, WEIGHT_SUMS, centroids, order_log_shares, pair_weights, weights
+from casmi.forward.model import LOGIT_CAP, cap_stats
 from casmi.kernels.gather import gather, segment_pool
 from casmi.kernels.match_lik import match_likelihood
 from casmi.spectra import MAX_CE_VALUES
@@ -393,6 +394,7 @@ class _RowKinetics(NamedTuple):
     lt1: torch.Tensor  # (n,) log transmissions of the precursor's +1, +2
     lt2: torch.Tensor
     absmax: torch.Tensor  # () the largest |logit| before the cap
+    cap: torch.Tensor  # (len(CAP_STATS),) float64 the valid logits' depth in the cap (`cap_stats`)
 
 
 # `Emission`'s per-instance acquisition terms ("inst", (instances, INST_WIDTH) float32): its distinct spectrum's
@@ -453,8 +455,10 @@ class NormaliserRows:
     def normalise(self, terms: torch.Tensor, inst: torch.Tensor, cls: torch.Tensor, z: torch.Tensor
                   ) -> tuple[torch.Tensor, torch.Tensor]:
         """The `norm` hook (`_row_logits`): the instances' own-row normaliser `z` with the rows' kinetic mass merged
-        in, and the rows' detected mass under the merged one; `absmax` their largest |logit| before the cap."""
+        in, and the rows' detected mass under the merged one; `absmax` their largest |logit| before the cap, `cap`
+        their valid logits' depth in it (`cap_stats`)."""
         kin, self.absmax = self.kinetic(terms, inst, cls)
+        self.cap = self._k.cap
         z = merge_normaliser(z, kin)
         return z, self.detected(terms, inst, cls, z)
 
@@ -490,15 +494,16 @@ class Emission(nn.Module):
         """`match_likelihood`'s outputs ("spec_ll" (instances,) the log-likelihoods) for row terms `terms`, `spec`,
         the bounded per-peak noise logits `gate` (the batch's peaks,) and the measurement model's (offset_ppm,
         log_sigma_ppm, log_sigma_abs); plus "noise_gate" (instances,), each instance's weight-averaged gate logit,
-        and "logit_absmax", the largest |logit| before the soft cap. With `table`, "table": the matching's (row,
+        "logit_absmax", the largest |logit| before the soft cap, and "logit_cap", how deep the valid logits sit in it
+        (`casmi.forward.model.cap_stats`). With `table`, "table": the matching's (row,
         peak) edges (`edge_table`). `norm`: the instances' normaliser-only rows (`NormaliserRows`, or a fused op of its
         `normalise`: `casmi.omni.contracts.LatticeNorm`); None: the batch's materialised ones (`normaliser_rows`), if any."""
-        rows, logits, extra, absmax = self.row_logits(terms, spec, b, norm)
+        rows, logits, extra, absmax, cap = self.row_logits(terms, spec, b, norm)
         out = match_likelihood(b | rows, logits, gate, *measure, edges=edges, hits=hits, per_peak=True,
                                edge_table=table, log_extra=extra)
         noise = segment_pool((b["peak_w"] * gate.detach())[:, None], b["peak_spec"], b["spec_valid"].shape[0])[:, 0]
         res = {k: out[k] for k in ("spec_ll", "explained", "noise_gate", "edges", "edge_overflow", "hit_overflow")}
-        res |= {"noise_gate": noise, "logit_absmax": absmax}
+        res |= {"noise_gate": noise, "logit_absmax": absmax, "logit_cap": cap}
         if table:
             res["table"] = self.edge_table(b, rows, logits, extra, gate, measure, out, terms.shape[0])
         return res
@@ -578,7 +583,8 @@ class Emission(nn.Module):
     def row_logits(self, terms: torch.Tensor, spec: SpectrumTerms, b: dict[str, torch.Tensor], norm=None):
         """The likelihood's rows (`isotope_rows`) and their logits (ISOTOPE_ORDERS x item rows, ITEMS) float32 in the
         rows' sorted order; per instance the log of its normaliser rows' weighted detected mass (instances,) float32
-        (-inf where none; None without normaliser rows: the class docstring); and the largest |logit| before the cap.
+        (-inf where none; None without normaliser rows: the class docstring); the largest |logit| before the cap; and
+        the valid logits' depth in it (`cap_stats`).
         Float32 under any autocast (the small tables are read through one-hot products, which autocast would round to
         bf16)."""
         with torch.autocast(terms.device.type, enabled=False):
@@ -598,18 +604,20 @@ class Emission(nn.Module):
         inst = gather(per_u, b["inst_spec"])  # (S, INST_WIDTH): per instance its spectrum's (INST_LAYOUT)
         item = self._kinetics(terms, inst, cls, b, b)
         total = segment_pool(torch.where(item.valid[..., None], torch.exp(item.capped), 0.0).sum(1), item.rs, S)
-        absmax = item.absmax
+        absmax, cap = item.absmax, item.cap
         z = torch.log(total.clamp(min=1e-30))  # (S, K)
         extra = None
         if norm is not None:  # one call: a fused op runs one backward pass over its rows for both outputs
             z, extra = norm.normalise(terms, inst, cls, z)
             absmax = torch.maximum(absmax, norm.absmax)
+            if getattr(norm, "cap", None) is not None:  # a fused op may not report it (`LatticeNorm`): items' alone
+                cap = cap + norm.cap
         log_q = self._detected(b, item, z)
         rows = self.rows(b)
         R = item.rs.shape[0]
         logits = _Permute.apply(log_q.permute(2, 0, 1).reshape(ISOTOPE_ORDERS * R, ITEMS), rows["iso_perm"],
                                 rows["iso_inv"])
-        return rows, logits.contiguous(), extra, absmax
+        return rows, logits.contiguous(), extra, absmax, cap
 
     def _kinetics(self, terms: torch.Tensor, inst: torch.Tensor, cls: torch.Tensor, b: dict[str, torch.Tensor],
                   r: dict[str, torch.Tensor]) -> _RowKinetics:
@@ -653,7 +661,8 @@ class Emission(nn.Module):
         slope = kappa - barrier + spline[:, 1] + pbs[:, None] * at_precursor
         raw = base[..., None] + slope[..., None] * u1r[:, None, :] - eta[..., None] * u2r[:, None, :]  # (n, ITEMS, K)
         absmax = raw.detach().abs().amax()
-        return _RowKinetics(rs, fidx, 30.0 * torch.tanh(raw / 30.0), valid, lpi, lf, ld, lt1, lt2, absmax)
+        return _RowKinetics(rs, fidx, LOGIT_CAP * torch.tanh(raw / LOGIT_CAP), valid, lpi, lf, ld, lt1, lt2, absmax,
+                            cap_stats(raw, LOGIT_CAP, valid[..., None]))
 
     def _detected(self, b: dict[str, torch.Tensor], k: _RowKinetics, z: torch.Tensor) -> torch.Tensor:
         """(n, ITEMS, ISOTOPE_ORDERS) log detected shares of rows `k` under the normaliser `z` (S, K): the energy

@@ -334,7 +334,8 @@ class OmniLoss(RaggedModel):
     """The training step's forward on an `OmniShape` batch (`KLoss`'s, generalised): sums of the NLL over the
     likelihood's instances, the matching CEs (`objective.list_ce` or `objective.matching`), rung 1's prior CE, G's
     edit CE; and the counts and diagnostics a step totals. Keys: nll, n_nll, ce, units, top1, prior_ce (rung 1's);
-    qce (donor matching); edit_ce, edit_pairs (G); logit_absmax and `MATCH_INFO`."""
+    qce (donor matching); edit_ce, edit_pairs (G); logit_absmax, logit_cap and gate_cap (where E reports them:
+    `EmissionOut`) and `MATCH_INFO`."""
 
     def __init__(self, net: OmniModel, shape: OmniShape, hits: int):
         super().__init__(net, shape, hits)
@@ -353,6 +354,7 @@ class OmniLoss(RaggedModel):
         spec_ll = e.spec_ll.float()
         res = {"logit_absmax": e.logit_absmax, "edges": e.edges, "edge_overflow": e.edge_overflow,
                "hit_overflow": e.hit_overflow}
+        res |= {k: t for k, t in (("logit_cap", e.logit_cap), ("gate_cap", e.gate_cap)) if t is not None}
         if out.edit is not None:
             res |= objective.edit_ce(out.edit, edits(v, sh))
         if not sh.units:

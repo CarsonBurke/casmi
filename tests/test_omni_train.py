@@ -92,6 +92,16 @@ def test_cull_lines_each_need_two_reads_and_wait_for_cull_after():
     c = json.loads(json.dumps(CULL_STATE))
     # +0.002 is under 0.003, but within 1 SE (0.0014) of it: not a stall the reads can tell from noise.
     assert [cull(cfg, c, s, summ(), gained(d)) for s, d in ((3, 0.0), (4, 0.0), (5, 0.004))] == [None] * 3
+    # A half of one query has no SE: the gain line judges the gain alone, the guards fire as without a trend.
+    one = lambda rr, nll: {"rr": np.asarray(rr, float), "nll": np.asarray(nll, float),  # noqa: E731
+                           "e180": np.array([1, 0, 0], bool), "nll_q": np.arange(3)}
+    c = json.loads(json.dumps(CULL_STATE))
+    got = [cull(cfg, c, s, summ(), one([0.5, 0.5, 0.6], [1.0] * 3)) for s in (3, 4, 5)]
+    assert np.isnan(c["trend"]["vs_two_before"]["sel"]["se"]) and got == [None, None, got[2]]
+    assert got[2] == "sel gained under 0.003 by over 1.0 SE over two reads"
+    c = json.loads(json.dumps(CULL_STATE))
+    rise = [cull(cfg, c, s, summ(vs=(-0.05, 0.01)), one([0.1 * s, 0.5, 0.6], [1.0] * 3)) for s in (3, 4)]
+    assert rise[1].startswith("sel below")  # rising by 0.05, but with no SE: not shown to be rising
     assert len(c["trail"]) == 2
 
 
@@ -806,3 +816,26 @@ def test_cull_on_the_recorded_ladder_runs(run):
     rebuilt = cull_trail(out, cfg, 2400, index, (idx, None), fast_q)
     for a, b in zip(rebuilt, c["trail"], strict=True):
         assert all(np.array_equal(a[k], b[k], equal_nan=True) for k in a)
+
+
+def test_cap_stats_and_their_log_record():
+    """`cap_stats` counts the valid entries near (|x| > CAP_NEAR cap) and over the cap, with their |x| sums; the
+    step totals them (`CAP_TOTALS`) and the log record (`cap_record`) turns a window's sums into shares and means,
+    leaving out what has no entries; every record key has its TensorBoard tag."""
+    from casmi.forward.model import CAP_STATS, cap_stats
+    from casmi.omni.train import CAP_TOTALS, TOTALS, TRAIN_TAGS, cap_record
+
+    raw = torch.tensor([[-35.0, 25.0, 1.0], [40.0, -24.5, 50.0]])
+    valid = torch.tensor([[True], [False]])  # the second row's entries are padding: never counted
+    got = cap_stats(raw, 30.0, valid)
+    assert got.dtype == torch.float64 and got.tolist() == [3.0, 2.0, 1.0, 60.0, 35.0]
+    assert cap_stats(raw, 30.0).tolist() == [6.0, 5.0, 3.0, 174.5, 125.0]
+    assert TOTALS[-1] == "logit_absmax" and set(CAP_TOTALS) <= set(TOTALS)
+    tot = dict(zip(CAP_TOTALS, [*(2 * got).tolist(), 0.0, 0.0, 0.0, 0.0, 0.0], strict=True))
+    rec = cap_record(tot)
+    assert rec == {"logit_cap_near_share": 2 / 3, "logit_cap_near_mean": 30.0, "logit_cap_over_share": 1 / 3,
+                   "logit_cap_over_mean": 35.0}  # no gate entries: no gate keys
+    tot["gate_cap_n"] = 4.0
+    assert cap_record(tot)["gate_cap_near_share"] == 0 and "gate_cap_near_mean" not in cap_record(tot)
+    assert set(cap_record(tot)) <= set(TRAIN_TAGS) and len(CAP_STATS) == 5
+    assert all(TRAIN_TAGS[k].count("/") == 1 for k in rec)  # `casmi.tb`'s flat section/name
