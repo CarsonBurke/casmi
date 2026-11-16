@@ -90,6 +90,13 @@ CSR caches hold `index/*.parquet` (smiles, row) plus `<column>.bin` and offsets.
 | `seeds` | 1.9G | 2,187,858 library spectra **V** | ms-entropy flash index (positive/negative) | `python -m casmi.e2s.seeds build` **I** | the serving cascade's generation stage (reach seeds; `seeds.analog_seeds`); e2s/serve and kaggle/e2s/build retired 2026-11-12 **I** | current |
 | `top_analogs` | 6M | 3 parts **V** | owner analog lists | no builder in the repo (`/var/tmp/e2s_top_scratch`) **I** | none in the repo | retired staged-judge pipeline (lead.md) **I** |
 
+## `data/aligned/` (the aligned writer; `casmi.aligned` package, worktree `.worktrees/aligned`)
+
+| Store | Size | Rows | Content | Builder | Consumers | Status |
+|---|---|---|---|---|---|---|
+| `wpack` | 7.3G | 1,873,102 spectra (1,863,357 training, 2,986 S1-query, 6,759 evaluation-query), 78,962,222 peaks, 266,527 molecules, 4,122,198 spellings, 8,378,423 prior rows **V** | per spectrum: its 64 heaviest peaks with weight and the 4 nearest ion subformulas under the molecule's formula (`casmi.aligned.annotate`: counts, error, ion kind, fits), adduct, CE, precursor; per molecule: formula counts, 16 random stereo-free spellings as token ids (`denovo` vocabulary), `train`, `e180`; prior rows: `data/denovo/corpus` usable rows as token ids (held-out metric keys checked by skeleton then key: 0 beyond `excluded`); `queries.parquet` (S1 and evaluation queries as pack rows); `build.json` | `python -m casmi.aligned.pack build` (job 20873: 0.17 CPU-h, 8 workers, 144 s, anon peak 5.6 GiB) **V** | `casmi.aligned.wdata` (training and read batches), `reach`, `novelty` | current; rebuild when the corpus, the splits or `data/denovo/corpus` change |
+| `novelty.parquet` | 0.1M | 3,632 queries (882 S1, 2,750 evaluation) **V** | per query truth: largest Morgan r2 Tanimoto to a usable prior row (`prior_nn`) and to a training molecule (`train_nn`) | `python -m casmi.aligned.novelty` (0.28 CPU-h, 134 s, 8 threads) **V** | reach by novelty band | current; rebuild with `wpack` |
+
 ## `data/decoys/` (training tables of the inverse model and E2S lists)
 
 | path | size | rows | contents | builder | consumers | status |

@@ -11041,3 +11041,17 @@ query-dependent part; weight decay bounds it.
 - Prediction: the per-candidate mean is under 10 % of R's variance over candidates, and the rank change is under .005
   MRR. If it is larger, R has a structure-only term the objective cannot see (C1), and inference should rank on the
   centred R.
+
+## 2026-11-16: aligned writer v0 (de novo head; queued, job 20886)
+
+Design, measurements, reads and predictions: `docs/history/aligned-design-2026-11-16.md` (red-teamed before any run;
+its per-cell table replaces an earlier aggregate reading that W1's lead is mostly prior). Code `src/casmi/aligned/`
+(commit 2b05f91, snapshot b8b4eb877367). Store `data/aligned/wpack` (job 20873; `docs/data.md`).
+- What runs: `casmi.aligned.wtrain`, 30k steps, ~53M parameters; query rows (1-7 spectra as annotated peak tokens)
+  and formula-only prior rows in one decoder pass; dev read every 1k steps on S1 (nats per structure with spectra,
+  with the formula alone, and their difference `evidence`).
+- Predicted cost: 45-75 GPU-min (analytic ~3e17 FLOP, ≈ 50 min at 100 TFLOP/s); limit 150 min.
+- Predictions (reach, kill line, conditioning, arms): the design's "Predictions" section.
+- Truth novelty (`data/aligned/novelty.parquet`): median nearest neighbour .70 e180, .82-.84 np/pub; ≥ .7 for .47-.52
+  e180, .83-.98 np/pub; < .5 for under .015 of any cell. Reach is read by band.
+- 11 evaluation truths have no spelling within the vocabulary and 162 tokens (6 pub C2, 5 pub C3): unreachable.
