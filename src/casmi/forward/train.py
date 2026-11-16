@@ -29,7 +29,6 @@ from pathlib import Path
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
-from torch.utils.tensorboard import SummaryWriter
 
 from casmi.autocull import AutoCullHook, MetricSpec
 from casmi.checkpoint import Checkpointer, save_atomic
@@ -53,6 +52,7 @@ from casmi.forward.reference import Neighbours
 from casmi.holdout import STRUCTURES, binding_changes, require_kept_from, split_binding
 from casmi.molstore import MolStore
 from casmi.spectra import LIB_INDEX, SpectrumStore
+from casmi.tb import SummaryWriter
 from casmi.training import (
     EMA,
     device_lrs,

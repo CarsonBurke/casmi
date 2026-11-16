@@ -168,10 +168,9 @@ def deployment_gates(posterior_metrics, pub_metrics, cost_record):
     return result
 
 def report(args):
-    from torch.utils.tensorboard import SummaryWriter
-
     from casmi.eval.report import NON_NP_SHARE, query_weights, truth_popularity
     from casmi.queries import read_queries
+    from casmi.tb import SummaryWriter
 
     manifest = json.loads(args.manifest.read_text())
     import casmi

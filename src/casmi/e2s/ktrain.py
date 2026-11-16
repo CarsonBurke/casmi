@@ -62,7 +62,6 @@ import torch
 from numba import njit
 from torch import nn
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
-from torch.utils.tensorboard import SummaryWriter
 
 from casmi.checkpoint import save_atomic
 from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, compiled, use_expandable_segments
@@ -86,6 +85,7 @@ from casmi.forward.model import INDEX_FIELDS, LOGIT_CAP, ForwardConfig, ForwardM
 from casmi.forward.train import hidden_matrices
 from casmi.kernels.match_lik import match_likelihood
 from casmi.kernels.pair_lse import pair_lse
+from casmi.tb import SummaryWriter
 from casmi.training import (
     EMA,
     Waited,
@@ -1448,9 +1448,10 @@ def same_index(index: dict[str, np.ndarray], path: Path, name: str) -> None:
         f"{name}'s read index ({path}) differs from this run's: its reads cannot be paired with this run's")
 
 
-# TensorBoard (<run>/tb). A read is of the averaged weights; its headline numbers go under the val/ names the
-# older trainers (`casmi.e2s.train`) use, so runs compare on one chart, and every numeric field of the read goes
-# under read/ by its path.
+# TensorBoard (<run>/tb, tags flattened by `casmi.tb.flat_tag`). A read is of the averaged weights; its headline
+# numbers go under the val/ names the older trainers (`casmi.e2s.train`) use, so runs compare on one chart, and every
+# other numeric field of the read goes under read/ by its path, less what READ_RESTATED names (the gates and
+# pre-registered comparisons `kread.summarise` copies out of s1: each is already there).
 READ_TAGS = {"sel/sel": "val/sel", "s1/all/own/rr/all": "val/rr", "s1/all/own/rr/e180": "val/rr_e180",
              "s1/all/own/rr/other": "val/rr_other", "s1/all/own/top1/all": "val/top1",
              "s1/all/swap/rr/all": "val/rr_swap", "s1/generated/own/rr/all": "val/rr_vs_generated",
@@ -1461,6 +1462,7 @@ TRAIN_TAGS = {"nll": "train/nll", "ce": "train/ce", "prior_ce": "train/prior_ce"
               "grad_cos": "train/grad_cos", "grad_nll": "train/grad_nll", "grad_ce": "train/grad_ce",
               "ms_per_step": "perf/ms_per_step", "loader_wait": "perf/loader_wait", "gpu_idle": "perf/gpu_idle",
               "edge_overflow": "perf/edge_overflow", "hit_overflow": "perf/hit_overflow"}
+READ_RESTATED = ("swap_gate", "pass", "vs_ref/dep_all", "vs_ref/dep_generated", "vs_base/dep_generated")
 
 
 def numeric_leaves(d: dict, prefix: str) -> dict[str, float]:
@@ -1483,7 +1485,9 @@ def train_scalars(rec: dict) -> dict[str, float]:
 def read_scalars(summ: dict) -> dict[str, float]:
     """A reads.jsonl record's TensorBoard scalars."""
     leaves = numeric_leaves({k: v for k, v in summ.items() if k != "step"}, "read")
-    return {tag: leaves[f"read/{path}"] for path, tag in READ_TAGS.items() if f"read/{path}" in leaves} | leaves
+    headline = {tag: leaves.pop(f"read/{path}") for path, tag in READ_TAGS.items() if f"read/{path}" in leaves}
+    restated = tuple(f"read/{path}/" for path in READ_RESTATED)
+    return headline | {tag: v for tag, v in leaves.items() if not f"{tag}/".startswith(restated)}
 
 
 class Board:
@@ -1493,15 +1497,15 @@ class Board:
 
     LOGS = (("log.jsonl", train_scalars), ("reads.jsonl", read_scalars))
 
-    def __init__(self, out: Path):
-        self.out, self.writer = out, None
+    def __init__(self, out: Path, tb: Path | None = None):
+        self.out, self.tb, self.writer = out, tb or out / "tb", None
         self.rebuild()
 
     def rebuild(self) -> None:
         if self.writer is not None:
             self.writer.close()
-        shutil.rmtree(self.out / "tb", ignore_errors=True)
-        self.writer = SummaryWriter(self.out / "tb")
+        shutil.rmtree(self.tb, ignore_errors=True)
+        self.writer = SummaryWriter(self.tb)
         self.offsets = dict.fromkeys((name for name, _ in self.LOGS), 0)
         self.sync()
 

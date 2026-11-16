@@ -17,13 +17,13 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import torch
-from torch.utils.tensorboard import SummaryWriter
 
 from casmi.denovo.evaluate import checked_manifest, load_generator, ordered_union, product_table
 from casmi.denovo.prepare_hash import digest
 from casmi.denovo.sample import GeneratorCondition, beam_search, sample
 from casmi.denovo.tokens import HEAVY
 from casmi.denovo.train import development_data
+from casmi.tb import SummaryWriter
 
 BUDGETS = (1, 32, 128)
 MODES = ('measured', 'clean')
