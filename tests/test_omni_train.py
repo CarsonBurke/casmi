@@ -41,33 +41,58 @@ def test_matching_weight_reports_the_guards_zero():
     assert matching_weight(OConfig(arm="mle"), [0, 0, 0]) is None
 
 
+def _trace(rr, nll):
+    """A `cull_trace` of four queries (two e180), each with one guard spectrum."""
+    return {"rr": np.asarray(rr, float), "nll": np.asarray(nll, float), "e180": np.array([1, 1, 0, 0], bool),
+            "nll_q": np.arange(4)}
+
+
 def test_cull_lines_each_need_two_reads_and_wait_for_cull_after():
     """Each autocull line (`train.cull`) fires on its second consecutive read from `cull_after` on, and not at all
-    with the cull off; the gain line compares sel with two reads before."""
+    with the cull off; the sel-below and NLL lines hold while the read moves back by over `cull_trend_se` SE of its
+    paired difference from the read before; the gain line pairs sel with two reads before, and fires when the gain is
+    under `cull_gain` by over `cull_trend_se` SE."""
     from casmi.omni.train import CULL_STATE, cull
 
-    def summ(sel, vs=(0.0, 0.01), excess=0.0, own=0.02, swap=0.0):
-        return {"sel": {"sel": sel}, "vs_ref": {"sel": {"mean": vs[0], "se": vs[1]}},
+    def summ(vs=(0.0, 0.01), excess=0.0, own=0.02, swap=0.0):
+        return {"sel": {"sel": 0.5, "lambda_halves": [0.0, 0.0]}, "vs_ref": {"sel": {"mean": vs[0], "se": vs[1]}},
                 "nll": {"guard": {"excess": excess, "tol": 0.01, "se": 0.001}},
                 "s1": {"all": {"own_vs_ref": {"rr": {"mean": own}}}}, "swap_gate": {"gain": swap}}
 
-    def verdicts(reads, **flags):
-        cfg, c = OConfig(**LADDER["omni-full"] | {"cull_after": 3} | flags), json.loads(json.dumps(CULL_STATE))
-        return [cull(cfg, c, step, summ(0.5 + 0.01 * step, **kw)) for step, kw in reads]
+    rising = lambda step: _trace(np.array([0.1, 0.3, 0.2, 0.4]) * step, [5.0 - step] * 4)  # noqa: E731
+    # Neither: sel gains 0.004 a read (SE 0.021: not rising, nor a stall), NLL moves 0 (SE > 0: not falling).
+    noisy = lambda step: _trace(0.5 + np.array([0.034, -0.026, 0.034, -0.026]) * step,  # noqa: E731
+                                1.0 + np.array([0.1, -0.1, 0.1, -0.1]) * step)
 
-    assert verdicts([(s, {}) for s in range(1, 7)]) == [None] * 6
+    def verdicts(reads, trace=noisy, **flags):
+        cfg, c = OConfig(**LADDER["omni-full"] | {"cull_after": 3} | flags), json.loads(json.dumps(CULL_STATE))
+        return [cull(cfg, c, step, summ(**kw), trace(step)) for step, kw in reads]
+
+    assert verdicts([(s, {}) for s in range(1, 7)], trace=rising) == [None] * 6
     low = {"vs": (-0.05, 0.01)}  # 5 SE below
     got = verdicts([(1, low), (2, low), (3, {}), (4, low), (5, low)])
     assert got[:4] == [None] * 4 and got[4].startswith("sel below")  # reads before cull_after do not count
+    assert verdicts([(3, low), (4, low), (5, low)], trace=rising) == [None] * 3  # below, but rising
     assert verdicts([(3, low), (4, low)], cull=False) == [None, None]
-    got = verdicts([(3, {"excess": 0.02}), (4, {"excess": 0.02})])
-    assert got == [None, "NLL excess over tol + 2 SE at two consecutive reads"]
+    over = {"excess": 0.02}
+    got = verdicts([(3, over), (4, over)])
+    assert got == [None, "NLL excess over tol + 2 SE at two consecutive reads, not falling"]
+    assert verdicts([(3, over), (4, over)], trace=rising) == [None, None]  # over, but falling
     assert verdicts([(3, {"excess": 0.011}), (4, {"excess": 0.011})]) == [None, None]  # within tol + 2 SE
-    got = verdicts([(3, {"swap": 0.01}), (4, {"swap": 0.01}), (5, {"own": -0.01, "swap": 1.0})])
+    got = verdicts([(3, {"swap": 0.01}), (4, {"swap": 0.01}), (5, {"own": -0.01, "swap": 1.0})], trace=rising)
     assert got == [None, "swap share of the own-spectra gain over 1/3 at two consecutive reads", None]
+
+    # The gain line: sel's paired gain since two reads before, under cull_gain by over 1 SE. Two of the four queries
+    # move by d, one in each half: a gain of d / 2 with an SE of |d| / (2 sqrt 2).
     cfg, c = OConfig(**LADDER["omni-full"] | {"cull_after": 3}), json.loads(json.dumps(CULL_STATE))
-    got = [cull(cfg, c, s, summ(x)) for s, x in ((3, 0.5), (4, 0.505), (5, 0.502))]
-    assert got[:2] == [None, None] and got[2] == "sel gained under 0.003 over two reads"
+    gained = lambda d: _trace([0.5 + d, 0.5, 0.5 + d, 0.5], [1.0] * 4)  # noqa: E731
+    got = [cull(cfg, c, s, summ(), gained(d)) for s, d in ((3, 0.0), (4, 0.0), (5, -0.005))]
+    assert got[:2] == [None, None] and got[2] == "sel gained under 0.003 by over 1.0 SE over two reads"
+    assert c["trend"]["vs_two_before"]["sel"] == pytest.approx({"mean": -0.0025, "se": 0.005 / 8**0.5})
+    c = json.loads(json.dumps(CULL_STATE))
+    # +0.002 is under 0.003, but within 1 SE (0.0014) of it: not a stall the reads can tell from noise.
+    assert [cull(cfg, c, s, summ(), gained(d)) for s, d in ((3, 0.0), (4, 0.0), (5, 0.004))] == [None] * 3
+    assert len(c["trail"]) == 2
 
 
 def test_bench_steady_is_weighted_by_wall_time():
@@ -745,3 +770,39 @@ def test_the_kinetics_arms_network_is_rung_2s_kin_field_for_field():
         ref = {k.removeprefix(f"f.{name}."): t.shape for k, t in state.items()
                if k.startswith(f"f.{name}.") and not k.startswith("f.cond.lib.")}
         assert {k: t.shape for k, t in getattr(gate, name).state_dict().items()} == ref, name
+
+
+RECORDED = {"omni-full2": None,  # job 20811: NLL excess .198, .105, .064 (falling), sel still rising: no cull at 2400
+            # job 20799, culled at 2400 by the sel-below line while its sel rose (+.0207 +- .0112 paired since 1600)
+            # and its NLL fell (-.0495 +- .0074): recovering from the warm start's LR shock, not done
+            "omni-full-control": None,
+            # job 20812: NLL excess flat (.219, .220, .218; -.0022 +- .0088 since 1600) while sel fell: culled
+            "omni-full-control2": "NLL excess over tol + 2 SE at two consecutive reads, not falling"}
+
+
+@pytest.mark.parametrize("run", sorted(RECORDED))
+def test_cull_on_the_recorded_ladder_runs(run):
+    """The autocull (`train.cull`) replayed on recorded runs' controlled fast reads (their reads/<step>.npz and
+    reads.jsonl records): its verdict at 2400, the step each run stopped at under the cull without trends; and
+    `cull_trail` rebuilds the trail the replay kept."""
+    from casmi.omni.train import CULL_STATE, RUNS, cull, cull_trace, cull_trail, s1_subset
+
+    out = RUNS / run
+    if not (out / "reads" / "2400.npz").exists():
+        pytest.skip(f"no recorded run {out}")
+    cfg = OConfig(**LADDER[run])
+    index = dict(np.load(out / "index.npz"))
+    recs = {(r["step"], r["read"]): r for r in map(json.loads, (out / "reads.jsonl").read_text().splitlines())}
+    raws = {s: dict(np.load(out / "reads" / f"{s}.npz")) for s in (800, 1600, 2400)}
+    # The fast reads' queries: those the fast read scored (`Reader.fast_queries`'s draw).
+    fast_q = np.bincount(index["s1_q"], weights=np.isfinite(raws[800]["s1_u"][:, 0]), minlength=len(index["s1_e180"])) > 0
+    assert fast_q.sum() == recs[(800, "fast")]["queries"]
+    idx = s1_subset(index, raws[800], fast_q)[0]
+    c, got = json.loads(json.dumps(CULL_STATE)), {}
+    for s, raw in raws.items():
+        sub = s1_subset(index, raw, fast_q)[1]
+        got[s] = cull(cfg, c, s, recs[(s, "fast")], cull_trace(idx, sub, recs[(s, "fast")]))
+    assert got == {800: None, 1600: None, 2400: RECORDED[run]}, c["trend"]
+    rebuilt = cull_trail(out, cfg, 2400, index, (idx, None), fast_q)
+    for a, b in zip(rebuilt, c["trail"], strict=True):
+        assert all(np.array_equal(a[k], b[k], equal_nan=True) for k in a)

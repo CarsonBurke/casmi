@@ -246,13 +246,16 @@ class OConfig(KConfig):
     # Fast reads (query layout): the share of S1's queries (stratified by e180, a fixed draw) every read but the
     # last reads; the last reads everything (S1, S2, memo, probes, fp32). 0: rung 1's schedule.
     fast_reads: float = 0.0
-    # The autocull (from read step `cull_after` on): stop when two consecutive reads are paired below the reference
-    # by more than `cull_se` SE, or when sel gained less than `cull_gain` over the last two reads; a culled run
-    # takes the full read where it stops.
+    # The autocull (from read step `cull_after` on; `cull`): stop when the trajectory is clear. A line over two
+    # consecutive reads (sel paired below the reference by more than `cull_se` SE, the NLL guard's excess over its
+    # tol + 2 SE) fires only while the read is not moving back by more than `cull_trend_se` SE of its paired
+    # difference from the read before; sel's gain over the last two reads fires when under `cull_gain` by more than
+    # `cull_trend_se` SE. A culled run takes the full read where it stops.
     cull: bool = False
     cull_after: int = 3000
     cull_se: float = 2.0
     cull_gain: float = 0.003
+    cull_trend_se: float = 1.0
 
     def __post_init__(self):
         super().__post_init__()
@@ -703,82 +706,14 @@ class QueryBatches(torch.utils.data.IterableDataset):
                 yield b, k, mols, self.collates[k](self.rs, b)["buf"]
 
 
-class QueryReader(Reader):
-    """Rung 1's reads (S1's own and donor reads, S2, memorisation, probes, the fp32 agreement; the same raw read,
-    `casmi.e2s.kread`, so `summarise` reads it unchanged) in the per-query layout (`contracts`, "Reads.";
-    `data.QueryReadSet`): a query is one S1 read (query q under read r: its own spectra, or donor r's), one S2 or
-    memorisation member; its candidates are its cells. Per cell the score is s = sum_x rho_x ll(x) + R (`QueryRead`;
-    rung 1's plain sum with Q and R off), and the NLL guard's spectra read their plain log-likelihood. Sets: "s1"
-    (every S1 read, bf16), "s1_own" (read 0 alone, fp32), "kg" (S2 and memo), and with `fast_reads` "s1_fast" (a
-    fixed, e180-stratified share of S1's queries, every read of each: `fast_queries`)."""
+class QueryLayout:
+    """The per-query read machinery over named read sets (`qsets`: `data.QueryReadSet`s, each with its cost tables in
+    `cts`), for a subclass that sets them and `cfg`, `hits`, `device` and `raw_peaks`: one unit shape fitted over
+    every set (`_fit`), `read_shapes` read graphs bucketed by fragment chunks, bf16 and, for the sets in
+    `fp32_sets`, fp32 (`graphs`), and a set's pass (`_run_q`). `QueryReader` holds rung 1's read sets;
+    `casmi.omni.evaluate.TableReader` a candidate table's."""
 
-    def __init__(self, cfg: OConfig, g: Groups, hits: int, device, raw_peaks: np.ndarray | None = None):
-        super().__init__(cfg, g, hits, device, with_counts=False, edges=cfg.read_edges())
-        # Read shapes carry raw peak counts for the kinetics emission (its cut flag) and for Q (`OmniShape.raw_peaks`).
-        self.raw_peaks = raw_peaks if cfg.emission == "kinetics" or cfg.query else None
-        R, C = self.n_reads, cfg.cands
-        t, lists = self.terms, self.lists
-        cell, read = t["cell"].to_numpy(), t["read"].to_numpy()
-        self.cell_q = lists["q"].to_numpy().astype(np.int64)
-        self.is_true = lists["is_true"].to_numpy()
-        s1 = odata.QueryCells.of_terms(cell * R + read, self.cell_q[cell] * R + read, t["row"].to_numpy(),
-                                       t["spectrum"].to_numpy())
-        # The NLL guard's spectra (`Reader.__call__`'s "nll"): the truths' own (cell, spectrum), in term order.
-        own_true = (read == 0) & self.is_true[cell]
-        self.nll_keys = ktrain.keys_of(cell[own_true], t["spectrum"].to_numpy()[own_true])
-        assert (np.diff(self.nll_keys) > 0).all(), "the guard's spectra are not in (cell, spectrum) order"
-        self.fast_q = self.fast_queries(cfg.fast_reads) if cfg.fast_reads else None
-        n2 = int(self.s2_terms["cell"].max()) + 1 if len(self.s2_terms) else 0  # memo's ids follow every S2 id
-        n2m = len(self.s2_m)
-        s2t, mt = self.s2_terms, self.memo_terms
-        kg = odata.QueryCells.of_terms(np.r_[s2t["cell"].to_numpy(), n2 + mt["cell"].to_numpy()],
-                                       np.r_[s2t["m"].to_numpy(), n2m + mt["m"].to_numpy()],
-                                       np.r_[s2t["row"].to_numpy(), mt["row"].to_numpy()],
-                                       np.r_[s2t["spectrum"].to_numpy(), mt["spectrum"].to_numpy()])
-        self.n_s2 = n2
-        groups, sel = Path(cfg.groups), Path(cfg.sel)
-        kg_edges, s1_edges = cfg.read_edges() or (groups / "edges.npz", sel / "edges.npz")
-        s1_rs, kg_rs = self.sets["s1"], self.sets["kg"]
-        cts = {"s1": CostTables(s1_rs.store, s1_rs.spectra, s1_edges), "kg": CostTables(kg_rs.store, kg_rs.spectra, kg_edges)}
-        cells = {"s1": s1, "s1_own": s1.take(s1.cell % R == 0), "kg": kg}
-        if self.fast_q is not None:
-            cells["s1_fast"] = s1.take(self.fast_q[s1.query // R])
-        # The test-conformed np read (`conformed_terms`): its own set, a query's spectra being fewer.
-        conf = self.conformed_terms(cell, read, t["spectrum"].to_numpy(), t["row"].to_numpy(), s1_rs.spectra)
-        if len(conf[0]):  # S1 has non-e180 queries
-            cells["s1_conf"] = odata.QueryCells.of_terms(*conf)
-        self.qsets, self.cts = {}, {}
-        for name, qc in cells.items():
-            src = "kg" if name == "kg" else "s1"
-            rs = self.sets[src]
-            self.qsets[name] = odata.QueryReadSet(name, rs.store, rs.spectra, qc, C)
-            self.cts[name] = cts[src]
-        self._fit(cfg)
-
-    def conformed_terms(self, cell, read, spectrum, row, spectra: PackedSpectra) -> tuple[np.ndarray, ...]:
-        """The test-conformed np read's terms (cell, query, row, spectrum; the leakage audit's finding 2): S1's
-        non-e180 queries under their own spectra, each query's spectra those of one or three collision energies
-        (the test's acquisitions) where it has any, else all. Its m/z need no rounding: S1's peaks are on the
-        test's 1e-4 grid already. Cells and queries keep their S1 ids (read 0)."""
-        R = self.n_reads
-        e180 = self.queries["e180"].to_numpy().astype(bool)
-        n_ce = np.isfinite(np.asarray(spectra.ce)).sum(1)
-        q = self.cell_q[cell]
-        own = (read == 0) & ~e180[q]
-        c, qq, sp, rw = cell[own], q[own], spectrum[own], row[own]
-        test_like = np.isin(n_ce[sp], (1, 3))
-        has = np.bincount(qq, weights=test_like, minlength=len(e180)) > 0
-        keep = test_like | ~has[qq]
-        return c[keep] * R, qq[keep] * R, rw[keep], sp[keep]
-
-    def fast_queries(self, share: float) -> np.ndarray:
-        """Per S1 query whether the fast reads read it: `share` of the e180 queries and of the rest, a fixed draw."""
-        e180 = self.queries["e180"].to_numpy().astype(bool)
-        keep = np.zeros(len(e180), bool)
-        rng = np.random.default_rng(0)
-        for part in (np.flatnonzero(e180), np.flatnonzero(~e180)):
-            keep[rng.permutation(part)[: max(1, round(share * len(part)))]] = True
-        return keep
+    fp32_sets: tuple[str, ...] = ()
 
     def _fit(self, cfg: OConfig) -> None:
         """One unit shape over every set (`ktrain.stream_caps` at `eval_pairs`; the token rows any one unit needs),
@@ -830,12 +765,11 @@ class QueryReader(Reader):
             rs.buckets = np.searchsorted(chunks, need[n][:, 1])
         self.layout = {"chunks": chunks.tolist(), "rows": [sh.rows for sh in self.shapes], "units": units,
                        "batches": {n: len(rs.ends) for n, rs in self.qsets.items()},
-                       "chunks_needed_mean": float(every[:, 1].mean()), "chunks_padded_mean": float(chunks[bucket].mean()),
-                       "fast_queries": int(self.fast_q.sum()) if self.fast_q is not None else 0}
+                       "chunks_needed_mean": float(every[:, 1].mean()), "chunks_padded_mean": float(chunks[bucket].mean())}
 
     def graphs(self, net: OmniModel, pool) -> None:
-        """Per read shape a bf16 read graph, and an fp32 one for the shapes S1's own batches take."""
-        fp32 = set(self.qsets["s1_own"].buckets.tolist())
+        """Per read shape a bf16 read graph, and an fp32 one for the shapes the batches of `fp32_sets` take."""
+        fp32 = {int(b) for n in self.fp32_sets for b in self.qsets[n].buckets}
         self.bf16, self.fp32 = [], []
         for b, shape in enumerate(self.shapes):
             batch = StaticBatch(shape, self.device)
@@ -845,10 +779,10 @@ class QueryReader(Reader):
                          for n, rs in self.qsets.items()}
 
     def warm_inputs(self) -> list[tuple[GraphedForward, torch.Tensor]]:
-        """Per read graph (`graphs`) a batch of its shape (`Run.prewarm`): the first of S1's own set for the fp32
+        """Per read graph (`graphs`) a batch of its shape (`Run.prewarm`): the first of `fp32_sets`' for the fp32
         graphs, of any set for the bf16 ones; a shape no batch takes is never called."""
         out = []
-        for fwds, names in ((self.bf16, list(self.qsets)), (self.fp32, ["s1_own"])):
+        for fwds, names in ((self.bf16, list(self.qsets)), (self.fp32, list(self.fp32_sets))):
             for k, g in enumerate(fwds):
                 for name in names:
                     rs = self.qsets[name]
@@ -900,6 +834,87 @@ class QueryReader(Reader):
         prior = dict(zip(np.concatenate(mol_ids).tolist(), torch.cat(priors).cpu().tolist(), strict=True)) if priors else {}
         glob = dict(zip(np.concatenate(want_ids).tolist(), torch.cat(globs).cpu().numpy(), strict=True)) if globs else {}
         return {"ll": ll, "gate": gate, "score": score, "prior": prior, "glob": glob, "over": int(over)}
+
+
+class QueryReader(QueryLayout, Reader):
+    """Rung 1's reads (S1's own and donor reads, S2, memorisation, probes, the fp32 agreement; the same raw read,
+    `casmi.e2s.kread`, so `summarise` reads it unchanged) in the per-query layout (`contracts`, "Reads.";
+    `data.QueryReadSet`): a query is one S1 read (query q under read r: its own spectra, or donor r's), one S2 or
+    memorisation member; its candidates are its cells. Per cell the score is s = sum_x rho_x ll(x) + R (`QueryRead`;
+    rung 1's plain sum with Q and R off), and the NLL guard's spectra read their plain log-likelihood. Sets: "s1"
+    (every S1 read, bf16), "s1_own" (read 0 alone, fp32), "kg" (S2 and memo), and with `fast_reads` "s1_fast" (a
+    fixed, e180-stratified share of S1's queries, every read of each: `fast_queries`)."""
+
+    fp32_sets = ("s1_own",)
+
+    def __init__(self, cfg: OConfig, g: Groups, hits: int, device, raw_peaks: np.ndarray | None = None):
+        super().__init__(cfg, g, hits, device, with_counts=False, edges=cfg.read_edges())
+        # Read shapes carry raw peak counts for the kinetics emission (its cut flag) and for Q (`OmniShape.raw_peaks`).
+        self.raw_peaks = raw_peaks if cfg.emission == "kinetics" or cfg.query else None
+        R, C = self.n_reads, cfg.cands
+        t, lists = self.terms, self.lists
+        cell, read = t["cell"].to_numpy(), t["read"].to_numpy()
+        self.cell_q = lists["q"].to_numpy().astype(np.int64)
+        self.is_true = lists["is_true"].to_numpy()
+        s1 = odata.QueryCells.of_terms(cell * R + read, self.cell_q[cell] * R + read, t["row"].to_numpy(),
+                                       t["spectrum"].to_numpy())
+        # The NLL guard's spectra (`Reader.__call__`'s "nll"): the truths' own (cell, spectrum), in term order.
+        own_true = (read == 0) & self.is_true[cell]
+        self.nll_keys = ktrain.keys_of(cell[own_true], t["spectrum"].to_numpy()[own_true])
+        assert (np.diff(self.nll_keys) > 0).all(), "the guard's spectra are not in (cell, spectrum) order"
+        self.fast_q = self.fast_queries(cfg.fast_reads) if cfg.fast_reads else None
+        n2 = int(self.s2_terms["cell"].max()) + 1 if len(self.s2_terms) else 0  # memo's ids follow every S2 id
+        n2m = len(self.s2_m)
+        s2t, mt = self.s2_terms, self.memo_terms
+        kg = odata.QueryCells.of_terms(np.r_[s2t["cell"].to_numpy(), n2 + mt["cell"].to_numpy()],
+                                       np.r_[s2t["m"].to_numpy(), n2m + mt["m"].to_numpy()],
+                                       np.r_[s2t["row"].to_numpy(), mt["row"].to_numpy()],
+                                       np.r_[s2t["spectrum"].to_numpy(), mt["spectrum"].to_numpy()])
+        self.n_s2 = n2
+        groups, sel = Path(cfg.groups), Path(cfg.sel)
+        kg_edges, s1_edges = cfg.read_edges() or (groups / "edges.npz", sel / "edges.npz")
+        s1_rs, kg_rs = self.sets["s1"], self.sets["kg"]
+        cts = {"s1": CostTables(s1_rs.store, s1_rs.spectra, s1_edges), "kg": CostTables(kg_rs.store, kg_rs.spectra, kg_edges)}
+        cells = {"s1": s1, "s1_own": s1.take(s1.cell % R == 0), "kg": kg}
+        if self.fast_q is not None:
+            cells["s1_fast"] = s1.take(self.fast_q[s1.query // R])
+        # The test-conformed np read (`conformed_terms`): its own set, a query's spectra being fewer.
+        conf = self.conformed_terms(cell, read, t["spectrum"].to_numpy(), t["row"].to_numpy(), s1_rs.spectra)
+        if len(conf[0]):  # S1 has non-e180 queries
+            cells["s1_conf"] = odata.QueryCells.of_terms(*conf)
+        self.qsets, self.cts = {}, {}
+        for name, qc in cells.items():
+            src = "kg" if name == "kg" else "s1"
+            rs = self.sets[src]
+            self.qsets[name] = odata.QueryReadSet(name, rs.store, rs.spectra, qc, C)
+            self.cts[name] = cts[src]
+        self._fit(cfg)
+        self.layout["fast_queries"] = int(self.fast_q.sum()) if self.fast_q is not None else 0
+
+    def conformed_terms(self, cell, read, spectrum, row, spectra: PackedSpectra) -> tuple[np.ndarray, ...]:
+        """The test-conformed np read's terms (cell, query, row, spectrum; the leakage audit's finding 2): S1's
+        non-e180 queries under their own spectra, each query's spectra those of one or three collision energies
+        (the test's acquisitions) where it has any, else all. Its m/z need no rounding: S1's peaks are on the
+        test's 1e-4 grid already. Cells and queries keep their S1 ids (read 0)."""
+        R = self.n_reads
+        e180 = self.queries["e180"].to_numpy().astype(bool)
+        n_ce = np.isfinite(np.asarray(spectra.ce)).sum(1)
+        q = self.cell_q[cell]
+        own = (read == 0) & ~e180[q]
+        c, qq, sp, rw = cell[own], q[own], spectrum[own], row[own]
+        test_like = np.isin(n_ce[sp], (1, 3))
+        has = np.bincount(qq, weights=test_like, minlength=len(e180)) > 0
+        keep = test_like | ~has[qq]
+        return c[keep] * R, qq[keep] * R, rw[keep], sp[keep]
+
+    def fast_queries(self, share: float) -> np.ndarray:
+        """Per S1 query whether the fast reads read it: `share` of the e180 queries and of the rest, a fixed draw."""
+        e180 = self.queries["e180"].to_numpy().astype(bool)
+        keep = np.zeros(len(e180), bool)
+        rng = np.random.default_rng(0)
+        for part in (np.flatnonzero(e180), np.flatnonzero(~e180)):
+            keep[rng.permutation(part)[: max(1, round(share * len(part)))]] = True
+        return keep
 
     def _s1(self, name: str, fwds: list) -> tuple[dict, dict]:
         """S1's raw fields from set `name` (NaN where the set does not read; the guard's spectra too)."""
@@ -1412,6 +1427,8 @@ def train(cfg: OConfig) -> None:
         if cfg.resume:  # before any capture: every tensor a graph reads is loaded in place
             state = run.load(torch.load(out / "ckpt.pt", map_location=device, weights_only=False))
             state.setdefault("cull", json.loads(json.dumps(CULL_STATE)))
+            if "trail" not in state["cull"]:  # a checkpoint from before the cull's trends: its reads rebuild it
+                state["cull"]["trail"] = cull_trail(out, cfg, state["step"], index, fast, reader.fast_q)
             if state.setdefault("gauge_weight", None) is not None:
                 run.gauge_weight.fill_(state["gauge_weight"])
                 run.gauge_sized = True
@@ -1475,7 +1492,10 @@ def train(cfg: OConfig) -> None:
             # The autocull reads the reads of one population: the fast reads' subset when there are fast reads, the
             # last read (every query, after training) left out.
             same = is_fast or fast is None
-            summ["cull"] = cull(cfg, state["cull"], step, summ) if control and same and step < cfg.steps else None
+            summ["cull"] = None
+            if control and same and step < cfg.steps:
+                summ["cull"] = cull(cfg, state["cull"], step, summ, cull_trace(idx, raw, summ))
+                summ["cull_trend"] = state["cull"]["trend"]
             save_atomic({"model": ema_weights, "weights": "ema", "step": step, "config": asdict(cfg),
                          "model_config": asdict(inp.model_cfg), "omni": _omni_record(inp.omni_cfg)},
                         out / f"ema_{step}.pt")
@@ -1715,16 +1735,49 @@ def fit_prior(cfg: OConfig, index: dict, read: dict, base_raw: dict, s1_ik14, s2
     return res
 
 
-CULL_STATE = {"below": 0, "nll_over": 0, "swap_over": 0, "sels": []}
+CULL_STATE = {"below": 0, "nll_over": 0, "swap_over": 0, "trail": []}
 
 
-def cull(cfg: OConfig, c: dict, step: int, summ: dict) -> str | None:
-    """The autocull's verdict on the read of `step` (`OConfig.cull`; `c` its running counts, `CULL_STATE`, updated
-    in place): the reason to stop, or None. Lines, each over two consecutive reads from `cull_after` on: sel paired
-    below the reference by over `cull_se` SE; the NLL guard's excess over its tol + 2 SE; the swap control's share of
-    the own-spectra gain over 1/3 (C1's gate; RR against the reference, while the own gain is positive); sel gained
-    under `cull_gain` since two reads before. They replace no controller: the guard and the gates are reported."""
-    c["sels"].append(summ["sel"]["sel"])
+def cull_trace(idx: dict, raw: dict, summ: dict) -> dict:
+    """A read as the autocull pairs it with the reads before it (`cull`; `idx`, `raw` the read `summ` summarises):
+    per query its own RR at the read's cross-fitted lambdas (sel's), per spectrum the guard's NLL, and what pairs
+    them: the queries' e180 flags and each spectrum's query (the guard's clusters)."""
+    from casmi.e2s import kread
+
+    s = kread.S1(idx, raw)
+    return {"rr": s.own_x("all", tuple(summ["sel"]["lambda_halves"]))["rr"], "nll": raw["nll"].astype(np.float64),
+            "e180": s.e180, "nll_q": np.asarray(idx["nll_q"])}
+
+
+def cull_trend(now: dict, before: dict) -> dict:
+    """Read `now` minus read `before` (`cull_trace`s of one population), paired: sel (e180-balanced, as the
+    reference comparison) and the guard's NLL (cluster-robust by query); each {"mean", "se"}."""
+    from casmi.e2s import kread
+
+    sel = kread.paired_sel(now["rr"], before["rr"], now["e180"])
+    nll = kread.nll_guard(now["nll"], before["nll"], 0.0, now["nll_q"])
+    return {"sel": {"mean": sel["mean"], "se": sel["se"]}, "nll": {"mean": nll["excess"], "se": nll["se"]}}
+
+
+def cull(cfg: OConfig, c: dict, step: int, summ: dict, trace: dict) -> str | None:
+    """The autocull's verdict on the read of `step` (`OConfig.cull`; `trace` its `cull_trace`; `c` the running
+    state, `CULL_STATE`, updated in place: the counts, the last two reads' traces, and in "trend" this read's paired
+    differences from them): the reason to stop, or None. From `cull_after` on:
+    - sel paired below the reference by over `cull_se` SE at two consecutive reads, and not rising since the read
+      before (its paired difference under `cull_trend_se` SE);
+    - the NLL guard's excess over its tol + 2 SE at two consecutive reads, and not falling since the read before;
+    - the swap control's share of the own-spectra gain over 1/3 at two consecutive reads (C1's gate; RR against the
+      reference, while the own gain is positive);
+    - sel's paired gain since two reads before under `cull_gain` by over `cull_trend_se` SE.
+    The trends are why: a run below a line while it recovers (job 20811, culled at 2400 on an NLL excess of .198,
+    .105, .064 with sel still rising) has not shown where it ends. A line without the reads it pairs with (fewer
+    than two before) is judged without its trend. They replace no controller: the guard and the gates are
+    reported."""
+    trail = c.setdefault("trail", [])
+    trend = [cull_trend(trace, t) for t in trail]  # against the read two before, then the read before
+    trail.append(trace)
+    del trail[:-2]
+    c["trend"] = {"vs_last": trend[-1] if trend else None, "vs_two_before": trend[0] if len(trend) == 2 else None}
     if not cfg.cull or step < cfg.cull_after:
         return None
     vs, g = summ["vs_ref"]["sel"], summ["nll"]["guard"]
@@ -1732,15 +1785,36 @@ def cull(cfg: OConfig, c: dict, step: int, summ: dict) -> str | None:
     c["below"] = c["below"] + 1 if vs["mean"] + cfg.cull_se * vs["se"] < 0 else 0
     c["nll_over"] = c["nll_over"] + 1 if g["excess"] > g["tol"] + 2 * g["se"] else 0
     c["swap_over"] = c["swap_over"] + 1 if own > 0 and swap > own / 3 else 0
-    if c["below"] >= 2:
-        return f"sel below the reference by over {cfg.cull_se} SE at two consecutive reads"
-    if c["nll_over"] >= 2:
-        return "NLL excess over tol + 2 SE at two consecutive reads"
+    last, two = c["trend"]["vs_last"], c["trend"]["vs_two_before"]
+    k = cfg.cull_trend_se
+    rising = last is not None and last["sel"]["mean"] > k * last["sel"]["se"]
+    falling = last is not None and last["nll"]["mean"] < -k * last["nll"]["se"]
+    if c["below"] >= 2 and not rising:
+        return f"sel below the reference by over {cfg.cull_se} SE at two consecutive reads, not rising"
+    if c["nll_over"] >= 2 and not falling:
+        return "NLL excess over tol + 2 SE at two consecutive reads, not falling"
     if c["swap_over"] >= 2:
         return "swap share of the own-spectra gain over 1/3 at two consecutive reads"
-    if len(c["sels"]) >= 3 and c["sels"][-1] - c["sels"][-3] < cfg.cull_gain:
-        return f"sel gained under {cfg.cull_gain} over two reads"
+    if two is not None and two["sel"]["mean"] + k * two["sel"]["se"] < cfg.cull_gain:
+        return f"sel gained under {cfg.cull_gain} by over {k} SE over two reads"
     return None
+
+
+def cull_trail(out: Path, cfg: OConfig, step: int, index: dict, fast: tuple | None, fast_q: np.ndarray | None) -> list:
+    """The autocull's trail (`CULL_STATE`'s "trail") rebuilt from a run's saved reads: the traces of its last two
+    controlled reads of the cull's population (the fast reads when there are fast reads) up to `step`, for a
+    checkpoint from before the trail was kept."""
+    full = cfg.full_reads()
+    steps = [s for s in cfg.read_steps() if 0 < s <= step and s < cfg.steps and (fast is None or s not in full)]
+    recs = {(r["step"], r["read"]): r for r in map(json.loads, (out / "reads.jsonl").read_text().splitlines())}
+    trail = []
+    for s in steps[-2:]:
+        raw, idx = dict(np.load(out / "reads" / f"{s}.npz")), index
+        if fast is not None:
+            idx, raw = fast[0], s1_subset(index, raw, fast_q)[1]
+        kind = "fast" if fast is not None else "full" if s in full else "s1"  # `do_read`'s
+        trail.append(cull_trace(idx, raw, recs[(s, kind)]))
+    return trail
 
 
 def matching_weight(cfg: OConfig, alpha_steps: list[int]) -> dict | None:
