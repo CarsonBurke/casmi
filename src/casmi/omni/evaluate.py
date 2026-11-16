@@ -7,6 +7,7 @@ the competition's metric beside S1's sel.
     python -m casmi.omni.evaluate score --kin runs/e2s/ktrain/kin/ema_16400.pt --name kin                # GPU
     python -m casmi.omni.evaluate report --name omni-full --reference kin                                # CPU
     python -m casmi.omni.evaluate report --self-check         # W1 reordered by its own scores is W1 (.5415)
+    python -m casmi.omni.evaluate report ... --queries data/tmp/omni_w1_check/overlap/untrained.parquet   # a subset
 
 Rows. W1's stage-2 shortlist (`casmi.e2s.evaluate.W1_SHORT`, the top 500 of stage 1 per query), its (query,
 formula) groups that hold a truth (`casmi.e2s.evaluate.formula_rows`): the rows a likelihood score orders without
@@ -372,12 +373,19 @@ def same_formula(t: pl.DataFrame, scores: dict[str, pl.DataFrame], reference: st
     return out
 
 
-def report(out: Path, names: list[str], reference: str | None) -> dict:
+def report(out: Path, names: list[str], reference: str | None, subset: pl.Series | None = None) -> dict:
+    """Both readings of the named scores; with `subset` (qids), on those queries alone: the same-formula cells and
+    pairs over their rows, the headline under the study weights recomputed over them (`casmi.eval.report.report`
+    weighs the queries it is given), e.g. the queries no network trained on (`scripts/omni/w1_overlap.py`)."""
     t = pl.read_parquet(out / "table.parquet")
+    if subset is not None:
+        t = t.filter(pl.col("qid").is_in(subset.cast(pl.UInt32).implode()))
     scores = {n: e2s_eval.read_scores(out / "scores" / f"{n}.parquet") for n in names}
     context = {c: t.select(*KEYS, score=pl.col(c).cast(pl.Float64), score_non_np=pl.col(c).cast(pl.Float64))
                for c in e2s_eval.REFERENCES["W1"]}
     w1, queries = w1_view()
+    if subset is not None:
+        queries = queries.filter(pl.col("qid").cast(pl.UInt32).is_in(subset.cast(pl.UInt32).implode()))
     return {"same_formula": same_formula(t, scores, reference, context),
             "headline": headline(w1, queries, scores, reference, context)}
 
@@ -425,6 +433,7 @@ def main() -> None:
     ap.add_argument("--name", action="append", default=[], help="score: the scores' name; report: one per score")
     ap.add_argument("--reference", help="report: the name every other score is paired against")
     ap.add_argument("--self-check", action="store_true", help="report: W1 reordered by its own scores is W1")
+    ap.add_argument("--queries", type=Path, help="report: a parquet whose qid column is the queries to read")
     args = ap.parse_args()
     start = time.monotonic()
     if args.stage == "build":
@@ -441,11 +450,13 @@ def main() -> None:
             raise SystemExit("self-check failed")
     else:
         names = list(dict.fromkeys([*args.name, *([args.reference] if args.reference else [])]))
-        result = report(args.out, names, args.reference)
+        subset = pl.read_parquet(args.queries, columns=["qid"])["qid"] if args.queries else None
+        result = report(args.out, names, args.reference, subset)
         show(result)
-        result |= {"seconds": time.monotonic() - start,
+        result |= {"queries": str(args.queries) if args.queries else None, "seconds": time.monotonic() - start,
                    "peak_rss_gb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6}
-        (args.out / f"report_{'_'.join(names)}.json").write_text(json.dumps(result, indent=1, default=float) + "\n")
+        tag = f"_{args.queries.stem}" if args.queries else ""
+        (args.out / f"report_{'_'.join(names)}{tag}.json").write_text(json.dumps(result, indent=1, default=float) + "\n")
 
 
 if __name__ == "__main__":
