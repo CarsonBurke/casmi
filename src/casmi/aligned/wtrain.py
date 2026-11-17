@@ -82,7 +82,8 @@ class Recipe:
     lists: bool = False  # each step also a batch of candidate lists: turns of the guessing game
     list_weight: float = 1.0
     list_synth_share: float = 0.5  # of the lists, those whose truth is a prior structure with synthesised spectra
-    init: str = ""  # a checkpoint (best.pt) whose weights the model starts from
+    init: str = ""  # a checkpoint whose weights the model starts from: a best.pt (averaged weights), or a last.pt, whose
+    # optimizer moments carry over too (set `warmup` 0 and `lr` near where that run's schedule ended)
     cull_warmup: int = 4  # development reads before patience starts
     cull_patience: int = 4
     cull_min_delta: float = 0.05  # of the objective: nats per structure, or RR@25 under `lists`
@@ -239,6 +240,9 @@ def run(args: argparse.Namespace) -> None:
             raise ValueError("the initial checkpoint is of another configuration")
         loaded = model.load_state_dict(start["model"], strict=False)
         assert not loaded.unexpected_keys and all(k.startswith("board") for k in loaded.missing_keys), loaded
+        if "opts" in start and not loaded.missing_keys:  # a run's last.pt: its optimizers' moments carry over
+            for opt, saved in zip(opts, start["opts"], strict=True):  # the moments; the rates are this recipe's
+                opt.load_state_dict({"state": saved["state"], "param_groups": opt.state_dict()["param_groups"]})
     ema = EMA(list(model.parameters()), 1 - 1 / recipe.ema_steps)
     if last.exists():
         state = torch.load(last, map_location=device, weights_only=False)
