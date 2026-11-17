@@ -11255,3 +11255,10 @@ draws spent on the natural-product rows. S1 slice own RR e180 / other / sel, dev
   np C2 +.055, pub C3 +.049. The membership bonus adds nothing to c2. Lambda read on the same queries.
 - Not shown: how much of the S1 gain is the truths being catalogue rows against the catalogue's chemistry being
   better learnt (the C3 cells, whose truths are not rows, also gained on the shortlist, which points at the second).
+- c4 (3,000 more from c2 at .85; jobs 21058 / 21059): S1 e180 / other / sel .862 / .640 / .751, dev nll 3.78 / 7.15.
+  Cross-fitted fusion weight (a random half chooses lambda, the other is read; 200 halvings; unweighted
+  expected-tie RR@25, W1 .5714): w0 +.0235, c2 +.0355, c4 +.0339 (in-sample within .001 of each). What the writer
+  adds to W1 stopped growing between c2 and c4 while S1 other still rose .626 -> .640; every restart first loses
+  ground (c4 at 1,000: other .606) under a fresh warm-up at 2e-4.
+- W1 + a z(writer_canon) + b z(writer_prior) on c4, a in {1.5, 2, 3}, b in {-1 .. 1}: best at b = 0 or within .0002
+  of it. The likelihood as the writer gives it is the mix; neither more nor less of its prior term helps.
