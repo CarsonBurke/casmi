@@ -459,6 +459,17 @@ class RaggedShape:
                    edges=up(c["edges"]), peak_feats=peak_feats, **extra)
 
 
+def size_class(x, bits: int):
+    """`x` (an int, or an int array elementwise) rounded up to `bits` significant binary digits: the canonical
+    sizes, consecutive ones 1 / 2**bits to 2 / 2**bits apart, that a static shape's capacities snap to, so plans
+    whose capacities differ by a little share one shape and its compiled graphs. Exact in integers for `bits` up to
+    53 (the bit length is read off a float64) and results below 2**63."""
+    a = np.asarray(x, np.int64)
+    step = np.left_shift(np.int64(1), np.maximum(np.frexp(a)[1] - bits, 0))  # frexp's exponent: the bit length
+    out = -(-a // step) * step
+    return int(out) if out.ndim == 0 else out
+
+
 def fit_caps(totals: np.ndarray, single: np.ndarray, budget_dim: int, budget: int, quantile: float) -> np.ndarray:
     """Capacities from the totals of batches packed under `budget` in dimension `budget_dim` alone: each other
     dimension at its `quantile` over the full batches (the last is partial), and at least `single`, the largest

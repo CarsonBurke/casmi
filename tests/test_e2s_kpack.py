@@ -39,6 +39,7 @@ from casmi.e2s.kpack import (
     pack_store,
     ranges,
     runs,
+    size_class,
     within,
 )
 from casmi.forward.data import MATCH_ABS, MATCH_PPM, BatchOverflow, BatchShape, Collator, MoleculeSource
@@ -93,6 +94,22 @@ def collate_both(packed, items, slack=3, device="cpu"):
     model = RaggedModel(torch.nn.Identity(), rs)
     b, info = model.expanded(v)
     return bs, rs, bs.views(ref["buf"]), ref["n_spectra"], new, b, info
+
+
+def test_size_class_is_the_least_class_at_or_above():
+    """`size_class(x, bits)`: x itself where it has at most `bits` significant binary digits, else the least such
+    number above it (from 2**bits up, classes 1 / 2**bits to 2 / 2**bits apart); arrays elementwise, exact past float precision (bit lengths above 53)."""
+    x = np.arange(1, 1 << 14)
+    for bits in (1, 2, 3, 4):
+        shift = [max(int(v).bit_length() - bits, 0) for v in range(1, 1 << 15)]
+        classes = np.array([v for v, k in zip(range(1, 1 << 15), shift, strict=True) if (v >> k) << k == v])
+        got = size_class(x, bits)
+        np.testing.assert_array_equal(got, classes[np.searchsorted(classes, x)])
+        assert all(size_class(int(v), bits) == int(c) for v, c in zip(x[::97], got[::97], strict=True))
+        wide = np.unique(got[x >= 2**bits])  # below 2**bits every integer is a class
+        assert (wide[1:] / wide[:-1]).max() <= 1 + 1 / 2 ** (bits - 1)
+    assert size_class(3_000_065, 4) == 3_145_728 and size_class(2**62 + 1, 3) == 2**62 + 2**60
+    assert size_class(0, 3) == 0
 
 
 def test_ranges_runs_and_first_unique():

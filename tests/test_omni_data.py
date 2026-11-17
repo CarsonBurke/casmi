@@ -400,6 +400,72 @@ def test_omni_loss_reads_collated_units(kg):
         assert out["unit_nll"].item() == pytest.approx(want.item(), rel=1e-4), matching
 
 
+def test_omni_loss_is_the_same_in_a_padded_shape(kg):
+    """A group-unit plan lays its steps out in size-class shapes (`canonical`), larger than the fitted ones: padding
+    is inert, so the loss and its gradient on a batch are the same in a shape with every capacity grown (token rows,
+    chunks, units and queries included), to summation order."""
+    from casmi.forward.model import ForwardConfig
+    from casmi.omni.model import OmniConfig, OmniLoss, OmniModel
+
+    store, ps, g, lists, us, nll, sh = unit_batch(kg)
+    # Q's slots: a spectrum once per query that holds it, so room for every instance's own.
+    sh = dataclasses.replace(sh, queries=8, raw_peaks=True, uspectra=sh.spectra,
+                             upeaks=sh.spectra * int(np.diff(ps.off).max()))
+    grow = {d: getattr(sh, d) * 3 // 2 + 64 for d in odata._COUNTS}
+    rows, chunks = sh.rows + 3, sh.chunks + 5  # fragments and pair codes as `build_plan` sizes them from these
+    big = dataclasses.replace(sh, **grow, rows=rows, atoms=rows * sh.row_len, codes=rows * sh.row_len**2,
+                              chunks=chunks, frags=chunks * sh.chunk_len, units=sh.units + 2, queries=sh.queries + 64)
+    assert big.frags > sh.frags and big.codes > sh.codes
+    raw = np.diff(ps.off).astype(np.int32)
+    mc = ForwardConfig(d_model=32, n_layers=1, n_heads=4, d_pair=16, n_adducts=int(ps.adduct_id.max()) + 1)
+    torch.manual_seed(0)
+    net = OmniModel(OmniConfig(mc, matching="donor", query=True, prior="head", prior_hidden=16))
+    outs, grads = [], []
+    for shape in (sh, big):
+        v = shape.views(OmniCollator(store, ps, shape, g, lists, raw_peaks=raw)(nll, us)["buf"])
+        out = OmniLoss(net, shape, 8)(v)
+        net.zero_grad()
+        (out["nll"] + out["unit_nll"] + out["ce"] + out["qce"] + out["prior_ce"]).backward()
+        outs.append(out)
+        grads.append({n: p.grad.clone() for n, p in net.named_parameters() if p.grad is not None})
+    for k in ("nll", "n_nll", "unit_nll", "n_unit_nll", "ce", "qce", "prior_ce", "units", "top1"):
+        torch.testing.assert_close(outs[1][k], outs[0][k], rtol=1e-5, atol=1e-6, msg=k)
+    assert grads[0].keys() == grads[1].keys() and len(grads[0]) > 10
+    for n, t in grads[0].items():
+        torch.testing.assert_close(grads[1][n], t, rtol=1e-4, atol=1e-6, msg=n)
+
+
+def test_group_plan_shapes_are_size_classes_over_the_fitted_plan(kg, monkeypatch):
+    """A group-unit plan's shapes: every fitted capacity a size class (`SIZE_BITS`), the counts multiples of 64, none
+    below the fitted plan's (bits past any count: each value its own class); atoms, fragments and pair codes what
+    the rows and chunks hold; the pair budget the run's. The steps are the fitted plan's, each collated in its
+    shape."""
+    from casmi.e2s.kpack import size_class
+
+    _, store, ps, g, lists, _ = kg
+    ct = CostTables(store, ps, None)
+    cfg = group_cfg(rank_pairs=15_000, unit_epochs=2.0, query=True, read_layout="query", members=3)
+    bits = dict(odata.SIZE_BITS)
+    plan = odata.build_plan(cfg, g, ct, lists)
+    monkeypatch.setattr(odata, "SIZE_BITS", dict.fromkeys(bits, 63))
+    fitted = odata.build_plan(cfg, g, ct, lists)
+    assert plan.rank.digest() == fitted.rank.digest() and plan.nll.digest() == fitted.nll.digest()
+    assert fitted.comb_shapes != plan.comb_shapes
+    top = fitted.comb_shapes[-1]
+    for sh in plan.comb_shapes:
+        assert sh.pairs == top.pairs and sh.atoms == sh.rows * sh.row_len
+        assert sh.frags == sh.chunks * sh.chunk_len and sh.codes == sh.rows * sh.row_len**2
+        for d, b in bits.items():
+            x = getattr(sh, d)
+            assert size_class(x, b) == x and (d in ("rows", "chunks", "units") or x % 64 == 0), (d, x)
+            assert d in ("rows", "chunks") or x >= getattr(top, d), (d, x)
+    assert max(sh.chunks for sh in plan.comb_shapes) >= top.chunks and max(sh.rows for sh in plan.comb_shapes) >= top.rows
+    raw = np.diff(ps.off).astype(np.int32)
+    coll = [OmniCollator(store, ps, sh, g, lists, raw_peaks=raw) for sh in plan.comb_shapes]
+    for s in range(len(plan.rank.ends)):
+        coll[int(plan.comb_bucket[s])](plan.nll.batch(s), plan.rank.batch(s), step=s)  # raises past any capacity
+
+
 def test_query_slots_keep_each_query_contiguous_and_point_at_its_spectra(kg):
     _, store, ps, g, _, _ = kg
     nll = (a(0, 1, 3), a(0, 2, 4, 6), a(0, 1, 3, 4, 3, 5))  # rows 0, 1, 3; row 3 shares spectrum 3 with row 1
