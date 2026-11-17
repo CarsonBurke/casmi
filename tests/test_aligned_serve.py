@@ -1,0 +1,189 @@
+"""The writer in a served ranking on small fixtures: the fusion, the queries' spectra and the stage around them (CPU)."""
+
+from types import SimpleNamespace
+
+import numpy as np
+import polars as pl
+import pytest
+
+from casmi.aligned import score, serve
+from casmi.aligned.pack import PEAKS, Acquired
+from casmi.aligned.writer import WriterConfig
+from casmi.denovo.tokens import Vocab
+from casmi.fusion import fused, reordered, z
+from casmi.inverse.annotate import formula_counts
+from casmi.spectra import AdductVocab
+
+
+def ranking() -> pl.DataFrame:
+    """Two queries. Query 0: formula A at places 1, 3, 4 and B at 2, 5; query 1: one group of two and a singleton."""
+    return pl.DataFrame({"qid": pl.Series([0, 0, 0, 0, 0, 1, 1, 1], dtype=pl.UInt32),
+                         "ik14": ["a1", "b1", "a2", "a3", "b2", "c1", "c2", "d1"],
+                         "formula": ["A", "B", "A", "A", "B", "C", "C", "D"],
+                         "score": [9.0, 8.0, 7.0, 6.0, 5.0, 3.0, 2.0, 1.0]})
+
+
+def order(t: pl.DataFrame, q: int) -> list[str]:
+    return t.filter(qid=q).sort("score", descending=True)["ik14"].to_list()
+
+
+def test_z_is_within_the_group_and_a_missing_score_is_its_mean():
+    t = pl.DataFrame({"qid": [0, 0, 0, 0, 1], "formula": ["A", "A", "A", "B", "A"], "x": [1.0, 3.0, None, 5.0, 7.0]})
+    got = t.select(z("x"))["x"].to_list()
+    assert got == pytest.approx([-1 / np.sqrt(2), 1 / np.sqrt(2), 0.0, 0.0, 0.0])  # singletons and the missing row: 0
+
+
+def test_a_group_keeps_its_places_and_only_its_rows_change_places():
+    t = ranking().with_columns(writer=pl.Series([0.0, 0.0, 5.0, 9.0, -1.0, None, None, 4.0]))
+    out = fused(t, "writer", 100.0, ("score",))  # the writer decides every group it read
+    assert order(out, 0) == ["a3", "b1", "a2", "a1", "b2"]  # A's rows at places 1, 3, 4 in the writer's order; B as it was
+    assert sorted(out["score"].to_list()) == sorted(t["score"].to_list())
+    assert order(out, 1) == ["c1", "c2", "d1"]  # a group the writer did not read, and a singleton
+
+
+def test_weight_zero_is_the_ranking_and_the_weight_trades_the_two_orders():
+    t = ranking().with_columns(writer=pl.Series([0.0, 0.0, 1.0, 2.0, 1.0, 0.0, 1.0, 0.0]))
+    assert fused(t, "writer", 0.0, ("score",))["score"].to_list() == t["score"].to_list()
+    # Query 1, group C: z(score) = +-.707, z(writer) = -+.707; the writer wins once its weight passes 1.
+    assert order(fused(t, "writer", 0.9, ("score",)), 1)[:2] == ["c1", "c2"]
+    assert order(fused(t, "writer", 1.1, ("score",)), 1)[:2] == ["c2", "c1"]
+
+
+def test_an_unread_row_of_a_read_group_sits_at_the_groups_mean():
+    t = pl.DataFrame({"qid": [0] * 3, "ik14": ["lo", "mid", "hi"], "formula": ["A"] * 3, "score": [3.0, 2.0, 1.0],
+                      "writer": [-4.0, None, 4.0]})
+    out = fused(t, "writer", 100.0, ("score",))
+    assert order(out, 0) == ["hi", "mid", "lo"]
+
+
+def test_fused_matches_a_direct_computation_and_reorders_each_rank_column_by_its_own_score():
+    rng = np.random.default_rng(0)
+    n = 400
+    t = pl.DataFrame({"qid": rng.integers(0, 6, n), "formula": rng.choice(["A", "B", "C"], n), "a": rng.normal(size=n),
+                      "b": rng.normal(size=n), "w": np.where(rng.random(n) < 0.2, np.nan, rng.normal(size=n))}).with_columns(
+        pl.col("w").fill_nan(None))
+    out = fused(t, "w", 1.5, ("a", "b"))
+    for (q, f), rows in t.with_row_index("i").group_by("qid", "formula"):
+        i = rows["i"].to_numpy()
+        w = rows["w"].to_numpy()
+        zw = np.zeros(len(i)) if np.isnan(w).all() else np.nan_to_num((w - np.nanmean(w)) / (np.nanstd(w, ddof=1) or 1.0))
+        if (~np.isnan(w)).sum() < 2:
+            zw = np.zeros(len(i))
+        for c in ("a", "b"):
+            v = rows[c].to_numpy()
+            key = (v - v.mean()) / (v.std(ddof=1) if len(v) > 1 and v.std() > 0 else 1.0) + 1.5 * zw
+            want = np.empty(len(i))
+            want[np.argsort(-key, kind="stable")] = np.sort(v)[::-1]
+            np.testing.assert_allclose(out[c].to_numpy()[i], want, err_msg=f"{q} {f} {c}")
+
+
+def test_rows_tied_on_the_score_stay_tied():
+    t = pl.DataFrame({"qid": [0] * 3, "formula": ["A"] * 3, "rank": [3.0, 2.0, 1.0], "s": [1.0, 1.0, 0.0]})
+    assert reordered(t, ("rank",), ("s",))["rank"].to_list() == [2.5, 2.5, 1.0]
+
+
+def spectrum_store(peaks: list[int], adducts: list[int]) -> SimpleNamespace:
+    rng = np.random.default_rng(3)
+    off = np.concatenate([[0], np.cumsum(peaks)])
+    vocab = AdductVocab(["[M+H]+", "[M+Na]+"])
+    return SimpleNamespace(mz=np.concatenate([np.sort(rng.uniform(50, 500, n)) for n in peaks]),
+                           intensity=rng.uniform(1, 100, int(off[-1])).astype(np.float32), peak_off=off,
+                           adduct_id=np.array(adducts, np.int16), ce=np.full((len(peaks), 6), np.nan, np.float32),
+                           precursor_mz=np.linspace(200, 300, len(peaks)), adducts=vocab)
+
+
+def test_acquired_spectra_are_the_packs_selection_of_a_stores_rows():
+    store = spectrum_store([3, PEAKS + 20, 5], [0, 1, 0])
+    got = Acquired.of(store, np.array([2, 1]), vocab=None)
+    np.testing.assert_array_equal(got.peak_off, [0, 5, 5 + PEAKS])
+    np.testing.assert_array_equal(got.s_adduct, [0, 1])
+    np.testing.assert_array_equal(got.s_pmz, store.precursor_mz[[2, 1]])
+    assert got.adduct_deltas.shape == (2, 2) and got.p_mz.dtype == np.float32
+    a, b = store.peak_off[1], store.peak_off[2]
+    keep = np.sort(np.argsort(-store.intensity[a:b], kind="mergesort")[:PEAKS])  # the heaviest, in m/z order
+    np.testing.assert_array_equal(got.p_mz[5:], store.mz[a:b][keep].astype(np.float32))
+    np.testing.assert_allclose(got.p_w[5:], np.sqrt(store.intensity[a:b][keep] / store.intensity[a:b].max()), rtol=1e-6)
+    np.testing.assert_allclose(got.p_w[:5].max(), 1.0)
+    with pytest.raises(AssertionError):
+        Acquired.of(spectrum_store([3], [-1]), np.array([0]), vocab=None)
+
+
+def test_a_query_is_read_through_its_spectra_of_a_known_adduct_in_its_order():
+    store = spectrum_store([2, 2, 2, 2, 2], [0, -1, 1, 0, -1])
+    queries = pl.DataFrame({"qid": pl.Series([7, 8, 9], dtype=pl.UInt32), "spectra": [[3, 1, 0], [4], [2]]})
+    rows, own = serve.query_rows(queries, store)
+    np.testing.assert_array_equal(rows, [3, 0, 2])
+    assert {q: x.tolist() for q, x in own.items()} == {7: [0, 1], 8: [], 9: [2]}
+
+
+def test_the_shortlist_is_each_querys_best_rows_and_contested_rows_have_a_rival_of_their_formula():
+    t = ranking()
+    short = t.filter(serve.shortlisted(t, 4))
+    assert short["ik14"].to_list() == ["a1", "b1", "a2", "a3", "c1", "c2", "d1"]
+    assert serve.contested(short)["ik14"].to_list() == ["a1", "a2", "a3", "c1", "c2"]  # b1's rival fell off the shortlist
+    with pytest.raises(ValueError):
+        serve.shortlisted(t.with_columns(score=pl.lit(float("nan"))), 4)
+
+
+def test_the_stage_fuses_the_shortlist_alone_and_reports_what_moved(tmp_path, monkeypatch):
+    t = ranking().with_columns(smiles=pl.lit("C"), extra=pl.int_range(pl.len()))
+    seen = {}
+
+    def scores(short, queries, spectra, run, work, workers):
+        seen["rows"] = short["ik14"].to_list()
+        read = serve.contested(short).select("qid", "ik14").with_columns(
+            writer=pl.col("ik14").replace_strict({"a1": 0.0, "a2": 1.0, "a3": 9.0}, default=None, return_dtype=pl.Float64))
+        return read, {"rows": read.height}
+
+    monkeypatch.setattr(serve, "writer_scores", scores)
+    out, report = serve.writer_fused(t, None, None, tmp_path, 100.0, 4, tmp_path / "work", 1)
+    assert seen["rows"] == ["a1", "b1", "a2", "a3", "c1", "c2", "d1"]
+    assert out.columns == t.columns and out["ik14"].to_list() == t["ik14"].to_list() and out["extra"].to_list() == t["extra"].to_list()
+    assert order(out, 0) == ["a3", "b1", "a2", "a1", "b2"] and order(out, 1) == ["c1", "c2", "d1"]
+    assert out.filter(ik14="b2")["score"].item() == 5.0  # off the shortlist: untouched, and still below it
+    assert report["rows"] == 7 and report["contested_rows"] == 5 and report["read_rows"] == 3
+    assert report["read_queries"] == 1 and report["queries"] == 2 and report["top1_changed"] == 0.5
+    assert report["read_share_of_contested_rows"] == pytest.approx(0.6)
+    assert (tmp_path / "work/report.json").exists()
+    with pytest.raises(ValueError):
+        serve.writer_fused(pl.concat([t, t.head(1)]), None, None, tmp_path, 1.0, 4, tmp_path / "work", 1)
+
+
+def test_a_candidate_store_holds_each_structure_once_with_its_canonical_spelling(tmp_path):
+    from casmi.aligned.pack import vocab
+
+    try:
+        tokens = vocab().tokens
+    except FileNotFoundError:
+        pytest.skip("the de novo corpus's vocabulary is not on this machine")
+    rows = pl.DataFrame({"ik14": ["A", "B", "A", "C"], "smiles": ["OCC", "c1ccccc1", "CCO", "not a structure"],
+                         "formula": ["C2H6O", "C6H6", "C2H6O", "X"]})
+    report = score.write_candidates(tmp_path / "cands", rows, tokens, 0, 2, formulas=True)
+    store = score.Candidates(tmp_path / "cands")
+    assert report["candidates"] == 3 and report["spelled"] == 2 and report["rows"] == 4
+    assert store.ik14.to_list() == ["A", "B", "C"] and store.canonical.tolist() == [True, True, False]
+    np.testing.assert_array_equal(store.sp, [0, 1, 2, 2])
+    v = Vocab(tokens)
+    np.testing.assert_array_equal(store.tok[store.off[0]:store.off[1]], v.encode("CCO"))
+    np.testing.assert_array_equal(store.formula, formula_counts(["C2H6O", "C6H6", "X"]))
+    np.testing.assert_array_equal(store.rows(pl.Series(["C", "A"])), [2, 0])
+
+
+def test_a_plan_reads_acquired_spectra_as_it_reads_a_packs(tmp_path):
+    from test_aligned_writer import VOCAB as vocab
+    from test_aligned_writer import small_config, write_pack
+
+    pack = write_pack(tmp_path / "wpack", small_config())
+    c: WriterConfig = small_config()
+    acquired = Acquired(np.asarray(pack.peak_off), np.asarray(pack.p_mz), np.asarray(pack.p_w), np.asarray(pack.s_adduct),
+                        np.asarray(pack.s_ce), np.asarray(pack.s_pmz), np.asarray(pack.adduct_deltas), vocab)
+    n = len(pack.sp_off) - 1
+    store = SimpleNamespace(sp=np.arange(n + 1), canonical=np.ones(n, bool), tok=pack.sp_tok, off=np.asarray(pack.sp_off),
+                            vocab=vocab.tokens)
+    args = (c, store, np.array([0, 1, 2, 3]), np.array([0, 2, 4]), [np.array([0, 1]), np.array([4])],
+            np.asarray(pack.m_formula)[[0, 1, 0, 0]], False)
+    mine, theirs = list(score.plan(acquired, *args).batches), list(score.plan(pack, *args).batches)
+    assert len(mine) == len(theirs) > 0
+    for (b, buf, records), (b2, buf2, records2) in zip(mine, theirs, strict=True):
+        assert b == b2 and records.tolist() == records2.tolist()
+        np.testing.assert_array_equal(buf.numpy(), buf2.numpy())
