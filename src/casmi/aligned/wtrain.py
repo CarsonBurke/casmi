@@ -78,6 +78,7 @@ class Recipe:
     log_every: int = 100
     workers: int = 6
     synth: str = ""  # a store of synthesised spectra of the prior rows: train on `SYNTH_BUCKETS`
+    np_share: float = 0.0  # of the prior rows a step draws, those drawn among the natural products (`wdata.draw_rows`)
     lists: bool = False  # each step also a batch of candidate lists: turns of the guessing game
     list_weight: float = 1.0
     list_synth_share: float = 0.5  # of the lists, those whose truth is a prior structure with synthesised spectra
@@ -291,11 +292,11 @@ def run(args: argparse.Namespace) -> None:
     # A step's calls, each (graph, batch): the writer's batch and, under `lists`, a batch of lists (graph
     # `len(shapes) + its bucket`) whose call makes the update.
     if recipe.lists:
-        halves = [load(Batches(args.pack, config, buckets, step, store), recipe.workers - recipe.workers // 2),
-                  load(Lists(args.pack, config, LIST_BUCKETS, step, store, recipe.list_synth_share), recipe.workers // 2)]
+        halves = [load(Batches(args.pack, config, buckets, step, store, recipe.np_share), recipe.workers - recipe.workers // 2),
+                  load(Lists(args.pack, config, LIST_BUCKETS, step, store, recipe.list_synth_share, recipe.np_share), recipe.workers // 2)]
         stream = ([plain, (len(shapes) + b, buf)] for plain, (b, buf) in zip(*halves, strict=True))
     else:
-        halves = [load(Batches(args.pack, config, buckets, step, store), recipe.workers)]
+        halves = [load(Batches(args.pack, config, buckets, step, store, recipe.np_share), recipe.workers)]
         stream = ([plain] for plain in halves[0])
     # Every graph warms before any captures (`cuda_graph.prewarm`): hold steps until each graph has a batch.
     held: list[list[tuple[int, torch.Tensor]]] = []

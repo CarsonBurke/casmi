@@ -360,14 +360,27 @@ def spectra_counts(pack: WriterPack) -> np.ndarray:
     return np.bincount(n[n > 0]) / (n > 0).sum()
 
 
+def draw_rows(rng: np.random.Generator, rows: np.ndarray, np_rows: np.ndarray, n: int, np_share: float) -> np.ndarray:
+    """`n` prior rows: each among `np_rows` (the natural products of `rows`) with probability `np_share`, else among
+    all of `rows`, uniformly either way. The competition's truths are mostly natural-product database rows, 1 in 22
+    of the prior: the share is how much of the training a run spends on that catalogue."""
+    out = rows[rng.integers(len(rows), size=n)]
+    if np_share:
+        catalogue = rng.random(n) < np_share
+        out[catalogue] = np_rows[rng.integers(len(np_rows), size=int(catalogue.sum()))]
+    return out
+
+
 class Batches(torch.utils.data.IterableDataset):
-    """An endless stream of (bucket index, buffer) training batches; each DataLoader worker draws its own."""
+    """An endless stream of (bucket index, buffer) training batches; each DataLoader worker draws its own. The
+    prior rows of a batch (synthesised and formula-only) are drawn by `draw_rows` with `np_share`."""
 
     def __init__(self, path, config: WriterConfig, buckets: tuple[Bucket, ...] = BUCKETS, entropy: int = 0,
-                 synth: Path | None = None):
+                 synth: Path | None = None, np_share: float = 0.0):
         if (synth is None) != all(b.synth == 0 for b in buckets):
             raise ValueError("synthesised rows need a store, and a store buckets that hold them")
         self.path, self.config, self.buckets, self.entropy, self.synth = path, config, buckets, entropy, synth
+        self.np_share = np_share
 
     def __iter__(self):
         info = torch.utils.data.get_worker_info()
@@ -386,12 +399,17 @@ class Batches(torch.utils.data.IterableDataset):
         prior_off = np.asarray(pack.prior_off)
         prior_bucket = bucket_of(np.diff(prior_off), self.buckets)
         prior_rows = [np.flatnonzero(prior_bucket == b) for b in range(len(self.buckets))]
+        is_np = np.asarray(pack.prior_np)
+        prior_np = [rows[is_np[rows]] for rows in prior_rows]
         evidence = _evidence(pack)
         deltas = np.asarray(pack.adduct_deltas)
         if self.synth is not None:
             synth = SynthRows(self.synth, pack, c, counts)
             synth_rows = [rows[synth.has[rows]] for rows in prior_rows]
+            synth_np = [rows[is_np[rows]] for rows in synth_rows]
             assert all(len(rows) for rows in synth_rows), "a bucket without a synthesised structure"
+            assert not self.np_share or all(len(rows) for rows in synth_np), "a bucket without a synthesised natural product"
+        assert not self.np_share or all(len(rows) for rows in prior_np), "a bucket without a natural product"
         shapes = [Shape(b, c) for b in self.buckets]
         open_ = [shape.empty(pad) for shape in shapes]
         filled = [0] * len(shapes)
@@ -413,14 +431,14 @@ class Batches(torch.utils.data.IterableDataset):
             filled[b] += 1
             if filled[b] == self.buckets[b].queries:
                 q, n_synth = self.buckets[b].queries, self.buckets[b].synth
-                for i, r in enumerate(synth_rows[b][rng.integers(len(synth_rows[b]), size=n_synth)] if n_synth else ()):
+                for i, r in enumerate(draw_rows(rng, synth_rows[b], synth_np[b], n_synth, self.np_share) if n_synth else ()):
                     tok = pack.prior_tok[prior_off[r]:prior_off[r + 1]]
                     v["tokens"][q + i, :len(tok)] = tok
                     v["formula"][q + i] = pack.prior_formula[r]
                     synth.fill(v, q + i, r, rng)
                     annotate(v, q + i, pack.prior_formula[r], deltas)
                 q += n_synth
-                for i, r in enumerate(prior_rows[b][rng.integers(len(prior_rows[b]), size=self.buckets[b].alone)]):
+                for i, r in enumerate(draw_rows(rng, prior_rows[b], prior_np[b], self.buckets[b].alone, self.np_share)):
                     tok = pack.prior_tok[prior_off[r]:prior_off[r + 1]]
                     v["tokens"][q + i, :len(tok)] = tok
                     v["formula"][q + i] = pack.prior_formula[r]
@@ -455,16 +473,17 @@ class Lists(torch.utils.data.IterableDataset):
     (`casmi.aligned.writer.Guess`).
 
     A list's truth is a training molecule with 1..`spectra` of its training spectra (drawn as `Batches` draws a
-    query) or, with a store and probability `synth_share`, a prior structure with synthesised spectra. Its rivals
+    query) or, with a store and probability `synth_share`, a prior structure with synthesised spectra (`draw_rows`
+    with `np_share`). Its rivals
     are prior structures of its formula, drawn uniformly. Every structure is its canonical spelling (a truth spelled
     otherwise would be told by its spelling), and none is the truth: rivals with the truth's key or spelling are left
     out. A list goes to the shortest bucket that holds its longest structure; one without a rival is not drawn.
     `turn` is the uniform draw `Guess` picks the turn with and `order` the board's slot shuffle."""
 
     def __init__(self, path, config: WriterConfig, buckets: tuple[ListBucket, ...] = LIST_BUCKETS, entropy: int = 0,
-                 synth: Path | None = None, synth_share: float = 0.5):
+                 synth: Path | None = None, synth_share: float = 0.5, np_share: float = 0.0):
         self.path, self.config, self.buckets, self.entropy = path, config, buckets, entropy
-        self.synth, self.synth_share = synth, synth_share
+        self.synth, self.synth_share, self.np_share = synth, synth_share, np_share
 
     def __iter__(self):
         from casmi.aligned.pack import FormulaIndex
@@ -488,6 +507,7 @@ class Lists(torch.utils.data.IterableDataset):
         if self.synth is not None:
             synth = SynthRows(self.synth, pack, c, counts)
             synth_rows = np.flatnonzero(synth.has)
+            synth_np = synth_rows[np.asarray(pack.prior_np)[synth_rows]]
         shapes = [Shape(b, c) for b in self.buckets]
 
         def rivals(f: int, key: np.uint64, tok: np.ndarray, room: int) -> np.ndarray:
@@ -505,7 +525,7 @@ class Lists(torch.utils.data.IterableDataset):
         assert all(b.cands == cands for b in self.buckets) and cands >= c.board > 0, "a list holds a board"
         while True:
             if self.synth is not None and rng.random() < self.synth_share:
-                r = int(synth_rows[rng.integers(len(synth_rows))])
+                r = int(draw_rows(rng, synth_rows, synth_np, 1, self.np_share)[0])
                 tok, formula = pack.prior_tok[prior_off[r]:prior_off[r + 1]], pack.prior_formula[r]
                 f, key, spectra = int(index.prior_f[r]), index.prior_key[r], None
             else:

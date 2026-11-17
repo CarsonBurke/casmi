@@ -831,3 +831,14 @@ def test_catalogued_truths_are_the_queries_the_database_holds(tmp_path, monkeypa
     # without a molecule, nor A again.
     assert got["mol"].to_list() == [0, 3, 2] and got["key"].to_list() == [c * 14 for c in "ADC"]
     assert got["np"].to_list() == [True, False, True] and got["cls"].to_list() == ["C2", "C1", ""]
+
+
+def test_prior_rows_are_drawn_among_natural_products_at_their_share():
+    from casmi.aligned.wdata import draw_rows
+
+    rows, nps = np.arange(1000), np.array([3, 7])
+    rng = np.random.default_rng(0)
+    assert not np.isin(draw_rows(rng, rows, nps, 4000, 0.0), nps).mean() > 0.01  # 2 in 1,000 by chance
+    assert np.isin(draw_rows(rng, rows, nps, 4000, 1.0), nps).all()
+    half = np.isin(draw_rows(rng, rows, nps, 4000, 0.5), nps).mean()
+    assert 0.46 < half < 0.54
