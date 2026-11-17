@@ -98,6 +98,7 @@ RANKS = (8, 16, 32, 64, 128, 256, 512)  # merged-ion ranks whose cumulative mass
 MERGE_PPM = 10.0
 MERGE_ABS = 0.001
 CHUNK = 256  # structures a worker reads and fragments at a time
+HOLD = 12_000_000  # conditions a run holds in memory before writing them (4.6 GB; an 11-minute run makes ~6M)
 ROLE_TRAIN = 1  # `casmi.aligned.pack.ROLE_TRAIN`
 
 # Row states. A failure is at least `NO_ROW`.
@@ -560,6 +561,58 @@ def open_arrays(out: Path, n: int, conditions: int, top: int) -> dict[str, np.me
     return arrays
 
 
+class Results:
+    """A run's results held in memory and written in one ascending pass (`flush`). Rows are simulated in random order
+    and a page of the arrays holds 16-32 conditions, so writing each batch through the map lets the kernel write
+    every page back many times over (on btrfs each a new extent: job 20905 left 932k extents in `ion_mz.npy` and
+    slowed from 4.6k to 0.5k structures/s); one pass a run writes each page once. Held: 384 B a condition."""
+
+    def __init__(self, arrays: dict[str, np.ndarray], conditions: int):
+        self.arrays, self.C = arrays, conditions
+        self.owner, self.state, self.mz, self.logp, self.failed = [], [], [], [], []
+        self.held = 0
+
+    def add(self, owner: np.ndarray, state: np.ndarray, mz: np.ndarray, logp: np.ndarray, failed: np.ndarray) -> None:
+        self.owner.append(owner.copy())
+        self.state.append(state.copy())
+        self.mz.append(mz.astype(np.float32))
+        self.logp.append(logp.astype(np.float16))
+        self.failed += failed.tolist()
+        self.held += len(owner)
+
+    def flush(self) -> None:
+        """Ions by ascending row, then the states: a row is done with its last condition (a batch may split a
+        row's), and a failure's rows are absent whatever was written for them."""
+        C, a = self.C, self.arrays
+        n, k = a["state"].shape[0], a["ion_mz"].shape[-1]
+        owner = np.concatenate(self.owner) if self.owner else np.zeros(0, np.int64)
+        order = np.argsort(owner, kind="stable")
+        owner = owner[order]
+        for name, parts in (("ion_mz", self.mz), ("ion_logp", self.logp)):
+            if parts:
+                values, flat = np.concatenate(parts)[order], a[name].reshape(n * C, k)
+                for i in range(0, len(owner), 1 << 20):
+                    flat[owner[i:i + (1 << 20)]] = values[i:i + (1 << 20)]
+                del values
+        if self.state:
+            state = np.concatenate(self.state)[order]
+            last = owner % C == C - 1
+            a["state"][owner[last] // C] = state[last]
+        for first, code in self.failed:
+            r = first // C
+            a["ion_mz"][r], a["ion_logp"][r], a["state"][r] = 0, -np.inf, code
+        for x in a.values():
+            x.flush()
+        self.owner, self.state, self.mz, self.logp, self.failed, self.held = [], [], [], [], [], 0
+
+
+def save_whole(path: Path, x: np.ndarray) -> None:
+    """`np.save` under another name, then renamed: a reader that mapped the old file keeps it whole."""
+    with open(path.with_suffix(".new"), "wb") as f:
+        np.save(f, x)
+    os.replace(path.with_suffix(".new"), path)
+
+
 def build(args) -> None:
     start = time.monotonic()
     out: Path = args.out
@@ -597,7 +650,6 @@ def build(args) -> None:
 
         arrays = open_arrays(out, n, C, K)
         state = arrays["state"]
-        ion_mz, ion_logp = arrays["ion_mz"].reshape(n * C, K), arrays["ion_logp"].reshape(n * C, K)
         state[(np.asarray(state) == PENDING) & (graph_row[rows] < 0)] = NO_ROW
         todo = np.flatnonzero(np.asarray(state) == PENDING)
         todo = todo[np.random.default_rng([args.seed, 2]).permutation(len(todo))]  # every batch a like mix of sizes
@@ -615,15 +667,12 @@ def build(args) -> None:
             shape = fit_shape(source, spec_n, cfg, args.pair_budget or cfg.pair_budget)
             dataset = PackedRecords(source, todo * C, spec_n, make_collator(conds, shape, cfg))
             sim = Simulation(model, cfg, dataset, adducts, args.workers, TOP_ITEMS, K)
+            results = Results(arrays, C)
             done, t0 = 0, time.monotonic()
             for b, (owner, st, mz, logp, failed) in enumerate(sim):
-                live = np.asarray(state[owner // C]) < NO_ROW
-                ion_mz[owner[live]], ion_logp[owner[live]] = mz[live], logp[live]
-                last = live & (owner % C == C - 1)  # a row is done with its last condition (a batch may split a row's)
-                state[owner[last] // C] = st[last]
-                for first, code in failed.tolist():  # a failure's rows stay (or return to) absent
-                    r = first // C
-                    arrays["ion_mz"][r], arrays["ion_logp"][r], state[r] = 0, -np.inf, code
+                results.add(owner, st, mz, logp, failed)
+                if results.held >= HOLD:
+                    results.flush()
                 done += len(owner) // C + len(failed)
                 if b % 200 == 0:
                     print(f"batch {b}: {done}/{len(todo)} structures, {time.monotonic() - t0:.0f}s, gpu {sim.gpu_s:.0f}s",
@@ -631,17 +680,16 @@ def build(args) -> None:
                 if time.monotonic() - start > 60 * args.minutes:  # the budget: what is done is a uniform sample
                     break
             loop_s = time.monotonic() - t0
-        for x in arrays.values():
-            x.flush()
+            results.flush()
 
         st = np.asarray(state)
         ok = (st == OK) | (st == TRUNCATED)
-        np.save(out / "ok.npy", ok)
+        save_whole(out / "ok.npy", ok)
         present = np.zeros((n, C), bool)
         for a in range(0, n, 1 << 18):
             present[a:a + (1 << 18)] = np.asarray(arrays["ion_mz"][a:a + (1 << 18), :, 0]) > 0
         present &= ok[:, None]  # a pending row may hold the conditions written before a stop: it is simulated again
-        np.save(out / "present.npy", present)
+        save_whole(out / "present.npy", present)
         # Distributions on at most 400k simulated rows (evenly spaced): bounded memory, percent-level precision.
         some = np.flatnonzero(ok)
         some = some[np.linspace(0, len(some) - 1, min(len(some), 400_000)).astype(np.int64)] if len(some) else some

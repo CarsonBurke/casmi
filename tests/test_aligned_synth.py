@@ -313,3 +313,24 @@ def test_ion_statistics():
     assert got["ions_present_hist"] == [0, 0, 1, 0, 0, 0, 1, 0, 0] and got["spectra"] == 2
     assert got["mass_at_rank"]["8"]["mean"] == pytest.approx((1.6 + 2.0) / 2)
     assert got["ions_at_least"]["0.3_of_heaviest"]["mean"] == pytest.approx((4 + 2) / 2)
+
+
+def test_results_write_whole_rows_in_one_pass(tmp_path):
+    arrays = open_arrays(tmp_path, 6, 2, 3)
+    results = synth.Results(arrays, 2)
+    ions = lambda *owners: np.array([[o + 0.5, o + 0.25, 0.0] for o in owners], np.float32)  # noqa: E731
+    lp = lambda n: np.tile(np.array([-0.5, -1.5, -np.inf], np.float32), (n, 1))  # noqa: E731
+    none = np.zeros((0, 2), np.int64)
+    results.add(np.array([9, 8, 2]), np.array([OK, OK, synth.TRUNCATED], np.uint8), ions(9, 8, 2), lp(3), none)
+    assert (arrays["state"] == 0).all() and results.held == 3  # nothing reaches the files before the flush
+    # Row 1 complete (conditions 2, 3), row 0 only its first condition, row 5 simulated and then failed, row 3 failed.
+    results.add(np.array([3, 0, 10, 11]), np.array([synth.TRUNCATED, OK, OK, OK], np.uint8), ions(3, 0, 10, 11), lp(4),
+                np.array([[10, SHAPE], [6, UNUSABLE]]))
+    results.flush()
+    assert arrays["state"].tolist() == [0, synth.TRUNCATED, 0, UNUSABLE, OK, SHAPE]
+    assert arrays["ion_mz"][4].tolist() == [[8.5, 8.25, 0.0], [9.5, 9.25, 0.0]] and arrays["ion_mz"][1, 0, 0] == 2.5
+    assert arrays["ion_logp"][4, 1].tolist()[:2] == [-0.5, -1.5] and np.isneginf(arrays["ion_logp"][4, 1, 2])
+    assert (arrays["ion_mz"][[3, 5]] == 0).all() and np.isneginf(arrays["ion_logp"][[3, 5]]).all()
+    assert results.held == 0
+    synth.save_whole(tmp_path / "ok.npy", np.array([True, False]))
+    assert np.load(tmp_path / "ok.npy").tolist() == [True, False] and not (tmp_path / "ok.new").exists()
