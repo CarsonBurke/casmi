@@ -11063,3 +11063,26 @@ its per-cell table replaces an earlier aggregate reading that W1's lead is mostl
   byte-identical. Commit da83b2a, snapshot 2501a61a53ec.
 - Staged, not in v0: prior structures with synthesised spectra as a third row group
   (`wtrain --recipe '{"synth": STORE}'`, commit 8dcbf52; the store is being built by `casmi.aligned.synth`).
+
+**Ranking read added (same day; `read/s1_slice_*` in each run's TensorBoard, the rows and metric of omni's tag).**
+Truth against the same-formula database structures of the 882 S1 lists, RR@25 as sel / e180 / other. An unspellable
+rival (37 rows) ranks above the truth. Scope: within-formula ordering under the true formula only; not omni's
+`val/sel` (which also holds other-formula and generated rows), not W1's evaluation shortlist, not reach.
+
+| run | step | dev nll | own (likelihood with spectra) | pmi (with spectra - formula only) | prior (formula only) |
+|---|---|---|---|---|---|
+| w0 (job 20891 stopped at 13k of 30k; read job 20912) | 13,000 | 7.56 | .646 / .809 / .484 | .683 / .848 / .518 | .123 / .046 / .201 |
+| w3k (job 20911; 3,000-step schedule, 12.9 min wall) | 3,000 | 14.50 | .290 / .273 / .308 | .337 / .352 / .323 | .119 / .058 / .180 |
+| omni-full2 (its `read/s1_slice_own_rr_*`) | 2,400 / 4,000 | | .816 / .956 / .676 and .783 / .928 / .638 | | .077 (sel) |
+
+- Predicted for w0: e180 .45-.65, other .15-.30. Measured far higher. A likelihood-only writer, mid-schedule, with
+  no ranking loss and no candidate structure encoder, is within .10-.13 sel of omni-full2 on these rows.
+- pmi > own by .03-.05 at every read of both runs: subtracting the formula-only likelihood helps against database
+  decoys. Hypothesis: the learned prior favours typical structures and the truth is not typical among its formula's
+  database rows. Unresolved: whether this holds on W1's shortlist, whose decoys come from other generators.
+- Ranking rose at every read with falling nll in w3k (.09 -> .29 over 3k steps) and is much higher in w0 at nll
+  7.56; nothing here shows a plateau. 3k-step arms are far from where a design lands.
+- Process: every GPU job now fits the queue's 15 minutes (`wtrain --minutes`, `synth build --minutes` pause and
+  resume). w0 is being continued to 30k in such slices (jobs 20918+), predictions in
+  `data/tmp/aligned_20261116/predictions.md`.
+
