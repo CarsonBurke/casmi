@@ -9,6 +9,9 @@ sampled spellings. Its rank is its place among the distinct valid structures (RD
 query's) by score; the truth's is found by metric key, computed only for structures sharing the truth's skeleton.
 Tautomers of one metric key above the truth each take a rank, so ranks are slightly pessimistic.
 
+An invocation decodes for `--minutes` and keeps its queries' records (OUT/parts); the same command resumes, and the
+last one writes the outputs.
+
 Reach@k is the share of queries whose truth has rank <= k, per pool and class; a query the pack has no spectrum for
 counts as unreached in the spectral arm.
 
@@ -136,6 +139,11 @@ def run(args: argparse.Namespace) -> None:
     encode = torch.compile(model.encode_formula if args.formula_only else model.encode, fullgraph=True)
     ws = None
     records, pending = [], []
+    parts = args.out / "parts"  # a part per invocation: the same command resumes with the queries no part holds
+    parts.mkdir(exist_ok=True)
+    held = sorted(parts.glob("*.parquet"))
+    before = pl.concat([pl.read_parquet(f) for f in held]) if held else pl.DataFrame(schema={"qid": pl.Int64})
+    deadline = start + 60 * args.minutes
     workers = usage.Workers()
     decode_s = 0.0
 
@@ -148,8 +156,10 @@ def run(args: argparse.Namespace) -> None:
 
     with usage.Scope() as scope, ProcessPoolExecutor(args.workers, mp.get_context("forkserver"), _init, (vocab.tokens,)) as pool, \
             torch.inference_mode():
-        todo = np.flatnonzero(read)
+        todo = np.flatnonzero(read & ~np.isin(q["qid"].to_numpy(), before["qid"].to_numpy()))
         for a in range(0, len(todo), ENCODE):
+            if time.monotonic() > deadline:
+                break
             part = todo[a:a + ENCODE]
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 if args.formula_only:
@@ -175,14 +185,24 @@ def run(args: argparse.Namespace) -> None:
                     time.sleep(0.002)
             print(f"decoded {a + len(part)}/{len(todo)} queries, {time.monotonic() - start:.0f}s", flush=True)
         collect(block=True)
-    done = pl.DataFrame(records, schema_overrides={"rank": pl.Int64}) if records else None
+    if records:
+        new = pl.DataFrame(records, schema_overrides={"rank": pl.Int64, "qid": pl.Int64})
+        new.write_parquet(parts / f"{len(held):03d}.parquet")
+        before = pl.concat([before, new], how="diagonal_relaxed") if len(before) else new
+    left = int((read & ~np.isin(q["qid"].to_numpy(), before["qid"].to_numpy())).sum())
+    print(json.dumps({"decoded_now": len(records), "left": left, "decode_s": decode_s,
+                      "seconds": time.monotonic() - start}), flush=True)
+    if left:
+        return
+    done = before if len(before) else None
     rows = q.select("qid", "pool", "cls", "mol_id").with_columns(draws=pl.lit(rounds * args.width))
     rows = rows.join(done, on="qid", how="left") if done is not None else rows
     rows = rows.with_columns(pl.col("complete", "distinct_spellings", "valid_spellings", "distinct").fill_null(0))
     rows.write_parquet(args.out / "rows.parquet")
     report = {"run": str(args.run.resolve()), "step": state["step"], "set": args.set, "formula_only": args.formula_only,
               "draws": rounds * args.width, "queries": len(q), "without_spectra": int((~read).sum()),
-              "cells": summarise(rows), "decode_s": decode_s, "seconds": time.monotonic() - start,
+              "cells": summarise(rows), "invocations": len(held) + bool(records), "decode_s_last": decode_s,
+              "seconds_last": time.monotonic() - start,
               "workers": workers.report(), "main": usage.process(),
               "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30}
     report["scope"] = scope.report()
@@ -204,6 +224,8 @@ def main() -> None:
     ap.add_argument("--draws", type=int, default=1024)
     ap.add_argument("--width", type=int, default=512)
     ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--minutes", type=float, default=11.0,
+                    help="wall budget of this invocation; the same command resumes (a job stays inside the queue's 15 minutes)")
     ap.add_argument("--limit", type=int, default=0, help="profile: this many queries, sampled")
     args = ap.parse_args()
     args.workers = min(args.workers, 8)
