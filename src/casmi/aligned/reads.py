@@ -71,6 +71,37 @@ def reach_tables(rows: pl.DataFrame, w1: pl.DataFrame, novelty: pl.DataFrame) ->
             "by_novelty": t.with_columns(band).group_by(*cell, "nn_band").agg(n=pl.len(), **hit, **w1_made).sort(*cell, "nn_band")}
 
 
+def board(tb: Path, tables: dict[str, pl.DataFrame], step: int, formula_only: bool) -> None:
+    """A reach output's tables into the run's TensorBoard at its checkpoint's step: reach/<pool>_<cls>_at_<k> (the
+    share of evaluation queries whose truth the writer wrote within rank k), reach_outside_w1/ (the queries whose
+    truth W1's pool lacks: what only generation can score), reach_novelty/ (by the truth's nearest training or prior
+    structure), and W1's generator on the same queries as reach/w1_made_...; the formula-only control under
+    reach_formula_only*/."""
+    from casmi.tb import SummaryWriter
+
+    arm = "reach_formula_only" if formula_only else "reach"
+    writer = SummaryWriter(tb)
+    for name, section in (("cells", arm), ("outside_w1_pool", f"{arm}_outside_w1"), ("by_novelty", f"{arm}_novelty")):
+        for row in tables[name].iter_rows(named=True):
+            cell = "_".join(str(row[k]) for k in ("pool", "cls") if k in row)
+            if "nn_band" in row:  # "[0.6, 0.7)": the band's lower edge names it
+                cell += "_nn_from_" + str(row["nn_band"]).strip("[(").split(",")[0].replace("-inf", "0")
+            for k, x in row.items():
+                if k.startswith("reach@") or (k.startswith("w1_made@") and name == "cells" and not formula_only):
+                    kind, at = k.split("@")
+                    head = cell if kind == "reach" else f"w1_made_{cell}"
+                    writer.add_scalar(f"{section}/{head}_at_{at}", x, step)
+    writer.close()
+
+
+def tables(d: Path, pool: Path = POOL) -> dict[str, pl.DataFrame]:
+    """`reach_tables` of the reach output `d` (of the evaluation queries), written beside its rows."""
+    out = reach_tables(pl.read_parquet(d / "rows.parquet"), pl.read_parquet(pool), pl.read_parquet(NOVELTY))
+    for name, table in out.items():
+        table.write_parquet(d / f"{name}.parquet")
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("stage", choices=("pool", "reach"))
@@ -80,15 +111,15 @@ def main() -> None:
     if args.stage == "pool":
         pool(args.pool)
         return
-    w1, novelty = pl.read_parquet(args.pool), pl.read_parquet(NOVELTY)
     for d in args.dirs:
         report = json.loads((d / "report.json").read_text())
         assert report["set"] == "eval", "W1's pool is of the evaluation queries"
         print(f"\n== {d}: step {report['step']}, formula only {report['formula_only']}, {report['draws']} draws")
-        for name, table in reach_tables(pl.read_parquet(d / "rows.parquet"), w1, novelty).items():
+        out = tables(d, args.pool)
+        for name, table in out.items():
             with pl.Config(tbl_rows=60, tbl_cols=20, tbl_width_chars=200):
                 print(name, table)
-            table.write_parquet(d / f"{name}.parquet")
+        board(Path(report["run"]) / "tb", out, report["step"], report["formula_only"])
 
 
 if __name__ == "__main__":

@@ -465,6 +465,26 @@ def test_reach_tables_read_cells_missing_pool_truths_and_novelty_bands():
     assert t["by_novelty"]["n"].to_list() == [1, 1, 1, 1] and t["by_novelty"]["reach@10"].to_list() == [0.0, 0.0, 1.0, 1.0]
 
 
+def test_reach_board_names_cells_bands_and_the_w1_reference(tmp_path):
+    from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
+
+    from casmi.aligned.reads import board
+
+    cell = {"pool": ["pub"], "cls": ["C3"], "n": [4]}
+    tables = {"cells": pl.DataFrame(cell | {"reach@128": [0.5], "w1_made@128": [0.25]}),
+              "outside_w1_pool": pl.DataFrame(cell | {"reach@128": [0.0]}),
+              "by_novelty": pl.DataFrame(cell | {"nn_band": ["[0.6, 0.7)"], "reach@128": [1.0], "w1_made@128": [0.0]})}
+    board(tmp_path, tables, 7, formula_only=False)
+    board(tmp_path, tables, 7, formula_only=True)
+    events = EventAccumulator(str(tmp_path))
+    events.Reload()
+    assert set(events.Tags()["scalars"]) == {
+        "reach/pub_C3_at_128", "reach/w1_made_pub_C3_at_128", "reach_outside_w1/pub_C3_at_128",
+        "reach_novelty/pub_C3_nn_from_0.6_at_128", "reach_formula_only/pub_C3_at_128",
+        "reach_formula_only_outside_w1/pub_C3_at_128", "reach_formula_only_novelty/pub_C3_nn_from_0.6_at_128"}
+    assert events.Scalars("reach/w1_made_pub_C3_at_128")[0].value == 0.25
+
+
 def test_the_mz_only_arm_reads_no_annotation(pack):
     c = small_config()
     rows = {k: torch.from_numpy(x) for k, x in evidence_rows(pack, c, [np.array([0, 1])]).items()}

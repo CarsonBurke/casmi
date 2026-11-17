@@ -141,6 +141,23 @@ is a function of m/z and F); whether it helps is an arm (m/z-only tokens), not a
   W1. The rule: a generated structure's score is the writer's log probability plus a per-source offset fitted on S1
   (never on the evaluation queries), entering W1's list by that score.
 
+### Where each read lands in TensorBoard (`runs/aligned/NAME/tb`)
+
+Every read is a chart of the run; nothing is read from a terminal only.
+
+| Section | Written by | What |
+|---|---|---|
+| `read/s1_slice_{own,pmi,prior}_{rr,top1}_{sel,e180,other,all}` | the trainer, every development read | S1 lists, each truth against the database structures of its formula. The rows and metric of omni's tag of the same name (`casmi.e2s.kread`, `slice` rivals), so the two overlay; omni-full2: sel .816 at step 2400, .783 at 4000 (e180 .928, other .638), its prior alone .077 |
+| `val/{sel_slice,rr_slice_e180,rr_slice_other,top1_slice}` | same | the `own` headline again. Not omni's `val/sel`: that also ranks other-formula (`window`) and generated rows, which need a formula posterior and non-database structures the writer's list read does not hold |
+| `dev*/{nll,nll_formula,evidence}` | the trainer | the likelihood read (selection and autocull) |
+| `w1/<score>_<cell>`, `w1/fwd_readout_<cell>`, `w1_headline/...` | `casmi.aligned.score run` | same-formula RR@25 on W1's evaluation shortlist per cell, W1's forward score on the same rows, and W1's headline with the score swapped in |
+| `reach/`, `reach_outside_w1/`, `reach_novelty/`, `reach_formula_only*/` | `casmi.aligned.reach` (evaluation set) | reach@k per cell; on the queries whose truth W1's pool lacks; by novelty band; W1's generator on the same queries as `reach/w1_made_*` |
+
+`casmi.aligned.score dev --run RUN` writes the first two sections for a run trained before the trainer did (w0).
+
+Arms train 8,000 steps (about 17 min of steps at 8 steps/s beside another GPU job, plus prewarm); w0's 30,000 is
+the long-schedule reference.
+
 ## Predictions (written before any run; revised after the red team, still before any run)
 
 - Writer v0 (real evidence, formula-only prior rows), reach@128, true formula: np/pub C3 whole-cell .12 (range

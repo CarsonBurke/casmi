@@ -13,7 +13,8 @@ Reach@k is the share of queries whose truth has rank <= k, per pool and class; a
 counts as unreached in the spectral arm.
 
 Outputs (OUT): rows.parquet (per query: qid, pool, cls, rank (null: not written), complete, valid, distinct, and the
-`KEEP` best structures with scores), report.json (reach per cell, decode seconds, CPU).
+`KEEP` best structures with scores), report.json (reach per cell, decode seconds, CPU); for the evaluation queries
+also `casmi.aligned.reads`' tables, and those into the run's TensorBoard (`reads.board`: reach/, reach_outside_w1/ ...).
 """
 
 from __future__ import annotations
@@ -187,6 +188,10 @@ def run(args: argparse.Namespace) -> None:
     report["scope"] = scope.report()
     (args.out / "report.json").write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps(report, indent=1))
+    if args.set == "eval" and not args.limit:
+        from casmi.aligned.reads import board, tables
+
+        board(args.run / "tb", tables(args.out), state["step"], args.formula_only)
 
 
 def main() -> None:
