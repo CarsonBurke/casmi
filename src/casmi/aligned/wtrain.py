@@ -270,7 +270,7 @@ def run(args: argparse.Namespace) -> None:
     train = [TrainStep(model, forward, opts, ema, s, totals, lambda: handle, apply=not recipe.lists) for s in shapes]
     list_totals = torch.zeros(len(BOARD_TOTALS), device=device, dtype=torch.float64)
     if recipe.lists:
-        guess = compiled(Guess(model), variants=len(LIST_BUCKETS))
+        guess = compiled(Guess(model).to(device), variants=len(LIST_BUCKETS))
         train += [BoardStep(model, guess, opts, ema, Shape(b, config), list_totals, recipe.list_weight, lambda: handle)
                   for b in LIST_BUCKETS]
     reads = [ReadStep(model, forward, Shape(b, config), device, lambda: handle) for b in BUCKETS]
