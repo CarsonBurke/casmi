@@ -50,6 +50,7 @@ import json
 import multiprocessing as mp
 import os
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -172,6 +173,53 @@ def adduct_deltas(adducts) -> np.ndarray:
     return np.stack([ion_deltas(int(c), float(m)) for c, m in zip(adducts.charge, adducts.carrier_mass, strict=True)])
 
 
+def peak_offsets(spectra: SpectrumStore, rows: np.ndarray) -> np.ndarray:
+    """(rows + 1,) offsets of the peaks kept of each of the store's spectra `rows`: at most `PEAKS` each."""
+    return np.concatenate([[0], np.cumsum(np.minimum(np.diff(spectra.peak_off)[rows], PEAKS))]).astype(np.int64)
+
+
+def kept_peaks(spectra: SpectrumStore, rows: np.ndarray, off: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The kept peaks (`top_peaks`) of spectra `rows`, spectrum i's at off[i]:off[i + 1] (offsets from 0): their m/z
+    (f64, as the annotator reads them; stored and read by the model as f32) and weights (f32)."""
+    mz, w = np.zeros(int(off[-1])), np.zeros(int(off[-1]), np.float32)
+    top_peaks(spectra.mz, spectra.intensity, spectra.peak_off, rows, PEAKS, mz, w, off)
+    return mz, w
+
+
+def acquisitions(spectra: SpectrumStore, rows: np.ndarray) -> dict[str, np.ndarray]:
+    """Per spectrum of `rows`, what the writer reads of its acquisition: adduct id (the store's vocabulary, which
+    is the training corpus's), collision energies and precursor m/z."""
+    return {"s_adduct": spectra.adduct_id[rows].astype(np.int16), "s_ce": spectra.ce[rows].astype(np.float32),
+            "s_pmz": spectra.precursor_mz[rows].astype(np.float64)}
+
+
+@dataclass(frozen=True)
+class Acquired:
+    """Spectra as the writer reads them before any annotation (a hypothesis's formula annotates them online,
+    `casmi.aligned.wdata.annotate`): the arrays of this name a `WriterPack` holds, here of any spectrum store's rows
+    by the pack's own selection (`of`), and the vocabulary structures are read in. What `casmi.aligned.score.plan`
+    needs of a pack, so queries outside the pack (the competition's test set) are read exactly as its own are."""
+
+    peak_off: np.ndarray
+    p_mz: np.ndarray
+    p_w: np.ndarray
+    s_adduct: np.ndarray
+    s_ce: np.ndarray
+    s_pmz: np.ndarray
+    adduct_deltas: np.ndarray
+    vocab: object  # casmi.denovo.tokens.Vocab
+
+    @classmethod
+    def of(cls, spectra: SpectrumStore, rows: np.ndarray, vocab) -> Acquired:
+        """Spectra `rows` of a store, in that order (each must have a known adduct)."""
+        rows = np.asarray(rows, np.int64)
+        assert (spectra.adduct_id[rows] >= 0).all(), "a spectrum without a known adduct cannot be annotated"
+        off = peak_offsets(spectra, rows)
+        mz, w = kept_peaks(spectra, rows, off)
+        return cls(off, mz.astype(np.float32), w, **acquisitions(spectra, rows), adduct_deltas=adduct_deltas(spectra.adducts),
+                   vocab=vocab)
+
+
 def build(out: Path, workers: int, sample: int) -> None:
     start = time.monotonic()
     out.mkdir(parents=True, exist_ok=True)
@@ -192,8 +240,8 @@ def build(out: Path, workers: int, sample: int) -> None:
 
         # Peaks: the top PEAKS of each spectrum, then their subformulas, in chunks straight into the files.
         n_raw = np.diff(spectra.peak_off)[rows]
-        kept = np.minimum(n_raw, PEAKS)
-        off = np.concatenate([[0], np.cumsum(kept)]).astype(np.int64)
+        off = peak_offsets(spectra, rows)
+        kept = np.diff(off)
         P = int(off[-1])
         np.save(out / "peak_off.npy", off)
         files = {k: np.lib.format.open_memmap(out / f"{k}.npy", "w+", dt, shape)
@@ -210,8 +258,7 @@ def build(out: Path, workers: int, sample: int) -> None:
             b = min(a + CHUNK, len(rows))
             o = off[a:b + 1] - off[a]
             n = int(o[-1])
-            mz, w = np.zeros(n), np.zeros(n, np.float32)
-            top_peaks(spectra.mz, spectra.intensity, spectra.peak_off, rows[a:b], PEAKS, mz, w, o)
+            mz, w = kept_peaks(spectra, rows[a:b], o)
             alt, err = np.zeros((n, ALTS, N_ELEMENTS), np.uint8), np.zeros((n, ALTS), np.int16)
             kind, fit = np.zeros((n, ALTS), np.uint8), np.zeros(n, np.uint8)
             annotate_spectra(m_formula[mol[a:b]], deltas[a:b], mz, o, alt, err, kind, fit)
@@ -223,11 +270,10 @@ def build(out: Path, workers: int, sample: int) -> None:
             print(f"annotated {b}/{len(rows)} spectra, {time.monotonic() - start:.0f}s", flush=True)
         for f in files.values():
             f.flush()
-        np.save(out / "s_adduct.npy", ad.astype(np.int16))
+        for k, x in acquisitions(spectra, rows).items():
+            np.save(out / f"{k}.npy", x)
         np.save(out / "s_domain.npy", spectra.domain_id[rows].astype(np.int8))
         np.save(out / "s_charge.npy", spectra.adducts.charge[ad].astype(np.int8))
-        np.save(out / "s_ce.npy", spectra.ce[rows].astype(np.float32))
-        np.save(out / "s_pmz.npy", spectra.precursor_mz[rows].astype(np.float64))
         np.save(out / "s_mol.npy", mol.astype(np.int32))
         np.save(out / "s_role.npy", role)
         pl.DataFrame({"spec_id": rows, "mol": mol.astype(np.int32), "role": role, "n_peaks": kept.astype(np.int32),
