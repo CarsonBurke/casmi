@@ -503,3 +503,45 @@ def test_group_losses_split_rows_at_the_buckets_boundaries():
     sums = torch.arange(12.0).view(6, 2)
     assert group_losses(sums, Bucket(8, 2, 3, 1)).tolist() == [[2, 4], [4, 5], [24, 27]]
     assert group_losses(sums, Bucket(8, 2, 4)).tolist() == [[2, 4], [0, 0], [28, 32]]
+
+
+def test_plan_packs_every_spelling_once_under_its_querys_slot(pack):
+    from types import SimpleNamespace
+
+    from casmi.aligned import score
+
+    c = small_config()
+    n = len(pack.sp_off) - 1
+    store = SimpleNamespace(sp=np.arange(n + 1), canonical=np.arange(n) % 2 == 0, tok=pack.sp_tok, off=np.asarray(pack.sp_off),
+                            vocab=VOCAB.tokens)  # a candidate per spelling of the pack; the even ones canonical
+    cand = np.array([0, 1, 2, 3, 0, 2, 1])
+    bounds = np.array([0, 4, 6, 7])
+    queries = [(0, np.array([0, 1])), (2, np.array([4])), None]
+    for random in (True, False):
+        plan = score.plan(pack, c, store, cand, bounds, queries, random)
+        keep = np.ones(len(cand), bool) if random else store.canonical[cand]
+        np.testing.assert_array_equal(plan.table_row, np.flatnonzero(keep))
+        np.testing.assert_array_equal(plan.first, store.canonical[cand][keep])
+        seen = []
+        for b, buf, records in plan.batches:
+            v = score.ScoreShape(score.BUCKETS[b], c).views(buf.numpy())
+            for j, r in enumerate(records):
+                row = plan.table_row[r]
+                g = int(np.searchsorted(bounds, row, side="right") - 1)
+                want = pack.sp_tok[pack.sp_off[cand[row]]:pack.sp_off[cand[row] + 1]]
+                np.testing.assert_array_equal(v["tokens"][j, :len(want)], want)
+                assert (v["tokens"][j, len(want):] == VOCAB.pad).all()
+                np.testing.assert_array_equal(v["formula"][v["owner"][j]], pack.m_formula[queries[g][0]])
+            seen += records.tolist()
+        assert sorted(seen) == np.flatnonzero(plan.table_row < 6).tolist()  # the query without spectra stays unscored
+
+
+def test_slice_read_ranks_truths_among_their_rows_and_scores_missing_reads_zero():
+    from casmi.aligned.score import slice_read
+
+    q = np.array([0, 0, 0, 1, 1, 2, 2])
+    is_true = np.array([True, False, False, False, True, True, False])
+    score = np.array([1.0, 2.0, np.nan, 0.0, 0.0, np.nan, 1.0])  # second of two; tied with one; truth unscored
+    out = slice_read(score, q, is_true, np.array([True, False, False]))
+    assert out["rr"]["e180"] == 0.5 and out["rr"]["other"] == 0.5 * (0.75 + 0.0)
+    assert out["rr"]["sel"] == 0.5 * (0.5 + 0.375) and out["top1"]["other"] == 0.25

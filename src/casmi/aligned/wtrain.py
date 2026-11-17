@@ -9,7 +9,8 @@ likelihoods. Each bucket's step is one CUDA graph (bf16, compiled); the graphs s
 
 The development read, every `eval_every` steps on the averaged weights: the S1 queries (`data/e2s/ksel`, disjoint from
 the evaluation queries; no training role holds their keys), each structure's likelihood with its spectra and with its
-formula alone, in nats per structure. `dev/nll` is the mean of the Enveda-180 and the other queries' means with
+formula alone, in nats per structure, and the ranking of each truth among the database structures of its formula
+(`casmi.aligned.score.S1Read`: `read/s1_slice_own_rr_sel` ..., the tags and rows of omni's reads). `dev/nll` is the mean of the Enveda-180 and the other queries' means with
 spectra (the two populations weighed equally, as the selection read does); `dev/evidence` is what the spectra
 remove from the formula-only likelihood. `best.pt` holds the averaged weights at the lowest `dev/nll`; the run is
 culled when `dev/nll` stops improving (`casmi.autocull`).
@@ -31,6 +32,7 @@ import torch
 
 from casmi.aligned.pack import OUT as PACK
 from casmi.aligned.pack import WriterPack
+from casmi.aligned.score import ListReader, S1Read, log_s1
 from casmi.aligned.wdata import BUCKETS, SYNTH_BUCKETS, Batches, Bucket, Shape, query_batches, train_role_only
 from casmi.aligned.writer import EVIDENCE, Writer, WriterConfig, teacher_sums
 from casmi.autocull import AutoCullHook, MetricSpec
@@ -41,16 +43,16 @@ from casmi.training import EMA, Waited, lr_at, make_optimizers, set_lr_scale
 
 @dataclass
 class Recipe:
-    steps: int = 30_000
+    steps: int = 8_000  # ~15 GPU-min beside another job: an arm's budget; a final run sets more
     lr: float = 3e-4
     min_lr_frac: float = 0.1
     weight_decay: float = 0.01
     optimizer: str = "normuon"
     muon_lr: float = 0.005
     muon_wd: float = 0.05
-    warmup: int = 500
-    ema_steps: int = 2_000
-    eval_every: int = 1_000
+    warmup: int = 300
+    ema_steps: int = 1_000
+    eval_every: int = 500
     log_every: int = 100
     workers: int = 6
     synth: str = ""  # a store of synthesised spectra of the prior rows: train on `SYNTH_BUCKETS`
@@ -180,6 +182,7 @@ def run(args: argparse.Namespace) -> None:
     totals = torch.zeros(len(GROUPS), 2, device=device, dtype=torch.float64)
     train = [TrainStep(model, forward, opts, ema, s, totals, lambda: handle) for s in shapes]
     reads = [ReadStep(model, forward, Shape(b, config), device, lambda: handle) for b in BUCKETS]
+    ranking = S1Read(ListReader(model, device, lambda: handle), pack, config)
 
     s1 = pack.queries.filter(set="s1")
     dev = query_batches(pack, config, [np.asarray(x) for x in s1["spectra"].to_list()], s1["mol"].to_numpy())
@@ -200,12 +203,14 @@ def run(args: argparse.Namespace) -> None:
     warm = prewarm([(train[b], first[b]) for b in sorted(first)])
     step += sum(t.warmup for t in train)
     warm += prewarm([(reads[b], buf) for b, buf in {b: buf for b, buf, _ in reversed(dev)}.items()])
+    warm += prewarm(ranking.warm())
     print(json.dumps({"prewarm_s": warm, "held_batches": len(held)}), flush=True)
     totals.zero_()
 
     def read() -> dict:
         with ema.applied():
             rec = dev_record(read_likelihoods(reads, dev, BUCKETS, len(s1)), dev_e180)
+            rec["s1"] = {"slice": ranking()}
         return rec | {"step": step}
 
     def evaluate() -> None:
@@ -216,6 +221,7 @@ def run(args: argparse.Namespace) -> None:
             writer.add_scalar(f"dev/{k}", rec[k], step)
             for pool in ("e180", "other"):
                 writer.add_scalar(f"dev_{pool}/{k}", rec[pool][k], step)
+        log_s1(writer, rec["s1"]["slice"], step)
         if rec["nll"] < best:
             best = rec["nll"]
             with ema.applied():
