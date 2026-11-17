@@ -58,6 +58,7 @@ from casmi.e2s.kpack import PackedSpectra, PackedStore
 from casmi.e2s.ktrain import CostTables, count_universe, keys_of
 from casmi.eval.report import NON_NP_SHARE, TIES
 from casmi.eval.report import report as cell_report
+from casmi.fusion import reordered
 from casmi.omni import data as odata
 from casmi.omni import train as otrain
 from casmi.omni.model import OmniModel
@@ -287,33 +288,10 @@ def score(out: Path, name: str, ckpt: Path | None = None, kin: Path | None = Non
 
 
 def within_formula(t: pl.DataFrame, scores: tuple[str, str] = ("score", "score_non_np")) -> pl.DataFrame:
-    """`t` (qid, formula, `RANKS`, `scores`) with each (query, formula) group that has a scored row reordered: each
-    of `RANKS` by its own of `scores` (W1's served score and its non-NP twin; a score without NP features has one
-    order for both), the group's values of it, sorted, going to its rows in the score's order (unscored rows last,
-    tied); a run of rows tied on the score takes the mean of its values, so it stays tied. Groups without a scored
-    row are unchanged."""
-    groups = t.select(GROUP).unique(maintain_order=True).with_row_index("gid")
-    gid = t.select(GROUP).join(groups, on=GROUP, how="left", maintain_order="left")["gid"].to_numpy().astype(np.int64)
-    rows = np.flatnonzero(t.select(pl.col(scores[0]).is_not_null().any().over(GROUP)).to_series().to_numpy())
-    if not len(rows):
-        raise ValueError("no row has a score: the scores share no key with the table")
-    g = gid[rows]
-    out = []
-    for c, score in zip(RANKS, scores, strict=True):
-        key = t.select(e2s_eval.last(score)).to_series().to_numpy()
-        by_score = rows[np.lexsort((-key[rows], g))]
-        start = np.r_[True, (gid[by_score][1:] != gid[by_score][:-1]) | (key[by_score][1:] != key[by_score][:-1])]
-        block = np.cumsum(start) - 1
-        v = t[c].to_numpy().astype(np.float64)
-        sorted_v = v[rows[np.lexsort((-v[rows], g))]]  # group by group, as `by_score`
-        first = np.flatnonzero(start)
-        lo, hi = np.minimum.reduceat(sorted_v, first), np.maximum.reduceat(sorted_v, first)
-        # A run of equal values keeps its value exactly: a mean's rounding would split it from equal values elsewhere.
-        mean = np.where(lo == hi, lo, np.add.reduceat(sorted_v, first) / np.diff(np.r_[first, len(sorted_v)]))
-        new = v.copy()
-        new[by_score] = mean[block]
-        out.append(pl.Series(c, new))
-    return t.with_columns(out)
+    """`t` (qid, formula, `RANKS`, `scores`) with each (query, formula) group that has a scored row reordered
+    (`casmi.fusion.reordered`): each of `RANKS` by its own of `scores` (W1's served score and its non-NP twin; a
+    score without NP features has one order for both). Groups without a scored row are unchanged."""
+    return reordered(t, RANKS, scores, GROUP)
 
 
 def w1_view() -> tuple[pl.DataFrame, pl.DataFrame]:
