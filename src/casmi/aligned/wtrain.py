@@ -7,6 +7,13 @@ synthesised spectra (under `--recipe '{"synth": STORE}'`, `casmi.aligned.synth`)
 formula alone, one decoder pass over all. The loss is the sum of the groups' mean next-token negative log
 likelihoods. Each bucket's step is one CUDA graph (bf16, compiled); the graphs share a pool.
 
+With `--recipe '{"lists": true}'` the model has the judge head (`WriterConfig.judge`) and every other step is a batch
+of candidate lists (`casmi.aligned.wdata.Lists`): the truth among prior structures of its formula and of other
+formulas of its mass, each read against the spectra annotated under its own formula. Its loss is the truth's
+negative log share of the softmax over its list's judge scores (times `list_weight`) plus the truth's next-token
+negative log likelihood per token, so one network writes and judges. `init` starts from another run's weights
+(the head is new). Such a run keeps `best.pt` at, and is culled on, the judge's `read/s1_slice_judge_rr_sel`.
+
 The development read, every `eval_every` steps on the averaged weights: the S1 queries (`data/e2s/ksel`, disjoint from
 the evaluation queries; no training role holds their keys), each structure's likelihood with its spectra and with its
 formula alone, in nats per structure, and the ranking of each truth among the database structures of its formula
@@ -36,8 +43,18 @@ import torch
 from casmi.aligned.pack import OUT as PACK
 from casmi.aligned.pack import WriterPack
 from casmi.aligned.score import ListReader, S1Read, log_s1
-from casmi.aligned.wdata import BUCKETS, SYNTH_BUCKETS, Batches, Bucket, Shape, query_batches, train_role_only
-from casmi.aligned.writer import EVIDENCE, Writer, WriterConfig, teacher_sums
+from casmi.aligned.wdata import (
+    BUCKETS,
+    LIST_BUCKETS,
+    SYNTH_BUCKETS,
+    Batches,
+    Bucket,
+    Lists,
+    Shape,
+    query_batches,
+    train_role_only,
+)
+from casmi.aligned.writer import EVIDENCE, Reader, Writer, WriterConfig, list_loss, teacher_sums
 from casmi.autocull import AutoCullHook, MetricSpec
 from casmi.checkpoint import Checkpointer, save_atomic
 from casmi.cuda_graph import GraphedStep, StaticBatch, compiled, prewarm, use_expandable_segments
@@ -59,9 +76,12 @@ class Recipe:
     log_every: int = 100
     workers: int = 6
     synth: str = ""  # a store of synthesised spectra of the prior rows: train on `SYNTH_BUCKETS`
+    lists: bool = False  # every other step a batch of candidate lists under the listwise loss
+    list_weight: float = 1.0
+    init: str = ""  # a checkpoint (best.pt) whose weights the model starts from
     cull_warmup: int = 4  # development reads before patience starts
     cull_patience: int = 4
-    cull_min_delta: float = 0.05  # nats per structure
+    cull_min_delta: float = 0.05  # of the objective: nats per structure, or RR@25 under `lists`
 
 
 GROUPS = ("queries", "synth", "formula_only")
@@ -91,6 +111,34 @@ class TrainStep(GraphedStep):
             opt.step()
         self.ema.update()
         self.totals.add_(groups.detach())
+
+
+LIST_TOTALS = ("loss", "lists", "top1", "nll", "tokens")
+
+
+class ListStep(GraphedStep):
+    """A step on a batch of candidate lists (`casmi.aligned.wdata.ListBucket`)."""
+
+    def __init__(self, model: Writer, forward, opts, ema: EMA, shape: Shape, totals: torch.Tensor, weight: float, pool):
+        super().__init__(StaticBatch(shape, totals.device), warmup=2, pool=pool)
+        self.model, self.forward, self.opts, self.ema, self.totals, self.weight = model, forward, opts, ema, totals, weight
+        self.bucket = shape.bucket
+        self.lists = torch.tensor(float(shape.bucket.lists), device=totals.device)
+
+    def _body(self) -> None:
+        for opt in self.opts:
+            opt.zero_grad(set_to_none=True)
+        v, b = self.batch.views, self.bucket
+        with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+            sums, score = self.forward(v["tokens"], v["owner"], v["formula"], {k: v[k] for k in EVIDENCE})
+        real = (v["tokens"][:, 0] != self.model.config.pad).view(b.lists, b.cands)
+        loss, top1 = list_loss(score.view(b.lists, b.cands), real)
+        truth = sums.view(b.lists, b.cands, 2)[:, 0].sum(0)
+        (self.weight * loss.mean() + truth[0] / truth[1]).backward()
+        for opt in self.opts:
+            opt.step()
+        self.ema.update()
+        self.totals.add_(torch.stack([loss.sum(), self.lists, top1.sum().float(), truth[0], truth[1]]).detach())
 
 
 class ReadStep(GraphedStep):
@@ -142,7 +190,7 @@ def run(args: argparse.Namespace) -> None:
     assert train_role_only(pack), "a training batch could draw a spectrum or molecule outside the training role"
     vocab = pack.vocab
     config = WriterConfig(**({"vocab": len(vocab.tokens), "pad": vocab.pad, "adducts": len(pack.adduct_deltas),
-                              "sources": 2 if recipe.synth else 1}
+                              "sources": 2 if recipe.synth else 1, "judge": recipe.lists}
                              | (json.loads(args.config) if args.config else {})))
     use_expandable_segments()
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported(including_emulation=False):
@@ -152,10 +200,16 @@ def run(args: argparse.Namespace) -> None:
     model = Writer(config, vocab).to(device)
     opts = make_optimizers(model, model.hidden_matrices(), recipe)
     ema = EMA(list(model.parameters()), 1 - 1 / recipe.ema_steps)
-    cull = AutoCullHook({"nll": MetricSpec("min", recipe.cull_min_delta)}, warmup_evaluations=recipe.cull_warmup,
+    cull = AutoCullHook({"objective": MetricSpec("min", recipe.cull_min_delta)}, warmup_evaluations=recipe.cull_warmup,
                         patience_evaluations=recipe.cull_patience)
     step, best, culled = 0, math.inf, False
     last = out / "last.pt"
+    if not last.exists() and recipe.init:
+        start = torch.load(recipe.init, map_location=device, weights_only=False)
+        if WriterConfig(**start["config"] | {"judge": config.judge}) != config:
+            raise ValueError("the initial checkpoint is of another configuration")
+        loaded = model.load_state_dict(start["model"], strict=False)
+        assert not loaded.unexpected_keys and all(k.startswith("judge") for k in loaded.missing_keys), loaded
     if last.exists():
         state = torch.load(last, map_location=device, weights_only=False)
         if WriterConfig(**state["config"]) != config or Recipe(**state["recipe"]) != recipe:
@@ -185,6 +239,11 @@ def run(args: argparse.Namespace) -> None:
     handle = torch.cuda.graph_pool_handle()
     totals = torch.zeros(len(GROUPS), 2, device=device, dtype=torch.float64)
     train = [TrainStep(model, forward, opts, ema, s, totals, lambda: handle) for s in shapes]
+    list_totals = torch.zeros(len(LIST_TOTALS), device=device, dtype=torch.float64)
+    if recipe.lists:
+        reader = compiled(Reader(model), variants=len(LIST_BUCKETS))
+        train += [ListStep(model, reader, opts, ema, Shape(b, config), list_totals, recipe.list_weight, lambda: handle)
+                  for b in LIST_BUCKETS]
     reads = [ReadStep(model, forward, Shape(b, config), device, lambda: handle) for b in BUCKETS]
     ranking = S1Read(ListReader(model, device, lambda: handle), pack, config)
 
@@ -192,15 +251,31 @@ def run(args: argparse.Namespace) -> None:
     dev = query_batches(pack, config, [np.asarray(x) for x in s1["spectra"].to_list()], s1["mol"].to_numpy())
     dev_e180 = (s1["pool"] == "e180").to_numpy()
 
-    loader = torch.utils.data.DataLoader(Batches(args.pack, config, buckets, step, Path(recipe.synth) if recipe.synth else None),
-                                         batch_size=None,
-                                         num_workers=recipe.workers, prefetch_factor=8, pin_memory=True,
-                                         multiprocessing_context="forkserver", persistent_workers=True)
-    batches = Waited(loader)
-    stream = iter(batches)
+    store = Path(recipe.synth) if recipe.synth else None
+
+    def load(dataset, workers: int) -> Waited:
+        return Waited(torch.utils.data.DataLoader(dataset, batch_size=None, num_workers=workers, prefetch_factor=8,
+                                                  pin_memory=True, multiprocessing_context="forkserver",
+                                                  persistent_workers=True))
+
+    if recipe.lists:  # the two kinds alternate, a step each; a list batch is graph `len(shapes) + its bucket`
+        halves = [load(Batches(args.pack, config, buckets, step, store), recipe.workers - recipe.workers // 2),
+                  load(Lists(args.pack, config, LIST_BUCKETS, step, store), recipe.workers // 2)]
+
+        def alternate():
+            plain, lists = iter(halves[0]), iter(halves[1])
+            while True:
+                yield next(plain)
+                b, buf = next(lists)
+                yield len(shapes) + b, buf
+
+        stream = alternate()
+    else:
+        halves = [load(Batches(args.pack, config, buckets, step, store), recipe.workers)]
+        stream = iter(halves[0])
     # Every graph warms before any captures (`cuda_graph.prewarm`): hold batches until each bucket has one.
     held: list[tuple[int, torch.Tensor]] = []
-    while len({b for b, _ in held}) < len(shapes):
+    while len({b for b, _ in held}) < len(train):
         held.append(next(stream))
     first = {b: buf for b, buf in reversed(held)}
     set_lr_scale(opts, lr_at(step, recipe.steps, recipe.warmup, recipe) / recipe.lr)
@@ -210,6 +285,7 @@ def run(args: argparse.Namespace) -> None:
     warm += prewarm(ranking.warm())
     print(json.dumps({"prewarm_s": warm, "held_batches": len(held)}), flush=True)
     totals.zero_()
+    list_totals.zero_()
 
     def read() -> dict:
         with ema.applied():
@@ -226,12 +302,13 @@ def run(args: argparse.Namespace) -> None:
             for pool in ("e180", "other"):
                 writer.add_scalar(f"dev_{pool}/{k}", rec[pool][k], step)
         log_s1(writer, rec["s1"]["slice"], step)
-        if rec["nll"] < best:
-            best = rec["nll"]
+        objective = -rec["s1"]["slice"]["judge"]["rr"]["sel"] if recipe.lists else rec["nll"]
+        if objective < best:
+            best = objective
             with ema.applied():
                 save_atomic({"model": model.state_dict(), "config": asdict(config), "vocab": vocab.tokens, "step": step,
                              "dev": rec}, out / "best.pt")
-        culled = cull(nll=rec["nll"]).should_cull
+        culled = cull(objective=objective).should_cull
         rec |= {"best": best, "culled": culled, "read_s": time.perf_counter() - t}
         with (out / "dev.jsonl").open("a") as f:
             f.write(json.dumps(rec) + "\n")
@@ -259,8 +336,23 @@ def run(args: argparse.Namespace) -> None:
             per_token = {name: nll / n for name, (nll, n) in zip(GROUPS, sums, strict=True) if n}
             for name, x in per_token.items():
                 writer.add_scalar(f"train/nll_per_token_{name}", x, step)
+            if recipe.lists:
+                x = dict(zip(LIST_TOTALS, list_totals.cpu().numpy(), strict=True))
+                list_totals.zero_()
+                if not np.isfinite(x["loss"]):
+                    raise FloatingPointError(f"non-finite list loss by step {step}")
+                per_token |= {"list_loss": x["loss"] / x["lists"], "list_top1": x["top1"] / x["lists"]}
+                writer.add_scalar("train/list_loss", x["loss"] / x["lists"], step,
+                                  description="Listwise loss: the truth's negative log share of the softmax over its "
+                                              "training list's judge scores (rivals: prior structures of its formula and "
+                                              "of other formulas within 5 ppm).")
+                writer.add_scalar("train/list_top1", x["top1"] / x["lists"], step,
+                                  description="Share of training lists whose truth has the highest judge score.")
+                writer.add_scalar("train/nll_per_token_list_truths", x["nll"] / x["tokens"], step)
+                writer.add_scalar("train/judge_scale", float(model.judge_scale), step,
+                                  description="The judge score's weight on the log likelihood (starts at 1).")
             writer.add_scalar("speed/steps_per_s", rate, step)
-            writer.add_scalar("speed/loader_wait_share", batches.take() / seconds, step)
+            writer.add_scalar("speed/loader_wait_share", sum(h.take() for h in halves) / seconds, step)
             writer.add_scalar("train/lr_scale", lr_at(step, recipe.steps, recipe.warmup, recipe) / recipe.lr, step)
             if step % (10 * recipe.log_every) == 0:
                 print(json.dumps({"step": step, "nll_token": per_token, "steps_per_s": rate}), flush=True)
@@ -269,7 +361,8 @@ def run(args: argparse.Namespace) -> None:
             evaluate()
             checkpoints.maybe_save(force=True, then=lambda: status(False))
             began, logged = time.perf_counter(), step
-            batches.take()
+            for h in halves:
+                h.take()
         else:
             checkpoints.maybe_save(then=lambda: status(False))
     checkpoints.maybe_save(force=True)

@@ -164,11 +164,74 @@ def synth_peaks(ion_mz, ion_logp, gumbel, t_mz, t_w, t_n, t_err, pmz, out_mz, ou
 
 
 @njit(cache=True, nogil=True)
-def fill_synth(i, slot, t, quota, formula, deltas, adduct, ce, pmz, ion_mz, ion_logp, gumbel, t_mz, t_w, t_n, t_err,
-               s_adduct, s_ce, s_pmz, p_slot, p_mz, p_w, p_n, p_alt, p_err, p_kind):
+def copy_peaks(i, rows, quota, peak_off, P_mz, P_w, S_adduct, S_ce, S_pmz, s_adduct, s_ce, s_pmz, p_slot, p_mz, p_w):
+    """Batch row i's acquisitions and peaks from pack spectra `rows` (one slot each), `quota` heaviest peaks of
+    each, without an annotation (`annotate_row` gives one under any formula)."""
+    t = 0
+    for slot in range(len(rows)):
+        r = rows[slot]
+        s_adduct[i, slot] = S_adduct[r]
+        s_ce[i, slot] = S_ce[r, 0]
+        s_pmz[i, slot] = S_pmz[r]
+        a, b = peak_off[r], peak_off[r + 1]
+        keep = np.arange(a, b)
+        if b - a > quota:
+            keep = a + np.sort(np.argsort(-P_w[a:b], kind="mergesort")[:quota])
+        for p in keep:
+            p_slot[i, t] = slot
+            p_mz[i, t] = P_mz[p]
+            p_w[i, t] = P_w[p]
+            t += 1
+
+
+@njit(cache=True, nogil=True)
+def copy_row(src, dst, s_adduct, s_ce, s_pmz, p_slot, p_mz, p_w):
+    """Batch row dst takes row src's acquisitions and peaks: the same spectra under another hypothesis."""
+    s_adduct[dst] = s_adduct[src]
+    s_ce[dst] = s_ce[src]
+    s_pmz[dst] = s_pmz[src]
+    p_slot[dst] = p_slot[src]
+    p_mz[dst] = p_mz[src]
+    p_w[dst] = p_w[src]
+
+
+@njit(cache=True, nogil=True)
+def annotate_peaks(i, a, b, formula, deltas, p_mz, p_n, p_alt, p_err, p_kind):
+    """Annotate batch row i's peaks a..b (one spectrum's) under `formula` (int64 element counts) and the ion
+    `deltas` of its adduct, from the m/z the model reads."""
+    q = b - a
+    if q == 0:
+        return
+    A, E = p_alt.shape[2], p_alt.shape[3]
+    alt, err = np.zeros((q, A, E), np.uint8), np.zeros((q, A), np.int16)
+    kind, fit = np.zeros((q, A), np.uint8), np.zeros(q, np.uint8)
+    annotate_top(formula, p_mz[i, a:b].astype(np.float64), deltas, alt, err, kind, fit)
+    p_n[i, a:b] = fit
+    p_alt[i, a:b] = alt
+    p_err[i, a:b] = err
+    p_kind[i, a:b] = kind
+
+
+@njit(cache=True, nogil=True)
+def annotate_row(i, formula, deltas, s_adduct, p_slot, p_mz, p_n, p_alt, p_err, p_kind):
+    """Annotate all of batch row i's peaks under `formula`: each spectrum slot's (a run of `p_slot`) with its
+    adduct's row of `deltas` ((adducts, 2))."""
+    T = p_slot.shape[1]
+    a = 0
+    while a < T and p_slot[i, a] != ABSENT:
+        b = a
+        while b < T and p_slot[i, b] == p_slot[i, a]:
+            b += 1
+        annotate_peaks(i, a, b, formula, deltas[s_adduct[i, p_slot[i, a]]], p_mz, p_n, p_alt, p_err, p_kind)
+        a = b
+
+
+@njit(cache=True, nogil=True)
+def synth_slot(i, slot, t, quota, adduct, ce, pmz, ion_mz, ion_logp, gumbel, t_mz, t_w, t_n, t_err,
+               s_adduct, s_ce, s_pmz, p_slot, p_mz, p_w):
     """Batch row i's spectrum slot `slot` from one simulated acquisition (`synth_peaks`), its `quota` heaviest peaks
-    in m/z order from peak position t on, weights relative to the heaviest as a measured spectrum's are, annotated
-    under `formula` (int64 element counts) and the adduct's ion `deltas`. Returns the next free peak position."""
+    in m/z order from peak position t on, weights relative to the heaviest as a measured spectrum's are, without
+    an annotation. Returns the next free peak position."""
     s_adduct[i, slot] = adduct
     s_ce[i, slot] = ce
     s_pmz[i, slot] = pmz
@@ -177,23 +240,13 @@ def fill_synth(i, slot, t, quota, formula, deltas, adduct, ce, pmz, ion_mz, ion_
     n = synth_peaks(ion_mz, ion_logp, gumbel, t_mz, t_w, t_n, t_err, pmz, mz, w)
     keep = np.argsort(-w[:n], kind="mergesort")[:quota]
     keep = keep[np.argsort(mz[keep], kind="mergesort")]
-    q = len(keep)
-    if q == 0:
+    if len(keep) == 0:
         return t
-    kept = mz[keep]
     top = w[keep].max()
-    A, E = p_alt.shape[2], p_alt.shape[3]
-    alt, err = np.zeros((q, A, E), np.uint8), np.zeros((q, A), np.int16)
-    kind, fit = np.zeros((q, A), np.uint8), np.zeros(q, np.uint8)
-    annotate_top(formula, kept, deltas, alt, err, kind, fit)
-    for j in range(q):
+    for j in keep:
         p_slot[i, t] = slot
-        p_mz[i, t] = kept[j]
-        p_w[i, t] = w[keep[j]] / top
-        p_n[i, t] = fit[j]
-        p_alt[i, t] = alt[j]
-        p_err[i, t] = err[j]
-        p_kind[i, t] = kind[j]
+        p_mz[i, t] = mz[j]
+        p_w[i, t] = w[j] / top
         t += 1
     return t
 
@@ -246,6 +299,44 @@ class Templates:
         return int(rows[first + rng.integers(window)])
 
 
+class SynthRows:
+    """Synthesised spectra of prior rows as batch rows (the module's "Synthesised rows"): `has` the rows the store
+    holds an acquisition of."""
+
+    def __init__(self, path: Path, pack: WriterPack, config: WriterConfig, counts: np.ndarray):
+        self.store, self.templates, self.pack, self.config, self.counts = SynthStore(path), Templates(pack), pack, config, counts
+        assert len(self.store.present) == len(pack.prior_off) - 1, "the synthesised store is of another pack's prior rows"
+        self.has = np.asarray(self.store.present).any(1)
+        self.ions = self.store.ion_mz.shape[1]
+
+    def fill(self, v: dict, i: int, r: int, rng: np.random.Generator) -> None:
+        """Batch row i's acquisitions and peaks (unannotated) from 1..C of prior row r's simulated acquisitions, the
+        count drawn from `counts`; the row's `source` is set."""
+        store, pack = self.store, self.pack
+        v["source"][i] = 1
+        conds = np.flatnonzero(store.present[r])
+        k = min(int(rng.choice(len(self.counts), p=self.counts)), len(conds))
+        t = 0
+        for slot, cond in enumerate(np.sort(rng.choice(conds, k, replace=False))):
+            pmz, adduct = float(store.cond_pmz[r, cond]), int(store.cond_adduct[r, cond])
+            template = self.templates.draw(adduct, float(store.cond_ce[r, cond]), pmz, rng)
+            a, z = pack.peak_off[template], pack.peak_off[template + 1]
+            t = synth_slot(i, slot, t, self.config.peaks // k, adduct, store.cond_ce[r, cond], pmz,
+                           store.ion_mz[store.at[r, cond]], store.ion_logp[store.at[r, cond]].astype(np.float32),
+                           rng.gumbel(size=self.ions), pack.p_mz[a:z], pack.p_w[a:z], pack.p_n[a:z], pack.p_err[a:z, 0],
+                           *_acquired(v))
+
+
+def _acquired(v: dict) -> tuple:
+    return tuple(v[k] for k in ("s_adduct", "s_ce", "s_pmz", "p_slot", "p_mz", "p_w"))
+
+
+def annotate(v: dict, i: int, formula: np.ndarray, deltas: np.ndarray) -> None:
+    """Annotate batch row i's peaks under `formula` (`annotate_row`); its annotation fields must be zero."""
+    annotate_row(i, np.asarray(formula, np.int64), deltas, v["s_adduct"], v["p_slot"], v["p_mz"], v["p_n"], v["p_alt"],
+                 v["p_err"], v["p_kind"])
+
+
 def _evidence(pack: WriterPack) -> tuple:
     return (pack.peak_off, pack.p_mz, pack.p_w, pack.p_n, pack.p_alt, pack.p_err, pack.p_kind, pack.s_adduct,
             pack.s_ce, pack.s_pmz)
@@ -293,15 +384,11 @@ class Batches(torch.utils.data.IterableDataset):
         prior_bucket = bucket_of(np.diff(prior_off), self.buckets)
         prior_rows = [np.flatnonzero(prior_bucket == b) for b in range(len(self.buckets))]
         evidence = _evidence(pack)
+        deltas = np.asarray(pack.adduct_deltas)
         if self.synth is not None:
-            store, templates = SynthStore(self.synth), Templates(pack)
-            has = np.asarray(store.present)
-            assert len(has) == len(prior_off) - 1, "the synthesised store is of another pack's prior rows"
-            synth_rows = [rows[has[rows].any(1)] for rows in prior_rows]
+            synth = SynthRows(self.synth, pack, c, counts)
+            synth_rows = [rows[synth.has[rows]] for rows in prior_rows]
             assert all(len(rows) for rows in synth_rows), "a bucket without a synthesised structure"
-            deltas = np.asarray(pack.adduct_deltas)
-            peak_off, P_mz, P_w, P_n, P_err = pack.peak_off, pack.p_mz, pack.p_w, pack.p_n, pack.p_err
-            ions = store.ion_mz.shape[1]
         shapes = [Shape(b, c) for b in self.buckets]
         open_ = [shape.empty(pad) for shape in shapes]
         filled = [0] * len(shapes)
@@ -327,19 +414,8 @@ class Batches(torch.utils.data.IterableDataset):
                     tok = pack.prior_tok[prior_off[r]:prior_off[r + 1]]
                     v["tokens"][q + i, :len(tok)] = tok
                     v["formula"][q + i] = pack.prior_formula[r]
-                    v["source"][q + i] = 1
-                    conds = np.flatnonzero(has[r])
-                    k = min(int(rng.choice(len(counts), p=counts)), len(conds))
-                    formula = pack.prior_formula[r].astype(np.int64)
-                    t = 0
-                    for slot, cond in enumerate(np.sort(rng.choice(conds, k, replace=False))):
-                        pmz, adduct = float(store.cond_pmz[r, cond]), int(store.cond_adduct[r, cond])
-                        template = templates.draw(adduct, float(store.cond_ce[r, cond]), pmz, rng)
-                        a, z = peak_off[template], peak_off[template + 1]
-                        t = fill_synth(q + i, slot, t, c.peaks // k, formula, deltas[adduct], adduct,
-                                       store.cond_ce[r, cond], pmz, store.ion_mz[store.at[r, cond]],
-                                       store.ion_logp[store.at[r, cond]].astype(np.float32), rng.gumbel(size=ions),
-                                       P_mz[a:z], P_w[a:z], P_n[a:z], P_err[a:z, 0], *_targets(v))
+                    synth.fill(v, q + i, r, rng)
+                    annotate(v, q + i, pack.prior_formula[r], deltas)
                 q += n_synth
                 for i, r in enumerate(prior_rows[b][rng.integers(len(prior_rows[b]), size=self.buckets[b].alone)]):
                     tok = pack.prior_tok[prior_off[r]:prior_off[r + 1]]
@@ -347,6 +423,152 @@ class Batches(torch.utils.data.IterableDataset):
                     v["formula"][q + i] = pack.prior_formula[r]
                 yield b, torch.from_numpy(buf)
                 open_[b], filled[b] = shapes[b].empty(pad), 0
+
+
+@dataclass(frozen=True)
+class ListBucket:
+    """A batch of `lists` candidate lists: each `cands` structures of at most `length` tokens, the first the truth,
+    read against `hyps` formula hypotheses of the list's spectra (memory rows; the first the truth's formula)."""
+    length: int
+    lists: int
+    cands: int = 20
+    hyps: int = 4
+
+    @property
+    def slots(self) -> int:
+        return self.lists * self.hyps
+
+    @property
+    def rows(self) -> int:
+        return self.lists * self.cands
+
+    def fields(self, c: WriterConfig) -> dict:
+        return Bucket(self.length, self.slots, 0).fields(c) | {"tokens": (np.uint8, (self.rows, self.length)),
+                                                             "owner": (np.int16, (self.rows,))}
+
+
+# About the token mass of a training batch.
+LIST_BUCKETS = (ListBucket(56, 32), ListBucket(88, 20), ListBucket(162, 10))
+LIST_PPM = 5.0  # other-formula rivals: formulas within this of the truth's mass (training precursors: 90% within 3.2)
+OTHER = 2  # rivals drawn of each other formula
+
+
+class Lists(torch.utils.data.IterableDataset):
+    """An endless stream of (bucket index, buffer) batches of candidate lists (`ListBucket`), for the listwise loss.
+
+    A list's truth is a training molecule with 1..`spectra` of its training spectra (drawn as `Batches` draws a
+    query) or, with a store and probability `synth_share`, a prior structure with synthesised spectra. Its rivals
+    are prior structures: of its formula (as many as the list has room for after the others), and `OTHER` of each of
+    up to `hyps - 1` other formulas within `LIST_PPM` of its mass, the formulas a precursor m/z cannot tell from
+    the true one. Every structure is its canonical spelling (a truth spelled otherwise would be told by its
+    spelling), and never the truth: rivals with the truth's key or spelling are left out.
+
+    Each formula is a hypothesis: the list's peaks annotated under it, online, the true formula's like the others'
+    (so no hypothesis is told by how it was annotated). A structure is read against its own formula's memory row. A
+    list goes to the shortest bucket that holds its longest structure; one without a rival is not drawn."""
+
+    def __init__(self, path, config: WriterConfig, buckets: tuple[ListBucket, ...] = LIST_BUCKETS, entropy: int = 0,
+                 synth: Path | None = None, synth_share: float = 0.5):
+        self.path, self.config, self.buckets, self.entropy = path, config, buckets, entropy
+        self.synth, self.synth_share = synth, synth_share
+
+    def __iter__(self):
+        from casmi.aligned.pack import FormulaIndex
+        from casmi.chem import ELEMENT_MASSES
+
+        info = torch.utils.data.get_worker_info()
+        rng = np.random.default_rng([self.entropy, 1, 0 if info is None else info.id])
+        pack, index, c = WriterPack(self.path), FormulaIndex(self.path), self.config
+        pad = pack.vocab.pad
+        mols, off = pack.train_spectra()
+        rows = pack.train_rows
+        canonical = pack.molecules["canonical"].to_numpy()[mols]
+        e180 = pack.molecules["e180"].to_numpy()[mols]
+        groups = [np.flatnonzero(e180 & canonical), np.flatnonzero(~e180 & canonical)]
+        counts = spectra_counts(pack)[: c.spectra + 1]
+        counts = counts / counts.sum()
+        m_sp, sp_off, sp_tok = np.asarray(pack.m_sp), np.asarray(pack.sp_off), pack.sp_tok
+        m_formula, prior_off = np.asarray(pack.m_formula), np.asarray(pack.prior_off)
+        deltas, masses = np.asarray(pack.adduct_deltas), np.asarray(ELEMENT_MASSES)
+        f_mass, f_start = np.asarray(index.mass), np.asarray(index.start)
+        acquired = (pack.peak_off, pack.p_mz, pack.p_w, pack.s_adduct, pack.s_ce, pack.s_pmz)
+        if self.synth is not None:
+            synth = SynthRows(self.synth, pack, c, counts)
+            synth_rows = np.flatnonzero(synth.has)
+        shapes = [Shape(b, c) for b in self.buckets]
+
+        def empty(b: int):
+            buf, v = shapes[b].empty(pad)
+            v["owner"][:] = np.repeat(np.arange(self.buckets[b].lists) * self.buckets[b].hyps, self.buckets[b].cands)
+            return buf, v
+
+        def rivals(f: int, mass: float, key: np.uint64, tok: np.ndarray, room: int, hyps: int):
+            """Prior rows to rank the truth against and the hypothesis of each (0: the truth's formula), and the
+            other hypotheses' formulas."""
+            lo, hi = np.searchsorted(f_mass, [mass * (1 - LIST_PPM * 1e-6), mass * (1 + LIST_PPM * 1e-6)])
+            near = np.arange(lo, hi)
+            near = near[near != f]
+            others = rng.permutation(near)[: hyps - 1]
+            picked, hyp = [], []
+            for h, g in enumerate(others, 1):
+                n = f_start[g + 1] - f_start[g]
+                take = index.rows[f_start[g] + np.sort(rng.choice(n, min(n, OTHER), replace=False))]
+                picked.append(take)
+                hyp += [h] * len(take)
+            if f >= 0:
+                n = f_start[f + 1] - f_start[f]
+                want = room - len(hyp)
+                same = index.rows[f_start[f] + np.sort(rng.choice(n, min(n, want + 2), replace=False))]  # the truth may hold two
+                same = [r for r in same if index.prior_key[r] != key
+                        and not np.array_equal(pack.prior_tok[prior_off[r]:prior_off[r + 1]], tok)][:want]
+                picked.append(np.asarray(same, np.int64))
+                hyp += [0] * len(same)
+            return (np.concatenate(picked) if picked else np.zeros(0, np.int64)), np.asarray(hyp, np.int64), others
+
+        open_ = [empty(b) for b in range(len(shapes))]
+        filled = [0] * len(shapes)
+        cands, hyps = self.buckets[0].cands, self.buckets[0].hyps
+        assert all((b.cands, b.hyps) == (cands, hyps) for b in self.buckets), "buckets share a list's shape"
+        while True:
+            if self.synth is not None and rng.random() < self.synth_share:
+                r = int(synth_rows[rng.integers(len(synth_rows))])
+                tok, formula = pack.prior_tok[prior_off[r]:prior_off[r + 1]], pack.prior_formula[r]
+                f, key, spectra = int(index.prior_f[r]), index.prior_key[r], None
+            else:
+                g = groups[int(rng.random() < 0.5)]
+                j = g[rng.integers(len(g))]
+                mol = mols[j]
+                tok, formula = sp_tok[sp_off[m_sp[mol]]:sp_off[m_sp[mol] + 1]], m_formula[mol]
+                f, key = int(index.m_f[mol]), index.m_key[mol]
+                own = rows[off[j]:off[j + 1]]
+                k = min(int(rng.choice(len(counts), p=counts)), len(own))
+                spectra = np.sort(rng.choice(own, k, replace=False))
+            rival, hyp, others = rivals(f, float(formula.astype(np.float64) @ masses), key, np.asarray(tok), cands - 1, hyps)
+            if len(rival) == 0:
+                continue
+            lengths = prior_off[rival + 1] - prior_off[rival]
+            b = int(bucket_of(np.array([max(len(tok), int(lengths.max()))]), self.buckets)[0])
+            buf, v = open_[b]
+            row, slot = filled[b] * cands, filled[b] * hyps
+            v["tokens"][row, :len(tok)] = tok
+            for i, (r2, n) in enumerate(zip(rival, lengths, strict=True), 1):
+                v["tokens"][row + i, :n] = pack.prior_tok[prior_off[r2]:prior_off[r2] + n]
+                v["owner"][row + i] = slot + hyp[i - 1]
+            if spectra is None:
+                synth.fill(v, slot, r, rng)
+            else:
+                copy_peaks(slot, spectra, c.peaks // len(spectra), *acquired, *_acquired(v))
+            v["formula"][slot] = formula
+            for h, g in enumerate(others, 1):
+                v["formula"][slot + h] = index.formula[g]
+                v["source"][slot + h] = v["source"][slot]
+                copy_row(slot, slot + h, *_acquired(v))
+            for h in range(len(others) + 1):
+                annotate(v, slot + h, v["formula"][slot + h], deltas)
+            filled[b] += 1
+            if filled[b] == self.buckets[b].lists:
+                yield b, torch.from_numpy(buf)
+                open_[b], filled[b] = empty(b), 0
 
 
 def query_batches(pack: WriterPack, config: WriterConfig, spectra: list[np.ndarray], mols: np.ndarray,

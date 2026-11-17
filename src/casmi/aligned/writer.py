@@ -15,6 +15,11 @@ A structure without spectra (a prior row, or a query read formula-only) has the 
 `casmi.denovo`'s block (self-attention, cross-attention to the memory, KV-cached steps), fed the heavy atoms still to
 be written, so `casmi.denovo.fast_decode.DecodeWorkspace` decodes from it unchanged.
 
+With `judge` the same network also scores a structure as a candidate of a memory row (`Writer.read`,
+`Writer.judge_score`): the decoder reads the structure against the evidence annotated under the structure's own
+formula, and a head over its states adds to the likelihood what a likelihood cannot hold: how the structure compares
+with rivals, of its formula or another (`casmi.aligned.wdata.Lists`, the listwise loss of `casmi.aligned.wtrain`).
+
 Exact-mass arithmetic is the annotator's; nothing here learns it. Masses enter as Fourier features computed in fp32.
 """
 
@@ -60,6 +65,7 @@ class WriterConfig:
     mass_bands: int = 32
     sources: int = 1  # 2: rows are flagged measured (0) or synthesised (1)
     annotated: bool = True  # False: a peak is its m/z, loss from the precursor and weight alone (the m/z-only arm)
+    judge: bool = False  # a head that scores a structure as a candidate of its memory row
 
     @property
     def memory(self) -> int:
@@ -119,6 +125,12 @@ class Writer(nn.Module):
         self.decoder_norm = nn.LayerNorm(c.d)
         self.output = nn.Linear(c.d, c.vocab, bias=False)
         self.output.weight = self.token.weight
+        if c.judge:
+            # Starts as the likelihood's ranking: scale 1 on the log likelihood, a head that outputs 0.
+            self.judge_scale = nn.Parameter(torch.ones(()))
+            self.judge = nn.Sequential(nn.Linear(3 * c.d + 2, c.d), ReLU2(), nn.Linear(c.d, 1))
+            nn.init.zeros_(self.judge[-1].weight)
+            nn.init.zeros_(self.judge[-1].bias)
 
     def hidden_matrices(self) -> list[nn.Parameter]:
         """The weight matrices NorMuon takes: every Linear inside the encoder and decoder blocks."""
@@ -180,12 +192,48 @@ class Writer(nn.Module):
         mask = torch.cat([torch.ones_like(spectrum[:, :1]), spectrum, peak], 1)
         return self._run(memory, mask), mask
 
-    def decode(self, tokens: torch.Tensor, remaining: torch.Tensor, memory: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    def states(self, tokens: torch.Tensor, remaining: torch.Tensor, memory: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        """The decoder's state after each input token, (B, L, d): what `output` reads the next token from."""
         positions = torch.arange(tokens.shape[1], device=tokens.device)
         x = self.token(tokens) + self.position(positions) + self.remaining(count_features(remaining))
         for block in self.decoder:
             x = block(x, block.project_memory(memory), mask)
-        return self.output(self.decoder_norm(x))
+        return self.decoder_norm(x)
+
+    def decode(self, tokens: torch.Tensor, remaining: torch.Tensor, memory: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        return self.output(self.states(tokens, remaining, memory, mask))
+
+    def judge_score(self, states: torch.Tensor, targets: torch.Tensor, sums: torch.Tensor, evidence: torch.Tensor) -> torch.Tensor:
+        """(B,) fp32 scores of structures as candidates, higher the likelier the truth; comparable between
+        candidates of one query, of any formula. states (B, L, d) and targets (B, L) of a teacher-forced read, its
+        `teacher_sums`, and each structure's memory row pooled (`pool_memory`). The likelihood enters as a number
+        (no gradient: the listwise loss shapes the states the head reads, not the writer's distribution)."""
+        real = targets != self.config.pad
+        n = real.sum(1).clamp(min=1)
+        mean = (states * real[..., None]).sum(1) / n[:, None]
+        last = states.gather(1, (n - 1)[:, None, None].expand(-1, 1, states.shape[-1]))[:, 0]
+        nll = sums[:, 0].detach()
+        scalars = torch.stack([nll / n, torch.log(n.float())], 1)
+        head = self.judge(torch.cat([mean, last, evidence, scalars.to(mean.dtype)], 1))[:, 0]
+        return head.float() - self.judge_scale * nll
+
+    @staticmethod
+    def pool_memory(memory: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        """A memory row's mean over its real tokens, (B, d)."""
+        return (memory * mask[..., None]).sum(1) / mask.sum(1, keepdim=True)
+
+    def read(self, tokens: torch.Tensor, owner: torch.Tensor, formula: torch.Tensor, memory: torch.Tensor,
+             mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Structures (R, L; BOS..EOS) each read against memory row `owner[r]`, whose hypothesised formula
+        `formula[owner[r]]` is the structure's: their `teacher_sums` (R, 2) and, under `config.judge`, their
+        `judge_score` (R,)."""
+        inputs, targets = tokens[:, :-1], tokens[:, 1:]
+        remaining = self.heavy(formula)[owner][:, None] - self.token_atoms[inputs].cumsum(1)
+        states = self.states(inputs, remaining, memory[owner], mask[owner])
+        sums = teacher_sums(self.output(states), targets, self.config.pad)
+        if not self.config.judge:
+            return sums, None
+        return sums, self.judge_score(states, targets, sums, self.pool_memory(memory, mask)[owner])
 
     def forward(self, tokens: torch.Tensor, formula: torch.Tensor, evidence: dict[str, torch.Tensor]) -> torch.Tensor:
         """Teacher-forced logits after each input token for (B, L) structures. The first rows are queries with
@@ -209,6 +257,27 @@ class Writer(nn.Module):
             x = block(x, cache.cross[i], cache.mask, cache, i)
         cache.position.add_(1)
         return self.output(self.decoder_norm(x))[:, 0]
+
+
+class Reader(nn.Module):
+    """`Writer.read` of structures against evidence rows encoded once: (R, L) tokens, each row's evidence row
+    `owner`, and the evidence rows' formula and fields."""
+
+    def __init__(self, model: Writer):
+        super().__init__()
+        self.model = model
+
+    def forward(self, tokens: torch.Tensor, owner: torch.Tensor, formula: torch.Tensor,
+                evidence: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor | None]:
+        memory, mask = self.model.encode(formula, **evidence)
+        return self.model.read(tokens.long(), owner.long(), formula, memory, mask)
+
+
+def list_loss(score: torch.Tensor, real: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Per list of (lists, cands) scores whose first column is the truth and `real` marks the rows that hold a
+    structure: the truth's negative log share of the softmax over the list, and whether it scores highest."""
+    score = score.masked_fill(~real, -torch.inf)
+    return -F.log_softmax(score, 1)[:, 0], score[:, 0] >= score.max(1).values
 
 
 def teacher_sums(logits: torch.Tensor, targets: torch.Tensor, pad: int) -> torch.Tensor:

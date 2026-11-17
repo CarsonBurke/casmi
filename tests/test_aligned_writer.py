@@ -9,13 +9,26 @@ import pytest
 import torch
 
 from casmi import usage
+from casmi.aligned import wdata
 from casmi.aligned.annotate import ALTS, ERR_UNIT, annotate_top
-from casmi.aligned.pack import ROLE_EVAL, ROLE_S1, ROLE_TRAIN, WriterPack, held_out_rows, top_peaks
+from casmi.aligned.pack import (
+    ROLE_EVAL,
+    ROLE_S1,
+    ROLE_TRAIN,
+    FormulaIndex,
+    WriterPack,
+    held_out_rows,
+    key_ids,
+    top_peaks,
+    write_index,
+)
 from casmi.aligned.reads import reach_tables
 from casmi.aligned.score import SLOTS, ScoreBucket, Scorer, ScoreShape, aggregate, fill_tokens
 from casmi.aligned.wdata import (
     Batches,
     Bucket,
+    ListBucket,
+    Lists,
     Shape,
     Templates,
     bucket_of,
@@ -29,8 +42,10 @@ from casmi.aligned.writer import (
     EVIDENCE,
     HEAVY_COLUMNS,
     N_ELEMENTS,
+    Reader,
     Writer,
     WriterConfig,
+    list_loss,
     teacher_sums,
 )
 from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELEMENTS
@@ -116,7 +131,7 @@ VOCAB = Vocab.build({"C", "O", "N", "(", ")", "=", "c", "1"})
 SMALL = (Bucket(8, 3, 4), Bucket(16, 2, 3))
 
 
-def write_pack(path, config: WriterConfig) -> WriterPack:
+def write_pack(path, config: WriterConfig, more_prior: tuple[tuple[str, str], ...] = ()) -> WriterPack:
     rng = np.random.default_rng(1)
     smiles = ["CCO", "CC(=O)N", "c1ccccc1CCCCO", "CCN", "OCCO"]
     formulas = ["C2H6O", "C2H5NO", "C10H14O", "C2H7N", "C2H6O2"]
@@ -139,13 +154,14 @@ def write_pack(path, config: WriterConfig) -> WriterPack:
     flat = [x for xs in spellings for x in xs]
     arrays |= {"sp_tok": np.concatenate(flat), "sp_off": np.concatenate([[0], np.cumsum([len(x) for x in flat])]),
                "m_sp": np.concatenate([[0], np.cumsum([len(xs) for xs in spellings])])}
-    prior = [VOCAB.encode(s).astype(np.uint8) for s in ("CO", "CCCO", "CC(C)O", "c1ccccc1O", "OCCCCCCCCO")]
+    prior = [VOCAB.encode(s).astype(np.uint8) for s in ("CO", "CCCO", "CC(C)O", "c1ccccc1O", "OCCCCCCCCO", *(s for s, _ in more_prior))]
     arrays |= {"prior_tok": np.concatenate(prior), "prior_off": np.concatenate([[0], np.cumsum([len(x) for x in prior])]),
-               "prior_formula": formula_counts(["CH4O", "C3H8O", "C3H8O", "C6H6O", "C8H18O2"]), "prior_np": np.zeros(5, bool)}
+               "prior_formula": formula_counts(["CH4O", "C3H8O", "C3H8O", "C6H6O", "C8H18O2", *(f for _, f in more_prior)]),
+               "prior_np": np.zeros(len(prior), bool)}
     path.mkdir()
     for k, x in arrays.items():
         np.save(path / f"{k}.npy", x)
-    pl.DataFrame({"mol_id": [10, 11, 12, 13, 14], "key": list("abcde"), "formula": formulas,
+    pl.DataFrame({"mol_id": [10, 11, 12, 13, 14], "key": [c * 14 for c in "ABCDE"], "formula": formulas,
                   "train": [True, True, True, False, False], "spellings": [1, 2, 1, 1, 1],
                   "canonical": [True, True, False, True, True],
                   "e180": [True, False, False, True, False]}).write_parquet(path / "molecules.parquet")
@@ -436,7 +452,8 @@ def test_scorer_reads_each_spelling_as_the_writer_teaches_it(pack):
     torch.testing.assert_close(out[:4, 0], want[:4, 0], rtol=1e-4, atol=1e-4)
     torch.testing.assert_close(out[:4, 1], want[4:, 0], rtol=1e-4, atol=1e-4)
     torch.testing.assert_close(out[:4, 2], want[:4, 1])
-    assert out[4].tolist() == [0, 0, 0]  # an empty row
+    torch.testing.assert_close(out[:4, 3], -out[:4, 0])  # without the judge head: the log likelihood
+    assert out[4].tolist() == [0, 0, 0, 0]  # an empty row
     assert not torch.isclose(out[0, 0], out[2, 0], atol=1e-3)  # one spelling under two queries' memories
     assert not torch.isclose(out[0, 0], out[0, 1], atol=1e-3)  # and with against without its spectra
 
@@ -444,12 +461,13 @@ def test_scorer_reads_each_spelling_as_the_writer_teaches_it(pack):
 def test_aggregate_sums_spellings_and_keeps_the_canonical_apart():
     table_row = np.array([0, 0, 2, 2, 2, 3])
     first = np.array([True, False, True, False, False, False])
-    nll = np.array([[1.0, 5.0], [2.0, 9.0], [3.0, 4.0], [3.0, 9.0], [3.0, 9.0], [0.5, 9.0]])
+    nll = np.array([[1.0, 5.0, 7.0], [2.0, 9.0, 0.0], [3.0, 4.0, -2.0], [3.0, 9.0, 0.0], [3.0, 9.0, 0.0], [0.5, 9.0, 0.0]])
     out = aggregate(table_row, first, nll, 5)
     np.testing.assert_allclose(out["writer"], [np.logaddexp(-1, -2), np.nan, -3 + np.log(3), -0.5, np.nan])
     np.testing.assert_allclose(out["writer_canon"], [-1, np.nan, -3, np.nan, np.nan])
     np.testing.assert_allclose(out["writer_prior"], [-5, np.nan, -4, np.nan, np.nan])
     np.testing.assert_allclose(out["writer_pmi"], [4, np.nan, 1, np.nan, np.nan])
+    np.testing.assert_allclose(out["judge"], [7, np.nan, -2, np.nan, np.nan])
 
 
 def test_reach_tables_read_cells_missing_pool_truths_and_novelty_bands():
@@ -568,3 +586,124 @@ def test_slice_read_ranks_truths_among_their_rows_and_scores_missing_reads_zero(
     out = slice_read(score, q, is_true, np.array([True, False, False]))
     assert out["rr"]["e180"] == pytest.approx(1 / 3) and out["rr"]["other"] == 0.5 * (0.75 + 0.0)
     assert out["rr"]["sel"] == pytest.approx(0.5 * (1 / 3 + 0.375)) and out["top1"]["other"] == 0.25
+
+
+def test_key_ids_are_the_keys_letters_in_base_26():
+    ids = key_ids(pl.Series(["A" * 14, "A" * 13 + "B", "A" * 12 + "BA", "Z" * 14, "A" * 13 + "B"]))
+    assert ids[:3].tolist() == [0, 1, 26] and ids[1] == ids[4] and len(set(ids.tolist())) == 4
+    with pytest.raises(AssertionError):
+        key_ids(pl.Series(["ABC"]))
+
+
+LIST_PRIOR = (("COC", "C2H6O"), ("CCO", "C2H6O"), ("OCC", "C2H6O"), ("NCC=O", "C2H5NO"), ("CN", "CH5N"))
+
+
+@pytest.fixture
+def list_pack(tmp_path):
+    """The pack with rivals for its two canonical training molecules (CCO, CC(=O)N): prior rows of their formulas,
+    one spelled as the truth (CCO) and one under the truth's key (OCC)."""
+    pack = write_pack(tmp_path / "wpack", small_config(), LIST_PRIOR)
+    keys = [c * 14 for c in "FGHIJKL"] + ["A" * 14] + [c * 14 for c in "MN"]
+    write_index(pack.path, pl.Series(keys))
+    return pack
+
+
+def test_index_groups_prior_rows_by_formula_in_mass_order(list_pack):
+    index, pack = FormulaIndex(list_pack.path), list_pack
+    assert (np.diff(index.mass) > 0).all() and len(index.mass) == 7
+    np.testing.assert_allclose(index.mass, np.asarray(index.formula, np.float64) @ np.asarray(ELEMENT_MASSES))
+    for f in range(len(index.mass)):
+        rows = index.rows[index.start[f]:index.start[f + 1]]
+        assert len(rows) and (np.asarray(pack.prior_formula)[rows] == index.formula[f]).all() and (np.asarray(index.prior_f)[rows] == f).all()
+    assert index.start[-1] == len(pack.prior_off) - 1
+    m_f = np.asarray(index.m_f)
+    assert m_f[2] == -1 and (np.asarray(index.formula)[m_f[[0, 1]]] == np.asarray(pack.m_formula)[[0, 1]]).all()
+    assert index.m_key[0] == index.prior_key[7] and index.m_key[1] not in np.asarray(index.prior_key)
+
+
+def test_lists_rank_a_truth_against_other_structures_each_under_its_own_formulas_annotation(list_pack, monkeypatch):
+    monkeypatch.setattr(wdata, "LIST_PPM", 4e5)  # at these masses no two formulas are within ppm: widen to 40%
+    pack, c = list_pack, small_config()
+    buckets = (ListBucket(8, 2, cands=5, hyps=3), ListBucket(16, 2, cands=5, hyps=3))
+    prior = {bytes(pack.prior_tok[pack.prior_off[r]:pack.prior_off[r + 1]]): r for r in range(len(pack.prior_off) - 1)}
+    truths = {bytes(pack.sp_tok[pack.sp_off[pack.m_sp[m]]:pack.sp_off[pack.m_sp[m] + 1]]): m for m in (0, 1)}
+    deltas = np.asarray(pack.adduct_deltas)
+    stream = iter(Lists(pack.path, c, buckets))
+    seen, same, other = set(), 0, 0
+    for _ in range(20):
+        b, buf = next(stream)
+        bucket = buckets[b]
+        v = Shape(bucket, c).views(buf.numpy())
+        strip = lambda tok: bytes(tok[: int((tok != VOCAB.pad).sum())])  # noqa: E731
+        for li in range(bucket.lists):
+            row, slot = li * bucket.cands, li * bucket.hyps
+            mol = truths[strip(v["tokens"][row])]  # a canonical training molecule, canonically spelled
+            seen.add(mol)
+            np.testing.assert_array_equal(v["formula"][slot], pack.m_formula[mol])
+            assert v["owner"][row] == slot
+            used = {slot}
+            for i in range(row + 1, row + bucket.cands):
+                if v["tokens"][i, 0] == VOCAB.pad:
+                    continue
+                r = prior[strip(v["tokens"][i])]
+                assert strip(v["tokens"][i]) != strip(v["tokens"][row])  # never the truth's spelling ...
+                assert not (mol == 0 and r == 7)  # ... nor a row of its key
+                owner = int(v["owner"][i])
+                assert slot <= owner < slot + bucket.hyps
+                np.testing.assert_array_equal(v["formula"][owner], pack.prior_formula[r])  # read under its own formula
+                assert (owner == slot) == bool((pack.prior_formula[r] == pack.m_formula[mol]).all())
+                used.add(owner)
+                same, other = same + (owner == slot), other + (owner != slot)
+            assert len(used) > 1  # a list has a rival
+            for h in range(slot, slot + bucket.hyps):
+                if h not in used:
+                    assert (v["s_adduct"][h] == -1).all() and (v["p_slot"][h] == ABSENT).all()
+                    continue
+                for k in ("s_adduct", "s_ce", "s_pmz", "p_slot", "p_mz", "p_w"):  # one query's spectra under each hypothesis
+                    np.testing.assert_array_equal(v[k][h], v[k][slot])
+                peak = v["p_slot"][h] != ABSENT
+                assert peak.any()
+                for s in np.unique(v["p_slot"][h][peak]):  # annotated under the hypothesis, spectrum by spectrum
+                    mine = v["p_slot"][h] == s
+                    alt, err, kind, n = annotate(v["formula"][h].astype(np.int64), v["p_mz"][h][mine].astype(np.float64),
+                                                 deltas[v["s_adduct"][h, s]])
+                    np.testing.assert_array_equal(v["p_n"][h][mine], n)
+                    np.testing.assert_array_equal(v["p_alt"][h][mine], alt)
+                    np.testing.assert_array_equal(v["p_err"][h][mine], err)
+    assert seen == {0, 1} and same and other
+
+
+def test_list_loss_is_the_truths_share_of_its_lists_softmax():
+    score = torch.tensor([[2.0, 1.0, 0.0, 50.0], [0.0, 3.0, -1.0, -1.0]])
+    real = torch.tensor([[True, True, True, False], [True, True, False, False]])
+    loss, top1 = list_loss(score, real)
+    torch.testing.assert_close(loss, torch.tensor([-torch.log_softmax(torch.tensor([2.0, 1.0, 0.0]), 0)[0],
+                                                   -torch.log_softmax(torch.tensor([0.0, 3.0]), 0)[0]]))
+    assert top1.tolist() == [True, False]
+
+
+def test_the_judge_starts_as_the_likelihood_and_reads_no_padding(pack):
+    c = small_config(judge=True)
+    model = randomised(Writer(c, VOCAB))
+    rows = evidence_rows(pack, c, [np.array([0, 1]), np.array([4])])
+    evidence = {k: torch.from_numpy(x) for k, x in rows.items()}
+    formula = torch.from_numpy(np.asarray(pack.m_formula)[[0, 2]])
+    tokens = torch.full((3, 16), VOCAB.pad, dtype=torch.uint8)
+    for i, s in enumerate(("CCO", "OCC", "c1ccccc1CCCCO")):
+        ids = VOCAB.encode(s)
+        tokens[i, :len(ids)] = torch.from_numpy(ids.astype(np.uint8))
+    owner = torch.tensor([0, 0, 1])
+    with torch.no_grad():
+        sums, score = Reader(model)(tokens, owner, formula, evidence)
+        torch.testing.assert_close(score, -sums[:, 0])  # the head starts at zero, the scale at one
+        torch.nn.init.normal_(model.judge[-1].weight, std=0.5)
+        sums2, moved = Reader(model)(tokens, owner, formula, evidence)
+        torch.testing.assert_close(sums2, sums)  # the head is no part of the writer's likelihood
+        assert (moved + sums[:, 0]).abs().min() > 1e-4
+        short = Reader(model)(tokens[:2, :8], owner[:2], formula, evidence)[1]  # the same structures, less padding
+        torch.testing.assert_close(short, moved[:2], rtol=1e-4, atol=1e-4)
+    sums, score = Reader(model)(tokens, owner, formula, evidence)
+    score.sum().backward()
+    torch.testing.assert_close(model.judge_scale.grad, -sums[:, 0].sum().detach())
+    assert model.token.weight.grad is not None and model.judge[0].weight.grad.abs().sum() > 0
+    assert Reader(Writer(small_config(), VOCAB))(tokens, owner, formula, evidence)[1] is None

@@ -25,6 +25,8 @@ spellings of prior structures, so:
   writer_prior  log probability of its canonical spelling under the formula alone (the structure prior the writer
                 learned; no spectrum enters)
   writer_pmi    writer_canon - writer_prior: what the spectra add
+  judge         the judge head's score of its canonical spelling (`casmi.aligned.writer.Writer.judge_score`, trained
+                listwise against rivals; a writer without the head: writer_canon)
 
 each to DIR/scores/<name>.parquet (qid, ik14, score; null where unscored), the layout `casmi.omni.evaluate report`
 reads beside `fwd_readout`, the forward score W1's stage 2 holds.
@@ -63,7 +65,7 @@ KSEL = PACK.parents[1] / "e2s/ksel"
 TABLE = PACK.parents[1] / "e2s/omni/w1/table.parquet"
 RANDOM = 2  # random spellings per candidate beside the canonical one
 SLOTS = 8  # queries a batch can hold
-SCORES = ("writer", "writer_canon", "writer_prior", "writer_pmi")
+SCORES = ("writer", "writer_canon", "writer_prior", "writer_pmi", "judge")
 
 
 @dataclass(frozen=True)
@@ -103,8 +105,9 @@ class ScoreShape:
 
 class Scorer(nn.Module):
     """Per spelling (N, L) of a structure of query `owner`: its summed next-token negative log likelihood with the
-    query's spectra and with its formula alone, and its token count, (N, 3) fp32. The queries (`SLOTS` rows of
-    formula and evidence) are encoded once."""
+    query's spectra and with its formula alone, its token count, and its judge score (`Writer.judge_score`; a
+    writer without the head: its log likelihood with spectra), (N, 4) fp32. The queries (`SLOTS` rows of formula
+    and evidence) are encoded once."""
 
     def __init__(self, model: Writer):
         super().__init__()
@@ -116,19 +119,19 @@ class Scorer(nn.Module):
         owner, tokens = owner.long(), tokens.long()
         inputs, targets = tokens[:, :-1], tokens[:, 1:]
         memory, mask = m.encode(formula, **evidence)
+        with_spectra, judge = m.read(tokens, owner, formula, memory, mask)
         alone, alone_mask = m.encode_formula(formula)
         remaining = m.heavy(formula)[owner][:, None] - m.token_atoms[inputs].cumsum(1)
-        pad = m.config.pad
-        with_spectra = teacher_sums(m.decode(inputs, remaining, memory[owner], mask[owner]), targets, pad)
-        formula_only = teacher_sums(m.decode(inputs, remaining, alone[owner], alone_mask[owner]), targets, pad)
-        return torch.stack([with_spectra[:, 0], formula_only[:, 0], with_spectra[:, 1]], 1)
+        formula_only = teacher_sums(m.decode(inputs, remaining, alone[owner], alone_mask[owner]), targets, m.config.pad)
+        return torch.stack([with_spectra[:, 0], formula_only[:, 0], with_spectra[:, 1],
+                            -with_spectra[:, 0] if judge is None else judge], 1)
 
 
 class ScoreStep(GraphedStep):
     def __init__(self, forward, shape: ScoreShape, device: torch.device, pool=lambda: None):
         super().__init__(StaticBatch(shape, device), warmup=1, pool=pool)
         self.forward = forward
-        self.out = torch.zeros(shape.bucket.rows, 3, device=device)
+        self.out = torch.zeros(shape.bucket.rows, 4, device=device)
 
     def _body(self) -> None:
         v = self.batch.views
@@ -231,7 +234,8 @@ def cands(lists: str, workers: int) -> None:
 
 def aggregate(table_row: np.ndarray, first: np.ndarray, nll: np.ndarray, rows: int) -> dict[str, np.ndarray]:
     """`SCORES` per table row (NaN: unscored) from per-spelling records: the table row each belongs to, whether it is
-    the row's canonical spelling, and (n, 2) negative log likelihoods with spectra and with the formula alone."""
+    the row's canonical spelling, and (n, 3): negative log likelihoods with spectra and with the formula alone, and
+    the judge score."""
     out = {k: np.full(rows, np.nan) for k in SCORES}
     total = np.full(rows, -np.inf)
     np.logaddexp.at(total, table_row, -nll[:, 0])
@@ -239,6 +243,7 @@ def aggregate(table_row: np.ndarray, first: np.ndarray, nll: np.ndarray, rows: i
     out["writer_canon"][table_row[first]] = -nll[first, 0]
     out["writer_prior"][table_row[first]] = -nll[first, 1]
     out["writer_pmi"] = out["writer_canon"] - out["writer_prior"]
+    out["judge"][table_row[first]] = nll[first, 2]
     return out
 
 
@@ -317,15 +322,16 @@ class ListReader:
     def __init__(self, model: Writer, device: torch.device, pool=lambda: None):
         forward = compiled(Scorer(model), variants=len(BUCKETS))
         self.steps = [ScoreStep(forward, ScoreShape(b, model.config), device, pool) for b in BUCKETS]
+        self.judge = model.config.judge
         self.gpu_s, self.batches = 0.0, 0
 
     def read(self, plan: Plan, log=None) -> dict[str, np.ndarray]:
         """`SCORES` per list row (NaN: unscored)."""
-        nll = np.full((len(plan.table_row), 2), np.nan)
+        nll = np.full((len(plan.table_row), 3), np.nan)
         for i, (b, buf, records) in enumerate(plan.batches):
             tic = time.perf_counter()
             self.steps[b](buf)
-            nll[records] = self.steps[b].out[: len(records), :2].double().cpu().numpy()
+            nll[records] = self.steps[b].out[: len(records), [0, 1, 3]].double().cpu().numpy()
             self.gpu_s += time.perf_counter() - tic
             self.batches += 1
             if log is not None and i % 500 == 0:
@@ -338,7 +344,8 @@ class ListReader:
 # rivals, `casmi.tb.flat_tag`: read/s1_slice_own_rr_sel ...), so the two overlay in TensorBoard.
 S1_SCORES = {"own": ("writer_canon", "log p(canonical spelling | spectra, formula)"),
              "pmi": ("writer_pmi", "what the spectra add: log p(structure | spectra, formula) - log p(structure | formula)"),
-             "prior": ("writer_prior", "log p(structure | formula), no spectrum: the learned structure prior's ranking")}
+             "prior": ("writer_prior", "log p(structure | formula), no spectrum: the learned structure prior's ranking"),
+             "judge": ("judge", "the judge head's score (trained listwise against rivals; runs with the head only)")}
 S1_ROWS = ("Development lists (data/e2s/ksel, the queries omni's val/ reads), each truth against the database structures "
            "of its formula (kread's `slice` rivals: identical rows and metric to omni's tag of this name). {what} of "
            "{score}. sel = mean of the Enveda-180 queries' and the others' means. A rival the writer cannot spell (37 rows) "
@@ -383,22 +390,25 @@ class S1Read:
 
     def __call__(self) -> dict:
         scores = self.reader.read(self.plan)
-        return {name: slice_read(scores[key], self.q, self.is_true, self.e180) for name, (key, _) in S1_SCORES.items()}
+        return {name: slice_read(scores[key], self.q, self.is_true, self.e180) for name, (key, _) in S1_SCORES.items()
+                if name != "judge" or self.reader.judge}
 
 
 def log_s1(writer, read: dict, step: int) -> None:
     """A development ranking read (`S1Read`) into TensorBoard: read/s1_slice_<score>_<rr|top1>_<part>, and the own
     score's headline again under val/."""
-    for name, (_, score) in S1_SCORES.items():
-        for what, by in read[name].items():
+    for name, by_what in read.items():
+        score = S1_SCORES[name][1]
+        for what, by in by_what.items():
             for part, x in by.items():
                 writer.add_scalar(f"read/s1/slice/{name}/{what}/{part}", x, step,
                                   description=S1_ROWS.format(what={"rr": "RR@25", "top1": "P(rank 1)"}[what], score=score))
-    own = read["own"]
+    own = read.get("judge", read["own"])
     for tag, x in (("sel_slice", own["rr"]["sel"]), ("rr_slice_e180", own["rr"]["e180"]),
                    ("rr_slice_other", own["rr"]["other"]), ("top1_slice", own["top1"]["all"])):
-        writer.add_scalar(f"val/{tag}", x, step, description="The read/s1_slice_own_* value of this name. omni's val/sel also "
-                          "ranks other-formula and generated rows: compare with omni on read/s1_slice_own_rr_sel.")
+        writer.add_scalar(f"val/{tag}", x, step, description="The read/s1_slice_judge_* value of this name (a run without the judge head: "
+                          "read/s1_slice_own_*). omni's val/sel also ranks other-formula and generated rows: compare with "
+                          "omni on read/s1_slice_own_rr_sel.")
 
 
 def dev(args: argparse.Namespace) -> None:
@@ -441,7 +451,7 @@ def board(out: Path, report: dict, step: int, tb: Path) -> None:
 
     writer = SummaryWriter(tb)
     same = report["same_formula"]
-    for name in SCORES:
+    for name in same:
         cells = same[name]["all"]["cells"]
         for score, label in (("score", name), ("fwd_readout", "fwd_readout")):
             for cell, v in cells[score].items():
@@ -491,7 +501,7 @@ def run(args: argparse.Namespace) -> None:
               "main": usage.process(), "scope": scope.report()}
     (out / "scores" / "writer.json").write_text(json.dumps(record, indent=1) + "\n")
     print(json.dumps(record, indent=1))
-    result = w1_report(out, list(SCORES), None)
+    result = w1_report(out, [k for k in SCORES if k != "judge" or reader.judge], None)
     (out / "report_writer.json").write_text(json.dumps(result, indent=1) + "\n")
     show(result)
     board(out, result, state["step"], args.run / "tb")

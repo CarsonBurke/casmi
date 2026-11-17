@@ -1,6 +1,7 @@
 """The writer's store: what the de novo head trains and is read from, computed once (`docs/data.md`, "aligned").
 
     python -m casmi.aligned.pack build [--out data/aligned/wpack] [--workers 8] [--sample N]
+    python -m casmi.aligned.pack index [--out data/aligned/wpack]      # the prior rows by formula (`FormulaIndex`)
 
 Rows:
   spectra    corpus spectra with a known adduct that are a training spectrum (below), an S1 query's own
@@ -29,7 +30,11 @@ Files (OUT): spectra.parquet (row order: spec_id, mol, role bits, n_peaks), peak
 p_kind.npy (u8), s_*.npy per spectrum, adduct_deltas.npy ((adducts, 2) ion deltas by adduct id), molecules.parquet (row order: mol_id, key, formula, train, spellings, canonical: its first spelling is the canonical one, e180),
 m_formula.npy (i16 (mols, 16)), sp_tok.npy (u8), sp_off.npy, m_sp.npy ((mols + 1,) spelling ranges), prior_tok.npy,
 prior_off.npy, prior_formula.npy, prior_np.npy, vocab.json (the token vocabulary), queries.parquet (set, qid, mol, pool, cls, spectra: pack rows),
-build.json (counts, annotation statistics, CPU and memory).
+build.json (counts, annotation statistics, CPU and memory). `index` adds f_formula.npy (i16 (formulas, 16): the prior
+rows' distinct formulas by ascending mass), f_mass.npy (f64), f_start.npy and f_rows.npy (formula f's prior rows are
+f_rows[f_start[f]:f_start[f + 1]]), prior_f.npy (i32: each prior row's formula), m_f.npy (i32: each molecule's
+formula in that order, -1 where no prior row has it), prior_key.npy and m_key.npy (u64 `key_ids` of the corpus's InChIKey14 and of the molecules' metric keys) and
+index.json.
 """
 
 from __future__ import annotations
@@ -331,6 +336,67 @@ def build_prior(out: Path, sample: int, held: pl.DataFrame, workers: int, pool_u
             "held_out_by_metric_key": int(leak.sum())}
 
 
+def key_ids(keys: pl.Series) -> np.ndarray:
+    """A 14-letter key as a uint64: its letters as base-26 digits, modulo 2^64 (26^14 is 3.5 x 2^64; equal keys
+    give equal ids and unequal ones collide about once in 5e18 pairs)."""
+    assert keys.null_count() == 0 and (keys.str.len_bytes() == 14).all(), "keys must be 14 letters"
+    digits = np.frombuffer("".join(keys.to_list()).encode(), np.uint8).reshape(-1, 14).astype(np.uint64) - np.uint64(65)
+    out = np.zeros(len(digits), np.uint64)
+    for column in digits.T:
+        out = out * np.uint64(26) + column
+    return out
+
+
+def write_index(out: Path, prior_keys: pl.Series) -> dict:
+    """The prior rows grouped by formula, formulas by ascending mass, and the keys that tell a prior row from a
+    molecule: what drawing a structure's rivals (its formula's other rows, the rows of formulas of about its mass)
+    takes without a scan. `prior_keys`: the prior rows' InChIKey14. Reads the built pack; no chemistry."""
+    from casmi.chem import ELEMENT_MASSES
+
+    formula = np.load(out / "prior_formula.npy")
+    assert len(prior_keys) == len(formula), "a key per prior row"
+    distinct, inverse = np.unique(formula, axis=0, return_inverse=True)
+    mass = distinct.astype(np.float64) @ np.asarray(ELEMENT_MASSES)
+    by_mass = np.argsort(mass, kind="stable")
+    rank = np.empty(len(by_mass), np.int64)
+    rank[by_mass] = np.arange(len(by_mass))
+    f = rank[inverse.ravel()]
+    m_formula = np.load(out / "m_formula.npy")
+    both = np.unique(np.concatenate([distinct[by_mass], m_formula]), axis=0, return_inverse=True)[1].ravel()
+    where = np.full(both.max() + 1, -1, np.int64)
+    where[both[: len(distinct)]] = np.arange(len(distinct))
+    m_f = where[both[len(distinct):]]
+    np.save(out / "f_formula.npy", distinct[by_mass])
+    np.save(out / "f_mass.npy", mass[by_mass])
+    np.save(out / "f_start.npy", np.concatenate([[0], np.cumsum(np.bincount(f, minlength=len(distinct)))]).astype(np.int64))
+    np.save(out / "f_rows.npy", np.argsort(f, kind="stable").astype(np.int32))
+    np.save(out / "prior_f.npy", f.astype(np.int32))
+    np.save(out / "m_f.npy", m_f.astype(np.int32))
+    np.save(out / "prior_key.npy", key_ids(prior_keys))
+    np.save(out / "m_key.npy", key_ids(pl.read_parquet(out / "molecules.parquet", columns=["key"])["key"]))
+    return {"formulas": len(distinct), "prior_rows": len(formula), "molecules": len(m_f),
+            "molecules_with_prior_formula": int((m_f >= 0).sum())}
+
+
+def build_index(out: Path) -> None:
+    start = time.monotonic()
+    keys = pl.scan_parquet(PRIOR / "corpus.parquet").filter(~pl.col("excluded")).select("ik14").collect()["ik14"]
+    build = json.loads((out / "build.json").read_text())
+    assert not build["sample"] and build["prior"]["held_out_by_metric_key"] == 0, \
+        "the pack's prior rows are not the corpus's usable rows in order"
+    report = write_index(out, keys) | {"seconds": time.monotonic() - start, "main": usage.process()}
+    (out / "index.json").write_text(json.dumps(report, indent=1) + "\n")
+    print(json.dumps(report, indent=1))
+
+
+class FormulaIndex:
+    """The pack's prior rows by formula (`build_index`), memory-mapped."""
+
+    def __init__(self, path: Path):
+        for k in ("f_formula", "f_mass", "f_start", "f_rows", "prior_f", "m_f", "prior_key", "m_key"):
+            setattr(self, k.removeprefix("f_") if k.startswith("f_") else k, np.load(Path(path) / f"{k}.npy", mmap_mode="r"))
+
+
 class WriterPack:
     """The store, memory-mapped: per spectrum arrays (`s_*`, `peak_off`), per peak arrays (`p_*`), per molecule
     (`m_formula`, the spelling ranges `m_sp`, `sp_off`, `sp_tok`), the prior rows and the query table."""
@@ -364,12 +430,15 @@ class WriterPack:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("build",))
+    ap.add_argument("stage", choices=("build", "index"))
     ap.add_argument("--out", type=Path, default=OUT)
     ap.add_argument("--workers", type=int, default=min(8, os.cpu_count() or 1))
     ap.add_argument("--sample", type=int, default=0, help="profile: this many evenly spaced spectra, 4x as many prior rows")
     args = ap.parse_args()
-    build(args.out, min(args.workers, 8), args.sample)
+    if args.stage == "index":
+        build_index(args.out)
+    else:
+        build(args.out, min(args.workers, 8), args.sample)
 
 
 if __name__ == "__main__":
