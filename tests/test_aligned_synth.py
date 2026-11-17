@@ -15,6 +15,7 @@ from casmi.aligned.synth import (
     UNUSABLE,
     Conditions,
     PackedRecords,
+    adduct_lines,
     draw_conditions,
     fit_shape,
     graph_record,
@@ -110,7 +111,7 @@ def test_item_offsets_are_the_item_table():
 def test_precursor_mz_is_the_adducts():
     ids = np.array([[0, 1], [2, 4], [3, 0]])
     mass = np.array([180.0634, 46.0419, 500.25])
-    got = precursor_mz(ADDUCTS, ids, mass[:, None])
+    got = precursor_mz(adduct_lines(ADDUCTS), ids, mass[:, None])
     for i in range(3):
         for c in range(2):
             assert got[i, c] == pytest.approx(parse_adduct(ADDUCTS.names[ids[i, c]]).ion_mz(mass[i]), abs=1e-9)
@@ -158,7 +159,7 @@ class Records:
 
 def conditions(n_units: int, per: int, masses: np.ndarray) -> Conditions:
     adduct = np.tile(np.arange(per) % 3, n_units).astype(np.int16)  # [M+H]+, [M+Na]+, [M-H]-
-    pmz = precursor_mz(ADDUCTS, adduct, np.repeat(masses, per))
+    pmz = precursor_mz(adduct_lines(ADDUCTS), adduct, np.repeat(masses, per))
     ce = np.full((n_units * per, MAX_CE_VALUES), np.nan, np.float32)
     ce[:, 0] = 20.0
     return Conditions(ADDUCTS, adduct, pmz, ce, np.zeros(n_units * per, np.int8), np.zeros(n_units * per, np.int8))

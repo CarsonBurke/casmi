@@ -30,6 +30,8 @@ Files (OUT), n rows by C conditions by K ions:
   ion_logp.npy  float16 (n, C, K)  log probability mass of the ion, -inf where absent
   cond_adduct.npy int16 (n, C), cond_ce.npy float32 (n, C) (first collision energy, NaN unknown), cond_pmz.npy
                 float64 (n, C)     the conditions (adduct ids of `casmi.spectra.SpectrumStore().adducts`)
+                                   `cond_pmz` is the exact ion m/z: the loader gives it a measured precursor's error
+  adduct_line.npy float64 (adducts, 2)  each adduct id's ion m/z as a line in the neutral mass (`adduct_lines`)
   ok.npy        bool (n,)          False: not simulated, its ion rows are absent
   present.npy   bool (n, C)        the row has at least one ion under the condition (False wherever `ok` is)
   c_ion_mz.npy, c_ion_logp.npy (m, K), c_at.npy int64 (n, C)
@@ -137,12 +139,17 @@ def draw_conditions(pools: list[np.ndarray], share: list[float], water: np.ndarr
     return pick.reshape(len(n_o), per)
 
 
-def precursor_mz(adducts: AdductVocab, adduct_id: np.ndarray, mass: np.ndarray) -> np.ndarray:
-    """Ion m/z of neutral monoisotopic `mass` under each adduct id (`casmi.chem.Adduct.ion_mz`, which is linear)."""
+def adduct_lines(adducts: AdductVocab) -> np.ndarray:
+    """(adducts, 2): each adduct id's ion m/z as a line in the neutral monoisotopic mass, (at mass 0, slope)
+    (`casmi.chem.Adduct.ion_mz`, which is linear)."""
     parsed = [parse_adduct(n) for n in adducts.names]
     at0 = np.array([a.ion_mz(0.0) for a in parsed])
-    slope = np.array([a.ion_mz(1.0) for a in parsed]) - at0
-    return at0[adduct_id] + slope[adduct_id] * mass
+    return np.stack([at0, np.array([a.ion_mz(1.0) for a in parsed]) - at0], 1)
+
+
+def precursor_mz(lines: np.ndarray, adduct_id: np.ndarray, mass: np.ndarray) -> np.ndarray:
+    """Ion m/z of neutral monoisotopic `mass` under each adduct id (`adduct_lines`)."""
+    return lines[adduct_id, 0] + lines[adduct_id, 1] * mass
 
 
 class Gathered:
@@ -661,9 +668,10 @@ def build(args) -> None:
         pick = draw_conditions(list(pools.values()), share, adducts.water[np.maximum(spectra.adduct_id, 0)],
                                counts[:, I_O], C, np.random.default_rng([args.seed, 1]))
         cond_adduct = spectra.adduct_id[pick].astype(np.int16)
-        cond_pmz = precursor_mz(adducts, cond_adduct, (counts.astype(np.float64) @ ELEMENT_MASSES)[:, None])
+        lines = adduct_lines(adducts)
+        cond_pmz = precursor_mz(lines, cond_adduct, (counts.astype(np.float64) @ ELEMENT_MASSES)[:, None])
         cond_ce = spectra.ce[pick][..., 0].astype(np.float32)
-        for name, x in (("cond_adduct", cond_adduct), ("cond_ce", cond_ce), ("cond_pmz", cond_pmz)):
+        for name, x in (("cond_adduct", cond_adduct), ("cond_ce", cond_ce), ("cond_pmz", cond_pmz), ("adduct_line", lines)):
             if (out / f"{name}.npy").exists():
                 assert np.array_equal(np.load(out / f"{name}.npy"), x, equal_nan=True), f"{name} is of another build"
             else:

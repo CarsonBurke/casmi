@@ -253,12 +253,13 @@ def synth_slot(i, slot, t, quota, adduct, ce, pmz, ion_mz, ion_logp, gumbel, t_m
 
 class SynthStore:
     """Simulated acquisitions of the pack's prior rows (`casmi.aligned.synth`), memory-mapped: per row and condition
-    the acquisition (`cond_*`) and whether it has any ion (`present`); the ions of the present ones, K a condition by
-    descending probability (`ion_mz`, `ion_logp`: row `at[row, condition]`)."""
+    the acquisition (`cond_*`; `cond_pmz` the exact ion m/z) and whether it has any ion (`present`); the ions of the
+    present ones, K a condition by descending probability (`ion_mz`, `ion_logp`: row `at[row, condition]`);
+    `adduct_line` each adduct's ion m/z as a line in the neutral mass."""
 
     def __init__(self, path: Path):
         self.path = Path(path)
-        for k in ("cond_adduct", "cond_ce", "cond_pmz", "present"):
+        for k in ("cond_adduct", "cond_ce", "cond_pmz", "present", "adduct_line"):
             setattr(self, k, np.load(self.path / f"{k}.npy"))
         self.at = np.load(self.path / "c_at.npy")
         for k in ("ion_mz", "ion_logp"):  # the compact view: asked into the page cache whole, once
@@ -272,11 +273,22 @@ class Templates:
     (`synth_peaks`): those of Enveda-180 molecules, the instrument the simulated conditions are drawn from. A
     template shares the simulated acquisition's adduct and collision energy (which set a measured spectrum's weight
     profile: the precursor's weight falls from .57 under 25 eV to 0 over 45) where that stratum has
-    `TEMPLATE_WINDOW` spectra, and is drawn among the `TEMPLATE_WINDOW` nearest in precursor m/z."""
+    `TEMPLATE_WINDOW` spectra, and is drawn among the `TEMPLATE_WINDOW` nearest in precursor m/z.
 
-    def __init__(self, pack: WriterPack):
+    `ppm[row]` is a template's precursor error: its measured precursor m/z against its molecule's ion under its
+    adduct (`lines`: `casmi.aligned.synth.adduct_lines`), in ppm. A simulated precursor takes it; exact, it would
+    tell its structure's formula from every other formula of the mass, as no measured precursor does."""
+
+    def __init__(self, pack: WriterPack, lines: np.ndarray):
+        from casmi.chem import ELEMENT_MASSES
+
         rows = np.flatnonzero((np.asarray(pack.s_role) & ROLE_TRAIN) > 0)
         rows = rows[pack.molecules["e180"].to_numpy()[np.asarray(pack.s_mol)[rows]]]
+        mass = np.asarray(pack.m_formula, np.float64)[np.asarray(pack.s_mol)[rows]] @ np.asarray(ELEMENT_MASSES)
+        line = lines[np.asarray(pack.s_adduct)[rows]]
+        exact = line[:, 0] + line[:, 1] * mass
+        self.ppm = np.full(len(pack.s_mol), np.nan)
+        self.ppm[rows] = (np.asarray(pack.s_pmz)[rows] / exact - 1) * 1e6
         rows = rows[np.argsort(np.asarray(pack.s_pmz)[rows], kind="stable")]
         self.all = (rows, np.asarray(pack.s_pmz)[rows])
         adduct, ce = np.asarray(pack.s_adduct)[rows], self._level(np.asarray(pack.s_ce)[rows, 0])
@@ -304,14 +316,15 @@ class SynthRows:
     holds an acquisition of."""
 
     def __init__(self, path: Path, pack: WriterPack, config: WriterConfig, counts: np.ndarray):
-        self.store, self.templates, self.pack, self.config, self.counts = SynthStore(path), Templates(pack), pack, config, counts
+        self.store, self.pack, self.config, self.counts = SynthStore(path), pack, config, counts
+        self.templates = Templates(pack, self.store.adduct_line)
         assert len(self.store.present) == len(pack.prior_off) - 1, "the synthesised store is of another pack's prior rows"
         self.has = np.asarray(self.store.present).any(1)
         self.ions = self.store.ion_mz.shape[1]
 
     def fill(self, v: dict, i: int, r: int, rng: np.random.Generator) -> None:
         """Batch row i's acquisitions and peaks (unannotated) from 1..C of prior row r's simulated acquisitions, the
-        count drawn from `counts`; the row's `source` is set."""
+        count drawn from `counts`, each precursor with its template's error; the row's `source` is set."""
         store, pack = self.store, self.pack
         v["source"][i] = 1
         conds = np.flatnonzero(store.present[r])
@@ -320,6 +333,7 @@ class SynthRows:
         for slot, cond in enumerate(np.sort(rng.choice(conds, k, replace=False))):
             pmz, adduct = float(store.cond_pmz[r, cond]), int(store.cond_adduct[r, cond])
             template = self.templates.draw(adduct, float(store.cond_ce[r, cond]), pmz, rng)
+            pmz *= 1 + self.templates.ppm[template] * 1e-6  # as measured
             a, z = pack.peak_off[template], pack.peak_off[template + 1]
             t = synth_slot(i, slot, t, self.config.peaks // k, adduct, store.cond_ce[r, cond], pmz,
                            store.ion_mz[store.at[r, cond]], store.ion_logp[store.at[r, cond]].astype(np.float32),

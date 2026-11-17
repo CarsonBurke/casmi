@@ -11,12 +11,13 @@ With `--recipe '{"lists": true}'` the model has the judge head (`WriterConfig.ju
 update: the batch above and a batch of candidate lists (`casmi.aligned.wdata.Lists`): the truth among prior
 structures of its formula and of other formulas of its mass, each read against the spectra annotated under its own
 formula. The lists' loss is the truth's negative log share of the softmax over its list's judge scores (times
-`list_weight`). Its gradient is added to the writer's, on the weights the two share scaled down to at most
-`list_share` of the writer's gradient norm: the optimisers normalise their updates, so a loss given updates of its
-own moves the weights as far as the writer's whatever its gradient's size (run j0 alternated the two and lost the
-writer: ABLATIONS.md). So one network writes and judges, and judging cannot outvote writing. `init` starts from
-another run's weights (the head is new). Such a run keeps `best.pt` at, and is culled on, the judge's
-`read/s1_slice_judge_rr_sel`.
+`list_weight`). Its gradient is added to the writer's, on each weight tensor the two share scaled down to at most
+`list_share` of the writer's gradient norm there (per tensor: the optimisers normalise per matrix and per
+coordinate, so a norm over all weights would leave the tensors the head reads through to the lists). Run j0 gave
+the lists updates of their own, uncapped, and lost the writer within 1,000 steps (ABLATIONS.md). So one network
+writes and judges, and judging cannot outvote writing. `init` starts from another run's weights (the head is new)
+and reads them before the first step: at the start the judge is the writer's likelihood ranking. Such a run keeps
+`best.pt` at, and is culled on, the judge's `read/s1_slice_judge_rr_sel`.
 
 The development read, every `eval_every` steps on the averaged weights: the S1 queries (`data/e2s/ksel`, disjoint from
 the evaluation queries; no training role holds their keys), each structure's likelihood with its spectra and with its
@@ -62,7 +63,7 @@ from casmi.aligned.writer import EVIDENCE, Reader, Writer, WriterConfig, list_lo
 from casmi.autocull import AutoCullHook, MetricSpec
 from casmi.checkpoint import Checkpointer, save_atomic
 from casmi.cuda_graph import GraphedStep, StaticBatch, compiled, prewarm, use_expandable_segments
-from casmi.training import EMA, Waited, grad_norm, lr_at, make_optimizers, set_lr_scale
+from casmi.training import EMA, Waited, lr_at, make_optimizers, set_lr_scale
 
 
 @dataclass
@@ -82,7 +83,7 @@ class Recipe:
     synth: str = ""  # a store of synthesised spectra of the prior rows: train on `SYNTH_BUCKETS`
     lists: bool = False  # each step also a batch of candidate lists under the listwise loss
     list_weight: float = 1.0
-    list_share: float = 0.5  # the most the lists' gradient norm may be of the writer's, on the weights they share
+    list_share: float = 0.5  # the most the lists' gradient norm may be of the writer's, on each tensor they share
     init: str = ""  # a checkpoint (best.pt) whose weights the model starts from
     cull_warmup: int = 4  # development reads before patience starts
     cull_patience: int = 4
@@ -108,16 +109,23 @@ def write_grads(params: list[torch.nn.Parameter], loss: torch.Tensor) -> None:
 
 def add_capped(params: list[torch.nn.Parameter], grads: tuple[torch.Tensor, ...], shared: list[bool],
                share: float) -> torch.Tensor:
-    """Add a second loss's gradient `grads` to the standing gradients of `params`, on the `shared` parameters (those
-    the standing gradient's loss trains) times min(1, share * |standing| / |grads|), norms over the shared ones:
-    there the second loss weighs at most `share` of the first, whatever its size. Returns (3,): the standing and the
-    added gradient's norms on the shared parameters, and the factor."""
-    standing = grad_norm([p for p, s in zip(params, shared, strict=True) if s])
-    added = torch.linalg.vector_norm(torch.stack(torch._foreach_norm([g for g, s in zip(grads, shared, strict=True) if s])))
+    """Add a second loss's gradient `grads` to the standing gradients of `params`: on a `shared` parameter (one the
+    standing gradient's loss trains) times min(1, share * |standing| / |grads|), norms over that tensor, so there
+    the second loss weighs at most `share` of the first, whatever its size; elsewhere whole. Returns (3,) over the
+    shared parameters: the standing and the added gradient's norms, and the norm of what was added over the added
+    gradient's (1: nothing was capped)."""
+    at = [i for i, s in enumerate(shared) if s]
+    standing = torch.stack(torch._foreach_norm([params[i].grad for i in at]))
+    added = torch.stack(torch._foreach_norm([grads[i] for i in at]))
     scale = (share * standing / added.clamp(min=1e-20)).clamp(max=1.0)
-    for p, g, s in zip(params, grads, shared, strict=True):
-        p.grad.add_(g * scale if s else g)
-    return torch.stack([standing, added, scale])
+    for i, k in zip(at, scale.unbind(), strict=True):
+        params[i].grad.add_(grads[i] * k)
+    for i, s in enumerate(shared):
+        if not s:
+            params[i].grad.add_(grads[i])
+    total = torch.linalg.vector_norm(added)
+    kept = torch.where(total > 0, torch.linalg.vector_norm(added * scale) / total.clamp(min=1e-20), 1.0)
+    return torch.stack([torch.linalg.vector_norm(standing), total, kept])
 
 
 class TrainStep(GraphedStep):
@@ -148,8 +156,9 @@ LIST_TOTALS = ("loss", "lists", "top1", "steps", "writer_grad", "list_grad", "li
 
 class ListStep(GraphedStep):
     """A batch of candidate lists (`casmi.aligned.wdata.ListBucket`) after a `TrainStep` that left the writer's
-    gradient: the listwise loss's gradient is added, on the weights the writer trains scaled to at most `share` of
-    the writer's gradient norm, and the update is made."""
+    gradient: the listwise loss's gradient is added (`add_capped`: at most `share` of the writer's on each tensor
+    the writer trains) and the update is made. The standing gradients are then zero: a list batch without a writer
+    batch before it (a warm-up call) trains the head alone."""
 
     apply = True
 
@@ -175,6 +184,8 @@ class ListStep(GraphedStep):
         for opt in self.opts:
             opt.step()
         self.ema.update()
+        for p in self.params:
+            p.grad.zero_()
         self.totals.add_(torch.cat([torch.stack([loss.sum(), self.lists, top1.sum().float(), self.one]), norms]).detach())
 
 
@@ -243,7 +254,8 @@ def run(args: argparse.Namespace) -> None:
                         patience_evaluations=recipe.cull_patience)
     step, best, culled = 0, math.inf, False
     last = out / "last.pt"
-    if not last.exists() and recipe.init:
+    fresh = not last.exists()
+    if fresh and recipe.init:
         start = torch.load(recipe.init, map_location=device, weights_only=False)
         if WriterConfig(**start["config"] | {"judge": config.judge}) != config:
             raise ValueError("the initial checkpoint is of another configuration")
@@ -352,6 +364,8 @@ def run(args: argparse.Namespace) -> None:
         tmp.write_text(json.dumps({"step": step, "steps": recipe.steps, "best": best, "culled": culled, "done": done}) + "\n")
         tmp.replace(out / "status.json")
 
+    if fresh and recipe.init:  # the initial weights' read (the warm-up's updates are at the schedule's first rate)
+        evaluate()
     began, logged = time.perf_counter(), step
     # The warm-up calls were their batches' steps: a held step that lent a batch to one is not run again.
     pending = iter([calls for calls in held if all(buf is not first[b] for b, buf in calls)])
@@ -384,14 +398,14 @@ def run(args: argparse.Namespace) -> None:
                                   description="Share of training lists whose truth has the highest judge score.")
                 writer.add_scalar("train/judge_scale", model.judge_scale.item(), step,
                                   description="The judge score's weight on the log likelihood (starts at 1).")
-                shared = "on the weights the writer and the judge share, mean over the interval's steps"
+                shared = "over the weights the writer and the judge share, mean over the interval's steps"
                 writer.add_scalar("train/grad_norm_writer", x["writer_grad"] / x["steps"], step,
                                   description=f"Norm of the writer's loss's gradient {shared}.")
                 writer.add_scalar("train/grad_norm_lists", x["list_grad"] / x["steps"], step,
                                   description=f"Norm of the listwise loss's gradient {shared}, before it is scaled.")
                 writer.add_scalar("train/list_grad_scale", x["list_scale"] / x["steps"], step,
-                                  description=f"The factor on the listwise loss's gradient {shared}: 1 unless its norm is "
-                                              f"over {recipe.list_share:g} of the writer's.")
+                                  description=f"Norm of the listwise loss's gradient as added over its norm, {shared}: 1 "
+                                              f"unless on some tensor it was over {recipe.list_share:g} of the writer's.")
                 per_token |= {"grad_writer": x["writer_grad"] / x["steps"], "grad_lists": x["list_grad"] / x["steps"],
                               "list_scale": x["list_scale"] / x["steps"]}
             writer.add_scalar("speed/steps_per_s", rate, step)

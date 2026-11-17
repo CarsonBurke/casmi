@@ -230,6 +230,9 @@ def test_synthesised_peaks_take_the_templates_weights_errors_and_unannotated_pea
     np.testing.assert_allclose(mz[:n], [200.0 * (1 - 200 * ERR_UNIT), 100.0 * (1 + 7 * ERR_UNIT), 300.0 * (1 + 100 * ERR_UNIT)])
 
 
+LINES = np.array([[PROTON[0], 1.0]] * 4)  # every adduct of the fixture: a protonated ion
+
+
 def write_synth(path, pack: WriterPack, ions: int = 5) -> None:
     """Two simulated acquisitions per prior row: fragments of the row's own formula, protonated; row 1 has none and
     row 3 only the second."""
@@ -251,6 +254,7 @@ def write_synth(path, pack: WriterPack, ions: int = 5) -> None:
                  "cond_ce": np.full((rows, 2), 30.0, np.float32), "present": ok[:, None] & (ion_mz[:, :, 0] > 0),
                  "cond_pmz": np.asarray(pack.prior_formula, np.float64) @ np.asarray(ELEMENT_MASSES) + PROTON[0]}.items():
         np.save(path / f"{k}.npy", x[:, None].repeat(2, 1) if k == "cond_pmz" else x)
+    np.save(path / "adduct_line.npy", LINES)
     from casmi.aligned.synth import compact
 
     compact(path, {"ion_mz": ion_mz, "ion_logp": ion_logp}, ok[:, None] & (ion_mz[:, :, 0] > 0))
@@ -260,8 +264,11 @@ def test_synthesised_rows_are_flagged_annotated_prior_structures(pack, tmp_path)
     c = small_config(sources=2)
     write_synth(tmp_path / "synth", pack)
     buckets = (Bucket(8, 3, 2, 3), Bucket(16, 2, 2, 2))
-    templates = Templates(pack)
+    templates = Templates(pack, LINES)
     assert sorted(templates.all[0].tolist()) == [0, 1, 2] and (np.diff(templates.all[1]) >= 0).all()
+    exact = np.asarray(pack.m_formula, np.float64)[0] @ np.asarray(ELEMENT_MASSES) + PROTON[0]  # the templates' molecule
+    np.testing.assert_allclose(templates.ppm[:3], (np.asarray(pack.s_pmz)[:3] / exact - 1) * 1e6)
+    assert np.isnan(templates.ppm[3:]).all()
     assert {templates.draw(2, 30.0, m, np.random.default_rng(i)) for i in range(40) for m in (0.0, 1e4)} == {0, 1, 2}
     prior = {bytes(pack.prior_tok[pack.prior_off[r]:pack.prior_off[r + 1]]): r for r in range(len(pack.prior_off) - 1)}
     stream = iter(Batches(pack.path, c, buckets, synth=tmp_path / "synth"))
@@ -278,6 +285,10 @@ def test_synthesised_rows_are_flagged_annotated_prior_structures(pack, tmp_path)
             np.testing.assert_array_equal(v["formula"][i], pack.prior_formula[r])
             k = int((v["s_adduct"][i] >= 0).sum())
             assert 1 <= k <= (1 if r == 3 else 2) and (v["s_adduct"][i, :k] == 2).all() and (v["s_ce"][i, :k] == 30).all()
+            # A precursor is the structure's exact ion with one template's measured error, never exact.
+            ion = float(np.asarray(pack.prior_formula[r], np.float64) @ np.asarray(ELEMENT_MASSES)) + PROTON[0]
+            for pmz in v["s_pmz"][i, :k]:
+                assert np.isclose((pmz / ion - 1) * 1e6, templates.ppm[:3], rtol=1e-6).any()
             slots = v["p_slot"][i]
             peak = slots != ABSENT
             assert (np.bincount(slots[peak], minlength=k)[:k] <= c.peaks // k).all() and (np.diff(slots[peak]) >= 0).all()
@@ -546,23 +557,23 @@ def test_group_losses_split_rows_at_the_buckets_boundaries():
     assert group_losses(sums, Bucket(8, 2, 4)).tolist() == [[2, 4], [0, 0], [28, 32]]
 
 
-def test_a_second_losss_gradient_is_capped_on_the_shared_weights_alone():
+def test_a_second_losss_gradient_is_capped_on_each_shared_tensor():
     from casmi.aligned.wtrain import add_capped, write_grads
 
-    shared, own, unused = (torch.nn.Parameter(torch.tensor(x)) for x in ([3.0, 4.0], [1.0], [7.0]))
-    params = [shared, own, unused]
+    a, b, own = (torch.nn.Parameter(torch.tensor(x)) for x in ([3.0, 4.0], [1.0], [1.0]))
+    params, shared = [a, b, own], [True, True, False]
+    first = lambda: write_grads(params, (a * torch.tensor([3.0, 4.0])).sum() + 2 * b.sum())  # noqa: E731
     for p in params:
         p.grad = torch.full_like(p, 9.0)  # stale: a first loss overwrites it
-    write_grads(params, (shared * torch.tensor([3.0, 4.0])).sum())  # norm 5 on the shared weights
-    assert [p.grad.tolist() for p in params] == [[3.0, 4.0], [0.0], [0.0]]
-    second = (torch.tensor([0.0, 20.0]), torch.tensor([6.0]), torch.tensor([0.0]))  # norm 20 there: over half of 5
-    assert add_capped(params, second, [True, False, True], 0.5).tolist() == pytest.approx([5.0, 20.0, 0.125])
-    assert [p.grad.tolist() for p in params] == [[3.0, 6.5], [6.0], [0.0]]
-    write_grads(params, (shared * torch.tensor([3.0, 4.0])).sum())
-    small = (torch.tensor([1.0, 0.0]), torch.tensor([0.0]), torch.tensor([0.0]))  # under the cap: added whole
-    assert add_capped(params, small, [True, False, True], 0.5)[2] == 1 and shared.grad.tolist() == [4.0, 4.0]
-    write_grads(params, (shared * torch.tensor([3.0, 4.0])).sum())
-    assert add_capped(params, tuple(torch.zeros_like(g) for g in small), [True, False, True], 0.5)[2] == 1  # no gradient yet
+    first()
+    assert [p.grad.tolist() for p in params] == [[3.0, 4.0], [2.0], [0.0]]
+    # Over half the first's norm on `a` (20 against 5: a quarter of it is added), under it on `b`, whole on `own`.
+    out = add_capped(params, (torch.tensor([0.0, 20.0]), torch.tensor([1.0]), torch.tensor([6.0])), shared, 0.5)
+    assert [p.grad.tolist() for p in params] == [[3.0, 6.5], [3.0], [6.0]]
+    assert out.tolist() == pytest.approx([29 ** 0.5, 401 ** 0.5, (2.5 ** 2 + 1) ** 0.5 / 401 ** 0.5])
+    first()
+    assert add_capped(params, tuple(torch.zeros_like(p) for p in params), shared, 0.5)[2] == 1  # no gradient yet
+    assert a.grad.tolist() == [3.0, 4.0]
 
 
 def test_plan_packs_every_spelling_once_under_its_hypothesis_slot(pack):
