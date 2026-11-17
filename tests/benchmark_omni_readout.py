@@ -35,7 +35,7 @@ from casmi.forward.score import load_model  # noqa: E402
 from casmi.omni import data as odata  # noqa: E402
 from casmi.omni.contracts import SPECTRUM_INDEX, OmniShape, structure_index, units  # noqa: E402
 from casmi.omni.model import OmniLoss, OmniModel  # noqa: E402
-from casmi.omni.train import OConfig, kinetics_adducts  # noqa: E402
+from casmi.omni.train import LADDER, OConfig, kinetics_adducts  # noqa: E402
 
 
 def unit_batch(pairs: int, seed_units: int):
@@ -122,7 +122,7 @@ def main():
     dev = torch.device("cuda")
     store, ps, g, lists, us, nll, raw, base, pairs = unit_batch(args.pairs, 0)
     model_cfg = load_model(FWD_V2, torch.device("cpu"))[1].model
-    oc = OConfig(emission="kinetics", query=True, readout=True, matching="donor", units="group")
+    oc = OConfig(**LADDER["omni"])  # the whole model
     adducts = kinetics_adducts(oc, model_cfg)
     cfg_on = oc.omni(model_cfg, adducts)
     cfg_off = dataclasses.replace(cfg_on, readout=False)

@@ -27,7 +27,7 @@ from casmi.forward.model import INDEX_FIELDS
 from casmi.forward.score import load_model
 from casmi.omni.contracts import SPECTRUM_INDEX, OmniShape, structure_index
 from casmi.omni.model import OmniModel
-from casmi.omni.train import OConfig, kinetics_adducts
+from casmi.omni.train import LADDER, OConfig, kinetics_adducts
 
 
 def kernels(fn, top: int = 12) -> dict[str, float]:
@@ -49,7 +49,7 @@ def main():
     dev = torch.device("cuda")
     store, ps, g, lists, us, nll, raw, base, pairs = unit_batch(args.pairs, 0)
     model_cfg = load_model(FWD_V2, torch.device("cpu"))[1].model
-    oc = OConfig(emission="kinetics", query=True, readout=True, matching="donor", units="group")
+    oc = OConfig(**LADDER["omni"])  # the whole model
     torch.manual_seed(0)
     net = OmniModel(oc.omni(model_cfg, kinetics_adducts(oc, model_cfg))).to(dev)
     with torch.no_grad():

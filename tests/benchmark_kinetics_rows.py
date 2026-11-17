@@ -10,7 +10,7 @@ mixture, isotope shares, detection, the sorted sub-row permutation) on a real tr
   tune     per kernel of the fused path (`casmi.kernels.kinetic_rows.TILES`), rows per program x warps: median ms
            over --reps launches, registers and spills (the fused path's inputs on the batch, eager)
 
-  python tests/benchmark_kinetics_rows.py capture --ladder omni-full --rank-pairs 3000000 --out BATCH.pt
+  python tests/benchmark_kinetics_rows.py capture --ladder omni --rank-pairs 3000000 --out BATCH.pt
   python tests/benchmark_kinetics_rows.py time --batch BATCH.pt --out RESULT.json
   python tests/benchmark_kinetics_rows.py tune --batch BATCH.pt --out RESULT.json
 """
@@ -204,7 +204,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     c = sub.add_parser("capture")
-    c.add_argument("--ladder", default="omni-full")
+    c.add_argument("--ladder", default="omni")
     c.add_argument("--rank-pairs", type=int, default=3_000_000)
     c.add_argument("--out", required=True)
     t = sub.add_parser("time")

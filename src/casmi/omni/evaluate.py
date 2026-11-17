@@ -3,9 +3,9 @@ that every ladder arm is also read against W1 on the evaluation cells (`docs/his
 the competition's metric beside S1's sel.
 
     python -m casmi.omni.evaluate build                       # CPU: the table, its store and spectra (OUT)
-    python -m casmi.omni.evaluate score --ckpt runs/omni/ladder/omni-full/ema_4000.pt --name omni-full   # GPU
+    python -m casmi.omni.evaluate score --ckpt runs/omni/ladder/omni/ema_3020.pt --name omni          # GPU
     python -m casmi.omni.evaluate score --kin runs/e2s/ktrain/kin/ema_16400.pt --name kin                # GPU
-    python -m casmi.omni.evaluate report --name omni-full --reference kin                                # CPU
+    python -m casmi.omni.evaluate report --name omni --reference kin                                     # CPU
     python -m casmi.omni.evaluate report --self-check         # W1 reordered by its own scores is W1 (.5415)
     python -m casmi.omni.evaluate report ... --queries data/tmp/omni_w1_check/overlap/untrained.parquet   # a subset
 
@@ -66,7 +66,7 @@ from casmi.rank import KEYS, shortlist_view, stage2_shortlist
 from casmi.studies.fgate_standalone import QUERIES, per_query
 
 OUT = otrain.ROOT / "data/e2s/omni/w1"
-KIN_NETWORK = "omni-full-control"  # the ladder preset a rung 2 checkpoint is read as (`--kin`)
+KIN_NETWORK = "omni-control"  # the ladder preset a rung 2 checkpoint is read as (`--kin`)
 COUNT_HITS = 32  # the edge count's window cap (rung 2's count's); the reads' is the widest window it saw
 GROUP = ["qid", "formula"]
 RANKS = ("rank_score", "rank_score_non_np")
@@ -191,13 +191,21 @@ def in_tree(path: str) -> str:
 
 
 def run_config(recorded: dict) -> otrain.OConfig:
-    """The `OConfig` a run recorded (`asdict`; JSON's lists back to tuples), its paths in this tree (`in_tree`)."""
+    """The `OConfig` a run recorded (`asdict`; JSON's lists back to tuples), its paths in this tree (`in_tree`).
+    For reads (its network and read fields): a field this tree no longer has (a training choice since removed, as
+    the two-stream runs' `nll`) is dropped, so the config is not the run's training (`nll` "none" reads back with the
+    likelihood on), and a combination this tree no longer trains (group units with phase B) is refused, the run then
+    read with its snapshot's code (its recorded paths are in .snap/<id>/)."""
     out = {}
     for f in fields(otrain.OConfig):
         if f.name in recorded:
             v = recorded[f.name]
             out[f.name] = tuple(v) if isinstance(v, list) else in_tree(v) if isinstance(v, str) else v
-    return otrain.OConfig(**out)
+    try:
+        return otrain.OConfig(**out)
+    except ValueError as e:
+        raise ValueError(f"run {recorded.get('ladder')!r}: a configuration this tree does not train ({e}); read it with "
+                         "its snapshot's code") from e
 
 
 def network(ckpt: Path | None, kin: Path | None) -> tuple[otrain.OConfig, OmniModel, dict]:
