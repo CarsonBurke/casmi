@@ -11115,5 +11115,10 @@ TensorBoard `w1/`). Same-formula RR@25 on W1's evaluation shortlist rows, unweig
   does the work) and it loses a little on the obscure ones. Hypothesis to test: a score between `writer` and
   `writer_pmi` (prior partly removed) does better under the weights. Either score alone is far under W1's learned
   ranker (.541).
+- Tested (CPU, `runs/aligned/w0/w1/report_lambda.json`; lambda chosen on these same queries): writer_canon -
+  lambda x writer_prior under the headline weights: lambda 0 .2989, .15 .3017, .30 .2937, .50 .2747, .70 .2494, 1
+  (pmi) .1948. The hypothesis is not supported: removing part of the prior does not recover the weighted
+  headline. The weighted deficit against fwd_readout is in pub C2 (`mrr_w` .253 vs .304) and e180 C2 (.699 vs .715);
+  np C1-C3 lead (.506/.522/.304 vs .379/.285/.285). Standalone, the writer is about fwd_readout on the headline.
 - Not measured yet: reach (does it write truths outside the pool), other-formula ranking, any fusion.
 
