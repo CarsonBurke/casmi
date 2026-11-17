@@ -758,10 +758,19 @@ class StepBatches(IterableDataset):
     which the DataLoader, reading its workers in turn from worker 0, then yields in order. Each step comes with its
     shape's index: `collates[i]` collates shape i's batches (combined steps: `Plan.comb_bucket`; NLL steps: 0).
 
-    With `read_ahead` (the default), a worker asks for its next step's records before collating the current one
-    (`KCollator.read_ahead`: exactly the byte ranges it will read, the maps advised random). Without it, a store
-    larger than the page cache is read one blocking page fault at a time, each reading ahead megabytes the step does
-    not use (`casmi.e2s.kio`, which measures both: off is its baseline)."""
+    With `read_ahead` (the default), a worker asks for a step's records when the step is asked of it, then collates
+    it (`KCollator.read_ahead`: exactly the byte ranges it will read, the maps advised random): the reads run in
+    parallel, and collation waits on reads in flight rather than starting each one. Without it, a store larger than
+    the page cache is read one blocking page fault at a time, each reading ahead megabytes the step does not use
+    (`casmi.e2s.kio`, which measures both: off is its baseline).
+
+    Not a step earlier: a worker ahead of the trainer then waits on the DataLoader's prefetch limit, for about
+    workers x prefetch_factor of the trainer's steps (~0.5 s at 80 ms a step), while the pages it asked for sit unused
+    in a page cache under pressure. Asked for a step early, on kgroups_all at a trainer's pace (80 ms a step, 6
+    workers, a host at load ~30 with its swap full), 5-7x as many pages were missing at collation (evicted, or never
+    read: read-ahead gives up rather than reclaim), each a blocking fault (on a compressed btrfs extent, a 128 KiB
+    read and decompression); under memory pressure collation's p90 rose to 0.9 s against 31 ms asked for here, the
+    loader stall that killed job 20913 for GPU idle. Unthrottled, the two run alike (~100 steps/s)."""
 
     def __init__(self, plan: Plan, collates: list[KCollator], start: int, stop: int, with_rank: bool,
                  read_ahead: bool = True):
@@ -777,22 +786,12 @@ class StepBatches(IterableDataset):
     def collate(self, s: int, b: int, batches: tuple) -> dict:
         return self.collates[b](*batches)
 
-    def _next(self, s: int) -> tuple[int, tuple]:
-        b, batches = self.step(s)
-        if self.read_ahead:
-            self.collates[b].read_ahead(*batches)
-        return b, batches
-
     def __iter__(self):
         info = get_worker_info()
-        steps = range(self.start + (info.id if info else 0), self.stop, info.num_workers if info else 1)
-        if not steps:
-            return
-        nxt = self._next(steps[0])
-        for i, s in enumerate(steps):
-            b, batches = nxt
-            if i + 1 < len(steps):
-                nxt = self._next(steps[i + 1])  # read while this step collates
+        for s in range(self.start + (info.id if info else 0), self.stop, info.num_workers if info else 1):
+            b, batches = self.step(s)
+            if self.read_ahead:
+                self.collates[b].read_ahead(*batches)
             yield s, b, self.collate(s, b, batches)
 
 

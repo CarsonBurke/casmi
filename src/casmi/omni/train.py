@@ -192,7 +192,7 @@ class OConfig(KConfig):
 
     ladder: str = ""
     # Loader workers (rung 1's default is 2). Measured per worker and step on the group units (matching-pair, a host
-    # at load ~30 with memory pressure): 14-43 ms announcing the next step's records (`read_ahead`: thousands of
+    # at load ~30 with memory pressure): 14-43 ms announcing a step's records (`read_ahead`: thousands of
     # madvise calls, mostly system time) plus 6-11 ms collating, against a 34 ms step; two workers starved the GPU
     # (killed for GPU idle at 7,400). Six keep the loader ahead under that load, within the eight-worker budget.
     workers: int = 6
