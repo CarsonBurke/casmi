@@ -11161,3 +11161,24 @@ lists with its own optimiser update (listwise loss + the list truths' likelihood
 - j1 changes all of these at once (one update from both losses, the lists' gradient capped at half the writer's norm
   on shared weights, no truth term, the rate at .67): if it holds, the cause is still not attributed beyond what
   `train/grad_norm_lists` against `train/grad_norm_writer` shows.
+
+**j1-j3: the judge head, three ways (jobs 20953 lost, 20959 lost, 20961 cancelled; one partial slice each; `runs/aligned/j{1,2,3}`).**
+All from ws0/best.pt (dev nll 7.09, own sel .687 as read at step 6), one update from a writer batch and a list batch.
+
+| run | lists' gradient | lists | step | dev nll | own sel | judge sel |
+|---|---|---|---|---|---|---|
+| j1 | head + shared weights, capped at .5 of the writer's norm | half measured, half synthesised | 500 | 8.31 | .653 | .664 |
+| j2 | head only | half and half | 1,000 | 7.34 | .683 | .672 |
+| j3 | head only | synthesised only | 500 | 7.59 | .682 | .648 |
+
+- The lists' gradient is what costs the writer: without it on the shared weights (j2, j3) train nll per token stays
+  at ws0's .23; capped at half (j1) it rises to .285 by step 900. Its norm there passes the writer's by step 200.
+- The head lowers its training loss (j2 .74 -> .53) and ranks S1 below the likelihood it starts from, in every arm.
+  Training top-1 is .91 on measured truths and .82-.84 on synthesised ones against ~.55 on S1, but synthesised-only
+  lists (j3) hurt S1 more, not less: fitted truths are not the cause.
+- Supported: a head over the writer's pooled decoder states, trained on lists of uniform prior isomers, is not a
+  judge. Not shown: whether the fault is the inputs or the rivals. No arm ran past 1,300 steps (systemd-oomd killed
+  the queue's unit three times: swap held by other projects).
+- Review fixes in this code (commit 998b889): zeroed gradients after an update, an initial read, simulated
+  precursors with a measured error, the cap per tensor.
+
