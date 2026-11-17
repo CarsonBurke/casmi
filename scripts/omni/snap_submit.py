@@ -13,7 +13,10 @@ make no cycle for anything that walks data/. The job runs with --cwd the snapsho
 (ahead of the venv's editable install), so relative paths in COMMAND (tests/..., scripts/...) are the snapshot's.
 A comparison chain (A against B, a sweep) passes one `--snapshot HASH` to every member: the first submit prints
 it. As `scripts/e2s/submit.sh`: priority 2 unless given, output teed to .snap/logs/NAME.log, wall time and peak
-RSS to .snap/rss.jsonl, torch.compile's pool at 2 workers. Every submit is recorded in .snap/jobs.jsonl (job,
+RSS to .snap/rss.jsonl; but torch.compile's pool at 8 workers, not 2: a run's cold start compiles ~4,000 Triton
+kernels, and 8 workers took the omni plan's train-graph prewarm from 589 s to 358 s (job 20917, both cold, under
+load 30-120). The pool quiesces 60 s after compiles stop (torch 2.14's `quiesce_async_compile_pool`), so its
+workers' memory (~0.4 GiB each) is held through the startup, not the run. Every submit is recorded in .snap/jobs.jsonl (job,
 hash, time and the snapshot's `provenance`), and prunes first: a snapshot older than `KEEP` that no queued, held
 or running job of the record uses is deleted. Inductor's caches key on graph content, not source path, so a first
 compile in a new snapshot misses only for graphs whose content changed (job 20787: the same bytes at another path
@@ -168,7 +171,7 @@ def submit(argv: list[str]) -> None:
     logs = SNAP / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     uid = os.getuid()
-    run = ['bash', '-c', 'set -o pipefail; export TORCHINDUCTOR_COMPILE_THREADS="${TORCHINDUCTOR_COMPILE_THREADS:-2}"; '
+    run = ['bash', '-c', 'set -o pipefail; export TORCHINDUCTOR_COMPILE_THREADS="${TORCHINDUCTOR_COMPILE_THREADS:-8}"; '
            '"$@" 2>&1 | tee -a "$0"', str(logs / f"{name}.log"),
            PYTHON, str(snap / "scripts/chain_sf/rss.py"), f"omni/{name}", str(SNAP / "rss.jsonl"), "--", *cmd]
     out = subprocess.run(["mlq", "submit", "--json", "--name", f"casmi-omni-{name}", "--time-limit", limit,
