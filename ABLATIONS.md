@@ -11182,3 +11182,55 @@ All from ws0/best.pt (dev nll 7.09, own sel .687 as read at step 6), one update 
 - Review fixes in this code (commit 998b889): zeroed gradients after an update, an initial read, simulated
   precursors with a measured error, the cap per tensor.
 
+
+## 2026-11-17: aligned, the board (refuted), W1 fused with the writer, and an evaluation aligned with the competition
+
+Predictions and outcomes: `data/tmp/aligned_20261116/predictions.md`; scripts and reports `data/tmp/aligned_20261116/union/`.
+
+**The board (guessing game; commits a3032d5, fe9d918; job 21042, run b1).** One conditional p(structure | spectra,
+formula, board): up to 8 whole candidate structures in the memory, each open or ruled out; training reads the truth
+given a board of the network's own best 8 of 20 same-formula candidates, at a turn its own game reaches, drawn in
+proportion to 1 / (turn + 1); the list is emitted by guessing, ruling out, guessing again. 1,000 updates from ws0
+step 12,000 (417 s in all).
+- S1 slice RR sel, own / sequential / board: .688 / .567 / .580 at the start (board embeddings untrained), .683 /
+  .681 / .683 at 500, .691 / .687 / .688 at 1,000 (other .537 / .530 / .532).
+- Training: the board takes .30 nats off the truth's NLL where the truth is on it, .53 on turns with a guess ruled
+  out (5-6% of turns), .68 where the truth is off it; list top-1 .88 (measured .92, synthesised .83).
+- Supported: the board trains and changes no held-out ranking in 1,000 updates (sequential - own -.004; predicted
+  +.000 to +.015). Ruling out a miss renormalises a posterior and cannot reorder it, so a gain here could only come
+  from misspecification the board repairs; none showed. Not run longer.
+- An earlier submission (b0, 6,000 updates in four slices) never trained: wrong interpreter path, a buffer left on
+  the CPU, then out of GPU memory beside a 17 GB job.
+
+**What the writer writes (w0, CPU).** Merging w0's written structures (top 256 of 1,024 samples) with W1's
+same-formula shortlist rows under one likelihood gives the written-only MRR@25 (e180 C2 .579; rows alone .744):
+82-91% of the distinct structures it writes are not database rows, and its most probable one is a row on .55-.85 of
+queries. Rows first, written structures behind: at or above rows alone in 6 of 8 cells. The writer has not learnt
+which structures exist.
+
+**W1 fused with the writer's likelihood (w0, job 20927's scores; CPU).** W1's truth-present formula groups reordered
+by z(W1) + lambda x z(writer_canon), z within (query, formula):
+- Headline (obscurity weights, non-NP mix .22): W1 .5415; lambda .2 .550, .5 .556, .75 .558, 1 .557, 2 .535.
+- Unweighted paired at lambda 1, 2,750 queries: +.0245 (CI90 .020 to .030); np C3 +.069, pub C3 +.051, np C2 +.036,
+  e180 C2 +.027, e180 C3 +.015, pub C2 +.005 (CI spans 0). `writer_pmi` is worse (.549 at best).
+- Lambda was read on these queries (one parameter, a smooth curve). Predicted +.000 to +.012: wrong, W1's forward
+  features do not hold what the generator's likelihood holds. No query structure was a w0 target in any form.
+
+**The evaluation was not aligned with the competition.** The de novo corpus behind the prior left out every query's
+structure (0 of 3,632 query keys among 8,378,423 rows), so a C1/C2 truth was never met even as a bare structure;
+97% of those truths are in the corpus's mined source and would have been rows. In the competition the truths are
+mostly rows of the database we train on.
+- `data/aligned/wpack2`: the pack with 2,453 catalogued truths appended to the prior (C1/C2 evaluation queries; S1
+  queries the database holds) as formula-only rows. No measured spectrum of theirs trains; C3 stays out.
+  `data/aligned/synth2`: synthesised spectra over the whole new prior (building). Recipe field `np_share`: the share
+  of prior-row draws spent on the natural-product rows (383,442 of 8,380,876).
+- Membership is a signal by itself: on W1's shortlist .525 of true rows and .139 of the others are prior rows (S1
+  lists: truths .938, rivals .194). Writer + beta for a prior row, fused with W1 at .75: beta 0 .5583, 1 .5615, 4
+  .5643, 8 .5637, rows-first .520. It moves weight between classes: at beta 4 e180 C2 .864 -> .891 and pub C2 .736
+  -> .746 while np C3 .516 -> .499 and pub C3 .362 -> .343. Its worth on the hidden set depends on the C3 share.
+- Not measured yet: a writer trained on the aligned stores; whether weighting the catalogue helps measured queries.
+
+**Astra 6.2 consult** (problem and measured facts only, no code; `astra_prompt.md`, `astra_answer.md`): the
+renormalisation argument above; an exact expected-reciprocal-rank estimator for a pointer over database rows by an
+exponential race (not built); a gate between a pointer over rows and the open writer as the stated form of rows
+first; its fragment-join scorer is fwd-v2's readout.
