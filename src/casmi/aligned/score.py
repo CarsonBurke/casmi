@@ -182,6 +182,12 @@ def s1_table() -> pl.DataFrame:
     return t
 
 
+def _digest(path: Path) -> str:
+    import hashlib
+
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def cands(lists: str, workers: int) -> None:
     """Spell every distinct structure of a list's table; `s1` also writes its table (qid, ik14, is_true)."""
     from casmi.aligned.pack import vocab
@@ -214,7 +220,7 @@ def cands(lists: str, workers: int) -> None:
         (out / "vocab.json").write_text(json.dumps({"tokens": tokens}) + "\n")
         t.select("ik14", spellings=pl.Series(counts.astype(np.int32)),
                  canonical=pl.Series([spelled[i][1] for i in range(len(t))])).write_parquet(out / "cands.parquet")
-        report = {"lists": lists, "rows": len(rows), "queries": rows["qid"].n_unique(), "candidates": len(t),
+        report = {"lists": lists, "lists_sha256": _digest(KSEL / "lists.parquet") if lists == "s1" else None, "rows": len(rows), "queries": rows["qid"].n_unique(), "candidates": len(t),
                   "spelled": int((counts > 0).sum()), "spellings": int(counts.sum()),
                   "canonical": int(sum(spelled[i][1] for i in range(len(t)))), "random": RANDOM, "workers": workers,
                   "seconds": time.monotonic() - start, "main": usage.process(), "pool": pool_usage.report()}
@@ -335,14 +341,17 @@ S1_SCORES = {"own": ("writer_canon", "log p(canonical spelling | spectra, formul
              "prior": ("writer_prior", "log p(structure | formula), no spectrum: the learned structure prior's ranking")}
 S1_ROWS = ("Development lists (data/e2s/ksel, the queries omni's val/ reads), each truth against the database structures "
            "of its formula (kread's `slice` rivals: identical rows and metric to omni's tag of this name). {what} of "
-           "{score}. sel = mean of the Enveda-180 queries' and the others' means. A query without a read scores 0.")
+           "{score}. sel = mean of the Enveda-180 queries' and the others' means. A rival the writer cannot spell (37 rows) "
+           "ranks above the truth; a query without a read scores 0.")
 
 
 def slice_read(score: np.ndarray, q: np.ndarray, is_true: np.ndarray, e180: np.ndarray) -> dict:
-    """RR@25 and P(rank 1) of each query's truth among its other rows (`casmi.e2s.kread.ranks`: an unscored row
-    never beats it), split as `kread.split` does; a query whose truth is unscored scores 0."""
+    """RR@25 and P(rank 1) of each query's truth among its other rows (`casmi.e2s.kread.ranks`), split as
+    `kread.split` does. An unscored row (no spelling: 37 of the S1 rivals) is ranked above the truth and a query
+    whose truth is unscored scores 0, so what the writer cannot read never flatters it."""
     from casmi.e2s.kread import ranks, rr_top1, split
 
+    score = np.where(np.isnan(score) & ~is_true, np.inf, score)
     better, tied, ok = ranks(score, q, is_true, ~is_true, len(e180))
     rr, top1 = rr_top1(better, tied)
     return {"rr": split(np.where(ok, rr, 0.0), e180), "top1": split(np.where(ok, top1, 0.0), e180)}
@@ -357,6 +366,9 @@ class S1Read:
         t = pl.read_parquet(CANDS["s1"] / "table.parquet")
         qid = t["qid"].to_numpy()
         bounds = np.flatnonzero(np.r_[True, qid[1:] != qid[:-1], True])
+        assert len(bounds) - 1 == t["qid"].n_unique(), "the table's rows are not grouped by query"
+        built = json.loads((CANDS["s1"] / "build.json").read_text())["lists_sha256"]
+        assert built == _digest(KSEL / "lists.parquet"), "the development lists changed: rerun `score cands --lists s1`"
         s1 = {int(q): (int(mol), np.asarray(rows, np.int64), pool == "e180") for q, mol, rows, pool in
               pack.queries.filter(set="s1").select("qid", "mol", "spectra", "pool").iter_rows()}
         heads = [s1[int(q)] for q in qid[bounds[:-1]]]
@@ -391,7 +403,8 @@ def log_s1(writer, read: dict, step: int) -> None:
 
 def dev(args: argparse.Namespace) -> None:
     """A finished or running run's best.pt read on the development lists, into its TensorBoard at its step (the
-    trainer writes the same at every read; this is for a run trained before it did)."""
+    trainer writes the same at every read; this is for a finished run trained before it did: a second event file in
+    a live run's tb/ hides the trainer's later points unless TensorBoard runs with --reload_multifile=true)."""
     from casmi.tb import SummaryWriter
 
     model, state, device = _cuda(args.run)
@@ -424,7 +437,6 @@ def load(run: Path, device: torch.device) -> tuple[Writer, dict]:
 def board(out: Path, report: dict, step: int, tb: Path) -> None:
     """The W1 report's cells into the run's TensorBoard: `w1/<score>_<cell>` same-formula RR@25 (and `fwd_readout`'s
     on the same rows), `w1_headline/...` W1's headline with the score's same-formula order in place of W1's."""
-    from casmi.e2s.ktrain import numeric_leaves
     from casmi.tb import SummaryWriter
 
     writer = SummaryWriter(tb)
@@ -437,8 +449,9 @@ def board(out: Path, report: dict, step: int, tb: Path) -> None:
                     writer.add_scalar(f"w1/{label}_{cell.replace('/', '_').replace(' ', '_')}", v["rr25"], step,
                                       description="Same-formula RR@25 on W1's evaluation shortlist rows (casmi.omni.evaluate), "
                                                   "the code and rows omni-full2's W1 report uses.")
-    for tag, v in numeric_leaves(report["headline"], "w1_headline").items():
-        writer.add_scalar(tag, v, step)
+    for definition, by in report["headline"]["headline"].items():
+        for name, v in by.items():
+            writer.add_scalar(f"w1_headline/{definition}_{name}".replace(" ", "_"), v, step)
     writer.close()
 
 
@@ -471,7 +484,7 @@ def run(args: argparse.Namespace) -> None:
                              log=lambda m: print(f"{m}, {time.monotonic() - start:.0f}s", flush=True))
     for name, x in scores.items():
         t.with_columns(score=pl.Series(x).fill_nan(None)).write_parquet(out / "scores" / f"{name}.parquet")
-    record = {"run": str(args.run), "step": state["step"], "rows": len(t), "queries": len(queries),
+    record = {"run": str(args.run.resolve()), "step": state["step"], "rows": len(t), "queries": len(queries),
               "queries_unscored": sum(q is None or len(q[1]) == 0 for q in queries), "batches": reader.batches,
               "scored_rows": {k: int(np.isfinite(x).sum()) for k, x in scores.items()}, "gpu_s": reader.gpu_s,
               "seconds": time.monotonic() - start, "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30,

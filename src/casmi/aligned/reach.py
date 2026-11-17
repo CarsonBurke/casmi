@@ -180,7 +180,7 @@ def run(args: argparse.Namespace) -> None:
     rows = rows.join(done, on="qid", how="left") if done is not None else rows
     rows = rows.with_columns(pl.col("complete", "distinct_spellings", "valid_spellings", "distinct").fill_null(0))
     rows.write_parquet(args.out / "rows.parquet")
-    report = {"run": str(args.run), "step": state["step"], "set": args.set, "formula_only": args.formula_only,
+    report = {"run": str(args.run.resolve()), "step": state["step"], "set": args.set, "formula_only": args.formula_only,
               "draws": rounds * args.width, "queries": len(q), "without_spectra": int((~read).sum()),
               "cells": summarise(rows), "decode_s": decode_s, "seconds": time.monotonic() - start,
               "workers": workers.report(), "main": usage.process(),
