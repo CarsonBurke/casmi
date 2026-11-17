@@ -15,6 +15,9 @@ spectra (the two populations weighed equally, as the selection read does); `dev/
 remove from the formula-only likelihood. `best.pt` holds the averaged weights at the lowest `dev/nll`; the run is
 culled when `dev/nll` stops improving (`casmi.autocull`).
 
+An invocation runs for `--minutes` and saves; the same command resumes it, so a long schedule is a chain of jobs
+that each fit the queue's 15 minutes.
+
 Outputs (OUT): last.pt (resumable), best.pt, status.json, dev.jsonl (one record per read), tb/.
 """
 
@@ -129,6 +132,7 @@ def dev_record(nll: np.ndarray, e180: np.ndarray) -> dict:
 
 
 def run(args: argparse.Namespace) -> None:
+    deadline = time.monotonic() + 60 * args.minutes
     out: Path = args.out
     out.mkdir(parents=True, exist_ok=True)
     recipe = Recipe(**(json.loads(args.recipe) if args.recipe else {}))
@@ -154,7 +158,7 @@ def run(args: argparse.Namespace) -> None:
     last = out / "last.pt"
     if last.exists():
         state = torch.load(last, map_location=device, weights_only=False)
-        if state["config"] != asdict(config) or state["recipe"] != asdict(recipe):
+        if WriterConfig(**state["config"]) != config or Recipe(**state["recipe"]) != recipe:
             raise ValueError("checkpoint was written under another configuration or recipe; use another --out")
         model.load_state_dict(state["model"])
         for opt, saved in zip(opts, state["opts"], strict=True):
@@ -240,7 +244,7 @@ def run(args: argparse.Namespace) -> None:
 
     began, logged = time.perf_counter(), step
     pending = iter([x for x in held if x[1] is not first[x[0]]])  # the warm-up calls were those batches' steps
-    while step < recipe.steps and not culled:
+    while step < recipe.steps and not culled and time.monotonic() < deadline:
         b, buf = next(pending, None) or next(stream)
         set_lr_scale(opts, lr_at(step, recipe.steps, recipe.warmup, recipe) / recipe.lr)
         train[b](buf)
@@ -270,9 +274,9 @@ def run(args: argparse.Namespace) -> None:
             checkpoints.maybe_save(then=lambda: status(False))
     checkpoints.maybe_save(force=True)
     checkpoints.close()
-    status(True)
+    status(step >= recipe.steps or culled)
     writer.close()
-    print(json.dumps({"finished": step, "best": best, "culled": culled,
+    print(json.dumps({"finished" if step >= recipe.steps or culled else "paused": step, "best": best, "culled": culled,
                       "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30}), flush=True)
 
 
@@ -281,6 +285,9 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--pack", type=Path, default=PACK)
     ap.add_argument("--steps", type=int, default=0, help="override the recipe's step count")
+    ap.add_argument("--minutes", type=float, default=12.0,
+                    help="wall budget of this invocation, prewarm included: then last.pt is saved and the same command "
+                         "resumes (a job stays inside the queue's 15 minutes; a long schedule is a chain of them)")
     ap.add_argument("--config", help="JSON overrides of WriterConfig")
     ap.add_argument("--recipe", help="JSON overrides of Recipe")
     run(ap.parse_args())
