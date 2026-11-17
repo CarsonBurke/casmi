@@ -668,7 +668,7 @@ def board(out: Path, report: dict, step: int, tb: Path) -> None:
 
     writer = SummaryWriter(tb)
     same = report["same_formula"]
-    for name in same:
+    for name in SCORES:  # `same` also holds the paired comparisons
         cells = same[name]["all"]["cells"]
         for score, label in (("score", name), ("fwd_readout", "fwd_readout")):
             for cell, v in cells[score].items():
