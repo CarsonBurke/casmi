@@ -11086,3 +11086,30 @@ rival (37 rows) ranks above the truth. Scope: within-formula ordering under the 
   resume). w0 is being continued to 30k in such slices (jobs 20918+), predictions in
   `data/tmp/aligned_20261116/predictions.md`.
 
+**w0 to its end, and on W1's shortlist (same day).** Resumed in 15-minute slices (jobs 20918+); culled at step
+24,000: dev nll 6.90 at 20-22k then rising (7.05), evidence falling 7.38 -> 6.81: the 263k molecules with spectra
+are being fitted. S1 slice read at the end: own .707 / .864 / .550, pmi .715 / .881 / .549, flat within .01 from
+18k. best.pt = step 21,000.
+
+`score run` on best.pt (job 20927, 283 s wall, 225 GPU-s; 823,057 of 825,277 rows scored; `runs/aligned/w0/w1/`,
+TensorBoard `w1/`). Same-formula RR@25 on W1's evaluation shortlist rows, unweighted, expected ties:
+
+| cell | n | fwd_readout | writer (sum of spellings) | writer_canon | writer_prior (formula only) | writer_pmi |
+|---|---|---|---|---|---|---|
+| all | 2215 | .460 | .542 | .537 | .146 | .392 |
+| e180 C2 / C3 | 517 / 111 | .773 / .745 | .778 / .746 | .772 / .746 | .046 / .057 | .659 / .603 |
+| np C1 / C2 / C3 | 40 / 113 / 95 | .385 / .284 / .295 | .521 / .590 / .522 | .514 / .586 / .503 | .280 / .299 / .253 | .238 / .288 / .214 |
+| pub C1 / C2 / C3 | 136 / 769 / 434 | .334 / .330 / .374 | .453 / .422 / .443 | .455 / .417 / .442 | .202 / .162 / .163 | .302 / .288 / .313 |
+
+- writer - fwd_readout, paired per query: all +.082 (CI90 .066 to .100); np C2 +.305, np C3 +.228, pub C2 +.091,
+  pub C3 +.069; e180 equal. Predicted np .22-.30, pub .22-.32, e180 .60-.72: all exceeded.
+- Here the prior helps and pmi loses (-.068 against fwd_readout), the opposite of the S1 slice read (pmi +.01-.04).
+  The decoys differ: S1's are database structures of the formula, W1's shortlist holds generated and edited ones,
+  which the learned prior marks as untypical. So "subtract the prior" is a property of the decoy set, not of the
+  writer. On np the formula-only prior alone (.25-.30) matches fwd_readout.
+- W1's headline with its truth-present formula groups reordered by a score: W1 .541, writer .300, fwd_readout .308.
+  Unexplained by me: the writer leads every same-formula cell yet trails slightly in the reordered headline (the
+  headline's weights and tie rule differ from the cell table's; not traced). Either score alone is far under W1's
+  learned ranker.
+- Not measured yet: reach (does it write truths outside the pool), other-formula ranking, any fusion.
+
