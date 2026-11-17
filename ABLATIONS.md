@@ -11234,3 +11234,24 @@ mostly rows of the database we train on.
 renormalisation argument above; an exact expected-reciprocal-rank estimator for a pointer over database rows by an
 exponential race (not built); a gate between a pointer over rows and the open writer as the stated form of rows
 first; its fragment-join scorer is fwd-v2's readout.
+
+**The writer on the aligned stores, catalogue-weighted (runs c0-c3; jobs 21046, 21047, 21050, 21051, 21054).** One
+job each, 3,000 updates (~440 s), from ws0 step 12,000 on `wpack2` + `synth2`; `np_share` is the share of prior-row
+draws spent on the natural-product rows. S1 slice own RR e180 / other / sel, dev nll e180 / other:
+
+| run | from | np_share | e180 | other | sel | nll e180 | nll other |
+|---|---|---|---|---|---|---|---|
+| ws0 | step 12,000 | - | .850 | .528 | .689 | 4.10 | 10.05 |
+| c1 | ws0 12k | 0 | .853 | .564 | .708 | 3.78 | 9.44 |
+| c0 | ws0 12k | .5 | .853 | .606 | .729 | 3.87 | 8.08 |
+| c3 | c0 3k | .5 | .857 | .618 | .738 | 3.94 | 8.04 |
+| c2 | c0 3k | .85 | .872 | .626 | .749 | 3.68 | 7.19 |
+
+- Catalogue weighting: +.042 other over uniform at equal updates, nothing lost on e180. The slope falls: +.078 over
+  the first 3,000 weighted updates, +.012 to +.020 over the next.
+- c1's own +.036 over its start is not attributed (whole synth store, truths as rows, or 3,000 more updates).
+- c2 on W1's shortlist: writer_canon alone .398 headline (w0 .299). Fused, W1 + lambda x z(writer_canon): .569 at
+  .75, .574 at 2 (W1 .5415; w0 fused .558). Unweighted paired at lambda 1 +.026 (CI90 .022 to .030); np C3 +.081,
+  np C2 +.055, pub C3 +.049. The membership bonus adds nothing to c2. Lambda read on the same queries.
+- Not shown: how much of the S1 gain is the truths being catalogue rows against the catalogue's chemistry being
+  better learnt (the C3 cells, whose truths are not rows, also gained on the shortlist, which points at the second).
