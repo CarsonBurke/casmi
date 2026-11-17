@@ -151,7 +151,7 @@ class TrainStep(GraphedStep):
         self.totals.add_(groups.detach())
 
 
-LIST_TOTALS = ("loss", "lists", "top1", "steps", "writer_grad", "list_grad", "list_scale")
+LIST_TOTALS = ("loss", "lists", "top1", "synth", "synth_top1", "steps", "writer_grad", "list_grad", "list_scale")
 
 
 class ListStep(GraphedStep):
@@ -186,7 +186,9 @@ class ListStep(GraphedStep):
         self.ema.update()
         for p in self.params:
             p.grad.zero_()
-        self.totals.add_(torch.cat([torch.stack([loss.sum(), self.lists, top1.sum().float(), self.one]), norms]).detach())
+        synth = v["source"].view(b.lists, b.hyps)[:, 0] == 1  # the list's truth has synthesised spectra
+        self.totals.add_(torch.cat([torch.stack([loss.sum(), self.lists, top1.sum().float(), synth.sum().float(),
+                                                 (top1 & synth).sum().float(), self.one]), norms]).detach())
 
 
 class ReadStep(GraphedStep):
@@ -396,6 +398,14 @@ def run(args: argparse.Namespace) -> None:
                                               "of other formulas within 5 ppm).")
                 writer.add_scalar("train/list_top1", x["top1"] / x["lists"], step,
                                   description="Share of training lists whose truth has the highest judge score.")
+                for name, hit, n in (("measured", x["top1"] - x["synth_top1"], x["lists"] - x["synth"]),
+                                     ("synth", x["synth_top1"], x["synth"])):
+                    if n:
+                        writer.add_scalar(f"train/list_top1_{name}", hit / n, step,
+                                          description="`train/list_top1` over the lists whose truth is a training molecule "
+                                                      "with measured spectra (the writer is fitted on these) or a prior "
+                                                      "structure with synthesised spectra.")
+                        per_token[f"list_top1_{name}"] = hit / n
                 writer.add_scalar("train/judge_scale", model.judge_scale.item(), step,
                                   description="The judge score's weight on the log likelihood (starts at 1).")
                 shared = "over the weights the writer and the judge share, mean over the interval's steps"
