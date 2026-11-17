@@ -15,10 +15,14 @@ A structure without spectra (a prior row, or a query read formula-only) has the 
 `casmi.denovo`'s block (self-attention, cross-attention to the memory, KV-cached steps), fed the heavy atoms still to
 be written, so `casmi.denovo.fast_decode.DecodeWorkspace` decodes from it unchanged.
 
-With `judge` the same network also scores a structure as a candidate of a memory row (`Writer.read`,
-`Writer.judge_score`): the decoder reads the structure against the evidence annotated under the structure's own
-formula, and a head over its states adds to the likelihood what a likelihood cannot hold: how the structure compares
-with rivals, of its formula or another (`casmi.aligned.wdata.Lists`, the listwise loss of `casmi.aligned.wtrain`).
+With `board` > 0 the memory can also hold a board: up to `board` whole structures of the hypothesised formula, the
+guesses so far, each open or ruled out (`Writer.encode`'s `board`, `ruled`). The network is then one conditional,
+p(structure | spectra, formula, board), and the ranked list it answers a query with is a game it plays against the
+metric: the next guess is its likeliest structure given the board, a guess that was made is ruled out, and so on to
+25 (`Guess`, `casmi.aligned.score.BoardRead`). Training asks for the truth given boards of the network's own best
+guesses among rivals, the count ruled out drawn in proportion to the reciprocal rank a hit there earns
+(`casmi.aligned.wdata.Lists`), so the list's metric is the objective and nothing but a likelihood ever scores a
+structure. With an empty board the network is the writer.
 
 Exact-mass arithmetic is the annotator's; nothing here learns it. Masses enter as Fourier features computed in fp32.
 """
@@ -65,7 +69,7 @@ class WriterConfig:
     mass_bands: int = 32
     sources: int = 1  # 2: rows are flagged measured (0) or synthesised (1)
     annotated: bool = True  # False: a peak is its m/z, loss from the precursor and weight alone (the m/z-only arm)
-    judge: bool = False  # a head that scores a structure as a candidate of its memory row
+    board: int = 0  # structures the memory can hold beside the evidence: the guesses so far
 
     @property
     def memory(self) -> int:
@@ -125,12 +129,15 @@ class Writer(nn.Module):
         self.decoder_norm = nn.LayerNorm(c.d)
         self.output = nn.Linear(c.d, c.vocab, bias=False)
         self.output.weight = self.token.weight
-        if c.judge:
-            # Starts as the likelihood's ranking: scale 1 on the log likelihood, a head that outputs 0.
-            self.judge_scale = nn.Parameter(torch.ones(()))
-            self.judge = nn.Sequential(nn.Linear(3 * c.d + 2, c.d), ReLU2(), nn.Linear(c.d, 1))
-            nn.init.zeros_(self.judge[-1].weight)
-            nn.init.zeros_(self.judge[-1].bias)
+        if c.board:
+            # A guess on the board is its tokens as the decoder embeds them (so writing one again is a copy), brought
+            # to the evidence tokens' size, plus which guess it is and whether it was ruled out.
+            self.board_norm = nn.LayerNorm(c.d)
+            nn.init.constant_(self.board_norm.weight, c.d ** -0.5)
+            self.board_slot = nn.Embedding(c.board, c.d)
+            self.board_ruled = nn.Embedding(2, c.d)
+            for table in (self.board_slot, self.board_ruled):
+                nn.init.normal_(table.weight, std=c.d ** -0.5)
 
     def hidden_matrices(self) -> list[nn.Parameter]:
         """The weight matrices NorMuon takes: every Linear inside the encoder and decoder blocks."""
@@ -157,11 +164,14 @@ class Writer(nn.Module):
 
     def encode(self, formula: torch.Tensor, source: torch.Tensor, s_adduct: torch.Tensor, s_ce: torch.Tensor, s_pmz: torch.Tensor,
                p_slot: torch.Tensor, p_mz: torch.Tensor, p_w: torch.Tensor, p_n: torch.Tensor, p_alt: torch.Tensor,
-               p_err: torch.Tensor, p_kind: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+               p_err: torch.Tensor, p_kind: torch.Tensor, board: torch.Tensor | None = None,
+               ruled: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
         """The memory (B, `config.memory`, d) and its mask. formula (B, E) counts; source (B,) of the row's spectra
         (0 measured, 1 synthesised; read only under `config.sources` > 1); per spectrum slot (B, S): adduct id
         (-1: no spectrum), first collision energy (NaN: unknown), precursor m/z; per peak (B, T): its spectrum's slot
-        (`ABSENT`: padding), m/z, weight, subformulas that fit, and the `alts` nearest (B, T, A[, E])."""
+        (`ABSENT`: padding), m/z, weight, subformulas that fit, and the `alts` nearest (B, T, A[, E]). With `board`
+        (B, G <= `config.board`, L) token ids of the guesses so far (BOS..EOS; an all-padding row: no guess) and
+        `ruled` (B, G) whether each was ruled out, the memory is followed by the guesses' G * L tokens."""
         c = self.config
         total = formula.float()
         spectrum = s_adduct >= 0
@@ -190,6 +200,13 @@ class Writer(nn.Module):
 
         memory = torch.cat([self._formula_token(formula)[:, None], spec, x], 1)
         mask = torch.cat([torch.ones_like(spectrum[:, :1]), spectrum, peak], 1)
+        if board is not None:
+            guesses, length = board.shape[1:]
+            board = board.long()
+            y = self.board_norm(self.token(board) + self.position.weight[:length])
+            y = y + self.board_slot.weight[:guesses, None] + self.board_ruled(ruled.long())[:, :, None]
+            memory = torch.cat([memory, y.flatten(1, 2)], 1)
+            mask = torch.cat([mask, (board != c.pad).flatten(1)], 1)
         return self._run(memory, mask), mask
 
     def states(self, tokens: torch.Tensor, remaining: torch.Tensor, memory: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
@@ -203,37 +220,13 @@ class Writer(nn.Module):
     def decode(self, tokens: torch.Tensor, remaining: torch.Tensor, memory: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         return self.output(self.states(tokens, remaining, memory, mask))
 
-    def judge_score(self, states: torch.Tensor, targets: torch.Tensor, sums: torch.Tensor, evidence: torch.Tensor) -> torch.Tensor:
-        """(B,) fp32 scores of structures as candidates, higher the likelier the truth; comparable between
-        candidates of one query, of any formula. states (B, L, d) and targets (B, L) of a teacher-forced read, its
-        `teacher_sums`, and each structure's memory row pooled (`pool_memory`). The likelihood enters as a number
-        (no gradient: the listwise loss shapes the states the head reads, not the writer's distribution)."""
-        real = targets != self.config.pad
-        n = real.sum(1).clamp(min=1)
-        mean = (states * real[..., None]).sum(1) / n[:, None]
-        last = states.gather(1, (n - 1)[:, None, None].expand(-1, 1, states.shape[-1]))[:, 0]
-        nll = sums[:, 0].detach()
-        scalars = torch.stack([nll / n, torch.log(n.float())], 1)
-        head = self.judge(torch.cat([mean, last, evidence, scalars.to(mean.dtype)], 1))[:, 0]
-        return head.float() - self.judge_scale * nll
-
-    @staticmethod
-    def pool_memory(memory: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
-        """A memory row's mean over its real tokens, (B, d)."""
-        return (memory * mask[..., None]).sum(1) / mask.sum(1, keepdim=True)
-
     def read(self, tokens: torch.Tensor, owner: torch.Tensor, formula: torch.Tensor, memory: torch.Tensor,
-             mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
+             mask: torch.Tensor) -> torch.Tensor:
         """Structures (R, L; BOS..EOS) each read against memory row `owner[r]`, whose hypothesised formula
-        `formula[owner[r]]` is the structure's: their `teacher_sums` (R, 2) and, under `config.judge`, their
-        `judge_score` (R,)."""
+        `formula[owner[r]]` is the structure's: their `teacher_sums` (R, 2)."""
         inputs, targets = tokens[:, :-1], tokens[:, 1:]
         remaining = self.heavy(formula)[owner][:, None] - self.token_atoms[inputs].cumsum(1)
-        states = self.states(inputs, remaining, memory[owner], mask[owner])
-        sums = teacher_sums(self.output(states), targets, self.config.pad)
-        if not self.config.judge:
-            return sums, None
-        return sums, self.judge_score(states, targets, sums, self.pool_memory(memory, mask)[owner])
+        return teacher_sums(self.decode(inputs, remaining, memory[owner], mask[owner]), targets, self.config.pad)
 
     def forward(self, tokens: torch.Tensor, formula: torch.Tensor, evidence: dict[str, torch.Tensor]) -> torch.Tensor:
         """Teacher-forced logits after each input token for (B, L) structures. The first rows are queries with
@@ -259,25 +252,52 @@ class Writer(nn.Module):
         return self.output(self.decoder_norm(x))[:, 0]
 
 
-class Reader(nn.Module):
-    """`Writer.read` of structures against evidence rows encoded once: (R, L) tokens, each row's evidence row
-    `owner`, and the evidence rows' formula and fields."""
+class Guess(nn.Module):
+    """A turn of the guessing game per candidate list, as training plays it. tokens (lists, cands, L): each list's
+    truth first, then rivals of its formula (an all-padding row: none); formula and evidence: the lists' memory rows;
+    `ruled` (lists,): how many guesses were made before this turn; `order` (lists, `config.board`): a permutation,
+    the board slot each guess is shown in.
+
+    The network first reads every candidate with an empty board (no gradient). Its best `config.board` of them are
+    the board, the truth among them wherever it ranks it there; the best `ruled` of the board's rivals are ruled out,
+    which is the state of a game whose first `ruled` guesses were the network's own and missed. Then, with gradient,
+    it reads the truth given that board. The slots are shuffled because the order would otherwise tell the network's
+    own first choice, which is the truth on nine in ten of the molecules it is fitted on and far fewer of any other.
+
+    Returns per list: the truth's `teacher_sums` given the board (lists, 2), its negative log likelihood under the
+    empty board (lists,), and how many rivals the empty-board reading put above it (lists,)."""
 
     def __init__(self, model: Writer):
         super().__init__()
         self.model = model
 
-    def forward(self, tokens: torch.Tensor, owner: torch.Tensor, formula: torch.Tensor,
-                evidence: dict[str, torch.Tensor]) -> tuple[torch.Tensor, torch.Tensor | None]:
-        memory, mask = self.model.encode(formula, **evidence)
-        return self.model.read(tokens.long(), owner.long(), formula, memory, mask)
+    def forward(self, tokens: torch.Tensor, formula: torch.Tensor, evidence: dict[str, torch.Tensor], ruled: torch.Tensor,
+                order: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        m = self.model
+        lists, cands, length = tokens.shape
+        tokens = tokens.long()
+        own = torch.arange(lists, device=tokens.device)
+        real = tokens[:, :, 0] != m.config.pad
+        with torch.no_grad():
+            memory, mask = m.encode(formula, **evidence)
+            base = m.read(tokens.flatten(0, 1), own.repeat_interleave(cands), formula, memory, mask)[:, 0].view(lists, cands)
+        score = (-base).masked_fill(~real, -torch.inf)
+        top = score.argsort(dim=1, descending=True, stable=True)[:, :m.config.board]
+        held = real.gather(1, top)
+        rival = held & (top != 0)
+        out = rival & (rival.long().cumsum(1) <= ruled.long()[:, None])
+        top, held, out = (x.gather(1, order.long()) for x in (top, held, out))
+        board = tokens.gather(1, top[..., None].expand(-1, -1, length)).masked_fill(~held[..., None], m.config.pad)
+        memory, mask = m.encode(formula, **evidence, board=board, ruled=out)
+        return m.read(tokens[:, 0], own, formula, memory, mask), base[:, 0], (score[:, 1:] > score[:, :1]).sum(1)
 
 
-def list_loss(score: torch.Tensor, real: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """Per list of (lists, cands) scores whose first column is the truth and `real` marks the rows that hold a
-    structure: the truth's negative log share of the softmax over the list, and whether it scores highest."""
-    score = score.masked_fill(~real, -torch.inf)
-    return -F.log_softmax(score, 1)[:, 0], score[:, 0] >= score.max(1).values
+def config_of(saved: dict) -> WriterConfig:
+    """A checkpoint's configuration. `judge` (a scoring head, retired: ABLATIONS.md 2026-11-16) is dropped: a
+    checkpoint trained without it is a writer of today's code."""
+    if saved.get("judge"):
+        raise ValueError("a checkpoint with the retired judge head")
+    return WriterConfig(**{k: v for k, v in saved.items() if k != "judge"})
 
 
 def teacher_sums(logits: torch.Tensor, targets: torch.Tensor, pad: int) -> torch.Tensor:

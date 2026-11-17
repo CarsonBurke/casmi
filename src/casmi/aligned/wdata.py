@@ -185,17 +185,6 @@ def copy_peaks(i, rows, quota, peak_off, P_mz, P_w, S_adduct, S_ce, S_pmz, s_add
 
 
 @njit(cache=True, nogil=True)
-def copy_row(src, dst, s_adduct, s_ce, s_pmz, p_slot, p_mz, p_w):
-    """Batch row dst takes row src's acquisitions and peaks: the same spectra under another hypothesis."""
-    s_adduct[dst] = s_adduct[src]
-    s_ce[dst] = s_ce[src]
-    s_pmz[dst] = s_pmz[src]
-    p_slot[dst] = p_slot[src]
-    p_mz[dst] = p_mz[src]
-    p_w[dst] = p_w[src]
-
-
-@njit(cache=True, nogil=True)
 def annotate_peaks(i, a, b, formula, deltas, p_mz, p_n, p_alt, p_err, p_kind):
     """Annotate batch row i's peaks a..b (one spectrum's) under `formula` (int64 element counts) and the ion
     `deltas` of its adduct, from the m/z the model reads."""
@@ -441,45 +430,43 @@ class Batches(torch.utils.data.IterableDataset):
 
 @dataclass(frozen=True)
 class ListBucket:
-    """A batch of `lists` candidate lists: each `cands` structures of at most `length` tokens, the first the truth,
-    read against `hyps` formula hypotheses of the list's spectra (memory rows; the first the truth's formula)."""
+    """A batch of `lists` candidate lists: each `cands` structures of one formula and at most `length` tokens, the
+    first the truth, read against the list's spectra (one memory row a list)."""
     length: int
     lists: int
     cands: int = 20
-    hyps: int = 4
-
-    @property
-    def slots(self) -> int:
-        return self.lists * self.hyps
 
     @property
     def rows(self) -> int:
         return self.lists * self.cands
 
     def fields(self, c: WriterConfig) -> dict:
-        return Bucket(self.length, self.slots, 0).fields(c) | {"tokens": (np.uint8, (self.rows, self.length)),
-                                                             "owner": (np.int16, (self.rows,))}
+        return Bucket(self.length, self.lists, 0).fields(c) | {
+            "tokens": (np.uint8, (self.lists, self.cands, self.length)), "ruled": (np.uint8, (self.lists,)),
+            "order": (np.uint8, (self.lists, c.board))}
 
 
-# About the token mass of a training batch.
-LIST_BUCKETS = (ListBucket(56, 32), ListBucket(88, 20), ListBucket(162, 10))
-LIST_PPM = 5.0  # other-formula rivals: formulas within this of the truth's mass (training precursors: 90% within 3.2)
-OTHER = 2  # rivals drawn of each other formula
+# The empty-board reading of every candidate (no gradient) is about a training batch's forward pass.
+LIST_BUCKETS = (ListBucket(56, 48), ListBucket(88, 30), ListBucket(162, 14))
+
+
+def turn_shares(board: int) -> np.ndarray:
+    """P(a training turn has j guesses ruled out), j < `board`: in proportion to 1 / (j + 1), the reciprocal rank a
+    hit on that turn earns. Turns are drawn so, rather than weighted so, to keep every list's loss of one size."""
+    w = 1.0 / np.arange(1, board + 1)
+    return w / w.sum()
 
 
 class Lists(torch.utils.data.IterableDataset):
-    """An endless stream of (bucket index, buffer) batches of candidate lists (`ListBucket`), for the listwise loss.
+    """An endless stream of (bucket index, buffer) batches of candidate lists (`ListBucket`) for the guessing game
+    (`casmi.aligned.writer.Guess`).
 
     A list's truth is a training molecule with 1..`spectra` of its training spectra (drawn as `Batches` draws a
     query) or, with a store and probability `synth_share`, a prior structure with synthesised spectra. Its rivals
-    are prior structures: of its formula (as many as the list has room for after the others), and `OTHER` of each of
-    up to `hyps - 1` other formulas within `LIST_PPM` of its mass, the formulas a precursor m/z cannot tell from
-    the true one. Every structure is its canonical spelling (a truth spelled otherwise would be told by its
-    spelling), and never the truth: rivals with the truth's key or spelling are left out.
-
-    Each formula is a hypothesis: the list's peaks annotated under it, online, the true formula's like the others'
-    (so no hypothesis is told by how it was annotated). A structure is read against its own formula's memory row. A
-    list goes to the shortest bucket that holds its longest structure; one without a rival is not drawn."""
+    are prior structures of its formula, drawn uniformly. Every structure is its canonical spelling (a truth spelled
+    otherwise would be told by its spelling), and none is the truth: rivals with the truth's key or spelling are left
+    out. A list goes to the shortest bucket that holds its longest structure; one without a rival is not drawn.
+    `ruled` is the turn (`turn_shares`) and `order` the board's slot shuffle."""
 
     def __init__(self, path, config: WriterConfig, buckets: tuple[ListBucket, ...] = LIST_BUCKETS, entropy: int = 0,
                  synth: Path | None = None, synth_share: float = 0.5):
@@ -488,7 +475,6 @@ class Lists(torch.utils.data.IterableDataset):
 
     def __iter__(self):
         from casmi.aligned.pack import FormulaIndex
-        from casmi.chem import ELEMENT_MASSES
 
         info = torch.utils.data.get_worker_info()
         rng = np.random.default_rng([self.entropy, 1, 0 if info is None else info.id])
@@ -503,46 +489,28 @@ class Lists(torch.utils.data.IterableDataset):
         counts = counts / counts.sum()
         m_sp, sp_off, sp_tok = np.asarray(pack.m_sp), np.asarray(pack.sp_off), pack.sp_tok
         m_formula, prior_off = np.asarray(pack.m_formula), np.asarray(pack.prior_off)
-        deltas, masses = np.asarray(pack.adduct_deltas), np.asarray(ELEMENT_MASSES)
-        f_mass, f_start = np.asarray(index.mass), np.asarray(index.start)
+        deltas = np.asarray(pack.adduct_deltas)
+        f_start = np.asarray(index.start)
         acquired = (pack.peak_off, pack.p_mz, pack.p_w, pack.s_adduct, pack.s_ce, pack.s_pmz)
         if self.synth is not None:
             synth = SynthRows(self.synth, pack, c, counts)
             synth_rows = np.flatnonzero(synth.has)
         shapes = [Shape(b, c) for b in self.buckets]
+        turns = turn_shares(c.board)
 
-        def empty(b: int):
-            buf, v = shapes[b].empty(pad)
-            v["owner"][:] = np.repeat(np.arange(self.buckets[b].lists) * self.buckets[b].hyps, self.buckets[b].cands)
-            return buf, v
+        def rivals(f: int, key: np.uint64, tok: np.ndarray, room: int) -> np.ndarray:
+            """Up to `room` prior rows of formula `f` to rank the truth against."""
+            if f < 0:
+                return np.zeros(0, np.int64)
+            n = f_start[f + 1] - f_start[f]
+            same = index.rows[f_start[f] + np.sort(rng.choice(n, min(n, room + 2), replace=False))]  # the truth may hold two
+            return np.asarray([r for r in same if index.prior_key[r] != key
+                               and not np.array_equal(pack.prior_tok[prior_off[r]:prior_off[r + 1]], tok)][:room], np.int64)
 
-        def rivals(f: int, mass: float, key: np.uint64, tok: np.ndarray, room: int, hyps: int):
-            """Prior rows to rank the truth against and the hypothesis of each (0: the truth's formula), and the
-            other hypotheses' formulas."""
-            lo, hi = np.searchsorted(f_mass, [mass * (1 - LIST_PPM * 1e-6), mass * (1 + LIST_PPM * 1e-6)])
-            near = np.arange(lo, hi)
-            near = near[near != f]
-            others = rng.permutation(near)[: hyps - 1]
-            picked, hyp = [], []
-            for h, g in enumerate(others, 1):
-                n = f_start[g + 1] - f_start[g]
-                take = index.rows[f_start[g] + np.sort(rng.choice(n, min(n, OTHER), replace=False))]
-                picked.append(take)
-                hyp += [h] * len(take)
-            if f >= 0:
-                n = f_start[f + 1] - f_start[f]
-                want = room - len(hyp)
-                same = index.rows[f_start[f] + np.sort(rng.choice(n, min(n, want + 2), replace=False))]  # the truth may hold two
-                same = [r for r in same if index.prior_key[r] != key
-                        and not np.array_equal(pack.prior_tok[prior_off[r]:prior_off[r + 1]], tok)][:want]
-                picked.append(np.asarray(same, np.int64))
-                hyp += [0] * len(same)
-            return (np.concatenate(picked) if picked else np.zeros(0, np.int64)), np.asarray(hyp, np.int64), others
-
-        open_ = [empty(b) for b in range(len(shapes))]
+        open_ = [s.empty(pad) for s in shapes]
         filled = [0] * len(shapes)
-        cands, hyps = self.buckets[0].cands, self.buckets[0].hyps
-        assert all((b.cands, b.hyps) == (cands, hyps) for b in self.buckets), "buckets share a list's shape"
+        cands = self.buckets[0].cands
+        assert all(b.cands == cands for b in self.buckets) and cands >= c.board > 0, "a list holds a board"
         while True:
             if self.synth is not None and rng.random() < self.synth_share:
                 r = int(synth_rows[rng.integers(len(synth_rows))])
@@ -557,32 +525,28 @@ class Lists(torch.utils.data.IterableDataset):
                 own = rows[off[j]:off[j + 1]]
                 k = min(int(rng.choice(len(counts), p=counts)), len(own))
                 spectra = np.sort(rng.choice(own, k, replace=False))
-            rival, hyp, others = rivals(f, float(formula.astype(np.float64) @ masses), key, np.asarray(tok), cands - 1, hyps)
+            rival = rivals(f, key, np.asarray(tok), cands - 1)
             if len(rival) == 0:
                 continue
             lengths = prior_off[rival + 1] - prior_off[rival]
             b = int(bucket_of(np.array([max(len(tok), int(lengths.max()))]), self.buckets)[0])
             buf, v = open_[b]
-            row, slot = filled[b] * cands, filled[b] * hyps
-            v["tokens"][row, :len(tok)] = tok
-            for i, (r2, n) in enumerate(zip(rival, lengths, strict=True), 1):
-                v["tokens"][row + i, :n] = pack.prior_tok[prior_off[r2]:prior_off[r2] + n]
-                v["owner"][row + i] = slot + hyp[i - 1]
+            i = filled[b]
+            v["tokens"][i, 0, :len(tok)] = tok
+            for at, (r2, n) in enumerate(zip(rival, lengths, strict=True), 1):
+                v["tokens"][i, at, :n] = pack.prior_tok[prior_off[r2]:prior_off[r2] + n]
             if spectra is None:
-                synth.fill(v, slot, r, rng)
+                synth.fill(v, i, r, rng)
             else:
-                copy_peaks(slot, spectra, c.peaks // len(spectra), *acquired, *_acquired(v))
-            v["formula"][slot] = formula
-            for h, g in enumerate(others, 1):
-                v["formula"][slot + h] = index.formula[g]
-                v["source"][slot + h] = v["source"][slot]
-                copy_row(slot, slot + h, *_acquired(v))
-            for h in range(len(others) + 1):
-                annotate(v, slot + h, v["formula"][slot + h], deltas)
+                copy_peaks(i, spectra, c.peaks // len(spectra), *acquired, *_acquired(v))
+            v["formula"][i] = formula
+            annotate(v, i, formula, deltas)
+            v["ruled"][i] = rng.choice(c.board, p=turns)
+            v["order"][i] = rng.permutation(c.board)
             filled[b] += 1
             if filled[b] == self.buckets[b].lists:
                 yield b, torch.from_numpy(buf)
-                open_[b], filled[b] = empty(b), 0
+                open_[b], filled[b] = shapes[b].empty(pad), 0
 
 
 def query_batches(pack: WriterPack, config: WriterConfig, spectra: list[np.ndarray], mols: np.ndarray,

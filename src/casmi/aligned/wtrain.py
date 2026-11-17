@@ -7,17 +7,14 @@ synthesised spectra (under `--recipe '{"synth": STORE}'`, `casmi.aligned.synth`)
 formula alone, one decoder pass over all. The loss is the sum of the groups' mean next-token negative log
 likelihoods. Each bucket's step is one CUDA graph (bf16, compiled); the graphs share a pool.
 
-With `--recipe '{"lists": true}'` the model has the judge head (`WriterConfig.judge`) and a step is two batches, one
-update: the batch above and a batch of candidate lists (`casmi.aligned.wdata.Lists`): the truth among prior
-structures of its formula and of other formulas of its mass, each read against the spectra annotated under its own
-formula. The lists' loss is the truth's negative log share of the softmax over its list's judge scores (times
-`list_weight`). Its gradient is added to the writer's, on each weight tensor the two share scaled down to at most
-`list_share` of the writer's gradient norm there (per tensor: the optimisers normalise per matrix and per
-coordinate, so a norm over all weights would leave the tensors the head reads through to the lists). Run j0 gave
-the lists updates of their own, uncapped, and lost the writer within 1,000 steps (ABLATIONS.md). So one network
-writes and judges, and judging cannot outvote writing. `init` starts from another run's weights (the head is new)
-and reads them before the first step: at the start the judge is the writer's likelihood ranking. Such a run keeps
-`best.pt` at, and is culled on, the judge's `read/s1_slice_judge_rr_sel`.
+With `--recipe '{"lists": true}'` the memory can hold a board of guesses (`WriterConfig.board`) and a step is two
+batches, one update: the batch above and a batch of candidate lists (`casmi.aligned.wdata.Lists`), each a turn of
+the guessing game (`casmi.aligned.writer.Guess`): the truth's negative log likelihood given the spectra and a board
+of the network's own best guesses among the list, the first few ruled out. That term is a likelihood of the same
+kind as the writer's (with an empty board it is the writer's), added at `list_weight`. `init` starts from another
+run's weights (the board's embeddings are new) and reads them before the first step. Such a run keeps `best.pt` at,
+and is culled on, `read/s1_slice_seq_rr_sel`: the reciprocal rank of the list the network emits by playing the game
+on the development lists (`casmi.aligned.score.BoardRead`).
 
 The development read, every `eval_every` steps on the averaged weights: the S1 queries (`data/e2s/ksel`, disjoint from
 the evaluation queries; no training role holds their keys), each structure's likelihood with its spectra and with its
@@ -39,7 +36,7 @@ import argparse
 import json
 import math
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -47,7 +44,7 @@ import torch
 
 from casmi.aligned.pack import OUT as PACK
 from casmi.aligned.pack import WriterPack
-from casmi.aligned.score import ListReader, S1Read, log_s1
+from casmi.aligned.score import BoardRead, ListReader, S1Read, log_s1
 from casmi.aligned.wdata import (
     BUCKETS,
     LIST_BUCKETS,
@@ -59,7 +56,7 @@ from casmi.aligned.wdata import (
     query_batches,
     train_role_only,
 )
-from casmi.aligned.writer import EVIDENCE, Reader, Writer, WriterConfig, list_loss, teacher_sums
+from casmi.aligned.writer import EVIDENCE, Guess, Writer, WriterConfig, config_of, teacher_sums
 from casmi.autocull import AutoCullHook, MetricSpec
 from casmi.checkpoint import Checkpointer, save_atomic
 from casmi.cuda_graph import GraphedStep, StaticBatch, compiled, prewarm, use_expandable_segments
@@ -81,14 +78,16 @@ class Recipe:
     log_every: int = 100
     workers: int = 6
     synth: str = ""  # a store of synthesised spectra of the prior rows: train on `SYNTH_BUCKETS`
-    lists: bool = False  # each step also a batch of candidate lists under the listwise loss
+    lists: bool = False  # each step also a batch of candidate lists: turns of the guessing game
     list_weight: float = 1.0
     list_synth_share: float = 0.5  # of the lists, those whose truth is a prior structure with synthesised spectra
-    list_share: float = 0.5  # the most the lists' gradient norm may be of the writer's, on each tensor they share
     init: str = ""  # a checkpoint (best.pt) whose weights the model starts from
     cull_warmup: int = 4  # development reads before patience starts
     cull_patience: int = 4
     cull_min_delta: float = 0.05  # of the objective: nats per structure, or RR@25 under `lists`
+
+
+BOARD = 8  # guesses a board holds under `lists` (`WriterConfig.board`)
 
 
 GROUPS = ("queries", "synth", "formula_only")
@@ -108,30 +107,9 @@ def write_grads(params: list[torch.nn.Parameter], loss: torch.Tensor) -> None:
         p.grad.copy_(g)
 
 
-def add_capped(params: list[torch.nn.Parameter], grads: tuple[torch.Tensor, ...], shared: list[bool],
-               share: float) -> torch.Tensor:
-    """Add a second loss's gradient `grads` to the standing gradients of `params`: on a `shared` parameter (one the
-    standing gradient's loss trains) times min(1, share * |standing| / |grads|), norms over that tensor, so there
-    the second loss weighs at most `share` of the first, whatever its size; elsewhere whole. Returns (3,) over the
-    shared parameters: the standing and the added gradient's norms, and the norm of what was added over the added
-    gradient's (1: nothing was capped)."""
-    at = [i for i, s in enumerate(shared) if s]
-    standing = torch.stack(torch._foreach_norm([params[i].grad for i in at]))
-    added = torch.stack(torch._foreach_norm([grads[i] for i in at]))
-    scale = (share * standing / added.clamp(min=1e-20)).clamp(max=1.0)
-    for i, k in zip(at, scale.unbind(), strict=True):
-        params[i].grad.add_(grads[i] * k)
-    for i, s in enumerate(shared):
-        if not s:
-            params[i].grad.add_(grads[i])
-    total = torch.linalg.vector_norm(added)
-    kept = torch.where(total > 0, torch.linalg.vector_norm(added * scale) / total.clamp(min=1e-20), 1.0)
-    return torch.stack([torch.linalg.vector_norm(standing), total, kept])
-
-
 class TrainStep(GraphedStep):
     """A batch of `Bucket`: the writer's loss and its gradient; with `apply` also the update (without: the
-    `ListStep` that follows adds its gradient and updates)."""
+    `BoardStep` that follows adds its gradient and updates)."""
 
     def __init__(self, model: Writer, forward, opts, ema: EMA, shape: Shape, totals: torch.Tensor, pool, apply: bool = True):
         super().__init__(StaticBatch(shape, totals.device), warmup=2, pool=pool)
@@ -152,44 +130,40 @@ class TrainStep(GraphedStep):
         self.totals.add_(groups.detach())
 
 
-LIST_TOTALS = ("loss", "lists", "top1", "synth", "synth_top1", "steps", "writer_grad", "list_grad", "list_scale")
+BOARD_TOTALS = ("nll", "tokens", "lists", "base_nll", "top1", "held", "gain_held", "gain_absent", "synth", "synth_top1")
 
 
-class ListStep(GraphedStep):
+class BoardStep(GraphedStep):
     """A batch of candidate lists (`casmi.aligned.wdata.ListBucket`) after a `TrainStep` that left the writer's
-    gradient: the listwise loss's gradient is added (`add_capped`: at most `share` of the writer's on each tensor
-    the writer trains) and the update is made. The standing gradients are then zero: a list batch without a writer
-    batch before it (a warm-up call) trains the head alone."""
+    gradient: a turn of the guessing game each (`Guess`), its loss's gradient added and the update made. The
+    standing gradients are then zero: a list batch without a writer batch before it (a warm-up call) trains on the
+    game alone."""
 
     apply = True
 
-    def __init__(self, model: Writer, forward, opts, ema: EMA, shape: Shape, totals: torch.Tensor, weight: float,
-                 share: float, pool):
+    def __init__(self, model: Writer, forward, opts, ema: EMA, shape: Shape, totals: torch.Tensor, weight: float, pool):
         super().__init__(StaticBatch(shape, totals.device), warmup=2, pool=pool)
         self.model, self.forward, self.opts, self.ema, self.totals = model, forward, opts, ema, totals
-        self.weight, self.share, self.bucket = weight, share, shape.bucket
-        self.lists = torch.tensor(float(shape.bucket.lists), device=totals.device)
-        self.one = torch.ones((), device=totals.device)
-        named = list(model.named_parameters())
-        self.params = [p for _, p in named]
-        self.shared = [not name.startswith("judge") for name, _ in named]
+        self.weight, self.params = weight, list(model.parameters())
+        self.lists = torch.tensor(float(shape.bucket.lists), device=totals.device, dtype=torch.float64)
 
     def _body(self) -> None:
-        v, b = self.batch.views, self.bucket
+        v = self.batch.views
         with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-            _, score = self.forward(v["tokens"], v["owner"], v["formula"], {k: v[k] for k in EVIDENCE})
-        real = (v["tokens"][:, 0] != self.model.config.pad).view(b.lists, b.cands)
-        loss, top1 = list_loss(score.view(b.lists, b.cands), real)
-        grads = torch.autograd.grad(self.weight * loss.mean(), self.params, allow_unused=True, materialize_grads=True)
-        norms = add_capped(self.params, grads, self.shared, self.share)
+            sums, base, above = self.forward(v["tokens"], v["formula"], {k: v[k] for k in EVIDENCE}, v["ruled"], v["order"])
+        grads = torch.autograd.grad(self.weight * sums[:, 0].sum() / sums[:, 1].sum(), self.params, allow_unused=True,
+                                    materialize_grads=True)
+        for p, g in zip(self.params, grads, strict=True):
+            p.grad.add_(g)
         for opt in self.opts:
             opt.step()
         self.ema.update()
         for p in self.params:
             p.grad.zero_()
-        synth = v["source"].view(b.lists, b.hyps)[:, 0] == 1  # the list's truth has synthesised spectra
-        self.totals.add_(torch.cat([torch.stack([loss.sum(), self.lists, top1.sum().float(), synth.sum().float(),
-                                                 (top1 & synth).sum().float(), self.one]), norms]).detach())
+        sums, gain = sums.detach().double(), (base - sums[:, 0]).detach().double()
+        top1, held, synth = above == 0, above < self.model.config.board, v["source"] == 1
+        self.totals.add_(torch.stack([sums[:, 0].sum(), sums[:, 1].sum(), self.lists, base.double().sum(), *(
+            x.double().sum() for x in (top1, held, gain * held, gain * ~held, synth, top1 & synth))]))
 
 
 class ReadStep(GraphedStep):
@@ -241,7 +215,7 @@ def run(args: argparse.Namespace) -> None:
     assert train_role_only(pack), "a training batch could draw a spectrum or molecule outside the training role"
     vocab = pack.vocab
     config = WriterConfig(**({"vocab": len(vocab.tokens), "pad": vocab.pad, "adducts": len(pack.adduct_deltas),
-                              "sources": 2 if recipe.synth else 1, "judge": recipe.lists}
+                              "sources": 2 if recipe.synth else 1, "board": BOARD if recipe.lists else 0}
                              | (json.loads(args.config) if args.config else {})))
     use_expandable_segments()
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported(including_emulation=False):
@@ -260,13 +234,13 @@ def run(args: argparse.Namespace) -> None:
     fresh = not last.exists()
     if fresh and recipe.init:
         start = torch.load(recipe.init, map_location=device, weights_only=False)
-        if WriterConfig(**start["config"] | {"judge": config.judge}) != config:
+        if replace(config_of(start["config"]), board=config.board) != config:
             raise ValueError("the initial checkpoint is of another configuration")
         loaded = model.load_state_dict(start["model"], strict=False)
-        assert not loaded.unexpected_keys and all(k.startswith("judge") for k in loaded.missing_keys), loaded
+        assert not loaded.unexpected_keys and all(k.startswith("board") for k in loaded.missing_keys), loaded
     if last.exists():
         state = torch.load(last, map_location=device, weights_only=False)
-        if WriterConfig(**state["config"]) != config or Recipe(**state["recipe"]) != recipe:
+        if config_of(state["config"]) != config or Recipe(**state["recipe"]) != recipe:
             raise ValueError("checkpoint was written under another configuration or recipe; use another --out")
         model.load_state_dict(state["model"])
         for opt, saved in zip(opts, state["opts"], strict=True):
@@ -293,13 +267,14 @@ def run(args: argparse.Namespace) -> None:
     handle = torch.cuda.graph_pool_handle()
     totals = torch.zeros(len(GROUPS), 2, device=device, dtype=torch.float64)
     train = [TrainStep(model, forward, opts, ema, s, totals, lambda: handle, apply=not recipe.lists) for s in shapes]
-    list_totals = torch.zeros(len(LIST_TOTALS), device=device, dtype=torch.float64)
+    list_totals = torch.zeros(len(BOARD_TOTALS), device=device, dtype=torch.float64)
     if recipe.lists:
-        reader = compiled(Reader(model), variants=len(LIST_BUCKETS))
-        train += [ListStep(model, reader, opts, ema, Shape(b, config), list_totals, recipe.list_weight, recipe.list_share,
-                           lambda: handle) for b in LIST_BUCKETS]
+        guess = compiled(Guess(model), variants=len(LIST_BUCKETS))
+        train += [BoardStep(model, guess, opts, ema, Shape(b, config), list_totals, recipe.list_weight, lambda: handle)
+                  for b in LIST_BUCKETS]
     reads = [ReadStep(model, forward, Shape(b, config), device, lambda: handle) for b in BUCKETS]
-    ranking = S1Read(ListReader(model, device, lambda: handle), pack, config)
+    ranking = S1Read(ListReader(model, device, lambda: handle), pack, config,
+                     BoardRead(model, device, lambda: handle) if recipe.lists else None)
 
     s1 = pack.queries.filter(set="s1")
     dev = query_batches(pack, config, [np.asarray(x) for x in s1["spectra"].to_list()], s1["mol"].to_numpy())
@@ -349,8 +324,8 @@ def run(args: argparse.Namespace) -> None:
             writer.add_scalar(f"dev/{k}", rec[k], step)
             for pool in ("e180", "other"):
                 writer.add_scalar(f"dev_{pool}/{k}", rec[pool][k], step)
-        log_s1(writer, rec["s1"]["slice"], step)
-        objective = -rec["s1"]["slice"]["judge"]["rr"]["sel"] if recipe.lists else rec["nll"]
+        log_s1(writer, rec["s1"]["slice"], step, config.board)
+        objective = -rec["s1"]["slice"]["seq"]["rr"]["sel"] if recipe.lists else rec["nll"]
         if objective < best:
             best = objective
             with ema.applied():
@@ -388,37 +363,37 @@ def run(args: argparse.Namespace) -> None:
             for name, x in per_token.items():
                 writer.add_scalar(f"train/nll_per_token_{name}", x, step)
             if recipe.lists:
-                x = dict(zip(LIST_TOTALS, list_totals.cpu().numpy(), strict=True))
+                x = dict(zip(BOARD_TOTALS, list_totals.cpu().numpy(), strict=True))
                 list_totals.zero_()
-                if not np.isfinite(x["loss"]):
-                    raise FloatingPointError(f"non-finite list loss by step {step}")
-                per_token |= {"list_loss": x["loss"] / x["lists"], "list_top1": x["top1"] / x["lists"]}
-                writer.add_scalar("train/list_loss", x["loss"] / x["lists"], step,
-                                  description="Listwise loss: the truth's negative log share of the softmax over its "
-                                              "training list's judge scores (rivals: prior structures of its formula and "
-                                              "of other formulas within 5 ppm).")
-                writer.add_scalar("train/list_top1", x["top1"] / x["lists"], step,
-                                  description="Share of training lists whose truth has the highest judge score.")
+                if not np.isfinite(x["nll"]):
+                    raise FloatingPointError(f"non-finite board loss by step {step}")
+                turn = ("a training turn of the guessing game (casmi.aligned.writer.Guess): the truth read given the "
+                        "spectra and a board of the network's own best 8 of the list's candidates, the first few ruled out")
+                absent = x["lists"] - x["held"]
+                board = {"board_nll_token": (x["nll"] / x["tokens"], f"Negative log likelihood per token of the truth in {turn}."),
+                         "board_nll": (x["nll"] / x["lists"], f"Negative log likelihood (nats per structure) of the truth in {turn}."),
+                         "board_base_nll": (x["base_nll"] / x["lists"], "The same truths' negative log likelihood (nats per structure) "
+                                            "read with an empty board, no gradient: what the board has to beat."),
+                         "list_top1": (x["top1"] / x["lists"], "Share of training lists whose truth the empty-board reading "
+                                       "ranks first among its candidates (rivals: prior structures of its formula)."),
+                         "board_holds_truth": (x["held"] / x["lists"], "Share of training lists whose truth is among the "
+                                               "empty-board reading's best 8 candidates, so on the board.")}
+                if x["held"]:
+                    board["board_gain_held"] = (x["gain_held"] / x["held"], "Nats per structure the board takes off the truth's "
+                                                "negative log likelihood, over the lists whose truth is on the board.")
+                if absent:
+                    board["board_gain_absent"] = (x["gain_absent"] / absent, "Nats per structure the board takes off the truth's "
+                                                  "negative log likelihood, over the lists whose truth is not on the board: "
+                                                  "what ruling guesses out is worth.")
                 for name, hit, n in (("measured", x["top1"] - x["synth_top1"], x["lists"] - x["synth"]),
                                      ("synth", x["synth_top1"], x["synth"])):
                     if n:
-                        writer.add_scalar(f"train/list_top1_{name}", hit / n, step,
-                                          description="`train/list_top1` over the lists whose truth is a training molecule "
-                                                      "with measured spectra (the writer is fitted on these) or a prior "
-                                                      "structure with synthesised spectra.")
-                        per_token[f"list_top1_{name}"] = hit / n
-                writer.add_scalar("train/judge_scale", model.judge_scale.item(), step,
-                                  description="The judge score's weight on the log likelihood (starts at 1).")
-                shared = "over the weights the writer and the judge share, mean over the interval's steps"
-                writer.add_scalar("train/grad_norm_writer", x["writer_grad"] / x["steps"], step,
-                                  description=f"Norm of the writer's loss's gradient {shared}.")
-                writer.add_scalar("train/grad_norm_lists", x["list_grad"] / x["steps"], step,
-                                  description=f"Norm of the listwise loss's gradient {shared}, before it is scaled.")
-                writer.add_scalar("train/list_grad_scale", x["list_scale"] / x["steps"], step,
-                                  description=f"Norm of the listwise loss's gradient as added over its norm, {shared}: 1 "
-                                              f"unless on some tensor it was over {recipe.list_share:g} of the writer's.")
-                per_token |= {"grad_writer": x["writer_grad"] / x["steps"], "grad_lists": x["list_grad"] / x["steps"],
-                              "list_scale": x["list_scale"] / x["steps"]}
+                        board[f"list_top1_{name}"] = (hit / n, "`train/list_top1` over the lists whose truth is a training "
+                                                      "molecule with measured spectra (the writer is fitted on these) or a "
+                                                      "prior structure with synthesised spectra.")
+                for name, (value, description) in board.items():
+                    writer.add_scalar(f"train/{name}", value, step, description=description)
+                    per_token[name] = value
             writer.add_scalar("speed/steps_per_s", rate, step)
             writer.add_scalar("speed/loader_wait_share", sum(h.take() for h in halves) / seconds, step)
             writer.add_scalar("train/lr_scale", lr_at(step, recipe.steps, recipe.warmup, recipe) / recipe.lr, step)

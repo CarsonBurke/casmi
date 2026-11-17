@@ -9,7 +9,6 @@ import pytest
 import torch
 
 from casmi import usage
-from casmi.aligned import wdata
 from casmi.aligned.annotate import ALTS, ERR_UNIT, annotate_top
 from casmi.aligned.pack import (
     ROLE_EVAL,
@@ -23,7 +22,17 @@ from casmi.aligned.pack import (
     write_index,
 )
 from casmi.aligned.reads import reach_tables
-from casmi.aligned.score import SLOTS, ScoreBucket, Scorer, ScoreShape, aggregate, fill_tokens
+from casmi.aligned.score import (
+    SLOTS,
+    ScoreBucket,
+    Scorer,
+    ScoreShape,
+    aggregate,
+    fill_tokens,
+    listed,
+    play,
+    pools_of,
+)
 from casmi.aligned.wdata import (
     Batches,
     Bucket,
@@ -36,16 +45,17 @@ from casmi.aligned.wdata import (
     query_batches,
     synth_peaks,
     train_role_only,
+    turn_shares,
 )
 from casmi.aligned.writer import (
     ABSENT,
     EVIDENCE,
     HEAVY_COLUMNS,
     N_ELEMENTS,
-    Reader,
+    Guess,
     Writer,
     WriterConfig,
-    list_loss,
+    config_of,
     teacher_sums,
 )
 from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELEMENTS
@@ -463,8 +473,7 @@ def test_scorer_reads_each_spelling_as_the_writer_teaches_it(pack):
     torch.testing.assert_close(out[:4, 0], want[:4, 0], rtol=1e-4, atol=1e-4)
     torch.testing.assert_close(out[:4, 1], want[4:, 0], rtol=1e-4, atol=1e-4)
     torch.testing.assert_close(out[:4, 2], want[:4, 1])
-    torch.testing.assert_close(out[:4, 3], -out[:4, 0])  # without the judge head: the log likelihood
-    assert out[4].tolist() == [0, 0, 0, 0]  # an empty row
+    assert out[4].tolist() == [0, 0, 0]  # an empty row
     assert not torch.isclose(out[0, 0], out[2, 0], atol=1e-3)  # one spelling under two queries' memories
     assert not torch.isclose(out[0, 0], out[0, 1], atol=1e-3)  # and with against without its spectra
 
@@ -472,13 +481,12 @@ def test_scorer_reads_each_spelling_as_the_writer_teaches_it(pack):
 def test_aggregate_sums_spellings_and_keeps_the_canonical_apart():
     table_row = np.array([0, 0, 2, 2, 2, 3])
     first = np.array([True, False, True, False, False, False])
-    nll = np.array([[1.0, 5.0, 7.0], [2.0, 9.0, 0.0], [3.0, 4.0, -2.0], [3.0, 9.0, 0.0], [3.0, 9.0, 0.0], [0.5, 9.0, 0.0]])
+    nll = np.array([[1.0, 5.0], [2.0, 9.0], [3.0, 4.0], [3.0, 9.0], [3.0, 9.0], [0.5, 9.0]])
     out = aggregate(table_row, first, nll, 5)
     np.testing.assert_allclose(out["writer"], [np.logaddexp(-1, -2), np.nan, -3 + np.log(3), -0.5, np.nan])
     np.testing.assert_allclose(out["writer_canon"], [-1, np.nan, -3, np.nan, np.nan])
     np.testing.assert_allclose(out["writer_prior"], [-5, np.nan, -4, np.nan, np.nan])
     np.testing.assert_allclose(out["writer_pmi"], [4, np.nan, 1, np.nan, np.nan])
-    np.testing.assert_allclose(out["judge"], [7, np.nan, -2, np.nan, np.nan])
 
 
 def test_reach_tables_read_cells_missing_pool_truths_and_novelty_bands():
@@ -555,25 +563,6 @@ def test_group_losses_split_rows_at_the_buckets_boundaries():
     sums = torch.arange(12.0).view(6, 2)
     assert group_losses(sums, Bucket(8, 2, 3, 1)).tolist() == [[2, 4], [4, 5], [24, 27]]
     assert group_losses(sums, Bucket(8, 2, 4)).tolist() == [[2, 4], [0, 0], [28, 32]]
-
-
-def test_a_second_losss_gradient_is_capped_on_each_shared_tensor():
-    from casmi.aligned.wtrain import add_capped, write_grads
-
-    a, b, own = (torch.nn.Parameter(torch.tensor(x)) for x in ([3.0, 4.0], [1.0], [1.0]))
-    params, shared = [a, b, own], [True, True, False]
-    first = lambda: write_grads(params, (a * torch.tensor([3.0, 4.0])).sum() + 2 * b.sum())  # noqa: E731
-    for p in params:
-        p.grad = torch.full_like(p, 9.0)  # stale: a first loss overwrites it
-    first()
-    assert [p.grad.tolist() for p in params] == [[3.0, 4.0], [2.0], [0.0]]
-    # Over half the first's norm on `a` (20 against 5: a quarter of it is added), under it on `b`, whole on `own`.
-    out = add_capped(params, (torch.tensor([0.0, 20.0]), torch.tensor([1.0]), torch.tensor([6.0])), shared, 0.5)
-    assert [p.grad.tolist() for p in params] == [[3.0, 6.5], [3.0], [6.0]]
-    assert out.tolist() == pytest.approx([29 ** 0.5, 401 ** 0.5, (2.5 ** 2 + 1) ** 0.5 / 401 ** 0.5])
-    first()
-    assert add_capped(params, tuple(torch.zeros_like(p) for p in params), shared, 0.5)[2] == 1  # no gradient yet
-    assert a.grad.tolist() == [3.0, 4.0]
 
 
 def test_plan_packs_every_spelling_once_under_its_hypothesis_slot(pack):
@@ -667,89 +656,155 @@ def test_index_groups_prior_rows_by_formula_in_mass_order(list_pack):
     assert index.m_key[0] == index.prior_key[7] and index.m_key[1] not in np.asarray(index.prior_key)
 
 
-def test_lists_rank_a_truth_against_other_structures_each_under_its_own_formulas_annotation(list_pack, monkeypatch):
-    monkeypatch.setattr(wdata, "LIST_PPM", 4e5)  # at these masses no two formulas are within ppm: widen to 40%
-    pack, c = list_pack, small_config()
-    buckets = (ListBucket(8, 2, cands=5, hyps=3), ListBucket(16, 2, cands=5, hyps=3))
+def test_lists_hold_a_truth_its_formulas_rivals_and_a_turn(list_pack):
+    pack, c = list_pack, small_config(board=3)
+    buckets = (ListBucket(8, 2, cands=4), ListBucket(16, 2, cands=4))
     prior = {bytes(pack.prior_tok[pack.prior_off[r]:pack.prior_off[r + 1]]): r for r in range(len(pack.prior_off) - 1)}
     truths = {bytes(pack.sp_tok[pack.sp_off[pack.m_sp[m]]:pack.sp_off[pack.m_sp[m] + 1]]): m for m in (0, 1)}
     deltas = np.asarray(pack.adduct_deltas)
     stream = iter(Lists(pack.path, c, buckets))
-    seen, same, other = set(), 0, 0
+    seen, turns, rivals = set(), set(), 0
     for _ in range(20):
         b, buf = next(stream)
         bucket = buckets[b]
         v = Shape(bucket, c).views(buf.numpy())
         strip = lambda tok: bytes(tok[: int((tok != VOCAB.pad).sum())])  # noqa: E731
         for li in range(bucket.lists):
-            row, slot = li * bucket.cands, li * bucket.hyps
-            mol = truths[strip(v["tokens"][row])]  # a canonical training molecule, canonically spelled
+            mol = truths[strip(v["tokens"][li, 0])]  # a canonical training molecule, canonically spelled
             seen.add(mol)
-            np.testing.assert_array_equal(v["formula"][slot], pack.m_formula[mol])
-            assert v["owner"][row] == slot
-            used = {slot}
-            for i in range(row + 1, row + bucket.cands):
-                if v["tokens"][i, 0] == VOCAB.pad:
-                    continue
-                r = prior[strip(v["tokens"][i])]
-                assert strip(v["tokens"][i]) != strip(v["tokens"][row])  # never the truth's spelling ...
+            np.testing.assert_array_equal(v["formula"][li], pack.m_formula[mol])
+            held = [i for i in range(1, bucket.cands) if v["tokens"][li, i, 0] != VOCAB.pad]
+            assert held == list(range(1, len(held) + 1)) and held  # a list has a rival; rivals fill from the front
+            for i in held:
+                r = prior[strip(v["tokens"][li, i])]
+                assert strip(v["tokens"][li, i]) != strip(v["tokens"][li, 0])  # never the truth's spelling ...
                 assert not (mol == 0 and r == 7)  # ... nor a row of its key
-                owner = int(v["owner"][i])
-                assert slot <= owner < slot + bucket.hyps
-                np.testing.assert_array_equal(v["formula"][owner], pack.prior_formula[r])  # read under its own formula
-                assert (owner == slot) == bool((pack.prior_formula[r] == pack.m_formula[mol]).all())
-                used.add(owner)
-                same, other = same + (owner == slot), other + (owner != slot)
-            assert len(used) > 1  # a list has a rival
-            for h in range(slot, slot + bucket.hyps):
-                if h not in used:
-                    assert (v["s_adduct"][h] == -1).all() and (v["p_slot"][h] == ABSENT).all()
-                    continue
-                for k in ("s_adduct", "s_ce", "s_pmz", "p_slot", "p_mz", "p_w"):  # one query's spectra under each hypothesis
-                    np.testing.assert_array_equal(v[k][h], v[k][slot])
-                peak = v["p_slot"][h] != ABSENT
-                assert peak.any()
-                for s in np.unique(v["p_slot"][h][peak]):  # annotated under the hypothesis, spectrum by spectrum
-                    mine = v["p_slot"][h] == s
-                    alt, err, kind, n = annotate(v["formula"][h].astype(np.int64), v["p_mz"][h][mine].astype(np.float64),
-                                                 deltas[v["s_adduct"][h, s]])
-                    np.testing.assert_array_equal(v["p_n"][h][mine], n)
-                    np.testing.assert_array_equal(v["p_alt"][h][mine], alt)
-                    np.testing.assert_array_equal(v["p_err"][h][mine], err)
-    assert seen == {0, 1} and same and other
+                np.testing.assert_array_equal(pack.prior_formula[r], pack.m_formula[mol])  # of the truth's formula
+            rivals += len(held)
+            assert sorted(v["order"][li].tolist()) == list(range(c.board)) and v["ruled"][li] < c.board
+            turns.add(int(v["ruled"][li]))
+            peak = v["p_slot"][li] != ABSENT
+            assert peak.any()
+            for s in np.unique(v["p_slot"][li][peak]):  # annotated under the formula, spectrum by spectrum
+                mine = v["p_slot"][li] == s
+                alt, err, kind, n = annotate(v["formula"][li].astype(np.int64), v["p_mz"][li][mine].astype(np.float64),
+                                             deltas[v["s_adduct"][li, s]])
+                np.testing.assert_array_equal(v["p_n"][li][mine], n)
+                np.testing.assert_array_equal(v["p_alt"][li][mine], alt)
+                np.testing.assert_array_equal(v["p_err"][li][mine], err)
+    assert seen == {0, 1} and rivals and turns == {0, 1, 2}
 
 
-def test_list_loss_is_the_truths_share_of_its_lists_softmax():
-    score = torch.tensor([[2.0, 1.0, 0.0, 50.0], [0.0, 3.0, -1.0, -1.0]])
-    real = torch.tensor([[True, True, True, False], [True, True, False, False]])
-    loss, top1 = list_loss(score, real)
-    torch.testing.assert_close(loss, torch.tensor([-torch.log_softmax(torch.tensor([2.0, 1.0, 0.0]), 0)[0],
-                                                   -torch.log_softmax(torch.tensor([0.0, 3.0]), 0)[0]]))
-    assert top1.tolist() == [True, False]
+def test_turns_are_drawn_in_proportion_to_the_reciprocal_rank_they_earn():
+    np.testing.assert_allclose(turn_shares(3), np.array([1, 1 / 2, 1 / 3]) / (11 / 6))
 
 
-def test_the_judge_starts_as_the_likelihood_and_reads_no_padding(pack):
-    c = small_config(judge=True)
+def spelled(structures, length=16):
+    tokens = torch.full((len(structures), length), VOCAB.pad, dtype=torch.uint8)
+    for i, s in enumerate(structures):
+        if s:
+            ids = VOCAB.encode(s)
+            tokens[i, :len(ids)] = torch.from_numpy(ids.astype(np.uint8))
+    return tokens
+
+
+def test_an_empty_board_is_the_writer_and_a_guess_on_it_is_read(pack):
+    c = small_config(board=3)
     model = randomised(Writer(c, VOCAB))
-    rows = evidence_rows(pack, c, [np.array([0, 1]), np.array([4])])
-    evidence = {k: torch.from_numpy(x) for k, x in rows.items()}
+    evidence = {k: torch.from_numpy(x) for k, x in evidence_rows(pack, c, [np.array([0, 1]), np.array([4])]).items()}
     formula = torch.from_numpy(np.asarray(pack.m_formula)[[0, 2]])
-    tokens = torch.full((3, 16), VOCAB.pad, dtype=torch.uint8)
-    for i, s in enumerate(("CCO", "OCC", "c1ccccc1CCCCO")):
-        ids = VOCAB.encode(s)
-        tokens[i, :len(ids)] = torch.from_numpy(ids.astype(np.uint8))
-    owner = torch.tensor([0, 0, 1])
+    tokens, owner = spelled(("CCO", "OCC", "c1ccccc1CCCCO")).long(), torch.tensor([0, 0, 1])
+    read = lambda **board: model.read(tokens, owner, formula, *model.encode(formula, **evidence, **board))  # noqa: E731
     with torch.no_grad():
-        sums, score = Reader(model)(tokens, owner, formula, evidence)
-        torch.testing.assert_close(score, -sums[:, 0])  # the head starts at zero, the scale at one
-        torch.nn.init.normal_(model.judge[-1].weight, std=0.5)
-        sums2, moved = Reader(model)(tokens, owner, formula, evidence)
-        torch.testing.assert_close(sums2, sums)  # the head is no part of the writer's likelihood
-        assert (moved + sums[:, 0]).abs().min() > 1e-4
-        short = Reader(model)(tokens[:2, :8], owner[:2], formula, evidence)[1]  # the same structures, less padding
-        torch.testing.assert_close(short, moved[:2], rtol=1e-4, atol=1e-4)
-    sums, score = Reader(model)(tokens, owner, formula, evidence)
-    score.sum().backward()
-    torch.testing.assert_close(model.judge_scale.grad, -sums[:, 0].sum().detach())
-    assert model.token.weight.grad is not None and model.judge[0].weight.grad.abs().sum() > 0
-    assert Reader(Writer(small_config(), VOCAB))(tokens, owner, formula, evidence)[1] is None
+        plain = read()
+        empty = torch.full((2, 3, 16), VOCAB.pad)
+        torch.testing.assert_close(read(board=empty, ruled=torch.zeros(2, 3, dtype=torch.bool)), plain, rtol=1e-4, atol=1e-4)
+        torch.testing.assert_close(read(board=empty, ruled=torch.ones(2, 3, dtype=torch.bool)), plain, rtol=1e-4, atol=1e-4)
+        board = empty.clone()
+        board[0, 1] = tokens[1]  # OCC shown to the first query alone
+        shown = read(board=board, ruled=torch.zeros(2, 3, dtype=torch.bool))
+        assert (shown[:2, 0] - plain[:2, 0]).abs().min() > 1e-4
+        torch.testing.assert_close(shown[2], plain[2], rtol=1e-4, atol=1e-4)
+        out = read(board=board, ruled=torch.tensor([[False, True, False], [False, False, False]]))
+        assert (out[:2, 0] - shown[:2, 0]).abs().min() > 1e-5  # ruled out reads differently from open
+        short = model.read(tokens[:2, :8], owner[:2], formula, *model.encode(formula, **evidence, board=board[:, :, :8],
+                                                                             ruled=torch.zeros(2, 3, dtype=torch.bool)))
+        torch.testing.assert_close(short, shown[:2], rtol=1e-4, atol=1e-4)  # the same board, less padding
+    assert set(Writer(small_config(), VOCAB).state_dict()) == {k for k in model.state_dict() if not k.startswith("board")}
+
+
+def test_a_training_turn_boards_the_networks_best_and_rules_out_its_first_misses(pack, monkeypatch):
+    c = small_config(board=3)
+    model = randomised(Writer(c, VOCAB))
+    evidence = {k: torch.from_numpy(x) for k, x in evidence_rows(pack, c, [np.array([0, 1]), np.array([4])]).items()}
+    formula = torch.from_numpy(np.asarray(pack.m_formula)[[0, 0]])
+    # Two lists of five: truth, rivals, and a missing row each.
+    tokens = torch.stack([spelled(("CCO", "OCC", "COC", "C(C)O", "")), spelled(("COC", "CCO", "", "OCC", "C(O)C"))])
+    base = torch.tensor([[3.0, 1.0, 2.0, 4.0, 0.0], [5.0, 4.0, 0.0, 1.0, 2.0]])  # negative log likelihoods: low is good
+    boards = []
+    encode, read = model.encode, model.read
+
+    def spy(formula, board=None, ruled=None, **evidence):
+        if board is not None:
+            boards.append((board.clone(), ruled.clone()))
+        return encode(formula, **evidence, board=board, ruled=ruled)
+
+    def fixed(tok, owner, formula, memory, mask):
+        out = read(tok, owner, formula, memory, mask)
+        return torch.stack([base.flatten(), out[:, 1]], 1) if len(tok) == 10 else out
+
+    monkeypatch.setattr(model, "encode", spy)
+    monkeypatch.setattr(model, "read", fixed)
+    order = torch.tensor([[2, 0, 1], [0, 1, 2]], dtype=torch.uint8)
+    sums, alone, above = Guess(model)(tokens, formula, evidence, torch.tensor([1, 2], dtype=torch.uint8), order)
+    assert alone.tolist() == [3.0, 5.0] and above.tolist() == [2, 3]
+    (board, ruled), = boards
+    name = lambda row: VOCAB.decode(row[row != VOCAB.pad].numpy().astype(np.uint8))  # noqa: E731
+    # List 0's best three: OCC (1), COC (2), the truth CCO (3), shown in slots 2, 0, 1 -> CCO, OCC, COC; one miss
+    # ruled out, the network's first (OCC). The missing row is never shown.
+    assert [name(r) for r in board[0]] == ["CCO", "OCC", "COC"] and ruled[0].tolist() == [False, True, False]
+    # List 1's truth is fourth of four: off the board. Its best three are OCC, C(O)C, CCO; the first two ruled out.
+    assert [name(r) for r in board[1]] == ["OCC", "C(O)C", "CCO"] and ruled[1].tolist() == [True, True, False]
+    (sums[:, 0].sum() / sums[:, 1].sum()).backward()
+    assert model.board_slot.weight.grad.abs().sum() > 0 and model.token.weight.grad.abs().sum() > 0
+    assert sums[:, 1].tolist() == [4.0, 4.0]  # the truths' targets: three atoms and the end
+
+
+def test_the_game_rules_out_each_guess_and_brings_outsiders_onto_the_board():
+    real = np.array([[True] * 5, [True, True, False, False, False]])
+    calls = []
+    # Scores by turn for query 0 (pool of 5, board of 3): entry 3, off the board, is the first guess.
+    table = [np.array([1.0, 2.0, 0.0, 9.0, 0.5]), np.array([1.0, 2.0, 0.0, 9.0, 0.5]), np.array([5.0, 2.0, 0.0, 9.0, 3.0])]
+
+    def turn(slot, ruled):
+        calls.append((slot.copy(), ruled.copy()))
+        return np.stack([table[len(calls) - 1], np.array([0.0, 1.0, 7.0, 7.0, 7.0])])
+
+    place, first = play(turn, real, board=3, turns=3)
+    # Query 0 guesses 3, then 1, then 0; the rest (4 then 2) in the last turn's order.
+    assert place[0].tolist() == [2, 1, 4, 0, 3]
+    # Query 1 has two entries: 1, then 0; nothing is left for the third turn and the missing entries never place.
+    assert place[1, :2].tolist() == [1, 0] and (place[1, 2:] >= 3).all()
+    assert np.isinf(first[1, 2:]).all() and first[0].tolist() == table[0].tolist()
+    assert calls[0][0].tolist() == [[0, 1, 2], [0, 1, 2]] and not calls[0][1].any()
+    # The outsider took the last open slot and is ruled out; then entry 1 is ruled out where it stood.
+    assert calls[1][0][0].tolist() == [0, 1, 3] and calls[1][1][0].tolist() == [False, False, True]
+    assert calls[2][0][0].tolist() == [0, 1, 3] and calls[2][1][0].tolist() == [False, True, True]
+    assert calls[1][1][1].tolist() == [False, True, False] and calls[2][1][1].tolist() == [True, True, False]
+
+
+def test_pools_are_the_best_scored_rows_and_a_list_orders_them_above_the_rest():
+    score = np.array([1.0, np.nan, 3.0, 2.0, 0.0, 5.0, 4.0])
+    bounds = np.array([0, 5, 7])
+    pools = pools_of(score, bounds, size=3)
+    assert [p.tolist() for p in pools] == [[2, 3, 0], [5, 6]]
+    out = listed(score, pools, [np.array([2, 0, 1]), np.array([1, 0])])
+    assert np.argsort(-out[[0, 2, 3, 4]]).tolist() == [2, 0, 1, 3]  # rows 3, 0, 2 as placed, then row 4
+    assert np.isnan(out[1]) and out[6] > out[5] and out[4] == 0.0
+
+
+def test_a_checkpoints_configuration_drops_the_retired_head():
+    saved = small_config().__dict__ | {"judge": False}
+    assert config_of(saved) == small_config()
+    with pytest.raises(ValueError):
+        config_of(saved | {"judge": True})

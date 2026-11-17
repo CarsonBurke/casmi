@@ -4,14 +4,14 @@
     python -m casmi.aligned.score dev --run runs/aligned/NAME              # GPU: the development read of best.pt
     python -m casmi.aligned.score run --run runs/aligned/NAME [--out DIR]  # GPU (through mlq): W1's shortlist
     python -m casmi.aligned.score cands --lists w1_all                     # CPU, once: W1's whole shortlist
-    python -m casmi.aligned.score system --run runs/aligned/NAME           # GPU: the judge as W1's stage 2
     python -m casmi.omni.evaluate report --out DIR --name writer --name writer_pmi ...   # CPU: more readings
 
 Two lists. `s1`: the development queries' lists omni's `val/sel` reads (`data/e2s/ksel/lists.parquet`), their rows
 of the truth's formula (the truth and the `slice` decoys; `window` rows are other formulas and `generated` rows have
 no database structure, and the writer's p(structure | spectra, formula) orders neither against the rest). The
-trainer reads these at every development read (`ListReader`, `s1_read`) into TensorBoard's `val/`. `w1`: below; `run`
-writes its cells into the run's TensorBoard under `w1/`, beside `fwd_readout`'s on the same rows.
+trainer reads these at every development read (`ListReader`, `S1Read`) into TensorBoard's `val/`; a network with a
+board (`WriterConfig.board`) also answers each with the list it emits by playing the guessing game (`BoardRead`).
+`w1`: below; `run` writes its cells into the run's TensorBoard under `w1/`, beside `fwd_readout`'s on the same rows.
 
 Rows: `casmi.omni.evaluate`'s table (`data/e2s/omni/w1/table.parquet`): per evaluation query the rows of W1's
 stage-2 shortlist that share the truth's formula, so every row of a query is a structure of one formula and the
@@ -27,8 +27,6 @@ spellings of prior structures, so:
   writer_prior  log probability of its canonical spelling under the formula alone (the structure prior the writer
                 learned; no spectrum enters)
   writer_pmi    writer_canon - writer_prior: what the spectra add
-  judge         the judge head's score of its canonical spelling (`casmi.aligned.writer.Writer.judge_score`, trained
-                listwise against rivals; a writer without the head: writer_canon)
 
 each to DIR/scores/<name>.parquet (qid, ik14, score; null where unscored), the layout `casmi.omni.evaluate report`
 reads beside `fwd_readout`, the forward score W1's stage 2 holds.
@@ -57,7 +55,7 @@ from casmi import usage
 from casmi.aligned.pack import MAX_LEN, WriterPack, _init_spell, _spell
 from casmi.aligned.pack import OUT as PACK
 from casmi.aligned.wdata import Bucket, _acquired, annotate, bucket_of, copy_peaks
-from casmi.aligned.writer import ABSENT, EVIDENCE, Writer, WriterConfig, teacher_sums
+from casmi.aligned.writer import ABSENT, EVIDENCE, Writer, WriterConfig, config_of, teacher_sums
 from casmi.batchbuf import layout, views
 from casmi.cuda_graph import GraphedStep, StaticBatch, compiled, use_expandable_segments
 from casmi.denovo.tokens import Vocab
@@ -67,7 +65,7 @@ KSEL = PACK.parents[1] / "e2s/ksel"
 TABLE = PACK.parents[1] / "e2s/omni/w1/table.parquet"
 RANDOM = {"w1": 2, "s1": 2, "w1_all": 0}  # random spellings per candidate beside the canonical one
 SLOTS = 64  # hypotheses (a query's spectra under one formula) a batch can hold
-SCORES = ("writer", "writer_canon", "writer_prior", "writer_pmi", "judge")
+SCORES = ("writer", "writer_canon", "writer_prior", "writer_pmi")
 
 
 @dataclass(frozen=True)
@@ -107,9 +105,8 @@ class ScoreShape:
 
 class Scorer(nn.Module):
     """Per spelling (N, L) of a structure of hypothesis `owner`: its summed next-token negative log likelihood with the
-    hypothesis's evidence and with its formula alone, its token count, and its judge score (`Writer.judge_score`;
-    a writer without the head: its log likelihood with spectra), (N, 4) fp32. The hypotheses (`SLOTS` rows of
-    formula and evidence: a query's spectra annotated under one formula) are encoded once."""
+    hypothesis's evidence and with its formula alone, and its token count, (N, 3) fp32. The hypotheses (`SLOTS` rows
+    of formula and evidence: a query's spectra annotated under one formula) are encoded once, with an empty board."""
 
     def __init__(self, model: Writer, prior: bool = True):
         super().__init__()
@@ -121,22 +118,21 @@ class Scorer(nn.Module):
         owner, tokens = owner.long(), tokens.long()
         inputs, targets = tokens[:, :-1], tokens[:, 1:]
         memory, mask = m.encode(formula, **evidence)
-        with_spectra, judge = m.read(tokens, owner, formula, memory, mask)
+        with_spectra = m.read(tokens, owner, formula, memory, mask)
         if self.prior:
             alone, alone_mask = m.encode_formula(formula)
             remaining = m.heavy(formula)[owner][:, None] - m.token_atoms[inputs].cumsum(1)
             formula_only = teacher_sums(m.decode(inputs, remaining, alone[owner], alone_mask[owner]), targets, m.config.pad)[:, 0]
         else:  # the formula-only pass left out: its column is not a number
             formula_only = torch.full_like(with_spectra[:, 0], torch.nan)
-        return torch.stack([with_spectra[:, 0], formula_only, with_spectra[:, 1],
-                            -with_spectra[:, 0] if judge is None else judge], 1)
+        return torch.stack([with_spectra[:, 0], formula_only, with_spectra[:, 1]], 1)
 
 
 class ScoreStep(GraphedStep):
     def __init__(self, forward, shape: ScoreShape, device: torch.device, pool=lambda: None):
         super().__init__(StaticBatch(shape, device), warmup=1, pool=pool)
         self.forward = forward
-        self.out = torch.zeros(shape.bucket.rows, 4, device=device)
+        self.out = torch.zeros(shape.bucket.rows, 3, device=device)
 
     def _body(self) -> None:
         v = self.batch.views
@@ -249,8 +245,7 @@ def cands(lists: str, workers: int) -> None:
 
 def aggregate(table_row: np.ndarray, first: np.ndarray, nll: np.ndarray, rows: int) -> dict[str, np.ndarray]:
     """`SCORES` per table row (NaN: unscored) from per-spelling records: the table row each belongs to, whether it is
-    the row's canonical spelling, and (n, 3): negative log likelihoods with spectra and with the formula alone, and
-    the judge score."""
+    the row's canonical spelling, and (n, 2): negative log likelihoods with spectra and with the formula alone."""
     out = {k: np.full(rows, np.nan) for k in SCORES}
     total = np.full(rows, -np.inf)
     np.logaddexp.at(total, table_row, -nll[:, 0])
@@ -258,7 +253,6 @@ def aggregate(table_row: np.ndarray, first: np.ndarray, nll: np.ndarray, rows: i
     out["writer_canon"][table_row[first]] = -nll[first, 0]
     out["writer_prior"][table_row[first]] = -nll[first, 1]
     out["writer_pmi"] = out["writer_canon"] - out["writer_prior"]
-    out["judge"][table_row[first]] = nll[first, 2]
     return out
 
 
@@ -351,16 +345,15 @@ class ListReader:
     def __init__(self, model: Writer, device: torch.device, pool=lambda: None, prior: bool = True):
         forward = compiled(Scorer(model, prior), variants=len(BUCKETS))
         self.steps = [ScoreStep(forward, ScoreShape(b, model.config), device, pool) for b in BUCKETS]
-        self.judge = model.config.judge
         self.gpu_s, self.batches = 0.0, 0
 
     def read(self, plan: Plan, log=None) -> dict[str, np.ndarray]:
         """`SCORES` per list row (NaN: unscored)."""
-        nll = np.full((len(plan.table_row), 3), np.nan)
+        nll = np.full((len(plan.table_row), 2), np.nan)
         for i, (b, buf, records) in enumerate(plan.batches):
             tic = time.perf_counter()
             self.steps[b](buf)
-            nll[records] = self.steps[b].out[: len(records), [0, 1, 3]].double().cpu().numpy()
+            nll[records] = self.steps[b].out[: len(records), :2].double().cpu().numpy()
             self.gpu_s += time.perf_counter() - tic
             self.batches += 1
             if log is not None and i % 500 == 0:
@@ -369,12 +362,170 @@ class ListReader:
         return aggregate(plan.table_row[scored], plan.first[scored], nll[scored], plan.rows)
 
 
+POOL = 16  # a query's candidates the game is played over: its best by the empty-board likelihood
+TURNS = 5  # guesses played out (ranks 1-5 hold most of a reciprocal rank); the rest follow in the last turn's order
+
+
+@dataclass(frozen=True)
+class GameBucket:
+    length: int  # tokens, BOS and EOS included
+    queries: int
+
+    def fields(self, c: WriterConfig) -> dict:
+        return Bucket(self.length, self.queries, 0).fields(c) | {
+            "tokens": (np.uint8, (self.queries, POOL, self.length)), "slot": (np.uint8, (self.queries, c.board)),
+            "ruled": (np.uint8, (self.queries, c.board))}
+
+
+GAME_BUCKETS = (GameBucket(56, 64), GameBucket(88, 40), GameBucket(MAX_LEN, 20))
+
+
+class Turn(nn.Module):
+    """A turn's reading: each pool entry's log likelihood given the query's spectra and a board. tokens (Q, `POOL`, L)
+    canonical spellings (an all-padding row: no entry; its number means nothing); `slot` (Q, G) the pool entries on
+    the board and `ruled` (Q, G) whether each was ruled out. (Q, `POOL`) fp32."""
+
+    def __init__(self, model: Writer):
+        super().__init__()
+        self.model = model
+
+    def forward(self, tokens: torch.Tensor, formula: torch.Tensor, evidence: dict[str, torch.Tensor], slot: torch.Tensor,
+                ruled: torch.Tensor) -> torch.Tensor:
+        m = self.model
+        queries, pool, length = tokens.shape
+        tokens = tokens.long()
+        board = tokens.gather(1, slot.long()[..., None].expand(-1, -1, length))
+        memory, mask = m.encode(formula, **evidence, board=board, ruled=ruled)
+        own = torch.arange(queries, device=tokens.device).repeat_interleave(pool)
+        return -m.read(tokens.flatten(0, 1), own, formula, memory, mask)[:, 0].view(queries, pool)
+
+
+class TurnStep(GraphedStep):
+    def __init__(self, forward, shape: ScoreShape, device: torch.device, pool=lambda: None):
+        super().__init__(StaticBatch(shape, device), warmup=1, pool=pool)
+        self.forward = forward
+        self.out = torch.zeros(shape.bucket.queries, POOL, device=device)
+
+    def _body(self) -> None:
+        v = self.batch.views
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+            self.out.copy_(self.forward(v["tokens"], v["formula"], {k: v[k] for k in EVIDENCE}, v["slot"], v["ruled"]))
+
+
+def play(turn, real: np.ndarray, board: int, turns: int = TURNS) -> tuple[np.ndarray, np.ndarray]:
+    """The guessing game over pools given in the order of their empty-board likelihood. `real` (Q, P): the entries
+    that exist; `turn(slot, ruled)` -> (Q, P) scores given boards holding pool entries `slot` (Q, `board`), those of
+    `ruled` ruled out. The board starts as the pool's first `board` entries, all open. Each turn's guess is the
+    best-scored entry not yet guessed; it is then ruled out on the board, taking the last open slot (the open entry
+    the empty-board reading liked least) if it was not there. After `turns` guesses the rest follow in the last turn's
+    order. Returns each entry's place in the emitted list (0 first) and the first turn's scores (-inf: no entry)."""
+    q, p = real.shape
+    assert turns <= board <= p, "every guess must fit the board"
+    rows, slots = np.arange(q), np.arange(board)
+    slot, ruled = np.tile(slots, (q, 1)), np.zeros((q, board), bool)
+    made, place = ~real, np.full((q, p), p)
+    for t in range(turns):
+        score = np.where(made, -np.inf, turn(slot, ruled))
+        if t == 0:
+            first = score
+        g = score.argmax(1)
+        live = ~made[rows, g]  # an entry was left to guess
+        place[rows[live], g[live]] = t
+        made[rows[live], g[live]] = True
+        swap = live & ~(slot == g[:, None]).any(1)
+        slot[rows[swap], np.where(ruled, -1, slots).max(1)[swap]] = g[swap]
+        ruled |= (slot == g[:, None]) & live[:, None]
+    rest = np.argsort(np.where(made, np.inf, -score), axis=1, kind="stable")
+    after = np.empty_like(rest)
+    after[rows[:, None], rest] = np.arange(p)
+    return np.where(place < p, place, turns + after), first
+
+
+class BoardRead:
+    """The list a network with a board emits for each query of given lists, by playing the guessing game (`play`)
+    over the query's `POOL` best candidates under the empty board; candidates outside the pool keep their
+    empty-board order below it. One compiled `Turn` and a CUDA graph per `GAME_BUCKETS` shape (into `pool()`)."""
+
+    def __init__(self, model: Writer, device: torch.device, pool=lambda: None):
+        assert model.config.board >= TURNS, "the network has no board to play on"
+        forward = compiled(Turn(model), variants=len(GAME_BUCKETS))
+        self.config = model.config
+        self.shapes = [ScoreShape(b, model.config) for b in GAME_BUCKETS]
+        self.steps = [TurnStep(forward, s, device, pool) for s in self.shapes]
+
+    def batches(self, pack: WriterPack, store: Candidates, pools: list[np.ndarray], spectra: list[np.ndarray],
+                formula: np.ndarray) -> Iterator[tuple[int, np.ndarray, dict, np.ndarray]]:
+        """(bucket, buffer, its views, the queries of its rows) over queries with pools: `pools[g]` query g's
+        candidate rows of `store` (canonically spelled) in the order of their empty-board likelihood, at most `POOL`;
+        `spectra[g]` its pack spectrum rows, `formula[g]` its element counts."""
+        acquired = (pack.peak_off, pack.p_mz, pack.p_w, pack.s_adduct, pack.s_ce, pack.s_pmz)
+        deltas, lengths = np.asarray(pack.adduct_deltas), np.diff(store.off)
+        longest = np.array([lengths[store.sp[c]].max() if len(c) else 0 for c in pools])
+        bucket = bucket_of(longest, GAME_BUCKETS)
+        for b, shape in enumerate(self.shapes):
+            mine = np.flatnonzero((bucket == b) & (longest > 0))
+            for a in range(0, len(mine), GAME_BUCKETS[b].queries):
+                part = mine[a:a + GAME_BUCKETS[b].queries]
+                buf, v = shape.empty(pack.vocab.pad)
+                for i, g in enumerate(part):
+                    rows = np.asarray(spectra[g], np.int64)[: self.config.spectra]
+                    v["formula"][i] = formula[g]
+                    copy_peaks(i, rows, self.config.peaks // len(rows), *acquired, *_acquired(v))
+                    annotate(v, i, formula[g], deltas)
+                    for j, s in enumerate(store.sp[pools[g]]):
+                        v["tokens"][i, j, :lengths[s]] = store.tok[store.off[s]:store.off[s + 1]]
+                yield b, buf, v, part
+
+    def read(self, pack: WriterPack, store: Candidates, pools: list[np.ndarray], spectra: list[np.ndarray],
+             formula: np.ndarray) -> tuple[list[np.ndarray], list[np.ndarray]]:
+        """Per query: each pool entry's place in the emitted list (0 first), and its first-turn score (the pool read
+        once, against a board of its best `config.board`, all open)."""
+        place, first = [np.arange(len(c)) for c in pools], [np.zeros(len(c)) for c in pools]
+        for b, buf, v, part in self.batches(pack, store, pools, spectra, formula):
+            step, host = self.steps[b], torch.from_numpy(buf)
+
+            def turn(slot: np.ndarray, ruled: np.ndarray) -> np.ndarray:
+                v["slot"][:], v["ruled"][:] = slot, ruled  # noqa: B023 (called within this iteration)
+                step(host)  # noqa: B023
+                return step.out.double().cpu().numpy()  # noqa: B023
+
+            placed, score = play(turn, v["tokens"][:, :, 0] != pack.vocab.pad, self.config.board)
+            for i, g in enumerate(part):
+                place[g], first[g] = placed[i, :len(pools[g])], score[i, :len(pools[g])]
+        return place, first
+
+    def warm(self, pack: WriterPack, store: Candidates, pools: list[np.ndarray], spectra: list[np.ndarray],
+             formula: np.ndarray) -> list[tuple[TurnStep, torch.Tensor]]:
+        """A batch per bucket, for `casmi.cuda_graph.prewarm`: queries whose pools fit the shortest bucket fit all."""
+        lengths = np.diff(store.off)
+        short = [g for g, c in enumerate(pools) if len(c) and lengths[store.sp[c]].max() <= GAME_BUCKETS[0].length]
+        assert short, "no query's pool fits the shortest bucket"
+        _, buf, v, _ = next(self.batches(pack, store, [pools[g] for g in short], [spectra[g] for g in short], formula[short]))
+        out = []
+        for step, shape in zip(self.steps, self.shapes, strict=True):
+            wide, w = shape.empty(pack.vocab.pad)
+            n = min(len(v["formula"]), len(w["formula"]))
+            for k in w:
+                if k == "tokens":
+                    w[k][:n, :, :v[k].shape[2]] = v[k][:n]
+                elif k != "slot":
+                    w[k][:n] = v[k][:n]
+            w["slot"][:] = np.arange(self.config.board)
+            out.append((step, torch.from_numpy(wide)))
+        return out
+
+
 # The development read's scores, under the tags omni's reads of the same rows carry (`casmi.e2s.kread`'s `slice`
 # rivals, `casmi.tb.flat_tag`: read/s1_slice_own_rr_sel ...), so the two overlay in TensorBoard.
-S1_SCORES = {"own": ("writer_canon", "log p(canonical spelling | spectra, formula)"),
-             "pmi": ("writer_pmi", "what the spectra add: log p(structure | spectra, formula) - log p(structure | formula)"),
-             "prior": ("writer_prior", "log p(structure | formula), no spectrum: the learned structure prior's ranking"),
-             "judge": ("judge", "the judge head's score (trained listwise against rivals; runs with the head only)")}
+S1_SCORES = {"own": "log p(canonical spelling | spectra, formula)",
+             "pmi": "what the spectra add: log p(structure | spectra, formula) - log p(structure | formula)",
+             "prior": "log p(structure | formula), no spectrum: the learned structure prior's ranking",
+             "board": f"log p(structure | spectra, formula, a board of the query's best {{board}} candidates by `own`, all "
+                      f"open), over its best {POOL} by `own`; the rest keep `own`'s order below (runs with a board only)",
+             "seq": f"the list the network emits by playing the guessing game over its best {POOL} candidates by `own`: "
+                    f"each of {TURNS} guesses its likeliest structure given the board, then ruled out; the rest in the last "
+                    f"turn's order, then `own`'s (runs with a board only)"}
+S1_KEYS = {"own": "writer_canon", "pmi": "writer_pmi", "prior": "writer_prior"}
 S1_ROWS = ("Development lists (data/e2s/ksel, the queries omni's val/ reads), each truth against the database structures "
            "of its formula (kread's `slice` rivals: identical rows and metric to omni's tag of this name). {what} of "
            "{score}. sel = mean of the Enveda-180 queries' and the others' means. A rival the writer cannot spell (37 rows) "
@@ -393,15 +544,34 @@ def slice_read(score: np.ndarray, q: np.ndarray, is_true: np.ndarray, e180: np.n
     return {"rr": split(np.where(ok, rr, 0.0), e180), "top1": split(np.where(ok, top1, 0.0), e180)}
 
 
+def pools_of(score: np.ndarray, bounds: np.ndarray, size: int = POOL) -> list[np.ndarray]:
+    """Per query (rows bounds[g]:bounds[g + 1]): its `size` best scored rows, best first."""
+    out = []
+    for a, z in zip(bounds[:-1], bounds[1:], strict=True):
+        at = a + np.flatnonzero(np.isfinite(score[a:z]))
+        out.append(at[np.argsort(-score[at], kind="stable")[:size]])
+    return out
+
+
+def listed(score: np.ndarray, pools: list[np.ndarray], place: list[np.ndarray]) -> np.ndarray:
+    """A score per row that orders each query's rows as its emitted list does: the pool's rows by `place`, above every
+    other row, which keep `score`'s order. Unscored rows stay unscored."""
+    out = score.copy()
+    for at, where in zip(pools, place, strict=True):
+        if len(at):
+            out[at] = score[at[0]] + 1.0 + len(at) - where  # the pool is in `score`'s order: at[0] is the query's best
+    return out
+
+
 class S1Read:
     """The trainer's ranking read on the development lists (`s1_table`): per `S1_SCORES` name, RR@25 and top1 split as
-    `casmi.e2s.kread.split` does."""
+    `casmi.e2s.kread.split` does. With `game` (a network with a board) also the list it emits."""
 
-    def __init__(self, reader: ListReader, pack: WriterPack, config: WriterConfig):
-        self.reader, store = reader, Candidates(CANDS["s1"])
+    def __init__(self, reader: ListReader, pack: WriterPack, config: WriterConfig, game: BoardRead | None = None):
+        self.reader, self.game, self.pack, self.store = reader, game, pack, Candidates(CANDS["s1"])
         t = pl.read_parquet(CANDS["s1"] / "table.parquet")
         qid = t["qid"].to_numpy()
-        bounds = np.flatnonzero(np.r_[True, qid[1:] != qid[:-1], True])
+        self.bounds = bounds = np.flatnonzero(np.r_[True, qid[1:] != qid[:-1], True])
         assert len(bounds) - 1 == t["qid"].n_unique(), "the table's rows are not grouped by query"
         built = json.loads((CANDS["s1"] / "build.json").read_text())["lists_sha256"]
         assert built == _digest(KSEL / "lists.parquet"), "the development lists changed: rerun `score cands --lists s1`"
@@ -410,33 +580,48 @@ class S1Read:
         heads = [s1[int(q)] for q in qid[bounds[:-1]]]
         self.q, self.is_true = np.repeat(np.arange(len(heads)), np.diff(bounds)), t["is_true"].to_numpy()
         self.e180 = np.array([h[2] for h in heads])
-        formula = np.asarray(pack.m_formula)[[h[0] for h in heads]][self.q]  # every row is of its truth's formula
-        self.plan = plan(pack, config, store, store.rows(t["ik14"]), bounds, [h[1] for h in heads], formula, random=False)
+        self.cand, self.spectra = self.store.rows(t["ik14"]), [h[1] for h in heads]
+        self.formula = np.asarray(pack.m_formula)[[h[0] for h in heads]]  # every row is of its truth's formula
+        self.plan = plan(pack, config, self.store, self.cand, bounds, self.spectra, self.formula[self.q], random=False)
         self.plan.batches = list(self.plan.batches)
 
-    def warm(self) -> list[tuple[ScoreStep, torch.Tensor]]:
+    def _pools(self, score: np.ndarray) -> tuple[list[np.ndarray], list[np.ndarray]]:
+        """Each read query's pool as table rows and as candidates of the store."""
+        rows = [at if len(sp) else at[:0] for at, sp in zip(pools_of(score, self.bounds), self.spectra, strict=True)]
+        return rows, [self.cand[at] for at in rows]
+
+    def warm(self) -> list[tuple[GraphedStep, torch.Tensor]]:
         """A batch per bucket, for `casmi.cuda_graph.prewarm`."""
-        return [(self.reader.steps[b], buf) for b, buf in {b: buf for b, buf, _ in reversed(self.plan.batches)}.items()]
+        out = [(self.reader.steps[b], buf) for b, buf in {b: buf for b, buf, _ in reversed(self.plan.batches)}.items()]
+        if self.game is not None:  # any pools warm the game's graphs: here each query's first scoreable rows
+            canonical = np.where(self.store.canonical[self.cand], 0.0, np.nan)
+            out += self.game.warm(self.pack, self.store, self._pools(canonical)[1], self.spectra, self.formula)
+        return out
 
     def __call__(self) -> dict:
         scores = self.reader.read(self.plan)
-        return {name: slice_read(scores[key], self.q, self.is_true, self.e180) for name, (key, _) in S1_SCORES.items()
-                if name != "judge" or self.reader.judge}
+        scores = {name: scores[key] for name, key in S1_KEYS.items()}
+        if self.game is not None:
+            rows, pools = self._pools(scores["own"])
+            place, first = self.game.read(self.pack, self.store, pools, self.spectra, self.formula)
+            scores["seq"] = listed(scores["own"], rows, place)
+            scores["board"] = listed(scores["own"], rows, [np.argsort(np.argsort(-x, kind="stable"), kind="stable") for x in first])
+        return {name: slice_read(x, self.q, self.is_true, self.e180) for name, x in scores.items()}
 
 
-def log_s1(writer, read: dict, step: int) -> None:
-    """A development ranking read (`S1Read`) into TensorBoard: read/s1_slice_<score>_<rr|top1>_<part>, and the own
-    score's headline again under val/."""
+def log_s1(writer, read: dict, step: int, board: int = 0) -> None:
+    """A development ranking read (`S1Read`) into TensorBoard: read/s1_slice_<score>_<rr|top1>_<part>, and under val/
+    the headline again: the emitted list's (`seq`) for a network with a board, else the own score's."""
     for name, by_what in read.items():
-        score = S1_SCORES[name][1]
+        score = S1_SCORES[name].format(board=board)
         for what, by in by_what.items():
             for part, x in by.items():
                 writer.add_scalar(f"read/s1/slice/{name}/{what}/{part}", x, step,
                                   description=S1_ROWS.format(what={"rr": "RR@25", "top1": "P(rank 1)"}[what], score=score))
-    own = read.get("judge", read["own"])
+    own = read.get("seq", read["own"])
     for tag, x in (("sel_slice", own["rr"]["sel"]), ("rr_slice_e180", own["rr"]["e180"]),
                    ("rr_slice_other", own["rr"]["other"]), ("top1_slice", own["top1"]["all"])):
-        writer.add_scalar(f"val/{tag}", x, step, description="The read/s1_slice_judge_* value of this name (a run without the judge head: "
+        writer.add_scalar(f"val/{tag}", x, step, description="The read/s1_slice_seq_* value of this name (a run without a board: "
                           "read/s1_slice_own_*). omni's val/sel also ranks other-formula and generated rows: compare with "
                           "omni on read/s1_slice_own_rr_sel.")
 
@@ -450,9 +635,9 @@ def dev(args: argparse.Namespace) -> None:
     model, state, device = _cuda(args.run)
     pack = WriterPack(args.pack)
     with torch.inference_mode():
-        read = S1Read(ListReader(model, device), pack, model.config)()
+        read = S1Read(ListReader(model, device), pack, model.config, BoardRead(model, device) if model.config.board else None)()
     writer = SummaryWriter(args.run / "tb")
-    log_s1(writer, read, state["step"])
+    log_s1(writer, read, state["step"], model.config.board)
     writer.close()
     print(json.dumps({"run": str(args.run), "step": state["step"], "s1": {"slice": read}}, indent=1))
 
@@ -469,7 +654,7 @@ def _cuda(run: Path) -> tuple[Writer, dict, torch.device]:
 def load(run: Path, device: torch.device) -> tuple[Writer, dict]:
     """A run's best.pt as an evaluation model, and its state."""
     state = torch.load(run / "best.pt", map_location=device, weights_only=False)
-    model = Writer(WriterConfig(**state["config"]), Vocab(tuple(state["vocab"]))).to(device).eval()
+    model = Writer(config_of(state["config"]), Vocab(tuple(state["vocab"]))).to(device).eval()
     model.load_state_dict(state["model"])
     return model, state
 
@@ -535,70 +720,15 @@ def run(args: argparse.Namespace) -> None:
               "main": usage.process(), "scope": scope.report()}
     (out / "scores" / "writer.json").write_text(json.dumps(record, indent=1) + "\n")
     print(json.dumps(record, indent=1))
-    result = w1_report(out, [k for k in SCORES if k != "judge" or reader.judge], None)
+    result = w1_report(out, list(SCORES), None)
     (out / "report_writer.json").write_text(json.dumps(result, indent=1) + "\n")
     show(result)
     board(out, result, state["step"], args.run / "tb")
 
 
-def system(args: argparse.Namespace) -> None:
-    """W1 with the judge as its stage 2: every row of W1's evaluation shortlist (about 500 a query, of every formula
-    stage 1 kept) scored by the judge under its own formula's reading of the query's spectra, and W1's headline
-    recomputed with that order (`casmi.e2s.evaluate.replacement`), into OUT and the run's TensorBoard (`w1_system/`).
-    The truth's formula is no input. A writer without the head ranks by its likelihood, which is not comparable
-    between formulas."""
-    from casmi.e2s import evaluate as e2s_eval
-    from casmi.queries import read_queries
-    from casmi.tb import SummaryWriter
-
-    start = time.monotonic()
-    out: Path = args.out or args.run / "w1_all"
-    (out / "scores").mkdir(parents=True, exist_ok=True)
-    model, state, device = _cuda(args.run)
-    pack, store = WriterPack(args.pack), Candidates(CANDS["w1_all"])
-    t = pl.read_parquet(e2s_eval.W1_SHORT, columns=["qid", "ik14"]).sort("qid", maintain_order=True)
-    cand = store.rows(t["ik14"])
-    qid = t["qid"].to_numpy()
-    bounds = np.flatnonzero(np.r_[True, qid[1:] != qid[:-1], True])
-    mol_id = dict(read_queries(e2s_eval.SPLIT_QUERIES).select("qid", "mol_id").iter_rows())
-    by_mol = {int(m): np.asarray(rows, np.int64) for m, rows in pack.queries.filter(set="eval").select("mol_id", "spectra").iter_rows()}
-    spectra = [by_mol.get(int(mol_id[int(q)])) for q in qid[bounds[:-1]]]
-    reader = ListReader(model, device, prior=False)
-    with usage.Scope() as scope, torch.inference_mode():
-        judge = reader.read(plan(pack, model.config, store, cand, bounds, spectra, store.formula[cand], random=False),
-                            log=lambda m: print(f"{m}, {time.monotonic() - start:.0f}s", flush=True))["judge"]
-    score = pl.Series(judge).fill_nan(None)
-    scores = t.with_columns(score=score, score_non_np=score)
-    scores.write_parquet(out / "scores" / "judge.parquet")
-    result = e2s_eval.replacement(scores)
-    record = {"run": str(args.run.resolve()), "step": state["step"], "judge_head": reader.judge, "rows": len(t),
-              "queries": len(spectra), "queries_unscored": sum(q is None or len(q) == 0 for q in spectra),
-              "scored_rows": int(np.isfinite(judge).sum()), "batches": reader.batches, "gpu_s": reader.gpu_s,
-              "seconds": time.monotonic() - start, "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30,
-              "main": usage.process(), "scope": scope.report()}
-    (out / "report_system.json").write_text(json.dumps(result | {"read": record}, indent=1) + "\n")
-    print(json.dumps(record, indent=1))
-    print(json.dumps(result["headline"], indent=1))
-    with pl.Config(tbl_rows=20, tbl_cols=12):
-        print(pl.DataFrame(result["cells"]["rows"]))
-    writer = SummaryWriter(args.run / "tb")
-    what = ("W1 with the judge as its stage 2: every row of W1's evaluation shortlist (every formula) reordered by the "
-            "judge's score, the truth's formula no input (casmi.aligned.score system). `W1` is W1 as served.")
-    for definition, by in result["headline"].items():
-        for name, x in by.items():
-            writer.add_scalar(f"w1_system/{definition}_{'judge' if name == 'new' else name}".replace(" ", "_"), x, state["step"],
-                              description=what)
-    for row in result["cells"]["rows"]:
-        for column, name in (("mrr_w", "judge"), ("mrr_w_W1", "W1")):
-            if row[column] is not None:
-                writer.add_scalar(f"w1_system_cells/mrr_w_{row['pool']}_{row['cls']}_{name}", row[column], state["step"],
-                                  description=what + " Weighted MRR@25 of the cell.")
-    writer.close()
-
-
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("cands", "dev", "run", "system"))
+    ap.add_argument("stage", choices=("cands", "dev", "run"))
     ap.add_argument("--lists", choices=tuple(CANDS), default="w1", help="cands: which lists' candidates")
     ap.add_argument("--run", type=Path, help="run: the writer's run directory (its best.pt)")
     ap.add_argument("--out", type=Path, help="run: where scores/ go (default RUN/w1)")
@@ -608,7 +738,7 @@ def main() -> None:
     if args.stage == "cands":
         cands(args.lists, min(args.workers, 8))
     else:
-        {"dev": dev, "run": run, "system": system}[args.stage](args)
+        {"dev": dev, "run": run}[args.stage](args)
 
 
 if __name__ == "__main__":

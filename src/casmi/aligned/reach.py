@@ -37,7 +37,7 @@ from casmi import usage
 from casmi.aligned.pack import OUT as PACK
 from casmi.aligned.pack import STRUCTURES, WriterPack
 from casmi.aligned.wdata import evidence_rows
-from casmi.aligned.writer import EVIDENCE, Writer, WriterConfig
+from casmi.aligned.writer import EVIDENCE, Writer, config_of
 from casmi.denovo.fast_decode import DecodeWorkspace
 from casmi.denovo.tokens import Vocab
 
@@ -117,7 +117,7 @@ def run(args: argparse.Namespace) -> None:
     torch.set_float32_matmul_precision("high")
     state = torch.load(args.run / "best.pt", map_location="cuda", weights_only=False)
     vocab = Vocab(tuple(state["vocab"]))
-    config = WriterConfig(**state["config"])
+    config = config_of(state["config"])
     model = Writer(config, vocab).cuda().eval()
     model.load_state_dict(state["model"])
     pack = WriterPack(args.pack)
