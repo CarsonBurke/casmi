@@ -11108,8 +11108,12 @@ TensorBoard `w1/`). Same-formula RR@25 on W1's evaluation shortlist rows, unweig
   which the learned prior marks as untypical. So "subtract the prior" is a property of the decoy set, not of the
   writer. On np the formula-only prior alone (.25-.30) matches fwd_readout.
 - W1's headline with its truth-present formula groups reordered by a score: W1 .541, writer .300, fwd_readout .308.
-  Unexplained by me: the writer leads every same-formula cell yet trails slightly in the reordered headline (the
-  headline's weights and tie rule differ from the cell table's; not traced). Either score alone is far under W1's
-  learned ranker.
+  Traced to the headline's obscurity weights, not to a different row set: in the headline's own cells the writer's
+  unweighted `mrr` leads fwd_readout everywhere (np C2 .585 vs .284, np C3 .511 vs .288; paired all +.065, CI90 .052
+  to .079), but weighted `mrr_w` the lead shrinks or flips (np C3 .315 vs .285, np C2 .524 vs .285, e180 C2 .702 vs
+  .715). The writer's gain sits on the queries the weights discount (typical structures, where its learned prior
+  does the work) and it loses a little on the obscure ones. Hypothesis to test: a score between `writer` and
+  `writer_pmi` (prior partly removed) does better under the weights. Either score alone is far under W1's learned
+  ranker (.541).
 - Not measured yet: reach (does it write truths outside the pool), other-formula ranking, any fusion.
 
