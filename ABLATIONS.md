@@ -11120,5 +11120,26 @@ TensorBoard `w1/`). Same-formula RR@25 on W1's evaluation shortlist rows, unweig
   (pmi) .1948. The hypothesis is not supported: removing part of the prior does not recover the weighted
   headline. The weighted deficit against fwd_readout is in pub C2 (`mrr_w` .253 vs .304) and e180 C2 (.699 vs .715);
   np C1-C3 lead (.506/.522/.304 vs .379/.285/.285). Standalone, the writer is about fwd_readout on the headline.
-- Not measured yet: reach (does it write truths outside the pool), other-formula ranking, any fusion.
+- Not measured yet: other-formula ranking, any fusion.
+
+**Reach of w0 (best.pt, step 21,000; jobs 20934 + 20938, 1,024 samples a query, true formula given;
+`runs/aligned/w0/reach/`, TensorBoard `reach/`).** Share of evaluation queries whose truth is among the writer's
+distinct valid structures within rank k; `W1 made` = W1's generator pool on the same queries.
+
+| cell | n | reach@1 | @10 | @128 | W1 made @128 |
+|---|---|---|---|---|---|
+| e180 C2 | 536 | .440 | .804 | .914 | .246 |
+| e180 C3 | 464 | .489 | .795 | .925 | .239 |
+| np C1 / C2 / C3 | 40 / 113 / 97 | .275 / .363 / .268 | .575 / .664 / .588 | .625 / .726 / .753 | 1.0 / .991 / .938 |
+| pub C1 / C2 / C3 | 136 / 779 / 585 | .228 / .231 / .263 | .456 / .494 / .520 | .588 / .635 / .651 | .912 / .890 / .733 |
+
+- On the queries whose truth W1's pool lacks: e180 C3 (353) reach@1 .453, @10 .779, @128 .918; pub C3 (136) .213 /
+  .412 / .485. Predicted e180 C3 reach@128 .15-.35, outside the pool .05-.20: wrong by a wide margin.
+- By novelty (largest Tanimoto to a training or prior structure): e180 C3 under .6 (49) reach@10 .592, .6-.7 (173)
+  .809, .7-.85 (217) .816. Reach falls with novelty but does not collapse.
+- Leak checks run: 0 of 2,750 evaluation metric keys among the training molecules' keys; 0 among the usable prior
+  rows' ik14 (5,384 corpus rows excluded). Not checked: near-duplicates the keys do not merge.
+- Scope: the true formula is an input here. The served pipeline must infer it; reach under an inferred formula is
+  unmeasured. np/pub reach is under W1's pool, which is database retrieval the writer does not have.
+- The formula-only control (job 20939) is running.
 
