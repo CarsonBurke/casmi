@@ -155,8 +155,8 @@ Every read is a chart of the run; nothing is read from a terminal only.
 
 `casmi.aligned.score dev --run RUN` writes the first two sections for a run trained before the trainer did (w0).
 
-Arms train 8,000 steps (about 17 min of steps at 8 steps/s beside another GPU job, plus prewarm); w0's 30,000 is
-the long-schedule reference.
+Every GPU job fits the queue's 15 minutes, prewarm and reads included: arms train 3,000 steps; the synthesised
+store builds in `--minutes` slices and is usable after each. w0 (30,000 steps) was stopped at 13,000.
 
 ## Predictions (written before any run; revised after the red team, still before any run)
 

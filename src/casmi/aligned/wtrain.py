@@ -43,15 +43,15 @@ from casmi.training import EMA, Waited, lr_at, make_optimizers, set_lr_scale
 
 @dataclass
 class Recipe:
-    steps: int = 8_000  # ~15 GPU-min beside another job: an arm's budget; a final run sets more
+    steps: int = 3_000  # with prewarm and reads, under the queue's 15 minutes a job; a longer run is resumed slices
     lr: float = 3e-4
     min_lr_frac: float = 0.1
     weight_decay: float = 0.01
     optimizer: str = "normuon"
     muon_lr: float = 0.005
     muon_wd: float = 0.05
-    warmup: int = 300
-    ema_steps: int = 1_000
+    warmup: int = 200
+    ema_steps: int = 500
     eval_every: int = 500
     log_every: int = 100
     workers: int = 6
@@ -171,7 +171,7 @@ def run(args: argparse.Namespace) -> None:
     from casmi.tb import SummaryWriter
 
     writer = SummaryWriter(out / "tb", purge_step=step + 1, flush_secs=30)
-    checkpoints = Checkpointer(last, state, minutes=10)
+    checkpoints = Checkpointer(last, state, minutes=3)
     parameters = sum(p.numel() for p in model.parameters())
     print(json.dumps({"parameters": parameters, "config": asdict(config), "recipe": asdict(recipe), "resumed_at": step}), flush=True)
 
