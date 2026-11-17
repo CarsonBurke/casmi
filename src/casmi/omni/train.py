@@ -83,6 +83,7 @@ import gc
 import json
 import logging
 import math
+import re
 import time
 from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
@@ -2218,6 +2219,133 @@ def profile_parts(run: Run, phase_steps: tuple[int, int], with_rank: bool, n: in
             "by_part_share": {k: v / kernel for k, v in sorted(by_part.items(), key=lambda kv: -kv[1])} if kernel else {}}
 
 
+_PART_IN_PATH = re.compile(r"(?:\.|_modules\[')(" + "|".join(sorted(PARTS, key=len, reverse=True)) + r")\b")
+_FRAME = re.compile(r'File "([^"]*/src/casmi/[^"]*)", line (\d+)')
+
+
+def _source_tag(node_schedule, descriptive_names) -> str:
+    """An inductor kernel's name by where its nodes come from (`source_kernel_names`): the commonest of its nodes'
+    part (`PARTS`, from the module stack: a backward node's is its forward's), direction (f: a forward node, also
+    when the partitioner recomputes it in the backward; b: backward) and innermost casmi frame (file stem and
+    line), e.g. E_b_kinetic_rows412."""
+    from collections import Counter
+
+    from torch._inductor.utils import aggregate_origins
+
+    tags = Counter()
+    for o in aggregate_origins(node_schedule):
+        if o.op != "call_function":
+            continue
+        bwd = o.meta.get("fwd_nn_module_stack") is not None
+        stack = o.meta.get("fwd_nn_module_stack" if bwd else "nn_module_stack") or {}
+        part = next((PARTS[m.group(1)] for path, _ in reversed(list(stack.values()))
+                     if (m := _PART_IN_PATH.search(str(path)))), "other")
+        frames = _FRAME.findall(o.meta.get("stack_trace") or "")
+        where = f"{Path(frames[-1][0]).stem}{frames[-1][1]}" if frames else "nostack"
+        tags[f"{part}_{'b' if bwd else 'f'}_{where}"] += 1
+    return tags.most_common(1)[0][0] if tags else "unknown"
+
+
+@contextlib.contextmanager
+def source_kernel_names():
+    """Inductor's kernels compiled in the block named by source (`_source_tag`) instead of by their aten ops, with
+    inductor's and AOTAutograd's caches off: a cached graph would keep its old names, and the renamed code must not
+    enter the shared cache. A CUDA graph's replay has no host ops to attribute its kernels by, so its kernels must
+    carry their source themselves (`profile_graph`)."""
+    from torch._inductor import config as inductor_config
+    from torch._inductor.codegen import triton as triton_codegen
+
+    was = triton_codegen.get_fused_kernel_name
+    triton_codegen.get_fused_kernel_name = _source_tag
+    try:
+        with inductor_config.patch(force_disable_caches=True):
+            yield
+    finally:
+        triton_codegen.get_fused_kernel_name = was
+
+
+_TAGGED = re.compile(r"^triton_(?:poi|red|per|tem|for|sco)_(.+)_\d+$")
+
+
+def profile_graph(run: Run, phase_steps: tuple[int, int], with_rank: bool, replays: int, top: int = 40) -> dict:
+    """The captured step graphs' own kernels, as training replays them (compiled, fused, graphed): per shape of
+    the phase (each on the first step of `phase_steps` that takes it) the replay's wall time (CUDA events, no
+    profiler), the sum of its kernels' times and their count (one profiled replay set of `replays`), so the gap
+    between the two is the graph's idle time; its costliest kernels by name; and the kernel time by source tag
+    (`source_kernel_names`; a kernel without one, an extern or a hand-written kernel, takes the tag of the inductor
+    kernel launched last before it, marked "~"); and for the first shape one replay's kernels in launch order (tag,
+    name, microseconds). The steps' weights (how many of the whole plan's steps each shape takes) give the step's mean.
+    The graphs' replays step the weights: run inside `Run.undone`."""
+    from torch.profiler import ProfilerActivity, profile
+
+    plan = run.inp.plan
+    start, stop = phase_steps
+    shapes = plan.comb_shapes if with_rank else (plan.nll_shape,)
+    buckets = plan.comb_bucket[start:stop] if with_rank else np.zeros(stop - start, np.int64)
+    weights = np.bincount(plan.comb_bucket if with_rank else np.zeros(1, np.int64), minlength=len(shapes))
+    collates = run.collates(shapes)
+    per_shape = {}
+    for b in np.unique(buckets).tolist():
+        s = start + int(np.flatnonzero(buckets == b)[0])
+        _, _, batch = next(iter(odata.OmniStepBatches(plan, collates, s, s + 1, with_rank)))
+        step, _ = run.step_graph(("comb", b) if with_rank else ("nll",), shapes[b])
+        if step.graph is None:
+            continue  # not captured in the bench's steps
+        step(batch["buf"])
+        torch.cuda.synchronize()
+        marks = [(torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)) for _ in range(replays)]
+        for a, e in marks:
+            a.record()
+            step.graph.replay()
+            e.record()
+        torch.cuda.synchronize()
+        walls = sorted(a.elapsed_time(e) for a, e in marks)
+        with profile(activities=[ProfilerActivity.CUDA]) as prof:
+            for _ in range(replays):
+                step.graph.replay()
+            torch.cuda.synchronize()
+        kernels = sorted((e for e in prof.profiler.kineto_results.events()
+                          if e.device_type() == torch.autograd.DeviceType.CUDA and e.duration_ns() > 0),
+                         key=lambda e: e.start_ns())
+        by_name, by_tag, tag, sequence = {}, {}, "start", []
+        first = len(kernels) // replays  # one replay's launches, in order
+        for i, e in enumerate(kernels):
+            name, ms = e.name(), e.duration_ns() / 1e6 / replays
+            if m := _TAGGED.match(name):
+                tag = m.group(1)
+                key = tag
+            else:
+                key = f"~{tag}"
+            n_ms = by_name.setdefault(name[:160], [0.0, 0])
+            n_ms[0] += ms
+            n_ms[1] += 1
+            by_tag[key] = by_tag.get(key, 0.0) + ms
+            if i < first and not per_shape:
+                sequence.append((key, name[:60], round(e.duration_ns() / 1e3, 1)))
+        kernel_ms = sum(v for v, _ in by_name.values())
+        part_ms: dict[str, float] = {}
+        for k, v in by_tag.items():
+            p = k.lstrip("~").split("_")[0] + ("_b" if "_b_" in k else "_f" if "_f_" in k else "")
+            part_ms[p] = part_ms.get(p, 0.0) + v
+        per_shape[b] = {
+            "steps": int(weights[b]), "replay_ms_median": walls[len(walls) // 2], "replay_ms_min": walls[0],
+            "kernel_ms": kernel_ms, "kernels": len(kernels) // replays,
+            "by_part_ms": dict(sorted(part_ms.items(), key=lambda kv: -kv[1])),
+            "by_tag_ms": dict(sorted(by_tag.items(), key=lambda kv: -kv[1])[:4 * top]),
+            "top_kernels": {k: {"ms": v, "calls": c // replays}
+                            for k, (v, c) in sorted(by_name.items(), key=lambda kv: -kv[1][0])[:top]}}
+        if sequence:
+            per_shape[b]["sequence"] = sequence
+    w = {b: r["steps"] for b, r in per_shape.items()}
+    mean = lambda key: sum(w[b] * r[key] for b, r in per_shape.items()) / max(sum(w.values()), 1)  # noqa: E731
+    parts = {}
+    for b, r in per_shape.items():
+        for k, v in r["by_part_ms"].items():
+            parts[k] = parts.get(k, 0.0) + w[b] * v / max(sum(w.values()), 1)
+    return {"replays": replays, "replay_ms_mean": mean("replay_ms_median"), "kernel_ms_mean": mean("kernel_ms"),
+            "by_part_ms_mean": dict(sorted(parts.items(), key=lambda kv: -kv[1])), "shapes": per_shape}
+
+
 # Dynamo's compile stages a record keeps (`compile_times`' names): the whole compile, tracing, AOTAutograd (which
 # a cache hit skips into), inductor's lowering and its kernels' compile, the guards.
 COMPILE_STAGES = {"total": "_compile.compile_inner", "trace": "bytecode_tracing", "aot": "create_aot_dispatcher_function",
@@ -2315,6 +2443,8 @@ def profile_reads(cfg: OConfig, inp: Inputs, run: Run) -> dict:
     t = time.monotonic()
     raw, glob = reader(full=True)
     out["full_s"] = lap()
+    out["full_sets_s"] = raw["seconds"].tolist()  # the reader's passes (`QueryReader`: s1, kg, s1_own; s1_conf the rest)
+    out["layout"] = getattr(reader, "layout", None)
     t = time.monotonic()
     kread.summarise(index, raw, base_raw, cfg.lambdas, glob=glob, tol=cfg.nll_tol)
     out["full_summary_s"] = lap()
@@ -2330,12 +2460,13 @@ def profile_reads(cfg: OConfig, inp: Inputs, run: Run) -> dict:
     return out
 
 
-def bench(cfg: OConfig, start: int, n: int, profile_steps: int = 4, reads: bool = True) -> dict:
+def bench(cfg: OConfig, start: int, n: int, profile_steps: int = 4, reads: bool = True, graph_replays: int = 0) -> dict:
     """Step time on the real path (the plan, loader, collation and step graphs of steps [start, start + n) of the
     phase holding `start`), no run directory: per log window ms per step, the GPU-idle share and the loader wait,
-    the first window (compile, capture, cold pages) reported apart. Then, each apart and each optional, the step's
-    kernel time by part over `profile_steps` eager steps (`profile_parts`) and the reads' seconds by stage
-    (`profile_reads`). The step timing is printed before either runs."""
+    the first window (compile, capture, cold pages) reported apart. Then, each apart and each optional, the step
+    graphs' kernels by source over `graph_replays` replays (`profile_graph`: the step graphs compile cold, under
+    `source_kernel_names`), the step's kernel time by part over `profile_steps` eager steps (`profile_parts`) and
+    the reads' seconds by stage (`profile_reads`). The step timing is printed before any of them runs."""
     _Bypasses.installed()
     t0 = time.monotonic()
     t = [t0]
@@ -2353,12 +2484,14 @@ def bench(cfg: OConfig, start: int, n: int, profile_steps: int = 4, reads: bool 
     seconds["run"] = lap()
     phase, a, b, with_rank = next(p for p in run.phases() if p[1] <= start < p[2])
     stop = min(start + n, b)
-    warm = run.prewarm([(phase, start, stop, with_rank)])
-    seconds["prewarm"] = lap()  # compile and the warm-up calls; each graph captures in its first step
-    warm["compile"] = compile_record()
-    windows = []
-    run.steps(phase, start, stop, with_rank, lambda step, rec, tot, iw: windows.append(rec))
-    seconds["steps"] = lap()
+    named = source_kernel_names() if graph_replays else contextlib.nullcontext()
+    with named:
+        warm = run.prewarm([(phase, start, stop, with_rank)])
+        seconds["prewarm"] = lap()  # compile and the warm-up calls; each graph captures in its first step
+        warm["compile"] = compile_record()
+        windows = []
+        run.steps(phase, start, stop, with_rank, lambda step, rec, tot, iw: windows.append(rec))
+        seconds["steps"] = lap()
     out = {"ladder": cfg.name, "phase": phase, "steps": [start, stop], "windows": windows,
            "steady": steady(windows),
            "shapes": [asdict(sh) for sh in (inp.plan.comb_shapes if with_rank else (inp.plan.nll_shape,))],
@@ -2367,6 +2500,15 @@ def bench(cfg: OConfig, start: int, n: int, profile_steps: int = 4, reads: bool 
            "reserved_gib": torch.cuda.memory_reserved() / 2**30, "phase_seconds": seconds,
            "seconds": time.monotonic() - t0}
     print(json.dumps(out, default=float), flush=True)
+    if graph_replays:
+        try:
+            with run.undone():
+                out["graph"] = profile_graph(run, (start, stop), with_rank, graph_replays)
+        except Exception as e:  # noqa: BLE001  a profile's failure leaves the timing standing
+            import traceback
+
+            out["graph"] = {"error": repr(e), "traceback": traceback.format_exc()}
+        print(json.dumps({"graph": out["graph"]}, default=float), flush=True)
     # The step graphs' pool out of the way: the eager profile's activations would otherwise sit on top of it. The
     # reads capture into a fresh pool: the old one went with its graphs (capturing into it trips the allocator).
     run.graphs.clear()
@@ -2565,6 +2707,8 @@ def parse(argv: list[str] | None = None) -> tuple[str, OConfig, argparse.Namespa
     ap.add_argument("--bench-steps", type=int, default=300)
     ap.add_argument("--bench-profile-steps", type=int, default=4, help="eager steps profiled by part (0: none)")
     ap.add_argument("--bench-reads", action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument("--bench-graph-replays", type=int, default=0,
+                    help="step-graph replays profiled by kernel source (0: none; compiles cold)")
     defaults = asdict(OConfig())
     for f, v in defaults.items():
         name = f"--{f.replace('_', '-')}"
@@ -2600,7 +2744,8 @@ def main() -> None:
     elif stage == "train":
         train(cfg)
     elif stage == "bench":
-        bench(cfg, args.bench_start, args.bench_steps, args.bench_profile_steps, args.bench_reads)
+        bench(cfg, args.bench_start, args.bench_steps, args.bench_profile_steps, args.bench_reads,
+              args.bench_graph_replays)
     elif stage == "tb":
         OmniBoard(Path(cfg.run_dir)).close()
     else:  # the plan alone (CPU)
