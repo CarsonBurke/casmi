@@ -1,6 +1,6 @@
 """Train the writer (`casmi.aligned.writer`); invoke through an mlq GPU allocation.
 
-    python -m casmi.aligned.wtrain --out runs/aligned/NAME [--steps N] [--pack data/aligned/wpack] [--config JSON]
+    python -m casmi.aligned.wtrain --out runs/aligned/NAME [--steps N] [--pack data/aligned/wpack2] [--config JSON]
 
 A step is one batch of one length bucket (`casmi.aligned.wdata`): queries with spectra, prior structures with
 synthesised spectra (under `--recipe '{"synth": STORE}'`, `casmi.aligned.synth`) and prior structures with their

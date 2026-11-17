@@ -811,3 +811,23 @@ def test_a_checkpoints_configuration_drops_the_retired_head():
     assert config_of(saved) == small_config()
     with pytest.raises(ValueError):
         config_of(saved | {"judge": True})
+
+
+def test_catalogued_truths_are_the_queries_the_database_holds(tmp_path, monkeypatch):
+    from casmi.aligned import pack as packing
+
+    pl.DataFrame({"ik14": ["AAAAAAAAAAAAAA", "BBBBBBBBBBBBBB", "CCCCCCCCCCCCCC"], "in_coconut": [True, False, False],
+                  "in_lotus": [False, False, True]}).write_parquet(tmp_path / "db.parquet")
+    monkeypatch.setattr(packing, "DATABASE", tmp_path / "db.parquet")
+    molecules = pl.DataFrame({"mol_id": [10, 11, 12, 13, 14, 15],
+                              "key": [c * 14 for c in "ABCDEF"]})
+    queries = pl.DataFrame({"set": ["eval", "eval", "eval", "s1", "s1", "eval", "eval", "s1"],
+                            "pool": ["np", "np", "pub", "other", "e180", "pub", "np", "other"],
+                            "cls": ["C2", "C3", "C1", "", "", "C2", "C2", ""],
+                            "mol": [0, 1, 3, 2, 4, 5, -1, 0]})
+    got = packing.catalogued(queries, molecules, {10, 11, 12, 13, 14})
+    # A (C2, a natural product), D (C1; the database by its plain key lacks it: no flag), C (an S1 truth the database
+    # holds). Not B (C3: plays an absent structure), E (S1, not a database row), F (no canonical spelling), the query
+    # without a molecule, nor A again.
+    assert got["mol"].to_list() == [0, 3, 2] and got["key"].to_list() == [c * 14 for c in "ADC"]
+    assert got["np"].to_list() == [True, False, True] and got["cls"].to_list() == ["C2", "C1", ""]

@@ -1,7 +1,7 @@
 """The writer's store: what the de novo head trains and is read from, computed once (`docs/data.md`, "aligned").
 
-    python -m casmi.aligned.pack build [--out data/aligned/wpack] [--workers 8] [--sample N]
-    python -m casmi.aligned.pack index [--out data/aligned/wpack]      # the prior rows by formula (`FormulaIndex`)
+    python -m casmi.aligned.pack build [--out data/aligned/wpack2] [--workers 8] [--sample N]
+    python -m casmi.aligned.pack index [--out data/aligned/wpack2]      # the prior rows by formula (`FormulaIndex`)
 
 Rows:
   spectra    corpus spectra with a known adduct that are a training spectrum (below), an S1 query's own
@@ -18,10 +18,16 @@ Rows:
              natural-product flag. Left out: its `excluded` rows (query and recent equivalents) and every row
              whose metric key is held out. The corpus keys rows by plain InChIKey14, which differs from the metric
              key on ~4% of rows, so rows of a held-out formula and skeleton get their metric key computed here.
+             After them, the catalogued query truths (`catalogued`, `prior_added.parquet`): the corpus was built
+             without any query's structure, but the competition's truths are mostly rows of the database we train
+             on, so a query whose structure that database holds (a C1 or C2 evaluation query; an S1 query the
+             database has) is a prior row like any other: its canonical spelling, never a spectrum. A C3 query
+             plays a structure the database lacks and stays out.
 
 Training spectra: high resolution, at least `MIN_PEAKS` peaks, precursor within `MAX_PPM`, outside
 `train_excluded_mols`, `train_excluded_spectra` and `val_spectra`, of a molecule whose metric key is not held out
-(`casmi.e2s.data.held_out_keys`: every query key and every excluded molecule's) and whose formula parses. A molecule
+(`casmi.e2s.data.held_out_keys`: every query key and every excluded molecule's) and whose formula parses. No
+measured spectrum of a query's structure trains, catalogued or not. A molecule
 is usable (as a training row or a teacher-forced target) with at least one spelling inside the vocabulary and
 `MAX_LEN`.
 
@@ -29,7 +35,7 @@ Files (OUT): spectra.parquet (row order: spec_id, mol, role bits, n_peaks), peak
 (f32), p_n.npy (u8: subformulas that fit, capped), p_alt.npy (u8 (peaks, ALTS, 16)), p_err.npy (i16, 0.1 ppm),
 p_kind.npy (u8), s_*.npy per spectrum, adduct_deltas.npy ((adducts, 2) ion deltas by adduct id), molecules.parquet (row order: mol_id, key, formula, train, spellings, canonical: its first spelling is the canonical one, e180),
 m_formula.npy (i16 (mols, 16)), sp_tok.npy (u8), sp_off.npy, m_sp.npy ((mols + 1,) spelling ranges), prior_tok.npy,
-prior_off.npy, prior_formula.npy, prior_np.npy, vocab.json (the token vocabulary), queries.parquet (set, qid, mol, pool, cls, spectra: pack rows),
+prior_off.npy, prior_formula.npy, prior_np.npy, prior_added.parquet (the catalogued truths: the last prior rows, in order), vocab.json (the token vocabulary), queries.parquet (set, qid, mol, pool, cls, spectra: pack rows),
 build.json (counts, annotation statistics, CPU and memory). `index` adds f_formula.npy (i16 (formulas, 16): the prior
 rows' distinct formulas by ascending mass), f_mass.npy (f64), f_start.npy and f_rows.npy (formula f's prior rows are
 f_rows[f_start[f]:f_start[f + 1]]), prior_f.npy (i32: each prior row's formula), m_f.npy (i32: each molecule's
@@ -56,11 +62,13 @@ from casmi.inverse.annotate import N_ELEMENTS, formula_counts, ion_deltas
 from casmi.spectra import SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[3]
-OUT = ROOT / "data/aligned/wpack"
+OUT = ROOT / "data/aligned/wpack2"
 SPLITS = ROOT / "data/splits"
 STRUCTURES = ROOT / "data/corpus/structures.parquet"
 S1 = ROOT / "data/e2s/ksel/queries.parquet"
 PRIOR = ROOT / "data/denovo/corpus"
+DATABASE = ROOT / "data/db/structures.parquet"
+CATALOGUED = ("C1", "C2")  # evaluation classes whose structure the competition's database holds (docs/DESIGN.md)
 PEAKS = 64
 SPELLINGS = 16
 MAX_LEN = 162  # tokens of a spelling, BOS and EOS included (the de novo corpus's longest is 160 without them)
@@ -260,7 +268,9 @@ def build(out: Path, workers: int, sample: int) -> None:
         q.write_parquet(out / "queries.parquet")
 
         held = structures.filter(pl.col("key").is_in(held_out_keys().tolist()))
-        prior = build_prior(out, sample, held, workers, pool_usage)
+        added = catalogued(q, st, has_canonical)
+        first = [spelled[int(m)][0] for m in st["mol_id"].gather(added["mol"]).to_list()]  # the canonical spelling
+        prior = build_prior(out, sample, held, workers, pool_usage, added, first, m_formula[added["mol"].to_numpy()])
         report = {"spectra": len(rows), "peaks": P, "molecules": len(mol_ids),
                   "roles": {k: int(((role & b) > 0).sum()) for k, b in (("train", ROLE_TRAIN), ("s1", ROLE_S1), ("eval", ROLE_EVAL))},
                   "train_molecules": int(train_mol.sum()), "train_molecules_spelled": int((counts[train_mol] > 0).sum()),
@@ -310,10 +320,28 @@ def held_out_rows(structures: pl.DataFrame, held: pl.DataFrame, workers: int, po
     return out
 
 
-def build_prior(out: Path, sample: int, held: pl.DataFrame, workers: int, pool_usage: usage.Workers) -> dict:
-    """The de novo corpus's usable rows as flat token ids (BOS..EOS), formula counts and the natural-product flag."""
+def catalogued(queries: pl.DataFrame, molecules: pl.DataFrame, has_canonical: set[int]) -> pl.DataFrame:
+    """The query truths that are prior rows (mol: pack molecule row; key, set, pool, cls, np), one per structure: of
+    the pack's queries (`mol` -1: no spectrum, so no molecule), those of a `CATALOGUED` class and the S1 queries
+    whose key is a database row, with a canonical spelling. `np`: the database lists it as a natural product."""
+    q = queries.select("set", "pool", "cls", pl.col("mol").cast(pl.Int64)).join(
+        molecules.select("mol_id", "key").with_row_index("mol").with_columns(pl.col("mol").cast(pl.Int64)), on="mol",
+        maintain_order="left")
+    db = (pl.scan_parquet(DATABASE).filter(pl.col("ik14").is_in(q["key"].unique().implode()))
+          .select(key="ik14", np=pl.col("in_coconut") | pl.col("in_lotus")).collect().unique("key"))
+    q = q.join(db, on="key", how="left", maintain_order="left")
+    q = q.filter(pl.col("cls").is_in(CATALOGUED) | ((pl.col("set") == "s1") & pl.col("np").is_not_null()),
+                 pl.col("mol_id").is_in(list(has_canonical)))
+    return q.unique("key", maintain_order=True).select(pl.col("mol").cast(pl.Int64), "key", "set", "pool", "cls",
+                                                       pl.col("np").fill_null(False))
+
+
+def build_prior(out: Path, sample: int, held: pl.DataFrame, workers: int, pool_usage: usage.Workers, added: pl.DataFrame,
+                added_tokens: list[np.ndarray], added_formula: np.ndarray) -> dict:
+    """The de novo corpus's usable rows as flat token ids (BOS..EOS), formula counts and the natural-product flag,
+    then the catalogued truths (`added`, with their spellings BOS..EOS and formula counts)."""
     v = vocab()
-    lf = pl.scan_parquet(PRIOR / "corpus.parquet").filter(~pl.col("excluded")).select("formula", "np", "tokens", "smiles")
+    lf = pl.scan_parquet(PRIOR / "corpus.parquet").filter(~pl.col("excluded")).select("ik14", "formula", "np", "tokens", "smiles")
     if sample:
         lf = lf.head(sample * 4)
     t = lf.collect()
@@ -328,12 +356,26 @@ def build_prior(out: Path, sample: int, held: pl.DataFrame, workers: int, pool_u
     body = np.ones(len(tok), bool)
     body[off[:-1]] = body[off[1:] - 1] = False
     tok[body] = t["tokens"].explode(empty_as_null=False).to_numpy().astype(np.uint8)
+    assert not added["key"].is_in(t["ik14"].to_list()).any(), "a catalogued truth is already a corpus row"
+    assert all(x[0] == v.bos and x[-1] == v.eos for x in added_tokens)
+    tok = np.concatenate([tok, *added_tokens])
+    off = np.concatenate([off, off[-1] + np.cumsum([len(x) for x in added_tokens], dtype=np.int64)])
+    is_np = np.concatenate([t["np"].to_numpy(), added["np"].to_numpy()])
     np.save(out / "prior_tok.npy", tok)
     np.save(out / "prior_off.npy", off)
-    np.save(out / "prior_formula.npy", formula_counts(t["formula"].to_list()))
-    np.save(out / "prior_np.npy", t["np"].to_numpy())
-    return {"rows": len(t), "natural_products": int(t["np"].sum()), "tokens": len(tok),
-            "held_out_by_metric_key": int(leak.sum())}
+    np.save(out / "prior_formula.npy", np.concatenate([formula_counts(t["formula"].to_list()), added_formula]))
+    np.save(out / "prior_np.npy", is_np)
+    added.write_parquet(out / "prior_added.parquet")
+    by = added.group_by("set", "pool", "cls").agg(n=pl.len(), np=pl.col("np").sum()).sort("set", "pool", "cls")
+    return {"rows": len(is_np), "corpus_rows": len(t), "natural_products": int(is_np.sum()), "tokens": len(tok),
+            "held_out_by_metric_key": int(leak.sum()), "catalogued_truths": by.to_dicts()}
+
+
+def prior_keys(out: Path) -> pl.Series:
+    """The prior rows' keys in row order: the corpus's usable rows' InChIKey14, then the catalogued truths' metric
+    keys."""
+    corpus = pl.scan_parquet(PRIOR / "corpus.parquet").filter(~pl.col("excluded")).select("ik14").collect()["ik14"]
+    return pl.concat([corpus, pl.read_parquet(out / "prior_added.parquet", columns=["key"])["key"]]).alias("ik14")
 
 
 def key_ids(keys: pl.Series) -> np.ndarray:
@@ -380,11 +422,10 @@ def write_index(out: Path, prior_keys: pl.Series) -> dict:
 
 def build_index(out: Path) -> None:
     start = time.monotonic()
-    keys = pl.scan_parquet(PRIOR / "corpus.parquet").filter(~pl.col("excluded")).select("ik14").collect()["ik14"]
     build = json.loads((out / "build.json").read_text())
     assert not build["sample"] and build["prior"]["held_out_by_metric_key"] == 0, \
-        "the pack's prior rows are not the corpus's usable rows in order"
-    report = write_index(out, keys) | {"seconds": time.monotonic() - start, "main": usage.process()}
+        "the pack's prior rows are not the corpus's usable rows in order, then the catalogued truths"
+    report = write_index(out, prior_keys(out)) | {"seconds": time.monotonic() - start, "main": usage.process()}
     (out / "index.json").write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps(report, indent=1))
 

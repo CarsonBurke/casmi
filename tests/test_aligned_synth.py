@@ -265,15 +265,20 @@ def test_model_ions_on_cpu():
         assert present.any() and (ion_mz[i][present] <= conds.precursor_mz[s] * (1 + 4e-5) + 0.004).all()
 
 
-def test_prior_graph_rows_follow_the_non_excluded_corpus_rows(tmp_path, monkeypatch):
+def test_prior_graph_rows_follow_the_packs_prior_keys(tmp_path, monkeypatch):
+    from casmi.aligned import pack
+
+    (tmp_path / "corpus").mkdir()
     pl.DataFrame({"ik14": ["BBBB", "ZZZZ", "AAAA", "CCCC", "DDDD"], "excluded": [False, True, False, False, False]}
-                 ).write_parquet(tmp_path / "corpus.parquet")
+                 ).write_parquet(tmp_path / "corpus/corpus.parquet")
+    pl.DataFrame({"key": ["YYYY"]}).write_parquet(tmp_path / "prior_added.parquet")  # a catalogued truth: the last row
     pl.DataFrame({"ik14": ["AAAA", "BBBB", "CCCC", "ZZZZ", "YYYY"]}).write_parquet(tmp_path / "db.parquet")
     np.save(tmp_path / "db_to_row.npy", np.array([40, 10, -1, 30, 20], np.int32))  # CCCC: dropped from the isomer store
-    monkeypatch.setattr(synth, "PRIOR", tmp_path / "corpus.parquet")
+    monkeypatch.setattr(pack, "PRIOR", tmp_path / "corpus")
     monkeypatch.setattr(synth, "DATABASE", tmp_path / "db.parquet")
     monkeypatch.setattr(synth, "DB_TO_ROW", tmp_path / "db_to_row.npy")
-    assert synth.prior_graph_rows().tolist() == [10, 40, -1, -1]  # BBBB, AAAA, CCCC (no store row), DDDD (no db row)
+    # BBBB, AAAA, CCCC (no store row), DDDD (no db row), then YYYY
+    assert synth.prior_graph_rows(tmp_path).tolist() == [10, 40, -1, -1, 20]
 
 
 def test_open_arrays_start_absent_and_reopen(tmp_path):

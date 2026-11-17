@@ -6,11 +6,12 @@ ion items (fragment formula, hydrogen shift, water losses, carrier) given a stru
 and does not read observed peaks, so it can write ions for every prior row. This store holds, per prior row and per
 drawn condition, the `K` most probable ions; the loader samples peaks from them, adds noise and annotates online.
 
-    python -m casmi.aligned.synth build [--out data/aligned/synth] [--conditions 2] [--top 64] [--sample N]
+    python -m casmi.aligned.synth build [--out data/aligned/synth2] [--conditions 2] [--top 64] [--sample N]
     python -m casmi.aligned.synth real [--n 20000]
 
-`build`. Row j is pack prior row j (`data/aligned/wpack/prior_*`), the j-th non-`excluded` row of
-`data/denovo/corpus/corpus.parquet`. Its structure is the database row of its InChIKey14, as drawn there: the drawn
+`build`. Row j is pack prior row j (`data/aligned/wpack2/prior_*`: the non-`excluded` rows of
+`data/denovo/corpus/corpus.parquet`, then the catalogued query truths). Its structure is the database row of its
+key (`casmi.aligned.pack.prior_keys`), as drawn there: the drawn
 graph `casmi.structure.graph.graph_cache()` holds at the isomer-store row. Fragment records
 (`casmi.molstore.record_from_graph`, numba, no RDKit) are made in the loader workers, collated and dropped: they
 average 29 KB a structure and are not persisted. A structure is simulated when it has a drawn graph whose formula is
@@ -88,9 +89,8 @@ from casmi.molstore import MAX_FRAGMENTS, MolRecord, MolStore, record_from_graph
 from casmi.spectra import LIB_INDEX, LIBS, AdductVocab, SpectrumStore
 
 ROOT = Path(__file__).resolve().parents[3]
-OUT = ROOT / "data/aligned/synth"
-PACK = ROOT / "data/aligned/wpack"
-PRIOR = ROOT / "data/denovo/corpus/corpus.parquet"
+OUT = ROOT / "data/aligned/synth2"
+PACK = ROOT / "data/aligned/wpack2"
 DATABASE = ROOT / "data/db/structures.parquet"
 DB_TO_ROW = ROOT / "data/e2s/isomers/db_to_row.npy"
 CORPUS_RECORDS = ROOT / "data/molstore/corpus"
@@ -508,10 +508,12 @@ def load(ckpt: Path):
 
 # --- build -------------------------------------------------------------------------------------------------------
 
-def prior_graph_rows() -> np.ndarray:
-    """The drawn-graph store row of every pack prior row (the non-excluded corpus rows in file order): the isomer-store
-    row of the database row of its InChIKey14; -1 without one."""
-    prior = pl.scan_parquet(PRIOR).filter(~pl.col("excluded")).select("ik14").collect()
+def prior_graph_rows(pack: Path) -> np.ndarray:
+    """The drawn-graph store row of every pack prior row (`casmi.aligned.pack.prior_keys`): the isomer-store row of
+    the database row of its key; -1 without one."""
+    from casmi.aligned.pack import prior_keys
+
+    prior = prior_keys(pack).to_frame()
     db = (pl.scan_parquet(DATABASE).select("ik14").with_row_index("db_row")
           .join(prior.lazy().unique(), on="ik14", how="semi").collect(engine="streaming"))
     assert db["ik14"].is_unique().all(), "the database holds one row per InChIKey14"
@@ -653,8 +655,8 @@ def build(args) -> None:
         adducts = spectra.adducts
         formula = np.load(args.pack / "prior_formula.npy", mmap_mode="r")
         N = len(np.load(args.pack / "prior_off.npy", mmap_mode="r")) - 1
-        graph_row = prior_graph_rows()
-        assert len(graph_row) == N == len(formula), "prior rows are the non-excluded corpus rows"
+        graph_row = prior_graph_rows(args.pack)
+        assert len(graph_row) == N == len(formula), "a graph row per prior row"
         rows = np.arange(N)
         if args.sample:  # a profile of the real path: a uniform sample of the rows
             rows = np.sort(np.random.default_rng(args.seed).choice(N, args.sample, replace=False))
