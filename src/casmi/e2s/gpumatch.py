@@ -341,7 +341,8 @@ def match(v: dict[str, torch.Tensor], edges: int, hits: int = 4, tol_ppm: float 
 
 # Window rows checked at either end against the exact bounds (`count_edges`): only rows inside the 1e-6 Da widening of
 # `_search` can fail them, and a window whose last checked end row still fails is reported (`peak_edges`' `trimmed`).
-TRIM = 2
+# Rows of one mass fail together: kgroups_all's top-up count had a window with at least two at an end.
+TRIM = 4
 
 
 def peak_edges(bx: dict[str, torch.Tensor], tol_ppm: float = MATCH_PPM,
