@@ -1,0 +1,111 @@
+"""Kaggle submission kernel: the frozen W1 release with a writer's likelihood fused into its ranking.
+
+Three private datasets are attached: W1's assets (`casmi-assets.json`) and overlay (`casmi-overlay.json`), which are
+the datasets its scored submission ran from, and a writer release (`casmi-writer.json`; `kaggle/build_assets.py
+--writer`). W1's pipeline is laid out and run exactly as its own kernel did, through the writer release's `w1.py`,
+which reorders the ranking's stage-2 shortlist within formula before the answers are chosen (`casmi.aligned.serve`).
+
+Every run is the whole pipeline, on whatever test set is attached: a commit run answers the visible placeholder
+(400 molecules) and is the release's rehearsal on the competition's hardware; it also leaves W1's own answers and the
+stage's report in the output (`writer/`). The scoring rerun leaves submission.csv alone.
+
+A fourth dataset marked `casmi-ranked.json` (a served ranking of the visible test, `ranked.parquet`) makes the run a
+check of the writer stage alone: the stage's output and report are left in `writer/` and no submission is written,
+so such a version cannot be submitted.
+
+The run fails if anything does: there is no fallback file, whose score would read as the method's.
+
+CASMI_INPUT / CASMI_WORK / CASMI_TREE override the roots for local runs.
+"""
+
+import glob
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+INPUT = Path(os.environ.get("CASMI_INPUT", "/kaggle/input"))
+WORK = Path(os.environ.get("CASMI_WORK", "/kaggle/working"))  # notebook output
+TREE = Path(os.environ.get("CASMI_TREE", "/tmp/casmi"))  # code and intermediate data
+RERUN = "KAGGLE_IS_COMPETITION_RERUN"
+START = time.monotonic()
+
+
+def find(name: str, required: bool = True) -> Path | None:
+    """By name anywhere under the input root: mount paths differ between competition and dataset versions."""
+    hits = sorted(glob.glob(f"{INPUT}/**/{name}", recursive=True))
+    if required and not hits:
+        raise FileNotFoundError(f"{name} not found under {INPUT}")
+    return Path(hits[0]) if hits else None
+
+
+def verify(root: Path) -> None:
+    """The writer release's files are the ones staged (`casmi-release.json`: sha256 and size of each)."""
+    expected = json.loads((root / "casmi-release.json").read_text())["files"]
+    actual = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()} - {"casmi-release.json", "dataset-metadata.json"}
+    if actual != set(expected):
+        raise ValueError(f"writer release mismatch: missing={sorted(set(expected) - actual)}, unexpected={sorted(actual - set(expected))}")
+    for name, receipt in expected.items():
+        with (root / name).open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != receipt["sha256"]:
+                raise ValueError(f"writer release: SHA256 mismatch for {name}")
+
+
+def stamp(what: str) -> None:
+    print(f"[{time.monotonic() - START:7.0f}s] {what}", flush=True)
+
+
+def main() -> None:
+    test = find("test.parquet")
+    assets, overlay, writer = (find(name).parent for name in ("casmi-assets.json", "casmi-overlay.json", "casmi-writer.json"))
+    check = find("casmi-ranked.json", required=False)
+    verify(writer)
+    header = json.loads((writer / "casmi-writer.json").read_text())
+    wheels = sorted(glob.glob(f"{assets}/wheels/*.whl"))
+    subprocess.run([sys.executable, "-m", "pip", "install", "--no-index", "--no-deps", "-q", *wheels], check=True)
+
+    # W1's tree, as its own kernel laid it out: the overlay's source, the assets' data under the overlay's models.
+    shutil.copytree(overlay / "src", TREE / "src")
+    own_models = (overlay / "data/models").exists()
+    for root in (assets, overlay):
+        for f in (root / "data").rglob("*"):
+            if not f.is_file() or (root == assets and own_models and "models" in f.relative_to(root / "data").parts[:1]):
+                continue
+            dst = TREE / f.relative_to(root)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.unlink(missing_ok=True)
+            dst.symlink_to(f)
+    mode = json.loads((overlay / "casmi-overlay.json").read_text())["mode"]
+    # The writer's source beside it, copied so that its compiled caches have somewhere to go.
+    source = TREE / "writer/src"
+    shutil.copytree(writer / "src", source)
+    rerun = bool(os.environ.get(RERUN))
+    print("W1:", overlay, "mode:", mode, "writer:", json.dumps(header), "rerun:", rerun, flush=True)
+
+    def run(*args: object, path: Path = TREE / "src", module: bool = True) -> None:
+        print("+", *args, flush=True)
+        subprocess.run([sys.executable, *(["-m"] if module else []), *map(str, args)], check=True, cwd=TREE,
+                       env={**os.environ, "PYTHONPATH": str(path)})
+
+    run("casmi.data.test_set", "--src", test)
+    stamp("test set converted")
+    stage = ["--run", writer / "run", "--weight", header["weight"], "--top", header["top"], "--test", TREE / "data/test",
+             "--work", TREE / "writer/work", "--workers", min(os.cpu_count() or 1, 8)]
+    keep = WORK / "writer"
+    if check is not None:
+        keep.mkdir(parents=True)
+        run("casmi.aligned.serve", "--ranked", check.parent / "ranked.parquet", *stage, "--out", keep / "fused.parquet", path=source)
+        shutil.copy(TREE / "writer/work/report.json", keep / "report.json")
+        stamp("writer stage checked; no submission")
+        return
+    run(writer / "w1.py", "--source", source, *stage, *([] if rerun else ["--keep", keep]), "--",
+        "--mode", mode, "--sample", test.parent / "sample_submission.csv", "--out", WORK / "submission.csv", module=False)
+    stamp("submission written")
+
+
+if __name__ == "__main__":
+    main()

@@ -45,6 +45,13 @@ The current kernel requires these manifests for both base assets and overlays.
     uv run python kaggle/build_assets.py --overlay casmi-overlay-np-prior --base data/kaggle/assets --mode np-prior
     uv run python kaggle/build_assets.py --overlay casmi-overlay-x --base data/kaggle/assets \
         --inverse runs/inverse/a/best.pt b=runs/inverse/b/best.pt --ranker data/models/ranker_x --data data/db/structures.parquet
+
+`--writer SLUG --run RUN --weight W` stages a writer release (data/kaggle/SLUG, marked by `casmi-writer.json`): the
+current source tree, RUN's best.pt and the weight its likelihood takes in a served ranking (`casmi.aligned.serve`).
+It is neither assets nor an overlay: the kernel `kaggle/writer` attaches it beside a frozen release, whose ranking
+it reorders within formula, so the frozen release's own datasets stay the bytes that were scored.
+
+    uv run python kaggle/build_assets.py --writer casmi-writer-c2 --run runs/aligned/c2 --weight 2
 """
 
 from __future__ import annotations
@@ -341,8 +348,49 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
     publish(ROOT / "data/kaggle" / slug, build)
 
 
+WRITER = ROOT / "kaggle/writer/w1.py"
+
+
+def committed_source() -> str:
+    """HEAD, where the working tree's `src` and `kaggle` are what it records."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
+
+    if dirty := git("status", "--porcelain", "--", "src", "kaggle"):
+        raise ValueError(f"a writer release is staged from committed source; uncommitted:\n{dirty}")
+    return git("rev-parse", "HEAD")
+
+
+def stage_writer(slug: str, run: Path, weight: float, top: int) -> None:
+    """Stage writer release `slug`: the source tree, `run`'s best.pt as `run/best.pt`, the frozen release's entry
+    point (`kaggle/writer/w1.py`) and the header the kernel reads the stage's arguments from."""
+    import torch
+
+    if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
+        raise ValueError("writer slug must be a single dataset name other than assets")
+    if not weight > 0 or top < 1:
+        raise ValueError("a writer release needs a positive weight and shortlist")
+    head = committed_source()
+    step = int(torch.load(run / "best.pt", map_location="cpu", weights_only=False)["step"])
+
+    def build(out: Path) -> None:
+        copy_source(out)
+        snapshot(run / "best.pt", out / "run/best.pt")
+        snapshot(WRITER, out / WRITER.name)
+        _write_json(out / "casmi-writer.json",
+                    {"run": str(run), "step": step, "checkpoint": file_digest(out / "run/best.pt"),
+                     "weight": weight, "top": top, "head": head})
+        _write_json(out / "dataset-metadata.json", {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
+
+    publish(ROOT / "data/kaggle" / slug, build)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--writer", metavar="SLUG", help="stage a writer release (with --run, --weight) and nothing else")
+    ap.add_argument("--run", type=Path, help="the writer's run directory (its best.pt)")
+    ap.add_argument("--weight", type=float, help="the writer's weight beside the served ranking's own score")
+    ap.add_argument("--top", type=int, default=500, help="the served ranking's stage-2 shortlist per query")
     ap.add_argument("--inverse", nargs="+", help="primary path and optional name=path checkpoints")
     ap.add_argument("--ranker", type=Path)
     ap.add_argument("--ranker-guided", type=Path, help="optional deployed-W1 guided Stage-1 LightGBM ensemble")
@@ -362,6 +410,11 @@ def main() -> None:
     ap.add_argument("--data", nargs="*", default=[])
     ap.add_argument("--base", type=Path, help="the staged base assets an overlay runs on (required with --overlay)")
     args = ap.parse_args()
+    if args.writer:
+        if args.run is None or args.weight is None:
+            ap.error("--writer requires --run and --weight")
+        stage_writer(args.writer, args.run, args.weight, args.top)
+        return
     try:
         inverse = None if args.inverse is None else inverse_models(args.inverse)
     except ValueError as error:

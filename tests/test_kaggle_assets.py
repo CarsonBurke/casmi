@@ -450,3 +450,26 @@ def test_prior_shift_snapshot_is_validated_staged_and_declared(builder, tmp_path
     shift.write_text(json.dumps(bad))
     with pytest.raises(ValueError, match="sum to one"):
         builder.snapshot_models(tmp_path / "third", {None: inverse}, ranker, forward, ranker_s2, 5, prior_shift=shift)
+
+
+def test_writer_release_carries_source_checkpoint_entry_point_and_arguments(builder, tmp_path, monkeypatch):
+    import torch
+
+    (tmp_path / "src/casmi").mkdir(parents=True)
+    (tmp_path / "src/casmi/__init__.py").write_text("fixture = 1\n")
+    (tmp_path / "w1.py").write_text("entry = 1\n")
+    run = tmp_path / "runs/writer"
+    run.mkdir(parents=True)
+    torch.save({"step": 7}, run / "best.pt")
+    monkeypatch.setattr(builder, "ROOT", tmp_path)
+    monkeypatch.setattr(builder, "WRITER", tmp_path / "w1.py")
+    monkeypatch.setattr(builder, "committed_source", lambda: "abc")
+    builder.stage_writer("writer", run, 2.0, 500)
+    release = tmp_path / "data/kaggle/writer"
+    manifest = json.loads((release / builder.RELEASE).read_text())
+    assert set(manifest["files"]) == {"src/casmi/__init__.py", "run/best.pt", "w1.py", "casmi-writer.json"}
+    header = json.loads((release / "casmi-writer.json").read_text())
+    assert header == {"run": str(run), "step": 7, "checkpoint": builder.file_digest(run / "best.pt"), "weight": 2.0,
+                      "top": 500, "head": "abc"}
+    with pytest.raises(ValueError, match="positive weight"):
+        builder.stage_writer("writer", run, 0.0, 500)
