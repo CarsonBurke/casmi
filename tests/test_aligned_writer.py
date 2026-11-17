@@ -235,6 +235,9 @@ def write_synth(path, pack: WriterPack, ions: int = 5) -> None:
                  "cond_ce": np.full((rows, 2), 30.0, np.float32), "present": ok[:, None] & (ion_mz[:, :, 0] > 0),
                  "cond_pmz": np.asarray(pack.prior_formula, np.float64) @ np.asarray(ELEMENT_MASSES) + PROTON[0]}.items():
         np.save(path / f"{k}.npy", x[:, None].repeat(2, 1) if k == "cond_pmz" else x)
+    from casmi.aligned.synth import compact
+
+    compact(path, {"ion_mz": ion_mz, "ion_logp": ion_logp}, ok[:, None] & (ion_mz[:, :, 0] > 0))
 
 
 def test_synthesised_rows_are_flagged_annotated_prior_structures(pack, tmp_path):

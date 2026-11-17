@@ -32,6 +32,9 @@ Files (OUT), n rows by C conditions by K ions:
                 float64 (n, C)     the conditions (adduct ids of `casmi.spectra.SpectrumStore().adducts`)
   ok.npy        bool (n,)          False: not simulated, its ion rows are absent
   present.npy   bool (n, C)        the row has at least one ion under the condition (False wherever `ok` is)
+  c_ion_mz.npy, c_ion_logp.npy (m, K), c_at.npy int64 (n, C)
+                                   the present conditions' ions alone, in row order, and each condition's place in
+                                   them (-1 absent): what the loader reads (`compact`)
   state.npy     uint8 (n,)         0 pending, `OK`, `TRUNCATED` (simulated from fragments of at most 2 cuts), or why
                                    not (`FAILURES`); the resume record
   rows.npy      int64 (n,)         with `--sample` only: the prior rows held (else row j is prior row j)
@@ -613,6 +616,26 @@ def save_whole(path: Path, x: np.ndarray) -> None:
     os.replace(path.with_suffix(".new"), path)
 
 
+def compact(out: Path, arrays: dict[str, np.ndarray], present: np.ndarray) -> None:
+    """The present (row, condition) pairs' ions alone, in row order: what a trainer reads. The full arrays are sparse
+    until the build ends (random rows of 6.4 GB: a loader page-faults on every draw, job 20929 fell to 3.7
+    steps/s); these hold only what exists and are small enough to stay in the page cache."""
+    n, C = present.shape
+    K = arrays["ion_mz"].shape[-1]
+    at = np.full(n * C, -1, np.int64)
+    at[present.reshape(-1)] = np.arange(int(present.sum()))
+    flat = {k: arrays[k].reshape(n * C, K) for k in ("ion_mz", "ion_logp")}
+    where = np.flatnonzero(present.reshape(-1))
+    for name, dtype in (("ion_mz", np.float32), ("ion_logp", np.float16)):
+        new = np.lib.format.open_memmap(out / f"c_{name}.new", "w+", dtype, (len(where), K))
+        for a in range(0, len(where), 1 << 18):
+            new[a:a + (1 << 18)] = flat[name][where[a:a + (1 << 18)]]
+        new.flush()
+        del new
+        os.replace(out / f"c_{name}.new", out / f"c_{name}.npy")
+    save_whole(out / "c_at.npy", at.reshape(n, C))
+
+
 def build(args) -> None:
     start = time.monotonic()
     out: Path = args.out
@@ -690,6 +713,7 @@ def build(args) -> None:
             present[a:a + (1 << 18)] = np.asarray(arrays["ion_mz"][a:a + (1 << 18), :, 0]) > 0
         present &= ok[:, None]  # a pending row may hold the conditions written before a stop: it is simulated again
         save_whole(out / "present.npy", present)
+        compact(out, arrays, present)
         # Distributions on at most 400k simulated rows (evenly spaced): bounded memory, percent-level precision.
         some = np.flatnonzero(ok)
         some = some[np.linspace(0, len(some) - 1, min(len(some), 400_000)).astype(np.int64)] if len(some) else some

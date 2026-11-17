@@ -34,6 +34,7 @@ order.
 
 from __future__ import annotations
 
+import mmap
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -199,13 +200,18 @@ def fill_synth(i, slot, t, quota, formula, deltas, adduct, ce, pmz, ion_mz, ion_
 
 class SynthStore:
     """Simulated acquisitions of the pack's prior rows (`casmi.aligned.synth`), memory-mapped: per row and condition
-    the K most probable ions (`ion_mz` 0 and `ion_logp` -inf where absent), the acquisition (`cond_*`) and whether
-    it has any ion (`present`)."""
+    the acquisition (`cond_*`) and whether it has any ion (`present`); the ions of the present ones, K a condition by
+    descending probability (`ion_mz`, `ion_logp`: row `at[row, condition]`)."""
 
     def __init__(self, path: Path):
         self.path = Path(path)
-        for k in ("ion_mz", "ion_logp", "cond_adduct", "cond_ce", "cond_pmz", "present"):
-            setattr(self, k, np.load(self.path / f"{k}.npy", mmap_mode="r"))
+        for k in ("cond_adduct", "cond_ce", "cond_pmz", "present"):
+            setattr(self, k, np.load(self.path / f"{k}.npy"))
+        self.at = np.load(self.path / "c_at.npy")
+        for k in ("ion_mz", "ion_logp"):  # the compact view: asked into the page cache whole, once
+            x = np.load(self.path / f"c_{k}.npy", mmap_mode="r")
+            x._mmap.madvise(mmap.MADV_WILLNEED)
+            setattr(self, k, x)
 
 
 class Templates:
@@ -295,7 +301,7 @@ class Batches(torch.utils.data.IterableDataset):
             assert all(len(rows) for rows in synth_rows), "a bucket without a synthesised structure"
             deltas = np.asarray(pack.adduct_deltas)
             peak_off, P_mz, P_w, P_n, P_err = pack.peak_off, pack.p_mz, pack.p_w, pack.p_n, pack.p_err
-            ions = store.ion_mz.shape[2]
+            ions = store.ion_mz.shape[1]
         shapes = [Shape(b, c) for b in self.buckets]
         open_ = [shape.empty(pad) for shape in shapes]
         filled = [0] * len(shapes)
@@ -331,8 +337,8 @@ class Batches(torch.utils.data.IterableDataset):
                         template = templates.draw(adduct, float(store.cond_ce[r, cond]), pmz, rng)
                         a, z = peak_off[template], peak_off[template + 1]
                         t = fill_synth(q + i, slot, t, c.peaks // k, formula, deltas[adduct], adduct,
-                                       store.cond_ce[r, cond], pmz, store.ion_mz[r, cond],
-                                       store.ion_logp[r, cond].astype(np.float32), rng.gumbel(size=ions),
+                                       store.cond_ce[r, cond], pmz, store.ion_mz[store.at[r, cond]],
+                                       store.ion_logp[store.at[r, cond]].astype(np.float32), rng.gumbel(size=ions),
                                        P_mz[a:z], P_w[a:z], P_n[a:z], P_err[a:z, 0], *_targets(v))
                 q += n_synth
                 for i, r in enumerate(prior_rows[b][rng.integers(len(prior_rows[b]), size=self.buckets[b].alone)]):
