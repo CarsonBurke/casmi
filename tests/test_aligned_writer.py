@@ -546,7 +546,26 @@ def test_group_losses_split_rows_at_the_buckets_boundaries():
     assert group_losses(sums, Bucket(8, 2, 4)).tolist() == [[2, 4], [0, 0], [28, 32]]
 
 
-def test_plan_packs_every_spelling_once_under_its_querys_slot(pack):
+def test_a_second_losss_gradient_is_capped_on_the_shared_weights_alone():
+    from casmi.aligned.wtrain import add_capped, write_grads
+
+    shared, own, unused = (torch.nn.Parameter(torch.tensor(x)) for x in ([3.0, 4.0], [1.0], [7.0]))
+    params = [shared, own, unused]
+    for p in params:
+        p.grad = torch.full_like(p, 9.0)  # stale: a first loss overwrites it
+    write_grads(params, (shared * torch.tensor([3.0, 4.0])).sum())  # norm 5 on the shared weights
+    assert [p.grad.tolist() for p in params] == [[3.0, 4.0], [0.0], [0.0]]
+    second = (torch.tensor([0.0, 20.0]), torch.tensor([6.0]), torch.tensor([0.0]))  # norm 20 there: over half of 5
+    assert add_capped(params, second, [True, False, True], 0.5).tolist() == pytest.approx([5.0, 20.0, 0.125])
+    assert [p.grad.tolist() for p in params] == [[3.0, 6.5], [6.0], [0.0]]
+    write_grads(params, (shared * torch.tensor([3.0, 4.0])).sum())
+    small = (torch.tensor([1.0, 0.0]), torch.tensor([0.0]), torch.tensor([0.0]))  # under the cap: added whole
+    assert add_capped(params, small, [True, False, True], 0.5)[2] == 1 and shared.grad.tolist() == [4.0, 4.0]
+    write_grads(params, (shared * torch.tensor([3.0, 4.0])).sum())
+    assert add_capped(params, tuple(torch.zeros_like(g) for g in small), [True, False, True], 0.5)[2] == 1  # no gradient yet
+
+
+def test_plan_packs_every_spelling_once_under_its_hypothesis_slot(pack):
     from types import SimpleNamespace
 
     from casmi.aligned import score
@@ -557,22 +576,38 @@ def test_plan_packs_every_spelling_once_under_its_querys_slot(pack):
                             vocab=VOCAB.tokens)  # a candidate per spelling of the pack; the even ones canonical
     cand = np.array([0, 1, 2, 3, 0, 2, 1])
     bounds = np.array([0, 4, 6, 7])
-    queries = [(0, np.array([0, 1])), (2, np.array([4])), None]
+    spectra = [np.array([0, 1]), np.array([4]), None]
+    # Query 0's rows under two hypotheses, query 1's under one of them again (another slot: other spectra).
+    formula = np.asarray(pack.m_formula)[[0, 1, 0, 1, 0, 0, 2]]
+    deltas = np.asarray(pack.adduct_deltas)
     for random in (True, False):
-        plan = score.plan(pack, c, store, cand, bounds, queries, random)
+        plan = score.plan(pack, c, store, cand, bounds, spectra, formula, random)
         keep = np.ones(len(cand), bool) if random else store.canonical[cand]
         np.testing.assert_array_equal(plan.table_row, np.flatnonzero(keep))
         np.testing.assert_array_equal(plan.first, store.canonical[cand][keep])
         seen = []
         for b, buf, records in plan.batches:
             v = score.ScoreShape(score.BUCKETS[b], c).views(buf.numpy())
+            owners = {}
             for j, r in enumerate(records):
                 row = plan.table_row[r]
                 g = int(np.searchsorted(bounds, row, side="right") - 1)
                 want = pack.sp_tok[pack.sp_off[cand[row]]:pack.sp_off[cand[row] + 1]]
                 np.testing.assert_array_equal(v["tokens"][j, :len(want)], want)
                 assert (v["tokens"][j, len(want):] == VOCAB.pad).all()
-                np.testing.assert_array_equal(v["formula"][v["owner"][j]], pack.m_formula[queries[g][0]])
+                slot = int(v["owner"][j])
+                np.testing.assert_array_equal(v["formula"][slot], formula[row])
+                assert owners.setdefault(slot, (g, formula[row].tobytes())) == (g, formula[row].tobytes())
+                # The slot holds the query's spectra, annotated under the hypothesis.
+                k = len(spectra[g])
+                np.testing.assert_array_equal(v["s_adduct"][slot, :k], np.asarray(pack.s_adduct)[spectra[g]])
+                for s in range(k):
+                    mine = v["p_slot"][slot] == s
+                    alt, err, kind, fits = annotate(formula[row].astype(np.int64), v["p_mz"][slot][mine].astype(np.float64),
+                                                    deltas[v["s_adduct"][slot, s]])
+                    np.testing.assert_array_equal(v["p_n"][slot][mine], fits)
+                    np.testing.assert_array_equal(v["p_alt"][slot][mine], alt)
+            assert len(set(owners.values())) == len(owners)  # a hypothesis has one slot a batch
             seen += records.tolist()
         assert sorted(seen) == np.flatnonzero(plan.table_row < 6).tolist()  # the query without spectra stays unscored
 

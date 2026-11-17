@@ -7,12 +7,16 @@ synthesised spectra (under `--recipe '{"synth": STORE}'`, `casmi.aligned.synth`)
 formula alone, one decoder pass over all. The loss is the sum of the groups' mean next-token negative log
 likelihoods. Each bucket's step is one CUDA graph (bf16, compiled); the graphs share a pool.
 
-With `--recipe '{"lists": true}'` the model has the judge head (`WriterConfig.judge`) and every other step is a batch
-of candidate lists (`casmi.aligned.wdata.Lists`): the truth among prior structures of its formula and of other
-formulas of its mass, each read against the spectra annotated under its own formula. Its loss is the truth's
-negative log share of the softmax over its list's judge scores (times `list_weight`) plus the truth's next-token
-negative log likelihood per token, so one network writes and judges. `init` starts from another run's weights
-(the head is new). Such a run keeps `best.pt` at, and is culled on, the judge's `read/s1_slice_judge_rr_sel`.
+With `--recipe '{"lists": true}'` the model has the judge head (`WriterConfig.judge`) and a step is two batches, one
+update: the batch above and a batch of candidate lists (`casmi.aligned.wdata.Lists`): the truth among prior
+structures of its formula and of other formulas of its mass, each read against the spectra annotated under its own
+formula. The lists' loss is the truth's negative log share of the softmax over its list's judge scores (times
+`list_weight`). Its gradient is added to the writer's, on the weights the two share scaled down to at most
+`list_share` of the writer's gradient norm: the optimisers normalise their updates, so a loss given updates of its
+own moves the weights as far as the writer's whatever its gradient's size (run j0 alternated the two and lost the
+writer: ABLATIONS.md). So one network writes and judges, and judging cannot outvote writing. `init` starts from
+another run's weights (the head is new). Such a run keeps `best.pt` at, and is culled on, the judge's
+`read/s1_slice_judge_rr_sel`.
 
 The development read, every `eval_every` steps on the averaged weights: the S1 queries (`data/e2s/ksel`, disjoint from
 the evaluation queries; no training role holds their keys), each structure's likelihood with its spectra and with its
@@ -58,12 +62,12 @@ from casmi.aligned.writer import EVIDENCE, Reader, Writer, WriterConfig, list_lo
 from casmi.autocull import AutoCullHook, MetricSpec
 from casmi.checkpoint import Checkpointer, save_atomic
 from casmi.cuda_graph import GraphedStep, StaticBatch, compiled, prewarm, use_expandable_segments
-from casmi.training import EMA, Waited, lr_at, make_optimizers, set_lr_scale
+from casmi.training import EMA, Waited, grad_norm, lr_at, make_optimizers, set_lr_scale
 
 
 @dataclass
 class Recipe:
-    steps: int = 3_000  # with prewarm and reads, under the queue's 15 minutes a job; a longer run is resumed slices
+    steps: int = 3_000  # updates; with prewarm and reads, under the queue's 15 minutes a job; a longer run is resumed slices
     lr: float = 3e-4
     min_lr_frac: float = 0.1
     weight_decay: float = 0.01
@@ -76,8 +80,9 @@ class Recipe:
     log_every: int = 100
     workers: int = 6
     synth: str = ""  # a store of synthesised spectra of the prior rows: train on `SYNTH_BUCKETS`
-    lists: bool = False  # every other step a batch of candidate lists under the listwise loss
+    lists: bool = False  # each step also a batch of candidate lists under the listwise loss
     list_weight: float = 1.0
+    list_share: float = 0.5  # the most the lists' gradient norm may be of the writer's, on the weights they share
     init: str = ""  # a checkpoint (best.pt) whose weights the model starts from
     cull_warmup: int = 4  # development reads before patience starts
     cull_patience: int = 4
@@ -93,52 +98,84 @@ def group_losses(sums: torch.Tensor, bucket: Bucket) -> torch.Tensor:
     return torch.stack([sums[:q].sum(0), sums[q:e].sum(0), sums[e:].sum(0)])
 
 
+def write_grads(params: list[torch.nn.Parameter], loss: torch.Tensor) -> None:
+    """`loss`'s gradient into the parameters' standing `.grad` tensors (a parameter it does not reach: zeros). The
+    tensors are allocated before any graph is captured and only written in place, so a step of one graph can add to
+    what a step of another left there."""
+    for p, g in zip(params, torch.autograd.grad(loss, params, allow_unused=True, materialize_grads=True), strict=True):
+        p.grad.copy_(g)
+
+
+def add_capped(params: list[torch.nn.Parameter], grads: tuple[torch.Tensor, ...], shared: list[bool],
+               share: float) -> torch.Tensor:
+    """Add a second loss's gradient `grads` to the standing gradients of `params`, on the `shared` parameters (those
+    the standing gradient's loss trains) times min(1, share * |standing| / |grads|), norms over the shared ones:
+    there the second loss weighs at most `share` of the first, whatever its size. Returns (3,): the standing and the
+    added gradient's norms on the shared parameters, and the factor."""
+    standing = grad_norm([p for p, s in zip(params, shared, strict=True) if s])
+    added = torch.linalg.vector_norm(torch.stack(torch._foreach_norm([g for g, s in zip(grads, shared, strict=True) if s])))
+    scale = (share * standing / added.clamp(min=1e-20)).clamp(max=1.0)
+    for p, g, s in zip(params, grads, shared, strict=True):
+        p.grad.add_(g * scale if s else g)
+    return torch.stack([standing, added, scale])
+
+
 class TrainStep(GraphedStep):
-    def __init__(self, model: Writer, forward, opts, ema: EMA, shape: Shape, totals: torch.Tensor, pool):
+    """A batch of `Bucket`: the writer's loss and its gradient; with `apply` also the update (without: the
+    `ListStep` that follows adds its gradient and updates)."""
+
+    def __init__(self, model: Writer, forward, opts, ema: EMA, shape: Shape, totals: torch.Tensor, pool, apply: bool = True):
         super().__init__(StaticBatch(shape, totals.device), warmup=2, pool=pool)
-        self.model, self.forward, self.opts, self.ema, self.totals = model, forward, opts, ema, totals
-        self.bucket = shape.bucket
+        self.model, self.forward, self.opts, self.ema, self.totals, self.apply = model, forward, opts, ema, totals, apply
+        self.bucket, self.params = shape.bucket, list(model.parameters())
 
     def _body(self) -> None:
-        for opt in self.opts:
-            opt.zero_grad(set_to_none=True)
         v = self.batch.views
         with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
             logits = self.forward(v["tokens"][:, :-1], v["formula"], {k: v[k] for k in EVIDENCE})
         groups = group_losses(teacher_sums(logits, v["tokens"][:, 1:].long(), self.model.config.pad), self.bucket)
-        (groups[:, 0] / groups[:, 1].clamp(min=1)).sum().backward()  # a group the bucket has no rows of adds 0
-        for opt in self.opts:
-            opt.step()
-        self.ema.update()
+        # A group the bucket has no rows of adds 0.
+        write_grads(self.params, (groups[:, 0] / groups[:, 1].clamp(min=1)).sum())
+        if self.apply:
+            for opt in self.opts:
+                opt.step()
+            self.ema.update()
         self.totals.add_(groups.detach())
 
 
-LIST_TOTALS = ("loss", "lists", "top1", "nll", "tokens")
+LIST_TOTALS = ("loss", "lists", "top1", "steps", "writer_grad", "list_grad", "list_scale")
 
 
 class ListStep(GraphedStep):
-    """A step on a batch of candidate lists (`casmi.aligned.wdata.ListBucket`)."""
+    """A batch of candidate lists (`casmi.aligned.wdata.ListBucket`) after a `TrainStep` that left the writer's
+    gradient: the listwise loss's gradient is added, on the weights the writer trains scaled to at most `share` of
+    the writer's gradient norm, and the update is made."""
 
-    def __init__(self, model: Writer, forward, opts, ema: EMA, shape: Shape, totals: torch.Tensor, weight: float, pool):
+    apply = True
+
+    def __init__(self, model: Writer, forward, opts, ema: EMA, shape: Shape, totals: torch.Tensor, weight: float,
+                 share: float, pool):
         super().__init__(StaticBatch(shape, totals.device), warmup=2, pool=pool)
-        self.model, self.forward, self.opts, self.ema, self.totals, self.weight = model, forward, opts, ema, totals, weight
-        self.bucket = shape.bucket
+        self.model, self.forward, self.opts, self.ema, self.totals = model, forward, opts, ema, totals
+        self.weight, self.share, self.bucket = weight, share, shape.bucket
         self.lists = torch.tensor(float(shape.bucket.lists), device=totals.device)
+        self.one = torch.ones((), device=totals.device)
+        named = list(model.named_parameters())
+        self.params = [p for _, p in named]
+        self.shared = [not name.startswith("judge") for name, _ in named]
 
     def _body(self) -> None:
-        for opt in self.opts:
-            opt.zero_grad(set_to_none=True)
         v, b = self.batch.views, self.bucket
         with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-            sums, score = self.forward(v["tokens"], v["owner"], v["formula"], {k: v[k] for k in EVIDENCE})
+            _, score = self.forward(v["tokens"], v["owner"], v["formula"], {k: v[k] for k in EVIDENCE})
         real = (v["tokens"][:, 0] != self.model.config.pad).view(b.lists, b.cands)
         loss, top1 = list_loss(score.view(b.lists, b.cands), real)
-        truth = sums.view(b.lists, b.cands, 2)[:, 0].sum(0)
-        (self.weight * loss.mean() + truth[0] / truth[1]).backward()
+        grads = torch.autograd.grad(self.weight * loss.mean(), self.params, allow_unused=True, materialize_grads=True)
+        norms = add_capped(self.params, grads, self.shared, self.share)
         for opt in self.opts:
             opt.step()
         self.ema.update()
-        self.totals.add_(torch.stack([loss.sum(), self.lists, top1.sum().float(), truth[0], truth[1]]).detach())
+        self.totals.add_(torch.cat([torch.stack([loss.sum(), self.lists, top1.sum().float(), self.one]), norms]).detach())
 
 
 class ReadStep(GraphedStep):
@@ -198,6 +235,8 @@ def run(args: argparse.Namespace) -> None:
     torch.set_float32_matmul_precision("high")
     device = torch.device("cuda")
     model = Writer(config, vocab).to(device)
+    for p in model.parameters():  # standing gradients, written in place by the steps (`write_grads`)
+        p.grad = torch.zeros_like(p)
     opts = make_optimizers(model, model.hidden_matrices(), recipe)
     ema = EMA(list(model.parameters()), 1 - 1 / recipe.ema_steps)
     cull = AutoCullHook({"objective": MetricSpec("min", recipe.cull_min_delta)}, warmup_evaluations=recipe.cull_warmup,
@@ -238,12 +277,12 @@ def run(args: argparse.Namespace) -> None:
     forward = compiled(model, variants=len(shapes) + len(BUCKETS))
     handle = torch.cuda.graph_pool_handle()
     totals = torch.zeros(len(GROUPS), 2, device=device, dtype=torch.float64)
-    train = [TrainStep(model, forward, opts, ema, s, totals, lambda: handle) for s in shapes]
+    train = [TrainStep(model, forward, opts, ema, s, totals, lambda: handle, apply=not recipe.lists) for s in shapes]
     list_totals = torch.zeros(len(LIST_TOTALS), device=device, dtype=torch.float64)
     if recipe.lists:
         reader = compiled(Reader(model), variants=len(LIST_BUCKETS))
-        train += [ListStep(model, reader, opts, ema, Shape(b, config), list_totals, recipe.list_weight, lambda: handle)
-                  for b in LIST_BUCKETS]
+        train += [ListStep(model, reader, opts, ema, Shape(b, config), list_totals, recipe.list_weight, recipe.list_share,
+                           lambda: handle) for b in LIST_BUCKETS]
     reads = [ReadStep(model, forward, Shape(b, config), device, lambda: handle) for b in BUCKETS]
     ranking = S1Read(ListReader(model, device, lambda: handle), pack, config)
 
@@ -258,32 +297,26 @@ def run(args: argparse.Namespace) -> None:
                                                   pin_memory=True, multiprocessing_context="forkserver",
                                                   persistent_workers=True))
 
-    if recipe.lists:  # the two kinds alternate, a step each; a list batch is graph `len(shapes) + its bucket`
+    # A step's calls, each (graph, batch): the writer's batch and, under `lists`, a batch of lists (graph
+    # `len(shapes) + its bucket`) whose call makes the update.
+    if recipe.lists:
         halves = [load(Batches(args.pack, config, buckets, step, store), recipe.workers - recipe.workers // 2),
                   load(Lists(args.pack, config, LIST_BUCKETS, step, store), recipe.workers // 2)]
-
-        def alternate():
-            plain, lists = iter(halves[0]), iter(halves[1])
-            while True:
-                yield next(plain)
-                b, buf = next(lists)
-                yield len(shapes) + b, buf
-
-        stream = alternate()
+        stream = ([plain, (len(shapes) + b, buf)] for plain, (b, buf) in zip(*halves, strict=True))
     else:
         halves = [load(Batches(args.pack, config, buckets, step, store), recipe.workers)]
-        stream = iter(halves[0])
-    # Every graph warms before any captures (`cuda_graph.prewarm`): hold batches until each bucket has one.
-    held: list[tuple[int, torch.Tensor]] = []
-    while len({b for b, _ in held}) < len(train):
+        stream = ([plain] for plain in halves[0])
+    # Every graph warms before any captures (`cuda_graph.prewarm`): hold steps until each graph has a batch.
+    held: list[list[tuple[int, torch.Tensor]]] = []
+    while len({b for calls in held for b, _ in calls}) < len(train):
         held.append(next(stream))
-    first = {b: buf for b, buf in reversed(held)}
+    first = {b: buf for calls in reversed(held) for b, buf in calls}
     set_lr_scale(opts, lr_at(step, recipe.steps, recipe.warmup, recipe) / recipe.lr)
-    warm = prewarm([(train[b], first[b]) for b in sorted(first)])
-    step += sum(t.warmup for t in train)
+    warm = prewarm([(train[b], first[b]) for b in sorted(first)])  # the writer's graphs, then the lists'
+    step += sum(t.warmup for t in train if t.apply)
     warm += prewarm([(reads[b], buf) for b, buf in {b: buf for b, buf, _ in reversed(dev)}.items()])
     warm += prewarm(ranking.warm())
-    print(json.dumps({"prewarm_s": warm, "held_batches": len(held)}), flush=True)
+    print(json.dumps({"prewarm_s": warm, "held_steps": len(held)}), flush=True)
     totals.zero_()
     list_totals.zero_()
 
@@ -320,11 +353,12 @@ def run(args: argparse.Namespace) -> None:
         tmp.replace(out / "status.json")
 
     began, logged = time.perf_counter(), step
-    pending = iter([x for x in held if x[1] is not first[x[0]]])  # the warm-up calls were those batches' steps
+    # The warm-up calls were their batches' steps: a held step that lent a batch to one is not run again.
+    pending = iter([calls for calls in held if all(buf is not first[b] for b, buf in calls)])
     while step < recipe.steps and not culled and time.monotonic() < deadline:
-        b, buf = next(pending, None) or next(stream)
         set_lr_scale(opts, lr_at(step, recipe.steps, recipe.warmup, recipe) / recipe.lr)
-        train[b](buf)
+        for b, buf in next(pending, None) or next(stream):
+            train[b](buf)
         step += 1
         if step % recipe.log_every == 0:
             sums = totals.cpu().numpy()
@@ -348,9 +382,18 @@ def run(args: argparse.Namespace) -> None:
                                               "of other formulas within 5 ppm).")
                 writer.add_scalar("train/list_top1", x["top1"] / x["lists"], step,
                                   description="Share of training lists whose truth has the highest judge score.")
-                writer.add_scalar("train/nll_per_token_list_truths", x["nll"] / x["tokens"], step)
-                writer.add_scalar("train/judge_scale", float(model.judge_scale), step,
+                writer.add_scalar("train/judge_scale", model.judge_scale.item(), step,
                                   description="The judge score's weight on the log likelihood (starts at 1).")
+                shared = "on the weights the writer and the judge share, mean over the interval's steps"
+                writer.add_scalar("train/grad_norm_writer", x["writer_grad"] / x["steps"], step,
+                                  description=f"Norm of the writer's loss's gradient {shared}.")
+                writer.add_scalar("train/grad_norm_lists", x["list_grad"] / x["steps"], step,
+                                  description=f"Norm of the listwise loss's gradient {shared}, before it is scaled.")
+                writer.add_scalar("train/list_grad_scale", x["list_scale"] / x["steps"], step,
+                                  description=f"The factor on the listwise loss's gradient {shared}: 1 unless its norm is "
+                                              f"over {recipe.list_share:g} of the writer's.")
+                per_token |= {"grad_writer": x["writer_grad"] / x["steps"], "grad_lists": x["list_grad"] / x["steps"],
+                              "list_scale": x["list_scale"] / x["steps"]}
             writer.add_scalar("speed/steps_per_s", rate, step)
             writer.add_scalar("speed/loader_wait_share", sum(h.take() for h in halves) / seconds, step)
             writer.add_scalar("train/lr_scale", lr_at(step, recipe.steps, recipe.warmup, recipe) / recipe.lr, step)

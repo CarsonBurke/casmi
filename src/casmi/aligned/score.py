@@ -3,6 +3,8 @@
     python -m casmi.aligned.score cands --lists w1|s1                     # CPU, once each: the candidates' spellings
     python -m casmi.aligned.score dev --run runs/aligned/NAME              # GPU: the development read of best.pt
     python -m casmi.aligned.score run --run runs/aligned/NAME [--out DIR]  # GPU (through mlq): W1's shortlist
+    python -m casmi.aligned.score cands --lists w1_all                     # CPU, once: W1's whole shortlist
+    python -m casmi.aligned.score system --run runs/aligned/NAME           # GPU: the judge as W1's stage 2
     python -m casmi.omni.evaluate report --out DIR --name writer --name writer_pmi ...   # CPU: more readings
 
 Two lists. `s1`: the development queries' lists omni's `val/sel` reads (`data/e2s/ksel/lists.parquet`), their rows
@@ -54,17 +56,17 @@ from torch import nn
 from casmi import usage
 from casmi.aligned.pack import MAX_LEN, WriterPack, _init_spell, _spell
 from casmi.aligned.pack import OUT as PACK
-from casmi.aligned.wdata import Bucket, _evidence, _targets, bucket_of, fill_query
+from casmi.aligned.wdata import Bucket, _acquired, annotate, bucket_of, copy_peaks
 from casmi.aligned.writer import ABSENT, EVIDENCE, Writer, WriterConfig, teacher_sums
 from casmi.batchbuf import layout, views
 from casmi.cuda_graph import GraphedStep, StaticBatch, compiled, use_expandable_segments
 from casmi.denovo.tokens import Vocab
 
-CANDS = {"w1": PACK.parent / "cands_w1", "s1": PACK.parent / "cands_s1"}
+CANDS = {"w1": PACK.parent / "cands_w1", "s1": PACK.parent / "cands_s1", "w1_all": PACK.parent / "cands_w1_all"}
 KSEL = PACK.parents[1] / "e2s/ksel"
 TABLE = PACK.parents[1] / "e2s/omni/w1/table.parquet"
-RANDOM = 2  # random spellings per candidate beside the canonical one
-SLOTS = 8  # queries a batch can hold
+RANDOM = {"w1": 2, "s1": 2, "w1_all": 0}  # random spellings per candidate beside the canonical one
+SLOTS = 64  # hypotheses (a query's spectra under one formula) a batch can hold
 SCORES = ("writer", "writer_canon", "writer_prior", "writer_pmi", "judge")
 
 
@@ -104,14 +106,14 @@ class ScoreShape:
 
 
 class Scorer(nn.Module):
-    """Per spelling (N, L) of a structure of query `owner`: its summed next-token negative log likelihood with the
-    query's spectra and with its formula alone, its token count, and its judge score (`Writer.judge_score`; a
-    writer without the head: its log likelihood with spectra), (N, 4) fp32. The queries (`SLOTS` rows of formula
-    and evidence) are encoded once."""
+    """Per spelling (N, L) of a structure of hypothesis `owner`: its summed next-token negative log likelihood with the
+    hypothesis's evidence and with its formula alone, its token count, and its judge score (`Writer.judge_score`;
+    a writer without the head: its log likelihood with spectra), (N, 4) fp32. The hypotheses (`SLOTS` rows of
+    formula and evidence: a query's spectra annotated under one formula) are encoded once."""
 
-    def __init__(self, model: Writer):
+    def __init__(self, model: Writer, prior: bool = True):
         super().__init__()
-        self.model = model
+        self.model, self.prior = model, prior
 
     def forward(self, tokens: torch.Tensor, owner: torch.Tensor, formula: torch.Tensor,
                 evidence: dict[str, torch.Tensor]) -> torch.Tensor:
@@ -120,10 +122,13 @@ class Scorer(nn.Module):
         inputs, targets = tokens[:, :-1], tokens[:, 1:]
         memory, mask = m.encode(formula, **evidence)
         with_spectra, judge = m.read(tokens, owner, formula, memory, mask)
-        alone, alone_mask = m.encode_formula(formula)
-        remaining = m.heavy(formula)[owner][:, None] - m.token_atoms[inputs].cumsum(1)
-        formula_only = teacher_sums(m.decode(inputs, remaining, alone[owner], alone_mask[owner]), targets, m.config.pad)
-        return torch.stack([with_spectra[:, 0], formula_only[:, 0], with_spectra[:, 1],
+        if self.prior:
+            alone, alone_mask = m.encode_formula(formula)
+            remaining = m.heavy(formula)[owner][:, None] - m.token_atoms[inputs].cumsum(1)
+            formula_only = teacher_sums(m.decode(inputs, remaining, alone[owner], alone_mask[owner]), targets, m.config.pad)[:, 0]
+        else:  # the formula-only pass left out: its column is not a number
+            formula_only = torch.full_like(with_spectra[:, 0], torch.nan)
+        return torch.stack([with_spectra[:, 0], formula_only, with_spectra[:, 1],
                             -with_spectra[:, 0] if judge is None else judge], 1)
 
 
@@ -150,7 +155,8 @@ def fill_tokens(tokens, owner, start, slot, sp_tok, sp_off, spellings):
 
 class Candidates:
     """A list's candidates and their spellings (`cands`): `ik14` in row order, a candidate's spellings
-    `sp[c]..sp[c + 1]` (each `tok[off[s]:off[s + 1]]`), the canonical one first where `canonical[c]`."""
+    `sp[c]..sp[c + 1]` (each `tok[off[s]:off[s + 1]]`), the canonical one first where `canonical[c]`; `formula`
+    their element counts where the list's rows are of several formulas (`w1_all`)."""
 
     def __init__(self, path: Path):
         t = pl.read_parquet(path / "cands.parquet")
@@ -158,6 +164,7 @@ class Candidates:
         self.tok = np.load(path / "sp_tok.npy", mmap_mode="r")
         self.off, self.sp = np.load(path / "sp_off.npy"), np.load(path / "c_sp.npy")
         self.vocab = tuple(json.loads((path / "vocab.json").read_text())["tokens"])
+        self.formula = np.load(path / "c_formula.npy") if (path / "c_formula.npy").exists() else None
 
     def rows(self, ik14: pl.Series) -> np.ndarray:
         """Each key's candidate row."""
@@ -203,14 +210,18 @@ def cands(lists: str, workers: int) -> None:
             from casmi.omni.evaluate import table
 
             rows = table()
+        elif lists == "w1_all":
+            from casmi.e2s.evaluate import W1_SHORT
+
+            rows = pl.read_parquet(W1_SHORT)
         else:
             rows = s1_table()
             rows.select("qid", "ik14", "is_true").write_parquet(out / "table.parquet")
-        t = rows.select("ik14", "smiles").unique("ik14", keep="first", maintain_order=True)
+        t = rows.unique("ik14", keep="first", maintain_order=True)
         tokens = vocab().tokens
         spelled: dict[int, tuple[list[np.ndarray], bool]] = {}
         pool_usage = usage.Workers()
-        tasks = [(i, smiles, RANDOM) for i, smiles in enumerate(t["smiles"].to_list())]
+        tasks = [(i, smiles, RANDOM[lists]) for i, smiles in enumerate(t["smiles"].to_list())]
         with mp.get_context("forkserver").Pool(workers, _init_spell, (tokens,)) as pool:
             for i, ids, canonical, used in pool.imap_unordered(_spell, tasks, chunksize=512):
                 spelled[i] = (ids, canonical)
@@ -221,11 +232,15 @@ def cands(lists: str, workers: int) -> None:
         np.save(out / "sp_off.npy", np.concatenate([[0], np.cumsum([len(x) for x in flat])]).astype(np.int64))
         np.save(out / "c_sp.npy", np.concatenate([[0], np.cumsum(counts)]).astype(np.int64))
         (out / "vocab.json").write_text(json.dumps({"tokens": tokens}) + "\n")
+        if lists == "w1_all":
+            from casmi.inverse.annotate import formula_counts
+
+            np.save(out / "c_formula.npy", formula_counts(t["formula"].to_list()))
         t.select("ik14", spellings=pl.Series(counts.astype(np.int32)),
                  canonical=pl.Series([spelled[i][1] for i in range(len(t))])).write_parquet(out / "cands.parquet")
         report = {"lists": lists, "lists_sha256": _digest(KSEL / "lists.parquet") if lists == "s1" else None, "rows": len(rows), "queries": rows["qid"].n_unique(), "candidates": len(t),
                   "spelled": int((counts > 0).sum()), "spellings": int(counts.sum()),
-                  "canonical": int(sum(spelled[i][1] for i in range(len(t)))), "random": RANDOM, "workers": workers,
+                  "canonical": int(sum(spelled[i][1] for i in range(len(t)))), "random": RANDOM[lists], "workers": workers,
                   "seconds": time.monotonic() - start, "main": usage.process(), "pool": pool_usage.report()}
     report["scope"] = scope.report()
     (out / "build.json").write_text(json.dumps(report, indent=1) + "\n")
@@ -259,10 +274,11 @@ class Plan:
 
 
 def plan(pack: WriterPack, config: WriterConfig, store: Candidates, cand: np.ndarray, bounds: np.ndarray,
-         queries: list[tuple[int, np.ndarray] | None], random: bool) -> Plan:
-    """Rows bounds[g]:bounds[g + 1] are query g's, each row candidate `cand[row]` of `store`; queries[g] its pack
-    molecule and spectrum rows (None or no spectrum: its rows stay unscored). Without `random` only canonical
-    spellings are read (`writer` is then `writer_canon`). The batches are packed as they are drawn."""
+         spectra: list[np.ndarray | None], formula: np.ndarray, random: bool) -> Plan:
+    """Rows bounds[g]:bounds[g + 1] are query g's, each row candidate `cand[row]` of `store` read under the
+    hypothesis `formula[row]` (element counts); spectra[g] the query's pack spectrum rows (None or empty: its rows
+    stay unscored). Without `random` only canonical spellings are read (`writer` is then `writer_canon`). The
+    batches are packed as they are drawn."""
     assert store.vocab == pack.vocab.tokens, "the candidates and the pack disagree on the vocabulary"
     counts = store.sp[cand + 1] - store.sp[cand] if random else store.canonical[cand].astype(np.int64)
     ends = np.cumsum(counts)
@@ -270,14 +286,21 @@ def plan(pack: WriterPack, config: WriterConfig, store: Candidates, cand: np.nda
     spellings = start + np.arange(ends[-1]) - np.repeat(ends - counts, counts)
     first = (spellings == start) & np.repeat(store.canonical[cand], counts)
     edges = np.concatenate([[0], ends])[bounds]
-    return Plan(len(cand), np.repeat(np.arange(len(cand)), counts), first, _pack(pack, config, store, spellings, edges, queries))
+    hypothesis = np.unique(formula, axis=0, return_inverse=True)
+    return Plan(len(cand), np.repeat(np.arange(len(cand)), counts), first,
+                _pack(pack, config, store, spellings, edges, spectra, hypothesis[0], np.repeat(hypothesis[1].ravel(), counts)))
 
-def _pack(pack: WriterPack, config: WriterConfig, store: Candidates, spellings: np.ndarray, edges: np.ndarray, queries: list) -> Iterator:
+
+def _pack(pack: WriterPack, config: WriterConfig, store: Candidates, spellings: np.ndarray, edges: np.ndarray,
+          spectra: list, formulas: np.ndarray, hypothesis: np.ndarray) -> Iterator:
+    """A slot is a query's spectra annotated under one formula (`formulas[hypothesis[record]]`), online, as the
+    training lists' hypotheses are (`casmi.aligned.wdata.Lists`): no hypothesis is told by its annotation."""
     shapes, pad = [ScoreShape(b, config) for b in BUCKETS], pack.vocab.pad
-    evidence = _evidence(pack)
+    acquired = (pack.peak_off, pack.p_mz, pack.p_w, pack.s_adduct, pack.s_ce, pack.s_pmz)
+    deltas = np.asarray(pack.adduct_deltas)
     bucket = bucket_of(np.diff(store.off)[spellings], BUCKETS)
     open_ = [s.empty(pad) for s in shapes]
-    slots: list[dict[int, int]] = [{} for _ in shapes]
+    slots: list[dict[tuple[int, int], int]] = [{} for _ in shapes]
     held: list[list[np.ndarray]] = [[] for _ in shapes]  # the records of each open batch's rows, in order
     filled = [0] * len(shapes)
 
@@ -286,25 +309,30 @@ def _pack(pack: WriterPack, config: WriterConfig, store: Candidates, spellings: 
         open_[b], slots[b], held[b], filled[b] = shapes[b].empty(pad), {}, [], 0
         return out
 
-    for g, query in enumerate(queries):
-        if query is None or len(query[1]) == 0:
+    for g, rows in enumerate(spectra):
+        if rows is None or len(rows) == 0:
             continue
-        mol, spectra = query
-        spectra = np.asarray(spectra, np.int64)[: config.spectra]
+        rows = np.asarray(rows, np.int64)[: config.spectra]
         at = np.arange(edges[g], edges[g + 1])
-        for b in range(len(BUCKETS)):
-            where = at[bucket[at] == b]
+        order = np.lexsort((hypothesis[at], bucket[at]))  # a bucket's records hypothesis by hypothesis
+        at = at[order]
+        cuts = np.flatnonzero(np.r_[True, (bucket[at][1:] != bucket[at][:-1]) | (hypothesis[at][1:] != hypothesis[at][:-1]), True])
+        for a, z in zip(cuts[:-1], cuts[1:], strict=True):
+            where, b, f = at[a:z], int(bucket[at[a]]), int(hypothesis[at[a]])
+            if b == len(BUCKETS):
+                continue
             while len(where):
-                if g not in slots[b]:
+                if (g, f) not in slots[b]:
                     if len(slots[b]) == SLOTS:
                         yield close(b)
-                    slot = slots[b][g] = len(slots[b])
+                    slot = slots[b][g, f] = len(slots[b])
                     v = open_[b][1]
-                    v["formula"][slot] = pack.m_formula[mol]
-                    fill_query(slot, spectra, config.peaks // len(spectra), *evidence, *_targets(v))
+                    v["formula"][slot] = formulas[f]
+                    copy_peaks(slot, rows, config.peaks // len(rows), *acquired, *_acquired(v))
+                    annotate(v, slot, formulas[f], deltas)
                 v = open_[b][1]
                 take = min(len(where), BUCKETS[b].rows - filled[b])
-                fill_tokens(v["tokens"], v["owner"], filled[b], slots[b][g], store.tok, store.off, spellings[where[:take]])
+                fill_tokens(v["tokens"], v["owner"], filled[b], slots[b][g, f], store.tok, store.off, spellings[where[:take]])
                 held[b].append(where[:take])
                 filled[b] += take
                 where = where[take:]
@@ -317,10 +345,11 @@ def _pack(pack: WriterPack, config: WriterConfig, store: Candidates, spellings: 
 
 class ListReader:
     """The writer's scores of lists' rows: one compiled `Scorer` and a CUDA graph per length bucket (into `pool()`),
-    reused across reads (a trainer reads under its averaged weights: the graphs hold the parameters by reference)."""
+    reused across reads (a trainer reads under its averaged weights: the graphs hold the parameters by reference).
+    Without `prior` the formula-only pass is left out (`writer_prior` and `writer_pmi` are then unscored)."""
 
-    def __init__(self, model: Writer, device: torch.device, pool=lambda: None):
-        forward = compiled(Scorer(model), variants=len(BUCKETS))
+    def __init__(self, model: Writer, device: torch.device, pool=lambda: None, prior: bool = True):
+        forward = compiled(Scorer(model, prior), variants=len(BUCKETS))
         self.steps = [ScoreStep(forward, ScoreShape(b, model.config), device, pool) for b in BUCKETS]
         self.judge = model.config.judge
         self.gpu_s, self.batches = 0.0, 0
@@ -381,7 +410,8 @@ class S1Read:
         heads = [s1[int(q)] for q in qid[bounds[:-1]]]
         self.q, self.is_true = np.repeat(np.arange(len(heads)), np.diff(bounds)), t["is_true"].to_numpy()
         self.e180 = np.array([h[2] for h in heads])
-        self.plan = plan(pack, config, store, store.rows(t["ik14"]), bounds, [h[:2] for h in heads], random=False)
+        formula = np.asarray(pack.m_formula)[[h[0] for h in heads]][self.q]  # every row is of its truth's formula
+        self.plan = plan(pack, config, store, store.rows(t["ik14"]), bounds, [h[1] for h in heads], formula, random=False)
         self.plan.batches = list(self.plan.batches)
 
     def warm(self) -> list[tuple[ScoreStep, torch.Tensor]]:
@@ -488,9 +518,13 @@ def run(args: argparse.Namespace) -> None:
     by_mol = {int(m): (int(mol), np.asarray(rows, np.int64)) for m, mol, rows in
               pack.queries.filter(set="eval").select("mol_id", "mol", "spectra").iter_rows()}
     queries = [by_mol.get(int(mol_id[int(q)])) for q in qid[bounds[:-1]]]
+    formula = np.zeros((len(t), pack.m_formula.shape[1]), np.int16)  # every row is of its query's truth's formula
+    for g, query in enumerate(queries):
+        if query is not None:
+            formula[bounds[g]:bounds[g + 1]] = pack.m_formula[query[0]]
     reader = ListReader(model, device)  # a pool each: first batches come in any order
     with usage.Scope() as scope, torch.inference_mode():
-        scores = reader.read(plan(pack, model.config, store, cand, bounds, queries, random=True),
+        scores = reader.read(plan(pack, model.config, store, cand, bounds, [q and q[1] for q in queries], formula, random=True),
                              log=lambda m: print(f"{m}, {time.monotonic() - start:.0f}s", flush=True))
     for name, x in scores.items():
         t.with_columns(score=pl.Series(x).fill_nan(None)).write_parquet(out / "scores" / f"{name}.parquet")
@@ -507,9 +541,64 @@ def run(args: argparse.Namespace) -> None:
     board(out, result, state["step"], args.run / "tb")
 
 
+def system(args: argparse.Namespace) -> None:
+    """W1 with the judge as its stage 2: every row of W1's evaluation shortlist (about 500 a query, of every formula
+    stage 1 kept) scored by the judge under its own formula's reading of the query's spectra, and W1's headline
+    recomputed with that order (`casmi.e2s.evaluate.replacement`), into OUT and the run's TensorBoard (`w1_system/`).
+    The truth's formula is no input. A writer without the head ranks by its likelihood, which is not comparable
+    between formulas."""
+    from casmi.e2s import evaluate as e2s_eval
+    from casmi.queries import read_queries
+    from casmi.tb import SummaryWriter
+
+    start = time.monotonic()
+    out: Path = args.out or args.run / "w1_all"
+    (out / "scores").mkdir(parents=True, exist_ok=True)
+    model, state, device = _cuda(args.run)
+    pack, store = WriterPack(args.pack), Candidates(CANDS["w1_all"])
+    t = pl.read_parquet(e2s_eval.W1_SHORT, columns=["qid", "ik14"]).sort("qid", maintain_order=True)
+    cand = store.rows(t["ik14"])
+    qid = t["qid"].to_numpy()
+    bounds = np.flatnonzero(np.r_[True, qid[1:] != qid[:-1], True])
+    mol_id = dict(read_queries(e2s_eval.SPLIT_QUERIES).select("qid", "mol_id").iter_rows())
+    by_mol = {int(m): np.asarray(rows, np.int64) for m, rows in pack.queries.filter(set="eval").select("mol_id", "spectra").iter_rows()}
+    spectra = [by_mol.get(int(mol_id[int(q)])) for q in qid[bounds[:-1]]]
+    reader = ListReader(model, device, prior=False)
+    with usage.Scope() as scope, torch.inference_mode():
+        judge = reader.read(plan(pack, model.config, store, cand, bounds, spectra, store.formula[cand], random=False),
+                            log=lambda m: print(f"{m}, {time.monotonic() - start:.0f}s", flush=True))["judge"]
+    score = pl.Series(judge).fill_nan(None)
+    scores = t.with_columns(score=score, score_non_np=score)
+    scores.write_parquet(out / "scores" / "judge.parquet")
+    result = e2s_eval.replacement(scores)
+    record = {"run": str(args.run.resolve()), "step": state["step"], "judge_head": reader.judge, "rows": len(t),
+              "queries": len(spectra), "queries_unscored": sum(q is None or len(q) == 0 for q in spectra),
+              "scored_rows": int(np.isfinite(judge).sum()), "batches": reader.batches, "gpu_s": reader.gpu_s,
+              "seconds": time.monotonic() - start, "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30,
+              "main": usage.process(), "scope": scope.report()}
+    (out / "report_system.json").write_text(json.dumps(result | {"read": record}, indent=1) + "\n")
+    print(json.dumps(record, indent=1))
+    print(json.dumps(result["headline"], indent=1))
+    with pl.Config(tbl_rows=20, tbl_cols=12):
+        print(pl.DataFrame(result["cells"]["rows"]))
+    writer = SummaryWriter(args.run / "tb")
+    what = ("W1 with the judge as its stage 2: every row of W1's evaluation shortlist (every formula) reordered by the "
+            "judge's score, the truth's formula no input (casmi.aligned.score system). `W1` is W1 as served.")
+    for definition, by in result["headline"].items():
+        for name, x in by.items():
+            writer.add_scalar(f"w1_system/{definition}_{'judge' if name == 'new' else name}".replace(" ", "_"), x, state["step"],
+                              description=what)
+    for row in result["cells"]["rows"]:
+        for column, name in (("mrr_w", "judge"), ("mrr_w_W1", "W1")):
+            if row[column] is not None:
+                writer.add_scalar(f"w1_system_cells/mrr_w_{row['pool']}_{row['cls']}_{name}", row[column], state["step"],
+                                  description=what + " Weighted MRR@25 of the cell.")
+    writer.close()
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("cands", "dev", "run"))
+    ap.add_argument("stage", choices=("cands", "dev", "run", "system"))
     ap.add_argument("--lists", choices=tuple(CANDS), default="w1", help="cands: which lists' candidates")
     ap.add_argument("--run", type=Path, help="run: the writer's run directory (its best.pt)")
     ap.add_argument("--out", type=Path, help="run: where scores/ go (default RUN/w1)")
@@ -519,7 +608,7 @@ def main() -> None:
     if args.stage == "cands":
         cands(args.lists, min(args.workers, 8))
     else:
-        {"dev": dev, "run": run}[args.stage](args)
+        {"dev": dev, "run": run, "system": system}[args.stage](args)
 
 
 if __name__ == "__main__":
