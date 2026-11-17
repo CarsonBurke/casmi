@@ -308,6 +308,8 @@ def _pack(pack: WriterPack, config: WriterConfig, store: Candidates, spellings: 
             continue
         rows = np.asarray(rows, np.int64)[: config.spectra]
         at = np.arange(edges[g], edges[g + 1])
+        if not len(at):  # a query none of whose candidates has a spelling to read
+            continue
         order = np.lexsort((hypothesis[at], bucket[at]))  # a bucket's records hypothesis by hypothesis
         at = at[order]
         cuts = np.flatnonzero(np.r_[True, (bucket[at][1:] != bucket[at][:-1]) | (hypothesis[at][1:] != hypothesis[at][:-1]), True])
