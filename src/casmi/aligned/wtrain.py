@@ -10,7 +10,7 @@ likelihoods. Each bucket's step is one CUDA graph (bf16, compiled); the graphs s
 With `--recipe '{"lists": true}'` the memory can hold a board of guesses (`WriterConfig.board`) and a step is two
 batches, one update: the batch above and a batch of candidate lists (`casmi.aligned.wdata.Lists`), each a turn of
 the guessing game (`casmi.aligned.writer.Guess`): the truth's negative log likelihood given the spectra and a board
-of the network's own best guesses among the list, the first few ruled out. That term is a likelihood of the same
+of the network's own best guesses among the list, its misses before a turn the game reaches ruled out. That term is a likelihood of the same
 kind as the writer's (with an empty board it is the writer's), added at `list_weight`. `init` starts from another
 run's weights (the board's embeddings are new) and reads them before the first step. Such a run keeps `best.pt` at,
 and is culled on, `read/s1_slice_seq_rr_sel`: the reciprocal rank of the list the network emits by playing the game
@@ -130,7 +130,8 @@ class TrainStep(GraphedStep):
         self.totals.add_(groups.detach())
 
 
-BOARD_TOTALS = ("nll", "tokens", "lists", "base_nll", "top1", "held", "gain_held", "gain_absent", "synth", "synth_top1")
+BOARD_TOTALS = ("nll", "tokens", "lists", "base_nll", "top1", "held", "gain_held", "gain_absent", "synth", "synth_top1",
+                "later", "gain_later")
 
 
 class BoardStep(GraphedStep):
@@ -150,7 +151,7 @@ class BoardStep(GraphedStep):
     def _body(self) -> None:
         v = self.batch.views
         with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
-            sums, base, above = self.forward(v["tokens"], v["formula"], {k: v[k] for k in EVIDENCE}, v["ruled"], v["order"])
+            sums, base, above, ruled = self.forward(v["tokens"], v["formula"], {k: v[k] for k in EVIDENCE}, v["turn"], v["order"])
         grads = torch.autograd.grad(self.weight * sums[:, 0].sum() / sums[:, 1].sum(), self.params, allow_unused=True,
                                     materialize_grads=True)
         for p, g in zip(self.params, grads, strict=True):
@@ -161,9 +162,9 @@ class BoardStep(GraphedStep):
         for p in self.params:
             p.grad.zero_()
         sums, gain = sums.detach().double(), (base - sums[:, 0]).detach().double()
-        top1, held, synth = above == 0, above < self.model.config.board, v["source"] == 1
+        top1, held, synth, later = above == 0, above < self.model.config.board, v["source"] == 1, ruled > 0
         self.totals.add_(torch.stack([sums[:, 0].sum(), sums[:, 1].sum(), self.lists, base.double().sum(), *(
-            x.double().sum() for x in (top1, held, gain * held, gain * ~held, synth, top1 & synth))]))
+            x.double().sum() for x in (top1, held, gain * held, gain * ~held, synth, top1 & synth, later, gain * later))]))
 
 
 class ReadStep(GraphedStep):
@@ -226,7 +227,6 @@ def run(args: argparse.Namespace) -> None:
     for p in model.parameters():  # standing gradients, written in place by the steps (`write_grads`)
         p.grad = torch.zeros_like(p)
     opts = make_optimizers(model, model.hidden_matrices(), recipe)
-    ema = EMA(list(model.parameters()), 1 - 1 / recipe.ema_steps)
     cull = AutoCullHook({"objective": MetricSpec("min", recipe.cull_min_delta)}, warmup_evaluations=recipe.cull_warmup,
                         patience_evaluations=recipe.cull_patience)
     step, best, culled = 0, math.inf, False
@@ -238,6 +238,7 @@ def run(args: argparse.Namespace) -> None:
             raise ValueError("the initial checkpoint is of another configuration")
         loaded = model.load_state_dict(start["model"], strict=False)
         assert not loaded.unexpected_keys and all(k.startswith("board") for k in loaded.missing_keys), loaded
+    ema = EMA(list(model.parameters()), 1 - 1 / recipe.ema_steps)
     if last.exists():
         state = torch.load(last, map_location=device, weights_only=False)
         if config_of(state["config"]) != config or Recipe(**state["recipe"]) != recipe:
@@ -368,7 +369,7 @@ def run(args: argparse.Namespace) -> None:
                 if not np.isfinite(x["nll"]):
                     raise FloatingPointError(f"non-finite board loss by step {step}")
                 turn = ("a training turn of the guessing game (casmi.aligned.writer.Guess): the truth read given the "
-                        "spectra and a board of the network's own best 8 of the list's candidates, the first few ruled out")
+                        "spectra and a board of the network's own best 8 of the list's candidates, its misses before a turn the game reaches ruled out")
                 absent = x["lists"] - x["held"]
                 board = {"board_nll_token": (x["nll"] / x["tokens"], f"Negative log likelihood per token of the truth in {turn}."),
                          "board_nll": (x["nll"] / x["lists"], f"Negative log likelihood (nats per structure) of the truth in {turn}."),
@@ -378,6 +379,11 @@ def run(args: argparse.Namespace) -> None:
                                        "ranks first among its candidates (rivals: prior structures of its formula)."),
                          "board_holds_truth": (x["held"] / x["lists"], "Share of training lists whose truth is among the "
                                                "empty-board reading's best 8 candidates, so on the board.")}
+                board["board_later_turns"] = (x["later"] / x["lists"], "Share of training turns with a guess ruled out: the "
+                                              "truth was not the empty-board reading's first and the turn drawn was not the first.")
+                if x["later"]:
+                    board["board_gain_later"] = (x["gain_later"] / x["later"], "Nats per structure the board takes off the "
+                                                 "truth's negative log likelihood, over the turns with a guess ruled out.")
                 if x["held"]:
                     board["board_gain_held"] = (x["gain_held"] / x["held"], "Nats per structure the board takes off the truth's "
                                                 "negative log likelihood, over the lists whose truth is on the board.")

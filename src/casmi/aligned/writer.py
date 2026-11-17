@@ -20,9 +20,9 @@ guesses so far, each open or ruled out (`Writer.encode`'s `board`, `ruled`). The
 p(structure | spectra, formula, board), and the ranked list it answers a query with is a game it plays against the
 metric: the next guess is its likeliest structure given the board, a guess that was made is ruled out, and so on to
 25 (`Guess`, `casmi.aligned.score.BoardRead`). Training asks for the truth given boards of the network's own best
-guesses among rivals, the count ruled out drawn in proportion to the reciprocal rank a hit there earns
-(`casmi.aligned.wdata.Lists`), so the list's metric is the objective and nothing but a likelihood ever scores a
-structure. With an empty board the network is the writer.
+guesses among rivals (`casmi.aligned.wdata.Lists`), at a turn its own game reaches, drawn in proportion to the
+reciprocal rank a hit there earns: the states the metric pays for, weighted as it pays, and nothing but a
+likelihood ever scores a structure. With an empty board the network is the writer.
 
 Exact-mass arithmetic is the annotator's; nothing here learns it. Masses enter as Fourier features computed in fp32.
 """
@@ -255,24 +255,28 @@ class Writer(nn.Module):
 class Guess(nn.Module):
     """A turn of the guessing game per candidate list, as training plays it. tokens (lists, cands, L): each list's
     truth first, then rivals of its formula (an all-padding row: none); formula and evidence: the lists' memory rows;
-    `ruled` (lists,): how many guesses were made before this turn; `order` (lists, `config.board`): a permutation,
-    the board slot each guess is shown in.
+    `turn` (lists,) in [0, 1): the draw that picks the turn; `order` (lists, `config.board`): a permutation, the
+    board slot each guess is shown in.
 
     The network first reads every candidate with an empty board (no gradient). Its best `config.board` of them are
-    the board, the truth among them wherever it ranks it there; the best `ruled` of the board's rivals are ruled out,
-    which is the state of a game whose first `ruled` guesses were the network's own and missed. Then, with gradient,
-    it reads the truth given that board. The slots are shuffled because the order would otherwise tell the network's
-    own first choice, which is the truth on nine in ten of the molecules it is fitted on and far fewer of any other.
+    the board, the truth among them wherever it ranks it there. A game whose guesses are the network's own reaches
+    turn j (j guesses made, all misses) only if at least j of the board's rivals rank above the truth, and a hit on
+    that turn earns 1 / (j + 1): the turn is drawn in proportion to that among the turns the game reaches
+    (`turn_cdf`), and the board's best j rivals are ruled out. Then, with gradient, the network reads the truth
+    given that board. The slots are shuffled because the order would otherwise tell the network's own first choice,
+    which is the truth on nine in ten of the molecules it is fitted on and far fewer of any other.
 
     Returns per list: the truth's `teacher_sums` given the board (lists, 2), its negative log likelihood under the
-    empty board (lists,), and how many rivals the empty-board reading put above it (lists,)."""
+    empty board (lists,), how many rivals the empty-board reading put above it (lists,), and the turn (lists,)."""
 
     def __init__(self, model: Writer):
         super().__init__()
         self.model = model
+        # turn_cdf[j]: the unnormalised share of turns 0..j, turn j's being 1 / (j + 1).
+        self.register_buffer("turn_cdf", (1.0 / torch.arange(1, model.config.board + 2)).cumsum(0), persistent=False)
 
-    def forward(self, tokens: torch.Tensor, formula: torch.Tensor, evidence: dict[str, torch.Tensor], ruled: torch.Tensor,
-                order: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def forward(self, tokens: torch.Tensor, formula: torch.Tensor, evidence: dict[str, torch.Tensor], turn: torch.Tensor,
+                order: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         m = self.model
         lists, cands, length = tokens.shape
         tokens = tokens.long()
@@ -282,14 +286,19 @@ class Guess(nn.Module):
             memory, mask = m.encode(formula, **evidence)
             base = m.read(tokens.flatten(0, 1), own.repeat_interleave(cands), formula, memory, mask)[:, 0].view(lists, cands)
         score = (-base).masked_fill(~real, -torch.inf)
+        above = (score[:, 1:] > score[:, :1]).sum(1)
         top = score.argsort(dim=1, descending=True, stable=True)[:, :m.config.board]
         held = real.gather(1, top)
         rival = held & (top != 0)
-        out = rival & (rival.long().cumsum(1) <= ruled.long()[:, None])
+        reached = torch.minimum(above, rival.sum(1))  # the last turn the game reaches with this board
+        # The minimum: a draw times a share can round up to the share itself.
+        ruled = torch.searchsorted(self.turn_cdf, (turn.float() * self.turn_cdf[reached])[:, None], right=True)
+        ruled = torch.minimum(ruled, reached[:, None])
+        out = rival & (rival.long().cumsum(1) <= ruled)
         top, held, out = (x.gather(1, order.long()) for x in (top, held, out))
         board = tokens.gather(1, top[..., None].expand(-1, -1, length)).masked_fill(~held[..., None], m.config.pad)
         memory, mask = m.encode(formula, **evidence, board=board, ruled=out)
-        return m.read(tokens[:, 0], own, formula, memory, mask), base[:, 0], (score[:, 1:] > score[:, :1]).sum(1)
+        return m.read(tokens[:, 0], own, formula, memory, mask), base[:, 0], above, ruled[:, 0]
 
 
 def config_of(saved: dict) -> WriterConfig:

@@ -45,7 +45,6 @@ from casmi.aligned.wdata import (
     query_batches,
     synth_peaks,
     train_role_only,
-    turn_shares,
 )
 from casmi.aligned.writer import (
     ABSENT,
@@ -681,8 +680,8 @@ def test_lists_hold_a_truth_its_formulas_rivals_and_a_turn(list_pack):
                 assert not (mol == 0 and r == 7)  # ... nor a row of its key
                 np.testing.assert_array_equal(pack.prior_formula[r], pack.m_formula[mol])  # of the truth's formula
             rivals += len(held)
-            assert sorted(v["order"][li].tolist()) == list(range(c.board)) and v["ruled"][li] < c.board
-            turns.add(int(v["ruled"][li]))
+            assert sorted(v["order"][li].tolist()) == list(range(c.board)) and 0 <= v["turn"][li] < 1
+            turns.add(float(v["turn"][li]))
             peak = v["p_slot"][li] != ABSENT
             assert peak.any()
             for s in np.unique(v["p_slot"][li][peak]):  # annotated under the formula, spectrum by spectrum
@@ -692,11 +691,7 @@ def test_lists_hold_a_truth_its_formulas_rivals_and_a_turn(list_pack):
                 np.testing.assert_array_equal(v["p_n"][li][mine], n)
                 np.testing.assert_array_equal(v["p_alt"][li][mine], alt)
                 np.testing.assert_array_equal(v["p_err"][li][mine], err)
-    assert seen == {0, 1} and rivals and turns == {0, 1, 2}
-
-
-def test_turns_are_drawn_in_proportion_to_the_reciprocal_rank_they_earn():
-    np.testing.assert_allclose(turn_shares(3), np.array([1, 1 / 2, 1 / 3]) / (11 / 6))
+    assert seen == {0, 1} and rivals and len(turns) > 1
 
 
 def spelled(structures, length=16):
@@ -733,7 +728,7 @@ def test_an_empty_board_is_the_writer_and_a_guess_on_it_is_read(pack):
     assert set(Writer(small_config(), VOCAB).state_dict()) == {k for k in model.state_dict() if not k.startswith("board")}
 
 
-def test_a_training_turn_boards_the_networks_best_and_rules_out_its_first_misses(pack, monkeypatch):
+def test_a_training_turn_boards_the_networks_best_and_rules_out_misses_of_a_turn_the_game_reaches(pack, monkeypatch):
     c = small_config(board=3)
     model = randomised(Writer(c, VOCAB))
     evidence = {k: torch.from_numpy(x) for k, x in evidence_rows(pack, c, [np.array([0, 1]), np.array([4])]).items()}
@@ -756,8 +751,11 @@ def test_a_training_turn_boards_the_networks_best_and_rules_out_its_first_misses
     monkeypatch.setattr(model, "encode", spy)
     monkeypatch.setattr(model, "read", fixed)
     order = torch.tensor([[2, 0, 1], [0, 1, 2]], dtype=torch.uint8)
-    sums, alone, above = Guess(model)(tokens, formula, evidence, torch.tensor([1, 2], dtype=torch.uint8), order)
-    assert alone.tolist() == [3.0, 5.0] and above.tolist() == [2, 3]
+    guess = Guess(model)
+    torch.testing.assert_close(guess.turn_cdf, torch.tensor([1, 3 / 2, 11 / 6, 25 / 12]))
+    # List 0 reaches turns 0..2 (shares 1, 1/2, 1/3 of 11/6): a draw of .6 is turn 1. List 1 reaches 0..3: .8 is turn 2.
+    sums, alone, above, turn = guess(tokens, formula, evidence, torch.tensor([.6, .8]), order)
+    assert alone.tolist() == [3.0, 5.0] and above.tolist() == [2, 3] and turn.tolist() == [1, 2]
     (board, ruled), = boards
     name = lambda row: VOCAB.decode(row[row != VOCAB.pad].numpy().astype(np.uint8))  # noqa: E731
     # List 0's best three: OCC (1), COC (2), the truth CCO (3), shown in slots 2, 0, 1 -> CCO, OCC, COC; one miss
@@ -768,6 +766,11 @@ def test_a_training_turn_boards_the_networks_best_and_rules_out_its_first_misses
     (sums[:, 0].sum() / sums[:, 1].sum()).backward()
     assert model.board_slot.weight.grad.abs().sum() > 0 and model.token.weight.grad.abs().sum() > 0
     assert sums[:, 1].tolist() == [4.0, 4.0]  # the truths' targets: three atoms and the end
+    # No draw reaches past the truth: the last turn rules out every rival above it, and a truth ranked first none.
+    base[0, 0] = 0.5
+    assert guess(tokens, formula, evidence, torch.tensor([.999999, .999999]), order)[3].tolist() == [0, 3]
+    assert boards[-1][1].tolist() == [[False, False, False], [True, True, True]]
+    assert guess(tokens, formula, evidence, torch.tensor([0., 0.]), order)[3].tolist() == [0, 0]
 
 
 def test_the_game_rules_out_each_guess_and_brings_outsiders_onto_the_board():

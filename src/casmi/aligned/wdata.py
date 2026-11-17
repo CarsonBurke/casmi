@@ -442,19 +442,12 @@ class ListBucket:
 
     def fields(self, c: WriterConfig) -> dict:
         return Bucket(self.length, self.lists, 0).fields(c) | {
-            "tokens": (np.uint8, (self.lists, self.cands, self.length)), "ruled": (np.uint8, (self.lists,)),
+            "tokens": (np.uint8, (self.lists, self.cands, self.length)), "turn": (np.float32, (self.lists,)),
             "order": (np.uint8, (self.lists, c.board))}
 
 
 # The empty-board reading of every candidate (no gradient) is about a training batch's forward pass.
 LIST_BUCKETS = (ListBucket(56, 48), ListBucket(88, 30), ListBucket(162, 14))
-
-
-def turn_shares(board: int) -> np.ndarray:
-    """P(a training turn has j guesses ruled out), j < `board`: in proportion to 1 / (j + 1), the reciprocal rank a
-    hit on that turn earns. Turns are drawn so, rather than weighted so, to keep every list's loss of one size."""
-    w = 1.0 / np.arange(1, board + 1)
-    return w / w.sum()
 
 
 class Lists(torch.utils.data.IterableDataset):
@@ -466,7 +459,7 @@ class Lists(torch.utils.data.IterableDataset):
     are prior structures of its formula, drawn uniformly. Every structure is its canonical spelling (a truth spelled
     otherwise would be told by its spelling), and none is the truth: rivals with the truth's key or spelling are left
     out. A list goes to the shortest bucket that holds its longest structure; one without a rival is not drawn.
-    `ruled` is the turn (`turn_shares`) and `order` the board's slot shuffle."""
+    `turn` is the uniform draw `Guess` picks the turn with and `order` the board's slot shuffle."""
 
     def __init__(self, path, config: WriterConfig, buckets: tuple[ListBucket, ...] = LIST_BUCKETS, entropy: int = 0,
                  synth: Path | None = None, synth_share: float = 0.5):
@@ -496,7 +489,6 @@ class Lists(torch.utils.data.IterableDataset):
             synth = SynthRows(self.synth, pack, c, counts)
             synth_rows = np.flatnonzero(synth.has)
         shapes = [Shape(b, c) for b in self.buckets]
-        turns = turn_shares(c.board)
 
         def rivals(f: int, key: np.uint64, tok: np.ndarray, room: int) -> np.ndarray:
             """Up to `room` prior rows of formula `f` to rank the truth against."""
@@ -541,7 +533,7 @@ class Lists(torch.utils.data.IterableDataset):
                 copy_peaks(i, spectra, c.peaks // len(spectra), *acquired, *_acquired(v))
             v["formula"][i] = formula
             annotate(v, i, formula, deltas)
-            v["ruled"][i] = rng.choice(c.board, p=turns)
+            v["turn"][i] = rng.random(dtype=np.float32)
             v["order"][i] = rng.permutation(c.board)
             filled[b] += 1
             if filled[b] == self.buckets[b].lists:
