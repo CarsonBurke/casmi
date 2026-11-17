@@ -11143,3 +11143,21 @@ distinct valid structures within rank k; `W1 made` = W1's generator pool on the 
   unmeasured. np/pub reach is under W1's pool, which is database retrieval the writer does not have.
 - The formula-only control (job 20939) is running.
 
+**j0: writer + judge, alternating updates (job 20951, cancelled at ~1,300 steps; `runs/aligned/j0`).** From
+ws0/best.pt (step 12,000, dev nll 7.09, own sel .691), the judge head added, every other step a batch of candidate
+lists with its own optimiser update (listwise loss + the list truths' likelihood).
+
+| read | dev nll | own sel | judge sel | queries' train nll/token |
+|---|---|---|---|---|
+| init (ws0) | 7.09 | .691 | - | .236 |
+| 500 | 13.18 | .531 | .543 | .43 |
+| 1,000 | 18.88 | .302 | .355 | .58 |
+
+- The writer was lost: past the written line (dev nll over 7.6) at the first read. Train nll/token was .209 at step
+  100 and rose with the warm-up; list_loss 2.88, list_top1 .49 at step 1,000.
+- Supported: the batches are sound (step 100 sits at ws0's loss on both kinds). Not separated: the list steps'
+  normalised updates (a 24-truth likelihood term and the head's gradient moving the weights as far as a 576-row
+  writer batch) against a fresh optimiser at the full rate (ws0 stood at .69 of it).
+- j1 changes all of these at once (one update from both losses, the lists' gradient capped at half the writer's norm
+  on shared weights, no truth term, the rate at .67): if it holds, the cause is still not attributed beyond what
+  `train/grad_norm_lists` against `train/grad_norm_writer` shows.
