@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from casmi.kernels.gather import gather, injective_gather, segment_sum
+from casmi.kernels.gather import gather, injective_gather, segment_pool, segment_sum
 
 
 def _case(device, dtype, m=5000, rows=300, f=200, seed=0):
@@ -98,6 +98,35 @@ def test_segment_sum_skips_out_of_range_and_handles_k_and_one_huge_row():
     n = torch.bincount(flat[keep], minlength=rows).double()[:, None]
     assert ((out - ref).abs() <= 2 * n * 2.0**-24 * grad.abs().max() + ref.abs() * 2.0**-24).all()
     assert torch.equal(segment_sum(grad.cuda(), idx.cuda(), rows), segment_sum(grad.cuda(), idx.cuda(), rows))
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_segment_sum_presorted_is_the_sorted_sum_bitwise(dtype):
+    """A nondecreasing index (the model's instance, table and edge keys) skips the sort: the same sums, bit for bit,
+    with its out-of-range tail (the padding rows' dummy key) and a row spanning many blocks."""
+    g = torch.Generator().manual_seed(2)
+    m, rows, f = 300_000, 9000, 37
+    idx = torch.sort(torch.randint(0, rows, (m,), generator=g)).values
+    idx[: m // 3] = 5  # one row over many blocks
+    idx[-1000:] = rows  # out of range, last (as a dummy key past the rows)
+    idx = torch.sort(idx).values
+    grad = torch.randn(m, f, generator=g).to(dtype)
+    a = segment_sum(grad.cuda(), idx.cuda(), rows)
+    b = segment_sum(grad.cuda(), idx.cuda(), rows, presorted=True)
+    assert torch.equal(a, b)
+    # `segment_pool`'s forward and `gather`'s backward pass the claim through (int32 keys, as the batch's indices).
+    i32 = idx.int().cuda()
+    assert torch.equal(segment_pool(grad.cuda(), i32, rows), segment_pool(grad.cuda(), i32, rows, presorted=True))
+    inside = idx.clamp(max=rows - 1).cuda()
+    x = torch.randn(rows, f, generator=g).to(dtype).cuda()
+    grads = []
+    for presorted in (False, True):
+        xg = x.clone().requires_grad_()
+        gather(xg, inside, presorted=presorted).backward(grad.cuda())
+        grads.append(xg.grad)
+    assert torch.equal(*grads)
 
 
 def _partial_bijection(n: int, rows: int, kept: int, seed: int):

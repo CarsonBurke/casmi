@@ -563,12 +563,15 @@ class Emission(nn.Module):
         top = torch.full((S,), -torch.inf, device=logits.device).scatter_reduce(0, rs, row_lse.detach(), "amax")
         top = torch.maximum(top, ex.detach())
         top = torch.where(torch.isfinite(top), top, 0.0)
-        total = segment_pool(torch.exp(row_lse - top[rs])[:, None], rs, S)[:, 0] + torch.exp(ex - top)
+        total = segment_pool(torch.exp(row_lse - top[rs])[:, None], rs, S, presorted=True)[:, 0] + torch.exp(ex - top)
         z = torch.log(total.clamp(min=1e-30)) + top
         # The edge's sub-row, then its column: a gather over the flat (sub-row, item) logits would make its backward
         # a segment sum over every item of every row, nearly all empty (~16 ms a step at real sizes).
         own = torch.gather(gather(logits, sub), 1, col[:, None])[:, 0]
-        share = own - gather(z[:, None], rs[sub])[:, 0]
+        # Sorted (the gathers' backward sorts skipped): the sub-rows by instance (`isotope_rows`), the edges by peak
+        # (`match_likelihood`), each real edge on a sub-row of its peak's instance, the padding edges last, on the
+        # dummy peak and the last sub-row (whose instance is the largest).
+        share = own - gather(z[:, None], rs[sub], presorted=True)[:, 0]
         with torch.no_grad():
             offset_ppm, log_sigma_ppm, log_sigma_abs = (m.float() for m in measure)
             ps = b["peak_spec"].long()[peak]
@@ -582,7 +585,7 @@ class Emission(nn.Module):
         return {"peak": torch.where(real, peak, Q), "row": torch.where(real, b["row_formula"][orig % R1], table_rows),
                 "iso": torch.where(real, orig // R1, 0), "col": torch.where(real, col, 0),
                 "log_share": torch.where(real, share, zero), "ppm": torch.where(real, ppm, zero),
-                "dmz": torch.where(real, dmz, zero), "gate": torch.where(real, gather(gate[:, None], peak)[:, 0], zero),
+                "dmz": torch.where(real, dmz, zero), "gate": torch.where(real, gather(gate[:, None], peak, presorted=True)[:, 0], zero),
                 "n": n}
 
     def rows(self, b: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:

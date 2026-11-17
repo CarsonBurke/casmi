@@ -416,8 +416,8 @@ class QueryOut(NamedTuple):
 class EdgeTable(NamedTuple):
     """The (item, peak) edges of a batch's matching, exported by the kinetics emission (its owner) for R: one entry
     per (item row, item column, instance peak) within the matching tolerance, `shape.edges` entries, the first `n`
-    real, grouped by peak (ascending), within a peak by column then item row (the kernel's order; R's scatters need
-    no other); padding entries hold peak = the instance peak capacity and table_row = the
+    real, grouped by peak (ascending), within a peak by column then item row (the kernel's order). R needs the
+    peak order (its segment sums read the edges as presorted by peak), not the order within a peak; padding entries hold peak = the instance peak capacity and table_row = the
     structure table's size, `StructureOut.row_terms.shape[0]` (sentinels R's scatters drop; without lattice rows the
     table is the formulas alone, so this is rung 2's formula count), zeros elsewhere. Sampled lattice rows have no
     edges. An item row is a structure table row's

@@ -544,7 +544,7 @@ class _KineticRows(torch.autograd.Function):
                 key, pos):
         geo = (rs, inst, fidx, cls, vbits, pbits, mass, chg, car, pmz)
         tot, stats = row_totals(terms, per_u, *geo)
-        total = segment_sum(tot, rs, inst.shape[0])
+        total = segment_sum(tot, rs, inst.shape[0], presorted=True)
         z = torch.log(total.clamp(min=FLOOR))
         out = row_logits(terms, per_u, *geo, z, iso, sform, s_h, s_o, inv)
         ctx.save_for_backward(terms, per_u, *geo, iso, sform, s_h, s_o, inv, key, pos, z, total)
@@ -563,15 +563,15 @@ class _KineticRows(torch.autograd.Function):
         geo = (rs, inst, fidx, cls, vbits, pbits, mass, chg, car, pmz)
         S, U = inst.shape[0], terms.shape[0]
         gp, p1 = row_grads(dout, terms, per_u, *geo, z, iso, sform, s_h, s_o, inv)
-        dz = segment_sum(p1[:, :K_E].contiguous(), rs, S)
+        dz = segment_sum(p1[:, :K_E].contiguous(), rs, S, presorted=True)
         zg = torch.where(total >= FLOOR, dz, 0.0)  # z = log(clamp(total)): its gradient passes where the clamp does
         dcls, dsh, drow = term_grads(terms, per_u, *geo, z, zg, gp, p1, pos)
-        d_ak = segment_sum(dcls, key, U * CLASSES).view(U, CLASSES, 2, ITEMS)
+        d_ak = segment_sum(dcls, key, U * CLASSES, presorted=True).view(U, CLASSES, 2, ITEMS)
         d_e = -d_ak[:, :, 1].sum(-1, keepdim=True)  # E enters every item's slope with sign -1
         d_terms = torch.cat([torch.cat([d_ak.flatten(2), d_e], -1).flatten(1),
-                             segment_sum(dsh, torch.div(key, CLASSES, rounding_mode="floor"), U)], 1)
+                             segment_sum(dsh, torch.div(key, CLASSES, rounding_mode="floor"), U, presorted=True)], 1)
         # Per instance (its rows are contiguous: `rs` is sorted), then per distinct spectrum.
-        d_per_u = segment_sum(segment_sum(drow, rs, S), inst, per_u.shape[0])
+        d_per_u = segment_sum(segment_sum(drow, rs, S, presorted=True), inst, per_u.shape[0])
         return (d_terms, d_per_u) + (None,) * 17
 
 
