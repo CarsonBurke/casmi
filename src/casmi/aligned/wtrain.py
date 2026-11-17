@@ -83,6 +83,7 @@ class Recipe:
     synth: str = ""  # a store of synthesised spectra of the prior rows: train on `SYNTH_BUCKETS`
     lists: bool = False  # each step also a batch of candidate lists under the listwise loss
     list_weight: float = 1.0
+    list_synth_share: float = 0.5  # of the lists, those whose truth is a prior structure with synthesised spectra
     list_share: float = 0.5  # the most the lists' gradient norm may be of the writer's, on each tensor they share
     init: str = ""  # a checkpoint (best.pt) whose weights the model starts from
     cull_warmup: int = 4  # development reads before patience starts
@@ -315,7 +316,7 @@ def run(args: argparse.Namespace) -> None:
     # `len(shapes) + its bucket`) whose call makes the update.
     if recipe.lists:
         halves = [load(Batches(args.pack, config, buckets, step, store), recipe.workers - recipe.workers // 2),
-                  load(Lists(args.pack, config, LIST_BUCKETS, step, store), recipe.workers // 2)]
+                  load(Lists(args.pack, config, LIST_BUCKETS, step, store, recipe.list_synth_share), recipe.workers // 2)]
         stream = ([plain, (len(shapes) + b, buf)] for plain, (b, buf) in zip(*halves, strict=True))
     else:
         halves = [load(Batches(args.pack, config, buckets, step, store), recipe.workers)]
