@@ -346,11 +346,11 @@ def test_read_batches_pair_each_query_with_its_formula_only_row(pack):
 
 
 def batch_tensors(pack, c):
-    """The first batch whose queries' peaks differ (the fixture's three molecules repeat): a row's evidence moved to
-    another row must change something."""
+    """The first batch whose queries' peaks differ (the fixture's three molecules repeat: a row's evidence moved to
+    another row must change something) and that holds padding peak slots (which must carry nothing)."""
     for _, buf in Batches(pack.path, c, SMALL[1:]):
         v = Shape(SMALL[1], c).views(buf.clone())
-        if not (v["p_mz"][:SMALL[1].queries] == v["p_mz"][0]).all():
+        if (not (v["p_mz"][:SMALL[1].queries] == v["p_mz"][0]).all()) and (v["p_slot"] == ABSENT).any():
             return v, SMALL[1]
 
 
