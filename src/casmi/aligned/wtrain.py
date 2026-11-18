@@ -102,7 +102,8 @@ class Recipe:
     # optimizer moments, weight average and batch stream position carry over too (set `warmup` 0 and `lr` near where
     # that run's schedule ended: a higher rate on the same weights costs ~2 nats of dev nll at once, ABLATIONS.md)
     branch: str = ""  # a kept state of a constant-rate run (`keep_every`): this run continues it (weights, moments,
-    # averages, step, the stream's position) under its own recipe, which must agree on the rate up to there (`branches`)
+    # averages, step, the stream's position) under the trunk's recipe but for the fields `--recipe` states, which
+    # must keep the rate up to there (`branches`)
     keep_every: int = 0  # > 0: the whole state is also kept as step<N>.pt every this many steps, a branch's start
     cull_warmup: int = 4  # development reads before patience starts
     cull_patience: int = 4
@@ -323,7 +324,11 @@ def run(args: argparse.Namespace) -> None:
     deadline = time.monotonic() + 60 * args.minutes
     out: Path = args.out
     out.mkdir(parents=True, exist_ok=True)
-    recipe = Recipe(**(json.loads(args.recipe) if args.recipe else {}))
+    overrides = json.loads(args.recipe) if args.recipe else {}
+    if overrides.get("branch"):  # a branch's recipe is its trunk's but for what it states (and keeps no states)
+        trunk = torch.load(overrides["branch"], map_location="cpu", weights_only=False, mmap=True)["recipe"]
+        overrides = trunk | {"keep_every": 0} | overrides
+    recipe = Recipe(**overrides)
     if args.steps:
         recipe.steps = args.steps
     if recipe.schedule == "wsd" and not 0 < recipe.decay <= recipe.steps - recipe.warmup:
