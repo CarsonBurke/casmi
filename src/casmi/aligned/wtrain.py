@@ -39,8 +39,8 @@ every `keep_every` steps of its constant phase; a branch (`branch`: one of those
 decays over its own last `decay` steps with its treatment present; its control is the same branch without it.
 
 Outputs (OUT): last.pt (resumable), best.pt, status.json, dev.jsonl (one record per read), reads/<step>.npz (each
-query's read, for `casmi.aligned.paired`), step<N>.pt (with `keep_every`), tb/. `--read CHECKPOINT` writes a
-checkpoint's development read into OUT the same way, without training.
+query's read, for `casmi.aligned.paired`), step<N>.pt (with `keep_every`), tb/. `--read CHECKPOINT ...` writes
+checkpoints' development reads into OUT the same way, without training.
 """
 
 from __future__ import annotations
@@ -261,32 +261,43 @@ class DevRead:
         return rec, per_query_reads(nll, self.qid, self.e180, ranks, self.ranking.qid, self.ranking.e180)
 
 
-def read_checkpoint(path: Path, out: Path, pack_path: Path) -> None:
-    """A checkpoint's development read into OUT/reads/<step>.npz and OUT/dev.jsonl, as a run's own reads are written:
-    a best.pt's weights, or a run state's averaged weights (last.pt, step<N>.pt). For paired comparisons
-    (`casmi.aligned.paired`) of checkpoints no run read this way."""
+def read_checkpoints(paths: list[Path], out: Path, pack_path: Path) -> None:
+    """Checkpoints' development reads, each into OUT/<run>_<file>/ as a run's own reads are written (reads/<step>.npz,
+    dev.jsonl): a best.pt's weights, or a run state's averaged weights (last.pt, step<N>.pt). One process and one set
+    of graphs for all (the checkpoints must share a configuration; each is loaded into the same tensors). For paired
+    comparisons (`casmi.aligned.paired`) of checkpoints that no run read this way; a checkpoint named twice is read
+    twice (`_2`, ...): the read's own reproducibility."""
     use_expandable_segments()
     torch.set_float32_matmul_precision("high")
     device = torch.device("cuda")
-    state = torch.load(path, map_location=device, weights_only=False)
     pack = WriterPack(pack_path)
-    config = config_of(state["config"])
-    model = Writer(config, pack.vocab).to(device)
-    model.load_state_dict(state["model"])
-    if "ema" in state:
-        torch._foreach_copy_(list(model.parameters()), state["ema"]["avg"])
-    model.eval()
+    config = config_of(torch.load(paths[0], map_location="cpu", weights_only=False, mmap=True)["config"])
+    model = Writer(config, pack.vocab).to(device).eval()
     handle = torch.cuda.graph_pool_handle()
     development = DevRead(model, compiled(model, variants=len(BUCKETS)), pack, config, device, lambda: handle,
                           bool(config.board))
-    prewarm(development.warm())
-    rec, per_query = development()
-    (out / "reads").mkdir(parents=True, exist_ok=True)
-    np.savez(out / "reads" / f"{state['step']}.npz", **per_query)
-    rec |= {"step": state["step"], "checkpoint": str(path)}
-    with (out / "dev.jsonl").open("a") as f:
-        f.write(json.dumps(rec) + "\n")
-    print(json.dumps(rec), flush=True)
+    labels: dict[str, int] = {}
+    for path in paths:
+        state = torch.load(path, map_location=device, weights_only=False)
+        if config_of(state["config"]) != config:
+            raise ValueError(f"{path} is of another configuration than {paths[0]}")
+        model.load_state_dict(state["model"])  # in place: the captured graphs read these tensors
+        if "ema" in state:
+            with torch.no_grad():
+                torch._foreach_copy_(list(model.parameters()), state["ema"]["avg"])
+        if not labels:
+            prewarm(development.warm())
+        label = f"{path.parent.name}_{path.stem}"
+        labels[label] = labels.get(label, 0) + 1
+        dest = out / (label if labels[label] == 1 else f"{label}_{labels[label]}")
+        rec, per_query = development()
+        (dest / "reads").mkdir(parents=True, exist_ok=True)
+        np.savez(dest / "reads" / f"{state['step']}.npz", **per_query)
+        rec |= {"step": state["step"], "checkpoint": str(path)}
+        with (dest / "dev.jsonl").open("a") as f:
+            f.write(json.dumps(rec) + "\n")
+        print(json.dumps({"label": dest.name, "step": rec["step"], "nll": rec["nll"],
+                          "sel": rec["s1"]["slice"]["own"]["rr"]["sel"]}), flush=True)
 
 
 BRANCH_FIXED = ("lr", "muon_lr", "warmup", "optimizer", "weight_decay", "muon_wd")
@@ -552,10 +563,11 @@ def main() -> None:
                          "resumes (a job stays inside the queue's 15 minutes; a long schedule is a chain of them)")
     ap.add_argument("--config", help="JSON overrides of WriterConfig")
     ap.add_argument("--recipe", help="JSON overrides of Recipe")
-    ap.add_argument("--read", type=Path, help="no training: this checkpoint's development read into OUT (`read_checkpoint`)")
+    ap.add_argument("--read", type=Path, nargs="+", help="no training: these checkpoints' development reads into OUT "
+                    "(`read_checkpoints`)")
     args = ap.parse_args()
     if args.read:
-        read_checkpoint(args.read, args.out, args.pack)
+        read_checkpoints(args.read, args.out, args.pack)
     else:
         run(args)
 
