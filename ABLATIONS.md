@@ -11805,6 +11805,9 @@ S1 own RR@25, paired over n = 300 e180 + 582 other; SE over queries; MDE = 2.8 S
   size). On e180 the from-scratch pair gains +.036 (z 2.7) and the anneal arm shows nothing: effects that build
   over all of training are not seen in a 3,000-step decay, and the anneal's sel verdict (-.026) overstates the
   from-scratch one (-.017, z 1.7).
+- A 6,000-step decay from the trunk's 21k state (runs/aligned/ab/t21-d6k, two jobs): S1 sel .770 / other .681 /
+  e180 .859; against the served c2 sel +.021 (SE .009), other +.056 (SE .012), e180 -.013 (SE .013), dev nll -.55.
+  Against t12-ctl +.038 (SE .009). Not read on W1's lists.
 - The np rows, from scratch: they cost e180 (likelihood and rank) and buy other; over 15k steps the net on sel is
   -.017 for removing them (z 1.7, not resolved).
 - Measured: everything in the table and lists. Inferred: that the e180 gap between designs is a slow capacity
