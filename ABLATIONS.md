@@ -11376,3 +11376,49 @@ Unweighted expected-tie MRR@25:
 - Cost: reach 584 s wall (539 s decode); group likelihoods 78 s; union likelihoods 97 s; forward 264 s + 309 s; the
   readout's fold map 110 s; prep 1.0 CPU-h (metric keys of the top 100 written a query), ~126k molstore records
   appended.
+
+#### Follow-ups: a writer-only insert, the row reordering audited, the forensic mixture (2026-11-17, CPU)
+
+`data/tmp/aligned_20261116/agents/open-set/followup.py` (`followup.log`, `followup.json`,
+`followup_per_query.parquet`), on the same union. Bias nested: on the fitting half's inner cross-fitted scores, the
+largest bias of {-4 .. +0.5} with e180 C2 and pooled np/pub C1+C2 each within .003 of (b) (rule fixed beforehand).
+
+Minus (b), unweighted MRR@25 (5 repeats; gbm 2):
+
+| design | e180 C2 | e180 C3 | np C1 | np C2 | np C3 | pub C1 | pub C2 | pub C3 |
+|---|---|---|---|---|---|---|---|---|
+| insert full, nested bias | +.009 | +.374 | .000 | .000 | +.001 | .000 | -.002 | +.041 |
+| insert writer-only, fitted | -.011 | +.341 | -.003 | .000 | .000 | -.005 | -.007 | +.039 |
+| insert writer-only, nested bias | +.004 | +.276 | .000 | .000 | +.003 | .000 | -.002 | +.031 |
+| gate | -.048 | +.426 | +.010 | -.012 | +.082 | -.022 | -.021 | +.141 |
+| gbm | -.031 | +.509 | -.003 | +.007 | +.190 | -.035 | -.020 | +.194 |
+| gbm, rows only | -.016 | +.025 | -.003 | +.008 | +.190 | -.034 | -.012 | +.142 |
+| gbm, no flags, rows only | -.015 | +.018 | +.007 | -.016 | +.097 | -.037 | -.024 | +.066 |
+| gate, fitted at the forensic mixture | +.029 | +.337 | +.027 | +.019 | -.172 | +.007 | +.024 | -.040 |
+| gbm, fitted at the forensic mixture | +.005 | +.465 | -.004 | +.015 | .000 | .000 | .000 | +.047 |
+| gbm, forensic mixture, rows only | +.004 | +.014 | -.004 | +.015 | +.004 | +.001 | +.003 | .000 |
+| rows: (b) + "the writer wrote it", fit on C1/C2 | +.006 | +.005 | +.022 | .000 | +.013 | -.003 | -.002 | +.020 |
+
+- Writer-only insert (no forward score on written structures) at the nested bias passes the three thresholds: e180
+  C3 +.276 [90% +.249, +.304], pub C3 +.031 [+.021, +.042] (the interval straddles the +.03 line), worst C1/C2 cell
+  -.002. It keeps about three quarters of the full insert's gain. Rule, in (b)'s units, for a written structure
+  that is no shortlist row of its formula: s = 3.774 + .1348 wc_gap - .0199 pmi + .5922 wl - .0962 ln_rank - .0714
+  margin - .2616 ln_n - .4878 top_row + .7311 bmax - .2086 no_wc, then bias -0.5 (the rule's choice over all
+  queries, 5 of 5 splits; the per-half choices were -1 or -0.5); it sits below every group row with b >= s.
+  Definitions in `followup.py` (`WRITER_ONLY`). ln_n and the ranks are of a 512-draw decode under the true formula.
+- The row reordering does not survive as a result. (a) Without the database/NP flags (dropped, or permuted within
+  query: equal) gbm's rows-only gain halves (np C3 +.190 -> +.097, pub C3 +.142 -> +.066) and what is left still
+  costs pooled C1/C2 -.021 [-.029, -.013]. (b) Fitted with C3 at .10 of the mix and e180 C2 at .16, gbm's rows-only
+  gain on np/pub C3 is +.001 [-.012, +.014], and the linear gate's flips sign (np C3 -.172, pub C3 -.040, C2 up
+  .02-.03): the reordering is a class-prior trade carried by the flags, the mechanism of P6
+  (docs/history/lb-forensics-2026-11-09.md, 3). What gbm keeps at that mixture is the open set (e180 C3 +.465, pub
+  C3 +.047), the same as the insert. (c) "The writer wrote this row", fitted on C1/C2 alone, takes a positive
+  weight (+1.6 against b's 1.7 a unit) but moves pooled C1/C2 by +.001 [-.002, +.005]; unseen C3 rows gain +.019
+  [+.013, +.026] on np/pub. Real evidence in sign, small, and not shown to help C2.
+- Forensic mixture (np/pub C2 .39, n 892; e180 C2 .16, n 536; np/pub C3 .23, n 682; zero stratum .22 at 0; e180 C3
+  is in no stratum), value minus (b) [90% stratified bootstrap]: W1 -.023; insert full +.009 [+.006, +.012]; insert
+  writer-only +.006 [+.004, +.009]; gate +.015 and gbm +.033 as first fitted, which is the artefact above; fitted at
+  the forensic mixture gate +.000 [-.005, +.006], gbm +.011 [+.005, +.017] (open set only); rows + "wrote" (C1/C2
+  fit) +.005 [+.002, +.007]. With the low-coverage strata of basis Kc (nn_lib <= .6; C2 n 187, C3 n 137): insert
+  full +.011, writer-only +.007. The judge's own error is about .02 a system, and every C3 term here is a simulated
+  deletion.
