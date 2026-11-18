@@ -12,14 +12,15 @@ of the frozen source is edited, so its ranking is the scored release's.
 `--keep DIR` also leaves there what a rehearsal compares: the frozen release's own submission (`plain.csv`), the
 shortlist before and after (`ranked.parquet`, `fused.parquet`) and the stage's report (`report.json`).
 
-A failure of the stage fails the run: a file of the frozen ranking alone would score as that release does and say
-nothing of the writer.
+A failure of the stage fails the run, and so does a stage that read a group of under `MIN_READ` of the queries: a
+file of the frozen ranking alone would score as that release does and say nothing of the writer.
 """
 
 from __future__ import annotations
 
 import argparse
 import gc
+import json
 import os
 import shutil
 import subprocess
@@ -30,6 +31,7 @@ from pathlib import Path
 import polars as pl
 
 KEYS = ["qid", "ik14"]
+MIN_READ = 0.5  # of the queries; the visible test and the evaluation's are read in full
 
 
 def fused(cands: pl.DataFrame, args: argparse.Namespace) -> pl.DataFrame:
@@ -39,8 +41,9 @@ def fused(cands: pl.DataFrame, args: argparse.Namespace) -> pl.DataFrame:
     start = time.monotonic()
     args.work.mkdir(parents=True, exist_ok=True)
     ranked, out = args.work / "ranked.parquet", args.work / "fused.parquet"
-    short = cands.filter(pl.col("score").rank("ordinal", descending=True).over("qid") <= args.top)
-    short.select(*KEYS, "smiles", "formula", "score").write_parquet(ranked)
+    short = (cands.select(*KEYS, "smiles", "formula", "score")
+             .filter(pl.col("score").rank("ordinal", descending=True).over("qid") <= args.top))
+    short.write_parquet(ranked)
     print(f"writer stage: {short.height} shortlist rows of {cands.height}", flush=True)
     if torch.cuda.is_initialized():  # the stage's process needs the card this one has finished with
         gc.collect()
@@ -51,6 +54,9 @@ def fused(cands: pl.DataFrame, args: argparse.Namespace) -> pl.DataFrame:
                     "--weight", str(args.weight), "--top", str(args.top), "--work", args.work, "--workers", str(args.workers),
                     "--out", out],
                    check=True, cwd=args.source.parent, env={**os.environ, "PYTHONPATH": str(args.source)})
+    read = json.loads((args.work / "report.json").read_text())["read_share_of_queries"]
+    if read < MIN_READ:
+        raise ValueError(f"the writer read a group of only {read:.2f} of the queries: the ranking would be the frozen release's")
     new = pl.read_parquet(out)
     if new.height != short.height or new.select(pl.struct(KEYS).is_duplicated().any()).item():
         raise ValueError("the writer stage did not return the shortlist it was given")

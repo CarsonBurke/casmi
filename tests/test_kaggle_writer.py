@@ -48,7 +48,7 @@ t = pl.read_parquet(args.ranked)
 assert t.columns == ["qid", "ik14", "smiles", "formula", "score"]
 out = t.select("qid", "ik14", score=pl.col("score").reverse().over("qid"))
 out.head(MODE_ROWS(out.height)).write_parquet(args.out)
-(args.work / "report.json").write_text(json.dumps({"rows": t.height, "weight": args.weight}))
+(args.work / "report.json").write_text(json.dumps({"rows": t.height, "weight": args.weight, "read_share_of_queries": READ}))
 """
 
 
@@ -68,9 +68,9 @@ def trees(tmp_path):
     pl.DataFrame({"qid": [0, 0, 0, 0, 1, 1], "ik14": list("ABCDEF"), "smiles": list("abcdef"), "formula": ["X"] * 6,
                   "score": [9.0, 8.0, 7.0, -5.0, 2.0, 1.0], "other": range(6)}).write_parquet(test / "cands.parquet")
 
-    def run(rows: str, *extra: str) -> subprocess.CompletedProcess:
+    def run(rows: str, *extra: str, read: float = 1.0) -> subprocess.CompletedProcess:
         writer = package(tmp_path / "writer/src", {"casmi/__init__.py": "", "casmi/aligned/__init__.py": "",
-                                                   "casmi/aligned/serve.py": f"MODE_ROWS = {rows}\n" + SERVE})
+                                                   "casmi/aligned/serve.py": f"MODE_ROWS = {rows}\nREAD = {read}\n" + SERVE})
         return subprocess.run(
             [sys.executable, W1, "--source", writer, "--run", tmp_path / "run", "--weight", "2", "--top", "3", "--test", test,
              "--work", tmp_path / "work", *extra, "--", "--out", tmp_path / "submission.csv"],
@@ -108,3 +108,10 @@ def test_a_failed_stage_fails_the_run(trees):
     root, run = trees
     done = run("lambda n: 1 / 0")
     assert done.returncode != 0 and not (root / "submission.csv").exists()
+
+
+def test_a_stage_that_read_few_queries_fails_the_run(trees):
+    root, run = trees
+    done = run("lambda n: n", read=0.4)
+    assert done.returncode != 0 and "would be the frozen release's" in done.stderr
+    assert not (root / "submission.csv").exists()
