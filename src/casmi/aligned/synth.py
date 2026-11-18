@@ -7,6 +7,7 @@ and does not read observed peaks, so it can write ions for every prior row. This
 drawn condition, the `K` most probable ions; the loader samples peaks from them, adds noise and annotates online.
 
     python -m casmi.aligned.synth build [--out data/aligned/synth2] [--conditions 2] [--top 64] [--sample N]
+    python -m casmi.aligned.synth conditions [--out ...]   # a store's conditions drawn again: adds cond_energies.npy
     python -m casmi.aligned.synth real [--n 20000]
 
 `build`. Row j is pack prior row j (`data/aligned/wpack2/prior_*`: the non-`excluded` rows of
@@ -29,7 +30,8 @@ intensity ** `intensity_power` (0.5: the likelihood weighs peaks so), the scale 
 Files (OUT), n rows by C conditions by K ions:
   ion_mz.npy    float32 (n, C, K)  exact ion m/z by descending probability, 0 where absent
   ion_logp.npy  float16 (n, C, K)  log probability mass of the ion, -inf where absent
-  cond_adduct.npy int16 (n, C), cond_ce.npy float32 (n, C) (first collision energy, NaN unknown), cond_pmz.npy
+  cond_adduct.npy int16 (n, C), cond_energies.npy float32 (n, C, `MAX_CE_VALUES`) (collision energies in the
+                corpus's order, NaN none or unknown), cond_ce.npy float32 (n, C) (the first), cond_pmz.npy
                 float64 (n, C)     the conditions (adduct ids of `casmi.spectra.SpectrumStore().adducts`)
                                    `cond_pmz` is the exact ion m/z: the loader gives it a measured precursor's error
   adduct_line.npy float64 (adducts, 2)  each adduct id's ion m/z as a line in the neutral mass (`adduct_lines`)
@@ -645,6 +647,30 @@ def compact(out: Path, arrays: dict[str, np.ndarray], present: np.ndarray) -> No
     save_whole(out / "c_at.npy", at.reshape(n, C))
 
 
+def conditions(args, spectra: SpectrumStore, formula: np.ndarray, rows: np.ndarray) -> tuple:
+    """The conditions of `rows`, drawn once from the seed (a resumed build draws the same), saved to the store, or
+    checked against it where it holds them: (pools, share, pick, cond_adduct, cond_ce, cond_pmz); `pick` the
+    reference spectra (corpus ids, (n, C))."""
+    out, adducts = args.out, spectra.adducts
+    pools = reference_pools(spectra, args.pack)
+    share = [1.0 - args.np_share, args.np_share]
+    counts = np.asarray(formula[rows] if args.sample else formula)
+    pick = draw_conditions(list(pools.values()), share, adducts.water[np.maximum(spectra.adduct_id, 0)],
+                           counts[:, I_O], args.conditions, np.random.default_rng([args.seed, 1]))
+    cond_adduct = spectra.adduct_id[pick].astype(np.int16)
+    lines = adduct_lines(adducts)
+    cond_pmz = precursor_mz(lines, cond_adduct, (counts.astype(np.float64) @ ELEMENT_MASSES)[:, None])
+    cond_energies = spectra.ce[pick].astype(np.float32)
+    cond_ce = cond_energies[..., 0]
+    for name, x in (("cond_adduct", cond_adduct), ("cond_ce", cond_ce), ("cond_pmz", cond_pmz), ("adduct_line", lines),
+                    ("cond_energies", cond_energies)):
+        if (out / f"{name}.npy").exists():
+            assert np.array_equal(np.load(out / f"{name}.npy"), x, equal_nan=True), f"{name} is of another build"
+        else:
+            np.save(out / f"{name}.npy", x)
+    return pools, share, pick, cond_adduct, cond_ce, cond_pmz
+
+
 def build(args) -> None:
     start = time.monotonic()
     out: Path = args.out
@@ -663,21 +689,7 @@ def build(args) -> None:
             np.save(out / "rows.npy", rows)
         n = len(rows)
 
-        # Conditions of every row, drawn once from the seed (a resumed build draws the same).
-        pools = reference_pools(spectra, args.pack)
-        share = [1.0 - args.np_share, args.np_share]
-        counts = np.asarray(formula[rows] if args.sample else formula)
-        pick = draw_conditions(list(pools.values()), share, adducts.water[np.maximum(spectra.adduct_id, 0)],
-                               counts[:, I_O], C, np.random.default_rng([args.seed, 1]))
-        cond_adduct = spectra.adduct_id[pick].astype(np.int16)
-        lines = adduct_lines(adducts)
-        cond_pmz = precursor_mz(lines, cond_adduct, (counts.astype(np.float64) @ ELEMENT_MASSES)[:, None])
-        cond_ce = spectra.ce[pick][..., 0].astype(np.float32)
-        for name, x in (("cond_adduct", cond_adduct), ("cond_ce", cond_ce), ("cond_pmz", cond_pmz), ("adduct_line", lines)):
-            if (out / f"{name}.npy").exists():
-                assert np.array_equal(np.load(out / f"{name}.npy"), x, equal_nan=True), f"{name} is of another build"
-            else:
-                np.save(out / f"{name}.npy", x)
+        pools, share, pick, cond_adduct, cond_ce, cond_pmz = conditions(args, spectra, formula, rows)
         conds = Conditions(adducts, cond_adduct.reshape(-1), cond_pmz.reshape(-1), Gathered(spectra.ce, pick.reshape(-1)),
                            np.broadcast_to(np.int8(LIB_INDEX[AS_LIB]), n * C), np.broadcast_to(np.int8(DOMAIN_INDEX[AS_DOMAIN]), n * C))
 
@@ -893,7 +905,7 @@ def real(args) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("build", "real"))
+    ap.add_argument("stage", choices=("build", "conditions", "real"))
     ap.add_argument("--out", type=Path, default=OUT)
     ap.add_argument("--pack", type=Path, default=PACK)
     ap.add_argument("--ckpt", type=Path, default=CKPT)
@@ -914,6 +926,10 @@ def main() -> None:
     args.workers = min(args.workers, 8)
     if args.stage == "build":
         build(args)
+    elif args.stage == "conditions":  # a store built before `cond_energies` was kept: its conditions drawn again
+        formula = np.load(args.pack / "prior_formula.npy", mmap_mode="r")
+        rows = np.load(args.out / "rows.npy") if args.sample else np.arange(len(formula))
+        conditions(args, SpectrumStore(), formula, rows)
     else:
         real(args)
 

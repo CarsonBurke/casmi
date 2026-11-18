@@ -42,6 +42,7 @@ from casmi.aligned.wdata import (
     Templates,
     bucket_of,
     evidence_rows,
+    hypothesis_rows,
     query_batches,
     synth_peaks,
     train_role_only,
@@ -313,6 +314,88 @@ def test_synthesised_rows_are_flagged_annotated_prior_structures(pack, tmp_path)
     assert drawn and 1 not in drawn
     with pytest.raises(ValueError):
         Batches(pack.path, c, buckets)
+
+
+STEPPED = np.array([20.0, 40.0, 60.0, np.nan, np.nan, np.nan], np.float32)
+
+
+def stepped_pack(pack: WriterPack) -> WriterPack:
+    """The fixture with template spectrum 1 (training, Enveda-180) and S1 spectrum 6 stepped, templates 0-2 of
+    adduct 2."""
+    ce, adduct = np.array(pack.s_ce), np.array(pack.s_adduct)
+    ce[1], ce[6] = STEPPED, np.r_[10.0, 20.0, 30.0, [np.nan] * 3]
+    adduct[:3] = 2
+    np.save(pack.path / "s_ce.npy", ce)
+    np.save(pack.path / "s_adduct.npy", adduct)
+    return WriterPack(pack.path)
+
+
+def memory_of(model: Writer, rows: dict) -> torch.Tensor:
+    with torch.no_grad():
+        return model.encode(torch.as_tensor(np.asarray(model.config.adducts * [[2] + [0] * (N_ELEMENTS - 1)])[:len(rows["p_slot"])]),
+                            **{k: torch.from_numpy(np.ascontiguousarray(x)) for k, x in rows.items()})[0]
+
+
+def test_every_energy_of_a_stepped_spectrum_reaches_the_encoder(pack):
+    pack = stepped_pack(pack)
+    first, every = small_config(), small_config(energies=6)
+    # The control reads a spectrum's first energy alone; `energies` 6 reads all of them, in every evidence path.
+    rows = evidence_rows(pack, first, [np.array([1, 0])])
+    assert rows["s_ce"].shape == (1, 2, 1) and rows["s_ce"][0, :, 0].tolist() == [20.0, 20.0]
+    rows = evidence_rows(pack, every, [np.array([1, 0])])
+    np.testing.assert_array_equal(rows["s_ce"][0], np.stack([STEPPED, np.r_[20.0, [np.nan] * 5]]).astype(np.float32))
+    (b, buf, _), = query_batches(pack, every, [np.array([6])], np.array([3]), SMALL)
+    np.testing.assert_array_equal(Shape(SMALL[b], every).views(buf.numpy())["s_ce"][0, 0, :3], [10.0, 20.0, 30.0])
+    hypothesis = hypothesis_rows(pack, every, [np.array([1, 0])], np.asarray(pack.m_formula)[:1])
+    np.testing.assert_array_equal(hypothesis["s_ce"], rows["s_ce"])
+    # The encoder sees each energy: the set, not its order or its first member, decides the spectrum's memory.
+    torch.manual_seed(0)
+    model = Writer(every, VOCAB).eval()
+    base = memory_of(model, rows)
+    for change, same in ((STEPPED[[2, 0, 1, 3, 4, 5]], True), (np.r_[20.0, 40.0, 80.0, [np.nan] * 3], False),
+                         (np.r_[20.0, [np.nan] * 5], False), (np.r_[40.0, [np.nan] * 5], False)):
+        other = {k: x.copy() for k, x in rows.items()}
+        other["s_ce"][0, 0] = change
+        assert torch.allclose(memory_of(model, other), base, atol=1e-5) == same, change
+    # The control's features are the first energy's, as before the set was read: its log and whether it is known.
+    control = Writer(first, VOCAB)
+    feats = control._energies(torch.tensor([[[20.0], [np.nan]]]))
+    np.testing.assert_allclose(feats[0].numpy(), [[np.log1p(20.0) / 5, 1.0], [0.0, 0.0]], rtol=1e-6)
+
+
+def test_synthesised_rows_take_their_conditions_energies_and_templates_of_that_set(pack, tmp_path, monkeypatch):
+    import casmi.aligned.wdata as wdata
+
+    pack = stepped_pack(pack)
+    write_synth(tmp_path / "synth", pack)
+    rows = len(pack.prior_off) - 1
+    energies = np.full((rows, 2, 6), np.nan, np.float32)
+    energies[:, 0], energies[:, 1, 0] = STEPPED, 20.0
+    np.save(tmp_path / "synth" / "cond_energies.npy", energies)
+    np.save(tmp_path / "synth" / "cond_ce.npy", energies[..., 0])
+    monkeypatch.setattr(wdata, "TEMPLATE_WINDOW", 1)
+    # A template shares the acquisition's energies: all of them under `energies` 6, the first alone under 1.
+    every, first = Templates(pack, LINES, 6), Templates(pack, LINES)
+    assert {k: sorted(x[0].tolist()) for k, x in every.strata.items()} == {
+        (2, 20.0, 40.0, 60.0, -1.0, -1.0, -1.0): [1], (2, 20.0, -1.0, -1.0, -1.0, -1.0, -1.0): [0, 2]}
+    assert {k: sorted(x[0].tolist()) for k, x in first.strata.items()} == {(2, 20.0): [0, 1, 2]}
+    rng = np.random.default_rng(0)
+    assert {every.draw(2, STEPPED, m, rng) for m in (0.0, 1e4)} == {1}
+    assert {every.draw(2, energies[0, 1], m, rng) for m in (0.0, 1e4)} == {0, 2}
+    buckets = (Bucket(8, 3, 2, 3), Bucket(16, 2, 2, 2))
+    for width in (1, 6):
+        c = small_config(sources=2, energies=width)
+        stream = iter(Batches(pack.path, c, buckets, synth=tmp_path / "synth"))
+        seen = set()
+        for _ in range(12):
+            b, buf = next(stream)
+            v = Shape(buckets[b], c).views(buf.numpy())
+            for i in range(buckets[b].queries, buckets[b].evidence):
+                for slot in np.flatnonzero(v["s_adduct"][i] >= 0):
+                    got = v["s_ce"][i, slot]
+                    assert any(np.array_equal(got, e[:width], equal_nan=True) for e in energies[0]), got
+                    seen.add(tuple(np.nan_to_num(got).tolist()))
+        assert len(seen) == (1 if width == 1 else 2)  # both conditions begin at 20 eV
 
 
 def test_quota_keeps_a_spectrums_heaviest_peaks(pack):

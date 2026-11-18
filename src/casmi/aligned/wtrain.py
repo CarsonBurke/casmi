@@ -73,6 +73,7 @@ from casmi.aligned.writer import EVIDENCE, Guess, Writer, WriterConfig, config_o
 from casmi.autocull import AutoCullHook, MetricSpec
 from casmi.checkpoint import Checkpointer, save_atomic
 from casmi.cuda_graph import GraphedStep, StaticBatch, compiled, prewarm, use_expandable_segments
+from casmi.spectra import MAX_CE_VALUES
 from casmi.training import EMA, Rewind, Waited, lr_at, make_optimizers, set_lr_scale
 
 
@@ -96,6 +97,7 @@ class Recipe:
     synth: str = ""  # a store of synthesised spectra of the prior rows: train on `SYNTH_BUCKETS`
     np_share: float = 0.0  # of the prior rows a step draws, those drawn among the natural products (`wdata.draw_rows`)
     lists: bool = False  # each step also a batch of candidate lists: turns of the guessing game
+    energies: bool = False  # read every collision energy of a stepped spectrum (`WriterConfig.energies`), not its first
     list_weight: float = 1.0
     list_synth_share: float = 0.5  # of the lists, those whose truth is a prior structure with synthesised spectra
     init: str = ""  # a checkpoint whose weights the model starts from: a best.pt (averaged weights), or a last.pt, whose
@@ -339,7 +341,8 @@ def run(args: argparse.Namespace) -> None:
     assert train_role_only(pack), "a training batch could draw a spectrum or molecule outside the training role"
     vocab = pack.vocab
     config = WriterConfig(**({"vocab": len(vocab.tokens), "pad": vocab.pad, "adducts": len(pack.adduct_deltas),
-                              "sources": 2 if recipe.synth else 1, "board": BOARD if recipe.lists else 0}
+                              "sources": 2 if recipe.synth else 1, "board": BOARD if recipe.lists else 0,
+                              "energies": MAX_CE_VALUES if recipe.energies else 1}
                              | (json.loads(args.config) if args.config else {})))
     use_expandable_segments()
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported(including_emulation=False):

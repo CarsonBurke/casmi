@@ -69,7 +69,7 @@ class Bucket:
     def fields(self, c: WriterConfig) -> dict:
         b, s, t, a = self.evidence, c.spectra, c.peaks, c.alts
         return {"tokens": (np.uint8, (self.rows, self.length)), "formula": (np.int16, (self.rows, N_ELEMENTS)),
-                "source": (np.uint8, (b,)), "s_adduct": (np.int16, (b, s)), "s_ce": (np.float32, (b, s)), "s_pmz": (np.float32, (b, s)),
+                "source": (np.uint8, (b,)), "s_adduct": (np.int16, (b, s)), "s_ce": (np.float32, (b, s, c.energies)), "s_pmz": (np.float32, (b, s)),
                 "p_slot": (np.uint8, (b, t)), "p_mz": (np.float32, (b, t)), "p_w": (np.float32, (b, t)),
                 "p_n": (np.uint8, (b, t)), "p_alt": (np.uint8, (b, t, a, N_ELEMENTS)), "p_err": (np.int16, (b, t, a)),
                 "p_kind": (np.uint8, (b, t, a))}
@@ -108,12 +108,13 @@ class Shape:
 @njit(cache=True, nogil=True)
 def fill_query(i, rows, quota, peak_off, P_mz, P_w, P_n, P_alt, P_err, P_kind, S_adduct, S_ce, S_pmz,
                s_adduct, s_ce, s_pmz, p_slot, p_mz, p_w, p_n, p_alt, p_err, p_kind):
-    """Batch row i's evidence from pack spectra `rows` (one slot each), `quota` heaviest peaks of each."""
+    """Batch row i's evidence from pack spectra `rows` (one slot each), `quota` heaviest peaks of each, and the
+    first s_ce.shape[2] collision energies of each."""
     t = 0
     for slot in range(len(rows)):
         r = rows[slot]
         s_adduct[i, slot] = S_adduct[r]
-        s_ce[i, slot] = S_ce[r, 0]
+        s_ce[i, slot] = S_ce[r, :s_ce.shape[2]]
         s_pmz[i, slot] = S_pmz[r]
         a, b = peak_off[r], peak_off[r + 1]
         keep = np.arange(a, b)
@@ -167,12 +168,13 @@ def synth_peaks(ion_mz, ion_logp, gumbel, t_mz, t_w, t_n, t_err, pmz, out_mz, ou
 @njit(cache=True, nogil=True)
 def copy_peaks(i, rows, quota, peak_off, P_mz, P_w, S_adduct, S_ce, S_pmz, s_adduct, s_ce, s_pmz, p_slot, p_mz, p_w):
     """Batch row i's acquisitions and peaks from pack spectra `rows` (one slot each), `quota` heaviest peaks of
-    each, without an annotation (`annotate_row` gives one under any formula)."""
+    each and the first s_ce.shape[2] collision energies, without an annotation (`annotate_row` gives one under any
+    formula)."""
     t = 0
     for slot in range(len(rows)):
         r = rows[slot]
         s_adduct[i, slot] = S_adduct[r]
-        s_ce[i, slot] = S_ce[r, 0]
+        s_ce[i, slot] = S_ce[r, :s_ce.shape[2]]
         s_pmz[i, slot] = S_pmz[r]
         a, b = peak_off[r], peak_off[r + 1]
         keep = np.arange(a, b)
@@ -219,9 +221,9 @@ def annotate_row(i, formula, deltas, s_adduct, p_slot, p_mz, p_n, p_alt, p_err, 
 @njit(cache=True, nogil=True)
 def synth_slot(i, slot, t, quota, adduct, ce, pmz, ion_mz, ion_logp, gumbel, t_mz, t_w, t_n, t_err,
                s_adduct, s_ce, s_pmz, p_slot, p_mz, p_w):
-    """Batch row i's spectrum slot `slot` from one simulated acquisition (`synth_peaks`), its `quota` heaviest peaks
-    in m/z order from peak position t on, weights relative to the heaviest as a measured spectrum's are, without
-    an annotation. Returns the next free peak position."""
+    """Batch row i's spectrum slot `slot` from one simulated acquisition (`synth_peaks`; `ce` its collision energies,
+    s_ce.shape[2] of them), its `quota` heaviest peaks in m/z order from peak position t on, weights relative to the
+    heaviest as a measured spectrum's are, without an annotation. Returns the next free peak position."""
     s_adduct[i, slot] = adduct
     s_ce[i, slot] = ce
     s_pmz[i, slot] = pmz
@@ -257,19 +259,27 @@ class SynthStore:
             x._mmap.madvise(mmap.MADV_WILLNEED)
             setattr(self, k, x)
 
+    def energies(self, width: int) -> np.ndarray:
+        """(n, C, width) each condition's collision energies: the first alone (`cond_ce`, width 1) or the first
+        `width` of all of them (`cond_energies`, memory-mapped)."""
+        if width == 1:
+            return self.cond_ce[..., None]
+        return np.load(self.path / "cond_energies.npy", mmap_mode="r")[..., :width]
+
 
 class Templates:
     """The training spectra whose peak counts, weights, mass errors and unannotated peaks synthesised spectra take
     (`synth_peaks`): those of Enveda-180 molecules, the instrument the simulated conditions are drawn from. A
-    template shares the simulated acquisition's adduct and collision energy (which set a measured spectrum's weight
-    profile: the precursor's weight falls from .57 under 25 eV to 0 over 45) where that stratum has
-    `TEMPLATE_WINDOW` spectra, and is drawn among the `TEMPLATE_WINDOW` nearest in precursor m/z.
+    template shares the simulated acquisition's adduct and collision energies (which set a measured spectrum's weight
+    profile: the precursor's weight falls from .57 under 25 eV to 0 over 45), the first `energies` of them (1: the
+    first alone, which puts stepped 20/40/60 eV templates in 61% of the [M+H]+ "20 eV" stratum), where that stratum
+    has `TEMPLATE_WINDOW` spectra, and is drawn among the `TEMPLATE_WINDOW` nearest in precursor m/z.
 
     `ppm[row]` is a template's precursor error: its measured precursor m/z against its molecule's ion under its
     adduct (`lines`: `casmi.aligned.synth.adduct_lines`), in ppm. A simulated precursor takes it; exact, it would
     tell its structure's formula from every other formula of the mass, as no measured precursor does."""
 
-    def __init__(self, pack: WriterPack, lines: np.ndarray):
+    def __init__(self, pack: WriterPack, lines: np.ndarray, energies: int = 1):
         from casmi.chem import ELEMENT_MASSES
 
         rows = np.flatnonzero((np.asarray(pack.s_role) & ROLE_TRAIN) > 0)
@@ -281,21 +291,26 @@ class Templates:
         self.ppm[rows] = (np.asarray(pack.s_pmz)[rows] / exact - 1) * 1e6
         rows = rows[np.argsort(np.asarray(pack.s_pmz)[rows], kind="stable")]
         self.all = (rows, np.asarray(pack.s_pmz)[rows])
-        adduct, ce = np.asarray(pack.s_adduct)[rows], self._level(np.asarray(pack.s_ce)[rows, 0])
+        keys = np.c_[np.asarray(pack.s_adduct)[rows], self._level(np.asarray(pack.s_ce)[rows, :energies])]
+        strata, which, size = np.unique(keys, axis=0, return_inverse=True, return_counts=True)
         self.strata = {}
-        for a, e in {*zip(adduct.tolist(), ce.tolist(), strict=True)}:
-            members = (adduct == a) & (ce == e)
-            if members.sum() >= TEMPLATE_WINDOW:
-                self.strata[a, e] = (rows[members], self.all[1][members])
+        for k in np.flatnonzero(size >= TEMPLATE_WINDOW):
+            members = which == k
+            self.strata[self._key(strata[k, 0], strata[k, 1:])] = (rows[members], self.all[1][members])
 
     @staticmethod
     def _level(ce):
-        """A collision energy as a stratum key (unknown: -1)."""
+        """Collision energies as a stratum key (none or unknown: -1)."""
         return np.where(np.isfinite(ce), np.round(ce, 1), -1.0)
 
-    def draw(self, adduct: int, ce: float, pmz: float, rng: np.random.Generator) -> int:
-        """A pack spectrum row of the acquisition's stratum with a precursor m/z near `pmz`."""
-        rows, masses = self.strata.get((adduct, float(self._level(ce))), self.all)
+    @staticmethod
+    def _key(adduct, level) -> tuple:
+        return int(adduct), *map(float, level)
+
+    def draw(self, adduct: int, ce: np.ndarray, pmz: float, rng: np.random.Generator) -> int:
+        """A pack spectrum row of the acquisition's stratum (`ce`: its first `energies` collision energies) with a
+        precursor m/z near `pmz`."""
+        rows, masses = self.strata.get(self._key(adduct, self._level(np.atleast_1d(ce))), self.all)
         window = min(TEMPLATE_WINDOW, len(rows))
         first = min(max(int(np.searchsorted(masses, pmz)) - window // 2, 0), len(rows) - window)
         return int(rows[first + rng.integers(window)])
@@ -307,7 +322,8 @@ class SynthRows:
 
     def __init__(self, path: Path, pack: WriterPack, config: WriterConfig, counts: np.ndarray):
         self.store, self.pack, self.config, self.counts = SynthStore(path), pack, config, counts
-        self.templates = Templates(pack, self.store.adduct_line)
+        self.templates = Templates(pack, self.store.adduct_line, config.energies)
+        self.energies = self.store.energies(config.energies)
         assert len(self.store.present) == len(pack.prior_off) - 1, "the synthesised store is of another pack's prior rows"
         self.has = np.asarray(self.store.present).any(1)
         self.ions = self.store.ion_mz.shape[1]
@@ -322,10 +338,11 @@ class SynthRows:
         t = 0
         for slot, cond in enumerate(np.sort(rng.choice(conds, k, replace=False))):
             pmz, adduct = float(store.cond_pmz[r, cond]), int(store.cond_adduct[r, cond])
-            template = self.templates.draw(adduct, float(store.cond_ce[r, cond]), pmz, rng)
+            energies = self.energies[r, cond]
+            template = self.templates.draw(adduct, energies, pmz, rng)
             pmz *= 1 + self.templates.ppm[template] * 1e-6  # as measured
             a, z = pack.peak_off[template], pack.peak_off[template + 1]
-            t = synth_slot(i, slot, t, self.config.peaks // k, adduct, store.cond_ce[r, cond], pmz,
+            t = synth_slot(i, slot, t, self.config.peaks // k, adduct, energies, pmz,
                            store.ion_mz[store.at[r, cond]], store.ion_logp[store.at[r, cond]].astype(np.float32),
                            rng.gumbel(size=self.ions), pack.p_mz[a:z], pack.p_w[a:z], pack.p_n[a:z], pack.p_err[a:z, 0],
                            *_acquired(v))
