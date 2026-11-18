@@ -12,9 +12,11 @@ the competition's metric beside S1's sel.
 Rows. W1's stage-2 shortlist (`casmi.e2s.evaluate.W1_SHORT`, the top 500 of stage 1 per query), its (query,
 formula) groups that hold a truth (`casmi.e2s.evaluate.formula_rows`): the rows a likelihood score orders without
 a cross-formula calibration, as the s0 evaluation read them (ABLATIONS.md, "E2S slice scorer s0: full evaluation").
-A query is read through its spectra the forward trainers may use (`casmi.e2s.data.training_spectra`: eligible,
-singly charged known adducts), all of them, as W1 read its queries; a query with none such, or a row whose
-structure has no record (status 2), is unscored.
+A query is read through every spectrum a test query could be read through (`readable_spectra`: singly charged
+known adducts, high resolution where fwd-v2 trained only on it), all of them, as W1 read its queries; a row whose
+structure has no record (status 2) is unscored. Not the trainers' `casmi.e2s.data.training_spectra`: its precursor
+error is against the truth's mass, which a test query does not have, and its peak floor is a training choice (it
+left 48 pub queries without a spectrum and cut 53 others' spectra, all of which fwd-v2 read).
 
 Scores. A network reads the table in the per-query layout (`TableReader`, the reads' `train.QueryLayout`: per
 query its rows in units of `cands` columns, each row against every spectrum of its query) and scores each row with
@@ -84,6 +86,14 @@ def table() -> pl.DataFrame:
     return t
 
 
+def readable_spectra(spectra, high_res_only: bool) -> np.ndarray:
+    """Per corpus spectrum, whether a query may be read through it, from its own label-free fields alone: a known,
+    singly charged adduct (the emission annotates peaks under it) and, with `high_res_only`, high resolution."""
+    adduct = np.maximum(spectra.adduct_id, 0)
+    ok = (spectra.adduct_id >= 0) & (np.abs(spectra.adducts.charge[adduct]) == 1)
+    return ok & spectra.high_res if high_res_only else ok
+
+
 def query_spectra(qids: pl.Series, usable: np.ndarray) -> pl.DataFrame:
     """(qid, spectra): each query's `usable` spectra (a bool per corpus spectrum), sorted; an empty list where it has
     none."""
@@ -96,7 +106,6 @@ def build(out: Path, workers: int = 8) -> None:
     """The table (`table.parquet`: the rows, their store `row` and whether they are scored, `ok`), the queries'
     spectra (`queries.parquet`), the rows' records packed (`packed/`, `kpack.pack_store`: each distinct SMILES once)
     and the spectra packed (`spectra/`, fwd-v2's peak cut and intensity power, as ksel packs S1's)."""
-    from casmi.e2s.data import training_spectra
     from casmi.e2s.kgroups import FWD_V2, records
     from casmi.e2s.kpack import pack_store
     from casmi.forward.score import load_model
@@ -110,7 +119,7 @@ def build(out: Path, workers: int = 8) -> None:
     t = table()
     _, fwd_cfg = load_model(FWD_V2, torch.device("cpu"))
     spectra = SpectrumStore()
-    q = query_spectra(t["qid"].unique(), training_spectra(spectra, fwd_cfg))
+    q = query_spectra(t["qid"].unique(), readable_spectra(spectra, fwd_cfg.high_res_only))
     log(f"{t.height} rows of {t['qid'].n_unique()} queries; {q.filter(pl.col('spectra').list.len() == 0).height} "
         "queries without a usable spectrum")
     smiles = pl.Series(list(dict.fromkeys(t["smiles"].to_list())), dtype=pl.String)
