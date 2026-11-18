@@ -346,9 +346,12 @@ def test_read_batches_pair_each_query_with_its_formula_only_row(pack):
 
 
 def batch_tensors(pack, c):
-    _, buf = next(iter(Batches(pack.path, c, SMALL[1:])))
-    v = Shape(SMALL[1], c).views(buf.clone())
-    return v, SMALL[1]
+    """The first batch whose queries' peaks differ (the fixture's three molecules repeat: a row's evidence moved to
+    another row must change something) and that holds padding peak slots (which must carry nothing)."""
+    for _, buf in Batches(pack.path, c, SMALL[1:]):
+        v = Shape(SMALL[1], c).views(buf.clone())
+        if (not (v["p_mz"][:SMALL[1].queries] == v["p_mz"][0]).all()) and (v["p_slot"] == ABSENT).any():
+            return v, SMALL[1]
 
 
 def randomised(model: Writer) -> Writer:
@@ -612,12 +615,15 @@ def test_plan_packs_every_spelling_once_under_its_hypothesis_slot(pack):
 
 
 def test_slice_read_ranks_truths_among_their_rows_and_scores_missing_reads_zero():
-    from casmi.aligned.score import slice_read
+    from casmi.aligned.score import slice_ranks, slice_read, split_ranks
 
     q = np.array([0, 0, 0, 1, 1, 2, 2])
     is_true = np.array([True, False, False, False, True, True, False])
     score = np.array([1.0, 2.0, np.nan, 0.0, 0.0, np.nan, 1.0])  # under a rival and an unscored one; tied; truth unscored
-    out = slice_read(score, q, is_true, np.array([True, False, False]))
+    e180 = np.array([True, False, False])
+    out = slice_read(score, q, is_true, e180)
+    per_query = slice_ranks(score, q, is_true, 3)  # what a paired comparison of two reads takes
+    assert per_query["rr"].tolist() == pytest.approx([1 / 3, 0.75, 0.0]) and split_ranks(per_query, e180) == out
     assert out["rr"]["e180"] == pytest.approx(1 / 3) and out["rr"]["other"] == 0.5 * (0.75 + 0.0)
     assert out["rr"]["sel"] == pytest.approx(0.5 * (1 / 3 + 0.375)) and out["top1"]["other"] == 0.25
 

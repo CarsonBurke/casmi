@@ -26,9 +26,21 @@ remove from the formula-only likelihood. `best.pt` holds the averaged weights at
 culled when that stops improving (`casmi.autocull`).
 
 An invocation runs for `--minutes` and saves; the same command resumes it, so a long schedule is a chain of jobs
-that each fit the queue's 15 minutes.
+that each fit the queue's 15 minutes. A run's updates are its batch stream's batches in order, each once: batch n of
+the stream is a function of `seed` and n (`casmi.aligned.wdata.Batches`), the state carries the stream's position
+(`cursor`, apart from the schedule's `step`), and the warm-up calls that compile and capture the step's graphs are
+undone (`casmi.training.Rewind`). A resumed run therefore goes on as an uninterrupted one would, up to the GPU's
+own nondeterminism (not under `lists`: `wdata.Lists` draws a new stream at each start, by worker), and two recipes that differ in one part of a batch (say the prior rows' `np_share`) see the
+same queries batch for batch. A run started from another's checkpoint (`init`) under the same seed takes up the
+stream where that one stopped: no batch is replayed onto weights that have fitted it.
 
-Outputs (OUT): last.pt (resumable), best.pt, status.json, dev.jsonl (one record per read), tb/.
+The experimental protocol (docs/validation.md, "Writer A/Bs"): a trunk under `schedule` "wsd" keeps its whole state
+every `keep_every` steps of its constant phase; a branch (`branch`: one of those states) continues it exactly and
+decays over its own last `decay` steps with its treatment present; its control is the same branch without it.
+
+Outputs (OUT): last.pt (resumable), best.pt, status.json, dev.jsonl (one record per read), reads/<step>.npz (each
+query's read, for `casmi.aligned.paired`), step<N>.pt (with `keep_every`), tb/. `--read CHECKPOINT ...` writes
+checkpoints' development reads into OUT the same way, without training.
 """
 
 from __future__ import annotations
@@ -45,7 +57,7 @@ import torch
 
 from casmi.aligned.pack import OUT as PACK
 from casmi.aligned.pack import WriterPack
-from casmi.aligned.score import BoardRead, ListReader, S1Read, log_s1
+from casmi.aligned.score import BoardRead, ListReader, S1Read, log_s1, split_ranks
 from casmi.aligned.wdata import (
     BUCKETS,
     LIST_BUCKETS,
@@ -61,7 +73,7 @@ from casmi.aligned.writer import EVIDENCE, Guess, Writer, WriterConfig, config_o
 from casmi.autocull import AutoCullHook, MetricSpec
 from casmi.checkpoint import Checkpointer, save_atomic
 from casmi.cuda_graph import GraphedStep, StaticBatch, compiled, prewarm, use_expandable_segments
-from casmi.training import EMA, Waited, lr_at, make_optimizers, set_lr_scale
+from casmi.training import EMA, Rewind, Waited, lr_at, make_optimizers, set_lr_scale
 
 
 @dataclass
@@ -74,6 +86,9 @@ class Recipe:
     muon_lr: float = 0.005
     muon_wd: float = 0.05
     warmup: int = 200
+    schedule: str = "cosine"  # or "wsd": constant `lr` after the warm-up, then a decay over the last `decay` steps (`lr_at`)
+    decay: int = 0
+    seed: int = 0  # the batch stream (`wdata.Batches`): the arms of an A/B share it, a replicate takes its own
     ema_steps: int = 500
     eval_every: int = 500
     log_every: int = 100
@@ -84,7 +99,12 @@ class Recipe:
     list_weight: float = 1.0
     list_synth_share: float = 0.5  # of the lists, those whose truth is a prior structure with synthesised spectra
     init: str = ""  # a checkpoint whose weights the model starts from: a best.pt (averaged weights), or a last.pt, whose
-    # optimizer moments carry over too (set `warmup` 0 and `lr` near where that run's schedule ended)
+    # optimizer moments, weight average and batch stream position carry over too (set `warmup` 0 and `lr` near where
+    # that run's schedule ended: a higher rate on the same weights costs ~2 nats of dev nll at once, ABLATIONS.md)
+    branch: str = ""  # a kept state of a constant-rate run (`keep_every`): this run continues it (weights, moments,
+    # averages, step, the stream's position) under the trunk's recipe but for the fields `--recipe` states, which
+    # must keep the rate up to there (`branches`)
+    keep_every: int = 0  # > 0: the whole state is also kept as step<N>.pt every this many steps, a branch's start
     cull_warmup: int = 4  # development reads before patience starts
     cull_patience: int = 4
     cull_min_delta: float = 0.003  # of the selection read's RR@25
@@ -196,6 +216,15 @@ def read_likelihoods(steps: list[ReadStep], batches: list, buckets: tuple[Bucket
     return out
 
 
+def per_query_reads(nll: np.ndarray, dev_qid: np.ndarray, dev_e180: np.ndarray, ranks: dict[str, dict[str, np.ndarray]],
+                    qid: np.ndarray, e180: np.ndarray) -> dict[str, np.ndarray]:
+    """A development read per query, what a paired comparison of two reads needs (`casmi.aligned.paired`): the
+    likelihood read's (`read_likelihoods`: nll, nll_formula, tokens; NaN where a query was not read) by `dev_qid`,
+    and the ranking read's (`S1Read.per_query`: <score>_rr, <score>_top1) by `qid`, each with its e180 flags."""
+    return {"dev_qid": dev_qid, "dev_e180": dev_e180, "nll": nll[:, 0], "nll_formula": nll[:, 1], "tokens": nll[:, 2],
+            "qid": qid, "e180": e180} | {f"{name}_{what}": x for name, read in ranks.items() for what, x in read.items()}
+
+
 def dev_record(nll: np.ndarray, e180: np.ndarray) -> dict:
     """The development read's numbers from `read_likelihoods` of the S1 queries."""
     ok = np.isfinite(nll[:, 0])
@@ -208,13 +237,104 @@ def dev_record(nll: np.ndarray, e180: np.ndarray) -> dict:
     return rec
 
 
+class DevRead:
+    """The development read (the module's): each S1 query's likelihoods with spectra and with the formula alone
+    (`read_likelihoods`) and its truth's ranks (`casmi.aligned.score.S1Read`; with `game`, the guessing game's
+    lists too). A call reads the model's current weights and returns the summary record and the per-query reads
+    (`per_query_reads`)."""
+
+    def __init__(self, model: Writer, forward, pack: WriterPack, config: WriterConfig, device: torch.device, pool,
+                 game: bool = False):
+        self.reads = [ReadStep(model, forward, Shape(b, config), device, pool) for b in BUCKETS]
+        self.ranking = S1Read(ListReader(model, device, pool), pack, config, BoardRead(model, device, pool) if game else None)
+        s1 = pack.queries.filter(set="s1")
+        self.qid, self.e180 = s1["qid"].to_numpy(), (s1["pool"] == "e180").to_numpy()
+        self.batches = query_batches(pack, config, [np.asarray(x) for x in s1["spectra"].to_list()], s1["mol"].to_numpy())
+
+    def warm(self) -> list[tuple[GraphedStep, torch.Tensor]]:
+        """A batch per graph, for `casmi.cuda_graph.prewarm`."""
+        return [(self.reads[b], buf) for b, buf in {b: buf for b, buf, _ in reversed(self.batches)}.items()] + self.ranking.warm()
+
+    def __call__(self) -> tuple[dict, dict[str, np.ndarray]]:
+        nll = read_likelihoods(self.reads, self.batches, BUCKETS, len(self.qid))
+        ranks = self.ranking.per_query()
+        rec = dev_record(nll, self.e180)
+        rec["s1"] = {"slice": {name: split_ranks(x, self.ranking.e180) for name, x in ranks.items()}}
+        return rec, per_query_reads(nll, self.qid, self.e180, ranks, self.ranking.qid, self.ranking.e180)
+
+
+def read_checkpoints(paths: list[Path], out: Path, pack_path: Path) -> None:
+    """Checkpoints' development reads, each into OUT/<run>_<file>/ as a run's own reads are written (reads/<step>.npz,
+    dev.jsonl): a best.pt's weights, or a run state's averaged weights (last.pt, step<N>.pt). One process and one set
+    of graphs for all (the checkpoints must share a configuration; each is loaded into the same tensors). For paired
+    comparisons (`casmi.aligned.paired`) of checkpoints that no run read this way; a checkpoint named twice is read
+    twice (`_2`, ...): the read's own reproducibility."""
+    use_expandable_segments()
+    torch.set_float32_matmul_precision("high")
+    device = torch.device("cuda")
+    pack = WriterPack(pack_path)
+    config = config_of(torch.load(paths[0], map_location="cpu", weights_only=False, mmap=True)["config"])
+    model = Writer(config, pack.vocab).to(device).eval()
+    handle = torch.cuda.graph_pool_handle()
+    development = DevRead(model, compiled(model, variants=len(BUCKETS)), pack, config, device, lambda: handle,
+                          bool(config.board))
+    labels: dict[str, int] = {}
+    for path in paths:
+        state = torch.load(path, map_location=device, weights_only=False)
+        if config_of(state["config"]) != config:
+            raise ValueError(f"{path} is of another configuration than {paths[0]}")
+        model.load_state_dict(state["model"])  # in place: the captured graphs read these tensors
+        if "ema" in state:
+            with torch.no_grad():
+                torch._foreach_copy_(list(model.parameters()), state["ema"]["avg"])
+        if not labels:
+            prewarm(development.warm())
+        label = f"{path.parent.name}_{path.stem}"
+        labels[label] = labels.get(label, 0) + 1
+        dest = out / (label if labels[label] == 1 else f"{label}_{labels[label]}")
+        rec, per_query = development()
+        (dest / "reads").mkdir(parents=True, exist_ok=True)
+        np.savez(dest / "reads" / f"{state['step']}.npz", **per_query)
+        rec |= {"step": state["step"], "checkpoint": str(path)}
+        with (dest / "dev.jsonl").open("a") as f:
+            f.write(json.dumps(rec) + "\n")
+        print(json.dumps({"label": dest.name, "step": rec["step"], "nll": rec["nll"],
+                          "sel": rec["s1"]["slice"]["own"]["rr"]["sel"]}), flush=True)
+
+
+BRANCH_FIXED = ("lr", "muon_lr", "warmup", "optimizer", "weight_decay", "muon_wd")
+
+
+def branches(trunk: Recipe, branch: Recipe, step: int) -> None:
+    """Raise unless `branch` can continue `trunk`'s state kept at `step`: the same optimizer and rates
+    (`BRANCH_FIXED`), and the trunk's rate at the end of its warm-up and at the branch point (checked at the warm-up's
+    end, step - 1 and step: enough for two WSD schedules, whose rates agree everywhere before either decays). The rest is the branch's own: the decay, the data and objective it is about, and its `seed`
+    (the stream goes on from the trunk's position either way, so no batch is replayed; the arms of one A/B share a
+    seed, and a replicate of an arm takes another)."""
+    differ = [k for k in BRANCH_FIXED if getattr(trunk, k) != getattr(branch, k)]
+    if differ:
+        raise ValueError(f"a branch keeps its trunk's {differ}")
+    for s in (min(step, trunk.warmup), step - 1, step):
+        if not math.isclose(lr_at(s, trunk.steps, trunk.warmup, trunk), lr_at(s, branch.steps, branch.warmup, branch)):
+            raise ValueError(f"the branch's rate at step {s} is not its trunk's: branch at a step of the trunk's "
+                             "constant phase, with the branch's decay after it")
+
+
 def run(args: argparse.Namespace) -> None:
     deadline = time.monotonic() + 60 * args.minutes
     out: Path = args.out
     out.mkdir(parents=True, exist_ok=True)
-    recipe = Recipe(**(json.loads(args.recipe) if args.recipe else {}))
+    overrides = json.loads(args.recipe) if args.recipe else {}
+    if overrides.get("branch") and overrides.get("init"):
+        raise ValueError("a run either branches from a kept state or starts from a checkpoint (`init`), not both")
+    if overrides.get("branch"):  # a branch's recipe is its trunk's but for what it states (and keeps no states)
+        trunk = torch.load(overrides["branch"], map_location="cpu", weights_only=False, mmap=True)["recipe"]
+        overrides = trunk | {"keep_every": 0, "init": ""} | overrides
+    recipe = Recipe(**overrides)
     if args.steps:
         recipe.steps = args.steps
+    if recipe.schedule == "wsd" and not 0 < recipe.decay <= recipe.steps - recipe.warmup:
+        raise ValueError("a warmup-stable-decay schedule needs a decay inside its steps")
     pack = WriterPack(args.pack)
     assert train_role_only(pack), "a training batch could draw a spectrum or molecule outside the training role"
     vocab = pack.vocab
@@ -232,7 +352,7 @@ def run(args: argparse.Namespace) -> None:
     opts = make_optimizers(model, model.hidden_matrices(), recipe)
     cull = AutoCullHook({"objective": MetricSpec("min", recipe.cull_min_delta)}, warmup_evaluations=recipe.cull_warmup,
                         patience_evaluations=recipe.cull_patience)
-    step, best, culled = 0, math.inf, False
+    step, best, culled, cursor = 0, math.inf, False, 0  # cursor: the next batch of the stream (`wdata.Batches`)
     last = out / "last.pt"
     fresh = not last.exists()
     if fresh and recipe.init:
@@ -244,7 +364,21 @@ def run(args: argparse.Namespace) -> None:
         if "opts" in start and not loaded.missing_keys:  # a run's last.pt: its optimizers' moments carry over
             for opt, saved in zip(opts, start["opts"], strict=True):  # the moments; the rates are this recipe's
                 opt.load_state_dict({"state": saved["state"], "param_groups": opt.state_dict()["param_groups"]})
+        if start.get("seed") == recipe.seed:  # the stream goes on where the initial run's stopped: no batch replayed
+            cursor = start.get("cursor", 0)
     ema = EMA(list(model.parameters()), 1 - 1 / recipe.ema_steps)
+    if fresh and recipe.init and "ema" in start and not loaded.missing_keys:
+        ema.load_state_dict(start["ema"])  # a run state's average goes on too: the run's reads begin at its parent's
+    if fresh and recipe.branch:
+        start = torch.load(recipe.branch, map_location=device, weights_only=False)
+        if config_of(start["config"]) != config:
+            raise ValueError("the branch's trunk is of another configuration")
+        branches(Recipe(**start["recipe"]), recipe, start["step"])
+        model.load_state_dict(start["model"])
+        for opt, saved in zip(opts, start["opts"], strict=True):  # the moments; the rates are this recipe's (the same)
+            opt.load_state_dict({"state": saved["state"], "param_groups": opt.state_dict()["param_groups"]})
+        ema.load_state_dict(start["ema"])
+        step, cursor = start["step"], start["cursor"]
     if last.exists():
         state = torch.load(last, map_location=device, weights_only=False)
         if config_of(state["config"]) != config or Recipe(**state["recipe"]) != recipe:
@@ -254,12 +388,13 @@ def run(args: argparse.Namespace) -> None:
             opt.load_state_dict(saved)
         ema.load_state_dict(state["ema"])
         cull.load_state_dict(state["cull"])
-        step, best, culled = state["step"], state["best"], state["culled"]
+        step, best, culled, cursor = state["step"], state["best"], state["culled"], state.get("cursor", state["step"])
+        # (a run saved before the stream position was kept: its old stream was seeded by step, so any is new to it)
 
     def state() -> dict:
         return {"model": model.state_dict(), "opts": [o.state_dict() for o in opts], "ema": ema.state_dict(),
-                "cull": cull.state_dict(), "step": step, "best": best, "culled": culled, "config": asdict(config),
-                "recipe": asdict(recipe), "vocab": vocab.tokens}
+                "cull": cull.state_dict(), "step": step, "best": best, "culled": culled, "cursor": cursor,
+                "seed": recipe.seed, "config": asdict(config), "recipe": asdict(recipe), "vocab": vocab.tokens}
 
     from casmi.tb import SummaryWriter
 
@@ -279,13 +414,7 @@ def run(args: argparse.Namespace) -> None:
         guess = compiled(Guess(model).to(device), variants=len(LIST_BUCKETS))
         train += [BoardStep(model, guess, opts, ema, Shape(b, config), list_totals, recipe.list_weight, lambda: handle)
                   for b in LIST_BUCKETS]
-    reads = [ReadStep(model, forward, Shape(b, config), device, lambda: handle) for b in BUCKETS]
-    ranking = S1Read(ListReader(model, device, lambda: handle), pack, config,
-                     BoardRead(model, device, lambda: handle) if recipe.lists else None)
-
-    s1 = pack.queries.filter(set="s1")
-    dev = query_batches(pack, config, [np.asarray(x) for x in s1["spectra"].to_list()], s1["mol"].to_numpy())
-    dev_e180 = (s1["pool"] == "e180").to_numpy()
+    development = DevRead(model, forward, pack, config, device, lambda: handle, recipe.lists)
 
     store = Path(recipe.synth) if recipe.synth else None
 
@@ -297,11 +426,11 @@ def run(args: argparse.Namespace) -> None:
     # A step's calls, each (graph, batch): the writer's batch and, under `lists`, a batch of lists (graph
     # `len(shapes) + its bucket`) whose call makes the update.
     if recipe.lists:
-        halves = [load(Batches(args.pack, config, buckets, step, store, recipe.np_share), recipe.workers - recipe.workers // 2),
-                  load(Lists(args.pack, config, LIST_BUCKETS, step, store, recipe.list_synth_share, recipe.np_share), recipe.workers // 2)]
+        halves = [load(Batches(args.pack, config, buckets, recipe.seed, store, recipe.np_share, cursor), recipe.workers - recipe.workers // 2),
+                  load(Lists(args.pack, config, LIST_BUCKETS, recipe.seed, store, recipe.list_synth_share, recipe.np_share, cursor), recipe.workers // 2)]
         stream = ([plain, (len(shapes) + b, buf)] for plain, (b, buf) in zip(*halves, strict=True))
     else:
-        halves = [load(Batches(args.pack, config, buckets, step, store, recipe.np_share), recipe.workers)]
+        halves = [load(Batches(args.pack, config, buckets, recipe.seed, store, recipe.np_share, cursor), recipe.workers)]
         stream = ([plain] for plain in halves[0])
     # Every graph warms before any captures (`cuda_graph.prewarm`): hold steps until each graph has a batch.
     held: list[list[tuple[int, torch.Tensor]]] = []
@@ -309,18 +438,23 @@ def run(args: argparse.Namespace) -> None:
         held.append(next(stream))
     first = {b: buf for calls in reversed(held) for b, buf in calls}
     set_lr_scale(opts, lr_at(step, recipe.steps, recipe.warmup, recipe) / recipe.lr)
+    # The warm-up calls are real steps (`cuda_graph.prewarm`): undone, so a run's updates are its stream's batches in
+    # order, each once, whether or not it was resumed.
+    rewind = Rewind(list(model.parameters()), opts, [ema])
     warm = prewarm([(train[b], first[b]) for b in sorted(first)])  # the writer's graphs, then the lists'
-    step += sum(t.warmup for t in train if t.apply)
-    warm += prewarm([(reads[b], buf) for b, buf in {b: buf for b, buf, _ in reversed(dev)}.items()])
-    warm += prewarm(ranking.warm())
+    rewind.restore()
+    del rewind
+    warm += prewarm(development.warm())
     print(json.dumps({"prewarm_s": warm, "held_steps": len(held)}), flush=True)
     totals.zero_()
     list_totals.zero_()
 
     def read() -> dict:
+        """The development record under the averaged weights; each query's reads go to reads/<step>.npz."""
         with ema.applied():
-            rec = dev_record(read_likelihoods(reads, dev, BUCKETS, len(s1)), dev_e180)
-            rec["s1"] = {"slice": ranking()}
+            rec, per_query = development()
+        (out / "reads").mkdir(exist_ok=True)
+        np.savez(out / "reads" / f"{step}.npz", **per_query)
         return rec | {"step": step}
 
     def evaluate() -> None:
@@ -337,7 +471,7 @@ def run(args: argparse.Namespace) -> None:
             best = objective
             with ema.applied():
                 save_atomic({"model": model.state_dict(), "config": asdict(config), "vocab": vocab.tokens, "step": step,
-                             "dev": rec}, out / "best.pt")
+                             "cursor": cursor, "seed": recipe.seed, "dev": rec}, out / "best.pt")
         culled = cull(objective=objective).should_cull
         rec |= {"best": best, "culled": culled, "read_s": time.perf_counter() - t}
         with (out / "dev.jsonl").open("a") as f:
@@ -349,16 +483,18 @@ def run(args: argparse.Namespace) -> None:
         tmp.write_text(json.dumps({"step": step, "steps": recipe.steps, "best": best, "culled": culled, "done": done}) + "\n")
         tmp.replace(out / "status.json")
 
-    if fresh and recipe.init:  # the initial weights' read (the warm-up's updates are at the schedule's first rate)
+    if fresh and (recipe.init or recipe.branch):  # the starting weights' read
         evaluate()
     began, logged = time.perf_counter(), step
-    # The warm-up calls were their batches' steps: a held step that lent a batch to one is not run again.
-    pending = iter([calls for calls in held if all(buf is not first[b] for b, buf in calls)])
+    pending = iter(held)  # the stream's first steps, held for the warm-up and undone there: each runs now, in order
     while step < recipe.steps and not culled and time.monotonic() < deadline:
         set_lr_scale(opts, lr_at(step, recipe.steps, recipe.warmup, recipe) / recipe.lr)
         for b, buf in next(pending, None) or next(stream):
             train[b](buf)
         step += 1
+        cursor += 1
+        if recipe.keep_every and step % recipe.keep_every == 0:
+            checkpoints.save(state(), out / f"step{step}.pt")
         if step % recipe.log_every == 0:
             sums = totals.cpu().numpy()
             totals.zero_()
@@ -438,7 +574,13 @@ def main() -> None:
                          "resumes (a job stays inside the queue's 15 minutes; a long schedule is a chain of them)")
     ap.add_argument("--config", help="JSON overrides of WriterConfig")
     ap.add_argument("--recipe", help="JSON overrides of Recipe")
-    run(ap.parse_args())
+    ap.add_argument("--read", type=Path, nargs="+", help="no training: these checkpoints' development reads into OUT "
+                    "(`read_checkpoints`)")
+    args = ap.parse_args()
+    if args.read:
+        read_checkpoints(args.read, args.out, args.pack)
+    else:
+        run(args)
 
 
 if __name__ == "__main__":

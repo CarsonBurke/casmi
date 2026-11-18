@@ -613,16 +613,27 @@ S1_ROWS = ("Development lists (data/e2s/ksel, the queries omni's val/ reads), ea
            "ranks above the truth; a query without a read scores 0.")
 
 
-def slice_read(score: np.ndarray, q: np.ndarray, is_true: np.ndarray, e180: np.ndarray) -> dict:
-    """RR@25 and P(rank 1) of each query's truth among its other rows (`casmi.e2s.kread.ranks`), split as
-    `kread.split` does. An unscored row (no spelling: 37 of the S1 rivals) is ranked above the truth and a query
-    whose truth is unscored scores 0, so what the writer cannot read never flatters it."""
-    from casmi.e2s.kread import ranks, rr_top1, split
+def slice_ranks(score: np.ndarray, q: np.ndarray, is_true: np.ndarray, queries: int) -> dict[str, np.ndarray]:
+    """Per query, RR@25 and P(rank 1) of its truth among its other rows (`casmi.e2s.kread.ranks`). An unscored row
+    (no spelling: 37 of the S1 rivals) is ranked above the truth and a query whose truth is unscored scores 0, so
+    what the writer cannot read never flatters it."""
+    from casmi.e2s.kread import ranks, rr_top1
 
     score = np.where(np.isnan(score) & ~is_true, np.inf, score)
-    better, tied, ok = ranks(score, q, is_true, ~is_true, len(e180))
+    better, tied, ok = ranks(score, q, is_true, ~is_true, queries)
     rr, top1 = rr_top1(better, tied)
-    return {"rr": split(np.where(ok, rr, 0.0), e180), "top1": split(np.where(ok, top1, 0.0), e180)}
+    return {"rr": np.where(ok, rr, 0.0), "top1": np.where(ok, top1, 0.0)}
+
+
+def split_ranks(ranks: dict[str, np.ndarray], e180: np.ndarray) -> dict:
+    """Per-query reads as `kread.split` means them."""
+    from casmi.e2s.kread import split
+
+    return {k: split(x, e180) for k, x in ranks.items()}
+
+
+def slice_read(score: np.ndarray, q: np.ndarray, is_true: np.ndarray, e180: np.ndarray) -> dict:
+    return split_ranks(slice_ranks(score, q, is_true, len(e180)), e180)
 
 
 def pools_of(score: np.ndarray, bounds: np.ndarray, size: int = POOL) -> list[np.ndarray]:
@@ -661,6 +672,7 @@ class S1Read:
         heads = [s1[int(q)] for q in qid[bounds[:-1]]]
         self.q, self.is_true = np.repeat(np.arange(len(heads)), np.diff(bounds)), t["is_true"].to_numpy()
         self.e180 = np.array([h[2] for h in heads])
+        self.qid = qid[bounds[:-1]]
         self.cand, self.spectra = self.store.rows(t["ik14"]), [h[1] for h in heads]
         self.formula = np.asarray(pack.m_formula)[[h[0] for h in heads]]  # every row is of its truth's formula
         self.plan = plan(pack, config, self.store, self.cand, bounds, self.spectra, self.formula[self.q], random=False)
@@ -679,7 +691,8 @@ class S1Read:
             out += self.game.warm(self.pack, self.store, self._pools(canonical)[1], self.spectra, self.formula)
         return out
 
-    def __call__(self) -> dict:
+    def per_query(self) -> dict[str, dict[str, np.ndarray]]:
+        """Per score name, each query's RR@25 and P(rank 1) (`slice_ranks`): what a paired comparison of two reads needs."""
         scores = self.reader.read(self.plan)
         scores = {name: scores[key] for name, key in S1_KEYS.items()}
         if self.game is not None:
@@ -687,7 +700,10 @@ class S1Read:
             place, first = self.game.read(self.pack, self.store, pools, self.spectra, self.formula)
             scores["seq"] = listed(scores["own"], rows, place)
             scores["board"] = listed(scores["own"], rows, [np.argsort(np.argsort(-x, kind="stable"), kind="stable") for x in first])
-        return {name: slice_read(x, self.q, self.is_true, self.e180) for name, x in scores.items()}
+        return {name: slice_ranks(x, self.q, self.is_true, len(self.e180)) for name, x in scores.items()}
+
+    def __call__(self) -> dict:
+        return {name: split_ranks(read, self.e180) for name, read in self.per_query().items()}
 
 
 def log_s1(writer, read: dict, step: int, board: int = 0) -> None:
