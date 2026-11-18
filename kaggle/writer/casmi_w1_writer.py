@@ -93,17 +93,20 @@ def main() -> None:
 
     run("casmi.data.test_set", "--src", test)
     stamp("test set converted")
-    stage = ["--run", writer / "run", "--weight", header["weight"], "--top", header["top"], "--test", TREE / "data/test",
-             "--work", TREE / "writer/work", "--workers", min(os.cpu_count() or 1, 8)]
-    keep = WORK / "writer"
+    work, keep = TREE / "writer/work", WORK / "writer"
     if check is not None:
         keep.mkdir(parents=True)
-        run("casmi.aligned.serve", "--ranked", check.parent / "ranked.parquet", *stage, "--out", keep / "fused.parquet", path=source)
-        shutil.copy(TREE / "writer/work/report.json", keep / "report.json")
+        run("casmi.aligned.serve", "--ranked", check.parent / "ranked.parquet", "--test", TREE / "data/test", "--run", writer / "run",
+            *(x for k, v in header["arguments"].items() for x in (f"--{k}", v)), "--work", work,
+            "--workers", min(os.cpu_count() or 1, 8), "--out", keep / "answers.parquet", path=source)
+        for name in ("report.json", "written.parquet"):
+            if (work / name).exists():
+                shutil.copy(work / name, keep / name)
         stamp("writer stage checked; no submission")
         return
-    run(writer / "w1.py", "--source", source, *stage, *([] if rerun else ["--keep", keep]), "--",
-        "--mode", mode, "--sample", test.parent / "sample_submission.csv", "--out", WORK / "submission.csv", module=False)
+    run(writer / "w1.py", "--release", writer, "--source", source, "--test", TREE / "data/test", "--work", work,
+        *([] if rerun else ["--keep", keep]), "--", "--mode", mode, "--sample", test.parent / "sample_submission.csv",
+        "--out", WORK / "submission.csv", module=False)
     stamp("submission written")
 
 

@@ -14,6 +14,7 @@ import torch.nn.functional as F
 
 from casmi.denovo.model import DecodeCache, Generator
 from casmi.denovo.tokens import Vocab
+from casmi.device import amp_dtype
 
 
 class DecodeWorkspace:
@@ -28,8 +29,9 @@ class DecodeWorkspace:
         self.temperature = temperature
         self.graph_chunk = graph_chunk
         self.rng = torch.Generator(device=memory.device) if method == 'sample' else None
+        self.dtype = amp_dtype(memory.device)  # bf16; fp16 on a GPU without native bf16
         self.project = torch.compile(self._project_memory, fullgraph=True)
-        with torch.autocast('cuda', dtype=torch.bfloat16):
+        with torch.autocast('cuda', dtype=self.dtype):
             cross = self.project(memory)
         shape = (width, model.config.heads, length, model.config.d // model.config.heads)
         self.cache = DecodeCache([k.new_zeros(shape) for k, _ in cross],
@@ -96,7 +98,7 @@ class DecodeWorkspace:
         self.score.copy_(next_score)
 
     def _body(self):
-        with torch.autocast('cuda', dtype=torch.bfloat16, cache_enabled=False):
+        with torch.autocast('cuda', dtype=self.dtype, cache_enabled=False):
             logits = self.forward(self.token, self.remaining, self.cache)
             logp, probabilities = self.probabilities(logits)
             if self.method == 'sample':
@@ -150,7 +152,7 @@ class DecodeWorkspace:
             self.reset(heavy)
 
     def update_memory(self, memory: torch.Tensor, mask: torch.Tensor):
-        with torch.autocast('cuda', dtype=torch.bfloat16):
+        with torch.autocast('cuda', dtype=self.dtype):
             for (new_k, new_v), (k, v) in zip(self.project(memory), self.cache.cross, strict=True):
                 k[:1].copy_(new_k)
                 v[:1].copy_(new_v)

@@ -607,6 +607,22 @@ def evidence_rows(pack: WriterPack, config: WriterConfig, spectra: list[np.ndarr
     return {k: x for k, x in v.items() if k not in ("tokens", "formula")}
 
 
+def hypothesis_rows(pack, config: WriterConfig, spectra: list[np.ndarray], formulas: np.ndarray) -> dict[str, np.ndarray]:
+    """`evidence_rows` of queries read under a hypothesis each: query i's spectra annotated online under
+    `formulas[i]` (element counts), as a list's hypotheses are (`annotate`). `pack`: a `WriterPack` or any spectra
+    selected as it selects its own (`casmi.aligned.pack.Acquired`)."""
+    shape = Shape(Bucket(2, len(spectra), 0), config)
+    _, v = shape.empty(pack.vocab.pad)
+    acquired = (pack.peak_off, pack.p_mz, pack.p_w, pack.s_adduct, pack.s_ce, pack.s_pmz)
+    deltas = np.asarray(pack.adduct_deltas)
+    for i, rows in enumerate(spectra):
+        rows = np.asarray(rows[: config.spectra], np.int64)
+        if len(rows):
+            copy_peaks(i, rows, config.peaks // len(rows), *acquired, *_acquired(v))
+            annotate(v, i, formulas[i], deltas)
+    return {k: x for k, x in v.items() if k not in ("tokens", "formula")}
+
+
 def train_role_only(pack: WriterPack) -> bool:
     """Whether every spectrum `Batches` can draw is a training spectrum of a training molecule (a check for tests
     and run starts)."""

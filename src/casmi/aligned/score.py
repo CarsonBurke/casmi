@@ -60,7 +60,7 @@ from numba import njit
 from torch import nn
 
 from casmi import usage
-from casmi.aligned.pack import MAX_LEN, Acquired, WriterPack, _init_spell, _spell
+from casmi.aligned.pack import MAX_LEN, Acquired, WriterPack, _encode, _init_spell, _spell
 from casmi.aligned.pack import OUT as PACK
 from casmi.aligned.wdata import Bucket, _acquired, annotate, bucket_of, copy_peaks
 from casmi.aligned.writer import ABSENT, EVIDENCE, Writer, WriterConfig, config_of, teacher_sums
@@ -252,22 +252,24 @@ def _digest(path: Path) -> str:
 
 
 def write_candidates(out: Path, rows: pl.DataFrame, tokens: tuple[str, ...], random: int, workers: int,
-                     formulas: bool = False) -> dict:
+                     formulas: bool = False, spelled: bool = False) -> dict:
     """A candidate store (`Candidates`) at `out` of the distinct structures of `rows` (ik14, smiles; a key's first
     row gives its SMILES): each one's canonical spelling and `random` random ones in the vocabulary `tokens`, RDKit
-    once per structure. `formulas`: also each structure's element counts from the rows' `formula`. Returns the
-    store's counts and the workers' usage."""
+    once per structure. `formulas`: also each structure's element counts from the rows' `formula`. `spelled`: the
+    rows' SMILES are canonical spellings already (no RDKit, no random ones). Returns the store's counts and the
+    workers' usage."""
+    assert not (spelled and random), "structures given as spellings have no molecule to respell"
     out.mkdir(parents=True, exist_ok=True)
     t = rows.unique("ik14", keep="first", maintain_order=True)
-    spelled: dict[int, tuple[list[np.ndarray], bool]] = {}
+    got: dict[int, tuple[list[np.ndarray], bool]] = {}
     pool_usage = usage.Workers()
     tasks = [(i, smiles, random) for i, smiles in enumerate(t["smiles"].to_list())]
     with mp.get_context("forkserver").Pool(workers, _init_spell, (tokens,)) as pool:
-        for i, ids, canonical, used in pool.imap_unordered(_spell, tasks, chunksize=512):
-            spelled[i] = (ids, canonical)
+        for i, ids, canonical, used in pool.imap_unordered(_encode if spelled else _spell, tasks, chunksize=512):
+            got[i] = (ids, canonical)
             pool_usage.add(used)
-    counts = np.array([len(spelled[i][0]) for i in range(len(t))], np.int64)
-    flat = [ids for i in range(len(t)) for ids in spelled[i][0]]
+    counts = np.array([len(got[i][0]) for i in range(len(t))], np.int64)
+    flat = [ids for i in range(len(t)) for ids in got[i][0]]
     np.save(out / "sp_tok.npy", np.concatenate(flat) if flat else np.zeros(0, np.uint8))
     np.save(out / "sp_off.npy", np.concatenate([[0], np.cumsum([len(x) for x in flat])]).astype(np.int64))
     np.save(out / "c_sp.npy", np.concatenate([[0], np.cumsum(counts)]).astype(np.int64))
@@ -277,9 +279,9 @@ def write_candidates(out: Path, rows: pl.DataFrame, tokens: tuple[str, ...], ran
 
         np.save(out / "c_formula.npy", formula_counts(t["formula"].to_list()))
     t.select("ik14", spellings=pl.Series(counts.astype(np.int32)),
-             canonical=pl.Series([spelled[i][1] for i in range(len(t))], dtype=pl.Boolean)).write_parquet(out / "cands.parquet")
+             canonical=pl.Series([got[i][1] for i in range(len(t))], dtype=pl.Boolean)).write_parquet(out / "cands.parquet")
     return {"rows": len(rows), "candidates": len(t), "spelled": int((counts > 0).sum()), "spellings": int(counts.sum()),
-            "canonical": int(sum(spelled[i][1] for i in range(len(t)))), "random": random, "workers": workers,
+            "canonical": int(sum(got[i][1] for i in range(len(t)))), "random": random, "workers": workers,
             "pool": pool_usage.report()}
 
 

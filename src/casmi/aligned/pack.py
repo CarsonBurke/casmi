@@ -118,6 +118,15 @@ def _spell(task: tuple[int, str, int]) -> tuple[int, list[np.ndarray], bool, dic
     return mol_id, list(out.values()), canonical, usage.process()
 
 
+def _encode(task: tuple[int, str, int]) -> tuple[int, list[np.ndarray], bool, dict]:
+    """`_spell` of a structure given as its canonical spelling itself (a writer's own structure,
+    `casmi.aligned.reach.structures`): no RDKit, the spelling alone."""
+    mol_id, smiles, _ = task
+    ids = _VOCAB.encode(smiles) if smiles else None
+    ok = ids is not None and len(ids) <= MAX_LEN
+    return mol_id, [ids.astype(np.uint8)] if ok else [], ok, usage.process()
+
+
 def _init_spell(tokens: tuple[str, ...]) -> None:
     global _VOCAB
     from casmi.denovo.tokens import Vocab

@@ -1,5 +1,6 @@
 """The writer kernel's seam in a frozen release (`kaggle/writer/w1.py`), with stub packages for both source trees."""
 
+import json
 import subprocess
 import sys
 import textwrap
@@ -31,7 +32,7 @@ def main():
     write_submission(top_answers(cands, "score", 1), None, None, args.out)
 """
 
-# A writer stage that reverses the order of the rows it is given, or returns something else.
+# A writer stage whose answers' table is the ranking reversed within each query and one written structure a query.
 SERVE = """
 import argparse, json
 from pathlib import Path
@@ -41,14 +42,18 @@ ap = argparse.ArgumentParser()
 for name in ("ranked", "test", "run", "work", "out"):
     ap.add_argument(f"--{name}", type=Path)
 ap.add_argument("--weight", type=float)
-ap.add_argument("--top", type=int)
+ap.add_argument("--policy")
 ap.add_argument("--workers", type=int)
 args = ap.parse_args()
+assert args.run.name == "run" and args.policy == "interleave"
 t = pl.read_parquet(args.ranked)
 assert t.columns == ["qid", "ik14", "smiles", "formula", "score"]
-out = t.select("qid", "ik14", score=pl.col("score").reverse().over("qid"))
-out.head(MODE_ROWS(out.height)).write_parquet(args.out)
-(args.work / "report.json").write_text(json.dumps({"rows": t.height, "weight": args.weight, "read_share_of_queries": READ}))
+out = t.select("qid", "ik14", "smiles", score=pl.col("score").reverse().over("qid"))
+new = pl.DataFrame({"qid": [0, 1], "ik14": ["W0", "W1"], "smiles": ["w", "x"], "score": [100.0, -100.0]})
+pl.concat([out, new]).head(ROWS(out.height + 2)).write_parquet(args.out)
+new.write_parquet(args.work / "written.parquet")
+(args.work / "report.json").write_text(json.dumps({"weight": args.weight, "read_share_of_queries": READ,
+                                                   "written": {"decoded_queries": 2}}))
 """
 
 
@@ -64,43 +69,46 @@ def trees(tmp_path):
     frozen = package(tmp_path / "frozen/src", {"casmi/__init__.py": "", "casmi/submit.py": SUBMIT})
     test = tmp_path / "test"
     test.mkdir()
-    # Query 0: three shortlist rows (top 3) and one below; query 1: two rows.
-    pl.DataFrame({"qid": [0, 0, 0, 0, 1, 1], "ik14": list("ABCDEF"), "smiles": list("abcdef"), "formula": ["X"] * 6,
-                  "score": [9.0, 8.0, 7.0, -5.0, 2.0, 1.0], "other": range(6)}).write_parquet(test / "cands.parquet")
+    pl.DataFrame({"qid": [0, 0, 0, 1, 1], "ik14": list("ABCEF"), "smiles": list("abcef"), "formula": ["X"] * 5,
+                  "score": [9.0, 8.0, 7.0, 2.0, 1.0], "other": range(5)}).write_parquet(test / "cands.parquet")
+    release = tmp_path / "release"
+    release.mkdir()
+    (release / "casmi-writer.json").write_text(json.dumps({"arguments": {"weight": 2.0, "policy": "interleave"}}))
 
     def run(rows: str, *extra: str, read: float = 1.0) -> subprocess.CompletedProcess:
         writer = package(tmp_path / "writer/src", {"casmi/__init__.py": "", "casmi/aligned/__init__.py": "",
-                                                   "casmi/aligned/serve.py": f"MODE_ROWS = {rows}\nREAD = {read}\n" + SERVE})
+                                                   "casmi/aligned/serve.py": f"ROWS = {rows}\nREAD = {read}\n" + SERVE})
         return subprocess.run(
-            [sys.executable, W1, "--source", writer, "--run", tmp_path / "run", "--weight", "2", "--top", "3", "--test", test,
-             "--work", tmp_path / "work", *extra, "--", "--out", tmp_path / "submission.csv"],
+            [sys.executable, W1, "--release", release, "--source", writer, "--test", test, "--work", tmp_path / "work", *extra,
+             "--", "--out", tmp_path / "submission.csv"],
             env={"PYTHONPATH": str(frozen)}, capture_output=True, text=True)
 
     return tmp_path, run
 
 
-def test_the_frozen_release_answers_from_the_fused_shortlist_and_keeps_its_own(trees):
+def test_the_frozen_release_answers_from_the_stages_table_and_keeps_its_own(trees):
     root, run = trees
     done = run("lambda n: n", "--keep", str(root / "keep"))
     assert done.returncode == 0, done.stderr
-    # The stage saw each query's top 3 and reversed them; the row below the shortlist kept its score.
-    assert pl.read_csv(root / "submission.csv").rows() == [(0, "c;b"), (1, "f;e")]
+    # The stage reversed each query's rows and wrote a structure above query 0's and below query 1's.
+    assert pl.read_csv(root / "submission.csv").rows() == [(0, "w;c"), (1, "f;e")]
     assert pl.read_csv(root / "keep/plain.csv").rows() == [(0, "a;b"), (1, "e;f")]
     assert pl.read_parquet(root / "keep/ranked.parquet")["ik14"].to_list() == list("ABCEF")
-    assert (root / "keep/fused.parquet").is_file() and (root / "keep/report.json").is_file()
+    assert pl.read_parquet(root / "keep/answers.parquet").height == 7
+    assert (root / "keep/report.json").is_file() and (root / "keep/written.parquet").is_file()
 
 
 def test_without_keep_only_the_submission_is_written(trees):
     root, run = trees
     assert run("lambda n: n").returncode == 0
-    assert pl.read_csv(root / "submission.csv").rows() == [(0, "c;b"), (1, "f;e")]
+    assert pl.read_csv(root / "submission.csv").rows() == [(0, "w;c"), (1, "f;e")]
     assert not (root / "keep").exists()
 
 
-def test_a_stage_that_returns_other_rows_fails_the_run(trees):
+def test_a_stage_without_a_table_fails_the_run(trees):
     root, run = trees
-    done = run("lambda n: n - 1")
-    assert done.returncode != 0 and "did not return the shortlist" in done.stderr
+    done = run("lambda n: 0")
+    assert done.returncode != 0 and "no table to take answers from" in done.stderr
     assert not (root / "submission.csv").exists()
 
 
@@ -113,5 +121,5 @@ def test_a_failed_stage_fails_the_run(trees):
 def test_a_stage_that_read_few_queries_fails_the_run(trees):
     root, run = trees
     done = run("lambda n: n", read=0.4)
-    assert done.returncode != 0 and "would be the frozen release's" in done.stderr
+    assert done.returncode != 0 and "read only 0.40 of the queries" in done.stderr
     assert not (root / "submission.csv").exists()

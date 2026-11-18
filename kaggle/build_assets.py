@@ -47,7 +47,8 @@ The current kernel requires these manifests for both base assets and overlays.
         --inverse runs/inverse/a/best.pt b=runs/inverse/b/best.pt --ranker data/models/ranker_x --data data/db/structures.parquet
 
 `--writer SLUG --run RUN --weight W` stages a writer release (data/kaggle/SLUG, marked by `casmi-writer.json`): the
-current source tree, RUN's best.pt and the weight its likelihood takes in a served ranking (`casmi.aligned.serve`).
+current source tree, RUN's best.pt and the arguments of its stage in a served ranking (`casmi.aligned.serve`: the
+weight its likelihood takes, and `--stage KEY=VALUE` for any other, e.g. `policy=written draws=256`).
 It is neither assets nor an overlay: the kernel `kaggle/writer` attaches it beside a frozen release, whose ranking
 it reorders within formula, so the frozen release's own datasets stay the bytes that were scored.
 
@@ -361,9 +362,10 @@ def committed_source() -> str:
     return git("rev-parse", "HEAD")
 
 
-def stage_writer(slug: str, run: Path, weight: float, top: int) -> None:
+def stage_writer(slug: str, run: Path, weight: float, top: int, stage: dict[str, str] | None = None) -> None:
     """Stage writer release `slug`: the source tree, `run`'s best.pt as `run/best.pt`, the frozen release's entry
-    point (`kaggle/writer/w1.py`) and the header the kernel reads the stage's arguments from."""
+    point (`kaggle/writer/w1.py`) and the header the kernel reads the stage's arguments from (`arguments`:
+    `casmi.aligned.serve`'s options by name; `stage` adds to the weight and the shortlist)."""
     import torch
 
     if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
@@ -379,7 +381,7 @@ def stage_writer(slug: str, run: Path, weight: float, top: int) -> None:
         snapshot(WRITER, out / WRITER.name)
         _write_json(out / "casmi-writer.json",
                     {"run": str(run), "step": step, "checkpoint": file_digest(out / "run/best.pt"),
-                     "weight": weight, "top": top, "head": head})
+                     "arguments": {"weight": weight, "top": top, **(stage or {})}, "head": head})
         _write_json(out / "dataset-metadata.json", {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
 
     publish(ROOT / "data/kaggle" / slug, build)
@@ -391,6 +393,8 @@ def main() -> None:
     ap.add_argument("--run", type=Path, help="the writer's run directory (its best.pt)")
     ap.add_argument("--weight", type=float, help="the writer's weight beside the served ranking's own score")
     ap.add_argument("--top", type=int, default=500, help="the served ranking's stage-2 shortlist per query")
+    ap.add_argument("--stage", nargs="*", default=[], metavar="KEY=VALUE",
+                    help="further `casmi.aligned.serve` options of a writer release (policy, draws, insert, after)")
     ap.add_argument("--inverse", nargs="+", help="primary path and optional name=path checkpoints")
     ap.add_argument("--ranker", type=Path)
     ap.add_argument("--ranker-guided", type=Path, help="optional deployed-W1 guided Stage-1 LightGBM ensemble")
@@ -413,7 +417,7 @@ def main() -> None:
     if args.writer:
         if args.run is None or args.weight is None:
             ap.error("--writer requires --run and --weight")
-        stage_writer(args.writer, args.run, args.weight, args.top)
+        stage_writer(args.writer, args.run, args.weight, args.top, dict(x.split("=", 1) for x in args.stage))
         return
     try:
         inverse = None if args.inverse is None else inverse_models(args.inverse)

@@ -464,12 +464,12 @@ def test_writer_release_carries_source_checkpoint_entry_point_and_arguments(buil
     monkeypatch.setattr(builder, "ROOT", tmp_path)
     monkeypatch.setattr(builder, "WRITER", tmp_path / "w1.py")
     monkeypatch.setattr(builder, "committed_source", lambda: "abc")
-    builder.stage_writer("writer", run, 2.0, 500)
+    builder.stage_writer("writer", run, 2.0, 500, {"policy": "written"})
     release = tmp_path / "data/kaggle/writer"
     manifest = json.loads((release / builder.RELEASE).read_text())
     assert set(manifest["files"]) == {"src/casmi/__init__.py", "run/best.pt", "w1.py", "casmi-writer.json"}
     header = json.loads((release / "casmi-writer.json").read_text())
-    assert header == {"run": str(run), "step": 7, "checkpoint": builder.file_digest(run / "best.pt"), "weight": 2.0,
-                      "top": 500, "head": "abc"}
+    assert header == {"run": str(run), "step": 7, "checkpoint": builder.file_digest(run / "best.pt"),
+                      "arguments": {"weight": 2.0, "top": 500, "policy": "written"}, "head": "abc"}
     with pytest.raises(ValueError, match="positive weight"):
         builder.stage_writer("writer", run, 0.0, 500)

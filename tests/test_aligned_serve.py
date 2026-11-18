@@ -129,15 +129,16 @@ def test_the_stage_fuses_the_shortlist_alone_and_reports_what_moved(tmp_path, mo
     t = ranking().with_columns(smiles=pl.lit("C"), extra=pl.int_range(pl.len()))
     seen = {}
 
-    def scores(short, queries, spectra, run, work, workers):
-        seen["rows"] = short["ik14"].to_list()
-        read = serve.contested(short).select("qid", "ik14").with_columns(
+    def scores(served, rows, work, workers, spelled=False):
+        seen["rows"] = rows["ik14"].to_list()
+        read = rows.select("qid", "ik14").with_columns(
             writer=pl.col("ik14").replace_strict({"a1": 0.0, "a2": 1.0, "a3": 9.0}, default=None, return_dtype=pl.Float64))
         return read, {"rows": read.height}
 
-    monkeypatch.setattr(serve, "writer_scores", scores)
+    monkeypatch.setattr(serve, "likelihoods", scores)
+    monkeypatch.setattr(serve.Served, "load", classmethod(lambda cls, *a: SimpleNamespace(step=1)))
     out, report = serve.writer_fused(t, None, None, tmp_path, 100.0, 4, tmp_path / "work", 1)
-    assert seen["rows"] == ["a1", "b1", "a2", "a3", "c1", "c2", "d1"]
+    assert seen["rows"] == ["a1", "a2", "a3", "c1", "c2"]  # the contested rows of the shortlist
     assert out.columns == t.columns and out["ik14"].to_list() == t["ik14"].to_list() and out["extra"].to_list() == t["extra"].to_list()
     assert order(out, 0) == ["a3", "b1", "a2", "a1", "b2"] and order(out, 1) == ["c1", "c2", "d1"]
     assert out.filter(ik14="b2")["score"].item() == 5.0  # off the shortlist: untouched, and still below it
@@ -201,3 +202,38 @@ def test_an_absent_or_empty_smiles_has_no_spelling(tmp_path):
     rows = pl.DataFrame({"ik14": ["A", "B", "C"], "smiles": ["CCO", None, ""]})
     score.write_candidates(tmp_path, rows, VOCAB.tokens, 0, 1)
     assert score.Candidates(tmp_path).canonical.tolist() == [True, False, False]
+
+
+def written_rows() -> pl.DataFrame:
+    return pl.DataFrame({"qid": [0, 0, 0, 1], "ik14": ["w1", "w2", "w3", "w4"], "smiles": ["W1", "W2", "W3", "W4"],
+                         "writer": [-3.0, -1.0, -2.0, -5.0]}, schema_overrides={"qid": pl.UInt32})
+
+
+def test_the_written_policy_answers_with_the_written_structures_alone_by_likelihood():
+    out = serve.POLICIES["written"](ranking().with_columns(smiles=pl.lit("C")), written_rows(), 5, 1)
+    assert order(out, 0) == ["w2", "w3", "w1"] and order(out, 1) == ["w4"]
+
+
+def test_interleave_places_the_best_written_structures_after_a_row_of_the_ranking():
+    t = ranking().with_columns(smiles=pl.lit("C"))
+    out = serve.POLICIES["interleave"](t, written_rows(), 2, 1)
+    assert order(out, 0) == [order(t, 0)[0], "w2", "w3", *order(t, 0)[1:]]
+    assert order(out, 1) == [order(t, 1)[0], "w4", *order(t, 1)[1:]]
+    assert order(serve.POLICIES["interleave"](t, written_rows(), 1, 0), 0) == ["w2", *order(t, 0)]
+    assert serve.POLICIES["fused"](t, None, 0, 0)["ik14"].to_list() == t["ik14"].to_list()
+
+
+def test_a_querys_formula_to_write_under_is_its_best_rows():
+    t = ranking()
+    best = {q: t.filter(qid=q).sort("score", descending=True)["formula"][0] for q in (0, 1)}
+    assert dict(serve.top_formulas(t).iter_rows()) == best
+
+
+def test_a_structure_given_as_its_spelling_is_stored_without_rdkit(tmp_path):
+    from test_aligned_writer import VOCAB
+
+    rows = pl.DataFrame({"ik14": ["A", "B"], "smiles": ["OCC", "C[Zz]"]})
+    score.write_candidates(tmp_path, rows, VOCAB.tokens, 0, 1, spelled=True)
+    store = score.Candidates(tmp_path)
+    assert store.canonical.tolist() == [True, False]
+    assert store.tok[store.off[0]:store.off[1]].tolist() == VOCAB.encode("OCC").tolist()  # as given, not respelled
