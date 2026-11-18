@@ -394,7 +394,7 @@ def main() -> None:
     ap.add_argument("--weight", type=float, help="the writer's weight beside the served ranking's own score")
     ap.add_argument("--top", type=int, default=500, help="the served ranking's stage-2 shortlist per query")
     ap.add_argument("--stage", nargs="*", default=[], metavar="KEY=VALUE",
-                    help="further `casmi.aligned.serve` options of a writer release (policy, draws, insert, after)")
+                    help="further `casmi.aligned.serve` options of a writer release (policy, draws, insert, bias)")
     ap.add_argument("--inverse", nargs="+", help="primary path and optional name=path checkpoints")
     ap.add_argument("--ranker", type=Path)
     ap.add_argument("--ranker-guided", type=Path, help="optional deployed-W1 guided Stage-1 LightGBM ensemble")

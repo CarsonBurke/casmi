@@ -205,22 +205,90 @@ def test_an_absent_or_empty_smiles_has_no_spelling(tmp_path):
 
 
 def written_rows() -> pl.DataFrame:
-    return pl.DataFrame({"qid": [0, 0, 0, 1], "ik14": ["w1", "w2", "w3", "w4"], "smiles": ["W1", "W2", "W3", "W4"],
-                         "writer": [-3.0, -1.0, -2.0, -5.0]}, schema_overrides={"qid": pl.UInt32})
+    """Query 0 (written under A): a1, a shortlist row, then three structures and b2, a row beyond the shortlist;
+    query 1: one structure."""
+    return pl.DataFrame({"qid": [0, 0, 0, 0, 0, 1], "ik14": ["a1", "w1", "w2", "b2", "w3", "w4"], "smiles": ["A1", "W1", "W2", "B2", "W3", "W4"],
+                         "sampled": [-1.0, -2.0, -3.0, -4.0, -20.0, -0.5], "place": [1, 2, 3, 5, 7, 1], "distinct": [9, 9, 9, 9, 9, 1],
+                         "writer": [-5.0, -3.0, -1.0, -2.0, None, -5.0], "prior": [-9.0, -4.0, -7.0, -2.5, None, -6.0],
+                         "row": [True, False, False, True, False, False], "listed": [True, False, False, False, False, False]},
+                        schema_overrides={"qid": pl.UInt32, "place": pl.Int32, "distinct": pl.Int32})
 
 
-def test_the_written_policy_answers_with_the_written_structures_alone_by_likelihood():
-    out = serve.POLICIES["written"](ranking().with_columns(smiles=pl.lit("C")), written_rows(), 5, 1)
-    assert order(out, 0) == ["w2", "w3", "w1"] and order(out, 1) == ["w4"]
+def group_rows(b: list[float]) -> pl.DataFrame:
+    """Query 0's formula A rows with a likelihood and the fused score `b`; query 1 has no group."""
+    return pl.DataFrame({"qid": [0, 0, 0], "ik14": ["a1", "a2", "a3"], "writer": [-6.0, -4.0, None], "b": b}, schema_overrides={"qid": pl.UInt32})
 
 
-def test_interleave_places_the_best_written_structures_after_a_row_of_the_ranking():
+def test_the_written_policy_answers_with_the_structures_the_ranking_lacks_by_likelihood():
+    out = serve.POLICIES["written"](serve.Stage(ranking().with_columns(smiles=pl.lit("C")), written_rows()))
+    assert order(out, 0) == ["w2", "w1"] and order(out, 1) == ["w4"]  # a1 and b2 are rows, w3 has no likelihood
     t = ranking().with_columns(smiles=pl.lit("C"))
-    out = serve.POLICIES["interleave"](t, written_rows(), 2, 1)
-    assert order(out, 0) == [order(t, 0)[0], "w2", "w3", *order(t, 0)[1:]]
-    assert order(out, 1) == [order(t, 1)[0], "w4", *order(t, 1)[1:]]
-    assert order(serve.POLICIES["interleave"](t, written_rows(), 1, 0), 0) == ["w2", *order(t, 0)]
-    assert serve.POLICIES["fused"](t, None, 0, 0)["ik14"].to_list() == t["ik14"].to_list()
+    assert serve.POLICIES["fused"](serve.Stage(t))["ik14"].to_list() == t["ik14"].to_list()
+
+
+def test_the_insert_rules_columns_are_the_writers_alone():
+    t = serve.insert_columns(written_rows(), group_rows([2.0, 0.0, -2.0]))
+    at = {k: i for i, k in enumerate(t["ik14"])}
+    assert t["wc_gap"].to_list() == [-1.0, 1.0, 3.0, 2.0, -30.0, -30.0]  # less the group's best row, -4; none: -30
+    assert t["pmi"].to_list() == [4.0, 1.0, 6.0, 0.5, 0.0, 1.0]
+    assert t["wl"][at["w3"]] == -15.0 and t["wl"][at["w1"]] == -2.0
+    assert t["ln_rank"][at["b2"]] == pytest.approx(np.log(5)) and t["ln_n"][at["w1"]] == pytest.approx(np.log(9))
+    assert t["margin"].to_list() == [0.0, -1.0, -2.0, -3.0, -19.0, 0.0]
+    assert t["top_row"].to_list() == [1.0] * 5 + [0.0]  # query 0's first structure is a shortlist row
+    assert t["bmax"].to_list() == [2.0] * 5 + [0.0] and t["no_wc"].to_list() == [0.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+
+
+def insert_scores(group: pl.DataFrame) -> dict[str, float]:
+    t = serve.insert_columns(written_rows(), group)
+    return dict(zip(t["ik14"], (t.select(list(serve.INSERT)).to_numpy() @ np.array(list(serve.INSERT.values())) + serve.INTERCEPT).tolist(), strict=True))
+
+
+def test_a_written_structure_sits_below_the_group_rows_that_score_at_least_it():
+    t = ranking().with_columns(smiles=pl.lit("C"))  # query 0: a1 b1 a2 a3 b2
+    group = group_rows([2.0, 0.0, -2.0])
+    s = insert_scores(group)
+    assert s["w1"] > s["w2"] > s["b2"] > s["w3"] and s["w1"] - s["w2"] < 0.9 < s["w1"] - s["b2"] < 2.9
+    stage = lambda bias, insert=50: serve.Stage(t, written_rows(), group, insert, bias)  # noqa: E731
+    out = serve.POLICIES["interleave"](stage(2.5 - s["w3"]))  # each above every group row's score
+    assert order(out, 0) == ["w1", "w2", "b2", "w3", "a1", "b1", "a2", "a3"]  # the row b2 left its place
+    assert order(out, 1) == order(t, 1)  # nothing is placed in a query without a group
+    assert out.columns == list(serve.ANSWERS) and out["smiles"].filter(out["ik14"] == "w2").item() == "W2"
+    # w1 and w2 between a1 and a2: just above a2, so below the other formula's b1; b2 between a2 and a3; w3 below the group
+    out = serve.POLICIES["interleave"](stage(0.9 - s["w1"]))
+    assert order(out, 0) == ["a1", "b1", "w1", "w2", "a2", "b2", "a3", "w3"]
+    assert order(serve.POLICIES["interleave"](stage(-2.5 - s["w1"])), 0) == ["a1", "b1", "a2", "a3", "w1", "w2", "b2", "w3"]
+    # a score equal to a row's is below that row; the first structures by place are the candidates
+    assert order(serve.POLICIES["interleave"](stage(2.0 - s["w1"], 2)), 0) == ["a1", "b1", "w1", "w2", "a2", "a3", "b2"]
+    assert order(serve.POLICIES["interleave"](stage(9.0, 0)), 0) == order(t, 0)
+    late = written_rows().with_columns(place=pl.col("place") + pl.when(pl.col("ik14").is_in(["w2", "w3"])).then(serve.WITHIN).otherwise(0))
+    assert order(serve.POLICIES["interleave"](serve.Stage(t, late, group, 50, 9.0)), 0) == ["w1", "b2", "a1", "b1", "a2", "a3"]
+    with pytest.raises(ValueError):
+        serve.POLICIES["interleave"](serve.Stage(t, written_rows(), group_rows([2.0, float("nan"), -2.0]), 50, 0.0))
+
+
+def test_a_written_structure_counts_the_rows_by_the_weight_one_score_whatever_order_is_served():
+    t = ranking().with_columns(smiles=pl.lit("C"))  # served: a1 a2 a3; by b: a2 a1 a3
+    group = group_rows([0.0, 2.0, -2.0])
+    s = insert_scores(group)
+    out = serve.POLICIES["interleave"](serve.Stage(t, written_rows(), group, 1, 1.0 - s["w1"]))  # one row scores at least 1
+    assert order(out, 0) == ["a1", "b1", "w1", "a2", "a3", "b2"]
+
+
+def test_the_tail_probe_answers_with_the_groups_rows_below_the_best_by_likelihood(monkeypatch):
+    monkeypatch.setattr(serve, "MAX_RANK", 1)
+    t = ranking().with_columns(smiles=pl.col("ik14").str.to_uppercase())
+    group = pl.DataFrame({"qid": [0, 0, 0, 0], "ik14": ["a1", "a2", "a3", "a4"], "writer": [-1.0, -9.0, None, -3.0], "rank": [1, 3, 4, 6]},
+                         schema_overrides={"qid": pl.UInt32})
+    out = serve.POLICIES["tail"](serve.Stage(t, group=group))
+    assert order(out, 0) == ["a4", "a3", "a2"] and out["qid"].unique().to_list() == [0]  # a3, unread, at the median
+    assert out.filter(ik14="a2")["smiles"].item() == "A2"
+
+
+def test_written_structures_are_measured_against_every_row_of_their_group():
+    t = ranking()
+    short = t.filter(serve.shortlisted(t, 4))
+    also = pl.DataFrame({"qid": [1, 0], "formula": ["D", "B"]}, schema_overrides={"qid": pl.UInt32})
+    assert serve.contested(short, also)["ik14"].to_list() == ["a1", "b1", "a2", "a3", "c1", "c2", "d1"]
 
 
 def test_a_querys_formula_to_write_under_is_its_best_rows():
