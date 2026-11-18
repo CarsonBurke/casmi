@@ -10,6 +10,7 @@ measurements go in [ABLATIONS.md](../ABLATIONS.md).
 | Data registry: every store under data/, its key, builder, consumers; read before deriving anything | [data.md](data.md) |
 | Weight mechanisms, overfitting evidence and recursive-generalization limits | [Weight audit 2026-11-07](history/weight-reading-2026-11-07.md) |
 | Architecture graphs | [diagrams.md](diagrams.md) |
+| Omni inputs: pseudo-types, field names, worked example | [inputs.md](inputs.md) |
 | Canonical scientific action plan, evidence register and research bets | [research.md](research.md) |
 | Shared action/process architecture | [shared-actions-plan.md](shared-actions-plan.md) |
 | MetFrag / GLACIER comparisons | [comparisons.md](comparisons.md) |
