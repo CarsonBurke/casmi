@@ -11262,3 +11262,39 @@ draws spent on the natural-product rows. S1 slice own RR e180 / other / sel, dev
   ground (c4 at 1,000: other .606) under a fresh warm-up at 2e-4.
 - W1 + a z(writer_canon) + b z(writer_prior) on c4, a in {1.5, 2, 3}, b in {-1 .. 1}: best at b = 0 or within .0002
   of it. The likelihood as the writer gives it is the mix; neither more nor less of its prior term helps.
+
+**The writer over whole same-formula buckets, no cascade in front (jobs 21069, 21070; `casmi.aligned.score --lists
+bucket`, store `data/aligned/cands_bucket`; `data/tmp/aligned_20261116/agents/whole-bucket/`).** `writer_canon` of
+every identity the 91M-row database holds of the truth's formula (isomer-store representatives, one drawing each),
+true formula given, 700 queries (all np, 300 pub C2, 150 e180 C2, seed 0). c4/best.pt is step 6, so c4 here is c2 +
+6 updates (c2's own read agrees within .013 in every cell); c4's step-3,000 weights are unread, and job 21059's
+"c4" shortlist read was of the same step-6 file. Unweighted; RR@25 with CI90 by query bootstrap.
+
+| cell | n | bucket median | RR@25 | top-1 | in top 25 / 64 / 256 | members + truth | best drawing | W1 | W1 + 2 z(writer) |
+|---|---|---|---|---|---|---|---|---|---|
+| np C1 | 40 | 1,104 | .539 (.43-.65) | .450 | .775 / .850 / .950 | .713 | .663 | .920 | .923 |
+| np C2 | 113 | 767 | .590 (.53-.65) | .442 | .894 / .920 / 1.00 | .720 | .690 | .822 | .879 |
+| np C3 (truth left in the bucket) | 97 | 884 | .535 (.47-.60) | .381 | .866 / .928 / .938 | .656 | .579 | .449 | .546 |
+| pub C2 | 300 | 480 | .531 (.49-.57) | .383 | .890 / .940 / .983 | .682 | .551 | .769 | .777 |
+| e180 C2 | 150 | 3,474 | .717 (.67-.76) | .573 | .967 / .973 / .993 | .987 (oracle: no truth is a member) | .717 | .850 | .872 |
+
+- Thresholds: e180 C2 .717 (refuted under .55) and top-64 recall .937 over all 700 (refuted under .85; np C1 .850,
+  CI90 .75-.93) are not crossed. As a ranker the single pass is .15-.38 under W1 on every C1/C2 cell (paired
+  writer - fused: e180 C2 -.155, pub C2 -.246, np C2 -.289, np C1 -.384; all CIs exclude 0). It holds as a filter:
+  top 256 keeps .94-1.00 of truths.
+- By bucket size (all cells): under 300 .630, 300-1k .558, 1k-3k .542, 3k-10k .572, over 10k .579: size is not what
+  costs. By catalogue members in the bucket: 0-5 .687, 6-25 .630, 26-100 .496, over 100 .443.
+- Members + truth: +.13 to +.17 on np and pub C2. Of the rivals above the truth 10-34% are catalogue members (np C2
+  .32, pub C2 .34, e180 C2 .01), 11-40% prior rows (12% of bucket rows are): most are bulk rows the writer never met.
+- `best drawing`: the truth's best-scored drawing on hand (its representative or a tautomer on W1's shortlist)
+  against the same rivals. Where the representative's drawing differs from the corpus's (np C1 11 of 40, np C2 17 of
+  113, np C3 12 of 97, pub C2 31 of 300) RR is .01-.15 on np; job 21059's .676 np C2 on the shortlist rows was the
+  best of ~2.7 true drawings a query. One drawing per identity understates the writer; an upper reading, since
+  rivals keep one drawing.
+- The same score on W1's truth-formula shortlist rows (+ the truth) is lower than on the whole bucket (np C2 .548,
+  bucket and made rows together .511): generated rows are harder rivals than database rows.
+- Cost: 2,205,672 reads in 140 GPU-s with compile (c2 105), steady 22k rows/s at 1.25 GB; spelling .19 CPU-ms a
+  structure. At 1/8 on a T4: ~2.8k rows/s, about 1.1 s a query at this draw's 3.2k rows a query (inferred, not run).
+- Scope: the true formula and adduct are given (W1 infers the formula: W1 inside the truth's formula is within .02 of
+  W1). C2 truths are prior rows the writer met as bare structures (91 of 113 np C2 by key: RR .686 against .193 for
+  the 22 whose database key differs from the appended one); whether hidden truths are as aligned is not shown.
