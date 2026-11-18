@@ -12,17 +12,18 @@ batches, one update: the batch above and a batch of candidate lists (`casmi.alig
 the guessing game (`casmi.aligned.writer.Guess`): the truth's negative log likelihood given the spectra and a board
 of the network's own best guesses among the list, its misses before a turn the game reaches ruled out. That term is a likelihood of the same
 kind as the writer's (with an empty board it is the writer's), added at `list_weight`. `init` starts from another
-run's weights (the board's embeddings are new) and reads them before the first step. Such a run keeps `best.pt` at,
-and is culled on, `read/s1_slice_seq_rr_sel`: the reciprocal rank of the list the network emits by playing the game
-on the development lists (`casmi.aligned.score.BoardRead`).
+run's weights (the board's embeddings are new) and reads them before the first step. Such a run is selected on
+`read/s1_slice_seq_rr_sel`: the reciprocal rank of the list the network emits by playing the game on the development
+lists (`casmi.aligned.score.BoardRead`).
 
 The development read, every `eval_every` steps on the averaged weights: the S1 queries (`data/e2s/ksel`, disjoint from
 the evaluation queries; no training role holds their keys), each structure's likelihood with its spectra and with its
 formula alone, in nats per structure, and the ranking of each truth among the database structures of its formula
 (`casmi.aligned.score.S1Read`: `read/s1_slice_own_rr_sel` ..., the tags and rows of omni's reads). `dev/nll` is the mean of the Enveda-180 and the other queries' means with
 spectra (the two populations weighed equally, as the selection read does); `dev/evidence` is what the spectra
-remove from the formula-only likelihood. `best.pt` holds the averaged weights at the lowest `dev/nll`; the run is
-culled when `dev/nll` stops improving (`casmi.autocull`).
+remove from the formula-only likelihood. `best.pt` holds the averaged weights at the highest `read/s1_slice_own_rr_sel`
+(the ranking is what the writer is used for; a catalogue-weighted run raises it while `dev/nll` rises); the run is
+culled when that stops improving (`casmi.autocull`).
 
 An invocation runs for `--minutes` and saves; the same command resumes it, so a long schedule is a chain of jobs
 that each fit the queue's 15 minutes.
@@ -86,7 +87,7 @@ class Recipe:
     # optimizer moments carry over too (set `warmup` 0 and `lr` near where that run's schedule ended)
     cull_warmup: int = 4  # development reads before patience starts
     cull_patience: int = 4
-    cull_min_delta: float = 0.05  # of the objective: nats per structure, or RR@25 under `lists`
+    cull_min_delta: float = 0.003  # of the selection read's RR@25
 
 
 BOARD = 8  # guesses a board holds under `lists` (`WriterConfig.board`)
@@ -331,7 +332,7 @@ def run(args: argparse.Namespace) -> None:
             for pool in ("e180", "other"):
                 writer.add_scalar(f"dev_{pool}/{k}", rec[pool][k], step)
         log_s1(writer, rec["s1"]["slice"], step, config.board)
-        objective = -rec["s1"]["slice"]["seq"]["rr"]["sel"] if recipe.lists else rec["nll"]
+        objective = -rec["s1"]["slice"]["seq" if recipe.lists else "own"]["rr"]["sel"]
         if objective < best:
             best = objective
             with ema.applied():
