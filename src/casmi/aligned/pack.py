@@ -105,7 +105,7 @@ def _spell(task: tuple[int, str, int]) -> tuple[int, list[np.ndarray], bool, dic
     from casmi.denovo.tokens import random_smiles, stereo_free
 
     mol_id, smiles, draws = task
-    mol = Chem.MolFromSmiles(smiles)
+    mol = Chem.MolFromSmiles(smiles) if smiles else None  # RDKit reads an empty SMILES as a molecule of no atoms
     out: dict[bytes, np.ndarray] = {}
     canonical = False
     if mol is not None:

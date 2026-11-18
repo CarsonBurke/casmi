@@ -187,3 +187,17 @@ def test_a_plan_reads_acquired_spectra_as_it_reads_a_packs(tmp_path):
     for (b, buf, records), (b2, buf2, records2) in zip(mine, theirs, strict=True):
         assert b == b2 and records.tolist() == records2.tolist()
         np.testing.assert_array_equal(buf.numpy(), buf2.numpy())
+
+
+def test_rows_without_a_formula_are_a_group_of_their_own_query():
+    t = pl.DataFrame({"qid": [0, 0, 1, 1], "formula": [None] * 4, "score": [10.0, 9.0, 2.0, 1.0],
+                      "writer": [0.0, 5.0, None, None]}, schema_overrides={"formula": pl.String})
+    assert fused(t, "writer", 4.0, ("score",))["score"].to_list() == [9.0, 10.0, 2.0, 1.0]
+
+
+def test_an_absent_or_empty_smiles_has_no_spelling(tmp_path):
+    from test_aligned_writer import VOCAB
+
+    rows = pl.DataFrame({"ik14": ["A", "B", "C"], "smiles": ["CCO", None, ""]})
+    score.write_candidates(tmp_path, rows, VOCAB.tokens, 0, 1)
+    assert score.Candidates(tmp_path).canonical.tolist() == [True, False, False]

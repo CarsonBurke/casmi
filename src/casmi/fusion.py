@@ -5,7 +5,8 @@ So a ranking that already orders the formulas takes such a score group by group:
 values stay where they are in the query's order and are handed to its rows again in the new score's order
 (`reordered`). `fused` is the reordering by the ranking's own score plus a weighted second one, each standardised
 within its group (`z`), which is how the writer's likelihood enters W1's served ranking (`casmi.aligned.serve`,
-ABLATIONS.md 2026-11-17) and how that fusion is evaluated (`casmi.omni.evaluate.within_formula`): one procedure.
+ABLATIONS.md 2026-11-17); the evaluation's same-formula reordering (`casmi.omni.evaluate.within_formula`) is the
+same `reordered`.
 """
 
 from __future__ import annotations
@@ -38,7 +39,9 @@ def reordered(t: pl.DataFrame, ranks: Sequence[str], scores: Sequence[str], grou
     scored row are unchanged."""
     group = list(group)
     groups = t.select(group).unique(maintain_order=True).with_row_index("gid")
-    gid = t.select(group).join(groups, on=group, how="left", maintain_order="left")["gid"].to_numpy().astype(np.int64)
+    # A missing key is a value of its own: unmatched, its rows would share one group across the whole table.
+    gid = (t.select(group).join(groups, on=group, how="left", maintain_order="left", nulls_equal=True)["gid"]
+           .to_numpy().astype(np.int64))
     rows = np.flatnonzero(t.select(pl.col(scores[0]).is_not_null().any().over(group)).to_series().to_numpy())
     if not len(rows):
         raise ValueError("no row has a score: the scores share no key with the table")
