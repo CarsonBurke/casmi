@@ -1,9 +1,12 @@
-"""Kaggle submission kernel: the frozen W1 release with a writer's likelihood fused into its ranking.
+"""Kaggle submission kernel: the frozen W1 release with a writer's stage between its ranking and its answers.
 
 Three private datasets are attached: W1's assets (`casmi-assets.json`) and overlay (`casmi-overlay.json`), which are
 the datasets its scored submission ran from, and a writer release (`casmi-writer.json`; `kaggle/build_assets.py
---writer`). W1's pipeline is laid out and run exactly as its own kernel did, through the writer release's `w1.py`,
-which reorders the ranking's stage-2 shortlist within formula before the answers are chosen (`casmi.aligned.serve`).
+--writer`): a checkpoint, the source that reads it and the stage's arguments. W1's pipeline is laid out and run
+exactly as its own kernel did, through the writer release's `w1.py`, which takes the answers from what
+`casmi.aligned.serve` makes of the ranking: its stage-2 shortlist reordered within formula by the writer's
+likelihood, or under a writing policy the writer's own structures (alone, or placed in that ranking). A different
+checkpoint or policy is a different writer release attached to this kernel (`dataset_sources`), nothing else.
 
 Every run is the whole pipeline, on whatever test set is attached: a commit run answers the visible placeholder
 (400 molecules) and is the release's rehearsal on the competition's hardware; it also leaves W1's own answers and the
