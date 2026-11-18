@@ -11315,3 +11315,64 @@ true formula given, 700 queries (all np, 300 pub C2, 150 e180 C2, seed 0). c4/be
   equals the store's on 99.995%, so catalogued structures without spectra are not exposed; the mismatch is of
   measured molecules, trained in their library drawing. An InChI-derived drawing agrees between the two sources
   on 99.975% and equals RDKit's canonical drawing on 80% (0.6 ms a structure).
+
+### One ordering over database rows and written structures (2026-11-17)
+
+Question: can one ordering of W1's truth-formula rows and c2's freshly written structures beat ranking rows alone?
+Scratch: `data/tmp/aligned_20261116/agents/open-set/` (`prep.py`, `score_group.py`, `score_union.py`,
+`fwd_union.py`, `analysis.py`; `report.json`, `per_query.parquet`, `analysis.log`). Predictions were written first
+(`predictions.md`, "Open set").
+
+Setup. c2 free-decoded the 2,750 evaluation queries under the truth's formula (`runs/aligned/c2/reach`, 512 draws).
+Union per query: the truth-formula shortlist rows in the top 48 by W1 or by the fusion, every such row the writer
+wrote, and the writer's top 50 distinct structures (metric key) that are no such row: 169,577 rows and 124,121
+written structures. Every candidate got c2's canonical likelihood and fwd-v2's `fwd_ll` and readout by the code
+used on rows (`fwd_ll` reproduces the stored row scores at r = .999994; the readout, whose context is the list, at
+within-query r .990). A C3 truth is marked as no database structure. Systems: W1; (b) W1 fused with the writer at
+lambda 1 (reproduces the official .5681); `c insert`, where rows keep (b)'s order and a cross-fitted linear listwise
+model scores each written structure into (b)'s units (5 random halves); `c gate`/`c gbm`, which also reorder the
+rows (linear, LightGBM lambdarank). A written structure takes the list position just above the next group row
+below it; rows of other formulas keep W1's positions.
+
+Unweighted expected-tie MRR@25:
+
+| cell | n | W1 | (b) | c insert | insert, bias -1 | c gate | c gbm | writer alone | best of (b), writer |
+|---|---|---|---|---|---|---|---|---|---|
+| e180 C2 | 536 | .840 | .855 | .848 | .866 | .808 | .830 | .546 | .888 |
+| e180 C3 | 464 | .165 | .174 | .605 | .548 | .601 | .685 | .592 | .626 |
+| np C1 | 40 | .920 | .915 | .912 | .915 | .924 | .915 | .556 | .935 |
+| np C2 | 113 | .822 | .877 | .877 | .877 | .865 | .872 | .578 | .900 |
+| np C3 | 97 | .449 | .530 | .526 | .532 | .612 | .728 | .492 | .662 |
+| pub C1 | 136 | .767 | .791 | .790 | .791 | .769 | .763 | .373 | .808 |
+| pub C2 | 779 | .746 | .762 | .753 | .760 | .741 | .739 | .380 | .784 |
+| pub C3 | 585 | .318 | .366 | .419 | .408 | .507 | .563 | .381 | .529 |
+| headline | | .5415 | .5681 | .5754 | .5765 | .5828 | .6147 | | |
+
+- Thresholds (fixed beforehand: over (b), at least +.10 on e180 C3 and +.03 on pub C3, no C1/C2 cell down more than
+  .005). `c insert` as fitted: +.431 [90% +.398, +.465] and +.053 [+.038, +.067], but pub C2 -.009 [-.012, -.005]
+  and e180 C2 -.007: the cost line fails. With one bias on written structures (in (b)'s units; chosen on the whole
+  set, not cross-fitted) every bias from -2 to -0.5 passes all three: at -1, e180 C3 +.374, pub C3 +.042, worst
+  C1/C2 cell -.002 (pub C2), e180 C2 +.011. At -3 pub C3 falls to +.028. The hypothesis survives, on a one-parameter
+  in-sample choice with a wide passing range.
+- The gain is where the truth is no shortlist row: 309 of 464 e180 C3 queries (`c insert` .655, the writer alone
+  .651), 74 of 585 pub C3 (.471 against .575), 1 of 97 np C3. Share of (best of two - (b)) realised by `c insert`:
+  e180 C3 .95, pub C3 .32, np C3 none. Headline +.007 to +.008: its pools hold few such queries.
+- Rows reordered too (`c gate`, `c gbm`): larger C3 and headline numbers, C1/C2 costs of .02 to .05 (fails the
+  cost line). Leaving the written structures out of `c gate` keeps most of it (pub C3 +.085, np C3 +.079 over (b);
+  e180 C2 -.046): that part is a reordering of rows by the writer's free-decode score, the readout and the
+  database flag, a different lever from the open set, strongest where the truth is a row the writer also wrote
+  (pub C3, 320 queries: (b) .524, `c gate` .654, `c gbm` .781, best of two .688). `c gbm` beats the best-of-two
+  oracle there; it is cross-fitted by query, and not otherwise audited for leakage.
+- The database and NP flags on written structures carry nothing: `c insert` without them is equal to .003 in
+  every cell.
+- By the truth's nearest known structure (C3, `c insert` minus (b), bands <.6, .6-.7, .7-.85, >=.85): e180 +.34
+  (n 49), +.47 (173), +.41 (217), +.52 (25); pub +.13 (31), +.07 (66), +.06 (263), +.03 (225); np none. No e180 or
+  pub band without gain, and on pub the gain is largest for the most novel truths; the writer alone falls from .61
+  to .37 below .6 on e180.
+- Not measured: the writer was given the true formula (reach and group both); the union reads 48 rows a group, so
+  a tail row never competes with a written structure (margin rows are under 1% of the learned top 25); a written
+  tautomer of an unread tail row counts as a separate wrong entry; 12-21% of C1/C2 truth rows carry no database
+  flag by InChIKey14, a labelling asymmetry not chased.
+- Cost: reach 584 s wall (539 s decode); group likelihoods 78 s; union likelihoods 97 s; forward 264 s + 309 s; the
+  readout's fold map 110 s; prep 1.0 CPU-h (metric keys of the top 100 written a query), ~126k molstore records
+  appended.
