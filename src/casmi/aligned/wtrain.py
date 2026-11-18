@@ -26,7 +26,7 @@ remove from the formula-only likelihood. `best.pt` holds the averaged weights at
 culled when that stops improving (`casmi.autocull`).
 
 An invocation runs for `--minutes` and saves; the same command resumes it, so a long schedule is a chain of jobs
-that each fit the queue's 15 minutes. A run's updates are its batch stream's batches in order, each once: batch n of
+that each fit the queue's 15 minutes (`--until` ends the chain at a step without changing the schedule). A run's updates are its batch stream's batches in order, each once: batch n of
 the stream is a function of `seed` and n (`casmi.aligned.wdata.Batches`), the state carries the stream's position
 (`cursor`, apart from the schedule's `step`), and the warm-up calls that compile and capture the step's graphs are
 undone (`casmi.training.Rewind`). A resumed run therefore goes on as an uninterrupted one would, up to the GPU's
@@ -335,6 +335,9 @@ def run(args: argparse.Namespace) -> None:
     recipe = Recipe(**overrides)
     if args.steps:
         recipe.steps = args.steps
+    stop = min(args.until, recipe.steps) if args.until else recipe.steps  # this invocation's last update
+    if stop < recipe.steps and (stop % recipe.eval_every or (recipe.keep_every and stop % recipe.keep_every)):
+        raise ValueError("--until must be a step the run reads (`eval_every`) and keeps (`keep_every`) at")
     if recipe.schedule == "wsd" and not 0 < recipe.decay <= recipe.steps - recipe.warmup:
         raise ValueError("a warmup-stable-decay schedule needs a decay inside its steps")
     pack = WriterPack(args.pack)
@@ -393,6 +396,9 @@ def run(args: argparse.Namespace) -> None:
         cull.load_state_dict(state["cull"])
         step, best, culled, cursor = state["step"], state["best"], state["culled"], state.get("cursor", state["step"])
         # (a run saved before the stream position was kept: its old stream was seeded by step, so any is new to it)
+        if step >= stop and stop < recipe.steps:  # a slice queued behind one that reached --until
+            print(json.dumps({"paused": step, "until": stop}), flush=True)
+            return
 
     def state() -> dict:
         return {"model": model.state_dict(), "opts": [o.state_dict() for o in opts], "ema": ema.state_dict(),
@@ -490,7 +496,7 @@ def run(args: argparse.Namespace) -> None:
         evaluate()
     began, logged = time.perf_counter(), step
     pending = iter(held)  # the stream's first steps, held for the warm-up and undone there: each runs now, in order
-    while step < recipe.steps and not culled and time.monotonic() < deadline:
+    while step < stop and not culled and time.monotonic() < deadline:
         set_lr_scale(opts, lr_at(step, recipe.steps, recipe.warmup, recipe) / recipe.lr)
         for b, buf in next(pending, None) or next(stream):
             train[b](buf)
@@ -575,6 +581,8 @@ def main() -> None:
     ap.add_argument("--minutes", type=float, default=12.0,
                     help="wall budget of this invocation, prewarm included: then last.pt is saved and the same command "
                          "resumes (a job stays inside the queue's 15 minutes; a long schedule is a chain of them)")
+    ap.add_argument("--until", type=int, default=0, help="pause at this step (saved; the same command resumes up to "
+                    "it and no further), the schedule unchanged: a trunk's kept state as an endpoint, before any decay")
     ap.add_argument("--config", help="JSON overrides of WriterConfig")
     ap.add_argument("--recipe", help="JSON overrides of Recipe")
     ap.add_argument("--read", type=Path, nargs="+", help="no training: these checkpoints' development reads into OUT "

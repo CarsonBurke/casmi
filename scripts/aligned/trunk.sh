@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# trunk.sh OUT [RECIPE_OVERRIDES_JSON]: one slice (<= 12.5 min) of a from-scratch WSD writer trunk; the same command
+# trunk.sh OUT [RECIPE_OVERRIDES_JSON [WTRAIN_ARGS ...]]: one slice (<= 12.5 min) of a from-scratch WSD writer trunk; the same command
 # resumes it. Recipe: c5's data recipe (wpack2 + synth2, np_share .85, NorMuon + AdamW, wd .01 / .05, c5's writer
 # configuration = the default) at the from-scratch rates of w0/ws0 (3e-4 / .005, warmup 500), constant after the
 # warm-up (the nominal decay at 60k is never reached), state kept every 3,000 steps for branches.
@@ -15,4 +15,4 @@ print(json.dumps(r | json.loads(sys.argv[1] or "{}")))
 P
 )
 echo "recipe: $recipe"
-exec $py -m casmi.aligned.wtrain --out "$1" --minutes 12.5 --recipe "$recipe"
+exec $py -m casmi.aligned.wtrain --out "$1" --minutes 12.5 --recipe "$recipe" "${@:3}"

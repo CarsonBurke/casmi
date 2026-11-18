@@ -54,7 +54,8 @@ from casmi.transformer import ReLU2, TransformerBlock
 N_ELEMENTS = len(ELEMENTS)
 HEAVY_COLUMNS = tuple(ELEMENTS.index(e) for e in HEAVY)  # a formula's heavy-atom counts in decoding order
 ABSENT = 255  # `p_slot` of a padding peak
-ENERGY_BANDS = 8  # Fourier bands of a collision energy (under `WriterConfig.energies` > 1), periods 2 to 1000 eV
+ENERGY_BANDS = 8  # Fourier bands of a collision energy (under `WriterConfig.energies` > 1), periods 8 to 1000 eV:
+# energies of a set differ by 5-20 eV; a shorter period would tell training energies apart by lookup
 EVIDENCE = ("source", "s_adduct", "s_ce", "s_pmz", "p_slot", "p_mz", "p_w", "p_n", "p_alt", "p_err", "p_kind")
 
 
@@ -118,10 +119,10 @@ class Writer(nn.Module):
         self.formula = nn.Linear(2 * N_ELEMENTS + m, c.d)
         self.adduct = nn.Embedding(c.adducts, c.d)
         self.slot = nn.Embedding(c.spectra, c.d)
+        if not 1 <= c.energies <= MAX_CE_VALUES:
+            raise ValueError(f"a spectrum holds 1 to {MAX_CE_VALUES} collision energies")
         if c.energies > 1:
-            if not 1 < c.energies <= MAX_CE_VALUES:
-                raise ValueError(f"a spectrum holds at most {MAX_CE_VALUES} collision energies")
-            self.energy = MassFeatures(ENERGY_BANDS, 2.0, 1000.0)
+            self.energy = MassFeatures(ENERGY_BANDS, 8.0, 1000.0)
             self.acquisition = nn.Linear(1 + 2 * ENERGY_BANDS + 2 + m, c.d)
         else:
             self.acquisition = nn.Linear(2 + m, c.d)
