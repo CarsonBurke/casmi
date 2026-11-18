@@ -404,7 +404,8 @@ class Batches(torch.utils.data.IterableDataset):
 
     A batch draws its bucket in proportion to the batches of it that drawn queries fill (`query_buckets` over the
     bucket's query rows: the rate a stream filling every bucket as queries come makes them), then its queries, its synthesised rows and its formula-only rows,
-    each from its own generator (`STREAMS`, seeded (seed, n, stream)): two recipes that differ in one of them (say
+    each from its own generator (`STREAMS`, seeded (seed, 0, n, stream); `Lists` seeds (seed, 1, ...): every key
+    has four entries, so no two collide, as keys of different lengths can when one ends in zeros): two recipes that differ in one of them (say
     `np_share`, which draws the prior rows) see the same queries, batch for batch. A query of the drawn bucket is a
     query drawn as the module's "Training" says and kept if its spelling falls in the bucket (rejection: the kept
     ones follow the same distribution restricted to the bucket). The prior rows (synthesised and formula-only) are
@@ -477,7 +478,7 @@ class Batches(torch.utils.data.IterableDataset):
         if not self._ready:
             self._prepare()
         c, pack = self.config, self.pack
-        rng = {name: np.random.default_rng([self.seed, n, i]) for i, name in enumerate(STREAMS)}
+        rng = {name: np.random.default_rng([self.seed, 0, n, i]) for i, name in enumerate(STREAMS)}
         b = int(rng["bucket"].choice(len(self.buckets), p=self.bucket_p))
         bucket = self.buckets[b]
         buf, v = self.shapes[b].empty(self.pad)

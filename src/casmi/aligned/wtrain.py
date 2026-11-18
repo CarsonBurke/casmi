@@ -327,7 +327,7 @@ def run(args: argparse.Namespace) -> None:
     overrides = json.loads(args.recipe) if args.recipe else {}
     if overrides.get("branch"):  # a branch's recipe is its trunk's but for what it states (and keeps no states)
         trunk = torch.load(overrides["branch"], map_location="cpu", weights_only=False, mmap=True)["recipe"]
-        overrides = trunk | {"keep_every": 0} | overrides
+        overrides = trunk | {"keep_every": 0, "init": ""} | overrides
     recipe = Recipe(**overrides)
     if args.steps:
         recipe.steps = args.steps

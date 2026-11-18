@@ -11,7 +11,7 @@ sel (the mean of the two parts' means, as the selection read weighs them):
   nll, nll_formula           nats per structure with spectra and with the formula alone (lower is better)
   evidence                   nll_formula - nll: what the spectra remove
 
-Each line: A, B, the paired difference, its SE and z, and the minimum detectable effect at that SE (two-sided .05,
+Each line: A, B, the paired difference, its SE and z (the JSON's verdict is A's: for the nll reads lower is better), and the minimum detectable effect at that SE (two-sided .05,
 power .8: 2.80 SE). The SE treats queries as independent (S1's 882 queries are 882 distinct molecules) and is the
 query sample's alone: it does not hold what training noise adds to a difference of two runs. The protocol measures
 that from arms that differ in nothing (`docs/validation.md`, "Writer A/Bs"). With --bootstrap the SE is also
@@ -44,9 +44,14 @@ def load(path: Path, step: int | None) -> tuple[dict[str, np.ndarray], int | Non
 
 
 def common_step(a: Path, b: Path) -> int | None:
-    """The latest step both runs read (None: either is a file)."""
+    """The latest step both runs read (None: either is a file). Both runs must have finished: a run culled or paused
+    early would otherwise be compared at an earlier step than its schedule's end without a word (--step to choose)."""
     if a.is_file() or b.is_file():
         return None
+    for run in (a, b):
+        status = run / "status.json"
+        if status.exists() and not json.loads(status.read_text())["done"]:
+            raise ValueError(f"{run} has not finished its schedule: name the step to compare (--step)")
     steps = [{int(p.stem) for p in (r / "reads").glob("*.npz")} for r in (a, b)]
     both = steps[0] & steps[1]
     if not both:
@@ -56,10 +61,10 @@ def common_step(a: Path, b: Path) -> int | None:
 
 def aligned(a: dict, b: dict, key: str) -> tuple[np.ndarray, np.ndarray]:
     """Positions in b of a's queries (by the id array `key`), which must be the same set."""
+    if len(a[key]) != len(b[key]) or not np.isin(a[key], b[key]).all():
+        raise ValueError(f"the two reads hold different queries ({key})")
     order = np.argsort(b[key])
     at = order[np.searchsorted(b[key], a[key], sorter=order)]
-    if len(a[key]) != len(b[key]) or not (b[key][at] == a[key]).all():
-        raise ValueError(f"the two reads hold different queries ({key})")
     return np.arange(len(a[key])), at
 
 
@@ -72,8 +77,11 @@ def bootstrap_se(d: np.ndarray, e180: np.ndarray, draws: int, seed: int = 0) -> 
     return {k: float(m.std(ddof=1)) for k, m in means.items()}
 
 
-def compare(x: np.ndarray, y: np.ndarray, e180: np.ndarray, draws: int = 0) -> dict[str, dict]:
-    """A minus B of one per-query read, by part."""
+LOWER_IS_BETTER = ("nll", "nll_formula")
+
+
+def compare(x: np.ndarray, y: np.ndarray, e180: np.ndarray, draws: int = 0, lower_is_better: bool = False) -> dict[str, dict]:
+    """A minus B of one per-query read, by part; the verdict ("gain", "loss", "unresolved" under 2 SE) is A's."""
     d = x - y  # NaN where either did not read the query
     both = np.isfinite(d)
     out = {}
@@ -84,6 +92,8 @@ def compare(x: np.ndarray, y: np.ndarray, e180: np.ndarray, draws: int = 0) -> d
         "a": 0.5 * (out["e180"]["a"] + out["other"]["a"]), "b": 0.5 * (out["e180"]["b"] + out["other"]["b"])}
     for r in out.values():
         r["mde"] = POWER * r["se"]
+        if lower_is_better and r["verdict"] != "unresolved":
+            r["verdict"] = {"gain": "loss", "loss": "gain"}[r["verdict"]]
     if draws:
         for part, se in bootstrap_se(d, e180, draws).items():
             out[part]["se_boot"] = se
@@ -103,7 +113,7 @@ def paired(a: dict, b: dict, draws: int = 0) -> dict[str, dict[str, dict]]:
     a_ev, b_ev = a["nll_formula"] - a["nll"], b["nll_formula"] - b["nll"]
     for key, x, y in (("nll", a["nll"], b["nll"]), ("nll_formula", a["nll_formula"], b["nll_formula"]),
                       ("evidence", a_ev, b_ev)):
-        out[key] = compare(x[da], y[db], a["dev_e180"][da], draws)
+        out[key] = compare(x[da], y[db], a["dev_e180"][da], draws, key in LOWER_IS_BETTER)
     return out
 
 

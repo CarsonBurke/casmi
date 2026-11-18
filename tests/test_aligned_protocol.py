@@ -26,8 +26,9 @@ def pack(tmp_path):
 
 def stream(pack, workers: int, n: int, **kw) -> list[tuple[int, bytes]]:
     ds = Batches(pack.path, small_config(), SMALL, **kw)
-    loader = torch.utils.data.DataLoader(ds, batch_size=None, num_workers=workers,  # as the trainer: polars hangs in a fork
-                                         multiprocessing_context="forkserver" if workers else None)
+    loader = torch.utils.data.DataLoader(ds, batch_size=None, num_workers=workers,  # as the trainer's (polars hangs in a fork)
+                                         multiprocessing_context="forkserver" if workers else None,
+                                         **({"prefetch_factor": 8, "persistent_workers": True} if workers else {}))
     return [(b, bytes(buf.numpy())) for b, buf in itertools.islice(loader, n)]
 
 
@@ -119,7 +120,8 @@ def test_a_branch_keeps_its_trunks_rate_and_stream_up_to_its_start():
 def toy():
     torch.manual_seed(0)
     model = torch.nn.Sequential(torch.nn.Linear(4, 8), torch.nn.Linear(8, 2))
-    opts = [Muon([model[0].weight], lr=0.02, normuon=True), torch.optim.AdamW([model[0].bias, *model[1].parameters()], lr=0.01)]
+    opts = [Muon([model[0].weight], lr=0.02, normuon=True),
+            torch.optim.AdamW([model[0].bias, *model[1].parameters()], lr=0.01, fused=True)]  # fused, as the trainer's
     ema = EMA(list(model.parameters()), 0.9)
     return model, opts, ema
 
@@ -191,3 +193,54 @@ def test_paired_reads_align_queries_by_id():
                         qid[perm], e180[perm])
     out = paired(a, b)
     assert all(r["mean"] == 0 for key in ("own_rr", "nll", "evidence") for r in out[key].values())
+
+
+def old_stream_buckets(pack, buckets, draws: int, seed: int = 0) -> np.ndarray:
+    """Batches per bucket of the stream before batch n was a function of n: queries drawn one at a time (as the old
+    loop drew them) fill whichever bucket their spelling falls in, and a full bucket is a batch."""
+    rng = np.random.default_rng(seed)
+    m_sp, sp_off = np.asarray(pack.m_sp), np.asarray(pack.sp_off)
+    canonical = pack.molecules["canonical"].to_numpy()
+    mols, _ = pack.train_spectra()
+    e180 = pack.molecules["e180"].to_numpy()[mols]
+    groups = [np.flatnonzero(e180), np.flatnonzero(~e180)]
+    filled, out = np.zeros(len(buckets), int), np.zeros(len(buckets), int)
+    for _ in range(draws):
+        g = groups[int(rng.random() < 0.5)]
+        mol = mols[g[rng.integers(len(g))]]
+        spelling = m_sp[mol] if canonical[mol] and rng.random() < 0.5 else rng.integers(m_sp[mol], m_sp[mol + 1])
+        b = int(bucket_of(np.array([sp_off[spelling + 1] - sp_off[spelling]]), buckets)[0])
+        filled[b] += 1
+        if filled[b] == buckets[b].queries:
+            out[b], filled[b] = out[b] + 1, 0
+    return out
+
+
+def test_buckets_come_at_the_rate_the_old_stream_filled_them(pack):
+    ds = Batches(pack.path, small_config(), SMALL)
+    ds._prepare()
+    seen = old_stream_buckets(pack, SMALL, 60_000)
+    np.testing.assert_allclose(ds.bucket_p, seen / seen.sum(), atol=0.01)
+
+
+def test_no_lists_generator_is_a_batch_generator():
+    batch = {tuple(np.random.default_rng([s, 0, n, i]).integers(1 << 62, size=2)) for s in range(3) for n in range(8) for i in range(4)}
+    lists = {tuple(np.random.default_rng([s, 1, start, w]).integers(1 << 62, size=2))
+             for s in range(3) for start in range(8) for w in range(4)}
+    assert not batch & lists
+
+
+def test_paired_reads_name_lower_nll_a_gain_and_refuse_other_queries():
+    e180 = np.r_[np.ones(50, bool), np.zeros(50, bool)]
+    worse = np.linspace(1, 2, 100)
+    jitter = np.random.default_rng(3).normal(0, 0.1, 100)
+    r = compare(worse - 1.0 + jitter, worse, e180, lower_is_better=True)
+    assert r["sel"]["mean"] < 0 and r["sel"]["verdict"] == "gain"
+    assert compare(worse + 1.0 + jitter, worse, e180)["sel"]["verdict"] == "gain"
+    rng = np.random.default_rng(2)
+    ranks = {"own": {"rr": rng.uniform(0, 1, 4), "top1": rng.uniform(0, 1, 4)}}
+    nll = np.c_[rng.uniform(2, 8, 4), rng.uniform(8, 12, 4), np.full(4, 30.0)]
+    a = per_query_reads(nll, np.arange(4), e180[:4], ranks, np.arange(4), e180[:4])
+    b = per_query_reads(nll, np.arange(4), e180[:4], ranks, np.arange(1, 5), e180[:4])
+    with pytest.raises(ValueError, match="different queries"):
+        paired(a, b)

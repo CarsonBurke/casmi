@@ -200,6 +200,8 @@ class Rewind:
     def restore(self) -> None:
         torch._foreach_copy_(self.live, self.saved)
         known = {id(t) for t, _ in self.state}
+        if not known <= {id(t) for t in self._opt_state()}:
+            raise RuntimeError("optimiser state was replaced, not updated in place: a graph may hold the old tensors")
         for t, saved in self.state:
             t.copy_(saved)
         for t in self._opt_state():
