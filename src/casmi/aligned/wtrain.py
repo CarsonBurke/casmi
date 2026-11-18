@@ -99,7 +99,8 @@ class Recipe:
     list_weight: float = 1.0
     list_synth_share: float = 0.5  # of the lists, those whose truth is a prior structure with synthesised spectra
     init: str = ""  # a checkpoint whose weights the model starts from: a best.pt (averaged weights), or a last.pt, whose
-    # optimizer moments and batch stream position carry over too (set `warmup` 0 and `lr` near where that run's schedule ended)
+    # optimizer moments, weight average and batch stream position carry over too (set `warmup` 0 and `lr` near where
+    # that run's schedule ended: a higher rate on the same weights costs ~2 nats of dev nll at once, ABLATIONS.md)
     branch: str = ""  # a kept state of a constant-rate run (`keep_every`): this run continues it (weights, moments,
     # averages, step, the stream's position) under its own recipe, which must agree on the rate up to there (`branches`)
     keep_every: int = 0  # > 0: the whole state is also kept as step<N>.pt every this many steps, a branch's start
@@ -359,6 +360,8 @@ def run(args: argparse.Namespace) -> None:
         if start.get("seed") == recipe.seed:  # the stream goes on where the initial run's stopped: no batch replayed
             cursor = start.get("cursor", 0)
     ema = EMA(list(model.parameters()), 1 - 1 / recipe.ema_steps)
+    if fresh and recipe.init and "ema" in start and not loaded.missing_keys:
+        ema.load_state_dict(start["ema"])  # a run state's average goes on too: the run's reads begin at its parent's
     if fresh and recipe.branch:
         start = torch.load(recipe.branch, map_location=device, weights_only=False)
         if config_of(start["config"]) != config:
