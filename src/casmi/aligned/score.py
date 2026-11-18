@@ -672,6 +672,7 @@ class S1Read:
         heads = [s1[int(q)] for q in qid[bounds[:-1]]]
         self.q, self.is_true = np.repeat(np.arange(len(heads)), np.diff(bounds)), t["is_true"].to_numpy()
         self.e180 = np.array([h[2] for h in heads])
+        self.qid = qid[bounds[:-1]]
         self.cand, self.spectra = self.store.rows(t["ik14"]), [h[1] for h in heads]
         self.formula = np.asarray(pack.m_formula)[[h[0] for h in heads]]  # every row is of its truth's formula
         self.plan = plan(pack, config, self.store, self.cand, bounds, self.spectra, self.formula[self.q], random=False)
