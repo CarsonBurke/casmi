@@ -30,7 +30,7 @@ that each fit the queue's 15 minutes. A run's updates are its batch stream's bat
 the stream is a function of `seed` and n (`casmi.aligned.wdata.Batches`), the state carries the stream's position
 (`cursor`, apart from the schedule's `step`), and the warm-up calls that compile and capture the step's graphs are
 undone (`casmi.training.Rewind`). A resumed run therefore goes on as an uninterrupted one would, up to the GPU's
-own nondeterminism, and two recipes that differ in one part of a batch (say the prior rows' `np_share`) see the
+own nondeterminism (not under `lists`: `wdata.Lists` draws a new stream at each start, by worker), and two recipes that differ in one part of a batch (say the prior rows' `np_share`) see the
 same queries batch for batch. A run started from another's checkpoint (`init`) under the same seed takes up the
 stream where that one stopped: no batch is replayed onto weights that have fitted it.
 
@@ -307,8 +307,8 @@ BRANCH_FIXED = ("lr", "muon_lr", "warmup", "optimizer", "weight_decay", "muon_wd
 
 def branches(trunk: Recipe, branch: Recipe, step: int) -> None:
     """Raise unless `branch` can continue `trunk`'s state kept at `step`: the same optimizer and rates
-    (`BRANCH_FIXED`), and the trunk's rate at every step up to there (a constant phase that the branch's decay starts
-    from, not a jump). The rest is the branch's own: the decay, the data and objective it is about, and its `seed`
+    (`BRANCH_FIXED`), and the trunk's rate at the end of its warm-up and at the branch point (checked at the warm-up's
+    end, step - 1 and step: enough for two WSD schedules, whose rates agree everywhere before either decays). The rest is the branch's own: the decay, the data and objective it is about, and its `seed`
     (the stream goes on from the trunk's position either way, so no batch is replayed; the arms of one A/B share a
     seed, and a replicate of an arm takes another)."""
     differ = [k for k in BRANCH_FIXED if getattr(trunk, k) != getattr(branch, k)]
@@ -325,6 +325,8 @@ def run(args: argparse.Namespace) -> None:
     out: Path = args.out
     out.mkdir(parents=True, exist_ok=True)
     overrides = json.loads(args.recipe) if args.recipe else {}
+    if overrides.get("branch") and overrides.get("init"):
+        raise ValueError("a run either branches from a kept state or starts from a checkpoint (`init`), not both")
     if overrides.get("branch"):  # a branch's recipe is its trunk's but for what it states (and keeps no states)
         trunk = torch.load(overrides["branch"], map_location="cpu", weights_only=False, mmap=True)["recipe"]
         overrides = trunk | {"keep_every": 0, "init": ""} | overrides
@@ -386,7 +388,8 @@ def run(args: argparse.Namespace) -> None:
             opt.load_state_dict(saved)
         ema.load_state_dict(state["ema"])
         cull.load_state_dict(state["cull"])
-        step, best, culled, cursor = state["step"], state["best"], state["culled"], state["cursor"]
+        step, best, culled, cursor = state["step"], state["best"], state["culled"], state.get("cursor", state["step"])
+        # (a run saved before the stream position was kept: its old stream was seeded by step, so any is new to it)
 
     def state() -> dict:
         return {"model": model.state_dict(), "opts": [o.state_dict() for o in opts], "ema": ema.state_dict(),

@@ -12,9 +12,10 @@ sel (the mean of the two parts' means, as the selection read weighs them):
   evidence                   nll_formula - nll: what the spectra remove
 
 Each line: A, B, the paired difference, its SE and z (the JSON's verdict is A's: for the nll reads lower is better), and the minimum detectable effect at that SE (two-sided .05,
-power .8: 2.80 SE). The SE treats queries as independent (S1's 882 queries are 882 distinct molecules) and is the
-query sample's alone: it does not hold what training noise adds to a difference of two runs. The protocol measures
-that from arms that differ in nothing (`docs/validation.md`, "Writer A/Bs"). With --bootstrap the SE is also
+power .8: 2.80 SE). The SE treats queries as independent (S1's 882 queries are 882 distinct molecules). Each query's
+difference holds that query's share of the training noise, so the SE holds it too; it does not hold a shift that
+training gives every query alike. The protocol bounds that from arms that differ in nothing (`docs/validation.md`,
+"Writer A/Bs"). With --bootstrap the SE is also
 estimated by resampling queries within each part, a check on the formula.
 """
 
