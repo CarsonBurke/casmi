@@ -346,9 +346,12 @@ def test_read_batches_pair_each_query_with_its_formula_only_row(pack):
 
 
 def batch_tensors(pack, c):
-    _, buf = next(iter(Batches(pack.path, c, SMALL[1:])))
-    v = Shape(SMALL[1], c).views(buf.clone())
-    return v, SMALL[1]
+    """The first batch whose queries' peaks differ (the fixture's three molecules repeat): a row's evidence moved to
+    another row must change something."""
+    for _, buf in Batches(pack.path, c, SMALL[1:]):
+        v = Shape(SMALL[1], c).views(buf.clone())
+        if not (v["p_mz"][:SMALL[1].queries] == v["p_mz"][0]).all():
+            return v, SMALL[1]
 
 
 def randomised(model: Writer) -> Writer:

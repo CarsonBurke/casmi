@@ -11,7 +11,8 @@ rest: the two populations the selection read weighs equally), 1..`spectra` of it
 from the evaluation queries' distribution), one of its spellings: the canonical one half the time (the prior rows'
 spelling and the one reads teacher-force, so a likelihood with spectra and one without differ by the spectra and not
 by the spelling), a random one otherwise. The formula-only rows are prior structures of the
-same bucket, drawn uniformly within it.
+same bucket, drawn uniformly within it. Batch n of a stream is a function of the stream's seed and n alone, and its
+queries, synthesised rows and formula-only rows are separate draws (`Batches`).
 
 Synthesised rows (`SynthStore`, built by `casmi.aligned.synth`): a prior structure with 1..C of its simulated
 acquisitions. The simulator gives each acquisition's ions and their probabilities; what a measured spectrum adds to
@@ -371,79 +372,148 @@ def draw_rows(rng: np.random.Generator, rows: np.ndarray, np_rows: np.ndarray, n
     return out
 
 
-class Batches(torch.utils.data.IterableDataset):
-    """An endless stream of (bucket index, buffer) training batches; each DataLoader worker draws its own. The
-    prior rows of a batch (synthesised and formula-only) are drawn by `draw_rows` with `np_share`."""
+def spelling_draws(m_sp: np.ndarray, canonical: np.ndarray, mols: np.ndarray, u: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """The spelling a query of each of `mols` is written in, from two uniform draws a query: its canonical one (its
+    first) when the molecule has one and u < .5, else one of its spellings uniformly by v."""
+    first, n = m_sp[mols], m_sp[mols + 1] - m_sp[mols]
+    return np.where(canonical[mols] & (u < 0.5), first, first + np.minimum((v * n).astype(np.int64), n - 1))
 
-    def __init__(self, path, config: WriterConfig, buckets: tuple[Bucket, ...] = BUCKETS, entropy: int = 0,
-                 synth: Path | None = None, np_share: float = 0.0):
+
+def query_buckets(m_sp: np.ndarray, sp_off: np.ndarray, canonical: np.ndarray, mols: np.ndarray, groups: list[np.ndarray],
+                  buckets: tuple[Bucket, ...]) -> np.ndarray:
+    """P(a training query's spelling falls in each bucket), exactly, under the draw `Batches` makes (a population of
+    `groups` with probability one half each, a molecule uniformly within it, a spelling by `spelling_draws`)."""
+    first, n = m_sp[mols], m_sp[mols + 1] - m_sp[mols]
+    spellings = np.repeat(first, n) + np.arange(n.sum()) - np.repeat(np.cumsum(n) - n, n)
+    owner = np.repeat(np.arange(len(mols)), n)
+    p = (1 - 0.5 * canonical[mols][owner]) / n[owner] + 0.5 * (canonical[mols][owner] & (spellings == first[owner]))
+    b = bucket_of(sp_off[spellings + 1] - sp_off[spellings], buckets)
+    per_mol = np.zeros((len(mols), len(buckets) + 1))
+    np.add.at(per_mol, (owner, b), p)
+    return sum(0.5 * per_mol[g].mean(0) for g in groups)[: len(buckets)]
+
+
+STREAMS = ("bucket", "queries", "synth", "alone")  # a batch's independent draws (`Batches`)
+
+
+class Batches(torch.utils.data.IterableDataset):
+    """The stream of (bucket index, buffer) training batches from batch `start` on. Batch n is a function of
+    (`seed`, n) alone: DataLoader worker w of W makes batches start + w, start + w + W, ..., which the loader's round
+    robin returns in order, so the stream is the same under any worker count and a run resumed at batch n continues it
+    exactly.
+
+    A batch draws its bucket in proportion to the batches of it that drawn queries fill (`query_buckets` over the
+    bucket's query rows: the rate a stream filling every bucket as queries come makes them), then its queries, its synthesised rows and its formula-only rows,
+    each from its own generator (`STREAMS`, seeded (seed, n, stream)): two recipes that differ in one of them (say
+    `np_share`, which draws the prior rows) see the same queries, batch for batch. A query of the drawn bucket is a
+    query drawn as the module's "Training" says and kept if its spelling falls in the bucket (rejection: the kept
+    ones follow the same distribution restricted to the bucket). The prior rows (synthesised and formula-only) are
+    drawn by `draw_rows` with `np_share`."""
+
+    def __init__(self, path, config: WriterConfig, buckets: tuple[Bucket, ...] = BUCKETS, seed: int = 0,
+                 synth: Path | None = None, np_share: float = 0.0, start: int = 0):
         if (synth is None) != all(b.synth == 0 for b in buckets):
             raise ValueError("synthesised rows need a store, and a store buckets that hold them")
-        self.path, self.config, self.buckets, self.entropy, self.synth = path, config, buckets, entropy, synth
-        self.np_share = np_share
+        self.path, self.config, self.buckets, self.seed, self.synth = path, config, buckets, seed, synth
+        self.np_share, self.start = np_share, start
+        self._ready = False
+
+    def __getstate__(self) -> dict:
+        """What a worker is sent: the arguments, not the arrays a process prepares for itself."""
+        keep = ("path", "config", "buckets", "seed", "synth", "np_share", "start")
+        return {k: self.__dict__[k] for k in keep} | {"_ready": False}
+
+    def _prepare(self) -> None:
+        """The pack's arrays, once a process (a worker's first batch)."""
+        pack, c = WriterPack(self.path), self.config
+        self.pack, self.pad = pack, pack.vocab.pad
+        self.mols, self.off = pack.train_spectra()
+        self.rows = pack.train_rows
+        e180 = pack.molecules["e180"].to_numpy()[self.mols]
+        self.groups = [np.flatnonzero(e180), np.flatnonzero(~e180)]
+        counts = spectra_counts(pack)[: c.spectra + 1]
+        self.counts = counts / counts.sum()
+        self.m_sp, self.sp_off, self.sp_tok = np.asarray(pack.m_sp), np.asarray(pack.sp_off), pack.sp_tok
+        self.m_formula = np.asarray(pack.m_formula)
+        self.canonical = pack.molecules["canonical"].to_numpy()
+        self.prior_off = np.asarray(pack.prior_off)
+        prior_bucket = bucket_of(np.diff(self.prior_off), self.buckets)
+        self.prior_rows = [np.flatnonzero(prior_bucket == b) for b in range(len(self.buckets))]
+        is_np = np.asarray(pack.prior_np)
+        self.prior_np = [rows[is_np[rows]] for rows in self.prior_rows]
+        self.evidence = _evidence(pack)
+        self.deltas = np.asarray(pack.adduct_deltas)
+        if self.synth is not None:
+            self.synth_source = SynthRows(self.synth, pack, c, self.counts)
+            self.synth_rows = [rows[self.synth_source.has[rows]] for rows in self.prior_rows]
+            self.synth_np = [rows[is_np[rows]] for rows in self.synth_rows]
+            assert all(len(rows) for rows in self.synth_rows), "a bucket without a synthesised structure"
+            assert not self.np_share or all(len(rows) for rows in self.synth_np), "a bucket without a synthesised natural product"
+        assert not self.np_share or all(len(rows) for rows in self.prior_np), "a bucket without a natural product"
+        self.query_p = query_buckets(self.m_sp, self.sp_off, self.canonical, self.mols, self.groups, self.buckets)
+        share = self.query_p / np.array([b.queries for b in self.buckets])
+        self.bucket_p = share / share.sum()
+        self.shapes = [Shape(b, c) for b in self.buckets]
+        self._ready = True
+
+    def _queries(self, rng: np.random.Generator, b: int, n: int) -> tuple[np.ndarray, np.ndarray]:
+        """`n` queries whose spelling falls in bucket b: their indices into `mols` and their spellings."""
+        js, spellings = [], []
+        kept = 0
+        while kept < n:
+            m = max(64, int(1.25 * (n - kept) / self.query_p[b]))
+            other = rng.random(m) < 0.5
+            within = [g[rng.integers(len(g), size=m)] for g in self.groups]
+            j = np.where(other, within[1], within[0])
+            sp = spelling_draws(self.m_sp, self.canonical, self.mols[j], rng.random(m), rng.random(m))
+            ok = bucket_of(self.sp_off[sp + 1] - self.sp_off[sp], self.buckets) == b
+            js.append(j[ok])
+            spellings.append(sp[ok])
+            kept += int(ok.sum())
+        return np.concatenate(js)[:n], np.concatenate(spellings)[:n]
+
+    def batch(self, n: int) -> tuple[int, torch.Tensor]:
+        """Batch n of the stream."""
+        if not self._ready:
+            self._prepare()
+        c, pack = self.config, self.pack
+        rng = {name: np.random.default_rng([self.seed, n, i]) for i, name in enumerate(STREAMS)}
+        b = int(rng["bucket"].choice(len(self.buckets), p=self.bucket_p))
+        bucket = self.buckets[b]
+        buf, v = self.shapes[b].empty(self.pad)
+        q = rng["queries"]
+        for i, (j, spelling) in enumerate(zip(*self._queries(q, b, bucket.queries), strict=True)):
+            mol = self.mols[j]
+            tok = self.sp_tok[self.sp_off[spelling]:self.sp_off[spelling + 1]]
+            own = self.rows[self.off[j]:self.off[j + 1]]
+            k = min(int(q.choice(len(self.counts), p=self.counts)), len(own))
+            chosen = np.sort(q.choice(own, k, replace=False))
+            v["tokens"][i, :len(tok)] = tok
+            v["formula"][i] = self.m_formula[mol]
+            fill_query(i, chosen, c.peaks // k, *self.evidence, *_targets(v))
+        at = bucket.queries
+        if bucket.synth:
+            s = rng["synth"]
+            for i, r in enumerate(draw_rows(s, self.synth_rows[b], self.synth_np[b], bucket.synth, self.np_share), at):
+                tok = pack.prior_tok[self.prior_off[r]:self.prior_off[r + 1]]
+                v["tokens"][i, :len(tok)] = tok
+                v["formula"][i] = pack.prior_formula[r]
+                self.synth_source.fill(v, i, r, s)
+                annotate(v, i, pack.prior_formula[r], self.deltas)
+            at += bucket.synth
+        for i, r in enumerate(draw_rows(rng["alone"], self.prior_rows[b], self.prior_np[b], bucket.alone, self.np_share), at):
+            tok = pack.prior_tok[self.prior_off[r]:self.prior_off[r + 1]]
+            v["tokens"][i, :len(tok)] = tok
+            v["formula"][i] = pack.prior_formula[r]
+        return b, torch.from_numpy(buf)
 
     def __iter__(self):
         info = torch.utils.data.get_worker_info()
-        rng = np.random.default_rng([self.entropy, 0 if info is None else info.id])
-        pack, c = WriterPack(self.path), self.config
-        pad = pack.vocab.pad
-        mols, off = pack.train_spectra()
-        rows = pack.train_rows
-        e180 = pack.molecules["e180"].to_numpy()[mols]
-        groups = [np.flatnonzero(e180), np.flatnonzero(~e180)]
-        counts = spectra_counts(pack)[: c.spectra + 1]
-        counts = counts / counts.sum()
-        m_sp, sp_off, sp_tok = np.asarray(pack.m_sp), np.asarray(pack.sp_off), pack.sp_tok
-        m_formula = np.asarray(pack.m_formula)
-        canonical = pack.molecules["canonical"].to_numpy()
-        prior_off = np.asarray(pack.prior_off)
-        prior_bucket = bucket_of(np.diff(prior_off), self.buckets)
-        prior_rows = [np.flatnonzero(prior_bucket == b) for b in range(len(self.buckets))]
-        is_np = np.asarray(pack.prior_np)
-        prior_np = [rows[is_np[rows]] for rows in prior_rows]
-        evidence = _evidence(pack)
-        deltas = np.asarray(pack.adduct_deltas)
-        if self.synth is not None:
-            synth = SynthRows(self.synth, pack, c, counts)
-            synth_rows = [rows[synth.has[rows]] for rows in prior_rows]
-            synth_np = [rows[is_np[rows]] for rows in synth_rows]
-            assert all(len(rows) for rows in synth_rows), "a bucket without a synthesised structure"
-            assert not self.np_share or all(len(rows) for rows in synth_np), "a bucket without a synthesised natural product"
-        assert not self.np_share or all(len(rows) for rows in prior_np), "a bucket without a natural product"
-        shapes = [Shape(b, c) for b in self.buckets]
-        open_ = [shape.empty(pad) for shape in shapes]
-        filled = [0] * len(shapes)
+        w, workers = (0, 1) if info is None else (info.id, info.num_workers)
+        n = self.start + w
         while True:
-            g = groups[int(rng.random() < 0.5)]
-            j = g[rng.integers(len(g))]
-            mol = mols[j]
-            spelling = m_sp[mol] if canonical[mol] and rng.random() < 0.5 else rng.integers(m_sp[mol], m_sp[mol + 1])
-            tok = sp_tok[sp_off[spelling]:sp_off[spelling + 1]]
-            b = int(bucket_of(np.array([len(tok)]), self.buckets)[0])
-            own = rows[off[j]:off[j + 1]]
-            k = min(int(rng.choice(len(counts), p=counts)), len(own))
-            chosen = np.sort(rng.choice(own, k, replace=False))
-            buf, v = open_[b]
-            i = filled[b]
-            v["tokens"][i, :len(tok)] = tok
-            v["formula"][i] = m_formula[mol]
-            fill_query(i, chosen, c.peaks // k, *evidence, *_targets(v))
-            filled[b] += 1
-            if filled[b] == self.buckets[b].queries:
-                q, n_synth = self.buckets[b].queries, self.buckets[b].synth
-                for i, r in enumerate(draw_rows(rng, synth_rows[b], synth_np[b], n_synth, self.np_share) if n_synth else ()):
-                    tok = pack.prior_tok[prior_off[r]:prior_off[r + 1]]
-                    v["tokens"][q + i, :len(tok)] = tok
-                    v["formula"][q + i] = pack.prior_formula[r]
-                    synth.fill(v, q + i, r, rng)
-                    annotate(v, q + i, pack.prior_formula[r], deltas)
-                q += n_synth
-                for i, r in enumerate(draw_rows(rng, prior_rows[b], prior_np[b], self.buckets[b].alone, self.np_share)):
-                    tok = pack.prior_tok[prior_off[r]:prior_off[r + 1]]
-                    v["tokens"][q + i, :len(tok)] = tok
-                    v["formula"][q + i] = pack.prior_formula[r]
-                yield b, torch.from_numpy(buf)
-                open_[b], filled[b] = shapes[b].empty(pad), 0
+            yield self.batch(n)
+            n += workers
 
 
 @dataclass(frozen=True)
@@ -478,18 +548,21 @@ class Lists(torch.utils.data.IterableDataset):
     are prior structures of its formula, drawn uniformly. Every structure is its canonical spelling (a truth spelled
     otherwise would be told by its spelling), and none is the truth: rivals with the truth's key or spelling are left
     out. A list goes to the shortest bucket that holds its longest structure; one without a rival is not drawn.
-    `turn` is the uniform draw `Guess` picks the turn with and `order` the board's slot shuffle."""
+    `turn` is the uniform draw `Guess` picks the turn with and `order` the board's slot shuffle.
 
-    def __init__(self, path, config: WriterConfig, buckets: tuple[ListBucket, ...] = LIST_BUCKETS, entropy: int = 0,
-                 synth: Path | None = None, synth_share: float = 0.5, np_share: float = 0.0):
-        self.path, self.config, self.buckets, self.entropy = path, config, buckets, entropy
+    Each worker draws its own stream, seeded (`seed`, `start`, worker): unlike `Batches`, a run resumed at `start`
+    draws a new stream rather than continuing its own, and the stream depends on the worker count."""
+
+    def __init__(self, path, config: WriterConfig, buckets: tuple[ListBucket, ...] = LIST_BUCKETS, seed: int = 0,
+                 synth: Path | None = None, synth_share: float = 0.5, np_share: float = 0.0, start: int = 0):
+        self.path, self.config, self.buckets, self.seed, self.start = path, config, buckets, seed, start
         self.synth, self.synth_share, self.np_share = synth, synth_share, np_share
 
     def __iter__(self):
         from casmi.aligned.pack import FormulaIndex
 
         info = torch.utils.data.get_worker_info()
-        rng = np.random.default_rng([self.entropy, 1, 0 if info is None else info.id])
+        rng = np.random.default_rng([self.seed, 1, self.start, 0 if info is None else info.id])
         pack, index, c = WriterPack(self.path), FormulaIndex(self.path), self.config
         pad = pack.vocab.pad
         mols, off = pack.train_spectra()
