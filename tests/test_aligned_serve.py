@@ -277,11 +277,22 @@ def test_a_written_structure_counts_the_rows_by_the_weight_one_score_whatever_or
 def test_the_tail_probe_answers_with_the_groups_rows_below_the_best_by_likelihood(monkeypatch):
     monkeypatch.setattr(serve, "MAX_RANK", 1)
     t = ranking().with_columns(smiles=pl.col("ik14").str.to_uppercase())
-    group = pl.DataFrame({"qid": [0, 0, 0, 0], "ik14": ["a1", "a2", "a3", "a4"], "writer": [-1.0, -9.0, None, -3.0], "rank": [1, 3, 4, 6]},
-                         schema_overrides={"qid": pl.UInt32})
+    group = pl.DataFrame({"qid": [0, 0, 0, 0], "ik14": ["a1", "a2", "a3", "a4"], "writer": [-1.0, -9.0, None, -3.0], "rank": [1, 3, 4, 6],
+                          "answered": [False] * 4}, schema_overrides={"qid": pl.UInt32})
     out = serve.POLICIES["tail"](serve.Stage(t, group=group))
     assert order(out, 0) == ["a4", "a3", "a2"] and out["qid"].unique().to_list() == [0]  # a3, unread, at the median
     assert out.filter(ik14="a2")["smiles"].item() == "A2"
+    answered = serve.POLICIES["tail"](serve.Stage(t, group=group.with_columns(answered=pl.col("ik14") == "a4")))
+    assert order(answered, 0) == ["a2", "a3"]  # a3 at the median of a2 alone, below it by the ranking's order
+
+
+def test_a_row_is_answered_when_it_carries_the_key_of_one_of_the_rankings_answers(monkeypatch):
+    monkeypatch.setattr(serve, "MAX_RANK", 2)
+    # 2-hydroxypyridine and 2-pyridone are one structure to the scorer: the best two distinct keys are a1's and a3's
+    t = pl.DataFrame({"qid": pl.Series([0, 0, 0, 0, 1], dtype=pl.UInt32), "ik14": ["a1", "a2", "a3", "a4", "b1"],
+                      "smiles": ["Oc1ccccn1", "O=c1cccc[nH]1", "CCO", "CCN", "Oc1ccccn1"], "score": [9.0, 8.0, 7.0, 6.0, 1.0]})
+    out = serve.answered(t, t.filter(pl.col("ik14") != "a1"), 1)
+    assert dict(zip(out["ik14"], out["answered"], strict=True)) == {"a2": True, "a3": True, "a4": False, "b1": True}
 
 
 def test_written_structures_are_measured_against_every_row_of_their_group():

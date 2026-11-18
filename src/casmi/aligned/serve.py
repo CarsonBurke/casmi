@@ -17,7 +17,7 @@ answers are taken from (qid, ik14, smiles, score), by `--policy` (`POLICIES`):
   fused score (`INSERT`, a rule over what the writer alone knows of it) and sits below the group's rows scoring at
   least that.
 * `tail`: a probe of where truths the ranking misses sit. The rows of the best row's formula below the ranking's
-  best 25, ordered by the writer's likelihood alone (`answers_tail`).
+  best 25 that are none of its answers by the scorer's key, ordered by the writer's likelihood alone (`answers_tail`).
 
 A ranking is (qid, ik14, smiles, formula, score), higher better. Its shortlist is each query's best `top` rows (the
 rows stage 2 reranked: it lifts them above the rest, so they are the best `top` of the served score). The writer
@@ -344,12 +344,46 @@ def answers_insert(stage: Stage) -> pl.DataFrame:
 
 
 def answers_tail(stage: Stage) -> pl.DataFrame:
-    """The group's rows the ranking places below its best `MAX_RANK` of the query, by the writer's likelihood (an
-    unread row at the median of the query's read ones; ties in the ranking's order)."""
-    tail = stage.group.filter(pl.col("rank") > MAX_RANK).with_columns(pl.col("writer").fill_null(pl.col("writer").median().over("qid")))
+    """The group's rows the ranking places below its best `MAX_RANK` of the query and does not answer with, by the
+    writer's likelihood (an unread row at the median of the query's read ones; ties in the ranking's order). A row is
+    answered when it carries the scorer's key of one of the ranking's own answers (`answered`): the ranking's
+    answers are its first `MAX_RANK` distinct keys, which reach below its best `MAX_RANK` rows past a tautomer pair,
+    and a tautomer of an answer would score as that answer."""
+    tail = stage.group.filter((pl.col("rank") > MAX_RANK) & ~pl.col("answered"))
+    tail = tail.with_columns(pl.col("writer").fill_null(pl.col("writer").median().over("qid")))
     tail = tail.sort("qid", "writer", "rank", descending=[False, True, False], nulls_last=True)
     tail = tail.with_columns(score=-(pl.int_range(pl.len()).over("qid") + 1).cast(pl.Float64))
     return tail.join(stage.ranked.select(*KEYS, "smiles"), on=KEYS, how="left", maintain_order="left").select(ANSWERS)
+
+
+def _scorer_keys(smiles: list[str]) -> list[str | None]:
+    from rdkit import RDLogger
+
+    from casmi.chem import scorer_key
+
+    RDLogger.DisableLog("rdApp.*")
+    return [scorer_key(s) for s in smiles]
+
+
+def scorer_keys(smiles: list[str], workers: int, chunk: int = 512) -> pl.DataFrame:
+    """(smiles, key): the scorer's key of each SMILES (`casmi.chem.scorer_key`; null where RDKit cannot read it)."""
+    with ProcessPoolExecutor(workers, mp.get_context("forkserver")) as pool:
+        keys = [k for part in pool.map(_scorer_keys, [smiles[i:i + chunk] for i in range(0, len(smiles), chunk)]) for k in part]
+    return pl.DataFrame({"smiles": smiles, "key": keys}, schema={"smiles": pl.String, "key": pl.String})
+
+
+def answered(ranked: pl.DataFrame, rows: pl.DataFrame, workers: int) -> pl.DataFrame:
+    """(qid, ik14, answered) of `rows` (qid, ik14, smiles): whether a row carries the scorer's key of one of the
+    ranking's answers as the frozen `casmi.submit.top_answers` takes them, its first `MAX_RANK` distinct keys among
+    each query's best 4 x `MAX_RANK` rows (ties by ik14; a row without a key takes no place)."""
+    best_rows = (ranked.sort("qid", "score", "ik14", descending=[False, True, False]).group_by("qid", maintain_order=True)
+                 .head(4 * MAX_RANK).select(*KEYS, "smiles"))
+    keys = scorer_keys(pl.concat([best_rows["smiles"], rows["smiles"]]).drop_nulls().unique().sort().to_list(), workers)
+    own = (best_rows.join(keys, on="smiles", how="left", maintain_order="left").drop_nulls("key")
+           .unique(["qid", "key"], keep="first", maintain_order=True).group_by("qid", maintain_order=True).head(MAX_RANK)
+           .select("qid", "key", answered=pl.lit(True)))
+    return (rows.join(keys, on="smiles", how="left", maintain_order="left").join(own, on=["qid", "key"], how="left", maintain_order="left")
+            .select(*KEYS, pl.col("answered").fill_null(False)))
 
 
 # What the answers are taken from, by name: `Stage` -> (qid, ik14, smiles, score), higher better. A query's answers
@@ -371,6 +405,7 @@ def served_answers(ranked: pl.DataFrame, queries: pl.DataFrame, spectra: Spectru
     if ranked.select(pl.struct(KEYS).is_duplicated().any()).item():
         raise ValueError("a served ranking repeats a candidate")
     work.mkdir(parents=True, exist_ok=True)
+    plain = ranked  # as given, before any fusion
     served = Served.load(run, queries, spectra)
     report: dict = {"policy": policy, "run": str(Path(run).resolve()), "step": served.step, "top": top}
     short = ranked.filter(shortlisted(ranked, top)).select(RANKING)
@@ -385,6 +420,12 @@ def served_answers(ranked: pl.DataFrame, queries: pl.DataFrame, spectra: Spectru
         group = (short.join(scores, on=KEYS, how="left", maintain_order="left", validate="1:1")
                  .with_columns(b=z("score") + z("writer"), rank=pl.col("score").rank("ordinal", descending=True).over("qid"))
                  .join(formulas, on=list(GROUP), how="semi").select(*KEYS, "writer", "b", "rank"))
+        if policy == "tail":
+            below = short.join(group.filter(pl.col("rank") > MAX_RANK), on=KEYS, how="semi")  # what the tail lists from
+            group = (group.join(answered(plain, below, workers), on=KEYS, how="left", maintain_order="left", validate="1:1")
+                     .with_columns(pl.col("answered").fill_null(False)))
+            report["tail"] = {"group_rows": group.height, "below_best": int((group["rank"] > MAX_RANK).sum()),
+                              "below_best_answered": int(((group["rank"] > MAX_RANK) & group["answered"]).sum())}
     if policy in WRITES:
         made, wrote = written(served, formulas, draws, work / "written", workers)
         for flag, table in (("row", ranked), ("listed", short)):

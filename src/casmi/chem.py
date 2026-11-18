@@ -196,6 +196,22 @@ def metric_key(smiles: str) -> str | None:
         return None
 
 
+def scorer_key(smiles: str) -> str | None:
+    """The key the competition's scorer gives a submitted SMILES (docs/history/casmi-mean-reciprocal-rank.ipynb,
+    `canonicalize_smiles_to_ik14`): InChIKey14 of the tautomer-canonical structure as drawn, stereo kept.
+
+    It differs from `metric_key` where a drawn stereocentre steers the tautomer canonicalization (139 of 189,612
+    drawings of W1's visible-test shortlist). Whatever must agree with the served file's own deduplication (the
+    frozen W1 `top_answers` uses this key) uses this one."""
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        return None
+    try:
+        return Chem.MolToInchiKey(_TAUTOMER.Canonicalize(mol))[:14] or None
+    except (ValueError, RuntimeError):
+        return None
+
+
 def mol_formula_and_mass(mol: Chem.Mol) -> tuple[str, float]:
     """Neutral formula (Hill, as RDKit writes it, including a trailing charge) and monoisotopic mass
     of the molecule as drawn (a permanently charged structure keeps its charge in the mass)."""
