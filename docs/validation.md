@@ -77,11 +77,11 @@ its updates climbing back; ABLATIONS.md 2026-11-18, "Writer A/Bs by anneal ablat
 - Architecture changes: paired from-scratch runs (the trunk's recipe with the change, same seed), branched at the
   same step and read the same way.
 
-Commands (from a snapshot, `scripts/omni/snap_submit.py NAME 15m --max-parallel-runs 1 -- ...`; the scripts are
-in `data/tmp/aligned_20261116/agents/protocol/`):
+Commands (each through `scripts/omni/snap_submit.py NAME 15m --max-parallel-runs 1 -- ...`; the trunk is
+`scripts/aligned/trunk.sh runs/aligned/trunk`, one slice a job):
 
-    bash branch.sh runs/aligned/ab/NAME-ctl runs/aligned/trunk/step<N>.pt
-    bash branch.sh runs/aligned/ab/NAME runs/aligned/trunk/step<N>.pt '{"np_share": 0.5}'   # the treatment's fields
+    bash scripts/aligned/branch.sh runs/aligned/ab/NAME-ctl runs/aligned/trunk/step<N>.pt
+    bash scripts/aligned/branch.sh runs/aligned/ab/NAME runs/aligned/trunk/step<N>.pt '{"np_share": 0.5}'  # the treatment
     python -m casmi.aligned.paired runs/aligned/ab/NAME runs/aligned/ab/NAME-ctl [--bootstrap 2000]
 
 `branch.sh` runs `wtrain` with `{"branch": STATE, "steps": N + 3000, "decay": 3000, "min_lr_frac": 0, "ema_steps":
