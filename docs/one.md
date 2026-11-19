@@ -115,9 +115,15 @@ Open design items, 2026-11-18. Sources: K1 follow-ups, and two independent propo
   - Consequence: no single log-linear t serves both "has a library spectrum" and "has none". The tilt must be
     class-conditional, t(G | S) = log sum_c p(c | S) p(G | c), where c is read from the spectrum (library match,
     analog evidence) through the reference channel. S2 theta stays the default; prior_hidden.json is provisional.
-- **F's coverage ceiling.** Bond-cut fragments explain 27-73% of intensity, against 83% for precursor
-  sub-formulas. Measure F's own item coverage. If it falls short, F's emission goes over sub-formulas. Owner:
-  forward-one.
+- **F's coverage ceiling.** Measured (forward-one, agents/forward/coverage/): chance-corrected sqrt-intensity
+  coverage of F's items equals the sub-formula ceiling (S1 .70 vs .68, K1 clean z .72 vs .72). The raw 83% for
+  sub-formulas is mostly chance at 30 ppm. The only gaps: about 5 points above 50 eV, and on F's misses (clean z .60
+  vs .70). So keep F's bond-cut items and add a sub-formula component inside the same emission distribution for ions
+  no item reaches (ceiling ~.06-.08 coverage on misses). It cannot separate isomers on its own. F-review experiment,
+  not registered.
+- **Writer support gap.** 132 candidates use tokens outside the writer's vocabulary (radical or charged C, [O+],
+  [Cl+3]) and get q = 0. None is a truth here, but a hidden truth containing one would be unreachable, so the
+  100%-support claim fails. Extend the vocabulary or fall back to the graph writer, which has no string vocabulary.
 - **Join instrument for C3.** 92-95% of non-PubChem training structures are one-bond joins of two known pieces.
   Measured (novel-trunk, agents/novel-read/join/, clean z n 688): 43.9% are one-bond joins of context structures and
   170/302 show a piece ion as a peak (~9x null), but the join set is ~1e7-1e9 pairs per query and literature-order
