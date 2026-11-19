@@ -76,7 +76,8 @@ CSR caches hold `index/*.parquet` (smiles, row) plus `<column>.bin` and offsets.
 | `hydrolysis_11c0c43a7547`, `role_sites_11c0c43a7547` | 21M | 645k, 340k **V** | cuts, sites | `generate.couple` | | **stale** code hash (current `_CODE` is `2ad0…`) **I** |
 | `part_identities` | 5M | 334k **V** | (smiles, formula, mono) | `generate.couple` | couple | a subset of what `identities` holds |
 | `isomers_8f475a3f6d78` / `isomers_43f778b8f254` | 4M / 92M | 1k / 47k seeds **V** | products, ops, spans | `generate.repair.ISOMER_CACHE` | repair, studies/repair_gate | 8f47 current; **43f7 stale** **I** |
-| `observe_parts_338e2498bcfc` | 27M | 909,562 SMILES (corpus structures and np-ex DB windows) **V** | per structure: aglycone SMARTS family, sugar units, aglycone, Murcko scaffold, generic scaffold, decorations and their formulas, ring count, acyclic flag | `studies.observe.annotate` (`cached_values`; 650 CPU-s at 6 workers, anon peak 1.8 GB) **V** | toy-observe scripts (`scripts/toys/observe/{measured,npex}.py`) **V** | current; hash covers the annotation code |
+| `observe_parts_338e2498bcfc` | 36M | 1,248,230 SMILES (corpus structures, np-ex DB windows; +338,668 toy-prior confusable rivals, 2026-11-19) **V** | per structure: aglycone SMARTS family, sugar units, aglycone, Murcko scaffold, generic scaffold, decorations and their formulas, ring count, acyclic flag | `studies.observe.annotate` (`cached_values`; 650 CPU-s at 6 workers, anon peak 1.8 GB) **V** | toy-observe scripts (`scripts/toys/observe/{measured,npex}.py`), toy-prior `scripts/toys/prior/panels.py` **V** | current; hash covers the annotation code |
+| `np_score_rdkit` | 5.7M | 363,693 SMILES (toy-prior panel truths and confusable rivals) **V** | RDKit Contrib NP_Score (Ertl, `publicnp.model.gz`), one float per structure; the store's `np_likeness` is COCONUT's value and NaN outside COCONUT, so it cannot be used as a structure score | `studies.prior.np_scores` (`cached_values`; 77 CPU-s, anon 1.1 GB) **V** | `scripts/toys/prior/npscore.py` **V** | current |
 
 ## `data/e2s/` (E2S stores; `casmi.e2s` package)
 
@@ -273,3 +274,17 @@ deleted after the entry; `fit.py` then `measured.py` rebuild them in a few minut
 | `npex_rivals.parquet`, `npex_rival_p.parquet` | `npex.py`, `ceiling.py`: per DB rival, spectra flag, Tanimoto, relation; served confusion probability | 15M |
 | `npex_ceiling.parquet`, `npex_vs_models.parquet`, `npex_cross.parquet` | `ceiling.py`, `vs_models.py`, `npex_cross.py`: per-query ceilings, c2/F loss split, cross-acquisition margins | 0.1M |
 | `ceiling.log`, `vs_models.log` | stdout of the final runs | 28K |
+
+## Structure prior among confusable isomers (toy-prior, 2026-11-19)
+
+Retained reads under `data/tmp/toys_20261119/prior/`, cited by the ABLATIONS.md entry `toy-prior` and `NOTES.md`
+there. Builders in `scripts/toys/prior/` (run from the worktree root with `PYTHONPATH=src`).
+
+| Files | Rows and producer | Size |
+|---|---|---:|
+| `queries.parquet`, `t_fp.npy` | `panels.py`: 9,935 panel truths (X 250, L 4,000, M 5,000, N 685): store row, group, literature, flags, packed Morgan fp | 2.9M |
+| `rivals.parquet` | `panels.py`: 20.6M (truth, same-formula rival) rows: Tanimoto, band, relation (confusable only), e180 p1/pm, catalogue flags, literature | 156M |
+| `ptable.parquet`, `ptable.json` | `ptable.py`: toy-observe's per-(relation, band) e180 confusion table and pi | 2.5K |
+| `knn_np.npz` | `knn.py`: per truth and confusable rival, exact catalogue-NP neighbour counts at .4-.9 and top similarity, truth removed / truth series removed | 31M |
+| `score_*.parquet` | `npscore.py` (npl), `contrast.py` (np_mlp[_f*], np_linear, measured_mlp), `knn_scores.py` (knn_{s,l,x}_{top,n6}), `writer.py` (writerA_prior): (q, row; -1 = truth, score) | 125M |
+| `read_pm.parquet`, `read_pm.txt`, `breakpoint.parquet` | `evaluate.py`, `breakpoint.py`: per design and cell AUCs, resolved mass, ceilings; job-2 AUC by catalogue distance | 44K |

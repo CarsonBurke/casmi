@@ -74,3 +74,7 @@ Results and status: ABLATIONS.md entries named `toy-*`.
 - T-A (2026-11-19): over full DB windows, spectra alone cap expected RR at .61-.79. The limit is near isomers without
   spectra. c2 loses .30 and F .54 to rivals a spectrum can separate, so both a separable-rival spectral term and a
   popularity-free prior are open; T-P tests the prior.
+- T-P (2026-11-19): no structure prior separates catalogue NP from catalogue NP once truth selection is matched
+  (.48-.56); that residue is .03-.09 RR. Against non-catalogue rivals, exact catalogue-neighbour support is the best
+  prior (AUC .84-.91, ceiling M .741 -> .861), beating a learned contrast and c2's q. It inverts below ~.5 similarity
+  to the catalogue (novel_z: .28-.41; q .31), so the prior readout should be catalogue support gated by distance.
