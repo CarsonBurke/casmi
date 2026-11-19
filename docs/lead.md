@@ -37,11 +37,17 @@ Snapshot of the previous lead's notes: [history/lead-2026-11-12.md](history/lead
 ## Next (2026-11-19)
 Hidden-like proxy is enveda-np-examples (np-ex); test.parquet is an e180 placeholder. Loss budget (basin DESIGN.md):
 never listed .32, ranks 26-500 .07, in the top 25 but not first .12, formula .01.
-1. 21412 (mlq paused by the user): is f0's np-ex .348 (c2 .669) the untrained lib row or acquisition shift?
-   fwd-v2 evidence says shift. Decides F's role on hidden spectra and the f0 restart (held 21297/21298; fix f711fe2).
-2. Line 2, the never-listed term: truth inserted into writer A's 512 written structures (clean z); c2/F as
-   verifier; kill if E[RR] < .5. A pass -> verifier-guided search from the writer's near-misses.
+1. 21412 done: not the lib row (lib 0 .351, mean row .363, served .348; c2 .669). Because the failure is flat
+   across chemistry, basin is checking F's conditioning inputs on np-ex vs e180 before calling it acquisition shift.
+   f0 slice 21297 stays held until that read.
+2. Line 2, the never-listed term: verifier-guided editing KILLED by 21421 (F RR .379 < .5). Open: constraint-guided
+   completion (per-token read: .58 of -log q sits in the 3 worst tokens) and series coverage by synthesised
+   spectra (A′, 21434-21439).
 3. Line 1, ranking on W1's pools: W1 + c2 (+ F) cross-fit np +.069 to +.082, but ~.22 transfer to the LB. Submit
    only an arm that is >= +.05 offline over the weight-2 file.
 4. w0 graph writer: 200-query reach screen (21414-21416); full read only if the lower bound clears A's .112.
-5. Off-lease precompile (make-fast) for train and reach; optimiser trajectory test (21408).
+5. make-fast: precompile done; shape_padding off; autotuned NorMuon default (21408 passed). Next: fused pair
+   kernel (pair stream is ~half of Block kernel time, in Triton passes over fp32 z).
+
+Machine 2026-11-19: NVIDIA userspace 620.70 vs loaded module 615.71 breaks NVML until a reboot. Workaround:
+`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:False`.
