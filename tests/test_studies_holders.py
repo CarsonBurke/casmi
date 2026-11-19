@@ -1,6 +1,15 @@
 import polars as pl
 
-from casmi.studies.holders import ELEMENTS, element_counts, neighbourhood, one_exchange, pack
+from casmi.studies.holders import (
+    ELEMENTS,
+    cell_transfer,
+    element_counts,
+    neighbourhood,
+    one_exchange,
+    pack,
+    transfer_weights,
+    weighted,
+)
 
 H = "[H]*"
 
@@ -53,3 +62,25 @@ def test_neighbourhood_counts_vocabulary_substituents_completing_the_formula():
     truth = pl.DataFrame({"tid": [1], "f": ["C3H8O"]}).select("tid", *element_counts(pl.col("f")))
     nb = neighbourhood(holders, world, vocab, truth)
     assert nb.row(0, named=True)["pairs"] == 3 and nb.row(0, named=True)["cores"] == 2
+
+
+def test_transfer_weights_match_the_m4_stratum_mix_and_weighted_medians_put_misses_last(tmp_path):
+    # M4: three truths in stratum (one holder, tc .5), one in (2-4 holders, tc .95). S: one truth in the first stratum,
+    # two in the second. Each S truth's weight is its stratum's M4 share split over the stratum's S truths.
+    pl.DataFrame({"tid": [0, 1, 2, 3, 3], "seed": [0, 1, 2, 3, 4], "tc": [.5, .5, .5, .95, .2]}).write_parquet(tmp_path / "m4_h1_tanimoto.parquet")
+    pl.DataFrame({"tid": [10, 11, 11, 12, 12], "seed": [0, 1, 2, 3, 4], "tc": [.5, .95, .1, .9, .95]}).write_parquet(tmp_path / "s_h1_tanimoto.parquet")
+    w = transfer_weights(tmp_path, pl.Series([10, 11, 12])).sort("tid")
+    assert w["w"].to_list() == [0.75, 0.125, 0.125]
+    best = w.with_columns(rank=pl.Series([None, 3.0, 1.0]))
+    got = weighted(best)
+    assert got["hit@1"] == 0.125 and got["hit@10"] == 0.25 and got["median"] is None
+
+
+def test_cell_transfer_weighs_s_cell_rates_by_m4_mass_and_pools_empty_cells_by_indexed_bin():
+    # S: cell (a, 0) has ranks 1 and 50 (hit@1 .5); cell (a, 5+) rank 1; cell (b, 0) rank 30. M4 cell (b, 5+) has no
+    # S truth and takes the pooled 5+ rate (hit@1 1).
+    best = pl.DataFrame({"stratum": ["a", "a", "a", "b"], "indexed": ["0", "0", "5+", "0"], "rank": [1.0, 50.0, 1.0, 30.0]})
+    m4 = pl.DataFrame({"stratum": ["a", "a", "b", "b"], "indexed": ["0", "5+", "0", "5+"], "mass": [.4, .1, .3, .2]})
+    rates, empty = cell_transfer(best, m4)
+    assert abs(rates["hit@1"] - (.4 * .5 + .1 * 1 + .3 * 0 + .2 * 1)) < 1e-9
+    assert abs(rates["hit@100"] - 1.0) < 1e-9 and abs(empty - .2) < 1e-9
