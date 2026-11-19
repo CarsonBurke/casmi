@@ -58,5 +58,9 @@ normalisation, in-source adducts). Tests: A, a membership audit (basin); B, prio
 on CPU (basin); C, a one-cut piece-assembly ceiling oracle (agent assembly; funding line >= .03 gross MRR). Gemini's
 any-order inpainting model is deferred until A-C report.
 
+Toy-model strategy 2026-11-19 (user directive; [toys.md](toys.md)): small, fully trained models that test one mechanism
+to a domain's observability ceiling, then widen. T-A observability map, T-B flavonoid discrimination, T-C synthetic
+world, T-D class-grammar writer, T-X Astra's own toys; a red team checks the strategy. Results go to ABLATIONS `toy-*`.
+
 Machine 2026-11-19: NVIDIA userspace 620.70 vs loaded module 615.71 breaks NVML until a reboot. Workaround:
 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:False`.
