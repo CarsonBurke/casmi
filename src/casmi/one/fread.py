@@ -4,9 +4,13 @@ columns qid, ik14, score, null where unscored), from a checkpoint of `casmi.one.
     python -m casmi.one.fread prepare --cands data/aligned/cands_holdout --queries Q.parquet --out OUT [--drop QID ...]
     python -m casmi.one.fread read --run runs/one/forward/f0 --out OUT --shard I --shards N
     python -m casmi.one.fread finish --run runs/one/forward/f0 --out OUT [--label TEXT]
+    python -m casmi.one.fread fill --out OUT --part PART   (PART: a read prepared with --only OUT's unscored)
 
 Structures. Each candidate is read through its canonical spelling in the candidate store (the drawing the writer
-read: `casmi.chem.canonical_drawing` for a hold-out's lists), never another source's SMILES. `prepare` resolves the
+read: `casmi.chem.canonical_drawing` for a hold-out's lists), never another source's SMILES. A candidate the store
+could not spell (a token outside the writer's vocabulary, e.g. a radical or charged carbon, or a spelling past its
+length: 172 of cands_holdout's 3.87M) is drawn here the same way from the database's drawing (`respell`): F needs
+a graph, not a vocabulary. `prepare` resolves the
 spellings to rows of the shared drawn-graph store (`casmi.structure.graph.graph_cache`: RDKit once per distinct
 spelling, appended there), and the read workers make each record from those graph arrays (`casmi.molstore.
 record_from_graph`, no RDKit), formulas in mass order as `casmi.e2s.kpack.pack_store` lays them out, so a record
@@ -18,7 +22,7 @@ Spectra. `--queries` gives each query's spectra (qid, spec_id: the corpus spectr
 exactly those (`PackedSpectra.build` with fwd-v2's peak settings, as kgroups packs its members').
 
 A row's score is the sum of its structure's log-likelihoods over its query's spectra. A row is unscored (null; a
-read counts it level with the truth) when it has no spelling, its graph is outside the trunk's support or its
+read counts it level with the truth) when it has no structure source, its graph is outside the trunk's support or its
 record is unusable. Queries in `--drop` leave the output (and `finish`'s record says so).
 """
 
@@ -56,6 +60,43 @@ def spellings(cands: Path) -> pl.DataFrame:
         ids = sp_tok[sp_off[c_sp[i]]:sp_off[c_sp[i] + 1]]
         out.append("".join(tokens[t] for t in ids[~skip[ids]]))
     return c.select("ik14").with_columns(smiles=pl.Series(out, dtype=pl.String))
+
+
+def drawing_smiles(smiles: list[str]) -> list[str | None]:
+    """Each structure's canonical SMILES, stereo removed, of its `casmi.chem.canonical_drawing`: the string
+    `casmi.aligned.pack._spell` makes a canonical spelling of, here without the writer's vocabulary or length
+    limit (None: RDKit refuses the SMILES)."""
+    from rdkit import Chem
+
+    from casmi.chem import canonical_drawing
+
+    out = []
+    for x in smiles:
+        mol = Chem.MolFromSmiles(x) if x else None
+        if mol is not None:
+            mol = canonical_drawing(mol)
+            Chem.RemoveStereochemistry(mol)
+        out.append(Chem.MolToSmiles(mol) if mol is not None else None)
+    return out
+
+
+def respell(sp: pl.DataFrame, table: pl.DataFrame) -> pl.DataFrame:
+    """`spellings` with the candidates the store left unspelled (a token outside the writer's vocabulary or a
+    spelling past its length) drawn here (`drawing_smiles`) from the database's drawing at the table's `row`;
+    `respelled` marks them. A candidate the database lacks (`row` -1: a truth outside the store) has no source here
+    and stays null."""
+    from casmi.e2s.isomers import IsomerStore
+
+    miss = sp.filter(pl.col("smiles").is_null()).select("ik14").join(
+        table.filter(pl.col("row") >= 0).unique("ik14", keep="first", maintain_order=True).select("ik14", "row"), on="ik14")
+    if miss.height:
+        db = IsomerStore.open(unmasked=True).smiles(miss["row"].to_numpy())
+        miss = miss.with_columns(drawn=pl.Series(drawing_smiles(db), dtype=pl.String))
+    else:
+        miss = miss.with_columns(drawn=pl.lit(None, pl.String))
+    return (sp.join(miss.select("ik14", "drawn"), on="ik14", how="left", maintain_order="left")
+            .with_columns(respelled=pl.col("smiles").is_null() & pl.col("drawn").is_not_null(),
+                          smiles=pl.coalesce("smiles", "drawn")).drop("drawn"))
 
 
 def graph_supported(cols: dict[str, np.ndarray], rows: np.ndarray) -> np.ndarray:
@@ -137,7 +178,9 @@ class _Status:
 # --------------------------------------------------------------------------------------------------- prepare
 
 
-def prepare(cands: Path, queries: Path, out: Path, drop: list[int], workers: int) -> None:
+def prepare(cands: Path, queries: Path, out: Path, drop: list[int], workers: int, only: Path | None = None) -> None:
+    """The read's inputs at `out` (module docstring). `only`: a parquet of ik14, the table's rows restricted to those
+    candidates (a read that fills another's unscored rows, `fill`)."""
     from casmi import usage
     from casmi.e2s.kgroups import FWD_V2
     from casmi.e2s.kpack import PackedSpectra
@@ -152,11 +195,15 @@ def prepare(cands: Path, queries: Path, out: Path, drop: list[int], workers: int
 
         build = json.loads((cands / "build.json").read_text())
         assert build["lists_sha256"] == HOLDOUT_V3, f"{cands} was built from lists {build['lists_sha256']}, not the bound hold-out"
-        table = pl.read_parquet(cands / "table.parquet", columns=["qid", "ik14", "is_true"])
+        table = pl.read_parquet(cands / "table.parquet", columns=["qid", "ik14", "is_true", "row"])
         q = pl.read_parquet(queries).select(pl.col("qid").cast(pl.UInt32), "spec_id")
         assert set(table["qid"].unique().to_list()) == set(q["qid"].to_list()), "the queries are not the table's"
         assert set(drop) <= set(q["qid"].to_list()), "a dropped query the table lacks"
-        sp = spellings(cands)
+        sp = respell(spellings(cands), table)
+        unspelled = int(sp["respelled"].sum()) + int(sp["smiles"].null_count())
+        if only is not None:
+            keep = pl.read_parquet(only, columns=["ik14"])["ik14"].implode()
+            sp, table = sp.filter(pl.col("ik14").is_in(keep)), table.filter(pl.col("ik14").is_in(keep))
         g = graph_cache()
         have = sp.filter(pl.col("smiles").is_not_null())
         grow = g.rows(have["smiles"], workers=min(workers, 8))
@@ -166,7 +213,7 @@ def prepare(cands: Path, queries: Path, out: Path, drop: list[int], workers: int
         at = sp["graph"].is_not_null().to_numpy()
         ok[at] = graph_supported(cols, sp["graph"].drop_nulls().to_numpy())
         sp = sp.with_columns(supported=pl.Series(ok))
-        t = (table.with_row_index("t").filter(~pl.col("qid").is_in(pl.Series(drop, dtype=pl.UInt32).implode()))
+        t = (table.drop("row").with_row_index("t").filter(~pl.col("qid").is_in(pl.Series(drop, dtype=pl.UInt32).implode()))
              .join(sp, on="ik14", how="left", maintain_order="left").join(q, on="qid", how="left", maintain_order="left"))
         assert t["spec_id"].null_count() == 0
         read = t.filter("supported")
@@ -180,7 +227,9 @@ def prepare(cands: Path, queries: Path, out: Path, drop: list[int], workers: int
         t.select("t", "qid", "ik14", "is_true", "graph", "supported", "spec_id").write_parquet(out / "rows.parquet")
         report = {"cands": str(cands), "cands_lists_sha256": build["lists_sha256"],
                   "queries": q.height, "dropped": drop, "rows": t.height, "structures": sp.height,
-                  "unspelled": int(sp["smiles"].null_count()), "unsupported": int((~ok).sum() - sp["smiles"].null_count()),
+                  "only": str(only) if only else None, "store_unspelled": unspelled,
+                  "respelled": int(sp["respelled"].sum()), "unspelled": int(sp["smiles"].null_count()),
+                  "unsupported": int((~ok).sum() - sp["smiles"].null_count()),
                   "rows_unscored_before_read": int((~t["supported"].fill_null(False)).sum()),
                   "read_structures": int(inst["graph"].n_unique()), "instances": inst.height,
                   "spectra": len(ids), "graph_store_rows": len(g), "seconds": time.monotonic() - start,
@@ -381,9 +430,34 @@ def finish(run: Path, out: Path, label: str) -> None:
     print(json.dumps({k: v for k, v in record.items() if k not in ("unscored_per_query", "prepare", "reads")}, indent=1))
 
 
+def fill(out: Path, part: Path) -> None:
+    """`out`'s unscored rows (scores/f_ll.parquet null) scored from `part`, a read of the same run and table
+    restricted to them (`prepare --only`): each filled row must be null in `out` and scored in `part`; scores/f.json
+    records the fill."""
+    main_rec, part_rec = (json.loads((d / "scores" / "f.json").read_text()) for d in (out, part))
+    assert main_rec["step"] == part_rec["step"] and main_rec["run"] == part_rec["run"], "the fill read another checkpoint"
+    assert main_rec["prepare"]["cands"] == part_rec["prepare"]["cands"], "the fill read another table"
+    s = pl.read_parquet(out / "scores" / "f_ll.parquet")
+    f = pl.read_parquet(part / "scores" / "f_ll.parquet").rename({"score": "fill"})
+    j = s.join(f, on=["qid", "ik14"], how="left", maintain_order="left")
+    assert j.height == s.height
+    clash = j.filter(pl.col("score").is_not_null() & pl.col("fill").is_not_null()).height
+    assert clash == 0, f"{clash} rows scored in both reads"
+    j = j.with_columns(score=pl.coalesce("score", "fill"))
+    j.select("qid", "ik14", "score").write_parquet(out / "scores" / "f_ll.parquet")
+    main_rec.setdefault("fills", []).append({"from": str(part), "rows": int(j["fill"].is_not_null().sum()),
+                                             "prepare": part_rec["prepare"], "reads": part_rec["reads"]})
+    main_rec["unscored_rows"] = int(j["score"].null_count())
+    per_q = j.group_by("qid").agg(unscored=pl.col("score").is_null().sum())
+    main_rec["queries_with_unscored"] = int((per_q["unscored"] > 0).sum())
+    main_rec["unscored_per_query"] = dict(zip(per_q["qid"].cast(pl.Int64).to_list(), per_q["unscored"].to_list(), strict=True))
+    (out / "scores" / "f.json").write_text(json.dumps(main_rec, indent=1) + "\n")
+    print(json.dumps({"filled": main_rec["fills"][-1]["rows"], "unscored_rows": main_rec["unscored_rows"]}, indent=1))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("prepare", "read", "finish"))
+    ap.add_argument("stage", choices=("prepare", "read", "finish", "fill"))
     ap.add_argument("--cands", type=Path)
     ap.add_argument("--queries", type=Path)
     ap.add_argument("--out", type=Path, required=True)
@@ -393,14 +467,18 @@ def main() -> None:
     ap.add_argument("--shards", type=int, default=1)
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--label", default="")
+    ap.add_argument("--only", type=Path, help="prepare: restrict the table to these candidates (parquet of ik14)")
+    ap.add_argument("--part", type=Path, help="fill: the restricted read whose scores fill --out's unscored rows")
     ap.add_argument("--plain", action="store_true", help="read: plain batches, no CUDA graphs (`read`'s wire)")
     a = ap.parse_args()
     if a.stage == "prepare":
-        prepare(a.cands, a.queries, a.out, a.drop, a.workers)
+        prepare(a.cands, a.queries, a.out, a.drop, a.workers, a.only)
     elif a.stage == "read":
         read(a.run, a.out, a.shard, a.shards, min(a.workers, 8), wire=not a.plain)
-    else:
+    elif a.stage == "finish":
         finish(a.run, a.out, a.label)
+    else:
+        fill(a.out, a.part)
 
 
 if __name__ == "__main__":

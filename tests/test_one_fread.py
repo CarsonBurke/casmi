@@ -121,3 +121,35 @@ def test_holdout_bound_by_content(tmp_path, monkeypatch):
     ftrain.check_holdout(ftrain.Recipe(holdout="h.parquet", holdout_sha256=hashlib.sha256(b"v3 table").hexdigest()))
     with pytest.raises(AssertionError, match="binds"):
         ftrain.check_holdout(ftrain.Recipe(holdout="h.parquet"))
+
+
+def test_drawing_smiles_is_the_writers_canonical_string():
+    """The string `casmi.aligned.pack._spell` spells canonically: canonical drawing, stereo removed."""
+    from casmi.chem import canonical_drawing
+    from casmi.denovo.tokens import stereo_free
+
+    for s in ("C[C@H](N)C(=O)O", "O=c1cccc[nH]1", "C[S+](C)[O-]", "[CH2]C=O"):
+        want = Chem.MolToSmiles(stereo_free(canonical_drawing(Chem.MolFromSmiles(s))))
+        assert fread.drawing_smiles([s]) == [want]
+    assert fread.drawing_smiles(["not a smiles", None]) == [None, None]
+
+
+def test_fill_scores_only_the_null_rows(tmp_path):
+    import json
+
+    def write(d, scores, step=7):
+        (d / "scores").mkdir(parents=True)
+        pl.DataFrame({"qid": [1, 1, 2], "ik14": ["A", "B", "C"], "score": scores},
+                     schema={"qid": pl.UInt32, "ik14": pl.String, "score": pl.Float64}).write_parquet(d / "scores" / "f_ll.parquet")
+        (d / "scores" / "f.json").write_text(json.dumps({"step": step, "run": "r", "prepare": {"cands": "c"}, "reads": []}))
+
+    main, part = tmp_path / "main", tmp_path / "part"
+    write(main, [-1.0, None, -3.0])
+    write(part, [None, -2.0, None])
+    fread.fill(main, part)
+    assert pl.read_parquet(main / "scores" / "f_ll.parquet")["score"].to_list() == [-1.0, -2.0, -3.0]
+    rec = json.loads((main / "scores" / "f.json").read_text())
+    assert rec["unscored_rows"] == 0 and rec["fills"][0]["rows"] == 1
+    write(other := tmp_path / "other", [-9.0, None, None])
+    with pytest.raises(AssertionError, match="both"):
+        fread.fill(main, other)
