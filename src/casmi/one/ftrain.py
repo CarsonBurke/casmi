@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -139,6 +140,16 @@ def supported(store, rows: np.ndarray) -> np.ndarray:
     owner = np.repeat(np.flatnonzero(ok), n[ok])
     ok[np.unique(owner[bad])] = False
     return ok
+
+
+def cap_compile_pool() -> None:
+    """Inductor's compile pool at 2 workers unless the job sets TORCHINDUCTOR_COMPILE_THREADS: its default is one
+    worker a core, and beside other jobs' builds that took the shared machine into swap (2026-11-18 22:01, mlqd
+    killed by systemd-oomd). scripts/omni/snap_submit.py sets the variable too."""
+    if "TORCHINDUCTOR_COMPILE_THREADS" not in os.environ:
+        import torch._inductor.config
+
+        torch._inductor.config.compile_threads = 2
 
 
 def check_holdout(recipe: Recipe) -> None:
@@ -538,6 +549,7 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0, read_only:
     from torch.utils.tensorboard import SummaryWriter
 
     start = time.monotonic()
+    cap_compile_pool()
     out.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda")
     torch.set_float32_matmul_precision("high")

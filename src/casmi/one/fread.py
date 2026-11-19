@@ -271,10 +271,11 @@ def load(run: Path, device) -> tuple[torch.nn.Module, dict]:
 @torch.no_grad()
 def read(run: Path, out: Path, shard: int, shards: int, workers: int) -> None:
     from casmi import usage
-    from casmi.one.ftrain import read_fn, to_device
+    from casmi.one.ftrain import cap_compile_pool, read_fn, to_device
     from casmi.structure.graph import graph_cache
 
     start = time.monotonic()
+    cap_compile_pool()
     device = torch.device("cuda")
     torch.set_float32_matmul_precision("high")
     model, saved = load(run, device)
