@@ -20,7 +20,7 @@ from casmi.eval.candidates import metric_keys
 from casmi.usage import Scope, process
 
 
-def make_bags(data, out):
+def make_bags(data, out, transfer_from=None):
     pack = data / "aligned/wpack2"
     labels = pl.read_parquet(out / "labels.parquet")
     held_path = data / "aligned/holdouts/novel_z.parquet"
@@ -65,6 +65,14 @@ def make_bags(data, out):
     formula = positives["formula"].to_numpy()
     same |= formula[:, None] == formula[None, :]
     _, group = connected_components(csr_matrix(same), directed=False)
+    protected = set()
+    if transfer_from is not None:
+        original = pl.read_parquet(transfer_from / "bags.parquet").filter(pl.col("split") == "test")
+        own = mapped(fp_root, "own")
+        protected.update(original["mol_id"])
+        protected.update(
+            m for m, seq in positives.select("mol_id", "sequence").iter_rows() if len(seq) > 2 or own[m] < 0
+        )
     bags = []
     for g in np.unique(group):
         sub = positives[np.flatnonzero(group == g)]
@@ -72,7 +80,7 @@ def make_bags(data, out):
             "enveda-np-examples" in rows_by_mol[mid]["lib"] or eligible(rows_by_mol[mid], True).is_empty()
             for mid in sub["mol_id"]
         )
-        test = forced or stable(min(sub["key"])) % 4 == 0
+        test = forced or bool(protected.intersection(sub["mol_id"])) or stable(min(sub["key"])) % 4 == 0
         for mid, key, f, seq in sub.iter_rows():
             rows = eligible(rows_by_mol[mid], not test)
             sources = sorted(
@@ -159,8 +167,8 @@ def make_bags(data, out):
     return bags, neg_bags, labels
 
 
-def run(data, out):
-    bags, controls, labels = make_bags(data, out)
+def run(data, out, transfer_from=None):
+    bags, controls, labels = make_bags(data, out, transfer_from)
     pack = data / "aligned/wpack2"
     off, mz, weight = [mapped(pack, name) for name in ("peak_off", "p_mz", "p_w")]
     matrices, truth, gates, supported = {}, {}, {}, []
@@ -188,6 +196,8 @@ def run(data, out):
         (r for r in bags if r["split"] == "train"), key=lambda r: (stable(r["group"]), stable(r["key"]))
     )
     test = [r for r in bags if r["split"] == "test"]
+    if transfer_from is not None:
+        assert all(len(r["sequence"]) == 2 for r in train)
     assert set(r["formula"] for r in train).isdisjoint(r["formula"] for r in test)
     formulas = defaultdict(list)
     for row in test:
@@ -318,9 +328,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--transfer-from", type=Path)
     args = parser.parse_args()
     with Scope(whole=True) as scope:
-        result = run(args.data, args.out)
+        result = run(args.data, args.out, args.transfer_from)
     result.update(scope=scope.report(), process=process())
     print(result)
     (args.out / "fit.json").write_text(json.dumps(result, indent=2))

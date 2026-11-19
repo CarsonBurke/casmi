@@ -11,10 +11,10 @@ from peptide_grammar import BLOCKS, alternatives, recognize, write_sequence
 from casmi.molstore import atom_features, bond_features
 
 
-def read(smiles):
+def read(smiles, *, skeleton=False):
     mol = Chem.MolFromSmiles(smiles)
     ends, bonds = bond_features(mol)
-    return recognize(atom_features(mol), ends, bonds[:, 0])
+    return recognize(atom_features(mol), ends, bonds[:, 0], skeleton=skeleton)
 
 
 def test_directions_isomers_and_ring_residues():
@@ -27,6 +27,15 @@ def test_directions_isomers_and_ring_residues():
 def test_disallow_modified_termini_sidechain_linkage_and_cycles():
     for s in ["NCC(=O)NC(=O)C", "NC(CCC(=O)NCC(=O)O)C(=O)O", "O=C1NCC(=O)NC1", "NCC(=O)NCC(=O)OC"]:
         assert read(s) is None
+
+
+def test_alternate_amide_drawing_recovers_the_same_metric_identity():
+    from casmi.chem import metric_key
+
+    for smiles, seq in [("CCC(C)C(N=C(O)CN)C(=O)O", "GI"), ("CC(N)C(O)=NC(C(=O)O)C(C)C", "AV")]:
+        assert read(smiles) is None
+        assert read(smiles, skeleton=True) == seq
+        assert metric_key(smiles) == metric_key(write_sequence(seq))
 
 
 def test_formula_only_spectrum_changes_exact_order():

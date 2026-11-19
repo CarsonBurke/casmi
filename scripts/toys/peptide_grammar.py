@@ -44,18 +44,25 @@ def write_sequence(seq):
     return "".join(BLOCKS[aa] for aa in seq) + "O"
 
 
-def residue_parts(atoms, ends, types):
+def residue_parts(atoms, ends, types, *, skeleton=False):
     """Find a free acid terminus, walk peptide bonds toward N, and certify every component."""
     el = atoms[:, 0]
-    if not len(el) or np.any(atoms[:, 3] != 2):
+    if not len(el) or (not skeleton and np.any(atoms[:, 3] != 2)):
         return None
     adj = [[] for _ in el]
     for (a, b), t in zip(ends.tolist(), types.tolist(), strict=True):
+        t = 1 if skeleton else t
         adj[a].append((b, t))
         adj[b].append((a, t))
     carbonyls = {
         a for a, ns in enumerate(adj) if el[a] == CARBON and any(el[b] == OXYGEN and t == 2 for b, t in ns)
     }
+    if skeleton:
+        carbonyls = {
+            a
+            for a, ns in enumerate(adj)
+            if el[a] == CARBON and len(ns) == 3 and any(el[b] == OXYGEN and len(adj[b]) == 1 for b, _ in ns)
+        }
     backbones = {}
     for acid in carbonyls:
         for alpha, t in adj[acid]:
@@ -65,7 +72,7 @@ def residue_parts(atoms, ends, types):
                         backbones.setdefault(acid, []).append(amine)
     for acid_end in backbones:
         hydroxyl = [b for b, t in adj[acid_end] if el[b] == OXYGEN and t == 1 and len(adj[b]) == 1]
-        if len(hydroxyl) != 1:
+        if len(hydroxyl) != (2 if skeleton else 1):
             continue
         path, blocked = [], {frozenset((acid_end, hydroxyl[0]))}
         acid = acid_end
@@ -117,13 +124,13 @@ def residue_parts(atoms, ends, types):
     return None
 
 
-@lru_cache(maxsize=1)
-def vocabulary():
+@cache
+def vocabulary(skeleton=False):
     signatures, formulas = {}, {}
     for aa in BLOCKS:
         mol = Chem.MolFromSmiles(write_sequence(aa))
         ends, bonds = bond_features(mol)
-        (part,) = residue_parts(atom_features(mol), ends, bonds[:, 0])
+        (part,) = residue_parts(atom_features(mol), ends, bonds[:, 0], skeleton=skeleton)
         signatures[part] = aa
         counts = parse_formula(CalcMolFormula(mol))
         formulas[aa] = np.array([counts.get(k, 0) for k in ELEMENTS]) - WATER
@@ -131,9 +138,9 @@ def vocabulary():
     return signatures, formulas
 
 
-def recognize(atoms, ends, types):
-    signatures = vocabulary()[0]
-    parts = residue_parts(atoms, ends, types)
+def recognize(atoms, ends, types, *, skeleton=False):
+    signatures = vocabulary(skeleton)[0]
+    parts = residue_parts(atoms, ends, types, skeleton=skeleton)
     if parts and 2 <= len(parts) <= 4 and all(p in signatures for p in parts):
         return "".join(signatures[p] for p in parts)
     return None
