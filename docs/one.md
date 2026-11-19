@@ -39,11 +39,13 @@ The score is both directions read off the same joint, plus an explicit catalogue
   |---|---|
   | writer own | .521 |
   | writer prior (spectrum-free) | .075 |
-  | writer pmi | .653 |
-  | F | .659 |
-  | F + .1 pmi | .742 |
+  | writer pmi | .653 -> .668 |
+  | F | .659 -> .680 |
+  | F + .1 pmi | .742 -> .767 |
 
-  - pmi adds +.080 (SD .016) over F; F adds +.169 over writer own. Both kept by the fixed lines.
+  - After the fill (every candidate scored, writer-unspellable rivals at -inf; 2026-11-19), the 55 tie-only
+    failures resolve (249 -> 194 not top-1). No rival moved above a truth; beta .10 and alpha 0 unchanged.
+  - pmi adds +.082 (SD .016) over F (was +.080); F adds +.169 over writer own. Both kept by the fixed lines.
   - The fitted prior weight is 0.
   - So on novel chemistry the decision rule is log F + beta pmi + t, with alpha = 0 for off-catalogue and written
     structures. A learned structure prior (p_chem or q(G|f)) enters nowhere until one shows value on held-out
