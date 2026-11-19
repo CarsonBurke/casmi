@@ -1,6 +1,7 @@
 """A writer hold-out on small fixtures (CPU): no held-out key reaches a training query, a prior row, a synthesised
 row, a template or a list; the build's nearest-structure scan; the read's queries and bucket ranks."""
 
+import json
 from types import SimpleNamespace
 
 import numpy as np
@@ -12,15 +13,17 @@ from casmi.aligned.holdout import (
     SCHEMA,
     Holdout,
     bucket_ranks,
-    identical,
+    digest,
+    hold_out,
     nearest_of,
     queries,
+    read_rows,
     skeleton_matches,
-    spectrum_hashes,
+    spectral_matches,
 )
 from casmi.aligned.pack import ROLE_TRAIN, WriterPack, write_index
 from casmi.aligned.wdata import Batches, Bucket, ListBucket, Lists, Shape, Templates, train_role_only
-from casmi.aligned.wtrain import same_holdout
+from casmi.aligned.wtrain import Recipe, same_holdout, starting_states
 
 # Prior rows of `list_pack`: 0 CO, 1 CCCO, 2 CC(C)O, 3 c1ccccc1O, 4 OCCCCCCCCO, 5 COC, 6 CCO, 7 OCC, 8 NCC=O, 9 CN,
 # keyed F..L, then row 7 under molecule 0's metric key (A), then M, N.
@@ -204,17 +207,18 @@ def test_a_twin_is_held_out_of_training_but_never_read(held, tmp_path):
     assert queries(WriterPack(path), holdout)["qid"].to_list() == [10]
 
 
-def test_one_measurement_is_its_precursor_and_peak_positions_bit_for_bit():
-    off = np.array([0, 2, 4, 6, 7])
-    mz = np.array([50.0, 60.0, 50.0, 60.0, 50.0, 60.0, 50.0], np.float32)
-    w = np.array([1.0, 0.5, 1.0, 0.5, 1.0, 0.25, 1.0], np.float32)
-    pmz = np.array([100.0, 100.0, 100.0, 100.0])
-    h = spectrum_hashes(off, mz.view(np.uint32), pmz.view(np.uint64))
-    assert h[0] == h[1] == h[2] and h[3] != h[0]  # 2 differs in a weight, 3 in its peaks
-    pack = SimpleNamespace(peak_off=off, p_mz=mz, p_w=w, s_pmz=pmz)
-    assert identical(pack, 0, 1) and identical(pack, 0, 2) and not identical(pack, 0, 3)  # weights: one measurement
-    pack.s_pmz = np.array([100.0, 100.5, 100.0, 100.0])
-    assert not identical(pack, 0, 1)
+def test_a_spectral_twin_is_the_nearest_training_spectrum_of_its_precursor_and_peak_count():
+    off = np.array([0, 3, 6, 9, 13, 16])
+    mz = np.array([50, 60, 70, 50.004, 60.003, 70, 50, 61, 75, 50, 60, 70, 80, 50, 60, 70], np.float32)
+    w = np.array([1, 0.5, 0.2, 1, 0.5, 0.21, 1, 0.5, 0.2, 1, 0.5, 0.2, 0.1, 1, 0.5, 0.2], np.float32)
+    pmz = np.array([100.0, 100.004, 100.002, 100.0, 100.02])
+    train = np.array([1, 2, 3, 4])  # by precursor: 4 is outside the window, 3 has a peak more
+    cos, row = spectral_matches(np.array([0]), train[np.argsort(pmz[train])], off, mz, w, pmz, 0.01, 0.01)
+    assert row.tolist() == [1] and cos[0] > 0.999
+    cos, row = spectral_matches(np.array([0]), np.array([2]), off, mz, w, pmz, 0.01, 0.01)
+    assert row.tolist() == [2] and cos[0] == pytest.approx(1 / 1.29)  # only 50 matches: 1 / (1 + .25 + .04)
+    _, row = spectral_matches(np.array([0]), np.array([3, 4]), off, mz, w, pmz, 0.01, 0.01)
+    assert row.tolist() == [-1]
 
 
 def test_skeleton_matches_take_the_formula_and_heavy_atom_graph_alike():
@@ -224,3 +228,176 @@ def test_skeleton_matches_take_the_formula_and_heavy_atom_graph_alike():
     targets = pl.DataFrame({"key": ["X" * 14], "formula": ["C3H6O"], "skel": pl.Series([skeleton_digest("CC(C)=O")], dtype=pl.UInt64)})
     m = skeleton_matches(rows, targets, 1)
     assert m["i"].to_list() == [0, 3] and m["of"].to_list() == ["X" * 14] * 2
+
+    many = pl.DataFrame({"key": ["X" * 14, "Y" * 14], "formula": ["C3H6O"] * 2, "skel": pl.Series([skeleton_digest("CC(C)=O")] * 2, dtype=pl.UInt64)})
+    m = skeleton_matches(rows, many, 1)  # every pair: a row of two structures' skeleton twins both
+    assert m["i"].to_list() == [0, 0, 3, 3] and m["of"].to_list() == ["X" * 14, "Y" * 14] * 2
+    m = skeleton_matches(pl.DataFrame({"smiles": ["CC(C)O", "CC(C)N", "CCCO"], "formula": ["C3H8O", "C3H9N", "C3H8O"]}), targets, 1, heavy=True)
+    assert m["i"].to_list() == [0]  # the alcohol of the ketone: one heavy formula and skeleton, hydrogens apart
+
+
+def bits(*ranges) -> np.ndarray:
+    x = np.uint64(0)
+    for a, b in ranges:
+        for i in range(a, b):
+            x |= np.uint64(1) << np.uint64(i)
+    return np.array([x], np.uint64)
+
+
+def test_hold_out_finds_twins_training_neighbours_variants_and_near_rows():
+    """Structures A (acetone, mol 0) and B (benzene, mol 5); training: an enol drawing of A (a skeleton twin), a
+    molecule whose spectrum repeats A's (a spectral twin, B's fingerprint), A's alcohol (A's fingerprint: a series
+    member) and a molecule at Tanimoto .5 to B."""
+    from casmi.structure.skeleton import skeleton_digest
+
+    smiles = ["CC(C)=O", "C=C(C)O", "CCN", "CC(C)O", "OCCO", "c1ccccc1"]
+    formulas = ["C3H6O", "C3H6O", "C2H7N", "C3H8O", "C2H6O2", "C6H6"]
+    corpus = pl.DataFrame({"mol_id": range(6), "smiles": smiles, "formula": formulas})
+    fp_a, fp_b = bits((0, 10)), bits((20, 30))
+    anchor = np.stack([fp_a, bits((40, 50)), fp_b, fp_a, bits((20, 25)), fp_b])
+    off = np.array([0, 3, 6, 9, 13, 14])
+    mz = np.array([50, 60, 70, 50.002, 60.001, 70, 50, 61, 75, 50, 60, 70, 80, 78], np.float32)
+    pack = SimpleNamespace(
+        molecules=pl.DataFrame({"mol_id": range(6), "key": [c * 14 for c in "ABCDEF"], "train": [True] * 5 + [False]}),
+        s_mol=np.array([0, 2, 4, 3, 5]), s_role=np.array([ROLE_TRAIN] * 4 + [0], np.uint8), peak_off=off, p_mz=mz,
+        p_w=np.array([1, 0.5, 0.2, 1, 0.5, 0.21, 1, 0.5, 0.2, 1, 0.5, 0.2, 0.1, 1], np.float32),
+        s_pmz=np.array([100.0, 100.004, 100.002, 100.0, 79.0]))
+    s = pl.DataFrame({"key": ["A" * 14, "F" * 14], "mol_id": [0, 5], "cell": ["z", "z"], "np_like": [True, False], "lib": ["x", "x"],
+                      "smiles": [smiles[0], smiles[5]], "formula": [formulas[0], formulas[5]],
+                      "skel": pl.Series([skeleton_digest(smiles[0]), skeleton_digest(smiles[5])], dtype=pl.UInt64),
+                      "absent": [True, True], "db_skel": [0, 0], "acyclic": [True, False], "nn_prior": [0.3, 0.2]})
+    prior = pl.DataFrame({"key": [c * 14 for c in "PQRS"], "smiles": ["C=C(C)O", "CC", "CCC", "CCCC"], "formula": ["C3H6O", "C2H6", "C3H8", "C4H10"]})
+    prior_fps = np.stack([bits((50, 56)), bits((20, 26), (30, 31)), bits((0, 6), (10, 11)), bits((40, 49))])
+    table, counts = hold_out(s, pack, corpus, prior, lambda lo, hi: prior_fps[lo:hi], anchor, 1, log=lambda m: None)
+    st = table.filter(kind="structure").sort("key")
+    assert st["nn_train"].to_list() == pytest.approx([1.0, 0.5])  # B's fingerprint twin trains no more
+    assert st["train_skel"].to_list() == [True, False] and st["series_train"].to_list() == [True, False]
+    twins = table.filter(kind="twin").sort("key")
+    assert twins.select("key", "of", "why").rows() == [("B" * 14, "A" * 14, "skeleton"), ("C" * 14, "A" * 14, "spectrum")]
+    assert table.filter(kind="prior_variant").select("key", "of").rows() == [("P" * 14, "A" * 14)]
+    near = table.filter(kind="synth_near").sort("key")
+    # Q: .545 to B, above its nn_train .5; R: .545 to A, under SYNTH_NEAR; S: .9 to the skeleton twin
+    assert near["key"].to_list() == ["Q" * 14, "S" * 14] and near["sim"].to_list() == pytest.approx([6 / 11, 0.9])
+    assert counts["synth_near_rows"] == 2 and counts["synth_near_rows_fixed"] == 1 and counts["spectral_twin_spectra"] == 1
+    assert table.columns == list(SCHEMA)
+
+
+def test_bucket_ranks_count_an_unscored_rival_level_with_the_truth_and_an_unscored_truth_as_missed():
+    table = pl.DataFrame({"qid": [1, 1, 1, 2, 2], "is_true": [True, False, False, True, False], "member": [False] * 5})
+    scores = pl.DataFrame({"score": [-2.0, None, -3.0, None, -1.0]})
+    r = bucket_ranks(table, scores).sort("qid")
+    assert r["better"].to_list() == [0, 0] and r["tied"].to_list() == [1, 0] and r["unscored"].to_list() == [1, 0]
+    assert r["bucket_rr"].to_list() == pytest.approx([(1 + 1 / 2) / 2, 0.0])
+
+
+def test_the_truth_joins_its_formula_bucket_where_the_store_lacks_it():
+    from casmi.aligned.score import bucket_table
+    from casmi.e2s.isomers import COCONUT
+
+    class Store:  # two formula groups: C3H6O (rows 0-2, two identities) and C2H6O (row 3)
+        ik14 = np.array(["P" * 14, "Q" * 14, "Q" * 14, "R" * 14])
+        flags = np.array([COCONUT, 0, 0, 0])
+        group_off, group_rep = np.array([0, 3, 4]), np.array([2, 1])
+
+        def rows_of(self, smiles, workers):
+            return np.array([-1 if s == "CC(C)=O" else 3 for s in smiles])
+
+        def groups_of(self, vector):
+            return np.array([0 if vector[0] == 3 else 1])
+
+        def smiles(self, rows):
+            return [["C=C(C)O", "CCC=O", "CCC=O", "CCO"][r] for r in rows]
+
+    q = pl.DataFrame({"qid": [7, 8], "key": ["A" * 14 + "-X", "R" * 14 + "-Y"], "smiles": ["CC(C)=O", "OCC"], "formula": ["C3H6O", "C2H6O"]})
+    none = pl.DataFrame(schema={"qid": pl.UInt32, "ik14": pl.String, "is_true": pl.Boolean, "smiles": pl.String})
+    t = bucket_table(q, Store(), none)
+    assert t.filter(qid=7).select("ik14", "is_true", "row", "member").rows() == [
+        ("P" * 14, False, 0, True), ("Q" * 14, False, 1, False), ("A" * 14, True, -1, False)]
+    assert t.filter(qid=8).select("ik14", "is_true", "row").rows() == [("R" * 14, True, 3)]
+
+
+def test_one_compound_drawn_two_ways_is_spelled_once():
+    from rdkit import Chem
+
+    from casmi.chem import canonical_drawing
+
+    one = lambda s: Chem.MolToSmiles(canonical_drawing(Chem.MolFromSmiles(s)))  # noqa: E731
+    assert one("CC(O)=CC(C)=O") == one("CC(=O)CC(C)=O")  # a tautomer
+    assert one("C[N+](=O)[O-]") == one("CN(=O)=O")  # a charge-separated group
+    assert one("Oc1ccccn1") == one("O=c1cccc[nH]1")
+
+
+def test_a_held_out_molecule_s_s1_query_is_not_read(held, tmp_path):
+    path, _, _ = held
+    holdout = tmp_path / "s1.parquet"
+    write_holdout(holdout, [{"key": "D" * 14, "kind": "structure", "mol_id": 13, "cell": "z", "absent": True},
+                            {"key": "E" * 14, "kind": "structure", "mol_id": 14, "cell": "z", "absent": True}])
+    pack = WriterPack(path, holdout)
+    assert pack.queries["set"].to_list() == ["eval"] and pack.holdout["queries"] == 1  # the evaluation query stays
+    assert WriterPack(path).queries.height == 2
+
+
+def fake_run(root, name: str, step: int, trained: str | None, sha: str, ranks: dict, scores: list) -> None:
+    run = root / name
+    (run / "holdout_reach").mkdir(parents=True)
+    (run / "holdout_bucket/scores").mkdir(parents=True)
+    (run / "holdout_reach/report.json").write_text(json.dumps({"step": step, "trained_holdout": trained, "holdout_sha256": sha}))
+    (run / "holdout_bucket/scores/writer.json").write_text(json.dumps({"step": step, "trained_holdout": trained, "holdout_sha256": sha}))
+    pl.DataFrame({"qid": list(ranks), "rank": list(ranks.values())}, schema={"qid": pl.Int64, "rank": pl.Int64}).write_parquet(
+        run / "holdout_reach/rows.parquet")
+    pl.DataFrame({"qid": [10, 10, 11, 11], "is_true": [True, False, True, False], "member": [False] * 4}).write_parquet(
+        run / "holdout_bucket/table.parquet")
+    pl.DataFrame({"score": scores}).write_parquet(run / "holdout_bucket/scores/writer_canon.parquet")
+
+
+def test_the_read_pairs_runs_by_query_and_refuses_reads_of_another_checkpoint_or_hold_out(held, tmp_path):
+    path, _, _ = held
+    holdout = tmp_path / "read.parquet"
+    write_holdout(holdout, [
+        {"key": "A" * 14, "kind": "structure", "mol_id": 10, "cell": "z", "np_like": True, "lib": "x", "absent": True,
+         "db_skel": 0, "series_train": False, "nn_train": 0.4},
+        {"key": "B" * 14, "kind": "structure", "mol_id": 11, "cell": "z", "np_like": True, "lib": "x", "absent": True,
+         "db_skel": 2, "series_train": True, "nn_train": 0.95}])
+    sha, pack = digest(holdout), WriterPack(path)
+    fake_run(tmp_path, "a", 100, sha, sha, {10: 2}, [-1.0, -2.0, -3.0, -1.0])
+    fake_run(tmp_path, "b", 200, None, sha, {10: 1, 11: 30}, [-2.0, -1.0, -1.0, -3.0])
+    rows = read_rows([tmp_path / "a", tmp_path / "b"], holdout, pack).sort("run", "qid")
+    assert rows["pool"].to_list() == ["z_np", "z_series"] * 2 and rows["clean"].to_list() == [True, False] * 2
+    assert rows["reach_rr"].to_list() == pytest.approx([0.5, 0.0, 1.0, 0.0]) and rows["written"].to_list() == [True, False, True, True]
+    assert rows["bucket_rr"].to_list() == pytest.approx([1.0, 0.5, 0.5, 1.0])
+    from casmi.aligned.holdout import paired
+
+    d = paired(rows, ["pool"]).sort("pool")
+    assert d["reach_rr"].to_list() == pytest.approx([-0.5, 0.0]) and d["bucket_rr"].to_list() == pytest.approx([0.5, -0.5])
+    with pytest.raises(AssertionError, match="first run"):
+        read_rows([tmp_path / "b", tmp_path / "a"], holdout, pack)
+    fake_run(tmp_path, "c", 100, sha, sha, {10: 2}, [-1.0] * 4)
+    report = tmp_path / "c/holdout_bucket/scores/writer.json"
+    report.write_text(json.dumps({"step": 90, "trained_holdout": sha, "holdout_sha256": sha}))
+    with pytest.raises(AssertionError, match="two checkpoints"):
+        read_rows([tmp_path / "c"], holdout, pack)
+    report.write_text(json.dumps({"step": 100, "trained_holdout": sha, "holdout_sha256": "0" * 64}))
+    with pytest.raises(AssertionError, match="another hold-out"):
+        read_rows([tmp_path / "c"], holdout, pack)
+
+
+def test_a_run_starts_only_from_states_of_its_own_hold_out(tmp_path):
+    torch = pytest.importorskip("torch")
+    sha = "2800713d" * 8
+    plain, held = tmp_path / "plain.pt", tmp_path / "held.pt"
+    torch.save({"step": 4}, plain)
+    torch.save({"step": 4, "holdout": sha}, held)
+    last = tmp_path / "run/last.pt"
+    init, branch, state = starting_states(Recipe(init=str(held)), last, sha, "cpu")
+    assert init["step"] == 4 and branch is None and state is None
+    assert starting_states(Recipe(init=str(held)), last, None, "cpu")[0]  # held-out weights may start a plain run
+    with pytest.raises(ValueError, match="initial checkpoint"):  # weights that saw the held-out structures
+        starting_states(Recipe(init=str(plain)), last, sha, "cpu")
+    with pytest.raises(ValueError, match="trunk"):
+        starting_states(Recipe(branch=str(plain)), last, sha, "cpu")
+    assert starting_states(Recipe(branch=str(held)), last, sha, "cpu")[1]["step"] == 4
+    last.parent.mkdir()
+    torch.save({"step": 9, "holdout": sha}, last)
+    assert starting_states(Recipe(init=str(plain)), last, sha, "cpu")[2]["step"] == 9  # a resume reads only last.pt
+    with pytest.raises(ValueError, match="last.pt"):
+        starting_states(Recipe(), last, None, "cpu")

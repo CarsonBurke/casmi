@@ -505,7 +505,8 @@ class WriterPack:
 
     Under a `holdout` (`casmi.aligned.holdout`) the pack is the one the writer may train on: a held-out structure's
     spectra lose `ROLE_TRAIN` and its molecule `train`, `prior_held` marks the prior rows never to draw and
-    `synth_held` those without synthesised spectra (a superset). Without one both are all False."""
+    `synth_held` those without synthesised spectra (a superset), and `queries` loses the held-out molecules' S1
+    queries (the development read, which selects `best.pt`, never reads one). Without one both are all False."""
 
     def __init__(self, path: Path = OUT, holdout: Path | None = None):
         self.path = Path(path)
@@ -539,8 +540,13 @@ class WriterPack:
         assert len(prior_key) == len(self.prior_off) - 1, "the pack's formula index is of other prior rows"
         self.prior_held = np.isin(prior_key, h.prior)
         self.synth_held = np.isin(prior_key, h.synth)
+        # a held-out molecule's S1 query is never a development read (which selects best.pt); the evaluation queries
+        # stay: training reads none, and their spectra counts shape the synthesised rows (`wdata.spectra_counts`)
+        queries = self.queries.height
+        self.queries = self.queries.filter((pl.col("set") != "s1") | ~pl.col("mol").is_in(np.flatnonzero(held).tolist()))
         self.holdout = {"path": str(path), "sha256": h.digest, "molecules": int(held.sum()),
-                        "prior_rows": int(self.prior_held.sum()), "synth_rows": int(self.synth_held.sum())}
+                        "prior_rows": int(self.prior_held.sum()), "synth_rows": int(self.synth_held.sum()),
+                        "queries": queries - self.queries.height}
 
     def train_spectra(self) -> tuple[np.ndarray, np.ndarray]:
         """Training molecules that have a spelling, as (mols, CSR offsets into `spectra`), and their training
