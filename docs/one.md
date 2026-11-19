@@ -54,7 +54,7 @@ So F's fidelity bounds both the ranking and the writer's novel reach.
 | # | Claim | Read | Baseline | State 11-18 |
 |---|---|---|---|---|
 | A | F on T(G) beats fwd-v2 as a forward scorer | S1 sel, truth NLL | fwd-v2 .750 (e180 .898, other .603) | f0 step 4737: sel .727, NLL .908 vs .986; chain 21291-21298 |
-| A2 | Evidence pooling across a query's spectra (per-query latent, reliability, energy-aware) | S1 sel | f0 | summing spectra .619 -> .705 says this is large; f1 next |
+| A2 | F resolves same-formula isomers: window conditional likelihood, F kept normalised so G-only terms cancel | S1 sel + held-out-rival transfer | f0 | E0: F+c .80 vs .73 each, F's wrong top-1 wins by a median .074 nats/spectrum; reweighting pooling <= +.003 (registered, not run); f1 = this arm |
 | B | Graph-over-atoms writer q beats the SMILES writer on novel reach | reach@K, RR on series-held-out cell | SMILES writer on novel_z hold-out (novel-trunk 21316-21326) | w0 waits on profile 21314 |
 | C | pi head + exact decision rule, single model, end to end | harness (decide branch) | fwd-v2 + c + d + meta fusion .832; W1 | harness done (17 tests); waits on A, B checkpoints |
 | D | F, q, p_chem trained in one run on one trunk without interference | each readout vs its standalone run | A, B | after A, B |
