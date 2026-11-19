@@ -196,6 +196,21 @@ def metric_key(smiles: str) -> str | None:
         return None
 
 
+_NORMALIZER = rdMolStandardize.Normalizer()
+
+
+def canonical_drawing(mol: Chem.Mol) -> Chem.Mol:
+    """One drawing for every source's structure: RDKit's normalisations (charge-separated groups such as
+    [S+][O-] as S=O, ...) then the metric key's canonical tautomer ([nH] position, amide over iminol, pyridone over
+    hydroxypyridine). Libraries and databases draw one compound differently (5% of training molecules the isomer
+    store holds); a comparison of structures from two sources spells both through this. The molecule as given where
+    either step fails."""
+    try:
+        return _TAUTOMER.Canonicalize(_NORMALIZER.normalize(mol))
+    except (ValueError, RuntimeError):
+        return mol
+
+
 def scorer_key(smiles: str) -> str | None:
     """The key the competition's scorer gives a submitted SMILES (docs/history/casmi-mean-reciprocal-rank.ipynb,
     `canonicalize_smiles_to_ik14`): InChIKey14 of the tautomer-canonical structure as drawn, stereo kept.

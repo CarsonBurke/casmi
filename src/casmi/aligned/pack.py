@@ -99,13 +99,16 @@ def top_peaks(mz: np.ndarray, inten: np.ndarray, off: np.ndarray, rows: np.ndarr
 def _spell(task: tuple[int, str, int]) -> tuple[int, list[np.ndarray], bool, dict]:
     """A structure's (id, SMILES, random spellings to draw) distinct spellings as token ids (BOS..EOS), those inside
     the vocabulary and MAX_LEN: the canonical one (`casmi.denovo.corpus`'s) first, then the random ones; and whether
-    the canonical one is among them."""
+    the canonical one is among them. Under `_init_spell`'s `drawing`, of the structure's `casmi.chem.canonical_drawing`."""
     from rdkit import Chem
 
+    from casmi.chem import canonical_drawing
     from casmi.denovo.tokens import random_smiles, stereo_free
 
     mol_id, smiles, draws = task
     mol = Chem.MolFromSmiles(smiles) if smiles else None  # RDKit reads an empty SMILES as a molecule of no atoms
+    if mol is not None and _DRAWING:
+        mol = canonical_drawing(mol)
     out: dict[bytes, np.ndarray] = {}
     canonical = False
     if mol is not None:
@@ -127,11 +130,14 @@ def _encode(task: tuple[int, str, int]) -> tuple[int, list[np.ndarray], bool, di
     return mol_id, [ids.astype(np.uint8)] if ok else [], ok, usage.process()
 
 
-def _init_spell(tokens: tuple[str, ...]) -> None:
-    global _VOCAB
+_DRAWING = False
+
+
+def _init_spell(tokens: tuple[str, ...], drawing: bool = False) -> None:
+    global _VOCAB, _DRAWING
     from casmi.denovo.tokens import Vocab
 
-    _VOCAB = Vocab(tokens)
+    _VOCAB, _DRAWING = Vocab(tokens), drawing
 
 
 def vocab():

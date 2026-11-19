@@ -255,19 +255,21 @@ def _digest(path: Path) -> str:
 
 
 def write_candidates(out: Path, rows: pl.DataFrame, tokens: tuple[str, ...], random: int, workers: int,
-                     formulas: bool = False, spelled: bool = False) -> dict:
+                     formulas: bool = False, spelled: bool = False, drawing: bool = False) -> dict:
     """A candidate store (`Candidates`) at `out` of the distinct structures of `rows` (ik14, smiles; a key's first
     row gives its SMILES): each one's canonical spelling and `random` random ones in the vocabulary `tokens`, RDKit
     once per structure. `formulas`: also each structure's element counts from the rows' `formula`. `spelled`: the
-    rows' SMILES are canonical spellings already (no RDKit, no random ones). Returns the store's counts and the
-    workers' usage."""
+    rows' SMILES are canonical spellings already (no RDKit, no random ones). `drawing`: each structure is spelled
+    from its `casmi.chem.canonical_drawing`, whatever source drew it (a list mixing sources). Returns the store's
+    counts and the workers' usage."""
     assert not (spelled and random), "structures given as spellings have no molecule to respell"
+    assert not (spelled and drawing), "structures given as spellings are not redrawn"
     out.mkdir(parents=True, exist_ok=True)
     t = rows.unique("ik14", keep="first", maintain_order=True)
     got: dict[int, tuple[list[np.ndarray], bool]] = {}
     pool_usage = usage.Workers()
     tasks = [(i, smiles, random) for i, smiles in enumerate(t["smiles"].to_list())]
-    with mp.get_context("forkserver").Pool(workers, _init_spell, (tokens,)) as pool:
+    with mp.get_context("forkserver").Pool(workers, _init_spell, (tokens, drawing)) as pool:
         for i, ids, canonical, used in pool.imap_unordered(_encode if spelled else _spell, tasks, chunksize=512):
             got[i] = (ids, canonical)
             pool_usage.add(used)
@@ -284,8 +286,8 @@ def write_candidates(out: Path, rows: pl.DataFrame, tokens: tuple[str, ...], ran
     t.select("ik14", spellings=pl.Series(counts.astype(np.int32)),
              canonical=pl.Series([got[i][1] for i in range(len(t))], dtype=pl.Boolean)).write_parquet(out / "cands.parquet")
     return {"rows": len(rows), "candidates": len(t), "spelled": int((counts > 0).sum()), "spellings": int(counts.sum()),
-            "canonical": int(sum(got[i][1] for i in range(len(t)))), "random": random, "workers": workers,
-            "pool": pool_usage.report()}
+            "canonical": int(sum(got[i][1] for i in range(len(t)))), "random": random, "drawing": drawing,
+            "workers": workers, "pool": pool_usage.report()}
 
 
 def holdout_table(holdout: Path, pack: WriterPack, store, workers: int) -> pl.DataFrame:
@@ -335,7 +337,9 @@ def cands(lists: str, workers: int, holdout: Path | None = None, pack: Path = PA
         else:
             rows = s1_table()
             rows.select("qid", "ik14", "is_true").write_parquet(out / "table.parquet")
-        written = write_candidates(out, rows, vocab().tokens, RANDOM[lists], workers, formulas=lists == "w1_all")
+        # a hold-out's truth is drawn by its library, its rivals by the database: one drawing for both
+        written = write_candidates(out, rows, vocab().tokens, RANDOM[lists], workers, formulas=lists == "w1_all",
+                                   drawing=lists == "holdout")
         report = {"lists": lists, "lists_sha256": _digest(KSEL / "lists.parquet") if lists == "s1" else _digest(holdout) if lists == "holdout" else None,
                   "queries": rows["qid"].n_unique(), **written, "seconds": time.monotonic() - start, "main": usage.process()}
     report["scope"] = scope.report()
