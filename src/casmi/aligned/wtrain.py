@@ -332,6 +332,25 @@ def same_holdout(saved: dict, holdout_sha: str | None, what: str) -> None:
         raise ValueError(f"{what} was trained under hold-out {saved.get('holdout')}, this run under {holdout_sha}")
 
 
+def starting_states(recipe: Recipe, last: Path, holdout_sha: str | None, device) -> tuple[dict | None, dict | None, dict | None]:
+    """The states a run starts from: its initial checkpoint (`init`) or its trunk's kept state (`branch`) when it is
+    fresh, else its own `last.pt`; each checked to be of the run's hold-out (`same_holdout`; an init only when the
+    run has one)."""
+    if last.exists():
+        state = torch.load(last, map_location=device, weights_only=False)
+        same_holdout(state, holdout_sha, "the run's last.pt")
+        return None, None, state
+    init = branch = None
+    if recipe.init:
+        init = torch.load(recipe.init, map_location=device, weights_only=False)
+        if holdout_sha:
+            same_holdout(init, holdout_sha, "the initial checkpoint")
+    if recipe.branch:
+        branch = torch.load(recipe.branch, map_location=device, weights_only=False)
+        same_holdout(branch, holdout_sha, "the branch's trunk")
+    return init, branch, None
+
+
 def run(args: argparse.Namespace) -> None:
     deadline = time.monotonic() + 60 * args.minutes
     out: Path = args.out
@@ -373,12 +392,11 @@ def run(args: argparse.Namespace) -> None:
     step, best, culled, cursor = 0, math.inf, False, 0  # cursor: the next batch of the stream (`wdata.Batches`)
     last = out / "last.pt"
     fresh = not last.exists()
-    if fresh and recipe.init:
-        start = torch.load(recipe.init, map_location=device, weights_only=False)
+    init, trunk_state, state = starting_states(recipe, last, holdout_sha, device)
+    if init is not None:
+        start = init
         if replace(config_of(start["config"]), board=config.board) != config:
             raise ValueError("the initial checkpoint is of another configuration")
-        if holdout_sha:
-            same_holdout(start, holdout_sha, "the initial checkpoint")
         loaded = model.load_state_dict(start["model"], strict=False)
         assert not loaded.unexpected_keys and all(k.startswith("board") for k in loaded.missing_keys), loaded
         if "opts" in start and not loaded.missing_keys:  # a run's last.pt: its optimizers' moments carry over
@@ -387,24 +405,21 @@ def run(args: argparse.Namespace) -> None:
         if start.get("seed") == recipe.seed:  # the stream goes on where the initial run's stopped: no batch replayed
             cursor = start.get("cursor", 0)
     ema = EMA(list(model.parameters()), 1 - 1 / recipe.ema_steps)
-    if fresh and recipe.init and "ema" in start and not loaded.missing_keys:
+    if init is not None and "ema" in start and not loaded.missing_keys:
         ema.load_state_dict(start["ema"])  # a run state's average goes on too: the run's reads begin at its parent's
-    if fresh and recipe.branch:
-        start = torch.load(recipe.branch, map_location=device, weights_only=False)
+    if trunk_state is not None:
+        start = trunk_state
         if config_of(start["config"]) != config:
             raise ValueError("the branch's trunk is of another configuration")
-        same_holdout(start, holdout_sha, "the branch's trunk")
         branches(Recipe(**start["recipe"]), recipe, start["step"])
         model.load_state_dict(start["model"])
         for opt, saved in zip(opts, start["opts"], strict=True):  # the moments; the rates are this recipe's (the same)
             opt.load_state_dict({"state": saved["state"], "param_groups": opt.state_dict()["param_groups"]})
         ema.load_state_dict(start["ema"])
         step, cursor = start["step"], start["cursor"]
-    if last.exists():
-        state = torch.load(last, map_location=device, weights_only=False)
+    if state is not None:
         if config_of(state["config"]) != config or Recipe(**state["recipe"]) != recipe:
             raise ValueError("checkpoint was written under another configuration or recipe; use another --out")
-        same_holdout(state, holdout_sha, "the run's last.pt")
         model.load_state_dict(state["model"])
         for opt, saved in zip(opts, state["opts"], strict=True):
             opt.load_state_dict(saved)
