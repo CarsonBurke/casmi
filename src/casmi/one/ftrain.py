@@ -82,6 +82,7 @@ class Recipe:
     read_workers: int = 6
     spectra_per_mol: int = 4
     member_frac: float = 1.0
+    holdout: str = "data/aligned/holdouts/novel_z.parquet"  # every key in it trains in no role
     model: dict = field(default_factory=dict)  # TrunkConfig overrides
     forward: dict = field(default_factory=dict)  # ForwardConfig overrides
 
@@ -131,6 +132,15 @@ def supported(store, rows: np.ndarray) -> np.ndarray:
     return ok
 
 
+def held_out(mol_id: np.ndarray, holdout: Path) -> np.ndarray:
+    """Per member: whether its structure's key is any key of the hold-out table (`casmi.aligned.holdout`: the
+    novel-z structures, their twins and the prior rows near them), so no held-out structure's spectra train F."""
+    keys = pl.read_parquet(holdout, columns=["key"])["key"].unique().implode()
+    corpus = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "key"])
+    held = corpus.filter(pl.col("key").is_in(keys))["mol_id"].to_numpy()
+    return np.isin(mol_id, held)
+
+
 def buckets_of(store, rows: np.ndarray) -> np.ndarray:
     n = np.diff(np.asarray(store.atom_off))[rows]
     return np.searchsorted(np.array([s.atoms for s in fdata.SHAPES]), n, side="left")
@@ -157,7 +167,7 @@ class TrainStream(torch.utils.data.IterableDataset):
         self.store = PackedStore(GROUPS / "packed")
         self.spectra = fdata.Spectra(PackedSpectra.load(GROUPS / "spectra"))
         keep = np.random.default_rng(FRAC_SEED).random(len(g.row)) < self.recipe.member_frac
-        pool = np.flatnonzero(~g.held & keep & (np.diff(g.spec_off) > 0))
+        pool = np.flatnonzero(~g.held & keep & (np.diff(g.spec_off) > 0) & ~held_out(g.mol_id, ROOT / self.recipe.holdout))
         pool = pool[supported(self.store, g.row[pool])]
         self.g, self.pool = g, pool
         b = buckets_of(self.store, g.row[pool])

@@ -255,3 +255,9 @@ class Forward(nn.Module):
         """Per-instance NLL (S,), 0 on padding instances: what `casmi.one.train` sums with its other losses."""
         out = self.spectrum_ll(self.states(atoms, pairs, molecule, b), b)
         return -out["ll"]
+
+
+def f_loss(f: Forward, trunk_out, b: dict) -> torch.Tensor:
+    """Per-spectrum NLL (S,) of a batch (`casmi.one.fdata.Batch` fields), 0 on padding, from the trunk's
+    `TrunkOut` of the batch's own graphs at t = 0: the term a joint trainer adds to its loss."""
+    return f(trunk_out.atoms, trunk_out.pairs, trunk_out.molecule, b)

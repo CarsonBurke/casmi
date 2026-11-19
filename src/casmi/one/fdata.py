@@ -53,8 +53,8 @@ class Shape:
 # counts by atoms (kgroups records): median 506, p90 815; past `frags` the most-cut fragments are dropped. A record's
 # distinct formulas never outnumber its kept fragments, so `formulas` = `frags` never refuses a structure.
 SHAPES = (
-    Shape(24, 128, 384, 384, 512, 512 * 160),
-    Shape(40, 96, 768, 768, 384, 384 * 200),
+    Shape(24, 128, 384, 384, 512, 512 * 180),
+    Shape(40, 96, 768, 768, 384, 384 * 225),
     Shape(64, 48, 1536, 1536, 192, 192 * 260),
     Shape(96, 24, 2048, 2048, 96, 96 * 320),
 )
