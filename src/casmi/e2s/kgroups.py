@@ -136,7 +136,7 @@ def records(smiles: pl.Series, workers: int, log=print) -> pl.DataFrame:
     featurising and appending those it lacks (at most 8 processes). Open the cache's `MolStore` after this, so its
     view covers the appended rows."""
     cache, distinct = mol_cache(), smiles.unique()
-    cached = cache.index().join(distinct.to_frame("smiles").lazy(), on="smiles", how="semi").select(pl.len()).collect().item()
+    cached = len(cache.found(distinct))
     log(f"{len(distinct)} distinct structures; {cached} in the shared molecule cache, {len(distinct) - cached} to featurise into it")
     idx = cache.rows(distinct, workers=min(workers, 8), chunk=256)
     log("featurised")
@@ -330,7 +330,7 @@ def profile(out: Path, cfg: GroupConfig, smiles: pl.Series, stages: dict[str, fl
     timed on a random `cfg.profile` of those not in the shared cache (one process, µs per row); writes profile.json."""
     from casmi.e2s.kpack import pack_store
 
-    cached = mol_cache().index().join(smiles.to_frame("smiles").lazy(), on="smiles", how="semi").collect()
+    cached = mol_cache().found(smiles)
     missing = smiles.filter(~smiles.is_in(cached["smiles"].implode()))
     sample = missing.sample(min(cfg.profile, len(missing)), seed=cfg.seed).to_list()
     assert sample, "every record is cached: nothing to time"
