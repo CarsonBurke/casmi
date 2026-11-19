@@ -425,3 +425,25 @@ def test_a_reach_only_run_reads_and_pairs_on_reach_with_the_same_clean_populatio
 
     d = paired(rows, ["pool"]).sort("pool")
     assert d["reach_rr"].to_list() == pytest.approx([0.75, -0.5]) and d["bucket_rr"].null_count() == 2
+
+
+def test_a_sharded_read_merges_into_the_unsharded_files_once_every_shard_is_written(tmp_path):
+    from casmi.aligned.score import merge_shards
+
+    table = pl.DataFrame({"qid": [1, 1, 2, 3, 3], "ik14": list("abcde")}).with_row_index("row")
+    head = {"run": "r", "step": 9, "lists": "holdout", "trained_holdout": "x", "holdout_sha256": "x", "queries_unscored": 0}
+    for k, qids in enumerate(([1, 3], [2])):
+        part = table.filter(pl.col("qid").is_in(qids))
+        for name in ("writer_canon", "writer_prior"):
+            part.with_columns(score=-pl.col("row").cast(pl.Float64)).write_parquet(tmp_path / f"{name}.shard{k}of2.parquet")
+        if k == 0:
+            assert not merge_shards(tmp_path, ("writer_canon", "writer_prior"), 2)  # shard 1 has not written its record
+        (tmp_path / f"writer.shard{k}of2.json").write_text(json.dumps(head | {
+            "rows": part.height, "queries": len(qids), "batches": 1, "scored_rows": {"writer_canon": part.height}, "gpu_s": 2.0,
+            "seconds": 3.0}))
+    assert merge_shards(tmp_path, ("writer_canon", "writer_prior"), 2)
+    merged = pl.read_parquet(tmp_path / "writer_canon.parquet")
+    assert merged.columns == ["qid", "ik14", "score"] and merged["score"].to_list() == [0.0, -1.0, -2.0, -3.0, -4.0]
+    report = json.loads((tmp_path / "writer.json").read_text())
+    assert report["step"] == 9 and report["rows"] == 5 and report["gpu_s"] == 4.0 and report["scored_rows"] == {"writer_canon": 5}
+    assert sorted(f.name for f in tmp_path.iterdir()) == ["writer.json", "writer_canon.parquet", "writer_prior.parquet"]

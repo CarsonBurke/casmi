@@ -807,6 +807,34 @@ def board(out: Path, report: dict, step: int, tb: Path) -> None:
     writer.close()
 
 
+def merge_shards(scores: Path, names: tuple[str, ...], shards: int) -> bool:
+    """Once every shard of a sharded read is written (`writer.shard<K>of<N>.json`, all of one checkpoint and table),
+    the read's files as an unsharded one writes them: each score in table order and `writer.json` with the shards'
+    totals; the shard files are removed. False while a shard is missing."""
+    records = [scores / f"writer.shard{k}of{shards}.json" for k in range(shards)]
+    if not all(f.exists() for f in records):
+        return False
+    rec = [json.loads(f.read_text()) for f in records]
+    same = ("run", "step", "lists", "trained_holdout", "holdout_sha256")
+    assert all({k: r[k] for k in same} == {k: rec[0][k] for k in same} for r in rec), "shards of two reads"
+    for name in names:
+        parts = [scores / f"{name}.shard{k}of{shards}.parquet" for k in range(shards)]
+        merged = pl.concat([pl.read_parquet(f) for f in parts]).sort("row")
+        assert merged["row"].to_list() == list(range(merged.height)), "the shards do not cover the table"
+        merged.drop("row").write_parquet(scores / f"{name}.parquet")
+        for f in parts:
+            f.unlink()
+    total = {k: rec[0][k] for k in same} | {
+        "rows": sum(r["rows"] for r in rec), "queries": sum(r["queries"] for r in rec), "shard": [0, 1], "shards": rec,
+        "queries_unscored": sum(r["queries_unscored"] for r in rec), "batches": sum(r["batches"] for r in rec),
+        "scored_rows": {k: sum(r["scored_rows"][k] for r in rec) for k in rec[0]["scored_rows"]},
+        "gpu_s": sum(r["gpu_s"] for r in rec), "seconds": sum(r["seconds"] for r in rec)}
+    (scores / "writer.json").write_text(json.dumps(total, indent=1) + "\n")
+    for f in records:
+        f.unlink()
+    return True
+
+
 def run(args: argparse.Namespace) -> None:
     from casmi.e2s.evaluate import SPLIT_QUERIES
     from casmi.omni.evaluate import report as w1_report
@@ -824,7 +852,11 @@ def run(args: argparse.Namespace) -> None:
     model, state, device = _cuda(args.run)
     pack, store = WriterPack(args.pack), Candidates(CANDS[lists])
     assert pack.vocab.tokens == tuple(state["vocab"]), "the run and the pack disagree on the vocabulary"
-    t = pl.read_parquet(table, columns=["qid", "ik14"])
+    t = pl.read_parquet(table, columns=["qid", "ik14"]).with_row_index("row")
+    shard, shards = args.shard
+    assert 0 <= shard < shards and (shards == 1 or lists in ("bucket", "holdout")), "a whole-bucket read is sharded"
+    if shards > 1:  # every shards-th query from the shard-th: a job inside the queue's limit; the last one merges
+        t = t.filter((pl.col("qid").rank("dense") - 1) % shards == shard)
     cand = store.rows(t["ik14"])
     qid = t["qid"].to_numpy()
     bounds = np.flatnonzero(np.r_[True, qid[1:] != qid[:-1], True])
@@ -845,24 +877,31 @@ def run(args: argparse.Namespace) -> None:
     for g, query in enumerate(queries):
         if query is not None:
             formula[bounds[g]:bounds[g + 1]] = pack.m_formula[query[0]]
-    whole = lists in ("bucket", "holdout")  # canonical spellings with spectra, one decoder pass a row: the ranking score alone
-    reader = ListReader(model, device, prior=not whole)  # a pool each: first batches come in any order
+    whole = lists in ("bucket", "holdout")  # canonical spellings only
+    # a whole bucket reads its ranking score alone (one decoder pass a row); the hold-out's also the formula-only
+    # pass, which its spectrum-channel reads difference against (writer_prior, writer_pmi)
+    kept = ("writer_canon", "writer_prior", "writer_pmi") if lists == "holdout" else ("writer_canon",) if whole else SCORES
+    reader = ListReader(model, device, prior="writer_prior" in kept)  # a pool each: first batches come in any order
     with usage.Scope() as scope, torch.inference_mode():
         scores = reader.read(plan(pack, model.config, store, cand, bounds, [q and q[1] for q in queries], formula,
                                   random=RANDOM[lists] > 0),
                              log=lambda m: print(f"{m}, {time.monotonic() - start:.0f}s", flush=True))
-    if whole:
-        scores = {"writer_canon": scores["writer_canon"]}
+    scores = {k: scores[k] for k in kept}
+    part = f".shard{shard}of{shards}" if shards > 1 else ""
     for name, x in scores.items():
-        t.with_columns(score=pl.Series(x).fill_nan(None)).write_parquet(out / "scores" / f"{name}.parquet")
+        t.with_columns(score=pl.Series(x).fill_nan(None)).drop([] if part else ["row"]).write_parquet(
+            out / "scores" / f"{name}{part}.parquet")
     record = {"run": str(args.run.resolve()), "step": state["step"], "lists": lists, "rows": len(t), "queries": len(queries),
+              "shard": [shard, shards],
               "trained_holdout": state.get("holdout"), "holdout_sha256": built["lists_sha256"] if lists == "holdout" else None,
               "queries_unscored": sum(q is None or len(q[1]) == 0 for q in queries), "batches": reader.batches,
               "scored_rows": {k: int(np.isfinite(x).sum()) for k, x in scores.items()}, "gpu_s": reader.gpu_s,
               "seconds": time.monotonic() - start, "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30,
               "main": usage.process(), "scope": scope.report()}
-    (out / "scores" / "writer.json").write_text(json.dumps(record, indent=1) + "\n")
+    (out / "scores" / f"writer{part}.json").write_text(json.dumps(record, indent=1) + "\n")
     print(json.dumps(record, indent=1))
+    if part:
+        merge_shards(out / "scores", kept, shards)
     if whole:
         return
     result = w1_report(out, list(SCORES), None)
@@ -880,6 +919,9 @@ def main() -> None:
     ap.add_argument("--pack", type=Path, default=PACK)
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--holdout", type=Path, default=None, help="--lists holdout: the hold-out file (default casmi.aligned.holdout.NOVEL_Z)")
+    ap.add_argument("--shard", type=lambda x: tuple(int(v) for v in x.split("/")), default=(0, 1),
+                    help="run, whole buckets: K/N, this job's share of the queries (every N-th from the K-th); the "
+                         "job that finds every shard written merges them")
     args = ap.parse_args()
     if args.lists == "holdout" and args.holdout is None:
         from casmi.aligned.holdout import NOVEL_Z
