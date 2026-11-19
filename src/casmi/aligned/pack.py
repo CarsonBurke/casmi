@@ -495,9 +495,13 @@ class FormulaIndex:
 
 class WriterPack:
     """The store, memory-mapped: per spectrum arrays (`s_*`, `peak_off`), per peak arrays (`p_*`), per molecule
-    (`m_formula`, the spelling ranges `m_sp`, `sp_off`, `sp_tok`), the prior rows and the query table."""
+    (`m_formula`, the spelling ranges `m_sp`, `sp_off`, `sp_tok`), the prior rows and the query table.
 
-    def __init__(self, path: Path = OUT):
+    Under a `holdout` (`casmi.aligned.holdout`) the pack is the one the writer may train on: a held-out structure's
+    spectra lose `ROLE_TRAIN` and its molecule `train`, `prior_held` marks the prior rows never to draw and
+    `synth_held` those without synthesised spectra (a superset). Without one both are all False."""
+
+    def __init__(self, path: Path = OUT, holdout: Path | None = None):
         self.path = Path(path)
         load = lambda k: np.load(self.path / f"{k}.npy", mmap_mode="r")  # noqa: E731
         for k in ("peak_off", "p_mz", "p_w", "p_n", "p_alt", "p_err", "p_kind", "s_adduct", "s_domain", "s_charge",
@@ -510,6 +514,27 @@ class WriterPack:
         from casmi.denovo.tokens import Vocab
 
         self.vocab = Vocab(tuple(json.loads((self.path / "vocab.json").read_text())["tokens"]))
+        rows = len(self.prior_off) - 1
+        self.prior_held, self.synth_held = np.zeros(rows, bool), np.zeros(rows, bool)
+        self.holdout = None
+        if holdout is not None:
+            self._hold_out(Path(holdout))
+
+    def _hold_out(self, path: Path) -> None:
+        from casmi.aligned.holdout import Holdout
+
+        h = Holdout.read(path)
+        held = np.isin(key_ids(self.molecules["key"]), h.structures)
+        role = np.array(self.s_role)
+        role[held[np.asarray(self.s_mol)]] &= np.uint8(~ROLE_TRAIN & 0xFF)
+        self.s_role = role
+        self.molecules = self.molecules.with_columns(train=pl.col("train") & ~pl.Series(held))
+        prior_key = np.load(self.path / "prior_key.npy")  # the formula index's (`write_index`)
+        assert len(prior_key) == len(self.prior_off) - 1, "the pack's formula index is of other prior rows"
+        self.prior_held = np.isin(prior_key, h.prior)
+        self.synth_held = np.isin(prior_key, h.synth)
+        self.holdout = {"path": str(path), "sha256": h.digest, "molecules": int(held.sum()),
+                        "prior_rows": int(self.prior_held.sum()), "synth_rows": int(self.synth_held.sum())}
 
     def train_spectra(self) -> tuple[np.ndarray, np.ndarray]:
         """Training molecules that have a spelling, as (mols, CSR offsets into `spectra`), and their training

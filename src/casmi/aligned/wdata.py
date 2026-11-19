@@ -325,7 +325,7 @@ class SynthRows:
         self.templates = Templates(pack, self.store.adduct_line, config.energies)
         self.energies = self.store.energies(config.energies)
         assert len(self.store.present) == len(pack.prior_off) - 1, "the synthesised store is of another pack's prior rows"
-        self.has = np.asarray(self.store.present).any(1)
+        self.has = np.asarray(self.store.present).any(1) & ~pack.synth_held  # a held-out pack's rows withheld
         self.ions = self.store.ion_mz.shape[1]
 
     def fill(self, v: dict, i: int, r: int, rng: np.random.Generator) -> None:
@@ -426,24 +426,25 @@ class Batches(torch.utils.data.IterableDataset):
     `np_share`, which draws the prior rows) see the same queries, batch for batch. A query of the drawn bucket is a
     query drawn as the module's "Training" says and kept if its spelling falls in the bucket (rejection: the kept
     ones follow the same distribution restricted to the bucket). The prior rows (synthesised and formula-only) are
-    drawn by `draw_rows` with `np_share`."""
+    drawn by `draw_rows` with `np_share`. Under a `holdout` (`casmi.aligned.holdout`) the pack is its held-out view:
+    no query, template, prior row or synthesised spectrum of a held-out structure is drawn."""
 
     def __init__(self, path, config: WriterConfig, buckets: tuple[Bucket, ...] = BUCKETS, seed: int = 0,
-                 synth: Path | None = None, np_share: float = 0.0, start: int = 0):
+                 synth: Path | None = None, np_share: float = 0.0, start: int = 0, holdout: Path | None = None):
         if (synth is None) != all(b.synth == 0 for b in buckets):
             raise ValueError("synthesised rows need a store, and a store buckets that hold them")
         self.path, self.config, self.buckets, self.seed, self.synth = path, config, buckets, seed, synth
-        self.np_share, self.start = np_share, start
+        self.np_share, self.start, self.holdout = np_share, start, holdout
         self._ready = False
 
     def __getstate__(self) -> dict:
         """What a worker is sent: the arguments, not the arrays a process prepares for itself."""
-        keep = ("path", "config", "buckets", "seed", "synth", "np_share", "start")
+        keep = ("path", "config", "buckets", "seed", "synth", "np_share", "start", "holdout")
         return {k: self.__dict__[k] for k in keep} | {"_ready": False}
 
     def _prepare(self) -> None:
         """The pack's arrays, once a process (a worker's first batch)."""
-        pack, c = WriterPack(self.path), self.config
+        pack, c = WriterPack(self.path, self.holdout), self.config
         self.pack, self.pad = pack, pack.vocab.pad
         self.mols, self.off = pack.train_spectra()
         self.rows = pack.train_rows
@@ -455,7 +456,7 @@ class Batches(torch.utils.data.IterableDataset):
         self.m_formula = np.asarray(pack.m_formula)
         self.canonical = pack.molecules["canonical"].to_numpy()
         self.prior_off = np.asarray(pack.prior_off)
-        prior_bucket = bucket_of(np.diff(self.prior_off), self.buckets)
+        prior_bucket = np.where(pack.prior_held, len(self.buckets), bucket_of(np.diff(self.prior_off), self.buckets))
         self.prior_rows = [np.flatnonzero(prior_bucket == b) for b in range(len(self.buckets))]
         is_np = np.asarray(pack.prior_np)
         self.prior_np = [rows[is_np[rows]] for rows in self.prior_rows]
@@ -569,19 +570,21 @@ class Lists(torch.utils.data.IterableDataset):
     `turn` is the uniform draw `Guess` picks the turn with and `order` the board's slot shuffle.
 
     Each worker draws its own stream, seeded (`seed`, `start`, worker): unlike `Batches`, a run resumed at `start`
-    draws a new stream rather than continuing its own, and the stream depends on the worker count."""
+    draws a new stream rather than continuing its own, and the stream depends on the worker count. Under a `holdout`
+    no truth, rival or synthesised spectrum of a held-out structure is drawn (`Batches`)."""
 
     def __init__(self, path, config: WriterConfig, buckets: tuple[ListBucket, ...] = LIST_BUCKETS, seed: int = 0,
-                 synth: Path | None = None, synth_share: float = 0.5, np_share: float = 0.0, start: int = 0):
+                 synth: Path | None = None, synth_share: float = 0.5, np_share: float = 0.0, start: int = 0,
+                 holdout: Path | None = None):
         self.path, self.config, self.buckets, self.seed, self.start = path, config, buckets, seed, start
-        self.synth, self.synth_share, self.np_share = synth, synth_share, np_share
+        self.synth, self.synth_share, self.np_share, self.holdout = synth, synth_share, np_share, holdout
 
     def __iter__(self):
         from casmi.aligned.pack import FormulaIndex
 
         info = torch.utils.data.get_worker_info()
         rng = np.random.default_rng([self.seed, 1, self.start, 0 if info is None else info.id])
-        pack, index, c = WriterPack(self.path), FormulaIndex(self.path), self.config
+        pack, index, c = WriterPack(self.path, self.holdout), FormulaIndex(self.path), self.config
         pad = pack.vocab.pad
         mols, off = pack.train_spectra()
         rows = pack.train_rows
@@ -607,7 +610,7 @@ class Lists(torch.utils.data.IterableDataset):
                 return np.zeros(0, np.int64)
             n = f_start[f + 1] - f_start[f]
             same = index.rows[f_start[f] + np.sort(rng.choice(n, min(n, room + 2), replace=False))]  # the truth may hold two
-            return np.asarray([r for r in same if index.prior_key[r] != key
+            return np.asarray([r for r in same if index.prior_key[r] != key and not pack.prior_held[r]
                                and not np.array_equal(pack.prior_tok[prior_off[r]:prior_off[r + 1]], tok)][:room], np.int64)
 
         open_ = [s.empty(pad) for s in shapes]

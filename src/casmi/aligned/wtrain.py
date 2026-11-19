@@ -98,6 +98,8 @@ class Recipe:
     np_share: float = 0.0  # of the prior rows a step draws, those drawn among the natural products (`wdata.draw_rows`)
     lists: bool = False  # each step also a batch of candidate lists: turns of the guessing game
     energies: bool = False  # read every collision energy of a stepped spectrum (`WriterConfig.energies`), not its first
+    holdout: str = ""  # a hold-out file (`casmi.aligned.holdout`): no path of the training sees its structures; the run
+    # records its digest and refuses to resume or branch under another file's
     list_weight: float = 1.0
     list_synth_share: float = 0.5  # of the lists, those whose truth is a prior structure with synthesised spectra
     init: str = ""  # a checkpoint whose weights the model starts from: a best.pt (averaged weights), or a last.pt, whose
@@ -322,6 +324,14 @@ def branches(trunk: Recipe, branch: Recipe, step: int) -> None:
                              "constant phase, with the branch's decay after it")
 
 
+def same_holdout(saved: dict, holdout_sha: str | None, what: str) -> None:
+    """Raise unless a saved state or checkpoint (`last.pt`, a trunk's `step<N>.pt`, an init's `best.pt`) was trained
+    under the hold-out file this run trains under, by its sha256 (None: none). An init without a hold-out may start a
+    run without one only: weights trained on the held-out structures would carry them into the run."""
+    if saved.get("holdout") != holdout_sha:
+        raise ValueError(f"{what} was trained under hold-out {saved.get('holdout')}, this run under {holdout_sha}")
+
+
 def run(args: argparse.Namespace) -> None:
     deadline = time.monotonic() + 60 * args.minutes
     out: Path = args.out
@@ -340,8 +350,10 @@ def run(args: argparse.Namespace) -> None:
         raise ValueError("--until must be a step the run reads (`eval_every`) and keeps (`keep_every`) at")
     if recipe.schedule == "wsd" and not 0 < recipe.decay <= recipe.steps - recipe.warmup:
         raise ValueError("a warmup-stable-decay schedule needs a decay inside its steps")
-    pack = WriterPack(args.pack)
+    holdout = Path(recipe.holdout) if recipe.holdout else None
+    pack = WriterPack(args.pack, holdout)
     assert train_role_only(pack), "a training batch could draw a spectrum or molecule outside the training role"
+    holdout_sha = pack.holdout and pack.holdout["sha256"]  # recorded in every state: resume, branch, init check it
     vocab = pack.vocab
     config = WriterConfig(**({"vocab": len(vocab.tokens), "pad": vocab.pad, "adducts": len(pack.adduct_deltas),
                               "sources": 2 if recipe.synth else 1, "board": BOARD if recipe.lists else 0,
@@ -365,6 +377,8 @@ def run(args: argparse.Namespace) -> None:
         start = torch.load(recipe.init, map_location=device, weights_only=False)
         if replace(config_of(start["config"]), board=config.board) != config:
             raise ValueError("the initial checkpoint is of another configuration")
+        if holdout_sha:
+            same_holdout(start, holdout_sha, "the initial checkpoint")
         loaded = model.load_state_dict(start["model"], strict=False)
         assert not loaded.unexpected_keys and all(k.startswith("board") for k in loaded.missing_keys), loaded
         if "opts" in start and not loaded.missing_keys:  # a run's last.pt: its optimizers' moments carry over
@@ -379,6 +393,7 @@ def run(args: argparse.Namespace) -> None:
         start = torch.load(recipe.branch, map_location=device, weights_only=False)
         if config_of(start["config"]) != config:
             raise ValueError("the branch's trunk is of another configuration")
+        same_holdout(start, holdout_sha, "the branch's trunk")
         branches(Recipe(**start["recipe"]), recipe, start["step"])
         model.load_state_dict(start["model"])
         for opt, saved in zip(opts, start["opts"], strict=True):  # the moments; the rates are this recipe's (the same)
@@ -389,6 +404,7 @@ def run(args: argparse.Namespace) -> None:
         state = torch.load(last, map_location=device, weights_only=False)
         if config_of(state["config"]) != config or Recipe(**state["recipe"]) != recipe:
             raise ValueError("checkpoint was written under another configuration or recipe; use another --out")
+        same_holdout(state, holdout_sha, "the run's last.pt")
         model.load_state_dict(state["model"])
         for opt, saved in zip(opts, state["opts"], strict=True):
             opt.load_state_dict(saved)
@@ -403,14 +419,16 @@ def run(args: argparse.Namespace) -> None:
     def state() -> dict:
         return {"model": model.state_dict(), "opts": [o.state_dict() for o in opts], "ema": ema.state_dict(),
                 "cull": cull.state_dict(), "step": step, "best": best, "culled": culled, "cursor": cursor,
-                "seed": recipe.seed, "config": asdict(config), "recipe": asdict(recipe), "vocab": vocab.tokens}
+                "seed": recipe.seed, "config": asdict(config), "recipe": asdict(recipe), "vocab": vocab.tokens,
+                "holdout": holdout_sha}
 
     from casmi.tb import SummaryWriter
 
     writer = SummaryWriter(out / "tb", purge_step=step + 1, flush_secs=30)
     checkpoints = Checkpointer(last, state, minutes=3)
     parameters = sum(p.numel() for p in model.parameters())
-    print(json.dumps({"parameters": parameters, "config": asdict(config), "recipe": asdict(recipe), "resumed_at": step}), flush=True)
+    print(json.dumps({"parameters": parameters, "config": asdict(config), "recipe": asdict(recipe), "resumed_at": step,
+                      "holdout": pack.holdout}), flush=True)
 
     buckets = SYNTH_BUCKETS if recipe.synth else BUCKETS
     shapes = [Shape(b, config) for b in buckets]
@@ -435,11 +453,12 @@ def run(args: argparse.Namespace) -> None:
     # A step's calls, each (graph, batch): the writer's batch and, under `lists`, a batch of lists (graph
     # `len(shapes) + its bucket`) whose call makes the update.
     if recipe.lists:
-        halves = [load(Batches(args.pack, config, buckets, recipe.seed, store, recipe.np_share, cursor), recipe.workers - recipe.workers // 2),
-                  load(Lists(args.pack, config, LIST_BUCKETS, recipe.seed, store, recipe.list_synth_share, recipe.np_share, cursor), recipe.workers // 2)]
+        halves = [load(Batches(args.pack, config, buckets, recipe.seed, store, recipe.np_share, cursor, holdout), recipe.workers - recipe.workers // 2),
+                  load(Lists(args.pack, config, LIST_BUCKETS, recipe.seed, store, recipe.list_synth_share, recipe.np_share, cursor, holdout),
+                       recipe.workers // 2)]
         stream = ([plain, (len(shapes) + b, buf)] for plain, (b, buf) in zip(*halves, strict=True))
     else:
-        halves = [load(Batches(args.pack, config, buckets, recipe.seed, store, recipe.np_share, cursor), recipe.workers)]
+        halves = [load(Batches(args.pack, config, buckets, recipe.seed, store, recipe.np_share, cursor, holdout), recipe.workers)]
         stream = ([plain] for plain in halves[0])
     # Every graph warms before any captures (`cuda_graph.prewarm`): hold steps until each graph has a batch.
     held: list[list[tuple[int, torch.Tensor]]] = []
@@ -480,7 +499,8 @@ def run(args: argparse.Namespace) -> None:
             best = objective
             with ema.applied():
                 save_atomic({"model": model.state_dict(), "config": asdict(config), "vocab": vocab.tokens, "step": step,
-                             "cursor": cursor, "seed": recipe.seed, "dev": rec}, out / "best.pt")
+                             "cursor": cursor, "seed": recipe.seed, "dev": rec, "holdout": holdout_sha},
+                            out / "best.pt")
         culled = cull(objective=objective).should_cull
         rec |= {"best": best, "culled": culled, "read_s": time.perf_counter() - t}
         with (out / "dev.jsonl").open("a") as f:
