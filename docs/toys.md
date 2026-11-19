@@ -84,3 +84,8 @@ Results and status: ABLATIONS.md entries named `toy-*`.
   (hidden-like weight); recovered ≈ .005-.02 MRR, ≤ .05 even with perfect recall. Parked. With assembly (.01-.02)
   and two-donor writing (3/685), no writing mechanism is worth more than ~.02 today. Priority returns to the
   listed sets: the separable-rival spectral loss (T-B) and the near-isomer prior (T-P).
+
+- T-P (2026-11-19): no structure prior separates catalogue NP from catalogue NP once truth selection is matched
+  (.48-.56); that residue is .03-.09 RR. Against non-catalogue rivals, exact catalogue-neighbour support is the best
+  prior (AUC .84-.91, ceiling M .741 -> .861), beating a learned contrast and c2's q. It inverts below ~.5 similarity
+  to the catalogue (novel_z: .28-.41; q .31), so the prior readout should be catalogue support gated by distance.
