@@ -62,6 +62,7 @@ GROUPS = ROOT / "data/e2s/kgroups"
 SEL = ROOT / "data/e2s/ksel"
 BASE = ROOT / "runs/e2s/ktrain/base"
 BASELINES = ROOT / "runs/one/forward/baselines.npz"  # fwd-v2 and writer c per S1 query (built by agents/forward/baselines.py)
+HOLDOUT_V3 = "0dd228c5a627d31e4a41eba951837e7188504938d6cd03b67b58c9f9d3d1f0c6"  # novel_z v3 (2026-11-18 20:08)
 FRAC_SEED = 20261118  # the member-fraction draw: fixed, so fractions nest
 GRAPH_FIELDS = ("element", "node", "edge", "formula", "charge")
 
@@ -90,6 +91,7 @@ class Recipe:
     rows_scale: list = field(default_factory=lambda: [1.0, 1.0, 1.0, 1.0])  # per bucket: x `fdata.SHAPES`' rows, spectra, edges
     compile_mode: str = "default"  # torch.compile's mode for the training step ("reduce-overhead": CUDA graphs)
     holdout: str = "data/aligned/holdouts/novel_z.parquet"  # every key in it trains in no role
+    holdout_sha256: str = HOLDOUT_V3  # the table's content, checked at every start (`check_holdout`)
     model: dict = field(default_factory=dict)  # TrunkConfig overrides
     forward: dict = field(default_factory=dict)  # ForwardConfig overrides
 
@@ -137,6 +139,22 @@ def supported(store, rows: np.ndarray) -> np.ndarray:
     owner = np.repeat(np.flatnonzero(ok), n[ok])
     ok[np.unique(owner[bad])] = False
     return ok
+
+
+def check_holdout(recipe: Recipe) -> None:
+    """The hold-out table at the recipe's path is the one it names by content: a run binds a table, not a path
+    (f0's first slice read v2 at the same path, 2026-11-18)."""
+    from casmi.receipt import file_digest
+
+    got = file_digest(ROOT / recipe.holdout)["sha256"]
+    assert got == recipe.holdout_sha256, f"hold-out {recipe.holdout}: sha256 {got}, the recipe binds {recipe.holdout_sha256}"
+
+
+def full_due(step: int, last_full: int, recipe: Recipe) -> bool:
+    """Whether an invocation ending at `step` makes a full read: it crossed a `full_every` multiple since the last
+    one (never inside training with `full_every` 0), or it is the run's last step; never twice at one step."""
+    crossed = recipe.full_every > 0 and step // recipe.full_every > last_full // recipe.full_every
+    return (crossed or step >= recipe.steps) and last_full != step
 
 
 def held_out(mol_id: np.ndarray, holdout: Path) -> np.ndarray:
@@ -526,6 +544,7 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0, read_only:
     last = out / "last.pt"
     saved = torch.load(last, map_location="cpu", weights_only=False) if last.exists() else None
     recipe = Recipe(**saved["recipe"]) if saved else Recipe(**overrides)
+    check_holdout(recipe)
     tc, fc = TrunkConfig(**recipe.model), ForwardConfig(**recipe.forward)
     model = FModel(tc, fc).to(device)
     params = model.trained()
@@ -648,8 +667,7 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0, read_only:
         if step % recipe.read_every == 0 and step < stop:
             read(full=False)
             read_at = step
-    crossed = recipe.full_every > 0 and step // recipe.full_every > last_full // recipe.full_every
-    full = (crossed or step >= recipe.steps) and last_full != step
+    full = full_due(step, last_full, recipe)
     if full or read_at != step:
         read(full=full)
     save()

@@ -1,0 +1,123 @@
+"""F's table read (`casmi.one.fread`) and ftrain's run bindings, on small fixtures."""
+
+from __future__ import annotations
+
+import hashlib
+
+import numpy as np
+import polars as pl
+import pytest
+from rdkit import Chem
+
+from casmi.molstore import process_smiles
+from casmi.one import fdata, fread, ftrain
+from casmi.structure.graph import drawn_graph
+
+SMILES = ("CC(=O)Oc1ccccc1C(=O)O", "CCN(CC)CCOC(=O)c1ccc(N)cc1", "C[N+](C)(C)CC(=O)[O-]", "OCC1OC(O)C(O)C(O)C1O")
+
+
+def graph_cols(smiles) -> dict[str, np.ndarray]:
+    """A drawn-graph store's columns (`casmi.structure.graph.GROUPS`) over these SMILES."""
+    gs = [drawn_graph(Chem.MolFromSmiles(s)) for s in smiles]
+    return {"status": np.zeros(len(gs), np.uint8), "atom": np.concatenate([a for a, _, _ in gs]),
+            "atom_off": np.r_[0, np.cumsum([len(a) for a, _, _ in gs])], "bond": np.concatenate([b for _, b, _ in gs]),
+            "bond_off": np.r_[0, np.cumsum([len(b) for _, b, _ in gs])], "bond_feat": np.concatenate([f for _, _, f in gs])}
+
+
+class Packed:
+    """A `PackedStore`'s reads of `process_smiles` records, formulas in mass order as `pack_store` lays them out."""
+
+    def __init__(self, smiles):
+        self.recs = []
+        for s in smiles:
+            r = process_smiles(s)
+            order = np.argsort(r.formula_mass, kind="mergesort")
+            rank = np.empty(len(order), np.int64)
+            rank[order] = np.arange(len(order))
+            r.formulas, r.formula_mass, r.frag_formula = r.formulas[order], r.formula_mass[order], rank[r.frag_formula]
+            self.recs.append(r)
+        self.status = np.array([r.status for r in self.recs])
+
+    def atoms(self, i):
+        return self.recs[i].atom_feat
+
+    def bond_arrays(self, i):
+        return self.recs[i].bonds, self.recs[i].bond_feat
+
+    def fragments(self, i):
+        r = self.recs[i]
+        return r.frag_lo, r.frag_hi, r.frag_cuts, r.frag_cut_bonds, r.frag_formula
+
+    def formula_table(self, i):
+        return self.recs[i].formulas, self.recs[i].formula_mass
+
+
+@pytest.mark.parametrize("max_frags", [64, 4096])
+def test_graph_record_is_the_packed_record(max_frags):
+    """A record made from the drawn graph is field for field the one a packed store of the same SMILES gives,
+    capped or not (so F reads a table's structures as it read its training structures)."""
+    recs, packed = fread.GraphRecords(graph_cols(SMILES)), Packed(SMILES)
+    for i in range(len(SMILES)):
+        a, b = fdata.record(recs, i, max_frags), fdata.record(packed, i, max_frags)
+        assert (a is None) == (b is None)
+        if a is None:
+            continue
+        for name in a.__dataclass_fields__:
+            x, y = getattr(a, name), getattr(b, name)
+            assert np.array_equal(np.asarray(x), np.asarray(y)), (SMILES[i], name)
+
+
+def test_graph_support():
+    """Charge beyond +-1 or more hydrogens than the trunk's node classes leave a graph unread; the rest read."""
+    cols = graph_cols(("CCO", "[O-2]", "C[N+](C)(C)C", "[NH4+]"))
+    assert fread.graph_supported(cols, np.arange(4)).tolist() == [True, False, True, True]
+    cols["status"][0] = 1
+    assert not fread.graph_supported(cols, np.array([0]))[0]
+
+
+def test_chunks_cover_each_instance_once_in_its_bucket():
+    cols = graph_cols(("C" * 10, "C" * 30, "CCO"))
+    rows = np.array([0, 0, 1, 2, 2, 2])
+    out = fread.chunks(rows, cols["atom_off"])
+    assert sorted(np.concatenate([inst for _, inst in out]).tolist()) == list(range(6))
+    n_atoms = np.diff(cols["atom_off"])
+    assert all(k == fdata.bucket_of(int(n_atoms[r])) for k, inst in out for r in rows[inst])
+    assert len({k for k, _ in out}) > 1
+
+
+def test_row_scores_sum_own_spectra_and_null_the_unread():
+    t = pl.DataFrame({"graph": [0, 1, None, 2], "supported": [True, True, None, False],
+                      "spec_id": [[5, 6], [5, 6], [5, 6], [5, 6]]})
+    rows, specs = np.array([0, 0, 1, 1]), np.array([5, 6, 5, 6])
+    ll = np.array([-1.0, -2.0, -0.5, np.nan])
+    s = fread.row_scores(t, rows, specs, ll).to_list()
+    assert s[0] == -3.0 and s[1] is None and s[2] is None and s[3] is None
+
+
+def test_spellings_strip_specials(tmp_path):
+    import json
+
+    (tmp_path / "vocab.json").write_text(json.dumps({"tokens": ["<pad>", "<bos>", "<eos>", "C", "O", "c1"]}))
+    np.save(tmp_path / "sp_tok.npy", np.array([1, 3, 3, 4, 2, 1, 3, 2], np.uint8))
+    np.save(tmp_path / "sp_off.npy", np.array([0, 5, 8], np.int64))
+    np.save(tmp_path / "c_sp.npy", np.array([0, 1, 2, 2], np.int64))
+    pl.DataFrame({"ik14": ["A", "B", "C"], "spellings": [1, 1, 0], "canonical": [True, True, False]}).write_parquet(tmp_path / "cands.parquet")
+    assert fread.spellings(tmp_path)["smiles"].to_list() == ["CCO", "C", None]
+
+
+def test_full_due():
+    r = ftrain.Recipe(steps=100, full_every=40)
+    assert not ftrain.full_due(30, 0, r)
+    assert ftrain.full_due(45, 0, r) and not ftrain.full_due(45, 45, r)
+    assert not ftrain.full_due(70, 45, r) and ftrain.full_due(100, 45, r)
+    r0 = ftrain.Recipe(steps=100, full_every=0)
+    assert not ftrain.full_due(99, 0, r0) and ftrain.full_due(100, 0, r0) and not ftrain.full_due(100, 100, r0)
+
+
+def test_holdout_bound_by_content(tmp_path, monkeypatch):
+    p = tmp_path / "h.parquet"
+    p.write_bytes(b"v3 table")
+    monkeypatch.setattr(ftrain, "ROOT", tmp_path)
+    ftrain.check_holdout(ftrain.Recipe(holdout="h.parquet", holdout_sha256=hashlib.sha256(b"v3 table").hexdigest()))
+    with pytest.raises(AssertionError, match="binds"):
+        ftrain.check_holdout(ftrain.Recipe(holdout="h.parquet"))

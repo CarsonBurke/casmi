@@ -1,0 +1,386 @@
+"""F's score of a candidate table (`casmi.aligned.score`'s layout: rows (qid, ik14), one parquet per score with
+columns qid, ik14, score, null where unscored), from a checkpoint of `casmi.one.ftrain`.
+
+    python -m casmi.one.fread prepare --cands data/aligned/cands_holdout --queries Q.parquet --out OUT [--drop QID ...]
+    python -m casmi.one.fread read --run runs/one/forward/f0 --out OUT --shard I --shards N
+    python -m casmi.one.fread finish --run runs/one/forward/f0 --out OUT [--label TEXT]
+
+Structures. Each candidate is read through its canonical spelling in the candidate store (the drawing the writer
+read: `casmi.chem.canonical_drawing` for a hold-out's lists), never another source's SMILES. `prepare` resolves the
+spellings to rows of the shared drawn-graph store (`casmi.structure.graph.graph_cache`: RDKit once per distinct
+spelling, appended there), and the read workers make each record from those graph arrays (`casmi.molstore.
+record_from_graph`, no RDKit), formulas in mass order as `casmi.e2s.kpack.pack_store` lays them out, so a record
+is the one a `PackedStore` of the same structure gives (tests/test_one_fread.py). Records are not stored: at
+~23 kB each a store of a list's millions would cost far more disk than the 0.6 ms a structure the workers spend.
+
+Spectra. `--queries` gives each query's spectra (qid, spec_id: the corpus spectrum store's ids). `prepare` packs
+exactly those (`PackedSpectra.build` with fwd-v2's peak settings, as kgroups packs its members').
+
+A row's score is the sum of its structure's log-likelihoods over its query's spectra. A row is unscored (null; a
+read counts it level with the truth) when it has no spelling, its graph is outside the trunk's support or its
+record is unusable. Queries in `--drop` leave the output (and `finish`'s record says so).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import torch
+from numba import njit
+
+from casmi.one import fdata
+
+ROOT = Path(__file__).resolve().parents[3]
+SPECIALS = ("<bos>", "<eos>", "<pad>")
+
+
+def spellings(cands: Path) -> pl.DataFrame:
+    """Per candidate of a candidate store (`casmi.aligned.score.Candidates`' files): ik14 and its canonical
+    spelling as SMILES (null: none)."""
+    tokens = json.loads((cands / "vocab.json").read_text())["tokens"]
+    skip = np.array([t in SPECIALS for t in tokens])
+    sp_tok, sp_off, c_sp = np.load(cands / "sp_tok.npy"), np.load(cands / "sp_off.npy"), np.load(cands / "c_sp.npy")
+    c = pl.read_parquet(cands / "cands.parquet", columns=["ik14", "canonical"])
+    can = c["canonical"].to_numpy()
+    out = []
+    for i in range(c.height):
+        if not can[i] or c_sp[i + 1] == c_sp[i]:
+            out.append(None)
+            continue
+        ids = sp_tok[sp_off[c_sp[i]]:sp_off[c_sp[i] + 1]]
+        out.append("".join(tokens[t] for t in ids[~skip[ids]]))
+    return c.select("ik14").with_columns(smiles=pl.Series(out, dtype=pl.String))
+
+
+def graph_supported(cols: dict[str, np.ndarray], rows: np.ndarray) -> np.ndarray:
+    """Per drawn-graph store row: a graph the trunk reads in some bucket (atoms 1..the largest bucket's, at most
+    `fdata.MAX_HS` hydrogens and charge within +-1 on every atom; the checks `fdata.record` and `ftrain.supported`
+    make on a packed record). Reads only these rows' atoms."""
+    from casmi.structure.graph import CHARGE, HS, OK
+
+    off = np.asarray(cols["atom_off"])
+    n = off[rows + 1] - off[rows]
+    ok = (np.asarray(cols["status"])[rows] == OK) & (n > 0) & (n <= fdata.SHAPES[-1].atoms)
+    return ok & _atoms_supported(np.asarray(cols["atom"]), off, rows, HS, CHARGE, fdata.MAX_HS)
+
+
+@njit(cache=True)
+def _atoms_supported(atom, off, rows, hs, charge, max_hs):
+    ok = np.ones(len(rows), np.bool_)
+    for i in range(len(rows)):
+        for j in range(off[rows[i]], off[rows[i] + 1]):
+            if atom[j, hs] > max_hs or abs(np.int64(atom[j, charge])) > 1:
+                ok[i] = False
+                break
+    return ok
+
+
+class GraphRecords:
+    """`fdata.record`'s store interface over a drawn-graph store's rows: each row's `casmi.molstore.MolRecord`
+    from its graph (`record_from_graph`), formulas sorted by mass (stable) as a `PackedStore` holds them. The last
+    row asked for is kept, since `fdata.record` reads one row several times."""
+
+    def __init__(self, cols: dict[str, np.ndarray]):
+        self.cols = cols
+        self._i, self._r = -1, None
+        self.status = _Status(self)  # `fdata.record` indexes `store.status[i]`
+
+    def _rec(self, i: int):
+        if i != self._i:
+            from casmi.molstore import record_from_graph
+            from casmi.structure.graph import HS, clipped
+
+            c = self.cols
+            a = np.asarray(c["atom"][c["atom_off"][i]:c["atom_off"][i + 1]])
+            b = slice(int(c["bond_off"][i]), int(c["bond_off"][i + 1]))
+            r = record_from_graph(clipped(a), np.asarray(c["bond"][b]), np.asarray(c["bond_feat"][b]), a[:, HS])
+            order = np.argsort(r.formula_mass, kind="mergesort")
+            rank = np.empty(len(order), np.int64)
+            rank[order] = np.arange(len(order))
+            r.formulas, r.formula_mass = r.formulas[order], r.formula_mass[order]
+            r.frag_formula = rank[r.frag_formula].astype(np.int32)
+            self._i, self._r = i, r
+        return self._r
+
+    def atoms(self, i: int) -> np.ndarray:
+        return self._rec(i).atom_feat
+
+    def bond_arrays(self, i: int):
+        r = self._rec(i)
+        return r.bonds, r.bond_feat
+
+    def fragments(self, i: int):
+        r = self._rec(i)
+        return r.frag_lo, r.frag_hi, r.frag_cuts, r.frag_cut_bonds, r.frag_formula
+
+    def formula_table(self, i: int):
+        r = self._rec(i)
+        return r.formulas, r.formula_mass
+
+
+class _Status:
+    """`fdata.record` reads `store.status[i]`."""
+
+    def __init__(self, recs: GraphRecords):
+        self.recs = recs
+
+    def __getitem__(self, i: int) -> int:
+        return int(self.recs._rec(int(i)).status)
+
+
+# --------------------------------------------------------------------------------------------------- prepare
+
+
+def prepare(cands: Path, queries: Path, out: Path, drop: list[int], workers: int) -> None:
+    from casmi import usage
+    from casmi.e2s.kgroups import FWD_V2
+    from casmi.e2s.kpack import PackedSpectra
+    from casmi.forward.score import load_model
+    from casmi.spectra import SpectrumStore
+    from casmi.structure.graph import graph_cache
+
+    start = time.monotonic()
+    out.mkdir(parents=True, exist_ok=True)
+    with usage.Scope() as scope:
+        from casmi.one.ftrain import HOLDOUT_V3
+
+        build = json.loads((cands / "build.json").read_text())
+        assert build["lists_sha256"] == HOLDOUT_V3, f"{cands} was built from lists {build['lists_sha256']}, not the bound hold-out"
+        table = pl.read_parquet(cands / "table.parquet", columns=["qid", "ik14", "is_true"])
+        q = pl.read_parquet(queries).select(pl.col("qid").cast(pl.UInt32), "spec_id")
+        assert set(table["qid"].unique().to_list()) == set(q["qid"].to_list()), "the queries are not the table's"
+        assert set(drop) <= set(q["qid"].to_list()), "a dropped query the table lacks"
+        sp = spellings(cands)
+        g = graph_cache()
+        have = sp.filter(pl.col("smiles").is_not_null())
+        grow = g.rows(have["smiles"], workers=min(workers, 8))
+        sp = sp.join(have.select("ik14", graph=pl.Series(grow, dtype=pl.Int64)), on="ik14", how="left", maintain_order="left")
+        cols = g.columns()
+        ok = np.zeros(sp.height, bool)
+        at = sp["graph"].is_not_null().to_numpy()
+        ok[at] = graph_supported(cols, sp["graph"].drop_nulls().to_numpy())
+        sp = sp.with_columns(supported=pl.Series(ok))
+        t = (table.with_row_index("t").filter(~pl.col("qid").is_in(pl.Series(drop, dtype=pl.UInt32).implode()))
+             .join(sp, on="ik14", how="left", maintain_order="left").join(q, on="qid", how="left", maintain_order="left"))
+        assert t["spec_id"].null_count() == 0
+        read = t.filter("supported")
+        inst = read.select("graph", "spec_id").explode("spec_id").unique().sort("graph", "spec_id")
+        ids = np.unique(np.concatenate([np.asarray(x, np.int64) for x in q["spec_id"].to_list()]))
+        _, fwd_cfg = load_model(FWD_V2, torch.device("cpu"))
+        packed = PackedSpectra.build(SpectrumStore(), ids, max_peaks=fwd_cfg.max_peaks, power=fwd_cfg.intensity_power)
+        packed.save(out / "spectra")
+        assert packed.kept[ids].all(), "a query spectrum the packing refused"
+        np.savez(out / "instances.npz", row=inst["graph"].to_numpy(), spec=inst["spec_id"].to_numpy())
+        t.select("t", "qid", "ik14", "is_true", "graph", "supported", "spec_id").write_parquet(out / "rows.parquet")
+        report = {"cands": str(cands), "cands_lists_sha256": build["lists_sha256"],
+                  "queries": q.height, "dropped": drop, "rows": t.height, "structures": sp.height,
+                  "unspelled": int(sp["smiles"].null_count()), "unsupported": int((~ok).sum() - sp["smiles"].null_count()),
+                  "rows_unscored_before_read": int((~t["supported"].fill_null(False)).sum()),
+                  "read_structures": int(inst["graph"].n_unique()), "instances": inst.height,
+                  "spectra": len(ids), "graph_store_rows": len(g), "seconds": time.monotonic() - start,
+                  "main": usage.process()}
+    report["scope"] = scope.report()
+    (out / "prepare.json").write_text(json.dumps(report, indent=1) + "\n")
+    print(json.dumps(report, indent=1))
+
+
+# ------------------------------------------------------------------------------------------------------ read
+
+
+def chunks(rows: np.ndarray, atom_off: np.ndarray) -> list[tuple[int, np.ndarray]]:
+    """Instances (sorted by row) as (bucket, instance indices) chunks of at most a bucket's rows structures."""
+    urow, start = np.unique(rows, return_index=True)
+    ends = np.r_[start[1:], len(rows)]
+    n = atom_off[urow + 1] - atom_off[urow]
+    bk = np.searchsorted(np.array([s.atoms for s in fdata.SHAPES]), n, side="left")
+    out = []
+    for k, sh in enumerate(fdata.SHAPES):
+        sel = np.flatnonzero(bk == k)
+        for lo in range(0, len(sel), sh.rows):
+            part = sel[lo:lo + sh.rows]
+            out.append((k, np.concatenate([np.arange(start[i], ends[i]) for i in part])))
+    return out
+
+
+class Stream(torch.utils.data.IterableDataset):
+    """Collated batches of a shard's chunks, round-robin over workers (as `ftrain.ReadStream`, over graph rows):
+    each the `fdata.Batch` fields, `inst` (the instance per spectrum slot, -1 none) and `bucket`. A structure whose
+    record is unusable is left out (its instances stay unread)."""
+
+    def __init__(self, out: Path, jobs: list[tuple[int, np.ndarray]]):
+        self.out, self.jobs = out, jobs
+
+    def __iter__(self):
+        from casmi.e2s.kpack import PackedSpectra
+        from casmi.structure.graph import graph_cache
+
+        info = torch.utils.data.get_worker_info()
+        w, workers = (0, 1) if info is None else (info.id, info.num_workers)
+        d = np.load(self.out / "instances.npz")
+        rows, specs = d["row"], d["spec"]
+        recs = GraphRecords(graph_cache().columns())
+        sp = fdata.Spectra(PackedSpectra.load(self.out / "spectra"))
+        for k, inst in self.jobs[w::workers]:
+            sh = fdata.SHAPES[k]
+            urow, first = np.unique(rows[inst], return_index=True)
+            last = np.r_[first[1:], len(inst)]
+            b, slots = fdata.Batch.empty(sh), []
+            for r, a, e in zip(urow, first, last, strict=True):
+                rec = fdata.record(recs, int(r), sh.frags)
+                if rec is None:
+                    continue
+                ss = [fdata.spectrum(sp, int(s)) for s in specs[inst[a:e]]]
+                if not b.add(int(r), rec, ss):
+                    yield self._out(b, slots)
+                    b, slots = fdata.Batch.empty(sh), []
+                    assert b.add(int(r), rec, ss), f"row {r} overflows an empty {sh}"
+                slots += inst[a:e].tolist()
+            if b.rows:
+                yield self._out(b, slots)
+
+    @staticmethod
+    def _out(b: fdata.Batch, slots: list[int]) -> dict[str, np.ndarray]:
+        inst = np.full(b.shape.spectra, -1, np.int64)
+        inst[:len(slots)] = slots
+        return b.v | {"inst": inst, "bucket": np.array(fdata.SHAPES.index(b.shape))}
+
+
+def load(run: Path, device) -> tuple[torch.nn.Module, dict]:
+    """A run's last.pt with its EMA weights loaded (the weights `ftrain`'s reads use)."""
+    from casmi.one.forward import ForwardConfig
+    from casmi.one.ftrain import FModel, Recipe
+    from casmi.one.trunk import TrunkConfig
+    from casmi.training import EMA
+
+    saved = torch.load(run / "last.pt", map_location="cpu", weights_only=False)
+    recipe = Recipe(**saved["recipe"])
+    model = FModel(TrunkConfig(**recipe.model), ForwardConfig(**recipe.forward)).to(device)
+    model.load_state_dict(saved["model"])
+    ema = EMA(model.trained(), 1 - 1 / recipe.ema_steps)
+    ema.load_state_dict(saved["ema"])
+    with torch.no_grad():
+        torch._foreach_copy_(ema.params, ema.avg)
+    return model.eval(), saved
+
+
+@torch.no_grad()
+def read(run: Path, out: Path, shard: int, shards: int, workers: int) -> None:
+    from casmi import usage
+    from casmi.one.ftrain import read_fn, to_device
+    from casmi.structure.graph import graph_cache
+
+    start = time.monotonic()
+    device = torch.device("cuda")
+    torch.set_float32_matmul_precision("high")
+    model, saved = load(run, device)
+    d = np.load(out / "instances.npz")
+    jobs = chunks(d["row"], np.asarray(graph_cache().columns()["atom_off"]))[shard::shards]
+    n = len(d["row"])
+    ll = torch.full((n + 1,), torch.nan, device=device)
+    compiled = [torch.compile(read_fn, dynamic=False) for _ in fdata.SHAPES]
+    loader = torch.utils.data.DataLoader(Stream(out, jobs), batch_size=None, num_workers=workers, pin_memory=True,
+                                         prefetch_factor=4, multiprocessing_context="forkserver")
+    seen, t_first, batches = set(), None, 0
+    with usage.Scope() as scope:
+        for batch in loader:
+            inst = batch.pop("inst").to(device, non_blocking=True)
+            k = int(batch.pop("bucket"))
+            t0 = time.monotonic()
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                o = compiled[k](model, to_device(batch, device))
+            ll[torch.where(inst >= 0, inst, n)] = o["ll"].float()
+            if k not in seen:
+                torch.cuda.synchronize()
+                seen.add(k)
+                print(f"bucket {k}: first batch {time.monotonic() - t0:.1f} s (compile)", flush=True)
+            t_first = t_first or time.monotonic()
+            batches += 1
+        res = ll[:-1].cpu().numpy()
+    mine = np.zeros(n, bool)
+    for _, inst in jobs:
+        mine[inst] = True
+    np.savez(out / f"ll_{shard}.npz", ll=res, mine=mine)
+    report = {"run": str(run), "step": saved["step"], "shard": shard, "shards": shards, "batches": batches,
+              "instances": int(mine.sum()), "unread": int((mine & ~np.isfinite(res)).sum()),
+              "seconds": time.monotonic() - start, "after_first_batch_s": time.monotonic() - (t_first or start),
+              "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30, "main": usage.process(), "scope": scope.report()}
+    (out / f"read_{shard}.json").write_text(json.dumps(report, indent=1) + "\n")
+    print(json.dumps(report, indent=1))
+
+
+# ---------------------------------------------------------------------------------------------------- finish
+
+
+def row_scores(t: pl.DataFrame, rows: np.ndarray, specs: np.ndarray, ll: np.ndarray) -> pl.Series:
+    """Per table row (`t`: graph, supported, spec_id list), the sum of its instances' log-likelihoods (instances
+    (rows, specs) sorted by (row, spec), `ll` NaN where unread); null where it has no graph, is unsupported or any
+    of its instances is unread."""
+    key = (rows.astype(np.int64) << 32) | specs.astype(np.int64)
+    e = t.with_row_index("i").select("i", "graph", "supported", "spec_id").explode("spec_id", empty_as_null=False)
+    k = (e["graph"].fill_null(-1).to_numpy().astype(np.int64) << 32) | e["spec_id"].to_numpy().astype(np.int64)
+    at = np.clip(np.searchsorted(key, k), 0, max(len(key) - 1, 0))
+    hit = e["supported"].fill_null(False).to_numpy() & (key[at] == k) if len(key) else np.zeros(e.height, bool)
+    v = np.where(hit, ll[at] if len(key) else np.nan, np.nan)
+    s = (e.select("i").with_columns(v=pl.Series(v)).group_by("i", maintain_order=True)
+         .agg(score=pl.when(pl.col("v").is_nan().any()).then(None).otherwise(pl.col("v").sum())))
+    return t.with_row_index("i").join(s, on="i", how="left", maintain_order="left")["score"]
+
+
+def finish(run: Path, out: Path, label: str) -> None:
+    """The shards' instance log-likelihoods summed per table row into scores/f_ll.parquet (qid, ik14, score), and
+    scores/f.json with the run's step, the hold-out binding and the unscored counts per query."""
+    d = np.load(out / "instances.npz")
+    parts = sorted(out.glob("ll_*.npz"))
+    shards = json.loads((out / "read_0.json").read_text())["shards"]
+    assert len(parts) == shards, f"{len(parts)} of {shards} shards read"
+    ll = np.full(len(d["row"]), np.nan)
+    for p in parts:
+        x = np.load(p)
+        ll[x["mine"]] = x["ll"][x["mine"]]
+    t = pl.read_parquet(out / "rows.parquet")
+    t = t.with_columns(score=row_scores(t, d["row"], d["spec"], ll))
+    (out / "scores").mkdir(exist_ok=True)
+    t.select("qid", "ik14", "score").write_parquet(out / "scores" / "f_ll.parquet")
+    reads = [json.loads((out / f"read_{i}.json").read_text()) for i in range(shards)]
+    saved = torch.load(run / "last.pt", map_location="cpu", weights_only=False)
+    assert {r["step"] for r in reads} == {saved["step"]}, "the shards read different checkpoints"
+    prep = json.loads((out / "prepare.json").read_text())
+    per_q = t.group_by("qid").agg(unscored=pl.col("score").is_null().sum(), truth_unscored=(pl.col("is_true") & pl.col("score").is_null()).any())
+    record = {"run": str(run.resolve()), "step": saved["step"], "weights": "EMA of last.pt", "score": "sum over the query's spectra of log p(spectrum | structure); higher ranks first",
+              "recipe_holdout": saved["recipe"].get("holdout"), "label": label, "dropped_queries": prep["dropped"],
+              "rows": t.height, "unscored_rows": int(t["score"].null_count()),
+              "queries_with_unscored": int((per_q["unscored"] > 0).sum()), "truths_unscored": int(per_q["truth_unscored"].sum()),
+              "unscored_per_query": dict(zip(per_q["qid"].cast(pl.Int64).to_list(), per_q["unscored"].to_list(), strict=True)),
+              "prepare": prep, "reads": reads}
+    (out / "scores" / "f.json").write_text(json.dumps(record, indent=1) + "\n")
+    print(json.dumps({k: v for k, v in record.items() if k not in ("unscored_per_query", "prepare", "reads")}, indent=1))
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("stage", choices=("prepare", "read", "finish"))
+    ap.add_argument("--cands", type=Path)
+    ap.add_argument("--queries", type=Path)
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--drop", type=int, nargs="*", default=[])
+    ap.add_argument("--run", type=Path)
+    ap.add_argument("--shard", type=int, default=0)
+    ap.add_argument("--shards", type=int, default=1)
+    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--label", default="")
+    a = ap.parse_args()
+    if a.stage == "prepare":
+        prepare(a.cands, a.queries, a.out, a.drop, a.workers)
+    elif a.stage == "read":
+        read(a.run, a.out, a.shard, a.shards, min(a.workers, 8))
+    else:
+        finish(a.run, a.out, a.label)
+
+
+if __name__ == "__main__":
+    main()
