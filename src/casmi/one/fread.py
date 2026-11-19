@@ -435,7 +435,8 @@ def fill(out: Path, part: Path) -> None:
     restricted to them (`prepare --only`): each filled row must be null in `out` and scored in `part`; scores/f.json
     records the fill."""
     main_rec, part_rec = (json.loads((d / "scores" / "f.json").read_text()) for d in (out, part))
-    assert main_rec["step"] == part_rec["step"] and main_rec["run"] == part_rec["run"], "the fill read another checkpoint"
+    # Steps, not paths: a run's last.pt moves on, so a fill may read a frozen copy of the same checkpoint.
+    assert main_rec["step"] == part_rec["step"], "the fill read another checkpoint"
     assert main_rec["prepare"]["cands"] == part_rec["prepare"]["cands"], "the fill read another table"
     s = pl.read_parquet(out / "scores" / "f_ll.parquet")
     f = pl.read_parquet(part / "scores" / "f_ll.parquet").rename({"score": "fill"})
