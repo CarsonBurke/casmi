@@ -239,3 +239,23 @@ Retained reads under `data/tmp/toys_20261119/astra/`, consumed by the four `toy-
 Builders read the existing wpack2, isomer/anchor fingerprints, catalogue facts, v3 holdout, K1 score and reference tables, clean spectral links and reach cut dictionary. `NOTES.md` and `RELATION_NOTES.md` hold the before-run predictions and resource measurements. `REPORT.md` and `RELATION.md` interpret the results.
 
 The same directory holds `panel_support.parquet` (1,096 graph-question query rows and 328 paired endpoints, full DB/library and actually compared rival counts), `popularity_standardized.parquet` (frozen-arm scores matched to clean z_np spectrum multiplicity, weight coverage and effective sample size), and `panel_coverage_usage.json`. Combined size 26 kB. `scripts/toys/panel_coverage.py` builds these from the saved ranks, library table and isomer/anchor indexes. The four toy reports use them to qualify the observable fraction and the transfer to less measured truths.
+
+### Constructive writer toys, 2026-11-19
+
+Under `data/tmp/toys_20261119/astra/`, `REPORT2.md` uses two CPU writers which emit structures. The following artifacts contain new labels, predictions or evidence on the recorded experimental populations. Canonical SMILES-to-metric-key mappings are shared through the existing `metric_keys_nostereo` cache.
+
+| Path under the experiment | Row set, builder and use |
+|---|---|
+| `peptide/{labels.parquet,census.json}` | `scripts/toys/peptide_labels.py` recognizes the 2–4-residue grammar in the registered corpus graph arrays, indexed by corpus mol_id. 193 exact neutral-drawing labels from 6,235 formula-compatible molecules. |
+| `peptide/{bags,controls,ladders,gate,conditional,ranks,measured_scores,emitted}.parquet`, `weights.npz`, `gate_weights.npz`, `fit.json` in that directory | `peptide_run.py` reads the above labels and wpack2. Stores acquisition indices, splits, 12 likelihood fits, binary applicability fit, matched negative controls, theoretical ion matches, spectral arms and actual ranked SMILES/keys. The primary fit has 83 training, 38 test molecules. |
+| `peptide/{per_truth.parquet,analysis.json}` | `peptide_analysis.py` summarizes held-out orders, matched swaps, given-information controls, first-emission errors and precursor-only formula recovery. |
+| `peptide/{read_support,read_reference,read_frozen}.parquet`, `read.json` | `peptide_read.py` joins primary predictions to independent measured spectra, full DB counts, the spectrum-count target and frozen general-writer emissions. |
+| `peptide_transfer/` | The same layouts and builders for the metric-verified drawing extension and length-held-out experiment. `peptide_transfer.sh` reuses the original labels and preserves the original test identities. |
+| `bond/{discovery.json,panels,ranks,writes}` (tables use `.parquet`) | `astra_bond.py` fits 256/512/1,024/2,048 queries, enumerates formula complements across distinct retrieved donors and records representations, diagnostics and proposal spellings for 685 K1 queries. Peak and graph data come from wpack2, K1 retrieval and the shared reach cut table. |
+| `bond/{emitted,read}.parquet`, `issued.json` | `astra_bond_keys.py` issues deduplicated top-25 metric-key lists, preserving the two donors, query, arm and actual ranks. Compares with emitted holdout-writer lists. |
+| `{peptide,peptide_transfer,bond}/all_formula_absence.{parquet,json}` | `peptide_absence.py` audits catalogue membership across formulas using the registered, drawn-graph skeleton digests, SID map and metric-key cache. The bond table covers the primary K1 population. Peptide tables cover same-formula absences. |
+| `bond/winning_drawings.json` | `astra_bond_drawings.py` compares the four distinct issued hits across widths to both donor graphs, original target identity and standardized target cuts. 4.3 KiB. |
+
+`NOTES.md`, `BOND2_NOTES.md`, `PEPTIDE_READ_NOTES.md` and `PEPTIDE_ABSENCE_NOTES.md` contain the predictions and usage records. `BOND2.md` and `PEPTIDE_READ.md` give the detailed audits.
+
+Total file sizes for these experimental data and receipts are 109.6 KiB for `peptide/`, 130.8 KiB for `peptide_transfer/` and 1.49 MiB for `bond/`. The expanded census holds 233 key-verified peptide identities. The length-transfer fit trained on 67 dipeptides and issued lists on 81 other keys.
