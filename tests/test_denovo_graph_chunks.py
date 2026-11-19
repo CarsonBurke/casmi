@@ -50,6 +50,10 @@ def fake_workspace(monkeypatch, length, chunk):
     class Graph:
         def __init__(self):
             self.steps = 0
+            self.generators = []
+
+        def register_generator_state(self, generator):
+            self.generators.append(generator)
 
         def replay(self):
             replays.append(self.steps)
@@ -92,6 +96,8 @@ def test_capture_replay_preserves_position_count_and_rng(monkeypatch, length, ch
     assert state.rng.state == 17
     assert state.position == 0
     assert [g.steps for g in captures] == list(dict.fromkeys(expected))
+    # Every graph advances the sampling generator on replay: torch 2.10 refuses to capture an unregistered one.
+    assert [g.generators for g in captures] == [[state.rng]] * len(captures)
     # Repeated capture must keep graph buffers and must not consume RNG.
     graphs = tuple(captures)
     state.capture(None)

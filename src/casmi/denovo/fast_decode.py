@@ -119,6 +119,15 @@ class DecodeWorkspace:
         self.ids[:, 0] = self.vocab.bos
         # Future KV slots are masked, so old values need not be zeroed.
 
+    def _new_graph(self) -> torch.cuda.CUDAGraph:
+        """A graph to capture the decode into, with the sampling generator registered: a graph advances only the
+        generators registered with it on replay. Torch 2.10 (Kaggle's image) refuses to capture a draw from any other
+        ("Attempt to increase offset for a CUDA generator not in capture mode"); 2.14 captured it unregistered."""
+        graph = torch.cuda.CUDAGraph()
+        if self.rng is not None:
+            graph.register_generator_state(self.rng)
+        return graph
+
     def capture(self, heavy: torch.Tensor):
         """Compile/warm/capture without consuming the caller's sampling RNG state."""
         if self.graph is not None:
@@ -133,7 +142,7 @@ class DecodeWorkspace:
                     self._body()
             torch.cuda.current_stream(self.token.device).wait_stream(side)
             self.reset(heavy)
-            graph = torch.cuda.CUDAGraph()
+            graph = self._new_graph()
             with torch.cuda.graph(graph, capture_error_mode='thread_local'):
                 for _ in range(self.graph_chunk):
                     self._body()
@@ -141,7 +150,7 @@ class DecodeWorkspace:
             remainder_graph = None
             if remainder:
                 self.reset(heavy)
-                remainder_graph = torch.cuda.CUDAGraph()
+                remainder_graph = self._new_graph()
                 with torch.cuda.graph(remainder_graph, capture_error_mode='thread_local'):
                     for _ in range(remainder):
                         self._body()
