@@ -112,7 +112,10 @@ Open design items, 2026-11-18. Sources: K1 follow-ups, and two independent propo
   sub-formulas. Measure F's own item coverage. If it falls short, F's emission goes over sub-formulas. Owner:
   forward-one.
 - **Join instrument for C3.** 92-95% of non-PubChem training structures are one-bond joins of two known pieces.
-  Measure peak-mass join recall on novel_z before making it a learned instrument. Owner: novel-trunk.
+  Measured (novel-trunk, agents/novel-read/join/, clean z n 688): 43.9% are one-bond joins of context structures and
+  170/302 show a piece ion as a peak (~9x null), but the join set is ~1e7-1e9 pairs per query and literature-order
+  lookup adds 0.000 reach@25 over A. No standalone join generator; piece-ion evidence belongs in the writer's memory
+  (retrieved piece latents it may attend to and copy from). A perfect join scorer caps reach@25 at .281 vs A's .112.
 - **Scoring coverage.** Unspelled candidates are null, and they cost 55 of 685 K1 top-1s through ties. Every
   candidate must be scored.
 - **Arbitration between F and pmi.**
