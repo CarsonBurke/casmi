@@ -419,35 +419,60 @@ def bucket_ranks(table: pl.DataFrame, scores: pl.DataFrame) -> pl.DataFrame:
     return per.with_columns(bucket_rr=pl.Series(rr), bucket_np_rr=pl.Series(rr_np), bucket_rank=pl.col("better") + 1)
 
 
-def read_run(run: Path, sha: str) -> dict:
-    """A run's two hold-out reads' reports, checked to be of the hold-out `sha` and of one checkpoint (its step and
-    the hold-out it trained under)."""
+def read_run(run: Path, sha: str) -> tuple[dict, dict | None]:
+    """A run's hold-out reads' reports: the reach read's, and the bucket read's where the run has one (None: a
+    reach-only run), checked to be of the hold-out `sha` and, both, of one checkpoint (its step and the hold-out it
+    trained under)."""
     reach = json.loads((run / "holdout_reach/report.json").read_text())
-    bucket = json.loads((run / "holdout_bucket/scores/writer.json").read_text())
-    assert reach["holdout_sha256"] == sha and bucket["holdout_sha256"] == sha, f"{run}: a read of another hold-out"
+    assert reach["holdout_sha256"] == sha, f"{run}: a read of another hold-out"
+    path = run / "holdout_bucket/scores/writer.json"
+    if not path.exists():
+        return reach, None
+    bucket = json.loads(path.read_text())
+    assert bucket["holdout_sha256"] == sha, f"{run}: a read of another hold-out"
     assert (reach["step"], reach["trained_holdout"]) == (bucket["step"], bucket["trained_holdout"]), f"{run}: reads of two checkpoints"
-    return reach
+    return reach, bucket
 
 
-def read_rows(runs: list[Path], holdout: Path, pack) -> pl.DataFrame:
-    """Per run and query: the reach read (reach_rr: RR@25 over the written order; written at all) and the bucket
-    read (bucket_rr, bucket_top1, bucket_np_rr), with the query's pool and flags. `clean`: the bucket holds a
-    rival and no row of the truth's formula and skeleton (`db_skel` 0), the headline population with pools z_np
-    and z_other. The first run must have trained under `holdout`; runs pair by qid."""
+def rivals_of(table: pl.DataFrame) -> pl.DataFrame:
+    """Per query of a bucket table (qid, is_true): its rivals, the rows that are not the truth."""
+    return table.group_by(pl.col("qid").cast(pl.Int64)).agg(rivals=(~pl.col("is_true")).sum())
+
+
+def read_rows(runs: list[Path], holdout: Path, pack, table: pl.DataFrame | None = None) -> pl.DataFrame:
+    """Per run and query: the reach read (reach_rr: RR@25 over the written order; reach_at<K>: the truth among the
+    first K written; written at all) and, for a run with one, the bucket read (bucket_rr, bucket_top1,
+    bucket_np_rr; null for a reach-only run), with the query's pool and flags. `clean`: the bucket (`table`, by
+    default the hold-out candidates' `casmi.aligned.score.CANDS["holdout"]`, of the same hold-out) holds a rival and
+    no row of the truth's formula and skeleton (`db_skel` 0): one population for every run, the headline with pools
+    z_np and z_other. The first run must have trained under `holdout`; runs pair by qid."""
     sha = digest(holdout)
     q = queries(pack, holdout)
+    if table is None:
+        from casmi.aligned.score import CANDS
+
+        built = json.loads((CANDS["holdout"] / "build.json").read_text())["lists_sha256"]
+        assert built == sha, "the hold-out candidates were built from another hold-out"
+        table = pl.read_parquet(CANDS["holdout"] / "table.parquet", columns=["qid", "is_true"])
+    q = q.join(rivals_of(table), on="qid", how="left").with_columns(pl.col("rivals").fill_null(0))
     per = []
     for i, run in enumerate(runs):
-        report = read_run(run, sha)
+        report, bucket_report = read_run(run, sha)
         assert i or report["trained_holdout"] == sha, f"{run}: the first run did not train under {holdout.name}"
-        print(f"{run}: step {report['step']}, trained under {report['trained_holdout'] or 'no hold-out'}")
+        print(f"{run}: step {report['step']}, trained under {report['trained_holdout'] or 'no hold-out'}"
+              f"{'' if bucket_report else ', reach only'}")
         reach = pl.read_parquet(run / "holdout_reach/rows.parquet", columns=["qid", "rank"])
-        b = run / "holdout_bucket"
-        bucket = bucket_ranks(pl.read_parquet(b / "table.parquet"), pl.read_parquet(b / "scores/writer_canon.parquet"))
-        r = (q.select("qid", "pool", "np_like", "lib", "acyclic", "db_skel", "nn_train", "series_train", "nn_prior",
+        if bucket_report:
+            b = run / "holdout_bucket"
+            bucket = bucket_ranks(pl.read_parquet(b / "table.parquet"), pl.read_parquet(b / "scores/writer_canon.parquet"))
+            assert bucket.height == q.height, f"{run}: a bucket read of other queries"
+        else:
+            bucket = pl.DataFrame(schema={"qid": pl.Int64, "unscored": pl.UInt32, "bucket_rr": pl.Float64,
+                                          "bucket_np_rr": pl.Float64, "bucket_rank": pl.UInt32})
+        r = (q.select("qid", "pool", "np_like", "lib", "acyclic", "db_skel", "nn_train", "series_train", "nn_prior", "rivals",
                       n_spectra=pl.col("spectra").list.len())
              .join(reach.select(pl.col("qid").cast(pl.Int64), "rank"), on="qid", how="left")
-             .join(bucket.select(pl.col("qid").cast(pl.Int64), "rivals", "unscored", "bucket_rr", "bucket_np_rr", "bucket_rank"),
+             .join(bucket.select(pl.col("qid").cast(pl.Int64), "unscored", "bucket_rr", "bucket_np_rr", "bucket_rank"),
                    on="qid", how="left")
              .with_columns(run=pl.lit(run.name), step=pl.lit(report["step"]),
                            reach_rr=pl.when(pl.col("rank") <= 25).then(1.0 / pl.col("rank")).otherwise(0.0),
@@ -455,7 +480,7 @@ def read_rows(runs: list[Path], holdout: Path, pack) -> pl.DataFrame:
                            written=pl.col("rank").is_not_null(), bucket_top1=pl.col("bucket_rank") == 1,
                            has_rival=pl.col("rivals") > 0)
              .with_columns(clean=pl.col("has_rival") & (pl.col("db_skel") == 0)))
-        assert r["bucket_rr"].null_count() == 0, f"{run}: a query without a bucket read"
+        assert not bucket_report or r["bucket_rr"].null_count() == 0, f"{run}: a query without a bucket read"
         per.append(r)
     return pl.concat(per)
 

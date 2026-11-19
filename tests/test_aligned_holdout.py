@@ -337,16 +337,20 @@ def test_a_held_out_molecule_s_s1_query_is_not_read(held, tmp_path):
     assert WriterPack(path).queries.height == 2
 
 
-def fake_run(root, name: str, step: int, trained: str | None, sha: str, ranks: dict, scores: list) -> None:
+TABLE = pl.DataFrame({"qid": [10, 10, 11, 11], "is_true": [True, False, True, False], "member": [False] * 4})
+
+
+def fake_run(root, name: str, step: int, trained: str | None, sha: str, ranks: dict, scores: list | None) -> None:
     run = root / name
     (run / "holdout_reach").mkdir(parents=True)
-    (run / "holdout_bucket/scores").mkdir(parents=True)
     (run / "holdout_reach/report.json").write_text(json.dumps({"step": step, "trained_holdout": trained, "holdout_sha256": sha}))
-    (run / "holdout_bucket/scores/writer.json").write_text(json.dumps({"step": step, "trained_holdout": trained, "holdout_sha256": sha}))
     pl.DataFrame({"qid": list(ranks), "rank": list(ranks.values())}, schema={"qid": pl.Int64, "rank": pl.Int64}).write_parquet(
         run / "holdout_reach/rows.parquet")
-    pl.DataFrame({"qid": [10, 10, 11, 11], "is_true": [True, False, True, False], "member": [False] * 4}).write_parquet(
-        run / "holdout_bucket/table.parquet")
+    if scores is None:  # a reach-only run
+        return
+    (run / "holdout_bucket/scores").mkdir(parents=True)
+    (run / "holdout_bucket/scores/writer.json").write_text(json.dumps({"step": step, "trained_holdout": trained, "holdout_sha256": sha}))
+    TABLE.write_parquet(run / "holdout_bucket/table.parquet")
     pl.DataFrame({"score": scores}).write_parquet(run / "holdout_bucket/scores/writer_canon.parquet")
 
 
@@ -361,7 +365,7 @@ def test_the_read_pairs_runs_by_query_and_refuses_reads_of_another_checkpoint_or
     sha, pack = digest(holdout), WriterPack(path)
     fake_run(tmp_path, "a", 100, sha, sha, {10: 2}, [-1.0, -2.0, -3.0, -1.0])
     fake_run(tmp_path, "b", 200, None, sha, {10: 1, 11: 30}, [-2.0, -1.0, -1.0, -3.0])
-    rows = read_rows([tmp_path / "a", tmp_path / "b"], holdout, pack).sort("run", "qid")
+    rows = read_rows([tmp_path / "a", tmp_path / "b"], holdout, pack, TABLE).sort("run", "qid")
     assert rows["pool"].to_list() == ["z_np", "z_series"] * 2 and rows["clean"].to_list() == [True, False] * 2
     assert rows["reach_at1"].to_list() == [False, False, True, False] and rows["reach_at5"].to_list() == [True, False, True, False]
     assert rows["reach_rr"].to_list() == pytest.approx([0.5, 0.0, 1.0, 0.0]) and rows["written"].to_list() == [True, False, True, True]
@@ -371,15 +375,15 @@ def test_the_read_pairs_runs_by_query_and_refuses_reads_of_another_checkpoint_or
     d = paired(rows, ["pool"]).sort("pool")
     assert d["reach_rr"].to_list() == pytest.approx([-0.5, 0.0]) and d["bucket_rr"].to_list() == pytest.approx([0.5, -0.5])
     with pytest.raises(AssertionError, match="first run"):
-        read_rows([tmp_path / "b", tmp_path / "a"], holdout, pack)
+        read_rows([tmp_path / "b", tmp_path / "a"], holdout, pack, TABLE)
     fake_run(tmp_path, "c", 100, sha, sha, {10: 2}, [-1.0] * 4)
     report = tmp_path / "c/holdout_bucket/scores/writer.json"
     report.write_text(json.dumps({"step": 90, "trained_holdout": sha, "holdout_sha256": sha}))
     with pytest.raises(AssertionError, match="two checkpoints"):
-        read_rows([tmp_path / "c"], holdout, pack)
+        read_rows([tmp_path / "c"], holdout, pack, TABLE)
     report.write_text(json.dumps({"step": 100, "trained_holdout": sha, "holdout_sha256": "0" * 64}))
     with pytest.raises(AssertionError, match="another hold-out"):
-        read_rows([tmp_path / "c"], holdout, pack)
+        read_rows([tmp_path / "c"], holdout, pack, TABLE)
 
 
 def test_a_run_starts_only_from_states_of_its_own_hold_out(tmp_path):
@@ -402,3 +406,22 @@ def test_a_run_starts_only_from_states_of_its_own_hold_out(tmp_path):
     assert starting_states(Recipe(init=str(plain)), last, sha, "cpu")[2]["step"] == 9  # a resume reads only last.pt
     with pytest.raises(ValueError, match="last.pt"):
         starting_states(Recipe(), last, None, "cpu")
+
+
+def test_a_reach_only_run_reads_and_pairs_on_reach_with_the_same_clean_population(held, tmp_path):
+    path, _, _ = held
+    holdout = tmp_path / "read.parquet"
+    write_holdout(holdout, [
+        {"key": "A" * 14, "kind": "structure", "mol_id": 10, "cell": "z", "np_like": True, "lib": "x", "absent": True, "db_skel": 0},
+        {"key": "B" * 14, "kind": "structure", "mol_id": 11, "cell": "z", "np_like": False, "lib": "x", "absent": True, "db_skel": 0}])
+    sha, pack = digest(holdout), WriterPack(path)
+    fake_run(tmp_path, "graph", 50, sha, sha, {10: 1}, None)
+    fake_run(tmp_path, "smiles", 100, sha, sha, {10: 4, 11: 2}, [-1.0, -2.0, -3.0, -1.0])
+    rows = read_rows([tmp_path / "graph", tmp_path / "smiles"], holdout, pack, TABLE).sort("run", "qid")
+    graph = rows.filter(run="graph")
+    assert graph["bucket_rr"].null_count() == 2 and graph["bucket_top1"].null_count() == 2
+    assert rows["clean"].to_list() == [True] * 4 and rows["rivals"].to_list() == [1] * 4  # from the shared table
+    from casmi.aligned.holdout import paired
+
+    d = paired(rows, ["pool"]).sort("pool")
+    assert d["reach_rr"].to_list() == pytest.approx([0.75, -0.5]) and d["bucket_rr"].null_count() == 2
