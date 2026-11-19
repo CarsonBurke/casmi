@@ -11225,3 +11225,59 @@ Full-bucket MRR@25 was .161 joint, .103 tree, .211 Bernoulli sum and .223 indepe
 A read of frozen results under the corrected toy protocol. Of 1,838,470 full same-formula DB rival occurrences on 685 primary clean z queries, 17,882 have a registered library spectrum. The missing share is 99.30% weighting each query equally, or 99.03% pooling rivals. Even restricting to the 284 eligible for the measured-rival experiment leaves 98.77% of rivals unmeasured on an equal-query average. Reference top-1 .961 covers only the acquisition-compatible measured-rival contests. On the 328 paired-spectrum endpoints (26 true large-core endpoints) the respective missing shares are 98.62% (98.50%), with width-eight empirical reference top-1 .902 on 51 endpoints (.833 on 12). Of 229 compared rival occurrences on the 51, 210 are distinct rivals in the endpoint's full formula group.
 
 Domain definitions use graph features and measured relations. Ring-bearing/acyclic primary truths number 624/61 with median 914/27 rivals, and give joint MRR@25 .147/.302, tree .097/.165 and writer PMI .654/.670. Poststratifying to library spectrum counts of the 170 primary NP-like truths gives full-bucket tree/joint/Bernoulli-sum/PMI MRR@25 .113/.170/.229/.585 (effective n=472). The reference contests cover 27.1% of the target mass because 124/170 target truths have a single spectrum. In the 114 paired NP examples the same read has six positive-weight endpoints and effective n=1.45. Popularity-matched hidden performance remains unknown. Same-day decisions stand: reject the one-bit routing rule, retain all-question pooling as a comparator, and decline the paired co-support and exact-core scorers for identification. T-U owns the never-listed composition. Corresponding per-query and weighted reads, predictions and costs are in `data/tmp/toys_20261119/astra/{REPORT.md,NOTES.md,panel_support.parquet,popularity_standardized.parquet,panel_coverage_usage.json}`, built with `scripts/toys/panel_coverage.py`.
+
+### toy-unlisted: what the never-listed .32 is made of (2026-11-19, completed, CPU)
+
+- **Question.** Split the hidden-like never-listed term (.32 [.24, .41], basin DESIGN §1) into:
+  - (a) in a DB but cut by stage 1 or lost to normalisation;
+  - (b) absent but reachable by edits or assembly from DB pieces;
+  - (c) novel.
+  Also measure ranking against truth popularity. This covers basin's test A.
+- **Measurement scope.** W1's offline twin on eval_v2g (41.5M rows, 2,236 queries with a true row).
+  - Truths are reweighted to the no-spectra reference (`query_weights`, obscurity 1; C2 np+pub n 883, n_eff 101).
+  - Pseudo-truths are every non-true DB row: structures scored with no spectrum of their own. Their shortlist
+    survival lower-bounds a DB truth's.
+  - Eval truths carry series. The darkest reference cell holds 14 truths and .32 of the reference weight.
+- **Predictions.** Only the cost was written before the run. I expected (a) at .02-.06, driven by popularity,
+  and expected W1's RR to fall about .2 toward dark truths. Both were wrong in the direction of a healthier DB
+  side.
+- **Stage-1 cut.**
+  - Eval truths: stage 1 cuts 20 of 2,236, and one of them is an NP member. C2 survival is .994 reweighted.
+  - Pseudo-truths: NP members survive almost wholesale. Dark (popularity bin 0) NP rows survive .80 pub, .86
+    np, .99 e180, falling to .58 in windows with more than 200 NP rows (122 queries).
+  - Non-NP rows are decided by evidence and popularity (.03 survive in bin 0, .64-.82 in bin 3).
+  - Clearing a truth's NP flags costs about .12 RR (.607 against .727 weighted).
+- **Popularity curve** (C2 np+pub RR by the truth's popularity rank in its pool, W1 / served):
+  - rank 1: .878 / .923;
+  - 2-5: .767 / .794;
+  - 6-25: .638 / .682;
+  - 26-100: .673 / .696;
+  - 101-500: .720 / .689;
+  - 500+: .756 / .757.
+
+  The break is between ranks 1-5 and 6+. Below that W1 is roughly flat. Served c2's gain (+.025 raw) sits on
+  the top 25 and is 0 reweighted (.727 / .727). Prior-only reweighted RR is .08.
+- **Split of .32.**
+  - **(a) ≈ .015, upper about .05-.07.** Its parts:
+    - NP cut ≈ 0-.01 on real truths. The pseudo-truth bound is ≤ .03 per query, or ≤ .05-.07 per row if a
+      third of the hidden set is dark NPs.
+    - Charged or salt NP ≈ .003; window or adduct ≤ .002; keys 0; unreadable-query fallback about 3/400.
+    - PubChem-only dark truths: unidentified, since the pseudo-truth bound is vacuous for non-NP rows.
+  - **Absent and unreached ≤ .30.** (b) ≈ .13-.21 and (c) ≈ .09-.17. P(b | grammar-unreached) is .48 for ≤2
+    vocabulary exchanges (mmp `tables.md`, `two.parquet`; assembly's `held_beyond` overlaps it and was not
+    unioned) and .63-.70 for core-held (M4). This assumes hidden absent truths resemble post-2017 NPs against
+    the 2017 world. The judge ratio C3/(C3+Z) = .31 against strict reach .25-.31 is consistent but weak.
+- **LB probe.** A deep-tail probe (only the rows past rank 500, NP members first, by inverse evidence) was
+  designed and withdrawn. On the 20 truths actually cut it scores RR 0 for 19 of them; the one cut NP truth
+  lands at rank 31. It cannot resolve (a) at about 133 public queries.
+- **Design implication.**
+  - Effort goes to writing (b): holder retrieval from the spectrum, then ≤2-exchange or multi-site edits on
+    the holder, then ranking among holder edits.
+  - Retrieval needs one cheap fix: admit every NP member in the window to stage 2, about 1.5% more stage-2
+    rows. That removes the NP part of (a) for less than it costs to measure it.
+  - The prior has no measured loss at hidden weight.
+  - This disagrees with the rethink's "~.12 DB-present but cut".
+- **Cost.** `casmi.studies.unlisted fate`: 42.5 CPU-s, anon peak 1.07 GB, against a predicted 0.6-0.8 and a
+  minimum of 0.4. The scratch first pass took 2.2 GB, caused by window-expression broadcasts, which the
+  rewrite fixed. A red-team subagent's corrections are adopted (NOTES, last section).
+- **Files.** `data/tmp/toys_20261119/unlisted/{NOTES.md,study/}`; code in `src/casmi/studies/unlisted.py`.
