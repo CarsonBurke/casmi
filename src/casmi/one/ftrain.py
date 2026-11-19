@@ -86,6 +86,8 @@ class Recipe:
     read_workers: int = 4
     spectra_per_mol: int = 4
     member_frac: float = 1.0
+    rows_scale: list = field(default_factory=lambda: [1.0, 1.0, 1.0, 1.0])  # per bucket: x `fdata.SHAPES`' rows, spectra, edges
+    compile_mode: str = "default"  # torch.compile's mode for the training step ("reduce-overhead": CUDA graphs)
     holdout: str = "data/aligned/holdouts/novel_z.parquet"  # every key in it trains in no role
     model: dict = field(default_factory=dict)  # TrunkConfig overrides
     forward: dict = field(default_factory=dict)  # ForwardConfig overrides
@@ -175,7 +177,8 @@ class TrainStream(torch.utils.data.IterableDataset):
         pool = pool[supported(self.store, g.row[pool])]
         self.g, self.pool = g, pool
         b = buckets_of(self.store, g.row[pool])
-        self.by_bucket = [pool[b == k] for k in range(len(fdata.SHAPES))]
+        self.shapes = fdata.scaled(self.recipe.rows_scale)
+        self.by_bucket = [pool[b == k] for k in range(len(self.shapes))]
         # A bucket's share of the steps is its share of the members: a member of bucket k is then drawn rows_k / n_k
         # x p_k ~ rows_k times a step and weighs 1 / spectra_k ~ 1 / rows_k in its step's mean, the same for all.
         w = np.array([len(p) for p in self.by_bucket], np.float64)
@@ -185,8 +188,8 @@ class TrainStream(torch.utils.data.IterableDataset):
     def plan(self, n: int) -> tuple[int, np.ndarray, list[np.ndarray]]:
         """Batch n's bucket, members and spectra: a function of (seed, n) alone."""
         rng = np.random.default_rng([self.recipe.seed, 7, n])
-        k = int(rng.choice(len(fdata.SHAPES), p=self.bucket_p))
-        members = self.by_bucket[k][rng.integers(len(self.by_bucket[k]), size=fdata.SHAPES[k].rows)]
+        k = int(rng.choice(len(self.shapes), p=self.bucket_p))
+        members = self.by_bucket[k][rng.integers(len(self.by_bucket[k]), size=self.shapes[k].rows)]
         g, out = self.g, []
         for m in members:
             own = g.spec[g.spec_off[m]:g.spec_off[m + 1]]
@@ -200,7 +203,7 @@ class TrainStream(torch.utils.data.IterableDataset):
 
     def batch(self, n: int) -> dict[str, np.ndarray]:
         k, members, specs = self.plan(n)
-        sh = fdata.SHAPES[k]
+        sh = self.shapes[k]
         b = fdata.Batch.empty(sh)
         dropped = 0
         for m, ss in zip(members, specs, strict=True):
@@ -540,7 +543,7 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0) -> None:
     stream = TrainStream(recipe, start=step)
     loader = torch.utils.data.DataLoader(stream, batch_size=None, num_workers=recipe.workers, pin_memory=True,
                                          prefetch_factor=4, multiprocessing_context="forkserver")
-    train_step = torch.compile(step_fn, dynamic=False)
+    train_step = torch.compile(step_fn, dynamic=False, mode=recipe.compile_mode)
     read_step = torch.compile(read_fn, dynamic=False)
     reads = Reads(recipe.read_workers, ROOT / recipe.holdout)
     base = dict(np.load(BASE / "read.npz"))

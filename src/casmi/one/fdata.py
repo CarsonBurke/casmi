@@ -68,6 +68,14 @@ SHAPES = (
 )
 
 
+def scaled(scale, shapes: tuple[Shape, ...] = SHAPES) -> tuple[Shape, ...]:
+    """The shapes with `scale` (one factor, or one per bucket) x the rows, spectra and edges: the same per-structure
+    capacities in bigger batches."""
+    scale = [float(scale)] * len(shapes) if np.isscalar(scale) else [float(x) for x in scale]
+    return tuple(s if f == 1 else Shape(s.atoms, round(s.rows * f), s.frags, s.formulas, round(s.spectra * f),
+                                        round(s.edges * f), s.peaks) for s, f in zip(shapes, scale, strict=True))
+
+
 def bucket_of(n_atoms: int) -> int:
     for i, s in enumerate(SHAPES):
         if n_atoms <= s.atoms:
