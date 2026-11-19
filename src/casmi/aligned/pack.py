@@ -46,6 +46,7 @@ index.json.
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import multiprocessing as mp
 import os
@@ -100,20 +101,24 @@ def _spell(task: tuple[int, str, int]) -> tuple[int, list[np.ndarray], bool, dic
     """A structure's (id, SMILES, random spellings to draw) distinct spellings as token ids (BOS..EOS), those inside
     the vocabulary and MAX_LEN: the canonical one (`casmi.denovo.corpus`'s) first, then the random ones; and whether
     the canonical one is among them. Under `_init_spell`'s `drawing`, of the structure's `casmi.chem.canonical_drawing`,
-    or as given where that drawing has no spelling in the vocabulary (it moved a charge onto an atom the vocabulary
-    has no charged token of, e.g. [n-], [s+]): the same compound, the one drawing the writer can spell."""
+    or, where that drawing has no spelling in the vocabulary, the first that has of: the drawing as given (the
+    canonical one moved a charge onto an atom the vocabulary has no charged token of, e.g. [n-], [s+]), then its
+    `casmi.chem.neutral_drawings` (a charge-separated drawing, [CH-][N+], in a neutral form of the same metric key):
+    the same compound, a drawing the writer can spell."""
     from rdkit import Chem
 
-    from casmi.chem import canonical_drawing
+    from casmi.chem import canonical_drawing, neutral_drawings
     from casmi.denovo.tokens import random_smiles, stereo_free
 
     mol_id, smiles, draws = task
     given = Chem.MolFromSmiles(smiles) if smiles else None  # RDKit reads an empty SMILES as a molecule of no atoms
-    drawings = [canonical_drawing(given), given] if given is not None and _DRAWING else [given]
+    drawings = itertools.chain([canonical_drawing(given), given], neutral_drawings(given)) if given is not None and _DRAWING else [given]
     out: dict[bytes, np.ndarray] = {}
     canonical = False
-    for mol in drawings:
-        if mol is None or out:
+    for mol in drawings:  # lazily: a later drawing is made only where every earlier one has no spelling
+        if out:
+            break
+        if mol is None:
             continue
         rng = np.random.default_rng([mol_id, 0xA119])
         for i in range(draws + 1):

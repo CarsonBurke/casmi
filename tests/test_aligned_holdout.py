@@ -310,6 +310,23 @@ def test_a_structure_whose_drawing_the_vocabulary_cannot_spell_is_spelled_as_giv
     assert [P_VOCAB.decode(x) for x in ids] == ["CC(C)=O"]
 
 
+def test_a_charge_separated_drawing_is_spelled_in_a_form_of_its_metric_key_the_vocabulary_holds():
+    from rdkit import Chem
+
+    from casmi.aligned.pack import _init_spell, _spell
+    from casmi.chem import metric_key, neutral_drawings
+
+    zwitterion = "CN(C)CC1=CC=C([O-])C(C(C)(C)C)=[NH+]1"  # a pyridinium phenolate: [nH+] and [O-] in every drawing
+    vocab = Vocab.build({"C", "N", "O", "(", ")", "c", "n", "1"})
+    _init_spell(vocab.tokens, drawing=True)
+    _, ids, canonical, _ = _spell((0, zwitterion, 0))
+    assert canonical and [vocab.decode(x) for x in ids] == ["CN(C)Cc1ccc(O)c(C(C)(C)C)n1"]
+    assert metric_key(vocab.decode(ids[0])) == metric_key(zwitterion)
+    assert list(neutral_drawings(Chem.MolFromSmiles("CCO"))) == []  # an uncharged structure has no other form
+    _, ids, _, _ = _spell((1, "C[N+](C)(C)C", 0))  # a cation's every form is charged: no spelling
+    assert ids == []
+
+
 def test_respell_spells_only_the_unspelled_candidates_and_leaves_the_rest_byte_for_byte(tmp_path):
     from casmi.aligned.score import respell, write_candidates
 
