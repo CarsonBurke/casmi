@@ -61,7 +61,9 @@ problem, not a style problem.
 - CPU jobs over 0.5 CPU-h: at most 8 workers unless the lead approves more. Bound memory, record peak RSS.
 - The box has 60 GB RAM shared with the GPU job's loaders and the user's desktop. Any job with workers, or one
   predicted over 4 GB, runs under `systemd-run --user --scope -p MemoryMax=<bound> -p MemorySwapMax=0` with the
-  peak predicted beforehand. Workers share read-only stores through mmap; never load a whole store per worker.
+  peak predicted beforehand, and the bound set below what `free` reports available at launch (a cap above free
+  memory protects nothing). Workers share read-only stores through mmap; never load a whole store per worker.
+  Scripts that start a pool keep all work under `if __name__ == "__main__":` (forkserver children re-import them).
 - Measure with `casmi.usage`, never `RUSAGE_CHILDREN` (blind to forkserver workers): `Scope` for the job's totals
   (CPU, anon peak apart from page cache) under `systemd-run --scope`; `process()` returned from each worker task,
   summed by `Workers`.
