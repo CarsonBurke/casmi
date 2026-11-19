@@ -54,7 +54,9 @@ problem, not a style problem.
   distinct structure: in a store build when every structure needs the value, or lazily into a persistent cache keyed
   by structure when only the structures a path touches do (cost the precompute against the lazy total).
 - Before queueing: write the job's estimated CPU-h / GPU-s and its analytic minimum (the work the answer
-  requires on this hardware) in the experiment's predictions. A gap over ~3x is a design problem to fix first.
+  requires on this hardware) in the experiment's predictions. There is no acceptable gap: any GPU time not spent on
+  that work (padding, launch overhead, optimiser fixed cost, recompiles, loader stalls, reads inside training
+  slices) is a defect to measure and remove. A job ships as close to the minimum as the code can get.
 - Measure the answer, not by brute force: count, index or difference instead of enumerating and materialising.
 - CPU jobs over 0.5 CPU-h: at most 8 workers unless the lead approves more. Bound memory, record peak RSS.
 - Measure with `casmi.usage`, never `RUSAGE_CHILDREN` (blind to forkserver workers): `Scope` for the job's totals
@@ -63,9 +65,9 @@ problem, not a style problem.
 - A job wrapped in `systemd-run --user --scope` needs the user bus, which mlq does not capture by default: submit
   with `--env XDG_RUNTIME_DIR=/run/user/$(id -u) --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus`
   (`scripts/e2s/submit.sh` does).
-- Set the mlq `--time-limit` to ~2-3x the predicted wall time, not a round default: a job far past its prediction
-  is a bug to diagnose, not to wait out. Schedule work items dynamically (one task each), so one slow item cannot
-  serialise a parallel run.
+- Set the mlq `--time-limit` from the predicted wall time plus its measured variance (warm compile, I/O), not a
+  round default: a job past its prediction is a bug to diagnose, not to wait out. Schedule work items dynamically
+  (one task each), so one slow item cannot serialise a parallel run.
 - A redesign that makes a queued or running job's path obsolete stops that job at once.
 - No smoke runs: correctness via unit tests on small fixtures; cost via a profile of the real path on a
   representative sample.
