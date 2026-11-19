@@ -66,6 +66,11 @@ isoflavones 200 / 13.4k and iridoids 164 / 9.9k. It duplicates the DB's np_* col
 | T-C | F-world: with F as exact simulator and verifier, do the writer, ranker and search reach the world's identifiability ceiling? Separates search failure from scorer failure | agent toy-synth |
 | T-D | In-domain writing: does a class grammar's complete enumeration turn never-listed into listed, and can a scorer rank that larger set | agent toy-grammar |
 | T-U | Never-listed composition: in DB but cut / reachable / novel, on a low-popularity series-held-out panel; ranking vs popularity | agent toy-unlisted |
-| T-X | Astra 6.2's own toys | cagents astra-toys |
+| T-P | Popularity-free structure prior among spectrally confusable near isomers (follows T-A) | agent toy-prior |
+| T-X | Astra 6.2's own toys (round 1 closed: graph-question decoding and relational scorers; REPORT.md) | cagents astra-toys |
 
 Results and status: ABLATIONS.md entries named `toy-*`.
+
+- T-A (2026-11-19): over full DB windows, spectra alone cap expected RR at .61-.79. The limit is near isomers without
+  spectra. c2 loses .30 and F .54 to rivals a spectrum can separate, so both a separable-rival spectral term and a
+  popularity-free prior are open; T-P tests the prior.
