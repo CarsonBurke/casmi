@@ -46,7 +46,8 @@ never listed .32, ranks 26-500 .07, in the top 25 but not first .12, formula .01
    spectra (A′, 21434-21439).
 3. Line 1, ranking on W1's pools: W1 + c2 (+ F) cross-fit np +.069 to +.082, but ~.22 transfer to the LB. Submit
    only an arm that is >= +.05 offline over the weight-2 file.
-4. w0 graph writer: 200-query reach screen (21414-21416); full read only if the lower bound clears A's .112.
+4. w0 graph writer: reach screen NO-GO (0/65; 19% valid). Pending a likelihood read with the labelling
+   correction log(N!/|Aut|) and a joint-feasible decoder: sound model (sampler defect) vs close w0 as a writer.
 5. make-fast: precompile done; shape_padding off; autotuned NorMuon default (21408 passed). Next: fused pair
    kernel (pair stream is ~half of Block kernel time, in Triton passes over fp32 z).
 
