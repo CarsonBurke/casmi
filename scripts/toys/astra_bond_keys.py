@@ -164,7 +164,7 @@ def issue(data, runs, out):
         writer_rr=pl.when(pl.col("writer_rank") <= 25).then(1.0 / pl.col("writer_rank")).otherwise(0.0),
     )
     emitted = distinct.filter(pl.col("rank") <= 25).select(
-        *ids, "rank", "key", "smiles", "score", "stored_truth_seam", "donor_a", "donor_b"
+        *ids, "rank", "key", "smiles", "score", "stored_truth_seam", "donor_a", "donor_b", "pair"
     )
     emitted.write_parquet(out / "emitted.parquet")
     panel.write_parquet(out / "read.parquet")
@@ -254,7 +254,7 @@ def issue(data, runs, out):
         original_clean=clean.height,
         missing_cached_bags=unscored.to_dicts(),
         w1_query_identities_in_common=coverage.height,
-        confirmed_catalogue_absent=v.height,
+        confirmed_own_formula_absent=v.height,
         max_train_tanimoto=v["nn_train"].max(),
         keys=output["key"].drop_nulls().n_unique(),
         failed_metric_keys=output["key"].null_count(),
