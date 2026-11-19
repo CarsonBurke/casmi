@@ -1,12 +1,23 @@
 """A writer hold-out on small fixtures (CPU): no held-out key reaches a training query, a prior row, a synthesised
 row, a template or a list; the build's nearest-structure scan; the read's queries and bucket ranks."""
 
+from types import SimpleNamespace
+
 import numpy as np
 import polars as pl
 import pytest
 from test_aligned_writer import LIST_PRIOR, VOCAB, small_config, write_pack, write_synth
 
-from casmi.aligned.holdout import SCHEMA, Holdout, bucket_ranks, nearest_of, queries
+from casmi.aligned.holdout import (
+    SCHEMA,
+    Holdout,
+    bucket_ranks,
+    identical,
+    nearest_of,
+    queries,
+    skeleton_matches,
+    spectrum_hashes,
+)
 from casmi.aligned.pack import ROLE_TRAIN, WriterPack, write_index
 from casmi.aligned.wdata import Batches, Bucket, ListBucket, Lists, Shape, Templates, train_role_only
 from casmi.aligned.wtrain import same_holdout
@@ -177,3 +188,39 @@ def test_a_run_resumes_branches_or_starts_only_from_states_of_its_own_hold_out(t
             same_holdout(state, other, "last.pt")
     with pytest.raises(ValueError, match="hold-out"):  # weights that saw the held-out structures
         same_holdout({"step": 4}, sha, "best.pt")
+
+
+def test_a_twin_is_held_out_of_training_but_never_read(held, tmp_path):
+    path, _, _ = held
+    holdout = tmp_path / "twin.parquet"
+    write_holdout(holdout, [
+        {"key": "A" * 14, "kind": "structure", "mol_id": 10, "cell": "z", "np_like": True, "lib": "x", "absent": True, "db_skel": 0},
+        {"key": "B" * 14, "kind": "twin", "mol_id": 11, "of": "A" * 14, "why": "spectrum"}])
+    pack = WriterPack(path, holdout)
+    s_mol = np.asarray(pack.s_mol)
+    assert ((pack.s_role[np.isin(s_mol, [0, 1])] & ROLE_TRAIN) == 0).all()
+    assert pack.molecules["train"].to_list() == [False, False, True, False, False]
+    assert set(np.flatnonzero(pack.prior_held)) == {7}  # the prior row under A; B keys none
+    assert queries(WriterPack(path), holdout)["qid"].to_list() == [10]
+
+
+def test_one_measurement_is_its_precursor_and_peak_positions_bit_for_bit():
+    off = np.array([0, 2, 4, 6, 7])
+    mz = np.array([50.0, 60.0, 50.0, 60.0, 50.0, 60.0, 50.0], np.float32)
+    w = np.array([1.0, 0.5, 1.0, 0.5, 1.0, 0.25, 1.0], np.float32)
+    pmz = np.array([100.0, 100.0, 100.0, 100.0])
+    h = spectrum_hashes(off, mz.view(np.uint32), pmz.view(np.uint64))
+    assert h[0] == h[1] == h[2] and h[3] != h[0]  # 2 differs in a weight, 3 in its peaks
+    pack = SimpleNamespace(peak_off=off, p_mz=mz, p_w=w, s_pmz=pmz)
+    assert identical(pack, 0, 1) and identical(pack, 0, 2) and not identical(pack, 0, 3)  # weights: one measurement
+    pack.s_pmz = np.array([100.0, 100.5, 100.0, 100.0])
+    assert not identical(pack, 0, 1)
+
+
+def test_skeleton_matches_take_the_formula_and_heavy_atom_graph_alike():
+    from casmi.structure.skeleton import skeleton_digest
+
+    rows = pl.DataFrame({"smiles": ["C=C(C)O", "CCC=O", "COC=C", "CC(C)=O", "CC(C)N"], "formula": ["C3H6O"] * 4 + ["C3H9N"]})
+    targets = pl.DataFrame({"key": ["X" * 14], "formula": ["C3H6O"], "skel": pl.Series([skeleton_digest("CC(C)=O")], dtype=pl.UInt64)})
+    m = skeleton_matches(rows, targets, 1)
+    assert m["i"].to_list() == [0, 3] and m["of"].to_list() == ["X" * 14] * 2
