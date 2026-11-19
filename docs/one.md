@@ -32,6 +32,28 @@ The score is both directions read off the same joint, plus an explicit catalogue
   (masked autoregressive with exact canonical masking) or with a candidate-invariant gap. A diffusion ELBO's
   gap varies by candidate (automorphisms), and so do the leaks of canonical-string models (Bet 5). graph-writer
   must show which before w0.
+- **K1 result (2026-11-18, agents/objective/DESIGN.md §6b).** On series-held-out z (n 685, rivals unseen by
+  both models, F = f0 step 4737, not clean), RR@25:
+
+  | score | RR |
+  |---|---|
+  | writer own | .521 |
+  | writer prior (spectrum-free) | .075 |
+  | writer pmi | .653 |
+  | F | .659 |
+  | F + .1 pmi | .742 |
+
+  - pmi adds +.080 (SD .016) over F; F adds +.169 over writer own. Both kept by the fixed lines.
+  - The fitted prior weight is 0.
+  - So on novel chemistry the decision rule is log F + beta pmi + t, with alpha = 0 for off-catalogue and written
+    structures. A learned structure prior (p_chem or q(G|f)) enters nowhere until one shows value on held-out
+    chemistry.
+  - The writer's value is its likelihood ratio: in effect a second, inverse-trained evidence term.
+  - Next consequences:
+    - proposal by guided sampling, q(G|S)^(1+w) / q(G|f)^w (w0 read arm);
+    - the F/pmi weight ratio as the calibration target for joint training.
+- **Writer likelihood.** It is exact by construction: the forced decode is symmetrised over within-element
+  relabellings, times prod n_e!/|Aut| (one 3696097). It is not an ELBO.
 - **Decision.** Exact over the store's exact-mass window (cached trunk latents) union q's writes, softmax over
   metric keys, top 25.
 - **F gets no discriminative term.** Contrasts over sampled rivals learned p_pos/p_neg (E3, Bet 3), and the
@@ -67,7 +89,7 @@ So F's fidelity bounds both the ranking and the writer's novel reach.
 | # | Claim | Read | Baseline | State 11-18 |
 |---|---|---|---|---|
 | A | F on T(G) beats fwd-v2 as a forward scorer | S1 sel, truth NLL | fwd-v2 .750 (e180 .898, other .603) | f0 step 4737: sel .727, NLL .908 vs .986; chain 21291-21298 |
-| K1 | On series-held-out chemistry, both F and q's pmi channel add to the score (decides the score form) | novel_z v3 clean z, paired, cross-fitted; kill q-as-score if pmi < +.01, kill F-in-score if F < +.01 | writer A own | F read of cands_holdout (forward-one, sha check first) + writer own/prior/pmi read (novel-trunk) |
+| K1 | DONE: both F (+.169) and q's pmi (+.080) add on series-held-out chemistry; prior weight 0 | novel_z v3 clean z, paired, cross-fitted; kill q-as-score if pmi < +.01, kill F-in-score if F < +.01 | writer A own | F read of cands_holdout (forward-one, sha check first) + writer own/prior/pmi read (novel-trunk) |
 | A2 | (withdrawn) discriminative isomer arm on F | | | the isomer channel is q's; F chain held pending K1 |
 | B | Graph-over-atoms writer q beats the SMILES writer on novel reach | reach@K, RR on series-held-out cell | SMILES writer on novel_z hold-out (novel-trunk 21316-21326) | w0 waits on profile 21314 |
 | C | pi head + exact decision rule, single model, end to end | harness (decide branch) | fwd-v2 + c + d + meta fusion .832; W1 | harness done (17 tests); waits on A, B checkpoints |
