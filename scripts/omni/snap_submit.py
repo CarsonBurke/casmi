@@ -1,7 +1,8 @@
 """Queue an mlq job against a frozen copy of this worktree's code, so a queued job tests exactly the code it was
 planned against while anyone keeps landing CPU-tested changes in the live tree.
 
-    snap_submit.py NAME LIMIT [--snapshot HASH] [mlq submit options ...] -- COMMAND ...
+    snap_submit.py NAME LIMIT [--snapshot HASH] [--memory-max SIZE] [--compile-threads N] [mlq submit options ...]
+        -- COMMAND ...
     snap_submit.py --prune
 
 The code (`FROZEN`: src, tests, scripts, configs, pyproject.toml, as git lists them) is copied to .snap/<hash>/ in
@@ -13,7 +14,7 @@ make no cycle for anything that walks data/. The job runs with --cwd the snapsho
 (ahead of the venv's editable install), so relative paths in COMMAND (tests/..., scripts/...) are the snapshot's.
 A comparison chain (A against B, a sweep) passes one `--snapshot HASH` to every member: the first submit prints
 it. As `scripts/e2s/submit.sh`: priority 2 unless given, output teed to .snap/logs/NAME.log, wall time and peak
-RSS to .snap/rss.jsonl, torch.compile's pool at 2 workers. Every submit is recorded in .snap/jobs.jsonl (job,
+RSS to .snap/rss.jsonl. Every submit is recorded in .snap/jobs.jsonl (job,
 hash, time and the snapshot's `provenance`), and prunes first: a snapshot older than `KEEP` that no queued, held
 or running job of the record uses is deleted. Inductor's caches key on graph content, not source path, so a first
 compile in a new snapshot misses only for graphs whose content changed (job 20787: the same bytes at another path
@@ -27,7 +28,15 @@ its untracked files. The patch itself is saved as WORKTREE.diff, a binary `git d
 working tree, untracked files included, so `git apply` on a checkout of HEAD rebuilds it. The stamp belongs to the
 snapshot and not to the submit. A reuse (an unchanged tree, or `--snapshot HASH`) records the build's stamp,
 because the live tree's HEAD and patch may have moved since (a checkpoint commit leaves the code and so the hash
-alone). A build retries if the tree's HEAD or patch changed while it was copied."""
+alone). A build retries if the tree's HEAD or patch changed while it was copied.
+
+Every job is capped, because the machine is shared and its swap is not a budget: at 22:01 on 2026-11-18
+systemd-oomd killed mlqd with swap at 54 of 60 GB, while a writer slice compiled beside a 7 GB CPU build.
+  - The command runs in its own `systemd-run --user --scope` with MemoryMax=SIZE (default `MEMORY_MAX`) and
+    MemorySwapMax=0. A job past its cap is OOM-killed alone, instead of pushing the machine into swap, and
+    scripts/chain_sf/rss.py reports the scope as the job's own (`dedicated`).
+  - torch.compile's worker pool is set to N (default 2), not inherited from the submitting shell's environment.
+    A job that needs more memory or workers says so on its own line."""
 
 from __future__ import annotations
 
@@ -49,6 +58,8 @@ SNAP = TREE / ".snap"
 KEEP = 24 * 3600  # seconds a snapshot no live job uses is kept
 LIVE = {"queued", "held", "running"}
 PYTHON = "/home/marvin/Documents/repositories/casmi/.venv/bin/python"
+MEMORY_MAX = "24G"  # a writer slice peaks at ~10 GB anon (one-profile3, one-components2) plus its page cache
+COMPILE_THREADS = 2
 
 
 def files() -> list[Path]:
@@ -163,14 +174,24 @@ def submit(argv: list[str]) -> None:
     else:
         snap = snapshot()
     record = stamp(snap)
+    memory_max, compile_threads = MEMORY_MAX, COMPILE_THREADS
+    if "--memory-max" in opts:
+        i = opts.index("--memory-max")
+        memory_max = opts[i + 1]
+        del opts[i : i + 2]
+    if "--compile-threads" in opts:
+        i = opts.index("--compile-threads")
+        compile_threads = int(opts[i + 1])
+        del opts[i : i + 2]
     if "--priority" not in opts:
         opts += ["--priority", "2"]
     logs = SNAP / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     uid = os.getuid()
-    run = ['bash', '-c', 'set -o pipefail; export TORCHINDUCTOR_COMPILE_THREADS="${TORCHINDUCTOR_COMPILE_THREADS:-2}"; '
+    scope = ["systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={memory_max}", "-p", "MemorySwapMax=0"]
+    run = ['bash', '-c', f'set -o pipefail; export TORCHINDUCTOR_COMPILE_THREADS={compile_threads}; '
            '"$@" 2>&1 | tee -a "$0"', str(logs / f"{name}.log"),
-           PYTHON, str(snap / "scripts/chain_sf/rss.py"), f"omni/{name}", str(SNAP / "rss.jsonl"), "--", *cmd]
+           PYTHON, str(snap / "scripts/chain_sf/rss.py"), f"omni/{name}", str(SNAP / "rss.jsonl"), "--", *scope, *cmd]
     out = subprocess.run(["mlq", "submit", "--json", "--name", f"casmi-omni-{name}", "--time-limit", limit,
                           "--cwd", str(snap), "--env", f"PYTHONPATH={snap / 'src'}",
                           "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
