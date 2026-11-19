@@ -44,6 +44,7 @@ import torch
 from numba import njit
 
 from casmi.aligned.annotate import ERR_UNIT, annotate_top
+from casmi.aligned.holdout import bound_store
 from casmi.aligned.pack import ROLE_TRAIN, WriterPack
 from casmi.aligned.writer import ABSENT, N_ELEMENTS, WriterConfig
 from casmi.batchbuf import layout, views
@@ -389,6 +390,15 @@ def draw_rows(rng: np.random.Generator, rows: np.ndarray, np_rows: np.ndarray, n
     return out
 
 
+def focus_shares(share: float, bucket_p: np.ndarray, synth: np.ndarray, n_focus: np.ndarray) -> np.ndarray:
+    """Per bucket, the share of its synthesised rows `focus_rows` replaces so that every focus row expects the same
+    draws whatever its bucket: bucket b gives its focus rows bucket_p[b] * synth[b] * s_b / n_focus[b] draws a batch,
+    so s_b is proportional to n_focus[b] / (bucket_p[b] * synth[b]), scaled to `share` in the bucket that needs the
+    most (no bucket's share exceeds `share`). A bucket without focus rows replaces none."""
+    rate = np.divide(n_focus, bucket_p * synth, out=np.zeros(len(n_focus)), where=(bucket_p * synth) > 0)
+    return share * rate / rate.max() if rate.max() > 0 else np.zeros(len(n_focus))
+
+
 def focus_rows(rng: np.random.Generator, drawn: np.ndarray, focus: np.ndarray, share: float) -> np.ndarray:
     """`drawn` with each row replaced, with probability `share`, by one of `focus` drawn uniformly (none: as drawn).
     Its own generator: the rows not replaced are the stream's without a focus, batch for batch."""
@@ -438,8 +448,10 @@ class Batches(torch.utils.data.IterableDataset):
     query drawn as the module's "Training" says and kept if its spelling falls in the bucket (rejection: the kept
     ones follow the same distribution restricted to the bucket). The prior rows (synthesised and formula-only) are
     drawn by `draw_rows` with `np_share`; with a `focus` (an .npy of prior rows), each synthesised row is then one of
-the focus rows of its bucket with probability `focus_share` (`focus_rows`). Under a `holdout` (`casmi.aligned.holdout`) the pack is its held-out view:
-    no query, template, prior row or synthesised spectrum of a held-out structure is drawn."""
+    the focus rows of its bucket with that bucket's probability (`focus_shares`: `focus_share` in the bucket that
+    needs the most, less in the others, so each focus row expects the same draws; `focus_rows`). Under a `holdout`
+    (`casmi.aligned.holdout`) the pack is its held-out view: no query, template, prior row or synthesised spectrum of
+    a held-out structure is drawn; a relaxed hold-out admits only the store it binds (`holdout.bound_store`)."""
 
     def __init__(self, path, config: WriterConfig, buckets: tuple[Bucket, ...] = BUCKETS, seed: int = 0,
                  synth: Path | None = None, np_share: float = 0.0, start: int = 0, holdout: Path | None = None,
@@ -451,6 +463,7 @@ the focus rows of its bucket with probability `focus_share` (`focus_rows`). Unde
         self.path, self.config, self.buckets, self.seed, self.synth = path, config, buckets, seed, synth
         self.np_share, self.start, self.holdout = np_share, start, holdout
         self.focus, self.focus_share = focus, focus_share
+        bound_store(holdout, synth)
         self._ready = False
 
     def __getstate__(self) -> dict:
@@ -491,6 +504,9 @@ the focus rows of its bucket with probability `focus_share` (`focus_rows`). Unde
         self.query_p = query_buckets(self.m_sp, self.sp_off, self.canonical, self.mols, self.groups, self.buckets)
         share = self.query_p / np.array([b.queries for b in self.buckets])
         self.bucket_p = share / share.sum()
+        if self.synth is not None:
+            n_focus = np.array([len(rows) for rows in self.synth_focus])
+            self.focus_p = focus_shares(self.focus_share, self.bucket_p, np.array([b.synth for b in self.buckets]), n_focus)
         self.shapes = [Shape(b, c) for b in self.buckets]
         self._ready = True
 
@@ -533,7 +549,7 @@ the focus rows of its bucket with probability `focus_share` (`focus_rows`). Unde
         if bucket.synth:
             s = rng["synth"]
             drawn = draw_rows(s, self.synth_rows[b], self.synth_np[b], bucket.synth, self.np_share)
-            for i, r in enumerate(focus_rows(rng["focus"], drawn, self.synth_focus[b], self.focus_share), at):
+            for i, r in enumerate(focus_rows(rng["focus"], drawn, self.synth_focus[b], self.focus_p[b]), at):
                 tok = pack.prior_tok[self.prior_off[r]:self.prior_off[r + 1]]
                 v["tokens"][i, :len(tok)] = tok
                 v["formula"][i] = pack.prior_formula[r]
@@ -598,6 +614,8 @@ class Lists(torch.utils.data.IterableDataset):
                  holdout: Path | None = None):
         self.path, self.config, self.buckets, self.seed, self.start = path, config, buckets, seed, start
         self.synth, self.synth_share, self.np_share, self.holdout = synth, synth_share, np_share, holdout
+        if synth is not None:
+            bound_store(holdout, synth)
 
     def __iter__(self):
         from casmi.aligned.pack import FormulaIndex

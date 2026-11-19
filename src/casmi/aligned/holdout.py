@@ -116,12 +116,17 @@ def sidecar(path: Path) -> Path:
     return Path(path).with_suffix(".relaxes.json")
 
 
-def relax(parent: Path, out: Path, restore: list[str], why: str) -> dict:
+def relax(parent: Path, out: Path, restore: list[str], why: str, synth: Path) -> dict:
     """The hold-out `parent` with the synth_near rows of keys `restore` removed, written to `out` with its record
-    (`sidecar`: the parent's digest and path, what was restored and why). Under it those prior rows have synthesised
-    spectra again and everything else is held as under `parent`: no structure, twin or prior variant moves, so a state
-    trained under `parent` saw nothing `out` holds (`relaxes`). Each restored key must be a synth_near key of
-    `parent` and no key it holds otherwise (a structure's, twin's or variant's row stays held whatever its nearness)."""
+    (`sidecar`: the parent's digest and path, what was restored and why, and the synthesised store `synth` whose
+    spectra of those rows the relaxation is for). Under it those prior rows have synthesised spectra again and
+    everything else is held as under `parent`: no structure, twin or prior variant moves, so a state trained under
+    `parent` saw nothing `out` holds (`relaxes`). Each restored key must be a synth_near key of `parent` and no key it
+    holds otherwise (a structure's, twin's or variant's row stays held whatever its nearness).
+
+    A store's spectra of a near row are only as clean as the model that wrote them: one trained with the held
+    structures in view (fwd-v2 for the stores before v3) carries them into the row. So the record binds the one
+    store whose rows were rewritten by a model trained under `parent`, and `bound_store` refuses any other."""
     h = Holdout.read(parent)
     restore = sorted(set(restore))
     near = set(h.table.filter(kind="synth_near")["key"].to_list())
@@ -131,9 +136,20 @@ def relax(parent: Path, out: Path, restore: list[str], why: str) -> dict:
     t = h.table.filter(~((pl.col("kind") == "synth_near") & pl.col("key").is_in(pl.Series(restore, dtype=pl.String).implode())))
     out.parent.mkdir(parents=True, exist_ok=True)
     t.write_parquet(out)
-    record = {"relaxes": h.digest, "parent": str(Path(parent).resolve()), "restored": len(restore), "why": why, "sha256": digest(out)}
+    record = {"relaxes": h.digest, "parent": str(Path(parent).resolve()), "restored": len(restore), "why": why,
+              "synth": str(Path(synth).resolve()), "sha256": digest(out)}
     sidecar(out).write_text(json.dumps(record, indent=1) + "\n")
     return record
+
+
+def bound_store(holdout: Path | None, synth: Path | None) -> None:
+    """Raise if `holdout` is a relaxation (`relax`) and `synth` is not the store its record binds: under any other
+    store the restored rows would be drawn with spectra a model wrote with the held structures in view."""
+    if holdout is None or not sidecar(holdout).exists():
+        return
+    bound = json.loads(sidecar(holdout).read_text())["synth"]
+    if synth is None or str(Path(synth).resolve()) != bound:
+        raise ValueError(f"hold-out {holdout} relaxes its parent for the synthesised store {bound} only, not {synth}")
 
 
 def relaxes(child: Path, parent_sha: str) -> bool:

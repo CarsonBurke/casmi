@@ -2,6 +2,7 @@
 row, a template or a list; the build's nearest-structure scan; the read's queries and bucket ranks."""
 
 import json
+import shutil
 from types import SimpleNamespace
 
 import numpy as np
@@ -26,7 +27,16 @@ from casmi.aligned.holdout import (
     spectral_matches,
 )
 from casmi.aligned.pack import ROLE_TRAIN, WriterPack, write_index
-from casmi.aligned.wdata import Batches, Bucket, ListBucket, Lists, Shape, Templates, train_role_only
+from casmi.aligned.wdata import (
+    Batches,
+    Bucket,
+    ListBucket,
+    Lists,
+    Shape,
+    Templates,
+    focus_shares,
+    train_role_only,
+)
 from casmi.aligned.wtrain import Recipe, same_holdout, starting_states
 from casmi.denovo.tokens import Vocab
 
@@ -555,7 +565,8 @@ def test_a_sharded_read_merges_into_the_unsharded_files_once_every_shard_is_writ
 def test_a_relaxed_hold_out_restores_only_its_near_rows_and_admits_its_parent_s_states(held, tmp_path):
     path, _, parent = held
     child = tmp_path / "relaxed.parquet"
-    record = relax(parent, child, ["L" * 14], "test")
+    record = relax(parent, child, ["L" * 14], "test", tmp_path / "store")
+    assert record["synth"] == str((tmp_path / "store").resolve())
     assert record["restored"] == 1 and record["relaxes"] == digest(parent) and record["sha256"] == digest(child)
     pack = WriterPack(path, child)
     assert set(np.flatnonzero(pack.prior_held)) == HELD_PRIOR and set(np.flatnonzero(pack.synth_held)) == HELD_PRIOR
@@ -564,9 +575,9 @@ def test_a_relaxed_hold_out_restores_only_its_near_rows_and_admits_its_parent_s_
     both = tmp_path / "both.parquet"  # a variant's row is near its structure too: held whatever its nearness
     pl.concat([pl.read_parquet(parent), pl.DataFrame([{"key": "K" * 14, "kind": "synth_near", "sim": 0.95}], schema=SCHEMA)]).write_parquet(both)
     with pytest.raises(AssertionError, match="prior variant"):
-        relax(both, tmp_path / "bad.parquet", ["K" * 14], "test")
+        relax(both, tmp_path / "bad.parquet", ["K" * 14], "test", tmp_path / "store")
     with pytest.raises(AssertionError, match="synth_near"):
-        relax(parent, tmp_path / "bad.parquet", ["Z" * 14], "test")
+        relax(parent, tmp_path / "bad.parquet", ["Z" * 14], "test", tmp_path / "store")
 
     trunk, last = tmp_path / "trunk.pt", tmp_path / "run/last.pt"
     torch.save({"step": 4, "holdout": digest(parent)}, trunk)
@@ -594,7 +605,7 @@ def test_a_relaxed_hold_out_restores_only_its_near_rows_and_admits_its_parent_s_
 def test_a_focus_draws_its_share_of_the_synthesised_rows_and_leaves_the_rest_of_the_stream(held, tmp_path):
     path, synth, parent = held
     child = tmp_path / "relaxed.parquet"
-    relax(parent, child, ["L" * 14], "test")
+    relax(parent, child, ["L" * 14], "test", synth)
     focus = tmp_path / "focus.npy"
     np.save(focus, np.array([6]))
     c = small_config(sources=2)
@@ -620,3 +631,20 @@ def test_a_focus_draws_its_share_of_the_synthesised_rows_and_leaves_the_rest_of_
         next(iter(Batches(path, c, buckets, synth=synth, holdout=parent, focus=focus, focus_share=0.5)))
     with pytest.raises(ValueError, match="focus"):
         Batches(path, c, buckets, synth=synth, holdout=child, focus=focus)
+    other = tmp_path / "other_store"  # the relaxation is for its own store: another's rows of it are not clean
+    shutil.copytree(synth, other)
+    with pytest.raises(ValueError, match="relaxes its parent for the synthesised store"):
+        Batches(path, c, buckets, synth=other, holdout=child)
+    with pytest.raises(ValueError, match="relaxes its parent for the synthesised store"):
+        Lists(path, c, synth=other, holdout=child)
+
+
+def test_focus_shares_give_every_focus_row_the_same_expected_draws():
+    bucket_p, synth = np.array([0.8, 0.15, 0.05]), np.array([192, 120, 64])
+    n_focus = np.array([15765, 21565, 2115])
+    s = focus_shares(0.85, bucket_p, synth, n_focus)
+    draws = bucket_p * synth * s / n_focus
+    assert np.allclose(draws, draws[0]) and s.max() == pytest.approx(0.85) and s.argmax() == 1
+    s = focus_shares(0.5, bucket_p, synth, np.array([10, 0, 5]))  # a bucket without focus rows replaces none
+    assert s[1] == 0 and s.max() == pytest.approx(0.5) and np.isclose(bucket_p[0] * synth[0] * s[0] / 10, bucket_p[2] * synth[2] * s[2] / 5)
+    assert not focus_shares(0.5, bucket_p, synth, np.zeros(3, np.int64)).any()
