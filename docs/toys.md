@@ -37,19 +37,35 @@ A toy states:
   of the one model (`docs/one.md`), not a fused feature. A mechanism that fails at the ceiling in its best domain is
   closed for that role.
 
+## Red-team corrections (2026-11-19, adopted)
+- **Domains come from structure, not lookups.** NPClassifier labels exist for 337k of 91M DB rows
+  (`data/db/structures.parquet` np_* columns), for 86% of np-ex truths, and for 1.3% of novel_z truths. Use computed
+  scaffold or substructure keys, which exist for rivals and novel truths too.
+- **The ceiling is a pair.** At an np-ex truth's formula there are a median of 901 DB rivals, 6 of them with spectra.
+  State the separability among rivals that have spectra together with the share of rival mass that has none.
+- **Weighting.** np-ex truths have a median of 167 library spectra each and are far more popular than hidden truths.
+  Report popularity-matched results; the hidden class mix is unknown.
+- **Decision value.** Each toy names the design decision it changes and reports within ~3 days. The never-listed
+  composition (toy-unlisted) is first priority, because no other toy measures the .32 term's make-up.
+- **T-C uses an F-world** (F as the exact simulator and verifier), so it tests whether search or the writer fails when
+  verification is perfect. A simple rule world that a transformer learns trivially proves nothing.
+- **T-D mines transforms within series** (cross-class), reports reach@N, set size and MRR-after-prior together, and
+  complements the assembly oracle.
+
 ## Domain labels (scratch, 2026-11-19)
 `data/tmp/toys_20261119/npclass_ik14.parquet`: 479,944 IK14 → NPClassifier pathway/superclass/class (LOTUS first,
 then COCONUT). It labels 19,458 of 274,194 corpus structures. The largest classes by corpus structures and spectra
 are simple coumarins 828 / 16.0k, flavones 434 / 24.5k, flavonols 404 / 26.6k, oleanane triterpenoids 401 / 16.7k,
-isoflavones 200 / 13.4k and iridoids 164 / 9.9k. Promote it to a registered store if a toy depends on it.
+isoflavones 200 / 13.4k and iridoids 164 / 9.9k. It duplicates the DB's np_* columns; do not promote it.
 
 ## Toys (2026-11-19)
 | id | question | owner |
 |---|---|---|
 | T-A | Observability map: per class, the replicate-noise ceiling for telling a truth from its same-formula rivals, and the hidden-like weight in unobservable classes | agent toy-observe |
 | T-B | Discrimination to the ceiling in one rich class (flavonoids): which scorer design reaches it, where c2/F stop | agent toy-discriminate |
-| T-C | Synthetic world: does the one-model architecture learn a known fragmentation process to 100%, at what sample count, and under which inductive bias | agent toy-synth |
+| T-C | F-world: with F as exact simulator and verifier, do the writer, ranker and search reach the world's identifiability ceiling? Separates search failure from scorer failure | agent toy-synth |
 | T-D | In-domain writing: does a class grammar's complete enumeration turn never-listed into listed, and can a scorer rank that larger set | agent toy-grammar |
+| T-U | Never-listed composition: in DB but cut / reachable / novel, on a low-popularity series-held-out panel; ranking vs popularity | agent toy-unlisted |
 | T-X | Astra 6.2's own toys | cagents astra-toys |
 
 Results and status: ABLATIONS.md entries named `toy-*`.
