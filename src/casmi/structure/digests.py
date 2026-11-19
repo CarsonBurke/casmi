@@ -227,6 +227,9 @@ def _text_rows(heap: np.ndarray, off: np.ndarray, pattern: bytes) -> np.ndarray:
     return np.unique(np.searchsorted(off, np.array(hits, np.int64), "right") - 1)
 
 
+PART = 4096  # SMILES per RDKit task in a pool
+
+
 class DigestStore:
     """Per structure id (`casmi.structure.graph` row) its `skeleton` and `identity` digests (u64) and `route` (u8:
     0 the kernel's; else `SKELETON_REFUSED` ... `DUPLICATE` bits, the reasons RDKit gave a digest or the skeleton
@@ -310,9 +313,10 @@ class DigestStore:
                 return 0
             cols = graphs.columns()
             index = graphs.index()
-            with contextlib.ExitStack() as stack:  # one pool for every chunk, none for a backlog of one chunk
-                pool = (stack.enter_context(mp.get_context("forkserver").Pool(workers))
-                        if workers > 1 and hi - lo > 4096 else None)
+            parts = -(-(hi - lo) // PART)
+            with contextlib.ExitStack() as stack:  # one pool for every chunk, none for a backlog of one part
+                pool = (stack.enter_context(mp.get_context("forkserver").Pool(min(workers, parts)))
+                        if workers > 1 and parts > 1 else None)
                 for first in range(lo, hi, chunk):
                     self._extend_chunk(cols, index, first, min(first + chunk, hi), pool)
             return hi - lo
@@ -323,7 +327,7 @@ class DigestStore:
         wall = time.time()
         smiles = index.filter(pl.col("row").is_between(first, last - 1)).sort("row").collect()["smiles"].to_list()
         assert len(smiles) == last - first
-        parts = [smiles[i:i + 4096] for i in range(0, len(smiles), 4096)]
+        parts = [smiles[i:i + PART] for i in range(0, len(smiles), PART)]
         radical = np.concatenate(list(pool.imap(_radicals, parts) if pool else map(_radicals, parts)))
         data = [x.encode() for x in smiles]
         heap = np.frombuffer(b"".join(data), np.uint8)
@@ -483,7 +487,7 @@ def _skeleton_digests(smiles: list[str]) -> np.ndarray:
     return np.array([skeleton_digest(s) for s in smiles], np.uint64)
 
 
-def _map_chunks(fn, items: list, workers: int, chunk: int = 4096):
+def _map_chunks(fn, items: list, workers: int, chunk: int = PART):
     """`fn` over chunks of `items`, in order: in this process, or in `workers` forkserver processes."""
     chunks = [items[i:i + chunk] for i in range(0, len(items), chunk)]
     if workers < 2 or len(chunks) < 2:

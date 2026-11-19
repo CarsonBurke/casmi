@@ -162,8 +162,9 @@ def test_store_appends_and_gives_new_structures_ids(tmp_path, monkeypatch):
 
 
 def test_extend_streams_in_chunks_and_sids_digests_only_through_its_largest_id(tmp_path, monkeypatch):
-    """`extend` commits chunk by chunk with the digests a single pass gives; `sids` digests up to the largest id
-    it was asked for, leaving rows other paths appended past it to the first caller that needs them."""
+    """`extend` commits chunk by chunk, in this process or a pool, with the digests a single pass gives; `sids`
+    digests up to the largest id it was asked for, leaving rows other paths appended past it to the first caller
+    that needs them."""
     from casmi.cache import CSRCache
     from casmi.structure import graph
     from casmi.structure.digests import DigestStore, sids
@@ -184,7 +185,10 @@ def test_extend_streams_in_chunks_and_sids_digests_only_through_its_largest_id(t
     assert rows.tolist() == list(range(3, 10))
     assert sids([backlog[1]], workers=1).tolist() == [4] and len(store) == 5  # through id 4, not the rest
     assert store.extend(upto=7, chunk=2, workers=1) == 2 and len(store) == 7  # an extend that stopped at 7
-    assert store.extend(chunk=2, workers=1) == 3 and len(store) == 10  # resumes there: chunks 7-8 and 9
+    from casmi.structure import digests
+
+    monkeypatch.setattr(digests, "PART", 1)  # radicals parsed in a pool of 2, one SMILES a task, parts concatenated
+    assert store.extend(chunk=2, workers=2) == 3 and len(store) == 10  # resumes there: chunks 7-8 and 9
     assert [a["first"] for a in store.meta["appends"][1:]] == [3, 5, 7, 9]
     want = [_rdkit(s) for s in [*database, *backlog]]
     assert store.identity.tolist() == [i for _, i in want]
