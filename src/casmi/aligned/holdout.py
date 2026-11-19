@@ -399,10 +399,13 @@ def queries(pack, holdout: Path) -> pl.DataFrame:
 
 def bucket_ranks(table: pl.DataFrame, scores: pl.DataFrame) -> pl.DataFrame:
     """Per query of a bucket read (`casmi.aligned.score.bucket_table`'s rows and their `writer_canon` scores, row
-    for row): the rivals, how many score strictly above and level with the truth (a rival the writer cannot spell,
-    score null, counts as level: `unscored`), the canonical reciprocal rank (`casmi.metric.expected_rr`, ties in
-    expectation) and the same among the natural-product catalogue's rows (`member`) and the truth. A truth the
-    writer cannot spell scores 0 (`truth` null)."""
+    for row): the rivals, how many score strictly above and level with the truth, the canonical reciprocal rank
+    (`casmi.metric.expected_rr`, ties in expectation) and the same among the natural-product catalogue's rows
+    (`member`) and the truth. A rival the writer cannot spell (score null: no spelling in its vocabulary,
+    `casmi.aligned.score`) is level with the truth, its expected rank under a random place, as
+    `casmi.aligned.score.slice_ranks` reads S1: a scorer that reads such rows is not handicapped against one that
+    cannot. `unscored` counts them, the coverage term every read reports beside the rank. A truth the writer cannot
+    spell scores 0 (`truth` null)."""
     from casmi.metric import expected_rr
 
     t = table.select("qid", "is_true", "member").with_columns(score=scores["score"])
@@ -419,10 +422,11 @@ def bucket_ranks(table: pl.DataFrame, scores: pl.DataFrame) -> pl.DataFrame:
     return per.with_columns(bucket_rr=pl.Series(rr), bucket_np_rr=pl.Series(rr_np), bucket_rank=pl.col("better") + 1)
 
 
-def read_run(run: Path, sha: str) -> tuple[dict, dict | None]:
+def read_run(run: Path, sha: str, cands_sha: str | None = None) -> tuple[dict, dict | None]:
     """A run's hold-out reads' reports: the reach read's, and the bucket read's where the run has one (None: a
     reach-only run), checked to be of the hold-out `sha` and, both, of one checkpoint (its step and the hold-out it
-    trained under)."""
+    trained under); the bucket read also of the candidates' spellings `cands_sha` where given (a read before a
+    `casmi.aligned.score respell` is stale until `run --fill` brings it to the store)."""
     reach = json.loads((run / "holdout_reach/report.json").read_text())
     assert reach["holdout_sha256"] == sha, f"{run}: a read of another hold-out"
     path = run / "holdout_bucket/scores/writer.json"
@@ -431,6 +435,8 @@ def read_run(run: Path, sha: str) -> tuple[dict, dict | None]:
     bucket = json.loads(path.read_text())
     assert bucket["holdout_sha256"] == sha, f"{run}: a read of another hold-out"
     assert (reach["step"], reach["trained_holdout"]) == (bucket["step"], bucket["trained_holdout"]), f"{run}: reads of two checkpoints"
+    assert cands_sha is None or bucket.get("cands_sha256") == cands_sha, \
+        f"{run}: a bucket read of other spellings of the candidates: `score run --fill` it"
     return reach, bucket
 
 
@@ -439,13 +445,16 @@ def rivals_of(table: pl.DataFrame) -> pl.DataFrame:
     return table.group_by(pl.col("qid").cast(pl.Int64)).agg(rivals=(~pl.col("is_true")).sum())
 
 
-def read_rows(runs: list[Path], holdout: Path, pack, table: pl.DataFrame | None = None) -> pl.DataFrame:
+def read_rows(runs: list[Path], holdout: Path, pack, table: pl.DataFrame | None = None,
+              cands_sha: str | None = None) -> pl.DataFrame:
     """Per run and query: the reach read (reach_rr: RR@25 over the written order; reach_at<K>: the truth among the
     first K written; written at all) and, for a run with one, the bucket read (bucket_rr, bucket_top1,
     bucket_np_rr; null for a reach-only run), with the query's pool and flags. `clean`: the bucket (`table`, by
     default the hold-out candidates' `casmi.aligned.score.CANDS["holdout"]`, of the same hold-out) holds a rival and
     no row of the truth's formula and skeleton (`db_skel` 0): one population for every run, the headline with pools
-    z_np and z_other. The first run must have trained under `holdout`; runs pair by qid."""
+    z_np and z_other. The first run must have trained under `holdout`; runs pair by qid. A bucket read must be of the
+    store's spellings now (`cands_sha`: by default `CANDS["holdout"]`'s with its table, none with a given table).
+    `unscored`: the query's rivals the writer cannot spell, the coverage term beside its ranks."""
     sha = digest(holdout)
     q = queries(pack, holdout)
     if table is None:
@@ -454,10 +463,11 @@ def read_rows(runs: list[Path], holdout: Path, pack, table: pl.DataFrame | None 
         built = json.loads((CANDS["holdout"] / "build.json").read_text())["lists_sha256"]
         assert built == sha, "the hold-out candidates were built from another hold-out"
         table = pl.read_parquet(CANDS["holdout"] / "table.parquet", columns=["qid", "is_true"])
+        cands_sha = digest(CANDS["holdout"] / "cands.parquet")
     q = q.join(rivals_of(table), on="qid", how="left").with_columns(pl.col("rivals").fill_null(0))
     per = []
     for i, run in enumerate(runs):
-        report, bucket_report = read_run(run, sha)
+        report, bucket_report = read_run(run, sha, cands_sha)
         assert i or report["trained_holdout"] == sha, f"{run}: the first run did not train under {holdout.name}"
         print(f"{run}: step {report['step']}, trained under {report['trained_holdout'] or 'no hold-out'}"
               f"{'' if bucket_report else ', reach only'}")
@@ -512,7 +522,10 @@ def read(runs: list[Path], holdout: Path, out: Path | None, pack_path: Path) -> 
     rows = read_rows(runs, holdout, WriterPack(pack_path))
     if out:
         rows.write_parquet(out)
-    agg = [pl.len().alias("n")] + [pl.col(m).cast(pl.Float64).mean().round(3).alias(m) for m in MEASURES]
+    # coverage beside the ranks: the rivals the writer cannot spell, level with the truth in bucket_rr (`bucket_ranks`)
+    agg = [pl.len().alias("n")] + [pl.col(m).cast(pl.Float64).mean().round(3).alias(m) for m in MEASURES] + [
+        pl.col("unscored").sum().alias("unscored_rivals"), (pl.col("unscored") > 0).sum().alias("unscored_queries"),
+        (pl.col("unscored").sum() / pl.col("rivals").sum()).alias("unspellable_rate")]
     band = pl.col("nn_train").cut([0.5, 0.6, 0.7, 0.8, SERIES_NN], left_closed=True).alias("nn_train_band")
     store_skel = (pl.col("db_skel") > 0).alias("skel_in_store")
     strata = {"pool x clean (headline: z_np, z_other clean)": ["pool", "clean"], "pool x rival": ["pool", "has_rival"],

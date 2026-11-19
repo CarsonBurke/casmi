@@ -702,13 +702,13 @@ def test_slice_read_ranks_truths_among_their_rows_and_scores_missing_reads_zero(
 
     q = np.array([0, 0, 0, 1, 1, 2, 2])
     is_true = np.array([True, False, False, False, True, True, False])
-    score = np.array([1.0, 2.0, np.nan, 0.0, 0.0, np.nan, 1.0])  # under a rival and an unscored one; tied; truth unscored
+    score = np.array([1.0, 2.0, np.nan, 0.0, 0.0, np.nan, 1.0])  # under a rival, level with an unscored one; tied; truth unscored
     e180 = np.array([True, False, False])
     out = slice_read(score, q, is_true, e180)
     per_query = slice_ranks(score, q, is_true, 3)  # what a paired comparison of two reads takes
-    assert per_query["rr"].tolist() == pytest.approx([1 / 3, 0.75, 0.0]) and split_ranks(per_query, e180) == out
-    assert out["rr"]["e180"] == pytest.approx(1 / 3) and out["rr"]["other"] == 0.5 * (0.75 + 0.0)
-    assert out["rr"]["sel"] == pytest.approx(0.5 * (1 / 3 + 0.375)) and out["top1"]["other"] == 0.25
+    assert per_query["rr"].tolist() == pytest.approx([(1 / 2 + 1 / 3) / 2, 0.75, 0.0]) and split_ranks(per_query, e180) == out
+    assert out["rr"]["e180"] == pytest.approx(5 / 12) and out["rr"]["other"] == 0.5 * (0.75 + 0.0)
+    assert out["rr"]["sel"] == pytest.approx(0.5 * (5 / 12 + 0.375)) and out["top1"]["other"] == 0.25
 
 
 def test_key_ids_are_the_keys_letters_in_base_26():

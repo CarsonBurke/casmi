@@ -99,19 +99,22 @@ def top_peaks(mz: np.ndarray, inten: np.ndarray, off: np.ndarray, rows: np.ndarr
 def _spell(task: tuple[int, str, int]) -> tuple[int, list[np.ndarray], bool, dict]:
     """A structure's (id, SMILES, random spellings to draw) distinct spellings as token ids (BOS..EOS), those inside
     the vocabulary and MAX_LEN: the canonical one (`casmi.denovo.corpus`'s) first, then the random ones; and whether
-    the canonical one is among them. Under `_init_spell`'s `drawing`, of the structure's `casmi.chem.canonical_drawing`."""
+    the canonical one is among them. Under `_init_spell`'s `drawing`, of the structure's `casmi.chem.canonical_drawing`,
+    or as given where that drawing has no spelling in the vocabulary (it moved a charge onto an atom the vocabulary
+    has no charged token of, e.g. [n-], [s+]): the same compound, the one drawing the writer can spell."""
     from rdkit import Chem
 
     from casmi.chem import canonical_drawing
     from casmi.denovo.tokens import random_smiles, stereo_free
 
     mol_id, smiles, draws = task
-    mol = Chem.MolFromSmiles(smiles) if smiles else None  # RDKit reads an empty SMILES as a molecule of no atoms
-    if mol is not None and _DRAWING:
-        mol = canonical_drawing(mol)
+    given = Chem.MolFromSmiles(smiles) if smiles else None  # RDKit reads an empty SMILES as a molecule of no atoms
+    drawings = [canonical_drawing(given), given] if given is not None and _DRAWING else [given]
     out: dict[bytes, np.ndarray] = {}
     canonical = False
-    if mol is not None:
+    for mol in drawings:
+        if mol is None or out:
+            continue
         rng = np.random.default_rng([mol_id, 0xA119])
         for i in range(draws + 1):
             ids = _VOCAB.encode(Chem.MolToSmiles(stereo_free(mol)) if i == 0 else random_smiles(mol, rng))

@@ -24,6 +24,7 @@ from casmi.aligned.holdout import (
 from casmi.aligned.pack import ROLE_TRAIN, WriterPack, write_index
 from casmi.aligned.wdata import Batches, Bucket, ListBucket, Lists, Shape, Templates, train_role_only
 from casmi.aligned.wtrain import Recipe, same_holdout, starting_states
+from casmi.denovo.tokens import Vocab
 
 # Prior rows of `list_pack`: 0 CO, 1 CCCO, 2 CC(C)O, 3 c1ccccc1O, 4 OCCCCCCCCO, 5 COC, 6 CCO, 7 OCC, 8 NCC=O, 9 CN,
 # keyed F..L, then row 7 under molecule 0's metric key (A), then M, N.
@@ -282,12 +283,88 @@ def test_hold_out_finds_twins_training_neighbours_variants_and_near_rows():
     assert table.columns == list(SCHEMA)
 
 
-def test_bucket_ranks_count_an_unscored_rival_level_with_the_truth_and_an_unscored_truth_as_missed():
+def test_bucket_ranks_count_an_unspellable_rival_level_with_the_truth_and_an_unspellable_truth_as_missed():
     table = pl.DataFrame({"qid": [1, 1, 1, 2, 2], "is_true": [True, False, False, True, False], "member": [False] * 5})
     scores = pl.DataFrame({"score": [-2.0, None, -3.0, None, -1.0]})
     r = bucket_ranks(table, scores).sort("qid")
     assert r["better"].to_list() == [0, 0] and r["tied"].to_list() == [1, 0] and r["unscored"].to_list() == [1, 0]
     assert r["bucket_rr"].to_list() == pytest.approx([(1 + 1 / 2) / 2, 0.0])
+
+
+# a phosphite the canonical drawing turns into its H-phosphonate tautomer, [PH](=O): a token the vocabulary lacks
+PHOSPHITE = "CCOP(O)OC"
+P_VOCAB = Vocab.build({"C", "O", "P", "(", ")", "="})
+
+
+def test_a_structure_whose_drawing_the_vocabulary_cannot_spell_is_spelled_as_given():
+    from rdkit import Chem
+
+    from casmi.aligned.pack import _init_spell, _spell
+    from casmi.chem import canonical_drawing
+
+    assert "[PH]" in Chem.MolToSmiles(canonical_drawing(Chem.MolFromSmiles(PHOSPHITE)))
+    _init_spell(P_VOCAB.tokens, drawing=True)
+    _, ids, canonical, _ = _spell((0, PHOSPHITE, 0))
+    assert canonical and [P_VOCAB.decode(x) for x in ids] == [Chem.MolToSmiles(Chem.MolFromSmiles(PHOSPHITE))]
+    _, ids, _, _ = _spell((1, "CC(=O)C", 0))  # a drawing the vocabulary spells is the one spelled
+    assert [P_VOCAB.decode(x) for x in ids] == ["CC(C)=O"]
+
+
+def test_respell_spells_only_the_unspelled_candidates_and_leaves_the_rest_byte_for_byte(tmp_path):
+    from casmi.aligned.score import respell, write_candidates
+
+    smiles = {"A": "CCO", "B": PHOSPHITE, "C": "OCCCO", "D": "OCCOP(O)OC"}
+    whole, old = tmp_path / "whole", tmp_path / "old"
+    rows = pl.DataFrame({"ik14": list(smiles), "smiles": list(smiles.values())})
+    built = write_candidates(whole, rows, P_VOCAB.tokens, 2, 1, drawing=True) | {"lists": "x"}
+    (whole / "build.json").write_text(json.dumps(built))
+    c = pl.read_parquet(whole / "cands.parquet")
+    tok, off, sp = (np.load(whole / f"{n}.npy") for n in ("sp_tok", "sp_off", "c_sp"))
+    assert (c["spellings"].to_numpy() > 0).all() and c["spellings"][1] > 1  # random spellings: several to splice
+    # the store as a build before the fallback wrote it: B and D (the last) without spellings
+    drop = np.isin(np.repeat(np.arange(c.height), np.diff(sp)), [1, 3])
+    keep = np.repeat(~drop, np.diff(off))
+    old.mkdir()
+    np.save(old / "sp_tok.npy", tok[keep])
+    np.save(old / "sp_off.npy", np.r_[0, np.cumsum(np.diff(off)[~drop])].astype(np.int64))
+    counts = np.where(np.isin(np.arange(c.height), [1, 3]), 0, np.diff(sp))
+    np.save(old / "c_sp.npy", np.r_[0, np.cumsum(counts)].astype(np.int64))
+    c.with_columns(spellings=pl.Series(counts.astype(np.int32)), canonical=pl.Series([True, False, True, False])).write_parquet(
+        old / "cands.parquet")
+    (old / "vocab.json").write_text((whole / "vocab.json").read_text())
+    (old / "build.json").write_text(json.dumps(built | {"spelled": 2, "spellings": int(counts.sum()), "canonical": 2}))
+    report = respell(old, {"B": PHOSPHITE, "D": smiles["D"]})
+    assert report["unspelled"] == 2 and report["respelled"] == 2 and report["still_unspelled"] == []
+    for n in ("sp_tok", "sp_off", "c_sp"):
+        np.testing.assert_array_equal(np.load(old / f"{n}.npy"), np.load(whole / f"{n}.npy"))
+    assert pl.read_parquet(old / "cands.parquet").equals(c)
+    after = json.loads((old / "build.json").read_text())
+    assert {k: after[k] for k in ("spelled", "spellings", "canonical")} == {k: built[k] for k in ("spelled", "spellings", "canonical")}
+    assert after["respells"][0]["respelled"] == 2 and sorted(f.name for f in old.iterdir()) == sorted(f.name for f in whole.iterdir())
+    from casmi.aligned.score import Candidates
+
+    assert Candidates(old).sp[-1] == built["spellings"]
+    (old / "build.json").write_text(json.dumps(built | {"spellings": 1}))  # files of one build, build.json of another
+    with pytest.raises(AssertionError, match="two builds"):
+        Candidates(old)
+
+
+def test_a_fill_writes_only_the_null_rows_and_counts_them(tmp_path):
+    from casmi.aligned.score import fill
+
+    for name in ("writer_canon", "writer_prior"):
+        pl.DataFrame({"qid": [1, 1, 2], "ik14": list("abc"), "score": [-1.0, None, None]}).write_parquet(tmp_path / f"{name}.parquet")
+    (tmp_path / "writer.json").write_text(json.dumps({"step": 9, "scored_rows": {"writer_canon": 1, "writer_prior": 1}}))
+    fill(tmp_path, np.array([1]), {"writer_canon": np.array([-5.0]), "writer_prior": np.array([-7.0])}, {"rows": 1}, "respelled")
+    assert pl.read_parquet(tmp_path / "writer_canon.parquet")["score"].to_list() == [-1.0, -5.0, None]
+    report = json.loads((tmp_path / "writer.json").read_text())
+    assert report["scored_rows"] == {"writer_canon": 2, "writer_prior": 2} and report["fills"][0]["rows"] == 1
+    assert report["cands_sha256"] == "respelled"
+    with pytest.raises(AssertionError, match="scored rows"):
+        fill(tmp_path, np.array([1]), {"writer_canon": np.array([-5.0])}, {"rows": 1}, "respelled")
+    fill(tmp_path, np.zeros(0, np.int64), {"writer_canon": np.zeros(0)}, {"rows": 0}, "again")  # nothing to fill: a stamp
+    report = json.loads((tmp_path / "writer.json").read_text())
+    assert report["cands_sha256"] == "again" and report["scored_rows"]["writer_canon"] == 2 and len(report["fills"]) == 2
 
 
 def test_the_truth_joins_its_formula_bucket_where_the_store_lacks_it():
@@ -349,7 +426,8 @@ def fake_run(root, name: str, step: int, trained: str | None, sha: str, ranks: d
     if scores is None:  # a reach-only run
         return
     (run / "holdout_bucket/scores").mkdir(parents=True)
-    (run / "holdout_bucket/scores/writer.json").write_text(json.dumps({"step": step, "trained_holdout": trained, "holdout_sha256": sha}))
+    (run / "holdout_bucket/scores/writer.json").write_text(json.dumps({"step": step, "trained_holdout": trained, "holdout_sha256": sha,
+                                                                      "cands_sha256": "spelled"}))
     TABLE.write_parquet(run / "holdout_bucket/table.parquet")
     pl.DataFrame({"score": scores}).write_parquet(run / "holdout_bucket/scores/writer_canon.parquet")
 
@@ -384,6 +462,9 @@ def test_the_read_pairs_runs_by_query_and_refuses_reads_of_another_checkpoint_or
     report.write_text(json.dumps({"step": 100, "trained_holdout": sha, "holdout_sha256": "0" * 64}))
     with pytest.raises(AssertionError, match="another hold-out"):
         read_rows([tmp_path / "c"], holdout, pack, TABLE)
+    assert read_rows([tmp_path / "a"], holdout, pack, TABLE, "spelled").height == 2
+    with pytest.raises(AssertionError, match="--fill"):  # a read before a respell of the candidates
+        read_rows([tmp_path / "a"], holdout, pack, TABLE, "respelled")
 
 
 def test_a_run_starts_only_from_states_of_its_own_hold_out(tmp_path):
@@ -431,7 +512,8 @@ def test_a_sharded_read_merges_into_the_unsharded_files_once_every_shard_is_writ
     from casmi.aligned.score import merge_shards
 
     table = pl.DataFrame({"qid": [1, 1, 2, 3, 3], "ik14": list("abcde")}).with_row_index("row")
-    head = {"run": "r", "step": 9, "lists": "holdout", "trained_holdout": "x", "holdout_sha256": "x", "queries_unscored": 0}
+    head = {"run": "r", "step": 9, "lists": "holdout", "trained_holdout": "x", "holdout_sha256": "x", "cands_sha256": "c",
+            "queries_unscored": 0}
     for k, qids in enumerate(([1, 3], [2])):
         part = table.filter(pl.col("qid").is_in(qids))
         for name in ("writer_canon", "writer_prior"):

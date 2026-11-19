@@ -9,6 +9,8 @@
     python -m casmi.aligned.score run --run runs/aligned/NAME --lists bucket   # GPU (through mlq): RUN/bucket/scores
     python -m casmi.aligned.score cands --lists holdout [--holdout FILE]       # CPU, once: a hold-out's whole buckets
     python -m casmi.aligned.score run --run runs/aligned/NAME --lists holdout --out RUN/holdout_bucket   # GPU
+    python -m casmi.aligned.score respell --lists holdout     # CPU, seconds: spell a store's unspelled candidates again
+    python -m casmi.aligned.score run ... --lists holdout --out RUN/holdout_bucket --fill   # GPU: their rows only
 
 Three lists. `s1`: the development queries' lists omni's `val/sel` reads (`data/e2s/ksel/lists.parquet`), their rows
 of the truth's formula (the truth and the `slice` decoys; `window` rows are other formulas and `generated` rows have
@@ -42,6 +44,11 @@ spellings of prior structures, so:
 
 each to DIR/scores/<name>.parquet (qid, ik14, score; null where unscored), the layout `casmi.omni.evaluate report`
 reads beside `fwd_readout`, the forward score W1's stage 2 holds.
+
+A candidate with no spelling in the vocabulary (52 tokens: no charged atom but the few it holds, MAX_LEN 162) is
+one the writer cannot write: its rows stay null, and a reading of them takes q = 0 (`casmi.aligned.holdout`), not
+a tie. `respell` spells such candidates again under `_spell`'s rules now; `run --fill` scores only the rows a
+finished read left null whose candidate has a spelling now, into that read's files.
 
 The read: a query's memory is encoded once and every spelling of its candidates decoded against it (`Scorer`), with
 spectra and with the formula token alone, one CUDA graph per length bucket.
@@ -178,6 +185,10 @@ class Candidates:
         self.off, self.sp = np.load(path / "sp_off.npy"), np.load(path / "c_sp.npy")
         self.vocab = tuple(json.loads((path / "vocab.json").read_text())["tokens"])
         self.formula = np.load(path / "c_formula.npy") if (path / "c_formula.npy").exists() else None
+        if (path / "build.json").exists():  # a store's files are of one build (or one `respell` of it)
+            built = json.loads((path / "build.json").read_text())
+            assert (len(self.ik14), int(self.sp[-1]), int(self.off[-1])) == (built["candidates"], built["spellings"], len(self.tok)) \
+                and len(self.off) == built["spellings"] + 1, f"{path}: files of two builds (a `respell` cut short?)"
 
     def rows(self, ik14: pl.Series) -> np.ndarray:
         """Each key's candidate row."""
@@ -290,6 +301,47 @@ def write_candidates(out: Path, rows: pl.DataFrame, tokens: tuple[str, ...], ran
             "workers": workers, "pool": pool_usage.report()}
 
 
+def respell(out: Path, smiles: dict[str, str]) -> dict:
+    """Spell again, in place, the candidates of store `out` without a spelling, from `smiles` (ik14 -> SMILES), under
+    `_spell`'s rules now and the store's own (`build.json`: random spellings, drawing); a store spelled before
+    `_spell` fell back to the drawing as given. Every other candidate's spellings stay as they were, byte for byte;
+    each file is written beside its old one and renamed over it, `build.json` last. Returns the counts."""
+    built = json.loads((out / "build.json").read_text())
+    c = pl.read_parquet(out / "cands.parquet")
+    tok, off, sp = np.load(out / "sp_tok.npy"), np.load(out / "sp_off.npy"), np.load(out / "c_sp.npy")
+    todo = np.flatnonzero(c["spellings"].to_numpy() == 0)
+    _init_spell(tuple(json.loads((out / "vocab.json").read_text())["tokens"]), built["drawing"])
+    got = [_spell((int(i), smiles[c["ik14"][int(i)]], built["random"]))[1:3] for i in todo]
+    at = np.repeat(todo, [len(ids) for ids, _ in got])  # spelling insertions: before candidate i's (none) spellings
+    flat = [x for ids, _ in got for x in ids]
+    if flat:
+        tok = np.insert(tok, np.repeat(off[sp[at]], [len(x) for x in flat]), np.concatenate(flat))
+        off = np.concatenate([[0], np.cumsum(np.insert(np.diff(off), sp[at], [len(x) for x in flat]))]).astype(np.int64)
+        counts = c["spellings"].to_numpy().astype(np.int64)
+        np.add.at(counts, at, 1)
+        sp = np.concatenate([[0], np.cumsum(counts)]).astype(np.int64)
+    canonical = c["canonical"].to_numpy().copy()
+    canonical[todo] = [ok for _, ok in got]
+    report = {"unspelled": len(todo), "respelled": int(sum(bool(ids) for ids, _ in got)), "spellings_added": len(flat),
+              "still_unspelled": [c["ik14"][int(i)] for i, (ids, _) in zip(todo, got, strict=True) if not ids]}
+    if not flat:
+        return report
+    built["spelled"] += report["respelled"]
+    built["spellings"] += len(flat)
+    built["canonical"] = int(canonical.sum())
+    built["respells"] = [*built.get("respells", []), {k: v for k, v in report.items() if k != "still_unspelled"}]
+    # every file written beside its old one, then all renamed: `Candidates` refuses a store whose files and
+    # build.json disagree, so an interrupted rename is seen, not read
+    for name, x in (("sp_tok", tok), ("sp_off", off), ("c_sp", sp)):
+        np.save(out / f"{name}.new.npy", x)
+    c.with_columns(spellings=pl.Series(np.diff(sp).astype(np.int32)), canonical=pl.Series(canonical)).write_parquet(
+        out / "cands.new.parquet")
+    (out / "build.new.json").write_text(json.dumps(built, indent=1) + "\n")
+    for name in ("sp_tok.npy", "sp_off.npy", "c_sp.npy", "cands.parquet", "build.json"):
+        (out / name.replace(".", ".new.", 1)).rename(out / name)
+    return report
+
+
 def holdout_table(holdout: Path, pack: WriterPack, store, workers: int) -> pl.DataFrame:
     """`bucket_table` of a hold-out's read queries (qid, key, smiles, formula), without a shortlist."""
     from casmi.aligned.holdout import queries
@@ -344,6 +396,21 @@ def cands(lists: str, workers: int, holdout: Path | None = None, pack: Path = PA
                   "queries": rows["qid"].n_unique(), **written, "seconds": time.monotonic() - start, "main": usage.process()}
     report["scope"] = scope.report()
     (out / "build.json").write_text(json.dumps(report, indent=1) + "\n")
+    print(json.dumps(report, indent=1))
+
+
+def respell_lists(lists: str) -> None:
+    """`respell` a whole-bucket list's store (`bucket`, `holdout`): a rival's SMILES are the database's, at its
+    table `row`; a truth the database lacks has none to read here (`cands` spells it from the corpus)."""
+    from casmi.e2s.isomers import IsomerStore
+
+    assert lists in ("bucket", "holdout"), "a whole-bucket list's table holds each rival's database row"
+    start, out = time.monotonic(), CANDS[lists]
+    c = pl.read_parquet(out / "cands.parquet", columns=["ik14", "spellings"]).filter(pl.col("spellings") == 0)
+    t = pl.read_parquet(out / "table.parquet", columns=["ik14", "row"]).join(c, on="ik14", how="semi").unique("ik14", keep="first")
+    assert t.height == c.height and (t["row"] >= 0).all(), "an unspelled candidate the database does not hold"
+    report = respell(out, dict(zip(t["ik14"], IsomerStore.open(unmasked=True).smiles(t["row"].to_numpy()), strict=True)))
+    report |= {"lists": lists, "seconds": time.monotonic() - start, "main": usage.process()}
     print(json.dumps(report, indent=1))
 
 
@@ -636,16 +703,21 @@ S1_KEYS = {"own": "writer_canon", "pmi": "writer_pmi", "prior": "writer_prior"}
 S1_ROWS = ("Development lists (data/e2s/ksel, the queries omni's val/ reads), each truth against the database structures "
            "of its formula (kread's `slice` rivals: identical rows and metric to omni's tag of this name). {what} of "
            "{score}. sel = mean of the Enveda-180 queries' and the others' means. A rival the writer cannot spell (37 rows) "
-           "ranks above the truth; a query without a read scores 0.")
+           "is level with the truth (its rank in expectation under a random place; from 2026-11-18, above the truth "
+           "before); a query without a read scores 0.")
 
 
 def slice_ranks(score: np.ndarray, q: np.ndarray, is_true: np.ndarray, queries: int) -> dict[str, np.ndarray]:
-    """Per query, RR@25 and P(rank 1) of its truth among its other rows (`casmi.e2s.kread.ranks`). An unscored row
-    (no spelling: 37 of the S1 rivals) is ranked above the truth and a query whose truth is unscored scores 0, so
-    what the writer cannot read never flatters it."""
+    """Per query, RR@25 and P(rank 1) of its truth among its other rows (`casmi.e2s.kread.ranks`). An unscored rival
+    (no spelling: 37 of the S1 rivals) is level with the truth, its expected rank under a random place: the one
+    convention every read of a scorer that cannot read some rows shares (`casmi.aligned.holdout.bucket_ranks`), so
+    neither the writer nor a scorer that reads them is flattered; what it cannot read is a coverage term of its own.
+    A query whose truth is unscored scores 0."""
     from casmi.e2s.kread import ranks, rr_top1
 
-    score = np.where(np.isnan(score) & ~is_true, np.inf, score)
+    truth = np.full(queries, np.nan)
+    truth[q[is_true]] = score[is_true]
+    score = np.where(np.isnan(score) & ~is_true, truth[q], score)
     better, tied, ok = ranks(score, q, is_true, ~is_true, queries)
     rr, top1 = rr_top1(better, tied)
     return {"rr": np.where(ok, rr, 0.0), "top1": np.where(ok, top1, 0.0)}
@@ -702,6 +774,8 @@ class S1Read:
         self.e180 = np.array([h[2] for h in heads])
         self.qid = qid[bounds[:-1]]
         self.cand, self.spectra = self.store.rows(t["ik14"]), [h[1] for h in heads]
+        # the coverage term beside the ranks: rivals without a spelling, level with the truth (`slice_ranks`)
+        self.unscored = int(((np.diff(self.store.sp)[self.cand] == 0) & ~self.is_true).sum())
         self.formula = np.asarray(pack.m_formula)[[h[0] for h in heads]]  # every row is of its truth's formula
         self.plan = plan(pack, config, self.store, self.cand, bounds, self.spectra, self.formula[self.q], random=False)
         self.plan.batches = list(self.plan.batches)
@@ -760,11 +834,12 @@ def dev(args: argparse.Namespace) -> None:
     model, state, device = _cuda(args.run)
     pack = WriterPack(args.pack)
     with torch.inference_mode():
-        read = S1Read(ListReader(model, device), pack, model.config, BoardRead(model, device) if model.config.board else None)()
+        s1 = S1Read(ListReader(model, device), pack, model.config, BoardRead(model, device) if model.config.board else None)
+        read = s1()
     writer = SummaryWriter(args.run / "tb")
     log_s1(writer, read, state["step"], model.config.board)
     writer.close()
-    print(json.dumps({"run": str(args.run), "step": state["step"], "s1": {"slice": read}}, indent=1))
+    print(json.dumps({"run": str(args.run), "step": state["step"], "s1": {"slice": read, "unscored_rivals": s1.unscored}}, indent=1))
 
 
 def _cuda(run: Path) -> tuple[Writer, dict, torch.device]:
@@ -815,7 +890,7 @@ def merge_shards(scores: Path, names: tuple[str, ...], shards: int) -> bool:
     if not all(f.exists() for f in records):
         return False
     rec = [json.loads(f.read_text()) for f in records]
-    same = ("run", "step", "lists", "trained_holdout", "holdout_sha256")
+    same = ("run", "step", "lists", "trained_holdout", "holdout_sha256", "cands_sha256")
     assert all({k: r[k] for k in same} == {k: rec[0][k] for k in same} for r in rec), "shards of two reads"
     for name in names:
         parts = [scores / f"{name}.shard{k}of{shards}.parquet" for k in range(shards)]
@@ -835,6 +910,26 @@ def merge_shards(scores: Path, names: tuple[str, ...], shards: int) -> bool:
     return True
 
 
+def fill(scores: Path, rows: np.ndarray, new: dict[str, np.ndarray], record: dict, cands_sha: str) -> None:
+    """Write a fill's scores (`new`, one per score file, at table rows `rows`) into a finished read's files, each
+    beside its old one and renamed over it, append `record` to `writer.json`'s `fills` and stamp the read as of the
+    candidates' spellings `cands_sha` (a fill of no rows only records and stamps)."""
+    for name, x in new.items() if len(rows) else ():
+        old = pl.read_parquet(scores / f"{name}.parquet")
+        score = old["score"].to_numpy(allow_copy=True).astype(np.float64, copy=True)  # null reads as NaN
+        assert np.isnan(score[rows]).all(), "a fill over scored rows"
+        score[rows] = x
+        old.with_columns(score=pl.Series(score).fill_nan(None).cast(old["score"].dtype)).write_parquet(scores / f"{name}.new.parquet")
+        (scores / f"{name}.new.parquet").rename(scores / f"{name}.parquet")
+    total = json.loads((scores / "writer.json").read_text())
+    record |= {"scored_rows": {k: int(np.isfinite(x).sum()) for k, x in new.items()}}
+    for k, n in record["scored_rows"].items():
+        total["scored_rows"][k] += n
+    total["fills"] = [*total.get("fills", []), record]
+    total["cands_sha256"] = cands_sha
+    (scores / "writer.json").write_text(json.dumps(total, indent=1) + "\n")
+
+
 def run(args: argparse.Namespace) -> None:
     from casmi.e2s.evaluate import SPLIT_QUERIES
     from casmi.omni.evaluate import report as w1_report
@@ -851,11 +946,23 @@ def run(args: argparse.Namespace) -> None:
         (out / "table.parquet").symlink_to(table.resolve())
     model, state, device = _cuda(args.run)
     pack, store = WriterPack(args.pack), Candidates(CANDS[lists])
+    cands_sha = _digest(CANDS[lists] / "cands.parquet")  # the spellings this read is of (`respell` changes them)
     assert pack.vocab.tokens == tuple(state["vocab"]), "the run and the pack disagree on the vocabulary"
     t = pl.read_parquet(table, columns=["qid", "ik14"]).with_row_index("row")
     shard, shards = args.shard
     assert 0 <= shard < shards and (shards == 1 or lists in ("bucket", "holdout")), "a whole-bucket read is sharded"
-    if shards > 1:  # every shards-th query from the shard-th: a job inside the queue's limit; the last one merges
+    assert not (args.fill and shards > 1), "a fill reads the rows a finished read left unscored, at once"
+    if args.fill:  # the rows a finished read left null whose candidate a later `respell` gave a spelling
+        done = json.loads((out / "scores" / "writer.json").read_text())
+        assert done["step"] == state["step"] and done["run"] == str(args.run.resolve()), "a fill of another checkpoint's read"
+        null = pl.read_parquet(out / "scores" / "writer_canon.parquet", columns=["score"])["score"].is_null()
+        t = t.filter(null & pl.Series(np.diff(store.sp)[store.rows(t["ik14"])] > 0))
+        if t.is_empty():
+            fill(out / "scores", np.zeros(0, np.int64), {k: np.zeros(0) for k in ("writer_canon", "writer_prior", "writer_pmi")},
+                 {"rows": 0, "queries": 0, "gpu_s": 0.0, "seconds": time.monotonic() - start}, cands_sha)
+            print("nothing to fill")
+            return
+    elif shards > 1:  # every shards-th query from the shard-th: a job inside the queue's limit; the last one merges
         t = t.filter((pl.col("qid").rank("dense") - 1) % shards == shard)
     cand = store.rows(t["ik14"])
     qid = t["qid"].to_numpy()
@@ -887,12 +994,16 @@ def run(args: argparse.Namespace) -> None:
                                   random=RANDOM[lists] > 0),
                              log=lambda m: print(f"{m}, {time.monotonic() - start:.0f}s", flush=True))
     scores = {k: scores[k] for k in kept}
+    if args.fill:
+        fill(out / "scores", t["row"].to_numpy(), scores, {"rows": len(t), "queries": len(queries), "gpu_s": reader.gpu_s,
+                                                          "seconds": time.monotonic() - start, "scope": scope.report()}, cands_sha)
+        return
     part = f".shard{shard}of{shards}" if shards > 1 else ""
     for name, x in scores.items():
         t.with_columns(score=pl.Series(x).fill_nan(None)).drop([] if part else ["row"]).write_parquet(
             out / "scores" / f"{name}{part}.parquet")
     record = {"run": str(args.run.resolve()), "step": state["step"], "lists": lists, "rows": len(t), "queries": len(queries),
-              "shard": [shard, shards],
+              "shard": [shard, shards], "cands_sha256": cands_sha,
               "trained_holdout": state.get("holdout"), "holdout_sha256": built["lists_sha256"] if lists == "holdout" else None,
               "queries_unscored": sum(q is None or len(q[1]) == 0 for q in queries), "batches": reader.batches,
               "scored_rows": {k: int(np.isfinite(x).sum()) for k, x in scores.items()}, "gpu_s": reader.gpu_s,
@@ -912,7 +1023,7 @@ def run(args: argparse.Namespace) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("cands", "dev", "run"))
+    ap.add_argument("stage", choices=("cands", "respell", "dev", "run"))
     ap.add_argument("--lists", choices=tuple(CANDS), default="w1", help="cands: which lists' candidates; run: w1 or bucket")
     ap.add_argument("--run", type=Path, help="run: the writer's run directory (its best.pt)")
     ap.add_argument("--out", type=Path, help="run: where scores/ go (default RUN/<lists>)")
@@ -922,6 +1033,8 @@ def main() -> None:
     ap.add_argument("--shard", type=lambda x: tuple(int(v) for v in x.split("/")), default=(0, 1),
                     help="run, whole buckets: K/N, this job's share of the queries (every N-th from the K-th); the "
                          "job that finds every shard written merges them")
+    ap.add_argument("--fill", action="store_true", help="run: score only the rows a finished read of this checkpoint "
+                    "left null whose candidate now has a spelling (after `respell`), into its files")
     args = ap.parse_args()
     if args.lists == "holdout" and args.holdout is None:
         from casmi.aligned.holdout import NOVEL_Z
@@ -929,6 +1042,8 @@ def main() -> None:
         args.holdout = NOVEL_Z
     if args.stage == "cands":
         cands(args.lists, min(args.workers, 8), args.holdout, args.pack)
+    elif args.stage == "respell":
+        respell_lists(args.lists)
     else:
         {"dev": dev, "run": run}[args.stage](args)
 
