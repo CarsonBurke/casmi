@@ -153,6 +153,13 @@ cell (amendment, 11-18).
   - Letting database or edit data define the generative mechanism.
   - Hardcoding database-blindness instead of a learned instrument.
   - Treating cost thresholds as targets: every gap to the analytic minimum is waste.
+- Basin check (2026-11-19, user warning repeated): every result this week tunes parts of one frame (F + beta pmi
+  + t over a DB window plus writer proposals). Offline fixed-pool scores (K1 .767, host-lab F .91) sit far above the
+  LB (.484), and no budget yet says where hidden reciprocal rank is lost. Until basin's loss budget lands, GPU goes
+  only to measurements every design needs (F np-ex read, w0 novel reach); in-frame tuning (guided sampling arms,
+  F architecture sweeps, fusion weights) is held. Out-of-frame candidates on file: transductive inference across
+  related hidden queries (Astra D2), local graph questions + constraint search (Astra D1), per-query latent
+  acquisition and a learned piece scorer (Gemini). Each is judged by the term of the loss budget it removes.
 - Open questions that would change the design:
   - Does F alone reproduce the writer's +13 nats on host chemistry? If not, q may need to be a score as well as a
     proposal.
