@@ -52,5 +52,11 @@ never listed .32, ranks 26-500 .07, in the top 25 but not first .12, formula .01
 5. make-fast: precompile done; shape_padding off; autotuned NorMuon default (21408 passed). Next: fused pair
    kernel (pair stream is ~half of Block kernel time, in Triton passes over fp32 z).
 
+Outside rethink 2026-11-19 (Astra 6.2, Gemini neon; `data/tmp/aligned_20261116/agents/rethink/SYNTHESIS.md`).
+Both challenge "never listed = no database": ~.12 may be DB-present but cut (low-popularity NPs, the 300-500 cut,
+normalisation, in-source adducts). Tests: A, a membership audit (basin); B, prior-floored writer decoding, truth side
+on CPU (basin); C, a one-cut piece-assembly ceiling oracle (agent assembly; funding line >= .03 gross MRR). Gemini's
+any-order inpainting model is deferred until A-C report.
+
 Machine 2026-11-19: NVIDIA userspace 620.70 vs loaded module 615.71 breaks NVML until a reboot. Workaround:
 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:False`.
