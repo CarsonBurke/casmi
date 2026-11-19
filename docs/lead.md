@@ -34,9 +34,14 @@ Snapshot of the previous lead's notes: [history/lead-2026-11-12.md](history/lead
 | 58492694 | W1 shortlist reordered with writer c2, weight 2 (kernel casmi-w1-writer v1); offline np +.064, e180 +.023 over W1, so LB/offline transfer ~.22 | .498 |
 | 58526901 | tail probe: W1 top-formula ranks 26-500 by c2, excl. its 25 | .018 (pred ~.010, line .03) |
 
-## Next
-1. Read f0 at its full reads and E0 against writer c. Then f1 (pooling), and the discriminative arm only if f1
-   leaves near-rival losses.
-2. Read the novel-trunk A/B; queue and read w0 against it.
-3. As soon as F and q checkpoints exist: the harness end to end (milestone C) against .832 and W1.
-4. Write ABLATIONS entries for the swaps, lossless, one-model close and M1.
+## Next (2026-11-19)
+Hidden-like proxy is enveda-np-examples (np-ex); test.parquet is an e180 placeholder. Loss budget (basin DESIGN.md):
+never listed .32, ranks 26-500 .07, in the top 25 but not first .12, formula .01.
+1. 21412 (mlq paused by the user): is f0's np-ex .348 (c2 .669) the untrained lib row or acquisition shift?
+   fwd-v2 evidence says shift. Decides F's role on hidden spectra and the f0 restart (held 21297/21298; fix f711fe2).
+2. Line 2, the never-listed term: truth inserted into writer A's 512 written structures (clean z); c2/F as
+   verifier; kill if E[RR] < .5. A pass -> verifier-guided search from the writer's near-misses.
+3. Line 1, ranking on W1's pools: W1 + c2 (+ F) cross-fit np +.069 to +.082, but ~.22 transfer to the LB. Submit
+   only an arm that is >= +.05 offline over the weight-2 file.
+4. w0 graph writer: 200-query reach screen (21414-21416); full read only if the lower bound clears A's .112.
+5. Off-lease precompile (make-fast) for train and reach; optimiser trajectory test (21408).
