@@ -74,3 +74,9 @@ Results and status: ABLATIONS.md entries named `toy-*`.
 - T-A (2026-11-19): over full DB windows, spectra alone cap expected RR at .61-.79. The limit is near isomers without
   spectra. c2 loses .30 and F .54 to rivals a spectrum can separate, so both a separable-rival spectral term and a
   popularity-free prior are open; T-P tests the prior.
+- T-U (2026-11-19): never-listed .32 = (a) in DB but cut ~.015 (upper .05-.07) + (b) absent but edit-reachable
+  .13-.21 + (c) novel .09-.17. c2's served gain is 0 at hidden-like popularity. Assembly beyond one exchange is worth
+  .01-.02 even with the true pieces (ABLATIONS `assembly`), so it is not built.
+- Synthesis: the largest addressable block is holder-anchored writing. Its yield is holder recall from the spectrum ×
+  rank among the holder's edits, and that rank is limited by near-isomer confusability, so the prior (T-P) decides it.
+  T-U continues on holder retrieval.
