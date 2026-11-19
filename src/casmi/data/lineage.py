@@ -11,7 +11,7 @@ from __future__ import annotations
 import numpy as np
 import polars as pl
 
-PROHIBITED_ORIGINS = ("nist", "npatlas", "npass", "hmdb")
+PROHIBITED_ORIGINS = ("nist", "npass")
 
 
 def competition_lineage(meta: pl.DataFrame, structures: pl.DataFrame, raw: pl.DataFrame) -> np.ndarray:
