@@ -208,6 +208,8 @@ def match_peaks(peak_mz, item_mz, item_ok, base, order, tol_ppm, tol_abs, out_pe
         for q in range(P):
             p = by_mz[q]
             x = peak_mz[p]
+            if not np.isfinite(x):  # no item is within any tolerance of it (the old sort's searchsorted gave none)
+                continue
             tol = max(tol_ppm * 1e-6 * x, tol_abs)
             while a < U and sb[a] < x - tol - off - 1e-6:
                 a += 1
@@ -218,7 +220,7 @@ def match_peaks(peak_mz, item_mz, item_ok, base, order, tol_ppm, tol_abs, out_pe
             for r in range(a, b):
                 u = order[r]
                 m = item_mz[u, j]
-                if not item_ok[u, j] or m < x - tol or m > x + tol:
+                if not item_ok[u, j] or not (x - tol <= m <= x + tol):
                     continue
                 if n == cap:
                     cap *= 2

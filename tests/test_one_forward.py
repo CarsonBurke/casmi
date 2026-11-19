@@ -296,7 +296,7 @@ def _brute_edges(peak_mz, mz, ok):
     out = []
     for p, x in enumerate(peak_mz):
         tol = max(fdata.MATCH_PPM * 1e-6 * x, fdata.MATCH_ABS)
-        hits = sorted((mz.flat[i], i) for i in np.flatnonzero(ok) if x - tol <= mz.flat[i] <= x + tol)
+        hits = sorted((mz.flat[i], i) for i in np.flatnonzero(ok) if np.isfinite(x) and x - tol <= mz.flat[i] <= x + tol)
         out += [(p, i, np.float32(x - m)) for m, i in hits]
     return out
 
@@ -315,7 +315,7 @@ def test_match_peaks_is_every_item_in_tolerance_per_peak_in_mz_order():
             mz, ok = item_table(u_mass, rec.u_h, rec.u_o, charge, carrier_mass, carrier_h, fdata.MAX_WATER)
             on = rng.choice(mz[ok], 20)
             edge = on[:4] + np.maximum(fdata.MATCH_PPM * 1e-6 * on[:4], fdata.MATCH_ABS)
-            peaks = np.r_[on, edge, rng.uniform(30, mz[ok].max(), 40), on[:3]]
+            peaks = np.r_[on, edge, rng.uniform(30, mz[ok].max(), 40), on[:3], np.nan, np.inf]
             rng.shuffle(peaks)
             want = _brute_edges(peaks, mz, ok)
             out = np.zeros(4000, np.int64), np.zeros(4000, np.int64), np.zeros(4000, np.float32)
