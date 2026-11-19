@@ -108,6 +108,13 @@ Open design items, 2026-11-18. Sources: K1 follow-ups, and two independent propo
     examples against .04 on known NPs without spectra.
   - t must be a density ratio fitted on a hidden-answer-like population (NP-database members without spectra),
     pinned by the LB anchors (prior-only .119, library-only .151). Owner: one-eval.
+  - Measured (decide 7f106e9, ABLATIONS "catalogue tilt against a selection-correct population"): on NP members
+    without spectra, popularity weights fall to ~0 (in_coconut carries it), and the S2 theta loses .02-.05 RR there.
+    On the LB-pinned hidden mix the corrected theta does not change RR (.213 both). The pin is exactly identified
+    (5 unknowns, 5 anchors), so it is not a fit, and B's share spans 0-.59.
+  - Consequence: no single log-linear t serves both "has a library spectrum" and "has none". The tilt must be
+    class-conditional, t(G | S) = log sum_c p(c | S) p(G | c), where c is read from the spectrum (library match,
+    analog evidence) through the reference channel. S2 theta stays the default; prior_hidden.json is provisional.
 - **F's coverage ceiling.** Bond-cut fragments explain 27-73% of intensity, against 83% for precursor
   sub-formulas. Measure F's own item coverage. If it falls short, F's emission goes over sub-formulas. Owner:
   forward-one.
