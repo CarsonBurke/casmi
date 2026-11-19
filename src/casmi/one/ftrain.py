@@ -21,7 +21,8 @@ likelihood's sums in fp32, `casmi.one.forward`); each bucket's step compiled onc
 trunk blocks' matrices, AdamW on the rest (`casmi.training.make_optimizers`); an EMA of the weights for reads.
 
 Reads (on the EMA weights): "own" at `read_every` multiples and the end of each invocation; "full" at the end of
-the first invocation past each `full_every` multiple and at the last step. Cells and their
+the first invocation past each `full_every` multiple (0: none inside training) and at the last step, or as a job
+of its own on last.pt (`--read-full`: a chain's full reads need not sit inside its slices). Cells and their
 order of `casmi.e2s.ktrain.Reader` so `casmi.e2s.kread` and fwd-v2's base read (runs/e2s/ktrain/base) apply as they
 are, each cell's score its summed log-likelihood over its spectra:
   s1    ksel's S1 lists (truth, slice and generated rows; not the window) under each query's own spectra (`s1_u`
@@ -80,7 +81,7 @@ class Recipe:
     seed: int = 0
     ema_steps: int = 1000
     read_every: int = 2500  # an own read (S1 under its own spectra)
-    full_every: int = 10_000  # a full read at the end of the first invocation past each multiple, and at the end
+    full_every: int = 10_000  # a full read at the end of the first invocation past each multiple (0: none), and at the end
     log_every: int = 50
     workers: int = 4
     read_workers: int = 4
@@ -509,12 +510,13 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--recipe", default="{}")
     ap.add_argument("--minutes", type=float, default=11.0, help="training minutes (the read and save come after)")
+    ap.add_argument("--read-full", action="store_true", help="no training: a full read of last.pt (its EMA weights)")
     ap.add_argument("--until", type=int, default=0)
     args = ap.parse_args()
-    train(args.out, json.loads(args.recipe), args.minutes, args.until)
+    train(args.out, json.loads(args.recipe), args.minutes, args.until, read_only=args.read_full)
 
 
-def train(out: Path, overrides: dict, minutes: float, until: int = 0) -> None:
+def train(out: Path, overrides: dict, minutes: float, until: int = 0, read_only: bool = False) -> None:
     from torch.utils.tensorboard import SummaryWriter
 
     start = time.monotonic()
@@ -594,10 +596,20 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0) -> None:
         (out / "status.json").write_text(json.dumps({"step": step, "best": best, "done": step >= recipe.steps,
                                                      "seconds": time.monotonic() - start}) + "\n")
 
+    if read_only:
+        assert saved, "--read-full reads an existing last.pt"
+        if last_full != step:
+            read(full=True)
+            save()
+        board.flush()
+        return
     model.train()
     it = iter(loader)  # the workers start (and collate ahead) while the warm-up compiles
-    if step == 0:
-        warm_up(model, recipe, train_step, device, board)
+    t_warm = time.monotonic()
+    warm_up(model, recipe, train_step, device, board)  # every invocation: a resumed slice compiles here, not in its steps
+    t_warm = time.monotonic() - t_warm
+    print(f"warm-up {t_warm:.1f} s (start to warm {time.monotonic() - start:.1f} s)", flush=True)
+    board.add_scalar("warmup/seconds", t_warm, step)
     stats, t_log, waited, dropped = [], time.monotonic(), 0.0, 0
     read_at = step
     while step < stop and time.monotonic() < deadline:
@@ -636,7 +648,8 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0) -> None:
         if step % recipe.read_every == 0 and step < stop:
             read(full=False)
             read_at = step
-    full = (step // recipe.full_every > last_full // recipe.full_every or step >= recipe.steps) and last_full != step
+    crossed = recipe.full_every > 0 and step // recipe.full_every > last_full // recipe.full_every
+    full = (crossed or step >= recipe.steps) and last_full != step
     if full or read_at != step:
         read(full=full)
     save()
