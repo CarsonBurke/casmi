@@ -214,8 +214,7 @@ def _db_arrays() -> tuple[np.ndarray, np.ndarray, int]:
 def graph_rows(smiles: pl.Series) -> tuple[np.ndarray, np.ndarray]:
     """Graph store rows (drawn, appended once for structures it lacks) and skeleton digests of `smiles`. The
     skeletons are read from the DigestStore where it holds the row, else computed here (`skeletons(extend=False)`):
-    `sids` would first extend the DigestStore over every graph row past it (5.9M on 2026-11-19, RDKit-parsing all
-    of them in memory), which this study does not need."""
+    the study keeps no digest, and `sids` would digest every graph row below the largest id it returns."""
     from casmi.structure.digests import skeletons
     from casmi.structure.graph import graph_cache
 

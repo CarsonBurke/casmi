@@ -24,6 +24,7 @@ so its identity is its own; its skeleton is its representative's, copied (tautom
 certificate's heavy-atom graph has no bond orders and no hydrogens).
 
     python -m casmi.structure.digests build      # the database rows; NUMBA_NUM_THREADS sets the kernel's threads
+    python -m casmi.structure.digests extend     # every graph row past the store, streamed (`DigestStore.extend`)
 
 Other structures (a corpus truth the database lacks) get ids from `sids`, which appends them to both stores.
 """
@@ -32,9 +33,11 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
 import hashlib
 import inspect
 import json
+import multiprocessing as mp
 import os
 import re
 import resource
@@ -285,37 +288,60 @@ class DigestStore:
         tmp.replace(self.root / "meta.json")
         _fsync_dir(self.root)
 
-    def extend(self) -> int:
-        """Digests of every graph store row past this store's (structures of no database row): ids for which RDKit
-        is read once, for what the graph lacks (radicals, isotopes, other bond types). The rows added."""
+    def extend(self, upto: int | None = None, chunk: int = 1 << 18, workers: int = 8) -> int:
+        """Digests of the graph store rows from this store's end up to `upto` (default: every row; structures of no
+        database row), RDKit read once each for what the graph lacks (radicals, isotopes, other bond types). Ids
+        are positions, so a row's digests follow every row below it. Streamed: each `chunk` of rows is read,
+        digested and committed before the next, so memory is the chunk's, not the backlog's, and an interrupted
+        extend resumes where its last commit ended. The rows added."""
         from casmi.cache import locked
         from casmi.structure.graph import graph_cache
 
         graphs = graph_cache()
         with locked(self.root / "lock"):
-            lo, hi = len(self), len(graphs)
+            lo, total = len(self), len(graphs)
+            hi = total if upto is None else min(int(upto), total)
             if lo:  # the meta's tag is every row's: rows of another definition are not extended under this one
                 check_skeleton(self.meta.get("skeleton"), self.root)
             database = graphs.root / "database.json"
             if database.exists():
                 assert lo >= json.loads(database.read_text())["rows"], "the database rows go first (`build`)"
-            if hi == lo:
+            if hi <= lo:
                 return 0
-            wall = time.time()
-            smiles = (graphs.index().filter(pl.col("row").is_between(lo, hi - 1)).sort("row")
-                      .collect()["smiles"].to_list())
-            assert len(smiles) == hi - lo
-            RDLogger.DisableLog("rdApp.*")
-            mols = [Chem.MolFromSmiles(s) for s in smiles]
-            radical = np.array([m is not None and any(a.GetNumRadicalElectrons() for a in m.GetAtoms()) for m in mols])
-            data = [s.encode() for s in smiles]
-            heap = np.frombuffer(b"".join(data), np.uint8)
-            off = np.r_[0, np.cumsum([len(d) for d in data])].astype(np.int64)
-            skeleton, identity, route, report = structure_digests(graphs.columns(), lo, np.arange(hi - lo), radical,
-                                                                  heap, off)
-            self._append({"skeleton": skeleton, "identity": identity, "route": route},
-                         {**report, "first": lo, "wall_s": time.time() - wall}, skeleton=SKELETON)
+            cols = graphs.columns()
+            index = graphs.index()
+            with contextlib.ExitStack() as stack:  # one pool for every chunk, none for a backlog of one chunk
+                pool = (stack.enter_context(mp.get_context("forkserver").Pool(workers))
+                        if workers > 1 and hi - lo > 4096 else None)
+                for first in range(lo, hi, chunk):
+                    self._extend_chunk(cols, index, first, min(first + chunk, hi), pool)
             return hi - lo
+
+    def _extend_chunk(self, cols: dict, index: pl.LazyFrame, first: int, last: int, pool) -> None:
+        """Digest and commit graph rows first..last-1 (the caller holds the lock); radicals read in `pool`."""
+        assert len(self) == first, "a chunk starts at the committed end"
+        wall = time.time()
+        smiles = index.filter(pl.col("row").is_between(first, last - 1)).sort("row").collect()["smiles"].to_list()
+        assert len(smiles) == last - first
+        parts = [smiles[i:i + 4096] for i in range(0, len(smiles), 4096)]
+        radical = np.concatenate(list(pool.imap(_radicals, parts) if pool else map(_radicals, parts)))
+        data = [x.encode() for x in smiles]
+        heap = np.frombuffer(b"".join(data), np.uint8)
+        off = np.r_[0, np.cumsum([len(d) for d in data])].astype(np.int64)
+        del data, smiles, parts
+        skeleton, identity, route, report = structure_digests(cols, first, np.arange(last - first), radical, heap, off)
+        self._append({"skeleton": skeleton, "identity": identity, "route": route},
+                     {**report, "first": first, "wall_s": time.time() - wall}, skeleton=SKELETON)
+
+
+def _radicals(smiles: list[str]) -> np.ndarray:
+    """Whether each SMILES parses to a molecule with radical electrons (no molecule is kept)."""
+    RDLogger.DisableLog("rdApp.*")
+    out = np.zeros(len(smiles), bool)
+    for i, x in enumerate(smiles):
+        m = Chem.MolFromSmiles(x)
+        out[i] = m is not None and any(a.GetNumRadicalElectrons() for a in m.GetAtoms())
+    return out
 
 
 def structure_digests(cols: dict[str, np.ndarray], first: int, rep: np.ndarray, radical: np.ndarray,
@@ -408,13 +434,17 @@ def build() -> dict:
 
 def sids(smiles: list[str], workers: int = 8) -> np.ndarray:
     """The structure id of each SMILES (its drawn graph store row: a database structure's is its isomer-store
-    row), drawing and digesting those the stores lack (`casmi.structure.graph`, `DigestStore.extend`)."""
+    row), drawing those the graph store lacks and digesting through the largest id asked for
+    (`DigestStore.extend`). Rows other paths appended to the graph store past that id stay undigested: they are
+    paid by the first caller that needs one of them, not by this one. Rows below it are digested too, since an
+    id's digests sit at its position."""
     from casmi.structure.graph import graph_cache
 
     rows = graph_cache().rows(pl.Series(smiles, dtype=pl.String), workers)
     store = DigestStore()
-    if len(store) <= int(rows.max(initial=-1)):
-        store.extend()
+    need = int(rows.max(initial=-1)) + 1
+    if len(store) < need:
+        store.extend(upto=need, workers=workers)
     return rows
 
 
@@ -467,10 +497,19 @@ def _map_chunks(fn, items: list, workers: int, chunk: int = 4096):
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("stage", choices=["build"])
+    ap.add_argument("stage", choices=["build", "extend"])
+    ap.add_argument("--workers", type=int, default=8)
     args = ap.parse_args()
     if args.stage == "build":
         print(json.dumps(build(), indent=1), flush=True)
+    else:
+        from casmi import usage
+
+        with usage.Scope() as scope:
+            store = DigestStore()
+            before = len(store)
+            added = store.extend(workers=args.workers)
+        print(json.dumps({"rows_before": before, "rows_added": added, "scope": scope.report()}, indent=1), flush=True)
 
 
 if __name__ == "__main__":
