@@ -38,8 +38,9 @@ Snapshot of the previous lead's notes: [history/lead-2026-11-12.md](history/lead
 Hidden-like proxy is enveda-np-examples (np-ex); test.parquet is an e180 placeholder. Loss budget (basin DESIGN.md):
 never listed .32, ranks 26-500 .07, in the top 25 but not first .12, formula .01.
 1. 21412 done: not the lib row (lib 0 .351, mean row .363, served .348; c2 .669). Because the failure is flat
-   across chemistry, basin is checking F's conditioning inputs on np-ex vs e180 before calling it acquisition shift.
-   f0 slice 21297 stays held until that read.
+   across chemistry, basin checked the inputs: they are identical. Swap read 21462 (same np-ex molecules on
+   gnps/riken/pluskal spectra: F .34/.32/.45 vs .35 own) says chemistry, not acquisition. F stays e180-side; c2 is
+   the hidden ranker; 21297 cancelled. The hidden acquisition stays unknown (test.parquet is the e180 placeholder).
 2. Line 2, the never-listed term: verifier-guided editing KILLED by 21421 (F RR .379 < .5). Open: constraint-guided
    completion (per-token read: .58 of -log q sits in the 3 worst tokens) and series coverage by synthesised
    spectra (A′, 21434-21439).
