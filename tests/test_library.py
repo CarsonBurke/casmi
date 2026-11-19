@@ -5,10 +5,11 @@ import polars as pl
 import pytest
 from rdkit import Chem
 from test_enveda180 import release, row
+from test_hmdb import mona, sdf, write_zip, xml
 from test_massbank import OPEN, catalog, msp
 
 from casmi.analogs import build_index, search_analogs
-from casmi.data import corpus, enveda180, library, library_build
+from casmi.data import corpus, enveda180, hmdb, library, library_build
 from casmi.data.massbank import read_release
 from casmi.eval.library import c1_mirrors, eval_library, library_features
 from casmi.exclusions import SCHEMA, Exclusions
@@ -224,3 +225,39 @@ def test_exclusions_remove_added_rows_from_serving_lookups(built, tmp_path):
     plain = library_features(retrieved.filter(pl.col("ik14") == "E"), queries, store, store, np.ones(len(store), bool))
     assert plain["lib_n"].to_list() == [2, 2] and matched["lib_n"].to_list() == [2, 1]
     assert matched["lib_sim_max"][1] < plain["lib_sim_max"][1]
+
+
+def test_hmdb_rows_follow_massbank_high_resolution_only(built, tmp_path):
+    """HMDB's copies follow MassBank's rows at their ids, labelled by the release they copied; only high-resolution
+    spectra of the release are kept, and a copy of a spectrum the library holds is no new spectrum."""
+    root, _, mol = built
+    near = [(mz, 100 * i) for mz, i in zip(FRAGMENTS, [0.3, 0.6, 1.0], strict=True)]  # the corpus spectrum's peaks
+    files = {
+        "HMDB1_ms_ms_spectrum_1_experimental.xml": xml("HMDB1", source="MoNA", source_id="M1",
+                                                       peaks=((65.039, 90), (103.054, 40), (151.04, 100))),
+        "HMDB1_ms_ms_spectrum_2_experimental.xml": xml("HMDB1", source="MoNA", source_id="M2",  # triple quad
+                                                       peaks=((63.0, 90), (107.05, 40), (149.02, 100))),
+        "HMDB1_ms_ms_spectrum_3_experimental.xml": xml("HMDB1", source="MoNA", source_id="M1", peaks=near),
+    }
+    key = f"{Chem.MolToInchiKey(Chem.MolFromSmiles(METHYL))}"
+    mona_path = write_zip(tmp_path / "mona.zip", {"m.msp": mona([
+        {"DB#": "M1", "InChIKey": key, "Precursor_type": "[M+H]+", "Instrument_type": "LC-ESI-QTOF",
+         "Comments": '"license=CC BY"'},
+        {"DB#": "M2", "InChIKey": key, "Precursor_type": "[M+H]+", "Instrument_type": "LC-ESI-QQ",
+         "Comments": '"license=CC BY"'}])})
+    release = hmdb.read_release(write_zip(tmp_path / "s.zip", files),
+                                write_zip(tmp_path / "st.zip", {"structures.sdf": sdf({"HMDB1": METHYL})}),
+                                None, mona_path, ["[M+H]+", "[M-H]-"])
+    records = pl.concat([read_release(root / "r.msp", root / "c.json", ["[M+H]+", "[M-H]-"]), release],
+                        how="diagonal_relaxed")
+    receipt = library_build.build(records, tmp_path / "library", root / "corpus", workers=1)
+    assert receipt["filters"]["corpus_filters"] == 12 and receipt["filters"]["high_res_required"] == 11
+    assert receipt["added"]["by_lib"] == {"massbank_ext": 3, "hmdb-mona_ext": 1}
+
+    first, rows = pl.read_parquet(root / "library/spectra.parquet"), pl.read_parquet(tmp_path / "library/spectra.parquet")
+    assert rows.head(3).equals(first)
+    added = rows.slice(3)
+    assert added["accession"].to_list() == ["HMDB1_ms_ms_spectrum_1"] and added["mol_id"].to_list() == [mol[METHYL]]
+    assert added["license"].to_list() == ["CC BY"] and added["high_res"].all()
+    store = library.reference_store(tmp_path / "library")
+    assert store.lib_id[6:].tolist() == [LIBS.index("mona")]
