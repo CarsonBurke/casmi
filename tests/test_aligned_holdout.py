@@ -363,6 +363,7 @@ def test_the_read_pairs_runs_by_query_and_refuses_reads_of_another_checkpoint_or
     fake_run(tmp_path, "b", 200, None, sha, {10: 1, 11: 30}, [-2.0, -1.0, -1.0, -3.0])
     rows = read_rows([tmp_path / "a", tmp_path / "b"], holdout, pack).sort("run", "qid")
     assert rows["pool"].to_list() == ["z_np", "z_series"] * 2 and rows["clean"].to_list() == [True, False] * 2
+    assert rows["reach_at1"].to_list() == [False, False, True, False] and rows["reach_at5"].to_list() == [True, False, True, False]
     assert rows["reach_rr"].to_list() == pytest.approx([0.5, 0.0, 1.0, 0.0]) and rows["written"].to_list() == [True, False, True, True]
     assert rows["bucket_rr"].to_list() == pytest.approx([1.0, 0.5, 0.5, 1.0])
     from casmi.aligned.holdout import paired

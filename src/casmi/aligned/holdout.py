@@ -451,6 +451,7 @@ def read_rows(runs: list[Path], holdout: Path, pack) -> pl.DataFrame:
                    on="qid", how="left")
              .with_columns(run=pl.lit(run.name), step=pl.lit(report["step"]),
                            reach_rr=pl.when(pl.col("rank") <= 25).then(1.0 / pl.col("rank")).otherwise(0.0),
+                           **{f"reach_at{k}": (pl.col("rank") <= k).fill_null(False) for k in REACH_AT},
                            written=pl.col("rank").is_not_null(), bucket_top1=pl.col("bucket_rank") == 1,
                            has_rival=pl.col("rivals") > 0)
              .with_columns(clean=pl.col("has_rival") & (pl.col("db_skel") == 0)))
@@ -459,7 +460,8 @@ def read_rows(runs: list[Path], holdout: Path, pack) -> pl.DataFrame:
     return pl.concat(per)
 
 
-MEASURES = ("reach_rr", "written", "bucket_rr", "bucket_top1", "bucket_np_rr")
+REACH_AT = (1, 5, 10, 25)  # reach@K: the truth among the first K structures written
+MEASURES = ("reach_rr", *(f"reach_at{k}" for k in REACH_AT), "written", "bucket_rr", "bucket_top1", "bucket_np_rr")
 
 
 def paired(rows: pl.DataFrame, keys: list[str]) -> pl.DataFrame:
@@ -491,7 +493,12 @@ def read(runs: list[Path], holdout: Path, out: Path | None, pack_path: Path) -> 
     strata = {"pool x clean (headline: z_np, z_other clean)": ["pool", "clean"], "pool x rival": ["pool", "has_rival"],
               "pool x skeleton in the store x acyclic": ["pool", store_skel, "acyclic"], "pool x acyclic": ["pool", "acyclic"],
               "pool x nn_train": ["pool", band]}
+    headline = rows.with_columns(headline=pl.col("pool").is_in(["z_np", "z_other"]) & pl.col("clean"))
     with pl.Config(tbl_rows=120, tbl_cols=24, tbl_width_chars=240, float_precision=3):
+        print("== headline (z_np and z_other, clean)")
+        print(headline.filter("headline").group_by("run", maintain_order=True).agg(*agg))
+        if rows["run"].n_unique() > 1:
+            print(paired(headline.filter("headline"), ["headline"]))
         for name, keys in strata.items():
             print(f"== {name}")
             print(rows.group_by("run", *keys).agg(*agg).sort("run", *[k if isinstance(k, str) else k.meta.output_name() for k in keys]))
