@@ -6,14 +6,16 @@ score any graph against any query and can synthesise spectra for structures nobo
 
 Fragment states (`FragmentStates`, query-free). Every bond-cleavage fragment g of at most 3 cuts (`casmi.one.fdata`)
 gets a state from the trunk: the mean of its atoms' states and of the rest's, one message per cut bond (the atom
-kept, the atom lost and their pair state: which bonds break, and which side keeps the charge), its cut count and the
-molecule token. Projected to `d_emit`: `v` (B, F, d_emit) is what a structure's cache holds.
+kept, the atom lost and their pair state: which bonds break, and which side keeps the charge), its cut count, its
+formula's element counts, its share of the molecule's atoms and its mass, and the molecule token. Projected to `d_emit`: `v` (B, F, d_emit) is what a structure's cache holds.
 
 Emission (`Emission`). Per instance (structure, spectrum) the acquisition a (library = source/lab, domain, adduct,
 collision energies, precursor m/z, polarity; `Acquisition`) modulates each fragment's state (FiLM) and a small head
 gives logits over fwd-v2's 42 ion items of the fragment (hydrogen shift, water loss, carrier). An item of formula u
 is the log-sum-exp over the fragments with formula u (several bond sets can make one ion formula), and the
-distribution is normalised over every valid item of the structure for that spectrum. So predicting a strong ion the
+distribution is normalised over every valid item of the structure for that spectrum. Each item's logit also gets
+a term of its own m/z (relative to the precursor and absolute) under the acquisition (`ItemMass`): how likely ions
+of a mass are at an energy, which fwd-v2's items carry too. So predicting a strong ion the
 spectrum lacks costs the structure: its mass is taken from the ions that are there.
 
 Likelihood (`spectrum_ll`). Each kept peak p (weights w_p summing to 1 per spectrum, sqrt intensity) has density
@@ -33,8 +35,10 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from casmi.denovo.model import count_features
 from casmi.forward.data import ITEMS, N_PEAK_FEATURES
 
+N_ELEMENTS = 16  # `casmi.chem.ELEMENTS`
 N_LIBS = 12  # `casmi.spectra.LIBS`
 N_DOMAINS = 8  # `casmi.data.domains.DOMAINS`
 N_ADDUCTS = 32
@@ -52,6 +56,7 @@ class ForwardConfig:
     d_cond: int = 256
     energy_bands: int = 16
     noise_dim: int = 128
+    item_hidden: int = 32  # the per-item mass term (`ItemMass`)
 
 
 def relu2(x: torch.Tensor) -> torch.Tensor:
@@ -114,6 +119,7 @@ class FragmentStates(nn.Module):
         self.kept, self.lost, self.pair = nn.Linear(d, f), nn.Linear(d, f, bias=False), nn.Linear(c.d_pair, f, bias=False)
         self.cut = nn.Sequential(nn.LayerNorm(f), nn.Linear(f, f))
         self.cuts = nn.Embedding(MAX_CUTS + 1, f)
+        self.formula = nn.Linear(2 * N_ELEMENTS + 3, f)
         self.mlp = nn.Sequential(nn.LayerNorm(f), nn.Linear(f, 2 * f), nn.ReLU(), nn.Linear(2 * f, f))
         self.out = nn.Sequential(nn.LayerNorm(f), nn.Linear(f, c.d_emit))
 
@@ -132,7 +138,14 @@ class FragmentStates(nn.Module):
         kept, lost = self.kept(atoms), self.lost(atoms)  # (B, N, f)
         msg = kept[rows, i] + lost[rows, j] + self.pair(pairs[rows, i, j])  # (B, F, 3, f)
         msg = self.cut(relu2(msg)) * has[..., None].to(msg.dtype)
-        x = x + msg.sum(-2) + self.cuts(b["frag_cuts"].clamp(0, MAX_CUTS))
+        # What the fragment is: its formula's counts, its share of the atoms, its mass.
+        fu = b["frag_u"]
+        counts = torch.gather(b["u_formula"], 1, fu[..., None].expand(-1, -1, N_ELEMENTS))
+        mass = torch.gather(b["u_mass"], 1, fu).float()
+        size = torch.stack([n_in[..., 0].float() / real.sum(-1, keepdim=True).float().clamp(min=1),
+                            torch.log1p(n_in[..., 0].float()) / 4, torch.log(mass.clamp(min=1.0)) / 7], -1)
+        what = self.formula(torch.cat([count_features(counts), size], -1).to(x.dtype))
+        x = x + msg.sum(-2) + self.cuts(b["frag_cuts"].clamp(0, MAX_CUTS)) + what
         x = x + self.mlp(x)
         return self.out(x)  # (B, F, d_emit)
 
@@ -176,6 +189,28 @@ class Emission(nn.Module):
         return LOGIT_CAP * torch.tanh(z / LOGIT_CAP)
 
 
+class ItemMass(nn.Module):
+    """An additive logit per (instance, formula, item) from the item's m/z (over the precursor's and log absolute)
+    and the acquisition; zero at initialisation."""
+
+    def __init__(self, c: ForwardConfig):
+        super().__init__()
+        h, self.bands = c.item_hidden, 8
+        self.mass = nn.Linear(2 * self.bands + 2, h)
+        self.cond = nn.Linear(c.d_cond, h, bias=False)
+        self.out = nn.Linear(h, 1)
+        nn.init.zeros_(self.out.weight)
+        nn.init.zeros_(self.out.bias)
+
+    def forward(self, mz: torch.Tensor, pmz: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
+        """mz (S, U, I), pmz (S,), cond (S, d_cond) -> (S, U, I) fp32."""
+        r = (mz / pmz.float().clamp(min=1.0)[:, None, None]).clamp(0, 1.2)
+        phase = r[..., None] * (math.pi * 2.0 ** torch.arange(self.bands, device=mz.device))
+        feat = torch.cat([phase.sin(), phase.cos(), r[..., None], torch.log(mz.clamp(min=1.0))[..., None] / 7], -1)
+        h = relu2(self.mass(feat) + self.cond(cond).float()[:, None, None])
+        return self.out(h).squeeze(-1).float()
+
+
 def safe_log(s: torch.Tensor) -> torch.Tensor:
     """log s with -inf at 0 and a finite gradient there (a plain log's infinite one times a zero gradient is NaN)."""
     return torch.where(s > 0, torch.log(s.clamp(min=torch.finfo(s.dtype).tiny)), -torch.inf)
@@ -190,12 +225,12 @@ def lse_rows(x: torch.Tensor) -> torch.Tensor:
 
 def segment_lse(x: torch.Tensor, index: torch.Tensor, size: int, valid: torch.Tensor) -> torch.Tensor:
     """log-sum-exp of x (S, F, I) over F grouped by index (S, F) into (S, size, I); empty groups -inf. `valid` (S, F)."""
-    S, Fn, I = x.shape
+    S, _, n_items = x.shape
     x = x.masked_fill(~valid[..., None], -torch.inf)
-    idx = index[..., None].expand(-1, -1, I)
-    m = torch.full((S, size, I), -torch.inf, device=x.device, dtype=x.dtype).scatter_reduce(1, idx, x, "amax")
+    idx = index[..., None].expand(-1, -1, n_items)
+    m = torch.full((S, size, n_items), -torch.inf, device=x.device, dtype=x.dtype).scatter_reduce(1, idx, x, "amax")
     m_safe = torch.where(torch.isfinite(m), m, torch.zeros_like(m)).detach()
-    s = torch.zeros((S, size, I), device=x.device, dtype=x.dtype).scatter_add(1, idx, torch.exp(x - m_safe.gather(1, idx)))
+    s = torch.zeros((S, size, n_items), device=x.device, dtype=x.dtype).scatter_add(1, idx, torch.exp(x - m_safe.gather(1, idx)))
     return safe_log(s) + m_safe
 
 
@@ -203,13 +238,16 @@ class Forward(nn.Module):
     """F as a readout of the trunk (module docstring). `states` is the query-free part (cache it per structure);
     `spectrum_ll` scores instances; `forward` is the training loss interface: per-instance NLL (S,) (0 on padding)."""
 
-    def __init__(self, c: ForwardConfig = ForwardConfig()):
+    def __init__(self, c: ForwardConfig | None = None):
         super().__init__()
+        c = c or ForwardConfig()
         self.config = c
         self.acquisition = Acquisition(c)
         self.fragments = FragmentStates(c)
         self.emission = Emission(c)
         self.noise = PeakNoise(c)
+        self.item_mass = ItemMass(c)
+        self.offset_ppm = nn.Parameter(torch.zeros(N_DOMAINS, 2))  # per (domain, polarity): a calibration offset
         self.log_sigma_ppm = nn.Parameter(torch.full((N_DOMAINS,), math.log(5.0)))
         self.log_sigma_abs = nn.Parameter(torch.tensor(math.log(0.001)))
 
@@ -224,6 +262,8 @@ class Forward(nn.Module):
         row = b["spec_row"]
         logits = self.emission(v[row], cond)  # (S, F, ITEMS)
         item = segment_lse(logits, b["frag_u"][row], U, b["frag_valid"][row])  # (S, U, ITEMS)
+        item_mz = b["u_mass"][row].float()[..., None] + b["item_delta"].float()[:, None, :]
+        item = item + self.item_mass(item_mz, b["pmz"], cond)
         item = item.masked_fill(~b["item_valid"], -torch.inf)
         flat = item.reshape(S, -1)
         lse = lse_rows(flat)
@@ -233,7 +273,7 @@ class Forward(nn.Module):
         e_spec = e_peak // P
         mz = b["peak_mz"].reshape(-1)[e_peak].float()
         var = (torch.exp(self.log_sigma_ppm[b["domain"][e_spec]]) * mz * 1e-6) ** 2 + torch.exp(self.log_sigma_abs) ** 2
-        d = b["e_dmz"].float()
+        d = b["e_dmz"].float() - self.offset_ppm[b["domain"][e_spec], b["mode"][e_spec]] * mz * 1e-6
         log_gauss = -0.5 * d * d / var - 0.5 * torch.log(2 * math.pi * var)
         e_lp = torch.where(e_valid, log_item[b["e_item"]] + log_gauss, -torch.inf)
         peak_items = torch.full((S * P,), -torch.inf, device=v.device).scatter_reduce(0, e_peak, e_lp, "amax")
