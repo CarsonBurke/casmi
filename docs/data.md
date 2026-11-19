@@ -224,3 +224,16 @@ masks): `data/e2s/isomers/skel_elementgraph.npy` (693M, btrfs-exclusive 0: share
 Kept from the proposed list, by the lead's decision: `perf-integrate/e2e`; `data/eval` (live CLI defaults);
 `repair_top_20261025`; `e2s_20261109/isomers/map`; all of tier B; and every `eval_v2/ranked_*` whose name
 appears anywhere.
+
+## Two-spectrum and graph-question experiments (2026-11-19)
+
+Retained reads under `data/tmp/toys_20261119/astra/`, consumed by the four `toy-*` experiments recorded in ABLATIONS.md and the local `REPORT.md`. These are experiment-specific training, candidate and evaluation receipts.
+
+| Files | Rows and producer | Size |
+|---|---|---:|
+| `question_train.parquet`, `question_queries.parquet`, `question_splits.npz`, `question_run.json`, `question_{ranks,branches}.parquet` | `scripts/toys/question_run.py` fits four nested prefixes of 32,768 corpus keys and ranks 1,096 v3 query bags against 3,746,648 candidate-key rows. Training rows give wpack2 spectrum positions. Query and donor bags give corpus store positions. The splits file gives storage and native Morgan bit IDs. | 0.54 MiB combined |
+| `question_{summary,cells,contrasts,clusters}.parquet` | `scripts/toys/question_read.py` aggregates per-query ranks by panel, NP-like cell and series component, and resamples shared formula buckets for paired intervals. Consumed by REPORT.md. | 0.04 MiB combined |
+| `relation_{panels,split,predictions,reference}.parquet`, `relation_results.json` | `scripts/toys/relational.py` fixes 468 disjoint pairs (936 endpoint panels) from 2,750 query rows, fits at four sizes, and compares held-out endpoint rankings with independent-reference and W1 reads. Panels include candidate keys and spectrum row IDs. | 0.15 MiB combined |
+| `relation_core_predictions.parquet`, `relation_core_results.json` | `scripts/toys/relational_core.py` reads those frozen panels against stored rooted cuts. Holds endpoint scores for 164 held-out pairs and fit parameters for the nested training sets. | 0.013 MiB combined |
+
+Builders read the existing wpack2, isomer/anchor fingerprints, catalogue facts, v3 holdout, K1 score and reference tables, clean spectral links and reach cut dictionary. `NOTES.md` and `RELATION_NOTES.md` hold the before-run predictions and resource measurements. `REPORT.md` and `RELATION.md` interpret the results.
