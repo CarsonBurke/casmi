@@ -288,3 +288,38 @@ def test_wire_batch_is_the_plain_batch_on_the_device():
 def test_wire_batch_refuses_a_shape_its_dtypes_cannot_hold():
     with pytest.raises(AssertionError, match="cut_in"):
         fdata.Batch.empty(fdata.Shape(atoms=200, rows=2, frags=8, formulas=8, spectra=2, edges=8), wire=True)
+
+
+def _brute_edges(peak_mz, mz, ok):
+    out = []
+    for p, x in enumerate(peak_mz):
+        tol = max(fdata.MATCH_PPM * 1e-6 * x, fdata.MATCH_ABS)
+        hits = sorted((mz.flat[i], i) for i in np.flatnonzero(ok) if x - tol <= mz.flat[i] <= x + tol)
+        out += [(p, i, np.float32(x - m)) for m, i in hits]
+    return out
+
+
+def test_match_peaks_is_every_item_in_tolerance_per_peak_in_mz_order():
+    """Peaks (unsorted, some duplicated, some on items and on tolerance edges) against brute force, including
+    items of equal m/z (two formulas of one mass), and the capacity refusal writing the same prefix."""
+    rng = np.random.default_rng(4)
+    store = Store(SMILES)
+    for i in range(len(SMILES)):
+        rec = fdata.record(store, i, 10_000)
+        u_mass = rec.u_mass.copy()
+        u_mass[1] = u_mass[0]  # a tie
+        by_mass = np.argsort(u_mass, kind="stable")
+        for charge, carrier_mass, carrier_h in ((1, np.nan, 0), (1, 22.989218, 0), (-1, 34.969402, 0)):
+            mz, ok = item_table(u_mass, rec.u_h, rec.u_o, charge, carrier_mass, carrier_h, fdata.MAX_WATER)
+            on = rng.choice(mz[ok], 20)
+            edge = on[:4] + np.maximum(fdata.MATCH_PPM * 1e-6 * on[:4], fdata.MATCH_ABS)
+            peaks = np.r_[on, edge, rng.uniform(30, mz[ok].max(), 40), on[:3]]
+            rng.shuffle(peaks)
+            want = _brute_edges(peaks, mz, ok)
+            out = np.zeros(4000, np.int64), np.zeros(4000, np.int64), np.zeros(4000, np.float32)
+            end = fdata.match_peaks(peaks, mz, ok, u_mass, by_mass, fdata.MATCH_PPM, fdata.MATCH_ABS, *out, 3)
+            assert end - 3 == len(want) > 20
+            assert list(zip(*(o[3:end].tolist() for o in out), strict=True)) == [(p, i, float(d)) for p, i, d in want]
+            small = np.zeros(10, np.int64), np.zeros(10, np.int64), np.zeros(10, np.float32)
+            assert fdata.match_peaks(peaks, mz, ok, u_mass, by_mass, fdata.MATCH_PPM, fdata.MATCH_ABS, *small, 3) == -1
+            assert all((s[3:] == o[3:10]).all() for s, o in zip(small, out, strict=True))

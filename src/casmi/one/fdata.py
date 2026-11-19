@@ -178,29 +178,82 @@ def cap_order(cuts: np.ndarray, formula: np.ndarray) -> np.ndarray:
 
 
 @njit(cache=True)
-def match_peaks(peak_mz, item_mz, item_ok, tol_ppm, tol_abs, out_peak, out_item, out_dmz, start):
+def match_peaks(peak_mz, item_mz, item_ok, base, order, tol_ppm, tol_abs, out_peak, out_item, out_dmz, start):
     """Edges (peak index, flat item index, peak m/z - item m/z) of every valid item within tolerance of each peak,
-    written from `start`; returns the new end (or -1 past the output's capacity)."""
-    flat_mz = item_mz.ravel()
-    flat_ok = item_ok.ravel()
-    idx = np.flatnonzero(flat_ok)
-    mz = flat_mz[idx]
-    order = np.argsort(mz)
-    mz, idx = mz[order], idx[order]
-    n = start
-    for p in range(len(peak_mz)):
+    per peak in ascending (item m/z, item), written from `start`; returns the new end (or -1 past the output's
+    capacity, the edges up to it written).
+
+    An item's m/z is its formula's mass `base` plus a constant per item column (to rounding), so `order` (the
+    argsort of `base`, one per structure) sorts every column: the peaks in ascending m/z sweep each column once
+    with two pointers over a window widened by 1e-6 (the rounding), each candidate tested exactly. No sort of the
+    (U, ITEMS) table per spectrum."""
+    U, J = item_mz.shape
+    P = len(peak_mz)
+    sb = base[order]
+    by_mz = np.argsort(peak_mz, kind="mergesort")
+    cap = 16 * P + 16
+    h_peak, h_item, h_mz = np.empty(cap, np.int64), np.empty(cap, np.int64), np.empty(cap, np.float64)
+    n = 0
+    for j in range(J):
+        off = np.nan
+        for u in range(U):
+            if item_ok[u, j]:
+                off = item_mz[u, j] - base[u]
+                break
+        if np.isnan(off):
+            continue
+        a = b = 0
+        for q in range(P):
+            p = by_mz[q]
+            x = peak_mz[p]
+            tol = max(tol_ppm * 1e-6 * x, tol_abs)
+            while a < U and sb[a] < x - tol - off - 1e-6:
+                a += 1
+            if b < a:
+                b = a
+            while b < U and sb[b] <= x + tol - off + 1e-6:
+                b += 1
+            for r in range(a, b):
+                u = order[r]
+                m = item_mz[u, j]
+                if not item_ok[u, j] or m < x - tol or m > x + tol:
+                    continue
+                if n == cap:
+                    cap *= 2
+                    h_peak = np.concatenate((h_peak, np.empty(cap - n, np.int64)))
+                    h_item = np.concatenate((h_item, np.empty(cap - n, np.int64)))
+                    h_mz = np.concatenate((h_mz, np.empty(cap - n, np.float64)))
+                h_peak[n], h_item[n], h_mz[n] = p, u * J + j, m
+                n += 1
+    # Group by peak (counting sort), then each peak's few hits by (m/z, item) (insertion sort).
+    first = np.zeros(P + 1, np.int64)
+    for i in range(n):
+        first[h_peak[i] + 1] += 1
+    for p in range(P):
+        first[p + 1] += first[p]
+    fill = first[:P].copy()
+    s_item, s_mz = np.empty(n, np.int64), np.empty(n, np.float64)
+    for i in range(n):
+        p = h_peak[i]
+        s_item[fill[p]], s_mz[fill[p]] = h_item[i], h_mz[i]
+        fill[p] += 1
+    e = start
+    for p in range(P):
+        lo = first[p]
+        for i in range(lo + 1, first[p + 1]):
+            it, m = s_item[i], s_mz[i]
+            k = i - 1
+            while k >= lo and (s_mz[k] > m or (s_mz[k] == m and s_item[k] > it)):
+                s_item[k + 1], s_mz[k + 1] = s_item[k], s_mz[k]
+                k -= 1
+            s_item[k + 1], s_mz[k + 1] = it, m
         x = peak_mz[p]
-        tol = max(tol_ppm * 1e-6 * x, tol_abs)
-        a = np.searchsorted(mz, x - tol)
-        b = np.searchsorted(mz, x + tol, side="right")
-        for j in range(a, b):
-            if n >= len(out_peak):
+        for i in range(lo, first[p + 1]):
+            if e >= len(out_peak):
                 return -1
-            out_peak[n] = p
-            out_item[n] = idx[j]
-            out_dmz[n] = x - mz[j]
-            n += 1
-    return n
+            out_peak[e], out_item[e], out_dmz[e] = p, s_item[i], x - s_mz[i]
+            e += 1
+    return e
 
 
 def item_deltas(mz: np.ndarray, ok: np.ndarray, u_mass: np.ndarray) -> np.ndarray:
@@ -335,10 +388,12 @@ class Batch:
         S0, E0 = self.spectra, self.edges
         e = E0
         valid = []
+        by_mass = np.argsort(rec.u_mass, kind="stable")
         for j, sp in enumerate(specs):
             mz, ok = item_table(rec.u_mass, rec.u_h, rec.u_o, sp.charge, sp.carrier_mass, sp.carrier_h, MAX_WATER)
             ok &= mz <= sp.pmz + max(MATCH_PPM * 1e-6 * sp.pmz, MATCH_ABS)
-            end = match_peaks(sp.mz, mz, ok, MATCH_PPM, MATCH_ABS, v["e_peak"], v["e_item"], v["e_dmz"], e)
+            end = match_peaks(sp.mz, mz, ok, rec.u_mass, by_mass, MATCH_PPM, MATCH_ABS, v["e_peak"], v["e_item"],
+                              v["e_dmz"], e)
             if end < 0:
                 v["e_valid"][E0:sh.edges] = False
                 return False
