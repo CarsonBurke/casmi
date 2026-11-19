@@ -42,12 +42,13 @@ never listed .32, ranks 26-500 .07, in the top 25 but not first .12, formula .01
    gnps/riken/pluskal spectra: F .34/.32/.45 vs .35 own) says chemistry, not acquisition. F stays e180-side; c2 is
    the hidden ranker; 21297 cancelled. The hidden acquisition stays unknown (test.parquet is the e180 placeholder).
 2. Line 2, the never-listed term: verifier-guided editing KILLED by 21421 (F RR .379 < .5). Open: constraint-guided
-   completion (per-token read: .58 of -log q sits in the 3 worst tokens) and series coverage by synthesised
-   spectra (A′, 21434-21439).
+   completion (per-token read: .58 of -log q sits in the 3 worst tokens). A′ (synthesised-spectra series
+   coverage) KILLED: reach@25 .122 vs .111, with no gradient in neighbour proximity.
 3. Line 1, ranking on W1's pools: W1 + c2 (+ F) cross-fit np +.069 to +.082, but ~.22 transfer to the LB. Submit
    only an arm that is >= +.05 offline over the weight-2 file.
 4. w0 graph writer: reach screen NO-GO (0/65; 19% valid). Pending a likelihood read with the labelling
-   correction log(N!/|Aut|) and a joint-feasible decoder: sound model (sampler defect) vs close w0 as a writer.
+   correction log(prod_e n_e!/|Aut|) (anchor: median -26.9 vs A -20.9) and a joint-feasible decoder (21467-21470):
+   sound model (sampler defect) vs close w0 as a writer.
 5. make-fast: precompile done; shape_padding off; autotuned NorMuon default (21408 passed). Next: fused pair
    kernel (pair stream is ~half of Block kernel time, in Triton passes over fp32 z).
 
