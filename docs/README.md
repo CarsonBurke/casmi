@@ -19,6 +19,7 @@ measurements go in [ABLATIONS.md](../ABLATIONS.md).
 | Maintainer workflow, artifact lifecycle and current handoff | [maintenance.md](maintenance.md) |
 | Experiment lookup and record schema | [history/README.md](history/README.md) |
 | Ideas notepad: ambitious accuracy and speed ideas, before filtering | [ideas.md](ideas.md) |
+| The one model: design, plan to 100%, milestones | [one.md](one.md) |
 | Lead role: current directives, agents, decisions, next steps | [lead.md](lead.md) |
 
 Write for an agent resuming without context: definitions, decisions, mechanisms, unresolved questions,
