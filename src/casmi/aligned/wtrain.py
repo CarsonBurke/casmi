@@ -55,6 +55,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from casmi.aligned.holdout import relaxes
 from casmi.aligned.pack import OUT as PACK
 from casmi.aligned.pack import WriterPack
 from casmi.aligned.score import BoardRead, ListReader, S1Read, log_s1, split_ranks
@@ -96,6 +97,9 @@ class Recipe:
     workers: int = 6
     synth: str = ""  # a store of synthesised spectra of the prior rows: train on `SYNTH_BUCKETS`
     np_share: float = 0.0  # of the prior rows a step draws, those drawn among the natural products (`wdata.draw_rows`)
+    synth_focus: str = ""  # an .npy of prior rows (of the synthesised store) a share of each batch's synthesised rows is
+    # drawn among (`wdata.focus_rows`): a dose of rows the run is about, which a uniform draw over 8M rows never gives
+    synth_focus_share: float = 0.0
     lists: bool = False  # each step also a batch of candidate lists: turns of the guessing game
     energies: bool = False  # read every collision energy of a stepped spectrum (`WriterConfig.energies`), not its first
     holdout: str = ""  # a hold-out file (`casmi.aligned.holdout`): no path of the training sees its structures; the run
@@ -324,18 +328,23 @@ def branches(trunk: Recipe, branch: Recipe, step: int) -> None:
                              "constant phase, with the branch's decay after it")
 
 
-def same_holdout(saved: dict, holdout_sha: str | None, what: str) -> None:
+def same_holdout(saved: dict, holdout_sha: str | None, what: str, holdout: Path | None = None) -> None:
     """Raise unless a saved state or checkpoint (`last.pt`, a trunk's `step<N>.pt`, an init's `best.pt`) was trained
-    under the hold-out file this run trains under, by its sha256 (None: none). An init without a hold-out may start a
-    run without one only: weights trained on the held-out structures would carry them into the run."""
-    if saved.get("holdout") != holdout_sha:
-        raise ValueError(f"{what} was trained under hold-out {saved.get('holdout')}, this run under {holdout_sha}")
+    under the hold-out file this run trains under, by its sha256 (None: none), or, given the run's file `holdout`,
+    under one that file relaxes (`casmi.aligned.holdout.relaxes`: the same structures held, fewer synth_near rows,
+    so the state saw nothing the run holds). An init without a hold-out may start a run without one only: weights
+    trained on the held-out structures would carry them into the run."""
+    got = saved.get("holdout")
+    if got == holdout_sha or (holdout is not None and got is not None and relaxes(holdout, got)):
+        return
+    raise ValueError(f"{what} was trained under hold-out {got}, this run under {holdout_sha}")
 
 
-def starting_states(recipe: Recipe, last: Path, holdout_sha: str | None, device) -> tuple[dict | None, dict | None, dict | None]:
+def starting_states(recipe: Recipe, last: Path, holdout_sha: str | None, device,
+                    holdout: Path | None = None) -> tuple[dict | None, dict | None, dict | None]:
     """The states a run starts from: its initial checkpoint (`init`) or its trunk's kept state (`branch`) when it is
     fresh, else its own `last.pt`; each checked to be of the run's hold-out (`same_holdout`; an init only when the
-    run has one)."""
+    run has one). An init or trunk may be of a hold-out the run's file `holdout` relaxes; its own last.pt may not."""
     if last.exists():
         state = torch.load(last, map_location=device, weights_only=False)
         same_holdout(state, holdout_sha, "the run's last.pt")
@@ -344,10 +353,10 @@ def starting_states(recipe: Recipe, last: Path, holdout_sha: str | None, device)
     if recipe.init:
         init = torch.load(recipe.init, map_location=device, weights_only=False)
         if holdout_sha:
-            same_holdout(init, holdout_sha, "the initial checkpoint")
+            same_holdout(init, holdout_sha, "the initial checkpoint", holdout)
     if recipe.branch:
         branch = torch.load(recipe.branch, map_location=device, weights_only=False)
-        same_holdout(branch, holdout_sha, "the branch's trunk")
+        same_holdout(branch, holdout_sha, "the branch's trunk", holdout)
     return init, branch, None
 
 
@@ -369,6 +378,9 @@ def run(args: argparse.Namespace) -> None:
         raise ValueError("--until must be a step the run reads (`eval_every`) and keeps (`keep_every`) at")
     if recipe.schedule == "wsd" and not 0 < recipe.decay <= recipe.steps - recipe.warmup:
         raise ValueError("a warmup-stable-decay schedule needs a decay inside its steps")
+    focus = Path(recipe.synth_focus) if recipe.synth_focus else None
+    if (focus is None) != (recipe.synth_focus_share == 0) or (focus is not None and (not recipe.synth or recipe.lists)):
+        raise ValueError("a synthesised focus needs its rows, a share, a store and no lists")
     holdout = Path(recipe.holdout) if recipe.holdout else None
     pack = WriterPack(args.pack, holdout)
     assert train_role_only(pack), "a training batch could draw a spectrum or molecule outside the training role"
@@ -392,7 +404,7 @@ def run(args: argparse.Namespace) -> None:
     step, best, culled, cursor = 0, math.inf, False, 0  # cursor: the next batch of the stream (`wdata.Batches`)
     last = out / "last.pt"
     fresh = not last.exists()
-    init, trunk_state, state = starting_states(recipe, last, holdout_sha, device)
+    init, trunk_state, state = starting_states(recipe, last, holdout_sha, device, holdout)
     if init is not None:
         start = init
         if replace(config_of(start["config"]), board=config.board) != config:
@@ -468,12 +480,12 @@ def run(args: argparse.Namespace) -> None:
     # A step's calls, each (graph, batch): the writer's batch and, under `lists`, a batch of lists (graph
     # `len(shapes) + its bucket`) whose call makes the update.
     if recipe.lists:
-        halves = [load(Batches(args.pack, config, buckets, recipe.seed, store, recipe.np_share, cursor, holdout), recipe.workers - recipe.workers // 2),
+        halves = [load(Batches(args.pack, config, buckets, recipe.seed, store, recipe.np_share, cursor, holdout, focus, recipe.synth_focus_share), recipe.workers - recipe.workers // 2),
                   load(Lists(args.pack, config, LIST_BUCKETS, recipe.seed, store, recipe.list_synth_share, recipe.np_share, cursor, holdout),
                        recipe.workers // 2)]
         stream = ([plain, (len(shapes) + b, buf)] for plain, (b, buf) in zip(*halves, strict=True))
     else:
-        halves = [load(Batches(args.pack, config, buckets, recipe.seed, store, recipe.np_share, cursor, holdout), recipe.workers)]
+        halves = [load(Batches(args.pack, config, buckets, recipe.seed, store, recipe.np_share, cursor, holdout, focus, recipe.synth_focus_share), recipe.workers)]
         stream = ([plain] for plain in halves[0])
     # Every graph warms before any captures (`cuda_graph.prewarm`): hold steps until each graph has a batch.
     held: list[list[tuple[int, torch.Tensor]]] = []

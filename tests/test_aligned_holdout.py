@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import polars as pl
 import pytest
+import torch
 from test_aligned_writer import LIST_PRIOR, VOCAB, small_config, write_pack, write_synth
 
 from casmi.aligned.holdout import (
@@ -18,6 +19,9 @@ from casmi.aligned.holdout import (
     nearest_of,
     queries,
     read_rows,
+    relax,
+    relaxes,
+    sidecar,
     skeleton_matches,
     spectral_matches,
 )
@@ -546,3 +550,73 @@ def test_a_sharded_read_merges_into_the_unsharded_files_once_every_shard_is_writ
     report = json.loads((tmp_path / "writer.json").read_text())
     assert report["step"] == 9 and report["rows"] == 5 and report["gpu_s"] == 4.0 and report["scored_rows"] == {"writer_canon": 5}
     assert sorted(f.name for f in tmp_path.iterdir()) == ["writer.json", "writer_canon.parquet", "writer_prior.parquet"]
+
+
+def test_a_relaxed_hold_out_restores_only_its_near_rows_and_admits_its_parent_s_states(held, tmp_path):
+    path, _, parent = held
+    child = tmp_path / "relaxed.parquet"
+    record = relax(parent, child, ["L" * 14], "test")
+    assert record["restored"] == 1 and record["relaxes"] == digest(parent) and record["sha256"] == digest(child)
+    pack = WriterPack(path, child)
+    assert set(np.flatnonzero(pack.prior_held)) == HELD_PRIOR and set(np.flatnonzero(pack.synth_held)) == HELD_PRIOR
+    assert pack.molecules["train"].to_list() == WriterPack(path, parent).molecules["train"].to_list()
+    assert relaxes(child, digest(parent)) and not relaxes(parent, digest(child)) and not relaxes(child, "0" * 64)
+    both = tmp_path / "both.parquet"  # a variant's row is near its structure too: held whatever its nearness
+    pl.concat([pl.read_parquet(parent), pl.DataFrame([{"key": "K" * 14, "kind": "synth_near", "sim": 0.95}], schema=SCHEMA)]).write_parquet(both)
+    with pytest.raises(AssertionError, match="prior variant"):
+        relax(both, tmp_path / "bad.parquet", ["K" * 14], "test")
+    with pytest.raises(AssertionError, match="synth_near"):
+        relax(parent, tmp_path / "bad.parquet", ["Z" * 14], "test")
+
+    trunk, last = tmp_path / "trunk.pt", tmp_path / "run/last.pt"
+    torch.save({"step": 4, "holdout": digest(parent)}, trunk)
+    assert starting_states(Recipe(branch=str(trunk)), last, digest(child), "cpu", child)[1]["step"] == 4
+    assert starting_states(Recipe(init=str(trunk)), last, digest(child), "cpu", child)[0]["step"] == 4
+    with pytest.raises(ValueError, match="trunk"):  # the relaxation is checked, not assumed from the path
+        starting_states(Recipe(branch=str(trunk)), last, digest(child), "cpu")
+    reverse = tmp_path / "reverse.pt"  # a state that drew the restored rows cannot start a run that holds them
+    torch.save({"step": 4, "holdout": digest(child)}, reverse)
+    with pytest.raises(ValueError, match="trunk"):
+        starting_states(Recipe(branch=str(reverse)), last, digest(parent), "cpu", parent)
+    last.parent.mkdir()
+    torch.save({"step": 9, "holdout": digest(parent)}, last)
+    with pytest.raises(ValueError, match="last.pt"):  # a run's own states are of its one file
+        starting_states(Recipe(), last, digest(child), "cpu", child)
+
+    t = pl.read_parquet(child)  # a relaxed file that holds anything else apart from its parent is no relaxation
+    for other in (t.head(t.height - 1), pl.concat([t, t.head(1).with_columns(key=pl.lit("Z" * 14))])):
+        other.write_parquet(child)
+        record["sha256"] = digest(child)
+        sidecar(child).write_text(json.dumps(record))
+        assert not relaxes(child, digest(parent))
+
+
+def test_a_focus_draws_its_share_of_the_synthesised_rows_and_leaves_the_rest_of_the_stream(held, tmp_path):
+    path, synth, parent = held
+    child = tmp_path / "relaxed.parquet"
+    relax(parent, child, ["L" * 14], "test")
+    focus = tmp_path / "focus.npy"
+    np.save(focus, np.array([6]))
+    c = small_config(sources=2)
+    pack = WriterPack(path, child)
+    prior = {bytes(pack.prior_tok[pack.prior_off[r]:pack.prior_off[r + 1]]): r for r in range(len(pack.prior_off) - 1)}
+    buckets = (Bucket(16, 3, 6, 4),)
+
+    def synthesised(stream, n=40):
+        out = []
+        for _ in range(n):
+            b, buf = next(stream)
+            v = Shape(buckets[b], c).views(buf.numpy())
+            out.append([prior[strip(v["tokens"][i])] for i in range(buckets[b].queries, buckets[b].evidence)])
+        return np.array(out)
+
+    plain = synthesised(iter(Batches(path, c, buckets, synth=synth, holdout=child)))
+    every = synthesised(iter(Batches(path, c, buckets, synth=synth, holdout=child, focus=focus, focus_share=1.0)))
+    half = synthesised(iter(Batches(path, c, buckets, synth=synth, holdout=child, focus=focus, focus_share=0.5)))
+    assert (every == 6).all() and (plain != 6).mean() > 0.5
+    swapped = half != plain
+    assert 0.3 < swapped.mean() < 0.7 and (half[swapped] == 6).all()  # the rest are the plain stream's rows
+    with pytest.raises(AssertionError, match="focus row"):  # under the parent the row has no synthesised spectra
+        next(iter(Batches(path, c, buckets, synth=synth, holdout=parent, focus=focus, focus_share=0.5)))
+    with pytest.raises(ValueError, match="focus"):
+        Batches(path, c, buckets, synth=synth, holdout=child, focus=focus)

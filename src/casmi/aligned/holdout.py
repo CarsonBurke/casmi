@@ -36,6 +36,10 @@ structure, twin or prior_variant key is never drawn (formula-only, synthesised, 
 synth_near row has no synthesised spectra. The prior rows are matched by the pack's `prior_key.npy`, so a pack needs
 its formula index. The trainer takes it as the recipe's `holdout` and records the file's digest in every state.
 
+A relaxed hold-out (`relax`) is another's with some synth_near rows removed, beside a record of the parent's digest:
+the test of whether synthesised spectra of a structure's neighbours carry its series. A state trained under the
+parent saw less than the relaxed file allows, so a run under the relaxed file may branch from it (`relaxes`).
+
 The read (`queries`, `read`): a structure (not a twin) with `absent`, a spelling and a pack spectrum is a query of
 `cls` "R": its pack spectra of its most frequent domain, in pack order, the first `MAX_SPECTRA`. Its `pool`: z_np and
 z_other (cell z by `np_like`; the headline), z_series (cell z with `series_train`) and z_mate (series-present
@@ -105,6 +109,52 @@ class Holdout:
         structures = np.union1d(ids["structure"], ids["twin"])
         prior = np.union1d(structures, ids["prior_variant"])
         return cls(t, structures, prior, np.union1d(prior, ids["synth_near"]), digest(path))
+
+
+def sidecar(path: Path) -> Path:
+    """A relaxed hold-out's record of what it relaxes (`relax`)."""
+    return Path(path).with_suffix(".relaxes.json")
+
+
+def relax(parent: Path, out: Path, restore: list[str], why: str) -> dict:
+    """The hold-out `parent` with the synth_near rows of keys `restore` removed, written to `out` with its record
+    (`sidecar`: the parent's digest and path, what was restored and why). Under it those prior rows have synthesised
+    spectra again and everything else is held as under `parent`: no structure, twin or prior variant moves, so a state
+    trained under `parent` saw nothing `out` holds (`relaxes`). Each restored key must be a synth_near key of
+    `parent` and no key it holds otherwise (a structure's, twin's or variant's row stays held whatever its nearness)."""
+    h = Holdout.read(parent)
+    restore = sorted(set(restore))
+    near = set(h.table.filter(kind="synth_near")["key"].to_list())
+    held = set(h.table.filter(pl.col("kind") != "synth_near")["key"].to_list())
+    assert set(restore) <= near, "a restored key that is not one of the parent's synth_near rows"
+    assert not set(restore) & held, "a restored key the parent holds as a structure, twin or prior variant"
+    t = h.table.filter(~((pl.col("kind") == "synth_near") & pl.col("key").is_in(pl.Series(restore, dtype=pl.String).implode())))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    t.write_parquet(out)
+    record = {"relaxes": h.digest, "parent": str(Path(parent).resolve()), "restored": len(restore), "why": why, "sha256": digest(out)}
+    sidecar(out).write_text(json.dumps(record, indent=1) + "\n")
+    return record
+
+
+def relaxes(child: Path, parent_sha: str) -> bool:
+    """Whether hold-out `child` is `relax` of the hold-out of digest `parent_sha`: its record names that digest, the
+    record's parent file still has it, and the two tables differ only by synth_near rows the child lacks. A state
+    trained under the parent may then start a run under the child (`casmi.aligned.wtrain.starting_states`); never
+    the reverse, nor a resume (a run's own states are of one file)."""
+    path = sidecar(child)
+    if not path.exists():
+        return False
+    record = json.loads(path.read_text())
+    if record["relaxes"] != parent_sha or record["sha256"] != digest(child) or digest(record["parent"]) != parent_sha:
+        return False
+    parent, kid = pl.read_parquet(record["parent"]), pl.read_parquet(child)
+    if parent.schema != kid.schema:
+        return False
+    rows = set(parent.hash_rows().to_list())
+    kept = kid.hash_rows().to_list()
+    gone = parent.filter(~parent.hash_rows().is_in(pl.Series(kept, dtype=pl.UInt64).implode()))
+    return set(kept) <= rows and len(kept) == len(set(kept)) and (gone["kind"] == "synth_near").all() \
+        and parent.height - gone.height == kid.height
 
 
 @njit(cache=True)

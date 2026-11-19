@@ -389,6 +389,17 @@ def draw_rows(rng: np.random.Generator, rows: np.ndarray, np_rows: np.ndarray, n
     return out
 
 
+def focus_rows(rng: np.random.Generator, drawn: np.ndarray, focus: np.ndarray, share: float) -> np.ndarray:
+    """`drawn` with each row replaced, with probability `share`, by one of `focus` drawn uniformly (none: as drawn).
+    Its own generator: the rows not replaced are the stream's without a focus, batch for batch."""
+    if not share or not len(focus):
+        return drawn
+    out = drawn.copy()
+    swap = rng.random(len(out)) < share
+    out[swap] = focus[rng.integers(len(focus), size=int(swap.sum()))]
+    return out
+
+
 def spelling_draws(m_sp: np.ndarray, canonical: np.ndarray, mols: np.ndarray, u: np.ndarray, v: np.ndarray) -> np.ndarray:
     """The spelling a query of each of `mols` is written in, from two uniform draws a query: its canonical one (its
     first) when the molecule has one and u < .5, else one of its spellings uniformly by v."""
@@ -410,7 +421,7 @@ def query_buckets(m_sp: np.ndarray, sp_off: np.ndarray, canonical: np.ndarray, m
     return sum(0.5 * per_mol[g].mean(0) for g in groups)[: len(buckets)]
 
 
-STREAMS = ("bucket", "queries", "synth", "alone")  # a batch's independent draws (`Batches`)
+STREAMS = ("bucket", "queries", "synth", "alone", "focus")  # a batch's independent draws (`Batches`)
 
 
 class Batches(torch.utils.data.IterableDataset):
@@ -426,20 +437,25 @@ class Batches(torch.utils.data.IterableDataset):
     `np_share`, which draws the prior rows) see the same queries, batch for batch. A query of the drawn bucket is a
     query drawn as the module's "Training" says and kept if its spelling falls in the bucket (rejection: the kept
     ones follow the same distribution restricted to the bucket). The prior rows (synthesised and formula-only) are
-    drawn by `draw_rows` with `np_share`. Under a `holdout` (`casmi.aligned.holdout`) the pack is its held-out view:
+    drawn by `draw_rows` with `np_share`; with a `focus` (an .npy of prior rows), each synthesised row is then one of
+the focus rows of its bucket with probability `focus_share` (`focus_rows`). Under a `holdout` (`casmi.aligned.holdout`) the pack is its held-out view:
     no query, template, prior row or synthesised spectrum of a held-out structure is drawn."""
 
     def __init__(self, path, config: WriterConfig, buckets: tuple[Bucket, ...] = BUCKETS, seed: int = 0,
-                 synth: Path | None = None, np_share: float = 0.0, start: int = 0, holdout: Path | None = None):
+                 synth: Path | None = None, np_share: float = 0.0, start: int = 0, holdout: Path | None = None,
+                 focus: Path | None = None, focus_share: float = 0.0):
         if (synth is None) != all(b.synth == 0 for b in buckets):
             raise ValueError("synthesised rows need a store, and a store buckets that hold them")
+        if (focus is None) != (focus_share == 0) or (focus is not None and synth is None):
+            raise ValueError("a focus needs its rows, a share and a synthesised store")
         self.path, self.config, self.buckets, self.seed, self.synth = path, config, buckets, seed, synth
         self.np_share, self.start, self.holdout = np_share, start, holdout
+        self.focus, self.focus_share = focus, focus_share
         self._ready = False
 
     def __getstate__(self) -> dict:
         """What a worker is sent: the arguments, not the arrays a process prepares for itself."""
-        keep = ("path", "config", "buckets", "seed", "synth", "np_share", "start", "holdout")
+        keep = ("path", "config", "buckets", "seed", "synth", "np_share", "start", "holdout", "focus", "focus_share")
         return {k: self.__dict__[k] for k in keep} | {"_ready": False}
 
     def _prepare(self) -> None:
@@ -468,6 +484,9 @@ class Batches(torch.utils.data.IterableDataset):
             self.synth_np = [rows[is_np[rows]] for rows in self.synth_rows]
             assert all(len(rows) for rows in self.synth_rows), "a bucket without a synthesised structure"
             assert not self.np_share or all(len(rows) for rows in self.synth_np), "a bucket without a synthesised natural product"
+            focus = np.unique(np.load(self.focus)) if self.focus is not None else np.zeros(0, np.int64)
+            assert self.synth_source.has[focus].all(), "a focus row without synthesised spectra under the pack's hold-out"
+            self.synth_focus = [np.intersect1d(rows, focus) for rows in self.synth_rows]
         assert not self.np_share or all(len(rows) for rows in self.prior_np), "a bucket without a natural product"
         self.query_p = query_buckets(self.m_sp, self.sp_off, self.canonical, self.mols, self.groups, self.buckets)
         share = self.query_p / np.array([b.queries for b in self.buckets])
@@ -513,7 +532,8 @@ class Batches(torch.utils.data.IterableDataset):
         at = bucket.queries
         if bucket.synth:
             s = rng["synth"]
-            for i, r in enumerate(draw_rows(s, self.synth_rows[b], self.synth_np[b], bucket.synth, self.np_share), at):
+            drawn = draw_rows(s, self.synth_rows[b], self.synth_np[b], bucket.synth, self.np_share)
+            for i, r in enumerate(focus_rows(rng["focus"], drawn, self.synth_focus[b], self.focus_share), at):
                 tok = pack.prior_tok[self.prior_off[r]:self.prior_off[r + 1]]
                 v["tokens"][i, :len(tok)] = tok
                 v["formula"][i] = pack.prior_formula[r]
