@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import asdict
 
 import numpy as np
 import polars as pl
@@ -153,3 +154,18 @@ def test_fill_scores_only_the_null_rows(tmp_path):
     write(other := tmp_path / "other", [-9.0, None, None])
     with pytest.raises(AssertionError, match="both"):
         fread.fill(main, other)
+
+
+def test_lib_drops_are_a_function_of_the_step():
+    r = ftrain.Recipe(lib_dropout=0.25)
+    a = ftrain.lib_drops(r, 7, 4000)
+    assert np.array_equal(a, ftrain.lib_drops(r, 7, 4000)) and not np.array_equal(a, ftrain.lib_drops(r, 8, 4000))
+    assert abs(a.mean() - 0.25) < 0.03
+    assert not ftrain.lib_drops(ftrain.Recipe(lib_dropout=0.0), 7, 100).any()
+    assert ftrain.lib_drops(ftrain.Recipe(lib_dropout=1.0), 7, 100).all()
+
+
+def test_restore_reads_a_predating_recipe_as_it_ran():
+    old = {k: v for k, v in asdict(ftrain.Recipe()).items() if k != "lib_dropout"}
+    assert ftrain.restore({"recipe": old}).lib_dropout == 0.0
+    assert ftrain.restore({"recipe": asdict(ftrain.Recipe(lib_dropout=0.3))}).lib_dropout == 0.3

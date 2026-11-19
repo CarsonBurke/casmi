@@ -37,9 +37,11 @@ from torch import nn
 
 from casmi.denovo.model import count_features
 from casmi.forward.data import ITEMS, N_PEAK_FEATURES
+from casmi.spectra import LIB_INDEX, LIBS
 
 N_ELEMENTS = 16  # `casmi.chem.ELEMENTS`
-N_LIBS = 12  # `casmi.spectra.LIBS`
+N_LIBS = len(LIBS)
+UNKNOWN_LIB = LIB_INDEX["unknown"]
 N_DOMAINS = 8  # `casmi.data.domains.DOMAINS`
 N_ADDUCTS = 32
 MAX_CUTS = 3
@@ -73,21 +75,34 @@ def fourier(x: torch.Tensor, bands: int, lo: float, hi: float) -> torch.Tensor:
 class Acquisition(nn.Module):
     """Per spectrum, its acquisition as a vector: library (the source lab and protocol, the axis M1 found matters),
     instrument domain, adduct, polarity, every collision energy of the spectrum (a stepped spectrum's several, the
-    unknown ones flagged), precursor m/z."""
+    unknown ones flagged), precursor m/z.
+
+    A library's row is trained only by that library's spectra, so a library with none (enveda-np-examples, the
+    label of every competition test spectrum: `casmi.data.test_set.PROXY_LIB`) would condition on its random
+    initial row. `lib_seen` (persistent, set by the trainer from its training spectra: `ftrain.seen_libraries`)
+    sends every other library to the "unknown" row, which training trains by relabelling a share of its spectra
+    as unknown (`ftrain.Recipe.lib_dropout`). A checkpoint that predates the buffer loads with every library seen
+    (its behaviour unchanged)."""
 
     def __init__(self, c: ForwardConfig):
         super().__init__()
         self.c = c
         d = c.d_cond
         self.lib, self.domain, self.adduct = nn.Embedding(N_LIBS, d), nn.Embedding(N_DOMAINS, d), nn.Embedding(N_ADDUCTS, d)
+        self.register_buffer("lib_seen", torch.ones(N_LIBS, dtype=torch.bool))
         self.mode = nn.Embedding(2, d)
         n_energy = 1 + 2 * c.energy_bands
         self.cont = nn.Linear(n_energy + 2 + 2 * c.energy_bands + 1, d)
         self.mlp = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, d), nn.GELU(), nn.Linear(d, d))
         self.norm = nn.LayerNorm(d)
 
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        state_dict.setdefault(prefix + "lib_seen", torch.ones(N_LIBS, dtype=torch.bool))
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
+
     def forward(self, lib, domain, adduct, mode, ce, pmz) -> torch.Tensor:
         c = self.c
+        lib = torch.where(self.lib_seen[lib], lib, UNKNOWN_LIB)
         with torch.autocast("cuda", enabled=False):
             known = ce.isfinite()
             e = torch.where(known, ce, 0.0).float().clamp(min=0)

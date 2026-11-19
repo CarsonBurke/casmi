@@ -309,12 +309,12 @@ class Stream(torch.utils.data.IterableDataset):
 def load(run: Path, device) -> tuple[torch.nn.Module, dict]:
     """A run's last.pt with its EMA weights loaded (the weights `ftrain`'s reads use)."""
     from casmi.one.forward import ForwardConfig
-    from casmi.one.ftrain import FModel, Recipe
+    from casmi.one.ftrain import FModel, restore
     from casmi.one.trunk import TrunkConfig
     from casmi.training import EMA
 
     saved = torch.load(run / "last.pt", map_location="cpu", weights_only=False)
-    recipe = Recipe(**saved["recipe"])
+    recipe = restore(saved)
     model = FModel(TrunkConfig(**recipe.model), ForwardConfig(**recipe.forward)).to(device)
     model.load_state_dict(saved["model"])
     ema = EMA(model.trained(), 1 - 1 / recipe.ema_steps)

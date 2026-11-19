@@ -337,3 +337,25 @@ def test_wire_batch_refuses_a_spectrum_its_dtypes_cannot_hold_and_writes_nothing
     with pytest.raises(OverflowError, match="adduct 40000"):
         b.add(0, rec, [sp])
     assert (b.buf == before).all() and b.rows == 0
+
+
+def test_unseen_library_reads_the_unknown_row():
+    from casmi.one.forward import N_LIBS, UNKNOWN_LIB, Acquisition
+
+    torch.manual_seed(0)
+    a = Acquisition(ForwardConfig()).eval()
+    ce = torch.tensor([[20.0, 40.0, float("nan")]] * 3)
+    args = (torch.tensor([0, 0, 0]), torch.tensor([2, 2, 2]), torch.tensor([1, 1, 1]), ce, torch.full((3,), 300.0))
+    lib = torch.tensor([1, UNKNOWN_LIB, 0])
+    before = a(lib, *args)
+    assert not torch.allclose(before[0], before[1])  # every row its own: library 1 reads its (untrained) row
+    a.lib_seen[1] = False
+    after = a(lib, *args)
+    assert torch.equal(after[0], after[1]) and torch.equal(after[2], before[2])
+    # A checkpoint without the buffer loads with every library seen; one with it keeps its mask.
+    old = {k: v for k, v in a.state_dict().items() if k != "lib_seen"}
+    b = Acquisition(ForwardConfig())
+    b.load_state_dict(old)
+    assert b.lib_seen.all() and len(b.lib_seen) == N_LIBS
+    b.load_state_dict(a.state_dict())
+    assert not b.lib_seen[1] and b.lib_seen.sum() == N_LIBS - 1
