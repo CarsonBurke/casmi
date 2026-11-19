@@ -59,11 +59,12 @@ problem, not a style problem.
   slices) is a defect to measure and remove. A job ships as close to the minimum as the code can get.
 - Measure the answer, not by brute force: count, index or difference instead of enumerating and materialising.
 - CPU jobs over 0.5 CPU-h: at most 8 workers unless the lead approves more. Bound memory, record peak RSS.
-- The box has 60 GB RAM shared with the GPU job's loaders and the user's desktop. Any job with workers, or one
-  predicted over 4 GB, runs under `systemd-run --user --scope -p MemoryMax=<bound> -p MemorySwapMax=0` with the
-  peak predicted beforehand, and the bound set below what `free` reports available at launch (a cap above free
-  memory protects nothing). Workers share read-only stores through mmap; never load a whole store per worker.
-  Scripts that start a pool keep all work under `if __name__ == "__main__":` (forkserver children re-import them).
+- Memory is held to the same standard as GPU time. Before running, predict the job's peak RSS and its minimum (the
+  bytes the answer needs resident). Any excess is a defect to remove, not a limit to raise: workers share read-only
+  stores through mmap or receive only their slice, never a whole copy each; data streams in chunks instead of being
+  materialised; scripts that start a pool keep all work under `if __name__ == "__main__":` (forkserver children
+  re-import them). A memory cap does not make a wasteful program acceptable. Record measured peak against the
+  prediction; a gap is a bug to diagnose.
 - Measure with `casmi.usage`, never `RUSAGE_CHILDREN` (blind to forkserver workers): `Scope` for the job's totals
   (CPU, anon peak apart from page cache) under `systemd-run --scope`; `process()` returned from each worker task,
   summed by `Workers`.
