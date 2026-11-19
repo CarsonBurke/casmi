@@ -288,11 +288,11 @@ def write_candidates(out: Path, rows: pl.DataFrame, tokens: tuple[str, ...], ran
             "pool": pool_usage.report()}
 
 
-def holdout_table(holdout: Path, store, workers: int) -> pl.DataFrame:
+def holdout_table(holdout: Path, pack: WriterPack, store, workers: int) -> pl.DataFrame:
     """`bucket_table` of a hold-out's read queries (qid, key, smiles, formula), without a shortlist."""
     from casmi.aligned.holdout import queries
 
-    q = queries(WriterPack(PACK), holdout).select("qid", "mol_id").join(
+    q = queries(pack, holdout).select("qid", "mol_id").join(
         pl.read_parquet(STRUCTURES, columns=["mol_id", "key", "smiles", "formula"]).select(pl.col("mol_id").cast(pl.Int64), "key", "smiles", "formula"),
         on="mol_id", how="left", maintain_order="left")
     none = pl.DataFrame(schema={"qid": pl.UInt32, "ik14": pl.String, "is_true": pl.Boolean, "smiles": pl.String})
@@ -302,7 +302,7 @@ def holdout_table(holdout: Path, store, workers: int) -> pl.DataFrame:
     return t
 
 
-def cands(lists: str, workers: int, holdout: Path | None = None) -> None:
+def cands(lists: str, workers: int, holdout: Path | None = None, pack: Path = PACK) -> None:
     """Spell every distinct structure of a list's table; `s1` and `bucket` also write their tables (`s1`: qid, ik14,
     is_true; `bucket`: `bucket_table`'s columns without the SMILES)."""
     from casmi.aligned.pack import vocab
@@ -330,7 +330,7 @@ def cands(lists: str, workers: int, holdout: Path | None = None) -> None:
         elif lists == "holdout":
             from casmi.e2s.isomers import IsomerStore
 
-            rows = holdout_table(holdout, IsomerStore.open(unmasked=True), workers)
+            rows = holdout_table(holdout, WriterPack(pack), IsomerStore.open(unmasked=True), workers)
             rows.drop("smiles").write_parquet(out / "table.parquet")
         else:
             rows = s1_table()
@@ -850,6 +850,7 @@ def run(args: argparse.Namespace) -> None:
     for name, x in scores.items():
         t.with_columns(score=pl.Series(x).fill_nan(None)).write_parquet(out / "scores" / f"{name}.parquet")
     record = {"run": str(args.run.resolve()), "step": state["step"], "lists": lists, "rows": len(t), "queries": len(queries),
+              "trained_holdout": state.get("holdout"), "holdout_sha256": built["lists_sha256"] if lists == "holdout" else None,
               "queries_unscored": sum(q is None or len(q[1]) == 0 for q in queries), "batches": reader.batches,
               "scored_rows": {k: int(np.isfinite(x).sum()) for k, x in scores.items()}, "gpu_s": reader.gpu_s,
               "seconds": time.monotonic() - start, "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30,
@@ -879,7 +880,7 @@ def main() -> None:
 
         args.holdout = NOVEL_Z
     if args.stage == "cands":
-        cands(args.lists, min(args.workers, 8), args.holdout)
+        cands(args.lists, min(args.workers, 8), args.holdout, args.pack)
     else:
         {"dev": dev, "run": run}[args.stage](args)
 

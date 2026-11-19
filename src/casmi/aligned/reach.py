@@ -36,6 +36,7 @@ import polars as pl
 import torch
 
 from casmi import usage
+from casmi.aligned.holdout import NOVEL_Z, digest, queries
 from casmi.aligned.pack import OUT as PACK
 from casmi.aligned.pack import STRUCTURES, WriterPack
 from casmi.aligned.wdata import evidence_rows
@@ -181,12 +182,8 @@ def run(args: argparse.Namespace) -> None:
     model.load_state_dict(state["model"])
     pack = WriterPack(args.pack)
     assert pack.vocab == vocab, "the run and the pack disagree on the vocabulary"
-    if args.set == "holdout":  # the hold-out's absent structures, read from the pack's spectra of them
-        from casmi.aligned.holdout import queries
-
-        q = queries(pack, args.holdout)
-    else:
-        q = pack.queries.filter(set=args.set)
+    # a hold-out's read: its absent structures, read from the pack's spectra of them
+    q = queries(pack, args.holdout) if args.set == "holdout" else pack.queries.filter(set=args.set)
     if args.limit:
         q = q.sample(args.limit, seed=0)
     truths = pl.read_parquet(STRUCTURES, columns=["mol_id", "smiles", "key", "formula"]).join(
@@ -246,6 +243,8 @@ def run(args: argparse.Namespace) -> None:
     rows = rows.with_columns(pl.col("complete", "distinct_spellings", "valid_spellings", "distinct").fill_null(0))
     rows.write_parquet(args.out / "rows.parquet")
     report = {"run": str(args.run.resolve()), "step": state["step"], "set": args.set, "formula_only": args.formula_only,
+              "trained_holdout": state.get("holdout"),  # the digest of the hold-out best.pt trained under (None: none)
+              "holdout_sha256": digest(args.holdout) if args.set == "holdout" else None,
               "draws": draws, "queries": len(q), "without_spectra": int((~read).sum()),
               "cells": summarise(rows), "invocations": len(held) + bool(records), "decode_s_last": decoder.seconds,
               "precision": str(decoder.dtype).removeprefix("torch."),
@@ -278,8 +277,6 @@ def main() -> None:
     args = ap.parse_args()
     args.workers = min(args.workers, 8)
     if args.set == "holdout" and args.holdout is None:
-        from casmi.aligned.holdout import NOVEL_Z
-
         args.holdout = NOVEL_Z
     run(args)
 
