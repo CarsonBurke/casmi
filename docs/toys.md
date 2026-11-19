@@ -80,3 +80,7 @@ Results and status: ABLATIONS.md entries named `toy-*`.
 - Synthesis: the largest addressable block is holder-anchored writing. Its yield is holder recall from the spectrum ×
   rank among the holder's edits, and that rank is limited by near-isomer confusability, so the prior (T-P) decides it.
   T-U continues on holder retrieval.
+- Holders (2026-11-19, ABLATIONS `toy-holders`): the inverse model finds a one-exchange holder at hit@1 .12 and @10 .34
+  (hidden-like weight); recovered ≈ .005-.02 MRR, ≤ .05 even with perfect recall. Parked. With assembly (.01-.02)
+  and two-donor writing (3/685), no writing mechanism is worth more than ~.02 today. Priority returns to the
+  listed sets: the separable-rival spectral loss (T-B) and the near-isomer prior (T-P).
