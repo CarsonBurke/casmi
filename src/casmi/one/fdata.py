@@ -29,11 +29,13 @@ each compiles once. A structure enters a batch with all of its instances or not 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import cache
 
 import numpy as np
 import torch
 from numba import njit
 
+from casmi.batchbuf import TORCH_DTYPES, layout, views
 from casmi.chem import ELECTRON, ELEMENT_INDEX
 from casmi.forward.data import (
     ITEMS,
@@ -339,6 +341,29 @@ def batch_fields(shape: Shape, wire: bool = False) -> dict[str, tuple[np.dtype, 
     return out
 
 
+class Wire:
+    """A bucket's wire batches as one flat byte buffer (`casmi.batchbuf`): one tensor for a worker to share, the
+    loader to pin and the device to take in one copy, read there through fixed views (it is the shape
+    `casmi.cuda_graph.StaticBatch` takes). Fields: `batch_fields(shape, wire=True)` and `slot` (S,), the caller's
+    id of each spectrum slot (-1 none)."""
+
+    def __init__(self, shape: Shape):
+        self.shape = shape
+        self.fields = batch_fields(shape, wire=True) | {"slot": (np.int64, (shape.spectra,), -1)}
+        self.lay, self.nbytes = layout({k: (dt, s) for k, (dt, s, _) in self.fields.items()})
+
+    def layout(self):
+        return self.lay, self.nbytes
+
+    def views(self, buf):
+        return views(buf, self.lay)
+
+
+@cache
+def wire_of(shape: Shape) -> Wire:
+    return Wire(shape)
+
+
 def _fields(B, N, F, U, S, P, E) -> dict[str, tuple[np.dtype, tuple[int, ...], float]]:
     return {
         "element": (np.int64, (B, N), -1), "node": (np.int64, (B, N), 0), "edge": (np.int64, (B, N, N), 0),
@@ -366,16 +391,27 @@ class Batch:
     spectra: int = 0
     edges: int = 0
     keys: list = field(default_factory=list)  # per row the caller's key
+    buf: np.ndarray | None = None  # a wire batch's flat buffer (`Wire`), whose views `v` are
 
-    wire: bool = False
+    @property
+    def wire(self) -> bool:
+        return self.buf is not None
 
     @classmethod
     def empty(cls, shape: Shape, wire: bool = False) -> Batch:
-        fields = batch_fields(shape, wire)
-        if wire:
-            for k, top in wire_bounds(shape).items():
-                assert top <= np.iinfo(fields[k][0]).max, f"{shape}: {k} up to {top} overflows its wire {fields[k][0]}"
-        return cls(shape, {k: np.full(s, fill, dt) for k, (dt, s, fill) in fields.items()}, wire=wire)
+        """An empty batch: plain (a field an array), or wire (the fields views of one flat buffer, `Wire`)."""
+        if not wire:
+            return cls(shape, {k: np.full(s, fill, dt) for k, (dt, s, fill) in batch_fields(shape).items()})
+        w = wire_of(shape)
+        for k, top in wire_bounds(shape).items():
+            dt = w.fields[k][0]
+            assert top <= np.iinfo(dt).max, f"{shape}: {k} up to {top} overflows its wire {np.dtype(dt)}"
+        buf = np.zeros(w.nbytes, np.uint8)
+        v = w.views(buf)
+        for k, (_, _, fill) in w.fields.items():
+            if fill:
+                v[k][...] = fill
+        return cls(shape, v, buf=buf)
 
     def add(self, key, rec: Record, specs: list[Spectrum]) -> bool:
         """Adds a structure and its instances; False (nothing added) when the batch lacks room."""
@@ -488,12 +524,10 @@ def on_device(t: dict) -> dict:
     B, N = t["element"].shape
     S, P = t["peak_mz"].shape
     plain = _fields(B, N, t["frag_u"].shape[1], t["u_mass"].shape[1], S, P, t["e_peak"].shape[0])
-    out = {k: v.to(_TORCH[np.dtype(plain[k][0])]) if k in plain else v for k, v in t.items() if k not in _WIRE_ONLY}
+    out = {k: v.to(TORCH_DTYPES[np.dtype(plain[k][0])]) if k in plain else v for k, v in t.items() if k not in _WIRE_ONLY}
     out["item_valid"] = device_item_valid(t)
     out["pmz"] = t["s_pmz"].float()
     return out
 
 
 _WIRE_ONLY = ("u_h", "u_o", "u_n", "s_charge", "s_carrier_mass", "s_carrier_h", "s_pmz")
-_TORCH = {np.dtype(np.int64): torch.int64, np.dtype(np.int16): torch.int16, np.dtype(np.float32): torch.float32,
-          np.dtype(np.bool_): torch.bool}

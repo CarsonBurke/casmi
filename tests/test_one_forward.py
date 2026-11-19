@@ -275,13 +275,15 @@ def test_wire_batch_is_the_plain_batch_on_the_device():
     shape = fdata.Shape(atoms=24, rows=6, frags=256, formulas=192, spectra=16, edges=16 * 400)
     plain, wire = _plain_and_wire(shape, store, specs_of)
     assert plain.spectra < shape.spectra and plain.rows < shape.rows  # empty slots on both axes
-    a, b = tensors(plain), fdata.on_device(tensors(wire))
-    assert a.keys() == b.keys()
+    # Through the flat buffer, as the read sends it; the caller's slot ids pass through.
+    wire.v["slot"][:3] = [7, 8, 9]
+    a, b = tensors(plain), fdata.on_device(fdata.wire_of(shape).views(torch.from_numpy(wire.buf.copy())))
+    assert b.keys() - a.keys() == {"slot"} and b["slot"][:4].tolist() == [7, 8, 9, -1]
     for k in a:
         torch.testing.assert_close(b[k], a[k], rtol=0, atol=0, equal_nan=True, msg=k)
     iv = a["item_valid"][:plain.spectra]
     assert 0 < iv.sum() < iv.numel() and iv[..., 1::2].any()  # rules and bound cut items; carrier items exist
-    assert sum(v.nbytes for v in wire.v.values()) < sum(v.nbytes for v in plain.v.values())
+    assert wire.buf.nbytes < sum(v.nbytes for v in plain.v.values())
     assert fdata.on_device(a) is a
 
 

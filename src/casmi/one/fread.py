@@ -209,9 +209,9 @@ def chunks(rows: np.ndarray, atom_off: np.ndarray) -> list[tuple[int, np.ndarray
 
 class Stream(torch.utils.data.IterableDataset):
     """Collated batches of a shard's chunks, round-robin over workers (as `ftrain.ReadStream`, over graph rows):
-    each the `fdata.Batch` fields, `inst` (the instance per spectrum slot, -1 none) and `bucket`. A structure whose
-    record is unusable is left out (its instances stay unread). `wire`: wire batches (`fdata.Batch.empty`), made whole
-    on the device by `ftrain.to_device`."""
+    each the `fdata.Batch` fields, `inst` (the instance per spectrum slot, -1 none) and `bucket`; `wire`: each
+    `buf`, a wire batch's flat buffer (`fdata.Wire`, the instances its `slot`), and `bucket`. A structure whose
+    record is unusable is left out (its instances stay unread)."""
 
     def __init__(self, out: Path, jobs: list[tuple[int, np.ndarray]], wire: bool = False):
         self.out, self.jobs, self.wire = out, jobs, wire
@@ -246,9 +246,13 @@ class Stream(torch.utils.data.IterableDataset):
 
     @staticmethod
     def _out(b: fdata.Batch, slots: list[int]) -> dict[str, np.ndarray]:
+        k = np.array(fdata.SHAPES.index(b.shape))
+        if b.wire:
+            b.v["slot"][:len(slots)] = slots
+            return {"buf": b.buf, "bucket": k}
         inst = np.full(b.shape.spectra, -1, np.int64)
         inst[:len(slots)] = slots
-        return b.v | {"inst": inst, "bucket": np.array(fdata.SHAPES.index(b.shape))}
+        return b.v | {"inst": inst, "bucket": k}
 
 
 def load(run: Path, device) -> tuple[torch.nn.Module, dict]:
@@ -270,8 +274,13 @@ def load(run: Path, device) -> tuple[torch.nn.Module, dict]:
 
 
 @torch.no_grad()
-def read(run: Path, out: Path, shard: int, shards: int, workers: int) -> None:
+def read(run: Path, out: Path, shard: int, shards: int, workers: int, wire: bool = True) -> None:
+    """Shard `shard` of `shards`' instance log-likelihoods. `wire` (the default): wire batches, each one flat buffer
+    copied into a bucket's static device buffer and read by a CUDA graph of `fdata.on_device` and F's forward
+    (`casmi.cuda_graph.GraphedForward`, one memory pool for the buckets), so the main process pins and copies one
+    tensor a batch and launches one graph. Not: plain batches, F compiled and launched kernel by kernel."""
     from casmi import usage
+    from casmi.cuda_graph import GraphedForward, StaticBatch
     from casmi.one.ftrain import cap_compile_pool, read_fn, to_device
     from casmi.structure.graph import graph_cache
 
@@ -285,16 +294,24 @@ def read(run: Path, out: Path, shard: int, shards: int, workers: int) -> None:
     n = len(d["row"])
     ll = torch.full((n + 1,), torch.nan, device=device)
     compiled = [torch.compile(read_fn, dynamic=False) for _ in fdata.SHAPES]
-    loader = torch.utils.data.DataLoader(Stream(out, jobs, wire=True), batch_size=None, num_workers=workers, pin_memory=True,
-                                         prefetch_factor=4, multiprocessing_context="forkserver")
+    if wire:
+        pool = torch.cuda.graph_pool_handle()
+        graphed = [GraphedForward(model, lambda v, f=f: f(model, fdata.on_device(v)), StaticBatch(fdata.wire_of(sh), device),
+                                  torch.bfloat16, pool=lambda: pool) for f, sh in zip(compiled, fdata.SHAPES, strict=True)]
+    loader = torch.utils.data.DataLoader(Stream(out, jobs, wire=wire), batch_size=None, num_workers=workers,
+                                         pin_memory=True, prefetch_factor=4, multiprocessing_context="forkserver")
     seen, t_first, batches = set(), None, 0
     with usage.Scope() as scope:
         for batch in loader:
-            inst = batch.pop("inst").to(device, non_blocking=True)
             k = int(batch.pop("bucket"))
             t0 = time.monotonic()
-            with torch.autocast("cuda", dtype=torch.bfloat16):
-                o = compiled[k](model, to_device(batch, device))
+            if wire:
+                o = graphed[k](batch["buf"])
+                inst = graphed[k].batch.views["slot"]
+            else:
+                inst = batch.pop("inst").to(device, non_blocking=True)
+                with torch.autocast("cuda", dtype=torch.bfloat16):
+                    o = compiled[k](model, to_device(batch, device))
             ll[torch.where(inst >= 0, inst, n)] = o["ll"].float()
             if k not in seen:
                 torch.cuda.synchronize()
@@ -375,11 +392,12 @@ def main() -> None:
     ap.add_argument("--shards", type=int, default=1)
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--label", default="")
+    ap.add_argument("--plain", action="store_true", help="read: plain batches, no CUDA graphs (`read`'s wire)")
     a = ap.parse_args()
     if a.stage == "prepare":
         prepare(a.cands, a.queries, a.out, a.drop, a.workers)
     elif a.stage == "read":
-        read(a.run, a.out, a.shard, a.shards, min(a.workers, 8))
+        read(a.run, a.out, a.shard, a.shards, min(a.workers, 8), wire=not a.plain)
     else:
         finish(a.run, a.out, a.label)
 
