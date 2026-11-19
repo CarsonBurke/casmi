@@ -206,6 +206,9 @@ Disk full (8 GB free). The lead approved the Tier B items; every path, its exclu
 - Stripped of bulky files, keeping json, md, txt, code, files under 2 MB and every path cited in ABLATIONS.md, docs/
   or predictions files: e180fix, chain_sf, refactor_20261106/07, dreams, w2_p1, v12, forward_primary_recovery, and
   `e2s_20261109/{pmi0,pmi0_big,fragcost}`.
+- Second pass (user: "checkpoints we wouldn't use"): `*.pt` of the read and retired arms in `runs/`: aligned/ab arms om-a, om-ab, t12-pair, t12-pairswap,
+  t12-synth0, t12-tmatch, t12-contest and t21-d6k; e2s/ktrain/*, the older e2s and omni ladder arms, and forward, inverse, joint, ablations and critic runs that no code
+  or submission tree names. Every run's reads, dev.jsonl, status.json, tb/ and logs are kept. Also stale `cagents-offload-*` build dirs in /var/tmp/cargo-build.
 - Kept by the lead's decision: `molstore_k3_*`, `isomers/map`, lb_diag, heldout_rehearsal, `repair_top_20261025`,
   weight_space, v13, and the e2s_serve rehearsals.
 
