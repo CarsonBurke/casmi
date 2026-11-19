@@ -31,10 +31,23 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
+import torch
 from numba import njit
 
-from casmi.chem import ELEMENT_INDEX
-from casmi.forward.data import ITEMS, MATCH_ABS, MATCH_PPM, N_PEAK_FEATURES, item_table, peak_features
+from casmi.chem import ELECTRON, ELEMENT_INDEX
+from casmi.forward.data import (
+    ITEMS,
+    M_H,
+    M_H2O,
+    MATCH_ABS,
+    MATCH_PPM,
+    N_CARRIER,
+    N_H,
+    N_LOSS,
+    N_PEAK_FEATURES,
+    item_table,
+    peak_features,
+)
 
 H = ELEMENT_INDEX["H"]
 OX = ELEMENT_INDEX["O"]
@@ -237,9 +250,43 @@ def spectrum(spectra: Spectra, s: int) -> Spectrum:
                     carrier_mass=float(spectra.carrier_mass[s]), carrier_h=int(spectra.carrier_h[s]))
 
 
-def batch_fields(shape: Shape) -> dict[str, tuple[np.dtype, tuple[int, ...], float]]:
-    """Every field of a `Batch` of this shape: dtype, shape, fill."""
+# Wire batches (`Batch.empty(shape, wire=True)`): the same batch in fewer bytes to collate, share, pin and copy, made
+# whole on the device by `on_device` into tensors equal to a plain batch's. Integer fields travel in the narrowest
+# dtype their values fit (bounded by the shape: `wire_bounds`, checked at `Batch.empty`); u_mass travels in float64
+# (the device casts it as the plain batch's float32); `item_valid` (S, U, ITEMS) bool, half of a plain batch's
+# bytes, is not sent: the device recomputes it from the formulas' masses, hydrogens and oxygens and the spectra's
+# charge, carrier and precursor (`device_item_valid`, the same float64 arithmetic as `item_table`).
+WIRE = {"element": np.int8, "node": np.int8, "edge": np.int8, "formula": np.int16, "charge": np.int16,
+        "frag_cuts": np.int8, "cut_in": np.int8, "cut_out": np.int8, "frag_u": np.int16, "u_mass": np.float64,
+        "spec_row": np.int16, "lib": np.int16, "domain": np.int16, "adduct": np.int16, "mode": np.int8,
+        "e_peak": np.int32, "e_item": np.int32}
+WIRE_DROP = ("item_valid", "pmz")
+
+
+def wire_bounds(shape: Shape) -> dict[str, int]:
+    """The largest magnitude each narrowed structure-side field can hold in a batch of this shape (atoms carry at most
+    `MAX_HS` hydrogens and a charge of +-1, `record`). The spectra's ids and charges are checked as they are added."""
+    n = shape.atoms
+    return {"element": N_EL - 1, "node": 3 * (MAX_HS + 1) - 1, "edge": 4, "formula": n * (MAX_HS + 1), "charge": n,
+            "cut_in": n - 1, "cut_out": n - 1, "frag_cuts": 3, "frag_u": shape.formulas - 1, "u_h": n * MAX_HS,
+            "u_o": n, "u_n": shape.formulas, "spec_row": shape.rows - 1, "e_peak": shape.spectra * shape.peaks - 1,
+            "e_item": shape.spectra * shape.formulas * ITEMS - 1}
+
+
+def batch_fields(shape: Shape, wire: bool = False) -> dict[str, tuple[np.dtype, tuple[int, ...], float]]:
+    """Every field of a `Batch` of this shape: dtype, shape, fill (`wire`: as sent, see `WIRE`)."""
     B, N, F, U, S, P, E = shape.rows, shape.atoms, shape.frags, shape.formulas, shape.spectra, shape.peaks, shape.edges
+    fields = _fields(B, N, F, U, S, P, E)
+    if not wire:
+        return fields
+    out = {k: (WIRE.get(k, dt), s, fill) for k, (dt, s, fill) in fields.items() if k not in WIRE_DROP}
+    out |= {"u_h": (np.int16, (B, U), 0), "u_o": (np.int16, (B, U), 0), "u_n": (np.int16, (B,), 0),
+            "s_charge": (np.int8, (S,), 0), "s_carrier_mass": (np.float64, (S,), np.nan), "s_carrier_h": (np.int8, (S,), 0),
+            "s_pmz": (np.float64, (S,), 0.0)}
+    return out
+
+
+def _fields(B, N, F, U, S, P, E) -> dict[str, tuple[np.dtype, tuple[int, ...], float]]:
     return {
         "element": (np.int64, (B, N), -1), "node": (np.int64, (B, N), 0), "edge": (np.int64, (B, N, N), 0),
         "formula": (np.int64, (B, N_EL), 0), "charge": (np.int64, (B,), 0),
@@ -267,9 +314,15 @@ class Batch:
     edges: int = 0
     keys: list = field(default_factory=list)  # per row the caller's key
 
+    wire: bool = False
+
     @classmethod
-    def empty(cls, shape: Shape) -> Batch:
-        return cls(shape, {k: np.full(s, fill, dt) for k, (dt, s, fill) in batch_fields(shape).items()})
+    def empty(cls, shape: Shape, wire: bool = False) -> Batch:
+        fields = batch_fields(shape, wire)
+        if wire:
+            for k, top in wire_bounds(shape).items():
+                assert top <= np.iinfo(fields[k][0]).max, f"{shape}: {k} up to {top} overflows its wire {fields[k][0]}"
+        return cls(shape, {k: np.full(s, fill, dt) for k, (dt, s, fill) in fields.items()}, wire=wire)
 
     def add(self, key, rec: Record, specs: list[Spectrum]) -> bool:
         """Adds a structure and its instances; False (nothing added) when the batch lacks room."""
@@ -312,14 +365,22 @@ class Batch:
         U = len(rec.u_mass)
         v["u_mass"][b, :U] = rec.u_mass
         v["u_formula"][b, :U] = rec.u_formula
+        if self.wire:
+            v["u_h"][b, :U], v["u_o"][b, :U], v["u_n"][b] = rec.u_h, rec.u_o, U
         for j, (sp, (ok, delta)) in enumerate(zip(specs, valid, strict=True)):
             s = S0 + j
             k = len(sp.mz)
             v["spec_row"][s], v["spec_valid"][s] = b, True
             v["lib"][s], v["domain"][s], v["adduct"][s] = sp.lib, sp.domain, sp.adduct
             v["ce"][s] = sp.ce[:CE_SLOTS]
-            v["pmz"][s], v["mode"][s] = sp.pmz, int(sp.charge > 0)
-            v["item_valid"][s, :U] = ok
+            v["mode"][s] = int(sp.charge > 0)
+            if self.wire:
+                assert max(sp.lib, sp.domain, sp.adduct) < 2**15 and abs(sp.charge) < 2**7 and abs(sp.carrier_h) < 2**7, sp
+                v["s_pmz"][s], v["s_charge"][s] = sp.pmz, sp.charge
+                v["s_carrier_mass"][s], v["s_carrier_h"][s] = sp.carrier_mass, sp.carrier_h
+            else:
+                v["pmz"][s] = sp.pmz
+                v["item_valid"][s, :U] = ok
             v["item_delta"][s] = delta
             v["peak_w"][s, :k], v["peak_mz"][s, :k], v["peak_feat"][s, :k] = sp.w, sp.mz, sp.feat
             v["peak_valid"][s, :k] = True
@@ -332,3 +393,52 @@ class Batch:
     def padded(self) -> dict[str, np.ndarray]:
         """The fields, with the unused spectrum slots pointing at row 0 (inert: no peaks, masked out)."""
         return self.v
+
+
+def device_item_valid(t: dict) -> torch.Tensor:
+    """(S, U, ITEMS) bool on the device, equal to a plain batch's `item_valid`: `item_table`'s validity (water
+    losses the formula's oxygens allow, a carrier the spectrum has, hydrogens left, m/z above 1) and the precursor
+    bound `Batch.add` applies, in the same float64 operations in the same order (eager kernels: nothing fused)."""
+    dev = t["u_mass"].device
+    row = t["spec_row"].long()
+    U = t["u_mass"].shape[1]
+    j = torch.arange(N_H * N_LOSS * N_CARRIER, device=dev)  # item j = (hi * N_LOSS + loss) * N_CARRIER + k
+    k, loss, h = j % N_CARRIER, (j // N_CARRIER) % N_LOSS, j // (N_CARRIER * N_LOSS) - 3
+    charge, carrier = t["s_charge"].long(), t["s_carrier_mass"]
+    sign = torch.where(charge > 0, 1, -1)  # protonation's hydrogen, and its mass's sign
+    proton = k[None] == 0
+    delta = torch.where(proton, (sign.double() * M_H)[:, None], carrier[:, None])  # (S, ITEMS)
+    dh = torch.where(proton, sign[:, None], t["s_carrier_h"].long()[:, None])
+    m = t["u_mass"][row][:, :, None] + (h.double() * M_H)
+    m = m - loss.double() * M_H2O
+    m = m + delta[:, None]
+    m = m - (charge.double() * ELECTRON)[:, None, None]
+    pmz = t["s_pmz"]
+    bound = pmz + torch.clamp(MATCH_PPM * 1e-6 * pmz, min=MATCH_ABS)
+    u_h, u_o = t["u_h"][row].long(), t["u_o"][row].long()  # (S, U)
+    ok = (m > 1.0) & (m <= bound[:, None, None])
+    ok &= (u_h[:, :, None] + h + dh[:, None] - 2 * loss) >= 0
+    ok &= (loss <= MAX_WATER) & (u_o[:, :, None] >= loss)
+    ok &= (proton | ~torch.isnan(carrier)[:, None])[:, None]
+    present = torch.arange(U, device=dev) < t["u_n"][row].long()[:, None]  # (S, U)
+    return ok & (present & t["spec_valid"][:, None])[:, :, None]
+
+
+def on_device(t: dict) -> dict:
+    """A batch's tensors on the device as the plain batch's: for a wire batch each field in its plain dtype,
+    `item_valid` recomputed (`device_item_valid`), `pmz` the float32 of the float64 precursor. A plain batch (no
+    wire fields) is returned as is."""
+    if "u_h" not in t:
+        return t
+    B, N = t["element"].shape
+    S, P = t["peak_mz"].shape
+    plain = _fields(B, N, t["frag_u"].shape[1], t["u_mass"].shape[1], S, P, t["e_peak"].shape[0])
+    out = {k: v.to(_TORCH[np.dtype(plain[k][0])]) if k in plain else v for k, v in t.items() if k not in _WIRE_ONLY}
+    out["item_valid"] = device_item_valid(t)
+    out["pmz"] = t["s_pmz"].float()
+    return out
+
+
+_WIRE_ONLY = ("u_h", "u_o", "u_n", "s_charge", "s_carrier_mass", "s_carrier_h", "s_pmz")
+_TORCH = {np.dtype(np.int64): torch.int64, np.dtype(np.int16): torch.int16, np.dtype(np.float32): torch.float32,
+          np.dtype(np.bool_): torch.bool}

@@ -210,10 +210,11 @@ def chunks(rows: np.ndarray, atom_off: np.ndarray) -> list[tuple[int, np.ndarray
 class Stream(torch.utils.data.IterableDataset):
     """Collated batches of a shard's chunks, round-robin over workers (as `ftrain.ReadStream`, over graph rows):
     each the `fdata.Batch` fields, `inst` (the instance per spectrum slot, -1 none) and `bucket`. A structure whose
-    record is unusable is left out (its instances stay unread)."""
+    record is unusable is left out (its instances stay unread). `wire`: wire batches (`fdata.Batch.empty`), made whole
+    on the device by `ftrain.to_device`."""
 
-    def __init__(self, out: Path, jobs: list[tuple[int, np.ndarray]]):
-        self.out, self.jobs = out, jobs
+    def __init__(self, out: Path, jobs: list[tuple[int, np.ndarray]], wire: bool = False):
+        self.out, self.jobs, self.wire = out, jobs, wire
 
     def __iter__(self):
         from casmi.e2s.kpack import PackedSpectra
@@ -229,7 +230,7 @@ class Stream(torch.utils.data.IterableDataset):
             sh = fdata.SHAPES[k]
             urow, first = np.unique(rows[inst], return_index=True)
             last = np.r_[first[1:], len(inst)]
-            b, slots = fdata.Batch.empty(sh), []
+            b, slots = fdata.Batch.empty(sh, self.wire), []
             for r, a, e in zip(urow, first, last, strict=True):
                 rec = fdata.record(recs, int(r), sh.frags)
                 if rec is None:
@@ -237,7 +238,7 @@ class Stream(torch.utils.data.IterableDataset):
                 ss = [fdata.spectrum(sp, int(s)) for s in specs[inst[a:e]]]
                 if not b.add(int(r), rec, ss):
                     yield self._out(b, slots)
-                    b, slots = fdata.Batch.empty(sh), []
+                    b, slots = fdata.Batch.empty(sh, self.wire), []
                     assert b.add(int(r), rec, ss), f"row {r} overflows an empty {sh}"
                 slots += inst[a:e].tolist()
             if b.rows:
@@ -284,7 +285,7 @@ def read(run: Path, out: Path, shard: int, shards: int, workers: int) -> None:
     n = len(d["row"])
     ll = torch.full((n + 1,), torch.nan, device=device)
     compiled = [torch.compile(read_fn, dynamic=False) for _ in fdata.SHAPES]
-    loader = torch.utils.data.DataLoader(Stream(out, jobs), batch_size=None, num_workers=workers, pin_memory=True,
+    loader = torch.utils.data.DataLoader(Stream(out, jobs, wire=True), batch_size=None, num_workers=workers, pin_memory=True,
                                          prefetch_factor=4, multiprocessing_context="forkserver")
     seen, t_first, batches = set(), None, 0
     with usage.Scope() as scope:

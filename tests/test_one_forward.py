@@ -239,3 +239,52 @@ def test_item_mass_interpolates_its_grid():
     assert torch.allclose(on_grid, m.out(h)[..., 0], atol=1e-4)
     mid = m(((r[3] + r[4]) / 2 * pmz)[:, None, None], pmz, cond)[:, 0, 0]
     assert torch.allclose(mid, (on_grid[:, 3] + on_grid[:, 4]) / 2, atol=1e-4)
+
+
+def _plain_and_wire(shape, store, specs_of) -> tuple[fdata.Batch, fdata.Batch]:
+    plain, wire = fdata.Batch.empty(shape), fdata.Batch.empty(shape, wire=True)
+    for i in range(len(store.recs)):
+        rec = fdata.record(store, i, shape.frags)
+        specs = specs_of(i, rec)
+        assert plain.add(i, rec, specs) and wire.add(i, rec, specs)
+    return plain, wire
+
+
+def test_wire_batch_is_the_plain_batch_on_the_device():
+    """A wire batch, made whole by `on_device`, is the plain batch exactly: every field, dtype and value, with
+    `item_valid` recomputed across charges, both carriers, precursor bounds that cut items, and empty slots."""
+    rng = np.random.default_rng(3)
+    store = Store(SMILES)
+    ions_of = {1: (1, np.nan, 0), 2: (1, 22.989218, 0), 3: (-1, np.nan, 0), 4: (-1, 34.969402, 0),
+               5: (1, 18.033823, 4), 6: (2, np.nan, 0)}  # [M+H]+, [M+Na]+, [M-H]-, [M+Cl]-, [M+NH4]+, 2+
+
+    def specs_of(i, rec):
+        out = []
+        for c, (charge, carrier_mass, carrier_h) in ions_of.items():
+            if (i + c) % 2:
+                continue
+            mz, ok = item_table(rec.u_mass, rec.u_h, rec.u_o, charge, carrier_mass, carrier_h, fdata.MAX_WATER)
+            pick = np.sort(rng.choice(mz[ok], 5, replace=False))
+            sp = make_spectrum(pick, rng)
+            # A precursor inside the item range, so the bound cuts some items; one exactly at an item's m/z.
+            sp.pmz = float(pick[-2]) if c % 3 else float(np.median(mz[ok]))
+            sp.charge, sp.carrier_mass, sp.carrier_h = charge, carrier_mass, carrier_h
+            out.append(sp)
+        return out
+
+    shape = fdata.Shape(atoms=24, rows=6, frags=256, formulas=192, spectra=16, edges=16 * 400)
+    plain, wire = _plain_and_wire(shape, store, specs_of)
+    assert plain.spectra < shape.spectra and plain.rows < shape.rows  # empty slots on both axes
+    a, b = tensors(plain), fdata.on_device(tensors(wire))
+    assert a.keys() == b.keys()
+    for k in a:
+        torch.testing.assert_close(b[k], a[k], rtol=0, atol=0, equal_nan=True, msg=k)
+    iv = a["item_valid"][:plain.spectra]
+    assert 0 < iv.sum() < iv.numel() and iv[..., 1::2].any()  # rules and bound cut items; carrier items exist
+    assert sum(v.nbytes for v in wire.v.values()) < sum(v.nbytes for v in plain.v.values())
+    assert fdata.on_device(a) is a
+
+
+def test_wire_batch_refuses_a_shape_its_dtypes_cannot_hold():
+    with pytest.raises(AssertionError, match="cut_in"):
+        fdata.Batch.empty(fdata.Shape(atoms=200, rows=2, frags=8, formulas=8, spectra=2, edges=8), wire=True)

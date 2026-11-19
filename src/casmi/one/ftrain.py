@@ -122,7 +122,8 @@ class FModel(nn.Module):
 
 
 def to_device(v: dict[str, np.ndarray], device) -> dict[str, torch.Tensor]:
-    return {k: torch.as_tensor(x).to(device, non_blocking=True) for k, x in v.items()}
+    """A batch on the device, a wire batch made whole there (`fdata.on_device`)."""
+    return fdata.on_device({k: torch.as_tensor(x).to(device, non_blocking=True) for k, x in v.items()})
 
 
 # ---------------------------------------------------------------------------------------------------------- data
