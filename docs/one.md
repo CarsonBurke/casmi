@@ -93,7 +93,7 @@ So F's fidelity bounds both the ranking and the writer's novel reach.
 | A | F on T(G) beats fwd-v2 as a forward scorer | S1 sel, truth NLL | fwd-v2 .750 (e180 .898, other .603) | f0 step 4737: sel .727, NLL .908 vs .986; chain 21291-21298 |
 | K1 | DONE: both F (+.169) and q's pmi (+.080) add on series-held-out chemistry; prior weight 0 | novel_z v3 clean z, paired, cross-fitted; kill q-as-score if pmi < +.01, kill F-in-score if F < +.01 | writer A own | F read of cands_holdout (forward-one, sha check first) + writer own/prior/pmi read (novel-trunk) |
 | A2 | (withdrawn) discriminative isomer arm on F | | | the isomer channel is q's; F chain held pending K1 |
-| B | Graph-over-atoms writer q beats the SMILES writer on novel reach | reach@K, RR on series-held-out cell | SMILES writer on novel_z hold-out (novel-trunk 21316-21326) | w0 waits on profile 21314 |
+| B | Graph-over-atoms writer q beats the SMILES writer on novel reach | reach@K, RR on series-held-out cell | SMILES writer on novel_z hold-out: clean z reach@25 .112, bucket RR .497 (z_np .289), against .621/.861 without the hold-out, so the earlier numbers were memorisation (novel-read final, 2026-11-19) | w0 reach read queued 21402-21405 |
 | C | pi head + exact decision rule, single model, end to end | harness (decide branch) | fwd-v2 + c + d + meta fusion .832; W1 | harness done (17 tests); waits on A, B checkpoints |
 | D | F, q, p_chem trained in one run on one trunk without interference | each readout vs its standalone run | A, B | after A, B |
 | E | Wake-sleep on unlabelled spectra raises novel reach | series-held-out cell | D | after D; leakage audit first |
