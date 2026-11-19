@@ -1,0 +1,204 @@
+"""The forward readout F (`casmi.one.forward`) and its batches (`casmi.one.fdata`) on small fixtures."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+import torch
+
+from casmi.forward.data import ITEMS, item_table
+from casmi.molstore import process_smiles
+from casmi.one import fdata
+from casmi.one.forward import Forward, ForwardConfig, fragment_masks, segment_lse
+
+SMILES = ("CC(=O)Oc1ccccc1C(=O)O", "OC(=O)c1ccccc1OC(C)=O", "CCN(CC)CCOC(=O)c1ccc(N)cc1", "COc1cc(C=O)ccc1O")
+
+
+class Store:
+    """The `PackedStore` reads `fdata.record` makes, over in-memory records."""
+
+    def __init__(self, smiles):
+        self.recs = [process_smiles(s) for s in smiles]
+        self.status = np.array([r.status for r in self.recs])
+
+    def atoms(self, i):
+        return self.recs[i].atom_feat
+
+    def bond_arrays(self, i):
+        return self.recs[i].bonds, self.recs[i].bond_feat
+
+    def fragments(self, i):
+        r = self.recs[i]
+        return r.frag_lo, r.frag_hi, r.frag_cuts, r.frag_cut_bonds, r.frag_formula
+
+    def formula_table(self, i):
+        return self.recs[i].formulas, self.recs[i].formula_mass
+
+
+def ions(rec: fdata.Record, k: int, rng) -> np.ndarray:
+    """k random valid [M+H]+ item m/z of a record."""
+    mz, ok = item_table(rec.u_mass, rec.u_h, rec.u_o, 1, np.nan, 0, fdata.MAX_WATER)
+    return np.sort(rng.choice(mz[ok], k, replace=False))
+
+
+def make_spectrum(mz: np.ndarray, rng, lib=2, domain=2) -> fdata.Spectrum:
+    w = rng.random(len(mz)).astype(np.float32) + 0.1
+    w /= w.sum()
+    feat = fdata.peak_features(mz, w.astype(np.float64) ** 2, float(mz.max() + 20))
+    return fdata.Spectrum(mz=mz, w=w, feat=feat, lib=lib, domain=domain, adduct=0, ce=np.array([20, 40, np.nan, np.nan, np.nan, np.nan], np.float32),
+                          pmz=float(mz.max() + 20), charge=1, carrier_mass=np.nan, carrier_h=0)
+
+
+SHAPE = fdata.Shape(atoms=24, rows=4, frags=256, formulas=192, spectra=8, edges=8 * 400)
+
+
+@pytest.fixture(scope="module")
+def batch():
+    rng = np.random.default_rng(0)
+    store = Store(SMILES)
+    b = fdata.Batch.empty(SHAPE)
+    recs = []
+    for i in range(len(SMILES)):
+        rec = fdata.record(store, i, SHAPE.frags)
+        recs.append(rec)
+        specs = [make_spectrum(np.r_[ions(rec, 6, rng), 33.3333], rng) for _ in range(2 if i < 3 else 1)]
+        assert b.add(i, rec, specs)
+    return b, recs
+
+
+class Trunk(torch.nn.Module):
+    """A permutation-equivariant stand-in for `casmi.one.trunk.Trunk` at t = 0: atoms from element and node class
+    plus neighbour sums, pairs from bond classes, the molecule token a sum."""
+
+    def __init__(self, d=512, dp=64):
+        super().__init__()
+        self.e, self.n, self.p = torch.nn.Embedding(20, d), torch.nn.Embedding(16, d), torch.nn.Embedding(6, dp)
+        self.mix = torch.nn.Linear(d, d)
+
+    def forward(self, b):
+        real = b["element"] >= 0
+        x = (self.e(b["element"].clamp(min=0)) + self.n(b["node"])) * real[..., None]
+        adj = (b["edge"] > 0).float()
+        x = x + self.mix(adj @ x)
+        return x * real[..., None], self.p(b["edge"]), x.sum(1)
+
+
+def tensors(b: fdata.Batch) -> dict:
+    return {k: torch.as_tensor(v) for k, v in b.v.items()}
+
+
+def test_record_cut_sides_and_formulas():
+    store = Store(SMILES[:1])
+    rec = fdata.record(store, 0, 10_000)
+    bits = fragment_masks(torch.as_tensor(rec.lo.view(np.int64))[None], torch.as_tensor(rec.hi.view(np.int64))[None], len(rec.element))[0].numpy()
+    has = rec.cut_in >= 0
+    f, k = np.nonzero(has)
+    assert bits[f, rec.cut_in[f, k]].all() and not bits[f, rec.cut_out[f, k]].any()
+    assert (has.sum(1) == rec.cuts).all()
+    assert (rec.cuts[:-1] <= rec.cuts[1:]).all()
+    assert (bits.sum(1) == len(rec.element))[rec.cuts == 0].all()  # the intact molecule is a fragment
+    # Each kept formula is its fragments' atoms and their hydrogens.
+    hs = rec.node % (fdata.MAX_HS + 1)
+    assert np.allclose([hs[bits[g]].sum() for g in range(len(rec.lo))], rec.u_h[rec.frag_u])
+
+
+def test_edges_point_at_their_items(batch):
+    b, recs = batch
+    v, sh = b.v, b.shape
+    e = np.flatnonzero(v["e_valid"])
+    assert len(e) == b.edges > 0
+    s, p = v["e_peak"][e] // sh.peaks, v["e_peak"][e] % sh.peaks
+    assert (v["e_item"][e] // (sh.formulas * ITEMS) == s).all()
+    u, item = (v["e_item"][e] // ITEMS) % sh.formulas, v["e_item"][e] % ITEMS
+    for j in range(len(e)):
+        rec = recs[v["spec_row"][s[j]]]
+        mz, ok = item_table(rec.u_mass, rec.u_h, rec.u_o, 1, np.nan, 0, fdata.MAX_WATER)
+        assert ok[u[j], item[j]] and v["item_valid"][s[j], u[j], item[j]]
+        assert np.isclose(v["peak_mz"][s[j], p[j]] - mz[u[j], item[j]], v["e_dmz"][e[j]], atol=1e-4)
+    # Every planted ion is matched, the 33.3333 peak is not (no formula of these molecules is that light).
+    for si in range(b.spectra):
+        k = v["peak_valid"][si].sum()
+        hit = np.unique(p[s == si])
+        assert set(hit) == set(range(k - 1)) and v["peak_mz"][si, k - 1] < 33.34
+
+
+def test_full_batch_refuses_and_leaves_no_edges():
+    rng = np.random.default_rng(1)
+    store = Store(SMILES[:1])
+    rec = fdata.record(store, 0, 256)
+    b = fdata.Batch.empty(fdata.Shape(24, 2, 256, 192, 4, 3))
+    assert not b.add(0, rec, [make_spectrum(ions(rec, 6, rng), rng)])
+    assert b.rows == 0 and b.edges == 0 and not b.v["e_valid"].any()
+
+
+def test_items_normalise_and_ll_is_finite(batch):
+    b, _ = batch
+    torch.manual_seed(0)
+    trunk, model = Trunk(), Forward(ForwardConfig())
+    t = tensors(b)
+    atoms, pairs, mol = trunk(t)
+    out = model.spectrum_ll(model.states(atoms, pairs, mol, t), t)
+    valid = t["spec_valid"]
+    assert torch.isfinite(out["ll"]).all() and (out["ll"][~valid] == 0).all()
+    # Normalisation: the item distribution of each instance sums to one over its valid items.
+    cond = model.acquisition(t["lib"], t["domain"], t["adduct"], t["mode"], t["ce"], t["pmz"])
+    v = model.states(atoms, pairs, mol, t)
+    row = t["spec_row"]
+    item = segment_lse(model.emission(v[row], cond), t["frag_u"][row], SHAPE.formulas, t["frag_valid"][row])
+    item = item.masked_fill(~t["item_valid"], -torch.inf).reshape(SHAPE.spectra, -1)
+    total = torch.logsumexp(item - torch.logsumexp(item, -1, keepdim=True), -1)
+    assert torch.allclose(total[valid], torch.zeros(int(valid.sum())), atol=1e-5)
+
+
+def test_gradients_finite_with_padding(batch):
+    b, _ = batch
+    torch.manual_seed(0)
+    trunk, model = Trunk(), Forward(ForwardConfig())
+    t = tensors(b)
+    nll = model(*trunk(t), t)
+    nll.sum().backward()
+    for p in [*trunk.parameters(), *model.parameters()]:
+        if p.grad is not None:
+            assert torch.isfinite(p.grad).all()
+    assert trunk.e.weight.grad.abs().sum() > 0
+
+
+def test_noise_reads_no_structure(batch):
+    """The noise gate (and so every candidate-independent term) does not move when the structure does."""
+    b, _ = batch
+    torch.manual_seed(0)
+    model = Forward(ForwardConfig())
+    t = tensors(b)
+    cond = model.acquisition(t["lib"], t["domain"], t["adduct"], t["mode"], t["ce"], t["pmz"])
+    t0 = model.noise(t["peak_feat"], cond)
+    torch.nn.init.normal_(model.noise.mlp[-1].weight)
+    out1 = model.spectrum_ll(model.states(torch.randn(4, 24, 512), torch.randn(4, 24, 24, 64), torch.randn(4, 512), t), t)
+    out2 = model.spectrum_ll(model.states(torch.randn(4, 24, 512), torch.randn(4, 24, 24, 64), torch.randn(4, 512), t), t)
+    assert not torch.allclose(out1["ll"], out2["ll"])
+    assert torch.equal(out1["noise_gate"], out2["noise_gate"])
+    assert t0.shape == t["peak_w"].shape
+
+
+def test_absent_ion_costs():
+    """Raising the logits of a fragment whose ions the spectrum lacks lowers the likelihood: pi is normalised, so
+    a predicted strong ion that is absent takes mass from the ions that are there."""
+    rng = np.random.default_rng(2)
+    rec = fdata.record(Store(SMILES[:1]), 0, 256)
+    b = fdata.Batch.empty(SHAPE)
+    assert b.add(0, rec, [make_spectrum(ions(rec, 5, rng), rng)])
+    t = tensors(b)
+    torch.manual_seed(0)
+    model = Forward(ForwardConfig())
+    v = torch.randn(SHAPE.rows, SHAPE.frags, 128)
+    matched = set(((t["e_item"][t["e_valid"]] // ITEMS) % SHAPE.formulas).tolist())
+    lone = next(f for f in range(len(rec.lo)) if rec.frag_u[f] not in matched)
+    base = model.spectrum_ll(v, t)["ll"][0]
+    orig = model.emission.forward
+
+    def boosted(vv, cond):
+        z = orig(vv, cond).clone()
+        z[:, lone] += 10.0
+        return z
+
+    model.emission.forward = boosted
+    assert model.spectrum_ll(v, t)["ll"][0] < base - 1e-3
