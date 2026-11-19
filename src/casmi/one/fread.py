@@ -11,7 +11,8 @@ spellings to rows of the shared drawn-graph store (`casmi.structure.graph.graph_
 spelling, appended there), and the read workers make each record from those graph arrays (`casmi.molstore.
 record_from_graph`, no RDKit), formulas in mass order as `casmi.e2s.kpack.pack_store` lays them out, so a record
 is the one a `PackedStore` of the same structure gives (tests/test_one_fread.py). Records are not stored: at
-~23 kB each a store of a list's millions would cost far more disk than the 0.6 ms a structure the workers spend.
+~23 kB each a store of a list's millions would cost far more disk than the ~0.2 ms a structure the workers spend
+making them (0.47 ms a structure in all, as wire batches: the read is GPU-bound at 4 workers, job 21377).
 
 Spectra. `--queries` gives each query's spectra (qid, spec_id: the corpus spectrum store's ids). `prepare` packs
 exactly those (`PackedSpectra.build` with fwd-v2's peak settings, as kgroups packs its members').
