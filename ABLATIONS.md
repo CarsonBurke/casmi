@@ -11115,3 +11115,42 @@ H1, spectrum-conditioned seed score (`t_seed/`; 1,145 eval C3 queries, 1.92M (qu
 - Bugs found and fixed before any reading: per-seed index, double adduct, empty F-d arm, padded unions, scores file columns.
 
 Design consequences: `docs/history/omni-model-2026-11-15.md`.
+
+### F's np-ex deficit: inputs, swap read, acquisition detector, LB probe (2026-11-19, agent basin; job 21462, CPU otherwise; `data/tmp/aligned_20261116/predictions.md`, the "basin" entries 2026-11-19; `data/tmp/basin_20261119/{npin,swap,detector,probe}/`)
+F is f0 step 4737, scored by RR@25 over the truth's formula bucket.
+
+Inputs:
+- The arrays F receives on np-ex match e180's in instrument, CE units, adducts, precursor, normalisation, tolerance, mass error and coverage. This is not an input-path defect.
+- On shared coverage-gap support (n = 94): F .40 on np-ex against .83 on e180; c2 .70 against .74.
+- An earlier "difficulty explains ~.69" reweighting was withdrawn: it rested on thin bins, SD ±.063.
+
+Swap read (21462), the np-ex queries re-asked with public spectra of the same truth:
+
+| library | own | swapped | Δ [95 %] |
+|---|---|---|---|
+| gnps | .346 | .337 | −.009 [−.062, +.043] |
+| riken | .346 | .323 | −.023 [−.082, +.033] |
+| pluskal | .348 | .449 | +.101 [+.048, +.154] |
+
+- This is chemistry: acquisition accounts for at most about .10 of the .48 gap to e180.
+- The pluskal lift is not explained by spectrum count.
+
+Acquisition detector, scored on 11 libraries:
+- Only the m/z decimal count separates the proxies (AUC .986), and it marks np-ex's unrounded export: every other library and test.parquet print 3-4 decimals.
+- Peak count and lowest m/z do not separate on whole raw libraries (AUC about .5). The 512-peak cap is the spectrum store's.
+- No hidden-acquisition detector exists among these features.
+
+LB probe (W1 + b·F):
+- In W1's lists F adds at most +.006 on e180; c2 adds +.023.
+- No b separates "hidden ~ np-ex" from "hidden ~ e180" by 3 × .013 under both transfer models, and every arm costs LB. Not run.
+
+### A′: F-resynthesised catalogue neighbours restored to the series-absent writer (2026-11-19, agent basin; jobs 21453-21459; `data/tmp/aligned_20261116/predictions.md`, A′ amendment and outcome; `data/tmp/basin_20261119/a1/`)
+- Setup:
+  - 39,334 `synth_near` rows of `novel_z` v3 were restored, with spectra resynthesised by f0 step 4737 (`synth2-f0a1`, hold-out `novel_z_a1`, bound to that store).
+  - The branch from A's trunk ran 3k steps at an equal dose of 2.16 draws per restored row (`wdata.focus_shares`).
+- Result, clean z (688): reach@25 .122 against A's .111, paired +.012 ± .009.
+  - Pass was ≥ .20, kill < .14, predicted .125: so KILL.
+  - written@512 .181 against .179; bucket_rr .485 against .497.
+  - The gain does not rise with nearness to a restored row (≥ .7: +.015 ± .026; < .5: −.010 ± .017).
+  - S1 sel .721 against .727.
+- Reading: a training molecule's branch dose of F spectra on catalogue neighbours does not recover series coverage. Higher doses and a trunk retrain are untested.
