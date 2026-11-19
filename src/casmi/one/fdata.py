@@ -407,7 +407,8 @@ class Batch:
         w = wire_of(shape)
         for k, top in wire_bounds(shape).items():
             dt = w.fields[k][0]
-            assert top <= np.iinfo(dt).max, f"{shape}: {k} up to {top} overflows its wire {np.dtype(dt)}"
+            if top > np.iinfo(dt).max:
+                raise OverflowError(f"{shape}: {k} up to {top} overflows its wire {np.dtype(dt)}")
         buf = np.zeros(w.nbytes, np.uint8)
         v = w.views(buf)
         for k, (_, _, fill) in w.fields.items():
@@ -421,7 +422,14 @@ class Batch:
         if self.rows >= sh.rows or self.spectra + len(specs) > sh.spectra or len(rec.u_mass) > sh.formulas:
             return False
         n = len(rec.element)
-        assert n <= sh.atoms
+        if n > sh.atoms:
+            raise ValueError(f"{n} atoms in a {sh} batch")
+        if self.wire:
+            for sp in specs:  # before anything is written: the wire dtypes of the spectrum-side fields
+                if not (max(abs(sp.lib), abs(sp.domain), abs(sp.adduct)) < 2**15 and abs(sp.charge) < 2**7
+                        and abs(sp.carrier_h) < 2**7):
+                    raise OverflowError(f"a spectrum overflows the wire dtypes: lib {sp.lib}, domain {sp.domain}, "
+                                        f"adduct {sp.adduct}, charge {sp.charge}, carrier_h {sp.carrier_h}")
         # Edges first (the only capacity that needs the matching to know).
         S0, E0 = self.spectra, self.edges
         e = E0
@@ -468,7 +476,6 @@ class Batch:
             v["ce"][s] = sp.ce[:CE_SLOTS]
             v["mode"][s] = int(sp.charge > 0)
             if self.wire:
-                assert max(sp.lib, sp.domain, sp.adduct) < 2**15 and abs(sp.charge) < 2**7 and abs(sp.carrier_h) < 2**7, sp
                 v["s_pmz"][s], v["s_charge"][s] = sp.pmz, sp.charge
                 v["s_carrier_mass"][s], v["s_carrier_h"][s] = sp.carrier_mass, sp.carrier_h
             else:

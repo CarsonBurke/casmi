@@ -288,7 +288,7 @@ def test_wire_batch_is_the_plain_batch_on_the_device():
 
 
 def test_wire_batch_refuses_a_shape_its_dtypes_cannot_hold():
-    with pytest.raises(AssertionError, match="cut_in"):
+    with pytest.raises(OverflowError, match="cut_in"):
         fdata.Batch.empty(fdata.Shape(atoms=200, rows=2, frags=8, formulas=8, spectra=2, edges=8), wire=True)
 
 
@@ -325,3 +325,15 @@ def test_match_peaks_is_every_item_in_tolerance_per_peak_in_mz_order():
             small = np.zeros(10, np.int64), np.zeros(10, np.int64), np.zeros(10, np.float32)
             assert fdata.match_peaks(peaks, mz, ok, u_mass, by_mass, fdata.MATCH_PPM, fdata.MATCH_ABS, *small, 3) == -1
             assert all((s[3:] == o[3:10]).all() for s, o in zip(small, out, strict=True))
+
+
+def test_wire_batch_refuses_a_spectrum_its_dtypes_cannot_hold_and_writes_nothing():
+    rng = np.random.default_rng(5)
+    rec = fdata.record(Store(SMILES[:1]), 0, 256)
+    b = fdata.Batch.empty(SHAPE, wire=True)
+    sp = make_spectrum(ions(rec, 4, rng), rng)
+    sp.adduct = 40_000
+    before = b.buf.copy()
+    with pytest.raises(OverflowError, match="adduct 40000"):
+        b.add(0, rec, [sp])
+    assert (b.buf == before).all() and b.rows == 0
