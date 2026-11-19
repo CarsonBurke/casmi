@@ -10,11 +10,18 @@ precursor). No RDKit and no SMILES anywhere here.
 
 Items are fwd-v2's (`casmi.forward.data.item_table`): per fragment formula u, hydrogen shift h in -3..+3, water
 losses 0..2 and carrier (protonation, or the adduct's own ion), at the ion m/z
-mass(u) + h m_H - l m_H2O + carrier - charge m_e. A peak is matched to every valid item of its structure within
-`MATCH_PPM` / `MATCH_ABS` (an edge, with the m/z difference). A formula's items exist only if a kept fragment has it.
+mass(u) + h m_H - l m_H2O + carrier - charge m_e (`item_delta` per spectrum: everything after mass(u)), and valid
+only up to the precursor m/z (within tolerance; fwd-v2's rule). A peak is matched to every valid item of its
+structure within `MATCH_PPM` / `MATCH_ABS` (an edge, with the m/z difference). A formula's items exist only if a
+kept fragment has it.
+
+Fragment cap. A structure keeps at most its bucket's `frags` fragments: first one fragment of every distinct formula
+(its fewest-cut one), then the rest fewest cuts first. So the item support, and with it what the normalisation is
+over, is the whole structure's whenever its formulas fit (always in buckets 0 and 2, all but the largest tails in
+1 and 3: `SHAPES`); what a cap drops is extra bond sets of formulas already present.
 
 A batch (`Batch`) is one atom bucket (`SHAPES`): `rows` structures over `atoms` atom slots, each with up to `frags`
-fragments (fewest cuts first; the store lists them so) and `formulas` formulas, and up to `spectra` (structure,
+fragments (the cap above) and `formulas` formulas, and up to `spectra` (structure,
 spectrum) instances with `peaks` peaks each and `edges` (peak, item) edges in all. Shapes are static per bucket so
 each compiles once. A structure enters a batch with all of its instances or not at all.
 """
@@ -30,7 +37,7 @@ from casmi.chem import ELEMENT_INDEX
 from casmi.forward.data import ITEMS, MATCH_ABS, MATCH_PPM, N_PEAK_FEATURES, item_table, peak_features
 
 H = ELEMENT_INDEX["H"]
-O = ELEMENT_INDEX["O"]
+OX = ELEMENT_INDEX["O"]
 N_EL = 16  # formula vector length (`casmi.chem.ELEMENTS`)
 MAX_WATER = 2
 PEAKS = 128
@@ -49,14 +56,15 @@ class Shape:
     peaks: int = PEAKS
 
 
-# Per atom bucket: rows and fragment slots sized so a batch holds ~250-400k (instance, fragment) pairs. Fragment
-# counts by atoms (kgroups records): median 506, p90 815; past `frags` the most-cut fragments are dropped. A record's
-# distinct formulas never outnumber its kept fragments, so `formulas` = `frags` never refuses a structure.
+# Per atom bucket: rows and fragment slots. Per bucket of kgroups / ksel records, fragments p50/p95/p99 and
+# distinct formulas p99/max: 0: 423/609/691, 345/511; 1: 632/1307/2021, 727/1398; 2: 2592/7728/8107, 2313/2939;
+# 3: 2211/7104/7979, 2309/3082. `frags` holds every formula of buckets 0 and 2 and the p99 of 1 and 3. A record's
+# distinct kept formulas never outnumber its kept fragments, so `formulas` = `frags` never refuses a structure.
 SHAPES = (
-    Shape(24, 128, 384, 384, 512, 512 * 180),
-    Shape(40, 96, 768, 768, 384, 384 * 225),
-    Shape(64, 48, 1536, 1536, 192, 192 * 260),
-    Shape(96, 24, 2048, 2048, 96, 96 * 320),
+    Shape(24, 128, 640, 640, 512, 512 * 220),
+    Shape(40, 96, 1280, 1280, 384, 384 * 260),
+    Shape(64, 48, 3072, 3072, 192, 192 * 320),
+    Shape(96, 24, 3072, 3072, 96, 96 * 400),
 )
 
 
@@ -85,6 +93,7 @@ class Record:
     u_mass: np.ndarray  # (U,) the kept formulas' masses
     u_h: np.ndarray  # (U,) hydrogens
     u_o: np.ndarray  # (U,) oxygens
+    u_formula: np.ndarray  # (U, 16) element counts with H
 
 
 @njit(cache=True)
@@ -104,8 +113,8 @@ def _cut_sides(lo, hi, cut_bonds, bonds, cut_in, cut_out):
 
 
 def record(store, i: int, max_frags: int) -> Record | None:
-    """Row i of a `PackedStore` as a `Record`, its first `max_frags` fragments kept (None: unusable record, or an
-    atom outside the trunk's support: more than `MAX_HS` hydrogens or a charge beyond +-1)."""
+    """Row i of a `PackedStore` as a `Record`, `max_frags` fragments kept (the module docstring's cap; None: unusable
+    record, or an atom outside the trunk's support: more than `MAX_HS` hydrogens or a charge beyond +-1)."""
     if store.status[i] == 2:
         return None
     atoms = store.atoms(i)
@@ -118,11 +127,11 @@ def record(store, i: int, max_frags: int) -> Record | None:
         return None
     bonds, bond_feat = store.bond_arrays(i)
     lo, hi, cuts, cut_bonds, frag_formula = store.fragments(i)
-    if len(cuts) > 1 and (np.diff(cuts.astype(np.int64)) < 0).any():  # keep the fewest-cut fragments
-        order = np.argsort(cuts, kind="stable")
+    if len(cuts) > max_frags:
+        order = cap_order(np.asarray(cuts, np.int64), np.asarray(frag_formula, np.int64))[:max_frags]
         lo, hi, cuts, cut_bonds, frag_formula = lo[order], hi[order], cuts[order], cut_bonds[order], frag_formula[order]
-    lo, hi, cuts = np.asarray(lo[:max_frags]), np.asarray(hi[:max_frags]), np.asarray(cuts[:max_frags])
-    cut_bonds, frag_formula = np.asarray(cut_bonds[:max_frags]), np.asarray(frag_formula[:max_frags]).astype(np.int64)
+    lo, hi, cuts, cut_bonds = np.asarray(lo), np.asarray(hi), np.asarray(cuts), np.asarray(cut_bonds)
+    frag_formula = np.asarray(frag_formula).astype(np.int64)
     formulas, mass = store.formula_table(i)
     kept, frag_u = np.unique(frag_formula, return_inverse=True)
     cut_in = np.full((len(lo), 3), -1, np.int64)
@@ -135,7 +144,16 @@ def record(store, i: int, max_frags: int) -> Record | None:
                   order=bond_feat[:, 0].astype(np.int64), formula=formula, charge=int(q.sum()),
                   lo=lo.view(np.uint64), hi=hi.view(np.uint64), cuts=cuts.astype(np.int64), cut_in=cut_in,
                   cut_out=cut_out, frag_u=frag_u.ravel().astype(np.int64), u_mass=np.asarray(mass)[kept].astype(np.float64),
-                  u_h=f[:, H].astype(np.int64), u_o=f[:, O].astype(np.int64))
+                  u_h=f[:, H].astype(np.int64), u_o=f[:, OX].astype(np.int64), u_formula=f.astype(np.int16))
+
+
+def cap_order(cuts: np.ndarray, formula: np.ndarray) -> np.ndarray:
+    """Fragment order under the cap: each formula's fewest-cut fragment (fewest cuts first), then the rest."""
+    order = np.lexsort((np.arange(len(cuts)), cuts))
+    _, first = np.unique(formula[order], return_index=True)
+    lead = np.zeros(len(order), bool)
+    lead[first] = True
+    return np.r_[order[lead], order[~lead]]
 
 
 @njit(cache=True)
@@ -162,6 +180,13 @@ def match_peaks(peak_mz, item_mz, item_ok, tol_ppm, tol_abs, out_peak, out_item,
             out_dmz[n] = x - mz[j]
             n += 1
     return n
+
+
+def item_deltas(mz: np.ndarray, ok: np.ndarray, u_mass: np.ndarray) -> np.ndarray:
+    """(ITEMS,) each item's m/z minus its formula's mass (the same for every formula: h shift, water, carrier and
+    electrons), from any formula where the item is valid (0 where none is)."""
+    d = np.where(ok, mz - u_mass[:, None], -np.inf).max(0) if len(mz) else np.full(ITEMS, -np.inf)
+    return np.where(np.isfinite(d), d, 0.0).astype(np.float32)
 
 
 @dataclass
@@ -212,7 +237,8 @@ def batch_fields(shape: Shape) -> dict[str, tuple[np.dtype, tuple[int, ...], flo
         "formula": (np.int64, (B, N_EL), 0), "charge": (np.int64, (B,), 0),
         "frag_lo": (np.int64, (B, F), 0), "frag_hi": (np.int64, (B, F), 0), "frag_cuts": (np.int64, (B, F), 0),
         "frag_valid": (np.bool_, (B, F), False), "cut_in": (np.int64, (B, F, 3), -1), "cut_out": (np.int64, (B, F, 3), -1),
-        "frag_u": (np.int64, (B, F), 0), "u_mass": (np.float32, (B, U), 0.0),
+        "frag_u": (np.int64, (B, F), 0), "u_mass": (np.float32, (B, U), 0.0), "u_formula": (np.int16, (B, U, N_EL), 0),
+        "item_delta": (np.float32, (S, ITEMS), 0.0),
         "spec_row": (np.int64, (S,), 0), "spec_valid": (np.bool_, (S,), False), "lib": (np.int64, (S,), 0),
         "domain": (np.int64, (S,), 0), "adduct": (np.int64, (S,), 0), "ce": (np.float32, (S, CE_SLOTS), np.nan),
         "pmz": (np.float32, (S,), 0.0), "mode": (np.int64, (S,), 0),
@@ -250,6 +276,7 @@ class Batch:
         valid = []
         for j, sp in enumerate(specs):
             mz, ok = item_table(rec.u_mass, rec.u_h, rec.u_o, sp.charge, sp.carrier_mass, sp.carrier_h, MAX_WATER)
+            ok &= mz <= sp.pmz + max(MATCH_PPM * 1e-6 * sp.pmz, MATCH_ABS)
             end = match_peaks(sp.mz, mz, ok, MATCH_PPM, MATCH_ABS, v["e_peak"], v["e_item"], v["e_dmz"], e)
             if end < 0:
                 v["e_valid"][E0:sh.edges] = False
@@ -257,7 +284,7 @@ class Batch:
             v["e_peak"][e:end] += (S0 + j) * sh.peaks
             v["e_item"][e:end] += (S0 + j) * sh.formulas * ITEMS  # (U, ITEMS) of the record -> (S, U_cap, ITEMS)
             e = end
-            valid.append(ok)
+            valid.append((ok, item_deltas(mz, ok, rec.u_mass)))
         v["e_valid"][E0:e] = True
         b = self.rows
         v["element"][b, :n] = rec.element
@@ -276,7 +303,8 @@ class Batch:
         v["frag_u"][b, :F] = rec.frag_u
         U = len(rec.u_mass)
         v["u_mass"][b, :U] = rec.u_mass
-        for j, (sp, ok) in enumerate(zip(specs, valid, strict=True)):
+        v["u_formula"][b, :U] = rec.u_formula
+        for j, (sp, (ok, delta)) in enumerate(zip(specs, valid, strict=True)):
             s = S0 + j
             k = len(sp.mz)
             v["spec_row"][s], v["spec_valid"][s] = b, True
@@ -284,6 +312,7 @@ class Batch:
             v["ce"][s] = sp.ce[:CE_SLOTS]
             v["pmz"][s], v["mode"][s] = sp.pmz, int(sp.charge > 0)
             v["item_valid"][s, :U] = ok
+            v["item_delta"][s] = delta
             v["peak_w"][s, :k], v["peak_mz"][s, :k], v["peak_feat"][s, :k] = sp.w, sp.mz, sp.feat
             v["peak_valid"][s, :k] = True
         self.rows += 1

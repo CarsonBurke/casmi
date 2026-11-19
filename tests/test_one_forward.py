@@ -191,7 +191,8 @@ def test_absent_ion_costs():
     model = Forward(ForwardConfig())
     v = torch.randn(SHAPE.rows, SHAPE.frags, 128)
     matched = set(((t["e_item"][t["e_valid"]] // ITEMS) % SHAPE.formulas).tolist())
-    lone = next(f for f in range(len(rec.lo)) if rec.frag_u[f] not in matched)
+    has_items = t["item_valid"][0].any(-1)
+    lone = next(f for f in range(len(rec.lo)) if rec.frag_u[f] not in matched and has_items[rec.frag_u[f]])
     base = model.spectrum_ll(v, t)["ll"][0]
     orig = model.emission.forward
 
@@ -202,3 +203,25 @@ def test_absent_ion_costs():
 
     model.emission.forward = boosted
     assert model.spectrum_ll(v, t)["ll"][0] < base - 1e-3
+
+
+def test_cap_keeps_every_formula_first():
+    store = Store(SMILES[2:3])
+    full = fdata.record(store, 0, 10_000)
+    cap = len(full.u_mass) + 3
+    assert cap < len(full.lo)
+    rec = fdata.record(store, 0, cap)
+    assert len(rec.lo) == cap and np.allclose(np.sort(rec.u_mass), np.sort(full.u_mass))
+    order = fdata.cap_order(np.array([2, 0, 1, 1, 0]), np.array([7, 3, 7, 5, 3]))
+    assert order.tolist() == [1, 2, 3, 4, 0]
+
+
+def test_item_deltas_and_precursor_bound(batch):
+    b, recs = batch
+    v = b.v
+    for s in range(b.spectra):
+        rec = recs[v["spec_row"][s]]
+        mz, ok = item_table(rec.u_mass, rec.u_h, rec.u_o, 1, np.nan, 0, fdata.MAX_WATER)
+        valid = v["item_valid"][s, :len(rec.u_mass)]
+        assert not (valid & (mz > v["pmz"][s] + 0.01)).any() and (valid <= ok).all()
+        assert np.allclose((rec.u_mass[:, None] + v["item_delta"][s])[valid], mz[valid], atol=1e-3)
