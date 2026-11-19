@@ -284,10 +284,7 @@ def run(out: Path, arm: str, beam: int, depth: int, shard: int, shards: int, run
                     spectra.append(wids[qid])
             t1 = time.monotonic()
             sims = np.array([x[3] for x in new])
-            if arm == "verifier":
-                score = verifier(graphs, spectra)
-            else:
-                score = _arm_score(arm, sims, rng)
+            score = verifier(graphs, spectra) if arm == "verifier" else _arm_score(arm, sims, rng)
             add = pl.DataFrame({"qid": pl.Series([x[0] for x in new], dtype=pl.UInt32), "round": pl.Series([r] * len(new), dtype=pl.Int32),
                                 "smiles": [x[1] for x in new], "ik": [x[2] for x in new], "score": score, "sim": sims})
             visited = pl.concat([visited, add.select(visited.columns)])
@@ -327,23 +324,28 @@ def report(out: Path) -> None:
         per = q.select("qid").join(hit, on="qid", how="left").join(
             v.group_by("qid").agg(best_sim=pl.col("sim").max(), visited=pl.len()), on="qid", how="left")
         arm = {"queries": per.height, "visited_median": float(per["visited"].median()),
-               "reach_by_round": {int(r): float((per["first"] <= r).mean()) for r in range(int(v["round"].max()) + 1)},
+               "reach_by_round": {int(r): float((per["first"] <= r).fill_null(False).mean())  # a miss counts as not reached
+                                  for r in range(int(v["round"].max()) + 1)},
                "best_sim_median": float(per["best_sim"].median())}
         if d.name == "verifier":
             near = pl.read_parquet(out / "near_scores.parquet") if (out / "near_scores.parquet").exists() else None
             pool = v.select("qid", "ik", "score")
             if near is not None:
                 pool = pl.concat([pool, near.select("qid", "ik", "score")]).unique(["qid", "ik"], keep="first")
-            g = pool.join(q.select("qid", "truth_ik", "truth_score"), on="qid").filter(pl.col("ik") != pl.col("truth_ik")).group_by("qid").agg(
-                b=(pl.col("score") > pl.col("truth_score")).sum(), t=(pl.col("score") == pl.col("truth_score")).sum(),
-                best_rival=pl.col("score").max())
-            g = g.join(per, on="qid")
-            rr_if = expected_rr(g["b"].to_numpy(), g["t"].to_numpy())
-            g = g.with_columns(rr_if_found=pl.Series(rr_if), found=pl.col("first").is_not_null())
-            g = g.with_columns(rr=pl.when("found").then("rr_if_found").otherwise(0.0))
+            rivals = (pool.join(q.select("qid", "truth_ik", "truth_score"), on="qid").filter(pl.col("ik") != pl.col("truth_ik"))
+                      .group_by("qid").agg(b=(pl.col("score") > pl.col("truth_score")).sum(),
+                                           t=(pl.col("score") == pl.col("truth_score")).sum(), best_rival=pl.col("score").max()))
+            # every query, including one with no rival in its pool (then the truth, if found, is alone)
+            g = (per.join(q.select("qid", "truth_score"), on="qid").join(rivals, on="qid", how="left")
+                 .with_columns(pl.col("b", "t").fill_null(0), found=pl.col("first").is_not_null()))
+            g = g.with_columns(rr_if_found=pl.Series(expected_rr(g["b"].to_numpy(), g["t"].to_numpy())))
+            g = g.with_columns(rr=pl.when("found").then("rr_if_found").otherwise(0.0),
+                               rival_ge_truth=(pl.col("b") + pl.col("t")) > 0)
+            found, missed = g.filter("found"), g.filter(~pl.col("found"))
             arm |= {"rr": float(g["rr"].mean()), "rr_if_every_truth_were_found": float(g["rr_if_found"].mean()),
-                    "missed_truth_beats_every_visited": float((~g["found"] & (g["best_rival"] < g["truth_score"]).fill_null(True)).mean()),
-                    "missed_a_rival_beats_truth": float((~g["found"] & (g["best_rival"] >= g["truth_score"])).mean())}
+                    "found_ranked_first": float((found["b"] + found["t"] == 0).mean()) if found.height else None,
+                    # of the misses: a visited or written rival scores >= the truth, so finding it would not make it first
+                    "misses_with_a_rival_ge_truth": float(missed["rival_ge_truth"].mean()) if missed.height else None}
             g.write_parquet(out / "verifier_per_query.parquet")
         res[d.name] = arm
     (out / "report.json").write_text(json.dumps(res, indent=1) + "\n")

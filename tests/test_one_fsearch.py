@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
+import polars as pl
 import torch
 from rdkit import Chem
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
 from casmi.e2s.kpack import PackedSpectra
-from casmi.one import fdata, fsearch
+from casmi.one import fsearch
 from casmi.structure.graph import _columns, drawn_graph
 
 SEED = "CC(=O)Oc1ccccc1C(=O)O"  # aspirin
@@ -58,3 +61,20 @@ def test_arm_scores():
     assert (fsearch._arm_score("oracle", sims, np.random.default_rng(0)) == sims).all()
     r = fsearch._arm_score("random", sims, np.random.default_rng(0))
     assert r.shape == (3,) and ((r >= 0) & (r < 1)).all()
+
+
+def test_report_scores_reach_rank_and_misses(tmp_path):
+    """Four queries: found and first; missed behind a rival; missed though it beats every rival; found tied with one."""
+    q = pl.DataFrame({"qid": [1, 2, 3, 4], "truth_ik": ["T1", "T2", "T3", "T4"], "truth_score": [5.0, 5.0, 5.0, 5.0]})
+    q.write_parquet(tmp_path / "queries.parquet")
+    pl.DataFrame({"qid": [1, 3], "ik": ["N1", "N3"], "score": [3.0, 1.0]}).write_parquet(tmp_path / "near_scores.parquet")
+    (tmp_path / "verifier").mkdir()
+    pl.DataFrame({"qid": [1, 1, 2, 3, 4, 4], "round": [0, 2, 1, 1, 0, 1], "smiles": ["C"] * 6,
+                  "ik": ["A1", "T1", "A2", "A3", "A4", "T4"], "score": [4.0, 5.0, 6.0, 2.0, 5.0, 5.0],
+                  "sim": [.2, 1.0, .3, .4, .5, 1.0]}).write_parquet(tmp_path / "verifier" / "visited_0.parquet")
+    fsearch.report(tmp_path)
+    r = json.loads((tmp_path / "report.json").read_text())["verifier"]
+    assert r["reach_by_round"] == {"0": 0.0, "1": 0.25, "2": 0.5}
+    assert abs(r["rr"] - (1 + 0 + 0 + .75) / 4) < 1e-9
+    assert abs(r["rr_if_every_truth_were_found"] - (1 + .5 + 1 + .75) / 4) < 1e-9
+    assert r["found_ranked_first"] == 0.5 and r["misses_with_a_rival_ge_truth"] == 0.5
