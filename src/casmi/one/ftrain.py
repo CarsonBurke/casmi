@@ -435,10 +435,11 @@ def summarise(reads: Reads, raw: dict, base: dict, baselines: dict) -> dict:
                       "vs_fwd": paired_sel(sw["rr"], swb["rr"], s.e180),
                       "dep": split(s.own("all")["rr"] - sw["rr"], s.e180)["sel"],
                       "base_dep": split(b.own("all")["rr"] - swb["rr"], s.e180)["sel"]}
-    s2, s2b = s2_reads(index, raw), s2_reads(index, base)
+    keep = ~reads.group_held["s2"]  # S2's members in the hold-out leave every S2 number (per member, kread's order)
+    s2, s2b = ({k: v[keep] for k, v in s2_reads(index, r).items()} for r in (raw, base))
     out["s2"] = {"own_rr": float(np.mean(s2["own_rr"])), "base_own_rr_in_sample": float(np.mean(s2b["own_rr"])),
                  "vs_fwd_in_sample": paired(s2["own_rr"], s2b["own_rr"]), "swap_rr": float(np.nanmean(s2["swap_rr"])),
-                 "base_swap_rr": float(np.nanmean(s2b["swap_rr"]))}
+                 "base_swap_rr": float(np.nanmean(s2b["swap_rr"])), "members": int(keep.sum())}
     def kept_margins(name: str) -> np.ndarray:
         """`kread.margins` (truth minus best rival, per spectrum), members of the hold-out left out."""
         df = group_reads(index, raw, name)
@@ -464,6 +465,40 @@ def step_fn(model: FModel, b: dict[str, torch.Tensor]) -> tuple[torch.Tensor, to
 
 def read_fn(model: FModel, b: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
     return model(b)
+
+
+def warm_up(model: FModel, recipe: Recipe, train_step, device, board) -> None:
+    """One real batch of each bucket forward and backward (no update: the gradients are zeroed), so every training
+    graph is compiled before the clock matters and each bucket's step time and peak memory are on record."""
+    stream = TrainStream(recipe)
+    stream._prepare()
+    seen: dict[int, dict] = {}
+    for n in range(1_000_000, 1_000_000 + 10_000):  # batch numbers the run never draws
+        k = stream.plan(n)[0]
+        if k in seen:
+            continue
+        v = stream.batch(n)
+        v.pop("bucket"), v.pop("dropped")
+        b = to_device(v, device)
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+        times = []
+        for _ in range(3):
+            t0 = time.monotonic()
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                loss, _ = train_step(model, b)
+            loss.backward()
+            torch.cuda.synchronize()
+            times.append(time.monotonic() - t0)
+        model.zero_grad(set_to_none=False)
+        seen[k] = {"compile_s": times[0], "step_s": min(times[1:]), "peak_gb": torch.cuda.max_memory_allocated() / 2**30,
+                   "spectra": int(v["spec_valid"].sum()), "nll": float(loss)}
+        print(f"warm-up bucket {k}: {seen[k]}", flush=True)
+        board.add_scalar(f"warmup/step_s_{k}", seen[k]["step_s"], 0)
+        board.add_scalar(f"warmup/peak_gb_{k}", seen[k]["peak_gb"], 0)
+        if len(seen) == len(fdata.SHAPES):
+            break
+    torch.cuda.reset_peak_memory_stats()
 
 
 def main() -> None:
@@ -500,7 +535,7 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0) -> None:
 
         device_lrs(opts)
         ema.load_state_dict(saved["ema"])
-        step, best, last_full = saved["step"], saved["best"], saved["last_full"]
+        step, best, last_full = saved["step"], saved["best"], saved.get("last_full", 0)
     print(f"model {sum(p.numel() for p in params) / 1e6:.1f}M trained parameters, step {step}", flush=True)
     stream = TrainStream(recipe, start=step)
     loader = torch.utils.data.DataLoader(stream, batch_size=None, num_workers=recipe.workers, pin_memory=True,
@@ -557,7 +592,9 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0) -> None:
                                                      "seconds": time.monotonic() - start}) + "\n")
 
     model.train()
-    it = iter(loader)
+    it = iter(loader)  # the workers start (and collate ahead) while the warm-up compiles
+    if step == 0:
+        warm_up(model, recipe, train_step, device, board)
     stats, t_log, waited, dropped = [], time.monotonic(), 0.0, 0
     read_at = step
     while step < stop and time.monotonic() < deadline:
@@ -596,7 +633,7 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0) -> None:
         if step % recipe.read_every == 0 and step < stop:
             read(full=False)
             read_at = step
-    full = step // recipe.full_every > last_full // recipe.full_every or step >= recipe.steps
+    full = (step // recipe.full_every > last_full // recipe.full_every or step >= recipe.steps) and last_full != step
     if full or read_at != step:
         read(full=full)
     save()

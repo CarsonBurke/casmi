@@ -9,7 +9,7 @@ import torch
 from casmi.forward.data import ITEMS, item_table
 from casmi.molstore import process_smiles
 from casmi.one import fdata
-from casmi.one.forward import Forward, ForwardConfig, fragment_masks, segment_lse
+from casmi.one.forward import Forward, ForwardConfig, ItemMass, fragment_masks, segment_lse
 
 SMILES = ("CC(=O)Oc1ccccc1C(=O)O", "OC(=O)c1ccccc1OC(C)=O", "CCN(CC)CCOC(=O)c1ccc(N)cc1", "COc1cc(C=O)ccc1O")
 
@@ -225,3 +225,17 @@ def test_item_deltas_and_precursor_bound(batch):
         valid = v["item_valid"][s, :len(rec.u_mass)]
         assert not (valid & (mz > v["pmz"][s] + 0.01)).any() and (valid <= ok).all()
         assert np.allclose((rec.u_mass[:, None] + v["item_delta"][s])[valid], mz[valid], atol=1e-3)
+
+
+def test_item_mass_interpolates_its_grid():
+    torch.manual_seed(0)
+    m = ItemMass(ForwardConfig())
+    torch.nn.init.normal_(m.out.weight)
+    cond = torch.randn(2, ForwardConfig().d_cond)
+    pmz = torch.tensor([300.0, 500.0])
+    r = torch.linspace(0, m.R_MAX, m.GRID)
+    on_grid = m(r[None, :, None].expand(2, -1, 1) * pmz[:, None, None], pmz, cond)[..., 0]
+    h = torch.relu(m.mass(m.grid)[None] + m.cond(cond)[:, None]).square()
+    assert torch.allclose(on_grid, m.out(h)[..., 0], atol=1e-4)
+    mid = m(((r[3] + r[4]) / 2 * pmz)[:, None, None], pmz, cond)[:, 0, 0]
+    assert torch.allclose(mid, (on_grid[:, 3] + on_grid[:, 4]) / 2, atol=1e-4)

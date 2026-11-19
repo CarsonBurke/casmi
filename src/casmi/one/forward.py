@@ -190,25 +190,36 @@ class Emission(nn.Module):
 
 
 class ItemMass(nn.Module):
-    """An additive logit per (instance, formula, item) from the item's m/z (over the precursor's and log absolute)
-    and the acquisition; zero at initialisation."""
+    """An additive logit per (instance, formula, item) from the item's m/z relative to the precursor's, under the
+    acquisition (which holds the precursor m/z, so absolute mass too); zero at initialisation. It is a function of
+    (spectrum, r = m/z over precursor m/z) alone, so it is evaluated on a per-spectrum grid of r and interpolated
+    linearly at each item: the cost is per spectrum, not per (formula, item)."""
+
+    GRID = 64
+    R_MAX = 1.2
 
     def __init__(self, c: ForwardConfig):
         super().__init__()
         h, self.bands = c.item_hidden, 8
-        self.mass = nn.Linear(2 * self.bands + 2, h)
+        self.mass = nn.Linear(2 * self.bands + 1, h)
         self.cond = nn.Linear(c.d_cond, h, bias=False)
         self.out = nn.Linear(h, 1)
         nn.init.zeros_(self.out.weight)
         nn.init.zeros_(self.out.bias)
+        r = torch.linspace(0, self.R_MAX, self.GRID)
+        phase = r[:, None] * (math.pi * 2.0 ** torch.arange(self.bands))
+        self.register_buffer("grid", torch.cat([phase.sin(), phase.cos(), r[:, None]], -1), persistent=False)
 
     def forward(self, mz: torch.Tensor, pmz: torch.Tensor, cond: torch.Tensor) -> torch.Tensor:
         """mz (S, U, I), pmz (S,), cond (S, d_cond) -> (S, U, I) fp32."""
-        r = (mz / pmz.float().clamp(min=1.0)[:, None, None]).clamp(0, 1.2)
-        phase = r[..., None] * (math.pi * 2.0 ** torch.arange(self.bands, device=mz.device))
-        feat = torch.cat([phase.sin(), phase.cos(), r[..., None], torch.log(mz.clamp(min=1.0))[..., None] / 7], -1)
-        h = relu2(self.mass(feat) + self.cond(cond).float()[:, None, None])
-        return self.out(h).squeeze(-1).float()
+        h = relu2(self.mass(self.grid)[None] + self.cond(cond)[:, None])  # (S, GRID, h)
+        table = self.out(h).squeeze(-1).float()  # (S, GRID)
+        x = (mz / pmz.float().clamp(min=1.0)[:, None, None]).clamp(0, self.R_MAX) * ((self.GRID - 1) / self.R_MAX)
+        lo = x.floor().clamp(max=self.GRID - 2)
+        frac = x - lo
+        lo = lo.long().reshape(x.shape[0], -1)
+        a, b = table.gather(1, lo), table.gather(1, lo + 1)
+        return (a + frac.reshape(a.shape) * (b - a)).reshape(mz.shape)
 
 
 def safe_log(s: torch.Tensor) -> torch.Tensor:
