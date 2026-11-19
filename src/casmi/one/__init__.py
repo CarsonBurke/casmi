@@ -14,7 +14,7 @@ Modules and contracts (other packages build on these; change them only with thei
   train      one run, one optimiser; model selection on the series-held-out read.
   reach      the first test's read: reach@k and the truth's rank among the writer's own samples.
 
-Decisions and why (agents/one/DESIGN.md has the full record):
+Decisions and why (each module docstring has the detail):
   - Aromatic bonds are a class, not a Kekule form: one graph per molecule, so T(G) does not depend on a Kekule
     choice and the database's drawn graphs feed it as stored.
   - Masked (absorbing) diffusion trained on the exact any-order bound: mass-covering, with an exact zero-variance
