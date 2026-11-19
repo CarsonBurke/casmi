@@ -12,22 +12,25 @@ Data. kgroups' members (`casmi.e2s.ktrain.Groups`; S1's keys are kept out of kgr
 the trunk cannot read (over 96 atoms, more than four hydrogens or a charge beyond +-1 on an atom) left out and
 counted. `member_frac` keeps a fixed nested subset (the same uniform draw for every fraction: 1/4 within 1/2 within
 1): the learning curve. A step is one batch of one atom bucket (`casmi.one.fdata.SHAPES`), the bucket drawn with
-probability proportional to its members over its rows, so every member is equally likely a step; `rows` members
-drawn with replacement, each with up to `spectra_per_mol` of its spectra (a fixed function of the step: resumable).
+probability proportional to its members, so every member weighs the same in expectation (its draws per step scale
+with the bucket's rows, its weight in the step's mean inversely); `rows` members drawn with replacement, each with up to `spectra_per_mol` of its spectra (a fixed function of the step: resumable).
 Records and peaks are read ahead into the page cache a batch before they are collated.
 
 Loss: the mean per-spectrum NLL of the batch's instances (each a member's spectrum), nats. bf16 autocast (the
 likelihood's sums in fp32, `casmi.one.forward`); each bucket's step compiled once (static shapes); NorMuon on the
 trunk blocks' matrices, AdamW on the rest (`casmi.training.make_optimizers`); an EMA of the weights for reads.
 
-Reads (on the EMA weights, at the end of each invocation and at `read_every` multiples), with the cells and their
+Reads (on the EMA weights): "own" at `read_every` multiples and the end of each invocation; "full" at the end of
+the first invocation past each `full_every` multiple and at the last step. Cells and their
 order of `casmi.e2s.ktrain.Reader` so `casmi.e2s.kread` and fwd-v2's base read (runs/e2s/ktrain/base) apply as they
 are, each cell's score its summed log-likelihood over its spectra:
   s1    ksel's S1 lists (truth, slice and generated rows; not the window) under each query's own spectra (`s1_u`
         (cells, 1)); each own term's log-likelihood (`s1_term_ll`, the per-spectrum read of E0).
-  s2    S2's lists under each member's spectra (held out of training: rivals and truths unseen).
-  memo  training members' lists under their spectra: the truth's margin against S2's measures memorisation.
-Selection (`best.pt`): S2's mean own RR (held-out lists): S1 is reported, never selected on.
+  s1 donor (full) S1 lists under each donor's spectra (kread's swap: what the structure alone earns).
+  s2    (full) S2's lists under each member's spectra (S2's members train in no role; fwd-v2 trained on them, so its
+        S2 read is in-sample; 649 of 34,035 S2 rivals are other members' truths whose spectra train).
+  memo  (full) training members' lists under their spectra: the truth's margin against S2's measures memorisation.
+Selection (`best.pt`): S2's mean own RR at full reads (optimistic for best.pt itself); S1 is never selected on.
 reads/<step>.npz holds the raw read, reads.jsonl the summary, TensorBoard (OUT/tb) both.
 
 An invocation runs for `--minutes` of training, reads, and saves last.pt; the same command resumes it (weights,
@@ -57,7 +60,7 @@ ROOT = Path(__file__).resolve().parents[3]
 GROUPS = ROOT / "data/e2s/kgroups"
 SEL = ROOT / "data/e2s/ksel"
 BASE = ROOT / "runs/e2s/ktrain/base"
-BASELINES = ROOT / "data/tmp/aligned_20261116/agents/forward/baselines.npz"
+BASELINES = ROOT / "runs/one/forward/baselines.npz"  # fwd-v2 and writer c per S1 query (built by agents/forward/baselines.py)
 FRAC_SEED = 20261118  # the member-fraction draw: fixed, so fractions nest
 GRAPH_FIELDS = ("element", "node", "edge", "formula", "charge")
 
@@ -76,10 +79,11 @@ class Recipe:
     decay: int = 4000
     seed: int = 0
     ema_steps: int = 1000
-    read_every: int = 2500
+    read_every: int = 2500  # an own read (S1 under its own spectra)
+    full_every: int = 10_000  # a full read at the end of the first invocation past each multiple, and at the end
     log_every: int = 50
     workers: int = 4
-    read_workers: int = 6
+    read_workers: int = 4
     spectra_per_mol: int = 4
     member_frac: float = 1.0
     holdout: str = "data/aligned/holdouts/novel_z.parquet"  # every key in it trains in no role
@@ -172,7 +176,9 @@ class TrainStream(torch.utils.data.IterableDataset):
         self.g, self.pool = g, pool
         b = buckets_of(self.store, g.row[pool])
         self.by_bucket = [pool[b == k] for k in range(len(fdata.SHAPES))]
-        w = np.array([len(p) / s.rows for p, s in zip(self.by_bucket, fdata.SHAPES, strict=True)])
+        # A bucket's share of the steps is its share of the members: a member of bucket k is then drawn rows_k / n_k
+        # x p_k ~ rows_k times a step and weighs 1 / spectra_k ~ 1 / rows_k in its step's mean, the same for all.
+        w = np.array([len(p) for p in self.by_bucket], np.float64)
         self.bucket_p = w / w.sum()
         self._ready = True
 
@@ -303,100 +309,143 @@ class ReadStream(torch.utils.data.IterableDataset):
 
 
 class Reads:
-    """S1, S2 and memo reads in `casmi.e2s.ktrain.Reader`'s cell order (module docstring)."""
+    """S1, S2 and memo reads in `casmi.e2s.ktrain.Reader`'s cell order (module docstring). A read is "own" (S1 under
+    the queries' own spectra) or "full" (also S1 under the donors' spectra, S2 and memo)."""
 
-    def __init__(self, workers: int):
+    def __init__(self, workers: int, holdout: Path):
         from casmi.e2s.ktrain import Groups, group_terms, held_groups, s1_tables, s1_terms
 
         self.workers = workers
         g = Groups.load(held_groups(SEL, GROUPS), GROUPS)
-        lists, queries, reads = s1_tables(SEL)
+        lists, queries, self.n_reads = s1_tables(SEL)
         kinds = lists.with_row_index("cell").select("cell", "kind")
-        t = s1_terms(lists, queries, reads).filter(pl.col("read") == 0).join(kinds, on="cell")
-        self.s1_terms = t.filter(pl.col("kind") != "window").sort("cell", "spectrum")
+        t = s1_terms(lists, queries, self.n_reads).join(kinds, on="cell").filter(pl.col("kind") != "window")
+        self.s1_terms = {"own": t.filter(pl.col("read") == 0).sort("cell", "spectrum"),
+                         "donor": t.filter(pl.col("read") > 0).sort("cell", "read", "spectrum")}
         self.n_s1 = lists.height
         mid = {m: i for i, m in enumerate(g.mol_id.tolist())}
-        self.group_terms = {}
+        self.group_terms, self.group_held = {}, {}
         for name in ("s2", "memo"):
             d = pl.read_parquet(SEL / f"{name}.parquet").sort("mol_id")
             self.group_terms[name] = group_terms(g, np.array([mid[m] for m in d["mol_id"].to_list()], np.int64),
                                                  d["spectra"].to_list())
-        st = self.s1_terms
+            self.group_held[name] = held_out(d["mol_id"].to_numpy(), holdout)  # per member (kread's m)
         kg = pl.concat([self.group_terms[n].select("row", "spectrum") for n in ("s2", "memo")])
-        self.sets = [read_set("s1", SEL / "packed", st["row"].to_numpy(), st["spectrum"].to_numpy()),
-                     read_set("kg", GROUPS / "packed", kg["row"].to_numpy(), kg["spectrum"].to_numpy())]
+        st = self.s1_terms
+        self.sets = {"s1": read_set("s1", SEL / "packed", st["own"]["row"].to_numpy(), st["own"]["spectrum"].to_numpy()),
+                     "s1_donor": read_set("s1_donor", SEL / "packed", st["donor"]["row"].to_numpy(), st["donor"]["spectrum"].to_numpy()),
+                     "kg": read_set("kg", GROUPS / "packed", kg["row"].to_numpy(), kg["spectrum"].to_numpy())}
         # The base read's index must describe these very cells.
         base = np.load(BASE / "index.npz")
         for name, terms in self.group_terms.items():
             cells = terms.unique("cell", keep="first").sort("cell")
             assert (cells["row"].to_numpy() == base[f"{name}_row"]).all(), f"{name} cells differ from the base read's"
-        assert len(base["s1_q"]) == self.n_s1
+        assert len(base["s1_q"]) == self.n_s1 and base["s1_donor_row"].shape[1] == self.n_reads
         self.index = {k: base[k] for k in base.files}
 
-    @torch.no_grad()
-    def __call__(self, model: FModel, compiled, device) -> dict[str, np.ndarray]:
-        t0 = time.monotonic()
-        ll = [np.full(len(rs.rows), np.nan) for rs in self.sets]
-        gate = [np.full(len(rs.rows), np.nan) for rs in self.sets]
-        loader = torch.utils.data.DataLoader(ReadStream(self.sets), batch_size=None, num_workers=self.workers,
+    def _instances(self, model: FModel, compiled, device, names: list[str]) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+        """Per read set: (log-likelihood, noise gate) of each instance. Results stay on the device until the end."""
+        sets = [self.sets[n] for n in names]
+        # One spare slot past the end takes the padding instances, so the scatter needs no mask (and no host sync).
+        out = {n: (torch.full((len(rs.rows) + 1,), torch.nan, device=device), torch.full((len(rs.rows) + 1,), torch.nan, device=device))
+               for n, rs in zip(names, sets, strict=True)}
+        loader = torch.utils.data.DataLoader(ReadStream(sets), batch_size=None, num_workers=self.workers,
                                              pin_memory=True, prefetch_factor=4, multiprocessing_context="forkserver")
         for batch in loader:
-            si, inst = int(batch.pop("set")), batch.pop("inst").numpy()
+            name, inst = names[int(batch.pop("set"))], batch.pop("inst").to(device, non_blocking=True)
             k = int(batch.pop("bucket"))
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                out = compiled[k](model, to_device({n: x for n, x in batch.items()}, device))
-            has = inst >= 0
-            ll[si][inst[has]] = out["ll"].float().cpu().numpy()[has]
-            gate[si][inst[has]] = out["noise_gate"].float().cpu().numpy()[has]
-        for rs, x in zip(self.sets, ll, strict=True):
-            assert np.isfinite(x).all(), f"{rs.name}: {int((~np.isfinite(x)).sum())} instances unread"
-        raw: dict[str, np.ndarray] = {}
-        st = self.s1_terms
-        at = self.sets[0].index(st["row"].to_numpy(), st["spectrum"].to_numpy())
+                o = compiled[k](model, to_device(batch, device))
+            ll, gate = out[name]
+            at = torch.where(inst >= 0, inst, len(ll) - 1)
+            ll[at] = o["ll"].float()
+            gate[at] = o["noise_gate"].float()
+        res = {n: (ll[:-1].cpu().numpy().astype(np.float64), g[:-1].cpu().numpy().astype(np.float64)) for n, (ll, g) in out.items()}
+        for n, (ll, _) in res.items():
+            assert np.isfinite(ll).all(), f"{n}: {int((~np.isfinite(ll)).sum())} instances unread"
+        return res
+
+    @torch.no_grad()
+    def __call__(self, model: FModel, compiled, device, full: bool) -> dict[str, np.ndarray]:
+        t0 = time.monotonic()
+        names = ["s1", "s1_donor", "kg"] if full else ["s1"]
+        inst = self._instances(model, compiled, device, names)
+        n = self.n_s1
+        u = np.full((n, self.n_reads if full else 1), np.nan)
+        st = self.s1_terms["own"]
         cell = st["cell"].to_numpy()
-        u = np.full(self.n_s1, np.nan)
-        has = np.zeros(self.n_s1, bool)
+        ll0, g0 = inst["s1"]
+        at = self.sets["s1"].index(st["row"].to_numpy(), st["spectrum"].to_numpy())
+        has = np.zeros(n, bool)
         has[cell] = True
-        u[has] = 0.0
-        np.add.at(u, cell, ll[0][at])
-        g = np.bincount(cell, weights=gate[0][at], minlength=self.n_s1) / np.maximum(np.bincount(cell, minlength=self.n_s1), 1)
-        raw |= {"s1_u": u[:, None].astype(np.float32), "s1_gate": np.where(has, g, np.nan).astype(np.float32),
-                "s1_prior": np.zeros(self.n_s1, np.float32), "s1_term_cell": cell, "s1_term_spectrum": st["spectrum"].to_numpy(),
-                "s1_term_ll": ll[0][at].astype(np.float32)}
-        for name, terms in self.group_terms.items():
-            at = self.sets[1].index(terms["row"].to_numpy(), terms["spectrum"].to_numpy())
-            c = terms["cell"].to_numpy()
-            nc = int(c.max()) + 1
-            raw[f"{name}_u"] = np.bincount(c, weights=ll[1][at], minlength=nc).astype(np.float32)
-            raw[f"{name}_gate"] = (np.bincount(c, weights=gate[1][at], minlength=nc) / np.maximum(np.bincount(c, minlength=nc), 1)).astype(np.float32)
-        raw["s2_prior"] = np.zeros(len(raw["s2_u"]), np.float32)
+        u[has, 0] = 0.0
+        np.add.at(u[:, 0], cell, ll0[at])
+        g = np.bincount(cell, weights=g0[at], minlength=n) / np.maximum(np.bincount(cell, minlength=n), 1)
+        raw = {"s1_gate": np.where(has, g, np.nan).astype(np.float32), "s1_prior": np.zeros(n, np.float32),
+               "s1_term_cell": cell, "s1_term_spectrum": st["spectrum"].to_numpy(), "s1_term_ll": ll0[at].astype(np.float32)}
+        if full:
+            dt = self.s1_terms["donor"]
+            c, r = dt["cell"].to_numpy(), dt["read"].to_numpy()
+            at = self.sets["s1_donor"].index(dt["row"].to_numpy(), dt["spectrum"].to_numpy())
+            flat = c * self.n_reads + r
+            hit = np.zeros(n * self.n_reads, bool)
+            hit[flat] = True
+            v = np.bincount(flat, weights=inst["s1_donor"][0][at], minlength=n * self.n_reads).reshape(n, -1)
+            u[:, 1:] = np.where(hit.reshape(n, -1), v, np.nan)[:, 1:]
+            ll1, g1 = inst["kg"]
+            for name, terms in self.group_terms.items():
+                at = self.sets["kg"].index(terms["row"].to_numpy(), terms["spectrum"].to_numpy())
+                c = terms["cell"].to_numpy()
+                nc = int(c.max()) + 1
+                raw[f"{name}_u"] = np.bincount(c, weights=ll1[at], minlength=nc).astype(np.float32)
+                raw[f"{name}_gate"] = (np.bincount(c, weights=g1[at], minlength=nc) / np.maximum(np.bincount(c, minlength=nc), 1)).astype(np.float32)
+            raw["s2_prior"] = np.zeros(len(raw["s2_u"]), np.float32)
+        raw["s1_u"] = u.astype(np.float32)
         raw["seconds"] = np.array(time.monotonic() - t0)
         return raw
 
 
-def summarise(index: dict, raw: dict, base: dict) -> dict:
-    """The read against fwd-v2's base read and writer c (`BASELINES`: per S1 query in `kread.S1`'s order), each
-    comparison paired."""
+def summarise(reads: Reads, raw: dict, base: dict, baselines: dict) -> dict:
+    """The read against fwd-v2's base read and writer c (`baselines`: per S1 query in `kread.S1`'s order), each
+    comparison paired on the same queries, rows and spectra.
+
+    S1: fwd-v2 never trained on S1's structures. S2: kgroups' members are fwd-v2's training molecules, so fwd-v2's S2
+    read is in-sample (an upper reference), while F never saw S2's members; some of S2's (649 of 34,035) and S1's
+    (1,423 slice rows) rivals are other training members' truths (a rival's spectra trained, never as a rival).
+    Memo margins leave out members in the hold-out (they train in no role here)."""
     from casmi.e2s.kread import S1, group_reads, margins, paired, paired_sel, s2_reads, split
 
-    s, b = S1(index, raw), S1(index, base)
-    c = np.load(BASELINES) if BASELINES.exists() else None
+    index = reads.index
+    s = S1(index, raw)
+    b = S1(index, base)
     out: dict = {}
     for rivals in ("slice", "all", "generated"):
         a, r = s.own(rivals), b.own(rivals)
         out[f"s1_{rivals}"] = split(a["rr"], s.e180) | {"top1": split(a["top1"], s.e180)["sel"],
                                                          "vs_fwd": paired_sel(a["rr"], r["rr"], s.e180)}
-        if c is not None and rivals == "slice":  # writer c was read on the slice rows
-            out["s1_slice"]["vs_c"] = paired_sel(a["rr"], c["c_rr"], s.e180)
+    out["s1_slice"]["vs_c"] = paired_sel(s.own("slice")["rr"], baselines["c_rr"], s.e180)  # c was read on the slice rows
     truth = index["s1_true"]
     n_spec = np.bincount(raw["s1_term_cell"], minlength=len(truth))
     out["s1_truth_nll"] = float(-raw["s1_u"][truth, 0].sum() / n_spec[truth].sum())
     out["s1_truth_nll_base"] = float(base["nll"].mean())  # fwd-v2 on the same spectra (the guard's: S1 truths' own)
+    if "s2_u" not in raw:
+        return out
+    sw, swb = s.swap("all"), b.swap("all")
+    out["s1_swap"] = {"rr": split(sw["rr"], s.e180)["sel"], "base_rr": split(swb["rr"], s.e180)["sel"],
+                      "vs_fwd": paired_sel(sw["rr"], swb["rr"], s.e180),
+                      "dep": split(s.own("all")["rr"] - sw["rr"], s.e180)["sel"],
+                      "base_dep": split(b.own("all")["rr"] - swb["rr"], s.e180)["sel"]}
     s2, s2b = s2_reads(index, raw), s2_reads(index, base)
-    out["s2"] = {"own_rr": float(np.mean(s2["own_rr"])), "base_own_rr": float(np.mean(s2b["own_rr"])),
-                 "vs_fwd": paired(s2["own_rr"], s2b["own_rr"]), "swap_rr": float(np.nanmean(s2["swap_rr"])),
+    out["s2"] = {"own_rr": float(np.mean(s2["own_rr"])), "base_own_rr_in_sample": float(np.mean(s2b["own_rr"])),
+                 "vs_fwd_in_sample": paired(s2["own_rr"], s2b["own_rr"]), "swap_rr": float(np.nanmean(s2["swap_rr"])),
                  "base_swap_rr": float(np.nanmean(s2b["swap_rr"]))}
-    m_s2, m_memo = margins(group_reads(index, raw, "s2")), margins(group_reads(index, raw, "memo"))
+    def kept_margins(name: str) -> np.ndarray:
+        """`kread.margins` (truth minus best rival, per spectrum), members of the hold-out left out."""
+        df = group_reads(index, raw, name)
+        df = df.filter(~pl.col("m").is_in(pl.Series(np.flatnonzero(reads.group_held[name])).implode()))
+        return margins(df)
+
+    m_s2, m_memo = kept_margins("s2"), kept_margins("memo")
     out["memo"] = {"margin_memo": float(m_memo.mean()), "margin_s2": float(m_s2.mean()), "gap": float(m_memo.mean() - m_s2.mean())}
     return out
 
@@ -442,7 +491,7 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0) -> None:
     params = model.trained()
     opts = make_optimizers(model, model.hidden_matrices(), recipe, params=params)
     ema = EMA(params, 1 - 1 / recipe.ema_steps)
-    step, best = 0, -float("inf")
+    step, best, last_full = 0, -float("inf"), 0
     if saved:
         model.load_state_dict(saved["model"])
         for o, s in zip(opts, saved["opts"], strict=True):
@@ -451,28 +500,29 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0) -> None:
 
         device_lrs(opts)
         ema.load_state_dict(saved["ema"])
-        step, best = saved["step"], saved["best"]
+        step, best, last_full = saved["step"], saved["best"], saved["last_full"]
     print(f"model {sum(p.numel() for p in params) / 1e6:.1f}M trained parameters, step {step}", flush=True)
     stream = TrainStream(recipe, start=step)
     loader = torch.utils.data.DataLoader(stream, batch_size=None, num_workers=recipe.workers, pin_memory=True,
                                          prefetch_factor=4, multiprocessing_context="forkserver")
     train_step = torch.compile(step_fn, dynamic=False)
     read_step = torch.compile(read_fn, dynamic=False)
-    reads = Reads(recipe.read_workers)
+    reads = Reads(recipe.read_workers, ROOT / recipe.holdout)
     base = dict(np.load(BASE / "read.npz"))
+    baselines = dict(np.load(BASELINES))
     board = SummaryWriter(out / "tb")
     deadline = start + 60 * minutes
     stop = min(recipe.steps, until) if until else recipe.steps
 
-    def read() -> None:
-        nonlocal best
+    def read(full: bool) -> None:
+        nonlocal best, last_full
         with ema.applied():
             model.eval()
-            raw = reads(model, [read_step] * len(fdata.SHAPES), device)
+            raw = reads(model, [read_step] * len(fdata.SHAPES), device, full)
             model.train()
         (out / "reads").mkdir(exist_ok=True)
-        np.savez(out / "reads" / f"{step}.npz", **raw)
-        s = summarise(reads.index, raw, base)
+        np.savez(out / "reads" / f"{step}{'_full' if full else ''}.npz", **raw)
+        s = summarise(reads, raw, base, baselines) | {"full": full}
         for k, v in s.items():
             if isinstance(v, dict):
                 for kk, vv in v.items():
@@ -485,10 +535,15 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0) -> None:
         with (out / "reads.jsonl").open("a") as f:
             f.write(json.dumps({"step": step, "seconds": float(raw["seconds"]), **s}) + "\n")
         print(f"read at {step} ({float(raw['seconds']):.0f} s): S1 slice sel {s['s1_slice']['sel']:.4f} "
-              f"(vs fwd-v2 {s['s1_slice']['vs_fwd']['mean']:+.4f} se {s['s1_slice']['vs_fwd']['se']:.4f}), all sel "
-              f"{s['s1_all']['sel']:.4f}; S2 own RR {s['s2']['own_rr']:.4f} (fwd-v2 {s['s2']['base_own_rr']:.4f}); "
-              f"memorisation gap {s['memo']['gap']:+.3f}; S1 truth NLL {s['s1_truth_nll']:.3f} "
-              f"(fwd-v2 {s['s1_truth_nll_base']:.3f})", flush=True)
+              f"(vs fwd-v2 {s['s1_slice']['vs_fwd']['mean']:+.4f} se {s['s1_slice']['vs_fwd']['se']:.4f}; vs c "
+              f"{s['s1_slice']['vs_c']['mean']:+.4f} se {s['s1_slice']['vs_c']['se']:.4f}), all sel {s['s1_all']['sel']:.4f}; "
+              f"S1 truth NLL {s['s1_truth_nll']:.3f} (fwd-v2 {s['s1_truth_nll_base']:.3f})", flush=True)
+        if not full:
+            return
+        last_full = step
+        print(f"  full: S1 swap RR {s['s1_swap']['rr']:.4f} (fwd-v2 {s['s1_swap']['base_rr']:.4f}), dep {s['s1_swap']['dep']:.4f} "
+              f"(fwd-v2 {s['s1_swap']['base_dep']:.4f}); S2 own RR {s['s2']['own_rr']:.4f} (fwd-v2 in-sample "
+              f"{s['s2']['base_own_rr_in_sample']:.4f}); memorisation gap {s['memo']['gap']:+.3f}", flush=True)
         if s["s2"]["own_rr"] > best:
             best = s["s2"]["own_rr"]
             with ema.applied():
@@ -497,7 +552,7 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0) -> None:
 
     def save() -> None:
         save_atomic({"model": model.state_dict(), "opts": [o.state_dict() for o in opts], "ema": ema.state_dict(),
-                     "recipe": asdict(recipe), "step": step, "best": best}, last)
+                     "recipe": asdict(recipe), "step": step, "best": best, "last_full": last_full}, last)
         (out / "status.json").write_text(json.dumps({"step": step, "best": best, "done": step >= recipe.steps,
                                                      "seconds": time.monotonic() - start}) + "\n")
 
@@ -539,10 +594,11 @@ def train(out: Path, overrides: dict, minutes: float, until: int = 0) -> None:
                   f"{recipe.log_every / dt:.2f} steps/s, wait {waited / dt:.2f}, dropped {dropped}", flush=True)
             stats, t_log, waited, dropped = [], time.monotonic(), 0.0, 0
         if step % recipe.read_every == 0 and step < stop:
-            read()
+            read(full=False)
             read_at = step
-    if read_at != step:
-        read()
+    full = step // recipe.full_every > last_full // recipe.full_every or step >= recipe.steps
+    if full or read_at != step:
+        read(full=full)
     save()
     board.flush()
     print(json.dumps({"step": step, "best": best, "seconds": time.monotonic() - start,
