@@ -124,9 +124,10 @@ stores (maintenance.md), which is why they are separate.
 | `corpus/structures.parquet` | 12M | 274,194 by mol_id **V** | mol_id, **key** (metric key), smiles, formula, mass, charge, n_heavy, train_ik14s, libs | `python -m casmi.data.corpus` | about 60 modules **I** |
 | `corpus/spectra.parquet`, `spectra_store/` | 2.3G, 3.2G | 2,184,776 spectra by spec_id **V** | metadata; mz, intensity, peak_off, ce (`SpectrumStore`) | `casmi.data.corpus` | about 100 call sites (`spectra.CORPUS`) **I** |
 | `corpus/fp` | 196M | corpus rows | inverse fingerprint CSR | `casmi.inverse.data` main | inverse train, studies/p3 |
-| `library/` | 3.2G (excl 0: reflinked with corpus) | 274,340 structures; corpus + 3,082 MassBank-ext spectra **V** | same layout as the corpus | `casmi.data.library_build` | analogs, submit, rehearsal, eval/library, e2s/seeds, kaggle **I** |
+| `library/` | 3.2G (excl 30M since 2026-11-19: its store arrays share extents with `corpus/spectra_store` by FIDEDUPERANGE, contents verified by sha256; the 2026-11-12 "reflinked with corpus" no longer held, excl was 3.17G) | 274,340 structures; corpus + 3,082 MassBank-ext spectra **V** | same layout as the corpus | `casmi.data.library_build` | analogs, submit, rehearsal, eval/library, e2s/seeds, kaggle **I** |
+| `library_hmdb/` | deleted 2026-11-19 | built and measured, not adopted, deleted: `library/` row for row plus 243 HMDB-copy spectra (`hmdb-mona_ext` 130, `hmdb-massbank_ext` 113) on 113 structures, 1 of them new; 1 first-reference structure; ceiling 53 unreferenced metric keys, 30 NIST-only (ABLATIONS 2026-11-19 HMDB) | `library.json` format 3 (`high_res_required` count; HMDB, structures and MoNA input digests) | `python -m casmi.data.library_build --hmdb --out data/library_hmdb --workers 8` (`casmi.data.hmdb`; 2026-11-19: 336 CPU-s, 122 s wall, anon peak 2.5 GiB). Open defect: 195 CPU-s of it is `corpus.build_structures`' RDKit pool recomputing metric keys and parses the metric-key cache already holds, on every `library_build` run | none |
 | `splits/` (+ `splits_{npf0-4,npv,npall,rf,rf2,v1}`) | < 1M each | queries, folds | | `casmi.data.splits`; the variants have no builder in the tree | `splits/` is core; the variants are passed only by `--set splits=` **I** |
-| `raw/` | 31G | source downloads (PubChem 23G, MoNA, COCONUT…) | | `casmi.data.*` downloaders | builders |
+| `raw/` | 31G | source downloads (PubChem 23G, MoNA, COCONUT…); `raw/hmdb/msms_experimental/hmdb_experimental_msms_spectra.zip` (88.6M, HMDB 5.0 2023-07-01, 65,030 XML, sha256 78fd0ff6…, downloaded by the user 2026-11-19) | | `casmi.data.*` downloaders | builders; the HMDB zip: `casmi.data.hmdb` |
 | `denovo/corpus` | 10.5G | v13 de novo corpus: corpus.parquet, fps, embed, vocab **V** | | `python -m casmi.denovo.corpus` | denovo bench/evaluate, scripts/v13 **I**. v13 line; mtime 10-11 |
 
 ## Evaluation stores (`data/eval`, `data/eval_v2`, `data/eval_v2g`)
@@ -240,3 +241,18 @@ masks): `data/e2s/isomers/skel_elementgraph.npy` (693M, btrfs-exclusive 0: share
 Kept from the proposed list, by the lead's decision: `perf-integrate/e2e`; `data/eval` (live CLI defaults);
 `repair_top_20261025`; `e2s_20261109/isomers/map`; all of tier B; and every `eval_v2/ranked_*` whose name
 appears anywhere.
+
+## Two-spectrum and graph-question experiments (2026-11-19)
+
+Retained reads under `data/tmp/toys_20261119/astra/`, consumed by the four `toy-*` experiments recorded in ABLATIONS.md and the local `REPORT.md`. These are experiment-specific training, candidate and evaluation receipts.
+
+| Files | Rows and producer | Size |
+|---|---|---:|
+| `question_train.parquet`, `question_queries.parquet`, `question_splits.npz`, `question_run.json`, `question_{ranks,branches}.parquet` | `scripts/toys/question_run.py` fits four nested prefixes of 32,768 corpus keys and ranks 1,096 v3 query bags against 3,746,648 candidate-key rows. Training rows give wpack2 spectrum positions. Query and donor bags give corpus store positions. The splits file gives storage and native Morgan bit IDs. | 0.54 MiB combined |
+| `question_{summary,cells,contrasts,clusters}.parquet` | `scripts/toys/question_read.py` aggregates per-query ranks by panel, NP-like cell and series component, and resamples shared formula buckets for paired intervals. Consumed by REPORT.md. | 0.04 MiB combined |
+| `relation_{panels,split,predictions,reference}.parquet`, `relation_results.json` | `scripts/toys/relational.py` fixes 468 disjoint pairs (936 endpoint panels) from 2,750 query rows, fits at four sizes, and compares held-out endpoint rankings with independent-reference and W1 reads. Panels include candidate keys and spectrum row IDs. | 0.15 MiB combined |
+| `relation_core_predictions.parquet`, `relation_core_results.json` | `scripts/toys/relational_core.py` reads those frozen panels against stored rooted cuts. Holds endpoint scores for 164 held-out pairs and fit parameters for the nested training sets. | 0.013 MiB combined |
+
+Builders read the existing wpack2, isomer/anchor fingerprints, catalogue facts, v3 holdout, K1 score and reference tables, clean spectral links and reach cut dictionary. `NOTES.md` and `RELATION_NOTES.md` hold the before-run predictions and resource measurements. `REPORT.md` and `RELATION.md` interpret the results.
+
+The same directory holds `panel_support.parquet` (1,096 graph-question query rows and 328 paired endpoints, full DB/library and actually compared rival counts), `popularity_standardized.parquet` (frozen-arm scores matched to clean z_np spectrum multiplicity, weight coverage and effective sample size), and `panel_coverage_usage.json`. Combined size 26 kB. `scripts/toys/panel_coverage.py` builds these from the saved ranks, library table and isomer/anchor indexes. The four toy reports use them to qualify the observable fraction and the transfer to less measured truths.

@@ -6,7 +6,8 @@ training corpus (`casmi.data.corpus`) holds the competition file's spectra; Mass
 (`casmi.data.massbank`) holds more. The library is the corpus followed by the release's admissible spectra that are
 new to it, under lib `massbank_ext` (whose model conditioning is MassBank's trained row: `casmi.spectra.LIB_ALIASES`).
 A build with `--enveda180` then adds the Enveda-180 Zenodo release's spectra of molecules the competition file lacks
-(`casmi.data.enveda180`), under lib `enveda-180_ext`.
+(`casmi.data.enveda180`), under lib `enveda-180_ext`, and one with `--hmdb` HMDB's experimental MS/MS
+(`casmi.data.hmdb`), under the lib of the release each record copies (`hmdb-massbank_ext`, `hmdb-mona_ext`, ...).
 Models keep training on the corpus. `casmi.data.library_build` writes it; this module reads it.
 
 Contents (data/library/, `casmi.spectra.LIBRARY`):
