@@ -97,6 +97,31 @@ So F's fidelity bounds both the ranking and the writer's novel reach.
 | E | Wake-sleep on unlabelled spectra raises novel reach | series-held-out cell | D | after D; leakage audit first |
 | F | Kaggle kernel of the one model; submit only on a large expected gain | public LB | W1 .484 / fused .498 | after C |
 
+Open design items, 2026-11-18. Sources: K1 follow-ups, and two independent proposals pasted by the user
+(data/tmp/objective_2026-11-18/design.md).
+- **Reference-spectrum channel (missing from the one model).**
+  - The LB library-only anchor is .151, and library similarity gives np C1 .92-.94 offline.
+  - The candidate's own reference spectra, and retrieved analogs with shifted-peak flags, must enter the score
+    without becoming a popularity shortcut. Owner: objective-design, agents/objective/REFERENCE.md.
+- **Selection-correct catalogue tilt.**
+  - Every labelled truth has spectra, so popularity looks predictive. Literature count alone gives .79 on NP
+    examples against .04 on known NPs without spectra.
+  - t must be a density ratio fitted on a hidden-answer-like population (NP-database members without spectra),
+    pinned by the LB anchors (prior-only .119, library-only .151). Owner: one-eval.
+- **F's coverage ceiling.** Bond-cut fragments explain 27-73% of intensity, against 83% for precursor
+  sub-formulas. Measure F's own item coverage. If it falls short, F's emission goes over sub-formulas. Owner:
+  forward-one.
+- **Join instrument for C3.** 92-95% of non-PubChem training structures are one-bond joins of two known pieces.
+  Measure peak-mass join recall on novel_z before making it a learned instrument. Owner: novel-trunk.
+- **Scoring coverage.** Unspelled candidates are null, and they cost 55 of 685 K1 top-1s through ties. Every
+  candidate must be scored.
+- **Arbitration between F and pmi.**
+  - Failures are F-driven on z_other and pmi-driven on z_np, and an oracle arbiter would add +.07 top-1.
+  - pmi's gain peaks at nn .5-.7 (+.15) and is +.04 below .5.
+  - Candidate fix: a beta conditioned on test-time similarity or disagreement, after F is clean.
+- **Formula.** A ±7 ppm window holds a median of 24 formulas, so the writer must marginalise over formulas, not
+  assume one. The decision rule already takes the whole window. Multi-adduct consensus tightens the mass.
+
 Learned instruments, not hardcoded paths: the writer may attend to and copy from retrieved structure and spectrum
 latents. It is trained with the truth never retrievable, and judged on the series-held-out cell beside an in-database
 cell (amendment, 11-18).
