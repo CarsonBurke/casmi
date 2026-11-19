@@ -47,6 +47,7 @@ BUCKET = ROOT / "runs/one/forward/f0/holdout_bucket"
 L2 = ROOT / "data/tmp/basin_20261119/l2"
 EPS = 0.2
 PEAKS = fdata.PEAKS
+_LOAD: dict = {}  # fread's own checkpoint loader, kept when `read` puts the world's in its place
 SAME_MZ = 1e-6  # items closer than this are one ion formula (to float rounding)
 
 
@@ -103,7 +104,7 @@ def world_model(run: Path, device, eps: float):
     """f0 (EMA) as the world: the noise gate the constant `eps`, the m/z calibration offset zero."""
     from casmi.one.fread import load
 
-    model, saved = load(run, device)
+    model, saved = _LOAD.get("fread", load)(run, device)
     model.f.noise = ConstantNoise(eps).to(device)
     with torch.no_grad():
         model.f.offset_ppm.zero_()
@@ -250,6 +251,7 @@ def read(run: Path, out: Path, shard: int, shards: int, workers: int, eps: float
     """`casmi.one.fread.read` of OUT's instances under the world's verifier (`world_model`)."""
     import casmi.one.fread as fr
 
+    _LOAD.setdefault("fread", fr.load)
     fr.load = lambda r, device: world_model(r, device, eps)
     fr.read(run, out, shard, shards, workers)
 
