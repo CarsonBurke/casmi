@@ -76,6 +76,7 @@ CSR caches hold `index/*.parquet` (smiles, row) plus `<column>.bin` and offsets.
 | `hydrolysis_11c0c43a7547`, `role_sites_11c0c43a7547` | 21M | 645k, 340k **V** | cuts, sites | `generate.couple` | | **stale** code hash (current `_CODE` is `2ad0…`) **I** |
 | `part_identities` | 5M | 334k **V** | (smiles, formula, mono) | `generate.couple` | couple | a subset of what `identities` holds |
 | `isomers_8f475a3f6d78` / `isomers_43f778b8f254` | 4M / 92M | 1k / 47k seeds **V** | products, ops, spans | `generate.repair.ISOMER_CACHE` | repair, studies/repair_gate | 8f47 current; **43f7 stale** **I** |
+| `observe_parts_338e2498bcfc` | 27M | 909,562 SMILES (corpus structures and np-ex DB windows) **V** | per structure: aglycone SMARTS family, sugar units, aglycone, Murcko scaffold, generic scaffold, decorations and their formulas, ring count, acyclic flag | `studies.observe.annotate` (`cached_values`; 650 CPU-s at 6 workers, anon peak 1.8 GB) **V** | toy-observe scripts (`scripts/toys/observe/{measured,npex}.py`) **V** | current; hash covers the annotation code |
 
 ## `data/e2s/` (E2S stores; `casmi.e2s` package)
 
@@ -256,3 +257,19 @@ Retained reads under `data/tmp/toys_20261119/astra/`, consumed by the four `toy-
 Builders read the existing wpack2, isomer/anchor fingerprints, catalogue facts, v3 holdout, K1 score and reference tables, clean spectral links and reach cut dictionary. `NOTES.md` and `RELATION_NOTES.md` hold the before-run predictions and resource measurements. `REPORT.md` and `RELATION.md` interpret the results.
 
 The same directory holds `panel_support.parquet` (1,096 graph-question query rows and 328 paired endpoints, full DB/library and actually compared rival counts), `popularity_standardized.parquet` (frozen-arm scores matched to clean z_np spectrum multiplicity, weight coverage and effective sample size), and `panel_coverage_usage.json`. Combined size 26 kB. `scripts/toys/panel_coverage.py` builds these from the saved ranks, library table and isomer/anchor indexes. The four toy reports use them to qualify the observable fraction and the transfer to less measured truths.
+
+## Observability ceiling (toy-observe, 2026-11-19)
+
+Retained reads under `data/tmp/toys_20261119/observe/`, cited by the ABLATIONS.md entry `toy-observe` and `NOTES.md`
+there. Builders are in `scripts/toys/observe/`. `tasks.parquet`, `feats.npy`, `margins.parquet` and `pair_struct.parquet` (367M) were
+deleted after the entry; `fit.py` then `measured.py` rebuild them in a few minutes.
+
+| Files | Rows and producer | Size |
+|---|---|---:|
+| `measured.parquet` | `measured.py`: 1.19M truth-vs-rival margins (4 scorers) with relation, Tanimoto, band, family and NPClassifier fields | 28M |
+| `key_struct.parquet` | `measured.py`: per measured key, family, NPClassifier and literature count | 3.1M |
+| `near_copy.parquet` | `ceiling.py`: 48,954 measured queries with a truth template at cosine > .995 | 0.3M |
+| `npex_windows.parquet`, `npex_queries.parquet`, `npex_truths.parquet` | `npex.py`: np-ex DB same-formula windows (250 queries), query spectra (store rows), truth annotations | 15M |
+| `npex_rivals.parquet`, `npex_rival_p.parquet` | `npex.py`, `ceiling.py`: per DB rival, spectra flag, Tanimoto, relation; served confusion probability | 15M |
+| `npex_ceiling.parquet`, `npex_vs_models.parquet`, `npex_cross.parquet` | `ceiling.py`, `vs_models.py`, `npex_cross.py`: per-query ceilings, c2/F loss split, cross-acquisition margins | 0.1M |
+| `ceiling.log`, `vs_models.log` | stdout of the final runs | 28K |
