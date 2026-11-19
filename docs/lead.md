@@ -31,7 +31,7 @@ Snapshot of the previous lead's notes: [history/lead-2026-11-12.md](history/lead
 | 58221689 | 11-11, no description | .432 |
 | 58262076 | P-A: W1 rank 1 only | .417 |
 | 58262078 | P-B: W1 ranks 26-50 | .012 |
-| 58492694 | W1 shortlist reordered with writer c2 | .498 |
+| 58492694 | W1 shortlist reordered with writer c2, weight 2 (kernel casmi-w1-writer v1); offline np +.064, e180 +.023 over W1, so LB/offline transfer ~.22 | .498 |
 | 58526901 | tail probe: W1 top-formula ranks 26-500 by c2, excl. its 25 | .018 (pred ~.010, line .03) |
 
 ## Next
