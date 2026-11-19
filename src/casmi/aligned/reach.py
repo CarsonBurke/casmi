@@ -1,6 +1,7 @@
 """Reach of the writer: does it write a held-out query's structure, and at what rank (invoke through mlq).
 
     python -m casmi.aligned.reach --run runs/aligned/NAME --set eval|s1 --out DIR [--formula-only] [--draws 1024]
+    python -m casmi.aligned.reach --run runs/aligned/NAME --set holdout [--holdout FILE] --out DIR   # a hold-out's read
 
 Per query, under its true formula: `draws` formula-constrained samples at temperature 1 from the query's memory (its
 first `config.spectra` spectra; with `--formula-only` the formula token alone, the control that reads what the
@@ -180,7 +181,12 @@ def run(args: argparse.Namespace) -> None:
     model.load_state_dict(state["model"])
     pack = WriterPack(args.pack)
     assert pack.vocab == vocab, "the run and the pack disagree on the vocabulary"
-    q = pack.queries.filter(set=args.set)
+    if args.set == "holdout":  # the hold-out's absent structures, read from the pack's spectra of them
+        from casmi.aligned.holdout import queries
+
+        q = queries(pack, args.holdout)
+    else:
+        q = pack.queries.filter(set=args.set)
     if args.limit:
         q = q.sample(args.limit, seed=0)
     truths = pl.read_parquet(STRUCTURES, columns=["mol_id", "smiles", "key", "formula"]).join(
@@ -258,7 +264,8 @@ def run(args: argparse.Namespace) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--run", type=Path, required=True)
-    ap.add_argument("--set", choices=("eval", "s1"), required=True)
+    ap.add_argument("--set", choices=("eval", "s1", "holdout"), required=True)
+    ap.add_argument("--holdout", type=Path, default=None, help="--set holdout: the hold-out file (default casmi.aligned.holdout.NOVEL_Z)")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--pack", type=Path, default=PACK)
     ap.add_argument("--formula-only", action="store_true")
@@ -270,6 +277,10 @@ def main() -> None:
     ap.add_argument("--limit", type=int, default=0, help="profile: this many queries, sampled")
     args = ap.parse_args()
     args.workers = min(args.workers, 8)
+    if args.set == "holdout" and args.holdout is None:
+        from casmi.aligned.holdout import NOVEL_Z
+
+        args.holdout = NOVEL_Z
     run(args)
 
 

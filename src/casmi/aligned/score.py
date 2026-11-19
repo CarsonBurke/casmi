@@ -7,6 +7,8 @@
     python -m casmi.omni.evaluate report --out DIR --name writer --name writer_pmi ...   # CPU: more readings
     python -m casmi.aligned.score cands --lists bucket                     # CPU, once: whole same-formula buckets
     python -m casmi.aligned.score run --run runs/aligned/NAME --lists bucket   # GPU (through mlq): RUN/bucket/scores
+    python -m casmi.aligned.score cands --lists holdout [--holdout FILE]       # CPU, once: a hold-out's whole buckets
+    python -m casmi.aligned.score run --run runs/aligned/NAME --lists holdout --out RUN/holdout_bucket   # GPU
 
 Three lists. `s1`: the development queries' lists omni's `val/sel` reads (`data/e2s/ksel/lists.parquet`), their rows
 of the truth's formula (the truth and the `slice` decoys; `window` rows are other formulas and `generated` rows have
@@ -19,7 +21,9 @@ the structure database holds of the truth's formula (`casmi.e2s.isomers`' repres
 truth where the database lacks it, and W1's shortlist rows of that formula that are not among them (generated
 structures, tautomeric duplicates), so a query's whole bucket and its shortlist are read in one pass. `run` reads
 canonical spellings with spectra only (`writer_canon`) and writes no W1 report: `table.parquet` (qid, ik14, is_true,
-row, member, bucket, w1) holds what a reading of the scores needs.
+row, member, bucket, w1) holds what a reading of the scores needs. `holdout`: the same of a hold-out's read queries
+(`casmi.aligned.holdout.queries`; the truth is absent from the store, so every bucket holds it inserted), with no
+shortlist; read through the pack's spectra the hold-out read chooses.
 
 Rows: `casmi.omni.evaluate`'s table (`data/e2s/omni/w1/table.parquet`): per evaluation query the rows of W1's
 stage-2 shortlist that share the truth's formula, so every row of a query is a structure of one formula and the
@@ -60,7 +64,7 @@ from numba import njit
 from torch import nn
 
 from casmi import usage
-from casmi.aligned.pack import MAX_LEN, Acquired, WriterPack, _encode, _init_spell, _spell
+from casmi.aligned.pack import MAX_LEN, STRUCTURES, Acquired, WriterPack, _encode, _init_spell, _spell
 from casmi.aligned.pack import OUT as PACK
 from casmi.aligned.wdata import Bucket, _acquired, annotate, bucket_of, copy_peaks
 from casmi.aligned.writer import ABSENT, EVIDENCE, Writer, WriterConfig, config_of, teacher_sums
@@ -70,10 +74,10 @@ from casmi.denovo.tokens import Vocab
 from casmi.device import amp_dtype
 
 CANDS = {"w1": PACK.parent / "cands_w1", "s1": PACK.parent / "cands_s1", "w1_all": PACK.parent / "cands_w1_all",
-         "bucket": PACK.parent / "cands_bucket"}
+         "bucket": PACK.parent / "cands_bucket", "holdout": PACK.parent / "cands_holdout"}
 KSEL = PACK.parents[1] / "e2s/ksel"
 TABLE = PACK.parents[1] / "e2s/omni/w1/table.parquet"
-RANDOM = {"w1": 2, "s1": 2, "w1_all": 0, "bucket": 0}  # random spellings per candidate beside the canonical one
+RANDOM = {"w1": 2, "s1": 2, "w1_all": 0, "bucket": 0, "holdout": 0}  # random spellings per candidate beside the canonical one
 # The evaluation queries whose whole buckets are read, per (pool, class): all of them, or a fixed draw of so many.
 BUCKET_DRAW = {("np", "C1"): None, ("np", "C2"): None, ("np", "C3"): None, ("pub", "C2"): 300, ("e180", "C2"): 150}
 BUCKET_SEED = 0
@@ -186,7 +190,6 @@ class Candidates:
 def s1_table() -> pl.DataFrame:
     """The development lists' same-formula rows (qid, ik14, is_true, smiles), grouped by query: the truth and the
     `slice` rows, a structure once a query. SMILES are the database's; a truth it lacks takes the corpus's."""
-    from casmi.aligned.pack import STRUCTURES
 
     rows = pl.read_parquet(KSEL / "lists.parquet").filter(pl.col("kind").is_in(["truth", "slice"]))
     rows = rows.group_by("qid", "ik14", maintain_order=True).agg(is_true=pl.col("is_true").any())
@@ -285,7 +288,21 @@ def write_candidates(out: Path, rows: pl.DataFrame, tokens: tuple[str, ...], ran
             "pool": pool_usage.report()}
 
 
-def cands(lists: str, workers: int) -> None:
+def holdout_table(holdout: Path, store, workers: int) -> pl.DataFrame:
+    """`bucket_table` of a hold-out's read queries (qid, key, smiles, formula), without a shortlist."""
+    from casmi.aligned.holdout import queries
+
+    q = queries(WriterPack(PACK), holdout).select("qid", "mol_id").join(
+        pl.read_parquet(STRUCTURES, columns=["mol_id", "key", "smiles", "formula"]).select(pl.col("mol_id").cast(pl.Int64), "key", "smiles", "formula"),
+        on="mol_id", how="left", maintain_order="left")
+    none = pl.DataFrame(schema={"qid": pl.UInt32, "ik14": pl.String, "is_true": pl.Boolean, "smiles": pl.String})
+    t = bucket_table(q, store, none, workers)
+    assert t.filter("is_true").group_by("qid").len()["len"].max() == 1 and t.filter("is_true")["row"].max() < 0, \
+        "a hold-out truth the store holds"
+    return t
+
+
+def cands(lists: str, workers: int, holdout: Path | None = None) -> None:
     """Spell every distinct structure of a list's table; `s1` and `bucket` also write their tables (`s1`: qid, ik14,
     is_true; `bucket`: `bucket_table`'s columns without the SMILES)."""
     from casmi.aligned.pack import vocab
@@ -310,11 +327,16 @@ def cands(lists: str, workers: int) -> None:
 
             rows = bucket_table(bucket_queries(read_queries(SPLIT_QUERIES)), IsomerStore.open(unmasked=True), table(), workers)
             rows.drop("smiles").write_parquet(out / "table.parquet")
+        elif lists == "holdout":
+            from casmi.e2s.isomers import IsomerStore
+
+            rows = holdout_table(holdout, IsomerStore.open(unmasked=True), workers)
+            rows.drop("smiles").write_parquet(out / "table.parquet")
         else:
             rows = s1_table()
             rows.select("qid", "ik14", "is_true").write_parquet(out / "table.parquet")
         written = write_candidates(out, rows, vocab().tokens, RANDOM[lists], workers, formulas=lists == "w1_all")
-        report = {"lists": lists, "lists_sha256": _digest(KSEL / "lists.parquet") if lists == "s1" else None,
+        report = {"lists": lists, "lists_sha256": _digest(KSEL / "lists.parquet") if lists == "s1" else _digest(holdout) if lists == "holdout" else None,
                   "queries": rows["qid"].n_unique(), **written, "seconds": time.monotonic() - start, "main": usage.process()}
     report["scope"] = scope.report()
     (out / "build.json").write_text(json.dumps(report, indent=1) + "\n")
@@ -787,7 +809,7 @@ def run(args: argparse.Namespace) -> None:
 
     start = time.monotonic()
     lists: str = args.lists
-    assert lists in ("w1", "bucket"), "run reads W1's truth-formula shortlist rows (w1) or whole buckets (bucket)"
+    assert lists in ("w1", "bucket", "holdout"), "run reads W1's truth-formula shortlist rows (w1) or whole buckets (bucket, holdout)"
     table = TABLE if lists == "w1" else CANDS[lists] / "table.parquet"
     out: Path = args.out or args.run / lists
     (out / "scores").mkdir(parents=True, exist_ok=True)
@@ -801,15 +823,23 @@ def run(args: argparse.Namespace) -> None:
     qid = t["qid"].to_numpy()
     bounds = np.flatnonzero(np.r_[True, qid[1:] != qid[:-1], True])
     assert len(bounds) - 1 == t["qid"].n_unique(), "the table's rows are not grouped by query"
-    mol_id = dict(read_queries(SPLIT_QUERIES).select("qid", "mol_id").iter_rows())
-    by_mol = {int(m): (int(mol), np.asarray(rows, np.int64)) for m, mol, rows in
-              pack.queries.filter(set="eval").select("mol_id", "mol", "spectra").iter_rows()}
+    if lists == "holdout":  # the cands' hold-out, read through the spectra its read chooses
+        from casmi.aligned.holdout import queries as holdout_queries
+
+        built = json.loads((CANDS[lists] / "build.json").read_text())
+        assert built["lists_sha256"] == _digest(args.holdout), "the hold-out's candidates were built from another file"
+        read = holdout_queries(pack, args.holdout)
+        mol_id = dict(read.select("qid", "mol_id").iter_rows())
+    else:
+        mol_id = dict(read_queries(SPLIT_QUERIES).select("qid", "mol_id").iter_rows())
+        read = pack.queries.filter(set="eval")
+    by_mol = {int(m): (int(mol), np.asarray(rows, np.int64)) for m, mol, rows in read.select("mol_id", "mol", "spectra").iter_rows()}
     queries = [by_mol.get(int(mol_id[int(q)])) for q in qid[bounds[:-1]]]
     formula = np.zeros((len(t), pack.m_formula.shape[1]), np.int16)  # every row is of its query's truth's formula
     for g, query in enumerate(queries):
         if query is not None:
             formula[bounds[g]:bounds[g + 1]] = pack.m_formula[query[0]]
-    whole = lists == "bucket"  # canonical spellings with spectra, one decoder pass a row: the ranking score alone
+    whole = lists in ("bucket", "holdout")  # canonical spellings with spectra, one decoder pass a row: the ranking score alone
     reader = ListReader(model, device, prior=not whole)  # a pool each: first batches come in any order
     with usage.Scope() as scope, torch.inference_mode():
         scores = reader.read(plan(pack, model.config, store, cand, bounds, [q and q[1] for q in queries], formula,
@@ -842,9 +872,14 @@ def main() -> None:
     ap.add_argument("--out", type=Path, help="run: where scores/ go (default RUN/<lists>)")
     ap.add_argument("--pack", type=Path, default=PACK)
     ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--holdout", type=Path, default=None, help="--lists holdout: the hold-out file (default casmi.aligned.holdout.NOVEL_Z)")
     args = ap.parse_args()
+    if args.lists == "holdout" and args.holdout is None:
+        from casmi.aligned.holdout import NOVEL_Z
+
+        args.holdout = NOVEL_Z
     if args.stage == "cands":
-        cands(args.lists, min(args.workers, 8))
+        cands(args.lists, min(args.workers, 8), args.holdout)
     else:
         {"dev": dev, "run": run}[args.stage](args)
 
