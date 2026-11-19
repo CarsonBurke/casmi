@@ -280,9 +280,12 @@ class Forward(nn.Module):
     def states(self, atoms: torch.Tensor, pairs: torch.Tensor, molecule: torch.Tensor, b: dict) -> torch.Tensor:
         return self.fragments(atoms, pairs, molecule, b)
 
-    def spectrum_ll(self, v: torch.Tensor, b: dict) -> dict[str, torch.Tensor]:
-        """Per instance log-likelihood (S,) of its spectrum under its structure's fragment states v (B, F, e)."""
-        S, P = b["peak_w"].shape
+    def items(self, v: torch.Tensor, b: dict) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Per instance its structure's ion distribution under the instance's acquisition: `log_item` (S, U * ITEMS),
+        normalised over the valid items (-inf elsewhere; a row with none is all -inf), each item's m/z (S, U * ITEMS),
+        and the acquisition's state (S, d). It reads no peak: what the likelihood scores a spectrum against, and what
+        a synthesised spectrum is drawn from (`casmi.one.fsynth`)."""
+        S = b["spec_row"].shape[0]
         U = b["u_mass"].shape[1]
         cond = self.acquisition(b["lib"], b["domain"], b["adduct"], b["mode"], b["ce"], b["pmz"])
         row = b["spec_row"]
@@ -293,7 +296,13 @@ class Forward(nn.Module):
         item = item.masked_fill(~b["item_valid"], -torch.inf)
         flat = item.reshape(S, -1)
         lse = lse_rows(flat)
-        log_item = (flat - torch.where(torch.isfinite(lse), lse, torch.zeros_like(lse))).reshape(-1)
+        return flat - torch.where(torch.isfinite(lse), lse, torch.zeros_like(lse)), item_mz.reshape(S, -1), cond
+
+    def spectrum_ll(self, v: torch.Tensor, b: dict) -> dict[str, torch.Tensor]:
+        """Per instance log-likelihood (S,) of its spectrum under its structure's fragment states v (B, F, e)."""
+        S, P = b["peak_w"].shape
+        log_item, _, cond = self.items(v, b)
+        log_item = log_item.reshape(-1)
         # Measurement: Gaussian m/z error, per domain in ppm plus an absolute floor.
         e_peak, e_valid = b["e_peak"], b["e_valid"]
         e_spec = e_peak // P
