@@ -5,26 +5,39 @@ Maintained design of the model the project is building (`src/casmi/one/`, branch
 independent design that converged on it: `agents/designer/DESIGN.md` (rev 2). Measurements go in ABLATIONS.md and
 `data/tmp/aligned_20261116/predictions.md`; this file states what is decided, why, and what would change it.
 
-## The model
-One posterior, one network:
+## The model (revised 2026-11-18 after the user's challenge; agents/objective/DESIGN.md rev 2 + REDTEAM.md)
+One network, one shared graph trunk, trained by maximum likelihood of the joint p(G, S) through both of its
+factorisations:
 
-    log p(G | Q) = log F(Q | G, source, CE) + log pi(G) - log Z(Q)
+    L = -log F(S | G, a) - log q(G | S, f, a) - log q(G | f)        (q(G | f): q with spectra dropped)
 
-- **Trunk T.** One equivariant graph transformer over the precursor formula's heavy atoms, with a noise-level
-  embedding and optional cross-attention to every peak of every spectrum of the query.
-  - t = 0, no spectrum: T(G), a structure latent, cached once for the whole 91M structure store.
-  - t > 0, with spectrum: the writer q(G | Q), discrete diffusion over bond orders and H counts on the known atom set.
-  - Spectrum dropped (condition dropout): p_chem(G), the chemistry prior for structures in no catalogue.
-- **Forward readout F** reads T(G) and emits a normalised distribution over fragment-formula peaks for every energy,
-  conditioned on source/lab and CE. Conditioning is safe here because G is given: the source cannot act as a structure
-  prior. Basis: M1 (agents/m1/results.md): the transfer step is acquisition/lab (3.3-3.7x), not instrument type (1.07x).
-- **Prior pi** = logsumexp(log w_cat + log p_cat(G | catalogue facts), log w_new + log p_chem(G)). The catalogue facts
-  (literature, organism, membership) carry most of the .832 fusion's gain over single scorers and are absent from every
-  single model so far. They are fitted on S2 and constrained to the hidden set's non-listed share.
-- **Decision rule.** Exact F + pi over the whole exact-mass window of the store, plus q's samples. Softmax over metric
-  keys, top 25. No shortlist, so no recall loss before scoring.
+The score is both directions read off the same joint, plus an explicit catalogue tilt:
 
-How F fits in: F is the evidence term of the posterior. It is not a separate model beside the writer. It does three
+    score(G) = log F(S | G) + alpha log q(G | f) + beta [log q(G | S) - log q(G | f)] + t(G)
+
+- **Why both directions.** On identical S1 rows (cross-fitted):
+  - F alone .676; F + .3 prior + .3 pmi .777, with pmi adding +.040 (SE .011) in every subset;
+  - fwd-v2 + prior + pmi .792.
+  - The forward MLE is invariant to the training structure marginal, but blind where isomers share fragment
+    formulas. c's edge over F rises from .32 to .57 with fragment-formula overlap.
+  - The inverse MLE carries a spectrum-conditioned channel F lacks, but its minimiser is p_train(G | S).
+- **Prior.** q(G | f) on S1 mostly detects catalogue and measured-membership: it adds 0 among COCONUT/LOTUS
+  rivals and +.10 against non-catalogue ones, which is the wrong sign for truths in no catalogue. Catalogue facts
+  therefore live in an explicit tilt t, with written structures at log w_new tied to the ~.2 non-listed share.
+  alpha is fitted on series-held-out rows (expected near 0). No separate p_chem until something learned shows
+  value on held-out chemistry.
+- **alpha, beta** today are .1-.3, which measures F/q miscalibration. Joint training should move them toward 1.
+  "One readout" (alignment attention in q absorbing F's channel) is a bet, not the core.
+- **Writer.** q is a score as well as the proposal. Its log-likelihood must be ranking-grade: either exact
+  (masked autoregressive with exact canonical masking) or with a candidate-invariant gap. A diffusion ELBO's
+  gap varies by candidate (automorphisms), and so do the leaks of canonical-string models (Bet 5). graph-writer
+  must show which before w0.
+- **Decision.** Exact over the store's exact-mass window (cached trunk latents) union q's writes, softmax over
+  metric keys, top 25.
+- **F gets no discriminative term.** Contrasts over sampled rivals learned p_pos/p_neg (E3, Bet 3), and the
+  isomer channel already exists in q. The f1 isomer arm is withdrawn unless K1 says otherwise.
+
+How F fits in (superseded framing kept for history): F was the evidence term of the posterior. It is not a separate model beside the writer. It does three
 jobs.
 1. It scores every candidate, whether from the database or written by q.
 2. It shares T with q and p_chem, so better structure latents improve all three.
@@ -54,7 +67,7 @@ So F's fidelity bounds both the ranking and the writer's novel reach.
 | # | Claim | Read | Baseline | State 11-18 |
 |---|---|---|---|---|
 | A | F on T(G) beats fwd-v2 as a forward scorer | S1 sel, truth NLL | fwd-v2 .750 (e180 .898, other .603) | f0 step 4737: sel .727, NLL .908 vs .986; chain 21291-21298 |
-| A2 | F resolves same-formula isomers: window conditional likelihood, F kept normalised so G-only terms cancel | S1 sel + held-out-rival transfer | f0 | E0: F+c .80 vs .73 each, F's wrong top-1 wins by a median .074 nats/spectrum; reweighting pooling <= +.003 (registered, not run); f1 = this arm |
+| K1 | On series-held-out chemistry, both F and q's pmi channel add to the score (decides the score form) | novel_z v3 clean z, paired, cross-fitted; kill q-as-score if pmi < +.01, kill F-in-score if F < +.01 | writer A own | F read of cands_holdout (forward-one, sha check first) + writer own/prior/pmi read (novel-trunk) |\n| A2 | (withdrawn) discriminative isomer arm on F | | | the isomer channel is q's; F chain held pending K1 |
 | B | Graph-over-atoms writer q beats the SMILES writer on novel reach | reach@K, RR on series-held-out cell | SMILES writer on novel_z hold-out (novel-trunk 21316-21326) | w0 waits on profile 21314 |
 | C | pi head + exact decision rule, single model, end to end | harness (decide branch) | fwd-v2 + c + d + meta fusion .832; W1 | harness done (17 tests); waits on A, B checkpoints |
 | D | F, q, p_chem trained in one run on one trunk without interference | each readout vs its standalone run | A, B | after A, B |
