@@ -169,3 +169,18 @@ def test_restore_reads_a_predating_recipe_as_it_ran():
     old = {k: v for k, v in asdict(ftrain.Recipe()).items() if k != "lib_dropout"}
     assert ftrain.restore({"recipe": old}).lib_dropout == 0.0
     assert ftrain.restore({"recipe": asdict(ftrain.Recipe(lib_dropout=0.3))}).lib_dropout == 0.3
+
+
+def test_fragment_manifest_must_cover_each_requested_graph(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from casmi import molstore
+
+    np.savez(tmp_path / "instances.npz", row=np.array([4, 12]), spec=np.array([0, 1]))
+    np.savez(tmp_path / "fragment_rows.npz", sid=np.array([4, 7]), mrow=np.array([8, 14]))
+    monkeypatch.setattr(molstore, "mol_cache", lambda: None)
+    monkeypatch.setattr(molstore, "MolStore", lambda cache: SimpleNamespace(
+        status=None, atoms=None, bond_arrays=None,
+    ))
+    with pytest.raises(ValueError, match="missing a requested graph"):
+        next(iter(fread.Stream(tmp_path, [])))

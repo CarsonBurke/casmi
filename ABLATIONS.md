@@ -17013,3 +17013,228 @@ margin is −11.63 nats at origin, −28.32 with MLE and −28.20 with listwise.
 TRAIN. Their separation deepens in both continuations while spectrum-coupled harmful-write preference
 rises on the historical fixed crossings. Job 22071 adds 10 occupied GPU-s, for 10.9 GPU-min total.
 [Same-formula control64 margins](data/tmp/c2rank_20261119/discriminative/control64/margins.tsv)
+
+### D22 · Paired CUDA BF16 and FP32 verification of the saved path (2026-11-20)
+
+On the same 44-token q172005 path, encode the native spectrum once
+in BF16 and reuse that exact memory in both decoder arms. Compare
+teacher forcing and incremental decode in BF16 and in IEEE FP32
+with freshly projected FP32 caches. The one-path comparison uses
+eager math SDPA in both arms. Incremental probabilities go through
+the production sampler mask and log-softmax, which returns FP32.
+The prior production-shape compiled CUDA replay is D16.
+
+| Device and precision | Incremental minus teacher path logp | Max absolute token gap |
+|---|---:|---:|
+| CUDA BF16 | +.015980 nat | .034415 nat |
+| CUDA FP32 | −.00000876 nat | .00001669 nat |
+| CPU BF16 | −.135164 nat | .176714 nat |
+| CPU FP32 | −.00001928 nat | .00001669 nat |
+
+The controlled CUDA reference cleared the 1e-4 nat path and per-token
+gates. BF16 drifts at position 1 on CUDA and position 6 on CPU, so
+the position and magnitude depend on the execution. Both BF16 arms
+already used FP32 probability reduction. The production score-buffer
+dtype stays explicit as in D18. This confirms the reference
+arithmetic. It does not validate a precision switch for the compiled
+production-width writer or the stability of old teacher artifacts.
+
+Job 22028 used the allocator override and completed on its first
+attempt. Wrapper 4.2 s, CUDA event-bracketed interval 1.739 s
+(includes host synchronization), peak device allocation .243 GiB,
+3.13 scoped CPU-s, 1.968 GiB process RSS and 1.353 GiB scoped
+anonymous. The latter two exceeded forecast. The scope had 1.275 GiB
+of file pages at the anonymous peak. The CPU counterpart used
+2.25 CPU-s, 1.074 GiB RSS and .595 GiB anonymous. Six decoder-law
+tests passed. No population reread, q-store update or adapter fit.
+[Predictions](data/tmp/denovo_precision_20261120/PREDICTIONS.md) ·
+[Paired CUDA scores](data/tmp/denovo_precision_20261120/d22/cuda_positions.json) ·
+[CUDA token positions](data/tmp/denovo_precision_20261120/d22/cuda_positions.tsv) ·
+[CPU counterpart](data/tmp/denovo_precision_20261120/d22/positions.json).
+
+D22 cross-device read on the identical saved token positions: CUDA
+minus CPU is −.274711 nat dense and −.123567 nat incremental with
+BF16 decoders, compared with −.006249 and −.006239 when both decoders
+use the FP32 reference. Each device still encoded its spectrum in
+BF16 independently. The residual is consistent with that encoder
+difference and other device arithmetic, which this read does not
+separate. It is smaller than the preregistered .01-nat residual
+prediction. These are single-path observations. They do not re-estimate
+D12's CPU-to-CUDA p99 on 660 drawings or establish that its difference
+vanishes with FP32 accumulator buffers. Both historical reductions
+already ran in FP32. Cached aggregation used .005 scoped CPU-s and
+zero GPU. [Cross-device receipt](data/tmp/denovo_precision_20261120/d22/cross_device.json).
+
+D7 precision-owner handoff. Published the 18 BOS-through-EOS token
+paths, expected CPU FP32 masked and unmasked totals and historical
+CUDA BF16 totals together with their 75 ordered physical scan rows.
+Every stored chosen-token ID matches the archived D7 position
+trace. The pack's legacy `spec_id` maps to a corpus array row. The
+provider `spec_id` is a separate witness. Confusing the two caused
+the first attempt to fail before output. The sealed CPU-only binding
+used .718 scoped CPU-s, .321 GiB RSS and .158 GiB anonymous. Also
+handed off the existing D12 660 path and 259 scan-pair inputs plus
+their CPU/CUDA BF16 outputs. No new score or benchmark was run.
+[D7 fixture](data/tmp/denovo_parity_20261119/fixture.parquet) ·
+[Fixture receipt](data/tmp/denovo_parity_20261119/fixture.json).
+
+### D23 · Fresh writer A tape, stopped before ranking (2026-11-20)
+
+The approved decode had completed when the lead redirected compute to
+the existing archive and CPU-only edit search. Job 22036 read 1,377
+physical scans on 524 historical C3 bags with nearest-library Tanimoto
+below .7. All bags supported 512 attempts. It saved 268,288 raw token
+paths under their blind W1 first formula, annotated online from the
+measured spectra. The run used A step 15000, BF16 autocast for network
+operations and FP32 log probabilities and accumulation.
+
+The lease used 96 s wall, 94 CPU-s, 2.35 GiB process RSS, 1.97 GiB
+scoped anonymous and 1.63 GiB peak device allocation. The 14.01M live
+positions required 76.25 s elapsed in decode, versus the 14 GPU-s dense
+floor projected for 16.4M positions. Load took 2.65 s, annotation 5.24 s,
+encode 1.85 s and capture .99 s. First annotation accounted for 5.19 s,
+consistent with startup rather than repeated annotation overhead. The
+260 s reservation overestimated the observed warm execution. Downstream
+CPU preparation was stopped. No F0 or q lease, certified ranked outcome,
+or new .510 order was produced. D19 remains the scored archive baseline.
+[Predictions](data/tmp/writer_a_baseline_20261120/PREDICTIONS.md) ·
+[Decode receipt and tape hashes](data/tmp/writer_a_baseline_20261120/decode.json).
+
+### D24 · Two-wave edit reach on exact C3 .510 misses (2026-11-20)
+
+Evaluated the 138 historical C3 truths absent from the full .510 order,
+including 96 with nearest-library Tanimoto below .7. The trusted adapter
+bound 2,180 admissible parents from masked native .510 stock and measured
+spectral analogs. It found no exact truth-key aliases among the returned
+donors or .510 stock. The frozen substituent statistics already exclude
+split-held-out keys and this cell's split identities match its competition
+keys. Both arms use the stored blind W1 first formula. The edit search
+spends at most 256 attempted substitutions in each of two rate-ordered
+waves. At most 16 initial parents and two continuation parents enter the
+waves. The c2 control is the retained archive from 512 raw samples.
+The budget curve counts distinct novel competition keys, not the original
+writer's lexical trajectory order.
+
+| Cohort | Novel key budget | Edits | c2 | Both | Union | Edit-only |
+|---|---:|---:|---:|---:|---:|---:|
+| Far 96 | 16 | 12 | 1 | 0 | 13 | 12 |
+| Far 96 | 32 | 14 | 5 | 0 | 19 | 14 |
+| Far 96 | 128 | 21 | 12 | 5 | 28 | 16 |
+| Far 96 | 512 | 22 | 12 | 5 | 29 | 17 |
+| All 138 | 16 | 24 | 1 | 0 | 25 | 24 |
+| All 138 | 32 | 27 | 5 | 0 | 32 | 27 |
+| All 138 | 128 | 35 | 12 | 5 | 42 | 30 |
+| All 138 | 512 | 37 | 12 | 5 | 44 | 32 |
+
+Of the 17 far edit-only catches, 8 are public and 9 E180. No NP catch.
+All 8 public catches carry native weight, totalling .013595 on the full
+judge. The first 16 novel edit keys already capture .011440 of that
+native weight. Among the 77 formula-matched far cases the union reaches 29. The 19
+mismatches produce zero hits. On all 138, the union catches 44/109 with
+a matching formula and 0/29 with a mismatch. Edits alone beat the planned
+far reach range of 4–13. More of the weighted coverage is concentrated in
+the first 16 than the uniform counts suggest.
+
+The native F0 cache contains full exact drawing/acquisition scores for
+287 of 39,396 edit pairs. All 287 competition keys overlap the archived
+writer. The 17 new far truths have no complete exact F0 read. The
+independent F0 comparison against masked W1 stock reproduces the
+archive's nine top-25 hits and +.002103 gross native RR. When allowing
+unread candidate scores, far edit-only gross lies in [0, .013595] and
+union gross in [0, .015698]. The bound uses native full-judge weights.
+A .005 gross gain from the new far truths alone needs .368 conditional
+weighted mean RR even before displacement. None of these intervals is
+an actual .510 issuer result. The source cohorts contain only .510
+misses, so there are no incumbent truths to displace within them.
+Effects on present truths elsewhere were unmeasured. The +.005 net
+gate remains unresolved and no GPU job followed.
+
+The cold proposal pass retained all 39,396 edit keys after ~0.20
+CPU-h and reached 2.57 GiB process RSS in a live check. Competition-key
+certification took most of the CPU time. The process completed generation
+then hit a Float32/Float64 append error in the F0 union, so it has no
+completed scope receipt. The recovery aggregated cached views in FP64
+and reused the sealed emitted keys. It used 1.80 scoped CPU-s, 1.65 GiB
+process RSS and .66 GiB anonymous, with no chemistry or GPU. The RSS
+overage was substantially larger than the anonymous-memory overage,
+consistent with mapped cache pages. Sent the decision and the uncached
+F0 limitation to lead 4f18eae8.
+[Predictions](data/tmp/denovo_edit_miss_20261120/PREDICTIONS.md) ·
+[Curve by source and formula](data/tmp/denovo_edit_miss_20261120/curve.tsv) ·
+[Score and bindings](data/tmp/denovo_edit_miss_20261120/result.json).
+
+### D25 · Protected edit insertion with exact F0 (2026-11-20)
+
+Frozen policy from Astra 51b6cb0. On each of the 2,750 historical
+native queries, use the first 16 new keys from at most 24 wave-one
+drawings. Require complete native F0 on every eligible edit and every
+actual .510 top-25 issuer. If the best edit strictly exceeds all
+incumbent F0 scores, insert it at rank 2 and preserve every incumbent's
+relative order. Otherwise abstain. The original rank 1 is immutable.
+The lead's final pre-read gate was +.002 native net RR and a paired
+formula-cluster 95% lower bound above zero.
+
+Blind proposal preparation took 713.91 scoped CPU-s, 3.09 GiB process
+RSS and 1.78 GiB scoped anonymous. It retained 36,217 insertion-eligible
+keys across the panel and 73,562 total edit pairs including all D24
+diagnostic proposals. The actual eligibility cut reached 24/138 C3
+misses (14 public and 10 E180) carrying .012288 native weight, and
+12/96 far misses (6 public and 6 E180) carrying .011440. The raw corpora
+were unchanged.
+
+Physical preparation extended the shared graph and fragment stores by
+69,918 and 62,703 records in 46.08 scoped CPU-s. Review found that the
+archived q drawing can differ from the emitted .510 spelling. The
+expanded plan used exact issued SID and ordered acquisitions for all
+68,375 incumbent pairs. It reused the prepared fragment records and
+took 4.03 scoped CPU-s, 2.75 GiB process RSS and 1.33 GiB anonymous.
+The first fast F0 lease, job 22064, read 245,854 supported views
+with zero unread. It used all four packaged buckets and 31 s wall,
+1.26 GiB device, 2.43 GiB process RSS and 2.97 GiB scoped anonymous.
+One of 64 archive controls exceeded the preregistered .01 nat absolute
+tolerance (median .000817, max .015549), so no mixed-score policy
+result was issued. A companion read refreshes exactly the 96,502
+reused archive slots and repeats the same 64 controls under the same
+runtime. This stage leaves the insertion rule unchanged.
+
+Job 22070 refreshed the reused views in 15 s wall, with zero unread,
+1.26 GiB device, 2.38 GiB process RSS and 2.80 GiB scoped anonymous.
+The same-runtime repeat controls had median zero and max 2.38e-7
+nat. The primary rule used only those two fresh score partitions.
+Complete F0 covered 73,530/73,562 edits and 68,325/68,375 actual
+incumbent pairs. Gathering and issuing used 3.17 scoped CPU-s. The
+two GPU leases totalled 46 s wall and 114 scoped CPU-s, below the
+reservations. All four archived readers loaded without compilation.
+
+| Panel | Native gross C3 contribution | Native displacement | Native net | Uniform net within panel |
+|---|---:|---:|---:|---:|
+| Full 2,750 | +.002019 | −.003111 | −.001092 | −.002769 |
+| C3 miss 138 | +.002019 | 0 | +.002019 | +.025362 |
+| Far C3 miss 96 | +.001907 | 0 | +.001907 | +.020833 |
+| Full public | +.002019 | −.001793 | +.000226 | −.003493 |
+| Full NP | 0 | −.001318 | −.001318 | −.006167 |
+| Full E180 | 0 | 0 | 0 | −.000834 |
+
+Native values share the full-judge denominator. The full native paired
+95% interval is [−.003611, +.002018]. Its uniform counterpart is
+[−.004051, −.001495]. The policy inserted on 394/2,750 bags (85.67%
+abstention), including 45/138 misses. It put seven missing C3 truths
+into the top 25, four public and three E180, and recovered zero C2
+truths. No C2 or C3 firsts changed. It lowered the RR of 120 already
+listed truths (46 C2, 69 C3, five C1) and evicted two C3 truths from
+the top 25. There were 2,339 abstentions where the best edit did not
+beat the incumbent, 15 empty insertion rosters and two unread
+incumbent rosters.
+
+The separate masked-W1 diagnostic ranks the full D24 edit/c2 union
+in the top 25 on 17/96 far misses, compared with 9/96 for c2.
+Its gross native RR contribution is +.006986 vs +.002103 for c2.
+All 12 eligible far hits reach the mixed top 25 when F0 orders
+the masked W1 roster. The fixed .510 issuer places four. This
+difference is material even with the same edit prefix. The
+protected rule missed the +.002 native net and positive-CI gate.
+No serving or scale-up followed.
+[Frozen policy](data/tmp/denovo_edit_net_20261120/policy.json) ·
+[Predictions](data/tmp/denovo_edit_net_20261120/PREDICTIONS.md) ·
+[Same-runtime parity](data/tmp/denovo_edit_net_20261120/gather_f.json) ·
+[Paired outcomes](data/tmp/denovo_edit_net_20261120/issue.json).

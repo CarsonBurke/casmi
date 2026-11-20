@@ -1167,3 +1167,67 @@ scenarios. All inputs are existing stores. The labelled panel and
 background are evaluator-only. Future arm results are keyed by the
 arm binding hash and use the same immutable background and judge.
 [Protocol and arm contract](history/writer-yardstick-2026-11-20.md)
+
+D22 adds `data/tmp/denovo_precision_20261120/d22/`, with paired
+`cuda_positions.{json,tsv}` and `positions.{json,tsv}` (about 32 KiB
+allocated). `scripts/denovo/path_positions.py` reuses the signed D17
+path and T-D acquisition inputs, comparing common-memory BF16 and FP32
+decoders on CPU and CUDA. The CUDA receipt binds job 22028's reference
+gate and event timing. Consumer is the production precision qualification
+discussion. No historical q artefacts are regenerated here.
+
+D22's `cross_device.json` (~1.5 KiB) joins the two saved per-position
+traces on precision, scored token index and token ID. It records dense
+and incremental CPU-to-CUDA scalar gaps on the one matched path. The
+builder is a projected Polars join and grouped sum over the outputs of
+`path_positions.py`. D22 consumes it without a model reread.
+
+D7's `fixture.parquet` and `fixture.json` in
+`data/tmp/denovo_parity_20261119/` bind its 18 ordered raw token
+trajectories, formula counts, 75 physical scans and masked/unmasked CPU
+FP32 path references. They also record the historical D1 BF16 CUDA
+teacher totals. `scripts/denovo/parity_fixture.py` joins the existing
+holdout, wpack2 and archived position data. Consumer is f0fast's writer
+precision qualification. It is separate from the D12 crossed-path fixture and
+serves as evaluation evidence only.
+
+D23's blinded tape at `data/tmp/writer_a_baseline_20261120/` (~43 MiB)
+contains the 524 request rows, 512 actual raw paths and incremental
+log probabilities per bag, and the decode and resource receipts.
+`scripts/denovo/writer_baseline.py` uses the frozen yardstick's request
+and membership tables to make the label-free input, then reads the
+writer A checkpoint and the existing corpus spectrum store. No
+ranker consumed the tape. The stopped CPU preparation populated the
+shared `data/cache/rdkit-*/writer_lexical_tape/` cache (5.6 MiB) with
+raw drawing to canonical drawing, elements and skeleton certificates
+using `td_keys.normalize` via `casmi.cache.cached_values`. Those records
+are reusable by future writers.
+
+D24 lives under `data/tmp/denovo_edit_miss_20261120/` (7.2 MiB).
+`scripts/denovo/edit_miss_benchmark.py` binds 138 historical C3 .510
+misses to the frozen writer yardstick. `queries.parquet`,
+`parents.parquet`, and `blocked.parquet` hold blind bags, 2,180 allowed
+physical parent drawings, and the exact .510 key membership.
+`initial_graphs/` and `continuation_graphs/` are cached supplemental
+seed arrays for the supplied drawings missing from the shared graph
+pack. `edits.parquet` holds 39,396 case/key proposals with exact SMILES,
+parent, edit wave, and proposer priority. `seal.json` binds the inputs,
+`readout.parquet` and `curve.tsv` hold evaluation-only labels and
+source-formula summaries, and `result.json` binds the outputs and
+the cached-score capacity. The edit evaluator and lead consume the
+results. The existing `judge_edit_drawings/` operation cache now
+holds 748 KiB across the original pilot and D24.
+
+D25 uses `data/tmp/denovo_edit_net_20261120/` (~90 MiB). The
+`edit_net.py` stages freeze the 73,562 exact edit pairs and 36,217
+eligible alternatives, 68,375 issued top-25 incumbent pairs, the native
+physical scans and Astra policy. `seed_graphs/` caches the previously
+unregistered parent cuts and graphs. `fread/` holds signed requests,
+registered graph-to-fragment rows and the step-4737 output of 22064.
+`refresh/fread/` holds the exact archive positions refreshed by 22070
+with the same runtime. Both reuse the existing signed spectrum pack.
+`f0.parquet` and `incumbent_f0.parquet` contain the accepted complete
+bag scores with missingness, sealed by `gather_f.json`. `issue.json`,
+`issued25.parquet`, `paired.parquet`, and `d24_f0_ranks.parquet` hold
+evaluation results and proposal diagnostics. The paired truth ledger is
+evaluator-only. D25 and Astra's placement comparison consume these files.
