@@ -111,3 +111,10 @@ Results and status: ABLATIONS.md entries named `toy-*`.
   (.48-.56); that residue is .03-.09 RR. Against non-catalogue rivals, exact catalogue-neighbour support is the best
   prior (AUC .84-.91, ceiling M .741 -> .861), beating a learned contrast and c2's q. It inverts below ~.5 similarity
   to the catalogue (novel_z: .28-.41; q .31), so the prior readout should be catalogue support gated by distance.
+- T-X consensus (2026-11-20, Astra, `astra/challenge_consensus/result.json`): on 547 clean-z truths the writer never
+  draws in 512 samples, a consensus of typed-bond-count predicates over its first 32 guesses beats guess 1 on bond F1
+  by .040 [.029, .051]. Ranking the inserted truth among up to 32 catalogue rivals by mean agreement moves RR .529 ->
+  .604, but against the nearest isomer the gain is .015 [-.019, .049]. NP-only F1 gain is .013 [-.007, .034], and
+  matched spectrum swaps have only 8 NP queries. So the writer's samples carry structure information that no single
+  complete proposal holds. The cheap use is site/edit ranking on existing misses; it does not yet justify training a
+  new NP writer.
