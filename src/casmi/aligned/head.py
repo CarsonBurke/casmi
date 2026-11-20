@@ -37,25 +37,41 @@ class PairTable:
            device: torch.device | str = "cpu") -> PairTable:
         """From a `TokenReader` read (tok, off) and each pair's spelling (rows of a `Candidates` store's `off`): the
         targets are a spelling's tokens after BOS."""
+        ids = cls._targets(off, sp_tok, sp_off, spelling)
+        return cls(torch.from_numpy(ids).to(device), torch.from_numpy(np.nan_to_num(tok.astype(np.float32))).to(device),
+                   torch.from_numpy(off.astype(np.int64)).to(device))
+
+    @classmethod
+    def from_spellings(cls, sp_tok: np.ndarray, sp_off: np.ndarray, spelling: np.ndarray,
+                       device: torch.device | str = "cpu") -> PairTable:
+        """Build writer-free inputs from the candidate spelling store alone."""
+        off = np.r_[0, (np.diff(sp_off)[spelling] - 1).cumsum(dtype=np.int64)]
+        ids = cls._targets(off, sp_tok, sp_off, spelling)
+        terms = torch.zeros((1, 2), device=device).expand(len(ids), 2)
+        return cls(torch.from_numpy(ids).to(device), terms, torch.from_numpy(off).to(device))
+
+    @staticmethod
+    def _targets(off: np.ndarray, sp_tok: np.ndarray, sp_off: np.ndarray, spelling: np.ndarray) -> np.ndarray:
         lengths = np.diff(off)
         assert (np.diff(sp_off)[spelling] - 1 == lengths).all(), "a pair's spelling and its read disagree in length"
         start = np.repeat(sp_off[spelling] + 1 - off[:-1], lengths) + np.arange(off[-1])
-        ids = np.asarray(sp_tok[start], np.int64)
-        return cls(torch.from_numpy(ids).to(device), torch.from_numpy(np.nan_to_num(tok.astype(np.float32))).to(device),
-                   torch.from_numpy(off.astype(np.int64)).to(device))
+        return np.asarray(sp_tok[start], np.int64)
 
     @property
     def pairs(self) -> int:
         return len(self.off) - 1
 
-    def gather(self, pairs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    def gather(self, pairs: torch.Tensor, *, targets: int | None = None
+               ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """The targets of `pairs` (B,): token ids, terms, each target's pair index in the batch (0..B-1) and its
-        position from the spelling's start."""
+        position from the spelling's start. A known target count avoids reading the shape back from the device."""
         a, b = self.off[pairs], self.off[pairs + 1]
         n = b - a
-        seg = torch.repeat_interleave(torch.arange(len(pairs), device=pairs.device), n)
+        if targets is None:
+            targets = int(n.sum())
+        seg = torch.repeat_interleave(torch.arange(len(pairs), device=pairs.device), n, output_size=targets)
         first = torch.cumsum(n, 0) - n
-        pos = torch.arange(int(n.sum()), device=pairs.device) - first[seg]
+        pos = torch.arange(targets, device=pairs.device) - first[seg]
         at = a[seg] + pos
         return self.tokens[at], self.terms[at], seg, pos
 
@@ -162,10 +178,12 @@ class Judge(nn.Module):
         nn.init.zeros_(self.out.bias)
 
     def forward(self, tokens: torch.Tensor, terms: torch.Tensor, seg: torch.Tensor, pos: torch.Tensor, pairs: int,
-                group: torch.Tensor, kind: torch.Tensor | None = None, ids: torch.Tensor | None = None) -> torch.Tensor:
+                group: torch.Tensor, kind: torch.Tensor | None = None, ids: torch.Tensor | None = None,
+                *, list_shape: tuple[int, int] | None = None) -> torch.Tensor:
         """Per pair score (pairs,): `group` (pairs,) each pair's list, non-decreasing (a batch is lists back to back);
         `ids` the pairs' rows in the table (what channels read; needed when there are channels; may stay on the host,
-        so a channel that gathers host-side evidence needs no device sync)."""
+        so a channel that gathers host-side evidence needs no device sync). `list_shape`, if supplied by the host
+        batching loop, is (number of lists, maximum list length)."""
         if self.writer_free:
             terms = torch.zeros_like(terms)
         per, h = self.head.tokens(tokens, terms, seg, pos, kind)
@@ -178,11 +196,11 @@ class Judge(nn.Module):
         x.extend(c(ids, mean) for c in self.channels)
         x = self.pool(torch.cat(x, 1))
         # lists padded to the longest in the batch
-        groups = int(group[-1]) + 1 if pairs else 0
+        groups = (int(group[-1]) + 1 if pairs else 0) if list_shape is None else list_shape[0]
         size = torch.zeros(groups, dtype=torch.long, device=x.device).index_add_(0, group, torch.ones_like(group))
         first = torch.cumsum(size, 0) - size
         slot = torch.arange(pairs, device=x.device) - first[group]
-        width = int(size.max())
+        width = int(size.max()) if list_shape is None else list_shape[1]
         padded = x.new_zeros(groups, width, x.shape[1])
         padded[group, slot] = x
         empty = torch.arange(width, device=x.device)[None] >= size[:, None]

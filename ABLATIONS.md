@@ -15249,3 +15249,42 @@ sides share the same reader.
 
 [Warm serial receipt](data/tmp/c2_read_fast_20261119/baseline.json) ·
 [Warm overlap receipt](data/tmp/c2_read_fast_20261119/overlap.json)
+
+### toy-c2rank · cached listwise judge and fixed-slot residual (2026-11-20)
+
+**Status.** The archive-list comparison is queued. The exact-slot residual is prepared. The placement test uses
+the replay of the public .510 submission as its incumbent.
+
+**Question.** Can a judge distinguish held-out truths from serving rivals and improve their actual ranks? The
+first comparison learns over truth-formula lists that include writes. The residual comparison learns on the
+exact movable listed set, with the .510 order as its starting point. Writer-free corrections use canonical
+spelling tokens and permitted evidence channels. In the residual comparison, the incumbent itself still carries
+the evidence that produced .510.
+
+**Placement protocol.** Astra's [fixed-slot contract](data/tmp/toys_20261119/astra/challenge_c2_510/placement/CONTRACT.md)
+binds all 2,750 queries, deduplicated metric keys, physical representatives and frozen formula folds. Eligible,
+compatible scored identities of the W1-selected formula permute over their original listed slots. Ties retain
+incumbent order. The primary outcome is paired MRR@25 delta over .510, with the native judge weights and
+formula-cluster intervals. Rank-one locked, source-uniform, truth-formula RR, T1 and S2 reads are diagnostics.
+Provenance inputs are confined to labeled diagnostic arms. No fitting on the fresh panel.
+
+**Reference.** The native C2 baseline is .70899 across 892 positive-weight queries. Replacement by raw q, PMI
+or W1 changes C2 MRR@25 by −.35558, −.58955 and −.000004. With rank one locked, their changes are −.03667,
+−.07447 and +.00340. All-class changes are −.19461, −.48291 and −.02959. The [reference replay](data/tmp/toys_20261119/astra/challenge_c2_510/placement/RESULT.md)
+includes coverage, losses from first place and leave-top-ten-out sensitivity.
+
+**Residual treatment.** On registered exact-slot rows, add the judge's correction to −ln(incumbent absolute rank).
+A zero correction preserves the permutation. Train on four of the five signed query-formula folds with the same
+eight-epoch schedule across arms. The logistic loss weights comparisons to the truth by their exact incumbent
+RR@25 swap utility, normalized per actionable query, plus a squared score correction penalty. Score the fifth
+fold, including queries with no movable truth. Compare spelling only, spelling plus the conditioned analog bank
+and the same analog arm with the archived q and PMI summaries. The input audit bound 922,852 movable rows across
+2,744 queries and 2,175 movable truths before excluding zero-utility lists. Spelling and analog corrections use
+the spelling store independently of c2's token likelihood table. The treatment is supervised by truth labels
+only inside its training folds.
+
+**Artifacts.** Frozen rows and folds are documented in [data.md](docs/data.md). Original jobs are 21816, 21863,
+21864–21867, 21952, 21990 and 21991. Run receipts, pre-run cost and outcome predictions, and the handoff are in
+[data/tmp/c2rank_20261119](data/tmp/c2rank_20261119/NOTES.md). The placement trainer is
+[scripts/c2rank/placement_train.py](scripts/c2rank/placement_train.py). No trained-arm placement outcome is
+available at this entry.

@@ -632,13 +632,19 @@ def oof(out: Path, dest: Path | None = None) -> dict:
     comes from the model whose held-out fold is the row's query's fold (`fold`, TABLE/folds.parquet; W1-formula rows
     too); an arm without eval sources (kg-) trained once on kgroups (no eval query; `folded` false). +prov arms read
     provenance, a label-correlated input on these rows: diagnostic only (`provenance_input`)."""
-    from casmi.receipt import file_digest
-
-    dest = dest or out / "oof"
-    dest.mkdir(parents=True, exist_ok=True)
-    p = frame()
     tok, off = np.load(TABLE / "tok.npy", mmap_mode="r"), np.load(TABLE / "tok_off.npy")
     read_ok = np.isfinite(np.add.reduceat(np.asarray(tok, np.float64), off[:-1], axis=0)).all(1)
+    arm_info = {arm: ("eval_row" in sources, prov) for arm, (prov, _, sources) in ARMS.items()}
+    return write_oof(out, dest or out / "oof", arm_info, read_ok, (TABLE / "tok.npy",))
+
+
+def write_oof(out: Path, dest: Path, arm_info: dict[str, tuple[bool, bool]],
+              read_ok: np.ndarray | None = None, bindings: tuple[Path, ...] = ()) -> dict:
+    """Export scores in the frozen eval row order, optionally masking unread writer terms."""
+    from casmi.receipt import file_digest
+
+    dest.mkdir(parents=True, exist_ok=True)
+    p = frame()
     keys = p.select("qid", "drawing_id", "metric_key", "formula", "truth_formula", "fold")
     trained = sorted(out.glob("scores.*.parquet"))
     arms = {}
@@ -647,14 +653,18 @@ def oof(out: Path, dest: Path | None = None) -> dict:
             assert arm not in arms, f"{arm} is in two score files"
             v = np.full(len(p), np.nan)
             v[a["pair"].to_numpy()] = a["score"].to_numpy()
-            v[~read_ok] = np.nan
+            if read_ok is not None:
+                v[~read_ok] = np.nan
             name = arm.replace("/", "_")  # judge@1/4 -> judge@1_4.parquet
             keys.with_columns(score=pl.Series(v).fill_nan(None)).write_parquet(dest / f"{name}.parquet")
-            arms[arm] = {"path": f"{name}.parquet", "from": f.name, "scored": int(np.isfinite(v).sum()), "folded": "eval_row" in ARMS[arm][2],
-                           "provenance_input": ARMS[arm][0]}
-    report = {"rows": len(p), "read_ok": int(read_ok.sum()), "arms": dict(sorted(arms.items())),
-              "bindings": {str(x): file_digest(x) for x in (TABLE / "pairs.parquet", TABLE / "tok.npy",
-                                                             TABLE / "folds.parquet", *trained)}}
+            folded, provenance = arm_info[arm]
+            arms[arm] = {"path": f"{name}.parquet", "from": f.name, "scored": int(np.isfinite(v).sum()),
+                         "folded": folded, "provenance_input": provenance}
+    report = {"rows": len(p), "arms": dict(sorted(arms.items())),
+              "bindings": {str(x): file_digest(x) for x in (TABLE / "pairs.parquet", TABLE / "folds.parquet",
+                                                             *bindings, *trained)}}
+    if read_ok is not None:
+        report["read_ok"] = int(read_ok.sum())
     (dest / "manifest.json").write_text(json.dumps(report, indent=1) + "\n")
     return report
 
