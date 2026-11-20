@@ -15450,3 +15450,17 @@ margin is −11.63 nats at origin, −28.32 with MLE and −28.20 with listwise.
 TRAIN. Their separation deepens in both continuations while spectrum-coupled harmful-write preference
 rises on the historical fixed crossings. Job 22071 adds 10 occupied GPU-s, for 10.9 GPU-min total.
 [Same-formula control64 margins](data/tmp/c2rank_20261119/discriminative/control64/margins.tsv)
+
+**Untouched c2 at the released 118-peak quota.** Job 22077 scores the same original checkpoint on the same
+1,347,720 raw finite likelihood requests and 935,017 compatible movable .510 slots with a BF16 encoder and
+true FP32 decoder. FP32/118 versus the historical BF16/118 .510 path gives −.00062 native judge
+[−.00172, +.00019], −.00121 C2 and +.00009 C3. Holding the current FP32 reader fixed, FP32/64 minus FP32/118
+gives −.00586 judge [−.01832, +.00255], −.00877 C2 and −.00539 C3. The quota accounts for 90% of the
+−.00648 aggregate point loss, with the paired quota interval spanning zero. The p99 absolute raw q
+change is 10.68 nats for quota and .69 nats for the matched-quota read path. The latter comparison
+includes possible implementation differences between the archived and current decoder. The experiment
+has no BF16/64 cell. Neither 64-peak continuation qualifies for deployment or H1 transfer.
+
+The extra read occupied 182.2 GPU-s, for 13.96 GPU-min across the complete experiment. It used 1.73 GiB
+peak allocated device memory and 2.56 GiB anonymous RAM per casmi.usage.
+[Quota decomposition and matched support](data/tmp/c2rank_20261119/discriminative/result/quota_precision.json)

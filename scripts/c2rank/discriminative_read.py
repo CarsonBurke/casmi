@@ -235,15 +235,18 @@ def read_pairs(model, vocab, device):
 
 def score(arm):
     binding = bound_inputs()
-    checkpoint = ORIGIN if arm == "origin" else ROOT / f"{arm}.pt"
+    untouched = arm in ("origin", "origin118")
+    checkpoint = ORIGIN if untouched else ROOT / f"{arm}.pt"
     digest = file_digest(checkpoint)
     expected = ({"sha256": json.loads((ROOT / "embargo_audit.json").read_text())["checkpoint_sha256"],
-                 "bytes": checkpoint.stat().st_size} if arm == "origin" else
+                 "bytes": checkpoint.stat().st_size} if untouched else
                 json.loads((ROOT / f"{arm}.json").read_text())["checkpoint"])
     if digest != expected:
         raise ValueError(f"Checkpoint digest mismatch: {arm}")
     device = torch.device("cuda")
-    model, vocabulary = load(device, checkpoint)
+    model, vocabulary = load(device, checkpoint, peaks=None if arm == "origin118" else 64)
+    if arm == "origin118" and model.config.peaks != 118:
+        raise ValueError("Untouched checkpoint does not have the released 118-peak quota")
     model.eval()
     vocab = Vocab(vocabulary)
     with torch.inference_mode():
@@ -251,10 +254,13 @@ def score(arm):
         rows.select(*KEYS, "q_fp32").write_parquet(ROOT / f"{arm}_q.parquet")
         slots = slot_scores(rows.with_columns(score_order(rows, "q_fp32")))
         slots.select(*SLOT_KEYS, "score", arm=pl.lit(arm)).write_parquet(ROOT / f"{arm}_slots.parquet")
-        pairs, diagnostics = read_pairs(model, vocab, device)
-        pairs.write_parquet(ROOT / f"{arm}_pairs.parquet")
-    return {"arm": arm, "checkpoint": digest, "read_paths": binding["read_paths"], "batches": batches,
-            "diagnostic_paths": len(pairs), "diagnostic_batches": diagnostics,
+        diagnostics = {}
+        if arm != "origin118":
+            pairs, diagnostic_batches = read_pairs(model, vocab, device)
+            pairs.write_parquet(ROOT / f"{arm}_pairs.parquet")
+            diagnostics = {"diagnostic_paths": len(pairs), "diagnostic_batches": diagnostic_batches}
+    return {"arm": arm, "checkpoint": digest, "peaks": model.config.peaks,
+            "read_paths": binding["read_paths"], "batches": batches, **diagnostics,
             "gpu_peak_bytes": torch.cuda.max_memory_allocated()}
 
 
@@ -262,7 +268,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     stage = ap.add_mutually_exclusive_group(required=True)
     stage.add_argument("--prepare", action="store_true")
-    stage.add_argument("--score", choices=("origin", "mle", "listwise"))
+    stage.add_argument("--score", choices=("origin", "mle", "listwise", "origin118"))
     args = ap.parse_args()
     started = time.perf_counter()
     with usage.Scope() as scope:
