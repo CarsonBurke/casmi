@@ -18,7 +18,9 @@ RSS to .snap/rss.jsonl. Every submit is recorded in .snap/jobs.jsonl (job,
 hash, time and the snapshot's `provenance`), and prunes first: a snapshot older than `KEEP` that no queued, held
 or running job of the record uses is deleted. Inductor's caches key on graph content, not source path, so a first
 compile in a new snapshot misses only for graphs whose content changed (job 20787: the same bytes at another path
-hit every fx and aot entry, with prewarm unchanged). Run from inside a snapshot (its own
+hit every fx and aot entry, with prewarm unchanged). Jobs pass the same absolute per-user cache directory
+across worktrees and snapshots. Set `TORCHINDUCTOR_CACHE_DIR` when a benchmark needs a separate cache.
+Run from inside a snapshot (its own
 scripts/omni/snap_submit.py), this script still freezes and records against the worktree that holds the snapshot
 (`TREE`).
 
@@ -40,6 +42,7 @@ systemd-oomd killed mlqd with swap at 54 of 60 GB, while a writer slice compiled
 
 from __future__ import annotations
 
+import getpass
 import hashlib
 import json
 import os
@@ -60,6 +63,11 @@ LIVE = {"queued", "held", "running"}
 PYTHON = "/home/marvin/Documents/repositories/casmi/.venv/bin/python"
 MEMORY_MAX = "24G"  # a writer slice peaks at ~10 GB anon (one-profile3, one-components2) plus its page cache
 COMPILE_THREADS = 2
+
+
+def compiler_cache() -> Path:
+    configured = os.environ.get("TORCHINDUCTOR_CACHE_DIR")
+    return Path(configured or f"/var/tmp/torchinductor_{getpass.getuser()}").resolve()
 
 
 def files() -> list[Path]:
@@ -188,20 +196,23 @@ def submit(argv: list[str]) -> None:
     logs = SNAP / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     uid = os.getuid()
+    cache = compiler_cache()
     scope = ["systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={memory_max}", "-p", "MemorySwapMax=0"]
     run = ['bash', '-c', f'set -o pipefail; export TORCHINDUCTOR_COMPILE_THREADS={compile_threads}; '
            '"$@" 2>&1 | tee -a "$0"', str(logs / f"{name}.log"),
            PYTHON, str(snap / "scripts/chain_sf/rss.py"), f"omni/{name}", str(SNAP / "rss.jsonl"), "--", *scope, *cmd]
     out = subprocess.run(["mlq", "submit", "--json", "--name", f"casmi-omni-{name}", "--time-limit", limit,
                           "--cwd", str(snap), "--env", f"PYTHONPATH={snap / 'src'}",
+                          "--env", f"TORCHINDUCTOR_CACHE_DIR={cache}",
                           "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
                           "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", *opts, "--", *run],
                          capture_output=True, text=True, check=True)
     job = json.loads(out.stdout)["id"]
     with open(SNAP / "jobs.jsonl", "a") as f:
-        f.write(json.dumps({"job": job, "hash": snap.name, "name": name, "time": time.time(), **record}) + "\n")
+        f.write(json.dumps({"job": job, "hash": snap.name, "name": name, "time": time.time(),
+                            "compiler_cache": str(cache), **record}) + "\n")
     print(json.dumps({"job": job, "snapshot": snap.name, "cwd": str(snap), "log": str(logs / f"{name}.log"),
-                      "head": record["head"], "dirty": record["dirty"]}))
+                      "compiler_cache": str(cache), "head": record["head"], "dirty": record["dirty"]}))
 
 
 if __name__ == "__main__":
