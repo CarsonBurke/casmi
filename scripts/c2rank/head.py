@@ -118,7 +118,7 @@ def kg_lists() -> tuple[pl.DataFrame, list[np.ndarray], list[np.ndarray], np.nda
     col = k.filter(~pl.col("s2")).join(truth, on=["group", "lib", "metric_key"], how="inner").with_columns(t=pl.col("bag") == pl.col("own"))
     col = col.filter(pl.len().over("group", "lib", "metric_key") >= 2)
     gid = col.select(g=pl.struct("group", "lib", "metric_key").rank("dense"))["g"].to_numpy()
-    pair = col["pair"].to_numpy()
+    pair = col["pair"].cast(pl.Int64).to_numpy()
     order = np.argsort(gid, kind="stable")
     cuts = np.flatnonzero(np.r_[True, gid[order][1:] != gid[order][:-1], True])
     cols = [pair[order[x:y]] for x, y in zip(cuts[:-1], cuts[1:], strict=True)]
@@ -205,11 +205,21 @@ def train(out: Path, part: str) -> None:
     from casmi.aligned.head import Judge, PairTable, TokenHead, list_loss
     from casmi.aligned.score import Candidates
     from casmi.analog_channel import AnalogBank, PairAnalogChannel
+    from casmi.receipt import file_digest
 
     out.mkdir(parents=True, exist_ok=True)
     start = time.monotonic()
     torch.manual_seed(0)
     dev = torch.device("cuda")
+    part_arms = {arm: spec for arm, spec in ARMS.items() if part_of(arm) == part}
+    resume_path = out / f"resume.{part}.json"
+    recovered = {}
+    if resume_path.exists():
+        resume = json.loads(resume_path.read_text())
+        for name, digest in resume["bindings"].items():
+            if file_digest(Path(name)) != digest:
+                raise ValueError(f"Recovered fits used a different {name}")
+        recovered = {(row["arm"], row["fold"]): row for row in resume["fits"]}
 
     def table_of(root: Path, c: np.ndarray) -> tuple[PairTable, np.ndarray]:
         store = Candidates(root / "cands")
@@ -225,15 +235,28 @@ def train(out: Path, part: str) -> None:
         kind = torch.from_numpy(p["prov"].to_numpy()).to(dev)
         tf = p["truth_formula"].to_numpy() & read_ok  # an unread pair would read as a perfect candidate: never trained on
         true = p["is_true"].to_numpy() & tf
-        decoy = np.zeros(len(p), bool)
-        decoy[decoys(p)] = True
+        if any(placebo for _, placebo, _ in part_arms.values()):
+            decoy = np.zeros(len(p), bool)
+            decoy[decoys(p)] = True
         qid, fold = p["qid"].to_numpy(), p["fold"].to_numpy()
-        bank = AnalogBank(ANALOG, EVAL / "queries.parquet")
-        bank0 = AnalogBank(ANALOG, EVAL / "queries.parquet", graphs=bank.graphs, conditioned=False)
+        if part in ("analog", "q0", "peaks"):
+            bank = AnalogBank(ANALOG, EVAL / "queries.parquet")
+            if part == "analog":
+                bank0 = AnalogBank(ANALOG, EVAL / "queries.parquet", graphs=bank.graphs, conditioned=False)
         qlists = lists(qid, tf)
         qfold = np.array([fold[r[0]] for r in qlists])
-        k, kg_rows, kg_cols, ctarget = kg_lists()
-        kg_table, kg_ok = table_of(KG, k["c"].to_numpy())
+        scoring = lists(qid * 2 + p["truth_formula"].to_numpy(), np.ones(len(p), bool))
+        kg_counts = dict(kg_pairs=0, kg_row_lists=0, kg_col_lists=0)
+        if part == "base":
+            k, kg_rows, kg_cols, ctarget = kg_lists()
+            kg_table, kg_ok = table_of(KG, k["c"].to_numpy())
+            kg_true = k["is_true"].to_numpy() & kg_ok
+            kg_kind = torch.from_numpy(k["prov"].to_numpy()).to(dev)
+            kg_rows = [r[kg_ok[r]] for r in kg_rows]
+            kg_cols = [r[kg_ok[r]] for r in kg_cols]
+            kg_rows = [r for r in kg_rows if kg_true[r].any()]
+            kg_cols = [r for r in kg_cols if len(r) >= 2 and ctarget[r].any()]
+            kg_counts = dict(kg_pairs=k.height, kg_row_lists=len(kg_rows), kg_col_lists=len(kg_cols))
         if part == "hn":
             hn = pl.read_parquet(HN / "pairs.parquet").join(
                 pl.read_parquet(HARDNEG_FOLDS, columns=["bag", "fold"]).with_columns(pl.col("bag").cast(pl.Int64)), on="bag",
@@ -243,13 +266,6 @@ def train(out: Path, part: str) -> None:
             hn_true = hn["is_true"].to_numpy() & hn_ok
             hn_kind = torch.zeros(hn.height, dtype=torch.long, device=dev)
             hn_fold = hn["fold"].to_numpy()
-        kg_true = k["is_true"].to_numpy() & kg_ok
-        kg_kind = torch.from_numpy(k["prov"].to_numpy()).to(dev)
-        kg_rows = [r[kg_ok[r]] for r in kg_rows]
-        kg_cols = [r[kg_ok[r]] for r in kg_cols]
-        kg_rows = [r for r in kg_rows if kg_true[r].any()]
-        kg_cols = [r for r in kg_cols if len(r) >= 2 and ctarget[r].any()]
-
         def step_loss(head, tab, kinds, batch, target):
             r = np.concatenate(batch)
             grp = np.repeat(np.arange(len(batch)), [len(x) for x in batch])
@@ -289,7 +305,6 @@ def train(out: Path, part: str) -> None:
 
         scores, log = [], []
         gpu = 0.0
-        part_arms = {arm: spec for arm, spec in ARMS.items() if part_of(arm) == part}
         for arm, (prov, placebo, sources) in part_arms.items():
             target = decoy if placebo else true
             folded = "eval_row" in sources
@@ -313,46 +328,55 @@ def train(out: Path, part: str) -> None:
                     head = Judge(vocab, kinds=3 if prov else 0, channels=channels, writer_free="-q0" in arm).to(dev)
                 else:
                     head = TokenHead(vocab, kinds=3 if prov else 0).to(dev)
-                opt = torch.optim.AdamW(head.parameters(), lr=LR, weight_decay=1e-4)
-                rng = np.random.default_rng(f)
-                src = {}
-                if folded:
-                    train_lists = [r for r, g in zip(qlists, qfold, strict=True) if g != f and target[r].any()]
-                    if "@" in arm:
-                        a, b = arm.split("@")[1].split("/")
-                        keep = np.random.default_rng(100 + f).permutation(len(train_lists))[:len(train_lists) * int(a) // int(b)]
-                        train_lists = [train_lists[i] for i in np.sort(keep)]
-                    src["eval_row"] = (train_lists, QUERIES, table, kind, target)
-                if "kg_row" in sources:
-                    src["kg_row"] = (kg_rows, KG_ROWS, kg_table, kg_kind, kg_true)
-                if "kg_col" in sources:
-                    src["kg_col"] = (kg_cols, KG_COLS, kg_table, kg_kind, ctarget)
-                if "hn_row" in sources:
-                    mask = hn[arm.split("-")[1] if "-" in arm else "base"].to_numpy() & hn_ok
-                    bags = [r for r in lists(hn["bag"].to_numpy(), mask) if hn_fold[r[0]] != f and hn_true[r].any() and len(r) >= 2]
-                    src["hn_row"] = (bags, HN_ROWS, hn_table, hn_kind, hn_true)
-                lead = next(iter(src))
-                steps = 0
-                for epoch in range(EPOCHS):
-                    perms = {n: rng.permutation(len(v[0])) for n, v in src.items()}
-                    n_steps = -(-len(src[lead][0]) // src[lead][1])
-                    total = {n: 0.0 for n in src}
-                    for i in range(n_steps):
-                        loss = 0.0
-                        for n, (ls, size, tab, kinds, tgt) in src.items():
-                            idx = np.take(perms[n], np.arange(i * size, (i + 1) * size), mode="wrap")
-                            component_loss = step_loss(head, tab, kinds, [ls[j] for j in idx], tgt)
-                            total[n] += float(component_loss) / n_steps
-                            loss = loss + component_loss
-                        opt.zero_grad(set_to_none=True)
-                        loss.backward()
-                        opt.step()
-                        steps += 1
-                    log.append({"arm": arm, "fold": f, "epoch": epoch, **{f"loss_{n}": v for n, v in total.items()}})
+                checkpoint = out / "models" / f"{arm}.f{f}.pt"
+                previous = recovered.get((arm, f))
+                if previous is not None:
+                    if file_digest(checkpoint) != previous["checkpoint"]:
+                        raise ValueError(f"Recovered checkpoint changed: {checkpoint}")
+                    head.load_state_dict(torch.load(checkpoint, map_location=dev, weights_only=True))
+                    steps = previous["steps"]
+                    log.append({key: value for key, value in previous.items() if key in ("arm", "fold", "epoch")
+                                or key.startswith("loss_")} | {"recovered": True})
+                else:
+                    opt = torch.optim.AdamW(head.parameters(), lr=LR, weight_decay=1e-4)
+                    rng = np.random.default_rng(f)
+                    src = {}
+                    if folded:
+                        train_lists = [r for r, g in zip(qlists, qfold, strict=True) if g != f and target[r].any()]
+                        if "@" in arm:
+                            a, b = arm.split("@")[1].split("/")
+                            keep = np.random.default_rng(100 + f).permutation(len(train_lists))[:len(train_lists) * int(a) // int(b)]
+                            train_lists = [train_lists[i] for i in np.sort(keep)]
+                        src["eval_row"] = (train_lists, QUERIES, table, kind, target)
+                    if "kg_row" in sources:
+                        src["kg_row"] = (kg_rows, KG_ROWS, kg_table, kg_kind, kg_true)
+                    if "kg_col" in sources:
+                        src["kg_col"] = (kg_cols, KG_COLS, kg_table, kg_kind, ctarget)
+                    if "hn_row" in sources:
+                        mask = hn[arm.split("-")[1] if "-" in arm else "base"].to_numpy() & hn_ok
+                        bags = [r for r in lists(hn["bag"].to_numpy(), mask) if hn_fold[r[0]] != f and hn_true[r].any() and len(r) >= 2]
+                        src["hn_row"] = (bags, HN_ROWS, hn_table, hn_kind, hn_true)
+                    lead = next(iter(src))
+                    steps = 0
+                    for epoch in range(EPOCHS):
+                        perms = {n: rng.permutation(len(v[0])) for n, v in src.items()}
+                        n_steps = -(-len(src[lead][0]) // src[lead][1])
+                        total = {n: torch.zeros((), device=dev) for n in src}
+                        for i in range(n_steps):
+                            loss = 0.0
+                            for n, (ls, size, tab, kinds, tgt) in src.items():
+                                idx = np.take(perms[n], np.arange(i * size, (i + 1) * size), mode="wrap")
+                                component_loss = step_loss(head, tab, kinds, [ls[j] for j in idx], tgt)
+                                total[n] += component_loss.detach()
+                                loss = loss + component_loss
+                            opt.zero_grad(set_to_none=True)
+                            loss.backward()
+                            opt.step()
+                            steps += 1
+                        log.append({"arm": arm, "fold": f, "epoch": epoch, **{f"loss_{n}": float(v) / n_steps for n, v in total.items()}})
                 head.eval()
                 # held-out lists as trained: a query's truth-formula rows, and apart its W1-formula rows
-                held = [r for r in lists(qid * 2 + p["truth_formula"].to_numpy(), np.ones(len(p), bool))
-                        if not folded or fold[r[0]] == f]
+                held = [r for r in scoring if not folded or fold[r[0]] == f]
                 te = np.concatenate(held)
                 scores.append(pl.DataFrame({"pair": te.astype(np.uint32), "arm": arm, "score": score(head, held)}))
                 # a spectrum's drawings share a formula, so a list is in one fold
@@ -362,7 +386,8 @@ def train(out: Path, part: str) -> None:
                     if mine:
                         te = np.concatenate(mine)
                         got.append(pl.DataFrame({"pair": te.astype(np.uint32), "arm": arm, "score": score(head, mine, tab, kinds)}))
-                torch.save(head.state_dict(), out / "models" / f"{arm}.f{f}.pt")
+                if previous is None:
+                    torch.save(head.state_dict(), checkpoint)
                 torch.cuda.synchronize()
                 gpu += time.perf_counter() - tic
                 print(json.dumps(log[-1] | {"steps": steps, "s": time.perf_counter() - tic}), flush=True)
@@ -375,8 +400,8 @@ def train(out: Path, part: str) -> None:
         staged = score_path.with_suffix(".new")
         pl.concat(scores).write_parquet(staged)
         staged.replace(score_path)
-        report = {"pairs": len(p), "kg_pairs": k.height, "kg_row_lists": len(kg_rows), "kg_col_lists": len(kg_cols),
-                  "eval_lists": len(qlists), **{f"{n}_pairs": v[0].height for n, v in sides.items()}, **{f"{n}_unread": int((~v[2]).sum()) for n, v in sides.items()}, "train_s": gpu, "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30}
+        report = {"pairs": len(p), **kg_counts,
+                  "eval_lists": len(qlists), "recovered_fits": len(recovered), **{f"{n}_pairs": v[0].height for n, v in sides.items()}, **{f"{n}_unread": int((~v[2]).sum()) for n, v in sides.items()}, "train_s": gpu, "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30}
     report |= {"seconds": time.monotonic() - start, "scope": scope.report(), "main": usage.process()}
     (out / f"train.{part}.json").write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps(report, indent=1))

@@ -40,3 +40,22 @@ def test_signed_folds_preserve_pair_order_and_require_coverage(tmp_path):
     assert bound["fold"].to_list() == [4, 0, 4]
     with pytest.raises(ValueError, match="Missing or invalid fold"):
         h.with_folds(pl.DataFrame({"qid": [3]}), path, ("qid",))
+
+
+def test_kg_column_rows_can_index_torch_tensors(tmp_path, monkeypatch):
+    h = head()
+    members = tmp_path / "data/e2s/kgroups"
+    members.mkdir(parents=True)
+    split = tmp_path / "s2.parquet"
+    pl.DataFrame({"group": [20]}).write_parquet(split)
+    pl.DataFrame({"group": [20], "formula": ["H2O"]}).write_parquet(members / "members.parquet")
+    pl.DataFrame({
+        "bag": [0, 0, 1, 1], "formula": ["CH4"] * 4, "kind": [0] * 4, "group": [10] * 4,
+        "lib": [0] * 4, "metric_key": ["a", "b", "a", "b"], "is_true": [True, False, False, True],
+    }).write_parquet(tmp_path / "pairs.parquet")
+    monkeypatch.setattr(h, "ROOT", tmp_path)
+    monkeypatch.setattr(h, "KG", tmp_path)
+    monkeypatch.setattr(h, "S2", split)
+    _, _, columns, targets = h.kg_lists()
+    assert len(columns) == 2 and all(col.dtype == np.int64 for col in columns)
+    assert all(targets[col].sum() == 1 for col in columns)
