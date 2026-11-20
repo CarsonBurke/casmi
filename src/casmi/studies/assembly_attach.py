@@ -968,8 +968,11 @@ def hidden() -> dict:
     stats = ("can", "best", "mean")
     for arm in arms:
         per = _per_truth(z, arm)
-        per = (miss.join(per, on="t", how="inner") if arm.startswith("WA") else
-               miss.join(per, on="t", how="left").fill_null(0.0))
+        if arm.startswith("WA"):  # a held miss the writer never read is unscored, not 0; an unheld miss is 0
+            unread = z.select("t").unique().join(per.select("t"), on="t", how="anti")
+            per = miss.join(unread, on="t", how="anti").join(per, on="t", how="left").fill_null(0.0)
+        else:
+            per = miss.join(per, on="t", how="left").fill_null(0.0)
         rec = {"misses": per.height}
         for pool, y in (("", per), ("_np", per.filter(pl.col("pool") == "z_np"))):
             for k in stats:

@@ -53,7 +53,7 @@ def spell(workers: int) -> None:
 def read() -> None:
     import torch
     from casmi.aligned.pack import WriterPack
-    from casmi.aligned.score import Candidates, ListReader, _cuda, plan
+    from casmi.aligned.score import Candidates, ListReader, load, plan
 
     from casmi import usage
     from casmi.inverse.annotate import formula_counts
@@ -62,7 +62,11 @@ def read() -> None:
     rows, targets = _rows()
     tid = rows["tid"].to_numpy()
     bounds = np.searchsorted(tid, np.arange(targets.height + 1))
-    model, state, device = _cuda(WRITER)
+    # `score._cuda` without its expandable segments: that allocator path initialises NVML, which asserts while the
+    # loaded kernel module (615.71) and the userspace driver (620.70) disagree; plain CUDA allocation is unaffected
+    torch.set_float32_matmul_precision("high")
+    device = torch.device("cuda")
+    model, state = load(WRITER, device)
     pack, store = WriterPack(), Candidates(OUT / "wa_cands")
     assert pack.vocab.tokens == tuple(state["vocab"])
     spelled = pl.DataFrame({"ik14": store.ik14, "c": np.arange(len(store.ik14))})
