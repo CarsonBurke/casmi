@@ -10,6 +10,7 @@ import polars as pl
 from casmi.denovo.tokens import Vocab
 from casmi.eval.candidates import metric_keys
 from casmi.usage import Scope, process
+from scripts.denovo.td_decode import DRAWS
 from scripts.denovo.td_keys import truth_rows
 
 
@@ -152,8 +153,12 @@ def reduce(data, td, out):
     valid = paths.drop_nulls("identity").filter(pl.col("teacher").is_finite())
     drawings, keys = grouped_mass(valid)
     truth = truth_partition(paths, plan, data)
-    if not len(truth) == len(plan):
+    if len(truth) != len(plan):
         raise ValueError("Missing truth replay rows")
+    truth = truth.with_columns(
+        pl.Series(f"{subset}_p512", -np.expm1(DRAWS * np.log1p(-truth[f"{subset}_mass"].to_numpy())))
+        for subset in ("d1", "union")
+    )
     for name, t in (("path_labels", paths), ("drawings", drawings), ("keys", keys), ("truth", truth)):
         t.sort([name for name in ("qid", "identity", "canonical", "path_id") if name in t.columns]).write_parquet(
             out / f"{name}.parquet"
@@ -184,6 +189,13 @@ def reduce(data, td, out):
         "complete_abs_log_mass_delta": quantiles(complete_mass["log_mass_delta"].abs()),
         "partitions": partition_summary(drawings, keys),
         "teacher_nonfinite": paths.filter(~pl.col("teacher").is_finite()).height,
+        "truth_by_pool": truth.group_by("pool").agg(
+            queries=pl.len(),
+            observed_truth_keys=(pl.col("sampled_truth_paths") > 0).sum(),
+            observed_cached_truth_keys=(pl.col("overlap_paths") > 0).sum(),
+            d1_expected_reaches=pl.col("d1_p512").sum(),
+            union_expected_reaches=pl.col("union_p512").sum(),
+        ).sort("pool").to_dicts(),
         "truth_hits": truth.filter(pl.col("sampled_truth_paths") > 0).to_dicts(),
     }
 
