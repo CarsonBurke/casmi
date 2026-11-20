@@ -4,6 +4,8 @@ with the formula alone (`casmi.aligned.score.TokenReader`), over one drawing per
     PYTHONPATH=src python scripts/c2rank/tables.py spell-eval            # CPU: the eval side's spellings and pairs
     PYTHONPATH=src python scripts/c2rank/tables.py read eval             # GPU (mlq): its per-token table
     PYTHONPATH=src python scripts/c2rank/tables.py tanimoto eval         # CPU: each pair's Morgan Tanimoto to the truth
+    PYTHONPATH=src python scripts/c2rank/tables.py spell-scan REQUESTS   # CPU: a single-scan side from a request table
+    PYTHONPATH=src python scripts/c2rank/tables.py read s2scan           # GPU (mlq): its per-token table
 
 Eval side (`data/eval_lists/v1`): every query's rows of the truth formula and of W1's first formula (where the writes
 were emitted: the placement replay's anchors and proposals) that are their metric key's representative drawing
@@ -129,6 +131,40 @@ def spell_kg() -> None:
     print(json.dumps(report, indent=1))
 
 
+REQUESTS = ROOT / "data/tmp/physics_20261119/base_requests/requests.parquet"
+
+
+def spell_scan(requests: Path) -> None:
+    """The single-scan side `s2scan`: physics' S2 base requests (row: a kgroups drawing, `data/e2s/kgroups/smiles`;
+    spectrum_row: one corpus spectrum; formula; instance), each read as a bag of that one spectrum. Bags are the
+    distinct spectra; candidates are spelled as on the kgroups side (RDKit canonical, stereo-free)."""
+    from casmi import usage
+    from casmi.aligned.pack import vocab
+    from casmi.aligned.score import Candidates, write_candidates
+
+    out = OUT / "s2scan"
+    out.mkdir(parents=True, exist_ok=True)
+    start = time.monotonic()
+    with usage.Scope() as scope:
+        req = pl.read_parquet(requests)
+        assert not req.select("row", "spectrum_row").is_duplicated().any()
+        written = write_candidates(out / "cands", req.select(ik14=pl.col("row").cast(pl.String), smiles="smiles"),
+                                   vocab().tokens, 0, 8)
+        store = Candidates(out / "cands")
+        c = store.rows(req["row"].cast(pl.String))
+        req = req.with_columns(c=pl.Series(c), bag=pl.col("spectrum_row").rank("dense").cast(pl.Int64) - 1)
+        spelled = store.canonical[c]
+        pairs = req.filter(pl.Series(spelled)).select("bag", "c", "row", "spectrum_row", "formula", "instance").sort("bag", "c")
+        pairs.write_parquet(out / "pairs.parquet")
+        (pairs.select("bag", "spectrum_row").unique().sort("bag")
+         .select("bag", spectra=pl.concat_list(pl.col("spectrum_row").cast(pl.Int64))).write_parquet(out / "bags.parquet"))
+    report = {"requests": req.height, "pairs": pairs.height, "unspelled_dropped": int((~spelled).sum()),
+              "bags": pairs["bag"].n_unique(), **{f"spell_{k}": v for k, v in written.items()},
+              "seconds": time.monotonic() - start, "scope": scope.report(), "main": usage.process()}
+    (out / "spell.json").write_text(json.dumps(report, indent=1) + "\n")
+    print(json.dumps(report, indent=1))
+
+
 def read(side: str) -> None:
     import torch
 
@@ -233,6 +269,8 @@ if __name__ == "__main__":
         spell_eval()
     elif cmd == "spell-kg":
         spell_kg()
+    elif cmd == "spell-scan":
+        spell_scan(Path(sys.argv[2]) if len(sys.argv) > 2 else REQUESTS)
     elif cmd == "read":
         read(sys.argv[2])
     elif cmd == "tanimoto":

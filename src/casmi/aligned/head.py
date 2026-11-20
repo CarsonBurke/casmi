@@ -97,19 +97,59 @@ class TokenHead(nn.Module):
         return torch.zeros(pairs, device=per.device, dtype=per.dtype).index_add_(0, seg, per)
 
 
+class Channel(nn.Module):
+    """An evidence input of the judge (the common hook for explanation, library-analog, centred-f0 ... reads): given
+    the batch's pairs (their row ids in the pair table, in batch order) and each pair's pooled token hidden state
+    (pairs, hidden), it returns (pairs, `width`) features in the same order. A channel with nothing for a pair
+    returns zeros there and says so in one of its own columns (a mask), so absence is an input, not a zero."""
+
+    width: int
+
+    def forward(self, ids: torch.Tensor, hidden: torch.Tensor) -> torch.Tensor:
+        raise NotImplementedError
+
+
+class TableChannel(Channel):
+    """Fixed per-pair features (rows of the pair table, (P, F) with NaN where absent), plus a present flag."""
+
+    def __init__(self, features: np.ndarray):
+        super().__init__()
+        present = np.isfinite(features).all(1, keepdims=True)
+        x = np.where(present, np.nan_to_num(features), 0.0)
+        self.register_buffer("x", torch.from_numpy(np.concatenate([x, present], 1).astype(np.float32)), persistent=False)
+        self.width = self.x.shape[1]
+
+    @classmethod
+    def of(cls, path, keys) -> TableChannel:
+        """From a parquet of (qid, drawing_id, feature columns...) keyed like the pair table `keys` (qid, drawing_id
+        in table order): a pair the file lacks is absent."""
+        import polars as pl
+
+        return cls.of_frame(pl.read_parquet(path), keys)
+
+    @classmethod
+    def of_frame(cls, t, keys) -> TableChannel:
+        cols = [c for c in t.columns if c not in ("qid", "drawing_id")]
+        x = keys.select("qid", "drawing_id").join(t, on=["qid", "drawing_id"], how="left", maintain_order="left")
+        return cls(x.select(cols).to_numpy().astype(np.float64))
+
+    def forward(self, ids: torch.Tensor, hidden: torch.Tensor) -> torch.Tensor:
+        return self.x[ids]
+
+
 class Judge(nn.Module):
     """The listwise judge: `TokenHead`'s per-token score, plus a correction read from the whole list. Each candidate
-    is pooled from its tokens' hidden states (mean) and its summed terms, with optional per-pair features (`extra`
-    columns: the plug-in for other evidence, e.g. explanation or library-analog reads); a transformer then lets every
-    candidate of a list attend to the others (no order: a list is a set), and a zero-initialised output adds its
-    correction. At initialisation the judge is the token head, so the list stage starts as the identity."""
+    is pooled from its tokens' hidden states (mean) and its summed terms, with the `channels`' features (`Channel`:
+    the plug-in for other evidence); a transformer then lets every candidate of a list attend to the others (no
+    order: a list is a set), and a zero-initialised output adds its correction. At initialisation the judge is the
+    token head, so the list stage starts as the identity."""
 
-    def __init__(self, vocab: int, kinds: int = 0, extra: int = 0, d: int = 96, layers: int = 2, heads: int = 4,
-                 hidden: int = 128):
+    def __init__(self, vocab: int, kinds: int = 0, channels: list[Channel] = (), d: int = 96, layers: int = 2,
+                 heads: int = 4, hidden: int = 128):
         super().__init__()
         self.head = TokenHead(vocab, hidden=hidden, kinds=kinds)
-        self.extra = extra
-        self.pool = nn.Linear(hidden + 4 + extra, d)
+        self.channels = nn.ModuleList(channels)
+        self.pool = nn.Linear(hidden + 4 + sum(c.width for c in channels), d)
         block = nn.TransformerEncoderLayer(d, heads, 2 * d, dropout=0.0, batch_first=True, norm_first=True)
         self.lists = nn.TransformerEncoder(block, layers, enable_nested_tensor=False)
         self.out = nn.Linear(d, 1)
@@ -117,8 +157,9 @@ class Judge(nn.Module):
         nn.init.zeros_(self.out.bias)
 
     def forward(self, tokens: torch.Tensor, terms: torch.Tensor, seg: torch.Tensor, pos: torch.Tensor, pairs: int,
-                group: torch.Tensor, kind: torch.Tensor | None = None, extra: torch.Tensor | None = None) -> torch.Tensor:
-        """Per pair score (pairs,): `group` (pairs,) each pair's list, non-decreasing (a batch is lists back to back)."""
+                group: torch.Tensor, kind: torch.Tensor | None = None, ids: torch.Tensor | None = None) -> torch.Tensor:
+        """Per pair score (pairs,): `group` (pairs,) each pair's list, non-decreasing (a batch is lists back to back);
+        `ids` the pairs' rows in the table (what channels read; needed when there are channels)."""
         per, h = self.head.tokens(tokens, terms, seg, pos, kind)
         zeros = torch.zeros(pairs, device=per.device, dtype=per.dtype)
         base = zeros.index_add(0, seg, per)
@@ -126,8 +167,7 @@ class Judge(nn.Module):
         mean = torch.zeros(pairs, h.shape[1], device=h.device, dtype=h.dtype).index_add_(0, seg, h) / n[:, None]
         sums = torch.zeros(pairs, 2, device=h.device).index_add_(0, seg, terms)
         x = [mean, sums / 32, torch.log(n)[:, None], base[:, None].detach() / 32]
-        if self.extra:
-            x.append(extra)
+        x.extend(c(ids, mean) for c in self.channels)
         x = self.pool(torch.cat(x, 1))
         # lists padded to the longest in the batch
         groups = int(group[-1]) + 1 if pairs else 0

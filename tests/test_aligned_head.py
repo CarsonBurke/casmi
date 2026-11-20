@@ -67,3 +67,19 @@ def test_the_untrained_judge_is_the_token_head_and_lists_do_not_mix():
     torch.testing.assert_close(both[2], alone[0])  # list 1 does not see list 0
     swapped = judge(*t.gather(torch.tensor([1, 0, 2])), pairs=3, group=group)
     torch.testing.assert_close(swapped[[1, 0, 2]], both)  # a list is a set
+
+
+def test_a_table_channel_reads_its_pairs_features_with_a_present_flag():
+    import polars as pl
+
+    from casmi.aligned.head import Judge, TableChannel
+
+    keys = pl.DataFrame({"qid": [0, 0, 1], "drawing_id": [5, 6, 7]})
+    ch = TableChannel.of_frame(pl.DataFrame({"qid": [0, 1], "drawing_id": [6, 7], "a": [1.5, 2.5]}), keys)
+    assert ch.width == 2
+    assert ch(torch.tensor([2, 0, 1]), None).tolist() == [[2.5, 1.0], [0.0, 0.0], [1.5, 1.0]]
+    t, _ = table()
+    judge = Judge(vocab=8, channels=[ch])
+    pairs = torch.tensor([0, 1, 2])
+    s = judge(*t.gather(pairs), pairs=3, group=torch.tensor([0, 0, 1]), ids=pairs)
+    torch.testing.assert_close(s, judge.head(*t.gather(pairs), pairs=3))
