@@ -11,6 +11,8 @@ the other does not, as a share of the view's matched weight (wmax). Classes, by 
          rearrangement or H transfer outside the k <= 3 / +-DH reading): the representation points the wrong way
   tied   |d| < SEP: the two explain the same observed ions; separating them needs intensities (the observability
          regime toy-observe measures)
+Support (Astra's correction: equal net weight is not equal support): `support` identical when the two explain
+exactly the same tokens (truth_only = rival_only = 0), small when they differ by < SEP of the weight, else differ.
 Writes runs/<run>/residuals.parquet (`--dh` other than 3: residuals_dh<k>.parquet); prints the classes of the top
 rival by Tanimoto band.
 """
@@ -65,13 +67,15 @@ def main() -> None:
         res = pl.DataFrame(rows).with_columns(d=pl.col("truth_only") - pl.col("rival_only"))
         res = res.with_columns(cls=pl.when(pl.col("d") >= SEP).then(pl.lit("truth")).when(pl.col("d") <= -SEP)
                                .then(pl.lit("rival")).otherwise(pl.lit("tied")),
+                               support=pl.when((pl.col("truth_only") == 0) & (pl.col("rival_only") == 0)).then(pl.lit("identical"))
+                               .when(pl.col("truth_only") + pl.col("rival_only") < SEP).then(pl.lit("small")).otherwise(pl.lit("differ")),
                                band=pl.col("tan").cut([0.3, 0.5, 0.7, 0.85], labels=["<.3", ".3-.5", ".5-.7", ".7-.85", ">=.85"]))
         res.write_parquet(DATA / f"runs/{run}/residuals{'' if args.dh == DH else f'_dh{args.dh}'}.parquet")
         top = res.filter(pl.col("rank") == 0)
         print(run, "views with the truth not first:", len(test.filter(pl.col("better_all") > 0)), "of", len(test))
         print(top.group_by("band").agg(pl.len(), *[(pl.col("cls") == c).mean().round(3).alias(c) for c in ("truth", "rival", "tied")],
                                        pl.col("truth_only").mean().round(3), pl.col("rival_only").mean().round(3)).sort("band"))
-        print(top.group_by("cls").len())
+        print(top.group_by("cls", "support").len().sort("cls", "support"))
 
 
 if __name__ == "__main__":
