@@ -573,3 +573,31 @@ deleted formula, memory, proposal and guide caches have separate bindings.
 The historical writer benchmark above retains its own rank and source ledger.
 [Sealed binding receipt](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/catalogue_deleted/binding.json) ·
 [Integration contract](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/catalogue_deleted/INTEGRATION.md)
+
+### Native judge-guided edit search
+
+`data/tmp/judge_search_20261120/` stores the 64-qid native .510 edit pilot.
+`queries.parquet` (4 KiB) binds W1 formula and measured acquisition row IDs;
+`release_order.parquet` (632 KiB) is the complete original order for these
+queries. `anchors.parquet` (68 KiB) gives 1,024 exact issued drawings, with
+509 tagged as initial parents. `wave1.parquet` (76 KiB) contains 892 novel
+keys, exact drawings, edit depth and parent lineage. `judge_wave1.parquet`
+(116 KiB) is the 1,916-row blinded physical scoring request.
+`prepare.json` binds the outputs and resource use. `prepare_v0.json`
+records the cold proposal cost before the final issued-SID binding.
+`initial_graphs/<seed-set SHA256>/structures.arrow` (1.5 MiB) extends
+the existing reach SeedGraphs layout for 441 missing physical seed strings.
+`data/cache/rdkit-*/judge_edit_drawings/` (32 KiB initially) caches bounded
+`cuts.couple` results keyed by the marked core and substituent strings
+(the distinct attachment operation, separate from the reactive-site
+couplings cache). Competition keys use the existing `metric_keys_nostereo`
+store. Builder is `scripts/denovo/judge_search.py`; consumers are the
+independent judge export and Astra's issuer.
+[Search contract](history/judge-search-2026-11-20.md)
+
+D13's completed A tapes in `data/tmp/denovo_value_20261120/` are
+`rollout_tokens.npy` (6.1 MiB), `rollout_logp.npy` (156 KiB),
+`rollout_bags.parquet` (76 training bags, 8 KiB) and
+`rollout_occupancy.parquet` (304 checked prefixes, 12 KiB). The builder
+and checkpoint are bound in `rollout.json`. The planned continuation
+head was retired at the judge-search pivot.
