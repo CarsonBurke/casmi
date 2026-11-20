@@ -119,7 +119,7 @@ def read_writer(root, out):
                 ts = score[truth][0]
                 better = np.sum((score > ts) & active)
                 tie = np.sum((score == ts) & active) - 1
-                rr = expected_rr(better, tie) if coverage else 0.0
+                rr = expected_rr(better, tie) if np.isfinite(ts) else 0.0
                 # A missing proposal has no ranking under its original emission order.
                 forced = None if name == "writer_order" and not found else float(rr)
                 result.append(
