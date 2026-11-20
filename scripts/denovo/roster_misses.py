@@ -200,16 +200,55 @@ def check_aliases(data, out):
     return {"queries": q.height, "candidate_rows_checked": len(rows), "exact_alias_rows": result["exact_key"].sum(),
             "unkeyed_rows": result.filter(~pl.col("exact_key")).height, "uncertified_index_rows": int(uncertified)}
 
+
+def protocol_fate():
+    """Use the eval mask before considering current-index membership."""
+    return (
+        pl.when(pl.col("cls") == "C3").then(pl.lit("absent_by_protocol"))
+        .when(pl.col("raw_hit")).then(pl.lit("retrieved_then_dropped"))
+        .when(pl.col("catalogue") == "present").then(pl.lit("present_no_retrieval_witness"))
+        .when(pl.col("catalogue") == "absent").then(pl.lit("indexed_absent"))
+        .otherwise(pl.lit("unresolved"))
+    )
+
+
+def protocol_composition(data, out):
+    baseline = pl.read_parquet(data / BASE, columns=["qid", "pool", "cls", "nn_lib", "judge_weight", "stock_present"])
+    columns = ["qid", "catalogue", "raw_hit", "w1_formula_ok", "truth_in_window", "witness_in_window"]
+    ledger = pl.read_parquet(out / "misses.parquet", columns=columns)
+    missed = baseline.filter(~pl.col("stock_present"))
+    rows = missed.join(ledger, on="qid", validate="1:1").with_columns(fate=protocol_fate())
+    if len(rows) != len(missed) or len(rows) != len(ledger):
+        raise ValueError("Protocol regrouping requires the same complete .510 miss ledger")
+    cuts = ["pool", "cls", "fate", "w1_formula_ok", "truth_in_window", "witness_in_window"]
+    rows.group_by(cuts).agg(queries=pl.len(), native_mass=pl.col("judge_weight").sum()).sort(cuts).write_csv(
+        out / "protocol_by_source.tsv", separator="\t",
+    )
+    writer = (pl.col("cls") == "C3") & (pl.col("nn_lib") < .7)
+    by_fate = rows.group_by("cls", "fate").agg(queries=pl.len(), native_mass=pl.col("judge_weight").sum())
+    by_fate.sort("cls", "fate").write_csv(out / "protocol_summary.tsv", separator="\t")
+    return {
+        "queries": len(baseline), "misses": len(rows),
+        "writer_slice": {"queries": baseline.filter(writer).height, "misses": rows.filter(writer).height,
+                         "missing_native_mass": rows.filter(writer)["judge_weight"].sum()},
+    }
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--aliases", action="store_true")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--aliases", action="store_true")
+    modes.add_argument("--protocol", action="store_true")
     args = parser.parse_args()
     with Scope(interval=.1) as scope:
-        receipt = check_aliases(args.data, args.out) if args.aliases else run(args.data, args.out)
+        if args.aliases:
+            receipt, name = check_aliases(args.data, args.out), "alias_receipt.json"
+        elif args.protocol:
+            receipt, name = protocol_composition(args.data, args.out), "protocol_receipt.json"
+        else:
+            receipt, name = run(args.data, args.out), "receipt.json"
     receipt.update(scope=scope.report(), process=process())
-    name = "alias_receipt.json" if args.aliases else "receipt.json"
     (args.out / name).write_text(json.dumps(receipt, indent=2) + "\n")
 
 

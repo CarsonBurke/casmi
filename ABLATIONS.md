@@ -12996,17 +12996,28 @@ job 21975 and held it when denovo dropped the dependency.
 From the 2,750 signed native queries, the full .510 order lacks 151 keys
 (5.49% by count, .089127 native judge mass). Joined the exact indexed
 competition key, archived masked raw retrieval, W1 expanded pool, and
-physical W1/c2 release rows. The C3 positives are simulated catalogue
-deletions by construction. Their share below describes this native
-replay. Hidden catalogue absence remains unidentified.
+physical W1/c2 release rows. The evaluation's C3 catalogue is deliberately masked.
+All C3 misses are absent under that protocol. Current membership is
+recorded as a counterfactual audit and cannot route a C3 query to the
+catalogue. Using its unmasked exact key in a generator or guide would
+leak the deleted answer. Hidden catalogue absence remains unidentified.
 
-| Source | Indexed and C3-deleted | Indexed, mass-window miss | Retrieved, cut before W1 roster | Absent from usable index | W1 first formula right / wrong / unavailable |
+| Source | C1/C2 retrieved, cut before roster | C1/C2 indexed, mass-window miss | C1/C2 absent from usable index | C3 absent by protocol | W1 first formula right / wrong / unavailable |
 |---|---:|---:|---:|---:|---:|
-| pub | 84 | 2 | 1 | 7 | 72 / 21 / 1 |
-| np | 1 | 0 | 0 | 0 | 1 / 0 / 0 |
-| e180 | 48 | 0 | 4 | 4 | 40 / 16 / 0 |
-| Total | 133 | 2 | 5 | 11 | 113 / 37 / 1 |
-| Native judge mass | .083863 | .000578 | .002895 | .001792 | |
+| pub | 1 | 2 | 5 | 86 | 72 / 21 / 1 |
+| np | 0 | 0 | 0 | 1 | 1 / 0 / 0 |
+| e180 | 4 | 0 | 1 | 51 | 40 / 16 / 0 |
+| Total | 5 | 2 | 6 | 138 | 113 / 37 / 1 |
+| Native judge mass | .002895 | .000578 | .001444 | .084210 | |
+
+All 13 C1/C2 misses are C2. Within the 138 C3 misses, the unmasked
+index contains 133 keys and lacks five. These membership facts leave
+all 138 in the C3 writer population. For writer comparisons the primary
+offline slice is C3 with truth-to-nearest-library Tanimoto < .7. It
+contains 524 queries, with 96 full .510 misses and .080998 missing
+native mass. Similarity is an evaluation label for stratification.
+The protocol regrouping read only the existing ledgers, taking .029
+scoped CPU-s, .239 GiB process RSS and .070 GiB anonymous.
 
 All 150 archived retrieval masses put the labelled truth within 4.255 ppm.
 One empty bag (pub C2, indexed absent) has no observed mass-window status.
@@ -13028,8 +13039,9 @@ in the generated W1 pool and still missed the roster. The c2 archive
 contained 12 of the C3 misses, six met the eligibility cut and zero met
 the actual 50-write admission cut. The native E180 sample contributes
 zero to the reported judge measure. Zero cases were unresolved on the
-90.82M-row usable index. The 11 negative certificates apply to that
-index, whose build excludes unsupported database structures.
+90.82M-row usable index. The 11 negative certificates cover the six
+unindexed C2 misses and five C3 misses, and pertain to that usable index.
+The build excludes unsupported database structures.
 
 The first ledger took 9.78 scoped CPU-s, 1.119 GiB RSS and .657 GiB
 anonymous. The corrected warm ledger took 6.24 CPU-s, 1.408 GiB RSS and
@@ -13041,7 +13053,8 @@ shortlist cut accounts for more native weight than indexed retrieval
 errors. The simulated C3 material is much larger and cannot set the
 hidden reach budget. Hold further denovo work for macro allocation.
 [Predictions](data/tmp/roster_misses_20261120/PREDICTIONS.md) ·
-[Source and formula cells](data/tmp/roster_misses_20261120/by_source.tsv) ·
+[Protocol source and formula cells](data/tmp/roster_misses_20261120/protocol_by_source.tsv) ·
+[Unmasked membership audit](data/tmp/roster_misses_20261120/by_source.tsv) ·
 [Scope receipt](data/tmp/roster_misses_20261120/receipt.json) ·
 [All-alias mass witnesses](data/tmp/roster_misses_20261120/alias_mass_check.parquet).
 

@@ -645,3 +645,12 @@ logit differences, normalization terms and chosen-token log probabilities.
 Builder `scripts/denovo/path_positions.py` checks the raw tape against
 the D1 spelling and uses the same registered A checkpoint, wpack2 and T-D
 evidence rows. Consumer is the decoder parity reference and D17.
+
+D15's `protocol_summary.tsv`, `protocol_by_source.tsv` and
+`protocol_receipt.json` (about 2 KiB combined) are the evaluation-safe
+regrouping produced by `roster_misses.py --protocol`. These summaries
+classify every C3 miss as absent by construction and restrict catalogue
+retrieval and cut categories to C1/C2. The original `by_source.tsv`
+and indexed-witness fields are a current-membership audit and must stay
+out of the candidate and guide pipelines. The receipt also counts the
+predeclared C3 nearest-library < .7 writer slice.
