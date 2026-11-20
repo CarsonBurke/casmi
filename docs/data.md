@@ -331,7 +331,26 @@ The release validates Kaggle's full expanded file inventory before
 publishing the overlay. The local Kaggle entry point is staged at
 `data/tmp/pipefast_20261120/catalogue-t4-kernel/` and binds the
 frozen .510 writer release. Jobs 22086–22088 gate publisher 22091.
-The full bundle and T4 parity are pending.
+The full bundle and T4 parity are pending. Bulk package 22087 and
+publisher 22091 are held while the reader is evaluated for Kaggle's
+GCS FUSE access pattern. The local catalogue remains the source of
+the built records. The published Kaggle catalogue has a different
+file SHA-256 and row-group layout. The ordered SMILES and mass
+streams matched across all 91,048,415 rows. A release can reuse
+the existing chemistry by absolute catalogue row once both file
+identities and that ordinal proof are pinned.
+
+The mount and layout experiments are in
+`data/tmp/pipefast_20261120/{kaggle-mount-probe,mount-census}/`.
+The private CPU notebook reads the existing assets and writes only
+timing and identity receipts. It measured 224 MB/s for the first
+sequential read, 2.05 MB/s for 1 MiB scattered reads, and .047 MB/s
+for random 4 KiB pages. A separate coalesced read reached 89 MB/s
+at 32 MiB and 131 MB/s at 64 MiB. The sampled compact inverse FP
+codec retained every feature index and count. These measurements
+price query-independent mass tiles with prebuilt graphs and a compact
+FP representation. T4 end-to-end gather parity remains open.
+[Mount I/O](../data/tmp/pipefast_20261120/kaggle-mount-probe/output/mount-probe.json) · [Tile projection](../data/tmp/pipefast_20261120/mount-census/tile-budget.json)
 
 `kaggle/build_assets.py --writer SLUG --frozen-writer SOURCE --data-root ../../data`
 clones the original writer source, checkpoint and policy with the compiler
