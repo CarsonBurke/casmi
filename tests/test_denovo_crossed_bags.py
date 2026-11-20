@@ -41,3 +41,30 @@ def test_drawing_offset_cancels_in_margin_but_changes_win_transition():
 def test_first_branch_uses_shared_prefix_and_distinct_actions():
     assert first_branch([1, 5, 6, 2], [1, 5, 7, 2]) == (2, 6, 7)
     assert first_branch([1, 5, 2], [1, 5, 2]) is None
+
+
+def test_teacher_labels_require_complete_views_and_cancel_drawing_offsets():
+    from scripts.denovo.value_teacher_labels import contrast
+
+    b = pl.DataFrame({"bag_id": ["bag", "bag"], "truth_key": ["truth", "truth"], "rival_key": ["rival", "missing"]})
+    physical = pl.DataFrame({
+        "bag_id": ["bag"] * 3,
+        "metric_key": ["truth", "rival", "missing"],
+        "graph_sid": [100, 200, 300],
+        "own": [5] * 3, "donor": [6] * 3,
+    })
+    f = pl.DataFrame({
+        "graph_sid": [100, 100, 200, 200, 300],
+        "spectrum_row": [5, 6, 5, 6, 5],
+        "ll": [-11., -14., -23., -22., -33.],
+    })
+    labels = contrast(b, physical, f)
+    assert labels["delta_f"].to_list() == [4., None]
+    assert labels["target"].to_list() == [1., None]
+
+
+def test_actual_a_prefix_occupancy_counts_the_next_actions_only():
+    from scripts.denovo.value_rollouts import occupancy
+
+    paths = np.array([[1, 7, 8, 2], [1, 7, 9, 2], [1, 6, 8, 2]], dtype=np.uint8)
+    assert occupancy(paths, bytes([1, 7]), 8, 9) == (2, 1, 1)

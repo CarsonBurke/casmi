@@ -12828,3 +12828,49 @@ GPU. No fit was queued.
 [Preflight](data/tmp/denovo_value_20261120/preflight.json) ·
 [Formula overlap](data/tmp/denovo_value_20261120/overlap.json) ·
 [Branches](data/tmp/denovo_value_20261120/branches.parquet).
+
+### D12 · Native CUDA read on D10's identical acquisitions (2026-11-20)
+
+After the 18-path D7 diagnosis was reported, job 21954 repeated A's native CUDA
+BF16 score on exactly D10's 132 matched queries, 660 drawings and 259 scan pairs.
+It reused the archived physical F rows. A own-minus-donor preference is −.0265
+(CPU −.0379). F surplus is .356 [.258,.455] overall, and .403 [.303,.498]
+on the 119 F-readable queries. Masked and unmasked candidate win fractions
+coincide. CPU-to-CUDA A path log probability absolute p99 is .699 nat for own
+and .945 for donor, with maxima .938 and 1.117. This is teacher-to-teacher
+device variation on these token paths. The historical archive still lacks the
+raw sampled tokens needed to assign its drawing-level mass discrepancy.
+
+Writer wall was 8.64 s on a 14 s reservation (55 s lease limit), 4.57 CPU-s,
+1.834 GiB process RSS, 1.127 GiB scoped anonymous and .694 GiB device.
+The process RSS and anonymous forecast overruns were .384 and .077 GiB.
+The scope had 2.61 GiB file pages at the anonymous peak, including mmap-bound
+writer inputs and checkpoint pages. Individual process allocations were not
+sampled. The small experiment used 57,738 active vs 71,280 scheduled positions.
+Batch padding inflated token work 23.5%. The approved adapter will extract just
+one state per distinct needed prefix.
+[Predictions](data/tmp/denovo_crossed_cuda_20261120/PREDICTIONS.md) ·
+[GPU result and resources](data/tmp/denovo_crossed_cuda_20261120/result.json).
+
+### D13 · Guarded native teacher and A prefix occupancy binding (2026-11-20)
+
+D11's 125 formula-disjoint FIT bags provide 76 with two strict matched donor
+scans, for 152 scan pairs and 1,520 unique F graph/acquisition views. Donors
+have the same formula, distinct keys from all fixed terminals, and wpack2
+training-role scans. Matches use the native library/domain/adduct/mode/resolution,
+finite CE within five and direct peak-copy exclusion. Both guarded key embargos
+(10,435 union keys) and the 135,714-row acquisition embargo are bound to this
+request. The second embargo eliminated seven possible but unselected matches,
+leaving the selected manifests byte-identical. The guarded CPU binding used
+2.38 CPU-s, .420 GiB RSS and .115 GiB anonymous. The physical targets are owned
+by physics, with F step 4737 and unrounded per-view likelihood requested.
+Adapter labels require all views for both drawings in both conditions.
+
+Draft state-collection job 21959 was cancelled before start when the two-source
+embargo check was added. Guarded job 21964 is the priority-3 replacement and
+depends on D12. It measures actual A prefix occupancy on the own matched scans
+and retains the full token and score tapes. The signed terminal F response is
+required for fitting the continuation head.
+[Requests](data/tmp/denovo_value_20261120/teacher_requests.parquet) ·
+[Binding receipt](data/tmp/denovo_value_20261120/teacher_plan.json) ·
+[Rollout reservation](data/tmp/denovo_value_20261120/rollout_lease.json).

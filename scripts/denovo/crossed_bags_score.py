@@ -82,16 +82,18 @@ def forward(data, runs, drawings, pairs):
     )
 
 
-def writer(data, checkpoint, drawings, pairs):
+def writer(data, checkpoint, drawings, pairs, device_name='cpu', report=None):
     import torch
     from casmi.aligned.pack import WriterPack
     from casmi.aligned.wdata import evidence_rows
     from casmi.aligned.writer import Writer, config_of
 
+    from casmi.device import amp_dtype
     from casmi.inverse.annotate import formula_counts
 
     if digest(checkpoint) != A_HASH:
         raise ValueError("Wrong A checkpoint")
+    device = torch.device(device_name)
     pack = WriterPack(data / "aligned/wpack2")
     state = torch.load(checkpoint, map_location="cpu", mmap=True, weights_only=False)
     if state["holdout"] != HOLDOUT_HASH or state["step"] != 15000 or tuple(state["vocab"]) != pack.vocab.tokens:
@@ -101,18 +103,21 @@ def writer(data, checkpoint, drawings, pairs):
     model = Writer(config_of(state["config"]), pack.vocab).eval()
     model.load_state_dict(state["model"])
     del state
+    model = model.to(device)
     q = pairs.group_by("qid").agg(pl.col("formula").first(), pl.col("pack_own"), pl.col("pack_donor")).sort("qid")
     if max(q["pack_own"].list.len()) > model.config.spectra:
         raise ValueError("Paired bag exceeds writer scan capacity")
     qgroups = drawings.partition_by("qid", as_dict=True)
     rows = []
-    with torch.inference_mode(), torch.autocast("cpu", dtype=torch.bfloat16):
+    dtype = amp_dtype(device) if device.type == "cuda" else torch.bfloat16
+    scheduled = 0
+    with torch.inference_mode(), torch.autocast(device.type, dtype=dtype):
         for offset in range(0, len(q), 16):
             part = q.slice(offset, 16)
             n = len(part)
             evidence = part["pack_own"].to_list() + part["pack_donor"].to_list()
-            counts = torch.from_numpy(formula_counts(part["formula"].to_list())).repeat(2, 1)
-            obs = {k: torch.from_numpy(v) for k, v in evidence_rows(pack, model.config, evidence).items()}
+            counts = torch.as_tensor(formula_counts(part["formula"].to_list()), device=device).repeat(2, 1)
+            obs = {k: torch.as_tensor(v, device=device) for k, v in evidence_rows(pack, model.config, evidence).items()}
             memory, mask = model.encode(counts, **obs)
             records, ids, sources = [], [], []
             for owner, qid in enumerate(part["qid"]):
@@ -124,8 +129,9 @@ def writer(data, checkpoint, drawings, pairs):
             tokens = np.full((len(ids), cols), pack.vocab.pad, dtype=np.uint8)
             for i, token in enumerate(ids):
                 tokens[i, :len(token)] = token
-            paths = torch.from_numpy(tokens).long().repeat(2, 1)
-            owner = torch.tensor([*sources, *(i + n for i in sources)])
+            paths = torch.as_tensor(tokens, device=device, dtype=torch.long).repeat(2, 1)
+            owner = torch.tensor([*sources, *(i + n for i in sources)], device=device)
+            scheduled += (cols - 1) * len(paths)
             inputs, targets = paths[:, :-1], paths[:, 1:]
             remaining = model.heavy(counts)[owner, None] - model.token_atoms[inputs].cumsum(1)
             logits = model.decode(inputs, remaining, memory[owner], mask[owner]).float()
@@ -135,9 +141,14 @@ def writer(data, checkpoint, drawings, pairs):
             totals = []
             for vector in terms:
                 logp = vector.log_softmax(-1).gather(-1, targets[..., None]).squeeze(-1)
-                totals.append(logp.masked_fill(~valid, 0).sum(1).reshape(2, -1).numpy())
+                totals.append(logp.masked_fill(~valid, 0).sum(1).reshape(2, -1))
+            totals = torch.stack(totals).cpu().numpy()
             rows.extend((*r, float(own), float(don), float(mown), float(mdon)) for r, own, don, mown, mdon in
                         zip(records, *totals[0], *totals[1], strict=True))
+    if report is not None:
+        report["scheduled_positions"] = scheduled
+        if device.type == "cuda":
+            report["device_peak_gib"] = torch.cuda.max_memory_allocated(device) / 2**30
     return pl.DataFrame(rows, orient="row", schema={"qid": pl.UInt32, "ik14": pl.String,
                         "a_own": pl.Float64, "a_donor": pl.Float64, "masked_own": pl.Float64, "masked_donor": pl.Float64})
 

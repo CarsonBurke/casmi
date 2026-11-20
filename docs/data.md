@@ -530,3 +530,23 @@ and reports support. `prepared_only.json` is the preliminary c5-only witness and
 `overlap.json` the exact D10 identity/formula/scan check. Builder is
 `scripts/denovo/value_branches.py`. It reuses guarded candidate token offsets and
 adds no molecular descriptors. Consumers are D11 and the prefix-value prototype.
+
+### Native CUDA crossed read and training teacher requests
+
+`data/tmp/denovo_crossed_cuda_20261120/` holds the D12 CUDA read of D10's
+identical draws and native scans. `teacher.parquet` (660 rows) stores A's masked
+and unmasked own/donor scores. `scores.parquet` adds archived F and
+`queries.parquet` stores per-query contrasts. `result.json` binds inputs and
+scope. Builder `scripts/denovo/crossed_bags_cuda.py`, job 21954. Consumers are
+the q parity and continuation-generation decisions.
+
+D13 adds `teacher_{pairs,draws,requests}.parquet` to
+`data/tmp/denovo_value_20261120/` for 76 signed native training bags, 152 exact
+matched scans and 1,520 unique (graph SID, corpus spectrum row) F observations.
+`teacher_plan.json` binds both training embargoes and the branch/source SHA.
+Builder `scripts/denovo/value_teacher_plan.py` reuses official physical stores.
+`scripts/denovo/value_teacher_labels.py` binds the returned F scores and
+derives crossed terminal targets. `scripts/denovo/value_rollouts.py` writes
+A's `rollout_tokens.npy`, `rollout_logp.npy` and the binding and occupancy
+tables once job 21964 succeeds. Consumers are the physics teacher export and
+the prefix-state adapter.
