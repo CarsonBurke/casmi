@@ -99,3 +99,29 @@ def test_extend_appends_in_order_and_matches_compute_chunk(tmp_path):
                     np.testing.assert_array_equal(a[c][a[group][i]:a[group][i + 1]], b[c][b[group][j]:b[group][j + 1]])
     with pytest.raises(AssertionError, match="cached already"):
         ordered.extend(["CCO"], _graph_task, [(0, ["CCO"])], chunk=1, workers=1)
+
+
+def test_inverse_cache_reuses_drawn_records_in_legacy_order(tmp_path):
+    from casmi.cache import CSRCache
+    from casmi.molgraph import GraphCache, encode
+    from casmi.structure.graph import GROUPS, _graph_chunk
+
+    drawn = CSRCache(tmp_path / "drawn", _graph_chunk, GROUPS)
+    current = GraphCache(tmp_path / "current", drawn)
+    first = "c1ccccc1O"
+    assert current.rows(pl.Series([first]), workers=1).tolist() == [0]
+    assert len(drawn) == 0
+
+    # Exercise signed charges, clipped H, unusable graphs, large atom counts,
+    # and an append to both stores after the canonical database build.
+    requested = [first, "[NH4+]", "C[Xe]C", "C" * 128, "[P+3]", "CCO", "[NH4+]"]
+    drawn.rows(pl.Series(requested[1:5]), workers=1)
+    (drawn.root / "database.json").write_text("{}")
+    current.compute_chunk = None
+    rows = current.rows(pl.Series(requested), workers=1, chunk=2)
+    assert len(drawn) == 5
+    names = [first, *sorted(set(requested) - {first})]
+    assert rows.tolist() == [names.index(smiles) for smiles in requested]
+    data, _, off = current.arrays()
+    for smiles, row in zip(requested, rows, strict=True):
+        np.testing.assert_array_equal(data[off[row] : off[row + 1]], encode(smiles), err_msg=smiles)
