@@ -11,7 +11,7 @@ from casmi.e2s.fragment_channel import (
 )
 from casmi.forward.data import ITEMS, N_CARRIER, N_LOSS
 from casmi.receipt import file_digest
-from scripts.physics.fragment_bank import bind_views, reusable_views
+from scripts.physics.fragment_bank import bind_views, extend_peak_basis, reusable_views
 
 
 def bank():
@@ -55,6 +55,15 @@ def test_fragment_channel_shares_a_physical_view_and_exposes_missingness():
     torch.testing.assert_close(got[3, -2:], torch.tensor([1., 2 / 3]))
     got[:, :-2].square().sum().backward()
     assert channel.node[-1].weight.grad.abs().sum() > 0
+
+
+def test_extend_peak_basis_matches_repeated_coordinates_and_rejects_loss():
+    shared, added = extend_peak_basis(np.array([10., 20., 20., 30.]),
+                                      np.array([5., 10., 20., 20., 20., 30., 40.]))
+    np.testing.assert_array_equal(shared, [1, 2, 3, 5])
+    np.testing.assert_array_equal(added, [0, 4, 6])
+    with pytest.raises(ValueError, match="lost a cached physical peak"):
+        extend_peak_basis(np.array([10., 20., 20.]), np.array([10., 20., 30.]))
 
 
 def test_reusable_views_match_exact_drawings_and_scans_in_requested_order(tmp_path, monkeypatch):

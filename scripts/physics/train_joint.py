@@ -66,7 +66,7 @@ def pair_cells(channel):
 
 def fragment_mode(config):
     mode = config.get("fragment_mode", "alignment_compare")
-    if mode not in ("alignment_compare", "axial_compare", "peak_cap_compare", "molecule_compare"):
+    if mode not in ("alignment_compare", "axial_compare", "peak_cap_compare", "molecule_compare", "full_peak_compare"):
         raise ValueError("Unknown paired comparison for the fragment channel")
     return mode
 
@@ -243,12 +243,36 @@ def stage_plans(groups, costs, budgets, epochs, rng, **axis_budget):
 
 
 def axis_budget(config, channel):
-    if fragment_mode(config) != "axial_compare":
+    if fragment_mode(config) not in ("axial_compare", "full_peak_compare"):
         return {}
     budget = config.get("cell_budget", 65_536)
     if budget < 1:
         raise ValueError("The candidate-peak cell budget must be positive")
     return {"cells": pair_cells(channel), "cell_budget": budget}
+
+
+def full_bank(stage):
+    baseline = Path(stage["bank"])
+    root = Path(stage.get("full_bank", stage["bank"]))
+    receipt = json.loads((root / "build.json").read_text())
+    source = receipt["spectra_source"]
+    if receipt["roster"] != file_digest(Path(stage["roster"])) or receipt["profile_per_cell"]:
+        raise ValueError("Full-peak arm requires the same complete physical roster")
+    if source["kind"] == "synth2" and root != baseline:
+        raise ValueError("Both peak arms require the same frozen synthetic bank")
+    if source["kind"] == "corpus" and not (
+        "peak_cap_before_precursor_exclusion" in source and source["peak_cap_before_precursor_exclusion"] is None
+        and "relative_intensity_floor" in source and source["relative_intensity_floor"] is None
+    ):
+        raise ValueError("The expanded corpus bank must declare every stored peak and no intensity floor")
+    if source["kind"] == "corpus":
+        old = json.loads((baseline / "build.json").read_text())
+        generations = ("fragment_generation", "overflow_generation", "overflow_rows")
+        if source["stamps"] != old["spectra_source"]["stamps"] or any(receipt[k] != old[k] for k in generations):
+            raise ValueError("The two peak arms must share physical spectra and fragment generations")
+        if file_digest(baseline / "build.json") not in receipt.get("view_sources", [receipt.get("view_source")]):
+            raise ValueError("The full-peak bank must reuse evidence from its paired capped bank")
+    return root
 
 
 def price(config):
@@ -258,7 +282,9 @@ def price(config):
         raise ValueError("All batch budgets must be positive")
     validate_training(config["train"])
     validate_control_split(config)
-    axial = fragment_mode(config) == "axial_compare"
+    mode = fragment_mode(config)
+    axial = mode == "axial_compare"
+    full = mode == "full_peak_compare"
     stages = [*config["train"], config["eval"]]
     rng = np.random.default_rng(0)
     result = []
@@ -268,6 +294,11 @@ def price(config):
         groups = lists_of(frame)
         costs = pair_cost(channel)
         axis = axis_budget(config, channel)
+        if full:
+            other = FragmentChannel.of(full_bank(stage), frame, d=FRAGMENT_WIDTH)
+            other_cost, other_cells = pair_cost(other), pair_cells(other)
+        else:
+            other_cost, other_cells = costs, axis.get("cells")
         training = k < len(stages) - 1
         epochs = stage["epochs"] if training else 1
         edge_visits = batches = max_edges = max_pairs = max_listwise_slots = 0
@@ -278,21 +309,22 @@ def price(config):
                 e = int(costs[rows].sum())
                 batches += 1
                 edge_visits += e
-                max_edges = max(max_edges, e)
+                max_edges = max(max_edges, e, int(other_cost[rows].sum()))
                 max_pairs = max(max_pairs, len(rows))
                 max_listwise_slots = max(max_listwise_slots, len(part) * max(map(len, part)) ** 2)
-                if axial:
+                if axial or full:
                     n = int(axis["cells"][rows].sum())
-                    cell_visits += n
-                    max_cells = max(max_cells, n)
+                    other_n = int(other_cells[rows].sum())
+                    cell_visits += n + other_n
+                    max_cells = max(max_cells, n, other_n)
         result.append({
             "stage": k, "epochs_per_arm": epochs, "batches_per_arm": batches,
             "pairs": len(frame), "lists": len(groups), "max_batch_pairs": max_pairs,
             "max_batch_edge_upper_bound": max_edges, "max_padded_listwise_attention_slots": max_listwise_slots,
-            "both_arm_edge_visits_upper_bound": 2 * edge_visits,
+            "both_arm_edge_visits_upper_bound": edge_visits + epochs * int(other_cost.sum()),
             "largest_float32_fragment_gather_upper_bytes": max_edges * channel.d * 4,
             "max_batch_candidate_peak_cells": max_cells,
-            "both_arm_candidate_peak_visits": 2 * cell_visits,
+            "both_arm_candidate_peak_visits": cell_visits,
             "largest_float32_candidate_peak_matrix_bytes": max_cells * channel.d * 4,
             "token_only_batches": batches if config.get("token_baseline") else 0,
         })
@@ -319,15 +351,18 @@ def run(config, out, device_name="cuda"):
     first = stages[0]
     mode = fragment_mode(config)
     axial, peak_cap = mode == "axial_compare", mode == "peak_cap_compare"
+    full = mode == "full_peak_compare"
     molecule = mode == "molecule_compare"
     frames = [frame_of(stage, training_limit(config, k, stage)) for k, stage in enumerate(stages)]
     graph_features = molecule_side(stages, frames, out) if molecule else None
-    channel_type = PeakAxisChannel if axial else FragmentChannel
+    channel_type = PeakAxisChannel if axial or full else FragmentChannel
     channel = channel_type.of(Path(first["bank"]), frames[0],
                               d=FRAGMENT_WIDTH, max_peaks=128 if peak_cap else None)
     options = {"across_candidates": True} if axial else {"shuffle_alignment": True}
     if peak_cap:
         options = {"max_peaks": 64}
+    if full:
+        options = {}
     control_channel = channel_type(channel.bank, d=FRAGMENT_WIDTH, **options)
     control_channel.pair_row = channel.pair_row
     control_channel.load_state_dict(channel.state_dict())
@@ -335,6 +370,8 @@ def run(config, out, device_name="cuda"):
         "independent_fragment", "independent_fragment_sham")
     if peak_cap:
         names = ("independent_fragment_peak128", "independent_fragment_peak64")
+    if full:
+        names = ("independent_fragment_pooled128", "independent_fragment_pooled_full")
     channels = dict(zip(names, (channel, control_channel), strict=True))
     if molecule:
         channels = {"independent_fragment_molecule": MoleculeFragmentChannel(channel.width)}
@@ -357,6 +394,10 @@ def run(config, out, device_name="cuda"):
             channel.bind_source(str(k), Path(stage["bank"]), frame)
             channel.use_source(str(k))
             control_channel.use_bank(channel.bank, channel.pair_row)
+        expanded_bank = full_bank(stage) if full else None
+        if full and expanded_bank != Path(stage["bank"]):
+            control_channel.bind_source(str(k), expanded_bank, frame)
+            control_channel.use_source(str(k))
         if molecule:
             channels["independent_fragment_molecule"].use_features(graph_features[k])
         cap_read = {}
@@ -410,9 +451,12 @@ def run(config, out, device_name="cuda"):
                     arms / f"{arm}.parquet")
             if cuda:
                 torch.cuda.synchronize()
+            expanded = full and arm == "independent_fragment_pooled_full"
+            bank_path = expanded_bank if expanded else Path(stage["bank"])
+            arm_costs = pair_cost(control_channel) if expanded else costs
             usage_stages.append({"stage": k, "arm": arm, "pairs": len(frame), "lists": len(groups),
-                                 "edges_upper_bound": int(costs.sum()), "seconds": time.monotonic() - start,
-                                 "bank": file_digest(Path(stage["bank"]) / "build.json"),
+                                 "edges_upper_bound": int(arm_costs.sum()), "seconds": time.monotonic() - start,
+                                 "bank": file_digest(bank_path / "build.json"),
                                  "roster": file_digest(Path(stage["roster"])), **cap_read})
         del table
     for arm, (model, _) in models.items():

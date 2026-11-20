@@ -45,9 +45,21 @@ def verified_fit(fit, roster_path):
     stages = [*cfg["train"], cfg["eval"]]
     bindings = [{"bank": file_digest(Path(stage["bank"]) / "build.json"),
                  "roster": file_digest(Path(stage["roster"]))} for stage in stages]
-    if any(any(row[key] != identity for key, identity in bindings[row["stage"]].items())
-           for row in used["stages"]):
-        raise ValueError("A fit stage's bank or roster changed after scoring")
+    if cfg.get("fragment_mode") == "full_peak_compare":
+        wanted = {(k, f"independent_fragment_pooled{suffix}") for k in range(len(stages))
+                  for suffix in ("128", "_full")}
+        if cfg.get("token_baseline"):
+            wanted.update((k, "independent_token_only") for k in range(len(stages)))
+        actual = [(row["stage"], row["arm"]) for row in used["stages"]]
+        if set(actual) != wanted or len(actual) != len(wanted):
+            raise ValueError("Missing or duplicate full-peak arm stage receipts")
+    for row in used["stages"]:
+        stage = stages[row["stage"]]
+        expected = bindings[row["stage"]]
+        if cfg.get("fragment_mode") == "full_peak_compare" and row["arm"] == "independent_fragment_pooled_full":
+            expected = {**expected, "bank": file_digest(Path(stage.get("full_bank", stage["bank"])) / "build.json")}
+        if any(row[key] != identity for key, identity in expected.items()):
+            raise ValueError("A fit stage's bank or roster changed after scoring")
     return cfg, bank_path
 
 
@@ -97,8 +109,11 @@ def read(fit, roster_path, controls, out, arms=ARMS, reference_fit=None):
             f"{challenger}_wins_ties_losses": [int((x > 0).sum()), int((x == 0).sum()), int((x < 0).sum())],
         }
     paired.sort("bag_id").write_parquet(out / "control_rr.parquet")
+    bank_paths = [bank_path]
+    if "full_bank" in cfg["eval"]:
+        bank_paths.append(Path(cfg["eval"]["full_bank"]) / "build.json")
     return {"comparison": dict(zip(labels, arms, strict=True)), "summary": summary, "inputs": {str(p): file_digest(p) for p in (
-        roster_path, controls, seal_path, bank_path, fit / "usage.json", reference_fit / "usage.json", *paths,
+        roster_path, controls, seal_path, *bank_paths, fit / "usage.json", reference_fit / "usage.json", *paths,
     )}}
 
 

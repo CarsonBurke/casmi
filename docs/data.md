@@ -968,3 +968,16 @@ order and finite scores. This is the input to
 The coverage folder also retains `replay_contrast.json`, a copy of
 the native-weighted paired coverage/zero comparisons from c2-rank's
 full-roster replay of job 22042.
+
+`data/tmp/physics_20261119/full_peak_{first,fit256}/` holds the
+paired pooled 128/all-stored fragment-peak fits on the same 61
+readable protected controls. The directories occupy ~210 MiB
+and ~268 MiB. `fragment_bank.py --all-stored-peaks --reuse-views`
+reuses existing exact drawing/scan edges and recomputes only newly
+admitted peak matches. The 122-list measured and control bank
+expansions are in `full_peak_first/`; the second 254-list fit
+reuses that control bank. Each directory stores the matched config,
+price, model states, scores, edge receipts, paired control ranks,
+and origin/Tanimoto cells. Consumers are `train_joint.py` mode
+`full_peak_compare`, `read_control.py`, and
+`control_bands.py --full-peak`.

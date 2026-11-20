@@ -60,7 +60,21 @@ def reusable_views(root, requests, stamps, generations):
     return FragmentBank.open(root), matches
 
 
-def measure(roster_path, out, synth2=None, profile_per_cell=0, reuse_views=None):
+def extend_peak_basis(before, after):
+    """Locate cached masses in the expanded sorted basis, retaining multiplicity."""
+    shared = np.searchsorted(after, before)
+    last = -1
+    for k, index in enumerate(shared):
+        index = max(index, last + 1)
+        if index >= len(after) or before[k] != after[index]:
+            raise ValueError("An expanded view lost a cached physical peak")
+        shared[k] = last = index
+    added = np.ones(len(after), dtype=bool)
+    added[shared] = False
+    return shared.astype(np.uint16), np.flatnonzero(added).astype(np.uint16)
+
+
+def measure(roster_path, out, synth2=None, profile_per_cell=0, reuse_views=None, all_stored_peaks=False):
     from casmi.cache import random_access, read_ahead
     from casmi.e2s.explain import scan_peaks
     from casmi.e2s.fragment_channel import STREAMS, FragmentGraph
@@ -100,9 +114,11 @@ def measure(roster_path, out, synth2=None, profile_per_cell=0, reuse_views=None)
         spectra = SpectrumSubset(path, scans, expected_vocabulary_sha256=vocabulary)
         known = np.flatnonzero(spectra.adduct_id >= 0)
         known = known[np.abs(spectra.adducts.charge[spectra.adduct_id[known]]) == 1]
-        packed = PackedSpectra.build(spectra, known, max_peaks=128)
+        cap = int(np.diff(spectra.peak_off).max()) if all_stored_peaks else 128
+        packed = PackedSpectra.build(spectra, known, max_peaks=cap)
         source = {"kind": "corpus", "stamps": spectra.source_stamps,
-                  "peak_cap_before_precursor_exclusion": 128, "relative_intensity_floor": None}
+                  "peak_cap_before_precursor_exclusion": None if all_stored_peaks else 128,
+                  "relative_intensity_floor": None}
     else:
         source = {"kind": "synth2", "build": file_digest(synth2 / "build.json")}
         if receipt.get("spectra_namespace") != source:
@@ -117,13 +133,22 @@ def measure(roster_path, out, synth2=None, profile_per_cell=0, reuse_views=None)
     if not np.isin(state, [0, 1]).all():
         raise ValueError("The roster has a stale registered fragment status")
     capped = (state == 1) & ~np.isin(atom_row, list(store.extra))
-    old, reused = None, np.full(len(requests), -1, np.int64)
-    if reuse_views is not None:
+    roots = [reuse_views] if isinstance(reuse_views, Path) else (reuse_views or [])
+    old_banks = []
+    origins = np.full(len(requests), -1, np.int32)
+    reused = np.full(len(requests), -1, np.int64)
+    if roots:
         if synth2 is not None:
             raise ValueError("Cached view reuse requires physical corpus spectra")
-        old, reused = reusable_views(reuse_views, requests, source["stamps"],
-                                     (cache.generation(), store.overflow.generation(), len(store.extra)))
+        for i, root in enumerate(roots):
+            old, match = reusable_views(root, requests, source["stamps"],
+                                        (cache.generation(), store.overflow.generation(), len(store.extra)))
+            new = (origins < 0) & (match >= 0)
+            origins[new], reused[new] = i, match[new]
+            old_banks.append(old)
     edge_off = np.zeros(len(requests) + 1, np.int64)
+    expanded = {}
+    added_views = 0
     bounds = np.r_[0, np.flatnonzero(atom_row[1:] != atom_row[:-1]) + 1, len(atom_row)]
     with ExitStack() as stack:
         streams = {name: stack.enter_context(open(out / f"{name}.bin", "wb")) for name in STREAMS}
@@ -137,27 +162,43 @@ def measure(roster_path, out, synth2=None, profile_per_cell=0, reuse_views=None)
             if not real[view_scan[a:b]].any():
                 continue
             graph = None
-            hits, cached = [], []
+            hits, cached = [], {}
             for v in range(a, b):
                 scan = view_scan[v]
                 if not real[scan]:
                     continue
+                added = None
                 if reused[v] >= 0:
+                    origin = origins[v]
+                    old = old_banks[origin]
                     old_scan = old.view_scan[reused[v]]
                     lo, hi = old.scan_off[old_scan:old_scan + 2]
-                    if not np.array_equal(mz[scan], old.peak_mz[lo:hi]):
+                    before = old.peak_mz[lo:hi]
+                    if all_stored_peaks:
+                        key = (origin, old_scan, scan)
+                        if key not in expanded:
+                            expanded[key] = extend_peak_basis(before, mz[scan])
+                        shared, added = expanded[key]
+                    elif not np.array_equal(mz[scan], before):
                         raise ValueError("Reused view has different physical peak coordinates")
                     lo, hi = old.edge_off[reused[v]:reused[v] + 2]
-                    cached.append((v, old.edge_peak[lo:hi], old.edge_fragment[lo:hi], old.ion[lo:hi]))
-                else:
-                    if graph is None:
-                        graph = FragmentGraph(store, atom_row[a])
-                    peak, frag, attrs = graph.match(mz[scan], packed.precursor_mz[scan], packed.charge[scan],
-                                                    packed.carrier_mass[scan], packed.carrier_h[scan])
-                    hits.append((v, peak, frag, attrs))
+                    peak = old.edge_peak[lo:hi]
+                    cached.setdefault(origin, []).append((v, shared[peak] if all_stored_peaks else peak,
+                                                        old.edge_fragment[lo:hi], old.ion[lo:hi]))
+                    if added is None or not len(added):
+                        continue
+                    added_views += 1
+                if graph is None:
+                    graph = FragmentGraph(store, atom_row[a])
+                match_mz = mz[scan] if added is None else mz[scan][added]
+                peak, frag, attrs = graph.match(match_mz, packed.precursor_mz[scan], packed.charge[scan],
+                                                packed.carrier_mass[scan], packed.carrier_h[scan])
+                hits.append((v, peak if added is None else added[peak], frag, attrs))
             edge_ids = {}
-            for group, features in ((hits, None if graph is None else graph.features),
-                                    (cached, None if old is None else old.fragment.__getitem__)):
+            groups = [(part, old_banks[i].fragment.__getitem__) for i, part in cached.items()]
+            if hits:
+                groups.insert(0, (hits, graph.features))
+            for group, features in groups:
                 if not group:
                     continue
                 fragments = np.unique(np.concatenate([frag for _, _, frag, _ in group]))
@@ -167,13 +208,14 @@ def measure(roster_path, out, synth2=None, profile_per_cell=0, reuse_views=None)
                 features(fragments).astype(np.float16, copy=False).tofile(streams["fragment"])
                 for v, peak, frag, attrs in group:
                     ids = (np.searchsorted(fragments, frag) + f_base).astype(np.int32)
-                    edge_ids[v] = (peak, ids, attrs)
+                    edge_ids.setdefault(v, []).append((peak, ids, attrs))
                 f_base = f_end
-            for v, (peak, ids, attrs) in sorted(edge_ids.items()):
-                peak.tofile(streams["edge_peak"])
-                ids.tofile(streams["edge_fragment"])
-                attrs.astype(np.float16, copy=False).tofile(streams["ion"])
-                edge_off[v + 1] = len(peak)
+            for v, parts in sorted(edge_ids.items()):
+                for peak, ids, attrs in parts:
+                    peak.tofile(streams["edge_peak"])
+                    ids.tofile(streams["edge_fragment"])
+                    attrs.astype(np.float16, copy=False).tofile(streams["ion"])
+                    edge_off[v + 1] += len(peak)
     arrays = {
         "pair_off": pair_off, "pair_view": pair_view, "view_scan": view_scan,
         "view_quality": (1 - capped / 3).astype(np.float16),
@@ -186,6 +228,7 @@ def measure(roster_path, out, synth2=None, profile_per_cell=0, reuse_views=None)
         np.save(out / f"{name}.npy", arr)
     roster.select("qid", "drawing_id").write_parquet(out / "pairs.parquet")
     requests.write_parquet(out / "views.parquet")
+    source_receipts = [file_digest(root / "build.json") for root in roots]
     return {"roster": file_digest(roster_path), "keys": file_digest(out / "pairs.parquet"), "pairs": len(roster),
             "peak_basis": {name: file_digest(out / name) for name in ("views.parquet", "peak_mz.npy")},
             "supported_views": int(real[view_scan].sum()), "fragment_generation": cache.generation(),
@@ -194,7 +237,10 @@ def measure(roster_path, out, synth2=None, profile_per_cell=0, reuse_views=None)
             "vocabulary_sha256": vocabulary, "spectra_source": source,
             "queries": roster["qid"].n_unique(), "profile_per_cell": profile_per_cell,
             "reused_views": int(((reused >= 0) & real[view_scan]).sum()),
-            "view_source": file_digest(reuse_views / "build.json") if reuse_views is not None else None,
+            "reused_views_with_added_peaks": added_views,
+            "view_source": source_receipts[0] if len(source_receipts) == 1 else None,
+            "view_sources": source_receipts,
+            "views_per_source": [int(((origins == i) & real[view_scan]).sum()) for i in range(len(roots))],
             "edge_counts_per_view": np.quantile(np.diff(arrays["edge_off"]), [.5, .9, .99, 1]).tolist(),
             "stream_bytes": {name: (out / f"{name}.bin").stat().st_size for name in STREAMS}}
 
@@ -226,19 +272,24 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument("--synth2", type=Path, help="Registered synthetic acquisition store for a synth2-bound roster")
     parser.add_argument("--reuse-bank", type=Path, help="Evidence bank with an identical ordered physical roster")
-    parser.add_argument("--reuse-views", type=Path, help="Reuse overlapping physical views from a corpus bank")
+    parser.add_argument("--reuse-views", type=Path, action="append",
+                        help="Reuse physical views from this corpus bank, preferring earlier banks")
+    parser.add_argument("--all-stored-peaks", action="store_true", help="Remove the measured peak cap")
     parser.add_argument("--profile-per-cell", type=int, default=0, help="Entire measured v1 lists per source/class for a resource profile")
     args = parser.parse_args()
     if args.profile_per_cell < 0 or (args.profile_per_cell and args.synth2):
         parser.error("Profiles use a nonnegative measured-list count")
-    if args.reuse_bank and (args.profile_per_cell or args.synth2 or args.reuse_views):
+    if args.reuse_bank and (args.profile_per_cell or args.synth2 or args.reuse_views or args.all_stored_peaks):
         parser.error("Reuse takes an existing complete measured bank")
+    if args.synth2 and args.all_stored_peaks:
+        parser.error("The frozen synth2 bank already fixes the simulated peaks")
     args.out.mkdir(parents=True, exist_ok=True)
     if any(args.out.iterdir()):
         parser.error("Use an empty output directory")
     with usage.Scope() as scope:
         report = (rebind(args.roster, args.out, args.reuse_bank) if args.reuse_bank
-                  else measure(args.roster, args.out, args.synth2, args.profile_per_cell, args.reuse_views))
+                  else measure(args.roster, args.out, args.synth2, args.profile_per_cell,
+                               args.reuse_views, args.all_stored_peaks))
     report.update(scope=scope.report(), main=usage.process())
     (args.out / "build.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
