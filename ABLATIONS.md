@@ -13191,6 +13191,54 @@ On real harmful same-formula rank crossings, compare the false write minus displ
 
 Of 155,814 served-library reference spectra with up to three peaks, 7,425 match another key by m/z within 1 mDa, same mode and precursor within 1.5 Da. The intensity-consistent subset (cosine ≥.99) has 6,286 rows across 2,774 keys. Reconstructing the exact first analogue under ties and direct candidate maxima, some intensity-consistent flagged reference wins at least one channel for 33 of 2,750 queries (.02011 current native judge RR); all point to an incorrect identity. Removing such direct and analogue evidence on the top-exposed cohort changes the issued native judge by +.000055 (−.000337 for all m/z matches), with stage one, original proposals and unresolved post-deletion structural tie features held fixed. Granting arbitrary new ranks on nine unresolved queries permits −.00374 to +.00111 for the intensity criterion. This bounds the difference from these exposed cases only. Use direct cross-key comparisons for prospective exclusion; globally extending a transitive copy group can connect precursors almost 11 Da apart. [Census, exact matches, sham control](data/tmp/toys_20261119/astra/challenge_sparse_copies/census/RESULT.md) · [Identity witnesses and counterfactual rankings](data/tmp/toys_20261119/astra/challenge_sparse_copies/impact/issued_effect.json)
 
+Final mixed-path validation uses production dispatch and the same 17 extra
+lookup entries for the serialized buckets. Legacy buckets see the original
+table extents and original module bindings. The two execution bindings share
+checkpoint storage. Forecast 25–50 s with FX hits, 0.018 CPU-h (minimum .006),
+5.69 GPU-s packing floor and about 7.2 GPU-s at observed batch counts. Forecast
+2.9 GiB scoped anon (minimum .2) and 1.45 GiB device (minimum 1.0). Allow a
+165 s lease to cover two possible cold legacy lowers plus the loader's measured
+variance. The final gate covers all requested scores and both references.
+
+Production dispatch passed in 21884. All 145,260 scores were finite. Against
+the paired baseline, 140,104 matched exactly, median error was 0, p99 2.38e-7
+and max 1.91e-6 nats. The comparison with job 21750 had max 1.43e-6 nats.
+The 24- and 40-atom packages ran with shifted tables and all guards enabled.
+The original scorer handled the remaining views with two FX hits. The read
+used 47.37 scoped CPU-s, 2.73 GiB scoped anon and 1.30 GiB device memory.
+The queue wrapper took 47 s.
+
+| 145,260-pair replay | Scorer wall (s) | First calls (s) | Capture (s) | Loader wait (s) | Static GPU floor (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Legacy loader and warm compile, 21783 | 97.14 | 28.39 | .32 | 58.63 | 5.68 |
+| Dynamic loader and warm compile, 21834 | 38.86 | 19.16 | .22 | 8.60 | 6.03 |
+| Dynamic loader with two packages, 21884 | 40.48 | 10.44 | .23 | 9.34 | 6.03 |
+
+The final path took 6.7 times its static GPU floor. The packages removed
+Dynamo tracing and protected the two validated buckets against new I/O table
+extents. Package loading increased graph setup from .76 to 8.96 s in the
+two treatment jobs. The mixed path did not improve wall over the loader-only
+warm run on these observations. Filesystem conditions varied. Both paths avoid
+much of the original replay's wait. The standalone `casmi.one.fread` source is
+absent from the base branch. These results and the new default apply to
+`challenge_f0_score.gpu` and wrappers that delegate to it.
+
+[Input recovery](data/tmp/f0fast_20261119/prepare-usage.json) ·
+[Original CPU loader](data/tmp/f0fast_20261119/loader-4.json) ·
+[Dynamic CPU loader](data/tmp/f0fast_20261119/loader-4-dynamic.json) ·
+[Demand paging](data/tmp/f0fast_20261119/loader-4-dynamic-demand.json) ·
+[Eight workers](data/tmp/f0fast_20261119/loader-8-dynamic.json) ·
+[16 KiB advice](data/tmp/f0fast_20261119/loader-4-dynamic-gap16384.json) ·
+[EMA comparison](data/tmp/f0fast_20261119/ema-compare.json) ·
+[Warm baseline](data/tmp/f0fast_20261119/baseline.json) ·
+[Loader-only replay](data/tmp/f0fast_20261119/loader-dynamo.json) ·
+[Rejected export replay](data/tmp/f0fast_20261119/aot.json) ·
+[Export build](data/tmp/f0fast_20261119/build-usage.json) ·
+[Dynamo builds](data/tmp/f0fast_20261119/build-dynamo-usage.json) ·
+[24-atom replay](data/tmp/f0fast_20261119/dynamo24.json) ·
+[All-package replay](data/tmp/f0fast_20261119/dynamo-all.json) ·
+[Production replay](data/tmp/f0fast_20261119/production.json)
+
 ## 2026-11-15: omni R, a check of its candidate-only part (proposed; nothing run)
 
 R (`casmi.omni.readout`) scores a (query, candidate) cell from the candidate's (row, peak) edges. Under the
@@ -14547,6 +14595,594 @@ scorer. Worker, package, and live buffers give a minimum near .9 GiB anon
 and 1.1 GiB device. Expect up to .11 CPU-h, 3.0 GiB anon and 1.4 GiB device.
 The compiled path changes only the scoring backend. Frontier and background
 requests are fixed. Require the .001 median and .006 maximum parity gates.
+
+## Frozen f0 tracked fread integration
+
+The paired control compares the tracked `c2-rank` model at merge 0c17a22 with the immutable
+basin snapshot, using the step-4737 EMA and the same packed holdout records. The small
+fixture has two real graph/view records per bucket and exercises all four wire layouts.
+The production timing sample takes up to 48 evenly spaced chunks per bucket from
+`runs/one/forward/f0/holdout_bucket` and reuses its packed spectra. The timing includes the
+first four lowers and captures, worker startup, and packing. Compare scores in instance
+order and keep the existing median .001, maximum .006 nat tolerance.
+
+Prediction before queueing. The CPU fixture and sample selection together should need about
+0.009 CPU-h (minimum 0.002 CPU-h for input projection, checkpoint transfer and the forward
+calls), with 2.5 GiB scoped anonymous peak (minimum about 0.35 GiB for loaded EMA, projected
+rows and collation). The CUDA fixture should use <.3 GPU-s and <0.01 CPU-h with setup,
+2.5 GiB host peak and <0.4 GiB device peak. The real-path baseline should occupy 30–200
+GPU-s depending on FX cache hits, use about 0.025–0.08 CPU-h, and peak near 4 GiB host anon
+and 3.5 GiB device. The analytic minimum is four warmed full shapes at about 16–36 ms per
+batch, multiplied by the actual bucket counts (roughly 4–8 GPU-s), about 0.006 CPU-h for
+matching, packing and submission, and 0.2 GiB host anon plus model and one bucket's
+working set on device (about 1.2 GiB). Lease limit 250 s for baseline and fixture combined,
+including warm/cold compile and storage variance.
+
+Job 21961 runs the baseline from the detached 0c17a22 tree and both CUDA fixture
+sources. The tracked and snapshot CPU outputs for all eight reads are bit-identical in
+log likelihood, explained intensity and noise gate.
+
+Before queueing native executable construction. The raw backend packages the original
+full wire forward, including acquisition and noise, for each static shape. It holds one
+EMA and example batch at a time. Predict about 60–235 s occupied, 0.08 CPU-h (minimum
+~0.01 CPU-h for four compiler graphs and serialization), 3.5 GiB scoped anon (minimum
+0.35 GiB) and 1.9 GiB device peak (minimum 0.14 GiB). Device work is compiler probes
+and example transfer, below 1 GPU-s. Lease limit 275 s. A separate process loads the four
+packages, captures fresh CUDA graphs, and measures exactly the sampled baseline input.
+Predict 12–28 s occupied (same 4–8 GPU-s arithmetic floor), 0.02 CPU-h against .006,
+2.5 GiB host anon vs 0.2 GiB minimum, and ~3.5 GiB device vs ~1.2 GiB minimum. Lease
+limit 60 s. Publish an executable only after its whole bucket passes paired parity.
+
+The CUDA fixture in 21961 was bit-identical for all three numerical fields and every
+library ID. The snapshot remains unchanged.
+
+Before preparing the lookup parity replay. Recover the same 145,260 paired inputs as
+the listed-blocker experiment from the registered fragments and packed acquisitions.
+Expected 0.002 CPU-h, minimum ~0.001, 0 GPU-s, 0.6 GiB scoped anon vs about 0.15 GiB
+minimum. The native lookup executable build stages the already proven 24- and 40-atom
+program kinds separately from the raw fread builds. Expected 40–125 s occupied, <=0.05
+CPU-h (minimum ~0.007), <1 GPU-s actual device work, 3 GiB anon vs 0.35 GiB minimum,
+and 1.5 GiB device peak vs 0.14 GiB minimum, limit 155 s. The shifted-extent replay
+uses the experiment's 5.69 GPU-s static floor and about 6.9 GPU-s at observed packing.
+Predict 25–55 s occupied, 0.03 CPU-h vs .006 minimum, 2.5 GiB host anon vs 0.2 GiB
+minimum, and 3.5 GiB device vs 1.7 GiB minimum, limit 80 s. Require all 145,260 scores
+finite and the paired likelihood tolerance in every packaged bucket before publication.
+
+Job 21961's tracked baseline had 43,076 views, 196 batches and no unread views.
+Scorer wall was 123.28 s, with 113.87 s summed first calls, 0.286 s captures,
+3.60 s loader launch, 1.95 s observed input wait and 0.57 s model setup. At measured
+steady per-bucket service the 196 batches cost about 3.27 GPU-s. That includes
+observed padding and input transfer, so the optimally packed arithmetic floor is
+at or below it. The read scope recorded a 4.26 GiB anon peak and 1.26 GiB device
+allocation peak. Lookup panel preparation in the shared store took 2.84 CPU-s and
+0.56 GiB scoped anon. Native raw build is job 21970 and native lookup build is 21977.
+
+Before queueing the warm tracked control, predict 12–26 s occupied, 0.013 CPU-h and
+about 3.4 GiB anon peak when the FX cache hits, against 3.27 GPU-s at observed packing,
+0.006 CPU-h and 0.2 GiB anon minimum. Lease limit 42 s, carrying startup and storage
+variance. Use the exact baseline instances and packed spectra, and resume no compilation
+outside the queue.
+
+Before the CPU-only treatment loading profile, predict 0.006 CPU-h (minimum about
+0.003 for graph record and match/pack work on these physical pairs), 0 GPU-s and a
+2.4 GiB scoped anon peak (minimum 0.12 GiB for input and a bounded batch queue).
+Reuse the 43,076 real instances from 21961 and omit CUDA pinning.
+
+The 196-batch CPU collation profile measured 6.25 s wall, 20.29 CPU-s and 1.26 GiB
+anonymous peak, with first input at 2.37 s. Using graph and view capacities and the
+baseline bucket medians, the floor is at least 2.59 GPU-s (48, 51, 48 and 10 batches
+by atom bucket). Edges can raise that bound. Actual packing took 51, 78, 56 and 11
+batches, with about 3.27 GPU-s of measured steady service. Warm control is job 21980.
+
+The lookup validation runs a same-job snapshot replay after its checkout replay.
+This makes the shifted-extent comparison direct in addition to the archive comparison.
+The checkout's two unpackaged buckets may still miss the native FX cache on this first
+process. Predict 55–155 s combined occupied, `0.06 CPU-h` (arithmetic and collation
+minimum ~13.8 GPU-s and .012 CPU-h), and up to 3.2 GiB anon and 3.5 GiB device peaks,
+with the previous per-replay minima. Combined lease limit 180 s.
+
+Raw build 21970 produced all four candidate executables in 96 s scoped wall with
+91.41 CPU-s and 1.43 GiB anon peak. They total 85.2 MiB before validation.
+Lookup build 21977 staged both candidate executables in 101 s scoped wall with
+92.54 CPU-s and 1.61 GiB anon peak. The warm original tracked control (21980)
+took 24.78 s scorer wall, with 13.25 s of first calls, 0.30 s capture, 4.25 s
+loader startup, 2.74 s observed input wait, 1.08 s model setup and 3.20 GPU-s at
+steady service. Its scoped anon peak was 4.05 GiB. Raw paired validation is job
+21988 and lookup checkout-versus-snapshot validation is job 21994.
+
+The lead's current merge target has three changed modules in the executable source
+digest. It adds neutral drawings in `chem.py`, bond-direction cleanup in `denovo/tokens.py`
+and two GNPS aliases in `spectra.py`. These change preparation outside the traced read
+of existing wire tensors. The merge check uses those exact c2-rank 16f30ea files and
+its current `cache.py` in a detached verification tree. It checks temporary hard links
+under the resulting keys against the same raw and lookup references before publishing.
+GPU properties and source digests are recomputed in that queued process. Predict
+an additional 15–95 s occupied, 0.04 CPU-h and up to 3.2 GiB scoped anon for the two
+read paths (same minima as their respective single replays). The combined 21994
+limit is raised from 180 to 295 s to cover the extra replays and variance.
+
+Initial numerical gate. Raw 21988 loaded all four packages and finished in 10.11 s.
+Its 24- and 40-atom maxima were .03179 and .08290 nats. Both are withheld. The
+64- and 96-atom maxima were 9.54e-7 and 7.15e-7 nats and those packages were published.
+A CPU comparison verified every checkpoint tensor equal between the mmap EMA and
+original load. The original read's 662 parameters retain requires_grad in its no-grad
+context. Restore those flags for the ordinary compiled fallback and test a second
+24/40 artifact built around the original read_fn with the original argument signature.
+Predict 25–100 s build plus read, 0.045 CPU-h vs ~0.009 CPU-h required, 3.5 GiB anon vs
+0.35 GiB minimum, roughly 3.27 GPU-s steady read plus <1 GPU-s compiler probes,
+and 1.3 GiB peak device vs one EMA and one active bucket. Lease limit 125 s.
+
+Lookup 21994 was 56.87 s in the first checkout, including two cold first calls
+of 19.65 and 21.39 s. Its 40-atom artifact was outside the paired tolerance
+(max .05285 nats). The other three buckets agreed within 1.44e-6 nats. Keep only
+the 24-atom candidate staged for another paired trial and exercise regular compile
+at 40 atoms. The snapshot replay and merge check in 21994 stopped at this gate.
+
+Before queueing the lookup retry with the 40-atom candidate withheld, predict
+55–125 s combined checkout/snapshot wall, min 13.8 GPU-s at actual packing plus
+.012 CPU-h and ~0.2 GiB host anon per replay. Expect .05 CPU-h and 2.9 GiB anon
+across the retry. Lease limit 155 s. The exact-signature raw experiment is job 22008.
+
+Job 22008 starts with the production mixed read. It uses the published 64/96
+archives and the original compiled 24/40 path with the original parameter flags.
+Predict 10–25 s scorer wall, 0.018 CPU-h vs .006 minimum, 3.3 GiB anon vs .2 GiB
+minimum, and 3.27 GPU-s at observed packing. Allow an additional 30 s on the
+existing lease for this paired read and setup. Lookup retry is job 22009.
+
+If the exact-signature package still misses parity, job 22008 tests Torch's automatic
+Dynamo cache with the same standard fallback callable and two fresh processes. Its
+Dynamo artefacts are isolated in scratch. The FX cache remains the registered one.
+Expected additional 25–80 s occupied, minimum 6.54 GPU-s at observed packing and
+about .012 CPU-h. Expect 0.035 CPU-h and 3.5 GiB scoped anon against about 0.2 GiB
+minimum per replay. Increase the lease to 245 s for this conditional path.
+
+With the verified 64/96 packages and the original compiled 24/40 paths, 22008
+read all 43,076 pairs in 20.36 s (4.82 and 2.80 s first calls in the fallback
+buckets, 5.37 s runtime setup, 1.87 s loader launch and 2.47 s observed input wait).
+Median error was zero in every bucket. Max error was 9.54e-7 nats, with 646
+non-bit-identical scores. Scope anon peak was 3.24 GiB and device peak was 1.26 GiB.
+
+The exact-signature 24/40 candidate in 22008 passed on every view. Max error
+was 1.20e-6 nats across all four buckets and median was zero. The study's
+instrumented override took 19.02 s. It constructed unused ordinary compiler
+wrappers for 24/40 before substituting the candidates. The conditional automatic
+Dynamo cache test was skipped. The production runtime selects the exact callable
+and parameter flags directly for those shapes. Verify that route in a fresh
+process and repeat on the prospective merge source binding using the same packages.
+
+Before queueing that pair and the merge lookup replay, predict 45–100 s scoped
+wall, with roughly 13.4 GPU-s required at observed packing, 0.05 CPU-h vs ~0.018
+required, and 3.5 GiB anon vs ~0.2 GiB live host arrays. The two raw reads should
+each require roughly 3.27 GPU-s at observed packing and the lookup read about
+6.9 GPU-s. Lease limit 130 s for startup and I/O variance. If the lookup retry is
+still unpublished, only the direct raw route runs in this lease.
+
+Lookup retry 22009 produced a 57.45 s checkout read with median zero and max
+1.20e-6 nats error across 145,260 scores. It deployed only the 24-atom candidate
+for the trial. The 40-atom fallback missed its FX cache and observed host input
+wait was 17.24 s. The gate initially exited after saving the paired results
+because it treated the new per-bucket dictionary as an aggregate record.
+The benchmark now validates both levels. The final lease reuses these checked
+checkout outputs, runs the snapshot comparison and then the merge-bound replays.
+Add 25–55 s wall and .03 CPU-h for the extra snapshot read (minimum about 6.9 GPU-s,
+.006 CPU-h and .2 GiB anon). Revised combined limit 190 s.
+
+The fresh production replay 22017 repeated the exact-signature 40-atom result
+(max 1.20e-6 nats). The 24-atom result varied between the experimental and production
+processes and missed parity again (max .03179). Leave that artifact out of the served
+cache. Its original compile path was within 9.54e-7 nats in 22008. Repeat the
+production and prospective-merge reads with only the 40/64/96 artifacts, followed
+by the previously planned snapshot and merge lookup checks. Budget remains 190 s
+with an extra original-compile first call in each raw replay. Minimum and memory
+predictions are the same as for 22017.
+
+Job 22020 exposed a second failure of the three-archive configuration. The new
+40-atom executable itself agreed to 9.54e-7, while the concurrent ordinary
+24-atom first call took 20.74 s and exceeded tolerance (max .03179). The original
+cold and warm controls agree to 9.54e-7, as did the earlier mixed configuration
+with only 64/96 archives. The compile-cache miss and the changed set of loaded
+executables coincided with the drift. The experiment does not identify which
+caused it. Retire the direct 40-atom raw archive as well and use the validated
+64/96-only configuration. Validate lookup first in the final lease because it
+has a separate equivalence gate. Same 190 s limit and paired-read resource
+predictions as 22020.
+
+The two raw configurations had used different cache directories. The
+exact-signature trial exported the registered cache before Python startup.
+The failed deployment imported `ftrain` first. On this Torch build the import
+sets `TORCHINDUCTOR_CACHE_DIR` to its general default, so a later `setdefault`
+left the frozen reader in that different cache. `fread` now selects the
+registered cache before importing `ftrain` and also recognizes a Torch default
+that a caller has already initialized. The final gate exercises that fix
+through the production reader without exporting the cache path in the wrapper.
+
+With the cache-root bug fixed, test all four archived raw shapes in two fresh
+processes and keep the candidate keys isolated. One process uses f0fast sources
+and the other uses the prospective trunk sources. Each runs the exact production
+call signature with its original guards. Predict 20–42 s scorer wall combined,
+0.024 CPU-h vs .012 CPU-h minimum, 3.3 GiB scoped anon vs .2 GiB minimum per replay,
+1.3 GiB device peak, and about 6.54 GPU-s at observed packing. Lease limit 70 s.
+A miss in either process leaves the two smaller archives withheld.
+
+Job 22022 verified the two-archive raw configuration on the 43,076-view sample
+and the paired lookup path on 145,260 views. All three raw/model-source fixture
+fields were bit-identical in the earlier CPU and BF16 CUDA checks. The production
+and merge-bound raw reads had median zero, max 1.20e-6 nats and no missing values.
+The checkout and snapshot lookup reads differed by at most 1.44e-6 nats, with
+median zero. The merge-bound lookup also stayed within 1.20e-6 nats of job 21750.
+
+| Scorer and cache state | Wall (s) | First calls (s) | Capture (s) | Host input wait (s) |
+|---|---:|---:|---:|---:|
+| Tracked raw original, cold | 123.28 | 113.87 | 0.29 | 1.95 |
+| Tracked raw original, warm | 24.78 | 13.25 | 0.30 | 2.74 |
+| Tracked raw, 64/96 archives | 22.77 | 10.81 | 0.18 | 3.97 |
+| Merge-bound raw, 64/96 archives | 23.90 | 8.35 | 0.20 | 5.39 |
+| Snapshot lookup, 24/40 archives | 53.14 | 26.80 | 0.20 | 15.57 |
+| Checkout lookup, 24 archive and one FX miss | 57.45 | 33.57 | 0.16 | 17.24 |
+| Merge-bound checkout lookup, warm FX | 35.57 | 12.57 | 0.21 | 11.59 |
+
+The raw sample's graph/view capacity bound is 2.59 GPU-s and the original
+actual-packed steady service is about 3.27 GPU-s. The replayed lookup panel's
+static bound is 5.67 GPU-s. Host input wait can overlap GPU service. The merged
+lookup's loader and first calls are still the largest latency terms. The readers preserved
+input IDs, acquisition signatures and scalar cache schemas. Previous raw preparations
+still use their original fragment collation.
+
+Job 22025 probes both smaller raw archives again with the corrected cache
+directory. [Fixture](data/tmp/f0_fread_integration_20261120/parity.py) ·
+[Cold profile](data/tmp/f0_fread_integration_20261120/baseline/profile.json) ·
+[Warm profile](data/tmp/f0_fread_integration_20261120/warm_baseline/profile.json) ·
+[Tracked raw gate](data/tmp/f0_fread_integration_20261120/deploy/raw_read/verification.json) ·
+[Merge-bound raw gate](data/tmp/f0_fread_integration_20261120/merged/raw_read/verification.json) ·
+[Lookup pair](data/tmp/f0_fread_integration_20261120/lookup/checkout-vs-snapshot.json) ·
+[Merge-bound lookup](data/tmp/f0_fread_integration_20261120/lookup/checkout-merge.json) ·
+[Published cache bindings](data/tmp/f0_fread_integration_20261120/merged/bindings.json)
+
+With the registered cache selected, job 22025 passed both all-archive raw
+replays. The maximum error was 1.20e-6 nats in both source trees, with zero
+median and no unread views. Two processes reached the same bounds with all
+four archives active. Publish the two smaller archives under both verified
+source keys and retain ordinary compilation for a custom Inductor directory.
+The 24/40 packages use the original `read_fn(model, batch)` and parameter flags.
+
+| All-archive raw path | Wall (s) | Loader launch (s) | Model (s) | Executable and graph setup (s) | First calls (s) | Capture (s) | Host input wait (s) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| f0fast sources | 16.79 | 1.52 | 1.60 | 7.00 | 2.20 | 0.24 | 3.38 |
+| Prospective merge sources | 12.80 | 1.85 | 1.38 | 4.22 | 1.89 | 0.17 | 1.31 |
+
+Actual-packed steady GPU service was 3.26 and 3.24 s. Anonymous peaks were 2.71 and
+2.67 GiB, down from 4.26 GiB in the original cold read. [Four-archive tracked
+receipt](data/tmp/f0_fread_integration_20261120/all-f0fast/probe.json) ·
+[Four-archive merge receipt](data/tmp/f0_fread_integration_20261120/all-f0fast-mergecheck/probe.json)
+
+Before the public CLI read from the published directory, predict 12–25 s scorer
+wall, .012 CPU-h vs .006 minimum, 3.0 GiB anon vs .2 GiB minimum, and 3.27 GPU-s
+of steady actual-packed service. Allow a 38 s lease including startup. Compare
+every value and instance slot to the cold original control.
+
+The prospective three-way merge with trunk 2d9fdc3 also selects a different
+`molstore.py` cache-builder implementation. It changes writing new fragment
+records and leaves the already packed wire read intact. Verify the exact
+merge-tree source binding (tree fb3ee82) as part of job 22026 before publishing
+that set of hard links. The public CLI remains the first step. The additional
+raw and lookup replays require about 10.2 GPU-s at observed packing and .012
+CPU-h minimum. Predict 45–80 s additional wall, .05 CPU-h and 3.3 GiB anon
+vs .2 GiB minimum per replay. The expanded lease limit is 135 s.
+
+Job 22026 loaded all four published archives through the public CLI. It read
+43,076 views in 16.68 s with no unread values. First calls took 2.07 s combined
+versus 113.87 s cold and 13.25 s warm in the original reader. Runtime setup took
+5.61 s, model setup 1.16 s, loader launch 1.14 s, observed input wait 2.61 s and
+capture 0.23 s. Scoped anon peaked at 2.68 GiB. All instance slots matched the
+reference, with zero median and 1.20e-6 nats maximum error. [CLI profile](data/tmp/f0_fread_integration_20261120/public/read_0.json) ·
+[CLI parity](data/tmp/f0_fread_integration_20261120/public/parity.json)
+
+The exact merge-tree aliases also passed in 22026. Raw wall was 13.92 s,
+with max error 1.20e-6 nats. The 145,260-view checkout lookup took 31.67 s
+against a 5.98 GPU-s static bound, with 13.55 s first calls, 0.32 s captures and
+6.17 s observed host input wait. Its max error versus 21750 was 1.44e-6 nats and
+its median error was zero. The combined CLI and merge verification took 86 s
+scoped wall, 162 CPU-s and 2.8 GiB scoped anon peak. [Exact merge raw receipt](data/tmp/f0_fread_integration_20261120/all-current-merge/probe.json) ·
+[Exact merge lookup receipt](data/tmp/f0_fread_integration_20261120/lookup/checkout-current-merge.json)
+
+### Tracked placebo wrapper replay
+
+Use the wrapper merged at e14be04, the published packed spectra and registered
+fragment rows. The listed panel replays 145,260 views from 21750. The sibling
+panel replays 64,681 fresh views and imports 4,244 exact scores from 21750.
+Compare the published scores by graph SID and corpus scan, with exact coverage
+and finite values and median/max gates of .001/.006 nats. Test the sibling in
+snapshot and checkout modes. Record wrapper binding, native scoring and output
+publication separately.
+
+Prediction before binding and queueing. Recover the listed plan by joining the
+published physical pairs and original requests to the registered fragment index.
+Expect .003 CPU-h (minimum .001), no GPU work and .60 GiB anon (minimum .12 GiB).
+For the listed GPU phase expect 28–65 s scorer wall, .025 CPU-h vs .006 minimum,
+3.3 GiB host anon vs .2 GiB minimum and 3.5 GiB device allocation vs 1.7 GiB
+minimum. Static floor 5.69 GPU-s and observed packing about 6.9 GPU-s. For the
+sibling phase expect 17–65 s per source, depending on warm guard extents, and
+.018 CPU-h vs .004 minimum, 3.0 GiB anon vs .15 minimum, and up to 3.5 GiB device
+vs 1.6 minimum. Static floor 2.25 GPU-s and observed packing about 3 GPU-s per
+source. Lease limit 235 s for all three phases and startup variance. Each starts
+from a separate scratch copy of the prepared inputs.
+
+Binding reused the original archived controls and packed acquisition features.
+It took 2.94 CPU-s and 0.58 GiB scoped anon. End-to-end replay is queued as
+22029. The checkout selector is applied before the wrapper's first casmi
+import. CPU preparation still resolves the pinned snapshot. The two sibling
+arms carry the original peer manifest and archived acquisition tensors.
+
+Job 22029 completed the listed panel in 15.19 s scorer wall (16.06 s through
+wrapper scoring and writing), with static floor 5.67 GPU-s. The sibling stopped
+during input binding because its published peer had removed scratch instance
+arrays. The launch extent is now read from the peer's GPU receipt, with the
+prepared array length used for legacy receipts. Reuse the completed listed
+output and rerun only the two sibling GPU phases. Keep the original sibling
+predictions and resource floors. Lease limit 155 s for the two replays.
+
+The listed wrapper published exactly the original 145,260 physical keys.
+Of those, 140,062 values matched bit for bit. Median absolute error was zero
+and the maximum was 1.44e-6 nats. First calls took 4.83 s, capture 0.22 s and
+observed host input wait 1.43 s. Native model setup took 0.67 s, acquisition
+loading 0.017 s and graph setup 1.74 s. Scoped anon peaked at 2.86 GiB and
+device allocation at 1.28 GiB. The 16.06 s wrapper interval begins after its
+imports. The sibling retry is job 22030.
+
+Job 22030 finished both sibling arms. Each published the same 68,925 physical
+keys, computed 64,681 views and imported 4,244 bit-identical scores from the
+listed peer. The peer receipt supplied the 145,260-slot extent after its
+scratch instance arrays were removed. Both runs used the original 12,195-row
+acquisition extent. The snapshot and checkout maximum errors against the
+published sibling read were 1.79e-6 and 1.44e-6 nats, with zero medians.
+
+| Wrapper replay | Scorer wall (s) | Wrapper interval (s) | First calls (s) | Capture (s) | Input wait (s) | Static floor (GPU-s) |
+|---|---:|---:|---:|---:|---:|---:|
+| Listed, snapshot | 15.19 | 16.06 | 4.83 | 0.22 | 1.43 | 5.67 |
+| Sibling, snapshot | 10.79 | 13.16 | 4.72 | 0.21 | 0.63 | 2.15 |
+| Sibling, checkout | 12.34 | 13.81 | 6.62 | 0.18 | 0.64 | 2.15 |
+
+The earlier sibling scorer took 41.74 s. The retry's per-source scopes used
+29.57 and 32.23 CPU-s, 3.16 and 3.01 GiB anon, and at most 1.30 GiB device.
+Wrapper publication took under .016 s in all three replays. The sibling
+wrapper interval includes shared reader import. First calls remain the
+largest measured overhead in the sibling. These replays predate the
+checkout-only reader. `gpu --profile` records the breakdown.
+[Listed receipt](data/tmp/f0_placebo_wrapper_20261120/listed/scoring/gpu.json) ·
+[Sibling snapshot](data/tmp/f0_placebo_wrapper_20261120/sibling-snapshot/scoring/gpu.json) ·
+[Sibling checkout](data/tmp/f0_placebo_wrapper_20261120/sibling-checkout/scoring/gpu.json) ·
+[Paired score checks](data/tmp/f0_placebo_wrapper_20261120/parity.json) ·
+[Binding scope](data/tmp/f0_placebo_wrapper_20261120/prepare-usage.json)
+
+## Frozen F throughput for synthetic pretraining
+
+The judge pretraining input needs spectra simulated over registered structures.
+Start with the actual A-prime generator workload from 21453: 39,445 prior rows
+and 78,668 simulated conditions, step-4737 EMA and the existing two conditions
+from synth2. The previous run took 112.64 s reader wall, including 58.99 s for
+the transfer, generator and result copy intervals. It used 198.51 CPU-s,
+4.52 GiB scoped anon and 2.55 GiB device allocation. This replay isolates item
+prediction and the ion selector from the rest of those intervals, with the
+same output and a reflinked scratch store. It does not fit a judge.
+
+Prediction before the profiling lease. Expect 105–145 s occupied and .055
+CPU-h, with about 6–16 GPU-s analytic minimum for static item prediction, top-k
+selection and merging at the observed bucket scale, and .015 CPU-h for binding,
+registered input reads, collation and publication. Predict 5 GiB scoped anon
+and 2.8 GiB device allocation. Minimum about .25 GiB host for model state,
+selected arrays and bounded collation, and .8 GiB device for weights and one
+active bucket. Set a 175 s lease for storage and loader variance. The final
+bulk build will require a separate price and approval above 15 GPU-min.
+
+Baseline 22037 completed in 124.81 s. CUDA events attributed 48.89 s to F item
+prediction and 3.94 s to ion selection in 762 batches. The oldest bucket layout
+allocates four condition slots per graph although this store supplies two.
+Binding took 5.23 s, loader launch 13.52 s, wait 1.82 s and publication 17.49 s.
+Scoped peak anon was 4.2 GiB. The timed item service, collation and write phases
+motivate the build. The selector is a secondary target, and the preferred
+batch removes matching and empty condition capacity rather than tuning CPU
+worker counts around the full layout.
+
+Before preparing the fragment binding, predict .012–.12 CPU-h depending on
+committed rows found, with .004 CPU-h lookup minimum, 1.9 GiB scoped anon
+(minimum .15 GiB for indices and record buffers) and zero GPU-s. Use four
+workers. Any missing drawings are appended through the registered molstore,
+once per distinct exact database drawing. Keep the plan in experiment scratch.
+
+For the compact treatment, pack the two existing acquisitions per graph in a
+zero-peak wire layout, reuse the bound fragments, capture the F item path and
+select dense top items with original sorting on cutoff ties. Keep the original
+fragment/formula capacities and source conditions. Compare the complete
+39,445-row outputs. Require equal row statuses, condition and ion coverage, all
+m/z within .0001 Da and max stored log weight error .006. Predict 42–95 s
+occupied with 22–30 GPU-s for unchanged eager item kernels at half the padded
+condition extent, against an analytic 6–16 GPU-s minimum after full compilation.
+Expect .035 CPU-h vs .012 minimum, 3 GiB scoped anon vs .25 GiB, and 2.1 GiB
+device vs .8 GiB. Lease limit 115 s including startup and output I/O.
+
+The CPU binding found or appended fragments for 39,334 distinct drawings,
+with 111 rows having no database graph. The 16,235 appended records took
+about 794 MiB of column data in the existing shared store. Binding and build
+used 79.85 CPU-s and 2.23 GiB anon. The plan is a 0.91 MiB row-to-graph and
+fragment index bound to both store generations. It is scratch for this replay.
+Compact parity and throughput are job 22040.
+
+The compact candidate 22040 took 76.71 s, with 40.56 GPU-s measured around
+transfer, captured item prediction and ion selection. Eighteen batches used
+the original cutoff-tie selector. All row and condition states matched, but
+4,448 spectra changed the saved ion set beyond .1 mDa, so this replay failed
+the ion gate. An input check on the observed differing rows will decide
+whether to qualify the original condition extent or change the fragment
+binding. Predict .003 CPU-h vs .001 minimum, .65 GiB anon vs .1 minimum, zero
+GPU work, using 24 paired drawn-record and wire comparisons.
+
+All 24 sampled cached records and relevant wire fields matched their drawn
+graph and plain-batch references, including the 12 differing rows. The check
+used 12.76 CPU-s and .63 GiB anon. Restore the original condition extent for
+the parity retry. The retry still uses zero peak/edge capacity and the same
+cached records. It streams both existing ion layouts to a staged reflink
+with only scalar metrics retained, then atomically publishes the store.
+Predict 65–110 s occupied, .033 CPU-h vs .012 minimum, 3.5 GiB anon and
+2.8 GiB device vs .25/.8 GiB minima. Expect 43–58 GPU-s at the original
+eager item extent. Lease limit 140 s and the same ion parity gate.
+The wire retry advises the registered fragment pages for each worker chunk. It
+reads the same fragment rows and leaves the mapped layout in place.
+
+The original-width wire replay 22043 passed on all 78,668 spectra. Maximum
+m/z error was .0000153 Da and maximum stored log weight error .00390625, with
+all finite masks and states equal. Reader wall was 82.54 s, with 49.15 GPU-s
+from event intervals, 1.63 s loader launch, .85 s input wait, 23.70 s streaming
+write work and 3.17 s final publication. Scoped anon was 3.89 GiB.
+
+The independent review found a dense-selector-only rank counterexample for
+effectively tied merged masses. Retain the original selector and capture only
+item prediction at the proven extent. Overlap publication with the next
+GPU batch using one writer and a bounded queue. Before the final pair of
+replays, predict 52–80 s for the public path, .032 CPU-h vs .012 minimum,
+3.9 GiB scoped anon vs .25, and 3.3 GiB device vs .8. The optional compilation
+trial is a build-choice gate for bulk runs. Lower only item prediction at
+those same extents and preserve the selector. Estimate an additional
+70–175 s occupied, .055 CPU-h vs .012, with 6–16 GPU-s analytic floor after
+lowering and 4.4 GiB scoped anon vs .35 minimum, and peak device 3.5 GiB.
+Lease limit 280 s for both replays, including cold lowers and publication.
+The existing full ion parity bound stays in force.
+
+The released prepared reader in 22047 wrote 78,668 conditions in 54.38 s
+(1,447 spectra/s, 2.29× the A′ baseline). Binding was .55 s, loader launch
+.87 s, model setup .88 s and input wait .89 s. Transfer, item replay and
+selection measured 45.75 s in CUDA event intervals. The writer did 11.79 s
+of work with 5.10 s exposed wait, and final output assembly took .09 s before
+the atomic rename. The writer and CUDA times overlap. Scoped anon was
+3.92 GiB, device allocation 3.05 GiB and CPU time 84.29 s. The binding phase
+on CPU is separate. At this shape mix, one million conditions would occupy
+about 690 GPU-s by wall-time extrapolation, excluding the fragment binding
+and any cold-storage penalty.
+
+The final on-disk outputs matched row and condition metadata and finite
+masks. All ion sets matched within .0000153 Da and corresponding stored log
+weights within .00390625. Of the 78,668 conditions, 78,667 also matched m/z
+position by position within .1 mDa. One pair with identical stored log weight
+swapped slots 50–51 (zero-based) at prior row 8342018, condition 1. See
+`data/tmp/f0_fsynth_20261120/overlap/{fsynth.json,parity.json}`.
+
+The optional Inductor item trial in the same lease took 115.04 s cold and
+changed 31,876 spectra beyond the .1 mDa gate. p99 absolute log weight
+difference among mass-sorted slots was 2.5625, including changed ions. The
+lease exited on that trial's parity assertion. The public reader uses graph
+capture of eager item prediction and the original ion selector. The service
+interval still occupies 45.75 s of the scorer's 54.38 s, and the analytic
+floor has yet to be demonstrated.
+
+Receipts in `data/tmp/f0_fsynth_20261120`: `baseline/profile.json`,
+`prepare.json`, `input-check.json`, and `{compact,wire,overlap,compiled}/{fsynth.json,parity.json}`.
+
+## Centred-f0 fixed lookup packages
+
+Job 21840 subsequently completed on the original lookup-with-compile reader.
+It read all 395,895 calls in 135.62 s scorer wall (141 s queue wall), with
+.00039846 median and .00142408 maximum absolute error on six independent
+archive controls. Its first two calls per bucket totalled 100.07 s including
+compile and capture. The retained frontier includes 93,224 drawings and
+8,582 distinct scans. The loader used 727/586/140/81 batches from
+404/360/120/57 prepared chunks.
+
+Before queueing the raw treatment, replay exactly that frontier and compare
+every slot's coverage and score against 21840, plus the original six
+archive controls. Require .001 median and .006 max for both comparisons and
+all four raw packages, with no fallback or missing scores. The raw wire
+carries acquisition data inline, so neither the 395,895 output slots nor the
+8,582 distinct scans specialize the model package. The full 4,684,030-call
+cache can use the same shapes, with runtime to price from the frontier
+rather than another read of the complete cache. Predict 38–85 s scorer
+wall with 22–36 GPU-s at observed packing and about 14.6 GPU-s as the
+frontier static lower bound from the existing timings. Budget .055 CPU-h
+vs .015 minimum for exact graph gathering, matching and packing, 3.3 GiB
+scoped anon vs .35 GiB for a bounded queue and live model inputs, and
+1.6 GiB GPU vs 1.1 GiB for weights and active buffers. Lease limit 115 s
+including imports and storage variance. Read registered prepared inputs
+through symlinks and write only the treatment output to scratch.
+
+The raw replay 22054 used all four archives, read all slots in 27.71 s
+(31 s queue wall), and passed its six archive controls (median .00072134,
+max .00215292). It failed the comparison with all 395,895 cached lookup
+scores. Median error was .00056076, p99 .00851084 and max .04624259 nats.
+9,604 scores exceeded .006, across all shapes. Raw wire parity against a
+raw baseline does not establish equivalence to the cached acquisitions
+used for this ledger.
+
+Before queueing the lookup control, reuse the exact saved acquisition
+tensors with 21840's 11,666-row padded extent, output slot count and scan
+pack, through the pinned snapshot model and original compile backend.
+Expect 32–55 s scorer wall with FX hits, or 120–160 s with misses.
+The arithmetic floor and actual packing are those of the raw comparison.
+Budget .07 CPU-h worst case vs .015 minimum, 3.4 GiB scoped anon vs
+.35 minimum, and 2.8 GiB GPU vs 1.1 GiB. Lease limit 185 s. All-slot
+and archive-control tolerances stay fixed.
+
+The lookup control 22057 matched all 395,895 slots with zero median error,
+1.91e-6 nats maximum, and 386,960 bit-identical values. The six independent
+controls also passed. It took 105.50 s scorer wall, of which 81.11 s was
+first calls for four FX misses. Scoped CPU was 159.95 s, anon 2.91 GiB and
+device allocation peaked at 1.28 GiB.
+
+Before queueing the fixed-capacity package trial, preserve the lookup
+reader's exact Values modules, wire and checkpoint binding. Archive its
+Dynamo forward with external model and slot tensors. Allocate a static
+4,684,031-entry slot tensor including the sentinel and 11,666 acquisition
+rows, enough for the native frontier and full inventory. Use the saved
+acquisition table values and repeat all parity controls in a fresh process.
+Predict 75–150 s to lower and serialize, .052 CPU-h versus .02 minimum,
+2.5 GiB scoped anon vs .3 minimum and 1.6 GiB device vs .2; analytic device
+work below 1 GPU-s for examples and probes. Predict 28–60 s for the paired
+reader, .025 CPU-h vs .015, 3.4 GiB anon vs .35 and 1.7 GiB device vs 1.15,
+with 22–30 GPU-s expected actual packing. Lease 235 s for both including
+setup and I/O variance. Require all four packages to load and all scores
+and controls to pass before using the result for cache admission.
+
+Job 22060 built four fixed-capacity lookup archives in 72.43 s. The
+fresh process read all 395,895 frontier views in 27.71 s, with 386,989
+bit-identical scores, zero median, 2.38e-7 p99 and 2.03e-6 maximum absolute
+error versus 21840. All six archive controls again passed with .00142408
+maximum. First calls totalled 1.45 s, graph and archive setup was 2.45 s,
+and loader wait was 2.55 s. Actual packed device service was about 21.55 s.
+Scoped anon and device allocation peaked at 2.72 and 1.32 GiB.
+
+The keyed production replay uses those same files with the new fixed
+lookup reader, archives bound to the step-4737 snapshot source, the stock
+wire layout, tensor table capacities, Torch threads and device/software ABI.
+Before queueing, predict 26–50 s scorer wall, about 21.55 GPU-s at observed
+packing vs 14.6 s floor, .044 CPU-h vs .015 minimum including paired
+comparison, 2.9 GiB anon vs .35 and 1.4 GiB device vs 1.15. Lease 75 s.
+Gate all four archives, physical slots and independently archived controls
+before publication. Full permanent cache generation is outside this lease.
+
+The price projects measured per-shape average service onto the full graph
+and view census, using the frontier's observed-to-floor batch ratio in
+each bucket. The original 4,684,030 misses price at 264 GPU-s of packed
+service. The newer inventory already subtracts 395,889 completed frontier
+reads and leaves 4,288,141 misses, about 242 GPU-s at the same packing ratios.
+Expected reservation for the original inventory is 300–620 s after CPU
+preparation, using the measured overlap and allowing for colder fragment
+pages and publication. That is 7,550–15,600 views/s. It is an extrapolation
+from the frontier. Full-store fragment binding, coverage and colder I/O
+remain unmeasured. The archived capacity is 4,684,030 active views including
+any replay controls, and 11,666 acquisition rows. The current remainder
+and controls fit. Partition a ledger if its active view count including
+controls exceeds the capacity.
+
+[Rejected raw replay](data/tmp/f0_centre_raw_20261120/verification.json) ·
+[Exact lookup control](data/tmp/f0_centre_raw_20261120/lookup/verification.json) ·
+[Fixed archive build](data/tmp/f0_centre_raw_20261120/fixed/build.json) ·
+[Fixed archive replay](data/tmp/f0_centre_raw_20261120/fixed/verification.json) ·
+[Remaining request census](data/tmp/f0_centre_20261119/aggregate_audit.json)
+
+Job 22069 passed through the tracked opt-in reader and published all four
+source-keyed archives. It completed 395,895 reads in 27.35 s scorer wall,
+30 s queue wall, with no unread views, zero median and 1.91e-6 nats maximum
+error against 21840. The six archive controls had .00142408 maximum error.
+Scoped CPU was 81.34 s, anon 3.19 GiB and device peak 1.33 GiB. Archive
+names and exact capacity are in the
+[production receipt](data/tmp/f0_centre_raw_20261120/production/verify.json).
 
 ### Cached ranking tests from independent ideation
 
@@ -17014,6 +17650,45 @@ TRAIN. Their separation deepens in both continuations while spectrum-coupled har
 rises on the historical fixed crossings. Job 22071 adds 10 occupied GPU-s, for 10.9 GPU-min total.
 [Same-formula control64 margins](data/tmp/c2rank_20261119/discriminative/control64/margins.tsv)
 
+## Frozen-f0 checkout-only merge
+
+The f0fast worktree merges trunk b3a1478, which includes aligned f45e9fa.
+Keep trunk's resolved ktrain and forward model. Run f0 challenge, placebo
+and centred ledger entry points from their own checkout for preparation and
+scoring. The q release reader keeps its checkpoint-specific source. The
+137 focused CPU tests cover F, MolStore integration, placebo, ktrain and
+aligned readers. Five GPU tests were skipped in the CPU run.
+
+Before CPU preparation, reuse the registered 43,076-view holdout sample
+selection and existing spectra. Expect .003 CPU-h vs .001 minimum, .8 GiB
+anon vs .12 GiB minimum and zero GPU. The old integrated checkout at d0905ca
+will supply the matched raw control. No snapshot code enters the replay.
+
+Before queueing, run the already qualified d0905ca packages and the new
+source-keyed candidates against the identical input panel. Require all
+four buckets, no unread slots, exact coverage, .001 median and .006 max
+nats. The writer, chemistry utilities, denovo tokens and MolStore files
+change the raw source binding. The reference and treatment require about
+6.54 GPU-s of actual packed service versus 5.18 GPU-s before edge
+constraints. Predict 19–45 s combined wall plus process startup, .022
+CPU-h vs .012 minimum, 3.4 GiB scoped anon vs .2 and 1.4 GiB GPU vs 1.1.
+Lease 65 s and disable expandable segments for the current NVML issue.
+Use staged hard links until all four shapes pass.
+
+The projection used 10.93 CPU-s and .89 GiB anon, including the full
+source index read before sampling. Job 22089 replayed all 43,076 views
+with both checkouts. The merged reader loaded all four raw archives in
+196 batches and took 8.80 s versus 9.72 s for the integrated control.
+All masks matched and no view was unread. Median error was zero and max
+was 1.43e-6 nats. The merged keys resolved to already published hard
+links, so qualification required no new package payload. Both readings
+used 1.26 GiB device allocation, with 3.12 GiB scoped anon peak across
+the two processes and 59.12 CPU-s. Queue wall was 25 s. The allocator
+override remained active.
+
+[Input preparation](data/tmp/f0_trunk_rebind_20261120/prepare.log) ·
+[Paired read and source keys](data/tmp/f0_trunk_rebind_20261120/verification.json)
+
 ### D22 · Paired CUDA BF16 and FP32 verification of the saved path (2026-11-20)
 
 On the same 44-token q172005 path, encode the native spectrum once
@@ -17238,6 +17913,66 @@ No serving or scale-up followed.
 [Predictions](data/tmp/denovo_edit_net_20261120/PREDICTIONS.md) ·
 [Same-runtime parity](data/tmp/denovo_edit_net_20261120/gather_f.json) ·
 [Paired outcomes](data/tmp/denovo_edit_net_20261120/issue.json).
+
+## One native frozen F execution path
+
+Use the 145,260 physical graph/view pairs from 21750 with their archived
+packed acquisitions and registered fragments. Recreate input arrays only.
+Before queueing, expect preparation .001 CPU-h vs .0004 minimum, .7 GiB
+anon vs .2 and no GPU. For the checkout lookup reader expect 19–45 s wall
+with FX hits or up to 120 s cold, .035 CPU-h warm vs .006 minimum, 3.2 GiB
+anon vs .2 and 1.4 GiB GPU vs 1.1. The graph/view floor is 5.69 GPU-s and
+observed packing needs about 7 GPU-s. Record model and package setup, first
+calls, collation, H2D events and device launch gaps. Lease 150 s with the
+current allocator override. Require 145,260 finite views and the .001
+median and .006 max archived tolerance.
+
+CPU preparation took 1.24 CPU-s and .51 GiB anon. The first profiler
+attempt shadowed the Python profile module with its scratch filename and
+exited before scoring. The renamed retry 22092 scored all 145,260 views
+in 73.72 s with 1.31e-6 nats maximum error. Three FX misses made the
+four first calls cost 63.31 s; package and graph setup cost 1.28 s, model
+load .68 s, capture .20 s and observed loader wait 2.49 s. Worker
+matching/packing took 9.45 CPU-wall seconds summed across four workers,
+record extraction 2.70 s and read-ahead 5.43 s. Across 450 batches H2D
+was .128 s on the copy stream, steady replay intervals were 6.55 s and
+steady inter-batch gaps on the main stream .66 s. These intervals overlap
+host activity. Scoped CPU was 92.75 s, anon 2.76 GiB and device peak
+1.28 GiB. The cold lowering dominates.
+
+Before queueing the treatment, build four exact static lookup archives
+from this checkout. Retain the original cached acquisition Values and
+wire shape; use 16,384 acquisition rows to cover the listed panel's
+12,195-row bank. Bounded slot/scan capacity and source keys protect reuse;
+explicit compile and legacy requests keep their existing mode. Share
+collation, wire replay and instance scatter through fread. Compare both
+an explicit staged replay and automatic published dispatch against the
+same ledger. Predict 70–120 s build with under 1 GPU-s of compiler probes,
+.055 CPU-h vs .02 and 2.5 GiB anon vs .35, followed by two 12–28 s replays
+with about 14 GPU-s packed service, .025 CPU-h vs .012 and 3.3 GiB anon
+vs .2, 1.5 GiB GPU vs 1.1. Lease 205 s. Require no unread scores, every
+bucket loaded and .001/.006 against both the archived values and paired
+pre-change lookup. Keep the allocator override.
+
+Job 22093 built all four source-keyed archives in 86.18 s of combined
+per-bucket compile and write intervals. The staged read passed at 13.49 s.
+Automatic dispatch took 13.07 s scorer wall with all four archives and
+zero unread views. Median error was zero and max 1.43e-6 nats against
+both the pre-change lookup replay and 21750. First calls totalled
+1.40 s, archive and graph setup 2.85 s, loader wait 1.17 s, captures .21 s,
+model load .66 s and acquisition lookup setup .016 s. Scoped anon was
+2.69 GiB and device allocation 1.34 GiB. Compared with the cold lookup
+replay, the largest term fell from 63.31 s to 1.40 s. These are
+checkout reads with no snapshot imports.
+
+Before validating the public raw entry point after consolidation, reuse
+the 43,076-view native holdout sample and the already qualified integrate
+reader as a matched control; no model lowers or new archives. CPU
+preparation estimate .003 CPU-h vs .001 minimum and .9 GiB anon vs .12.
+Expect 18–33 s combined scorer wall, 6.54 GPU-s actual packing vs 5.18
+floor, and .020 CPU-h vs .012 minimum, 3.3 GiB anon vs .2 and 1.4 GiB
+device vs 1.1. Lease 52 s with the allocator override. Require all four
+raw archives, exact slots, zero unread and the same parity tolerances.
 
 ### W1 inverse host cost attribution
 
@@ -17591,3 +18326,18 @@ cold-work floor forecast because the proposed drawings largely
 reused exact certificates. No sealed-panel access or GPU work.
 [Predictions](data/tmp/denovo_wave1_reach_20261120/PREDICTIONS.md) ·
 [Exact reach receipt](data/tmp/denovo_wave1_reach_20261120/result.json).
+The public raw-reader check 22097 passed on all 43,076 views and all
+four archives, with identical slots and masks. The shared-execution
+reader took 9.74 s versus 9.62 s for the integrated control, at
+1.19e-6 nats maximum error and zero median. The job occupied 26 s
+including both processes, with 62 CPU-s and 3.1 GiB anonymous peak.
+The final checkout passed 55 focused CPU tests. The native F wrappers
+share `fread.Stream` and `fread.score_batches`, and the rerank wrapper
+imports its own checkout's tracked challenge module.
+
+[Cold checkout breakdown](data/tmp/f0_one_reader_20261120/panel/baseline-profile.json) ·
+[H2D and steady launch intervals](data/tmp/f0_one_reader_20261120/device.json) ·
+[Archive build](data/tmp/f0_one_reader_20261120/build/build.json) ·
+[Staged parity](data/tmp/f0_one_reader_20261120/qualified/verify.json) ·
+[Automatic dispatch](data/tmp/f0_one_reader_20261120/dispatch/dispatch.json) ·
+[Public raw paired read](data/tmp/f0_one_reader_20261120/raw-verify.json)

@@ -171,6 +171,122 @@ def test_restore_reads_a_predating_recipe_as_it_ran():
     assert ftrain.restore({"recipe": asdict(ftrain.Recipe(lib_dropout=0.3))}).lib_dropout == 0.3
 
 
+@pytest.mark.parametrize("save", [np.savez, np.savez_compressed])
+def test_instance_arrays_keep_existing_layout(tmp_path, save):
+    from casmi.one.fread_runtime import instance_arrays
+
+    path = tmp_path / "instances.npz"
+    rows = np.array([1, 2, 2, 4], dtype=np.int64)
+    specs = np.array([9, 5, 8, 9], dtype=np.int32)
+    save(path, row=rows, spec=specs)
+    a, b = instance_arrays(path, "row", "spec")
+    np.testing.assert_array_equal(a, rows, strict=True)
+    np.testing.assert_array_equal(b, specs, strict=True)
+    assert isinstance(a, np.memmap) == (save is np.savez)
+    assert isinstance(b, np.memmap) == (save is np.savez)
+
+
+def test_dynamic_workers_claim_each_chunk_once():
+    from multiprocessing import get_context
+
+    from casmi.one.fread_runtime import assigned_jobs
+
+    jobs = list(range(9))
+    cursor = get_context("forkserver").Value("q", 0)
+    workers = [assigned_jobs(jobs, cursor, i, 2) for i in range(2)]
+    # The second worker is free to pick up the next job while the first is busy.
+    assert next(workers[0]) == 0
+    assert list(workers[1]) == jobs[1:]
+    assert list(workers[0]) == []
+
+
+def test_serialized_raw_guard_preserves_compile_fallback():
+    from casmi.one.fread_runtime import guarded_raw
+
+    class Package:
+        def guard_check(self, batch):
+            return False
+
+        def __call__(self, batch):
+            pytest.fail("an incompatible package ran")
+
+    packaged = {0: "raw.ptd"}
+    made = []
+
+    def fallback():
+        made.append(True)
+        return lambda batch: batch + 1
+
+    forward = guarded_raw(Package(), fallback, packaged, 0)
+    assert forward(3) == 4
+    assert forward(4) == 5
+    assert not packaged and len(made) == 1
+
+
+def test_shared_jobs_keep_order_and_slot_dtype():
+    from casmi.one.fread_runtime import SharedJobs
+
+    original = [(2, np.array([3, 1, 4], np.int32)), (0, np.array([9], np.int32))]
+    shared = SharedJobs(original)
+    assert shared.indices.is_shared()
+    assert len(shared) == len(original)
+    for i, (bucket, slots) in enumerate(original):
+        actual_bucket, actual_slots = shared[i]
+        assert actual_bucket == bucket
+        np.testing.assert_array_equal(actual_slots, slots, strict=True)
+
+
+def test_fixed_lookup_padding_keeps_active_acquisitions(monkeypatch):
+    import torch
+
+    from casmi.one import fread_fixed
+
+    monkeypatch.setattr(fread_fixed, "MAX_VIEWS", 4)
+    monkeypatch.setattr(fread_fixed, "MAX_ACQUISITIONS", 3)
+    model = torch.nn.Module()
+    model.f = torch.nn.Module()
+    ids = torch.tensor([1, 0, 0])
+    cond = torch.tensor([[20.], [10.]], requires_grad=True)
+    noise = torch.tensor([[5., 6.], [7., 8.]], requires_grad=True)
+    slots = fread_fixed.bind(model, ids, cond, noise)
+    torch.testing.assert_close(slots, torch.tensor([1, 0, 0, 0, 0]))
+    torch.testing.assert_close(model.f.acquisition(slots[:2]), cond.flip(0))
+    torch.testing.assert_close(model.f.noise(slots[:2]), noise.flip(0))
+    assert not model.f.acquisition.values.requires_grad
+    assert not model.f.noise.values.requires_grad
+    with pytest.raises(ValueError, match="exceeds"):
+        fread_fixed.bind(model, torch.zeros(6, dtype=torch.long), cond, noise)
+
+
+def test_raw_package_model_shares_weights_and_preserves_fallback_guards():
+    import torch
+
+    from casmi.one.fread_runtime import shared_model
+
+    fallback = torch.nn.Linear(3, 2).eval()
+    package = shared_model(fallback, requires_grad=False)
+    assert not package.training and not fallback.training
+    for original, compiled in zip(fallback.parameters(), package.parameters(), strict=True):
+        assert original.data_ptr() == compiled.data_ptr()
+        assert original.requires_grad and not compiled.requires_grad
+
+
+def test_frozen_cache_replaces_inductor_default_but_keeps_custom_cache(tmp_path, monkeypatch):
+    import os
+
+    from torch._inductor.runtime.cache_dir_utils import default_cache_dir
+
+    monkeypatch.setattr(fread, "ROOT", tmp_path)
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", default_cache_dir())
+    cache = fread.frozen_cache_dir()
+    assert cache == tmp_path / "data/cache/torchinductor_f0_step4737"
+    assert os.environ["TORCHINDUCTOR_CACHE_DIR"] == str(cache)
+
+    custom = tmp_path / "custom"
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(custom))
+    assert fread.frozen_cache_dir() == cache
+    assert os.environ["TORCHINDUCTOR_CACHE_DIR"] == str(custom)
+
 def test_fragment_manifest_must_cover_each_requested_graph(tmp_path, monkeypatch):
     from types import SimpleNamespace
 

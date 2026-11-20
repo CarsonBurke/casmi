@@ -114,6 +114,7 @@ CSR caches hold `index/*.parquet` (smiles, row; one part per commit, named by it
 |---|---|---|---|---|---|---|
 | `molstore_k3_f8192_b370d7adc364` | 438G (excl 365G) on 11-12; 478G exclusive on 2026-11-18 | 14.47M SMILES **V** | Graph: `atom_feat` (A,9) i8, `bonds` (B,2) i16, `bond_feat` (B,3) i8. Fragments: `frag_lo/hi` u64 atom masks, `frag_cuts` i8, `frag_cut_bonds` (F,3) i16, `frag_formula` i32 → per-molecule `formulas` (U,16) i16, `formula_mass` f64. `status` i8 (0 ok 14.15M, 1 truncated 324k, 2 unusable 864). Drawn. 771 fragments and 279 per-molecule formulas per molecule **V** | `molstore.mol_cache().rows()` (CSRCache, `process_smiles`: RDKit parse and features, numba enumeration; ~1-5 ms per row) **V** | forward/score `candidate_store`, v4_data, v4_budget, rag_eval; e2s/kgroups (extends it through `kgroups.records`, ≤ 8 workers; no private store since 2026-11-12); studies/chimera_fault; scripts/fcp/prepare **I** | current. Bytes: formulas 129G, frag_hi 89G (sampled 3.3 % nonzero: 1.3 % of molecules have > 64 atoms) **V**, frag_lo 89G, cut_bonds 67G, frag_formula 45G, formula_mass 32G |
 | `molstore_k3_f8192_b370d7adc364` (append, 2026-11-19) | +31,480 records (index part `000016777932`) | 2017 NP world SMILES (`mmp_20261109` world, 324,191) the store lacked | the same records | `mol_cache().rows` in toy-holders R3 (`data/tmp/toys_20261119/holders/fragments/score.py`; 176.8 CPU-s, 10.4 GB anon, all in `rows`) | toy-holders R3 | current |
+| `molstore_k3_f8192_b370d7adc364` (frozen F synthesis input) | +16,235 records, about 794 MiB column data | Missing exact drawn structures among the 39,334 usable A′ prior drawings | Existing graph and fragment representation | `python -m casmi.one.fsynth --rows ROWS.npy --prepare-fragments PLAN.npz --workers 4`; 79.85 CPU-s and 2.23 GiB anon including lookup | Frozen F synthetic-data reader via `--fragment-plan` | current, append to the shared store |
 | `molstore_k3_f8192_b370d7adc364` (append, 2026-11-19) | +~20G | +~840k SMILES (16.86M rows in `frag_off.bin` at 16:41 the same day, with other agents' appends) | the same records, for the same-formula store-bucket rivals of the toy-discriminate D/S/P truths the cache lacked | `mol_cache().rows(smiles, workers=8)` in `scripts/toys/discriminate/prepare.py` (branch toy-discriminate) | the toy's fragment pack (`data/tmp/toys_20261119/discriminate/pack`); any later reader of those rows | current; rows are part of the store above, not a separate store |
 | `molstore_k3_f8192_b370d7adc364` (listed placebo append) | +19,365,261 B with index | 578 exact archive-only f0 drawings, rows 17,957,727–17,958,304 | same shared fragment record; index part `000017957727` | `scripts.rerank.placebo recover-fragments` with the existing cache, 22.10 scoped CPU-s and .691 GiB scope anon | listed and insertion donor scorers; declared numerical controls in the listed placebo | part of the existing store |
 | `molstore_k3_f8192_b370d7adc364` (physics roster append) | +2.366 GB | 65,921 distinct drawn SMILES, base rows [17,958,316, 18,024,237) | Existing capped layout, assembled from registered drawn graphs. 64,189 complete at the base cap, 1,732 extended below | `scripts/physics/fragment_recovery.py append` using `mol_cache().rows` | shared molstore readers, c2 physics roster | current |
@@ -501,6 +502,56 @@ their packages. The experimental export and larger Dynamo archives were discarde
 [Package builder and replay profiler](../scripts/toys/benchmark_f0_read.py) ·
 [Package consumer](../scripts/toys/challenge_f0_score.py) ·
 [Build and replay evidence](../ABLATIONS.md#frozen-f0-read-latency)
+
+Tracked `casmi.one.fread` uses raw wire executables in the same cache directory.
+They take the original wire fields and run acquisition, peak noise and likelihood in
+the same BF16 forward. Four verified archives for 24, 40, 64 and 96 atoms occupy
+87.5 MiB. The 24- and 40-atom variants retain the original `read_fn` signature
+and parameter flags. Their filenames end in `-raw-direct-7197ec8b3fd7662a.ptd`.
+The other two end in `-raw-5c4cb158bf61213e.ptd`. The raw compiler entry point
+and flags enter the key alongside the model, wire and runtime binding above.
+Read jobs supply the verified step-4737 EMA parameters and rebuild CUDA graphs
+for the buckets they encounter. The archives use the registered f0 Inductor cache.
+An explicitly configured alternate cache or a missing archive uses the ordinary
+compiler. The builder stages candidates with
+`benchmark_f0_fread.py build` and promotes passing buckets with `verify --publish`.
+[Builder and verifier](../scripts/toys/benchmark_f0_fread.py) ·
+[Runtime](../src/casmi/one/fread_runtime.py) ·
+[Paired evidence](../ABLATIONS.md#frozen-f0-tracked-fread-integration)
+
+The tracked lookup reader adds one 24-atom Dynamo archive (19.7 MiB) to the same
+directory. It takes the existing acquisition table interface. Challenge readers
+use their checkout's model sources. Jobs 22022, 22025 and 22026 validated the
+raw and lookup aliases for the prospective merge sources. The approved names
+share file storage through hard links. A changed binding selects a fresh key.
+[Source-binding receipt](../data/tmp/f0_fread_integration_20261120/merged/bindings.json) ·
+[Lookup profiler](../scripts/toys/benchmark_f0_read.py)
+
+The centred-f0 lookup executable family uses `data/cache/torchinductor_f0_step4737/aoti/*-fixed-lookup-*.ptd`.
+Four archives (82.13 MiB) cover the 24/40/64/96-atom buckets for the immutable
+step-4737 snapshot. They take an external EMA, slot lookup and cached
+acquisition/noise values, with 4,684,030 active view slots plus a sentinel
+and 11,666 acquisition rows. The key includes model and wire sources,
+table capacities, precision, Torch thread count and the runtime ABI.
+The builder runs `benchmark_f0_centre.py gpu build` in the queue and the
+paired `gpu verify --publish` replays the original frontier before admission.
+These four archives are historical and keyed to the snapshot sources. The
+checkout reader requires a separately qualified checkout binding. Active
+view capacity includes replayed controls.
+[Builder and verifier](../scripts/toys/benchmark_f0_centre.py) ·
+[Paired evidence and price](../ABLATIONS.md#centred-f0-fixed-lookup-packages)
+
+The checkout-native fixed lookup archives occupy 104.95 MiB in the same
+directory and end in `-fixed-lookup-7748c8ceda6e66e5.ptd`. The four shape
+buckets share the step-4737 EMA and bind 4,684,030 active view slots plus
+one sentinel and up to 16,384 acquisition rows. The builder is
+`benchmark_f0_centre.py gpu build`, with published admission by the paired
+`gpu verify --publish` on the original 145,260 physical views from 21750.
+`challenge_f0_score.gpu` uses these archives automatically when the
+source-keyed files and table capacities match. Explicit backend choices
+remain available. `casmi.one.fread` shares the same collation and wire
+execution and retains its raw inference packages.
+[Qualification and breakdown](../ABLATIONS.md#one-native-frozen-f-execution-path)
 
 For structure exposure in the writer prior, [the original normalized keys](../data/tmp/v13/execution_root_v4/arrays/keys.npy) cover all 8,383,807 original corpus rows in order (`S14`, 117,373,426 bytes, SHA-256 `922013dfab43244ee496981ccf9b7ff488ae5416b7b8d5bbe5276db9aae628cc`). The frozen builder `casmi.denovo.data.prepare_keys` used `casmi.chem.metric_key` on each non-excluded source spelling, with blanks for excluded or failed rows. The source `data/denovo/corpus/corpus.parquet` has SHA-256 `5d85231e82859be88a2c398ee18ef3d56709c083029688b4437c5673b6bab2db`. Apply the recorded row exclusions before appending the separate `wpack2/prior_added.parquet` entries. The writer-origin study uses this mapping to distinguish a real negative membership from an unnormalized alias. [Frozen builder](../data/tmp/v13/execution_root_v4/source/src/casmi/denovo/data.py)
 
