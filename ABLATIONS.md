@@ -21044,11 +21044,13 @@ strata. [Bench protocol](docs/bench.md)
 
 ## 2026-11-20: dc2, c2 trained on the decision it serves (agent dc2; brief `docs/briefs/2026-11-20/dc2.md`; code `src/casmi/aligned/dc2.py`; runs `runs/dc2/{listwise,mle}`; scratch `data/tmp/dc2_20261120/`)
 
-Status: bench v3 complete; held-panel reads pending bench's incumbents. No continuation (mle, listwise, raw) and no
-two-term serving (formula-only prior or donor bank) beats the served c2 at release on bench v3. Listwise's
-donor-centred PMI is measurably better (+.028 over its formula-only PMI, +.052 over served's bank PMI), but on bench
-v3 every two-term order is q + c x b, so a better PMI cannot surface where the prior is rewarded; the Enveda panel
-(prior alone ~.006) is the deciding read.
+Status: bench v3 complete; held-panel standalone read (mle vs listwise) complete; served-row comparison pending
+bench's incumbent pack. No continuation (mle, listwise, raw) and no two-term serving (formula-only prior or donor
+bank) beats the served c2 at release on bench v3. Listwise's donor-centred PMI is measurably better (+.028 over its
+formula-only PMI, +.052 over served's bank PMI), but on bench v3 every two-term order is q + c x b, so a better PMI
+cannot surface where the prior is rewarded. On the held panels listwise trails mle (NP q -.019 [-.027, -.012],
+Enveda -.0045), and both panels take c < 0. Every panel truth is in c2's training pack, so these panel reads likely
+measure leak, not transfer (see the held-panel results).
 
 **Design.** Continuation of the served c2 (`runs/aligned/c2/best.pt`, sha256 b8aab786…, step 3,000) on formula groups:
 formulas with k >= 2 measured training structures in `data/aligned/wpack2`. A step draws groups; each gives up to 4
@@ -21310,7 +21312,55 @@ need them read too (small: at most the writes per query). Predictions:
   If Enveda takes c >= 0, the donor-centred PMI has no panel where it can be served, and c2 training on that
   objective is not the lever.
 
-GPU used by dc2, measured: 48.0 min before the served re-read, +2.4 (re-read), +16.3 (donor reads) = 66.8 min.
+**Held-panel reads: standalone results, full roster, mle vs listwise (secondary read; jobs 22302-22305; CPU
+post-processing `scripts/dc2/panel.py twoterm`; `data/tmp/dc2_20261120/panel/{enveda,np}-series/{mle,listwise,twoterm}`).**
+All 2,000 truths on each panel are train-flagged in `data/aligned/wpack2`, c2's training pack (98.6% of its
+molecules are). Served c2 trained on every panel truth. Both continuations then held them out (series-guard v2) for
+their 3,000 steps. Score PMI + w x b over every roster identity, with w picked on the other four
+truth-formula folds (RR@25; ties count half; an unscored truth counts 0; 222 of 5.36M Enveda rows and 384 of 2.25M NP rows
+are unscored: unparseable spellings):
+
+| panel | arm | q (w = 1) | cross-fit | w chosen per fold | PMI alone | b alone |
+|---|---|---|---|---|---|---|
+| Enveda | mle | .9379 | .9443 | .5 .5 .5 .75 .5 | .9243 | .0086 |
+| Enveda | listwise | .9334 | .9429 | .5 x 5 | .8694 | .0093 |
+| NP | mle | .7789 | .7877 | .75 x 5 | .6085 | .2849 |
+| NP | listwise | .7595 | .7708 | .75 .5 .75 .75 .5 | .5083 | .2864 |
+
+Paired (2,000 queries per panel): listwise - mle on q, Enveda -.0045 [-.0090, +.0002], NP -.0194 [-.027, -.012]; on
+the cross-fit order -.0014 [-.0052, +.0023] and -.0169 [-.025, -.009]; on PMI alone -.055 [-.064, -.047] and -.100
+[-.110, -.090]; on b alone +.0007 and +.0014 (both CIs span 0). Cross-fit over q: mle +.0065 [+.002, +.011] Enveda,
++.0088 [+.003, +.014] NP; listwise +.0095 and +.0113.
+
+Predictions vs outcome:
+- Enveda takes w <= 1: hit (w = .5 in 9 of 10 arm-folds).
+- NP takes w >= 1.25: miss. NP takes w = .5-.75, the opposite side from bench v3's 1.25-1.5. Its prior alone is
+  strong (.285), but the leaked PMI (.61 alone) is stronger.
+- Formula-only PMI, listwise <= mle: hit. The gap is 3-5x bench v3's (-.055 / -.100 vs -.020).
+- q, listwise vs mle (Enveda +.000 to +.015, NP -.005 to +.010): both missed low. Listwise led mle by +.009 on
+  bench v3. It trails on both panels and loses outright on NP.
+
+Interpretation (inferred, not measured): these panels are leaked for every c2-derived score. The likeliest reading is
+that both the c < 0 choice and listwise's deficit come from that leak, not from the panels' chemistry. PMI alone reads
+.92 on Enveda, against .11 on bench v3, where c2 never saw the truths. A model that memorised spectrum -> structure
+for the truth gives the conditional term more weight than an unseen truth earns. Listwise forgets more of that
+memorisation: its PMI deficit grows from -.020 on bench v3 to -.055/-.100 on the panels. Both arms had the panel
+truths withheld. Distance alone does not explain the gap. Both arms sit almost equally far from c2 in parameter norm
+(listwise 18.80, mle 18.26; 15.99 apart). Whatever erased more of the memorised conditional lies in the direction
+listwise moved, not in how far it moved. Read this way, the panels measure departure from c2's memorised solution,
+not transfer. Telling the two apart takes served c2's q on the same
+rows, which bench's incumbent pack carries. Forgetting predicts served > mle > listwise there, with served's best w
+lower still; transfer predicts no such ordering. On bench v3 the order was served .444 > listwise .440 > mle .431.
+Until then the panel weight reads do not transfer to the hidden test, whose truths c2 did not train on.
+
+Consequence for the pre-registered trigger: Enveda takes c < 0, but listwise's q does not lead mle there (-.0045).
+The written rule needed both, so the listwise bank read (~33 GPU-min) is not triggered. The rule is also moot: on
+leaked truths the bank read would compare a donor-centred PMI against memorisation. Cheapest leak-free test of
+listwise's PMI on panel chemistry: a c2 retrained under series-guard v2. That is a full c2 training run, the lead's call.
+
+GPU used by dc2, measured: 48.0 min before the served re-read, +2.4 (re-read), +16.3 (donor reads) = 66.8 min; +21.0
+lost to the first panel jobs (KeyError after the GPU work, 22283-22287), +19.2 for the panel reads (NP 182/187 s,
+Enveda 392/392 s wall) = 107.0 min.
 
 Scratch kept: `data/tmp/dc2_20261120/{groups,groups_guard,read/*,derived/*,donors/*,report2,report3,twoterm*,strata*}`;
 arith checkpoints rebuilt bit-exactly in `runs/dc2/arith{1,2}`; their per-row reads deleted (~4.3 GPU-min each to
