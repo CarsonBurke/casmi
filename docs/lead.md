@@ -73,3 +73,11 @@ real same-formula natural products crowd novel truths (plausibility, not memoris
 
 Machine 2026-11-19: NVIDIA userspace 620.70 vs loaded module 615.71 breaks NVML until a reboot. Workaround:
 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:False`.
+
+Rethink 2026-11-20 (user). Post-hoc channels on W1's top two (the reference veto, isotope carbon counts, intensity
+allocation, arbitration) are local-minimum probes, not solutions. Their nulls point at the frame. The lesson is
+broader than those runs: do not run a channel whose null analysis already predicts. Near-isomer top-two pairs
+explain the same fragment formulas, so any function of that set is near-invariant between them. Those tests stopped.
+Two independent rethinks are running, kept apart so neither anchors the other: Astra (c8af77e8) and the agent
+`rethink` (data/tmp/rethink_20261120/DESIGN.md). The lead's own read is written in advance in
+agents/lead/RETHINK.md. Synthesis follows once both are in.
