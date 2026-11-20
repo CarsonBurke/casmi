@@ -1151,3 +1151,15 @@ teacher totals. `scripts/denovo/parity_fixture.py` joins the existing
 holdout, wpack2 and archived position data. Consumer is f0fast's writer
 precision qualification. It is separate from the D12 crossed-path fixture and
 serves as evaluation evidence only.
+
+D23's blinded tape at `data/tmp/writer_a_baseline_20261120/` (~43 MiB)
+contains the 524 request rows, 512 actual raw paths and incremental
+log probabilities per bag, and the decode and resource receipts.
+`scripts/denovo/writer_baseline.py` uses the frozen yardstick's request
+and membership tables to make the label-free input, then reads the
+writer A checkpoint and the existing corpus spectrum store. No
+ranker consumed the tape. The stopped CPU preparation populated the
+shared `data/cache/rdkit-*/writer_lexical_tape/` cache (5.6 MiB) with
+raw drawing to canonical drawing, elements and skeleton certificates
+using `td_keys.normalize` via `casmi.cache.cached_values`. Those records
+are reusable by future writers.
