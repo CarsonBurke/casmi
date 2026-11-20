@@ -47,3 +47,39 @@ def test_reader_spelling_is_bound_to_physical_archive_row(tmp_path, monkeypatch)
     scored = own.scored_drawings(rows)
     assert scored["scored_smiles"].to_list() == ["N=C", "C"]
     assert scored["smiles"].to_list() == ["another spelling", "C"]
+
+
+def test_conflict_issuing_successor_vetoes_whole_original_bags(tmp_path, monkeypatch):
+    base = tmp_path / "staging"
+    base.mkdir()
+    store = tmp_path / "corpus" / "spectra_store"
+    store.mkdir(parents=True)
+    pl.DataFrame({"mol_id": [0, 0, 1, 1, 2]}).write_parquet(store / "meta.parquet")
+    monkeypatch.setattr(own, "CORPUS", store.parent)
+    group = tmp_path / "group.npy"
+    np.save(group, np.array([0, 1, 0, 3, 4]))
+    monkeypatch.setattr(own, "mirror_groups", lambda: group)
+    bags = pl.DataFrame(
+        {
+            "mol": [0, 1, 2],
+            "truth_key": ["a", "b", "c"],
+            "contest": [0, 1, 2],
+            "spectra": [[0, 1], [2, 3], [4]],
+        }
+    )
+    bags.write_parquet(base / "bags.parquet")
+    pl.DataFrame({"spectrum_row": pl.Series([], dtype=pl.UInt32)}).write_parquet(
+        base / "excluded_spectra.parquet"
+    )
+    pl.DataFrame({"metric_key": pl.Series([], dtype=pl.String)}).write_parquet(base / "excluded_keys.parquet")
+    hashes = {
+        name: own.file_digest(base / f"{name}.parquet")
+        for name in ["bags", "excluded_keys", "excluded_spectra"]
+    }
+    own.write_json(base / "bag_binding.json", {"archived_bags": 3, "guards_and_bags": hashes})
+    out, info = own.clean_registry(base)
+    assert info["conflicting_bag_rows"] == [0, 1]
+    assert pl.read_parquet(out / "bags.parquet")["mol"].to_list() == [2]
+    assert pl.read_parquet(out / "excluded_spectra.parquet")["spectrum_row"].to_list() == [0, 2]
+    assert own.file_digest(base / "bags.parquet") == hashes["bags"]
+    assert own.clean_registry(base) == (out, info)

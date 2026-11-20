@@ -520,7 +520,9 @@ def main():
     ap.add_argument("--data", type=Path, default=Path("data"))
     ap.add_argument("--out", type=Path, default=experiment / "retrieval")
     ap.add_argument("--bags", type=Path, default=experiment / "own/registry_v2/bags.parquet")
-    ap.add_argument("--excluded-keys", type=Path, default=experiment / "own/registry_v2/excluded_keys.parquet")
+    ap.add_argument(
+        "--excluded-keys", type=Path, default=experiment / "own/registry_v2/excluded_keys.parquet"
+    )
     ap.add_argument("--sample", type=int, default=0, help="profile this many new keys in resolve")
     ap.add_argument("--limit", type=int, default=16)
     ap.add_argument("--full-bags", type=int, default=1024)
