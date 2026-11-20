@@ -495,17 +495,20 @@ def test_frozen_w1_overlay_keeps_scorers_and_adds_only_performance_assets(builde
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("updated " + name)
     extra = "data/e2s/isomers/fp.npy"
-    (tmp_path / extra).parent.mkdir(parents=True)
-    (tmp_path / extra).write_bytes(b"packed bits")
+    shared_root = tmp_path / "shared/data"
+    packed = shared_root / "e2s/isomers/fp.npy"
+    packed.parent.mkdir(parents=True)
+    packed.write_bytes(b"packed bits")
 
-    builder.stage_overlay("fast-w1", None, None, None, None, "ranker", [extra], base, frozen_w1=archive)
-    out = tmp_path / "data/kaggle/fast-w1"
+    builder.stage_overlay("fast-w1", None, None, None, None, "ranker", [extra], base,
+                          frozen_w1=archive, data_root=shared_root)
+    out = shared_root / "kaggle/fast-w1"
     assert (out / "src/casmi/submit.py").read_bytes() == (archive / "src/casmi/submit.py").read_bytes()
     assert (out / "src/casmi/molgraph.py").read_text() == "updated molgraph.py"
     for file in models.rglob("*"):
         if file.is_file():
             assert (out / file.relative_to(archive)).read_bytes() == file.read_bytes()
     manifest = json.loads((out / builder.RELEASE).read_text())
-    assert manifest["files"][extra] == builder.file_digest(tmp_path / extra)
+    assert manifest["files"][extra] == builder.file_digest(packed)
     with pytest.raises(ValueError, match="unrecognized"):
         builder.stage_overlay("fast-w1", None, None, None, None, "ranker", ["data/corpus"], base, frozen_w1=archive)
