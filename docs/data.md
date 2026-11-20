@@ -1711,6 +1711,20 @@ bindings. [Builder](../src/casmi/bench/build.py) ·
 [Reader](../src/casmi/bench/__main__.py) ·
 [Usage and split contract](bench.md).
 
+`data/bench/series-guard/wfsr-tuebingen-v2` is the extra whole-source
+guard used by `casmi.data.held_panels.CLEAN_SERIES` for new clean
+refits. It binds all 1,289 release metric keys, 622 additional
+measured direct Morgan r2/2048 analogue keys at Tanimoto ≥ .70,
+and 8,989 physical serving copy rows. The published owner table
+and exact scan joins add 80,731 corpus scans to the existing series
+guard. `identity-formulas.parquet` carries 1,161 source formula or alias
+strings for exact identity lookup. It has no training mask role. The
+separate Zenodo formula embargo remains in each eligible recipe.
+The historical `SERIES` guard resolves to its original masks.
+[Guard implementation](../src/casmi/data/held_panels.py) ·
+[Publication and pricing builder](../scripts/bench/publish_whole_source_guard.py) ·
+[Whole-source manifest](../data/bench/series-guard/wfsr-tuebingen-v2/manifest.json)
+
 `data/bench/fresh/v1/{fresh-massbank,fresh-enveda}.parquet` holds signed
 prospective identities, exact catalogue witnesses, source accession,
 instrument, adduct, energy and uncapped release peaks. MassBank has
