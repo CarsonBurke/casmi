@@ -184,13 +184,16 @@ def families(names: list[str]) -> dict[str, list[str]]:
 
 
 STAGE2 = ("INV", "FWD", "PRIOR", "LIB", "FORM")
+# Read from the query's spectra with no per-structure offset: omni's evidence, c2's PMI, the formula's fit.
+EVIDENCE = ("OMNI", "PMI", "FORM")
 OMNI_CORE = ("OMNI", "OMNIP", "PMI", "C2P", "C2Q", "PRIOR", "LIB", "FORM")
 
 
 @dataclass(frozen=True)
 class Arm:
-    """`keep` the families read; `constraints` None (any interaction), "additive" (each tree one family) or a pair
-    of families no tree may combine; `objective` LightGBM's; `pools` the training pools."""
+    """`keep` the families read; `constraints` None (any interaction), "additive" (each tree one family),
+    "evidence|prior" (each tree reads `EVIDENCE` alone or the other families alone: a prior term beside an evidence
+    term) or a pair of families no tree may combine; `objective` LightGBM's; `pools` the training pools."""
     keep: tuple[str, ...]
     constraints: str | tuple[str, str] | None = None
     objective: str = "lambdarank"
@@ -210,6 +213,11 @@ ARMS = {
     "S2e": Arm(STAGE2, pools=E180),
     "A1e": Arm(OMNI_CORE, pools=E180),
     "A2e": Arm(("OMNI", "OMNIP", "PRIOR", "LIB", "FORM"), pools=E180),
+    # Prior and evidence apart (common.md, approach-level critiques): an evidence-only arm with no per-structure
+    # prior, and evidence plus prior with no tree reading both (`EVIDENCE` against the rest).
+    "E": Arm(("OMNI", "PMI", "FORM")),
+    "E+P": Arm(OMNI_CORE, "evidence|prior"),
+    "A1-c2p": Arm(("OMNI", "OMNIP", "PMI", "C2Q", "PRIOR", "LIB", "FORM")),  # without c2's structure prior
     # A1 with one family pair kept apart
     "A1-omni*prior": Arm(OMNI_CORE, ("OMNI", "PRIOR")),
     "A1-pmi*prior": Arm(OMNI_CORE, ("PMI", "PRIOR")),
@@ -228,7 +236,11 @@ def arm_features(arm: Arm, names: list[str]) -> tuple[list[str], dict]:
     params: dict = {"objective": arm.objective}
     if arm.objective != "lambdarank":
         params |= {"metric": "ndcg"}
-    if arm.constraints == "additive":
+    if arm.constraints == "evidence|prior":
+        ev = {n for f in EVIDENCE for n in fam[f]}
+        params["interaction_constraints"] = [[i for i, n in enumerate(kept) if n in ev],
+                                             [i for i, n in enumerate(kept) if n not in ev]]
+    elif arm.constraints == "additive":
         params["interaction_constraints"] = [[kept.index(n) for n in fam[f]] for f in arm.keep if fam[f]]
     elif arm.constraints is not None:
         a, c = (set(fam[f]) for f in arm.constraints)
