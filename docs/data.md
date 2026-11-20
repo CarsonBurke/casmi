@@ -495,10 +495,16 @@ consumer is the D8 entry in ABLATIONS.
 
 `data/tmp/denovo_steer_20261119/preflight.parquet` contains one row for each of
 the 564 clean-z misses (9.6 KiB). `preflight.json` records rank-stratified held-out
-F prediction and scoped cost. The builder is `scripts/denovo/steering_preflight.py`.
+F prediction and scoped cost. The earlier all-pairs variant is in `all_pair_preflight.json`. The builder is `scripts/denovo/steering_preflight.py`.
 `guide.parquet` (1.6 MiB) binds 564 spectrum/formula rows, the 200 T-D fresh
 restart rows, and 323,328 sparse transitions, action tokens and soft scores.
 `guide.json` gives capacity, vocabulary, SHA-256 and scoped cost. Builder
 `scripts/denovo/steering_plan.py` uses the registered L2 and holdout F scores,
 wpack2 and the T-D plan. Consumers are `scripts/denovo/steering_decode.py`,
 the D9 ablation and `scripts/denovo/steering_eval.py`.
+
+`reuse_formula.json` records zero mismatches in the 200 reused query formulas.
+A transient user service waits for D6's published parity gate, submits the 420 s
+D9 decoder lease through the repository queue wrapper when eligible, records
+`decode_lease.json` and starts the already priced CPU keying on successful decode.
+Fresh F scoring depends on the actual capped shape counts.

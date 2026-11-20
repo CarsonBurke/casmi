@@ -315,7 +315,7 @@ The T-D overlap with the frozen F-readable group shows that hard prefixes can
 move a few keys into the top 25. It also shows unchanged raw reach and lower RR
 than the matched restart in the overlap. The next cheap test uses shrinkage-based
 continuation values from all archived writes and keeps every baseline-legal token.
-Its held-out trial of observed F ordering passes .584 concordance overall and .590
+Its held-out high-versus-low F trial reaches .612 concordance overall and .622
 on the 322-readable cell. The guide uses terminal F and can inherit structural
 selection effects. Natural exact-key results decide its value.
 [Paired plan](../../data/tmp/denovo_steer_20261119/PREDICTIONS.md)
