@@ -209,7 +209,8 @@ HARDNEG = ROOT / "data/tmp/hardneg_20261120/judge/curriculum/v1"  # Astra's sign
 
 
 def link_hn() -> None:
-    """The side `hn1` over Astra's native mining side (its `cands/` store, linked; its row order: `membership.parquet`'s):
+    """The side `hn1` over Astra's native mining side (its `cands/` store and its own per-token read `native/read/`,
+    linked; its row order: `membership.parquet`'s; run after Astra's final job, which may drop bags):
     pairs keep every native column, read under the native hypothesis formula (`formula` here; the bag's truth formula
     as `truth_formula`); bags carry their ordered spectrum rows."""
     out = OUT / "hn1"
@@ -223,9 +224,21 @@ def link_hn() -> None:
     pairs.hstack(member.select("base", "mined", "random")).write_parquet(out / "pairs.parquet")
     (pl.read_parquet(HARDNEG / "native/bags.parquet").select(pl.col("bag").cast(pl.Int64), pl.col("spectra").cast(pl.List(pl.Int64)))
      .write_parquet(out / "bags.parquet"))
-    if not (out / "cands").exists():
-        (out / "cands").symlink_to(HARDNEG / "native/cands")
-    print(json.dumps({"pairs": pairs.height, "bags": pairs["bag"].n_unique()}))
+    # Astra's reader writes the per-token read (native/read/, after its finiteness check): linked, never re-read here
+    for name, target in (("cands", HARDNEG / "native/cands"), ("tok.npy", HARDNEG / "native/read/tok.npy"),
+                         ("tok_off.npy", HARDNEG / "native/read/tok_off.npy")):
+        (out / name).unlink(missing_ok=True)
+        (out / name).symlink_to(target)
+    off = np.load(out / "tok_off.npy", mmap_mode="r")
+    assert len(off) == pairs.height + 1, "the native read and the pair table disagree"
+    from casmi.receipt import file_digest
+
+    report = {"pairs": pairs.height, "bags": pairs["bag"].n_unique(), "targets": int(off[-1]),
+              **{k: int(pairs[k].sum()) for k in ("base", "mined", "random")},
+              "bindings": {str(HARDNEG / f): file_digest(HARDNEG / f) for f in
+                           ("native/pairs.parquet", "membership.parquet", "folds.parquet", "native/read/tok.npy", "native/read/tok_off.npy")}}
+    (out / "link.json").write_text(json.dumps(report, indent=1) + "\n")
+    print(json.dumps(report, indent=1))
 
 
 def read(side: str) -> None:
