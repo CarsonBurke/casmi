@@ -21292,3 +21292,36 @@ GPU used by dc2, measured: 48.0 min before the served re-read, +2.4 (re-read), +
 Scratch kept: `data/tmp/dc2_20261120/{groups,groups_guard,read/*,derived/*,donors/*,report2,report3,twoterm*,strata*}`;
 arith checkpoints rebuilt bit-exactly in `runs/dc2/arith{1,2}`; their per-row reads deleted (~4.3 GPU-min each to
 restore).
+
+## 2026-11-20: writer, absent-truth system: reach ceiling, independent verification, placement (agent writer; brief in the lead's message; code `src/casmi/absent/`; scratch `data/tmp/writer_20261120/`)
+
+**Archived facts that set the frame (CPU, read before any prediction).** v3 dev C3 (e180 464, pub 585, np 97):
+- Served c2's 512 draws at W1's first formula emit the truth for e180 .894 / pub .667 / np .794 of C3 queries
+  (eval_lists v1 `written`); at the truth formula `runs/aligned/c2/reach` gives reach@1 .478/.284/.361,
+  @10 .810/.569/.722, @128 .912/.674/.794. e180 reach stays .82 at nn_lib < .6, so e180 C3 truths are not
+  just near library analogues. C3 truths are outside c2's prior, synthetic and measured sets (A′ exposure audit).
+- The W1 roster (NP-seed and guided edits) holds the truth for .239/.744/.979; listed or written .907/.860/.990.
+- Release C3 RR .474/.425/.547; c2 q alone .544/.347/.476 (bench `all` roster).
+- On listed + written rows at W1's formula (no W1 scores on writes): z(F0) + z(q) + z(A′) reads C3 .636/.468/.531
+  and C2 .618/.529/.688 (release C2 .863/.766/.881). Same-evidence scorers do not separate present from absent;
+  W1's catalogue-row evidence is what C2 rides on, so the decision is placement.
+- The opposite regime is series-absent chemistry: the archived series-held-out writer reaches .099 on clean z
+  (docs/history/denovo-decision-2026-11-19.md). Proposal matters there.
+
+**Ceiling read (planned, CPU).** Per C3 query and proposal source, is the truth (ik14, metric key checked on hits)
+reached directly within top-k, within one edit (`casmi.generate.edits.EDITS`, both directions) of a top-k seed, or
+within two (N1(seed) ∩ N1(truth))? Sources: c2 writes at W1's formula (top 1..512 by sampled score), c2 at the truth
+formula, W1 roster by release rank (top 10 as edit seeds), library spectral analogues (eval analogue index with eval
+molecules removed, top 8 per query, `data/tmp/judge_analog_20261119/eval/donors.parquet`). Detach hits from seeds
+that contain the truth are reported apart (a novel compound has no measured derivative). Stratified by nn_lib band.
+np-series repeats it with the truth deleted from the catalogue (analogue index with the guard's held scans removed).
+
+**Predictions (before running).**
+- P1. One edit of c2's top-10 writes adds truths outside listed ∪ written-512: e180 +.01 to +.03, pub +.02 to +.05.
+- P2. Library analogues (top 8): direct hit ~0 (eval molecules excluded); one-edit reach e180 .05-.15 (Enveda-180's
+  combinatorial series differ by building blocks, not by the NP edit set), pub .15-.30, np .25-.45; two edits add
+  +.05 to +.15 each.
+- P3. One edit of the W1 top 10 adds +.02 to +.06 on pub beyond the roster (the guided edits already took most).
+- P4. Union of every source within two edits: e180 .93-.96, pub .90-.94, np ~1.0. So on v3 C3 the ceiling from
+  better proposal is small (≤ .08 of queries) next to the reached-but-misranked share (e180 ~.45, pub ~.45).
+- P5. np-series, truth deleted: analogue one-edit reach .10-.25; two-edit .25-.45.
