@@ -59,8 +59,12 @@ def install_prefix(workspace, small, heavy, prefixes):
     if workspace.width % stems:
         raise ValueError("Draw count must be divisible by the number of stems")
     lanes = workspace.width // stems
+    if workspace.dtype is None:
+        from casmi.device import require_fp32_matmul
+
+        require_fp32_matmul(prefixes.device)
     with torch.autocast(prefixes.device.type, dtype=workspace.dtype,
-                        enabled=prefixes.device.type == "cuda", cache_enabled=False):
+                        enabled=prefixes.device.type == "cuda" and workspace.dtype is not None, cache_enabled=False):
         current, remaining, logp = prefix_prefill(
             workspace.forward, small, heavy, prefixes, workspace.atoms, workspace.vocab
         )
@@ -109,8 +113,8 @@ def draw(workspace, small, heavy, prefixes, seed):
 def read(model, pack, rows, out):
     import numpy as np
     import torch
-    from casmi.aligned.wdata import evidence_rows
 
+    from casmi.aligned.wdata import evidence_rows
     from casmi.denovo.fast_decode import DecodeWorkspace
     from casmi.device import amp_dtype
 
@@ -180,6 +184,7 @@ def digest(path):
 def main():
     import polars as pl
     import torch
+
     from casmi.aligned import score
     from casmi.aligned.pack import WriterPack
 

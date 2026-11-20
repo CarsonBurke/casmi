@@ -19752,3 +19752,197 @@ files.
 [Profile driver](data/tmp/fread_setup_20261120/run.py) ·
 [Lookup variant driver](data/tmp/fread_setup_20261120/variants.py) ·
 [Raw parity driver](data/tmp/fread_setup_20261120/raw.py)
+
+### Exact D7 and D16 q path regression
+
+Bind q144187 to denovo's signed D7 path, its two ordered acquisitions
+and the step-15000 A checkpoint. Bind q172005 to the exact 44-token
+T-D/D1 overlap, using its seven recorded acquisitions and 16-token
+prefix. Gate each CPU and CUDA path total at .006 nat. Separately
+check the compiled D16 width-eight prefill and width-512 suffix
+against dense scoring on the same memory. Enforce the .006 gate
+before and after the cache transfer as well as on the path sum.
+The explicit FP32 workspace must disable ambient autocast during
+prefill. Historical AMP continues to use the existing sampler mode.
+
+Predict 4–12 CPU-s for the eager CPU and GPU fixture builds, versus
+2 CPU-s minimum and up to 1.4 GiB anonymous versus .35 minimum.
+The compiled transfer needs about 1–3 GPU-s of actual instance
+service, with ~.5 GPU-s useful packed work. With its model and
+width-512 FP32 KV buffers expect peak device ≤4 GiB versus
+roughly 2.5 GiB compulsory state, .032 CPU-h versus .004 minimum,
+and 18–85 wall-s. Lease 115 s including lowering and test startup.
+Run the same two exact paths on both devices and the transfer on CUDA.
+
+Job 22198 passed the two exact CUDA regressions. Maximum path-sum
+error across q144187 and q172005 was 2.15e-5 nat on CPU and 1.21e-5
+on CUDA. The largest CPU–CUDA difference on either dense or cached
+score was 1.95e-5. The compiled q172005 replay passed with prefix,
+suffix and total errors of 2.38e-6, 7.70e-6 and 3.81e-6 nats,
+respectively. The entire GPU test wrapper took 26 s, 32 CPU-s and
+2.2 GiB peak anonymous. The focused CPU suite passed 45 tests,
+with three queued CUDA tests skipped. The D7 fixture, original
+T-D plan and raw sampled tape are bound by their recorded digests.
+
+[Exact regression tests](tests/test_denovo_precision_regression.py) ·
+[Queued CUDA receipt](data/tmp/e2s_20261109/logs/denovo-d7-d16-fp32-regression.log)
+
+### Mixed q qualification with independent BF16 encoders
+
+Use all 18 D7 paths and the exact D16 q172005 tape. Each device
+encodes the observed acquisitions in its own BF16 execution, then
+uses the same IEEE FP32 decoder and projected FP32 KV in teacher
+and forced incremental paths. Require .006 nat on both matched
+formula-masked paths and independently across devices. Keep native
+unmasked teacher as a separate cross-device measurement. Time five
+production sampler replays at width 512 and length 162 under each
+mode on one shared CUDA BF16 memory. Include the compiled D16
+width-eight prefill and cache transfer replay. Report the 1.5×
+device-service gate independently from numerical agreement.
+
+Forecast CPU .003 CPU-h vs .001 minimum, .8 GiB scoped anon vs
+.35 and zero GPU. CUDA predict 25–75 wall-s, 9–20 GPU-s versus
+about 7 GPU-s of packed replay service, .02 CPU-h vs .004 minimum,
+3.4 GiB scoped anon vs .5 and 3.8 GiB device vs 2.5 for the FP32 KV
+working set. Lease 110 s with the allocator override.
+
+### Mixed F qualification with independently encoded fragment states
+
+Use the same eight small real wires and 43,076-view projection from
+21961. Compare BF16 F, BF16 graph/fragment states with an IEEE FP32
+likelihood head, and end-to-end FP32. Check cross-device error on the
+eight wires, plus per-view and complete-bag error and sampled truth
+ranks on the larger CUDA panel. All CUDA arms use the same shaped
+wire and CUDA graphs, with eager model operations captured into
+each graph. Their matched event intervals price mixed arithmetic;
+the existing compiled serving package has a separate receipt.
+
+Predict 6–18 CPU-s for the small fixture and projection versus
+5 minimum, 1.4 GiB scoped anon versus .4 minimum, no GPU. CUDA
+predict 22–65 wall-s, 16–37 GPU-s measured service versus 12 s
+packed service, .018 CPU-h versus .008 minimum, 3 GiB scoped anon
+versus .4 and 7 GiB device versus 3.6 for three live graph arenas.
+Lease 95 s with the allocator override.
+
+#### Qualification results and decision
+
+22204 evaluated the mixed q split on 19 exact paths. Within-device
+teacher-versus-step maxima were 2.92e-5 nat on CPU and 4.09e-5 on
+CUDA. The compiled q172005 width-eight prefill and width-512 suffix
+agree with dense scoring to 7.15e-6 nat in the prefix and 9.54e-7
+on the whole path, using the same BF16 memory.
+
+Independent BF16 encoding left a CPU–CUDA step-score gap of
+.03093/.11406/.11487 nats at p50/p99/max. Seventeen of 19 paths
+exceeded .006, including q172005 at .03336 nat. The unmasked teacher
+also exceeded .006 on 17 paths, with .11486 maximum. Across five
+warm 512 × 162 CUDA sampling replays per arm, median device service
+was .44382 s for BF16 and 1.05948 s for mixed, **2.387×** against
+the 1.5× guard. Peak allocated device memory was 1.72 and 2.94 GiB.
+The wrapper used 49 wall-s, 61 CPU-s and 2.2 GiB scoped anonymous.
+The split misses both independent-device and throughput gates.
+
+22205 found a .002477-nat maximum mixed F CPU–CUDA difference on
+the eight real views. In the full 43,076-view CUDA panel, the mixed
+head's absolute difference from strict FP32 was .001117/.007044/
+.021153 nat at p50/p99/max, with 822 views above .006. Complete
+bags had .001864/.023216/.091432 nat at the same quantiles, with
+2,671 above .006. Compared with full FP32, the mixed head changed
+478 candidate positions and four first candidates within the
+sampled complete roster. One of 740 matched truth–rival margins
+changed sign at qid 141460. The BF16 graph-captured comparison had
+zero such truth–rival sign changes versus FP32 on this panel.
+
+Matched CUDA graph event sums for the same steady F batches were
+8.81 s BF16, 8.73 s mixed and 10.53 s full FP32. The mixed ratio
+was .99× on this graph-captured eager comparison, which prices
+the arithmetic without a serving-archive comparison. The wrapper
+used 43 wall-s, 58 CPU-s, 3.0 GiB scoped anonymous and 3.23 GiB
+peak allocated device. The F split meets the cost guard here and
+misses the .006 accuracy gate on the representative panel.
+
+Both served paths retain their current precision and score stores,
+so no served rank changed. The F rank counts above describe the
+sampled complete roster under the candidate arithmetic.
+
+[Mixed q CPU](data/tmp/decoder_mixed_20261120/cpu.json) ·
+[Mixed q CUDA and 512-draw cost](data/tmp/decoder_mixed_20261120/cuda.json) ·
+[F small CPU fixtures](data/tmp/decoder_mixed_20261120/f-cpu.json) ·
+[F matched CUDA and bag ranks](data/tmp/decoder_mixed_20261120/f-cuda.json) ·
+[q benchmark](data/tmp/decoder_mixed_20261120/q_mixed.py) ·
+[F benchmark](data/tmp/decoder_mixed_20261120/f_mixed.py)
+
+### Full stored-positive F observation on the signed W1 blockers
+
+Read the signed 24,591 (issued SID, corpus array row) requests for
+10,749 same-formula edges. Reuse 6,450 capped step-4737 values and
+read all 18,141 missing capped values plus up to 256 controls across
+atom bucket and scan length. All 11,461 graph records are already in
+MolStore. The 6,246 views over 128 peaks get paired evaluations of
+top-128 versus all positive stored peaks in the same 512-peak wire.
+The paired width keeps graph and item axes fixed and prices the
+observation change without assuming bit parity across eager and
+compiled entry points. Preserve both the serving capped estimate and
+the matched wide capped score. Use the frozen feature generator,
+matching tolerances, fragment caps and square-root weights, with
+normalization and peak features formed on the respective admitted
+set. Label >128 outside the serving peak envelope and a stored count
+of 512 at the corpus censoring boundary. Scores describe stored peaks.
+
+CPU preparation prediction .002–.006 CPU-h vs .001 minimum, 0 GPU-s
+and 1.1 GiB scoped anon vs .25 minimum. Use the existing fragment store
+and project only 1,901 native scans and their exact sealed spellings.
+The GPU reservation prediction will use the four-bucket count from
+that projection. Output stays in an experiment-specific ledger.
+
+GPU prediction before submission. The 18,141 missing native scores and 187 stratified
+archive controls need at least 36/32/21/1 batches by 24/40/64/96-atom bucket. Each
+paired 6,246-view arm needs at least 17/12/4/1. Applying measured native batch
+times of 10.62/16.3/20.5/17.6 ms yields 2.30 GPU-s before edge constraints,
+wider observation work and graph capture. Predict 4–9 s of device work, 18–50 s
+of wall, .010–.025 CPU-h, 3 GiB scoped anon and 2.5 GiB device relative to
+about .25 GiB host and 1.1 GiB device for the loaded model, scan operands and
+one active batch. The 75 s limit allows cold archive and loader startup variance.
+
+Job 22216 took 13.63 s scoped wall (6.93 s native, 2.73/1.91 s for
+the paired capped/positive passes), 26.85 CPU-s, 2.72 GiB scoped
+anon and 2.97 GiB peak device allocation. The raw cap failed the
+archive gate on 2/187 views, p50 .000470, p99 .006173, max .018681 nat.
+The two paired passes reused the same wide shapes and batch counts.
+Reread only the native arm with the registered fixed lookup and original
+acquisition cache. Its 90-batch lower bound is 1.35 GPU-s from the
+native shape census. Predict 1.5–2.5 GPU-s, 6–13 s wall, .006 CPU-h,
+2.7 GiB scoped anon and 2.3 GiB device against minima of .25 GiB
+host and 1.1 GiB device. Keep a 35 s lease for startup variance.
+
+Job 22218 reused the published condition and noise vectors for all
+1,832 acquisitions in the native subset and restored all four fixed
+lookup archives. Capped parity passed on 187 historical controls
+(p50 .000250, p99 .004952, max .005388 nat). The read took 9.23 s
+scoped wall, including 7.00 s in the reader and 1.32 s of measured
+steady device intervals. Scope CPU was 15.91 s, with 2.72 GiB anon
+and 1.32 GiB allocated on device. Measured steady intervals for each
+wide arm were 1.06 s over sampled batches, excluding warmup and graph
+capture. In bucket 24/40/64, the positive arm took 28.68/49.80/61.13 ms
+per steady batch. The 96-atom bucket had one batch.
+
+Published 24,591 finite pairs. The 6,450 signed capped scores were
+copied exactly. For each view, the serving baseline is
+`native_capped128_ll` and the paired intervention on that baseline is
+`native_plus_delta_ll`. The delta uses the common wide wire for views
+over 128 and is exactly zero otherwise. The direct wide capped value
+differs from the native cap by p50 .001010, p99 .006833 and max .016652
+nat across the 6,246 long views. Their matched observation delta has
+p01/p50/p99 of −2.229/−.579/+.036 nat. There are 1,506 views at the
+512-peak storage boundary. Interpret this as a change in the admitted
+stored observations for frozen F. Physics owns the blocker and
+censoring aggregation. CPU preparation took 1.91 s wall and 2.20 CPU-s,
+with .487 GiB scoped anon.
+
+[Signed request](data/tmp/physics_20261119/no_caps_scope/blocker_views.parquet) ·
+[Driver](data/tmp/f0_nocap_20261120/read.py) ·
+[Preparation](data/tmp/f0_nocap_20261120/prepare.json) ·
+[Raw pilot and paired timing](data/tmp/f0_nocap_20261120/read.json) ·
+[Fixed lookup receipt](data/tmp/f0_nocap_20261120/lookup.json) ·
+[Published ledger](data/tmp/f0_nocap_20261120/scores.parquet) ·
+[Publish and bridge receipt](data/tmp/f0_nocap_20261120/publish.json)

@@ -30,15 +30,19 @@ DRAW = 6
 BATCH = 32
 
 
-def replay(model, pack, plan, tokens):
+def replay(model, pack, plan, tokens, *, fp32=False):
     import torch
-    from casmi.aligned.wdata import evidence_rows
 
+    from casmi.aligned.wdata import evidence_rows
     from casmi.denovo.fast_decode import DecodeWorkspace
     from casmi.device import amp_dtype
 
     dev = next(model.parameters()).device
-    dtype = amp_dtype(dev)
+    if fp32:
+        from casmi.device import require_fp32_matmul
+
+        require_fp32_matmul(dev)
+    dtype = None if fp32 else amp_dtype(dev)
     idx = plan["qid"].to_list().index(QID)
     first = idx // BATCH * BATCH
     block = plan.slice(first, BATCH)
@@ -59,7 +63,7 @@ def replay(model, pack, plan, tokens):
 
     timings = {}
     started = perf_counter()
-    with torch.inference_mode(), torch.autocast("cuda", dtype=dtype):
+    with torch.inference_mode(), torch.autocast("cuda", dtype=dtype, enabled=dtype is not None):
         encode = torch.compile(model.encode, fullgraph=True)
         memory, mask = encode(counts, **obs)
         memory, mask = memory[at:at + 1].clone(), mask[at:at + 1].clone()
@@ -76,8 +80,9 @@ def replay(model, pack, plan, tokens):
         torch.cuda.synchronize()
         timings["dense_s"] = perf_counter() - started
         started = perf_counter()
+        precision = {"fp32": True} if fp32 else {}
         workspace = DecodeWorkspace(model, pack.vocab, memory, mask, model.token_atoms, DRAWS,
-                                    length, "sample", graph_chunk=CHUNK)
+                                    length, "sample", graph_chunk=CHUNK, **precision)
         small = make_prefix_cache(workspace, STEMS)
         workspace.reset(heavy)
         install_prefix(workspace, small, heavy, small_stems)
@@ -85,7 +90,7 @@ def replay(model, pack, plan, tokens):
         torch.cuda.synchronize()
         timings["prefill_s"] = perf_counter() - started
         started = perf_counter()
-    with torch.inference_mode(), torch.autocast("cuda", dtype=dtype, cache_enabled=False):
+    with torch.inference_mode(), torch.autocast("cuda", dtype=dtype, enabled=dtype is not None, cache_enabled=False):
         steps = []
         for forced in tokens[prefix_len + 1:]:
             logits = workspace.forward(workspace.token, workspace.remaining, workspace.cache)
@@ -116,6 +121,7 @@ def main():
     args = parser.parse_args()
 
     import torch
+
     from casmi.aligned import score
     from casmi.aligned.pack import WriterPack
 

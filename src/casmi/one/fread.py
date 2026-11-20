@@ -272,6 +272,8 @@ class Stream(torch.utils.data.IterableDataset):
     view_cache = 4096
     profile_batches = False
     read_ahead_fragments = True
+    # Custom streams pass their shape table to _out when emitting the wire.
+    shapes = fdata.SHAPES
 
     def __init__(self, out: Path, jobs: list[tuple[int, np.ndarray]], wire: bool = False):
         self.out, self.jobs, self.wire = out, jobs, wire
@@ -328,7 +330,7 @@ class Stream(torch.utils.data.IterableDataset):
             )
 
         for k, inst in assigned_jobs(self.jobs, self.cursor, w, workers):
-            sh = fdata.SHAPES[k]
+            sh = self.shapes[k]
             urow, first = np.unique(rows[inst], return_index=True)
             last = np.r_[first[1:], len(inst)]
             records = urow if mrow is None else mrow[np.searchsorted(sid, urow)]
@@ -357,8 +359,8 @@ class Stream(torch.utils.data.IterableDataset):
                 yield self._out(b, slots)
 
     @staticmethod
-    def _out(b: fdata.Batch, slots: list[int]) -> dict[str, np.ndarray]:
-        k = np.array(fdata.SHAPES.index(b.shape))
+    def _out(b: fdata.Batch, slots: list[int], shapes=fdata.SHAPES) -> dict[str, np.ndarray]:
+        k = np.array(shapes.index(b.shape))
         if b.wire:
             b.v["slot"][:len(slots)] = slots
             return {"buf": b.buf, "bucket": k}

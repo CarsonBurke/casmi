@@ -567,6 +567,21 @@ there. Builders in `scripts/toys/prior/` (run from the worktree root with `PYTHO
 
 The [f0 step-4737 evidence](../data/eval_lists/v1/f0_step4737/) joins to the manifest on `(qid, drawing_id)`. Its `scores.parquet` gives the number of native acquisitions requested, the number scored and the sum of their log likelihoods. A missing acquisition makes the sum null. The table `view_ll.parquet` maps graph SID and corpus spectrum row to the individual log likelihood and its archive origin. Acquisition input signatures, learned condition/noise vectors and the checkpoint binding accompany it. The five published files occupy 51.6 MiB, with 1,817,476 drawing/bag rows and 4,420,017 usable drawing/acquisition likelihoods. Graph encodings were reused within the run. Future encoders can use the registered fragments and spectrum inputs or retrieve exact scalar likelihoods for the same checkpoint and acquisitions. The [placement evaluation](../data/tmp/toys_20261119/astra/challenge_f0_placement/evaluation/) stores the actual top-25 competition keys, paired query outcomes and formula-cluster uncertainty. The [compiler cache receipt](../data/cache/torchinductor_f0_step4737/astra_f0_compiler_cache.json) identifies reusable compilation products. [Score builder](../scripts/toys/challenge_f0_score.py) · [Placement evaluator](../scripts/toys/challenge_f0_evaluate.py)
 
+The [stored-positive blocker ledger](../data/tmp/f0_nocap_20261120/scores.parquet)
+(501,848 bytes) covers 24,591 exact graph SID and corpus scan pairs from the
+signed physics W1 blocker request. It records the native capped step-4737
+score and its archive origin, the paired capped and full stored-positive
+scores, and the paired delta applied to the native baseline. Views up to
+128 peaks reuse the same score in both arms. Longer views use a common
+512-peak wire. Stored scans with 512 peaks carry the corpus boundary flag.
+The experiment's `read.py` builds the ledger through `casmi.one.fread` and
+the published acquisition cache, with no new structure or spectrum store.
+Physics consumes it for aggregation and censoring. The directory retains
+the preparation, timing and qualification receipts and the score inputs
+used for publication.
+[Builder](../data/tmp/f0_nocap_20261120/read.py) ·
+[Binding and parity](../data/tmp/f0_nocap_20261120/publish.json)
+
 Frozen f0 executable cache under `data/cache/torchinductor_f0_step4737/aoti/`. Two serialized
 Dynamo executables (`.ptd`, 54.2 MiB total) cover the 24- and 40-atom wire buckets.
 They store compiler products and guards. Readers supply the step-4737 EMA and acquisition
