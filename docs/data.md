@@ -497,6 +497,18 @@ view capacity includes replayed controls.
 [Builder and verifier](../scripts/toys/benchmark_f0_centre.py) ·
 [Paired evidence and price](../ABLATIONS.md#centred-f0-fixed-lookup-packages)
 
+The checkout-native fixed lookup archives occupy 104.95 MiB in the same
+directory and end in `-fixed-lookup-7748c8ceda6e66e5.ptd`. The four shape
+buckets share the step-4737 EMA and bind 4,684,030 active view slots plus
+one sentinel and up to 16,384 acquisition rows. The builder is
+`benchmark_f0_centre.py gpu build`, with published admission by the paired
+`gpu verify --publish` on the original 145,260 physical views from 21750.
+`challenge_f0_score.gpu` uses these archives automatically when the
+source-keyed files and table capacities match. Explicit backend choices
+remain available. `casmi.one.fread` shares the same collation and wire
+execution and retains its raw inference packages.
+[Qualification and breakdown](../ABLATIONS.md#one-native-frozen-f-execution-path)
+
 For structure exposure in the writer prior, [the original normalized keys](../data/tmp/v13/execution_root_v4/arrays/keys.npy) cover all 8,383,807 original corpus rows in order (`S14`, 117,373,426 bytes, SHA-256 `922013dfab43244ee496981ccf9b7ff488ae5416b7b8d5bbe5276db9aae628cc`). The frozen builder `casmi.denovo.data.prepare_keys` used `casmi.chem.metric_key` on each non-excluded source spelling, with blanks for excluded or failed rows. The source `data/denovo/corpus/corpus.parquet` has SHA-256 `5d85231e82859be88a2c398ee18ef3d56709c083029688b4437c5673b6bab2db`. Apply the recorded row exclusions before appending the separate `wpack2/prior_added.parquet` entries. The writer-origin study uses this mapping to distinguish a real negative membership from an unnormalized alias. [Frozen builder](../data/tmp/v13/execution_root_v4/source/src/casmi/denovo/data.py)
 
 The [alternate writer A′ evidence](../data/eval_lists/v1/q_aprime_step15000/) stores sequence log probabilities in nats for the exact canonical drawing and native bag at 1,098,864 distinct `(qid, drawing_id)` pairs. `scores.parquet` has UInt32 identifiers and a nullable Float64 score, 1,097,904 finite pairs, 8,101,992 bytes, SHA-256 `f1825f1ec0069aad9a025aaa16a45a651d059c1d348781f2893d814c709466df`. The 16,185-byte [binding](../data/eval_lists/v1/q_aprime_step15000/binding.json) identifies the checkpoint, CE handling, exact support, compiler/native parity and resource costs. Consumers are the c2 ranker, scorer-origin comparison and prospective write issuer. [Scorer](../scripts/toys/challenge_cross_q_score.py) · [Origin evaluator](../scripts/toys/challenge_cross_q_eval.py) · [Training membership](../scripts/toys/challenge_cross_q_exposure.py)

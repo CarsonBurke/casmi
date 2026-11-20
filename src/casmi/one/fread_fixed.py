@@ -2,16 +2,18 @@
 
 import hashlib
 import inspect
-from functools import partial
+import pickle
+from functools import cache, partial
 
 import torch
 
 from casmi.f0_runtime import package_path
 from casmi.one import fdata
-from casmi.one.fread_runtime import Values, raw_on_wire
+from casmi.one.fread_runtime import Values, guarded_raw, raw_on_wire
 
 MAX_VIEWS = 4_684_030
-MAX_ACQUISITIONS = 11_666
+MAX_ACQUISITIONS = 16_384
+THREADS = 2
 
 
 def lookup(model, slot):
@@ -42,7 +44,7 @@ def bind(model, slot, cond, noise):
 
 def archive_path(root, shape, dim, device):
     base = package_path(root, shape, dim, device=device)
-    metadata = (MAX_VIEWS, MAX_ACQUISITIONS, torch.get_num_threads(), inspect.getsource(lookup),
+    metadata = (MAX_VIEWS, MAX_ACQUISITIONS, THREADS, inspect.getsource(lookup),
                 inspect.getsource(bind), inspect.getsource(build), inspect.getsource(Values))
     key = hashlib.sha256(repr(metadata).encode()).hexdigest()[:16]
     return base.with_name(f"{base.stem}-fixed-lookup-{key}.ptd")
@@ -60,16 +62,31 @@ def build(path, model, slot, shape):
     candidate.save_compiled_function(str(path), external_data={"model": model, "slot": slot})
 
 
-def functions(model, buckets, root, slot, cond, noise):
+def functions(model, buckets, root, slot, cond, noise, *, required=True):
+    torch.set_num_threads(THREADS)
     dim = model.f.config.d_cond
     slot = bind(model, slot, cond, noise)
     bound, paths = {}, {}
+
+    @cache
+    def fallback():
+        return torch.compile(lookup(model, slot), dynamic=False)
+
     for k in sorted(buckets):
         path = archive_path(root, fdata.SHAPES[k], dim, slot.device)
-        with path.open("rb") as data:
-            compiled = torch.compiler.load_compiled_function(
-                data, f_globals=globals(), external_data={"model": model, "slot": slot}
-            )
-        paths[k] = path.name
+        try:
+            with path.open("rb") as data:
+                compiled = torch.compiler.load_compiled_function(
+                    data, f_globals=globals(), external_data={"model": model, "slot": slot}
+                )
+        except (OSError, RuntimeError, ValueError, pickle.UnpicklingError, EOFError) as error:
+            if required:
+                raise
+            print(f"bucket {k}: cannot load {path.name}, using torch.compile ({error})", flush=True)
+            compiled = fallback()
+        else:
+            paths[k] = path.name
+            if not required:
+                compiled = guarded_raw(compiled, fallback, paths, k)
         bound[k] = model, partial(raw_on_wire, compiled)
     return bound, paths

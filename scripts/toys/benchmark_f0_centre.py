@@ -29,6 +29,7 @@ def build(source, staging):
     if not (source / "acquisition.pt").is_file():
         raise FileNotFoundError(source / "acquisition.pt")
     native.OUT = source
+    torch.set_num_threads(fread_fixed.THREADS)
     cap_compile_pool()
     device = torch.device("cuda")
     torch.set_float32_matmul_precision("high")
