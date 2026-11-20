@@ -67,36 +67,60 @@ def band_width(slots: int) -> int:
     return min(-(-slots // BLOCK), 2 * -(-MAX_FRAGMENTS // BLOCK) + 4)
 
 
-def run_block_mask(run: torch.Tensor, mask_mod) -> BlockMask:
-    """The BlockMask of attention within runs (`run` non-decreasing). A last, partial block is completed by
-    a run of its own (outside the sequence, which flex attention bounds).
+def run_block_mask(run: torch.Tensor, mask_mod, kv_run: torch.Tensor | None = None,
+                   width: int | None = None) -> BlockMask:
+    """The BlockMask of attention within runs (`run` non-decreasing): query i attends to key j only if both lie in
+    one run. Self-attention by default; with `kv_run` (non-decreasing too) cross attention from a sequence of runs
+    `run` to one of runs `kv_run`. A last, partial block is completed by a run of its own (outside the sequence,
+    which flex attention bounds). `width`: the most key blocks one query block can reach (default `band_width`'s,
+    which assumes runs of at most MAX_FRAGMENTS slots; longer runs need a wider band, at most the key blocks).
 
     Block j is reachable from block i if their run ranges overlap; with run ranges non-decreasing, those j
     are contiguous, [first_i, last_i]. Of them, the blocks lying wholly within the single run of a block i
     that lies within one run are full (no mask_mod); they too are contiguous, [fs_i, fe_i], inside the reach,
     which leaves partial blocks on either side. The relation is symmetric, so the transposed (query-side)
-    tables equal the key-side ones."""
-    slots = run.shape[0]
-    nb, W = -(-slots // BLOCK), band_width(slots)
-    r = torch.cat([run, (run[-1:] + 1).expand(nb * BLOCK - slots)]).view(nb, BLOCK)
-    lo, hi = r[:, 0].contiguous(), r[:, -1].contiguous()
-    first = torch.searchsorted(hi, lo)
-    last = torch.searchsorted(lo, hi, right=True) - 1
-    single = lo == hi
-    fs = torch.where(single, torch.searchsorted(lo, lo), last + 1)
-    fe = torch.where(single, torch.searchsorted(hi, hi, right=True) - 1, last)
-    n_left, n_right, n_full = fs - first, last - fe, fe - fs + 1
-    t = torch.arange(W, device=run.device)
+    tables are the same construction with the roles swapped (equal to the key-side ones for self-attention)."""
+    pad = run[-1:] + 1 if kv_run is None else torch.maximum(run[-1:], kv_run[-1:]) + 1
+
+    def blocks(r: torch.Tensor):
+        nb = -(-r.shape[0] // BLOCK)
+        r = torch.cat([r, pad.expand(nb * BLOCK - r.shape[0])]).view(nb, BLOCK)
+        return r[:, 0].contiguous(), r[:, -1].contiguous()
+
+    q_lo, q_hi = blocks(run)
+    if kv_run is None:
+        kv = q = _reach(q_lo, q_hi, q_lo, q_hi, width or band_width(run.shape[0]))
+        lengths = (run.shape[0], run.shape[0])
+    else:
+        k_lo, k_hi = blocks(kv_run)
+        kv = _reach(q_lo, q_hi, k_lo, k_hi, width or k_lo.shape[0])
+        q = _reach(k_lo, k_hi, q_lo, q_hi, width or q_lo.shape[0])
+        lengths = (run.shape[0], kv_run.shape[0])
+    return BlockMask(seq_lengths=lengths, kv_num_blocks=kv[0], kv_indices=kv[1], full_kv_num_blocks=kv[2],
+                     full_kv_indices=kv[3], q_num_blocks=q[0], q_indices=q[1], full_q_num_blocks=q[2],
+                     full_q_indices=q[3], BLOCK_SIZE=(BLOCK, BLOCK), mask_mod=mask_mod)
+
+
+def _reach(lo: torch.Tensor, hi: torch.Tensor, k_lo: torch.Tensor, k_hi: torch.Tensor, W: int):
+    """`run_block_mask`'s tables of query blocks with run ranges [lo, hi] over key blocks with [k_lo, k_hi] (both
+    non-decreasing): partial and full block counts and indices, (1, 1, query blocks[, W]) int32 each. A query block
+    within one run may have no full key block (in cross attention a key block can straddle its run): then every
+    block of its reach is partial."""
+    first = torch.searchsorted(k_hi, lo)
+    last = torch.searchsorted(k_lo, hi, right=True) - 1
+    fs = torch.searchsorted(k_lo, lo)
+    fe = torch.searchsorted(k_hi, hi, right=True) - 1
+    has_full = (lo == hi) & (fs <= fe)
+    fs = torch.where(has_full, fs, last + 1)
+    fe = torch.where(has_full, fe, last)
+    n_left, n_right, n_full = (fs - first).clamp(min=0), (last - fe).clamp(min=0), fe - fs + 1
+    t = torch.arange(W, device=lo.device)
     left = n_left[:, None]
     partial = torch.where(t < left, first[:, None] + t, fe[:, None] + 1 + t - left)
     partial = torch.where(t < left + n_right[:, None], partial, 0)
     full = torch.where(t < n_full[:, None], fs[:, None] + t, 0)
     i32 = lambda x: x.to(torch.int32)[None, None].contiguous()  # noqa: E731
-    kv_num, kv_idx = i32(n_left + n_right), i32(partial)
-    full_num, full_idx = i32(n_full), i32(full)
-    return BlockMask(seq_lengths=(slots, slots), kv_num_blocks=kv_num, kv_indices=kv_idx, full_kv_num_blocks=full_num,
-                     full_kv_indices=full_idx, q_num_blocks=kv_num, q_indices=kv_idx, full_q_num_blocks=full_num,
-                     full_q_indices=full_idx, BLOCK_SIZE=(BLOCK, BLOCK), mask_mod=mask_mod)
+    return i32(n_left + n_right), i32(partial), i32(n_full), i32(full)
 
 
 class FragmentContext:

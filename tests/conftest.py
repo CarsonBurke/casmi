@@ -1,9 +1,19 @@
 import os
 
-import pytest
+# GPU work goes through mlq, which sets MLQ_JOB_ID in every job; a local run hides the devices, so GPU-marked tests
+# skip. Set before anything initialises CUDA, which reads the variable then. CASMI_ALLOW_LOCAL_GPU=1 overrides it.
+GPU_HIDDEN = "MLQ_JOB_ID" not in os.environ and os.environ.get("CASMI_ALLOW_LOCAL_GPU") != "1"
+if GPU_HIDDEN:
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+
+import pytest  # noqa: E402
 
 # Deterministic cuBLAS for tests that compare runs bitwise (`deterministic`); set before CUDA initialises.
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+
+
+def pytest_report_header(config) -> str | None:
+    return "GPU hidden: not an mlq job (no MLQ_JOB_ID); GPU tests skip" if GPU_HIDDEN else None
 
 
 @pytest.fixture
@@ -20,6 +30,8 @@ def deterministic():
 def _private_caches(tmp_path, monkeypatch):
     """Tests never read or extend the repository's cross-run caches (`casmi.cache`)."""
     import casmi.chem as chem
+    import casmi.data.corpus as corpus
+    import casmi.data.gnps as gnps
     import casmi.eval.candidates as candidates
     import casmi.generate.pipeline as pipeline
     import casmi.inverse.data as inverse_data
@@ -29,6 +41,8 @@ def _private_caches(tmp_path, monkeypatch):
 
     cache = tmp_path / "cache"
     monkeypatch.setattr(candidates, "KEY_CACHE", cache / "metric_keys")
+    monkeypatch.setattr(corpus, "INFO_CACHE", cache / "structure_info")
+    monkeypatch.setattr(gnps, "INCHI_CACHE", cache / "smiles_of_inchi")
     monkeypatch.setattr(pipeline, "IDENTITY_CACHE", cache / "identities")
     monkeypatch.setattr(pipeline, "EDIT_CACHE", cache / "edit_products")
     monkeypatch.setattr(inverse_data, "CACHE", cache)

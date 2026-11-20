@@ -31,13 +31,12 @@ import polars as pl
 import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
-from torch.utils.tensorboard import SummaryWriter
 
 from casmi.autocull import AutoCullHook, MetricSpec
 from casmi.checkpoint import Checkpointer, save_atomic
 from casmi.config import parse_config
 from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, compile_static, use_expandable_segments
-from casmi.forward.model import scatter_lse
+from casmi.forward.likelihood import scatter_lse
 from casmi.holdout import (
     STRUCTURES,
     binding_changes,
@@ -62,6 +61,7 @@ from casmi.inverse.regularization import make_inverse_optimizers
 from casmi.molgraph import GraphStore, graph_cache
 from casmi.receipt import differences, file_digest
 from casmi.spectra import LIB_INDEX, MAX_CE_VALUES, SpectrumStore
+from casmi.tb import SummaryWriter
 from casmi.training import (
     EMA,
     GradNorms,

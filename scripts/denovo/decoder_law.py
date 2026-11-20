@@ -174,6 +174,22 @@ def read(pack, q, paths, model, device, emit):
     return perf_counter() - start
 
 
+def miss_log_probability(probability):
+    import numpy as np
+
+    if probability.max() > 1 + 1e-5:
+        raise ValueError("Distinct cached spellings exceed probability one")
+    with np.errstate(divide="ignore"):
+        return np.log1p(-np.clip(probability, 0, 1))
+
+
+def draws_to_half(log_miss):
+    import numpy as np
+
+    with np.errstate(divide="ignore"):
+        return np.maximum(1, np.ceil(np.log(.5) / log_miss))
+
+
 def summary(t):
     import numpy as np
     import polars as pl
@@ -196,12 +212,9 @@ def summary(t):
         graph_mass = graph_log_mass(torch.from_numpy(logp), 1).exp().numpy()
         old_miss = ~by_key["found"].to_numpy()
         for arm, p in zip(ARMS[1:], graph_mass.T, strict=True):
-            if p.max() > 1 + 1e-5:
-                raise ValueError("Distinct cached spellings exceed probability one")
-            with np.errstate(divide="ignore"):
-                log_miss = np.log1p(-np.clip(p, 0, 1))
-                hit = -np.expm1(512 * log_miss)
-                draws50 = np.maximum(1, np.ceil(np.log(.5) / log_miss))
+            log_miss = miss_log_probability(p)
+            hit = -np.expm1(512 * log_miss)
+            draws50 = draws_to_half(log_miss)
             median_draws50 = float(np.median(draws50[old_miss]))
             arms[arm] = {"known_path_p512": float(hit.mean()),
                          "known_path_p512_on_old_misses": float(hit[old_miss].mean()),

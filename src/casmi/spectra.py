@@ -25,9 +25,10 @@ LIBS = (
 # Libraries of the serving library beyond the training corpus share the embedding row of the library whose records
 # they extend (same source and conventions); a row of their own would be untrained.
 # HMDB's copies (`casmi.data.hmdb`) take the row of the release they were copied from; HMDB's own runs, of no trained
-# library, take "unknown".
+# library, take "unknown". GNPS's libraries (`casmi.data.gnps`) take the corpus's GNPS row.
 LIB_ALIASES = {"massbank_ext": "massbank", "enveda-180_ext": "enveda-180", "hmdb-massbank_ext": "massbank",
-               "hmdb-mona_ext": "mona", "hmdb-gnps_ext": "gnps", "hmdb_ext": "unknown"}
+               "hmdb-mona_ext": "mona", "hmdb-gnps_ext": "gnps", "hmdb_ext": "unknown", "gnps_ext": "gnps",
+               "gnps-multiplex_ext": "gnps"}
 LIB_INDEX = {lib: i for i, lib in enumerate(LIBS)} | {alias: LIBS.index(lib) for alias, lib in LIB_ALIASES.items()}
 MAX_CE_VALUES = 6
 

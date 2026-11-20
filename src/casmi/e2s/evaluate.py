@@ -47,6 +47,7 @@ import numpy as np
 import polars as pl
 
 from casmi.eval.report import NON_NP_SHARE, TIES, reciprocal_ranks, report
+from casmi.fusion import last
 from casmi.queries import read_queries
 from casmi.rank import KEYS, above_stage1, shortlist_view, stage2_shortlist
 from casmi.studies.fgate_standalone import CELLS, PROFILE, QUERIES, ROOT, SHORT, per_query, rows
@@ -87,12 +88,6 @@ def attach(table: pl.DataFrame, scores: pl.DataFrame) -> pl.DataFrame:
     t = table.join(scores, on=KEYS, how="left", maintain_order="left")
     assert t.height == table.height, "the scores repeat a candidate"
     return t
-
-
-def last(score: str) -> pl.Expr:
-    """`score` with its missing values below every present one of the table (and tied with one another)."""
-    low = pl.col(score).min()
-    return pl.col(score).fill_null(low - low.abs() - 1).fill_null(0.0)
 
 
 def coverage(t: pl.DataFrame) -> dict[str, int]:

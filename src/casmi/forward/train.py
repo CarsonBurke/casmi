@@ -29,7 +29,6 @@ from pathlib import Path
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
-from torch.utils.tensorboard import SummaryWriter
 
 from casmi.autocull import AutoCullHook, MetricSpec
 from casmi.checkpoint import Checkpointer, save_atomic
@@ -53,6 +52,7 @@ from casmi.forward.reference import Neighbours
 from casmi.holdout import STRUCTURES, binding_changes, require_kept_from, split_binding
 from casmi.molstore import MolStore
 from casmi.spectra import LIB_INDEX, SpectrumStore
+from casmi.tb import SummaryWriter
 from casmi.training import (
     EMA,
     device_lrs,
@@ -336,10 +336,11 @@ def make_collator(spectra: SpectrumStore, shape: BatchShape, cfg: TrainConfig,
 
 def hidden_matrices(model: ForwardModel | LocalForwardModel) -> list[torch.nn.Parameter]:
     """Weights Muon applies to: Linear layers between hidden states, i.e. not the item head (an output
-    layer over a large vocabulary) and not the narrow score / gate projections."""
+    layer over a large vocabulary) and not the narrow score / gate projections. A model declares its output layers
+    (`output_layers`); one that does not has the item head alone."""
+    outs = model.output_layers if hasattr(model, "output_layers") else (model.item_out,)
     return [m.weight for m in model.modules()
-            if isinstance(m, torch.nn.Linear) and min(m.weight.shape) >= 16
-            and not any(m is out for out in getattr(model, "output_layers", (model.item_out,)))]
+            if isinstance(m, torch.nn.Linear) and min(m.weight.shape) >= 16 and not any(m is out for out in outs)]
 
 
 def initialise(model: ForwardModel | LocalForwardModel, ckpt: Path, cfg: TrainConfig, binding: dict) -> None:

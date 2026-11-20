@@ -47,10 +47,11 @@ the four sampling changes passed the follow-up gate. This makes a new objective 
 promising than the tested decoding adjustments. The cached-path result alone gives no
 estimate of the gain from a new objective. [D1](../../data/tmp/denovo_20261119/decoder_law.json)
 
-The representation bet is to train on the **mass of a graph under the actual proposal law**,
+The original representation bet was to train on the **mass of a graph under the actual proposal law**,
 with spectrum-specific correction learned against competitors that the writer would emit.
-This uses the writer as both an evidence reader and a generator, compatible with the shared
-trunk and its cached graph and spectrum views. It differs from changing the mixture of
+The D4 revision below defers that objective and prioritizes transfer of measured spectrum
+evidence. The original design uses the writer as both an evidence reader and a generator,
+compatible with the shared trunk and its cached graph and spectrum views. It differs from changing the mixture of
 series-adjacent simulations or choosing local atom tokens with exact fragment support.
 
 1. For one correct identity, reuse distinct cached traversals and sum their formula-masked
@@ -175,3 +176,97 @@ This justifies an experiment that combines compatible frozen regions with spectr
    displacement. On clean z that is 12.7% of old misses. At 37% blind-mask compatibility
    it would require solving roughly one third of compatible misses. Use measured blind
    compatibility and same-mask spectral gains to choose whether to train at wider scale.
+
+## D4 revision to the training decision
+
+D4 puts 227/402 low-training-similarity misses in F's top 25, including 107 first.
+The nearer cell is 95/162 and 65 first. F retains a substantial own-spectrum advantage
+over T-C donors on the distant cell. The case for transferring spectral evidence is
+strongest on distant other chemistry. On NP-like misses F top-25 coverage is 67/157
+and the matched donor contrast is smaller. Among F-first misses against A's first emitted
+key, distant truths trail in both canonical formula-only and PMI margins. Nearer
+truths have positive median PMI and a much larger negative formula-only margin. This
+supports a separate retained-scaffold hypothesis particularly for the long-path group.
+[D4 rows and controls](../../data/tmp/denovo_20261119/probability_wall.json)
+
+The first training arm is a spectrum-dependent **continuation value** on writer A.
+Keep the writer frozen and learn the extra evidence available from F-type fragment
+interactions for completed graphs that share a decoder prefix. For a prefix, the
+target is the log mean of exponentiated, tempered terminal evidence over its existing
+continuation distribution. Natural sampled tails can estimate this expectation when
+prefixes have repeated continuations. Use paired true-minus-matched-wrong spectrum
+interactions on fixed rival graphs to learn query-specific evidence and supervise
+teacher-forced positive trajectories separately from those sampled tails. A continuation value at the
+child shifts its base token logit; within the same parent, normalization removes the
+shared parent value. The head supplies the first mechanism's signal during decoding
+without scoring complete F lattices at each step. Keep the formula/validity mask
+and shared cached evidence states. Include natural writer rivals, measured positive
+trajectories and a spectrum-blind control. Exact graph reach on a fresh matched decode
+against a same-checkpoint restart decides whether the head is useful. Train series-disjoint
+and select without the D4 targets. The physics line owns the fragment evidence interface;
+the generation line owns how it changes proposals. Astra supplies admission.
+
+**Decision before fit.** Reuse T-C scalars wherever both readers can use the identical
+physical drawings and acquisition rows. Freeze one true key and up to four emitted
+rivals per query (A first, F best where cached, and prespecified native-rank samples).
+Map corpus acquisition rows to A's wpack2 rows, exclude copy groups and reused
+donors, and report strict library/domain/adduct/CE support. Compare the two readers'
+truth–rival score interaction between true and wrong bags. Proceed with F supervision
+where F has surplus query-specific separation over A. A strong writer interaction
+paired with a bad formula-only margin favors the blind retained-scaffold experiment.
+Run the numerical replay on identical sampled paths if collecting fresh draws.
+Astra's path-mass audit found missing mass or numerical discrepancies on hits, so
+the nine-spelling delta cannot establish an effect of a new training objective.
+[Independent mass audit](../../data/tmp/toys_20261119/astra/challenge_decoder_mass/RESULT.md)
+
+**Cost before scheduling.** There are at most 470 donor-supported T-C bags. A five-graph,
+two-view read costs at most 4,700 canonical sequences, about 260,000 decoder tokens and
+940 bag encodes. The dense decoder minimum is about 15T operations (about .22 GPU-s
+at 70 TFLOP/s), plus attention and encodes. D1 implies a preliminary 12–40 s read budget
+including transfers, with 1.5–2.3 GiB host RSS and .8–1.3 GiB allocated GPU. Actual scoring
+support and F-cache overlap must be counted before this run.
+
+For a first full adapter fit, budget up to 8,192 eligible measured training bags, a
+true key and one frozen emitted rival, and two acquisition views at 60 tokens each.
+That is at most 1.97M decoder tokens. Cache one set of projected 64-wide BF16 states
+and base logits for every used position. Their packed payload is about .43 GiB plus
+metadata. The existing decoder needs about 115T dense operations (1.64 GPU-s analytic
+compute floor, same throughput assumption). Eight passes over a 64-by-52 output
+head with backward need about .32T operations, plus the actual losses, normalization
+and weight updates. Compare to D1's measured 36 s for .716M tokens. Preliminary
+stage budget 100–200 GPU-s to produce frozen states and 5–30 GPU-s for head fitting
+and evaluation, with 25 CPU-s for metadata, packing and reporting. A packed microbatch
+with one resident state/score cache needs about .7 GiB allocated above resident weights;
+provisional host RSS 2.2 GiB. F scoring, any new trajectory collection and end-to-end
+natural decoder evaluations are separate work items. Scope them from measured cache
+coverage and present the full cost before queueing the fit. Neither the crossed read
+nor training was queued in D4.
+
+## T-D · F-selected full-model prefixes
+
+Run the FRIGID audit proposal at 512 extra draws under three policies: a fresh A restart,
+A-selected archived prefixes and F-selected archived prefixes. Freeze 100 clean-z NP-like
+and 100 other archive misses; use the original true formula and acquired bags. Give each
+of eight distinct stems 64 draws where possible. Both selectors use the same finite-F,
+spellable roster and the same blind stem length for each query. Copy one prefix KV state
+into its draw lanes. Record actual paid and live sequence positions. Decode with the
+registered graph RNG, which makes the restart a contemporary control for both guided
+arms. The original archived batches used an earlier RNG implementation.
+
+After generation, count natural exact keys and keep at most 32 incremental keys per
+arm. F scores compete with the same full catalogue bucket and archived A writes.
+This answer-only cohort has no incumbent truth loss by construction. The endpoint
+cannot price displacement on the mixed production lists. Using f0 for both parent
+selection and final scoring also couples those two steps. An exact-key reach change is
+independent of that final score. An improvement over the restart and A-selected prefix
+is evidence for steering. A failure narrows the literal-prefix mechanism while leaving
+partial-graph completion and fragment-conditioned generation open. [Frozen protocol and costs](../../data/tmp/td_20261119/PREDICTIONS.md)
+
+The completed test reached four new identities with F prefixes, four with unrestricted
+restart and two with A prefixes. The common cap retained three, one and zero respectively.
+F-prefix gains were confined to non-NP queries. F-prefix RR .00342 trailed restart .00500,
+while costing .697 times its decoder lane-steps after the archived F scores were supplied.
+The ≥5 retained-extra gate failed. The next candidate for the physics interface is an
+evidence-conditioned decoder or completion mask that can change the encoding of a retained
+graph. F's score of the whole parent provides too weak a basis for choosing a fixed lexical
+stem in this experiment. [Paired outcomes](../../data/tmp/td_20261119/evaluation.json)

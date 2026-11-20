@@ -90,3 +90,87 @@ def test_first_host_copy_follows_pending_writes_to_recycled_staging_allocation()
     batch.load(host)
     assert torch.equal(batch.buf.cpu(), host)
     assert torch.equal(batch.staging.cpu(), host)
+
+
+class FloatShape:
+    def __init__(self, rows, cols):
+        self.fields = {'x': (np.float32, (rows, cols))}
+
+    def layout(self):
+        return layout(self.fields)
+
+    def views(self, buffer):
+        return views(buffer, self.layout()[0])
+
+
+def _mlp_loss(net, x):
+    """A forward and backward whose activations dominate memory: the loss and its gradient norm."""
+    loss = net(x).square().mean()
+    grads = torch.autograd.grad(loss, list(net.parameters()))
+    return torch.stack([loss.detach(), torch.linalg.vector_norm(torch.stack([g.norm() for g in grads]))])
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA required for graph capture')
+def test_prewarmed_shapes_share_one_pool_at_the_largest_shapes_memory():
+    """Two shapes' graphs warmed (`prewarm`) before either captures into one pool replay what the eager body
+    computes, and hold under 1.3x the memory of the larger alone; in a pool each, the same two hold well over it
+    (the measure tells the two apart)."""
+    import gc
+
+    from casmi.cuda_graph import GraphedStep, prewarm
+
+    device = torch.device('cuda')
+    torch.manual_seed(0)
+    width = 2048
+    net = torch.nn.Sequential(*[m for _ in range(4) for m in (torch.nn.Linear(width, width), torch.nn.GELU())]).to(device)
+
+    class Step(GraphedStep):
+        def _body(self):
+            self.out = _mlp_loss(net, self.batch.views['x'])
+
+    rows = (16384, 12288)
+    hosts = [torch.randn(r, width).numpy().view(np.uint8).reshape(-1) for r in rows]
+    hosts = [torch.from_numpy(h.copy()).pin_memory() for h in hosts]
+
+    def graphs(shared):
+        handle = torch.cuda.graph_pool_handle()
+        return [Step(StaticBatch(FloatShape(r, width), device), warmup=2,
+                     pool=(lambda: handle) if shared else (lambda: None)) for r in rows]
+
+    def reserved_after(steps):
+        """Memory reserved by the steps' captures (and their static batches), from a clean allocator."""
+        torch.cuda.synchronize()
+        gc.collect()
+        torch.cuda.empty_cache()
+        before = torch.cuda.memory_reserved(device)
+        made = steps()
+        prewarm([(s, h) for s, h in zip(made, hosts, strict=False)])
+        for s, h in zip(made, hosts, strict=False):
+            s(h)  # captures, then replays
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
+        used = torch.cuda.memory_reserved(device) - before
+        return used, made
+
+    _, made = reserved_after(lambda: graphs(True)[:1])  # one-time costs (cuBLAS workspaces) out of the figures
+    del made
+    single, made = reserved_after(lambda: graphs(True)[:1])
+    del made
+    both, made = reserved_after(lambda: graphs(True))
+    assert all(s.graph is not None for s in made)
+    for s, h in zip(made, hosts, strict=True):  # replays compute what the body computes eagerly
+        s(h)
+        torch.cuda.synchronize()
+        want = _mlp_loss(net, s.batch.views['x'])
+        torch.testing.assert_close(s.out, want, rtol=1e-5, atol=1e-6)
+    del made
+    apart, made = reserved_after(lambda: graphs(False))
+    del made
+    assert both < 1.3 * single, (both / 2**20, single / 2**20)
+    assert apart > 1.5 * single, (apart / 2**20, single / 2**20)
+    with pytest.raises(RuntimeError, match='prewarm after a capture'):
+        g = graphs(True)[:1]
+        prewarm([(g[0], hosts[0])])
+        g[0](hosts[0])
+        prewarm([(g[0], hosts[0])])
