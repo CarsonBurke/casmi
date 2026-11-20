@@ -15464,3 +15464,31 @@ has no BF16/64 cell. Neither 64-peak continuation qualifies for deployment or H1
 The extra read occupied 182.2 GPU-s, for 13.96 GPU-min across the complete experiment. It used 1.73 GiB
 peak allocated device memory and 2.56 GiB anonymous RAM per casmi.usage.
 [Quota decomposition and matched support](data/tmp/c2rank_20261119/discriminative/result/quota_precision.json)
+
+**CPU calibration follow-up.** A single scalar on the standardized q score was fitted independently for
+each checkpoint across the five sealed formula folds. All occurrences of each truth key stayed in one fold.
+The scalar maximized native judge MRR@25 on the four complementary folds over the registered 15-point grid
+and was used only on the held-out fold. The calibration matched the original issuer at weight 2 and Astra's
+held-out replay exactly. A global positive temperature cancels in the existing query/formula normalization.
+
+| Calibrated arm | Native judge Δ [95% interval] | Native C2 Δ | C2 firsts won / lost | Native C3 Δ | C3 firsts won / lost |
+|---|---:|---:|---:|---:|---:|
+| Untouched FP32/64 | −.00738 [−.02172, +.00411] | −.00162 | 10 / 22 | −.01580 | 4 / 18 |
+| MLE/64 | −.00405 [−.01898, +.00811] | −.01328 | 20 / 47 | +.00205 | 22 / 19 |
+| Listwise/64 | −.01740 [−.03674, −.00204] | −.00706 | 16 / 43 | −.03456 | 12 / 25 |
+
+Relative to each arm's fixed weight 2, calibration changes native judge MRR@25 by −.00091 for the untouched
+checkpoint, −.00263 for MLE and −.01136 for listwise. The result supplies no deployment candidate and
+no basis for the conditional longer fit. The calibration used 59.75 CPU-s, 1.89 GiB anonymous peak, and zero
+GPU. [Fold weights and calibrated placement](data/tmp/c2rank_20261119/discriminative/result/calibration/report.json)
+
+**Listwise CE contribution.** CPU backward on two original 16-list minibatches reconstructs both terms
+with the shared truth-token denominator. At initialization CE was 32–38% of combined loss and its
+full-parameter gradient L2 was 59–80% of the MLE gradient. The respective gradient cosines were
++.62 and +.88. At final listwise weights the loss share fell to 9–13% and the norm ratio to 16–27%.
+Truth softmax probability exceeded .99 on 29 of the 32 probed final training lists, versus 2 of 32
+at initialization. The CE term engaged and largely agreed with the MLE direction initially. These
+endpoint probes use CPU BF16 encoding plus FP32 decoding, and the original combined-loss logs do
+not recover component trajectories or establish sensitivity to CE weight, learning rate or step count.
+The probe used 332.64 CPU-s and 5.84 GiB anonymous peak with six threads and zero GPU.
+[Loss and gradient probe](data/tmp/c2rank_20261119/discriminative/result/loss_gradient_probe.json)
