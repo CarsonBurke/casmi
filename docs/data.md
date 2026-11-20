@@ -440,3 +440,17 @@ records CPU recovery of its 316 score rows, and `evaluation.json` plus `rr.parqu
 the complete 600 query/arm RR observations. T-D read those F scores and discarded
 zero-hit query scoring by construction. See the T-D entry in ABLATIONS for coverage
 and queue costs.
+
+### D5 blind retained-graph compatibility
+
+`data/tmp/partial_graph_20261119/` stores one cached-graph assay on the 200 T-D
+archive misses. `masks.parquet` (147,145 B; 6,368 rows) binds query, parent
+competition key and drawn-graph SID to each blind mask. `compatibility.parquet`
+(160,714 B; same rows) adds strict and relaxed target embedding outcomes, search
+trials and status. `queries.parquet` (4,482 B; 800 rows) includes one record per
+query, parent selector and removal size, including queries with no mask.
+`result.json` (2,982 B) provides group counts and resource use. Builder
+`python -m scripts.denovo.partial_graph` reads the T-D plan, holdout and L2 SID
+tables, and the registered drawn graph store. No structures or descriptors are
+added to that store. Consumers are the D5 entry in ABLATIONS and the de novo
+generation decision note.

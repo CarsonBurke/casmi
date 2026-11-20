@@ -141,14 +141,11 @@ catalogued. It supplies no verified catalogue-absent examples for this compariso
 [GNPS2 cohort](../../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/gnps2_direct_gold/RESULT.md)
 
 A labelled validation panel estimates the response of each regime. Private proportions
-need private availability labels or additional observations and a transport model. If such
-a probe is authorized, prepare two diagnostic packets with candidates outside the entire
-W1 key pool. Use archived c2-only keys in one and exact keys unique to the new generator
-in the other, with comparable issued-rank budgets. Freeze response vectors on the crossed
-labelled panel. A meaningful probe requires substantially different ratios of scores
-between the candidate populations, after allowing for public-like cases and score
-uncertainty. Historical score vectors leave public and Enveda-180 C3 compatible at the same
-zero signature, and the existing transport missed the held-out .510 release by .0755.
+remain unidentified. The 24-anchor transport sensitivity, at fourfold source leverage,
+allows .097–.395 W1 full-pool absence and .091–.365 joint C3 absence. These are feasible
+ranges conditional on the transport assumptions. The clean-z and Enveda-180 C3 response
+curves should be evaluated across this range. Submit to Kaggle on a credible gain.
+[24-anchor sensitivity](../../data/tmp/toys_20261119/astra/challenge_f0_placement/mix24/RESULT.md)
 
 For the next generation mechanism, test whether a **blindly chosen retained subgraph**
 leaves a learnable completion task. On 100 old misses, the closest of A's first 32 writes
@@ -272,3 +269,19 @@ The ≥5 retained-extra gate failed. The next candidate for the physics interfac
 evidence-conditioned decoder or completion mask that can change the encoding of a retained
 graph. F's score of the whole parent provides too weak a basis for choosing a fixed lexical
 stem in this experiment. [Paired outcomes](../../data/tmp/td_20261119/evaluation.json)
+
+## D5 revision after the cached graph assay
+
+At 40% connected removal, the 200 T-D misses gave 39 strict matches for F-selected
+parents and 23 for A, including 14 and 12 NP-like matches respectively. These results
+fail the .38 pooled and .30 NP-like advancement gate. Relaxing bond orders, charges,
+hydrogens and attachment constraints gave 79 and 67 matches. That leaves softer
+topology features open. Advance the paired own/donor evidence test for continuation
+values first. A tested hard mask can take credit only on compatible targets. After
+reweighting NP-like queries, F's strict compatibility is .219 among clean-z old misses.
+At rank five, full compatible-miss conversion, and no displacement, the fourfold
+mix24 sensitivity gives +.0035 to +.0142 gross for the pure clean-z-like response.
+The earlier fixed-formula Enveda-180 C3 reach ceiling gives +.0016 to +.0065 under
+the same rank and admission assumptions. Evaluate after Astra's existing issuer
+and preserve the uncertainty in the private mix.
+[D5 outcomes](../../data/tmp/partial_graph_20261119/result.json)
