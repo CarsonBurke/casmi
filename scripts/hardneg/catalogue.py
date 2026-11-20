@@ -87,7 +87,7 @@ def project(rows, queries, nominations):
     ).with_columns(pl.col("catalogue_nominated").fill_null(False))
 
 
-def build(data, selection, split_path, protected, guard_receipt, out):
+def build(data, selection, split_path, protected, guard_receipt, out, cohort_role="first128"):
     out.mkdir(parents=True, exist_ok=True)
     corpus = data / "denovo/corpus/corpus.parquet"
     archived = data / "tmp/v13/execution_root_v4/arrays"
@@ -95,16 +95,25 @@ def build(data, selection, split_path, protected, guard_receipt, out):
     manifest = json.loads((archived / "manifest.json").read_text())
     split = json.loads(split_path.read_text())
     guards = json.loads(guard_receipt.read_text())
-    if split["inputs"].get(str(guard_receipt.resolve())) != file_digest(guard_receipt):
-        # Worktree-relative symlinks can differ syntactically. Require the same parent digest by its explicit filename.
-        digests = [d for name, d in split["inputs"].items() if Path(name).name == "split.json"]
-        if digests != [file_digest(guard_receipt)]:
-            raise ValueError("first128 split does not inherit current parent exclusions")
-    if selection.stem != "first128":
-        raise ValueError("this producer requires the original signed first128 cohort")
+    lineage = []
+    parent = split_path
+    target = file_digest(guard_receipt)
+    while file_digest(parent) != target:
+        if parent.resolve() in lineage:
+            raise ValueError("cycle in split receipt lineage")
+        lineage.append(parent.resolve())
+        receipt = json.loads(parent.read_text())
+        parents = [(Path(k), v) for k, v in receipt["inputs"].items() if Path(k).name == "split.json"]
+        if len(parents) != 1:
+            raise ValueError("cohort split lacks a unique signed parent guard")
+        parent, signature = parents[0]
+        checked(parent, signature)
+    if cohort_role != selection.stem:
+        raise ValueError("selection needs its registered cohort role")
     inputs = {
         "builder": file_digest(Path(__file__)),
-        "first128": checked(selection, split["outputs"]["first128"]),
+        "cohort": checked(selection, split["outputs"][cohort_role]),
+        "cohort_role": cohort_role,
         "split": file_digest(split_path),
         "protected_keys": checked(protected, guards["outputs"]["protected_keys"]),
         "guard_receipt": file_digest(guard_receipt),
@@ -128,8 +137,8 @@ def build(data, selection, split_path, protected, guard_receipt, out):
             return existing
         with Scope(whole=True) as scope:
             queries = pl.read_parquet(selection, columns=["bag_id", "formula"]).sort("bag_id")
-            if len(queries) != 128:
-                raise ValueError("unexpected cohort size")
+            if not len(queries) or (cohort_role == "first128" and len(queries) != 128):
+                raise ValueError("unexpected registered cohort size")
             blocked = pl.read_parquet(protected, columns=["key"]).rename({"key": "metric_key"})
             # frozen_row is the physical original parquet offset, before exclusions. erow is a different store.
             rows = (
@@ -179,6 +188,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--selection", type=Path, default=SPLIT / "c2rank/first128.parquet")
+    parser.add_argument("--cohort-role", default="first128")
     parser.add_argument("--split", type=Path, default=SPLIT / "c2rank/split.json")
     parser.add_argument("--protected", type=Path, default=SPLIT / "protected_keys.parquet")
     parser.add_argument("--guard-receipt", type=Path, default=SPLIT / "split.json")
@@ -186,7 +196,15 @@ if __name__ == "__main__":
     args = parser.parse_args()
     print(
         json.dumps(
-            build(args.data, args.selection, args.split, args.protected, args.guard_receipt, args.out),
+            build(
+                args.data,
+                args.selection,
+                args.split,
+                args.protected,
+                args.guard_receipt,
+                args.out,
+                args.cohort_role,
+            ),
             indent=2,
         )
     )

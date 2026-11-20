@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -10,6 +11,7 @@ import polars as pl
 import pytest
 
 from casmi import hardneg
+from casmi.receipt import file_digest
 from scripts.hardneg import fit_cached, judge
 
 
@@ -93,7 +95,7 @@ def test_native_pairtable_and_list_update(tmp_path):
     hardneg.publish_round(store, 0, b, n, excluded_keys=[], excluded_spectra=[], inputs={"run": "fixture"})
     (tmp_path / "vocab.json").write_text(json.dumps({"tokens": ["<pad>", "<bos>", "<eos>", "C", "O"]}))
     side = tmp_path / "side"
-    counts = judge.prepare_side(store, [0], side, tmp_path)
+    counts = judge.prepare_side(store, [0], side, tmp_path, max_rivals=2)
     assert (counts["pairs_graph"], counts["pairs_readable"]) == (4, 3)
     read = side / "read"
     read.mkdir()
@@ -112,6 +114,32 @@ def test_native_pairtable_and_list_update(tmp_path):
         checkpoint_sha256="fixture",
     )
     (read / "read.json").write_text(json.dumps(binding))
+    other = tmp_path / "other"
+    shutil.copytree(side, other)
+    for block in (side, other):
+        local_pairs = pl.read_parquet(block / "pairs.parquet")
+        local_bags = pl.read_parquet(block / "bags.parquet")
+        if block == other:
+            local_pairs = local_pairs.with_columns(bag_id=pl.lit("other-owner"))
+            local_bags = local_bags.with_columns(bag_id=pl.lit("other-owner"))
+            local_pairs.write_parquet(block / "pairs.parquet")
+            local_bags.write_parquet(block / "bags.parquet")
+            changed = binding | {"inputs": {name: judge._digest(block / name) for name in judge.SIDE_INPUTS}}
+            (block / "read/read.json").write_text(json.dumps(changed))
+        local_bags.write_parquet(block / "graph_bags.parquet")
+        local_pairs.with_row_index("feature_row").with_row_index("graph_pair").write_parquet(
+            block / "graph_pairs.parquet"
+        )
+        signed = {
+            "inputs": {"selection": {"sha256": block.name}, "guard_parent": "g", "protected_keys": "p"},
+            "graph_cache": "fixtured",
+            "pairs": len(local_pairs),
+            "files": {
+                name: file_digest(block / name)
+                for name in ("graph_bags.parquet", "graph_pairs.parquet", "pairs.parquet")
+            },
+        }
+        (block / "side.json").write_text(json.dumps(signed))
     code = """
 import sys
 from pathlib import Path
@@ -129,12 +157,53 @@ np.testing.assert_allclose(logits.detach().numpy(),[-6.,-1.5])
 expected=torch.nn.functional.cross_entropy(logits[None,:],torch.tensor([0]))
 before=list_loss(logits,group,labels,n)
 torch.testing.assert_close(before,expected)
+from scripts.hardneg.blocks import combined_graph_roster, combined_pair_table
+blocks=[side, side.parent/"other"]
+owners,graphs=combined_graph_roster(blocks)
+both,combined=combined_pair_table(blocks)
+assert owners.height==2 and graphs["feature_row"].to_list()==list(range(6))
+assert isinstance(combined,PairTable) and combined.pairs==6
+assert sorted(both["feature_row"])==[0,1,3,4]
+for f,local in both.select("feature_row","local_feature_row").iter_rows():
+    for a,b in zip(combined.gather(torch.tensor([f])),table.gather(torch.tensor([local])),strict=True):
+        torch.testing.assert_close(a,b)
+torch.testing.assert_close(list_loss(*native_batch(combined,both,model)),before)
+try:
+    combined_graph_roster([side,side])
+except ValueError as e:
+    assert "disjoint" in str(e)
+else:
+    raise AssertionError("same physical owner accepted twice")
 optimizer=torch.optim.SGD(model.parameters(),lr=.01)
 before.backward()
 optimizer.step()
 after=list_loss(*native_batch(table,roster,model))
 assert after.item()<before.item()
 print('native PairTable + Judge + list_loss',len(roster),before.item(),after.item())
+# The eager CPU adapter trims graph padding, preserving the production TokenScorer's real-token terms.
+from types import SimpleNamespace
+from casmi.aligned.score import BUCKETS, ScoreShape, TokenScorer
+from casmi.aligned.writer import Writer, WriterConfig, EVIDENCE
+from casmi.denovo.tokens import Vocab
+from scripts.hardneg.judge import _read_cpu
+vocab=Vocab(("<pad>","<bos>","<eos>","C","O"))
+cfg=WriterConfig(vocab=5,d=16,heads=2,enc_layers=1,dec_layers=1,ffn_mult=2,d_alt=8,spectra=1,peaks=8)
+writer=Writer(cfg,vocab).eval()
+shape=ScoreShape(BUCKETS[0],cfg)
+buf,v=shape.empty(vocab.pad)
+v["tokens"][:2,:3]=np.array([[1,3,2],[1,4,2]])
+v["s_adduct"][0,0]=0
+v["s_pmz"][0,0]=49
+v["s_ce"][0,0,0]=15
+v["formula"][0,0]=3
+buf=torch.from_numpy(buf)
+plan=SimpleNamespace(spelling=np.array([0,1]),batches=[(0,buf,np.array([0,1]))])
+with torch.inference_mode():
+    terms,off,batches=_read_cpu(writer,plan,SimpleNamespace(off=np.array([0,3,6])))
+    v=shape.views(buf)
+    direct=TokenScorer(writer)(v["tokens"][:2,:3],v["owner"][:2],v["formula"][:1],{k:v[k][:1] for k in EVIDENCE})
+np.testing.assert_array_equal(terms,direct.reshape(-1,2).half().numpy())
+assert off.tolist()==[0,2,4] and batches==1 and np.isfinite(terms).all()
 """
     root = Path(__file__).resolve().parents[1]
     env = os.environ | {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "POLARS_MAX_THREADS": "1"}
@@ -246,3 +315,112 @@ def test_both_fits_on_published_feedback(tmp_path):
     assert second["fit_rows_added"] == second["equal_count_random"]["added"] == 3
     assert second["measured"]["bags"] == first["measured"]["bags"] == 2
     assert first["model_id"] != second["model_id"]
+
+
+def test_issuer_kind_is_blind_to_file_labels_and_masks_entire_incomplete_list():
+    from scripts.hardneg.side import annotate_issuers, issuer_table
+
+    rows = pl.DataFrame(
+        {
+            "bag_id": ["a", "a", "a", "b", "b"],
+            "metric_key": ["T", "S", "X", "Q", "Z"],
+            "is_true": [True, False, False, True, False],
+            "source": [None, "own_write", "search_pool", None, "formula_isomer"],
+        }
+    )
+    catalogue = rows[[0, 4]].select("bag_id", "metric_key")
+    writes = rows[[0, 1, 3]].select("bag_id", "metric_key")
+    nominations = issuer_table(catalogue, writes)
+    assigned = annotate_issuers(rows, nominations)
+    assert assigned["issuer_kind"].to_list() == [0, 2, None, 2, 0]
+    assert assigned["kind"].to_list() == [None, None, None, 2, 0]
+    assert assigned["prov_subset"].to_list() == [True, True, False, True, True]
+    swapped = rows.with_columns(is_true=pl.Series([False, True, False, False, True]))
+    assert annotate_issuers(swapped, nominations)["issuer_kind"].equals(assigned["issuer_kind"])
+    historical = annotate_issuers(rows, issuer_table())
+    assert historical["kind"].null_count() == len(rows) and historical["prov_subset"].sum() == 0
+
+
+def test_complete_issued_pool_keeps_not_in_historical_roster_and_unhit_bags():
+    from scripts.hardneg.issued_side import nominees
+
+    owners = pl.DataFrame(
+        {"bag_id": ["a", "b"], "bag": [0, 1], "truth_key": ["T", "U"], "formula": ["F", "G"]}
+    )
+    catalogue = pl.DataFrame(
+        {
+            "bag_id": ["a", "a", "b"],
+            "metric_key": ["X", "T", "NEW"],
+            "smiles": ["x", "t", "n"],
+            "issuer": ["blind"] * 3,
+            "blind_rank": [1, 2, 1],
+            "formula": ["F", "F", "G"],
+        }
+    )
+    c2 = pl.DataFrame(
+        {
+            "bag_id": ["a", "a", "b", "b"],
+            "metric_key": ["T", "Y", "P", None],
+            "smiles": ["other-t", "y", "p", "?"],
+            "source": ["own_write"] * 4,
+            "producer": ["checkpoint"] * 4,
+            "rank": [1, 2, 1, 2],
+            "native_hypothesis_formula": ["F", "F", "G", "G"],
+            "candidate_formula": ["F", "F+", "G", "G"],
+        }
+    )
+    all_rows, keys = nominees(owners, catalogue, c2, ["P"])
+    assert len(all_rows) == 7 and keys["metric_key"].to_list() == ["T", "X", "Y", "NEW"]
+    assert keys.filter(pl.col("bag_id") == "b")["is_true"].sum() == 0
+    assert keys.filter(pl.col("metric_key") == "T").select("smiles", "kind", "issuers").row(0) == (
+        "t",
+        0,
+        ["blind_catalogue_top96", "c2_emission"],
+    )
+    assert keys.filter(pl.col("metric_key") == "Y").select("kind", "hypothesis", "candidate_formula").row(
+        0
+    ) == (2, "F", "F+")
+
+
+def test_joint_read_preserves_spelling_and_hypothesis_across_two_layouts(tmp_path):
+    from scripts.hardneg.joint import joint_side, scatter
+
+    paired = [
+        pl.DataFrame(
+            {
+                "bag_id": ["bag", "bag"],
+                "bag": [0, 0],
+                "smiles": ["C", "O"],
+                "metric_key": ["C", "O"],
+                "hypothesis": ["F", "F"],
+            }
+        ),
+        pl.DataFrame(
+            {
+                "bag_id": ["bag", "bag"],
+                "bag": [0, 0],
+                "smiles": ["C", "O"],
+                "metric_key": ["C", "O"],
+                "hypothesis": ["G", "F"],
+            }
+        ),
+    ]
+    sides = [tmp_path / "history", tmp_path / "blind"]
+    for path, frame in zip(sides, paired, strict=True):
+        c = path / "cands"
+        c.mkdir(parents=True)
+        frame.with_row_index("feature_row").write_parquet(path / "pairs.parquet")
+        pl.DataFrame({"bag_id": ["bag"], "bag": [0], "spectra": [[3, 2]]}).write_parquet(
+            path / "bags.parquet"
+        )
+        frame.select("smiles").write_parquet(c / "cands.parquet")
+        (c / "vocab.json").write_text(json.dumps({"tokens": ["<pad>", "<bos>", "<eos>", "C", "O"]}))
+        np.save(c / "sp_tok.npy", np.array([1, 3, 2, 1, 4, 2], np.uint8))
+        np.save(c / "sp_off.npy", np.array([0, 3, 6]))
+        np.save(c / "c_sp.npy", np.array([0, 1, 2]))
+    rows, maps = joint_side(sides, tmp_path / "joint")
+    assert len(rows) == 3 and sum(map(len, maps)) == 4
+    values = np.array([[10, 11], [12, 13], [14, 15], [16, 17], [18, 19], [20, 21]])
+    got, off = scatter(values, np.array([0, 2, 4, 6]), maps[1]["read_row"].to_numpy())
+    np.testing.assert_array_equal(got, values[[2, 3, 4, 5]])
+    assert off.tolist() == [0, 2, 4]

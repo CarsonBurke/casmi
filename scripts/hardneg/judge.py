@@ -17,6 +17,7 @@ import hashlib
 import json
 import tempfile
 import time
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -113,10 +114,13 @@ def readable(pairs: pl.DataFrame, mask: np.ndarray) -> pl.DataFrame:
     """Retain usable complete training lists while preserving original physical-feature indices."""
     if len(mask) != len(pairs):
         raise ValueError("feature availability has a different row count from the snapshot")
-    return (
-        pairs.with_row_index("feature_row")
-        .filter(pl.Series(mask))
-        .filter((pl.col("is_true").sum().over("bag_id") == 1) & (pl.len().over("bag_id") >= 2))
+    if "feature_row" in pairs:
+        if not np.array_equal(pairs["feature_row"].to_numpy(), np.arange(len(pairs))):
+            raise ValueError("signed feature_row does not match storage order")
+    else:
+        pairs = pairs.with_row_index("feature_row")
+    return pairs.filter(pl.Series(mask)).filter(
+        (pl.col("is_true").sum().over("bag_id") == 1) & (pl.len().over("bag_id") >= 2)
     )
 
 
@@ -174,6 +178,14 @@ def pair_table(side: Path, device="cpu"):
     if (lengths <= 0).any():
         raise ValueError("native token lengths must include an end token")
     finite = np.logical_and.reduceat(np.isfinite(terms).all(axis=1), off[:-1])
+    if "strict_provenance" in pairs:
+        if not pairs["strict_provenance"].all():
+            raise ValueError("cannot mix strict and ordinary lists in one native side")
+        finite = (
+            pairs.with_columns(_finite=pl.Series(finite))
+            .select(eligible=pl.col("_finite").all().over("bag_id") & pl.col("strict_eligible"))["eligible"]
+            .to_numpy()
+        )
     valid = readable(pairs, finite)
     table = PairTable.of(terms, off, store.tok, store.off, store.sp[pairs["c"].to_numpy()], device)
     return valid, table
@@ -367,6 +379,17 @@ def archived_spellings(drawings, own_path: Path, pool_path: Path, contests: Path
     return out
 
 
+def _encode_missing(drawings, vocab):
+    result = []
+    for smiles in drawings:
+        try:
+            seq = vocab.encode(smiles)
+        except AssertionError:  # The tokenizer rejects unrepresentable literal characters.
+            seq = None
+        result.append((None if seq is None else seq.astype(np.uint8).tobytes(),))
+    return result
+
+
 def prepare_side(
     store: Path,
     iterations: list[int],
@@ -375,6 +398,10 @@ def prepare_side(
     bag_ids: list[str] | None = None,
     max_rivals: int | None = None,
     archives: tuple[Path, Path, Path] | None = None,
+    excluded_keys: list[str] | None = None,
+    physical_roster: tuple[pl.DataFrame, pl.DataFrame] | None = None,
+    declared_pool: bool = False,
+    stored_tokens: dict | None = None,
 ):
     """Write one physical spelling per distinct drawing for this snapshot, without reparsing molecular graphs.
 
@@ -384,7 +411,13 @@ def prepare_side(
     """
     from casmi.denovo.tokens import Vocab
 
-    bags, graph_rows = training_view(store, iterations, bag_ids)
+    bags, graph_rows = (
+        training_view(store, iterations, bag_ids) if physical_roster is None else physical_roster
+    )
+    if excluded_keys is not None:
+        if graph_rows.filter(pl.col("is_true") & pl.col("metric_key").is_in(excluded_keys)).height:
+            raise ValueError("a selected training target is embargoed")
+        graph_rows = graph_rows.filter(~pl.col("metric_key").is_in(excluded_keys))
     vocab = Vocab(tuple(json.loads((vocab_dir / "vocab.json").read_text())["tokens"]))
     physical = graph_rows.select("smiles", "metric_key").unique().sort("smiles")
     if physical["smiles"].n_unique() != len(physical):
@@ -393,26 +426,42 @@ def prepare_side(
         raise ValueError("native packed vocabulary exceeds a byte")
 
     cached = archived_spellings(physical, *archives, vocab) if archives is not None else {}
+    if stored_tokens is not None:
+        cached.update(stored_tokens)
+    # Every genuinely new lexical drawing is memoized once in the vocabulary's shared ledger cache.
+    # Physical bytes already available from an upstream archive take precedence and need no local copy.
+    missing = [smiles for smiles in physical["smiles"] if smiles not in cached]
+    recovered = {}
+    if missing:
+        from casmi.cache import cached_values
+
+        vocab_hash = hashlib.sha256(json.dumps(vocab.tokens, separators=(",", ":")).encode()).hexdigest()
+        spelling_cache = store / "spellings" / ("literal-v1-" + vocab_hash)
+        packed = cached_values(
+            spelling_cache, missing, partial(_encode_missing, vocab=vocab), {"tokens": pl.Binary}, workers=1
+        )
+        recovered = {
+            s: None if seq is None else np.frombuffer(seq, np.uint8) for s, seq in packed.iter_rows()
+        }
     tokens = []
     supported = []
     for smiles in physical["smiles"]:
-        try:
-            seq = cached[smiles] if smiles in cached else vocab.encode(smiles)
-        except AssertionError:  # Vocab.tokenize rejects unrepresentable literal characters.
-            seq = None
+        seq = cached[smiles] if smiles in cached else recovered[smiles]
         ok = seq is not None and len(seq) <= 162
         supported.append(ok)
         if ok:
-            tokens.append(seq.astype(np.uint8))
+            tokens.append(seq)
     available = physical.filter(pl.Series(supported)).with_row_index("c")
     if not len(available):
         raise ValueError("no supplied structure spellings can be read in this vocabulary")
     token_rows = graph_rows.join(
         available, on=["smiles", "metric_key"], how="left", validate="m:1", maintain_order="left"
     )
-    token_rows = readable(
-        token_rows, (token_rows["c"].is_not_null() & token_rows["hypothesis"].is_not_null()).to_numpy()
-    ).drop("feature_row")
+    available_rows = (token_rows["c"].is_not_null() & token_rows["hypothesis"].is_not_null()).to_numpy()
+    if declared_pool:
+        token_rows = token_rows.filter(pl.Series(available_rows))
+    else:
+        token_rows = readable(token_rows, available_rows).drop("feature_row")
     if max_rivals is not None:
         if max_rivals < 1:
             raise ValueError("max_rivals must allow at least one rival")
@@ -425,7 +474,9 @@ def prepare_side(
         rivals = (
             rivals.sort("bag", "pos", "source", "metric_key").group_by("bag").head(max_rivals).drop("pos")
         )
-        token_rows = pl.concat([token_rows.filter("is_true"), rivals]).sort("bag", "metric_key")
+        token_rows = pl.concat([token_rows.filter("is_true"), rivals.select(token_rows.columns)]).sort(
+            "bag", "metric_key"
+        )
     if not len(token_rows):
         raise ValueError("no native token-readable target and rival share a training bag")
     bag_rows = bags.join(token_rows.select("bag").unique(), on="bag", how="semi").sort("bag")
@@ -449,6 +500,7 @@ def prepare_side(
             "iterations": iterations,
             "max_rivals": max_rivals,
             "archived_spelling_drawings": len(cached),
+            "ledger_spelling_drawings": len(recovered),
             "bags_graph": len(bags),
             "pairs_graph": len(graph_rows),
             "pairs_readable": len(token_rows),
