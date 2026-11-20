@@ -15482,3 +15482,15 @@ axial. Job 22006 was canceled before starting. The control read used
 .033 CPU-s and .054 GiB anonymous.
 [Fit receipt](data/tmp/physics_20261119/axial_first/fit_cpu/usage.json) ·
 [Paired control metrics](data/tmp/physics_20261119/axial_first/control_read/control_rr.json).
+
+#### Final guarded D11 release
+
+Denovo's donor-eligibility correction removed seven unselected scan
+matches. The selected pair, drawing and request files are byte-identical
+to those underlying the score table. The release independently checked
+both protected key sets (10,435 in union), 135,714 embargoed physical
+scans, D10 formula and scan disjointness, and exact equality of all 1,520
+finite score keys. It hardlinks the original frozen CPU FP32 likelihoods
+and publishes a new receipt, using .053 CPU-s and .061 GiB peak
+anonymous. No inference was repeated.
+[Final guarded receipt](data/tmp/physics_20261119/d11_f_teacher_guarded/receipt.json).

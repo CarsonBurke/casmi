@@ -882,3 +882,9 @@ CPU-trained Judge states, 861 scores per arm, and training receipt
 and support/uncertainty summaries. Builders `scripts/physics/train_joint.py`
 and `scripts/physics/read_control.py`; consumed by the axial comparison
 and its ABLATIONS entry.
+
+`data/tmp/physics_20261119/d11_f_teacher_guarded/` is the final D11
+scalar teacher release. Its receipt binds both exclusion sources, the
+D10 guard and the final donor plan. It hardlinks the original 1,520
+score rows. The old `d11_f_teacher/` release path is held as lineage.
+Use the guarded path in denovo's `value_teacher_labels.py`.
