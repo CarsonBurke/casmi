@@ -318,7 +318,7 @@ def _graphs(smiles: list[str]) -> tuple[list[tuple[np.ndarray, np.ndarray, np.nd
     return out, usage.process()
 
 
-def rescore(src: Path, dst: Path, shard: int, run_dir: Path, eps: float, world: Path, chunk: int = 2000) -> None:
+def rescore(src: Path, dst: Path, shard: int, run_dir: Path, eps: float, world: Path, chunk: int = 2000, rows: int = 150_000) -> None:
     """DST/verifier/visited_<shard>.parquet: SRC's verifier-arm visited set with every score replaced by another
     verifier's (`run_dir`). DST holds that verifier's queries and near scores (`prepare`). Ranking a set the search did
     not select by this verifier's errors separates "a larger list" from "a list chosen by the guide" in a search
@@ -332,24 +332,23 @@ def rescore(src: Path, dst: Path, shard: int, run_dir: Path, eps: float, world: 
     q = pl.read_parquet(dst / "queries.parquet")
     wids = dict(zip(q["qid"].to_list(), [np.asarray(x, np.int64) for x in q["world_ids"].to_list()], strict=True))
     smiles = v["smiles"].to_list()
+    qids = v["qid"].to_list()
+    score = np.full(v.height, -np.inf)
+    unreadable = 0
     workers: dict[int, dict] = {}
-    with usage.Scope() as scope:
-        with get_context("forkserver").Pool(WORKERS) as pool:
+    with usage.Scope() as scope, get_context("forkserver").Pool(WORKERS) as pool:
+        verifier = Verifier(run_dir, eps, world / "spectra")
+        for lo in range(0, v.height, rows):  # one search round's worth at a time, as `run` holds and scores them
             graphs = []
-            for part, cpu in pool.imap(_graphs, [smiles[i:i + chunk] for i in range(0, len(smiles), chunk)]):
+            for part, cpu in pool.imap(_graphs, [smiles[i:i + chunk] for i in range(lo, min(lo + rows, v.height), chunk)]):
                 workers[cpu["pid"]] = cpu
                 graphs += part
-        ok = np.array([g is not None for g in graphs])
-        verifier = Verifier(run_dir, eps, world / "spectra")
-        score = np.full(len(graphs), -np.inf)
-        qids = v["qid"].to_list()
-        at = np.flatnonzero(ok)
-        for i in range(0, len(at), 150_000):  # one search round's worth a call, as `run` scores them
-            part = at[i:i + 150_000]
-            score[part] = verifier([graphs[j] for j in part], [wids[qids[j]] for j in part])
+            at = [lo + i for i, g in enumerate(graphs) if g is not None]
+            unreadable += len(graphs) - len(at)
+            score[at] = verifier([graphs[i - lo] for i in at], [wids[qids[i]] for i in at])
     (dst / "verifier").mkdir(parents=True, exist_ok=True)
     v.with_columns(score=pl.Series(score)).write_parquet(dst / "verifier" / f"visited_{shard}.parquet")
-    report = {"src": str(src), "shard": shard, "rows": v.height, "unreadable": int((~ok).sum()), "run": str(run_dir),
+    report = {"src": str(src), "shard": shard, "rows": v.height, "unreadable": unreadable, "run": str(run_dir),
               "seconds": time.monotonic() - t0, "gpu_s": verifier.gpu_s,
               "workers_cpu_s": sum(x["cpu_s"] for x in workers.values()), "main": usage.process(), "scope": scope.report()}
     (dst / f"rescore_{shard}.json").write_text(json.dumps(report, indent=1, default=float) + "\n")
