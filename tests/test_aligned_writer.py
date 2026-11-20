@@ -955,3 +955,31 @@ def test_prior_rows_are_drawn_among_natural_products_at_their_share():
     assert np.isin(draw_rows(rng, rows, nps, 4000, 1.0), nps).all()
     half = np.isin(draw_rows(rng, rows, nps, 4000, 0.5), nps).mean()
     assert 0.46 < half < 0.54
+
+
+def test_fp32_listwise_read_shares_cross_projection_without_changing_gradients():
+    from scripts.c2rank.discriminative import objective, read
+
+    model = Writer(small_config(), VOCAB).eval()
+    with torch.no_grad():
+        for block in model.decoder:
+            block.cross_out.weight.copy_(torch.eye(model.config.d))
+    formula = torch.as_tensor(formula_counts(["C2H6O", "CH4O"]))
+    memory = torch.linspace(-1, 1, 6 * model.config.d).reshape(2, 3, -1).requires_grad_()
+    mask = torch.tensor([[True, True, False], [True, True, True]])
+    groups = [
+        (torch.as_tensor(np.stack([VOCAB.encode("CCO"), VOCAB.encode("COC")])).long(), torch.tensor([0, 0])),
+        (torch.as_tensor(VOCAB.encode("CO")[None]).long(), torch.tensor([1])),
+    ]
+    shared = read(model, groups, formula, memory, mask)
+    serial = torch.cat([model.read(t, owner, formula, memory, mask) for t, owner in groups])
+    torch.testing.assert_close(shared, serial)
+    got = objective(shared, torch.tensor([0, 0, 1]), torch.tensor([0, 1, 0]), 2, 2)
+    positive = serial[0, 0] + serial[2, 0]
+    listwise = torch.nn.functional.cross_entropy(-serial[:2, 0][None], torch.tensor([0]))
+    expected = (positive + listwise) / (serial[0, 1] + serial[2, 1])
+    torch.testing.assert_close(got, expected)
+    actual_grad, = torch.autograd.grad(got, memory, retain_graph=True)
+    expected_grad, = torch.autograd.grad(expected, memory)
+    assert expected_grad.abs().sum().item() > 0
+    torch.testing.assert_close(actual_grad, expected_grad)
