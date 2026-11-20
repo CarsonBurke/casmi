@@ -120,10 +120,16 @@ def prepare(roster_path, out, peak_budget):
     }
 
 
-def score(pack, weights, roster, arms):
+def score(pack, weights, roster, arms, *, measured_control=False):
     import torch
 
     prep = json.loads((pack / "prepare.json").read_text())
+    training = json.loads((weights / "usage.json").read_text())
+    own_trained = training.get("training") == "own-spectrum writes"
+    if not own_trained and not measured_control:
+        raise ValueError("Placement scoring requires a fitted own-spectrum-negative arm")
+    if own_trained and measured_control:
+        raise ValueError("The measured-control flag requires weights from the assignment-only fit")
     if prep["roster"] != file_digest(roster) or prep["requests"] != file_digest(pack / "requests.parquet"):
         raise ValueError("The prepared physical requests do not match the roster")
     device = torch.device("cuda")
@@ -161,10 +167,11 @@ def score(pack, weights, roster, arms):
     candidates = candidates.with_columns(pl.when(pl.col("fragment_status") == 0).then("row").alias("row"))
     for name in ARMS:
         result = arm_scores(candidates, physical, name)
-        result.select("qid", "drawing_id", "score").write_parquet(arms / f"{name}.parquet")
+        label = f"{name}_measured_control" if measured_control else name
+        result.select("qid", "drawing_id", "score").write_parquet(arms / f"{label}.parquet")
     return {"scores": len(physical), "peak_device_gib": torch.cuda.max_memory_allocated() / 2**30,
             "weights": {name: file_digest(weights / f"{name}.pt") for name in ARMS},
-            "pack": file_digest(pack / "prepare.json")}
+            "pack": file_digest(pack / "prepare.json"), "training": file_digest(weights / "usage.json")}
 
 
 def main():
@@ -177,6 +184,7 @@ def main():
     run = sub.add_parser("score")
     for name in ("pack", "weights", "roster", "arms"):
         run.add_argument(name, type=Path)
+    run.add_argument("--measured-control", action="store_true", help="Export assignment-only controls under separate arm names")
     args = parser.parse_args()
     out = args.pack if args.mode == "prepare" else args.arms
     out.mkdir(parents=True, exist_ok=True)
@@ -184,10 +192,14 @@ def main():
         parser.error("prepare requires an empty output directory")
     with usage.Scope() as scope:
         report = (prepare(args.roster, out, args.shard_peaks) if args.mode == "prepare"
-                  else score(args.pack, args.weights, args.roster, out))
+                  else score(args.pack, args.weights, args.roster, out, measured_control=args.measured_control))
     report.update(scope=scope.report(), main=usage.process())
     # Completion receipt is outside arms/ so the c2-rank parquet glob only sees model outputs.
-    receipt = out / "prepare.json" if args.mode == "prepare" else out.parent / "physics_scores.json"
+    if args.mode == "prepare":
+        receipt = out / "prepare.json"
+    else:
+        label = "physics_measured_control_scores" if args.measured_control else "physics_scores"
+        receipt = out.parent / f"{label}.json"
     receipt.write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
 
