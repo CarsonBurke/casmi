@@ -531,3 +531,23 @@ frontier-only arm zeroes the other fields. The raw-plus-support arm preserves
 raw availability and support while zeroing the centre. The
 [full-cache shape census](../data/tmp/f0_centre_20261119/full_price.json) (1.1 kB)
 prices the 4,684,030 fresh physical requests by graph and view occupancy.
+
+### Cached rank and LSE comparisons
+
+`data/tmp/cached_rerank_20261120/` holds the [cluster rerank receipt](../data/tmp/cached_rerank_20261120/cluster.json)
+and `cluster_queries.parquet` (5,500 query/roster rows), the
+[LSE edge receipt](../data/tmp/cached_rerank_20261120/lse.json) and
+`lse_edges.parquet` (7,138 cached exact-donor edges), and the
+[matched fixed-bank receipt](../data/tmp/cached_rerank_20261120/fixed_lse.json)
+with `fixed_{arithmetic,lse}_rr.parquet` (2,750 query rows per arm).
+The builders [cluster_hedge.py](../scripts/rerank/cluster_hedge.py) and
+[f0_lse.py](../scripts/rerank/f0_lse.py) read registered fingerprints and
+existing physical score ledgers. The outputs back the cached ranking
+tests in ABLATIONS. The judge's matched baseline, raw and centred input
+schema is the original frontier feature table.
+
+`data/tmp/judge_analog_20261119/{eval64,eval128}/` adds the matched cap
+banks with 509,462 / 600,889 peak rows (about 14.4 / 17.0 MB including
+offsets and recipes). Both preserve the original donor and condition
+files by reference. [Builder](../scripts/rerank/analog_repack.py) ·
+[Run receipt](../data/tmp/judge_analog_20261119/peak_caps.json)

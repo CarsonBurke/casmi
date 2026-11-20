@@ -16,6 +16,11 @@ def test_centres_shrink_as_readable_background_decreases():
     assert formula_family("C2H6O") == formula_family("C3H8O")
     assert result["n_read"].to_list() == [2, 1, 0]
     np.testing.assert_allclose(result["centre"], [-2.5, -5 / 3, -2.0])
+    left = np.exp([-2., -4.]).mean()
+    right = np.exp(-1.)
+    prior = (left + right) / 2
+    expected = np.log([(2 * left + 2 * prior) / 4, (right + 2 * prior) / 3, prior])
+    np.testing.assert_allclose(fit_centres(groups, scores, beta=1.).sort("sid")["centre"], expected)
 
 
 def test_every_judge_arm_sees_frontier_even_without_f0(tmp_path):
