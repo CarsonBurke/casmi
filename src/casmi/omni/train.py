@@ -121,7 +121,7 @@ from casmi.omni.contracts import OmniShape, cell_sum
 from casmi.omni.model import EMISSIONS, MATCHINGS, OmniConfig, OmniLoss, OmniModel, OmniRead
 from casmi.omni.prior import ScalarPrior, molecule_classes
 from casmi.omni.readout import ListReads
-from casmi.training import EMA, Waited, ema_decay, lr_at
+from casmi.training import EMA, SCHEDULES, Waited, ema_decay, lr_at
 
 ROOT = Path(__file__).resolve().parents[3]
 RUNS = ROOT / "runs/omni/ladder"
@@ -268,6 +268,13 @@ class OConfig(KConfig):
     # steps had also trained less).
     warm_lr_mult: float = 0.0
     warm_lr_warmup: int = 100
+    # The decay of both schedules (the run's, `lr_at`; the warm start's, `warm_lr_scale`): "cosine" over every step
+    # after the warm-up, or "wsd" (warmup-stable-decay): each rate held at its peak until the last `decay_share` of
+    # the steps, then 1 - sqrt of their elapsed share down to its floor. A WSD run's checkpoints before the decay are
+    # reads of one schedule at many lengths (their averages stand in for the anneal), which is what a step ladder
+    # needs from one run.
+    schedule: str = "cosine"
+    decay_share: float = 0.2
     # The reads' reference: "mle" (`mle_dir`, a reference run read at every step this run reads) or "base" (fwd-v2's
     # read, `base_dir`: one read, valid at any step).
     reference: str = "mle"
@@ -321,6 +328,8 @@ class OConfig(KConfig):
             raise NotImplementedError("per-query reads of lattice rows: not built (the lattice op has not landed)")
         if not (self.warm_lr_mult == 0 or self.warm_lr_mult >= 1) or self.warm_lr_warmup < 1:
             raise ValueError("warm_lr_mult is 0 (off) or at least 1 (the checkpoint's own rate); warm_lr_warmup a step or more")
+        if self.schedule not in SCHEDULES or not 0 < self.decay_share <= 1:
+            raise ValueError(f"schedule in {SCHEDULES}; decay_share in (0, 1]")
         if self.warm_lr_mult and not self.init:
             raise ValueError("warm_lr_mult schedules what --init loads: give --init")
         if not 0 <= self.fast_reads < 1 or (self.fast_reads and self.read_layout != "query"):
@@ -498,13 +507,30 @@ def kinetics_lr(path: Path) -> dict[str, float]:
     return {"lr": t.lr * scale, "muon_lr": t.muon_lr * scale, "scale": scale}
 
 
-def warm_lr_scale(step: int, total: int, warmup: int, mult: float) -> float:
+def warm_lr_scale(step: int, total: int, warmup: int, mult: float, decay: int = 0) -> float:
     """The loaded parameters' learning rate over the checkpoint's own (`OConfig.warm_lr_mult`): linear from 1 to
-    `mult` over `warmup` steps, then cosine back to 1 at `total`."""
+    `mult` over `warmup` steps, then back to 1 at `total`: by a cosine, or with `decay` steps (WSD) held at `mult`
+    until the last `decay` steps and 1 - sqrt of their elapsed share down (`lr_at`'s two decays)."""
     if step < warmup:
         return 1 + (mult - 1) * (step + 1) / warmup
+    if decay:
+        t = min(1.0, max(0.0, (step - (total - decay)) / decay))
+        return 1 + (mult - 1) * (1 - math.sqrt(t))
     t = min(1.0, (step - warmup) / max(1, total - warmup))
     return 1 + (mult - 1) * 0.5 * (1 + math.cos(math.pi * t))
+
+
+def run_schedule(cfg: OConfig, tcfg):
+    """The run's schedule as `lr_at` reads it: fwd-v2's rate and floor (`tcfg`), the decay `cfg` gives (WSD's
+    `decay` in steps of the sized run)."""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(lr=tcfg.lr, min_lr_frac=tcfg.min_lr_frac, schedule=cfg.schedule, decay=decay_steps(cfg))
+
+
+def decay_steps(cfg: OConfig) -> int:
+    """WSD's decay length in steps (0 under the cosine)."""
+    return max(1, round(cfg.decay_share * cfg.steps)) if cfg.schedule == "wsd" else 0
 
 
 def warm_optimizers(net: OmniModel, tcfg, kin: dict[str, float] | None) -> dict[str, list[torch.optim.Optimizer]]:
@@ -1324,6 +1350,7 @@ class Run:
         decay = ema_decay(inp.tcfg, inp.plan.steps_per_epoch)
         self.emas = {s: EMA(ps.params, decay) for s, ps in self.param_sets.items()}
         self.warmup = max(1, round(inp.tcfg.warmup_epochs * inp.plan.steps_per_epoch))
+        self.schedule = run_schedule(cfg, inp.tcfg)
         self.alpha = torch.tensor(cfg.alphas[0], device=device)
         self.gauge_weight = torch.tensor(cfg.gauge_weight, device=device)
         # Without R, or without donor matching (whose objective is the only one with the pin), there is none to weigh.
@@ -1429,12 +1456,12 @@ class Run:
 
     def warm_scale(self, step: int) -> float:
         """The loaded parameters' rate at `step` over the checkpoint's last (`warm_lr_scale`)."""
-        return warm_lr_scale(step, self.cfg.steps, self.cfg.warm_lr_warmup, self.cfg.warm_lr_mult)
+        return warm_lr_scale(step, self.cfg.steps, self.cfg.warm_lr_warmup, self.cfg.warm_lr_mult, decay_steps(self.cfg))
 
     def set_lrs(self, step: int) -> None:
         """Every group's learning rate at `step`: the run's schedule (`lr_at`), the warm start's loaded groups
         their own (`warm_scale`) over their base, the checkpoint's last rates."""
-        fresh = lr_at(step, self.cfg.steps, self.warmup, self.inp.tcfg) / self.inp.tcfg.lr
+        fresh = lr_at(step, self.cfg.steps, self.warmup, self.schedule) / self.schedule.lr
         set_lrs(self.all_opts, fresh, self.warm_scale(step) if self.init is not None and self.cfg.warm_lr_mult else fresh)
 
     def prewarm(self, phases: list[tuple[str, int, int, bool]], reads: list[tuple[GraphedStep, torch.Tensor]] = ()) -> dict:
@@ -1489,7 +1516,7 @@ class Run:
         """Steps [start, stop) of a phase through the loader and the step graphs. Every `log_every` steps (and at
         the phase's end, and where a gradient cosine was taken) `on_log(step, record, totals)`; after every step
         `on_step(step)`, which may raise to stop."""
-        cfg, plan, tcfg = self.cfg, self.inp.plan, self.inp.tcfg
+        cfg, plan = self.cfg, self.inp.plan
         shapes = plan.comb_shapes if with_rank else (plan.nll_shape,)
         loader = Waited(DataLoader(odata.OmniStepBatches(plan, self.collates(shapes), start, stop, with_rank),
                                    batch_size=None, num_workers=cfg.workers, pin_memory=True,
@@ -1529,7 +1556,7 @@ class Run:
                 busy = sum(a.elapsed_time(e) for a, e in marks[:n_marked]) / 1e3
                 n_marked = 0
                 n, units = max(tot["steps"], 1), max(tot["units"], 1)
-                rec = {"step": step + 1, "phase": phase, "lr": lr_at(step, cfg.steps, self.warmup, tcfg)}
+                rec = {"step": step + 1, "phase": phase, "lr": lr_at(step, cfg.steps, self.warmup, self.schedule)}
                 if self.init is not None and cfg.warm_lr_mult:
                     rec["warm_lr"] = self.init["lr"]["lr"] * self.warm_scale(step)
                 rec |= {"alpha": float(self.alpha.item()) if with_rank else 0.0, "nll": tot["nll"] / tot["n_nll"] if tot["n_nll"] else math.nan,
@@ -1602,7 +1629,7 @@ def train(cfg: OConfig) -> None:
         saved = json.loads((out / "plan.json").read_text())
         assert digests(saved) == digests(plan.info), "the plan differs from the run's: a resumed run must see its streams"
         run_cfg = json.loads((out / "config.json").read_text())
-        schedule = ("steps", "phase_b", "read_every", "full_read_every")
+        schedule = ("steps", "phase_b", "read_every", "full_read_every", "schedule", "decay_share")
         assert all(run_cfg[k] == getattr(cfg, k) for k in schedule), f"a resumed run keeps its read schedule {schedule}"
         # What the plan's digests do not see but a step computes with: the dropout bits, the loss's weights.
         same = ("seed", "cond_dropout", "qce_weight", "alphas", "likelihood")

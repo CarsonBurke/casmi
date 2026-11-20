@@ -930,3 +930,33 @@ def test_the_board_marks_the_superseded_logit_absmax(tmp_path):
     assert [(e.step, e.tensor_proto.float_val[0]) for e in ea.Tensors("train/logit_absmax")] == [(10, 40.0)]
     assert {"train/logit_max", "train/logit_min"} <= set(ea.Tags()["scalars"])
     assert [(e.step, e.value) for e in ea.Scalars("train/logit_min")] == [(20, -35.0)]
+
+
+def test_wsd_schedules():
+    """`--schedule wsd`: the run's rate (`run_schedule` through `lr_at`) and the warm start's (`warm_lr_scale`) both
+    hold their peaks after the warm-up until the last `decay_share` of the steps, then fall by 1 - sqrt of the
+    decay's elapsed share to their floors (the run's `min_lr_frac`, the checkpoint's own rate); the cosine is the
+    default and unchanged."""
+    import math
+    from types import SimpleNamespace
+
+    from casmi.omni.train import OConfig, decay_steps, lr_at, run_schedule, warm_lr_scale
+
+    tcfg = SimpleNamespace(lr=4e-4, min_lr_frac=0.05)
+    cfg = OConfig(steps=10_000, schedule="wsd", decay_share=0.2)
+    assert decay_steps(cfg) == 2000 and decay_steps(OConfig(steps=10_000)) == 0
+    sched, warmup = run_schedule(cfg, tcfg), 694
+    for step in (warmup, 5000, 7999):
+        assert lr_at(step, cfg.steps, warmup, sched) == pytest.approx(4e-4)
+        assert warm_lr_scale(step, cfg.steps, 100, 4.0, 2000) == pytest.approx(4.0)
+    t = 1000 / 2000
+    assert lr_at(9000, cfg.steps, warmup, sched) == pytest.approx(4e-4 * (0.05 + 0.95 * (1 - math.sqrt(t))))
+    assert warm_lr_scale(9000, cfg.steps, 100, 4.0, 2000) == pytest.approx(1 + 3 * (1 - math.sqrt(t)))
+    assert lr_at(10_000, cfg.steps, warmup, sched) == pytest.approx(4e-4 * 0.05)
+    assert warm_lr_scale(10_000, cfg.steps, 100, 4.0, 2000) == pytest.approx(1.0)
+    cos = run_schedule(OConfig(steps=10_000), tcfg)
+    assert lr_at(5000, 10_000, warmup, cos) == pytest.approx(lr_at(5000, 10_000, warmup, SimpleNamespace(**vars(tcfg))))
+    with pytest.raises(ValueError):
+        OConfig(schedule="linear")
+    with pytest.raises(ValueError):
+        OConfig(schedule="wsd", decay_share=0.0)
