@@ -4,6 +4,8 @@ import argparse
 import hashlib
 import json
 import sys
+from collections.abc import Iterable, Mapping, Sequence
+from math import isfinite
 from pathlib import Path
 
 import numpy as np
@@ -489,6 +491,50 @@ def serve_query(old_order, query_features, coeff, gate, threshold):
             out.pop(choice["from_rank"] - 1)
         out.insert(choice["to_rank"] - 1, choice["metric_key"])
     return out
+
+
+def protected_f0_order(
+    old_order: Sequence[str],
+    incumbent_f0: Mapping[str, float | None],
+    edits: Iterable[tuple[str, float | None]],
+) -> list[str]:
+    """Insert one new identity second if its complete physical F0 beats every incumbent top-25 score.
+
+    Supply competition keys and full native-bag scores for the actual issuing drawings.
+    The first blind drawing for each of the first 16 new keys is binding, even if its score is missing.
+    Return the entire order so the caller can issue its first 25 keys.
+    """
+    order = list(old_order)
+    seen = set(order)
+    if len(seen) != len(order):
+        raise ValueError("Duplicate incumbent competition identity")
+    if not order:
+        return order
+
+    incumbent_scores = [incumbent_f0.get(key) for key in order[:25]]
+    if any(score is None or not isfinite(score) for score in incumbent_scores):
+        return order
+
+    best_key = None
+    best_score = max(incumbent_scores)
+    eligible = 0
+    for key, score in edits:
+        if not key:
+            raise ValueError("An edit must have a resolved competition identity")
+        if key in seen:
+            continue
+        seen.add(key)
+        if score is None or not isfinite(score):
+            return order
+        if score > best_score:
+            best_key, best_score = key, score
+        eligible += 1
+        if eligible == 16:
+            break
+
+    if best_key is not None:
+        order.insert(1, best_key)
+    return order
 
 
 def issued_audit(data, predictions, name):
