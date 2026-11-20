@@ -13430,7 +13430,8 @@ generated-lineage rows, and using it gives a meaningless −.27 to −.36 net ch
 - Solving −.010 = (1 − a)·u − a·RR_a:
   - RR_a = eval C3 gives a = .077 (.006-.148 within ±.025 board noise).
   - RR_a = C3 below nearest-library .7 (.265) gives a = .097 (.008-.185).
-  - The product a·RR_a ≈ .026 (.002-.05) is what this equation identifies.
+  - The product a·RR_a ≈ .026 (.002-.05) is a transported estimate: it takes the uplift u from eval, and the
+    hidden u is unmeasured.
 - With W1's level, (1 − a)·P ≈ .484 for present-truth RR P. So either a ≈ .08-.10 and P ≈ .53 (against eval's
   .748), or P is eval-like, a ≈ .35 and RR_a ≈ .07.
 - The registered prediction ("simulated net change −.035 to 0") missed. At the judge's C3 share (.39) the
@@ -13446,7 +13447,7 @@ generated-lineage rows, and using it gives a meaningless −.27 to −.36 net ch
 - Writer yardstick at .510's issued ranks: C3 RR below nearest-library .7 is .336 pub (225) / .477 np (27) / .440
   e180 (272), against W1's .250 / .361 / .115.
 - Next read: H1, .510's absolute RR on the frozen CASMI 2022 panel's 154 present truths. The lead authorized it
-  now, as one pre-registered incumbent number; Astra computes it (≤ .60 means the transfer-gap branch, ≥ .68 that
-  catalogue ranking transfers).
+  now, as one pre-registered incumbent number; Astra registered it without opening a label. ≤ .60 or ≥ .68
+  diagnoses transfer to the 2022 cohort only; it does not settle P or a for hidden 2026.
 
 [Script](scripts/macro/a1_probe.py) · [Readout](data/tmp/macro_20261120/a1/probe.json)
