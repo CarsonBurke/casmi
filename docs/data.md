@@ -939,3 +939,21 @@ receipt binds the three source banks and rosters. Builders
 `scripts/physics/read_control.py --reference-fit` and
 `scripts/physics/control_bands.py --molecule-reference`. Consumers are
 the graph-only control and the residual Judge design gate.
+
+`data/tmp/physics_20261119/floor_n0/` stores the hypothetical
+1%-of-base cutoff exposure per native scan and query for the 400
+visible placeholder and 2,750 eval queries, plus affected reader work
+and cost anchors. Builder `scripts/physics/floor_probe.py`; consumer
+the N0 robustness pricing entry. It holds no perturbed model scores.
+
+`data/tmp/physics_20261119/slot_scope/` binds the 922,852
+compatible movable residual Judge rows of job 22034 in exact
+incumbent order to the aligned table, signed formula folds and
+existing molstore rows. The roster and receipt occupy ~17.7 MiB.
+`slot_peak_{profile,direct_profile,connected_profile}/` each hold a
+24-query, 9,798-row candidate peak-coverage profile (~0.23 MiB
+each). Builders `scripts/physics/slot_scope.py` and
+`scripts/physics/slot_peak_contacts.py`. The eight numeric outputs
+are uniform and intensity-midrank coverage for the four ion-family
+indicators. Readers gather `(qid,drawing_id)` against the same
+five-fold residual placement harness.
