@@ -19513,3 +19513,17 @@ and durable BF16 stores keep their existing numerical identities.
 [Selection driver](data/tmp/q_precision_20261120/margins.py) ·
 [Exact endpoint driver](data/tmp/q_precision_20261120/reread.py) ·
 [Decision replay driver](data/tmp/q_precision_20261120/replay.py)
+
+The largest old standalone c2 margin that flipped was 2.093 nats.
+Absolute old-to-reference p50/p99/max was .115/.624/2.094 nats
+over the main c2 endpoint read and .118/.641/1.045 for A′. For
+the screened F endpoint bags it was .00196/.01664/.03406 nats.
+
+[Screened F+.1q pairs](data/tmp/q_precision_20261120/f0-close.parquet) ·
+[Screened F+.1A′ pairs](data/tmp/q_precision_20261120/aprime-close.parquet) ·
+[Screened c2 pairs](data/tmp/q_precision_20261120/c2-q-close.parquet) ·
+[FP32 F endpoints](data/tmp/q_precision_20261120/f0-fp32.parquet) ·
+[FP32 c2 endpoints](data/tmp/q_precision_20261120/c2-fp32.parquet) ·
+[Remaining 16 c2 endpoints](data/tmp/q_precision_20261120/c2-extra-fp32.parquet) ·
+[FP32 A′ endpoints](data/tmp/q_precision_20261120/aprime-fp32.parquet) ·
+[Resource receipts](data/tmp/q_precision_20261120/endpoint-resources.json)
