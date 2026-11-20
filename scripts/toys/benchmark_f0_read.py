@@ -144,7 +144,7 @@ def profile(out, label, aot, optimized_loader, dynamo, bucket, lookup_padding, p
             counts = np.diff(plan["offset"])
             buckets = np.empty(len(mine), dtype=np.int8)
             buckets[plan["index"]] = np.repeat(plan["bucket"], counts)
-        receipt["parity"]["buckets"] = {
+        receipt["bucket_parity"] = {
             int(k): differences(ll[buckets[mine] == k], ref[buckets[mine] == k])
             for k in np.unique(buckets[mine])
         }
@@ -157,7 +157,8 @@ def profile(out, label, aot, optimized_loader, dynamo, bucket, lookup_padding, p
     receipt["scope"] = scope.report()
     native.write_json(out / f"{label}.json", receipt)
     print(json.dumps(receipt, indent=2), flush=True)
-    for reference, stats in receipt["parity"].items():
+    checks = receipt["parity"] | {f"bucket {k}": stats for k, stats in receipt["bucket_parity"].items()}
+    for reference, stats in checks.items():
         if not (stats["median"] <= 0.001 and stats["max"] <= 0.006):
             raise AssertionError(f"f0 parity missed the tolerance against {reference}: {stats}")
 
