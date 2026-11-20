@@ -395,6 +395,36 @@ def _encode_missing(drawings, vocab):
     return result
 
 
+def literal_spellings(store, smiles, vocab):
+    """Return exact BOS..EOS uint8 arrays (or None) by literal spelling, using the shared vocabulary cache."""
+    from casmi.cache import cached_values
+
+    strings = list(dict.fromkeys(smiles))
+    if not strings:
+        return {}
+    if len(vocab.tokens) > 256:
+        raise ValueError("native packed vocabulary exceeds a byte")
+    vocab_hash = hashlib.sha256(json.dumps(vocab.tokens, separators=(",", ":")).encode()).hexdigest()
+    table = cached_values(
+        Path(store) / "spellings" / ("literal-v1-" + vocab_hash),
+        strings,
+        partial(_encode_missing, vocab=vocab),
+        {"tokens": pl.Binary},
+        workers=1,
+    )
+    results = {}
+    for text, packed in table.iter_rows():
+        seq = None if packed is None else np.frombuffer(packed, np.uint8)
+        if seq is not None and (
+            len(seq) < 2 or seq[0] != vocab.bos or seq[-1] != vocab.eos or vocab.decode(seq) != text
+        ):
+            raise ValueError("cached lexical tokens disagree with their physical drawing")
+        results[text] = seq
+    if results.keys() != set(strings):
+        raise ValueError("incomplete lexical cache response")
+    return results
+
+
 def prepare_side(
     store: Path,
     iterations: list[int],
@@ -436,18 +466,7 @@ def prepare_side(
     # Every genuinely new lexical drawing is memoized once in the vocabulary's shared ledger cache.
     # Physical bytes already available from an upstream archive take precedence and need no local copy.
     missing = [smiles for smiles in physical["smiles"] if smiles not in cached]
-    recovered = {}
-    if missing:
-        from casmi.cache import cached_values
-
-        vocab_hash = hashlib.sha256(json.dumps(vocab.tokens, separators=(",", ":")).encode()).hexdigest()
-        spelling_cache = store / "spellings" / ("literal-v1-" + vocab_hash)
-        packed = cached_values(
-            spelling_cache, missing, partial(_encode_missing, vocab=vocab), {"tokens": pl.Binary}, workers=1
-        )
-        recovered = {
-            s: None if seq is None else np.frombuffer(seq, np.uint8) for s, seq in packed.iter_rows()
-        }
+    recovered = literal_spellings(store, missing, vocab)
     tokens = []
     supported = []
     for smiles in physical["smiles"]:
