@@ -399,10 +399,11 @@ def score(out: Path, name: str, ckpt: Path | None = None, kin: Path | None = Non
         assert r["over"] == 0, "a read batch overflowed"
         lists = r["lists"]
         (out / "scores").mkdir(exist_ok=True)
-        parts = channels(t, rs, r)
-        parts.write_parquet(out / "scores" / f"{read_name}_channels.parquet")
-        parts.select(*KEYS, "score").write_parquet(out / "scores" / f"{read_name}.parquet")
-        s = parts["score"].to_numpy()
+        # The score first, straight from the read, so the channels' post-processing cannot cost the GPU read.
+        s = np.full(t.height, np.nan)
+        s[: len(r["score"])] = r["score"]
+        t.select(*KEYS).with_columns(score=pl.Series(s).fill_nan(None)).write_parquet(out / "scores" / f"{read_name}.parquet")
+        channels(t, rs, r).write_parquet(out / "scores" / f"{read_name}_channels.parquet")
         res = {"network": record, "config": {"ladder": cfg.ladder, "query": cfg.query, "readout": cfg.readout,
                                              "readout_list": cfg.readout_list,
                                              "inverse": cfg.inverse, "emission": cfg.emission, "cands": cfg.cands, "eval_pairs": cfg.eval_pairs},
