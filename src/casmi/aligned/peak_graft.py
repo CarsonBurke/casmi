@@ -8,6 +8,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import nn
+from torch.nn.attention import SDPBackend, sdpa_kernel
 from torch.nn.attention.varlen import varlen_attn
 
 from casmi.aligned.writer import MassFeatures, WriterConfig
@@ -43,6 +44,32 @@ def _read_peaks(query, key, value, offsets, active, scale):
                 scale=scale,
             ).transpose(0, 1))
     return torch.stack(rows)
+
+
+def _read_buckets(query, key, value, offsets, active, scale):
+    """Exact dense reduction in bounded, length-local blocks for native scoring.
+
+    Each bag pads to its next power of two, so the total padded extent stays
+    below twice the observed peaks. Padded keys are masked in the softmax.
+    """
+    lengths = np.diff(offsets)
+    bands = np.ceil(np.log2(lengths[active])).astype(np.int64)
+    out = torch.zeros_like(query)
+    with sdpa_kernel(SDPBackend.MATH):
+        for band in np.unique(bands):
+            members = active[bands == band]
+            rows = torch.as_tensor(members, device=query.device)
+            sizes = torch.as_tensor(lengths[members], device=query.device)
+            starts = torch.as_tensor(offsets[members], device=query.device)
+            positions = torch.arange(1 << int(band), device=query.device)
+            valid = positions[None] < sizes[:, None]
+            source = starts[:, None] + positions[None].minimum(sizes[:, None] - 1)
+            result = F.scaled_dot_product_attention(
+                query[rows].transpose(1, 2), key[source].transpose(1, 2), value[source].transpose(1, 2),
+                attn_mask=valid[:, None, None, :], scale=scale,
+            ).transpose(1, 2)
+            out.index_copy_(0, rows, result)
+    return out
 
 
 class PeakGraft(nn.Module):
@@ -86,7 +113,8 @@ class PeakGraft(nn.Module):
 
     def forward(self, memory: torch.Tensor, mask: torch.Tensor, s_pmz: torch.Tensor, *,
                 mz: torch.Tensor, intensity: torch.Tensor, bag_offsets: Sequence[int] | np.ndarray,
-                scan_slot: torch.Tensor, mark_log_ratio: torch.Tensor | None = None
+                scan_slot: torch.Tensor, mark_log_ratio: torch.Tensor | None = None,
+                stable_read: bool = False
                 ) -> tuple[torch.Tensor, torch.Tensor]:
         if isinstance(bag_offsets, torch.Tensor) and bag_offsets.device.type != "cpu":
             raise ValueError("PeakGraft bag_offsets must be on the host")
@@ -127,15 +155,24 @@ class PeakGraft(nn.Module):
         key = key.reshape(-1, self.heads, content)
         key = torch.cat([key, mark[:, None, None].to(key.dtype).expand(-1, self.heads, 1)], dim=-1)
         value = value.reshape(-1, self.heads, self.head_width).contiguous()
-        read = _read_peaks(query_heads, key, value, offsets, active, self.peak_scale)
-        latents = self.mix(query + read.flatten(2), None)
+        if stable_read:
+            read = _read_buckets(query_heads, key, value, offsets, active, self.peak_scale)
+            with sdpa_kernel(SDPBackend.MATH):
+                latents = self.mix(query + read.flatten(2), None)
+        else:
+            read = _read_peaks(query_heads, key, value, offsets, active, self.peak_scale)
+            latents = self.mix(query + read.flatten(2), None)
 
         # Each of the existing memory slots selects what it needs from the fixed latent bank.
         slot_query = self.slot_query(memory).view(batch, n_slots, self.heads, self.head_width).transpose(1, 2)
         latent_k, latent_v = self.latent_kv(latents).view(
             batch, -1, 2, self.heads, self.head_width
         ).permute(2, 0, 3, 1, 4)
-        readout = F.scaled_dot_product_attention(slot_query, latent_k, latent_v)
+        if stable_read:
+            with sdpa_kernel(SDPBackend.MATH):
+                readout = F.scaled_dot_product_attention(slot_query, latent_k, latent_v)
+        else:
+            readout = F.scaled_dot_product_attention(slot_query, latent_k, latent_v)
         residual = self.output(readout.transpose(1, 2).reshape(batch, n_slots, -1)).to(memory.dtype)
         used = mask & torch.as_tensor(lengths > 0, device=device)[:, None]
         return torch.where(used[..., None], memory + residual, memory), mask

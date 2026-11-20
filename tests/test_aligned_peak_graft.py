@@ -4,7 +4,7 @@ import numpy as np
 import torch
 from torch import nn
 
-from casmi.aligned.peak_graft import PeakGraft, _read_peaks
+from casmi.aligned.peak_graft import PeakGraft, _read_buckets, _read_peaks
 from casmi.aligned.writer import ABSENT, N_ELEMENTS, Writer, WriterConfig
 from casmi.denovo.tokens import Vocab
 from casmi.inverse.annotate import formula_counts
@@ -73,3 +73,15 @@ def test_ragged_mark_bias_uses_last_peak_and_keeps_rows_separate():
     result = _read_peaks(query, key, value, offsets, np.array([0, 2]), scale=.125)
     expected = torch.tensor([[.5, 0.0], [0.0, 0.0], [0.0, 2.0]])
     torch.testing.assert_close(result[:, :, 0, :], expected[:, None, :].expand(-1, 2, -1))
+
+
+def test_stable_read_matches_ragged_attention_with_odd_and_empty_bags():
+    rng = torch.Generator().manual_seed(5)
+    offsets = np.array([0, 3, 3, 516, 517, 535])
+    active = np.flatnonzero(np.diff(offsets))
+    q = torch.randn((5, 3, 4, 8), generator=rng)
+    k = torch.randn((535, 4, 8), generator=rng)
+    v = torch.randn(k.shape, generator=rng)
+    reference = _read_peaks(q, k, v, offsets, active, scale=.25)
+    robust = _read_buckets(q, k, v, offsets, active, scale=.25)
+    torch.testing.assert_close(robust, reference, atol=1e-6, rtol=1e-5)

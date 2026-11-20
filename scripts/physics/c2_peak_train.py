@@ -225,9 +225,9 @@ def load_ready(out, available, profile=False):
     return ready, torch.load(path, map_location="cpu", weights_only=False)
 
 
-def forward(graft, item, packed, legacy):
+def forward(graft, item, packed, legacy, *, stable_read=False):
     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=item.formula.is_cuda):
-        return graft(*legacy, item.evidence["s_pmz"], **packed)
+        return graft(*legacy, item.evidence["s_pmz"], **packed, stable_read=stable_read)
 
 
 def batch_recipe(model, store, item, device, released):
@@ -279,6 +279,10 @@ def fit_arm(out, available, arm, device):
 @torch.inference_mode()
 def score_arm(out, available, arm, device):
     reader.bound_inputs()
+    stable = json.loads((out / "read_profile.json").read_text())
+    require_digest(out / "profile.json", stable["initial_profile"])
+    if not stable["approved_to_continue"]:
+        raise ValueError("Repriced reads require lead approval")
     ready, _ = load_ready(out, available, profile=True)
     shot = out / f"{arm}.pt"
     fit = json.loads((out / f"{arm}_fit.json").read_text())
@@ -299,7 +303,8 @@ def score_arm(out, available, arm, device):
     def memory_for(formula, evidence, bags, _hypothesis):
         with torch.autocast("cuda", dtype=torch.bfloat16):
             legacy = model.encode(formula, **evidence)
-            return graft(*legacy, evidence["s_pmz"], **physical.batch(bags, device, released=released))
+            return graft(*legacy, evidence["s_pmz"], **physical.batch(bags, device, released=released),
+                         stable_read=True)
 
     rows, batches = reader.read_w1(model, Vocab(vocabulary), device, memory_for=memory_for)
     slots = reader.slot_scores(rows.with_columns(reader.score_order(rows, "q_fp32")))
@@ -313,7 +318,7 @@ def score_arm(out, available, arm, device):
             "extents": available["coverage"]["eval"]["extent"],
             "files": {path.name: file_digest(path)}, "checkpoint": fit["checkpoint"],
             "fit": ready["fit"], "batches": batches, "slots": len(slots),
-            "scored_paths": scored_paths}
+            "scored_paths": scored_paths, "attention": "length-bucketed-math"}
 
 
 def profile(out, available, device):
@@ -359,9 +364,45 @@ def profile(out, available, device):
             "approved_to_continue": bool(budget <= 720)}
 
 
+@torch.inference_mode()
+def read_profile(out, available, device):
+    start = perf_counter()
+    _, packets = load_ready(out, available, profile=True)
+    model, _ = writer(device)
+    store = Peaks(out, np.unique([s for b in packets for bag in b.scans for s in bag]))
+    baseline = json.loads((out / "profile.json").read_text())
+    result = {}
+    for arm in ARMS:
+        graft = PeakGraft(model.config).to(device).eval()
+        shot = out / f"{arm}.pt"
+        require_digest(shot, json.loads((out / f"{arm}_fit.json").read_text())["checkpoint"])
+        graft.load_state_dict(torch.load(shot, map_location="cpu", weights_only=True)["adapter"], strict=True)
+        sampled = []
+        for packet in packets:
+            item, packed, _ = batch_recipe(model, store, packet, device, arm == ARMS[1])
+
+            def score():
+                memory = forward(graft, item, packed, base.encode(model, item.formula, item.evidence), stable_read=True)
+                return base.read(model, item.groups, item.formula, *memory)
+
+            if not torch.isfinite(score()).all():
+                raise ValueError("Stable scoring emitted a nonfinite native likelihood")
+            sampled.append(base.timing(score, 3))
+        ratios = [np.median(new["cuda_ms"]) / np.median(old["reference_read"]["cuda_ms"])
+                  for new, old in zip(sampled, baseline["samples"][arm], strict=True)]
+        historic = json.loads((base.ROOT / "origin118_read.json").read_text())["wall_s"]
+        result[arm] = {"timings": sampled, "read_gpu_s_upper": float(historic * max(1, max(ratios)) + 24)}
+    # Count all leases already occupied, including the failed 100 s scoring lease.
+    occupied = 11 + 39 + 38 + 100
+    estimate = occupied + 20 + sum(entry["read_gpu_s_upper"] for entry in result.values())
+    return {"projected": result, "gpu_s_upper": estimate, "prior_occupied_gpu_s": occupied,
+            "approved_to_continue": bool(estimate <= 720), "wall_s": perf_counter() - start,
+            "initial_profile": file_digest(out / "profile.json")}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("prepare-fit", "profile", "fit", "read"))
+    parser.add_argument("stage", choices=("prepare-fit", "profile", "read-profile", "fit", "read"))
     parser.add_argument("--out", type=Path, default=OUT)
     parser.add_argument("--arm", choices=ARMS)
     args = parser.parse_args()
@@ -379,6 +420,8 @@ def main():
             torch.cuda.reset_peak_memory_stats(device)
             if args.stage == "profile":
                 output, name = profile(args.out, available, device), "profile"
+            elif args.stage == "read-profile":
+                output, name = read_profile(args.out, available, device), "read_profile"
             else:
                 profile_receipt = json.loads((args.out / "profile.json").read_text())
                 if not profile_receipt["approved_to_continue"]:
