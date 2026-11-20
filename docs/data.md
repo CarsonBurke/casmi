@@ -396,3 +396,11 @@ receipts, built by `scripts/denovo/headroom.py`. `series_reach.json` (3,807 B) c
 effective sample sizes. `scripts/denovo/series_reach.py` reads the archived v3 A read and
 gathers existing heavy-atom counts from wpack2. The D2/D3 ABLATIONS entries and generation
 decision consume both receipts.
+
+D4's `probability_wall.parquet` (80,990 B) contains all 564 A misses, training and prior
+similarities, F ranks, and canonical conditional/formula-only margins for two physical
+emitted rivals. `probability_wall.json` (36,229 B) carries crossed cells, archived T-C
+wrong-bag summaries, and resources. `probability_wall_first.json` (21,670 B) retains the
+first host-cost receipt. `scripts/denovo/probability_wall.py` reads D1, the existing
+A and F score archives, K1 forced-truth read and T-C result. Consumers are D4 in ABLATIONS
+and the next writer-mechanism decision.
