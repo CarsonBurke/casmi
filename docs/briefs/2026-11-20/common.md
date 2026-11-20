@@ -223,3 +223,10 @@ Library matching is now a line of its own (`.worktrees/libmatch`): the board fit
 truths in C1, where references read at only .61 against a .98 ceiling.
 Agree shared interfaces (roster schema, OOF folds, panel joins) directly with the owning agent. Copy the lead on
 decisions, but don't route every exchange through the lead.
+
+## CPU priority: GPU host work above CPU-only work
+GPU jobs have starved under load (omni2's slice was killed for GPU idle at load 77-88), because CPU-only prep runs at
+the same nice level as GPU jobs' host threads. From now on: CPU-only jobs (prep, builds, CPU reads, sweeps) run at
+nice 19, via `nice -n $((19 - $(nice)))`. Processes inside an mlq GPU lease stay at nice 10 and must not lower their
+own CPUWeight. Keep total casmi CPU-only workers to about 12 across all agents while a GPU lease is active: about 4
+per agent unless the lead approves more. The lead reniced running pools to 19 on 2026-11-20 16:11.
