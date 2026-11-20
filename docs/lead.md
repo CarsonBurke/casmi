@@ -4,6 +4,9 @@ Current state of the lead role. The lead re-reads this after any context loss an
 `data/tmp/aligned_20261116/agents/lead/NOTES.md`. The design and milestones are in [one.md](one.md).
 Snapshot of the previous lead's notes: [history/lead-2026-11-12.md](history/lead-2026-11-12.md).
 
+The trunk is `main`, checked out at the repo root. Agent branches merge into it; `kinetics-readahead` was the
+trunk until 2026-11-20 and is kept only until every agent has moved over.
+
 ## Restart 2026-11-20 (lead session 0849a5f4)
 
 Most agents stopped (usage limits, a reboot). The user asked for new agents with fresh context and novel

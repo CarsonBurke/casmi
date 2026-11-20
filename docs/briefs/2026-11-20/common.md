@@ -100,7 +100,8 @@ not just the layers. Earlier "one model" plans in this repo are `docs/one.md` an
 - Data: never NIST or NIST-derived or proprietary libraries. Allowed sources are listed in `AGENTS.md`.
 
 ## Infrastructure
-- Repo root checkout is the trunk, branch `kinetics-readahead`. Work in your own worktree under `.worktrees/`; data
+- Repo root checkout is the trunk, branch `main` (it replaced `kinetics-readahead` on 2026-11-20; branch from and
+  merge into `main`). Work in your own worktree under `.worktrees/`; data
   lives in the root `data/` (gitignored), use absolute paths. Stores are registered in `docs/data.md`; read it
   before deriving anything.
 - One RTX 5090 (32 GB), 24 cores, shared. GPU only through `mlq` (`scripts/e2s/submit.sh`), slices of 15 min or less.
