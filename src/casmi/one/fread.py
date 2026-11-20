@@ -344,12 +344,23 @@ def read(run: Path, out: Path, shard: int, shards: int, workers: int, wire: bool
     _read(run, out, shard, shards, workers, wire)
 
 
+def frozen_cache_dir() -> Path:
+    from torch._inductor.runtime.cache_dir_utils import default_cache_dir
+
+    cache = (ROOT / "data/cache/torchinductor_f0_step4737").resolve()
+    # An earlier ftrain import can populate the environment with Torch's general default.
+    configured = os.environ.get("TORCHINDUCTOR_CACHE_DIR")
+    if configured is None or Path(configured).resolve() == Path(default_cache_dir()).resolve():
+        os.environ["TORCHINDUCTOR_CACHE_DIR"] = str(cache)
+    os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
+    return cache
+
+
 @torch.no_grad()
 def _read(run, out, shard, shards, workers, wire, *, package_root=None):
     from casmi import usage
     from casmi.f0_runtime import F0_SHA256, F0_STEP, load_ema
     from casmi.one.fread_runtime import batch_loader, instance_arrays, raw_functions, wire_graphs
-    from casmi.one.ftrain import cap_compile_pool, read_fn, to_device
     from casmi.structure.graph import graph_cache
 
     start = time.monotonic()
@@ -357,10 +368,10 @@ def _read(run, out, shard, shards, workers, wire, *, package_root=None):
     frozen_path = ROOT / "runs/one/forward/f0/step4737/last.pt"
     frozen = wire and load is _DEFAULT_LOAD and checkpoint.resolve() == frozen_path.resolve()
     if frozen:
-        cache = ROOT / "data/cache/torchinductor_f0_step4737"
-        os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", str(cache))
-        os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
+        cache = frozen_cache_dir()
         package_root = cache / "aoti" if package_root is None else package_root
+    from casmi.one.ftrain import cap_compile_pool, read_fn, to_device
+
     cap_compile_pool()
     device = torch.device("cuda")
     torch.set_float32_matmul_precision("high")

@@ -247,3 +247,20 @@ def test_raw_package_model_shares_weights_and_preserves_fallback_guards():
     for original, compiled in zip(fallback.parameters(), package.parameters(), strict=True):
         assert original.data_ptr() == compiled.data_ptr()
         assert original.requires_grad and not compiled.requires_grad
+
+
+def test_frozen_cache_replaces_inductor_default_but_keeps_custom_cache(tmp_path, monkeypatch):
+    import os
+
+    from torch._inductor.runtime.cache_dir_utils import default_cache_dir
+
+    monkeypatch.setattr(fread, "ROOT", tmp_path)
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", default_cache_dir())
+    cache = fread.frozen_cache_dir()
+    assert cache == tmp_path / "data/cache/torchinductor_f0_step4737"
+    assert os.environ["TORCHINDUCTOR_CACHE_DIR"] == str(cache)
+
+    custom = tmp_path / "custom"
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(custom))
+    assert fread.frozen_cache_dir() == cache
+    assert os.environ["TORCHINDUCTOR_CACHE_DIR"] == str(custom)
