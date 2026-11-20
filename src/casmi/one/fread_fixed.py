@@ -9,7 +9,7 @@ import torch
 
 from casmi.f0_runtime import package_path
 from casmi.one import fdata
-from casmi.one.fread_runtime import Values, guarded_raw, raw_on_wire
+from casmi.one.fread_runtime import Values, guarded_raw, load_wire_archive, raw_on_wire
 
 MAX_VIEWS = 4_684_030
 MAX_ACQUISITIONS = 16_384
@@ -75,10 +75,7 @@ def functions(model, buckets, root, slot, cond, noise, *, required=True):
     for k in sorted(buckets):
         path = archive_path(root, fdata.SHAPES[k], dim, slot.device)
         try:
-            with path.open("rb") as data:
-                compiled = torch.compiler.load_compiled_function(
-                    data, f_globals=globals(), external_data={"model": model, "slot": slot}
-                )
+            compiled = load_wire_archive(path, globals(), {"model": model, "slot": slot})
         except (OSError, RuntimeError, ValueError, pickle.UnpicklingError, EOFError) as error:
             if required:
                 raise

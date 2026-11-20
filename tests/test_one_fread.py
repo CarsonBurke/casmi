@@ -236,6 +236,19 @@ def test_shared_jobs_keep_order_and_slot_dtype():
         np.testing.assert_array_equal(actual_slots, slots, strict=True)
 
 
+def test_coalesced_jobs_preserve_shapes_slots_and_worker_supply():
+    from casmi.one.fread_runtime import coalesce_jobs
+
+    tiny = [(1, np.array([i], dtype=np.int32)) for i in range(7)]
+    dense = [(0, np.array([i], dtype=np.int32)) for i in range(7, 41)]
+    last = [(1, np.array([41], dtype=np.int32))]
+    result = coalesce_jobs(tiny + dense + last, workers=4)
+    assert [bucket for bucket, _ in result] == [1] * 7 + [0] * 9 + [1]
+    slots = np.concatenate([slot for _, slot in result])
+    np.testing.assert_array_equal(slots, np.arange(42, dtype=np.int32), strict=True)
+    assert max(len(slot) for _, slot in result) == 4
+
+
 def test_fixed_lookup_padding_keeps_active_acquisitions(monkeypatch):
     import torch
 

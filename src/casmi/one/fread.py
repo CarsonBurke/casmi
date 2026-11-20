@@ -515,7 +515,7 @@ def _read(run, out, shard, shards, workers, wire, *, package_root=None):
         for _, inst in jobs:
             mine[inst] = True
         planned = time.monotonic()
-        loader = iter(batch_loader(Stream(out, jobs, wire=wire), workers, optimized=frozen))
+        loader = iter(batch_loader(Stream(out, jobs, wire=wire), workers, optimized=frozen, coalesce=frozen))
         del jobs
         launched = time.monotonic()
         if frozen:
