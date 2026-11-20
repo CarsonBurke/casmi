@@ -29,6 +29,7 @@ tranches scores every arm on exactly the served rows of the queries they cover, 
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import sys
 import time
@@ -207,17 +208,34 @@ def truth_rr(t: pl.DataFrame, truth: pl.DataFrame, score: np.ndarray) -> np.ndar
     return truth.select("qid").join(rr, on="qid", how="left")["rr"].fill_null(0.0).to_numpy()
 
 
+@functools.cache
+def projection(path: Path) -> pl.DataFrame:
+    """Bench's served projection, keyed by identity representative as the reads are. Bench projects onto every
+    physical drawing a written spelling matches; drawings of one identity are one structure, so they collapse to the
+    representative (ident[isomer_row]), keeping the first projected drawing's scores."""
+    from casmi.e2s.isomers import IsomerStore
+
+    t = pl.read_parquet(path, columns=["qid", "isomer_row", "q", "q_prior", "origin"])
+    ident = IsomerStore.open(ISOMERS, unmasked=True).ident
+    t = t.with_columns(isomer_row=pl.Series(ident[t["isomer_row"].to_numpy()].astype(np.int64)))
+    spread = t.group_by("qid", "isomer_row").agg(d=pl.col("q").max() - pl.col("q").min(), n=pl.len())
+    merged = spread.filter(pl.col("n") > 1)
+    print(f"{path.parent.parent.name}: {t.height:,} drawings -> {spread.height:,} identities "
+          f"({merged.height} merged, max q spread {merged['d'].max() or 0:.3g})", flush=True)
+    return t.unique(["qid", "isomer_row"], keep="first", maintain_order=True).rename({"q": "q_cond"})
+
+
 def scores(source: Path) -> pl.DataFrame:
     """(qid, isomer_row, q_cond, q_prior) from a `read` OUT directory, or from bench's served projection
     (`catalogue-q/q-and-prior.parquet`: served c2's q and formula-only q_prior on its shortlist and writes)."""
     if source.is_dir():
         return pl.read_parquet(source / "eval.parquet", columns=["qid", "isomer_row", "q_cond", "q_prior"])
-    return pl.read_parquet(source, columns=["qid", "isomer_row", "q", "q_prior"]).rename({"q": "q_cond"})
+    return projection(source).drop("origin")
 
 
 def served_rows(paths: list[Path]) -> pl.DataFrame:
-    """The (qid, isomer_row) pairs bench's served q covers, over every projected tranche given."""
-    rows = pl.concat([pl.read_parquet(p, columns=["qid", "isomer_row", "origin"]) for p in paths])
+    """The (qid, isomer_row, origin) identities bench's served q covers, over every projected tranche given."""
+    rows = pl.concat([projection(p).select("qid", "isomer_row", "origin") for p in paths])
     if rows.select("qid", "isomer_row").is_duplicated().any():
         raise ValueError("served tranches overlap")
     return rows
