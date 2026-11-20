@@ -21,7 +21,10 @@ against the best of the top 25 catalogue members'. No membership or popularity i
 transfer across labs). Read on bench v3 dev against the archived .510 order, cross-fitted over truth-formula folds
 and leave-one-panel-out, by the gate's machinery.
 
-    python -m casmi.absent.place /abs/data/bench/v3 --out /abs/data/tmp/writer_20261120/place
+    python -m casmi.absent.place /abs/data/bench/v3 --out /abs/data/tmp/writer_20261120/place [--hybrid-only]
+
+`slot_fill` reads a fitted model inside the release's slots: hypotheses reordered by the model, members and the
+member/hypothesis split as released (`hybrid.json`).
 """
 
 from __future__ import annotations
@@ -207,12 +210,54 @@ def run_task(items: Items, hyp: pl.DataFrame, variant: str, splits: str) -> dict
     return heldout(items, names, columns, splits)
 
 
+def slot_fill(release: np.ndarray, hyp: pl.DataFrame, scores: np.ndarray) -> np.ndarray:
+    """The release's slots with the hypothesis slots refilled in model order.
+
+    Which positions of a query's list hold a catalogue member and which a hypothesis stays the release's; the
+    hypotheses (`hyp`: bench_row, qid) take those positions in the order of `scores`. Only the within-hypothesis
+    order changes, so the channel split, which a placement model fitted on other labs does not transfer, is kept."""
+    h = hyp.select("bench_row", "qid").with_columns(
+        release=pl.Series(release[hyp["bench_row"].to_numpy()]),
+        m=pl.Series(scores[hyp["bench_row"].to_numpy()]).fill_nan(-np.inf))
+    slots = h.sort("qid", "release", descending=[False, True]).with_columns(i=pl.int_range(pl.len()).over("qid"))
+    order = h.sort("qid", "m", descending=[False, True]).with_columns(i=pl.int_range(pl.len()).over("qid"))
+    filled = order.select("qid", "i", "bench_row").join(slots.select("qid", "i", value="release"), on=["qid", "i"])
+    out = release.copy()
+    out[filled["bench_row"].to_numpy()] = filled["value"].to_numpy()
+    return out
+
+
+def hybrid_read(out: Path, bench: Bench, hyp: pl.DataFrame, cells: pl.DataFrame, reader: Reader) -> dict:
+    """`slot_fill` of every saved variant's scores against the release: RR and paired contrasts (hybrid.json)."""
+    release = bench.rows["release"]
+    rr = {"release": reader.rr(release)}
+    for path in sorted(out.glob("scores_*.npy")):
+        name = path.stem.removeprefix("scores_")
+        if name.startswith("hybrid_"):
+            continue
+        filled = slot_fill(release, hyp, np.load(path))
+        np.save(out / f"scores_hybrid_{name}.npy", filled)
+        rr[f"hybrid_{name}"] = reader.rr(filled)
+    report = {"rr": {k: float(v.mean()) for k, v in rr.items()},
+              "contrasts": {f"{k} - release": paired(v, rr["release"], cells) for k, v in rr.items() if k != "release"}}
+    receipt.write(out / "hybrid.json", report)
+    return report
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("pack", type=Path)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--tasks", nargs="+", help="variant:formula|panel subset of TASKS (default: all)")
+    ap.add_argument("--hybrid-only", action="store_true", help="only re-read the saved scores through slot_fill")
     args = ap.parse_args()
+    if args.hybrid_only:
+        data = Path(json.loads((args.pack / "binding.json").read_text())["request"]["data"])
+        bench = Bench(args.pack / "dev", data)
+        items, hyp, _ = build(bench, data)
+        report = hybrid_read(args.out, bench, hyp, items.queries, Reader(bench))
+        print(json.dumps(report["rr"], indent=1))
+        return
     tasks = TASKS if not args.tasks else [tuple(t.split(":")) for t in args.tasks]
     threadpool_limits(8)
     args.out.mkdir(parents=True, exist_ok=True)
@@ -250,6 +295,7 @@ def main() -> None:
         per_query.write_parquet(args.out / "per_query.parquet")
         report["contrasts"] = {f"{a} - {b}": paired(rr[a], rr[b], cells) for a, b in CONTRASTS if a in rr and b in rr}
         report["rr"] = {k: float(v.mean()) for k, v in rr.items()}
+        report["hybrid"] = hybrid_read(args.out, bench, hyp, cells, reader)["rr"]
         report["usage"] = scope.report()
     receipt.write(args.out / "result.json", report)
     print(json.dumps({"rr": report["rr"], "nll": {k: v["heldout_nll"] for k, v in report["variants"].items()},

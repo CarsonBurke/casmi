@@ -21391,6 +21391,73 @@ Predictions:
   `indep`, self-preference dominates c2's evidence on its own writes.
 - P9. Held-out AUC for "truth not a member": `indep` .90-.94.
 
+**Placement result (bench v3 dev, 2,750 queries; 4,294 CPU-s, peak 3.6 GB; `data/tmp/writer_20261120/place`).**
+Δ RR against the release, with 95% paired query bootstraps:
+
+| Read | all | C2 | C3 | e180 C3 | pub C3 | np C3 |
+|---|---|---|---|---|---|---|
+| `writer_only`, formula folds | +.015 [+.008, +.022] | −.025 | +.074 | +.027 | +.096 | +.164 |
+| `indep`, formula folds | **+.043 [+.035, +.052]** | −.024 | +.141 | +.134 | +.139 | +.181 |
+| `indep_noc2`, formula folds | +.029 [+.020, +.037] | −.022 | +.104 | +.083 | +.118 | +.127 |
+| `writer_only`, panel held out | −.023 [−.032, −.015] | −.072 | +.043 | −.051 | +.099 | +.158 |
+| `indep`, panel held out | +.006 [−.003, +.015] | −.071 | +.114 | +.085 | +.130 | +.160 |
+| `indep_noc2`, panel held out | −.018 [−.028, −.009] | −.073 | +.059 | −.018 | +.109 | +.119 |
+
+Two paired contrasts between the variants:
+- Independent evidence: `indep` − `writer_only` is +.028 [+.021, +.035] with formula folds and +.030 [+.022, +.037]
+  with the panel held out. On e180 C3 it is +.107 and +.136. It is C2-neutral (+.001 both ways).
+- Self-preference: `indep` − `indep_noc2` is +.014 / +.024. c2's evidence still adds once independent evidence sits
+  beside it.
+
+Held-out NLL is 1.48 for `indep` against 1.69 for `writer_only` (formula folds); with the panel held out it is 1.79
+against 1.95. The absent AUC is .877 / .824 (formula folds / panel held out), against `writer_only` .842 / .810.
+
+**Hybrid (`slot_fill`, `--hybrid-only`).** The release keeps its slots: which positions hold a member and which a
+hypothesis. The fitted model only reorders the hypotheses inside their slots:
+
+| Read | all | C2 | C3 | e180 C3 | pub C3 | np C3 |
+|---|---|---|---|---|---|---|
+| hybrid `indep`, formula folds | +.019 [+.014, +.023] | +.001 | +.044 | +.099 | +.007 | +.003 |
+| **hybrid `indep`, panel held out** | **+.0085 [+.0042, +.0127]** | +.0005 | +.020 | +.048 [+.029, +.067] | +.001 | −.001 |
+| hybrid `indep_noc2`, panel held out | −.006 [−.011, −.000] | −.000 | −.013 | −.024 | −.006 | −.007 |
+| hybrid `writer_only`, panel held out | −.014 [−.018, −.010] | −.001 | −.032 | −.059 | −.014 | −.009 |
+
+- **Diagnosis.** The `indep` gain has two parts that behave differently.
+  - **Within-hypothesis order.** F0 and A′ beside c2's q order the hypotheses better than the release does on e180
+    (+.048 C3 with e180 held out). It costs nothing on C2 and transfers.
+  - **Channel split.** Moving rank mass from members to hypotheses is +.094 C3 against −.071 C2 with the panel held
+    out, net about zero. That is the gate's failure mode again: the member/hypothesis offset learned on two labs
+    misplaces the third. e180 C2 falls −.098 when e180 is held out, and pub C2 falls −.063.
+  - Without c2 (`indep_noc2`), the within-hypothesis order loses to the release. F0 and A′ are not enough without q;
+    q's information outweighs its self-preference. On pub and np the release's order among hypotheses (W1's
+    stage 2 on edit products) is already as good as any fusion here. The decomposition gives release .764 / .872
+    against z(F0+A′+q) .667 / .663 on hypothesis-only lists.
+- **Predictions.**
+  - P6: formula folds held (+.015). Panel held out came in under the band (−.023).
+  - P7: wrong, too low. It was +.028 / +.030 against +.005–.02 / +.003–.015, and C3 +.067 / +.071 against +.02–.05.
+  - P8: wrong in sign. c2 adds +.014 / +.024; self-preference does not dominate.
+  - P9: wrong, too high (.877 against .90–.94).
+- **Ship candidate.** Hybrid `indep` read with the panel held out: +.0085, C2-safe. It needs F0 and A′ on every
+  hypothesis row at serve time. A′ currently covers admitted writes and listed rows of the chosen formula.
+
+**Is v3 C3 reach memorised? (lead's question; `reach_v3/truths_novelty.parquet`, `scaffold_exposure.py`,
+`fragment_exposure.py`, all CPU.)**
+- **Exact.** 0 / 1,146 C3 truths are among c2's training molecules (wpack2 `train`, 262,895) or its prior/synth
+  rows (8.38M), by metric key or by ik14.
+- **Tanimoto** to a training molecule (`aligned/novelty.parquet` `train_nn`). The median is e180 .667, pub .735,
+  np .767. e180 reach@512 is flat across it: .85 / .89 / .94 / .90 from the .5 band to the .8 band.
+- **Murcko scaffold** seen in training: e180 68%, pub 77%, np 85%. Reach@512 by scaffold:
+  - e180: seen .902, framework only .869, unseen .898.
+  - pub: seen .737, framework only .471, unseen .328. By training count 0 / 1–2 / 3–10 / >10: .40 / .53 / .65 /
+    .85.
+- **BRICS fragments** (at least 3 heavy atoms) all present in some training molecule: e180 99.1%, pub 68%, np 61%.
+  pub reach@512 is .738 when all fragments were seen, .358 when half or more, .579 when fewer than half.
+- **Reading.** Nothing is memorised. e180's reach comes from recombining Enveda building blocks that c2 trained on:
+  every e180 C3 truth is made of seen fragments, and its reach does not depend on scaffold or Tanimoto distance.
+  pub's reach rides on series familiarity. The archived series-absent hold-out (novel_z: clean z .099) withholds
+  half-core mates as well. So it measures the regime where fragments are not known, which v3 C3 contains almost
+  none of (e180) or a minority of (pub, about 30%).
+
 ## 2026-11-20 — Write gate: one distribution over catalogue rows, writes and neither (proposed, predictions)
 
 **Question.** The .510 release places up to 50 c2 writes per query at a fixed bias of −.5. Can a calibrated,

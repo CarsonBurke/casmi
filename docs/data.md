@@ -1735,3 +1735,24 @@ coefficients and prevalence reads (`result.json`), EM/oracle prior reads (`run2/
 `casmi.bench` reads (`run2/bench_*`). Built by `python -m casmi.gate.run` and `python -m casmi.gate.adapt` from
 `data/bench/v3` and `data/eval_lists/v1/rows.parquet`. The consumer is `casmi.gate.scorer:load`.
 [Result](../data/tmp/gate_20261120/RESULT.md)
+
+`data/tmp/writer_20261120/` (about 150 MB) holds the absent-truth study (`casmi.absent`, ABLATIONS 2026-11-20
+"writer, absent-truth system"):
+- `reach_v3/`: the v3 dev C3 reach ceiling, built by `python -m casmi.absent.v3`.
+  - `reach.parquet`: per (qid, source), the best direct, one-edit and two-edit rank, the one-edit hit's seed,
+    product and edit, and the metric-key and derivative flags. Written by the pre-rename code, so the one-edit
+    edit name is in `edit_name`; the current code calls it `edit1_name`.
+  - `summary.json`: reach@k by pool and by pool × nn_lib band, and the unions.
+  - `truths_novelty.parquet`: per C3 truth, `train_nn`/`prior_nn` from `aligned/novelty.parquet`, the Murcko and
+    generic scaffold counts among wpack2 training molecules, and the BRICS fragment exposure (`n_frags`,
+    `frags_seen`, `min_frag_train`).
+  - `train_scaffolds.parquet` and `train_brics_counts.parquet`: the training molecules' scaffolds and BRICS
+    fragment counts. Built by `scaffold_exposure.py` and `fragment_exposure.py` in the directory.
+- `reach_np/`: the np-series reach with the truth deleted and with the whole series deleted (`seeds.parquet`,
+  `reach.parquet`, `summary.json`), built by `python -m casmi.absent.npseries`.
+- `place/`: the placement study, built by `python -m casmi.absent.place` (`--hybrid-only` re-reads `slot_fill`).
+  - `scores_*.npy`: held-out log P per bench v3 dev row for each variant, row-aligned to the pack, NaN outside the
+    release's ordered rows.
+  - `scores_hybrid_*.npy`: the release's values refilled in each model's hypothesis order.
+  - `per_query.parquet`, `result.json` and `hybrid.json`: the per-query reads and the contrasts.
+- `decomp.py` and `decomp.parquet`: single-score and z-fusion RR on hypothesis-only lists.
