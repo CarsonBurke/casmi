@@ -1207,3 +1207,13 @@ query/drawing rows with v3_frag inverse evidence and same-drawing
 F0. `result.json` binds the inverse checkpoint and records
 coverage, top-5/top-25 and resource accounting. The files serve
 the development-only edit verifier decision.
+
+D27's `data/tmp/denovo_wave1_reach_20261120/` holds the exact
+original D14 wave-one replay on the 96 far dev misses. The
+`scripts/denovo/wave1_reach.py` builder uses the D24 cohort and
+D14 parent selection. `parents.parquet` and `queries.parquet` bind
+761 eligible exact parents and their blind bags. `seed_graphs/`
+caches missing parent cuts and graphs. `edits.parquet` records the
+ordered unique novel edits. `result.json` binds them and counts
+exact truth keys at each predeclared cutoff. D27 and the lead use
+the readout to decide whether this proposal path warrants a judge.
