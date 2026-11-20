@@ -12615,9 +12615,10 @@ had a usable truth drawing and matched heavy atom count. Unresolved counts exclu
 queries with a confirmed hit. Strict support at 40% is .195 for F and .115 for A,
 below the forecast and the .38 overall/.30 NP advancement gate. Relaxed F support
 is .395 (at most .435 if all unresolved searches succeed). The large relaxation gain
-shows retained topological overlap under jointly relaxed constraints. Close the tested hard-mask
-completion fit. The F-selected parent menus preserve more strict support than the
-A menus on this panel, mostly on other chemistry.
+shows retained topological overlap under jointly relaxed constraints. D5 is closed
+and hard-mask completion stops. The continuation-value read and fit remain on
+hold. The F-selected parent menus preserve more strict support than the A menus
+on this panel, mostly on other chemistry.
 
 Reweighting F's strict 40% support by the 157/564 NP-like share among all archive
 misses gives .219. At 564/688 old misses and mix24's fourfold-leverage .097–.395
