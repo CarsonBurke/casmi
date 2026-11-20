@@ -99,7 +99,7 @@ class TokenHead(nn.Module):
 
 class Channel(nn.Module):
     """An evidence input of the judge (the common hook for explanation, library-analog, centred-f0 ... reads): given
-    the batch's pairs (their row ids in the pair table, in batch order) and each pair's pooled token hidden state
+    the batch's pairs (their row ids in the pair table, in batch order, on any device) and each pair's pooled token hidden state
     (pairs, hidden), it returns (pairs, `width`) features in the same order. A channel with nothing for a pair
     returns zeros there and says so in one of its own columns (a mask), so absence is an input, not a zero."""
 
@@ -134,7 +134,7 @@ class TableChannel(Channel):
         return cls(x.select(cols).to_numpy().astype(np.float64))
 
     def forward(self, ids: torch.Tensor, hidden: torch.Tensor) -> torch.Tensor:
-        return self.x[ids]
+        return self.x[ids.to(self.x.device)]
 
 
 class Judge(nn.Module):
@@ -159,7 +159,8 @@ class Judge(nn.Module):
     def forward(self, tokens: torch.Tensor, terms: torch.Tensor, seg: torch.Tensor, pos: torch.Tensor, pairs: int,
                 group: torch.Tensor, kind: torch.Tensor | None = None, ids: torch.Tensor | None = None) -> torch.Tensor:
         """Per pair score (pairs,): `group` (pairs,) each pair's list, non-decreasing (a batch is lists back to back);
-        `ids` the pairs' rows in the table (what channels read; needed when there are channels)."""
+        `ids` the pairs' rows in the table (what channels read; needed when there are channels; may stay on the host,
+        so a channel that gathers host-side evidence needs no device sync)."""
         per, h = self.head.tokens(tokens, terms, seg, pos, kind)
         zeros = torch.zeros(pairs, device=per.device, dtype=per.dtype)
         base = zeros.index_add(0, seg, per)

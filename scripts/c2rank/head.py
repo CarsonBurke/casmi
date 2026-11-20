@@ -188,13 +188,14 @@ def train(out: Path, part: str) -> None:
         def step_loss(head, tab, kinds, batch, target):
             r = np.concatenate(batch)
             grp = np.repeat(np.arange(len(batch)), [len(x) for x in batch])
-            pairs = torch.from_numpy(r).to(dev)
-            s = call(head, tab, kinds, pairs, torch.from_numpy(grp).to(dev))
+            s = call(head, tab, kinds, torch.from_numpy(r), torch.from_numpy(grp).to(dev))
             return list_loss(s, torch.from_numpy(grp).to(dev), torch.from_numpy(target[r]).to(dev), len(batch))
 
-        def call(head, tab, kinds, pairs, group):
+        def call(head, tab, kinds, ids, group):
+            """`ids` the pairs on the host (channels read them there: no device-to-host sync)."""
+            pairs = ids.to(dev, non_blocking=True)
             if isinstance(head, Judge):
-                return head(*tab.gather(pairs), pairs=len(pairs), group=group, kind=kinds[pairs], ids=pairs)
+                return head(*tab.gather(pairs), pairs=len(pairs), group=group, kind=kinds[pairs], ids=ids)
             return head(*tab.gather(pairs), pairs=len(pairs), kind=kinds[pairs])
 
         def score(head, scored: list[np.ndarray], tab=table, kinds=kind):
@@ -203,9 +204,8 @@ def train(out: Path, part: str) -> None:
             with torch.no_grad():
                 for a in range(0, len(scored), 32):
                     part = scored[a:a + 32]
-                    pairs = torch.from_numpy(np.concatenate(part)).to(dev)
                     grp = torch.from_numpy(np.repeat(np.arange(len(part)), [len(x) for x in part])).to(dev)
-                    got.append(call(head, tab, kinds, pairs, grp).float().cpu().numpy())
+                    got.append(call(head, tab, kinds, torch.from_numpy(np.concatenate(part)), grp).float().cpu().numpy())
             return np.concatenate(got)
 
         # the single-scan side: one list per spectrum (its requested drawings), catalogue provenance
