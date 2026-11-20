@@ -15,6 +15,7 @@ import os
 import sys
 import time
 from collections import Counter
+from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
 
@@ -30,6 +31,7 @@ OUT = BASE / "scoring"
 RUN = MAIN / "runs/one/forward/f0/step4737"
 CHECKPOINT = "ade3f2e6a8b3c2e3d7491496bea0b04353027cc58c554c66e313a7c55a7dfb35"
 STEP = 4737
+DYNAMO_ATOMS = (24, 40)  # Full paired parity passed with shifted lookup extents.
 COLS = ["qid", "drawing_id"]
 # Inherited when a forkserver child imports __mp_main__.
 GPU = "gpu" in sys.argv
@@ -585,7 +587,9 @@ def plan():
     return results
 
 
-def gpu(shard, shards, *, profile=False, aot=False, optimized_loader=True, dynamo=False, bucket=None):
+def gpu(
+    shard, shards, *, profile=False, aot=False, optimized_loader=True, dynamo=None, bucket=None, lookup_padding=0
+):
     import torch
     from casmi.one.ftrain import cap_compile_pool
 
@@ -617,29 +621,34 @@ def gpu(shard, shards, *, profile=False, aot=False, optimized_loader=True, dynam
     device = torch.device("cuda")
     torch.set_float32_matmul_precision("high")
     planned = time.monotonic()
-    if aot or dynamo:
+    root = MAIN / "data/cache/torchinductor_f0_step4737/aoti"
+    used = {k for k, _ in jobs}
+    paths = {}
+    if aot or dynamo is True or (dynamo is None and next(root.glob("*.ptd"), None) is not None):
         # The model stays pinned to SNAP. Only the executable loader comes from this checkout.
         casmi.__path__.append(str(WORK / "src/casmi"))
         from casmi.one.forward import ForwardConfig
 
         from casmi import f0_runtime
 
-        root = MAIN / "data/cache/torchinductor_f0_step4737/aoti"
         cond_dim = ForwardConfig().d_cond
         paths = {
             k: f0_runtime.package_path(root, fdata.SHAPES[k], cond_dim, device=device).with_suffix(
-                ".ptd" if dynamo else ".pt2"
+                ".pt2" if aot else ".ptd"
             )
-            for k in sorted({k for k, _ in jobs})
+            for k in sorted(used)
+            if aot or dynamo is True or fdata.SHAPES[k].atoms in DYNAMO_ATOMS
         }
         missing = [path for path in paths.values() if not path.is_file()]
-        if missing:
+        if (aot or dynamo is True) and missing:
             raise FileNotFoundError(f"build the missing f0 executables before profiling: {missing}")
+        paths = {k: path for k, path in paths.items() if path.is_file()}
+    legacy = used - paths.keys()
     resolved_backend = time.monotonic()
     loader = batch_loader(OUT, jobs, profile=profile, optimized=optimized_loader)
     batches = iter(loader) if optimized_loader else loader
     launched = time.monotonic()
-    if aot or dynamo:
+    if paths and not legacy:
         model = f0_runtime.load_ema(RUN, device)
     else:
         model, saved = fread.load(RUN, device)
@@ -656,22 +665,30 @@ def gpu(shard, shards, *, profile=False, aot=False, optimized_loader=True, dynam
     acquired = time.monotonic()
     slot = torch.as_tensor(np.r_[np.searchsorted(native, specs), 0], device=device)
 
-    class Values(torch.nn.Module):
-        def __init__(self, v):
-            super().__init__()
-            self.register_buffer("values", v, persistent=False)
-
-        def forward(self, ids, *unused):
-            return self.values[ids]
-
-    if dynamo:
-        model.f.acquisition = f0_runtime.Precomputed()
-        model.f.noise = f0_runtime.Precomputed()
-        functions = [
-            f0_runtime.load_dynamo(paths[k], model, slot, cond, noise) if k in paths else None
-            for k in range(len(fdata.SHAPES))
-        ]
-    elif aot:
+    functions, models = {}, {}
+    if paths and not aot:
+        package_model = model
+        if legacy:
+            # Use the same device storage with separate module bindings and gradient flags.
+            shared = {id(p): torch.nn.Parameter(p.detach(), requires_grad=False) for p in model.parameters()}
+            shared.update({id(b): b for b in model.buffers()})
+            package_model = deepcopy(model, shared)
+        package_model.f.acquisition = f0_runtime.Precomputed()
+        package_model.f.noise = f0_runtime.Precomputed()
+        package_slot, package_cond, package_noise = slot, cond, noise
+        if lookup_padding:
+            package_slot = torch.cat((slot, slot.new_zeros(lookup_padding)))
+        tail = max(lookup_padding, 2 - len(cond))
+        if tail:
+            package_cond = torch.cat((cond, cond.new_zeros((tail, cond.shape[1]))))
+            package_noise = torch.cat((noise, noise.new_zeros((tail, noise.shape[1]))))
+        # Preserve the serialized guard's metadata on detached, no-grad inputs.
+        package_cond = package_cond.detach().requires_grad_()
+        package_noise = package_noise.detach().requires_grad_()
+        for k, path in paths.items():
+            functions[k] = f0_runtime.load_dynamo(path, package_model, package_slot, package_cond, package_noise)
+            models[k] = package_model
+    elif paths:
         if cond.shape[1] != cond_dim or cond.dtype != torch.float32 or noise.dtype != torch.float32:
             raise ValueError("cached acquisition or noise tensors disagree with the f0 executable signature")
 
@@ -679,11 +696,19 @@ def gpu(shard, shards, *, profile=False, aot=False, optimized_loader=True, dynam
             ids = slot[wire["slot"]]
             return cond[ids], noise[ids]
 
-        functions = [
-            f0_runtime.load_package(paths[k], model, acquisition, device) if k in paths else None
-            for k in range(len(fdata.SHAPES))
-        ]
-    else:
+        for k, path in paths.items():
+            functions[k] = f0_runtime.load_package(path, model, acquisition, device)
+            models[k] = model
+
+    if legacy:
+        class Values(torch.nn.Module):
+            def __init__(self, v):
+                super().__init__()
+                self.register_buffer("values", v, persistent=False)
+
+            def forward(self, ids, *unused):
+                return self.values[ids]
+
         model.f.acquisition, model.f.noise = Values(cond), Values(noise)
 
         # The pinned F code reads lib and peak_feat only in acquisition and noise.
@@ -695,21 +720,23 @@ def gpu(shard, shards, *, profile=False, aot=False, optimized_loader=True, dynam
         def wire_forward(fn):
             return lambda wire: fn(fdata.on_device(wire))
 
-        functions = [wire_forward(torch.compile(forward, dynamic=False)) for _ in fdata.SHAPES]
+        for k in legacy:
+            functions[k] = wire_forward(torch.compile(forward, dynamic=False))
+            models[k] = model
     pool = torch.cuda.graph_pool_handle()
-    graphs = [
-        GraphedForward(
-            model,
+    graphs = {
+        k: GraphedForward(
+            models[k],
             fn,
-            StaticBatch(fdata.wire_of(shape), device),
+            StaticBatch(fdata.wire_of(fdata.SHAPES[k]), device),
             torch.bfloat16,
             pool=lambda: pool,
-        ) if fn is not None else None
-        for fn, shape in zip(functions, fdata.SHAPES, strict=True)
-    ]
+        )
+        for k, fn in functions.items()
+    }
     ll = torch.full((n + 1,), torch.nan, device=device)
-    counts = [Counter() for _ in graphs]
-    events = [[] for _ in graphs]
+    counts = [Counter() for _ in fdata.SHAPES]
+    events = [[] for _ in fdata.SHAPES]
     ready = time.monotonic()
     first_input = None
     submitted = ready
@@ -719,7 +746,7 @@ def gpu(shard, shards, *, profile=False, aot=False, optimized_loader=True, dynam
         loader_wait += arrived - submitted
         if first_input is None:
             first_input = arrived
-            if dynamo:
+            if paths and not aot:
                 # Match the Torch thread count recorded by the serialized Dynamo guard.
                 torch.set_num_threads(2)
         k = int(b["bucket"])
@@ -786,7 +813,8 @@ def gpu(shard, shards, *, profile=False, aot=False, optimized_loader=True, dynam
         diffs = np.abs(result[ctrl] - d["archive"][d["pos"][ctrl]])
     report = {
         "step": STEP,
-        "backend": "dynamo-package" if dynamo else "aot" if aot else "compile",
+        "backend": "aot" if aot else "dynamo-mixed" if paths and legacy else "dynamo-package" if paths else "compile",
+        "packaged_atom_buckets": [fdata.SHAPES[k].atoms for k in paths],
         "shard": shard,
         "shards": shards,
         "instances": int(mine.sum()),

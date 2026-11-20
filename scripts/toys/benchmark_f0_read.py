@@ -87,6 +87,8 @@ def build(out, dynamo, bucket):
     cap_compile_pool()
     device = torch.device("cuda")
     torch.set_float32_matmul_precision("high")
+    if dynamo:
+        torch.set_num_threads(2)
     model = f0_runtime.load_ema(run, device)
     dim = model.f.noise.cond.in_features
     root = native.MAIN / "data/cache/torchinductor_f0_step4737/aoti"
@@ -97,10 +99,14 @@ def build(out, dynamo, bucket):
         with np.load(out / "instances.npz") as prepared:
             specs = prepared["spec"]
         tables = torch.load(out / "acquisition.pt", map_location=device, weights_only=True)
+        for name in ("cond", "noise"):
+            tables[name] = tables[name].detach().requires_grad_()
         slot = torch.as_tensor(np.r_[np.searchsorted(np.unique(specs), specs), 0], device=device)
     with config.patch({"aot_inductor.compile_wrapper_opt_level": "O0"}):
         for k, shape in enumerate(native.fdata.SHAPES):
             if bucket is not None and k != bucket:
+                continue
+            if dynamo and bucket is None and shape.atoms not in native.DYNAMO_ATOMS:
                 continue
             path = f0_runtime.package_path(root, shape, dim, device=device)
             if dynamo:
@@ -119,14 +125,15 @@ def build(out, dynamo, bucket):
     return dict(packages=packages, gpu_peak_gb=torch.cuda.max_memory_allocated() / 2**30)
 
 
-def profile(out, label, aot, optimized_loader, dynamo, bucket):
+def profile(out, label, aot, optimized_loader, dynamo, bucket, lookup_padding):
     import torch
 
     native.OUT = out
     with native.usage.Scope(whole=True, interval=0.1) as scope, torch.no_grad():
         start = time.monotonic()
         receipt = native.gpu(
-            0, 2, profile=True, aot=aot, optimized_loader=optimized_loader, dynamo=dynamo, bucket=bucket
+            0, 2, profile=True, aot=aot, optimized_loader=optimized_loader, dynamo=dynamo, bucket=bucket,
+            lookup_padding=lookup_padding,
         )
         receipt["scorer_wall_s"] = time.monotonic() - start
     with np.load(out / "ll_0.npz") as scored, np.load(out / "assignment.npz") as expected:
@@ -138,7 +145,7 @@ def profile(out, label, aot, optimized_loader, dynamo, bucket):
     if (aot or optimized_loader or dynamo) and baseline.exists():
         with np.load(baseline) as scored:
             receipt["parity"]["paired_baseline"] = differences(ll, scored["ll"][mine])
-    if not aot and label == "baseline":
+    if not aot and dynamo is False and not optimized_loader and label == "baseline":
         (out / "ll_0.npz").replace(baseline)
     receipt["scope"] = scope.report()
     native.write_json(out / f"{label}.json", receipt)
@@ -198,10 +205,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("prepare", "gpu"))
     parser.add_argument("--out", type=Path, default=DEFAULT)
-    parser.add_argument("--label", default="baseline")
-    parser.add_argument("--aot", action="store_true")
-    parser.add_argument("--dynamo-package", action="store_true")
+    parser.add_argument("--label")
+    backends = parser.add_mutually_exclusive_group()
+    backends.add_argument("--aot", action="store_true", help="reproduce the rejected torch.export experiment")
+    backends.add_argument("--dynamo-package", action="store_true", help="require a serialized Dynamo callable")
+    backends.add_argument("--validated-packages", action="store_true", help="use the production package selection")
     parser.add_argument("--bucket", type=int, choices=range(4))
+    parser.add_argument("--lookup-padding", type=int, default=0)
     parser.add_argument("--optimized-loader", action="store_true")
     parser.add_argument("--build-package", action="store_true")
     parser.add_argument("--loader-only", type=int, metavar="WORKERS")
@@ -213,16 +223,29 @@ def main():
             prepare(args.out)
         native.write_json(args.out / "prepare-usage.json", scope.report())
     elif args.build_package:
+        dynamo = not args.aot
         with native.usage.Scope(whole=True, interval=0.1) as scope:
-            receipt = build(args.out, args.dynamo_package, args.bucket)
-        receipt_name = "build-dynamo-usage.json" if args.dynamo_package else "build-usage.json"
+            receipt = build(args.out, dynamo, args.bucket)
+        receipt_name = "build-dynamo-usage.json" if dynamo else "build-usage.json"
         native.write_json(args.out / receipt_name, receipt | {"scope": scope.report()})
     elif args.loader_only:
-        profile_loader(args.out, args.loader_only, args.aot, not args.demand_pages, args.advice_gap)
+        optimized = args.optimized_loader or args.aot or args.dynamo_package
+        profile_loader(args.out, args.loader_only, optimized, not args.demand_pages, args.advice_gap)
     else:
+        label = args.label
+        if label is None:
+            if args.validated_packages:
+                label = "production"
+            elif args.dynamo_package:
+                label = "dynamo"
+            elif args.aot:
+                label = "aot"
+            else:
+                label = "loader-dynamo" if args.optimized_loader else "baseline"
         profile(
-            args.out, args.label, args.aot, args.aot or args.optimized_loader or args.dynamo_package,
-            args.dynamo_package, args.bucket
+            args.out, label, args.aot,
+            args.aot or args.optimized_loader or args.dynamo_package or args.validated_packages,
+            None if args.validated_packages else args.dynamo_package, args.bucket, args.lookup_padding,
         )
 
 

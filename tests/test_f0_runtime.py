@@ -107,3 +107,28 @@ def test_build_publishes_atomically_and_restores_model(tmp_path, monkeypatch, co
         assert list(tmp_path.iterdir()) == [output]
         assert output.read_bytes() == b"package"
     assert model.f.acquisition is acquisition and model.f.noise is noise
+
+
+def test_lookup_inputs_can_change_extent_without_changing_active_values():
+    model = ScoreFixture()
+    model.f.acquisition = f0_runtime.Precomputed()
+    model.f.noise = f0_runtime.Precomputed()
+    forward = f0_runtime.lookup_forward(model)
+    batch = {"x": torch.tensor([3.0, 2.0, 1.0]), "slot": torch.tensor([1, 0, -1])}
+    slot = torch.tensor([0, 2, 0])
+    cond = torch.tensor([4.0, 5.0, 6.0])
+    noise = torch.tensor([1.0, 2.0, 3.0])
+    expected = torch.tensor([18.0, 12.0, 10.0])
+
+    torch.testing.assert_close(forward(dict(batch), slot, cond, noise)["ll"], expected, atol=0, rtol=0)
+    torch.testing.assert_close(
+        forward(
+            dict(batch),
+            torch.cat((slot, torch.zeros(3, dtype=slot.dtype))),
+            torch.cat((cond, torch.zeros(7))),
+            torch.cat((noise, torch.zeros(7))),
+        )["ll"],
+        expected,
+        atol=0,
+        rtol=0,
+    )

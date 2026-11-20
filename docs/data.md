@@ -324,14 +324,15 @@ there. Builders in `scripts/toys/prior/` (run from the worktree root with `PYTHO
 
 The [f0 step-4737 evidence](../data/eval_lists/v1/f0_step4737/) joins to the manifest on `(qid, drawing_id)`. Its `scores.parquet` gives the number of native acquisitions requested, the number scored and the sum of their log likelihoods. A missing acquisition makes the sum null. The table `view_ll.parquet` maps graph SID and corpus spectrum row to the individual log likelihood and its archive origin. Acquisition input signatures, learned condition/noise vectors and the checkpoint binding accompany it. The five published files occupy 51.6 MiB, with 1,817,476 drawing/bag rows and 4,420,017 usable drawing/acquisition likelihoods. Graph encodings were reused within the run. Future encoders can use the registered fragments and spectrum inputs or retrieve exact scalar likelihoods for the same checkpoint and acquisitions. The [placement evaluation](../data/tmp/toys_20261119/astra/challenge_f0_placement/evaluation/) stores the actual top-25 competition keys, paired query outcomes and formula-cluster uncertainty. The [compiler cache receipt](../data/cache/torchinductor_f0_step4737/astra_f0_compiler_cache.json) identifies reusable compilation products. [Score builder](../scripts/toys/challenge_f0_score.py) · [Placement evaluator](../scripts/toys/challenge_f0_evaluate.py)
 
-Frozen f0 executable experiments under `data/cache/torchinductor_f0_step4737/aoti/`.
-The four PT2 packages cover atom buckets 24, 40, 64 and 96 and total 50.3 MiB.
-They store executable kernels, host launchers and metadata. Readers pass the step-4737 EMA
-and per-batch acquisition/noise tensors at runtime. The key includes checkpoint, executable source, wire
-layout, acquisition width, precision, CUDA device class and Torch/Triton versions.
-The PT2 path failed the numerical gate in job 21806 and is disabled for normal reads.
-The serialized Dynamo format uses the same directory with a `.ptd` suffix. The experimental
-24-atom package occupies 26.6 MiB and is bound to the model source and wire layout.
+Frozen f0 executable cache under `data/cache/torchinductor_f0_step4737/aoti/`. Two serialized
+Dynamo executables (`.ptd`, 54.2 MiB total) cover the 24- and 40-atom wire buckets.
+They store compiler products and guards. Readers supply the step-4737 EMA and acquisition
+lookup tables with symbolic lengths. The key binds checkpoint, source, wire layout, acquisition
+width, precision, CUDA device class and Torch/Triton versions. The builder is
+`benchmark_f0_read.py gpu --build-package` in a queued GPU job, using inputs from its
+CPU `prepare` phase. The consumer is the shared challenge f0 scorer and wrappers that call it.
+The 64- and 96-atom buckets use the original compile path after the numerical gate rejected
+their packages. The experimental export and larger Dynamo archives were discarded.
 [Package builder and replay profiler](../scripts/toys/benchmark_f0_read.py) ·
 [Package consumer](../scripts/toys/challenge_f0_score.py) ·
 [Build and replay evidence](../ABLATIONS.md#frozen-f0-read-latency)
