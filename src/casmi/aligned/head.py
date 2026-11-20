@@ -142,11 +142,16 @@ class Judge(nn.Module):
     is pooled from its tokens' hidden states (mean) and its summed terms, with the `channels`' features (`Channel`:
     the plug-in for other evidence); a transformer then lets every candidate of a list attend to the others (no
     order: a list is a set), and a zero-initialised output adds its correction. At initialisation the judge is the
-    token head, so the list stage starts as the identity."""
+    token head, so the list stage starts as the identity.
+
+    `writer_free`: every c2-derived term is masked (per-token cond and prior read as 0, so no sum, no base read and
+    no q residual): the score is the spelling's token structure plus the channels' evidence. The mode that scores
+    c2's own proposals, whose q overrates them on their own spectrum."""
 
     def __init__(self, vocab: int, kinds: int = 0, channels: list[Channel] = (), d: int = 96, layers: int = 2,
-                 heads: int = 4, hidden: int = 128):
+                 heads: int = 4, hidden: int = 128, writer_free: bool = False):
         super().__init__()
+        self.writer_free = writer_free
         self.head = TokenHead(vocab, hidden=hidden, kinds=kinds)
         self.channels = nn.ModuleList(channels)
         self.pool = nn.Linear(hidden + 4 + sum(c.width for c in channels), d)
@@ -161,6 +166,8 @@ class Judge(nn.Module):
         """Per pair score (pairs,): `group` (pairs,) each pair's list, non-decreasing (a batch is lists back to back);
         `ids` the pairs' rows in the table (what channels read; needed when there are channels; may stay on the host,
         so a channel that gathers host-side evidence needs no device sync)."""
+        if self.writer_free:
+            terms = torch.zeros_like(terms)
         per, h = self.head.tokens(tokens, terms, seg, pos, kind)
         zeros = torch.zeros(pairs, device=per.device, dtype=per.dtype)
         base = zeros.index_add(0, seg, per)

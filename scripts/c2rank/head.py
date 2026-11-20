@@ -129,17 +129,21 @@ ARMS = {
     "judge+analog": (False, False, ("eval_row",)),
     "judge+prov+analog": (True, False, ("eval_row",)),
     "judge+prov+analog0": (True, False, ("eval_row",)),
+    "judge-q0+prov": (True, False, ("eval_row",)),
+    "judge-q0+prov+analog": (True, False, ("eval_row",)),
 }
+# -q0: writer-free judge (`Judge(writer_free=True)`: every c2 term masked); without a channel it is spectrum-blind (a
+# structure-and-provenance control), with the analog channel its spectrum evidence is the library's alone
 # +analog: rerank's library-analog channel with each donor's acquisition conditions (library, instrument, adduct,
 # CE differences: `casmi.analog_conditions`); +analog0: the same channel with zero conditions (the paired control)
 ANALOG = ROOT / "data/tmp/judge_analog_20261119/eval"  # rerank's library-analog bank (`casmi.analog_channel`)
 
 
-PARTS = ("base", "analog")  # train jobs: the analog arms apart (each a GPU slice); files carry the part's name
+PARTS = ("base", "analog", "q0")  # train jobs: the analog arms apart (each a GPU slice); files carry the part's name
 
 
 def part_of(arm: str) -> str:
-    return "analog" if arm.endswith(("+analog", "+analog0")) else "base"
+    return "q0" if "-q0" in arm else "analog" if arm.endswith(("+analog", "+analog0")) else "base"
 
 
 def train(out: Path, part: str) -> None:
@@ -224,7 +228,7 @@ def train(out: Path, part: str) -> None:
             folded = "eval_row" in sources
             for f in range(FOLDS if folded else 1):
                 tic = time.perf_counter()
-                analog = part_of(arm) == "analog"
+                analog = arm.endswith(("+analog", "+analog0"))
                 # per fit seeds, the same for an arm with and without a channel (the channel draws from its own)
                 torch.manual_seed(f)
                 if arm.startswith("judge"):
@@ -233,7 +237,7 @@ def train(out: Path, part: str) -> None:
                         with torch.random.fork_rng(devices=[]):
                             torch.manual_seed(1000 + f)
                             channels = [PairAnalogChannel(bank0 if arm.endswith("0") else bank, qid)]
-                    head = Judge(vocab, kinds=3 if prov else 0, channels=channels).to(dev)
+                    head = Judge(vocab, kinds=3 if prov else 0, channels=channels, writer_free="-q0" in arm).to(dev)
                 else:
                     head = TokenHead(vocab, kinds=3 if prov else 0).to(dev)
                 opt = torch.optim.AdamW(head.parameters(), lr=LR, weight_decay=1e-4)
@@ -427,7 +431,8 @@ def read(out: Path) -> None:
             v[a["pair"].to_numpy()] = a["score"].to_numpy()
             v[~read_ok] = np.nan
             arms[arm] = v
-            arms[f"{arm} -prior"] = v - prior
+            if "-q0" not in arm:  # (a writer-free arm stays free of c2's terms)
+                arms[f"{arm} -prior"] = v - prior
         # external arms (e.g. the physics adapter): OUT/arms/NAME.parquet with (qid, drawing_id, score), read like any
         # other arm; a pair the file lacks is unscored
         for f in sorted((out / "arms").glob("*.parquet")):
@@ -473,6 +478,9 @@ def read(out: Path) -> None:
                              pl.col("arm").is_in(judges), pl.col("lists") == "full"))
         print(pair.filter(pl.col("band") == ">=.7", pl.col("qcell").str.starts_with("deposit="), pl.col("arm").is_in(judges))
               .sort("qcell", "prov", "arm"))
+        # own-write cell (c2's samples): the writer-free judge beside the default one, every band
+        print(pair.filter(pl.col("prov") == 2, pl.col("qcell") == "all", pl.col("arm").is_in([*judges, "c2 q", "c2 pmi"]))
+              .sort("band", "arm"))
     report = {"placement": place, "displaced_by_band": bands, "seconds": time.monotonic() - start, "scope": scope.report(), "main": usage.process()}
     (out / "read.json").write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps(report["placement"], indent=1))

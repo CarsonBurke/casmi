@@ -83,3 +83,20 @@ def test_a_table_channel_reads_its_pairs_features_with_a_present_flag():
     pairs = torch.tensor([0, 1, 2])
     s = judge(*t.gather(pairs), pairs=3, group=torch.tensor([0, 0, 1]), ids=pairs)
     torch.testing.assert_close(s, judge.head(*t.gather(pairs), pairs=3))
+
+
+def test_a_writer_free_judge_reads_no_c2_term():
+    from casmi.aligned.head import Judge
+
+    t, _ = table()
+    judge = Judge(vocab=8, writer_free=True)
+    for m in judge.modules():
+        if isinstance(m, torch.nn.Linear):
+            torch.nn.init.normal_(m.weight)
+    pairs = torch.tensor([0, 1, 2])
+    tokens, terms, seg, pos = t.gather(pairs)
+    group = torch.tensor([0, 0, 1])
+    a = judge(tokens, terms, seg, pos, pairs=3, group=group)
+    b = judge(tokens, terms * 7 + 3, seg, pos, pairs=3, group=group)
+    torch.testing.assert_close(a, b)
+    assert not torch.allclose(a, Judge(vocab=8)(tokens, terms, seg, pos, pairs=3, group=group))
