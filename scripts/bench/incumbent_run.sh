@@ -27,7 +27,7 @@ then
 fi
 work="$replay/$part"
 mkdir -p "$work" "$trial/incumbent/compiler"
-command=(systemd-run --user --scope nice -n 10 env "PYTHONPATH=$source" PYTHONDONTWRITEBYTECODE=1
+command=(systemd-run --user --scope --property=CPUWeight=25 nice -n 10 env "PYTHONPATH=$source" PYTHONDONTWRITEBYTECODE=1
     POLARS_MAX_THREADS=2 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
     TORCHINDUCTOR_COMPILE_THREADS=2 PYTHONUNBUFFERED=1
     "NUMBA_CACHE_DIR=$trial/incumbent/compiler/numba"
@@ -64,7 +64,7 @@ case "$phase" in
         export PYTHONPATH="$worktree/src"
         exec "$repo/.venv/bin/python" "$here/incumbent_budget.py" \
             --ledger "$trial/incumbent/gpu-leases.json" --name "casmi-bench-$arm-$part-$phase" --limit "$limit" \
-            -- --max-parallel-runs 1 --priority 1 --cwd "$worktree" \
+            -- --max-parallel-runs 1 --priority 2 --cwd "$worktree" \
             --env "XDG_RUNTIME_DIR=/run/user/$uid" --env "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" \
             -- "${command[@]}"
         ;;

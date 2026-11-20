@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import tempfile
 import time
 from pathlib import Path
@@ -406,6 +407,9 @@ def issue(args, out: Path) -> dict:
 
 
 def main() -> None:
+    if os.getpriority(os.PRIO_PROCESS, 0) < 10:
+        os.setpriority(os.PRIO_PROCESS, 0, 10)
+
     from incumbent_compare import compare
 
     from casmi import usage

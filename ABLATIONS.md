@@ -20318,6 +20318,12 @@ waits reached 2.56 s in the logged sample, followed by a
 stall after block 98. Stop GPU submissions on this path.
 The lead capped bench at eight workers total and nice 10.
 Key fill is paused at 23 of 125 signed waves.
+The paused scope persisted 1,507,328 previously unresolved
+drawings, including one keyless value, in 11,642.76 CPU-s.
+That is 7.72 ms per persisted drawing including the interrupted
+wave. The projected native floor was about 6.51 ms per drawing.
+The paused scope's peak including file cache was 1.9 GiB.
+The wave receipts remain the restart boundary.
 
 **Prepare native inverse batches on CPU.** Keep the same
 candidate order, batch boundaries and exact spectral feature
@@ -20367,6 +20373,16 @@ The GPU phase used 68.13 CPU-s and 2.10 GiB scoped anon. Total
 charged inverse leases including both early failures are 512.94 s.
 The controller removed the staged payload after saving the scores
 and receipt. [Signed inverse stage](data/tmp/bench_20261120/incumbent/enveda-series/00000-00128/inverse-base/complete.json)
+
+The first Enveda guide stage finished in 1,200.92 CPU-s and
+3.94 GiB scoped anon. It kept 1,723,065 rows, including 114,546
+newly guided rows and 493,643 new candidate–scan pairs. The
+base-feature pass, base LightGBMs and guided generation took
+93.82, 33.40 and 240.59 wall-s, respectively. The guided cache
+binding used 122.47 CPU-s. Batch staging wrote 1.80 GB across
+15 blocks in 45.61 CPU-s and 4.09 GiB scoped anon. Project a
+56-second maximum for GPU job 22276 from the measured workload.
+[Signed guide stage](data/tmp/bench_20261120/incumbent/enveda-series/00000-00128/guide/complete.json)
 
 **Bound panels and corrected results.** Both frozen 2,000-owner
 rosters carry exact physical catalogue slices. Static prior
