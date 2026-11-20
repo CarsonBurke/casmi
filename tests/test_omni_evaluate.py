@@ -183,3 +183,21 @@ def test_table_reads_are_the_training_reads(kdirs, deterministic):  # noqa: F811
     ids = np.unique(own.cell)
     assert np.isfinite(got[ids]).all()
     np.testing.assert_allclose(got[ids], want[ids], rtol=2e-2, atol=0.5)
+
+
+def test_panel_answers_key_by_input_row_through_molecule_id(tmp_path):
+    """answers.parquet's own qid is another numbering than the input's row (bench's score files); the answer a
+    query gets is its molecule's, never the one sharing its qid."""
+    (tmp_path / "input").mkdir()
+    pl.DataFrame({"molecule_id": ["m2", "m0", "m1"], "spectra": [[5], [3, 4], []]}).write_parquet(
+        tmp_path / "input/queries.parquet")
+    pl.DataFrame({"qid": [0, 1, 2], "molecule_id": ["m0", "m1", "m2"], "key": ["K0", "K1", "K2"],
+                  "formula": ["F0", "F1", "F2"]}).write_parquet(tmp_path / "answers.parquet")
+    a = ev.panel_answers(tmp_path)
+    assert a["qid"].to_list() == [0, 1, 2]
+    assert a["key"].to_list() == ["K2", "K0", "K1"]
+    assert a["spectra"].to_list() == [[5], [3, 4], []]
+    pl.DataFrame({"qid": [0, 1], "molecule_id": ["m0", "m1"], "key": ["K0", "K1"], "formula": ["F0", "F1"]}
+                 ).write_parquet(tmp_path / "answers.parquet")
+    with pytest.raises(ValueError, match="without an answer"):
+        ev.panel_answers(tmp_path)

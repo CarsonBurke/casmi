@@ -1,0 +1,83 @@
+"""`casmi.omni.panelread`: the panel's rows joined to every score on (qid, ik14) and cut to rows with a metric key;
+per-query RR over the list as issued; per-query z-scores; the one-weight fusion recovers a known weight and is
+cross-fitted (no fold reads at its own weight); the paired read."""
+
+from __future__ import annotations
+
+import zlib
+
+import numpy as np
+import polars as pl
+import pytest
+
+from casmi.omni import panelread as pr
+
+
+def _panel(root):
+    """Two queries; input row 0 is molecule b (answers' qid 1), row 1 is molecule a."""
+    (root / "input").mkdir(parents=True)
+    pl.DataFrame({"molecule_id": ["b", "a"], "spectra": [[0], [1]]}).write_parquet(root / "input/queries.parquet")
+    pl.DataFrame({"qid": [0, 1], "molecule_id": ["a", "b"], "key": ["KA", "KB"], "formula": ["FA", "FB"]}
+                 ).write_parquet(root / "answers.parquet")
+
+
+def test_rows_join_scores_and_incumbents_and_drop_keyless_rows(tmp_path):
+    out, panel, work = tmp_path / "out", tmp_path / "panel", tmp_path / "work"
+    (out / "scores").mkdir(parents=True)
+    (work / "shortlist").mkdir(parents=True)
+    _panel(panel)
+    keys = {"qid": pl.Series([1, 0, 0, 0], dtype=pl.UInt32), "ik14": ["a", "b", "c", "d"]}
+    pl.DataFrame(keys | {"key": ["KA", "KB", "KC", None], "formula": ["FA", "FB", "FX", "FB"],
+                         "is_true": [True, True, False, False]}).write_parquet(out / "table.parquet")
+    pl.DataFrame(keys | {"score": [1.0, 2.0, 3.0, 4.0]}).write_parquet(out / "scores/omni.parquet")
+    pl.DataFrame({"qid": pl.Series([0, 0, 1], dtype=pl.UInt32), "ik14": ["c", "b", "a"], "score": [7.0, 8.0, 9.0]}
+                 ).write_parquet(work / "shortlist/stage1.parquet")
+    t, found = pr.rows(out, panel, work, ["omni"])
+    assert found == ["stage1"]
+    assert t["ik14"].to_list() == ["b", "c", "a"]  # by qid, keyless "d" dropped
+    assert t["truth_formula"].to_list() == ["FB", "FB", "FA"]
+    assert t["in_formula"].to_list() == [True, False, True]
+    assert t["omni"].to_list() == [2.0, 3.0, 1.0] and t["stage1"].to_list() == [8.0, 7.0, 9.0]
+
+
+
+def test_per_query_rr_reads_the_truths_place_and_skips_queries_without_one():
+    t = pl.DataFrame({"qid": [0, 0, 0, 1, 1], "key": ["a", "b", "c", "d", "e"],
+                      "is_true": [False, True, False, False, False]})
+    rr = pr.per_query(t, np.array([3.0, 2.0, 1.0, 1.0, 2.0]))
+    assert rr[0] == pytest.approx(0.5) and np.isnan(rr[1])
+
+
+def test_zscore_is_per_query_and_keeps_nan():
+    t = pl.DataFrame({"qid": [0, 0, 1, 1, 1]})
+    z = pr.zscore(t, np.array([1.0, 3.0, 5.0, 5.0, np.nan]))
+    assert z[0] == pytest.approx(-z[1]) and z[0] < 0
+    assert z[2:4].tolist() == [0.0, 0.0] and np.isnan(z[4])
+
+
+def test_fuse_recovers_the_generating_weight_and_cross_fits():
+    """Truth's logits are z(a) + 2 z(b) under the conditional logit: each fold's weight is near 2; a fold's rows
+    are read at the other folds' weight (a weight differs per fold)."""
+    rng = np.random.default_rng(0)
+    n, rows = 3000, 8
+    a, b = rng.normal(size=n * rows), rng.normal(size=n * rows)
+    s = (a + 2 * b).reshape(n, rows)
+    g = s + rng.gumbel(size=s.shape)
+    y = np.zeros_like(s, bool)
+    y[np.arange(n), g.argmax(1)] = True
+    t = pl.DataFrame({"qid": np.repeat(np.arange(n), rows), "is_true": y.ravel(),
+                      "truth_formula": [f"F{i}" for i in np.repeat(np.arange(n), rows)]})
+    fused, ws = pr.fuse(t, a, b)
+    assert len(ws) == pr.FOLDS and len(set(ws)) == pr.FOLDS
+    assert all(abs(w - 2) < 0.25 for w in ws)
+    za, zb = pr.zscore(t, a), pr.zscore(t, b)
+    fold = np.array([zlib.crc32(f.encode()) % pr.FOLDS for f in t["truth_formula"].to_list()])
+    for f, w in enumerate(ws):
+        assert np.allclose(fused[fold == f], za[fold == f] + w * zb[fold == f])
+
+
+def test_paired_reads_only_queries_both_read():
+    rng = np.random.default_rng(0)
+    p = pr.paired(np.array([1.0, 0.5, np.nan, 0.2]), np.array([0.5, 0.5, 1.0, np.nan]), rng)
+    assert p["n"] == 2 and p["diff"] == pytest.approx(0.25)
+    assert p["ci90"][0] <= p["diff"] <= p["ci90"][1]

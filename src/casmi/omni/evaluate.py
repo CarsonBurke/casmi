@@ -3,6 +3,7 @@ that every ladder arm is also read against W1 on the evaluation cells (`docs/his
 the competition's metric beside S1's sel.
 
     python -m casmi.omni.evaluate build                       # CPU: the table, its store and spectra (OUT)
+    python -m casmi.omni.evaluate build --shortlist SHORTLIST.parquet --panel data/bench/enveda-series/input-v1 --out DIR
     python -m casmi.omni.evaluate score --ckpt runs/omni/ladder/omni/ema_3020.pt --name omni          # GPU
     python -m casmi.omni.evaluate score --kin runs/e2s/ktrain/kin/ema_16400.pt --name kin                # GPU
     python -m casmi.omni.evaluate report --name omni --reference kin                                     # CPU
@@ -17,6 +18,10 @@ known adducts, high resolution where fwd-v2 trained only on it), all of them, as
 structure has no record (status 2) is unscored. Not the trainers' `casmi.e2s.data.training_spectra`: its precursor
 error is against the truth's mass, which a test query does not have, and its peak floor is a training choice (it
 left 48 pub queries without a spectrum and cut 53 others' spectra, all of which fwd-v2 read).
+
+Panels. A bench series panel's issued shortlist (`build_panel`) is built alike: every row of every query, all
+formulas, read through the panel's own input spectra (its store, whose raw peak counts the reads take), the rows'
+truths from its answers; scoring is the same.
 
 Scores. A network reads the table in the per-query layout (`TableReader`, the reads' `train.QueryLayout`: per
 query its rows in units of `cands` columns, each row against every spectrum of its query) and scores each row with
@@ -104,23 +109,83 @@ def query_spectra(qids: pl.Series, usable: np.ndarray) -> pl.DataFrame:
 
 
 def build(out: Path, workers: int = 8) -> None:
-    """The table (`table.parquet`: the rows, their store `row` and whether they are scored, `ok`), the queries'
-    spectra (`queries.parquet`), the rows' records packed (`packed/`, `kpack.pack_store`: each distinct SMILES once)
-    and the spectra packed (`spectra/`, fwd-v2's peak cut and intensity power, as ksel packs S1's)."""
-    from casmi.e2s.kgroups import FWD_V2, records
-    from casmi.e2s.kpack import pack_store
+    """W1's table (`table`) over the corpus's spectra (`query_spectra`), packed (`pack`)."""
+    from casmi.e2s.kgroups import FWD_V2
     from casmi.forward.score import load_model
-    from casmi.molstore import MolStore, mol_cache
-    from casmi.receipt import file_digest
     from casmi.spectra import SpectrumStore
 
-    t0 = time.monotonic()
-    log = lambda m: print(f"[{time.monotonic() - t0:7.0f}s] {m}", flush=True)  # noqa: E731
-    out.mkdir(parents=True, exist_ok=True)
     t = table()
     _, fwd_cfg = load_model(FWD_V2, torch.device("cpu"))
     spectra = SpectrumStore()
     q = query_spectra(t["qid"].unique(), readable_spectra(spectra, fwd_cfg.high_res_only))
+    pack(out, t, q, spectra, fwd_cfg, {"shortlist": e2s_eval.W1_SHORT, "served": e2s_eval.SERVED,
+                                       "queries": e2s_eval.SPLIT_QUERIES}, workers)
+
+
+def panel_answers(panel: Path) -> pl.DataFrame:
+    """(qid, molecule_id, key, formula, spectra): a series panel's answers keyed by its input's query ids, the
+    numbering bench's pipeline and its score files use (`read_queries` over input/queries.parquet: the row index),
+    joined by molecule_id. answers.parquet's own qid is another numbering (1,478 of Enveda's 2,000 differ) and is
+    never joined on."""
+    q = read_queries(panel / "input/queries.parquet").select(pl.col("qid").cast(pl.UInt32), "molecule_id", "spectra")
+    a = pl.read_parquet(panel / "answers.parquet", columns=["molecule_id", "key", "formula"])
+    out = q.join(a, on="molecule_id", how="left", validate="1:1", maintain_order="left")
+    if out["key"].null_count():
+        raise ValueError(f"{panel}: {out['key'].null_count()} input queries without an answer")
+    return out
+
+
+def panel_rows(shortlist: Path, answers: pl.DataFrame, workers: int = 8) -> pl.DataFrame:
+    """A bench series panel's issued shortlist (qid, ik14: the key bench's score files join on, formula, smiles:
+    every row of every query, all formulas), each row's metric key (`key`, from its SMILES as bench's reads take it:
+    8% of the shortlist's ik14 differ; null where RDKit reads none) and is_true, its key against the query's answer
+    (`panel_answers`)."""
+    from casmi.eval.candidates import metric_keys
+
+    t = pl.read_parquet(shortlist, columns=["qid", "ik14", "formula", "smiles"])
+    t = t.join(metric_keys(t["smiles"].unique().to_list(), workers), on="smiles", how="left", validate="m:1",
+               maintain_order="left")
+    t = t.join(answers.select("qid", truth="key"), on="qid", how="left", validate="m:1", maintain_order="left")
+    if t["truth"].null_count():
+        raise ValueError(f"{shortlist}: a query the panel's input does not hold")
+    return t.with_columns(is_true=(pl.col("key") == pl.col("truth")).fill_null(False)).drop("truth")
+
+
+def build_panel(out: Path, shortlist: Path, panel: Path, workers: int = 8) -> None:
+    """A bench series panel's issued shortlist (`panel_rows`) read through the panel's own input spectra
+    (its store, not the corpus's), packed (`pack`). Every row is scored, all formulas, as the
+    incumbents score them; reads restricted to the truth's formula are the report's."""
+    from casmi.e2s.kgroups import FWD_V2
+    from casmi.forward.score import load_model
+    from casmi.spectra import SpectrumStore
+
+    answers = panel_answers(panel)
+    t = panel_rows(shortlist, answers, workers)
+    _, fwd_cfg = load_model(FWD_V2, torch.device("cpu"))
+    spectra = SpectrumStore(panel / "input/spectra_store")
+    usable = readable_spectra(spectra, fwd_cfg.high_res_only)
+    q = answers.filter(pl.col("qid").is_in(t["qid"].unique().implode()))
+    q = q.select("qid", spectra=pl.Series([sorted(int(s) for s in sp if usable[s]) for sp in q["spectra"].to_list()],
+                                          dtype=pl.List(pl.Int64)))
+    pack(out, t, q, spectra, fwd_cfg, {"shortlist": shortlist, "queries": panel / "input/queries.parquet",
+                                       "answers": panel / "answers.parquet", "store": spectra.path / "meta.parquet"},
+         workers)
+
+
+def pack(out: Path, t: pl.DataFrame, q: pl.DataFrame, spectra, fwd_cfg, inputs: dict[str, Path], workers: int = 8) -> None:
+    """The table (`table.parquet`: the rows `t` (with their SMILES), their store `row` and whether they are scored,
+    `ok`), the queries' spectra (`queries.parquet`: `q`), the rows' records packed (`packed/`, `kpack.pack_store`:
+    each distinct SMILES once) and the spectra packed from their store `spectra` (`spectra/`, fwd-v2's peak cut and
+    intensity power (`fwd_cfg`), as ksel packs S1's; build.json records the store, whose raw peak counts the reads
+    take, and each of `inputs`' digests)."""
+    from casmi.e2s.kgroups import records
+    from casmi.e2s.kpack import pack_store
+    from casmi.molstore import MolStore, mol_cache
+    from casmi.receipt import file_digest
+
+    t0 = time.monotonic()
+    log = lambda m: print(f"[{time.monotonic() - t0:7.0f}s] {m}", flush=True)  # noqa: E731
+    out.mkdir(parents=True, exist_ok=True)
     log(f"{t.height} rows of {t['qid'].n_unique()} queries; {q.filter(pl.col('spectra').list.len() == 0).height} "
         "queries without a usable spectrum")
     smiles = t["smiles"].unique(maintain_order=True)
@@ -144,8 +209,7 @@ def build(out: Path, workers: int = 8) -> None:
                "queries_without_spectra": q.filter(pl.col("spectra").list.len() == 0)["qid"].to_list(),
                "spectra": len(ids), "spectra_per_query": float(q["spectra"].list.len().mean()),
                "instances": int(n_spectra[scored].sum()),
-               "inputs": {"shortlist": file_digest(e2s_eval.W1_SHORT), "served": file_digest(e2s_eval.SERVED),
-                          "queries": file_digest(e2s_eval.SPLIT_QUERIES)},
+               "store": str(spectra.path), "inputs": {k: file_digest(p) for k, p in inputs.items()},
                "seconds": time.monotonic() - t0}
     (out / "build.json").write_text(json.dumps(summary, indent=1) + "\n")
     log(json.dumps(summary))
@@ -276,7 +340,10 @@ def score(out: Path, name: str, ckpt: Path | None = None, kin: Path | None = Non
     queries = pl.read_parquet(out / "queries.parquet")
     rs = odata.QueryReadSet("table", store, spectra, read_cells(t, queries), cfg.cands)
     counted = count(out, cfg, np.unique(keys_of(rs.i_mol, rs.i_spec)), log)
-    reader = TableReader(cfg, counted["widest"], device, rs, out / "edges.npz", odata.store_peak_counts(spectra))
+    # The store the spectra were packed from (builds before build.json recorded it: the corpus's).
+    store = json.loads((out / "build.json").read_text()).get("store")
+    raw_peaks = odata.store_peak_counts(spectra, Path(store) if store else None)
+    reader = TableReader(cfg, counted["widest"], device, rs, out / "edges.npz", raw_peaks)
     log(f"{len(rs.cell)} cells; layout {reader.layout}")
     handle = torch.cuda.graph_pool_handle()
     reader.graphs(net, lambda: handle)
@@ -285,7 +352,7 @@ def score(out: Path, name: str, ckpt: Path | None = None, kin: Path | None = Non
     t2 = time.monotonic()
     if without_inverse and net.inverse is None:
         raise ValueError(f"{ckpt}: its network has no J to drop")
-    for name, drop in ((name, False), *(((f"{name}-noJ", True),) if without_inverse else ())):
+    for read_name, drop in ((name, False), *(((f"{name}-noJ", True),) if without_inverse else ())):
         if drop:
             with torch.no_grad():
                 net.inverse.out.weight.zero_()
@@ -298,7 +365,7 @@ def score(out: Path, name: str, ckpt: Path | None = None, kin: Path | None = Non
         s = np.full(t.height, np.nan)
         s[: len(by_cell)] = by_cell
         (out / "scores").mkdir(exist_ok=True)
-        t.select(*KEYS).with_columns(score=pl.Series(s).fill_nan(None)).write_parquet(out / "scores" / f"{name}.parquet")
+        t.select(*KEYS).with_columns(score=pl.Series(s).fill_nan(None)).write_parquet(out / "scores" / f"{read_name}.parquet")
         res = {"network": record, "config": {"ladder": cfg.ladder, "query": cfg.query, "readout": cfg.readout,
                                              "readout_list": cfg.readout_list,
                                              "inverse": cfg.inverse, "emission": cfg.emission, "cands": cfg.cands, "eval_pairs": cfg.eval_pairs},
@@ -308,8 +375,8 @@ def score(out: Path, name: str, ckpt: Path | None = None, kin: Path | None = Non
         if lists is not None:  # R_list's spread across each query's candidates, as read and shuffled; per query too
             res["lists"] = otrain.list_summary(lists)
             pl.DataFrame({"qid": queries["qid"].gather(lists[:, 0].astype(np.int64)), "cells": lists[:, 1].astype(np.int64),
-                          "sd": lists[:, 2], "sd_shuffled": lists[:, 3]}).write_parquet(out / "scores" / f"{name}_lists.parquet")
-        (out / "scores" / f"{name}.json").write_text(json.dumps(res, indent=1, default=float) + "\n")
+                          "sd": lists[:, 2], "sd_shuffled": lists[:, 3]}).write_parquet(out / "scores" / f"{read_name}_lists.parquet")
+        (out / "scores" / f"{read_name}.json").write_text(json.dumps(res, indent=1, default=float) + "\n")
         log(json.dumps(res, default=float))
 
 
@@ -444,6 +511,8 @@ def main() -> None:
     ap.add_argument("stage", choices=("build", "score", "report"))
     ap.add_argument("--out", type=Path, default=OUT)
     ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--shortlist", type=Path, help="build: a bench series panel's issued shortlist (with --panel)")
+    ap.add_argument("--panel", type=Path, help="build: the panel's input directory (input-v1: answers, input/)")
     ap.add_argument("--ckpt", type=Path, help="score: an omni run's ema_<step>.pt")
     ap.add_argument("--kin", type=Path, help=f"score: a rung 2 kinetics checkpoint, read as {KIN_NETWORK}")
     ap.add_argument("--name", action="append", default=[], help="score: the scores' name; report: one per score")
@@ -454,7 +523,12 @@ def main() -> None:
     args = ap.parse_args()
     start = time.monotonic()
     if args.stage == "build":
-        build(args.out, args.workers)
+        if (args.shortlist is None) != (args.panel is None):
+            ap.error("a panel build takes --shortlist and --panel")
+        if args.panel is not None:
+            build_panel(args.out, args.shortlist, args.panel, args.workers)
+        else:
+            build(args.out, args.workers)
     elif args.stage == "score":
         if len(args.name) != 1:
             ap.error("score takes one --name")
