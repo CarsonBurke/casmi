@@ -11726,3 +11726,31 @@ On the 400 visible e180 placeholders, v4 admitted a string outside its correspon
 ### challenge-adduct — Does selection by observed adduct distinguish catalogue isomers?
 
 E180-only Morgan-to-observed-adduct likelihood, 16,384 training keys, withheld truth series, ten nominal states (seven observed). On selection-matched same-formula NP pairs, equal-truth AUC was .507 (M, n=242), .472 (X, n=94) and .368 (np/C2, n=40). Source- and bag-size-matched swaps gave .494/.593/.528. Even E180 clean-z's .603 (n=177) was .584 under swaps and .599 from polarity alone. The fixed .25 addition to incumbent top-25 ranks changed X F/c2 by −.0094/+.0067 and truth-inserted N F/PMI by −.0011/+.0005, with all intervals crossing zero. The preregistered gate fails. This tests a transported acquisition prior, not the full information content of product peaks, conditional chemistry or hidden-set acquisition. Exact W1-slot tie integration changes C2 cell mean RR by at most .00000659. See [adduct protocol and swap controls](data/tmp/toys_20261119/astra/challenge/rank_notes.md).
+
+### floor-check: is there a relative-intensity floor mismatch between training and served query spectra? (2026-11-20, completed; CPU only; `data/tmp/floor_20261120/NOTES.md`, `sources.json`, `kept.json`; `scripts/floor/{sources,kept}.py`, branch `floor-check`)
+
+Question: the visible placeholder (`raw/competition/test.parquet`, 1,213 scans, 400 e180 molecules) has 92.6% of peaks
+below 1% of base, and the Enveda-180 Zenodo table shows a ~1% floor (Astra, `toys_20261119/astra/challenge_blockers/floor.json`).
+Do W1's components train on floored spectra and serve on unfloored ones?
+Prediction (NOTES.md, before measuring): corpus enveda-180 floored near 1% (P1); per-library mix elsewhere (P2).
+Observation:
+- P1 false. Corpus enveda-180 (822,361 spectra; inverse, fwd-v2, c2 writer and the ranker's training queries read it):
+  .90 of peaks < 1% of base, median spectrum minimum .009%; placeholder store .91 and .007%. Raw train.parquet
+  enveda-180 .92. The floored table is `raw/enveda180_zenodo/enveda-180-filtered.parquet`, read only by the opt-in
+  `library_build --enveda180`; the served `data/library` is corpus + 3,082 massbank_ext.
+- Floors are per library: riken .04 < 1%, msdial .00, massbank .29, pluskal .50, gnps .64, mona .70, np-ex .75.
+- Query (`casmi.data.test_set`) and training/library (`casmi.data.corpus`, `library_build`) spectra all pass the same
+  `_clean_peaks` (finite > 0, m/z <= precursor + eps, strongest 512, no floor). Reader caps are equal at train and
+  serve: inverse top-128 sqrt, fwd-v2 top-128, c2 writer top-64, analogs ms-entropy `noise_threshold=.01` on index
+  and query alike.
+- Sub-1% peaks inside the caps (count / sqrt-intensity share): e180 top-64 .58/.24, top-128 .71/.33; placeholder
+  .59/.25 and .73/.34; np-ex .36/.16 and .48/.23.
+- Cost: 116 CPU-s total. Anon peak 3.2 GB against a predicted < 0.5 GB, because the raw parquet row groups were
+  gathered whole with int64 indices (a defect of the one-off script, recorded rather than repeated).
+Interpretation: no train/serve preprocessing mismatch in the served path on the placeholder or np-ex-like input. A
+serve-only floor would create a mismatch: it would remove ~59% of the writer's e180-like peaks. The hidden set's
+detection floor is unknown. If it is floored, e180/np-ex-conditioned readers get off-distribution inputs. The robust
+remedy would be a symmetric floor with retraining, at the cost of the low peaks (np-ex: 31% of sqrt intensity, Astra).
+That remedy is not justified without evidence of a hidden floor.
+Decision: no serve-time fix, no retraining. Step 2 (placeholder RR with a serve-time floor) not run. Not run either,
+and open as a separate capacity question: what the caps cost (fwd-v2 64 vs 128 peaks; a c2 cap retrain).
