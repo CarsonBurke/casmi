@@ -130,7 +130,7 @@ def edge_offsets(owner, count):
     return np.searchsorted(owner, np.arange(count + 1))
 
 
-def read_requests(model, store, spellings, bag, spectra, formulas, hypothesis, vocab, device):
+def read_requests(model, store, spellings, bag, spectra, formulas, hypothesis, vocab, device, *, memory_for=None):
     acquired, packed_spectra = acquisitions(spectra, vocab)
     edges = edge_offsets(bag, len(spectra))
     scores = np.full(len(spellings), np.nan, np.float32)
@@ -143,17 +143,32 @@ def read_requests(model, store, spellings, bag, spectra, formulas, hypothesis, v
         n_owners = int(raw["owner"].max()) + 1
         for k in raw.keys() - {"tokens", "owner"}:
             raw[k] = raw[k][:n_owners]
+        owners = raw["owner"]
+        if memory_for is not None:
+            # The reader slot index is batch-local. Resolve it from the exact
+            # record indices before consuming or transferring the decoder inputs.
+            _, first = np.unique(owners, return_index=True)
+            if len(first) != n_owners:
+                raise ValueError("Read memory slots are not consecutive")
+            bag_id, formula_id = bag[rows[first]], hypothesis[rows[first]]
+            if not (np.array_equal(bag_id[owners], bag[rows]) and
+                    np.array_equal(formula_id[owners], hypothesis[rows])):
+                raise ValueError("A read memory slot mixes native acquisitions or formulas")
         v = place(raw, device)
         formula = v.pop("formula")
         groups = [(v.pop("tokens").long(), v.pop("owner").long())]
-        scores[rows] = -read(model, groups, formula, *encode(model, formula, v))[:, 0].cpu().numpy()
+        if memory_for is None:
+            memory = encode(model, formula, v)
+        else:
+            memory = memory_for(formula, v, [spectra[i] for i in bag_id], formula_id)
+        scores[rows] = -read(model, groups, formula, *memory)[:, 0].cpu().numpy()
         batches[b] += 1
     if not np.isfinite(scores).all():
         raise ValueError("Missing or nonfinite q on the frozen score support")
     return scores, batches.tolist()
 
 
-def read_w1(model, vocab, device):
+def read_w1(model, vocab, device, *, memory_for=None):
     rows = listed()
     queries = pl.read_parquet(LISTS / "queries.parquet", columns=["qid", "q_spectra"]).sort("qid")
     np.testing.assert_array_equal(queries["qid"], range(len(queries)))
@@ -165,7 +180,7 @@ def read_w1(model, vocab, device):
         select, sp, store = from_bank(i, rows, vocab)
         hypotheses = np.searchsorted(names.to_numpy(), select["formula"].to_numpy())
         score, batch = read_requests(model, store, sp, select["qid"].to_numpy(), spectra, formulas,
-                                     hypotheses, vocab, device)
+                                     hypotheses, vocab, device, memory_for=memory_for)
         data.append(select.select(*KEYS).with_columns(q_fp32=pl.Series(score).cast(pl.Float64)))
         batches.append(batch)
     scored = rows.join(pl.concat(data), on=KEYS, how="left", validate="1:1", maintain_order="left")
