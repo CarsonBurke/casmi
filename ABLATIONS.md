@@ -13130,3 +13130,24 @@ The sealed single-path read took 3.84 scoped CPU-s, 1.079 GiB RSS and
 .598 GiB anonymous, zero GPU.
 [Per-position trace](data/tmp/denovo_precision_20261120/positions.tsv) ·
 [Scope and path totals](data/tmp/denovo_precision_20261120/positions.json).
+
+### D18 · Historical writer q precision and downstream bindings (2026-11-20)
+
+Traced both historical A paths and the release/cross-writer q consumers.
+The sampler and D1 teacher both used BF16 CUDA autocast for the network
+and output head. Both cast the resulting logits to FP32 before taking
+probabilities. The sampler and D1 teacher accumulated the chosen-token
+scores in FP32. The archive's host drawing aggregation and D1's
+spelling-buffer aggregation used Float64. The observed same-token
+drift is upstream of these reductions. D16 shows that returning FP32
+logits from BF16 operands substantially helps one control and leaves
+a material residual on the other. No reader switched precision.
+
+The unit fixture passes BF16 logits into native sample probabilities
+and the masked teacher law, verifies FP32 results and sums 32 decisions.
+Default-independent FP32 storage is explicit in the sampling score,
+beam archive and forced-prefix accumulator. The fixture also checks
+that BF16 rounding of the final sum would fail. No chemistry or
+model evaluation was needed for this source-and-receipt inventory.
+No new GPU runs or table reads were queued.
+[Producer and consumer inventory](docs/history/q-precision-2026-11-20.md).

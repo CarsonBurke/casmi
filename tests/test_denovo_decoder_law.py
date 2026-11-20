@@ -130,3 +130,42 @@ def test_fp32_teacher_and_incremental_scores_agree_with_reused_cache():
         dense_nll = token_nll(dense, dense, valid, targets)[..., 1]
         inc_nll = token_nll(incremental, incremental, valid, targets)[..., 1]
         torch.testing.assert_close(dense_nll, inc_nll, atol=2e-5, rtol=0)
+
+
+def test_bf16_score_inputs_use_fp32_reductions_and_path_accumulation(monkeypatch):
+    from contextlib import nullcontext
+
+    from scripts.denovo.td_decode import prefix_prefill
+
+    monkeypatch.setattr(torch, "autocast", lambda *_args, **_kwargs: nullcontext())
+    monkeypatch.setattr(torch, "compile", lambda fn, **_kwargs: fn)
+    vocab = SimpleNamespace(pad=0, bos=1, eos=2)
+    model = SimpleNamespace(config=SimpleNamespace(d=2, heads=1), decoder=[], step=None)
+    atoms = torch.zeros(4, 1, dtype=torch.long)
+    default = torch.get_default_dtype()
+    try:
+        torch.set_default_dtype(torch.float64)
+        memory = torch.zeros(1, 1, 2)
+        mask = torch.ones(1, 1, dtype=torch.bool)
+        ws = DecodeWorkspace(model, vocab, memory, mask, atoms, 1, 34, "sample")
+        beam = DecodeWorkspace(model, vocab, memory, mask, atoms, 1, 34, "beam")
+        scores = torch.tensor([[4., 7., 0., 1.]], dtype=torch.bfloat16)
+        prefix = torch.full((1, 32), 3)
+        _, _, prefix_score = prefix_prefill(lambda *args: scores, ws.cache, ws.remaining, prefix, atoms, vocab)
+    finally:
+        torch.set_default_dtype(default)
+    assert ws.score.dtype == beam.archive_scores.dtype == prefix_score.dtype == torch.float32
+    targets = torch.tensor([3])
+    valid = allowed_tokens(ws.remaining, atoms, vocab)
+    for pos in range(1, 33):
+        ws.cache.position.fill_(pos)
+        logp, sample = ws._probabilities(scores)
+        assert logp.dtype == sample.dtype == torch.float32
+        ws._finish_sample(logp, targets)
+
+    nll = token_nll(scores, scores, valid, targets)
+    assert nll.dtype == torch.float32
+    expected = -nll[:, 1] * 32
+    torch.testing.assert_close(ws.score, expected, atol=2e-5, rtol=0)
+    torch.testing.assert_close(prefix_score, expected, atol=2e-5, rtol=0)
+    assert not torch.allclose(ws.score, ws.score.bfloat16().float(), atol=.001, rtol=0)
