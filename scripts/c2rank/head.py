@@ -365,8 +365,7 @@ def readouts(p: pl.DataFrame, arms: dict[str, np.ndarray], q: pl.DataFrame) -> t
             y = x.filter(pl.col("tanimoto") >= lo, pl.col("tanimoto") < hi).with_columns(w=1 / pl.len().over("qid", "prov"))
             # all queries, then apart by the query's analog cells (rerank's channel: resolved shift match; deposit)
             for cell, by in (("all", None), ("analog", "analog"), ("deposit", "deposit")):
-                keys = ["prov"] if by is None else ["prov", by]
-                pair.append(y.group_by(keys).agg(
+                pair.append(y.group_by(["prov"] if by is None else ["prov", by]).agg(
                     queries=pl.col("qid").n_unique(), rivals=pl.len(),
                     beats=((pl.col("s") > pl.col("t")) * pl.col("w")).sum() / pl.col("w").sum())
                     .select("prov", "queries", "rivals", "beats", qcell=pl.lit(cell) if by is None else pl.format(f"{by}={{}}", by))
@@ -396,6 +395,13 @@ def summarise(rr: pl.DataFrame) -> pl.DataFrame:
     top10 = rr.select("qid", "judge_weight").unique("qid").sort("judge_weight", descending=True).head(10)["qid"]
     rr = rr.with_columns(w10=pl.when(pl.col("qid").is_in(top10.implode())).then(0.0).otherwise(pl.col("judge_weight")))
     cells = {"all": pl.lit(True), "named slice": pl.col("slice")}
+    # the truth's Tanimoto to its nearest spectral-library structure (`nn_lib`, own key excluded), macro's bands;
+    # C3 below .7 is where hidden writing and judging are weighted
+    for name, lo, hi in (("nn>=.85", .85, 9.0), ("nn .7-.85", .7, .85), ("nn .5-.7", .5, .7), ("nn<.5", -1.0, .5)):
+        cells[name] = (pl.col("nn_lib") >= lo) & (pl.col("nn_lib") < hi)
+        for cls in ("C1", "C2", "C3"):
+            cells[f"{cls} {name}"] = cells[name] & (pl.col("cls") == cls)
+    cells["C3 nn<.7"] = (pl.col("cls") == "C3") & (pl.col("nn_lib") < .7)
     for col in ("analog", "deposit"):
         for v in rr[col].unique().sort().to_list():
             cells[f"{col}={v}"] = pl.col(col) == v
@@ -475,7 +481,7 @@ def read(out: Path) -> None:
             x = p.select("qid", "drawing_id").join(pl.read_parquet(f, columns=["qid", "drawing_id", "score"]),
                                                    on=["qid", "drawing_id"], how="left", maintain_order="left")
             arms[f.stem] = x["score"].fill_null(np.nan).to_numpy().astype(np.float64)
-        q = pl.read_parquet(EVAL / "queries.parquet", columns=["qid", "pool", "cls", "judge_weight"])
+        q = pl.read_parquet(EVAL / "queries.parquet", columns=["qid", "pool", "cls", "judge_weight", "nn_lib"])
         named = pl.read_parquet(SLICE).filter(pl.col("bucket").is_in(["rep_separates", "unknown_partial"]))["qid"]
         q = q.with_columns(slice=pl.col("qid").is_in(named.cast(pl.UInt32).implode()), judge_weight=pl.col("judge_weight").fill_null(0.0))
         q = q.join(analog_cells(), on="qid", how="left").with_columns(pl.col("analog", "deposit").fill_null("none"))
@@ -507,7 +513,8 @@ def read(out: Path) -> None:
             place[name] = h.select("cell", "weight", "rr", "over_shipped_insert", "gross_gain_shipped_insert",
                                    "displaced_credit_shipped_insert", "effective_n").to_dicts()
     with pl.Config(tbl_rows=400, tbl_width_chars=220, tbl_cols=12):
-        print(summary.filter(pl.col("cell").is_in(["all", "named slice", "e180", "np", "pub", "pub C2", "np C2", "pub C3", "np C3"])))
+        print(summary.filter(pl.col("cell").is_in(["all", "named slice", "C3 nn<.7", "e180", "np", "pub", "pub C2", "np C2", "pub C3", "np C3"])))
+        print(summary.filter(pl.col("cell").str.contains("nn"), pl.col("lists") == "full"))
         print(pair.filter(pl.col("band").is_in([">=.7", "<.5"]), pl.col("qcell") == "all").sort("band", "prov", "arm"))
         judges = [a for a in arms if a.startswith("judge") and not a.endswith("-prior")]
         print(summary.filter(pl.col("cell").str.starts_with("analog=") | pl.col("cell").str.starts_with("deposit="),
