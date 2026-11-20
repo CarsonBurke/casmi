@@ -802,3 +802,21 @@ that its model sources agree byte-for-byte with the merged model. The
 registered step-4737 checkpoint SHA remains the data binding. Each phase
 receipt records the imported model source paths. The old snapshot is
 historical data.
+
+### Per-spectrum score retention for centred f0
+
+Keep the frontier's `groups.parquet` (2.05 MB),
+`f_requests_all.parquet` (1.10 MB), and `scoring/f_results.parquet`
+(2.37 MB) with its `scoring/gpu.json` parity receipt. The first table
+maps the exact formula/adduct groups to physical `(sid, spectrum_row)`
+pairs. The next two hold cached and newly read scalars, respectively.
+The verified background loader joins them on the physical key and
+prefers the earlier bound scalar when both are available. Together they
+retain all 408,033 readable frontier background scores. The public
+feature table and `centres.parquet` are derived summaries.
+
+Keep the same per-spectrum key and checkpoint binding for any later
+full-bank cache slices. Arithmetic, temperature-specific log-mean-exp
+and future reweighting can all read the same scalars. The cached
+[fixed-bank comparison](../data/tmp/cached_rerank_20261120/fixed_lse.json)
+reused them for beta 1 with no scoring rerun.
