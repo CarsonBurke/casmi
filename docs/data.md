@@ -362,3 +362,17 @@ Under `data/tmp/toys_20261119/astra/challenge/`, `observe_repeated.parquet` stor
 `data/tmp/toys_20261119/astra/challenge/rank*` | transient conditional ranking experiment | `rank_weights.npz` (722,042 B; four coefficient matrices, 16,384 full-fit corpus IDs and mean labels), `rank_cases.parquet` (118,629 B; 1,893 truth bags, observable source and donor IDs), `rank_pairs.parquet` (196,514 B; per-query conditional AUC arms and matched D5), `rank_frontier.parquet` (93,884 B; top-25 counterfactuals on 250 X / 685 N), `rank_run.json` and `rank_summary.json` (costs/coverage/strata), `rank_ties.json` (5,018 B; adjudication on W1 C2 pools), `rank_notes.md` (predictions and report) | builders `scripts/toys/challenge_rank_{adduct,read,ties}.py`; input T-P panel/nearest-NP scores, registered isomer/anchor FPs, wpack2/SpectrumStore and frozen candidate scores. Model outputs never recompute structure descriptors. Consumer: Astra challenge and C2 ranker design.
 
 `data/tmp/floor_20261120/` | floor-check (ABLATIONS) | `sources.json` (per-library low-peak distribution of the test, corpus stores and raw competition train/test), `kept.json` (sub-1% share inside the 64/128/512 reader caps), `NOTES.md`; about 30 KiB | builders `scripts/floor/{sources,kept}.py` read the stores' `intensity.npy`/`peak_off.npy`/`meta.parquet` and the raw parquet; no new per-spectrum store. Consumer: the floor-check entry.
+
+### Denovo reach and protected admission
+
+`data/tmp/denovo_20261119/` contains the preregistered D0/D1 predictions and D0 replay results.
+D0's `per_query.parquet` contains 2,750 native issued pairs, the exact full-pool availability
+flag, writer coverage, issued list length, and RR for each reserve/scorer (85,341 B).
+`result.json` holds source and policy aggregates and resource receipts (49,275 B).
+[scripts/denovo/admission.py](../scripts/denovo/admission.py) reads eval_lists/v1, the
+unlisted study truth flags, the native .510 metric-key issue, and the frozen clean-z write
+budget. Consumers are the D0 loss decomposition and the never-listed research decision.
+[scripts/denovo/decoder_law.py](../scripts/denovo/decoder_law.py) reads the registered wpack2
+spelling and spectrum arrays to reconcile 688 clean-z queries and plan the decoder audit.
+The preflight receipt `decoder_plan.json` records the number of queries, paths, tokens,
+spectra and resource use (704 B). These reads derive no new molecular descriptors.
