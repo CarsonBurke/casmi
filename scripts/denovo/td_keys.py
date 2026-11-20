@@ -163,6 +163,19 @@ def outcomes(data, plan, paths, counts, chemistry, workers):
     return results, proposals
 
 
+
+def paired_reach(outcomes):
+    result = []
+    for pool, group in outcomes.partition_by("pool", as_dict=True).items():
+        for metric in ("raw_hit", "retained_hit"):
+            t = group.select("qid", "arm", metric).pivot(on="arm", index="qid", values=metric)
+            for control in ("restart", "a"):
+                f, c = t["f"], t[control]
+                result.append({"pool": pool[0], "endpoint": metric, "control": control,
+                               "f_only": int((f & ~c).sum()), "control_only": int((c & ~f).sum()),
+                               "both": int((f & c).sum()), "neither": int((~f & ~c).sum())})
+    return result
+
 def main():
     from casmi.denovo.tokens import Vocab
 
@@ -187,7 +200,7 @@ def main():
         groups = q.group_by("pool", "arm").agg(
             pl.len().alias("n"), pl.col("raw_hit", "retained_hit", "ended", "valid", "drawings").sum()
         ).sort("pool", "arm").to_dicts()
-    result = {"groups": groups, "scope": scope.report(), "process": process(), "normalization_workers": workers,
+    result = {"groups": groups, "paired": paired_reach(q), "scope": scope.report(), "process": process(), "normalization_workers": workers,
               "lexical_paths": chemistry.height, "hit_queries": q.filter("raw_hit")["qid"].n_unique(),
               "capped_proposals": proposals.height, "gpu_s": 0}
     (out / "reach.json").write_text(json.dumps(result, indent=2) + "\n")
