@@ -20048,3 +20048,28 @@ from second to first contributes +.001000 to the +.001001 matched
 headline change. The other rank changes sum to about +.000001 after
 weighting. The reduction used .011 scoped CPU-s and .027 GiB anon.
 [Paired per-query ranks](data/tmp/physics_20261119/c2_peak_graft/input_raw/placement/per_query.parquet).
+
+**Astra independent replay and fixed-precision comparison.** Astra checked
+both checkpoint and score-export digests and independently sorted the exports
+into the frozen slots. All 68,725 issued keys and ranks and all 2,750 truth
+ranks matched for each arm and its rank-one-locked variant. Thirteen of the
+39 differing positive-weight truth ranks change RR@25. Qid 1507 (C1) is
+the single rank-two to rank-one move in the matched comparison.
+
+Against the untouched FP32 decoder / 118 quota origin on identical slots,
+the full arm changes native judge by +.000814 [−.004134,+.006270], C2 by
++.004901 [−.003273,+.015069] with 9 firsts won and 21 lost, and C3 by
+−.004566 [−.011225,+.000500]. These are fixed-proposal placement differences.
+
+Full minus the released-support graft has the following native headline
+contributions by initial .510 truth rank. Values use the global native
+weight denominator, so they sum to the matched headline change.
+
+| Initial .510 truth rank | Positive-weight queries | Contribution |
+|---|---:|---:|
+| 1 | 946 | −.00001146 |
+| 2–25 | 622 | +.00097446 |
+| Outside 25 or absent | 182 | +.00003788 |
+
+[Fixed-precision origin ranks](data/tmp/c2rank_20261119/discriminative/result/placement_origin118/per_query.parquet) ·
+[Paired graft ranks](data/tmp/physics_20261119/c2_peak_graft/input_raw/placement/per_query.parquet).
