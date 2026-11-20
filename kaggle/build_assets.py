@@ -321,10 +321,13 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
                   ranker_s2: Path | None, mode: str, data: list[str], base: Path, legacy_folds: int | None = None,
                   stage2_backend: str = "lightgbm", readout: Path | None = None, envprior: Path | None = None,
                   ranker_guided: Path | None = None, guided_k: int = 20, guided_refs: int = 5,
-                  prior_shift: Path | None = None, frozen_w1: Path | None = None) -> None:
+                  prior_shift: Path | None = None, frozen_w1: Path | None = None,
+                  data_root: Path | None = None) -> None:
     """Stage overlay `slug` for the staged base assets `base`."""
     if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
         raise ValueError("overlay slug must be a single dataset name other than assets")
+    data_root = ROOT / "data" if data_root is None else data_root
+    destination = data_root / "kaggle" / slug
     for rel in data:
         path = Path(rel)
         if (path.is_absolute() or ".." in path.parts or len(path.parts) < 2 or path.parts[0] != "data"
@@ -335,7 +338,7 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
     if frozen_w1 is not None and (inverse is not None or mode != "ranker"):
         raise ValueError("a frozen W1 overlay takes its models and ranker mode from the source release")
     if frozen_w1 is not None:
-        if frozen_w1.resolve() == (ROOT / "data/kaggle" / slug).resolve():
+        if frozen_w1.resolve() == destination.resolve():
             raise ValueError("the performance overlay needs a separate slug from its frozen W1 source")
         for rel in data:
             path = Path(rel)
@@ -361,7 +364,7 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
                 rel = Path("src/casmi") / name
                 snapshot(ROOT / rel, out / rel)
             for rel in data:
-                snapshot(ROOT / rel, out / rel)
+                snapshot(data_root / Path(rel).relative_to("data"), out / rel)
             header["data"] = list(dict.fromkeys([*header.get("data", []), *data]))
             _write_json(out / "casmi-overlay.json", header)
             _write_json(out / "dataset-metadata.json",
@@ -371,7 +374,7 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
         validation = snapshot_models(out, inverse, ranker, forward, ranker_s2, legacy_folds, stage2_backend,
                                      readout, envprior, ranker_guided, prior_shift) if inverse else {}
         for rel in data:
-            snapshot(ROOT / rel, out / rel)
+            snapshot(data_root / Path(rel).relative_to("data"), out / rel)
         require_data([base, out])
         _write_json(out / "casmi-overlay.json",
                     {"inverse": {str(k): str(v) for k, v in (inverse or {}).items()}, "ranker": str(ranker),
@@ -383,7 +386,7 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
         _write_json(out / "dataset-metadata.json",
                     {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
 
-    publish(ROOT / "data/kaggle" / slug, build)
+    publish(destination, build)
 
 
 WRITER = ROOT / "kaggle/writer/w1.py"
@@ -450,10 +453,13 @@ def main() -> None:
     ap.add_argument("--frozen-w1", type=Path, help="source W1 overlay for a performance-only copy with the same rankers")
     ap.add_argument("--mode", default="ranker", choices=["ranker", "prior", "np-prior", "np-last"])
     ap.add_argument("--data", nargs="*", default=[])
+    ap.add_argument("--data-root", type=Path, help="shared data directory for overlay inputs and staged output")
     ap.add_argument("--base", type=Path, help="the staged base assets an overlay runs on (required with --overlay)")
     args = ap.parse_args()
     if args.frozen_w1 is not None and (not args.overlay or args.writer):
         ap.error("--frozen-w1 requires --overlay")
+    if args.data_root is not None and (not args.overlay or args.writer):
+        ap.error("--data-root requires --overlay")
     if args.writer:
         if args.run is None or args.weight is None:
             ap.error("--writer requires --run and --weight")
@@ -482,7 +488,7 @@ def main() -> None:
             ap.error("--overlay requires --base, the staged base assets it runs on")
         stage_overlay(args.overlay, inverse, args.ranker, args.forward, args.ranker_s2, args.mode, args.data,
                       args.base, args.legacy_folds, args.stage2_backend, args.readout, args.envprior,
-                      args.ranker_guided, args.guided_k, args.guided_refs, args.prior_shift, args.frozen_w1)
+                      args.ranker_guided, args.guided_k, args.guided_refs, args.prior_shift, args.frozen_w1, args.data_root)
         return
     if inverse is None or args.data:
         ap.error("base assets require a model pair and use DATA rather than --data")

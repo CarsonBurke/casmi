@@ -225,6 +225,7 @@ uses these artifacts.
 
 To stage an accelerated copy of the frozen W1 overlay for the .510 writer
 kernel, use `kaggle/build_assets.py --overlay SLUG --frozen-w1 SOURCE --base BASE`.
+From a Git worktree, pass `--data-root ../../data` to read and stage in the shared data directory.
 It copies the released score and ranker entry points and checkpoints, then
 replaces the cache and guided readers. Include `data/e2s/isomers/meta.json`,
 `data/e2s/isomers/db_to_row.npy` and `data/e2s/isomers/fp.npy` together under
