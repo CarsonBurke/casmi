@@ -15663,8 +15663,11 @@ production run gives approximately 183 s device-service floor and
 new read has 2.17× native peak events, and requires a real-path
 benchmark for the above-cap scorer. The projected exact blocker
 read is 24.6k total views before envelope checks, with about 4 s of
-stock-shape throughput before setup. The inventory used 2.00 CPU-s,
-.906 GiB anon and 1.379 GiB RSS. No GPU. A first rejected inventory
+stock-shape throughput before setup. The verified inventory used 2.75 CPU-s,
+1.052 GiB anon and 1.359 GiB RSS. The compatible-drawing mask and
+full key-rep sort increased peak anonymous memory beyond the .90 GiB
+forecast. Two finite incompatible release drawings were masked under
+the release evaluator's policy. RR was unchanged. No GPU. A first rejected inventory
 joined upstream scan labels, corrected by indexing the native peak
 offsets directly. Uncapped and censored RR are pending the score
 read and a defensible detection calibration.

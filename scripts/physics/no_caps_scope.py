@@ -82,9 +82,11 @@ def inventory(out):
         raise ValueError("Archived view references a missing native scan")
     query = pl.read_parquet(EVAL / "queries.parquet", columns=["qid", "judge_weight"])
     rows = (pl.scan_parquet(EVAL / "rows.parquet").filter("is_key_rep")
-            .select("qid", "drawing_id", "source", "metric_key", "is_true")
+            .select("qid", "drawing_id", "source", "metric_key", "is_true", "q_drawing_matches_key")
             .join(pl.scan_parquet(F0 / "scores.parquet").select("qid", "drawing_id", "f0_sum"),
-                  on=["qid", "drawing_id"], how="left", validate="1:1").collect())
+                  on=["qid", "drawing_id"], how="left", validate="1:1")
+            .with_columns(pl.when(pl.col("q_drawing_matches_key").fill_null(False)).then("f0_sum").alias("f0_sum"))
+            .drop("q_drawing_matches_key").collect())
     finite = request.filter(pl.col("f0_ll").is_finite())
     # Complete bags require every physical acquisition for both candidate drawings.
     covered = physical.cast({"truth_sid": pl.UInt32, "rival_sid": pl.UInt32, "spectrum_row": pl.UInt32})
