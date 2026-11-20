@@ -126,6 +126,7 @@ def measure(roster_path, out, synth2=None, profile_per_cell=0):
         "view_quality": (1 - state / 3).astype(np.float16),
         "scan_off": np.r_[0, np.cumsum([len(x) for x in mz])],
         "query": np.concatenate(query).astype(np.float16), "weight": np.concatenate(weight).astype(np.float16),
+        "peak_mz": np.concatenate(mz).astype(np.float64),
         "edge_off": np.cumsum(edge_off),
     }
     for name, arr in arrays.items():
@@ -133,6 +134,7 @@ def measure(roster_path, out, synth2=None, profile_per_cell=0):
     roster.select("qid", "drawing_id").write_parquet(out / "pairs.parquet")
     requests.write_parquet(out / "views.parquet")
     return {"roster": file_digest(roster_path), "keys": file_digest(out / "pairs.parquet"), "pairs": len(roster),
+            "peak_basis": {name: file_digest(out / name) for name in ("views.parquet", "peak_mz.npy")},
             "supported_views": int(real[view_scan].sum()), "fragment_generation": cache.generation(),
             "edges": int(arrays["edge_off"][-1]), "fragments": f_base,
             "vocabulary_sha256": vocabulary, "spectra_source": source,

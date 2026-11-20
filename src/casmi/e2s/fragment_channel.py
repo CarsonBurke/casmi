@@ -135,11 +135,13 @@ class FragmentBank:
     edge_fragment: np.ndarray
     ion: np.ndarray
     fragment: np.ndarray
+    view_spectrum_row: np.ndarray | None = None
+    peak_mz: np.ndarray | None = None
 
     @classmethod
     def open(cls, root: Path):
         data = {name: np.load(root / f"{name}.npy", mmap_mode="r") for name in cls.__dataclass_fields__
-                if name not in STREAMS}
+                if name not in STREAMS and name not in ("view_spectrum_row", "peak_mz")}
         for name, (dtype, stride) in STREAMS.items():
             path = root / f"{name}.bin"
             items, spill = divmod(path.stat().st_size, np.dtype(dtype).itemsize * np.prod(stride, dtype=np.int64))
@@ -147,6 +149,15 @@ class FragmentBank:
                 raise ValueError(f"Incomplete fragment bank column: {path}")
             shape = (items, *stride)
             data[name] = np.memmap(path, dtype=dtype, mode="r", shape=shape) if items else np.empty(shape, dtype)
+        import polars as pl
+
+        views = pl.read_parquet(root / "views.parquet", columns=["view", "spectrum_row"])
+        if not np.array_equal(views["view"].to_numpy(), np.arange(views.height)):
+            raise ValueError("Physical scan witness is not in fragment view order")
+        data["view_spectrum_row"] = views["spectrum_row"].to_numpy()
+        mz_path = root / "peak_mz.npy"
+        if mz_path.exists():
+            data["peak_mz"] = np.load(mz_path, mmap_mode="r")
         result = cls(**data)
         result.validate()
         return result
@@ -164,12 +175,16 @@ class FragmentBank:
             and self.query.shape[1:] == (PEAK_WIDTH,)
         ):
             raise ValueError("Fragment bank column lengths differ")
+        if self.view_spectrum_row is not None and len(self.view_spectrum_row) != len(self.view_scan):
+            raise ValueError("Physical scan witness has a different view count")
+        if self.peak_mz is not None and len(self.peak_mz) != len(self.query):
+            raise ValueError("Physical m/z witness has a different peak count")
         if len(self.pair_view) and (self.pair_view.min() < -1 or self.pair_view.max() >= len(self.view_scan)):
             raise ValueError("Fragment bank has an invalid physical view")
         if len(self.view_scan) and (self.view_scan.min() < 0 or self.view_scan.max() >= len(self.scan_off) - 1):
             raise ValueError("Fragment bank has an invalid scan reference")
 
-    def gather(self, pairs, *, shuffle_alignment=False):
+    def gather(self, pairs, *, shuffle_alignment=False, peak_keys=False):
         at, n = ranges(self.pair_off, pairs)
         present = self.pair_view[at] >= 0
         pair = np.repeat(np.arange(len(pairs)), n)[present]
@@ -184,13 +199,46 @@ class FragmentBank:
             # move together; graph features, ion attributes and edge counts are retained.
             size = np.repeat(pn, en)
             local_peak = (local_peak + size // 2) % size
-        return {
+        packet = {
             "query": self.query[peaks], "weight": self.weight[peaks],
             "fragment": self.fragment[fragment], "ion": self.ion[edges],
             "edge_peak": np.repeat(starts, en) + local_peak, "edge_fragment": ei,
             "peak_view": np.repeat(np.arange(len(views)), pn), "view_pair": back, "pair": pair,
             "n_views": len(views), "requested": n, "quality": self.view_quality[views][back],
         }
+        if peak_keys:
+            if self.view_spectrum_row is None:
+                raise ValueError("Per-peak features require the physical view witness")
+            packet["spectrum_row"] = self.view_spectrum_row[views]
+            packet["peak_index"] = np.arange(len(peaks)) - starts[packet["peak_view"]]
+            if self.peak_mz is not None:
+                packet["peak_mz"] = self.peak_mz[peaks]
+        return packet
+
+
+@dataclass
+class PeakFragmentFeatures:
+    """Differentiable features in deduplicated physical-view order.
+
+    Join batch pair positions to the caller's (qid, drawing_id) table.
+    A supported pair/view link has pair[i] and view_pair[i]. For each peak
+    j, spectrum_row[peak_view[j]] and peak_index[j] identify the ordered
+    nonprecursor peak from that scan in this bank's acquisition namespace.
+    Missing views have no link. The same encoded view can serve several
+    pairs without duplicating its hidden features.
+    """
+
+    hidden: torch.Tensor
+    query: torch.Tensor
+    weight: torch.Tensor
+    peak_view: torch.Tensor
+    peak_index: torch.Tensor
+    spectrum_row: torch.Tensor
+    pair: torch.Tensor
+    view_pair: torch.Tensor
+    requested: torch.Tensor
+    quality: torch.Tensor
+    peak_mz: torch.Tensor | None
 
 
 class FragmentChannel(nn.Module):
@@ -221,6 +269,8 @@ class FragmentChannel(nn.Module):
         table = pl.read_parquet(root / "pairs.parquet")
         if receipt["keys"] != file_digest(root / "pairs.parquet") or receipt["pairs"] != table.height:
             raise ValueError("Fragment bank pair identity binding changed")
+        if any(file_digest(root / name) != identity for name, identity in receipt.get("peak_basis", {}).items()):
+            raise ValueError("Fragment bank physical peak basis changed")
         bank = FragmentBank.open(root)
         if len(bank.pair_off) != table.height + 1:
             raise ValueError("Fragment bank pair offsets do not match its key table")
@@ -248,20 +298,34 @@ class FragmentChannel(nn.Module):
         """Select that roster before the next listwise judge call."""
         self.bank, self.pair_row = self.sources[name]
 
-    def forward(self, ids, hidden):
+    def _packet(self, ids, device, *, peak_keys):
         if ids.device.type != "cpu":
             raise ValueError("FragmentChannel needs host pair IDs")
         rows = ids.numpy()
         packet = self.bank.gather(rows if self.pair_row is None else self.pair_row[rows],
-                                  shuffle_alignment=self.shuffle_alignment)
+                                  shuffle_alignment=self.shuffle_alignment, peak_keys=peak_keys)
         n_views = packet.pop("n_views")
+        values = {}
+        for k, x in packet.items():
+            # Native m/z coordinates are a witness, not an input to the learned projection.
+            y = torch.from_numpy(x).to(device=device)
+            values[k] = y if k == "peak_mz" else (y.float() if np.issubdtype(x.dtype, np.floating) else y.long())
+        return values, n_views
+
+    def peak_features(self, ids, hidden) -> PeakFragmentFeatures:
+        """Shared attention head input before any intensity or candidate pooling."""
+        p, n_views = self._packet(ids, hidden.device, peak_keys=True)
+        features = self.encode_peaks(p) if n_views else hidden.new_empty((0, self.d))
+        return PeakFragmentFeatures(
+            features, p["query"], p["weight"], p["peak_view"], p["peak_index"], p["spectrum_row"],
+            p["pair"], p["view_pair"], p["requested"], p["quality"], p.get("peak_mz"),
+        )
+
+    def forward(self, ids, hidden):
+        p, n_views = self._packet(ids, hidden.device, peak_keys=False)
         if not n_views:
             return hidden.new_zeros((len(ids), self.width))
-        device = hidden.device
-        for k, x in packet.items():
-            y = torch.from_numpy(x).to(device=device)
-            packet[k] = y.float() if np.issubdtype(x.dtype, np.floating) else y.long()
-        return self.encode(packet, len(ids), n_views)
+        return self.encode(p, len(ids), n_views)
 
     def attend(self, q, fragment, ion, peak, frag):
         """Factor linear ion K/V projections outside the expanded edge axis."""
@@ -282,14 +346,18 @@ class FragmentChannel(nn.Module):
         edge = logit.new_zeros((len(q), h, ION_WIDTH)).index_add_(0, peak, ion[:, None, :].float() * weight)
         return (base + torch.einsum("phi,hdi->phd", edge, wv.float())).reshape(-1, self.d)
 
-    def encode(self, p, pairs, n_views):
+    def encode_peaks(self, p):
         q = self.peak(p["query"])
         context = self.attend(q, p["fragment"], p["ion"], p["edge_peak"], p["edge_fragment"])
         zero = torch.zeros_like(context)
         # Preserve query context for compatibility while keeping unmatched peaks neutral.
         update = torch.nn.functional.silu(self.update(torch.cat([q, context], dim=1)))
         null = torch.nn.functional.silu(self.update(torch.cat([q, zero], dim=1)))
-        view = update.new_zeros((n_views, self.d)).index_add_(0, p["peak_view"], (update - null) * p["weight"][:, None])
+        return update - null
+
+    def encode(self, p, pairs, n_views):
+        explained = self.encode_peaks(p)
+        view = explained.new_zeros((n_views, self.d)).index_add_(0, p["peak_view"], explained * p["weight"][:, None])
         by_pair = view.new_zeros((pairs, self.d)).index_add_(0, p["pair"], view[p["view_pair"]])
         present = view.new_zeros(pairs).index_add_(0, p["pair"], view.new_ones(len(p["pair"])))
         quality = view.new_zeros(pairs).index_add_(0, p["pair"], p["quality"])

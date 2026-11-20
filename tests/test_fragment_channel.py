@@ -135,3 +135,28 @@ def test_pretraining_limits_are_nested_complete_lists(tmp_path):
     first, second, all_rows = (frame_of(stage, k) for k in (1, 2, None))
     assert set(first["qid"]) < set(second["qid"]) < set(all_rows["qid"])
     assert first.height == 2 and second.height == 4
+
+
+def test_peak_channel_retains_identity_and_joint_gradients_without_scalar_aggregation():
+    b = bank()
+    b.view_spectrum_row = np.array([41, 41])
+    b.peak_mz = np.array([112.3456789, 220.3456789])
+    channel = FragmentChannel(b, d=8, heads=2)
+    ids = torch.tensor([3, 2, 0, 1])
+    hidden = torch.zeros(4, 5)
+    output = channel.peak_features(ids, hidden)
+    assert output.hidden.shape == (4, 8)
+    assert output.hidden.requires_grad
+    assert output.pair.tolist() == [1, 2, 3]
+    assert output.view_pair.tolist() == [1, 0, 0]
+    assert output.peak_view.tolist() == [0, 0, 1, 1]
+    assert output.peak_index.tolist() == [0, 1, 0, 1]
+    assert output.spectrum_row.tolist() == [41, 41]
+    assert output.peak_mz.dtype == torch.float64
+    old = channel(ids, hidden)
+    pooled = torch.zeros(2, 8).index_add_(0, output.peak_view, output.hidden * output.weight[:, None])
+    torch.testing.assert_close(old[output.pair, :-2], pooled[output.view_pair])
+    output.hidden.square().sum().backward()
+    assert channel.node[-1].weight.grad.abs().sum() > 0
+    empty = channel.peak_features(torch.tensor([3]), hidden[:1])
+    assert empty.hidden.shape == (0, 8) and empty.requested.tolist() == [0]
