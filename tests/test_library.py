@@ -11,6 +11,7 @@ from test_massbank import OPEN, catalog, msp
 from casmi.analogs import build_index, search_analogs
 from casmi.data import corpus, enveda180, hmdb, library, library_build
 from casmi.data.massbank import read_release
+from casmi.eval import candidates
 from casmi.eval.library import c1_mirrors, eval_library, library_features
 from casmi.exclusions import SCHEMA, Exclusions
 from casmi.spectra import LIB_ALIASES, LIB_INDEX, LIBS, SpectrumStore, build_spectrum_store
@@ -23,6 +24,13 @@ FRAGMENTS = [91.054, 119.049, 147.044]
 def built(tmp_path_factory):
     """A two-structure corpus and a release whose records exercise every filter; the library built from them."""
     root = tmp_path_factory.mktemp("library")
+    with pytest.MonkeyPatch.context() as patch:  # module scope: the autouse private caches are not yet in place
+        patch.setattr(candidates, "KEY_CACHE", root / "cache/metric_keys")
+        patch.setattr(corpus, "INFO_CACHE", root / "cache/structure_info")
+        return _build(root)
+
+
+def _build(root):
     spellings = pl.DataFrame({"normalized_smiles": [METHYL, PALMITIC], "inchikey14": ["NITWSHWHQAQBAW", "IPCSVZSSVZVIGE"],
                               "n": [2, 1]}, schema_overrides={"n": pl.UInt32})
     structures = corpus.identities(corpus.build_structures(spellings, 1)).sort("key").with_row_index("mol_id")
