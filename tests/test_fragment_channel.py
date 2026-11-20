@@ -3,7 +3,9 @@ import polars as pl
 import torch
 
 from casmi.e2s.explain import PEAK_WIDTH
-from casmi.e2s.fragment_channel import FRAGMENT_WIDTH, ION_WIDTH, FragmentBank, FragmentChannel, expand_fragments
+from casmi.e2s.fragment_channel import (
+    FRAGMENT_WIDTH, ION_WIDTH, FragmentBank, FragmentChannel, PeakAxisChannel, expand_fragments,
+)
 from casmi.forward.data import ITEMS, N_CARRIER, N_LOSS
 from scripts.physics.fragment_bank import bind_views
 
@@ -36,6 +38,45 @@ def test_fragment_channel_shares_a_physical_view_and_exposes_missingness():
     torch.testing.assert_close(got[3, -2:], torch.tensor([1., 2 / 3]))
     got[:, :-2].square().sum().backward()
     assert channel.node[-1].weight.grad.abs().sum() > 0
+
+
+def test_peak_axis_mixes_candidates_within_physical_peaks_and_lists():
+    b = bank()
+    b.pair_qid = np.array([7, 7, 7, 8])
+    axial = PeakAxisChannel(b, d=8, heads=2, across_candidates=True)
+    pooled = PeakAxisChannel(b, d=8, heads=2)
+    pooled.load_state_dict(axial.state_dict())
+    ids, hidden = torch.arange(4), torch.zeros(4, 3)
+    result = axial(ids, hidden)
+    # An observed, unexplained candidate sees its peers; an unavailable view
+    # has no cells and contributes no support or context.
+    assert result[2, :-2].abs().sum() > 0
+    torch.testing.assert_close(pooled(ids, hidden)[2, :-2], torch.zeros(8))
+    torch.testing.assert_close(result[3], torch.zeros(10))
+    perm = torch.tensor([2, 0, 3, 1])
+    torch.testing.assert_close(axial(ids[perm], hidden[perm]), result[perm])
+    result.square().sum().backward()
+    assert axial.axis_key.weight.grad.abs().sum() > 0
+    b.pair_qid = np.array([7, 7, 8, 8])
+    torch.testing.assert_close(axial(ids, hidden)[2, :-2], torch.zeros(8))
+    torch.testing.assert_close(axial(ids[3:], hidden[3:]), torch.zeros(1, 10))
+
+
+def test_peak_axis_keeps_unexplained_groups_neutral():
+    channel = PeakAxisChannel(bank(), d=8, heads=2, across_candidates=True)
+    hidden = torch.randn(4, 8)
+    result = channel.peer_cells(hidden, torch.zeros(4, dtype=torch.bool), torch.tensor([0, 0, 1, 1]), 2)
+    torch.testing.assert_close(result, torch.zeros_like(hidden))
+
+
+def test_peak_axis_rejects_duplicate_physical_scan_cells():
+    import pytest
+
+    b = bank()
+    b.pair_qid = np.array([7, 7, 7, 8])
+    b.pair_view[2] = b.pair_view[1]
+    with pytest.raises(ValueError, match="same physical scan"):
+        b.gather(np.array([1]), candidate_cells=True)
 
 
 def test_native_peak_match_expands_every_registered_fragment_for_the_ion():
@@ -83,14 +124,19 @@ def test_synthetic_roster_draws_distinct_same_formula_alternatives():
 def test_joint_batching_preserves_lists_under_sparse_edge_budget():
     import pytest
 
-    from scripts.physics.train_joint import pack_lists, pair_cost
+    from scripts.physics.train_joint import pack_lists, pair_cells, pair_cost
 
     channel = FragmentChannel(bank(), d=8, heads=2)
     np.testing.assert_array_equal(pair_cost(channel), [2, 2, 0, 0])
     groups = [[0, 2], [1, 3]]
     assert list(pack_lists(groups, pair_cost(channel), 4, 3, 2)) == [[[0, 2]], [[1, 3]]]
+    np.testing.assert_array_equal(pair_cells(channel), [2, 2, 2, 0])
+    assert list(pack_lists(groups, pair_cost(channel), 4, 9, 2,
+                           cells=pair_cells(channel), cell_budget=5)) == [[[0, 2]], [[1, 3]]]
     with pytest.raises(ValueError, match="priced batch budget"):
         list(pack_lists(groups, pair_cost(channel), 4, 1, 2))
+    with pytest.raises(ValueError, match="candidate-peak cells"):
+        list(pack_lists(groups, pair_cost(channel), 4, 9, 2, cells=pair_cells(channel), cell_budget=3))
 
 
 def test_fragment_sham_preserves_views_fragments_and_ion_relations():

@@ -18,7 +18,7 @@ import polars as pl
 import torch
 
 from casmi import usage
-from casmi.e2s.fragment_channel import FragmentChannel
+from casmi.e2s.fragment_channel import FragmentChannel, PeakAxisChannel
 from casmi.e2s.kpack import ranges
 from casmi.receipt import file_digest
 from scripts.physics.joint_judge import IndependentFragmentJudge
@@ -26,19 +26,24 @@ from scripts.physics.joint_judge import IndependentFragmentJudge
 FRAGMENT_WIDTH = 32
 
 
-def pack_lists(groups, edges, pair_budget, edge_budget, list_budget):
+def pack_lists(groups, edges, pair_budget, edge_budget, list_budget, *, cells=None, cell_budget=None):
     """Greedy bounded batching without splitting a complete candidate list."""
-    pack, n_pairs, n_edges = [], 0, 0
+    pack, n_pairs, n_edges, n_cells = [], 0, 0, 0
     for group in groups:
         m, e = len(group), int(edges[group].sum())
         if m > pair_budget or e > edge_budget:
             raise ValueError(f"One list requires {m} pairs and {e} edges, above the priced batch budget")
-        if pack and (len(pack) == list_budget or n_pairs + m > pair_budget or n_edges + e > edge_budget):
+        c = int(cells[group].sum()) if cells is not None else 0
+        if cell_budget is not None and c > cell_budget:
+            raise ValueError(f"One complete list requires {c} candidate-peak cells, above the priced batch budget")
+        cell_overflow = cell_budget is not None and n_cells + c > cell_budget
+        if pack and (len(pack) == list_budget or n_pairs + m > pair_budget or n_edges + e > edge_budget or cell_overflow):
             yield pack
-            pack, n_pairs, n_edges = [], 0, 0
+            pack, n_pairs, n_edges, n_cells = [], 0, 0, 0
         pack.append(group)
         n_pairs += m
         n_edges += e
+        n_cells += c
     if pack:
         yield pack
 
@@ -49,6 +54,21 @@ def pair_cost(channel):
     cumulative = np.r_[0, np.cumsum(costs[bank.pair_view])]
     out = np.diff(cumulative[bank.pair_off])
     return out if channel.pair_row is None else out[channel.pair_row]
+
+
+def pair_cells(channel):
+    bank = channel.bank
+    peaks = np.r_[np.diff(bank.scan_off)[bank.view_scan], 0]
+    cumulative = np.r_[0, np.cumsum(peaks[bank.pair_view])]
+    out = np.diff(cumulative[bank.pair_off])
+    return out if channel.pair_row is None else out[channel.pair_row]
+
+
+def fragment_mode(config):
+    mode = config.get("fragment_mode", "alignment_compare")
+    if mode not in ("alignment_compare", "axial_compare"):
+        raise ValueError("Unknown paired comparison for the fragment channel")
+    return mode
 
 
 def pair_table(frame, path, device):
@@ -135,12 +155,21 @@ def validate_training(stages):
         raise ValueError("Train first on the registered simulation source, then measured hard-negative stages")
 
 
-def stage_plans(groups, costs, budgets, epochs, rng):
+def stage_plans(groups, costs, budgets, epochs, rng, **axis_budget):
     if epochs < 1:
         raise ValueError("Training stage epochs must be positive")
     for _ in range(epochs):
         order = groups if rng is None else (groups[i] for i in rng.permutation(len(groups)))
-        yield list(pack_lists(order, costs, *budgets))
+        yield list(pack_lists(order, costs, *budgets, **axis_budget))
+
+
+def axis_budget(config, channel):
+    if fragment_mode(config) != "axial_compare":
+        return {}
+    budget = config.get("cell_budget", 65_536)
+    if budget < 1:
+        raise ValueError("The candidate-peak cell budget must be positive")
+    return {"cells": pair_cells(channel), "cell_budget": budget}
 
 
 def price(config):
@@ -149,6 +178,7 @@ def price(config):
     if min(budgets) < 1:
         raise ValueError("All batch budgets must be positive")
     validate_training(config["train"])
+    axial = fragment_mode(config) == "axial_compare"
     stages = [*config["train"], config["eval"]]
     rng = np.random.default_rng(0)
     result = []
@@ -157,10 +187,12 @@ def price(config):
         channel = FragmentChannel.of(Path(stage["bank"]), frame, d=FRAGMENT_WIDTH)
         groups = lists_of(frame)
         costs = pair_cost(channel)
+        axis = axis_budget(config, channel)
         training = k < len(stages) - 1
         epochs = stage["epochs"] if training else 1
         edge_visits = batches = max_edges = max_pairs = max_listwise_slots = 0
-        for plan in stage_plans(groups, costs, budgets, epochs, rng if training else None):
+        cell_visits = max_cells = 0
+        for plan in stage_plans(groups, costs, budgets, epochs, rng if training else None, **axis):
             for part in plan:
                 rows = np.concatenate(part)
                 e = int(costs[rows].sum())
@@ -169,12 +201,19 @@ def price(config):
                 max_edges = max(max_edges, e)
                 max_pairs = max(max_pairs, len(rows))
                 max_listwise_slots = max(max_listwise_slots, len(part) * max(map(len, part)) ** 2)
+                if axial:
+                    n = int(axis["cells"][rows].sum())
+                    cell_visits += n
+                    max_cells = max(max_cells, n)
         result.append({
             "stage": k, "epochs_per_arm": epochs, "batches_per_arm": batches,
             "pairs": len(frame), "lists": len(groups), "max_batch_pairs": max_pairs,
             "max_batch_edge_upper_bound": max_edges, "max_padded_listwise_attention_slots": max_listwise_slots,
             "both_arm_edge_visits_upper_bound": 2 * edge_visits,
             "largest_float32_fragment_gather_upper_bytes": max_edges * channel.d * 4,
+            "max_batch_candidate_peak_cells": max_cells,
+            "both_arm_candidate_peak_visits": 2 * cell_visits,
+            "largest_float32_candidate_peak_matrix_bytes": max_cells * channel.d * 4,
         })
     return {"stages": result, "device_run": False}
 
@@ -193,12 +232,17 @@ def run(config, out):
         raise ValueError("At least one declared training stage is required")
     validate_training(config["train"])
     first = stages[0]
-    channel = FragmentChannel.of(Path(first["bank"]), frame_of(first, training_limit(config, 0, first)),
-                                 d=FRAGMENT_WIDTH)
-    control_channel = FragmentChannel(channel.bank, d=FRAGMENT_WIDTH, shuffle_alignment=True)
+    axial = fragment_mode(config) == "axial_compare"
+    channel_type = PeakAxisChannel if axial else FragmentChannel
+    channel = channel_type.of(Path(first["bank"]), frame_of(first, training_limit(config, 0, first)),
+                              d=FRAGMENT_WIDTH)
+    options = {"across_candidates": True} if axial else {"shuffle_alignment": True}
+    control_channel = channel_type(channel.bank, d=FRAGMENT_WIDTH, **options)
     control_channel.pair_row = channel.pair_row
     control_channel.load_state_dict(channel.state_dict())
-    channels = {"independent_fragment": channel, "independent_fragment_sham": control_channel}
+    names = ("independent_fragment_pooled", "independent_fragment_axial") if axial else (
+        "independent_fragment", "independent_fragment_sham")
+    channels = dict(zip(names, (channel, control_channel), strict=True))
     models = {}
     for arm, evidence in channels.items():
         # Same parameter initialization across arms. Both see the same host batch order.
@@ -226,7 +270,7 @@ def run(config, out):
             raise ValueError("Each training bag needs one bound truth and at least one rival")
         costs = pair_cost(channel)
         plans = list(stage_plans(groups, costs, budgets, stage["epochs"] if training else 1,
-                                 rng if training else None))
+                                 rng if training else None, **axis_budget(config, channel)))
 
         def batch(model, part):
             rows = np.concatenate(part)

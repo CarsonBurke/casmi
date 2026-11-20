@@ -137,11 +137,12 @@ class FragmentBank:
     fragment: np.ndarray
     view_spectrum_row: np.ndarray | None = None
     peak_mz: np.ndarray | None = None
+    pair_qid: np.ndarray | None = None
 
     @classmethod
     def open(cls, root: Path):
         data = {name: np.load(root / f"{name}.npy", mmap_mode="r") for name in cls.__dataclass_fields__
-                if name not in STREAMS and name not in ("view_spectrum_row", "peak_mz")}
+                if name not in STREAMS and name not in ("view_spectrum_row", "peak_mz", "pair_qid")}
         for name, (dtype, stride) in STREAMS.items():
             path = root / f"{name}.bin"
             items, spill = divmod(path.stat().st_size, np.dtype(dtype).itemsize * np.prod(stride, dtype=np.int64))
@@ -184,7 +185,7 @@ class FragmentBank:
         if len(self.view_scan) and (self.view_scan.min() < 0 or self.view_scan.max() >= len(self.scan_off) - 1):
             raise ValueError("Fragment bank has an invalid scan reference")
 
-    def gather(self, pairs, *, shuffle_alignment=False, peak_keys=False):
+    def gather(self, pairs, *, shuffle_alignment=False, peak_keys=False, candidate_cells=False):
         at, n = ranges(self.pair_off, pairs)
         present = self.pair_view[at] >= 0
         pair = np.repeat(np.arange(len(pairs)), n)[present]
@@ -213,6 +214,19 @@ class FragmentBank:
             packet["peak_index"] = np.arange(len(peaks)) - starts[packet["peak_view"]]
             if self.peak_mz is not None:
                 packet["peak_mz"] = self.peak_mz[peaks]
+        if candidate_cells:
+            if self.pair_qid is None:
+                raise ValueError("Candidate-axis evidence needs the bank's bound list identities")
+            scan = self.view_scan[views[back]]
+            if len(np.unique(pair * (len(self.scan_off) - 1) + scan)) != len(pair):
+                raise ValueError("A candidate lists the same physical scan more than once")
+            cell, length = ranges(np.r_[0, np.cumsum(pn)], back)
+            link = np.repeat(np.arange(len(back)), length)
+            _, local_query = np.unique(self.pair_qid[pairs], return_inverse=True)
+            group = local_query[pair[link]] * len(self.query) + peaks[cell]
+            _, group = np.unique(group, return_inverse=True)
+            packet.update(cell_peak=cell, cell_link=link, cell_group=group,
+                          n_cell_groups=int(group.max()) + 1 if len(group) else 0)
         return packet
 
 
@@ -239,6 +253,7 @@ class PeakFragmentFeatures:
     requested: torch.Tensor
     quality: torch.Tensor
     peak_mz: torch.Tensor | None
+    explained: torch.Tensor
 
 
 class FragmentChannel(nn.Module):
@@ -272,6 +287,7 @@ class FragmentChannel(nn.Module):
         if any(file_digest(root / name) != identity for name, identity in receipt.get("peak_basis", {}).items()):
             raise ValueError("Fragment bank physical peak basis changed")
         bank = FragmentBank.open(root)
+        bank.pair_qid = table["qid"].to_numpy()
         if len(bank.pair_off) != table.height + 1:
             raise ValueError("Fragment bank pair offsets do not match its key table")
         row = keys.select("qid", "drawing_id").join(
@@ -298,18 +314,22 @@ class FragmentChannel(nn.Module):
         """Select that roster before the next listwise judge call."""
         self.bank, self.pair_row = self.sources[name]
 
-    def _packet(self, ids, device, *, peak_keys):
+    def _packet(self, ids, device, *, peak_keys, candidate_cells=False):
         if ids.device.type != "cpu":
             raise ValueError("FragmentChannel needs host pair IDs")
         rows = ids.numpy()
         packet = self.bank.gather(rows if self.pair_row is None else self.pair_row[rows],
-                                  shuffle_alignment=self.shuffle_alignment, peak_keys=peak_keys)
+                                  shuffle_alignment=self.shuffle_alignment, peak_keys=peak_keys,
+                                  candidate_cells=candidate_cells)
         n_views = packet.pop("n_views")
+        n_cell_groups = packet.pop("n_cell_groups", None)
         values = {}
         for k, x in packet.items():
             # Native m/z coordinates are a witness, not an input to the learned projection.
             y = torch.from_numpy(x).to(device=device)
             values[k] = y if k == "peak_mz" else (y.float() if np.issubdtype(x.dtype, np.floating) else y.long())
+        if n_cell_groups is not None:
+            values["n_cell_groups"] = n_cell_groups
         return values, n_views
 
     def peak_features(self, ids, hidden) -> PeakFragmentFeatures:
@@ -319,6 +339,7 @@ class FragmentChannel(nn.Module):
         return PeakFragmentFeatures(
             features, p["query"], p["weight"], p["peak_view"], p["peak_index"], p["spectrum_row"],
             p["pair"], p["view_pair"], p["requested"], p["quality"], p.get("peak_mz"),
+            self.explained(p),
         )
 
     def forward(self, ids, hidden):
@@ -358,10 +379,57 @@ class FragmentChannel(nn.Module):
     def encode(self, p, pairs, n_views):
         explained = self.encode_peaks(p)
         view = explained.new_zeros((n_views, self.d)).index_add_(0, p["peak_view"], explained * p["weight"][:, None])
-        by_pair = view.new_zeros((pairs, self.d)).index_add_(0, p["pair"], view[p["view_pair"]])
+        return self.pool_views(view[p["view_pair"]], p, pairs)
+
+    @staticmethod
+    def explained(packet):
+        return torch.zeros_like(packet["weight"], dtype=torch.bool).index_fill_(0, packet["edge_peak"], True)
+
+    def pool_views(self, view, p, pairs):
+        by_pair = view.new_zeros((pairs, self.d)).index_add_(0, p["pair"], view)
         present = view.new_zeros(pairs).index_add_(0, p["pair"], view.new_ones(len(p["pair"])))
         quality = view.new_zeros(pairs).index_add_(0, p["pair"], p["quality"])
         count = present.clamp(min=1)
         return torch.cat([by_pair / count[:, None],
                           (present / p["requested"].clamp(min=1))[:, None],
                           (quality / count)[:, None]], dim=1)
+
+
+class PeakAxisChannel(FragmentChannel):
+    """Use per-peak peer context before pooling a list's physical evidence."""
+
+    def __init__(self, bank, d=64, heads=4, *, shuffle_alignment=False, across_candidates=False):
+        super().__init__(bank, d, heads, shuffle_alignment=shuffle_alignment)
+        self.across_candidates = across_candidates
+        self.axis_key = nn.Linear(d, heads)
+        self.axis_value = nn.Linear(d, d, bias=False)
+        self.axis_output = nn.Linear(d, d, bias=False)
+
+    def peer_cells(self, hidden, explained, group, groups):
+        # A zero-support physical cell participates in the comparison but adds
+        # no evidence. Missing acquisitions never form cells.
+        weight = self.axis_key(hidden).float().sigmoid() * explained[:, None]
+        value = self.axis_value(hidden).float().reshape(-1, self.heads, self.d // self.heads)
+        local = value * weight[:, :, None]
+        if not self.across_candidates:
+            return local.flatten(1)
+        total = local.new_zeros((groups, *local.shape[1:])).index_add_(0, group, local)
+        mass = weight.new_zeros((groups, self.heads)).index_add_(0, group, weight)
+        peer = (total[group] - local) / (1 + (mass[group] - weight).clamp_min(0))[:, :, None]
+        available = weight.new_zeros(groups).index_add_(0, group, torch.ones_like(weight[:, 0]))
+        support = weight.new_zeros(groups).index_add_(0, group, explained.to(weight.dtype))
+        rarity = torch.log1p(available) - torch.log1p(support)
+        return (local - peer).flatten(1) * (1 + rarity[group, None])
+
+    def forward(self, ids, hidden):
+        p, n_views = self._packet(ids, hidden.device, peak_keys=False, candidate_cells=True)
+        if not n_views:
+            return hidden.new_zeros((len(ids), self.width))
+        peak = p["cell_peak"]
+        features = self.encode_peaks(p)[peak]
+        contrast = self.peer_cells(features, self.explained(p)[peak], p["cell_group"], p["n_cell_groups"])
+        mixed = features + self.axis_output(contrast)
+        view = mixed.new_zeros((len(p["pair"]), self.d)).index_add_(
+            0, p["cell_link"], mixed * p["weight"][peak, None],
+        )
+        return self.pool_views(view, p, len(ids))

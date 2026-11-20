@@ -752,3 +752,8 @@ and input receipts (~0.4 MB). The score stage exports one unrounded
 native likelihood per requested `(graph_sid, spectrum_row)`, with null
 for unread views and a checkpoint/request/score receipt. Denovo's
 `value_teacher_labels.py` aggregates only complete own/donor contrasts.
+
+`data/tmp/physics_20261119/axial_price.json` (~1 KB) records candidate-peak
+cell counts and largest complete lists for the guarded measured and
+synthetic banks. It reads only their existing offsets and pair keys.
+The pooled/axial experiment uses it to set whole-list batch budgets.
