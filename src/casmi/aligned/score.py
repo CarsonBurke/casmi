@@ -80,7 +80,7 @@ from casmi.aligned.writer import ABSENT, EVIDENCE, Writer, WriterConfig, config_
 from casmi.batchbuf import layout, views
 from casmi.cuda_graph import GraphedStep, StaticBatch, compiled, use_expandable_segments
 from casmi.denovo.tokens import Vocab
-from casmi.device import amp_dtype
+from casmi.device import amp_dtype, inference_autocast_dtype, require_fp32_matmul
 
 CANDS = {"w1": PACK.parent / "cands_w1", "s1": PACK.parent / "cands_s1", "w1_all": PACK.parent / "cands_w1_all",
          "bucket": PACK.parent / "cands_bucket", "holdout": PACK.parent / "cands_holdout"}
@@ -155,14 +155,17 @@ class Scorer(nn.Module):
 
 
 class ScoreStep(GraphedStep):
-    def __init__(self, forward, shape: ScoreShape, device: torch.device, pool=lambda: None):
+    def __init__(self, forward, shape: ScoreShape, device: torch.device, pool=lambda: None, *, fp32: bool = False):
         super().__init__(StaticBatch(shape, device), warmup=1, pool=pool)
-        self.forward, self.dtype = forward, amp_dtype(device)
+        self.forward, self.dtype = forward, inference_autocast_dtype(device, fp32=fp32)
         self.out = torch.zeros(shape.bucket.rows, 3, device=device)
 
     def _body(self) -> None:
         v = self.batch.views
-        with torch.no_grad(), torch.autocast("cuda", dtype=self.dtype, cache_enabled=False):
+        if self.dtype is None:
+            require_fp32_matmul(self.out.device)
+        with torch.no_grad(), torch.autocast("cuda", dtype=self.dtype, enabled=self.dtype is not None,
+                                            cache_enabled=False):
             self.out.copy_(self.forward(v["tokens"], v["owner"], v["formula"], {k: v[k] for k in EVIDENCE}))
 
 
@@ -521,9 +524,10 @@ class ListReader:
     reused across reads (a trainer reads under its averaged weights: the graphs hold the parameters by reference).
     Without `prior` the formula-only pass is left out (`writer_prior` and `writer_pmi` are then unscored)."""
 
-    def __init__(self, model: Writer, device: torch.device, pool=lambda: None, prior: bool = True):
+    def __init__(self, model: Writer, device: torch.device, pool=lambda: None, prior: bool = True, *,
+                 fp32: bool = False):
         forward = compiled(Scorer(model, prior), variants=len(BUCKETS))
-        self.steps = [ScoreStep(forward, ScoreShape(b, model.config), device, pool) for b in BUCKETS]
+        self.steps = [ScoreStep(forward, ScoreShape(b, model.config), device, pool, fp32=fp32) for b in BUCKETS]
         self.gpu_s, self.batches = 0.0, 0
 
     def read(self, plan: Plan, log=None) -> dict[str, np.ndarray]:
@@ -565,14 +569,18 @@ class TokenScorer(nn.Module):
 
 
 class TokenStep(GraphedStep):
-    def __init__(self, forward, shape: ScoreShape, device: torch.device, pool=lambda: None, *, output_dtype=torch.float32):
+    def __init__(self, forward, shape: ScoreShape, device: torch.device, pool=lambda: None, *,
+                 output_dtype=torch.float32, fp32: bool = False):
         super().__init__(StaticBatch(shape, device), warmup=1, pool=pool)
-        self.forward, self.dtype = forward, amp_dtype(device)
+        self.forward, self.dtype = forward, inference_autocast_dtype(device, fp32=fp32)
         self.out = torch.zeros(shape.bucket.rows, shape.bucket.length - 1, 2, device=device, dtype=output_dtype)
 
     def _body(self) -> None:
         v = self.batch.views
-        with torch.no_grad(), torch.autocast("cuda", dtype=self.dtype, cache_enabled=False):
+        if self.dtype is None:
+            require_fp32_matmul(self.out.device)
+        with torch.no_grad(), torch.autocast("cuda", dtype=self.dtype, enabled=self.dtype is not None,
+                                            cache_enabled=False):
             self.out.copy_(self.forward(v["tokens"], v["owner"], v["formula"], {k: v[k] for k in EVIDENCE}))
 
 
@@ -601,14 +609,16 @@ def _scatter_tokens(out, off, lengths, records, got):
 
 class TokenReader:
     """Per-token negative log likelihoods of lists' spellings (`TokenScorer`), one compiled module and a CUDA graph per
-    length bucket. `read` returns them flat, (targets, 2) fp16 (with the spectra, with the formula alone), and the
+    length bucket. `read` returns them flat, (targets, 2) fp16 (fp32 with `fp32=True`), with spectra and formula, and the
     offsets of each spelling record's targets (`off[r]:off[r + 1]`, a spelling of L tokens has L - 1); a record the
     plan leaves unread (its query has no spectra, or its spelling no bucket) keeps NaN."""
 
-    def __init__(self, model: Writer, device: torch.device, pool=lambda: None, *, overlap: bool = True):
+    def __init__(self, model: Writer, device: torch.device, pool=lambda: None, *, overlap: bool = True,
+                 fp32: bool = False):
         forward = compiled(TokenScorer(model), variants=len(BUCKETS))
-        dtype = torch.float16 if overlap else torch.float32
-        self.steps = [TokenStep(forward, ScoreShape(b, model.config), device, pool, output_dtype=dtype)
+        self.output_dtype = torch.float32 if fp32 else torch.float16
+        dtype = self.output_dtype if overlap else torch.float32
+        self.steps = [TokenStep(forward, ScoreShape(b, model.config), device, pool, output_dtype=dtype, fp32=fp32)
                       for b in BUCKETS]
         self.overlap = overlap
         self.gpu_s, self.batches = 0.0, 0
@@ -616,14 +626,15 @@ class TokenReader:
     def read(self, plan: Plan, store: Candidates, log=None, *, profile=None) -> tuple[np.ndarray, np.ndarray]:
         lengths = np.diff(store.off)[plan.spelling] - 1
         off = np.concatenate([[0], np.cumsum(lengths)]).astype(np.int64)
-        out = np.full((off[-1], 2), np.nan, np.float16)
+        numpy_dtype = np.float32 if self.output_dtype == torch.float32 else np.float16
+        out = np.full((off[-1], 2), np.nan, numpy_dtype)
         buckets = [dict(batches=0, target_slots=0, input_wait_s=0., warm_s=0., capture_s=0., steady_s=0.,
                         output_wait_s=0., scatter_s=0.) for _ in BUCKETS] if profile is not None else None
         stamps = []
         pending = None
         if self.overlap:
             size = max(step.out.numel() for step in self.steps)
-            buffers = [(torch.empty(size, dtype=torch.float16, pin_memory=True), torch.cuda.Event())
+            buffers = [(torch.empty(size, dtype=self.output_dtype, pin_memory=True), torch.cuda.Event())
                        for _ in range(2)]
 
         def retire(bucket, records, values, event=None):
@@ -675,7 +686,7 @@ class TokenReader:
                         retire(*pending)
                     pending = b, records, view, event
                 else:
-                    host = result.half().cpu()
+                    host = result.to(self.output_dtype).cpu()
                     if buckets is not None:
                         buckets[b]["output_wait_s"] += time.perf_counter() - ready
                     retire(b, records, host)

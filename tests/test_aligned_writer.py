@@ -2,11 +2,13 @@
 
 import itertools
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import polars as pl
 import pytest
 import torch
+from torch.nn.attention import SDPBackend, sdpa_kernel
 
 from casmi import usage
 from casmi.aligned.annotate import ALTS, ERR_UNIT, annotate_top
@@ -60,8 +62,10 @@ from casmi.aligned.writer import (
     teacher_sums,
 )
 from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELEMENTS
+from casmi.denovo.fast_decode import DecodeWorkspace
 from casmi.denovo.model import DecodeCache
 from casmi.denovo.tokens import HEAVY, Vocab
+from casmi.device import inference_autocast_dtype
 from casmi.inverse.annotate import M_H, RDBE_WEIGHT, TOL_ABS, TOL_PPM, formula_counts, ion_deltas
 
 PROTON = ion_deltas(1, float("nan"))
@@ -480,26 +484,61 @@ def test_writer_is_causal_ignores_padding_and_steps_as_it_teaches(pack):
         assert not torch.allclose(model(tokens, v["formula"], other)[:bucket.queries], logits[:bucket.queries], atol=1e-4)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="the cached decoder path needs CUDA: queue with mlq")
-def test_cached_steps_reproduce_the_teacher_forced_logits(pack):
+@pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason="CUDA must run through mlq"))])
+def test_cached_steps_reproduce_the_teacher_forced_paths(pack, device):
     c = small_config()
-    model = randomised(Writer(c, VOCAB)).cuda()
+    model = randomised(Writer(c, VOCAB))
     v, bucket = batch_tensors(pack, c)
-    v = {k: x.cuda() for k, x in v.items()}
     evidence = {k: v[k] for k in EVIDENCE}
-    tokens, formula = v["tokens"][:bucket.queries, :-1], v["formula"][:bucket.queries]
-    with torch.no_grad():
-        logits = model(tokens, formula, evidence)
+    tokens, formula = v["tokens"][:bucket.queries].long(), v["formula"][:bucket.queries]
+    inputs, targets = tokens[:, :-1], tokens[:, 1:]
+    active = targets != VOCAB.pad
+
+    def read(model, inputs, targets, formula, evidence):
+        device = inputs.device
+        assert inference_autocast_dtype(device, fp32=True) is None
+        logits = model(inputs, formula, evidence)
         memory, mask = model.encode(formula, **evidence)
         cross = [block.project_cached_memory(memory) for block in model.decoder]
         shape = (bucket.queries, c.heads, bucket.length, c.d // c.heads)
         cache = DecodeCache([memory.new_zeros(shape) for _ in cross], [memory.new_zeros(shape) for _ in cross], cross,
-                            mask, torch.zeros((), dtype=torch.long, device="cuda"))
+                            mask, torch.zeros((), dtype=torch.long, device=device))
         remaining = model.heavy(formula)
-        for t in range(6):
-            token = tokens[:, t].long()
+        world = SimpleNamespace(remaining=remaining, atoms=model.token_atoms, vocab=VOCAB,
+                                done=torch.zeros(len(inputs), dtype=torch.bool, device=device),
+                                score=torch.zeros(len(inputs), device=device), method="sample", temperature=1.0)
+        step_scores, teacher_scores = [], []
+        for t in range(inputs.shape[1]):
+            token = inputs[:, t]
             remaining = remaining - model.token_atoms[token]
-            torch.testing.assert_close(model.step(token, remaining, cache), logits[:, t], atol=1e-4, rtol=1e-3)
+            world.remaining = remaining
+            target = torch.where(world.done, VOCAB.eos, targets[:, t])
+            step = model.step(token, remaining, cache)
+            torch.testing.assert_close(step, logits[:, t], atol=1e-4, rtol=1e-3)
+            for buffer, score in ((step_scores, step), (teacher_scores, logits[:, t])):
+                logp, _ = DecodeWorkspace._probabilities(world, score)
+                chosen = logp.gather(1, target[:, None]).squeeze(1)
+                buffer.append(torch.where(world.done, 0., chosen))
+            world.done |= target == VOCAB.eos
+        return tuple(torch.stack(parts, 1).sum(1).cpu() for parts in (step_scores, teacher_scores))
+
+    assert active.any()
+    precision = torch.get_float32_matmul_precision()
+    try:
+        torch.set_float32_matmul_precision("highest")
+        with torch.inference_mode():
+            with sdpa_kernel(SDPBackend.MATH):
+                cpu = read(model, inputs, targets, formula, evidence)
+            assert torch.isfinite(torch.stack(cpu)).all()
+            torch.testing.assert_close(cpu[0], cpu[1], atol=.006, rtol=0)
+            if device == "cuda":
+                cuda = read(model.cuda(), inputs.cuda(), targets.cuda(), formula.cuda(),
+                            {k: x.cuda() for k, x in evidence.items()})
+                torch.testing.assert_close(cuda[0], cuda[1], atol=.006, rtol=0)
+                torch.testing.assert_close(torch.stack(cpu), torch.stack(cuda), atol=.006, rtol=0)
+    finally:
+        torch.set_float32_matmul_precision(precision)
 
 
 def test_heavy_columns_follow_the_decoding_order():
