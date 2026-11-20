@@ -237,16 +237,22 @@ def guide(args, out: Path) -> dict:
     pool = pl.read_parquet(args.work / "prepare/pool.parquet")
     q, spectra = queries(args)
     hits = load_hits(args.hits, args.reference, args.test)
+    start = time.monotonic()
     cpu = cpu_evidence(pool, q, spectra, args.reference, hits, workers=args.workers)
+    base_features_s = time.monotonic() - start
     evidence = pl.read_parquet(args.work / "inverse-base/inverse.parquet").join(
         cpu, on=KEYS, validate="1:1", maintain_order="left"
     )
     ranked = submit.aligned(pool, evidence)
+    start = time.monotonic()
     ranked = ranked.with_columns(score=pl.Series(fold_mean(args.w1 / "data/models/ranker", ranked, args.workers)))
+    ranker_s = time.monotonic() - start
     references = submit.reference_smiles(ranked.lazy(), ranked.lazy(), 5, "score")
     masses = pl.read_parquet(args.work / "prepare/masses.parquet")
+    start = time.monotonic()
     added = submit.guided(masses, references, 20, 10.0, args.workers)
     grown = submit.merge_guided(pool, added, None, args.workers).sort(*KEYS)
+    generation_s = time.monotonic() - start
     new = grown.join(pool.select(KEYS), on=KEYS, how="anti").sort(*KEYS)
     grown.write_parquet(out / "pool.parquet")
     new.write_parquet(out / "new.parquet")
@@ -254,7 +260,8 @@ def guide(args, out: Path) -> dict:
     if new.height:
         cpu_evidence(new, q, spectra, args.reference, hits, workers=args.workers).write_parquet(out / "new-cpu.parquet")
     scan_counts = {qid: len(group) for qid, group in q.select("qid", "spectra").iter_rows()}
-    return {"rows": len(grown), "guided_new": len(new),
+    return {"rows": len(grown), "guided_new": len(new), "base_features_s": base_features_s, "ranker_s": ranker_s,
+            "generation_s": generation_s,
             "new_candidate_scan_pairs": sum(scan_counts[qid] * n for qid, n in new.group_by("qid").len().iter_rows())}
 
 
@@ -270,14 +277,18 @@ def shortlist(args, out: Path) -> dict:
         sources.append(new.join(pl.read_parquet(args.work / "guide/new-cpu.parquet"), on=KEYS, validate="1:1"))
     table = submit.aligned(grown, submit.extend(grown.select(KEYS), sources))
     models = args.w1 / "data/models"
+    start = time.monotonic()
     table = table.with_columns(score=pl.Series(fold_mean(models / "ranker_g", table, args.workers)))
+    ranker_s = time.monotonic() - start
     positions = table.select(submit.shortlist(500, "score"))["score"]
     pool = table.select(*KEYS, "smiles", "formula", "score").with_columns(shortlist=positions)
     pool.write_parquet(out / "stage1.parquet")
     chosen = table.filter(positions)
     chosen.write_parquet(out / "shortlist.parquet")
+    start = time.monotonic()
     candidate_store(chosen["smiles"].unique().sort().to_list(), args.workers)
-    return {"stage1_rows": len(pool), "shortlist_rows": len(chosen)}
+    return {"stage1_rows": len(pool), "shortlist_rows": len(chosen), "ranker_s": ranker_s,
+            "warm_forward_s": time.monotonic() - start}
 
 
 def stage2(args, out: Path) -> dict:
@@ -294,21 +305,30 @@ def stage2(args, out: Path) -> dict:
         raise ValueError("stage-two shortlist has different physical rows")
     q, spectra = queries(args)
     peaks = out / "features"
+    start = time.monotonic()
     forward = forward_scores(
         models / "forward.pt", chosen.select(*KEYS, "smiles"), dict(q.select("qid", "spectra").iter_rows()),
         spectra, args.workers, lib_as={}, peaks=peaks,
     )
+    forward_s = time.monotonic() - start
     forward.write_parquet(out / "forward.parquet")
+    start = time.monotonic()
     readout = readout_scores(models / "readout.pt", peaks, forward)
+    readout_s = time.monotonic() - start
     readout.write_parquet(out / "forward-readout.parquet")
     f = forward.join(readout, on=KEYS, how="left")
     table = chosen.join(f, on=KEYS, how="left", maintain_order="left", validate="1:1")
+    start = time.monotonic()
     raw = fold_mean(models / "ranker_s2", table, args.workers)
+    ranker_s = time.monotonic() - start
     chosen.select(KEYS).with_columns(stage2=pl.Series(raw)).write_parquet(out / "raw-stage2.parquet")
     lifted = above_shortlist(stage1["score"].to_numpy(), stage1["shortlist"].to_numpy(), raw)
     ranked = stage1.drop("shortlist").with_columns(score=pl.Series(lifted))
     ranked.write_parquet(out / "stage2.parquet")
-    return {"stage1_rows": len(stage1), "stage2_rows": len(forward)}
+    scan_count = dict(q.select("qid", pl.col("spectra").list.len()).iter_rows())
+    return {"stage1_rows": len(stage1), "stage2_rows": len(forward), "forward_s": forward_s,
+            "forward_readout_s": readout_s, "ranker_s": ranker_s,
+            "forward_candidate_scan_pairs": sum(scan_count[qid] * n for qid, n in chosen.group_by("qid").len().iter_rows())}
 
 
 def writer(args, out: Path) -> dict:
@@ -372,7 +392,8 @@ def writer(args, out: Path) -> dict:
     ).head(100).write_parquet(out / "issuer-input.parquet")
     rng = last.rng.get_state().numpy() if last is not None else inherit
     np.save(out / "writer-rng.npy", rng if rng is not None else np.zeros(0, np.uint8))
-    return {"queries": len(q), "shortlist_q": report["writer"]["read_rows"], "writes": report.get("written")}
+    return {"queries": len(q), "shortlist_q": report["writer"]["read_rows"], "shortlist_reader": report["writer"],
+            "writes": report.get("written")}
 
 
 def issue(args, out: Path) -> dict:

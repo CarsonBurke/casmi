@@ -20355,6 +20355,19 @@ A producer-free inverse pass is projected at 70–135 leased
 seconds, with a 159-s maximum on this exact tranche. The
 budget includes both earlier failed leases.
 
+The staged inverse read finished at **131.514 leased GPU-s**
+for the same 6,982,401 pairs. The 200 synchronized blocks took
+108.95 s, with 5.05 s waiting for host receipt and a .443-s
+median block. The median archived native inverse block had the
+same 8,075 physical rows, 106k–119k pairs and a .605–.667-s
+runtime across its four slices. Enveda's median has about 35k
+pairs, so the shared molecule tower makes raw per-pair rate an
+incomplete comparison. It is within the staged lease prediction.
+The GPU phase used 68.13 CPU-s and 2.10 GiB scoped anon. Total
+charged inverse leases including both early failures are 512.94 s.
+The controller removed the staged payload after saving the scores
+and receipt. [Signed inverse stage](data/tmp/bench_20261120/incumbent/enveda-series/00000-00128/inverse-base/complete.json)
+
 **Bound panels and corrected results.** Both frozen 2,000-owner
 rosters carry exact physical catalogue slices. Static prior
 reads used 11.88 CPU-s on Enveda and 4.01 CPU-s on NP. Enveda
