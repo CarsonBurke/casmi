@@ -12487,3 +12487,61 @@ query filters into the scans and using streaming reduced that peak.
 [Paired query rows](data/tmp/denovo_20261119/probability_wall.parquet) ·
 [Cells and resources](data/tmp/denovo_20261119/probability_wall.json) ·
 [First receipt](data/tmp/denovo_20261119/probability_wall_first.json).
+
+### T-D · Frozen F-selected prefix steering on A's clean-z misses (2026-11-19)
+
+The frozen known-formula panel contains 100 NP-like and 100 other clean-z misses from A's
+archived 512 draws. Each arm adds 512 draws. The arms are a fresh A restart, equal
+allocations to stems selected by the archived A order, and the same allocations selected
+by native F scores. Both stem rules use the same finite-F, spellable roster and a common
+blind length per query. The new decoder uses the RNG-fixed aligned d20266e and retains
+raw tokens and path log probabilities. Prefix state is evaluated once per stem and copied
+to its 64 sampling lanes. Unavailable stems fall back to the identical restart.
+
+Preflight: 199/200 have both stem menus and all 199 differ. D1's nine known truth paths
+start with a selected stem on 24 A and 27 F queries. This is limited spelling support
+against a fixed blind intervention.
+
+| Source | Fresh A raw / retained | A prefix raw / retained | F prefix raw / retained |
+|---|---:|---:|---:|
+| NP-like, 100 | 1 / 1 | 1 / 0 | 0 / 0 |
+| Other, 100 | 3 / 0 | 1 / 0 | 4 / 3 |
+| All, 200 | 4 / 1 | 2 / 0 | 4 / 3 |
+
+Retention caps each arm at its highest 32 incremental competition keys by A's summed
+probability over distinct, actually sampled spellings. The F and restart raw hits
+are disjoint. The F prefix yields two more retained hits than restart and three more
+than the A-prefix control, below the prespecified +5 versus both. It uses .697 times
+the restart's evaluated lane-steps. The NP-like cell supplies zero F-prefix hits.
+The fixed lexical-prefix steering policy fails the advancement gate. This leaves
+query-dependent continuation values and non-lexical masks open.
+
+Job 21770 used 224 s of queue reservation, 168.58 scoped CPU-s, 2.135 GiB process RSS,
+1.889 GiB scoped anonymous peak and 1.714 GiB allocated device peak. CPU and anonymous
+memory exceeded prediction; host scheduling, compiled setup and gather have not been
+separately measured. A-prefix arm wall includes the first width-eight kernel compile.
+The A, F and restart arms executed 5.25M, 5.31M and 7.62M model lane-steps respectively.
+Their balanced panel is a deliberate NP oversample relative to all 564 misses.
+
+Keying parsed 199,302 raw lexical forms once across all arms, more than predicted
+but inside the CPU estimate. It used 134.09 scoped CPU-s and .840 GiB anonymous peak;
+four normalization workers used 96.25 CPU-s. Graph SIDs for the four retained-hit
+queries took 5.41 CPU-s via the current indexed cache. Exact F preparation matched
+all four archived bags and needed 316 unique physical query/drawing pairs, or 1,587
+graph/acquisition views, after cached reuse. This all-miss cohort measures standalone
+reach and F credit while holding the original competitors fixed.
+[Protocol](data/tmp/td_20261119/PREDICTIONS.md) ·
+[Raw decode receipt](data/tmp/td_20261119/decode.json) ·
+[Natural reach](data/tmp/td_20261119/reach.json) ·
+[Retained candidates](data/tmp/td_20261119/proposals.parquet) ·
+[F preparation](data/tmp/td_20261119/f0_prepare.json).
+
+The raw-token audit found 24 correct draws covering 10 distinct target/trajectory pairs.
+Six distinct paths overlap a traversal from D1. Those paths account for 20 draws, contrary
+to the forecast that most found paths would be outside the nine cached traversals. The
+largest absolute score difference between teacher-forced and incremental masking on
+these six paths was .4445 nat. This is parity evidence on reached trajectories only.
+The audit reused lexical and identity caches; it used 11.85 CPU-s, .664 GiB RSS and
+.483 GiB anonymous peak. The whole lexical-table load and scalar cache lookup contributed
+to memory above forecast. [Actual successful draws](data/tmp/td_20261119/hit_paths.parquet) ·
+[Audit receipt](data/tmp/td_20261119/hit_paths.json).
