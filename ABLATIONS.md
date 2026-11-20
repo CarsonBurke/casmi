@@ -12545,3 +12545,23 @@ The audit reused lexical and identity caches; it used 11.85 CPU-s, .664 GiB RSS 
 .483 GiB anonymous peak. The whole lexical-table load and scalar cache lookup contributed
 to memory above forecast. [Actual successful draws](data/tmp/td_20261119/hit_paths.parquet) ·
 [Audit receipt](data/tmp/td_20261119/hit_paths.json).
+
+The final independent-of-A F contest includes the full same-formula catalogue and
+original A writes. F-selected additions placed at ranks 2, 8 and 17, all on non-NP
+queries. The restart's sole retained answer took rank 1 on an NP-like query.
+Uniform MRR@25 over all 200 misses was .003419 F-prefix, .005000 restart and .000000
+A-prefix. F-prefix minus restart was −.001581. Every retained truth earned credit;
+this exceeded the prediction that one would fall outside 25. F was also the parent
+selector, and the archive-miss panel supplies no mixed-list displacement estimate.
+
+Job 21795 scored all 1,587 graph/acquisition pairs in 71.40 s of reader wall, with
+zero unread. The 90 s lease ended before its separate CPU publisher finished. The
+two cold graph buckets took 41.5 s and 5.0 s to reach first batch; the six batches
+themselves were small. The CPU publisher verified the complete saved shard and
+recovered 316 finite bag scores in 2.61 CPU-s, without another GPU lease. The final
+CPU evaluator fixed a historical roster helper that had scanned the entire write
+archive for a subset request, and took 2.51 CPU-s, .409 GiB process RSS and .096 GiB
+anonymous peak. [Exact RR rows](data/tmp/td_20261119/rr.parquet) ·
+[Endpoint summary](data/tmp/td_20261119/evaluation.json) ·
+[Complete F read](data/tmp/td_20261119/f0/read_0.json) ·
+[CPU score publication receipt](data/tmp/td_20261119/f0/publication_usage.json).

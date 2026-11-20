@@ -432,3 +432,11 @@ matched D1 spelling row, if present, with both log probabilities. `hit_paths.jso
 (667 B) records the numerical comparison and scoped CPU use. Builder
 `scripts/denovo/td_path_audit.py` reads the existing lexical/metric caches and raw tape.
 Consumers are the T-D ABLATIONS entry and follow-up likelihood parity checks.
+
+The T-D F verification leaves `drawings.parquet` (actual drawn-store SIDs), the physical
+score roster, and `f0/` with 1,587 log likelihoods bound to the reused L2 packed spectra.
+The archived reader at basin's snapshot wrote those scalars. `f0/publication_usage.json`
+records CPU recovery of its 316 score rows, and `evaluation.json` plus `rr.parquet` issue
+the complete 600 query/arm RR observations. T-D read those F scores and discarded
+zero-hit query scoring by construction. See the T-D entry in ABLATIONS for coverage
+and queue costs.

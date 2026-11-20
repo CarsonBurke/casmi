@@ -261,3 +261,12 @@ selection and final scoring also couples those two steps. An exact-key reach cha
 independent of that final score. An improvement over the restart and A-selected prefix
 is evidence for steering. A failure narrows the literal-prefix mechanism while leaving
 partial-graph completion and fragment-conditioned generation open. [Frozen protocol and costs](../../data/tmp/td_20261119/PREDICTIONS.md)
+
+The completed test reached four new identities with F prefixes, four with unrestricted
+restart and two with A prefixes. The common cap retained three, one and zero respectively.
+F-prefix gains were confined to non-NP queries. F-prefix RR .00342 trailed restart .00500,
+while costing .697 times its decoder lane-steps after the archived F scores were supplied.
+The ≥5 retained-extra gate failed. The next candidate for the physics interface is an
+evidence-conditioned decoder or completion mask that can change the encoding of a retained
+graph. F's score of the whole parent provides too weak a basis for choosing a fixed lexical
+stem in this experiment. [Paired outcomes](../../data/tmp/td_20261119/evaluation.json)
