@@ -216,6 +216,50 @@ def plan_f(data, out, workers):
             "source_bindings": {str(f): file_hash(data / f) for f in (F / "binding.json", ORDER)}}
 
 
+def plan_refresh(data, out, workers):
+    """Refresh just the reused archive views after a failed cross-runtime control."""
+    from casmi.molstore import mol_cache
+
+    first_dir = out / "fread"
+    first_plan = json.loads((out / "plan_f.json").read_text())
+    if file_hash(first_dir / "assignment.npz") != first_plan["files"]["assignment.npz"]:
+        raise ValueError("The original archived view schedule changed")
+    base = out / "refresh"
+    fdir = base / "fread"
+    fdir.mkdir(parents=True, exist_ok=True)
+    links = {base / "policy.json": out / "policy.json", fdir / "spectra": first_dir / "spectra"}
+    for path, source in links.items():
+        if not path.exists():
+            path.symlink_to(source.resolve(), target_is_directory=path == fdir / "spectra")
+    with np.load(first_dir / "assignment.npz") as a:
+        keys = a["keys"]
+        pos = np.flatnonzero(np.isfinite(a["old"]))
+        sid = keys[pos] >> 32
+        spectra = keys[pos] & 0xFFFFFFFF
+    np.savez(fdir / "instances.npz", row=sid, spec=spectra)
+    np.save(fdir / "positions.npy", pos)
+    needed = pl.DataFrame({"sid": np.unique(sid).astype(np.uint32)})
+    high = pl.read_parquet(first_dir / "anchors.parquet", columns=["qid"]).unique()
+    anchors = issued_anchors(data, high).select("sid", "smiles").drop_nulls().cast({"sid": pl.UInt32})
+    edits = pl.read_parquet(out / "edits.parquet", columns=["drawing", "smiles"]).unique()
+    graph = pl.read_parquet(first_dir / "rows.parquet", columns=["drawing", "graph", "role"]).filter(
+        pl.col("role") == "edit",
+    ).select("drawing", sid="graph").unique().join(edits, on="drawing", validate="1:1").select("sid", "smiles")
+    wanted = pl.concat([anchors, graph]).unique().join(needed, on="sid", how="semi").sort("sid")
+    if len(wanted) != len(needed) or wanted["sid"].n_unique() != len(wanted):
+        raise ValueError("Unresolved exact drawing among reused archive views")
+    cache = mol_cache()
+    positions = cache.rows(wanted["smiles"], workers=workers, chunk=256)
+    np.savez(fdir / "fragment_rows.npz", sid=wanted["sid"].to_numpy(), mrow=positions)
+    fields = ("checkpoint", "policy_sha256", "fragment_store", "fragment_generation")
+    record = {k: first_plan[k] for k in fields}
+    record.update(views_to_read=len(pos), assigned_fragments=len(wanted),
+                  files={n: file_hash(fdir / n) for n in ("instances.npz", "positions.npy", "fragment_rows.npz")},
+                  parent_sha256=file_hash(out / "plan_f.json"))
+    (base / "plan_f.json").write_text(json.dumps(record, indent=2) + "\n")
+    return record
+
+
 def read_f(out, run, workers):
     from casmi.molstore import mol_cache
     from casmi.one import fread
@@ -232,7 +276,7 @@ def read_f(out, run, workers):
             "read_0_sha256": file_hash(fdir / "read_0.json"), "ll_0_sha256": file_hash(fdir / "ll_0.npz")}
 
 
-def gather_f(out):
+def gather_f(out, use_refresh=False):
     from casmi.one.fread import row_scores
 
     plan = json.loads((out / "plan_f.json").read_text())
@@ -245,6 +289,7 @@ def gather_f(out):
     if (raw["step"] != 4737 or raw["instances"] != plan["views_to_read"]
             or any(file_hash(fdir / n) != d for n, d in plan["files"].items())):
         raise ValueError("The F0 reader does not bind the signed physical instances")
+    refresh = out / "refresh"
     with np.load(fdir / "assignment.npz") as a, np.load(fdir / "ll_0.npz") as r:
         if not r["mine"].all():
             raise ValueError("Some requested graph/acquisition pairs were not attempted")
@@ -255,6 +300,25 @@ def gather_f(out):
         if len(diff) != plan["parity_controls"]:
             raise ValueError("The controls differ from the signed physical view request")
         ll[p[~ctrl]] = r["ll"][~ctrl]
+        if use_refresh:
+            refresh_plan = json.loads((refresh / "plan_f.json").read_text())
+            refresh_receipt = json.loads((refresh / "read_f.json").read_text())
+            refresh_dir = refresh / "fread"
+            for n, h in refresh_plan["files"].items():
+                if file_hash(refresh_dir / n) != h:
+                    raise ValueError("Changed signed refresh inputs")
+            if (refresh_plan["parent_sha256"] != file_hash(out / "plan_f.json")
+                    or refresh_receipt["plan_sha256"] != file_hash(refresh / "plan_f.json")
+                    or refresh_receipt["reader_sha256"] != bound["reader_sha256"]
+                    or refresh_receipt["ll_0_sha256"] != file_hash(refresh_dir / "ll_0.npz")):
+                raise ValueError("The fresh partitions do not share one bound runtime")
+            pos = np.load(refresh_dir / "positions.npy")
+            with np.load(refresh_dir / "ll_0.npz") as reuse:
+                if not reuse["mine"].all() or not np.array_equal(pos, np.flatnonzero(np.isfinite(a["old"]))):
+                    raise ValueError("Refresh does not cover precisely the previously cached comparison slots")
+                right = np.searchsorted(pos, p[ctrl])
+                diff = np.abs(r["ll"][ctrl] - reuse["ll"][right])
+                ll[pos] = reuse["ll"]
     pairs = pl.read_parquet(fdir / "rows.parquet")
     scores = pairs.select(*KEY, "drawing", "role").with_columns(f0=row_scores(pairs, keys >> 32, keys & 0xFFFFFFFF, ll))
     edits = scores.filter(pl.col("role") == "edit").drop("role")
@@ -264,6 +328,7 @@ def gather_f(out):
     return {"finite": edits["f0"].count(), "pairs": len(edits), "controls": len(diff),
             "incumbent_finite": incumbents["f0"].count(), "incumbent_pairs": len(incumbents),
             "incumbent_f0_sha256": file_hash(out / "incumbent_f0.parquet"),
+            "fresh_only": use_refresh,
             "control_abs_max": float(np.max(diff)) if len(diff) and np.isfinite(diff).all() else None,
             "control_abs_median": float(np.median(diff)) if len(diff) and np.isfinite(diff).all() else None,
             "f0_scores_sha256": file_hash(out / "f0.parquet"), "read_sha256": file_hash(fdir / "read_0.json")}
@@ -284,6 +349,7 @@ def decision_table(rows):
         first_before=was_first.sum(), first_after=is_first.sum(),
         firsts_won=(~was_first & is_first).sum(), firsts_lost=(was_first & ~is_first).sum(),
         top25_won=(~was_listed & is_listed).sum(), top25_lost=(was_listed & ~is_listed).sum(),
+        listed_truths_lowered=(pl.col("listed_loss") > 0.).sum(),
     ).to_dicts()
     result["paired95"] = intervals(rows)
     return result
@@ -357,13 +423,27 @@ def issue(data, out):
     actions = []
     for qid, keys in q.select("qid").join(old_keys, on="qid", how="left", validate="1:1").iter_rows():
         keys = keys or []
-        new = protected_f0_order(keys, f_by_query.get(qid, {}), edits_by_query.get(qid, ()))
-        if new != keys and (len(new) != len(keys) + 1 or new[0] != keys[0] or new[2:] != keys[1:]):
+        head = f_by_query.get(qid, {})
+        edits = edits_by_query.get(qid, ())
+        new = protected_f0_order(keys, head, edits)
+        inserted = new != keys
+        if inserted and (len(new) != len(keys) + 1 or new[0] != keys[0] or new[2:] != keys[1:]):
             raise ValueError("Protected .510 order changed beyond its one allowed insertion")
+        if inserted:
+            reason = "inserted"
+        elif not keys or not edits:
+            reason = "empty_insertion_roster"
+        elif any(head.get(k) is None or not np.isfinite(head[k]) for k in keys[:25]):
+            reason = "unread_incumbent"
+        elif any(v is None or not np.isfinite(v) for _, v in edits):
+            reason = "unread_edit"
+        else:
+            reason = "did_not_beat_incumbent"
         proposed_orders.append((qid, new[:25]))
-        actions.append((qid, new[1] if new != keys else None))
+        actions.append((qid, new[1] if inserted else None, reason))
     issued = pl.DataFrame(proposed_orders, schema={"qid": q.schema["qid"], "keys": pl.List(pl.String)}, orient="row")
-    trace = pl.DataFrame(actions, schema={"qid": q.schema["qid"], "inserted": pl.String}, orient="row")
+    trace = pl.DataFrame(actions, schema={"qid": q.schema["qid"], "inserted": pl.String,
+                                         "decision_reason": pl.String}, orient="row")
     issued.write_parquet(out / "issued25.parquet")
     scored = score(panel, issued).join(trace, on="qid", validate="1:1")
     scored.write_parquet(out / "paired.parquet")
@@ -376,7 +456,8 @@ def issue(data, out):
         **{f"miss_{k[0]}": g for k, g in miss.group_by("pool")},
     }
     result = {name: {**decision_table(g), "admissions": g["inserted"].count(),
-                     "abstain_rate": g["inserted"].null_count() / len(g)} for name, g in groups.items()}
+                     "abstain_rate": g["inserted"].null_count() / len(g),
+                     "decision_reasons": g.group_by("decision_reason").len().to_dicts()} for name, g in groups.items()}
     result["d24_ranking"] = diagnose_d24(data, out, proposed, f0, panel, q)
     result["eligible_pairs"] = len(edited)
     result["eligible_pairs_complete"] = edited["f0"].count()
@@ -386,21 +467,24 @@ def issue(data, out):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("stage", choices=("propose", "plan_f", "read_f", "gather_f", "issue"))
+    p.add_argument("stage", choices=("propose", "plan_f", "plan_refresh", "read_f", "gather_f", "issue"))
     p.add_argument("--data", type=Path, default=Path("data"))
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--run", type=Path, default=Path("runs/one/forward/f0/step4737"))
     p.add_argument("--workers", type=int, default=6, choices=range(1, 9))
+    p.add_argument("--use-refresh", action="store_true")
     a = p.parse_args()
     with Scope() as scope:
         if a.stage == "propose":
             result = propose(a.data, a.out, a.workers)
         elif a.stage == "plan_f":
             result = plan_f(a.data, a.out, a.workers)
+        elif a.stage == "plan_refresh":
+            result = plan_refresh(a.data, a.out, a.workers)
         elif a.stage == "read_f":
             result = read_f(a.out, a.run, a.workers)
         elif a.stage == "gather_f":
-            result = gather_f(a.out)
+            result = gather_f(a.out, a.use_refresh)
         else:
             result = issue(a.data, a.out)
     result.update(scope=scope.report(), main=process())
