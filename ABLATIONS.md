@@ -12732,3 +12732,84 @@ RSS, down from .756 GiB after filtering requested drawings before joining the na
 GPU-s. [Replay usage](data/tmp/rerank_20261119/exact_mix24_usage.json) ·
 [Join usage](data/tmp/rerank_20261119/within_origin_placebo_usage.json) ·
 [Frozen input hashes](data/tmp/rerank_20261119/exact_mix24_placebo_inputs.sha256)
+
+#### Calibrated provenance requirement and diagnostic reliability
+
+Prediction before the simulated posterior run. The earlier curve used several scales of a shifted Gumbel
+score. Here the logit is the Gumbel density ratio induced by the controlled signal. For a roster with a
+uniform source prior, it is the model's exact Bayesian posterior. Match the same physical query loss and
+within-provenance scores, retain deterministic Sobol draws and tie rules, and report each exact mix24
+witness. The calibration model is a symmetric simulation, so it is not a claim about calibration of real
+source detectors. Expect native break-even near .85–.90 AUC, with worse results for at least one absence
+extreme. Estimate .004 CPU-h (minimum .002 for projected cache reads and rank counts), 0 GPU-s and .63 GiB
+peak RSS (minimum .36). Plot the saved views with system Matplotlib.
+
+Prediction before the calibration replay. The strongest held-source head should remain below the requirement,
+and its probability calibration should vary under public witness reweighting. Add AUC by acquisition source,
+multiclass NLL and Brier, and ten-bin top-origin reliability with probability mass and effective sample size.
+Keep the archived fitted recipe and verify its frozen RR before exporting calibration. A distinct source
+holdout also purges training formulas equal to or one CH2 step from a test-source formula, keeping all other
+element counts fixed. This is an explicitly defined homolog sensitivity for the source detector only. Expect
+comparable or lower AUC. Do not score its downstream RR as formula-family held out because the within-source
+ranker uses the archived exact-formula split. Estimate .011 CPU-h (minimum .005 for cached features and 55
+linear head fits), .76 GiB RSS (minimum .37 GiB) and 0 GPU-s. No test-fold recalibration.
+
+**Calibrated requirement.** Add a known location shift to the true source's otherwise independent standard
+Gumbel observation. The choose-two AUC is the logistic function of the shift. Under a uniform prior over
+available origins, a source's posterior logit is the Gumbel log-density ratio. Given observation z and shift
+d, it equals −(exp(d)−1)×exp(−z) up to a constant shared across origins. Combine this posterior with the
+frozen within-origin probabilities and score exact occupied slots. The curve is conditional on this
+simulated signal and reference prior. It does not calibrate a real source head under a private mix.
+
+| Pairwise AUC | Uniform gain | Native judge gain | 9.7% absent witness gain | 39.5% absent witness gain |
+| ---: | ---: | ---: | ---: | ---: |
+| .60 | −.1304 | −.0916 | −.0997 | −.1147 |
+| .70 | −.0935 | −.0584 | −.0681 | −.0916 |
+| .80 | −.0417 | −.0090 | −.0215 | −.0592 |
+| .85 | −.0093 | +.0223 | +.0082 | −.0387 |
+| .90 | +.0269 | +.0587 | +.0421 | −.0162 |
+| .95 | +.0699 | +.1020 | +.0829 | +.0106 |
+
+The first positive tested grid point is .85 on the judge and low-absence witness, .90 for uniform, and .95
+at the high-absence witness. The figure's band gives the range across all 12 saved absence-extremizing
+witnesses. Frozen reader probabilities, score slots and panel membership are preserved. [Requirement plot](data/tmp/rerank_20261119/calibrated_requirement.png) ·
+[Exact grid](data/tmp/rerank_20261119/calibrated_requirement.csv) · [Compute receipt](data/tmp/rerank_20261119/calibrated_requirement_usage.json)
+
+**Held-source AUC and calibration.** The original exact-formula outputs reproduce query RR. A stricter
+source-head replay removes exact formulas and one CH2 homolog on either side of a held-out source formula,
+preserving all other element counts. This scope guards the provenance head against immediate formula
+homologs. The within-origin ranker stays frozen, so the homolog replay reports source discrimination and
+reliability only. AUC averages truth-versus-other-provenance pairs within multisource queries. Source
+strata below are uniformly weighted within each panel.
+
+| Held-source and homolog-purged inputs | Uniform pooled | e180 (627) | NP (248) | Pub (1339) |
+| --- | ---: | ---: | ---: | ---: |
+| Counts control | .343 | .136 | .632 | .386 |
+| Acquisition metadata | .383 | .136 | .376 | .500 |
+| DreaMS bag mean | .452 | .118 | .647 | .572 |
+| Frozen score summaries | .676 | .461 | .778 | .758 |
+| Combined | .638 | .323 | .689 | .775 |
+
+The strongest judge-weighted homolog-purged head is the score-summary arm at .715 AUC. At the exact
+low/high-absence weights it gets .655/.706, below the .85/.95 first-positive simulation grid.
+Its confidence, observed top-provenance accuracy, equal-width ten-bin ECE and multiclass NLL by witness
+are in the calibration ledger. For the archived exact-formula held-source score-summary head they are
+.614/.506/.126/1.047 on the judge, .617/.432/.187/1.357 at 9.7% absent, and .632/.552/.120/1.233
+at 39.5% absent. The detector is overconfident under each of these mix weights. These calibration statistics condition on
+listed multisource queries. The bins record their weight and the summary records effective sample size. Both readouts use the original softmax with no
+test-fold calibration. Truth class and panel identity enter only the splits and diagnostics.
+
+A new verifier needs stronger evidence that a candidate from one provenance explains the measured
+spectrum better than its competitors, with discrimination and reliability that transfer across independent
+acquisition sources and homologs. The measured score summaries have the strongest transfer here, and the
+observed AUC gaps at the two absence witnesses are about .20 and .24 against the first-positive grid.
+AUC thresholds depend on the assumed error law and confidence. Actual fixed-list MRR under the same
+witnesses remains the deciding metric. The existing evidence does not clear that gate.
+[Calibration by reader, source and witness](data/tmp/rerank_20261119/source_calibration.csv) ·
+[Calibration bins](data/tmp/rerank_20261119/source_calibration_bins.csv) ·
+[Fit and compute receipt](data/tmp/rerank_20261119/source_calibration_usage.json)
+
+The simulation takes 512 deterministic draws over 2,750 query bags. It used 7.92 process CPU-s, .672 GiB
+RSS and .453 GiB scope anon. The .63 GiB RSS estimate understated the file-backed working set. The
+calibration replay used 19.45 process CPU-s and .744 GiB RSS (.544 GiB scope anon). Both stages reused
+existing score or embedding caches and used zero GPU-s.

@@ -51,11 +51,17 @@ def within_origin(out, queries):
     return candidates, origins, v, old
 
 
-def simulate(candidates, origins, values, qcount, power=9):
+def posterior_logits(observation, delta):
+    """Gumbel location-shift log density ratio, up to a shared constant."""
+    return -np.expm1(delta) * np.exp(-observation)
+
+
+def simulate(candidates, origins, values, qcount, power=9, *, calibrated=False):
     points = qmc.Sobol(d=5, scramble=False).random_base2(power + 1)[1 : 2**power + 1]
     # Use the same deterministic Gumbel draws for each AUC/scale and query. The surface is conditional on this model.
     noise = -np.log(-np.log(points))
-    results = np.zeros((qcount, len(AUCS), len(SCALES)), dtype=np.float64)
+    scales = (1.,) if calibrated else SCALES
+    results = np.zeros((qcount, len(AUCS), len(scales)), dtype=np.float64)
     win = np.zeros((qcount, len(AUCS)), dtype=np.float64)
     roster = np.zeros(qcount, dtype=np.int8)
     for lo, size in zip(origins.start, origins.size, strict=True):
@@ -82,12 +88,16 @@ def simulate(candidates, origins, values, qcount, power=9):
             # Standard Gumbel differences are logistic. This is P(logit_truth > logit_a_fixed_rival).
             delta = logit(auc)
             win[qid, a] = np.exp(delta) / (np.exp(delta) + len(rival))
-            for j, scale in enumerate(SCALES):
+            for j, scale in enumerate(scales):
                 above = np.full(len(noise), nb, dtype=np.int32)
                 tied = np.full(len(noise), ties, dtype=np.int32)
                 for g in rival:
                     p = g - lo
-                    gap = noise[:, t - lo] - noise[:, p] + delta
+                    obs_truth, obs_rival = noise[:, t - lo] + delta, noise[:, p]
+                    if calibrated:
+                        gap = posterior_logits(obs_truth, delta) - posterior_logits(obs_rival, delta)
+                    else:
+                        gap = noise[:, t - lo] - noise[:, p] + delta
                     start = candidates.start[g]
                     ranked = np.sort(values[start : start + candidates.size[g]])
                     cutoff = truth_score + scale * gap

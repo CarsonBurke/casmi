@@ -415,3 +415,11 @@ vectors in Astra's `mix24/witnesses.parquet`. `scripts.rerank.provenance_placebo
 insertion q/F outputs by their declared physical keys. The consumer is the
 [exact mix and within-provenance ablation](../ABLATIONS.md#exact-mix24-transfer-and-within-provenance-placebo-join).
 `exact_mix24_placebo_inputs.sha256` binds the external reads and local reader/edge ledgers.
+
+`scripts.rerank.requirement_curve` adds `calibrated_requirement.csv` (120 AUC/panel rows), its CPU
+receipt and the system Matplotlib plot (139,725 B together) to `data/tmp/rerank_20261119/`. It reuses the
+frozen within-origin scores and exact mix24 witnesses. `scripts.rerank.source_probe --calibration-only`
+adds `source_calibration.csv`, `source_calibration_bins.csv` and `source_calibration_usage.json`
+(766,614 B total) for pooled, per-source and mix24 reliability of the archived heads and homolog
+sensitivity. The [calibration ablation](../ABLATIONS.md#calibrated-provenance-requirement-and-diagnostic-reliability)
+consumes both output sets. The original per-query ledgers keep their existing bindings.

@@ -14,15 +14,8 @@ from scripts.rerank.source_bar import public_moments
 MIX = PUBLIC.parent.parent / "mix24"
 
 
-def run(out):
-    probe = pl.read_parquet(out / "source_probe_queries.parquet")
-    hierarchy = pl.read_parquet(out / "hierarchical_queries.parquet")
-    cols = [x for x in probe.columns if x.startswith(("formula_", "source_formula_"))
-            and not x.endswith(("_auc", "_top", "_nll"))]
-    hcols = [x for x in hierarchy.columns if x.startswith(("formula_", "source_formula_"))]
-    frame = (probe.select("qid", "w1", *cols).join(hierarchy.select("qid", *hcols), on="qid", validate="1:1")
-             .sort("qid"))
-    ids, matrix, rhs = public_moments(frame["w1"].to_numpy())
+def witness_weights(w1):
+    ids, matrix, rhs = public_moments(w1)
     weights = pl.read_parquet(MIX / "witnesses.parquet").sort("qid")
     if not np.array_equal(weights["qid"].to_numpy(), ids):
         raise ValueError("Mix24 and reconstructed historical query identities differ")
@@ -34,6 +27,18 @@ def run(out):
     caps = np.asarray([int(name.split("_")[1]) for name in witness])
     if np.any(w < -1e-10) or np.any(w.max(axis=1) > caps / len(ids) + 1e-9):
         raise ValueError("Mix24 witness violates its query weight cap")
+    return ids, witness, w, caps, residual
+
+
+def run(out):
+    probe = pl.read_parquet(out / "source_probe_queries.parquet")
+    hierarchy = pl.read_parquet(out / "hierarchical_queries.parquet")
+    cols = [x for x in probe.columns if x.startswith(("formula_", "source_formula_"))
+            and not x.endswith(("_auc", "_top", "_nll"))]
+    hcols = [x for x in hierarchy.columns if x.startswith(("formula_", "source_formula_"))]
+    frame = (probe.select("qid", "w1", *cols).join(hierarchy.select("qid", *hcols), on="qid", validate="1:1")
+             .sort("qid"))
+    ids, witness, w, caps, residual = witness_weights(frame["w1"].to_numpy())
     archive = json.loads((MIX / "result.json").read_text())["rows"]
     endpoints = {(f"24_{int(row['max_ratio'])}_{row['estimand']}_{sign}"): row[end]
                  for row in archive if row["anchors"] == 24
