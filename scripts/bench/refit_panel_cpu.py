@@ -13,6 +13,7 @@ import polars as pl
 from incumbent_compare import compare
 
 IDENTITY = (*w1.KEYS, "smiles")
+WHOLE_SOURCE_MANIFEST = "series-guard/wfsr-tuebingen-v2/manifest.json"
 PHASES = ("prepare", "base-cpu", "inverse-base", "guide", "inverse-guided", "shortlist", "rank-stage2", "issue", "compare")
 PARENTS = {
     "prepare": (), "base-cpu": ("prepare",), "inverse-base": ("prepare",), "guide": ("prepare", "base-cpu", "inverse-base"),
@@ -144,8 +145,8 @@ def run(args, out: Path) -> dict:
     if args.phase == "prepare":
         reference = args.data / "tmp/bench_20261120/incumbent" / args.arm / f"{args.start:05d}-{args.stop:05d}/prepare"
         archived = reference / "complete.json"
-        if archived.is_file():
-            binding = json.loads(archived.read_text())
+        binding = json.loads(archived.read_text()) if archived.is_file() else None
+        if binding is not None and binding["reference"] == args.reference_signature:
             if binding["phase"] != "prepare" or binding["query_range"] != [args.start, args.stop]:
                 raise ValueError("archived base retrieval covers a different serving query slice")
             archived_runtime = binding.get("runtime", {}).get("w1")
@@ -159,8 +160,6 @@ def run(args, out: Path) -> dict:
                         or seen["parents"]["prepare"] != w1.digest(archived)
                         or binding["query_input"] not in (args.query_input, w1.digest(args.test / "queries.parquet"))):
                     raise ValueError("the archived retrieval has no complete blinded-input binding")
-            if binding["reference"] != args.reference_signature:
-                raise ValueError("archived base retrieval used different observations or reference mask")
             for name in ("pool.parquet", "masses.parquet"):
                 original = reference / name
                 w1.require_file(original, binding["outputs"][name])
@@ -205,7 +204,7 @@ def main() -> None:
         os.setpriority(os.PRIO_PROCESS, 0, 10)
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("phase", choices=PHASES)
-    for name in ("data", "work", "rankers", "plan", "inverse-parts"):
+    for name in ("data", "work", "rankers", "plan", "inverse-parts", "reference", "hits"):
         p.add_argument(f"--{name}", type=Path, required=name in ("data", "work"))
     p.add_argument("--arm", required=True, choices=("enveda-series", "np-series"))
     p.add_argument("--start", required=True, type=int)
@@ -224,8 +223,9 @@ def main() -> None:
             setattr(a, name, val.resolve())
     old = a.data / "tmp/bench_20261120/incumbent"
     a.runtime = serving_runtime(old / "runtime-w1")
-    a.reference = old.parent / "incumbent-reference-v1"
-    a.hits = old / a.arm / "analog-hits"
+    clean = old.parent / "refit/whole-source-v2"
+    a.reference = a.reference or clean / "serving-reference"
+    a.hits = a.hits or clean / a.arm / "analog-hits"
     a.test = a.data / "bench" / a.arm / "input-v1/input"
     a.guide_isomers = a.data / "e2s/isomers"
     a.query_input = w1.bound_queries(a.test)
@@ -233,6 +233,16 @@ def main() -> None:
         manifest = json.loads((a.test.parent / "manifest.json").read_text())
         w1.require_file(a.test.parent / "answers.parquet", manifest["outputs"]["answers.parquet"])
     a.reference_signature = w1.digest(a.reference / "manifest.json")
+    binding = json.loads((a.reference / "manifest.json").read_text())
+    protected = binding.get("whole_source", {})
+    if WHOLE_SOURCE_MANIFEST not in protected:
+        raise ValueError("the serving reference must bind the active whole-source guard")
+    for name, sig in protected.items():
+        w1.require_file(a.data / "bench" / name, sig)
+    if a.rankers is not None:
+        frozen = json.loads((a.rankers / "freeze/manifest.json").read_text())
+        if frozen.get("whole_source") != protected or frozen["inputs"]["embargo"] != binding.get("zenodo"):
+            raise ValueError("the serving references and donor fits use different held-source guards")
     sources = {"query_input": a.query_input, "reference": a.reference_signature, "query_range": [a.start, a.stop],
                "runtime": a.runtime}
     parents, checked = {}, set()

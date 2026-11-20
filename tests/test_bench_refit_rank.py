@@ -17,13 +17,15 @@ from scripts.bench.refit_rank import (
     DRAWINGS,
     READOUT,
     donor_binding,
+    identity_prefilter,
     load_scores,
     remove_library_only,
     select_evidence,
     signature,
 )
-from scripts.bench.refit_rank_data import CandidateGuard, donor_queries, heavy_formula
+from scripts.bench.refit_rank_data import CandidateGuard, WholeSourceGuard, donor_queries, heavy_formula
 from scripts.bench.refit_rank_graph import core_hash, legacy_signatures, merge_hashes
+from scripts.bench.refit_reference import refine
 
 
 def test_donor_keeps_physical_qids_and_drops_entire_vetoed_bags():
@@ -60,6 +62,46 @@ def test_candidate_veto_normalized_identity_and_stereo_free_scaffold(tmp_path: P
     assert pl.DataFrame({"hill": ["C2H4O", "He", "H2O", "H", "CHBrClF"]}).select(heavy_formula()).to_series().to_list() == [
         "C2O", "He", "O", "", "CBrClF",
     ]
+
+
+def test_whole_source_holds_keys_but_keeps_distinct_isomers(tmp_path: Path):
+    identity, neighbour = metric_key("CC=O"), metric_key("CCN")
+    source = WholeSourceGuard(pl.Series([identity, neighbour]), pl.DataFrame({
+        "key": [identity, neighbour], "smiles": ["CC=O", "CCN"], "heavy": ["C2O", "C2N"],
+    }))
+    external = pl.DataFrame({"key": ["unrelated"], "hill": ["C2H6O"]})
+    guard = CandidateGuard(pl.DataFrame({"smiles": ["CCN"], "key": [neighbour], "scaffold": [""]}),
+                           pl.Series([], dtype=pl.String), source.drawings["heavy"], pl.Series([], dtype=pl.String),
+                           external, tmp_path, whole_source=source)
+    inputs = pl.DataFrame({"smiles": ["CC=O", "C=CO", "C1CO1", "CCN", "CCO", "CC"],
+                          "formula": ["C2H4O", "C2H4O", "C2H4O", "C2H7N", "C2H6O", "C2H6"]})
+    annotations = identity_prefilter(inputs.lazy(), source).collect()
+    assert annotations.filter(pl.col("whole_literal"))["smiles"].to_list() == ["CC=O", "CCN"]
+    assert annotations.filter(pl.col("identity_probe"))["smiles"].to_list() == ["C=CO", "C1CO1", "CCO"]
+    found = guard.assess(inputs, 1)
+    assert set(found.filter(pl.col("whole_source"))["smiles"]) == {"CC=O", "C=CO", "CCN"}
+    assert found.filter(pl.col("external"))["smiles"].to_list() == ["CCO"]
+    incremental = guard.whole_source_only().assess(inputs, 1)
+    assert incremental.sort("smiles")["whole_source"].equals(found.sort("smiles")["whole_source"])
+    assert not incremental["external"].any()
+
+    queries = pl.DataFrame({"qid": [5, 7, 14, 31], "mol_id": [10, 11, 12, 13], "pool": ["pub"] * 4,
+                             "cls": ["C3"] * 4, "key": [identity, "different", "copy", "zenodo"],
+                             "formula": ["C2H4O", "C2H4O", "C2H4O", "C2H6O"], "spectra": [[0], [1], [2, 3], [4]]})
+    meta = pl.DataFrame({"mol_id": [10, 11, 12, 12, 13]})
+    held = Exclusion(np.array([False, False, False, True, False]), np.array([]), pl.Series([], dtype=pl.String))
+    included, report = donor_queries(queries, meta, held, external, source)
+    assert included.select("qid", "spectra").rows() == [(7, [1])]
+    assert report["donor_cells"][0]["whole_source_veto"] == 1
+
+
+def test_reference_refinement_only_removes_physical_scan_rows():
+    previous = np.array([False, True, True, True])
+    protection = np.array([False, False, True, False])
+    assert refine(previous, protection).tolist() == [False, True, False, True]
+    assert previous.tolist() == [False, True, True, True]
+    with pytest.raises(ValueError, match="same physical scan space"):
+        refine(previous, protection[:-1])
 
 
 @pytest.mark.parametrize("drawing", [

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import polars as pl
@@ -11,7 +11,16 @@ from rdkit import Chem, RDLogger
 from rdkit.Chem import rdMolDescriptors
 
 from casmi.cache import CACHE, cached_values
-from casmi.data.held_panels import BENCH, PANELS, SCAFFOLDS, SERIES, Exclusion, exclusion
+from casmi.data.held_panels import (
+    BENCH,
+    CLEAN_SERIES,
+    PANELS,
+    SCAFFOLDS,
+    SERIES,
+    WHOLE_SOURCE,
+    Exclusion,
+    exclusion,
+)
 from casmi.eval.candidates import _hill, metric_keys
 from casmi.receipt import file_digest
 
@@ -54,7 +63,27 @@ def guard_paths(data: Path) -> dict[str, Path]:
         "series_supplement": data / "bench/series-guard/weights-v3/report.json",
         **{str(p.relative_to(BENCH)): data / "bench" / p.relative_to(BENCH)
            for p, _ in (*src.corpus, *src.scans, *src.scaffolds)},
+        **whole_source_paths(data),
     }
+
+
+def whole_source_paths(data: Path) -> dict[str, Path]:
+    source = PANELS[WHOLE_SOURCE]
+    pairs = (source.manifest, *source.keys, *source.corpus, *source.scans)
+    return {str(p.relative_to(BENCH)): data / "bench" / p.relative_to(BENCH) for p, _ in pairs}
+
+
+def whole_source_signatures(data: Path) -> dict:
+    source = PANELS[WHOLE_SOURCE]
+    paths = whole_source_paths(data)
+    out = {}
+    for path, expected in (source.manifest, *source.keys, *source.corpus, *source.scans):
+        name = str(path.relative_to(BENCH))
+        sig = file_digest(paths[name])
+        if sig["sha256"] != expected:
+            raise ValueError(f"the whole-source guard changed: {paths[name]}")
+        out[name] = sig
+    return out
 
 
 def formulas(rows: pl.DataFrame) -> pl.DataFrame:
@@ -66,6 +95,52 @@ def formulas(rows: pl.DataFrame) -> pl.DataFrame:
 def heavy_formula() -> pl.Expr:
     """Metric InChIKey14 can equate protonation states. Compare their heavy-element counts for the key prefilter."""
     return pl.col("hill").str.replace(r"H[0-9]*([A-Z]|$)", "${1}")
+
+
+@dataclass(frozen=True)
+class WholeSourceGuard:
+    keys: pl.Series
+    drawings: pl.DataFrame
+
+    @classmethod
+    def read(cls, data: Path, references: pl.DataFrame | None = None) -> WholeSourceGuard:
+        paths = whole_source_paths(data)
+        signatures = whole_source_signatures(data)
+        source = PANELS[WHOLE_SOURCE]
+        manifest = paths[str(source.manifest[0].relative_to(BENCH))]
+        signed = read_manifest(manifest)
+        name = "source-ledger.parquet"
+        ledger = require_file(manifest.parent / name, signed["outputs"][name])
+        keys = pl.concat([pl.read_parquet(paths[str(p.relative_to(BENCH))], columns=["key"])["key"]
+                          for p, _ in (*source.keys, *source.corpus)]).unique()
+        for name, sig in signatures.items():
+            if Path(name).name != "manifest.json" and signed["outputs"][Path(name).name] != sig:
+                raise ValueError(f"registered whole-source table differs from its manifest: {name}")
+        ledger = (pl.read_parquet(ledger, columns=["key", "normalized_smiles", "supported_formula"])
+                  .select("key", smiles=pl.col("normalized_smiles"), hill=pl.col("supported_formula"))
+                  .drop_nulls(["key", "smiles"]).unique())
+        if references is None:
+            references = pl.read_parquet(data / "library/structures.parquet", columns=["key", "formula", "smiles"])
+        measured = formulas(references.filter(pl.col("key").is_in(keys.implode()))).select("key", "smiles", "hill")
+        drawings = pl.concat([measured, ledger]).unique()
+        if (set(drawings["key"]) != set(keys) or keys.null_count()
+                or drawings.group_by("smiles").agg(pl.n_unique("key"))["key"].max() != 1):
+            raise ValueError("the whole-source key guard and normalized drawings disagree")
+        missing = drawings.filter(pl.col("hill").is_null())["smiles"].unique()
+        if len(missing):
+            # Unsupported model elements still have a heavy composition for an exact identity prefilter.
+            parsed = []
+            for s in missing:
+                mol = Chem.MolFromSmiles(s)
+                if mol is None or (hill := _hill(rdMolDescriptors.CalcMolFormula(mol))) is None:
+                    raise ValueError("no heavy composition for a signed whole-source identity")
+                parsed.append(hill)
+            drawings = drawings.join(pl.DataFrame({"smiles": missing, "fallback": parsed}), on="smiles", how="left")
+            drawings = drawings.with_columns(hill=pl.coalesce("hill", "fallback")).drop("fallback")
+        return cls(keys, drawings.with_columns(heavy=heavy_formula()))
+
+    def blocked(self) -> pl.Expr:
+        return pl.col("key").is_in(self.keys.implode()).fill_null(False)
 
 
 def structure_chunk(smiles: list[str]) -> list[tuple[str | None, str | None]]:
@@ -96,6 +171,7 @@ class CandidateGuard:
     external: pl.DataFrame
     cache: Path
     held_drawings: pl.DataFrame | None = None
+    whole_source: WholeSourceGuard | None = None
 
     @classmethod
     def read(cls, data: Path, signatures: dict | None = None) -> CandidateGuard:
@@ -129,9 +205,19 @@ class CandidateGuard:
         if series["hill"].null_count():
             raise ValueError("held normalized identities have invalid formulas")
         external_drawings = external.join(references.select("key", "smiles"), on="key", how="left", validate="m:1")
-        drawings = pl.concat([series, external_drawings]).with_columns(heavy=heavy_formula())
+        whole = WholeSourceGuard.read(data, references)
+        drawings = pl.concat([pl.concat([series, external_drawings]).with_columns(heavy=heavy_formula()),
+                              whole.drawings.select("key", "hill", "smiles", "heavy")])
         return cls(measured.select("smiles", "key", "scaffold"), held, drawings["heavy"].unique(),
-                   cores["scaffold"].unique(), external, data / "cache" / CACHE.name, drawings.select("smiles", "heavy"))
+                   cores["scaffold"].unique(), external, data / "cache" / CACHE.name, drawings.select("smiles", "heavy"), whole)
+
+    def whole_source_only(self) -> CandidateGuard:
+        """Keep only the additive protection when filtering a proved series+Zenodo roster."""
+        whole = self.whole_source
+        if whole is None:
+            raise ValueError("no whole-source guard is bound")
+        return replace(self, held=self.held.clear(), core_held=self.core_held.clear(), external=self.external.clear(),
+                       held_formulas=whole.drawings["heavy"].unique(), held_drawings=whole.drawings.select("smiles", "heavy"))
 
     def prepare(self, candidates: pl.DataFrame, workers: int) -> pl.DataFrame:
         """Select expensive lookups with necessary matches on the packed graph and skeleton stores."""
@@ -139,10 +225,20 @@ class CandidateGuard:
         if rows["smiles"].null_count() or rows["smiles"].n_unique() != rows.height:
             raise ValueError("a physical candidate drawing has missing SMILES or conflicting neutral formulas")
         rows = rows.join(self.measured, on="smiles", how="left", validate="1:1").with_columns(heavy=heavy_formula())
+        if self.whole_source is not None:
+            literal = self.whole_source.drawings.select("smiles", source_key="key").unique()
+            rows = rows.join(literal, on="smiles", how="left", validate="1:1")
+            if (rows["key"] != rows["source_key"]).any():
+                raise ValueError("a signed whole-source drawing differs from its measured metric key")
+            rows = rows.with_columns(key=pl.coalesce("key", "source_key")).drop("source_key")
         multicycle = pl.col("smiles").str.replace_all(r"\[[^\]]*\]", "").str.count_matches(RING_LABEL) >= 4
-        external_formula = pl.col("hill").is_in(self.external["hill"].implode()).fill_null(False)
-        core = pl.col("scaffold").is_null() & multicycle & ~external_formula
-        key = (pl.col("key").is_null() & ~external_formula &
+        blocked = pl.col("hill").is_in(self.external["hill"].implode()).fill_null(False)
+        if self.whole_source is not None:
+            blocked = blocked | self.whole_source.blocked()
+        core = pl.col("scaffold").is_null() & multicycle & ~blocked
+        if not len(self.core_held):
+            core = pl.lit(False)
+        key = (pl.col("key").is_null() & ~blocked &
                (pl.col("heavy").is_null() | pl.col("heavy").is_in(self.held_formulas.implode())))
         if self.held_drawings is not None:
             from scripts.bench.refit_rank_graph import graph_filters
@@ -180,12 +276,13 @@ class CandidateGuard:
             series_scaffold=pl.col("scaffold").is_in(self.core_held.implode()).fill_null(False),
             external=(pl.col("key").is_in(self.external["key"].implode()) |
                       pl.col("hill").is_in(self.external["hill"].implode())).fill_null(False),
+            whole_source=self.whole_source.blocked() if self.whole_source is not None else pl.lit(False),
             unresolved=(pl.col("need_fields") & pl.col("scaffold").is_null()) | unresolved_key,
             measured=pl.col("key").is_in(self.measured["key"].implode()).fill_null(False),
         )
 
 
-REASONS = ("series_identity", "series_scaffold", "external", "unresolved")
+REASONS = ("series_identity", "series_scaffold", "external", "whole_source", "unresolved")
 
 
 def veto() -> pl.Expr:
@@ -193,7 +290,7 @@ def veto() -> pl.Expr:
 
 
 def donor_queries(queries: pl.DataFrame, meta: pl.DataFrame, held: Exclusion,
-                  external: pl.DataFrame) -> tuple[pl.DataFrame, dict]:
+                  external: pl.DataFrame, whole_source: WholeSourceGuard | None = None) -> tuple[pl.DataFrame, dict]:
     """Preserve physical qids and intact acquisition bags. Check the underlying corpus ordinals and owners."""
     donors = formulas(queries.filter(pl.col("pool").is_in(DONOR_POOLS)))
     if (donors["qid"].n_unique() != donors.height or donors["key"].n_unique() != donors.height
@@ -212,29 +309,47 @@ def donor_queries(queries: pl.DataFrame, meta: pl.DataFrame, held: Exclusion,
                        pl.col("mol_id").is_in(pl.Series(held.mols).cast(donors.schema["mol_id"]).implode())),
         copy_veto=pl.col("qid").is_in(scan_veto.implode()),
         external_veto=pl.col("key").is_in(external["key"].implode()) | pl.col("hill").is_in(external["hill"].implode()),
+        whole_source_veto=whole_source.blocked() if whole_source is not None else pl.lit(False),
     )
-    keep = ~pl.any_horizontal("measured_veto", "copy_veto", "external_veto")
+    keep = ~pl.any_horizontal("measured_veto", "copy_veto", "external_veto", "whole_source_veto")
     included = selected.filter(keep).select(queries.columns).sort("qid")
     report = (selected.with_columns(keep.alias("included")).group_by("pool", "cls")
               .agg(pl.len().alias("initial"), *(pl.col(c).sum() for c in
-                   ("measured_veto", "copy_veto", "external_veto", "included")))
+                   ("measured_veto", "copy_veto", "external_veto", "whole_source_veto", "included")))
               .sort("pool", "cls").to_dicts())
     return included, {"donor_cells": report, "queries": included.height, "scans": included["spectra"].list.len().sum()}
 
 
-def freeze(data: Path, out: Path) -> dict:
+def freeze(data: Path, out: Path, previous: Path | None = None) -> dict:
     from casmi.queries import read_queries
-    from casmi.rank import fold_table
+    from casmi.rank import fold_table, folds_of, read_fold_map
 
     paths = guard_paths(data)
     paths["historical_queries"] = data / "splits/queries.parquet"
     signatures = {name: file_digest(path) for name, path in paths.items()}
     guard = CandidateGuard.read(data)
-    held = exclusion((SERIES,), corpus=data / "corpus", bench=data / "bench")
-    if set(held.keys) != set(guard.held):
-        raise ValueError("donor candidate and measured guards disagree on the held normalized identities")
+    held = exclusion(CLEAN_SERIES, corpus=data / "corpus", bench=data / "bench")
+    whole = guard.whole_source
+    if set(guard.held) | set(whole.keys) != set(held.keys):
+        raise ValueError("candidate and measured guards disagree on the training key protection")
     donors, report = donor_queries(read_queries(paths["historical_queries"]),
-                                  pl.read_parquet(paths["spectra"], columns=["mol_id"]), held, guard.external)
+                                  pl.read_parquet(paths["spectra"], columns=["mol_id"]), held, guard.external, whole)
+    parent = None
+    if previous is None:
+        folds = fold_table(donors["qid"].to_numpy(), 5)
+    else:
+        parent = file_digest(previous / "manifest.json")
+        old = read_manifest(previous / "manifest.json")
+        if any(signatures.get(name) != sig for name, sig in old["inputs"].items()):
+            raise ValueError("old donor fold map does not bind the same antecedent inputs")
+        old_donors = pl.read_parquet(output(previous, "queries.parquet"))
+        if not old_donors.join(donors.select("qid"), on="qid", how="semi", maintain_order="left").equals(donors):
+            raise ValueError("the new bags are not a physical subset of the old fold map")
+        folds = read_fold_map(output(previous, "fold-map.parquet")).join(
+            donors.select("qid"), on="qid", how="semi", maintain_order="left")
+        folds_of(donors["qid"].to_numpy(), folds, 5)
     donors.write_parquet(out / "queries.parquet")
-    fold_table(donors["qid"].to_numpy(), 5).write_parquet(out / "fold-map.parquet")
-    return {"inputs": signatures, "guard": SERIES, "series_formula_veto": False, **report}
+    folds.write_parquet(out / "fold-map.parquet")
+    protected = {name: signatures[name] for name in whole_source_paths(data)}
+    return {"inputs": signatures, "guard": CLEAN_SERIES, "whole_source": protected,
+            "series_formula_veto": False, "parent": parent, **report}

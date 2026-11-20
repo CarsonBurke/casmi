@@ -28,11 +28,15 @@ from scripts.bench.refit_rank_data import (
     KEYS,
     REASONS,
     CandidateGuard,
+    WholeSourceGuard,
+    formulas,
     freeze,
+    heavy_formula,
     output,
     read_manifest,
     require_file,
     veto,
+    whole_source_signatures,
 )
 
 INVERSE = ("inv_mean", "inv_max", "xe_mean", "xe_max", "joint_mean", "joint_max")
@@ -121,8 +125,10 @@ def check_reference(data: Path, frozen: dict, reference_info: dict) -> None:
     signed = read_manifest(require_file(guard_reference, reference_info["guard"]))
     if (reference_info["queries"] != frozen["historical_queries"]
             or reference_info["split_inputs"]["panel_enveda_ext_frozen.parquet"] != frozen["embargo"]
+            or reference_info.get("zenodo") != frozen["embargo"]
+            or reference_info.get("whole_source") != whole_source_signatures(data)
             or signed["joint"] != frozen["series_manifest"]):
-        raise ValueError("the direct library uses a different historical query set or series guard")
+        raise ValueError("the direct library uses a different donor, series or whole-source protection")
     # The frozen reference used v2. v3 updated audit fields; the three physical identity columns must agree.
     physical = ("spectrum_row", "spec_id", "mol_id")
     scan_name = "held-reference-scans.parquet"
@@ -134,27 +140,95 @@ def check_reference(data: Path, frozen: dict, reference_info: dict) -> None:
         raise ValueError("the direct library's supplemental vetoes differ from the active physical rows")
 
 
-def base(data: Path, work: Path, reference: Path, out: Path, workers: int) -> dict:
+def active_freeze(data: Path, donors: Path) -> dict:
+    frozen = read_manifest(donors / "manifest.json")
+    if frozen.get("whole_source") != whole_source_signatures(data):
+        raise ValueError("the donor bags do not bind the active whole-source guard")
+    return frozen
+
+
+def previous_base(previous: Path, frozen: dict, reference: Path) -> tuple[Path, dict]:
+    manifest = previous / "base/manifest.json"
+    old = read_manifest(manifest)
+    bound = donor_binding(previous / "freeze")
+    if (old["reference"] != read_manifest(reference / "manifest.json")["parent"]
+            or old["donors"] != frozen["parent"] or any(old[k] != v for k, v in bound.items())):
+        raise ValueError("the previous guarded candidate roster binds a different donor or reference parent")
+    return output(previous / "base", "pool.parquet"), signature(manifest)
+
+
+def identity_prefilter(candidates: pl.LazyFrame, guard: WholeSourceGuard) -> pl.LazyFrame:
+    """Limit fresh metric-key lookup to drawings with a possible identity composition."""
+    vocab = candidates.select("formula").unique().collect(engine="streaming")
+    possible = (formulas(vocab).with_columns(heavy=heavy_formula())
+                .filter(pl.col("heavy").is_null() | pl.col("heavy").is_in(guard.drawings["heavy"].unique().implode()))
+                ["formula"].drop_nulls())
+    literal = pl.col("smiles").is_in(guard.drawings["smiles"].unique().implode())
+    return candidates.with_columns(
+        whole_literal=literal, identity_probe=~literal & (
+            pl.col("formula").is_null() | pl.col("formula").is_in(possible.implode())),
+    )
+
+
+def price_base(data: Path, work: Path, reference: Path, previous: Path) -> dict:
+    donors = work / "freeze"
+    frozen = active_freeze(data, donors)
+    require_file(reference / "manifest.json", frozen["reference"])
+    archive, parent = previous_base(previous, frozen, reference)
+    selection = pl.read_parquet(output(donors, "queries.parquet"))
+    guard = WholeSourceGuard.read(data)
+    owners = pl.read_parquet(output(reference, "usable-library-owners.parquet"))["mol_id"]
+    columns = ["qid", "smiles", "formula", "lib_mol_id", "in_library", "in_pubchem", "in_lotus", "in_coconut", "generated"]
+    stream = pl.scan_parquet(archive).select(columns).filter(pl.col("qid").is_in(selection["qid"].implode()))
+    eligible = identity_prefilter(stream, guard)
+    unauthenticated_library = pl.col("in_library") & ~pl.col("lib_mol_id").is_in(owners.implode()).fill_null(False)
+    private_only = unauthenticated_library & ~pl.any_horizontal("in_pubchem", "in_coconut", "in_lotus", "generated")
+    metrics = eligible.with_columns(library_downgrade=unauthenticated_library, library_only_removed=private_only)
+    counts = (metrics.group_by("qid").agg(pl.len().alias("rows"), *(pl.col(c).sum() for c in (
+        "whole_literal", "identity_probe", "library_downgrade", "library_only_removed")))
+        .collect(engine="streaming").join(selection.select("qid", scans=pl.col("spectra").list.len()), on="qid", validate="1:1"))
+    prices = {c: {"rows": counts[c].sum(), "pairs": (counts[c].cast(pl.UInt64) * counts["scans"]).sum()}
+              for c in counts.columns if c not in ("qid", "scans")}
+    distinct = (metrics.filter(pl.col("identity_probe")).select(pl.col("smiles").approx_n_unique())
+                .collect(engine="streaming").item())
+    return donor_binding(donors) | {"parent": parent, "archive": signature(archive), "reference": frozen["reference"],
+                                   "scope_counts": prices, "possible_alias_drawings_estimate": distinct}
+
+
+def base(data: Path, work: Path, reference: Path, out: Path, workers: int, previous: Path | None = None) -> dict:
     donors = work / "freeze"
     selection = pl.read_parquet(output(donors, "queries.parquet"))
     library = output(reference, "usable-library-owners.parquet")
-    frozen = read_manifest(donors / "manifest.json")
+    frozen = active_freeze(data, donors)
     require_file(reference / "manifest.json", frozen["reference"])
     guard = CandidateGuard.read(data, frozen["inputs"])
-    archive = data / "eval_v2/pool.parquet"
+    archive, parent = (previous_base(previous, frozen, reference) if previous is not None else
+                       (data / "eval_v2/pool.parquet", None))
     selected = pl.scan_parquet(archive).filter(pl.col("qid").is_in(selection["qid"].implode()))
-    drawings = selected.select("smiles", "formula").unique().collect(engine="streaming")
+    if previous is not None:
+        guard = guard.whole_source_only()
+        selected = identity_prefilter(selected, guard.whole_source)
+        drawings = selected.filter(pl.col("whole_literal") | pl.col("identity_probe")).select("smiles", "formula")
+    else:
+        drawings = selected.select("smiles", "formula")
+    drawings = drawings.unique().collect(engine="streaming")
     status = guard.assess(drawings, workers)
     masked = selected.join(status.lazy(), on="smiles", how="left", maintain_order="left")
-    report = base_mask_summary(masked)
-    if report["positives"]["series_identity"] or report["positives"]["external"]:
+    if previous is not None:
+        reports = masked.filter(pl.col("whole_literal") | pl.col("identity_probe"))
+        masked = masked.drop("whole_literal", "identity_probe").with_columns(pl.col(*REASONS).fill_null(False))
+    else:
+        reports = masked
+    report = base_mask_summary(reports)
+    if any(report["positives"][c] for c in ("series_identity", "external", "whole_source")):
         raise ValueError("a positive archived donor identity failed the donor guard")
     report["distinct_drawings"] = mask_summary(status.lazy())
     kept = masked.filter(~veto()).drop(*REASONS, "measured")
     cleaned = remove_library_only(kept, pl.read_parquet(library)["mol_id"])
     cleaned.sink_parquet(out / "pool.parquet")
     result = rows_summary(pl.scan_parquet(out / "pool.parquet"), selection)
-    return donor_binding(donors) | {"archive": signature(archive), "reference": frozen["reference"],
+    return donor_binding(donors) | {"archive": signature(archive), "reference": frozen["reference"], "parent": parent,
+                                   "mask_scope": "whole_source_prefilter" if parent is not None else "full",
                                    "masks": report, **result}
 
 
@@ -205,7 +279,7 @@ def guide(data: Path, work: Path, out: Path, workers: int) -> dict:
     base_pool = pl.scan_parquet(path)
     refs = guided.reference_smiles(base_pool, pl.scan_parquet(ranked), 5)
     masses = base_pool.group_by("qid").agg(pl.col("query_mass").first()).collect()
-    guard = CandidateGuard.read(data, read_manifest(donors / "manifest.json")["inputs"])
+    guard = CandidateGuard.read(data, active_freeze(data, donors)["inputs"])
     isomers = data / "e2s/isomers"
     with shared_guided_paths(data):
         seeds = guided.select_seeds(masses, refs, 20 + guided.SPARE, 10.0, workers, isomers=isomers)
@@ -260,14 +334,16 @@ def select_evidence(directory: Path, roster: Path, donors: Path, expected: dict,
 def refit(args, out: Path) -> dict | None:
     work = args.work
     donors = work / "freeze"
+    frozen = active_freeze(args.data, donors)
     q = output(donors, "queries.parquet")
     folds_path = output(donors, "fold-map.parquet")
     queries = pl.read_parquet(q)
     fold_map = rank.read_fold_map(folds_path)
     binding = donor_binding(donors)
     base_info = read_manifest(work / "base/manifest.json")
-    if any(base_info[key] != value for key, value in binding.items()):
-        raise ValueError("base candidate roster uses different donor bags or folds")
+    if (base_info["reference"] != frozen["reference"]
+            or any(base_info[key] != value for key, value in binding.items())):
+        raise ValueError("base candidate roster uses different donor bags, folds or references")
     base_path = work / "base/pool.parquet"
     guided_fit = args.phase != "fit-base"
     stage2 = args.phase in ("fit-no-f", "fit-stage2")
@@ -367,10 +443,11 @@ def publish(out: Path, result: dict, scope) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=["freeze", "base", "fit-base", "guide", "fit-guided", "fit-no-f", "fit-stage2"])
+    parser.add_argument("phase", choices=["freeze", "price-base", "base", "fit-base", "guide", "fit-guided", "fit-no-f", "fit-stage2"])
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--reference", type=Path, help="signed direct/analogue reference directory (WORK/../reference)")
+    parser.add_argument("--previous-work", type=Path, help="incrementally restrict an existing signed donor work directory")
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--train-folds", type=int, nargs="+")
     args = parser.parse_args()
@@ -382,6 +459,10 @@ def main() -> None:
     if args.train_folds is not None:
         args.train_folds = tuple(args.train_folds)
     args.data, args.work = args.data.resolve(), args.work.resolve()
+    if args.previous_work is not None:
+        args.previous_work = args.previous_work.resolve()
+    elif args.phase == "price-base":
+        parser.error("price-base requires --previous-work")
     reference = (args.reference or args.work.parent / "reference").resolve()
     args.work.mkdir(parents=True, exist_ok=True)
     out = args.work / args.phase
@@ -402,11 +483,13 @@ def main() -> None:
             staged = Path(tmp)
             with usage.Scope(whole=True, interval=.05) as meter:
                 if args.phase == "freeze":
-                    result = freeze(args.data, staged)
+                    result = freeze(args.data, staged, args.previous_work / "freeze" if args.previous_work else None)
                     check_reference(args.data, result["inputs"], read_manifest(reference / "manifest.json"))
                     result["reference"] = signature(reference / "manifest.json")
+                elif args.phase == "price-base":
+                    result = price_base(args.data, args.work, reference, args.previous_work)
                 elif args.phase == "base":
-                    result = base(args.data, args.work, reference, staged, args.workers)
+                    result = base(args.data, args.work, reference, staged, args.workers, args.previous_work)
                 else:
                     result = guide(args.data, args.work, staged, args.workers)
             publish(staged, result, meter)
