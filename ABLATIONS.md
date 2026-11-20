@@ -21311,6 +21311,75 @@ for the pair.
   - its share of the cell margin;
   - whether the detached glob starves the candidate side.
 
+### 2026-11-20 · omni2: S1 on held-free queries, kin2-a's limit, and the Enveda series panel · CPU reads, queued GPU
+
+**S1 without the guard's truths.** The series guard holds 102 of S1's 882
+truths: 95 by list key, the rest by corpus mol_id. A read on all 882 is
+partly a read on structures the guarded runs never trained on. So reads now
+report `held_free` (780 queries) beside `all`. The code is
+`casmi.e2s.kread.s1_held`/`subset_sel`, `kread --held-free` for archived
+reads, and `held_free` in omni's own full reads. The archived omni runs
+trained before the guard, so for them the split is descriptive.
+
+| read (sel) | all 882 | vs kin 16400 | held-free 780 | vs kin 16400 |
+|---|---|---|---|---|
+| kin 16400 | .6959 | | .6989 | |
+| omni-e1 (final, 2922) | .7352 | +.0393 +- .0082 | .7431 | +.0442 +- .0087 |
+| omni-full2 (final, 4000) | .7331 | +.0372 | .7393 | +.0404 |
+
+Fast reads count only the queries whose truth they scored. A review caught
+the CLI labelling a fast read as full, and that is fixed.
+
+**kin2-a (22289) hit its 15-min limit** during the final 16400 read, after
+step 16400. ema_13940, ema_15000 and ckpt (15000) were kept. kin2 S1 sel is
+.6910 at 13940 and .6898 at 15000; kin had .6932 at 13940. That is within
+noise and slightly under, as predicted. mlq marks a limit kill FAILED, which
+skipped its dependents. kin2-b (22310) resumes from 15000, and the chain
+was resubmitted as 22311-22315. Spent: 15.0 GPU-min, for 30.0 so far.
+
+**Enveda series panel, block 00000-00128.** Bench issued a 64,000-row
+shortlist: 128 queries x 500 rows, all formulas. `evaluate build --shortlist
+--panel` packs every row, read through the panel's own spectrum store (its
+peak cap and adduct table are the corpus's). It has 128 truths, 63,961
+scored rows (39 SMILES without a record), 550 spectra and 274,795
+instances. The build is `data/e2s/omni/enveda-s1`. `casmi.omni.panelread`
+reads omni beside stage 1, stage 2, F and q on these rows. It uses the
+grouped RR@25 over the list as issued, with one slot per metric key from
+the row's SMILES (the shortlist's ik14 differs on 5,345 rows). There are
+two scopes:
+- truth formula, as bench reads F and q;
+- the whole shortlist.
+
+The incumbents, n = 128, paired against F with a 90% bootstrap:
+
+| scope | stage1 | stage2 | F |
+|---|---|---|---|
+| truth formula | .882 (-.038) | .967 (+.047 [.019, .079]) | .921 |
+| shortlist | .865 | .956 | .916 |
+
+**Query numbering.** `answers.parquet`'s qid, and `catalogue-v1/rosters`'
+qid, number queries otherwise than the input row (`read_queries`) that the
+pipeline keys its score files by. The two differ on 1,478 of 2,000 Enveda
+queries. My first build joined on answers' qid and found 10 truths. Joining
+through molecule_id maps all 2,000 one to one (`evaluate.panel_answers`).
+Bench's `scripts/bench/incumbent_compare.py` joins answers' qid to the
+shortlist the same way, so its conditional reads take the wrong truths. Only
+10 of block 0-128's queries match. This was reported to bench and the lead.
+
+**Queued panel scores** (snapshot 5986581a0004): kin2 (22328, after kin2-b),
+omni-kin2 (22329) and omni-inv-kin2 with --without-inverse (22330), each
+after its training job.
+- Price: 1-2 GPU-min each, 4.5 for the three.
+- Analytic minimum: 275k instances is a seventh of W1's 1.92M, whose graphs
+  and read take about 110 s, so 15-20 s each.
+
+The panel's q is read once bench writes `writer/rows.parquet`. NP follows
+when bench publishes it.
+
+**Budget.** 30.0 GPU-min spent, about 40 queued: kin2-b 5.6, W1 kin2 2.5,
+the pair 21, their W1 scores 6.5, panel 4.5. That is about 10 over the
+60-min allowance, so the lead was asked to extend it.
+
 ## 2026-11-20: dc2, c2 trained on the decision it serves (agent dc2; brief `docs/briefs/2026-11-20/dc2.md`; code `src/casmi/aligned/dc2.py`; runs `runs/dc2/{listwise,mle}`; scratch `data/tmp/dc2_20261120/`)
 
 Status: bench v3 complete; held-panel reads pending bench's incumbents. No continuation (mle, listwise, raw) and no
