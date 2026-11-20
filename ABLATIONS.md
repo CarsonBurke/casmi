@@ -13253,6 +13253,99 @@ query-dependent part; weight decay bounds it.
   MRR. If it is larger, R has a structure-only term the objective cannot see (C1), and inference should rank on the
   centred R.
 
+## 2026-11-15: omni emission as a marked Poisson process, build 1 (agent omni-s; jobs 20789, 20791, 20792; `runs/omni/ladder/emission-{poisson,kinetics}-9k/`; predictions `runs/omni/ladder/emission-poisson.bench.predictions.json`, `emission-9k.predictions.json`; scratch `data/tmp/poisson_20261115/`)
+
+> Record carried over from branch `omni-s` (b03dc03) on 2026-11-20. The `casmi.forward.poisson` code and
+> `--emission poisson` flag live only on that branch; they were not merged into `main`.
+
+
+`casmi.forward.poisson` replaces the kinetics emission's per-peak match likelihood with a marked point process. Item
+shares are merged over items that make the same ion and split into isotopes. Each ion is observed with probability
+P = sigmoid((mu - v_cut) / s), where the mark is v = log(w / w_max), mu = 0.5 log p + beta and v_cut = v_min (the
+truncation MLE). Noise is a rate in log(pmz / 500), with a uniform m/z times a von Mises in the fractional mass, and
+truncated-exponential marks. The base peak, and every peak of a flat spectrum, has its mark integrated out.
+- **Bugs found before the run, with causes:**
+  - Compiled and CPU results differed by 0.12 nats per spectrum. Triton's fp32 division is not correctly rounded, so
+    w / w_max of the maximum can come out below 1 and the spectrum lost its base peak. The base peak is now chosen by
+    `w == w_max`, first by position, and a test pins it.
+  - Proton- and carrier-column items that make the same ion were not merged. They are now merged through formula-level
+    keys, with the representative taken from the carrier group, whose sub-rows hold that ion's exact centroid.
+  - The link is made only to a valid carrier partner. Without that, formate's water loss gave 0.15 nats on aspirin.
+  - A learned floor on v_cut went degenerate and was replaced by v_min.
+  - `s1_subset` dropped per-cell fields.
+- **Result at 9000 steps, same schedule and read cells (phase_b 0; reads at 3000, 6000 and 9000):**
+
+  | | Poisson | kinetics |
+  |---|---|---|
+  | sel at 3000 / 6000 / 9000 | .635 / .655 / .660 | .679 / .698 / .703 |
+  | median step | 37.5 ms | 30.6 ms |
+  | total | 561 s | 613 s |
+  | peak VRAM | 5.45 GiB | 6.02 GiB |
+
+  - Paired Poisson minus kinetics at 9000: all -.0435 +- .0093 (e180 -.0418 +- .0137, other -.0452 +- .0126);
+    generated -.0181 +- .0057; slice -.0407 +- .0091. Equal wall time gives the same picture.
+  - The step is 1.23x slower than kinetics on the same code. An earlier "about 1.0x" was measured against the older
+    emission-mle step (37.3 ms) and was wrong.
+- **Diagnostics at 9000:**
+  - Explained intensity share: truth .759, slice .672, generated .659, window .385.
+  - comp, the expected observed-ion count per observed peak, is summed over a query's spectra (about 3.4 per query).
+    Its mean is 2.90 per query, about .85 per spectrum, and it rises from 2.78 at 3000. Its sd is 1.19; the score's
+    is 3.73.
+  - sel from the score alone is .660, from the observed-peak term .545 and from comp alone .062.
+  - s = exp(log_detect) is .45-.6, so the mark model is not too broad. Ranking by explained share gives sel .323, and
+    adding it to the score lowers sel. Neither the broad-s hypothesis nor a peak-weighting hypothesis is supported.
+- **Reading, as first made (wrong):** I read comp as per spectrum, so the model seemed to expect about three
+  observable ions for every observed peak. With no rate intercept, the expected count can be calibrated only by
+  moving every mu, so mu would carry both the intensities and the count. Build 2 tested this.
+
+### Build 2: a formation probability (job 20795; `runs/omni/ladder/emission-poisson-form-9k/`, predictions beside it)
+
+Each sub-item forms with probability pi per (domain, cut), so P = pi sigmoid(...). Predicted: pi fits to .15-.35,
+comp falls below 1 and sel rises by .01-.03.
+- **Measured:**
+  - pi fit .63-.89, and comp barely moved (2.69 at 9000).
+  - sel at 3000 / 6000 / 9000 was .632 / .658 / .667.
+  - Paired against build 1 at 9000: +.0073 +- .0076, not resolved.
+  - Paired against kinetics at 9000: -.0362 +- .0090 (e180 -.0326, other -.0399).
+  - Equal wall time, Poisson at 9000 (417 s of steps) against kinetics at 9000 (317 s): the same -.036.
+  - The median step was 38.8 ms. The total was 720 s against build 1's 561 s, while another casmi job held the GPU.
+- **Reading:** pi near .8 and comp unchanged mean the count was never miscalibrated. Per spectrum, comp is about .8
+  per observed peak, consistent with the explained shares. The build 1 reading came from treating a per-query sum as
+  a per-spectrum quantity.
+- **Where the loss is:** per query (`data/tmp/poisson_20261115/where.py`), the loss is spread over every quartile of
+  window size, the truth's explained share and the truth's comp. 27 % of queries rank worse and 19 % better; no slice
+  carries it.
+- **Next:** the one input kinetics has and Poisson lacks is the candidate-free per-peak gate (ConditionEncoder and
+  PeakNoise). It sees each peak's context, which neither the peak's m/z nor its mark carries. Build 3 weighs each
+  peak's noise and ions by it: log(g lambda_noise + (1 - g) sum ion).
+
+### Build 3: kinetics' per-peak gate (job 20810; `runs/omni/ladder/emission-poisson-gate-9k/`, predictions beside it; reverted)
+
+Build 2 plus kinetics' own candidate-free gate (ConditionEncoder and PeakNoise at noise_dim 64, ffn 2):
+log(g lambda_noise + (1 - g) sum ion) per peak.
+- **Predicted:** sel .685-.71; the truth's explained share up and the window's down.
+- **Measured:**
+  - The run stopped at step 7100 on the trainer's GPU-idle watchdog; its last read is at 6000. Total 580 s; median
+    step 40.3 ms.
+  - sel at 3000 / 6000 was .605 / .637.
+  - Paired against build 2 at 6000: -.0211 +- .0078, with e180 -.0426 +- .0115 and other +.0004 +- .0106.
+  - Paired against kinetics at 6000: -.0606 +- .0094.
+  - The NLL fell to .62 per peak (reference .99).
+  - The explained share rose for every row kind, the window's most (.39 to .52).
+- **Reading:** the NLL trains g to call fragment-like peaks ions, whatever the candidate. That raises every
+  candidate's explained share and narrows their differences, so the likelihood improves while the ranking worsens.
+  Inside the Poisson model the gate's odds multiply the model's own noise-against-ion odds, so this weighting has
+  nothing to anchor it. The prediction failed in direction, not just in size, and the gate was removed.
+
+### Poisson emission: where it stands
+
+- After three builds it ranks .036 below kinetics at equal steps and equal wall time.
+- Its step is 1.27x slower (38.8 against 30.6 ms).
+- Neither the count calibration nor the gate explains the gap, and the per-query loss has no locus. What remains
+  different from kinetics is the intensity model: kinetics renormalises the detected shares against the peaks'
+  intensity shares, while Poisson uses logistic marks around 0.5 log p + beta.
+- The code stays at build 2 (`--emission poisson`); it is not the default.
+
 ## 2026-11-16: aligned writer v0 (de novo head; queued, job 20891)
 
 Design, measurements, reads and predictions: `docs/history/aligned-design-2026-11-16.md` (red-teamed before any run;
