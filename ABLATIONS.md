@@ -12284,6 +12284,10 @@ Writing at current rates is worth about .01. +.02 needs about 2.7x the NP condit
 
 ### Issued-list ranking budget and reader (2026-11-19, rerank)
 
+C3 in these rerank studies denotes the original evaluation class. The
+[present-day indexed catalogue audit](#static-c3-versus-indexed-catalogue-membership) splits that class
+by exact competition-key membership and separates it from current W1 list presence.
+
 Allocation prediction (before the CPU read). C2 should carry the largest native-judge share, most loss should be within the truth's formula, and catalogue and generated blockers should both contribute. Rank 26–500 mass will depend more on removing several blockers jointly than on correcting rank 1. The hidden .13/.07 budget is an estimate from submission probes and is separate from the archived offline loss. Read plain W1, weight-2 incumbent and the shipped top 25 separately, one slot per competition key. Compute 0 GPU-s, about .005 CPU-h (analytic floor .002 CPU-h for one projected list decode, selected fingerprint gathers and three grouped rankings), peak process RSS .65 GiB (working-set floor about .19 GiB including runtime, one projected row group, blocked-pair rows and fingerprint batches). Use the native judge plus each unweighted source/class cell and published .510 keys.
 
 Allocation rerun prediction. The first pass took 6.85 process CPU-s, 1.62 GiB RSS (1.04 GiB scope anon) and about 92 s wall. Keeping multiple full candidate tables and sorting across all rows exceeded the RSS prediction. The revised pass processes one slim order at a time, reads spellings only for selected non-DB SIDs, and gathers mmap fingerprints in SID order to reduce random reads. It should reproduce all loss totals, bound restoration with the exact within-formula slot oracle, and match each archive query. Estimate .004 CPU-h (minimum .002 CPU-h to project and count all lists), 0 GPU-s, .75 GiB peak RSS (minimum .20 GiB for one compact order, rank and key checks and interpreter). File RSS includes selected mapped pages.
@@ -12813,3 +12817,54 @@ The simulation takes 512 deterministic draws over 2,750 query bags. It used 7.92
 RSS and .453 GiB scope anon. The .63 GiB RSS estimate understated the file-backed working set. The
 calibration replay used 19.45 process CPU-s and .744 GiB RSS (.544 GiB scope anon). Both stages reused
 existing score or embedding caches and used zero GPU-s.
+
+#### Static C3 versus indexed catalogue membership
+
+Prediction before the CPU audit. Much of the oracle's gain on listed static C3 should come from truths
+currently catalogued. The fraction on the complete C3 panel may be lower, including a large absent-cell
+zero-gain component. Use the current registered full isomer store with no W1 masks or formula restriction.
+Read certified metric-key-positive anchor mappings, then verify same-skeleton survivors across all
+catalogue formulas by the existing exact competition-key cache route. Preserve unresolved results if a
+certificate or key is missing. Do not equate either store membership or static evaluation class with
+an actual existing W1 slot. Estimate .007 CPU-h (minimum .002 for the catalogue certificate scan and
+projected score joins), 0 GPU-s, .95 GiB RSS (minimum .35 GiB plus file-backed pages). No inference or fits.
+
+Audit replay prediction. Verify the full-store scan itself has no uncertified rows, check Astra's 382 edge
+labels on their exact query and truth key, and add same/across-provenance placebo summaries with the same
+membership distinction. Expect the same rank results. Budget .004 CPU-h (minimum .002), 0 GPU-s peak process
+RSS 1.28 GiB (minimum .35 GiB plus the .68 GiB mapped certificate array).
+
+**Audit result.** The current indexed catalogue is the unmasked 90,821,723-row `data/e2s/isomers`
+build `a8aca4d06680`. Exact positive anchors account for 1,123 truths. The all-formula certificate
+scan of the remaining 23 touches five candidate rows and verifies one additional exact competition key.
+There are zero uncertified catalogue rows or unresolved queries. All 382 of Astra's selected verifier-
+failure crossings on 51 static C3 queries match catalogue-present truth keys.
+
+| Static C3 source | Catalogue present / absent | Listed by W1 among present / absent | Within-cell judge oracle gain among present / absent |
+| --- | ---: | ---: | ---: |
+| NP | 97 / 0 | 95 / 0 | +.4074 / — |
+| Pub | 583 / 2 | 435 / 0 | +.1551 / .0000 |
+| Enveda-180 | 444 / 20 | 109 / 2 | — |
+
+This oracle uses the original formula-fold within-provenance reader and the true candidate provenance.
+The independent source-and-formula-held-out oracle gives +.4078 NP and +.1525 pub, both in the
+catalogue-present cells. The 22 indexed-absent truths contribute zero to either oracle gain. The two
+indexed-absent Enveda-180 truths on W1 are already first. The fixed native judge assigns .38965 weight to
+the static C3 indexed-present cells and .00035 to the indexed-absent cell. Every W1 static C3 loss at ranks
+2–500, and every exact far f0 placebo edge in the reported NP/public static C3 cells, is for a current
+catalogue truth. The NP f0 real-minus-donor margin remains −.2635 on .01716 judge debit, and the public
+margin +.1143 on .03053 debit, both conditional on indexed presence. The membership split also accompanies
+the witness reweights and same/across-provenance placebo tables.
+
+The static labels describe the constructed evaluation panel. Current unmasked catalogue membership, actual
+W1 list presence and candidate provenance are distinct. Catalogue presence leaves open how a W1 candidate was
+retrieved or generated. Indexed absence is scoped to the registered build, which excludes some raw-database
+structures. In particular the two absent public queries, 677 and 1586, are permanently charged quaternary
+ammoniums. These cells cannot establish physical novelty or estimate reranker gains on truly novel molecules.
+
+The replay used 6.40 process CPU-s, 1.406 GiB RSS and .542 GiB scope anon with zero GPU use. The certificate
+scan's mapped pages contributed to the RSS above the process forecast.
+[Per-query membership](data/tmp/rerank_20261119/catalogue_c3.parquet) ·
+[Rank and oracle split](data/tmp/rerank_20261119/catalogue_c3_ranks.csv) ·
+[Placebo split](data/tmp/rerank_20261119/catalogue_c3_placebo.csv) ·
+[Binding and usage](data/tmp/rerank_20261119/catalogue_c3_usage.json)

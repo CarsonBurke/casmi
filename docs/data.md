@@ -423,3 +423,9 @@ adds `source_calibration.csv`, `source_calibration_bins.csv` and `source_calibra
 (766,614 B total) for pooled, per-source and mix24 reliability of the archived heads and homolog
 sensitivity. The [calibration ablation](../ABLATIONS.md#calibrated-provenance-requirement-and-diagnostic-reliability)
 consumes both output sets. The original per-query ledgers keep their existing bindings.
+
+`scripts.rerank.catalogue_c3` audits the 1,146 original C3 queries against the unmasked current isomer-store
+build, using the existing positive anchor map and certificate shortlist plus competition-key cache. It writes
+`catalogue_c3.parquet`, `catalogue_c3_ranks.csv`, `catalogue_c3_placebo.csv` and `catalogue_c3_usage.json`
+under `data/tmp/rerank_20261119/` (129,141 B together). The
+[static C3 membership ablation](../ABLATIONS.md#static-c3-versus-indexed-catalogue-membership) consumes them.
