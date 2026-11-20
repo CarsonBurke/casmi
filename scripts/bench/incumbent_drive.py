@@ -17,7 +17,8 @@ LAUNCH = Path(__file__).with_name("incumbent_run.sh")
 PHASES = (
     "prepare", "bind-base", "pack-base", "inverse-base", "guide", "bind-guided", "pack-guided", "inverse-guided",
     "shortlist", "pack-forward", "stage2", "readout-pack", "readout", "rank-stage2",
-    "writer-pack", "writer-read", "writer-written-pack", "writer-written-read", "writer", "issue", "compare", "catalogue-q",
+    "writer-pack", "writer-read", "writer-decode", "writer-written-pack", "writer-written-read", "writer", "issue", "compare",
+    "catalogue-q",
 )
 
 
@@ -55,8 +56,11 @@ def limit(phase: str, work: Path, owners: int, scans: int) -> int | None:
     if phase == "readout":
         return round(45 + 80e-6 * scans * 500)
     if phase == "writer-read":
-        rows = read(work / "writer-pack/complete.json")["metrics"]["teacher"]["readable"]
-        return round(80 + owners + .0005 * rows)
+        batches = read(work / "writer-pack/complete.json")["metrics"]["teacher"]["blocks"]
+        return round(55 + .7 * batches)
+    if phase == "writer-decode":
+        eligible = read(work / "writer-pack/complete.json")["metrics"]["generation_queries"]
+        return round(60 + .85 * eligible)
     if phase == "writer-written-read":
         rows = read(work / "writer-written-pack/complete.json")["metrics"]["teacher"]["readable"]
         return round(45 + .0015 * rows)

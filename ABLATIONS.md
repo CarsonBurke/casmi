@@ -20433,10 +20433,11 @@ from the raw token draws. The minimum is one canonical token plan
 per requested drawing, plus one evidence annotation per native
 formula hypothesis. Predict 35–260 CPU-s and <2.5 GiB anon for the
 shortlist pack and 30–180 CPU-s and <2.5 GiB for sampled keying and
-its teacher pack. Enveda uses two workers while NP uses six. Cap
-the first c2 lease at 80 s plus 1 s per query and .5 ms per readable
-shortlist row. Cap the generated reread at 45 s plus 1.5 ms per
-readable written row. Both caps are checked against the shared ledger.
+its teacher pack. Enveda uses two workers while NP uses six. Give the
+shortlist teacher, sampler and generated reread separate signed leases.
+Their caps are 55 s plus .7 s per staged teacher batch, 60 s plus .85 s
+per eligible decode, and 45 s plus 1.5 ms per readable written row.
+All three are checked against the shared ledger.
 
 Staged forward job 22282 published all 64,000 rows and its
 signed peak arrays after 103.65 s in native forward. Staged

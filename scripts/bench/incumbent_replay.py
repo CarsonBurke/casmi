@@ -21,7 +21,8 @@ KEYS = ("qid", "ik14")
 PHASES = (
     "prepare", "bind-base", "pack-base", "inverse-base", "guide", "bind-guided", "pack-guided", "inverse-guided",
     "shortlist", "pack-forward", "stage2", "readout-pack", "readout", "rank-stage2",
-    "writer-pack", "writer-read", "writer-written-pack", "writer-written-read", "writer", "issue", "compare", "catalogue-q",
+    "writer-pack", "writer-read", "writer-decode", "writer-written-pack", "writer-written-read", "writer", "issue", "compare",
+    "catalogue-q",
 )
 
 
@@ -373,6 +374,8 @@ def writer(args, out: Path) -> dict:
 
     incumbent_writer.environment()
     if args.phase == "writer-read":
+        return incumbent_writer.read_shortlist(args, out)
+    if args.phase == "writer-decode":
         return incumbent_writer.decode(args, out)
     if args.phase == "writer-written-read":
         return incumbent_writer.read_written(args, out)
@@ -429,7 +432,7 @@ def main() -> None:
         "prepare": prepare, "bind-base": bind, "pack-base": pack, "inverse-base": inverse, "guide": guide,
         "bind-guided": bind, "pack-guided": pack, "inverse-guided": inverse, "shortlist": shortlist,
         "pack-forward": pack_forward, "stage2": stage2, "readout-pack": readout_phase, "readout": readout_phase,
-        "rank-stage2": rank_stage2, "writer-pack": writer, "writer-read": writer,
+        "rank-stage2": rank_stage2, "writer-pack": writer, "writer-read": writer, "writer-decode": writer,
         "writer-written-pack": writer, "writer-written-read": writer, "writer": writer, "issue": issue, "compare": compare,
         "catalogue-q": project,
     }[args.phase]
@@ -440,8 +443,9 @@ def main() -> None:
         "shortlist": ["guide", "inverse-guided"], "pack-forward": ["shortlist"], "stage2": ["shortlist", "pack-forward"],
         "readout-pack": ["stage2"], "readout": ["stage2", "readout-pack"],
         "rank-stage2": ["shortlist", "stage2", "readout"], "writer-pack": ["rank-stage2"], "writer-read": ["writer-pack"],
-        "writer-written-pack": ["writer-pack", "writer-read"], "writer-written-read": ["writer-written-pack"],
-        "writer": ["rank-stage2", "writer-pack", "writer-read", "writer-written-pack", "writer-written-read"],
+        "writer-decode": ["writer-pack"], "writer-written-pack": ["writer-pack", "writer-decode"],
+        "writer-written-read": ["writer-written-pack"],
+        "writer": ["rank-stage2", "writer-pack", "writer-read", "writer-decode", "writer-written-pack", "writer-written-read"],
         "issue": ["writer"], "compare": ["shortlist", "readout", "rank-stage2", "writer", "issue"], "catalogue-q": ["writer"],
     }[args.phase]
     reference = digest(args.reference / "manifest.json")

@@ -172,6 +172,18 @@ def prepare(args, out, q, spectra):
     return {"step": step, "teacher": teacher, "generation_queries": len(todo), "draws": rule["draws"]}
 
 
+def read_shortlist(args, out):
+    from casmi.aligned import score
+
+    model, saved, device = score._cuda(args.writer / "run")
+    step, _ = release(args.writer)
+    if int(saved["step"]) != step:
+        raise ValueError("the staged shortlist writer step changed between CPU and CUDA")
+    values, report = read_teacher(args.work / "writer-pack", model, device)
+    values.write_parquet(out / "rows.parquet")
+    return report
+
+
 def decode(args, out):
     import torch
 
@@ -184,9 +196,6 @@ def decode(args, out):
     if int(saved["step"]) != step:
         raise ValueError("the staged writer step changed between CPU and CUDA")
     vocab = Vocab(tuple(saved["vocab"]))
-    values, report = read_teacher(root, model, device)
-    values.write_parquet(out / "rows.parquet")
-    print(json.dumps({"teacher": report}), flush=True)
     counts = np.load(root / "generation-counts.npy")
     todo = np.load(root / "generation-todo.npy")
     native_sample = reach.sample
@@ -223,8 +232,7 @@ def decode(args, out):
         np.savez(out / "draws.npz", index=np.empty(0, np.int64), ids=np.empty(0), scores=np.empty(0), ended=np.empty(0))
     state = last.rng.get_state().numpy() if last is not None else inherit
     np.save(out / "writer-rng.npy", np.empty(0, np.uint8) if state is None else state)
-    return {"shortlist_reader": report, "decode_queries": len(draws), "decode_gpu_s": decoder.seconds,
-            "decode_seconds": time.monotonic() - began}
+    return {"decode_queries": len(draws), "decode_gpu_s": decoder.seconds, "decode_seconds": time.monotonic() - began}
 
 
 def pack_written(args, out, q, spectra):
@@ -238,7 +246,7 @@ def pack_written(args, out, q, spectra):
     resources = usage.Workers()
     keyed = []
     n_spellings = n_valid = 0
-    with np.load(args.work / "writer-read/draws.npz") as d:
+    with np.load(args.work / "writer-decode/draws.npz") as d:
         native = list(formulas.iter_rows())
         args_list = ((native[int(i)][0], ids, scores, done, native[int(i)][1])
                      for i, ids, scores, done in zip(d["index"], d["ids"], d["scores"], d["ended"], strict=True))
@@ -273,6 +281,7 @@ def issue(args, out, q, spectra):
     root = args.work
     step, rule = release(args.writer)
     read_report = json.loads((root / "writer-read/complete.json").read_text())["metrics"]
+    decode_report = json.loads((root / "writer-decode/complete.json").read_text())["metrics"]
     ranked = pl.read_parquet(root / "rank-stage2/stage2.parquet", columns=list(serve.RANKING))
     native_fuse = serve.fuse
 
@@ -283,20 +292,20 @@ def issue(args, out, q, spectra):
 
     def likelihoods(*unused):
         table = pl.read_parquet(root / "writer-read/rows.parquet")
-        return table, read_report["shortlist_reader"]
+        return table, read_report
 
     def written(*unused):
         candidates = pl.read_parquet(root / "writer-written-pack/drawn.parquet")
         scores = pl.read_parquet(root / "writer-written-read/scores.parquet")
         table = candidates.join(scores, on=KEYS, how="left", validate="1:1", maintain_order="left")
-        return table, {"structures": table.height, "decoded_queries": read_report["decode_queries"]}
+        return table, {"structures": table.height, "decoded_queries": decode_report["decode_queries"]}
 
     serve.Served.load = lambda *args, **kwargs: SimpleNamespace(step=step)
     serve.fuse = fuse
     serve.likelihoods = likelihoods
     serve.written = written
     answers, report = serve.served_answers(ranked, q, spectra, args.writer / "run", work=out, workers=args.workers, **rule)
-    read_share = min(report["read_share_of_queries"], read_report["decode_queries"] / ranked["qid"].n_unique())
+    read_share = min(report["read_share_of_queries"], decode_report["decode_queries"] / ranked["qid"].n_unique())
     if read_share < .5 or answers.is_empty():
         raise ValueError(f"served writer coverage fell below the frozen release threshold: {read_share:.3f}")
     answers.sort("qid", "score", "ik14", descending=[False, True, False], nulls_last=True).group_by(
@@ -305,6 +314,6 @@ def issue(args, out, q, spectra):
     for name, phase in (("cands", "writer-pack"), ("written", "writer-written-pack")):
         os.link(root / phase / "drawings.parquet", out / f"{name}-drawings.parquet")
         os.link(root / phase / "scored-drawings.parquet", out / f"{name}-scored-drawings.parquet")
-    os.link(root / "writer-read/writer-rng.npy", out / "writer-rng.npy")
+    os.link(root / "writer-decode/writer-rng.npy", out / "writer-rng.npy")
     return {"queries": len(q), "shortlist_q": report["writer"]["read_rows"],
             "shortlist_reader": report["writer"], "writes": report.get("written"), "read_share": read_share}

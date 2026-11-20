@@ -62,7 +62,7 @@ case "$phase" in
     prepare|bind-base|pack-base|guide|bind-guided|pack-guided|shortlist|pack-forward|readout-pack|rank-stage2|writer-pack|writer-written-pack|writer|issue|compare|catalogue-q)
         exec "${command[@]}"
         ;;
-    inverse-base|inverse-guided|stage2|readout|writer-read|writer-written-read)
+    inverse-base|inverse-guided|stage2|readout|writer-read|writer-decode|writer-written-read)
         limit=${5:?GPU phases require a projected lease limit}
         if ((limit < 1 || limit > 900))
         then
