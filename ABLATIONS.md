@@ -15673,3 +15673,16 @@ offsets directly. Uncapped and censored RR are pending the score
 read and a defensible detection calibration.
 [Scope and archive baseline](data/tmp/physics_20261119/no_caps_scope/scope.json) ·
 [Bound views](data/tmp/physics_20261119/no_caps_scope/blocker_views.parquet).
+
+The cap-only comparison can change 3,177 blocker pairs across 328
+queries (debit .13747). By pool, the affected counts are 520/964
+Enveda-180, 1,127/1,729 NP and 1,530/8,056 public. Only 313 of these
+affected pairs have complete exact archived scores. The affected
+query clusters have effective size 32.65 by allocated debit. Report
+paired formula/query-cluster uncertainty because a few heavy queries
+can dominate. The projected strata read used .019 CPU-s and .043 GiB
+anon. Macro's review calls for a tail-addition control with the
+original 128 inputs and weights held fixed. The ordinary all-peak
+read changes rank/count noise features and normalization as well as
+adding peaks, so the two contrasts answer distinct questions.
+[Coverage strata](data/tmp/physics_20261119/no_caps_scope/blocker_strata.json).
