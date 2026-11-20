@@ -332,3 +332,19 @@ This permits new subgraphs and ring closures. Compare the integrated head, archi
 guide and fresh A at equal output and F budgets, with a matched-donor ablation.
 The generation line owns proposals and uses Astra's frozen issuer for mixed-list
 evaluation. The physics line owns fragment features and their physical alignment.
+
+## Fixed-graph gate and division of work
+
+On D10's strict support, F gains .330 in truth preference on its own scan bags
+against matched wrong bags. A loses .038 on the same physical pairs and exact
+drawings. The surplus is .367 [.271,.464] overall and .420 on 119 F-readable
+misses. T-C's candidate selection and five NP-like queries limit transport.
+Use the guarded signed native c2 side for a value-head warm start and preserve D10
+formula groups. There are 125 formula-disjoint fit bags and 500 branch pairs after
+excluding the three shared formulas. Physics owns completed-drawing features and
+their scan binding with c2-rank. Generation owns A's natural trajectories and
+prefix residual. Start with scalar completed-graph own/donor targets; train a
+small residual per possible next action and use natural A trajectories for prefix
+occupancy. Keep the native vs shuffled spectrum control and matched A restart.
+[Crossed results](../../data/tmp/denovo_crossed_20261120/result.json) ·
+[Value protocol](../../data/tmp/denovo_value_20261120/PREDICTIONS.md)

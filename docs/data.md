@@ -508,3 +508,25 @@ A transient user service waits for D6's published parity gate, submits the 420 s
 D9 decoder lease through the repository queue wrapper when eligible, records
 `decode_lease.json` and starts the already priced CPU keying on successful decode.
 Fresh F scoring depends on the actual capped shape counts.
+
+### Fixed crossed bags and prefix branch support
+
+`data/tmp/denovo_crossed_20261120/` binds 132 clean-z query rows to 259
+own/donor physical scan pairs and 660 exact drawn graph SID/token rows.
+`pairs.parquet` (8.7 KiB) and `drawings.parquet` (20 KiB) are bound by
+`plan.json`. Builder `scripts/denovo/crossed_bags_plan.py` reuses T-C donors,
+native spectrum rows, wpack2, corpus structures and the shared graph index.
+`f_views.parquet` (29 KiB), `scores.parquet` (26 KiB) and `queries.parquet`
+(7.4 KiB) hold raw F views, F/A candidate scores and query interactions.
+`scripts/denovo/crossed_bags_score.py` streams cached F step-4737 members and
+reads A on CPU. `scripts/denovo/crossed_bags_sensitivity.py` produces
+`sensitivity.json` (3.8 KiB), with checkpoint receipts and score-margin
+direction by T-C rival role. Consumers are the D10 ablation and value-head plan.
+
+`data/tmp/denovo_value_20261120/` records signed guarded first128 R2 native
+candidate branch support. `branches.parquet` holds 512 path divergences and
+D10 formula eligibility; `preflight.json` binds the published physical side
+and reports support. `prepared_only.json` is the preliminary c5-only witness and
+`overlap.json` the exact D10 identity/formula/scan check. Builder is
+`scripts/denovo/value_branches.py`. It reuses guarded candidate token offsets and
+adds no molecular descriptors. Consumers are D11 and the prefix-value prototype.
