@@ -405,3 +405,16 @@ receipts, built by `scripts/denovo/headroom.py`. `series_reach.json` (3,807 B) c
 effective sample sizes. `scripts/denovo/series_reach.py` reads the archived v3 A read and
 gathers existing heavy-atom counts from wpack2. The D2/D3 ABLATIONS entries and generation
 decision consume both receipts.
+
+### Physics placement support
+
+`data/tmp/physics_20261119/placement_support/` retains the diagnostic for the 4,872
+same-formula metric-key crossings in Astra's .510 placement loss ledger. It holds
+`crossings.parquet` (266,351 B, per-edge support mass and fragment-table count margin),
+`summary.tsv` (10,253 B, source and Tanimoto breakdown), `f_margin.tsv` (5,980 B,
+source and native F margin sign), and `usage.json` (2,730 B, bindings and resources).
+`placement_support_first/usage.json` is the first run's resource comparison. Builder
+[scripts/physics/placement_support.py](../scripts/physics/placement_support.py) reads
+the archived chemistry ledger, eval_lists/v1 acquisitions, the shared spectrum store,
+and registered molstore records. The ABLATIONS entry consumes these files. No
+fragment or spectrum store was extended.

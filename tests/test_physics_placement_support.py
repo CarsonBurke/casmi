@@ -18,4 +18,4 @@ def test_equal_coverage_can_have_different_explanations():
     truth = np.array([[True, True, False, False]])
     rival = np.array([[False, True, True, False]])
     weights = np.array([.125, .5, .125, .25])
-    np.testing.assert_array_equal(difference(truth, rival, weights), [[.125, .125]])
+    np.testing.assert_array_equal(difference(truth, rival, weights), [[.125, .125, .5, .25]])
