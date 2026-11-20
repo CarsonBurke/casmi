@@ -20080,3 +20080,27 @@ support and normalized probabilities over all observation outcomes.
 [Mark receipt](data/tmp/physics_20261119/c2_full_peak/peak_marks.json) ·
 [Predictions](data/tmp/physics_20261119/c2_full_peak/mark_prediction.md) ·
 [Normalization test](tests/test_aligned_peak_marks.py).
+
+**Staged graft CPU parity.** The admitted raw fit uses 962,490 peaks
+across 1,017 signed TRAIN owners, compared with 100,536 peaks at released
+support. Both arms keep the same released quota-118 compatibility trunk and
+receive a zero-output-initialized adapter over their respective peak input.
+The adapter keeps the decoder memory size fixed and uses packed cross-attention
+over the peaks. Frozen c2 and the zero graft matched memory and score bits
+on CPU across three fit-batch sizes (10,525, 15,175 and 31,607 raw peaks,
+seven represented canonical bucket paths per arm). CPU parity and host
+preparation used 22.87 CPU-s, .845 GiB anonymous, 1.496 GiB RSS. The
+first try timed out when it needlessly rescored all rivals in each sampled
+list on CPU. Using one canonical spelling per occupied length bucket
+kept the exact parity check and removed the redundant rival work. The
+measured 22.87 CPU-s also exceeds the revised 6–14 s forecast because the
+scope includes once-only top-118 annotation for all fit bags and repeated
+legacy encodes required by the reference Scorer comparison. The measured
+memory matches the revised budget.
+
+Only Pluskal provides enough calibrated repeat support for a nonzero
+intensity mark likelihood in this fit. Enveda still contributes relative
+intensity features. Absolute likelihood bin normalization and censoring
+are tested separately, with no such absolute score added to this graft.
+[Preparation receipt](data/tmp/physics_20261119/c2_peak_graft/input_raw/parity.json) ·
+[Profile price and decision rule](data/tmp/physics_20261119/c2_peak_graft/PREDICTIONS-TRAIN.md).

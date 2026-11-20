@@ -1637,3 +1637,13 @@ arrays. The builder
 [scripts/physics/c2_peak_marks.py](../scripts/physics/c2_peak_marks.py)
 reads protected-panel-filtered fit rows, projected corpus acquisition metadata
 and the sparse raw restoration. The c2 full-peak adapter consumes it.
+
+The c2 graft experiment's
+[parity receipt](../data/tmp/physics_20261119/c2_peak_graft/input_raw/parity.json)
+also binds the two prepared host caches. `fit_batches.pt` (26 MiB,
+1,017 bags and 31,626 candidate paths) and `profile_batches.pt` (1.3 MiB,
+three actual batches) contain compatibility writer annotations, grouped
+canonical tokens and ordered physical scan IDs. Builder and consumer
+`scripts/physics/c2_peak_train.py` reuses the discriminative cohort and
+separate registered raw tails. The prepared caches do not duplicate
+the all-clean peak payload.
