@@ -48,3 +48,21 @@ def test_sham_rotates_only_explanation_alignment_within_scan():
     np.testing.assert_array_equal(shuffled, [6, 7, 5, 10, 11, 12, 8, 9])
     np.testing.assert_array_equal(query, q_sham)
     np.testing.assert_array_equal(owner, owner_sham)
+
+
+def test_c2_adapter_requires_every_requested_view_for_a_finite_score():
+    import polars as pl
+
+    from scripts.physics.export_arm import arm_scores
+
+    roster = pl.DataFrame({
+        "qid": [7, 7, 8],
+        "drawing_id": [10, 11, 10],
+        "row": [20, 21, 20],
+        "spectrum_rows": [[2, 1], [1, 2], []],
+    })
+    physical = pl.DataFrame({"row": [20, 20, 21, 21], "spectrum_row": [1, 2, 1, 2], "physics": [2., 4., 3., float("nan")]})
+    result = arm_scores(roster, physical, "physics")
+    assert result["score"].to_list() == [3.0, None, None]
+    assert result["requested"].to_list() == [2, 2, 0]
+    assert result["scored"].to_list() == [2, 1, 0]
