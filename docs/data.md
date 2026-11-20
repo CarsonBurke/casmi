@@ -429,3 +429,40 @@ build, using the existing positive anchor map and certificate shortlist plus com
 `catalogue_c3.parquet`, `catalogue_c3_ranks.csv`, `catalogue_c3_placebo.csv` and `catalogue_c3_usage.json`
 under `data/tmp/rerank_20261119/` (129,141 B together). The
 [static C3 membership ablation](../ABLATIONS.md#static-c3-versus-indexed-catalogue-membership) consumes them.
+
+### Library analog inputs for the shared judge
+
+The eval bank at `data/tmp/judge_analog_20261119/eval/` is keyed by the same
+`qid` as the held-out c2 PairTable. [The bank builder](../scripts/rerank/analog_bank.py)
+retrieves up to eight donors per query from the published hybrid index.
+`donors.parquet` names the donor molecule, physical donor and winning query
+acquisitions, similarities, measured precursor deltas and registered
+`molgraph_a9_b3_max128` rows. `peak_off.npy` indexes the donor's rows in
+`peaks.npy`. Each row has query m/z, query neutral loss and intensity, followed
+by the matched donor intensity and residual for each of the direct and
+precursor-shift alignments. Up to 32 cleaned query peaks enter per donor.
+`build.json` binds the query file and graph/index generations.
+
+The eval query removes its acquisition copies and known processed C1 copies.
+The existing C1 reference policy permits independent spectra for the same
+identity. The KG builder uses the `bag` ID in place of `qid`, withholds the
+bag's own identity and acquisition copies, and globally withholds acquisition
+groups and known processed copies from the held-out eval bags.
+
+The consumer is [PairAnalogChannel](../src/casmi/analog_channel.py). Construct
+`AnalogBank(bank_dir, query_file)` and pass the PairTable's query IDs in its
+exact row order to `PairAnalogChannel`. Register the resulting module in
+`Judge(..., channels=[channel])` and pass PairTable row IDs through
+`Judge.forward(..., ids=pair_ids)`. CPU row IDs avoid a device synchronization
+for bank lookup. The channel learns through the judge's listwise loss. It
+encodes each unique donor graph once per batch and returns candidate-conditioned
+evidence with an availability bit. The [c2-rank reader](../.worktrees/c2-rank/scripts/c2rank/head.py)
+accepts the resulting held-out scores as `arms/<name>.parquet`, keyed by
+`(qid, drawing_id)`.
+
+The eval bank occupies 10.9 MiB. It holds 21,931 donor records and 386,499
+peak rows for 2,743 queries. Its lookup added two entries to the existing
+`molgraph_a9_b3_max128` cache at rows 47,786,934–47,786,935 via the usual
+`graph_cache().rows` path. One lacks a usable graph. The
+[bank receipt](../data/tmp/judge_analog_20261119/eval/build.json) records
+the retrieval and validation resource use.
