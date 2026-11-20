@@ -79,6 +79,9 @@ def decoys(p: pl.DataFrame) -> np.ndarray:
 
 KG = ROOT / "data/aligned/c2tables/v1/kgroups5k"
 SCAN = ROOT / "data/aligned/c2tables/v1/s2scan"  # physics' S2 single-scan base requests: scored out of fold, never trained
+# sides scored out of fold and never trained (fold of the pair's formula), with the keys their scores carry: physics'
+# S2 single-scan requests and T1's 2x2 measured pairs (rethink 2026-11-20)
+SIDES = {"s2scan": ("row", "spectrum_row"), "t1": ("bag", "qid", "ik14")}
 S2 = ROOT / "data/e2s/ksel/s2.parquet"
 KG_ROWS, KG_COLS = 512, 512  # kgroups row lists (bags) and column lists a step
 
@@ -137,7 +140,11 @@ ARMS = {
     "judge+f0front": (False, False, ("eval_row",)),
     "judge+f0raw": (False, False, ("eval_row",)),
     "judge+f0": (False, False, ("eval_row",)),
+    "judge@1/4": (False, False, ("eval_row",)),
+    "judge@1/2": (False, False, ("eval_row",)),
 }
+# judge@F: the judge trained on a share F of each fold's training queries (a fixed draw per fold), the same epochs:
+# a learning curve with `judge` as its full point, read on the same held-out folds
 # Provenance (+prov) is a diagnostic input only: in the archives behind eval_lists, true nominations were removed and
 # their labels reinserted, so a row's kind is label-correlated by construction (Astra, binding). Primary arms carry
 # no provenance; a +prov arm beside its masked twin shows how much of a gain rides on it. (kgroups' kind is too: a
@@ -152,12 +159,14 @@ F0 = ROOT / "data/tmp/f0_centre_20261119/features.parquet"
 ANALOG = ROOT / "data/tmp/judge_analog_20261119/eval"  # rerank's library-analog bank (`casmi.analog_channel`)
 
 
-PARTS = ("base", "analog", "q0", "f0")  # train jobs: the analog arms apart (each a GPU slice); files carry the part's name
+PARTS = ("base", "analog", "q0", "f0", "curve")  # train jobs: the analog arms apart (each a GPU slice); files carry the part's name
 
 
 def part_of(arm: str) -> str:
     if "-q0" in arm:
         return "q0"
+    if "@" in arm:
+        return "curve"
     if "+f0" in arm:
         return "f0"
     return "analog" if arm.endswith(("+analog", "+analog0")) else "base"
@@ -230,13 +239,14 @@ def train(out: Path, part: str) -> None:
                     got.append(call(head, tab, kinds, torch.from_numpy(np.concatenate(part)), grp).float().cpu().numpy())
             return np.concatenate(got)
 
-        # the single-scan side: one list per spectrum (its requested drawings), catalogue provenance
-        sc = pl.read_parquet(SCAN / "pairs.parquet").with_columns(fold_of("formula"))
-        scan_table, scan_ok = table_of(SCAN, sc["c"].to_numpy())
-        scan_kind = torch.zeros(sc.height, dtype=torch.long, device=dev)
-        scan_fold = sc["fold"].to_numpy()
-        scan_lists = lists(sc["bag"].to_numpy(), np.ones(sc.height, bool))
-        scan_scores = []
+        # the scored-only sides: one list per bag (its drawings), catalogue provenance
+        sides = {}
+        for name in SIDES:
+            root = ROOT / "data/aligned/c2tables/v1" / name
+            sc = pl.read_parquet(root / "pairs.parquet").with_columns(fold_of("formula"))
+            tab, ok = table_of(root, sc["c"].to_numpy())
+            sides[name] = (sc, tab, ok, torch.zeros(sc.height, dtype=torch.long, device=dev), sc["fold"].to_numpy(),
+                           lists(sc["bag"].to_numpy(), np.ones(sc.height, bool)), [])
         (out / "models").mkdir(exist_ok=True)
 
         scores, log = [], []
@@ -265,8 +275,12 @@ def train(out: Path, part: str) -> None:
                 rng = np.random.default_rng(f)
                 src = {}
                 if folded:
-                    src["eval_row"] = ([r for r, g in zip(qlists, qfold, strict=True) if g != f and target[r].any()], QUERIES,
-                                       table, kind, target)
+                    train_lists = [r for r, g in zip(qlists, qfold, strict=True) if g != f and target[r].any()]
+                    if "@" in arm:
+                        a, b = arm.split("@")[1].split("/")
+                        keep = np.random.default_rng(100 + f).permutation(len(train_lists))[:len(train_lists) * int(a) // int(b)]
+                        train_lists = [train_lists[i] for i in np.sort(keep)]
+                    src["eval_row"] = (train_lists, QUERIES, table, kind, target)
                 if "kg_row" in sources:
                     src["kg_row"] = (kg_rows, KG_ROWS, kg_table, kg_kind, kg_true)
                 if "kg_col" in sources:
@@ -296,23 +310,24 @@ def train(out: Path, part: str) -> None:
                 te = np.concatenate(held)
                 scores.append(pl.DataFrame({"pair": te.astype(np.uint32), "arm": arm, "score": score(head, held)}))
                 # a spectrum's drawings share a formula, so a list is in one fold
-                # (a channel is bound to the eval table's rows: no single-scan reads)
-                mine = [] if analog or "+f0" in arm else [r for r in scan_lists if not folded or scan_fold[r[0]] == f]
-                if mine:
-                    te = np.concatenate(mine)
-                    scan_scores.append(pl.DataFrame({"pair": te.astype(np.uint32), "arm": arm,
-                                                     "score": score(head, mine, scan_table, scan_kind)}))
+                # (a channel is bound to the eval table's rows: no reads of other sides)
+                for _, tab, _, kinds, sfold, slists, got in sides.values():
+                    mine = [] if analog or "+f0" in arm else [r for r in slists if not folded or sfold[r[0]] == f]
+                    if mine:
+                        te = np.concatenate(mine)
+                        got.append(pl.DataFrame({"pair": te.astype(np.uint32), "arm": arm, "score": score(head, mine, tab, kinds)}))
                 torch.save(head.state_dict(), out / "models" / f"{arm}.f{f}.pt")
                 torch.cuda.synchronize()
                 gpu += time.perf_counter() - tic
                 print(json.dumps(log[-1] | {"steps": steps, "s": time.perf_counter() - tic}), flush=True)
         pl.concat(scores).write_parquet(out / f"scores.{part}.parquet")
-        keys = sc.with_row_index("pair").select(pl.col("pair").cast(pl.UInt32), "row", "spectrum_row", read_ok=pl.Series(scan_ok))
-        if scan_scores:
-            pl.concat(scan_scores).join(keys, on="pair", maintain_order="left").write_parquet(out / f"scan_scores.{part}.parquet")
+        for name, (sc, _, ok, *_, got) in sides.items():
+            if got:
+                keys = sc.with_row_index("pair").select(pl.col("pair").cast(pl.UInt32), *SIDES[name], read_ok=pl.Series(ok))
+                pl.concat(got).join(keys, on="pair", maintain_order="left").write_parquet(out / f"{name}_scores.{part}.parquet")
         pl.DataFrame(log).write_parquet(out / f"train_log.{part}.parquet")
         report = {"pairs": len(p), "kg_pairs": k.height, "kg_row_lists": len(kg_rows), "kg_col_lists": len(kg_cols),
-                  "eval_lists": len(qlists), "scan_pairs": sc.height, "scan_unread": int((~scan_ok).sum()), "train_s": gpu, "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30}
+                  "eval_lists": len(qlists), **{f"{n}_pairs": v[0].height for n, v in sides.items()}, **{f"{n}_unread": int((~v[2]).sum()) for n, v in sides.items()}, "train_s": gpu, "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30}
     report |= {"seconds": time.monotonic() - start, "scope": scope.report(), "main": usage.process()}
     (out / f"train.{part}.json").write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps(report, indent=1))
@@ -507,6 +522,44 @@ def read(out: Path) -> None:
     print(json.dumps(report["placement"], indent=1))
 
 
+T1 = ROOT / "data/tmp/rethink_20261120/t1_pairs.parquet"
+
+
+def t1_read(out: Path) -> pl.DataFrame:
+    """T1's 2x2 readouts (rethink 2026-11-20) for c2 q, c2 pmi and every trained arm, from the `t1` side: per measured
+    pair, row_A (AA > AB: what serving needs), row_B (BB > BA), col_A (AA > BA) and inter (AA + BB > AB + BA), ties .5;
+    means per split x pool, split x cls and split x band, each query weighing 1 within a cell (as T1)."""
+    side = ROOT / "data/aligned/c2tables/v1/t1"
+    sc = pl.read_parquet(side / "pairs.parquet")
+    tok, off = np.load(side / "tok.npy"), np.load(side / "tok_off.npy")
+    sums = np.add.reduceat(tok.astype(np.float64), off[:-1], axis=0)
+    long = [sc.select("bag", "qid", "ik14", arm=pl.lit("c2 q"), score=pl.Series(-sums[:, 0])),
+            sc.select("bag", "qid", "ik14", arm=pl.lit("c2 pmi"), score=pl.Series(sums[:, 1] - sums[:, 0]))]
+    for f in sorted(out.glob("t1_scores.*.parquet")):
+        long.append(pl.read_parquet(f).filter("read_ok").select("bag", "qid", "ik14", "arm", "score"))
+    long = pl.concat(long).with_columns(pl.col("score").fill_nan(None))
+    t = pl.read_parquet(T1, columns=["qid", "bid", "bid0", "A", "B", "tf", "split", "band", "pool", "cls"]).with_columns(
+        pl.col("bid", "bid0").cast(pl.Int64))
+    for name, bag, g in (("AA", "bid0", "A"), ("AB", "bid0", "B"), ("BA", "bid", "A"), ("BB", "bid", "B")):
+        cell = long.rename({"score": name, "bag": bag, "ik14": g})
+        t = t.join(cell, on=[bag, "qid", g], how="left") if name == "AA" else t.join(cell, on=[bag, "qid", g, "arm"], how="left")
+
+    def gt(a: pl.Expr, b: pl.Expr) -> pl.Expr:
+        return pl.when(a > b).then(1.0).when(a == b).then(0.5).otherwise(0.0)
+
+    t = t.drop_nulls(["AA", "AB", "BA", "BB"]).with_columns(
+        row_A=gt(pl.col("AA"), pl.col("AB")), row_B=gt(pl.col("BB"), pl.col("BA")), col_A=gt(pl.col("AA"), pl.col("BA")),
+        inter=gt(pl.col("AA") + pl.col("BB"), pl.col("AB") + pl.col("BA")))
+    out_ = []
+    for by in (["split", "pool"], ["split", "cls"], ["split", "band"]):
+        w = pl.lit(1.0) / pl.len().over("arm", *by, "qid")
+        out_.append(t.with_columns(w=w).group_by("arm", *by).agg(
+            pairs=pl.len(), queries=pl.col("qid").n_unique(), formulas=pl.col("tf").n_unique(),
+            **{m: (pl.col(m) * pl.col("w")).sum() / pl.col("w").sum() for m in ("inter", "col_A", "row_A", "row_B")})
+            .rename({by[1]: "cell"}).with_columns(by=pl.lit(by[1])))
+    return pl.concat(out_).sort("by", "split", "cell", "arm")
+
+
 def folds() -> None:
     """The folds as a file other arms bind to: TABLE/folds.parquet (qid, formula, fold) and SCAN/folds.parquet (row,
     spectrum_row, formula, fold); fold = hash(truth formula) % FOLDS as `train` assigns them."""
@@ -533,7 +586,7 @@ def export(out: Path, dest: Path) -> None:
     for name, v in arms.items():
         keys.with_columns(score=pl.Series(v).fill_nan(None)).sort("row", "spectrum_row").write_parquet(dest / f"{name}.parquet")
         written[name] = int(np.isfinite(v).sum())
-    trained = sorted(out.glob("scan_scores.*.parquet"))
+    trained = sorted(out.glob("s2scan_scores.*.parquet"))
     if trained:
         s = pl.concat([pl.read_parquet(f) for f in trained])
         for arm, part in s.group_by("arm"):
@@ -551,6 +604,11 @@ if __name__ == "__main__":
         export(Path(sys.argv[2]), Path(sys.argv[3]))
     elif sys.argv[1] == "folds":
         folds()
+    elif sys.argv[1] == "t1":
+        r = t1_read(Path(sys.argv[2]))
+        r.write_parquet(Path(sys.argv[2]) / "t1.parquet")
+        with pl.Config(tbl_rows=500, tbl_width_chars=220, tbl_cols=14):
+            print(r)
     elif sys.argv[1] == "train":
         assert sys.argv[3] in PARTS, f"train OUT PART, PART one of {PARTS}"
         train(Path(sys.argv[2]), sys.argv[3])

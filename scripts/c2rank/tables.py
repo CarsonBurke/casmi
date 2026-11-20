@@ -6,6 +6,8 @@ with the formula alone (`casmi.aligned.score.TokenReader`), over one drawing per
     PYTHONPATH=src python scripts/c2rank/tables.py tanimoto eval         # CPU: each pair's Morgan Tanimoto to the truth
     PYTHONPATH=src python scripts/c2rank/tables.py spell-scan REQUESTS   # CPU: a single-scan side from a request table
     PYTHONPATH=src python scripts/c2rank/tables.py read s2scan           # GPU (mlq): its per-token table
+    PYTHONPATH=src python scripts/c2rank/tables.py spell-t1              # CPU: T1's 2x2 measured-pair side
+    PYTHONPATH=src python scripts/c2rank/tables.py read t1               # GPU (mlq): its per-token table
 
 Eval side (`data/eval_lists/v1`): every query's rows of the truth formula and of W1's first formula (where the writes
 were emitted: the placement replay's anchors and proposals) that are their metric key's representative drawing
@@ -165,6 +167,44 @@ def spell_scan(requests: Path) -> None:
     print(json.dumps(report, indent=1))
 
 
+T1 = ROOT / "data/tmp/rethink_20261120/t1_pairs.parquet"
+BACKGROUND = ROOT / "data/tmp/c2rank_20261119/background"
+
+
+def spell_t1() -> None:
+    """T1's side `t1` (rethink 2026-11-20): per measured same-formula pair (A the eval query's truth, B a measured
+    molecule whose bag is one of the query's background bags), its four cells s(S_X, G), X, G in {A, B}: bags bid0 (the
+    query's own) and bid (B's), structures A and B as the query's background rows spell them. One row per distinct
+    (bag, structure); `qid` is the eval qid (its formula is the pair's), so heads score it out of fold."""
+    from casmi import usage
+    from casmi.aligned.pack import vocab
+    from casmi.aligned.score import Candidates, write_candidates
+
+    out = OUT / "t1"
+    out.mkdir(parents=True, exist_ok=True)
+    start = time.monotonic()
+    with usage.Scope() as scope:
+        t = pl.read_parquet(T1, columns=["qid", "bid", "bid0", "A", "B", "tf"])
+        rows = pl.read_parquet(BACKGROUND / "rows.parquet", columns=["qid", "ik14", "smiles"]).with_columns(pl.col("qid").cast(pl.Int64))
+        cells = pl.concat([t.select("qid", bag=pl.col(b), ik14=pl.col(g), formula="tf") for b in ("bid0", "bid") for g in ("A", "B")]).unique()
+        cells = cells.join(rows, on=["qid", "ik14"], how="left")
+        assert cells["smiles"].null_count() == 0
+        written = write_candidates(out / "cands", cells.select("ik14", "smiles"), vocab().tokens, 0, 8)
+        store = Candidates(out / "cands")
+        cells = cells.with_columns(c=pl.Series(store.rows(cells["ik14"])), bag=pl.col("bag").cast(pl.Int64))
+        spelled = store.canonical[cells["c"].to_numpy()]
+        pairs = cells.filter(pl.Series(spelled)).select("bag", "c", "qid", "ik14", "formula").sort("bag", "c")
+        assert not pairs.select("bag", "ik14").is_duplicated().any()
+        pairs.write_parquet(out / "pairs.parquet")
+        bags = pl.read_parquet(BACKGROUND / "bags.parquet", columns=["bid", "spectra"]).select(bag=pl.col("bid").cast(pl.Int64), spectra="spectra")
+        bags.join(pairs.select("bag").unique(), on="bag").sort("bag").write_parquet(out / "bags.parquet")
+    report = {"t1_pairs": t.height, "pairs": pairs.height, "unspelled_dropped": int((~spelled).sum()), "bags": pairs["bag"].n_unique(),
+              **{f"spell_{k}": v for k, v in written.items()}, "seconds": time.monotonic() - start, "scope": scope.report(),
+              "main": usage.process()}
+    (out / "spell.json").write_text(json.dumps(report, indent=1) + "\n")
+    print(json.dumps(report, indent=1))
+
+
 def read(side: str) -> None:
     import torch
 
@@ -271,6 +311,8 @@ if __name__ == "__main__":
         spell_kg()
     elif cmd == "spell-scan":
         spell_scan(Path(sys.argv[2]) if len(sys.argv) > 2 else REQUESTS)
+    elif cmd == "spell-t1":
+        spell_t1()
     elif cmd == "read":
         read(sys.argv[2])
     elif cmd == "tanimoto":
