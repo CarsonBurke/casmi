@@ -11782,3 +11782,17 @@ On all 564 missed clean-z queries, five original writer starts and five real F +
 On the newly frozen T-B outer folds, the archived c2 baseline again tied unscored rivals to a finite truth. Seven missing NP rivals on 25 comparable molecules change c2 from .6097 to .6441; fragments score .4547, with five gains and fourteen losses. For nine public molecules six missing rivals change c2 from .4066 to .4787. [Paired outcomes and formula bootstrap](data/tmp/toys_20261119/astra/challenge_blockers/outer.json)
 
 On the C2 queries where both W1 and c2 first choose a wrong same-formula rival, the archived pair table supplies a reference comparison to both leaders on four of 19 NP examples and twenty of 212 public examples. This covers 16.1% and 1.42% of judge-weighted W1 lost RR within the corresponding both-wrong cells. Truth replicates beat both supported leaders on three and fifteen queries, respectively. Other leaders and unobserved references still affect the attainable score. [Targeted support audit](data/tmp/toys_20261119/astra/challenge_blockers/arbiter.json)
+
+## 2026-11-19: ms-pred multi-CE spectrum weighting on F's np-ex read (CPU, 1 s; null)
+
+Question (from the ms-pred code audit, [docs/papers/ms-pred-code-2026-11.md](docs/papers/ms-pred-code-2026-11.md) 2.6): ms-pred's retrieval weights each spectrum of a query 4 / 1 / 0 by measured peak count (>= 5 / 1-4 / 0). Does reweighting F's per-spectrum log-likelihoods by peak count change ranking? Rows: np-ex full DB windows, 250 queries, 731,838 rows, 1,752,516 instances; F f0 step 4737 per-instance LL from `data/tmp/basin_20261119/fread_npex_nolib` (no rescoring). Metric: RR@25 with expected ties, null rivals level with the truth. Script `data/tmp/ms_pred_audit_20261119/spec_weight.py`.
+
+| weight per spectrum | RR@25 |
+|---|---|
+| equal (current sum) | .1737 |
+| ms-pred 4/1/0 | .1737 (identical: every np-ex spectrum has >= 5 peaks; p10 25, median 128) |
+| log1p(n peaks) | .1752 |
+| sqrt(n peaks) | .1741 |
+| n peaks | .1779 |
+
+Unfitted arms with no interval; the largest move is +.004. Reading: per-spectrum weighting is not a lever on np-ex. Scope: one checkpoint, np-ex only.

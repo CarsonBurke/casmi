@@ -159,6 +159,7 @@ stores (maintenance.md), which is why they are separate.
 | `kaggle/assets` | 6.0G (0, reflinked) | W1 release tree: src, wheels, data (corpus, db, models, analog indexes) | build_assets, rehearsal | current |
 | `kaggle/casmi-poe-assets-20261107`, overlays `casmi-overlay-*`, `casmi-a3-lgbm`, `casmi-rf-poe` | 6.0G (0) + ~2G | released datasets and overlays | heldout_rehearsal runtime, scripts | release provenance |
 | `models/` | 0.9G | inverse.pt (+ .bak), rankers, readouts | rank, submit | current |
+| `external/ms-pred/` | 122M | git clone of github.com/coleygroup/ms-pred at e2fc3a95022b (2026-11-02); untrusted code, read only, never imported or run; no checkpoints or NIST data | [ms-pred-code-2026-11](papers/ms-pred-code-2026-11.md) | reference copy (2026-11-19) |
 
 ## `data/tmp/` topics over ~5 GB (scratch; `excl` = btrfs exclusive)
 

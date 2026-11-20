@@ -115,7 +115,8 @@ not given in the text.
   are identical to MARASON's Table 2, which quotes MassSpecGym's own reported numbers. That suggests,
   but does not prove, the simulation-challenge protocol.
 - **Pretraining and leakage.** Whether the MassSpecGym model is trained from scratch or uses NIST in
-  any way is not stated. Treat its MassSpecGym numbers as possibly NIST-touched until checked in code.
+  any way is not stated. Code check (2026-11-19): the MassSpecGym config uses no NIST checkpoint or labels; the
+  paper's runs and the released file remain unverified ([ms-pred-code-2026-11](ms-pred-code-2026-11.md) 1.9).
 - **CF negatives.** PubChem same-formula structures plus mutations. Table 15 checks leakage by
   filtering retrieval candidates out of the CF negatives (NIST'20 only).
 - **Other forbidden sources.** No NPAtlas, NPASS or HMDB use is mentioned.
@@ -248,26 +249,33 @@ Read from the public repository (`src/ms_pred/glacier/joint_model.py`, `iceberg/
 `configs/glacier/joint_train_msg.yaml`, `joint_contr_finetune_msg.yaml`). These fill the gaps the text leaves.
 Code at a later commit than the paper may differ from what produced the tables.
 
-- **Sizes (MassSpecGym config).** hidden 256; Graphormer 5 layers; fragment decoder 4 layers (fragment attends
-  to its own atoms through a memory mask); intensity encoder 3 layers across fragments; intensity decoder 4
-  layers. max-breakpoints 200 query slots, max-broken-bonds 6, linsat-tau 15; 150,000 bins (0.01 Da).
+- **Sizes (MassSpecGym config).** hidden 256; Graphormer 5 layers (+ random-walk PE k 14, not in the paper);
+  breakpoint slot decoder 4 layers; intensity decoder 4 layers (cross-attention masked to the fragment's own
+  atoms, self-attention across fragments); intensity encoder 3 layers across fragments. So 7 layers mix
+  fragments (corrected 2026-11-19, [ms-pred-code-2026-11](ms-pred-code-2026-11.md) 1.3). max-breakpoints 200 query slots, max-broken-bonds 6, linsat-tau 15; 150,000 bins (0.01 Da).
 - **Conditioning.** `embed-collision: True`, `embed-instrument: True` with instruments [Orbitrap, QTOF];
-  supported adducts [M+H]+ only. A missing CE defaults to 0.0 in the dataset; a NaN CE maps to a fixed zero
-  embedding.
-- **Fragment token.** MLP over [root token, formula embedding of the fragment, formula embedding of
-  root − fragment, one-hot broken-bond count].
+  supported adducts [M+H]+ only. Conditions are concatenated onto every atom's input features; there is no
+  condition attention bias (the paper says there is). A NaN CE maps to a frozen zero embedding. The config's
+  `msg` labels are 119,029 simulation-subset spectra with observed, integer-floored CEs.
+- **Fragment token.** A single Linear over [root token, formula embedding of the fragment, formula embedding of
+  root − fragment, one-hot broken-bond count]. Fragments are components after deleting the breakpoint atoms;
+  lone single atoms are dropped (no self-loops in the closure).
 - **H-shift masking (answers "Not specified" above).** Shifts run −6..+6. Removal is capped at
   min(fragment H, 6) and addition at min(H outside the fragment, 6). The broken-bond count is only a feature;
   it does not bound the shift.
 - **CMF mass.** The two base masses are [fragment + adduct mass] (CRF) and [fragment − electron mass] (CMF) in
-  positive mode. Outputs are independent sigmoids, summed per bin.
-- **Losses.** `inten-loss: cosine`; `frag-weight 0.1`; MAGMa teacher forcing for 2,500 steps, then decay 0.9
-  per 2,500 steps. Total = inten + frag_weight * magma_weight * frag (+ contr in finetuning).
+  positive mode. For [M+H]+ CRF shift s equals CMF shift s+1, so there are 14 distinct m/z, not 26. Outputs are
+  independent sigmoids, max-pooled per bin in training and add-pooled at retrieval (corrected 2026-11-19).
+- **Losses.** `inten-loss: cosine`; `frag-weight 0.1`. For the first 2,500 steps L = L_magma + 0.1 L_frag (no
+  end-to-end term); then w = 0.9^((step-2500)//2500) and L = w L_magma + (1-w) L_e2e + 0.1 w L_frag. Validation is
+  the end-to-end cosine only (corrected 2026-11-19).
 - **Contrastive finetuning.** `contr-loss-fn: entropy` (the ranking distance is JS-type entropy, while the fit
-  loss stays cosine); `num-decoys 5` sampled from a pre-generated pool of `all-decoy-nums 20`;
+  loss stays cosine); `num-decoys 5` sampled from `all-decoy-nums 20` that are regenerated on every training
+  item, not a fixed pool (val decoys cached per worker; corrected 2026-11-19);
   `contr-threshold 0.4`; `sk-tau 0.05` (App. E says 0.5); lr 0.00027, batch 16. top1_prob = Sinkhorn of
-  −|d_i − sorted d_j| at tau, entry [0,0]; contr = relu(−log(top1_prob + 0.4)). Validation uses Hungarian
-  matching instead of Sinkhorn. So the MassSpecGym headline is closest to (delta 0.4, d 5) in code defaults,
+  −|d_i − sorted d_j| at tau, entry [0,0]; contr = relu(−log(top1_prob + 0.4)). Validation also uses Sinkhorn
+  (`use_hun` is a no-op; corrected 2026-11-19). The step counter is not checkpointed, so finetuning restarts
+  MAGMa teacher forcing for 2,500 steps. So the MassSpecGym headline is closest to (delta 0.4, d 5) in code defaults,
   not the (0.6, 3) inferred above; which run produced Table 1 remains unstated.
 - **Decoys (`generate_decoys`).** 50% `mutate()` and 50% PubChem same formula, deduplicated by InChIKey, stereo
   removed. `mutate()` is formula-preserving, with move probabilities down/up bond 0.03, down bond + make ring

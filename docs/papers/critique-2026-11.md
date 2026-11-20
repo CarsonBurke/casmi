@@ -28,7 +28,7 @@ protocol.**
 
 | Protocol | Best | Runner-up | Source |
 |---|---|---|---|
-| MassSpecGym full test, formula known, data-safe retrains, Hit@1 | GLACIER 39.47 | ICEBERG 36.18 (imputed CE) | Wild v2 Table 3 ([massspecgym-wild](massspecgym-wild.md), branch lit-denovo) |
+| MassSpecGym full test, formula known, data-safe retrains, Hit@1 | GLACIER 39.47 | ICEBERG 36.18 (imputed CE; the repo's `msg_all` imputer picks each missing CE by fitting the true structure and writes it into the test tables, so this may be truth-informed: [ms-pred-code](ms-pred-code-2026-11.md) 1.8) | Wild v2 Table 3 ([massspecgym-wild](massspecgym-wild.md), branch lit-denovo) |
 | MassSpecGym simulation subset ([M+H]+, CE annotated), <=256 same formula, R@1 | GLACIER + CF 49.88 (48.49 without CF) | ICEBERG 2.0 44.35 | [glacier](glacier.md) Table 1 |
 | NIST'20 scaffold split, PubChem isomers, top-1 (forbidden data) | GLACIER + CF .460 | ICEBERG 2.0 .316 | [glacier](glacier.md) Table 2 |
 
@@ -78,39 +78,52 @@ the details. The facts that change our reading:
 
 1. **Both models already attend across fragments.**
    - ICEBERG Score has `frag-set-layers: 3`, a set transformer over its top-100 DAG fragments, in every config.
-   - GLACIER has 3 intensity-encoder layers across fragments, after a 4-layer decoder in which each fragment
-     attends only to its own atoms (memory mask).
+   - GLACIER mixes fragments in 7 layers: a 4-layer intensity decoder whose cross-attention is masked to each
+     fragment's own atoms but whose self-attention runs across fragments, then 3 encoder layers (corrected
+     2026-11-19, [ms-pred-code-2026-11](ms-pred-code-2026-11.md) 1.3).
    - So the October hypothesis "GLACIER's edge is cross-fragment attention" is wrong as stated. The two models
      differ in:
      - backbone: Graphormer, 5 x 256, vs ICEBERG's GGNN;
      - fragment-to-own-atom cross-attention;
      - support: <=200 learned breakpoint slots, deduplicated, vs a 100-node beam DAG;
-     - training: one end-to-end pass, with MAGMa teacher forcing decayed after 2,500 steps.
+     - training: one end-to-end pass, with MAGMa teacher forcing decayed after 2,500 steps. ICEBERG Score is
+       also trained on its own generated top-100 support, so "trained on predicted support" is shared; no
+       intensity gradient reaches GLACIER's breakpoint choice.
    - What both have and our F lacks is any interaction between fragments before intensities are assigned.
 2. **The loss is binned cosine, not entropy, on MassSpecGym.**
-   - Every MassSpecGym ICEBERG config uses `loss-fn: cosine`; only the NIST20 configs use `entropy`. GLACIER uses
-     cosine at 0.01 Da (150,000 bins).
+   - Every MassSpecGym ICEBERG config uses `loss-fn: cosine` (trained at 0.1 Da, retrieved at 0.01 Da); only the
+     NIST20 configs use `entropy`. GLACIER uses cosine at 0.01 Da (150,000 bins, max-pooled per bin in training,
+     add-pooled at retrieval). All of them rank by entropy similarity.
    - The "+7.4 points from the entropy loss" ablation is therefore NIST-only and did not become the authors'
      MassSpecGym default. It is not a robust lever.
 3. **The ion vocabulary is wide but bounded by hydrogen availability, not broken bonds.**
    - GLACIER emits 13 H shifts (-6..+6) x 2 base masses: charge retention (+adduct mass) or migration (-electron
      mass).
    - Removal is capped at min(fragment H, 6) and addition at min(H outside the fragment, 6). Outputs are
-     independent sigmoids, summed per bin.
-   - The number of broken bonds enters only as a one-hot feature. The paper's "bounded by broken bonds" describes
-     ICEBERG v1, not this code.
+     independent sigmoids, max-pooled per bin in training and summed at retrieval.
+   - In GLACIER the number of broken bonds enters only as a one-hot feature. ICEBERG Score at this commit bounds
+     the shift by the summed broken bond order; the MAGMa labels cap it by H availability and tree depth
+     (corrected 2026-11-19).
+   - For [M+H]+ CRF shift s and CMF shift s+1 have the same mass, so the 26 outputs are 14 distinct m/z.
 4. **Contrastive finetuning (CF), exactly.**
-   - Each target gets 5 decoys drawn from a fixed pool of 20: 50% same-formula PubChem and 50% `mutate()`.
-     `mutate()` is formula-preserving: down/up bond-order pairs, ring break/make, and cut-and-paste at p .6.
+   - Each training item regenerates its decoys: 10 same-formula PubChem picks (uniform, with replacement) and 10
+     `mutate()` products, deduplicated, then 5 sampled (corrected 2026-11-19: not a fixed pool). `mutate()` is
+     formula-preserving: down/up bond-order pairs, ring break/make, and cut-and-paste at p .6. It rejects any
+     product with a ring larger than 6, so a macrocycle's only mutants are ring-opened ones (easy decoys).
    - Ranking: the target's and decoys' sparse JS-type entropy distances (`contr-loss-fn: entropy`) are compared
      with the sorted distances through a Sinkhorn soft permutation at tau .05 (App. E of the paper says .5).
      P(target is rank 1) is the [0,0] entry, and the loss is relu(-log(P + .4)). It saturates once P >= .6, and
-     the cosine fit loss stays on. ICEBERG 2.0's finetune is the same construction with 3 decoys, its fit loss as
-     the distance (cosine in the MassSpecGym configs) and a hard-coded .5 offset (`iceberg/inten_model.py`).
-   - Validation uses fixed decoys. The fragment loss stays on only for the target.
+     the cosine fit loss stays on. ICEBERG's finetune is the same construction with 3 of 10 pre-generated decoys
+     per item, the ranking distance hard-coded to entropy whatever the fit loss (`iceberg/inten_model.py:754`,
+     corrected 2026-11-19), and a .5 offset (784).
+   - GLACIER: validation decoys are cached per worker and validation also uses Sinkhorn (`use_hun` is a no-op
+     there); the fragment loss stays on only for the target, and the finetune restarts MAGMa teacher forcing for
+     2,500 steps. ICEBERG: validation re-samples decoys per item and uses Hungarian matching.
 5. **Conditioning.**
    - CE is a sinusoidal embedding concatenated to every atom. A missing CE becomes a fixed zero "merged" embedding.
-   - The instrument is a one-hot (Orbitrap, QTOF), and the MassSpecGym configs are [M+H]+ only.
+   - The instrument is a one-hot (Orbitrap, QTOF), and the MassSpecGym configs are [M+H]+ only. GLACIER's
+     MassSpecGym dataset is the 119,029-spectrum simulation subset (observed, integer-floored CEs). Conditions are
+     concatenated onto atom features only.
    - No timsTOF; no library or lab term.
 6. **Failure modes.**
    - Authors' own:
@@ -231,8 +244,8 @@ setting, and how to go beyond it.
 
 - **What we do.** Each fragment state, FiLM-modulated by the acquisition, emits logits over 42 items
   independently. Items log-sum-exp per formula, and the normalisation is the only coupling between fragments.
-- **Literature.** ICEBERG Score (3 set layers over 100 fragments) and GLACIER (3 encoder layers over <=200
-  fragments, after atom-masked decoding) both let fragments compete before intensities are assigned. Neither
+- **Literature.** ICEBERG Score (3 set layers over 100 fragments) and GLACIER (7 fragment-mixing layers over <=200
+  fragments: 4 atom-masked decoder layers with cross-fragment self-attention, then 3 encoder layers) both let fragments compete before intensities are assigned. Neither
   ablates it. GLACIER's encoder ablation (GNN .433, Graphormer .418 test loss) is small.
 - **For us.** Mid-Tanimoto rivals share fragment formulas (decoys reach .772 of the truth's .781 sqrt weight), so
   what separates them is the relative intensity of shared ions. That is a competition effect: which bond breaks
@@ -403,7 +416,7 @@ Expected gains are judgement, not measurement. Each item names the read that dec
 |---|---|---|---|---|---|
 | 1 | Symmetric measured-rival listwise term on F's own log-likelihood, plus a served-rival term with a swapped-spectrum control; select on window RR | F positives-only MLE; reverses `one.md` "no discriminative term" | GLACIER/ICEBERG CF, MSAlign, MS-CHER, CSU-MS2; risk from Separability/E3 | np-ex window RR (.35 baseline) and far-rival count (82/query); per-molecule weights, both individual decisions, shuffled-bag and swapped-spectrum controls (graph bias is not removed by balancing); missed truths on serving lists | GPU finetune; rivals' cached latents |
 | 2 | Detection (missing-ion) likelihood with a detection curve estimated on competition spectra (replicate persistence / matched ions, local censoring); rescoring first | F's gated sum (V3) | V3 g-sweep +.087 RR on fwd-v2; deepms2reasoner "other" bin; FERA-MS OOS | CPU rescoring of F dumps on np-ex windows | CPU, then a small retrain |
-| 3 | Attention across formula-pooled item states, acquisition-conditioned | F's independent per-fragment emission | ICEBERG and GLACIER both have it (3 layers); no isolation | mid-Tanimoto (.45-.85) rival RR | small model change |
+| 3 | Attention across formula-pooled item states, acquisition-conditioned | F's independent per-fragment emission | ICEBERG (3 set layers) and GLACIER (7 mixing layers) both have it; no isolation; fwd-v3 tied; code reading lowers it (ms-pred-code 2.4) | mid-Tanimoto (.45-.85) rival RR | small model change |
 | 4 | q sees every peak and every CE; relative-mass attention bias; stepped spectra as per-CE mixtures in F | c2/q truncation (V4); CE summaries | CSU-MS2 (dropping <5% peaks costs ~11 R@1); ICEBERG 2.0 CE; DeepMS2Reasoner +6-12 | q pmi on clean z and np-ex with full input | retrain q |
 | 5 | Synthetic timsTOF pairs from F for q, over catalogue NPs and edit neighbourhoods, given to positives and rivals alike | q trained on real pairs plus prior rows | MIST 9.57 -> 40.31; Separability .232 -> .463 | novel_z reach@25 and pmi | GPU synthesis |
 | 6 | Per-query beta from window entropy, max-p (temperatures fitted by NLL on separate folds), agreement and catalogue distance; tested on disagreement cases | fixed beta | selective/conformal retrieval | cross-fitted K1 rows; oracle +.07 bound | CPU |

@@ -159,8 +159,14 @@ From `configs/iceberg/*.yaml` and `src/ms_pred/iceberg/inten_model.py`; code may
 - **Loss differs by dataset.** `loss-fn: entropy` only in the NIST20 configs; the MassSpecGym (msg_all,
   msg_simulation) and NIST23 configs use `cosine`. The entropy-loss ablation (+7.4 top-1) is therefore NIST-only
   and was not adopted as the MassSpecGym default.
-- **Contrastive finetuning.** `num-decoys 3`; the ranking distance is the configured fit loss; offset hard-coded
-  at 0.5: contr = relu(−log(top1_prob + 0.5)). MassSpecGym configs support [M+H]+ and [M+Na]+.
+- **Contrastive finetuning.** `num-decoys 3`, re-sampled from 10 pre-generated decoys on every item (val
+  included); PubChem decoys are uniform with replacement, not similarity-ranked. The ranking distance is
+  hard-coded to entropy whatever the fit loss (`inten_model.py:754`; corrected 2026-11-19), the Sinkhorn input is
+  |d_i − sorted d_j|, and the offset is 0.5: contr = relu(−log(top1_prob + 0.5)). MassSpecGym configs support
+  [M+H]+ and [M+Na]+.
+- **MAGMa tolerance in code** is 20 ppm on 50 peaks (`data_scripts/dag/run_magma.sh`), not the 5 ppm above. H shifts
+  at inference are bounded by the summed broken bond order. Full audit:
+  [ms-pred-code-2026-11](ms-pred-code-2026-11.md).
 
 ## Relevance to CASMI
 
