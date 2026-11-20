@@ -20,7 +20,8 @@ import polars as pl
 KEYS = ("qid", "ik14")
 PHASES = (
     "prepare", "bind-base", "pack-base", "inverse-base", "guide", "bind-guided", "pack-guided", "inverse-guided",
-    "shortlist", "stage2", "writer", "issue", "compare",
+    "shortlist", "pack-forward", "stage2", "readout-pack", "readout", "rank-stage2",
+    "writer-pack", "writer-read", "writer-written-pack", "writer-written-read", "writer", "issue", "compare", "catalogue-q",
 )
 
 
@@ -299,20 +300,30 @@ def shortlist(args, out: Path) -> dict:
             "warm_forward_s": time.monotonic() - start}
 
 
+def pack_forward(args, out: Path) -> dict:
+    from incumbent_forward import stage
+
+    from casmi.cache import KeyIndex
+
+    KeyIndex.lookup = ordered_lookup
+    chosen = pl.read_parquet(args.work / "shortlist/shortlist.parquet", columns=[*KEYS, "smiles"])
+    q, spectra = queries(args)
+    return stage(out, args.w1 / "data/models/forward.pt", chosen, spectra,
+                 dict(q.select("qid", "spectra").iter_rows()), args.workers)
+
+
 def stage2(args, out: Path) -> dict:
+    from incumbent_forward import bind as bind_forward
+
     from casmi.cuda_graph import use_expandable_segments
-    from casmi.forward.readout import readout_scores
     from casmi.forward.score import forward_scores
-    from casmi.rank import above_shortlist
 
     use_expandable_segments()
     models = args.w1 / "data/models"
-    stage1 = pl.read_parquet(args.work / "shortlist/stage1.parquet")
-    chosen = pl.read_parquet(args.work / "shortlist/shortlist.parquet")
-    if not chosen.select(KEYS).equals(stage1.filter("shortlist").select(KEYS)):
-        raise ValueError("stage-two shortlist has different physical rows")
+    chosen = pl.read_parquet(args.work / "shortlist/shortlist.parquet", columns=[*KEYS, "smiles"])
     q, spectra = queries(args)
     peaks = out / "features"
+    staged = bind_forward(args.work / "pack-forward")
     start = time.monotonic()
     forward = forward_scores(
         models / "forward.pt", chosen.select(*KEYS, "smiles"), dict(q.select("qid", "spectra").iter_rows()),
@@ -320,96 +331,55 @@ def stage2(args, out: Path) -> dict:
     )
     forward_s = time.monotonic() - start
     forward.write_parquet(out / "forward.parquet")
-    start = time.monotonic()
-    readout = readout_scores(models / "readout.pt", peaks, forward)
-    readout_s = time.monotonic() - start
-    readout.write_parquet(out / "forward-readout.parquet")
+    scan_count = dict(q.select("qid", pl.col("spectra").list.len()).iter_rows())
+    return {"rows": len(forward), "forward_s": forward_s, "staged": staged,
+            "forward_candidate_scan_pairs": sum(scan_count[qid] * n for qid, n in chosen.group_by("qid").len().iter_rows())}
+
+
+def readout_phase(args, out: Path) -> dict:
+    from incumbent_forward import prepare_readout, readout
+
+    if args.phase == "readout-pack":
+        return prepare_readout(out, args.work / "stage2")
+    from casmi.cuda_graph import use_expandable_segments
+
+    use_expandable_segments()
+    return readout(out, args.work / "stage2", args.work / "readout-pack", args.w1 / "data/models/readout.pt")
+
+
+def rank_stage2(args, out: Path) -> dict:
+    from casmi.rank import above_shortlist
+
+    stage1 = pl.read_parquet(args.work / "shortlist/stage1.parquet")
+    chosen = pl.read_parquet(args.work / "shortlist/shortlist.parquet")
+    if not chosen.select(KEYS).equals(stage1.filter("shortlist").select(KEYS)):
+        raise ValueError("stage-two shortlist has different physical rows")
+    forward = pl.read_parquet(args.work / "stage2/forward.parquet")
+    readout = pl.read_parquet(args.work / "readout/forward-readout.parquet")
     f = forward.join(readout, on=KEYS, how="left")
     table = chosen.join(f, on=KEYS, how="left", maintain_order="left", validate="1:1")
     start = time.monotonic()
-    raw = fold_mean(models / "ranker_s2", table, args.workers)
+    raw = fold_mean(args.w1 / "data/models/ranker_s2", table, args.workers)
     ranker_s = time.monotonic() - start
     chosen.select(KEYS).with_columns(stage2=pl.Series(raw)).write_parquet(out / "raw-stage2.parquet")
     lifted = above_shortlist(stage1["score"].to_numpy(), stage1["shortlist"].to_numpy(), raw)
     ranked = stage1.drop("shortlist").with_columns(score=pl.Series(lifted))
     ranked.write_parquet(out / "stage2.parquet")
-    scan_count = dict(q.select("qid", pl.col("spectra").list.len()).iter_rows())
-    return {"stage1_rows": len(stage1), "stage2_rows": len(forward), "forward_s": forward_s,
-            "forward_readout_s": readout_s, "ranker_s": ranker_s,
-            "forward_candidate_scan_pairs": sum(scan_count[qid] * n for qid, n in chosen.group_by("qid").len().iter_rows())}
+    return {"stage1_rows": len(stage1), "stage2_rows": len(forward), "ranker_s": ranker_s}
 
 
 def writer(args, out: Path) -> dict:
-    import torch
+    import incumbent_writer
 
-    import casmi.device as device
-
-    # The served release used T4 fp16. Select before importing either decoder.
-    device.amp_dtype = lambda *values, **opts: torch.float16
-    from casmi.aligned import reach, serve
-    from casmi.aligned import score as writer_score
-    from casmi.cuda_graph import use_expandable_segments
-
-    use_expandable_segments()
+    incumbent_writer.environment()
+    if args.phase == "writer-read":
+        return incumbent_writer.decode(args, out)
+    if args.phase == "writer-written-read":
+        return incumbent_writer.read_written(args, out)
     q, spectra = queries(args)
-    ranking = pl.read_parquet(args.work / "stage2/stage2.parquet", columns=list(serve.RANKING))
-    header = json.loads((args.writer / "casmi-writer.json").read_text())
-    rule = dict(header["arguments"])
-    for name in ("draws", "insert"):
-        rule[name] = int(rule[name])
-    rule["bias"] = float(rule["bias"])
-    state = np.load(args.writer_rng, allow_pickle=False) if args.writer_rng else None
-    inherit = state
-    plain_sample = reach.sample
-    plain_store = writer_score.write_candidates
-    plain_fuse = serve.fuse
-    last = None
-
-    def sample(workspace, *values, **opts):
-        nonlocal state, last
-        if state is not None and state.size:
-            workspace.rng.set_state(torch.from_numpy(state))
-        state = None
-        last = workspace
-        return plain_sample(workspace, *values, **opts)
-
-    reach.sample = sample
-
-    def write_candidates(work, rows, *values, **opts):
-        # The release uses a key's first drawing, even when a later
-        # occurrence has a different spelling. Carry that choice across
-        # the same panel's writer tranches.
-        name = f"{work.name}-drawings.parquet"
-        fresh = rows.select("ik14", "smiles").unique("ik14", maintain_order=True)
-        previous = args.writer_rng.parent / name if args.writer_rng else None
-        if previous is not None and previous.exists():
-            prior = pl.read_parquet(previous)
-            mapping = pl.concat([prior, fresh]).unique("ik14", maintain_order=True)
-        else:
-            mapping = fresh
-        mapping.write_parquet(out / name)
-        observed = rows.drop("smiles").join(mapping, on="ik14", validate="m:1", maintain_order="left")
-        observed.select(*KEYS, "smiles").write_parquet(out / f"{work.name}-scored-drawings.parquet")
-        return plain_store(work, observed, *values, **opts)
-
-    writer_score.write_candidates = write_candidates
-
-    def fuse(short, scores, weight):
-        fused, report = plain_fuse(short, scores, weight)
-        fused.select(*KEYS, "score").write_parquet(out / "fused-shortlist.parquet")
-        return fused, report
-
-    serve.fuse = fuse
-    answers, report = serve.served_answers(
-        ranking, q, spectra, args.writer / "run", work=out, workers=args.workers, **rule
-    )
-    answers.sort("qid", "score", "ik14", descending=[False, True, False], nulls_last=True).group_by(
-        "qid", maintain_order=True
-    ).head(100).write_parquet(out / "issuer-input.parquet")
-    rng = last.rng.get_state().numpy() if last is not None else inherit
-    np.save(out / "writer-rng.npy", rng if rng is not None else np.zeros(0, np.uint8))
-    return {"queries": len(q), "shortlist_q": report["writer"]["read_rows"], "shortlist_reader": report["writer"],
-            "writes": report.get("written")}
+    action = {"writer-pack": incumbent_writer.prepare, "writer-written-pack": incumbent_writer.pack_written,
+              "writer": incumbent_writer.issue}[args.phase]
+    return action(args, out, q, spectra)
 
 
 def issue(args, out: Path) -> dict:
@@ -426,6 +396,7 @@ def main() -> None:
         os.setpriority(os.PRIO_PROCESS, 0, 10)
 
     from incumbent_compare import compare
+    from incumbent_projection import project
 
     from casmi import usage
 
@@ -441,27 +412,37 @@ def main() -> None:
     args = parser.parse_args()
     if args.start < 0 or args.stop <= args.start:
         parser.error("the replay needs an increasing query range")
-    if args.phase == "writer" and bool(args.start) != bool(args.writer_rng):
+    writer_phase = args.phase.startswith("writer")
+    if writer_phase and bool(args.start) != bool(args.writer_rng):
         parser.error("subsequent writer tranches require the preceding native stream state")
     args.work.mkdir(parents=True, exist_ok=True)
     dest = args.work / args.phase
     if dest.exists():
         raise FileExistsError(dest)
-    expected = (args.writer / "src/casmi" if args.phase == "writer" else args.w1 / "src/casmi").resolve()
+    expected = (args.writer / "src/casmi" if writer_phase else args.w1 / "src/casmi").resolve()
+    if args.phase == "catalogue-q":
+        expected = Path(__file__).resolve().parents[2] / "src/casmi"
     import casmi
     if Path(casmi.__file__).parent.resolve() != expected:
         raise ValueError(f"wrong frozen runtime for {args.phase}")
     action = {
         "prepare": prepare, "bind-base": bind, "pack-base": pack, "inverse-base": inverse, "guide": guide,
         "bind-guided": bind, "pack-guided": pack, "inverse-guided": inverse, "shortlist": shortlist,
-        "stage2": stage2, "writer": writer, "issue": issue, "compare": compare,
+        "pack-forward": pack_forward, "stage2": stage2, "readout-pack": readout_phase, "readout": readout_phase,
+        "rank-stage2": rank_stage2, "writer-pack": writer, "writer-read": writer,
+        "writer-written-pack": writer, "writer-written-read": writer, "writer": writer, "issue": issue, "compare": compare,
+        "catalogue-q": project,
     }[args.phase]
     parents = {
         "prepare": [], "bind-base": ["prepare"], "pack-base": ["bind-base", "prepare"],
         "inverse-base": ["pack-base", "prepare"], "guide": ["inverse-base", "prepare"], "bind-guided": ["guide"],
         "pack-guided": ["bind-guided", "guide"], "inverse-guided": ["pack-guided", "guide"],
-        "shortlist": ["guide", "inverse-guided"], "stage2": ["shortlist"],
-        "writer": ["stage2"], "issue": ["writer"], "compare": ["shortlist", "stage2", "writer", "issue"],
+        "shortlist": ["guide", "inverse-guided"], "pack-forward": ["shortlist"], "stage2": ["shortlist", "pack-forward"],
+        "readout-pack": ["stage2"], "readout": ["stage2", "readout-pack"],
+        "rank-stage2": ["shortlist", "stage2", "readout"], "writer-pack": ["rank-stage2"], "writer-read": ["writer-pack"],
+        "writer-written-pack": ["writer-pack", "writer-read"], "writer-written-read": ["writer-written-pack"],
+        "writer": ["rank-stage2", "writer-pack", "writer-read", "writer-written-pack", "writer-written-read"],
+        "issue": ["writer"], "compare": ["shortlist", "readout", "rank-stage2", "writer", "issue"], "catalogue-q": ["writer"],
     }[args.phase]
     reference = digest(args.reference / "manifest.json")
     query_input = bound_queries(args.test)
@@ -481,6 +462,12 @@ def main() -> None:
     driver = digest(Path(__file__).resolve())
     block_driver = (digest(Path(__file__).with_name("incumbent_blocks.py"))
                     if args.phase.startswith(("pack-", "inverse-")) else None)
+    if args.phase in ("pack-forward", "stage2", "readout-pack", "readout"):
+        block_driver = digest(Path(__file__).with_name("incumbent_forward.py"))
+    if writer_phase:
+        block_driver = digest(Path(__file__).with_name("incumbent_writer.py"))
+    if args.phase == "catalogue-q":
+        block_driver = digest(Path(__file__).with_name("incumbent_projection.py"))
     saved = {}
     for name in parents:
         previous = args.work / name / "complete.json"
@@ -512,8 +499,9 @@ def main() -> None:
             "hits": digest(args.hits / "manifest.json") if args.phase == "guide" else None,
             "writer_rng": digest(args.writer_rng) if args.writer_rng else None,
             "driver": driver, "runtime": runtime, "metrics": result, "scope": scope.report(),
-            "outputs": {path.name: digest(path) for glob in ("*.parquet", "*.npy", "blocks.json")
-                        for path in stage.glob(glob)},
+            "outputs": {path.relative_to(stage).as_posix(): digest(path)
+                        for glob in ("*.parquet", "*.npy", "*.npz", "*.json", "features/*")
+                        for path in stage.glob(glob) if path.is_file()},
         }
         if guide_index is not None:
             binding["guide_index"] = guide_index

@@ -478,9 +478,9 @@ The lead approved up to 180 leased GPU-minutes across both arms.
 Read the Enveda arm first and measure its tranche rates before
 replaying the chemistry arm. The replay uses the frozen W1 and c2
 models, masked released references, native FP16 and at most 15
-minutes per GPU lease. CPU retrieval, native inverse batch staging,
-evidence, guided proposals and forward-store warmup run in separate
-scopes. The fresh run's exact issued order is the baseline. The supplied
+minutes per GPU lease. Separate CPU scopes prepare inverse, forward,
+peak-readout and writer inputs and run the LightGBM rankers. The fresh
+run's exact issued order is the baseline. The supplied
 command reads only W1 shortlists; the larger catalogue windows
 are available to new models and static priors.
 
@@ -491,7 +491,11 @@ Retain raw stage-two scores, because the release's additive
 shortlist lift uses an extremum over each tranche. Each arm's
 writer carries the native RNG state and first-per-key scoring
 drawings across contiguous tranches. The local hardware and
-shard shapes still allow native numerical tie differences.
+shard shapes still allow native numerical tie differences. The
+c2 reader enables the formula-only term in its native teacher
+graph and writes q and q_prior together. Its frozen archive used
+the conditional-only graph for shortlist q. Use each fresh
+tranche's own signed scores and issued list as its comparison.
 [Workload projection](../data/tmp/bench_20261120/incumbent_price/report.json) ·
 [Masked reference receipt](../data/tmp/bench_20261120/incumbent-reference-v1/manifest.json) ·
 [Replay launcher](../scripts/bench/incumbent_run.sh)

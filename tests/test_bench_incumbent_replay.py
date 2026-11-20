@@ -1,6 +1,7 @@
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import polars as pl
@@ -9,6 +10,7 @@ import pytest
 from casmi.cache import KeyIndex, key_hashes
 from scripts.bench.incumbent_blocks import packed_reader, save_block
 from scripts.bench.incumbent_compare import issued_rr
+from scripts.bench.incumbent_projection import catalogue_rows
 from scripts.bench.incumbent_replay import ordered_lookup
 from scripts.bench.series import c2_fit_rows
 
@@ -64,3 +66,16 @@ def test_issued_read_keeps_unparseable_slots_and_empty_bags():
     issued = pl.DataFrame({"qid": [3, 4], "smiles": [["bad", "matches"], ["rival"]]})
     keys = pl.DataFrame({"smiles": ["bad", "matches", "rival"], "key": [None, "t", "u"]})
     assert issued_rr(bags, issued, keys)["rank"].to_list() == [2, None, None]
+
+
+def test_writer_projection_requires_the_same_drawing_and_retains_paired_scalars():
+    roster = pl.DataFrame({"qid": [7], "isomer_start": [1], "isomer_stop": [4]})
+    drawings = ["CCC", "NCO", "OCN", "CCC"]
+    store = SimpleNamespace(
+        ik14=np.array(["a", "b", "b", "d"], dtype="S14"),
+        smiles=lambda rows: [drawings[i] for i in rows],
+    )
+    scored = pl.DataFrame({"qid": [7, 7, 7], "ik14": ["b", "b", "d"], "smiles": ["NCO", "NCO", "CCO"],
+                           "spelling": ["NCO", "NCO", "CCO"], "writer": [-1., -3., -4.], "prior": [-2., -5., -6.],
+                           "origin": ["shortlist", "written", "written"]})
+    assert catalogue_rows(roster, scored, store).select("qid", "isomer_row", "q", "q_prior").rows() == [(7, 1, -1., -2.)]

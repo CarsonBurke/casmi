@@ -10,6 +10,7 @@ arm=$1
 start=$2
 stop=$3
 phase=$4
+workers=${CASMI_BENCH_WORKERS:-6}
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 worktree=$(git -C "$here" rev-parse --show-toplevel)
 git_dir=$(git -C "$worktree" rev-parse --path-format=absolute --git-common-dir)
@@ -21,9 +22,13 @@ printf -v part '%05d-%05d' "$start" "$stop"
 w1="$trial/incumbent/runtime-w1"
 writer="$trial/incumbent/runtime-c2"
 source="$w1/src"
-if [[ "$phase" == writer ]]
+if [[ "$phase" == writer* ]]
 then
     source="$writer/src"
+fi
+if [[ "$phase" == catalogue-q ]]
+then
+    source="$worktree/src"
 fi
 work="$replay/$part"
 mkdir -p "$work" "$trial/incumbent/compiler"
@@ -38,12 +43,12 @@ command=(systemd-run --user --scope --property=CPUWeight=25 nice -n 10 env "PYTH
     --reference "$trial/incumbent-reference-v1"
     --hits "$replay/analog-hits"
     --w1 "$w1" --writer "$writer" --work "$work" --start "$start" --stop "$stop"
-    --workers 6)
+    --workers "$workers")
 if [[ "$phase" == guide ]]
 then
     command+=(--guide-isomers "$data/e2s/isomers")
 fi
-if [[ "$phase" == writer && "$start" -gt 0 ]]
+if [[ "$phase" == writer* && "$start" -gt 0 ]]
 then
     previous=$(find "$replay" -maxdepth 1 -type d -name "*-${part%-*}" -print)
     if [[ -z "$previous" || ! -f "$previous/writer/writer-rng.npy" ]]
@@ -54,10 +59,10 @@ then
     command+=(--writer-rng "$previous/writer/writer-rng.npy")
 fi
 case "$phase" in
-    prepare|bind-base|pack-base|guide|bind-guided|pack-guided|shortlist|issue|compare)
+    prepare|bind-base|pack-base|guide|bind-guided|pack-guided|shortlist|pack-forward|readout-pack|rank-stage2|writer-pack|writer-written-pack|writer|issue|compare|catalogue-q)
         exec "${command[@]}"
         ;;
-    inverse-base|inverse-guided|stage2|writer)
+    inverse-base|inverse-guided|stage2|readout|writer-read|writer-written-read)
         limit=${5:?GPU phases require a projected lease limit}
         if ((limit < 1 || limit > 900))
         then

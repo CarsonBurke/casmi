@@ -16,7 +16,8 @@ from casmi.receipt import write
 LAUNCH = Path(__file__).with_name("incumbent_run.sh")
 PHASES = (
     "prepare", "bind-base", "pack-base", "inverse-base", "guide", "bind-guided", "pack-guided", "inverse-guided",
-    "shortlist", "stage2", "writer", "issue", "compare",
+    "shortlist", "pack-forward", "stage2", "readout-pack", "readout", "rank-stage2",
+    "writer-pack", "writer-read", "writer-written-pack", "writer-written-read", "writer", "issue", "compare", "catalogue-q",
 )
 
 
@@ -49,10 +50,34 @@ def limit(phase: str, work: Path, owners: int, scans: int) -> int | None:
         pairs = read(work / "guide/complete.json")["metrics"]["new_candidate_scan_pairs"]
         return round(50 + 12e-6 * pairs)
     if phase == "stage2":
-        return round(65 + 210e-6 * scans * 500)
-    if phase == "writer":
-        return round(105 + 1.0 * owners)
+        batches = read(work / "pack-forward/complete.json")["metrics"]["blocks"]
+        return round(max(65 + 210e-6 * scans * 500, 29 + 1.35 * batches))
+    if phase == "readout":
+        return round(45 + 80e-6 * scans * 500)
+    if phase == "writer-read":
+        rows = read(work / "writer-pack/complete.json")["metrics"]["teacher"]["readable"]
+        return round(80 + owners + .0005 * rows)
+    if phase == "writer-written-read":
+        rows = read(work / "writer-written-pack/complete.json")["metrics"]["teacher"]["readable"]
+        return round(45 + .0015 * rows)
     return None
+
+
+def clean_payload(work: Path, phase: str) -> None:
+    packs = {"inverse-base": ("pack-base", "blocks"), "inverse-guided": ("pack-guided", "blocks"),
+             "stage2": ("pack-forward", "blocks"), "writer-read": ("writer-pack", "teacher"),
+             "writer-written-read": ("writer-written-pack", "teacher")}
+    if phase in packs:
+        parent, name = packs[phase]
+        payload = work / parent / name
+        if payload.is_dir():
+            shutil.rmtree(payload)
+
+
+def lease_receipt(job: int) -> dict:
+    saved = json.loads(subprocess.check_output(["mlq", "show", str(job), "--json"]))
+    seconds = sum(attempt["finishedAt"] - attempt["createdAt"] for attempt in saved["attempts"] if "finishedAt" in attempt) / 1000
+    return {"job": job, "job_state": saved["state"], "leased_gpu_s": seconds}
 
 
 def run(arm: str, start: int, stop: int, data: Path, prepare_scope: str | None) -> None:
@@ -68,11 +93,21 @@ def run(arm: str, start: int, stop: int, data: Path, prepare_scope: str | None) 
                 raise RuntimeError("the already active CPU prepare ended without a signed output")
             time.sleep(10)
     receipts = []
+    phase_costs = work / "phase-costs.json"
+    previous = {row["phase"]: row for row in read(phase_costs)["stages"]} if phase_costs.exists() else {}
     for phase in PHASES:
         current = work / phase / "complete.json"
         if current.exists():
             signed = read(current)
-            receipts.append({"phase": phase, "metrics": signed["metrics"], "scope": signed["scope"], "existing": True})
+            row = previous.get(phase, {"phase": phase, "metrics": signed["metrics"], "scope": signed["scope"], "existing": True})
+            ledger = work.parent.parent / "gpu-leases.json"
+            if "job" not in row and ledger.is_file():
+                name = f"casmi-bench-{arm}-{start:05d}-{stop:05d}-{phase}"
+                job = next((record["job"] for record in reversed(read(ledger)["jobs"]) if record["stage"] == name), None)
+                if job is not None:
+                    row.update(lease_receipt(job))
+            receipts.append(row)
+            clean_payload(work, phase)
             continue
         bound = limit(phase, work, stop - start, scans)
         argv = ["bash", str(LAUNCH), arm, str(start), str(stop), phase]
@@ -88,23 +123,18 @@ def run(arm: str, start: int, stop: int, data: Path, prepare_scope: str | None) 
                 submitted = subprocess.check_output([*argv, str(bound)], text=True)
                 print(submitted, end="", flush=True)
                 job = int(re.search(r"submitted job (\d+)", submitted)[1])
-            subprocess.run(["mlq", "follow", str(job)], check=True)
+            followed = subprocess.run(["mlq", "follow", str(job)], check=False)
+            if followed.returncode and not current.is_file():
+                followed.check_returncode()
         if not current.exists():
             raise RuntimeError(f"{phase} did not publish its signed receipt")
         signed = read(current)
         row = {"phase": phase, "metrics": signed["metrics"], "scope": signed["scope"], "elapsed_s": time.monotonic() - started}
         if job is not None:
-            saved = json.loads(subprocess.check_output(["mlq", "show", str(job), "--json"]))
-            row["job"] = job
-            row["leased_gpu_s"] = sum(
-                attempt["finishedAt"] - attempt["createdAt"] for attempt in saved["attempts"] if "finishedAt" in attempt
-            ) / 1000
+            row.update(lease_receipt(job))
         receipts.append(row)
-        write(work / "phase-costs.json", {"arm": arm, "start": start, "stop": stop, "scans": scans, "stages": receipts})
-        if phase in ("inverse-base", "inverse-guided"):
-            payload = work / phase.replace("inverse-", "pack-") / "blocks"
-            if payload.is_dir():
-                shutil.rmtree(payload)
+        write(phase_costs, {"arm": arm, "start": start, "stop": stop, "scans": scans, "stages": receipts})
+        clean_payload(work, phase)
     print(json.dumps(receipts, indent=2), flush=True)
 
 

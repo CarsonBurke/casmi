@@ -1537,13 +1537,20 @@ corpus. `incumbent_price` holds blind candidate–scan counts.
 replay, including native masked analogue hits, stage-one lists,
 stage-two and forward features, c2 scores and sampled drawings,
 issued order and scheduler/phase receipts. Complete stage roots
-carry input, output and runtime digests. An active inverse slice
-stages the native tower and fragment input on disk. Its block
-payload is transient and its acquisition arrays and timings are
-kept in the stage receipt. [Blinded price
+carry input, output and runtime digests. Inverse, forward and
+teacher phases spool frozen host batches and remove each payload
+after the signed scores land. Their receipts keep batch profiles
+and acquisition bindings. The native writer result includes
+`writer` and `prior` for its readable shortlist and written rows.
+`catalogue-q/q-and-prior.parquet` projects exact drawing matches
+into the arm's catalogue binding, with `q` and `q_prior` keyed by
+`(qid, isomer_row)`. [Blinded price
 builder](../scripts/bench/incumbent_price.py) ·
 [Reference adapter](../scripts/bench/incumbent_reference.py) ·
 [Native batch builder](../scripts/bench/incumbent_blocks.py) ·
+[Forward staging](../scripts/bench/incumbent_forward.py) ·
+[Writer staging](../scripts/bench/incumbent_writer.py) ·
+[Catalogue projection](../scripts/bench/incumbent_projection.py) ·
 [Replay launcher](../scripts/bench/incumbent_run.sh)
 
 `data/tmp/bench_20261120/key_fill/plan` is the 656 MiB signed worklist

@@ -20394,6 +20394,70 @@ forward pairs and peak readout, and one c2 scoring or sampling
 pass per declared drawing or trajectory. Predict under 5 GiB
 scoped anon for forward plus ranking and 3 GiB for the writer.
 
+The guided inverse read took 26.261 leased GPU-s, including
+10.19 s across 15 timed blocks. Stage one shortlisted 64,000
+rows in 283.24 CPU-s and 2.05 GiB scoped anon. GPU job 22277
+then spent 124.44 leased seconds without publishing F scores.
+Its loader workers started about 58 s into the lease. The
+scope spent 115.59 CPU-s and peaked at 12.1 GiB including
+file cache. Keep the 123-s GPU cap and stage the released
+forward item layout and batches in a CPU scope before retry.
+Its minimum is one native collation per requested shortlisted
+acquisition–drawing pair plus writing the model buffers.
+Predict 110–350 CPU-s, 3–6 GiB anon and 2–16 GB transient disk.
+Forward reduction, native peak readout and LightGBM inputs
+use the same frozen rows. No full-formula forward read.
+
+CPU forward staging finished in 156.41 CPU-s and .834 GiB
+scoped anon. It wrote 88 native batches totalling 8.08 GB for
+274,795 candidate–scan pairs and 63,961 usable rows. The GPU
+consumer retains the frozen batch shapes and peak-offset layout.
+Start the NP analogue search alongside this GPU phase. Its
+minimum is 15,439 native acquisition searches against the
+same signed masked entropy index and one top-k projection per
+bag. Predict 900–3,200 CPU-s with six workers and <1.5 GiB anon.
+The range allows for denser peak tails than the NP median suggests.
+
+Separately prepare the peak-readout row joins on CPU from the
+native F densities. This needs one 64,000-row label and offset
+join. Predict 1–8 CPU-s and <.7 GiB anon. Its GPU phase has a
+67-s cap for the native peak reductions and readout. Replay the
+stage-two LightGBM ensemble in a separate CPU scope, with a
+5–40 CPU-s budget and <1.5 GiB anon.
+
+Stage c2 canonical spellings, teacher batches and predicted-formula
+generation evidence on CPU. Use the exact native bucket plan and
+retain q and q_prior in the same read. Generated-drawing teacher
+inputs follow sampling because their identities are first available
+from the raw token draws. The minimum is one canonical token plan
+per requested drawing, plus one evidence annotation per native
+formula hypothesis. Predict 35–260 CPU-s and <2.5 GiB anon for the
+shortlist pack and 30–180 CPU-s and <2.5 GiB for sampled keying and
+its teacher pack. Enveda uses two workers while NP uses six. Cap
+the first c2 lease at 80 s plus 1 s per query and .5 ms per readable
+shortlist row. Cap the generated reread at 45 s plus 1.5 ms per
+readable written row. Both caps are checked against the shared ledger.
+
+Staged forward job 22282 published all 64,000 rows and its
+signed peak arrays after 103.65 s in native forward. Staged
+batch receipt waits totalled 2.35 s. It used 21.32 CPU-s and
+1.37 GiB scoped anon. MLQ charged 134.950 s and returned a
+timeout during stage closeout. The signed result verifies and
+the controller resumes from it. H1's archived combined forward
+and rank stage occupied 126 scoped wall-s, with more acquisitions
+per owner. Future F caps also include the staged batch count.
+
+NP masked analogues published 49,950 hits in 2,914.41 CPU-s
+and .705 GiB scoped anon. Stage the first NP tranche alongside
+the remaining Enveda phases. Its blind read has 128 owners,
+606 scans and 1,171,492 catalogue rows before edits, for
+5,669,334 catalogue–scan pairs. The minimum is one native
+retrieval, one pass over uncached product records and one
+collation of each actual inverse batch. Predict 240–620 CPU-s
+for retrieval, 14–180 for cache binding and 180–470 for packing
+with the new I/O path. Peak anon should stay below 4.5 GiB.
+Use no more than six NP workers while Enveda uses two.
+
 **Bound panels and corrected results.** Both frozen 2,000-owner
 rosters carry exact physical catalogue slices. Static prior
 reads used 11.88 CPU-s on Enveda and 4.01 CPU-s on NP. Enveda

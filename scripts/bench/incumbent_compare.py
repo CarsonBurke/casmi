@@ -26,9 +26,9 @@ def compare(args, out) -> dict:
     root = args.work
     bags = pl.read_parquet(args.test.parent / "answers.parquet").sort("qid").slice(args.start, args.stop - args.start)
     stage1 = pl.read_parquet(root / "shortlist/stage1.parquet", columns=["qid", "ik14", "smiles", "score"])
-    stage2 = pl.read_parquet(root / "stage2/stage2.parquet", columns=stage1.columns)
+    stage2 = pl.read_parquet(root / "rank-stage2/stage2.parquet", columns=stage1.columns)
     shortlist = pl.read_parquet(root / "shortlist/shortlist.parquet", columns=["qid", "ik14", "formula", "smiles"])
-    forward = pl.read_parquet(root / "stage2/forward-readout.parquet")
+    forward = pl.read_parquet(root / "readout/forward-readout.parquet")
     writer = pl.read_parquet(root / "writer/rows.parquet")
     keys = ["qid", "ik14"]
     fused = stage2.update(pl.read_parquet(root / "writer/fused-shortlist.parquet"), on=keys)
