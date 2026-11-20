@@ -29,6 +29,7 @@ def fake_workspace(monkeypatch, length, chunk):
     """Simulate capture/replay state transitions without CUDA or model computation."""
     state = object.__new__(fast_decode.DecodeWorkspace)
     state.length, state.graph_chunk, state.method = length, chunk, 'sample'
+    state.dtype = torch.bfloat16
     state.graph = state.remainder_graph = None
     state.rng = FakeRng(17)
     state.token = SimpleNamespace(device=SimpleNamespace(index=0))
