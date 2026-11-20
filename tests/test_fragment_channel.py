@@ -1,5 +1,8 @@
+import json
+
 import numpy as np
 import polars as pl
+import pytest
 import torch
 
 from casmi.e2s.explain import PEAK_WIDTH
@@ -7,7 +10,8 @@ from casmi.e2s.fragment_channel import (
     FRAGMENT_WIDTH, ION_WIDTH, FragmentBank, FragmentChannel, PeakAxisChannel, expand_fragments,
 )
 from casmi.forward.data import ITEMS, N_CARRIER, N_LOSS
-from scripts.physics.fragment_bank import bind_views
+from casmi.receipt import file_digest
+from scripts.physics.fragment_bank import bind_views, reusable_views
 
 
 def bank():
@@ -38,6 +42,27 @@ def test_fragment_channel_shares_a_physical_view_and_exposes_missingness():
     torch.testing.assert_close(got[3, -2:], torch.tensor([1., 2 / 3]))
     got[:, :-2].square().sum().backward()
     assert channel.node[-1].weight.grad.abs().sum() > 0
+
+
+def test_reusable_views_match_exact_drawings_and_scans_in_requested_order(tmp_path, monkeypatch):
+    views = pl.DataFrame({"row": [8, 9], "spectrum_row": [12, 12], "view": [0, 1]})
+    views.write_parquet(tmp_path / "views.parquet")
+    np.save(tmp_path / "peak_mz.npy", [100.])
+    stamps = {"mz.npy": (1, 2, 3, 4, 5)}
+    receipt = {
+        "spectra_source": {"stamps": stamps},
+        "fragment_generation": "main", "overflow_generation": "extra", "overflow_rows": 2,
+        "peak_basis": {name: file_digest(tmp_path / name) for name in ("views.parquet", "peak_mz.npy")},
+    }
+    (tmp_path / "build.json").write_text(json.dumps(receipt))
+    original = bank()
+    monkeypatch.setattr(FragmentBank, "open", lambda path: original)
+    requests = pl.DataFrame({"row": [9, 8, 8, 10], "spectrum_row": [12, 13, 12, 12]})
+    stored, match = reusable_views(tmp_path, requests, stamps, ("main", "extra", 2))
+    assert stored is original
+    np.testing.assert_array_equal(match, [1, -1, 0, -1])
+    with pytest.raises(ValueError, match="generations"):
+        reusable_views(tmp_path, requests, stamps, ("main", "different", 2))
 
 
 def test_peak_cap_remaps_edges_without_changing_physical_indices_or_weights():
@@ -141,13 +166,13 @@ def test_native_peak_match_expands_every_registered_fragment_for_the_ion():
 
 
 def test_fragment_bank_keeps_truncated_records_and_preserves_pair_order():
-    roster = pl.DataFrame({"qid": [2, 1, 1], "drawing_id": [3, 1, 2],
-                           "row": [8, 7, None], "fragment_status": [1, 0, -1],
-                           "spectrum_rows": [[3, 2], [2], [2, 3]]})
+    roster = pl.DataFrame({"qid": [2, 1, 1, 3], "drawing_id": [3, 1, 2, 3],
+                           "row": [8, 7, None, 8], "fragment_status": [1, 0, -1, -1],
+                           "spectrum_rows": [[3, 2], [2], [2, 3], [3]]})
     views, offs, index = bind_views(roster)
     assert views.select("row", "spectrum_row").rows() == [(7, 2), (8, 2), (8, 3)]
-    np.testing.assert_array_equal(offs, [0, 2, 3, 5])
-    np.testing.assert_array_equal(index, [2, 1, 0, -1, -1])
+    np.testing.assert_array_equal(offs, [0, 2, 3, 5, 6])
+    np.testing.assert_array_equal(index, [2, 1, 0, -1, -1, -1])
 
 
 def test_simulated_peaks_merge_duplicate_masses_without_reapplying_intensity_power():

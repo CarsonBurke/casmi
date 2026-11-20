@@ -25,8 +25,8 @@ def drawings_for(roster_path, witness):
     if witness is None:
         binding = roster_path.parent.parent / "binding.json"
         published = json.loads(binding.read_text())
-        if published["internal_role"] != "control":
-            raise ValueError("The literal control side requires Astra's signed control roster")
+        if published["internal_role"] not in ("control", "fit"):
+            raise ValueError("The literal measured side requires Astra's signed roster")
         if any(file_digest(path) != published["outputs"][f"{path.parent.name}/{path.name}"] for path in basis):
             raise ValueError("Changed canonical control rows")
         if receipt["outputs"]["roster"] != file_digest(roster_path):

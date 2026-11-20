@@ -908,3 +908,15 @@ matched rank rows under `control_read/`, and
 Tanimoto read under `bands/`. The exposure receipt joins the truth
 pair's supported view IDs to scan lengths. Consumers are the peak-cap
 ABLATIONS entry and the unified Judge.
+
+`data/tmp/physics_20261119/peak_cap_fit256/` holds the signed adaptive
+fit bank (256 physical lists, 3,616 drawings, 18,298 views, ~179 MiB)
+and its exact literal side (254 supported complete lists).
+`scripts/physics/fragment_bank.py --reuse-views` reused 9,060 physical
+views from `measured_guarded128/bank` by molstore drawing row and
+corpus scan under matching store generations and physical coordinates.
+`scripts/physics/literal_side.py` used the shared literal spelling
+cache. The expanded cap comparison consumed these with the prior
+control bank and uses the same scoring and read builders as
+`peak_cap_first/`. The folder contains matching cap64/cap128 states,
+config, price, and control receipts linked from ABLATIONS.

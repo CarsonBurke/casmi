@@ -152,8 +152,20 @@ def validate_training(stages):
             binding = json.loads(roster.with_name("usage.json").read_text())
             if binding["outputs"]["roster"] != bank["roster"]:
                 raise ValueError("The measured stage needs a sealed hard-negative roster")
-            sources = pl.read_parquet(roster, columns=["source", "producer"])
-            if not sources.filter(pl.col("source") == "own_write", pl.col("producer") == binding["primary"]).height:
+            if "primary" in binding:
+                primary = pl.col("producer") == binding["primary"]
+                columns = ["source", "producer"]
+            else:
+                manifest = json.loads((roster.parent.parent / "binding.json").read_text())
+                if manifest["internal_role"] != "fit" or any(
+                    file_digest(path) != manifest["outputs"][f"{path.parent.name}/{path.name}"]
+                    for path in (roster, roster.with_name("usage.json"))
+                ):
+                    raise ValueError("The measured fit requires the signed adaptive selection")
+                primary = (pl.col("channel") == "c2_own") & pl.col("producer").str.starts_with("c2:")
+                columns = ["source", "producer", "channel"]
+            sources = pl.read_parquet(roster, columns=columns)
+            if not sources.filter(pl.col("source") == "own_write", primary).height:
                 raise ValueError("The measured stage lacks c2 writes on their own spectra")
             if not sources.filter(pl.col("source") == "formula_isomer").height:
                 raise ValueError("The measured stage lacks same-formula isomers")
@@ -162,6 +174,30 @@ def validate_training(stages):
         kinds.append(kind)
     if not kinds or kinds[0] != "synth2" or kinds[-1] != "corpus" or kinds != sorted(kinds, reverse=True):
         raise ValueError("Train first on the registered simulation source, then measured hard-negative stages")
+
+
+def validate_control_split(config):
+    if "controls" not in config:
+        return
+    controls = Path(config["controls"])
+    seal = json.loads(controls.with_name("split.json").read_text())
+    if file_digest(controls) != seal["outputs"][controls.stem]:
+        raise ValueError("The protected controls no longer match the signed split")
+    protected = pl.read_parquet(controls, columns=["bag_id", "formula", "spectra"])
+    eval_bags = pl.read_parquet(config["eval"]["roster"], columns=["bag_id", "formula", "spectrum_rows"]).unique()
+    bound = eval_bags.join(protected, on=["bag_id", "formula"], how="left", validate="m:1")
+    if bound.filter(pl.col("spectra").is_null() | ~pl.col("spectrum_rows").eq_missing(pl.col("spectra"))).height:
+        raise ValueError("The evaluation roster differs from the signed control bags or scan order")
+    protected_scans = set(protected["spectra"].explode(empty_as_null=False).drop_nulls())
+    for stage in config["train"]:
+        roster = pl.read_parquet(stage["roster"], columns=["formula", "spectrum_rows"])
+        if roster.select("formula").unique().join(protected, on="formula", how="semi").height:
+            raise ValueError("Training and control formulas overlap")
+        bank = json.loads((Path(stage["bank"]) / "build.json").read_text())
+        if bank["spectra_source"]["kind"] == "corpus" and protected_scans.intersection(
+            roster["spectrum_rows"].explode(empty_as_null=False).drop_nulls()
+        ):
+            raise ValueError("Measured training contains a protected corpus scan")
 
 
 def stage_plans(groups, costs, budgets, epochs, rng, **axis_budget):
@@ -187,6 +223,7 @@ def price(config):
     if min(budgets) < 1:
         raise ValueError("All batch budgets must be positive")
     validate_training(config["train"])
+    validate_control_split(config)
     axial = fragment_mode(config) == "axial_compare"
     stages = [*config["train"], config["eval"]]
     rng = np.random.default_rng(0)
@@ -244,6 +281,7 @@ def run(config, out, device_name="cuda"):
     if not config["train"]:
         raise ValueError("At least one declared training stage is required")
     validate_training(config["train"])
+    validate_control_split(config)
     first = stages[0]
     mode = fragment_mode(config)
     axial, peak_cap = mode == "axial_compare", mode == "peak_cap_compare"
