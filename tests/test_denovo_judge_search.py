@@ -33,6 +33,7 @@ def test_shortlist_keeps_first_drawing_of_novel_keys_and_control_uses_prior():
     blocked = pl.DataFrame({"qid": pl.Series([1], dtype=pl.UInt32), "metric_key": ["old"]})
     hits = shortlist(rows.reverse(), blocked)
     assert hits["drawing"].to_list() == ["y", "z", "w"]
+    assert shortlist(rows.reverse(), blocked, width=1)["drawing"].to_list() == ["y"]
     assert next_parents(hits)["drawing"].to_list() == ["y", "z"]
     assert next_parents(hits, hits.select("qid", "drawing").reverse())["drawing"].to_list() == ["w", "z"]
 
@@ -85,3 +86,24 @@ def test_signed_held_out_checkpoint_and_frozen_artifacts_are_checked(tmp_path):
     write_part(qids.with_columns(qid=pl.lit(8)), tmp_path / "wave1.parquet")
     with pytest.raises(ValueError, match="Changed frozen search artifact wave1"):
         read_scores(tmp_path, "prepare", request_path.name, scores_file, provenance)
+
+
+def test_miss_curve_preserves_overlap_and_uses_full_native_weights():
+    from scripts.denovo.edit_miss_benchmark import curve
+
+    rows = pl.DataFrame({
+        "headline": [True, True, True, False],
+        "pool": ["pub", "pub", "e180", "np"],
+        "formula_matches": [True, True, True, False],
+        "edit_rank": [1, 17, 4, None],
+        "writer_rank": [1, None, None, 1],
+        "judge_weight": [.01, .04, 0., .02],
+    })
+    result = curve(rows)
+    far = result.filter((pl.col("cohort") == "far96") & (pl.col("pool") == "all"))
+    at16, at32 = far.head(2).iter_rows(named=True)
+    assert (at16["edit"], at16["writer"], at16["both"], at16["edit_new"]) == (2, 1, 1, 1)
+    assert at16["edit_new_mass"] == 0.
+    assert at32["union"] == 3
+    assert at32["edit_new_mass"] == pytest.approx(.04)
+    assert at32["union_mass"] == pytest.approx(.05)

@@ -1163,3 +1163,18 @@ shared `data/cache/rdkit-*/writer_lexical_tape/` cache (5.6 MiB) with
 raw drawing to canonical drawing, elements and skeleton certificates
 using `td_keys.normalize` via `casmi.cache.cached_values`. Those records
 are reusable by future writers.
+
+D24 lives under `data/tmp/denovo_edit_miss_20261120/` (7.2 MiB).
+`scripts/denovo/edit_miss_benchmark.py` binds 138 historical C3 .510
+misses to the frozen writer yardstick. `queries.parquet`,
+`parents.parquet`, and `blocked.parquet` hold blind bags, 2,180 allowed
+physical parent drawings, and the exact .510 key membership.
+`initial_graphs/` and `continuation_graphs/` are cached supplemental
+seed arrays for the supplied drawings missing from the shared graph
+pack. `edits.parquet` holds 39,396 case/key proposals with exact SMILES,
+parent, edit wave, and proposer priority. `seal.json` binds the inputs,
+`readout.parquet` and `curve.tsv` hold evaluation-only labels and
+source-formula summaries, and `result.json` binds the outputs and
+the cached-score capacity. The edit evaluator and lead consume the
+results. The existing `judge_edit_drawings/` operation cache now
+holds 748 KiB across the original pilot and D24.
