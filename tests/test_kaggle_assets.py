@@ -32,6 +32,43 @@ def test_release_snapshot_does_not_follow_live_file_edits(builder, tmp_path):
     assert (release / "model.txt").read_text() == "original"
 
 
+def test_entropy_projection_staging_binds_native_source_and_payload(builder, tmp_path):
+    base = staged_base(builder, tmp_path / "base", [])
+    overlay = tmp_path / "overlay"
+    analogs = overlay / "src/casmi/analogs.py"
+    analogs.parent.mkdir(parents=True)
+    analogs.write_bytes(b"frozen source")
+    spectra = analogs.with_name("spectra.py")
+    spectra.write_bytes(b"frozen corpus")
+    mount = tmp_path / "h1/runtime/mount.json"
+    mount.parent.mkdir(parents=True)
+    mount.write_text(json.dumps({"assets_manifest": builder.file_digest(base / builder.RELEASE),
+                                 "native_source": {f"casmi/{p.name}": builder.file_digest(p) for p in (analogs, spectra)}}))
+    reference = mount.parent.parent / "entropy_reference"
+    reference.mkdir()
+    usable = reference / "usable.sha256"
+    usable.write_bytes(b"mask digest")
+    marker = reference / "complete.json"
+    marker.write_text(json.dumps({"phase": "entropy_reference", "inputs": {"runtime/mount.json": builder.file_digest(mount)},
+                                  "outputs": {"usable.sha256": builder.file_digest(usable)}}))
+    output = tmp_path / "staged"
+
+    binding = builder.stage_entropy_reference(reference, output, base, overlay)
+    assert binding["receipt_sha256"] == builder.file_digest(marker)["sha256"]
+    assert (output / usable.name).read_bytes() == usable.read_bytes()
+    analogs.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="another frozen reference corpus or search implementation"):
+        builder.stage_entropy_reference(reference, tmp_path / "wrong-native", base, overlay)
+    analogs.write_bytes(b"frozen source")
+    spectra.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="another frozen reference corpus or search implementation"):
+        builder.stage_entropy_reference(reference, tmp_path / "wrong-spectrum-reader", base, overlay)
+    spectra.write_bytes(b"frozen corpus")
+    usable.write_bytes(b"alteredxxxx")
+    with pytest.raises(ValueError, match="payload differs"):
+        builder.stage_entropy_reference(reference, tmp_path / "bad-payload", base, overlay)
+
+
 def test_failed_stage_preserves_release_and_success_preserves_backup(builder, tmp_path):
     release = tmp_path / "release"
     builder.publish(release, lambda target: (target / "model").write_text("old"))

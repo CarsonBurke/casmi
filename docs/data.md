@@ -267,6 +267,27 @@ requires all three and checks their database SHA-256 before release.
 The staged reader reproduced every seed field on the frozen 40-query panel.
 [Staged guided read](../data/tmp/pipefast_20261120/guided-staged-fingerprints.json)
 
+For the same frozen-v4 overlay, `--entropy-reference PATH` stages Astra's
+existing `h1/w1/entropy_reference` projection under
+`data/analog_reference/`. The 2,024,623,209 bytes include the projection
+and completion receipt. The builder checks the base release receipt,
+the frozen spectrum loader and analog search implementation, and all
+payload digests. The .510 notebook checks the pins and index control
+files and links the projection at the original
+`data/test/work/analog_index` path. The local
+`data/kaggle/casmi-overlay-v10-guided-entropy-pipefast` contains that
+projection and the original packed guided fingerprints
+(25,854,111,430 bytes total). Its frozen search reproduced all 1,000
+analog rows on the 40-query panel. This overlay is staged locally.
+[Mounted analog replay](../data/tmp/pipefast_20261120/entropy-staged-parity.json)
+
+The frozen library timing uses
+`data/tmp/pipefast_20261120/library-fresh-numba-paired/` as a same-host
+compiler cache (1,059,046 bytes). The driver
+`profile_frozen_library.py` builds it with the archived 40-query library
+call and reopens it in a fresh process with the same source and host ABI.
+[Library compiler-cache replay](../data/tmp/pipefast_20261120/library-restored-split.json)
+
 The inverse catalogue export stages at `data/kaggle/casmi-inverse-catalogue-v1`.
 Its input is the 91,048,415-row released `structures.parquet` with SHA-256
 `a5ae36bc9e97b1330c4ce2033bacbef40f5d1c9670847147defe83042a18f16d`.
