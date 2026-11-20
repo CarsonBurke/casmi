@@ -236,6 +236,28 @@ def test_shared_jobs_keep_order_and_slot_dtype():
         np.testing.assert_array_equal(actual_slots, slots, strict=True)
 
 
+def test_fixed_lookup_padding_keeps_active_acquisitions(monkeypatch):
+    import torch
+
+    from casmi.one import fread_fixed
+
+    monkeypatch.setattr(fread_fixed, "MAX_VIEWS", 4)
+    monkeypatch.setattr(fread_fixed, "MAX_ACQUISITIONS", 3)
+    model = torch.nn.Module()
+    model.f = torch.nn.Module()
+    ids = torch.tensor([1, 0, 0])
+    cond = torch.tensor([[20.], [10.]], requires_grad=True)
+    noise = torch.tensor([[5., 6.], [7., 8.]], requires_grad=True)
+    slots = fread_fixed.bind(model, ids, cond, noise)
+    torch.testing.assert_close(slots, torch.tensor([1, 0, 0, 0, 0]))
+    torch.testing.assert_close(model.f.acquisition(slots[:2]), cond.flip(0))
+    torch.testing.assert_close(model.f.noise(slots[:2]), noise.flip(0))
+    assert not model.f.acquisition.values.requires_grad
+    assert not model.f.noise.values.requires_grad
+    with pytest.raises(ValueError, match="exceeds"):
+        fread_fixed.bind(model, torch.zeros(6, dtype=torch.long), cond, noise)
+
+
 def test_raw_package_model_shares_weights_and_preserves_fallback_guards():
     import torch
 

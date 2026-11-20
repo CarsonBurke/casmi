@@ -546,12 +546,14 @@ def plan():
 
 def gpu(
     shard, shards, *, profile=False, aot=False, optimized_loader=True, dynamo=None, bucket=None, lookup_padding=0,
-    package_root=None,
+    package_root=None, fixed_lookup=False,
 ):
     import torch
 
     from casmi.one.ftrain import cap_compile_pool
 
+    if fixed_lookup and (CHECKOUT or aot or dynamo is True or lookup_padding):
+        raise ValueError("fixed lookup archives require the frozen snapshot and their registered table capacities")
     assert shards == 2, "profile then its entire disjoint remainder"
     assert shard in (0, 1)
     if shard == 1:
@@ -580,7 +582,7 @@ def gpu(
     root = MAIN / "data/cache/torchinductor_f0_step4737/aoti" if package_root is None else package_root
     used = {k for k, _ in jobs}
     paths = {}
-    if aot or dynamo is True or (dynamo is None and next(root.glob("*.ptd"), None) is not None):
+    if not fixed_lookup and (aot or dynamo is True or (dynamo is None and next(root.glob("*.ptd"), None) is not None)):
         # Executable keys include the selected model source.
         from casmi import f0_runtime
         from casmi.one.forward import ForwardConfig
@@ -620,7 +622,12 @@ def gpu(
     acquired = time.monotonic()
     slot = torch.as_tensor(np.r_[np.searchsorted(native, specs), 0], device=device)
 
-    functions = lookup_functions(model, used, paths, slot, cond, noise, aot=aot, lookup_padding=lookup_padding)
+    if fixed_lookup:
+        from casmi.one import fread_fixed
+
+        functions, paths = fread_fixed.functions(model, used, root, slot, cond, noise)
+    else:
+        functions = lookup_functions(model, used, paths, slot, cond, noise, aot=aot, lookup_padding=lookup_padding)
     graphs = wire_graphs(functions, device)
     ll = torch.full((n + 1,), torch.nan, device=device)
     counts = [Counter() for _ in fdata.SHAPES]
@@ -634,7 +641,7 @@ def gpu(
         loader_wait += arrived - submitted
         if first_input is None:
             first_input = arrived
-            if paths and not aot:
+            if paths and not (fixed_lookup or aot):
                 # Match the Torch thread count recorded by the serialized Dynamo guard.
                 torch.set_num_threads(2)
         k = int(b["bucket"])
@@ -702,7 +709,8 @@ def gpu(
     report = {
         "step": STEP,
         "model_source": "checkout" if CHECKOUT else "snapshot",
-        "backend": "aot" if aot else "dynamo-mixed" if paths and legacy else "dynamo-package" if paths else "compile",
+        "backend": ("fixed-lookup" if fixed_lookup else "aot" if aot else "dynamo-mixed" if paths and legacy
+                    else "dynamo-package" if paths else "compile"),
         "packaged_atom_buckets": [fdata.SHAPES[k].atoms for k in paths],
         "shard": shard,
         "shards": shards,
@@ -722,6 +730,12 @@ def gpu(
         "seconds": time.monotonic() - start,
         "main": usage.process(),
     }
+    if fixed_lookup:
+        report.update(
+            packaged_files=paths,
+            slot_capacity_with_sentinel=fread_fixed.MAX_VIEWS + 1,
+            acquisition_capacity=fread_fixed.MAX_ACQUISITIONS,
+        )
     if profile:
         from torch._dynamo.utils import counters
 

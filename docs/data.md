@@ -395,6 +395,20 @@ share file storage through hard links. Changes to the binding select a fresh
 cache key. [Source-binding receipt](../data/tmp/f0_fread_integration_20261120/merged/bindings.json) ·
 [Lookup profiler](../scripts/toys/benchmark_f0_read.py)
 
+The centred-f0 lookup executable family uses `data/cache/torchinductor_f0_step4737/aoti/*-fixed-lookup-*.ptd`.
+Four archives (82.13 MiB) cover the 24/40/64/96-atom buckets for the immutable
+step-4737 snapshot. They take an external EMA, slot lookup and cached
+acquisition/noise values, with 4,684,030 active view slots plus a sentinel
+and 11,666 acquisition rows. The key includes model and wire sources,
+table capacities, precision, Torch thread count and the runtime ABI.
+The builder runs `benchmark_f0_centre.py gpu build` in the queue and the
+paired `gpu verify --publish` replays the original frontier before admission.
+The consumer is `f0_centre_score.py gpu --backend fixed-lookup` with
+`OMP_NUM_THREADS=1` and `CASMI_F0_CHECKOUT=0`. Active view capacity includes
+replayed controls. The latest 4,288,141-view remainder fits with its controls.
+[Builder and verifier](../scripts/toys/benchmark_f0_centre.py) ·
+[Paired evidence and price](../ABLATIONS.md#centred-f0-fixed-lookup-packages)
+
 For structure exposure in the writer prior, [the original normalized keys](../data/tmp/v13/execution_root_v4/arrays/keys.npy) cover all 8,383,807 original corpus rows in order (`S14`, 117,373,426 bytes, SHA-256 `922013dfab43244ee496981ccf9b7ff488ae5416b7b8d5bbe5276db9aae628cc`). The frozen builder `casmi.denovo.data.prepare_keys` used `casmi.chem.metric_key` on each non-excluded source spelling, with blanks for excluded or failed rows. The source `data/denovo/corpus/corpus.parquet` has SHA-256 `5d85231e82859be88a2c398ee18ef3d56709c083029688b4437c5673b6bab2db`. Apply the recorded row exclusions before appending the separate `wpack2/prior_added.parquet` entries. The writer-origin study uses this mapping to distinguish a real negative membership from an unnormalized alias. [Frozen builder](../data/tmp/v13/execution_root_v4/source/src/casmi/denovo/data.py)
 
 The [CASMI 2022 confirmation manifest](../data/splits/panel_policy_fresh.parquet) is an internal, evaluation-only panel of 156 c2-unexposed metric keys on 145 formulas, with 2,022 raw-matched acquisitions. It occupies 766,810 bytes, SHA-256 `ee50321daddbc123fa9a99c7e1a47b5a8e11b40e936087aa26a1248cddc36537`. The query membership, normalized collision energies, six native adducts and 22 dependency digests are in the [panel receipt](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/panel.json). The consumer is the prospective .510 placement check. Raw spectra have their own open licence. The organizer’s publicly released answer key and the label-bearing joined file have no separate redistribution licence. [Rights by source](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/external_sources/PROVENANCE.md) · [Organizer link correction](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/external_sources/PROVENANCE_ADDENDUM.md)
