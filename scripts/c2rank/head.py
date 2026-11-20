@@ -23,9 +23,12 @@ Arms:
 - kg-row, kg-row+col, kg-col: trained on kgroups alone (c2 training molecules; no c2 samples among the rivals), once,
   and read on every eval query.
 - judge, judge+prov: `casmi.aligned.head.Judge` (token head + a set transformer over each list).
-- judge+analog, judge+prov+analog, judge+prov+analog0: the judge with rerank's library-analog channel
+- judge+analog, judge+analog0 (+ judge+prov+analog, diagnostic): the judge with rerank's library-analog channel
   (`casmi.analog_channel`; acquisition-conditioned, and with zero conditions as the paired control). Seeds are per
   fit and shared with the channel-free judge; the channel draws from its own.
+- judge-q0, judge-q0+analog: the writer-free judge (no c2 term), alone (spectrum-blind control) and with analogs.
+- judge+f0front, judge+f0raw, judge+f0: rerank's centred-f0 table channel (frontier bit / raw / raw + centre).
+Provenance (+prov arms) is diagnostic only (see ARMS).
 Fixed schedule (no early stopping on the held-out fold): EPOCHS over the lead source's lists (eval queries where they
 are a source), each step a batch from every source, losses summed.
 """
@@ -128,10 +131,20 @@ ARMS = {
     "judge+prov": (True, False, ("eval_row",)),
     "judge+analog": (False, False, ("eval_row",)),
     "judge+prov+analog": (True, False, ("eval_row",)),
-    "judge+prov+analog0": (True, False, ("eval_row",)),
-    "judge-q0+prov": (True, False, ("eval_row",)),
-    "judge-q0+prov+analog": (True, False, ("eval_row",)),
+    "judge+analog0": (False, False, ("eval_row",)),
+    "judge-q0": (False, False, ("eval_row",)),
+    "judge-q0+analog": (False, False, ("eval_row",)),
+    "judge+f0front": (False, False, ("eval_row",)),
+    "judge+f0raw": (False, False, ("eval_row",)),
+    "judge+f0": (False, False, ("eval_row",)),
 }
+# Provenance (+prov) is a diagnostic input only: in the archives behind eval_lists, true nominations were removed and
+# their labels reinserted, so a row's kind is label-correlated by construction (Astra, binding). Primary arms carry
+# no provenance; a +prov arm beside its masked twin shows how much of a gain rides on it. (kgroups' kind is too: a
+# truth is never a reach edit, so head+prov+kgcol is doubly diagnostic.)
+# +f0front / +f0raw / +f0: rerank's centred-f0 table channel (`casmi.aligned.f0_centre.f0_channel`): the frontier bit
+# alone (control), raw + support + frontier (centre zeroed), and raw + shrunk centre + support + frontier.
+F0 = ROOT / "data/tmp/f0_centre_20261119/features.parquet"
 # -q0: writer-free judge (`Judge(writer_free=True)`: every c2 term masked); without a channel it is spectrum-blind (a
 # structure-and-provenance control), with the analog channel its spectrum evidence is the library's alone
 # +analog: rerank's library-analog channel with each donor's acquisition conditions (library, instrument, adduct,
@@ -139,17 +152,22 @@ ARMS = {
 ANALOG = ROOT / "data/tmp/judge_analog_20261119/eval"  # rerank's library-analog bank (`casmi.analog_channel`)
 
 
-PARTS = ("base", "analog", "q0")  # train jobs: the analog arms apart (each a GPU slice); files carry the part's name
+PARTS = ("base", "analog", "q0", "f0")  # train jobs: the analog arms apart (each a GPU slice); files carry the part's name
 
 
 def part_of(arm: str) -> str:
-    return "q0" if "-q0" in arm else "analog" if arm.endswith(("+analog", "+analog0")) else "base"
+    if "-q0" in arm:
+        return "q0"
+    if "+f0" in arm:
+        return "f0"
+    return "analog" if arm.endswith(("+analog", "+analog0")) else "base"
 
 
 def train(out: Path, part: str) -> None:
     import torch
 
     from casmi import usage
+    from casmi.aligned.f0_centre import f0_channel
     from casmi.aligned.head import Judge, PairTable, TokenHead, list_loss
     from casmi.aligned.score import Candidates
     from casmi.analog_channel import AnalogBank, PairAnalogChannel
@@ -237,6 +255,9 @@ def train(out: Path, part: str) -> None:
                         with torch.random.fork_rng(devices=[]):
                             torch.manual_seed(1000 + f)
                             channels = [PairAnalogChannel(bank0 if arm.endswith("0") else bank, qid)]
+                    if "+f0" in arm:
+                        channels = [f0_channel(F0, p.select("qid", "drawing_id"), centred=arm.endswith("+f0"),
+                                               frontier_only=arm.endswith("front")).to(dev)]
                     head = Judge(vocab, kinds=3 if prov else 0, channels=channels, writer_free="-q0" in arm).to(dev)
                 else:
                     head = TokenHead(vocab, kinds=3 if prov else 0).to(dev)
@@ -275,8 +296,8 @@ def train(out: Path, part: str) -> None:
                 te = np.concatenate(held)
                 scores.append(pl.DataFrame({"pair": te.astype(np.uint32), "arm": arm, "score": score(head, held)}))
                 # a spectrum's drawings share a formula, so a list is in one fold
-                # (an analog channel is bound to the eval table's rows: no single-scan reads)
-                mine = [] if analog else [r for r in scan_lists if not folded or scan_fold[r[0]] == f]
+                # (a channel is bound to the eval table's rows: no single-scan reads)
+                mine = [] if analog or "+f0" in arm else [r for r in scan_lists if not folded or scan_fold[r[0]] == f]
                 if mine:
                     te = np.concatenate(mine)
                     scan_scores.append(pl.DataFrame({"pair": te.astype(np.uint32), "arm": arm,
