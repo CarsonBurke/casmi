@@ -1,5 +1,7 @@
 """The writer kernel's seam in a frozen release (`kaggle/writer/w1.py`), with stub packages for both source trees."""
 
+import hashlib
+import importlib.util
 import json
 import subprocess
 import sys
@@ -10,6 +12,7 @@ import polars as pl
 import pytest
 
 W1 = Path(__file__).resolve().parents[1] / "kaggle/writer/w1.py"
+BOOTSTRAP = W1.with_name("casmi_w1_writer.py")
 
 # A frozen release: its ranking, then answers by score, then the file.
 SUBMIT = """
@@ -75,9 +78,13 @@ def trees(tmp_path):
     release.mkdir()
     (release / "casmi-writer.json").write_text(json.dumps({"arguments": {"weight": 2.0, "policy": "interleave"}}))
 
-    def run(rows: str, *extra: str, read: float = 1.0) -> subprocess.CompletedProcess:
+    def run(rows: str, *extra: str, read: float = 1.0, compiler: bool = False) -> subprocess.CompletedProcess:
+        body = f"ROWS = {rows}\nREAD = {read}\n" + SERVE
+        if compiler:
+            (release / "compile_cache.py").write_bytes(W1.with_name("compile_cache.py").read_bytes())
+            body = "def main():\n" + textwrap.indent(body, "    ") + "\n"
         writer = package(tmp_path / "writer/src", {"casmi/__init__.py": "", "casmi/aligned/__init__.py": "",
-                                                   "casmi/aligned/serve.py": f"ROWS = {rows}\nREAD = {read}\n" + SERVE})
+                                                   "casmi/aligned/serve.py": body})
         return subprocess.run(
             [sys.executable, W1, "--release", release, "--source", writer, "--test", test, "--work", tmp_path / "work", *extra,
              "--", "--out", tmp_path / "submission.csv"],
@@ -105,6 +112,13 @@ def test_without_keep_only_the_submission_is_written(trees):
     assert not (root / "keep").exists()
 
 
+def test_compiler_launcher_without_cache_runs_a_frozen_source_without_the_served_class(trees):
+    root, run = trees
+    done = run("lambda n: n", compiler=True)
+    assert done.returncode == 0, done.stderr
+    assert pl.read_csv(root / "submission.csv").rows() == [(0, "w;c"), (1, "f;e")]
+
+
 def test_a_stage_without_a_table_fails_the_run(trees):
     root, run = trees
     done = run("lambda n: 0")
@@ -123,3 +137,87 @@ def test_a_stage_that_read_few_queries_fails_the_run(trees):
     done = run("lambda n: n", read=0.4)
     assert done.returncode != 0 and "read only 0.40 of the queries" in done.stderr
     assert not (root / "submission.csv").exists()
+
+
+@pytest.fixture
+def bootstrap(tmp_path, monkeypatch):
+    for name in ("INPUT", "WORK", "TREE"):
+        monkeypatch.setenv(f"CASMI_{name}", str(tmp_path / name.lower()))
+    spec = importlib.util.spec_from_file_location("writer_bootstrap", BOOTSTRAP)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_bootstrap_refuses_to_choose_between_attached_overlays(bootstrap):
+    for directory in ("frozen", "fast"):
+        marker = bootstrap.INPUT / directory / "casmi-overlay.json"
+        marker.parent.mkdir(parents=True)
+        marker.touch()
+    with pytest.raises(ValueError, match="multiple casmi-overlay.json"):
+        bootstrap.find("casmi-overlay.json")
+
+
+@pytest.mark.parametrize("compiler_mode", ["none", "restore", "export"])
+def test_bootstrap_budgets_workers_and_routes_the_compiler_archive(bootstrap, monkeypatch, compiler_mode):
+    for bundle, marker in (
+        ("competition", "test.parquet"),
+        ("assets", "casmi-assets.json"),
+        ("overlay", "casmi-overlay.json"),
+        ("writer", "casmi-writer.json"),
+    ):
+        path = bootstrap.INPUT / bundle / marker
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"mode": "ranker", "arguments": {"bias": -0.5}}))
+    for bundle in ("overlay", "writer"):
+        (bootstrap.INPUT / bundle / "src").mkdir()
+    monkeypatch.setattr(bootstrap, "verify", lambda writer: None)
+    monkeypatch.setattr(bootstrap.os, "sched_getaffinity", lambda pid: {2, 8, 10})
+    if compiler_mode != "none":
+        (bootstrap.INPUT / "writer/compile_cache.py").touch()
+        marker = ("archive/casmi-writer-compiler.json" if compiler_mode == "restore" else "check/casmi-ranked.json")
+        path = bootstrap.INPUT / marker
+        path.parent.mkdir()
+        path.write_text(json.dumps({"export_writer_compiler": compiler_mode == "export"}))
+    calls = []
+    monkeypatch.setattr(bootstrap.subprocess, "run", lambda args, **kwargs: calls.append((args, kwargs)))
+    bootstrap.main()
+    run, kwargs = calls[-1]
+    if compiler_mode == "export":
+        assert run[1] == str(bootstrap.INPUT / "writer/compile_cache.py")
+        assert run[run.index("--bias") + 1] == "-0.5"
+        assert kwargs["env"]["CASMI_WRITER_COMPILER_OUT"] == str(bootstrap.WORK / "writer/compiler")
+        return
+    if compiler_mode == "restore":
+        assert kwargs["env"]["CASMI_WRITER_COMPILER_ARCHIVE"] == str(bootstrap.INPUT / "archive")
+    seam = run.index("--")
+    assert run[run.index("--workers") + 1] == "3"
+    submit = run[seam + 1:]
+    assert submit[submit.index("--workers") + 1] == "3"
+
+
+def test_compiler_archive_requires_matching_writer_runtime_and_payload(tmp_path, monkeypatch):
+    import torch
+
+    spec = importlib.util.spec_from_file_location("writer_compiler", W1.with_name("compile_cache.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    writer = tmp_path / "writer"
+    writer.mkdir()
+    (writer / "casmi-release.json").write_text(json.dumps({"files": {"run/best.pt": {"sha256": "checkpoint"}}}))
+    archive = tmp_path / "archive"
+    monkeypatch.setattr(module, "runtime_binding", lambda device: {"device": device})
+    calls = []
+    monkeypatch.setattr(torch.compiler, "save_cache_artifacts", lambda: (b"compiled", None))
+    monkeypatch.setattr(torch.compiler, "load_cache_artifacts", lambda payload: calls.append(payload) or True)
+
+    module.export(writer, archive, "recorded")
+    module.restore(writer, archive, "other")
+    assert calls == []
+    module.restore(writer, archive, "recorded")
+    assert calls == [b"compiled"]
+    (archive / module.PAYLOAD).write_bytes(b"tampered")
+    with pytest.raises(ValueError, match="digest mismatch"):
+        module.restore(writer, archive, "recorded")
+    record = json.loads((archive / module.MANIFEST).read_text())
+    assert record["sha256"] == hashlib.sha256(b"compiled").hexdigest()

@@ -11,8 +11,11 @@ import argparse
 import copy
 import multiprocessing as mp
 import time
-from concurrent.futures import ProcessPoolExecutor
+from collections import deque
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 
 import numpy as np
@@ -96,7 +99,7 @@ def embed_spectra(model, spectra: SpectrumStore, ids: np.ndarray, max_peaks: int
 
 
 def score_candidates(model, cfg: dict, cands: pl.DataFrame, queries: pl.DataFrame, spectra: SpectrumStore,
-                     device, block: int = 262144, workers: int = 16) -> pl.DataFrame:
+                     device, block: int = 262144, workers: int = 16, *, threaded_prefetch: bool = False) -> pl.DataFrame:
     """Per (qid, ik14): mean and max over the query's spectra of scale * cosine similarity (`inv_*`)
     and, with a cross head, of its logits (`xe_*`); `cands` has qid, ik14 and smiles (and formula, for
     the graph tower).
@@ -107,7 +110,7 @@ def score_candidates(model, cfg: dict, cands: pl.DataFrame, queries: pl.DataFram
     """
     assert cands["qid"].is_sorted(), "candidates must be sorted by qid"
     if model.cfg.mol_tower == "graph":
-        return score_joint(model, cfg, cands, queries, spectra, device, workers)
+        return score_joint(model, cfg, cands, queries, spectra, device, workers, threaded_prefetch=threaded_prefetch)
     cache = fp_cache()
     cand_mol = cache.rows(cands["smiles"])
     fps = FingerprintStore.cached(cache)
@@ -259,6 +262,32 @@ class JointBlocks(Dataset):
 
 
 _WORKER_STORES = None
+
+
+def block_items(blocks: JointBlocks, workers: int, *, threaded: bool):
+    """Collate independent host blocks ahead of scoring and hand them off in cache order."""
+    if workers < 0:
+        raise ValueError("inverse collation workers must be nonnegative")
+    if not threaded:
+        yield from DataLoader(blocks, batch_size=None, num_workers=workers, prefetch_factor=2 if workers else None)
+        return
+    if workers == 0 or len(blocks) < 2:
+        yield from (blocks[i] for i in range(len(blocks)))
+        return
+
+    workers = min(workers, len(blocks), 8)
+    indices = iter(range(len(blocks)))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        pending = deque(pool.submit(blocks.__getitem__, i) for i in islice(indices, workers))
+        try:
+            while pending:
+                item = pending.popleft().result()
+                if (index := next(indices, None)) is not None:
+                    pending.append(pool.submit(blocks.__getitem__, index))
+                yield item
+        finally:
+            for future in pending:
+                future.cancel()
 
 
 def _joint_worker_init(fp_c, g_c):
@@ -478,7 +507,7 @@ def joint_functions(model: InverseModel, dtype, return_state: bool, capture: boo
 @torch.no_grad()
 def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl.DataFrame, spectra: SpectrumStore,
                 device, workers: int, pair_sink=None, pair_skip=None, capture: bool = False, *,
-                prepared=None, context=None, reduce: bool = True) -> pl.DataFrame | None:
+                prepared=None, context=None, reduce: bool = True, threaded_prefetch: bool = False) -> pl.DataFrame | None:
     """`score_candidates` for the graph tower: molecules embedded block by block (`JointBlocks`), every
     (spectrum, candidate) pair of a block scored by the retrieval score and the cross head.
 
@@ -535,13 +564,11 @@ def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl
     count = torch.zeros(n, device=device) if reduce else None
     shape = blocks.shape
     graph_d = model.cfg.graph_d
-    # Pinning every worker-prefetched full-shape buffer locks gigabytes of host
-    # memory; keep the queue pageable and bounded for scoring and extraction.
+    # Keep the full-shape buffers pageable and the handoff bounded.
     wait_seconds = sink_seconds = collation_seconds = collation_cpu_seconds = 0.0
     n_pairs = 0
     if prepared is None:
-        loader = DataLoader(blocks, batch_size=None, shuffle=False, num_workers=workers, pin_memory=False,
-                            **({'prefetch_factor': 2} if workers else {}))
+        loader = block_items(blocks, workers, threaded=threaded_prefetch)
     else:
         def ready_items():
             nonlocal wait_seconds
@@ -552,74 +579,75 @@ def score_joint(model: InverseModel, cfg: dict, cands: pl.DataFrame, queries: pl
                 yield item
         loader = ready_items()
     ann = torch.from_numpy(blocks.ann).to(device) if cross else None
-    for item in tqdm(loader, total=len(blocks), desc="joint scores"):
-        collation_seconds += item.get("collation_seconds", 0.0)
-        collation_cpu_seconds += item.get("collation_cpu_seconds", 0.0)
-        if pair_skip is not None and pair_skip(item, spec_ids):
-            continue
-        n_mols = sum(c for _, c in item["chunks"])
-        emb = (context.buffer("emb", (n_mols, model.cfg.d_embed)) if context else
-               torch.empty(n_mols, model.cfg.d_embed, device=device))
-        states = ((context.buffer("states", (n_mols, TOWER_TOKENS, graph_d)) if context else
-                   torch.empty(n_mols, TOWER_TOKENS, graph_d, device=device)) if cross else None)
-        valid = ((context.buffer("valid", (n_mols, TOWER_TOKENS), torch.bool) if context else
-                  torch.empty(n_mols, TOWER_TOKENS, device=device, dtype=torch.bool)) if cross else None)
-        a = 0
-        phase_start = begin_phase("molecule")
-        for buf, c in item["chunks"]:
-            if capture:
-                torch.compiler.cudagraph_mark_step_begin()
-            if context is None:
-                device_buf = buf.to(device, non_blocking=True)
-            else:
-                device_buf = context.buffer("molecule_input", buf.shape, buf.dtype)
-                device_buf.copy_(buf)
-            e, st, va = molecules(shape.views(device_buf))
-            emb[a : a + c] = e[:c]
-            if cross:
-                states[a : a + c], valid[a : a + c] = st[:c], va[:c]
-            a += c
-        end_phase("molecule", phase_start)
-        phase_start = begin_phase("pair")
-        cand_mol = item["cand_mol"].to(device)
-        pc, ps = item["pair_cand"].to(device), item["pair_spec"].to(device)
-        n_pairs += len(pc)
-        mol = cand_mol[pc]
-        scores = {"inv": scale * (emb[mol] * spec_emb[ps]).sum(-1)}
-        if cross:
-            pa = item["pair_ann"].to(device)
-            frag = fstat = fmask = None
-            if model.cfg.fragment_cuts:
-                frag, fstat, fmask = item["frag"].to(device), item["fstat"].to(device), item["fmask"].to(device)
-            xe = torch.empty(len(pc), device=device)
-            final_state = torch.empty(len(pc), graph_d, device=device) if pair_sink is not None else None
-            alt = {k: v.to(device) for k, v in item.get("alternatives", {}).items() if k != "count"}
-            for b in range(0, len(pc), PAIR_CHUNK):
-                idx = torch.arange(b, b + PAIR_CHUNK, device=device).clamp(max=len(pc) - 1)  # padded with the last pair
-                m, s = mol[idx], ps[idx]
-                evidence = () if frag is None else (frag[idx], fstat[idx], fmask[idx])
+    with closing(loader):
+        for item in tqdm(loader, total=len(blocks), desc="joint scores"):
+            collation_seconds += item.get("collation_seconds", 0.0)
+            collation_cpu_seconds += item.get("collation_cpu_seconds", 0.0)
+            if pair_skip is not None and pair_skip(item, spec_ids):
+                continue
+            n_mols = sum(c for _, c in item["chunks"])
+            emb = (context.buffer("emb", (n_mols, model.cfg.d_embed)) if context else
+                   torch.empty(n_mols, model.cfg.d_embed, device=device))
+            states = ((context.buffer("states", (n_mols, TOWER_TOKENS, graph_d)) if context else
+                       torch.empty(n_mols, TOWER_TOKENS, graph_d, device=device)) if cross else None)
+            valid = ((context.buffer("valid", (n_mols, TOWER_TOKENS), torch.bool) if context else
+                      torch.empty(n_mols, TOWER_TOKENS, device=device, dtype=torch.bool)) if cross else None)
+            a = 0
+            phase_start = begin_phase("molecule")
+            for buf, c in item["chunks"]:
                 if capture:
                     torch.compiler.cudagraph_mark_step_begin()
-                result = pair_logits(spec_q[s], spec_len[s], ann[pa[idx]], states[m], valid[m],
-                                     *evidence, alt={k: v[idx] for k, v in alt.items()} if alt else None)
-                if pair_sink is not None:
-                    result, state = result
-                    final_state[b : b + PAIR_CHUNK] = state[: len(pc) - b]
-                xe[b : b + PAIR_CHUNK] = result[: len(pc) - b]
-            scores["xe"] = xe
-            scores["joint"] = scores["inv"] + xe  # the sum the training validation selects by (val_sum_mrr)
-        dest = item["cand"].to(device)[pc]
-        end_phase("pair", phase_start)
-        if pair_sink is not None:
-            sink_start = time.perf_counter()
-            pair_sink(dest, torch.as_tensor(spec_ids, device=device)[ps], scores, final_state)
-            sink_seconds += time.perf_counter()-sink_start
-        if not reduce:
-            continue
-        count.index_add_(0, dest, torch.ones_like(scores["inv"]))
-        for k, v in scores.items():
-            sums[k].index_add_(0, dest, v)
-            maxs[k].scatter_reduce_(0, dest, v, reduce="amax")
+                if context is None:
+                    device_buf = buf.to(device, non_blocking=True)
+                else:
+                    device_buf = context.buffer("molecule_input", buf.shape, buf.dtype)
+                    device_buf.copy_(buf)
+                e, st, va = molecules(shape.views(device_buf))
+                emb[a : a + c] = e[:c]
+                if cross:
+                    states[a : a + c], valid[a : a + c] = st[:c], va[:c]
+                a += c
+            end_phase("molecule", phase_start)
+            phase_start = begin_phase("pair")
+            cand_mol = item["cand_mol"].to(device)
+            pc, ps = item["pair_cand"].to(device), item["pair_spec"].to(device)
+            n_pairs += len(pc)
+            mol = cand_mol[pc]
+            scores = {"inv": scale * (emb[mol] * spec_emb[ps]).sum(-1)}
+            if cross:
+                pa = item["pair_ann"].to(device)
+                frag = fstat = fmask = None
+                if model.cfg.fragment_cuts:
+                    frag, fstat, fmask = item["frag"].to(device), item["fstat"].to(device), item["fmask"].to(device)
+                xe = torch.empty(len(pc), device=device)
+                final_state = torch.empty(len(pc), graph_d, device=device) if pair_sink is not None else None
+                alt = {k: v.to(device) for k, v in item.get("alternatives", {}).items() if k != "count"}
+                for b in range(0, len(pc), PAIR_CHUNK):
+                    idx = torch.arange(b, b + PAIR_CHUNK, device=device).clamp(max=len(pc) - 1)  # padded with the last pair
+                    m, s = mol[idx], ps[idx]
+                    evidence = () if frag is None else (frag[idx], fstat[idx], fmask[idx])
+                    if capture:
+                        torch.compiler.cudagraph_mark_step_begin()
+                    result = pair_logits(spec_q[s], spec_len[s], ann[pa[idx]], states[m], valid[m],
+                                         *evidence, alt={k: v[idx] for k, v in alt.items()} if alt else None)
+                    if pair_sink is not None:
+                        result, state = result
+                        final_state[b : b + PAIR_CHUNK] = state[: len(pc) - b]
+                    xe[b : b + PAIR_CHUNK] = result[: len(pc) - b]
+                scores["xe"] = xe
+                scores["joint"] = scores["inv"] + xe  # the sum the training validation selects by (val_sum_mrr)
+            dest = item["cand"].to(device)[pc]
+            end_phase("pair", phase_start)
+            if pair_sink is not None:
+                sink_start = time.perf_counter()
+                pair_sink(dest, torch.as_tensor(spec_ids, device=device)[ps], scores, final_state)
+                sink_seconds += time.perf_counter()-sink_start
+            if not reduce:
+                continue
+            count.index_add_(0, dest, torch.ones_like(scores["inv"]))
+            for k, v in scores.items():
+                sums[k].index_add_(0, dest, v)
+                maxs[k].scatter_reduce_(0, dest, v, reduce="amax")
     if context is not None:
         torch.cuda.synchronize(device)
         context.last_timings = {"prepare_seconds": prepared.preparation_seconds,
@@ -649,6 +677,7 @@ def main() -> None:
                     help="condition spectra of training libraries as their library (eval queries only; the test cannot)")
     ap.add_argument("--domain", choices=("", *DOMAINS), default=None,
                     help='condition spectra as this acquisition domain ("": their own; default: the model\'s serve_domain)')
+    ap.add_argument("--threaded-prefetch", action="store_true", help="use bounded CPU threads for graph batch collation")
     args = ap.parse_args()
     if args.domain is not None and args.own_library:
         ap.error("--domain conditions test spectra; --own-library keeps every spectrum's own conditioning")
@@ -657,7 +686,8 @@ def main() -> None:
     columns = ["qid", "ik14", "smiles"] + (["formula"] if cfg["model"].get("mol_tower") == "graph" else [])
     cands = pl.read_parquet(args.candidates, columns=columns)
     queries = read_queries(args.queries)
-    out = score_candidates(model, cfg, cands, queries, SpectrumStore(args.spectra), device)
+    out = score_candidates(model, cfg, cands, queries, SpectrumStore(args.spectra), device,
+                           threaded_prefetch=args.threaded_prefetch)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     out.write_parquet(args.out)
 

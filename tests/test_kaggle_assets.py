@@ -458,6 +458,7 @@ def test_writer_release_carries_source_checkpoint_entry_point_and_arguments(buil
     (tmp_path / "src/casmi").mkdir(parents=True)
     (tmp_path / "src/casmi/__init__.py").write_text("fixture = 1\n")
     (tmp_path / "w1.py").write_text("entry = 1\n")
+    (tmp_path / "compile_cache.py").write_text("compiler = 1\n")
     run = tmp_path / "runs/writer"
     run.mkdir(parents=True)
     torch.save({"step": 7}, run / "best.pt")
@@ -467,12 +468,22 @@ def test_writer_release_carries_source_checkpoint_entry_point_and_arguments(buil
     builder.stage_writer("writer", run, 2.0, 500, {"policy": "written"})
     release = tmp_path / "data/kaggle/writer"
     manifest = json.loads((release / builder.RELEASE).read_text())
-    assert set(manifest["files"]) == {"src/casmi/__init__.py", "run/best.pt", "w1.py", "casmi-writer.json"}
+    assert set(manifest["files"]) == {"src/casmi/__init__.py", "run/best.pt", "w1.py", "casmi-writer.json", "compile_cache.py"}
     header = json.loads((release / "casmi-writer.json").read_text())
     assert header == {"run": str(run), "step": 7, "checkpoint": builder.file_digest(run / "best.pt"),
                       "arguments": {"weight": 2.0, "top": 500, "policy": "written"}, "head": "abc"}
     with pytest.raises(ValueError, match="positive weight"):
         builder.stage_writer("writer", run, 0.0, 500)
+    shared = tmp_path / "shared"
+    (tmp_path / "src/casmi/__init__.py").write_text("unreleased = 1\n")
+    builder.stage_writer("fast-writer", None, None, 500, frozen=release, data_root=shared)
+    clone = shared / "kaggle/fast-writer"
+    for name in ("src/casmi/__init__.py", "run/best.pt", "casmi-writer.json"):
+        assert (clone / name).read_bytes() == (release / name).read_bytes()
+    assert (clone / "compile_cache.py").read_text() == "compiler = 1\n"
+    (release / "src/casmi/__init__.py").write_text("modified after release\n")
+    with pytest.raises(ValueError, match="source does not match"):
+        builder.stage_writer("stale-writer", None, None, 500, frozen=release, data_root=shared)
 
 
 def test_frozen_w1_overlay_keeps_scorers_and_adds_only_performance_assets(builder, tmp_path, monkeypatch):

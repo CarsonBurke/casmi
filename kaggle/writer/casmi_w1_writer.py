@@ -19,6 +19,8 @@ so such a version cannot be submitted.
 The run fails if anything does: there is no fallback file, whose score would read as the method's.
 
 CASMI_INPUT / CASMI_WORK / CASMI_TREE override the roots for local runs.
+An optional casmi-writer-compiler.json dataset restores a matching archive.
+A writer-only check exports one if its casmi-ranked.json sets export_writer_compiler.
 """
 
 import glob
@@ -41,6 +43,8 @@ START = time.monotonic()
 def find(name: str, required: bool = True) -> Path | None:
     """By name anywhere under the input root: mount paths differ between competition and dataset versions."""
     hits = sorted(glob.glob(f"{INPUT}/**/{name}", recursive=True))
+    if len(hits) > 1:
+        raise ValueError(f"multiple {name} files under {INPUT}: {hits}")
     if required and not hits:
         raise FileNotFoundError(f"{name} not found under {INPUT}")
     return Path(hits[0]) if hits else None
@@ -66,6 +70,7 @@ def main() -> None:
     test = find("test.parquet")
     assets, overlay, writer = (find(name).parent for name in ("casmi-assets.json", "casmi-overlay.json", "casmi-writer.json"))
     check = find("casmi-ranked.json", required=False)
+    archive = find("casmi-writer-compiler.json", required=False)
     verify(writer)
     header = json.loads((writer / "casmi-writer.json").read_text())
     wheels = sorted(glob.glob(f"{assets}/wheels/*.whl"))
@@ -87,29 +92,45 @@ def main() -> None:
     source = TREE / "writer/src"
     shutil.copytree(writer / "src", source)
     rerun = bool(os.environ.get(RERUN))
+    workers = min(len(os.sched_getaffinity(0)), 8)
+    compiler = writer / "compile_cache.py"
+    work, keep = TREE / "writer/work", WORK / "writer"
+    writer_env = {}
+    export_compiler = check is not None and json.loads(check.read_text()).get("export_writer_compiler") is True
+    if archive is not None and export_compiler:
+        raise ValueError("run the writer-only archive export with an empty compiler cache")
+    if archive is not None:
+        if not compiler.is_file():
+            raise ValueError("attached compiler archive requires a writer bundle with compile_cache.py")
+        writer_env["CASMI_WRITER_COMPILER_ARCHIVE"] = str(archive.parent)
+    elif export_compiler:
+        if not compiler.is_file():
+            raise ValueError("compiler archive export requires a writer bundle with compile_cache.py")
+        writer_env["CASMI_WRITER_COMPILER_OUT"] = str(keep / "compiler")
     print("W1:", overlay, "mode:", mode, "writer:", json.dumps(header), "rerun:", rerun, flush=True)
 
     def run(*args: object, path: Path = TREE / "src", module: bool = True) -> None:
         print("+", *args, flush=True)
         subprocess.run([sys.executable, *(["-m"] if module else []), *map(str, args)], check=True, cwd=TREE,
-                       env={**os.environ, "PYTHONPATH": str(path)})
+                       env={**os.environ, **writer_env, "PYTHONPATH": str(path)})
 
     run("casmi.data.test_set", "--src", test)
     stamp("test set converted")
-    work, keep = TREE / "writer/work", WORK / "writer"
     if check is not None:
         keep.mkdir(parents=True)
-        run("casmi.aligned.serve", "--ranked", check.parent / "ranked.parquet", "--test", TREE / "data/test", "--run", writer / "run",
+        serve = (compiler, writer) if compiler.is_file() else ("casmi.aligned.serve",)
+        run(*serve, "--ranked", check.parent / "ranked.parquet", "--test", TREE / "data/test", "--run", writer / "run",
             *(x for k, v in header["arguments"].items() for x in (f"--{k}", v)), "--work", work,
-            "--workers", min(os.cpu_count() or 1, 8), "--out", keep / "answers.parquet", path=source)
+            "--workers", workers, "--out", keep / "answers.parquet", path=source, module=not compiler.is_file())
         for name in ("report.json", "written.parquet"):
             if (work / name).exists():
                 shutil.copy(work / name, keep / name)
         stamp("writer stage checked; no submission")
         return
     run(writer / "w1.py", "--release", writer, "--source", source, "--test", TREE / "data/test", "--work", work,
+        "--workers", workers,
         *([] if rerun else ["--keep", keep]), "--", "--mode", mode, "--sample", test.parent / "sample_submission.csv",
-        "--out", WORK / "submission.csv", module=False)
+        "--workers", workers, "--out", WORK / "submission.csv", module=False)
     stamp("submission written")
 
 
