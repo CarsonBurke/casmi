@@ -59,6 +59,7 @@ Writes to OUT:
                       own mol_id for a truth), key (empty where unknown and not needed), drawn
     packed/           `kpack.pack_store` of every member truth and candidate, formulas sorted by mass
     spectra/          `kpack.PackedSpectra` of every member spectrum
+    smiles.parquet    row (in packed/), smiles: each record's SMILES, what its packed record was made from
     build.json        counts, leak checks, configuration
 """
 
@@ -146,6 +147,145 @@ def records(smiles: pl.Series, workers: int, log=print) -> pl.DataFrame:
     idx = cache.rows(distinct, workers=min(workers, 8), chunk=256)
     log("featurised")
     return pl.DataFrame({"smiles": distinct, "idx": idx})
+
+
+def committed_before(cache: CSRCache, when: float) -> int:
+    """How many rows `cache` had committed at time `when` (seconds since the epoch): the first row of the first
+    index part written after it. Rows are only appended, so a store packed then can only hold those."""
+    later = [int(p.stem) for p in (cache.root / "index").glob("*.parquet") if p.stat().st_mtime > when]
+    return min(later) if later else len(cache)
+
+
+def _canonical(smiles: str) -> bool:
+    """Whether `smiles` is RDKit's own writing of itself: what `cuts.couple` and the products write."""
+    from rdkit import Chem
+
+    mol = Chem.MolFromSmiles(smiles)
+    return mol is not None and Chem.MolToSmiles(mol) == smiles
+
+
+def recover_smiles(out: Path, sample: int = 5000, workers: int = 8, seed: int = 0, log=print) -> tuple[pl.DataFrame, dict]:
+    """The SMILES of every packed record of a build at `out` written before `build` kept them (smiles.parquet):
+    (row, smiles) in record order, and a report.
+
+    Packing copies a record's mol_cache row, so its graph arrays (`kpack.source_rows`, against the rows the cache
+    had committed when packed/ was written) name its SMILES, or a few spellings the arrays cannot tell apart (an
+    aromatic and a Kekulé form, a form with and one without stereo). Those are decided by how the build wrote each
+    record: a member truth is its store row's SMILES or else its corpus SMILES (`build`'s `truth_smiles`); a
+    database candidate is a SMILES of the store's rows of its formula with its key; a drawing (a drawn candidate
+    or a truth listed as drawn) is RDKit's writing (`cuts.couple`) of a stereo-free form (`cuts` cuts the
+    stereo-free tautomer), so a spelling with stereo or one RDKit would rewrite is none.
+    Records are distinct SMILES, so a cache row decided for one is no other's. Checked on a uniform `sample`: the
+    metric key of the SMILES recovered equals the corpus key of a member truth and the key a drawn candidate was
+    listed with (reach's metric key), and a truth listed as drawn has its truth's key; a database candidate's key
+    (the database's InChIKey) must be a stored row's of its SMILES."""
+    from casmi.e2s.kpack import source_rows
+    from casmi.eval.candidates import metric_keys
+
+    packed = MolStore(out / "packed")
+    cache = mol_cache()
+    n_source = committed_before(cache, (out / "packed/packed.json").stat().st_mtime)
+    off, cand = source_rows(packed, MolStore(cache), n_source)
+    n = np.diff(off)
+    graph = {"records": len(packed), "source_rows": n_source, "one": int((n == 1).sum()), "several": int((n > 1).sum()),
+             "none": int((n == 0).sum()), "most": int(n.max())}
+    log(f"graph matches {graph}")
+    assert graph["none"] == 0, "a packed record no cache row holds"
+    found = cache.index().filter(pl.col("row").is_in(pl.Series(np.unique(cand)).implode())).collect(engine="streaming")
+    spelled = pl.DataFrame({"row": cand}).join(found, on="row", how="left", maintain_order="left")["smiles"]
+    assert spelled.null_count() == 0
+    spelled = np.array(spelled.to_list(), object)
+    owner = np.repeat(np.arange(len(n)), n)
+    ok = np.ones(len(cand), bool)  # whether a cache row may still be the record's
+
+    members = pl.read_parquet(out / "members.parquet", columns=["mol_id", "group", "formula", "row", "list_row", "drawn"])
+    cands = pl.read_parquet(out / "cands.parquet", columns=["group", "kind", "key", "row", "drawn"])
+    structures = pl.read_parquet(STRUCTURES, columns=["key", "smiles"])
+    store = IsomerStore.open(STORE, SPLITS)  # as `build` opened it: anchors are by build, not by split
+    mol = members["mol_id"].to_numpy()
+    own = store.anchors.own[mol]
+    truth = np.array(structures["smiles"].gather(mol).to_list(), object)
+    truth[own >= 0] = store.smiles(own[own >= 0])
+    is_truth = np.zeros(len(n), bool)
+    is_truth[members["row"].to_numpy()] = True
+    want = np.empty(len(n), object)
+    want[members["row"].to_numpy()] = truth
+    ok &= ~is_truth[owner] | (spelled == want[owner])
+    # Database candidates of several spellings: their store rows by (formula, key).
+    group_formula = members.select("group", "formula").unique("group")
+    several = n > 1
+    db = (cands.filter(~pl.col("drawn") & pl.col("row").is_in(pl.Series(np.flatnonzero(several & ~is_truth)).implode()))
+          .join(group_formula, on="group").unique(["row", "key"]))
+    allowed: dict[int, set[str]] = {}
+    for (f,), part in db.group_by("formula"):
+        g = store.group(f)
+        mine = store.ik14[g.start:g.stop]
+        for r, k in zip(part["row"].to_list(), part["key"].to_list(), strict=True):
+            at = g.start + np.flatnonzero(mine == np.bytes_(k))
+            allowed.setdefault(r, set()).update(store.smiles(at))
+    in_db = np.array([o not in allowed or s in allowed[o] for o, s in zip(owner.tolist(), spelled.tolist(), strict=True)])
+    ok &= in_db
+    # Drawings of several spellings: RDKit's writing of a stereo-free form only (`cuts` cuts the stereo-free
+    # tautomer; the drawings of one spelling are counted against it).
+    drawn = np.zeros(len(n), bool)
+    drawn[cands.filter("drawn")["row"].to_numpy()] = True
+    drawn[members.filter("drawn")["list_row"].to_numpy()] = True
+    drawn &= ~is_truth & ~np.isin(np.arange(len(n)), db["row"].to_numpy())
+    stereo = pl.Series(spelled.tolist(), dtype=pl.String).str.contains(r"[@/\\]").to_numpy()
+    one = np.flatnonzero(drawn & ~several)
+    graph["drawings_of_one_spelling"] = {"records": len(one), "with_stereo": int(stereo[off[one]].sum())}
+    drawn &= several
+    at = np.flatnonzero(drawn[owner])
+    ok[at] &= ~stereo[at] & np.array([_canonical(s) for s in spelled[at].tolist()], bool)
+    # One record a cache row: a row decided for one record is no other's.
+    while True:
+        left = np.bincount(owner[ok], minlength=len(n))
+        taken = np.unique(cand[ok & (left[owner] == 1)])
+        drop = ok & (left[owner] > 1) & np.isin(cand, taken)
+        if not drop.any():
+            break
+        ok &= ~drop
+    left = np.bincount(owner[ok], minlength=len(n))
+    decided = {"exact": int((left == 1).sum()), "ambiguous": int((left > 1).sum()), "missing": int((left == 0).sum()),
+               "several_spellings": {"member_truth": int((several & is_truth).sum()), "database": int(len(allowed)),
+                                     "drawing": int(drawn.sum())}}
+    undecided = np.flatnonzero(left > 1)
+    decided["undecided_by"] = {"database": int(np.isin(undecided, db["row"].to_numpy()).sum()), "drawing": int(drawn[undecided].sum())}
+    decided["undecided_examples"] = [[int(r), spelled[off[r]:off[r + 1]][ok[off[r]:off[r + 1]]].tolist()] for r in undecided[:20].tolist()]
+    log(f"decided {decided}")
+    assert decided["missing"] == 0, "a record none of whose spellings its provenance allows"
+    keep = np.flatnonzero(ok)
+    keep = keep[np.r_[True, owner[keep][1:] != owner[keep][:-1]]]  # the first allowed spelling of each record
+    assert np.array_equal(owner[keep], np.arange(len(n)))
+    smiles = pl.DataFrame({"row": np.arange(len(n), dtype=np.int64), "smiles": spelled[keep].tolist()},
+                          schema={"row": pl.Int64, "smiles": pl.String})
+    assert smiles["smiles"].n_unique() == smiles.height, "two records of one SMILES"
+    assert (smiles["smiles"].gather(members["row"]).to_numpy() == truth).all()
+
+    # The sample's keys.
+    rng = np.random.default_rng(seed)
+    rows = np.sort(rng.choice(len(n), min(sample, len(n)), replace=False))
+    keyed = pl.concat([
+        members.select("row", key=pl.Series(structures["key"].gather(mol)), source=pl.lit("member_truth")),
+        members.filter("drawn").select(row="list_row", key=pl.Series(structures["key"].gather(members.filter("drawn")["mol_id"])),
+                                       source=pl.lit("truth_drawing")),
+        cands.filter(pl.col("drawn") & (pl.col("key") != "")).select("row", "key", source=pl.lit("drawn_candidate")),
+    ]).filter(pl.col("row").is_in(pl.Series(rows).implode())).unique(["row", "key"])
+    got = metric_keys(smiles["smiles"].gather(keyed["row"]).unique().to_list(), workers)
+    keyed = (keyed.join(smiles, on="row").join(got, on="smiles", how="left", suffix="_recovered")
+             .with_columns(equal=pl.col("key") == pl.col("key_recovered")))
+    check = {"sample": len(rows), **{s: {"checked": p.height, "equal": int(p["equal"].sum())}
+                                     for (s,), p in keyed.group_by("source")}}
+    sdb = (cands.filter(~pl.col("drawn") & (pl.col("kind") != TRUTH) & pl.col("row").is_in(pl.Series(rows).implode()))
+           .join(group_formula, on="group").unique(["row", "key"]).join(smiles, on="row"))
+    stored = 0
+    for f, k, s in sdb.select("formula", "key", "smiles").iter_rows():
+        g = store.group(f)
+        at = g.start + np.flatnonzero(store.ik14[g.start:g.stop] == np.bytes_(k))
+        stored += s in set(store.smiles(at))
+    check["database_candidate"] = {"checked": sdb.height, "stored_row_with_key": stored}
+    log(f"sample check {check}")
+    return smiles, {"graph": graph, "decided": decided, "check": check}
 
 
 @dataclass
@@ -615,6 +755,7 @@ def build(out: Path, cfg: GroupConfig, reach_dir: Path = REACH, reach_version: i
     c = pl.concat([lists.select("group", pl.lit(TRUTH, pl.UInt8).alias("kind"), pl.col("mol_id").alias("owner"), "key",
                                 pl.col("list_row").alias("row"), "drawn"),
                    c.select("group", "kind", "owner", "key", "row", "drawn")]).sort("group", "kind", maintain_order=True)
+    smiles.to_frame("smiles").with_row_index("row").cast({"row": pl.Int64}).write_parquet(out / "smiles.parquet")
     truths.select("mol_id", "group", "formula", "split", "e180", "row", "list_row", "drawn", "spectra").write_parquet(out / "members.parquet")
     c.write_parquet(out / "cands.parquet")
     ids = np.unique(np.concatenate([np.asarray(s, np.int64) for s in truths["spectra"].to_list()]))
@@ -638,6 +779,8 @@ def build(out: Path, cfg: GroupConfig, reach_dir: Path = REACH, reach_version: i
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--recover-smiles", action="store_true",
+                    help="write smiles.parquet of a build made before builds wrote it (`recover_smiles`), and nothing else")
     ap.add_argument("--reach", type=Path, default=REACH, help="sealed reach tables")
     ap.add_argument("--reach-version", type=int, default=VERSION,
                     help="the making the reach tables must be of (default reach.VERSION; 6 rebuilds data/e2s/kgroups)")
@@ -647,6 +790,16 @@ def main() -> None:
         else:
             ap.add_argument(f"--{f.replace('_', '-')}", type=type(v), default=v)
     args = ap.parse_args()
+    if args.recover_smiles:
+        from casmi.usage import Scope, process
+
+        with Scope() as scope:
+            smiles, report = recover_smiles(args.out, workers=args.workers)
+            smiles.write_parquet(args.out / "smiles.parquet")
+        report |= {"scope": scope.report(), "main": process()}
+        (args.out / "smiles.json").write_text(json.dumps(report, indent=1) + "\n")
+        print(json.dumps(report))
+        return
     build(args.out, GroupConfig(**{f: getattr(args, f) for f in asdict(GroupConfig())}), args.reach, args.reach_version)
 
 
