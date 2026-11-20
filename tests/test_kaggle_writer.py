@@ -158,6 +158,27 @@ def test_bootstrap_refuses_to_choose_between_attached_overlays(bootstrap):
         bootstrap.find("casmi-overlay.json")
 
 
+def test_inverse_catalogue_is_bound_to_both_overlay_pin_and_released_db(bootstrap):
+    db = "data/db/structures.parquet"
+    assets = bootstrap.INPUT / "assets"
+    assets.mkdir(parents=True)
+    (assets / "casmi-release.json").write_text(json.dumps({"files": {db: {"sha256": "db-a"}}}))
+    payload = bootstrap.INPUT / "inverse-catalogue"
+    payload.mkdir()
+    marker = payload / bootstrap.CATALOGUE_MANIFEST
+    marker.write_text(json.dumps({"catalogue_sha256": "db-a"}))
+    pin = hashlib.sha256(marker.read_bytes()).hexdigest()
+    overlay = bootstrap.INPUT / "overlay"
+    assert bootstrap.inverse_catalogue_env({"inverse_catalogue_sha256": pin}, overlay, assets) == {
+        "CASMI_INVERSE_CATALOGUE": str(payload), "CASMI_INVERSE_CATALOGUE_SHA256": pin,
+    }
+    with pytest.raises(ValueError, match="overlay pin"):
+        bootstrap.inverse_catalogue_env({"inverse_catalogue_sha256": "wrong"}, overlay, assets)
+    (assets / "casmi-release.json").write_text(json.dumps({"files": {db: {"sha256": "db-b"}}}))
+    with pytest.raises(ValueError, match="another W1 database"):
+        bootstrap.inverse_catalogue_env({"inverse_catalogue_sha256": pin}, overlay, assets)
+
+
 @pytest.mark.parametrize("compiler_mode", ["none", "restore", "export"])
 def test_bootstrap_budgets_workers_and_routes_the_compiler_archive(bootstrap, monkeypatch, compiler_mode):
     for bundle, marker in (
