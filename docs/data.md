@@ -1473,3 +1473,17 @@ parity and fit/read latency records used in ABLATIONS. Its run folders
 hold just the small ridge weights, paired query RR and measurements.
 [Audit](../data/tmp/bench_20261120/audit.json) ·
 [Timed scorer](../src/casmi/bench/example.py).
+
+The whole-collection proposal uses existing GNPS census and copy
+tables. `data/tmp/bench_20261120/primary_collection_census.{py,tsv}`
+(~24 KiB) retain the source, eligible identity and training-collateral
+census and scoped CPU receipt. These are eligibility projections
+from the registered source metadata. [Primary panel plan](bench.md#primary-development-proposal)
+
+`data/tmp/bench_20261120/key_price/` (~1.1 MiB) holds the 10,193-drawing
+sample's 7,930 initial misses, four native phase timings, exact
+allocator and rule-pruning parity, and bounded worker receipts. The
+pinned RDKit transform source is a profiling input. The benchmark
+records use the existing metric key and graph caches for the hit
+audit. [Sample and native profiler](../scripts/bench/key_price.py) ·
+[Worker comparison](../scripts/bench/key_topology.py).

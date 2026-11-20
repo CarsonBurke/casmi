@@ -1,9 +1,9 @@
 # Candidate scorer development bench
 
 The ready-to-use pack is `data/bench/v3`. It compares candidate scorers on
-the historical rosters with paired query bootstrap. The prospective split
-in `data/bench/fresh/v1` supplies independent acquisition inputs for
-transfer calibration. Incumbent predictions on that split are pending.
+the historical rosters with paired query bootstrap. The MassBank and
+Enveda slices in `data/bench/fresh/v1` are secondary reads. The primary
+development proposal holds out whole standards collections.
 
 ## Read a scorer
 
@@ -80,8 +80,8 @@ the top 500 and went unrecovered, accounting for .058 RR of the loss from
 perfect ranking. The corresponding historical C2 term was .004.
 The full pre-stage-one C2 W1-formula pool has 12.1M rows. A representative
 1/64 literal-spelling cache audit estimated 8.29M missing metric keys and
-5.66M missing graphs. At the registered normalization cost, the exact
-key fill alone would use roughly 11.5–34.5 CPU-hours.
+5.66M missing graphs. The measured eight-worker path now prices the
+missing-key service at about 15 CPU-hours. See [Full-roster key pricing](#full-roster-key-pricing).
 
 TRAIN has 8,345 bags drawn from the signed C2 source, identity, mirror and
 formula exclusions, plus the prospective and outer panel formula and key
@@ -150,7 +150,7 @@ historical preservation rate stayed much higher after adjustment for
 starting rank or score margin, weakening the case for selecting a
 historical subset by rank alone.
 
-The prospective split keeps separate acquisition populations.
+The secondary prospective split keeps separate acquisition populations.
 
 | Population | Identities | Formulas | Scans | Scope |
 |---|---:|---:|---:|---|
@@ -181,3 +181,131 @@ supplies the harder reference point for that comparison.
 [Exposure audit](../data/tmp/bench_20261120/audit.json) ·
 [Prospective manifest](../data/bench/fresh/v1/manifest.json) ·
 [Pack binding](../data/bench/v3/binding.json)
+
+## Primary development proposal
+
+Use whole WFSR and Tübingen collections for the initial primary panel.
+WFSR supplies authenticated food-safety standards, including drugs,
+pesticides and toxins. Tübingen supplies independently acquired
+characterized natural products. Both use Orbitrap instruments. Add NIH
+ACONN for a powered QTOF stratum when an analyser comparison is required. For a lab-held-out claim, treat ACONN's original and Round 2
+acquisitions as one training exclusion. [WFSR acquisition and identities](https://edepot.wur.nl/702991) ·
+[Tübingen acquisition](https://massive.ucsd.edu/ProteoSAFe/dataset.jsp?accession=MSV000092049) ·
+[NIH library provenance](https://ccms-ucsd.github.io/GNPSDocumentation/gnpslibraries/)
+
+| Whole-collection combination | Eligible catalogue keys after registered cross-label checks | Formula groups before that check | c2 measured scans vetoed by key or formula | Bench TRAIN bags vetoed |
+|---|---:|---:|---:|---:|
+| WFSR + Tübingen | 1,170 | 1,064 | 141,510 | 277 |
+| WFSR + Tübingen + Ohio State PhenolicsDB | 1,210 | 1,091 | 158,556 | 287 |
+| WFSR + ACONN Round 1 | 1,960 | 1,515 | 211,793 | 467 |
+| WFSR + ACONN Round 1 and original Round 2 | 4,880 | 3,140 | 377,744 | 789 |
+
+The census projects existing eligible catalogue records with test adducts,
+high resolution, at least four released peaks and outer panel exclusions.
+For WFSR + Tübingen, a whole-source key/formula veto removes 148,368 of
+1,914,486 nominal W1 spectra and 141,510 of 1,863,357 c2 training spectra.
+All 1,174 candidate eval keys before the cross-label check have a recorded
+copy edge to the serving library. Removing 12 conflicting scans costs
+four Tübingen keys. Freeze only after resolving two held formulas and
+checking sparse and processed copy links. WFSR's source already merges
+and thresholds peaks. The comparison can preserve all released peaks
+and the original NCE units. [Census replay](../data/tmp/bench_20261120/primary_collection_census.py) ·
+[Counts and resource receipt](../data/tmp/bench_20261120/primary_collection_census.tsv)
+
+Use both collections for the paired read and report each lab separately.
+At 1,064 independent formula groups, paired SD .25–.30 gives an ideal
+80%-power MDE of .021–.026. Report effective precision after grouping
+by chemical family. The two labs leave instrument-family and cross-lab
+transport uncertainty. Tübingen alone is too small for the same
+precision at those variances.
+
+Freeze the whole source key and normalized formula exclusions for
+positive training, decoys, synthetic spectra, structural priors and
+checkpoint selection. Audit direct copies and proven copy groups down
+to one peak, including cross-label and processed re-deposits. For the
+new-model comparison, use a common candidate roster built without an
+incumbent trained on the held-out sources. Keep a separate W1 replay
+to assess actual retrieval and stage behavior. Remove held reference
+rows before analogue selection and recompute library-match and membership
+features. The masked frozen incumbent is an exposure-affected deployment
+reference. Exposure can strengthen a shortcut or hurt a shifted
+read. An upper-bound interpretation would require evidence that its
+effect has a consistent sign.
+
+Compare truth coverage, stage-one RR, paired stage-two and c2 deltas,
+and correct-head retention against the archived H1 and historical
+profiles. Keep the membership fixed when evaluating that fit. A
+prospective split can support clean model-vs-model iteration while
+incumbent transport remains unresolved.
+
+### Price of a collection-clean W1
+
+Production W1 has three LightGBM ensembles. The base stage-one ranker
+seeds guided retrieval, the guided stage-one ranker selects the top
+500, and stage two uses the forward channels. A declared fixed-roster
+comparison can refit only the guided and stage-two rankers. To replay
+the full pipeline, refit all three and regenerate guided candidates and
+the stage-two shortlist. Make the ranker training and readout folds
+respect the collection and formula guard. Audit or retrain forward v2
+and its peak readout before calling the whole incumbent clean.
+[Base/guided recipe](../data/tmp/guided/chain.sh) · [Stage-two recipe](../data/tmp/v10_g/fit.sh)
+
+| Component | Archived measured price |
+|---|---:|
+| v3_frag inverse fit | 2,098 leased GPU-s for 7,182 updates. Comparable NP fold fits took 1,473–1,600 GPU-s. |
+| Inverse scores for historical ranker training | 3,378 + 748 leased GPU-s for full base and guided reads. The old np/pub donor subset cuts the guided-union load from 102.33M to 60.16M candidate–scan requests before the new embargo. |
+| Base LightGBM fit and full-score output | 756 wall-s on 37.75M rows. |
+| Stage-two LightGBM fit and score | 98–128 wall-s in similar refits, with 1,245 process CPU-s on one fit plus OOF read. |
+| Forward v2 fit, shortlist scores, peak readout | 1,368, 451 and 69 leased GPU-s. |
+
+Budget **1.4–2.5 leased GPU-hours** per guarded fit and H1-sized replay
+using np/pub ranker donors, including an allowance for forward retraining.
+CPU retrieval, masks, features and LightGBM fits are separate. Reprice the full proposed read from native candidate–scan
+counts. H1's archived W1 replay used 501 leased GPU-s and 7,075 scoped
+CPU-s on 154 owners and 1,997 acquisitions. For the inverse fit, the
+recipe requires about 1.84M positive draws and 29.4M cross-head
+candidate slots. The old GPU-only rate gives about 1,355 GPU-s as an
+empirical work reference before loader, validation and capture. Reading
+c2 cleanly adds the parent writer, prior and forward synthetic lineage
+and needs a separate price. Current scoring uses
+`casmi.forward.predict.forward_scores_with_peaks`. The historical
+readout fit needs its frozen implementation or an explicit fold-aware
+port.
+
+## Full-roster key pricing
+
+A 1/1024 literal-hash sample of the full C2 W1-formula pool found
+7,930 misses after existing literal and sparse-store hits. Baseline
+key service averaged 8.99 ms. Generated and guided drawings averaged
+12.27 ms, versus 2.59 ms on catalogue drawings. Tautomer canonicalization
+used 95% of the measured native CPU. The most expensive 5% account for
+71% of that phase and often reach the native enumeration limits.
+
+| Same 7,930 missing drawings | Key CPU-s | Projected CPU-hours at 8.29M misses |
+|---|---:|---:|
+| Native, default allocator, serial | 71.32 | 20.71 |
+| Native, jemalloc, serial | 53.66 | 15.58 |
+| Native, jemalloc, eight dynamic workers | 51.61 | 14.99 |
+| Exact topology pruning and jemalloc, one worker | 47.14 | 13.69 |
+| Exact topology pruning and jemalloc, eight workers | 55.59 | 16.14 |
+
+Each variant reproduced every key. Use the unchanged RDKit routine
+with jemalloc for the first bulk fill. The eight-worker experiment
+charged 53.74 scoped CPU-s including startup and scheduling, or about
+15.6 CPU-hours scaled to 8.29M. Bulk selection and shared-cache commits
+are extra. Topology pruning restricts the ordered native rule list
+using invariant atom elements and bonds and preserves the original
+score and enumeration limits. It saves CPU at one worker. The
+eight-worker result gives no observed gain over allocator-only.
+Price a bulk fill from its matched worker path. [Native run](../data/tmp/bench_20261120/key_price/native_8.json) ·
+[Topology run](../data/tmp/bench_20261120/key_price/topology_1.json) ·
+[Pinned RDKit implementation](https://github.com/rdkit/rdkit/blob/Release_2026_03_3/Code/GraphMol/MolStandardize/Tautomer.cpp)
+
+Fill the existing `metric_keys_nostereo` cache incrementally with at
+most eight workers, resolving literal and indexed hits before compute.
+The stock bulk helper holds its write lock across computation and keeps
+all computed results until commit. Use bounded dynamic work and
+incremental commits for an 8M-row append. Reconcile concurrent appends at
+commit and sign the literal drawing coverage and key digest. Preserve the
+pinned RDKit metric. A candidate's native database IK14 differs from its
+metric key on about 10% of the non-catalogue sample.
