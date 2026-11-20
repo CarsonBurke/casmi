@@ -304,3 +304,7 @@ physical rows back to the registered corpus and extension spectrum metadata.
 The [condition receipt](../data/tmp/judge_analog_20261119/eval/conditions.json)
 binds its rows to the donor table. The bank loads this evidence by default.
 Use `conditioned=False` for the same-roster, zero-context control.
+
+The [collation receipt](../data/tmp/judge_analog_20261119/collation.json) (584 B)
+records the full truth-formula PairTable host-loader comparison using the
+eval bank. It records batch tensor equality and timing for the ABLATIONS entry.

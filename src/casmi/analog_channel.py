@@ -41,31 +41,29 @@ class AnalogBatch:
                              for value in vars(self).values()))
 
 
+def _positions(start: np.ndarray, sizes: np.ndarray) -> np.ndarray:
+    return np.arange(sizes.sum()) + np.repeat(start + sizes - np.cumsum(sizes), sizes)
+
+
 def _segments(off: np.ndarray, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     sizes = off[rows + 1] - off[rows]
-    start = np.cumsum(sizes) - sizes
     segment = np.repeat(np.arange(len(rows), dtype=np.int64), sizes)
-    at = np.arange(sizes.sum()) + np.repeat(off[rows] - start, sizes)
-    return at, segment, sizes
+    return _positions(off[rows], sizes), segment, sizes
 
 
 def _graph_inputs(store: GraphStore, rows: np.ndarray) -> tuple[np.ndarray, ...]:
     data, off = store.gather(rows)
-    atoms, bonds, feat = [], [], []
-    ns = data[off[:-1]].astype(np.int64)
-    base = 0
-    for n, a, b in zip(ns, off[:-1], off[1:], strict=True):
-        at = a + HEADER + n * N_ATOM_FEAT
-        m = int(data[a + 1]) + 256 * int(data[a + 2])
-        end = at + 2 * m
-        atoms.append(data[a + HEADER:at].reshape(n, N_ATOM_FEAT))
-        bonds.append(data[at:end].reshape(m, 2).astype(np.int64) + base)
-        feat.append(data[end:b].reshape(m, N_BOND_FEAT))
-        base += n
-    return (np.concatenate(atoms) if atoms else np.empty((0, N_ATOM_FEAT), np.uint8),
-            np.repeat(np.arange(len(rows)), ns),
-            np.concatenate(bonds) if bonds else np.empty((0, 2), np.int64),
-            np.concatenate(feat) if feat else np.empty((0, N_BOND_FEAT), np.uint8))
+    start = off[:-1]
+    n = data[start].astype(np.int64)
+    m = data[start + 1].astype(np.int64) + 256 * data[start + 2].astype(np.int64)
+    atom_start = start + HEADER
+    bond_start = atom_start + n * N_ATOM_FEAT
+    feat_start = bond_start + 2 * m
+    atoms = data[_positions(atom_start, n * N_ATOM_FEAT)].reshape(-1, N_ATOM_FEAT)
+    bonds = data[_positions(bond_start, 2 * m)].reshape(-1, 2).astype(np.int64)
+    bonds += np.repeat(np.cumsum(n) - n, m)[:, None]
+    feat = data[_positions(feat_start, m * N_BOND_FEAT)].reshape(-1, N_BOND_FEAT)
+    return atoms, np.repeat(np.arange(len(rows)), n), bonds, feat
 
 
 class AnalogBank:
