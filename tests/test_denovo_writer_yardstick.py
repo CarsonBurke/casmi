@@ -62,3 +62,43 @@ def test_external_arm_counts_only_signed_draws_and_complete_f_views(tmp_path):
     manifest["files"]["f0.parquet"] = digest(arm / "f0.parquet")
     binding.write_text(json.dumps(manifest))
     assert read_external(panel, tmp_path, arm, "judge")["f0"].to_list() == [2.]
+
+
+def test_known_first_anchor_keeps_gross_and_displacement_in_the_correct_direction():
+    import pytest
+
+    from scripts.denovo.writer_yardstick import known_first_components
+
+    components = known_first_components(.023, .013, .010)
+    assert components["gross_C3_writing_credit"] == .023
+    assert components["present_truth_displacement"] == .013
+    assert components["w1_minus_known_first"] == pytest.approx(.010)
+    assert components["known_first_minus_w1"] == pytest.approx(-.010)
+    assert components["residual_w1_minus_known_first"] == pytest.approx(0.)
+
+
+def test_writer_transport_applies_the_same_mix_to_credit_and_present_truth_loss():
+    import pytest
+
+    from scripts.denovo.writer_yardstick import offline_components, transport_deltas
+
+    rows = pl.DataFrame({
+        "qid": [1, 2, 3], "cls": ["C3", "C2", "C2"], "band": ["below_0.7"] * 3, "judge_weight": [.4, .3, .3],
+        "stock_rr_best": [0., 1., .5], "stock_rr_worst": [0., 1., .5],
+        "mixed_rr_best": [.5, .5, .5], "mixed_rr_worst": [.5, .5, .5],
+    })
+    reference = rows.select(
+        "qid", mixed_rr_best=pl.col("stock_rr_best"), mixed_rr_worst=pl.col("stock_rr_worst"),
+    )
+    calibration = {"scenarios": [{
+        "mix": "fixture", "assumed_hidden_absent_share": .4, "w1_effective_weight": .2,
+        "w0_effective_weight": .3, "transfer_valid_under_attenuation": True,
+    }]}
+    standalone = offline_components(rows)
+    assert standalone["gross_C3_writing_credit_by_band"]["below_0.7"]["lower"] == .5
+    assert standalone["present_truth_displacement"]["upper"] == .25
+    contrast = transport_deltas(rows, reference, calibration)["below_0.7"]["conditional_transport"][0]
+    assert contrast["present_truth_displacement"]["upper"] == .15
+    assert contrast["under_known_first_transfer"]["gross_C3_writer_credit_delta"]["lower"] == .10
+    assert contrast["under_known_first_transfer"]["net_rr_delta"]["lower"] == pytest.approx(-.05)
+    assert contrast["under_W0_transfer"]["net_rr_delta"]["upper"] == pytest.approx(0.)

@@ -101,3 +101,16 @@ sensitivity alongside raw independent ranking. The projection omits
 issuer displacement and cannot establish the new writer's actual
 private gain. Apply the protected issuer on the exact .510 order for
 the displacement claim.
+
+
+Use the sign convention W1 minus known-first = gross C3 writing
+credit minus present-truth displacement. The observed +.010 net
+corresponds to about .022 gross at the .33 absence scenario with
+the .484 present term. The weight-2 present term gives .023.
+The calibration shows the unattenuated and W0-factor net predictions
+beside the fitted replay. Published standalone and paired reports
+keep C3 credit, present-truth loss and present uplift separate.
+Conditional projections weight absent and present populations under
+the same scenario and preserve both signs of the contrast. Use
+`--recalibrate` to refresh those scalar reports from the signed ranks
+and historical receipts without re-reading candidate-level scores.

@@ -144,10 +144,23 @@ def weighted_mean(q, name):
     return q.select((pl.col(name) * pl.col("judge_weight")).sum() / pl.col("judge_weight").sum()).item()
 
 
+def known_first_components(gross, displacement, board_w1_gain):
+    """Positive net means keeping writes beats the known-first demotion."""
+    net = gross - displacement
+    return {
+        "gross_C3_writing_credit": gross,
+        "present_truth_displacement": displacement,
+        "w1_minus_known_first": net,
+        "known_first_minus_w1": -net,
+        "residual_w1_minus_known_first": net - board_w1_gain,
+    }
+
+
 def probe_calibration(data, panel):
     """Replay the board probes under stated, separately identifiable assumptions."""
     probe = json.loads((data / A1).read_text())
     base, known, novel = .484, .474, .074
+    board_w1_gain = base - known
     w0 = pl.read_parquet(data / W0, columns=["qid", "pnov"]).with_columns(pl.col("qid").cast(panel.schema["qid"]))
     q = panel.join(w0, on="qid", validate="1:1")
     if len(q) != len(panel):
@@ -173,8 +186,8 @@ def probe_calibration(data, panel):
             "valid_under_attenuation": 0 <= present < 1 and 0 <= effective <= 1 - present,
         })
         for a in (.10, .20, .33, .40):
-            present_net, present_novel = (1 - a) * u, (1 - a) * present_w0
-            k1 = (present_net - (known - base)) / (a * absent_w1)
+            displacement, present_novel = (1 - a) * u, (1 - a) * present_w0
+            k1 = (displacement + board_w1_gain) / (a * absent_w1)
             k0 = (novel - present_novel) / (a * absent_w0)
             fitted.append({
                 "mix": label, "assumed_hidden_absent_share": a,
@@ -182,46 +195,102 @@ def probe_calibration(data, panel):
                 "absent_w1_loss_offline": absent_w1, "known_first_present_uplift": u,
                 "w1_transfer": k1, "w0_transfer": k0,
                 "w1_effective_weight": a * k1, "w0_effective_weight": a * k0,
-                "known_first_replay": base + present_net - a * k1 * absent_w1,
+                "known_first_replay": base + displacement - a * k1 * absent_w1,
+                "known_first_net_fit": known_first_components(a * k1 * absent_w1, displacement, board_w1_gain),
+                "known_first_net_unattenuated": known_first_components(a * absent_w1, displacement, board_w1_gain),
+                "known_first_net_with_w0_transfer": known_first_components(a * k0 * absent_w1, displacement, board_w1_gain),
+                "known_first_required_gross_using_C2_displacement_endpoints": [
+                    board_w1_gain + (1 - a) * d for d in (.017, .029)
+                ],
                 "w0_replay": present_novel + a * k0 * absent_w0,
                 "w0_with_w1_factor": present_novel + a * k1 * absent_w0,
-                "known_first_with_w0_factor": base + present_net - a * k0 * absent_w1,
+                "known_first_with_w0_factor": base + displacement - a * k0 * absent_w1,
                 "transfer_valid_under_attenuation": 0 <= k0 <= 1 and 0 <= k1 <= 1,
             })
     return {
-        "board": {"w1": base, "known_first": known, "w0": novel},
+        "board": {"w1": base, "known_first": known, "w0": novel,
+                  "w1_minus_known_first": board_w1_gain, "known_first_minus_w1": -board_w1_gain},
         "w0_previous_prediction": .135, "w0_board_to_previous_prediction": novel / .135,
         "known_first_noise": probe["board"]["noise"],
         "interpretation": "Conditional transport scenarios fitted to two different historical policies. "
                           "With a fixed mix, cross-probe predictions audit a shared factor. "
                           "This does not estimate prevalence or establish transfer for a new writer.",
         "scenarios": fitted, "shared_transfer_exact_fit": shared,
+        "weight2_standin_at_0.33_sensitivity": known_first_components(
+            board_w1_gain + .67 * probe["identification"]["lists_weight2_no_inserts"]["uplift_present"],
+            .67 * probe["identification"]["lists_weight2_no_inserts"]["uplift_present"], board_w1_gain,
+        ),
+    }
+
+
+def paired_components(rows, reference_cols):
+    """Absent credit and present losses/gains, with paired unread-rival bounds."""
+    old_best, old_worst = map(pl.col, reference_cols)
+    lower = pl.col("mixed_rr_worst") - old_best
+    upper = pl.col("mixed_rr_best") - old_worst
+    return rows.with_columns(
+        delta_lower=lower, delta_upper=upper,
+        lost_lower=(-upper).clip(lower_bound=0), lost_upper=(-lower).clip(lower_bound=0),
+        gained_lower=lower.clip(lower_bound=0), gained_upper=upper.clip(lower_bound=0),
+    )
+
+
+def bounds(rows, stem):
+    return {side: weighted_mean(rows, f"{stem}_{side}") for side in ("lower", "upper")}
+
+
+def present_components(rows):
+    present = rows.filter(pl.col("cls") != "C3")
+    return {
+        "present_truth_displacement": bounds(present, "lost"),
+        "present_truth_uplift": bounds(present, "gained"),
+        "present_net_rr_delta": bounds(present, "delta"),
+    }
+
+
+def offline_components(rows):
+    compared = paired_components(rows, ("stock_rr_best", "stock_rr_worst"))
+    c3 = compared.filter(pl.col("cls") == "C3")
+    return {
+        "gross_C3_writing_credit_by_band": {band: bounds(cell, "delta") for (band,), cell in c3.group_by("band")},
+        **present_components(compared),
     }
 
 
 def transport_deltas(rows, baseline, calibration):
-    """Project paired writer credit under the fitted scenarios, before displacement."""
-    measurements = rows.join(
+    """Project paired writer credit and present displacement under the same scenario."""
+    joined = rows.join(
         baseline.select("qid", old_best="mixed_rr_best", old_worst="mixed_rr_worst"), on="qid", validate="1:1",
-    ).with_columns(
-        lower=pl.col("mixed_rr_worst") - pl.col("old_best"),
-        upper=pl.col("mixed_rr_best") - pl.col("old_worst"),
-    ).filter(pl.col("cls") == "C3")
+    )
+    measured = paired_components(joined, ("old_best", "old_worst"))
+    present = present_components(measured)
     report = {}
-    for (band,), cell in measurements.group_by("band"):
-        delta = {side: weighted_mean(cell, side) for side in ("lower", "upper")}
-        report[band] = {
-            "native_independent_mrr_delta": delta,
-            "conditional_writer_credit": [
-                {
-                    "mix": row["mix"], "assumed_hidden_absent_share": row["assumed_hidden_absent_share"],
-                    "under_known_first_transfer": {k: v * row["w1_effective_weight"] for k, v in delta.items()},
-                    "under_W0_transfer": {k: v * row["w0_effective_weight"] for k, v in delta.items()},
-                }
-                for row in calibration["scenarios"] if row["transfer_valid_under_attenuation"]
-            ],
-        }
+    for (band,), cell in measured.filter(pl.col("cls") == "C3").group_by("band"):
+        credit = bounds(cell, "delta")
+        scenarios = []
+        for row in calibration["scenarios"]:
+            if not row["transfer_valid_under_attenuation"]:
+                continue
+            a = row["assumed_hidden_absent_share"]
+            weighted = {
+                term: {k: v * (1 - a) for k, v in component.items()}
+                for term, component in present.items()
+            }
+            scenarios.append({
+                "mix": row["mix"], "assumed_hidden_absent_share": a, **weighted,
+                "under_known_first_transfer": project_net(credit, row["w1_effective_weight"], weighted),
+                "under_W0_transfer": project_net(credit, row["w0_effective_weight"], weighted),
+            })
+        report[band] = {"native_C3_writer_rr_delta": credit, **present, "conditional_transport": scenarios}
     return report
+
+
+def project_net(credit, effective_weight, present):
+    gross = {k: v * effective_weight for k, v in credit.items()}
+    return {
+        "gross_C3_writer_credit_delta": gross,
+        "net_rr_delta": {k: v + present["present_net_rr_delta"][k] for k, v in gross.items()},
+    }
 
 
 def read_external(panel, out, arm, judge_sha):
@@ -316,6 +385,7 @@ def build(data, out, arm):
         "stock_keys": len(stock), "stock_keys_scored": stock["f0"].count(),
         "stock_exact_truth_aliases_deleted": unmasked_size - len(stock) if unmasked_size is not None else None,
         "judge_binding_sha256": judge_sha,
+        "offline_gross_displacement": offline_components(results),
         "bindings": {str(p): digest(data / p) for p in inputs},
         "outputs": {file: digest(out / file) for file in output_names},
     }
@@ -327,16 +397,44 @@ def build(data, out, arm):
     return name, report
 
 
+def refresh_net_calibration(data, out):
+    """Update scalar probe accounting using the sealed archive ranks."""
+    path = out / "release512.json"
+    receipt = json.loads(path.read_text())
+    for name in ("panel.parquet", "release512.parquet"):
+        if digest(out / name) != receipt["outputs"][name]:
+            raise ValueError("Frozen benchmark rows changed")
+    for source in (A1, W0):
+        if digest(data / source) != receipt["bindings"][str(source)]:
+            raise ValueError("Historical calibration source changed")
+    panel = pl.read_parquet(out / "panel.parquet")
+    rows = pl.read_parquet(out / "release512.parquet")
+    calibration = out / "calibration.json"
+    calibration.write_text(json.dumps(probe_calibration(data, panel), indent=2) + "\n")
+    receipt["outputs"]["calibration.json"] = digest(calibration)
+    receipt["offline_gross_displacement"] = offline_components(rows)
+    return receipt
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=Path("data"))
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--arm", type=Path)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--arm", type=Path)
+    modes.add_argument("--recalibrate", action="store_true")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     with Scope(interval=.1) as usage:
-        name, report = build(args.data, args.out, args.arm)
-    report.update(scope=usage.report(), process=process(), gpu_s=0)
+        if args.recalibrate:
+            name, report = "release512", refresh_net_calibration(args.data, args.out)
+        else:
+            name, report = build(args.data, args.out, args.arm)
+    resources = dict(scope=usage.report(), process=process(), gpu_s=0)
+    if args.recalibrate:
+        report["net_calibration_resources"] = resources
+    else:
+        report.update(resources)
     (args.out / f"{name}.json").write_text(json.dumps(report, indent=2) + "\n")
 
 
