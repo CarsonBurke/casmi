@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import multiprocessing as mp
 import time
@@ -50,8 +51,12 @@ def init_worker(root: Path, header: dict):
     _dataset = score.JointBlocks.__new__(score.JointBlocks)
     for name in WORKER_ARRAYS:
         setattr(_dataset, name, np.load(root / f"{name}.npy", mmap_mode="r"))
-    _dataset.fps = score.FingerprintStore.cached(score.fp_cache())
-    _dataset.graphs = score.GraphStore.cached(score.graph_cache())
+    caches = {"fp": score.fp_cache(), "graph": score.graph_cache()}
+    if any(cache.generation() != header["generations"][name] for name, cache in caches.items()):
+        _dataset = None
+        return
+    _dataset.fps = score.FingerprintStore.cached(caches["fp"])
+    _dataset.graphs = score.GraphStore.cached(caches["graph"])
     _dataset.shape = score.tower_shape()
     _dataset.blocks = [(i, min(i + header["block_rows"], header["rows"]))
                        for i in range(0, header["rows"], header["block_rows"])]
@@ -59,25 +64,44 @@ def init_worker(root: Path, header: dict):
         setattr(_dataset, k, header[k])
 
 
-def write_block(i: int) -> dict:
+def save_block(item: dict, path: Path) -> dict:
     import torch
 
+    content = hashlib.sha256()
+    with path.open("wb") as stream:
+        class Writer:
+            def write(self, data):
+                content.update(data)
+                return stream.write(data)
+
+            def flush(self):
+                stream.flush()
+
+        torch.save(item, Writer())
+    stat = path.stat()
+    return {"bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns, "sha256": content.hexdigest()}
+
+
+def write_block(i: int) -> dict:
     from casmi import usage
 
+    if _dataset is None:
+        raise ValueError("the packed block worker opened a different cache generation")
     start = time.monotonic()
     item = _dataset[i]
+    item["chunks"] = [(buf, int(count)) for buf, count in item["chunks"]]
     prepared = time.monotonic()
     path = _root / "blocks" / f"{i:06d}.pt"
-    torch.save(item, path)
-    return {"block": i, "rows": len(item["cand"]), "pairs": len(item["pair_cand"]), "bytes": path.stat().st_size,
+    sized = save_block(item, path)
+    return {"block": i, "rows": len(item["cand"]), "pairs": len(item["pair_cand"]), **sized,
             "prepare_wall_s": prepared - start, "write_wall_s": time.monotonic() - prepared, "worker": usage.process()}
 
 
-def write_blocks(out: Path, blocks, limit: int, workers: int) -> dict:
+def write_blocks(out: Path, blocks, limit: int, workers: int, generations: dict) -> dict:
     from casmi import usage
 
     header = {"rows": len(blocks.order), "block_rows": limit, "cross_peaks": blocks.cross_peaks,
-              "fragment_cuts": blocks.fragment_cuts, "n_formulas": blocks.n_formulas}
+              "fragment_cuts": blocks.fragment_cuts, "n_formulas": blocks.n_formulas, "generations": generations}
     for name in (*WORKER_ARRAYS, "ann"):
         np.save(out / f"{name}.npy", getattr(blocks, name))
     (out / "blocks").mkdir()
@@ -126,8 +150,11 @@ def packed_reader(root: Path, tower_shape):
         def __getitem__(self, i):
             record = header["blocks"][i]
             path = root / "blocks" / f"{i:06d}.pt"
-            if path.stat().st_size != record["bytes"]:
-                raise ValueError(f"inverse block {i} has an invalid size")
-            return torch.load(path, weights_only=True, mmap=True)
+            observed = path.stat()
+            if observed.st_size != record["bytes"] or observed.st_mtime_ns != record["mtime_ns"]:
+                raise ValueError(f"inverse block {i} changed after signing")
+            # The first pack predates count normalization, so allow its NumPy int64 scalar.
+            with torch.serialization.safe_globals([np._core.multiarray.scalar, np.dtype, np.dtypes.Int64DType]):
+                return torch.load(path, weights_only=True, mmap=True)
 
     return PackedBlocks

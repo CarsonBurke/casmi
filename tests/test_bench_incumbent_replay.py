@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 
@@ -6,7 +7,8 @@ import polars as pl
 import pytest
 
 from casmi.cache import KeyIndex, key_hashes
-from scripts.bench.incumbent_blocks import packed_reader
+from scripts.bench.incumbent_blocks import packed_reader, save_block
+from scripts.bench.incumbent_compare import issued_rr
 from scripts.bench.incumbent_replay import ordered_lookup
 from scripts.bench.series import c2_fit_rows
 
@@ -35,10 +37,12 @@ def test_packed_inverse_keeps_native_block_and_rejects_changed_bags(tmp_path: Pa
     subdir = tmp_path / "blocks"
     subdir.mkdir()
     payload = subdir / "000000.pt"
-    torch.save({"cand": torch.tensor([0]), "pair_cand": torch.tensor([0])}, payload)
+    actual = save_block({"cand": torch.tensor([0]), "pair_cand": torch.tensor([0]),
+                         "chunks": [(torch.tensor([5]), np.int64(1))]}, payload)
+    assert actual["sha256"] == hashlib.sha256(payload.read_bytes()).hexdigest()
     (tmp_path / "blocks.json").write_text(json.dumps({
         "rows": 1, "block_rows": 1, "cross_peaks": 1, "fragment_cuts": 2,
-        "blocks": [{"bytes": payload.stat().st_size}],
+        "blocks": [actual],
     }))
     arrays = {"spec_lo": [0], "spec_hi": [1], "query_n": [2], "query_mz": [[301., 101.]],
               "spec_deltas": [[1., -1.]], "ann": [[[1], [2]]]}
@@ -50,5 +54,13 @@ def test_packed_inverse_keeps_native_block_and_rejects_changed_bags(tmp_path: Pa
     assert block.shape == "native-shape"
     assert len(block) == 1
     assert block[0]["pair_cand"].tolist() == [0]
+    assert block[0]["chunks"][0][1] == 1
     with pytest.raises(ValueError, match="acquisition inputs changed"):
         reader(*args[:-1], np.asarray([302.]), cross_peaks=1, fragment_cuts=2, block=1)
+
+
+def test_issued_read_keeps_unparseable_slots_and_empty_bags():
+    bags = pl.DataFrame({"qid": [3, 4, 5], "key": ["t", "t", "u"]})
+    issued = pl.DataFrame({"qid": [3, 4], "smiles": [["bad", "matches"], ["rival"]]})
+    keys = pl.DataFrame({"smiles": ["bad", "matches", "rival"], "key": [None, "t", "u"]})
+    assert issued_rr(bags, issued, keys)["rank"].to_list() == [2, None, None]

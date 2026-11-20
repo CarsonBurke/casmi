@@ -10,12 +10,13 @@ import subprocess
 import time
 from pathlib import Path
 
+from casmi.queries import read_queries
 from casmi.receipt import write
 
 LAUNCH = Path(__file__).with_name("incumbent_run.sh")
 PHASES = (
     "prepare", "bind-base", "pack-base", "inverse-base", "guide", "bind-guided", "pack-guided", "inverse-guided",
-    "shortlist", "stage2", "writer", "issue",
+    "shortlist", "stage2", "writer", "issue", "compare",
 )
 
 
@@ -55,11 +56,9 @@ def limit(phase: str, work: Path, owners: int, scans: int) -> int | None:
 
 
 def run(arm: str, start: int, stop: int, data: Path, prepare_scope: str | None) -> None:
-    import polars as pl
-
     work = data / f"tmp/bench_20261120/incumbent/{arm}/{start:05d}-{stop:05d}"
     test = data / f"bench/{arm}/input-v1/input"
-    q = pl.read_parquet(test / "queries.parquet").sort("qid").slice(start, stop - start)
+    q = read_queries(test / "queries.parquet").sort("qid").slice(start, stop - start)
     scans = int(q["spectra"].list.len().sum())
     work.mkdir(parents=True, exist_ok=True)
     if prepare_scope:
@@ -72,7 +71,8 @@ def run(arm: str, start: int, stop: int, data: Path, prepare_scope: str | None) 
     for phase in PHASES:
         current = work / phase / "complete.json"
         if current.exists():
-            receipts.append({"phase": phase, "metrics": read(current)["metrics"], "existing": True})
+            signed = read(current)
+            receipts.append({"phase": phase, "metrics": signed["metrics"], "scope": signed["scope"], "existing": True})
             continue
         bound = limit(phase, work, stop - start, scans)
         argv = ["bash", str(LAUNCH), arm, str(start), str(stop), phase]
@@ -91,7 +91,8 @@ def run(arm: str, start: int, stop: int, data: Path, prepare_scope: str | None) 
             subprocess.run(["mlq", "follow", str(job)], check=True)
         if not current.exists():
             raise RuntimeError(f"{phase} did not publish its signed receipt")
-        row = {"phase": phase, "metrics": read(current)["metrics"], "elapsed_s": time.monotonic() - started}
+        signed = read(current)
+        row = {"phase": phase, "metrics": signed["metrics"], "scope": signed["scope"], "elapsed_s": time.monotonic() - started}
         if job is not None:
             saved = json.loads(subprocess.check_output(["mlq", "show", str(job), "--json"]))
             row["job"] = job

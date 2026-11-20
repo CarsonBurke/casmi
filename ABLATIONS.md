@@ -20334,6 +20334,27 @@ Delete payloads once the corresponding outputs and scope receipt
 are secure. The next GPU slice reads the exact host payloads
 sequentially without fragment or graph workers.
 
+The full CPU staging run prepared all 200 blocks with exact
+candidate–scan count, 397.09 scoped CPU-s, 145 wall-s inside
+the stage and 3.71 GiB scoped anon. Its 25.06 GB of payloads
+consist of native tower buffers and pair evidence. Block 98
+prepared in 3.68 s on CPU. This localizes the earlier GPU
+lease loss to online production or handoff; the evidence
+does not isolate the process that held the handoff. Seal
+the original stage's files before the first GPU read. This
+requires one sequential 25.06 GB scan (18–45 projected CPU-s,
+<1 GiB anon) and one mmap deserialization check. Future
+stage builders record each block digest as it is produced.
+A single CPU pass signed the 200 leaves and opened blocks 0,
+98 and 199 with the same mmap reader, taking 20.98 CPU-s and
+.293 GiB scoped anon. The older payload's native NumPy integer
+chunk counts remain readable. New pack producers save Python
+integer counts and verify the source-cache generation in each
+worker. MLQ job 22272 is the first staged inverse replay.
+A producer-free inverse pass is projected at 70–135 leased
+seconds, with a 159-s maximum on this exact tranche. The
+budget includes both earlier failed leases.
+
 **Bound panels and corrected results.** Both frozen 2,000-owner
 rosters carry exact physical catalogue slices. Static prior
 reads used 11.88 CPU-s on Enveda and 4.01 CPU-s on NP. Enveda

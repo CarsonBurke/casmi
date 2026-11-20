@@ -50,7 +50,7 @@ then
     command+=(--writer-rng "$previous/writer/writer-rng.npy")
 fi
 case "$phase" in
-    prepare|bind-base|pack-base|guide|bind-guided|pack-guided|shortlist|issue)
+    prepare|bind-base|pack-base|guide|bind-guided|pack-guided|shortlist|issue|compare)
         exec "${command[@]}"
         ;;
     inverse-base|inverse-guided|stage2|writer)

@@ -19,7 +19,7 @@ import polars as pl
 KEYS = ("qid", "ik14")
 PHASES = (
     "prepare", "bind-base", "pack-base", "inverse-base", "guide", "bind-guided", "pack-guided", "inverse-guided",
-    "shortlist", "stage2", "writer", "issue",
+    "shortlist", "stage2", "writer", "issue", "compare",
 )
 
 
@@ -173,7 +173,7 @@ def pack(args, out: Path) -> dict:
         raise ValueError("unexpected released inverse layout")
     q, spectra = queries(args)
     blocks, limit = native_blocks(score, candidates, q, spectra, config, cfg["max_peaks"])
-    return write_blocks(out, blocks, limit, args.workers)
+    return write_blocks(out, blocks, limit, args.workers, expected)
 
 
 def inverse(args, out: Path) -> dict:
@@ -385,6 +385,8 @@ def issue(args, out: Path) -> dict:
 
 
 def main() -> None:
+    from incumbent_compare import compare
+
     from casmi import usage
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -411,19 +413,24 @@ def main() -> None:
     action = {
         "prepare": prepare, "bind-base": bind, "pack-base": pack, "inverse-base": inverse, "guide": guide,
         "bind-guided": bind, "pack-guided": pack, "inverse-guided": inverse, "shortlist": shortlist,
-        "stage2": stage2, "writer": writer, "issue": issue,
+        "stage2": stage2, "writer": writer, "issue": issue, "compare": compare,
     }[args.phase]
     parents = {
         "prepare": [], "bind-base": ["prepare"], "pack-base": ["bind-base", "prepare"],
         "inverse-base": ["pack-base", "prepare"], "guide": ["inverse-base", "prepare"], "bind-guided": ["guide"],
         "pack-guided": ["bind-guided", "guide"], "inverse-guided": ["pack-guided", "guide"],
         "shortlist": ["guide", "inverse-guided"], "stage2": ["shortlist"],
-        "writer": ["stage2"], "issue": ["writer"],
+        "writer": ["stage2"], "issue": ["writer"], "compare": ["shortlist", "stage2", "writer", "issue"],
     }[args.phase]
     reference = digest(args.reference / "manifest.json")
     query_input = bound_queries(args.test)
+    if args.phase == "compare":
+        binding = json.loads((args.test.parent / "manifest.json").read_text())
+        require_file(args.test.parent / "answers.parquet", binding["outputs"]["answers.parquet"])
     runtime = {"w1": digest(args.w1 / "mount.json"), "writer": digest(args.writer / "casmi-writer.json")}
     driver = digest(Path(__file__).resolve())
+    block_driver = (digest(Path(__file__).with_name("incumbent_blocks.py"))
+                    if args.phase.startswith(("pack-", "inverse-")) else None)
     saved = {}
     for name in parents:
         previous = args.work / name / "complete.json"
@@ -458,8 +465,8 @@ def main() -> None:
             "outputs": {path.name: digest(path) for glob in ("*.parquet", "*.npy", "blocks.json")
                         for path in stage.glob(glob)},
         }
-        if args.phase.startswith(("pack-", "inverse-")):
-            binding["block_driver"] = digest(Path(__file__).with_name("incumbent_blocks.py"))
+        if block_driver is not None:
+            binding["block_driver"] = block_driver
         (stage / "complete.json").write_text(json.dumps(binding, indent=2) + "\n")
         stage.rename(dest)
     print(json.dumps(binding, indent=2))
