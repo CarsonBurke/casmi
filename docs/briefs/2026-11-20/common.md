@@ -133,3 +133,37 @@ row term on donors (omni `src/casmi/omni/objective.py`). 23,919 training formula
 - No timelines or calendar estimates. Rank work by expected final-score gain and compute cost.
 - Report to the lead (session 0849a5f4) with `cagents send 0849a5f4 "..."`: results, decisions you need, and
   disagreements with reasons. Don't send acknowledgements. Other sessions are colleagues, not the user.
+
+## Standard for negative results (lead, after user correction)
+"It was tried and lost" never closes an idea. A loss says something in the implementation, objective, data,
+evaluation rows or integration was suboptimal. Before setting a direction aside, state what specifically lost
+and why (established by measurement, not asserted), what the optimal version would change, and the cheapest test
+of that. Apply this to your own runs too: a null or negative read ends with a diagnosis, not a verdict.
+
+## Correction (omni2, from archived reads): omni did not lose
+The ".292 vs fwd_readout .308" comparison used a different, stronger reference. Against its own reference (kin) on
+identical W1 same-formula rows omni-full2 is +.046 [90% CI .035, .057] (`data/e2s/omni/w1/report_omni-full2_kin.json`);
+fwd_readout's learned readout adds +.062 over fwd_ll, so omni ~= fwd_readout. On bench v3 e180 C2: omni .741,
+fwd_readout .744, stage 1 .743, c2 q .732, stage 2 .838, stage 2 + q .861; omni + 2*c2 q z-sum .817. The forward
+and inverse channels are strongly complementary; the stage 1 -> stage 2 gap is not yet explained.
+
+## Forensics of past "losses" (lead subagent, data/tmp/forensics_20261120/RESULT.md; red-teamed)
+- Three of four recorded losses mostly lost the comparison, not the idea. omni: wrong reference (above).
+  Old "one judge": the head stayed at rank-corr .95 with raw c2 q and *replaced* the .510 order; raw q through the
+  same reader loses -.356 and a decoy placebo loses as much. A judge over independent evidence was never run.
+- F vs c2 q (.28/.32/.75 vs .66/.51/.73) compared a likelihood with q = PMI + structure prior. PMI alone is
+  .106/.129/.568. With the same prior and fitting freedom, raw F - c2 is np +.006 +- .028, pub +.034 +- .015,
+  e180 -.036 +- .018.
+- Lower held-out NLL never improved ranking (kinetics, Poisson builds, d512, omni-all). Measured ranking gains came
+  from discriminative stages: donor-centred matching (+.04 to +.05), fwd_readout (+.05 to +.07 over fwd_ll).
+- omni-s Poisson loss is real under likelihood-only training; untested causes: uniform peak weighting (kinetics
+  weights by sqrt-intensity share) and a fixed share = intensity link. Its absent-ion compensator hurt as an add-on.
+- Rules that follow: read every scorer against a same-information reference, standalone and then fused, never as a
+  replacement; keep likelihood and prior as separate terms; get gains from a discriminative objective; archive
+  checkpoints and per-row reads for every arm (the 11-18 cleanup deleted all omni checkpoints).
+
+## CPU priority (lead, 2026-11-20)
+ananicy-cpp on this machine gives every `bash` process nice -4 (type Doc-View), and children inherit it, so
+`nice -n 10 cmd` from an agent shell runs at nice 6 and worker pools have been running *above* normal priority.
+Launch CPU work at an absolute priority: `nice -n $((10 - $(nice))) cmd` or `renice -n 10 -p <pid>` right after
+start (workers inherit from the parent at fork); keep at most 8 workers per agent.
