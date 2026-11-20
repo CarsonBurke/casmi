@@ -22,14 +22,15 @@ def candidates(root, qids):
         .collect()
     )
     keys = ["qid", "ik14"]
-    # A key already present in both pools has one score and one slot.
+    # The frozen score stores use the DB representative's ID for catalogue rows.
     rows = (
         bucket.with_columns(in_db=~pl.col("is_true"))
-        .join(written.drop("is_true"), on=keys, how="full", coalesce=True)
+        .join(written.rename({"is_true": "writer_true"}), on=keys, how="full", coalesce=True)
         .with_columns(pl.col("is_true", "in_db").fill_null(False))
     )
     assert rows.filter("is_true").height == len(qids)
     assert rows.height == rows.unique(keys).height
+    assert rows.filter(pl.col("writer_true") != pl.col("is_true")).is_empty()
     for col, old, extra in [
         (
             "F",
@@ -70,11 +71,27 @@ def read_writer(root, out):
     formula = pl.read_parquet(root / "data/corpus/structures.parquet", columns=["mol_id", "formula"])
     meta = meta.join(formula, left_on="qid", right_on="mol_id")
     rows = candidates(root, meta["qid"])
+    keymap = pl.read_parquet(out / "writer_db_keys.parquet")
+    assert not keymap["status"].is_null().any()
+    assert set(keymap["status"]) <= {"matched", "absent_same_formula"}
+    emitted = rows.filter(pl.col("w_rank").is_not_null()).select("qid", "ik14")
+    mapped = keymap.rename({"writer_key": "ik14"})
+    assert emitted.join(mapped, on=["qid", "ik14"], how="semi").height == emitted.height == mapped.height
+    aliases = mapped.filter(pl.col("ik14") != pl.col("db_key")).select("qid", "ik14", "db_key")
+    rows = rows.join(aliases, on=["qid", "ik14"], how="left", validate="1:1")
     result = []
     for (qid,), group in rows.group_by("qid"):
         emitted = group["w_rank"].is_not_null().to_numpy()
         truth = group["is_true"].to_numpy()
         assert truth.sum() == 1
+        # The same competition identity can have independently scored drawings.
+        # Order first, then keep one slot per identity, as in a submitted list.
+        alias = np.flatnonzero(group["db_key"].is_not_null().to_numpy())
+        rep = np.empty(0, dtype=int)
+        if alias.size:
+            row_of = {key: i for i, key in enumerate(group["ik14"])}
+            rep = np.array([row_of[group["db_key"][int(i)]] for i in alias])
+            assert group["in_db"].to_numpy()[rep].all() and not truth[alias].any()
         q, f = group["q"].to_numpy(), group["F"].to_numpy()
         scores = {
             "F": f,
@@ -88,13 +105,17 @@ def read_writer(root, out):
             ("writer", emitted | truth),
             ("union", emitted | truth | group["in_db"].to_numpy()),
         ]:
+            if panel == "union":
+                active[alias] = False
             for name, score in scores.items():
                 if name == "writer_order" and panel == "union":
                     continue  # there is no original writer score/order for unproposed DB keys
                 found = bool(emitted[truth][0])
+                score = np.where(np.isfinite(score), score, -np.inf)
+                if panel == "union" and alias.size:
+                    np.maximum.at(score, rep, score[alias])
                 nulls = int((~np.isfinite(score) & active).sum())
                 coverage = bool(np.isfinite(score[active]).any())
-                score = np.where(np.isfinite(score), score, -np.inf)
                 ts = score[truth][0]
                 better = np.sum((score > ts) & active)
                 tie = np.sum((score == ts) & active) - 1
