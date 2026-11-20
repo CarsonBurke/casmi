@@ -231,9 +231,15 @@ def test_real_worker_collation_matches_parent_static_shape(monkeypatch):
     with score.JointScoringContext(model, {"max_peaks": 32}, cands, spectra, "cpu", workers=1) as context:
         prepared = context.prepare(np.arange(3), queries)
         assert len(prepared.blocks) > 1
-        subjects = zip(prepared.items, score.block_items(prepared.blocks, workers=2, threaded=True), strict=True)
-        for i, (future, threaded) in enumerate(subjects):
-            direct = prepared.blocks[i]
+        assert prepared.blocks.match_windows is None
+        with score.JointScoringContext(model, {"max_peaks": 32}, cands, spectra, "cpu", workers=0,
+                                       mapped_rows=(context.fp_rows, context.graph_rows)) as local:
+            optimized = local.prepare(np.arange(3), queries)
+            assert optimized.blocks.match_windows is not None
+            direct_blocks = list(score.block_items(optimized.blocks, workers=2, threaded=True))
+        for direct, future, threaded in zip(
+            direct_blocks, prepared.items, score.block_items(prepared.blocks, workers=2, threaded=True), strict=True,
+        ):
             for worker in (future.result(), threaded):
                 for key in ("cand", "cand_mol", "pair_cand", "pair_spec", "pair_ann", "frag", "fmask", "fstat"):
                     assert torch.equal(direct[key], worker[key]), "worker mapping differs: "+key
