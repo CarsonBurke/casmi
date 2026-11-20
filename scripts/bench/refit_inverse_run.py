@@ -1,0 +1,109 @@
+"""Run the guard-bound inverse fit in durable, capped GPU leases."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from casmi import receipt, usage
+from casmi.cache import locked
+from scripts.bench.incumbent_drive import lease_receipt
+from scripts.bench.refit_evidence_run import scoped
+
+ROOT = Path(__file__).resolve().parents[2]
+TERMINAL = {"completed", "culled"}
+
+
+def status(run: Path) -> dict:
+    path = run / "run_state.json"
+    return json.loads(path.read_text()) if path.is_file() else {"status": "new", "step": 0}
+
+
+def run_slice(prepared: Path, out: Path) -> None:
+    with usage.Scope(whole=True) as scope:
+        code = subprocess.run([sys.executable, "-m", "scripts.bench.refit_inverse", "train",
+                               "--prepared", str(prepared)], cwd=ROOT, check=False).returncode
+    receipt.write(out, {"exit": code, "scope": scope.report()})
+    raise SystemExit(code)
+
+
+def fit(prepared: Path, out: Path, budget: float) -> None:
+    signature = receipt.file_digest(prepared / "manifest.json")
+    info = json.loads((prepared / "manifest.json").read_text())
+    run_path = Path(info["run"])
+    out.mkdir(parents=True, exist_ok=True)
+    uid = os.getuid()
+    total = 0.0
+    i = 0
+    while True:
+        i += 1
+        job_log = out / f"{i:02d}.json"
+        measured_path = out / f"{i:02d}-resources.json"
+        if job_log.exists():
+            entry = json.loads(job_log.read_text())
+            if entry["inputs"] != signature:
+                raise ValueError("inverse leases bind different guarded inputs")
+            job = entry["job"]
+        elif status(run_path)["status"] in TERMINAL:
+            break
+        else:
+            if total >= budget:
+                raise RuntimeError(f"fit already used {total / 60:.2f} GPU-min; agreed band requires review")
+            limit = min(900, int(budget - total))
+            if limit < 600:
+                raise RuntimeError("remaining approved GPU budget is shorter than a normal inverse slice")
+            name = f"casmi-bench-clean-inverse-{i:02d}"
+            previous = status(run_path)
+            launch = scoped("scripts.bench.refit_inverse_run", "slice", "--prepared", prepared, "--out", measured_path)
+            call = ["mlq", "--idempotency-key", f"{name}-{signature['sha256'][:20]}", "submit", "--json",
+                    "--name", name, "--priority", "0", "--max-parallel-runs", "1", "--cwd", str(ROOT),
+                    "--time-limit", str(limit), "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
+                    "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "--", *launch]
+            job = int(json.loads(subprocess.check_output(call, text=True))["id"])
+            entry = {"inputs": signature, "job": job, "first_step": previous["step"], "limit_s": limit}
+            receipt.write(job_log, entry)
+        if "leased_gpu_s" in entry:
+            if not entry["valid"]:
+                raise RuntimeError(f"inverse lease {job} needs diagnosis before resuming")
+            total += entry["leased_gpu_s"]
+            continue
+        finished = subprocess.run(["mlq", "follow", str(job)], check=False)
+        measured = lease_receipt(job)
+        after = status(run_path)
+        total += measured["leased_gpu_s"]
+        valid = (measured_path.exists() and after["step"] > entry["first_step"]
+                 and after["status"] in ({"paused"} | TERMINAL))
+        entry |= measured | {"progress": after, "valid": valid}
+        receipt.write(job_log, entry)
+        if not valid:
+            raise RuntimeError(f"inverse lease {job} exited {finished.returncode} without a complete checkpoint receipt")
+    if not (run_path / "best.pt").is_file():
+        raise FileNotFoundError(f"the inverse fit reached terminal state without selected weights: {run_path}")
+    scopes = [json.loads(path.read_text())["scope"] for path in sorted(out.glob("*-resources.json"))]
+    receipt.write(out / "complete.json", {"inputs": signature, "checkpoint": receipt.file_digest(run_path / "best.pt"),
+                                          "status": status(run_path), "leased_gpu_s": total,
+                                          "cpu_s": sum(x["cpu_s"] for x in scopes),
+                                          "anon_peak_gb": max(x["anon_peak_gb"] for x in scopes)})
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("mode", choices=("fit", "slice"))
+    p.add_argument("--prepared", type=Path, required=True)
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--budget", type=float, default=50.0, help="maximum cumulative leased GPU-minutes")
+    a = p.parse_args()
+    prepared, out = a.prepared.resolve(), a.out.resolve()
+    if a.mode == "slice":
+        run_slice(prepared, out)
+    else:
+        with locked(out / "controller.lock"):
+            fit(prepared, out, a.budget * 60)
+
+
+if __name__ == "__main__":
+    main()
