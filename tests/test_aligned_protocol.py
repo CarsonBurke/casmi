@@ -2,6 +2,7 @@
 warm-up's rewind, branching from a trunk and the paired read."""
 
 import itertools
+import json
 import math
 from types import SimpleNamespace
 
@@ -244,3 +245,13 @@ def test_paired_reads_name_lower_nll_a_gain_and_refuse_other_queries():
     b = per_query_reads(nll, np.arange(4), e180[:4], ranks, np.arange(1, 5), e180[:4])
     with pytest.raises(ValueError, match="different queries"):
         paired(a, b)
+
+
+def test_until_must_be_a_step_the_run_reads_and_keeps_at(tmp_path):
+    from casmi.aligned.wtrain import run
+
+    recipe = json.dumps({"steps": 60000, "schedule": "wsd", "decay": 3000, "eval_every": 3000, "keep_every": 3000})
+    for until in (4000, 13500):
+        with pytest.raises(ValueError, match="--until"):
+            run(SimpleNamespace(out=tmp_path / "run", recipe=recipe, steps=0, until=until, minutes=1.0,
+                                   pack=tmp_path / "no-pack", config=None))

@@ -3,7 +3,7 @@
 The memory the decoder attends to is one row of tokens per query:
 
   formula   the hypothesised neutral formula F (element counts, mass)
-  spectrum  one per spectrum of the query (at most `spectra`): adduct, collision energy, precursor m/z
+  spectrum  one per spectrum of the query (at most `spectra`): adduct, collision energies, precursor m/z
   peak      one per kept peak (at most `peaks` over the query): its m/z, the neutral loss from its precursor, its
             weight, how many ion subformulas of F fit it and the `alts` nearest of them (`casmi.aligned.annotate`),
             each as the fragment's element counts f, the complementary loss F - f, the mass error and the ion kind;
@@ -24,6 +24,12 @@ guesses among rivals (`casmi.aligned.wdata.Lists`), at a turn its own game reach
 reciprocal rank a hit there earns: the states the metric pays for, weighted as it pays, and nothing but a
 likelihood ever scores a structure. With an empty board the network is the writer.
 
+Collision energies: a spectrum's are a set (a stepped acquisition fragments at each and sums the products, 21% of
+the training spectra). With `energies` 1 a spectrum is read as its first energy (the writers trained before
+2026-11-18). With more, every energy of the set is embedded alone (its log and Fourier features) and the spectrum
+token takes their mean, with the count: the same summary for any number and order of energies, a single energy's
+being its own embedding, and a stepped spectrum's the mixture of its energies' as its fragments are.
+
 Exact-mass arithmetic is the annotator's; nothing here learns it. Masses enter as Fourier features computed in fp32.
 """
 
@@ -42,11 +48,14 @@ from casmi.chem import ELEMENT_MASSES, ELEMENTS
 from casmi.denovo.model import DecodeCache, DecoderBlock, count_features
 from casmi.denovo.tokens import HEAVY, Vocab
 from casmi.inverse.annotate import MAX_MATCHES
+from casmi.spectra import MAX_CE_VALUES
 from casmi.transformer import ReLU2, TransformerBlock
 
 N_ELEMENTS = len(ELEMENTS)
 HEAVY_COLUMNS = tuple(ELEMENTS.index(e) for e in HEAVY)  # a formula's heavy-atom counts in decoding order
 ABSENT = 255  # `p_slot` of a padding peak
+ENERGY_BANDS = 8  # Fourier bands of a collision energy (under `WriterConfig.energies` > 1), periods 8 to 1000 eV:
+# energies of a set differ by 5-20 eV; a shorter period would tell training energies apart by lookup
 EVIDENCE = ("source", "s_adduct", "s_ce", "s_pmz", "p_slot", "p_mz", "p_w", "p_n", "p_alt", "p_err", "p_kind")
 
 
@@ -70,6 +79,7 @@ class WriterConfig:
     sources: int = 1  # 2: rows are flagged measured (0) or synthesised (1)
     annotated: bool = True  # False: a peak is its m/z, loss from the precursor and weight alone (the m/z-only arm)
     board: int = 0  # structures the memory can hold beside the evidence: the guesses so far
+    energies: int = 1  # collision energies read of a spectrum: 1 its first, `MAX_CE_VALUES` all (the module's)
 
     @property
     def memory(self) -> int:
@@ -78,12 +88,12 @@ class WriterConfig:
 
 
 class MassFeatures(nn.Module):
-    """sin and cos of a mass (Da) at `bands` periods spaced geometrically from 0.02 to 2000 Da, in fp32: a bf16
-    phase would lose the mass below ~1 Da."""
+    """sin and cos of a mass (Da) at `bands` periods spaced geometrically from `shortest` to `longest` (default 0.02
+    to 2000 Da), in fp32: a bf16 phase would lose the mass below ~1 Da."""
 
-    def __init__(self, bands: int):
+    def __init__(self, bands: int, shortest: float = 0.02, longest: float = 2000.0):
         super().__init__()
-        periods = torch.logspace(math.log10(0.02), math.log10(2000.0), bands)
+        periods = torch.logspace(math.log10(shortest), math.log10(longest), bands)
         self.register_buffer("omega", 2 * math.pi / periods, persistent=False)
 
     def forward(self, mass: torch.Tensor) -> torch.Tensor:
@@ -109,7 +119,13 @@ class Writer(nn.Module):
         self.formula = nn.Linear(2 * N_ELEMENTS + m, c.d)
         self.adduct = nn.Embedding(c.adducts, c.d)
         self.slot = nn.Embedding(c.spectra, c.d)
-        self.acquisition = nn.Linear(2 + m, c.d)
+        if not 1 <= c.energies <= MAX_CE_VALUES:
+            raise ValueError(f"a spectrum holds 1 to {MAX_CE_VALUES} collision energies")
+        if c.energies > 1:
+            self.energy = MassFeatures(ENERGY_BANDS, 8.0, 1000.0)
+            self.acquisition = nn.Linear(1 + 2 * ENERGY_BANDS + 2 + m, c.d)
+        else:
+            self.acquisition = nn.Linear(2 + m, c.d)
         self.source = nn.Embedding(c.sources, c.d) if c.sources > 1 else None
         if self.source is not None:
             nn.init.zeros_(self.source.weight)
@@ -162,23 +178,31 @@ class Writer(nn.Module):
         mask = torch.ones(x.shape[:2], dtype=torch.bool, device=x.device)
         return self._run(x, mask), mask
 
+    def _energies(self, s_ce: torch.Tensor) -> torch.Tensor:
+        """A spectrum's collision energy features (the module's), (B, S, features) from (B, S, `energies`)."""
+        known = s_ce.isfinite()
+        ce = torch.where(known, s_ce, 0.0).float().clamp(min=0)
+        if self.config.energies == 1:
+            return torch.cat([torch.log1p(ce) / 5, known.float()], -1)
+        each = torch.cat([torch.log1p(ce)[..., None] / 5, self.energy(ce)], -1) * known[..., None]
+        n = known.sum(-1, keepdim=True).float()
+        return torch.cat([each.sum(-2) / n.clamp(min=1), (n > 0).float(), n / self.config.energies], -1)
+
     def encode(self, formula: torch.Tensor, source: torch.Tensor, s_adduct: torch.Tensor, s_ce: torch.Tensor, s_pmz: torch.Tensor,
                p_slot: torch.Tensor, p_mz: torch.Tensor, p_w: torch.Tensor, p_n: torch.Tensor, p_alt: torch.Tensor,
                p_err: torch.Tensor, p_kind: torch.Tensor, board: torch.Tensor | None = None,
                ruled: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
         """The memory (B, `config.memory`, d) and its mask. formula (B, E) counts; source (B,) of the row's spectra
         (0 measured, 1 synthesised; read only under `config.sources` > 1); per spectrum slot (B, S): adduct id
-        (-1: no spectrum), first collision energy (NaN: unknown), precursor m/z; per peak (B, T): its spectrum's slot
+        (-1: no spectrum), collision energies (B, S, `config.energies`; NaN: none or unknown), precursor m/z; per peak
+        (B, T): its spectrum's slot
         (`ABSENT`: padding), m/z, weight, subformulas that fit, and the `alts` nearest (B, T, A[, E]). With `board`
         (B, G <= `config.board`, L) token ids of the guesses so far (BOS..EOS; an all-padding row: no guess) and
         `ruled` (B, G) whether each was ruled out, the memory is followed by the guesses' G * L tokens."""
         c = self.config
         total = formula.float()
         spectrum = s_adduct >= 0
-        known = s_ce.isfinite()
-        ce = torch.where(known, s_ce, 0.0).float()
-        spec = self.acquisition(torch.cat([torch.log1p(ce.clamp(min=0))[..., None] / 5, known[..., None].float(),
-                                           self.mass(s_pmz)], -1))
+        spec = self.acquisition(torch.cat([self._energies(s_ce), self.mass(s_pmz)], -1))
         spec = spec + self.adduct(s_adduct.clamp(min=0).long()) + self.slot.weight
         if self.source is not None:
             spec = spec + self.source(source.long())[:, None]
