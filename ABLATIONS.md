@@ -11289,7 +11289,7 @@ Setup:
 | clean z (.6) | .588 | .720 | 56 | .082 / .421 | .247 [.225, .271] | .51 |
 | z_np (.6) | .485 | .626 | | | .125 | .34 |
 | M4 world (none) | .421 | .587 | 52 | .099 / .201 | .085 [.078, .091] | .305 |
-| M4 world, beyond one exchange | .186 | .330 | | | .030 | .114 |
+| M4 world, beyond one exchange (literal: not `exchanged`; superseded by `residual`, see the attachment test) | .186 | .330 | | | .030 | .114 |
 | M4 db (.6), beyond one exchange | .290 | .407 | | | .059 | .160 |
 
 - tau hardly moves clean z (canonical held .514 / .588 / .604 at .4 / .6 / none).
@@ -11346,6 +11346,97 @@ Side findings:
   `skeletons(extend=False)`; the store needs a bounded, streamed extend.
 - `pieces.scan`'s prange splits rows statically, so the largest molecules (database tail) leave cores idle: half
   of job 21480's 19 minutes went to the last 3% of rows.
+
+### Assembly attachment test: does the spectrum pick the true join of two true pieces? (2026-11-19, completed, agent assembly; job 21634 GPU, CPU otherwise; `data/tmp/aligned_20261116/predictions.md` "Assembly attachment test"; `data/tmp/assembly_20261119/attach/`; code `studies/assembly_attach.py`, `scripts/studies/assembly_wa.py`)
+
+Question: given the two true pieces of a cut, does the query spectrum rank the true connection above the
+spectrum-free site prior? This is the step the ceilings entry above handed over as P.
+
+Setup:
+- Arms rank each cut's distinct InChIKey14 products by RR at 25:
+  - P, the site prior;
+  - H0, the head refit without spectrum;
+  - H1, the head over per-site depth-1 fragment matches (6 features, 2-layer MLP, trained on 179k wpack2 cuts
+    outside every panel truth's tau-.6 series);
+  - H1-swap, H1 on a same-formula other molecule's bag;
+  - writer A (`novel-z`), teacher-forced under the true bag, the swap bag, and as PMI.
+- Panels:
+  - clean z: 687 canonical and 2,700 held cuts; z_np is 170 of them.
+  - m4s: 157 dated M4 targets with high-resolution spectra. Writer reads of the 129 exposed are dropped, so 15
+    unexposed targets remain for the writer, a feasibility screen.
+- M4 sets:
+  - `residual` (primary): none of the 8 holder-route flags, and not grammar; 1,372 truths.
+  - `beyond_union`: none of the 8 flags; 1,460.
+  - `beyond_literal`: not `exchanged`; 1,819.
+
+| group | P | H0 | H1 | lift H1 [90% CI] | H1-swap - H0 (swap cuts) | writer, true bag | writer, swap bag (P on the same cuts) |
+|---|---|---|---|---|---|---|---|
+| z canonical (687) | .385 | .389 | .431 | +.042 [.029, .055] | -.029 [-.047, -.012] | .739 | .477 (.478) |
+| z_np canonical (170) | .253 | .263 | .277 | +.014 [-.010, .037] | .000 [-.043, .043] | .730 | .574 (.234) |
+| m4s canonical (157; writer 15) | .181 | .184 | .230 | +.046 [.027, .064] | -.022 [-.062, .011] | .789 | 4 cuts |
+| m4s all cuts (2,520; writer 223) | .286 | .287 | .359 | +.071 [.055, .086] | -.001 [-.032, .032] | .854 | 31 cuts |
+
+Lift is H1 minus the better of the P and H0 means.
+
+- **Head verdict:**
+  - fail at z (.042 against the .10 pass line);
+  - kill on z_np (.014 < .03);
+  - between kill and pass on m4s (.046).
+- **Head mechanism.** The head's gain is specific to the spectrum. With a wrong spectrum it does worse than none
+  on z, and true minus swap is +.08. The gain is about .05 across C-C, C-N and ether cuts. It is negative on amides,
+  where the prior is already .83.
+- **Writer verdict:** pass at z and NP on lift (+.35, +.48).
+  - On z the gain is spectral: the swap bag returns to P.
+  - On NP about .34 of the +.55 over P survives the swap bag. That part is the writer's structural prior. About
+    .21 is spectral.
+  - The log-likelihood of the true key, true bag minus swap bag: +5.0 nats on z, +2.9 on z_np.
+  - Pre-registered prediction: .35-.50 standalone. This was a large miss.
+- **Emitted-graph yield**, H1 top 25 per canonical cut:
+  - valid 1.000;
+  - distinct at the metric key .993 (z), .989 (m4s);
+  - truth present .852 / .688;
+  - RR by metric key .432 / .229, against .431 / .230 by InChIKey14.
+- **Implied hidden at S = 1** (true pieces given; W .32):
+
+| reading | P | H1 (M4 via the m4s ratio) | writer (M4 via the z_np ratio) |
+|---|---|---|---|
+| z A-misses, canonical | .079 | .088 | .146 |
+| z A-misses, best cut | .163 | .173 | .199 |
+| M4 residual, canonical | .0055 | .007 | .016 (.014 with the swap bag) |
+| M4 residual, oracle best cut | .0174 | .018 | .028 |
+| M4 beyond_literal, canonical / best | .010 / .036 | .012 / .038 | .028 / .059 |
+
+Reading:
+- On the residual, no attachment reader clears the .03 line, even with the true pieces given.
+  - With the writer the ceiling is .016 canonical and .028 at an oracle cut.
+  - Most of the canonical figure is the writer's NP structural prior, not the spectrum.
+- Piece selection (S) is the remaining unmeasured factor. It can only lower these figures, so it cannot fund
+  assembly on the exclusive residue.
+- On clean z (not exclusive of holder routes) S must be at least .21 for the line.
+- The cheapest decisive test is counted, not learned. It is proposed in the predictions file, not run:
+  1. Bin certified vocabulary pieces by formula in `pieces.scan` and count, per true side, the same-formula
+     vocabulary pieces. M4 world takes about 4 CPU-min; z takes about 1.1 CPU-h in two slices.
+  2. Only if median M_A x M_B is under about 100, rank same-formula pieces by their own cleavages.
+- Prediction: step 1 kills the line.
+- Open, not separated here: whether A's z misses are generation failures, or truths outranked outside these
+  near-isomer sets.
+
+Corrections made during the run (red-team review, before any reading):
+- The lift and the swap control were first taken against a per-cut max(P, H0), which understated both. Fixed.
+- The H1-swap mean mixed in cuts that have no swap bag. Fixed.
+- The M4 translation applied one ratio to every statistic. Fixed.
+- Writer hidden on z dropped unheld misses instead of counting them as 0. Fixed.
+
+Cost against prediction:
+- Fit: 41.6 CPU-min against about 5; full-batch torch CPU, 600 steps. A miss.
+- Training features: 1.6 GB after a fix, 3.4 GB before (tuples).
+- Writer read: 149 GPU-s against 60-120 plus compile; 1.7 GB against about 3 GB.
+
+Side finding:
+- The NVIDIA userspace (620.70) was upgraded at 10:59 without reloading the kernel module (615.71). NVML init
+  fails, so `casmi.cuda_graph.use_expandable_segments` (called by `aligned.score._cuda`) asserts at the first
+  allocation. Plain CUDA works.
+- A `cmd | tee` job reports success on such a failure unless `set -o pipefail` is set (job 21601).
 
 ### toy-unlisted: what the never-listed .32 is made of (2026-11-19, completed, CPU)
 
