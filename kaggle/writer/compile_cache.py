@@ -23,6 +23,8 @@ def runtime_binding(device) -> dict:
     import torch
     import triton
 
+    from casmi.aligned import serve
+
     gpu = torch.cuda.get_device_properties(device)
     return {
         "torch": str(torch.__version__),
@@ -33,6 +35,7 @@ def runtime_binding(device) -> dict:
         "machine": platform.machine(),
         "gpu": [gpu.name, gpu.major, gpu.minor],
         "matmul": torch.get_float32_matmul_precision(),
+        "source": str(Path(serve.__file__).resolve()),
     }
 
 
