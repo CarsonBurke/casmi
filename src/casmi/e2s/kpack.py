@@ -123,6 +123,20 @@ def _copy_rows(dst, src, offsets, rows, width):
         pos += n
 
 
+@njit(cache=True, nogil=True)
+def _copy_packed_rows(dst, src, src_off, src_rows, dst_starts, width):
+    """Copy in source order into the already-sized pack, preserving the caller's destination order."""
+    i = 0
+    while i < len(src_rows):
+        a, b = src_off[src_rows[i]], src_off[src_rows[i] + 1]
+        d = dst_starts[i]
+        i += 1
+        while i < len(src_rows) and src_off[src_rows[i]] == b and dst_starts[i] == d + b - a:
+            b = src_off[src_rows[i] + 1]
+            i += 1
+        _copy_nonoverlapping(dst, src, d * width, a * width, (b - a) * width)
+
+
 def first_unique(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """The distinct values of `x` in order of first appearance, and each element's index among them."""
     u, first, inv = np.unique(x, return_index=True, return_inverse=True)
@@ -171,8 +185,8 @@ def _pair_codes(n_atoms, bond_off, bonds, bond_type, code_off, out):
 
 def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192) -> None:
     """Molecule i of the store at `out` is record `refs[i]` (a store and its row), formulas sorted by mass.
-    Vectorised over chunks of `chunk` records: per chunk and column, one gather per source store, one sort of
-    the formulas by (molecule, mass), and the pair codes in one compiled loop."""
+    Per chunk, prefetch the source ranges, copy each column in source order into its destination slices, then
+    sort the formulas by (molecule, mass) and write the pair codes. The requested row order is preserved."""
     out.mkdir(parents=True, exist_ok=True)
     n = len(refs)
     stores, index = [], {}
@@ -206,40 +220,42 @@ def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192) -
     arrays["code"] = np.lib.format.open_memmap(out / "code.npy", "w+", np.uint8, (int(offs[CODE_GROUP][-1]),))
     for c0 in range(0, n, chunk):
         c1 = min(n, c0 + chunk)
+        sources = []
+        for k, st in enumerate(stores):
+            dst_rows = np.flatnonzero(src[c0:c1] == k)
+            if len(dst_rows):
+                src_rows = row[c0 + dst_rows]
+                order = np.argsort(src_rows, kind="stable")
+                src_rows, dst_rows = src_rows[order], dst_rows[order]
+                st.read_ahead(src_rows)
+                sources.append((st, src_rows, dst_rows))
+
         part = {}
         for g in groups:
-            lo = offs[g][c0]
+            a, b = offs[g][c0], offs[g][c1]
+            dst_off = offs[g][c0:c1 + 1] - a
             for name, (dtype, shape) in GROUPS[g].items():
-                part[name] = np.empty((int(offs[g][c1] - lo), *shape), dtype)
-            for k, st in enumerate(stores):
-                sel = np.flatnonzero(src[c0:c1] == k)
-                if len(sel) == 0:
-                    continue
-                off = getattr(st, g)
-                r = row[c0 + sel]
-                if len(sel) == c1 - c0:  # one source: the chunk is contiguous in `part`
-                    rs = runs(off[r], off[r + 1] - off[r])
-                    for name in GROUPS[g]:
-                        copy_runs(part[name], getattr(st, name), rs)
+                # Stage transformed columns so the output pages receive their final contents once.
+                if name in ("formulas", "formula_mass", "frag_formula"):
+                    dst = np.empty((int(b - a), *shape), dtype)
                 else:
-                    s_idx, _ = ranges(off, r)
-                    d_idx, _ = ranges(offs[g][c0 : c1 + 1] - lo, sel)
-                    for name in GROUPS[g]:
-                        part[name][d_idx] = getattr(st, name)[s_idx]
+                    dst = np.asarray(arrays[name][a:b])
+                part[name] = dst
+                width = int(np.prod(shape)) if shape else 1
+                for st, src_rows, dst_rows in sources:
+                    _copy_packed_rows(dst.reshape(-1), getattr(st, name).reshape(-1), getattr(st, g),
+                                      src_rows, dst_off[dst_rows], width)
         # Formulas by (molecule, mass), stable; fragments' formula indices follow.
         order = _sort_formulas(offs["formula_off"][c0 : c1 + 1] - offs["formula_off"][c0],
                                offs["frag_off"][c0 : c1 + 1] - offs["frag_off"][c0], part["formula_mass"],
                                part["frag_formula"])
-        part["formulas"] = part["formulas"][order]
-        part["formula_mass"] = part["formula_mass"][order]
-        code = np.empty(int(offs[CODE_GROUP][c1] - offs[CODE_GROUP][c0]), np.uint8)
+        fa, fb = offs["formula_off"][c0], offs["formula_off"][c1]
+        arrays["formulas"][fa:fb] = part["formulas"][order]
+        arrays["formula_mass"][fa:fb] = part["formula_mass"][order]
+        arrays["frag_formula"][offs["frag_off"][c0]:offs["frag_off"][c1]] = part["frag_formula"]
         _pair_codes(sizes["atom_off"][c0:c1], offs["bond_off"][c0 : c1 + 1] - offs["bond_off"][c0], part["bonds"],
-                    part["bond_feat"][:, 0].astype(np.int64), offs[CODE_GROUP][c0:c1] - offs[CODE_GROUP][c0], code)
-        part["code"] = code
-        for g in [*groups, CODE_GROUP]:
-            names = ["code"] if g == CODE_GROUP else list(GROUPS[g])
-            for name in names:
-                arrays[name][offs[g][c0] : offs[g][c1]] = part[name]
+                    part["bond_feat"][:, 0].astype(np.int64), offs[CODE_GROUP][c0:c1] - offs[CODE_GROUP][c0],
+                    np.asarray(arrays["code"][offs[CODE_GROUP][c0]:offs[CODE_GROUP][c1]]))
     for v in arrays.values():
         v.flush()
     (out / "packed.json").write_text(json.dumps({"molecules": n, "formulas_sorted_by_mass": True}) + "\n")

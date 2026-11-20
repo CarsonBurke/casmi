@@ -168,7 +168,8 @@ def formula_rows(table: str) -> pl.DataFrame:
         refs = {"fwd_readout": SHORT, "gf_ll_80": PROFILE}
     else:
         t = pl.read_parquet(W1_SHORT, columns=[*KEYS, "formula"])
-        truth = pl.scan_parquet(SERVED).select(*KEYS, "is_true").join(t.lazy().select(KEYS), on=KEYS, how="semi").collect()
+        truth = (pl.scan_parquet(SERVED).select(*KEYS, "is_true")
+                 .join(t.lazy().select(KEYS), on=KEYS, how="semi", maintain_order="left").collect(engine="streaming"))
         t = truth_groups(t.join(truth, on=KEYS, how="left", maintain_order="left"))
         refs = W1_FORWARD
     for name, path in refs.items():

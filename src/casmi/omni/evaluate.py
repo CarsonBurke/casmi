@@ -123,17 +123,18 @@ def build(out: Path, workers: int = 8) -> None:
     q = query_spectra(t["qid"].unique(), readable_spectra(spectra, fwd_cfg.high_res_only))
     log(f"{t.height} rows of {t['qid'].n_unique()} queries; {q.filter(pl.col('spectra').list.len() == 0).height} "
         "queries without a usable spectrum")
-    smiles = pl.Series(list(dict.fromkeys(t["smiles"].to_list())), dtype=pl.String)
-    located = smiles.to_frame("smiles").join(records(smiles, workers, log), on="smiles", how="left", maintain_order="left")
+    smiles = t["smiles"].unique(maintain_order=True)
+    order = smiles.to_frame().with_row_index("row").with_columns(pl.col("row").cast(pl.Int64))
+    located = order.join(records(smiles, workers, log), on="smiles", how="left", maintain_order="left")
     mols = MolStore(mol_cache())  # opened after `records`, so its view covers what they appended
-    pack_store([(mols, int(i)) for i in located["idx"].to_list()], out / "packed")
+    pack_store([(mols, int(i)) for i in located["idx"].to_numpy()], out / "packed")
     log("packed")
     has_record = np.load(out / "packed/status.npy") != UNSCORED
-    row_of = {s: n for n, s in enumerate(smiles.to_list())}
-    rows = np.array([row_of[s] for s in t["smiles"].to_list()], np.int64)
-    has_spectra = t.select("qid").join(q.select("qid", n=pl.col("spectra").list.len()), on="qid", how="left",
-                                       maintain_order="left")["n"].fill_null(0).to_numpy() > 0
-    t = t.drop("smiles").with_columns(row=pl.Series(rows), ok=pl.Series(has_record[rows] & has_spectra))
+    t = t.join(order, on="smiles", how="left", maintain_order="left").drop("smiles")
+    n_spectra = t.select("qid").join(q.select("qid", n=pl.col("spectra").list.len()), on="qid", how="left",
+                                     maintain_order="left")["n"].fill_null(0).to_numpy()
+    scored = has_record[t["row"].to_numpy()] & (n_spectra > 0)
+    t = t.with_columns(ok=pl.Series(scored))
     t.write_parquet(out / "table.parquet")
     q.write_parquet(out / "queries.parquet")
     ids = np.unique(np.concatenate([np.asarray(s, np.int64) for s in q["spectra"].to_list()]))
@@ -142,7 +143,7 @@ def build(out: Path, workers: int = 8) -> None:
                "scored_rows": int(t["ok"].sum()), "records": len(smiles), "records_missing": int((~has_record).sum()),
                "queries_without_spectra": q.filter(pl.col("spectra").list.len() == 0)["qid"].to_list(),
                "spectra": len(ids), "spectra_per_query": float(q["spectra"].list.len().mean()),
-               "instances": int(t.filter("ok").join(q, on="qid")["spectra"].list.len().sum()),
+               "instances": int(n_spectra[scored].sum()),
                "inputs": {"shortlist": file_digest(e2s_eval.W1_SHORT), "served": file_digest(e2s_eval.SERVED),
                           "queries": file_digest(e2s_eval.SPLIT_QUERIES)},
                "seconds": time.monotonic() - t0}
