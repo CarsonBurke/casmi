@@ -17,7 +17,8 @@ Modes:
   selected artifact requires; missing required evidence fails before inference. `--prior-shift` (a
   `casmi.prior_shift` artifact calibrated on the selected combiner's held-out scores) re-estimates the truths'
   prior over candidate patterns on all served queries at once, without labels, and ranks the shortlist by the
-  adapted posterior.
+  adapted posterior. `--writer RUN` then fuses the writer's likelihood into the final ranking's shortlist, one
+  formula group at a time (`casmi.aligned.serve`), with `--writer-weight`.
 * `prior`: database popularity only (`casmi.eval.report.prior_score`), a leaderboard calibration probe. Its
   score measures how well studied the hidden test's class-2 structures are, which sets the eval's
   obscurity weight (`casmi.eval.report`).
@@ -420,6 +421,11 @@ def main() -> None:
     ap.add_argument("--prior-shift", type=Path, default=None,
                     help="casmi.prior_shift artifact: adapt Stage 2 to the served queries' estimated candidate prior")
     ap.add_argument("--top", type=int, default=500, help="stage-2 shortlist size per query (as trained)")
+    ap.add_argument("--writer", type=Path, default=None,
+                    help="a writer run directory (`casmi.aligned.wtrain`): reorder each formula group of the shortlist by "
+                         "the served score fused with the writer's likelihood")
+    ap.add_argument("--writer-weight", type=float, default=None,
+                    help="the writer's weight in that fusion (z-scores within a formula group); required with --writer")
     ap.add_argument("--work", type=Path, default=ROOT / "data/test/work", help="intermediate files")
     ap.add_argument("--exclusions", type=Path, default=None,
                     help="held-out rehearsal only: what each query must not see (casmi.exclusions)")
@@ -427,6 +433,8 @@ def main() -> None:
 
     if min(args.workers, args.guided_k, args.guided_refs) < 1:
         ap.error("workers and guided budgets must be positive")
+    if args.writer is not None and (args.mode != "ranker" or args.writer_weight is None or not args.forward.exists()):
+        ap.error("--writer reorders Stage 2's shortlist: it needs --mode ranker, a forward model and --writer-weight")
     poe_ranker = None
     prior_shift = None
     if args.prior_shift is not None:
@@ -458,6 +466,11 @@ def main() -> None:
                            backend=args.stage2_backend, readout=args.readout, envprior=args.envprior,
                            work=args.work / "stage2", poe_ranker=poe_ranker, exclusions=exclusions,
                            prior_shift=prior_shift)
+            if args.writer is not None:
+                from casmi.aligned.serve import writer_fused
+
+                cands, _ = writer_fused(cands, queries, qstore, args.writer, args.writer_weight, args.top,
+                                        args.work / "writer", min(args.workers, 8))
         else:
             print(f"no forward model at {args.forward}: stage 1 only", flush=True)
     elif args.mode == "prior":

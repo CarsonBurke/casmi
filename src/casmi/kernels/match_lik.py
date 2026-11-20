@@ -8,7 +8,8 @@ range, the same CUDA kernel uses the original ordered fp64 comparisons. Packed
 hit/overflow bits and a peak prefix sum emit edges in (peak, item, row) order.
 
 The likelihood and stable integer row transpose use no floating-point gradient
-atomics. Geometry is constant; the five fp32 model inputs have first derivatives.
+atomics. Geometry is constant; the fp32 model inputs and optional extra
+normalizer mass have first derivatives.
 Rows and peaks must be contiguous by spectrum, and neutral formula masses must
 be nondecreasing within each real spectrum. The final spectrum/row are dummy
 padding, padded peak weights are zero, and measured m/z is positive and finite.
@@ -28,7 +29,7 @@ from torch.library import triton_op, wrap_triton
 from casmi.chem import ELECTRON
 from casmi.e2s.gpumatch import match
 from casmi.forward.data import ITEMS, M_H, M_H2O, MATCH_ABS, MATCH_PPM
-from casmi.forward.model import mixture_likelihood
+from casmi.forward.likelihood import mixture_likelihood
 
 N_ITEMS = tl.constexpr(ITEMS)
 ITEM_TILE = tl.constexpr(tr.next_power_of_2(ITEMS))
@@ -104,7 +105,9 @@ def _sum_segments(X, PTR, OUT, C: tl.constexpr, BC: tl.constexpr, B: tl.constexp
 
 
 @tr.jit
-def _parameter_backward(SUM, DOM, MODE, DO, DP, DA, S: tl.constexpr, D: tl.constexpr, B: tl.constexpr):
+def _parameter_backward(
+    SUM, DOM, MODE, DO, DP, DA, S: tl.constexpr, D: tl.constexpr, B: tl.constexpr, ABS_DOMAIN: tl.constexpr
+):
     k = tl.program_id(0)
     s = tl.arange(0, B)
     dom, mode = tl.load(DOM + s, s < S, other=-1), tl.load(MODE + s, s < S, other=-1)
@@ -114,6 +117,9 @@ def _parameter_backward(SUM, DOM, MODE, DO, DP, DA, S: tl.constexpr, D: tl.const
     elif k < D * 3:
         x = tl.load(SUM + s * 4 + 2, s < S, other=0.0)
         tl.store(DP + k - D * 2, tl.sum(tl.where(dom == k - D * 2, x, 0.0), 0))
+    elif ABS_DOMAIN:
+        x = tl.load(SUM + s * 4 + 3, s < S, other=0.0)
+        tl.store(DA + k - D * 3, tl.sum(tl.where(dom == k - D * 3, x, 0.0), 0))
     else:
         x = tl.load(SUM + s * 4 + 3, s < S, other=0.0)
         tl.store(DA, tl.sum(x, 0))
@@ -130,6 +136,8 @@ def match_likelihood(
     edges: int,
     hits: int = 4,
     per_peak: bool = False,
+    edge_table: bool = False,
+    log_extra: torch.Tensor | None = None,
 ) -> dict[str, torch.Tensor]:
     """Matching and deterministic mixture likelihood, excluding large diagnostics.
 
@@ -139,8 +147,23 @@ def match_likelihood(
     Integer/bool metadata use expand's native dtypes. `hits` is the logical cap
     (1..32); register tiles round up internally. The
     returned counters have gpumatch's meanings, under this chosen window cap.
-    Inputs describing geometry/weights are constants; only the five model inputs
-    are differentiable. Unsupported dtypes fail instead of silently converting.
+    Inputs describing geometry/weights are constants. Unsupported dtypes fail
+    instead of silently converting.
+
+    Optional `batch["row_shift"]` (float64 per row) and `batch["row_cols"]` (int8 per row), together: isotope
+    sub-rows' offsets above their monoisotopic rows, which the precursor cap subtracts, and the item columns each row
+    is valid in (`gpumatch.item_table`'s `cap_shift` and `cols`). `log_sigma_abs` is one absolute accuracy, or
+    one per domain like `log_sigma_ppm`.
+
+    `log_extra` (spectra,) float32, differentiable: per spectrum the log of an item mass no row carries (no m/z, no
+    edge; -inf none), added to the item normaliser only (the kinetics emission's sampled lattice rows). None: none.
+
+    `edge_table`: also return the matching itself, `gpumatch.MATCHED`'s fields as the likelihood used them:
+    "item_valid" (item_rows,) int64 bit masks, and per edge (`edges` entries, the first min(edges counted, `edges`)
+    real, grouped by peak in ascending order, within a peak by item column, then row) "e_peak" its peak, "e_item" its
+    item (row * ITEMS + column), "e_dmz" peak minus item m/z and "e_mz" the peak's m/z (float32); padding edges hold
+    peak Q - 1 and the dummy row's item. Constants (no gradient), in the kernel's dtypes (int32 indices on the GPU,
+    int64 on the CPU).
 
     On the CPU (tests, toy runs) it is `gpumatch.match` then `mixture_likelihood`, the reference it fuses, with the
     edge measurements rounded to float32 where BatchShape rounds them.
@@ -149,9 +172,10 @@ def match_likelihood(
         fields, info = match(batch, edges, hits)
         fields |= {"e_dmz": fields["e_dmz"].float(), "e_mz": fields["e_mz"].float()}
         out = mixture_likelihood(
-            batch | fields, row_logits, t, offset_ppm, log_sigma_ppm, log_sigma_abs, per_peak=per_peak
+            batch | fields, row_logits, t, offset_ppm, log_sigma_ppm, log_sigma_abs, per_peak=per_peak,
+            log_extra=log_extra,
         )
-        return {k: out[k] for k in ("spec_ll", "explained", "noise_gate")} | info
+        return {k: out[k] for k in ("spec_ll", "explained", "noise_gate")} | info | (fields if edge_table else {})
     if edges < 0:
         raise ValueError("edge capacity must be nonnegative")
     if not 1 <= hits <= 32:
@@ -188,9 +212,16 @@ def match_likelihood(
         raise ValueError("all inputs must use the same CUDA device")
     if any(x.requires_grad for x in args[2:17]):
         raise ValueError("matching geometry and weights must be constant")
-    if log_sigma_ppm.ndim != 1 or log_sigma_abs.ndim != 0 or offset_ppm.shape != (log_sigma_ppm.numel(), 2):
-        raise ValueError("measurement parameters require (domains, 2), (domains,), scalar shapes")
+    D = log_sigma_ppm.numel()
+    if log_sigma_ppm.ndim != 1 or log_sigma_abs.shape not in ((), (D,)) or offset_ppm.shape != (D, 2):
+        raise ValueError("measurement parameters require (domains, 2), (domains,), and scalar or (domains,) shapes")
     R, Q, S = batch["row_mass"].numel(), batch["peak_mz"].numel(), batch["spec_valid"].numel()
+    shift, cols = batch.get("row_shift"), batch.get("row_cols")
+    if (shift is None) != (cols is None):
+        raise ValueError("isotope sub-rows need both row_shift and row_cols")
+    if shift is not None and any(x.dtype != dt or x.shape != (R,) or not x.is_contiguous() or x.requires_grad
+                                 or x.device != row_logits.device for x, dt in ((shift, torch.float64), (cols, torch.int8))):
+        raise ValueError("row_shift and row_cols must be constant contiguous (item_rows,) float64 and int8 tensors")
     if R * ITEMS >= 2**31:
         raise ValueError("item capacity exceeds int32 indexing")
     if min(R, Q, S) < 1:
@@ -206,7 +237,13 @@ def match_likelihood(
         raise ValueError("row_logits must have shape (item_rows, ITEMS)")
     if t.shape != (batch["peak_mz"].numel() if per_peak else batch["spec_valid"].numel(),):
         raise ValueError("noise gate shape disagrees with per_peak")
-    transpose = torch.is_grad_enabled() and any(args[i].requires_grad for i in (0, 1, 17, 18, 19))
+    if log_extra is not None:
+        if log_extra.shape != (S,) or log_extra.dtype != torch.float32 or log_extra.device != row_logits.device:
+            raise ValueError("log_extra must be a (spectra,) float32 tensor on the logits' device")
+        log_extra = log_extra.contiguous()
+    transpose = torch.is_grad_enabled() and (
+        any(args[i].requires_grad for i in (0, 1, 17, 18, 19)) or (log_extra is not None and log_extra.requires_grad)
+    )
     iv, ep, ei, dm, mz, info = _compact_op(
         batch["row_mass"],
         batch["row_h"],
@@ -221,6 +258,8 @@ def match_likelihood(
         batch["peak_mz"],
         edges,
         hits,
+        shift,
+        cols,
     )
     out, *_ = _edge_op(
         row_logits,
@@ -240,10 +279,11 @@ def match_likelihood(
         log_sigma_ppm,
         log_sigma_abs,
         batch["spec_valid"],
+        log_extra,
         per_peak,
         transpose,
     )
-    return {
+    res = {
         "spec_ll": out[:, 0],
         "explained": out[:, 1],
         "noise_gate": t.detach(),
@@ -251,10 +291,15 @@ def match_likelihood(
         "edge_overflow": info[1],
         "hit_overflow": info[2],
     }
+    if edge_table:
+        res |= {"item_valid": iv, "e_peak": ep, "e_item": ei, "e_dmz": dm, "e_mz": mz}
+    return res
 
 
 @tr.jit
-def _edge_normalizer(L, IV, RP, Z, R: tl.constexpr, S: tl.constexpr, B: tl.constexpr):
+def _edge_normalizer(
+    L, IV, RP, EXTRA, Z, R: tl.constexpr, S: tl.constexpr, B: tl.constexpr, HAS_EXTRA: tl.constexpr
+):
     s = tl.program_id(0)
     if s == S - 1:
         z = tl.load(L + (R - 1) * N_ITEMS)
@@ -275,6 +320,11 @@ def _edge_normalizer(L, IV, RP, Z, R: tl.constexpr, S: tl.constexpr, B: tl.const
             total = total * tl.exp(top - safe) + tl.sum(tl.sum(tl.exp(x - safe), 1), 0)
             top = mx
         z = top + tl.log(total)
+        if HAS_EXTRA:
+            e = tl.load(EXTRA + s)
+            mx = tl.maximum(z, e)
+            safe = tl.where(mx == -float("inf"), 0.0, mx)
+            z = safe + tl.log(tl.exp(z - safe) + tl.exp(e - safe))
         tl.store(Z + s, tl.where(z == -float("inf"), 0.0, z))
 
 
@@ -286,11 +336,11 @@ def _edge_ranges(EP, PTR, E: tl.constexpr, Q: tl.constexpr, B: tl.constexpr):
 
 
 @tr.jit
-def _edge_density(L, EI, DM, MZ, OFFSET, LP, LA, idx, mask, s, dom, mode, z):
+def _edge_density(L, EI, DM, MZ, OFFSET, LP, LA, idx, mask, s, dom, mode, z, ABS_DOMAIN: tl.constexpr):
     item = tl.load(EI + idx, mask, other=0)
     dm, mz = tl.load(DM + idx, mask, other=0.0), tl.load(MZ + idx, mask, other=100.0)
     offset = tl.load(OFFSET + dom * 2 + mode)
-    sp, sa = tl.exp(tl.load(LP + dom)), tl.exp(tl.load(LA))
+    sp, sa = tl.exp(tl.load(LP + dom)), tl.exp(tl.load(LA + dom) if ABS_DOMAIN else tl.load(LA))
     d = dm - offset * mz * 1.0e-6
     pp = sp * mz * 1.0e-6
     vp, va = pp * pp, sa * sa
@@ -322,6 +372,7 @@ def _edge_peaks(
     OUT,
     S: tl.constexpr,
     PER_PEAK: tl.constexpr,
+    ABS_DOMAIN: tl.constexpr,
     B: tl.constexpr,
 ):
     p = tl.program_id(0)
@@ -335,7 +386,7 @@ def _edge_peaks(
         top, total = tl.full((), -float("inf"), tl.float32), tl.full((), 0.0, tl.float32)
         for off in range(start, end, B):
             idx = off + lane
-            x, _, _, _ = _edge_density(L, EI, DM, MZ, OFFSET, LP, LA, idx, idx < end, s, dom, mode, z)
+            x, _, _, _ = _edge_density(L, EI, DM, MZ, OFFSET, LP, LA, idx, idx < end, s, dom, mode, z, ABS_DOMAIN)
             mx = tl.maximum(top, tl.max(x, 0))
             safe = tl.where(mx == -float("inf"), 0.0, mx)
             total = total * tl.exp(top - safe) + tl.sum(tl.exp(x - safe), 0)
@@ -380,6 +431,7 @@ def _edge_peak_backward(
     DT,
     S: tl.constexpr,
     PER_PEAK: tl.constexpr,
+    ABS_DOMAIN: tl.constexpr,
     G0: tl.constexpr,
     G1: tl.constexpr,
     B: tl.constexpr,
@@ -401,7 +453,7 @@ def _edge_peak_backward(
         so, sp, sa = tl.zeros((B,), tl.float32), tl.zeros((B,), tl.float32), tl.zeros((B,), tl.float32)
         for off in range(start, end, B):
             idx, mask = off + lane, off + lane < end
-            x, go, gp, ga = _edge_density(L, EI, DM, MZ, OFFSET, LP, LA, idx, mask, s, dom, mode, z)
+            x, go, gp, ga = _edge_density(L, EI, DM, MZ, OFFSET, LP, LA, idx, mask, s, dom, mode, z, ABS_DOMAIN)
             de = tl.where(mask & (u != -float("inf")), a * tl.exp(x - u), 0.0)
             tl.store(DE + idx, de, mask)
             so += de * tl.where(mask, go, 0.0)
@@ -464,6 +516,7 @@ def _edge_op(
     lp: torch.Tensor,
     la: torch.Tensor,
     sv: torch.Tensor,
+    extra: torch.Tensor | None,
     per_peak: bool,
     transpose: bool,
 ) -> tuple[
@@ -485,7 +538,9 @@ def _edge_op(
     peaks, summed = logits.new_empty((Q, 2)), logits.new_empty((S, 2))
     wrap_triton(_ranges)[(tr.cdiv(S + 1, 128),)](rs, ps, rp, pp, R, Q, S, 128)
     wrap_triton(_edge_ranges)[(tr.cdiv(Q + 1, 128),)](ep, ptr, E, Q, 128)
-    wrap_triton(_edge_normalizer)[(S,)](logits, iv, rp, z, R, S, 16)
+    wrap_triton(_edge_normalizer)[(S,)](
+        logits, iv, rp, logits if extra is None else extra, z, R, S, 16, extra is not None
+    )
     wrap_triton(_edge_peaks)[(Q,)](
         logits,
         t,
@@ -507,6 +562,7 @@ def _edge_op(
         peaks,
         S,
         per_peak,
+        la.ndim == 1,
         32,
         num_warps=1,
         enable_fp_fusion=False,
@@ -527,8 +583,8 @@ def _edge_op(
 def _edge_setup(ctx, inputs, output):
     if not inputs[-1]:
         raise RuntimeError("edge likelihood autograd requires a transpose")
-    ctx.per_peak = inputs[-2]
-    ctx.save_for_backward(*inputs[:-2], *output[1:])
+    *geometry_and_parameters, extra, ctx.per_peak, _ = inputs
+    ctx.save_for_backward(*geometry_and_parameters, *output[1:], extra)
     ctx.mark_non_differentiable(*output[1:])
     ctx.set_materialize_grads(False)
 
@@ -562,7 +618,7 @@ def _edge_backward_op(
     rowptr: torch.Tensor,
     grad: torch.Tensor,
     per_peak: bool,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     R, Q, S, D = logits.shape[0], ps.numel(), sv.numel(), lp.numel()
     de = torch.empty_like(dm)
     part, sums = logits.new_empty((Q, 4)), logits.new_empty((S, 4))
@@ -597,6 +653,7 @@ def _edge_backward_op(
         dtp,
         S,
         per_peak,
+        la.ndim == 1,
         grad.stride(0),
         grad.stride(1),
         32,
@@ -607,20 +664,31 @@ def _edge_backward_op(
     wrap_triton(_edge_row_backward)[(tr.cdiv(R, 16),)](
         logits, iv, rs, z, sums, keys, order, rowptr, de, dl, R, S, 16
     )
-    wrap_triton(_parameter_backward)[(D * 3 + 1,)](sums, dom, mode, do, dp, da, S, D, tr.next_power_of_2(S))
+    abs_domain = la.ndim == 1
+    wrap_triton(_parameter_backward)[(D * 4 if abs_domain else D * 3 + 1,)](
+        sums, dom, mode, do, dp, da, S, D, tr.next_power_of_2(S), abs_domain
+    )
     if per_peak:
         dt = dtp
     else:
         dt = torch.empty_like(t)
         wrap_triton(_sum_segments)[(S,)](dtp, pp, dt, 1, 1, 128)
-    return dl, dt, do, dp, da
+    return dl, dt, do, dp, da, sums
 
 
 def _edge_backward(ctx, grad, *_):
     if grad is None:
-        return (None,) * 19
-    dl, dt, do, dp, da = _edge_backward_op(*ctx.saved_tensors, grad, ctx.per_peak)
-    return dl, dt, *([None] * 11), do, dp, da, None, None, None
+        return (None,) * 20
+    *state, extra = ctx.saved_tensors
+    dl, dt, do, dp, da, sums = _edge_backward_op(*state, grad, ctx.per_peak)
+    dx = None
+    if extra is not None and ctx.needs_input_grad[17]:
+        z = state[17]
+        # d ll / d z = -sum of the spectrum's peak weights a (`_edge_row_backward`).
+        # The dummy spectrum's normalizer ignores its extra.
+        real = torch.arange(z.numel(), device=z.device) < z.numel() - 1
+        dx = torch.where(real, -torch.exp(extra - z) * sums[:, 0], 0.0)
+    return dl, dt, *([None] * 11), do, dp, da, None, dx, None, None
 
 
 _edge_op.register_autograd(_edge_backward, setup_context=_edge_setup)
@@ -635,7 +703,23 @@ def _match_ranges(RS, RP, R: tl.constexpr, S: tl.constexpr, B: tl.constexpr):
 
 @tr.jit
 def _match_keys_bits(
-    M, H, OXYGEN, RS, CHARGE, CARRIER, CH, PMZ, SV, KEY, IV, R: tl.constexpr, S: tl.constexpr, B: tl.constexpr
+    M,
+    H,
+    OXYGEN,
+    RS,
+    CHARGE,
+    CARRIER,
+    CH,
+    PMZ,
+    SV,
+    SHIFT,
+    COLS,
+    KEY,
+    IV,
+    R: tl.constexpr,
+    S: tl.constexpr,
+    B: tl.constexpr,
+    HAS_SHIFT: tl.constexpr,
 ):
     r = tl.program_id(0) * B + tl.arange(0, B)
     s = tl.load(RS + r, r < R, other=S - 1).to(tl.int32)
@@ -645,10 +729,21 @@ def _match_keys_bits(
         mass = tl.load(M + r, real, other=0.0)
         h, o = tl.load(H + r, real, other=0), tl.load(OXYGEN + r, real, other=0)
         c, ca, ch, pmz = tl.load(CHARGE + s), tl.load(CARRIER + s), tl.load(CH + s), tl.load(PMZ + s)
+        if HAS_SHIFT:
+            shift = tl.load(SHIFT + r, real, other=0.0)
+            cols = tl.load(COLS + r, real, other=-1).to(tl.int32)
         for j in tl.static_range(N_ITEMS):
             item = tl.full((), j, tl.int32)
             ion, dh = _mass(mass, item, c, ca, ch)
-            valid = _valid(ion, dh, h, o, item, ca, pmz) & real
+            # An isotope sub-row is capped as its monoisotopic row (`gpumatch.item_table`'s cap_shift).
+            if HAS_SHIFT:
+                # `gpumatch.item_table`'s `cols`: the column field (cols & 3; 2 either) and the plain-items bit (4).
+                field = cols & 3
+                plain = ((cols & 4) == 0) | ((item // 6 == 3) & (item // 2 % 3 == 0))
+                valid = (_valid(ion - shift, dh, h, o, item, ca, pmz) & real
+                         & ((cols < 0) | (((field == 2) | (item % 2 == field)) & plain)))
+            else:
+                valid = _valid(ion, dh, h, o, item, ca, pmz) & real
             bits |= tl.where(valid, tl.full((), 1, tl.uint64) << j, 0)
             tl.store(KEY + j * R + r, ion, real)
     bits = tl.where(r == R - 1, 1, bits)
@@ -931,6 +1026,8 @@ def _compact_op(
     mz: torch.Tensor,
     edges: int,
     hits: int,
+    shift: torch.Tensor | None = None,
+    cols: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     R, Q, S = mass.numel(), mz.numel(), sv.numel()
     dev = mass.device
@@ -948,7 +1045,25 @@ def _compact_op(
     emz = torch.full((edges,), 100.0, device=dev, dtype=torch.float32)
     wrap_triton(_match_ranges)[(tr.cdiv(S + 1, 128),)](rs, rp, R, S, 128)
     wrap_triton(_match_keys_bits)[(tr.cdiv(R, 128),)](
-        mass, h, o, rs, charge, carrier, ch, pmz, sv, key, iv, R, S, 128, num_warps=4, enable_fp_fusion=False
+        mass,
+        h,
+        o,
+        rs,
+        charge,
+        carrier,
+        ch,
+        pmz,
+        sv,
+        mass if shift is None else shift,
+        mass if cols is None else cols,
+        key,
+        iv,
+        R,
+        S,
+        128,
+        shift is not None,
+        num_warps=4,
+        enable_fp_fusion=False,
     )
     wrap_triton(_match_peak_windows)[(tr.cdiv(Q, 256),)](
         ps, mz, sv, windows, flags, Q, S, 256, enable_fp_fusion=False

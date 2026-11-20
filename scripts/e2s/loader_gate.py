@@ -90,7 +90,8 @@ def count(store, ps, i_mol, i_spec, cfg, hits: int = 16) -> tuple[np.ndarray, in
     with torch.no_grad():
         for a, e in zip(np.r_[0, ends[:-1]], ends, strict=True):
             buf = collate(i_mol[a:e], i_spec[a:e])["buf"].cuda()
-            n, w = count_edges(probe.views(buf), probe, hits)
+            n, w, trimmed = count_edges(probe.views(buf), probe)
+            assert int(trimmed) == 0
             edges[a:e] = n[: e - a].cpu().numpy()
             widest = max(widest, int(w))
     assert widest <= hits, f"a window of {widest} rows: count with more than {hits} hits"

@@ -13,7 +13,8 @@ import torch
 from casmi.chem import ELEMENT_INDEX, ELEMENTS
 from casmi.forward import reductions, score
 from casmi.forward.data import BatchShape, Collator, MoleculeSource, SegmentBatchShape
-from casmi.forward.model import ForwardConfig, ForwardModel, scatter_lse
+from casmi.forward.likelihood import scatter_lse
+from casmi.forward.model import ForwardConfig, ForwardModel
 from casmi.forward.reductions import ValidatedSegments, dense_segment_lse, validate_segment_fields
 from casmi.molstore import MAX_K
 from casmi.spectra import MAX_CE_VALUES, AdductVocab
@@ -297,7 +298,8 @@ module._exercise_isolated_tiny_compile()
 assert not torch.cuda.is_initialized()
 print('isolated CPU compiler fixture passed without CUDA initialization')
 """
-    result = subprocess.run([sys.executable, '-B', '-c', script], capture_output=True, text=True, timeout=30, check=False)
+    # Allow the fresh Torch import and Dynamo startup under shared disk load.
+    result = subprocess.run([sys.executable, '-B', '-c', script], capture_output=True, text=True, timeout=90, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
     assert 'passed without CUDA initialization' in result.stdout
 

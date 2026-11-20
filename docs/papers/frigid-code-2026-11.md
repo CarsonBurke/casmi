@@ -152,10 +152,10 @@ ranking applies to the idea as it would run on our components, not to their impl
   agreement choosing what to regenerate. We draw once and rerank a fixed set with F.
 - Their evidence: refinement adds +0.85 pt top-1 and +2.4 to +5.1 pt top-10 in v3, with the compute-matched
   control removed. The released mechanism has defects 9-14.
-- What our reads say (§4.3):
+- What our reads say (§4.3, §4.4):
   - The 564 truths A did not write sit mid-distribution among A's own writes under A's canonical q (median
-    percentile .46 for z_np, .56 for z_other). A's tail of comparably scored structures is wide, and the truth is a
-    member it did not draw.
+    percentile .46 for z_np, .56 for z_other). Canonical q does not price A's chance of sampling the molecule over
+    all its spellings, so this does not mean A nearly samples them; that probability is unmeasured for A.
   - F places the same truths high among A's writes (median percentile .76 for z_np, .98 for z_other). Inserted
     into A's write list, 322 of 563 would sit in F's top 25 and 172 strictly first.
   - A's q and F are nearly independent here (Spearman .11 on percentiles). So F carries information that the
@@ -165,8 +165,12 @@ ranking applies to the idea as it would run on our components, not to their impl
 - Caveats:
   - Those truths compete only with A's ~228 writes, while a larger generated set brings more rivals.
     `RESULT.md` measured F losing net RR from 64 to 256 proposals (−.0017).
-  - F's preference may partly be a structure prior rather than the spectrum (T-C).
-- Expected gain: the largest of the measured items on this panel. Deciding reads: T-C, then a matched-budget run.
+  - T-C (§4.4) answered the structure-prior question: with a dissimilar same-formula donor spectrum the truths'
+    preference disappears (mean percentile .74-.84 falls to .44-.47), so F's preference is spectral.
+  - That is shown on frozen, complete graphs only. It does not show that F-guided generation helps: that needs the
+    matched-budget run (§5, T-D), which must beat a second incumbent draw of A at matched raw draws and verifier
+    calls, with its own rivals competing for the 25 slots.
+- Expected gain: the largest of the measured items on this panel. Deciding read: T-D.
 
 **2. A conditional computable from structure, so the decoder pretrains on any structure corpus.**
 - What they do: p(structure | fingerprint, formula) trains on 1B structures with no spectra. The spectrum enters
@@ -312,10 +316,10 @@ This read was made before the scope change and is kept as a measurement.
 
 - Unwritten truths sit inside A's sampled q band. The medians agree: truth q −27.0 against the median write −30.8
   for z_np, and −21.9 against −21.4 for z_other. The top write is about −6.
-  - So A does not rank these truths far below everything it drew. It spreads mass over a wide tail of comparable
-    structures and did not draw the truth among them.
-  - This is neither a clean model error nor a clean search error. More draws would help in proportion to the size
-    of that tail, which this read cannot measure.
+  - Under its canonical score, A does not rank these truths far below everything it drew.
+  - This does not say A nearly samples them. Canonical q prices neither the chance of drawing the molecule over all
+    its spellings nor the value of a partial edit. A's real sampling probability is unmeasured: the symmetrised
+    exact likelihood in `docs/one.md` belongs to the graph writer, not to A.
 - F separates them: unwritten truths sit at percentile .76 (z_np) and .98 (z_other) under F. Spearman between
   the q and F percentiles is .11.
 - By size, unwritten truths sit at these median percentiles:
@@ -341,15 +345,82 @@ This read was made before the scope change and is kept as a measurement.
     differs with symmetry.
   - F was trained separately but warmed up on four holdout-adjacent molecules (`RESULT.md`).
 
+### 4.4 T-C: is F's preference for the missed truths spectral?
+
+- Scripts `tc_build.py`, `tc_read.py`, `tc_analyse.py`, outputs in `tc/` (`result.parquet` one row per query).
+- Donor: for each query, one other corpus molecule of the truth's formula (different metric key). Each of the
+  query's own spectra gets that molecule's spectrum matched on library, acquisition domain and adduct (1,388 of
+  1,581), relaxed to domain + adduct (36) or adduct (157), nearest mean CE.
+- 470 of 686 queries have a donor: 357 unwritten (80 z_np, 277 z_other) and 112 written (13 / 99), after dropping
+  1 for an unscored row.
+- Scored structures: the truth, F's top 25 of A's writes (own spectra) and 16 writes drawn uniformly from the rest.
+  "Own" sums the cached f0 GPU log-likelihoods over the own spectra that got a donor; "donor" sums f0 on the donor
+  spectra (CPU fp32).
+- Numerics: on 1,581 truth × own-spectrum pairs read both ways, CPU fp32 differs from cached GPU bf16 by a median
+  .0012 nats (p99 .0085), against a median |ll| of 1.06.
+- Structure-only reference: A's `writer_prior` (spectrum-free) on the same rows.
+
+Mean percentile of the truth among the 16 random writes, with bootstrap 95% intervals:
+
+| Truth, donor similarity | n | own spectra | donor spectra | A's prior | F first of 26: own → donor |
+|---|---:|---|---|---|---:|
+| unwritten z_np, all donors | 80 | .73 [.66, .80] | .53 [.46, .61] | .47 [.41, .54] | 9 → 3 |
+| unwritten z_other, all donors | 277 | .84 [.81, .88] | .56 [.52, .60] | .50 [.47, .53] | 109 → 32 |
+| unwritten z_np, donor Tanimoto ≤ .3 | 54 | .75 [.66, .83] | .44 [.35, .52] | .50 | 7 → 2 |
+| unwritten z_other, donor Tanimoto ≤ .3 | 212 | .84 [.80, .89] | .47 [.43, .51] | .50 | 76 → 8 |
+| unwritten, donor Tanimoto > .5 | 74 | .83 | .86 | .48 | 30 → 22 |
+| written z_other, donor Tanimoto ≤ .3 | 93 | .98 | .50 [.45, .55] | .69 | 26 → 2 |
+
+- With a dissimilar donor (Tanimoto ≤ .3, the bulk: median donor Tanimoto .17), the truth's advantage disappears:
+  it falls to chance or slightly below. F's preference for the missed truths reads the spectrum, not a structure
+  prior.
+- With a similar donor (> .5) it survives. That is expected when isomers share fragments, so it does not show a
+  structure prior. 31 donors have Morgan Tanimoto ≥ .99 to the truth (a different metric key, the same 2D
+  fingerprint) and fall in this stratum.
+- Overall survival, (mean donor − .5)/(mean own − .5), is .14 (z_np) and .17 (z_other). All of it comes from the
+  similar-donor stratum.
+- A's structure prior puts unwritten truths at chance (.47-.50) and written truths at .68-.72. A writes what its
+  prior favours, and the spectral evidence for the truths it misses is in F, not in A's prior.
+  - Spearman (unwritten) between the prior and donor percentiles is −.05, and between the prior and own
+    percentiles .01.
+- Scope:
+  - Measured on frozen complete graphs among A's own writes, for the 470 queries with a same-formula corpus donor.
+    z_np coverage is 80 of 157 unwritten.
+  - F's top-25 rivals were chosen on the own spectra, so "first of 26" is biased toward own; the random-sample
+    percentile is the unbiased read.
+- Cost: read 11,188 CPU-s (3.1 CPU-h, 8 threads, 2,535 s wall, load average 57-81), anon peak 3.7 GB. Predicted
+  2.4 CPU-h, 1,900 s and 2.5 GB.
+  - The miss: the profile's bucket mix came from an earlier plan, so buckets 2-3 (large molecules) took 68 batches
+    against 31 predicted.
+  - The 1.2 GB RSS excess is undiagnosed.
+  - The same 46,832 instances are about 2 s of GPU at the f0 read's 26k instances/s. The CPU route was used as
+    instructed.
+
 ## 5. Cheap tests on our models for the open items
 
-- **T-C. Is F's preference spectral? (item 1, the first read).**
-  - Score each unwritten truth and its F top 25 among A's writes against a mismatched spectrum: another panel
-    query of the same formula where one exists, otherwise a same-adduct query of nearest precursor mass.
-  - If the truth's F percentile stays near .98, F is reading a structure prior, and item 1's evidence shrinks to
-    what that prior is worth.
-  - Cost: F forwards on about 563 × 26 ≈ 15k pairs, CPU-feasible; profile the F forward before costing it.
+- **T-C** is done (§4.4): F's preference is spectral.
+- **T-D. Steered generation against a second incumbent draw (item 1, deciding).**
+  - Arms, from A's archived 512 draws per query:
+    - I: plus 512 fresh A draws.
+    - S: plus 512 draws steered by F.
+  - The cheapest steering that changes which keys appear is partial-edit completion from F's top writes. Take F's
+    top 8 writes, randomise each one's spelling, keep a random 30-80% prefix and let A complete it (64 completions
+    each). A's sampler (`denovo/sample.py`) has no forced-prefix entry, so this needs one.
+  - Alternative: F's top writes as A's relatives, if A's checkpoint conditions on relatives
+    (`model.config.relatives`). Unchecked.
+  - Matched: raw draws (512 each), and F calls capped at I's distinct-key count, keeping S's keys in A's order.
+  - Score: in each arm, A's first-batch writes, the arm's own new keys and the catalogue bucket compete under F for
+    25 slots.
+  - Report natural (metric) keys reached and RR@25, by z_np and z_other, against the frozen panel.
+  - Cost, to be profiled before asking:
+    - A forced-decoded 142k rows in 54 GPU-s (`l2/writerA/scores/writer.json`), so 512 sampled draws on 200
+      queries (about 100k sequences) are about 1 GPU-min.
+    - F on about 40k new keys × 3 spectra is about 5 s at 26k instances/s, plus compile.
+    - About 2 GPU-min per arm on a 200-query stratified subset (all z_np unwritten with an F-ranked write, plus
+      z_other). I is computed once; each S variant is one more slice.
+  - GPU, so it needs the lead's approval.
 - **T-A. Fingerprint content of our spectrum encoder (items 2-3).**
+  - Unblocked by T-C; not run.
   - Fit a ridge or logistic probe from inverse `v3_frag` structure embeddings to Morgan r2/2048 bits. Apply it to
     the same tower's spectrum embedding (scale × mean spec) of the 688 panel queries.
   - Compare with MIST at 2048 bits on the same queries, recomputing Tanimoto at 2048 on both sides. Bit folding

@@ -40,7 +40,7 @@ def peak_descriptors(mz, intensity, precursor_mz, tol_ppm, tol_abs):
 def gate_free_density(out, batch, model):
     """Density relative to uniform, excluding the learned noise gate (per spectrum, or a per-peak gate,
     whose `log_item` is already gate-free)."""
-    from casmi.forward.model import scatter_lse
+    from casmi.forward.likelihood import scatter_lse
     peak_spec = batch['peak_spec'].long()
     e_peak = batch['e_peak'].long()
     e_spec = peak_spec[e_peak]

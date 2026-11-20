@@ -9,6 +9,9 @@ those rows. They are also nondeterministic, and in bf16 every addition rounds to
 row's output gradient rows in fp32 with a blocked segmented reduction (`segment_sum`), balanced however the rows
 are skewed. It reads the gradient once and is deterministic and atomic-free. It is static-shaped and has no host synchronisation, so it
 compiles and is CUDA-graph safe.
+
+`injective_gather` covers the case where no two outputs share a source and the inverse map is known: there the
+backward is itself a gather by the inverse, with no sort at all.
 """
 
 from __future__ import annotations
@@ -64,8 +67,9 @@ def _block_sums_kernel(grad, perm, keys, offsets, out, partial, nnz, rows, F, st
 @triton.jit
 def _row_finish_kernel(offsets, out, partial, F, stride_o, BLOCK: tl.constexpr, BLOCK_F: tl.constexpr,
                        BLOCK_B: tl.constexpr):
-    """Row n: zero if it has no entries; if its entries span blocks b0 < b1, the sum of its partials in block order
-    (b0's last row, unless the row starts b0, then the first row of every later block, in a fixed order); else already stored."""
+    """The row-grid finish, for an uninitialized output (`frag_mlp`'s table sum). Row n: zero if it has no entries;
+    if its entries span blocks b0 < b1, the sum of its partials in block order (b0's last row, unless the row starts
+    b0, then the first row of every later block, in a fixed order); else already stored."""
     n = tl.program_id(0)
     cols = tl.program_id(1) * BLOCK_F + tl.arange(0, BLOCK_F)
     fmask = cols < F
@@ -89,6 +93,36 @@ def _row_finish_kernel(offsets, out, partial, F, stride_o, BLOCK: tl.constexpr, 
             tl.store(dst, (acc + tl.sum(tile, 0)).to(out.dtype.element_ty), mask=fmask)
 
 
+@triton.jit
+def _block_finish_kernel(keys, offsets, out, partial, rows, F, stride_o, BLOCK: tl.constexpr, BLOCK_F: tl.constexpr,
+                         BLOCK_B: tl.constexpr):
+    """Block b's first row, if it began in an earlier block and ends in this one (each row cut by block boundaries
+    ends in exactly one block): the sum of its partials in block order (b0's last row, unless the row starts b0,
+    then the first row of every later block, in a fixed order). Every other row is stored by `_block_sums_kernel`
+    or has no entries (left at the output's zeros)."""
+    b = tl.program_id(0)
+    cols = tl.program_id(1) * BLOCK_F + tl.arange(0, BLOCK_F)
+    fmask = cols < F
+    first_k = b * BLOCK
+    n = tl.minimum(tl.maximum(tl.load(keys + first_k), -1), rows).to(tl.int32)
+    if (n >= 0) & (n < rows):
+        lo = tl.load(offsets + n)
+        hi = tl.load(offsets + n + 1)
+        b0 = lo // BLOCK
+        b1 = (hi - 1) // BLOCK
+        if (b0 < b) & (b1 == b):
+            which = tl.where(lo == b0 * BLOCK, 0, 1)
+            acc = tl.load(partial + (b0 * 2 + which).to(tl.int64) * F + cols, mask=fmask, other=0.0)
+            j = tl.arange(0, BLOCK_B)
+            tile = tl.zeros((BLOCK_B, BLOCK_F), tl.float32)
+            for c in range(b0 + 1, b1 + 1, BLOCK_B):
+                bb = c + j
+                tile += tl.load(partial + ((bb * 2).to(tl.int64) * F)[:, None] + cols[None, :],
+                                mask=(bb <= b1)[:, None] & fmask[None, :], other=0.0)
+            tl.store(out + n.to(tl.int64) * stride_o + cols, (acc + tl.sum(tile, 0)).to(out.dtype.element_ty),
+                     mask=fmask)
+
+
 _BLOCK = 64
 
 
@@ -110,15 +144,17 @@ def segment_sum(grad: torch.Tensor, idx: torch.Tensor, rows: int) -> torch.Tenso
     offsets = torch.searchsorted(keys, torch.arange(rows + 1, device=idx.device, dtype=keys.dtype))
     nnz, F = keys.shape[0], grad.shape[1]
     blocks = triton.cdiv(nnz, _BLOCK)
-    out = torch.empty(rows, F, device=grad.device, dtype=grad.dtype)
+    out = torch.zeros(rows, F, device=grad.device, dtype=grad.dtype)  # rows without entries
     partial = torch.empty(blocks, 2, F, device=grad.device, dtype=torch.float32)
     block_f = min(64, triton.next_power_of_2(F))
     if blocks:
-        wrap_triton(_block_sums_kernel)[(blocks, triton.cdiv(F, block_f))](
+        grid = (blocks, triton.cdiv(F, block_f))
+        wrap_triton(_block_sums_kernel)[grid](
             grad, perm, keys, offsets, out, partial, nnz, rows, F, grad.stride(0), out.stride(0), K,
             BLOCK=_BLOCK, BLOCK_F=block_f)
-    wrap_triton(_row_finish_kernel)[(rows, triton.cdiv(F, block_f))](
-        offsets, out, partial, F, out.stride(0), BLOCK=_BLOCK, BLOCK_F=block_f, BLOCK_B=16)
+        # One program per block, not per output row: a gradient table may hold far more rows than entries.
+        wrap_triton(_block_finish_kernel)[grid](
+            keys, offsets, out, partial, rows, F, out.stride(0), BLOCK=_BLOCK, BLOCK_F=block_f, BLOCK_B=16)
     return out
 
 
@@ -151,3 +187,70 @@ def gather(x: torch.Tensor, idx: torch.Tensor) -> torch.Tensor:
     source rows, never materialising the K gathered rows under compile). The backward is `segment_sum`:
     deterministic, atomic-free, fp32 accumulation. Indices must be in range."""
     return _Gather.apply(x, idx)
+
+
+class _SegmentPool(torch.autograd.Function):
+    """`segment_sum` (rows of `x` summed by `idx`, out-of-range indices dropped; deterministic) with its adjoint, a
+    gather, as the backward."""
+
+    @staticmethod
+    def forward(ctx, x: torch.Tensor, idx: torch.Tensor, rows: int) -> torch.Tensor:
+        ctx.save_for_backward(idx)
+        ctx.rows = rows
+        return segment_sum(x, idx, rows)
+
+    @staticmethod
+    def backward(ctx, grad: torch.Tensor):
+        (idx,) = ctx.saved_tensors
+        inside = (idx >= 0) & (idx < ctx.rows)
+        return grad.index_select(0, idx.clamp(0, ctx.rows - 1)) * inside[:, None].to(grad.dtype), None, None
+
+
+def segment_pool(x: torch.Tensor, idx: torch.Tensor, rows: int) -> torch.Tensor:
+    """(rows, F): the sum of the rows of `x` (M, F) with each index of `idx` (M,), deterministic (fp32 accumulation),
+    indices outside [0, rows) dropped; differentiable in `x`."""
+    return _SegmentPool.apply(x, idx, rows)
+
+
+def _keep(mask: torch.Tensor | None, out: torch.Tensor, dim: int) -> torch.Tensor:
+    if mask is None:
+        return out
+    shape = [1] * out.dim()
+    shape[dim] = -1
+    return torch.where(mask.view(shape), out, 0.0)
+
+
+class _InjectiveGather(torch.autograd.Function):
+    """`injective_gather`: the forward gathers by `idx`, and the backward gathers the gradient by `inv`. The backward
+    is the same Function with the two maps exchanged, so it is differentiable again."""
+
+    @staticmethod
+    def forward(ctx, x, idx, inv, keep, inv_keep, dim):
+        ctx.save_for_backward(idx, inv, keep, inv_keep)
+        ctx.dim = dim
+        return _keep(keep, x.index_select(dim, idx), dim)
+
+    @staticmethod
+    def backward(ctx, grad):
+        idx, inv, keep, inv_keep = ctx.saved_tensors
+        back = (idx, None) if inv is None else (inv, idx)
+        return injective_gather(grad, *back, inv_keep, keep, ctx.dim), None, None, None, None, None
+
+
+def injective_gather(x: torch.Tensor, idx: torch.Tensor, inv: torch.Tensor | None,
+                     keep: torch.Tensor | None = None, inv_keep: torch.Tensor | None = None,
+                     dim: int = 0) -> torch.Tensor:
+    """`x.index_select(dim, idx)` with the entries where `keep` is False set to exactly zero, for a map that is
+    one-to-one on the kept entries and comes with its inverse. Entry i (kept) reads source j = idx[i], and source j
+    is read by kept entry inv[j] if `inv_keep[j]`, else by none. idx and inv are (n,) and (x.shape[dim],), and keep
+    and inv_keep are bool masks of the same lengths (None: every entry). inv None means idx is an involution, its
+    own inverse; it is passed once because Dynamo cannot trace one tensor given to two inputs of a Function.
+
+    The gradient of a gather scatters each output entry back to its source. Autograd does that with an fp32
+    `index_put_(accumulate=True)`: atomics, and a masked-out entry that reads a dummy source (row 0) still adds its
+    zero there, so the dummies pile contended atomics onto a few addresses. When no two kept entries share a source
+    the scatter is a gather by the inverse map. The backward here is exactly that gather (masked by `inv_keep`):
+    atomic-free, deterministic, and fused by Inductor like any gather. Unlike `gather`, it needs no sort. The caller
+    owns the claim that `inv` inverts `idx` on the kept entries, which is checked only in tests (a wrong inverse
+    gives wrong gradients silently)."""
+    return _InjectiveGather.apply(x, idx, inv, keep, inv_keep, dim)

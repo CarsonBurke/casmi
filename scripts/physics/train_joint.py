@@ -1,0 +1,272 @@
+"""Train one independent listwise Judge across bound synthetic and measured stages.
+
+The config gives vocab, training stages (roster, fragment bank, Candidates store,
+epochs), one eval stage, and explicit candidate/edge/list batch budgets. Candidate
+store IDs are stringified drawing_id values. Physics and other Judge channels
+return hidden features and share a final listwise score.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import torch
+
+from casmi import usage
+from casmi.e2s.fragment_channel import FragmentChannel
+from casmi.e2s.kpack import ranges
+from casmi.receipt import file_digest
+from scripts.physics.joint_judge import IndependentFragmentJudge
+
+FRAGMENT_WIDTH = 32
+
+
+def pack_lists(groups, edges, pair_budget, edge_budget, list_budget):
+    """Greedy bounded batching without splitting a complete candidate list."""
+    pack, n_pairs, n_edges = [], 0, 0
+    for group in groups:
+        m, e = len(group), int(edges[group].sum())
+        if m > pair_budget or e > edge_budget:
+            raise ValueError(f"One list requires {m} pairs and {e} edges, above the priced batch budget")
+        if pack and (len(pack) == list_budget or n_pairs + m > pair_budget or n_edges + e > edge_budget):
+            yield pack
+            pack, n_pairs, n_edges = [], 0, 0
+        pack.append(group)
+        n_pairs += m
+        n_edges += e
+    if pack:
+        yield pack
+
+
+def pair_cost(channel):
+    bank = channel.bank
+    costs = np.r_[np.diff(bank.edge_off), 0]
+    cumulative = np.r_[0, np.cumsum(costs[bank.pair_view])]
+    out = np.diff(cumulative[bank.pair_off])
+    return out if channel.pair_row is None else out[channel.pair_row]
+
+
+def pair_table(frame, path, device):
+    # The independent Judge uses sequence identities, so no writer likelihood read is required.
+    from casmi.aligned.head import PairTable
+    from casmi.aligned.score import Candidates
+
+    candidates = Candidates(path)
+    position = candidates.rows(frame["drawing_id"].cast(pl.String))
+    spelling = candidates.sp[position]
+    if (spelling < 0).any() or not candidates.canonical[position].all():
+        raise ValueError("A list candidate has no frozen spelling in the declared vocabulary")
+    extent, lengths = ranges(candidates.off, spelling)
+    start = np.cumsum(lengths) - lengths
+    target = candidates.tok[extent[~np.isin(np.arange(len(extent)), start)]].astype(np.int64)
+    off = np.r_[0, np.cumsum(lengths - 1)]
+    token = torch.from_numpy(target).to(device)
+    terms = torch.zeros(1, 2, device=device).expand(len(token), 2)
+    return PairTable(token, terms, torch.from_numpy(off).to(device)), candidates.vocab
+
+
+def frame_of(stage, pretraining_lists=None):
+    roster = pl.scan_parquet(stage["roster"]).select("qid", "drawing_id", "is_true")
+    if pretraining_lists is not None:
+        q = roster.select("qid").unique().with_columns(order=pl.col("qid").hash(17)).sort("order", "qid")
+        roster = roster.join(q.head(pretraining_lists).select("qid"), on="qid", how="semi")
+    return roster.sort("qid", "drawing_id").collect()
+
+
+def training_limit(config, k, stage):
+    if k >= len(config["train"]):
+        return None
+    source = json.loads((Path(stage["bank"]) / "build.json").read_text())["spectra_source"]["kind"]
+    return config.get("pretraining_lists") if source == "synth2" else None
+
+
+def lists_of(p):
+    qid = p["qid"].to_numpy()
+    return np.split(np.arange(len(p)), np.flatnonzero(qid[1:] != qid[:-1]) + 1) if len(p) else []
+
+
+def validate_training(stages):
+    """Refuse to label an isomer-only or a score-leaking training run as the shared judge."""
+    kinds = []
+    for stage in stages:
+        root = Path(stage["bank"])
+        bank = json.loads((root / "build.json").read_text())
+        roster = Path(stage["roster"])
+        if bank["roster"] != file_digest(roster) or bank["profile_per_cell"]:
+            raise ValueError("A training stage must bind the complete declared roster")
+        kind = bank["spectra_source"]["kind"]
+        if kind == "corpus":
+            binding = json.loads(roster.with_name("usage.json").read_text())
+            if binding["outputs"]["roster"] != bank["roster"]:
+                raise ValueError("The measured stage needs a sealed hard-negative roster")
+            sources = pl.read_parquet(roster, columns=["source", "producer"])
+            if not sources.filter(pl.col("source") == "own_write", pl.col("producer") == binding["primary"]).height:
+                raise ValueError("The measured stage lacks c2 writes on their own spectra")
+            if not sources.filter(pl.col("source") == "formula_isomer").height:
+                raise ValueError("The measured stage lacks same-formula isomers")
+            if not sources.filter(pl.col("source").is_in(["search_pool", "judge_search"])).height:
+                raise ValueError("The measured stage lacks search-pool or judge-mined hard negatives")
+        kinds.append(kind)
+    if not kinds or kinds[0] != "synth2" or kinds[-1] != "corpus" or kinds != sorted(kinds, reverse=True):
+        raise ValueError("Train first on the registered simulation source, then measured hard-negative stages")
+
+
+def stage_plans(groups, costs, budgets, epochs, rng):
+    if epochs < 1:
+        raise ValueError("Training stage epochs must be positive")
+    for _ in range(epochs):
+        order = groups if rng is None else (groups[i] for i in rng.permutation(len(groups)))
+        yield list(pack_lists(order, costs, *budgets))
+
+
+def price(config):
+    """Size the actual paired protocol without reading spectrum/fragment payloads or initializing CUDA."""
+    budgets = [config[name] for name in ("pair_budget", "edge_budget", "list_budget")]
+    if min(budgets) < 1:
+        raise ValueError("All batch budgets must be positive")
+    validate_training(config["train"])
+    stages = [*config["train"], config["eval"]]
+    rng = np.random.default_rng(0)
+    result = []
+    for k, stage in enumerate(stages):
+        frame = frame_of(stage, training_limit(config, k, stage))
+        channel = FragmentChannel.of(Path(stage["bank"]), frame, d=FRAGMENT_WIDTH)
+        groups = lists_of(frame)
+        costs = pair_cost(channel)
+        training = k < len(stages) - 1
+        epochs = stage["epochs"] if training else 1
+        edge_visits = batches = max_edges = max_pairs = max_listwise_slots = 0
+        for plan in stage_plans(groups, costs, budgets, epochs, rng if training else None):
+            for part in plan:
+                rows = np.concatenate(part)
+                e = int(costs[rows].sum())
+                batches += 1
+                edge_visits += e
+                max_edges = max(max_edges, e)
+                max_pairs = max(max_pairs, len(rows))
+                max_listwise_slots = max(max_listwise_slots, len(part) * max(map(len, part)) ** 2)
+        result.append({
+            "stage": k, "epochs_per_arm": epochs, "batches_per_arm": batches,
+            "pairs": len(frame), "lists": len(groups), "max_batch_pairs": max_pairs,
+            "max_batch_edge_upper_bound": max_edges, "max_padded_listwise_attention_slots": max_listwise_slots,
+            "both_arm_edge_visits_upper_bound": 2 * edge_visits,
+            "largest_float32_fragment_gather_upper_bytes": max_edges * channel.d * 4,
+        })
+    return {"stages": result, "device_run": False}
+
+
+def run(config, out):
+    from casmi.aligned.head import list_loss
+
+    torch.manual_seed(0)
+    torch.set_float32_matmul_precision("high")
+    device = torch.device("cuda")
+    budgets = [config[name] for name in ("pair_budget", "edge_budget", "list_budget")]
+    if min(budgets) < 1:
+        raise ValueError("All batch budgets must be positive")
+    stages = [*config["train"], config["eval"]]
+    if not config["train"]:
+        raise ValueError("At least one declared training stage is required")
+    validate_training(config["train"])
+    first = stages[0]
+    channel = FragmentChannel.of(Path(first["bank"]), frame_of(first, training_limit(config, 0, first)),
+                                 d=FRAGMENT_WIDTH)
+    control_channel = FragmentChannel(channel.bank, d=FRAGMENT_WIDTH, shuffle_alignment=True)
+    control_channel.pair_row = channel.pair_row
+    control_channel.load_state_dict(channel.state_dict())
+    channels = {"independent_fragment": channel, "independent_fragment_sham": control_channel}
+    models = {}
+    for arm, evidence in channels.items():
+        # Same parameter initialization across arms. Both see the same host batch order.
+        torch.manual_seed(0)
+        model = IndependentFragmentJudge(config["vocab"], evidence).to(device)
+        optimizer = torch.optim.AdamW(model.parameters(), lr=config.get("lr", .001), fused=True)
+        models[arm] = model, optimizer
+    rng = np.random.default_rng(0)
+    usage_stages = []
+    token_order = None
+    for k, stage in enumerate(stages):
+        training = k < len(stages) - 1
+        frame = frame_of(stage, training_limit(config, k, stage))
+        if k:
+            channel.bind_source(str(k), Path(stage["bank"]), frame)
+            channel.use_source(str(k))
+            control_channel.bank, control_channel.pair_row = channel.bank, channel.pair_row
+        table, vocab = pair_table(frame, Path(stage["candidates"]), device)
+        if config["vocab"] != len(vocab) or (token_order is not None and vocab != token_order):
+            raise ValueError("The Judge and training stages must share the exact vocabulary order")
+        token_order = vocab
+        truth = frame["is_true"].to_numpy()
+        groups = lists_of(frame)
+        if training and (not groups or any(len(g) < 2 or truth[g].sum() != 1 for g in groups)):
+            raise ValueError("Each training bag needs one bound truth and at least one rival")
+        costs = pair_cost(channel)
+        plans = list(stage_plans(groups, costs, budgets, stage["epochs"] if training else 1,
+                                 rng if training else None))
+
+        def batch(model, part):
+            rows = np.concatenate(part)
+            ids = torch.from_numpy(rows)
+            group = torch.from_numpy(np.repeat(np.arange(len(part)), [len(x) for x in part])).to(device)
+            z = model(*table.gather(ids.to(device)), pairs=len(rows), group=group, ids=ids)
+            return rows, group, z
+
+        for arm, (model, optimizer) in models.items():
+            model.train(training)
+            torch.cuda.synchronize()
+            start = time.monotonic()
+            if training:
+                for plan in plans:
+                    for part in plan:
+                        rows, group, z = batch(model, part)
+                        loss = list_loss(z, group, torch.from_numpy(truth[rows]).to(device), len(part))
+                        optimizer.zero_grad(set_to_none=True)
+                        loss.backward()
+                        optimizer.step()
+            else:
+                scores = np.full(len(frame), np.nan, np.float32)
+                with torch.no_grad():
+                    for part in plans[0]:
+                        rows, _, z = batch(model, part)
+                        scores[rows] = z.float().cpu().numpy()
+                arms = out / "arms"
+                arms.mkdir(exist_ok=True)
+                frame.select("qid", "drawing_id").with_columns(score=pl.Series(scores).fill_nan(None)).write_parquet(
+                    arms / f"{arm}.parquet")
+            torch.cuda.synchronize()
+            usage_stages.append({"stage": k, "arm": arm, "pairs": len(frame), "lists": len(groups),
+                                 "edges_upper_bound": int(costs.sum()), "seconds": time.monotonic() - start,
+                                 "bank": file_digest(Path(stage["bank"]) / "build.json"),
+                                 "roster": file_digest(Path(stage["roster"]))})
+        del table
+    for arm, (model, _) in models.items():
+        torch.save(model.state_dict(), out / f"{arm}.pt")
+    return {"stages": usage_stages, "device_gib": torch.cuda.max_memory_allocated() / 2**30}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("config", type=Path)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--price-only", action="store_true", help="Compute bound from actual lists without opening a CUDA device")
+    args = parser.parse_args()
+    args.out.mkdir(parents=True, exist_ok=True)
+    if any(args.out.iterdir()):
+        parser.error("Use an empty output directory")
+    config = json.loads(args.config.read_text())
+    if "pretraining_lists" in config and (type(config["pretraining_lists"]) is not int or config["pretraining_lists"] < 1):
+        parser.error("pretraining_lists must be a positive integer")
+    with usage.Scope() as scope:
+        result = price(config) if args.price_only else run(config, args.out)
+    result.update(config=file_digest(args.config), scope=scope.report(), main=usage.process())
+    (args.out / ("price.json" if args.price_only else "usage.json")).write_text(json.dumps(result, indent=2) + "\n")
+    print(json.dumps(result, indent=2))
+
+
+if __name__ == "__main__":
+    main()

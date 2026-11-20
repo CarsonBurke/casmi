@@ -93,6 +93,7 @@ from casmi.chem import (
     metric_key,
     parse_formula,
 )
+from casmi.eval import candidates
 from casmi.eval.candidates import label_truth
 from casmi.holdout import IDENTITY, split_binding
 from casmi.queries import read_queries
@@ -817,9 +818,14 @@ CHUNK = 1 << 23  # rows per pass of a whole-store scan
 
 
 def metric_keys_of(smiles: list[str], workers: int = 1) -> np.ndarray:
-    """`casmi.chem.metric_key` of each SMILES (S14; empty where RDKit gives none)."""
-    parts = list(_pool_map(_metric_keys, _batches(smiles, 256), workers))
-    return np.concatenate(parts) if parts else np.zeros(0, "S14")
+    """`casmi.chem.metric_key` of each SMILES (S14; empty where RDKit gives none), through the cross-run key cache
+    (`casmi.eval.candidates.metric_keys`)."""
+    if not smiles:
+        return np.zeros(0, "S14")
+    keys = candidates.metric_keys(list(smiles), workers)
+    found = pl.DataFrame({"smiles": smiles}, schema={"smiles": pl.String}).join(
+        keys, on="smiles", how="left", maintain_order="left")["key"].fill_null("")
+    return np.asarray(found.to_list(), "S14")
 
 
 def split_identity(splits: Path, corpus: Path = CORPUS) -> dict:

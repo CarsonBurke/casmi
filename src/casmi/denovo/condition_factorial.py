@@ -16,7 +16,6 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 import torch
-from torch.utils.tensorboard import SummaryWriter
 
 from casmi.chem import metric_key
 from casmi.denovo.chemistry import classify_smiles
@@ -40,6 +39,7 @@ from casmi.denovo.sample import (
 )
 from casmi.denovo.tokens import Vocab
 from casmi.denovo.train import development_data
+from casmi.tb import SummaryWriter
 
 BUDGET = {'draws': 4096, 'beam_width': 512, 'retained': 512, 'temperature': 1.0}
 RAW_SCHEMA = {'method': pl.String, 'ordinal': pl.UInt32, 'tokens': pl.List(pl.Int32),

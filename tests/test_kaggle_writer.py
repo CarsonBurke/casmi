@@ -1,0 +1,125 @@
+"""The writer kernel's seam in a frozen release (`kaggle/writer/w1.py`), with stub packages for both source trees."""
+
+import json
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import polars as pl
+import pytest
+
+W1 = Path(__file__).resolve().parents[1] / "kaggle/writer/w1.py"
+
+# A frozen release: its ranking, then answers by score, then the file.
+SUBMIT = """
+import argparse
+from pathlib import Path
+import polars as pl
+
+def top_answers(cands, score, workers):
+    return cands.sort("qid", score, descending=[False, True]).group_by("qid", maintain_order=True).agg(pl.col("smiles").head(2))
+
+def write_submission(answers, queries, sample, out):
+    answers.with_columns(pl.col("smiles").list.join(";")).write_csv(out)
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--test", type=Path)
+    ap.add_argument("--out", type=Path)
+    args = ap.parse_args()
+    cands = pl.read_parquet(args.test / "cands.parquet")
+    write_submission(top_answers(cands, "score", 1), None, None, args.out)
+"""
+
+# A writer stage whose answers' table is the ranking reversed within each query and one written structure a query.
+SERVE = """
+import argparse, json
+from pathlib import Path
+import polars as pl
+
+ap = argparse.ArgumentParser()
+for name in ("ranked", "test", "run", "work", "out"):
+    ap.add_argument(f"--{name}", type=Path)
+ap.add_argument("--weight", type=float)
+ap.add_argument("--policy")
+ap.add_argument("--workers", type=int)
+args = ap.parse_args()
+assert args.run.name == "run" and args.policy == "interleave"
+t = pl.read_parquet(args.ranked)
+assert t.columns == ["qid", "ik14", "smiles", "formula", "score"]
+out = t.select("qid", "ik14", "smiles", score=pl.col("score").reverse().over("qid"))
+new = pl.DataFrame({"qid": [0, 1], "ik14": ["W0", "W1"], "smiles": ["w", "x"], "score": [100.0, -100.0]})
+pl.concat([out, new]).head(ROWS(out.height + 2)).write_parquet(args.out)
+new.write_parquet(args.work / "written.parquet")
+(args.work / "report.json").write_text(json.dumps({"weight": args.weight, "read_share_of_queries": READ,
+                                                   "written": {"decoded_queries": 2}}))
+"""
+
+
+@pytest.fixture
+def trees(tmp_path):
+    def package(root: Path, files: dict[str, str]) -> Path:
+        for name, source in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(textwrap.dedent(source))
+        return root
+
+    frozen = package(tmp_path / "frozen/src", {"casmi/__init__.py": "", "casmi/submit.py": SUBMIT})
+    test = tmp_path / "test"
+    test.mkdir()
+    pl.DataFrame({"qid": [0, 0, 0, 1, 1], "ik14": list("ABCEF"), "smiles": list("abcef"), "formula": ["X"] * 5,
+                  "score": [9.0, 8.0, 7.0, 2.0, 1.0], "other": range(5)}).write_parquet(test / "cands.parquet")
+    release = tmp_path / "release"
+    release.mkdir()
+    (release / "casmi-writer.json").write_text(json.dumps({"arguments": {"weight": 2.0, "policy": "interleave"}}))
+
+    def run(rows: str, *extra: str, read: float = 1.0) -> subprocess.CompletedProcess:
+        writer = package(tmp_path / "writer/src", {"casmi/__init__.py": "", "casmi/aligned/__init__.py": "",
+                                                   "casmi/aligned/serve.py": f"ROWS = {rows}\nREAD = {read}\n" + SERVE})
+        return subprocess.run(
+            [sys.executable, W1, "--release", release, "--source", writer, "--test", test, "--work", tmp_path / "work", *extra,
+             "--", "--out", tmp_path / "submission.csv"],
+            env={"PYTHONPATH": str(frozen)}, capture_output=True, text=True)
+
+    return tmp_path, run
+
+
+def test_the_frozen_release_answers_from_the_stages_table_and_keeps_its_own(trees):
+    root, run = trees
+    done = run("lambda n: n", "--keep", str(root / "keep"))
+    assert done.returncode == 0, done.stderr
+    # The stage reversed each query's rows and wrote a structure above query 0's and below query 1's.
+    assert pl.read_csv(root / "submission.csv").rows() == [(0, "w;c"), (1, "f;e")]
+    assert pl.read_csv(root / "keep/plain.csv").rows() == [(0, "a;b"), (1, "e;f")]
+    assert pl.read_parquet(root / "keep/ranked.parquet")["ik14"].to_list() == list("ABCEF")
+    assert pl.read_parquet(root / "keep/answers.parquet").height == 7
+    assert (root / "keep/report.json").is_file() and (root / "keep/written.parquet").is_file()
+
+
+def test_without_keep_only_the_submission_is_written(trees):
+    root, run = trees
+    assert run("lambda n: n").returncode == 0
+    assert pl.read_csv(root / "submission.csv").rows() == [(0, "w;c"), (1, "f;e")]
+    assert not (root / "keep").exists()
+
+
+def test_a_stage_without_a_table_fails_the_run(trees):
+    root, run = trees
+    done = run("lambda n: 0")
+    assert done.returncode != 0 and "no table to take answers from" in done.stderr
+    assert not (root / "submission.csv").exists()
+
+
+def test_a_failed_stage_fails_the_run(trees):
+    root, run = trees
+    done = run("lambda n: 1 / 0")
+    assert done.returncode != 0 and not (root / "submission.csv").exists()
+
+
+def test_a_stage_that_read_few_queries_fails_the_run(trees):
+    root, run = trees
+    done = run("lambda n: n", read=0.4)
+    assert done.returncode != 0 and "read only 0.40 of the queries" in done.stderr
+    assert not (root / "submission.csv").exists()
