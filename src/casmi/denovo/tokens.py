@@ -49,8 +49,13 @@ def token_element(token: str) -> str | None:
 
 
 def stereo_free(mol: Chem.Mol) -> Chem.Mol:
+    """The molecule without stereochemistry. RemoveStereochemistry keeps the directions of bonds beside a double
+    bond it cannot place (one drawn exocyclic to an aromatic ring, `C=c1s/c(=c2/...`), which then print as / and \\;
+    those are cleared too."""
     mol = Chem.Mol(mol)
     Chem.RemoveStereochemistry(mol)
+    for bond in mol.GetBonds():
+        bond.SetBondDir(Chem.BondDir.NONE)
     return mol
 
 

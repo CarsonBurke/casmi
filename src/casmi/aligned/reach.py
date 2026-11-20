@@ -1,6 +1,7 @@
 """Reach of the writer: does it write a held-out query's structure, and at what rank (invoke through mlq).
 
     python -m casmi.aligned.reach --run runs/aligned/NAME --set eval|s1 --out DIR [--formula-only] [--draws 1024]
+    python -m casmi.aligned.reach --run runs/aligned/NAME --set holdout [--holdout FILE] --out DIR   # a hold-out's read
 
 Per query, under its true formula: `draws` formula-constrained samples at temperature 1 from the query's memory (its
 first `config.spectra` spectra; with `--formula-only` the formula token alone, the control that reads what the
@@ -9,8 +10,9 @@ sampled spellings. Its rank is its place among the distinct valid structures (RD
 query's) by score; the truth's is found by metric key, computed only for structures sharing the truth's skeleton.
 Tautomers of one metric key above the truth each take a rank, so ranks are slightly pessimistic.
 
-An invocation decodes for `--minutes` and keeps its queries' records (OUT/parts); the same command resumes, and the
-last one writes the outputs.
+An invocation decodes for `--minutes` and keeps its queries' records (OUT/parts: NNN.parquet, and NNN.json, the
+checkpoint step, hold-out and draws it was read under, which every later invocation must share); the same command
+resumes, and the last one writes the outputs.
 
 Reach@k is the share of queries whose truth has rank <= k, per pool and class; a query the pack has no spectrum for
 counts as unreached in the spectral arm.
@@ -35,6 +37,7 @@ import polars as pl
 import torch
 
 from casmi import usage
+from casmi.aligned.holdout import NOVEL_Z, digest, queries
 from casmi.aligned.pack import OUT as PACK
 from casmi.aligned.pack import STRUCTURES, WriterPack
 from casmi.aligned.wdata import evidence_rows
@@ -180,7 +183,8 @@ def run(args: argparse.Namespace) -> None:
     model.load_state_dict(state["model"])
     pack = WriterPack(args.pack)
     assert pack.vocab == vocab, "the run and the pack disagree on the vocabulary"
-    q = pack.queries.filter(set=args.set)
+    # a hold-out's read: its absent structures, read from the pack's spectra of them
+    q = queries(pack, args.holdout) if args.set == "holdout" else pack.queries.filter(set=args.set)
     if args.limit:
         q = q.sample(args.limit, seed=0)
     truths = pl.read_parquet(STRUCTURES, columns=["mol_id", "smiles", "key", "formula"]).join(
@@ -197,6 +201,11 @@ def run(args: argparse.Namespace) -> None:
     parts = args.out / "parts"  # a part per invocation: the same command resumes with the queries no part holds
     parts.mkdir(exist_ok=True)
     held = sorted(parts.glob("*.parquet"))
+    # what a part was read from (each part's .json): parts of another checkpoint, hold-out or draw count never merge
+    source = {"step": state["step"], "trained_holdout": state.get("holdout"), "set": args.set, "draws": draws,
+              "formula_only": args.formula_only, "holdout_sha256": digest(args.holdout) if args.set == "holdout" else None}
+    for f in held:
+        assert json.loads(f.with_suffix(".json").read_text()) == source, f"{f}: a part read from another checkpoint or set"
     before = pl.concat([pl.read_parquet(f) for f in held]) if held else pl.DataFrame(schema={"qid": pl.Int64})
     deadline = start + 60 * args.minutes
     workers = usage.Workers()
@@ -227,6 +236,7 @@ def run(args: argparse.Namespace) -> None:
         collect(block=True)
     if records:
         new = pl.DataFrame(records, schema_overrides={"rank": pl.Int64, "qid": pl.Int64})
+        (parts / f"{len(held):03d}.json").write_text(json.dumps(source) + "\n")
         new.write_parquet(parts / f"{len(held):03d}.parquet")
         before = pl.concat([before, new], how="diagonal_relaxed") if len(before) else new
     left = int((read & ~np.isin(q["qid"].to_numpy(), before["qid"].to_numpy())).sum())
@@ -240,6 +250,8 @@ def run(args: argparse.Namespace) -> None:
     rows = rows.with_columns(pl.col("complete", "distinct_spellings", "valid_spellings", "distinct").fill_null(0))
     rows.write_parquet(args.out / "rows.parquet")
     report = {"run": str(args.run.resolve()), "step": state["step"], "set": args.set, "formula_only": args.formula_only,
+              "trained_holdout": source["trained_holdout"],  # the digest of the hold-out best.pt trained under (None: none)
+              "holdout_sha256": source["holdout_sha256"], "parts": len(held) + bool(records),
               "draws": draws, "queries": len(q), "without_spectra": int((~read).sum()),
               "cells": summarise(rows), "invocations": len(held) + bool(records), "decode_s_last": decoder.seconds,
               "precision": str(decoder.dtype).removeprefix("torch."),
@@ -258,7 +270,8 @@ def run(args: argparse.Namespace) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--run", type=Path, required=True)
-    ap.add_argument("--set", choices=("eval", "s1"), required=True)
+    ap.add_argument("--set", choices=("eval", "s1", "holdout"), required=True)
+    ap.add_argument("--holdout", type=Path, default=None, help="--set holdout: the hold-out file (default casmi.aligned.holdout.NOVEL_Z)")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--pack", type=Path, default=PACK)
     ap.add_argument("--formula-only", action="store_true")
@@ -270,6 +283,8 @@ def main() -> None:
     ap.add_argument("--limit", type=int, default=0, help="profile: this many queries, sampled")
     args = ap.parse_args()
     args.workers = min(args.workers, 8)
+    if args.set == "holdout" and args.holdout is None:
+        args.holdout = NOVEL_Z
     run(args)
 
 

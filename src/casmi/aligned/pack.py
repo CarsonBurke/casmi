@@ -46,6 +46,7 @@ index.json.
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import multiprocessing as mp
 import os
@@ -99,16 +100,26 @@ def top_peaks(mz: np.ndarray, inten: np.ndarray, off: np.ndarray, rows: np.ndarr
 def _spell(task: tuple[int, str, int]) -> tuple[int, list[np.ndarray], bool, dict]:
     """A structure's (id, SMILES, random spellings to draw) distinct spellings as token ids (BOS..EOS), those inside
     the vocabulary and MAX_LEN: the canonical one (`casmi.denovo.corpus`'s) first, then the random ones; and whether
-    the canonical one is among them."""
+    the canonical one is among them. Under `_init_spell`'s `drawing`, of the structure's `casmi.chem.canonical_drawing`,
+    or, where that drawing has no spelling in the vocabulary, the first that has of: the drawing as given (the
+    canonical one moved a charge onto an atom the vocabulary has no charged token of, e.g. [n-], [s+]), then its
+    `casmi.chem.neutral_drawings` (a charge-separated drawing, [CH-][N+], in a neutral form of the same metric key):
+    the same compound, a drawing the writer can spell."""
     from rdkit import Chem
 
+    from casmi.chem import canonical_drawing, neutral_drawings
     from casmi.denovo.tokens import random_smiles, stereo_free
 
     mol_id, smiles, draws = task
-    mol = Chem.MolFromSmiles(smiles) if smiles else None  # RDKit reads an empty SMILES as a molecule of no atoms
+    given = Chem.MolFromSmiles(smiles) if smiles else None  # RDKit reads an empty SMILES as a molecule of no atoms
+    drawings = itertools.chain([canonical_drawing(given), given], neutral_drawings(given)) if given is not None and _DRAWING else [given]
     out: dict[bytes, np.ndarray] = {}
     canonical = False
-    if mol is not None:
+    for mol in drawings:  # lazily: a later drawing is made only where every earlier one has no spelling
+        if out:
+            break
+        if mol is None:
+            continue
         rng = np.random.default_rng([mol_id, 0xA119])
         for i in range(draws + 1):
             ids = _VOCAB.encode(Chem.MolToSmiles(stereo_free(mol)) if i == 0 else random_smiles(mol, rng))
@@ -127,11 +138,14 @@ def _encode(task: tuple[int, str, int]) -> tuple[int, list[np.ndarray], bool, di
     return mol_id, [ids.astype(np.uint8)] if ok else [], ok, usage.process()
 
 
-def _init_spell(tokens: tuple[str, ...]) -> None:
-    global _VOCAB
+_DRAWING = False
+
+
+def _init_spell(tokens: tuple[str, ...], drawing: bool = False) -> None:
+    global _VOCAB, _DRAWING
     from casmi.denovo.tokens import Vocab
 
-    _VOCAB = Vocab(tokens)
+    _VOCAB, _DRAWING = Vocab(tokens), drawing
 
 
 def vocab():
@@ -495,9 +509,14 @@ class FormulaIndex:
 
 class WriterPack:
     """The store, memory-mapped: per spectrum arrays (`s_*`, `peak_off`), per peak arrays (`p_*`), per molecule
-    (`m_formula`, the spelling ranges `m_sp`, `sp_off`, `sp_tok`), the prior rows and the query table."""
+    (`m_formula`, the spelling ranges `m_sp`, `sp_off`, `sp_tok`), the prior rows and the query table.
 
-    def __init__(self, path: Path = OUT):
+    Under a `holdout` (`casmi.aligned.holdout`) the pack is the one the writer may train on: a held-out structure's
+    spectra lose `ROLE_TRAIN` and its molecule `train`, `prior_held` marks the prior rows never to draw and
+    `synth_held` those without synthesised spectra (a superset), and `queries` loses the held-out molecules' S1
+    queries (the development read, which selects `best.pt`, never reads one). Without one both are all False."""
+
+    def __init__(self, path: Path = OUT, holdout: Path | None = None):
         self.path = Path(path)
         load = lambda k: np.load(self.path / f"{k}.npy", mmap_mode="r")  # noqa: E731
         for k in ("peak_off", "p_mz", "p_w", "p_n", "p_alt", "p_err", "p_kind", "s_adduct", "s_domain", "s_charge",
@@ -510,6 +529,32 @@ class WriterPack:
         from casmi.denovo.tokens import Vocab
 
         self.vocab = Vocab(tuple(json.loads((self.path / "vocab.json").read_text())["tokens"]))
+        rows = len(self.prior_off) - 1
+        self.prior_held, self.synth_held = np.zeros(rows, bool), np.zeros(rows, bool)
+        self.holdout = None
+        if holdout is not None:
+            self._hold_out(Path(holdout))
+
+    def _hold_out(self, path: Path) -> None:
+        from casmi.aligned.holdout import Holdout
+
+        h = Holdout.read(path)
+        held = np.isin(key_ids(self.molecules["key"]), h.structures)
+        role = np.array(self.s_role)
+        role[held[np.asarray(self.s_mol)]] &= np.uint8(~ROLE_TRAIN & 0xFF)
+        self.s_role = role
+        self.molecules = self.molecules.with_columns(train=pl.col("train") & ~pl.Series(held))
+        prior_key = np.load(self.path / "prior_key.npy")  # the formula index's (`write_index`)
+        assert len(prior_key) == len(self.prior_off) - 1, "the pack's formula index is of other prior rows"
+        self.prior_held = np.isin(prior_key, h.prior)
+        self.synth_held = np.isin(prior_key, h.synth)
+        # a held-out molecule's S1 query is never a development read (which selects best.pt); the evaluation queries
+        # stay: training reads none, and their spectra counts shape the synthesised rows (`wdata.spectra_counts`)
+        queries = self.queries.height
+        self.queries = self.queries.filter((pl.col("set") != "s1") | ~pl.col("mol").is_in(np.flatnonzero(held).tolist()))
+        self.holdout = {"path": str(path), "sha256": h.digest, "molecules": int(held.sum()),
+                        "prior_rows": int(self.prior_held.sum()), "synth_rows": int(self.synth_held.sum()),
+                        "queries": queries - self.queries.height}
 
     def train_spectra(self) -> tuple[np.ndarray, np.ndarray]:
         """Training molecules that have a spelling, as (mols, CSR offsets into `spectra`), and their training

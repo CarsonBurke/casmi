@@ -194,6 +194,13 @@ def test_paired_reads_align_queries_by_id():
                         qid[perm], e180[perm])
     out = paired(a, b)
     assert all(r["mean"] == 0 for key in ("own_rr", "nll", "evidence") for r in out[key].values())
+    # an arm under a hold-out reads the other's queries less the held-out molecules': compared over those
+    keep = np.arange(10) != 3
+    held = per_query_reads(nll[keep], qid[keep], e180[keep], {"own": {k: x[keep] for k, x in ranks["own"].items()}},
+                           qid[keep], e180[keep])
+    for x, y in ((held, b), (b, held)):
+        out = paired(x, y)
+        assert out["queries"]["both"] == 9 and all(r["mean"] == 0 for key in ("own_rr", "nll") for r in out[key].values())
 
 
 def old_stream_buckets(pack, buckets, draws: int, seed: int = 0) -> np.ndarray:
