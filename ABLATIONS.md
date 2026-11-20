@@ -17523,3 +17523,71 @@ The actual 1,024 TRAIN queries had 1,024 distinct formulas and no positive ident
 ### 2026-11-20 · D25 protected editing · completed
 
 Across all 2,750 .510 lists, 394 protected second-place insertions gained .002019 native judge RR from absent targets and lost .003111 through displacement. Net −.001092 [−.003611,+.002018] missed the gate. Using archived key-compatible writer drawings for old F instead of the exact refreshed issuing drawings would change 19 of the label-blind actions. Matching the archived SID controls for literal identity but still permits runtime precision differences. The gate read uses the final refreshed pool with its 64 same-runtime controls. [Complete outcome](data/tmp/denovo_edit_net_20261120/issue.json) · [Physical sensitivity](data/tmp/toys_20261119/astra/challenge_f0_placement/policy/d25_drawings.json)
+### D26 · Shipped inverse CPU triage on the far C3 edit slate (2026-11-20)
+
+D24 contains 21 exact truth keys by 128 novel edits across the 96 far
+C3 development misses. Score those 21 bags only, with 128 edits and
+the actual .510 top-25 drawings per bag, or 3,213 query/drawing pairs.
+The remaining 75 queries have zero ranking credit at this cap.
+Use the shipped W1 inverse v3_frag checkpoint (SHA 844936b4…), its
+normal unseen acquisition conditioning, and unchanged score_joint.
+Run CPU FP32, six Torch threads, and compare joint_mean with the
+already cached accepted same-runtime D25 F0 on the identical
+drawings. Match the physical incumbent drawing hashes before joining
+F0 and treat absolute F0 differences below .006 nat as ties.
+
+Both scorers read all 21 truths. Joint puts 14 in the top 25 and five
+in the top five. F0 puts 18 in the top 25 and 10–11 in the top five,
+depending on its tie interval. These counts use the same candidate
+sets, with 96 as the development denominator. The cut depends on
+edit reach, so it measures proposal triage without a .510 issuance
+or displacement result.
+
+The first CPU attempt hit Torch's fullgraph assertion with
+TORCH_COMPILE_DISABLE. The retry reused the newly cached graph and
+fingerprint records and applied the public force_eager stance in
+the caller. It used 131.13 scoped CPU-s, about 41 s wall, 9.42 GiB
+process RSS and 8.33 GiB anonymous. Runtime was within the wall
+forecast and CPU use below the forecast. Peak memory exceeded the
+6.0 GiB RSS and 5.5 GiB anonymous estimates. The inherited
+4096-pair FP32 head gathers about .50 GiB in graph states per
+call before projections and attention, and the graph encoder
+retains its 1024 by 136 token shape. The aggregate peak does not
+separate those activations from allocator retention. No pipefast
+source changed, GPU lease was submitted, or sealed data was read.
+[Predictions](data/tmp/denovo_joint_triage_20261120/PREDICTIONS.md) ·
+[CPU score results](data/tmp/denovo_joint_triage_20261120/result.json).
+
+### D27 · Original wave-one exact reach on the 96 far C3 dev misses (2026-11-20)
+
+Replayed D14's blind same-W1-formula selection of up to four listed and
+four written .510 parents per query on the 96 D24 far C3 full-roster
+misses. The one rate-ordered wave sees at most 768 exchanges per query.
+Only the development cohort gate and the exact competition key match
+use evaluation labels. No second wave, spectral analogue parents or
+candidate scoring enter the pass.
+
+| Materialized drawing cap | Novel key cap | Mean realized keys | Exact hits / 96 |
+|---:|---:|---:|---:|
+| 24 | 16 | 14.24 | 10 |
+| 128 | 14 | 13.51 | 9 |
+| 128 | 16 | 15.40 | 10 |
+| 128 | 32 | 30.40 | 13 |
+| 128 | 64 | 59.40 | 13 |
+| 128 | 128 | 104.43 | 15 |
+
+The original D14 budget reaches 10 truths, one above the predicted
+3–9. The wider version reaches another five at 104.43 mean keys.
+D24's broader two-wave search reached 21 under the same 128-key cap.
+That comparison does not isolate the contributions of analogue parents,
+cross-formula parents and the continuation wave.
+
+The pass used 761 parents, inspected 14,742 constructions and
+shortlisted 11,137 drawings with zero fallback products.
+The registered caches left three chunks of new metric keys to
+certify. The job used 47.94 scoped CPU-s, about 38 s wall, 1.64 GiB
+main RSS and 1.36 GiB scoped anonymous. CPU use was below the
+cold-work floor forecast because the proposed drawings largely
+reused exact certificates. No sealed-panel access or GPU work.
+[Predictions](data/tmp/denovo_wave1_reach_20261120/PREDICTIONS.md) ·
+[Exact reach receipt](data/tmp/denovo_wave1_reach_20261120/result.json).

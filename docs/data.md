@@ -1275,3 +1275,28 @@ bag scores with missingness, sealed by `gather_f.json`. `issue.json`,
 `issued25.parquet`, `paired.parquet`, and `d24_f0_ranks.parquet` hold
 evaluation results and proposal diagnostics. The paired truth ledger is
 evaluator-only. D25 and Astra's placement comparison consume these files.
+
+`data/tmp/denovo_provider_inventory_20261120/PROVIDERS.md` (~11 KiB)
+is the static de novo provider inventory handed to Astra for the future
+masked ABI. It records the source and rebuild conditions for candidates,
+seeds, hints, scores and metadata. The worktree's tracked
+[provider inventory](history/denovo-provider-inventory-2026-11-20.md)
+is the source. No prospective data or model read produced this artifact.
+
+`data/tmp/denovo_joint_triage_20261120/` holds the D26 CPU triage.
+`scripts/denovo/joint_triage.py` reuses D24's exact capped edit slate
+and D25's bound F0 score view. `scores.parquet` holds 3,213
+query/drawing rows with v3_frag inverse evidence and same-drawing
+F0. `result.json` binds the inverse checkpoint and records
+coverage, top-5/top-25 and resource accounting. The files serve
+the development-only edit verifier decision.
+
+D27's `data/tmp/denovo_wave1_reach_20261120/` holds the exact
+original D14 wave-one replay on the 96 far dev misses. The
+`scripts/denovo/wave1_reach.py` builder uses the D24 cohort and
+D14 parent selection. `parents.parquet` and `queries.parquet` bind
+761 eligible exact parents and their blind bags. `seed_graphs/`
+caches missing parent cuts and graphs. `edits.parquet` records the
+ordered unique novel edits. `result.json` binds them and counts
+exact truth keys at each predeclared cutoff. D27 and the lead use
+the readout to decide whether this proposal path warrants a judge.

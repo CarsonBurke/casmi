@@ -48,6 +48,12 @@ def bind(data, n):
     if not 0 < n <= ids.height:
         raise ValueError("Invalid query count for the frozen panel")
     picked = sorted(ids["qid"], key=lambda q: sha256(f"edit-search-v1:{q}".encode()).digest())[:n]
+    return bind_queries(data, picked)
+
+
+def bind_queries(data, picked):
+    """Replay D14's blind formula, stock and parent selection on a fixed dev roster."""
+    n = len(picked)
     queries = pl.read_parquet(data / TRUTH, columns=["qid", "w1_formula", "spectra", "q_spectra"]).filter(
         pl.col("qid").is_in(picked),
     ).rename({"w1_formula": "formula"}).sort("qid")
