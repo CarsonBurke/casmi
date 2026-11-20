@@ -79,6 +79,19 @@ def test_peak_axis_rejects_duplicate_physical_scan_cells():
         b.gather(np.array([1]), candidate_cells=True)
 
 
+def test_control_ranks_average_ties_and_require_complete_scored_lists():
+    import pytest
+
+    from scripts.physics.read_control import ranks
+
+    roster = pl.DataFrame({"qid": [0, 0, 1, 1], "drawing_id": [0, 1, 0, 1],
+                           "bag_id": ["a", "a", "b", "b"], "is_true": [True, False] * 2})
+    scores = roster.select("qid", "drawing_id").head(2).with_columns(score=pl.lit(0.))
+    assert ranks(roster, scores).select("bag_id", "rr", "top1").rows() == [("a", .75, .5)]
+    with pytest.raises(ValueError, match="Partially scored"):
+        ranks(roster, scores.head(1))
+
+
 def test_native_peak_match_expands_every_registered_fragment_for_the_ion():
     h0 = 3 * N_CARRIER * N_LOSS
     peak, frag, attrs = expand_fragments(

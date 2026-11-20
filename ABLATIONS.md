@@ -15447,3 +15447,9 @@ candidate token positions on each of those stages.
 [Control bank](data/tmp/physics_20261119/control64_prefix128/bank/build.json) ·
 [Synth2 spelling support](data/tmp/physics_20261119/synth2_roster/cands/literal.json) ·
 [Paired job price](data/tmp/physics_20261119/axial_first/price/price.json).
+
+All 257 unsupported synthetic literal drawings are outside the fixed
+vocabulary and all contain stereo notation. None hit the token-length
+cap. This is a coverage restriction of the first synthetic comparison.
+The cache-only lookup took .029 CPU-s and .028 GiB anonymous peak.
+[Lexical exclusion counts](data/tmp/physics_20261119/synth2_roster/cands/unsupported_summary.json).
