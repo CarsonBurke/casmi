@@ -15257,3 +15257,132 @@ existing canonical graph store before changing the cross head. It does not price
 different cache population or explain the T4 library interval.
 
 [CPU breakdown and counts](data/tmp/pipefast_20261120/baseline/cpu/stages.jsonl)
+
+Read-only canonical coverage/byte audit prediction. Compare both existing drawn
+record encodings for the same sample's distinct raw DB SMILES, using keyed
+lookups and memory maps. Peak memory floor is the active row-group decode plus
+two matched key vectors. Predict 10–40 CPU-s, 10–55 wall-s, and 1–2.5 GiB
+anonymous peak including lookup and Numba compile. Use at most four cores,
+zero GPU, and a 95 s limit. Missing records count toward coverage. The audit
+does no RDKit featurization.
+
+The read-only audit (21993) found 501,636 canonical records for 501,645 distinct
+raw database drawings. All paired records match the legacy inverse layout byte
+for byte after hydrogen and charge clipping, preserving atom and bond order.
+The other nine exist in the legacy cache. Pool-generated drawings and resulting
+scores are outside this audit. It used 24.50 CPU-s, 64.12 wall-s and 2.43 GiB
+peak anonymous memory. Wall time exceeded the 55 s upper prediction. Mapped
+file pages also brought the cgroup lifetime peak to its 8 GiB cap.
+[Audit script and receipt](data/tmp/pipefast_20261120/audit_graphs.py) · [Counts](data/tmp/pipefast_20261120/graph-audit.json)
+
+Canonical repacking benchmark prediction. Use the legacy graph append published
+by 21984 and restrict the timed arm to drawings already in the canonical store.
+Compare every byte and offset against that append in 4,096-row chunks. The
+minimum work is reading canonical arrays and writing the legacy representation
+once in the release's order. Expect about 60–130 MB of graph bytes, depending on
+matched coverage. Predict 6–30 CPU-s, 6–70 wall-s including cold read variance,
+under 2.5 GiB anonymous peak, six workers, zero GPU and a 100 s time limit.
+The comparison does no RDKit work and writes only to experiment scratch.
+
+#### Complete 40-query local replay
+
+Job 21985 issued all 40 ordered submissions with zero fallbacks. The dedicated
+scope records 462 wall-s, 890 CPU-s and 7.2 GiB peak anonymous memory. Activity
+tracking started before scoring. An uninitialized record pointer invalidated all
+activity counters in the W1 process. The writer subprocess loaded the fixed
+collector and reported no dropped records. The GPU entries below are CUDA kernel
+duration sums. CPU and memory are scope measurements. Within the writer subprocess
+the scope also contains the waiting W1 process. Nested stage rows overlap.
+
+| Stage | Wall-s | CPU-s | Peak anon GiB | CUDA kernel-s |
+|---|---:|---:|---:|---:|
+| Initial retrieval | 2.85 | 7.42 | .85 | 0 |
+| Initial edits and merge | 30.54 | 33.93 | 1.39 | 0 |
+| First inverse, 1,856,344 pairs | 44.61 | 95.28 | 4.03 | pending |
+| Library features, 58,716 pairs | 7.37 | 9.16 | 3.41 | 0 |
+| Analog search and initial features, shared index | 21.83 | 74.60 | 4.86 | 0 |
+| First ranker | 32.65 | 33.43 | 4.15 | 0 |
+| Guided seed search | 66.34 | 272.48 | 6.23 | 0 |
+| Guided fingerprints within seed search | 44.59 | 244.81 | 6.11 | 0 |
+| Guided inverse, 111,539 pairs | 22.43 | 54.03 | 6.08 | pending |
+| Guided ranker | 43.30 | 44.50 | 4.28 | 0 |
+| Forward, at most 61,000 pair slots | 36.41 | 66.87 | 4.27 | pending |
+| Stage-2 peak readout and ranker | 1.95 | 1.85 | 3.08 | pending |
+| Writer seam, including ranking exchange | 107.68 | 134.82 | 7.16 | 10.86 |
+| Writer incumbent likelihood within seam | 43.02 | 53.65 | 4.73 | 2.97 |
+| Writer generation and its likelihood within seam | 55.88 | 72.56 | 7.16 | 7.90 |
+| Final metric-key deduplication | 3.06 | 11.64 | 3.41 | 0 |
+
+The inverse counter gives 302.27 and 18.23 TFLOP for pair-specific
+cross projections. Those projections alone take at least 1.44 and .087 s at
+209.5 dense half-precision FP32-accumulate tensor TFLOP/s. The full floor is higher
+after adding attention, fragment reductions and the towers. Copying the old
+129-token state/key layout per pair would expose about 650 GB of logical traffic
+across both passes. Peak-bandwidth time for one traversal at 1,792 GB/s is about
+.36 s. This is a traffic estimate for that layout. The fused plan need only read
+each compact graph state where consumed. [RTX 5090 architecture](https://images.nvidia.com/aem-dam/Solutions/geforce/blackwell/nvidia-rtx-blackwell-gpu-architecture.pdf)
+
+The guided fingerprint term is the first large warm CPU cost. The exact mapped
+plan replaces RDKit and the large dense seed gather with the existing isomer-store
+rows, the original mass boundaries, and top-k with the original tie breakers.
+The ranker ran effectively single-threaded under the benchmark's OMP limit, so its
+wall time prices that local configuration. Compiled boosters are a separate A/B.
+The writer spent 10.86 kernel-s and .16 summed copy-s. Its own incumbent-likelihood
+timer reports 33.56 s, including cold compilation and host work outside kernels.
+Prioritize persistent compilation and overlapping setup before changing writer
+computation. The exact T4 policy and budget stay fixed.
+
+[Stage receipt](data/tmp/pipefast_20261120/baseline/stages.jsonl) · [Issued lists](data/tmp/pipefast_20261120/baseline/submission.csv) · [Writer receipt](data/tmp/pipefast_20261120/baseline/writer/report.json)
+
+Predict 35–125 wall-s, 15–65 summed device kernel-s, 100–260 CPU-s and 3–8 GiB
+anonymous peak to repair the W1 counters. Replay the three neural stages on
+their saved keyed populations under the same versions and BF16 device selection.
+Compile cache and stage-1 molecule records are already populated. Analytic cross
+projection minimum remains 1.53 s across both inverse passes, and this replay
+loads the same forward records/slot inputs as the full job. Limit to 170 s.
+
+Graph packing finished (21999). Of 252,839 legacy misses appended in 21984,
+217,243 already have canonical records. Repacking those records in a private
+legacy cache preserved every row position, offset and byte against the old
+append. It produced 69.62 MB in 9.88 CPU-s inside the fill scope, followed by
+the comparison. The total was 4.85 wall-s, 11.06 CPU-s and 2.52 GiB peak anon.
+The older 20.28 wall-s and 95.32 CPU-s included the other 35,596 rows and a
+different cache state, so the times do not define a paired speedup. The
+component test covers signed charges, clipped hydrogens, the empty graph,
+128 atoms, existing records, drawn-cache misses and repeated SMILES.
+The two structure-store fixture suites passed (64 tests). [Pack receipt](data/tmp/pipefast_20261120/graph-pack.json) · [Replay script](data/tmp/pipefast_20261120/pack_graphs.py)
+
+The local change reads the existing canonical store and fills the existing
+legacy cache. A Kaggle release needs a staged canonical snapshot and a writable
+miss path before it can benefit. Full issued-list parity remains a separate gate.
+
+Mapped guided selection prediction. Rehydrate first-stage references from the
+40-query inverse scores and analog hits with the exact frozen ranker and CPU
+producers, then compare every selected seed column against job 21985. The
+recorded baseline stage took 66.34 wall-s, 272.48 CPU-s and 6.23 GiB anon.
+The mapped variant reads the existing packed store and performs at most
+557M word intersections, plus a lookup and literature/key tie resolution.
+Budget 12–45 wall-s, 10–60 CPU-s, and 1–4 GiB anon for selection. The preceding
+reference rehydration may add 35–85 wall-s, 50–120 CPU-s and 4–6 GiB anon.
+Cap the linked phases at 175 s, six workers and zero GPU.
+
+The corrected collector (22003) measured 13.00 kernel-s and 1.28 copy-s for
+initial inverse, .768 kernel-s and .064 copy-s for guided inverse, and .808
+kernel-s and .218 copy-s for forward. Respective phase wall times were 27.96,
+5.54 and 18.29 s on warm saved rosters. No activity records were dropped.
+The dedicated job took 58 wall-s, 144 CPU-s, and 3.6 GiB peak anonymous memory.
+The stage outputs were unequal on bitwise repeat. This qualifies device timing
+on the selected rosters and provides a repeat control for the parity gate.
+The peak readout uses CUDA and its original 0.25 s wall measurement remains. The LightGBM stage runs on CPU. [Corrected counters](data/tmp/pipefast_20261120/baseline/gpu-activity/stages.jsonl)
+
+Predictions for same-sample end-to-end parity. Keep the frozen runtime, corpus,
+neural checkpoints, rankers, writer policy, query order and both shared lookup
+adaptations. Replace only the graph fill and guided selection implementation.
+Mount the existing drawn and packed Morgan stores. Stage graph and inverse
+records are warm, so the dedicated cold-graph replay is the graph fill cost
+comparison. Expect the 3.48M-member guided stage to remove most of its 272
+baseline CPU-s. Budget 220–430 wall-s, 430–680 CPU-s, 22–45 kernel-s and 4–8
+GiB anonymous peak. The work floor is bounded packed selection plus the same
+exact neural and ranker work inventoried above. Cap the lease at 550 s.
+Gate on identical ordered issued SMILES for all 40 queries, preserving all
+reported score differences and candidate memberships.

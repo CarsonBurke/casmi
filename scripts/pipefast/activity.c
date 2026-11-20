@@ -21,7 +21,7 @@ static void CUPTIAPI complete(CUcontext context, uint32_t stream, uint8_t *buffe
                               size_t size, size_t valid) {
     (void)size;
     uint64_t values[COUNTERS] = {0};
-    CUpti_Activity *record;
+    CUpti_Activity *record = NULL;
     CUptiResult result;
     while ((result = cuptiActivityGetNextRecord(buffer, valid, &record)) == CUPTI_SUCCESS) {
         if (record->kind == CUPTI_ACTIVITY_KIND_CONCURRENT_KERNEL) {

@@ -314,8 +314,13 @@ def profile_w1(out: Path) -> None:
         profile.wrap(submit, name)
     profile.wrap(library, "_pair_sims", "library_pair_sims",
                  counts=lambda query_rows, *args: {"pairs": len(query_rows)})
-    profile.wrap(guided, "morgan_fingerprints", "guided_fingerprints",
-                 counts=lambda smiles, *args: {"structures": len(smiles)})
+    if hasattr(guided, "seed_similarities"):
+        profile.wrap(guided, "seed_similarities", "guided_similarity",
+                     counts=lambda seeds, *args: {"window_rows": len(seeds)})
+    else:
+        profile.wrap(guided, "morgan_fingerprints", "guided_fingerprints",
+                     counts=lambda smiles, *args: {"structures": len(smiles)})
+    profile.wrap(submit, "reference_smiles", capture=True)
     profile.wrap(guided, "window_seeds")
     profile.wrap(guided, "select_seeds", capture=True)
     profile.wrap(inverse, "encode_query_spectra", cuda=True)
@@ -346,6 +351,50 @@ def profile_w1(out: Path) -> None:
     release.main()
 
 
+def replay_gpu_stages(out: Path) -> None:
+    """Measure GPU activities on the unchanged candidate populations saved by W1."""
+    import torch
+
+    from casmi import cache, submit
+    from casmi.cuda_graph import use_expandable_segments
+    from casmi.forward import score as forward
+    from casmi.inverse import score as inverse
+
+    use_expandable_segments()
+    cap_cache_workers(cache)
+    stages = out / "gpu-activity"
+    stages.mkdir()
+    profile = Profile(stages)
+    profile.wrap(inverse, "score_joint", cuda=True, counts=inverse_counts)
+    profile.wrap(forward, "forward_scores", cuda=True, counts=forward_counts)
+    test = out / "tree/data/test"
+    queries = submit.read_queries(test / "queries.parquet")
+    spectra = submit.SpectrumStore(test / "spectra_store")
+    drawings = pl.read_parquet(out / "writer/ranked.parquet", columns=["qid", "ik14", "smiles", "formula"])
+    keys = ["qid", "ik14"]
+    bindings = submit.inverse_models(None)
+    device = torch.device("cuda")
+    for frozen in sorted(out.glob("score_joint-*.parquet")):
+        model, cfg = inverse.load_inverse(bindings[None], device, submit.unseen_lib_default())
+        expected = pl.read_parquet(frozen)
+        cands = expected.select(keys).join(drawings, on=keys, how="left", maintain_order="left", validate="1:1")
+        if cands["smiles"].null_count():
+            raise ValueError(f"missing frozen inverse inputs from {frozen.name}")
+        actual = inverse.score_candidates(model, cfg, cands, queries, spectra, device, workers=WORKERS)
+        emit(stages, {"stage": "inverse_replay_parity", "reference": frozen.name, "exact": actual.equals(expected)})
+        del model
+        torch.cuda.empty_cache()
+
+    expected = pl.read_parquet(out / "forward_scores-1.parquet")
+    cands = expected.select(keys).join(drawings.drop("formula"), on=keys, how="left", maintain_order="left", validate="1:1")
+    if cands["smiles"].null_count():
+        raise ValueError("missing frozen forward inputs")
+    source = out / "tree/data/models/forward.pt"
+    views = dict(queries.select("qid", "spectra").iter_rows())
+    actual = forward.forward_scores(source, cands, views, spectra, WORKERS, lib_as={}, peaks=stages / "peaks")
+    emit(stages, {"stage": "forward_replay_parity", "exact": actual.equals(expected)})
+
+
 def profile_writer(out: Path, argv: list[str]) -> None:
     from casmi.aligned import serve
 
@@ -361,7 +410,7 @@ def profile_writer(out: Path, argv: list[str]) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("prepare", "census", "inverse-cpu", "w1", "writer"))
+    parser.add_argument("mode", choices=("prepare", "census", "inverse-cpu", "w1", "replay-gpu", "writer"))
     parser.add_argument("out", type=Path)
     parser.add_argument("writer_args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -373,5 +422,7 @@ if __name__ == "__main__":
         profile_inverse_cpu(args.out.resolve())
     elif args.mode == "w1":
         profile_w1(args.out.resolve())
+    elif args.mode == "replay-gpu":
+        replay_gpu_stages(args.out.resolve())
     else:
         profile_writer(args.out.resolve(), args.writer_args)
