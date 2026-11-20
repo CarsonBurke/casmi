@@ -48,6 +48,15 @@ draft. Its corrections are folded in, and the retracted bet is listed at the end
 - **The public board** scores 133 molecules (sd ≈ .04). The top (about .54) is within one sd of .510 and says
   nothing about method. Paired differences under about .025 are not resolved. Every bet needs an offline gate.
 
+**H1 (after this doc's first version).** .510 scores .370 [.307, .432] on 154 catalogue-present CASMI 2022
+targets, against eval's .748 (macro doc §1a). Present-truth ranking transfers to a real challenge at about .5. The
+small-a branch is favoured, which:
+- raises the weight of Bet 1 (present-truth ranking) relative to Bets 2-3 (absent-truth credit);
+- discounts all their eval gains.
+
+The 2022 panel is the only independent real-challenge read we have. It should be Bet 1's pre-registered
+confirmation arm after the eval gate.
+
 ## Bet 1 (reframing: learn the ranking inside the model that transfers): discriminative c2
 
 **Mechanism.** Fine-tune the production c2 with its maximum-likelihood loss kept, plus a listwise cross-entropy
@@ -139,7 +148,7 @@ measurements today make the obvious builds weak **(today)**:
   median Morgan-2 Tanimoto .50, and only 33% have a relative at ≥ .7. Truths .510 already ranks in the top 25 sit at
   .65. This measures subset availability: a third of the missed truths have a close catalogue relative. It is
   not an upper bound on edit reach. Edits can reach truths below .7 (Astra: BOND2 query 25030 is an exact-key hit
-  whose best donor is .604). `nn_catalogue.py` also excludes only the standard InChIKey-14 equal to the metric key,
+  whose best donor is .604). Even a single graph move does not need .7: 5 of 11 verified single-move witnesses fall below it under this same fingerprint (`challenge_switch/similarity.json`; a different cohort, no rate implied). `nn_catalogue.py` also excludes only the standard InChIKey-14 equal to the metric key,
   not every tautomer alias, so the statistic is not a rigorous C3 mask (`nn_catalogue.py`).
 - **Glycoside or tailoring enumeration.** 10% of C3 misses are glycosides, and 6% have their aglycone in the
   catalogue. That is worth ≤ .002 (`glyco.py`).
