@@ -139,3 +139,10 @@ row term on donors (omni `src/casmi/omni/objective.py`). 23,919 training formula
 evaluation rows or integration was suboptimal. Before setting a direction aside, state what specifically lost
 and why (established by measurement, not asserted), what the optimal version would change, and the cheapest test
 of that. Apply this to your own runs too: a null or negative read ends with a diagnosis, not a verdict.
+
+## Correction (omni2, from archived reads): omni did not lose
+The ".292 vs fwd_readout .308" comparison used a different, stronger reference. Against its own reference (kin) on
+identical W1 same-formula rows omni-full2 is +.046 [90% CI .035, .057] (`data/e2s/omni/w1/report_omni-full2_kin.json`);
+fwd_readout's learned readout adds +.062 over fwd_ll, so omni ~= fwd_readout. On bench v3 e180 C2: omni .741,
+fwd_readout .744, stage 1 .743, c2 q .732, stage 2 .838, stage 2 + q .861; omni + 2*c2 q z-sum .817. The forward
+and inverse channels are strongly complementary; the stage 1 -> stage 2 gap is not yet explained.
