@@ -4,6 +4,26 @@ Current state of the lead role. The lead re-reads this after any context loss an
 `data/tmp/aligned_20261116/agents/lead/NOTES.md`. The design and milestones are in [one.md](one.md).
 Snapshot of the previous lead's notes: [history/lead-2026-11-12.md](history/lead-2026-11-12.md).
 
+## Restart 2026-11-20 (lead session 0849a5f4)
+
+Most agents stopped (usage limits, a reboot). The user asked for new agents with fresh context and novel
+perspectives, without losing promising planned or in-progress work. The binding bottlenecks are novel, elegant,
+optimal solutions and the time to iterate and test them.
+
+Frame: H1 (CASMI 2022, 154 present targets) gives .370 against .811 internal for the same .510 pipeline, and the
+gap is already in W1 stage 1 (.368 vs .733); c2 adds about nothing there. Present-truth ranking that transfers
+to new labs and compounds is the main lever, and internal eval cannot be trusted to measure it. Shared facts and
+rules for every new agent: [briefs/2026-11-20/common.md](briefs/2026-11-20/common.md).
+
+| Agent | Session | Provider/account | Brief | Worktree |
+|---|---|---|---|---|
+| bench: transfer-faithful dev panel and fast loop | agent f3b62d1e | codex 09f8da2b | [bench](briefs/2026-11-20/bench.md) | .worktrees/bench |
+| judge: same-formula ranker that transfers | agent 971d844a | claude opus, plan1 | [judge](briefs/2026-11-20/judge.md) | .worktrees/judge |
+| ideation: first-principles designs | agent d8c48fa4 | claude fable, claude/system | [ideation](briefs/2026-11-20/ideation.md) | root (read-only) |
+| tta: test-time adaptation of c2 | 4a9df60e (agent eca59a16) | codex 09f8da2b | data/tmp/lead_briefs_20261120/tta.md | .worktrees/tta |
+
+Open lines from before the restart are listed in [briefs/2026-11-20/open-lines.md](briefs/2026-11-20/open-lines.md).
+
 ## User directives (binding)
 - Goal: build something great with the potential for 100%, unbiased by what exists; judge parts by structural ceiling.
 - One model, smart architecture: one trunk with forward, prior and writer readouts; proceed fully and ambitiously.
