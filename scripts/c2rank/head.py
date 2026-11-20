@@ -3,6 +3,7 @@
     PYTHONPATH=src python scripts/c2rank/head.py train OUT PART # GPU (mlq): a part's arms x folds, held-out scores
     PYTHONPATH=src python scripts/c2rank/head.py read OUT       # CPU: standalone readouts, placement ledgers
     PYTHONPATH=src python scripts/c2rank/head.py export OUT DEST  # CPU: the single-scan side's arms for physics
+    PYTHONPATH=src python scripts/c2rank/head.py oof OUT       # CPU: every arm's raw out-of-fold eval scores (OUT/oof)
     PYTHONPATH=src python scripts/c2rank/head.py folds         # CPU: the folds as files (TABLE, SCAN folds.parquet)
 
 Interface for other arms: the rows are `c2tables/v1/eval/pairs.parquet` (one key-rep drawing per (qid, metric key),
@@ -610,6 +611,43 @@ def folds() -> None:
     sc.with_columns(fold_of("formula")).write_parquet(SCAN / "folds.parquet")
 
 
+def oof(out: Path, dest: Path | None = None) -> dict:
+    """Every trained arm's raw eval scores as files Astra's placement test binds to: dest/ARM.parquet ('/' as '_'; qid,
+    drawing_id, metric_key, formula, truth_formula, fold, score; higher is better; null where the pair was not scored
+    or c2 could not read it) over every row of the eval table, and dest/manifest.json. A folded arm's score for a row
+    comes from the model whose held-out fold is the row's query's fold (`fold`, TABLE/folds.parquet; W1-formula rows
+    too); an arm without eval sources (kg-) trained once on kgroups (no eval query; `folded` false). +prov arms read
+    provenance, a label-correlated input on these rows: diagnostic only (`provenance_input`)."""
+    from casmi.receipt import file_digest
+
+    dest = dest or out / "oof"
+    dest.mkdir(parents=True, exist_ok=True)
+    p = frame()
+    folds = pl.read_parquet(TABLE / "folds.parquet", columns=["qid", "fold"])
+    bound = p.select("qid").join(folds, on="qid", how="left", maintain_order="left")["fold"]
+    assert (bound == p["fold"]).all(), "train's folds and TABLE/folds.parquet disagree"
+    tok, off = np.load(TABLE / "tok.npy", mmap_mode="r"), np.load(TABLE / "tok_off.npy")
+    read_ok = np.isfinite(np.add.reduceat(np.asarray(tok, np.float64), off[:-1], axis=0)).all(1)
+    keys = p.select("qid", "drawing_id", "metric_key", "formula", "truth_formula", "fold")
+    trained = sorted(out.glob("scores.*.parquet"))
+    arms = {}
+    for f in trained:
+        for (arm,), a in pl.read_parquet(f).group_by("arm"):
+            assert arm not in arms, f"{arm} is in two score files"
+            v = np.full(len(p), np.nan)
+            v[a["pair"].to_numpy()] = a["score"].to_numpy()
+            v[~read_ok] = np.nan
+            name = arm.replace("/", "_")  # judge@1/4 -> judge@1_4.parquet
+            keys.with_columns(score=pl.Series(v).fill_nan(None)).write_parquet(dest / f"{name}.parquet")
+            arms[arm] = {"path": f"{name}.parquet", "from": f.name, "scored": int(np.isfinite(v).sum()), "folded": "eval_row" in ARMS[arm][2],
+                           "provenance_input": ARMS[arm][0]}
+    report = {"rows": len(p), "read_ok": int(read_ok.sum()), "arms": dict(sorted(arms.items())),
+              "bindings": {str(x): file_digest(x) for x in (TABLE / "pairs.parquet", TABLE / "tok.npy",
+                                                             TABLE / "folds.parquet", *trained)}}
+    (dest / "manifest.json").write_text(json.dumps(report, indent=1) + "\n")
+    return report
+
+
 def export(out: Path, dest: Path) -> None:
     """The single-scan side's scores as base arms for physics (`SCAN`): dest/NAME.parquet (row, spectrum_row, score;
     higher is better; null where unread), one per arm: c2-q (c2's summed log likelihood, frozen), c2-pmi (minus the
@@ -642,7 +680,9 @@ def export(out: Path, dest: Path) -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "export":
+    if sys.argv[1] == "oof":
+        print(json.dumps(oof(Path(sys.argv[2])), indent=1))
+    elif sys.argv[1] == "export":
         export(Path(sys.argv[2]), Path(sys.argv[3]))
     elif sys.argv[1] == "folds":
         folds()
