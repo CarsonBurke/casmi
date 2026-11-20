@@ -10,7 +10,6 @@ Outputs (under data/corpus/):
 from __future__ import annotations
 
 import argparse
-import multiprocessing as mp
 from pathlib import Path
 
 import numpy as np
@@ -22,7 +21,8 @@ from rdkit import Chem
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 from tqdm import tqdm
 
-from casmi.chem import ELEMENTS, metric_key, mol_formula_and_mass, parse_adduct, parse_formula
+from casmi.cache import CACHE, cached_values
+from casmi.chem import ELEMENTS, mol_formula_and_mass, parse_adduct, parse_formula
 from casmi.data.domains import HIGH_RES, instrument_domain
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -172,46 +172,52 @@ def spectra_table(keep: pl.DataFrame, offsets: np.ndarray, mz: np.ndarray, inten
     return spectra.append_column("mz", mz_arr).append_column("intensity", in_arr)
 
 
-def _structure_info(smiles: str):
+# Per-SMILES structure info (formula, mass, charge, heavy atoms, RDKit canonical SMILES), cross-run; versioned with
+# `_structure_info` and the elements it admits.
+INFO_CACHE = CACHE / "corpus_structure_info_v1"
+_INFO = {"formula": pl.String, "mass": pl.Float64, "charge": pl.Int64, "n_heavy": pl.Int64, "canonical": pl.String}
+
+
+def _structure_info(smiles: str) -> tuple:
+    """`_INFO` of a SMILES; all null when RDKit cannot parse it or it has an element outside `ELEMENTS`."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
-        return None
+        return (None,) * len(_INFO)
     try:
         counts = parse_formula(CalcMolFormula(mol))
     except ValueError:
-        return None
+        return (None,) * len(_INFO)
     if any(e not in ELEMENTS for e in counts):
-        return None
+        return (None,) * len(_INFO)
     formula, mass = mol_formula_and_mass(mol)
-    return (
-        metric_key(smiles),
-        formula,
-        mass,
-        Chem.GetFormalCharge(mol),
-        mol.GetNumHeavyAtoms(),
-        Chem.MolToSmiles(mol),
-    )
+    return formula, mass, Chem.GetFormalCharge(mol), mol.GetNumHeavyAtoms(), Chem.MolToSmiles(mol)
+
+
+def _structure_infos(smiles: list[str]) -> list[tuple]:
+    return [_structure_info(s) for s in smiles]
 
 
 def build_structures(smiles_by_ik: pl.DataFrame, workers: int) -> pl.DataFrame:
-    """One row per distinct training SMILES -> metric key; then one row per metric key."""
-    smiles = smiles_by_ik["normalized_smiles"].to_list()
-    with mp.Pool(workers) as pool:
-        info = list(tqdm(pool.imap(_structure_info, smiles, chunksize=256), total=len(smiles), desc="structures"))
-    rows = [(s, *i) for s, i in zip(smiles, info, strict=True) if i is not None and i[0] is not None]
-    per_smiles = pl.DataFrame(
-        rows,
-        schema=["normalized_smiles", "key", "formula", "mass", "charge", "n_heavy", "smiles"],
-        orient="row",
-    ).join(smiles_by_ik, on="normalized_smiles")
-    return per_smiles
+    """One row per distinct training SMILES -> metric key (`casmi.eval.candidates.metric_keys`) and structure info
+    (`INFO_CACHE`), both read from the cross-run caches and computed only for SMILES no run has seen."""
+    from casmi.eval.candidates import metric_keys
+
+    smiles = smiles_by_ik["normalized_smiles"].unique().to_list()
+    info = cached_values(INFO_CACHE, smiles, _structure_infos, _INFO, workers, chunk=256)
+    return (info.filter(pl.col("formula").is_not_null())
+            .join(metric_keys(smiles, workers).filter(pl.col("key").is_not_null()), on="smiles")
+            .select(pl.col("smiles").alias("normalized_smiles"), "key", "formula", "mass", "charge", "n_heavy",
+                    pl.col("canonical").alias("smiles"))
+            .join(smiles_by_ik, on="normalized_smiles"))
 
 
 def identities(per_smiles: pl.DataFrame) -> pl.DataFrame:
     """One row per metric key of `build_structures` rows (with `n`, spectra per spelling): the most frequently
-    measured spelling as its representative SMILES, its InChIKey14s (`train_ik14s`) and spectra (`n_spectra_raw`)."""
+    measured spelling as its representative SMILES, its InChIKey14s (`train_ik14s`) and spectra (`n_spectra_raw`).
+    Ties go to the smallest spelling: the order is total, so the representative (and its mass, which the spellings of
+    one key need not share) does not follow the input's row order."""
     return (
-        per_smiles.sort("n", descending=True)
+        per_smiles.sort(["n", "normalized_smiles", "inchikey14"], descending=[True, False, False])
         .group_by("key", maintain_order=True)
         .agg(
             pl.col("smiles").first(),
@@ -219,7 +225,7 @@ def identities(per_smiles: pl.DataFrame) -> pl.DataFrame:
             pl.col("mass").first(),
             pl.col("charge").first(),
             pl.col("n_heavy").first(),
-            pl.col("inchikey14").unique().alias("train_ik14s"),
+            pl.col("inchikey14").unique(maintain_order=True).alias("train_ik14s"),
             pl.col("n").sum().alias("n_spectra_raw"),
         )
     )

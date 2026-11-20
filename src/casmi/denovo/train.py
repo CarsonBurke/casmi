@@ -252,7 +252,7 @@ def binding(paths: list[Path], recipe: Recipe, config: GeneratorConfig) -> dict:
 
 
 def tensorboard_writer(run: Path, completed: int):
-    from torch.utils.tensorboard import SummaryWriter
+    from casmi.tb import SummaryWriter
 
     return SummaryWriter(run / 'tb', purge_step=completed + 1, flush_secs=30)
 

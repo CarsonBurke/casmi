@@ -17,7 +17,8 @@ import pytest
 import torch
 from torch import nn
 
-from casmi.forward.model import LOGIT_CAP, scatter_lse
+from casmi.forward.likelihood import scatter_lse
+from casmi.forward.model import LOGIT_CAP
 from casmi.kernels.pair_lse import pair_lse, pair_lse_reference
 
 

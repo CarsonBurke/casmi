@@ -45,6 +45,14 @@ The current kernel requires these manifests for both base assets and overlays.
     uv run python kaggle/build_assets.py --overlay casmi-overlay-np-prior --base data/kaggle/assets --mode np-prior
     uv run python kaggle/build_assets.py --overlay casmi-overlay-x --base data/kaggle/assets \
         --inverse runs/inverse/a/best.pt b=runs/inverse/b/best.pt --ranker data/models/ranker_x --data data/db/structures.parquet
+
+`--writer SLUG --run RUN --weight W` stages a writer release (data/kaggle/SLUG, marked by `casmi-writer.json`): the
+current source tree, RUN's best.pt and the arguments of its stage in a served ranking (`casmi.aligned.serve`: the
+weight its likelihood takes, and `--stage KEY=VALUE` for any other, e.g. `policy=written draws=256`).
+It is neither assets nor an overlay: the kernel `kaggle/writer` attaches it beside a frozen release, whose ranking
+it reorders within formula, so the frozen release's own datasets stay the bytes that were scored.
+
+    uv run python kaggle/build_assets.py --writer casmi-writer-c2 --run runs/aligned/c2 --weight 2
 """
 
 from __future__ import annotations
@@ -83,6 +91,10 @@ MODELS = {"inverse": "data/models/inverse.pt", "ranker": "data/models/ranker",
           "curated": "data/db/curated_flags.parquet", "prior_shift": "data/models/prior_shift.json"}
 RELEASE = "casmi-release.json"
 POE_MANIFEST = "poe_artifact.json"
+FROZEN_W1_UPDATES = (
+    "cache.py", "usage.py", "molgraph.py", "structure/__init__.py", "structure/graph.py",
+    "fingerprint_bits.py", "generate/guided.py",
+)
 
 
 def _identity(path: Path) -> tuple[int, ...]:
@@ -309,7 +321,7 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
                   ranker_s2: Path | None, mode: str, data: list[str], base: Path, legacy_folds: int | None = None,
                   stage2_backend: str = "lightgbm", readout: Path | None = None, envprior: Path | None = None,
                   ranker_guided: Path | None = None, guided_k: int = 20, guided_refs: int = 5,
-                  prior_shift: Path | None = None) -> None:
+                  prior_shift: Path | None = None, frozen_w1: Path | None = None) -> None:
     """Stage overlay `slug` for the staged base assets `base`."""
     if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
         raise ValueError("overlay slug must be a single dataset name other than assets")
@@ -320,8 +332,41 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
             raise ValueError(f"overlay data must be repository-relative data paths outside models and kaggle: {rel}")
     if not (base / "casmi-assets.json").is_file() or not (base / RELEASE).is_file():
         raise ValueError(f"{base} is not staged base assets")
+    if frozen_w1 is not None and (inverse is not None or mode != "ranker"):
+        raise ValueError("a frozen W1 overlay takes its models and ranker mode from the source release")
+    if frozen_w1 is not None:
+        if frozen_w1.resolve() == (ROOT / "data/kaggle" / slug).resolve():
+            raise ValueError("the performance overlay needs a separate slug from its frozen W1 source")
+        for rel in data:
+            path = Path(rel)
+            graph = (len(path.parts) >= 4 and path.parts[:2] == ("data", "cache")
+                     and path.parts[2].startswith("rdkit-") and path.parts[3].startswith("graph_drawn_"))
+            fingerprints = (path.parent == Path("data/e2s/isomers")
+                            and path.name in {"meta.json", "fp.npy", "db_to_row.npy"})
+            if not (graph or fingerprints):
+                raise ValueError(f"unrecognized frozen W1 performance asset: {rel}")
 
     def build(out: Path) -> None:
+        if frozen_w1 is not None:
+            header = json.loads((frozen_w1 / "casmi-overlay.json").read_text())
+            models = frozen_w1 / "data/models"
+            if (header.get("mode") != "ranker"
+                    or not all((models / name).is_file() for name in ("inverse.pt", "forward.pt", "readout.pt"))
+                    or not all(len(list((models / name).glob("fold*.txt"))) == 5
+                               for name in ("ranker", "ranker_g", "ranker_s2"))):
+                raise ValueError("the frozen W1 source lacks its models or five-fold rankers")
+            snapshot(frozen_w1 / "src", out / "src", exclude=("__pycache__",))
+            snapshot(frozen_w1 / "data", out / "data")
+            for name in FROZEN_W1_UPDATES:
+                rel = Path("src/casmi") / name
+                snapshot(ROOT / rel, out / rel)
+            for rel in data:
+                snapshot(ROOT / rel, out / rel)
+            header["data"] = list(dict.fromkeys([*header.get("data", []), *data]))
+            _write_json(out / "casmi-overlay.json", header)
+            _write_json(out / "dataset-metadata.json",
+                        {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
+            return
         copy_source(out)
         validation = snapshot_models(out, inverse, ranker, forward, ranker_s2, legacy_folds, stage2_backend,
                                      readout, envprior, ranker_guided, prior_shift) if inverse else {}
@@ -341,8 +386,52 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
     publish(ROOT / "data/kaggle" / slug, build)
 
 
+WRITER = ROOT / "kaggle/writer/w1.py"
+
+
+def committed_source() -> str:
+    """HEAD, where the working tree's `src` and `kaggle` are what it records."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
+
+    if dirty := git("status", "--porcelain", "--", "src", "kaggle"):
+        raise ValueError(f"a writer release is staged from committed source; uncommitted:\n{dirty}")
+    return git("rev-parse", "HEAD")
+
+
+def stage_writer(slug: str, run: Path, weight: float, top: int, stage: dict[str, str] | None = None) -> None:
+    """Stage writer release `slug`: the source tree, `run`'s best.pt as `run/best.pt`, the frozen release's entry
+    point (`kaggle/writer/w1.py`) and the header the kernel reads the stage's arguments from (`arguments`:
+    `casmi.aligned.serve`'s options by name; `stage` adds to the weight and the shortlist)."""
+    import torch
+
+    if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
+        raise ValueError("writer slug must be a single dataset name other than assets")
+    if not weight > 0 or top < 1:
+        raise ValueError("a writer release needs a positive weight and shortlist")
+    head = committed_source()
+    step = int(torch.load(run / "best.pt", map_location="cpu", weights_only=False)["step"])
+
+    def build(out: Path) -> None:
+        copy_source(out)
+        snapshot(run / "best.pt", out / "run/best.pt")
+        snapshot(WRITER, out / WRITER.name)
+        _write_json(out / "casmi-writer.json",
+                    {"run": str(run), "step": step, "checkpoint": file_digest(out / "run/best.pt"),
+                     "arguments": {"weight": weight, "top": top, **(stage or {})}, "head": head})
+        _write_json(out / "dataset-metadata.json", {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
+
+    publish(ROOT / "data/kaggle" / slug, build)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--writer", metavar="SLUG", help="stage a writer release (with --run, --weight) and nothing else")
+    ap.add_argument("--run", type=Path, help="the writer's run directory (its best.pt)")
+    ap.add_argument("--weight", type=float, help="the writer's weight beside the served ranking's own score")
+    ap.add_argument("--top", type=int, default=500, help="the served ranking's stage-2 shortlist per query")
+    ap.add_argument("--stage", nargs="*", default=[], metavar="KEY=VALUE",
+                    help="further `casmi.aligned.serve` options of a writer release (policy, draws, insert, bias)")
     ap.add_argument("--inverse", nargs="+", help="primary path and optional name=path checkpoints")
     ap.add_argument("--ranker", type=Path)
     ap.add_argument("--ranker-guided", type=Path, help="optional deployed-W1 guided Stage-1 LightGBM ensemble")
@@ -358,10 +447,18 @@ def main() -> None:
                     help="casmi.prior_shift artifact calibrated on this Stage 2's held-out scores (test-time adaptation)")
     ap.add_argument("--legacy-folds", type=int, help="explicit fold count from an unmanaged ranker's recipe; not provenance")
     ap.add_argument("--overlay", metavar="SLUG")
+    ap.add_argument("--frozen-w1", type=Path, help="source W1 overlay for a performance-only copy with the same rankers")
     ap.add_argument("--mode", default="ranker", choices=["ranker", "prior", "np-prior", "np-last"])
     ap.add_argument("--data", nargs="*", default=[])
     ap.add_argument("--base", type=Path, help="the staged base assets an overlay runs on (required with --overlay)")
     args = ap.parse_args()
+    if args.frozen_w1 is not None and (not args.overlay or args.writer):
+        ap.error("--frozen-w1 requires --overlay")
+    if args.writer:
+        if args.run is None or args.weight is None:
+            ap.error("--writer requires --run and --weight")
+        stage_writer(args.writer, args.run, args.weight, args.top, dict(x.split("=", 1) for x in args.stage))
+        return
     try:
         inverse = None if args.inverse is None else inverse_models(args.inverse)
     except ValueError as error:
@@ -385,7 +482,7 @@ def main() -> None:
             ap.error("--overlay requires --base, the staged base assets it runs on")
         stage_overlay(args.overlay, inverse, args.ranker, args.forward, args.ranker_s2, args.mode, args.data,
                       args.base, args.legacy_folds, args.stage2_backend, args.readout, args.envprior,
-                      args.ranker_guided, args.guided_k, args.guided_refs, args.prior_shift)
+                      args.ranker_guided, args.guided_k, args.guided_refs, args.prior_shift, args.frozen_w1)
         return
     if inverse is None or args.data:
         ap.error("base assets require a model pair and use DATA rather than --data")

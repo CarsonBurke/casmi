@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from functools import lru_cache
@@ -190,6 +191,66 @@ def metric_key(smiles: str) -> str | None:
     if mol is None:
         return None
     Chem.RemoveStereochemistry(mol)
+    try:
+        return Chem.MolToInchiKey(_TAUTOMER.Canonicalize(mol))[:14] or None
+    except (ValueError, RuntimeError):
+        return None
+
+
+_NORMALIZER = rdMolStandardize.Normalizer()
+_UNCHARGER = rdMolStandardize.Uncharger()
+
+
+def canonical_drawing(mol: Chem.Mol) -> Chem.Mol:
+    """One drawing for every source's structure: RDKit's normalisations (charge-separated groups such as
+    [S+][O-] as S=O, ...) then the metric key's canonical tautomer ([nH] position, amide over iminol, pyridone over
+    hydroxypyridine). Libraries and databases draw one compound differently (5% of training molecules the isomer
+    store holds); a comparison of structures from two sources spells both through this. The molecule as given where
+    either step fails."""
+    try:
+        return _TAUTOMER.Canonicalize(_NORMALIZER.normalize(mol))
+    except (ValueError, RuntimeError):
+        return mol
+
+
+def neutral_drawings(mol: Chem.Mol) -> Iterator[Chem.Mol]:
+    """Other drawings of a charged `mol` of its metric key, fewest charged atoms first, one at a time: RDKit's
+    uncharger (a protonation-state change it makes, a zwitterion's [NH+] and [O-] as the neutral amine and acid, is
+    kept only if the key holds) and its resonance forms (the charges elsewhere, or none). A charge-separated
+    drawing (an ylide [CH-][N+], [nH+] beside a carboxylate) is one compound drawn so; a vocabulary without those
+    charged atoms can spell another form of it. Nothing for an uncharged `mol` or where every form changes the key."""
+    def charged(m: Chem.Mol) -> int:
+        return sum(a.GetFormalCharge() != 0 for a in m.GetAtoms())
+
+    key, start = metric_key(Chem.MolToSmiles(mol)), charged(mol)
+    if key is None or start == 0:
+        return
+    seen = {Chem.MolToSmiles(mol)}  # the drawing given is not another one
+    forms = [_UNCHARGER.uncharge(mol)]
+    for r in Chem.ResonanceMolSupplier(mol, Chem.ALLOW_CHARGE_SEPARATION):
+        if r is not None:
+            forms.append(Chem.Mol(r))
+    for m in sorted(forms, key=charged):
+        try:
+            Chem.SanitizeMol(m)
+        except (ValueError, RuntimeError):
+            continue
+        smiles = Chem.MolToSmiles(m)
+        if charged(m) <= start and smiles not in seen and metric_key(smiles) == key:
+            seen.add(smiles)
+            yield m
+
+
+def scorer_key(smiles: str) -> str | None:
+    """The key the competition's scorer gives a submitted SMILES (docs/history/casmi-mean-reciprocal-rank.ipynb,
+    `canonicalize_smiles_to_ik14`): InChIKey14 of the tautomer-canonical structure as drawn, stereo kept.
+
+    It differs from `metric_key` where a drawn stereocentre steers the tautomer canonicalization (139 of 189,612
+    drawings of W1's visible-test shortlist). Whatever must agree with the served file's own deduplication (the
+    frozen W1 `top_answers` uses this key) uses this one."""
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        return None
     try:
         return Chem.MolToInchiKey(_TAUTOMER.Canonicalize(mol))[:14] or None
     except (ValueError, RuntimeError):

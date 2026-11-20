@@ -217,7 +217,8 @@ def _index(path: Path) -> tuple[FlashEntropySearchCore, np.ndarray]:
 
 
 def _search_chunk(path: Path, precursors: list[float], peaks: list[np.ndarray], exclude_mols: list[np.ndarray],
-                  exclude_rows: list[np.ndarray], k_spectra: int, k: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+                  exclude_rows: list[np.ndarray], k_spectra: int, k: int,
+                  exclude_pos: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Per query spectrum, the top-k structures (mol_id, best hybrid similarity, that spectrum's place in the
     index; -1 / 0 / -1 padded) among its `k_spectra` most similar library spectra, skipping structures
     `exclude_mols[i]` and zero similarity. Library spectra `exclude_rows[i]` (store rows) are never among
@@ -232,6 +233,8 @@ def _search_chunk(path: Path, precursors: list[float], peaks: list[np.ndarray], 
             continue
         sim = core.search_hybrid(precursor_mz=p, peaks=pk, ms2_tolerance_in_da=TOL_DA)
         top = np.flatnonzero(sim > 0)  # nearly all library spectra share nothing with the query
+        if exclude_pos is not None and len(exclude_pos):
+            top = top[~np.isin(top, exclude_pos)]
         if len(exclude_rows[i]):
             top = top[~np.isin(rows[top], exclude_rows[i])]
         if len(top) > k_spectra:  # keep everything tied with the k-th so the cut below is deterministic
@@ -247,14 +250,17 @@ def _search_chunk(path: Path, precursors: list[float], peaks: list[np.ndarray], 
 
 
 def search_analogs(queries: pl.DataFrame, qstore: SpectrumStore, index: AnalogIndex, workers: int = 16,
-                   k_spectra: int = K_SPECTRA, k_analogs: int = K_ANALOGS, rows: bool = False) -> pl.DataFrame:
+                   k_spectra: int = K_SPECTRA, k_analogs: int = K_ANALOGS, rows: bool = False, *,
+                   query_rows: bool = False, exclude_index_rows: np.ndarray | None = None) -> pl.DataFrame:
     """(qid, mol_id, sim): per query, the `k_analogs` library structures whose best spectrum (over the
     query's spectra and the structure's library spectra) is most similar. With `rows`, also `lib_row`:
-    that spectrum, as a row of the indexed store (for per-peak evidence, `casmi.peaks.analog_evidence`).
+    that spectrum, as a row of the indexed store. With `query_rows`, also `query_row`, the acquisition
+    that produced the hit, with ties broken by ascending library then query row.
 
     `queries` has qid, spectra (indices into `qstore`) and optionally what that query never sees (the eval's
     leave-one-out): `exclude_mol`, its own withheld structure, or lists of structures `exclude_mols` and of
     library spectra (rows of the indexed store) `exclude_spectra` (`casmi.exclusions`).
+    `exclude_index_rows` withholds library-store rows globally before the spectrum cutoff.
     """
     index.validate()
     index = index.path
@@ -269,7 +275,8 @@ def search_analogs(queries: pl.DataFrame, qstore: SpectrumStore, index: AnalogIn
     qs = (queries.select("qid", "spectra", "exclude_mols", "exclude_spectra").explode("spectra", empty_as_null=False)
           .drop_nulls("spectra").rename({"spectra": "qidx"})
           .join(qstore.meta.with_row_index("qidx").select("qidx", "mode"), on="qidx"))
-    hits = [pl.DataFrame(schema={"qid": queries.schema["qid"], "mol_id": pl.Int64, "sim": pl.Float32, "lib_row": pl.Int64})]
+    hits = [pl.DataFrame(schema={"qid": queries.schema["qid"], "mol_id": pl.Int64, "sim": pl.Float32, "lib_row": pl.Int64,
+                                "query_row": pl.Int64})]
     with _pool(workers) as ex:
         for m in MODES:
             sub = qs.filter(pl.col("mode") == m)
@@ -281,19 +288,26 @@ def search_analogs(queries: pl.DataFrame, qstore: SpectrumStore, index: AnalogIn
             prec = qstore.precursor_mz[qidx].astype(float).tolist()
             peaks = [_clean(*qstore.peaks(int(i)), p) for i, p in zip(qidx, prec, strict=True)]
             chunks = [slice(a, a + 32) for a in range(0, len(qidx), 32)]
+            index_rows = np.load(index / m / "rows.npy", mmap_mode="r")
+            excluded_pos = (np.flatnonzero(np.isin(index_rows, exclude_index_rows))
+                            if exclude_index_rows is not None else None)
             results = ex.map(_search_chunk, [index / m] * len(chunks), [prec[c] for c in chunks], [peaks[c] for c in chunks],
                              [excluded_mols[c] for c in chunks], [excluded_rows[c] for c in chunks], [k_spectra] * len(chunks),
-                             [k_analogs] * len(chunks))
+                             [k_analogs] * len(chunks), [excluded_pos] * len(chunks))
             mol, sim, pos = (np.concatenate(x) for x in zip(*results, strict=True))
-            lib_row = np.load(index / m / "rows.npy")[pos.ravel()]  # padding (-1) reads any row; dropped below
+            lib_row = index_rows[pos.ravel()]  # padding (-1) reads any row; dropped below
             hits.append(pl.DataFrame({"qid": np.repeat(sub["qid"].to_numpy(), mol.shape[1]), "mol_id": mol.ravel(),
-                                      "sim": sim.ravel(), "lib_row": lib_row.astype(np.int64)}).cast({"qid": queries.schema["qid"]}))
+                                      "sim": sim.ravel(), "lib_row": lib_row.astype(np.int64),
+                                      "query_row": np.repeat(qidx.astype(np.int64), mol.shape[1])}
+                                     ).cast({"qid": queries.schema["qid"]}))
     hits = pl.concat(hits).filter(pl.col("mol_id") >= 0)
     best = (hits.group_by("qid", "mol_id")
-            .agg(pl.col("lib_row").sort_by(["sim", "lib_row"], descending=[True, False]).first(), pl.col("sim").max())
+            .agg(pl.struct("lib_row", "query_row").sort_by(["sim", "lib_row", "query_row"],
+                                                         descending=[True, False, False]).first().alias("match"),
+                 pl.col("sim").max()).unnest("match")
             .sort(["qid", "sim", "mol_id"], descending=[False, True, False])
             .group_by("qid", maintain_order=True).head(k_analogs))
-    return best.select("qid", "mol_id", "sim", *(["lib_row"] if rows else []))
+    return best.select("qid", "mol_id", "sim", *(["lib_row"] if rows else []), *(["query_row"] if query_rows else []))
 
 
 def _feature_chunk(qid: np.ndarray, fps: FingerprintCache, fp_rows: np.ndarray, a_qid: np.ndarray, a_fp: np.ndarray,

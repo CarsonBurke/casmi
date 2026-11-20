@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 
@@ -27,11 +28,15 @@ from casmi.e2s.kgroups import (
     Candidates,
     Reach,
     chunk_formulas,
+    draw_truths,
     drop_ambiguous,
     generated_truth_share,
+    list_tiers,
     member,
     select,
+    tier_streams,
 )
+from casmi.e2s.ksel import SelConfig, draw_held
 from casmi.generate.products import digests, product_graph, seed_of, skeleton_digest
 from casmi.generate.reach import ROW_SCHEMA, ROWS, SEED_SCHEMA, VERSION, seed_graphs
 from casmi.structure.certify import certificates
@@ -53,6 +58,19 @@ def test_records_extend_the_shared_cache(tmp_path, monkeypatch):
     assert len(cache) == 3 and all(n[i] == len(s) for s, i in got.iter_rows())  # the misses were appended to it
     assert dict(got.iter_rows())["CCO"] == cco  # a cached row keeps its row
     assert not list(tmp_path.glob("**/molstore"))  # no private store
+
+
+def test_committed_before_is_the_first_row_written_after(tmp_path):
+    """A store packed at time t can hold only the rows whose index parts were written by then."""
+    cache = CSRCache(tmp_path / "mols", _length_chunk, {None: {"n": (np.int64, ())}})
+    cache.rows(pl.Series(["C", "CC"]), workers=1)
+    cache.rows(pl.Series(["CCC"]), workers=1)
+    first, second = sorted((cache.root / "index").glob("*.parquet"))
+    os.utime(first, (100.0, 100.0))
+    os.utime(second, (200.0, 200.0))
+    assert kgroups.committed_before(cache, 150.0) == int(second.stem) == 2
+    assert kgroups.committed_before(cache, 50.0) == 0
+    assert kgroups.committed_before(cache, 250.0) == len(cache) == 3
 
 
 def test_member_is_isin_on_sorted_keys():
@@ -185,6 +203,65 @@ def test_generated_truth_share_is_c3_at_the_made_rate():
     assert generated_truth_share(owners) == pytest.approx(c3 / (c3 + CLASS_MIX["C1"] + CLASS_MIX["C2"]))
 
 
+def test_list_tiers_keep_the_first_draw_and_the_builds_stream():
+    eligible = np.sort(np.random.default_rng(7).choice(10_000, 3_000, replace=False))
+    # The draw a one-tier build makes (the build before `all_eligible`), and the stream it leaves.
+    ref = np.random.default_rng(0)
+    ref.random(5)  # the draws before it (formula chunks)
+    one = np.sort(ref.choice(eligible, 1_000, replace=False))
+    for every in (False, True):
+        rng = np.random.default_rng(0)
+        rng.random(5)
+        tiers = list_tiers(eligible, 1_000, every, rng)
+        np.testing.assert_array_equal(tiers[0], one)
+        assert rng.bit_generator.state == ref.bit_generator.state  # what follows on the build's stream is unmoved
+        if every:
+            rest = tiers[1]
+            assert len(tiers) == 2 and np.all(np.diff(rest) > 0) and not np.isin(rest, one).any()
+            np.testing.assert_array_equal(np.sort(np.r_[one, rest]), eligible)
+        else:
+            assert len(tiers) == 1
+    # A cap above the eligible count lists them all in the first tier and leaves the rest empty.
+    tiers = list_tiers(eligible, 50_000, True, np.random.default_rng(0))
+    np.testing.assert_array_equal(tiers[0], eligible)
+    assert len(tiers[1]) == 0
+
+
+def test_held_groups_are_listed_alike_with_every_group_listed():
+    """S2 (ksel's `draw_held` over a one-tier build's list groups) is drawn from the first tier, which listing every
+    eligible group leaves as it was: every held group is listed, and from the same draw."""
+    eligible = np.sort(np.random.default_rng(3).choice(80_000, 34_480, replace=False))
+    old = list_tiers(eligible, 20_000, False, np.random.default_rng(0))
+    new = list_tiers(eligible, 20_000, True, np.random.default_rng(0))
+    held = draw_held(np.random.default_rng(SelConfig().seed), old[0], SelConfig().heldout)
+    np.testing.assert_array_equal(new[0], old[0])
+    np.testing.assert_array_equal(held, draw_held(np.random.default_rng(SelConfig().seed), new[0], SelConfig().heldout))
+    assert np.isin(held, new[0]).all() and not np.isin(held, new[1]).any()
+
+
+def test_draw_truths_first_tier_is_a_one_tier_builds():
+    n, target = 5_000, 0.3
+    gen = np.random.default_rng(11)
+    tier = np.where(gen.random(n) < 0.6, 0, np.where(gen.random(n) < 0.7, 1, -1))
+    reachable = (tier >= 0) & (gen.random(n) < 0.5)
+    # The one-tier build: one probability over its list members, one uniform per member from the build's stream.
+    ref = np.random.default_rng(0)
+    p0 = min(1.0, target * int((tier == 0).sum()) / int((reachable & (tier == 0)).sum()))
+    one = reachable & (tier == 0) & (ref.random(n) < p0)
+    drawn, p = draw_truths(reachable, np.where(tier == 0, 0, -1), tier_streams(np.random.default_rng(0), 0, 1), target)
+    np.testing.assert_array_equal(drawn, one)
+    assert p == [p0]
+    rngs = tier_streams(np.random.default_rng(0), 0, 2)
+    drawn, p = draw_truths(reachable, tier, rngs, target)
+    np.testing.assert_array_equal(drawn[tier == 0], one[tier == 0])  # tier 1 moves none of tier 0's draws
+    assert p[0] == p0 and not drawn[tier < 0].any() and not drawn[~reachable].any()
+    for t in (0, 1):  # each tier at the target share of drawn truths among its list truths
+        assert drawn[tier == t].mean() == pytest.approx(target, abs=0.03)
+    # Tier 1's stream is its own: the same with any state of the build's stream.
+    a, b = tier_streams(np.random.default_rng(0), 0, 2)[1], tier_streams(np.random.default_rng(99), 0, 2)[1]
+    assert a.bit_generator.state == b.bit_generator.state
+
+
 SEED = "CCOc1ccc(N)cc1"
 
 
@@ -224,6 +301,9 @@ def test_reach_refuses_another_version(reach_dir):
     (reach_dir / "manifest.json").write_text(json.dumps({"inputs": {"version": VERSION - 1, "parameters": {"rows": ROWS}}}))
     with pytest.raises(ValueError, match="version"):
         Reach(reach_dir, np.array([5]))
+    assert Reach(reach_dir, np.array([5]), version=VERSION - 1).mols.tolist() == [5]  # pinned to the tables' making
+    with pytest.raises(ValueError, match="version"):
+        Reach(reach_dir, np.array([5]), version=VERSION + 1)
 
 
 def test_drawings_are_reachs_products(tmp_path):

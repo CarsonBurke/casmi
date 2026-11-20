@@ -68,6 +68,18 @@ def test_search_names_each_analogs_best_spectrum(store):
     assert analogs.drop("lib_row").equals(search_analogs(queries, s, index, workers=2))
 
 
+
+def test_search_returns_winning_query_view_and_masks_global_rows_before_cutoff(store):
+    s, index = store
+    queries = pl.DataFrame({"qid": [0], "spectra": [[4, 0]]})
+    hits = search_analogs(queries, s, index, workers=2, rows=True, query_rows=True)
+    hit = hits.filter(pl.col("mol_id") == 0).row(0, named=True)
+    assert (hit["lib_row"], hit["query_row"]) == (0, 0)
+    masked = search_analogs(queries, s, index, workers=2, k_spectra=1, rows=True, query_rows=True,
+                            exclude_index_rows=np.array([0]))
+    assert masked["lib_row"].to_list() == [2]
+
+
 def test_features_reward_candidates_like_the_analogs():
     analogs = pl.DataFrame({"qid": [0, 0, 1], "mol_id": [0, 1, 1], "sim": [0.9, 0.2, 0.7]})
     mols = pl.DataFrame({"mol_id": list(SMILES), "smiles": list(SMILES.values())})

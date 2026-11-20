@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from casmi.kernels.gather import gather, segment_sum
+from casmi.kernels.gather import gather, injective_gather, segment_sum
 
 
 def _case(device, dtype, m=5000, rows=300, f=200, seed=0):
@@ -98,3 +98,47 @@ def test_segment_sum_skips_out_of_range_and_handles_k_and_one_huge_row():
     n = torch.bincount(flat[keep], minlength=rows).double()[:, None]
     assert ((out - ref).abs() <= 2 * n * 2.0**-24 * grad.abs().max() + ref.abs() * 2.0**-24).all()
     assert torch.equal(segment_sum(grad.cuda(), idx.cuda(), rows), segment_sum(grad.cuda(), idx.cuda(), rows))
+
+
+def _partial_bijection(n: int, rows: int, kept: int, seed: int):
+    """A one-to-one map from `kept` of n entries onto `kept` of `rows` sources, with its inverse. Dropped entries
+    point at source 0 (the dummy the model's masks use), and unread sources point at entry 0."""
+    g = torch.Generator().manual_seed(seed)
+    out_at = torch.randperm(n, generator=g)[:kept]
+    src = torch.randperm(rows, generator=g)[:kept]
+    idx, keep = torch.zeros(n, dtype=torch.long), torch.zeros(n, dtype=torch.bool)
+    inv, inv_keep = torch.zeros(rows, dtype=torch.long), torch.zeros(rows, dtype=torch.bool)
+    idx[out_at], keep[out_at], inv[src], inv_keep[src] = src, True, out_at, True
+    return idx, inv, keep, inv_keep
+
+
+@pytest.mark.parametrize("kept", [0, 7, 23])
+def test_injective_gather_values_and_gradients_match_indexing(kept):
+    """Kept entries are x[idx], dropped ones exactly zero. The gradient, a gather by the inverse, equals autograd's
+    scatter of the masked plain gather (index_put), every unread source and the dummy source 0 included."""
+    idx, inv, keep, inv_keep = _partial_bijection(30, 23, kept, seed=kept)
+    x = torch.randn(23, 5, dtype=torch.float64, requires_grad=True)
+    ref = torch.randn(23, 5, dtype=torch.float64, requires_grad=True)
+    with torch.no_grad():
+        ref.copy_(x)
+    y = injective_gather(x, idx, inv, keep, inv_keep)
+    want = torch.where(keep[:, None], ref[idx], 0.0)
+    assert torch.equal(y, want) and torch.equal(y[~keep], torch.zeros_like(y[~keep]))
+    g = torch.randn_like(y)
+    y.backward(g)
+    want.backward(g)
+    assert torch.equal(x.grad, ref.grad)
+
+
+def test_injective_gather_gradcheck_float64_with_masks_and_dim():
+    """gradcheck and gradgradcheck (the backward is itself an injective gather), on dim 0 with both masks and on the
+    last dim by an involution (rotate's swap: inv None)."""
+    idx, inv, keep, inv_keep = _partial_bijection(9, 7, 5, seed=3)
+    x = torch.randn(7, 3, dtype=torch.float64, requires_grad=True)
+    f = lambda t: injective_gather(t, idx, inv, keep, inv_keep)  # noqa: E731
+    assert torch.autograd.gradcheck(f, (x,)) and torch.autograd.gradgradcheck(f, (x,))
+    swap = torch.tensor([2, 3, 0, 1, 4, 5])  # pairs (0, 2) and (1, 3) swapped, 4 and 5 fixed
+    z = torch.randn(2, 3, 6, dtype=torch.float64, requires_grad=True)
+    h = lambda t: injective_gather(t, swap, None, dim=-1)  # noqa: E731
+    assert torch.equal(h(z), z[..., swap])
+    assert torch.autograd.gradcheck(h, (z,)) and torch.autograd.gradgradcheck(h, (z,))

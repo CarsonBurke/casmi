@@ -20,22 +20,27 @@ truth is known (`c3_seed_exclusions`), as the NP-seeded generator does.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import time
 from pathlib import Path
 
 import duckdb
 import numpy as np
 import polars as pl
+from numba import njit
 
 from casmi.cache import cached_values
-from casmi.chem import morgan_fingerprints, tanimoto
+from casmi.chem import MORGAN_BITS, MORGAN_RADIUS, morgan_cache, pack_morgan
 from casmi.eval.candidates import BUCKET, window_buckets
+from casmi.fingerprint_bits import _bits, _popcount
 from casmi.generate import pipeline
 from casmi.generate.edits import EDITS
 from casmi.generate.pipeline import _identities, _products, c3_seed_exclusions
 from casmi.queries import read_queries
 
 ROOT = Path(__file__).resolve().parents[3]
+ISOMERS = ROOT / "data/e2s/isomers"
 SPARE = 4
 # The edits whose seeds regenerate missed C3 truths (`c3_reach`: attach methyl, hydroxyl and methoxy, the
 # redox pairs and the moves cover all but a handful). Detach is left out: its seed would be the truth with a
@@ -55,21 +60,96 @@ def reference_smiles(pool: pl.LazyFrame, ranked: pl.LazyFrame, refs: int, score:
     return smiles.collect().select("qid", "smiles").sort("qid")
 
 
-def window_seeds(windows: pl.DataFrame, threads: int) -> pl.DataFrame:
+def window_seeds(windows: pl.DataFrame, threads: int, *, indexed: bool = False) -> pl.DataFrame:
     """(qid, edit, seed_ik14, seed_smiles, seed_literature) of every database structure in each window
     (qid, edit, lo, hi)."""
     con = duckdb.connect()
     con.execute(f"SET threads={threads}")
     con.register("w", window_buckets(windows).to_arrow())
+    row = ", first(d.file_row_number) AS db_row" if indexed else ""
+    option = ", file_row_number=true" if indexed else ""
     return con.execute(f"""
         SELECT w.qid, w.edit, d.ik14 AS seed_ik14, first(d.smiles) AS seed_smiles,
-               max(coalesce(d.pc_literature, 0)) AS seed_literature
-        FROM read_parquet('{pipeline.DB}') d JOIN w ON CAST(floor(d.mono * {BUCKET}) AS BIGINT) = w.bucket
+               max(coalesce(d.pc_literature, 0)) AS seed_literature {row}
+        FROM read_parquet('{pipeline.DB}'{option}) d JOIN w ON CAST(floor(d.mono * {BUCKET}) AS BIGINT) = w.bucket
         WHERE d.mono BETWEEN w.lo AND w.hi GROUP BY w.qid, w.edit, d.ik14""").pl()
 
 
+def catalogue_fingerprints(path: Path) -> tuple[np.ndarray, np.ndarray] | None:
+    """Open the packed Morgan fingerprints and their physical database row map."""
+    header = path / "meta.json"
+    if not header.is_file():
+        return None
+    meta = json.loads(header.read_text())
+    if meta.get("fingerprint") != f"morgan{MORGAN_RADIUS}-{MORGAN_BITS} bits":
+        raise ValueError(f"incompatible fingerprint definition at {path}")
+    source = meta["database"]
+    with pipeline.DB.open("rb") as db:
+        if hashlib.file_digest(db, "sha256").hexdigest() != source["sha256"]:
+            return None
+    fp = np.asarray(np.load(path / "fp.npy", mmap_mode="r"))
+    rows = np.asarray(np.load(path / "db_to_row.npy", mmap_mode="r"))
+    if fp.shape != (meta["rows"], MORGAN_BITS // 64) or fp.dtype != np.uint64:
+        raise ValueError(f"invalid packed fingerprints at {path}")
+    if rows.shape != (source["rows"],) or rows.dtype != np.int32:
+        raise ValueError(f"invalid database row map at {path}")
+    return fp, rows
+
+
+def seed_similarities(seeds: pl.DataFrame, refs: pl.DataFrame, catalogue, workers: int) -> np.ndarray:
+    """Read DB fingerprints by physical row, resolving only the uncovered drawings through the Morgan cache."""
+    sim = np.zeros(seeds.height, np.float32)
+    if seeds.is_empty() or refs.is_empty():
+        return sim
+    s_q, r_q = seeds["qid"].to_numpy(), refs["qid"].to_numpy()
+    if catalogue is None:
+        fp = np.empty((0, MORGAN_BITS // 64), np.uint64)
+        rows = np.full(seeds.height, -1, np.int64)
+    else:
+        fp, row_map = catalogue
+        rows = row_map[seeds["db_row"].to_numpy()]
+        if rows.min(initial=-1) < -1 or rows.max(initial=-1) >= len(fp):
+            raise ValueError("guided database rows map outside the packed fingerprint store")
+    missing = (rows < 0) & np.isin(s_q, r_q)
+    requested = pl.concat([seeds["seed_smiles"].filter(missing).rename("smiles"), refs["smiles"]]).unique()
+    cache = morgan_cache()
+    fallback = np.empty((len(requested), MORGAN_BITS // 64), np.uint64)
+    if len(requested):
+        morgan_rows = cache.rows(requested, workers=workers)
+        idx, _, off = cache.arrays()
+        for start in range(0, len(requested), 8192):
+            stop = min(start + 8192, len(requested))
+            fallback[start:stop] = pack_morgan(idx, off, morgan_rows[start:stop])
+    at = {s: i for i, s in enumerate(requested)}
+    rows[missing] = [-at[s] - 1 for s in seeds["seed_smiles"].filter(missing)]
+    anchors = fallback[[at[s] for s in refs["smiles"]]]
+    for q in np.unique(r_q):
+        lo, hi = np.searchsorted(s_q, q, "left"), np.searchsorted(s_q, q, "right")
+        if lo < hi:
+            _nearest_reference(fp, fallback, rows[lo:hi], anchors[r_q == q], sim[lo:hi])
+    return sim
+
+
+@njit(cache=True)
+def _nearest_reference(fp, fallback, rows, refs, out):
+    counts = np.array([_bits(ref) for ref in refs])
+    for i, row in enumerate(rows):
+        table, index = (fp, row) if row >= 0 else (fallback, -row - 1)
+        seed = table[index]
+        count = _bits(seed)
+        best = 0.0
+        for n, ref in enumerate(refs):
+            shared = np.uint64(0)
+            for w in range(len(seed)):
+                shared += _popcount(seed[w] & ref[w])
+            union = count + counts[n] - shared
+            if union:
+                best = max(best, shared / union)
+        out[i] = best
+
+
 def select_seeds(masses: pl.DataFrame, refs: pl.DataFrame, k: int, ppm: float, workers: int,
-                 chunk_queries: int = 64) -> pl.DataFrame:
+                 chunk_queries: int = 64, *, isomers: Path | None = None) -> pl.DataFrame:
     """Per (query, guided edit), the `k` structures of the edit's mass window most similar (Morgan
     Tanimoto, max over the references) to the query's references; with that similarity (`seed_sim`).
     `masses` is (qid, query_mass), `refs` (qid, smiles)."""
@@ -80,25 +160,17 @@ def select_seeds(masses: pl.DataFrame, refs: pl.DataFrame, k: int, ppm: float, w
     edits = edits.join(deltas, on="delta")
     windows = masses.join(deltas, how="cross").with_columns(target=pl.col("query_mass") - pl.col("delta")).select(
         "qid", pl.col("window").alias("edit"), lo=pl.col("target") * (1 - ppm * 1e-6), hi=pl.col("target") * (1 + ppm * 1e-6))
-    # Chunks of queries close in mass share window structures, each fingerprinted once per chunk (most of the cost).
+    catalogue = catalogue_fingerprints(ISOMERS if isomers is None else isomers)
+    # Chunks of queries close in mass share window structures.
     qids = masses.sort("query_mass", "qid")["qid"].unique(maintain_order=True).to_numpy()
     out, t0 = [], time.perf_counter()
     for c in range(0, len(qids), chunk_queries):
         part = qids[c : c + chunk_queries]
-        seeds = window_seeds(windows.filter(pl.col("qid").is_in(part)), workers).sort("qid", "edit")
+        seeds = window_seeds(windows.filter(pl.col("qid").is_in(part)), workers, indexed=catalogue is not None).sort("qid", "edit")
         r = refs.filter(pl.col("qid").is_in(part))
-        smiles = pl.concat([seeds["seed_smiles"], r["smiles"]]).unique()
-        fp = morgan_fingerprints(smiles.to_list(), workers)
-        at = dict(zip(smiles.to_list(), range(len(smiles)), strict=True))
-        s_fp = fp[[at[s] for s in seeds["seed_smiles"].to_list()]]
-        r_fp = fp[[at[s] for s in r["smiles"].to_list()]]
-        sim = np.zeros(seeds.height, np.float32)
-        s_q, r_q = seeds["qid"].to_numpy(), r["qid"].to_numpy()
-        for q in part:
-            lo, hi = np.searchsorted(s_q, q, "left"), np.searchsorted(s_q, q, "right")
-            ref = np.flatnonzero(r_q == q)
-            if lo < hi and len(ref):
-                sim[lo:hi] = tanimoto(s_fp[lo:hi], r_fp[ref]).max(1)
+        sim = seed_similarities(seeds, r, catalogue, workers)
+        if catalogue is not None:
+            seeds = seeds.drop("db_row")
         top = (seeds.with_columns(seed_sim=pl.Series(sim))
                .sort(["seed_sim", "seed_literature", "seed_ik14"], descending=[True, True, False])
                .group_by("qid", "edit", maintain_order=True).head(k)

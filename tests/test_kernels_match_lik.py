@@ -13,9 +13,18 @@ import triton as tr
 import triton.language as tl
 from torch.library import triton_op, wrap_triton
 
-from casmi.e2s.gpumatch import item_table, match
+from casmi.e2s.gpumatch import (
+    COL_ALL,
+    COL_CARRIER,
+    COL_EITHER,
+    COL_PLAIN,
+    COL_PROTON,
+    columns,
+    item_table,
+    match,
+)
 from casmi.forward.data import ITEMS
-from casmi.forward.model import mixture_likelihood
+from casmi.forward.likelihood import mixture_likelihood
 from casmi.kernels.match_lik import (
     N_ITEMS,
     TOL_ABS,
@@ -136,6 +145,135 @@ def test_values_and_all_gradients(per_peak, amp):
     again = match_likelihood(b, *x, per_peak=per_peak, edges=10000, hits=8)
     for a, r in zip(torch.autograd.grad(loss(again), x), gg, strict=True):
         assert torch.equal(a, r)
+
+
+@pytest.mark.parametrize("per_peak", [False, True])
+def test_row_shift_cap_columns_and_per_domain_absolute_accuracy(per_peak):
+    """Isotope sub-rows (`casmi.forward.kinetics`): `row_shift` lowers the precursor cap's mass by the row's shift,
+    so a satellite is valid where its monoisotopic row is; `row_cols` keeps a row's proton or carrier columns alone;
+    and one absolute accuracy per domain. Values, counts and gradients against the CPU reference (`gpumatch.match`
+    and `mixture_likelihood`)."""
+    b = fixture()
+    b["spec_pmz"] = torch.full_like(b["spec_pmz"], 200.0)  # rows above it are capped ...
+    r = torch.arange(len(b["row_mass"]), device="cuda")
+    # ... unless shifted below it. Only rows above 190 are shifted: a shift also lowers the capped mass under the cap's
+    # 1 Da floor, which would invalidate light rows and confound the count below.
+    shift = torch.where((r % 3 == 0) & (b["row_mass"] > 190.0), 180.0, 0.0).double()
+    b["row_shift"] = shift.contiguous()
+    every_col = torch.full_like(r, -1, dtype=torch.int8)
+    some_col = (r % 4 - 2).clamp(min=-1).to(torch.int8)  # -1, -1, 0 (proton columns), 1 (carrier columns), ...
+    bits = lambda cols: match(b | {"row_cols": cols}, 10000, 8)[0]["item_valid"]  # noqa: E731
+    every, kept = bits(every_col), bits(some_col)
+    odd = sum(1 << j for j in range(1, ITEMS, 2))
+    real = r < len(r) - 1  # the dummy row keeps its one valid item
+    assert torch.equal(kept[(r % 4 < 2) & real], every[(r % 4 < 2) & real])
+    assert torch.equal(kept[(r % 4 == 2) & real], every[(r % 4 == 2) & real] & ~odd)
+    assert torch.equal(kept[(r % 4 == 3) & real], every[(r % 4 == 3) & real] & odd)
+    assert (every[(r % 4 == 3) & real] & odd).any() and (every[(r % 4 == 2) & real] & ~odd).any()
+    with pytest.raises(ValueError, match="both"):
+        match_likelihood(b, *inputs(b, per_peak), edges=10000, hits=8)
+    plain = match(b | {"row_shift": torch.zeros_like(shift), "row_cols": every_col}, 10000, 8)[1]
+    n_edges = []
+    for cols in (every_col, some_col):
+        bc = b | {"row_cols": cols}
+        x = inputs(bc, per_peak)
+        x[4] = torch.tensor([math.log(0.001), math.log(0.0004), math.log(0.002)], device="cuda").requires_grad_()
+        ref = reference(bc, x, per_peak=per_peak)
+        got = match_likelihood(bc, *x, per_peak=per_peak, edges=10000, hits=8)
+        n_edges.append(int(ref["edges"]))
+        for k in ("spec_ll", "explained"):
+            torch.testing.assert_close(got[k], ref[k], atol=2e-5, rtol=2e-5)
+        for k in ("edges", "edge_overflow", "hit_overflow"):
+            torch.testing.assert_close(got[k], ref[k])
+        weights = torch.linspace(-0.7, 0.9, len(b["spec_valid"]), device="cuda")
+        rg = torch.autograd.grad((weights * ref["spec_ll"]).sum(), x)
+        gg = torch.autograd.grad((weights * got["spec_ll"]).sum(), x)
+        for a, g in zip(gg, rg, strict=True):
+            torch.testing.assert_close(a, g, atol=2e-4, rtol=3e-4)
+    assert n_edges[0] > n_edges[1] > 0 and n_edges[0] > int(plain["edges"]) > 0  # the shift admits rows the cap removed
+    # Per-domain absolute accuracies on the uncapped fixture, whose matched spectra span two domains (0 and 2; the
+    # cap above leaves domain 2's spectrum without edges).
+    b = fixture() | {"row_shift": torch.zeros_like(shift), "row_cols": every_col}
+    x = inputs(b, per_peak)
+    x[4] = torch.tensor([math.log(0.001), math.log(0.0004), math.log(0.002)], device="cuda").requires_grad_()
+    ref = reference(b, x, per_peak=per_peak)
+    got = match_likelihood(b, *x, per_peak=per_peak, edges=10000, hits=8)
+    torch.testing.assert_close(got["spec_ll"], ref["spec_ll"], atol=2e-5, rtol=2e-5)
+    weights = torch.linspace(-0.7, 0.9, len(b["spec_valid"]), device="cuda")
+    rg = torch.autograd.grad((weights * ref["spec_ll"]).sum(), x[4])[0]
+    gg = torch.autograd.grad((weights * got["spec_ll"]).sum(), x[4])[0]
+    torch.testing.assert_close(gg, rg, atol=2e-4, rtol=3e-4)
+    assert (gg != 0).sum() >= 2  # two domains' absolute accuracies
+
+
+def test_plain_item_columns():
+    """`row_cols`' plain bit (`gpumatch.COL_PLAIN`, a lattice row's): only the shift-0, loss-0 items, in the column
+    field's columns (`COL_EITHER` both); the kernel's bits are the reference's, and so are values and gradients."""
+    b = fixture()
+    r = torch.arange(len(b["row_mass"]), device="cuda")
+    b["row_shift"] = torch.zeros_like(b["row_mass"])
+    every_col = torch.full_like(r, COL_ALL, dtype=torch.int8)
+    kinds = torch.tensor([COL_ALL, COL_EITHER | COL_PLAIN, COL_PROTON | COL_PLAIN, COL_CARRIER | COL_PLAIN,
+                          COL_EITHER], device="cuda", dtype=torch.int8)
+    cols = kinds[r % len(kinds)].contiguous()
+    every = match(b | {"row_cols": every_col}, 10000, 8)[0]["item_valid"]
+    kept = match(b | {"row_cols": cols}, 10000, 8)[0]["item_valid"]
+    shift, loss, k = columns("cuda")
+    plain = ((shift == 0) & (loss == 0)).long()
+    mask = lambda sel: sum(1 << j for j in range(ITEMS) if sel[j])  # noqa: E731
+    want = {int(COL_ALL): (1 << ITEMS) - 1, int(COL_EITHER): (1 << ITEMS) - 1,
+            int(COL_EITHER | COL_PLAIN): mask(plain), int(COL_PROTON | COL_PLAIN): mask(plain * (k == 0)),
+            int(COL_CARRIER | COL_PLAIN): mask(plain * (k == 1))}
+    real = r < len(r) - 1
+    for c, m in want.items():
+        sel = (cols == c) & real
+        assert torch.equal(kept[sel], every[sel] & m), c
+    assert (kept[(cols == int(COL_EITHER | COL_PLAIN)) & real] != 0).any()
+    bc = b | {"row_cols": cols}
+    for per_peak in (False, True):
+        x = inputs(bc, per_peak)
+        ref = reference(bc, x, per_peak=per_peak)
+        got = match_likelihood(bc, *x, per_peak=per_peak, edges=10000, hits=8)
+        torch.testing.assert_close(got["spec_ll"], ref["spec_ll"], atol=2e-5, rtol=2e-5)
+        assert int(got["edges"]) == int(ref["edges"]) > 0
+        rg = torch.autograd.grad(ref["spec_ll"].sum(), x)
+        gg = torch.autograd.grad(got["spec_ll"].sum(), x)
+        for a, g in zip(gg, rg, strict=True):
+            torch.testing.assert_close(a, g, atol=2e-4, rtol=3e-4)
+
+
+@pytest.mark.parametrize("per_peak", [False, True])
+def test_extra_normaliser_mass(per_peak):
+    """`log_extra`: per spectrum a mass in the item normaliser alone. Values and gradients (its own included) against
+    the reference; -inf everywhere is no extra at all; a finite extra lowers every matched spectrum's likelihood."""
+    b = fixture()
+    x = inputs(b, per_peak)
+    S = len(b["spec_valid"])
+    gen = torch.Generator(device="cuda").manual_seed(7)
+    extra = torch.randn(S, generator=gen, device="cuda")
+    extra[1] = -torch.inf  # a spectrum without one
+    extra.requires_grad_()
+    weights = torch.linspace(-0.7, 0.9, S, device="cuda")
+    fields, info = match(b, 10000, 8)
+    fields |= {"e_dmz": fields["e_dmz"].float(), "e_mz": fields["e_mz"].float()}
+    ref = mixture_likelihood(b | fields, *x, per_peak=per_peak, log_extra=extra)
+    got = match_likelihood(b, *x, per_peak=per_peak, edges=10000, hits=8, log_extra=extra)
+    torch.testing.assert_close(got["spec_ll"], ref["spec_ll"], atol=2e-5, rtol=2e-5)
+    rg = torch.autograd.grad((weights * ref["spec_ll"]).sum(), [*x, extra])
+    gg = torch.autograd.grad((weights * got["spec_ll"]).sum(), [*x, extra])
+    for a, g in zip(gg, rg, strict=True):
+        assert torch.isfinite(a).all() and torch.isfinite(g).all()  # the reference too: spectrum 1 has no rows, no extra
+        torch.testing.assert_close(a, g, atol=2e-4, rtol=3e-4)
+    assert (gg[-1][:-1] != 0).sum() >= 2 and gg[-1][1] == 0 and gg[-1][-1] == 0  # the dummy spectrum ignores it
+    none = match_likelihood(b, *x, per_peak=per_peak, edges=10000, hits=8,
+                            log_extra=torch.full((S,), -torch.inf, device="cuda"))
+    assert torch.equal(none["spec_ll"], match_likelihood(b, *x, per_peak=per_peak, edges=10000, hits=8)["spec_ll"])
+    base = none["spec_ll"].detach()
+    matched = (fields["e_peak"] >= 0) & (torch.arange(len(fields["e_peak"]), device="cuda") < int(info["edges"]))
+    hit = torch.zeros(S, dtype=torch.bool, device="cuda")
+    hit[b["peak_spec"].long()[fields["e_peak"][matched]]] = True
+    hit &= torch.isfinite(extra.detach())
+    assert hit.any() and (got["spec_ll"].detach()[hit] < base[hit]).all()
 
 
 @pytest.mark.parametrize("hits,edges", [(1, 10000), (5, 10000), (8, 2)])

@@ -9,9 +9,9 @@ import json
 from pathlib import Path
 
 import polars as pl
-from torch.utils.tensorboard import SummaryWriter
 
 from casmi.denovo.comparison import RunSpec, evaluate, import_samples, paired_interval, paired_metrics
+from casmi.tb import SummaryWriter
 
 
 def main():

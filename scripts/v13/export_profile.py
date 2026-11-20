@@ -12,7 +12,7 @@ def main():
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--profiles', nargs='+', required=True, metavar='NAME=REPORT_JSON')
     args = parser.parse_args()
-    from torch.utils.tensorboard import SummaryWriter
+    from casmi.tb import SummaryWriter
 
     args.out.mkdir(parents=True, exist_ok=True)
     marker = args.out / 'exported.json'

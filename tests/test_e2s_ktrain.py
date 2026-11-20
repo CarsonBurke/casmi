@@ -385,6 +385,63 @@ def test_s2_swap_leaves_both_truths_out():
     assert r["drawn"].tolist() == [True, False]
 
 
+def _s2_reads_loop(index, raw):
+    """`kread.s2_reads` member by member, pair by pair (its definition, as it was first written)."""
+    df = kread.group_reads(index, raw, "s2")
+    members = {int(d["m"][0]): d for d in df.partition_by("m", maintain_order=True)}
+    groups: dict[int, list[int]] = {}
+    for m, d in members.items():
+        groups.setdefault(int(d["group"][0]), []).append(m)
+    one = lambda v, t, riv: kread.rr_top1(np.array([(v[riv] > v[t]).sum()]), np.array([(v[riv] == v[t]).sum()]))  # noqa: E731
+    out = {k: [] for k in ("own_rr", "own_top1", "swap_rr", "swap_top1", "drawn")}
+    for m, d in members.items():
+        u, truth = d["u"].to_numpy(), int(d["truth"][0])
+        out["drawn"].append(bool(d["drawn"][truth]))
+        rr, top1 = one(u, truth, np.arange(len(u)) != truth)
+        out["own_rr"].append(rr[0])
+        out["own_top1"].append(top1[0])
+        srr, stop = [], []
+        for m2 in groups[int(d["group"][0])]:
+            if m2 != m:
+                v, t2 = members[m2]["u"].to_numpy(), int(members[m2]["truth"][0])
+                a, b = one(v, truth, (np.arange(len(v)) != truth) & (np.arange(len(v)) != t2))
+                srr.append(a[0])
+                stop.append(b[0])
+        out["swap_rr"].append(np.mean(srr) if srr else np.nan)
+        out["swap_top1"].append(np.mean(stop) if stop else np.nan)
+    return {k: np.asarray(v) for k, v in out.items()}
+
+
+def test_s2_reads_are_the_member_by_member_definition():
+    """The vectorised S2 reads equal the loop over members and donor pairs: groups of one to five members (one alone:
+    no swap), lists of two to eight, members out of group order, tied and missing scores."""
+    rng = np.random.default_rng(3)
+    cols = {k: [] for k in ("s2_m", "s2_pos", "s2_truth", "s2_group", "s2_kind", "s2_drawn", "s2_row", "s2_nspec")}
+    u = []
+    members = rng.permutation(400)  # member ids not in group order
+    i = 0
+    for g in range(120):
+        k, n = rng.integers(1, 6), rng.integers(2, 9)
+        truths = rng.choice(n, size=min(k, n), replace=False)
+        drawn = rng.random(n) < 0.5
+        for t in truths:
+            m = members[i]
+            i += 1
+            for pos in range(n):
+                for key, v in (("s2_m", m), ("s2_pos", pos), ("s2_truth", t), ("s2_group", g), ("s2_kind", 0),
+                               ("s2_drawn", drawn[pos]), ("s2_row", pos), ("s2_nspec", 1)):
+                    cols[key].append(v)
+            u += list(np.round(rng.normal(size=n), 1))
+    index = {k: np.asarray(v) for k, v in cols.items()}
+    u = np.asarray(u)
+    u[rng.random(len(u)) < 0.03] = np.nan
+    raw = {"s2_u": u, "s2_gate": np.zeros(len(u))}
+    got, want = kread.s2_reads(index, raw), _s2_reads_loop(index, raw)
+    assert np.isnan(want["swap_rr"]).any() and (want["own_top1"] % 1 != 0).any()  # a lone member; a tie
+    for k in want:
+        np.testing.assert_allclose(got[k], want[k], rtol=1e-12, atol=0, err_msg=k)
+
+
 def test_step_batches_come_out_in_step_order_from_any_start():
     """Round-robin over the DataLoader's workers, which it reads in turn from worker 0: worker w must take the steps
     start + w + k * workers, whatever start is mod the number of workers (a resumed run or phase B)."""

@@ -15,11 +15,14 @@ shortest-path distance and bond type (`casmi.forward.data` codes) and masked bet
 
 from __future__ import annotations
 
+from functools import cache
+from pathlib import Path
+
 import numpy as np
 from numba import njit
 from rdkit import Chem
 
-from casmi.cache import CACHE, FingerprintCache
+from casmi.cache import CACHE, CSRCache, FingerprintCache
 from casmi.chem import ELEMENT_INDEX
 from casmi.forward.data import (
     N_BOND_CODES,
@@ -53,10 +56,106 @@ def _graph_chunk(smiles: list[str]) -> tuple[np.ndarray, None, np.ndarray]:
     return np.concatenate(parts), None, np.array([len(p) for p in parts], np.int64)
 
 
-def graph_cache() -> FingerprintCache:
+class GraphCache(FingerprintCache):
+    """Legacy inverse records, packed from the shared drawn graphs once the database build is available."""
+
+    def __init__(self, root: Path, drawn: CSRCache):
+        super().__init__(root, _graph_chunk, idx_dtype=np.uint8, val_dtype=None)
+        self.drawn = drawn
+
+    def plan(self, smiles: list[str], chunk: int, workers: int):
+        database = self.drawn.root / "database.json"
+        if not database.is_file():
+            return None, None
+        import polars as pl
+
+        names = pl.Series("smiles", smiles, dtype=pl.String)
+        if database.is_symlink():
+            # Kaggle mounts each shipped file through a symlink to read-only input.
+            rows = (names.to_frame().join(self.drawn.found(names), on="smiles", how="left", maintain_order="left")
+                    ["row"].fill_null(-1).to_numpy())
+        else:
+            rows = self.drawn.rows(names, workers)
+        tasks = []
+        for i in range(0, len(rows), chunk):
+            part = rows[i : i + chunk]
+            missing = [smiles[i + j] for j in np.flatnonzero(part < 0)]
+            tasks.append((self.drawn.root, part, missing))
+        return _drawn_chunk, tasks
+
+
+def graph_cache() -> GraphCache:
     """Graph records cached across runs; the name pins the record layout and the feature definitions."""
-    return FingerprintCache(CACHE / f"molgraph_a{N_ATOM_FEAT}_b{N_BOND_FEAT}_max{MAX_ATOMS}", _graph_chunk,
-                            idx_dtype=np.uint8, val_dtype=None)
+    from casmi.structure.graph import graph_cache as drawn_cache
+
+    return GraphCache(CACHE / f"molgraph_a{N_ATOM_FEAT}_b{N_BOND_FEAT}_max{MAX_ATOMS}", drawn_cache())
+
+
+@cache
+def _drawn_columns(path: Path) -> dict[str, np.ndarray]:
+    """The immutable prefix for this append, mapped once per worker."""
+    from casmi.structure.graph import GROUPS
+
+    return {name: np.asarray(col) for name, col in CSRCache(path, None, GROUPS).columns().items()}
+
+
+def _drawn_chunk(task: tuple[Path, np.ndarray, list[str]]) -> tuple[dict, dict]:
+    from casmi.structure.graph import CHARGE, HS
+
+    path, rows, missing = task
+    data = _drawn_columns(path)
+    known = rows >= 0
+    records, lengths = _pack_drawn(rows if not missing else rows[known], data["atom"], data["atom_off"], data["bond"],
+                                   data["bond_feat"], data["bond_off"], HS, CHARGE)
+    if missing:
+        new, _, new_lengths = _graph_chunk(missing)
+        sizes = np.empty(len(rows), np.int64)
+        sizes[known], sizes[~known] = lengths, new_lengths
+        records = _interleave_graph_records(records, new, sizes, known)
+        lengths = sizes
+    return {"idx": records}, {"off": lengths}
+
+
+@njit(cache=True)
+def _interleave_graph_records(known, missing, lengths, use_known):
+    output = np.empty(lengths.sum(), np.uint8)
+    k = m = start = 0
+    for i, length in enumerate(lengths):
+        if use_known[i]:
+            output[start : start + length] = known[k : k + length]
+            k += length
+        else:
+            output[start : start + length] = missing[m : m + length]
+            m += length
+        start += length
+    return output
+
+
+@njit(cache=True)
+def _pack_drawn(rows, atom, atom_off, bond, bond_feat, bond_off, hydrogens, charge):
+    lengths = HEADER + N_ATOM_FEAT * (atom_off[rows + 1] - atom_off[rows])
+    lengths += (2 + N_BOND_FEAT) * (bond_off[rows + 1] - bond_off[rows])
+    records = np.empty(lengths.sum(), np.uint8)
+    at = 0
+    for row in rows:
+        a0, a1 = atom_off[row], atom_off[row + 1]
+        b0, b1 = bond_off[row], bond_off[row + 1]
+        n, m = a1 - a0, b1 - b0
+        records[at : at + HEADER] = (n, m & 0xFF, m >> 8)
+        at += HEADER
+        for a in range(a0, a1):
+            for f in range(N_ATOM_FEAT):
+                records[at + f] = atom[a, f]
+            records[at + hydrogens] = min(atom[a, hydrogens], 4)
+            records[at + charge] = min(max(atom[a, charge], -2), 2) + 2
+            at += N_ATOM_FEAT
+        for b in range(b0, b1):
+            records[at : at + 2] = bond[b]
+            at += 2
+        for b in range(b0, b1):
+            records[at : at + N_BOND_FEAT] = bond_feat[b]
+            at += N_BOND_FEAT
+    return records, lengths
 
 
 class GraphStore:

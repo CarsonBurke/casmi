@@ -26,6 +26,7 @@ import multiprocessing as mp
 import os
 import shutil
 import time
+from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from functools import partial
@@ -97,7 +98,9 @@ def _lookup(root: Path, schema: dict, key: str, want: pl.Series) -> pl.DataFrame
                 found.append(pl.from_arrow(batch.take(pa.array(hit))).select(list(schema)).cast(schema))
     if not found:
         return pl.DataFrame(schema=schema)
-    return pl.concat(found).filter(pl.col(key).is_in(want.implode()))
+    # A key that more than one part holds (parts written outside the lock, or merged caches) is read from the
+    # oldest part, so callers joining on `key` get one row a key.
+    return pl.concat(found).filter(pl.col(key).is_in(want.implode())).unique(key, keep="first", maintain_order=True)
 
 
 def _imap(fn: Callable, items: list, workers: int, chunk: int, desc: str) -> Iterator:
@@ -109,7 +112,18 @@ def _imap_tasks(fn: Callable, tasks: list, workers: int, desc: str) -> Iterator:
         yield from map(fn, tasks)
         return
     with mp.get_context("forkserver").Pool(workers) as pool:
-        yield from tqdm(pool.imap(fn, tasks), total=len(tasks), desc=desc)
+        # Rows commit in input order. Keep a small window so a slow chunk or
+        # an fsync cannot leave every completed record buffered in the parent.
+        pending = deque()
+        with tqdm(total=len(tasks), desc=desc) as progress:
+            for task in tasks:
+                pending.append(pool.apply_async(fn, (task,)))
+                if len(pending) == workers * 2:
+                    yield pending.popleft().get()
+                    progress.update()
+            while pending:
+                yield pending.popleft().get()
+                progress.update()
 
 
 def cached_values(root: Path, keys: list[str], compute: Callable[[list[str]], list[tuple]], schema: dict,
@@ -117,7 +131,8 @@ def cached_values(root: Path, keys: list[str], compute: Callable[[list[str]], li
     """(key, *schema) for every distinct entry of `keys` (SMILES unless the caller encodes more).
 
     Missing ones are computed by `compute` (a picklable function from a chunk of keys to one tuple per
-    key) and added to the cache directory `root` as a new part. Only the requested rows are loaded."""
+    key) and added to the cache directory `root` as a new part. Only the requested rows are loaded, a record batch at a
+    time (`_lookup`), one row per key."""
     schema = {key: pl.String, **schema}
     want = pl.DataFrame({key: keys}, schema={key: pl.String}).unique()
     with locked(root / "lock"):
@@ -183,10 +198,29 @@ def read_ahead(array: np.ndarray, starts: np.ndarray, stops: np.ndarray) -> None
     entry = array.strides[0] if array.ndim else array.itemsize
     base = array.offset % mmap.ALLOCATIONGRANULARITY  # where the array starts in its map (numpy maps from a page boundary)
     first = (base + np.asarray(starts, np.int64) * entry) // mmap.PAGESIZE * mmap.PAGESIZE
-    length = base + np.asarray(stops, np.int64) * entry - first
-    for a, n in zip(first.tolist(), length.tolist(), strict=True):
-        if n > 0:
-            mapped.madvise(mmap.MADV_WILLNEED, a, n)
+    end = base + np.asarray(stops, np.int64) * entry
+    for a, e in zip(*page_spans(first, end), strict=True):
+        mapped.madvise(mmap.MADV_WILLNEED, a, e - a)
+
+
+READ_AHEAD_GAP = 16 * mmap.PAGESIZE  # spans this close are asked for as one: a call costs more than reading the gap
+
+
+def page_spans(first: np.ndarray, end: np.ndarray, gap: int = READ_AHEAD_GAP) -> tuple[list[int], list[int]]:
+    """Byte spans [first, end) (empty ones dropped) merged where they overlap or lie within `gap` bytes of each
+    other, in order: what `read_ahead` asks for, one `madvise` a span. A batch's records sit in a few runs of nearby
+    rows (molecules and spectra in row order), so this is a few hundred calls where one a record is thousands, each
+    a system call that may wait on the kernel's reclaim when memory is short."""
+    keep = end > first
+    first, end = np.asarray(first)[keep], np.asarray(end)[keep]
+    if not len(first):
+        return [], []
+    o = np.argsort(first, kind="stable")
+    first, end = first[o], end[o]
+    reach = np.maximum.accumulate(end)
+    new = np.r_[True, first[1:] > reach[:-1] + gap]
+    at = np.flatnonzero(new)
+    return first[at].tolist(), np.maximum.reduceat(end, at).tolist()
 
 
 def key_hashes(keys: list[str]) -> np.ndarray:
@@ -530,7 +564,7 @@ class CSRCache:
                     assert all(len(values[name]) == entries for name in cols), f"{self.root.name}: malformed chunk"
                 for group, cols in self.groups.items():
                     for name, (dtype, _) in cols.items():
-                        streams[name].write(np.ascontiguousarray(values[name], dtype).tobytes())
+                        streams[name].write(np.ascontiguousarray(values[name], dtype))
                     if group is not None:
                         lens = np.asarray(lengths[group], np.int64)
                         streams[group].write((ends[group] + np.cumsum(lens)).tobytes())

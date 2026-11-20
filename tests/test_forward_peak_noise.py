@@ -11,7 +11,8 @@ import torch
 from test_forward import _shape, setup  # noqa: F401 -- shared molecule/collator fixture
 
 from casmi.forward.data import ITEMS, N_PEAK_FEATURES, PEAK_FEATURES, Collator, MoleculeSource, peak_features
-from casmi.forward.model import PEAK_NOISE_INIT, ForwardConfig, ForwardModel, mixture_likelihood
+from casmi.forward.likelihood import mixture_likelihood
+from casmi.forward.model import PEAK_NOISE_INIT, ForwardConfig, ForwardModel
 from casmi.forward.train import TrainConfig, initialise
 from casmi.forward.transfer import gate_free_density
 

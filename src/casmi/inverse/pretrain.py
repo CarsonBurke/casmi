@@ -51,7 +51,6 @@ import torch
 from numba import njit
 from torch import nn
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
-from torch.utils.tensorboard import SummaryWriter
 
 from casmi.batchbuf import Fields, Layout, layout, views
 from casmi.checkpoint import save_atomic
@@ -65,6 +64,7 @@ from casmi.inverse.objectives import SIGReg
 from casmi.inverse.train import DECOY, FOREIGN, HARD, OWNER, MoleculeData
 from casmi.molgraph import HEADER, GraphStore, pack_graphs, reset_graphs
 from casmi.molstore import N_ATOM_FEAT
+from casmi.tb import SummaryWriter
 from casmi.training import GradNorms, lr_at, make_optimizers, set_lr_scale
 
 ROOT = Path(__file__).resolve().parents[3]

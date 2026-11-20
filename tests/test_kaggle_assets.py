@@ -450,3 +450,62 @@ def test_prior_shift_snapshot_is_validated_staged_and_declared(builder, tmp_path
     shift.write_text(json.dumps(bad))
     with pytest.raises(ValueError, match="sum to one"):
         builder.snapshot_models(tmp_path / "third", {None: inverse}, ranker, forward, ranker_s2, 5, prior_shift=shift)
+
+
+def test_writer_release_carries_source_checkpoint_entry_point_and_arguments(builder, tmp_path, monkeypatch):
+    import torch
+
+    (tmp_path / "src/casmi").mkdir(parents=True)
+    (tmp_path / "src/casmi/__init__.py").write_text("fixture = 1\n")
+    (tmp_path / "w1.py").write_text("entry = 1\n")
+    run = tmp_path / "runs/writer"
+    run.mkdir(parents=True)
+    torch.save({"step": 7}, run / "best.pt")
+    monkeypatch.setattr(builder, "ROOT", tmp_path)
+    monkeypatch.setattr(builder, "WRITER", tmp_path / "w1.py")
+    monkeypatch.setattr(builder, "committed_source", lambda: "abc")
+    builder.stage_writer("writer", run, 2.0, 500, {"policy": "written"})
+    release = tmp_path / "data/kaggle/writer"
+    manifest = json.loads((release / builder.RELEASE).read_text())
+    assert set(manifest["files"]) == {"src/casmi/__init__.py", "run/best.pt", "w1.py", "casmi-writer.json"}
+    header = json.loads((release / "casmi-writer.json").read_text())
+    assert header == {"run": str(run), "step": 7, "checkpoint": builder.file_digest(run / "best.pt"),
+                      "arguments": {"weight": 2.0, "top": 500, "policy": "written"}, "head": "abc"}
+    with pytest.raises(ValueError, match="positive weight"):
+        builder.stage_writer("writer", run, 0.0, 500)
+
+
+def test_frozen_w1_overlay_keeps_scorers_and_adds_only_performance_assets(builder, tmp_path, monkeypatch):
+    monkeypatch.setattr(builder, "ROOT", tmp_path)
+    base = staged_base(builder, tmp_path / "base", [])
+    archive = tmp_path / "archive"
+    (archive / "src/casmi").mkdir(parents=True)
+    (archive / "src/casmi/submit.py").write_text("frozen submission entry point")
+    (archive / "casmi-overlay.json").write_text(json.dumps({"mode": "ranker", "data": []}))
+    models = archive / "data/models"
+    models.mkdir(parents=True)
+    for name in ("inverse.pt", "forward.pt", "readout.pt"):
+        (models / name).write_text(name)
+    for name in ("ranker", "ranker_g", "ranker_s2"):
+        (models / name).mkdir()
+        for i in range(5):
+            (models / name / f"fold{i}.txt").write_text(f"{name} {i}")
+    for name in builder.FROZEN_W1_UPDATES:
+        path = tmp_path / "src/casmi" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("updated " + name)
+    extra = "data/e2s/isomers/fp.npy"
+    (tmp_path / extra).parent.mkdir(parents=True)
+    (tmp_path / extra).write_bytes(b"packed bits")
+
+    builder.stage_overlay("fast-w1", None, None, None, None, "ranker", [extra], base, frozen_w1=archive)
+    out = tmp_path / "data/kaggle/fast-w1"
+    assert (out / "src/casmi/submit.py").read_bytes() == (archive / "src/casmi/submit.py").read_bytes()
+    assert (out / "src/casmi/molgraph.py").read_text() == "updated molgraph.py"
+    for file in models.rglob("*"):
+        if file.is_file():
+            assert (out / file.relative_to(archive)).read_bytes() == file.read_bytes()
+    manifest = json.loads((out / builder.RELEASE).read_text())
+    assert manifest["files"][extra] == builder.file_digest(tmp_path / extra)
+    with pytest.raises(ValueError, match="unrecognized"):
+        builder.stage_overlay("fast-w1", None, None, None, None, "ranker", ["data/corpus"], base, frozen_w1=archive)
