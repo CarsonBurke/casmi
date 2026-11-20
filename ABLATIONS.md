@@ -11309,6 +11309,11 @@ Setup:
 - Ring-fused truths with no cut leaving >= 3 atoms: .02 on z, .13 on M4.
 - The prior is strong on amides (RR .77-.88) and weak on ethers (.08-.11).
 - 182 z truths (379 M4) are themselves a capped piece of some outside molecule: a truncation route.
+  Correction (2026-11-20, Astra `astra/challenge_pieces/`): the 182 counts all 1,647 held-out z structures,
+  mates included, not clean z. Within the 688 clean-z truths, direct clipping of a listed molecule reaches 20 at one
+  cut and 40 within two (17 / 34 among the 611 writer misses). On temporal M4, among the 1,372 truths that both the
+  historical grammar and edit family H1 (add/remove/exchange/move) miss, it reaches 0 at one cut and 14 at two. A
+  whole-piece truncation shortcut is low priority beyond H1, whatever the attachment test shows.
 
 Hidden gross (W .32, or .20 if ~.12 of the never-listed term is database-present):
 - clean z canonical: .079 / .049.
