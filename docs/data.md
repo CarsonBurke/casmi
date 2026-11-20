@@ -1118,6 +1118,25 @@ The [collation receipt](../data/tmp/judge_analog_20261119/collation.json) (584 B
 records the full truth-formula PairTable host-loader comparison using the
 eval bank. It records batch tensor equality and timing for the ABLATIONS entry.
 
+### Reference reader inputs (`data/libmatch/`, `casmi.libmatch`, branch `libmatch`)
+
+- `store/k128/` (1.7 GB; `python -m casmi.libmatch.store`, `file_arrays` keyed on the library store's `mz.npy`):
+  per row of `data/library/spectra_store` (corpus rows first), the top 128 peaks by intensity re-sorted by m/z
+  (`mz` f32, `inten` f16 scaled to max 1), `n`, `accurate` (any third decimal), `mode`, `adduct`, `domain`, `lib`,
+  `precursor`, `ce_unit` (0 unknown, 1 eV, 2 NCE, 3 V), `ce_lo`/`ce_hi`, `mol_id`. 43 CPU-s, 3.3 GB anon peak.
+- `lists/` (`python -m casmi.libmatch.lists {train,bench,np-series} [--provenance drop|keep|rivals]`): CSR lists
+  of query bag x candidate keys x reference store rows (`q_off q_rows c_off c_key r_off r_rows label meta.parquet
+  report.json`; `c_key` is `lists.structures()` key id). `train_v2` (91 MB): 136,204 lists from library anchors
+  outside bench v3 dev truths, `held_panels`, the Enveda panel and fresh embargoes (59.6 CPU-s, 8.7 GB anon peak).
+  `bench_{rivals,drop}_v2`: the 2,750 bench v3 dev queries under the served mask (`usable_served.npy`, 2.1 MB: the
+  `eval_library` mask of bench v3). `np-series_{drop,rivals}_v2`: the 2,000 guard-clean np-series queries.
+- `control/v1/` (4.5 MB; `python -m casmi.libmatch.control`): the pair-feature LightGBM (`model.txt`), its scores
+  on the evaluation lists (`<list>.parquet`: li, ci with -1 the null row, gbm, rule, ef_max, count) and `read/`.
+- `reader/v1/` (`python -m casmi.libmatch.train fit`): checkpoint, `model.pt`, `train_log.json`, raw logits per
+  evaluation list (`<list>.parquet`: li, ci, logit), `read/` (`python -m casmi.libmatch.read`).
+
+Consumers: `casmi.libmatch.read` (ABLATIONS 2026-11-20 libmatch entry).
+
 ### Fixed-background f0 input for PairTable
 
 `data/tmp/f0_centre_20261119/` binds the step-4737 reader, the issued eval

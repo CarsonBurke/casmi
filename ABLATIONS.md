@@ -21292,3 +21292,56 @@ GPU used by dc2, measured: 48.0 min before the served re-read, +2.4 (re-read), +
 Scratch kept: `data/tmp/dc2_20261120/{groups,groups_guard,read/*,derived/*,donors/*,report2,report3,twoterm*,strata*}`;
 arith checkpoints rebuilt bit-exactly in `runs/dc2/arith{1,2}`; their per-row reads deleted (~4.3 GPU-min each to
 restore).
+
+## 2026-11-20: libmatch, a listwise reference reader for C1 and its controls (agent libmatch; branch `libmatch`; code `src/casmi/libmatch/`; design `data/tmp/libmatch_20261120/DESIGN.md`; scratch `data/tmp/libmatch_20261120/`)
+
+Status: running. Predictions below were written before any reader or control read.
+
+**Question.** How much of the reference evidence does the served library feature leave unused on C1 (truth has a
+reference) without costing C2 (it does not), and is a learned listwise reader better than hand calibration?
+
+**Incumbent and why it loses (CPU diagnosis, DESIGN.md sections 1-2).** `lib_sim_max` (entropy, same polarity,
+`high_res` label only, max over pairs) alone: pub C1 .614, np C1 .912 (stage 2 .768/.920, release .794/.923). Of
+pub C1's 136 queries: 16 have no reference except copies of the query, 23 have only references the incumbent filters
+out (non-HR label or opposite polarity), 20 lose to a rival's reference, 77 win. The 24 beaten queries (pub and np)
+show provenance (the rival's reference is from the query's own collection, 10/24), adduct mismatch (6), sparse
+rival references (7) and multiplicity. Red team (DESIGN.md section 7): presence and reference count explain much
+of the hand rules' gain (count alone .874-.919 on np C1; truth median 10 references vs 4 for rivals in the
+training lists), so every read carries presence and count controls and the reader sees a fixed number of drawn
+references per candidate.
+
+**Design.**
+- Lists (`lists.py`): a query bag and its candidates' reference rows. Training (`train_v2`): one list per
+  (key, collection) anchor outside bench v3 dev truths, the series guard v2 (`held_panels`), the Enveda panel and
+  fresh embargoes; candidates are the formula's other keys plus other-formula keys within 12 mDa or one hydrogen
+  (30% of rivals, as in bench rosters); the query collection serves references under one of three provenance
+  conditions drawn uniformly (none, all, rivals only); copies and processed (subset) copies of the bag are never
+  references. Eval: bench v3 dev (served mask; "rivals" = the served condition, "drop"), np-series (guard-clean;
+  "drop", "rivals").
+- Control (`control.py`): LightGBM lambdarank with a null row on per-candidate summaries of 4 scans x 4 drawn
+  references (fine/coarse/shifted entropy, matched peaks, acquisition match), 60k training lists + C2 twins.
+- Reader (`model.py`, `train.py`): alignment cells (unit scan x candidate x reference x query peak; direct with
+  polarity shift and precursor-shift channels, fine and coarse tolerances), attention pooling over references
+  (weighted mean), null row, axial attention over candidates x 64 query peaks (4 blocks, d 64), scan pooling;
+  listwise CE over {null, candidates}; epochs of all C1 lists + equal C2 (half twins, half natural), so the null is
+  the target half the time; loss weight ~ count^-1/2 of the query collection. bf16, compiled, arrays on the GPU.
+- Read (`read.py`): bench `query_rr` roster all on identical rows; series panels with the catalogue roster
+  (unreferenced keys tie at the null). Fused: stage 2 + w x (score - null), w cross-fitted over query halves.
+
+**Predictions (before any read).**
+
+| read | controls known | reader, predicted |
+|---|---|---:|
+| bench pub C1 (136), "rivals", standalone | lib_sim_max .614, rules .724 (red team), stage 2 .768 | .76 [.70, .82], above rules and GBM |
+| bench np C1 (40), standalone | .912 / .941 | .95 [.90, .98] (cannot refute) |
+| np-series C1 with >= 2 referenced keys | measured here | rules + .02 or more; reader > GBM |
+| bench pub C1 fused with stage 2 | stage 2 .768 | .81 [.77, .85] |
+| gate: bench C2 cells fused | stage 2 .748 / .822 / .840 | no cell below stage 2 - .003 |
+| gate: np-series C2 ("rivals") null above every referenced rival | | >= 70% |
+| GBM vs reader | | reader above GBM on pub C1 and np-series C1 by >= .01 |
+
+**Price (before queueing).** Reader: ~0.4M parameters; ~0.5 PFLOP per epoch (110k lists, ~27M cells x 64 peaks);
+at 5-15 TFLOP/s effective, 35-100 s per epoch, 8 epochs 5-13 GPU-min plus compile; analytic minimum ~1 GPU-min at
+peak bf16. GPU peak < 6 GB (peak arrays 1.0 GB, lists 0.2 GB, activations at 16k cells ~2-3 GB), `--max-parallel-runs
+2`. Host RSS ~4 GB. Control: ~0.3 CPU-h features + GBM at 4 threads; lists 1.1 CPU-min.
+
