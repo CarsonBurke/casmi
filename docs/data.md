@@ -51,7 +51,10 @@ same raw and slot tables under `origin118_*`, and `result/quota_precision.json` 
 and matched-quota read-path effects. `result/calibration/` retains the three CPU-only held-out
 scalar exports (54 MiB combined), sealed fold weights and Astra placement.
 `result/loss_gradient_probe.json` records CPU loss components and parameter-gradient norms on
-two intact fit minibatches at the origin and listwise endpoint.
+two intact fit minibatches at the origin and listwise endpoint. The CPU coverage receipt for the reciprocal-isomer proposal is
+[protected_blocker_pair_supply.json](../data/tmp/c2rank_20261119/protected_blocker_pair_supply.json).
+It binds 44,252 TRAIN scans, counts class-exposure proxies and gives same-formula and strict
+matching support by role and source. [Builder](../scripts/c2rank/blocker_pair_supply.py).
 
 Inputs to round zero live in `data/tmp/hardneg_20261120/`. The 11,904 allowed bags and 61,503 train-spectrum rows are bound in `own/registry_v2`. The 1,014-bag writer slice occupies 0.34 MiB of retained observations plus 0.58 MiB of physical token and native score bindings in `own/pilot_512`. The W1 search and catalogue input contains 196,938 observations on 11,733 bags. `retrieval/pool.parquet` stores the 15 MiB signed reservoir for independent rescoring, including all candidates retained at its full sampled depth on 1,014 bags. Consumers are `scripts/hardneg/fit_cached.py` and the graph and token judge adapters. The source manifests bind the original contests, checkpoints and veto policy. The v7 search source supplies real training alternatives from seeds selected using the owner fingerprint. Both historical archives injected their positive row after removing the target from nominated alternatives. Their source columns describe training origins and cannot identify which sources would have nominated a target at serving. For c2-rank or physics training, use the stricter formula split in [c2rank/split.json](../data/tmp/hardneg_20261120/c2/draw_split/c2rank/split.json), which also binds the five-fold assignment. It admits 8,542 of the 11,904 bags and 739 of the matched pilot. Reuse stored spelling bytes with the original vocabulary. A spelling new to the native reader is resolved in the optional `hardneg/v1/spellings/literal-v1-<vocab SHA>/` cache by `scripts/hardneg/judge.py`.
 
