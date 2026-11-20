@@ -50,6 +50,8 @@ import json
 import multiprocessing as mp
 import time
 from collections.abc import Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -470,15 +472,38 @@ class TokenScorer(nn.Module):
 
 
 class TokenStep(GraphedStep):
-    def __init__(self, forward, shape: ScoreShape, device: torch.device, pool=lambda: None):
+    def __init__(self, forward, shape: ScoreShape, device: torch.device, pool=lambda: None, *, output_dtype=torch.float32):
         super().__init__(StaticBatch(shape, device), warmup=1, pool=pool)
         self.forward, self.dtype = forward, amp_dtype(device)
-        self.out = torch.zeros(shape.bucket.rows, shape.bucket.length - 1, 2, device=device)
+        self.out = torch.zeros(shape.bucket.rows, shape.bucket.length - 1, 2, device=device, dtype=output_dtype)
 
     def _body(self) -> None:
         v = self.batch.views
         with torch.no_grad(), torch.autocast("cuda", dtype=self.dtype, cache_enabled=False):
             self.out.copy_(self.forward(v["tokens"], v["owner"], v["formula"], {k: v[k] for k in EVIDENCE}))
+
+
+def _prefetch_token_batches(batches, executor):
+    """Prepare one pinned input ahead in the original plan order."""
+    batches = iter(batches)
+
+    def prepare():
+        batch = next(batches, None)
+        if batch is not None:
+            bucket, wire, records = batch
+            return bucket, wire.pin_memory(), records
+        return None
+
+    future = executor.submit(prepare)
+    while (batch := future.result()) is not None:
+        future = executor.submit(prepare)
+        yield batch
+
+
+def _scatter_tokens(out, off, lengths, records, got):
+    positions = np.arange(got.shape[1])
+    held = positions < lengths[records][:, None]
+    out[(off[records][:, None] + positions)[held]] = got[held]
 
 
 class TokenReader:
@@ -487,27 +512,99 @@ class TokenReader:
     offsets of each spelling record's targets (`off[r]:off[r + 1]`, a spelling of L tokens has L - 1); a record the
     plan leaves unread (its query has no spectra, or its spelling no bucket) keeps NaN."""
 
-    def __init__(self, model: Writer, device: torch.device, pool=lambda: None):
+    def __init__(self, model: Writer, device: torch.device, pool=lambda: None, *, overlap: bool = True):
         forward = compiled(TokenScorer(model), variants=len(BUCKETS))
-        self.steps = [TokenStep(forward, ScoreShape(b, model.config), device, pool) for b in BUCKETS]
+        dtype = torch.float16 if overlap else torch.float32
+        self.steps = [TokenStep(forward, ScoreShape(b, model.config), device, pool, output_dtype=dtype)
+                      for b in BUCKETS]
+        self.overlap = overlap
         self.gpu_s, self.batches = 0.0, 0
 
-    def read(self, plan: Plan, store: Candidates, log=None) -> tuple[np.ndarray, np.ndarray]:
+    def read(self, plan: Plan, store: Candidates, log=None, *, profile=None) -> tuple[np.ndarray, np.ndarray]:
         lengths = np.diff(store.off)[plan.spelling] - 1
         off = np.concatenate([[0], np.cumsum(lengths)]).astype(np.int64)
         out = np.full((off[-1], 2), np.nan, np.float16)
-        for i, (b, buf, records) in enumerate(plan.batches):
+        buckets = [dict(batches=0, target_slots=0, input_wait_s=0., warm_s=0., capture_s=0., steady_s=0.,
+                        output_wait_s=0., scatter_s=0.) for _ in BUCKETS] if profile is not None else None
+        stamps = []
+        pending = None
+        if self.overlap:
+            size = max(step.out.numel() for step in self.steps)
+            buffers = [(torch.empty(size, dtype=torch.float16, pin_memory=True), torch.cuda.Event())
+                       for _ in range(2)]
+
+        def retire(bucket, records, values, event=None):
+            before = time.perf_counter()
+            if event is not None:
+                event.synchronize()
+            copied = time.perf_counter()
+            _scatter_tokens(out, off, lengths, records, values.numpy())
+            after = time.perf_counter()
+            if buckets is not None:
+                buckets[bucket]["output_wait_s"] += copied - before
+                buckets[bucket]["scatter_s"] += after - copied
+            return after
+
+        context = ThreadPoolExecutor(max_workers=1) if self.overlap else nullcontext()
+        with context as executor:
+            batches = _prefetch_token_batches(plan.batches, executor) if executor is not None else plan.batches
+            after = time.perf_counter()
+            for i, (b, buf, records) in enumerate(batches):
+                tic = time.perf_counter()
+                step = self.steps[b]
+                sample = False
+                if buckets is not None:
+                    stats = buckets[b]
+                    stats["input_wait_s"] += tic - after
+                    stats["batches"] += 1
+                    stats["target_slots"] += step.out.numel() // 2
+                    phase = "steady_s" if step.graph is not None else "warm_s" if step.calls == 0 else "capture_s"
+                    sample = phase == "steady_s" and stats["batches"] % 16 == 0
+                    if sample:
+                        begin, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+                        begin.record()
+                        stamps.append((b, begin, end))
+                step(buf)
+                if sample:
+                    end.record()
+                if buckets is not None and phase != "steady_s":
+                    torch.cuda.current_stream().synchronize()
+                ready = time.perf_counter()
+                result = step.out[: len(records)]
+                if self.overlap:
+                    host, event = buffers[i % len(buffers)]
+                    view = host[: result.numel()].view(result.shape)
+                    # Same stream as replay. The next replay cannot overwrite the source
+                    # until this copy is complete. Retire the previous slot after enqueueing.
+                    view.copy_(result, non_blocking=True)
+                    event.record()
+                    if pending is not None:
+                        retire(*pending)
+                    pending = b, records, view, event
+                else:
+                    host = result.half().cpu()
+                    if buckets is not None:
+                        buckets[b]["output_wait_s"] += time.perf_counter() - ready
+                    retire(b, records, host)
+                after = time.perf_counter()
+                self.gpu_s += after - tic
+                if buckets is not None:
+                    stats[phase] += (after if phase == "steady_s" else ready) - tic
+                self.batches += 1
+                if log is not None and i % 500 == 0:
+                    log(f"{i} batches")
+        if pending is not None:
             tic = time.perf_counter()
-            step = self.steps[b]
-            step(buf)
-            got = step.out[: len(records)].half().cpu().numpy()
-            at = np.arange(got.shape[1])
-            held = at < lengths[records][:, None]
-            out[(off[records][:, None] + at)[held]] = got[held]
-            self.gpu_s += time.perf_counter() - tic
-            self.batches += 1
-            if log is not None and i % 500 == 0:
-                log(f"{i} batches")
+            self.gpu_s += retire(*pending) - tic
+        if profile is not None:
+            for b, stats in enumerate(buckets):
+                gpu_ms = [a.elapsed_time(z) for k, a, z in stamps if k == b]
+                stats["sampled_replay_ms"] = float(np.median(gpu_ms)) if gpu_ms else None
+                stats["sampled_batches"] = len(gpu_ms)
+            profile["estimated_device_s"] = sum(
+                (stats["sampled_replay_ms"] or 0) * stats["batches"] / 1000 for stats in buckets
+            )
+            profile["buckets"] = buckets
         return out, off
 
 
