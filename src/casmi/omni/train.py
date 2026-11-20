@@ -96,7 +96,7 @@ from torch.utils.data import DataLoader
 
 from casmi.checkpoint import save_atomic
 from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, prewarm, use_expandable_segments
-from casmi.e2s import ktrain
+from casmi.e2s import kread, ktrain
 from casmi.e2s.kpack import PackedSpectra, PackedStore
 from casmi.e2s.ktrain import (
     CostTables,
@@ -1125,7 +1125,7 @@ class QueryReader(QueryLayout, Reader):
     @torch.no_grad()
     def __call__(self, full: bool = True, fast: bool = False) -> tuple[dict[str, np.ndarray], np.ndarray | None]:
         """`Reader.__call__`'s raw read and probe states; `fast` (not with `full`): S1 on the fast set alone, its
-        fields over every cell (NaN off the set: `s1_subset` takes the set's)."""
+        fields over every cell (NaN off the set: `kread.s1_subset` takes the set's)."""
         assert not (full and fast)
         t0 = time.monotonic()
         res, r1 = self._s1("s1_fast" if fast else "s1", self.bf16)
@@ -1195,7 +1195,6 @@ def conformed_summary(index: dict, raw: dict) -> dict:
     """The test-conformed np read (`QueryReader.conformed_terms`) against the same queries' own read (all their own
     spectra): own RR with every rival ("all", sel's), each query's and the paired delta. Reads without the field
     have none."""
-    from casmi.e2s import kread
 
     q, true, kind = index["s1_q"], index["s1_true"].astype(bool), index["s1_kind"]
     nq = len(index["s1_e180"])
@@ -1209,22 +1208,6 @@ def conformed_summary(index: dict, raw: dict) -> dict:
     conf, own = np.where(read, out["conformed"], np.nan), np.where(read, out["own"], np.nan)
     return {"queries": int(read.sum()), "rr": float(np.nanmean(conf)), "rr_own_spectra": float(np.nanmean(own)),
             "vs_own": kread.paired(conf, own)}
-
-
-def s1_subset(index: dict, raw: dict, keep_q: np.ndarray) -> tuple[dict, dict]:
-    """The index and an S1 read (`Reader.__call__(full=False)`'s fields) restricted to the queries `keep_q`
-    (renumbered in order): what `kread.summarise` reads of a fast read, and of its reference's read."""
-    q = index["s1_q"]
-    cells = keep_q[q]
-    new_q = np.cumsum(keep_q) - 1
-    guard = keep_q[index["nll_q"]]
-    idx = {"s1_q": new_q[q[cells]], "s1_kind": index["s1_kind"][cells], "s1_true": index["s1_true"][cells],
-           "s1_donor_row": index["s1_donor_row"][cells], "s1_e180": index["s1_e180"][keep_q],
-           "s1_window_n": index["s1_window_n"][keep_q], "nll_q": new_q[index["nll_q"][guard]],
-           "probe_rows": index["probe_rows"]}
-    sub = {"s1_u": raw["s1_u"][cells], "s1_gate": raw["s1_gate"][cells], "s1_prior": raw["s1_prior"][cells],
-           "nll": raw["nll"][guard]}
-    return idx, sub | {k: raw[k] for k in ("overflow", "seconds") if k in raw}
 
 
 # ------------------------------------------------------------------------------------------------------ logging
@@ -1286,6 +1269,10 @@ class Inputs:
     # The groups the reads index, without the training exclusion (`OConfig.exclude`): a read is no training, and
     # reading the same sets as every earlier run keeps their reads pairable (`ktrain.same_index`). None: `g`.
     read_g: Groups | None = None
+    # Per S1 query, whether the run's exclusion holds its truth (`kread.s1_held`; None: no exclusion). A guarded
+    # run's reads are also reported without those queries, where it pairs with unguarded runs (theirs: `kread
+    # --held-free`).
+    s1_held: np.ndarray | None = None
 
     @property
     def reads(self) -> Groups:
@@ -1303,6 +1290,7 @@ def inputs(cfg: OConfig, log=print) -> Inputs:
     exclude = cfg.excluded()
     g = Groups.load(held_groups(sel, groups), groups, exclude)
     read_g = None if exclude is None else Groups.load(held_groups(sel, groups), groups)
+    s1_held = None if exclude is None else kread.s1_held(exclude, sel)
     store, spectra = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
     lists = None
     if cfg.arm == "full" and cfg.units == "group":
@@ -1315,7 +1303,7 @@ def inputs(cfg: OConfig, log=print) -> Inputs:
         f"{cfg.steps}, read every {cfg.read_every}, cull after {cfg.cull_after}")
     shapes = (*([plan.nll_shape] if plan.nll_shape is not None else []), *plan.comb_shapes)
     raw = odata.corpus_peak_counts(spectra) if any("s_raw_peaks" in sh.layout()[0] for sh in shapes) else None
-    return Inputs(cfg, tcfg, model_cfg, omni_cfg, g, store, spectra, lists, plan, hits, raw, read_g)
+    return Inputs(cfg, tcfg, model_cfg, omni_cfg, g, store, spectra, lists, plan, hits, raw, read_g, s1_held)
 
 
 class Run:
@@ -1576,8 +1564,6 @@ class Run:
 
 
 def train(cfg: OConfig) -> None:
-    from casmi.e2s import kread
-
     _Bypasses.installed()  # before any compile
     t_start = time.monotonic()
     log = lambda m: print(f"[{time.monotonic() - t_start:7.0f}s] {m}", flush=True)  # noqa: E731
@@ -1639,9 +1625,9 @@ def train(cfg: OConfig) -> None:
         qid = reader.queries["qid"].to_numpy()
         assert len(nd["qid"]) == len(qid) and (nd["qid"] == qid).all(), "near-duplicate flags of other S1 queries"
         clean = ~nd["near"]
-    fast = None  # the fast reads' index and base read (`s1_subset`)
+    fast = None  # the fast reads' index and base read (`kread.s1_subset`)
     if cfg.fast_reads:
-        fast = s1_subset(index, base_raw, reader.fast_q)
+        fast = kread.s1_subset(index, base_raw, reader.fast_q)
 
     result: dict = {"status": "running"}
     state = {"alpha_i": 0, "donor_high": 0, "step": 0, "edge_overflow": 0, "hit_overflow": 0,
@@ -1706,15 +1692,16 @@ def train(cfg: OConfig) -> None:
             idx, base = index, base_raw
             if is_fast:
                 idx, base = fast
-                raw = s1_subset(index, raw, reader.fast_q)[1]
-                mle_raw = None if mle_raw is None else s1_subset(index, mle_raw, reader.fast_q)[1]
+                raw = kread.s1_subset(index, raw, reader.fast_q)[1]
+                mle_raw = None if mle_raw is None else kread.s1_subset(index, mle_raw, reader.fast_q)[1]
             summ = kread.summarise(idx, raw, base, cfg.lambdas, mle=mle_raw, glob=glob, tol=cfg.nll_tol)
             if "s1_conf_u" in raw:  # the test-conformed np read beside its queries' own read
                 summ["np_conformed"] = conformed_summary(index, raw)
-            if clean is not None and not is_fast:  # S1 without the near-duplicate queries, against base's alike
-                ci, cr = s1_subset(index, raw, clean)
-                cs = kread.summarise(ci, cr, s1_subset(index, base_raw, clean)[1], cfg.lambdas, tol=cfg.nll_tol)
-                summ["no_neardup"] = {"queries": int(clean.sum()), "sel": cs["sel"]["sel"], "vs_base": cs["vs_ref"]["sel"]}
+            # S1 without the near-duplicate queries, and without the truths the exclusion holds, against base's alike
+            if clean is not None and not is_fast:
+                summ["no_neardup"] = kread.subset_sel(index, raw, base_raw, clean, cfg.lambdas)
+            if inp.s1_held is not None and not is_fast:
+                summ["held_free"] = kread.subset_sel(index, raw, base_raw, ~inp.s1_held, cfg.lambdas)
             summ |= {"step": step, "alpha": float(run.alpha.item()), "read_seconds": time.monotonic() - t,
                      "read": kind, "queries": int(len(idx["s1_e180"])),
                      "train_overflow": {k: state[k] for k in ("edge_overflow", "hit_overflow")}} | (note or {})
@@ -1849,7 +1836,6 @@ def _rr_by_source(score: np.ndarray, q: np.ndarray, true: np.ndarray, generated:
                   e180: np.ndarray | None = None) -> dict:
     """Own RR per query against every rival (cells of finite score), the database rivals alone and the generated
     ones alone (a query whose set is empty reads NaN): the mean (sel's halves where `e180` is given)."""
-    from casmi.e2s import kread
 
     out = {}
     cand = ~true & np.isfinite(score)  # NaN: not in the read's rival set
@@ -1875,7 +1861,6 @@ def fit_prior(cfg: OConfig, index: dict, read: dict, base_raw: dict, s1_ik14, s2
     and prior the own RR by rival source (database rows, generated rows); per fit the truth share its posterior
     implies outside "natural" (`ScalarPrior.implied_share`) on each set, beside each set's own truths' share.
     Writes reads/<step>_prior.npz (S1 with the S2 fit) and prior_fit.json."""
-    from casmi.e2s import kread
     from casmi.omni.contracts import PRIOR_CLASSES
 
     raw = read["raw"]
@@ -1974,7 +1959,6 @@ def cull_trace(idx: dict, raw: dict, summ: dict) -> dict:
     """A read as the autocull pairs it with the reads before it (`cull`; `idx`, `raw` the read `summ` summarises):
     per query its own RR at the read's cross-fitted lambdas (sel's), per spectrum the guard's NLL, and what pairs
     them: the queries' e180 flags and each spectrum's query (the guard's clusters)."""
-    from casmi.e2s import kread
 
     s = kread.S1(idx, raw)
     return {"rr": s.own_x("all", tuple(summ["sel"]["lambda_halves"]))["rr"], "nll": raw["nll"].astype(np.float64),
@@ -1984,7 +1968,6 @@ def cull_trace(idx: dict, raw: dict, summ: dict) -> dict:
 def cull_trend(now: dict, before: dict) -> dict:
     """Read `now` minus read `before` (`cull_trace`s of one population), paired: sel (e180-balanced, as the
     reference comparison) and the guard's NLL (cluster-robust by query); each {"mean", "se"}."""
-    from casmi.e2s import kread
 
     sel = kread.paired_sel(now["rr"], before["rr"], now["e180"])
     nll = kread.nll_guard(now["nll"], before["nll"], 0.0, now["nll_q"])
@@ -2046,7 +2029,7 @@ def cull_trail(out: Path, cfg: OConfig, step: int, index: dict, fast: tuple | No
     for s in steps[-2:]:
         raw, idx = dict(np.load(out / "reads" / f"{s}.npz")), index
         if fast is not None:
-            idx, raw = fast[0], s1_subset(index, raw, fast_q)[1]
+            idx, raw = fast[0], kread.s1_subset(index, raw, fast_q)[1]
         kind = "fast" if fast is not None else "full" if s in full else "s1"  # `do_read`'s
         trail.append(cull_trace(idx, raw, recs[(s, kind)]))
     return trail
@@ -2430,7 +2413,6 @@ def profile_reads(cfg: OConfig, inp: Inputs, run: Run) -> dict:
     """A read's seconds by stage on the real path, the network as it stands (a read's time does not depend on its
     weights): the reader's setup, its graphs (compile and capture), a fast read twice (the first after the graphs)
     and a full read, each read's summary (`kread.summarise`) apart."""
-    from casmi.e2s import kread
 
     t = time.monotonic()
     lap = lambda: time.monotonic() - t  # noqa: E731
@@ -2446,14 +2428,14 @@ def profile_reads(cfg: OConfig, inp: Inputs, run: Run) -> dict:
     out["graphs"] = len(reader.warm_inputs())
     out["compile"] = compile_record()
     if cfg.fast_reads:
-        fast = s1_subset(index, base_raw, reader.fast_q)
+        fast = kread.s1_subset(index, base_raw, reader.fast_q)
         for i in range(2):
             t = time.monotonic()
             raw, glob = reader(full=False, fast=True)
             out[f"fast_{i}_s"] = lap()
         t = time.monotonic()
         f_index, f_base = fast
-        kread.summarise(f_index, s1_subset(index, raw, reader.fast_q)[1], f_base, cfg.lambdas, glob=glob,
+        kread.summarise(f_index, kread.s1_subset(index, raw, reader.fast_q)[1], f_base, cfg.lambdas, glob=glob,
                         tol=cfg.nll_tol)
         out["fast_summary_s"] = lap()
     t = time.monotonic()

@@ -303,6 +303,59 @@ def test_swap_leaves_the_donor_structure_out():
     assert kread.S1(index, raw).swap("all")["top1"][0] == 0
 
 
+def test_s1_held_marks_queries_by_their_corpus_structure_or_listed_truth_key(tmp_path):
+    from casmi.data.held_panels import Exclusion
+
+    pl.DataFrame({"qid": pl.Series([30, 10, 20, 40], dtype=pl.UInt32), "mol_id": [3, 1, 2, 4]}
+                 ).write_parquet(tmp_path / "queries.parquet")
+    pl.DataFrame({"qid": pl.Series([10, 10, 20, 20, 30, 40], dtype=pl.UInt32),
+                  "ik14": ["A", "X", "B", "A", "C", "D"], "is_true": [True, False, True, False, True, True]}
+                 ).write_parquet(tmp_path / "lists.parquet")
+    ex = Exclusion(spectra=np.zeros(0, bool), mols=np.array([1], np.uint32), keys=pl.Series(["A", "C"]))
+    # By qid: 10 held by its structure (and key A), 20's truth B is free (A is only its rival), 30 held by key alone.
+    assert kread.s1_held(ex, tmp_path).tolist() == [True, False, True, False]
+    pl.DataFrame({"qid": pl.Series([10, 20, 30], dtype=pl.UInt32), "ik14": ["A", "B", "C"], "is_true": [True] * 3}
+                 ).write_parquet(tmp_path / "lists.parquet")
+    with pytest.raises(ValueError, match="exactly one truth"):
+        kread.s1_held(ex, tmp_path)
+
+
+def test_subset_sel_reads_and_pairs_only_the_kept_queries():
+    """The truth ranks first in queries 0-3 and last in 4-7 (two e180, two other each); kept 0-3, sel is 1 and the
+    pairing with a read that ranks it last there gains 1-1/3."""
+    nq = 8
+    kinds = [np.array([0, 1, 2])] * nq
+    win, lose = np.array([1.0, 0, 0]), np.array([-1.0, 0, 0])
+    index, raw = s1_case([win] * 4 + [lose] * 4, [], kinds)
+    _, base = s1_case([lose] * nq, [], kinds)
+    index |= {"nll_q": np.arange(nq), "probe_rows": np.zeros(0, np.int64)}
+    for r in (raw, base):
+        r |= {"s1_gate": np.zeros(3 * nq), "nll": np.ones(nq), "overflow": np.int64(0), "seconds": np.zeros(1)}
+    keep = np.arange(nq) < 4
+    s = kread.subset_sel(index, raw, base, keep, (0.0,))
+    assert s["queries"] == 4 and s["sel"] == pytest.approx(1.0)
+    assert s["vs_base"]["mean"] == pytest.approx(1 - 1 / 3) and s["vs_base"]["n"] == 4
+    assert kread.subset_sel(index, raw, base, ~keep, (0.0,))["sel"] == pytest.approx(1 / 3)
+
+
+def test_held_free_reads_count_only_the_queries_a_read_covered(tmp_path):
+    """A fast read (NaN off its queries) is reported on the queries it read, with and without the held ones."""
+    nq = 8
+    index, raw = s1_case([np.array([1.0, 0, 0])] * nq, [], [np.array([0, 1, 2])] * nq)
+    index |= {"nll_q": np.arange(nq), "probe_rows": np.zeros(0, np.int64)}
+    raw |= {"s1_gate": np.zeros(3 * nq), "nll": np.ones(nq), "overflow": np.int64(0), "seconds": np.zeros(1)}
+    (tmp_path / "reads").mkdir()
+    np.savez(tmp_path / "index.npz", **index)
+    np.savez(tmp_path / "reads/10.npz", **raw)
+    fast = dict(raw, s1_u=np.where(np.repeat(np.arange(nq) < 4, 3)[:, None], raw["s1_u"], np.nan))
+    np.savez(tmp_path / "reads/5.npz", **fast)
+    held = np.arange(nq) % 4 == 0  # queries 0 and 4
+    got = kread.held_free(tmp_path, held, None, (0.0,))
+    assert [(r["step"], r["read"], r["all"]["queries"], r["held_free"]["queries"]) for r in got] == [
+        (5, "fast", 4, 3), (10, "full", 8, 6)]
+    assert got[1]["held_free"]["sel"] == pytest.approx(1.0)
+
+
 def test_lambda_is_cross_fitted_over_query_halves():
     """Each half is read at the lambda the other half chose: a prior that helps only one half's queries moves
     the other half's lambda, not its own."""

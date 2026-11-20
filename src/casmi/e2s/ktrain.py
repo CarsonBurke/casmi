@@ -64,8 +64,8 @@ from torch import nn
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
 from casmi.checkpoint import save_atomic
-from casmi.data.held_panels import SERIES, Exclusion, exclusion
 from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, compiled, use_expandable_segments
+from casmi.data.held_panels import SERIES, Exclusion, exclusion
 from casmi.e2s.gpumatch import TRIM, EdgeCount, RaggedModel, expand
 from casmi.e2s.kpack import (
     COSTS,

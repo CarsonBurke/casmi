@@ -814,8 +814,9 @@ def test_the_kinetics_arms_network_is_rung_2s_kin_field_for_field():
     from casmi.omni.train import kinetics_adducts
 
     kin = ktrain.RUNS / "kin"
-    if not (kin / "config.json").exists() or not ktrain.FWD_V2.exists():
-        pytest.skip("needs rung 2's kin run and the fwd-v2 checkpoint")
+    emas = sorted(kin.glob("ema_*.pt"), key=lambda p: int(p.stem.split("_")[1]))
+    if not (kin / "config.json").exists() or not emas or not ktrain.FWD_V2.exists():
+        pytest.skip("needs rung 2's kin run, a checkpoint of it and the fwd-v2 checkpoint")
     want = json.loads((kin / "config.json").read_text())["model"]
     _, tcfg = load_model(ktrain.FWD_V2, torch.device("cpu"))
     cfg = OConfig(**LADDER["emission"])
@@ -825,8 +826,7 @@ def test_the_kinetics_arms_network_is_rung_2s_kin_field_for_field():
     assert omni.model == model and mine.pop("library") is False and want.pop("library", True) is True  # kin's: fwd-v2's
     assert mine == want
     gate = OmniModel(dataclasses.replace(omni, query=False, readout=False)).emission
-    ema = sorted(kin.glob("ema_*.pt"), key=lambda p: int(p.stem.split("_")[1]))[-1]
-    state = torch.load(ema, map_location="cpu", mmap=True, weights_only=False)["model"]
+    state = torch.load(emas[-1], map_location="cpu", mmap=True, weights_only=False)["model"]
     for name in ("peak_noise", "cond"):
         ref = {k.removeprefix(f"f.{name}."): t.shape for k, t in state.items()
                if k.startswith(f"f.{name}.") and not k.startswith("f.cond.lib.")}
@@ -846,8 +846,9 @@ def test_cull_on_the_recorded_ladder_runs(run):
     """The autocull (`train.cull`) replayed on recorded runs' controlled fast reads (their reads/<step>.npz and
     reads.jsonl records): its verdict at 2400, the step each run stopped at under the cull without trends; and
     `cull_trail` rebuilds the trail the replay kept."""
+    from casmi.e2s.kread import s1_subset
     from casmi.omni.evaluate import run_config
-    from casmi.omni.train import CULL_STATE, RUNS, cull, cull_trace, cull_trail, s1_subset
+    from casmi.omni.train import CULL_STATE, RUNS, cull, cull_trace, cull_trail
 
     out = RUNS / run
     if not (out / "reads" / "2400.npz").exists():
