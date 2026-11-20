@@ -1,0 +1,358 @@
+"""An omni-centred ranker in place of W1's stage 2: omni's evidence channels, c2's q split into PMI and its structure
+prior, and an explicit prior, combined by stage 2's own learner (`casmi.rank.fit_boosters`: LightGBM LambdaRank, its
+recipe and hyperparameters unchanged), so an arm differs from stage 2 only in its inputs, its interaction constraints,
+its objective or its training pools, each named by the arm.
+
+Rows: W1's stage-2 shortlist (the top 500 of stage 1 per query, all formulas; `data/tmp/anatomy_20261120/s2`, the
+exact rows and 141-feature inputs stage 2 ranks), 1,371,319 rows of 2,749 bench v3 dev queries. Every arm is fit
+cross-fitted over five folds of the truth formula (crc32 mod 5), the same folds for every arm, the stage-2 refit
+included; queries whose truth key, molecule or scans the held panels' guard (`casmi.data.held_panels`) or the Enveda
+confirmation panel (keys and formulas) hold are scored, never trained on.
+
+Channels, beside stage 2's (inverse, forward, prior, library, formula):
+  omni   an omni network's score parts on every row (`casmi.omni.evaluate.channels`, the all-formula table
+         data/e2s/omni/w1-all): its total, rho-weighted log-likelihood, R's cell and list terms, per-spectrum
+         log-likelihood max/mean/min, and the spectra it read (`spec_n`).
+  omnip  the network's own structure prior.
+  c2     c2's native q on every row it scored (`c2_q`), and on the predicted formula's rows alone its PMI and
+         formula-conditioned structure prior (`c2_pmi`, `c2_prior`, dc2's served reread). The reread exists on the
+         predicted and the truth formula's rows only (0 % of the other 385,509), so on any other formula its presence
+         would mark the truth's formula; the predicted formula's rows are blind.
+
+Each channel enters as stage 2's scores do (`casmi.rank.feature_exprs`: raw, gap to the query's best, percentile,
+gap to the formula's best, the formula's best against the query's, the formula's mean).
+
+    python scripts/omni/readout.py assemble --omni omni-kin2         # CPU: the candidate table with the channels
+    python scripts/omni/readout.py fit --omni omni-kin2 A1 A2 ...    # CPU: each arm's OOF scores and boosters
+    python scripts/omni/readout.py read --omni omni-kin2             # CPU: per cell, paired against the references
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from zlib import crc32
+
+os.environ.setdefault("POLARS_MAX_THREADS", "6")  # before polars: `casmi.rank.PARAMS` takes its thread count
+
+import numpy as np  # noqa: E402
+import polars as pl  # noqa: E402
+
+M = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(M / "src"))
+
+from casmi import usage  # noqa: E402
+from casmi import rank  # noqa: E402
+from casmi.bench import Bench  # noqa: E402
+from casmi.bench.__main__ import paired_intervals, query_rr  # noqa: E402
+from casmi.data.splits import CLASS_MIX  # noqa: E402
+from casmi.fusion import fused  # noqa: E402
+from casmi.queries import read_queries  # noqa: E402
+
+DATA = M / "data"
+S2 = DATA / "tmp/anatomy_20261120/s2"
+OMNI = DATA / "e2s/omni/w1-all/scores"
+REREAD = DATA / "tmp/dc2_20261120/read/served_reread/eval.parquet"
+CONFIRMATION = DATA / "splits/panel_enveda_ext_frozen.parquet"
+OUT = DATA / "tmp/omnifull_20261120/readout"
+FOLDS = 5
+STAGE2_POOLS = {"np": 1.0, "pub": 1.0}  # W1's stage 2 trains on np and pub, and scores e180 (data/tmp/v10_g/fit.sh)
+OMNI_CHANNELS = {"score": "omni_total", "ll": "omni_ll", "r_cell": "omni_r_cell", "r_list": "omni_r_list",
+                 "prior": "omni_prior", "spec_max": "omni_spec_max", "spec_mean": "omni_spec_mean",
+                 "spec_min": "omni_spec_min", "n_spec": "spec_n"}
+FORM = {"ppm", "abs_ppm", "query_mass", "n_cands", "n_formulas", "formula_isomers", "formula_share",
+        "formula_literature", "formula_np", "formula_library"}
+
+
+# ---------------------------------------------------------------------------------------------------- the table
+
+
+def bench() -> Bench:
+    return Bench(DATA / "bench/v3/dev", DATA)
+
+
+def shortlist_index(b: Bench) -> tuple[np.ndarray, np.ndarray]:
+    """(bench rows that are shortlist rows, each one's row in the shortlist arrays)."""
+    rows = np.load(S2 / "pool_row.npy")
+    pr = b.rows["pool_row"]
+    listed = np.flatnonzero(pr >= 0)
+    idx = np.searchsorted(rows, pr[listed])
+    assert (rows[idx] == pr[listed]).all()
+    return listed, idx
+
+
+def c2_columns(b: Bench, n: int) -> pl.DataFrame:
+    """Per shortlist row (in its order): c2's native q wherever the bench holds it, and its PMI and prior on the
+    predicted formula's rows alone (`__doc__`)."""
+    listed, idx = shortlist_index(b)
+    qi = np.repeat(np.arange(b.queries.height), np.diff(b.query_off))[listed]
+    t = pl.DataFrame({"i": idx, "qid": b.queries["qid"].to_numpy()[qi].astype(np.uint32),
+                      "drawing_id": b.rows["drawing_id"][listed].astype(np.uint32),
+                      "q": b.rows["q"][listed], "predicted": b.rows["predicted_formula"][listed]})
+    reread = pl.read_parquet(REREAD).with_columns(pl.col("drawing_id").cast(pl.UInt32))
+    t = t.join(reread, on=["qid", "drawing_id"], how="left", validate="m:1").sort("i")
+    assert t["i"].to_list() == list(range(n)), "a shortlist row without its bench row"
+    blind = pl.col("predicted")
+    return t.select(c2_q=pl.col("q").fill_nan(None),
+                    c2_pmi=pl.when(blind).then(pl.col("q_cond") - pl.col("q_prior")),
+                    c2_prior=pl.when(blind).then(pl.col("q_prior")))
+
+
+def assemble(omni: str | None) -> Path:
+    """The shortlist's candidate table (stage 2's inputs and c2's columns) with omni network `omni`'s channels (None:
+    without), sorted by qid as `fit_boosters` needs; written once per network."""
+    out = OUT / f"cands_{omni or 'base'}.parquet"
+    if out.exists():
+        return out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if omni is None:
+        cands = pl.read_parquet(S2 / "cands.parquet")
+        assert cands["qid"].is_sorted()
+        cands = pl.concat([cands, c2_columns(bench(), cands.height)], how="horizontal")
+    else:
+        cands = pl.read_parquet(assemble(None))
+        ch = (pl.read_parquet(OMNI / f"{omni}_channels.parquet")
+              .select("qid", "ik14", *[pl.col(k).cast(pl.Float64).alias(v) for k, v in OMNI_CHANNELS.items()]))
+        cands = cands.join(ch, on=rank.KEYS, how="left", validate="1:1", maintain_order="left")
+        missing = cands["omni_total"].is_null().mean()
+        assert missing < 0.01, f"omni {omni} leaves {missing:.1%} of the shortlist unscored"
+    cands.write_parquet(out)
+    return out
+
+
+def network_of(arm: "Arm", omni: str) -> str | None:
+    """The omni network an arm reads (None for an arm without omni's families)."""
+    return omni if {"OMNI", "OMNIP"} & set(arm.keep) else None
+
+
+# ---------------------------------------------------------------------------------------------------- the folds
+
+
+def fold_map(b: Bench) -> pl.DataFrame:
+    """(qid, fold): the truth formula's crc32 mod `FOLDS` (a query without one by its qid)."""
+    f = b.queries.select("qid", "truth_formula")
+    return f.select(pl.col("qid"), fold=pl.Series([
+        (crc32(t.encode()) if t else int(q)) % FOLDS for q, t in f.iter_rows()], dtype=pl.Int64))
+
+
+def trainable(b: Bench) -> np.ndarray:
+    """The bench queries a fit may train on: none whose truth key, molecule or scans the held panels' guard holds,
+    nor whose truth key or formula the Enveda confirmation panel holds (scripts/bench/decode.py's embargo)."""
+    from casmi.data.held_panels import exclusion
+
+    held = exclusion(corpus=DATA / "corpus")
+    q = b.queries
+    spectrum_row = b.scan_meta["spectrum_row"].to_numpy()
+    scan_query = np.repeat(np.arange(q.height), np.diff(b.scan_off))
+    held_scan = np.bincount(scan_query[held.spectra[spectrum_row]], minlength=q.height) > 0
+    conf = pl.read_parquet(CONFIRMATION, columns=["key", "formula"])
+    keys = pl.concat([held.keys, conf["key"]]).unique()
+    out = ~(q["truth_key"].is_in(keys.implode()).fill_null(False).to_numpy()
+            | np.isin(q["mol_id"].to_numpy(), held.mols) | held_scan
+            | q["truth_formula"].is_in(conf["formula"].unique().implode()).fill_null(False).to_numpy())
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------- the arms
+
+
+def families(names: list[str]) -> dict[str, list[str]]:
+    """Each feature's family: INV (the inverse model's scores, and stage-1-guided generation's features, which read
+    them), FWD, OMNI (omni's evidence), OMNIP (its prior), PMI, C2P (c2's prior), C2Q
+    (c2's unsplit q), LIB, FORM, PRIOR (the explicit prior: catalogue, popularity, NP, generation)."""
+    out: dict[str, list[str]] = {k: [] for k in
+                                 ("INV", "FWD", "OMNI", "OMNIP", "PMI", "C2P", "C2Q", "LIB", "FORM", "PRIOR")}
+    for n in names:
+        fam = ("INV" if n.startswith(("inv_", "xe_", "joint_", "guided")) else
+               "FWD" if n.startswith("fwd_") else
+               "OMNIP" if n.startswith("omni_prior") else
+               "OMNI" if n.startswith("omni_") or n == "spec_n" else
+               "PMI" if n.startswith("c2_pmi") else
+               "C2P" if n.startswith("c2_prior") else
+               "C2Q" if n.startswith("c2_q") else
+               "LIB" if n.startswith(("lib_", "ana_")) or n == "in_library" else
+               "FORM" if n in FORM else "PRIOR")
+        out[fam].append(n)
+    return out
+
+
+STAGE2 = ("INV", "FWD", "PRIOR", "LIB", "FORM")
+OMNI_CORE = ("OMNI", "OMNIP", "PMI", "C2P", "C2Q", "PRIOR", "LIB", "FORM")
+
+
+@dataclass(frozen=True)
+class Arm:
+    """`keep` the families read; `constraints` None (any interaction), "additive" (each tree one family) or a pair
+    of families no tree may combine; `objective` LightGBM's; `pools` the training pools."""
+    keep: tuple[str, ...]
+    constraints: str | tuple[str, str] | None = None
+    objective: str = "lambdarank"
+    pools: dict = field(default_factory=lambda: dict(STAGE2_POOLS))
+
+
+E180 = {"np": 1.0, "pub": 1.0, "e180": 1.0}
+ARMS = {
+    "S2": Arm(STAGE2),  # stage 2's 141 inputs, refit on the formula folds: the matched reference
+    "A1": Arm(OMNI_CORE),  # omni + c2 split + explicit prior + library + formula; no inverse, no forward model
+    "A2": Arm(("OMNI", "OMNIP", "PRIOR", "LIB", "FORM")),  # no c2: the held panels' clean arm
+    "A3": Arm(OMNI_CORE + ("INV",)),
+    "A4": Arm(STAGE2 + ("OMNI", "OMNIP", "PMI", "C2P", "C2Q")),  # does omni add to the full stack
+    "A5": Arm(("OMNI", "OMNIP", "PMI", "C2P", "C2Q", "FORM")),  # no explicit prior, no library
+    "A6": Arm(OMNI_CORE, "additive"),  # A1 with no cross-family interaction
+    "A1x": Arm(OMNI_CORE, objective="rank_xendcg"),
+    "S2e": Arm(STAGE2, pools=E180),
+    "A1e": Arm(OMNI_CORE, pools=E180),
+    # A1 with one family pair kept apart
+    "A1-omni*prior": Arm(OMNI_CORE, ("OMNI", "PRIOR")),
+    "A1-pmi*prior": Arm(OMNI_CORE, ("PMI", "PRIOR")),
+    "A1-omni*pmi": Arm(OMNI_CORE, ("OMNI", "PMI")),
+    "A1-omni*form": Arm(OMNI_CORE, ("OMNI", "FORM")),
+    "A1-omni*lib": Arm(OMNI_CORE, ("OMNI", "LIB")),
+    "A1-pmi*c2p": Arm(OMNI_CORE, ("PMI", "C2P")),
+}
+
+
+def arm_features(arm: Arm, names: list[str]) -> tuple[list[str], dict]:
+    """(the features `arm` drops, its LightGBM parameters beyond stage 2's)."""
+    fam = families(names)
+    kept = [n for n in names if any(n in fam[f] for f in arm.keep)]
+    drop = [n for n in names if n not in kept]
+    params: dict = {"objective": arm.objective}
+    if arm.objective != "lambdarank":
+        params |= {"metric": "ndcg"}
+    if arm.constraints == "additive":
+        params["interaction_constraints"] = [[kept.index(n) for n in fam[f]] for f in arm.keep if fam[f]]
+    elif arm.constraints is not None:
+        a, c = (set(fam[f]) for f in arm.constraints)
+        params["interaction_constraints"] = [[i for i, n in enumerate(kept) if n not in a],
+                                             [i for i, n in enumerate(kept) if n not in c]]
+    return drop, params
+
+
+def fit(omni: str, name: str) -> None:
+    """Arm `name`'s boosters and OOF scores over the shortlist (`OUT/<network>/<name>.npy`, its record beside; an
+    arm without omni's families under `base`, shared by every network)."""
+    arm = ARMS[name]
+    net = network_of(arm, omni)
+    out = OUT / (net or "base")
+    out.mkdir(parents=True, exist_ok=True)
+    if (out / f"{name}.npy").exists():
+        return
+    t0 = time.time()
+    with usage.Scope(whole=True) as scope:
+        cands = pl.read_parquet(assemble(net))
+        b = bench()
+        folds = fold_map(b)
+        ok = b.queries["qid"].filter(pl.Series(trainable(b)))
+        queries = read_queries(DATA / "splits/queries.parquet")
+        drop, params = arm_features(arm, rank.features(cands.head(0))[1])
+        boosters = rank.fit_boosters(
+            cands, queries.filter(pl.col("qid").is_in(ok.implode())), FOLDS, 600, params=params, max_neg=2000,
+            drop=tuple(drop), pools=arm.pools, non_np_share=0.22, hard_neg=500, hard_by="joint_mean",
+            popularity=pl.read_parquet(S2 / "popularity.parquet"), class_mix=CLASS_MIX, fold_map=folds)
+        oof, _ = rank.score_oof(cands, boosters, fold_map=folds)
+    np.save(out / f"{name}.npy", oof)
+    for f, booster in enumerate(boosters):
+        booster.save_model(str(out / f"{name}_fold{f}.txt"))
+    rec = {"arm": name, "spec": {"keep": arm.keep, "constraints": arm.constraints, "objective": arm.objective,
+                                 "pools": arm.pools},
+           "features": boosters[0].feature_name(), "trained_queries": int(ok.len()), "wall_s": time.time() - t0,
+           "usage": scope.report()}
+    (out / f"{name}.json").write_text(json.dumps(rec, indent=1, default=str) + "\n")
+    print(json.dumps({k: v for k, v in rec.items() if k != "features"}, default=str), flush=True)
+
+
+# ---------------------------------------------------------------------------------------------------- the reads
+
+
+def to_bench(b: Bench, s: np.ndarray, listed: np.ndarray, idx: np.ndarray) -> np.ndarray:
+    out = np.full(len(b.rows["key"]), np.nan)
+    out[listed] = s[idx]
+    return out
+
+
+def fuse_q(b: Bench, s: np.ndarray, weight: float = 2.0) -> np.ndarray:
+    """The release's fusion of a W1-like score `s` (bench rows) with 2 c2 q within (query, formula)."""
+    qi = np.repeat(np.arange(len(b.queries)), np.diff(b.query_off))
+    on = np.isfinite(s)
+    t = pl.DataFrame({"qid": qi[on], "formula": b.rows["formula_code"][on], "s": s[on],
+                      "q": b.rows["q"][on]}).with_columns(pl.col("q").fill_nan(None))
+    out = np.full(len(s), np.nan)
+    out[on] = fused(t, "q", weight, ["s"])["s"].to_numpy()
+    return out
+
+
+def read(omni: str, draws: int = 2000) -> dict:
+    """Every fitted arm (alone and, for arms without c2, + 2q) and omni alone against served stage 2 + 2q and the
+    stage-2 refit + 2q, on the shortlist's rows (c2's writes unscored for every score, incumbents masked alike),
+    per pool x class, rosters all and predicted; paired 95% bootstrap intervals preserving cell sizes."""
+    b = bench()
+    listed, idx = shortlist_index(b)
+    on = np.zeros(len(b.rows["key"]), bool)
+    on[listed] = True
+    cands = pl.read_parquet(assemble(omni), columns=["omni_total"])
+    scores = {k: np.where(on, b.rows[k], np.nan) for k in ("stage1", "stage2", "stage2_q")}
+    scores["omni"] = to_bench(b, cands["omni_total"].to_numpy(), listed, idx)
+    scores["omni+2q"] = fuse_q(b, scores["omni"])
+    for p in [*sorted((OUT / "base").glob("*.npy")), *sorted((OUT / omni).glob("*.npy"))]:
+        s = to_bench(b, np.load(p), listed, idx)
+        scores[p.stem] = s
+        if not {"PMI", "C2P", "C2Q"} & set(ARMS[p.stem].keep):
+            scores[f"{p.stem}+2q"] = fuse_q(b, s)
+    refs = [r for r in ("stage2_q", "S2+2q") if r in scores]
+    result: dict = {"omni": omni, "rosters": {}}
+    for roster in ("all", "predicted"):
+        per = query_rr(b, scores, roster).with_columns(cell=pl.col("panel") + "/" + pl.col("stratum"))
+        per.write_parquet(OUT / omni / f"per_query_{roster}.parquet")
+        cells: dict = {}
+        for cell, block in [("all", per), *sorted(per.group_by("cell"), key=lambda kv: kv[0][0])]:
+            cell = cell if isinstance(cell, str) else cell[0]
+            strata = block["cell"].to_numpy()
+            row = {"n": block.height, "rr": {k: float(block[k].mean()) for k in scores}}
+            for ref in refs:
+                names = [k for k in scores if k != ref]
+                delta = block.select(names).to_numpy() - block[ref].to_numpy()[:, None]
+                ci = paired_intervals(delta, strata, draws)
+                row[f"vs {ref}"] = {k: [float(delta[:, j].mean()), *map(float, ci[j])] for j, k in enumerate(names)}
+            cells[cell] = row
+        result["rosters"][roster] = cells
+    (OUT / omni / "read.json").write_text(json.dumps(result, indent=1) + "\n")
+    return result
+
+
+def show(result: dict, names: list[str] | None = None) -> None:
+    for roster, cells in result["rosters"].items():
+        print(f"\n== roster {roster}: RR (and minus stage2_q)")
+        keys = names or list(next(iter(cells.values()))["rr"])
+        print("cell".ljust(10) + "n".rjust(6) + "".join(k[:12].rjust(13) for k in keys))
+        for cell, row in cells.items():
+            print(cell.ljust(10) + str(row["n"]).rjust(6) + "".join(f"{row['rr'][k]:.3f}".rjust(13) for k in keys))
+            d = row.get("vs stage2_q", {})
+            print(" " * 16 + "".join((f"{d[k][0]:+.3f}" if k in d else "").rjust(13) for k in keys))
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("stage", choices=("assemble", "fit", "read"))
+    ap.add_argument("arms", nargs="*")
+    ap.add_argument("--omni", required=True, help="the omni network's score name in data/e2s/omni/w1-all/scores")
+    args = ap.parse_args()
+    if args.stage == "assemble":
+        print(assemble(args.omni))
+    elif args.stage == "fit":
+        unknown = set(args.arms) - set(ARMS)
+        if unknown:
+            ap.error(f"unknown arms {sorted(unknown)}")
+        for name in args.arms or list(ARMS):
+            fit(args.omni, name)
+    else:
+        show(read(args.omni))
+
+
+if __name__ == "__main__":
+    main()

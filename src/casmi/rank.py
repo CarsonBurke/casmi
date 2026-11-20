@@ -92,7 +92,12 @@ FLAGS = ("in_pubchem", "in_coconut", "in_lotus", "in_library", "generated", "gui
 # Scores where larger is better, relativised within each query (and within the formula group).
 SCORES = ("prior", "inv_mean", "inv_max", "xe_mean", "xe_max", "joint_mean", "joint_max", "fwd_ll", "fwd_ll_mean", "fwd_explained", "fwd_matched", "fwd_entsim", "fwd_ll_b3", "fwd_score", "fwd_readout", "comb_readout", "omni_score", "omni_novel_bonus", "lib_sim_max", "lib_sim_mean",
           "lib_frag_max", "ana_max", "ana_wmean", "ana_t1", "ana_tmax5", "tana_max", "tana_wmean", "tana_t1",
-          "env_ratio", "env_np", "env_np_min", "env_seen", "occam_support", "occam_prior", "occam_exact", *(c for c in EDIT_SCORES if c.endswith("_g")))  # `casmi.envprior.ENV_SCORES`
+          "env_ratio", "env_np", "env_np_min", "env_seen", "occam_support", "occam_prior", "occam_exact",
+          # An omni network's score parts (`casmi.omni.evaluate.channels`) and c2's q split into PMI and its
+          # formula-conditioned structure prior, for a readout over the channels (`scripts/omni/readout.py`).
+          "omni_total", "omni_ll", "omni_r_cell", "omni_r_list", "omni_prior", "omni_spec_max", "omni_spec_mean",
+          "omni_spec_min", "c2_q", "c2_pmi", "c2_prior",
+          *(c for c in EDIT_SCORES if c.endswith("_g")))  # `casmi.envprior.ENV_SCORES`
 # What the query's spectra are like (the same on each of its candidates), read as they are: through
 # interactions, they let stage 2 weigh the forward scores by the spectrum (kept peaks per spectrum, spectra,
 # entropy and largest share of the peak weights).
