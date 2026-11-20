@@ -66,7 +66,7 @@ def test_ranker_learns_informative_score():
     for max_neg in (None, 5):  # negative subsampling for training still scores every candidate
         oof, _, _ = fit_oof(cands, queries, folds=3, rounds=50, max_neg=max_neg)
         assert np.isfinite(oof).all()
-        ranks = true_ranks(cands.with_columns(pl.Series("s", oof)), "s")["rank"].to_numpy()
+        ranks = true_ranks(cands.with_columns(pl.Series("s", oof), mkey=pl.col("ik14")), "s")["rank"].to_numpy()
         assert np.mean(1 / ranks) > 2 * random_mrr
 
 
@@ -125,7 +125,7 @@ def test_non_np_truths_scored_and_trained_on():
     member_truth = cands.filter(pl.col("is_true") & pl.col("in_coconut"))["qid"].to_numpy()
 
     def mrr(c: pl.DataFrame, s: np.ndarray) -> float:
-        return float(np.mean(1 / true_ranks(c.with_columns(pl.Series("s", s)), "s")["rank"].to_numpy()))
+        return float(np.mean(1 / true_ranks(c.with_columns(pl.Series("s", s), mkey=pl.col("ik14")), "s")["rank"].to_numpy()))
 
     oof0, non0, _ = fit_oof(cands, queries, folds=4, rounds=60, max_neg=None)
     changed = np.unique(cands["qid"].to_numpy()[oof0 != non0])
@@ -162,7 +162,7 @@ def test_shortlist_view_scores_as_the_whole_table():
     is_true[np.argmin(s1)] = False
     full = pl.DataFrame({"qid": qid, "is_true": is_true, "rank_score": s1,
                          "rank_score_non_np": s1 + rng.normal(size=qid.size), "pc_literature": 3.0,
-                         "pc_patents": 1.0, "pc_synonyms": 2})
+                         "pc_patents": 1.0, "pc_synonyms": 2}).with_columns(mkey=pl.int_range(pl.len()).cast(pl.String))
     short = full.select(shortlist(MAX_RANK))["rank_score"].to_numpy()
     assert not short[np.argmin(s1)] and (full["is_true"].to_numpy() & ~short).any()
     oof = rng.integers(0, 3, short.sum()) * 1e-12

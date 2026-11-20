@@ -24,6 +24,7 @@ Ranked tables are read row-aligned with the pool when they are (both sorted by q
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -31,7 +32,7 @@ import polars as pl
 import pyarrow.parquet as pq
 
 from casmi.eval.report import prior_score
-from casmi.metric import expected_rr
+from casmi.metric import expected_rr, key_counts
 from casmi.queries import read_queries
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -47,18 +48,32 @@ RANKED = {
     "joint_x2_hn": "ranked_joint_x2_hn.parquet",  # LB 0.380
     "libonly": "ranked_libonly.parquet",
 }
-def per_query(starts: np.ndarray, is_true: np.ndarray, s: np.ndarray) -> np.ndarray:
-    """Expected RR per query (NaN where the truth is not among the candidates)."""
-    s = np.where(np.isnan(s), -np.inf, s)
-    st = np.maximum.reduceat(np.where(is_true, s, -np.inf), starts)
-    has = np.logical_or.reduceat(is_true, starts)
-    n = np.diff(np.r_[starts, len(s)])
-    st_row = np.repeat(st, n)
-    neg = ~is_true
-    better = np.add.reduceat((neg & (s > st_row)).astype(np.int64), starts)
-    tied = np.add.reduceat((neg & (s == st_row)).astype(np.int64), starts)
-    rr = expected_rr(better, tied)
-    return np.where(has, rr, np.nan)
+def per_query(starts: np.ndarray, is_true: np.ndarray, s: np.ndarray,
+              keys_of: Callable[[np.ndarray], Sequence[str | None]] | None = None) -> np.ndarray:
+    """Expected RR per query (NaN where the truth is not among the candidates); unscored (NaN) rows rank last. With
+    `keys_of` (the metric keys of given rows) a rival counts once per key (`casmi.metric.key_counts`)."""
+    _, better, tied, has = key_counts(starts, is_true, np.where(np.isnan(s), -np.inf, s), keys_of)
+    return np.where(has, expected_rr(better, tied), np.nan)
+
+
+def pool_keys(pool: Path) -> Callable[[np.ndarray], list[str | None]]:
+    """The metric keys of rows of `pool` by position: of their SMILES, through the key cache, each row resolved once
+    across calls (the systems share most contending rows)."""
+    from casmi.eval.candidates import metric_keys
+    from casmi.rank import read_rows
+
+    known: dict[int, str | None] = {}
+
+    def keys_of(rows: np.ndarray) -> list[str | None]:
+        todo = np.array([r for r in rows.tolist() if r not in known], np.int64)
+        if len(todo):
+            smiles = read_rows(pool, ["smiles"], todo)["smiles"]
+            keys = metric_keys(smiles.drop_nulls().unique().to_list(), 8)
+            got = smiles.to_frame().join(keys, on="smiles", how="left", maintain_order="left")["key"].to_list()
+            known.update(zip(todo.tolist(), got, strict=True))
+        return [known[r] for r in rows.tolist()]
+
+    return keys_of
 
 
 def main() -> None:
@@ -76,6 +91,7 @@ def main() -> None:
     assert (np.diff(qid.astype(np.int64)) >= 0).all()
     starts = np.flatnonzero(np.r_[True, qid[1:] != qid[:-1]])
     is_true = pool["is_true"].to_numpy()
+    keys_of = pool_keys(args.pool)  # rivals count once per metric key; keys are read for the contending rows only
     member = (pool["in_coconut"] | pool["in_lotus"]).fill_null(False).to_numpy().astype(np.float64)
     prior = pool.select(prior_score()).to_series().to_numpy()
     out = {"qid": qid[starts]}
@@ -90,9 +106,9 @@ def main() -> None:
     clr_member = np.where(is_true, 0.0, member)
     for name, m in (("prior", None), ("np_prior", member), ("np_last", -member)):
         s = prior if m is None else 100 * m + prior
-        out[name] = per_query(starts, is_true, s)
+        out[name] = per_query(starts, is_true, s, keys_of)
         if m is not None:
-            out[f"{name}_clr"] = per_query(starts, is_true, 100 * (clr_member if name == "np_prior" else -clr_member) + prior)
+            out[f"{name}_clr"] = per_query(starts, is_true, 100 * (clr_member if name == "np_prior" else -clr_member) + prior, keys_of)
     out["prior_clr"] = out["prior"]
     del member, clr_member, prior
 
@@ -107,9 +123,9 @@ def main() -> None:
                           how="left").sort("row")
             print(f"{name}: aligned by (qid, ik14); {r['rank_score'].is_null().sum()} pool rows unscored", flush=True)
             r = r.with_columns(pl.col("^rank_score.*$").fill_null(-np.inf))
-        out[name] = per_query(starts, is_true, r["rank_score"].to_numpy())
+        out[name] = per_query(starts, is_true, r["rank_score"].to_numpy(), keys_of)
         if "rank_score_non_np" in cols:
-            out[f"{name}_clr"] = per_query(starts, is_true, r["rank_score_non_np"].to_numpy())
+            out[f"{name}_clr"] = per_query(starts, is_true, r["rank_score_non_np"].to_numpy(), keys_of)
         print(f"{name}: done", flush=True)
         del r
 
