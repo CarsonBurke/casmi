@@ -466,3 +466,27 @@ vectors in Astra's `mix24/witnesses.parquet`. `scripts.rerank.provenance_placebo
 insertion q/F outputs by their declared physical keys. The consumer is the
 [exact mix and within-provenance ablation](../ABLATIONS.md#exact-mix24-transfer-and-within-provenance-placebo-join).
 `exact_mix24_placebo_inputs.sha256` binds the external reads and local reader/edge ledgers.
+
+### Physics placement support
+
+`data/tmp/physics_20261119/placement_support/` retains the diagnostic for the 4,872
+same-formula metric-key crossings in Astra's .510 placement loss ledger. It holds
+`crossings.parquet` (266,351 B, per-edge support mass and fragment-table count margin),
+`summary.tsv` (10,253 B, source and Tanimoto breakdown), `f_margin.tsv` (5,980 B,
+source and native F margin sign), and `usage.json` (2,730 B, bindings and resources).
+`placement_support_first/usage.json` is the first run's resource comparison. Builder
+[scripts/physics/placement_support.py](../scripts/physics/placement_support.py) reads
+the archived chemistry ledger, eval_lists/v1 acquisitions, the shared spectrum store,
+and registered molstore records. The ABLATIONS entry consumes these files. No
+fragment or spectrum store was extended.
+
+`data/tmp/physics_20261119/matched_panel/` retains the prospective S2 assignment
+panel of 7,138 same-formula member/scan pairs. `pairs.parquet` (226,924 B) binds
+physical spectrum positions and packed fragment rows to the distinct endpoint keys
+and registered Morgan distances. `summary.tsv` (287 B) counts source, CE and
+similarity support. `usage.json` (1,591 B) records source table bindings and resource
+measurements. `matched_panel_first/usage.json` preserves the original resource
+measurement. [Builder](../scripts/physics/matched_panel.py) projects ksel's S2 member
+IDs, kgroups rosters and conditions, the registered mirror groups and the anchor
+fingerprints. The physics assignment evaluation and the ABLATIONS entry consume
+these files.
