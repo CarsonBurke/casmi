@@ -105,6 +105,9 @@ def _imap(fn: Callable, items: list, workers: int, chunk: int, desc: str) -> Ite
 
 
 def _imap_tasks(fn: Callable, tasks: list, workers: int, desc: str) -> Iterator:
+    if workers == 0:
+        yield from map(fn, tasks)
+        return
     with mp.get_context("forkserver").Pool(workers) as pool:
         yield from tqdm(pool.imap(fn, tasks), total=len(tasks), desc=desc)
 
