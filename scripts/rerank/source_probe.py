@@ -9,8 +9,10 @@ import polars as pl
 from scipy.optimize import minimize
 
 from casmi import usage
+from casmi.chem import parse_formula
 from scripts.rerank.hierarchical import groups, log_conditional, source_features, split_origins
 from scripts.rerank.reader import MANIFEST, RIDGE, Lists, features, held_out, read_rows, summarize
+from scripts.rerank.requirement_curve import panel_weights
 from scripts.rerank.source_bar import SETUP, public_moments, response_bounds
 
 DREAMS = Path("data/tmp/dreams_20261108/emb")
@@ -108,7 +110,7 @@ def fit_origin(base, z, lists, include, classes):
 
 
 def compute(candidate, origin, v, logits, count):
-    per_auc, top, nll = np.full((3, count), np.nan, dtype=np.float64)
+    per_auc, top, nll, confidence, brier = np.full((5, count), np.nan, dtype=np.float64)
     for start, size in zip(origin.start, origin.size, strict=True):
         sl = slice(start, start + size)
         true = origin.truth[sl]
@@ -120,17 +122,70 @@ def compute(candidate, origin, v, logits, count):
         other = scores[~true]
         per_auc[qid] = np.mean((positive > other) + .5 * (positive == other))
         top[qid] = 1 / np.count_nonzero(scores == positive) if positive == scores.max() else 0.
-        nll[qid] = np.logaddexp.reduce(scores) - positive
+        logz = np.logaddexp.reduce(scores)
+        p = np.exp(scores - logz)
+        nll[qid] = logz - positive
+        confidence[qid] = p.max()
+        brier[qid] = np.dot(p, p) + 1 - 2 * p[true].item()
 
     formula = origin.group[candidate.group]
     order = np.lexsort((candidate.slot, formula))
     starts = np.flatnonzero(np.r_[True, formula[order[1:]] != formula[order[:-1]]])
     lists = groups(candidate.qid[order], candidate.truth[order], candidate.slot[order], starts)
     rr = lists.rr((v + logits[candidate.group])[order], count)
-    return rr, per_auc, top, nll
+    return rr, per_auc, top, nll, confidence, brier
 
 
-def run(out):
+def homolog_holdouts(queries):
+    """Remove exact formulas and single CH2 homologs of each held-out source formula."""
+    profiles = []
+    for formula in queries["formula"]:
+        comp = parse_formula(formula)
+        c, h = comp.pop("C", 0), comp.pop("H", 0)
+        profiles.append((tuple(sorted(comp.items())), c, h))
+    source = queries["pool"].to_numpy()
+    for pool in sorted(set(source)):
+        test = source == pool
+        excluded = {(other, c + dc, h + 2 * dc)
+                    for (other, c, h), selected in zip(profiles, test, strict=True) if selected
+                    for dc in (-1, 0, 1)}
+        train = ~test & np.array([p not in excluded for p in profiles])
+        yield pool, train, test
+
+
+def calibration_summary(frame, all_stats):
+    panels, residual = panel_weights(frame)
+    source = frame["pool"].to_numpy()
+    cells = {"all": np.ones(len(frame), bool), **{p: source == p for p in sorted(set(source))}}
+    result, bins = [], []
+    for arm, (auc, top, nll, confidence, brier) in all_stats.items():
+        ok = np.isfinite(confidence)
+        for panel, weights in panels.items():
+            for cell, mask in cells.items():
+                keep = ok & mask & (weights > 0)
+                if not keep.any():
+                    continue
+                w = weights[keep]
+                z = w / w.sum()
+                idx = np.minimum((confidence[keep] * 10).astype(int), 9)
+                mass = np.bincount(idx, weights=z, minlength=10)
+                predicted = np.bincount(idx, weights=z * confidence[keep], minlength=10)
+                observed = np.bincount(idx, weights=z * top[keep], minlength=10)
+                result.append((arm, panel, cell, int(keep.sum()), w.sum(), 1 / (z @ z), z @ auc[keep],
+                               z @ top[keep], z @ confidence[keep], z @ nll[keep], z @ brier[keep],
+                               np.abs(predicted - observed).sum()))
+                for k in np.flatnonzero(mass):
+                    bins.append((arm, panel, cell, int(k), mass[k], predicted[k] / mass[k], observed[k] / mass[k]))
+    return (
+        pl.DataFrame(result, schema=["arm", "panel", "cell", "queries", "mass", "n_eff", "auc", "accuracy",
+                                     "confidence", "nll", "brier", "ece10"], orient="row"),
+        pl.DataFrame(bins, schema=["arm", "panel", "cell", "bin", "within_cell_mass", "confidence", "accuracy"],
+                     orient="row"),
+        residual,
+    )
+
+
+def run(out, *, calibration_only=False):
     q = pl.read_parquet(MANIFEST / "queries.parquet").sort("qid")
     rows = read_rows(q).join(q.select("qid", "formula"), on=["qid", "formula"], how="semi", maintain_order="left")
     lists = Lists.from_rows(rows)
@@ -159,13 +214,16 @@ def run(out):
     if names != models["within_features"]:
         raise ValueError("Archived within-origin features changed")
     _, assignments = held_out(q)
+    if calibration_only:
+        assignments["source_homolog"] = list(homolog_holdouts(q))
     fits, outputs, quality = {}, {}, {}
     classes = 5
     for setup, partitions in assignments.items():
         within = np.empty(len(ordered), dtype=np.float64)
         logits = {arm: np.empty(len(origins.qid), dtype=np.float64) for arm in arms}
         for label, train, test in partitions:
-            coef = np.array(models["models"][f"{setup}/within/{label}"]["coefficients"])
+            base_setup = SETUP if setup == "source_homolog" else setup
+            coef = np.array(models["models"][f"{base_setup}/within/{label}"]["coefficients"])
             active = test[candidates.qid]
             within[active] = ordered[active] @ coef
             take = test[origins.qid]
@@ -177,12 +235,24 @@ def run(out):
         v = log_conditional(within, candidates)
         for arm, score in logits.items():
             name = f"{setup}_{arm}"
-            rr, auc, top, nll = compute(candidates, origins, v, score, len(q))
-            outputs[name] = rr
-            quality[name] = (auc, top, nll)
-        if not np.allclose(outputs[f"{setup}_evidence"],
+            rr, *stats = compute(candidates, origins, v, score, len(q))
+            if setup != "source_homolog":
+                outputs[name] = rr
+            quality[name] = stats
+        if setup != "source_homolog" and not np.allclose(outputs[f"{setup}_evidence"],
                            old[f"{setup}_calibrated_origin"].to_numpy(), atol=1e-5, rtol=0):
             raise ValueError("Independent source fitting did not reproduce calibrated-origin comparator")
+    if calibration_only:
+        saved_probe = pl.read_parquet(out / "source_probe_queries.parquet").sort("qid")
+        for name, scores in outputs.items():
+            if not np.allclose(scores, saved_probe[name].to_numpy(), rtol=0, atol=1e-12):
+                raise ValueError(f"Archived source scores did not replay for {name}")
+        quality_table, bins, residual = calibration_summary(saved_probe, quality)
+        quality_table.write_csv(out / "source_calibration.csv")
+        bins.write_csv(out / "source_calibration_bins.csv")
+        return {"models": fits, "moment_residual": float(residual),
+                "homolog_purge": "exact elemental formula and one CH2 increment/decrement"}
+    quality = {name: values[:3] for name, values in quality.items()}
     first = pl.read_parquet(out / "reader_queries.parquet", columns=["qid", "formula_conditional"])
     saved = old.join(first, on="qid", validate="1:1").with_columns(*[pl.Series(c, a) for c, a in outputs.items()])
     saved = saved.with_columns(*[
@@ -226,11 +296,13 @@ def run(out):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--calibration-only", action="store_true")
     args = parser.parse_args()
     with usage.Scope() as scope:
-        receipt = run(args.out)
+        receipt = run(args.out, calibration_only=args.calibration_only)
     receipt.update(scope=scope.report(), process=usage.process())
-    (args.out / "source_probe_usage.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    name = "source_calibration_usage.json" if args.calibration_only else "source_probe_usage.json"
+    (args.out / name).write_text(json.dumps(receipt, indent=2) + "\n")
 
 
 if __name__ == "__main__":
