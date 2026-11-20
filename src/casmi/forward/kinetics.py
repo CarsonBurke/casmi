@@ -700,10 +700,10 @@ class Emission(nn.Module):
                   r: dict[str, torch.Tensor]) -> _RowKinetics:
         """The soft-capped logits per energy (n, ITEMS, K) of rows `r` (row_spec, row_mass, row_h, row_o,
         row_formula, optional row_lattice, optional row_price) of the batch `b`, `inst` the per-instance acquisition
-        terms and `cls` each instance's adduct class. `row_price` (n, ITEMS) float32: per row an additive term in each
-        item's logit, at every energy, before the soft cap and the validity mask, so it reaches every normaliser
-        (the energy z, the normaliser rows' kinetic mass, the item share, the isotope sub-items, detection and the
-        detected mass) as the row's own terms do."""
+        terms and `cls` each instance's adduct class. `row_price` (n, ITEMS) float32: per row a term added to each
+        item's soft-capped logit at every energy (a log factor on the item's share, which the cap does not bound),
+        before the validity mask, so it reaches every normaliser (the energy z, the normaliser rows' kinetic mass,
+        the item share, the isotope sub-items, detection and the detected mass) as the row's own logits do."""
         U, C, K = terms.shape[0], len(ADDUCT_CLASSES), N_ENERGIES
         S = b["spec_valid"].shape[0]
         rs = r["row_spec"].long()
@@ -738,12 +738,13 @@ class Emission(nn.Module):
         at_precursor = ((m - pmz).abs() <= torch.clamp(MATCH_PPM * 1e-6 * pmz, min=MATCH_ABS)).float()
         spline = hat(torch.stack([tau_r, tau_s], 1), rho)  # (n, 2, ITEMS)
         base = alpha + spline[:, 0] + (wf * rr).sum(-1, keepdim=True) + pb[:, None] * at_precursor
-        if "row_price" in r:
-            base = base + r["row_price"].float()
         slope = kappa - barrier + spline[:, 1] + pbs[:, None] * at_precursor
         raw = base[..., None] + slope[..., None] * u1r[:, None, :] - eta[..., None] * u2r[:, None, :]  # (n, ITEMS, K)
         absmax = raw.detach().abs().amax()
-        return _RowKinetics(rs, fidx, LOGIT_CAP * torch.tanh(raw / LOGIT_CAP), valid, lpi, lf, ld, lt1, lt2, absmax,
+        capped = LOGIT_CAP * torch.tanh(raw / LOGIT_CAP)
+        if "row_price" in r:
+            capped = capped + r["row_price"].float()[..., None]
+        return _RowKinetics(rs, fidx, capped, valid, lpi, lf, ld, lt1, lt2, absmax,
                             cap_stats(raw, LOGIT_CAP, valid[..., None]))
 
     def _detected(self, b: dict[str, torch.Tensor], k: _RowKinetics, z: torch.Tensor) -> torch.Tensor:

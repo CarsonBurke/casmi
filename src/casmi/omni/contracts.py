@@ -367,9 +367,10 @@ class LatticeNorm(Protocol):
 
 class ItemPrice(Protocol):
     """Priced explanations, `Emission.price`'s hook: per item row of the kinetics emission an additive term in each
-    of its items' logits, at native [row, item] (`casmi.forward.kinetics.Emission._kinetics`' `row_price`): before
-    the soft cap, the validity mask and every normaliser, so the price moves the energy normaliser, the item share,
-    the isotope sub-items, detection and the detected mass as the row's own terms do.
+    of its items' soft-capped logits at every energy, at native [row, item] (`casmi.forward.kinetics.Emission.
+    _kinetics`' `row_price`): a log factor on the item's share the cap does not bound, before the validity mask and
+    every normaliser, so the price moves the energy normaliser, the item share, the isotope sub-items, detection
+    and the detected mass as the row's own logits do.
 
     `__call__(s, q, b, v, shape)`: S's and Q's outputs, the emission's batch `b` after `merge_lattice` (its rows:
     row_spec the instance, row_formula the structure table's row, row_mass, row_h, row_o, row_lattice; with
