@@ -107,10 +107,18 @@ a local score delta to the hidden leaderboard. [Support bounds](../../data/tmp/t
 
 ## Population sensitivity and the next completion test
 
-Astra owns the issuer and cross-fitted admission. D0 is a historical replay. Generation
-experiments pass the whole identity roster to Astra's `build_roster` and `admission`.
-New distinct keys use virtual ranks after the original list, canonical c2 q and independent
-F where available. Astra's source/formula-held-out fit on the reused c2 roster missed its
+Astra owns the issuer and cross-fitted admission. D0 is a historical replay. Use the
+issuer implemented on kinetics-readahead in `f316e3f`. Build one roster per query with
+`build_roster`. Collapse external draws by competition key and remove keys already in
+the release. Give the remaining rows virtual ranks greater than max(25, list length),
+canonical c2 q, frozen F summed over the actual spectral bag, and null c2 sampling
+rank unless observed. Pass the untouched .510 order as `old_order` to `admission`
+for the trace and `serve_query` for the issued first 25 keys. Abstention reproduces
+the full original order, including short lists. Record the action, key and one-based
+ranks, expected RR change, head and write probabilities, and protection flag. Reused
+archive queries use their held-source fit. External queries use the frozen future
+fit in a separate held-out check under a fixed proposal and verifier-call budget.
+Astra's source/formula-held-out fit on the reused c2 roster missed its
 native-judge gate (−.00021, interval [−.00325, +.00317]). A new generator overlay requires
 its own held-out evaluation. The earlier hard-head replay lost .0246 native-judge RR
 against .510. [Issuer contract](../../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/CONTRACT.md) ·
