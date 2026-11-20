@@ -1,4 +1,5 @@
-"""Read T-B runs: per arm, RR@25 overall, by Tanimoto band, core, popularity, nn_train and class; the band ceiling.
+"""Read T-B runs: per arm, RR@25 overall, by Tanimoto band, core, popularity, nn_train and class; the band ceiling;
+the share of failures whose top rival is a training query's truth (`known_top`).
 
     python scripts/toys/discriminate/analyze.py RUN [RUN ...]       # runs/<name>/test.parquet (fold reads concat)
 
@@ -45,10 +46,16 @@ def frame(runs: list[str]) -> pl.DataFrame:
 
 
 def main() -> None:
-    q = pl.read_parquet(OUT / "queries.parquet").select("qid", "mol_id", "tier", "cl", "nn_train", "nn_D", "row", "eval_pool")
+    q = pl.read_parquet(OUT / "queries.parquet").select("qid", "mol_id", "tier", "cl", "nn_train", "nn_D", "row", "eval_pool", "fold")
     riv = pl.read_parquet(OUT / "rivals.parquet", columns=["row", "pc_literature"])
     q = q.join(riv, on="row", how="left")
     df = frame(sys.argv[1:]).with_columns(pl.col("qid").cast(pl.UInt32)).join(q, on="qid", how="left")
+    # is the top rival of a failure the truth of a training query (a D truth of another fold)?
+    cands = pl.read_parquet(OUT / "cands.parquet", columns=["row"]).with_row_index("cand")
+    dfold = q.filter(pl.col("tier") == "D").select(pl.col("row").alias("top_row"), pl.col("fold").alias("top_fold"))
+    df = df.with_columns(top=pl.col("top_cands").list.first()).join(cands.rename({"cand": "top", "row": "top_row"}), on="top", how="left")
+    df = df.join(dfold, on="top_row", how="left").with_columns(
+        known_top=(pl.col("better_all") > 0) & pl.col("top_fold").is_not_null() & (pl.col("top_fold") != pl.col("fold").fill_null(-1)))
     ceil = band_ceiling()
     df = df.join(ceil, on="qid", how="left")
     df = df.with_columns(
@@ -57,7 +64,8 @@ def main() -> None:
     agg = [pl.len().alias("n"), pl.col("rr_all").mean().round(3).alias("rr"), (pl.col("better_all") == 0).mean().round(3).alias("top1"),
            pl.col("rr_far").mean().round(3).alias("far"), pl.col("rr_mid").mean().round(3).alias("mid"),
            pl.col("rr_near").mean().round(3).alias("near"), pl.col("rr_core").mean().round(3).alias("core"),
-           pl.col("ceiling").mean().round(3).alias("ceil")]
+           pl.col("ceiling").mean().round(3).alias("ceil"),
+           (pl.col("known_top").sum() / (pl.col("better_all") > 0).sum()).round(3).alias("known_top")]
     pl.Config.set_tbl_rows(80)
     pl.Config.set_tbl_cols(20)
     print(df.group_by("arm", "tier").agg(agg).sort("tier", "arm"))

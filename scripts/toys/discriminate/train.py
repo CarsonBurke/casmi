@@ -22,7 +22,8 @@ Data: everything resident on the GPU (pack, lists, views); no loader.
 Read: every read view of the held-out fold's queries against its whole bucket. Per query: better/tied counts ->
 expected RR@25 (`casmi.metric.expected_rr`), top-1; also within in-core rivals and within out-of-core rivals.
 Model selection on an inner dev split of the training series (10%), read every `--every` steps; the test fold is
-read once, at the selected step.
+read once, at the selected step. Writes runs/<name>/: result.json, test.parquet (per view), scores.parquet
+(every test candidate's score), best.pt, tb/.
 """
 
 from __future__ import annotations
@@ -327,7 +328,7 @@ def listwise(s: torch.Tensor, owner: torch.Tensor, target: torch.Tensor, n: int)
     return (lse - s[target]).mean()
 
 
-def read(model: Scorer, data: Data, views: np.ndarray, chunk: int = 1024) -> pl.DataFrame:
+def read(model: Scorer, data: Data, views: np.ndarray, chunk: int = 1024, scores: list | None = None) -> pl.DataFrame:
     """Every candidate of each view's list scored; per view: better / tied counts overall, within core, without."""
     from casmi.metric import expected_rr
 
@@ -359,6 +360,8 @@ def read(model: Scorer, data: Data, views: np.ndarray, chunk: int = 1024) -> pl.
             top = np.argsort(-s)[:5]
             r["top_cands"] = data.l_cand[a:b][top].tolist()
             out.append(r)
+            if scores is not None:  # every candidate's score, for within-query analyses
+                scores.append(pl.DataFrame({"view": np.full(len(s), v, np.int32), "cand": cand.astype(np.int32), "score": s.astype(np.float32)}))
     model.train()
     df = pl.DataFrame(out)
     for name in BANDS:
@@ -509,7 +512,9 @@ def main() -> None:
                     state_best = {k_: v_.detach().clone() for k_, v_ in model.state_dict().items()}
         model.load_state_dict(state_best)
         t1 = time.monotonic()
-        test = read(model, data, test_v)
+        all_scores: list = []
+        test = read(model, data, test_v, scores=all_scores)
+        pl.concat(all_scores).write_parquet(out / "scores.parquet")
         t_read = time.monotonic() - t1
         test.write_parquet(out / "test.parquet")
         torch.save(state_best, out / "best.pt")
