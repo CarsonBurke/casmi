@@ -20459,6 +20459,15 @@ for retrieval, 14–180 for cache binding and 180–470 for packing
 with the new I/O path. Peak anon should stay below 4.5 GiB.
 Use no more than six NP workers while Enveda uses two.
 
+NP preparation kept 1,416,944 physical rows and 6,812,581
+candidate–scan pairs in 119.68 CPU-s. The bound cache ordinals
+took 193.81 CPU-s. The 176 native inverse batches used 291.06
+CPU-s and reached 4.56 GiB scoped anon, storing 23.33 GB until
+the first NP inverse read. Stage NP base library and analogue
+evidence as independent CPU work, in the original candidate
+order. The minimum is one masked evidence calculation per row.
+Predict 90–350 CPU-s on six workers and <2.8 GiB scoped anon.
+
 **Bound panels and corrected results.** Both frozen 2,000-owner
 rosters carry exact physical catalogue slices. Static prior
 reads used 11.88 CPU-s on Enveda and 4.01 CPU-s on NP. Enveda

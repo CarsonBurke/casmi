@@ -15,7 +15,7 @@ from casmi.receipt import write
 
 LAUNCH = Path(__file__).with_name("incumbent_run.sh")
 PHASES = (
-    "prepare", "bind-base", "pack-base", "inverse-base", "guide", "bind-guided", "pack-guided", "inverse-guided",
+    "prepare", "bind-base", "pack-base", "base-cpu", "inverse-base", "guide", "bind-guided", "pack-guided", "inverse-guided",
     "shortlist", "pack-forward", "stage2", "readout-pack", "readout", "rank-stage2",
     "writer-pack", "writer-read", "writer-decode", "writer-written-pack", "writer-written-read", "writer", "issue", "compare",
     "catalogue-q",
@@ -100,6 +100,8 @@ def run(arm: str, start: int, stop: int, data: Path, prepare_scope: str | None) 
     phase_costs = work / "phase-costs.json"
     previous = {row["phase"]: row for row in read(phase_costs)["stages"]} if phase_costs.exists() else {}
     for phase in PHASES:
+        if phase == "base-cpu" and (work / "guide/complete.json").is_file() and not (work / phase).exists():
+            continue
         current = work / phase / "complete.json"
         if current.exists():
             signed = read(current)

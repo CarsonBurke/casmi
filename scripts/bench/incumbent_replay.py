@@ -19,7 +19,7 @@ import polars as pl
 
 KEYS = ("qid", "ik14")
 PHASES = (
-    "prepare", "bind-base", "pack-base", "inverse-base", "guide", "bind-guided", "pack-guided", "inverse-guided",
+    "prepare", "bind-base", "pack-base", "base-cpu", "inverse-base", "guide", "bind-guided", "pack-guided", "inverse-guided",
     "shortlist", "pack-forward", "stage2", "readout-pack", "readout", "rank-stage2",
     "writer-pack", "writer-read", "writer-decode", "writer-written-pack", "writer-written-read", "writer", "issue", "compare",
     "catalogue-q",
@@ -232,6 +232,20 @@ def inverse(args, out: Path) -> dict:
             candidates.group_by("qid").len().iter_rows()), "blocks": len(timings)}
 
 
+def base_cpu(args, out: Path) -> dict:
+    from incumbent_reference import cpu_evidence, load_hits
+
+    from casmi.cache import KeyIndex
+
+    KeyIndex.lookup = ordered_lookup
+    pool = pl.read_parquet(args.work / "prepare/pool.parquet")
+    q, spectra = queries(args)
+    hits = load_hits(args.hits, args.reference, args.test)
+    evidence = cpu_evidence(pool, q, spectra, args.reference, hits, workers=args.workers)
+    evidence.write_parquet(out / "cpu.parquet")
+    return {"rows": len(evidence)}
+
+
 def guide(args, out: Path) -> dict:
     from incumbent_guide import indexed_guided
     from incumbent_reference import cpu_evidence, load_hits
@@ -244,7 +258,11 @@ def guide(args, out: Path) -> dict:
     q, spectra = queries(args)
     hits = load_hits(args.hits, args.reference, args.test)
     start = time.monotonic()
-    cpu = cpu_evidence(pool, q, spectra, args.reference, hits, workers=args.workers)
+    prior = args.work / "base-cpu/cpu.parquet"
+    if prior.with_name("complete.json").is_file():
+        cpu = pl.read_parquet(prior)
+    else:
+        cpu = cpu_evidence(pool, q, spectra, args.reference, hits, workers=args.workers)
     base_features_s = time.monotonic() - start
     inverse = pl.read_parquet(args.work / "inverse-base/inverse.parquet")
     if not inverse.select(KEYS).equals(pool.select(KEYS)):
@@ -429,7 +447,7 @@ def main() -> None:
     if Path(casmi.__file__).parent.resolve() != expected:
         raise ValueError(f"wrong frozen runtime for {args.phase}")
     action = {
-        "prepare": prepare, "bind-base": bind, "pack-base": pack, "inverse-base": inverse, "guide": guide,
+        "prepare": prepare, "bind-base": bind, "pack-base": pack, "base-cpu": base_cpu, "inverse-base": inverse, "guide": guide,
         "bind-guided": bind, "pack-guided": pack, "inverse-guided": inverse, "shortlist": shortlist,
         "pack-forward": pack_forward, "stage2": stage2, "readout-pack": readout_phase, "readout": readout_phase,
         "rank-stage2": rank_stage2, "writer-pack": writer, "writer-read": writer, "writer-decode": writer,
@@ -437,7 +455,7 @@ def main() -> None:
         "catalogue-q": project,
     }[args.phase]
     parents = {
-        "prepare": [], "bind-base": ["prepare"], "pack-base": ["bind-base", "prepare"],
+        "prepare": [], "bind-base": ["prepare"], "pack-base": ["bind-base", "prepare"], "base-cpu": ["prepare"],
         "inverse-base": ["pack-base", "prepare"], "guide": ["inverse-base", "prepare"], "bind-guided": ["guide"],
         "pack-guided": ["bind-guided", "guide"], "inverse-guided": ["pack-guided", "guide"],
         "shortlist": ["guide", "inverse-guided"], "pack-forward": ["shortlist"], "stage2": ["shortlist", "pack-forward"],
@@ -448,6 +466,8 @@ def main() -> None:
         "writer": ["rank-stage2", "writer-pack", "writer-read", "writer-decode", "writer-written-pack", "writer-written-read"],
         "issue": ["writer"], "compare": ["shortlist", "readout", "rank-stage2", "writer", "issue"], "catalogue-q": ["writer"],
     }[args.phase]
+    if args.phase == "guide" and (args.work / "base-cpu/complete.json").is_file():
+        parents.append("base-cpu")
     reference = digest(args.reference / "manifest.json")
     query_input = bound_queries(args.test)
     if args.phase == "guide" and args.guide_isomers is not None:
@@ -480,6 +500,8 @@ def main() -> None:
                 or record["query_input"] not in (query_input, digest(args.test / "queries.parquet"))
                 or record["reference"] != reference):
             raise ValueError(f"{name} belongs to different bags or a different reference guard")
+        if name == "base-cpu" and record["hits"] != digest(args.hits / "manifest.json"):
+            raise ValueError("base CPU evidence belongs to a different analogue score table")
         for output, expected in record["outputs"].items():
             require_file(previous.parent / output, expected)
         saved[name] = digest(previous)
@@ -500,7 +522,7 @@ def main() -> None:
         binding = {
             "phase": args.phase, "query_range": [args.start, args.stop], "parents": saved,
             "reference": reference, "query_input": query_input,
-            "hits": digest(args.hits / "manifest.json") if args.phase == "guide" else None,
+            "hits": digest(args.hits / "manifest.json") if args.phase in ("base-cpu", "guide") else None,
             "writer_rng": digest(args.writer_rng) if args.writer_rng else None,
             "driver": driver, "runtime": runtime, "metrics": result, "scope": scope.report(),
             "outputs": {path.relative_to(stage).as_posix(): digest(path)
