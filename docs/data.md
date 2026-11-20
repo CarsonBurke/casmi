@@ -75,6 +75,8 @@ CSR caches hold `index/*.parquet` (smiles, row; one part per commit, named by it
 | `molstore_k3_f8192_b370d7adc364` (append, 2026-11-19) | +31,480 records (index part `000016777932`) | 2017 NP world SMILES (`mmp_20261109` world, 324,191) the store lacked | the same records | `mol_cache().rows` in toy-holders R3 (`data/tmp/toys_20261119/holders/fragments/score.py`; 176.8 CPU-s, 10.4 GB anon, all in `rows`) | toy-holders R3 | current |
 | `molstore_k3_f8192_b370d7adc364` (append, 2026-11-19) | +~20G | +~840k SMILES (16.86M rows in `frag_off.bin` at 16:41 the same day, with other agents' appends) | the same records, for the same-formula store-bucket rivals of the toy-discriminate D/S/P truths the cache lacked | `mol_cache().rows(smiles, workers=8)` in `scripts/toys/discriminate/prepare.py` (branch toy-discriminate) | the toy's fragment pack (`data/tmp/toys_20261119/discriminate/pack`); any later reader of those rows | current; rows are part of the store above, not a separate store |
 | `molstore_k3_f8192_b370d7adc364` (listed placebo append) | +19,365,261 B with index | 578 exact archive-only f0 drawings, rows 17,957,727–17,958,304 | same shared fragment record; index part `000017957727` | `scripts.rerank.placebo recover-fragments` with the existing cache, 22.10 scoped CPU-s and .691 GiB scope anon | listed and insertion donor scorers; declared numerical controls in the listed placebo | part of the existing store |
+| `molstore_k3_f8192_b370d7adc364` (physics roster append) | +2.366 GB | 65,921 distinct drawn SMILES, base rows [17,958,316, 18,024,237) | Existing capped layout, assembled from registered drawn graphs. 64,189 complete at the base cap, 1,732 extended below | `scripts/physics/fragment_recovery.py append` using `mol_cache().rows` | shared molstore readers, c2 physics roster | current |
+| `molstore_k3_f8192_b370d7adc364/overflow_k3_v1` | 14.406 GB | 41,481 capped base drawings from the c2 listed truth-formula roster, keyed by exact SMILES and mapped to stable base row | 458,884,978 additional three-cut masks, cut bonds and formula IDs, plus suffix-only formula CSR; `base_generation` binds the row IDs to the parent cache | `scripts/physics/fragment_recovery.py profile` and `upgrade`, from registered drawn graph arrays | `casmi.e2s.fragment_overflow.ExactFragmentStore`, `scripts/physics/{c2_roster,fragment_bank,cap_truth}.py` | current, opt-in depth-three read |
 | `molstore_k3_f8192_901c868be249` | symlink | | → b370 | perf-integrate worktree digest | | stale alias |
 | `molgraph_a9_b3_max128` | 20G | 47.34M SMILES **V** | Byte record per structure: n, m, atom_feat (n×9 u8), bonds (m×2 u8), bond_feat (m×3 u8). Empty when unparsable, > 128 atoms or bad element. Drawn **V** | `molgraph.graph_cache()` (`encode`) **V** | inverse train (`MoleculeData`), ranking, score; studies csls, sigreg; scripts/inverse_architecture **I** | current. The same featurisation as molstore `atom_feat`/`bond_feat` |
 | `molgraph_a9_b3_max128` (append, 2026-11-12) | +166M (~465 B a record) | +356,085 SMILES; 47,699,868 rows after it (`off.bin`) **V** | the same records, for the reach_20261111 universe structures (canonical form) the store lacked | `graph_cache().rows(smiles, workers=4)` in decode `kcount.py prep` (job 19850, 0.07 CPU-h) **V** | decode reach count (`data/tmp/decode_20261112`: skeleton and frame keys per universe row) **I** | current; rows are part of the store above, not a separate store |
@@ -208,6 +210,13 @@ stores (maintenance.md), which is why they are separate.
 | `tmp/aligned_20261116/agents/submit2` | ~0.1G | submit2's checks of the writer kernel: `kout_latest/` (v1 kernel output), `verify_kernel.py` (frozen W1 re-derives the kernel's files; drawings; scorer vs stereo-free key; tail clashes), `stage_replay.py` + `compare_replay.py` (`replay_fp16`, `replay_bf16`: the c2 stage replayed locally on v1's ranking, job 21201), `tail_replay/` (the fixed tail stage on v1's ranking, job 21195), `tail_local.py` (+ .parquet: the tail probe's local RR per cell), `tree/`, `stage_src_c2/` (writable copies of the frozen W1 and c2 release sources), `kout_tail/` (v2 kernel output) | ABLATIONS.md 2026-11-18 (the fused LB score; the tail probe) | scratch |
 
 ## `data/tmp/` topics over ~5 GB (scratch; `excl` = btrfs exclusive)
+
+The physics recovery receipts are in `data/tmp/physics_20261119/fragment_recovery`
+(~3 MB). `fragment_recovery.py` writes the exact drawing inventory, affected truth
+rows, and shared-cache append receipts. `cap_truth.py` writes matched peak support
+for the 96 affected truth rows. `c2_roster.py` writes
+`data/tmp/physics_20261119/c2_roster_recovered` (9.4 MB, 1,382,499 fixed pairs);
+`fragment_bank.py` consumes that roster with the recovered row and status bindings.
 
 | topic | excl | what | read by current code | status |
 |---|---|---|---|---|
@@ -637,3 +646,13 @@ records CPU recovery of its 316 score rows, and `evaluation.json` plus `rr.parqu
 the complete 600 query/arm RR observations. T-D read those F scores and discarded
 zero-hit query scoring by construction. See the T-D entry in ABLATIONS for coverage
 and queue costs.
+`data/tmp/physics_20261119/fragment_profile/` is the representative measured
+sparse fragment bank for 7,977 frozen c2 eval drawing/bag rows. It stores
+10,613,647 exact mass-matched edges and 3,444,429 referenced graph-fragment
+tokens (about 490 MiB total). `pairs.parquet` fixes the pair IDs, `views.parquet`
+fixes the physical graph and scan requests, `*.npy` holds shared query data
+and offsets, and the four `*.bin` streams hold fragment and ion-edge arrays.
+`build.json` binds source, schema, scale and resources. Builder
+[scripts/physics/fragment_bank.py](../scripts/physics/fragment_bank.py)
+uses the registered molstore generation, roster, and native corpus scans.
+The sparse judge and resource-sizing analysis consume the bank.

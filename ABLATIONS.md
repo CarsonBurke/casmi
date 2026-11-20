@@ -14609,3 +14609,66 @@ Two frozen archives allow a real first feedback iteration. The c5 step-3000 writ
 On 160 previously fixed two-energy panels, f0 replaced all reference spectra with predicted centroids conditioned on the query acquisition. Measured versus simulated RR@25 was .9017 vs .8735 on E180, .9980 vs .9904 within a public collection, and .9693 vs .8731 across collections. Each regime has 16 sampled targets, with near-rival prevalence restored to the original cohort. Formula-cluster intervals on the paired changes were [−.221,+.180], [−.023,−.001], [−.211,−.019]. A 50% reference-availability mask fixed by candidate key scored .9085/.9936/.9504. Within public collections, the small aggregate change concealed a rise from .014 to .465 in pair error on 14 near rivals. Across public collections, Tanimoto <.5 rivals accounted for −.0846 of the −.0962 change. Replaying 4,737 positive-training minibatches showed zero E180 near pairs where neither identity had been drawn, four such public-within pairs and two public-cross pairs. The all-simulated scores establish performance on these measured-candidate panels. They provide little coverage of the dual-unseen isomers that matter to de novo verification. All 3,006 condition-specific f0 templates rendered in a 34-second GPU lease. [Full arm, CE and band read](data/tmp/toys_20261119/astra/challenge_reference_fidelity/reader/RESULT.md) · [Exposure by metric identity and physical scan](data/tmp/toys_20261119/astra/challenge_reference_fidelity/reader/EXPOSURE.md)
 
 On the same 160 panels, the fwd-v2 checkpoint at step 5,180 scored **.9619/.9971/.9260** when every candidate was conditioned on the query. Cross-collection RR was .8719 using the individual reference conditions. Its 14 public within-collection near-rival comparisons gave .042 pair error (measured .014, f0 .465). All 16 E180 pilot target identities were eligible for fwd-v2 training. The cold renderer took 92.8 s for the same 3,006 laws, above the 15–45 s prediction. Eight archive controls agreed at cosine ≥.999839. [Fwd-v2 renderer, provenance and comparison](data/tmp/toys_20261119/astra/challenge_reference_fidelity/fwdv2/RESULT.md)
+### Physics · Shared sparse explanation channel and real-list resource profile
+
+The independent assignment-only fit 21797 was canceled before execution when
+the user moved to one jointly trained judge. The new channel projects actual
+peak–fragment edges into c2-rank's listwise Judge. A fixture using c2-rank's
+current implementation confirmed that a listwise output gradient reaches
+the fragment encoder and that scores are invariant to changing the writer's
+conditional/prior likelihood inputs. This is an interface check, with no
+ranking result.
+
+The CPU resource profile used 16 complete lists selected by the fixed query
+hash across source and class, 7,977 candidates and 16,444 supported exact drawing
+and scan requests. It produced 10,613,647 edges and 3,444,429 referenced fragment
+tokens. Edge counts per view were median 388.5, p90 1,576, p99 3,457 and max 5,698.
+The bank occupied about 490 MiB, above the forecast because the referenced
+fragment token table alone was 365 MB. Scoped CPU was 12.71 s, .43 GiB anonymous
+peak and .83 GiB process RSS, with zero GPU. Cold mapped I/O dominated elapsed
+time. The first attempt caught a read-only view-index assignment before edge
+expansion. The corrected projection preserves missing views and was used for
+this result.
+
+Batch budgeting must use actual edge counts and keep complete candidate lists
+intact. Full pretraining should build banks in reusable shards or compact the
+fragment descriptor table before scaling to DB-sized batches. The trainer
+shares one checkpoint across synth2 pretraining and measured listwise
+fine-tuning. The measured roster requires actual c2 writes, same-formula
+isomers, and search-pool or judge-mined rivals. Neither source stage has been
+trained yet. [Profile protocol](docs/history/physics-2026-11-19.md#shared-judge-replaces-the-standalone-physics-arm) ·
+[Measured resource receipt](data/tmp/physics_20261119/fragment_profile/build.json).
+
+### Physics · Recover complete fragments for listed truth-formula pairs
+
+The frozen c2 roster had 66,495 absent and 41,680 capped listed truth-formula
+pair occurrences. These reduced to 65,921 absent and 39,749 capped exact
+drawings. The shared molstore append added all absent drawings from registered
+graph arrays, with 1,732 also hitting the 8,192-fragment cap. On overflow,
+the base layout falls back to the complete zero- through two-cut enumeration.
+The depth-three extension appends only the missing three-cut records and their
+formula table. It covers all 41,481 capped drawings, adds 458,884,978 masks
+and takes 14.406 GB in the shared molstore. The standard append added 2.366 GB.
+The rebind preserved all 1,382,499 pair identities and native scan lists.
+All 931,442 listed truth-formula pairs now have complete depth-three
+fragments, including all 2,214 listed truth rows. Written and off-formula
+candidates retain their separate coverage cells.
+
+Among the 96 capped truth rows, third-cut formulas newly explain a mean
+6.07 percentage points of observed peak weight (median 2.67 points).
+73 of 96 gain over one point. Those 73 account for .01824 of full-panel
+judge weight, compared with .02298 for all 96. The calculation uses the
+truth's own native acquisitions, normalizes square-root intensity over the
+top 128 observed peaks before precursor exclusion, and averages over
+readable scans. The difference measures peak support; the judge's effect
+on reciprocal rank remains unmeasured.
+
+Scoped CPU seconds / anonymous peak GiB were 61.46 / 1.88 for the base
+append, 2.17 / .33 for the exact profile, 179.89 / .97 for the rest of the
+exact extension, 2.64 / .44 for the truth read, and 2.59 / .92 for the roster
+rebind. The base append exceeded the .95 GiB forecast. The exact extension's
+largest worker was .39 GiB RSS. No GPU was used.
+[Predictions](docs/history/physics-2026-11-19.md) ·
+[Inventory and append receipts](data/tmp/physics_20261119/fragment_recovery) ·
+[Truth support by pool and class](data/tmp/physics_20261119/fragment_recovery/truth_peak_mass.tsv) ·
+[Recovered coverage](data/tmp/physics_20261119/c2_roster_recovered/coverage.tsv).
