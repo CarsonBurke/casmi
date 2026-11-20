@@ -125,3 +125,27 @@ def test_inverse_cache_reuses_drawn_records_in_legacy_order(tmp_path):
     data, _, off = current.arrays()
     for smiles, row in zip(requested, rows, strict=True):
         np.testing.assert_array_equal(data[off[row] : off[row + 1]], encode(smiles), err_msg=smiles)
+
+
+def test_inverse_cache_can_read_a_mounted_drawn_snapshot(tmp_path):
+    from casmi.cache import CSRCache
+    from casmi.molgraph import GraphCache, encode
+    from casmi.structure.graph import GROUPS, _graph_chunk
+
+    asset = CSRCache(tmp_path / "asset", _graph_chunk, GROUPS)
+    asset.rows(pl.Series(["CCO"]), workers=1)
+    (asset.root / "database.json").write_text("{}")
+    mount = tmp_path / "mounted"
+    for src in asset.root.rglob("*"):
+        if src.is_file() and src.name != "lock":
+            target = mount / src.relative_to(asset.root)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.symlink_to(src)
+    drawn = CSRCache(mount, None, GROUPS)
+    legacy = GraphCache(tmp_path / "writable", drawn)
+    rows = legacy.rows(pl.Series(["CCO", "CCN"]), workers=1)
+    data, _, off = legacy.arrays()
+    for smiles, row in zip(["CCO", "CCN"], rows, strict=True):
+        np.testing.assert_array_equal(data[off[row] : off[row + 1]], encode(smiles))
+    assert len(asset) == 1
+    assert not (mount / "lock").exists()

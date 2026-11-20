@@ -64,12 +64,24 @@ class GraphCache(FingerprintCache):
         self.drawn = drawn
 
     def plan(self, smiles: list[str], chunk: int, workers: int):
-        if not (self.drawn.root / "database.json").is_file():
+        database = self.drawn.root / "database.json"
+        if not database.is_file():
             return None, None
         import polars as pl
 
-        rows = self.drawn.rows(pl.Series(smiles, dtype=pl.String), workers)
-        return _drawn_chunk, [(self.drawn.root, rows[i : i + chunk]) for i in range(0, len(rows), chunk)]
+        names = pl.Series("smiles", smiles, dtype=pl.String)
+        if database.is_symlink():
+            # Kaggle mounts each shipped file through a symlink to read-only input.
+            rows = (names.to_frame().join(self.drawn.found(names), on="smiles", how="left", maintain_order="left")
+                    ["row"].fill_null(-1).to_numpy())
+        else:
+            rows = self.drawn.rows(names, workers)
+        tasks = []
+        for i in range(0, len(rows), chunk):
+            part = rows[i : i + chunk]
+            missing = [smiles[i + j] for j in np.flatnonzero(part < 0)]
+            tasks.append((self.drawn.root, part, missing))
+        return _drawn_chunk, tasks
 
 
 def graph_cache() -> GraphCache:
@@ -87,14 +99,36 @@ def _drawn_columns(path: Path) -> dict[str, np.ndarray]:
     return {name: np.asarray(col) for name, col in CSRCache(path, None, GROUPS).columns().items()}
 
 
-def _drawn_chunk(task: tuple[Path, np.ndarray]) -> tuple[dict, dict]:
+def _drawn_chunk(task: tuple[Path, np.ndarray, list[str]]) -> tuple[dict, dict]:
     from casmi.structure.graph import CHARGE, HS
 
-    path, rows = task
+    path, rows, missing = task
     data = _drawn_columns(path)
-    records, lengths = _pack_drawn(rows, data["atom"], data["atom_off"], data["bond"], data["bond_feat"],
-                                   data["bond_off"], HS, CHARGE)
+    known = rows >= 0
+    records, lengths = _pack_drawn(rows if not missing else rows[known], data["atom"], data["atom_off"], data["bond"],
+                                   data["bond_feat"], data["bond_off"], HS, CHARGE)
+    if missing:
+        new, _, new_lengths = _graph_chunk(missing)
+        sizes = np.empty(len(rows), np.int64)
+        sizes[known], sizes[~known] = lengths, new_lengths
+        records = _interleave_graph_records(records, new, sizes, known)
+        lengths = sizes
     return {"idx": records}, {"off": lengths}
+
+
+@njit(cache=True)
+def _interleave_graph_records(known, missing, lengths, use_known):
+    output = np.empty(lengths.sum(), np.uint8)
+    k = m = start = 0
+    for i, length in enumerate(lengths):
+        if use_known[i]:
+            output[start : start + length] = known[k : k + length]
+            k += length
+        else:
+            output[start : start + length] = missing[m : m + length]
+            m += length
+        start += length
+    return output
 
 
 @njit(cache=True)
