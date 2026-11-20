@@ -88,6 +88,10 @@ Results and status: ABLATIONS.md entries named `toy-*`.
   today's mechanisms achieve, not limits. Assembly's .030 includes the structure-only site prior, while the true
   pieces are held on .186 (canonical) / .330 (any cut). The .49 holder rank is specific to its verifier. The
   spectrum-conditioned attachment test is reopened.
+- Correction (2026-11-20, Astra): T-C's "exact verifier" is not the simulator's Bayes rule. The simulator draws
+  one centroid per ion mass, while the verifier raises its density to the ion multiplicity, and top-128 censoring
+  is a further mismatch. .917 is a forced-insertion score, not a ceiling, and the reach-vs-fidelity ordering is
+  under re-test.
 - Holders (2026-11-19, ABLATIONS `toy-holders`): the inverse model finds a one-exchange holder at hit@1 .12 and @10 .34
   (hidden-like weight); recovered ≈ .005-.02 MRR, ≤ .05 even with perfect recall. Parked. With assembly (.01-.02)
   and two-donor writing (3/685), no writing mechanism is worth more than ~.02 today. Priority returns to the
