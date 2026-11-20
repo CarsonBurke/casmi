@@ -58,7 +58,8 @@ from casmi.queries import read_queries  # noqa: E402
 
 DATA = M / "data"
 S2 = DATA / "tmp/anatomy_20261120/s2"
-OMNI = DATA / "e2s/omni/w1-all/scores"
+# Omni's all-formula read: W1's truth-formula table and its complement (`casmi.omni.evaluate build --complement`).
+OMNI_TABLES = (DATA / "e2s/omni/w1", DATA / "e2s/omni/w1-rest")
 REREAD = DATA / "tmp/dc2_20261120/read/served_reread/eval.parquet"
 CONFIRMATION = DATA / "splits/panel_enveda_ext_frozen.parquet"
 OUT = DATA / "tmp/omnifull_20261120/readout"
@@ -118,7 +119,8 @@ def assemble(omni: str | None) -> Path:
         cands = pl.concat([cands, c2_columns(bench(), cands.height)], how="horizontal")
     else:
         cands = pl.read_parquet(assemble(None))
-        ch = (pl.read_parquet(OMNI / f"{omni}_channels.parquet")
+        ch = (pl.concat([pl.read_parquet(t / "scores" / f"{omni}_channels.parquet") for t in OMNI_TABLES])
+              .filter(pl.col("score").is_not_null())
               .select("qid", "ik14", *[pl.col(k).cast(pl.Float64).alias(v) for k, v in OMNI_CHANNELS.items()]))
         cands = cands.join(ch, on=rank.KEYS, how="left", validate="1:1", maintain_order="left")
         missing = cands["omni_total"].is_null().mean()
@@ -381,7 +383,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("stage", choices=("assemble", "fit", "read", "panel"))
     ap.add_argument("arms", nargs="*")
-    ap.add_argument("--omni", required=True, help="the omni network's score name in data/e2s/omni/w1-all/scores")
+    ap.add_argument("--omni", required=True, help="the omni network's score name in OMNI_TABLES' scores")
     ap.add_argument("--table", type=Path, help="panel: omni's panel table (data/e2s/omni/enveda-s1)")
     ap.add_argument("--work", type=Path, help="panel: bench's incumbent work directory for the panel block")
     args = ap.parse_args()
