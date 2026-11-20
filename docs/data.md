@@ -261,6 +261,32 @@ Use the same base and writer releases as the frozen source. The output is
 `data/kaggle/SLUG` and carries the standard release receipt. Its size depends
 on the selected store files.
 
+The inverse catalogue export stages at `data/kaggle/casmi-inverse-catalogue-v1`.
+Its input is the 91,048,415-row released `structures.parquet` with SHA-256
+`a5ae36bc9e97b1330c4ce2033bacbef40f5d1c9670847147defe83042a18f16d`.
+`scripts/pipefast/build_inverse_catalogue.py` extends the registered shared
+count-fingerprint and legacy inverse graph caches for missing catalogue
+drawings. It exports their exact records in parquet row-group order, as
+uint16 fingerprint indices, uint8 fingerprint counts and graph bytes, and
+int64 offsets. One shared BLAKE2b-128 index maps exact SMILES to payload rows.
+During a resumable build, `.building` holds individually sealed shards.
+The complete manifest records the catalogue hash, format, RDKit version,
+shard sizes and SHA-256 receipts. A full bundle is provisionally 75–125 GB.
+
+Stage the frozen W1 overlay with `--inverse-catalogue PATH`, then attach the
+bundle as a separate Kaggle input. This pins the manifest digest against the
+released database receipt. The kernel checks the pin and payload layout.
+Payload SHA-256 receipts are produced offline, and the online reader trusts
+the mounted Kaggle dataset version for those bytes. On both cache types the
+mounted records fill the original sorted append slots in the writable local
+cache. That preserves candidate block packing across cold starts and guided
+additions. Off-catalogue drawings continue through the existing producers.
+Build continuation is mlq 22076. The separate two-shard rehearsal
+`data/tmp/pipefast_20261120/inverse-catalogue-final-pilot` has 32,768 rows
+and occupies 30.46 MB. The paired overlay is
+`data/kaggle/casmi-overlay-v10-guided-inverse-pilot` (214.95 MB).
+The full bundle and T4 parity are pending.
+
 `kaggle/build_assets.py --writer SLUG --frozen-writer SOURCE --data-root ../../data`
 clones the original writer source, checkpoint and policy with the compiler
 archive launcher. For a writer-only Kaggle check, set
