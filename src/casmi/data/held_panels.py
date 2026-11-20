@@ -7,9 +7,10 @@ Tanimoto >= .70 to a truth) or its stereo-free Murcko scaffold is one of held-sc
 cores, or is one of the 51-owner supplement (`series-guard/weights-v3/held-owners.parquet`). A scan is held when its
 structure is held or a reference table lists it: held-reference-scans.parquet, the Enveda and NP processed-copy
 overlays (`{enveda,np}-series/processed-guard-v2/extra-reference-scans.parquet`) and the supplemental closure
-(`weights-v3/held-reference-scans.parquet`); the guard's README fixes this union. Scans join on the guard's spec_id,
-the release ID the spectrum store's meta.parquet stores (the guard's spectrum_row is the store's physical row;
-never join either to another pack's spec_id). It costs 6.9% of c2's fit scans. The formula vetoes are not applied: the panels' own held-corpus and held-reference-scans files
+(`weights-v3/held-reference-scans.parquet`); the guard's README fixes this union. A listed scan is found by its
+spectrum_row, the physical row of the spectrum store's meta.parquet, and checked there against both of the guard's
+identities, the release ID (spec_id: the same name means the physical row in data/aligned/wpack2, so no join uses
+it alone) and the owner. A row past the store's end must be a scan the store does not hold. It costs 6.9% of c2's fit scans. The formula vetoes are not applied: the panels' own held-corpus and held-reference-scans files
 (`data/bench/{enveda,np}-series/v1/`) are those vetoes, every corpus key sharing a formula with a series member and
 its scans. Same-formula structures that are not members are not the leak.
 
@@ -36,8 +37,8 @@ SCAFFOLDS = (ROOT / "data/tmp/e2s_20261109/scaffolds_487733202f37cf89.parquet",
 
 @dataclass(frozen=True)
 class HeldSource:
-    """One source of held structures: corpus key tables (mol_id, key), reference scan tables (spec_id: the release
-    ID) and held scaffold tables. Each table a (path, sha256)."""
+    """One source of held structures: corpus key tables (mol_id, key), reference scan tables (spectrum_row: the
+    store's physical row; spec_id: its release ID; mol_id: its owner) and held scaffold tables. Each table a (path, sha256)."""
 
     corpus: tuple[tuple[Path, str], ...] = ()
     scans: tuple[tuple[Path, str], ...] = ()
@@ -82,6 +83,20 @@ class Exclusion:
     keys: pl.Series
 
 
+def _store_rows(scans: pl.DataFrame, meta: pl.DataFrame, path: Path) -> np.ndarray:
+    """The store rows of a reference scan table's scans, each checked against its release ID and owner there; a row
+    past the store's end must be a scan the store does not hold (the guard was cut from a larger release)."""
+    row = scans["spectrum_row"].cast(pl.Int64).to_numpy()
+    inside = row < meta.height
+    at = meta[row[inside]]
+    if ((at["spec_id"] != scans.filter(pl.Series(inside))["spec_id"]).any()
+            or (at["mol_id"] != scans.filter(pl.Series(inside))["mol_id"]).any()):
+        raise ValueError(f"{path}: a spectrum_row's release ID or owner differs from the store's")
+    if scans.filter(pl.Series(~inside))["spec_id"].is_in(meta["spec_id"].implode()).any():
+        raise ValueError(f"{path}: a scan past the store's end is in the store at another row")
+    return row[inside]
+
+
 def exclusion(panels: tuple[str, ...] = tuple(PANELS), corpus: Path = CORPUS) -> Exclusion:
     meta = pl.read_parquet(corpus / "spectra_store" / "meta.parquet", columns=["spec_id", "mol_id"])
     keys = pl.read_parquet(corpus / "structures.parquet", columns=["mol_id", "key"])
@@ -89,10 +104,12 @@ def exclusion(panels: tuple[str, ...] = tuple(PANELS), corpus: Path = CORPUS) ->
     if rows["key"].null_count():
         raise ValueError(f"{rows['key'].null_count()} store rows have no corpus structure")
     sources = [PANELS[n] for n in panels]
-    held, scans = [], [pl.DataFrame(schema={"spec_id": pl.UInt32})]
+    held, listed = [], np.zeros(meta.height, bool)
     for src in sources:
         held += [pl.read_parquet(_bound(*t), columns=["mol_id", "key"]) for t in src.corpus]
-        scans += [pl.read_parquet(_bound(*t), columns=["spec_id"]).cast({"spec_id": pl.UInt32}) for t in src.scans]
+        for t in src.scans:
+            scans = pl.read_parquet(_bound(*t), columns=["spectrum_row", "spec_id", "mol_id"])
+            listed[_store_rows(scans, meta, t[0])] = True
     scaffolds = [pl.read_parquet(_bound(*t), columns=["scaffold"]) for s in sources for t in s.scaffolds]
     if scaffolds:
         held_sc = pl.concat(scaffolds)["scaffold"].unique()
@@ -110,6 +127,5 @@ def exclusion(panels: tuple[str, ...] = tuple(PANELS), corpus: Path = CORPUS) ->
     if outside.len() and outside.min() <= keys["mol_id"].max():
         raise ValueError(f"held mol id {outside.min()} is in the corpus's id range but has no corpus record")
     in_corpus = joined.filter(pl.col("key_right").is_not_null())
-    spectra = (rows["key"].is_in(held["key"].implode())
-               | rows["spec_id"].is_in(pl.concat(scans)["spec_id"].implode())).to_numpy()
+    spectra = rows["key"].is_in(held["key"].implode()).to_numpy() | listed
     return Exclusion(spectra=spectra, mols=np.sort(in_corpus["mol_id"].unique().to_numpy()), keys=held["key"].unique())
