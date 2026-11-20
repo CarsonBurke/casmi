@@ -69,7 +69,7 @@ def repack(src: Path, out: Path, max_peaks: int, power: float = 0.5) -> dict:
             linked.append(entry.name)
     new = PackedSpectra.write(spectra, out / "spectra", ids, max_peaks=max_peaks, power=power)
     n_old, n_new = int(old.off[-1]), int(new.off[-1])
-    record = {"src": str(src.resolve()), "store": str(store), "max_peaks": max_peaks, "power": power,
+    record = {"src": str(src.resolve()), "store": str(store.resolve()), "max_peaks": max_peaks, "power": power,
               "spectra": len(ids), "peaks": n_new, "source_peaks": n_old, "factor": n_new / max(n_old, 1),
               "cut": int((np.diff(spectra.peak_off)[ids] > max_peaks).sum()), "linked": linked}
     (out / "repack.json").write_text(json.dumps(record, indent=1) + "\n")

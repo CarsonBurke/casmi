@@ -2531,6 +2531,35 @@ def bench(cfg: OConfig, start: int, n: int, profile_steps: int = 4, reads: bool 
     return out
 
 
+def count_rung(cfg: OConfig) -> None:
+    """The rung 2 counts omni's kinetics emission reads (`OConfig.edges_dir`: kgroups.npz, ksel.npz, count.json with
+    the window cap `hits`), counted again on this tree's packs (`groups`, `sel`): rung 2's `ktrain count` (rung2k's
+    `count_isotopes`), on the compiled count. Every instance the likelihood may score (each member not held out
+    against all its spectra, the exclusion left out: a superset) and the kgroups reads', and ksel's reads'; under the
+    kinetics head's isotope sub-rows. For a pack under another peak cap (`casmi.e2s.repack`), then `prepare`."""
+    t0 = time.monotonic()
+    log = lambda m: print(f"[{time.monotonic() - t0:7.0f}s] {m}", flush=True)  # noqa: E731
+    groups, sel, out = Path(cfg.groups), Path(cfg.sel), Path(cfg.edges_dir)
+    out.mkdir(parents=True, exist_ok=False)
+    g = Groups.load(held_groups(sel, groups), groups)
+    reader = Reader(cfg, g, hits=0, device=torch.device("cuda"), with_counts=False)
+    n = np.diff(g.spec_off)
+    live = np.repeat(~g.held, n)
+    kg = np.unique(np.r_[ktrain.keys_of(np.repeat(g.row, n)[live], g.spec[live]), reader.sets["kg"].keys])
+    log(f"kgroups universe: {len(kg)} instances")
+    rows = isotope_counter(torch.device("cuda"))
+    res = {"kgroups": ktrain.count_universe(reader.sets["kg"].store, reader.sets["kg"].spectra, kg, cfg, out / "kgroups.npz",
+                                     log, rows)}
+    log(json.dumps(res["kgroups"]))
+    s1 = reader.sets["s1"]
+    res["ksel"] = ktrain.count_universe(s1.store, s1.spectra, s1.keys, cfg, out / "ksel.npz", log, rows)
+    log(json.dumps(res["ksel"]))
+    res |= {"hits": max(res["kgroups"]["widest"], res["ksel"]["widest"], 1), "count_hits": cfg.count_hits,
+            "groups": str(groups), "sel": str(sel), "seconds": time.monotonic() - t0,
+            "peak_vram_gib": torch.cuda.max_memory_reserved() / 2**30}
+    (out / "count.json").write_text(json.dumps(res, indent=1) + "\n")
+
+
 def prepare(cfg: OConfig) -> None:
     """Edge counts of every instance an omni plan may score on kgroups' store (`OConfig.edges_path`): a base count
     plus the instances it lacks, counted the same way (`ktrain.count_universe`) and merged. The pair emission's base
@@ -2700,7 +2729,7 @@ def count_lattice_edges(store: PackedStore, spectra: PackedSpectra, keys: np.nda
 def parse(argv: list[str] | None = None) -> tuple[str, OConfig, argparse.Namespace]:
     """The stage and the run's configuration: a ladder preset (`--ladder`), then every flag given explicitly."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("prepare", "read-edges", "lattice", "neardup", "train", "plan", "bench", "tb"))
+    ap.add_argument("stage", choices=("count", "prepare", "read-edges", "lattice", "neardup", "train", "plan", "bench", "tb"))
     ap.add_argument("--bench-start", type=int, default=0)
     ap.add_argument("--bench-steps", type=int, default=300)
     ap.add_argument("--bench-profile-steps", type=int, default=4, help="eager steps profiled by part (0: none)")
@@ -2731,7 +2760,9 @@ def parse(argv: list[str] | None = None) -> tuple[str, OConfig, argparse.Namespa
 def main() -> None:
     stage, cfg, args = parse()
     use_expandable_segments()
-    if stage == "prepare":
+    if stage == "count":
+        count_rung(cfg)
+    elif stage == "prepare":
         prepare(cfg)
     elif stage == "read-edges":
         prepare_read_edges(cfg)
@@ -2764,7 +2795,7 @@ def main() -> None:
 
 
 __all__ = ["LADDER", "GradCosine", "OConfig", "OmniBoard", "OmniReader", "OmniStep", "Run", "bench", "numeric_leaves",
-           "parse", "prepare", "prepare_read_edges", "step_losses", "step_sets", "train"]
+           "count_rung", "parse", "prepare", "prepare_read_edges", "step_losses", "step_sets", "train"]
 
 if __name__ == "__main__":
     main()
