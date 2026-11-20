@@ -392,6 +392,8 @@ def main() -> None:
     ap.add_argument("--head", default="free", choices=("bounded", "tanh", "free"), help="frag per-token term")
     ap.add_argument("--pair", default="concat", choices=("factor", "concat"), help="frag pair layer")
     ap.add_argument("--gate-bias", default="default", help='token gate bias at init, or "default" (torch init)')
+    ap.add_argument("--truth-negatives", action="store_true",
+                    help="every other training truth of the formula is a negative in each list (else sampled like any rival)")
     ap.add_argument("--widen", action="store_true", help="train on all D folds' training series; read S and P")
     args = ap.parse_args()
     name = args.name or f"{args.arm}_f{args.fold}_x{args.frac:g}"
@@ -428,6 +430,11 @@ def main() -> None:
         for v, qq in zip(fit_v.tolist(), fit_v_q.tolist(), strict=True):
             by_q.setdefault(qq, []).append(v)
         fit_keys = np.array(sorted(by_q))
+        # candidates that are the truth of a training query (for --truth-negatives)
+        known_cand = np.zeros(int(data.l_cand.max()) + 1, bool)
+        for qq in fit_keys.tolist():
+            a, b = data.l_off[qq], data.l_off[qq + 1]
+            known_cand[data.l_cand[a:b][data.l_true[a:b]]] = True
         model = Scorer(args.arm, data.n_feat, args.head, args.pair, None if args.gate_bias == "default" else float(args.gate_bias)).to(dev)
         opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
         warm = 200
@@ -449,14 +456,19 @@ def main() -> None:
                 a, b = data.l_off[qq], data.l_off[qq + 1]
                 tr = np.flatnonzero(data.l_true[a:b])
                 neg = np.flatnonzero(~data.l_true[a:b])[:0 if args.arm == "fwd" else None]
-                if len(neg) > args.k - 1:
+                known = neg[known_cand[data.l_cand[a:b][neg]]] if args.truth_negatives else neg[:0]
+                if len(known):  # the other training truths of this formula: always negatives here
+                    known = known[:args.k - 1]
+                    neg = np.setdiff1d(neg, known, assume_unique=True)
+                if len(neg) > args.k - 1 - len(known):
+                    kk = args.k - len(known)
                     core = neg[data.l_core[a:b][neg]]
                     rest = neg[~data.l_core[a:b][neg]]
-                    nc = min(len(core), (args.k - 1) // 2)
-                    nr = min(len(rest), args.k - 1 - nc)
-                    nc = min(len(core), args.k - 1 - nr)
+                    nc = min(len(core), (kk - 1) // 2)
+                    nr = min(len(rest), kk - 1 - nc)
+                    nc = min(len(core), kk - 1 - nr)
                     neg = np.concatenate([rng.choice(core, nc, replace=False), rng.choice(rest, nr, replace=False)])
-                sel = np.concatenate([tr[:1], neg])
+                sel = np.concatenate([tr[:1], known, neg])
                 cands.append(data.l_cand[a:b][sel])
                 owner.append(np.full(len(sel), i))
                 target.append(len(np.concatenate(cands)) - len(sel))
@@ -501,7 +513,7 @@ def main() -> None:
         t_read = time.monotonic() - t1
         test.write_parquet(out / "test.parquet")
         torch.save(state_best, out / "best.pt")
-        res = {"arm": args.arm, "head": args.head, "pair": args.pair, "gate_bias": args.gate_bias, "lr": args.lr, "steps": args.steps, "fold": args.fold, "frac": args.frac, "widen": args.widen, "fit_truths": len(fit_keys),
+        res = {"arm": args.arm, "truth_negatives": args.truth_negatives, "head": args.head, "pair": args.pair, "gate_bias": args.gate_bias, "lr": args.lr, "steps": args.steps, "fold": args.fold, "frac": args.frac, "widen": args.widen, "fit_truths": len(fit_keys),
                "fit_views": len(fit_v), "best_step": best_step, "dev_best": best, "test": summary(test),
                "log": log, "train_s": t_train, "read_s": t_read, "test_candidates": int(test["n"].sum() + len(test)),
                "seconds": time.monotonic() - start, "main": usage.process(),
