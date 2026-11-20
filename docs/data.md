@@ -481,3 +481,42 @@ Use `conditioned=False` for the same-roster, zero-context control.
 The [collation receipt](../data/tmp/judge_analog_20261119/collation.json) (584 B)
 records the full truth-formula PairTable host-loader comparison using the
 eval bank. It records batch tensor equality and timing for the ABLATIONS entry.
+
+### Fixed-background f0 input for PairTable
+
+`data/tmp/f0_centre_20261119/` binds the step-4737 reader, the issued eval
+PairTable and corpus acquisition rows. [Builder](../scripts/rerank/f0_centre.py).
+`bank.parquet` (149 kB) holds up to four independent registered background
+identities per exact formula/adduct cell across 8,584 scans. The corpus
+selection withholds issued query identities, registered copy groups and
+known processed copies. The frozen f0 checkpoint inherits its own training
+exposure. A candidate's own metric key is omitted without replacement.
+`native.parquet` (26.9 MB) binds native f0 to each physical PairTable drawing
+and `acquisitions.parquet` (15 kB) fixes native adduct counts. The full
+`groups.parquet` (19.8 MB) and `f_requests.parquet` (10.1 MB) record the
+projected full read, including reused f0 rows. [Plan receipt](../data/tmp/f0_centre_20261119/plan.json).
+
+The `frontier/` ledger restricts new reads to candidates from the union of
+the top 25 W1-listed and top 25 released-c2 scores per query. The 5.9 MB of
+Parquet inputs records the selection, the registered graph-to-fragment
+binding and physical requests inherited from the whole-bank plan. The compact
+scoring pack (59 MiB, before GPU output) is read by
+[the scorer adapter](../scripts/rerank/f0_centre_score.py), Astra's ledger
+runner and f0fast's packaged executor. [Frontier receipt](../data/tmp/f0_centre_20261119/frontier/frontier.json) ·
+[Preparation receipt](../data/tmp/f0_centre_20261119/frontier/scoring/prepare-f.json).
+
+The publication stage emits `centres.parquet` (physical SID, exact
+formula/adduct, readable and requested counts, raw and shrunk means) and
+`features.parquet` (PairTable `qid, drawing_id` with native mean f0,
+centre and support). The shrinkage prior is two observations at the mean
+of readable structures in the CH2 formula family and adduct. Each query's
+acquisition counts weight the stored adduct centres. The
+[PairTable adapter](../src/casmi/aligned/f0_centre.py) supplies separate raw
+and background channels. A raw-plus-support control zeroes the centre while preserving the channel
+shape and coverage features. The
+[slot replay](../scripts/rerank/f0_centre_read.py) uses the full issued W1
+roster to compare raw and centred evidence on the same eligible positions.
+
+The [eligibility receipt](../data/tmp/f0_centre_20261119/frontier/eligibility.json)
+and its empty `unsupported_fragments.parquet` bind the 93,224 registered
+fragment rows to the frozen trunk's atom, H, charge and status envelope.
