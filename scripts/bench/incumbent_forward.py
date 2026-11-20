@@ -107,13 +107,16 @@ def bind(root: Path) -> dict:
             raise ValueError("the forward shortlist differs from the staged rows")
         return score.MolStore(cache), mol_rows
 
-    def batches():
+    def batches(device):
         for i, expected in enumerate(saved["blocks"]):
             path = root / "blocks" / f"{i:06d}.pt"
             stat = path.stat()
             if (stat.st_size, stat.st_mtime_ns) != (expected["bytes"], expected["mtime_ns"]):
                 raise ValueError(f"forward block {i} changed after signing")
             batch = torch.load(path, weights_only=True, mmap=True)
+            if device.type != "cuda":
+                yield batch
+                continue
             start = torch.cuda.Event(enable_timing=True)
             end = torch.cuda.Event(enable_timing=True)
             start.record()
@@ -132,14 +135,26 @@ def bind(root: Path) -> dict:
         scorer.peak_off = peak_off
         scorer.detail = model.peak_detail
         scorer.ds = SimpleNamespace(collator=score.Collator(spectra, replace(shape, fp_dim=0), **saved["collation"]))
-        scorer.batches = batches()
-        scorer.forward = score.GraphedForward(model, score.compile_static(model, cfg.compile_mode),
-                                               score.StaticBatch(shape, scorer.device), score.amp_dtype())
+        scorer.batches = batches(scorer.device)
+        if scorer.device.type == "cuda":
+            scorer.forward = score.GraphedForward(model, score.compile_static(model, cfg.compile_mode),
+                                                   score.StaticBatch(shape, scorer.device), score.amp_dtype())
+        else:
+            class EagerForward:
+                batch = SimpleNamespace()
+
+                def __call__(self, buf):
+                    self.batch.views = shape.views(buf)
+                    return model(self.batch.views)
+
+            scorer.forward = EagerForward()
         print(f"forward unpacked {len(saved['blocks'])} staged native batches", flush=True)
         result = tuple(t.cpu().numpy() for t in scorer())
         block_times = [a.elapsed_time(b) / 1000 for a, b in edges]
-        profile.update({"staged_wait_s": scorer.waited, "first_batch_s": block_times[0],
-                        "median_batch_s": float(np.median(block_times)), "timed_batch_s": sum(block_times)})
+        profile["staged_wait_s"] = scorer.waited
+        if block_times:
+            profile.update({"first_batch_s": block_times[0], "median_batch_s": float(np.median(block_times)),
+                            "timed_batch_s": sum(block_times)})
         print(f"forward staged-input wait {scorer.waited:.3f}s", flush=True)
         return (*result, scorer)
 
@@ -164,13 +179,13 @@ def prepare_readout(out: Path, source: Path) -> dict:
     return {"rows": len(cands), "scored": len(scored), "queries": len(qids)}
 
 
-def readout(out: Path, source: Path, packed: Path, model: Path) -> dict:
+def readout(out: Path, source: Path, packed: Path, model: Path, device_name: str = "cuda") -> dict:
     import torch
 
     from casmi.forward.readout import KEYS, PeakTable, load_readouts, predict
 
     start = time.monotonic()
-    device = torch.device("cuda")
+    device = torch.device(device_name)
     keys = pl.read_parquet(packed / "keys.parquet")
     scored = pl.read_parquet(packed / "scored.parquet")
     queries = keys["qid"].n_unique()

@@ -20468,6 +20468,68 @@ evidence as independent CPU work, in the original candidate
 order. The minimum is one masked evidence calculation per row.
 Predict 90–350 CPU-s on six workers and <2.8 GiB scoped anon.
 
+NP base CPU evidence covered all 1,416,944 rows in 108.66
+CPU-s and 1.42 GiB scoped anon. The staged Enveda controller
+uses two workers while its next GPU lease is queued. Resume
+the native key fill with two low-weight workers from the 23
+signed wave boundary. The 6,678,708 remaining requests cost
+about 51,600 CPU-s at the durable observed rate. The measured
+native floor projects to about 43,500 CPU-s. Expect <1.4 GiB
+anon and preserve the same signed native routine and cache.
+
+The Enveda readout row map took 4.70 CPU-s and .520 GiB anon.
+The peak readout used 9.618 leased GPU-s, with 1.97 s inside
+the native scoring call for 63,961 usable rows. The stage-two
+LightGBMs and roster validation took 10.11 CPU-s. Canonical c2
+staging requested 62,679 rows, retained 62,605 readable rows,
+and wrote 124 native teacher buffers (85.86 MB) and 128 eligible
+generation hypotheses in 26.19 CPU-s and .946 GiB scoped anon.
+The prepared teacher and decoder are independent GPU leases.
+
+The lead's updated job protocol requires real CPU preflight through
+the final write and immediate raw GPU output. Hold queued writer
+leases. On one real Enveda bag, retain four actual stage-two rows
+and use eight native eager CPU sampling trajectories. Run spelling,
+teacher buffers, raw nll, CPU aggregation, generation keying and
+the native issuer on the same checkpoint. The staging paths and
+schemas are shared with production. CPU validation uses reduced
+slots and eager native model calls. Predict 8–120 CPU-s, <1.6 GiB
+anon and zero GPU. After sampling, persist the native token IDs,
+scores and completion flags before the CPU keying phase.
+
+The real writer preflight passed on Enveda qid 3. It wrote raw
+two-column likelihoods for four shortlist drawings, sampled eight
+CPU trajectories, scored seven written structures, ran the native
+issuer, and projected three valid `(qid, isomer_row)` pairs. It
+used 11.88 CPU-s and 4.56 GiB anon, which exceeded the memory
+forecast. The CPU path uses eager attention with an explicit
+query-axis broadcast of the native one-dimensional mask. The first
+eager attempt needed that CPU-only adjustment. CPU preflight verifies
+the real I/O and post-processing path. CUDA graph behavior is
+measured in the capped production leases.
+
+Before admitting the NP inverse GPU slice, exercise its packed
+reader and native reductions on two real NP candidate drawings
+and their full query bag in an eager CPU scope. The final write
+must round-trip both keys and finite joint scores. Predict 6–35
+CPU-s and <2.2 GiB anon with one compute thread and zero GPU.
+
+NP inverse preflight passed on two real qid 0 drawings and
+all four of its acquisition scans. The packed input and native
+inverse reductions wrote finite scores and preserved both keys.
+It used 5.08 CPU-s and .743 GiB scoped anon. Before the next
+full forward lease, test two supported real Enveda drawings
+through native forward density output, peak-readout input and
+the complete stage-two LightGBM write. Use a reduced forward
+batch cap on CPU. Predict 5–40 CPU-s and <2.3 GiB scoped anon.
+
+The forward fixture passed on two qid 0 drawings and ten
+candidate–scan pairs. Native forward density, peak readout and
+final LightGBM outputs preserved both keys and finite scores.
+The CPU test used 5.66 CPU-s and .646 GiB scoped anon. Its
+single real batch occupies 1.41 MB. Both writer GPU jobs were
+released after the real CPU issue and catalogue writes passed.
+
 **Bound panels and corrected results.** Both frozen 2,000-owner
 rosters carry exact physical catalogue slices. Static prior
 reads used 11.88 CPU-s on Enveda and 4.01 CPU-s on NP. Enveda

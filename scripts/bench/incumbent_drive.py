@@ -17,8 +17,8 @@ LAUNCH = Path(__file__).with_name("incumbent_run.sh")
 PHASES = (
     "prepare", "bind-base", "pack-base", "base-cpu", "inverse-base", "guide", "bind-guided", "pack-guided", "inverse-guided",
     "shortlist", "pack-forward", "stage2", "readout-pack", "readout", "rank-stage2",
-    "writer-pack", "writer-read", "writer-decode", "writer-written-pack", "writer-written-read", "writer", "issue", "compare",
-    "catalogue-q",
+    "writer-pack", "writer-read", "writer-read-post", "writer-decode", "writer-written-pack", "writer-written-read",
+    "writer-written-post", "writer", "issue", "compare", "catalogue-q",
 )
 
 

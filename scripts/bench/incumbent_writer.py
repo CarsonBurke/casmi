@@ -115,36 +115,64 @@ def stage_teacher(out, rows, config, vocab, acquired, own, workers, previous=Non
             "bytes": sum(x["bytes"] for x in leaves), "spellings": spelling_stats}
 
 
-def read_teacher(root: Path, model, device):
+def read_teacher(root: Path, out: Path, model, device):
     import torch
 
     from casmi.aligned import score
 
-    began = time.monotonic()
-    requested = pl.read_parquet(root / "requests.parquet")
-    ready = pl.read_parquet(root / "readable.parquet")
-    if not ready.height:
-        return requested.with_columns(pl.lit(None, pl.Float64).alias("writer"), pl.lit(None, pl.Float64).alias("prior")), {
-            "read_rows": 0, "batches": 0, "gpu_s": 0.0,
-        }
     leaves = json.loads((root / "teacher-plan.json").read_text())["blocks"]
-
-    def batches():
+    row_map = root / "table-row.npy"
+    count = len(np.load(row_map, mmap_mode="r")) if row_map.is_file() else 0
+    nll = np.full((count, 2), np.nan)
+    if leaves and device.type == "cuda":
+        reader = score.ListReader(model, device, prior=True)
+    elif leaves:
+        shapes = [score.ScoreShape(bucket, model.config) for bucket in score.BUCKETS]
+        eager = score.Scorer(model, prior=True)
+    elapsed = 0.0
+    with torch.inference_mode():
         for i, leaf in enumerate(leaves):
             batch = score_batch(root / "teacher" / f"{i:06d}.pt", leaf)
-            yield batch["bucket"], batch["buf"], batch["records"].numpy()
+            bucket, buf, records = batch["bucket"], batch["buf"], batch["records"].numpy()
+            tick = time.perf_counter()
+            if device.type == "cuda":
+                step = reader.steps[bucket]
+                step(buf)
+                result = step.out
+            else:
+                views = shapes[bucket].views(buf)
+                result = eager(views["tokens"], views["owner"], views["formula"],
+                               {key: views[key] for key in score.EVIDENCE})
+            nll[records] = result[:len(records), :2].double().cpu().numpy()
+            elapsed += time.perf_counter() - tick
+            if i % 100 == 0:
+                print(f"c2 teacher: {i + 1}/{len(leaves)} batches", flush=True)
+    np.save(out / "raw-nll.npy", nll)
+    return {"requested_spellings": count, "raw_scored": int(np.isfinite(nll[:, 0]).sum()),
+            "batches": len(leaves), "score_s": elapsed}
 
-    layout = score.Plan(ready.height, np.load(root / "table-row.npy", mmap_mode="r"),
-                        np.load(root / "first.npy", mmap_mode="r"), batches())
-    reader = score.ListReader(model, device, prior=True)
-    with torch.inference_mode():
-        values = reader.read(layout, log=lambda s: print(f"c2 teacher: {s}", flush=True))
-    scores = ready.with_columns(pl.Series("writer", values["writer_canon"]).fill_nan(None),
-                                pl.Series("prior", values["writer_prior"]).fill_nan(None))
-    return requested.join(scores, on=KEYS, how="left", validate="1:1", maintain_order="left"), {
-        "read_rows": scores.height - scores["writer"].null_count(), "batches": reader.batches, "gpu_s": reader.gpu_s,
-        "prior_read_rows": scores.height - scores["prior"].null_count(), "seconds": time.monotonic() - began,
-    }
+
+def post_teacher(root: Path, raw: Path, out: Path):
+    from casmi.aligned import score
+
+    requested = pl.read_parquet(root / "requests.parquet")
+    ready = pl.read_parquet(root / "readable.parquet")
+    nll = np.load(raw / "raw-nll.npy", mmap_mode="r")
+    if ready.height:
+        table_row = np.load(root / "table-row.npy", mmap_mode="r")
+        first = np.load(root / "first.npy", mmap_mode="r")
+        if nll.shape != (len(table_row), 2):
+            raise ValueError("teacher raw rows and spelling offsets disagree")
+        keep = np.isfinite(nll[:, 0])
+        values = score.aggregate(table_row[keep], first[keep], nll[keep], len(ready))
+        scores = ready.with_columns(pl.Series("writer", values["writer_canon"]).fill_nan(None),
+                                    pl.Series("prior", values["writer_prior"]).fill_nan(None))
+        table = requested.join(scores, on=KEYS, how="left", validate="1:1", maintain_order="left")
+    else:
+        table = requested.with_columns(pl.lit(None, pl.Float64).alias("writer"), pl.lit(None, pl.Float64).alias("prior"))
+    table.write_parquet(out / "rows.parquet")
+    return {"read_rows": table.height - table["writer"].null_count(),
+            "prior_read_rows": table.height - table["prior"].null_count()}
 
 
 def prepare(args, out, q, spectra):
@@ -179,9 +207,7 @@ def read_shortlist(args, out):
     step, _ = release(args.writer)
     if int(saved["step"]) != step:
         raise ValueError("the staged shortlist writer step changed between CPU and CUDA")
-    values, report = read_teacher(args.work / "writer-pack", model, device)
-    values.write_parquet(out / "rows.parquet")
-    return report
+    return read_teacher(args.work / "writer-pack", out, model, device)
 
 
 def decode(args, out):
@@ -270,9 +296,7 @@ def read_written(args, out):
     from casmi.aligned import score
 
     model, _, device = score._cuda(args.writer / "run")
-    scores, report = read_teacher(args.work / "writer-written-pack", model, device)
-    scores.write_parquet(out / "scores.parquet")
-    return report
+    return read_teacher(args.work / "writer-written-pack", out, model, device)
 
 
 def issue(args, out, q, spectra):
@@ -280,7 +304,7 @@ def issue(args, out, q, spectra):
 
     root = args.work
     step, rule = release(args.writer)
-    read_report = json.loads((root / "writer-read/complete.json").read_text())["metrics"]
+    read_report = json.loads((root / "writer-read-post/complete.json").read_text())["metrics"]
     decode_report = json.loads((root / "writer-decode/complete.json").read_text())["metrics"]
     ranked = pl.read_parquet(root / "rank-stage2/stage2.parquet", columns=list(serve.RANKING))
     native_fuse = serve.fuse
@@ -291,12 +315,12 @@ def issue(args, out, q, spectra):
         return fused, details
 
     def likelihoods(*unused):
-        table = pl.read_parquet(root / "writer-read/rows.parquet")
+        table = pl.read_parquet(root / "writer-read-post/rows.parquet")
         return table, read_report
 
     def written(*unused):
         candidates = pl.read_parquet(root / "writer-written-pack/drawn.parquet")
-        scores = pl.read_parquet(root / "writer-written-read/scores.parquet")
+        scores = pl.read_parquet(root / "writer-written-post/rows.parquet")
         table = candidates.join(scores, on=KEYS, how="left", validate="1:1", maintain_order="left")
         return table, {"structures": table.height, "decoded_queries": decode_report["decode_queries"]}
 

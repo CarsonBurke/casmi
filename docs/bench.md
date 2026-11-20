@@ -496,6 +496,10 @@ c2 reader enables the formula-only term in its native teacher
 graph and writes q and q_prior together. Its frozen archive used
 the conditional-only graph for shortlist q. Use each fresh
 tranche's own signed scores and issued list as its comparison.
+The GPU teacher phase writes raw likelihood arrays. CPU phases
+aggregate them and key sampled structures before issuing. The
+tiny real-input preflights exercise the native model and output
+path on CPU with reduced batch dimensions.
 [Workload projection](../data/tmp/bench_20261120/incumbent_price/report.json) ·
 [Masked reference receipt](../data/tmp/bench_20261120/incumbent-reference-v1/manifest.json) ·
 [Replay launcher](../scripts/bench/incumbent_run.sh)
