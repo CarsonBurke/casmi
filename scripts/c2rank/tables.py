@@ -221,7 +221,8 @@ def link_hn() -> None:
     pairs = pairs.rename({"formula": "truth_formula"}).with_columns(formula="hypothesis", bag=pl.col("bag").cast(pl.Int64),
                                                                      c=pl.col("c").cast(pl.Int64))
     assert (pairs["bag"].diff().drop_nulls() >= 0).all()
-    pairs.hstack(member.select("base", "mined", "random")).write_parquet(out / "pairs.parquet")
+    pairs = pairs.hstack(member.select("base", "mined", "random"))
+    pairs.write_parquet(out / "pairs.parquet")
     (pl.read_parquet(HARDNEG / "native/bags.parquet").select(pl.col("bag").cast(pl.Int64), pl.col("spectra").cast(pl.List(pl.Int64)))
      .write_parquet(out / "bags.parquet"))
     # Astra's reader writes the per-token read (native/read/, after its finiteness check): linked, never re-read here
