@@ -21287,6 +21287,25 @@ then `twoterm.py --pack ... --join qid isomer_row` with c free. Listwise's PMI w
 pairs, ~33 GPU-min per checkpoint on Enveda). Before that, the read without
 donors tells whether c < 0 is chosen there at all. If it is not, the donor read is moot.
 
+**Held-panel reads: price and predictions (written before queueing; lead-approved for mle and listwise, served from
+bench's incumbent job).** `scripts/dc2/panel.py`: every roster identity (Enveda 5,355,519, median 1,409.5 per query;
+NP 2,248,402, median 166.5) read the served way (`casmi.aligned.serve.likelihoods`: RDKit canonical spelling,
+`ListReader` with the formula-only pass, the query's own spectra, amp precision), the spelling done once per panel on
+CPU. Price at the measured rate (126 GPU-s per 1.38M pairs) plus the donor jobs' measured ~70 s load/plan/compile per
+job: Enveda ~9.3 min, NP ~4.6 min wall per checkpoint, mle + listwise ~27.8 GPU-min. That is above the ~23 first
+quoted, which left out the per-job overhead. Analytic minimum ~2x lower (the shared reader's two passes at matmul
+peak). Then `twoterm.py --pack <panel> --join qid isomer_row`, standalone on all identities and fused on stage 2's
+listed rows once bench's incumbent pack lands. Predictions:
+- Standalone on Enveda (catalogue prior ~.006, but c2's own prior is leak-inflated: served c2 trained on most panel
+  truths, and mle/listwise too): the cross-fit takes w <= 1 (c <= 0) for both arms. On NP (popularity prior .42-.48)
+  it takes w >= 1.25, as on bench v3.
+- Formula-only PMI alone: listwise <= mle on both panels, as on bench v3 (.094 vs .114); listwise's gain lives in the
+  donor-centred PMI, which this read does not contain.
+- q standalone, listwise vs mle: Enveda +.000 to +.015, NP -.005 to +.010.
+- If Enveda takes c < 0 and listwise's q leads mle there, the listwise bank read (~33 GPU-min) is the next step.
+  If Enveda takes c >= 0, the donor-centred PMI has no panel where it can be served, and c2 training on that
+  objective is not the lever.
+
 GPU used by dc2, measured: 48.0 min before the served re-read, +2.4 (re-read), +16.3 (donor reads) = 66.8 min.
 
 Scratch kept: `data/tmp/dc2_20261120/{groups,groups_guard,read/*,derived/*,donors/*,report2,report3,twoterm*,strata*}`;
