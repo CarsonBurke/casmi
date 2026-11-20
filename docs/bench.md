@@ -5,6 +5,8 @@ the historical rosters with paired query bootstrap. The MassBank and
 Enveda slices in `data/bench/fresh/v1` are secondary reads. The primary
 development reads use a full-peak Enveda timsTOF panel and a separate
 natural-product-like panel. Both memberships are frozen.
+The proposed [scaffold-fold evidence plan](bench-crossfit.md) prices
+reusable out-of-fold training inputs for all four scorer families.
 
 ## Read a scorer
 

@@ -1604,6 +1604,14 @@ accepts signed clean scores in exact physical row order.
 [Full W1 stage-two controller](../scripts/bench/refit_forward_run.py) ·
 [Clean held-panel driver](../scripts/bench/refit_panel_drive.py)
 
+`data/tmp/bench_20261120/oof-plan/census.json` is the
+count-only released corpus census for the cross-fit price.
+It records distinct owners, acquisition bags, capped scans
+and the counts of native formula or mass windows. It reads
+the signed joint guard, external confirmation membership and
+immutable isomer offsets. `oof-plan/census.py` reproduces the
+counts. The files use under 10 kB. [Cross-fit proposal](bench-crossfit.md)
+
 `data/tmp/bench_20261120/key_fill/plan` is the 656 MiB signed worklist
 for the full historical W1-formula C2 pool. `done/` records durable
 appends to the existing literal cache. The projection

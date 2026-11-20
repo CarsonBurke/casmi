@@ -20692,6 +20692,12 @@ payloads occupied 21.81 GB, above the initial storage forecast.
 [Staged pack](data/tmp/bench_20261120/refit/batch-work/base/packs/0000/manifest.json) ·
 [Masked features](data/tmp/bench_20261120/refit/batch-work/base/reference-scores/0000/manifest.json)
 
+Stage the next two bounded donor parts while the inverse fit
+awaits admission. Reuse the first part's signed plan and skip
+its existing payloads. Predict 330–620 CPU-s in two workers,
+under 3.8 GiB anon, and 36–48 GB additional scratch. The native
+floor is one collation of each physical candidate–scan pair.
+
 The guarded forward matched timing was 60.58–61.17 ms per
 native resident update. Hoisting FiLM gave 60.84 ms inside
 control variation. Keep the native version and the preset
@@ -20700,6 +20706,18 @@ shared persistent Inductor/Triton directories. Its cold
 The main GEMM estimate is about 15 ms per update, with measured
 pin-to-device copy of 5.6 ms and other pair and fragment kernels.
 [Forward trace](data/tmp/gpufast_20261120/forward-baseline-trace.txt)
+
+The end-state OOF planning census reused the high-resolution
+corpus metadata, joint guard and IsomerStore offsets. One
+count-only CPU scope took 3.77 CPU-s and .645 GiB anon.
+The guarded cohort has 252,260 owners, 404,694
+owner–collection–instrument–polarity bags and 1,835,762 scans.
+Complete truth-formula reps give 1.728B bag/drawing rows and
+6.665B candidate–scan pairs at a nine-scan cap. The cross-fit
+proposal separates this dense read from 2,000 donor bags
+and charges F and c2 fitting as well as inference.
+[Census receipt](data/tmp/bench_20261120/oof-plan/census.json) ·
+[Itemized cross-fit proposal](docs/bench-crossfit.md)
 
 **Bound panels and corrected results.** Both frozen 2,000-owner
 rosters carry exact physical catalogue slices. Static prior
