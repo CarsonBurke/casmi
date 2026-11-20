@@ -16618,8 +16618,8 @@ sides share the same reader.
 
 ### toy-c2rank · cached listwise judge and fixed-slot residual (2026-11-20)
 
-**Status.** The archive-list comparison is queued. The exact-slot residual is prepared. The placement test uses
-the replay of the public .510 submission as its incumbent.
+**Status.** Base, analog, writer-free archive, exact-slot residual and threshold F0 comparisons completed.
+Placement uses the replay of the public .510 submission.
 
 **Question.** Can a judge distinguish held-out truths from serving rivals and improve their actual ranks? The
 first comparison learns over truth-formula lists that include writes. The residual comparison learns on the
@@ -16849,3 +16849,167 @@ It does not establish a meaningful end-to-end wall gain. The current
 inverse CLI exposes `--threaded-prefetch`. The deployed `.510` writer
 overlay and its W1 ranker still use their frozen input path.
 [Final opt-in parity](data/tmp/pipefast_20261120/inverse-serving-opt-in/parity.json)
+[scripts/c2rank/placement_train.py](scripts/c2rank/placement_train.py). Residual job 22019 ran from snapshot
+`f01263b04dd6` at `656b36c`. Lead2 merged c2-rank at `dbe5e94` into the trunk as `487ebf2`.
+
+**Fixed-slot outcomes.** Native C2 has 892 positive-weight queries, and the all-class native judge has 1,750.
+Values are paired MRR@25 deltas against the .510 replay. Intervals are 95% formula-cluster bootstrap.
+
+| Score over movable listed slots | Native C2 Δ [95% interval] | C2 Δ, rank one held | Native all-class Δ |
+|---|---:|---:|---:|
+| Token head | −.35580 [−.44503, −.26721] | −.04070 | −.19412 |
+| Base judge | −.36365 [−.45234, −.27650] | −.04007 | −.20036 |
+| Column-only kgroups | −.37115 [−.46074, −.28223] | −.03784 | −.21952 |
+| Judge + analog | −.35770 [−.44901, −.26785] | −.03674 | −.18818 |
+| Judge + analog, acquisition conditions zeroed | −.35768 [−.44899, −.26766] | −.03675 | −.18079 |
+| Anchored spelling-only q0 | −.001234 [−.002407, −.000332] | −.001234 | −.001075 |
+| Anchored analog q0 | −.001260 [−.002411, −.000343] | −.001260 | −.001115 |
+| Anchored analog + archived q/PMI | −.000903 [−.001962, −.000085] | −.000903 | −.000815 |
+
+All thirteen base and analog arms lose on native C2 and all classes. The base judge gained 30 and lost 274
+correct first places in native C2. Analog minus base judge adds +.00595 [−.00361, +.01839] on native C2.
+Analog minus zero acquisition conditions gives −.000024 [−.00309, +.00296]. On the anchored comparison the
+analog q0 increment over spelling q0 is −.000026 [−.000554, +.000477] on native C2. The three residuals leave
+the first-place truth status of every positive-weight query unchanged. Every residual changes the issued
+top-25 prefix on more than 2,300 queries, chiefly below the head.
+[Archive replacement results](data/tmp/c2rank_20261119/head1/slot_results) ·
+[Residual results](data/tmp/c2rank_20261119/exact_slots_v1/slot_results) ·
+[Paired arm contrasts](data/tmp/c2rank_20261119/slot_contrasts.json)
+
+**Distance diagnostic.** In the retrospective true-nearest-library band below .7, the best residual's
+within-cell native deltas are −.000972 in C2 (690 queries, 336 with weight) and −.000437 in C3 (524, 252 with
+weight). Using observed maximum donor spectral similarity below .7, C2 contributes −.000172 and C3 +.000041
+to the full native judge. The two strata are diagnostics, and the positive C3 contribution under the
+observable proxy is smaller than the C2 debit. Neither comparison used a distance signal as a learned input.
+[Crossed placement cells](data/tmp/c2rank_20261119/crossed_distance.tsv)
+
+**Standalone.** On the full truth-formula roster, C3 with nearest-library similarity below .7 is 524 queries.
+Uniform / native-weighted expected RR@25 is .408 / .207 for c2 q, .128 / .026 for PMI, .396 / .219 for the
+base judge, .393 / .210 for kg-col, .403 / .227 for analog and .217 / .265 for W1+2c2. The native-weighted
+effective sample size is 87.3. These scores use different candidate access from the listed-slot placement.
+[Base diagnostics](data/tmp/c2rank_20261119/head1/diagnostics/base)
+
+**Compute and decision.** Base attempt 1 stopped after 187 wall-s at an unsigned kgroups index. Attempt 2
+replayed the 20 signed fold checkpoints and trained the other 18, taking 228 wall-s, 228 CPU-s, 3.277 GiB
+anonymous peak and 7.981 GiB allocated GPU peak. The analog comparison took 236 wall-s and 222 CPU-s.
+The residual fit took 92 wall-s, 91 CPU-s, 1.602 GiB anonymous and 2.004 GiB allocated GPU peak.
+The observed time fell below the predicted occupancy range. Keep .510 for listed-slot ordering. The
+curve, analog peak-cap and f0 replacement jobs were cancelled before start. The hard-negative job
+21952 remains held because its training bags lack .510 incumbent ranks. A q0 comparison of own writes
+has a separate purpose because listed-slot placement holds every written candidate fixed.
+
+**Writer-free archive.** With q and provenance removed, native C2 replacement delta is −.6902 for structure
+and −.6828 with analog. Holding rank one gives −.0752 and −.0761. Among own-write rivals of Tanimoto at
+least .7, the fraction beating the truth is .4402 for structure q0 and .4356 with analog, compared with .1160
+for c2 q and .0961 for the base judge (1,312 queries, 10,489 rivals, query-weighted). The outcome reverses the
+pre-run prediction for own writes. On clean public T1, structure q0 has .523 row-A accuracy and .563
+interaction accuracy. The raw writer has .800 and .932 on the same 144 queries. The archive token table has
+no unread eval rows. The inputs mask writer likelihoods, and the underlying spellings and wrappers are
+still shared with the writer-based experiments. These arms lack enough rival-discriminating evidence to
+serve as independent verifiers for writes. [Own-write and T1 readouts](data/tmp/c2rank_20261119/head1/diagnostics/q0)
+
+**Threshold F0 comparison.** The next residual compares the truth to each current rival score it must beat
+to reach a paying absolute slot. The adjacent reciprocal-rank drop weights each threshold, with softplus
+temperature .25 and the same correction penalty as above. The fold assignments and incumbent remain fixed.
+The raw feature is the full signed step-4737 ledger per native view, available on all 922,852 movable rows.
+The centred diagnostic adds a published background estimate on 826,645 rows. Its upstream centre
+construction used a writer-selected frontier. No frontier flag, source label or writer likelihood enters
+the structure or raw F0 model. The structure control receives zeros in both feature blocks with identical
+parameter shapes. The final order still uses the incumbent anchor.
+
+| Threshold comparison | Native C2 Δ [95% interval] | C2 Δ, rank one held | Native all-class Δ [95% interval] |
+|---|---:|---:|---:|
+| Spelling only | −.000120 [−.002234, +.002321] | +.000269 | +.000696 [−.001145, +.002769] |
+| Raw F0 | −.001508 [−.005464, +.001904] | +.000463 | −.002158 [−.004867, +.000283] |
+| Raw F0 + centred background | +.000315 [−.001616, +.002703] | +.000703 | +.000304 [−.001214, +.001964] |
+
+Raw F0 loses five native C2 first places and gains two. Queries starting at first contribute −.000906
+to the full native judge. C2 queries starting at ranks 2–5 and 6–25 contribute +.000096 and +.000132.
+The centre arm loses two native C2 first places and gains none. Centre minus raw is +.001823
+[−.000292, +.005518] on native C2 under this historical centre selection. Raw minus spelling-only is
+−.001388 [−.004871, +.000636]. The best all-class point estimate is the spelling-only control. Keep .510.
+[Placement](data/tmp/c2rank_20261119/exact_slots_f0_v2/slot_results) ·
+[Initial truth rank](data/tmp/c2rank_20261119/initial_rank.tsv)
+
+Job 22034 ran from `294766e`, snapshot `ab1a538e1397`. It used 69.7 wall-s, 70.4 CPU-s, 1.616 GiB anonymous
+peak, 2.236 GiB process RSS and 2.006 GiB allocated GPU peak. The new objective made more head changes
+with raw F0, and those changes cost score in this replay. This tests F0's scalar likelihood at the
+fixed incumbent slots. Testing candidate-specific fragment evidence requires the corresponding signed
+physics bank on that roster.
+
+**All-peak fragment coverage.** Job 22042 tests eight candidate-level coverage features over every stored peak on
+the same 922,852 movable rows. They measure unweighted and intensity-rank-weighted coverage by any compatible
+ion, intact fragments, hydrogen transfer and water loss. Physics2's signed table covers every row. The
+same-width control gets zeros. Both use the threshold objective, five formula folds and eight epochs, with
+neither writer scores nor provenance in the learned correction. The .510 anchor stays fixed across fits.
+
+| Placement arm | Native C2 Δ vs .510 | C2 Δ, rank one held | Native all-class Δ |
+|---|---:|---:|---:|
+| Zero contact features | −.001669 | +.000299 | −.000026 |
+| All-peak contact features | −.000959 | +.001412 | −.000848 |
+
+Coverage versus control adds +.000710 native C2 [−.000725, +.002155] with rank one movable and
++.001114 [+.000083, +.002457] with rank one fixed. The locked coverage arm's C2 gain over .510 still spans
+zero [−.000600, +.004006]. The all-class paired delta is −.000822 [−.002625, +.000629]. Coverage wins no
+native C2 first places and loses five. Its C2 rank 2–5 and rank 6–25 cells contribute +.000307 and +.000329
+to the full native judge, against −.001067 from incumbent firsts. Keep .510. The pooled coverage result
+does not measure the learnable peak-to-fragment channel. Lead2 parked the 64/128 pooled attention trial,
+whose full-roster sparse edge streams are still pending.
+
+The fit ran from `ac466e3` snapshot `ca09aa2681b5`, using 62.8 wall-s, 62.5 CPU-s, 1.555 GiB anonymous
+peak, 2.270 GiB process RSS, and 2.024 GiB allocated GPU peak.
+[Signed physical input](data/tmp/physics_20261119/slot_peak_contacts/usage.json) ·
+[Fixed-slot outputs](data/tmp/c2rank_20261119/exact_slots_contacts_v1/slot_results) ·
+[Paired contrasts](data/tmp/c2rank_20261119/slot_contrasts.json) ·
+[Starting truth ranks](data/tmp/c2rank_20261119/initial_rank.tsv)
+
+## c2-rank — discriminative c2 continuation on frozen .510 slots
+
+**Keep .510.** The paired same-formula listwise continuation misses the native judge, C2 first-place and C3
+deployment gates. Astra's runner uses the full archived W1+2q normalization population and 935,017 compatible
+movable .510 slots. All 2,750 historical bags enter evaluation, including 1,750 with native judge weight.
+The baseline native judge RR@25 is .59084.
+
+| Checkpoint read | Native judge Δ [95% interval] | Native C2 Δ | C2 firsts won / lost | Native C3 Δ |
+|---|---:|---:|---:|---:|
+| Untouched c2, FP32/64 peaks | −.00648 [−.01896, +.00191] | −.00999 | 2 / 11 | −.00529 |
+| MLE continuation | −.00142 [−.01602, +.00998] | −.00483 | 20 / 37 | −.00192 |
+| MLE plus listwise | −.00604 [−.02190, +.00723] | −.01030 | 17 / 41 | −.00903 |
+
+The MLE control point estimate passes its ±.005 tolerance. Treatment minus MLE is −.00462
+[−.01071, +.00045] overall, −.00547 [−.01458, +.00242] in C2, and −.00711 [−.01767, +.00114] in C3.
+Treatment's C2 rank-two cell gains .05584 while incumbent firsts lose .03533 on their conditional cells.
+The far C2 and C3 starting-first cells lose 11 and 7 firsts, respectively. The frozen issuer keeps written
+positions and scores neither new proposals nor additional reach.
+
+On Astra's fixed harmful-write crossing panel, the native harm-weighted rival-minus-truth margin after
+subtracting the exact-adduct donor mean is +7.892 nats for untouched FP32, +16.362 for MLE and +15.924 for
+listwise (1,821 weighted edges). Treatment minus MLE is −.439 [−1.336, +.406]. Over the full crossing set
+the formula-only margin is −4.522, −9.037 and −9.050 nats, respectively (3,543 weighted edges, 4,793
+unweighted). Treatment minus MLE is −.013 [−.714, +.631]. Both continuations increase the spectrum-coupled
+preference for harmful writes on this panel. The added listwise term shows no clear change relative to
+matched MLE in either contrast.
+
+Both continuations start at the served c2 step 3000 and perform 512 updates on the identical 1,024 training
+bags, including 31,857 exact post-repair physical rows for treatment. Native pack fit and internal control
+scan membership pass the S2, mirror, fresh and historical embargo audit. The two fits and three matched
+reads use a BF16 encoder and true FP32 decoder and cross-attention memory without TF32. The released model
+uses a 118-peak bag quota. Origin-vs-.510 combines the precision and 64-peak quota change. Both effects
+are held fixed across the paired continuations.
+
+Jobs 22059, 22062, 22063 and 22065–22067 occupied 10.75 GPU-min through the main read, with 14.40 GiB
+peak allocated device memory during listwise training and 2.71 GiB maximum measured anonymous RAM.
+All slices were below 15 GPU-min.
+[Frozen plan](data/tmp/c2rank_20261119/DISCRIMINATIVE_PLAN.md) ·
+[Acquisition embargo](data/tmp/c2rank_20261119/discriminative/embargo_audit.json) ·
+[Physical drawing audit](data/tmp/c2rank_20261119/discriminative/drawing_audit.json) ·
+[Placement and fixed-pair results](data/tmp/c2rank_20261119/discriminative/result/report.json) ·
+[Rank and distance cells](data/tmp/c2rank_20261119/discriminative/result/stratified.tsv) ·
+[Mechanism contrasts](data/tmp/c2rank_20261119/discriminative/result/mechanism.tsv)
+
+**Internal continuation holdout.** On all 64 control64 bags, the mean native own-write rival-minus-truth
+margin is −11.63 nats at origin, −28.32 with MLE and −28.20 with listwise. Catalogue margins are
+−29.94, −72.02 and −70.97. The control bags are absent from continuation but eligible in original measured
+TRAIN. Their separation deepens in both continuations while spectrum-coupled harmful-write preference
+rises on the historical fixed crossings. Job 22071 adds 10 occupied GPU-s, for 10.9 GPU-min total.
+[Same-formula control64 margins](data/tmp/c2rank_20261119/discriminative/control64/margins.tsv)

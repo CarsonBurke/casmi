@@ -617,7 +617,8 @@ def t1_read(out: Path) -> pl.DataFrame:
     long = [sc.select("bag", "qid", "ik14", arm=pl.lit("c2 q"), score=pl.Series(-sums[:, 0])),
             sc.select("bag", "qid", "ik14", arm=pl.lit("c2 pmi"), score=pl.Series(sums[:, 1] - sums[:, 0]))]
     for f in sorted(out.glob("t1_scores.*.parquet")):
-        long.append(pl.read_parquet(f).filter("read_ok").select("bag", "qid", "ik14", "arm", "score"))
+        long.append(pl.read_parquet(f).filter("read_ok").select(
+            "bag", "qid", "ik14", "arm", pl.col("score").cast(pl.Float64)))
     long = pl.concat(long).with_columns(pl.col("score").fill_nan(None))
     t = pl.read_parquet(T1, columns=["qid", "bid", "bid0", "A", "B", "tf", "split", "band", "pool", "cls"]).with_columns(
         pl.col("bid", "bid0").cast(pl.Int64))
