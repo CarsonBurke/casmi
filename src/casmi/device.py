@@ -16,3 +16,17 @@ def amp_dtype(device: torch.device | str = "cuda") -> torch.dtype:
         return torch.float16
     return torch.bfloat16
 
+
+def require_fp32_matmul(device: torch.device) -> None:
+    """Check IEEE FP32 CUDA matmul before tracing or capturing a reference read."""
+    if device.type == "cuda" and torch.get_float32_matmul_precision() != "highest":
+        raise ValueError("FP32 reference inference requires highest matmul precision")
+
+
+def inference_autocast_dtype(device: torch.device, *, fp32: bool) -> torch.dtype | None:
+    """Return None to disable autocast in a reference reader."""
+    if not fp32:
+        return amp_dtype(device)
+    require_fp32_matmul(device)
+    return None
+

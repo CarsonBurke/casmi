@@ -14,7 +14,7 @@ import torch.nn.functional as F
 
 from casmi.denovo.model import DecodeCache, Generator
 from casmi.denovo.tokens import Vocab
-from casmi.device import amp_dtype
+from casmi.device import inference_autocast_dtype, require_fp32_matmul
 
 
 class DecodeWorkspace:
@@ -22,16 +22,16 @@ class DecodeWorkspace:
 
     def __init__(self, model: Generator, vocab: Vocab, memory: torch.Tensor, mask: torch.Tensor,
                  atoms: torch.Tensor, width: int, length: int, method: str,
-                 temperature: float = 1.0, graph_chunk: int = 1):
+                 temperature: float = 1.0, graph_chunk: int = 1, *, fp32: bool = False):
         _validate_graph_chunk(graph_chunk, length)
         self.model, self.vocab = model, vocab
         self.width, self.length, self.method = width, length, method
         self.temperature = temperature
         self.graph_chunk = graph_chunk
         self.rng = torch.Generator(device=memory.device) if method == 'sample' else None
-        self.dtype = amp_dtype(memory.device)  # bf16; fp16 on a GPU without native bf16
+        self.dtype = inference_autocast_dtype(memory.device, fp32=fp32)
         self.project = torch.compile(self._project_memory, fullgraph=True)
-        with torch.autocast('cuda', dtype=self.dtype):
+        with torch.autocast('cuda', dtype=self.dtype, enabled=self.dtype is not None):
             cross = self.project(memory)
         shape = (width, model.config.heads, length, model.config.d // model.config.heads)
         self.cache = DecodeCache([k.new_zeros(shape) for k, _ in cross],
@@ -98,7 +98,8 @@ class DecodeWorkspace:
         self.score.copy_(next_score)
 
     def _body(self):
-        with torch.autocast('cuda', dtype=self.dtype, cache_enabled=False):
+        with torch.autocast('cuda', dtype=self.dtype, enabled=self.dtype is not None,
+                            cache_enabled=False):
             logits = self.forward(self.token, self.remaining, self.cache)
             logp, probabilities = self.probabilities(logits)
             if self.method == 'sample':
@@ -132,6 +133,8 @@ class DecodeWorkspace:
         """Compile/warm/capture without consuming the caller's sampling RNG state."""
         if self.graph is not None:
             return
+        if self.dtype is None:
+            require_fp32_matmul(self.token.device)
         rng_state = self.rng.get_state() if self.method == 'sample' else None
         side = torch.cuda.Stream(device=self.token.device)
         side.wait_stream(torch.cuda.current_stream(self.token.device))
@@ -161,7 +164,9 @@ class DecodeWorkspace:
             self.reset(heavy)
 
     def update_memory(self, memory: torch.Tensor, mask: torch.Tensor):
-        with torch.autocast('cuda', dtype=self.dtype):
+        if self.dtype is None:
+            require_fp32_matmul(memory.device)
+        with torch.autocast('cuda', dtype=self.dtype, enabled=self.dtype is not None):
             for (new_k, new_v), (k, v) in zip(self.project(memory), self.cache.cross, strict=True):
                 k[:1].copy_(new_k)
                 v[:1].copy_(new_v)

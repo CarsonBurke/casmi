@@ -408,6 +408,20 @@ def frozen_cache_dir() -> Path:
     return cache
 
 
+def fp32_wire_reader(model: torch.nn.Module, device: torch.device):
+    """Read the normal wire in IEEE FP32 for paired reference measurements."""
+    from casmi.device import require_fp32_matmul
+
+    def read(bucket, batch):
+        require_fp32_matmul(device)
+        wire = fdata.wire_of(fdata.SHAPES[bucket])
+        values = wire.views(batch["buf"].to(device, non_blocking=True))
+        with torch.autocast(device.type, enabled=False):
+            return model(fdata.on_device(values)), values["slot"]
+
+    return read
+
+
 @torch.no_grad()
 def score_batches(batches, n, device, *, graphs=None, plain=None, sample_every=32, on_first_batch=None):
     """Execute native batches and scatter likelihoods back into the original instance slots."""

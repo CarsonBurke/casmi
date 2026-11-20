@@ -44,7 +44,7 @@ from casmi.aligned.wdata import evidence_rows
 from casmi.aligned.writer import EVIDENCE, Writer, config_of
 from casmi.denovo.fast_decode import DecodeWorkspace
 from casmi.denovo.tokens import Vocab
-from casmi.device import amp_dtype
+from casmi.device import inference_autocast_dtype, require_fp32_matmul
 
 KS = (1, 10, 128, 1000)
 KEEP = 256  # structures kept per query for later scoring
@@ -121,10 +121,12 @@ class Decoder:
     ended (draws,)): `draws` rounded up to whole widths of samples at temperature 1 under the query's formula, from
     its memory. Autocast is the device's (`casmi.device.amp_dtype`); call under `torch.inference_mode`."""
 
-    def __init__(self, model: Writer, vocab: Vocab, width: int = 512, formula_only: bool = False):
+    def __init__(self, model: Writer, vocab: Vocab, width: int = 512, formula_only: bool = False, *,
+                 fp32: bool = False):
         self.model, self.vocab, self.width, self.formula_only = model, vocab, width, formula_only
         self.device = next(model.parameters()).device
-        self.dtype = amp_dtype(self.device)
+        self.fp32 = fp32
+        self.dtype = inference_autocast_dtype(self.device, fp32=fp32)
         self.encode = torch.compile(model.encode_formula if formula_only else model.encode, fullgraph=True)
         self.ws: DecodeWorkspace | None = None
         self.seconds = 0.0  # in the decode itself
@@ -139,7 +141,9 @@ class Decoder:
         rounds = -(-draws // self.width)
         for a in range(0, len(todo), ENCODE):
             part = np.asarray(todo[a:a + ENCODE])
-            with torch.autocast("cuda", dtype=self.dtype):
+            if self.fp32:
+                require_fp32_matmul(self.device)
+            with torch.autocast("cuda", dtype=self.dtype, enabled=self.dtype is not None):
                 if self.formula_only:
                     memory, mask = self.encode(counts[part])
                 else:
@@ -149,7 +153,7 @@ class Decoder:
             for j, i in enumerate(part.tolist()):
                 if self.ws is None:
                     self.ws = DecodeWorkspace(model, self.vocab, memory[j:j + 1], mask[j:j + 1], model.token_atoms, self.width,
-                                              model.config.max_len, "sample", graph_chunk=CHUNK)
+                                              model.config.max_len, "sample", graph_chunk=CHUNK, fp32=self.fp32)
                     self.ws.rng.manual_seed(0)
                 else:
                     self.ws.update_memory(memory[j:j + 1], mask[j:j + 1])
