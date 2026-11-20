@@ -243,7 +243,7 @@ def link_hn() -> None:
     print(json.dumps(report, indent=1))
 
 
-def read(side: str) -> None:
+def read(side: str, profile_out: Path | None = None, *, overlap: bool = True) -> None:
     import torch
 
     from casmi import usage
@@ -257,8 +257,12 @@ def read(side: str) -> None:
     start = time.monotonic()
     pairs = pl.read_parquet(out / "pairs.parquet")
     bags = bags_of(side, pairs)
-    with usage.Scope() as scope:
+    with usage.Scope(whole=profile_out is not None) as scope:
+        profile = {} if profile_out is not None else None
+        setup = time.monotonic()
         model, state, device = _cuda(C2)
+        if profile is not None:
+            profile["model_s"] = time.monotonic() - setup
         st = SpectrumStore()
         sp = bags["spectra"].to_list()
         flat = np.concatenate([np.asarray(x, np.int64) for x in sp])
@@ -271,17 +275,39 @@ def read(side: str) -> None:
         assert (np.diff(bag) >= 0).all(), "pairs are grouped by bag"
         bounds = np.flatnonzero(np.r_[True, bag[1:] != bag[:-1], True])
         formula = formula_counts(pairs["formula"].to_list())
-        reader = TokenReader(model, device)
+        reader = TokenReader(model, device, overlap=overlap)
         tic = time.monotonic()
         with torch.inference_mode():
             p = plan(acq, model.config, store, c, bounds, [own[int(b)] for b in bag[bounds[:-1]]], formula, random=False)
             assert (p.table_row == np.arange(len(c))).all(), "one canonical spelling per pair"
-            tok, off = reader.read(p, store)
-        np.save(out / "tok.npy", tok)
-        np.save(out / "tok_off.npy", off)
+            if profile is not None:
+                profile["plan_s"] = time.monotonic() - tic
+            tok, off = reader.read(p, store, profile=profile)
+        scorer_s = time.monotonic() - tic
+        if profile is None:
+            np.save(out / "tok.npy", tok)
+            np.save(out / "tok_off.npy", off)
+        else:
+            reference = np.load(out / "tok.npy", mmap_mode="r")
+            np.testing.assert_array_equal(off, np.load(out / "tok_off.npy", mmap_mode="r"))
+            if reference.shape != tok.shape or reference.dtype != tok.dtype:
+                raise ValueError("reference and replay token arrays disagree on shape or dtype")
+            profile["reference_shape"] = list(reference.shape)
+            profile["identical_targets"] = sum(
+                int(np.count_nonzero(np.all(a.view(np.uint16) == b.view(np.uint16), axis=1)))
+                for i in range(0, len(tok), 1 << 19)
+                for a, b in [(tok[i:i + (1 << 19)], reference[i:i + (1 << 19)])]
+            )
         report = {"side": side, "pairs": len(c), "targets": int(off[-1]), "gpu_s": reader.gpu_s, "read_s": time.monotonic() - tic,
                   "batches": reader.batches, "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30}
-        sums = np.add.reduceat(tok.astype(np.float64), off[:-1], axis=0) if len(tok) else np.zeros((0, 2))
+        if profile is not None:
+            from torch._dynamo.utils import counters
+
+            profile["scorer_s"] = scorer_s
+            profile["overlap"] = overlap
+            profile["inductor"] = dict(counters["inductor"])
+            report["profile"] = profile
+        sums = np.add.reduceat(tok, off[:-1], axis=0, dtype=np.float64) if len(tok) else np.zeros((0, 2))
         if "q_cond" in pairs.columns:  # parity with the release's cached sums
             for col, k in (("q_cond", 0), ("q_prior", 1)):
                 ref = pairs[col].to_numpy().astype(np.float64)
@@ -290,8 +316,10 @@ def read(side: str) -> None:
                 report[f"parity_{col}"] = {"n": int(ok.sum()), "p50": float(np.median(d)), "p99": float(np.quantile(d, .99)),
                                            "max": float(d.max()), "unread": int(np.isnan(sums[:, k]).sum())}
     report |= {"seconds": time.monotonic() - start, "scope": scope.report(), "main": usage.process()}
-    (out / "read.json").write_text(json.dumps(report, indent=1) + "\n")
+    (profile_out or out / "read.json").write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps(report, indent=1))
+    if profile is not None and profile["identical_targets"] != len(tok):
+        raise ValueError("token replay differed from the published FP16 values")
 
 
 def bags_of(side: str, pairs: pl.DataFrame) -> pl.DataFrame:
@@ -355,6 +383,8 @@ if __name__ == "__main__":
         link_hn()
     elif cmd == "read":
         read(sys.argv[2])
+    elif cmd == "profile-read":
+        read(sys.argv[2], Path(sys.argv[3]), overlap="--overlap" in sys.argv[4:])
     elif cmd == "tanimoto":
         tanimoto(sys.argv[2])
     else:
