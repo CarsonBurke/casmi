@@ -95,13 +95,13 @@ vs 87.23%). On the public CANOPUS/NPLIB1 subset, combining contrastive and finge
   splits on this dataset leak, because near-duplicates remain below the MCES threshold of 10.
 - **Augmentation molecules** (Methods "Biomolecules"): "biomolecules extracted from KEGG, KNAPSAcK,
   **HMDB**, and others", prepared by Dührkop et al. (CANOPUS). That gives 997,554 structures after a
-  PubChem lookup, of which 300,000 are sampled. **HMDB is forbidden for us**, so this augmentation set
-  cannot be reused as-is.
+  PubChem lookup, of which 300,000 are sampled. HMDB was forbidden when this note was written; it is allowed since
+  the Oct 17 host clarification, so the set is usable if its other sources are open.
 - **Retrieval libraries.** All benchmarks use PubChem (April 2022) formula isomers. The IBD case study
   retrieves from **HMDB** first and falls back to PubChem. The NMI Data availability names "HMDB 5.0"
   as a retrieval library.
-- **Our usage.** Of the forbidden sources, only the CSI2022 results (NIST20) and the IBD case study and
-  augmentation set (HMDB) touch them. The public NPLIB1 numbers involve no NIST, NPAtlas, NPASS or HMDB
+- **Our usage.** Of the sources once flagged, only the CSI2022 results (NIST20, still forbidden) and the IBD case
+  study and augmentation set (HMDB, allowed since Oct 17) touch them. The public NPLIB1 numbers involve no NIST, NPAtlas, NPASS or HMDB
   in training labels. They do involve the HMDB-containing biomolecule set as augmentation input.
 
 ## Results
@@ -239,8 +239,8 @@ numbers are not recorded here.
   inference budget, an ensemble of 2–3 inverse checkpoints is a plausible cheap MRR gain if candidate
   scoring is not the bottleneck.
 - **Augmentation.** Forward-simulated spectra help a little: 0.6880 → 0.6953 cosine (Table S5) at 8k
-  spectra. At our scale the expected benefit is smaller. MIST's biomolecule set includes HMDB, so any
-  equivalent must be built from COCONUT, LOTUS and PubChem only. Their leakage warning applies to us:
+  spectra. At our scale the expected benefit is smaller. MIST's biomolecule set includes HMDB (allowed since
+  Oct 17), so an equivalent can draw on HMDB as well as COCONUT, LOTUS and PubChem. Their leakage warning applies to us:
   simulated molecules overlapping evaluation molecules inflate scores.
 - **Pooling.** MIST pools at the precursor token and finds that much better than mean pooling. Our
   spectrum tower already uses an acquisition token. Worth confirming that the embedding is read from a

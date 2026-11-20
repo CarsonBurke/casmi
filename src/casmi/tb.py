@@ -150,4 +150,3 @@ def rewrite(src: Path, dst: Path) -> None:
                     del event.summary.value[:]
                     event.summary.value.extend(kept)
                 writer.write(event.SerializeToString())
-

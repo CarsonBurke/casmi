@@ -28,6 +28,29 @@ c2 .669 vs .707; toy-discriminate: c2 np .610 vs .644). Compute per-query RR fro
 `casmi.metric.grouped_rr`, not new counting code. `casmi.eval.report.tie_counts` and `studies/query_rr.per_query`
 treat unscored negatives correctly, but they tie an unscored truth with unscored negatives instead of scoring a miss.
 
+One rival per metric key (2026-11-20). The issued list holds one row per metric key (`casmi.chem.metric_key`:
+stereo-free, tautomer-canonical InChIKey-14; `casmi.metric.dedupe_by_key`), but a candidate table holds one row per
+standard InChIKey-14, so tautomeric drawings of one rival used to take a slot each. Readouts now count a rival once, at
+its best-scored drawing, and a row of the truth's key is the truth (`casmi.metric.key_counts`, which `grouped_rr`
+(`keys=`), `casmi.eval.report.tie_counts` (and so `true_ranks`, `reciprocal_ranks`, `report`, `headlines`,
+`bootstrap`, `rank.main`, `e2s.evaluate`) and `studies/query_rr.per_query` all call). This is not
+`eval.pool.dedupe_tautomers`, a pool operation. `tie_counts` reads keys from an `mkey` column, or from `smiles` through
+the key cache, and refuses a table with neither. Keys are needed only for rows at or above their query's truth, so the
+cost follows those rows (about 66k under W1), not the pool. `rank.stage2_shortlist` resolves `mkey` once
+(`rank.with_pool_keys`) for the shortlist, the truths and the rows at or above their truth by the prior; other rows
+count as rivals of their own. That is exact for the lifted stage-2 scores (a truth off the shortlist ranks below all of
+it, and a shortlist shorter than MAX_RANK is the whole query) and for the prior. Tables with neither column now raise:
+ranked tables from `write_ranked` carry no SMILES, so `studies/validation`, `mix_sweep`, `combiner`, `prior_probe`,
+`repair_reach`, `loss_budget` and several `scripts/` readers need a key column added before they run again. Pools label
+`is_true` by metric key (`eval.candidates.label_truth`), so the truth-key propagation changes nothing there. On a table
+with stale flags, an unflagged drawing of the truth becomes the truth, and `rank.as_non_np` has not cleared its NP
+annotations. Measured shift on W1 (served stage 2 over `eval_v2g`, the `e2s.evaluate` view; 34 of 2,235 queries
+with a truth change, none down): headline (expected ties) .5415 -> .5426 at obscurity 1, .5855 -> .5863 at .5,
+.6294 -> .6299 at 0. Per cell, unweighted: pub C2 .7250 -> .7256 (n 779), pub C3 .3176 -> .3186 (n 585), pub C1
+.7598 -> .7605 (n 136), np C3 .4491 -> .4496 (n 97); np C1, np C2, e180 C2 and e180 C3 move by less than .0002. On
+the C2 judge panel (c2-rank serving table), whole-list W1 RR moves by at most about .001 per cell (28 queries).
+Headlines recorded before this date count duplicates. Compare an old headline with a new one only after rerunning it.
+
 ## Holdouts
 
 - Split measured supervision by metric-equivalent identity; audit initializers, auxiliary training,
@@ -45,9 +68,18 @@ treat unscored negatives correctly, but they tie an unscored truth with unscored
 - Generator (v13) checkpoint selection uses no relatives and one acquisition per identity, unlike
   training and production generation (`casmi.denovo.train`); a relative-aware gain can go unselected.
 - C1 may retain independent reference acquisitions. C2 may retain unlabeled database structure.
+- Acquisition copies (ABLATIONS `mirror-audit`): libraries re-deposit each other's records (13% of library rows have
+  a copy; `data/library/mirrors`). Withhold a query's records by copy group (`Mirrors.copies`) plus processed copies,
+  not by a similarity threshold on the feature the ranker reads: the served `c1_mirrors` (entropy >= .95) truncates
+  the truth's library similarity, and W1 learned to demote truths above .93. A C1 query needs an independent
+  reference, not a copy, in a second library. Exclusions by mol_id miss copies filed under another label.
   C3 excludes truth/equivalents and unrealistic regeneration routes from the declared universe.
 - For transferable-chemistry claims, exclude held-out identities from completion/fragment priors too.
   Test C2 transductive exposure separately. Simulation of C2 answers needs a truth-excluded control.
+- Temporal M4 (188 dated post-2017 NP spectrum targets) is not held out from c2 (Astra 2026-11-20,
+  `data/tmp/toys_20261119/astra/challenge_mix/panel.json`). 129 have exact measured-training membership in the c2
+  pack, 15 are recorded untrained, and 44 have no exact-key row. Use the 59 exact-unexposed targets only as a
+  feasibility screen, and apply relative, simulator and auxiliary-head exclusions before claiming transfer from M4.
 - Nest all learned dependencies for outer claims: scoring, readout, guided references/pools, generation,
   rankers, calibration. The historical W1 stage-1 → guided-pool residual remains a limitation.
 

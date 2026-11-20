@@ -1,21 +1,26 @@
 """Build the serving reference library (`casmi.data.library`, which describes it) from the corpus and public
-releases: MassBank's (`casmi.data.massbank`) and, with `--enveda180`, the Enveda-180 Zenodo release's molecules the
-competition file lacks (`casmi.data.enveda180`).
+releases: MassBank's (`casmi.data.massbank`), with `--enveda180` the Enveda-180 Zenodo release's molecules the
+competition file lacks (`casmi.data.enveda180`), with `--hmdb` HMDB's experimental MS/MS (`casmi.data.hmdb`), and with
+`--gnps` GNPS's admitted libraries (`casmi.data.gnps`).
 
 An added spectrum passes the corpus's cleaning and filters (`casmi.data.corpus`: peaks, a parsable singly charged
 single-molecule ion, a tandem-MS instrument), is MS2 with an ion mode matching its adduct, has a single-component
 structure of the corpus's elements, and a precursor within `PRECURSOR_PPM` (or `PRECURSOR_DA` for nominal-mass
-records) of that structure's ion. It is dropped as a duplicate (`duplicates`) when it repeats a spectrum of its
+records) of that structure's ion; a release that asks for it (`high_res_only`) keeps only high-resolution spectra
+(`corpus.usable`'s `high_res`). It is dropped as a duplicate (`duplicates`) when it repeats a spectrum of its
 structure: the same peaks (`peak_hash`) as a corpus spectrum or an earlier record, or, against the corpus, the same
 mode and precursor (within `DUP_PRECURSOR_DA`) with binned cosine >= `DUP_COSINE` (the data survey's near duplicate)
 or the same mode with entropy similarity >= `casmi.eval.library.MIRROR_SIM` (the same measurement deposited twice,
-which for a C1 query spectrum would be its mirror: no added spectrum is a mirror of any corpus spectrum). Records of
-one compound at several collision energies are kept, as the corpus keeps them.
+which for a C1 query spectrum would be its mirror: no added spectrum is a mirror of any corpus spectrum). It is dropped
+as a copy (`copies`) when it is a copy of a corpus spectrum of any structure under `casmi.data.mirrors`' rule: the
+library holds that acquisition already, and a second label on it is a conflicting one. Records of one compound at
+several collision energies are kept, as the corpus keeps them; one acquisition a release files under several
+structures (GNPS's multiplexed-synthesis isomers) is kept under each.
 
 Releases are read in a fixed order and their records concatenated, so adding a release leaves the earlier ones' store
 rows, spec ids and mol ids where they were.
 
-    uv run python -m casmi.data.library_build [--enveda180]
+    uv run python -m casmi.data.library_build [--enveda180] [--hmdb] [--gnps [DIR]] [--out DIR]
 """
 
 from __future__ import annotations
@@ -33,7 +38,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from numba import njit, prange
 
-from casmi.data import corpus, enveda180, massbank
+from casmi.data import corpus, enveda180, gnps, hmdb, massbank, mirrors
 from casmi.data.library import ADDED, RECEIPT, STORE, STRUCTURES
 from casmi.eval.library import MIRROR_SIM
 from casmi.receipt import file_digest
@@ -45,6 +50,7 @@ PRECURSOR_DA = 0.5  # records whose precursor m/z is given to at most one decima
 DUP_BIN_DA = 0.02
 DUP_COSINE = 0.9
 DUP_PRECURSOR_DA = 0.02
+DUP_CHUNK = 1 << 16  # added rows per pass of the duplicate test (memory: their pairs)
 HASH_MIN_INTENSITY = 0.01
 
 
@@ -127,15 +133,41 @@ def duplicates(added: pa.Table, reference: SpectrumStore) -> np.ndarray:
     duplicate |= np.array([(m, h) in ref_hash and h is not None
                            for m, h in zip(meta["mol_id"].to_list(), hashes, strict=True)], bool)
 
-    pairs = meta.select("a", pl.col("mol_id").cast(pl.UInt32), "mode", "precursor_mz").join(
-        ref, on=["mol_id", "mode"], suffix="_ref")
-    if pairs.height:
-        cosine, entropy = _pair_similarity(pairs["a"].to_numpy().astype(np.int64), pairs["r"].to_numpy().astype(np.int64),
-                                           mz, intensity, off, np.asarray(reference.mz), np.asarray(reference.intensity),
-                                           reference.peak_off, DUP_BIN_DA)
-        near = (np.abs(pairs["precursor_mz"] - pairs["precursor_mz_ref"]).to_numpy() <= DUP_PRECURSOR_DA) & (cosine >= DUP_COSINE)
-        duplicate[np.unique(pairs["a"].to_numpy()[near | (entropy >= MIRROR_SIM)])] = True
+    # Every added row against its structure's reference rows of its mode, DUP_CHUNK added rows at a time: a structure
+    # can hold hundreds of reference spectra (MSn trees), so all pairs at once are tens of millions.
+    query = meta.select("a", pl.col("mol_id").cast(pl.UInt32), "mode")
+    ref = ref.select("r", "mol_id", "mode")
+    precursor_q, precursor_r = meta["precursor_mz"].to_numpy(), reference.precursor_mz
+    ref_mz, ref_intensity = np.asarray(reference.mz), np.asarray(reference.intensity)
+    for start in range(0, query.height, DUP_CHUNK):
+        pairs = query.slice(start, DUP_CHUNK).join(ref, on=["mol_id", "mode"])
+        if not pairs.height:
+            continue
+        a, r = pairs["a"].to_numpy().astype(np.int64), pairs["r"].to_numpy().astype(np.int64)
+        del pairs
+        cosine, entropy = _pair_similarity(a, r, mz, intensity, off, ref_mz, ref_intensity, reference.peak_off,
+                                           DUP_BIN_DA)
+        near = (np.abs(precursor_q[a] - precursor_r[r]) <= DUP_PRECURSOR_DA) & (cosine >= DUP_COSINE)
+        duplicate[a[near | (entropy >= MIRROR_SIM)]] = True
     return duplicate
+
+
+def copies(added: pa.Table, reference: SpectrumStore) -> np.ndarray:
+    """Whether each corpus-format row of `added` is a copy (`casmi.data.mirrors`' rule) of a `reference` row of any
+    structure: the reference holds that acquisition already, under its label or another. Spectra of fewer peaks than
+    the rule's `N_MIN` are held to the rest of it: such a copy cannot be told from an independent acquisition of the
+    ion, but it reads the same, so it would add nothing but a second label (GNPS 2026-11-20: all 29 added spectra of
+    1-3 peaks repeat a corpus row's peaks, none of the 212 longer ones does)."""
+    off, mz, intensity = _peaks(added)
+    has = np.diff(off) > 0
+    rows = np.flatnonzero(has)
+    meta = pl.from_arrow(added.select(["precursor_mz", "mode"]))
+    pairs = mirrors.pairs_with(reference, mz, intensity, np.concatenate([[0], off[rows + 1]]),
+                               meta["precursor_mz"].to_numpy()[rows], meta["mode"].to_numpy()[rows])
+    copy = mirrors.is_copy(pairs, n_min=1) & (pairs["a"] < len(reference))
+    out = np.zeros(added.num_rows, bool)
+    out[rows[pairs["b"][copy] - len(reference)]] = True
+    return out
 
 
 def _nominal(precursor_mz: pl.Expr) -> pl.Expr:
@@ -153,7 +185,8 @@ def additions(records: pl.DataFrame, corpus_structures: pl.DataFrame, reference:
         pl.col("normalized_smiles").str.contains(".", literal=True).alias("mixture"),
         ion_mode_ok=massbank.ion_mode_consistent(records),
         release=pl.col("row").min().over("ingest_lib"))
-    selected = records.filter(pl.col("admissible"))
+    peaks = ("ms2_mzs", "ms2_normalized_intensities")  # filters and joins run on the rest: they would copy the peaks
+    selected = records.drop(*peaks).filter(pl.col("admissible"))
     counts["admissible"] = selected.height
     selected = selected.filter(pl.col("spectrum_type") == "MS2")
     counts["ms2"] = selected.height
@@ -172,17 +205,21 @@ def additions(records: pl.DataFrame, corpus_structures: pl.DataFrame, reference:
     smiles_to_mol = per_smiles.select("normalized_smiles", "key").join(keys, on="key").drop("key")
     masses = pl.concat([corpus_structures.select("mol_id", pl.col("mass").alias("mol_mass")).cast({"mol_id": pl.UInt32}),
                         new.select("mol_id", pl.col("mass").alias("mol_mass"))])
-    meta = corpus.acquisition(records.join(smiles_to_mol, on="normalized_smiles", how="left", maintain_order="left"),
-                              masses)
+    meta = corpus.acquisition(
+        records.drop(*peaks).join(smiles_to_mol, on="normalized_smiles", how="left", maintain_order="left"), masses)
 
     lists = records.select("ms2_mzs", "ms2_normalized_intensities", "precursor_mz").to_arrow()
     mzl, inl = lists.column("ms2_mzs").combine_chunks(), lists.column("ms2_normalized_intensities").combine_chunks()
     offsets = mzl.offsets.to_numpy().astype(np.int64)
     precursor = records["precursor_mz"].fill_null(0.0).to_numpy()  # no precursor: no peak survives
     offsets, mz, intensity = corpus.clean_peaks(offsets - offsets[0], mzl.values.to_numpy(), inl.values.to_numpy(), precursor)
+    del lists, mzl, inl
     meta = meta.with_columns(pl.Series("n_peaks", np.diff(offsets)), pl.Series("precise_mz", corpus.precise_mz(offsets, mz)))
     keep = corpus.usable(meta.join(selected.select("row"), on="row", how="semi", maintain_order="left"))
     counts["corpus_filters"] = keep.height
+    if "high_res_only" in keep.columns:
+        keep = keep.filter(pl.col("high_res") | ~pl.col("high_res_only").fill_null(False))
+        counts["high_res_required"] = keep.height
     tolerance = pl.when(_nominal(pl.col("precursor_mz"))).then(PRECURSOR_DA).otherwise(PRECURSOR_PPM * pl.col("theo") * 1e-6)
     keep = keep.filter((pl.col("precursor_mz") - pl.col("theo")).abs() <= tolerance)
     counts["precursor_consistent"] = keep.height
@@ -192,6 +229,8 @@ def additions(records: pl.DataFrame, corpus_structures: pl.DataFrame, reference:
         added = added.append_column(name, keep[name].to_arrow())
     duplicate = duplicates(added, reference)
     added = added.filter(pa.array(~duplicate))
+    counts["not_duplicate"] = added.num_rows
+    added = added.filter(pa.array(~copies(added, reference)))
     counts["new"] = added.num_rows
     # New identities without an added spectrum are dropped; the rest are renumbered, so row i stays mol id i.
     mol_id = pl.from_arrow(added.select(["mol_id"]))["mol_id"]
@@ -318,6 +357,12 @@ def main() -> None:
     ap.add_argument("--catalog", type=Path, default=massbank.CATALOG)
     ap.add_argument("--enveda180", type=Path, nargs="?", const=enveda180.PARQUET,
                     help="also add the Enveda-180 Zenodo release's molecules the competition file lacks")
+    ap.add_argument("--hmdb", type=Path, nargs="?", const=hmdb.ZIP,
+                    help="also add HMDB's experimental MS/MS (after MassBank and Enveda-180)")
+    ap.add_argument("--gnps", type=Path, nargs="?", const=gnps.RAW,
+                    help="also add GNPS's admitted libraries (`casmi.data.gnps`; after HMDB): a directory of downloads")
+    ap.add_argument("--gnps-libraries", nargs="*", default=None,
+                    help="only these of the GNPS downloads (directory names; default every admitted one)")
     ap.add_argument("--out", type=Path, default=LIBRARY)
     ap.add_argument("--workers", type=int, default=16)
     args = ap.parse_args()
@@ -331,6 +376,23 @@ def main() -> None:
         known = pl.read_parquet(corpus.RAW, columns=["inchikey14"])["inchikey14"].unique()
         records = pl.concat([records, enveda180.read_release(args.enveda180, known, spellings)], how="diagonal_relaxed")
         inputs["enveda180"] = file_digest(args.enveda180)
+    if args.hmdb:
+        release = hmdb.read_release(args.hmdb, massbank=records.filter(pl.col("ingest_lib") == massbank.LIB),
+                                    adduct_spellings=spellings)
+        print(json.dumps(hmdb.admissibility(release), indent=1), flush=True)
+        records = pl.concat([records, release], how="diagonal_relaxed")
+        inputs |= {"hmdb": file_digest(args.hmdb), "hmdb_structures": file_digest(hmdb.STRUCTURES),
+                   "mona": file_digest(hmdb.MONA)}
+    if args.gnps:
+        paths = gnps.library_files(args.gnps)
+        paths = [p for p in paths if (p.parent.name in args.gnps_libraries if args.gnps_libraries is not None
+                                      else gnps.LIBRARIES.get(p.parent.name) == gnps.ADMIT)]
+        release = gnps.read_release(paths, spellings, workers=args.workers)
+        print(json.dumps(gnps.admissibility(release), indent=1), flush=True)
+        records = pl.concat([records, release], how="diagonal_relaxed")
+        sources = gnps.receipts(args.gnps)
+        inputs["gnps"] = {p.parent.name: {k: sources[p.parent.name][k] for k in ("url", "sha256", "bytes")}
+                          for p in paths}
     receipt = build(records, args.out, workers=args.workers, inputs=inputs)
     print(json.dumps(receipt["added"] | {"filters": receipt["filters"]}, indent=1))
     print(f"library written to {args.out} in {time.time() - t0:.0f}s")

@@ -113,3 +113,12 @@ def test_cached_chemistry_shares_canonical_identity_but_not_formula_scores_or_or
     assert chemistry._canonical_formula.cache_info().hits >= 3
     chemistry._canonical_formula.cache_clear()
     chemistry._canonical_key.cache_clear()
+
+
+def test_stereo_free_clears_the_bond_directions_remove_stereochemistry_keeps():
+    # an exocyclic double bond to an aromatic ring: RDKit keeps its neighbours' directions (/ and \)
+    smiles = "CCN1C(=C)S/C(=C/2\\N(C(=O)C(=CC)S2)CC(=O)O)/C1=O"
+    drawn = Chem.MolToSmiles(stereo_free(Chem.MolFromSmiles(smiles)))
+    assert "/" not in drawn and "\\" not in drawn
+    assert metric_key(drawn) == metric_key(smiles)
+    assert Chem.MolToSmiles(stereo_free(Chem.MolFromSmiles("C/C=C/C[C@H](N)O"))) == "CC=CCC(N)O"

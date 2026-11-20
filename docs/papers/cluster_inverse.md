@@ -1,6 +1,7 @@
 # Cluster: inverse models, retrieval, benchmarks and spectral pretraining
 
-Reviewed 2026-10-09. Scope: spectrum to fingerprint/embedding/structure-score models, candidate retrieval,
+Reviewed 2026-10-09; updated 2026-11-19 (Wild v2 corrections, 15 new notes; critique of our scorers in
+[critique-2026-11.md](critique-2026-11.md)). Scope: spectrum to fingerprint/embedding/structure-score models, candidate retrieval,
 the MassSpecGym benchmark and its audit, self-supervised spectral pretraining, the SIRIUS/CSI:FingerID
 line, and the CASMI contest reports. Every number below is copied from a per-paper note, which cites the
 table or section in the fetched full text under [full/](full/). If a number is not in a note, it is not here.
@@ -21,6 +22,19 @@ table or section in the fetched full text under [full/](full/). If a number is n
 | DreaMS (Nat Biotechnol 2025) | [dreams.md](dreams.md) | Self-supervised spectrum transformer pretrained on GeMS (MassIVE) | Nature OA HTML + SI tables |
 | GLMR / generative retrieval (AAAI 2026), written by another cluster's agent | [genret.md](genret.md) | Pre-retrieval + generated-molecule re-retrieval | arXiv HTML |
 | CASMI 2016 / 2017 / 2022 | [casmi-challenges.md](casmi-challenges.md) | Contest design and winners | J Cheminform 2017 paper; 2017/2022 results web pages |
+| MSAlign (NeurIPS 2026) | [msalign.md](msalign.md) | Frozen DreaMS + MolDeBERTa, candidate-set InfoNCE, 7-scorer late fusion | arXiv |
+| Separability vs alignability (2026) | [separability-alignability.md](separability-alignability.md) | Audit of frozen alignment; spectrum-blind decoy-prior control; simulated pretraining | arXiv |
+| MS-CHER (ICLR 2027 withdrawn) | [ms-cher.md](ms-cher.md) | Retriever + optimal-transport and 2-cleavage fragment-match listwise reranker | OpenReview PDF |
+| UncertFP (ICLR 2027 submission) | [uncertfp.md](uncertfp.md) | Evidential per-bit fingerprint fusion of fragment / neutral-loss / peak-difference views | OpenReview PDF |
+| CSU-MS2 SI (Anal Chem 2025) | [csu-ms2.md](csu-ms2.md) | CLIP-style retrieval, simulated pretraining, same-formula batches, per-CE models | SI PDF only (main text paywalled) |
+| Cross-instrument DG (2026) | [cross-instrument-dg.md](cross-instrument-dg.md) | Contrastive spectrum-ChemBERTa alignment; instrument claim untested | arXiv |
+| MS2MetGAN (2026) | [ms2metgan.md](ms2metgan.md) | GAN-generated decoy latents; third-party re-test of 8 tools with isomer decoys | arXiv HTML + SI |
+| Bin or not (2025) | [bin-or-not.md](bin-or-not.md) | Binned MLP vs peak-set vs peak-graph (m/z-difference edges), QED regression only | arXiv HTML |
+| LSM-MS2 (2025) | [lsm-ms2.md](lsm-ms2.md) | Proprietary spectrum foundation embedding; library search | arXiv |
+| Iona (ICLR 2027 submission) | [iona.md](iona.md) | Relative-mass-only spectrum encoder, peptide-scale pretraining, scaling law | OpenReview PDF |
+| MS2DeepScore 2.0 (Nat Commun 2026) | [ms2deepscore2.md](ms2deepscore2.md) | Cross-ionisation Tanimoto-predicting Siamese embedding | journal PDF |
+| Selective retrieval (2026) | [selective-retrieval.md](selective-retrieval.md) | Confidence signals and risk control for fingerprint retrieval | arXiv |
+| Conformal retrieval (2026) | [conformal-retrieval.md](conformal-retrieval.md) | Conformal candidate sets; group-wise calibration on max-p | arXiv + supplement |
 
 Other clusters cover forward models used for retrieval ([cluster_forward.md](cluster_forward.md): ICEBERG,
 FraGNNet, GLACIER, MARASON, ESP, ...) and de novo generation (FRIGID, DiffMS, MS-BART, ...).
@@ -42,7 +56,7 @@ mass-track number that uses the true formula.
 | MVP mol-s / mol-cs | Cosine | yes (peaks annotated with the true formula) | in-batch | MassSpecGym | 11.10 / 31.14 / 61.99; 13.96 / 36.88 / 68.12 (consensus, oracle grouping) | 26.37 / 58.90 / 86.88; 35.99 / 67.97 / 91.92 (leaks) |
 | FLARE | Bidirectional peak-atom MaxSim | yes (true formula + adduct) | in-batch only | MassSpecGym | **22.66 / 50.00 / 75.15** (best pure contrastive) | 43.15 / 75.59 / 92.89 (leaks) |
 | Loss-tradeoff Emb-Cos (MLP on 0.1-Da bins) | Cosine | no | MassSpecGym candidate set (listwise) | MassSpecGym | 13.62 / 26.33 / 46.50; 14.17 HR@1 when trained on equal-mass negatives | 12.29 / 26.09 / 45.05 |
-| MIST vFRIGID (MIST trained on spectra simulated by a train-only ICEBERG) | Fingerprint cosine | yes | – | MassSpecGym + 2.33M simulated spectra of 435k PubChem structures | **53.76 / 65.32 / 74.71** (Wild Table 3, valid) | – |
+| MIST vFRIGID (MIST trained on spectra simulated by a train-only ICEBERG) | Fingerprint cosine | yes | – | MassSpecGym + 2.33M simulated spectra of 435k PubChem structures | 53.76 / 65.32 / 74.71 (Wild v1 Table 3; withdrawn as test-informed in v2, clean MIST 4M-aug 40.31) | – |
 | ICEBERG forward retrieval | Simulated-spectrum similarity | yes | see [iceberg.md](iceberg.md) | MassSpecGym (Wild staged run: trained on the CE-annotated subset, then CEs imputed for the full test split) | 36.18 / 60.70 / 78.83 (Wild Table 3; missing CEs imputed) | – |
 | FRIGID generative retrieval | not described in our notes | yes | – | Decoder pretrained on SAFE-GPT (UniChem includes **HMDB**) | 45.27 / 58.30 / 69.46 (Wild Table 3) | – |
 | DreaMS + ChemBERTa (Wild reimplementation) | Cosine to frozen SMILES-LM embedding | no | InfoNCE | GeMS pretraining + MassSpecGym | 6.70 / 19.82 / 40.62 corrected (82.41 inflated) | – |
@@ -70,6 +84,29 @@ Notes on comparability:
 - GLACIER's 69.69 / 48.49 "top-1" (mass/formula; 69.95 / 49.88 with contrastive finetuning) comes from the simulation-challenge **subset**, not the full
   test set (see [cluster_forward.md](cluster_forward.md)). Do not compare it with the rows above.
 
+## November 2026 corrections and update
+
+- **The 53.76 "MIST vFRIGID" row is test-informed and withdrawn** (FRIGID v3; Wild v2). Its augmentation pool
+  was chosen with knowledge of test structures. The clean leader on the formula track (Wild v2 Table 3,
+  data-safe) is **MIST 4M-aug, 40.31 HR@1**: MIST trained with 78M GLACIER-simulated pairs over 3.9M molecules.
+  **GLACIER (forward) gets 39.47** and leads at HR@5/20 (63.50 / 80.46 vs 58.87 / 73.02). Without augmentation
+  MIST is 9.57; FLARE 22.66 remains the best pure contrastive entry. Source: the massspecgym-wild note on
+  branch lit-denovo (v2 tables). The table below is kept as the October record; read rank 1 as withdrawn.
+- **Candidate-set negatives are the largest training-side lever reported.** MSAlign Table 5: in-batch to
+  candidate-set negatives, architecture fixed, 19.5 → 47.5 R@1 (MCES mass track); one candidate negative beats
+  16k in-batch ones. MS-CHER's listwise fragment reranker adds +8.5 on the formula track (23.47, tie with FLARE).
+- **Control for the decoy prior.** Separability-alignability: a spectrum-blind scorer trained on the same
+  candidate lists recovers 52-66% of the candidate-training gain. Any candidate-trained scorer needs that control.
+- **Isomer decoys are harder than database search for every tool** (MS2MetGAN third-party re-test): CSI:FingerID
+  drops from 77.64 to 29.19 top-1 on CASMI2022P when MetaCyc candidates are replaced by ≤10 same-formula PubChem
+  isomers.
+- **Simulated augmentation needs gap fixes.** Separability's .232 → .463 MRR from 98M GLACIER/FraGNNet spectra
+  used squared intensities, a 6.1e-4 floor, mass reweighting and m/z blur.
+- **Calibration.** Softmax entropy and max-p are the best correctness signals (selective-retrieval); conformal
+  sets are too large for novel structures to filter with (conformal-retrieval).
+- No paper reports timsTOF retrieval or a cross-instrument ranking test. De novo baselines (including
+  nearest-neighbour fingerprint baselines) are covered by lit-denovo.
+
 ## Today's SOTA on MassSpecGym retrieval (as of 2026-10-09)
 
 **There is no live leaderboard.** massspecgym.onrender.com returns "This service has been suspended". The Papers
@@ -81,7 +118,7 @@ tables in MassSpecGym in the Wild (arXiv 2606.19624). Details: [massspecgym-lead
 
 | Rank | Method (paradigm) | HR@1 / HR@5 / HR@20 | Status |
 |---|---|---|---|
-| 1 | MIST vFRIGID: fingerprint predictor trained with ICEBERG-simulated spectra (inverse + forward augmentation) | 53.76 / 65.32 / 74.71 | audit-valid |
+| 1 | MIST vFRIGID: fingerprint predictor trained with ICEBERG-simulated spectra (inverse + forward augmentation) | 53.76 / 65.32 / 74.71 | withdrawn 2026-11 (test-informed; see November update) |
 | 2 | FRIGID: generative retrieval | 45.27 / 58.30 / 69.46 | audit-valid; HMDB-containing pretraining corpus |
 | 3 | ICEBERG: forward-model retrieval | 36.18 / 60.70 / 78.83 | audit-valid |
 | 4 | FLARE: pure contrastive, late interaction | 22.66 / 50.00 / 75.15 | audit-valid |
@@ -181,7 +218,7 @@ detail its training data; if it involves MassSpecGym, the HMDB and NIST issues b
 | CSI:FingerID (PNAS 2015, Fig. 5 text) | training compounds | About +1 percentage point top-1 per 400 more training compounds, roughly linear between 40% and 90% of the data | yes (stated slope) |
 | MIST (NMI Figs. 6c,f, S9) | training fraction 20–100% | Fingerprint cosine and retrieval rise with fraction | figure only |
 | DreaMS (Extended Data Fig. 3) | unlabelled pretraining spectra | Rises with more GeMS-A10 data; worse with larger but lower-quality sets | figure only |
-| MassSpecGym in the Wild (Table 1) | simulated spectra added | MIST formula-track HR@1 goes from 9.57 to 53.76 with 2.33M clean simulated spectra | yes |
+| MassSpecGym in the Wild (Table 1) | simulated spectra added | MIST formula-track HR@1 goes from 9.57 to 53.76 with 2.33M simulated spectra (v1; withdrawn as test-informed; clean v2: 40.31 with 78M GLACIER pairs) | yes |
 | Retrieval loss tradeoff (Table 5) | number of PubChem hard negatives | Mass HR@1 7.74 (n=64) to 11.64 (n=1024); formula HR@1 11.23 to 14.10; never beats MassSpecGym's own candidates (12.29 / 14.17) | yes |
 | FRIGID (Table 13; generative, other cluster) | structure-only pretraining corpus | NPLIB1 top-1 9.22% at 3.2M structures, 16.81% at 25.1M, 20.30% at 112.8M, 25.03% at 1.0B (model size also grows, 82.5M to 247M) | yes |
 | Spurious-evals (Supp. Fig. 5) | parameter count | No significant correlation with performance | figure only |
@@ -230,8 +267,8 @@ Our v3_frag:
    - The best pure-contrastive formula-track result is 22.66% HR@1 on MassSpecGym. We have no
      MassSpecGym-protocol number for v3_frag. Getting one needs the data-rule decision above, and the gap is
      unknown.
-2. **Forward-simulated augmentation is the biggest documented gain for inverse models** (9.57 → 53.76 HR@1
-   for MIST). We already have forward v2. Training the inverse tower on forward-v2 simulations of extra
+2. **Forward-simulated augmentation is the biggest documented gain for inverse models** (9.57 → 40.31 HR@1
+   for MIST on the clean v2 numbers; the 53.76 row was test-informed). We already have forward v2. Training the inverse tower on forward-v2 simulations of extra
    structures is the analogue of MIST vFRIGID. It needs a test-safe structure set: exclude CASMI-like test
    molecules and their analogs, which the audit's leakage results stress.
 3. **Negatives should come from the inference candidate distribution.** In loss-tradeoff Table 5, matched

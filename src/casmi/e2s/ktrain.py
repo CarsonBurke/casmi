@@ -1803,6 +1803,7 @@ def train(cfg: KConfig) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("stage", choices=("prepare", "train", "plan", "tb"))
+    ap.add_argument("--follow", type=float, default=0.0, help="tb: seconds between syncs of a live run (0: once)")
     for f, v in asdict(KConfig()).items():
         if isinstance(v, bool):
             ap.add_argument(f"--{f.replace('_', '-')}", action=argparse.BooleanOptionalAction, default=v)

@@ -673,4 +673,3 @@ class ForwardModel(FragmentEncoding, PairHeading, nn.Module):
         t = self.noise_logits(batch, glob, cond)
         return mixture_likelihood(batch, row_logits, t, self.offset_ppm, self.log_sigma_ppm, self.log_sigma_abs,
                                   per_peak=self.per_peak_noise) | {"logit_absmax": raw_logits.detach().abs().amax()}
-

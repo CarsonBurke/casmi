@@ -11,7 +11,7 @@ child, never a sum. Two readings replace it:
   cgroup held this job alone (outside `systemd-run --scope` it is the shell's or session's, or mlqd's, shared).
   `Scope(path=...)` watches another cgroup: `scripts/chain_sf/rss.py` watches the scope its command's
   `systemd-run --scope` makes.
-- `process()`: this process's own CPU seconds and peak RSS (`RUSAGE_SELF`). Called inside a worker at the end of a
+- `process()`: this process's own CPU seconds (`RUSAGE_SELF`) and peak RSS (`VmHWM`, reset by `execve`). Called inside a worker at the end of a
   task and returned with the task's result, it gives each worker's totals so far; `Workers` keeps the last reading
   per worker and sums them.
 
@@ -31,10 +31,23 @@ from pathlib import Path
 GIB = 2**30
 
 
+def _peak_rss_bytes(used: resource.struct_rusage) -> int:
+    """This process's peak resident set: the kernel's `VmHWM`, which `execve` resets. `ru_maxrss` survives
+    `execve`, so a subprocess or spawn child of a large parent would read the parent's peak as its own; it is the
+    fallback only where /proc is missing."""
+    try:
+        for line in Path("/proc/self/status").read_text().splitlines():
+            if line.startswith("VmHWM:"):
+                return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    return used.ru_maxrss * 1024
+
+
 def process() -> dict:
     """This process's id, CPU seconds (user + system) so far and peak RSS (GiB)."""
     used = resource.getrusage(resource.RUSAGE_SELF)
-    return {"pid": os.getpid(), "cpu_s": used.ru_utime + used.ru_stime, "peak_rss_gb": used.ru_maxrss * 1024 / GIB}
+    return {"pid": os.getpid(), "cpu_s": used.ru_utime + used.ru_stime, "peak_rss_gb": _peak_rss_bytes(used) / GIB}
 
 
 class Workers:

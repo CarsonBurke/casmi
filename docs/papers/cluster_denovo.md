@@ -1,6 +1,19 @@
-# Cluster: de novo structure generation from MS/MS spectra (2021 to 2026-10)
+# Cluster: de novo structure generation from MS/MS spectra (2021 to 2026-11)
 
-Status as of 2026-10-09. This page compares the per-paper entries in this directory. Every number below
+**Update 2026-11-19 (agent lit-denovo). Read this first: it supersedes the state-of-the-art claims below.**
+- **FRIGID v3 retraction.** FRIGID v3 (25 Oct 2026) retracted its v2 MassSpecGym MIST checkpoint ("vFRIGID").
+  Its ICEBERG augmentation molecules had been selected to resemble the test molecules.
+  - On clean encoders (MIST 2M/4M-aug), FRIGID is 14.16 / 25.27 (NPLIB1) and 9.05 / 12.23 (MassSpecGym).
+  - MS-GPT v2 is 17.09 / 27.59 and 10.22 / 13.21.
+  - MassSpecGym in the Wild v2 rebuilt its leaderboard on MIST 4M-aug: FRIGID 9.05 leads, corrected MolForge 3.29.
+- **Which numbers no longer stand.** Every row below that uses vFRIGID or the DiffMS-released checkpoint: MS-GPT
+  v1, FRIGID v2, DualLGD, CoRe-Gen, and the new GEMS and Anchora.
+- **Clean state of the art.** SOUR: 11.67 / 14.94 with a query-independent encoder, 17.98 / 24.70 with transductive
+  test-set encoder adaptation.
+- **Where the synthesis is.** New papers, per-method hardest-split results, the reach-versus-verification evidence
+  and the ranked toy ideas are in [denovo-2026-11.md](denovo-2026-11.md). The tables below are kept with flags added.
+
+Status as of 2026-10-09 (original text below, flagged where superseded). This page compares the per-paper entries in this directory. Every number below
 comes from the cited paper's own table or section, through its `<slug>.md` entry and `full/<slug>.md`.
 Where a number in paper X is quoted from paper Y, it is labelled that way. Metric conventions:
 - "acc" is exact match on the 2D InChIKey first block, unless the paper's own entry says otherwise.
@@ -37,6 +50,17 @@ Where a number in paper X is quoted from paper Y, it is labelled that way. Metri
 | [metgenx](metgenx.md) | MetGenX (Nat Commun 2026) | template (reference-structure) informed generation + LightGBM rerank | formula + **retrieved templates** |
 | [msgo](msgo.md) | MSGo (Nat Mach Intell 2025; main text paywalled) | transformer trained only on CFM-ID pseudo-spectra of a PFAS library, beam 500 + formula filter | oracle formula + precursor |
 | [diffnovo](diffnovo.md) | DiffNovo (Anal Chem 2025; paywalled, no numbers known) | latent diffusion decoded by BART, NIST20 only | apparently none (from the code) |
+| [gems](gems.md) | GEMS (arXiv 2610.23617; ICLR 2027 submission) | learned 2-switch edit search from PubChem isomers, fingerprint-likelihood + consensus ranking | formula + MIST fingerprint (FRIGID-v2 checkpoints; **MassSpecGym one retracted**) + PubChem starts |
+| [anchora](anchora.md) | Anchora (ICLR 2027 submission, anonymous) | retrieve, anchor-extended scaffold, SAFE diffusion completion, ICEBERG refinement | formula + retrieved reference (**DB holds target for 57-81 %**) |
+| [mass-asm](mass-asm.md) | SpectraForge / MassProof (ICLR 2027 submission, anonymous) | state-machine "assembly" decoder + rule-based fragment reranker | formula + MIST fingerprint (**NIST20-trained**) |
+| [sour](sour.md) | SOUR (ICLR 2027 submission, anonymous) | query-targeted GLACIER augmentation + transductive pseudo-label encoder adaptation; error-calibrated SAFE decoder | formula + adapted MIST; **clean encoder** |
+| [esdm](esdm.md) | ESDM (ICLR 2027 submission, anonymous) | accelerated DiffMS sampling | formula |
+| [mars](mars.md) | MARS (ICLR 2027 submission, anonymous) | LLM MCTS editing with CFM-ID and MIST | formula + retrieved references |
+| [denims](denims.md) | DeniMS (ChemRxiv Feb 2026) | contrastive spectrum-graph embedding guiding graph diffusion | NIST23 headline (forbidden) |
+| [llm-tools-msms](llm-tools-msms.md) | Shah et al. (arXiv 2611.03308; NeurIPS 2026 workshops) | frontier LLM agent with and without de novo tools | documented vs undocumented split |
+| [llm-cot-ms](llm-cot-ms.md) | Wang et al. (arXiv 2601.06289) | zero-shot chain-of-thought LLMs | 0 % top-1 |
+| [critical-mass](critical-mass.md) | Critical Mass (arXiv 2610.12694) | benchmark: MCES-10 splits percolate at 227k structures | |
+| [nn-fp-baselines](nn-fp-baselines.md) | Khoo (arXiv 2610.02249) | nearest-neighbour fingerprint baselines | |
 | [genret](genret.md) | GLMR (AAAI 2026) | generation used to rerank retrieval candidates | none |
 | [formula-structure-comparison](formula-structure-comparison.md) | Che et al. (arXiv 2601.00941) | benchmark: oracle vs predicted formula for DiffMS, MSNovelist | NIST23/MoNA random split |
 | [massspecgym-wild](massspecgym-wild.md) | MassSpecGym in the Wild (arXiv 2606.19624) | benchmark audit, corrected leaderboard | |
@@ -90,10 +114,17 @@ DiffSpectra (multi-modal, not MS/MS only) and ModiStruct (dissertation).
 |---|---|---|---|---|
 | MSFlow | 32.00% | 42.53% | MSFlow Table 1 | **withdrawn by the authors (possible leakage)** |
 | MIST+MolForge (as published) | 30.97% | 40.04% | MolForge Table 1 (v4) | **invalid**: Wild Table 4 corrected to 10.73 / 14.48 |
-| MS-GPT | 23.91% | 28.65% | MS-GPT Table 1 | vFRIGID encoder; decoder corpus contains UniChem (includes HMDB); not independently reproduced |
+| MS-GPT v1 | 23.91% | 28.65% | MS-GPT v1 Table 1 | **superseded: vFRIGID encoder retracted; v2 = 10.22 / 13.21** |
+| GEMS | 30.22% | 41.33% | GEMS Table 1 | **retracted vFRIGID encoder**; one-edit-excluded starts 22.44 / 29.57 |
+| SpectraForge | 25.8% | 40.6% | Mass-ASM Table 4 | NIST20-trained MIST, 13,702-spectrum subset |
+| Anchora | 23.50% | – | Anchora | target in retrieval DB for 57 %; target absent: 0.65 % |
+| SOUR-full (transductive encoder) | 17.98% | 24.70% | SOUR Table 3 | **clean** (MIST 4M-aug start, no test labels) |
+| SOUR-full (query-independent encoder) | 11.67% | 14.94% | SOUR Table 3 | **clean** |
+| MS-GPT v2 | 10.22% | 13.21% | MS-GPT v2 | **clean** (MIST 4M-aug) |
+| FRIGID v3 | 9.05% | 12.23% | FRIGID v3 Table 12; Wild v2 Table 5 | **clean**; leads Wild v2's leaderboard |
 | DualLGD | 23.89% | 33.08% | DualLGD Table 1 | DiffMS-released encoder weights; no FRIGID/MS-GPT comparison; **treat as unverified** |
 | CoRe-Gen | 20.02% | 22.45% | CoRe-Gen Table 2 | DiffMS-released checkpoint; **1.23 / 2.67 with its own encoder** (Table 7) |
-| FRIGID | 18.29% | 22.00% | FRIGID Table 1; Wild Table 9 | in Wild's corrected leaderboard (shared Coley-lab lineage) |
+| FRIGID v2 | 18.29% | 22.00% | FRIGID v2 Table 1; Wild v1 Table 9 | **retracted in FRIGID v3 (test-informed encoder); v3 = 9.05 / 12.23** |
 | FRIGID-base (no refinement) | 16.09% | 18.19% | FRIGID Table 1 | |
 | MIST+MolForge (corrected) | 10.73% | 14.48% | Wild Table 4/9; FRIGID Table 7 | reimplementation |
 | SiTGen | 9.48% | 18.74% | SiTGen Table 1 | retrieval-augmented; in-silico library includes HMDB-derived structures |
@@ -114,8 +145,13 @@ DiffSpectra (multi-modal, not MS/MS only) and ModiStruct (dissertation).
 |---|---|---|---|---|
 | MSFlow | 44.70% | 58.53% | not given to the decoder | withdrawn |
 | DualLGD | 34.37% | 44.96% | known | DualLGD Table 1; 25.53% even without any pretraining (Table 2), and DiffMS from scratch is 0.50%: unexplained |
-| MS-GPT | 29.76% | 41.07% | known | MS-GPT Table 1; 30.95 / 46.88% at B=1500 (Table 4) |
-| FRIGID | 25.03% | 33.37% | known | FRIGID Table 1 |
+| GEMS | 29.64% | 50.81% | known | GEMS Table 1; FRIGID-v2 `mist_canopus.pt` (replaced in v3, not named test-informed) |
+| SOUR-full (transductive) | 27.35% | 40.42% | known | SOUR Table 3; clean |
+| MS-GPT v1 | 29.76% | 41.07% | known | **superseded; v2 = 17.09 / 27.59** |
+| SOUR-full (query-independent) | 18.32% | 28.57% | known | SOUR Table 3; clean |
+| MS-GPT v2 | 17.09% | 27.59% | known | clean (MIST 2M-aug) |
+| FRIGID v3 | 14.16% | 25.27% | known | FRIGID v3 Table 12; clean |
+| FRIGID v2 | 25.03% | 33.37% | known | **retracted; v3 = 14.16 / 25.27** |
 | FRIGID | 21.79% | 30.14% | MIST-CF top-5 | FRIGID Table 8 |
 | CoRe-Gen | 21.49% | 35.42% | known | CoRe-Gen Table 2 |
 | FRIGID-base | 19.80% | 24.41% | known | FRIGID Table 1 |
@@ -156,7 +192,7 @@ Other evaluation settings, not comparable with the tables above:
 - formula-structure-comparison (NIST23 random split): retrained DiffMS top-5 0.664. Random split, so
   likely optimistic.
 
-## State of the art (2026-10)
+## State of the art (2026-10; superseded by the 2026-11-19 update at the top)
 
 - **Best claims.**
   - MassSpecGym (formula known): MS-GPT (23.91% top-1) and DualLGD (23.89% top-1, 33.08% top-10).

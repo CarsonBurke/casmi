@@ -14,6 +14,7 @@ from casmi.structure.digests import (
     ATOMIC_NUMBER,
     DUPLICATE,
     IDENTITY_REFUSED,
+    ISOTOPE,
     RADICAL,
     SKELETON_REFUSED,
     UNFOLDABLE,
@@ -158,6 +159,43 @@ def test_store_appends_and_gives_new_structures_ids(tmp_path, monkeypatch):
         sids(["CCCCO"], workers=1)
     with pytest.raises(ValueError, match="rebuild it"):
         skeletons(database, workers=1)
+
+
+def test_extend_streams_in_chunks_and_sids_digests_only_through_its_largest_id(tmp_path, monkeypatch):
+    """`extend` commits chunk by chunk, in this process or a pool, with the digests a single pass gives; `sids`
+    digests up to the largest id it was asked for, leaving rows other paths appended past it to the first caller
+    that needs them."""
+    from casmi.cache import CSRCache
+    from casmi.structure import graph
+    from casmi.structure.digests import DigestStore, sids
+
+    graphs = CSRCache(tmp_path / "graphs", graph._graph_chunk, graph.GROUPS)
+    monkeypatch.setattr(graph, "graph_cache", lambda: graphs)
+    database = ["CC(=O)C", "CC(O)=C", "c1ccccc1O"]
+    graphs.rows(pl.Series(database), workers=1)
+    store = DigestStore()
+    heap = np.frombuffer("".join(database).encode(), np.uint8)
+    off = np.r_[0, np.cumsum([len(s) for s in database])]
+    arrays = structure_digests(graphs.columns(), 0, np.array([0, 0, 2]), np.zeros(3, bool), heap, off)
+    store._append(dict(zip(("skeleton", "identity", "route"), arrays[:3], strict=True)), arrays[3], database_rows=3,
+                  skeleton=SKELETON)
+    # another path draws structures without digesting them: the backlog
+    backlog = sorted(["CC1(C)CC1", "[CH2]CC", "OCC=O", "C1COC1", "CC[N+](C)(C)C", "[2H]C(Cl)Cl", "CC=CO"])
+    rows = graphs.rows(pl.Series(backlog), workers=1)
+    assert rows.tolist() == list(range(3, 10))
+    assert sids([backlog[1]], workers=1).tolist() == [4] and len(store) == 5  # through id 4, not the rest
+    assert store.extend(upto=7, chunk=2, workers=1) == 2 and len(store) == 7  # an extend that stopped at 7
+    from casmi.structure import digests
+
+    monkeypatch.setattr(digests, "PART", 1)  # radicals parsed in a pool of 2, one SMILES a task, parts concatenated
+    assert store.extend(chunk=2, workers=2) == 3 and len(store) == 10  # resumes there: chunks 7-8 and 9
+    assert [a["first"] for a in store.meta["appends"][1:]] == [3, 5, 7, 9]
+    want = [_rdkit(s) for s in [*database, *backlog]]
+    assert store.identity.tolist() == [i for _, i in want]
+    assert store.skeleton[3:].tolist() == [s for s, _ in want[3:]]
+    assert store.route[3 + backlog.index("[CH2]CC")] & RADICAL
+    assert store.route[3 + backlog.index("[2H]C(Cl)Cl")] & ISOTOPE
+    assert store.extend(workers=1) == 0
 
 
 def test_skeletons_read_only_compute_what_the_stores_lack_and_add_nothing(tmp_path, monkeypatch):

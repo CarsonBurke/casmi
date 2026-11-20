@@ -8,7 +8,8 @@ range, the same CUDA kernel uses the original ordered fp64 comparisons. Packed
 hit/overflow bits and a peak prefix sum emit edges in (peak, item, row) order.
 
 The likelihood and stable integer row transpose use no floating-point gradient
-atomics. Geometry is constant; the five fp32 model inputs have first derivatives.
+atomics. Geometry is constant; the fp32 model inputs and optional extra
+normalizer mass have first derivatives.
 Rows and peaks must be contiguous by spectrum, and neutral formula masses must
 be nondecreasing within each real spectrum. The final spectrum/row are dummy
 padding, padded peak weights are zero, and measured m/z is positive and finite.
@@ -146,8 +147,8 @@ def match_likelihood(
     Integer/bool metadata use expand's native dtypes. `hits` is the logical cap
     (1..32); register tiles round up internally. The
     returned counters have gpumatch's meanings, under this chosen window cap.
-    Inputs describing geometry/weights are constants; only the five model inputs
-    are differentiable. Unsupported dtypes fail instead of silently converting.
+    Inputs describing geometry/weights are constants. Unsupported dtypes fail
+    instead of silently converting.
 
     Optional `batch["row_shift"]` (float64 per row) and `batch["row_cols"]` (int8 per row), together: isotope
     sub-rows' offsets above their monoisotopic rows, which the precursor cap subtracts, and the item columns each row
@@ -236,13 +237,13 @@ def match_likelihood(
         raise ValueError("row_logits must have shape (item_rows, ITEMS)")
     if t.shape != (batch["peak_mz"].numel() if per_peak else batch["spec_valid"].numel(),):
         raise ValueError("noise gate shape disagrees with per_peak")
-    if log_extra is None:
-        log_extra = torch.full((S,), -torch.inf, device=row_logits.device)
-    elif log_extra.shape != (S,) or log_extra.dtype != torch.float32 or log_extra.device != row_logits.device:
-        raise ValueError("log_extra must be a (spectra,) float32 tensor on the logits' device")
-    log_extra = log_extra.contiguous()
-    transpose = torch.is_grad_enabled() and (any(args[i].requires_grad for i in (0, 1, 17, 18, 19))
-                                             or log_extra.requires_grad)
+    if log_extra is not None:
+        if log_extra.shape != (S,) or log_extra.dtype != torch.float32 or log_extra.device != row_logits.device:
+            raise ValueError("log_extra must be a (spectra,) float32 tensor on the logits' device")
+        log_extra = log_extra.contiguous()
+    transpose = torch.is_grad_enabled() and (
+        any(args[i].requires_grad for i in (0, 1, 17, 18, 19)) or (log_extra is not None and log_extra.requires_grad)
+    )
     iv, ep, ei, dm, mz, info = _compact_op(
         batch["row_mass"],
         batch["row_h"],
@@ -296,7 +297,9 @@ def match_likelihood(
 
 
 @tr.jit
-def _edge_normalizer(L, IV, RP, EXTRA, Z, R: tl.constexpr, S: tl.constexpr, B: tl.constexpr):
+def _edge_normalizer(
+    L, IV, RP, EXTRA, Z, R: tl.constexpr, S: tl.constexpr, B: tl.constexpr, HAS_EXTRA: tl.constexpr
+):
     s = tl.program_id(0)
     if s == S - 1:
         z = tl.load(L + (R - 1) * N_ITEMS)
@@ -317,10 +320,11 @@ def _edge_normalizer(L, IV, RP, EXTRA, Z, R: tl.constexpr, S: tl.constexpr, B: t
             total = total * tl.exp(top - safe) + tl.sum(tl.sum(tl.exp(x - safe), 1), 0)
             top = mx
         z = top + tl.log(total)
-        e = tl.load(EXTRA + s)
-        mx = tl.maximum(z, e)
-        safe = tl.where(mx == -float("inf"), 0.0, mx)
-        z = safe + tl.log(tl.exp(z - safe) + tl.exp(e - safe))
+        if HAS_EXTRA:
+            e = tl.load(EXTRA + s)
+            mx = tl.maximum(z, e)
+            safe = tl.where(mx == -float("inf"), 0.0, mx)
+            z = safe + tl.log(tl.exp(z - safe) + tl.exp(e - safe))
         tl.store(Z + s, tl.where(z == -float("inf"), 0.0, z))
 
 
@@ -512,7 +516,7 @@ def _edge_op(
     lp: torch.Tensor,
     la: torch.Tensor,
     sv: torch.Tensor,
-    extra: torch.Tensor,
+    extra: torch.Tensor | None,
     per_peak: bool,
     transpose: bool,
 ) -> tuple[
@@ -534,7 +538,9 @@ def _edge_op(
     peaks, summed = logits.new_empty((Q, 2)), logits.new_empty((S, 2))
     wrap_triton(_ranges)[(tr.cdiv(S + 1, 128),)](rs, ps, rp, pp, R, Q, S, 128)
     wrap_triton(_edge_ranges)[(tr.cdiv(Q + 1, 128),)](ep, ptr, E, Q, 128)
-    wrap_triton(_edge_normalizer)[(S,)](logits, iv, rp, extra, z, R, S, 16)
+    wrap_triton(_edge_normalizer)[(S,)](
+        logits, iv, rp, logits if extra is None else extra, z, R, S, 16, extra is not None
+    )
     wrap_triton(_edge_peaks)[(Q,)](
         logits,
         t,
@@ -577,8 +583,8 @@ def _edge_op(
 def _edge_setup(ctx, inputs, output):
     if not inputs[-1]:
         raise RuntimeError("edge likelihood autograd requires a transpose")
-    ctx.per_peak = inputs[-2]
-    ctx.save_for_backward(*inputs[:-2], *output[1:])
+    *geometry_and_parameters, extra, ctx.per_peak, _ = inputs
+    ctx.save_for_backward(*geometry_and_parameters, *output[1:], extra)
     ctx.mark_non_differentiable(*output[1:])
     ctx.set_materialize_grads(False)
 
@@ -602,7 +608,6 @@ def _edge_backward_op(
     lp: torch.Tensor,
     la: torch.Tensor,
     sv: torch.Tensor,
-    extra: torch.Tensor,
     z: torch.Tensor,
     u: torch.Tensor,
     rp: torch.Tensor,
@@ -668,17 +673,21 @@ def _edge_backward_op(
     else:
         dt = torch.empty_like(t)
         wrap_triton(_sum_segments)[(S,)](dtp, pp, dt, 1, 1, 128)
-    # z = logaddexp(rows, extra) and d ll / d z = -sum of the spectrum's peak weights a (`_edge_row_backward`); the
-    # dummy spectrum's z ignores its extra.
-    real = torch.arange(S, device=logits.device) < S - 1
-    dx = torch.where(real, -torch.exp(extra - z) * sums[:, 0], 0.0)
-    return dl, dt, do, dp, da, dx
+    return dl, dt, do, dp, da, sums
 
 
 def _edge_backward(ctx, grad, *_):
     if grad is None:
         return (None,) * 20
-    dl, dt, do, dp, da, dx = _edge_backward_op(*ctx.saved_tensors, grad, ctx.per_peak)
+    *state, extra = ctx.saved_tensors
+    dl, dt, do, dp, da, sums = _edge_backward_op(*state, grad, ctx.per_peak)
+    dx = None
+    if extra is not None and ctx.needs_input_grad[17]:
+        z = state[17]
+        # d ll / d z = -sum of the spectrum's peak weights a (`_edge_row_backward`).
+        # The dummy spectrum's normalizer ignores its extra.
+        real = torch.arange(z.numel(), device=z.device) < z.numel() - 1
+        dx = torch.where(real, -torch.exp(extra - z) * sums[:, 0], 0.0)
     return dl, dt, *([None] * 11), do, dp, da, None, dx, None, None
 
 

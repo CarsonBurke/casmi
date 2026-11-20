@@ -2,7 +2,8 @@
 ablations, the test pipeline): a run computes only what no earlier run has.
 
   cached_values      small values per string key (metric keys, identities, edit products)
-  CSRCache           variable-length records (CSR column groups) in an append-only memory-mapped store
+  CSRCache           variable-length records (CSR column groups) in an append-only memory-mapped store,
+                     looked up through a memory-mapped sorted hash of its keys (`KeyIndex`)
   FingerprintCache   sparse fingerprints in a CSRCache (tens of millions of rows)
   file_arrays        arrays derived from one file, computed once per version of it
   read_ahead         asynchronous read-ahead of entries of a memory-mapped array (random_access: nothing else read ahead)
@@ -18,11 +19,14 @@ most a stray temporary file. Writers serialise on a lock file.
 from __future__ import annotations
 
 import fcntl
+import hashlib
+import json
 import mmap
 import multiprocessing as mp
 import os
 import shutil
 import time
+from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from functools import partial
@@ -30,6 +34,8 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
+import pyarrow as pa
+import pyarrow.parquet as pq
 import rdkit
 from tqdm import tqdm
 
@@ -73,13 +79,48 @@ def _parts(root: Path, schema: dict) -> pl.LazyFrame:
     return pl.scan_parquet(parts) if parts else pl.LazyFrame(schema=schema)
 
 
+def _lookup(root: Path, schema: dict, key: str, want: pl.Series) -> pl.DataFrame:
+    """The parts' rows whose `key` is in `want`, read one record batch at a time, so the peak is one batch plus the
+    found rows (a polars join over the scanned parts held +3.5 GB for 67k of the 20M metric keys). Membership is
+    built once: the wanted keys' sorted 64-bit hashes, binary-searched per batch (a per-batch `is_in` rebuilds its
+    hash set every batch: 359 s for 1M wanted keys over the 71M identities). Hash collisions are removed by one exact
+    `is_in` over the found rows."""
+    hashes = np.unique(want.hash().to_numpy())
+    found = []
+    if not len(hashes):
+        return pl.DataFrame(schema=schema)
+    for path in sorted(root.glob("*.parquet")):
+        for batch in pq.ParquetFile(path).iter_batches(columns=list(schema), batch_size=1 << 18):
+            h = pl.from_arrow(batch.column(key)).hash().to_numpy()
+            at = np.minimum(np.searchsorted(hashes, h), len(hashes) - 1)
+            hit = np.flatnonzero(hashes[at] == h)
+            if len(hit):
+                found.append(pl.from_arrow(batch.take(pa.array(hit))).select(list(schema)).cast(schema))
+    if not found:
+        return pl.DataFrame(schema=schema)
+    # A key that more than one part holds (parts written outside the lock, or merged caches) is read from the
+    # oldest part, so callers joining on `key` get one row a key.
+    return pl.concat(found).filter(pl.col(key).is_in(want.implode())).unique(key, keep="first", maintain_order=True)
+
+
 def _imap(fn: Callable, items: list, workers: int, chunk: int, desc: str) -> Iterator:
     return _imap_tasks(fn, [items[i : i + chunk] for i in range(0, len(items), chunk)], workers, desc)
 
 
 def _imap_tasks(fn: Callable, tasks: list, workers: int, desc: str) -> Iterator:
     with mp.get_context("forkserver").Pool(workers) as pool:
-        yield from tqdm(pool.imap(fn, tasks), total=len(tasks), desc=desc)
+        # Rows commit in input order. Keep a small window so a slow chunk or
+        # an fsync cannot leave every completed record buffered in the parent.
+        pending = deque()
+        with tqdm(total=len(tasks), desc=desc) as progress:
+            for task in tasks:
+                pending.append(pool.apply_async(fn, (task,)))
+                if len(pending) == workers * 2:
+                    yield pending.popleft().get()
+                    progress.update()
+            while pending:
+                yield pending.popleft().get()
+                progress.update()
 
 
 def cached_values(root: Path, keys: list[str], compute: Callable[[list[str]], list[tuple]], schema: dict,
@@ -87,16 +128,19 @@ def cached_values(root: Path, keys: list[str], compute: Callable[[list[str]], li
     """(key, *schema) for every distinct entry of `keys` (SMILES unless the caller encodes more).
 
     Missing ones are computed by `compute` (a picklable function from a chunk of keys to one tuple per
-    key) and added to the cache directory `root` as a new part. Only the requested rows are loaded."""
+    key) and added to the cache directory `root` as a new part. Only the requested rows are loaded, a record batch at a
+    time (`_lookup`), one row per key."""
     schema = {key: pl.String, **schema}
     want = pl.DataFrame({key: keys}, schema={key: pl.String}).unique()
     with locked(root / "lock"):
-        todo = sorted(want.lazy().join(_parts(root, schema), on=key, how="anti").collect()[key].to_list())
+        found = _lookup(root, schema, key, want[key])
+        todo = sorted(want.join(found.select(key), on=key, how="anti")[key].to_list())
         if todo:
             rows = [r for part in _imap(compute, todo, workers, chunk, root.name) for r in part]
             new = pl.DataFrame([(k, *r) for k, r in zip(todo, rows, strict=True)], schema=schema, orient="row")
             write_part(new, root / f"{time.time_ns():020d}.parquet")
-    return _parts(root, schema).join(want.lazy(), on=key, how="semi").collect()
+            found = pl.concat([found, new])
+    return found
 
 
 def file_arrays(root: Path, source: Path, compute: Callable[[], dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
@@ -176,6 +220,167 @@ def page_spans(first: np.ndarray, end: np.ndarray, gap: int = READ_AHEAD_GAP) ->
     return first[at].tolist(), np.maximum.reduceat(end, at).tolist()
 
 
+def key_hashes(keys: list[str]) -> np.ndarray:
+    """(n, 2) uint64: the 128-bit BLAKE2b digest of each key's UTF-8 bytes, as (primary, check) halves. Stable across
+    processes and library versions (unlike `pl.Expr.hash`), so it can be stored. Two keys share both halves with
+    probability ~n / 2**128 per lookup: nil at any store size, so equal digests are equal keys."""
+    digest = b"".join(hashlib.blake2b(k.encode(), digest_size=16).digest() for k in keys)
+    return np.frombuffer(digest, "<u8").reshape(-1, 2) if keys else np.zeros((0, 2), np.uint64)
+
+
+KEY_HASH = "blake2b-128"
+KEY_ARRAYS = ("hash", "check", "row")  # sorted by hash: digest halves and the key's row
+
+
+def _hash_row_group(task: tuple[str, int, int]) -> np.ndarray:
+    """`key_hashes` of one row group of an index part, whose rows must start at `first` and follow in order."""
+    import pyarrow.parquet as pq
+
+    path, group, first = task
+    table = pq.ParquetFile(path).read_row_group(group, columns=["smiles", "row"])
+    assert (table.column("row").to_numpy() == np.arange(first, first + table.num_rows)).all(), f"{path}: rows out of order"
+    return key_hashes(table.column("smiles").to_pylist())
+
+
+def merge_sorted(old: dict[str, np.ndarray], new: dict[str, np.ndarray], out: Path, chunk: int = 1 << 22) -> None:
+    """Writes `old` and `new` (each `KEY_ARRAYS`, sorted by hash; `old` typically memory-mapped) merged and sorted
+    by hash to `out`/<name>.npy, `chunk` entries of `old` at a time: memory is `new` plus a chunk, whatever the
+    size of `old`."""
+    n, m = len(old["hash"]), len(new["hash"])
+    pos = np.searchsorted(old["hash"], new["hash"], side="right")  # where each new entry goes among the old
+    dst = {k: np.lib.format.open_memmap(out / f"{k}.npy", "w+", old[k].dtype if n else new[k].dtype, (n + m,))
+           for k in KEY_ARRAYS}
+    at = 0
+    for a in range(0, max(n, 1), chunk):
+        b = min(a + chunk, n)
+        lo, hi = np.searchsorted(pos, [a, b], side="left") if b < n else (np.searchsorted(pos, a, side="left"), m)
+        for k in KEY_ARRAYS:
+            merged = np.insert(np.asarray(old[k][a:b]), pos[lo:hi] - a, new[k][lo:hi])
+            dst[k][at:at + len(merged)] = merged
+        at += b - a + hi - lo
+    assert at == n + m
+    for a in dst.values():
+        a.flush()
+        with open(a.filename, "rb+") as f:
+            os.fsync(f.fileno())
+
+
+class KeyIndex:
+    """A `CSRCache`'s keys as a memory-mapped sorted hash (`key_hashes`) over its first `rows` rows, the prefix
+    its index parts held when the hash was written: <root>/keys/<rows>/{hash,check,row}.npy and keys.json.
+    Lookups binary-search it, so memory is the query's, not the cache's. Rows past the prefix (parts committed
+    since) are found in those parts. Written by `CSRCache` appends (`refresh`), under the cache's lock; each
+    version is a new directory renamed into place, so a reader (no lock) sees a whole one; an older version is
+    renamed out of the versions' glob before it is deleted, so no reader meets a part-deleted one (a reader that has
+    one open keeps reading it). A version a reader cannot read is not used: lookups then join every part."""
+
+    def __init__(self, root: Path):
+        self.root = root / "keys"
+
+    def versions(self) -> list[Path]:
+        return sorted(p for p in self.root.glob("[0-9]*") if p.is_dir()) if self.root.exists() else []
+
+    def open(self, generation: str | None) -> tuple[int, dict[str, np.ndarray] | None]:
+        """(rows covered, arrays) of the newest version written for `generation`, or (0, None) when there is none
+        it can read."""
+        for _ in range(3):  # a writer may retire a version between listing and opening it
+            versions = self.versions()
+            if not versions:
+                return 0, None
+            try:
+                meta = json.loads((versions[-1] / "keys.json").read_text())
+                if meta["generation"] != generation or meta["hash"] != KEY_HASH:
+                    return 0, None
+                return meta["rows"], {k: np.load(versions[-1] / f"{k}.npy", mmap_mode="r") for k in KEY_ARRAYS}
+            except FileNotFoundError:
+                continue
+            except (ValueError, KeyError, OSError) as e:  # unreadable (a crash without durable contents): not used
+                print(f"{versions[-1]}: unreadable key index ({e!r}); joining every index part", flush=True)
+                return 0, None
+        return 0, None
+
+    def retire(self, version: Path) -> None:
+        """Removes `version`: renamed out of the versions' glob first, so a reader never meets it half deleted."""
+        gone = self.root / f".old-{version.name}-{time.time_ns()}"
+        os.replace(version, gone)
+        shutil.rmtree(gone)
+
+    def lookup(self, arrays: dict[str, np.ndarray], keys: list[str]) -> tuple[np.ndarray, np.ndarray]:
+        """(positions in `keys`, rows) of the keys the index holds."""
+        q = key_hashes(keys)
+        h = arrays["hash"]
+        lo = np.searchsorted(h, q[:, 0], side="left")
+        hi = np.searchsorted(h, q[:, 0], side="right")
+        one = np.flatnonzero(hi - lo == 1)
+        ok = np.asarray(arrays["check"][lo[one]]) == q[one, 1]
+        pos, rows = [one[ok]], [np.asarray(arrays["row"][lo[one[ok]]])]
+        for i in np.flatnonzero(hi - lo > 1).tolist():  # keys sharing a primary half: compare the check halves
+            run = np.flatnonzero(np.asarray(arrays["check"][lo[i]:hi[i]]) == q[i, 1])
+            if len(run):
+                pos.append(np.array([i]))
+                rows.append(np.asarray(arrays["row"][lo[i] + run[:1]]))
+        return np.concatenate(pos), np.concatenate(rows).astype(np.int64)
+
+    def refresh(self, parts: list[Path], rows: int, generation: str, workers: int, batch: int = 1 << 24) -> None:
+        """Extends the newest version over every part in `parts` (the cache's index parts, in row order, each named
+        by its first row; `rows` committed in all), merging the parts of about `batch` new keys at a time. Keys are
+        hashed one parquet row group a task (`workers` processes); memory is ~48 B a key of a batch (its arrays,
+        sort order and one permuted copy) plus a merge chunk; the caller holds the cache's lock."""
+        covered, arrays = self.open(generation)
+        first = np.array([int(p.stem) for p in parts] + [rows], np.int64)
+        assert first[0] == 0 and (np.diff(first) > 0).all(), f"{self.root}: parts are not named by their first row"
+        todo = [i for i in range(len(parts)) if first[i] >= covered]
+        assert not todo or first[todo[0]] == covered, f"{self.root}: the key index ends inside a part"
+        if not todo:
+            return
+        self.root.mkdir(parents=True, exist_ok=True)
+        for stale in [*self.root.glob(".tmp-*"), *self.root.glob(".old-*")]:  # an interrupted refresh or removal
+            shutil.rmtree(stale)
+        if arrays is None:  # versions of another generation or hash, or unreadable, are not extended: replaced
+            for old in self.versions():
+                self.retire(old)
+        groups, start = [], todo[0]
+        for i in todo:
+            if first[i + 1] - first[start] >= batch or i == todo[-1]:
+                groups.append([parts[j] for j in range(start, i + 1)])
+                start = i + 1
+        import pyarrow.parquet as pq
+
+        for group in groups:
+            tasks = []
+            for path in group:
+                start, meta = int(path.stem), pq.ParquetFile(path).metadata
+                for g in range(meta.num_row_groups):
+                    tasks.append((str(path), g, start))
+                    start += meta.row_group(g).num_rows
+            n = start - covered
+            q = np.empty((n, 2), np.uint64)
+            at = 0
+            for d in (_imap_tasks(_hash_row_group, tasks, min(workers, len(tasks)), self.root.name)
+                      if workers > 1 and len(tasks) > 1 else map(_hash_row_group, tasks)):
+                q[at:at + len(d)] = d
+                at += len(d)
+            assert at == n
+            order = np.argsort(q[:, 0], kind="stable")
+            new = {"hash": q[order, 0], "check": q[order, 1], "row": covered + order.astype(np.int64)}
+            del q, order
+            covered += n
+            tmp = self.root / f".tmp-{covered:012d}"
+            tmp.mkdir()
+            empty = {k: np.zeros(0, new[k].dtype) for k in KEY_ARRAYS}
+            merge_sorted(arrays if arrays is not None else empty, new, tmp)
+            with open(tmp / "keys.json", "w") as f:
+                f.write(json.dumps({"rows": covered, "generation": generation, "hash": KEY_HASH}))
+                f.flush()
+                os.fsync(f.fileno())
+            _fsync_dir(tmp)
+            os.replace(tmp, self.root / f"{covered:012d}")
+            _fsync_dir(self.root)
+            for old in self.versions()[:-1]:  # one version on disk between batches
+                self.retire(old)
+            arrays = {k: np.load(self.root / f"{covered:012d}" / f"{k}.npy", mmap_mode="r") for k in KEY_ARRAYS}
+
+
 # Columns of a `CSRCache` by the row offsets they share (None: exactly one entry per row, no offsets):
 # per column its dtype and the shape of one entry.
 Groups = dict[str | None, dict[str, tuple[np.dtype, tuple[int, ...]]]]
@@ -185,13 +390,17 @@ class CSRCache:
     """Append-only memory-mapped records keyed by SMILES, as CSR column groups.
 
     Layout: per column `<column>.bin` (its entries, back to back), per group with offsets `<offsets>.bin`
-    (int64 row offsets into the group's columns, n + 1 of them) and index/*.parquet (smiles, row). Rows
-    are written and synced before the part that indexes them, so the index is the commit record: bytes
-    beyond it (an interrupted append) are truncated by the next append. `compute_chunk` (picklable) maps
+    (int64 row offsets into the group's columns, n + 1 of them) and index/*.parquet (smiles, row), one part per
+    commit named by its first row. Rows are written and synced before the part that indexes them, so the index
+    is the commit record: bytes beyond it (an interrupted append) are truncated by the next append. keys/ holds
+    the index's sorted hash (`KeyIndex`), which lookups read; parts written since are its tail, and an append
+    merges a tail of `KEY_TAIL` rows or more into it. `compute_chunk` (picklable) maps
     a chunk of SMILES to every column's entries, concatenated in order, and each group's row lengths.
     """
 
     INDEX_SCHEMA = {"smiles": pl.String, "row": pl.Int64}
+    KEY_TAIL = 1 << 21  # rows past the key index that an append merges into it (bounds what lookups join)
+    LOOKUP_CHUNK = 1 << 20  # keys hashed at a time by `found`
 
     def __init__(self, root: Path, compute_chunk: Callable, groups: Groups):
         self.root, self.compute_chunk = root, compute_chunk
@@ -228,13 +437,49 @@ class CSRCache:
                              else np.zeros((0, *shape), dtype))
         return out
 
+    def index_parts(self) -> list[Path]:
+        return sorted((self.root / "index").glob("*.parquet"))
+
     def found(self, smiles: pl.Series) -> pl.DataFrame:
-        """The index entries (smiles, row) of those of `smiles` the cache holds: a streaming semi join, so the
-        index is read in morsels against a hash table of `smiles` only. In memory, the join loads the whole index
-        (+14.6 GB at graph_drawn's 91.7M rows, 3.5 s); streaming it, +3.9 GB, 1.2 s (1.86M SMILES; an `is_in`
-        filter: +4.2 GB, 102 s)."""
-        want = smiles.unique().to_frame("smiles").lazy()
-        return self.index().join(want, on="smiles", how="semi").collect(engine="streaming")
+        """The index entries (smiles, row) of those of `smiles` the cache holds. The rows the key index covers are
+        found by binary search in its memory-mapped hash; the parts committed since by a join with those parts
+        only (fewer than `KEY_TAIL` rows after any append). Memory is the query's and the tail's, whatever the
+        cache's size; a join over the whole index took +3.6 GB at molgraph's 47.8M rows and +9.6 GB at
+        graph_drawn's 98.6M (`data/tmp/cache_index_20261119`)."""
+        want = smiles.unique()
+        keys = KeyIndex(self.root)
+        covered, arrays = keys.open(self.generation())
+        parts = self.index_parts()
+        out = []
+        if arrays is not None:
+            stems = [int(p.stem) for p in parts]
+            assert covered in stems or covered == stems[-1] + pl.scan_parquet(parts[-1]).select(pl.len()).collect().item(), \
+                f"{self.root}: the key index covers rows the index does not hold"
+            for lo in range(0, len(want), self.LOOKUP_CHUNK):  # keys as Python strings a chunk at a time
+                part = want.slice(lo, self.LOOKUP_CHUNK)
+                pos, rows = keys.lookup(arrays, part.to_list())
+                out.append(pl.DataFrame({"smiles": part.gather(pos), "row": rows}, schema=self.INDEX_SCHEMA))
+        tail = [p for p in parts if int(p.stem) >= covered]
+        if tail:
+            out.append(pl.scan_parquet(tail).join(want.to_frame("smiles").lazy(), on="smiles", how="semi")
+                       .collect(engine="streaming"))
+        return pl.concat(out) if out else pl.DataFrame(schema=self.INDEX_SCHEMA)
+
+    def refresh_keys(self, workers: int = 8, min_tail: int | None = None) -> None:
+        """Merges the parts past the key index into it when they hold `min_tail` rows or more (default `KEY_TAIL`;
+        0 builds or completes it now). Takes the cache's lock."""
+        with locked(self.root / "lock"):
+            self._refresh_keys(workers, self.KEY_TAIL if min_tail is None else min_tail)
+
+    def _refresh_keys(self, workers: int, min_tail: int) -> None:
+        generation = self.generation()
+        if generation is None:
+            return
+        keys = KeyIndex(self.root)
+        covered, _ = keys.open(generation)
+        rows = len(self)
+        if rows - covered >= max(min_tail, 1):
+            keys.refresh(self.index_parts(), rows, generation, workers)
 
     def rows(self, smiles: pl.Series, workers: int = 20, chunk: int = 4096, commit_rows: int = 1 << 20) -> np.ndarray:
         """Cache row of every entry of `smiles`, computing those not cached yet."""
@@ -316,7 +561,7 @@ class CSRCache:
                     assert all(len(values[name]) == entries for name in cols), f"{self.root.name}: malformed chunk"
                 for group, cols in self.groups.items():
                     for name, (dtype, _) in cols.items():
-                        streams[name].write(np.ascontiguousarray(values[name], dtype).tobytes())
+                        streams[name].write(np.ascontiguousarray(values[name], dtype))
                     if group is not None:
                         lens = np.asarray(lengths[group], np.int64)
                         streams[group].write((ends[group] + np.cumsum(lens)).tobytes())
@@ -326,6 +571,7 @@ class CSRCache:
                     commit()
             if pending:
                 commit()
+        self._refresh_keys(min(workers, 8), self.KEY_TAIL)
 
 
 def _fingerprint_columns(fingerprint_chunk: Callable, smiles: list[str]) -> tuple[dict, dict]:
@@ -346,3 +592,32 @@ class FingerprintCache(CSRCache):
         """(idx, val, off) of the committed rows, memory-mapped; val is None for bit fingerprints."""
         cols = self.columns()
         return cols["idx"], cols.get("val"), cols["off"]
+
+
+def main() -> None:
+    """python -m casmi.cache keys ROOT...: build or complete the key index of each `CSRCache` at ROOT."""
+    import argparse
+
+    from casmi.usage import Scope, process
+
+    ap = argparse.ArgumentParser(description=main.__doc__)
+    ap.add_argument("cmd", choices=["keys"])
+    ap.add_argument("roots", nargs="+", type=Path)
+    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--report", type=Path)
+    args = ap.parse_args()
+    reports = {}
+    for root in args.roots:
+        with Scope() as scope:
+            t = time.time()
+            cache = CSRCache(root, None, {})
+            cache.refresh_keys(args.workers, min_tail=0)
+        reports[root.name] = {"rows": len(cache), "wall_s": time.time() - t, "scope": scope.report(), "main": process()}
+        print(root.name, json.dumps({k: reports[root.name][k] for k in ("rows", "wall_s")}),
+              reports[root.name]["scope"]["anon_peak_gb"], flush=True)
+    if args.report:
+        args.report.write_text(json.dumps(reports, default=str, indent=1))
+
+
+if __name__ == "__main__":
+    main()

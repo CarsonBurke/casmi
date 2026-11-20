@@ -61,12 +61,15 @@ def common_step(a: Path, b: Path) -> int | None:
 
 
 def aligned(a: dict, b: dict, key: str) -> tuple[np.ndarray, np.ndarray]:
-    """Positions in b of a's queries (by the id array `key`), which must be the same set."""
-    if len(a[key]) != len(b[key]) or not np.isin(a[key], b[key]).all():
-        raise ValueError(f"the two reads hold different queries ({key})")
+    """Positions in a and in b of the queries (by the id array `key`) both read. One read may hold queries the
+    other does not: a run under a hold-out (`casmi.aligned.holdout`) reads none of its molecules, so its arm's
+    queries are the other's less those. Every other difference refuses."""
+    a_in, b_in = np.isin(a[key], b[key]), np.isin(b[key], a[key])
+    if not (a_in.all() or b_in.all()):
+        raise ValueError(f"the two reads hold different queries ({key}): neither's are among the other's")
+    ia = np.flatnonzero(a_in)
     order = np.argsort(b[key])
-    at = order[np.searchsorted(b[key], a[key], sorter=order)]
-    return np.arange(len(a[key])), at
+    return ia, order[np.searchsorted(b[key], a[key][ia], sorter=order)]
 
 
 def bootstrap_se(d: np.ndarray, e180: np.ndarray, draws: int, seed: int = 0) -> dict[str, float]:
@@ -105,7 +108,7 @@ def paired(a: dict, b: dict, draws: int = 0) -> dict[str, dict[str, dict]]:
     """Every read the two hold in common, A minus B by part."""
     ia, ib = aligned(a, b, "qid")
     da, db = aligned(a, b, "dev_qid")
-    out = {}
+    out = {"queries": {"a": len(a["qid"]), "b": len(b["qid"]), "both": len(ia)}}
     for name in RANKED:
         for what in ("rr", "top1"):
             key = f"{name}_{what}"
@@ -119,8 +122,12 @@ def paired(a: dict, b: dict, draws: int = 0) -> dict[str, dict[str, dict]]:
 
 
 def table(result: dict[str, dict[str, dict]]) -> str:
-    lines = [f"{'read':<14}{'part':<7}{'A':>9}{'B':>9}{'A-B':>9}{'SE':>8}{'z':>7}{'MDE':>8}"]
+    n = result["queries"]
+    lines = [f"S1 queries: A {n['a']}, B {n['b']}, both {n['both']} (every difference is over these)",
+             f"{'read':<14}{'part':<7}{'A':>9}{'B':>9}{'A-B':>9}{'SE':>8}{'z':>7}{'MDE':>8}"]
     for key, parts in result.items():
+        if key == "queries":
+            continue
         for part, r in parts.items():
             boot = f"  (bootstrap SE {r['se_boot']:.4f})" if "se_boot" in r else ""
             lines.append(f"{key:<14}{part:<7}{r['a']:9.4f}{r['b']:9.4f}{r['mean']:+9.4f}{r['se']:8.4f}{r['z']:7.2f}"

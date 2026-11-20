@@ -109,7 +109,7 @@ def replaced(stage1: pl.DataFrame, short: np.ndarray, scores: pl.DataFrame,
 
 def expected_rr(cands: pl.DataFrame) -> pl.DataFrame:
     """(qid, rr): `PER_QUERY` of a ranked table's `rank_score`; queries without a true row are absent."""
-    return reciprocal_ranks(cands.select("qid", "is_true", s=pl.col("rank_score")), "s", ties="expected")
+    return reciprocal_ranks(cands.select("qid", "is_true", "mkey", s=pl.col("rank_score")), "s", ties="expected")
 
 
 def paired(d: pl.DataFrame, rng: np.random.Generator, draws: int = 2000) -> dict[str, dict]:

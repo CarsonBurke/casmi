@@ -27,7 +27,7 @@ def scores(rows: list[tuple]) -> pl.DataFrame:
 
 def position(cands: pl.DataFrame, score: str = "rank_score") -> dict[int, tuple[int, int]]:
     """qid -> (negatives above, negatives tied with) its best true row."""
-    return {q: (b, t) for q, b, t in tie_counts(cands, score).iter_rows()}
+    return {q: (b, t) for q, b, t in tie_counts(cands.with_columns(mkey=pl.col("ik14")), score).iter_rows()}
 
 
 # Query 0: the truth "a" is second of four in stage 1 and on the shortlist of three. Query 1: the truth "h" is
