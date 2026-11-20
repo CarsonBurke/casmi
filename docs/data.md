@@ -1192,3 +1192,10 @@ bag scores with missingness, sealed by `gather_f.json`. `issue.json`,
 `issued25.parquet`, `paired.parquet`, and `d24_f0_ranks.parquet` hold
 evaluation results and proposal diagnostics. The paired truth ledger is
 evaluator-only. D25 and Astra's placement comparison consume these files.
+
+`data/tmp/denovo_provider_inventory_20261120/PROVIDERS.md` (~11 KiB)
+is the static de novo provider inventory handed to Astra for the future
+masked ABI. It records the source and rebuild conditions for candidates,
+seeds, hints, scores and metadata. The worktree's tracked
+[provider inventory](history/denovo-provider-inventory-2026-11-20.md)
+is the source. No prospective data or model read produced this artifact.
