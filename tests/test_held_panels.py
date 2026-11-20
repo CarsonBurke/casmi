@@ -24,8 +24,8 @@ def corpus(tmp_path):
     pl.DataFrame({"spec_id": pl.Series(range(8), dtype=pl.UInt32),
                   "mol_id": pl.Series([0, 1, 1, 2, 3, 3, 4, 0], dtype=pl.UInt32)}
                  ).write_parquet(root / "spectra_store/meta.parquet")
-    pl.DataFrame({"mol_id": pl.Series(range(5), dtype=pl.UInt32), "key": ["K0", "K1", "K2", "K3", "K4"],
-                  "formula": ["F0", "F1", "F2", "F1", "F4"]}).write_parquet(root / "structures.parquet")
+    pl.DataFrame({"mol_id": pl.Series(range(5), dtype=pl.UInt32), "key": ["K0", "K1", "K2", "K3", "K4"]}
+                 ).write_parquet(root / "structures.parquet")
     return root
 
 
@@ -50,7 +50,6 @@ def test_held_scans_follow_keys_scaffolds_and_listed_scans(corpus, guard):
     assert ex.spectra.tolist() == [False, True, True, False, True, True, True, False]
     assert ex.mols.tolist() == [1, 3]
     assert sorted(ex.keys.to_list()) == ["K1", "K3"]
-    assert ex.formulas.to_list() == ["F1"]  # K1's and K3's
 
 
 def test_no_panels_hold_nothing(corpus, guard):

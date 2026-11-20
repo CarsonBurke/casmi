@@ -208,6 +208,21 @@ class KConfig:
 # ---------------------------------------------------------------------------------------------------------- data
 
 
+def list_keys(groups: Path = GROUPS) -> pl.DataFrame:
+    """(row, key): the metric key (`casmi.chem.metric_key`) of every kgroups list row's structure (smiles.parquet),
+    computed once per version of that file (`casmi.cache.file_arrays`), so a load reads one array instead of
+    looking 1.3M SMILES up in the cross-run key cache."""
+    from casmi.cache import CACHE, file_arrays
+    from casmi.e2s.isomers import metric_keys_of
+
+    def compute() -> dict[str, np.ndarray]:
+        s = pl.read_parquet(groups / "smiles.parquet")
+        return {"row": s["row"].to_numpy(), "key": metric_keys_of(s["smiles"].to_list(), 8)}
+
+    a = file_arrays(CACHE / "kgroups_list_keys", groups / "smiles.parquet", compute)
+    return pl.DataFrame({"row": a["row"], "key": a["key"].astype(str)})
+
+
 @dataclass
 class Groups:
     """kgroups as arrays. Members (by mol_id order): store rows (`row` the database form the likelihood reads,
@@ -265,18 +280,8 @@ class Groups:
                 pl.Series(held_groups).implode())).to_numpy()
             gm = m.filter(pl.Series(held_m))
             # A list row's stored key can miss its identity: a drawn copy is listed without one, and a stored key
-            # can differ from the structure's metric key. So every row of a held formula's group is keyed again from
-            # its structure (`casmi.chem.metric_key`, through the cross-run key cache).
-            from casmi.e2s.isomers import metric_keys_of
-
-            # A held formula's groups, and any group listing a held key (a held structure without a corpus record has
-            # no formula here; its group is found by its listed key).
-            held_f = pl.concat([m.filter(pl.col("formula").is_in(exclude.formulas.implode()))["group"],
-                                c.filter(pl.col("key").is_in(exclude.keys.implode()))["group"]]).unique().implode()
-            suspect = c.filter(~held & pl.col("group").is_in(held_f))["row"].unique()
-            smiles = pl.read_parquet(groups / "smiles.parquet").join(suspect.to_frame(), on="row", how="semi")
-            rekeyed = smiles.with_columns(key=pl.Series(metric_keys_of(smiles["smiles"].to_list(), 8).astype(str)))
-            held_rows = rekeyed.filter(pl.col("key").is_in(exclude.keys.implode()))["row"]
+            # can differ from the structure's metric key. So every list row is also matched by its structure's own key.
+            held_rows = list_keys(groups).filter(pl.col("key").is_in(exclude.keys.implode()))["row"]
             out = ~held & (pl.col("key").is_in(exclude.keys.implode())
                            | pl.col("row").is_in(pl.concat([gm["row"], gm["list_row"], held_rows]).unique().implode()))
             assert c.filter(out & (pl.col("kind") == 0) & ~pl.col("owner").is_in(gm["mol_id"].implode())).height == 0, \

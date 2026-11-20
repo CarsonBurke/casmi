@@ -75,20 +75,16 @@ def _bound(path: Path, sha256: str) -> Path:
 class Exclusion:
     """What `panels` hold out of training: per corpus spectrum store row (`casmi.spectra.SpectrumStore`'s rows, which
     kgroups' member spectra index) whether the scan is held, and the held structures: corpus mol ids of those in the
-    corpus, keys of all (the competition metric key), and the formulas of those in the corpus (a list's rows are
-    re-keyed from their structures where a held structure can hide under a missing or wrong stored key,
-    `casmi.e2s.ktrain.Groups.load`)."""
+    corpus, keys of all (the competition metric key)."""
 
     spectra: np.ndarray
     mols: np.ndarray
     keys: pl.Series
-    formulas: pl.Series
 
 
 def exclusion(panels: tuple[str, ...] = tuple(PANELS), corpus: Path = CORPUS) -> Exclusion:
     meta = pl.read_parquet(corpus / "spectra_store" / "meta.parquet", columns=["spec_id", "mol_id"])
-    structures = pl.read_parquet(corpus / "structures.parquet", columns=["mol_id", "key", "formula"])
-    keys = structures.select("mol_id", "key")
+    keys = pl.read_parquet(corpus / "structures.parquet", columns=["mol_id", "key"])
     rows = meta.join(keys, on="mol_id", how="left", maintain_order="left")
     if rows["key"].null_count():
         raise ValueError(f"{rows['key'].null_count()} store rows have no corpus structure")
@@ -116,6 +112,4 @@ def exclusion(panels: tuple[str, ...] = tuple(PANELS), corpus: Path = CORPUS) ->
     in_corpus = joined.filter(pl.col("key_right").is_not_null())
     spectra = (rows["key"].is_in(held["key"].implode())
                | rows["spec_id"].is_in(pl.concat(scans)["spec_id"].implode())).to_numpy()
-    formulas = structures.join(in_corpus, on="mol_id", how="semi")["formula"].unique().sort()
-    return Exclusion(spectra=spectra, mols=np.sort(in_corpus["mol_id"].unique().to_numpy()), keys=held["key"].unique(),
-                     formulas=formulas)
+    return Exclusion(spectra=spectra, mols=np.sort(in_corpus["mol_id"].unique().to_numpy()), keys=held["key"].unique())
