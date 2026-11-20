@@ -504,10 +504,10 @@ wpack2 and the T-D plan. Consumers are `scripts/denovo/steering_decode.py`,
 the D9 ablation and `scripts/denovo/steering_eval.py`.
 
 `reuse_formula.json` records zero mismatches in the 200 reused query formulas.
-A transient user service waits for D6's published parity gate, submits the 420 s
-D9 decoder lease through the repository queue wrapper when eligible, records
-`decode_lease.json` and starts the already priced CPU keying on successful decode.
-Fresh F scoring depends on the actual capped shape counts.
+The transient D9 submit service was paused when the lead held further writer
+work for the shared precision correction and native benchmark. The paired decoder
+and its predictions remain available. Fresh F scoring depends on actual capped
+shape counts.
 
 ### Fixed crossed bags and prefix branch support
 
@@ -550,3 +550,14 @@ derives crossed terminal targets. `scripts/denovo/value_rollouts.py` writes
 A's `rollout_tokens.npy`, `rollout_logp.npy` and the binding and occupancy
 tables once job 21964 succeeds. Consumers are the physics teacher export and
 the prefix-state adapter.
+
+### Native writer benchmark
+
+`data/tmp/denovo_writer_bench_20261120/baseline.parquet` binds all 2,750 exact
+.510 query ranks, true competition keys, formula clusters, source, W1 score,
+weights and exposure flags to Astra's signed 524-query far C3 head metric.
+`baseline.json` stores input SHAs, counts and CPU usage. Builder and optional
+paired list scorer `scripts/denovo/writer_benchmark.py`; consumes
+`challenge_native_sim/binding/joint_incumbents_2750`, the release order,
+eval_lists/v1 truth and existing mix24 witnesses. Consumer is writer-arm
+evaluation. It uses the existing Astra issuer and derives no new chemistry.
