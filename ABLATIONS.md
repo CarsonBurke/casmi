@@ -19976,3 +19976,399 @@ so the repack failed this memory hypothesis. Keep explicit batching.
 The literal scan adds .34 GiB to the retained pool-projection footprint.
 For a full append, meter preparation separately from worker service
 and use a bounded ID/spelling projection. [Phase receipt](data/tmp/bench_20261120/key_price/projection_phases.json)
+
+### Acquisition and roster support for the development panel (2026-11-20)
+
+**Prediction.** Profile the historical C2 archives by pool and the
+unlabeled competition input. Use released peak counts, ordered scan
+counts, cached exact nearest measured writer-train similarity, and
+physical W1 pool and shortlist sizes. Keep both the full roster and
+the truth-formula subset of each historical roster. Expect larger
+truth-formula shortlists and a higher edited-row share in np/pub than
+in e180, and much denser competition spectra than in the Enveda
+confirmation release. Reuse the frozen H1 receipts in the comparison.
+No H1 profile job, new scorer, ranking or model inference.
+
+The minimum is one narrow projection over the 41.5M historical W1
+pool rows and about 1.9M shortlist archive rows, plus existing scan
+offset and novelty metadata. Estimate 4–12 CPU-s, zero GPU and
+<.5 GiB anon with a 131,072-row streamed projection. Only the small
+per-query and per-scan count tables need to remain resident.
+
+**Result.** The metadata replay used 2.79 scoped CPU-s, 1.97 wall-s,
+.168 GiB anon and zero GPU after correcting a confirmation schema
+projection. Historical np/pub/e180 C2 has 113/779/536 bags, released
+peak medians 127/31/223, measured writer-train similarity medians
+.781/.729/.643, and truth-formula shortlist widths 478/452/303 at the
+median. The full-roster truth-formula medians are 6,713/5,694/4,370.
+Generated or guided rows comprise 86%/85%/59% of the respective
+truth-formula shortlists. These count physical rows. The competition
+input contains 1,213 timsTOF scans and has a median 230 released
+peaks compared with 18 on the Enveda outer confirmation release.
+The retired H1 archive supplies acquisition and ranking receipts.
+A matched H1 nearest-train and roster-size profile remains unavailable.
+
+Use the native-energy timsTOF comparison for test-facing changes and
+the independent WFSR/Tübingen comparison for cross-domain claims.
+Report the gain on each separately at frozen obscurity weights and
+retain the standalone and full-chain reads. No new rank scores or
+panel qualification from this census.
+[Scoped metadata receipt](data/tmp/bench_20261120/shift_support.json) ·
+[Revised qualification protocol](docs/bench.md#primary-development-proposal)
+
+### Full-peak Enveda leave-series-out development (2026-11-20)
+
+**Selection prediction.** Freeze an outcome-blind Enveda-180 catalogue
+panel with native eV support and one owner per held Murcko series and
+formula. Retain the original competition-release peaks. Use deposited
+adducts and all eligible acquisitions, preferring a panel near 79%
+protonated scans and median about 230 peaks. Use the existing
+structure-derived NP score where available to characterize or
+enrich chemistry independently of catalogue annotations. Expect
+enough distinct eligible scaffolds for at least 1,800 families and
+an ideal MDE about .02 with paired SD at most .30. Export owner
+membership and the key/formula/series vetoes before incumbent scoring.
+
+The census and exclusion build need only the narrow corpus/release
+metadata, existing scaffold and NP annotation stores, and registered
+copy and catalogue witness arrays. Predict 3–15 CPU-s, <.75 GiB peak
+anon, zero GPU before sparse/processed-copy follow-up. The minimum
+is one pass over these IDs and the few selection columns.
+
+**Freeze.** Ordinary owner-hash sampling oversampled broad scaffolds.
+It selected 32,864 measured series members and their 12,035 formulas.
+Ordering by scaffold hash first limits that size bias. The resulting
+freeze has 2,000 exact cyclic Murcko scaffolds and query formulas,
+8,434 native timsTOF scans, 79.002% protonated and a median 238
+declared release peaks. Expanding the 2,000 measured series to all
+member formulas vetoes 118,309 corpus keys and 559,857 of the
+1,863,357 c2 fit scans. The selected catalogue representatives carry
+zero NP annotations. This is a synthetic chemistry slice.
+Archive count and exclusion build used 3.17 CPU-s and .845 GiB
+peak anon, above the .75 GiB forecast. The temporary full
+acquisition metadata join and file-array imports dominate the build.
+[Exact exclusion manifest](data/bench/enveda-series/v1/manifest.json)
+
+**Input and copy audit prediction.** Project the 8,434 exact source
+ordinals to confirm full release peaks. Close same-count sparse
+copies by reading the existing pair ledger at n≥1 and verify query
+and scan parity. Use shared structural NP score for the selected
+truth spellings if absent. Expect few positive NP-score owners.
+Estimate 5–25 CPU-s, zero GPU, <1 GiB anon. Minimum is one selected
+raw parquet projection (about 45 MiB retained ragged peaks), one
+sparse-component pass over saved edges, and missing NP scores for
+at most 2,000 structures. The ranker stays out of this read.
+
+**Input and copy result.** Read all 2,869,550 deposited peaks and
+validated every peak count. All 2,000 bags and 8,434 spectra convert
+through the serving importer. Reading the saved ledger at n≥1 adds
+607 reference veto rows. RDKit NP score is above zero on 16/2,000
+owners, with median −1.602. Selection used acquisition and hash
+metadata. The synthetic cohort alone has little natural-product
+support. The build took 19.16 CPU-s and 2.12 GiB peak anon, exceeding
+the predicted peak. Replace the eager nested parquet projection with
+the existing bounded physical-row reader. Predict byte parity for
+the blind file, 10–26 CPU-s, <1 GiB peak anon and zero GPU for that
+path with the NP value cache warm.
+
+**Standalone prior prediction.** Score the complete truth-formula
+IsomerStore windows with PubChem popularity and with NP-membership
+priority added, collapsing each metric identity at its best drawing.
+There are 5,367,968 drawings and 5,355,519 identities, with median
+1,409.5 identities per query. Expect weak catalogue prior RR given
+the synthetic-cohort selection and no NP-annotated representatives.
+This is a conditional roster diagnostic. Run no learned scorer and
+no retrieval with the known answer inserted. The minimum is one
+narrow DB feature projection and one pass over the existing identity
+ordinals, followed by paired RR. Estimate 8–25 CPU-s, <1 GiB anon,
+zero GPU, with the guarded novelty/weight read priced separately.
+
+**Processed copy prediction.** Audit all 8,438 served reference
+acquisitions of the frozen owners, including the four outside their
+query bags, against references retained by the sparse copy guard.
+There are 82,228,863 same-mode comparisons in the ±1.5 Da precursor
+index. Look for containment of the entire smaller list at ≥8 peaks
+within 1 mDa, with paired intensity cosine ≥.99 as in the registered
+processed-copy audit. Expect zero or few cross-label witnesses.
+Use the mmap peak store and indexed streaming with four Numba workers.
+The minimum is a single metadata/index pass and a few comparisons
+per precursor-window member, with exact peak work only for surviving
+pairs. Predict 15–90 CPU-s and <.35 GiB peak anon, zero GPU.
+
+**Chemistry-control census prediction.** Find natural-product-like
+measured owners by structural NP score or COCONUT/LOTUS annotation,
+then require an exact catalogue witness, a retained intact high-res
+acquisition and disjoint development formulas and scaffolds. Prefer
+timsTOF and QTOF from the eligible records. Expect little new native
+timsTOF natural-product support after the old panel embargo. Measure
+formula and scaffold counts before choosing the number of bags. The
+minimum is a narrow metadata and ordinal projection. Predict 2–8
+CPU-s, <.75 GiB peak anon and zero GPU, without model or prior scoring.
+
+The initial chemistry census found 24 timsTOF, 7,972 QTOF,
+4,005 Orbitrap and 91 ion-trap FT owners after the embargo. Every
+eligible positive was already NP-annotated. This would preserve the
+truth-membership shortcut on an unrestricted roster. Freeze by
+positive RDKit NP score independently of annotation. Compute missing
+values once for measured catalogue owners eligible on the acquisition
+criteria, then choose up to 2,000 cyclic scaffold/formula groups
+with timsTOF first and QTOF second. Report catalogue membership as
+an outcome and retain its unannotated stratum. The source-independent
+screen includes the synthetic acquisition population as eligible.
+Expect 70–220 CPU-s, <2.1 GiB anon with four workers, zero GPU. The
+minimum is one cached literal lookup and NP scoring only of missing
+eligible structures.
+
+**Chemistry guard and read.** Hold all measured members of each
+selected NP scaffold and all owners with a selected query formula.
+Applying the extra formula veto to every non-target scaffold member
+would remove 932,307 of 1,863,357 c2 training scans jointly with the
+Enveda arm. Keep that count as collateral evidence. The selected
+targets, their formulas and scaffold siblings remain excluded under
+the narrower measured guard. Run the same full same-formula static
+prior RR and the same lossless release-input binding. Expect higher
+prior RR for NP-annotated truths, wider formula windows, and a
+nontrivial unannotated stratum. Predict 10–45 CPU-s per projection
+including list decoding, <1.5 GiB anon and zero GPU. No candidate
+feature examples or rosters are selected by the prior result.
+
+**Bulk shared metric keys.** Prepare the full archived C2 W1-formula
+physical rows, exact literal-cache hits and sparse catalogue keys.
+One narrow pool/cache projection and exact sparse heap projection are
+the preparation minimum, about 30–70 CPU-s and ~1 GiB anon including
+DuckDB buffers. Predict 60–150 CPU-s, 1.2–2 GiB peak anon and no GPU.
+Price the fill from the resulting missing count at 51.61 CPU-s per
+7,930 stock jemalloc keys. At 8.29M misses the service floor is
+14.99 CPU-h. Predict 15–17 CPU-h end to end, .8–1.1 GiB peak anon,
+8 dynamic workers and 32 rows per task inside 65,536-row commits.
+Project sorted physical row IDs and exact keys after fill. Predict
+60–150 CPU-s and 1.2–2 GiB anon for the projection. All scratch
+and spill live under the experiment's data directory.
+
+Exact preparation found 12,108,031 physical rows and 10,488,310
+distinct literal drawings. There were 2,204,744 literal hits and
+97,530 existing sparse keys, leaving 8,186,036 misses. Preparation
+used 71.39 CPU-s, .894 GiB peak anon, and 4.02 GiB process RSS
+including file mappings. The exact key service floor is 14.80
+CPU-h. Budget 10,000 wall-s for the measured 8-worker rate plus
+signing and variance. Run the stock jemalloc fill in a bounded
+low-priority CPU scope so it reserves no managed GPU lease.
+[Exact worklist receipt](data/tmp/bench_20261120/key_fill/plan/binding.json)
+
+**Weight and novelty prediction.** Reuse the exact r2/2048 anchor
+fingerprints to measure distances to retained measured wpack2 owners
+and masked serving-library owners. Freeze the published obscurity
+weights from the latter and static truth popularity. Collapse
+held–held ≥.9 analog neighbours into uncertainty clusters. Expect
+unequal effective sample sizes across arms, especially within the
+annotated NP stratum. Minimum is one projected index pass and
+bounded exact packed-bit comparisons against surviving distinct
+owners. Predict 25–120 CPU-s with four threads, <.75 GiB anon and
+zero GPU. Report ideal and weight/cluster-adjusted paired MDE at
+assumed SD .25–.30 before any model result.
+
+**Combined training veto.** Lead chose key, scaffold and
+reference-scan exclusions across both arms without a formula veto.
+Recompute directly from selected scaffolds, corpus identities and
+the n≥1 copy components. Report exact c2 measured collateral and
+the ten largest direct scaffold contributions. The minimum is one
+manifest and ordinal join plus the saved edge closure. Predict
+2–8 CPU-s, <.65 GiB anon and zero GPU. Closed processed-copy
+witnesses from the earlier guard remain applicable. Re-audit the
+additional retained reference records separately if needed.
+
+**Guard result and revision.** Exact core overlap plus copy exclusions
+removed 239,449 of 1,863,357 c2 measured scans. Benzene alone removed
+58,661, or 24.5% of the veto and 3.15% of the training pool. Keep
+both panel rosters frozen. Replace broad core membership with exact
+Morgan r2/2048 bit Tanimoto ≥.70 to any held truth across both arms.
+Add a held scaffold only when it has at least two rings, at most 50
+measured keys, and covers a measured key missed by the similarity
+rule. Include the known reference-scan copy and processed witnesses.
+Report constructor counts and exact before/after nearest-neighbour
+distances. Compute the informative before distance with exact held
+truth keys removed and report raw direct exposure separately.
+
+Do this on the existing 274,194 corpus anchor fingerprints and
+4,000 targets, without fitting or rescoring. The guard's central
+work is a bounded-popcount check over at most 1.097B owner–target
+pairs. The two nearest-neighbour profiles can reuse the same input
+arrays. Predict 90–300 CPU-s, four workers, <1 GiB anon and zero GPU.
+Expect post-veto similarity strictly below .70 and a sharper
+reduction in collateral from generic cores.
+
+**Revised reference audit.** The v2 guard leaves 1,660,614
+eligible reference rows. Re-run the same processed-copy rule on
+149,957,918 Enveda and 185,593,888 NP precursor-window pairs
+sequentially. Minimum is the indexed metadata pass and 335,551,806
+filter decisions, with early peak rejections. Predict 45–95 and
+55–120 CPU-s, respectively, <.35 GiB anon each, four workers,
+zero GPU. Expect few new Enveda matches and more opportunities
+in the QTOF public-library portion. Use signed additive vetoes.
+
+**Roster binding.** Export each fixed full catalogue window as
+a half-open range of existing isomer-store row ordinals. Retain
+physical and metric-identity extents, signed catalogue generation,
+and the blind-input/key mapping. The minimum is 4,000 indexed
+formula lookups. Predict <3 CPU-s, <.35 GiB anon and zero GPU.
+Range output holds no copied graphs, peaks or score arrays.
+
+**Historical full-roster pack.** Once the 125 cache-fill waves
+finish, project the exact physical row/key sidecar and build the
+separate archive pack from it. Approximately 266 MB of new
+candidate arrays are required. The key sidecar and raw spectra
+are hard links. The 1/256 literal-hash probe found 17,331
+catalogue graph pointers, 2,613 additional canonical pointers
+and 21,128 usable legacy graph records for every remaining
+sampled drawing. Predict 100–280 CPU-s and 1.4–2.2 GiB peak anon
+for packing, zero GPU. The measured pointer-only floor scaled
+from the archived lookup is about 100 CPU-s. Scope all three
+jobs separately. Preserve the already issued .510 benchmark.
+
+**Incumbent replay price.** Count exact W1 catalogue mass-window
+rows and row–scan requests on both panels from their blinded serving
+inputs, without materializing the pool. Count the shortlist upper
+bound and the extra full-formula forward and c2 requests. Expect
+over 100M base candidate–scan pairs across both arms, with writer
+generation and ranker inputs extra. The CPU minimum is a single
+narrow mass-column projection and vector binary searches. Predict
+4–20 CPU-s, <.4 GiB anon and zero GPU. Production `.510`-equivalent
+ranking is approved for up to 60 leased GPU-min, in slices at most
+15 minutes. Price from real stage evidence before exceeding that
+limit, with the Enveda arm first.
+
+The blind catalogue projection found 79,795,316 Enveda and
+70,196,464 NP catalogue–scan pairs before edits. The complete
+shortlists request at most 11,936,500 candidate–scan pairs.
+Full-formula windows request 36,520,497 pairs before reuse.
+The two shortlist writer policies request 2,048,000 trajectories.
+Scaling verified native stage rates prices both shortlist chains
+at about 105–180 GPU-min. The lead approved 180 GPU-min total,
+15-minute maximum slices, Enveda first and no full-formula F.
+[Blind cardinalities](data/tmp/bench_20261120/incumbent_price/report.json)
+
+For the first 128 Enveda bags, prepare release-native masses,
+reference-masked catalogue candidates and base edits before leasing.
+Warm only requested rows in the registered inverse stores. Estimate
+2–6 CPU-min, 1–3 GiB scoped anon, eight workers, zero GPU. The
+minimum is one projected DB search, one native product enumeration
+and missing-only inverse store entries. Next price inverse from
+the actual candidate–scan count at 6–9 µs/pair plus the archived
+startup variance. Compare archived step rates within each phase.
+
+**Physical-role correction.** The earlier c2 collateral and
+measured novelty summaries joined writer-pack `spec_id` to a
+column with the same name that held a release ID. The writer
+pack uses physical corpus ordinals. The guard tables and
+serving copy witnesses already included those ordinals and
+remain bound. Re-audit the stored masks and historical role-1
+ownership, plus nearest Morgan similarity before and after,
+using the registered ordinal mapping. Predict 55–105 CPU-s,
+<.75 GiB anon, four threads, zero GPU. Reuse the existing
+fingerprints and compare only surviving distinct owners.
+
+**Masked native analogues.** The frozen released corpus prefix
+matches the serving metadata and peak payload. The signed
+reference input removes 253,499 of 2,184,776 released rows before
+retrieval and top-k analogues and takes 12.37 CPU-s to bind.
+Reuse the existing entropy index for all 8,434 Enveda acquisitions
+in one pass. Its per-query search, pre-top-k row veto and CPU
+table emission are the minimum. Forecast 450–1,050 CPU-s, ≤8 workers,
+<1.5 GiB anon excluding memory-mapped index pages and zero GPU.
+Consume the same signed analogue table from every Enveda tranche.
+
+The completed analogue scan supplies 50,000 retained `(qid, mol_id)`
+hits on all 2,000 Enveda bags, with no vetoed reference row. It
+used 2,120.84 CPU-s, 396 wall-s and .904 GiB peak anon. The
+scan-only extrapolation missed the upper CPU forecast by about
+2× because the positive Enveda acquisitions are much denser
+than the archived comparison. Profile by query peak workload
+before widening the pilot. [Signed analogue data](data/tmp/bench_20261120/incumbent/enveda-series/analog-hits/manifest.json)
+
+The first 128 Enveda bags produced 1,608,519 physical candidates,
+1,581,519 distinct spellings and 6,982,401 candidate–scan pairs.
+Preparation and cache warming used 489.11 CPU-s and 3.92 GiB
+peak anon, above forecast. A random hash-cache lookup during
+the tail incurred over 25 GB of actual file reads across the
+CPU process. Bind candidate-order cache ordinals outside the
+lease using sorted hash searches, and consume those exact
+ordinals during inverse scoring. Project 20–90 CPU-s for the
+already warm binding, <1.5 GiB anon, zero GPU. The first
+production inverse slice has a 159-s cap from the exact
+pair count, fixed startup and variance.
+
+The sorted cache binding resolved all 1.61M row pointers in
+16.32 CPU-s and 1.40 GiB anon. First GPU job 22261 timed out
+after 160.73 leased seconds before completing a block. Its
+compiler cache was empty and the log ended at a Triton
+startup warning. The first run could not separate startup
+compilation from batch preparation. Reuse the
+archived native compiler products in an isolated writable cache,
+limit concurrent compiler workers, and time host receipt and
+CUDA completion for each block. Predict 90–200 leased seconds
+for the same full tranche, including archived block overhead
+at the lower acquisitions per candidate. Cap at 220 seconds
+and stop on a repeated cold-block failure.
+
+Warmed job 22264 used another 220.71 GPU-s and reached 98 of
+200 blocks. The first took 27.71 s for host input and 12.62 s
+for device work and compilation. Ready blocks of about 35k
+pairs then took .27–.35 s, near the archived rate. Producer
+waits reached 2.56 s in the logged sample, followed by a
+stall after block 98. Stop GPU submissions on this path.
+The lead capped bench at eight workers total and nice 10.
+Key fill is paused at 23 of 125 signed waves.
+
+**Prepare native inverse batches on CPU.** Keep the same
+candidate order, batch boundaries and exact spectral feature
+arrays. Before leasing, run the real 200-block Enveda tranche
+in six dynamically scheduled workers with memory-mapped graph
+and fingerprint records. Measure each block before and after
+its write so the slow host operation can be located. Pair
+evidence alone requires 13.16 GB at 65 cross queries and 29
+bytes per pair/query. Tower batch buffers add to that transient
+size. The computational minimum is one native graph/tower and
+fragment preparation per block. Predict 100–450 CPU-s,
+14–27 GB transient disk, 1.8–3.5 GiB peak anon and zero GPU.
+Delete payloads once the corresponding outputs and scope receipt
+are secure. The next GPU slice reads the exact host payloads
+sequentially without fragment or graph workers.
+
+**Bound panels and corrected results.** Both frozen 2,000-owner
+rosters carry exact physical catalogue slices. Static prior
+reads used 11.88 CPU-s on Enveda and 4.01 CPU-s on NP. Enveda
+PubChem/NP-membership/NP-first RR@25 is .00571/.00892/.00516
+on 5,355,519 identities, median 1,409.5. NP is
+.41555/.28311/.47524 on 2,248,402 identities, median 166.5.
+Scores condition on the correct formula and expected ties. Of
+the 2,000 positive NP-score truths, 616 have no NP DB flag.
+Input conversion preserves all 15,439 chemistry scans and
+the blind file retains 3,928,332 release peaks. The bounded
+Enveda projection reproduced the original bytes at 15.24 CPU-s
+and 1.036 GiB peak anon. Chemistry took 21.64 CPU-s and .954 GiB.
+
+The measured-role correction verifies every corpus ordinal, release
+ID and owner. The old exact-scaffold guard removed 301,887 of
+1,863,357 writer fit scans. Its largest core was benzene with
+66,294 removed, followed by flavone 9,995, indole 7,560 and the
+steroid core 6,289. The v2 base removes 172,810. Processed audits
+added 322 reference acquisitions, of which 76 are fit rows.
+The extra fingerprint pass corrected 51 rejected-anchor or
+library-tail owners and adds 392 fit rows. The final joint veto
+is **173,278 fit scans (9.30%)**. The earlier same-name ID joins
+are superseded. Median nearest-other measured similarity shifts
+.636→.597 on Enveda and .646→.542 on NP. After-veto maxima
+are below .70 on both. The corrected audit used 42.62 CPU-s and
+.383 GiB peak anon. Effective cluster n at obscurity 1 is
+77.8 on Enveda and 804.9 on NP, with .079–.095 and .025–.030
+MDE at paired SD .25–.30. Unweighted clustered MDE is
+.016–.019 on both. [Exact guard and weight receipt](data/bench/series-guard/weights-v3/report.json)
+
+The two processed audits applied the registered containment
+criterion to 149.96M and 185.59M potential pairs. They used
+57.54 and 46.74 CPU-s with .225 and .296 GiB peak anon.
+All 1,291 observed edges reproduce under the older registered
+overlap comparator. These are verified processed matches under
+the declared tolerance, with unknown acquisition provenance.
+[Enveda overlay](data/bench/enveda-series/processed-guard-v2/manifest.json) ·
+[Chemistry overlay](data/bench/np-series/processed-guard-v2/manifest.json)

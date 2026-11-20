@@ -1,0 +1,54 @@
+import json
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+import pytest
+
+from casmi.cache import KeyIndex, key_hashes
+from scripts.bench.incumbent_blocks import packed_reader
+from scripts.bench.incumbent_replay import ordered_lookup
+from scripts.bench.series import c2_fit_rows
+
+
+def test_ordered_inverse_lookup_preserves_physical_cache_rows(tmp_path: Path):
+    keys = ["CCO", "C=O", "c1ccccc1"]
+    check = key_hashes(keys)
+    order = np.argsort(check[:, 0])
+    sources = {"hash": check[order, 0], "check": check[order, 1], "row": order + 1500}
+    want = ["c1ccccc1", "N", "CCO", "C=O"]
+    expected_position, expected_row = KeyIndex(tmp_path).lookup(sources, want)
+    position, row = ordered_lookup(None, sources, want)
+    assert dict(zip(position, row, strict=True)) == dict(zip(expected_position, expected_row, strict=True))
+
+
+def test_writer_role_veto_uses_physical_corpus_rows(tmp_path: Path):
+    pack = tmp_path / "aligned/wpack2"
+    pack.mkdir(parents=True)
+    pl.DataFrame({"spec_id": [15, 18, 19, 101], "role": [1, 3, 4, 0]}).write_parquet(pack / "spectra.parquet")
+    assert c2_fit_rows(tmp_path).to_dicts() == [{"spectrum_row": 15}, {"spectrum_row": 18}]
+
+
+def test_packed_inverse_keeps_native_block_and_rejects_changed_bags(tmp_path: Path):
+    import torch
+
+    subdir = tmp_path / "blocks"
+    subdir.mkdir()
+    payload = subdir / "000000.pt"
+    torch.save({"cand": torch.tensor([0]), "pair_cand": torch.tensor([0])}, payload)
+    (tmp_path / "blocks.json").write_text(json.dumps({
+        "rows": 1, "block_rows": 1, "cross_peaks": 1, "fragment_cuts": 2,
+        "blocks": [{"bytes": payload.stat().st_size}],
+    }))
+    arrays = {"spec_lo": [0], "spec_hi": [1], "query_n": [2], "query_mz": [[301., 101.]],
+              "spec_deltas": [[1., -1.]], "ann": [[[1], [2]]]}
+    for name, values in arrays.items():
+        np.save(tmp_path / f"{name}.npy", np.asarray(values))
+    reader = packed_reader(tmp_path, lambda: "native-shape")
+    args = ([0], np.asarray([0]), np.asarray([1]), [np.asarray([101.])], np.asarray([[1., -1.]]), np.asarray([301.]))
+    block = reader(*args, cross_peaks=1, fragment_cuts=2, block=1)
+    assert block.shape == "native-shape"
+    assert len(block) == 1
+    assert block[0]["pair_cand"].tolist() == [0]
+    with pytest.raises(ValueError, match="acquisition inputs changed"):
+        reader(*args[:-1], np.asarray([302.]), cross_peaks=1, fragment_cuts=2, block=1)

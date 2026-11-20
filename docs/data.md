@@ -1480,6 +1480,72 @@ tables. `data/tmp/bench_20261120/primary_collection_census.{py,tsv}`
 census and scoped CPU receipt. These are eligibility projections
 from the registered source metadata. [Primary panel plan](bench.md#primary-development-proposal)
 
+`data/tmp/bench_20261120/shift_support.{py,json}` (17 KiB total)
+records acquisition, novelty and physical candidate-width distributions
+for all 1,428 historical C2 bags, the unlabeled competition acquisition
+support and the Enveda confirmation release peak counts. The builder
+projects registered archive columns and reads the existing peak offsets
+and novelty sidecar. The report includes the scoped compute receipt.
+The panel protocol consumes the aggregates. [Support comparison](bench.md#measured-support-by-factor)
+
+`data/bench/{enveda-series,np-series}/v1` freezes two development
+populations of 2,000 query owners each. `queries.parquet` stores key,
+formula, scaffold, acquisition and catalogue witness metadata.
+`scans.parquet` binds the physical corpus ordinal and original
+release `spec_id`. The acquisition counts are 8,434 and 15,439.
+The per-panel proposal masks are kept to audit collateral.
+`input-v1` is about 70 MiB for each arm, and contains the full
+release peak input `blind.parquet`, its owner map, and a converted
+serving input. It also holds the per-panel sparse-copy comparison.
+`prior-v1` and `catalogue-v1` bind all formula windows and their
+structure-only comparator in less than .5 MiB per arm. [Enveda
+builder](../scripts/bench/series.py) ·
+[Chemistry builder](../scripts/bench/series_np.py) ·
+[Input builder](../scripts/bench/series_input.py) ·
+[Roster binding](../scripts/bench/series_roster.py) ·
+[Prior reader](../scripts/bench/series_prior.py)
+
+`data/bench/series-guard/v2` holds the measured structure and
+reference exclusions for the joint Morgan r2/2048 split, about
+2 MiB. The two `processed-guard-v2` audit directories add 322
+served rows by `spectrum_row`. `series-guard/weights-v3` supplies
+the signed 51-owner supplement, its scan closure, corrected
+writer-fit accounting and per-query obscurity weights and
+clusters. Use the base and overlays together. Use stable release
+IDs for release-file joins and physical ordinals for wpack2.
+[Structural guard](../scripts/bench/series_neighbourhood.py) ·
+[Processed-copy audit](../scripts/bench/series_copies.py) ·
+[Weight builder](../scripts/bench/series_weights.py) ·
+[Guard supplement and fit audit](../scripts/bench/series_weights_overlay.py) ·
+[Signed active report](../data/bench/series-guard/weights-v3/report.json)
+
+`data/tmp/bench_20261120/incumbent-reference-v1` binds a 2.2 MB
+mask and shared packaged entropy index to the native W1 released
+corpus. `incumbent_price` holds blind candidate–scan counts.
+`incumbent/{enveda-series,np-series}` stores the phased shortlist
+replay, including native masked analogue hits, stage-one lists,
+stage-two and forward features, c2 scores and sampled drawings,
+issued order and scheduler/phase receipts. Complete stage roots
+carry input, output and runtime digests. An active inverse slice
+stages the native tower and fragment input on disk. Its block
+payload is transient and its acquisition arrays and timings are
+kept in the stage receipt. [Blinded price
+builder](../scripts/bench/incumbent_price.py) ·
+[Reference adapter](../scripts/bench/incumbent_reference.py) ·
+[Native batch builder](../scripts/bench/incumbent_blocks.py) ·
+[Replay launcher](../scripts/bench/incumbent_run.sh)
+
+`data/tmp/bench_20261120/key_fill/plan` is the 656 MiB signed worklist
+for the full historical W1-formula C2 pool. `done/` records durable
+appends to the existing literal cache. The projection
+`data/bench/full_c2_keys/v1` will hold two mmap-able arrays for
+12,108,031 physical rows. `data/bench/full_c2/v1` links that
+projection and the uncapped V3 peak arrays and adds approximately
+266 MB of candidate metadata and stage-one evidence. The optional
+graph fallback reuses legacy inverse cache bytes. [Key
+builder](../scripts/bench/key_fill.py) ·
+[Historical full-pool builder](../src/casmi/bench/full_pool.py)
+
 `data/tmp/bench_20261120/key_price/` (~1.1 MiB) holds the 10,193-drawing
 sample's 7,930 initial misses, four native phase timings, exact
 allocator and rule-pruning parity, and bounded worker receipts. The

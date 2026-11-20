@@ -3,7 +3,8 @@
 The ready-to-use pack is `data/bench/v3`. It compares candidate scorers on
 the historical rosters with paired query bootstrap. The MassBank and
 Enveda slices in `data/bench/fresh/v1` are secondary reads. The primary
-development proposal holds out whole standards collections.
+development reads use a full-peak Enveda timsTOF panel and a separate
+natural-product-like panel. Both memberships are frozen.
 
 ## Read a scorer
 
@@ -105,14 +106,90 @@ pack builder. Then build the read cache.
 
 ## Transfer decision
 
-We screened strata defined by existing training exposure, source, scan
-count and structural distance. H1 stage-one/stage-two/W1+2q/final
+H1 is a retired CASMI 2022 archive. Its stage-one/stage-two/W1+2q/final
 physical-order RR was .368/.385/.386/.370. Archived historical C2 was
-.733/.788/.813/.811. Use H1 as a lower transfer bracket. The public-board
-decomposition puts hidden catalogue-present RR near .53–.56 under its
-working transport assumptions. This estimate and the .48–.75 sensitivity
-range depend on the unknown absent-truth share and performance.
+.733/.788/.813/.811. These are observed differences across collections.
+Test-facing ranking decisions use a clean timsTOF holdout. The
+public-board decomposition's working .53–.56 for hidden catalogue-present
+RR is conditional on the unknown absent-truth share and performance.
+[Archived transfer analysis](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/stage_loss/transfer/RESULT.md) ·
 [Leaderboard decomposition](macro-2026-11-20.md)
+
+### Measured support by factor
+
+| Historical C2 pool | Queries | Scans, dominant instrument | Released peaks per scan, median [IQR] | Nearest measured writer-train similarity, median | Truth-formula rows, full pool / shortlist median | Edited share of truth-formula shortlist |
+|---|---:|---|---|---:|---:|---:|
+| np | 113 | 281, timsTOF | 127 [47–333] | .781 | 6,713 / 478 | 86% |
+| pub | 779 | 1,763, Orbitrap and QTOF | 31 [11–79] | .729 | 5,694 / 452 | 85% |
+| e180 | 536 | 1,519, timsTOF | 223 [90–436] | .643 | 4,370 / 303 | 59% |
+
+Widths count physical rows before metric-key collapse. Edited includes
+both generated and guided rows. The nearest neighbour is exact Morgan
+r2/2048 Tanimoto from the archived truth to the measured writer-train
+set. Library-coverage medians for the same pools were .797/.741/.645.
+[Metadata replay and quantiles](../data/tmp/bench_20261120/shift_support.json)
+
+- **Acquisition.** The unlabeled competition input has 1,213 timsTOF
+  scans on 400 bags, a median of three scans per bag and 230 released
+  peaks per scan [IQR 101–443]. 959 scans are `[M+H]+` and the
+  recorded energies are 20/40/60 eV. The Enveda confirmation release
+  has a median of 18 peaks. The archived H1 receipt records 1,997
+  Orbitrap QE-HF scans and 75,488 cleaned peaks across 154 bags,
+  NCE 35/45/65, and no absolute eV in the serving input.
+  [Acquisition receipts](../data/tmp/bench_20261120/shift_support.json) ·
+  [Archived H1 inputs](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/h1/input/input.json)
+- **Selection and prior.** H1 draws independently sourced AnalytiCon
+  and eMolecules standards. Historical public truth selection requires
+  COCONUT/LOTUS membership. Historical e180 uses same-source synthetic
+  chemistry and has a weak popularity read. The cutoff-pair result
+  below isolates a specific annotation interaction.
+- **Novelty.** The historical median train similarities differ by
+  pool. The respective shares at or below .5 are 7.1%, 12.6% and 4.5%.
+  Distance to measured training and direct key, copy and formula
+  exposure describe different properties. The archived H1 material
+  lacks a comparable nearest-training profile.
+  [Historical novelty definitions](../src/casmi/aligned/novelty.py)
+- **Roster.** Historical e180 has fewer same-formula candidates in
+  the shortlist than np/pub and a lower edited share. The H1 native
+  receipt has 2.30M candidate rows before guided edits. Its archived
+  106/108 same-formula count applies to wrong stage-two winners. A
+  matched per-query H1 roster-size distribution is unavailable.
+  [H1 native preparation](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/h1/NATIVE.md) ·
+  [H1 endpoint attribution](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/stage_loss/transfer/RESULT.md)
+
+Together these measurements show where the panels differ. They leave
+open how much of the RR gap each factor causes. For a new panel record
+each dimension before model selection. Standardize acquisition and
+roster slices where there is overlapping support, and keep the
+within-support comparison alongside the all-query result.
+
+Where a standard has independent acquisitions across sites, hold
+its candidate rows and formula fixed while comparing readers. For
+selection, report the catalogue- and structure-only controls by
+standards source, NP membership and annotation availability. For
+novelty, record nearest measured-training and nearest retained
+reference similarity separately after the embargo and masks. For
+roster comparisons, report widths and origin shares at the retrieval
+and shortlist boundaries, before and after metric-key collapse.
+With truth and rows fixed, mixture differences need no change to the
+ranker or issuer to evaluate.
+
+### Historical scoring evidence
+
+The standalone archived reads reordered only the truth's formula
+group on W1's shortlist, assigning each group's W1 score positions to
+the new order. Other formulas kept their W1 positions.
+
+| Historical C2 pool | W1 | c2 q | F readout | Inverse |
+|---|---:|---:|---:|---:|
+| np | .822 | .663 | .284 | .154 |
+| pub | .746 | .512 | .322 | .252 |
+| e180 | .840 | .734 | .745 | .495 |
+
+The e180 cohort combines nearer acquisition support, fewer
+same-formula alternatives and same-lab chemistry. Those differences
+matter when interpreting the substantially stronger forward read.
+[Archived standalone protocol and scores](../data/tmp/c2rank_20261119/NOTES.md)
 
 The historical public pool selects COCONUT/LOTUS members, and 249 of
 250 NP-example truths are COCONUT members. That selection makes catalogue
@@ -174,8 +251,7 @@ roster and ordered issue with a content hash before using it in paired
 scorer reads. Read truth coverage, the stage profile and paired head
 transitions by source.
 Use catalogue membership and direct NP annotation availability to assess
-whether a gain survives changes in those shortcuts. The H1 profile
-supplies the harder reference point for that comparison.
+whether a gain survives changes in those shortcuts.
 
 [Archived stage attribution](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/stage_loss/transfer/RESULT.md) ·
 [Exposure audit](../data/tmp/bench_20261120/audit.json) ·
@@ -184,11 +260,91 @@ supplies the harder reference point for that comparison.
 
 ## Primary development proposal
 
-Use whole WFSR and Tübingen collections for the initial primary panel.
-WFSR supplies authenticated food-safety standards, including drugs,
-pesticides and toxins. Tübingen supplies independently acquired
-characterized natural products. Both use Orbitrap instruments. Add NIH
-ACONN for a powered QTOF stratum when an analyser comparison is required. For a lab-held-out claim, treat ACONN's original and Round 2
+### Test-facing timsTOF arm
+
+Use timsTOF MS/MS from known standards, with intact protonated bags and
+native eV annotations. Preserve all released peaks and distinguish
+stepped energies from single-energy scans. Report support for the
+competition's adduct, energy and peak-count distributions, including
+coverage of natural-product and other standards. Qualify the reference
+standards by tracing the stock identifier or vial through acquisition
+and precursor/retention-time mapping to the deposited scans. The
+qualification depends on provenance, measured support and training
+exclusions, independently of scorer results.
+
+The frozen Enveda series arm has 2,000 catalogue-present targets on
+distinct exact scaffolds and formulas, with 8,434 acquisitions.
+79.002% are protonated and the median is 238 release peaks. All
+acquisitions have native 20/40/60 eV annotations. Sixteen truths have
+RDKit NP score above zero. The panel matches much of the competition's
+acquisition support and measures predominantly synthetic chemistry.
+The `input-v1/blind.parquet` file preserves all 2,869,550 release peaks.
+The serving-compatible `input-v1/input` uses the customary cleaning
+and cap. Use the corresponding input fingerprint when comparing
+spectrum encoders. [Frozen membership](../data/bench/enveda-series/v1/manifest.json) ·
+[Input and sparse-copy receipt](../data/bench/enveda-series/input-v1/manifest.json)
+
+The 102-key Enveda additions serve as a fresh chemistry confirmation
+on loss adducts. The 110-key external Enveda release has median 18
+peaks and remains a secondary confirmation. Both remain disjoint
+from these development queries.
+
+### Natural-product chemistry arm
+
+The chemistry arm holds 2,000 distinct scaffold and formula groups
+whose truths have positive structure-derived RDKit NP score. The
+independent-of-membership selection yields 616 truths without an NP
+catalogue flag. There are 258 timsTOF and 1,742 QTOF bags with 15,439
+acquisitions and median 27 release peaks. Its chemistry supplies a
+separate test of ranking. Only the timsTOF subset supplies an
+acquisition-matched chemistry read. [Frozen membership](../data/bench/np-series/v1/manifest.json) ·
+[Input and sparse-copy receipt](../data/bench/np-series/input-v1/manifest.json)
+
+The standalone priors below order the complete IsomerStore windows of
+each known truth formula, using expected ties and one row per metric
+identity. Candidate inclusion is independent of COCONUT and LOTUS.
+Membership priority puts those members first, then uses PubChem
+popularity within each tier.
+
+| Fixed-roster panel | Metric identities, total / median bag | PubChem popularity RR@25 | NP membership alone | NP first, then popularity |
+|---|---:|---:|---:|---:|
+| Full-peak Enveda | 5,355,519 / 1,410 | .00571 | .00892 | .00516 |
+| Natural-product chemistry | 2,248,402 / 167 | .41555 | .28311 | .47524 |
+
+The differences reflect truth selection, annotation availability and
+much smaller formula windows in the chemistry arm. Keep stratum
+results and score the same full formula windows across variants.
+Within the chemistry arm, NP-first RR is .603 on the 1,384
+annotated truths and .188 on the 616 unannotated truths. The two
+strata have median roster widths 114 and 526. This distinction
+captures differences in candidate difficulty and annotation support
+together.
+These reads condition on the correct formula. The fresh W1-issued
+rosters and learned comparator scores are pending.
+[Enveda prior receipt](../data/bench/enveda-series/prior-v1/report.json) ·
+[Chemistry prior receipt](../data/bench/np-series/prior-v1/report.json)
+
+### Independent timsTOF prospects
+
+| timsTOF source | Outcome-blind evidence | Role |
+|---|---|---|
+| Enveda-180, competition training release | 97,041 eligible intact catalogue keys across 19,454 formulas and 452,153 scans before requiring native eV or closing copy groups. A 1,000-formula count estimates a 129,229-scan c2 embargo, 6.9% of the nominal measured fit. | Local chemistry-held-out iteration once energy, roster and copy guards close. |
+| MetaSci / MassIVE MSV000101494 | CC0 timsTOF Pro 2 ring-trial deposit. Sampled annotations and export headers support a provisional 391 formulas at median 75 peaks. The 163 MGF files lack per-spectrum CE fields and independent stock-to-scan assignments remain unverified. | Independent method stress once label provenance closes. |
+| MassBank mFam MC11/MC16 | 69 distinct-key ceiling after existing key and formula exclusions, across native 50 eV and stepped 20/50 eV. | Small independent acquisition check. |
+| GNPS ReFRAME merged library | Authentic pooled drugs, with assignment using MetFrag and predicted CCS. Merged spectra omit the pool-to-scan lineage needed to validate labels independently. | Source hypothesis for an audit of original stock and acquisition records. |
+
+[MetaSci deposit](https://doi.org/10.25345/C5C53FF5D) ·
+[MassBank reference-standard example](https://massbank.eu/MassBank/RecordDisplay?id=MSBNK-mFam-MC11_000117&raw=) ·
+[ReFRAME methods abstract](https://static1.squarespace.com/static/63f3da1f3741ab68b0aa0ae5/t/698dedfda2556136a48b2b4c/1770909181493/MANA_2025_Abstracts-Clean.pdf)
+
+### Independent cross-domain arm
+
+Use whole WFSR and Tübingen collections to test robustness across
+compound selection, acquisition and training exposure. WFSR supplies
+authenticated food-safety standards, including drugs, pesticides and
+toxins. Tübingen supplies independently acquired characterized natural
+products. Both use Orbitrap instruments. NIH ACONN can provide a QTOF
+stratum. For a lab-held-out claim, treat ACONN's original and Round 2
 acquisitions as one training exclusion. [WFSR acquisition and identities](https://edepot.wur.nl/702991) ·
 [Tübingen acquisition](https://massive.ucsd.edu/ProteoSAFe/dataset.jsp?accession=MSV000092049) ·
 [NIH library provenance](https://ccms-ucsd.github.io/GNPSDocumentation/gnpslibraries/)
@@ -219,26 +375,115 @@ by chemical family. The two labs leave instrument-family and cross-lab
 transport uncertainty. Tübingen alone is too small for the same
 precision at those variances.
 
-Freeze the whole source key and normalized formula exclusions for
-positive training, decoys, synthetic spectra, structural priors and
-checkpoint selection. Audit direct copies and proven copy groups down
-to one peak, including cross-label and processed re-deposits. For the
-new-model comparison, use a common candidate roster built without an
-incumbent trained on the held-out sources. Keep a separate W1 replay
-to assess actual retrieval and stage behavior. Remove held reference
-rows before analogue selection and recompute library-match and membership
-features. The masked frozen incumbent is an exposure-affected deployment
-reference. Exposure can strengthen a shortcut or hurt a shifted
-read. An upper-bound interpretation would require evidence that its
-effect has a consistent sign.
+### Paired scoring and promotion
+
+Use the joint training guard for both arms. Apply its key,
+neighbourhood, specific-scaffold and reference-scan exclusions to
+positive training, negative candidates, auxiliary or synthetic
+supervision and checkpoint selection. The active guard in
+`data/bench/series-guard/v2` covers all truths and measured corpus
+keys at Morgan radius 2, 2,048-bit Tanimoto ≥.70 to any truth.
+It also covers measured members of specific held scaffolds with at
+least two cycles and at most 50 members when they add keys. The
+per-panel formula lists record construction and collateral checks.
+The active training veto uses key/scaffold and scan membership.
+Audit direct copies
+and proven copy groups down to one peak, including cross-label and
+processed re-deposits. Score new models on their common full
+truth-formula catalogue windows. Use a separately bound W1 replay
+to assess actual retrieval and stage behavior. Mask held reference
+rows before analogue selection and recompute library-match features.
+The masked frozen incumbent remains an exposure-affected deployment
+reference. Exposure can strengthen a shortcut or hurt a shifted read.
+
+The full active guard adds the two processed-copy overlays and
+the supplemental comparison against unindexed measured and
+library-tail structures. Its exact writer-pack fit veto is
+173,278 of 1,863,357 scans (9.30%). The v2 base covers 13,234
+measured keys. Specific scaffolds add 5,430 beyond exact truths
+and Morgan neighbours, and the supplemental read adds 51 identities.
+Use `spectrum_row` for the writer pack's physical spectrum IDs.
+The audit maps those rows back to release IDs and verifies their
+owners before counting training exposures.
+
+The median nearest-other measured similarity drops from .636 to
+.597 on Enveda and .646 to .542 on the chemistry arm. The largest
+retained similarities are .6984 and .6991. The preceding complete
+scaffold veto removed 301,887 fit scans, 66,294 of them in the
+benzene-core family. [Base guard](../data/bench/series-guard/v2/manifest.json) ·
+[Supplement, corrected fit audit and scaffold counts](../data/bench/series-guard/weights-v3/report.json)
+
+Fresh fixed-roster scores use `(qid, isomer_row)` within the
+arm's `catalogue-v1` binding. Each bag's half-open range addresses
+every physical drawing in its formula window. Use
+`IsomerStore.ident[isomer_row]` to collapse drawings to metric
+identity. The `molecule_id` column joins blind acquisition rows.
+[Enveda roster binding](../data/bench/enveda-series/catalogue-v1/manifest.json) ·
+[Chemistry roster binding](../data/bench/np-series/catalogue-v1/manifest.json)
 
 Compare truth coverage, stage-one RR, paired stage-two and c2 deltas,
-and correct-head retention against the archived H1 and historical
-profiles. Keep the membership fixed when evaluating that fit. A
-prospective split can support clean model-vs-model iteration while
-incumbent transport remains unresolved.
+and correct-head retention. Keep the membership fixed when evaluating
+those changes. Run standalone, same-roster evidence RR and the
+full-chain result with retrieval misses kept. Mark truth-formula
+conditioning on the standalone read.
 
-### Price of a collection-clean W1
+Read every change on both the acquisition and chemistry arms. A
+promoted test-facing change must preserve performance in both.
+Report the paired delta and interval on each arm and its source
+strata, resampling chemical-neighbourhood groups.
+At paired SD .25–.30, 1,000 independent groups give an ideal
+80%-power MDE of .022–.027. Recalculate precision from the actual
+weights and grouping before using the panel for a .02–.03 decision.
+Freeze scores and metadata inputs for obscurity weights before seeing
+variant results. Report unweighted and obscurity-1 RR, occupied
+popularity/coverage cells, weight concentration and effective sample
+size. The historical obscurity reference is COCONUT/LOTUS, so report
+membership strata and reference-cell support explicitly when using it
+with other standards. [Weighting contract](../src/casmi/eval/report.py) ·
+[Evaluation contract](validation.md)
+
+At paired SD .25–.30, the clustered unweighted design MDE is
+.016–.019 on both arms. Full obscurity weighting has clustered
+effective n of 77.8 on Enveda and 804.9 on the NP arm, yielding
+MDEs .079–.095 and .025–.030. The corresponding coverage of the
+historical target-cell mass is 73.66% and 78.00%. Report obscurity-1
+as a low-precision Enveda sensitivity alongside the unweighted
+paired result. [Weight support and precision](../data/bench/series-guard/weights-v3/report.json)
+
+An archived `.510` score keyed by `(qid, drawing_id, metric_key)`
+can be read on a verified subset of the same bags and physical slots.
+For a new panel, bind its query and ordered acquisition manifest,
+physical candidate keys and drawing IDs before materializing standalone
+scores. The historical TTA archives join only the original input
+bags and issued slots. A changed bag requires fresh spectrum-side
+predictions, and a new drawing requires its scalar read even when an
+unchanged bag's predictions are reusable.
+
+### Incumbent shortlist replay
+
+The lead approved up to 180 leased GPU-minutes across both arms.
+Read the Enveda arm first and measure its tranche rates before
+replaying the chemistry arm. The replay uses the frozen W1 and c2
+models, masked released references, native FP16 and at most 15
+minutes per GPU lease. CPU retrieval, native inverse batch staging,
+evidence, guided proposals and forward-store warmup run in separate
+scopes. The fresh run's exact issued order is the baseline. The supplied
+command reads only W1 shortlists; the larger catalogue windows
+are available to new models and static priors.
+
+Fresh shortlist score tables join on `(qid, ik14)` within a
+tranche receipt. Bind the physical `smiles` or the recorded
+writer-scored drawing before joining a model's scalar scores.
+Retain raw stage-two scores, because the release's additive
+shortlist lift uses an extremum over each tranche. Each arm's
+writer carries the native RNG state and first-per-key scoring
+drawings across contiguous tranches. The local hardware and
+shard shapes still allow native numerical tie differences.
+[Workload projection](../data/tmp/bench_20261120/incumbent_price/report.json) ·
+[Masked reference receipt](../data/tmp/bench_20261120/incumbent-reference-v1/manifest.json) ·
+[Replay launcher](../scripts/bench/incumbent_run.sh)
+
+### Archived price of a collection-clean W1
 
 Production W1 has three LightGBM ensembles. The base stage-one ranker
 seeds guided retrieval, the guided stage-one ranker selects the top
@@ -258,8 +503,9 @@ and its peak readout before calling the whole incumbent clean.
 | Stage-two LightGBM fit and score | 98–128 wall-s in similar refits, with 1,245 process CPU-s on one fit plus OOF read. |
 | Forward v2 fit, shortlist scores, peak readout | 1,368, 451 and 69 leased GPU-s. |
 
-Budget **1.4–2.5 leased GPU-hours** per guarded fit and H1-sized replay
+Budget **1.4–2.5 leased GPU-hours** per guarded fit and a 154-owner replay
 using np/pub ranker donors, including an allowance for forward retraining.
+The lead declined retraining the frozen incumbent for the current panels.
 CPU retrieval, masks, features and LightGBM fits are separate. Reprice the full proposed read from native candidate–scan
 counts. H1's archived W1 replay used 501 leased GPU-s and 7,075 scoped
 CPU-s on 154 owners and 1,997 acquisitions. For the inverse fit, the
