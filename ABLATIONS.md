@@ -15686,3 +15686,8 @@ original 128 inputs and weights held fixed. The ordinary all-peak
 read changes rank/count noise features and normalization as well as
 adding peaks, so the two contrasts answer distinct questions.
 [Coverage strata](data/tmp/physics_20261119/no_caps_scope/blocker_strata.json).
+
+The lead stopped the frozen f0 rescore after the archive read.
+The limited weighted exposure and the existing reader's dependence
+on peak-set features moved the uncapped design to the new Judge.
+No uncapped or censored ranking result was produced.
