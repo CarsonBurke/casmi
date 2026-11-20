@@ -376,3 +376,9 @@ budget. Consumers are the D0 loss decomposition and the never-listed research de
 spelling and spectrum arrays to reconcile 688 clean-z queries and plan the decoder audit.
 The preflight receipt `decoder_plan.json` records the number of queries, paths, tokens,
 spectra and resource use (704 B). These reads derive no new molecular descriptors.
+
+D1's `spelling_scores.parquet` stores the exact wpack2 spelling-row ID, query, canonical flag
+and summed teacher-forced losses under six token laws for 6,192 distinct cached paths
+(195,069 B). `decoder_law.json` binds the checkpoint, holdout and aligned code, and reports
+known-path reach and costs (5,609 B). The builder is `scripts/denovo/decoder_law.py`, job
+21698. The graph-mass decision and the D1 entry in ABLATIONS consume these outputs.

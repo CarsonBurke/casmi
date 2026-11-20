@@ -40,8 +40,12 @@ across disjoint trajectories to the same accepted identity. An unmasked score fo
 serialization measures neither. D1 reconstructs the mask law in teacher-forced batches
 and computes a lower bound on the identity mass from nine cached spellings. It compares
 simple, non-training changes to the law. Its 50%-reach draw counts are upper
-bounds for the full identity under the same law. A useful positive proxy must survive a
-fresh natural-list test at equal decoded-token cost and equal verifier calls.
+bounds for the full identity under the same law. A positive proxy would need a fresh natural-list test at equal decoded-token cost and equal
+verifier calls. D1 measured .1053 known-path reach for the canonical path and .1082 across
+nine paths. The actual formula mask changed median canonical NLL by .0012 nats. None of
+the four sampling changes passed the follow-up gate. This makes a new objective more
+promising than the tested decoding adjustments. The cached-path result alone gives no
+estimate of the gain from a new objective. [D1](../../data/tmp/denovo_20261119/decoder_law.json)
 
 The representation bet is to train on the **mass of a graph under the actual proposal law**,
 with spectrum-specific correction learned against competitors that the writer would emit.
