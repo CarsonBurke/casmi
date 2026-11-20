@@ -81,3 +81,29 @@ def test_external_ledger_cannot_publish_historical_insertion_report(tmp_path, mo
     monkeypatch.setattr(reader, "PLACEBO", tmp_path)
     with pytest.raises(ValueError, match="caller.s own ledger"):
         reader.report()
+
+
+def test_checkout_gpu_source_is_selected_before_casmi_import(monkeypatch):
+    monkeypatch.delenv("CASMI_F0_CHECKOUT", raising=False)
+    assert reader.reader_source("gpu") == reader.SNAP
+    monkeypatch.setenv("CASMI_F0_CHECKOUT", "1")
+    assert reader.reader_source("gpu") == reader.WORK / "src"
+    assert reader.reader_source("prepare-f") == reader.SNAP
+    assert reader.reader_source("q") == reader.RELEASE / "src"
+
+
+@pytest.mark.parametrize("metadata, expected", [
+    ({"static_slot_extent": 20, "computed_views": 15}, 20),
+    ({"computed_views": 15}, 15),
+    ({}, 0),
+])
+def test_published_peer_does_not_need_scratch_instances(tmp_path, metadata, expected):
+    (tmp_path / "gpu.json").write_text(json.dumps({"result": metadata}))
+    assert reader.peer_slot_extent(tmp_path) == expected
+
+
+def test_peer_prepared_extent_can_include_padding(tmp_path):
+    (tmp_path / "gpu.json").write_text(json.dumps({"result": {"computed_views": 15}}))
+    (tmp_path / "f").mkdir()
+    np.savez(tmp_path / "f/instances.npz", spec=np.zeros(20, dtype=np.int64))
+    assert reader.peer_slot_extent(tmp_path) == 20

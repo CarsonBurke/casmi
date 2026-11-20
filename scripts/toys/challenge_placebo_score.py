@@ -388,6 +388,20 @@ def shared_f():
     return other
 
 
+def peer_slot_extent(other):
+    """Recover a sibling's launch extent after its prepared instance arrays are removed."""
+    receipt = other / "gpu.json"
+    result = json.loads(receipt.read_text())["result"] if receipt.is_file() else {}
+    extent = result.get("static_slot_extent")
+    if extent is not None:
+        return int(extent)
+    instances = other / "f/instances.npz"
+    if instances.is_file():
+        with np.load(instances) as source:
+            return len(source["spec"])
+    return int(result.get("computed_views", 0))
+
+
 def f_chunks(path, rows):
     from casmi.one import fread
 
@@ -504,7 +518,8 @@ def prepare_f():
     )
 
 
-def read_f():
+def read_f(*, profile=False):
+    start = time.monotonic()
     import challenge_f0_score as native
     import torch
 
@@ -532,9 +547,8 @@ def read_f():
     slot_extent = len(reads)
     acquisition_extent = 0
     if other is not None:
-        with np.load(other / "f/instances.npz") as source:
-            slot_extent = max(slot_extent, len(source["spec"]))
-        acquisition_extent = len(np.load(other / "f/corpus_scan_ids.npy"))
+        slot_extent = max(slot_extent, peer_slot_extent(other))
+        acquisition_extent = len(np.load(other / "f/corpus_scan_ids.npy", mmap_mode="r"))
         if slot_extent > len(reads):
             for name, fill in (("instances", 0), ("assignment", 0)):
                 file = native.OUT / f"{name}.npz"
@@ -617,7 +631,9 @@ def read_f():
         return forward_tables(outputs["cond"], outputs["noise"], bool((~used).any()))
 
     native.cache_acquisition = reuse
-    receipt = native.gpu(0, 2)
+    ready = time.monotonic()
+    receipt = native.gpu(0, 2, profile=profile)
+    scored = time.monotonic()
     with np.load(native.OUT / "ll_0.npz") as z:
         assert np.array_equal(np.flatnonzero(z["mine"]), np.arange(len(reads)))
         values = z["ll"][z["mine"]]
@@ -630,6 +646,11 @@ def read_f():
         "static_slot_extent": slot_extent,
         "static_acquisition_extent": max(acquisition_extent, reads["spec"].n_unique()),
         "acquisitions": acquisition_counts,
+        "wrapper_s": {
+            "bind_inputs": ready - start,
+            "score": scored - ready,
+            "publish": time.monotonic() - scored,
+        },
     }
 
 
@@ -1224,26 +1245,31 @@ def report():
     )
 
 
+def reader_source(phase):
+    if phase == "gpu" and os.environ.get("CASMI_F0_CHECKOUT") == "1":
+        return WORK / "src"
+    if phase in ("gpu", "prepare-f"):
+        return SNAP
+    if phase in ("q", "prepare-q"):
+        return RELEASE / "src"
+    return MAIN / "src"
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("phase", choices=("prepare-f", "prepare-q", "gpu", "q", "report"))
-    phase = parser.parse_args().phase
+    parser.add_argument("--profile", action="store_true", help="collect per-bucket f0 timing for gpu")
+    args = parser.parse_args()
+    phase = args.phase
     if phase in ("q", "gpu"):
         # The current host's NVML/kernel pair rejects the expandable-segments allocator.
         os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:False")
-    src = (
-        SNAP
-        if phase in ("gpu", "prepare-f")
-        else RELEASE / "src"
-        if phase in ("q", "prepare-q")
-        else MAIN / "src"
-    )
-    sys.path.insert(0, str(src))
+    sys.path.insert(0, str(reader_source(phase)))
     from casmi.usage import Scope
 
     OUT.mkdir(parents=True, exist_ok=True)
     with Scope(whole=True, interval=0.1) as scope:
-        fn = {"prepare-f": prepare_f, "prepare-q": prepare_q, "gpu": read_f, "q": read_q}
+        fn = {"prepare-f": prepare_f, "prepare-q": prepare_q, "gpu": lambda: read_f(profile=args.profile), "q": read_q}
         receipt = report() if phase == "report" else fn[phase]()
     dest = OUT / f"{phase}.json"
     tmp = dest.with_suffix(".partial")
