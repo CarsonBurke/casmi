@@ -601,7 +601,7 @@ def test_control_and_matching_end_to_end(kdirs, deterministic, monkeypatch):  # 
     base = dict(steps=41, phase_b=0.25, workers=2, spectra_per_mol=2, nll_pairs=8_000, rank_pairs=20_000,
                 eval_pairs=20_000, count_pairs=20_000, read_every=10, diag_every=5, log_every=5, prior_hidden=16,
                 kill_nll=1e9, kill_donor=1e9, groups=str(groups), sel=str(sel), fwd=str(fwd), base_dir=str(root / "base"),
-                mle_dir=str(root / "mle"))
+                mle_dir=str(root / "mle"), exclude="")  # toy stores: no corpus panel to hold out
     reads = [10, 20, 30, 31, 40, 41]
     load = lambda d, f: [json.loads(x) for x in (root / d / f).read_text().splitlines()]  # noqa: E731
     raw = lambda d, s: dict(np.load(root / d / "reads" / f"{s}.npz"))  # noqa: E731
@@ -677,7 +677,7 @@ def _toy_base(kdirs):  # noqa: F811
     base = dict(steps=41, phase_b=0.25, workers=2, spectra_per_mol=2, nll_pairs=8_000, rank_pairs=20_000,
                 eval_pairs=20_000, count_pairs=20_000, read_every=10, diag_every=5, log_every=5, prior_hidden=16,
                 kill_nll=1e9, kill_donor=1e9, groups=str(groups), sel=str(sel), fwd=str(fwd), base_dir=str(root / "base"),
-                mle_dir=str(root / "mle"))
+                mle_dir=str(root / "mle"), exclude="")  # toy stores: no corpus panel to hold out
     if not (root / "base/prepare.json").exists():
         ktrain.prepare(ktrain.KConfig(arm="mle", **base))
     return root, base

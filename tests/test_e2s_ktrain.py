@@ -985,7 +985,7 @@ def test_prepare_and_both_arms_end_to_end(kdirs, deterministic, monkeypatch):
     base = dict(steps=41, phase_b=0.25, workers=2, spectra_per_mol=2, nll_pairs=8_000, rank_pairs=20_000,
                 eval_pairs=20_000, count_pairs=20_000, read_every=10, diag_every=5, log_every=5, prior_hidden=16,
                 kill_nll=1e9, kill_donor=1e9, groups=str(groups), sel=str(sel), fwd=str(fwd), base_dir=str(root / "base"),
-                mle_dir=str(root / "mle"))
+                mle_dir=str(root / "mle"), exclude="")  # toy stores: no corpus panel to hold out
     prepare(KConfig(arm="mle", **base))
     prep = json.loads((root / "base/prepare.json").read_text())
     assert prep["dropped_s2_rows"] == 2 and prep["hits"] >= 1
