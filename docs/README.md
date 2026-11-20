@@ -23,6 +23,7 @@ measurements go in [ABLATIONS.md](../ABLATIONS.md).
 | Lead role: current directives, agents, decisions, next steps | [lead.md](lead.md) |
 | Toy models: testing one mechanism to domain-100%, then widening | [toys.md](toys.md) |
 | Macro design: where hidden weight is lost, the absent-share fork, judge targets and writer yardstick | [macro-2026-11-20.md](macro-2026-11-20.md) |
+| Macro bets after the reader failures: discriminative c2, inserts with its q, far-truth writing gate | [macro-bets-2026-11-20.md](macro-bets-2026-11-20.md) |
 
 Write for an agent resuming without context: definitions, decisions, mechanisms, unresolved questions,
 links to code/results. State uncertainty where it affects a decision; avoid repeated disclaimers.
