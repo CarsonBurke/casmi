@@ -62,5 +62,10 @@ Toy-model strategy 2026-11-19 (user directive; [toys.md](toys.md)): small, fully
 to a domain's observability ceiling, then widen. T-A observability map, T-B flavonoid discrimination, T-C synthetic
 world, T-D class-grammar writer, T-X Astra's own toys; a red team checks the strategy. Results go to ABLATIONS `toy-*`.
 
+Direction 2026-11-20 (user): go hard on de novo (C3); C2 very ambitiously. Agents: c2-rank (listwise C2 ranker,
+served by the deadline), lit-denovo and lit-spec (recent literature; critique of our forward/inverse/writer choices).
+The toys so far: writing mechanisms <= .02 each; spectra-only full-window ceiling .61-.79; c2/F lose .30/.54 to
+separable rivals; priors are at chance NP vs NP at matched selection (docs/toys.md).
+
 Machine 2026-11-19: NVIDIA userspace 620.70 vs loaded module 615.71 breaks NVML until a reboot. Workaround:
 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:False`.
