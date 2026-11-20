@@ -14,6 +14,36 @@ def _lengths(smiles: list[str]) -> list[tuple[int]]:
     return [(len(s),) for s in smiles]
 
 
+def test_ordered_cache_results_bound_submissions(monkeypatch):
+    class Pool:
+        inflight = 0
+        high = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def apply_async(self, fn, args):
+            self.inflight += 1
+            self.high = max(self.high, self.inflight)
+            return self.Result(self, fn, args)
+
+        class Result:
+            def __init__(self, pool, fn, args):
+                self.pool, self.fn, self.args = pool, fn, args
+
+            def get(self):
+                self.pool.inflight -= 1
+                return self.fn(*self.args)
+
+    pool = Pool()
+    monkeypatch.setattr(casmi.cache.mp, "get_context", lambda _: type("Context", (), {"Pool": lambda _, workers: pool})())
+    assert list(casmi.cache._imap_tasks(int, list(map(str, range(16))), 2, "cache")) == list(range(16))
+    assert (pool.high, pool.inflight) == (4, 0)
+
+
 def test_cached_values_compute_only_missing(tmp_path):
     path = tmp_path / "lengths"
     first = cached_values(path, SMILES[:3] + SMILES[:1], _lengths, {"n": pl.Int64}, workers=2)
@@ -23,6 +53,15 @@ def test_cached_values_compute_only_missing(tmp_path):
     second = cached_values(path, SMILES[1:5], _lengths, {"n": pl.Int64}, workers=2)
     assert dict(second.rows()) == {s: len(s) for s in SMILES[1:5]}
     assert dict(cached_values(path, ["CCO"], _lengths, {"n": pl.Int64}, workers=2).rows()) == {"CCO": -1}  # cached
+
+
+def test_cached_values_reads_a_key_held_by_two_parts_once(tmp_path):
+    path = tmp_path / "lengths"
+    cached_values(path, ["CCO"], _lengths, {"n": pl.Int64}, workers=1)
+    (first,) = path.glob("*.parquet")
+    casmi.cache.write_part(pl.DataFrame({"smiles": ["CCO"], "n": [-1]}), path / f"{int(first.stem) + 1:020d}.parquet")
+    assert cached_values(path, ["CCO", "CCN"], _lengths, {"n": pl.Int64}, workers=1).sort("smiles").rows() == [
+        ("CCN", 3), ("CCO", 3)]  # the oldest part's value, once
 
 
 def _rows(store: FingerprintStore, rows: np.ndarray) -> list[tuple[list[int], list[int]]]:

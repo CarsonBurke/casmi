@@ -93,7 +93,10 @@ from casmi.chem import (
     metric_key,
     parse_formula,
 )
+from casmi.eval import candidates
 from casmi.eval.candidates import label_truth
+from casmi.fingerprint_bits import _bits, _similarity
+from casmi.fingerprint_bits import _popcount as _popcount
 from casmi.holdout import IDENTITY, split_binding
 from casmi.queries import read_queries
 from casmi.receipt import differences, file_digest
@@ -606,33 +609,6 @@ def _strata(flags: np.ndarray, ident: np.ndarray, group_off: np.ndarray) -> dict
 
 
 @njit(inline="always")
-def _popcount(x):
-    x = x - ((x >> np.uint64(1)) & np.uint64(0x5555555555555555))
-    x = (x & np.uint64(0x3333333333333333)) + ((x >> np.uint64(2)) & np.uint64(0x3333333333333333))
-    x = (x + (x >> np.uint64(4))) & np.uint64(0x0F0F0F0F0F0F0F0F)
-    return (x * np.uint64(0x0101010101010101)) >> np.uint64(56)
-
-
-@njit(inline="always")
-def _bits(a):
-    n = np.uint64(0)
-    for w in range(a.shape[0]):
-        n += _popcount(a[w])
-    return n
-
-
-@njit(inline="always")
-def _similarity(a, a_bits, fp, r):
-    inter, bits = np.uint64(0), np.uint64(0)
-    for w in range(a.shape[0]):
-        b = fp[r, w]
-        inter += _popcount(a[w] & b)
-        bits += _popcount(b)
-    union = a_bits + bits - inter
-    return inter / union if union else 0.0
-
-
-@njit(inline="always")
 def _uniform(state):
     """The next uniform number in [0, 1) of a splitmix64 stream (`state`: one uint64, advanced in place)."""
     state[0] += np.uint64(0x9E3779B97F4A7C15)
@@ -817,9 +793,14 @@ CHUNK = 1 << 23  # rows per pass of a whole-store scan
 
 
 def metric_keys_of(smiles: list[str], workers: int = 1) -> np.ndarray:
-    """`casmi.chem.metric_key` of each SMILES (S14; empty where RDKit gives none)."""
-    parts = list(_pool_map(_metric_keys, _batches(smiles, 256), workers))
-    return np.concatenate(parts) if parts else np.zeros(0, "S14")
+    """`casmi.chem.metric_key` of each SMILES (S14; empty where RDKit gives none), through the cross-run key cache
+    (`casmi.eval.candidates.metric_keys`)."""
+    if not smiles:
+        return np.zeros(0, "S14")
+    keys = candidates.metric_keys(list(smiles), workers)
+    found = pl.DataFrame({"smiles": smiles}, schema={"smiles": pl.String}).join(
+        keys, on="smiles", how="left", maintain_order="left")["key"].fill_null("")
+    return np.asarray(found.to_list(), "S14")
 
 
 def split_identity(splits: Path, corpus: Path = CORPUS) -> dict:

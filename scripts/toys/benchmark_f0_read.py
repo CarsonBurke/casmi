@@ -76,7 +76,6 @@ def build(out, dynamo, bucket, package_root=None):
     import torch
     from torch._inductor import config
 
-    native.casmi.__path__.append(str(native.WORK / "src/casmi"))
     from casmi import f0_runtime
     from casmi.one.ftrain import cap_compile_pool
 

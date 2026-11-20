@@ -14,7 +14,11 @@ from casmi.metric import expected_rr
 
 def candidates(root, qids):
     basin = root / "data/tmp/basin_20261119/l2"
-    written = pl.read_parquet(basin / "written.parquet", columns=["qid", "ik14", "w_rank", "is_true"])
+    written = (
+        pl.scan_parquet(basin / "written.parquet")
+        .filter(pl.col("qid").is_in(qids.implode()))
+        .select("qid", "ik14", "w_rank", "is_true").collect()
+    )
     bucket = (
         pl.scan_parquet(root / "data/aligned/cands_holdout/table.parquet")
         .filter(pl.col("qid").is_in(qids.implode()) & (pl.col("bucket") | pl.col("is_true")))

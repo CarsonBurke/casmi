@@ -19,12 +19,45 @@ Conventions:
 - The mount is `noatime`, so access times say nothing. Staleness here comes from mtime and from a grep for
   readers.
 
+## Training candidates for the independent judge
+
+`data/aligned/hardneg/v1/rounds/<iteration>/` stores the measured training bags and competing structures that a writer, catalogue search or judge discovered for each bag. `bags.parquet` identifies the target structure and ordered **array positions** in `data/corpus/spectra_store`. A provider's `spec_id` is a separate identifier. `negatives.parquet` retains the physical spelling, competition key, source, producer, rank and any signed judge margin. Its optional native formula records the hypothesis under which the sequence was scored. The chemical formula and graph ID have separate fields. The first round stores the forbidden target keys and physical scans, including registered spectral copies. Each manifest binds its parent, input artifacts and immutable output files.
+
+Read `casmi.hardneg.training_bags` and `training_pairs` at explicit iterations for one true structure and one rival per distinct competition key. Use `observations` to recover every retained origin and drawing. `scripts/hardneg/judge.py` adapts these rows to the graph judge and the c2-rank native per-token `PairTable`. Initial producers are `scripts/hardneg/own.py` (actual c5 own-spectrum draws) and `retrieval.py` (same-formula isomers and v7 structural edits seeded using the labelled training owner). `python -m scripts.hardneg.loop bootstrap` publishes the signed initial sources. Its `propose` command ingests new writer/search discoveries on registered bags and `refresh` accepts an independently scored candidate pool, retaining rivals tied with or above the scored target. Use the corresponding `proposal_binding` or `score_binding` at the producing end to bind weights, data and training snapshot. An attempted generator bag with zero outputs has no observation in a later discovery batch.
+
+`data/tmp/c2rank_20261119/discriminative/fit_v1/` is the signed input for the paired c2 continuation.
+It packs 1,024 measured TRAIN bags with 1,024 truths, 14,620 same-formula catalogue rivals and 16,213
+own writes. Every list has at least one rival. The selected order comes from the signed retrieval reservoir
+and own-write rounds 2/3, with at most 16 keys per origin. The exact drawing keys are joined to
+`c2rank_first128_r2_guarded/lexical_fill_v1` publication `63fecd32…fdeef` before selection. All 26 repaired
+drawings are eligible in the pre-cap input pool, and four appear in the ordered fit lists with byte-identical
+token sequences. `bags.parquet` binds acquisitions, `pairs.parquet` binds origin and spelling indices, and
+`sp_tok.npy` with `sp_off.npy` is a compact ordered export of shared literal spelling cache values. The
+[builder](../data/tmp/c2rank_20261119/discriminative/fit_rows.py) uses the existing Astra literal cache helper.
+`binding.json` records all source and output hashes. Pack build used 2.28 CPU-s and .321 GiB anonymous peak.
+
+The same `discriminative/` directory retains the frozen audit and read bindings, FP32 bucket profile, and the
+two final 512-step checkpoints (203 MiB each). Each origin/control/treatment read writes raw finite q on the
+1,347,720 archived listed requests within 1,371,319 raw database rows, plus a scalar fused-order export for
+935,017 compatible fixed .510 slots. The raw and slot tables are about 18 MiB each per arm.
+`*_pairs.parquet` holds 34,466 complete ordered native/donor bag requests and formula-only scores on 5,567
+distinct endpoints, using Astra's frozen physical token and acquisition bindings. `control64/` holds the separate
+signed internal continuation read of 1,611 physical candidates across 64 bags.
+[Continuation, bindings and audit](../scripts/c2rank/discriminative.py) and
+[matched reader](../scripts/c2rank/discriminative_read.py) produce these artifacts. Astra's placement runner and
+[paired report](../scripts/c2rank/discriminative_report.py) write `result/`, with issued keys, per-query ranks,
+C2/C3 crossed cells and formula-cluster mechanism contrasts.
+
+Inputs to round zero live in `data/tmp/hardneg_20261120/`. The 11,904 allowed bags and 61,503 train-spectrum rows are bound in `own/registry_v2`. The 1,014-bag writer slice occupies 0.34 MiB of retained observations plus 0.58 MiB of physical token and native score bindings in `own/pilot_512`. The W1 search and catalogue input contains 196,938 observations on 11,733 bags. `retrieval/pool.parquet` stores the 15 MiB signed reservoir for independent rescoring, including all candidates retained at its full sampled depth on 1,014 bags. Consumers are `scripts/hardneg/fit_cached.py` and the graph and token judge adapters. The source manifests bind the original contests, checkpoints and veto policy. The v7 search source supplies real training alternatives from seeds selected using the owner fingerprint. Both historical archives injected their positive row after removing the target from nominated alternatives. Their source columns describe training origins and cannot identify which sources would have nominated a target at serving. For c2-rank or physics training, use the stricter formula split in [c2rank/split.json](../data/tmp/hardneg_20261120/c2/draw_split/c2rank/split.json), which also binds the five-fold assignment. It admits 8,542 of the 11,904 bags and 739 of the matched pilot. Reuse stored spelling bytes with the original vocabulary. A spelling new to the native reader is resolved in the optional `hardneg/v1/spellings/literal-v1-<vocab SHA>/` cache by `scripts/hardneg/judge.py`.
+
+The measured-reference fidelity study in `data/tmp/toys_20261119/astra/challenge_reference_fidelity/` binds 35,100 original two-energy panels and their 196,761 pairwise contests in `reader/`. The first fixed sample retains 160 whole panels. `simulation/` holds f0 step-4737 expected spectra and a 300-ion sensitivity. `fwdv2/` holds 3,006 query- or standard-conditioned spectra from the native fwd-v2 checkpoint, with rendered peaks in its 3.1 MiB `spectra.parquet`. Both use 682 molecule graphs and preserve the 1,945 original-condition and 2,025 query-condition requests. The builders are `reader/bind.py`, `simulation/{prepare,generate,publish}.py` and `fwdv2/run.py`. `reader/{cosine,assay}.py` produces physical scan-level cosines, full-list RR, paired source/CE summaries and Tanimoto-band contributions. [Study and source receipts](../data/tmp/toys_20261119/astra/challenge_reference_fidelity/reader/RESULT.md)
+
 ## Where to read a per-structure value
 
 | value | definition | read it from | do not |
 |---|---|---|---|
 | drawn graph: element, H, charge, bonds and type | stereo removed, no tautomer search | DB rows: `data/e2s/pack` `g_atom`/`g_bond` by store row (90.4M). Other structures: `e2s_graphs_drawn_max96` by SMILES. **Superseded** by `graph_drawn_a9_b3_387346d8e26b` (`casmi.structure.graph`, below; built 2026-11-12, every DB row by sid) **V**; old stores stay until their readers migrate (step 5) | parse the database again |
-| atom and bond features, 9 + 3 (`molstore.atom_features`) | drawn | `molgraph_a9_b3_max128` (47.3M SMILES) or `molstore_k3_*` `atom_feat`/`bond_feat`. **Superseded** by `graph_drawn_a9_b3_387346d8e26b` (H and charge unclipped; `structure.graph.clipped` gives molgraph's form); `mol_cache()` now fills misses from it **V** | derive them from pack arrays: hybridisation and conjugation agree on 99.8 % of rows only, and records need RDKit's bond order |
+| atom and bond features, 9 + 3 (`molstore.atom_features`) | drawn | `molgraph_a9_b3_max128` (47.3M SMILES) or `molstore_k3_*` `atom_feat`/`bond_feat`. **Superseded** by `graph_drawn_a9_b3_387346d8e26b` (H and charge unclipped; `structure.graph.clipped` gives molgraph's form); `mol_cache()` and the legacy inverse graph cache fill misses from it when the canonical database build is present. With a mounted snapshot, inverse packs covered rows and writes all misses into the writable legacy cache **V** | derive them from pack arrays: hybridisation and conjugation agree on 99.8 % of rows only, and records need RDKit's bond order |
 | canonical-tautomer graph | the metric's tautomer | `e2s_graphs_taut_max96` (**removed 2026-11-12**). No reader: E2S reads rows as drawn and `casmi.e2s` has no tautomer path (2026-11-12) | extend it (7-15 ms per row) |
 | bond-cleavage fragments (k ≤ 3) and their formulas | drawn graph | `molstore_k3_f8192_*` by SMILES (14.5M) | enumerate again for a row the cache holds. Enumeration is numba over (element, H, bonds): from pack arrays it needs no RDKit |
 | skeleton, certificate digest (`casmi.structure.skeleton.skeleton_of`; definition tag `SKELETON = "certificate-v1"`, recorded by every store of skeletons and checked by every reader: `IsomerStore` (store meta and masks manifest), `Pack`, reach rows' inputs via `kgroups.Reach.check`, `DigestStore`; a mismatch raises) | heavy atoms and bonds, exact; RDKit's ElementGraph hash where a certificate is refused | DB rows: `data/e2s/isomers/skel.npy` (installed 2026-11-12 from the DigestStore; equal to it on all 90.8M rows) **V**, the pack's link to it. Every structure by sid: `casmi.structure.digests.DigestStore`, `graph_drawn_a9_b3_387346d8e26b/digests_910c9be1810a/` (built as `digests_35161c1b5981`, renamed when the code digest changed in the unparsable branch only, which no row took) **V**; a tautomeric duplicate's is its representative's (375,584 checked: 0 disagree) **V**. Structures of no DB row: `digests.skeletons(smiles)` (ids by `sids`, appending what the stores lack; the DigestStore is dense by id, so it is digested through the largest id asked, not past it); the 910,192 listed evaluation structures outside the store have sids since 2026-11-12 (job 19897; graph_drawn and DigestStore 91,731,933 rows) **V**; the backlog other paths drew without digests (6,392,172 rows) was digested 2026-11-19 by the streamed `extend` (mlq 21509: 0.196 CPU-h, 129 s, anon peak 0.71 GB; 3,000 sampled skeletons equal `skeleton_digest`; graph_drawn and DigestStore 98,581,719 rows) **V** | parse with RDKit per SMILES and compare with these: a per-SMILES skeleton is `skeleton_digest`, equal by test but not checked against the tag |
@@ -33,7 +66,7 @@ Conventions:
 | standard InChIKey14, formula, mono mass | drawn | DB rows: `db/structures.parquet`, `isomers/ik14.npy`. Products: `identities` | |
 | identity digest, drawn (`products.database_identities`[0]) and tautomer ([1]) | certificate | drawn, every DB row: `data/tmp/datacore_20261112/digests/identity.npy` (interim) **V**; stable: `DigestStore.identity` (a duplicate's is its own drawing's, equal to its representative's on 3 of 375,599 rows; equal to the interim on every row) **V**. Tautomer: the tautomer-digest store, reach `skeletons/identities_v1` (`reach.read_identities`: row i64, drawn u64, canonical u64; `manifest.json` names the store build; rows of another build, or of none, are refused). Extended lazily, once ever a row, by each rows build for the rows its products' skeletons reach (1,576,991 rows, 28 MB, after the full v6 build); read by the rows builds and by serving (`reach.serve(..., identities=)`, `ServedRows`), which makes a row it lacks once a process. Not made for every row: 3,000 uniform rows take 5.5 ms each (median 0.9, p99 126, max 957), ~140 CPU-h for 90.8M, against ~0.025 CPU-s a served query. Kept in the definition: 3.2% of parts_c owner-list database hits (11,101 of 350,743) and 2.0% of decoy-list hits (1,015 of 50,521) match only as the row's tautomer | `DigestStore.identity` equals reach's stored drawn digest on all 371,482 rows **V** |
 | seed graph and cuts (`products.Seed`: atom labels, elements, bonds, attach points; per cut core, substituent, atoms, formula) | drawn, as `products.seed_of` makes it | reach `graphs/structures.arrow` (`products.SeedGraphs`, by `smiles_hash`; 728,756 seed-world and corpus structures since 2026-11-12: 659,737, plus the 69,019 uncut world natural products that `reach extend` added (job 19930), from architect-decode's cuts, `data/tmp/reach_20261111/v7/precut.parquet`) **V** | `seed_of` on a stored SMILES (RDKit, ~2 ms) |
-| Morgan r2/2048 bits | `chem.morgan_fingerprints` | DB rows: `isomers/fp.npy` (dense, 90.8M). Others: `morgan2-2048` (35.2M SMILES) | call `morgan_fingerprints` on database SMILES |
+| Morgan r2/2048 bits | `chem.morgan_fingerprints` | DB rows: `isomers/fp.npy` (dense, 90.8M). Guided selection reads physical DB rows through `db_to_row.npy` matched to the DB SHA in `meta.json`. References and uncovered drawings use `morgan2-2048` (35.2M SMILES) | call `morgan_fingerprints` on database SMILES |
 | inverse fingerprint (count Morgan r3/4096 + AP 2048 + TT 1024) | `inverse.model.fingerprint` | `fp_morgan3-4096_ap2048_tt1024` (38.0M SMILES). Training tables: `decoys/*_fp`, `corpus/fp` (row = table row) | |
 | per-spectrum peaks | | `corpus/spectra_store`, `library/spectra_store` (`spectra.SpectrumStore`) | |
 
@@ -57,7 +90,7 @@ clips them), 4 have explicit H atoms, 1.67 % have > 64 atoms, 56,064 are radical
 ## `data/cache/rdkit-2026.03.3/` (`casmi.cache`: append-only, keyed by SMILES, shared by every run)
 
 CSR caches hold `index/*.parquet` (smiles, row; one part per commit, named by its first row) plus `<column>.bin` and offsets, and `keys/<rows>/` (since 2026-11-19, `casmi.cache.KeyIndex`): the index's keys as a sorted 128-bit BLAKE2b hash, `hash.npy` u64 (sorted), `check.npy` u64, `row.npy` i64, 24 B a key, over the first `rows` rows (`keys.json`: rows, the cache's generation, hash name). `CSRCache.found` binary-searches the memory-mapped hash and joins only the parts committed since (an append merges a tail of >= 2^21 rows, `KEY_TAIL`), so a lookup's memory is the query's: the R1 path (324,191 SMILES) went from +3.2 / +2.6 / +9.8 GB anon (molgraph 47.8M / fp 38.2M / graph_drawn 98.6M rows; the streaming join it replaces) to +0.12 / +0.13 / +0.14 GB, the same rows; graph_drawn 0.9 s warm, 2.0-2.4 s with the key files evicted (7-13 s on a machine swapping, against the join's 8.1 s), molgraph 0.85 s, fp 0.72 s (`data/tmp/cache_index_20261119/`) **V**. Built 2026-11-19 for the six caches below with an index (`python -m casmi.cache keys ROOT...`; 509 CPU-s, 406 s wall at 8 workers; 6.4 GB on disk: graph_drawn 2.3G, molgraph 1.1G, e2s_graphs 0.93G, fp 0.88G, morgan2 0.82G, molstore 0.39G). A builder task is one parquet row group; a batch of 2^24 keys takes ~1.6 GB anon with 8 workers (fp rebuild: 82 CPU-s, outputs equal) **V**; a batched build keeps one version on disk between batches. An append that crosses `KEY_TAIL` rewrites the whole key index under the cache's lock (graph_drawn ~2.4 GB, ~10 s). Derived data: deleting `keys/` loses nothing (lookups fall back to the join over every part; the next append rebuilds it, ~3 min for graph_drawn). Value caches are parquet parts of
-(key, values). A lookup (`cached_values`) reads the parts one record batch (2^18 rows) at a time, so its memory is the found rows plus one batch; membership is the wanted keys' sorted 64-bit hashes, binary-searched per batch, with an exact check on the found rows. 67k wanted metric keys of 20M cached: +3.3 GB / 2.1 s (anti and semi joins over every part) became +0.49 GB / 5.8 s; 1M of the 71M identities: OOM at 10 GB became +0.61 GB / 18 s; same rows (2026-11-20, `data/tmp/rethink_20261120/`) **V**.
+(key, values). A lookup (`cached_values`) reads the parts one record batch (2^18 rows) at a time, so its memory is the found rows plus one batch; membership is the wanted keys' sorted 64-bit hashes, binary-searched per batch, with an exact check on the found rows. 67k wanted metric keys of 20M cached: +3.3 GB / 2.1 s (anti and semi joins over every part) became +0.49 GB / 5.8 s; 1M of the 71M identities: OOM at 10 GB became +0.61 GB / 18 s; same rows (2026-11-20, `data/tmp/rethink_20261120/`) **V**. On the 244k-SMILES identities lookup, the earlier join used 12.5 GB anon and 46 CPU-s. The batch reader used 1.8 GB and 25 CPU-s for the same rows (`data/tmp/gnps_ext_20261120/scripts/cache_profile.py`) **V**. A key that more than one part holds is read once, from the oldest part (callers join on the key).
 
 | path | size | rows, key | contents | builder | consumers | status |
 |---|---|---|---|---|---|---|
@@ -66,6 +99,8 @@ CSR caches hold `index/*.parquet` (smiles, row; one part per commit, named by it
 | `molstore_k3_f8192_b370d7adc364` (frozen F synthesis input) | +16,235 records, about 794 MiB column data | Missing exact drawn structures among the 39,334 usable A′ prior drawings | Existing graph and fragment representation | `python -m casmi.one.fsynth --rows ROWS.npy --prepare-fragments PLAN.npz --workers 4`; 79.85 CPU-s and 2.23 GiB anon including lookup | Frozen F synthetic-data reader via `--fragment-plan` | current, append to the shared store |
 | `molstore_k3_f8192_b370d7adc364` (append, 2026-11-19) | +~20G | +~840k SMILES (16.86M rows in `frag_off.bin` at 16:41 the same day, with other agents' appends) | the same records, for the same-formula store-bucket rivals of the toy-discriminate D/S/P truths the cache lacked | `mol_cache().rows(smiles, workers=8)` in `scripts/toys/discriminate/prepare.py` (branch toy-discriminate) | the toy's fragment pack (`data/tmp/toys_20261119/discriminate/pack`); any later reader of those rows | current; rows are part of the store above, not a separate store |
 | `molstore_k3_f8192_b370d7adc364` (listed placebo append) | +19,365,261 B with index | 578 exact archive-only f0 drawings, rows 17,957,727–17,958,304 | same shared fragment record; index part `000017957727` | `scripts.rerank.placebo recover-fragments` with the existing cache, 22.10 scoped CPU-s and .691 GiB scope anon | listed and insertion donor scorers; declared numerical controls in the listed placebo | part of the existing store |
+| `molstore_k3_f8192_b370d7adc364` (physics roster append) | +2.366 GB | 65,921 distinct drawn SMILES, base rows [17,958,316, 18,024,237) | Existing capped layout, assembled from registered drawn graphs. 64,189 complete at the base cap, 1,732 extended below | `scripts/physics/fragment_recovery.py append` using `mol_cache().rows` | shared molstore readers, c2 physics roster | current |
+| `molstore_k3_f8192_b370d7adc364/overflow_k3_v1` | 14.406 GB | 41,481 capped base drawings from the c2 listed truth-formula roster, keyed by exact SMILES and mapped to stable base row | 458,884,978 additional three-cut masks, cut bonds and formula IDs, plus suffix-only formula CSR; `base_generation` binds the row IDs to the parent cache | `scripts/physics/fragment_recovery.py profile` and `upgrade`, from registered drawn graph arrays | `casmi.e2s.fragment_overflow.ExactFragmentStore`, `scripts/physics/{c2_roster,fragment_bank,cap_truth}.py` | current, opt-in depth-three read |
 | `molstore_k3_f8192_901c868be249` | symlink | | → b370 | perf-integrate worktree digest | | stale alias |
 | `molgraph_a9_b3_max128` | 20G | 47.34M SMILES **V** | Byte record per structure: n, m, atom_feat (n×9 u8), bonds (m×2 u8), bond_feat (m×3 u8). Empty when unparsable, > 128 atoms or bad element. Drawn **V** | `molgraph.graph_cache()` (`encode`) **V** | inverse train (`MoleculeData`), ranking, score; studies csls, sigreg; scripts/inverse_architecture **I** | current. The same featurisation as molstore `atom_feat`/`bond_feat` |
 | `molgraph_a9_b3_max128` (append, 2026-11-12) | +166M (~465 B a record) | +356,085 SMILES; 47,699,868 rows after it (`off.bin`) **V** | the same records, for the reach_20261111 universe structures (canonical form) the store lacked | `graph_cache().rows(smiles, workers=4)` in decode `kcount.py prep` (job 19850, 0.07 CPU-h) **V** | decode reach count (`data/tmp/decode_20261112`: skeleton and frame keys per universe row) **I** | current; rows are part of the store above, not a separate store |
@@ -83,6 +118,9 @@ CSR caches hold `index/*.parquet` (smiles, row; one part per commit, named by it
 | `metric_keys_nostereo` | 351M | 19.35M SMILES **V** | (smiles, key) | `eval.candidates.metric_keys` (`cached_values`) **V** | most-shared cache: data/{decoys,foreign,hard,generated}, eval candidates and pool, inverse/exclusions, forward v4_data and reference, generate pipeline, editprior, reach, e2s regions and isomers, scripts **I** | current |
 | `metric_keys_nostereo`, molstore (append, 2026-11-17) | not measured | keys of c2's top 100 written structures a query (2,750 evaluation queries) and molstore records of ~126k written structures (`candidate_store`: 277,232 good, 11,468 and 2 in the other statuses over the union) **V** | the same records, for written structures the stores lacked | `data/tmp/aligned_20261116/agents/open-set/prep.py` (1.0 CPU-h, 8 workers) **V** | the open-set union's forward scores | current; rows are part of the stores above |
 | `identities` | 1.4G | 71.04M SMILES **V** | (smiles, ik14, formula, mono) | `generate.pipeline.IDENTITY_CACHE` **V** | generate guided, couple; studies partspec_admit; denovo/bench **I** | current |
+| `corpus_structure_info_v1` | 6.5M | 255,396 SMILES (corpus training SMILES and every GNPS/MassBank spelling a library build has seen) **V** | (smiles, formula, mass, charge, n_heavy, canonical); all null where RDKit cannot parse or an element is outside `chem.ELEMENTS` | `corpus.INFO_CACHE` through `corpus.build_structures` (`cached_values`; first fill in the 2026-11-20 GNPS build) **V** | `corpus` main, `library_build` (new structures of every release) **V** | current; `_v1` follows `_structure_info` and `ELEMENTS`. Replaces the RDKit pool `build_structures` ran on every build (HMDB's open defect: 195 CPU-s a run) |
+| `smiles_of_inchi` | 16K | 180 InChIs **V** | (inchi, smiles): RDKit `MolFromInchi`/`MolToSmiles`, null if unreadable | `gnps.INCHI_CACHE` (`gnps.read_release`, records with an InChI and no SMILES) **V** | `casmi.data.gnps` **V** | current |
+| `metric_keys_nostereo`, `identities`, `np_score_rdkit` (appends, 2026-11-20) | `np_score_rdkit` 504,653 rows after | +243,664 GNPS SMILES (metric keys, 800 s at 8 workers); identities of the same; NP scores of 140,960 new GNPS keys' representatives | the same rows | gnps-ext census (`data/tmp/gnps_ext_20261120/scripts/census.py`) | `casmi.data.gnps`, `library_build --gnps`; census | current |
 | `edit_products_659dae6b4fb3` (+ alias `_4580…`) | 56M | 922k (edit, seed) tasks **V** | products list | `generate.pipeline.EDIT_CACHE` | guided, denovo/bench **I** | current. The alias is a perf-worktree hash |
 | `couplings_2ad0af43291b` | 73M | 4.53M tasks **V** | coupled SMILES | `generate.couple` | couple, studies/parts_coupling **I** | current |
 | `hydrolysis_11c0c43a7547`, `role_sites_11c0c43a7547` | 21M | 645k, 340k **V** | cuts, sites | `generate.couple` | | **stale** code hash (current `_CODE` is `2ad0…`) **I** |
@@ -123,6 +161,10 @@ CSR caches hold `index/*.parquet` (smiles, row; one part per commit, named by it
 | `wpack2` | 7.4G | as `wpack` (1,873,102 spectra, 266,527 molecules), prior 8,380,876 rows: the corpus's 8,378,423 usable rows, then 2,453 catalogued query truths (`prior_added.parquet`: 536 e180 C2, 40 + 113 np C1/C2, 136 + 774 pub C1/C2, 292 + 562 S1 e180/other; 1,546 flagged natural products), 383,442 natural products in all **V** | `wpack` with the query truths the competition's database holds as formula-only prior rows (their canonical spelling; no measured spectrum of theirs trains; C3 truths stay out), and its formula index | `python -m casmi.aligned.pack build` then `index` (2026-11-17: 153 s, 0.17 CPU-h, 8 workers, anon peak 5.9 GiB; index 23 s) **V** | `casmi.aligned.wtrain`, `score`, `synth` (the default pack) | current; the evaluation aligned with the competition. `wpack` remains for runs through b1 and is removable once nothing reads it |
 | `synth2` | 13G | per `wpack2` prior row (8,380,876) x 2 drawn conditions: the 64 most probable fwd-v2 ions; 8,380,605 simulated (48,329 from fragments of at most 2 cuts), 271 without a usable graph, 0 pending **V** | as `synth`, whole; `cond_energies` f32 (n,2,6) every collision energy of each condition (26% stepped; `cond_ce` is its first column; 402 MB, memory-mapped, read under `WriterConfig.energies` > 1) | `python -m casmi.aligned.synth build --minutes 11` through mlq (jobs 21035, 21036, 21045: 2.86M + 2.35M + 3.17M rows, 1,963 s wall, 526 GPU-s) **V**; `cond_energies` added 2026-11-18 by `synth conditions` (the seed's draw again, CPU, < 1 min; asserted equal to the stored `cond_adduct`, `cond_ce`, `cond_pmz`) | `casmi.aligned.wdata.SynthStore` (`wtrain --recipe '{"synth": "data/aligned/synth2"}'`) | current |
 | `w1pool.parquet` | 0.1M | 2,750 evaluation queries (1 without a pool) **V** | per query of W1's served pool (`data/eval_v2g/pool.parquet` row sources, `ranked_v3frag_g_s2` order): rows, made rows (generated or guided), truth's rank in the pool and among made rows, truth present as a row that was not made | `python -m casmi.aligned.reads pool` (8 s) **V** | `casmi.aligned.reads reach` (the generator control and the truths outside W1's pool) | current |
+| `holdouts/novel_z.parquet` (+ `novel_z.json`, the build's report) | 0.5M | 54,600 rows **V**; sha256 0dd228c5...d1f0c6 (v3, 2026-11-18, after red team 2; v2 e7f07c05... and v1 2800713d... were never trained under): 1,647 held-out `structure`s (961 series-absent cell-R molecules, `cell` z, and 686 sharing a half-core with one, `z_mate`; 779 NP-like; all absent from `data/e2s/isomers` under the metric key; `db_skel` > 0 for 71: the store holds a row of their formula and heavy-atom skeleton under another key; 375 `acyclic`; `nn_train`, the largest Morgan r2 Tanimoto to a training molecule under the hold-out, `train_skel`, a training molecule of their heavy-atom skeleton at another hydrogen count, and `series_train` = nn_train >= .9 or train_skel: 277, 40 of cell z; `nn_prior` from novel-eval), 34 `twin`s (30 `skeleton`: pack molecules of a structure's formula and skeleton under another key, i.e. hydrogen-shift tautomers no InChI option merges and chain double-bond isomers; 4 `spectrum`: a training spectrum at cosine >= .99 to a held one, with a precursor within .01 Da and the same peak count, greedy within .01 Da on the pack's sqrt weights; 66 held spectra matched, the rest by skeleton twins), 62 `prior_variant` keys (prior rows of a structure's or twin's formula and skeleton) and 52,857 `synth_near` keys (prior rows, catalogued truths included, above min(.6, the structure's nn_train) Morgan r2 Tanimoto to a structure, or .6 to a twin; .63% of prior rows; 38,301 at a fixed .6) | per row: key (as the pack's `prior_key`), kind, mol_id, cell, np_like, lib, absent, db_skel, acyclic, nn_train, train_skel, series_train, nn_prior, of (the structure a twin or variant is of), why, sim. A writer run under it (`wtrain --recipe '{"holdout": ...}'`, `casmi.aligned.pack.WriterPack(holdout=)`) drops the structures' and twins' spectra from training (5,154 of 1,863,357, .28%) and their molecules from `train`, drops their S1 queries from selection (2), never draws their prior rows or the variants (formula-only, synthesised, a list's truth or rival), and draws `synth_near` rows without their synthesised spectra; every state and `best.pt` records the digest and a resume, branch or init under another is refused (`wtrain.starting_states`); reach parts and reports and score reports record the step and the digest the read checkpoint trained under | `python -m casmi.aligned.holdout build --column hold_z` (109 s wall, 271 CPU-s, anon peak 5.1 GB) from novel-eval's `cells` and `wpack2` | `casmi.aligned.wtrain`, `wdata.Batches`/`Lists`/`SynthRows`/`Templates`; the read: `casmi.aligned.reach --set holdout`, `casmi.aligned.score cands/run --lists holdout`, `casmi.aligned.holdout read` (pools z_np, z_other, z_series, z_mate; headline z_np and z_other with `clean` = a rival and `db_skel` 0) | current; the standing hold-out of the series-absent regime: every writer design read on it trains under it |
+| `synth2-f0a1` | 13G (apparent; every array a copy of `synth2`'s shape) | `synth2` with 39,445 of its rows, the A′ `synth_near` rows under `novel_z` v3 (below sim .9, no skeleton of a held structure or twin), resynthesised by F (f0 step 4737, as e180 timsTOF): 39,334 written (78,668 conditions), 111 without a drawn graph made absent **V** | as `synth`; `fsynth.json` (run, step, the hold-out digest, states, cosine to the fwd-v2 source: median .81), `fsynth_rows.parquet` (row, state, cond, cos, written) | `python -m casmi.one.fsynth --run runs/one/forward/f0/step4737` (job 21453: 117 s, 59 GPU-s, scope CPU 202 s, anon peak 4.5 GiB) **V** | `casmi.aligned.wdata.SynthStore` under `holdouts/novel_z_a1` only (`holdout.bound_store`) | A′ read KILL 2026-11-19 (`data/tmp/aligned_20261116/predictions.md`, A′ outcome). **Deleted 2026-11-19**; rebuild with the builder (117 s) if a higher-dose arm is ever approved |
+| `holdouts/novel_z_a1.parquet` (+ `novel_z_a1.relaxes.json`) | 0.2M | `novel_z` v3 with 39,334 `synth_near` keys restored (sha256 64f3f85d...; relaxes 0dd228c5...) **V** | as `novel_z`; the sidecar records the parent, the restored count, why, and the synthesised store it binds (`synth2-f0a1`) | `casmi.aligned.holdout.relax` via `data/tmp/basin_20261119/a1/a1_finish.py` (job 21454: 33 s, anon peak 0.9 GiB) **V** | `wdata.Batches`/`Lists` (refuse any other store) for run `runs/aligned/ab/novel-z-a1` | A′ only; KILL 2026-11-19 |
+| `cands_holdout` | 283M | 4,983,624 rows, 3,868,993 candidates (3,868,892 spelled; 101 database rivals, no truth, have no spelling: 90 charge-separated drawings with a charged atom the vocabulary has no token of in every form of their metric key ([CH-] 27, [n-] 24, [O+] 14, ...), 10 radicals, 1 of 164 tokens > MAX_LEN 162; 120 rows over 99 queries, read level with the truth): the whole `data/e2s/isomers` same-formula bucket of each held-out read query plus its truth, which the store lacks (`casmi.aligned.holdout.queries`: 1,424 queries); every structure spelled from `casmi.chem.canonical_drawing`, so the truth (its library's drawing) and its rivals (the database's) are drawn alike | as `cands_w1` with the canonical spelling alone, plus `table.parquet` (qid, ik14, is_true, member, row, bucket, w1); `build.json` records the hold-out file's sha256 (0dd228c5..., v3) and `drawing: true`; table.parquet sha256 45c79a56...; cands.parquet 46a4a80b... as built, e4e75e2f... after three `respell`s (`build.json` `respells`: 40 of the 172 unspelled spelled from the database's drawing where the canonical drawing needs a token the vocabulary lacks; 2 whose bond directions `stereo_free` had kept; 29 in an uncharged or resonance form of the same metric key, `casmi.chem.neutral_drawings`; every other spelling byte for byte as built) | `python -m casmi.aligned.score cands --lists holdout --workers 4` (2,127 s wall at a load of ~80, 2.17 CPU-h, anon peak 3.1 GB; the drawing is most of it); `python -m casmi.aligned.score respell --lists holdout` (seconds) | `casmi.aligned.score run --lists holdout` (writer_canon over whole buckets; refuses a build of another hold-out), `casmi.aligned.holdout read` | current, of v3 |
 
 ## `data/decoys/` (training tables of the inverse model and E2S lists)
 
@@ -159,13 +201,23 @@ stores (maintenance.md), which is why they are separate.
 | `corpus/structures.parquet` | 12M | 274,194 by mol_id **V** | mol_id, **key** (metric key), smiles, formula, mass, charge, n_heavy, train_ik14s, libs | `python -m casmi.data.corpus` | about 60 modules **I** |
 | `corpus/spectra.parquet`, `spectra_store/` | 2.3G, 3.2G | 2,184,776 spectra by spec_id **V** | metadata; mz, intensity, peak_off, ce (`SpectrumStore`) | `casmi.data.corpus` | about 100 call sites (`spectra.CORPUS`) **I** |
 | `corpus/fp` | 196M | corpus rows | inverse fingerprint CSR | `casmi.inverse.data` main | inverse train, studies/p3 |
-| `library/` | 3.2G (excl 30M since 2026-11-19: its store arrays share extents with `corpus/spectra_store` by FIDEDUPERANGE, contents verified by sha256; the 2026-11-12 "reflinked with corpus" no longer held, excl was 3.17G) | 274,340 structures; corpus + 3,082 MassBank-ext spectra **V** | same layout as the corpus | `casmi.data.library_build` | analogs, submit, rehearsal, eval/library, e2s/seeds, kaggle **I** |
+| `library/` | 3.2G (excl 30M since 2026-11-19: its store arrays share extents with `corpus/spectra_store` by FIDEDUPERANGE, contents verified by sha256; the 2026-11-12 "reflinked with corpus" no longer held, excl was 3.17G) | 274,340 structures; corpus + 3,082 MassBank-ext spectra **V** | same layout as the corpus | `casmi.data.library_build`. A rebuild with the 2026-11-20 builder differs: its `copies` step (an added spectrum that copies a corpus row under any structure, `mirrors` rule, short spectra included) keeps 3,015 of the 3,082 MassBank-ext spectra (measured in the `library_gnps` build, where MassBank comes first and no later release can remove its rows), and `corpus.identities` breaks representative ties by spelling (it followed row order) | analogs, submit, rehearsal, eval/library, e2s/seeds, kaggle **I** |
 | `library/mirrors/` | 65M | 2,187,858 library-store rows (`group`); 207,443 copy pairs (`a`, `b`, `dmz`, `icos`, `n`, `dprec`, `same_mode`) **V** | acquisition copies across and within libraries: equal peak count n >= 4, every sorted m/z within 1 mDa, intensity cosine >= .99, same mode, precursor within 1.5 Da; `group` is each row's connected component (smallest row). 286,543 rows (13.1%) in 126,898 groups. Directory keyed by the rule's constants and the store's `mz.npy` size and mtime (`file_arrays`), so a store rebuild invalidates it. Processed copies (a subset of the other's peaks) are not in it | `python -m casmi.data.mirrors` (2026-11-19: 3.8 CPU-s, anon peak 0.54 GiB) | `casmi.data.mirrors.Mirrors.copies`; `scripts/mirror/*` (ABLATIONS `mirror-audit`). Not yet read by splits, eval/library or analogs: the audit's recommended exclusion |
-| `library_hmdb/` | deleted 2026-11-19 | built and measured, not adopted, deleted: `library/` row for row plus 243 HMDB-copy spectra (`hmdb-mona_ext` 130, `hmdb-massbank_ext` 113) on 113 structures, 1 of them new; 1 first-reference structure; ceiling 53 unreferenced metric keys, 30 NIST-only (ABLATIONS 2026-11-19 HMDB) | `library.json` format 3 (`high_res_required` count; HMDB, structures and MoNA input digests) | `python -m casmi.data.library_build --hmdb --out data/library_hmdb --workers 8` (`casmi.data.hmdb`; 2026-11-19: 336 CPU-s, 122 s wall, anon peak 2.5 GiB). Open defect: 195 CPU-s of it is `corpus.build_structures`' RDKit pool recomputing metric keys and parses the metric-key cache already holds, on every `library_build` run | none |
+| `library_hmdb/` | deleted 2026-11-19 | built and measured, not adopted, deleted: `library/` row for row plus 243 HMDB-copy spectra (`hmdb-mona_ext` 130, `hmdb-massbank_ext` 113) on 113 structures, 1 of them new; 1 first-reference structure; ceiling 53 unreferenced metric keys, 30 NIST-only (ABLATIONS 2026-11-19 HMDB) | `library.json` format 3 (`high_res_required` count; HMDB, structures and MoNA input digests) | `python -m casmi.data.library_build --hmdb --out data/library_hmdb --workers 8` (`casmi.data.hmdb`; 2026-11-19: 336 CPU-s, 122 s wall, anon peak 2.5 GiB). Defect (fixed 2026-11-20, gnps-ext): 195 CPU-s of it was `corpus.build_structures`' RDKit pool recomputing metric keys and parses the caches hold; it now reads `metric_keys_nostereo` and `corpus_structure_info_v1` | none |
+| `library_gnps/` | 3.5G (excl 3.47G: not deduplicated against `corpus/spectra_store`) | 410,188 structures (135,994 new), 2,557,862 spectra: the corpus row for row, then 373,086 added (`gnps-multiplex_ext` 369,859, `massbank_ext` 3,015, `gnps_ext` 212; 18.17M added peaks) **V** | `library/` layout; `spectra.parquet` holds `accession`, `store_row`; `library.json` format 3 with every GNPS file's url/sha256/bytes and the filter counts (records 1,210,857 -> admissible 1,115,087 -> precursor_consistent 1,050,467 -> not_duplicate 375,943 -> not a copy 373,086) **V** | `python -m casmi.data.library_build --gnps --out data/library_gnps --workers 8` (`casmi.data.gnps`; 2026-11-20: 333 CPU-s, 146 s wall, anon peak 8.7 GiB, deterministic: two builds byte-identical) **V**. Open defect: the peak is ~4 GiB above the bytes needed (the caller's record frame with its peaks, held through `additions`, and polars copies of the 73-chunk frame; trace `data/tmp/gnps_ext_20261120/logs/mem_build3.jsonl`). Fixed on the way: `cached_values`' whole-cache join (14.7 -> 10.1 GiB) and `duplicates`' all-pairs join (-> 8.7) | gnps-ext measurement (`data/tmp/gnps_ext_20261120/{match,harm,rescore}`; its analog indexes were scratch, deleted); evaluation panels through `library.panel_withheld` | measured, not adopted (ABLATIONS `gnps-ext`); kept while Astra's panel issuers may evaluate against it; delete when they do not |
+| `splits/panel_gnps_fresh.parquet` | 14K | 6 spectra (accessions), 2 metric keys (JQLHUXQOTDLSQY, XIYOOLMAXQZEPW), MSnLib Orbitrap; sha256 75e3a066959bb75f… **V** | accession, key, library, plus Astra's selection columns (qid, family, eligibility flags); a receipt with hashes and families is Astra's to register | frozen by Astra (codex c8af77e8) from gnps-ext's `census/records.parquet`; a larger panel may follow under its own file | `casmi.data.library.panel_withheld(panel, spectra, root, n_min=1)` -> (mol ids, store rows): the keys' mol ids and rows, the accessions' rows, the rows copying one of the panel's own spectra (`spectra`, a store of them: `mirrors.copies_in`) under any structure, closed under copying (`copies_of`); refuses `spectra=None` unless `root` holds every panel accession. For `exclusions` or an `eval_library` mask; serving keeps them. A store of this panel's spectra (cleaned as the corpus cleans): `data/tmp/gnps_ext_20261120/panel/spectra_store` (`scripts/panel_store.py`, 37 CPU-s, 3.7 GB RSS). Both keys are relabels: the build drops the panel spectra as copies, and with `spectra` both `library/` and `library_gnps/` withhold the 6 `pluskal_ms2` rows carrying their peaks under other keys (spec_id 2035857/2035858/2035861/2035863, 2044376/2044377; `panel/withheld.json`) **V** |
 | `splits/` (+ `splits_{npf0-4,npv,npall,rf,rf2,v1}`) | < 1M each | queries, folds | | `casmi.data.splits`; the variants have no builder in the tree | `splits/` is core; the variants are passed only by `--set splits=` **I** |
+| `raw/gnps2/<LIB>/` | 4.3G | 98 GNPS library MGF exports (external.gnps2.org/gnpslibrary, 2026-11-20; GNPS-LIPID-MAPS-STANDARDS-SPECTRA-DB has none), 2,091,737 records, each with `SOURCE.json` (url, utc, bytes, sha256) **V** | MGF | downloaded by gnps-ext (`data/tmp/gnps_ext_20261120/fetch.log`) | `casmi.data.gnps` (`RAW`, `library_files`, `receipts`; `LIBRARIES` holds the admit/refuse decision of each) |
 | `raw/` | 31G | source downloads (PubChem 23G, MoNA, COCONUT…); `raw/hmdb/msms_experimental/hmdb_experimental_msms_spectra.zip` (88.6M, HMDB 5.0 2023-07-01, 65,030 XML, sha256 78fd0ff6…, downloaded by the user 2026-11-19) | | `casmi.data.*` downloaders | builders; the HMDB zip: `casmi.data.hmdb` |
 | `raw/gems/` | 11G | GeMS (HF `roman-bushuiev/GeMS`, MIT; unlabelled MS/MS from MassIVE): `GeMS_A1_DreaMS_rand500k.hdf5` 2.2G (500,000 spectra, 128 peaks, DreaMS embeddings), `GeMS_A1_DreaMS_rand50k.hdf5` 0.2G, `GeMS_C/GeMS_C.0.hdf5` 9.3G (20,122,333 spectra, 60 peaks; one of ten shards; re-downloadable in ~15 min, delete first if space is needed), `massive_metadata.tsv` 18M (instrument, species per MassIVE dataset) **V** | precursor_mz, charge, RT, accuracy estimate, lsh, name (MSV id + run), spectrum (n, 2, peaks); no adduct, energy or polarity | `curl -C -` from the dataset's `data/` tree (2026-11-17); no h5py in the venv: `data/tmp/aligned_20261116/agents/self-train/h5conv.sh` (h5dump to raw arrays) | the feasibility read of 2026-11-17 (ABLATIONS); nothing in `src/` |
 | `denovo/corpus` | 10.5G | v13 de novo corpus: corpus.parquet, fps, embed, vocab **V** | | `python -m casmi.denovo.corpus` | denovo bench/evaluate, scripts/v13 **I**. v13 line; mtime 10-11 |
+
+`data/tmp/probes_20261120/gems-hits.parquet` (84 KiB) is the best scan match per (eval query, admitted
+MassIVE dataset) before copy-dataset exclusion. It stores cosine, corpus spectrum row, GeMS shard and
+its row. The copy witness list and input stamps are in `gems.json`. `scripts.probes.gems --rescore` uses
+both files to rebuild `gems-taxonomy.parquet` (6.3 KiB, one row per hit query and taxonomic rank)
+without opening either shard. The [coverage and taxonomy probe](../ABLATIONS.md#ideation-probe-8--gems-coverage-and-organism-tags-2026-11-20-cpu)
+uses these artifacts.
 
 ## Evaluation stores (`data/eval`, `data/eval_v2`, `data/eval_v2g`)
 
@@ -195,7 +247,44 @@ stores (maintenance.md), which is why they are separate.
 | `tmp/aligned_20261116/submit` | 0.4G | the fused submission's scratch: `local_eval.py` (the served fusion, the written lists and the insert on the evaluation queries), `check_sub.py`, `dry.sh`; `eval_bf16`, `eval_fp16` (c2's likelihood of every contested shortlist row through `casmi.aligned.serve`, jobs 21065/21068); `w_*` (written lists, jobs 21085-21088); `i_*` (insert gate, jobs 21095-21107: `rows.parquet`, `written.parquet`, `answers.parquet`); `check/` (the visible test's served shortlist, 200k rows: private Kaggle dataset `marvintmb/casmi-writer-check`, which makes a kernel run a check of the stage alone); `t4_check/`, `t4_full/` (kernel outputs) | ABLATIONS.md 2026-11-17 (the fused submission; the insert gate) | scratch; `check/` is the source of a Kaggle dataset |
 | `tmp/aligned_20261116/agents/submit2` | ~0.1G | submit2's checks of the writer kernel: `kout_latest/` (v1 kernel output), `verify_kernel.py` (frozen W1 re-derives the kernel's files; drawings; scorer vs stereo-free key; tail clashes), `stage_replay.py` + `compare_replay.py` (`replay_fp16`, `replay_bf16`: the c2 stage replayed locally on v1's ranking, job 21201), `tail_replay/` (the fixed tail stage on v1's ranking, job 21195), `tail_local.py` (+ .parquet: the tail probe's local RR per cell), `tree/`, `stage_src_c2/` (writable copies of the frozen W1 and c2 release sources), `kout_tail/` (v2 kernel output) | ABLATIONS.md 2026-11-18 (the fused LB score; the tail probe) | scratch |
 
+To stage an accelerated copy of the frozen W1 overlay for the .510 writer
+kernel, use `kaggle/build_assets.py --overlay SLUG --frozen-w1 SOURCE --base BASE`.
+From a Git worktree, pass `--data-root ../../data` to read and stage in the shared data directory.
+It copies the released score and ranker entry points and checkpoints, then
+replaces the cache and guided readers. Include `data/e2s/isomers/meta.json`,
+`data/e2s/isomers/db_to_row.npy` and `data/e2s/isomers/fp.npy` together under
+`--data` to enable mapped guided selection. They total about 23 GB. For
+inverse graph reuse, stage the existing drawn cache's `database.json`, graph
+columns, offsets and index at their existing `data/cache/rdkit-*/graph_drawn_*`
+paths. The kernel symlinks them to mounted inputs. The legacy inverse
+cache under `data/cache/rdkit-*/molgraph_a9_b3_max128` remains writable.
+Use the same base and writer releases as the frozen source. The output is
+`data/kaggle/SLUG` and carries the standard release receipt. Its size depends
+on the selected store files.
+
+`kaggle/build_assets.py --writer SLUG --frozen-writer SOURCE --data-root ../../data`
+clones the original writer source, checkpoint and policy with the compiler
+archive launcher. For a writer-only Kaggle check, set
+`"export_writer_compiler": true` in its `casmi-ranked.json` marker to export
+`writer/compiler/{casmi-writer-compiler.json,writer-compiler.bin}` under
+the kernel output. Those two files form a separate optional mount for
+the full notebook. The manifest binds the archive to the writer source,
+its runtime path, weights, Torch and Triton builds, and GPU. The 5090 rehearsal
+archive is 94 MB. The staged `data/kaggle/casmi-writer-c2-insert-pipefast`
+writer is 208 MiB. The staged `data/kaggle/casmi-writer-check-pipefast`
+copies the 200,000 W1 rows from the existing 400-query writer check
+(6.0 MB) and opts in to export. Build the T4 archive with the same pinned
+image using the [staged writer-only kernel](../data/tmp/pipefast_20261120/writer-cache/t4-kernel/).
+[Measured archive replay](../ABLATIONS.md)
+
 ## `data/tmp/` topics over ~5 GB (scratch; `excl` = btrfs exclusive)
+
+The physics recovery receipts are in `data/tmp/physics_20261119/fragment_recovery`
+(~3 MB). `fragment_recovery.py` writes the exact drawing inventory, affected truth
+rows, and shared-cache append receipts. `cap_truth.py` writes matched peak support
+for the 96 affected truth rows. `c2_roster.py` writes
+`data/tmp/physics_20261119/c2_roster_recovered` (9.4 MB, 1,382,499 fixed pairs);
+`fragment_bank.py` consumes that roster with the recovered row and status bindings.
 
 | topic | excl | what | read by current code | status |
 |---|---|---|---|---|
@@ -387,12 +476,11 @@ compiler. The builder stages candidates with
 [Paired evidence](../ABLATIONS.md#frozen-f0-tracked-fread-integration)
 
 The tracked lookup reader adds one 24-atom Dynamo archive (19.7 MiB) to the same
-directory. It takes the existing acquisition table interface and serves checkout-based
-challenge reads that select `CASMI_F0_CHECKOUT=1`. The snapshot remains the default
-and keeps its separately keyed archives. Jobs 22022, 22025 and 22026 validated the
+directory. It takes the existing acquisition table interface. Challenge readers
+use their checkout's model sources. Jobs 22022, 22025 and 22026 validated the
 raw and lookup aliases for the prospective merge sources. The approved names
-share file storage through hard links. Changes to the binding select a fresh
-cache key. [Source-binding receipt](../data/tmp/f0_fread_integration_20261120/merged/bindings.json) ·
+share file storage through hard links. A changed binding selects a fresh key.
+[Source-binding receipt](../data/tmp/f0_fread_integration_20261120/merged/bindings.json) ·
 [Lookup profiler](../scripts/toys/benchmark_f0_read.py)
 
 The centred-f0 lookup executable family uses `data/cache/torchinductor_f0_step4737/aoti/*-fixed-lookup-*.ptd`.
@@ -403,13 +491,15 @@ and 11,666 acquisition rows. The key includes model and wire sources,
 table capacities, precision, Torch thread count and the runtime ABI.
 The builder runs `benchmark_f0_centre.py gpu build` in the queue and the
 paired `gpu verify --publish` replays the original frontier before admission.
-The consumer is `f0_centre_score.py gpu --backend fixed-lookup` with
-`OMP_NUM_THREADS=1` and `CASMI_F0_CHECKOUT=0`. Active view capacity includes
-replayed controls. The latest 4,288,141-view remainder fits with its controls.
+These four archives are historical and keyed to the snapshot sources. The
+checkout reader requires a separately qualified checkout binding. Active
+view capacity includes replayed controls.
 [Builder and verifier](../scripts/toys/benchmark_f0_centre.py) ·
 [Paired evidence and price](../ABLATIONS.md#centred-f0-fixed-lookup-packages)
 
 For structure exposure in the writer prior, [the original normalized keys](../data/tmp/v13/execution_root_v4/arrays/keys.npy) cover all 8,383,807 original corpus rows in order (`S14`, 117,373,426 bytes, SHA-256 `922013dfab43244ee496981ccf9b7ff488ae5416b7b8d5bbe5276db9aae628cc`). The frozen builder `casmi.denovo.data.prepare_keys` used `casmi.chem.metric_key` on each non-excluded source spelling, with blanks for excluded or failed rows. The source `data/denovo/corpus/corpus.parquet` has SHA-256 `5d85231e82859be88a2c398ee18ef3d56709c083029688b4437c5673b6bab2db`. Apply the recorded row exclusions before appending the separate `wpack2/prior_added.parquet` entries. The writer-origin study uses this mapping to distinguish a real negative membership from an unnormalized alias. [Frozen builder](../data/tmp/v13/execution_root_v4/source/src/casmi/denovo/data.py)
+
+The [alternate writer A′ evidence](../data/eval_lists/v1/q_aprime_step15000/) stores sequence log probabilities in nats for the exact canonical drawing and native bag at 1,098,864 distinct `(qid, drawing_id)` pairs. `scores.parquet` has UInt32 identifiers and a nullable Float64 score, 1,097,904 finite pairs, 8,101,992 bytes, SHA-256 `f1825f1ec0069aad9a025aaa16a45a651d059c1d348781f2893d814c709466df`. The 16,185-byte [binding](../data/eval_lists/v1/q_aprime_step15000/binding.json) identifies the checkpoint, CE handling, exact support, compiler/native parity and resource costs. Consumers are the c2 ranker, scorer-origin comparison and prospective write issuer. [Scorer](../scripts/toys/challenge_cross_q_score.py) · [Origin evaluator](../scripts/toys/challenge_cross_q_eval.py) · [Training membership](../scripts/toys/challenge_cross_q_exposure.py)
 
 The [CASMI 2022 confirmation manifest](../data/splits/panel_policy_fresh.parquet) is an internal, evaluation-only panel of 156 c2-unexposed metric keys on 145 formulas, with 2,022 raw-matched acquisitions. It occupies 766,810 bytes, SHA-256 `ee50321daddbc123fa9a99c7e1a47b5a8e11b40e936087aa26a1248cddc36537`. The query membership, normalized collision energies, six native adducts and 22 dependency digests are in the [panel receipt](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/panel.json). The consumer is the prospective .510 placement check. Raw spectra have their own open licence. The organizer’s publicly released answer key and the label-bearing joined file have no separate redistribution licence. [Rights by source](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/external_sources/PROVENANCE.md) · [Organizer link correction](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/external_sources/PROVENANCE_ADDENDUM.md)
 
@@ -422,6 +512,9 @@ All paths below are relative to `data/tmp/toys_20261119/astra/`. These receipts 
 | Directory | Rows, builder, approximate size |
 |---|---|
 | `challenge_editor_menu/` | `retrieved_starts.parquet` stores the 16,549 original K1 donor occurrences and their cached Tanimoto values. `per_query.parquet` covers all 685 held-out queries, empty repair menus, exact reach and incumbent overlap. `witnesses.tsv` identifies the two incremental keys. The directory’s `read.py` joins the K1 and BOND2 archives with the registered fingerprints, about 200 KiB total. |
+| `challenge_information/physical/` | A normalized peak matrix (640,510,498 B) for the 380,421 selected library rows and their 39,556,286 peaks, plus 665,185 unique pair scores in distances.parquet (9.73 MiB). Local physical.py, evaluate.py and two-view read. event_outcomes.parquet, target_pairs.parquet and rates.tsv feed the information and source-transport study. Total about 662 MiB. |
+| `challenge_information/transport/` | 2,750 query-level windows, .510 actual ranks and availability, central and extreme 24-anchor weights and measured-panel transport by source/class. Local read.py, public.py and companion builders. Approximately 0.5 MiB, used by the information study. |
+| `challenge_f0_placement/displacement/placebo/` | Per-edge donor assignments, 69,018 physical F inputs, 28,893 conditional-q inputs and matched null/alternative comparisons. Shared source script scripts/toys/challenge_placebo_score.py; lookup and analysis in q_prior/. About 134 MiB across ledgers, numerics and physical arrays. Consumers include the listed-candidate and write-placement studies. |
 | `challenge_sparse_copies/census/` | 112,638 B row table and 121,683 B pair table of sparse served-library spectra matching another identity. The local read.py projects the library v1 mirror ledger; consumed by the copy-aware validation and top-reference exposure studies. |
 | `challenge_c2_510/` | 1,428 C2 exact ranks from the full .510 order and 2,749 historical query weights for each public-score witness (64 KiB outcomes, 20 KiB witness table). Local read.py and transport.py. Consumed by the C2 opportunity study. |
 | `challenge_decoder_mass/` | Per-query table of 688 original A draw batches joined to nine D1 traversal scores per target (32 KiB). Local read.py. Consumed by the writer probability audit. |
@@ -544,6 +637,225 @@ Consumers are the listed-blocker ablation, the insertion placebo and later compa
 | `paired_margins.parquet`, `summary.csv`, `uncertainty.csv`, `structure_controls.csv` | 56,157 measured edge/reader/assay pairs, grouped contrasts, uncertainty and invariant provenance/count margins | 894,268 |
 | `*_usage.json`, `scoring/{prepare-f,gpu}.json`, `scoring/f/prepare.json`, `mlq_job.txt` and scorer receipts | CPU, GPU, checkpoint and numerical receipts; job 21750 | under 12 KiB |
 
+`scripts.rerank.mix24` adds `exact_mix24.csv` (28,879 B, 216 witness/arm outcomes) and a 665 B resource
+receipt to `data/tmp/rerank_20261119/`. It consumes the two frozen reader ledgers and the exact 24-anchor
+vectors in Astra's `mix24/witnesses.parquet`. `scripts.rerank.provenance_placebo` adds the
+`within_origin_placebo*` summaries and receipts (86,035 B total), joining the listed panel and Astra's
+insertion q/F outputs by their declared physical keys. The consumer is the
+[exact mix and within-provenance ablation](../ABLATIONS.md#exact-mix24-transfer-and-within-provenance-placebo-join).
+`exact_mix24_placebo_inputs.sha256` binds the external reads and local reader/edge ledgers.
+
+### Physics placement support
+
+`data/tmp/physics_20261119/placement_support/` retains the diagnostic for the 4,872
+same-formula metric-key crossings in Astra's .510 placement loss ledger. It holds
+`crossings.parquet` (266,351 B, per-edge support mass and fragment-table count margin),
+`summary.tsv` (10,253 B, source and Tanimoto breakdown), `f_margin.tsv` (5,980 B,
+source and native F margin sign), and `usage.json` (2,730 B, bindings and resources).
+`placement_support_first/usage.json` is the first run's resource comparison. Builder
+[scripts/physics/placement_support.py](../scripts/physics/placement_support.py) reads
+the archived chemistry ledger, eval_lists/v1 acquisitions, the shared spectrum store,
+and registered molstore records. The ABLATIONS entry consumes these files. No
+fragment or spectrum store was extended.
+
+`data/tmp/physics_20261119/matched_panel/` retains the prospective S2 assignment
+panel of 7,138 same-formula member/scan pairs. `pairs.parquet` (226,924 B) binds
+physical spectrum positions and packed fragment rows to the distinct endpoint keys
+and registered Morgan distances. `summary.tsv` (287 B) counts source, CE and
+similarity support. `usage.json` (1,591 B) records source table bindings and resource
+measurements. `matched_panel_first/usage.json` preserves the original resource
+measurement. [Builder](../scripts/physics/matched_panel.py) projects ksel's S2 member
+IDs, kgroups rosters and conditions, the registered mirror groups and the anchor
+fingerprints. The physics assignment evaluation and the ABLATIONS entry consume
+these files.
+
+`scripts.rerank.requirement_curve` adds `calibrated_requirement.csv` (120 AUC/panel rows), its CPU
+receipt and the system Matplotlib plot (139,725 B together) to `data/tmp/rerank_20261119/`. It reuses the
+frozen within-origin scores and exact mix24 witnesses. `scripts.rerank.source_probe --calibration-only`
+adds `source_calibration.csv`, `source_calibration_bins.csv` and `source_calibration_usage.json`
+(766,614 B total) for pooled, per-source and mix24 reliability of the archived heads and homolog
+sensitivity. The [calibration ablation](../ABLATIONS.md#calibrated-provenance-requirement-and-diagnostic-reliability)
+consumes both output sets. The original per-query ledgers keep their existing bindings.
+
+`data/tmp/physics_20261119/placebo_support/` joins the rerank listed-blocker and
+Astra insertion ledgers to native fragment support and each ledger's primary exact
+same-formula donor F. `edges.parquet` (797,342 B) represents 16,271 same-formula
+edges keyed by ledger and edge ID. `support.tsv` (16,096 B) groups support and
+allocated judge loss by band and origin, `support_by_source.tsv` (34,519 B)
+adds source, and `exact_donor.tsv` (2,163 B) records common-support margins.
+`usage.json` (3,843 B) binds inputs and resources. Builder
+[scripts/physics/placebo_support.py](../scripts/physics/placebo_support.py) reads
+the frozen ledgers, eval_lists/v1, registered native spectra and molstore, and the
+earlier physics insertion audit. Its consumers are the physics judge design and
+ABLATIONS readout.
+
+`scripts.rerank.catalogue_c3` audits the 1,146 original C3 queries against the unmasked current isomer-store
+build, using the existing positive anchor map and certificate shortlist plus competition-key cache. It writes
+`catalogue_c3.parquet`, `catalogue_c3_ranks.csv`, `catalogue_c3_placebo.csv` and `catalogue_c3_usage.json`
+under `data/tmp/rerank_20261119/` (129,141 B together). The
+[static C3 membership ablation](../ABLATIONS.md#static-c3-versus-indexed-catalogue-membership) consumes them.
+Original C3 labels describe simulated catalogue absence. The evaluation harness removes truth-equivalent
+catalogue rows for those queries. The unmasked audit is diagnostic data. Reintroducing its truth hits
+during evaluation would leak masked answers. [C3 split](../src/casmi/data/splits.py) ·
+[Candidate mask](../src/casmi/eval/candidates.py)
+
+### Cached rank and LSE comparisons
+
+`data/tmp/cached_rerank_20261120/` holds the [cluster rerank receipt](../data/tmp/cached_rerank_20261120/cluster.json)
+and `cluster_queries.parquet` (5,500 query/roster rows), the
+[LSE edge receipt](../data/tmp/cached_rerank_20261120/lse.json) and
+`lse_edges.parquet` (7,138 cached exact-donor edges), and the
+[matched fixed-bank receipt](../data/tmp/cached_rerank_20261120/fixed_lse.json)
+with `fixed_{arithmetic,lse}_rr.parquet` (2,750 query rows per arm).
+The builders [cluster_hedge.py](../scripts/rerank/cluster_hedge.py) and
+[f0_lse.py](../scripts/rerank/f0_lse.py) read registered fingerprints and
+existing physical score ledgers. The outputs back the cached ranking
+tests in ABLATIONS. The judge's matched baseline, raw and centred input
+schema is the original frontier feature table.
+
+`data/tmp/judge_analog_20261119/{eval64,eval128}/` adds the matched cap
+banks with 509,462 / 600,889 peak rows (about 14.4 / 17.0 MB including
+offsets and recipes). Both preserve the original donor and condition
+files by reference. [Builder](../scripts/rerank/analog_repack.py) ·
+[Run receipt](../data/tmp/judge_analog_20261119/peak_caps.json)
+
+The c2-rank consumer path `data/tmp/f0_centre_20261119/features.parquet`
+points to `frontier/features.parquet`. Job 21852 publishes that table from
+the validated 21840 physical scores.
+
+The published frontier feature file is 12.04 MB (1,382,499 PairTable rows);
+`centres.parquet` is 2.70 MB (129,640 graph/formula/adduct rows).
+[Publication receipt](../data/tmp/f0_centre_20261119/frontier/publish.json) ·
+[Fixed-slot replay](../data/tmp/f0_centre_20261119/frontier/read.json)
+
+The [aggregate audit](../data/tmp/f0_centre_20261119/aggregate_audit.json)
+records disjoint reuse from the four step-4737 physical score ledgers,
+remaining requests by bucket and frontier proxy errors. The
+[bounded peak audit](../data/tmp/f0_centre_20261119/aggregate_peak_bound.json)
+counts exact m/z/condition groups on the existing acquisition pack.
+[Builder](../scripts/rerank/f0_aggregate_audit.py).
+
+`data/tmp/physics_20261119/assignment/` is the typed measured assignment
+pack (about 350 MiB). `pairs.parquet` maps 25,963 measured quartets to
+deduplicated physical drawing/acquisition instances. `instance_key.npy`
+stores packed kgroups row and physical corpus spectrum ID. `contact.npy`
+stores fp16 typed fragment contacts; `query.npy` holds shared observed
+peak features, and `inst_off.npy`, `scan_off.npy`, `dense_scan.npy` and
+`spectrum_row.npy` bind their ranges. Builder and consumer
+[scripts/physics/assignment.py](../scripts/physics/assignment.py) use kgroups
+and the registered S2 assignment panel. Resource and input receipt is
+`usage.json`.
+
+`data/tmp/physics_20261119/synthetic_support/` is the CPU condition inventory
+of 18,803 eligible measured training quartets against wpack2's prior key index
+and synth2's condition arrays. `pairs.parquet` preserves prior row lookups and
+condition state, `summary.tsv` gives coverage counts and `usage.json` binds
+resources and archive inputs. [Builder](../scripts/physics/synthetic_support.py)
+uses the canonical prior-key encoding from the aligned checkout. The physics
+synthetic-arm design and ABLATIONS consume the inventory.
+
+`data/tmp/physics_20261119/base_requests/` binds the 22,071 exact S2
+physical scoring requests for c2-rank's frozen baseline, including the
+registered kgroups drawing and corpus spectrum-row ID. `requests.parquet`
+and `usage.json` are consumed by the exact-scan base comparison. Builder
+[scripts/physics/base_requests.py](../scripts/physics/base_requests.py).
+
+`data/tmp/physics_20261119/c2_roster/` binds all 1,382,499 existing c2-rank
+eval rows to the current shared molstore generation and the token reader's
+ordered acquisition IDs. `roster.parquet` is the row/scan adapter input,
+`coverage.tsv` records the missing and truncated strata, and `usage.json`
+binds source hashes and resources. Builder
+[scripts/physics/c2_roster.py](../scripts/physics/c2_roster.py). The
+[external-arm exporter](../scripts/physics/export_arm.py) maps exact
+physical view scores back to c2-rank's query/drawing IDs, retaining missing
+outputs when any requested scan is unsupported.
+
+### T-D forced-prefix steering
+
+`data/tmp/td_20261119/` holds the prospective 200-query clean-z A-miss test. `plan.parquet`
+(63,822 B) stores the original wpack2 acquisition rows and 8–24-token blind stems for
+both selection rules. `plan.json` (1,311 B) records eligibility, cached truth-path
+overlap, vocabulary and build cost. Builder `scripts/denovo/td_plan.py` uses the archived
+A writes and f0 scalars, plus the v3 query builder at novel-read 1275dbe. The generator
+`td_decode.py` uses the RNG-fixed aligned revision d20266e, and saves compact
+`tokens.npy` and `logp.npy` for all 307,200 paths, with `decode.json` binding the plan,
+checkpoint and scope. The raw tape is about 49 MiB, and is also the incremental probability
+audit input.
+
+`td_keys.py` normalizes each distinct raw spelling once into the scratch
+`lexical_chemistry.parquet` using the registered skeleton definition. It reads the
+existing truth graph digests and appends exact keys through the shared
+`metric_keys_nostereo` cache. Outputs `reach.parquet` and `reach.json` cover all
+query/arm pairs, and `proposals.parquet` holds up to 32 incremental keys per arm on
+queries with a natural hit. `td_score.py` reads exact matching f0 graph/bag sums and
+uses the existing packed spectra, graph store and f0 read for new supported pairs.
+Its `rr.parquet` and `evaluation.json` feed the T-D decision. Compute receipts and
+retained outputs for the completed read are recorded in ABLATIONS.
+
+`cost_reconciliation.json` reconciles the T-D framework's decode timers with the
+wrapper and the actual scheduled lane counts. It reads the T-D decode and E2S
+usage receipts, and is consumed by the T-D ablation.
+
+`hit_paths.parquet` (2,468 B) pins each successful T-D draw to its exact tape and
+matched D1 spelling row, if present, with both log probabilities. `hit_paths.json`
+(667 B) records the numerical comparison and scoped CPU use. Builder
+`scripts/denovo/td_path_audit.py` reads the existing lexical/metric caches and raw tape.
+Consumers are the T-D ABLATIONS entry and follow-up likelihood parity checks.
+
+The T-D F verification leaves `drawings.parquet` (actual drawn-store SIDs), the physical
+score roster, and `f0/` with 1,587 log likelihoods bound to the reused L2 packed spectra.
+The archived reader at basin's snapshot wrote those scalars. `f0/publication_usage.json`
+records CPU recovery of its 316 score rows, and `evaluation.json` plus `rr.parquet` issue
+the complete 600 query/arm RR observations. T-D read those F scores and discarded
+zero-hit query scoring by construction. See the T-D entry in ABLATIONS for coverage
+and queue costs.
+`data/tmp/physics_20261119/fragment_profile/` is the representative measured
+sparse fragment bank for 7,977 frozen c2 eval drawing/bag rows. It stores
+10,613,647 exact mass-matched edges and 3,444,429 referenced graph-fragment
+tokens (about 490 MiB total). `pairs.parquet` fixes the pair IDs, `views.parquet`
+fixes the physical graph and scan requests, `*.npy` holds shared query data
+and offsets, and the four `*.bin` streams hold fragment and ion-edge arrays.
+`build.json` binds source, schema, scale and resources. Builder
+[scripts/physics/fragment_bank.py](../scripts/physics/fragment_bank.py)
+uses the registered molstore generation, roster, and native corpus scans.
+The sparse judge and resource-sizing analysis consume the bank.
+
+`data/tmp/physics_20261119/measured_r1/` holds the signed Astra training-side
+fragment coverage by source, producer and record status, plus its input and
+usage receipt (~5 KB). Builder `scripts/physics/measured_side.py` verifies
+candidate and graph IDs against the original side and binds shared molstore
+rows. The physics Judge uses this coverage to price preparation of the
+production c2 training side.
+`scripts/macro/relatives.py` writes `data/tmp/macro_20261120/relatives/`. `relations.parquet` (31,863,899 B)
+has one row per candidate–relative pair: the 11 nearest measured library structures by Morgan r2/2048 Tanimoto for
+each of 82,117 eval_lists v1 candidates, with plain, shift-augmented and placebo entropy similarities to the query
+and an own-key flag. `cands.parquet` (9,419,394 B) aggregates those to per-candidate scores, with the candidate's
+own key kept (`dep`) and removed (`rel`). `build.json` (527 B) is the CPU receipt. `scripts/macro/relatives_read.py`
+writes `read.json` (16,061 B): coverage, relation-band tables, pairwise wins and the cross-fitted arms by class. The
+inputs are eval_lists v1, the spectra store, the eval-protocol split masks, `Mirrors` and the Morgan cache. The
+[relatives ablation](../ABLATIONS.md#macro--relatives-measured-spectra-on-the-510-lists-2026-11-20-cpu-no-gain-over-placebo-when-fused)
+and `docs/macro-2026-11-20.md` §2 consume them.
+
+`scripts/macro/d0_c2.py` writes `data/tmp/macro_20261120/d0/` (6.0 MB). `c2side/` holds the c2 read inputs for
+Astra's 160 frozen reference-fidelity panels: `pairs.parquet` (12,980 B; one singleton bag per panel query scan),
+`bags.parquet` (2,186 B), `cands/` (44,097 B; 2,025 (scan, structure) pairs under the panel formula) and
+`spell.json` (818 B). `tok.npy` (393,332 B) and `tok_off.npy` (16,336 B) are the production bf16 per-token
+conditional and prior NLLs, with receipt `read.json` (721 B). `c2side32/` links the same inputs and holds the full fp32
+read (`tok.npy` 786,536 B, `tok_off.npy`, `read.json` 737 B). `c2_cond/`, `c2_pmi/`, `c2_cond32/` and `c2_pmi32/`
+each hold Astra's assay outputs with c2's score in place of the simulated cosine, under `all/`, `query_unexposed/`,
+`query_and_truth_unexposed/` and `all_unexposed/` (c2 training-pack membership). `assay.json` (32,980 B) gathers the
+combined-energy band rows, the bf16−fp32 differences and the exposure shares. `support.json` (160 B) counts W1
+stage-2 support. The inputs are Astra's `challenge_reference_fidelity/reader/` contests and `f0_blind_l8/`, the
+production c2 checkpoint, `data/aligned/wpack2` and `data/eval_lists/v1`. The
+[D0 ablation](../ABLATIONS.md#macro--d0-c2-on-astras-reference-fidelity-panels-2026-11-20-gpu-seconds) and
+`docs/macro-2026-11-20.md` §3-§4 consume them.
+
+`scripts/macro/a1_probe.py` writes `data/tmp/macro_20261120/a1/probe.json` (4,523 B): the known-first reordering
+simulated on `data/eval_lists/v1` by class under the native judge, the registered .484 stand-in, the solved
+absent share and gross absent credit under each RR assumption, and C3 RR by nearest-library band. Its inputs are
+`data/eval_lists/v1/{rows,queries}.parquet` and Astra's `challenge_native_sim/binding/joint_incumbents_2750/queried.parquet` (W1 and .510 issued ranks). The
+[A1 ablation](../ABLATIONS.md#macro--a1-known-first-simulated-like-for-like-2026-11-20-cpu-seconds-the-board-fixes-arr_a--026)
+and `docs/macro-2026-11-20.md` §1a consume it.
 
 ### Library analog inputs for the shared judge
 
@@ -642,3 +954,255 @@ frontier-only arm zeroes the other fields. The raw-plus-support arm preserves
 raw availability and support while zeroing the centre. The
 [full-cache shape census](../data/tmp/f0_centre_20261119/full_price.json) (1.1 kB)
 prices the 4,684,030 fresh physical requests by graph and view occupancy.
+The [centred f0 scoring adapter](../scripts/rerank/f0_centre_score.py)
+now takes preparation code and the physical ledger reader from the merged
+checkout. The GPU phase uses f0fast's checkout-mode executor and verifies
+that its model sources agree byte-for-byte with the merged model. The
+registered step-4737 checkpoint SHA remains the data binding. Each phase
+receipt records the imported model source paths. The old snapshot is
+historical data.
+
+### Per-spectrum score retention for centred f0
+
+Keep the frontier's `groups.parquet` (2.05 MB),
+`f_requests_all.parquet` (1.10 MB), and `scoring/f_results.parquet`
+(2.37 MB) with its `scoring/gpu.json` parity receipt. The first table
+maps the exact formula/adduct groups to physical `(sid, spectrum_row)`
+pairs. The next two hold cached and newly read scalars, respectively.
+The verified background loader joins them on the physical key and
+prefers the earlier bound scalar when both are available. Together they
+retain all 408,033 readable frontier background scores. The public
+feature table and `centres.parquet` are derived summaries.
+
+Keep the same per-spectrum key and checkpoint binding for any later
+full-bank cache slices. Arithmetic, temperature-specific log-mean-exp
+and future reweighting can all read the same scalars. The cached
+[fixed-bank comparison](../data/tmp/cached_rerank_20261120/fixed_lse.json)
+reused them for beta 1 with no scoring rerun.
+
+### D5 blind retained-graph compatibility
+
+`data/tmp/partial_graph_20261119/` stores one cached-graph assay on the 200 T-D
+archive misses. `masks.parquet` (147,145 B; 6,368 rows) binds query, parent
+competition key and drawn-graph SID to each blind mask. `compatibility.parquet`
+(160,714 B; same rows) adds strict and relaxed target embedding outcomes, search
+trials and status. `queries.parquet` (4,482 B; 800 rows) includes one record per
+query, parent selector and removal size, including queries with no mask.
+`result.json` (2,982 B) provides group counts and resource use. Builder
+`python -m scripts.denovo.partial_graph` reads the T-D plan, holdout and L2 SID
+tables, and the registered drawn graph store. No structures or descriptors are
+added to that store. Consumers are the D5 entry in ABLATIONS and the de novo
+generation decision note.
+
+### D6 same-path probability replay
+
+`data/tmp/denovo_mass_20261119/` uses the existing 200-query T-D restart tape and
+the corresponding D1 spelling rows. `paths.parquet` is the frozen 92,491-row union,
+with exact uint8 token byte strings, EOS status, draw multiplicity, incremental
+log probability and optional D1 spelling row. `nonfinite.parquet` records 200 query
+denominators and `prepare.json` binds the T-D and replay stores by SHA-256. Builder
+`scripts/denovo/mass_replay.py` also produces `teacher.parquet`, independent
+teacher-forced log probabilities on those path IDs. `scripts/denovo/mass_partition.py`
+reuses T-D lexical chemistry and the registered metric-key cache for
+`path_keys.parquet` (49,642 valid-formula finished sampled paths). It resolves
+candidate truth matches and possible same-query drawing aliases by actual key. Other
+single-drawing skeleton classes use a query-local identity under the registered
+metric-key skeleton invariant. The absolute key on those rows can be null.
+The same script groups the stored probabilities into `path_labels.parquet`,
+`drawings.parquet`, `keys.parquet` and `truth.parquet`. Stage JSON files record
+coverage and resources. `sampled.json` retains the provisional incremental-only
+partition and all four sampled truth hits. Consumers are the D6 experiment and
+training decision.
+
+### D7 canonical path parity
+
+`data/tmp/denovo_parity_20261119/` binds the 18 same-canonical Astra archive-gap
+cases to their corresponding D1 canonical paths. `paths.parquet` (36 rows, 8,105 B)
+stores per-path scores at FP32 and BF16. `positions.parquet` (1,550 rows, 23,902 B)
+stores token IDs and each of the four compared scores. Builder
+`scripts/denovo/canonical_parity.py` uses the historical aligned checkout, A checkpoint,
+wpack2 and the registered Astra/D1 scores. It writes `result.json` (1,626 B) with
+resource counts. A scoped Polars reduction of the path table writes `bridge.json`
+(1,156 B) with the direct CUDA comparison and conditional unshared-mass bound.
+Consumers are D7 and the graph-mass decision.
+
+### D8 and D9 F-readable steering
+
+`data/tmp/td_20261119/readable.json` (3,707 B) opens D4's F-readable subset in
+the completed T-D paired outcomes without rescoring. Builder `scripts/denovo/td_readable.py`;
+consumer is the D8 entry in ABLATIONS.
+
+`data/tmp/denovo_steer_20261119/preflight.parquet` contains one row for each of
+the 564 clean-z misses (9.6 KiB). `preflight.json` records rank-stratified held-out
+F prediction and scoped cost. The earlier all-pairs variant is in `all_pair_preflight.json`. The builder is `scripts/denovo/steering_preflight.py`.
+`guide.parquet` (1.6 MiB) binds 564 spectrum/formula rows, the 200 T-D fresh
+restart rows, and 323,328 sparse transitions, action tokens and soft scores.
+`guide.json` gives capacity, vocabulary, SHA-256 and scoped cost. Builder
+`scripts/denovo/steering_plan.py` uses the registered L2 and holdout F scores,
+wpack2 and the T-D plan. Consumers are `scripts/denovo/steering_decode.py`,
+the D9 ablation and `scripts/denovo/steering_eval.py`.
+
+`reuse_formula.json` records zero mismatches in the 200 reused query formulas.
+The transient D9 submit service was paused when the lead held further writer
+work for the shared precision correction and native benchmark. The paired decoder
+and its predictions remain available. Fresh F scoring depends on actual capped
+shape counts.
+
+### Fixed crossed bags and prefix branch support
+
+`data/tmp/denovo_crossed_20261120/` binds 132 clean-z query rows to 259
+own/donor physical scan pairs and 660 exact drawn graph SID/token rows.
+`pairs.parquet` (8.7 KiB) and `drawings.parquet` (20 KiB) are bound by
+`plan.json`. Builder `scripts/denovo/crossed_bags_plan.py` reuses T-C donors,
+native spectrum rows, wpack2, corpus structures and the shared graph index.
+`f_views.parquet` (29 KiB), `scores.parquet` (26 KiB) and `queries.parquet`
+(7.4 KiB) hold raw F views, F/A candidate scores and query interactions.
+`scripts/denovo/crossed_bags_score.py` streams cached F step-4737 members and
+reads A on CPU. `scripts/denovo/crossed_bags_sensitivity.py` produces
+`sensitivity.json` (3.8 KiB), with checkpoint receipts and score-margin
+direction by T-C rival role. Consumers are the D10 ablation and value-head plan.
+
+`data/tmp/denovo_value_20261120/` records signed guarded first128 R2 native
+candidate branch support. `branches.parquet` holds 512 path divergences and
+D10 formula eligibility; `preflight.json` binds the published physical side
+and reports support. `prepared_only.json` is the preliminary c5-only witness and
+`overlap.json` the exact D10 identity/formula/scan check. Builder is
+`scripts/denovo/value_branches.py`. It reuses guarded candidate token offsets and
+adds no molecular descriptors. Consumers are D11 and the prefix-value prototype.
+
+### Native CUDA crossed read and training teacher requests
+
+`data/tmp/denovo_crossed_cuda_20261120/` holds the D12 CUDA read of D10's
+identical draws and native scans. `teacher.parquet` (660 rows) stores A's masked
+and unmasked own/donor scores. `scores.parquet` adds archived F and
+`queries.parquet` stores per-query contrasts. `result.json` binds inputs and
+scope. Builder `scripts/denovo/crossed_bags_cuda.py`, job 21954. Consumers are
+the q parity and continuation-generation decisions.
+
+D13 adds `teacher_{pairs,draws,requests}.parquet` to
+`data/tmp/denovo_value_20261120/` for 76 signed native training bags, 152 exact
+matched scans and 1,520 unique (graph SID, corpus spectrum row) F observations.
+`teacher_plan.json` binds both training embargoes and the branch/source SHA.
+Builder `scripts/denovo/value_teacher_plan.py` reuses official physical stores.
+`scripts/denovo/value_teacher_labels.py` binds the returned F scores and
+derives crossed terminal targets. `scripts/denovo/value_rollouts.py` writes
+A's `rollout_tokens.npy`, `rollout_logp.npy` and the binding and occupancy
+tables once job 21964 succeeds. Consumers are the physics teacher export and
+the prefix-state adapter.
+
+### Native writer benchmark
+
+`data/tmp/denovo_writer_bench_20261120/baseline.parquet` binds all 2,750 exact
+.510 query ranks, true competition keys, formula clusters, source, W1 score,
+weights and exposure flags to Astra's signed 524-query far C3 head metric.
+`baseline.json` stores input SHAs, counts and CPU usage. Builder and optional
+paired list scorer `scripts/denovo/writer_benchmark.py`; consumes
+`challenge_native_sim/binding/joint_incumbents_2750`, the release order,
+eval_lists/v1 truth and existing mix24 witnesses. Consumer is writer-arm
+evaluation. It uses the existing Astra issuer and derives no new chemistry.
+
+Astra's sealed CASMI 2022 catalogue-deleted tier is a separate prospective
+writer read. Its private mask stays inside the trusted harness. Writer consumers
+receive blinded bags and provenance-screened per-query views. Natural and
+deleted formula, memory, proposal and guide caches have separate bindings.
+The historical writer benchmark above retains its own rank and source ledger.
+[Sealed binding receipt](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/catalogue_deleted/binding.json) ·
+[Integration contract](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/catalogue_deleted/INTEGRATION.md)
+
+### Native judge-guided edit search
+
+`data/tmp/judge_search_20261120/` stores the 64-qid native .510 edit pilot.
+`queries.parquet` (4 KiB) binds W1 formula and measured acquisition row IDs;
+`release_order.parquet` (632 KiB) is the complete original order for these
+queries. `anchors.parquet` (68 KiB) gives 1,024 exact issued drawings, with
+509 tagged as initial parents. `wave1.parquet` (76 KiB) contains 892 novel
+keys, exact drawings, edit depth and parent lineage. `judge_wave1.parquet`
+(116 KiB) is the 1,916-row blinded physical scoring request.
+`prepare.json` binds the outputs and resource use. `prepare_v0.json`
+records the cold proposal cost before the final issued-SID binding.
+`initial_graphs/<seed-set SHA256>/structures.arrow` (1.5 MiB) extends
+the existing reach SeedGraphs layout for 441 missing physical seed strings.
+`data/cache/rdkit-*/judge_edit_drawings/` (32 KiB initially) caches bounded
+`cuts.couple` results keyed by the marked core and substituent strings
+(the distinct attachment operation, separate from the reactive-site
+couplings cache). Competition keys use the existing `metric_keys_nostereo`
+store. Builder is `scripts/denovo/judge_search.py`; consumers are the
+independent judge export and Astra's issuer.
+[Search contract](history/judge-search-2026-11-20.md)
+
+D13's completed A tapes in `data/tmp/denovo_value_20261120/` are
+`rollout_tokens.npy` (6.1 MiB), `rollout_logp.npy` (156 KiB),
+`rollout_bags.parquet` (76 training bags, 8 KiB) and
+`rollout_occupancy.parquet` (304 checked prefixes, 12 KiB). The builder
+and checkpoint are bound in `rollout.json`. The planned continuation
+head was retired at the judge-search pivot.
+
+### Full .510 roster miss ledger
+
+`data/tmp/roster_misses_20261120/` covers the 151 exact competition keys
+missing from the complete native .510 order. `misses.parquet` (~32 KiB)
+binds weighted query, stage, formula and indexed catalogue-witness fields.
+`raw_hits.parquet` and `pool_hits.parquet` (~6 KiB total) retain the
+underlying masked retrieval and W1 pool matches. `by_source.tsv` groups
+these by source, formula correctness and observed mass window. The
+two C2 retrieval discrepancies have `alias_mass_check.parquet` (~5 KiB),
+which binds all matching certified aliases to their source DB formula and
+mass. The scope receipts include `receipt.json`, `initial_receipt.json`,
+`alias_receipt.json`, and the projected mass parity read
+`mass_reconstruction.json` (150 paired observations). One query without
+an archived mass keeps only a separate estimate.
+
+Builder `scripts/denovo/roster_misses.py` consumes the frozen denovo
+baseline, eval_v2/candidates, eval_v2g/pool and eval_lists/v1, plus rerank's
+`catalogue_c3.parquet` and the checked-out `scripts.rerank.catalogue_c3`
+membership reader. The reader uses the shared isomer index,
+skeleton certificates and metric-key cache. Consumers are the D15
+ablation and the lead's macro allocation.
+
+### Same-token precision replay
+
+`data/tmp/denovo_precision_20261120/` holds D16 receipts. `cuda.json`
+(~3 KiB) contains one 43-position archived T-D replay, with the named
+prefix and suffix scores, historical D1/incremental references and GPU
+job 22002 resource measurements. Builder
+`scripts/denovo/precision_replay.py` reads the T-D plan/token tape, A
+checkpoint and wpack2 without materialising additional structures.
+`layers.json` (~60 KiB) contains four eager CPU traces (two paths × two
+precisions) and paired output-rounding interventions, built by the
+sibling `layers.py` from the same checkpoint and archived D1 spellings.
+`operator.json` (~1 KiB) retains the negative first small-model result.
+Consumers are the D16 ablation and the independent q precision work.
+
+D17 adds `positions.tsv` (~12 KiB) and `positions.json` (~1 KiB) to
+`data/tmp/denovo_precision_20261120/` for the 43 scored positions of the
+single q172005 path under BF16 and FP32. They contain chosen and maximum
+logit differences, normalization terms and chosen-token log probabilities.
+Builder `scripts/denovo/path_positions.py` checks the raw tape against
+the D1 spelling and uses the same registered A checkpoint, wpack2 and T-D
+evidence rows. Consumer is the decoder parity reference and D17.
+
+D15's `protocol_summary.tsv`, `protocol_by_source.tsv` and
+`protocol_receipt.json` (about 2 KiB combined) are the evaluation-safe
+regrouping produced by `roster_misses.py --protocol`. These summaries
+classify every C3 miss as absent by construction and restrict catalogue
+retrieval and cut categories to C1/C2. The original `by_source.tsv`
+and indexed-witness fields are a current-membership audit and must stay
+out of the candidate and guide pipelines. The receipt also counts the
+predeclared C3 nearest-library < .7 writer slice.
+
+### Frozen independent writer yardstick
+
+`data/tmp/writer_yardstick_20261120/` holds the reusable 512-draw
+benchmark produced by `scripts/denovo/writer_yardstick.py`.
+`panel.parquet` (68 KiB) retains the 2,750 signed evaluation labels and
+weights. `bags.parquet` (36 KiB) binds the native physical acquisition
+IDs and archived W1 formula. `stock.parquet` (22 MiB) stores 1,314,419
+fixed W1 identities and F0 scores, with exact C3 target keys removed.
+The archive baseline `release512.parquet` (116 KiB) stores one row per
+query with reach and independent ranking results. Its source/similarity
+breakdown and receipts appear in `release512.tsv` and `release512.json`.
+`calibration.json` (8 KiB) binds the A1 and W0 probe replays and transport
+scenarios. All inputs are existing stores. The labelled panel and
+background are evaluator-only. Future arm results are keyed by the
+arm binding hash and use the same immutable background and judge.
+[Protocol and arm contract](history/writer-yardstick-2026-11-20.md)

@@ -24,7 +24,6 @@ import polars as pl
 WORK = Path(__file__).resolve().parents[2]
 MAIN = (WORK / "data").resolve().parent
 BASIN = MAIN / "data/tmp/basin_20261119"
-SNAP = BASIN / "snap/src"
 BASE = MAIN / "data/tmp/toys_20261119/astra/challenge_f0_placement"
 OUT = BASE / "scoring"
 RUN = MAIN / "runs/one/forward/f0/step4737"
@@ -34,21 +33,11 @@ DYNAMO_ATOMS = (24, 40)  # Full paired parity passed with shifted lookup extents
 COLS = ["qid", "drawing_id"]
 # Inherited when a forkserver child imports __mp_main__.
 GPU = "gpu" in sys.argv
-CHECKOUT = GPU and os.environ.get("CASMI_F0_CHECKOUT") == "1"
 if GPU:
     os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
     os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", str(MAIN / "data/cache/torchinductor_f0_step4737"))
-sys.path.insert(0, str(WORK / "src" if CHECKOUT else SNAP if GPU else MAIN / "src"))
+sys.path.insert(0, str(WORK / "src"))
 import casmi  # noqa: E402
-
-if GPU:
-    casmi.__path__.append(str(WORK / "src/casmi"))
-else:
-    casmi.__path__.append(str(SNAP / "casmi"))
-import casmi.one  # noqa: E402
-
-casmi.one.__path__.append(str(WORK / "src/casmi/one"))
-
 from casmi import usage  # noqa: E402
 from casmi.e2s.kpack import PackedSpectra  # noqa: E402
 from casmi.one import fdata, fread  # noqa: E402
@@ -61,8 +50,8 @@ from casmi.one.fread_runtime import (  # noqa: E402
 )
 from casmi.one.fread_runtime import batch_loader as wire_batch_loader  # noqa: E402
 
-if CHECKOUT and any(not Path(module.__file__).resolve().is_relative_to(WORK / "src") for module in (casmi, fdata, fread)):
-    raise RuntimeError("CASMI_F0_CHECKOUT requires importing the checkout before any snapshot casmi modules")
+if any(not Path(module.__file__).resolve().is_relative_to(WORK / "src") for module in (casmi, fdata, fread)):
+    raise RuntimeError("the frozen F reader requires the model modules from its own checkout")
 
 
 def write_json(path, values):
@@ -552,8 +541,8 @@ def gpu(
 
     from casmi.one.ftrain import cap_compile_pool
 
-    if fixed_lookup and (CHECKOUT or aot or dynamo is True or lookup_padding):
-        raise ValueError("fixed lookup archives require the frozen snapshot and their registered table capacities")
+    if fixed_lookup and (aot or dynamo is True or lookup_padding):
+        raise ValueError("fixed lookup archives require their registered table capacities")
     assert shards == 2, "profile then its entire disjoint remainder"
     assert shard in (0, 1)
     if shard == 1:
@@ -708,7 +697,7 @@ def gpu(
         diffs = np.abs(result[ctrl] - d["archive"][d["pos"][ctrl]])
     report = {
         "step": STEP,
-        "model_source": "checkout" if CHECKOUT else "snapshot",
+        "model_source": "checkout",
         "backend": ("fixed-lookup" if fixed_lookup else "aot" if aot else "dynamo-mixed" if paths and legacy
                     else "dynamo-package" if paths else "compile"),
         "packaged_atom_buckets": [fdata.SHAPES[k].atoms for k in paths],

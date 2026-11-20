@@ -263,29 +263,44 @@ class GraphRecordCache(CSRCache):
         self.graphs = graphs
 
     def plan(self, smiles: list[str], chunk: int, workers: int):
-        if not (self.graphs.root / "database.json").exists():
+        database = self.graphs.root / "database.json"
+        if not database.is_file():
             return None, None
         import polars as pl
 
-        rows = self.graphs.rows(pl.Series(smiles, dtype=pl.String), workers)
-        return _graph_record_columns, [(str(self.graphs.root), rows[i:i + chunk]) for i in range(0, len(smiles), chunk)]
+        names = pl.Series("smiles", smiles, dtype=pl.String)
+        if database.is_symlink():
+            rows = (names.to_frame().join(self.graphs.found(names), on="smiles", how="left", maintain_order="left")
+                    ["row"].fill_null(-1).to_numpy())
+        else:
+            rows = self.graphs.rows(names, workers)
+        tasks = []
+        for i in range(0, len(rows), chunk):
+            part = rows[i : i + chunk]
+            missing = [smiles[i + j] for j in np.flatnonzero(part < 0)]
+            tasks.append((str(self.graphs.root), part, missing))
+        return _graph_record_columns, tasks
 
 
 _GRAPHS: dict[str, dict[str, np.ndarray]] = {}  # per worker: the graph store's columns, by root
 
 
-def _graph_record_columns(task: tuple[str, np.ndarray]) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+def _graph_record_columns(task: tuple[str, np.ndarray, list[str]]) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
     """`_record_columns` of the structures at these rows of a drawn-graph store. Packs records as
     `_record_columns` does (whose source names the store, so it is not shared)."""
     from casmi.structure.graph import GROUPS as GRAPH_GROUPS
     from casmi.structure.graph import HS, clipped
 
-    root, rows = task
+    root, rows, missing = task
+    unseen = iter(missing)
     cols = _GRAPHS.get(root)
     if cols is None or len(cols["status"]) <= int(rows.max()):
         cols = _GRAPHS[root] = CSRCache(Path(root), None, GRAPH_GROUPS).columns()
     recs = []
     for r in rows.tolist():
+        if r < 0:
+            recs.append(process_smiles(next(unseen)))
+            continue
         a = np.asarray(cols["atom"][cols["atom_off"][r]:cols["atom_off"][r + 1]])
         b = slice(cols["bond_off"][r], cols["bond_off"][r + 1])
         recs.append(record_from_graph(clipped(a), cols["bond"][b], cols["bond_feat"][b], a[:, HS]))

@@ -85,8 +85,6 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="scratch output and receipts")
     parser.add_argument("--publish", action="store_true", help="publish only after all buckets pass")
     args = parser.parse_args()
-    if native.CHECKOUT:
-        parser.error("select the published snapshot for this archive family")
     args.out.mkdir(parents=True, exist_ok=True)
     with native.usage.Scope(whole=True) as scope, torch.no_grad():
         if args.operation == "build":

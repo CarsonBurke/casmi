@@ -26,6 +26,7 @@ import multiprocessing as mp
 import os
 import shutil
 import time
+from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from functools import partial
@@ -97,7 +98,9 @@ def _lookup(root: Path, schema: dict, key: str, want: pl.Series) -> pl.DataFrame
                 found.append(pl.from_arrow(batch.take(pa.array(hit))).select(list(schema)).cast(schema))
     if not found:
         return pl.DataFrame(schema=schema)
-    return pl.concat(found).filter(pl.col(key).is_in(want.implode()))
+    # A key that more than one part holds (parts written outside the lock, or merged caches) is read from the
+    # oldest part, so callers joining on `key` get one row a key.
+    return pl.concat(found).filter(pl.col(key).is_in(want.implode())).unique(key, keep="first", maintain_order=True)
 
 
 def _imap(fn: Callable, items: list, workers: int, chunk: int, desc: str) -> Iterator:
@@ -105,8 +108,22 @@ def _imap(fn: Callable, items: list, workers: int, chunk: int, desc: str) -> Ite
 
 
 def _imap_tasks(fn: Callable, tasks: list, workers: int, desc: str) -> Iterator:
+    if workers == 0:
+        yield from map(fn, tasks)
+        return
     with mp.get_context("forkserver").Pool(workers) as pool:
-        yield from tqdm(pool.imap(fn, tasks), total=len(tasks), desc=desc)
+        # Rows commit in input order. Keep a small window so a slow chunk or
+        # an fsync cannot leave every completed record buffered in the parent.
+        pending = deque()
+        with tqdm(total=len(tasks), desc=desc) as progress:
+            for task in tasks:
+                pending.append(pool.apply_async(fn, (task,)))
+                if len(pending) == workers * 2:
+                    yield pending.popleft().get()
+                    progress.update()
+            while pending:
+                yield pending.popleft().get()
+                progress.update()
 
 
 def cached_values(root: Path, keys: list[str], compute: Callable[[list[str]], list[tuple]], schema: dict,
@@ -114,7 +131,8 @@ def cached_values(root: Path, keys: list[str], compute: Callable[[list[str]], li
     """(key, *schema) for every distinct entry of `keys` (SMILES unless the caller encodes more).
 
     Missing ones are computed by `compute` (a picklable function from a chunk of keys to one tuple per
-    key) and added to the cache directory `root` as a new part. Only the requested rows are loaded."""
+    key) and added to the cache directory `root` as a new part. Only the requested rows are loaded, a record batch at a
+    time (`_lookup`), one row per key."""
     schema = {key: pl.String, **schema}
     want = pl.DataFrame({key: keys}, schema={key: pl.String}).unique()
     with locked(root / "lock"):
@@ -546,7 +564,7 @@ class CSRCache:
                     assert all(len(values[name]) == entries for name in cols), f"{self.root.name}: malformed chunk"
                 for group, cols in self.groups.items():
                     for name, (dtype, _) in cols.items():
-                        streams[name].write(np.ascontiguousarray(values[name], dtype).tobytes())
+                        streams[name].write(np.ascontiguousarray(values[name], dtype))
                     if group is not None:
                         lens = np.asarray(lengths[group], np.int64)
                         streams[group].write((ends[group] + np.cumsum(lens)).tobytes())

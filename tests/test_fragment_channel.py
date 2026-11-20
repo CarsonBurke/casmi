@@ -1,0 +1,177 @@
+import numpy as np
+import polars as pl
+import torch
+
+from casmi.e2s.explain import PEAK_WIDTH
+from casmi.e2s.fragment_channel import FRAGMENT_WIDTH, ION_WIDTH, FragmentBank, FragmentChannel, expand_fragments
+from casmi.forward.data import ITEMS, N_CARRIER, N_LOSS
+from scripts.physics.fragment_bank import bind_views
+
+
+def bank():
+    return FragmentBank(
+        pair_off=np.array([0, 1, 3, 4, 4]),
+        pair_view=np.array([0, 0, -1, 1]),
+        view_scan=np.array([0, 0]),
+        view_quality=np.array([1., 2 / 3]),
+        scan_off=np.array([0, 2]),
+        query=np.array([[.2] * PEAK_WIDTH, [.7] * PEAK_WIDTH]),
+        weight=np.array([.7, .3]),
+        edge_off=np.array([0, 2, 2]),
+        edge_peak=np.array([0, 1]),
+        edge_fragment=np.array([0, 0]),
+        ion=np.array([[0.] * ION_WIDTH, [1.] * ION_WIDTH]),
+        fragment=np.array([[.3] * FRAGMENT_WIDTH]),
+    )
+
+
+def test_fragment_channel_shares_a_physical_view_and_exposes_missingness():
+    channel = FragmentChannel(bank(), d=8, heads=2)
+    got = channel(torch.tensor([3, 1, 0, 2]), torch.zeros(4, 5))
+    assert got.shape == (4, 10)
+    torch.testing.assert_close(got[0], torch.zeros(10))
+    torch.testing.assert_close(got[1, :-2], got[2, :-2])
+    torch.testing.assert_close(got[1, -2:], torch.tensor([.5, 1.]))
+    torch.testing.assert_close(got[3, :-2], torch.zeros(8), atol=1e-7, rtol=0)
+    torch.testing.assert_close(got[3, -2:], torch.tensor([1., 2 / 3]))
+    got[:, :-2].square().sum().backward()
+    assert channel.node[-1].weight.grad.abs().sum() > 0
+
+
+def test_native_peak_match_expands_every_registered_fragment_for_the_ion():
+    h0 = 3 * N_CARRIER * N_LOSS
+    peak, frag, attrs = expand_fragments(
+        np.array([0, 2]), np.array([h0, ITEMS + h0 + 2]), np.zeros(2),
+        np.array([100., 150., 200.]), np.array([0, 2, 3]), np.array([3, 8, 4]),
+    )
+    np.testing.assert_array_equal(peak, [0, 0, 2])
+    np.testing.assert_array_equal(frag, [3, 8, 4])
+    np.testing.assert_array_equal(attrs[:, 1], [0., 0., .5])
+
+
+def test_fragment_bank_keeps_truncated_records_and_preserves_pair_order():
+    roster = pl.DataFrame({"qid": [2, 1, 1], "drawing_id": [3, 1, 2],
+                           "row": [8, 7, None], "fragment_status": [1, 0, -1],
+                           "spectrum_rows": [[3, 2], [2], [2, 3]]})
+    views, offs, index = bind_views(roster)
+    assert views.select("row", "spectrum_row").rows() == [(7, 2), (8, 2), (8, 3)]
+    np.testing.assert_array_equal(offs, [0, 2, 3, 5])
+    np.testing.assert_array_equal(index, [2, 1, 0, -1, -1])
+
+
+def test_simulated_peaks_merge_duplicate_masses_without_reapplying_intensity_power():
+    from casmi.e2s.simulated_peaks import ion_peaks
+
+    mz, weight = ion_peaks(np.array([200., 100., 200., 90.]), np.log([.25, .25, .5, .0], where=[1, 1, 1, 0], out=np.full(4, -np.inf)))
+    np.testing.assert_array_equal(mz, [100., 200.])
+    np.testing.assert_allclose(weight, [.25, .75])
+
+
+def test_synthetic_roster_draws_distinct_same_formula_alternatives():
+    from scripts.physics.synthetic_roster import make_lists
+
+    rows = pl.DataFrame({"prior_row": [1, 4, 3, 2], "row": [10, 13, 11, 12],
+                         "formula": ["A", "A", "A", "B"], "metric_key": ["D", "D", "E", "J"],
+                         "fragment_status": [0, 0, 1, 0]})
+    simulated = np.array([[0, 0], [0, 1], [1, 0], [0, 0], [1, 0]], dtype=bool)
+    got = make_lists(rows, simulated, 2, 2)
+    assert got["row"].to_list() == [10, 11]
+    assert got["is_true"].to_list() == [True, False]
+    assert got["spectrum_rows"].to_list() == [[3], [3]]
+
+
+def test_joint_batching_preserves_lists_under_sparse_edge_budget():
+    import pytest
+
+    from scripts.physics.train_joint import pack_lists, pair_cost
+
+    channel = FragmentChannel(bank(), d=8, heads=2)
+    np.testing.assert_array_equal(pair_cost(channel), [2, 2, 0, 0])
+    groups = [[0, 2], [1, 3]]
+    assert list(pack_lists(groups, pair_cost(channel), 4, 3, 2)) == [[[0, 2]], [[1, 3]]]
+    with pytest.raises(ValueError, match="priced batch budget"):
+        list(pack_lists(groups, pair_cost(channel), 4, 1, 2))
+
+
+def test_fragment_sham_preserves_views_fragments_and_ion_relations():
+    b = bank()
+    real = b.gather(np.array([1, 0, 2]))
+    sham = b.gather(np.array([1, 0, 2]), shuffle_alignment=True)
+    np.testing.assert_array_equal(real["edge_peak"], [0, 1])
+    np.testing.assert_array_equal(sham["edge_peak"], [1, 0])
+    for key in real.keys() - {"edge_peak"}:
+        np.testing.assert_array_equal(sham[key], real[key])
+
+
+def test_factored_attention_matches_dense_edges_and_gradients():
+    channel = FragmentChannel(bank(), d=8, heads=2)
+    q = torch.randn(3, 8, requires_grad=True)
+    fragments = torch.randn(3, FRAGMENT_WIDTH, requires_grad=True)
+    ion = torch.randn(5, ION_WIDTH, requires_grad=True)
+    peak = torch.tensor([0, 0, 1, 1, 1])
+    frag = torch.tensor([0, 1, 1, 2, 2])
+    k, v = (channel.node(fragments)[frag] + channel.edge(ion)).chunk(2, -1)
+    raw = (q[peak].reshape(-1, 2, 4) * k.reshape(-1, 2, 4)).sum(-1) / 2
+    expected = []
+    for pos in range(len(q)):
+        select = peak == pos
+        mass = torch.cat([raw[select], raw.new_zeros(1, 2)]).softmax(dim=0)[:-1]
+        expected.append((mass[:, :, None] * v[select].reshape(-1, 2, 4)).sum(0).flatten())
+    dense = torch.stack(expected)
+    actual = channel.attend(q, fragments, ion, peak, frag)
+    torch.testing.assert_close(actual, dense)
+    wrt = (q, fragments, ion, channel.edge.weight, channel.node[-1].weight)
+    for new, old in zip(torch.autograd.grad(actual.square().sum(), wrt),
+                        torch.autograd.grad(dense.square().sum(), wrt), strict=True):
+        torch.testing.assert_close(new, old, atol=1e-6, rtol=1e-5)
+
+
+def test_pretraining_limits_are_nested_complete_lists(tmp_path):
+    from scripts.physics.train_joint import frame_of
+
+    p = tmp_path / "roster.parquet"
+    pl.DataFrame({"qid": [4, 4, 5, 5, 6, 6], "drawing_id": [0, 1] * 3, "is_true": [1, 0] * 3}).write_parquet(p)
+    stage = {"roster": str(p)}
+    first, second, all_rows = (frame_of(stage, k) for k in (1, 2, None))
+    assert set(first["qid"]) < set(second["qid"]) < set(all_rows["qid"])
+    assert first.height == 2 and second.height == 4
+
+
+def test_peak_channel_retains_identity_and_joint_gradients_without_scalar_aggregation():
+    b = bank()
+    b.view_spectrum_row = np.array([41, 41])
+    b.peak_mz = np.array([112.3456789, 220.3456789])
+    channel = FragmentChannel(b, d=8, heads=2)
+    ids = torch.tensor([3, 2, 0, 1])
+    hidden = torch.zeros(4, 5)
+    output = channel.peak_features(ids, hidden)
+    assert output.hidden.shape == (4, 8)
+    assert output.hidden.requires_grad
+    assert output.pair.tolist() == [1, 2, 3]
+    assert output.view_pair.tolist() == [1, 0, 0]
+    assert output.peak_view.tolist() == [0, 0, 1, 1]
+    assert output.peak_index.tolist() == [0, 1, 0, 1]
+    assert output.spectrum_row.tolist() == [41, 41]
+    assert output.peak_mz.dtype == torch.float64
+    old = channel(ids, hidden)
+    pooled = torch.zeros(2, 8).index_add_(0, output.peak_view, output.hidden * output.weight[:, None])
+    torch.testing.assert_close(old[output.pair, :-2], pooled[output.view_pair])
+    output.hidden.square().sum().backward()
+    assert channel.node[-1].weight.grad.abs().sum() > 0
+    empty = channel.peak_features(torch.tensor([3]), hidden[:1])
+    assert empty.hidden.shape == (0, 8) and empty.requested.tolist() == [0]
+
+
+def test_overflow_contains_only_complete_third_depth():
+    from casmi.e2s.fragment_overflow import missing_depth_three
+    from casmi.fragments import enumerate_fragments
+
+    bonds = np.array([[0, 1], [0, 2], [0, 3], [0, 4]])
+    atoms = np.zeros((5, 9), dtype=np.int8)
+    atoms[:, 0] = 1
+    a = missing_depth_three(atoms, bonds)
+    lo, hi, depth, cuts, capped = enumerate_fragments(5, bonds[:, 0], bonds[:, 1], 3, 4096)
+    assert not capped
+    wanted = depth == 3
+    for name, values in (("frag_lo", lo), ("frag_hi", hi), ("frag_cuts", depth), ("frag_cut_bonds", cuts)):
+        np.testing.assert_array_equal(a[name], values[wanted])

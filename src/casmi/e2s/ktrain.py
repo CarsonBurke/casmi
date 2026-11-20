@@ -62,12 +62,9 @@ import torch
 from numba import njit
 from torch import nn
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
-from torch.utils.tensorboard import SummaryWriter
 
 from casmi.checkpoint import save_atomic
 from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, compiled, use_expandable_segments
-from casmi.e2s.gpumatch import RaggedModel, count_edges, expand
-
 from casmi.e2s.gpumatch import TRIM, EdgeCount, RaggedModel, expand
 from casmi.e2s.kpack import (
     COSTS,
@@ -84,11 +81,6 @@ from casmi.e2s.kpack import (
     ranges,
     within,
 )
-from casmi.forward.model import INDEX_FIELDS, LOGIT_CAP, ForwardConfig, ForwardModel, scatter_lse
-from casmi.forward.train import hidden_matrices
-from casmi.kernels.match_lik import match_likelihood
-from casmi.kernels.pair_lse import pair_lse
-
 from casmi.forward.model import INDEX_FIELDS, LOGIT_CAP, ForwardConfig, ForwardModel, PairHeading, scatter_lse
 from casmi.forward.train import hidden_matrices
 from casmi.kernels.match_lik import match_likelihood
@@ -813,23 +805,6 @@ def compile_counted(model: nn.Module, mode: str):
 MATCH_INFO = ("edges", "edge_overflow", "hit_overflow")  # the matching's counts, which a batch needs zero
 
 
-class KForward(ForwardModel):
-    """`ForwardModel` on an expanded, unmatched `RaggedShape` batch (`gpumatch.expand`'s two dicts, merged): matching
-    and the mixture likelihood run fused (`casmi.kernels.match_lik`), and its molecule states are returned too (the
-    prior head's and the probes' input). `parts` is `ForwardModel._forward_tensor`'s body with `glob` kept and the
-    fused likelihood; `tests/test_e2s_ktrain.py` asserts the outputs equal `RaggedModel` over `ForwardModel`."""
-
-    def parts(self, batch: dict[str, torch.Tensor], edges: int, hits: int, gate_detach: torch.Tensor | None = None,
-              read: bool = False) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
-        """`edges`, `hits`: the shape's edge capacity and window cap. `gate_detach` (per spectrum instance, bool):
-        instances whose noise gate reads their molecule's state detached (the state's other uses, and the same
-        molecule's other instances, keep its gradient). `read`: forward only (no autograd), the pair head and its
-        row log-sum-exp fused (`casmi.kernels.pair_lse`: no per-pair intermediates; the same function, its
-        rounding within ~1e-5 of the compiled torch sequence). Outputs include the matching's "edges",
-        "edge_overflow" and "hit_overflow", which the caller must find zero."""
-        batch = {k: v.long() if k in INDEX_FIELDS else v for k, v in batch.items()}
-        frag, glob = self.fragment_states(batch)
-
 class FusedPairHead(PairHeading):
     """fwd-v2's pair head (`PairHeading`) on an expanded, unmatched batch, with the matching and the mixture
     likelihood fused (`casmi.kernels.match_lik`): `KForward`'s, and `casmi.omni.emission.PairHead`'s, which holds
@@ -866,8 +841,6 @@ class FusedPairHead(PairHeading):
                 logits = LOGIT_CAP * torch.tanh(raw_logits / LOGIT_CAP)
             row_logits = scatter_lse(logits, batch["pair_row"], batch["row_spec"].shape[0])
             logit_absmax = raw_logits.detach().abs().amax()
-        if gate_detach is None:
-
         if gate is not None:
             t = gate
         elif gate_detach is None:
@@ -876,9 +849,6 @@ class FusedPairHead(PairHeading):
             mol = batch["spec_mol"] + gate_detach.long() * glob.shape[0]
             t = self.noise_logits(batch | {"spec_mol": mol}, torch.cat([glob, glob.detach()]), cond)
         out = match_likelihood(batch, row_logits, t, self.offset_ppm, self.log_sigma_ppm, self.log_sigma_abs,
-                               edges=edges, hits=hits, per_peak=self.per_peak_noise)
-        return out | {"logit_absmax": logit_absmax}, glob
-
                                edges=edges, hits=hits, per_peak=gate is not None or self.per_peak_noise)
         return out | {"logit_absmax": logit_absmax}
 
@@ -1253,8 +1223,6 @@ class Reader:
         spans, mol_ids, want_ids, lls, gates, priors, globs = [], [], [], [], [], [], []
         over = torch.zeros((), dtype=torch.int64, device=self.device)
         loader = DataLoader(ReadBatches(rs, self.collate[name], starts, ends, buckets), batch_size=None,
-                            num_workers=self.cfg.workers, pin_memory=True, prefetch_factor=4)
-
                             num_workers=self.cfg.workers, pin_memory=True,
                             prefetch_factor=4 if self.cfg.workers else None)
         for a, e, k, mols, buf in loader:
@@ -1403,18 +1371,6 @@ def count_universe(store: PackedStore, spectra: PackedSpectra, keys: np.ndarray,
     ends = pack_instances(costs, shape)
     t0 = time.monotonic()
     loader = DataLoader(CountBatches(i_mol, i_spec, ends, RaggedCollator(store, spectra, shape)), batch_size=None,
-                        num_workers=cfg.workers, pin_memory=True, prefetch_factor=4)
-    counted = torch.zeros(len(keys), dtype=torch.int32, device="cuda")  # on the device until the pass ends: no sync a batch
-    wide = torch.zeros((), dtype=torch.int64, device="cuda")
-    with torch.no_grad():
-        for b, (a, e, buf) in enumerate(loader):
-            n, w = count_edges(shape.views(buf.cuda(non_blocking=True)), shape, cfg.count_hits)
-            counted[a:e] = n[: e - a]
-            wide = torch.maximum(wide, w.long())
-            if b % 500 == 0:
-                log(f"  {out.name}: batch {b}/{len(ends)}")
-    edges, widest = counted.cpu().numpy(), int(wide)
-
                         num_workers=cfg.workers, pin_memory=True,
                         prefetch_factor=4 if cfg.workers else None)
     edges, widest = count_pass(shape, loader, len(keys), log, out.name, None if rows is None else lambda v: rows)
@@ -1506,10 +1462,6 @@ def same_index(index: dict[str, np.ndarray], path: Path, name: str) -> None:
         f"{name}'s read index ({path}) differs from this run's: its reads cannot be paired with this run's")
 
 
-# TensorBoard (<run>/tb). A read is of the averaged weights; its headline numbers go under the val/ names the
-# older trainers (`casmi.e2s.train`) use, so runs compare on one chart, and every numeric field of the read goes
-# under read/ by its path.
-
 # TensorBoard (<run>/tb, tags flattened by `casmi.tb.flat_tag`). A read is of the averaged weights; its headline
 # numbers go under the val/ names the older trainers (`casmi.e2s.train`) use, so runs compare on one chart, and every
 # other numeric field of the read goes under read/ by its path, less what READ_RESTATED names (the gates and
@@ -1524,8 +1476,6 @@ TRAIN_TAGS = {"nll": "train/nll", "ce": "train/ce", "prior_ce": "train/prior_ce"
               "grad_cos": "train/grad_cos", "grad_nll": "train/grad_nll", "grad_ce": "train/grad_ce",
               "ms_per_step": "perf/ms_per_step", "loader_wait": "perf/loader_wait", "gpu_idle": "perf/gpu_idle",
               "edge_overflow": "perf/edge_overflow", "hit_overflow": "perf/hit_overflow"}
-
-
 READ_RESTATED = ("swap_gate", "pass", "vs_ref/dep_all", "vs_ref/dep_generated", "vs_base/dep_generated")
 
 
@@ -1549,8 +1499,6 @@ def train_scalars(rec: dict) -> dict[str, float]:
 def read_scalars(summ: dict) -> dict[str, float]:
     """A reads.jsonl record's TensorBoard scalars."""
     leaves = numeric_leaves({k: v for k, v in summ.items() if k != "step"}, "read")
-    return {tag: leaves[f"read/{path}"] for path, tag in READ_TAGS.items() if f"read/{path}" in leaves} | leaves
-
     headline = {tag: leaves.pop(f"read/{path}") for path, tag in READ_TAGS.items() if f"read/{path}" in leaves}
     restated = tuple(f"read/{path}/" for path in READ_RESTATED)
     return headline | {tag: v for tag, v in leaves.items() if not f"{tag}/".startswith(restated)}
@@ -1562,10 +1510,6 @@ class Board:
     appended since (a run whose own code writes no tb/: `tb --follow`)."""
 
     LOGS = (("log.jsonl", train_scalars), ("reads.jsonl", read_scalars))
-
-    def __init__(self, out: Path):
-        self.out, self.writer = out, None
-
     DESCRIPTIONS: dict[str, str] = {}  # tags' descriptions, written with each value (TensorBoard shows them)
 
     def __init__(self, out: Path, tb: Path | None = None):
@@ -1575,9 +1519,6 @@ class Board:
     def rebuild(self) -> None:
         if self.writer is not None:
             self.writer.close()
-        shutil.rmtree(self.out / "tb", ignore_errors=True)
-        self.writer = SummaryWriter(self.out / "tb")
-
         shutil.rmtree(self.tb, ignore_errors=True)
         self.writer = SummaryWriter(self.tb)
         self.offsets = dict.fromkeys((name for name, _ in self.LOGS), 0)
@@ -1603,8 +1544,6 @@ class Board:
 
     def add(self, rec: dict, scalars, flush: bool = True) -> None:
         for tag, v in scalars(rec).items():
-            self.writer.add_scalar(tag, v, rec["step"])
-
             self.writer.add_scalar(tag, v, rec["step"], description=self.DESCRIPTIONS.get(tag))
         if flush:
             self.writer.flush()
@@ -1776,8 +1715,6 @@ def train(cfg: KConfig) -> None:
                 reader.graphs(net, pool)
             collates = [KCollator(store, spectra, sh, g) for sh in shapes]
             loader = Waited(DataLoader(StepBatches(plan, collates, start, stop, with_rank),
-                                       batch_size=None, num_workers=cfg.workers, pin_memory=True, prefetch_factor=4))
-
                                        batch_size=None, num_workers=cfg.workers, pin_memory=True,
                                        prefetch_factor=4 if cfg.workers else None))
             # GPU busy time per log window, from events around each step's work. The host's wait on the loader is
@@ -1867,7 +1804,6 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("stage", choices=("prepare", "train", "plan", "tb"))
     ap.add_argument("--follow", type=float, default=0.0, help="tb: seconds between syncs of a live run (0: once)")
-
     for f, v in asdict(KConfig()).items():
         if isinstance(v, bool):
             ap.add_argument(f"--{f.replace('_', '-')}", action=argparse.BooleanOptionalAction, default=v)

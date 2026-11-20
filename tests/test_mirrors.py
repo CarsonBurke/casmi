@@ -1,6 +1,7 @@
 import numpy as np
+import polars as pl
 
-from casmi.data.mirrors import Mirrors, annotate, candidate_pairs, groups, is_copy
+from casmi.data.mirrors import Mirrors, annotate, candidate_pairs, copies_of, groups, is_copy, pairs_with
 
 
 def csr(spectra):
@@ -53,3 +54,41 @@ def test_mirrors_copies_mask():
                 same_mode=none.astype(bool))
     assert np.flatnonzero(m.copies(np.array([5]))).tolist() == [0, 1, 5]
     assert np.flatnonzero(m.copies(np.array([2, 6]))).tolist() == [2, 6]
+
+
+class _Store:
+    """The arrays of a spectrum store that `pairs_with` reads."""
+
+    def __init__(self, spectra, precursor, mode):
+        self.mz, self.intensity, self.peak_off = csr(spectra)
+        self.precursor_mz = np.asarray(precursor, np.float64)
+        self.meta = pl.DataFrame({"mode": mode})
+
+    def __len__(self):
+        return len(self.peak_off) - 1
+
+
+def test_pairs_with_new_spectra_are_the_extended_store_pairs():
+    """A store of the first rows and the rest as new spectra: the pairs of the whole set that touch a new one."""
+    for split in (3, 6, 8):
+        store = _Store(SPECTRA[:split], PRECURSOR[:split], MODE[:split])
+        mz, it, off = csr(SPECTRA[split:])
+        got = pairs_with(store, mz, it, off, PRECURSOR[split:], MODE[split:])
+        mz, it, off = csr(SPECTRA)
+        want = annotate(candidate_pairs(mz, it, off), off, PRECURSOR, MODE)
+        touch = want["b"] >= split
+        assert {(int(a), int(b)) for a, b in zip(got["a"], got["b"], strict=True)} == \
+            {(int(a), int(b)) for a, b in zip(want["a"][touch], want["b"][touch], strict=True)}
+        order = np.lexsort((got["b"], got["a"]))
+        for k in ("dmz", "icos", "n", "dprec", "same_mode"):
+            np.testing.assert_allclose(got[k][order], want[k][touch], rtol=1e-6)
+
+
+def test_copies_of_store_rows_under_the_rule():
+    """The rows that copy given store rows: 1 copies 0; 5 copies 1 only; 4 is below N_MIN peaks."""
+    store = _Store(SPECTRA, PRECURSOR, MODE)
+    assert copies_of(store, np.array([0])).tolist() == [1]
+    assert copies_of(store, np.array([1])).tolist() == [0, 5]
+    assert copies_of(store, np.array([0, 1])).tolist() == [5]
+    assert copies_of(store, np.array([4])).tolist() == []  # 9 has its peaks, but fewer than N_MIN
+    assert copies_of(store, np.array([4]), n_min=1).tolist() == [9]

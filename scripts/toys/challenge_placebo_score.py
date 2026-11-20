@@ -30,7 +30,6 @@ PLACEBO = ledger_path.resolve()
 OUT = PLACEBO / "scoring"
 V = DATA / "eval_lists/v1"
 RELEASE = DATA / "kaggle/casmi-writer-c2-insert"
-SNAP = DATA / "tmp/basin_20261119/snap/src"
 CROSS = CASE / "cross_writer/scoring"
 BANKS = [
     DATA / f"tmp/aligned_20261116/submit/i_w1_{i}/work" / bank
@@ -1246,10 +1245,8 @@ def report():
 
 
 def reader_source(phase):
-    if phase == "gpu" and os.environ.get("CASMI_F0_CHECKOUT") == "1":
-        return WORK / "src"
     if phase in ("gpu", "prepare-f"):
-        return SNAP
+        return WORK / "src"
     if phase in ("q", "prepare-q"):
         return RELEASE / "src"
     return MAIN / "src"

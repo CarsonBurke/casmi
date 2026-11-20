@@ -76,3 +76,25 @@ def test_placebos_average_each_donor_once_and_keep_match_tiers():
     assert exact["n_donors"] == 2 and exact["n_bags"] == 3
     np.testing.assert_allclose([exact["placebo"], exact["residual"]], [.05, .05])
     assert read.filter(pl.col("assay") == "eight_exact").is_empty()
+
+
+def test_calibrated_provenance_logits_match_the_observation_density_ratio():
+    from scipy.special import softmax
+    from scipy.stats import gumbel_r
+
+    from scripts.rerank.source_bar import posterior_logits
+
+    x = np.array([-.8, .3, 2.1])
+    shift = .7
+    expected = gumbel_r.logpdf(x, loc=shift) - gumbel_r.logpdf(x)
+    np.testing.assert_allclose(softmax(posterior_logits(x, shift)), softmax(expected))
+
+
+def test_source_homolog_holdout_removes_only_one_ch2_step():
+    from scripts.rerank.source_probe import homolog_holdouts
+
+    q = pl.DataFrame({"pool": ["pub", "np", "np", "np", "np", "np"],
+                      "formula": ["C7H12O2", "C6H10O2", "C8H14O2", "C9H16O2", "C8H14O3", "C7H12O2"]})
+    _, train, test = next(row for row in homolog_holdouts(q) if row[0] == "pub")
+    np.testing.assert_array_equal(train, [False, False, False, True, True, False])
+    np.testing.assert_array_equal(test, [True, False, False, False, False, False])

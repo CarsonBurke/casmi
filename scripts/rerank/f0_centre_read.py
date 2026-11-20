@@ -47,8 +47,8 @@ def uncertainty(q: pl.DataFrame, delta: str) -> list[float]:
     return np.nanquantile(np.concatenate(draws), [0.05, 0.95]).tolist()
 
 
-def read(out: Path) -> dict:
-    f = pl.read_parquet(out / "features.parquet")
+def read(out: Path, *, features: pl.DataFrame | None = None, result_file: Path | None = None) -> dict:
+    f = pl.read_parquet(out / "features.parquet") if features is None else features
     frontier = pl.read_parquet(out / "frontier.parquet")
     eval_q = pl.read_parquet(MANIFEST / "queries.parquet", columns=["qid", "formula", "judge_weight", "pool", "cls"])
     listed = (
@@ -71,8 +71,8 @@ def read(out: Path) -> dict:
     queries = (eval_q.join(rr, on="qid", how="left").join(coverage, on="qid", how="left")
          .with_columns(pl.col(*LABELS, "frontier_rows", "direct", "complete").fill_null(0),
                        family=pl.col("formula").map_elements(formula_family, return_dtype=pl.String))
-         .with_columns(gain=pl.col("centred") - pl.col("raw")))
-    queries.write_parquet(out / "rr.parquet")
+         .with_columns(gain=pl.col("centred") - pl.col("raw")).sort("qid"))
+    queries.write_parquet(result_file if result_file is not None else out / "rr.parquet")
     result = {}
     for label, weight in (("uniform", pl.lit(1.0)), ("judge", pl.col("judge_weight").fill_null(0))):
         q = queries.with_columns(weight=weight)
@@ -82,7 +82,16 @@ def read(out: Path) -> dict:
         result[label] = rr_values | {"centre_minus_raw": rr_values["centred"] - rr_values["raw"],
                                      "cluster90": uncertainty(q, "gain")}
     result["by_pool"] = (queries.group_by("pool").agg(pl.len().alias("queries"), *[pl.col(a).mean() for a in LABELS],
-                                                pl.col("direct", "complete", "frontier_rows").sum()).sort("pool").to_dicts())
+                                                       pl.col("direct", "complete", "frontier_rows").sum())
+                         .sort("pool").to_dicts())
+    weighted = pl.col("judge_weight").fill_null(0)
+    result["by_cell"] = (queries.group_by("pool", "cls")
+                        .agg(pl.len().alias("queries"), weighted.sum().alias("weight"),
+                             *[pl.col(a).mean().alias(f"{a}_uniform") for a in LABELS],
+                             *[pl.when(weighted.sum() > 0).then((pl.col(a) * weighted).sum() / weighted.sum())
+                               .alias(f"{a}_judge") for a in LABELS],
+                             pl.col("direct", "complete", "frontier_rows").sum())
+                        .sort("pool", "cls").to_dicts())
     result["paired_table"] = str(PAIRS)
     return result
 

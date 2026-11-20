@@ -64,6 +64,8 @@ def test_the_untrained_judge_is_the_token_head_and_lists_do_not_mix():
     torch.nn.init.normal_(judge.out.weight)
     alone = judge(*t.gather(torch.tensor([2])), pairs=1, group=torch.tensor([0]))
     both = judge(*t.gather(pairs), pairs=3, group=group)
+    sized = judge(*t.gather(pairs, targets=len(tok)), pairs=3, group=group, list_shape=(2, 2))
+    torch.testing.assert_close(sized, both)
     torch.testing.assert_close(both[2], alone[0])  # list 1 does not see list 0
     swapped = judge(*t.gather(torch.tensor([1, 0, 2])), pairs=3, group=group)
     torch.testing.assert_close(swapped[[1, 0, 2]], both)  # a list is a set
@@ -100,3 +102,13 @@ def test_a_writer_free_judge_reads_no_c2_term():
     b = judge(tokens, terms * 7 + 3, seg, pos, pairs=3, group=group)
     torch.testing.assert_close(a, b)
     assert not torch.allclose(a, Judge(vocab=8)(tokens, terms, seg, pos, pairs=3, group=group))
+
+
+def test_spelling_only_pair_table_uses_no_writer_terms():
+    sp_tok = np.array([1, 5, 6, 2, 1, 7, 2])
+    offsets = np.array([0, 4, 7])
+    t = PairTable.from_spellings(sp_tok, offsets, np.array([1, 0, 1]))
+    tokens, terms, seg, pos = t.gather(torch.tensor([2, 1]))
+    assert tokens.tolist() == [7, 2, 5, 6, 2]
+    assert seg.tolist() == [0, 0, 1, 1, 1] and pos.tolist() == [0, 1, 0, 1, 2]
+    assert not terms.any()
