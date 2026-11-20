@@ -362,3 +362,19 @@ Under `data/tmp/toys_20261119/astra/challenge/`, `observe_repeated.parquet` stor
 `data/tmp/toys_20261119/astra/challenge/rank*` | transient conditional ranking experiment | `rank_weights.npz` (722,042 B; four coefficient matrices, 16,384 full-fit corpus IDs and mean labels), `rank_cases.parquet` (118,629 B; 1,893 truth bags, observable source and donor IDs), `rank_pairs.parquet` (196,514 B; per-query conditional AUC arms and matched D5), `rank_frontier.parquet` (93,884 B; top-25 counterfactuals on 250 X / 685 N), `rank_run.json` and `rank_summary.json` (costs/coverage/strata), `rank_ties.json` (5,018 B; adjudication on W1 C2 pools), `rank_notes.md` (predictions and report) | builders `scripts/toys/challenge_rank_{adduct,read,ties}.py`; input T-P panel/nearest-NP scores, registered isomer/anchor FPs, wpack2/SpectrumStore and frozen candidate scores. Model outputs never recompute structure descriptors. Consumer: Astra challenge and C2 ranker design.
 
 `data/tmp/floor_20261120/` | floor-check (ABLATIONS) | `sources.json` (per-library low-peak distribution of the test, corpus stores and raw competition train/test), `kept.json` (sub-1% share inside the 64/128/512 reader caps), `NOTES.md`; about 30 KiB | builders `scripts/floor/{sources,kept}.py` read the stores' `intensity.npy`/`peak_off.npy`/`meta.parquet` and the raw parquet; no new per-spectrum store. Consumer: the floor-check entry.
+
+### Issued-list rerank study
+
+The [rerank study](../ABLATIONS.md#issued-list-ranking-budget-and-reader-2026-11-19-rerank) retains its small
+reproduction and result files under `data/tmp/rerank_20261119/`. No new per-structure or per-spectrum store.
+The allocation reads the existing manifest, issued orders, DB, corpus-anchor and cached Morgan arrays. The
+readers use released all-formula c2 likelihoods, the f0 step-4737 sidecar, legacy W1 forward/inverse evidence
+from the headroom serving table, and the W1 library score table. `inputs.sha256` (1,456 bytes) binds the
+input receipts, archives, score tables and store metadata.
+
+| File | Scope | Size | Builder and consumers |
+| --- | --- | ---: | --- |
+| `allocation_queries.parquet` | 8,250 arm/query rows, W1, weight-2 and shipped25 including misses; original rank, top blocker key and chemistry, formula and one-blocker oracles | 138,414 B | `scripts.rerank.allocate`; both readers, loss attribution |
+| `allocation.csv`, `rivals.csv`, `allocation_usage.json` | 79 arm/source/class/tier and 484 blocker strata; one CPU resource receipt | 69,064 B | `scripts.rerank.allocate`; ablation tables |
+| `reader_queries.parquet`, `reader.csv`, `reader_usage.json` | 2,750 W1 issued-list bags; 702 summary rows; coefficients, coverage and resources for 32 conditional-logit fits | 254,699 B | `scripts.rerank.reader`; hierarchical controls and ablation tables |
+| `hierarchical_queries.parquet`, `hierarchical.csv`, `hierarchical_usage.json` | 2,750 bags; 540 summary rows; coefficients and resources for 24 fits | 198,809 B | `scripts.rerank.hierarchical`; ablation tables |
