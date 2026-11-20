@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import asdict
+from dataclasses import asdict, replace
 
 import numpy as np
 import polars as pl
@@ -84,6 +84,19 @@ def test_chunks_cover_each_instance_once_in_its_bucket():
     n_atoms = np.diff(cols["atom_off"])
     assert all(k == fdata.bucket_of(int(n_atoms[r])) for k, inst in out for r in rows[inst])
     assert len({k for k, _ in out}) > 1
+
+
+def test_wide_wire_batch_preserves_peak_axis_and_output_slots():
+    native = fdata.SHAPES[0]
+    wide = replace(native, peaks=512, edges=4 * native.edges)
+    batch = fdata.Batch.empty(wide, wire=True)
+
+    output = fread.Stream._out(batch, [8, 3], shapes=(wide,))
+
+    assert int(output["bucket"]) == 0
+    view = fdata.wire_of(wide).views(output["buf"])
+    assert view["peak_w"].shape == (wide.spectra, 512)
+    assert view["slot"][:3].tolist() == [8, 3, -1]
 
 
 def test_row_scores_sum_own_spectra_and_null_the_unread():

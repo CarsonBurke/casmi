@@ -159,12 +159,12 @@ def assigned_jobs(jobs, cursor, worker, workers):
         yield jobs[index]
 
 
-def wire_graphs(functions, device):
+def wire_graphs(functions, device, *, shapes=fdata.SHAPES):
     """Capture each used bucket lazily. Replays can share the same pool on one stream."""
     pool = torch.cuda.graph_pool_handle()
     return {
         k: GraphedForward(
-            model, fn, StaticBatch(fdata.wire_of(fdata.SHAPES[k]), device), torch.bfloat16, pool=lambda: pool
+            model, fn, StaticBatch(fdata.wire_of(shapes[k]), device), torch.bfloat16, pool=lambda: pool
         )
         for k, (model, fn) in functions.items()
     }
