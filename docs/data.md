@@ -1647,3 +1647,15 @@ canonical tokens and ordered physical scan IDs. Builder and consumer
 `scripts/physics/c2_peak_train.py` reuses the discriminative cohort and
 separate registered raw tails. The prepared caches do not duplicate
 the all-clean peak payload.
+
+In the registered c2 graft input directory, the full and released-support
+arms add two `.pt` adapter checkpoints (~2.0 MB each), two fit receipts,
+two exact 935,017-row slot exports (~18.7 MB each) and two read receipts.
+Both score 1,347,720 canonical paths on the original c2 spelling banks.
+`scripts/physics/c2_peak_train.py` binds and builds them. Its profile
+receipts record the fitted path and device budgets. The
+[placement export](../data/tmp/physics_20261119/c2_peak_graft/input_raw/placement/)
+is ~39 MB including the combined score frame, Astra's issued lists
+and full per-query ranks, the paired comparison and confidence intervals.
+`scripts/physics/c2_peak_placement.py` builds it using Astra's issuer.
+Consumers are the c2 encoder ablation and the native .510 gate.

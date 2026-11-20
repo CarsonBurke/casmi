@@ -19988,3 +19988,56 @@ intensity features. Absolute likelihood bin normalization and censoring
 are tested separately, with no such absolute score added to this graft.
 [Preparation receipt](data/tmp/physics_20261119/c2_peak_graft/input_raw/parity.json) ·
 [Profile price and decision rule](data/tmp/physics_20261119/c2_peak_graft/PREDICTIONS-TRAIN.md).
+
+**Paired full-source c2 graft, exact .510 placement.** Jobs 22199 and
+22200 fit the same new adapter for 256 updates on 1,017 train lists
+and 31,626 exact spelling paths per pass. The old writer was frozen.
+The full arm used every cleaned source peak in each bound acquisition,
+including restored tails. The control used the exact released peak
+support. Both used the same capacity, mark model, training loss and
+ordered lists. Final 64-update mean losses were .102598 and .102550.
+Each fixed-proposal read covered 1,347,720 canonical paths and 935,017
+compatible exact slots. Astra's replay issued all 2,750 bags.
+
+| Native MRR@25 contrast | Judge | C2 | C3 | C2 firsts won/lost |
+|---|---:|---:|---:|---:|
+| Full minus .510 | +.000194 [−.004583,+.005603] | +.003688 [−.004203,+.013805] | −.004475 [−.011063,+.000690] | 6/21 |
+| Released-support graft minus .510 | −.000807 | +.003845 | −.004571 | 6/21 |
+| Full minus released-support graft | +.001001 [−.000125,+.003145] | −.000157 [−.000479,0] | +.000096 [−.000013,+.000316] | 0/0 |
+
+The full arm passes all three specified point thresholds. The matched
+comparison gives no C2 lift attributable to extra peaks and the observed
+judge gain is larger in the less-clipped stratum. The full-versus-.510
+C2 gains among highly clipped cases are also present in the control,
+including identical firsts. Keep .510 on this evidence. The comparison
+tests the frozen-proposal scorer, and the learned mark bias was neutral
+for Enveda due to no eligible exact repeats.
+
+| Loss at release | Judge-weighted queries (C2) | Full minus .510 judge / C2 | Full minus control judge / C2 |
+|---|---:|---:|---:|
+| >50% | 598 (297) | +.004708 / +.016859 | +.000126 / −.000007 |
+| ≤50% | 1,152 (595) | −.002894 / −.002364 | +.001599 / −.000226 |
+
+The raw >50% stratum covers 1,451 of all 2,750 bags. The table excludes
+zero-weight bags. Intervals use the paired formula-cluster bootstrap.
+[C2 firsts, strata and all confidence intervals](data/tmp/physics_20261119/c2_peak_graft/input_raw/placement/paired_summary.tsv) ·
+[Exact replay and hashes](data/tmp/physics_20261119/c2_peak_graft/input_raw/placement/paired_report.json).
+
+22195 passed the zero-graft CUDA parity and backward profile, pricing the
+initial chain at 552 GPU-s. 22201 spent 100 s before an asynchronous
+misaligned-address CUDA fault in the new attention path. The traceback
+does not identify the kernel. A length-bucketed math backend masks pad
+keys and keeps padded peak work below twice actual peaks. It agreed
+with an independent per-bag reference on odd and empty lengths. Both
+reads used this same backend with the original fitted checkpoints.
+Recovery profile 22206 passed at 64 native owners and a maximum 13,316
+peaks per bag and repriced the chain at 638 GPU-s including the failed
+work. Actual occupied GPU-s were 11 (profile), 39/38 (fits), 100
+(failed read), 7 (reprofile) and 180/181 (reads 22207/22208), totaling
+556. Fits peaked at 1.601 GiB scoped anon, 2.393 GiB RSS and 11.37 GiB
+allocated device. Reads peaked at 1.908 GiB anon, 2.564 GiB RSS and
+1.905 GiB device. Replay 22209 used 5.25 CPU-s and 1.442 GiB scope anon.
+The combined preflight suite passed 33 tests, and the recovery attention
+fixtures passed three. [Predictions and measured-path budgets](data/tmp/physics_20261119/c2_peak_graft/PREDICTIONS-TRAIN.md) ·
+[Original profile](data/tmp/physics_20261119/c2_peak_graft/input_raw/profile.json) ·
+[Recovery profile](data/tmp/physics_20261119/c2_peak_graft/input_raw/read_profile.json).
