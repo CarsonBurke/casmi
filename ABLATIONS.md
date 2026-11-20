@@ -12385,7 +12385,7 @@ displacement are .0648/.0807. Adding catalogue features to measurement scores su
 gain before provenance slopes, but the model's probabilities do not transport reliably between sources.
 
 The hierarchical evidence + provenance arm slightly worsens the formula-fold judge result. It improves the
-source-held-out judge by .0843 over the original conditional reader, with a residual deficit of .0515 to W1.
+source-held-out judge by .0844 over the original conditional reader, with a residual deficit of .0515 to W1.
 When given the truth's provenance, the same within-source scorer gains .1441 on the judge, or .1527
 with sources and their formulas held out. NP C3 alone is +.407 on the judge's within-cell weights, pub C3
 +.155. This contrast isolates the cost of comparing provenances under this factorization, with the true
