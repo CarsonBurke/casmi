@@ -97,7 +97,8 @@ def intervals(rows):
     for name, value, mass in (("native", "weighted", "mass"), ("uniform", "uniform", "count")):
         numer = terms[value].to_numpy()[samples].sum(1)
         denom = terms[mass].to_numpy()[samples].sum(1)
-        estimates[name] = np.quantile(numer[denom > 0] / denom[denom > 0], [.025, .975]).tolist()
+        included = denom > 0
+        estimates[name] = np.quantile(numer[included] / denom[included], [.025, .975]).tolist() if included.any() else None
     return estimates
 
 

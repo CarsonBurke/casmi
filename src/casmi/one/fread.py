@@ -272,35 +272,67 @@ class Stream(torch.utils.data.IterableDataset):
         self.cursor = None
 
     def __iter__(self):
-        from casmi.e2s.kpack import PackedSpectra
-        from casmi.one.fread_runtime import assigned_jobs, instance_arrays
+        from casmi.one.fread_runtime import SortedRecords, assigned_jobs, instance_arrays
         from casmi.structure.graph import graph_cache
 
         info = torch.utils.data.get_worker_info()
         w, workers = (0, 1) if info is None else (info.id, info.num_workers)
         rows, specs = map(np.asarray, instance_arrays(self.out / "instances.npz", "row", "spec"))
-        recs = GraphRecords(graph_cache().columns())
+        fragment_rows = self.out / "fragment_rows.npz"
+        if fragment_rows.is_file():
+            from casmi.molstore import MolStore, mol_cache
+
+            sid, mrow = instance_arrays(fragment_rows, "sid", "mrow")
+            mols = MolStore(mol_cache())
+            recs = SortedRecords(mols)
+            if len(rows):
+                needed = np.unique(rows)
+                at = np.searchsorted(sid, needed)
+                if (at >= len(sid)).any() or not np.array_equal(sid[at], needed):
+                    raise ValueError("The fragment manifest is missing a requested graph")
+        else:
+            sid = mrow = mols = None
+            recs = GraphRecords(graph_cache().columns())
+        from casmi.e2s.kpack import PackedSpectra
+
         sp = fdata.Spectra(PackedSpectra.load(self.out / "spectra"))
+        features = np.asarray(sp.packed.feat) if mols is not None else None
 
         @lru_cache(maxsize=4096)
         def spectrum(s):
-            return fdata.spectrum(sp, s)
+            if features is None:
+                return fdata.spectrum(sp, s)
+            view = slice(*sp.off[s:s + 2])
+            return fdata.Spectrum(
+                sp.mz[view], sp.w[view], features[view], int(sp.lib_id[s]), int(sp.domain_id[s]),
+                int(sp.adduct_id[s]), sp.ce[s], float(sp.precursor_mz[s]), int(sp.charge[s]),
+                float(sp.carrier_mass[s]), int(sp.carrier_h[s]),
+            )
 
         for k, inst in assigned_jobs(self.jobs, self.cursor, w, workers):
             sh = fdata.SHAPES[k]
             urow, first = np.unique(rows[inst], return_index=True)
             last = np.r_[first[1:], len(inst)]
             b, slots = fdata.Batch.empty(sh, self.wire), []
-            for r, a, e in zip(urow, first, last, strict=True):
-                rec = fdata.record(recs, int(r), sh.frags)
+            records = urow if mrow is None else mrow[np.searchsorted(sid, urow)]
+            if mols is not None:
+                mols.read_ahead(records)
+            for r, row, a, e in zip(urow, records, first, last, strict=True):
+                rec = fdata.record(recs, int(row), sh.frags)
                 if rec is None:
                     continue
-                ss = [spectrum(int(s)) for s in specs[inst[a:e]]]
-                if not b.add(int(r), rec, ss):
-                    yield self._out(b, slots)
-                    b, slots = fdata.Batch.empty(sh, self.wire), []
-                    assert b.add(int(r), rec, ss), f"row {r} overflows an empty {sh}"
-                slots += inst[a:e].tolist()
+                while a < e:
+                    stop = min(a + sh.spectra, e)
+                    while not b.add(int(r), rec, [spectrum(int(s)) for s in specs[inst[a:stop]]]):
+                        if b.rows:
+                            yield self._out(b, slots)
+                            b, slots = fdata.Batch.empty(sh, self.wire), []
+                        elif stop - a > 1:
+                            stop = a + (stop - a) // 2
+                        else:
+                            raise ValueError(f"row {r} overflows an empty {sh} for spectrum {specs[inst[a]]}")
+                    slots.extend(inst[a:stop].tolist())
+                    a = stop
             if b.rows:
                 yield self._out(b, slots)
 

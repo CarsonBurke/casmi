@@ -86,13 +86,13 @@ def make_drawings(operations):
     return [(couple(core, (sub,)),) for core, sub in map(json.loads, operations)]
 
 
-def shortlist(rows, blocked):
+def shortlist(rows, blocked, width=WIDTH):
     """One deterministic physical representative for each novel competition key."""
     return (
         rows.filter(pl.col("metric_key").is_not_null())
         .join(blocked.select(KEY), on=KEY, how="anti")
         .sort("qid", "proposal_order").unique(KEY, keep="first", maintain_order=True)
-        .group_by("qid", maintain_order=True).head(WIDTH)
+        .group_by("qid", maintain_order=True).head(width)
         .select(list(CANDIDATE))
     )
 
@@ -116,7 +116,7 @@ class EditProposer:
             self.seeds.update({s: extra.seed(extra.find(s)) for s in missing})
         self.missing_seeds = len(missing)
 
-    def expand(self, parents, blocked, depth):
+    def expand(self, parents, blocked, depth, *, width=WIDTH, drawings=DRAWINGS, exchanges=EXCHANGES, key_workers=0):
         rows = []
         counters = dict(exchange_menu=0, construction_checks=0, fallback_products=0, shortlisted_drawings=0,
                         missing_seed_graphs=self.missing_seeds, seed_queries=0)
@@ -125,7 +125,7 @@ class EditProposer:
             if not any(s is not None for s in seeds):
                 continue
             counters["seed_queries"] += 1
-            products = self.generator.products(seeds, formula, DRAWINGS, exchanges=EXCHANGES,
+            products = self.generator.products(seeds, formula, drawings, exchanges=exchanges,
                                                library=group["in_library"].fill_null(False).to_list())
             counters["exchange_menu"] += products.menu
             counters["construction_checks"] += products.examined
@@ -141,10 +141,10 @@ class EditProposer:
         edits = pl.DataFrame(rows, schema={**schema, "operation": pl.String}, orient="row")
         drawings = cached_values(self.cache, edits["operation"].to_list(), make_drawings,
                                  {"smiles": pl.String}, workers=0, key="operation").drop_nulls("smiles")
-        ids = metric_keys(drawings["smiles"].unique().to_list(), workers=0).rename({"key": "metric_key"})
+        ids = metric_keys(drawings["smiles"].unique().to_list(), workers=key_workers).rename({"key": "metric_key"})
         ids = ids.with_columns(drawing=pl.Series([drawing_id(s) for s in ids["smiles"]], dtype=pl.String))
         parsed = edits.join(drawings, on="operation", validate="m:1").join(ids, on="smiles", validate="m:1")
-        return shortlist(parsed, blocked), counters
+        return shortlist(parsed, blocked, width=width), counters
 
 
 def request(anchors, candidates):
