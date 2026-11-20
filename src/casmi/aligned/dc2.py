@@ -24,7 +24,10 @@ there: removing any share of it from q loses, standalone and fused).
 Embargo (`groups`): every evaluation and S1 query's formula and key, W1's first formula of every evaluation query, the
 Enveda external panel's keys and formulas (`scripts.c2rank.external_embargo`), the prospective bench panels' keys and
 formulas (`data/bench/fresh/v1`). No group of an embargoed formula is built; no catalogue row of an embargoed key is a
-candidate. Folds: 1/20 of the remaining formulas (hash of the Hill formula) are `val`, never trained by any arm: the
+candidate. Held panels (`casmi.data.held_panels`, rule series-guard v2, both series panels): no held structure is a
+member or a candidate, and no held scan is drawn into a bag (`held_rows.npy`, per pack spectrum row). The formula
+vetoes are not applied. The mle/listwise/raw runs of 2026-11-20 predate the guard (`groups/`, 8,040 guarded members):
+equally leaky with each other on the series panels; new runs build `groups_guard/`. Folds: 1/20 of the remaining formulas (hash of the Hill formula) are `val`, never trained by any arm: the
 in-distribution read (`val`), whose spectra are c2's own training spectra for both arms alike (an in-sample read for
 the origin; arms compare on equal footing, absolute levels are inflated).
 """
@@ -47,6 +50,7 @@ import torch.nn.functional as F
 
 from casmi import usage
 from casmi.aligned.pack import FormulaIndex, WriterPack, key_ids
+from casmi.data.held_panels import SERIES, exclusion
 from casmi.aligned.wdata import _evidence, _targets, fill_query, spectra_counts
 from casmi.aligned.writer import ABSENT, EVIDENCE, Writer, config_of
 from casmi.batchbuf import layout, views
@@ -102,13 +106,35 @@ def embargo() -> tuple[set[bytes], np.ndarray, dict]:
     return blocked, np.unique(key_ids(pl.Series(keys))), receipt
 
 
+@dataclass(frozen=True)
+class Held:
+    """The held-panel guard on the writer pack: per pack spectrum row whether it may not train (its structure is held
+    or the guard lists the scan), and the held structures' keys (no member, no candidate)."""
+
+    rows: np.ndarray
+    keys: pl.Series
+
+
+def held_rows(pack: WriterPack, m_key: np.ndarray) -> Held:
+    """`casmi.data.held_panels`' exclusion (rule `SERIES`) mapped onto the pack: a pack row's `spec_id` is its
+    corpus spectrum store row, the index `Exclusion.spectra` is per."""
+    ex = exclusion((SERIES,))
+    spec = pl.read_parquet(pack.path / "spectra.parquet", columns=["spec_id"])["spec_id"].to_numpy()
+    held_mol = np.isin(m_key, key_ids(ex.keys))
+    return Held(rows=ex.spectra[spec] | held_mol[np.asarray(pack.s_mol)], keys=ex.keys)
+
+
 def build_groups(out: Path) -> None:
     out.mkdir(parents=True, exist_ok=True)
     start = time.monotonic()
     with usage.Scope() as scope:
         pack, index = WriterPack(), FormulaIndex(WriterPack().path)
         blocked, blocked_keys, receipt = embargo()
+        guard = held_rows(pack, np.asarray(index.m_key))
+        guard_keys = pl.Series(key_ids(guard.keys), dtype=pl.UInt64).implode()
+        np.save(out / "held_rows.npy", guard.rows)
         mols, off = pack.train_spectra()
+        free = np.add.reduceat(~guard.rows[pack.train_rows], off[:-1]) if len(mols) else np.zeros(0, np.int64)
         canonical = pack.molecules["canonical"].to_numpy()
         m_sp, sp_off = np.asarray(pack.m_sp), np.asarray(pack.sp_off)
         m_f = np.asarray(index.m_f)
@@ -117,12 +143,15 @@ def build_groups(out: Path) -> None:
         f_blocked = np.array([c.tobytes() in blocked for c in f_counts])
         length = (sp_off[m_sp[mols] + 1] - sp_off[m_sp[mols]]).astype(np.int64)  # the first spelling's
         member = pl.DataFrame({"mol": mols, "f": m_f[mols], "key": m_key[mols], "length": length,
-                               "spectra": np.diff(off), "j": np.arange(len(mols))})
+                               "spectra": free, "j": np.arange(len(mols))})
         n_mols = len(member)
         member = member.filter(pl.Series(canonical[mols]) & (pl.col("f") >= 0))
         dropped_noncanonical = n_mols - len(member)
         member = member.filter(~pl.col("key").is_in(pl.Series(blocked_keys, dtype=pl.UInt64).implode()))
         member = member.unique("key", keep="first", maintain_order=True)  # one structure per key
+        n_before_guard = len(member)
+        member = member.filter(~pl.col("key").is_in(guard_keys) & (pl.col("spectra") > 0))
+        dropped_guard = n_before_guard - len(member)
         per_f = member.group_by("f").agg(k=pl.len()).filter(pl.col("k") >= 2)
         eligible = per_f["f"].to_numpy()
         n_eligible_before = len(eligible)
@@ -138,7 +167,8 @@ def build_groups(out: Path) -> None:
                             "length": np.diff(prior_off)[cat_rows].astype(np.int64),
                             "held": np.asarray(pack.prior_held)[cat_rows]})
         cat = (cat.join(member.select("f", "key"), on=["f", "key"], how="anti")
-               .filter(~pl.col("key").is_in(pl.Series(blocked_keys, dtype=pl.UInt64).implode()) & ~pl.col("held"))
+               .filter(~pl.col("key").is_in(pl.Series(blocked_keys, dtype=pl.UInt64).implode()) & ~pl.col("held")
+                       & ~pl.col("key").is_in(guard_keys))
                .drop("held")
                .unique(["f", "key"], keep="first", maintain_order=True))
         fold = np.array([int.from_bytes(hashlib.sha256(c.tobytes()).digest()[:8], "little") % VAL_SHARE == 0
@@ -155,7 +185,9 @@ def build_groups(out: Path) -> None:
                   "formulas_val": int(groups["val"].sum()), "members": len(member), "catalogue_rows": len(cat),
                   "members_by_k": groups["k"].describe().rows(), "catalogue_per_formula": groups["catalogue"].describe().rows(),
                   "train_formulas_by_bucket": np.bincount(bucket[~groups["val"].to_numpy()], minlength=len(LENGTHS) + 1).tolist(),
-                  "embargo": receipt}
+                  "embargo": receipt,
+                  "guard": {"rule": SERIES, "held_keys": guard.keys.len(), "held_pack_rows": int(guard.rows.sum()),
+                            "members_dropped": dropped_guard}}
     report |= {"seconds": time.monotonic() - start, "scope": scope.report(), "main": usage.process()}
     (out / "groups.json").write_text(json.dumps(report, indent=1, default=str) + "\n")
     print(json.dumps(report, indent=1, default=str))
@@ -241,6 +273,7 @@ class Draws:
         self.groups = Groups(self.path, self.fold)
         self.mols, self.off = pack.train_spectra()
         self.rows = pack.train_rows
+        self.held = np.load(self.path / "held_rows.npy", mmap_mode="r")
         counts = spectra_counts(pack)[: self.config.spectra + 1]
         self.counts = counts / counts.sum()
         self.m_sp, self.sp_off, self.sp_tok = np.asarray(pack.m_sp), np.asarray(pack.sp_off), pack.sp_tok
@@ -260,6 +293,7 @@ class Draws:
 
     def _bag(self, rng, v, i, j_mol, quota_rng) -> None:
         own = self.rows[self.off[j_mol]:self.off[j_mol + 1]]
+        own = own[~self.held[own]]
         k = min(int(quota_rng.choice(len(self.counts), p=self.counts)), len(own))
         chosen = np.sort(quota_rng.choice(own, k, replace=False))
         v["formula"][i] = self.m_formula[self.mols[j_mol]]
@@ -664,7 +698,7 @@ def main() -> None:
     a.add_argument("--alpha", type=float, required=True)
     a.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
-    groups = OUT / "groups"
+    groups = OUT / "groups_guard"
     start = time.monotonic()
     if args.cmd == "groups":
         build_groups(groups)
