@@ -17,6 +17,7 @@ import hashlib
 import json
 import tempfile
 import time
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -367,6 +368,47 @@ def archived_spellings(drawings, own_path: Path, pool_path: Path, contests: Path
     return out
 
 
+def _encode_missing(drawings, vocab):
+    result = []
+    for smiles in drawings:
+        try:
+            seq = vocab.encode(smiles)
+        except AssertionError:  # The tokenizer rejects unrepresentable literal characters.
+            seq = None
+        result.append((None if seq is None else seq.astype(np.uint8).tobytes(),))
+    return result
+
+
+def literal_spellings(store, smiles, vocab):
+    """Return exact BOS..EOS uint8 arrays (or None) by literal spelling, using the shared vocabulary cache."""
+    from casmi.cache import cached_values
+
+    strings = list(dict.fromkeys(smiles))
+    if not strings:
+        return {}
+    if len(vocab.tokens) > 256:
+        raise ValueError("native packed vocabulary exceeds a byte")
+    vocab_hash = hashlib.sha256(json.dumps(vocab.tokens, separators=(",", ":")).encode()).hexdigest()
+    table = cached_values(
+        Path(store) / "spellings" / ("literal-v1-" + vocab_hash),
+        strings,
+        partial(_encode_missing, vocab=vocab),
+        {"tokens": pl.Binary},
+        workers=1,
+    )
+    results = {}
+    for text, packed in table.iter_rows():
+        seq = None if packed is None else np.frombuffer(packed, np.uint8)
+        if seq is not None and (
+            len(seq) < 2 or seq[0] != vocab.bos or seq[-1] != vocab.eos or vocab.decode(seq) != text
+        ):
+            raise ValueError("cached lexical tokens disagree with their physical drawing")
+        results[text] = seq
+    if results.keys() != set(strings):
+        raise ValueError("incomplete lexical cache response")
+    return results
+
+
 def prepare_side(
     store: Path,
     iterations: list[int],
@@ -393,13 +435,12 @@ def prepare_side(
         raise ValueError("native packed vocabulary exceeds a byte")
 
     cached = archived_spellings(physical, *archives, vocab) if archives is not None else {}
+    missing = [smiles for smiles in physical["smiles"] if smiles not in cached]
+    recovered = literal_spellings(store, missing, vocab)
     tokens = []
     supported = []
     for smiles in physical["smiles"]:
-        try:
-            seq = cached[smiles] if smiles in cached else vocab.encode(smiles)
-        except AssertionError:  # Vocab.tokenize rejects unrepresentable literal characters.
-            seq = None
+        seq = cached[smiles] if smiles in cached else recovered[smiles]
         ok = seq is not None and len(seq) <= 162
         supported.append(ok)
         if ok:
