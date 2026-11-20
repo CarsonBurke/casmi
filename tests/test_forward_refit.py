@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import signal
 from pathlib import Path
@@ -8,6 +9,8 @@ import numpy as np
 import polars as pl
 import pytest
 
+from casmi import receipt
+from casmi.forward import refit
 from casmi.forward.refit import (
     PreparedFit,
     lease_command,
@@ -44,8 +47,8 @@ def test_series_and_external_embargo_remove_both_fit_and_selection():
     )
     np.testing.assert_array_equal(np.flatnonzero(fit), [5, 6, 9])
     np.testing.assert_array_equal(select, [0, 2])
-    assert counts == {"old_fit_scans": 5, "old_selection_scans": 4, "series_fit_excluded": 1,
-                      "series_selection_excluded": 1, "zenodo_fit_excluded_additional": 1,
+    assert counts == {"old_fit_scans": 5, "old_selection_scans": 4, "joint_guard_fit_excluded": 1,
+                      "joint_guard_selection_excluded": 1, "zenodo_fit_excluded_additional": 1,
                       "zenodo_selection_excluded_additional": 1}
     with pytest.raises(ValueError, match="selection owners"):
         training_rows(eligible, owners, np.array([0]), np.array([8]), np.arange(5), held, outer)
@@ -73,8 +76,59 @@ def test_cooperative_yield_is_deferred_to_the_next_checkpoint_boundary():
     assert signal.getsignal(signal.SIGUSR1) == prior
 
 
-def test_lease_command_is_bounded_and_has_distinct_slice_identities(tmp_path):
-    prepared, run = tmp_path / "signed fit", tmp_path / "run"
+@pytest.fixture
+def staged_fit(tmp_path, monkeypatch):
+    data = tmp_path / "data"
+    prepared = tmp_path / "signed fit"
+    prepared.mkdir()
+
+    def bind(path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture")
+        return receipt.file_digest(path)
+
+    manifest = {
+        "format": refit.FIT_FORMAT, "recipe": {}, "archived_recipe": {"path": "archived.json"}, "data": str(data),
+        "guard": {name: bind(data / "bench" / name) for name in (*refit.GUARD_RECEIPTS, refit.WHOLE_SOURCE_RECEIPT)},
+        "store_stamps": {}, "corpus_meta": bind(data / "corpus/spectra_store/meta.parquet"),
+        "zenodo": {
+            "receipt": bind(data / refit.ZENODO_RECEIPT),
+            "descriptor": bind(data / "splits/panel_enveda_ext_frozen.parquet"),
+        },
+        "split_binding": {},
+    }
+    for name, row in zip(refit.ROW_ARRAYS, (1, 0), strict=True):
+        np.save(prepared / name, np.array([row], dtype=np.uint32))
+    manifest["outputs"] = {name: receipt.file_digest(prepared / name) for name in refit.ROW_ARRAYS}
+    (prepared / "manifest.json").write_text(json.dumps(manifest))
+    monkeypatch.setattr(refit, "recipe", lambda _: {})
+    monkeypatch.setattr(refit, "trainer_source", dict)
+    return data, prepared, manifest
+
+
+def test_new_lease_requires_bound_whole_source_guard(tmp_path, staged_fit):
+    data, prepared, manifest = staged_fit
+    overlay = data / "bench" / refit.WHOLE_SOURCE_RECEIPT
+    overlay.write_text("different overlay")
+    with pytest.raises(ValueError, match="wfsr-tuebingen-v2"):
+        lease_command(prepared, tmp_path / "run", 1, -1)
+    manifest["guard"].pop(refit.WHOLE_SOURCE_RECEIPT)
+    path = prepared / "manifest.json"
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="complete guard receipt set"):
+        PreparedFit.open(prepared)
+    manifest["format"] = 1
+    path.write_text(json.dumps(manifest))
+    assert PreparedFit.open(prepared).train.tolist() == [1]
+    with pytest.raises(ValueError, match="whole-source guard"):
+        lease_command(prepared, tmp_path / "run", 1, -1)
+    with pytest.raises(ValueError, match="whole-source guard"):
+        refit.run_slice(prepared, tmp_path / "run", 1)
+
+
+def test_lease_command_is_bounded_and_has_distinct_slice_identities(tmp_path, staged_fit):
+    _, prepared, _ = staged_fit
+    run = tmp_path / "run"
     first = lease_command(prepared, run, 1, -1)
     second = lease_command(prepared, run, 2, -1)
     assert first[:3] == ["mlq", "submit", "--json"]

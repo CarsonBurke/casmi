@@ -41,7 +41,9 @@ GUARD_RECEIPTS = (
     "np-series/processed-guard-v2/manifest.json",
     "series-guard/weights-v3/report.json",
 )
+WHOLE_SOURCE_RECEIPT = "series-guard/wfsr-tuebingen-v2/manifest.json"
 ZENODO_RECEIPT = "tmp/macro_20261120/panels/enveda_ext_freeze.json"
+FIT_FORMAT = 2
 
 
 def signed(path: Path, expected: dict) -> Path:
@@ -94,7 +96,7 @@ def training_rows(
     eligible: np.ndarray, owners: np.ndarray, old_mols: np.ndarray, old_scans: np.ndarray, old_validation: np.ndarray,
     held: np.ndarray, zenodo: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
-    """Intersect the historical fit/selection split with both independent vetoes."""
+    """Apply the combined acquisition and structure veto, then the independent Zenodo veto."""
     original = eligible & ~np.isin(owners, old_mols)
     original[old_scans] = False
     historical_validation = old_validation[eligible[old_validation]]
@@ -104,8 +106,8 @@ def training_rows(
         raise ValueError("forward selection owners are present in the fit population")
     return fit, select, {
         "old_fit_scans": int(original.sum()), "old_selection_scans": len(historical_validation),
-        "series_fit_excluded": int((original & held).sum()),
-        "series_selection_excluded": int(held[historical_validation].sum()),
+        "joint_guard_fit_excluded": int((original & held).sum()),
+        "joint_guard_selection_excluded": int(held[historical_validation].sum()),
         "zenodo_fit_excluded_additional": int((original & ~held & zenodo).sum()),
         "zenodo_selection_excluded_additional": int((~held & zenodo)[historical_validation].sum()),
     }
@@ -155,7 +157,7 @@ def prepare(data: Path, archived: Path, out: Path) -> dict:
         raise ValueError("the processed and supplemental receipts do not bind the same series guard")
     signed(structures_path, guard["corpus"])
     signed(data / "library/spectra_store/meta.parquet", guard["reference"])
-    held = held_panels.exclusion((held_panels.SERIES,), corpus=corpus, bench=bench)
+    held = held_panels.exclusion(held_panels.CLEAN_SERIES, corpus=corpus, bench=bench)
 
     outer_receipt = data / ZENODO_RECEIPT
     outer = json.loads(outer_receipt.read_text())
@@ -198,10 +200,10 @@ def prepare(data: Path, archived: Path, out: Path) -> dict:
         "selection_owners": key_digest(keys.gather(np.unique(owners[selection]))),
     }
     return {
-        "format": 1, "recipe": historical, "archived_recipe": receipt.file_digest(archived) | {"path": str(archived)},
+        "format": FIT_FORMAT, "recipe": historical, "archived_recipe": receipt.file_digest(archived) | {"path": str(archived)},
         "data": str(data), "corpus_meta": receipt.file_digest(spectrum_path / "meta.parquet"),
         "store_stamps": stamps, "corpus_structures": guard["corpus"], "split_binding": binding,
-        "guard": {name: receipt.file_digest(path) for name, path in zip(GUARD_RECEIPTS, guard_paths, strict=True)},
+        "guard": {name: receipt.file_digest(bench / name) for name in (*GUARD_RECEIPTS, WHOLE_SOURCE_RECEIPT)},
         "zenodo": {"receipt": receipt.file_digest(outer_receipt), "descriptor": receipt.file_digest(outer_file),
                    "keys": external["key"].n_unique(), "formulas": external["formula"].n_unique()},
         "selection_copies": copies, "counts": counts, "outputs": {name: receipt.file_digest(out / name) for name in ROW_ARRAYS},
@@ -220,11 +222,17 @@ class PreparedFit:
     def open(cls, directory: Path) -> PreparedFit:
         path = directory / "manifest.json"
         manifest = json.loads(path.read_text())
-        if manifest["format"] != 1 or manifest["recipe"] != recipe(Path(manifest["archived_recipe"]["path"])):
+        version = manifest["format"]
+        if version not in (1, FIT_FORMAT) or manifest["recipe"] != recipe(Path(manifest["archived_recipe"]["path"])):
             raise ValueError("unsupported forward refit input")
         data = Path(manifest["data"])
+        if version == FIT_FORMAT and set(manifest["guard"]) != {*GUARD_RECEIPTS, WHOLE_SOURCE_RECEIPT}:
+            raise ValueError("forward refit input lacks the complete guard receipt set")
         for name, expected in manifest["guard"].items():
             signed(data / "bench" / name, expected)
+        if version == FIT_FORMAT:
+            signed(data / ZENODO_RECEIPT, manifest["zenodo"]["receipt"])
+            signed(data / "splits/panel_enveda_ext_frozen.parquet", manifest["zenodo"]["descriptor"])
         for name, expected in manifest["store_stamps"].items():
             if stamp(Path(name)) != expected:
                 raise ValueError(f"bound forward array changed: {name}")
@@ -235,6 +243,10 @@ class PreparedFit:
         binding = manifest["split_binding"] | {"guarded_forward": receipt.file_digest(path),
                                                "trainer_source": trainer_source()}
         return cls(data, manifest, binding, train, selection)
+
+    def require_whole_source(self) -> None:
+        if self.manifest["format"] != FIT_FORMAT:
+            raise ValueError("forward refit requires the WFSR and Tübingen whole-source guard")
 
     def require_resume(self, state: dict) -> None:
         if state.get("split_binding") != self.binding or "batches" not in state:
@@ -280,6 +292,7 @@ def run_slice(directory: Path, run: Path, number: int) -> int:
     with yield_signal() as requested, locked(run / ".forward-refit.lock"):
         with usage.Scope(whole=True) as scope:
             fit = PreparedFit.open(directory)
+            fit.require_whole_source()
             cfg = trainer.TrainConfig(run_dir=str(run), molstore=str(fit.data / "molstore/corpus"),
                                       splits=str(fit.data / "splits"), workers=8, checkpoint_minutes=CHECKPOINT_MINUTES,
                                       session_minutes=SESSION_MINUTES)
@@ -305,6 +318,7 @@ def run_slice(directory: Path, run: Path, number: int) -> int:
 
 
 def lease_command(directory: Path, run: Path, number: int, priority: int) -> list[str]:
+    PreparedFit.open(directory).require_whole_source()
     repo = Path(__file__).resolve().parents[3]
     interpreter = os.path.abspath(sys.executable)
     ident = hashlib.sha256(f"{directory}\n{run}\n{number}".encode()).hexdigest()
@@ -345,7 +359,6 @@ def main() -> None:
     if args.action == "lease":
         if args.slice < 1:
             parser.error("--slice must be positive")
-        PreparedFit.open(args.prepared.resolve())
         print(shlex.join(lease_command(args.prepared.resolve(), args.run.resolve(), args.slice, args.priority)))
     elif args.action == "run":
         if args.slice < 1:
