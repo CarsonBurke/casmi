@@ -241,14 +241,15 @@ def _without_docstrings(tree: ast.Module) -> ast.Module:
     return tree
 
 
-def mol_cache() -> CSRCache:
+def mol_cache(cache: Path | None = None) -> CSRCache:
     """The candidate molecules' records shared across runs, keyed by exact SMILES (an InChIKey prefix would
     merge stereoisomers, whose atom order and so records can differ). The name pins the featuriser and
     the fragment limits, which decide a molecule's status. Records it lacks are made from the drawn-graph
     store (`GraphRecordCache`)."""
     from casmi.structure.graph import graph_cache
 
-    return GraphRecordCache(CACHE / f"molstore_k{MAX_K}_f{MAX_FRAGMENTS}_{_featuriser_digest()}", graph_cache())
+    root = CACHE if cache is None else cache / CACHE.name
+    return GraphRecordCache(root / f"molstore_k{MAX_K}_f{MAX_FRAGMENTS}_{_featuriser_digest()}", graph_cache(cache))
 
 
 class GraphRecordCache(CSRCache):

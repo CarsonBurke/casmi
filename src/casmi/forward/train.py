@@ -20,18 +20,19 @@ import math
 import random
 import sys
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
 from torch.utils.data import DataLoader
 
 from casmi.autocull import AutoCullHook, MetricSpec
-from casmi.checkpoint import Checkpointer, save_atomic
+from casmi.checkpoint import Checkpointer, save_atomic, to_cpu
 from casmi.config import parse_config
 from casmi.cuda_graph import GraphedForward, StaticBatch, compile_static, use_expandable_segments
 from casmi.data.domains import DOMAIN_INDEX
@@ -63,6 +64,9 @@ from casmi.training import (
     make_optimizers,
     set_lr_scale,
 )
+
+if TYPE_CHECKING:
+    from casmi.forward.refit import PreparedFit
 
 ROOT = Path(__file__).resolve().parents[3]
 AUTOCULL_EXIT = 3
@@ -543,8 +547,22 @@ def publish_run_state(run: Path, state: dict, total: int, selection_metric: str,
     temporary.replace(metadata)
 
 
-def main(argv: list[str] | None = None) -> None:
-    cfg = parse_config(TrainConfig(), argv)
+def training_population(cfg: TrainConfig, spectra: SpectrumStore, store: MolStore) -> tuple[np.ndarray, np.ndarray]:
+    ok = eligible_spectra(spectra, store, cfg)
+    if cfg.libs:
+        ok &= np.isin(spectra.lib_id, [LIB_INDEX[lib] for lib in cfg.libs])
+    if cfg.fit_lib:
+        spectra.lib_id = np.full_like(spectra.lib_id, LIB_INDEX[cfg.fit_lib])
+    splits = ROOT / cfg.splits
+    train_mask = ok.copy()
+    train_mask[np.isin(spectra.mol_id, np.load(splits / "train_excluded_mols.npy"))] = False
+    train_mask[np.load(splits / "train_excluded_spectra.npy")] = False
+    val = np.load(splits / "val_spectra.npy")
+    return np.flatnonzero(train_mask), val[ok[val]]
+
+
+def train(cfg: TrainConfig, *, refit: PreparedFit | None = None,
+          yield_requested: Callable[[], bool] | None = None) -> None:
     if cfg.session_minutes < 0:
         raise ValueError("session_minutes must be non-negative")
     if cfg.fit_lib and not cfg.init:
@@ -557,24 +575,22 @@ def main(argv: list[str] | None = None) -> None:
     run = ROOT / cfg.run_dir
     run.mkdir(parents=True, exist_ok=True)
 
-    spectra = SpectrumStore()
+    ckpt = run / "last.pt"
+    state = torch.load(ckpt, map_location="cpu", weights_only=False) if ckpt.exists() else None
+    if refit is None:
+        spectra = SpectrumStore()
+        binding = kept_from(cfg)
+    else:
+        if state is not None:
+            refit.require_resume(state)
+        spectra = SpectrumStore(refit.data / "corpus/spectra_store")
+        binding = refit.binding
     store = MolStore(ROOT / cfg.molstore)
     cfg.model.n_adducts = cfg.local.n_adducts = len(spectra.adducts)
-    ok = eligible_spectra(spectra, store, cfg)
-    if cfg.libs:
-        ok &= np.isin(spectra.lib_id, [LIB_INDEX[lib] for lib in cfg.libs])
-    if cfg.fit_lib:
-        spectra.lib_id = np.full_like(spectra.lib_id, LIB_INDEX[cfg.fit_lib])
-    splits = ROOT / cfg.splits
-    train_mask = ok.copy()
-    train_mask[np.isin(spectra.mol_id, np.load(splits / "train_excluded_mols.npy"))] = False
-    train_mask[np.load(splits / "train_excluded_spectra.npy")] = False
-    val_specs = np.load(splits / "val_spectra.npy")
-    val_specs = val_specs[ok[val_specs]]
-    binding = kept_from(cfg)
+    train_specs, val_specs = refit.rows(spectra) if refit is not None else training_population(cfg, spectra, store)
 
     n_peaks = np.diff(spectra.peak_off)
-    train_groups = group_by_mol(np.nonzero(train_mask)[0], spectra.mol_id)
+    train_groups = group_by_mol(train_specs, spectra.mol_id)
     val_groups = group_by_mol(val_specs, spectra.mol_id)
     sampler = MoleculeBatchSampler(train_groups, store, n_peaks, cfg, cfg.seed)
     val_sampler = MoleculeBatchSampler(val_groups, store, n_peaks, cfg, 0, shuffle=False, all_spectra=True)
@@ -583,8 +599,6 @@ def main(argv: list[str] | None = None) -> None:
     collator = make_collator(spectra, shape, cfg)
     train_loader = make_loader(sampler, store, collator, cfg.workers)
     val_loader = ReplayLoader(make_loader(val_sampler, store, collator, cfg.workers))
-    (run / "config.json").write_text(json.dumps(asdict(cfg) | {"shape": asdict(shape)}, indent=2))
-
     epoch0 = sampler.batches()
     steps_per_epoch = len(epoch0)
     total = int(cfg.epochs * steps_per_epoch)
@@ -592,6 +606,15 @@ def main(argv: list[str] | None = None) -> None:
     # the same gradient weight whatever the size of the batch it lands in.
     spectra_per_batch = sum(len(sp) for b in epoch0 for _, sp in b) / steps_per_epoch
 
+    selection_metric = "ranking_macro_mrr25" if cfg.ranking_manifest else "val_ll"
+    if state is not None and (terminal := terminal_checkpoint_status(state, total)) is not None:
+        publish_run_state(run, state, total, selection_metric, status=terminal)
+        print(f"run already {terminal}: step {state['step']}", flush=True)
+        if terminal == "culled":
+            sys.exit(AUTOCULL_EXIT)
+        return
+    if refit is not None and not torch.cuda.is_bf16_supported(including_emulation=False):
+        raise RuntimeError("the guarded forward-v2 recipe requires native CUDA BF16")
     model = build_model(cfg).to(device)
     if cfg.init:
         initialise(model, ROOT / cfg.init, cfg, binding)
@@ -604,7 +627,6 @@ def main(argv: list[str] | None = None) -> None:
     ema = EMA(trained, ema_decay(cfg, steps_per_epoch)) if cfg.ema_epochs > 0 else None
     warmup = max(1, round(cfg.warmup_epochs * steps_per_epoch))
     eval_every = max(1, round(cfg.eval_every_epochs * steps_per_epoch))
-    selection_metric = "ranking_macro_mrr25" if cfg.ranking_manifest else "val_ll"
     tolerance = cfg.ranking_cull_min_delta if cfg.ranking_manifest else cfg.cull_min_delta
     metrics_spec = {selection_metric: MetricSpec("max", tolerance)}
     if ema is not None:
@@ -612,16 +634,7 @@ def main(argv: list[str] | None = None) -> None:
     hook = AutoCullHook(metrics_spec, warmup_evaluations=cfg.cull_warmup, patience_evaluations=cfg.cull_patience)
     progress, best = Progress(), -math.inf
     status, evaluations = "running", []
-    ckpt = run / "last.pt"
-    if ckpt.exists():
-        state = torch.load(ckpt, map_location="cpu", weights_only=False)
-        terminal = terminal_checkpoint_status(state, total)
-        if terminal is not None:
-            publish_run_state(run, state, total, selection_metric, status=terminal)
-            print(f"run already {terminal}: step {state['step']}", flush=True)
-            if terminal == "culled":
-                sys.exit(AUTOCULL_EXIT)
-            return
+    if state is not None:
         if "batches" not in state:
             raise SystemExit(f"{ckpt} counts its schedule in physical updates (before `Progress`); finish it with "
                              "the source it started with")
@@ -659,9 +672,20 @@ def main(argv: list[str] | None = None) -> None:
             random.setstate(state["rng_python"])
         torch.set_rng_state(state["rng_cpu"])
         torch.cuda.set_rng_state(state["rng_cuda"])
-    checkpointer = Checkpointer(ckpt, lambda: resume_record(
-        model, opts, hook, ema, progress, sampler, best, status, selection_metric, evaluations, cfg, shape, binding),
-        cfg.checkpoint_minutes)
+    def current_record() -> dict:
+        return resume_record(
+            model, opts, hook, ema, progress, sampler, best, status, selection_metric, evaluations, cfg, shape, binding,
+        )
+
+    if refit is not None and state is None:
+        # Cold CUDA compilation can spend a large part of a lease before the first physical update.
+        snapshot = to_cpu(current_record())
+        save_atomic(snapshot, ckpt)
+        publish_run_state(run, snapshot, total, selection_metric)
+        del snapshot
+    del state
+    (run / "config.json").write_text(json.dumps(asdict(cfg) | {"shape": asdict(shape)}, indent=2))
+    checkpointer = Checkpointer(ckpt, current_record, cfg.checkpoint_minutes)
 
     ranking = None
     if cfg.ranking_manifest:
@@ -676,7 +700,7 @@ def main(argv: list[str] | None = None) -> None:
     writer = SummaryWriter(run / "tb")
     if progress.step == 0:
         writer.add_text("config", f"```\n{json.dumps(asdict(cfg) | {'shape': asdict(shape)}, indent=2)}\n```")
-    print(f"train {len(train_groups)} molecules / {int(train_mask.sum())} spectra; val {len(val_groups)} molecules / "
+    print(f"train {len(train_groups)} molecules / {len(train_specs)} spectra; val {len(val_groups)} molecules / "
           f"{len(val_specs)} spectra; {sum(p.numel() for p in model.parameters()) / 1e6:.2f}M parameters "
           f"({sum(p.numel() for p in trained):,} in trained tensors); "
           f"{steps_per_epoch} batches/epoch, {total} total, {spectra_per_batch:.0f} spectra/batch; {shape}", flush=True)
@@ -746,7 +770,8 @@ def main(argv: list[str] | None = None) -> None:
                             run / "best.pt")
             seen, t0 = 0, time.time()
         culled = evaluating and decision.should_cull
-        session_due = cfg.session_minutes > 0 and time.monotonic() - session_start >= 60 * cfg.session_minutes
+        session_due = (cfg.session_minutes > 0 and time.monotonic() - session_start >= 60 * cfg.session_minutes
+                       or yield_requested is not None and yield_requested())
         status, save = after_update(status, progress, total, evaluated=evaluating, culled=culled,
                                     session_due=session_due)
         # The run state is published from the checkpoint writer once last.pt is durable.
@@ -769,6 +794,10 @@ def main(argv: list[str] | None = None) -> None:
     writer.close()
     print(f"done step {progress.step} ({progress.batches} planned batches), best {selection_metric} {best:.4f}",
           flush=True)
+
+
+def main(argv: list[str] | None = None) -> None:
+    train(parse_config(TrainConfig(), argv))
 
 
 if __name__ == "__main__":
