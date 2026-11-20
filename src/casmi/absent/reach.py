@@ -14,7 +14,7 @@ Matching is by standard ik14 (the shared identity cache's key); every one-edit h
 competition metric key. A one-edit hit by detach from a seed that contains the truth is flagged `derivative`: a
 genuinely novel compound has no catalogued or measured derivative (`casmi.generate.pipeline.c3_seed_exclusions`).
 
-Products and identities go through the shared caches (`EDIT_CACHE`, `IDENTITY_CACHE`), so a seed is edited once
+Products and identities go through the shared caches (`pipeline.EDIT_CACHE`, `pipeline.IDENTITY_CACHE`), so a seed is edited once
 ever. Queries are processed in blocks so the exploded products never sit in memory whole.
 """
 
@@ -30,7 +30,8 @@ from rdkit import Chem, RDLogger
 from casmi.cache import cached_values
 from casmi.chem import metric_key
 from casmi.generate.edits import EDITS
-from casmi.generate.pipeline import EDIT_CACHE, IDENTITY_CACHE, _identities, _products
+from casmi.generate import pipeline
+from casmi.generate.pipeline import _identities, _products
 
 SEEDS_SCHEMA = {"qid": pl.UInt32, "source": pl.String, "rank": pl.UInt32, "smiles": pl.String}
 EDIT_NAMES = pl.DataFrame({"edit": np.arange(len(EDITS), dtype=np.int64), "edit_name": [e.name for e in EDITS]})
@@ -45,7 +46,7 @@ class Truths:
 
 def ik14s(smiles: list[str], workers: int) -> pl.DataFrame:
     """(smiles, ik14) through the shared identity cache."""
-    ident = cached_values(IDENTITY_CACHE, smiles, _identities,
+    ident = cached_values(pipeline.IDENTITY_CACHE, smiles, _identities,
                           {"ik14": pl.String, "formula": pl.String, "mono": pl.Float64}, workers, chunk=256)
     return ident.select("smiles", "ik14")
 
@@ -55,10 +56,10 @@ def neighbours(smiles: list[str], workers: int) -> pl.DataFrame:
     seeds = pl.DataFrame({"smiles": smiles}).unique()
     tasks = seeds.join(EDIT_NAMES.select("edit"), how="cross").with_columns(
         task=pl.concat_str(pl.col("edit").cast(pl.String), "smiles", separator="\t"))
-    done = cached_values(EDIT_CACHE, tasks["task"].to_list(), _products, {"products": pl.List(pl.String)}, workers,
+    done = cached_values(pipeline.EDIT_CACHE, tasks["task"].to_list(), _products, {"products": pl.List(pl.String)}, workers,
                          chunk=64, key="task")
     prods = (tasks.join(done, on="task").select("smiles", "edit", product="products")
-             .explode("product").drop_nulls("product"))
+             .explode("product", empty_as_null=True).drop_nulls("product"))
     ident = ik14s(prods["product"].unique().to_list(), workers).rename({"smiles": "product"})
     return (prods.join(ident, on="product").drop_nulls("ik14")
             .select("smiles", "edit", "ik14", "product").unique(["smiles", "edit", "ik14"]))
@@ -128,4 +129,4 @@ def reach(seeds: pl.DataFrame, truths: Truths, edit_k: dict[str, int], workers: 
         edit1_key_ok=pl.Series(keys, dtype=pl.String) == hits["key"],
         derivative=pl.Series(contains) & pl.Series(kinds[hits["edit1_edit"].to_numpy()] == "detach"))
     return (out.join(flags, on=["qid", "source"], how="left")
-            .join(EDIT_NAMES.rename({"edit": "edit1_edit"}), on="edit1_edit", how="left"))
+            .join(EDIT_NAMES.rename({"edit": "edit1_edit", "edit_name": "edit1_name"}), on="edit1_edit", how="left"))
