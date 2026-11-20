@@ -169,3 +169,68 @@ def test_restore_reads_a_predating_recipe_as_it_ran():
     old = {k: v for k, v in asdict(ftrain.Recipe()).items() if k != "lib_dropout"}
     assert ftrain.restore({"recipe": old}).lib_dropout == 0.0
     assert ftrain.restore({"recipe": asdict(ftrain.Recipe(lib_dropout=0.3))}).lib_dropout == 0.3
+
+
+@pytest.mark.parametrize("save", [np.savez, np.savez_compressed])
+def test_instance_arrays_keep_existing_layout(tmp_path, save):
+    from casmi.one.fread_runtime import instance_arrays
+
+    path = tmp_path / "instances.npz"
+    rows = np.array([1, 2, 2, 4], dtype=np.int64)
+    specs = np.array([9, 5, 8, 9], dtype=np.int32)
+    save(path, row=rows, spec=specs)
+    a, b = instance_arrays(path, "row", "spec")
+    np.testing.assert_array_equal(a, rows, strict=True)
+    np.testing.assert_array_equal(b, specs, strict=True)
+    assert isinstance(a, np.memmap) == (save is np.savez)
+    assert isinstance(b, np.memmap) == (save is np.savez)
+
+
+def test_dynamic_workers_claim_each_chunk_once():
+    from multiprocessing import get_context
+
+    from casmi.one.fread_runtime import assigned_jobs
+
+    jobs = list(range(9))
+    cursor = get_context("forkserver").Value("q", 0)
+    workers = [assigned_jobs(jobs, cursor, i, 2) for i in range(2)]
+    # The second worker is free to pick up the next job while the first is busy.
+    assert next(workers[0]) == 0
+    assert list(workers[1]) == jobs[1:]
+    assert list(workers[0]) == []
+
+
+def test_serialized_raw_guard_preserves_compile_fallback():
+    from casmi.one.fread_runtime import guarded_raw
+
+    class Package:
+        def guard_check(self, batch):
+            return False
+
+        def __call__(self, batch):
+            pytest.fail("an incompatible package ran")
+
+    packaged = {0: "raw.ptd"}
+    made = []
+
+    def fallback():
+        made.append(True)
+        return lambda batch: batch + 1
+
+    forward = guarded_raw(Package(), fallback, packaged, 0)
+    assert forward(3) == 4
+    assert forward(4) == 5
+    assert not packaged and len(made) == 1
+
+
+def test_shared_jobs_keep_order_and_slot_dtype():
+    from casmi.one.fread_runtime import SharedJobs
+
+    original = [(2, np.array([3, 1, 4], np.int32)), (0, np.array([9], np.int32))]
+    shared = SharedJobs(original)
+    assert shared.indices.is_shared()
+    assert len(shared) == len(original)
+    for i, (bucket, slots) in enumerate(original):
+        actual_bucket, actual_slots = shared[i]
+        assert actual_bucket == bucket
+        np.testing.assert_array_equal(actual_slots, slots, strict=True)

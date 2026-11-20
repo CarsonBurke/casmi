@@ -1,0 +1,269 @@
+"""Wire batch execution shared by frozen F readers."""
+
+from __future__ import annotations
+
+import hashlib
+import inspect
+import math
+import multiprocessing as mp
+import os
+import pickle
+import struct
+import zipfile
+from copy import deepcopy
+from functools import partial
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from casmi.cuda_graph import GraphedForward, StaticBatch
+from casmi.one import fdata
+
+
+def instance_arrays(path: Path, *names: str) -> tuple[np.ndarray, ...]:
+    """Map the uncompressed .npy members written by np.savez so workers share the prepared input pages."""
+    mmap_members = []
+    local_header = struct.Struct("<4s22xHH")
+    with path.open("rb") as file, zipfile.ZipFile(file) as archive:
+        for name in names:
+            member = archive.getinfo(f"{name}.npy")
+            if member.compress_type != zipfile.ZIP_STORED or member.flag_bits & 1:
+                break
+            file.seek(member.header_offset)
+            signature, name_size, extra_size = local_header.unpack(file.read(local_header.size))
+            if signature != b"PK\x03\x04":
+                raise zipfile.BadZipFile(f"{path}: malformed local header for {member.filename}")
+            file.seek(name_size + extra_size, os.SEEK_CUR)
+            member_start = file.tell()
+            version = np.lib.format.read_magic(file)
+            if version == (1, 0):
+                shape, order, dtype = np.lib.format.read_array_header_1_0(file)
+            elif version == (2, 0):
+                shape, order, dtype = np.lib.format.read_array_header_2_0(file)
+            else:
+                break
+            if dtype.hasobject:
+                break
+            offset = file.tell()
+            if offset + math.prod(shape) * dtype.itemsize != member_start + member.file_size:
+                raise zipfile.BadZipFile(f"{path}: invalid array size for {member.filename}")
+            mmap_members.append(
+                np.memmap(
+                    file, dtype=dtype, mode="r", offset=offset, shape=shape, order="F" if order else "C"
+                )
+            )
+        else:
+            return tuple(mmap_members)
+        file.seek(0)
+        with np.load(file) as data:
+            return tuple(data[name] for name in names)
+
+
+def batch_loader(stream, workers, *, optimized, pin_memory=True):
+    """Keep a small queue of pinned batches and assign the next chunk to the next free worker."""
+    options = {}
+    if workers:
+        context = mp.get_context("forkserver")
+        if optimized:
+            context.set_forkserver_preload(["torch", "numba", "polars", "casmi.molstore", "casmi.one.fdata"])
+            stream.cursor = context.Value("q", 0)
+            if workers > 1 and stream.jobs:
+                stream.jobs = SharedJobs(stream.jobs)
+        options.update(
+            multiprocessing_context=context, prefetch_factor=2 if optimized else 4, in_order=not optimized
+        )
+    return torch.utils.data.DataLoader(
+        stream, batch_size=None, num_workers=workers, pin_memory=pin_memory, **options
+    )
+
+
+class SharedJobs:
+    """One instance-index allocation for forkserver workers that can claim any chunk."""
+
+    def __init__(self, jobs):
+        self.buckets = tuple(k for k, _ in jobs)
+        sizes = [len(inst) for _, inst in jobs]
+        self.offsets = np.r_[0, np.cumsum(sizes)]
+        dtype = torch.from_numpy(jobs[0][1]).dtype
+        self.indices = torch.empty(int(self.offsets[-1]), dtype=dtype).share_memory_()
+        values = self.indices.numpy()
+        for (_, inst), start, end in zip(jobs, self.offsets[:-1], self.offsets[1:], strict=True):
+            values[start:end] = inst
+
+    def __len__(self):
+        return len(self.buckets)
+
+    def __getitem__(self, job):
+        start, end = self.offsets[job : job + 2]
+        return self.buckets[job], self.indices[start:end].numpy()
+
+
+def assigned_jobs(jobs, cursor, worker, workers):
+    if cursor is None:
+        yield from jobs[worker::workers]
+        return
+    while True:
+        with cursor.get_lock():
+            index = cursor.value
+            if index == len(jobs):
+                return
+            cursor.value += 1
+        yield jobs[index]
+
+
+def wire_graphs(functions, device):
+    """Capture each used bucket lazily. Replays can share the same pool on one stream."""
+    pool = torch.cuda.graph_pool_handle()
+    return {
+        k: GraphedForward(
+            model, fn, StaticBatch(fdata.wire_of(fdata.SHAPES[k]), device), torch.bfloat16, pool=lambda: pool
+        )
+        for k, (model, fn) in functions.items()
+    }
+
+
+def raw_package_path(root, shape, model, device):
+    from casmi.f0_runtime import package_path
+
+    binding = package_path(root, shape, model.f.config.d_cond, device=device)
+    source = inspect.getsource(raw_forward) + inspect.getsource(build_raw_package)
+    key = hashlib.sha256(source.encode()).hexdigest()[:16]
+    return binding.with_name(f"{binding.stem}-raw-{key}.ptd")
+
+
+def raw_forward(model):
+    # Keep the acquisition and noise modules inside the same traced call as spectrum_ll.
+    def forward(batch):
+        return model(batch)
+
+    return forward
+
+
+def raw_on_wire(fn, wire):
+    return fn(fdata.on_device(wire))
+
+
+@torch.no_grad()
+def build_raw_package(path, model, shape, device):
+    """Build the raw spectrum forward for one static shape. The verifier publishes it."""
+    wire = fdata.wire_of(shape)
+    example = fdata.on_device(wire.views(torch.zeros(wire.nbytes, dtype=torch.uint8, device=device)))
+    with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+        compiled = torch.compile(raw_forward(model), dynamic=False, fullgraph=True).aot_compile(
+            ((example,), {})
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    compiled.save_compiled_function(str(path), external_data={"model": model})
+
+
+def guarded_raw(compiled, make_fallback, packaged, bucket):
+    checked = False
+
+    def forward(batch):
+        nonlocal checked, compiled
+        if not checked:
+            checked = True
+            if not compiled.guard_check(batch):
+                print(f"bucket {bucket}: executable guards changed, using torch.compile", flush=True)
+                packaged.pop(bucket)
+                compiled = make_fallback()
+        return compiled(batch)
+
+    return forward
+
+
+def raw_functions(model, buckets, device, package_root=None):
+    """Fall back to the original static Dynamo forward for buckets with no verified executable."""
+    from casmi.one.ftrain import read_fn
+
+    functions, packaged = {}, {}
+
+    def fallback():
+        return partial(torch.compile(read_fn, dynamic=False), model)
+
+    for k in sorted(buckets):
+        fn = None
+        path = (
+            None if package_root is None else raw_package_path(package_root, fdata.SHAPES[k], model, device)
+        )
+        if path is not None and path.is_file():
+            try:
+                with path.open("rb") as package:
+                    compiled = torch.compiler.load_compiled_function(
+                        package, f_globals=globals(), external_data={"model": model}
+                    )
+            except (OSError, RuntimeError, ValueError, pickle.UnpicklingError, EOFError) as error:
+                print(f"bucket {k}: cannot load {path.name}, using torch.compile ({error})", flush=True)
+            else:
+                packaged[k] = path.name
+                fn = guarded_raw(compiled, fallback, packaged, k)
+        functions[k] = model, partial(raw_on_wire, fn if fn is not None else fallback())
+    return functions, packaged
+
+
+def lookup_functions(model, buckets, paths, slot, cond, noise, *, aot=False, lookup_padding=0):
+    """Read a wire batch using cached acquisition and noise values indexed by instance slot."""
+    from casmi import f0_runtime
+
+    functions = {}
+    legacy = buckets - paths.keys()
+    if paths and not aot:
+        package_model = model
+        if legacy:
+            # Use the same device storage with separate module bindings and gradient flags.
+            shared = {id(p): torch.nn.Parameter(p.detach(), requires_grad=False) for p in model.parameters()}
+            shared.update({id(b): b for b in model.buffers()})
+            package_model = deepcopy(model, shared)
+        package_model.f.acquisition = f0_runtime.Precomputed()
+        package_model.f.noise = f0_runtime.Precomputed()
+        package_slot, package_cond, package_noise = slot, cond, noise
+        if lookup_padding:
+            package_slot = torch.cat((slot, slot.new_zeros(lookup_padding)))
+        tail = max(lookup_padding, 2 - len(cond))
+        if tail:
+            package_cond = torch.cat((cond, cond.new_zeros((tail, cond.shape[1]))))
+            package_noise = torch.cat((noise, noise.new_zeros((tail, noise.shape[1]))))
+        # Match the serialized guard's metadata on detached, no-grad inputs.
+        package_cond = package_cond.detach().requires_grad_()
+        package_noise = package_noise.detach().requires_grad_()
+        for k, path in paths.items():
+            fn = f0_runtime.load_dynamo(path, package_model, package_slot, package_cond, package_noise)
+            functions[k] = package_model, fn
+    elif paths:
+        if (
+            cond.shape[1] != model.f.config.d_cond
+            or cond.dtype != torch.float32
+            or noise.dtype != torch.float32
+        ):
+            raise ValueError("cached acquisition or noise tensors disagree with the f0 executable signature")
+
+        def acquisition(wire):
+            ids = slot[wire["slot"]]
+            return cond[ids], noise[ids]
+
+        for k, path in paths.items():
+            functions[k] = model, f0_runtime.load_package(path, model, acquisition, cond.device)
+
+    if legacy:
+        model.f.acquisition, model.f.noise = Values(cond), Values(noise)
+
+        def forward(batch):
+            ids = slot[batch["slot"]]
+            batch["lib"], batch["peak_feat"] = ids, ids
+            return model(batch)
+
+        for k in legacy:
+            functions[k] = model, partial(raw_on_wire, torch.compile(forward, dynamic=False))
+    return functions
+
+
+class Values(torch.nn.Module):
+    """A cached model input, looked up by acquisition ID."""
+
+    def __init__(self, values):
+        super().__init__()
+        self.register_buffer("values", values, persistent=False)
+
+    def forward(self, ids, *unused):
+        return self.values[ids]

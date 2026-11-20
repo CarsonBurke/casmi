@@ -72,14 +72,13 @@ def prepare(out):
     np.savez(out / "assignment.npz", archive=expected, pos=np.arange(len(rows)), control=np.arange(len(rows)))
 
 
-def build(out, dynamo, bucket):
+def build(out, dynamo, bucket, package_root=None):
     import torch
     from torch._inductor import config
 
     native.casmi.__path__.append(str(native.WORK / "src/casmi"))
-    from casmi.one.ftrain import cap_compile_pool
-
     from casmi import f0_runtime
+    from casmi.one.ftrain import cap_compile_pool
 
     run = native.RUN
     if native.file_sha(run / "last.pt") != f0_runtime.F0_SHA256:
@@ -91,7 +90,7 @@ def build(out, dynamo, bucket):
         torch.set_num_threads(2)
     model = f0_runtime.load_ema(run, device)
     dim = model.f.noise.cond.in_features
-    root = native.MAIN / "data/cache/torchinductor_f0_step4737/aoti"
+    root = native.MAIN / "data/cache/torchinductor_f0_step4737/aoti" if package_root is None else package_root
     packages = []
     # The host launcher runs for warm-up and capture. CUDA replays the captured
     # kernels directly, so optimising this C++ wrapper adds build cost only.
@@ -125,7 +124,7 @@ def build(out, dynamo, bucket):
     return dict(packages=packages, gpu_peak_gb=torch.cuda.max_memory_allocated() / 2**30)
 
 
-def profile(out, label, aot, optimized_loader, dynamo, bucket, lookup_padding):
+def profile(out, label, aot, optimized_loader, dynamo, bucket, lookup_padding, package_root=None):
     import torch
 
     native.OUT = out
@@ -133,7 +132,7 @@ def profile(out, label, aot, optimized_loader, dynamo, bucket, lookup_padding):
         start = time.monotonic()
         receipt = native.gpu(
             0, 2, profile=True, aot=aot, optimized_loader=optimized_loader, dynamo=dynamo, bucket=bucket,
-            lookup_padding=lookup_padding,
+            lookup_padding=lookup_padding, package_root=package_root,
         )
         receipt["scorer_wall_s"] = time.monotonic() - start
     with np.load(out / "ll_0.npz") as scored, np.load(out / "assignment.npz") as expected:
@@ -141,6 +140,14 @@ def profile(out, label, aot, optimized_loader, dynamo, bucket, lookup_padding):
         ll = scored["ll"][mine]
         ref = expected["archive"][mine]
         receipt["parity"] = {"job_21750": differences(ll, ref)}
+        with np.load(out / "chunks.npz") as plan:
+            counts = np.diff(plan["offset"])
+            buckets = np.empty(len(mine), dtype=np.int8)
+            buckets[plan["index"]] = np.repeat(plan["bucket"], counts)
+        receipt["parity"]["buckets"] = {
+            int(k): differences(ll[buckets[mine] == k], ref[buckets[mine] == k])
+            for k in np.unique(buckets[mine])
+        }
     baseline = out / "baseline-scores.npz"
     if (aot or optimized_loader or dynamo) and baseline.exists():
         with np.load(baseline) as scored:
@@ -212,6 +219,7 @@ def main():
     backends.add_argument("--validated-packages", action="store_true", help="use the production package selection")
     parser.add_argument("--bucket", type=int, choices=range(4))
     parser.add_argument("--lookup-padding", type=int, default=0)
+    parser.add_argument("--package-root", type=Path, help="stage or verify executables outside the served cache")
     parser.add_argument("--optimized-loader", action="store_true")
     parser.add_argument("--build-package", action="store_true")
     parser.add_argument("--loader-only", type=int, metavar="WORKERS")
@@ -225,7 +233,7 @@ def main():
     elif args.build_package:
         dynamo = not args.aot
         with native.usage.Scope(whole=True, interval=0.1) as scope:
-            receipt = build(args.out, dynamo, args.bucket)
+            receipt = build(args.out, dynamo, args.bucket, args.package_root)
         receipt_name = "build-dynamo-usage.json" if dynamo else "build-usage.json"
         native.write_json(args.out / receipt_name, receipt | {"scope": scope.report()})
     elif args.loader_only:
@@ -246,6 +254,7 @@ def main():
             args.out, label, args.aot,
             args.aot or args.optimized_loader or args.dynamo_package or args.validated_packages,
             None if args.validated_packages else args.dynamo_package, args.bucket, args.lookup_padding,
+            args.package_root,
         )
 
 

@@ -15,7 +15,6 @@ import os
 import sys
 import time
 from collections import Counter
-from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
 
@@ -35,19 +34,34 @@ DYNAMO_ATOMS = (24, 40)  # Full paired parity passed with shifted lookup extents
 COLS = ["qid", "drawing_id"]
 # Inherited when a forkserver child imports __mp_main__.
 GPU = "gpu" in sys.argv
+CHECKOUT = GPU and os.environ.get("CASMI_F0_CHECKOUT") == "1"
 if GPU:
     os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
     os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", str(MAIN / "data/cache/torchinductor_f0_step4737"))
-sys.path.insert(0, str(SNAP if GPU else MAIN / "src"))
+sys.path.insert(0, str(WORK / "src" if CHECKOUT else SNAP if GPU else MAIN / "src"))
 import casmi  # noqa: E402
 
-if not GPU:
+if GPU:
+    casmi.__path__.append(str(WORK / "src/casmi"))
+else:
     casmi.__path__.append(str(SNAP / "casmi"))
+import casmi.one  # noqa: E402
 
-from casmi.one import fdata, fread  # noqa: E402
+casmi.one.__path__.append(str(WORK / "src/casmi/one"))
 
 from casmi import usage  # noqa: E402
 from casmi.e2s.kpack import PackedSpectra  # noqa: E402
+from casmi.one import fdata, fread  # noqa: E402
+from casmi.one.fread_runtime import (  # noqa: E402
+    assigned_jobs,
+    instance_arrays,
+    lookup_functions,
+    wire_graphs,
+)
+from casmi.one.fread_runtime import batch_loader as wire_batch_loader  # noqa: E402
+
+if CHECKOUT and any(not Path(module.__file__).resolve().is_relative_to(WORK / "src") for module in (casmi, fdata, fread)):
+    raise RuntimeError("CASMI_F0_CHECKOUT requires importing the checkout before any snapshot casmi modules")
 
 
 def write_json(path, values):
@@ -347,16 +361,7 @@ class CachedStream(fread.Stream):
     read_ahead_fragments = True
 
     def assigned_jobs(self, worker, workers):
-        if self.cursor is None:
-            yield from self.jobs[worker::workers]
-            return
-        while True:
-            with self.cursor.get_lock():
-                index = self.cursor.value
-                if index == len(self.jobs):
-                    return
-                self.cursor.value += 1
-            yield self.jobs[index]
+        return assigned_jobs(self.jobs, self.cursor, worker, workers)
 
     def _out(self, batch, slots):
         keys = batch.keys
@@ -406,8 +411,7 @@ class CachedStream(fread.Stream):
 
         info = torch.utils.data.get_worker_info()
         worker, workers = (info.id, info.num_workers) if info else (0, 1)
-        with np.load(self.out / "instances.npz") as d:
-            rows, specs = d["row"], d["spec"]
+        rows, specs = map(np.asarray, instance_arrays(self.out / "instances.npz", "row", "spec"))
         store = MolStore(mol_cache())
         records = SortedRecords(store)
         spectra = fdata.Spectra(PackedSpectra.load(self.out / "spectra"))
@@ -467,28 +471,10 @@ class CachedStream(fread.Stream):
 
 
 def batch_loader(out, jobs, *, workers=4, profile=False, optimized=False, pin_memory=True, read_ahead=True):
-    import multiprocessing as mp
-
-    import torch
-
     stream = CachedStream(out, jobs, wire=True)
     stream.profile_batches = profile
     stream.read_ahead_fragments = read_ahead
-    context = mp.get_context("forkserver")
-    if optimized:
-        # These imports do not touch CUDA. Load them once in the forkserver,
-        # whose children then share the read-only pages.
-        context.set_forkserver_preload(["torch", "numba", "polars", "casmi.molstore", "casmi.one.fdata"])
-        stream.cursor = context.Value("q", 0)
-    return torch.utils.data.DataLoader(
-        stream,
-        batch_size=None,
-        num_workers=workers,
-        pin_memory=pin_memory,
-        prefetch_factor=2 if optimized else 4,
-        multiprocessing_context=context,
-        in_order=not optimized,
-    )
+    return wire_batch_loader(stream, workers, optimized=optimized, pin_memory=pin_memory)
 
 
 def stratify(jobs, mrow):
@@ -588,12 +574,12 @@ def plan():
 
 
 def gpu(
-    shard, shards, *, profile=False, aot=False, optimized_loader=True, dynamo=None, bucket=None, lookup_padding=0
+    shard, shards, *, profile=False, aot=False, optimized_loader=True, dynamo=None, bucket=None, lookup_padding=0,
+    package_root=None,
 ):
     import torch
-    from casmi.one.ftrain import cap_compile_pool
 
-    from casmi.cuda_graph import GraphedForward, StaticBatch
+    from casmi.one.ftrain import cap_compile_pool
 
     assert shards == 2, "profile then its entire disjoint remainder"
     assert shard in (0, 1)
@@ -602,9 +588,8 @@ def gpu(
     start = time.monotonic()
     p = json.loads((OUT / "prepare.json").read_text())
     assert p["step"] == STEP and p["checkpoint"] == CHECKPOINT and file_sha(RUN / "last.pt") == CHECKPOINT
-    with np.load(OUT / "instances.npz") as d:
-        mrow, specs = d["row"], d["spec"]
-    n = len(mrow)
+    (specs,) = instance_arrays(OUT / "instances.npz", "spec")
+    n = len(specs)
     mine = np.zeros(n, bool)
     jobs = []
     minimum = np.zeros((len(fdata.SHAPES), 2), np.int64)
@@ -621,15 +606,13 @@ def gpu(
     device = torch.device("cuda")
     torch.set_float32_matmul_precision("high")
     planned = time.monotonic()
-    root = MAIN / "data/cache/torchinductor_f0_step4737/aoti"
+    root = MAIN / "data/cache/torchinductor_f0_step4737/aoti" if package_root is None else package_root
     used = {k for k, _ in jobs}
     paths = {}
     if aot or dynamo is True or (dynamo is None and next(root.glob("*.ptd"), None) is not None):
-        # The model stays pinned to SNAP. Only the executable loader comes from this checkout.
-        casmi.__path__.append(str(WORK / "src/casmi"))
-        from casmi.one.forward import ForwardConfig
-
+        # Executable keys include the selected model source.
         from casmi import f0_runtime
+        from casmi.one.forward import ForwardConfig
 
         cond_dim = ForwardConfig().d_cond
         paths = {
@@ -647,6 +630,7 @@ def gpu(
     resolved_backend = time.monotonic()
     loader = batch_loader(OUT, jobs, profile=profile, optimized=optimized_loader)
     batches = iter(loader) if optimized_loader else loader
+    del jobs, idx, off, bk, ng
     launched = time.monotonic()
     if paths and not legacy:
         model = f0_runtime.load_ema(RUN, device)
@@ -665,75 +649,8 @@ def gpu(
     acquired = time.monotonic()
     slot = torch.as_tensor(np.r_[np.searchsorted(native, specs), 0], device=device)
 
-    functions, models = {}, {}
-    if paths and not aot:
-        package_model = model
-        if legacy:
-            # Use the same device storage with separate module bindings and gradient flags.
-            shared = {id(p): torch.nn.Parameter(p.detach(), requires_grad=False) for p in model.parameters()}
-            shared.update({id(b): b for b in model.buffers()})
-            package_model = deepcopy(model, shared)
-        package_model.f.acquisition = f0_runtime.Precomputed()
-        package_model.f.noise = f0_runtime.Precomputed()
-        package_slot, package_cond, package_noise = slot, cond, noise
-        if lookup_padding:
-            package_slot = torch.cat((slot, slot.new_zeros(lookup_padding)))
-        tail = max(lookup_padding, 2 - len(cond))
-        if tail:
-            package_cond = torch.cat((cond, cond.new_zeros((tail, cond.shape[1]))))
-            package_noise = torch.cat((noise, noise.new_zeros((tail, noise.shape[1]))))
-        # Preserve the serialized guard's metadata on detached, no-grad inputs.
-        package_cond = package_cond.detach().requires_grad_()
-        package_noise = package_noise.detach().requires_grad_()
-        for k, path in paths.items():
-            functions[k] = f0_runtime.load_dynamo(path, package_model, package_slot, package_cond, package_noise)
-            models[k] = package_model
-    elif paths:
-        if cond.shape[1] != cond_dim or cond.dtype != torch.float32 or noise.dtype != torch.float32:
-            raise ValueError("cached acquisition or noise tensors disagree with the f0 executable signature")
-
-        def acquisition(wire):
-            ids = slot[wire["slot"]]
-            return cond[ids], noise[ids]
-
-        for k, path in paths.items():
-            functions[k] = f0_runtime.load_package(path, model, acquisition, device)
-            models[k] = model
-
-    if legacy:
-        class Values(torch.nn.Module):
-            def __init__(self, v):
-                super().__init__()
-                self.register_buffer("values", v, persistent=False)
-
-            def forward(self, ids, *unused):
-                return self.values[ids]
-
-        model.f.acquisition, model.f.noise = Values(cond), Values(noise)
-
-        # The pinned F code reads lib and peak_feat only in acquisition and noise.
-        def forward(b):
-            ids = slot[b["slot"]]
-            b["lib"], b["peak_feat"] = ids, ids
-            return model(b)
-
-        def wire_forward(fn):
-            return lambda wire: fn(fdata.on_device(wire))
-
-        for k in legacy:
-            functions[k] = wire_forward(torch.compile(forward, dynamic=False))
-            models[k] = model
-    pool = torch.cuda.graph_pool_handle()
-    graphs = {
-        k: GraphedForward(
-            models[k],
-            fn,
-            StaticBatch(fdata.wire_of(fdata.SHAPES[k]), device),
-            torch.bfloat16,
-            pool=lambda: pool,
-        )
-        for k, fn in functions.items()
-    }
+    functions = lookup_functions(model, used, paths, slot, cond, noise, aot=aot, lookup_padding=lookup_padding)
+    graphs = wire_graphs(functions, device)
     ll = torch.full((n + 1,), torch.nan, device=device)
     counts = [Counter() for _ in fdata.SHAPES]
     events = [[] for _ in fdata.SHAPES]
@@ -813,6 +730,7 @@ def gpu(
         diffs = np.abs(result[ctrl] - d["archive"][d["pos"][ctrl]])
     report = {
         "step": STEP,
+        "model_source": "checkout" if CHECKOUT else "snapshot",
         "backend": "aot" if aot else "dynamo-mixed" if paths and legacy else "dynamo-package" if paths else "compile",
         "packaged_atom_buckets": [fdata.SHAPES[k].atoms for k in paths],
         "shard": shard,
