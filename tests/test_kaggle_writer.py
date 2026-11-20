@@ -75,6 +75,7 @@ def trees(tmp_path):
     pl.DataFrame({"qid": [0, 0, 0, 1, 1], "ik14": list("ABCEF"), "smiles": list("abcef"), "formula": ["X"] * 5,
                   "score": [9.0, 8.0, 7.0, 2.0, 1.0], "other": range(5),
                   "in_coconut": [True, False, False, False, True], "in_lotus": [False, True, False, False, False],
+                  "in_pubchem": [True, False, True, True, False], "in_library": [False, False, True, False, True],
                   }).write_parquet(test / "cands.parquet")
     release = tmp_path / "release"
     release.mkdir()
@@ -121,17 +122,52 @@ def test_compiler_launcher_without_cache_runs_a_frozen_source_without_the_served
     assert pl.read_csv(root / "submission.csv").rows() == [(0, "w;c"), (1, "f;e")]
 
 
-@pytest.mark.parametrize(("probe", "rows"), [("np_head", [(0, ""), (1, "f;e")]), ("not_np_head", [(0, "w;c"), (1, "")])])
-def test_a_probe_answers_only_the_queries_whose_issued_head_has_its_property(trees, probe, rows):
+# The unprobed answers are query 0: "w" (the stage's written structure W0, no ranking row), "c" (C: PubChem, library);
+# query 1: "f" (F: COCONUT, library, not PubChem), "e" (E: PubChem). A row mask puts the placeholder for its list
+# position in place of each answer it drops; an emptied list is what the real `write_submission` turns into its
+# fallback answer.
+@pytest.mark.parametrize(("probe", "rows"), [
+    ("np_head", [(0, ""), (1, "f;e")]),
+    ("not_np_head", [(0, "w;c"), (1, "")]),
+    ("rows_not_pubchem", [(0, "w;[Ne]"), (1, "f;[Ne]")]),
+    ("rows_pubchem", [(0, "[He];c"), (1, "[He];e")]),
+    ("rows_library", [(0, "[He];c"), (1, "f;[Ne]")]),
+    ("rows_not_library", [(0, "w;[Ne]"), (1, "[He];e")]),
+    ("top1", [(0, "w"), (1, "f")]),
+])
+def test_a_probe_cuts_the_stages_answers_and_keeps_the_frozen_releases_own(trees, probe, rows):
     root, run = trees
-    header = root / "release/casmi-writer.json"
-    header.write_text(json.dumps({**json.loads(header.read_text()), "probe": probe}))
-    done = run("lambda n: n", "--keep", str(root / "keep"))
+    done = run("lambda n: n", "--keep", str(root / "keep"), "--probe", probe)
     assert done.returncode == 0, done.stderr
-    # Query 0's head is the stage's written structure W0, no ranking row; query 1's head F is a COCONUT member.
-    # An emptied list is what the real `write_submission` turns into its fallback answer.
+    assert f"probe {probe}:" in done.stdout
     assert pl.read_csv(root / "submission.csv").rows() == rows
     assert pl.read_csv(root / "keep/plain.csv").rows() == [(0, "a;b"), (1, "e;f")]
+
+
+def test_a_row_mask_and_its_complement_partition_every_list_position():
+    spec = importlib.util.spec_from_file_location("writer_entry", W1)
+    w1 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(w1)
+    chosen = pl.DataFrame({"qid": [0, 1, 2], "smiles": [["w", "b"], ["x", "e"], []]}, schema_overrides={"smiles": pl.List(pl.String)})
+    table = pl.DataFrame({"qid": [0, 0, 1, 1], "ik14": ["A", "B", "X", "E"], "smiles": ["w", "b", "x", "e"]})
+    cands = pl.DataFrame({"qid": [0, 0, 1], "ik14": ["A", "B", "E"], "in_pubchem": [True, False, True]})
+    having = w1.probed(chosen, table, cands, "rows_pubchem")["smiles"].to_list()
+    lacking = w1.probed(chosen, table, cands, "rows_not_pubchem")["smiles"].to_list()
+    assert having == [["w", "[Ne]"], ["[He]", "e"], []] and lacking == [["[He]", "b"], ["x", "[Ne]"], []]
+    for a, b, full in zip(having, lacking, chosen["smiles"].to_list()):
+        assert [x if x not in w1.PLACEHOLDERS else y for x, y in zip(a, b)] == full
+
+
+def test_placeholders_are_valid_structures_with_distinct_competition_keys():
+    from casmi.chem import metric_key, scorer_key
+
+    spec = importlib.util.spec_from_file_location("writer_entry", W1)
+    w1 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(w1)
+    assert len(w1.PLACEHOLDERS) >= 25
+    for key in (metric_key, scorer_key):
+        keys = [key(s) for s in w1.PLACEHOLDERS]
+        assert None not in keys and len(set(keys)) == len(keys)
 
 
 def test_a_probe_reads_a_written_head_that_is_a_ranking_row_as_that_row():
@@ -151,10 +187,8 @@ def test_a_probe_reads_a_written_head_that_is_a_ranking_row_as_that_row():
 
 def test_an_unknown_probe_fails_the_run(trees):
     root, run = trees
-    header = root / "release/casmi-writer.json"
-    header.write_text(json.dumps({**json.loads(header.read_text()), "probe": "np_tail"}))
-    done = run("lambda n: n")
-    assert done.returncode != 0 and "unknown probe 'np_tail'" in done.stderr
+    done = run("lambda n: n", "--probe", "np_tail")
+    assert done.returncode != 0 and "invalid choice: 'np_tail'" in done.stderr
     assert not (root / "submission.csv").exists()
 
 
@@ -286,6 +320,30 @@ def test_a_reduced_commit_run_answers_only_the_pinned_visible_placeholders_first
         return
     assert answered == bootstrap.TREE / "commit/test.parquet"
     assert pl.read_parquet(answered).sort("peak").rows() == [("m1", 1), ("m2", 2), ("m1", 4)]
+
+
+@pytest.mark.parametrize("check", [False, True])
+def test_a_probe_dataset_cuts_the_submission_and_refuses_a_stage_check(bootstrap, monkeypatch, check):
+    for bundle, marker, content in (("competition", "test.parquet", {}), ("assets", "casmi-assets.json", {}),
+                                    ("overlay", "casmi-overlay.json", {"mode": "ranker"}),
+                                    ("writer", "casmi-writer.json", {"arguments": {}}),
+                                    ("probe", "casmi-probe.json", {"probe": "top1"}),
+                                    *((("check", "casmi-ranked.json", {}),) if check else ())):
+        path = bootstrap.INPUT / bundle / marker
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(content))
+    for bundle in ("overlay", "writer"):
+        (bootstrap.INPUT / bundle / "src").mkdir()
+    monkeypatch.setattr(bootstrap, "verify", lambda writer: None)
+    calls = []
+    monkeypatch.setattr(bootstrap.subprocess, "run", lambda args, **kwargs: calls.append(args))
+    if check:
+        with pytest.raises(ValueError, match="writes none"):
+            bootstrap.main()
+        return
+    bootstrap.main()
+    entry = calls[-1][:calls[-1].index("--")]
+    assert entry[entry.index("--probe") + 1] == "top1"
 
 
 def test_compiler_archive_requires_matching_writer_runtime_and_payload(tmp_path, monkeypatch):

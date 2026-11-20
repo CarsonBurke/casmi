@@ -17,6 +17,9 @@ the attached test set is the visible placeholder it pins by digest, only its fir
 answered and the rest get the fallback, so a seam variant reaches the scoring rerun hours sooner. Any other test set,
 and every scoring rerun, is answered whole.
 
+A probe dataset (`casmi-probe.json`: `{"probe": NAME}`; `kaggle/build_assets.py --probe-release`) makes the run a
+leaderboard probe: its answers are cut as `w1.py --probe NAME` describes, on the commit run and the scoring rerun alike.
+
 A fourth dataset marked `casmi-ranked.json` (a served ranking of the visible test, `ranked.parquet`) makes the run a
 check of the writer stage alone: the stage's output and report are left in `writer/` and no submission is written,
 so such a version cannot be submitted.
@@ -146,6 +149,10 @@ def main() -> None:
     assets, overlay, writer = (find(name).parent for name in ("casmi-assets.json", "casmi-overlay.json", "casmi-writer.json"))
     check = find("casmi-ranked.json", required=False)
     archive = find("casmi-writer-compiler.json", required=False)
+    marker = find("casmi-probe.json", required=False)
+    probe = None if marker is None else json.loads(marker.read_text())["probe"]
+    if probe is not None and check is not None:
+        raise ValueError("a probe cuts a submission; a writer-stage check writes none")
     verify(writer)
     header = json.loads((writer / "casmi-writer.json").read_text())
     wheels = sorted(glob.glob(f"{assets}/wheels/*.whl"))
@@ -183,7 +190,7 @@ def main() -> None:
         if not compiler.is_file():
             raise ValueError("compiler archive export requires a writer bundle with compile_cache.py")
         writer_env["CASMI_WRITER_COMPILER_OUT"] = str(keep / "compiler")
-    print("W1:", overlay, "mode:", mode, "writer:", json.dumps(header), "rerun:", rerun, flush=True)
+    print("W1:", overlay, "mode:", mode, "writer:", json.dumps(header), "probe:", probe, "rerun:", rerun, flush=True)
 
     def run(*args: object, path: Path = TREE / "src", module: bool = True, extra_env: dict | None = None) -> None:
         print("+", *args, flush=True)
@@ -206,7 +213,7 @@ def main() -> None:
         return
     mount_entropy_reference(w1_header, overlay, assets, TREE)
     run(writer / "w1.py", "--release", writer, "--source", source, "--test", TREE / "data/test", "--work", work,
-        "--workers", workers,
+        "--workers", workers, *([] if probe is None else ["--probe", probe]),
         *([] if rerun else ["--keep", keep]), "--", "--mode", mode, "--sample", sample,
         "--workers", workers, "--out", WORK / "submission.csv", module=False,
         extra_env=inverse_catalogue_env(w1_header, overlay, assets))

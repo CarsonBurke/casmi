@@ -533,6 +533,15 @@ def test_writer_release_carries_source_checkpoint_entry_point_and_arguments(buil
         builder.stage_writer("stale-writer", None, None, 500, frozen=release, data_root=shared)
 
 
+def test_a_probe_dataset_names_one_of_the_entry_points_probes(builder, tmp_path):
+    builder.stage_probe("probe-top1", "top1", data_root=tmp_path)
+    release = tmp_path / "kaggle/probe-top1"
+    assert json.loads((release / "casmi-probe.json").read_text()) == {"probe": "top1"}
+    assert set(json.loads((release / builder.RELEASE).read_text())["files"]) == {"casmi-probe.json"}
+    with pytest.raises(ValueError, match="unknown probe"):
+        builder.stage_probe("probe-x", "np_tail", data_root=tmp_path)
+
+
 def test_frozen_w1_overlay_keeps_scorers_and_adds_only_performance_assets(builder, tmp_path, monkeypatch):
     monkeypatch.setattr(builder, "ROOT", tmp_path)
     db = "data/db/structures.parquet"

@@ -458,7 +458,7 @@ def committed_source() -> str:
 
 
 def stage_writer(slug: str, run: Path | None, weight: float | None, top: int, stage: dict[str, str] | None = None,
-                 *, frozen: Path | None = None, data_root: Path | None = None, probe: str | None = None,
+                 *, frozen: Path | None = None, data_root: Path | None = None,
                  commit_queries: int | None = None) -> None:
     """Stage writer release `slug`: the source tree, `run`'s best.pt as `run/best.pt`, the frozen release's entry
     point (`kaggle/writer/w1.py`) and the header the kernel reads the stage's arguments from (`arguments`:
@@ -492,9 +492,7 @@ def stage_writer(slug: str, run: Path | None, weight: float | None, top: int, st
         checkpoint = run / "best.pt"
         step = int(torch.load(checkpoint, map_location="cpu", weights_only=False)["step"])
         header = {"run": str(run), "step": step, "arguments": {"weight": weight, "top": top, **(stage or {})}, "head": head}
-    header.pop("probe", None)
-    if probe is not None:
-        header["probe"] = probe  # read by the entry point (`w1.py` PROBES), never passed to the stage
+    header.pop("probe", None)  # probes are their own datasets (`stage_probe`)
     header.pop("commit_queries", None)
     if commit_queries is not None:  # read by the kernel (`casmi_w1_writer.py`), never passed to the stage
         visible = file_digest(data / "raw/competition/test.parquet")["sha256"]
@@ -520,6 +518,21 @@ def stage_writer(slug: str, run: Path | None, weight: float | None, top: int, st
         _write_json(out / "dataset-metadata.json", {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
 
     publish(destination, build)
+
+
+def stage_probe(slug: str, probe: str, data_root: Path | None = None) -> None:
+    """Stage probe dataset `slug`: `casmi-probe.json` naming one of the writer entry point's `PROBES`, which the kernel
+    passes to it (`w1.py --probe`) beside an unchanged writer release."""
+    if probe not in writer_probes():
+        raise ValueError(f"unknown probe {probe!r}")
+    if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
+        raise ValueError("probe slug must be a single dataset name other than assets")
+
+    def build(out: Path) -> None:
+        _write_json(out / "casmi-probe.json", {"probe": probe})
+        _write_json(out / "dataset-metadata.json", {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
+
+    publish((ROOT / "data" if data_root is None else data_root) / "kaggle" / slug, build)
 
 
 def writer_probes() -> dict:
@@ -553,8 +566,8 @@ def main() -> None:
     ap.add_argument("--prior-shift", type=Path,
                     help="casmi.prior_shift artifact calibrated on this Stage 2's held-out scores (test-time adaptation)")
     ap.add_argument("--legacy-folds", type=int, help="explicit fold count from an unmanaged ranker's recipe; not provenance")
-    ap.add_argument("--probe", choices=sorted(writer_probes()),
-                    help="make the writer release a leaderboard probe (`kaggle/writer/w1.py` PROBES)")
+    ap.add_argument("--probe-release", metavar="SLUG", help="stage a leaderboard probe dataset (with --probe)")
+    ap.add_argument("--probe", choices=sorted(writer_probes()), help="the probe it names (`kaggle/writer/w1.py` PROBES)")
     ap.add_argument("--commit-queries", type=int, metavar="N",
                     help="the kernel's commit run answers only the first N visible molecules; the scoring rerun all")
     ap.add_argument("--overlay", metavar="SLUG")
@@ -574,18 +587,22 @@ def main() -> None:
         ap.error("--entropy-reference requires --frozen-w1")
     if args.frozen_writer is not None and (not args.writer or args.overlay):
         ap.error("--frozen-writer requires --writer")
-    if args.probe is not None and not args.writer:
-        ap.error("--probe requires --writer")
+    if (args.probe is None) != (args.probe_release is None):
+        ap.error("--probe-release and --probe go together")
     if args.commit_queries is not None and not args.writer:
         ap.error("--commit-queries requires --writer")
-    if args.data_root is not None and not (args.overlay or args.writer):
-        ap.error("--data-root requires --overlay or --writer")
+    if args.probe_release and (args.writer or args.overlay):
+        ap.error("a probe dataset is staged on its own")
+    if args.data_root is not None and not (args.overlay or args.writer or args.probe_release):
+        ap.error("--data-root requires --overlay, --writer or --probe-release")
+    if args.probe_release:
+        stage_probe(args.probe_release, args.probe, data_root=args.data_root)
+        return
     if args.writer:
         if args.frozen_writer is None and (args.run is None or args.weight is None):
             ap.error("--writer requires --run and --weight")
         stage_writer(args.writer, args.run, args.weight, args.top, dict(x.split("=", 1) for x in args.stage),
-                     frozen=args.frozen_writer, data_root=args.data_root, probe=args.probe,
-                     commit_queries=args.commit_queries)
+                     frozen=args.frozen_writer, data_root=args.data_root, commit_queries=args.commit_queries)
         return
     try:
         inverse = None if args.inverse is None else inverse_models(args.inverse)
