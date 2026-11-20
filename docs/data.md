@@ -1439,3 +1439,37 @@ caches missing parent cuts and graphs. `edits.parquet` records the
 ordered unique novel edits. `result.json` binds them and counts
 exact truth keys at each predeclared cutoff. D27 and the lead use
 the readout to decide whether this proposal path warrants a judge.
+
+## Candidate scorer bench
+
+`data/bench/v3/` (330 MiB) packs 2,750 historical queries with 1,496,054 physical
+W1/actual-write rows and 8,345 guarded TRAIN bags with 579,972 natural
+formula-prior nominations. It uses 50,003 distinct original spectra.
+`peaks/` holds the shared float64 uncapped release m/z and intensity
+arrays with CSR offsets and source-row pointers. The hard-linked raw
+payload includes 515 unused scans from the first build. `{dev,train}/`
+holds query and acquisition metadata, formula codes, metric keys,
+graph and existing score pointers, and available incumbent scores in
+memory-mapped columns. `read_cache_v2/` stores fixed per-query incumbent
+RR, the physical-to-query/key projections and graph extents from the
+shared CSR store. All arrays and sources carry hashes in their local
+bindings. [Builder](../src/casmi/bench/build.py) ·
+[Reader](../src/casmi/bench/__main__.py) ·
+[Usage and split contract](bench.md).
+
+`data/bench/fresh/v1/{fresh-massbank,fresh-enveda}.parquet` holds signed
+prospective identities, exact catalogue witnesses, source accession,
+instrument, adduct, energy and uncapped release peaks. MassBank has
+75 keys and 1,075 scans. Enveda has 102 keys and 330 scans. Together their
+manifest files are about 318 KiB. `{massbank,enveda}-input/` holds
+the standard serving input and per-query reference exclusions bound
+to `data/library` (about 1 MiB combined). The original identity manifests and
+`answers.parquet` are evaluator inputs. [Panel builder](../scripts/bench/panel.py) ·
+[Blind input preparation](../scripts/bench/prepare.py) ·
+[Manifest and hashes](../data/bench/fresh/v1/manifest.json).
+
+`data/tmp/bench_20261120/` retains the exposure audit, build receipts,
+parity and fit/read latency records used in ABLATIONS. Its run folders
+hold just the small ridge weights, paired query RR and measurements.
+[Audit](../data/tmp/bench_20261120/audit.json) ·
+[Timed scorer](../src/casmi/bench/example.py).
