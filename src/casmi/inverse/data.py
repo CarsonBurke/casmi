@@ -131,7 +131,7 @@ def collate_fingerprints(fps: list[tuple[np.ndarray, np.ndarray]]) -> Fingerprin
                                         np.array([len(i) for i, _ in fps], np.int64))
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def pack_first_fit(sizes: np.ndarray, row_len: int, rows: int) -> tuple[np.ndarray, np.ndarray]:
     """First-fit decreasing: (row, offset) of each item in rows of `row_len`; row -1 for items that fit
     in none of `rows` rows."""
