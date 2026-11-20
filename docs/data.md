@@ -1727,3 +1727,11 @@ parity and fit/read latency records used in ABLATIONS. Its run folders
 hold just the small ridge weights, paired query RR and measurements.
 [Audit](../data/tmp/bench_20261120/audit.json) ·
 [Timed scorer](../src/casmi/bench/example.py).
+
+`data/tmp/gate_20261120/` (about 104 MB) holds the write-gate study (`casmi.gate`, ABLATIONS 2026-11-20 "Write
+gate"). `run2/` and `run3/` hold held-out log P per bench v3 dev row for each variant (`scores_*.npy`, row-aligned
+to the pack, NaN outside the release's ordered rows), per-query RR/gate/NLL (`per_query.parquet`), contrasts,
+coefficients and prevalence reads (`result.json`), EM/oracle prior reads (`run2/adapt.json`) and official
+`casmi.bench` reads (`run2/bench_*`). Built by `python -m casmi.gate.run` and `python -m casmi.gate.adapt` from
+`data/bench/v3` and `data/eval_lists/v1/rows.parquet`. The consumer is `casmi.gate.scorer:load`.
+[Result](../data/tmp/gate_20261120/RESULT.md)
