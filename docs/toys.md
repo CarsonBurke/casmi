@@ -82,7 +82,9 @@ Results and status: ABLATIONS.md entries named `toy-*`.
   T-U continues on holder retrieval.
 - Correction (2026-11-20, Astra challenge): the T-A full-window cap (.61-.79) is an out-of-calibration
   extrapolation (dependence alone spans .61-.87), and "c2 loses .30 to separable rivals" counts losses against a
-  one-sided oracle. Replacing c2 on all rivals gives -.016 or +.062. Both are removed from decisions: the ceiling and
+  one-sided oracle. With the comparator's null policy fixed (missing scores rank below a finite truth; c2 .669 ->
+  .707, F .348), the one-sided figure is .263 and replacing c2 on all rivals gives -.054 / +.024
+  (independence / frailty; `astra/challenge_observe/nulls.json`). Both are removed from decisions: the ceiling and
   the C2 headroom are unmeasured, and near-isomer work stays open.
 - Correction (2026-11-20, Astra): the writing figures (assembly .030 on M4 beyond, holders .005-.02) are what
   today's mechanisms achieve, not limits. Assembly's .030 includes the structure-only site prior, while the true
