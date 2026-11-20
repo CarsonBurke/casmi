@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Authors, venue, year | Montgomery Bohde, Hongxuan Liu (equal contribution), Mrunali Manjrekar, Magdalena Lederbauer, Shuiwang Ji, Runzhong Wang, Connor W. Coley (MIT, Texas A&M). ICML 2026 (PMLR 306). arXiv v1 17 Apr 2026, v2 27 Jul 2026, **v3 25 Oct 2026 (this entry)** |
-| Links | arXiv https://arxiv.org/abs/2604.16648 ; code https://github.com/coleygroup/FRIGID (Apache-2.0, adapted from NVIDIA GenMol) ; MIST training code https://github.com/coleygroup/MIST ; checkpoints https://zenodo.org/records/19685145 (CC-BY-NC-4.0, 2.8 GB, dated 2026-04-21) |
+| Links | arXiv https://arxiv.org/abs/2604.16648 ; code https://github.com/coleygroup/FRIGID (Apache-2.0, adapted from NVIDIA GenMol) ; MIST training code https://github.com/coleygroup/MIST ; checkpoints https://zenodo.org/records/23543494 (v3, Apache-2.0, 2.61 GB; MIST v3 encoders at https://zenodo.org/records/23303289, MIT). 19685145 is the deprecated v2 record (CC-BY-NC-4.0, test-informed encoders). Code audit: [frigid-code-2026-11](frigid-code-2026-11.md) |
 | Full text | [full/frigid.md](full/frigid.md) (v3 PDF text) |
 | Task | de novo generation (spectrum -> fingerprint -> structure), with forward-model-guided iterative refinement |
 | Input → output | MS/MS spectrum + molecular formula (ground truth in main results) → MIST 4096-bit fingerprint → SAFE strings from a masked diffusion LM → ranked SMILES |
@@ -118,7 +118,7 @@ refinement rounds (Fig. 4, figure only).
   - **Forbidden-data flag (our check, not stated in the paper):** the Hugging Face card for datamol-io/safe-gpt
     says the corpus is ZINC20 (~1.0B) plus UniChem (~188M). UniChem lists HMDB as a source (EBI UniChem API,
     queried 2026-10-09). The decoder checkpoints were therefore very likely pretrained on a corpus that contains
-    HMDB structures.
+    HMDB structures. HMDB has been allowed since the Oct 17 host clarification, so this is no longer a blocker.
 - **MIST augmentation pools (v3).** NPLIB1: 2,000,000 PubChem molecules drawn by hash priority from a 104.3M-entry
   catalogue after removing val/test InChIKeys (no analog filter). MSG: the MassSpecGym v1.0 4M set (MCES > 2 from
   test). The GLACIER simulators are trained on each benchmark's experimental training split. MassSpecGym-in-the-Wild
@@ -302,8 +302,9 @@ molecules (Wild v2 Fig. 2a, Table 7 make this point for MolForge).
 
 ## Relevance to CASMI
 
-- **Forbidden data.** The decoder checkpoints were pretrained on SAFE-GPT (ZINC20 + UniChem; UniChem includes HMDB),
-  so they are very likely unusable as-is. The Zenodo weights are CC-BY-NC-4.0. Retraining the decoder on a clean
+- **Data rules.** The decoder checkpoints were pretrained on SAFE-GPT (ZINC20 + UniChem; UniChem includes HMDB,
+  allowed since the Oct 17 clarification); no NIST source was found ([frigid-code-2026-11](frigid-code-2026-11.md) §0).
+  The v2 Zenodo weights were CC-BY-NC-4.0; the v3 record is Apache-2.0. Retraining the decoder on a clean
   corpus (ZINC20 alone, or PubChem/COCONUT/LOTUS) is possible with the Apache-2.0 code. 25-50M structures cost
   54-108 GPU-h and gave 10.4-12.1% NPLIB1 top-1 (Table 13).
 - **What it predicts for us.**
