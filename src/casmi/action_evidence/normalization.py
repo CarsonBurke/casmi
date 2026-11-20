@@ -6,6 +6,7 @@ from that audit are therefore keyed once, independently of their source alias.
 """
 from __future__ import annotations
 
+import ast
 import fcntl
 import hashlib
 import json
@@ -26,7 +27,10 @@ from casmi.chem import metric_key
 AUDIT = 'data/tmp/inverse_architecture/corrected_corpus_metric_keys.parquet'
 PROTOCOL = 'data/tmp/inverse_architecture/protocol.json'
 STRUCTURES = 'data/corpus/structures.parquet'
-METRIC_SHA256 = '993ca41c4332793f729bf1d0ac07206a3c6caab0cc40a05dbffccceea239287d'
+# The historical whole-file digest is still checked against the frozen protocol.
+AUDIT_CHEM_SHA256 = '993ca41c4332793f729bf1d0ac07206a3c6caab0cc40a05dbffccceea239287d'
+# The audited metric AST at e6b7bea, including its RDKit bindings.
+METRIC_SHA256 = 'f2bc5a952d9196e3296a104e84ad2c3a90834ccf9ef7c99108082eccca1d1efb'
 AUDITED_RDKIT = '2026.03.3'
 AUDIT_PINS = {
     AUDIT: '9e194dab95839da17b5dd011f35d22fc2cf996489b19d719cf7b31c77e0a5ca5',
@@ -42,6 +46,25 @@ def _digest(path: Path) -> str:
         for block in iter(lambda: handle.read(8 << 20), b''):
             value.update(block)
     return value.hexdigest()
+
+
+def _metric_digest(source: bytes) -> str:
+    """Bind the metric and module-level code touching its external dependencies."""
+    names = {'Chem', '_TAUTOMER', 'metric_key'}
+    imports = names | {'rdMolStandardize'}
+    nodes = []
+    for node in ast.parse(source).body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.name == 'metric_key':
+                nodes.append(node)
+            continue
+        if any((isinstance(part, ast.Name) and part.id in names)
+               or (isinstance(part, ast.Name) and part.id == 'rdMolStandardize' and not isinstance(part.ctx, ast.Load))
+               or (isinstance(part, ast.Attribute) and part.attr == 'TautomerEnumerator')
+               or (isinstance(part, ast.alias) and (part.asname or part.name) in imports)
+               for part in ast.walk(node)):
+            nodes.append(node)
+    return hashlib.sha256(ast.dump(ast.Module(body=nodes, type_ignores=[])).encode()).hexdigest()
 
 
 def _stamp(path: Path) -> tuple[int, ...]:
@@ -73,8 +96,10 @@ def load_corpus_keys(root: Path, structures: pl.DataFrame) -> tuple[dict[str, st
         raise ValueError('corpus metric audit requires RDKit ' + AUDITED_RDKIT)
     sources = {str((root / name).resolve()): expected for name, expected in AUDIT_PINS.items()}
     metric = Path(metric_key.__code__.co_filename).resolve()
-    sources[str(metric)] = METRIC_SHA256
-    before = {path: _stamp(Path(path)) for path in sources}
+    before = {path: _stamp(Path(path)) for path in (*sources, str(metric))}
+    source = metric.read_bytes()
+    if _metric_digest(source) != METRIC_SHA256:
+        raise ValueError('audited key reuse requires the audited metric implementation')
     for path, expected in sources.items():
         if _digest(Path(path)) != expected:
             raise ValueError(f'audited normalization source changed: {path}')
@@ -82,7 +107,7 @@ def load_corpus_keys(root: Path, structures: pl.DataFrame) -> tuple[dict[str, st
     if (protocol['artifacts']['corrected_corpus_metric_keys.parquet'] != {
             'path': AUDIT, 'sha256': AUDIT_PINS[AUDIT]}
             or protocol['source_changed_during_audit']
-            or protocol['executing_source_hashes']['src/casmi/chem.py'] != METRIC_SHA256):
+            or protocol['executing_source_hashes']['src/casmi/chem.py'] != AUDIT_CHEM_SHA256):
         raise ValueError('corpus metric audit source attestation differs')
     audit = pl.read_parquet(root / AUDIT)
     columns = ['mol_id', 'smiles', 'key', 'formula']
@@ -93,8 +118,9 @@ def load_corpus_keys(root: Path, structures: pl.DataFrame) -> tuple[dict[str, st
     ambiguous = audit.group_by('smiles').agg(pl.col('metric_key').n_unique().alias('keys'))
     if ambiguous.filter(pl.col('keys') != 1).height:
         raise ValueError('audit has conflicting keys for one exact spelling')
-    if any(_stamp(Path(path)) != before[path] for path in sources):
+    if any(_stamp(Path(path)) != stamp for path, stamp in before.items()):
         raise ValueError('audited normalization source changed during loading')
+    sources[str(metric)] = hashlib.sha256(source).hexdigest()
     return dict(audit.select('smiles', 'metric_key').iter_rows()), sources
 
 
@@ -139,7 +165,7 @@ def normalize_many(smiles: list[str], cache_dir: Path, workers: int = 4, *,
     if audited_keys:
         if rdBase.rdkitVersion != AUDITED_RDKIT:
             raise ValueError('audited key reuse requires RDKit ' + AUDITED_RDKIT)
-        if _digest(Path(metric_key.__code__.co_filename)) != METRIC_SHA256:
+        if _metric_digest(Path(metric_key.__code__.co_filename).read_bytes()) != METRIC_SHA256:
             raise ValueError('audited key reuse requires the audited metric implementation')
         audits = [Path(path) for path, sha in source_bindings.items()
                   if path.endswith(AUDIT) and sha == AUDIT_PINS[AUDIT]]
