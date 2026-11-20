@@ -49,8 +49,9 @@ estimate of the gain from a new objective. [D1](../../data/tmp/denovo_20261119/d
 
 The original representation bet was to train on the **mass of a graph under the actual proposal law**,
 with spectrum-specific correction learned against competitors that the writer would emit.
-The D4 revision below defers that objective and prioritizes transfer of measured spectrum
-evidence. The original design uses the writer as both an evidence reader and a generator,
+D4 identifies measured spectral evidence that could inform the writer. Astra's archive
+replay shows the cached traversal subset is insufficient to choose between objective changes
+and spectral conditioning. The original design uses the writer as both an evidence reader and a generator,
 compatible with the shared trunk and its cached graph and spectrum views. It differs from changing the mixture of
 series-adjacent simulations or choosing local atom tokens with exact fragment support.
 
@@ -222,8 +223,11 @@ truth–rival score interaction between true and wrong bags. Proceed with F supe
 where F has surplus query-specific separation over A. A strong writer interaction
 paired with a bad formula-only margin favors the blind retained-scaffold experiment.
 Run the numerical replay on identical sampled paths if collecting fresh draws.
-Astra's path-mass audit found missing mass or numerical discrepancies on hits, so
-the nine-spelling delta cannot establish an effect of a new training objective.
+Astra's path-mass audit found 124 archive hits against 74.4 expected from nine paths.
+Among 531 targets with cached P512 at most .01, the archive found 11 against .262
+expected. Sampled mass exceeds cached mass by more than one nat on 21 original hits.
+The cached subset understates reach on these cells, and the historical archive discarded
+the tokens needed to distinguish alternate mass from numerical implementation differences.
 [Independent mass audit](../../data/tmp/toys_20261119/astra/challenge_decoder_mass/RESULT.md)
 
 **Cost before scheduling.** There are at most 470 donor-supported T-C bags. A five-graph,

@@ -12614,3 +12614,25 @@ embedding, ports, explicit hydrogen and mask tests passed.
 [Query rows](data/tmp/partial_graph_20261119/queries.parquet) ·
 [Counts and costs](data/tmp/partial_graph_20261119/result.json) ·
 [Builder](scripts/denovo/partial_graph.py).
+
+### D6 · Same-token replay of the T-D restart (2026-11-19)
+
+Astra's independent archive check finds 124 correct keys against 74.4 expected from
+D1's nine cached paths. The ≤.01 estimated-P512 cell has 11 hits against .262
+expected. Sampled-path log mass is more than one nat higher than the cached subset
+on 21 hits. This undermines the interpretation of D1's draw budgets as describing
+complete identities. The historical archive discarded raw paths, leaving alternative
+traversals and implementation differences unresolved.
+[Astra archive check](data/tmp/toys_20261119/astra/challenge_decoder_mass/RESULT.md)
+
+D6 reuses all 102,400 unrestricted T-D restart draws on the 200 old misses, without
+new generation. The union includes 90,692 distinct sampled paths and 92,491 paths
+when merged with D1. The 221 finite unfinished draws are included in replay parity
+and excluded from finished molecule mass. No incremental score varies across repeated
+paths. The SHA-bound final preflight used 2.93 CPU-s, .313 GiB process RSS and .160 GiB
+anonymous scope peak. GPU job 21839 independently teacher-forces all unique paths
+using the original spectral bags, checkpoint and formula law. The mass accounting uses each
+path once per query and separates canonical-drawing identity from competition keys.
+[Predictions](data/tmp/denovo_mass_20261119/PREDICTIONS.md) ·
+[Finite path roster](data/tmp/denovo_mass_20261119/paths.parquet) ·
+[Binding and cost](data/tmp/denovo_mass_20261119/prepare.json).

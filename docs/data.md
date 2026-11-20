@@ -454,3 +454,17 @@ query, parent selector and removal size, including queries with no mask.
 tables, and the registered drawn graph store. No structures or descriptors are
 added to that store. Consumers are the D5 entry in ABLATIONS and the de novo
 generation decision note.
+
+### D6 same-path probability replay
+
+`data/tmp/denovo_mass_20261119/` uses the existing 200-query T-D restart tape and
+the corresponding D1 spelling rows. `paths.parquet` is the frozen 92,491-row union,
+with exact uint8 token byte strings, EOS status, draw multiplicity, incremental
+log probability and optional D1 spelling row. `nonfinite.parquet` records 200 query
+denominators and `prepare.json` binds the T-D and replay stores by SHA-256. Builder
+`scripts/denovo/mass_replay.py` also produces `teacher.parquet`, independent
+teacher-forced log probabilities on those path IDs. `scripts/denovo/mass_partition.py`
+reuses T-D lexical chemistry and the registered metric-key cache for
+`path_keys.parquet` and groups the stored probabilities into `path_labels.parquet`,
+`drawings.parquet`, `keys.parquet` and `truth.parquet`. Stage JSON files record
+coverage and resources. Consumers are the D6 experiment and training decision.
