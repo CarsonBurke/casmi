@@ -297,3 +297,14 @@ The earlier fixed-formula Enveda-180 C3 reach ceiling gives +.0016 to +.0065 und
 the same rank and admission assumptions. Evaluate after Astra's existing issuer
 and preserve the uncertainty in the private mix.
 [D5 outcomes](../../data/tmp/partial_graph_20261119/result.json)
+
+## D7 parity on the matched archive-gap canonical paths
+
+The archive stores a sum of distinct sampled path probabilities by drawing, and the
+D1 estimate sums nine fixed paths. A matching canonical drawing leaves token overlap
+unknown. On the 18 such archive-gap cases, fixed D1 canonical paths give a maximum
+incremental-to-teacher gap of .000029 nat in CPU FP32 and .493 nat in CPU BF16. Formula
+mask gains are below .001 nat and EOS scores agree. The exact-token replay leaves
+historical compiled CUDA differences open. Judge the graph-marginal objective on
+full same-path replay and ultimately on new exact-key reach.
+[D7 results](../../data/tmp/denovo_parity_20261119/result.json)

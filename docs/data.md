@@ -474,3 +474,15 @@ The same script groups the stored probabilities into `path_labels.parquet`,
 coverage and resources. `sampled.json` retains the provisional incremental-only
 partition and all four sampled truth hits. Consumers are the D6 experiment and
 training decision.
+
+### D7 canonical path parity
+
+`data/tmp/denovo_parity_20261119/` binds the 18 same-canonical Astra archive-gap
+cases to their corresponding D1 canonical paths. `paths.parquet` (36 rows, 8,105 B)
+stores per-path scores at FP32 and BF16. `positions.parquet` (1,550 rows, 23,902 B)
+stores token IDs and each of the four compared scores. Builder
+`scripts/denovo/canonical_parity.py` uses the historical aligned checkout, A checkpoint,
+wpack2 and the registered Astra/D1 scores. It writes `result.json` (1,626 B) with
+resource counts. A scoped Polars reduction of the path table writes `bridge.json`
+(1,156 B) with the direct CUDA comparison and conditional unshared-mass bound.
+Consumers are D7 and the graph-mass decision.
