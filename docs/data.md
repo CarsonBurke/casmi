@@ -1505,14 +1505,25 @@ builder](../scripts/bench/series.py) ·
 [Roster binding](../scripts/bench/series_roster.py) ·
 [Prior reader](../scripts/bench/series_prior.py)
 
-`data/bench/series-guard/v2` holds the measured structure and
-reference exclusions for the joint Morgan r2/2048 split, about
-2 MiB. The two `processed-guard-v2` audit directories add 322
-served rows by `spectrum_row`. `series-guard/weights-v3` supplies
-the signed 51-owner supplement, its scan closure, corrected
-writer-fit accounting and per-query obscurity weights and
-clusters. Use the base and overlays together. Use stable release
-IDs for release-file joins and physical ordinals for wpack2.
+Start at [the shared training guard](../data/bench/series-guard/v2/README.md)
+for either panel. The v2 base uses Morgan radius 2, 2,048-bit
+Tanimoto and specific scaffolds. It holds about 2 MiB of measured
+structure and reference exclusions. Its README names the two
+processed-copy overlays and the `weights-v3` additions. Apply all
+of them. The `weights-v3` receipt also records writer-fit accounting,
+obscurity weights and chemical-neighbourhood clusters. The panel-local
+v1 directories are construction records. Enveda v1 `held-corpus.parquet`
+records the held-formula corpus. NP v1 `held-corpus.parquet` records the
+earlier scaffold veto.
+
+`data/aligned/wpack2/spectra.parquet:spec_id` stores a zero-based
+physical row in `data/corpus/spectra_store/meta.parquet`. It joins
+the shared guard and overlays on their `spectrum_row` column. The
+guard's `spec_id` column stores the release identifier from that
+metadata row. It joins release records by release ID. Attach a
+row index to the frozen metadata before filtering to check both
+the release ID and `mol_id` for each physical join. The signed
+writer-fit audit uses this mapping for 173,278 of 1,863,357 scans.
 [Structural guard](../scripts/bench/series_neighbourhood.py) ·
 [Processed-copy audit](../scripts/bench/series_copies.py) ·
 [Weight builder](../scripts/bench/series_weights.py) ·
