@@ -20384,6 +20384,16 @@ binding used 122.47 CPU-s. Batch staging wrote 1.80 GB across
 56-second maximum for GPU job 22276 from the measured workload.
 [Signed guide stage](data/tmp/bench_20261120/incumbent/enveda-series/00000-00128/guide/complete.json)
 
+The first tranche contains 550 native acquisitions. Its forward
+shortlist has at most 275,000 acquisition–drawing pairs. Allow
+123 GPU-s for native forward, peak readout and stage-two ranking.
+The native c2 policy reads up to 64,000 shortlist drawings and
+requests up to 65,536 sampled trajectories. Allow 233 GPU-s with
+the native decode shape. The work floors are the shortlisted
+forward pairs and peak readout, and one c2 scoring or sampling
+pass per declared drawing or trajectory. Predict under 5 GiB
+scoped anon for forward plus ranking and 3 GiB for the writer.
+
 **Bound panels and corrected results.** Both frozen 2,000-owner
 rosters carry exact physical catalogue slices. Static prior
 reads used 11.88 CPU-s on Enveda and 4.01 CPU-s on NP. Enveda
