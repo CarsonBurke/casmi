@@ -85,7 +85,16 @@ def read():
     all_edges = pl.read_parquet(CROSSINGS, columns=columns)
     assert not all_edges.select("qid", "rival_key").is_duplicated().any()
     assert (all_edges["truth_key"] != all_edges["rival_key"]).all()
-    edges = all_edges.filter(pl.col("formula_state") == "same").sort("qid", "rival_key").with_row_index("edge")
+    edges = all_edges.filter(pl.col("formula_state") == "same")
+    result, info = read_support(edges)
+    info.update(crossings=all_edges.height, crossing_judge_loss=all_edges["allocated_judge_loss"].sum(),
+                inputs=[file_digest(p) for p in (CROSSINGS, QUERIES)])
+    return result, info
+
+
+def read_support(edges):
+    """Read native peak support on an existing same-formula ledger with exact input drawings."""
+    edges = edges.sort("qid", "rival_key").with_row_index("edge")
     queries = pl.read_parquet(QUERIES, columns=["qid", "spectra"])
     queries = queries.join(edges.select("qid").unique(), on="qid", validate="1:1")
     physical_ids = np.unique(queries["spectra"].explode(empty_as_null=False).to_numpy())
@@ -145,10 +154,9 @@ def read():
             for j, part in enumerate(("truth_only", "rival_only", "shared", "neither"))
         )
     info = {
-        "crossings": all_edges.height, "crossing_judge_loss": all_edges["allocated_judge_loss"].sum(),
         "same_formula_crossings": n, "unique_drawings": len(smiles), "cached_drawings": len(rows),
         "drawing_acquisitions_read": n_pairs, "drawing_peaks_read": total_peaks, "fragment_store": cache.root.name,
-        "fragment_generation": cache.generation(), "inputs": [file_digest(p) for p in (CROSSINGS, QUERIES)],
+        "fragment_generation": cache.generation(),
         "spectrum_files": spectra.source_stamps, "adduct_vocabulary_sha256": vocab_hash,
     }
     return result, info

@@ -503,3 +503,15 @@ adds `source_calibration.csv`, `source_calibration_bins.csv` and `source_calibra
 (766,614 B total) for pooled, per-source and mix24 reliability of the archived heads and homolog
 sensitivity. The [calibration ablation](../ABLATIONS.md#calibrated-provenance-requirement-and-diagnostic-reliability)
 consumes both output sets. The original per-query ledgers keep their existing bindings.
+
+`data/tmp/physics_20261119/placebo_support/` joins the rerank listed-blocker and
+Astra insertion ledgers to native fragment support and each ledger's primary exact
+same-formula donor F. `edges.parquet` (797,342 B) represents 16,271 same-formula
+edges keyed by ledger and edge ID. `support.tsv` (16,096 B) groups support and
+allocated judge loss by band and origin, `support_by_source.tsv` (34,519 B)
+adds source, and `exact_donor.tsv` (2,163 B) records common-support margins.
+`usage.json` (3,843 B) binds inputs and resources. Builder
+[scripts/physics/placebo_support.py](../scripts/physics/placebo_support.py) reads
+the frozen ledgers, eval_lists/v1, registered native spectra and molstore, and the
+earlier physics insertion audit. Its consumers are the physics judge design and
+ABLATIONS readout.
