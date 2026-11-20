@@ -86,10 +86,14 @@ def _imap_tasks(fn: Callable, tasks: list, workers: int, desc: str) -> Iterator:
 
 
 def _requested(root: Path, schema: dict, want: pl.DataFrame, key: str) -> pl.DataFrame:
-    """The rows of the cache's parts whose `key` is in `want`, one part at a time (memory: a part and the result)."""
+    """The rows of the cache's parts whose `key` is in `want`, one part at a time (memory: a part and the result); a
+    key that more than one part holds (parts written outside the lock, or merged caches) is read from the oldest, so
+    callers joining on `key` get one row a key."""
     hits = [pl.scan_parquet(part).join(want.lazy(), on=key, how="semi").collect()
             for part in sorted(root.glob("*.parquet"))]
-    return pl.concat(hits, how="vertical_relaxed") if hits else pl.DataFrame(schema=schema)
+    if not hits:
+        return pl.DataFrame(schema=schema)
+    return pl.concat(hits, how="vertical_relaxed").unique(key, keep="first", maintain_order=True)
 
 
 def cached_values(root: Path, keys: list[str], compute: Callable[[list[str]], list[tuple]], schema: dict,

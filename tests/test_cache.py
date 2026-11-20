@@ -25,6 +25,15 @@ def test_cached_values_compute_only_missing(tmp_path):
     assert dict(cached_values(path, ["CCO"], _lengths, {"n": pl.Int64}, workers=2).rows()) == {"CCO": -1}  # cached
 
 
+def test_cached_values_reads_a_key_held_by_two_parts_once(tmp_path):
+    path = tmp_path / "lengths"
+    cached_values(path, ["CCO"], _lengths, {"n": pl.Int64}, workers=1)
+    (first,) = path.glob("*.parquet")
+    casmi.cache.write_part(pl.DataFrame({"smiles": ["CCO"], "n": [-1]}), path / f"{int(first.stem) + 1:020d}.parquet")
+    assert cached_values(path, ["CCO", "CCN"], _lengths, {"n": pl.Int64}, workers=1).sort("smiles").rows() == [
+        ("CCN", 3), ("CCO", 3)]  # the oldest part's value, once
+
+
 def _rows(store: FingerprintStore, rows: np.ndarray) -> list[tuple[list[int], list[int]]]:
     return [tuple(x.tolist() for x in store.get(int(r))) for r in rows]
 
