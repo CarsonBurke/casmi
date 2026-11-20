@@ -22,11 +22,20 @@ quoted from the notes; the load-bearing ones were re-checked against `full/`.
 | Benchmarks and audits | [massspecgym](massspecgym.md), [massspecgym-leaderboard](massspecgym-leaderboard.md), [massspecgym-wild](massspecgym-wild.md), [spurious-evals](spurious-evals.md), [casmi-challenges](casmi-challenges.md), [formula-structure-comparison](formula-structure-comparison.md), [denovo-review-2026](denovo-review-2026.md) |
 | Inverse / retrieval | [mist](mist.md), [mist-cf](mist-cf.md), [sirius-csifingerid-cosmic](sirius-csifingerid-cosmic.md), [jestr](jestr.md), [mvp](mvp.md), [flare](flare.md), [retrieval-loss-tradeoff](retrieval-loss-tradeoff.md), [dreams](dreams.md), [specbridge](specbridge.md) (withdrawn), [genret](genret.md) |
 | Forward | [glacier](glacier.md), [iceberg](iceberg.md), [iceberg2](iceberg2.md), [scarf](scarf.md), [fragnnet](fragnnet.md), [marason](marason.md), [fiora](fiora.md), [sparc](sparc.md), [molspecflow](molspecflow.md), [esp](esp.md), [cfm-id-4](cfm-id-4.md), [massformer](massformer.md), [3dmolms](3dmolms.md), [graff-ms](graff-ms.md) |
-| De novo: fingerprint / spectrum to structure | [frigid](frigid.md), [ms-gpt](ms-gpt.md), [diffms](diffms.md), [linegraph-diffusion](linegraph-diffusion.md), [core-gen](core-gen.md), [mbgen](mbgen.md), [flowms](flowms.md), [msflow](msflow.md) (withdrawn), [ms-bart](ms-bart.md), [mist-molforge](mist-molforge.md), [marlin](marlin.md), [testtime-tuning](testtime-tuning.md), [msnovelist](msnovelist.md), [spec2mol](spec2mol.md), [massgenie](massgenie.md), [ms2mol](ms2mol.md) |
-| De novo: scaffold, seed or reference conditioned | [madgen](madgen.md), [msanchor](msanchor.md), [foam](foam.md), [sitgen](sitgen.md), [metgenx](metgenx.md), [omg](omg.md), [msgo](msgo.md), [diffnovo](diffnovo.md) (paywalled; no numbers) |
+| De novo: fingerprint / spectrum to structure | [frigid](frigid.md), [ms-gpt](ms-gpt.md), [diffms](diffms.md), [linegraph-diffusion](linegraph-diffusion.md), [core-gen](core-gen.md), [mbgen](mbgen.md), [flowms](flowms.md), [msflow](msflow.md) (withdrawn), [ms-bart](ms-bart.md), [mist-molforge](mist-molforge.md), [marlin](marlin.md), [testtime-tuning](testtime-tuning.md), [msnovelist](msnovelist.md), [spec2mol](spec2mol.md), [massgenie](massgenie.md), [ms2mol](ms2mol.md), [sour](sour.md), [mass-asm](mass-asm.md), [esdm](esdm.md), [denims](denims.md) |
+| De novo: scaffold, seed or reference conditioned | [madgen](madgen.md), [msanchor](msanchor.md), [foam](foam.md), [sitgen](sitgen.md), [metgenx](metgenx.md), [omg](omg.md), [msgo](msgo.md), [diffnovo](diffnovo.md) (paywalled; no numbers), [gems](gems.md), [anchora](anchora.md), [mars](mars.md) |
+| De novo: synthesis and benchmarks (2026-11) | [denovo-2026-11](denovo-2026-11.md) (synthesis for the de novo decision), [critical-mass](critical-mass.md), [nn-fp-baselines](nn-fp-baselines.md), [llm-tools-msms](llm-tools-msms.md), [llm-cot-ms](llm-cot-ms.md) |
 | Structure priors from chemical language models | [deepmet](deepmet.md), [nps-skinnider](nps-skinnider.md) |
 
 ## Cross-cutting facts
+
+- **The vFRIGID MIST checkpoint is retracted (added 2026-11-19).** FRIGID v3 (25 Oct 2026) states that its v2
+  MassSpecGym MIST was trained on ICEBERG spectra of PubChem molecules selected to resemble the test molecules.
+  - On clean encoders, FRIGID falls to 9.05 % (MassSpecGym) and 14.16 % (NPLIB1) de novo top-1; MS-GPT v2 is 10.22
+    and 17.09.
+  - Wild v2 rebuilds its tables on MIST 4M-aug (retrieval hit@1 40.31 %). The 53.76 % vFRIGID figure and the
+    de novo figures quoted below from FRIGID v2 and MS-GPT v1 are therefore test-informed.
+  - See [denovo-2026-11.md](denovo-2026-11.md) for the corrected picture.
 
 - **The benchmark numbers are fragile.** The MassSpecGym audit ([massspecgym-wild](massspecgym-wild.md))
   reviewed 34 papers. Of the 26 that report results, at least 17 had evaluation problems:
