@@ -355,6 +355,7 @@ def writer(args, out: Path) -> dict:
     inherit = state
     plain_sample = reach.sample
     plain_store = writer_score.write_candidates
+    plain_fuse = serve.fuse
     last = None
 
     def sample(workspace, *values, **opts):
@@ -385,6 +386,13 @@ def writer(args, out: Path) -> dict:
         return plain_store(work, observed, *values, **opts)
 
     writer_score.write_candidates = write_candidates
+
+    def fuse(short, scores, weight):
+        fused, report = plain_fuse(short, scores, weight)
+        fused.select(*KEYS, "score").write_parquet(out / "fused-shortlist.parquet")
+        return fused, report
+
+    serve.fuse = fuse
     answers, report = serve.served_answers(
         ranking, q, spectra, args.writer / "run", work=out, workers=args.workers, **rule
     )

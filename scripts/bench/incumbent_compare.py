@@ -31,10 +31,12 @@ def compare(args, out) -> dict:
     forward = pl.read_parquet(root / "stage2/forward-readout.parquet")
     writer = pl.read_parquet(root / "writer/rows.parquet")
     keys = ["qid", "ik14"]
+    fused = stage2.update(pl.read_parquet(root / "writer/fused-shortlist.parquet"), on=keys)
     scope = shortlist.join(bags.select("qid", "formula", pl.col("key").alias("truth")), on=["qid", "formula"], how="inner")
     scope = scope.join(forward.select(*keys, "fwd_readout"), on=keys, how="left", validate="1:1")
     scope = scope.join(writer.select(*keys, "writer"), on=keys, how="left", validate="1:1")
     stages = {"stage1": top_answers(stage1, "score", args.workers), "stage2": top_answers(stage2, "score", args.workers),
+              "fused": top_answers(fused, "score", args.workers),
               "issued": pl.read_parquet(root / "issue/issued.parquet")}
     smiles = pl.concat([scope["smiles"], *(rows["smiles"].explode(empty_as_null=False) for rows in stages.values())])
     smiles = smiles.drop_nulls().unique()
@@ -57,9 +59,10 @@ def compare(args, out) -> dict:
         *[(1.0 / pl.col(f"{name}_rank")).fill_null(0).alias(f"{name}_rr") for name in stages],
     ).sort("qid")
     per_query.write_parquet(out / "per-query.parquet")
+    rr_columns = [f"{name}_rr" for name in stages] + ["F_rr", "c2_q_rr"]
     return {
         "queries": len(per_query),
-        "rr": per_query.select(pl.col("stage1_rr", "stage2_rr", "issued_rr", "F_rr", "c2_q_rr").mean()).row(0, named=True),
+        "rr": per_query.select(pl.col(rr_columns).mean()).row(0, named=True),
         "conditional_truth_retrieved": int(per_query["F_rr"].is_not_null().sum()),
         "conditional_rows": len(conditional),
         "correct_stage1_heads": int((per_query["stage1_rank"] == 1).sum()),
