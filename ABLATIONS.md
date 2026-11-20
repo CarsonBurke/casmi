@@ -21480,3 +21480,50 @@ Probe kinds:
 - Implementation (not built): extend `w1.py` PROBES with truncation and placeholder row masks, and add the runtime
   ik14 lookups. Check each mask on the eval lists against `rr510·flag`, and check the placeholders against the local
   scorer and `check_submission`.
+
+**Build, checks and red-team (later the same day).** The lead approved the CPU build, and submitting `top1` and
+`rows_not_pubchem` as a pair if the red-team and the eval-list checks passed.
+- Built in 1f5e4e2:
+  - `w1.py` PROBES gained truncation and placeholder row masks.
+  - The probe name moved into a small dataset (`casmi-probe-<name>`, `casmi-probe.json`), so one frozen writer release,
+    `casmi-writer-c2-insert-probes` (a clone of the .510 release with the probe code and the 40-molecule reduced commit),
+    serves every probe.
+  - Correction to that commit's message: older releases reject `--probe`. Only the probes release carries it.
+- Catalogue flags come from the frozen ranking's rows, matched by (qid, ik14). The ranking holds every DB and library
+  structure in the query's mass window: 0 of 103,336 written structures outside it are in the 91M DB.
+- Checks (`scripts/kaggle/probe_checks.py`, `data/tmp/kaggle_20261120/probe_checks/result.json`):
+  - Eval (the exact .510 lists from the replay, 2,749 queries): the base reproduces rr510 with 0 mismatches.
+  - Each mask and its complement sum to the base with 0 mismatches.
+  - Credits: `rows_pubchem` .4686, `rows_not_pubchem` .1952, `rows_library` .0527 (0 mismatches against the truth
+    flag), `top1` .5537 (0 mismatches against hit@1).
+  - `rows_not_pubchem` has 7 mismatches against the truth flag (qids 507, 991, 1289, 1296, 1298, 1486, 1584). Each is a
+    tautomer alias of a PubChem row, and all lean to `not_pubchem`, worth .0022 of credit.
+  - Visible set (local dry run of the .510 release): every identity holds with 0 mismatches.
+  - Placeholders: all 25 pass the frozen `check_submission`, and give 25 distinct metric and scorer keys. The host
+    scorer ranks by position and never dedupes.
+- Red-team verdict: **no-go on the pair, go on `rows_not_pubchem` alone.** The code and kernel paths were cleared. The
+  inference was not:
+  - **`top1` cannot pin a.** Present truths that score zero (wrong formula or adduct, unreadable input, ranked past
+    every list) give the same reads as absent ones. The corrected map below shows it.
+  - **P-A (58262076) already measured the rank shape.** W1 top-1 only scored .417 against W1's .484, a board
+    hit@1/MRR ratio of .862, above eval's .807-.84 at every mix. Every random-demotion shape predicts a ratio below
+    eval's. Carried to .510, the ratio predicts `top1` ≈ .44-.46.
+  - **The Z/U split depends on the shape.** Alternative shapes fitted to the same top-25 loss give `top1` from .28-.35
+    (one confusable rival) to .50-.51 (the deficit on the hardest queries). The geometric and multiplicative shapes
+    sit at the low end. The P-A ratio lies between Z and hardest-first.
+  - **The map's SD was the wrong one.** The .043 quoted above is unconditional. Given .510 and the absent credit, it
+    is .013-.014.
+- Corrected `absent_map.csv`:
+  - The map now adds a zero share z of present truths and drops a below the absent credit (RR_a > 1).
+  - At absent credit .05 (pub mix), `top1` reads .433 for each of (a, z) = (.40, 0), (.25, .2) and (.15, .3) ≈ .437.
+    The probe reads a + z roughly, not a.
+  - Over every mix, credit and z, the feasible maximum is .44-.45, at or below the P-A-based .44-.46.
+- So `top1` is not submitted to estimate a. `rows_not_pubchem` reads a·RR_a, the absent truths' credit, directly. It
+  gives a ≥ credit when RR_a ≤ 1, and a ≈ credit/.42 if hidden absent truths rank like eval's simulated deletions.
+- Caveats:
+  - Our PubChem snapshot (Oct 1 2026) and ik14-level matching make the probe read low against the host's 'not in
+    PubChem' label, though not against 'absent from our catalogue'.
+  - 20,072 COCONUT/LOTUS-only rows count as absent.
+  - Probe runs keep only the cut lists, and the probes release uses the compile cache, whose T4 parity has not been
+    verified. Before any probe score is read, its 40-molecule commit output is checked against .510's
+    `v4_out/submission.csv` at the kept positions.
