@@ -12652,3 +12652,83 @@ without re-extraction. [Matched edges](data/tmp/rerank_20261119/listed_placebo/e
 The scorer checksum matched while job 21750 was already reading its first bucket. Astra subsequently
 edited the shared script in place for cross-ledger reuse. The recorded checksum is a launch receipt,
 and the current worktree version contains later edits. [Preparation and launch receipts](data/tmp/rerank_20261119/listed_placebo/)
+
+#### Exact mix24 transfer and within-provenance placebo join
+
+Prediction before the CPU replay. Score-level provenance evidence is the best source-held-out detector under
+the judge, but should remain negative at both fourfold full-pool-absence extremes and compared with the .510
+release. Some formula-only fits might improve at an individual witness. Keep the exact fitted outcomes and
+all 12 mix24 witnesses with the 24 public anchors, not a new prior fit. Check every historical moment and
+weight cap. Estimate .0007 CPU-h (minimum .0002 for loading the compact ledgers and matrix products),
+0 GPU-s and .33 GiB peak process RSS (minimum .17 GiB for the runtime, historical panel and query matrices).
+
+Prediction before the placebo join. Astra's placement edges are mostly listed-to-written crossings. Same-origin
+insertion edges should carry little judge weight, and overlap with listed W1 comparisons is likely negligible.
+On covered same-origin listed far edges, f0 should retain a material but mixed donor component. Treat a listed
+q read as supported only when both endpoints have exact drawing/formula/ordered-bag scores. Supplement Astra's
+cached donor q with published exact native matches and report the selection, without scoring new pairs. Inspect
+one exact bag, full eight, relaxed and strict metadata separately. Estimate .002 CPU-h (minimum .001 for the
+projected cached joins and reductions), 0 GPU-s, .63 GiB RSS (minimum .32 GiB for the process and projected
+manifest/q ledgers). The origin label and crosswalk are used only in evaluation.
+
+Placebo join retry. Project the published native scores to the same four columns as the insertion cache before
+combining them. The first pass stopped because the native projection also retained its original qid. Same
+selection and compute forecast.
+
+Review replay prediction. Astra published its recovered-fragment exclusions after the raw donor file.
+Apply both published exclusions to the insertion F join only, leave independent q unchanged, and require
+Astra's numeric CE flag for its strict metadata tier. Restrict the native c2 read to wanted drawings
+before joining the query bags to reduce the first result's .756 GiB RSS. The listed primary result and
+overlap counts should reproduce exactly. Same CPU work forecast, .63 GiB peak RSS, 0 GPU-s.
+
+Report units replay. Use whole-panel MRR units for the unweighted credit column in both populations.
+Astra's raw debit is a sum of query RRs, so divide by 2,750. This rescales the unweighted totals and
+preserves the weighted mean margins and native judge results. Same compute forecast.
+
+**Exact witness replay.** All 12 saved 24-anchor vectors reproduce their historical moments and query caps
+(maximum equality residual 1.04e−14). The replay covers 18 frozen reader/control arms on the same 2,749
+physical queries. Endpoint reweighting changes evaluation only. The detectors use serving inputs such as
+observed-spectrum features and candidate-score strength and competition. Truth class and panel identity are evaluation metadata.
+
+| Frozen arm | Gain vs W1 at .09737 pool absence | Gain vs W1 at .39463 pool absence | Gain vs .510 at low / high |
+| --- | ---: | ---: | ---: |
+| Source/formula held-out score evidence without explicit provenance/count terms | −.0379 | −.0470 | −.0639 / −.0730 |
+| Source/formula held-out score evidence with provenance/count terms | −.0967 | −.1009 | −.1227 / −.1269 |
+| Source/formula held-out metadata, DreaMS and score-summary head | −.1049 | −.1219 | −.1309 / −.1479 |
+| Formula-fold combined head | +.0004 | −.0226 | −.0256 / −.0486 |
+| Source/formula held-out within-provenance scorer given the true provenance | +.1311 | +.0418 | +.1051 / +.0158 |
+
+No learned source head beat .510 on any saved witness. The best learned source-held-out arm is −.0379
+on the best fourfold witness and −.0306 on the best eightfold witness vs W1. The formula-fold combined
+head sometimes gains against W1. These are actual absence-extremizing weights, from the 24 public responses
+and assumed class masses. The score-extremizing bounds were separately reported above. Neither family
+identifies the private population. [All witness and arm results](data/tmp/rerank_20261119/exact_mix24.csv)
+
+**Within-provenance join.** Listed far same-formula rivals sharing the truth's five-way candidate provenance
+account for .06123 of the judge debit, versus .12545 across different provenances. Exact matched f0 covers
+.03038 of the within-provenance debit on 155 positively weighted formulas. Its mean rival-minus-truth
+margin is +.1238 nats/view, with +.0904 donor mean [−.0369, +.2115] and +.0334 real-minus-donor
+[−.1654, +.3196]. The donor sign persists on 70% [53%, 85%] of positive-native debit and the positive donor
+component is at least as large as the residual on 56%. Across listed provenances, covered debit .06818
+gives +.0642 = +.0003 + .0639. The within-provenance read leaves a plausible persistent offset, with
+wide uncertainty on its magnitude. Donor chemistry and acquisition exposure may still contribute.
+
+There are zero shared ordered (query, truth key, rival key) pairs between the listed blockers and insertion
+crossings. Match c2 only on ordered physical acquisition IDs, exact drawing and formula. The two caches
+supply 28 complete listed donor-pair bags. The exact within-provenance listed q read carries .00135 of
+debit on four positively weighted formulas. Its shape is insufficient to decide the q mechanism. In Astra's
+crossings, sharing an insertion channel means both were written, a different grouping from the listed
+provenances. Its same-channel far exact f0 and q read covers only .00023 debit on two weighted formulas.
+Across insertion channels the exact q margin +2.57 nats/bag decomposes as −6.04 donor mean and +8.60
+real-minus-donor on .05562 judge debit. These estimates describe cross-channel insertion. The parallel insertion f0 read respects both of Astra's recovered-fragment
+exclusions and covers .05312 debit (+.2196 = +.0954 + .1242 nats/view). The within-listed q question remains
+open. The join reuses the frozen score caches.
+[Margins by channel, tier and class](data/tmp/rerank_20261119/within_origin_placebo.csv) ·
+[Formula-cluster intervals](data/tmp/rerank_20261119/within_origin_placebo_ci.csv) ·
+[Coverage before support cuts](data/tmp/rerank_20261119/within_origin_placebo_coverage.csv)
+
+Exact witness replay used .67 CPU-s and .218 GiB peak RSS. Final placebo join used 1.72 CPU-s and .347 GiB
+RSS, down from .756 GiB after filtering requested drawings before joining the native q bags. Both use zero
+GPU-s. [Replay usage](data/tmp/rerank_20261119/exact_mix24_usage.json) ·
+[Join usage](data/tmp/rerank_20261119/within_origin_placebo_usage.json) ·
+[Frozen input hashes](data/tmp/rerank_20261119/exact_mix24_placebo_inputs.sha256)

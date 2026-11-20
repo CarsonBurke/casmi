@@ -407,3 +407,11 @@ Consumers are the listed-blocker ablation, the insertion placebo and later compa
 | `scoring/f/spectra/`, `scoring/f/acquisition.pt`, `scoring/f/corpus_scan_ids.npy` | 12,195 ordered donor/control scans, peak features and step-4737 encodings; reused through Astra's shared scorer | 76,127,372 |
 | `paired_margins.parquet`, `summary.csv`, `uncertainty.csv`, `structure_controls.csv` | 56,157 measured edge/reader/assay pairs, grouped contrasts, uncertainty and invariant provenance/count margins | 894,268 |
 | `*_usage.json`, `scoring/{prepare-f,gpu}.json`, `scoring/f/prepare.json`, `mlq_job.txt` and scorer receipts | CPU, GPU, checkpoint and numerical receipts; job 21750 | under 12 KiB |
+
+`scripts.rerank.mix24` adds `exact_mix24.csv` (28,879 B, 216 witness/arm outcomes) and a 665 B resource
+receipt to `data/tmp/rerank_20261119/`. It consumes the two frozen reader ledgers and the exact 24-anchor
+vectors in Astra's `mix24/witnesses.parquet`. `scripts.rerank.provenance_placebo` adds the
+`within_origin_placebo*` summaries and receipts (86,035 B total), joining the listed panel and Astra's
+insertion q/F outputs by their declared physical keys. The consumer is the
+[exact mix and within-provenance ablation](../ABLATIONS.md#exact-mix24-transfer-and-within-provenance-placebo-join).
+`exact_mix24_placebo_inputs.sha256` binds the external reads and local reader/edge ledgers.
