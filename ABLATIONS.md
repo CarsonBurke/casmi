@@ -12913,3 +12913,29 @@ The background uses no issued truth spectra, and the family pseudo-prior is comp
 **Reprice after backend qualification.** Job 21783 took 108 s at the queue wrapper for the 145,260-view matched panel, with a 5.68 GPU-s packing floor and maximum parity error 1.91e-6 nats/view. Build 21790 failed to publish and 21791 was skipped. Replacement build 21805 published the packages, but the 21806 read failed numerical parity with a .05670 peak error. This supersedes the earlier AOT admission estimate and .06 control gate. Job 21840 was held before it acquired the GPU. Require the published .006 maximum and a .001 median on all six archived controls, together with zero unread submitted rows.
 
 The parity-passing optimized loader/Dynamo control 21834 took 46 s at the wrapper for the same panel and reproduced the reference within 1.91e-6 nats. Pricing the actual 93,224-graph frontier from its bucket medians and the maximum of graph and scan occupancy gives lower bounds of 448/377/120/57 batches and **15.17 GPU-s** before edge constraints. The earlier input-chunk count understated the packed batch count because the loader can split a chunk. Expect about 16–22 GPU-s of service. With a parity-qualified package across all four buckets, budget 85–145 s wall at 3.0 GiB scoped anon and 1.4 GiB device peak. The verified compile fallback uses the same GPU floor and has an estimated 120–340 s reservation depending on whether the new table extents cause cold first calls. These are extrapolations from the 145k-view panel. No centre read was charged against the rejected export.
+
+**Frontier control and full-cache price.** Every fitted arm receives the same fixed W1/c2 selection bit, including the frontier-only baseline and the raw-plus-support control. Publication joins that bit to all PairTable keys before handling score availability. This preserves membership for a selected drawing whose f0 is unreadable. The initial fixed-slot replay already holds eligibility fixed between raw and centred arms. Full centres remain a one-time graph/adduct cache.
+
+Before the full shape census, expect a 150–190 GPU-s graph/view packing minimum. Estimate .002 CPU-h and .65 GiB anon (minimum .0003 CPU-h and .12 GiB for projected IDs and joins), 0 GPU-s. Count each distinct requested graph and physical view once and apply f0fast's frozen bucket medians. This prices the full scope before fragment binding and edge constraints.
+
+The full census contains 1,080,960 graphs. Across 24/40/64/96-atom buckets the
+graph counts are 569,468 / 410,289 / 81,780 / 19,423 and the view counts are
+2,597,111 / 1,758,400 / 269,197 / 59,322. The registered Dynamo medians give a
+187.12 GPU-s minimum before edge constraints. The census used .79 CPU-s and
+.332 GiB anon. A 900 s full reservation requires at least 5,205 views/s. The
+rejected export's 43.29 s per 145,260 views would take about 23.3 min scoped
+at the same view rate. The loader-only parity-passing 38.86 s path implies
+about 20.9 min scoped by view count. Neither clears the threshold on its
+measured rate. Reprice the full one-time cache using the qualified package's
+measured occupancy and wall rate when all four shapes pass parity.
+[Full shape census](data/tmp/f0_centre_20261119/full_price.json)
+
+**Frontier admission on verified compile.** The first-bucket Dynamo package
+21838 stopped on a thread-count guard. Proceed with the numerically qualified
+compile backend used by 21834, at the same 15.17 GPU-s lower bound and roughly
+16–22 GPU-s of service. The prepared graph/scan mix and possible cold shape
+lowering support a 120–340 s wall estimate and a 390 s lease for the launched
+scorer. Worker, package, and live buffers give a minimum near .9 GiB anon
+and 1.1 GiB device. Expect up to .11 CPU-h, 3.0 GiB anon and 1.4 GiB device.
+The compiled path changes only the scoring backend. Frontier and background
+requests are fixed. Require the .001 median and .006 maximum parity gates.
