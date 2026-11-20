@@ -92,6 +92,11 @@ Results and status: ABLATIONS.md entries named `toy-*`.
   one centroid per ion mass, while the verifier raises its density to the ion multiplicity, and top-128 censoring
   is a further mismatch. .917 is a forced-insertion score, not a ceiling, and the reach-vs-fidelity ordering is
   under re-test.
+- Correction (2026-11-20, Astra, `astra/challenge_prior/rival_summary.tsv`): "c2's q is anti-novel" holds against
+  DB rivals only. On the same clean-z queries q's AUC is .386 vs DB, .277 vs near non-catalogue DB, .553 vs the
+  writer's own emissions and .694 on the 123 truths it emits naturally. There q+PMI gives RR .146 vs .067 for PMI;
+  on 562 force-inserted misses it gives .008 vs .052. A source-conditioned prior readout is the test, and lists are
+  evaluated as materialised, with no truth injection.
 - Holders (2026-11-19, ABLATIONS `toy-holders`): the inverse model finds a one-exchange holder at hit@1 .12 and @10 .34
   (hidden-like weight); recovered ≈ .005-.02 MRR, ≤ .05 even with perfect recall. Parked. With assembly (.01-.02)
   and two-donor writing (3/685), no writing mechanism is worth more than ~.02 today. Priority returns to the
