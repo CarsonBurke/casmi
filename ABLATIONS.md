@@ -12562,3 +12562,51 @@ Other scope notes:
     `denovo/sample.py`; or relatives conditioning, if A supports it.
   - Estimate about 2 GPU-min per arm, to be profiled. Not queued; it needs approval.
 - T-A and T-B (fingerprint probe of the inverse space) are unblocked and not run.
+
+### D2 · Generation and judgement headroom by population (2026-11-19, completed, CPU)
+
+D0 availability labels, retained writer keys and issued metric-key RR@25, with no new scoring.
+No baseline loss is charged in these upper bounds. Generation credit uses only previously
+un-emitted keys. The fixed-formula bound applies to the observed archive formula convention.
+
+| Population | New keys possible at fixed formula | With formula search | Reached keys below 25 | Judgement RR headroom on reached keys |
+|---|---:|---:|---:|---:|
+| Clean z, known formula | 564/688 (.820) | .820 | 10/688 (.015) | .095 |
+| Clean z NP-like, known formula | 157/171 (.918) | .918 | 0/171 | .039 |
+| Public C3, W1-pool absent | 56/136 (.412) | .515 | 14/136 (.103) | .326 |
+| Enveda-180 C3, W1-pool absent | 29/353 (.082) | .122 | 42/353 (.119) | .489 |
+| NP-ex C3, W1-pool absent | 0/1 | .000 | 0/1 | .500 |
+
+Public mismatched-formula misses were 14, one fewer than predicted. At assumed absent
+share .32, perfect fixed-formula generation and rank-five credit would yield at most
++.0525 headline on clean-z-like or +.00526 on Enveda-180-like opportunities. The equivalent
+rank-one bounds are +.2623 and +.0263. If a generator and judge capture equal fractions of
+their respective headroom, compare both at rank one and the two-cell crossover is .360
+clean-z-like among absent queries. It is .873 if the generator reaches rank five and the
+judge is still compared to its rank-one ceiling. Both are sensitivity calculations.
+
+[Predictions and costs](data/tmp/denovo_20261119/PREDICTIONS.md) ·
+[Scenario grid and resource receipt](data/tmp/denovo_20261119/headroom.json) ·
+[Builder](scripts/denovo/headroom.py). .148 scoped CPU-s, .064 GiB process peak, .025 GiB
+anonymous peak, zero GPU.
+
+### D3 · Same writer under series retention and series exclusion (2026-11-19, completed, CPU)
+
+A step 15000, v3 archived clean split, 512 draws and supplied formula. The shared-cell
+comparison weights each cell by the smaller count, with at least five molecules on both
+sides. Cells match archived source library, NP-like flag, bag size bin (1, 2–3, 4+) and
+heavy atom count bin (<20, 20–34, 35+). This describes selected populations, and source
+library remains a proxy for acquisition compatibility.
+
+| Population | Overall n | Supported n (effective n) | Raw write@512 / hit@25 | Standardized write@512 / hit@25 |
+|---|---:|---:|---:|---:|
+| Clean z | 688 | 548 (280) | .180 / .112 | .099 / .076 |
+| Clean z_mate | 625 | 493 (352) | .675 / .635 | .428 / .394 |
+
+Ten cells had common support. The .329 standardized reach gap missed the forecast of
+at least .35. It is smaller than the raw .495 gap. Series availability and additional
+population differences are both compatible with the result. It supplies no estimate
+of the hidden mixture. [Predictions](data/tmp/denovo_20261119/PREDICTIONS.md) ·
+[Cells, weights and resources](data/tmp/denovo_20261119/series_reach.json) ·
+[Builder](scripts/denovo/series_reach.py). .727 scoped CPU-s, .166 GiB process peak,
+.055 GiB anonymous peak, zero GPU.
