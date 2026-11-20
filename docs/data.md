@@ -347,3 +347,10 @@ roster to compare raw and centred evidence on the same eligible positions.
 The [eligibility receipt](../data/tmp/f0_centre_20261119/frontier/eligibility.json)
 and its empty `unsupported_fragments.parquet` bind the 93,224 registered
 fragment rows to the frozen trunk's atom, H, charge and status envelope.
+
+The same explicit `f0_frontier` bit is published for every PairTable key,
+including rows with missing native f0. All judge arms use it. The
+frontier-only arm zeroes the other fields. The raw-plus-support arm preserves
+raw availability and support while zeroing the centre. The
+[full-cache shape census](../data/tmp/f0_centre_20261119/full_price.json) (1.1 kB)
+prices the 4,684,030 fresh physical requests by graph and view occupancy.

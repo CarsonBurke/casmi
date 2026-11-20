@@ -188,6 +188,16 @@ def fit_centres(groups: pl.DataFrame, scores: pl.DataFrame) -> pl.DataFrame:
         (pl.col("n_read") + PRIOR))
 
 
+
+def with_frontier(keys: pl.DataFrame, scores: pl.DataFrame, frontier: pl.DataFrame) -> pl.DataFrame:
+    """Bind the serving selection independently of the success of a candidate score."""
+    pair = ["qid", "drawing_id"]
+    return (keys.select(pair)
+            .join(scores, on=pair, how="left", validate="1:1", maintain_order="left")
+            .join(frontier.select(*pair, f0_frontier=pl.lit(1, dtype=pl.UInt8)),
+                  on=pair, how="left", validate="1:1", maintain_order="left")
+            .with_columns(pl.col("f0_frontier").fill_null(0)))
+
 def publish(out: Path) -> dict:
     scored = json.loads((out / "scoring/gpu.json").read_text())["result"]
     if (scored["backend"] not in ("compile", "dynamo-package") or scored["unread"] or scored["controls"] != 6
@@ -204,8 +214,9 @@ def publish(out: Path) -> dict:
     scores = scores.with_columns(pl.when(pl.col("f0_ll").is_finite()).then("f0_ll").alias("f0_ll"))
     ctr = fit_centres(group, scores)
     ctr.write_parquet(out / "centres.parquet")
+    pair_keys = pl.read_parquet(PAIRS, columns=["qid", "drawing_id", "metric_key"])
     native = (pl.read_parquet(out / "native.parquet").cast({"sid": pl.Int64})
-              .join(pl.read_parquet(PAIRS, columns=["qid", "drawing_id", "metric_key"]),
+              .join(pair_keys,
                     on=["qid", "drawing_id"], validate="1:1")
               .filter(pl.col("drawing_key") == pl.col("metric_key")))
     aq = pl.read_parquet(out / "acquisitions.parquet")
@@ -225,8 +236,10 @@ def publish(out: Path) -> dict:
          .select("qid", "drawing_id", f0_raw=pl.col("f0_sum") / pl.col("n_views"), f0_centre=pl.col("centre").fill_nan(None).fill_null(0),
                  f0_direct_support=pl.col("direct_support"), f0_background_reads=pl.col("background_reads"),
                  f0_centre_views=pl.col("centre_views")))
+    f = with_frontier(pair_keys, f, pl.read_parquet(out / "frontier.parquet"))
     f.write_parquet(out / "features.parquet")
-    return dict(pairs=len(f), direct=f.filter(pl.col("f0_direct_support") > 0).height,
+    return dict(pairs=len(f), frontier=int(f["f0_frontier"].sum()), native=f["f0_raw"].count(),
+                direct=f.filter(pl.col("f0_direct_support") > 0).height,
                 centre=f.filter(pl.col("f0_centre_views") > 0).height, support_rows=len(ctr), misses=scores["f0_ll"].null_count())
 
 
