@@ -6,7 +6,7 @@ Kaggle competition "Enveda CASMI 2026 molecule ID from mass spectra"
 (slug `enveda-CASMI26-molecule-id-mass-spectra`): identify molecular structures from MS/MS spectra and
 maximise the leaderboard score.
 
-What is served today (W1, public .484; the top of the board is about .54):
+What is served today (W1 stack plus c2 and inserts, best public .510; the top of the board is about .54):
 
 1. Candidate retrieval/generation: a structure DB (PubChem, COCONUT, LOTUS) plus structural edits of seeds.
 2. Scoring: an inverse model (spectrum/structure compatibility), a forward model (structure -> spectrum
@@ -34,6 +34,22 @@ unresolved questions and evidence links. Preserve measurement scope; keep interp
 - Don't think about seeds. This is a very deterministic training loop what doesn't warrant multiple
 - Keep a reasonable epistemology. You should maintain uncertainty about what runs, diagnostics and architecture say about broader truths. Don't over-rely on ablation results. Things are often much more complicated than "X works or it doesn't", not to mention there are so many implementation details. There are no simple answers or easy conclusions without a good mental model (and those are often wrong as well).
 - Objective: leaderboard score of the final model at the deadline (2026-12-14). Gains to the served pipeline and intermediate submissions count only as steps toward it.
+- Aim for the ceiling, not the next increment. Reference spectra show the spectra support about .9, and some truths
+  are in no catalogue. Choose research directions by how close a design could get to that ceiling. Expected gain on
+  the next submission, and offline-to-board transfer arithmetic, are for choosing what to submit, not what to research.
+- A recorded loss is a fact about one implementation, one comparison and one panel. It is not a verdict on the idea.
+  Before treating an idea as tried, state what specifically failed and why: the objective, the inputs, the training
+  signal, or the comparison itself. Until that is explained, the idea stays open. (In one audit, three of four recorded
+  losses turned out to be comparison errors.)
+- Explain why winning components win before building on them or arguing against them. A result you cannot explain
+  means your model of the problem has a gap.
+- If a principled design loses to a stacked incumbent, something is not understood yet. Either the incumbent reads
+  evidence the design cannot, or the comparison favours the incumbent. Find out which. Then don't settle for the
+  principled design either: ask what different framing would make it a special case of something better.
+- Question the frame regularly, not only the current step. Ask whether the decomposition (formula -> retrieval ->
+  ranking -> writing) and the training objectives fit the aim. Ask what a strong team would build from scratch with
+  this data and compute, and which assumptions nobody has tested. Get this from reviewers with little stake in the
+  current design.
 - No timelines. Don't estimate how long work will take in calendar time, write schedules ("in ~4 days", "N days left"), or value and rank ideas by what seems achievable "by the deadline". Model time estimates are unreliable and far more can be done before the deadline than they suggest. Rank work by expected final-score gain, the read that decides it, and compute cost (GPU/CPU-hours); the deadline only says when the final model is scored.
 - Choose direction by analysis: what a spectrum determines about a structure, what each component can learn from its inputs under its loss, where hidden-set weight is lost. Runs answer what analysis leaves open.
 - Assume published methods are in competing submissions. Adapting one is baseline work. Prefer designs that follow from properties of this problem and its data.
