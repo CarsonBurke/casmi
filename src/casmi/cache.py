@@ -85,21 +85,32 @@ def _imap_tasks(fn: Callable, tasks: list, workers: int, desc: str) -> Iterator:
         yield from tqdm(pool.imap(fn, tasks), total=len(tasks), desc=desc)
 
 
+def _requested(root: Path, schema: dict, want: pl.DataFrame, key: str) -> pl.DataFrame:
+    """The rows of the cache's parts whose `key` is in `want`, one part at a time (memory: a part and the result)."""
+    hits = [pl.scan_parquet(part).join(want.lazy(), on=key, how="semi").collect()
+            for part in sorted(root.glob("*.parquet"))]
+    return pl.concat(hits, how="vertical_relaxed") if hits else pl.DataFrame(schema=schema)
+
+
 def cached_values(root: Path, keys: list[str], compute: Callable[[list[str]], list[tuple]], schema: dict,
                   workers: int, chunk: int = 512, key: str = "smiles") -> pl.DataFrame:
     """(key, *schema) for every distinct entry of `keys` (SMILES unless the caller encodes more).
 
     Missing ones are computed by `compute` (a picklable function from a chunk of keys to one tuple per
-    key) and added to the cache directory `root` as a new part. Only the requested rows are loaded."""
+    key) and added to the cache directory `root` as a new part. Only the requested rows are loaded, a part at a time
+    (`_requested`): one join over every part hashes the whole cache's keys (reading 244k of the 71M `identities`
+    rows: 12.5 GB anon, 46 CPU-s; a part at a time 1.8 GB, 25 CPU-s, 2026-11-20)."""
     schema = {key: pl.String, **schema}
     want = pl.DataFrame({key: keys}, schema={key: pl.String}).unique()
     with locked(root / "lock"):
-        todo = sorted(want.lazy().join(_parts(root, schema), on=key, how="anti").collect()[key].to_list())
+        found = _requested(root, schema, want, key)
+        todo = sorted(want.join(found.select(key), on=key, how="anti")[key].to_list())
         if todo:
             rows = [r for part in _imap(compute, todo, workers, chunk, root.name) for r in part]
             new = pl.DataFrame([(k, *r) for k, r in zip(todo, rows, strict=True)], schema=schema, orient="row")
             write_part(new, root / f"{time.time_ns():020d}.parquet")
-    return _parts(root, schema).join(want.lazy(), on=key, how="semi").collect()
+            found = pl.concat([found, new])
+    return found
 
 
 def file_arrays(root: Path, source: Path, compute: Callable[[], dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
