@@ -44,6 +44,33 @@ def expected_rr(better: np.ndarray, tied: np.ndarray) -> np.ndarray:
     return (_H[hi] - _H[lo]) / (tied + 1)
 
 
+def grouped_rr(starts: np.ndarray, is_true: np.ndarray, scores: np.ndarray) -> np.ndarray:
+    """Expected RR per query from candidate scores, with the missing-score policy made explicit.
+
+    Rows are grouped by query, contiguously, with `starts` the first row of each group. NaN marks a candidate the
+    scorer did not score. The best-scored true row stands for the truth (tautomer rows merge; other true rows never
+    push it down).
+    - An unscored negative ranks below every finite truth score. It is never tied with the truth: a submission
+      places unscored candidates after scored ones.
+    - A query whose true rows are all unscored is a miss (0), not a tie among the unscored.
+    - A query with no true row gives NaN; callers decide whether that counts as a miss.
+    Ad hoc better/tied counts have twice tied unscored rivals with finite truths (toy-observe, toy-discriminate);
+    use this instead."""
+    starts = np.asarray(starts, dtype=np.int64)
+    is_true = np.asarray(is_true, dtype=bool)
+    s = np.asarray(scores, dtype=np.float64)
+    scored = ~np.isnan(s)
+    s = np.where(scored, s, -np.inf)
+    st = np.maximum.reduceat(np.where(is_true, s, -np.inf), starts)
+    has = np.logical_or.reduceat(is_true, starts)
+    st_row = np.repeat(st, np.diff(np.r_[starts, len(s)]))
+    neg = ~is_true & scored
+    better = np.add.reduceat((neg & (s > st_row)).astype(np.int64), starts)
+    tied = np.add.reduceat((neg & (s == st_row)).astype(np.int64), starts)
+    rr = np.where(np.isfinite(st), expected_rr(better, tied), 0.0)
+    return np.where(has, rr, np.nan)
+
+
 def mrr(ranks: Iterable[int | None], max_rank: int = MAX_RANK) -> float:
     rr = [1.0 / r if r is not None and r <= max_rank else 0.0 for r in ranks]
     return float(np.mean(rr)) if rr else float("nan")
