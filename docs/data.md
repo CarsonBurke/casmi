@@ -676,3 +676,33 @@ usage receipt (~5 KB). Builder `scripts/physics/measured_side.py` verifies
 candidate and graph IDs against the original side and binds shared molstore
 rows. The physics Judge uses this coverage to price preparation of the
 production c2 training side.
+`scripts/macro/relatives.py` writes `data/tmp/macro_20261120/relatives/`. `relations.parquet` (31,863,899 B)
+has one row per candidate–relative pair: the 11 nearest measured library structures by Morgan r2/2048 Tanimoto for
+each of 82,117 eval_lists v1 candidates, with plain, shift-augmented and placebo entropy similarities to the query
+and an own-key flag. `cands.parquet` (9,419,394 B) aggregates those to per-candidate scores, with the candidate's
+own key kept (`dep`) and removed (`rel`). `build.json` (527 B) is the CPU receipt. `scripts/macro/relatives_read.py`
+writes `read.json` (16,061 B): coverage, relation-band tables, pairwise wins and the cross-fitted arms by class. The
+inputs are eval_lists v1, the spectra store, the eval-protocol split masks, `Mirrors` and the Morgan cache. The
+[relatives ablation](../ABLATIONS.md#macro--relatives-measured-spectra-on-the-510-lists-2026-11-20-cpu-no-gain-over-placebo-when-fused)
+and `docs/macro-2026-11-20.md` §2 consume them.
+
+`scripts/macro/d0_c2.py` writes `data/tmp/macro_20261120/d0/` (6.0 MB). `c2side/` holds the c2 read inputs for
+Astra's 160 frozen reference-fidelity panels: `pairs.parquet` (12,980 B; one singleton bag per panel query scan),
+`bags.parquet` (2,186 B), `cands/` (44,097 B; 2,025 (scan, structure) pairs under the panel formula) and
+`spell.json` (818 B). `tok.npy` (393,332 B) and `tok_off.npy` (16,336 B) are the production bf16 per-token
+conditional and prior NLLs, with receipt `read.json` (721 B). `c2side32/` links the same inputs and holds the full fp32
+read (`tok.npy` 786,536 B, `tok_off.npy`, `read.json` 737 B). `c2_cond/`, `c2_pmi/`, `c2_cond32/` and `c2_pmi32/`
+each hold Astra's assay outputs with c2's score in place of the simulated cosine, under `all/`, `query_unexposed/`,
+`query_and_truth_unexposed/` and `all_unexposed/` (c2 training-pack membership). `assay.json` (32,980 B) gathers the
+combined-energy band rows, the bf16−fp32 differences and the exposure shares. `support.json` (160 B) counts W1
+stage-2 support. The inputs are Astra's `challenge_reference_fidelity/reader/` contests and `f0_blind_l8/`, the
+production c2 checkpoint, `data/aligned/wpack2` and `data/eval_lists/v1`. The
+[D0 ablation](../ABLATIONS.md#macro--d0-c2-on-astras-reference-fidelity-panels-2026-11-20-gpu-seconds) and
+`docs/macro-2026-11-20.md` §3-§4 consume them.
+
+`scripts/macro/a1_probe.py` writes `data/tmp/macro_20261120/a1/probe.json` (4,523 B): the known-first reordering
+simulated on `data/eval_lists/v1` by class under the native judge, the registered .484 stand-in, the solved
+absent share and gross absent credit under each RR assumption, and C3 RR by nearest-library band. Its inputs are
+`data/eval_lists/v1/{rows,queries}.parquet` and Astra's `challenge_native_sim/binding/joint_incumbents_2750/queried.parquet` (W1 and .510 issued ranks). The
+[A1 ablation](../ABLATIONS.md#macro--a1-known-first-simulated-like-for-like-2026-11-20-cpu-seconds-the-board-fixes-arr_a--026)
+and `docs/macro-2026-11-20.md` §1a consume it.
