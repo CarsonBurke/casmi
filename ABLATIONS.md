@@ -21494,6 +21494,24 @@ are about 2.
   512 the share is 8.7%. E re-fits at the warm start's learning rate.
 - Serving must pack at 512 too, or a gain does not reach the test.
 
+**Built on CPU** (`casmi.e2s.repack`, nice 10, 4 GB cap, no swap). The store
+and power checks passed on all four.
+
+| pack | spectra | peaks at 512 | factor over 128 |
+|---|---|---|---|
+| kgroups512 | 1,895,548 | 260.8M | 2.06 |
+| ksel512 | 9,626 | 1.79M | 2.22 |
+| w1-512 | 5,236 | 0.82M | 2.13 |
+| enveda-s1-512 | 550 | 0.14M | 2.40 |
+
+**Queued** on snapshot bd6885f7e22a:
+- count 22357 (10 min limit);
+- prepare 22358 (15);
+- omni-p512 slice a 22359 (15) and slice b 22360 (`--resume` after any
+  outcome of a; it exits at once if a finished the run);
+- kin2@512 on W1 22361 and on the panel 22363;
+- omni-p512 on W1 22362 and on the panel 22364.
+
 ## 2026-11-20: dc2, c2 trained on the decision it serves (agent dc2; brief `docs/briefs/2026-11-20/dc2.md`; code `src/casmi/aligned/dc2.py`; runs `runs/dc2/{listwise,mle}`; scratch `data/tmp/dc2_20261120/`)
 
 Status: bench v3 complete; held-panel reads pending bench's incumbents. No continuation (mle, listwise, raw) and no
