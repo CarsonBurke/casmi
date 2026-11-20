@@ -22,6 +22,12 @@ used it). Midrank RR (`casmi.eval.report`, `ties="midrank"`, still the default) 
 top tie .667 vs .75); offline headlines recorded through 2026-10-24 and frozen gates (W2 `gate.py`) use it
 and keep it. Name the definition next to every new number; `casmi.rank` prints both.
 
+Unscored candidates (2026-11-20). An unscored negative ranks below every finite truth score, never tied with it; a
+truth with no scored row is a miss, with its rate reported. Ad hoc better/tied counts got this wrong twice (toy-observe:
+c2 .669 vs .707; toy-discriminate: c2 np .610 vs .644). Compute per-query RR from scores with
+`casmi.metric.grouped_rr`, not new counting code. `casmi.eval.report.tie_counts` and `studies/query_rr.per_query`
+treat unscored negatives correctly, but they tie an unscored truth with unscored negatives instead of scoring a miss.
+
 ## Holdouts
 
 - Split measured supervision by metric-equivalent identity; audit initializers, auxiliary training,
