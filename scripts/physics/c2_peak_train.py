@@ -16,8 +16,10 @@ from casmi import usage
 from casmi.aligned.pack import WriterPack
 from casmi.aligned.peak_graft import PeakGraft
 from casmi.aligned.peak_marks import PeakMarkModel
-from casmi.aligned.score import Scorer
+from casmi.aligned.score import SLOTS, Scorer
+from casmi.aligned.wdata import hypothesis_rows
 from casmi.denovo.tokens import Vocab
+from casmi.inverse.annotate import formula_counts
 from casmi.receipt import file_digest
 from scripts.c2rank import discriminative as base, discriminative_read as reader
 from scripts.c2rank.discriminative_audit import FIT_SHA, ORIGIN_SHA
@@ -364,12 +366,39 @@ def profile(out, available, device):
             "approved_to_continue": bool(budget <= 720)}
 
 
+def native_memory_profile(out, model, vocabulary, device):
+    # Span the native length distribution, including its longest real bag, at
+    # the exact scoring memory-owner extent. Formula hypotheses come from W1.
+    extent = pl.read_parquet(out / "eval_peak_extent.parquet").filter(pl.col("all_peaks") > 0).sort("all_peaks")
+    pick = np.linspace(0, len(extent) - 1, SLOTS, dtype=np.int64)
+    qids = extent["qid"].gather(pick)
+    queries = (pl.scan_parquet(QUERIES).filter(pl.col("qid").is_in(qids.implode()))
+               .select("qid", "q_spectra"))
+    hypotheses = (pl.scan_parquet(reader.LISTS / "rows.parquet")
+                  .filter((pl.col("source") == "listed") & pl.col("q_cond").is_finite()
+                          & pl.col("qid").is_in(qids.implode()))
+                  .select("qid", "formula", "w1_score")
+                  .sort("w1_score", descending=True).unique("qid", keep="first"))
+    native = queries.join(hypotheses, on="qid", how="inner", validate="1:1").sort("qid").collect()
+    if len(native) != SLOTS:
+        raise ValueError("Native memory profile changed signed support")
+    bags = native["q_spectra"].to_list()
+    acquired, remapped = reader.acquisitions(bags, Vocab(vocabulary))
+    formula = formula_counts(native["formula"].to_list())
+    v = hypothesis_rows(acquired, model.config, remapped, formula)
+    memory = base.encode(model, torch.as_tensor(formula, device=device), base.place(v, device))
+    return bags, torch.as_tensor(v["s_pmz"], device=device), memory
+
+
 @torch.inference_mode()
 def read_profile(out, available, device):
     start = perf_counter()
     _, packets = load_ready(out, available, profile=True)
-    model, _ = writer(device)
-    store = Peaks(out, np.unique([s for b in packets for bag in b.scans for s in bag]))
+    model, vocabulary = writer(device)
+    bags, precursor, native_memory = native_memory_profile(out, model, vocabulary, device)
+    scans = [s for b in packets for bag in b.scans for s in bag]
+    scans.extend(s for bag in bags for s in bag)
+    store = Peaks(out, np.unique(scans))
     baseline = json.loads((out / "profile.json").read_text())
     result = {}
     for arm in ARMS:
@@ -388,10 +417,17 @@ def read_profile(out, available, device):
             if not torch.isfinite(score()).all():
                 raise ValueError("Stable scoring emitted a nonfinite native likelihood")
             sampled.append(base.timing(score, 3))
+        packed = store.batch(bags, device, released=arm == ARMS[1])
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            native, _ = graft(*native_memory, precursor, **packed, stable_read=True)
+        if not torch.isfinite(native).all():
+            raise ValueError("Stable scoring emitted nonfinite native memory at the scoring width")
         ratios = [np.median(new["cuda_ms"]) / np.median(old["reference_read"]["cuda_ms"])
                   for new, old in zip(sampled, baseline["samples"][arm], strict=True)]
         historic = json.loads((base.ROOT / "origin118_read.json").read_text())["wall_s"]
-        result[arm] = {"timings": sampled, "read_gpu_s_upper": float(historic * max(1, max(ratios)) + 24)}
+        result[arm] = {"timings": sampled, "native_owners": len(bags),
+                       "native_peak_max": int(np.diff(packed["bag_offsets"]).max()),
+                       "read_gpu_s_upper": float(historic * max(1, max(ratios)) + 24)}
     # Count all leases already occupied, including the failed 100 s scoring lease.
     occupied = 11 + 39 + 38 + 100
     estimate = occupied + 20 + sum(entry["read_gpu_s_upper"] for entry in result.values())
