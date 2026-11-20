@@ -1530,6 +1530,29 @@ writer-fit audit uses this mapping for 173,278 of 1,863,357 scans.
 [Guard supplement and fit audit](../scripts/bench/series_weights_overlay.py) ·
 [Signed active report](../data/bench/series-guard/weights-v3/report.json)
 
+`data/bench/series-guard/confirmation-v1` (39 KiB) registers the holdback for
+shipping selection within the two existing arms. The joint family map
+closes the `weights-v3` components with exact key, scaffold, registered
+spectral copy and processed-copy links, and direct measured Morgan
+radius 2, 2,048-bit Tanimoto at least .70. The closure covers 3,809
+families and keeps the 256 native or Omni pilot-linked families in
+development. The private random draw stratifies whole families by arm
+support and modal instrument and NP database membership. Confirmation
+has 900 families, 450 in each arm, with 450 Enveda bags and 512 chemistry
+bags. The remaining 2,909 families use five joint outer folds.
+[Builder](../scripts/bench/series_confirmation.py) ·
+[Aggregate manifest](../data/bench/series-guard/confirmation-v1/manifest.json)
+
+The evaluator verifies the manifest hashes and reads `members.parquet`
+with `arm`, `panel_qid`, `molecule_id`, `cluster`, `role` and `outer_fold`.
+The dev fold is 0–4 and the confirmation fold is null. Keep the member
+map, random seed and per-family confirmation outputs with the evaluator.
+Design decisions use development data and receive
+confirmation aggregates only after the proposed fit and policy are bound.
+Both arms have earlier catalogue-only summaries and retrospective dc2
+reads and calibration. The receipt records their coverage. The external
+Zenodo embargo remains separate.
+
 `data/tmp/bench_20261120/incumbent-reference-v1` binds a 2.2 MB
 mask and shared packaged entropy index to the native W1 released
 corpus. `incumbent_price` holds blind candidate–scan counts.
