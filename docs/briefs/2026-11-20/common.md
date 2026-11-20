@@ -62,6 +62,7 @@ not just the layers. Earlier "one model" plans in this repo are `docs/one.md` an
 `docs/history/e2s-design-2026-11-11.md`; judge why they stalled before reusing them.
 
 ## Correction (lead, after a red-team): H1 is not hidden-like on acquisition
+**Decision: CASMI 2022 (H1) is retired. Do not use it as a gate, a development panel or a target; no further reads.**
 H1 is Orbitrap QE-HF at NCE 35/45/65 with no eV values on any scan, half its scans negative mode, 49% of queries
 on Na/NH4/formate/Cl adducts, and larger molecules (median 29 heavy atoms; training median 23). The hidden test is
 timsTOF at 20/40/60 eV, about 79% [M+H]+, about 230 peaks per scan, close to Enveda-180's acquisition. Internal
