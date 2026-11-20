@@ -62,7 +62,7 @@ def unit_batch(pairs: int, seed_units: int):
     rs = RaggedShape.fit(costs, int(costs.inst[:, INST_COSTS.index("pairs")].sum()), 1.0)  # the trainer's row_len
     slack = 8  # token rows beyond the fit's one: first-fit placement of large molecules
     rs = dataclasses.replace(rs, rows=rs.rows + slack, atoms=(rs.rows + slack) * rs.row_len, chunks=rs.chunks + slack)
-    raw = odata.corpus_peak_counts(ps)
+    raw = odata.store_peak_counts(ps)
     up = lambda x: -(-int(max(x, 1)) // 64) * 64  # noqa: E731
     base = dataclasses.asdict(rs) | {"units": len(us), "members": ucfg.members, "cands": ucfg.cands,
                                       "queries": up(len(us.member)), "raw_peaks": True}

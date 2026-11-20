@@ -697,7 +697,7 @@ def test_lattice_edges_count_the_lattice_rows(kg, setup, tmp_path):  # noqa: F81
     assert lat["lattice_cap"] >= n.sum() // max(lat["batches"], 1) and (a >= b).all() and (a > b).any()
 
 
-def test_corpus_counts_mark_the_corpus_cut(tmp_path, monkeypatch, kg):
+def test_store_counts_mark_the_store_cut(tmp_path, monkeypatch, kg):
     """A spectrum the corpus holds at its own cap (512) reads as cut (513 > any kept count); the rest as they are."""
     import casmi.spectra
 
@@ -707,11 +707,12 @@ def test_corpus_counts_mark_the_corpus_cut(tmp_path, monkeypatch, kg):
     (tmp_path / "spectra_store").mkdir()
     np.save(tmp_path / "spectra_store/peak_off.npy", np.r_[0, np.cumsum(counts)])
     monkeypatch.setattr(casmi.spectra, "CORPUS", tmp_path)
-    got = odata.corpus_peak_counts(ps)
+    got = odata.store_peak_counts(ps)
     assert got.tolist() == [*counts[:-1].tolist(), 513]
+    assert odata.store_peak_counts(ps, tmp_path / "spectra_store").tolist() == got.tolist()  # a store given by path
     np.save(tmp_path / "spectra_store/peak_off.npy", np.r_[0, np.cumsum(counts[:-1])])
     with pytest.raises(ValueError, match="not its rows"):
-        odata.corpus_peak_counts(ps)
+        odata.store_peak_counts(ps)
 
 
 def test_unit_shape_rows_place_every_unit_and_overflow_is_signalled(kg):

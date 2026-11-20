@@ -56,7 +56,7 @@ units are collated here; host-side checks per unit: every truth column < n, the 
 With Q on (`OmniShape.queries`), the spectrum block is rewritten per (query, spectrum) slot, a query's slots
 contiguous (an NLL item is a query; so is each unit member), and per member its query (`q_query`). With the scalar
 prior, per molecule its source class and literature count from a per-row table. Per spectrum slot, where the shape
-has them: its peak count before any cut (`s_raw_peaks`, from a per-spectrum table: `corpus_peak_counts`) and its
+has them: its peak count before any cut (`s_raw_peaks`, from a per-spectrum table: `store_peak_counts`) and its
 acquisition dropout bits (`s_drop`: rung 2's draw, each of `DROP_BITS` (domain 2, adduct 4; no library: no arm
 reads one) set with probability `dropout` from the step's own generator (seed, 2, step), so a resumed run redraws them; zeros with dropout off).
 Every field the omni contract adds is written in full every batch (padding zeroed); `KShape`'s fields keep
@@ -899,7 +899,7 @@ class OmniCollator:
             raise ValueError("the shape carries prior inputs: give the per-row (class, literature) table")
         self.has_raw = "s_raw_peaks" in self.base.layout
         if self.has_raw and (raw_peaks is None or len(raw_peaks) != len(spectra.off) - 1):
-            raise ValueError("the shape carries raw peak counts: give one per spectrum (`corpus_peak_counts`)")
+            raise ValueError("the shape carries raw peak counts: give one per spectrum (`store_peak_counts`)")
         self.prior, self.raw, self.dropout, self.seed = prior, raw_peaks, dropout, seed
         self.lat = Lattice(store, spectra, shape.lattice_sample) if shape.lattice else None
         # Whether a rank-unit batch needs anything beyond `KCollator`'s buffer.
@@ -1096,7 +1096,7 @@ class ReadCollator:
         self.nbytes = self.base.nbytes
         self.has_raw = "s_raw_peaks" in self.base.layout
         if self.has_raw and (raw_peaks is None or len(raw_peaks) != len(spectra.off) - 1):
-            raise ValueError("the shape carries raw peak counts: give one per spectrum (`corpus_peak_counts`)")
+            raise ValueError("the shape carries raw peak counts: give one per spectrum (`store_peak_counts`)")
         self.raw = raw_peaks
         self.lat = Lattice(store, spectra, shape.lattice_sample) if shape.lattice else None
 
@@ -1225,7 +1225,7 @@ class QueryReadCollator:
         self.nbytes = self.base.nbytes
         self.has_raw = "s_raw_peaks" in self.base.layout
         if self.has_raw and (raw_peaks is None or len(raw_peaks) != len(spectra.off) - 1):
-            raise ValueError("the shape carries raw peak counts: give one per spectrum (`corpus_peak_counts`)")
+            raise ValueError("the shape carries raw peak counts: give one per spectrum (`store_peak_counts`)")
         self.raw = raw_peaks
 
     def __call__(self, rs: QueryReadSet, b: int, out: np.ndarray | None = None) -> dict:
@@ -1273,19 +1273,20 @@ class QueryReadCollator:
         return res
 
 
-def corpus_peak_counts(spectra: PackedSpectra) -> np.ndarray:
-    """Per spectrum of a pack its peak count in the corpus store it was built from (`SpectrumStore`, rows aligned):
-    the count before `PackedSpectra.build`'s cut. The corpus itself keeps at most `casmi.data.corpus.MAX_PEAKS`
-    (512) of the cleaned peaks and does not record the count before that cut, so a spectrum it holds at exactly 512
-    is written as 513: cut (`s_raw_peaks > s_peaks`, the emission's rule), its true count unknown. (7% of training
-    spectra and 19% of the test's have more than 512 raw peaks; the corpus recording the count would make this
-    exact.)"""
+def store_peak_counts(spectra: PackedSpectra, store: Path | None = None) -> np.ndarray:
+    """Per spectrum of a pack its peak count in the spectrum store it was built from (`SpectrumStore` at `store`,
+    default the corpus's; rows aligned): the count before `PackedSpectra.build`'s cut. A store keeps at most
+    `casmi.data.corpus.MAX_PEAKS` (512) of the cleaned peaks and does not record the count before that cut, so a
+    spectrum it holds at exactly 512 is written as 513: cut (`s_raw_peaks > s_peaks`, the emission's rule), its true
+    count unknown. (7% of training spectra and 19% of the test's have more than 512 raw peaks; the store recording
+    the count would make this exact.)"""
     from casmi.data.corpus import MAX_PEAKS
     from casmi.spectra import CORPUS
 
-    n = np.diff(np.load(CORPUS / "spectra_store/peak_off.npy")).astype(np.int32)
+    store = CORPUS / "spectra_store" if store is None else store
+    n = np.diff(np.load(store / "peak_off.npy")).astype(np.int32)
     if len(n) != len(spectra.off) - 1:
-        raise ValueError(f"{len(spectra.off) - 1} packed spectra against the corpus's {len(n)}: not its rows")
+        raise ValueError(f"{len(spectra.off) - 1} packed spectra against {store}'s {len(n)}: not its rows")
     assert n.max() <= MAX_PEAKS
     return np.where(n == MAX_PEAKS, MAX_PEAKS + 1, n).astype(np.int32)
 
@@ -1299,5 +1300,5 @@ class OmniStepBatches(StepBatches):
 
 
 __all__ = ["Lists", "OmniCollator", "OmniPlan", "OmniStepBatches", "Stream", "UnitConfig", "UnitStream", "build_plan",
-           "corpus_peak_counts", "eligible", "list_keys", "omni_universe", "pack_units", "unit_epoch", "unit_instances",
+           "store_peak_counts", "eligible", "list_keys", "omni_universe", "pack_units", "unit_epoch", "unit_instances",
            "write_slots"]

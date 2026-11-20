@@ -736,7 +736,7 @@ def test_the_whole_model_reads_fast_then_full_and_culls(kdirs, deterministic, mo
     monkeypatch.setattr(torch._inductor.config, "deterministic", True)
     # Q's shapes carry raw peak counts, read from the corpus the pack was built from; the toy pack's own are its counts
     # (none cut).
-    monkeypatch.setattr(otrain.odata, "corpus_peak_counts", lambda spectra: np.diff(spectra.off).astype(np.int32))
+    monkeypatch.setattr(otrain.odata, "store_peak_counts", lambda spectra, store=None: np.diff(spectra.off).astype(np.int32))
     root, base = _toy_base(kdirs)
     edges = root / "omni_edges.npz"
     # Fresh (the pair emission: no rung 2 network to start from), against the toy's base read.

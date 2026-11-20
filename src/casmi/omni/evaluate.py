@@ -276,7 +276,7 @@ def score(out: Path, name: str, ckpt: Path | None = None, kin: Path | None = Non
     queries = pl.read_parquet(out / "queries.parquet")
     rs = odata.QueryReadSet("table", store, spectra, read_cells(t, queries), cfg.cands)
     counted = count(out, cfg, np.unique(keys_of(rs.i_mol, rs.i_spec)), log)
-    reader = TableReader(cfg, counted["widest"], device, rs, out / "edges.npz", odata.corpus_peak_counts(spectra))
+    reader = TableReader(cfg, counted["widest"], device, rs, out / "edges.npz", odata.store_peak_counts(spectra))
     log(f"{len(rs.cell)} cells; layout {reader.layout}")
     handle = torch.cuda.graph_pool_handle()
     reader.graphs(net, lambda: handle)
