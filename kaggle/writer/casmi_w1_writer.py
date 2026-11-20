@@ -39,6 +39,7 @@ TREE = Path(os.environ.get("CASMI_TREE", "/tmp/casmi"))  # code and intermediate
 RERUN = "KAGGLE_IS_COMPETITION_RERUN"
 START = time.monotonic()
 CATALOGUE_MANIFEST = "casmi-inverse-catalogue.json"
+ENTROPY_REFERENCE = Path("data/analog_reference")
 
 
 def find(name: str, required: bool = True) -> Path | None:
@@ -80,6 +81,31 @@ def inverse_catalogue_env(header: dict, overlay: Path, assets: Path) -> dict[str
     if json.loads(raw)["catalogue_sha256"] != receipt["sha256"]:
         raise ValueError("inverse catalogue manifest belongs to another W1 database")
     return {"CASMI_INVERSE_CATALOGUE": str(marker.parent), "CASMI_INVERSE_CATALOGUE_SHA256": pin}
+
+
+def mount_entropy_reference(header: dict, overlay: Path, assets: Path, tree: Path) -> None:
+    if (binding := header.get("entropy_reference")) is None:
+        return
+    reference = overlay / ENTROPY_REFERENCE
+    raw = (reference / "complete.json").read_bytes()
+    assets_manifest = (assets / "casmi-release.json").read_bytes()
+    if (hashlib.sha256(raw).hexdigest() != binding["receipt_sha256"]
+            or hashlib.sha256(assets_manifest).hexdigest() != binding["assets_sha256"]):
+        raise ValueError("entropy reference does not match the W1 overlay and base pins")
+    for name, receipt in json.loads(raw)["outputs"].items():
+        path = Path(name)
+        if path.is_absolute() or ".." in path.parts:
+            raise ValueError(f"entropy reference payload mismatch: {name}")
+        mounted = reference / path
+        check_digest = path.name in {"usable.sha256", "information.json"}
+        if (mounted.stat().st_size != receipt["bytes"]
+                or (check_digest and hashlib.sha256(mounted.read_bytes()).hexdigest() != receipt["sha256"])):
+            raise ValueError(f"entropy reference payload mismatch: {name}")
+    index = tree / "data/test/work/analog_index"
+    if index.is_symlink() and index.resolve() == reference.resolve():
+        return
+    index.parent.mkdir(parents=True, exist_ok=True)
+    index.symlink_to(reference.resolve(), target_is_directory=True)
 
 
 def main() -> None:
@@ -144,6 +170,7 @@ def main() -> None:
                 shutil.copy(work / name, keep / name)
         stamp("writer stage checked; no submission")
         return
+    mount_entropy_reference(w1_header, overlay, assets, TREE)
     run(writer / "w1.py", "--release", writer, "--source", source, "--test", TREE / "data/test", "--work", work,
         "--workers", workers,
         *([] if rerun else ["--keep", keep]), "--", "--mode", mode, "--sample", test.parent / "sample_submission.csv",

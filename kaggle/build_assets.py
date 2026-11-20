@@ -97,6 +97,8 @@ FROZEN_W1_UPDATES = (
     "cache.py", "usage.py", "molgraph.py", "structure/__init__.py", "structure/graph.py",
     "fingerprint_bits.py", "generate/guided.py", "inverse/catalogue.py",
 )
+GUIDED_FINGERPRINT_FILES = frozenset(f"data/e2s/isomers/{name}" for name in ("meta.json", "fp.npy", "db_to_row.npy"))
+ENTROPY_REFERENCE = Path("data/analog_reference")
 
 
 def _identity(path: Path) -> tuple[int, ...]:
@@ -319,12 +321,38 @@ def require_data(roots: list[Path]) -> None:
             raise ValueError(f"{root} holds part of the reference library ({held}); stage all of data/library")
 
 
+def stage_entropy_reference(reference: Path, target: Path, base: Path, staged_w1: Path) -> dict:
+    """Stage the signed native-equivalent index for the released reference corpus."""
+    marker = reference / "complete.json"
+    recorded_marker = file_digest(marker)
+    receipt = json.loads(marker.read_text())
+    mount = reference.parent / "runtime/mount.json"
+    if receipt["phase"] != "entropy_reference" or file_digest(mount) != receipt["inputs"]["runtime/mount.json"]:
+        raise ValueError("entropy projection does not match its native runtime receipt")
+    runtime = json.loads(mount.read_text())
+    assets = file_digest(base / RELEASE)
+    sources = ("casmi/analogs.py", "casmi/spectra.py")
+    if (assets != runtime["assets_manifest"]
+            or any(file_digest(staged_w1 / "src" / name) != runtime["native_source"][name] for name in sources)
+            or (staged_w1 / "data/corpus/spectra_store").exists()):
+        raise ValueError("entropy projection belongs to another frozen reference corpus or search implementation")
+    snapshot(reference, target)
+    if file_digest(target / "complete.json") != recorded_marker:
+        raise ValueError("entropy projection receipt changed while staging")
+    files = {p.relative_to(target).as_posix(): file_digest(p) for p in target.rglob("*")
+             if p.is_file() and p != target / "complete.json"}
+    if files != receipt["outputs"]:
+        raise ValueError("entropy projection payload differs from its receipt")
+    return {"receipt_sha256": recorded_marker["sha256"], "assets_sha256": assets["sha256"]}
+
+
 def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Path | None, forward: Path | None,
                   ranker_s2: Path | None, mode: str, data: list[str], base: Path, legacy_folds: int | None = None,
                   stage2_backend: str = "lightgbm", readout: Path | None = None, envprior: Path | None = None,
                   ranker_guided: Path | None = None, guided_k: int = 20, guided_refs: int = 5,
                   prior_shift: Path | None = None, frozen_w1: Path | None = None,
-                  data_root: Path | None = None, inverse_catalogue: Path | None = None) -> None:
+                  data_root: Path | None = None, inverse_catalogue: Path | None = None,
+                  entropy_reference: Path | None = None) -> None:
     """Stage overlay `slug` for the staged base assets `base`."""
     if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
         raise ValueError("overlay slug must be a single dataset name other than assets")
@@ -339,18 +367,24 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
         raise ValueError(f"{base} is not staged base assets")
     if frozen_w1 is not None and (inverse is not None or mode != "ranker"):
         raise ValueError("a frozen W1 overlay takes its models and ranker mode from the source release")
+    packed = GUIDED_FINGERPRINT_FILES.intersection(data)
+    if frozen_w1 is not None and packed and packed != GUIDED_FINGERPRINT_FILES:
+        raise ValueError("stage the complete guided fingerprint set (meta.json, fp.npy, db_to_row.npy)")
     catalogue_pin = None
-    if inverse_catalogue is not None:
-        if frozen_w1 is None:
-            raise ValueError("the inverse catalogue asset requires --frozen-w1")
-        marker = inverse_catalogue / INVERSE_CATALOGUE_MANIFEST
-        contents = json.loads(marker.read_text())
+    if inverse_catalogue is not None and frozen_w1 is None:
+        raise ValueError("the inverse catalogue asset requires --frozen-w1")
+    if entropy_reference is not None and frozen_w1 is None:
+        raise ValueError("the entropy reference asset requires --frozen-w1")
+    if frozen_w1 is not None and (packed or inverse_catalogue is not None):
         db = "data/db/structures.parquet"
         source = frozen_w1 if (frozen_w1 / db).is_file() else base
         receipt = json.loads((source / RELEASE).read_text())["files"][db]
-        if contents["format"] != INVERSE_CATALOGUE_FORMAT or contents["catalogue_sha256"] != receipt["sha256"]:
-            raise ValueError("inverse catalogue asset belongs to another database")
-        catalogue_pin = file_digest(marker)["sha256"]
+        if inverse_catalogue is not None:
+            marker = inverse_catalogue / INVERSE_CATALOGUE_MANIFEST
+            contents = json.loads(marker.read_text())
+            if contents["format"] != INVERSE_CATALOGUE_FORMAT or contents["catalogue_sha256"] != receipt["sha256"]:
+                raise ValueError("inverse catalogue asset belongs to another database")
+            catalogue_pin = file_digest(marker)["sha256"]
     if frozen_w1 is not None:
         if frozen_w1.resolve() == destination.resolve():
             raise ValueError("the performance overlay needs a separate slug from its frozen W1 source")
@@ -358,9 +392,7 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
             path = Path(rel)
             graph = (len(path.parts) >= 4 and path.parts[:2] == ("data", "cache")
                      and path.parts[2].startswith("rdkit-") and path.parts[3].startswith("graph_drawn_"))
-            fingerprints = (path.parent == Path("data/e2s/isomers")
-                            and path.name in {"meta.json", "fp.npy", "db_to_row.npy"})
-            if not (graph or fingerprints):
+            if not (graph or path.as_posix() in GUIDED_FINGERPRINT_FILES):
                 raise ValueError(f"unrecognized frozen W1 performance asset: {rel}")
 
     def build(out: Path) -> None:
@@ -379,9 +411,15 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
                 snapshot(ROOT / rel, out / rel)
             for rel in data:
                 snapshot(data_root / Path(rel).relative_to("data"), out / rel)
+            if packed:
+                meta = json.loads((out / "data/e2s/isomers/meta.json").read_text())
+                if meta["database"]["sha256"] != receipt["sha256"]:
+                    raise ValueError("guided fingerprint asset belongs to another database")
             header["data"] = list(dict.fromkeys([*header.get("data", []), *data]))
             if catalogue_pin is not None:
                 header["inverse_catalogue_sha256"] = catalogue_pin
+            if entropy_reference is not None:
+                header["entropy_reference"] = stage_entropy_reference(entropy_reference, out / ENTROPY_REFERENCE, base, out)
             _write_json(out / "casmi-overlay.json", header)
             _write_json(out / "dataset-metadata.json",
                         {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
@@ -495,6 +533,7 @@ def main() -> None:
     ap.add_argument("--overlay", metavar="SLUG")
     ap.add_argument("--frozen-w1", type=Path, help="source W1 overlay for a performance-only copy with the same rankers")
     ap.add_argument("--inverse-catalogue", type=Path, help="bind a separately mounted catalogue cache to the frozen W1 overlay")
+    ap.add_argument("--entropy-reference", type=Path, help="stage the signed native entropy index for the frozen corpus")
     ap.add_argument("--mode", default="ranker", choices=["ranker", "prior", "np-prior", "np-last"])
     ap.add_argument("--data", nargs="*", default=[])
     ap.add_argument("--data-root", type=Path, help="shared data directory for staged output and overlay inputs")
@@ -504,6 +543,8 @@ def main() -> None:
         ap.error("--frozen-w1 requires --overlay")
     if args.inverse_catalogue is not None and args.frozen_w1 is None:
         ap.error("--inverse-catalogue requires --frozen-w1")
+    if args.entropy_reference is not None and args.frozen_w1 is None:
+        ap.error("--entropy-reference requires --frozen-w1")
     if args.frozen_writer is not None and (not args.writer or args.overlay):
         ap.error("--frozen-writer requires --writer")
     if args.data_root is not None and not (args.overlay or args.writer):
@@ -538,7 +579,7 @@ def main() -> None:
         stage_overlay(args.overlay, inverse, args.ranker, args.forward, args.ranker_s2, args.mode, args.data,
                       args.base, args.legacy_folds, args.stage2_backend, args.readout, args.envprior,
                       args.ranker_guided, args.guided_k, args.guided_refs, args.prior_shift, args.frozen_w1, args.data_root,
-                      args.inverse_catalogue)
+                      args.inverse_catalogue, args.entropy_reference)
         return
     if inverse is None or args.data:
         ap.error("base assets require a model pair and use DATA rather than --data")

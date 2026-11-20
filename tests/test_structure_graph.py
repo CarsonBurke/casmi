@@ -145,6 +145,10 @@ def test_inverse_cache_can_read_a_mounted_drawn_snapshot(tmp_path):
             target.symlink_to(src)
     drawn = CSRCache(mount, None, GROUPS)
     legacy = GraphCache(tmp_path / "writable", drawn)
+    _, tasks = legacy.plan(["CCN", "CCO"], chunk=2, workers=1)
+    _, positions, missing = tasks[0]
+    assert positions.tolist() == [-1, 0]
+    assert missing == ["CCN"]
     rows = legacy.rows(pl.Series(["CCO", "CCN"]), workers=1)
     data, _, off = legacy.arrays()
     for smiles, row in zip(["CCO", "CCN"], rows, strict=True):
