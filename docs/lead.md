@@ -106,3 +106,10 @@ rivals, not general spectrum reading. Serving score is uncentred: log q(G|S) - l
 column term is an auxiliary head that must lift the >= .7 band on unseen generated rivals. Next reads: c2-rank's
 head read stratified by Tanimoto band, and Astra's repair menu recall by band. Submission 58583159 = .510 is the
 incumbent.
+
+Insert placement 2026-11-20 (Astra, challenge_f0_placement). No submission. Frozen f0 + .1q placement of the writer's
+emitted structures loses to .510's issued lists. Over all 2,750 queries it is -.085 [-.097,-.072]. The judge proxy
+is -.156: .012 gross gain against .168 credit displaced from truths already listed. Every source loses (NP -.137, pub
+-.110, e180 -.033). A source/formula-held-out admission calibration still loses .050. The current verifier ranks
+generated structures above correct catalogue truths. That fixes the verifier's job: separate truths from generated
+near rivals, the c2-rank head read's primary cell.
