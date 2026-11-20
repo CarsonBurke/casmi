@@ -61,15 +61,25 @@ def peaks(store, i):
     return np.asarray(mz, np.float64), np.sqrt(it / max(it.max(), 1e-12)) if len(it) else it
 
 
+def is_copy(mq: np.ndarray, mr: np.ndarray) -> bool:
+    """The same peak list deposited twice (a cross-library copy, or the query's own record): equal peak count and every
+    m/z within 1e-3. Intensity scaling is ignored; an independent acquisition never matches this."""
+    return len(mq) == len(mr) and bool(np.all(np.abs(np.sort(mq) - np.sort(mr)) < 1e-3))
+
+
 def best_cos(store_q, qs, store_r, rs, adduct_q, adduct_r):
+    """Best same-adduct cosine of any query spectrum to any reference. A reference that copies any of the query's
+    spectra is dropped for all of them: the library store holds the corpus rows, and libraries mirror each other's
+    records, so a copy is the query itself, not a second acquisition."""
+    q = [(a, *peaks(store_q, a)) for a in qs]
+    q = [(a, mq, wq) for a, mq, wq in q if len(mq)]
     best = np.nan
-    for a in qs:
-        mq, wq = peaks(store_q, a)
-        for b in rs:
-            if adduct_q[a] != adduct_r[b] or len(mq) == 0:
-                continue
-            mr, wr = peaks(store_r, b)
-            if len(mr) == 0:
+    for b in rs:
+        mr, wr = peaks(store_r, b)
+        if len(mr) == 0 or any(is_copy(mq, mr) for _, mq, _ in q):
+            continue
+        for a, mq, wq in q:
+            if adduct_q[a] != adduct_r[b]:
                 continue
             c = cosine(mq, wq, mr, wr, TOL)
             best = c if not np.isfinite(best) else max(best, c)
