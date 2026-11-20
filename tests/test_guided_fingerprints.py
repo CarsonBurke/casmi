@@ -1,0 +1,51 @@
+import hashlib
+import json
+
+import numpy as np
+import polars as pl
+
+from casmi.cache import FingerprintCache
+from casmi.chem import _morgan_bits_chunk, morgan_fingerprints, tanimoto
+from casmi.generate import guided, pipeline
+
+
+def test_indexed_guided_seeds_preserve_database_windows_and_order(tmp_path, monkeypatch):
+    db = tmp_path / "db.parquet"
+    mass = 300.0
+    delta = round(float(guided.EDITS[guided.GUIDED_EDITS[0]].mass), 6)
+    target = mass - delta
+    lo, hi = target * (1 - 10e-6), target * (1 + 10e-6)
+    smiles = ["CCCCO", "CCO", "OCC", "CCCO", "CCN", "CCCCN"]
+    pl.DataFrame(
+        {"ik14": ["F", "B", "A", "C", "D", "E"], "smiles": smiles,
+         "mono": [np.nextafter(lo, -np.inf), lo, target, target, hi, np.nextafter(hi, np.inf)],
+         "pc_literature": [100, 4, 4, None, 9, 100]}
+    ).write_parquet(db, row_group_size=2)
+    monkeypatch.setattr(pipeline, "DB", db)
+    store = tmp_path / "isomers"
+    store.mkdir()
+    physical = [3, 5, 0, 4, 1]
+    fp = morgan_fingerprints([smiles[row] for row in physical])
+    np.save(store / "fp.npy", fp)
+    mapping = np.full(len(smiles), -1, np.int32)
+    mapping[physical] = np.arange(len(physical))
+    np.save(store / "db_to_row.npy", mapping)
+    with db.open("rb") as f:
+        digest = hashlib.file_digest(f, "sha256").hexdigest()
+    (store / "meta.json").write_text(json.dumps(
+        {"rows": len(fp), "database": {"sha256": digest, "rows": len(smiles)}}))
+    fallback = FingerprintCache(tmp_path / "morgan", _morgan_bits_chunk, val_dtype=None)
+    monkeypatch.setattr(guided, "morgan_cache", lambda: fallback)
+    masses = pl.DataFrame({"qid": [4, 9], "query_mass": [mass, mass]})
+    refs = pl.DataFrame({"qid": [4, 4], "smiles": ["CCO", "CCN"]})
+    sort = ["qid", "edit", "seed_ik14"]
+    actual = guided.select_seeds(masses, refs, 3, 10, 1, isomers=store).sort(sort)
+    assert set(actual["seed_ik14"]) == {"A", "B", "D"}
+    assert actual.filter(pl.col("qid") == 9)["seed_sim"].sum() == 0
+    assert set(fallback.index().collect()["smiles"]) == {"OCC", "CCO", "CCN"}
+    expected = guided.select_seeds(masses, refs, 3, 10, 1, isomers=tmp_path / "empty").sort(sort)
+    assert actual.equals(expected)
+    known = actual.filter(pl.col("qid") == 4)
+    baseline = tanimoto(morgan_fingerprints(known["seed_smiles"].to_list()),
+                        morgan_fingerprints(refs["smiles"].to_list())).max(1).astype(np.float32)
+    np.testing.assert_array_equal(known["seed_sim"].to_numpy(), baseline)
