@@ -28,14 +28,15 @@ def graph_cols(smiles) -> dict[str, np.ndarray]:
 class Packed:
     """A `PackedStore`'s reads of `process_smiles` records, formulas in mass order as `pack_store` lays them out."""
 
-    def __init__(self, smiles):
+    def __init__(self, smiles, *, sort_mass=True):
         self.recs = []
         for s in smiles:
             r = process_smiles(s)
-            order = np.argsort(r.formula_mass, kind="mergesort")
-            rank = np.empty(len(order), np.int64)
-            rank[order] = np.arange(len(order))
-            r.formulas, r.formula_mass, r.frag_formula = r.formulas[order], r.formula_mass[order], rank[r.frag_formula]
+            if sort_mass:
+                order = np.argsort(r.formula_mass, kind="mergesort")
+                rank = np.empty(len(order), np.int64)
+                rank[order] = np.arange(len(order))
+                r.formulas, r.formula_mass, r.frag_formula = r.formulas[order], r.formula_mass[order], rank[r.frag_formula]
             self.recs.append(r)
         self.status = np.array([r.status for r in self.recs])
 
@@ -58,14 +59,19 @@ def test_graph_record_is_the_packed_record(max_frags):
     """A record made from the drawn graph is field for field the one a packed store of the same SMILES gives,
     capped or not (so F reads a table's structures as it read its training structures)."""
     recs, packed = fread.GraphRecords(graph_cols(SMILES)), Packed(SMILES)
+    registered = fread.RegisteredRecords(Packed(SMILES[::-1], sort_mass=False),
+                                         {i: len(SMILES) - 1 - i for i in range(len(SMILES))})
     for i in range(len(SMILES)):
         a, b = fdata.record(recs, i, max_frags), fdata.record(packed, i, max_frags)
+        c = fdata.record(registered, i, max_frags)
         assert (a is None) == (b is None)
+        assert (b is None) == (c is None)
         if a is None:
             continue
         for name in a.__dataclass_fields__:
             x, y = getattr(a, name), getattr(b, name)
             assert np.array_equal(np.asarray(x), np.asarray(y)), (SMILES[i], name)
+            assert np.array_equal(np.asarray(y), np.asarray(getattr(c, name))), (SMILES[i], name)
 
 
 def test_graph_support():

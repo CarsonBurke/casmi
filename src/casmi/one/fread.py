@@ -175,6 +175,39 @@ class _Status:
         return int(self.recs._rec(int(i)).status)
 
 
+class RegisteredRecords:
+    """Committed molstore records addressed by original graph SID, in F's stable mass order."""
+
+    def __init__(self, store, rows):
+        self.store, self.rows = store, rows
+        self.status = {sid: int(store.status[row]) for sid, row in rows.items()}
+        self.cached = None
+
+    def atoms(self, sid):
+        return self.store.atoms(self.rows[sid])
+
+    def bond_arrays(self, sid):
+        return self.store.bond_arrays(self.rows[sid])
+
+    def _ordered(self, sid):
+        if sid != self.cached:
+            formulas, masses = self.store.formula_table(self.rows[sid])
+            order = np.argsort(masses, kind="stable")
+            self.rank = np.empty(len(order), np.int32)
+            self.rank[order] = np.arange(len(order), dtype=np.int32)
+            self.formulas, self.masses = formulas[order], masses[order]
+            self.cached = sid
+
+    def fragments(self, sid):
+        self._ordered(sid)
+        lo, hi, cuts, bonds, formula = self.store.fragments(self.rows[sid])
+        return lo, hi, cuts, bonds, self.rank[formula]
+
+    def formula_table(self, sid):
+        self._ordered(sid)
+        return self.formulas, self.masses
+
+
 # --------------------------------------------------------------------------------------------------- prepare
 
 
@@ -275,7 +308,12 @@ class Stream(torch.utils.data.IterableDataset):
         w, workers = (0, 1) if info is None else (info.id, info.num_workers)
         d = np.load(self.out / "instances.npz")
         rows, specs = d["row"], d["spec"]
-        recs = GraphRecords(graph_cache().columns())
+        if "mol_row" in d.files:
+            from casmi.molstore import MolStore, mol_cache
+
+            recs = RegisteredRecords(MolStore(mol_cache()), dict(zip(rows.tolist(), d["mol_row"].tolist(), strict=True)))
+        else:
+            recs = GraphRecords(graph_cache().columns())
         sp = fdata.Spectra(PackedSpectra.load(self.out / "spectra"))
         for k, inst in self.jobs[w::workers]:
             sh = fdata.SHAPES[k]
