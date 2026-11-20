@@ -146,3 +146,18 @@ identical W1 same-formula rows omni-full2 is +.046 [90% CI .035, .057] (`data/e2
 fwd_readout's learned readout adds +.062 over fwd_ll, so omni ~= fwd_readout. On bench v3 e180 C2: omni .741,
 fwd_readout .744, stage 1 .743, c2 q .732, stage 2 .838, stage 2 + q .861; omni + 2*c2 q z-sum .817. The forward
 and inverse channels are strongly complementary; the stage 1 -> stage 2 gap is not yet explained.
+
+## Forensics of past "losses" (lead subagent, data/tmp/forensics_20261120/RESULT.md; red-teamed)
+- Three of four recorded losses mostly lost the comparison, not the idea. omni: wrong reference (above).
+  Old "one judge": the head stayed at rank-corr .95 with raw c2 q and *replaced* the .510 order; raw q through the
+  same reader loses -.356 and a decoy placebo loses as much. A judge over independent evidence was never run.
+- F vs c2 q (.28/.32/.75 vs .66/.51/.73) compared a likelihood with q = PMI + structure prior. PMI alone is
+  .106/.129/.568. With the same prior and fitting freedom, raw F - c2 is np +.006 +- .028, pub +.034 +- .015,
+  e180 -.036 +- .018.
+- Lower held-out NLL never improved ranking (kinetics, Poisson builds, d512, omni-all). Measured ranking gains came
+  from discriminative stages: donor-centred matching (+.04 to +.05), fwd_readout (+.05 to +.07 over fwd_ll).
+- omni-s Poisson loss is real under likelihood-only training; untested causes: uniform peak weighting (kinetics
+  weights by sqrt-intensity share) and a fixed share = intensity link. Its absent-ion compensator hurt as an add-on.
+- Rules that follow: read every scorer against a same-information reference, standalone and then fused, never as a
+  replacement; keep likelihood and prior as separate terms; get gains from a discriminative objective; archive
+  checkpoints and per-row reads for every arm (the 11-18 cleanup deleted all omni checkpoints).
