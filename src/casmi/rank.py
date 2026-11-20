@@ -776,26 +776,29 @@ def save_boosters(boosters: list[lgb.Booster], out: Path, made: dict) -> None:
     artifact.complete()
 
 
-def predict(model_dir: Path, cands: pl.DataFrame, held_out: np.ndarray | None = None) -> np.ndarray:
+def predict(model_dir: Path, cands: pl.DataFrame, held_out: np.ndarray | None = None, *,
+            num_threads: int | None = None) -> np.ndarray:
     """Test-time score: the mean of the fold boosters' predictions (each was trained on 4/5 of the
     eval queries; averaging them is a bagged ensemble). `held_out` (per row: the fold that held out its
     query, or -1 for a query no fold trained on) scores an eval query by its held-out booster alone, its
-    out-of-fold score (`score_oof`), and the other rows by the mean."""
+    out-of-fold score (`score_oof`), and the other rows by the mean. `num_threads` gives
+    LightGBM an explicit CPU budget for prediction."""
     boosters = load_boosters(model_dir)
     x, names = features(cands)
     expected = boosters[0].feature_name()
     missing = set(expected) - set(names)
     assert not missing, f"features missing at test time: {sorted(missing)}"
     m = x.select(expected).to_numpy()
+    kwargs = {} if num_threads is None else {"num_threads": num_threads}
     if held_out is None:
-        return np.mean([b.predict(m) for b in boosters], 0)
+        return np.mean([b.predict(m, **kwargs) for b in boosters], 0)
     if len(held_out) != len(m) or held_out.min(initial=-1) < -1 or held_out.max(initial=-1) >= len(boosters):
         raise ValueError(f"held-out folds must be one per row, in -1..{len(boosters) - 1}")
     out = np.empty(len(m))
     for fold in np.unique(held_out):
         rows = held_out == fold
-        out[rows] = (boosters[fold].predict(m[rows]) if fold >= 0
-                     else np.mean([b.predict(m[rows]) for b in boosters], 0))
+        out[rows] = (boosters[fold].predict(m[rows], **kwargs) if fold >= 0
+                     else np.mean([b.predict(m[rows], **kwargs) for b in boosters], 0))
     return out
 
 

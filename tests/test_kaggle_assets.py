@@ -32,6 +32,43 @@ def test_release_snapshot_does_not_follow_live_file_edits(builder, tmp_path):
     assert (release / "model.txt").read_text() == "original"
 
 
+def test_entropy_projection_staging_binds_native_source_and_payload(builder, tmp_path):
+    base = staged_base(builder, tmp_path / "base", [])
+    overlay = tmp_path / "overlay"
+    analogs = overlay / "src/casmi/analogs.py"
+    analogs.parent.mkdir(parents=True)
+    analogs.write_bytes(b"frozen source")
+    spectra = analogs.with_name("spectra.py")
+    spectra.write_bytes(b"frozen corpus")
+    mount = tmp_path / "h1/runtime/mount.json"
+    mount.parent.mkdir(parents=True)
+    mount.write_text(json.dumps({"assets_manifest": builder.file_digest(base / builder.RELEASE),
+                                 "native_source": {f"casmi/{p.name}": builder.file_digest(p) for p in (analogs, spectra)}}))
+    reference = mount.parent.parent / "entropy_reference"
+    reference.mkdir()
+    usable = reference / "usable.sha256"
+    usable.write_bytes(b"mask digest")
+    marker = reference / "complete.json"
+    marker.write_text(json.dumps({"phase": "entropy_reference", "inputs": {"runtime/mount.json": builder.file_digest(mount)},
+                                  "outputs": {"usable.sha256": builder.file_digest(usable)}}))
+    output = tmp_path / "staged"
+
+    binding = builder.stage_entropy_reference(reference, output, base, overlay)
+    assert binding["receipt_sha256"] == builder.file_digest(marker)["sha256"]
+    assert (output / usable.name).read_bytes() == usable.read_bytes()
+    analogs.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="another frozen reference corpus or search implementation"):
+        builder.stage_entropy_reference(reference, tmp_path / "wrong-native", base, overlay)
+    analogs.write_bytes(b"frozen source")
+    spectra.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="another frozen reference corpus or search implementation"):
+        builder.stage_entropy_reference(reference, tmp_path / "wrong-spectrum-reader", base, overlay)
+    spectra.write_bytes(b"frozen corpus")
+    usable.write_bytes(b"alteredxxxx")
+    with pytest.raises(ValueError, match="payload differs"):
+        builder.stage_entropy_reference(reference, tmp_path / "bad-payload", base, overlay)
+
+
 def test_failed_stage_preserves_release_and_success_preserves_backup(builder, tmp_path):
     release = tmp_path / "release"
     builder.publish(release, lambda target: (target / "model").write_text("old"))
@@ -458,6 +495,7 @@ def test_writer_release_carries_source_checkpoint_entry_point_and_arguments(buil
     (tmp_path / "src/casmi").mkdir(parents=True)
     (tmp_path / "src/casmi/__init__.py").write_text("fixture = 1\n")
     (tmp_path / "w1.py").write_text("entry = 1\n")
+    (tmp_path / "compile_cache.py").write_text("compiler = 1\n")
     run = tmp_path / "runs/writer"
     run.mkdir(parents=True)
     torch.save({"step": 7}, run / "best.pt")
@@ -467,9 +505,71 @@ def test_writer_release_carries_source_checkpoint_entry_point_and_arguments(buil
     builder.stage_writer("writer", run, 2.0, 500, {"policy": "written"})
     release = tmp_path / "data/kaggle/writer"
     manifest = json.loads((release / builder.RELEASE).read_text())
-    assert set(manifest["files"]) == {"src/casmi/__init__.py", "run/best.pt", "w1.py", "casmi-writer.json"}
+    assert set(manifest["files"]) == {"src/casmi/__init__.py", "run/best.pt", "w1.py", "casmi-writer.json", "compile_cache.py"}
     header = json.loads((release / "casmi-writer.json").read_text())
     assert header == {"run": str(run), "step": 7, "checkpoint": builder.file_digest(run / "best.pt"),
                       "arguments": {"weight": 2.0, "top": 500, "policy": "written"}, "head": "abc"}
     with pytest.raises(ValueError, match="positive weight"):
         builder.stage_writer("writer", run, 0.0, 500)
+    shared = tmp_path / "shared"
+    (tmp_path / "src/casmi/__init__.py").write_text("unreleased = 1\n")
+    builder.stage_writer("fast-writer", None, None, 500, frozen=release, data_root=shared)
+    clone = shared / "kaggle/fast-writer"
+    for name in ("src/casmi/__init__.py", "run/best.pt", "casmi-writer.json"):
+        assert (clone / name).read_bytes() == (release / name).read_bytes()
+    assert (clone / "compile_cache.py").read_text() == "compiler = 1\n"
+    (release / "src/casmi/__init__.py").write_text("modified after release\n")
+    with pytest.raises(ValueError, match="source does not match"):
+        builder.stage_writer("stale-writer", None, None, 500, frozen=release, data_root=shared)
+
+
+def test_frozen_w1_overlay_keeps_scorers_and_adds_only_performance_assets(builder, tmp_path, monkeypatch):
+    monkeypatch.setattr(builder, "ROOT", tmp_path)
+    db = "data/db/structures.parquet"
+    base = staged_base(builder, tmp_path / "base", [db])
+    archive = tmp_path / "archive"
+    (archive / "src/casmi").mkdir(parents=True)
+    (archive / "src/casmi/submit.py").write_text("frozen submission entry point")
+    (archive / "casmi-overlay.json").write_text(json.dumps({"mode": "ranker", "data": []}))
+    models = archive / "data/models"
+    models.mkdir(parents=True)
+    for name in ("inverse.pt", "forward.pt", "readout.pt"):
+        (models / name).write_text(name)
+    for name in ("ranker", "ranker_g", "ranker_s2"):
+        (models / name).mkdir()
+        for i in range(5):
+            (models / name / f"fold{i}.txt").write_text(f"{name} {i}")
+    for name in builder.FROZEN_W1_UPDATES:
+        path = tmp_path / "src/casmi" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("updated " + name)
+    extra = "data/e2s/isomers/fp.npy"
+    shared_root = tmp_path / "shared/data"
+    packed = shared_root / "e2s/isomers/fp.npy"
+    packed.parent.mkdir(parents=True)
+    packed.write_bytes(b"packed bits")
+    (packed.parent / "db_to_row.npy").write_bytes(b"packed rows")
+    meta = packed.parent / "meta.json"
+    meta.write_text(json.dumps({"database": {"sha256": "wrong"}}))
+    files = sorted(builder.GUIDED_FINGERPRINT_FILES)
+    with pytest.raises(ValueError, match="complete guided fingerprint set"):
+        builder.stage_overlay("partial-w1", None, None, None, None, "ranker", [extra], base,
+                              frozen_w1=archive, data_root=shared_root)
+    with pytest.raises(ValueError, match="guided fingerprint asset belongs to another database"):
+        builder.stage_overlay("wrong-w1", None, None, None, None, "ranker", files, base,
+                              frozen_w1=archive, data_root=shared_root)
+    meta.write_text(json.dumps({"database": builder.file_digest(base / db)}))
+
+    builder.stage_overlay("fast-w1", None, None, None, None, "ranker", files, base,
+                          frozen_w1=archive, data_root=shared_root)
+    out = shared_root / "kaggle/fast-w1"
+    assert (out / "src/casmi/submit.py").read_bytes() == (archive / "src/casmi/submit.py").read_bytes()
+    assert (out / "src/casmi/molgraph.py").read_text() == "updated molgraph.py"
+    for file in models.rglob("*"):
+        if file.is_file():
+            assert (out / file.relative_to(archive)).read_bytes() == file.read_bytes()
+    manifest = json.loads((out / builder.RELEASE).read_text())
+    for rel in files:
+        assert manifest["files"][rel] == builder.file_digest(shared_root / rel.removeprefix("data/"))
+    with pytest.raises(ValueError, match="unrecognized"):
+        builder.stage_overlay("fast-w1", None, None, None, None, "ranker", ["data/corpus"], base, frozen_w1=archive)

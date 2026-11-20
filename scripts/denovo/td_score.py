@@ -52,6 +52,7 @@ def drawings_for_score(out, workers):
 
 def prepare(root, out):
     from casmi.one.fread import graph_supported
+
     from casmi.structure.graph import graph_cache
 
     proposals = pl.read_parquet(out / "proposals.parquet")
@@ -133,8 +134,23 @@ def old_competition_keys(root, qids, threshold):
     return old.select("qid", key=pl.coalesce("writer_key", "ik14"), F="F", is_true="is_true")
 
 
-def finish(root, out):
-    from casmi.metric import grouped_rr
+def contest_credit(contest):
+    from casmi.metric import MAX_RANK, expected_rr, key_counts
+
+    scores = contest["F"].to_numpy()
+    keys = contest["key"].to_numpy()
+    counted = ~np.isnan(scores)
+    truth, better, tied, _ = key_counts(
+        np.array([0]), contest["is_true"].to_numpy(), np.where(counted, scores, -np.inf),
+        lambda rows: keys[rows], counted=counted,
+    )
+    if not np.isfinite(truth[0]):
+        return 0.0, 0.0
+    reach = np.clip(MAX_RANK - better[0], 0, tied[0] + 1) / (tied[0] + 1)
+    return float(expected_rr(better, tied)[0]), float(reach)
+
+
+def finish(root, out, arms=ARMS, report_reach25=False):
 
     base = pl.read_parquet(out / "reach.parquet")
     ids = base.filter("retained_hit")["qid"].unique().cast(pl.UInt32)
@@ -158,21 +174,23 @@ def finish(root, out):
         records = []
         for qid in ids:
             add = additions.get((qid,), new.head(0))
-            for arm in ARMS:
+            for arm in arms:
                 active = add.filter(pl.col("arm") == arm).drop("arm")
-                rr = 0.0
+                rr, reach = 0.0, 0.0
                 if active["is_true"].any():
                     contest = pl.concat([fixed.get((qid,), old.head(0)), active], how="diagonal_relaxed")
-                    rr = float(grouped_rr(np.array([0]), contest["is_true"].to_numpy(),
-                                          contest["F"].to_numpy(), keys=contest["key"].to_list())[0])
-                records.append((qid, arm, rr))
+                    rr, reach = contest_credit(contest)
+                records.append((qid, arm, rr, reach))
         base = base.join(
-            pl.DataFrame(records, schema=["qid", "arm", "rr"], orient="row").with_columns(pl.col("qid").cast(pl.Int64)),
+            pl.DataFrame(records, schema=["qid", "arm", "rr", "reach25"], orient="row")
+            .with_columns(pl.col("qid").cast(pl.Int64)),
             on=["qid", "arm"], how="left", validate="1:1",
         )
     else:
-        base = base.with_columns(rr=pl.lit(0.0))
-    base = base.with_columns(pl.col("rr").fill_null(0.0))
+        base = base.with_columns(rr=pl.lit(0.0), reach25=pl.lit(0.0))
+    base = base.with_columns(pl.col("rr", "reach25").fill_null(0.0))
+    if not report_reach25:
+        base = base.drop("reach25")
     base.write_parquet(out / "rr.parquet")
     return base.group_by("pool", "arm").agg(
         pl.len().alias("n"), pl.col("raw_hit", "retained_hit").sum(),

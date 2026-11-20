@@ -1,10 +1,10 @@
 """Decode the frozen restart, A-prefix and F-prefix experiment."""
 
 import argparse
-from hashlib import blake2b, file_digest
 import json
-from pathlib import Path
 import subprocess
+from hashlib import blake2b, file_digest
+from pathlib import Path
 from time import perf_counter
 
 from casmi.usage import Scope, process
@@ -38,7 +38,7 @@ def prefix_prefill(step, small, heavy, prefixes, atoms, vocab):
     small.position.zero_()
     current = prefixes.new_full((n,), vocab.bos)
     remaining = heavy.expand(n, -1).clone()
-    logp = torch.zeros(n, device=prefixes.device)
+    logp = torch.zeros(n, device=prefixes.device, dtype=torch.float32)
     for forced in prefixes.T.contiguous().unbind(0):
         logits = step(current, remaining, small).float()
         mask = allowed_tokens(remaining, atoms, vocab)
@@ -110,6 +110,7 @@ def read(model, pack, rows, out):
     import numpy as np
     import torch
     from casmi.aligned.wdata import evidence_rows
+
     from casmi.denovo.fast_decode import DecodeWorkspace
     from casmi.device import amp_dtype
 

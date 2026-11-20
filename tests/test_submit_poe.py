@@ -58,8 +58,9 @@ def test_lightgbm_benchmark_still_uses_its_predictor(monkeypatch):
     monkeypatch.setattr("casmi.forward.score.forward_scores", forward_scores)
     calls = []
 
-    def predict(path, rows, held_out):
+    def predict(path, rows, held_out, *, num_threads):
         assert held_out is None
+        assert num_threads == 1
         calls.append(path)
         return rows["inv_mean"].to_numpy()
 
@@ -334,8 +335,9 @@ def test_optional_guided_stage_scores_only_new_candidates(monkeypatch, tmp_path)
     monkeypatch.setattr(guided, "guided", lambda *args, c3_truth: None)
     monkeypatch.setattr(submit, "merge_guided", lambda *args: grown)
 
-    def ranker(path, rows, held_out):
+    def ranker(path, rows, held_out, *, num_threads):
         assert held_out is None
+        assert num_threads == 1
         if path == Path("guided"):
             assert rows["evidence"].to_list() == [1.0, 1.0, 2.0]
         return np.arange(rows.height, dtype=float)
@@ -365,7 +367,7 @@ def test_guided_existing_rows_update_provenance_without_rescoring(monkeypatch, t
     monkeypatch.setattr(guided, "reference_smiles", lambda *args: None)
     monkeypatch.setattr(guided, "guided", lambda *args, c3_truth: None)
     monkeypatch.setattr(submit, "merge_guided", lambda *args: original.with_columns(guided=pl.lit(True)))
-    monkeypatch.setattr(submit, "predict", lambda path, rows, held_out: rows["evidence"].to_numpy())
+    monkeypatch.setattr(submit, "predict", lambda path, rows, held_out, **kwargs: rows["evidence"].to_numpy())
     store = types.SimpleNamespace(meta=pl.DataFrame({"adduct": ["x"], "precursor_mz": [31.0]}))
     result = submit.ranker_scores(pl.DataFrame({"qid": [7]}), store, original, {}, "unknown",
                                   Path("base"), tmp_path, 1, 10.0, guided_ranker=Path("guided"))

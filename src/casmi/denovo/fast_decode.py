@@ -42,11 +42,11 @@ class DecodeWorkspace:
         self.token = torch.full((width,), vocab.bos, device=memory.device, dtype=torch.long)
         self.remaining = torch.zeros(width, atoms.shape[-1], device=memory.device, dtype=torch.float32)
         self.done = torch.zeros(width, device=memory.device, dtype=torch.bool)
-        self.score = torch.zeros(width, device=memory.device)
+        self.score = torch.zeros(width, device=memory.device, dtype=torch.float32)
         self.ids = torch.full((width, length), vocab.pad, device=memory.device, dtype=torch.long)
         if method == 'beam':
             self.archive_ids = torch.empty(length - 1, width, length, device=memory.device, dtype=torch.long)
-            self.archive_scores = torch.empty(length - 1, width, device=memory.device)
+            self.archive_scores = torch.empty(length - 1, width, device=memory.device, dtype=torch.float32)
         self.forward = torch.compile(model.step, fullgraph=True)
         self.probabilities = torch.compile(self._probabilities, fullgraph=True)
         self.finish_sample = torch.compile(self._finish_sample, fullgraph=True)

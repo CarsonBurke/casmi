@@ -29,8 +29,12 @@ record is unusable. Queries in `--drop` leave the output (and `finish`'s record 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import os
 import time
+from collections import Counter, defaultdict
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -297,39 +301,98 @@ class Stream(torch.utils.data.IterableDataset):
     `buf`, a wire batch's flat buffer (`fdata.Wire`, the instances its `slot`), and `bucket`. A structure whose
     record is unusable is left out (its instances stay unread)."""
 
+    molstore_rows = False
+    view_cache = 4096
+    profile_batches = False
+    read_ahead_fragments = True
+
     def __init__(self, out: Path, jobs: list[tuple[int, np.ndarray]], wire: bool = False):
         self.out, self.jobs, self.wire = out, jobs, wire
+        self.cursor = None
 
     def __iter__(self):
-        from casmi.e2s.kpack import PackedSpectra
+        from casmi.one.fread_runtime import SortedRecords, assigned_jobs, instance_arrays
         from casmi.structure.graph import graph_cache
+
+        self.sections = Counter()
+
+        def timed(key, fn, *args):
+            if not self.profile_batches:
+                return fn(*args)
+            start = time.monotonic()
+            value = fn(*args)
+            self.sections[key] += time.monotonic() - start
+            return value
 
         info = torch.utils.data.get_worker_info()
         w, workers = (0, 1) if info is None else (info.id, info.num_workers)
-        d = np.load(self.out / "instances.npz")
-        rows, specs = d["row"], d["spec"]
-        if "mol_row" in d.files:
+        rows, specs = map(np.asarray, instance_arrays(self.out / "instances.npz", "row", "spec"))
+        fragment_rows = self.out / "fragment_rows.npz"
+        sid = mrow = mols = None
+        with np.load(self.out / "instances.npz") as archive:
+            registered = archive["mol_row"] if "mol_row" in archive.files else None
+        if self.molstore_rows or fragment_rows.is_file():
             from casmi.molstore import MolStore, mol_cache
 
-            recs = RegisteredRecords(MolStore(mol_cache()), dict(zip(rows.tolist(), d["mol_row"].tolist(), strict=True)))
+            mols = MolStore(mol_cache())
+            recs = SortedRecords(mols)
+            if not self.molstore_rows:
+                sid, mrow = instance_arrays(fragment_rows, "sid", "mrow")
+                if len(rows):
+                    needed = np.unique(rows)
+                    at = np.searchsorted(sid, needed)
+                    if (at >= len(sid)).any() or not np.array_equal(sid[at], needed):
+                        raise ValueError("The fragment manifest is missing a requested graph")
         else:
             recs = GraphRecords(graph_cache().columns())
+            if registered is not None:
+                from casmi.molstore import MolStore, mol_cache
+
+                recs = RegisteredRecords(MolStore(mol_cache()), dict(zip(
+                    rows.tolist(), registered.tolist(), strict=True)))
+
+        from casmi.e2s.kpack import PackedSpectra
+
         sp = fdata.Spectra(PackedSpectra.load(self.out / "spectra"))
-        for k, inst in self.jobs[w::workers]:
+        features = np.asarray(sp.packed.feat) if mols is not None else None
+
+        @lru_cache(maxsize=self.view_cache)
+        def spectrum(s):
+            if features is None:
+                return fdata.spectrum(sp, s)
+            view = slice(*sp.off[s:s + 2])
+            return fdata.Spectrum(
+                sp.mz[view], sp.w[view], features[view], int(sp.lib_id[s]), int(sp.domain_id[s]),
+                int(sp.adduct_id[s]), sp.ce[s], float(sp.precursor_mz[s]), int(sp.charge[s]),
+                float(sp.carrier_mass[s]), int(sp.carrier_h[s]),
+            )
+
+        for k, inst in assigned_jobs(self.jobs, self.cursor, w, workers):
             sh = fdata.SHAPES[k]
             urow, first = np.unique(rows[inst], return_index=True)
             last = np.r_[first[1:], len(inst)]
-            b, slots = fdata.Batch.empty(sh, self.wire), []
-            for r, a, e in zip(urow, first, last, strict=True):
-                rec = fdata.record(recs, int(r), sh.frags)
+            records = urow if mrow is None else mrow[np.searchsorted(sid, urow)]
+            if mols is not None and self.read_ahead_fragments:
+                timed("read_ahead_s", mols.read_ahead, records)
+            b, slots = timed("empty_buffer_s", fdata.Batch.empty, sh, self.wire), []
+            for r, row, a, e in zip(urow, records, first, last, strict=True):
+                rec = timed("record_s", fdata.record, recs, int(row), sh.frags)
                 if rec is None:
                     continue
-                ss = [fdata.spectrum(sp, int(s)) for s in specs[inst[a:e]]]
-                if not b.add(int(r), rec, ss):
-                    yield self._out(b, slots)
-                    b, slots = fdata.Batch.empty(sh, self.wire), []
-                    assert b.add(int(r), rec, ss), f"row {r} overflows an empty {sh}"
-                slots += inst[a:e].tolist()
+                while a < e:
+                    stop = min(a + sh.spectra, e)
+                    while not timed(
+                        "match_and_pack_s", b.add, int(r), rec, [spectrum(int(s)) for s in specs[inst[a:stop]]],
+                    ):
+                        if b.rows:
+                            yield self._out(b, slots)
+                            b, slots = timed("empty_buffer_s", fdata.Batch.empty, sh, self.wire), []
+                        elif stop - a > 1:
+                            stop = a + (stop - a) // 2
+                        else:
+                            raise ValueError(f"row {r} overflows an empty {sh} for spectrum {specs[inst[a]]}")
+                    slots.extend(inst[a:stop].tolist())
+                    a = stop
             if b.rows:
                 yield self._out(b, slots)
 
@@ -362,60 +425,162 @@ def load(run: Path, device) -> tuple[torch.nn.Module, dict]:
     return model.eval(), saved
 
 
-@torch.no_grad()
+_DEFAULT_LOAD = load
+
+
 def read(run: Path, out: Path, shard: int, shards: int, workers: int, wire: bool = True) -> None:
     """Shard `shard` of `shards`' instance log-likelihoods. `wire` (the default): wire batches, each one flat buffer
     copied into a bucket's static device buffer and read by a CUDA graph of `fdata.on_device` and F's forward
     (`casmi.cuda_graph.GraphedForward`, one memory pool for the buckets), so the main process pins and copies one
-    tensor a batch and launches one graph. Not: plain batches, F compiled and launched kernel by kernel."""
+    tensor a batch and launches one graph. Plain batches use compiled F, launched kernel by kernel."""
+    _read(run, out, shard, shards, workers, wire)
+
+
+def frozen_cache_dir() -> Path:
+    from torch._inductor.runtime.cache_dir_utils import default_cache_dir
+
+    cache = (ROOT / "data/cache/torchinductor_f0_step4737").resolve()
+    # An earlier ftrain import can populate the environment with Torch's general default.
+    configured = os.environ.get("TORCHINDUCTOR_CACHE_DIR")
+    if configured is None or Path(configured).resolve() == Path(default_cache_dir()).resolve():
+        os.environ["TORCHINDUCTOR_CACHE_DIR"] = str(cache)
+    os.environ.setdefault("TORCHINDUCTOR_FX_GRAPH_CACHE", "1")
+    return cache
+
+
+@torch.no_grad()
+def score_batches(batches, n, device, *, graphs=None, plain=None, sample_every=32, on_first_batch=None):
+    """Execute native batches and scatter likelihoods back into the original instance slots."""
+    result = torch.full((n + 1,), torch.nan, device=device)
+    counts = defaultdict(Counter)
+    events = defaultdict(list)
+    first_call, capture = {}, {}
+    ready = submitted = time.monotonic()
+    first_input = first_output = None
+    wait = 0.0
+    for batch in batches:
+        arrived = time.monotonic()
+        wait += arrived - submitted
+        if first_input is None:
+            first_input = arrived
+            if on_first_batch is not None:
+                on_first_batch()
+        bucket = int(batch.pop("bucket"))
+        stats = counts[bucket]
+        stats.update({key: float(value) for key, value in batch.pop("sections", {}).items()})
+        count = stats["batches"]
+        timed = count >= 2 and (count == 2 or count % sample_every == 0)
+        if timed:
+            begin = torch.cuda.Event(enable_timing=True)
+            end = torch.cuda.Event(enable_timing=True)
+            begin.record()
+        start = time.monotonic()
+        if graphs is None:
+            output, slot = plain(bucket, batch)
+        else:
+            graph = graphs[bucket]
+            output = graph(batch["buf"])
+            slot = graph.batch.views["slot"]
+        result[torch.where(slot >= 0, slot, n)] = output["ll"].float()
+        if timed:
+            end.record()
+            events[bucket].append((begin, end))
+        if count == 0 or (graphs is not None and count == 1):
+            torch.cuda.synchronize()
+            elapsed = time.monotonic() - start
+            (first_call if count == 0 else capture)[bucket] = elapsed
+            stats["first_two_s"] += elapsed
+            if count == 0:
+                print(f"bucket {bucket}: first batch {elapsed:.3f} s", flush=True)
+        stats["batches"] += 1
+        if "n_instances" in batch:
+            stats.update(trunks=int(batch["n_graphs"]), repeated_graphs=int(batch["repeated_graphs"]),
+                         views=int(batch["n_instances"]), edges=int(batch["n_edges"]))
+        submitted = time.monotonic()
+        if first_output is None:
+            first_output = submitted
+    values = result[:-1].cpu().numpy()
+    finished = time.monotonic()
+    service = {k: [begin.elapsed_time(end) for begin, end in pairs] for k, pairs in events.items()}
+    return {
+        "values": values, "counts": counts, "service": service, "first_call": first_call, "capture": capture,
+        "ready": ready, "first_input": first_input, "first_output": first_output, "submitted": submitted,
+        "finished": finished, "wait": wait,
+    }
+
+
+@torch.no_grad()
+def _read(run, out, shard, shards, workers, wire, *, package_root=None):
     from casmi import usage
-    from casmi.cuda_graph import GraphedForward, StaticBatch
-    from casmi.one.ftrain import cap_compile_pool, read_fn, to_device
+    from casmi.f0_runtime import F0_SHA256, F0_STEP, load_ema
+    from casmi.one.fread_runtime import batch_loader, instance_arrays, raw_functions, wire_graphs
     from casmi.structure.graph import graph_cache
 
     start = time.monotonic()
+    checkpoint = run / "last.pt"
+    frozen_path = ROOT / "runs/one/forward/f0/step4737/last.pt"
+    frozen = wire and load is _DEFAULT_LOAD and checkpoint.resolve() == frozen_path.resolve()
+    if frozen:
+        cache = frozen_cache_dir()
+        if Path(os.environ["TORCHINDUCTOR_CACHE_DIR"]).resolve() != cache:
+            package_root = None
+        elif package_root is None:
+            package_root = cache / "aoti"
+    from casmi.one.ftrain import cap_compile_pool, read_fn, to_device
+
     cap_compile_pool()
     device = torch.device("cuda")
     torch.set_float32_matmul_precision("high")
-    model, saved = load(run, device)
-    d = np.load(out / "instances.npz")
-    jobs = chunks(d["row"], np.asarray(graph_cache().columns()["atom_off"]))[shard::shards]
-    n = len(d["row"])
-    ll = torch.full((n + 1,), torch.nan, device=device)
-    compiled = [torch.compile(read_fn, dynamic=False) for _ in fdata.SHAPES]
-    if wire:
-        pool = torch.cuda.graph_pool_handle()
-        graphed = [GraphedForward(model, lambda v, f=f: f(model, fdata.on_device(v)), StaticBatch(fdata.wire_of(sh), device),
-                                  torch.bfloat16, pool=lambda: pool) for f, sh in zip(compiled, fdata.SHAPES, strict=True)]
-    loader = torch.utils.data.DataLoader(Stream(out, jobs, wire=wire), batch_size=None, num_workers=workers,
-                                         pin_memory=True, prefetch_factor=4, multiprocessing_context="forkserver")
-    seen, t_first, batches = set(), None, 0
-    with usage.Scope() as scope:
-        for batch in loader:
-            k = int(batch.pop("bucket"))
-            t0 = time.monotonic()
-            if wire:
-                o = graphed[k](batch["buf"])
-                inst = graphed[k].batch.views["slot"]
-            else:
+    with usage.Scope(whole=True) as scope:
+        (rows,) = instance_arrays(out / "instances.npz", "row")
+        jobs = chunks(rows, np.asarray(graph_cache().columns()["atom_off"]))[shard::shards]
+        n = len(rows)
+        del rows
+        buckets = sorted({k for k, _ in jobs})
+        mine = np.zeros(n, bool)
+        for _, inst in jobs:
+            mine[inst] = True
+        planned = time.monotonic()
+        loader = iter(batch_loader(Stream(out, jobs, wire=wire), workers, optimized=frozen))
+        del jobs
+        launched = time.monotonic()
+        if frozen:
+            with checkpoint.open("rb") as file:
+                if hashlib.file_digest(file, "sha256").hexdigest() != F0_SHA256:
+                    raise ValueError("frozen step-4737 checkpoint digest mismatch")
+            torch.set_num_threads(2)
+            model, step = load_ema(run, device).requires_grad_(True), F0_STEP
+        else:
+            model, saved = load(run, device)
+            step = saved["step"]
+            del saved
+        loaded = time.monotonic()
+        packaged, graphed, read_plain = {}, None, None
+        if wire:
+            functions, packaged = raw_functions(model, buckets, device, package_root)
+            graphed = wire_graphs(functions, device)
+        else:
+            compiled = {k: torch.compile(read_fn, dynamic=False) for k in buckets}
+
+            def read_plain(bucket, batch):
                 inst = batch.pop("inst").to(device, non_blocking=True)
                 with torch.autocast("cuda", dtype=torch.bfloat16):
-                    o = compiled[k](model, to_device(batch, device))
-            ll[torch.where(inst >= 0, inst, n)] = o["ll"].float()
-            if k not in seen:
-                torch.cuda.synchronize()
-                seen.add(k)
-                print(f"bucket {k}: first batch {time.monotonic() - t0:.1f} s (compile)", flush=True)
-            t_first = t_first or time.monotonic()
-            batches += 1
-        res = ll[:-1].cpu().numpy()
-    mine = np.zeros(n, bool)
-    for _, inst in jobs:
-        mine[inst] = True
+                    values = compiled[bucket](model, to_device(batch, device))
+                return values, inst
+
+        read = score_batches(loader, n, device, graphs=graphed, plain=read_plain)
+        res = read["values"]
+        counts = {k: read["counts"][k]["batches"] for k in buckets}
+        service = {k: read["service"].get(k, []) for k in buckets}
     np.savez(out / f"ll_{shard}.npz", ll=res, mine=mine)
-    report = {"run": str(run), "step": saved["step"], "shard": shard, "shards": shards, "batches": batches,
+    report = {"run": str(run), "step": step, "shard": shard, "shards": shards, "batches": sum(counts.values()),
               "instances": int(mine.sum()), "unread": int((mine & ~np.isfinite(res)).sum()),
-              "seconds": time.monotonic() - start, "after_first_batch_s": time.monotonic() - (t_first or start),
+              "seconds": time.monotonic() - start, "after_first_batch_s": time.monotonic() - (read["first_output"] or start),
+              "packaged_buckets": list(packaged), "packaged_files": packaged,
+              "bucket_batches": counts, "gpu_batch_ms": service,
+              "stages_s": {"plan": planned - start, "launch_loader": launched - planned,
+                           "model": loaded - launched, "setup": read["ready"] - loaded, "input_wait": read["wait"],
+                           "first_call": read["first_call"], "capture": read["capture"]},
               "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30, "main": usage.process(), "scope": scope.report()}
     (out / f"read_{shard}.json").write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps(report, indent=1))

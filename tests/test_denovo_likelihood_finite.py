@@ -38,11 +38,28 @@ def test_exact_manifest_and_expected_job_file_handoff(tmp_path):
         finite.load_command(bad, missing)
 
 
+@pytest.fixture
+def local_guard_sha(monkeypatch):
+    """Exercise GNU timeout behavior independently of the frozen launch digest."""
+    digest = finite.sha(finite.GUARD_PATH.read_bytes())
+    monkeypatch.setattr(finite, 'GUARD_SHA256', digest)
+    return digest
+
+
+def test_guard_rejects_unreviewed_executable(tmp_path, monkeypatch):
+    unreviewed = tmp_path / 'timeout'
+    unreviewed.write_bytes(b'unreviewed fixture')
+    monkeypatch.setattr(finite, 'GUARD_PATH', unreviewed)
+    with pytest.raises(ValueError, match='reviewed GNU timeout executable changed'):
+        finite.guard_command([sys.executable, '-B', '-c', 'pass'], time.monotonic() + 1.)
+
+
 def run_child(tmp_path, code, validator=lambda _: {'status': 'fixture'}, **options):
     return finite.supervise([sys.executable, '-B', '-c', code], tmp_path / 'receipts', tmp_path / 'output',
         {'fixture_only': True}, validator, started=time.monotonic(), budget=2., grace=.2, **options)
 
 
+@pytest.mark.usefixtures('local_guard_sha')
 def test_successful_child_receipts_and_prospective_numerical_indeterminacy(tmp_path):
     result = run_child(tmp_path, "print('benign fixture')")
     assert result['conditional_tf_descriptive_admitted'] is True
@@ -57,13 +74,15 @@ def test_successful_child_receipts_and_prospective_numerical_indeterminacy(tmp_p
         run_child(tmp_path, "raise RuntimeError('must never rerun')")
 
 
+@pytest.mark.usefixtures('local_guard_sha')
 def test_failed_child_preserves_logs_and_does_not_admit_or_retry(tmp_path):
     result = run_child(tmp_path, "print('before failure', flush=True); raise RuntimeError('fixture')")
-    assert result['status'] == 'failed_indeterminate' and result['child_returncode'] != 0
+    assert result['status'] == 'failed_indeterminate' and result['child_returncode'] == 1
     assert result['completed_case_count'] is None and result['conditional_tf_descriptive_admitted'] is False
     assert 'before failure' in (tmp_path / 'receipts/stdout.log').read_text()
 
 
+@pytest.mark.usefixtures('local_guard_sha')
 def test_stubborn_timeout_is_killed_inside_budget_and_partial_data_preserved(tmp_path):
     output = tmp_path / 'output'
     code = f"import signal,time;from pathlib import Path;signal.signal(signal.SIGTERM,signal.SIG_IGN);p=Path({str(output)!r});p.mkdir();(p/'partial.txt').write_text('preserved');print('running',flush=True);time.sleep(30)"
@@ -86,12 +105,14 @@ def test_startup_budget_checked_before_child_spawn(tmp_path):
     assert not marker.exists()
 
 
+@pytest.mark.usefixtures('local_guard_sha')
 def test_zero_exit_without_valid_complete_bundle_is_indeterminate(tmp_path):
     result = run_child(tmp_path, 'pass', lambda _: (_ for _ in ()).throw(ValueError('no complete1818 bundle')))
-    assert result['status'] == 'failed_indeterminate'
+    assert result['status'] == 'failed_indeterminate' and result['child_returncode'] == 0
     assert result['conditional_tf_descriptive_admitted'] is False
 
 
+@pytest.mark.usefixtures('local_guard_sha')
 def test_post_child_validator_deadline_cannot_admit_late_success(tmp_path):
     started = time.monotonic()
     with pytest.raises(TimeoutError, match='post-child validation budget'):
@@ -99,7 +120,7 @@ def test_post_child_validator_deadline_cannot_admit_late_success(tmp_path):
     assert time.monotonic() - started < .5
     result = finite.supervise([sys.executable, '-B', '-c', 'pass'], tmp_path / 'receipts', tmp_path / 'out', {},
         lambda _: time.sleep(2.), started=time.monotonic(), budget=.5, grace=.1)
-    assert result['status'] == 'timed_out_indeterminate'
+    assert result['status'] == 'timed_out_indeterminate' and result['child_returncode'] == 0
     assert result['conditional_tf_descriptive_admitted'] is False
 
 
@@ -122,13 +143,14 @@ def test_expected_job_handoff_wait_is_bounded_and_not_a_model_retry(tmp_path):
     assert time.monotonic() - started < .1  # No waiting/retry for present malformed handoff.
 
 
-def test_independent_guard_kills_consumer_group_after_supervisor_is_killed(tmp_path):
+def test_independent_guard_kills_consumer_group_after_supervisor_is_killed(local_guard_sha):
     # The consumer inherits this pipe. EOF after killing its parent therefore
     # proves that the independently supervised consumer no longer holds it open.
     monitor_code = f"""
 import importlib.util,subprocess,sys,time
 spec=importlib.util.spec_from_file_location('finite_guard', {str(SCRIPT)!r})
 f=importlib.util.module_from_spec(spec);spec.loader.exec_module(f)
+f.GUARD_SHA256={local_guard_sha!r}
 consumer=[sys.executable,'-B','-c',"import time;print('consumer_ready',flush=True);time.sleep(30)"]
 subprocess.Popen(f.guard_command(consumer,time.monotonic()+.5),start_new_session=True)
 time.sleep(30)

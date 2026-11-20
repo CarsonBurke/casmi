@@ -69,6 +69,8 @@ from pathlib import Path
 from casmi.cache import locked
 from casmi.data import curated as curated_db
 from casmi.data.library import STORE_FILES
+from casmi.inverse.catalogue import FORMAT as INVERSE_CATALOGUE_FORMAT
+from casmi.inverse.catalogue import MANIFEST as INVERSE_CATALOGUE_MANIFEST
 from casmi.ranker_artifact import CONTRACT, MANIFEST, load_boosters
 from casmi.receipt import file_digest
 from casmi.submit import inverse_models
@@ -91,6 +93,12 @@ MODELS = {"inverse": "data/models/inverse.pt", "ranker": "data/models/ranker",
           "curated": "data/db/curated_flags.parquet", "prior_shift": "data/models/prior_shift.json"}
 RELEASE = "casmi-release.json"
 POE_MANIFEST = "poe_artifact.json"
+FROZEN_W1_UPDATES = (
+    "cache.py", "usage.py", "molgraph.py", "structure/__init__.py", "structure/graph.py",
+    "fingerprint_bits.py", "generate/guided.py", "inverse/catalogue.py",
+)
+GUIDED_FINGERPRINT_FILES = frozenset(f"data/e2s/isomers/{name}" for name in ("meta.json", "fp.npy", "db_to_row.npy"))
+ENTROPY_REFERENCE = Path("data/analog_reference")
 
 
 def _identity(path: Path) -> tuple[int, ...]:
@@ -313,14 +321,43 @@ def require_data(roots: list[Path]) -> None:
             raise ValueError(f"{root} holds part of the reference library ({held}); stage all of data/library")
 
 
+def stage_entropy_reference(reference: Path, target: Path, base: Path, staged_w1: Path) -> dict:
+    """Stage the signed native-equivalent index for the released reference corpus."""
+    marker = reference / "complete.json"
+    recorded_marker = file_digest(marker)
+    receipt = json.loads(marker.read_text())
+    mount = reference.parent / "runtime/mount.json"
+    if receipt["phase"] != "entropy_reference" or file_digest(mount) != receipt["inputs"]["runtime/mount.json"]:
+        raise ValueError("entropy projection does not match its native runtime receipt")
+    runtime = json.loads(mount.read_text())
+    assets = file_digest(base / RELEASE)
+    sources = ("casmi/analogs.py", "casmi/spectra.py")
+    if (assets != runtime["assets_manifest"]
+            or any(file_digest(staged_w1 / "src" / name) != runtime["native_source"][name] for name in sources)
+            or (staged_w1 / "data/corpus/spectra_store").exists()):
+        raise ValueError("entropy projection belongs to another frozen reference corpus or search implementation")
+    snapshot(reference, target)
+    if file_digest(target / "complete.json") != recorded_marker:
+        raise ValueError("entropy projection receipt changed while staging")
+    files = {p.relative_to(target).as_posix(): file_digest(p) for p in target.rglob("*")
+             if p.is_file() and p != target / "complete.json"}
+    if files != receipt["outputs"]:
+        raise ValueError("entropy projection payload differs from its receipt")
+    return {"receipt_sha256": recorded_marker["sha256"], "assets_sha256": assets["sha256"]}
+
+
 def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Path | None, forward: Path | None,
                   ranker_s2: Path | None, mode: str, data: list[str], base: Path, legacy_folds: int | None = None,
                   stage2_backend: str = "lightgbm", readout: Path | None = None, envprior: Path | None = None,
                   ranker_guided: Path | None = None, guided_k: int = 20, guided_refs: int = 5,
-                  prior_shift: Path | None = None) -> None:
+                  prior_shift: Path | None = None, frozen_w1: Path | None = None,
+                  data_root: Path | None = None, inverse_catalogue: Path | None = None,
+                  entropy_reference: Path | None = None) -> None:
     """Stage overlay `slug` for the staged base assets `base`."""
     if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
         raise ValueError("overlay slug must be a single dataset name other than assets")
+    data_root = ROOT / "data" if data_root is None else data_root
+    destination = data_root / "kaggle" / slug
     for rel in data:
         path = Path(rel)
         if (path.is_absolute() or ".." in path.parts or len(path.parts) < 2 or path.parts[0] != "data"
@@ -328,13 +365,70 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
             raise ValueError(f"overlay data must be repository-relative data paths outside models and kaggle: {rel}")
     if not (base / "casmi-assets.json").is_file() or not (base / RELEASE).is_file():
         raise ValueError(f"{base} is not staged base assets")
+    if frozen_w1 is not None and (inverse is not None or mode != "ranker"):
+        raise ValueError("a frozen W1 overlay takes its models and ranker mode from the source release")
+    packed = GUIDED_FINGERPRINT_FILES.intersection(data)
+    if frozen_w1 is not None and packed and packed != GUIDED_FINGERPRINT_FILES:
+        raise ValueError("stage the complete guided fingerprint set (meta.json, fp.npy, db_to_row.npy)")
+    catalogue_pin = None
+    if inverse_catalogue is not None and frozen_w1 is None:
+        raise ValueError("the inverse catalogue asset requires --frozen-w1")
+    if entropy_reference is not None and frozen_w1 is None:
+        raise ValueError("the entropy reference asset requires --frozen-w1")
+    if frozen_w1 is not None and (packed or inverse_catalogue is not None):
+        db = "data/db/structures.parquet"
+        source = frozen_w1 if (frozen_w1 / db).is_file() else base
+        receipt = json.loads((source / RELEASE).read_text())["files"][db]
+        if inverse_catalogue is not None:
+            marker = inverse_catalogue / INVERSE_CATALOGUE_MANIFEST
+            contents = json.loads(marker.read_text())
+            if contents["format"] != INVERSE_CATALOGUE_FORMAT or contents["catalogue_sha256"] != receipt["sha256"]:
+                raise ValueError("inverse catalogue asset belongs to another database")
+            catalogue_pin = file_digest(marker)["sha256"]
+    if frozen_w1 is not None:
+        if frozen_w1.resolve() == destination.resolve():
+            raise ValueError("the performance overlay needs a separate slug from its frozen W1 source")
+        for rel in data:
+            path = Path(rel)
+            graph = (len(path.parts) >= 4 and path.parts[:2] == ("data", "cache")
+                     and path.parts[2].startswith("rdkit-") and path.parts[3].startswith("graph_drawn_"))
+            if not (graph or path.as_posix() in GUIDED_FINGERPRINT_FILES):
+                raise ValueError(f"unrecognized frozen W1 performance asset: {rel}")
 
     def build(out: Path) -> None:
+        if frozen_w1 is not None:
+            header = json.loads((frozen_w1 / "casmi-overlay.json").read_text())
+            models = frozen_w1 / "data/models"
+            if (header.get("mode") != "ranker"
+                    or not all((models / name).is_file() for name in ("inverse.pt", "forward.pt", "readout.pt"))
+                    or not all(len(list((models / name).glob("fold*.txt"))) == 5
+                               for name in ("ranker", "ranker_g", "ranker_s2"))):
+                raise ValueError("the frozen W1 source lacks its models or five-fold rankers")
+            snapshot(frozen_w1 / "src", out / "src", exclude=("__pycache__",))
+            snapshot(frozen_w1 / "data", out / "data")
+            for name in FROZEN_W1_UPDATES:
+                rel = Path("src/casmi") / name
+                snapshot(ROOT / rel, out / rel)
+            for rel in data:
+                snapshot(data_root / Path(rel).relative_to("data"), out / rel)
+            if packed:
+                meta = json.loads((out / "data/e2s/isomers/meta.json").read_text())
+                if meta["database"]["sha256"] != receipt["sha256"]:
+                    raise ValueError("guided fingerprint asset belongs to another database")
+            header["data"] = list(dict.fromkeys([*header.get("data", []), *data]))
+            if catalogue_pin is not None:
+                header["inverse_catalogue_sha256"] = catalogue_pin
+            if entropy_reference is not None:
+                header["entropy_reference"] = stage_entropy_reference(entropy_reference, out / ENTROPY_REFERENCE, base, out)
+            _write_json(out / "casmi-overlay.json", header)
+            _write_json(out / "dataset-metadata.json",
+                        {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
+            return
         copy_source(out)
         validation = snapshot_models(out, inverse, ranker, forward, ranker_s2, legacy_folds, stage2_backend,
                                      readout, envprior, ranker_guided, prior_shift) if inverse else {}
         for rel in data:
-            snapshot(ROOT / rel, out / rel)
+            snapshot(data_root / Path(rel).relative_to("data"), out / rel)
         require_data([base, out])
         _write_json(out / "casmi-overlay.json",
                     {"inverse": {str(k): str(v) for k, v in (inverse or {}).items()}, "ranker": str(ranker),
@@ -346,7 +440,7 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
         _write_json(out / "dataset-metadata.json",
                     {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
 
-    publish(ROOT / "data/kaggle" / slug, build)
+    publish(destination, build)
 
 
 WRITER = ROOT / "kaggle/writer/w1.py"
@@ -362,34 +456,61 @@ def committed_source() -> str:
     return git("rev-parse", "HEAD")
 
 
-def stage_writer(slug: str, run: Path, weight: float, top: int, stage: dict[str, str] | None = None) -> None:
+def stage_writer(slug: str, run: Path | None, weight: float | None, top: int, stage: dict[str, str] | None = None,
+                 *, frozen: Path | None = None, data_root: Path | None = None) -> None:
     """Stage writer release `slug`: the source tree, `run`'s best.pt as `run/best.pt`, the frozen release's entry
     point (`kaggle/writer/w1.py`) and the header the kernel reads the stage's arguments from (`arguments`:
     `casmi.aligned.serve`'s options by name; `stage` adds to the weight and the shortlist)."""
-    import torch
-
     if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
         raise ValueError("writer slug must be a single dataset name other than assets")
-    if not weight > 0 or top < 1:
-        raise ValueError("a writer release needs a positive weight and shortlist")
-    head = committed_source()
-    step = int(torch.load(run / "best.pt", map_location="cpu", weights_only=False)["step"])
+    destination = (ROOT / "data" if data_root is None else data_root) / "kaggle" / slug
+    if frozen is not None:
+        if frozen.resolve() == destination.resolve():
+            raise ValueError("use a separate slug for the frozen writer performance release")
+        if run is not None or weight is not None or stage:
+            raise ValueError("a frozen writer retains its original checkpoint and arguments")
+        checkpoint = frozen / "run/best.pt"
+        header = json.loads((frozen / "casmi-writer.json").read_text())
+        if not isinstance(header.get("arguments"), dict):
+            raise ValueError("frozen writer header lacks its original stage arguments")
+        frozen_files = json.loads((frozen / RELEASE).read_text())["files"]
+        frozen_source = {name: receipt for name, receipt in frozen_files.items() if name.startswith("src/")}
+    else:
+        import torch
+
+        if run is None or weight is None or not weight > 0 or top < 1:
+            raise ValueError("a writer release needs a run, positive weight and positive shortlist")
+        head = committed_source()
+        checkpoint = run / "best.pt"
+        step = int(torch.load(checkpoint, map_location="cpu", weights_only=False)["step"])
+        header = {"run": str(run), "step": step, "arguments": {"weight": weight, "top": top, **(stage or {})}, "head": head}
 
     def build(out: Path) -> None:
-        copy_source(out)
-        snapshot(run / "best.pt", out / "run/best.pt")
+        if frozen is None:
+            copy_source(out)
+        else:
+            snapshot(frozen / "src", out / "src", exclude=("__pycache__",))
+            staged_source = {p.relative_to(out).as_posix(): file_digest(p)
+                             for p in (out / "src").rglob("*") if p.is_file()}
+            if not staged_source or staged_source != frozen_source:
+                raise ValueError("frozen writer source does not match its release receipt")
+        snapshot(checkpoint, out / "run/best.pt")
+        digest = file_digest(out / "run/best.pt")
+        if frozen is not None and digest != header["checkpoint"]:
+            raise ValueError("frozen writer checkpoint digest mismatch")
         snapshot(WRITER, out / WRITER.name)
-        _write_json(out / "casmi-writer.json",
-                    {"run": str(run), "step": step, "checkpoint": file_digest(out / "run/best.pt"),
-                     "arguments": {"weight": weight, "top": top, **(stage or {})}, "head": head})
+        compiler = WRITER.with_name("compile_cache.py")
+        snapshot(compiler, out / compiler.name)
+        _write_json(out / "casmi-writer.json", {**header, "checkpoint": digest})
         _write_json(out / "dataset-metadata.json", {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
 
-    publish(ROOT / "data/kaggle" / slug, build)
+    publish(destination, build)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--writer", metavar="SLUG", help="stage a writer release (with --run, --weight) and nothing else")
+    ap.add_argument("--writer", metavar="SLUG", help="stage a writer release from a run or a frozen writer")
+    ap.add_argument("--frozen-writer", type=Path, help="clone the writer model and scoring source with new launch code")
     ap.add_argument("--run", type=Path, help="the writer's run directory (its best.pt)")
     ap.add_argument("--weight", type=float, help="the writer's weight beside the served ranking's own score")
     ap.add_argument("--top", type=int, default=500, help="the served ranking's stage-2 shortlist per query")
@@ -410,14 +531,29 @@ def main() -> None:
                     help="casmi.prior_shift artifact calibrated on this Stage 2's held-out scores (test-time adaptation)")
     ap.add_argument("--legacy-folds", type=int, help="explicit fold count from an unmanaged ranker's recipe; not provenance")
     ap.add_argument("--overlay", metavar="SLUG")
+    ap.add_argument("--frozen-w1", type=Path, help="source W1 overlay for a performance-only copy with the same rankers")
+    ap.add_argument("--inverse-catalogue", type=Path, help="bind a separately mounted catalogue cache to the frozen W1 overlay")
+    ap.add_argument("--entropy-reference", type=Path, help="stage the signed native entropy index for the frozen corpus")
     ap.add_argument("--mode", default="ranker", choices=["ranker", "prior", "np-prior", "np-last"])
     ap.add_argument("--data", nargs="*", default=[])
+    ap.add_argument("--data-root", type=Path, help="shared data directory for staged output and overlay inputs")
     ap.add_argument("--base", type=Path, help="the staged base assets an overlay runs on (required with --overlay)")
     args = ap.parse_args()
+    if args.frozen_w1 is not None and (not args.overlay or args.writer):
+        ap.error("--frozen-w1 requires --overlay")
+    if args.inverse_catalogue is not None and args.frozen_w1 is None:
+        ap.error("--inverse-catalogue requires --frozen-w1")
+    if args.entropy_reference is not None and args.frozen_w1 is None:
+        ap.error("--entropy-reference requires --frozen-w1")
+    if args.frozen_writer is not None and (not args.writer or args.overlay):
+        ap.error("--frozen-writer requires --writer")
+    if args.data_root is not None and not (args.overlay or args.writer):
+        ap.error("--data-root requires --overlay or --writer")
     if args.writer:
-        if args.run is None or args.weight is None:
+        if args.frozen_writer is None and (args.run is None or args.weight is None):
             ap.error("--writer requires --run and --weight")
-        stage_writer(args.writer, args.run, args.weight, args.top, dict(x.split("=", 1) for x in args.stage))
+        stage_writer(args.writer, args.run, args.weight, args.top, dict(x.split("=", 1) for x in args.stage),
+                     frozen=args.frozen_writer, data_root=args.data_root)
         return
     try:
         inverse = None if args.inverse is None else inverse_models(args.inverse)
@@ -442,7 +578,8 @@ def main() -> None:
             ap.error("--overlay requires --base, the staged base assets it runs on")
         stage_overlay(args.overlay, inverse, args.ranker, args.forward, args.ranker_s2, args.mode, args.data,
                       args.base, args.legacy_folds, args.stage2_backend, args.readout, args.envprior,
-                      args.ranker_guided, args.guided_k, args.guided_refs, args.prior_shift)
+                      args.ranker_guided, args.guided_k, args.guided_refs, args.prior_shift, args.frozen_w1, args.data_root,
+                      args.inverse_catalogue, args.entropy_reference)
         return
     if inverse is None or args.data:
         ap.error("base assets require a model pair and use DATA rather than --data")

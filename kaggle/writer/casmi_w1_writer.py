@@ -19,6 +19,8 @@ so such a version cannot be submitted.
 The run fails if anything does: there is no fallback file, whose score would read as the method's.
 
 CASMI_INPUT / CASMI_WORK / CASMI_TREE override the roots for local runs.
+An optional casmi-writer-compiler.json dataset restores a matching archive.
+A writer-only check exports one if its casmi-ranked.json sets export_writer_compiler.
 """
 
 import glob
@@ -36,11 +38,15 @@ WORK = Path(os.environ.get("CASMI_WORK", "/kaggle/working"))  # notebook output
 TREE = Path(os.environ.get("CASMI_TREE", "/tmp/casmi"))  # code and intermediate data
 RERUN = "KAGGLE_IS_COMPETITION_RERUN"
 START = time.monotonic()
+CATALOGUE_MANIFEST = "casmi-inverse-catalogue.json"
+ENTROPY_REFERENCE = Path("data/analog_reference")
 
 
 def find(name: str, required: bool = True) -> Path | None:
     """By name anywhere under the input root: mount paths differ between competition and dataset versions."""
     hits = sorted(glob.glob(f"{INPUT}/**/{name}", recursive=True))
+    if len(hits) > 1:
+        raise ValueError(f"multiple {name} files under {INPUT}: {hits}")
     if required and not hits:
         raise FileNotFoundError(f"{name} not found under {INPUT}")
     return Path(hits[0]) if hits else None
@@ -62,10 +68,51 @@ def stamp(what: str) -> None:
     print(f"[{time.monotonic() - START:7.0f}s] {what}", flush=True)
 
 
+def inverse_catalogue_env(header: dict, overlay: Path, assets: Path) -> dict[str, str]:
+    if (pin := header.get("inverse_catalogue_sha256")) is None:
+        return {}
+    marker = find(CATALOGUE_MANIFEST)
+    raw = marker.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != pin:
+        raise ValueError("inverse catalogue manifest does not match the W1 overlay pin")
+    db = "data/db/structures.parquet"
+    bundle = overlay if (overlay / db).is_file() else assets
+    receipt = json.loads((bundle / "casmi-release.json").read_text())["files"][db]
+    if json.loads(raw)["catalogue_sha256"] != receipt["sha256"]:
+        raise ValueError("inverse catalogue manifest belongs to another W1 database")
+    return {"CASMI_INVERSE_CATALOGUE": str(marker.parent), "CASMI_INVERSE_CATALOGUE_SHA256": pin}
+
+
+def mount_entropy_reference(header: dict, overlay: Path, assets: Path, tree: Path) -> None:
+    if (binding := header.get("entropy_reference")) is None:
+        return
+    reference = overlay / ENTROPY_REFERENCE
+    raw = (reference / "complete.json").read_bytes()
+    assets_manifest = (assets / "casmi-release.json").read_bytes()
+    if (hashlib.sha256(raw).hexdigest() != binding["receipt_sha256"]
+            or hashlib.sha256(assets_manifest).hexdigest() != binding["assets_sha256"]):
+        raise ValueError("entropy reference does not match the W1 overlay and base pins")
+    for name, receipt in json.loads(raw)["outputs"].items():
+        path = Path(name)
+        if path.is_absolute() or ".." in path.parts:
+            raise ValueError(f"entropy reference payload mismatch: {name}")
+        mounted = reference / path
+        check_digest = path.name in {"usable.sha256", "information.json"}
+        if (mounted.stat().st_size != receipt["bytes"]
+                or (check_digest and hashlib.sha256(mounted.read_bytes()).hexdigest() != receipt["sha256"])):
+            raise ValueError(f"entropy reference payload mismatch: {name}")
+    index = tree / "data/test/work/analog_index"
+    if index.is_symlink() and index.resolve() == reference.resolve():
+        return
+    index.parent.mkdir(parents=True, exist_ok=True)
+    index.symlink_to(reference.resolve(), target_is_directory=True)
+
+
 def main() -> None:
     test = find("test.parquet")
     assets, overlay, writer = (find(name).parent for name in ("casmi-assets.json", "casmi-overlay.json", "casmi-writer.json"))
     check = find("casmi-ranked.json", required=False)
+    archive = find("casmi-writer-compiler.json", required=False)
     verify(writer)
     header = json.loads((writer / "casmi-writer.json").read_text())
     wheels = sorted(glob.glob(f"{assets}/wheels/*.whl"))
@@ -82,34 +129,53 @@ def main() -> None:
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.unlink(missing_ok=True)
             dst.symlink_to(f)
-    mode = json.loads((overlay / "casmi-overlay.json").read_text())["mode"]
+    w1_header = json.loads((overlay / "casmi-overlay.json").read_text())
+    mode = w1_header["mode"]
     # The writer's source beside it, copied so that its compiled caches have somewhere to go.
     source = TREE / "writer/src"
     shutil.copytree(writer / "src", source)
     rerun = bool(os.environ.get(RERUN))
+    workers = min(len(os.sched_getaffinity(0)), 8)
+    compiler = writer / "compile_cache.py"
+    work, keep = TREE / "writer/work", WORK / "writer"
+    writer_env = {}
+    export_compiler = check is not None and json.loads(check.read_text()).get("export_writer_compiler") is True
+    if archive is not None and export_compiler:
+        raise ValueError("run the writer-only archive export with an empty compiler cache")
+    if archive is not None:
+        if not compiler.is_file():
+            raise ValueError("attached compiler archive requires a writer bundle with compile_cache.py")
+        writer_env["CASMI_WRITER_COMPILER_ARCHIVE"] = str(archive.parent)
+    elif export_compiler:
+        if not compiler.is_file():
+            raise ValueError("compiler archive export requires a writer bundle with compile_cache.py")
+        writer_env["CASMI_WRITER_COMPILER_OUT"] = str(keep / "compiler")
     print("W1:", overlay, "mode:", mode, "writer:", json.dumps(header), "rerun:", rerun, flush=True)
 
-    def run(*args: object, path: Path = TREE / "src", module: bool = True) -> None:
+    def run(*args: object, path: Path = TREE / "src", module: bool = True, extra_env: dict | None = None) -> None:
         print("+", *args, flush=True)
         subprocess.run([sys.executable, *(["-m"] if module else []), *map(str, args)], check=True, cwd=TREE,
-                       env={**os.environ, "PYTHONPATH": str(path)})
+                       env={**os.environ, **writer_env, **(extra_env or {}), "PYTHONPATH": str(path)})
 
     run("casmi.data.test_set", "--src", test)
     stamp("test set converted")
-    work, keep = TREE / "writer/work", WORK / "writer"
     if check is not None:
         keep.mkdir(parents=True)
-        run("casmi.aligned.serve", "--ranked", check.parent / "ranked.parquet", "--test", TREE / "data/test", "--run", writer / "run",
+        serve = (compiler, writer) if compiler.is_file() else ("casmi.aligned.serve",)
+        run(*serve, "--ranked", check.parent / "ranked.parquet", "--test", TREE / "data/test", "--run", writer / "run",
             *(x for k, v in header["arguments"].items() for x in (f"--{k}", v)), "--work", work,
-            "--workers", min(os.cpu_count() or 1, 8), "--out", keep / "answers.parquet", path=source)
+            "--workers", workers, "--out", keep / "answers.parquet", path=source, module=not compiler.is_file())
         for name in ("report.json", "written.parquet"):
             if (work / name).exists():
                 shutil.copy(work / name, keep / name)
         stamp("writer stage checked; no submission")
         return
+    mount_entropy_reference(w1_header, overlay, assets, TREE)
     run(writer / "w1.py", "--release", writer, "--source", source, "--test", TREE / "data/test", "--work", work,
+        "--workers", workers,
         *([] if rerun else ["--keep", keep]), "--", "--mode", mode, "--sample", test.parent / "sample_submission.csv",
-        "--out", WORK / "submission.csv", module=False)
+        "--workers", workers, "--out", WORK / "submission.csv", module=False,
+        extra_env=inverse_catalogue_env(w1_header, overlay, assets))
     stamp("submission written")
 
 
