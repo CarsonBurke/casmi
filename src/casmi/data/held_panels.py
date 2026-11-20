@@ -4,8 +4,10 @@ The rule (the lead's, revised 2026-11-20) is bench's joint series guard, `data/b
 (docs/bench.md "Paired scoring and promotion"). It covers the Enveda and NP series panels. A structure is held
 when its key is in held-corpus.parquet (both panels' truths and every measured corpus key at Morgan r2, 2,048-bit
 Tanimoto >= .70 to a truth) or its stereo-free Murcko scaffold is one of held-scaffolds.parquet's 1,318 specific
-cores. A scan is held when its structure is held or held-reference-scans.parquet lists it. It costs 6.9% of c2's
-fit scans. The formula vetoes are not applied: the panels' own held-corpus and held-reference-scans files
+cores, or is one of the 51-owner supplement (`series-guard/weights-v3/held-owners.parquet`). A scan is held when its
+structure is held or a reference table lists it: held-reference-scans.parquet, the Enveda and NP processed-copy
+overlays (`{enveda,np}-series/processed-guard-v2/extra-reference-scans.parquet`) and the supplemental closure
+(`weights-v3/held-reference-scans.parquet`); the guard's README fixes this union. It costs 6.9% of c2's fit scans. The formula vetoes are not applied: the panels' own held-corpus and held-reference-scans files
 (`data/bench/{enveda,np}-series/v1/`) are those vetoes, every corpus key sharing a formula with a series member and
 its scans. Same-formula structures that are not members are not the leak.
 
@@ -32,22 +34,30 @@ SCAFFOLDS = (ROOT / "data/tmp/e2s_20261109/scaffolds_487733202f37cf89.parquet",
 
 @dataclass(frozen=True)
 class HeldSource:
-    """One source of held structures: a corpus key table and a reference scan table (a guard), or a held scaffold
-    table (a panel). Each a (path, sha256)."""
+    """One source of held structures: corpus key tables (mol_id, key), reference scan tables (spec_id: the release
+    ID) and held scaffold tables. Each table a (path, sha256)."""
 
-    corpus: tuple[Path, str] | None = None
-    scans: tuple[Path, str] | None = None
-    scaffolds: tuple[Path, str] | None = None
+    corpus: tuple[tuple[Path, str], ...] = ()
+    scans: tuple[tuple[Path, str], ...] = ()
+    scaffolds: tuple[tuple[Path, str], ...] = ()
 
 
 PANELS = {
     "series-guard-v2": HeldSource(
-        corpus=(BENCH / "series-guard/v2/held-corpus.parquet",
-                "16660aa27f9bffe836e8e7477cf103e30d2f0562d9c2fd84dc625ece502ee46b"),
-        scans=(BENCH / "series-guard/v2/held-reference-scans.parquet",
-               "08a5729208971021256e70d7f77ad9a9ffe173d7dc4cb32ef6c8780d2b522613"),
-        scaffolds=(BENCH / "series-guard/v2/held-scaffolds.parquet",
-                   "b5e38cfa6b5e9b8e97ae58fbba397f545a1ad38399b3eeb86a8a25a35a23717e")),
+        corpus=((BENCH / "series-guard/v2/held-corpus.parquet",
+                 "16660aa27f9bffe836e8e7477cf103e30d2f0562d9c2fd84dc625ece502ee46b"),
+                (BENCH / "series-guard/weights-v3/held-owners.parquet",
+                 "189ff21ebb7058e8d72fadccd9496e3fbef13a9ead6fc274af202c3c8636d3f1")),
+        scans=((BENCH / "series-guard/v2/held-reference-scans.parquet",
+                "08a5729208971021256e70d7f77ad9a9ffe173d7dc4cb32ef6c8780d2b522613"),
+               (BENCH / "enveda-series/processed-guard-v2/extra-reference-scans.parquet",
+                "23f829ba85c552ca607894b1a49fd75cd8a84868dc07ad98b6079f15aa89bca2"),
+               (BENCH / "np-series/processed-guard-v2/extra-reference-scans.parquet",
+                "aa4c003853114ec8443b8b5115cdf0422a0e6145e340a025768e0625822c7e5d"),
+               (BENCH / "series-guard/weights-v3/held-reference-scans.parquet",
+                "4dfdbee83caf695e2b510ff9ab0579542126f4b7e47d9564677ef6a84656a5b3")),
+        scaffolds=((BENCH / "series-guard/v2/held-scaffolds.parquet",
+                    "b5e38cfa6b5e9b8e97ae58fbba397f545a1ad38399b3eeb86a8a25a35a23717e"),)),
 }
 SERIES = "series-guard-v2"  # the rule above
 
@@ -62,7 +72,8 @@ def _bound(path: Path, sha256: str) -> Path:
 @dataclass(frozen=True)
 class Exclusion:
     """What `panels` hold out of training: per corpus spectrum store row (`casmi.spectra.SpectrumStore`'s rows, which
-    kgroups' member spectra index) whether the scan is held, and the held structures (corpus mol ids and keys)."""
+    kgroups' member spectra index) whether the scan is held, and the held structures: corpus mol ids of those in the
+    corpus, keys of all (the competition metric key)."""
 
     spectra: np.ndarray
     mols: np.ndarray
@@ -78,11 +89,9 @@ def exclusion(panels: tuple[str, ...] = tuple(PANELS), corpus: Path = CORPUS) ->
     sources = [PANELS[n] for n in panels]
     held, scans = [], [pl.DataFrame(schema={"spec_id": pl.UInt32})]
     for src in sources:
-        if src.corpus is not None:
-            held.append(pl.read_parquet(_bound(*src.corpus), columns=["mol_id", "key"]))
-        if src.scans is not None:
-            scans.append(pl.read_parquet(_bound(*src.scans), columns=["spec_id"]))
-    scaffolds = [pl.read_parquet(_bound(*s.scaffolds), columns=["scaffold"]) for s in sources if s.scaffolds]
+        held += [pl.read_parquet(_bound(*t), columns=["mol_id", "key"]) for t in src.corpus]
+        scans += [pl.read_parquet(_bound(*t), columns=["spec_id"]).cast({"spec_id": pl.UInt32}) for t in src.scans]
+    scaffolds = [pl.read_parquet(_bound(*t), columns=["scaffold"]) for s in sources for t in s.scaffolds]
     if scaffolds:
         held_sc = pl.concat(scaffolds)["scaffold"].unique()
         if (held_sc == "").any():
@@ -90,9 +99,12 @@ def exclusion(panels: tuple[str, ...] = tuple(PANELS), corpus: Path = CORPUS) ->
         sc = pl.read_parquet(_bound(*SCAFFOLDS), columns=["mol_id", "key", "scaffold"])
         held.append(sc.filter(pl.col("scaffold").is_in(held_sc.implode())).select("mol_id", "key"))
     held = pl.concat(held).unique() if held else pl.DataFrame(schema={"mol_id": pl.UInt32, "key": pl.String})
+    # A held structure outside the corpus (bench's supplement owners carry bench-local mol ids past the corpus's) is
+    # held by key alone; one inside must be its corpus record.
     joined = held.join(keys, on="mol_id", how="left")
-    if joined["key_right"].null_count() or (joined["key_right"] != joined["key"]).any():
+    if (joined["key_right"] != joined["key"]).any():
         raise ValueError("a held structure's mol id is not its corpus record")
+    in_corpus = joined.filter(pl.col("key_right").is_not_null())
     spectra = (rows["key"].is_in(held["key"].implode())
                | rows["spec_id"].is_in(pl.concat(scans)["spec_id"].implode())).to_numpy()
-    return Exclusion(spectra=spectra, mols=np.sort(held["mol_id"].to_numpy()), keys=held["key"])
+    return Exclusion(spectra=spectra, mols=np.sort(in_corpus["mol_id"].unique().to_numpy()), keys=held["key"].unique())

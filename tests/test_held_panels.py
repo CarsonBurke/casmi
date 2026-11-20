@@ -39,7 +39,8 @@ def guard(tmp_path, monkeypatch):
                                  "scaffold": ["", "C1CCCCC1", "C1CCNCC1", "c1ccccc1", ""]}),
                    tmp_path / "all_scaffolds.pq")
     monkeypatch.setattr(held_panels, "SCAFFOLDS", table)
-    monkeypatch.setattr(held_panels, "PANELS", {"g": HeldSource(corpus=held, scans=scans, scaffolds=scaffolds)})
+    monkeypatch.setattr(held_panels, "PANELS", {"g": HeldSource(corpus=(held,), scans=(scans,),
+                                                                    scaffolds=(scaffolds,))})
     return held, scans, scaffolds
 
 
@@ -66,7 +67,7 @@ def test_a_rebuilt_table_fails_loudly(corpus, guard, monkeypatch):
 def test_an_empty_held_scaffold_is_refused(corpus, guard, tmp_path, monkeypatch):
     held, scans, _ = guard
     empty = _write(pl.DataFrame({"scaffold": ["c1ccccc1", ""]}), tmp_path / "bad.pq")
-    monkeypatch.setattr(held_panels, "PANELS", {"g": HeldSource(corpus=held, scans=scans, scaffolds=empty)})
+    monkeypatch.setattr(held_panels, "PANELS", {"g": HeldSource(corpus=(held,), scans=(scans,), scaffolds=(empty,))})
     with pytest.raises(ValueError, match="acyclic"):
         exclusion(("g",), corpus)
 
@@ -74,16 +75,40 @@ def test_an_empty_held_scaffold_is_refused(corpus, guard, tmp_path, monkeypatch)
 def test_a_held_row_must_match_its_corpus_record(corpus, guard, tmp_path, monkeypatch):
     _, scans, scaffolds = guard
     wrong = _write(pl.DataFrame({"mol_id": pl.Series([1], dtype=pl.UInt32), "key": ["K2"]}), tmp_path / "w.pq")
-    monkeypatch.setattr(held_panels, "PANELS", {"g": HeldSource(corpus=wrong, scans=scans, scaffolds=scaffolds)})
+    monkeypatch.setattr(held_panels, "PANELS", {"g": HeldSource(corpus=(wrong,), scans=(scans,),
+                                                                    scaffolds=(scaffolds,))})
     with pytest.raises(ValueError, match="corpus record"):
         exclusion(("g",), corpus)
 
 
+def test_an_owner_outside_the_corpus_is_held_by_key(corpus, guard, tmp_path, monkeypatch):
+    """Bench's supplement owners carry bench-local mol ids past the corpus's: their key holds the corpus scans of
+    that key (K2: row 3) and their mol id is not reported as a corpus mol."""
+    held, scans, scaffolds = guard
+    owners = _write(pl.DataFrame({"mol_id": pl.Series([99, 98], dtype=pl.UInt32), "key": ["K2", "KX"]}),
+                    tmp_path / "owners.pq")
+    monkeypatch.setattr(held_panels, "PANELS", {"g": HeldSource(corpus=(held, owners), scans=(scans,),
+                                                                    scaffolds=(scaffolds,))})
+    ex = exclusion(("g",), corpus)
+    assert ex.spectra.tolist() == [False, True, True, True, True, True, True, False]
+    assert ex.mols.tolist() == [1, 3]
+    assert sorted(ex.keys.to_list()) == ["K1", "K2", "K3", "KX"]
+
+
+def test_several_scan_tables_are_unioned(corpus, guard, tmp_path, monkeypatch):
+    held, scans, scaffolds = guard
+    more = _write(pl.DataFrame({"spec_id": pl.Series([0], dtype=pl.UInt32)}), tmp_path / "more.pq")
+    monkeypatch.setattr(held_panels, "PANELS", {"g": HeldSource(corpus=(held,), scans=(scans, more),
+                                                                    scaffolds=(scaffolds,))})
+    ex = exclusion(("g",), corpus)
+    assert ex.spectra.tolist() == [True, True, True, False, True, True, True, False]
+
+
 def test_the_bound_series_guard_tables_are_the_ones_on_disk():
-    paths = [p for src in held_panels.PANELS.values() for p in (src.corpus, src.scans, src.scaffolds) if p]
+    paths = [t for src in held_panels.PANELS.values() for t in (*src.corpus, *src.scans, *src.scaffolds)]
     paths.append(held_panels.SCAFFOLDS)
     if not all(path.exists() for path, _ in paths):
-        pytest.skip("series guard v2 tables are not present")
+        pytest.skip("series guard tables are not present")
     for path, sha in paths:
         assert held_panels._bound(path, sha) == path
     assert held_panels.SERIES in held_panels.PANELS
