@@ -1199,3 +1199,11 @@ masked ABI. It records the source and rebuild conditions for candidates,
 seeds, hints, scores and metadata. The worktree's tracked
 [provider inventory](history/denovo-provider-inventory-2026-11-20.md)
 is the source. No prospective data or model read produced this artifact.
+
+`data/tmp/denovo_joint_triage_20261120/` holds the D26 CPU triage.
+`scripts/denovo/joint_triage.py` reuses D24's exact capped edit slate
+and D25's bound F0 score view. `scores.parquet` holds 3,213
+query/drawing rows with v3_frag inverse evidence and same-drawing
+F0. `result.json` binds the inverse checkpoint and records
+coverage, top-5/top-25 and resource accounting. The files serve
+the development-only edit verifier decision.
