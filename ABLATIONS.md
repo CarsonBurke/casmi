@@ -21295,7 +21295,11 @@ CPU. Price at the measured rate (126 GPU-s per 1.38M pairs) plus the donor jobs'
 job: Enveda ~9.3 min, NP ~4.6 min wall per checkpoint, mle + listwise ~27.8 GPU-min. That is above the ~23 first
 quoted, which left out the per-job overhead. Analytic minimum ~2x lower (the shared reader's two passes at matmul
 peak). Then `twoterm.py --pack <panel> --join qid isomer_row`, standalone on all identities and fused on stage 2's
-listed rows once bench's incumbent pack lands. Predictions:
+listed rows once bench's incumbent pack lands. Lead's decision (approved at ~27.8): no full-roster served read.
+The primary standalone comparison is on the rows bench's served q covers (its top-500 shortlist plus written
+structures), which is where serving would use the score. Full-roster mle vs listwise is a secondary read. Written
+structures outside the catalogue are not in these reads; if bench's served rows include such writes, mle/listwise
+need them read too (small: at most the writes per query). Predictions:
 - Standalone on Enveda (catalogue prior ~.006, but c2's own prior is leak-inflated: served c2 trained on most panel
   truths, and mle/listwise too): the cross-fit takes w <= 1 (c <= 0) for both arms. On NP (popularity prior .42-.48)
   it takes w >= 1.25, as on bench v3.
