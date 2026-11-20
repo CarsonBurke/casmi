@@ -560,3 +560,10 @@ The published frontier feature file is 12.04 MB (1,382,499 PairTable rows);
 `centres.parquet` is 2.70 MB (129,640 graph/formula/adduct rows).
 [Publication receipt](../data/tmp/f0_centre_20261119/frontier/publish.json) ·
 [Fixed-slot replay](../data/tmp/f0_centre_20261119/frontier/read.json)
+
+The [aggregate audit](../data/tmp/f0_centre_20261119/aggregate_audit.json)
+records disjoint reuse from the four step-4737 physical score ledgers,
+remaining requests by bucket and frontier proxy errors. The
+[bounded peak audit](../data/tmp/f0_centre_20261119/aggregate_peak_bound.json)
+counts exact m/z/condition groups on the existing acquisition pack.
+[Builder](../scripts/rerank/f0_aggregate_audit.py).
