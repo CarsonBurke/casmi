@@ -12284,9 +12284,10 @@ Writing at current rates is worth about .01. +.02 needs about 2.7x the NP condit
 
 ### Issued-list ranking budget and reader (2026-11-19, rerank)
 
-C3 in these rerank studies denotes the original evaluation class. The
-[present-day indexed catalogue audit](#static-c3-versus-indexed-catalogue-membership) splits that class
-by exact competition-key membership and separates it from current W1 list presence.
+C3 in these rerank studies denotes the evaluation class with catalogue truth rows deliberately
+withheld. The [unmasked catalogue audit](#static-c3-versus-indexed-catalogue-membership) records what
+the index contains before the evaluation mask. The archived C3 ranking and loss slices use the
+original evaluation labels.
 
 Allocation prediction (before the CPU read). C2 should carry the largest native-judge share, most loss should be within the truth's formula, and catalogue and generated blockers should both contribute. Rank 26–500 mass will depend more on removing several blockers jointly than on correcting rank 1. The hidden .13/.07 budget is an estimate from submission probes and is separate from the archived offline loss. Read plain W1, weight-2 incumbent and the shipped top 25 separately, one slot per competition key. Compute 0 GPU-s, about .005 CPU-h (analytic floor .002 CPU-h for one projected list decode, selected fingerprint gathers and three grouped rankings), peak process RSS .65 GiB (working-set floor about .19 GiB including runtime, one projected row group, blocked-pair rows and fingerprint batches). Use the native judge plus each unweighted source/class cell and published .510 keys.
 
@@ -12858,11 +12859,17 @@ catalogue truth. The NP f0 real-minus-donor margin remains −.2635 on .01716 ju
 margin +.1143 on .03053 debit, both conditional on indexed presence. The membership split also accompanies
 the witness reweights and same/across-provenance placebo tables.
 
-The static labels describe the constructed evaluation panel. Current unmasked catalogue membership, actual
-W1 list presence and candidate provenance are distinct. Catalogue presence leaves open how a W1 candidate was
-retrieved or generated. Indexed absence is scoped to the registered build, which excludes some raw-database
-structures. In particular the two absent public queries, 677 and 1586, are permanently charged quaternary
-ammoniums. These cells cannot establish physical novelty or estimate reranker gains on truly novel molecules.
+**Protocol correction.** The split assigns C3 using the assumed .39 mix where the three-class
+mixture applies. Candidate construction labels truth-equivalent drawings and removes those catalogue
+rows for C3. These evaluation molecules come from the spectral library by construction. Finding 1,124
+of 1,146 truth keys in the unmasked index describes the archive behind that simulation. The original
+C3 labels remain valid, including for the listed loss and oracle-gain slices above. An evaluation
+retriever must preserve the C3 truth exclusion. Using the audit to restore a masked truth would leak
+the answer into the candidate list. The counts provide no estimate of hidden-set catalogue coverage
+or of a gain from retrieval. Indexed absence is scoped to this registered build, which excludes some
+raw-database structures. The two indexed-absent public queries, 677 and 1586, are permanently charged
+quaternary ammoniums.
+[Split construction](src/casmi/data/splits.py) · [C3 candidate mask](src/casmi/eval/candidates.py)
 
 The replay used 6.40 process CPU-s, 1.406 GiB RSS and .542 GiB scope anon with zero GPU use. The certificate
 scan's mapped pages contributed to the RSS above the process forecast.

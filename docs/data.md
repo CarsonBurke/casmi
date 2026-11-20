@@ -429,6 +429,10 @@ build, using the existing positive anchor map and certificate shortlist plus com
 `catalogue_c3.parquet`, `catalogue_c3_ranks.csv`, `catalogue_c3_placebo.csv` and `catalogue_c3_usage.json`
 under `data/tmp/rerank_20261119/` (129,141 B together). The
 [static C3 membership ablation](../ABLATIONS.md#static-c3-versus-indexed-catalogue-membership) consumes them.
+Original C3 labels describe simulated catalogue absence. The evaluation harness removes truth-equivalent
+catalogue rows for those queries. The unmasked audit is diagnostic data. Reintroducing its truth hits
+during evaluation would leak masked answers. [C3 split](../src/casmi/data/splits.py) ·
+[Candidate mask](../src/casmi/eval/candidates.py)
 
 ### Library analog inputs for the shared judge
 
