@@ -382,29 +382,24 @@ class PackedSpectra:
     carrier_h: np.ndarray
     kept: np.ndarray  # per spectrum: whether `build` kept it (the rest have no peaks and may not be collated)
 
-    @classmethod
-    def build(cls, spectra, ids: np.ndarray | None = None, max_peaks: int = 128, power: float = 0.5,
-              features: bool = False, tol_ppm: float = MATCH_PPM, tol_abs: float = MATCH_ABS) -> PackedSpectra:
-        """From a `SpectrumStore` (or a stand-in with `peaks`, `adducts`, and per-spectrum arrays); spectra not
-        in `ids` (default: all) keep no peaks."""
+    @staticmethod
+    def _peaks(spectra, s: int, max_peaks: int, power: float, features: bool, tol_ppm: float, tol_abs: float):
+        """Spectrum `s`'s `max_peaks` strongest peaks in m/z order, their weights (intensity ** power, summing to 1)
+        and, with `features`, their per-peak features."""
+        mz, it = spectra.peaks(int(s))
+        if len(mz) > max_peaks:
+            k = np.sort(np.argpartition(-it, max_peaks)[:max_peaks])
+            mz, it = mz[k], it[k]
+        mz, it = np.asarray(mz, np.float64), np.asarray(it, np.float32)
+        w = it.astype(np.float64) ** power
+        feat = peak_features(mz, it, float(spectra.precursor_mz[s]), tol_ppm, tol_abs) if features else None
+        return mz, (w / w.sum()).astype(np.float32), feat
+
+    @staticmethod
+    def _conditions(spectra, keep: np.ndarray) -> dict[str, np.ndarray]:
+        """The per-spectrum columns: conditions, and the carrier of each spectrum's adduct."""
         from casmi.chem import adduct_carrier
 
-        n = len(spectra.adduct_id)
-        keep = np.zeros(n, bool)
-        keep[np.arange(n) if ids is None else ids] = True
-        mzs, ws, feats, lens = [], [], [], np.zeros(n, np.int64)
-        for s in np.flatnonzero(keep):
-            mz, it = spectra.peaks(int(s))
-            if len(mz) > max_peaks:
-                k = np.sort(np.argpartition(-it, max_peaks)[:max_peaks])
-                mz, it = mz[k], it[k]
-            mz, it = np.asarray(mz, np.float64), np.asarray(it, np.float32)
-            w = it.astype(np.float64) ** power
-            mzs.append(mz)
-            ws.append((w / w.sum()).astype(np.float32))
-            if features:
-                feats.append(peak_features(mz, it, float(spectra.precursor_mz[s]), tol_ppm, tol_abs))
-            lens[s] = len(mz)
         ad = spectra.adducts
         carrier_h = np.zeros(len(ad.names), np.int64)
         for i, name in enumerate(ad.names):
@@ -413,13 +408,62 @@ class PackedSpectra:
         a = np.asarray(spectra.adduct_id, np.int64)
         assert (a[keep] >= 0).all(), "a kept spectrum's adduct is outside the vocabulary"
         a = np.where(keep, a, 0)  # the rest are never collated
+        return dict(adduct_id=a, lib_id=np.asarray(spectra.lib_id, np.int64), domain_id=np.asarray(spectra.domain_id, np.int64),
+                    ce=np.asarray(spectra.ce, np.float32), precursor_mz=np.asarray(spectra.precursor_mz, np.float64),
+                    charge=np.asarray(ad.charge, np.int64)[a], carrier_mass=np.asarray(ad.carrier_mass, np.float64)[a],
+                    carrier_h=carrier_h[a], kept=keep)
+
+    @staticmethod
+    def _kept(spectra, ids: np.ndarray | None) -> np.ndarray:
+        n = len(spectra.adduct_id)
+        keep = np.zeros(n, bool)
+        keep[np.arange(n) if ids is None else ids] = True
+        return keep
+
+    @classmethod
+    def build(cls, spectra, ids: np.ndarray | None = None, max_peaks: int = 128, power: float = 0.5,
+              features: bool = False, tol_ppm: float = MATCH_PPM, tol_abs: float = MATCH_ABS) -> PackedSpectra:
+        """From a `SpectrumStore` (or a stand-in with `peaks`, `adducts`, and per-spectrum arrays); spectra not
+        in `ids` (default: all) keep no peaks. In memory: `write` streams a large pack to disk instead."""
+        keep = cls._kept(spectra, ids)
+        mzs, ws, feats, lens = [], [], [], np.zeros(len(keep), np.int64)
+        for s in np.flatnonzero(keep):
+            mz, w, feat = cls._peaks(spectra, s, max_peaks, power, features, tol_ppm, tol_abs)
+            mzs.append(mz)
+            ws.append(w)
+            if features:
+                feats.append(feat)
+            lens[s] = len(mz)
         cat = lambda xs, dt, shape=(): np.concatenate(xs).astype(dt) if xs else np.zeros((0, *shape), dt)  # noqa: E731
         return cls(mz=cat(mzs, np.float64), w=cat(ws, np.float32), off=np.r_[0, np.cumsum(lens)].astype(np.int64),
-                   feat=cat(feats, np.float32, (N_PEAK_FEATURES,)) if features else None,
-                   adduct_id=a, lib_id=np.asarray(spectra.lib_id, np.int64), domain_id=np.asarray(spectra.domain_id, np.int64),
-                   ce=np.asarray(spectra.ce, np.float32), precursor_mz=np.asarray(spectra.precursor_mz, np.float64),
-                   charge=np.asarray(ad.charge, np.int64)[a], carrier_mass=np.asarray(ad.carrier_mass, np.float64)[a],
-                   carrier_h=carrier_h[a], kept=keep)
+                   feat=cat(feats, np.float32, (N_PEAK_FEATURES,)) if features else None, **cls._conditions(spectra, keep))
+
+    @classmethod
+    def write(cls, spectra, out: Path, ids: np.ndarray | None = None, max_peaks: int = 128, power: float = 0.5,
+              features: bool = False, tol_ppm: float = MATCH_PPM, tol_abs: float = MATCH_ABS) -> PackedSpectra:
+        """`build`'s pack (the same bytes), streamed into `out`'s files as `save` lays them out: the per-peak columns
+        are sized from the store's peak counts and filled spectrum by spectrum, so resident memory stays the
+        per-spectrum columns' whatever the pack's size. Returns the pack, loaded (`load`)."""
+        keep = cls._kept(spectra, ids)
+        lens = np.where(keep, np.minimum(np.diff(spectra.peak_off), max_peaks), 0).astype(np.int64)
+        off = np.r_[0, np.cumsum(lens)].astype(np.int64)
+        out.mkdir(parents=True, exist_ok=True)
+        mm = lambda name, dt, shape=(): np.lib.format.open_memmap(out / f"{name}.tmp.npy", "w+", dt, (int(off[-1]), *shape))  # noqa: E731
+        mz, w = mm("mz", np.float64), mm("w", np.float32)
+        feat = mm("feat", np.float32, (N_PEAK_FEATURES,)) if features else None
+        for s in np.flatnonzero(keep):
+            a, b = off[s], off[s + 1]
+            mz[a:b], w[a:b], f = cls._peaks(spectra, s, max_peaks, power, features, tol_ppm, tol_abs)
+            if features:
+                feat[a:b] = f
+        for name, v in (("mz", mz), ("w", w), ("feat", feat)):
+            if v is not None:
+                v.flush()
+                (out / f"{name}.tmp.npy").replace(out / f"{name}.npy")
+        np.save(out / "off.npy", off)
+        for k, v in cls._conditions(spectra, keep).items():
+            np.save(out / f"{k}.npy", v)
+        return cls.load(out)
 
     def read_ahead(self, ids: np.ndarray) -> None:
         """Starts reading these spectra's peaks (every per-peak column) into the page cache, the maps advised random

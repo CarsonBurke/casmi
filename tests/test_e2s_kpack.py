@@ -40,8 +40,8 @@ from casmi.e2s.kpack import (
     ranges,
     runs,
     same_graphs,
-    source_rows,
     size_class,
+    source_rows,
     within,
 )
 from casmi.forward.data import MATCH_ABS, MATCH_PPM, BatchOverflow, BatchShape, Collator, MoleculeSource
@@ -461,3 +461,49 @@ def test_read_ahead_asks_for_exactly_the_records_and_peaks_and_leaves_them_as_th
     ps.read_ahead(specs)
     PackedSpectra.build(spectra, max_peaks=64).read_ahead(specs)  # in memory: nothing to ask for
     assert all((np.array(x) == b).all() for x, b in zip((store.code, store.atom_feat, ps.mz, ps.feat), before, strict=True))
+
+
+@pytest.mark.parametrize("features", [False, True])
+def test_written_pack_is_the_built_pack(setup, tmp_path, features):  # noqa: F811
+    """`PackedSpectra.write` streams the same bytes `build` holds in memory (a cap below some spectra's peak counts,
+    a subset of ids), in `save`'s layout."""
+    _, spectra = setup
+    n = len(spectra.adduct_id)
+    ids = np.arange(0, n, 2)
+    cap = int(np.diff(spectra.peak_off).max()) - 5
+    assert (np.diff(spectra.peak_off)[ids] > cap).any()  # the cap cuts some
+    built = PackedSpectra.build(spectra, ids, max_peaks=cap, features=features)
+    written = PackedSpectra.write(spectra, tmp_path / "w", ids, max_peaks=cap, features=features)
+    for k, v in vars(built).items():
+        got = getattr(written, k)
+        assert (got is None) == (v is None), k
+        if v is not None:
+            assert got.dtype == v.dtype and np.array_equal(got, v, equal_nan=v.dtype.kind == "f"), k
+    assert not list((tmp_path / "w").glob("*.tmp.npy"))
+
+
+def test_repack_rewrites_the_spectra_under_the_new_cap_and_links_the_rest(setup, tmp_path, monkeypatch):  # noqa: F811
+    """The repack keeps the source's spectra, writes them under the new cap, links what the peaks do not determine,
+    leaves out what they do (edge counts), and refuses a store or power that does not reproduce the source."""
+    from casmi.e2s import repack as rp
+
+    _, spectra = setup
+    monkeypatch.setattr(rp, "SpectrumStore", lambda path: spectra)
+    n = len(spectra.adduct_id)
+    ids = np.arange(1, n, 3)
+    full = int(np.diff(spectra.peak_off).max())
+    src = tmp_path / "src"
+    PackedSpectra.build(spectra, ids, max_peaks=full - 5).save(src / "spectra")
+    (src / "packed").mkdir()
+    for name in ("members.parquet", "edges.npz", "count.json"):
+        (src / name).write_text("x")
+    rec = rp.repack(src, tmp_path / "out", max_peaks=full)
+    out = tmp_path / "out"
+    assert sorted(p.name for p in out.iterdir()) == ["members.parquet", "packed", "repack.json", "spectra"]
+    assert (out / "packed").is_symlink() and not (out / "spectra").is_symlink()
+    want = PackedSpectra.build(spectra, ids, max_peaks=full)
+    got = PackedSpectra.load(out / "spectra")
+    assert np.array_equal(got.off, want.off) and np.array_equal(got.mz, want.mz) and np.array_equal(got.w, want.w)
+    assert rec["spectra"] == len(ids) and rec["peaks"] == int(want.off[-1]) and rec["factor"] > 1
+    with pytest.raises(ValueError, match="power"):
+        rp.repack(src, tmp_path / "out2", max_peaks=full, power=1.0)
