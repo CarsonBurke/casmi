@@ -395,6 +395,37 @@ def replay_gpu_stages(out: Path) -> None:
     emit(stages, {"stage": "forward_replay_parity", "exact": actual.equals(expected)})
 
 
+def compare_replays(out: Path) -> None:
+    """Gate the two runs on ordered issued SMILES and account for score changes."""
+    before, after = (out / name for name in ("baseline", "optimized"))
+    reference, actual = (pl.read_csv(path / "submission.csv", infer_schema=False) for path in (before, after))
+    if not reference.select("molecule_id").equals(actual.select("molecule_id")):
+        raise ValueError("submission query IDs or order changed")
+    changed = reference["smiles"] != actual["smiles"]
+    scores = {}
+    keys = ["qid", "ik14"]
+    for file in ["score_joint-1.parquet", "score_joint-2.parquet", "forward_scores-1.parquet", "writer/ranked.parquet"]:
+        left, right = (pl.read_parquet(path / file) for path in (before, after))
+        comparable = [name for name in left.columns if name not in keys and left.schema[name].is_numeric()]
+        matched = left.select(*keys, *comparable).join(
+            right.select(*keys, *comparable), on=keys, suffix="_new", how="inner", validate="1:1",
+        )
+        diffs = {}
+        for col in comparable:
+            a, b = matched[col], matched[f"{col}_new"]
+            difference = (a - b).abs()
+            diffs[col] = {"max_abs": difference.max(),
+                          "changed": int((difference != 0).sum()),
+                          "null_changes": int((a.is_null() != b.is_null()).sum())}
+        scores[file] = {"matched": matched.height, "reference_only": left.height - matched.height,
+                        "optimized_only": right.height - matched.height, "columns": diffs}
+    record = {"queries": reference.height, "changed_queries": int(changed.sum()), "scores": scores}
+    (out / "parity.json").write_text(json.dumps(record, indent=2) + "\n")
+    print(json.dumps(record), flush=True)
+    if changed.any():
+        raise SystemExit(f"issued SMILES changed for {changed.sum()} queries")
+
+
 def profile_writer(out: Path, argv: list[str]) -> None:
     from casmi.aligned import serve
 
@@ -410,7 +441,7 @@ def profile_writer(out: Path, argv: list[str]) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("prepare", "census", "inverse-cpu", "w1", "replay-gpu", "writer"))
+    parser.add_argument("mode", choices=("prepare", "census", "inverse-cpu", "w1", "replay-gpu", "compare", "writer"))
     parser.add_argument("out", type=Path)
     parser.add_argument("writer_args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -424,5 +455,7 @@ if __name__ == "__main__":
         profile_w1(args.out.resolve())
     elif args.mode == "replay-gpu":
         replay_gpu_stages(args.out.resolve())
+    elif args.mode == "compare":
+        compare_replays(args.out.resolve())
     else:
         profile_writer(args.out.resolve(), args.writer_args)

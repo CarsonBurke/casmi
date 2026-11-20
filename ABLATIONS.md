@@ -15441,3 +15441,30 @@ The frozen-overlay staging fixture preserved every checkpoint and fold file
 and matched the unchanged entry point. The Kaggle asset and writer seam suite
 passed (51 tests). It uses local fixtures. No Kaggle/T4 execution of the new
 overlay is recorded.
+
+Combined issued-list gate passed (22014). All 40 submitted CSV rows match
+baseline bytes, including the order of all issued SMILES. Both inverse rosters,
+all 20,000 Stage-2 keys and all 640,566 W1 ranking keys match. Inverse maxima
+match bit for bit. The largest inverse mean shift is 7.63e-6, with unchanged
+null masks. Forward likelihood and explained fraction differed by up to
+.015162 and .000460, and 181 W1 rank scores differed (max .18295). The
+unchanged-source 22003 repeat also had score differences. The acceptance
+gate is the ordered issued lists, and the recorded forward/rank differences
+are not declared a general numerical tolerance.
+
+| Same-sample measurement | Frozen baseline | Optimized |
+|---|---:|---:|
+| Full wall-s | 462 | 272 |
+| Full CPU-s | 890 | 431 |
+| Peak sampled anon GiB | 7.2 | 6.8 |
+| Guided selection wall-s | 66.34 | 10.72 |
+| Guided selection CPU-s | 272.48 | 14.23 |
+| Writer seam wall-s | 107.68 | 26.69 |
+
+The writer source, cache identity and sampling policy were identical. The
+optimized process reused compilation artifacts and more chemistry cache
+rows. The aggregate reduction cannot be attributed to the graph and guided
+patches alone. The guided interval and the separate graph experiment price
+those changes directly. The optimized forward peak readout used .032 kernel-s
+inside .13 wall-s. No new T4 timing has been run.
+[Issued-list and score parity](data/tmp/pipefast_20261120/parity.json) · [Optimized scope and stages](data/tmp/pipefast_20261120/optimized/stages.jsonl) · [Optimized issued lists](data/tmp/pipefast_20261120/optimized/submission.csv)
