@@ -98,10 +98,9 @@ def protected_eval(bags):
 
 
 
-def bind_roster(bags, candidates):
-    """Use the same physical roster schema as the independent placement scorer."""
+def fragment_rows(drawings):
+    """Resolve distinct exact spellings against the shared fragment layout."""
     cache = mol_cache()
-    drawings = candidates.select("smiles").unique().sort("smiles").with_row_index("drawing_id")
     found = drawings.join(cache.found(drawings["smiles"]), on="smiles", how="left", validate="1:1")
     ids = found["row"].fill_null(-1).to_numpy()
     ok = ids >= 0
@@ -109,12 +108,19 @@ def bind_roster(bags, candidates):
     store = ExactFragmentStore(cache)
     states[ok] = store.status[ids[ok]]
     states[np.isin(ids, list(store.extra))] = 0
-    drawings = found.with_columns(fragment_status=pl.Series(states))
+    return found.with_columns(fragment_status=pl.Series(states)), {
+        "fragment_cache": cache.root.name, "cache_generation": cache.generation(),
+        "overflow_generation": store.overflow.generation(), "overflow_rows": len(store.extra),
+    }
+
+
+def bind_roster(bags, candidates):
+    """Use the same physical roster schema as the independent placement scorer."""
+    drawings, receipt = fragment_rows(candidates.select("smiles").unique().sort("smiles").with_row_index("drawing_id"))
     source = bags.select("bag_id", "formula", spectrum_rows="spectra").sort("bag_id").with_row_index("qid")
     rows = (candidates.join(source, on="bag_id", validate="m:1")
             .join(drawings, on="smiles", validate="m:1").drop("smiles").sort("qid", "drawing_id"))
-    return rows, {"fragment_cache": cache.root.name, "cache_generation": cache.generation(),
-                  "overflow_generation": store.overflow.generation(), "overflow_rows": len(store.extra)}
+    return rows, receipt
 
 
 def admit_lists(roster, primary, minimum):
