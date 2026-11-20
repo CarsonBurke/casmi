@@ -22,7 +22,8 @@ import polars as pl
 
 WORK = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(WORK))
-from scripts.toys.f0_inputs import CHECKPOINT, SortedRecords, file_sha  # noqa: E402
+from scripts.toys.f0_inputs import CHECKPOINT, file_sha  # noqa: E402
+from scripts.toys.f0_inputs import SortedRecords as SortedRecords  # noqa: E402
 
 MAIN = (WORK / "data").resolve().parent
 BASIN = MAIN / "data/tmp/basin_20261119"
