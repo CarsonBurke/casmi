@@ -249,8 +249,10 @@ def run(config, out, device_name="cuda"):
     axial, peak_cap = mode == "axial_compare", mode == "peak_cap_compare"
     channel_type = PeakAxisChannel if axial else FragmentChannel
     channel = channel_type.of(Path(first["bank"]), frame_of(first, training_limit(config, 0, first)),
-                              d=FRAGMENT_WIDTH)
-    options = {"across_candidates": True} if axial else {"shuffle_alignment": not peak_cap}
+                              d=FRAGMENT_WIDTH, max_peaks=128 if peak_cap else None)
+    options = {"across_candidates": True} if axial else {"shuffle_alignment": True}
+    if peak_cap:
+        options = {"max_peaks": 64}
     control_channel = channel_type(channel.bank, d=FRAGMENT_WIDTH, **options)
     control_channel.pair_row = channel.pair_row
     control_channel.load_state_dict(channel.state_dict())
@@ -277,13 +279,12 @@ def run(config, out, device_name="cuda"):
         if k:
             channel.bind_source(str(k), Path(stage["bank"]), frame)
             channel.use_source(str(k))
-            control_channel.bank, control_channel.pair_row = channel.bank, channel.pair_row
+            control_channel.use_bank(channel.bank, channel.pair_row)
         cap_read = {}
         if peak_cap:
             scans = np.diff(channel.bank.scan_off)
             if (scans > 128).any():
                 raise ValueError("Peak cap comparison requires a bank of at most 128 peaks per scan")
-            control_channel.peak_mask = channel.bank.peak_mask(64) if (scans > 64).any() else None
             cap_read = {"scans": len(scans), "scans_over_64": int((scans > 64).sum()),
                         "peaks_removed_at_64": int(np.maximum(scans - 64, 0).sum())}
         table, vocab = pair_table(frame, Path(stage["candidates"]), device)

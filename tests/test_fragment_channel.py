@@ -55,6 +55,28 @@ def test_peak_cap_remaps_edges_without_changing_physical_indices_or_weights():
     np.testing.assert_array_equal(packet["requested"], [1, 2, 1])
 
 
+def test_channel_cap_applies_to_pooled_and_peak_outputs_after_bank_switch():
+    full = bank()
+    full.view_spectrum_row = np.array([90, 90])
+    capped = FragmentChannel(full, d=8, heads=2, max_peaks=1)
+    complete = FragmentChannel(full, d=8, heads=2, max_peaks=2)
+    complete.load_state_dict(capped.state_dict())
+    ids, hidden = torch.tensor([0]), torch.zeros(1, 128)
+    assert capped(ids, hidden).shape == (1, 10)
+    assert not torch.equal(capped(ids, hidden), complete(ids, hidden))
+    assert capped.peak_features(ids, hidden).peak_index.tolist() == [0]
+    assert complete.peak_features(ids, hidden).peak_index.tolist() == [0, 1]
+
+    swapped = bank()
+    swapped.view_spectrum_row = full.view_spectrum_row
+    swapped.weight = full.weight[::-1].copy()
+    capped.use_bank(swapped, np.array([0]))
+    features = capped.peak_features(ids, hidden)
+    assert features.peak_index.tolist() == [1]
+    assert features.pair.tolist() == [0]
+    assert features.view_pair.tolist() == features.peak_view.tolist() == [0]
+
+
 def test_peak_axis_mixes_candidates_within_physical_peaks_and_lists():
     b = bank()
     b.pair_qid = np.array([7, 7, 7, 8])

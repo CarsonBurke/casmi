@@ -257,10 +257,11 @@ class FragmentBank:
 class PeakFragmentFeatures:
     """Differentiable features in deduplicated physical-view order.
 
-    Join batch pair positions to the caller's (qid, drawing_id) table.
-    A supported pair/view link has pair[i] and view_pair[i]. For each peak
+    pair[i] is a position in the supplied batch of host IDs, and view_pair[i]
+    is the linked index in this packet's distinct physical views. For each peak
     j, spectrum_row[peak_view[j]] and peak_index[j] identify the ordered
-    nonprecursor peak from that scan in this bank's acquisition namespace.
+    nonprecursor peak on the bank's uncapped scan basis. Capping can leave
+    gaps in these ordinals.
     Missing views have no link. The same encoded view can serve several
     pairs without duplicating its hidden features.
     """
@@ -280,21 +281,26 @@ class PeakFragmentFeatures:
 
 
 class FragmentChannel(nn.Module):
-    """One Judge channel. Returns a hidden vector and an acquisition support fraction."""
+    """Pooled Judge channel with optional per-scan cap on stored nonprecursor peaks.
 
-    def __init__(self, bank: FragmentBank, d=64, heads=4, *, shuffle_alignment=False):
+    A cap preserves the retained peaks' original weights and physical ordinals.
+    """
+
+    def __init__(self, bank: FragmentBank, d=64, heads=4, *, shuffle_alignment=False, max_peaks=None):
         super().__init__()
         if d < 1 or heads < 1 or d % heads:
             raise ValueError("The fragment latent must divide evenly across attention heads")
-        self.bank, self.d, self.heads = bank, d, heads
+        if max_peaks is not None and (type(max_peaks) is not int or max_peaks < 1):
+            raise ValueError("max_peaks must be a positive integer or None")
+        self.d, self.heads = d, heads
         self.shuffle_alignment = shuffle_alignment
+        self.max_peaks = max_peaks
         self.width = d + 2
         self.peak = nn.Linear(PEAK_WIDTH, d)
         self.node = nn.Sequential(nn.Linear(FRAGMENT_WIDTH, d), nn.SiLU(), nn.Linear(d, 2 * d))
         self.edge = nn.Linear(ION_WIDTH, 2 * d, bias=False)
         self.update = nn.Linear(2 * d, d)
-        self.pair_row = None
-        self.peak_mask = None
+        self.use_bank(bank)
         self.sources = {}
 
     @staticmethod
@@ -323,10 +329,10 @@ class FragmentChannel(nn.Module):
         return bank, row.to_numpy()
 
     @classmethod
-    def of(cls, root, keys, d=64, heads=4, *, shuffle_alignment=False):
+    def of(cls, root, keys, d=64, heads=4, *, shuffle_alignment=False, max_peaks=None):
         """Bind bank rows to exact c2 pair identities, even when table order differs."""
         bank, row = cls._binding(root, keys)
-        channel = cls(bank, d, heads, shuffle_alignment=shuffle_alignment)
+        channel = cls(bank, d, heads, shuffle_alignment=shuffle_alignment, max_peaks=max_peaks)
         channel.pair_row = row
         return channel
 
@@ -336,7 +342,13 @@ class FragmentChannel(nn.Module):
 
     def use_source(self, name):
         """Select that roster before the next listwise judge call."""
-        self.bank, self.pair_row = self.sources[name]
+        self.use_bank(*self.sources[name])
+
+    def use_bank(self, bank, pair_row=None):
+        """Select a bank and its optional host-ID-to-bank-row mapping."""
+        self.bank, self.pair_row = bank, pair_row
+        cap = self.max_peaks
+        self.peak_mask = bank.peak_mask(cap) if cap is not None and (np.diff(bank.scan_off) > cap).any() else None
 
     def _packet(self, ids, device, *, peak_keys, candidate_cells=False):
         if ids.device.type != "cpu":
@@ -422,8 +434,8 @@ class FragmentChannel(nn.Module):
 class PeakAxisChannel(FragmentChannel):
     """Use per-peak peer context before pooling a list's physical evidence."""
 
-    def __init__(self, bank, d=64, heads=4, *, shuffle_alignment=False, across_candidates=False):
-        super().__init__(bank, d, heads, shuffle_alignment=shuffle_alignment)
+    def __init__(self, bank, d=64, heads=4, *, shuffle_alignment=False, across_candidates=False, max_peaks=None):
+        super().__init__(bank, d, heads, shuffle_alignment=shuffle_alignment, max_peaks=max_peaks)
         self.across_candidates = across_candidates
         self.axis_key = nn.Linear(d, heads)
         self.axis_value = nn.Linear(d, d, bias=False)
