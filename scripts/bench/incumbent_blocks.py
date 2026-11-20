@@ -44,6 +44,7 @@ def native_blocks(score, cands, queries, spectra, config, max_peaks):
 
 
 def init_worker(root: Path, header: dict):
+    from casmi.cache import random_access, read_ahead
     from casmi.inverse import score
 
     global _dataset, _root
@@ -55,7 +56,17 @@ def init_worker(root: Path, header: dict):
     if any(cache.generation() != header["generations"][name] for name, cache in caches.items()):
         _dataset = None
         return
-    _dataset.fps = score.FingerprintStore.cached(caches["fp"])
+    class PrefetchedFingerprintStore(score.FingerprintStore):
+        def lengths(self, rows):
+            read_ahead(self.off, rows, rows + 2)
+            starts, stops = self.off[rows], self.off[rows + 1]
+            read_ahead(self.idx, starts, stops)
+            read_ahead(self.val, starts, stops)
+            return stops - starts
+
+    _dataset.fps = PrefetchedFingerprintStore.cached(caches["fp"])
+    for column in (_dataset.fps.idx, _dataset.fps.val, _dataset.fps.off):
+        random_access(column)
     _dataset.graphs = score.GraphStore.cached(caches["graph"])
     _dataset.shape = score.tower_shape()
     _dataset.blocks = [(i, min(i + header["block_rows"], header["rows"]))

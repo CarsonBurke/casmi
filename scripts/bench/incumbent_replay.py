@@ -231,19 +231,23 @@ def inverse(args, out: Path) -> dict:
 
 
 def guide(args, out: Path) -> dict:
+    from incumbent_guide import indexed_guided
     from incumbent_reference import cpu_evidence, load_hits
 
     from casmi import submit
+    from casmi.cache import KeyIndex
 
+    KeyIndex.lookup = ordered_lookup
     pool = pl.read_parquet(args.work / "prepare/pool.parquet")
     q, spectra = queries(args)
     hits = load_hits(args.hits, args.reference, args.test)
     start = time.monotonic()
     cpu = cpu_evidence(pool, q, spectra, args.reference, hits, workers=args.workers)
     base_features_s = time.monotonic() - start
-    evidence = pl.read_parquet(args.work / "inverse-base/inverse.parquet").join(
-        cpu, on=KEYS, validate="1:1", maintain_order="left"
-    )
+    inverse = pl.read_parquet(args.work / "inverse-base/inverse.parquet")
+    if not inverse.select(KEYS).equals(pool.select(KEYS)):
+        raise ValueError("base evidence belongs to a different candidate order")
+    evidence = submit.aligned(inverse, cpu)
     ranked = submit.aligned(pool, evidence)
     start = time.monotonic()
     ranked = ranked.with_columns(score=pl.Series(fold_mean(args.w1 / "data/models/ranker", ranked, args.workers)))
@@ -251,7 +255,10 @@ def guide(args, out: Path) -> dict:
     references = submit.reference_smiles(ranked.lazy(), ranked.lazy(), 5, "score")
     masses = pl.read_parquet(args.work / "prepare/masses.parquet")
     start = time.monotonic()
-    added = submit.guided(masses, references, 20, 10.0, args.workers)
+    if args.guide_isomers is None:
+        added = submit.guided(masses, references, 20, 10.0, args.workers)
+    else:
+        added = indexed_guided(masses, references, args.guide_isomers, args.workers, out)
     grown = submit.merge_guided(pool, added, None, args.workers).sort(*KEYS)
     generation_s = time.monotonic() - start
     new = grown.join(pool.select(KEYS), on=KEYS, how="anti").sort(*KEYS)
@@ -430,6 +437,7 @@ def main() -> None:
     parser.add_argument("--stop", type=int, required=True)
     parser.add_argument("--writer-rng", type=Path, help="previous tranche's native stream position")
     parser.add_argument("--workers", type=int, default=6, choices=range(1, 9))
+    parser.add_argument("--guide-isomers", type=Path, help="registered packed fingerprints for guided seed selection")
     args = parser.parse_args()
     if args.start < 0 or args.stop <= args.start:
         parser.error("the replay needs an increasing query range")
@@ -457,6 +465,15 @@ def main() -> None:
     }[args.phase]
     reference = digest(args.reference / "manifest.json")
     query_input = bound_queries(args.test)
+    if args.phase == "guide" and args.guide_isomers is not None:
+        home = Path(__file__).resolve().parent
+        source = home.parents[1] / "src" / "casmi"
+        guide_index = {"adapter": digest(home / "incumbent_guide.py"),
+                       "guided": digest(source / "generate/guided.py"),
+                       "fingerprint_bits": digest(source / "fingerprint_bits.py"),
+                       "store": digest(args.guide_isomers / "meta.json")}
+    else:
+        guide_index = None
     if args.phase == "compare":
         binding = json.loads((args.test.parent / "manifest.json").read_text())
         require_file(args.test.parent / "answers.parquet", binding["outputs"]["answers.parquet"])
@@ -498,6 +515,8 @@ def main() -> None:
             "outputs": {path.name: digest(path) for glob in ("*.parquet", "*.npy", "blocks.json")
                         for path in stage.glob(glob)},
         }
+        if guide_index is not None:
+            binding["guide_index"] = guide_index
         if block_driver is not None:
             binding["block_driver"] = block_driver
         (stage / "complete.json").write_text(json.dumps(binding, indent=2) + "\n")

@@ -8,10 +8,12 @@ import hashlib
 import importlib.metadata
 import json
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
 import polars as pl
+from numba import njit
 
 KEYS = ("qid", "ik14")
 PANELS = ("enveda-series", "np-series")
@@ -270,8 +272,48 @@ def search(reference: Path, test: Path, out: Path, workers: int) -> dict:
             "outputs": {path.name: digest(path)}, "adapter": digest(Path(__file__))}
 
 
+@njit(cache=True, nogil=True)
+def pack_morgan(idx, off, rows):
+    """Gather the frozen Morgan CSR into its packed, big-endian bit order."""
+    result = np.zeros((len(rows), 256), np.uint8)
+    for pos in np.argsort(rows, kind="mergesort"):
+        row = rows[pos]
+        for i in range(off[row], off[row + 1]):
+            bit = idx[i]
+            result[pos, bit >> 3] |= 1 << (7 - (bit & 7))
+    return result.view(np.uint64)
+
+
+@njit(inline="always")
+def _popcount(x):
+    x -= (x >> np.uint64(1)) & np.uint64(0x5555555555555555)
+    x = (x & np.uint64(0x3333333333333333)) + ((x >> np.uint64(2)) & np.uint64(0x3333333333333333))
+    x = (x + (x >> np.uint64(4))) & np.uint64(0x0F0F0F0F0F0F0F0F)
+    return (x * np.uint64(0x0101010101010101)) >> np.uint64(56)
+
+
+@njit(cache=True, nogil=True)
+def tanimoto_packed(left, right):
+    counts = np.zeros(len(right), np.uint64)
+    for j in range(len(right)):
+        for word in range(right.shape[1]):
+            counts[j] += _popcount(right[j, word])
+    result = np.empty((len(left), len(right)), np.float64)
+    for i in range(len(left)):
+        left_bits = np.uint64(0)
+        for word in range(left.shape[1]):
+            left_bits += _popcount(left[i, word])
+        for j in range(len(right)):
+            overlap = np.uint64(0)
+            for word in range(left.shape[1]):
+                overlap += _popcount(left[i, word] & right[j, word])
+            union = left_bits + counts[j] - overlap
+            result[i, j] = overlap / union if union else 0.0
+    return result
+
+
 def cached_morgan(smiles: list[str], workers: int = 1, chunk: int = 8192) -> np.ndarray:
-    from casmi.chem import MORGAN_BITS, morgan_cache, pack_morgan
+    from casmi.chem import MORGAN_BITS, morgan_cache
 
     cache = morgan_cache()
     rows = cache.rows(pl.Series("smiles", smiles, dtype=pl.String), workers=workers)
@@ -306,19 +348,20 @@ def cpu_evidence(pool: pl.DataFrame, queries: pl.DataFrame, qstore, reference: P
         raise ValueError("structural-analogue features received held reference rows")
     library = submit.library_features(candidates, queries, qstore, corpus, usable)
     smiles = pl.read_parquet(corpus_dir / "structures.parquet", columns=["mol_id", "smiles"])
-    original = analogs.morgan_fingerprints
+    original = analogs.morgan_fingerprints, analogs.pack_morgan, analogs.tanimoto, analogs._pool
     analogs.morgan_fingerprints = cached_morgan
+    analogs.pack_morgan = pack_morgan
+    analogs.tanimoto = tanimoto_packed
+    analogs._pool = ThreadPoolExecutor
     try:
         structural = submit.analog_features(pool.select(*KEYS, "smiles"), hits,
                                             smiles.cast({"mol_id": pl.Int64}), workers)
     finally:
-        analogs.morgan_fingerprints = original
+        analogs.morgan_fingerprints, analogs.pack_morgan, analogs.tanimoto, analogs._pool = original
     keys = pool.select(KEYS)
-    evidence = keys.join(library, on=KEYS, how="left", maintain_order="left").join(
-        structural, on=KEYS, how="left", maintain_order="left")
-    if not evidence.select(KEYS).equals(keys):
+    if not structural.select(KEYS).equals(keys):
         raise ValueError("reference evidence changed the candidate ordering or identity")
-    return evidence
+    return keys.join(library, on=KEYS, how="left", maintain_order="left").hstack(structural.drop(KEYS))
 
 
 def main() -> None:

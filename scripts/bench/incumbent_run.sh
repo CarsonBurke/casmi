@@ -39,6 +39,10 @@ command=(systemd-run --user --scope --property=CPUWeight=25 nice -n 10 env "PYTH
     --hits "$replay/analog-hits"
     --w1 "$w1" --writer "$writer" --work "$work" --start "$start" --stop "$stop"
     --workers 6)
+if [[ "$phase" == guide ]]
+then
+    command+=(--guide-isomers "$data/e2s/isomers")
+fi
 if [[ "$phase" == writer && "$start" -gt 0 ]]
 then
     previous=$(find "$replay" -maxdepth 1 -type d -name "*-${part%-*}" -print)
