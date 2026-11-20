@@ -369,7 +369,10 @@ def _read(run, out, shard, shards, workers, wire, *, package_root=None):
     frozen = wire and load is _DEFAULT_LOAD and checkpoint.resolve() == frozen_path.resolve()
     if frozen:
         cache = frozen_cache_dir()
-        package_root = cache / "aoti" if package_root is None else package_root
+        if Path(os.environ["TORCHINDUCTOR_CACHE_DIR"]).resolve() != cache:
+            package_root = None
+        elif package_root is None:
+            package_root = cache / "aoti"
     from casmi.one.ftrain import cap_compile_pool, read_fn, to_device
 
     cap_compile_pool()

@@ -20,6 +20,8 @@ import torch
 from casmi.cuda_graph import GraphedForward, StaticBatch
 from casmi.one import fdata
 
+EXACT_READ_ATOMS = (24, 40)
+
 
 def instance_arrays(path: Path, *names: str) -> tuple[np.ndarray, ...]:
     """Map the uncompressed .npy members written by np.savez so workers share the prepared input pages."""
@@ -123,10 +125,13 @@ def wire_graphs(functions, device):
     }
 
 
-def raw_package_path(root, shape, model, device):
+def raw_package_path(root, shape, cond_dim, device):
     from casmi.f0_runtime import package_path
 
-    binding = package_path(root, shape, model.f.config.d_cond, device=device)
+    binding = package_path(root, shape, cond_dim, device=device)
+    if shape.atoms in EXACT_READ_ATOMS:
+        key = hashlib.sha256(inspect.getsource(build_exact_package).encode()).hexdigest()[:16]
+        return binding.with_name(f"{binding.stem}-raw-direct-{key}.ptd")
     source = inspect.getsource(raw_forward) + inspect.getsource(build_raw_package)
     key = hashlib.sha256(source.encode()).hexdigest()[:16]
     return binding.with_name(f"{binding.stem}-raw-{key}.ptd")
@@ -157,18 +162,33 @@ def build_raw_package(path, model, shape, device):
     compiled.save_compiled_function(str(path), external_data={"model": model})
 
 
-def guarded_raw(compiled, make_fallback, packaged, bucket):
+@torch.no_grad()
+def build_exact_package(path, model, shape, device):
+    """Preserve the original callable and parameter flags for the smaller buckets."""
+    from casmi.one.ftrain import read_fn
+
+    wire = fdata.wire_of(shape)
+    batch = fdata.on_device(wire.views(torch.zeros(wire.nbytes, dtype=torch.uint8, device=device)))
+    model.requires_grad_(True)
+    with torch.autocast("cuda", dtype=torch.bfloat16, cache_enabled=False):
+        compiled = torch.compile(read_fn, dynamic=False, fullgraph=True).aot_compile(((model, batch), {}))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    compiled.save_compiled_function(str(path), external_data={"model": model})
+
+
+def guarded_raw(compiled, make_fallback, packaged, bucket, args=()):
     checked = False
 
     def forward(batch):
-        nonlocal checked, compiled
+        nonlocal checked, compiled, args
         if not checked:
             checked = True
-            if not compiled.guard_check(batch):
+            if not compiled.guard_check(*args, batch):
                 print(f"bucket {bucket}: executable guards changed, using torch.compile", flush=True)
                 packaged.pop(bucket)
                 compiled = make_fallback()
-        return compiled(batch)
+                args = ()
+        return compiled(*args, batch)
 
     return forward
 
@@ -182,7 +202,7 @@ def shared_model(model, *, requires_grad):
 
 def raw_functions(model, buckets, device, package_root=None):
     """Fall back to the original static Dynamo forward for buckets with no verified executable."""
-    from casmi.one.ftrain import read_fn
+    from casmi.one import ftrain
 
     functions, packaged = {}, {}
     package_model = None
@@ -191,27 +211,34 @@ def raw_functions(model, buckets, device, package_root=None):
     def fallback():
         nonlocal compiled_fallback
         if compiled_fallback is None:
-            compiled_fallback = partial(torch.compile(read_fn, dynamic=False), model)
+            compiled_fallback = partial(torch.compile(ftrain.read_fn, dynamic=False), model)
         return compiled_fallback
 
     for k in sorted(buckets):
         fn = None
+        shape = fdata.SHAPES[k]
         path = (
-            None if package_root is None else raw_package_path(package_root, fdata.SHAPES[k], model, device)
+            None
+            if package_root is None
+            else raw_package_path(package_root, shape, model.f.config.d_cond, device)
         )
         if path is not None and path.is_file():
-            if package_model is None:
-                package_model = shared_model(model, requires_grad=False)
+            if shape.atoms in EXACT_READ_ATOMS:
+                bound, namespace, args = model, vars(ftrain), (model,)
+            else:
+                if package_model is None:
+                    package_model = shared_model(model, requires_grad=False)
+                bound, namespace, args = package_model, globals(), ()
             try:
                 with path.open("rb") as package:
                     compiled = torch.compiler.load_compiled_function(
-                        package, f_globals=globals(), external_data={"model": package_model}
+                        package, f_globals=namespace, external_data={"model": bound}
                     )
             except (OSError, RuntimeError, ValueError, pickle.UnpicklingError, EOFError) as error:
                 print(f"bucket {k}: cannot load {path.name}, using torch.compile ({error})", flush=True)
             else:
                 packaged[k] = path.name
-                fn = guarded_raw(compiled, fallback, packaged, k)
+                fn = guarded_raw(compiled, fallback, packaged, k, args)
         functions[k] = model, partial(raw_on_wire, fn if fn is not None else fallback())
     return functions, packaged
 
