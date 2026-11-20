@@ -20692,6 +20692,15 @@ payloads occupied 21.81 GB, above the initial storage forecast.
 [Staged pack](data/tmp/bench_20261120/refit/batch-work/base/packs/0000/manifest.json) ·
 [Masked features](data/tmp/bench_20261120/refit/batch-work/base/reference-scores/0000/manifest.json)
 
+The guarded forward matched timing was 60.58–61.17 ms per
+native resident update. Hoisting FiLM gave 60.84 ms inside
+control variation. Keep the native version and the preset
+shared persistent Inductor/Triton directories. Its cold
+33.39 s cache preparation became 20.66–23.37 s on reuse.
+The main GEMM estimate is about 15 ms per update, with measured
+pin-to-device copy of 5.6 ms and other pair and fragment kernels.
+[Forward trace](data/tmp/gpufast_20261120/forward-baseline-trace.txt)
+
 **Bound panels and corrected results.** Both frozen 2,000-owner
 rosters carry exact physical catalogue slices. Static prior
 reads used 11.88 CPU-s on Enveda and 4.01 CPU-s on NP. Enveda
