@@ -33,6 +33,8 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
+import pyarrow as pa
+import pyarrow.parquet as pq
 import rdkit
 from tqdm import tqdm
 
@@ -76,6 +78,28 @@ def _parts(root: Path, schema: dict) -> pl.LazyFrame:
     return pl.scan_parquet(parts) if parts else pl.LazyFrame(schema=schema)
 
 
+def _lookup(root: Path, schema: dict, key: str, want: pl.Series) -> pl.DataFrame:
+    """The parts' rows whose `key` is in `want`, read one record batch at a time, so the peak is one batch plus the
+    found rows (a polars join over the scanned parts held +3.5 GB for 67k of the 20M metric keys). Membership is
+    built once: the wanted keys' sorted 64-bit hashes, binary-searched per batch (a per-batch `is_in` rebuilds its
+    hash set every batch: 359 s for 1M wanted keys over the 71M identities). Hash collisions are removed by one exact
+    `is_in` over the found rows."""
+    hashes = np.unique(want.hash().to_numpy())
+    found = []
+    if not len(hashes):
+        return pl.DataFrame(schema=schema)
+    for path in sorted(root.glob("*.parquet")):
+        for batch in pq.ParquetFile(path).iter_batches(columns=list(schema), batch_size=1 << 18):
+            h = pl.from_arrow(batch.column(key)).hash().to_numpy()
+            at = np.minimum(np.searchsorted(hashes, h), len(hashes) - 1)
+            hit = np.flatnonzero(hashes[at] == h)
+            if len(hit):
+                found.append(pl.from_arrow(batch.take(pa.array(hit))).select(list(schema)).cast(schema))
+    if not found:
+        return pl.DataFrame(schema=schema)
+    return pl.concat(found).filter(pl.col(key).is_in(want.implode()))
+
+
 def _imap(fn: Callable, items: list, workers: int, chunk: int, desc: str) -> Iterator:
     return _imap_tasks(fn, [items[i : i + chunk] for i in range(0, len(items), chunk)], workers, desc)
 
@@ -94,12 +118,14 @@ def cached_values(root: Path, keys: list[str], compute: Callable[[list[str]], li
     schema = {key: pl.String, **schema}
     want = pl.DataFrame({key: keys}, schema={key: pl.String}).unique()
     with locked(root / "lock"):
-        todo = sorted(want.lazy().join(_parts(root, schema), on=key, how="anti").collect()[key].to_list())
+        found = _lookup(root, schema, key, want[key])
+        todo = sorted(want.join(found.select(key), on=key, how="anti")[key].to_list())
         if todo:
             rows = [r for part in _imap(compute, todo, workers, chunk, root.name) for r in part]
             new = pl.DataFrame([(k, *r) for k, r in zip(todo, rows, strict=True)], schema=schema, orient="row")
             write_part(new, root / f"{time.time_ns():020d}.parquet")
-    return _parts(root, schema).join(want.lazy(), on=key, how="semi").collect()
+            found = pl.concat([found, new])
+    return found
 
 
 def file_arrays(root: Path, source: Path, compute: Callable[[], dict[str, np.ndarray]]) -> dict[str, np.ndarray]:
