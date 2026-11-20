@@ -25,6 +25,7 @@ PROTECTED = (
     Path("data/splits/panel_gnps_fresh.parquet"),
 )
 ID = ["bag_id", "metric_key"]
+SEARCH_SOURCES = ["formula_isomer", "search_pool", "judge_search"]
 
 
 def own_lists(bags, observations, protected_formulas, protected_scans, *, primary, independent, limit):
@@ -70,6 +71,19 @@ def own_lists(bags, observations, protected_formulas, protected_scans, *, primar
     return winners.sort("bag_id"), candidates, own.select(*ID, "producer", "rank", "smiles").sort(*ID, "producer")
 
 
+
+def search_rivals(bags, selected, observations, limit):
+    """Add registry isomers/search discoveries to the unchanged native-write bags."""
+    candidates = (observations.filter(pl.col("source").is_in(SEARCH_SOURCES))
+                  .join(bags.select("bag_id", "formula"), on="bag_id", how="inner", validate="m:1")
+                  .filter(pl.col("candidate_formula") == pl.col("formula"))
+                  .join(selected.select(ID), on=ID, how="anti")
+                  .sort("bag_id", "source", "rank", "producer", "metric_key", "smiles", nulls_last=True)
+                  .unique(ID, keep="first", maintain_order=True)
+                  .group_by("bag_id", "source", maintain_order=True).head(limit))
+    return candidates.select(*ID, "smiles", "producer", "source", is_true=pl.lit(False))
+
+
 def protected_eval(bags):
     keys = pl.read_parquet(S2, columns=["mol_id", "group"])
     members = (pl.scan_parquet(KG / "members.parquet").select("mol_id", "group", "formula", "spectra")
@@ -99,25 +113,31 @@ def bind_roster(bags, candidates):
     return rows, {"fragment_cache": cache.root.name, "cache_generation": cache.generation()}
 
 
-def run(root, rounds, out, primary, independent, limit):
+def run(root, rounds, out, primary, independent, limit, search_limit=0):
     # Use the registry reader so a half-published round or changed split seal cannot enter the fit.
     from casmi import hardneg
 
     bags = hardneg.training_bags(root, iterations=rounds).collect()
     if bags.is_empty():
         raise ValueError("The requested hard-negative registry snapshot has no published training bags")
-    observations = (hardneg.observations(root, iterations=rounds)
-                    .filter(pl.col("source") == "own_write", pl.col("producer").is_in([primary, *independent]))
-                    .collect(engine="streaming"))
+    observations = hardneg.observations(root, iterations=rounds)
+    native = (observations.filter(pl.col("source") == "own_write", pl.col("producer").is_in([primary, *independent]))
+              .collect(engine="streaming"))
     formulas, scans = protected_eval(bags)
-    bags, candidates, provenance = own_lists(bags, observations, formulas, scans, primary=primary,
+    bags, candidates, provenance = own_lists(bags, native, formulas, scans, primary=primary,
                                              independent=independent, limit=limit)
+    candidates = candidates.with_columns(source=pl.when("is_true").then(pl.lit("truth")).otherwise(pl.lit("own_write")))
+    if search_limit:
+        registry_search = (observations.filter(pl.col("source").is_in(SEARCH_SOURCES))
+                           .join(bags.select("bag_id").lazy(), on="bag_id", how="semi")
+                           .collect(engine="streaming"))
+        candidates = pl.concat([candidates, search_rivals(bags, candidates, registry_search, search_limit).select(candidates.columns)])
     roster, fragment_basis = bind_roster(bags, candidates)
     coverage = roster.group_by("producer", "fragment_status").len().to_dicts()
     complete = roster.filter(pl.col("fragment_status") == 0)
     admitted = complete.group_by("qid").agg(pl.col("is_true").sum().alias("positives"), pl.len().alias("candidates"))
     roster = complete.join(admitted.filter(pl.col("positives") == 1, pl.col("candidates") >= 2).select("qid"), on="qid", how="semi")
-    absent = {primary, *independent} - set(roster["producer"].drop_nulls())
+    absent = {primary, *independent} - set(roster.filter(pl.col("source") == "own_write")["producer"].drop_nulls())
     if absent:
         raise ValueError(f"No complete fragment-backed training negatives for {sorted(absent)}")
     tables = {"bags": bags, "candidates": candidates, "provenance": provenance, "roster": roster}
@@ -125,7 +145,8 @@ def run(root, rounds, out, primary, independent, limit):
         table.write_parquet(out / f"{name}.parquet")
     return {
         **fragment_basis, "rounds": rounds, "root": str(root.resolve()), "primary": primary, "independent": independent,
-        "limit_per_writer": limit, "bags": len(bags), "candidates": len(candidates),
+        "limit_per_writer": limit, "search_limit": search_limit, "bags": len(bags), "candidates": len(candidates),
+        "fragment_bound_by_source": roster.group_by("source").len().to_dicts(),
         "provenance": provenance.group_by("producer").agg(pl.len(), bags=pl.col("bag_id").n_unique()).to_dicts(),
         "fragment_coverage": coverage, "fragment_bound_bags": roster["qid"].n_unique(),
         "fragment_bound_candidates": roster.height,
@@ -142,12 +163,15 @@ def main():
     parser.add_argument("--primary", required=True, help="Exact c2 writer producer from the published registry")
     parser.add_argument("--independent", action="append", default=[])
     parser.add_argument("--limit", type=int, default=8)
+    parser.add_argument("--search-per-source", type=int, default=0, help="Cap additional same-formula registry search and isomer draws")
     args = parser.parse_args()
+    if args.search_per_source < 0:
+        parser.error("--search-per-source must be nonnegative")
     args.out.mkdir(parents=True, exist_ok=True)
     if any(args.out.iterdir()):
         parser.error("Use an empty output directory so failed reads cannot leave an older binding receipt")
     with usage.Scope() as scope:
-        report = run(args.registry, args.round, args.out, args.primary, args.independent, args.limit)
+        report = run(args.registry, args.round, args.out, args.primary, args.independent, args.limit, args.search_per_source)
     report.update(scope=scope.report(), main=usage.process())
     (args.out / "usage.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))

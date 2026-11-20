@@ -65,3 +65,14 @@ def test_placement_list_loss_is_equal_weight_per_bag_and_offset_invariant():
     actual = list_loss(score, group, truth, 2)
     torch.testing.assert_close(actual, expected)
     torch.testing.assert_close(actual, list_loss(score + torch.tensor([15., 15., -8., -8., -8.]), group, truth, 2))
+
+
+def test_search_rivals_preserve_native_negatives_and_exclude_cross_formula():
+    from scripts.physics.own_negatives import search_rivals
+
+    bags, obs = fixtures()
+    bags, selected, _ = own_lists(bags, obs, ["F2"], [7], primary="c2", independent=["c5"], limit=8)
+    extra = obs.filter(pl.col("source") == "search_pool")
+    extra = pl.concat([extra, extra.with_columns(metric_key=pl.lit("X")),
+                       extra.with_columns(metric_key=pl.lit("other"), candidate_formula=pl.lit("F2"))])
+    assert search_rivals(bags, selected, extra, 2)["metric_key"].to_list() == ["P"]

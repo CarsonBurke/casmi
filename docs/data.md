@@ -476,3 +476,14 @@ binds source hashes and resources. Builder
 [external-arm exporter](../scripts/physics/export_arm.py) maps exact
 physical view scores back to c2-rank's query/drawing IDs, retaining missing
 outputs when any requested scan is unsupported.
+
+`data/tmp/physics_20261119/fragment_profile/` is the representative measured
+sparse fragment bank for 7,977 frozen c2 eval drawing/bag rows. It stores
+10,613,647 exact mass-matched edges and 3,444,429 referenced graph-fragment
+tokens (about 490 MiB total). `pairs.parquet` fixes the pair IDs, `views.parquet`
+fixes the physical graph and scan requests, `*.npy` holds shared query data
+and offsets, and the four `*.bin` streams hold fragment and ion-edge arrays.
+`build.json` binds source, schema, scale and resources. Builder
+[scripts/physics/fragment_bank.py](../scripts/physics/fragment_bank.py)
+uses the registered molstore generation, roster, and native corpus scans.
+The sparse judge and resource-sizing analysis consume the bank.

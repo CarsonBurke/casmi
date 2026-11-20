@@ -1,0 +1,93 @@
+import numpy as np
+import polars as pl
+import torch
+
+from casmi.e2s.explain import PEAK_WIDTH
+from casmi.e2s.fragment_channel import FRAGMENT_WIDTH, ION_WIDTH, FragmentBank, FragmentChannel, expand_fragments
+from casmi.forward.data import ITEMS, N_CARRIER, N_LOSS
+from scripts.physics.fragment_bank import bind_views
+
+
+def bank():
+    return FragmentBank(
+        pair_off=np.array([0, 1, 3, 4, 4]),
+        pair_view=np.array([0, 0, -1, 1]),
+        view_scan=np.array([0, 0]),
+        view_quality=np.array([1., 2 / 3]),
+        scan_off=np.array([0, 2]),
+        query=np.array([[.2] * PEAK_WIDTH, [.7] * PEAK_WIDTH]),
+        weight=np.array([.7, .3]),
+        edge_off=np.array([0, 2, 2]),
+        edge_peak=np.array([0, 1]),
+        edge_fragment=np.array([0, 0]),
+        ion=np.array([[0.] * ION_WIDTH, [1.] * ION_WIDTH]),
+        fragment=np.array([[.3] * FRAGMENT_WIDTH]),
+    )
+
+
+def test_fragment_channel_shares_a_physical_view_and_exposes_missingness():
+    channel = FragmentChannel(bank(), d=8, heads=2)
+    got = channel(torch.tensor([3, 1, 0, 2]), torch.zeros(4, 5))
+    assert got.shape == (4, 10)
+    torch.testing.assert_close(got[0], torch.zeros(10))
+    torch.testing.assert_close(got[1, :-2], got[2, :-2])
+    torch.testing.assert_close(got[1, -2:], torch.tensor([.5, 1.]))
+    torch.testing.assert_close(got[3, :-2], torch.zeros(8), atol=1e-7, rtol=0)
+    torch.testing.assert_close(got[3, -2:], torch.tensor([1., 2 / 3]))
+    got[:, :-2].square().sum().backward()
+    assert channel.node[-1].weight.grad.abs().sum() > 0
+
+
+def test_native_peak_match_expands_every_registered_fragment_for_the_ion():
+    h0 = 3 * N_CARRIER * N_LOSS
+    peak, frag, attrs = expand_fragments(
+        np.array([0, 2]), np.array([h0, ITEMS + h0 + 2]), np.zeros(2),
+        np.array([100., 150., 200.]), np.array([0, 2, 3]), np.array([3, 8, 4]),
+    )
+    np.testing.assert_array_equal(peak, [0, 0, 2])
+    np.testing.assert_array_equal(frag, [3, 8, 4])
+    np.testing.assert_array_equal(attrs[:, 1], [0., 0., .5])
+
+
+def test_fragment_bank_keeps_truncated_records_and_preserves_pair_order():
+    roster = pl.DataFrame({"qid": [2, 1, 1], "drawing_id": [3, 1, 2],
+                           "row": [8, 7, None], "fragment_status": [1, 0, -1],
+                           "spectrum_rows": [[3, 2], [2], [2, 3]]})
+    views, offs, index = bind_views(roster)
+    assert views.select("row", "spectrum_row").rows() == [(7, 2), (8, 2), (8, 3)]
+    np.testing.assert_array_equal(offs, [0, 2, 3, 5])
+    np.testing.assert_array_equal(index, [2, 1, 0, -1, -1])
+
+
+def test_simulated_peaks_merge_duplicate_masses_without_reapplying_intensity_power():
+    from casmi.e2s.simulated_peaks import ion_peaks
+
+    mz, weight = ion_peaks(np.array([200., 100., 200., 90.]), np.log([.25, .25, .5, .0], where=[1, 1, 1, 0], out=np.full(4, -np.inf)))
+    np.testing.assert_array_equal(mz, [100., 200.])
+    np.testing.assert_allclose(weight, [.25, .75])
+
+
+def test_synthetic_roster_draws_distinct_same_formula_alternatives():
+    from scripts.physics.synthetic_roster import make_lists
+
+    rows = pl.DataFrame({"prior_row": [1, 4, 3, 2], "row": [10, 13, 11, 12],
+                         "formula": ["A", "A", "A", "B"], "metric_key": ["D", "D", "E", "J"],
+                         "fragment_status": [0, 0, 1, 0]})
+    simulated = np.array([[0, 0], [0, 1], [1, 0], [0, 0], [1, 0]], dtype=bool)
+    got = make_lists(rows, simulated, 2, 2)
+    assert got["row"].to_list() == [10, 11]
+    assert got["is_true"].to_list() == [True, False]
+    assert got["spectrum_rows"].to_list() == [[3], [3]]
+
+
+def test_joint_batching_preserves_lists_under_sparse_edge_budget():
+    import pytest
+
+    from scripts.physics.train_joint import pack_lists, pair_cost
+
+    channel = FragmentChannel(bank(), d=8, heads=2)
+    np.testing.assert_array_equal(pair_cost(channel), [2, 2, 0, 0])
+    groups = [[0, 2], [1, 3]]
+    assert list(pack_lists(groups, pair_cost(channel), 4, 3, 2)) == [[[0, 2]], [[1, 3]]]
+    with pytest.raises(ValueError, match="priced batch budget"):
+        list(pack_lists(groups, pair_cost(channel), 4, 1, 2))
