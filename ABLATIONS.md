@@ -12636,3 +12636,24 @@ path once per query and separates canonical-drawing identity from competition ke
 [Predictions](data/tmp/denovo_mass_20261119/PREDICTIONS.md) ·
 [Finite path roster](data/tmp/denovo_mass_20261119/paths.parquet) ·
 [Binding and cost](data/tmp/denovo_mass_20261119/prepare.json).
+
+CPU pre-read: 49,642 exact-formula completed paths give 47,202 query/drawing
+classes and 47,060 query/metric-key classes, including 138 multi-drawing keys.
+Only 930 distinct drawings required explicit metric-key lookup. The registered
+skeleton invariant resolves the membership of the remaining singleton classes.
+Summed over queries, the sampler assigns 1.123 observed mass to nonmodal paths
+within drawings and .178 to nonmodal drawings within keys. Among the 1,303
+multipath drawings, the median nonmodal path share is .112. Three of four restart
+truths, including the single NP-like hit, use paths absent from D1. These results
+use incremental probabilities. Same-law truth union and parity await the separate
+teacher read.
+
+The first all-drawings normalization was stopped after 606 CPU-s and 196.5 s wall
+when throughput missed forecast. Systemd reported 1.3 GiB total memory peak and
+661.5 MiB swap peak. There is no process RSS receipt from that interrupted run.
+The exact membership redesign reduced the number of canonical key requests
+from 47,196 to 930 and used 17.71 CPU-s, .757 GiB process RSS and .613 GiB peak
+anonymous across workers. The sampled only aggregation used 1.27 CPU-s and .307
+GiB process RSS. The CPU publisher waits on successful completion of job 21839.
+[Key coverage and resources](data/tmp/denovo_mass_20261119/key.json) ·
+[Sampled-only mass](data/tmp/denovo_mass_20261119/sampled.json).

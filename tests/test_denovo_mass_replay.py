@@ -29,6 +29,7 @@ def test_partition_separates_traversals_and_key_aliases():
     rows = pl.DataFrame({
         "qid": [1, 1, 1],
         "key": ["same", "same", "same"],
+        "identity": ["metric:same", "metric:same", "metric:same"],
         "canonical": ["drawing-1", "drawing-1", "drawing-2"],
         "canonical_path": [True, False, False],
         "teacher": np.log([.05, .25, .10]),

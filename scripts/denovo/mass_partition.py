@@ -10,7 +10,7 @@ import polars as pl
 from casmi.denovo.tokens import Vocab
 from casmi.eval.candidates import metric_keys
 from casmi.usage import Scope, process
-from scripts.denovo.td_keys import element_counts
+from scripts.denovo.td_keys import truth_rows
 
 
 def quantiles(series):
@@ -19,27 +19,37 @@ def quantiles(series):
     return {str(q): float(series.quantile(q, "linear")) for q in (.50, .90, .99, 1.0)}
 
 
-def sampled_chemistry(paths, plan, td, workers):
+def sampled_chemistry(paths, plan, data, td, workers):
     vocab = Vocab(tuple(json.loads((td / "plan.json").read_text())["vocab"]))
     sampled = paths.filter((pl.col("draws") > 0) & pl.col("finished"))
     samples = sampled.with_columns(
         raw=pl.Series([vocab.decode(path) for path in sampled["tokens"]]),
     ).join(
-        plan.select("qid", "formula").with_columns(
-            expected=pl.Series([element_counts(f) for f in plan["formula"]]),
-        ).drop("formula"),
+        truth_rows(plan, data, workers).select("qid", "expected_elements", "target_skeleton"),
         on="qid", validate="m:1",
     )
     chem = (
         pl.scan_parquet(td / "lexical_chemistry.parquet")
         .join(samples.select("raw").unique().lazy(), on="raw", how="semi")
-        .select("raw", "canonical", "elements").collect(engine="streaming")
+        .select("raw", "canonical", "elements", "skeleton").collect(engine="streaming")
     )
     if chem.height != samples["raw"].n_unique():
         raise ValueError("A completed tape row lacks the original lexical cache entry")
-    exact = samples.join(chem, on="raw", validate="m:1").filter(pl.col("elements") == pl.col("expected"))
-    distinct = exact["canonical"].unique().sort().to_list()
+    exact = samples.join(chem, on="raw", validate="m:1").filter(pl.col("elements") == pl.col("expected_elements"))
+    drawings = exact.select("qid", "canonical", "skeleton", "target_skeleton").unique(
+        subset=["qid", "canonical"],
+    ).with_columns(
+        needs_key=((pl.col("skeleton") == pl.col("target_skeleton"))
+                   | (pl.col("skeleton") == 0).any().over("qid")
+                   | (pl.col("target_skeleton") == 0)
+                   | (pl.len().over("qid", "skeleton") > 1)),
+    )
+    distinct = drawings.filter("needs_key")["canonical"].unique().sort().to_list()
     keys = metric_keys(distinct, workers).rename({"smiles": "canonical"})
+    drawings = drawings.join(keys, on="canonical", how="left", validate="m:1").with_columns(
+        identity=pl.when(pl.col("key").is_not_null()).then(pl.concat_str(pl.lit("metric:"), pl.col("key")))
+        .when(~pl.col("needs_key")).then(pl.concat_str(pl.lit("singleton:"), pl.col("canonical"))),
+    )
     # The tokenized exact canonical spelling is only needed for literal text matches.
     canonical_spelling = {
         raw: vocab.encode(raw).astype(np.uint8).tobytes()
@@ -47,15 +57,20 @@ def sampled_chemistry(paths, plan, td, workers):
     }
     literal = pl.Series("canonical_path", [canonical_spelling.get(raw) == token
                                           for raw, token in exact.select("raw", "tokens").iter_rows()])
-    keyed = exact.with_columns(literal).join(keys, on="canonical", validate="m:1")
-    return keyed.select("path_id", "qid", "key", "canonical", "canonical_path"), {
-        "sampled_finished": len(sampled), "formula_valid": len(exact), "distinct_drawings_for_lookup": len(distinct),
-        "unkeyed_formula_valid": keyed["key"].null_count(),
+    keyed = exact.with_columns(literal).join(
+        drawings.select("qid", "canonical", "identity", "key"), on=["qid", "canonical"], validate="m:1",
+    )
+    return keyed.select("path_id", "qid", "identity", "key", "canonical", "canonical_path"), {
+        "sampled_finished": len(sampled), "formula_valid": len(exact),
+        "distinct_drawings": exact["canonical"].n_unique(),
+        "distinct_drawings_for_lookup": len(distinct),
+        "explicit_conversion_failures": drawings.filter(pl.col("needs_key") & pl.col("key").is_null()).height,
+        "paths_with_known_metric_key": keyed["key"].is_not_null().sum(),
     }
 
 
 def grouped_mass(rows):
-    groups = ["qid", "key", "canonical"]
+    groups = ["qid", "identity", "key", "canonical"]
     # Each path gets one term. Frequency is recorded separately.
     drawings = rows.group_by(groups).agg(
         paths=pl.len(), draws=pl.col("draws").sum(),
@@ -67,15 +82,18 @@ def grouped_mass(rows):
         canonical_path_share=pl.col("canonical_path_mass") / pl.col("mass"),
         other_paths_share=1 - pl.col("modal_path_mass") / pl.col("mass"),
     )
-    keys = drawings.group_by("qid", "key").agg(
+    keys = drawings.group_by("qid", "identity", "key").agg(
         drawings=pl.len(), paths=pl.col("paths").sum(), draws=pl.col("draws").sum(),
         mass=pl.col("mass").sum(), incremental_mass=pl.col("incremental_mass").sum(),
         modal_path_mass=pl.col("modal_path_mass").max(),
         modal_drawing_mass=pl.col("mass").max(),
+        modal_drawing_top_path_mass=pl.col("modal_path_mass").sort_by(
+            ["mass", "canonical"], descending=[True, False],
+        ).first(),
         total_canonical_path_mass=pl.col("canonical_path_mass").sum(),
     ).with_columns(
         alias_share=1 - pl.col("modal_drawing_mass") / pl.col("mass"),
-        alternate_traversal_share=(pl.col("modal_drawing_mass") - pl.col("modal_path_mass")) / pl.col("mass"),
+        alternate_traversal_share=(pl.col("modal_drawing_mass") - pl.col("modal_drawing_top_path_mass")) / pl.col("mass"),
         canonical_path_share=pl.col("total_canonical_path_mass") / pl.col("mass"),
     )
     return drawings, keys
@@ -110,10 +128,10 @@ def truth_partition(paths, plan, data):
     )
 
 
-def key_paths(td, out, workers):
+def key_paths(data, td, out, workers):
     plan = pl.read_parquet(td / "plan.parquet").select("qid", "formula")
     paths = pl.read_parquet(out / "paths.parquet").select("path_id", "qid", "tokens", "finished", "draws")
-    labels, stats = sampled_chemistry(paths, plan, td, workers)
+    labels, stats = sampled_chemistry(paths, plan, data, td, workers)
     labels.sort("path_id").write_parquet(out / "path_keys.parquet")
     return stats
 
@@ -131,59 +149,93 @@ def reduce(data, td, out):
         .with_columns(pl.col("teacher").cast(pl.Float64))
         .with_columns(difference=pl.col("teacher") - pl.col("incremental"))
     )
-    valid = paths.drop_nulls("key").filter(pl.col("teacher").is_finite())
+    valid = paths.drop_nulls("identity").filter(pl.col("teacher").is_finite())
     drawings, keys = grouped_mass(valid)
     truth = truth_partition(paths, plan, data)
     if not len(truth) == len(plan):
         raise ValueError("Missing truth replay rows")
     for name, t in (("path_labels", paths), ("drawings", drawings), ("keys", keys), ("truth", truth)):
-        t.sort([name for name in ("qid", "key", "canonical", "path_id") if name in t.columns]).write_parquet(
+        t.sort([name for name in ("qid", "identity", "canonical", "path_id") if name in t.columns]).write_parquet(
             out / f"{name}.parquet"
         )
 
     compared = paths.filter(pl.col("incremental").is_not_null()).join(
         plan.select("qid", "pool"), on="qid", validate="m:1",
     )
+    by_length = compared.with_columns(
+        span=pl.when(pl.col("length") <= 48).then(pl.lit("length_<=48"))
+        .when(pl.col("length") <= 80).then(pl.lit("length_49_80"))
+        .when(pl.col("length") <= 112).then(pl.lit("length_81_112"))
+        .otherwise(pl.lit("length_>112")),
+    ).partition_by("span", as_dict=True)
     parity = {}
     for tag, group in {"all": compared, "finished": compared.filter("finished"),
                        "unfinished": compared.filter(~pl.col("finished")),
-                       **{k[0]: g for k, g in compared.partition_by("pool", as_dict=True).items()}}.items():
+                       **{k[0]: g for k, g in compared.partition_by("pool", as_dict=True).items()},
+                       **{k[0]: g for k, g in by_length.items()}}.items():
         finite = group.filter(pl.col("teacher").is_finite())
         parity[tag] = {"n": len(group), "teacher_nonfinite": len(group) - len(finite),
                        "signed": quantiles(finite["difference"]), "abs": quantiles(finite["difference"].abs())}
-    multi = drawings.filter(pl.col("paths") > 1)
-    alias = keys.filter(pl.col("drawings") > 1)
-    hit = truth.filter(pl.col("sampled_truth_paths") > 0)
+    complete_mass = compared.filter("finished").group_by("qid").agg(
+        teacher=pl.col("teacher").exp().sum(), incremental=pl.col("incremental").exp().sum(),
+    ).with_columns(log_mass_delta=(pl.col("teacher") / pl.col("incremental")).log())
     return {
         "parity": parity,
-        "partitions": {
-            "drawings": len(drawings), "multipath_drawings": len(multi), "keys": len(keys), "alias_keys": len(alias),
-            "multipath_other_share": quantiles(multi["other_paths_share"]),
-            "alias_share": quantiles(alias["alias_share"]),
-            "drawings_with_canonical_path": drawings.filter(pl.col("canonical_path_mass") > 0).height,
-            "canonical_share_when_observed": quantiles(
-                drawings.filter(pl.col("canonical_path_mass") > 0)["canonical_path_share"]
-            ),
-            "all_drawings_mass": drawings["mass"].sum(),
-            "all_drawings_incremental_mass": drawings["incremental_mass"].sum(),
-            "total_mass_nonmodal_traversals": float((drawings["mass"] - drawings["modal_path_mass"]).sum()),
-            "total_mass_nonmodal_drawings": float((keys["mass"] - keys["modal_drawing_mass"]).sum()),
-        },
+        "complete_abs_log_mass_delta": quantiles(complete_mass["log_mass_delta"].abs()),
+        "partitions": partition_summary(drawings, keys),
         "teacher_nonfinite": paths.filter(~pl.col("teacher").is_finite()).height,
-        "truth_hits": hit.to_dicts(),
+        "truth_hits": truth.filter(pl.col("sampled_truth_paths") > 0).to_dicts(),
     }
+
+
+def partition_summary(drawings, keys):
+    multi = drawings.filter(pl.col("paths") > 1)
+    alias = keys.filter(pl.col("drawings") > 1)
+    return {
+        "drawings": len(drawings), "multipath_drawings": len(multi), "keys": len(keys), "alias_keys": len(alias),
+        "multipath_other_share": quantiles(multi["other_paths_share"]),
+        "alias_share": quantiles(alias["alias_share"]),
+        "drawings_with_canonical_path": drawings.filter(pl.col("canonical_path_mass") > 0).height,
+        "canonical_share_when_observed": quantiles(
+            drawings.filter(pl.col("canonical_path_mass") > 0)["canonical_path_share"]
+        ),
+        "all_drawings_mass": drawings["mass"].sum(),
+        "all_drawings_incremental_mass": drawings["incremental_mass"].sum(),
+        "total_mass_nonmodal_traversals": float((drawings["mass"] - drawings["modal_path_mass"]).sum()),
+        "total_mass_nonmodal_drawings": float((keys["mass"] - keys["modal_drawing_mass"]).sum()),
+    }
+
+
+def sampled_only(data, td, out):
+    plan = pl.read_parquet(td / "plan.parquet").select("qid", "pool")
+    labels = pl.read_parquet(out / "path_keys.parquet")
+    replay = (
+        pl.scan_parquet(out / "paths.parquet").select("qid", "path_id", "d1_row", "d1_canonical", "draws", "incremental")
+        .filter(pl.col("draws") > 0).join(labels.lazy(), on=["qid", "path_id"], how="inner")
+        .with_columns(teacher=pl.col("incremental")).collect(engine="streaming")
+    )
+    drawings, keys = grouped_mass(replay.drop_nulls("identity"))
+    truths = truth_partition(replay, plan, data).filter(pl.col("sampled_truth_paths") > 0).select(
+        "qid", "pool", "sampled_truth_paths", "sampled_truth_draws", "sampled_truth_drawings",
+        "sampled_truth_incremental_mass", "sampled_only_paths", "overlap_paths",
+    )
+    return {"partitions": partition_summary(drawings, keys), "truth_hits": truths.to_dicts()}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("key", "partition"))
+    parser.add_argument("stage", choices=("key", "sampled", "partition"))
     for flag in ("data", "td", "out"):
         parser.add_argument(f"--{flag}", required=True, type=Path)
     parser.add_argument("--workers", type=int, default=4)
     args = parser.parse_args()
     with Scope(.2, whole=True) as scope:
-        report = (key_paths(args.td, args.out, args.workers) if args.stage == "key"
-                  else reduce(args.data, args.td, args.out))
+        if args.stage == "key":
+            report = key_paths(args.data, args.td, args.out, args.workers)
+        elif args.stage == "sampled":
+            report = sampled_only(args.data, args.td, args.out)
+        else:
+            report = reduce(args.data, args.td, args.out)
     report.update(scope=scope.report(), process=process(), gpu_s=0)
     (args.out / f"{args.stage}.json").write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
     print(json.dumps(report), flush=True)

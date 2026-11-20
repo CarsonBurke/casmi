@@ -465,6 +465,12 @@ denominators and `prepare.json` binds the T-D and replay stores by SHA-256. Buil
 `scripts/denovo/mass_replay.py` also produces `teacher.parquet`, independent
 teacher-forced log probabilities on those path IDs. `scripts/denovo/mass_partition.py`
 reuses T-D lexical chemistry and the registered metric-key cache for
-`path_keys.parquet` and groups the stored probabilities into `path_labels.parquet`,
+`path_keys.parquet` (49,642 valid-formula finished sampled paths). It resolves
+candidate truth matches and possible same-query drawing aliases by actual key. Other
+single-drawing skeleton classes use a query-local identity under the registered
+metric-key skeleton invariant. The absolute key on those rows can be null.
+The same script groups the stored probabilities into `path_labels.parquet`,
 `drawings.parquet`, `keys.parquet` and `truth.parquet`. Stage JSON files record
-coverage and resources. Consumers are the D6 experiment and training decision.
+coverage and resources. `sampled.json` retains the provisional incremental-only
+partition and all four sampled truth hits. Consumers are the D6 experiment and
+training decision.
