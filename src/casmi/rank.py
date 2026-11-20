@@ -235,16 +235,33 @@ def named_scores(scores: pl.DataFrame, name: str | None) -> pl.DataFrame:
     return scores.rename({c: f"{name}.{c}" for c in scores.columns if c not in ("qid", "ik14")})
 
 
-def read_rows(path: Path | str, columns: list[str] | None = None, rows: np.ndarray | None = None) -> pl.DataFrame:
-    """`columns` (None: all) of a parquet table at the positions `rows` (None: all), streamed, so a large
-    table is never held whole for a few of its rows."""
+def read_rows(path: Path | str, columns: list[str] | None = None, rows: np.ndarray | None = None,
+              span: int = 1 << 20) -> pl.DataFrame:
+    """`columns` (None: all) of a parquet table at the positions `rows` (None: all; in file order, each once), read a
+    run of whole row groups of about `span` rows at a time, so a large table is never held whole for a few of its
+    rows. (A streaming `with_row_index().filter(is_in)` held 11 GB to gather 88k rows of a 41.5M-row pool.)"""
     lf = pl.scan_parquet(path)
     if columns is not None:
         lf = lf.select(columns)
     if rows is None:
         return lf.collect()
-    gathered = lf.with_row_index("_row").filter(pl.col("_row").is_in(pl.Series(rows).implode())).drop("_row")
-    return gathered.collect(engine="streaming")
+    import pyarrow.parquet as pq
+
+    rows = np.unique(np.asarray(rows, np.int64))
+    meta = pq.ParquetFile(path).metadata
+    ends = np.cumsum([meta.row_group(g).num_rows for g in range(meta.num_row_groups)], dtype=np.int64)
+    if len(rows) and (rows[0] < 0 or rows[-1] >= (ends[-1] if len(ends) else 0)):
+        raise IndexError(f"{path}: rows outside 0..{int(ends[-1]) if len(ends) else 0}")
+    starts = np.r_[0, ends[:-1]]
+    parts = [lf.slice(0, 0).collect()]
+    i = 0
+    while i < len(rows):
+        lo = int(starts[np.searchsorted(ends, rows[i], "right")])  # the group holding the next row
+        hi = int(ends[min(np.searchsorted(ends, lo + span, "left"), len(ends) - 1)])  # whole groups, ~`span` rows
+        j = int(np.searchsorted(rows, hi, "left"))
+        parts.append(lf.slice(lo, hi - lo).collect()[rows[i:j] - lo])
+        i = j
+    return pl.concat(parts)
 
 
 def read_pool(path: Path, columns: list[str] | None = None, rows: np.ndarray | None = None) -> pl.DataFrame:
