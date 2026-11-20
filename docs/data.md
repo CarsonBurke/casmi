@@ -602,6 +602,46 @@ build, using the existing positive anchor map and certificate shortlist plus com
 `catalogue_c3.parquet`, `catalogue_c3_ranks.csv`, `catalogue_c3_placebo.csv` and `catalogue_c3_usage.json`
 under `data/tmp/rerank_20261119/` (129,141 B together). The
 [static C3 membership ablation](../ABLATIONS.md#static-c3-versus-indexed-catalogue-membership) consumes them.
+Original C3 labels describe simulated catalogue absence. The evaluation harness removes truth-equivalent
+catalogue rows for those queries. The unmasked audit is diagnostic data. Reintroducing its truth hits
+during evaluation would leak masked answers. [C3 split](../src/casmi/data/splits.py) ·
+[Candidate mask](../src/casmi/eval/candidates.py)
+
+### Cached rank and LSE comparisons
+
+`data/tmp/cached_rerank_20261120/` holds the [cluster rerank receipt](../data/tmp/cached_rerank_20261120/cluster.json)
+and `cluster_queries.parquet` (5,500 query/roster rows), the
+[LSE edge receipt](../data/tmp/cached_rerank_20261120/lse.json) and
+`lse_edges.parquet` (7,138 cached exact-donor edges), and the
+[matched fixed-bank receipt](../data/tmp/cached_rerank_20261120/fixed_lse.json)
+with `fixed_{arithmetic,lse}_rr.parquet` (2,750 query rows per arm).
+The builders [cluster_hedge.py](../scripts/rerank/cluster_hedge.py) and
+[f0_lse.py](../scripts/rerank/f0_lse.py) read registered fingerprints and
+existing physical score ledgers. The outputs back the cached ranking
+tests in ABLATIONS. The judge's matched baseline, raw and centred input
+schema is the original frontier feature table.
+
+`data/tmp/judge_analog_20261119/{eval64,eval128}/` adds the matched cap
+banks with 509,462 / 600,889 peak rows (about 14.4 / 17.0 MB including
+offsets and recipes). Both preserve the original donor and condition
+files by reference. [Builder](../scripts/rerank/analog_repack.py) ·
+[Run receipt](../data/tmp/judge_analog_20261119/peak_caps.json)
+
+The c2-rank consumer path `data/tmp/f0_centre_20261119/features.parquet`
+points to `frontier/features.parquet`. Job 21852 publishes that table from
+the validated 21840 physical scores.
+
+The published frontier feature file is 12.04 MB (1,382,499 PairTable rows);
+`centres.parquet` is 2.70 MB (129,640 graph/formula/adduct rows).
+[Publication receipt](../data/tmp/f0_centre_20261119/frontier/publish.json) ·
+[Fixed-slot replay](../data/tmp/f0_centre_20261119/frontier/read.json)
+
+The [aggregate audit](../data/tmp/f0_centre_20261119/aggregate_audit.json)
+records disjoint reuse from the four step-4737 physical score ledgers,
+remaining requests by bucket and frontier proxy errors. The
+[bounded peak audit](../data/tmp/f0_centre_20261119/aggregate_peak_bound.json)
+counts exact m/z/condition groups on the existing acquisition pack.
+[Builder](../scripts/rerank/f0_aggregate_audit.py).
 
 `data/tmp/physics_20261119/assignment/` is the typed measured assignment
 pack (about 350 MiB). `pairs.parquet` maps 25,963 measured quartets to
@@ -818,3 +858,28 @@ frontier-only arm zeroes the other fields. The raw-plus-support arm preserves
 raw availability and support while zeroing the centre. The
 [full-cache shape census](../data/tmp/f0_centre_20261119/full_price.json) (1.1 kB)
 prices the 4,684,030 fresh physical requests by graph and view occupancy.
+The [centred f0 scoring adapter](../scripts/rerank/f0_centre_score.py)
+now takes preparation code and the physical ledger reader from the merged
+checkout. The GPU phase uses f0fast's checkout-mode executor and verifies
+that its model sources agree byte-for-byte with the merged model. The
+registered step-4737 checkpoint SHA remains the data binding. Each phase
+receipt records the imported model source paths. The old snapshot is
+historical data.
+
+### Per-spectrum score retention for centred f0
+
+Keep the frontier's `groups.parquet` (2.05 MB),
+`f_requests_all.parquet` (1.10 MB), and `scoring/f_results.parquet`
+(2.37 MB) with its `scoring/gpu.json` parity receipt. The first table
+maps the exact formula/adduct groups to physical `(sid, spectrum_row)`
+pairs. The next two hold cached and newly read scalars, respectively.
+The verified background loader joins them on the physical key and
+prefers the earlier bound scalar when both are available. Together they
+retain all 408,033 readable frontier background scores. The public
+feature table and `centres.parquet` are derived summaries.
+
+Keep the same per-spectrum key and checkpoint binding for any later
+full-bank cache slices. Arithmetic, temperature-specific log-mean-exp
+and future reweighting can all read the same scalars. The cached
+[fixed-bank comparison](../data/tmp/cached_rerank_20261120/fixed_lse.json)
+reused them for beta 1 with no scoring rerun.

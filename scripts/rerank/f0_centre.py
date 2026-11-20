@@ -175,18 +175,31 @@ def formula_family(formula: str) -> str:
     return repr(sorted((k, v) for k, v in atom.items() if v))
 
 
-def fit_centres(groups: pl.DataFrame, scores: pl.DataFrame) -> pl.DataFrame:
+def logmeanexp(col: str, beta: float) -> pl.Expr:
+    x = pl.col(col)
+    if not beta:
+        return x.mean()
+    top = x.max()
+    return top + ((beta * (x - top)).exp().mean()).log() / beta
+
+
+def fit_centres(groups: pl.DataFrame, scores: pl.DataFrame, *, beta: float = 0.) -> pl.DataFrame:
     family = pl.DataFrame({"formula": groups["formula"].unique()}).with_columns(
         family=pl.col("formula").map_elements(formula_family, return_dtype=pl.String))
     per = (groups.join(scores, on=KEY, how="left", validate="m:1")
            .group_by("sid", *CELL).agg(n_requested=pl.len(), n_read=pl.col("f0_ll").count(),
-                                     bg_mean=pl.col("f0_ll").mean())
+                                     bg_mean=logmeanexp("f0_ll", beta))
            .join(family, on="formula", validate="m:1"))
-    prior = per.group_by("family", "adduct_id").agg(family_mean=pl.col("bg_mean").mean())
-    return per.join(prior, on=["family", "adduct_id"], validate="m:1").with_columns(
-        centre=(pl.col("n_read") * pl.col("bg_mean").fill_null(0) + PRIOR * pl.col("family_mean")) /
-        (pl.col("n_read") + PRIOR))
-
+    prior = per.group_by("family", "adduct_id").agg(family_mean=logmeanexp("bg_mean", beta))
+    joined = per.join(prior, on=["family", "adduct_id"], validate="m:1")
+    n, bg, family_mean = pl.col("n_read"), pl.col("bg_mean"), pl.col("family_mean")
+    if beta:
+        top = pl.max_horizontal(bg, family_mean)
+        mass = n * (beta * (bg.fill_null(top) - top)).exp() + PRIOR * (beta * (family_mean - top)).exp()
+        centre = top + (mass / (n + PRIOR)).log() / beta
+    else:
+        centre = (n * bg.fill_null(0) + PRIOR * family_mean) / (n + PRIOR)
+    return joined.with_columns(centre=centre)
 
 
 def with_frontier(keys: pl.DataFrame, scores: pl.DataFrame, frontier: pl.DataFrame) -> pl.DataFrame:
@@ -198,7 +211,7 @@ def with_frontier(keys: pl.DataFrame, scores: pl.DataFrame, frontier: pl.DataFra
                   on=pair, how="left", validate="1:1", maintain_order="left")
             .with_columns(pl.col("f0_frontier").fill_null(0)))
 
-def publish(out: Path) -> dict:
+def verified_background(out: Path) -> tuple[pl.DataFrame, pl.DataFrame]:
     scored = json.loads((out / "scoring/gpu.json").read_text())["result"]
     if (scored["backend"] not in ("compile", "dynamo-package") or scored["unread"] or scored["controls"] != 6
             or scored["control_abs_median"] > .001 or scored["control_abs_max"] > .006):
@@ -212,8 +225,10 @@ def publish(out: Path) -> dict:
     scores = req.join(fresh, on=KEY, how="left", validate="1:1").select(
         *KEY, f0_ll=pl.coalesce("f0_ll", "new_f").cast(pl.Float64))
     scores = scores.with_columns(pl.when(pl.col("f0_ll").is_finite()).then("f0_ll").alias("f0_ll"))
-    ctr = fit_centres(group, scores)
-    ctr.write_parquet(out / "centres.parquet")
+    return group, scores
+
+
+def feature_rows(out: Path, ctr: pl.DataFrame) -> pl.DataFrame:
     pair_keys = pl.read_parquet(PAIRS, columns=["qid", "drawing_id", "metric_key"])
     native = (pl.read_parquet(out / "native.parquet").cast({"sid": pl.Int64})
               .join(pair_keys,
@@ -236,7 +251,14 @@ def publish(out: Path) -> dict:
          .select("qid", "drawing_id", f0_raw=pl.col("f0_sum") / pl.col("n_views"), f0_centre=pl.col("centre").fill_nan(None).fill_null(0),
                  f0_direct_support=pl.col("direct_support"), f0_background_reads=pl.col("background_reads"),
                  f0_centre_views=pl.col("centre_views")))
-    f = with_frontier(pair_keys, f, pl.read_parquet(out / "frontier.parquet"))
+    return with_frontier(pair_keys, f, pl.read_parquet(out / "frontier.parquet"))
+
+
+def publish(out: Path) -> dict:
+    groups, scores = verified_background(out)
+    ctr = fit_centres(groups, scores)
+    ctr.write_parquet(out / "centres.parquet")
+    f = feature_rows(out, ctr)
     f.write_parquet(out / "features.parquet")
     return dict(pairs=len(f), frontier=int(f["f0_frontier"].sum()), native=f["f0_raw"].count(),
                 direct=f.filter(pl.col("f0_direct_support") > 0).height,
