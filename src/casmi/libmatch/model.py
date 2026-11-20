@@ -12,7 +12,8 @@ and per (u, c, r) the reference intensity the query explains (fine, coarse), the
 explains, and the acquisition pair: polarity, adduct, collision energy (difference, units, unknown), domains,
 precision flag, peak counts, precursor difference.
 
-Cells are embedded and pooled over references by attention (a weighted mean: duplicated draws do not add weight),
+Cells are embedded and pooled over references by attention (a weighted mean, so the number of draws does not add
+evidence; draws cycle through a candidate's references, so multiplicities differ by at most one),
 giving h[u, c, i]. A null row (learned, with the query-peak embedding) joins the candidates; axial attention runs
 along peaks within a candidate and along candidates within a peak. Each row is pooled over peaks to a per-scan
 logit and a gate; scan logits are pooled per list by the gate's softmax. Output: logits [B, 1 + C], null first.
@@ -34,7 +35,8 @@ N_UNIT = 4
 
 @dataclass
 class Peaks:
-    """Store-resident spectrum arrays on one device: mz [N, P] f32, inten [N, P] (0 = padding), and per-row meta."""
+    """Store-resident spectrum arrays on one device: mz [N, P] f32, inten [N, P] (0 = padding), and per-row meta
+    (adduct shifted by one so that 0 is unknown)."""
     mz: torch.Tensor
     inten: torch.Tensor
     mode: torch.Tensor
@@ -63,7 +65,7 @@ class Peaks:
         def t(a, dtype):
             return torch.as_tensor(a).to(device=device, dtype=dtype)
 
-        return cls(mz=mz, inten=it, mode=t(arrays["mode"], torch.int64), adduct=t(arrays["adduct"], torch.int64).clamp(0, N_ADDUCT - 1),
+        return cls(mz=mz, inten=it, mode=t(arrays["mode"], torch.int64), adduct=(t(arrays["adduct"], torch.int64) + 1).clamp(0, N_ADDUCT - 1),
                    domain=t(arrays["domain"], torch.int64).clamp(0, N_DOMAIN - 1), precursor=t(arrays["precursor"], torch.float32),
                    ce_unit=t(arrays["ce_unit"], torch.int64), ce=ce.to(device=device, dtype=torch.float32),
                    accurate=t(arrays["accurate"], torch.float32), n=t(arrays["n"], torch.float32))
@@ -124,7 +126,7 @@ def align(peaks: Peaks, q_row: torch.Tensor, r_row: torch.Tensor):
         (ri * ex_f).sum(-1) / ri_sum, (ri * ex_c).sum(-1) / ri_sum,
         (qw[:, None, None] * (d_f > 0)).sum(-1), (qw[:, None, None] * (d_c > 0)).sum(-1),
         (qw[:, None, None] * (s_f > 0)).sum(-1),
-        same_mode.float(), (peaks.adduct[r] == peaks.adduct[q_row][:, None, None]).float(),
+        same_mode.float(), ((peaks.adduct[r] == peaks.adduct[q_row][:, None, None]) & (peaks.adduct[r] > 0)).float(),
         dce, ce_ok.float(), peaks.accurate[r], torch.log1p(peaks.n[r]) / 5, torch.log1p(peaks.n[q_row])[:, None, None].expand_as(dce) / 5,
         ((q_prec - r_prec).abs() / 50.0).clamp(max=5.0), (q_prec - r_prec).abs().lt(0.02).float(),
     ], -1)
@@ -207,14 +209,14 @@ class Reader(nn.Module):
             x = b(x, row_mask, peak_mask)
         x = self.norm(x)
         a = self.peak_pool(x).squeeze(-1).masked_fill(~peak_mask[:, None], float("-inf")).softmax(-1)
-        z = self.head((a[..., None] * x).sum(2))                               # [U, 1+C, 2]
+        z = self.head((a[..., None] * x).sum(2)).float()                       # [U, 1+C, 2], fp32 logits
         logit, gate = z[..., 0], z[..., 1]
         logit = logit.masked_fill(~row_mask, float("-inf"))
         L = logit.new_full((n_lists, s_max, 1 + c), 0.0)
         G = logit.new_full((n_lists, s_max, 1 + c), float("-inf"))
         L = L.index_put((unit_list, unit_pos), torch.where(row_mask, logit, 0.0))
-        G = G.index_put((unit_list, unit_pos), gate.float().masked_fill(~row_mask, float("-inf")).to(G.dtype))
-        g = torch.nan_to_num(G.float().softmax(1), nan=0.0)
-        out = (g * L.float()).sum(1)
+        G = G.index_put((unit_list, unit_pos), gate.masked_fill(~row_mask, float("-inf")))
+        g = torch.nan_to_num(G.softmax(1), nan=0.0)
+        out = (g * L).sum(1)
         valid = (G > float("-inf")).any(1)
         return out.masked_fill(~valid, float("-inf"))

@@ -86,7 +86,8 @@ def bench_read(name: str, reader: Path | None, seed: int = 0) -> tuple[pl.DataFr
     listed = (b.rows["pool_row"] >= 0) & (b.rows["key"] != b"")
     out = {}
     for n in names:
-        v = rows[n].fill_null(rows[f"{n}_null"]).to_numpy().astype(np.float64)
+        # lists without a referenced key have no rows in the score files: every key ties (any constant)
+        v = rows[n].fill_null(rows[f"{n}_null"]).fill_null(0.0).to_numpy().astype(np.float64)
         out[n] = np.where(listed, v, np.nan)
     s2 = b.rows["stage2"]
     # fused: stage 2 + w * (score - null) on referenced rows (0 elsewhere), w cross-fitted over halves
@@ -151,7 +152,7 @@ def series_read(name: str, reader: Path | None) -> pl.DataFrame:
         t = per["t"].to_numpy().astype(float)
         nul = per["null"].to_numpy().astype(float)
         riv = per["riv"].to_list()
-        n_unref = np.maximum(per["metric_identities"].fill_null(0).to_numpy() - per["n_ref"].to_numpy(), 1)
+        n_unref = np.maximum(per["metric_identities"].fill_null(0).to_numpy() - per["n_ref"].to_numpy(), 0)
         better = np.zeros(len(per), np.int64)
         tied = np.zeros(len(per), np.int64)
         null_top = np.zeros(len(per), bool)
@@ -162,7 +163,7 @@ def series_read(name: str, reader: Path | None) -> pl.DataFrame:
                 tied[j] = (r == t[j]).sum() + (n_unref[j] if nul[j] == t[j] else 0)
             else:                          # unreferenced truth: tied with the other unreferenced keys at null
                 better[j] = (r > nul[j]).sum()
-                tied[j] = (r == nul[j]).sum() + n_unref[j] - 1
+                tied[j] = (r == nul[j]).sum() + max(n_unref[j] - 1, 0)
                 null_top[j] = (r < nul[j]).all()
         out = out.join(pl.DataFrame({"li": per["li"], n: expected_rr(better, tied), f"{n}_null_top": null_top}), on="li")
     return out

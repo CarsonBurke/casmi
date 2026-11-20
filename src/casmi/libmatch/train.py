@@ -32,10 +32,10 @@ from casmi.libmatch.model import Peaks, Reader, align, query_features
 
 P = 64
 CELLS = 16384
-EDGES = (1, 2, 4, 8, 12, 16, 24, 32, 48, 80)
+EDGES = (1, 2, 4, 8, 12, 16, 24, 32, 48, 80, 128, 256, 512)
 S_CHOICES = (1, 2, 3, 4, 5, 6)
 K_CHOICES = (1, 2, 4, 8)
-S_EVAL, K_EVAL = 6, 8
+S_EVAL, K_EVAL = 12, 8
 CKPT_S = 240
 EVAL = ("bench_rivals_v2", "bench_drop_v2", "np-series_drop_v2", "np-series_rivals_v2")
 
@@ -85,6 +85,8 @@ def plan_batches(ids: np.ndarray, twin: np.ndarray, n_c: np.ndarray, rng: np.ran
     """(ids, twin, s, k, c_pad) per batch, from lists bucketed by candidate count."""
     out = []
     edges = np.array(EDGES)
+    if len(ids) and n_c[ids].max() > edges[-1]:
+        raise ValueError(f"a list has {n_c[ids].max()} candidates, above the largest bucket {edges[-1]}")
     b = np.searchsorted(edges, n_c[ids])
     for bi in np.unique(b):
         sel = np.flatnonzero(b == bi)
@@ -118,7 +120,8 @@ def epoch_lists(meta: pl.DataFrame, label: np.ndarray, n_c: np.ndarray, train_ma
     c1 = np.flatnonzero(train_mask & (label >= 0))
     c2 = np.flatnonzero(train_mask & (label < 0) & (n_c > 0))
     half = len(c1) // 2
-    tw = rng.choice(c1, size=half, replace=False)
+    # twins of lists with a rival only: a single-candidate twin leaves the null alone (zero loss, no signal)
+    tw = rng.choice(c1[n_c[c1] >= 2], size=half, replace=False)
     nat = rng.choice(c2, size=min(half, len(c2)), replace=False)
     ids = np.concatenate([c1, tw, nat])
     twin = np.concatenate([np.zeros(len(c1), bool), np.ones(half, bool), np.zeros(len(nat), bool)])
