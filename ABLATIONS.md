@@ -15486,3 +15486,48 @@ memory. The current W1 submit entry point passes the explicit CPU budget to
 all three LightGBM passes. These measurements use the frozen base-pass
 booster and matrix. The frozen Kaggle overlay retains its own ranker source.
 [Ranker thread-budget receipt](data/tmp/pipefast_20261120/guided-rank-threads.json)
+
+Inverse fragment reuse audit prediction. The frozen v3_frag checkpoint uses
+two cuts and 64 cross peaks. Count exact-SMILES coverage of the existing
+forward molstore on the frozen 640,566-row W1 roster. Compare legacy masses,
+cuts and both mask words bit for bit for up to 8,192 ordinary and 512
+capped draws distributed across the matching store rows. Read only the
+needed shared records. For usable k3 records the candidate depth-two view
+is the prefix in cut order, summed using the legacy clipped-H atom masses
+and stable mass sort. Status 2 requires a separate fallback because the
+inverse retries at one cut when two cuts overflow. The floor is the two
+key lookups, the sampled fragment masks and graph inputs, and one clipped
+mass reduction plus ordered output per sampled fragment. At 150–300
+fragments per draw, anticipate roughly 22–45 MB of mask payload. Predict
+8–35 CPU-s, 15–100 wall-s and 0.45–1.2 GiB sampled anonymous memory. The
+resident payload floor is the roster's SMILES/key arrays and one expanded
+molecule record, with random store pages file-backed. Cap at 120 wall-s,
+two affinity cores and zero GPU. The audit performs no shared cache writes.
+
+Job 22027 succeeded on attempt 2. The first attempt stopped before comparison
+on NumPy's uint8 promotion in a diagnostic graph-feature slice. The retry
+casts the atom count to an integer before computing the offset. The archived
+640,566 W1 rows contained 640,566 distinct drawings. Exact joins found 168,416
+molstore rows with a legacy graph. Of those, 168,404 (26.29% of the roster)
+held a usable fragment prefix and 12 had status 2. The 8,192 sampled usable
+records contained 1,086,869 depth-two fragments. Every mass bit, cut count and
+mask word matched the frozen inverse implementation after stable sorting.
+Three fixtures exercised clipped H, a capped depth-three row with both mask
+words, and a ring whose depth-two overflow requires the inverse's depth-one
+fallback. The three controls passed.
+
+The retry took 11.78 wall-s, 5.35 scoped CPU-s and .72 GiB sampled peak
+anonymous memory. Its cgroup peak reached the 5 GiB cap including file pages.
+The two key joins, roster read and status check took 1.84 wall-s. With first-use
+compilation excluded, the per-record frozen fragment producer took .189
+wall-s and .182 CPU-s on sampled hits. The projected path took 5.36 wall-s
+including individual shared-record reads and .570 CPU-s inside the
+projection calls. This is a serial, unprefetched read of the big shared
+store after the first attempt had loaded the indices. It does not price a
+compact mmap or pipelined batches. Reuse the molstore prefix as an input to
+a persistent inverse projection when available. The projection needs the
+legacy clipped-H mass arithmetic, cut fallback and stable order. Direct
+molstore reads do not improve this scoring interval, and extending the full
+depth-three store for all W1 misses would build records the inverse cannot
+use. No scoring source or shared cache changed.
+[Audit source](data/tmp/pipefast_20261120/audit_inverse_fragments.py) · [Audit receipt](data/tmp/pipefast_20261120/inverse-fragment-audit.json)
