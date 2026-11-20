@@ -514,3 +514,17 @@ bindings of Astra's signed first128 native candidate rosters to
 `scripts/physics/fragment_bank.py`. The 512 side keeps only its bound
 1,712-row roster and receipt (~80 KB). `measured_prefix_spelling.json`
 records the exact spelling coverage lookup for both rosters.
+
+`data/tmp/physics_20261119/synth2_drawings/` (~0.19 MB) binds 1,091 exact
+`data/aligned/synth2` prior rows to raw DB rows, drawn graph SIDs, graph
+byte digests, exact SMILES and shared molstore rows. Builder
+`scripts/physics/synthetic_drawings.py` uses the simulator's DB and drawn
+graph maps. Its append added 955 shared molstore records at
+[18,026,683, 18,027,638), with 39.15 MB of column data. Existing cache
+readers can reuse those records.
+
+`data/tmp/physics_20261119/synth2_roster/` contains the embargoed 512-list
+pretraining roster (1,818 pairs), with up to three distinct same-formula
+rivals per synthetic truth. Its compatible sparse fragment bank takes
+about 52 MB. Built by `scripts/physics/synthetic_roster.py` and
+`scripts/physics/fragment_bank.py`, consumed by the shared Judge trainer.

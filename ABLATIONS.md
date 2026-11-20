@@ -12957,3 +12957,28 @@ bindings remain separate inputs to the paired Judge fit.
 [Astra prefix read](data/tmp/hardneg_20261120/physics/first128/price.json) ·
 [Measured roster receipt](data/tmp/physics_20261119/measured_prefix128/usage.json) ·
 [Bank receipt](data/tmp/physics_20261119/measured_prefix128/bank/build.json).
+
+### Physics · Bind the exact synth2 simulator drawings
+
+The simulator uses the DB row of the wpack2 prior's raw InChIKey14 and maps
+that DB row through `isomers/db_to_row.npy` to the drawn graph. The witness
+uses the existing formula buckets and raw DB key/spelling arrays, verifies
+the prior key index and DB row round trip, checks the graph's atom-count
+vector and hashes its atom/bond/feature bytes. The shared fragment store
+uses the same physical spelling and graph arrays. All 1,091 sampled prior
+rows from 320 formula groups passed the binding. 955 needed base fragment
+records (39.15 MB of columns). The inventory used 1.765 CPU-s / .363 GiB
+anonymous; the bounded append and byte verification used 6.130 CPU-s /
+.293 GiB anonymous (43 s elapsed with file I/O).
+
+The first simulation roster excludes the frozen S2, v1 truth and W1
+formulas, fresh CASMI 2022 and GNPS, and the signed 64-bag control formulas.
+It deduplicates registered same-formula DB identities and uses synthetic
+scans from the actual prior drawing. All 1,818 pair views on its 512 lists
+were readable and produced 1.057M edges and 340,009 fragment entries
+(50.8 MB of packed columns). The bank took 3.294 CPU-s / .396 GiB anonymous
+and .886 GiB process RSS. Synth2 here was built with forward-v2. No GPU
+training or ranking was performed.
+[Exact witness](data/tmp/physics_20261119/synth2_drawings/binding.json) ·
+[Synthetic roster](data/tmp/physics_20261119/synth2_roster/usage.json) ·
+[Bank receipt](data/tmp/physics_20261119/synth2_roster/bank/build.json).
