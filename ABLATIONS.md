@@ -21044,7 +21044,7 @@ strata. [Bench protocol](docs/bench.md)
 
 ## 2026-11-20: dc2, c2 trained on the decision it serves (agent dc2; brief `docs/briefs/2026-11-20/dc2.md`; code `src/casmi/aligned/dc2.py`; runs `runs/dc2/{listwise,mle}`; scratch `data/tmp/dc2_20261120/`)
 
-Status: done, negative for serving. Neither continuation beats the served c2 at release; the served c2 stays.
+Status: running (raw arm). Neither continuation so far beats the served c2 at release; diagnosis below, then the raw arm.
 
 **Design.** Continuation of the served c2 (`runs/aligned/c2/best.pt`, sha256 b8aab786…, step 3,000) on formula groups:
 formulas with k >= 2 measured training structures in `data/aligned/wpack2`. A step draws groups; each gives up to 4
@@ -21129,14 +21129,54 @@ hit (+.014, +.017); overall +.009. W1 + 2q +.000 to +.008: +.0012, at the bottom
 optimizer at its end-of-cosine rates, no EMA, on canonical-spelled members of k >= 2 formulas only costs more than the
 objective earns. The objective's gain is real against its matched control but smaller than the drift of the recipe.
 
-**What this rules in and out.** The served raw q is dominated by the per-structure offset (swap RR .078 on eval versus
-own .471; 2x2 interaction ~.97 everywhere, so spectra do interact, but the offset sets most of the order). A training
-objective that cancels the offset does not remove it from the raw score: the loss never sees the offset, so nothing
-pushes it down; listwise only sharpened the spectrum-conditional part (centred RR +.07). Removing the offset needs it
-removed at serving time, not in training: q_centred(j) = s(query, j) - mean over donors of s(donor, j), with donors
-the training-pack bags of the query's W1 formula (>= 1 donor for 96% of e180, 83-88% np, 74-77% pub; pub median 3-4).
-That read costs ~8.5 GPU-min per checkpoint at K = 4 donors and is not run here. A continuation that does not drift
-would need c2's own MLE stream (random spellings, formula-only rows) mixed in and weight averaging; untested.
+**Diagnosis (measured; `scripts/dc2/diagnose.py`, `data/tmp/dc2_20261120/{diagnose.json,report_centred,report_prior}`).**
+The first write-up claimed the served offset is a nuisance and proposed donor-centred serving. The measurements below
+contradict both claims.
+- *The objective transferred; the serving decision did not use it.* On the eval swap read (598 held-out bench queries
+  in shared formulas; candidates per truth formula, median 567), score = own-spectra q - b x partner-spectra q is a
+  one-donor centred read. RR at b = 1: served .049, mle .052, listwise .097 (+.048 [+.034, +.062] vs served); at
+  b = .5: .187 / .190 / .285 (+.098 [+.077, +.118]). The spectrum-conditional part listwise trained roughly doubles out
+  of sample. Raw q (b = 0) ranks the truth at .468 (served), so the term it improved is small next to the offset.
+- *On this bench the offset is signal, not nuisance.* Removing any share of it loses. Standalone, at b = .1 served
+  -.033 [-.047, -.021] and listwise -.026; no b > 0 beats b = 0 for any arm. Fused (W1 + 2q and the release order,
+  622 swap queries, other queries unchanged): b = .1 +.0006 (flat), b = .3 -.009, b = 1 -.139 [-.165, -.115]. The
+  formula-only prior points the same way: q + g x q_prior (g = .2 / .5) lifts standalone q by +.017 / +.019 for
+  mle and +.013 / +.007 for listwise (g chosen on this dev set: in-sample). Fused, it is flat (-.0002 to +.0010),
+  so stage 2 already supplies that prior. The donor-centred serving proposed above is withdrawn. A K-donor mean
+  lowers the noise of the subtracted term but still removes the offset, and b = 1 at K = 1 loses .139 fused.
+- *Why the offset did not fall:* the listwise CE has zero gradient along any per-structure offset, so the MLE term
+  alone sets it. The truth's median prior margin over served's top-25 same-formula rivals moved 2.69 -> 2.51 nats
+  (mle -> listwise), and the swap RR stayed flat. This is a property of the loss, not a training failure.
+- *Where the q gain went in fusion:* of listwise's +25.5 query-RR sum over mle on q, +19.3 lands on queries where
+  stage 2 + 2q already ranks the truth first (fused there: -22.8); on stage-2 ranks 2-5, q +9.2 becomes fused +25.1.
+  Three quarters of the q gain falls where the fusion cannot use it.
+- *The continuation's drift (mle -.0137 q vs served) is in the same-formula ranking*, not in cross-formula levels:
+  within the truth formula alone the truth's RR is .472 served, .457 mle, .467 listwise. It is not memorisation of
+  trained structures: no truth-formula top-25 rival is a trained member or catalogue row, because the truth formulas
+  are embargoed. The cause among fresh optimizer, no weight averaging and the member-only data stream is still
+  unmeasured. A served re-read with the prior column (~2 GPU-min) would split the drift into prior and conditional
+  parts; the cheapest test of the fix is the same continuation with EMA and c2's own MLE stream mixed in.
+- *Task arithmetic:* cause unmeasured. Its per-row reads were deleted (contrary to the archive rule); the per-query
+  RR is kept in `report2/queries_*.parquet`, and `dc2.py arith` rebuilds the checkpoints bit-exactly. The cheapest test
+  is a val read plus a swap read of arith1 (~1.5 GPU-min). If the centred gain survives at the origin, the direction
+  transfers and the raw loss is the offset effect above; if it does not, the direction belongs to the drifted point.
+
+**What the optimal version changes.** Train the decision that is served, raw same-formula ranking, and keep the
+offset learnable, since on this bench it is signal. The multi-bag shared list already blocks the structure-only
+solution that broke the earlier 64-peak listwise continuation (truth probability > .99 on 29 of 32 lists). Each
+member is the target of its own bags and a negative for the group's other bags, so an offset that helps one costs
+it in the others. Only catalogue rows can still be pushed down one-sidedly, and "a measured structure, not a
+catalogue-only isomer" is a property bench truths share. Cheapest test: arm `raw`, the identical recipe and draws
+with the CE on raw scores (one line of the objective).
+
+**Arm raw: price and predictions (written before queueing).** Same cost as listwise, measured: 0.105 s/step x 1,600
++ ~190 s compile + val ~60 s ~ 10 GPU-min wall; bench eval + swap re-read ~4.3 GPU-min; total ~14.5, cumulative
+~57.5 of the 60 granted. Analytic minimum ~1 min training + ~1 min reads; the excess is compile (~3 min, a known
+defect) and a step at ~2.6x the matmul minimum. Predictions: val raw RR .935-.95 (mle .924), centred .80-.84 (between
+mle and listwise), swap RR up (> .228); training top-1 raw rises past .95 if the catalogue path dominates. Bench q
+vs mle +.015 to +.035 and >= listwise; W1 + 2q and release vs mle +.000 to +.005, vs served -.003 to +.003 (the drift
+remains, so raw cannot clear served by much). If q rises but fused stays flat, the q gain sits again where stage 2
+already wins. Eval swap RR up: the offset is trained.
 
 Scratch kept: `data/tmp/dc2_20261120/{groups,read/{served,mle,listwise},report2}`; arith checkpoints and their reads
 deleted (`dc2.py arith --alpha A --out DIR` rebuilds them bit-exactly from the two runs).
