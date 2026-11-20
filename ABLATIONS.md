@@ -21414,3 +21414,69 @@ rehearsal, which is acceptable only for seam-level variants of the proven .510 p
     `min(affinity, 8)`. The old default was `os.cpu_count()` (capped at 8 in `w1.py`). The two agree unless the
     container's affinity is narrower than its CPU count, which is unverified on T4. Worker count should change only
     parallelism; that is also unverified, and the 40-list parity check would catch it.
+
+### 2026-11-20 · kaggle: board probes for the hidden population (design, no submission) · CPU only
+
+The lead asked for subset probes that estimate population parameters rather than rank variants:
+- the zero share and its failure modes, which the critic's mixture fit could not separate from a uniform ranking
+  deficit;
+- the C1 share under current conventions;
+- the adduct mix;
+- the absent ('not in PubChem') share.
+
+Sized on the 2,750 archived eval queries (the .510 replay per query, the frozen eval lists' fused ranks and truth
+flags, bench v3 adducts) by `scripts/kaggle/population_probes.py`. Outputs are in `data/tmp/kaggle_20261120/population/`
+(`probes.csv`, `deficit.json`, `absent_map.csv`). Predictions are per mix. "Z" scales eval by the board's deficit
+(.510/eval) as a zero stratum. "U" puts the same deficit into random demotion of listed truths, with geometric and
+multiplicative shapes, fitted so that the top-25 RR falls by the same factor. Board SD is per-query SD/sqrt(133). Not
+red-teamed yet.
+
+Probe kinds:
+- **Query mask:** .510 lists on a runtime-observable subset of queries.
+- **Row mask:** .510 lists at their positions, with rows lacking a property replaced by never-true placeholders. Then
+  probe(P) + probe(not P) = .510 exactly, and the score is the credit carried by truths with P.
+- **Truncation:** the .510 list cut to its first answer.
+
+| probe | kind | reads | prediction (board) | SD |
+|---|---|---|---|---|
+| `top1` | truncation | hit@1, so the rank shape of the board's credit | Z: .420-.433 at every mix; U: .29-.38 | .043 |
+| `rows_not_pubchem` | row mask | credit of not-in-PubChem truths, a·RR_a, exactly | eval-like .12-.17; the macro's a·k_a ≈ .1-.2 implies .035-.07 | .026-.032 |
+| `rows_library` | row mask | C1 credit under .510 conventions | eval-like .04-.12; the critic's 24-25% C1 implies about .20-.23 | .019-.030 |
+| `queries_protonated` | query mask | the protonated-bag share (and adduct failures) | eval mix (85-98% protonated): .44-.51; an adduct-heavy board (60%) leaves .17-.20 to the complement | .035-.039 |
+| `queries_formula_confident` | query mask | whether failures sit in formula-ambiguous queries | uniform: .24-.34 (mix-dependent); concentrated: .32-.50 | .039 |
+| `depth_26_50`, `depth_51_75` | rank band | near misses past the boundary | ≤ .02 under both Z and U; \|z\| < 1 | .003-.011 |
+
+- **The depth probes have no power** and are dropped. A deficit that cuts top-25 RR by a quarter mostly moves truths
+  from rank 1 to ranks 2-5, not past 25. I had expected the opposite; the within-25 rank shape is where Z and U
+  differ, which is what `top1` reads.
+- **`top1` with `rows_not_pubchem` pins the absent share.**
+  - The row mask gives a·RR_a exactly, and .510 minus it is (1 − a)·RR_p.
+  - Each a then fixes the present-truth RR. A present RR below eval's is a ranking deficit, which lowers hit@1.
+  - At absent credit .05, `top1` reads .29 at a = 0, .33 at .15, .39 at .30 and .42-.43 at .35-.40 (`absent_map.csv`;
+    pub and native-judge mixes agree within .016).
+  - That resolves a to about ±.08 near .35 and about ±.15 near .1. It separates the macro fork: a ≈ .15 with degraded
+    catalogue ranking, against a ≈ .38 with eval-like ranking, at about 2 SD.
+  - `rows_not_pubchem` alone also bounds a ≥ credit/RR_a,max (≈ credit/.34-.45 if hidden absent truths are no easier
+    than eval's simulated deletions).
+- Confounds:
+  - `top1` pins the total hard-failure share: absent truths, plus wrong formula, unreadable input and present truths
+    ranked far past 25. The formula and adduct masks split the remainder. Eval's formula failure is 2%.
+  - The demotion shape is assumed. The geometric and multiplicative shapes agree within .02 on `top1`.
+  - 'Not in PubChem' is relative to our PubChem table, which is not the host's; a truth missing only from ours counts as
+    absent.
+  - Writes and generated rows need a runtime PubChem lookup by ik14, because their provenance is null. This must be
+    verified on the eval lists before use, as the NP-head mask was (1,315/1,315).
+  - `rows_library` converts to a share through RR_C1, which is .79 (pub) or .92 (np) by eval. The NP-head result picks
+    between them.
+- The lead's two absent-probe suggestions are both weaker than the row mask:
+  - "Keep only queries whose top-1 is a non-PubChem write" mixes in catalogue credit from those lists and sees only
+    absent truths the writer heads.
+  - "Zero all catalogue answers" without placeholders compacts the lists. That inflates the absent RR and loses the
+    exact complement.
+- Cost: one submission each. Writer releases are 208 MB each unless the probe name moves into a small dataset of its
+  own. With the reduced commit, each probe is about 40 min of commit plus the ~3.5 h scoring rerun. Recommended
+  order: `top1` and `rows_not_pubchem` (the fork), then `rows_library`, then `queries_protonated`;
+  `queries_formula_confident` is optional.
+- Implementation (not built): extend `w1.py` PROBES with truncation and placeholder row masks, and add the runtime
+  ik14 lookups. Check each mask on the eval lists against `rr510·flag`, and check the placeholders against the local
+  scorer and `check_submission`.
