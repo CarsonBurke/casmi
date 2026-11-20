@@ -1530,6 +1530,20 @@ writer-fit audit uses this mapping for 173,278 of 1,863,357 scans.
 [Guard supplement and fit audit](../scripts/bench/series_weights_overlay.py) ·
 [Signed active report](../data/bench/series-guard/weights-v3/report.json)
 
+`data/bench/series-guard/wfsr-tuebingen-v2` is the extra whole-source
+guard used by `casmi.data.held_panels.CLEAN_SERIES` for new clean
+refits. It binds all 1,289 release metric keys, 622 additional
+measured direct Morgan r2/2048 analogue keys at Tanimoto ≥ .70,
+and 8,989 physical serving copy rows. The published owner table
+and exact scan joins add 80,731 corpus scans to the existing series
+guard. `identity-formulas.parquet` carries 1,161 source formula or alias
+strings for exact identity lookup. It has no training mask role. The
+separate Zenodo formula embargo remains in each eligible recipe.
+The historical `SERIES` guard resolves to its original masks.
+[Guard implementation](../src/casmi/data/held_panels.py) ·
+[Publication and pricing builder](../scripts/bench/publish_whole_source_guard.py) ·
+[Whole-source manifest](../data/bench/series-guard/wfsr-tuebingen-v2/manifest.json)
+
 `data/bench/series-guard/confirmation-v1` (39 KiB) registers the holdback for
 shipping selection within the two existing arms. The joint family map
 closes the `weights-v3` components with exact key, scaffold, registered
@@ -1545,6 +1559,8 @@ bags. The remaining 2,909 families use five joint outer folds.
 
 The evaluator verifies the manifest hashes and reads `members.parquet`
 with `arm`, `panel_qid`, `molecule_id`, `cluster`, `role` and `outer_fold`.
+The clean held-panel driver requires a private raw output directory and
+binds this confirmation manifest before opening model outputs.
 The dev fold is 0–4 and the confirmation fold is null. Keep the member
 map, random seed and per-family confirmation outputs with the evaluator.
 Design decisions use development data and receive

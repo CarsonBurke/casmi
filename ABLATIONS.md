@@ -20787,3 +20787,41 @@ bench leases ran. The inverse and NP guided commands are held before
 their first attempts. Both also need removal of their reduced GPU
 scope CPU weight. New launchers use GPU host nice 10 with default CPU weight
 and CPU-only priority nice 19. [Admission table](docs/bench-crossfit.md#gpu-admission-and-the-one-hour-target)
+
+The next clean fits add the external whole-source guard. Its rules are
+exact source metric keys, measured direct Morgan r2/2048 similarity
+of at least .70, and explicit physical copy rows. The earlier roughly
+130,000-scan overlap counted all same-formula owners. Measure the new
+veto after the original series and Zenodo filters before signing it.
+The 1,161 formula strings support alias and composition lookup for
+exact keys. Only the separate Zenodo policy excludes by formula.
+[External source and lineage audits](docs/bench.md#independent-cross-domain-arm)
+
+Inverse preparation will check one signed owner and acquisition
+projection, then inspect the reachable slices of the three negative
+tables (2.36M, 4.32M and 8.55M total physical rows). The previous
+scaffold classifications can be reused because neither training nor
+selection reach expands. The remaining work is formula/owner scanning,
+exact candidate-key lookup and durable mask writes. Predict 50–160
+CPU-s on two workers up to 2.5 GiB anon. A CPU proof on the new inputs
+covers a real native update, selection and checkpoint resume. Predict
+20–55 CPU-s up to 2.5 GiB anon. No GPU is needed for either action.
+
+The signed overlay adds 622 non-source measured analogue keys to
+1,289 direct keys and 8,989 explicit copy rows. It excludes 80,731
+additional corpus scans relative to the previous series guard. The
+additional writer role-1 veto is 58,417, for a combined 231,695 of
+1,863,357. Building and pricing the exact mask used 6.60 CPU-s and
+.357 GiB peak anon. [Signed overlay](data/bench/series-guard/wfsr-tuebingen-v2/manifest.json)
+
+Forward preparation retains 1,652,403 fit and 13,482 selection
+scans, down by 61,490 and 1,332. These populations intersect neither
+the overlay's held keys and physical copies nor the Zenodo key or
+formula embargo. They retain 77,322 fit and 1,002 selection scans
+whose formulas alone match WFSR or Tübingen. Native CPU preparation
+used 5.46 CPU-s and .664 GiB anon. The reduced-width CPU fixture
+updated, selected, wrote its checkpoint and resumed on real guarded
+inputs in 5.80 CPU-s and .824 GiB anon. No production lease was
+submitted. [Staged F](data/tmp/bench_20261120/guarded-forward-wfsr-tuebingen-v2/manifest.json) ·
+[Population audit](data/tmp/bench_20261120/guarded-forward-wfsr-tuebingen-v2-populations.json) ·
+[Resume proof](data/tmp/bench_20261120/guarded-forward-wfsr-tuebingen-v2-cpu-proof/proof.json)

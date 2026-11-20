@@ -23,7 +23,7 @@ def panel_cpu(a, work: Path, phase: str, *extra) -> None:
     command[command.index(f"PYTHONPATH={ROOT / 'src'}:{ROOT}")] = f"PYTHONPATH={runtime}"
     command[-2:] = [str(ROOT / "scripts/bench/refit_panel_cpu.py")]
     argv = [phase, "--data", a.data, "--work", work, "--arm", a.arm, "--start", a.start, "--stop", a.stop,
-            "--workers", a.workers, "--rankers", a.rankers, *extra]
+            "--workers", a.workers, "--rankers", a.rankers, "--reference", a.reference, "--hits", a.hits, *extra]
     subprocess.run([*command, *map(str, argv)], cwd=ROOT, check=True)
 
 
@@ -136,7 +136,7 @@ def main() -> None:
     p.add_argument("--start", required=True, type=int)
     p.add_argument("--stop", required=True, type=int)
     p.add_argument("--mode", default="no-f", choices=("no-f", "shortlist", "with-f"))
-    for name in ("data", "work", "rankers", "inverse-weights", "inverse-recipe"):
+    for name in ("data", "work", "rankers", "inverse-weights", "inverse-recipe", "reference", "hits"):
         p.add_argument(f"--{name}", required=True, type=Path)
     p.add_argument("--forward-weights", type=Path)
     p.add_argument("--workers", type=int, default=2, choices=range(1, 9))
@@ -149,10 +149,16 @@ def main() -> None:
         if isinstance(path, Path):
             setattr(a, name, path.resolve())
     os.setpriority(os.PRIO_PROCESS, 0, 19)
-    a.work.mkdir(parents=True, exist_ok=True)
+    a.work.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if a.work.stat().st_mode & 0o077:
+        p.error("the raw held-panel work directory must be private to the evaluator")
+    confirmation = a.data / "bench/series-guard/confirmation-v1/manifest.json"
     with locked(a.work / "controller.lock"):
         binding = {"arm": a.arm, "range": [a.start, a.stop], "inverse": receipt.file_digest(a.inverse_weights),
                    "recipe": receipt.file_digest(a.inverse_recipe), "models": str(a.rankers),
+                   "reference": receipt.file_digest(a.reference / "manifest.json"),
+                   "analog_hits": receipt.file_digest(a.hits / "manifest.json"),
+                   "confirmation": receipt.file_digest(confirmation),
                    "donor_freeze": receipt.file_digest(a.rankers / "freeze/manifest.json"),
                    "base_fit": receipt.file_digest(a.rankers / "fit-base/manifest.json"),
                    "guided_fit": receipt.file_digest(a.rankers / "fit-guided/manifest.json")}

@@ -14,6 +14,7 @@ from casmi import receipt, usage
 from casmi.cache import locked
 from scripts.bench.incumbent_drive import lease_receipt
 from scripts.bench.refit_evidence_run import COMPILER_ENV, REFIT_PRIORITY, scoped
+from scripts.bench.refit_inverse import check_prepared
 
 ROOT = Path(__file__).resolve().parents[2]
 TERMINAL = {"completed", "culled"}
@@ -35,7 +36,7 @@ def run_slice(prepared: Path, out: Path) -> None:
 
 def fit(prepared: Path, out: Path, budget: float) -> None:
     signature = receipt.file_digest(prepared / "manifest.json")
-    info = json.loads((prepared / "manifest.json").read_text())
+    info = check_prepared(prepared, require_whole_source=True)
     run_path = Path(info["run"])
     out.mkdir(parents=True, exist_ok=True)
     uid = os.getuid()

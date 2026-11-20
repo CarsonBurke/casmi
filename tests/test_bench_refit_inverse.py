@@ -10,6 +10,7 @@ from casmi.inverse.exclusions import heavy_composition
 from casmi.inverse.provenance import negative_masks_and_selection
 from scripts.bench.key_fill import _db, cache_root
 from scripts.bench.refit_inverse import (
+    check_prepared,
     negative_masks,
     normalized_formula,
     record,
@@ -66,6 +67,19 @@ def test_identity_and_confirmation_formula_masks_share_physical_row_space(tmp_pa
     np.testing.assert_array_equal(np.load(out / "decoys-train.npy"), [True, False, True, False, True])
     np.testing.assert_array_equal(np.load(out / "decoys-selection.npy"), [True, False, False, False, True])
     assert sorted(cache.glob("*.parquet")) == [cache / "existing.parquet"]
+
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    negative_masks(data, overlay, overlay, base, pl.Series("key", ["rival"]), {heavy_composition("C2H6O")}, set(), 0,
+                   prior=result)
+    np.testing.assert_array_equal(np.load(overlay / "decoys-train.npy"), [True, True, True, False, True])
+    np.testing.assert_array_equal(np.load(overlay / "decoys-selection.npy"), [True, True, False, False, True])
+
+
+def test_prior_preparation_cannot_admit_a_new_fit(tmp_path: Path):
+    (tmp_path / "manifest.json").write_text(json.dumps({"files": {}, "data": str(tmp_path), "protected": {}}))
+    with pytest.raises(ValueError, match="whole-source veto"):
+        check_prepared(tmp_path, require_whole_source=True)
 
 
 def test_selection_mask_is_signed_separately(tmp_path: Path):

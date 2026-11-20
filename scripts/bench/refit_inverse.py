@@ -25,6 +25,7 @@ CORPUS_KEYS_SHA = "9e194dab95839da17b5dd011f35d22fc2cf996489b19d719cf7b31c77e0a5
 RECIPE_SHA = "3ec35797cb838a0a9f739ebe42d5c83f6fdfee7a032cb5421a3f27811b217a49"
 ZENODO = Path("splits/panel_enveda_ext_frozen.parquet")
 ZENODO_SHA = "36e61d184bb2d7cc8ae1785b61437c55f6b028a1ea03f5647a85c869f854441a"
+WHOLE_SOURCE_RECEIPT = Path("bench/series-guard/wfsr-tuebingen-v2/manifest.json")
 SOURCES = ("decoys", "foreign", "hard")
 
 
@@ -64,16 +65,16 @@ def split_arrays(legacy_owners: np.ndarray, legacy_scans: np.ndarray, val: np.nd
 
 
 def protected_population(data: Path) -> tuple[pl.Series, set, set, np.ndarray, np.ndarray, np.ndarray]:
-    from casmi.data.held_panels import SERIES, exclusion
+    from casmi.data.held_panels import CLEAN_SERIES, exclusion
     from casmi.inverse.exclusions import heavy_composition
 
-    held = exclusion((SERIES,), corpus=data / "corpus", bench=data / "bench")
+    held = exclusion(CLEAN_SERIES, corpus=data / "corpus", bench=data / "bench")
     zenodo = pl.read_parquet(bound(data / ZENODO, ZENODO_SHA), columns=["key", "formula"]).unique()
     if zenodo["key"].n_unique() != 110 or zenodo["formula"].n_unique() != 109:
         raise ValueError("unexpected Zenodo confirmation population")
-    zen_formula = {normalized_formula(f) for f in zenodo["formula"]}
-    if None in zen_formula:
-        raise ValueError("Zenodo confirmation formula could not be interpreted")
+    external_signatures = {normalized_formula(f) for f in zenodo["formula"]}
+    if None in external_signatures:
+        raise ValueError("a Zenodo confirmation formula could not be interpreted")
     owners = pl.read_parquet(data / "corpus/structures.parquet", columns=["mol_id", "smiles", "key", "formula"])
     archived = pl.read_parquet(bound(data / AUDIT / "corrected_corpus_metric_keys.parquet", CORPUS_KEYS_SHA))
     if not owners.equals(archived.select(owners.columns)) or not np.array_equal(
@@ -86,17 +87,19 @@ def protected_population(data: Path) -> tuple[pl.Series, set, set, np.ndarray, n
     # previously audited canonical spelling of a corpus owner differs from its stored key.
     keys = pl.concat([registered, protected["metric_key"].drop_nulls()]).unique().alias("key")
     formulas = pl.read_parquet(data / "library/structures.parquet", columns=["key", "formula"])
-    measured = formulas.filter(pl.col("key").is_in(held.keys.implode()))
-    if measured["key"].n_unique() != held.keys.n_unique():
-        raise ValueError("the protected series keys lack signed library formulas for the composition prefilter")
-    heavy = {heavy_composition(f) for f in pl.concat([measured, zenodo])["formula"].unique()}
-    same_zenodo_formula = [f for f in owners["formula"].unique() if normalized_formula(f) in zen_formula]
+    measured = formulas.filter(pl.col("key").is_in(keys.implode()))["formula"]
+    # Whole-source formula strings narrow the search for matching keys and do
+    # not exclude other structures carrying those formulas.
+    known_formulas = pl.concat([measured, protected["formula"], zenodo["formula"], held.identity_formulas]).unique()
+    heavy = {heavy_composition(f) for f in known_formulas}
+    same_external_formula = [f for f in owners["formula"].unique() if normalized_formula(f) in external_signatures]
     owner_mask = archived.filter(pl.col("mol_id").is_in(pl.Series(held.mols).implode())
                                  | pl.col("key").is_in(keys.implode())
                                  | pl.col("metric_key").is_in(keys.implode())
-                                 | pl.col("formula").is_in(same_zenodo_formula))["mol_id"]
+                                 | pl.col("formula").is_in(same_external_formula))["mol_id"]
     spec_owners = pl.read_parquet(data / "corpus/spectra_store/meta.parquet", columns=["mol_id"])
-    return keys, heavy, zen_formula, np.sort(owner_mask.to_numpy()), held.spectra, spec_owners["mol_id"].to_numpy()
+    return (keys, heavy, external_signatures, np.sort(owner_mask.to_numpy()), held.spectra,
+            spec_owners["mol_id"].to_numpy())
 
 
 def scaffold_veto(con, work: Path, guard, workers: int) -> dict:
@@ -142,8 +145,8 @@ def scaffold_veto(con, work: Path, guard, workers: int) -> dict:
 
 
 def negative_masks(data: Path, out: Path, published: Path, base: dict, keys: pl.Series, heavy: set,
-                   zenodo: set, workers: int, *, ordinary_formulas: list[str] | None = None,
-                   selection_owners: np.ndarray | None = None, scaffold_guard=None) -> dict:
+                   external_signatures: set, workers: int, *, ordinary_formulas: list[str] | None = None,
+                   selection_owners: np.ndarray | None = None, scaffold_guard=None, prior: dict | None = None) -> dict:
     from casmi.cache import cached_values
     from casmi.eval.candidates import _keys
     from casmi.inverse.exclusions import heavy_composition
@@ -162,7 +165,7 @@ def negative_masks(data: Path, out: Path, published: Path, base: dict, keys: pl.
                 path = bound(root / signed["path"], signed["sha256"])
                 formulas = pl.scan_parquet(path).select("formula").unique().collect(engine="streaming")["formula"]
                 possible = [f for f in formulas if (h := heavy_composition(f)) in heavy or h is None]
-                external = [f for f in formulas if normalized_formula(f) in zenodo]
+                external = [f for f in formulas if normalized_formula(f) in external_signatures]
                 if name == "decoys" and ordinary_formulas is not None:
                     needed = set(ordinary_formulas)
                     possible = [f for f in possible if f in needed]
@@ -221,11 +224,20 @@ def negative_masks(data: Path, out: Path, published: Path, base: dict, keys: pl.
                     WHERE t.confirmation_formula {scaffold_filter} OR EXISTS (
                         SELECT 1 FROM checked c JOIN protected p USING(key) WHERE c.smiles=t.smiles)
                     """).fetchnumpy()["row"]
-                old = legacy["corrected_exclusion_mask"]
+                inherited = legacy if prior is None else prior["sources"][name]
+                if inherited["table"] != legacy["table"] or inherited["rows"] != legacy["rows"]:
+                    raise ValueError(f"earlier negative mask addresses another source table: {name}")
+                old = inherited["corrected_exclusion_mask"]
                 train = np.load(bound(root / old["path"], old["sha256"]))
                 if train.dtype != bool or train.shape != (legacy["rows"],):
                     raise ValueError(f"legacy negative mask has wrong row space: {name}")
-                select = np.zeros(legacy["rows"], bool)
+                if prior is None:
+                    select = np.zeros(legacy["rows"], bool)
+                else:
+                    old_selection = inherited["selection_exclusion_mask"]
+                    select = np.load(bound(root / old_selection["path"], old_selection["sha256"]))
+                    if select.dtype != bool or select.shape != train.shape:
+                        raise ValueError(f"earlier selection mask has wrong row space: {name}")
                 select[physical] = True
                 train |= select
                 for prefix, values in (("train", train), ("selection", select)):
@@ -241,7 +253,8 @@ def negative_masks(data: Path, out: Path, published: Path, base: dict, keys: pl.
             "scaffolds": scaffolds}
 
 
-def prepare(data: Path, recipe: Path, run: Path, out: Path, published: Path, workers: int) -> dict:
+def prepare(data: Path, recipe: Path, run: Path, out: Path, published: Path, workers: int,
+            reuse: Path | None = None) -> dict:
     from casmi.holdout import SPLIT_FILES
     from casmi.inverse.train import FP_STORES
     from scripts.bench.refit_rank_data import CandidateGuard
@@ -252,7 +265,16 @@ def prepare(data: Path, recipe: Path, run: Path, out: Path, published: Path, wor
     cfg.pop("shape")
     if any(cfg.get(k) for k in ("init_tower", "init_model", "init_common", "evaluate", "hard", "foreign", "mined")):
         raise ValueError("guarded v3_frag requires fresh weights and ordinary training decoys")
-    keys, heavy, zenodo, owners, scans, spectrum_owner = protected_population(data)
+    keys, heavy, external, owners, scans, spectrum_owner = protected_population(data)
+    whole_source = receipt.file_digest(data / WHOLE_SOURCE_RECEIPT)
+    previous = None
+    if reuse is not None:
+        binding = check_prepared(reuse)
+        previous = binding["negative"]
+        if (binding["data"] != str(data) or binding["recipe"] != receipt.file_digest(recipe)
+                or previous["baseline"] != record(base_path) or not previous.get("scaffolds")
+                or binding["protected"]["zenodo"] != ZENODO_SHA or binding["protected"].get("whole_source")):
+            raise ValueError("reused masks need the earlier typed series and Zenodo preparation on this release")
     splits = out / "splits"
     splits.mkdir()
     signed_base = {}
@@ -274,11 +296,22 @@ def prepare(data: Path, recipe: Path, run: Path, out: Path, published: Path, wor
     ordinary_owners = np.union1d(train_owners, selection_owners)
     formula_table = pl.read_parquet(data / "corpus/structures.parquet", columns=["formula"])["formula"]
     ordinary_formulas = formula_table.gather(ordinary_owners).unique().to_list()
-    negative = negative_masks(data, out, published, base, keys, heavy, zenodo, workers,
+    if previous is not None:
+        def old_rows(name: str) -> np.ndarray:
+            return np.load(reuse / "splits" / name)
+
+        if (np.setdiff1d(old_rows(SPLIT_FILES[0]), values[SPLIT_FILES[0]]).size
+                or np.setdiff1d(old_rows(SPLIT_FILES[1]), values[SPLIT_FILES[1]]).size
+                or np.setdiff1d(values[SPLIT_FILES[2]], old_rows(SPLIT_FILES[2])).size):
+            raise ValueError("negative reuse would expand reachable training or selection rows")
+    negative = negative_masks(data, out, published, base, keys, heavy, external, workers,
                               ordinary_formulas=ordinary_formulas, selection_owners=selection_owners,
-                              scaffold_guard=CandidateGuard.read(data))
+                              scaffold_guard=CandidateGuard.read(data) if previous is None else None, prior=previous)
+    if previous is not None:
+        negative |= {"scaffolds": previous["scaffolds"], "prior_preparation": record(reuse / "manifest.json")}
     negative.update(corrected_splits=corrected, baseline=record(base_path),
                     protected_keys=keys.len(), scaffold_scope="signed corpus expansion and reachable candidate drawings",
+                    whole_source=whole_source,
                     ordinary_reachable_formulas=len(ordinary_formulas), auxiliary_selection_owners=len(selection_owners))
     receipt.write(out / "negative-identity.json", negative)
     cfg.update(splits=str(published / "splits"), negative_exclusions=str(published / "negative-identity.json"),
@@ -297,19 +330,25 @@ def prepare(data: Path, recipe: Path, run: Path, out: Path, published: Path, wor
             "driver": receipt.file_digest(Path(__file__)),
             "protected": {"keys": len(keys), "owners": len(owners), "listed_scans": int(scans.sum()),
                           "selection_scans": len(values["val_spectra.npy"]),
-                          "zenodo": ZENODO_SHA, "series_formula_veto": False},
+                          "zenodo": ZENODO_SHA, "whole_source": whole_source, "series_formula_veto": False},
             "negative": {k: v for k, v in negative.items() if k != "corrected_splits"},
             "files": {str(p.relative_to(out)): receipt.file_digest(p)
                       for p in sorted(out.rglob("*")) if p.is_file()},
             "data_inputs": {str(p.relative_to(data)): {"stat": file_stat(p)} for p in assets if p.is_file()}}
 
 
-def check_prepared(path: Path) -> dict:
+def check_prepared(path: Path, *, require_whole_source: bool = False) -> dict:
     binding = read_json(path / "manifest.json")
     for relative, expected in binding["files"].items():
         if receipt.file_digest(path / relative) != expected:
             raise ValueError(f"prepared inverse input changed: {relative}")
     data = Path(binding["data"])
+    whole_source = binding["protected"].get("whole_source")
+    if require_whole_source and whole_source is None:
+        raise ValueError("new inverse fits require the WFSR/Tübingen whole-source veto")
+    if whole_source is not None and (receipt.file_digest(data / WHOLE_SOURCE_RECEIPT) != whole_source
+                                     or binding["negative"].get("whole_source") != whole_source):
+        raise ValueError("the prepared inverse fit no longer binds the whole-source veto")
     if (path / "runtime/data").resolve() != data:
         raise ValueError("the prepared runtime mounts other corpus data")
     verify_data_inputs(data, binding["data_inputs"])
@@ -403,7 +442,7 @@ def cpu_probe(prepared: Path, out: Path, published: Path) -> dict:
 
 
 def execute(prepared: Path, phase: str, out: Path | None = None) -> None:
-    binding = check_prepared(prepared)
+    binding = check_prepared(prepared, require_whole_source=phase == "train")
     env = {**os.environ, "PYTHONPATH": str(prepared / "runtime/src"), "POLARS_MAX_THREADS": "2",
            "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1",
            "TORCHINDUCTOR_COMPILE_THREADS": "2"}
@@ -430,6 +469,7 @@ def main() -> None:
     for arg in ("data", "recipe", "run", "out"):
         prep.add_argument(f"--{arg}", required=True, type=Path)
     prep.add_argument("--workers", type=int, default=4, choices=range(1, 9))
+    prep.add_argument("--reuse-prepared", type=Path, help="reuse reachable scaffold masks from the prior series preparation")
     for phase in ("preflight", "_probe", "train"):
         parser = sub.add_parser(phase)
         parser.add_argument("--prepared", type=Path, required=True)
@@ -467,7 +507,8 @@ def main() -> None:
             staged.mkdir()
             with usage.Scope(whole=True) as meter:
                 report = prepare(args.data.resolve(), args.recipe.resolve(), args.run.resolve(),
-                                 staged, out, args.workers)
+                                 staged, out, args.workers,
+                                 args.reuse_prepared.resolve() if args.reuse_prepared is not None else None)
             report["usage"] = meter.report()
             receipt.write(staged / "manifest.json", report)
             staged.rename(out)
