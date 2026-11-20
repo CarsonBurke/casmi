@@ -64,6 +64,7 @@ CSR caches hold `index/*.parquet` (smiles, row; one part per commit, named by it
 | `molstore_k3_f8192_b370d7adc364` | 438G (excl 365G) on 11-12; 478G exclusive on 2026-11-18 | 14.47M SMILES **V** | Graph: `atom_feat` (A,9) i8, `bonds` (B,2) i16, `bond_feat` (B,3) i8. Fragments: `frag_lo/hi` u64 atom masks, `frag_cuts` i8, `frag_cut_bonds` (F,3) i16, `frag_formula` i32 → per-molecule `formulas` (U,16) i16, `formula_mass` f64. `status` i8 (0 ok 14.15M, 1 truncated 324k, 2 unusable 864). Drawn. 771 fragments and 279 per-molecule formulas per molecule **V** | `molstore.mol_cache().rows()` (CSRCache, `process_smiles`: RDKit parse and features, numba enumeration; ~1-5 ms per row) **V** | forward/score `candidate_store`, v4_data, v4_budget, rag_eval; e2s/kgroups (extends it through `kgroups.records`, ≤ 8 workers; no private store since 2026-11-12); studies/chimera_fault; scripts/fcp/prepare **I** | current. Bytes: formulas 129G, frag_hi 89G (sampled 3.3 % nonzero: 1.3 % of molecules have > 64 atoms) **V**, frag_lo 89G, cut_bonds 67G, frag_formula 45G, formula_mass 32G |
 | `molstore_k3_f8192_b370d7adc364` (append, 2026-11-19) | +31,480 records (index part `000016777932`) | 2017 NP world SMILES (`mmp_20261109` world, 324,191) the store lacked | the same records | `mol_cache().rows` in toy-holders R3 (`data/tmp/toys_20261119/holders/fragments/score.py`; 176.8 CPU-s, 10.4 GB anon, all in `rows`) | toy-holders R3 | current |
 | `molstore_k3_f8192_b370d7adc364` (append, 2026-11-19) | +~20G | +~840k SMILES (16.86M rows in `frag_off.bin` at 16:41 the same day, with other agents' appends) | the same records, for the same-formula store-bucket rivals of the toy-discriminate D/S/P truths the cache lacked | `mol_cache().rows(smiles, workers=8)` in `scripts/toys/discriminate/prepare.py` (branch toy-discriminate) | the toy's fragment pack (`data/tmp/toys_20261119/discriminate/pack`); any later reader of those rows | current; rows are part of the store above, not a separate store |
+| `molstore_k3_f8192_b370d7adc364` (listed placebo append) | +19,365,261 B with index | 578 exact archive-only f0 drawings, rows 17,957,727–17,958,304 | same shared fragment record; index part `000017957727` | `scripts.rerank.placebo recover-fragments` with the existing cache, 22.10 scoped CPU-s and .691 GiB scope anon | listed and insertion donor scorers; declared numerical controls in the listed placebo | part of the existing store |
 | `molstore_k3_f8192_901c868be249` | symlink | | → b370 | perf-integrate worktree digest | | stale alias |
 | `molgraph_a9_b3_max128` | 20G | 47.34M SMILES **V** | Byte record per structure: n, m, atom_feat (n×9 u8), bonds (m×2 u8), bond_feat (m×3 u8). Empty when unparsable, > 128 atoms or bad element. Drawn **V** | `molgraph.graph_cache()` (`encode`) **V** | inverse train (`MoleculeData`), ranking, score; studies csls, sigreg; scripts/inverse_architecture **I** | current. The same featurisation as molstore `atom_feat`/`bond_feat` |
 | `molgraph_a9_b3_max128` (append, 2026-11-12) | +166M (~465 B a record) | +356,085 SMILES; 47,699,868 rows after it (`off.bin`) **V** | the same records, for the reach_20261111 universe structures (canonical form) the store lacked | `graph_cache().rows(smiles, workers=4)` in decode `kcount.py prep` (job 19850, 0.07 CPU-h) **V** | decode reach count (`data/tmp/decode_20261112`: skeleton and frame keys per universe row) **I** | current; rows are part of the store above, not a separate store |
@@ -429,3 +430,31 @@ wrong-bag summaries, and resources. `probability_wall_first.json` (21,670 B) ret
 first host-cost receipt. `scripts/denovo/probability_wall.py` reads D1, the existing
 A and F score archives, K1 forced-truth read and T-C result. Consumers are D4 in ABLATIONS
 and the next writer-mechanism decision.
+
+The provenance follow-up under the same experiment uses the existing DreaMS shards and spectrum IDs in
+`data/tmp/dreams_20261108/emb`. It reads selected acquisition rows and does not extend that embedding cache.
+`scripts.rerank.source_bar` replays the archived within-origin coefficients and consumes the 24-moment public
+response inventory. Its `source_bar.csv`, `source_bar_public_bounds.csv`, and `source_bar_usage.json` are
+112,009 B together. They store the eight-AUC × four-scale grid, aggregate results by cell, and 64 compatible
+public-mixture ranges. `scripts.rerank.source_probe` evaluates five heads across source and formula folds.
+`source_probe_queries.parquet` has one row per issued-list query with out-of-fold RR and held-out origin quality.
+It is 288,774 B. The associated `source_probe_quality.csv`, `source_probe_rr.csv`,
+`source_probe_public_bounds.csv` and `source_probe_usage.json` summarize the per-method reads and 40 fits.
+Consumers for both studies are the [follow-up ablation record](../ABLATIONS.md#source-accuracy-requirement-and-listed-blocker-placebo-follow-up).
+
+The listed placebo read under `data/tmp/rerank_20261119/listed_placebo/` extends the usable f0 evidence to
+matched donor acquisitions while preserving the published v1 native manifest. The matcher and GPU writer
+are Astra's shared `inventory.py` and `scripts/toys/challenge_placebo_score.py`, bound by
+`scorer_inputs.sha256` (preparation) and `scorer_run_inputs.sha256` (scoring).
+`scripts.rerank.placebo` builds the explicit endpoint/donor ledgers and reads the shared kernel outputs.
+Consumers are the listed-blocker ablation, the insertion placebo and later compatible f0 readers.
+
+| Contents | Rows and binding | Bytes |
+| --- | --- | ---: |
+| `edges.parquet`, `bags.parquet`, `f_requests.parquet` | 12,870 plain-W1 blocker edges, 69,349 donor bags, deduplicated score requests including numerical controls | 1,255,143 |
+| `fragment_recovery.parquet`, `fragment_native_controls.parquet` | 578 shared molstore rows, 12 native parity checks | 4,670 |
+| `library_views.parquet` | 164,438 endpoint/bag rows with W1 entropy features and explicit missing reference evidence | 288,859 |
+| `scoring/f_results.parquet` | 145,260 keyed f0 view scores including retained controls | 676,091 |
+| `scoring/f/spectra/`, `scoring/f/acquisition.pt`, `scoring/f/corpus_scan_ids.npy` | 12,195 ordered donor/control scans, peak features and step-4737 encodings; reused through Astra's shared scorer | 76,127,372 |
+| `paired_margins.parquet`, `summary.csv`, `uncertainty.csv`, `structure_controls.csv` | 56,157 measured edge/reader/assay pairs, grouped contrasts, uncertainty and invariant provenance/count margins | 894,268 |
+| `*_usage.json`, `scoring/{prepare-f,gpu}.json`, `scoring/f/prepare.json`, `mlq_job.txt` and scorer receipts | CPU, GPU, checkpoint and numerical receipts; job 21750 | under 12 KiB |
