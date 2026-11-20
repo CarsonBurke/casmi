@@ -127,3 +127,17 @@ def test_head_learns_a_feature_that_marks_the_true_site_and_keeps_rows_aligned()
             opt.step()
         nll[spectral] = float(loss)
     assert nll[True] < 0.2 < nll[False]
+
+
+def test_boot_weights_truths_by_cut_count_and_resamples_whole_truths():
+    from casmi.studies.assembly_attach import Boot
+
+    # truth 0 has three cuts at RR 1, truth 1 one cut at RR 0: the cut-weighted mean is 3/4, not the truth mean 1/2
+    x = pl.DataFrame({"t": [0, 0, 0, 1], "rr_A": [1.0, 1.0, 1.0, 0.0], "rr_B": [0.0] * 4})
+    r = Boot(x, ["A", "B"], np.random.default_rng(0), n=500).ci(lambda m: m["A"] - np.maximum(m["B"], 0.0))
+    assert np.isclose(r["d"], 0.75)
+    # a resample holds whole truths, so its mean is 0, 3/4 or 1 (never 1/2 or 2/3, which split truth 0)
+    assert r["ci90"][0] >= 0.0 and r["ci90"][1] <= 1.0
+    b = Boot(x, ["A"], np.random.default_rng(1), n=500)
+    means = b.s["A"][b.idx].sum(1) / b.n[b.idx].sum(1)
+    assert set(np.round(means, 6)) <= {0.0, 0.75, 1.0}

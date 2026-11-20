@@ -729,6 +729,24 @@ def arm_scores() -> pl.DataFrame:
     return a
 
 
+class Boot:
+    """Truth-level bootstrap of statistics of cut-weighted arm means: truths are resampled, and each resample's
+    means weight a truth by its cut count, as the point estimate does."""
+
+    def __init__(self, x: pl.DataFrame, arms: list[str], rng: np.random.Generator, n: int = 2000):
+        g = x.group_by("t").agg(n=pl.len(), **{a: pl.col(f"rr_{a}").sum() for a in arms})
+        self.arms, self.n = arms, g["n"].to_numpy().astype(float)
+        self.s = {a: g[a].to_numpy() for a in arms}
+        self.idx = rng.integers(0, g.height, (n, g.height))
+
+    def ci(self, stat) -> dict:
+        """`stat` maps arm means to a number, elementwise (np.maximum, not max), so it runs on every resample at once."""
+        point = stat({a: self.s[a].sum() / self.n.sum() for a in self.arms})
+        n = self.n[self.idx].sum(1)
+        boot = stat({a: self.s[a][self.idx].sum(1) / n for a in self.arms})
+        return {"d": float(point), "ci90": [float(np.quantile(boot, .05)), float(np.quantile(boot, .95))]}
+
+
 def score() -> dict:
     """RR per cut and arm (`rr.parquet`), the summary by panel, pool and cut policy, the true-minus-swap
     log-probability of the true key, and the emitted-graph yield."""
@@ -756,6 +774,10 @@ def score() -> dict:
         rr = r if rr is None else rr.join(r.select("panel", "t", "b1", f"rr_{arm}", f"logp_{arm}"),
                                           on=["panel", "t", "b1"])
     rr = rr.join(cuts, on=["panel", "t", "b1"]).join(t, on=["panel", "t"])
+    # writer A trained on the exposed m4s targets: its reads of them are not evidence, so they are not scored
+    leaky = (pl.col("panel") == "m4s") & pl.col("exposed")
+    rr = rr.with_columns(pl.when(~leaky).then(pl.col(f"{k}_{arm}")).alias(f"{k}_{arm}")
+                         for arm in arms if arm.startswith("WA") for k in ("rr", "logp"))
     rr.write_parquet(OUT / "rr.parquet")
     summary = []
     groups = {"z_canonical": (pl.col("panel") == "z") & pl.col("canonical"),
@@ -773,33 +795,38 @@ def score() -> dict:
         if not x.height:
             continue
         rec = {"group": g, "cuts": x.height, "truths": x["t"].n_unique()}
-        for arm in arms:
+        head = [a_ for a_ in arms if not a_.startswith("WA") and a_ != "H1_swap"]
+        for arm in head:
             rec[arm] = float(x[f"rr_{arm}"].mean())
-        base = np.maximum(x["rr_P"].to_numpy(), x["rr_H0"].to_numpy())
-        # truth-level bootstrap of H1's lift over max(P, H0) (per-cut means within a truth)
-        lift = (x.with_columns(d=pl.col("rr_H1") - pl.Series(base)).group_by("t").agg(pl.col("d").mean())["d"]
-                .to_numpy())
-        boot = np.array([lift[rng.integers(0, len(lift), len(lift))].mean() for _ in range(2000)])
-        rec["H1_lift_vs_max_P_H0"] = float(np.mean(x["rr_H1"].to_numpy() - base))
-        rec["H1_lift_ci90"] = [float(np.quantile(boot, .05)), float(np.quantile(boot, .95))]
+        # the pre-registered lift: H1's mean against the better of the two spectrum-free means
+        lift = Boot(x, ["H1", "P", "H0"], rng)
+        rec["H1_lift"] = lift.ci(lambda m: m["H1"] - np.maximum(m["P"], m["H0"]))
+        rec["H1_minus_P"], rec["H1_minus_H0"] = lift.ci(lambda m: m["H1"] - m["P"]), lift.ci(lambda m: m["H1"] - m["H0"])
+        # the swap control, on the cuts that have a swap bag (the others carry no swap features)
         sw = x.filter(pl.col("has_swap"))
-        rec["swap_cuts"] = sw.height
-        for arm in ("P", "H0", "H1", "H1_swap"):
-            rec[f"{arm}_on_swap_cuts"] = float(sw[f"rr_{arm}"].mean())
-        if sw.height:  # the control: H1 on the swap bag against max(P, H0), truth-level bootstrap
-            d = (sw.with_columns(d=pl.col("rr_H1_swap") - pl.max_horizontal("rr_P", "rr_H0")).group_by("t")
-                 .agg(pl.col("d").mean())["d"].to_numpy())
-            boot = np.array([d[rng.integers(0, len(d), len(d))].mean() for _ in range(2000)])
-            rec["swap_minus_max_P_H0"] = float(np.mean(sw["rr_H1_swap"].to_numpy()
-                                                       - np.maximum(sw["rr_P"].to_numpy(), sw["rr_H0"].to_numpy())))
-            rec["swap_minus_max_P_H0_ci90"] = [float(np.quantile(boot, .05)), float(np.quantile(boot, .95))]
-        rec["logp_true_minus_swap_H1"] = float((sw["logp_H1"] - sw["logp_H1_swap"]).mean())
+        rec["swap_cuts"], rec["swap_truths"] = sw.height, sw["t"].n_unique()
+        if sw.height:
+            b = Boot(sw, ["P", "H0", "H1", "H1_swap"], rng)
+            rec["on_swap_cuts"] = {arm: float(sw[f"rr_{arm}"].mean()) for arm in ("P", "H0", "H1", "H1_swap")}
+            rec["H1_swap_minus_max_P_H0"] = b.ci(lambda m: m["H1_swap"] - np.maximum(m["P"], m["H0"]))
+            rec["H1_swap_minus_H0"] = b.ci(lambda m: m["H1_swap"] - m["H0"])
+            rec["H1_minus_H1_swap"] = b.ci(lambda m: m["H1"] - m["H1_swap"])
+            rec["logp_true_minus_swap_H1"] = float((sw["logp_H1"] - sw["logp_H1_swap"]).mean())
         rec["logp_H1_minus_H0"] = float((x["logp_H1"] - x["logp_H0"]).mean())
-        for arm in [c for c in arms if c.startswith("WA") and c.endswith("_true")]:
-            sw_ = sw.filter(pl.col(f"rr_{arm}").is_not_null())
+        for arm in [a_ for a_ in arms if a_.startswith("WA")]:  # the writer's cuts only: P and H1 on the same cuts
+            on = x.filter(pl.col(f"rr_{arm}").is_not_null())
+            if not on.height:
+                continue
+            b = Boot(on, [arm, "P", "H1"], rng)
+            rec[arm] = {"cuts": on.height, "truths": on["t"].n_unique(), "rr": float(on[f"rr_{arm}"].mean()),
+                        "P": float(on["rr_P"].mean()), "H1": float(on["rr_H1"].mean()),
+                        "minus_P": b.ci(lambda m, a_=arm: m[a_] - m["P"])}
             other = arm.replace("_true", "_swap")
-            if other in arms and sw_.height:
-                rec[f"logp_true_minus_swap_{arm}"] = float((sw_[f"logp_{arm}"] - sw_[f"logp_{other}"]).mean())
+            if arm.endswith("_true") and other in arms:
+                both = on.filter(pl.col(f"rr_{other}").is_not_null())
+                if both.height:
+                    rec[arm]["logp_true_minus_swap"] = float((both[f"logp_{arm}"] - both[f"logp_{other}"]).mean())
+                    rec[arm]["rr_on_swap_cuts"] = [float(both[f"rr_{arm}"].mean()), float(both[f"rr_{other}"].mean())]
         summary.append(rec)
     out = {"summary": summary, "yield": emitted_yield(a, rr), "no_high_res_truths":
            t.filter(pl.col("high_res") == 0).group_by("panel").len().to_dicts()}
@@ -872,7 +899,7 @@ def emitted_yield(a: pl.DataFrame, rr: pl.DataFrame, top: int = 25, workers: int
     from casmi import usage
 
     t = pl.read_parquet(OUT / "truths.parquet").select("panel", "t", "smiles")
-    canon = rr.filter("canonical").select("panel", "t", "b1")
+    canon = rr.filter(pl.col("canonical") & (pl.col("high_res") > 0)).select("panel", "t", "b1")  # the summary's cuts
     e = (a.join(canon, on=["panel", "t", "b1"]).sort(["panel", "t", "b1", "H1"], descending=[False, False, False, True])
          .group_by("panel", "t", "b1", maintain_order=True).head(top))
     cache = OUT / "metric_keys.parquet"  # metric keys made once a SMILES, kept for later reads
@@ -904,7 +931,7 @@ def emitted_yield(a: pl.DataFrame, rr: pl.DataFrame, top: int = 25, workers: int
             at_metric.append(tm in seen)
             at_ik.append(tk in ik)
             rr_metric.append(1 / (seen.index(tm) + 1) if tm in seen else 0.0)
-        rr_ik = rr.filter((pl.col("panel") == panel) & pl.col("canonical"))["rr_H1"]
+        rr_ik = rr.filter((pl.col("panel") == panel) & pl.col("canonical") & (pl.col("high_res") > 0))["rr_H1"]
         rec[panel] = {"cuts": len(at_ik), "emitted": emitted, "valid_share": valid / max(emitted, 1),
                       "distinct_metric_share": d_metric / max(valid, 1), "distinct_ik14_share": d_ik / max(valid, 1),
                       "truth_at_metric_key": float(np.mean(at_metric)), "truth_at_ik14": float(np.mean(at_ik)),
@@ -916,23 +943,40 @@ def emitted_yield(a: pl.DataFrame, rr: pl.DataFrame, top: int = 25, workers: int
 
 # --- the hidden translation -----------------------------------------------------------------------------------------
 
+def _per_truth(x: pl.DataFrame, arm: str) -> pl.DataFrame:
+    """Per truth, over the cuts the arm scored: RR at the canonical cut, the best cut and the mean cut, for the arm
+    and for P on the same cuts (the writer leaves cuts unread; the head arms score every cut)."""
+    y = x.filter(pl.col(f"rr_{arm}").is_not_null())
+    return y.group_by("t").agg(*[e for c, k in ((f"rr_{arm}", "arm"), ("rr_P", "P")) for e in (
+        pl.col(c).filter("canonical").max().alias(f"can_{k}"), pl.col(c).max().alias(f"best_{k}"),
+        pl.col(c).mean().alias(f"mean_{k}"))])
+
+
 def hidden() -> dict:
-    """Per query held x RR (canonical, any held cut: best or mean), z over A's misses at tau .6 and depth 2, the
-    M4 world sets by the prior's c times each arm's RR ratio to P on m4s cuts (and on z_np cuts); x .32 and .20."""
+    """Implied hidden share, held x RR per query (canonical cut; any held cut, best or mean), x .32 and x .20.
+
+    z: over A's misses at tau .6 and depth 2, counting a miss with no held cut as 0. A writer arm counts only the
+    misses whose truth it read, with P on the same misses beside it.
+    M4 world sets: the prior's per-truth c under each set, times the arm's ratio to P measured on the spectral
+    panel's truths (m4s; z_np as a second reading), one ratio per statistic (canonical, best, mean)."""
     rr = pl.read_parquet(OUT / "rr.parquet").filter(pl.col("high_res") > 0)
-    arms = [c[3:] for c in rr.columns if c.startswith("rr_")]
+    arms = [c[3:] for c in rr.columns if c.startswith("rr_") and c != "rr_P"]
     out = {"z": {}, "m4": {}}
     z = rr.filter((pl.col("panel") == "z") & pl.col("k2_t0.6"))
-    reads = pl.read_parquet(OUT / "truths.parquet").filter((pl.col("panel") == "z") & (pl.col("high_res") > 0))
-    miss = reads.filter(~pl.col("reach_at25"))
+    miss = pl.read_parquet(OUT / "truths.parquet").filter(
+        (pl.col("panel") == "z") & (pl.col("high_res") > 0) & ~pl.col("reach_at25")).select("t", "pool")
+    stats = ("can", "best", "mean")
     for arm in arms:
-        c = pl.col(f"rr_{arm}")
-        per = z.group_by("t").agg(can=c.filter("canonical").max(), best=c.max(), mean=c.mean())
-        per = miss.select("t", "pool").join(per, on="t", how="left").fill_null(0.0)
-        out["z"][arm] = {k: float(per[k].mean()) for k in ("can", "best", "mean")} | {
-            f"{k}_np": float(per.filter(pl.col("pool") == "z_np")[k].mean()) for k in ("can", "best", "mean")}
-        out["z"][arm]["hidden_w32"] = {k: .32 * v for k, v in out["z"][arm].items() if not k.endswith("_np")}
-    # M4 world: the prior's per-truth c under each set, scaled by RR_arm / RR_P on the spectral panel's cuts
+        per = _per_truth(z, arm)
+        per = (miss.join(per, on="t", how="inner") if arm.startswith("WA") else
+               miss.join(per, on="t", how="left").fill_null(0.0))
+        rec = {"misses": per.height}
+        for pool, y in (("", per), ("_np", per.filter(pl.col("pool") == "z_np"))):
+            for k in stats:
+                rec[f"{k}{pool}"], rec[f"{k}{pool}_P"] = float(y[f"{k}_arm"].mean()), float(y[f"{k}_P"].mean())
+        rec["hidden"] = {f"{k}_w{w}": w / 100 * rec[k] for k in stats for w in (32, 20)}
+        out["z"][arm] = rec
+    # M4 world: the prior's per-truth c under each set
     o = ac.ROOT / "data/tmp/assembly_20261119/m4"
     t = pl.read_parquet(o / "truths.parquet").select("t", "mol_id")
     s = pl.read_parquet(ac.MMP / "sample.parquet").filter(pl.col("group") == "target").select(
@@ -944,29 +988,27 @@ def hidden() -> dict:
     c = c.filter("k2_tnone")
     per = c.group_by("t").agg(can=pl.col("rr_prior").filter("canonical").max(), best=pl.col("rr_prior").max(),
                               mean=pl.col("rr_prior").mean(), held_can=pl.col("canonical").any())
-    t = t.join(per, on="t", how="left").with_columns(pl.col("can", "best", "mean").fill_null(0.0),
-                                                     pl.col("held_can").fill_null(False))
+    t = t.join(per, on="t", how="left").with_columns(pl.col(*stats).fill_null(0.0), pl.col("held_can").fill_null(False))
     sets = {"all": pl.lit(True), "residual": ~pl.col("h1") & ~pl.col("grammar"), "beyond_union": ~pl.col("h1"),
             "beyond_literal": ~pl.col("literal")}
     held_any = pl.read_parquet(o / "cuts.parquet").group_by("t").agg(pl.col("k2_tnone").any().alias("any_held"))
     t = t.join(held_any, on="t", how="left").with_columns(pl.col("any_held").fill_null(False))
-    m = rr.filter(pl.col("panel") == "m4s")
-    znp = rr.filter((pl.col("panel") == "z") & (pl.col("pool") == "z_np"))
+    # each statistic's ratio of arm to P over the same truths and cuts of the spectral panel
     ratios = {}
-    for src, x in (("m4s", m), ("z_np", znp)):
-        for policy, f in (("can", pl.col("canonical")), ("all", pl.lit(True))):
-            y = x.filter(f)
-            for arm in arms:
-                if y[f"rr_{arm}"].null_count() < y.height:
-                    ratios[(src, policy, arm)] = float(y[f"rr_{arm}"].mean() / max(y["rr_P"].mean(), 1e-9))
+    for src, x in (("m4s", rr.filter(pl.col("panel") == "m4s")),
+                   ("z_np", rr.filter((pl.col("panel") == "z") & (pl.col("pool") == "z_np")))):
+        for arm in arms:
+            per_ = _per_truth(x, arm)
+            if per_.height:
+                ratios[(src, arm)] = {"truths": per_.height} | {
+                    k: float(per_[f"{k}_arm"].mean() / max(per_[f"{k}_P"].mean(), 1e-9)) for k in stats}
     for name, f in sets.items():
         x = t.filter(f)
         rec = {"truths": x.height, "held_canonical": float(x["held_can"].mean()), "held_any": float(x["any_held"].mean()),
-               "prior_c": {k: float(x[k].mean()) for k in ("can", "best", "mean")}}
-        for (src, policy, arm), r in ratios.items():
-            for k in (("can",) if policy == "can" else ("best", "mean")):
-                rec.setdefault(src, {}).setdefault(arm, {})[k] = r * rec["prior_c"][k]
-                rec[src][arm][f"{k}_hidden_w32"] = .32 * r * rec["prior_c"][k]
+               "prior_c": {k: float(x[k].mean()) for k in stats}}
+        for (src, arm), r in ratios.items():
+            rec.setdefault(src, {})[arm] = {k: r[k] * rec["prior_c"][k] for k in stats} | {
+                f"{k}_hidden_w{w}": w / 100 * r[k] * rec["prior_c"][k] for k in stats for w in (32, 20)}
         out["m4"][name] = rec
     out["ratios"] = {"|".join(k): v for k, v in ratios.items()}
     (OUT / "hidden.json").write_text(json.dumps(out, indent=1, default=float) + "\n")
