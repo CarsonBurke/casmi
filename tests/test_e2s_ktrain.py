@@ -635,14 +635,16 @@ KG_CANDS = [  # group, kind, key, owner, row, drawn
 TOY_MOL = (2, 0, 1, 0, 2, 1)
 
 
-def write_kgroups(out) -> None:
+def write_kgroups(out, extra_cands=()) -> None:
     rows = [r for _, _, _, r, _ in KG_MEMBERS]
     pl.DataFrame({"mol_id": [m for m, *_ in KG_MEMBERS], "group": [g for _, g, *_ in KG_MEMBERS],
+                  "formula": [f"F{g}" for _, g, *_ in KG_MEMBERS],
                   "split": [s for _, _, s, _, _ in KG_MEMBERS], "row": rows, "list_row": rows,
                   "e180": [e for *_, e in KG_MEMBERS], "spectra": [[3 * TOY_MOL[r] + a for a in range(3)] for r in rows]},
                  schema_overrides={"spectra": pl.List(pl.Int64)}).write_parquet(out / "members.parquet")
-    pl.DataFrame(KG_CANDS, schema={"group": pl.Int64, "kind": pl.UInt8, "key": pl.String, "owner": pl.Int64,
+    pl.DataFrame(KG_CANDS + list(extra_cands), schema={"group": pl.Int64, "kind": pl.UInt8, "key": pl.String, "owner": pl.Int64,
                                    "row": pl.Int64, "drawn": pl.Boolean}, orient="row").write_parquet(out / "cands.parquet")
+    pl.DataFrame({"row": range(8), "smiles": [f"S{r}" for r in range(8)]}).write_parquet(out / "smiles.parquet")
 
 
 def test_groups_drop_s2_truth_keys_from_training_lists(tmp_path):
@@ -655,22 +657,36 @@ def test_groups_drop_s2_truth_keys_from_training_lists(tmp_path):
     assert g.truth_pos.tolist() == [0, 1, 2, 0, 1, 0, 1, -1]
 
 
-def test_groups_exclude_held_panel_scans_and_structures_from_training_only(tmp_path):
+def test_groups_exclude_held_panel_scans_and_structures_from_training_only(tmp_path, monkeypatch):
     from casmi.data.held_panels import Exclusion
+    from casmi.e2s import isomers
 
-    write_kgroups(tmp_path)
+    # Group 2 also lists two held structures its stored keys miss: a drawn copy without a key (row 6) and a row keyed
+    # otherwise than its structure (row 7). Only their structures (re-keyed) say so.
+    write_kgroups(tmp_path, [(2, 3, "", 105, 6, True), (2, 3, "Y7", 106, 7, False)])
+    rekeyed = {"S6": "H6", "S7": "H7"}
+    asked = []
+
+    def keys_of(smiles, workers=1):
+        asked.extend(smiles)
+        return np.asarray([rekeyed.get(s, s.replace("S", "R")) for s in smiles], "S14")
+
+    monkeypatch.setattr(isomers, "metric_keys_of", keys_of)
     spectra = np.zeros(9, bool)
     spectra[[3, 7]] = True  # one of molecule 1's scans and one of molecule 2's
-    # Held structures: member 101 (K101, its truth row in group 0), S2's member 104 (read, never trained: untouched)
-    # and the rival X4 of group 2.
-    ex = Exclusion(spectra=spectra, mols=np.array([101, 104]), keys=pl.Series(["K101", "K104", "X4"]))
+    # Held structures: member 101 (K101, its truth row in group 0), S2's member 104 (read, never trained: untouched),
+    # the rival X4 of group 2 and the structures H6 and H7 of formula F2.
+    ex = Exclusion(spectra=spectra, mols=np.array([101, 104]), keys=pl.Series(["K101", "K104", "X4", "H6", "H7"]),
+                   formulas=pl.Series(["F0", "F2"]))
     g = Groups.load(np.array([1]), tmp_path, ex)
+    # Only held formulas' unheld groups are re-keyed (groups 0 and 2, after S2's and before the guard's drops).
+    assert sorted(asked) == ["S0", "S1", "S2", "S5", "S6", "S7"]
     got = [g.spec[g.spec_off[i] : g.spec_off[i + 1]].tolist() for i in range(len(g.mol_id))]
     assert got == [[6, 8], [], [4, 5], [0, 1, 2], [6, 7, 8], [4, 5], [6, 8], [0, 1, 2]]  # S2 (103, 104) keeps all
     assert g.excluded == 3 + 1 + 1 + 1 + 1
-    # Group 0 loses K101 by key; group 2 loses X4 by key and its keyless row 1, which is 101's database form (as
-    # S2's rows go). S2's list is whole.
-    assert g.guarded == 1 + 2 and np.diff(g.g_off).tolist() == [3, 6, 2, 0]
+    # Group 0 loses K101 by key; group 2 loses X4 by key, its keyless row 1, which is 101's database form (as S2's
+    # rows go), and rows 6 and 7 by their structures. S2's list is whole.
+    assert g.guarded == 1 + 4 and np.diff(g.g_off).tolist() == [3, 6, 2, 0]
     assert g.l_row[g.g_off[0] : g.g_off[1]].tolist() == [0, 2, 5]
     assert g.truth_pos.tolist() == [0, -1, 1, 0, 1, 0, 1, -1]
     assert g.trains.tolist() == [True, False, True, False, False, True, True, True]

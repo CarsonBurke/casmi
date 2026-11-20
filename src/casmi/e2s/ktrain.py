@@ -246,8 +246,8 @@ class Groups:
         very record of an S2 member's database form). `exclude` (`casmi.data.held_panels`): held-out panels'
         structures and scans, which nothing trains on, outside S2 (read, never trained on): no training member
         keeps a held scan, a held member keeps none, and no training list keeps a held structure (by key, or by a
-        held member's store rows), as S2's are taken out. A member left without spectra stops training (`trains`)
-        but keeps its place and group."""
+        held member's store rows, or by its structure re-keyed: a held formula's list rows), as S2's are taken
+        out. A member left without spectra stops training (`trains`) but keeps its place and group."""
         m = pl.read_parquet(groups / "members.parquet").sort("mol_id")
         c = pl.read_parquet(groups / "cands.parquet").with_row_index("i").sort("group", "i")
         held = pl.col("group").is_in(pl.Series(held_groups).implode())
@@ -264,8 +264,21 @@ class Groups:
             held_m = (m["mol_id"].is_in(pl.Series(exclude.mols).implode()) & ~m["group"].is_in(
                 pl.Series(held_groups).implode())).to_numpy()
             gm = m.filter(pl.Series(held_m))
+            # A list row's stored key can miss its identity: a drawn copy is listed without one, and a stored key
+            # can differ from the structure's metric key. So every row of a held formula's group is keyed again from
+            # its structure (`casmi.chem.metric_key`, through the cross-run key cache).
+            from casmi.e2s.isomers import metric_keys_of
+
+            # A held formula's groups, and any group listing a held key (a held structure without a corpus record has
+            # no formula here; its group is found by its listed key).
+            held_f = pl.concat([m.filter(pl.col("formula").is_in(exclude.formulas.implode()))["group"],
+                                c.filter(pl.col("key").is_in(exclude.keys.implode()))["group"]]).unique().implode()
+            suspect = c.filter(~held & pl.col("group").is_in(held_f))["row"].unique()
+            smiles = pl.read_parquet(groups / "smiles.parquet").join(suspect.to_frame(), on="row", how="semi")
+            rekeyed = smiles.with_columns(key=pl.Series(metric_keys_of(smiles["smiles"].to_list(), 8).astype(str)))
+            held_rows = rekeyed.filter(pl.col("key").is_in(exclude.keys.implode()))["row"]
             out = ~held & (pl.col("key").is_in(exclude.keys.implode())
-                           | pl.col("row").is_in(pl.concat([gm["row"], gm["list_row"]]).unique().implode()))
+                           | pl.col("row").is_in(pl.concat([gm["row"], gm["list_row"], held_rows]).unique().implode()))
             assert c.filter(out & (pl.col("kind") == 0) & ~pl.col("owner").is_in(gm["mol_id"].implode())).height == 0, \
                 "a held structure is an unheld member's truth"
             guarded = c.filter(out).height
