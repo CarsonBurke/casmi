@@ -518,6 +518,16 @@ def test_writer_release_carries_source_checkpoint_entry_point_and_arguments(buil
     for name in ("src/casmi/__init__.py", "run/best.pt", "casmi-writer.json"):
         assert (clone / name).read_bytes() == (release / name).read_bytes()
     assert (clone / "compile_cache.py").read_text() == "compiler = 1\n"
+    visible = shared / "raw/competition/test.parquet"
+    visible.parent.mkdir(parents=True)
+    visible.write_bytes(b"the visible placeholder")
+    builder.stage_writer("reduced-writer", None, None, 500, frozen=release, data_root=shared, commit_queries=40)
+    reduced = json.loads((shared / "kaggle/reduced-writer/casmi-writer.json").read_text())
+    assert reduced == {**header, "commit_queries": {"molecules": 40, "test_sha256": builder.file_digest(visible)["sha256"]}}
+    builder.stage_writer("full-writer", None, None, 500, frozen=shared / "kaggle/reduced-writer", data_root=shared)
+    assert json.loads((shared / "kaggle/full-writer/casmi-writer.json").read_text()) == header
+    with pytest.raises(ValueError, match="at least one molecule"):
+        builder.stage_writer("empty-writer", None, None, 500, frozen=release, data_root=shared, commit_queries=0)
     (release / "src/casmi/__init__.py").write_text("modified after release\n")
     with pytest.raises(ValueError, match="source does not match"):
         builder.stage_writer("stale-writer", None, None, 500, frozen=release, data_root=shared)

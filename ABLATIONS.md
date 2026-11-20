@@ -21380,7 +21380,37 @@ score.
 
 **What would make the board sharper.** Variants with high ρ (changes confined to queries where the evidence says
 they help) need far fewer touched molecules. Subset probes, which split .510's credit along a runtime-observable
-property, give about .04-SD reads of quantities no offline panel identifies. The cheapest speed-up per variant, not
-built, is a commit run on a few visible queries, with the full set only on the scoring rerun. It saves about 3.2 h
-per submission, at the cost of the full-scale T4 rehearsal; that is acceptable only for seam-level variants of the
-proven .510 path.
+property, give about .04-SD reads of quantities no offline panel identifies. The cheapest speed-up per variant is a
+commit run on a few visible queries, with the full set only on the scoring rerun. It gives up the full-scale T4
+rehearsal, which is acceptable only for seam-level variants of the proven .510 path. The lead approved building it
+(below).
+
+**5. Reduced commit run (built, not yet run on Kaggle).**
+- Mechanism:
+  - `build_assets.py --writer SLUG --commit-queries N` writes `commit_queries = {molecules: N, test_sha256}` into
+    the writer header. The digest is of the local visible `test.parquet`.
+  - The kernel (`kaggle/writer/casmi_w1_writer.py`, `commit_subset`) converts only the first N molecule_ids' spectra,
+    and only when three things hold: the run is not the scoring rerun, it is not a stage check, and the attached
+    test set has the pinned digest.
+  - The full `sample_submission.csv` is still passed, so the commit output has 400 rows and the rest get `CCO`.
+  - The hidden set can never be cut: it fails both the rerun flag and the digest. If the Kaggle mount differs from
+    the local bytes, the run fails safe to a full commit and logs it.
+  - A frozen clone drops the key unless it is set again.
+  - Tests cover the commit, rerun and other-test-set cases in the kernel, and the header pin and clone drop in the
+    builder.
+- Expected saving:
+  - v4's log shows a commit run that is almost entirely per-query: candidates and features (≈ 7,000 s), guided
+    seeds and pool (≈ 3,500 s) and the writer (794 s) all scale with the number of queries.
+  - Fixed costs are a few hundred seconds: the analog index (~340 s), the conversion and the compile warm-up.
+  - So N = 40 should commit in about 25-40 min instead of 3.3 h. This is a projection, not a measurement.
+- Validation plan, on the probe's successor:
+  - The commit log must say `commit run answers 40 of 400`.
+  - `writer/plain.csv` on those 40 must match v4's plain lists within the measured jitter. If not, W1 has a
+    cross-query dependence, which does not affect the scored rerun but would make the subset a poor rehearsal.
+  - The scored rerun must post a score consistent with the variant's prediction.
+- The kernel script to push for it is main's `casmi_w1_writer.py` plus this change, not f13f5d1's.
+  - With no pins and no archive attached, its pipefast hooks are inert.
+  - Its only remaining difference from v4 is that it passes the worker count explicitly:
+    `min(affinity, 8)`. The old default was `os.cpu_count()` (capped at 8 in `w1.py`). The two agree unless the
+    container's affinity is narrower than its CPU count, which is unverified on T4. Worker count should change only
+    parallelism; that is also unverified, and the 40-list parity check would catch it.

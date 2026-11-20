@@ -256,6 +256,38 @@ def test_bootstrap_budgets_workers_and_routes_the_compiler_archive(bootstrap, mo
     assert submit[submit.index("--workers") + 1] == "3"
 
 
+@pytest.mark.parametrize("case", ["commit", "rerun", "other_test_set"])
+def test_a_reduced_commit_run_answers_only_the_pinned_visible_placeholders_first_molecules(bootstrap, monkeypatch, case):
+    test = bootstrap.INPUT / "competition/test.parquet"
+    test.parent.mkdir(parents=True)
+    pl.DataFrame({"molecule_id": ["m3", "m1", "m2", "m1"], "peak": [3, 1, 2, 4]}).write_parquet(test)
+    (test.parent / "sample_submission.csv").write_text("molecule_id,smiles\nm1,C\nm2,C\nm3,C\n")
+    pin = hashlib.sha256(test.read_bytes()).hexdigest() if case != "other_test_set" else "0" * 64
+    header = {"arguments": {}, "commit_queries": {"molecules": 2, "test_sha256": pin}}
+    for bundle, marker, content in (("assets", "casmi-assets.json", {}), ("overlay", "casmi-overlay.json", {"mode": "ranker"}),
+                                    ("writer", "casmi-writer.json", header)):
+        path = bootstrap.INPUT / bundle / marker
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(content))
+    for bundle in ("overlay", "writer"):
+        (bootstrap.INPUT / bundle / "src").mkdir()
+    monkeypatch.setattr(bootstrap, "verify", lambda writer: None)
+    if case == "rerun":
+        monkeypatch.setenv(bootstrap.RERUN, "Batch")
+    calls = []
+    monkeypatch.setattr(bootstrap.subprocess, "run", lambda args, **kwargs: calls.append(args))
+    bootstrap.main()
+    convert = next(args for args in calls if "casmi.data.test_set" in args)
+    answered = Path(convert[convert.index("--src") + 1])
+    submit = calls[-1][calls[-1].index("--") + 1:]
+    assert Path(submit[submit.index("--sample") + 1]) == test.parent / "sample_submission.csv"
+    if case != "commit":
+        assert answered == test
+        return
+    assert answered == bootstrap.TREE / "commit/test.parquet"
+    assert pl.read_parquet(answered).sort("peak").rows() == [("m1", 1), ("m2", 2), ("m1", 4)]
+
+
 def test_compiler_archive_requires_matching_writer_runtime_and_payload(tmp_path, monkeypatch):
     import torch
 

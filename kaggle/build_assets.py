@@ -458,13 +458,20 @@ def committed_source() -> str:
 
 
 def stage_writer(slug: str, run: Path | None, weight: float | None, top: int, stage: dict[str, str] | None = None,
-                 *, frozen: Path | None = None, data_root: Path | None = None, probe: str | None = None) -> None:
+                 *, frozen: Path | None = None, data_root: Path | None = None, probe: str | None = None,
+                 commit_queries: int | None = None) -> None:
     """Stage writer release `slug`: the source tree, `run`'s best.pt as `run/best.pt`, the frozen release's entry
     point (`kaggle/writer/w1.py`) and the header the kernel reads the stage's arguments from (`arguments`:
-    `casmi.aligned.serve`'s options by name; `stage` adds to the weight and the shortlist)."""
+    `casmi.aligned.serve`'s options by name; `stage` adds to the weight and the shortlist).
+
+    `commit_queries` makes the kernel's commit run answer only that many visible molecules (the rest get the fallback),
+    pinned to the visible test set's digest so that no other test set is ever cut; the scoring rerun answers all."""
     if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
         raise ValueError("writer slug must be a single dataset name other than assets")
-    destination = (ROOT / "data" if data_root is None else data_root) / "kaggle" / slug
+    data = ROOT / "data" if data_root is None else data_root
+    destination = data / "kaggle" / slug
+    if commit_queries is not None and commit_queries < 1:
+        raise ValueError("a reduced commit run answers at least one molecule")
     if frozen is not None:
         if frozen.resolve() == destination.resolve():
             raise ValueError("use a separate slug for the frozen writer performance release")
@@ -488,6 +495,10 @@ def stage_writer(slug: str, run: Path | None, weight: float | None, top: int, st
     header.pop("probe", None)
     if probe is not None:
         header["probe"] = probe  # read by the entry point (`w1.py` PROBES), never passed to the stage
+    header.pop("commit_queries", None)
+    if commit_queries is not None:  # read by the kernel (`casmi_w1_writer.py`), never passed to the stage
+        visible = file_digest(data / "raw/competition/test.parquet")["sha256"]
+        header["commit_queries"] = {"molecules": commit_queries, "test_sha256": visible}
 
     def build(out: Path) -> None:
         if frozen is None:
@@ -544,6 +555,8 @@ def main() -> None:
     ap.add_argument("--legacy-folds", type=int, help="explicit fold count from an unmanaged ranker's recipe; not provenance")
     ap.add_argument("--probe", choices=sorted(writer_probes()),
                     help="make the writer release a leaderboard probe (`kaggle/writer/w1.py` PROBES)")
+    ap.add_argument("--commit-queries", type=int, metavar="N",
+                    help="the kernel's commit run answers only the first N visible molecules; the scoring rerun all")
     ap.add_argument("--overlay", metavar="SLUG")
     ap.add_argument("--frozen-w1", type=Path, help="source W1 overlay for a performance-only copy with the same rankers")
     ap.add_argument("--inverse-catalogue", type=Path, help="bind a separately mounted catalogue cache to the frozen W1 overlay")
@@ -563,13 +576,16 @@ def main() -> None:
         ap.error("--frozen-writer requires --writer")
     if args.probe is not None and not args.writer:
         ap.error("--probe requires --writer")
+    if args.commit_queries is not None and not args.writer:
+        ap.error("--commit-queries requires --writer")
     if args.data_root is not None and not (args.overlay or args.writer):
         ap.error("--data-root requires --overlay or --writer")
     if args.writer:
         if args.frozen_writer is None and (args.run is None or args.weight is None):
             ap.error("--writer requires --run and --weight")
         stage_writer(args.writer, args.run, args.weight, args.top, dict(x.split("=", 1) for x in args.stage),
-                     frozen=args.frozen_writer, data_root=args.data_root, probe=args.probe)
+                     frozen=args.frozen_writer, data_root=args.data_root, probe=args.probe,
+                     commit_queries=args.commit_queries)
         return
     try:
         inverse = None if args.inverse is None else inverse_models(args.inverse)

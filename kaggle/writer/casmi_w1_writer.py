@@ -12,6 +12,11 @@ Every run is the whole pipeline, on whatever test set is attached: a commit run 
 (400 molecules) and is the release's rehearsal on the competition's hardware; it also leaves W1's own answers and the
 stage's report in the output (`writer/`). The scoring rerun leaves submission.csv alone.
 
+A writer release whose header sets `commit_queries` (`build_assets.py --commit-queries N`) shortens the commit run: when
+the attached test set is the visible placeholder it pins by digest, only its first N molecules (by molecule_id) are
+answered and the rest get the fallback, so a seam variant reaches the scoring rerun hours sooner. Any other test set,
+and every scoring rerun, is answered whole.
+
 A fourth dataset marked `casmi-ranked.json` (a served ranking of the visible test, `ranked.parquet`) makes the run a
 check of the writer stage alone: the stage's output and report are left in `writer/` and no submission is written,
 so such a version cannot be submitted.
@@ -66,6 +71,34 @@ def verify(root: Path) -> None:
 
 def stamp(what: str) -> None:
     print(f"[{time.monotonic() - START:7.0f}s] {what}", flush=True)
+
+
+def commit_subset(header: dict, test: Path, rerun: bool, check: Path | None) -> Path:
+    """The test set this run answers: `test`, or for a reduced commit run (`commit_queries`) the pinned visible
+    placeholder's first molecules, every spectrum of each, written under the tree."""
+    if (spec := header.get("commit_queries")) is None or check is not None:
+        return test
+    if rerun:
+        print("commit_queries: scoring rerun, answering the whole test set", flush=True)
+        return test
+    with test.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != spec["test_sha256"]:
+            print("commit_queries: the test set is not the pinned visible placeholder, answering all of it", flush=True)
+            return test
+    # After the release's wheels are installed, like everything the pipeline imports.
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+
+    table = pq.read_table(test)
+    molecules = sorted(set(table.column("molecule_id").to_pylist()))
+    kept = molecules[:spec["molecules"]]
+    subset = TREE / "commit/test.parquet"
+    subset.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(table.filter(pc.is_in(table["molecule_id"], value_set=pa.array(kept))), subset)
+    print(f"commit_queries: commit run answers {len(kept)} of {len(molecules)} visible molecules; "
+          "the rest get the fallback, and the scoring rerun answers the whole test set", flush=True)
+    return subset
 
 
 def inverse_catalogue_env(header: dict, overlay: Path, assets: Path) -> dict[str, str]:
@@ -157,7 +190,8 @@ def main() -> None:
         subprocess.run([sys.executable, *(["-m"] if module else []), *map(str, args)], check=True, cwd=TREE,
                        env={**os.environ, **writer_env, **(extra_env or {}), "PYTHONPATH": str(path)})
 
-    run("casmi.data.test_set", "--src", test)
+    sample = test.parent / "sample_submission.csv"
+    run("casmi.data.test_set", "--src", commit_subset(header, test, rerun, check))
     stamp("test set converted")
     if check is not None:
         keep.mkdir(parents=True)
@@ -173,7 +207,7 @@ def main() -> None:
     mount_entropy_reference(w1_header, overlay, assets, TREE)
     run(writer / "w1.py", "--release", writer, "--source", source, "--test", TREE / "data/test", "--work", work,
         "--workers", workers,
-        *([] if rerun else ["--keep", keep]), "--", "--mode", mode, "--sample", test.parent / "sample_submission.csv",
+        *([] if rerun else ["--keep", keep]), "--", "--mode", mode, "--sample", sample,
         "--workers", workers, "--out", WORK / "submission.csv", module=False,
         extra_env=inverse_catalogue_env(w1_header, overlay, assets))
     stamp("submission written")
