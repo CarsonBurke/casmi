@@ -24,6 +24,8 @@ PHASES = (
     "writer-pack", "writer-read", "writer-read-post", "writer-decode", "writer-written-pack", "writer-written-read",
     "writer-written-post", "writer", "issue", "compare", "catalogue-q",
 )
+GPU_PHASES = frozenset(("inverse-base", "inverse-guided", "stage2", "readout",
+                        "writer-read", "writer-decode", "writer-written-read"))
 
 
 def digest(path: Path) -> dict:
@@ -540,6 +542,10 @@ def main() -> None:
         stage = Path(temp)
         with usage.Scope(whole=True, interval=0.05) as scope:
             result = action(args, stage)
+        if args.phase in GPU_PHASES:
+            from torch import cuda
+
+            result["gpu_peak_bytes"] = {"allocated": cuda.max_memory_allocated(), "reserved": cuda.max_memory_reserved()}
         binding = {
             "phase": args.phase, "query_range": [args.start, args.stop], "parents": saved,
             "reference": reference, "query_input": query_input,

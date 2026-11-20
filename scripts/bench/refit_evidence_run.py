@@ -48,7 +48,7 @@ def read_part(data: Path, root: Path, part: dict, idx: int, pack: Path, out: Pat
         model_id = receipt.file_digest(checkpoint)["sha256"]
         made = subprocess.check_output([
             "mlq", "--idempotency-key", f"{job_name}-{plan_id[:16]}-{model_id[:16]}", "submit", "--json",
-            "--name", job_name, "--priority", "0", "--max-parallel-runs", "1", "--cwd", str(ROOT),
+            "--name", job_name, "--priority", "0", "--max-parallel-runs", "2", "--cwd", str(ROOT),
             "--time-limit", str(bound), "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
             "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "--", *command,
         ], text=True)
@@ -102,10 +102,16 @@ def evidence(a) -> None:
     stage(scoped("scripts.bench.refit_evidence", "--donors", a.donors, "--roster", a.roster, "--plan", next_path,
                  "--inverse", a.root / "inverse-scores", "--reference", a.root / "reference-scores",
                  "--out", a.out, *extra), a.out)
-    receipt.write(a.root / "cost.json", {"lease_s": leased, "parts": len(parts)})
+    costs = {}
+    for name in ("packs", "reference-scores", "inverse-scores"):
+        scopes = [json.loads(path.read_text())["scope"] for path in (a.root / name).glob("*/manifest.json")]
+        costs[name] = {"cpu_s": sum(r["cpu_s"] for r in scopes), "anon_peak_gb": max(r["anon_peak_gb"] for r in scopes)}
+    receipt.write(a.root / "cost.json", {"lease_s": leased, "parts": len(parts), "scope": costs})
 
 
 def main() -> None:
+    if os.getpriority(os.PRIO_PROCESS, 0) < 10:
+        os.setpriority(os.PRIO_PROCESS, 0, 10)
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("data", "root", "donors", "roster", "reference", "hits", "recipe", "checkpoint", "out"):
         p.add_argument(f"--{name}", type=Path, required=True)

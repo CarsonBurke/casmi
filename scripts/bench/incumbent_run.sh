@@ -70,10 +70,15 @@ case "$phase" in
             exit 2
         fi
         uid=$(id -u)
+        parallel=2
+        if [[ "$phase" == readout ]]
+        then
+            parallel=3
+        fi
         export PYTHONPATH="$worktree/src"
         exec "$repo/.venv/bin/python" "$here/incumbent_budget.py" \
             --ledger "$trial/incumbent/gpu-leases.json" --name "casmi-bench-$arm-$part-$phase" --limit "$limit" \
-            -- --max-parallel-runs 1 --priority 2 --cwd "$worktree" \
+            -- --max-parallel-runs "$parallel" --priority 2 --cwd "$worktree" \
             --env "XDG_RUNTIME_DIR=/run/user/$uid" --env "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" \
             -- "${command[@]}"
         ;;
