@@ -21,7 +21,7 @@ from casmi import usage
 from casmi.e2s.fragment_channel import FragmentChannel, PeakAxisChannel
 from casmi.e2s.kpack import ranges
 from casmi.receipt import file_digest
-from scripts.physics.joint_judge import IndependentFragmentJudge
+from scripts.physics.joint_judge import IndependentFragmentJudge, NullFragmentChannel
 
 FRAGMENT_WIDTH = 32
 
@@ -223,6 +223,7 @@ def price(config):
             "max_batch_candidate_peak_cells": max_cells,
             "both_arm_candidate_peak_visits": 2 * cell_visits,
             "largest_float32_candidate_peak_matrix_bytes": max_cells * channel.d * 4,
+            "token_only_batches": batches if config.get("token_baseline") else 0,
         })
     return {"stages": result, "device_run": False}
 
@@ -255,6 +256,8 @@ def run(config, out, device_name="cuda"):
     names = ("independent_fragment_pooled", "independent_fragment_axial") if axial else (
         "independent_fragment", "independent_fragment_sham")
     channels = dict(zip(names, (channel, control_channel), strict=True))
+    if config.get("token_baseline"):
+        channels["independent_token_only"] = NullFragmentChannel(channel.width)
     models = {}
     for arm, evidence in channels.items():
         # Same parameter initialization across arms. Both see the same host batch order.

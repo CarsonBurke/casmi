@@ -7,6 +7,17 @@ from torch import nn
 from casmi.e2s.fragment_channel import FragmentChannel
 
 
+class NullFragmentChannel(nn.Module):
+    """Leave the Judge's channel input width fixed for the token-only control."""
+
+    def __init__(self, width):
+        super().__init__()
+        self.width = width
+
+    def forward(self, ids, hidden):
+        return hidden.new_zeros((len(hidden), self.width))
+
+
 class IndependentFragmentJudge(nn.Module):
     """PairTable-compatible judge with candidate tokens and physical evidence.
 
@@ -15,7 +26,7 @@ class IndependentFragmentJudge(nn.Module):
     channels, such as the retrieved library analog graph.
     """
 
-    def __init__(self, vocab, channel: FragmentChannel, channels=()):
+    def __init__(self, vocab, channel: FragmentChannel | NullFragmentChannel, channels=()):
         super().__init__()
         from casmi.aligned.head import Judge
 

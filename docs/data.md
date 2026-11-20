@@ -888,3 +888,12 @@ scalar teacher release. Its receipt binds both exclusion sources, the
 D10 guard and the final donor plan. It hardlinks the original 1,520
 score rows. The old `d11_f_teacher/` release path is held as lineage.
 Use the guarded path in denovo's `value_teacher_labels.py`.
+
+`data/tmp/physics_20261119/alignment_first/` holds the matched
+aligned/sham/token-only Judge on the signed control64 roster. It contains
+the frozen config and price, CPU fit states and scores (~0.86 MB), exact
+all-64 and common-support ranks under `vs_*/`, and the origin × Tanimoto
+table under `bands/`. Builders `scripts/physics/train_joint.py`,
+`scripts/physics/read_control.py` and `scripts/physics/control_bands.py`.
+The latter filled 752 missing exact drawings in the shared
+`morgan2-2048` cache.

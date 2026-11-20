@@ -10,7 +10,7 @@ import numpy as np
 import polars as pl
 
 from casmi import usage
-from casmi.metric import expected_rr
+from casmi.metric import grouped_rr, key_counts
 from casmi.receipt import file_digest
 
 KEY = ["qid", "drawing_id"]
@@ -24,20 +24,16 @@ def ranks(roster, scores):
     bad = table.filter(~pl.col("score").is_finite().fill_null(False)).select("qid").unique()
     if table.join(bad, on="qid", how="semi").filter(pl.col("score").is_finite()).height:
         raise ValueError("Partially scored control lists would alter candidate-axis support")
-    table = table.join(bad, on="qid", how="anti")
-    truth = table.filter("is_true").select("qid", "bag_id", true_score="score")
-    counts = (
-        table.filter(~pl.col("is_true")).join(truth, on=["qid", "bag_id"], validate="m:1")
-        .group_by("bag_id").agg(better=(pl.col("score") > pl.col("true_score")).sum(),
-                                tied=(pl.col("score") == pl.col("true_score")).sum())
-    )
-    better, tied = (counts[name].to_numpy().astype(np.int64) for name in ("better", "tied"))
-    return counts.with_columns(
-        rr=pl.Series(expected_rr(better, tied)), top1=pl.Series(np.where(better == 0, 1 / (tied + 1), 0.)),
-    )
+    table = table.join(bad, on="qid", how="anti").sort("qid", "drawing_id")
+    qid = table["qid"].to_numpy()
+    starts = np.flatnonzero(np.r_[True, qid[1:] != qid[:-1]]) if len(qid) else np.empty(0, np.int64)
+    labels, value = table["is_true"].to_numpy(), table["score"].to_numpy()
+    _, better, tied, _ = key_counts(starts, labels, value)
+    return pl.DataFrame({"bag_id": table["bag_id"].gather(starts), "better": better, "tied": tied,
+                        "rr": grouped_rr(starts, labels, value), "top1": np.where(better == 0, 1 / (tied + 1), 0.)})
 
 
-def read(fit, roster_path, controls, out):
+def read(fit, roster_path, controls, out, arms=ARMS):
     seal_path = controls.with_name("split.json")
     sealed = json.loads(seal_path.read_text())
     if file_digest(controls) != sealed["outputs"][controls.stem]:
@@ -58,7 +54,8 @@ def read(fit, roster_path, controls, out):
             or roster.select("bag_id").join(cohort, on="bag_id", how="anti").height
             or roster.group_by("qid").agg(pl.col("is_true").sum()).filter(pl.col("is_true") != 1).height):
         raise ValueError("Control ranking needs exactly one truth and distinct candidate identities in each signed list")
-    paths = [fit / "arms" / f"{arm}.parquet" for arm in ARMS]
+    paths = [fit / "arms" / f"{arm}.parquet" for arm in arms]
+    labels = ("pooled", "axial") if arms == ARMS else ("reference", "challenger")
     a, b = (ranks(roster, pl.read_parquet(p)).select("bag_id", "rr", "top1") for p in paths)
     paired = cohort.join(a, on="bag_id", how="left", validate="1:1").join(
         b, on="bag_id", how="left", validate="1:1", suffix="_axial")
@@ -73,15 +70,16 @@ def read(fit, roster_path, controls, out):
                        ("enveda180", paired.filter("e180")), ("other", paired.filter(~pl.col("e180")))):
         x = rows["delta"].to_numpy()
         sampled = np.random.default_rng(0).choice(x, size=(4096, len(x))).mean(axis=1)
+        reference, challenger = labels
         summary[name] = {
-            "bags": len(rows), "supported": int(rows["supported"].sum()), "pooled_rr": rows["rr"].mean(),
-            "axial_rr": rows["rr_axial"].mean(), "pooled_top1": rows["top1"].mean(),
-            "axial_top1": rows["top1_axial"].mean(), "axial_minus_pooled": float(x.mean()),
+            "bags": len(rows), "supported": int(rows["supported"].sum()), f"{reference}_rr": rows["rr"].mean(),
+            f"{challenger}_rr": rows["rr_axial"].mean(), f"{reference}_top1": rows["top1"].mean(),
+            f"{challenger}_top1": rows["top1_axial"].mean(), f"{challenger}_minus_{reference}": float(x.mean()),
             "paired_interval_95": np.quantile(sampled, [.025, .975]).tolist(),
-            "axial_wins_ties_losses": [int((x > 0).sum()), int((x == 0).sum()), int((x < 0).sum())],
+            f"{challenger}_wins_ties_losses": [int((x > 0).sum()), int((x == 0).sum()), int((x < 0).sum())],
         }
     paired.sort("bag_id").write_parquet(out / "control_rr.parquet")
-    return {"summary": summary, "inputs": {str(p): file_digest(p) for p in (
+    return {"comparison": dict(zip(labels, arms, strict=True)), "summary": summary, "inputs": {str(p): file_digest(p) for p in (
         roster_path, controls, seal_path, bank_path, fit / "usage.json", *paths,
     )}}
 
@@ -90,10 +88,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("fit", "roster", "controls", "out"):
         parser.add_argument(key, type=Path)
+    parser.add_argument("--arms", nargs=2, metavar=("REFERENCE", "CHALLENGER"), default=ARMS)
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
     with usage.Scope() as scope:
-        result = read(args.fit, args.roster, args.controls, args.out)
+        result = read(args.fit, args.roster, args.controls, args.out, tuple(args.arms))
     result.update(scope=scope.report(), main=usage.process())
     (args.out / "control_rr.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
