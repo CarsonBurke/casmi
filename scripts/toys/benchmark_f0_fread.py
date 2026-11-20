@@ -112,8 +112,8 @@ def verify(out, baseline, staging, workers, publish):
     report = {"checks": checks, "accepted_buckets": accepted, "published": publish, "read": receipt}
     (out / "verification.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report))
-    if set(accepted) != set(receipt["packaged_buckets"]) or not accepted:
-        raise ValueError("one or more executables did not pass the paired fread comparison")
+    if not accepted or any(p["median_abs"] > .001 or p["max_abs"] > .006 for p in checks.values()):
+        raise ValueError("the reader did not pass the paired fread comparison")
 
 
 def main():

@@ -234,3 +234,16 @@ def test_shared_jobs_keep_order_and_slot_dtype():
         actual_bucket, actual_slots = shared[i]
         assert actual_bucket == bucket
         np.testing.assert_array_equal(actual_slots, slots, strict=True)
+
+
+def test_raw_package_model_shares_weights_and_preserves_fallback_guards():
+    import torch
+
+    from casmi.one.fread_runtime import shared_model
+
+    fallback = torch.nn.Linear(3, 2).eval()
+    package = shared_model(fallback, requires_grad=False)
+    assert not package.training and not fallback.training
+    for original, compiled in zip(fallback.parameters(), package.parameters(), strict=True):
+        assert original.data_ptr() == compiled.data_ptr()
+        assert original.requires_grad and not compiled.requires_grad

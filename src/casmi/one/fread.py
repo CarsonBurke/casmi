@@ -382,7 +382,7 @@ def _read(run, out, shard, shards, workers, wire, *, package_root=None):
                 if hashlib.file_digest(file, "sha256").hexdigest() != F0_SHA256:
                     raise ValueError("frozen step-4737 checkpoint digest mismatch")
             torch.set_num_threads(2)
-            model, step = load_ema(run, device), F0_STEP
+            model, step = load_ema(run, device).requires_grad_(True), F0_STEP
         else:
             model, saved = load(run, device)
             step = saved["step"]

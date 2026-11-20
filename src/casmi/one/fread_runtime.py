@@ -173,14 +173,26 @@ def guarded_raw(compiled, make_fallback, packaged, bucket):
     return forward
 
 
+def shared_model(model, *, requires_grad):
+    """Separate model bindings backed by the same parameter and buffer storage."""
+    shared = {id(p): torch.nn.Parameter(p.detach(), requires_grad=requires_grad) for p in model.parameters()}
+    shared.update({id(b): b for b in model.buffers()})
+    return deepcopy(model, shared)
+
+
 def raw_functions(model, buckets, device, package_root=None):
     """Fall back to the original static Dynamo forward for buckets with no verified executable."""
     from casmi.one.ftrain import read_fn
 
     functions, packaged = {}, {}
+    package_model = None
+    compiled_fallback = None
 
     def fallback():
-        return partial(torch.compile(read_fn, dynamic=False), model)
+        nonlocal compiled_fallback
+        if compiled_fallback is None:
+            compiled_fallback = partial(torch.compile(read_fn, dynamic=False), model)
+        return compiled_fallback
 
     for k in sorted(buckets):
         fn = None
@@ -188,10 +200,12 @@ def raw_functions(model, buckets, device, package_root=None):
             None if package_root is None else raw_package_path(package_root, fdata.SHAPES[k], model, device)
         )
         if path is not None and path.is_file():
+            if package_model is None:
+                package_model = shared_model(model, requires_grad=False)
             try:
                 with path.open("rb") as package:
                     compiled = torch.compiler.load_compiled_function(
-                        package, f_globals=globals(), external_data={"model": model}
+                        package, f_globals=globals(), external_data={"model": package_model}
                     )
             except (OSError, RuntimeError, ValueError, pickle.UnpicklingError, EOFError) as error:
                 print(f"bucket {k}: cannot load {path.name}, using torch.compile ({error})", flush=True)
@@ -211,10 +225,7 @@ def lookup_functions(model, buckets, paths, slot, cond, noise, *, aot=False, loo
     if paths and not aot:
         package_model = model
         if legacy:
-            # Use the same device storage with separate module bindings and gradient flags.
-            shared = {id(p): torch.nn.Parameter(p.detach(), requires_grad=False) for p in model.parameters()}
-            shared.update({id(b): b for b in model.buffers()})
-            package_model = deepcopy(model, shared)
+            package_model = shared_model(model, requires_grad=False)
         package_model.f.acquisition = f0_runtime.Precomputed()
         package_model.f.noise = f0_runtime.Precomputed()
         package_slot, package_cond, package_noise = slot, cond, noise
