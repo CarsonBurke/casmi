@@ -515,3 +515,9 @@ adds source, and `exact_donor.tsv` (2,163 B) records common-support margins.
 the frozen ledgers, eval_lists/v1, registered native spectra and molstore, and the
 earlier physics insertion audit. Its consumers are the physics judge design and
 ABLATIONS readout.
+
+`scripts.rerank.catalogue_c3` audits the 1,146 original C3 queries against the unmasked current isomer-store
+build, using the existing positive anchor map and certificate shortlist plus competition-key cache. It writes
+`catalogue_c3.parquet`, `catalogue_c3_ranks.csv`, `catalogue_c3_placebo.csv` and `catalogue_c3_usage.json`
+under `data/tmp/rerank_20261119/` (129,141 B together). The
+[static C3 membership ablation](../ABLATIONS.md#static-c3-versus-indexed-catalogue-membership) consumes them.
