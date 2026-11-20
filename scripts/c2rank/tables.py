@@ -216,7 +216,7 @@ def link_hn() -> None:
     out = OUT / "hn1"
     out.mkdir(parents=True, exist_ok=True)
     pairs = pl.read_parquet(HARDNEG / "native/pairs.parquet")
-    member = pl.read_parquet(HARDNEG / "membership.parquet")
+    member = pl.read_parquet(HARDNEG / "ready/membership.parquet")  # the signed final arms (ready/binding.json)
     assert pairs.select("bag_id", "metric_key").equals(member.select("bag_id", "metric_key")), "membership order"
     pairs = pairs.rename({"formula": "truth_formula"}).with_columns(formula="hypothesis", bag=pl.col("bag").cast(pl.Int64),
                                                                      c=pl.col("c").cast(pl.Int64))
@@ -236,7 +236,8 @@ def link_hn() -> None:
     report = {"pairs": pairs.height, "bags": pairs["bag"].n_unique(), "targets": int(off[-1]),
               **{k: int(pairs[k].sum()) for k in ("base", "mined", "random")},
               "bindings": {str(HARDNEG / f): file_digest(HARDNEG / f) for f in
-                           ("native/pairs.parquet", "membership.parquet", "folds.parquet", "native/read/tok.npy", "native/read/tok_off.npy")}}
+                           ("native/pairs.parquet", "ready/membership.parquet", "ready/binding.json", "folds.parquet", "native/read/tok.npy",
+                            "native/read/tok_off.npy")}}
     (out / "link.json").write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps(report, indent=1))
 
