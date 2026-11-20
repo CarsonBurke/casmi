@@ -21358,6 +21358,40 @@ The written rule needed both, so the listwise bank read (~33 GPU-min) is not tri
 leaked truths the bank read would compare a donor-centred PMI against memorisation. Cheapest leak-free test of
 listwise's PMI on panel chemistry: a c2 retrained under series-guard v2. That is a full c2 training run, the lead's call.
 
+**Served rows, Enveda pilot (CPU; bench's signed projection
+`data/tmp/bench_20261120/incumbent/enveda-series/00000-00128/catalogue-q/q-and-prior.parquet`; `panel.py twoterm ...
+--rows`; `data/tmp/dc2_20261120/panel/enveda-series/served-00000-00128`).** Bench's served c2 q and formula-only q_prior
+on its top-500 shortlist plus written structures, catalogue drawings only. That is 11,180 drawings over panel queries
+0-127, collapsing to 11,170 identities. 11,098 drawings are already the identity representative, every truth among
+them, and bench's spelling equals my reads' canonical spelling on all 11,098, so served vs mle/listwise differ by model
+alone. The other 82 drawings collapse onto their representatives; 10 identities had two drawings, max q spread 25.7
+nats, first kept. Every query's truth is among the served rows. All three arms are scored on exactly these rows:
+
+| arm | q (w = 1) | cross-fit | w chosen per fold | PMI alone | b alone |
+|---|---|---|---|---|---|
+| served c2 | .9264 | .9544 | 0 .5 0 0 0 | .9583 | .0711 |
+| mle | .9512 | .9622 | .5 .5 .25 .5 .5 | .9616 | .0700 |
+| listwise | .9330 | .9525 | .25 .5 .25 .5 .25 | .9345 | .0720 |
+
+Paired (128 queries): served - mle on q -.025 [-.049, -.003], on the cross-fit order -.008 [-.027, +.010], on PMI
+-.003 [-.023, +.017]. Listwise - mle on q -.018 [-.035, -.004], on PMI -.027 [-.048, -.011]; listwise - served on
+PMI -.024 [-.047, -.004]. Row agreement with served: mle r = .97 on q (within-query rank correlation .96, served
+3.5 nats higher at the median), listwise r = .90 (.88).
+
+Against the forgetting prediction (served > mle > listwise, served's best w lower still):
+- Served's best w is lower still: yes (0 vs .5).
+- served > mle: no. On PMI they are level. mle held the panel truths out for 3,000 steps and lost nothing measurable.
+  On q mle leads by .025, but only because served's prior weight (w = 1) is further from its optimum; under cross-fit
+  the gap is -.008 [-.027, +.010].
+- mle > listwise: yes. The PMI gap on served rows (-.027) is the size of bench v3's (-.020), where c2 never saw the
+  truths. The full roster's -.055 lies mostly in identities serving never ranks.
+
+So the forgetting reading of listwise's panel deficit does not survive on the rows that matter. On those rows
+listwise's PMI is worse than mle's by about what it is worse on bench v3: a generic deficit, not leak-specific. This
+corrects the interpretation above. What remains leak-confounded is the weight: every c2-derived arm takes w < 1 on
+Enveda's served rows. Served takes w = 0. PMI alone is .96 here and .11 on bench v3, and no read on these panels can
+say how much of that gap is memorisation.
+
 GPU used by dc2, measured: 48.0 min before the served re-read, +2.4 (re-read), +16.3 (donor reads) = 66.8 min; +21.0
 lost to the first panel jobs (KeyError after the GPU work, 22283-22287), +19.2 for the panel reads (NP 182/187 s,
 Enveda 392/392 s wall) = 107.0 min.
