@@ -66,3 +66,15 @@ def test_c2_adapter_requires_every_requested_view_for_a_finite_score():
     assert result["score"].to_list() == [3.0, None, None]
     assert result["requested"].to_list() == [2, 2, 0]
     assert result["scored"].to_list() == [2, 1, 0]
+
+
+def test_postfit_frozen_base_joins_only_exact_scans():
+    import polars as pl
+
+    from scripts.physics.compare_base import compare
+
+    assignments = pl.DataFrame({"aa": [3, 9], "ab": [4, 10], "ba": [5, 11], "bb": [6, 12], "physics": [.2, None]})
+    requests = pl.DataFrame({"instance": [3, 4, 5, 6], "row": [20, 21, 20, 21], "spectrum_row": [30, 30, 31, 31]})
+    base = pl.DataFrame({"row": [21, 20, 21, 20], "spectrum_row": [31, 30, 30, 31], "score": [6., 1., 3., 2.]})
+    assert compare(assignments, requests, base)["base"].to_list() == [2.0, None]
+    assert compare(assignments, requests, base.head(3))["base"].null_count() == 2
