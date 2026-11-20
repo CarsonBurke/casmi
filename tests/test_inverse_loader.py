@@ -38,6 +38,8 @@ def test_disabled_sources_do_not_load_and_preserve_training_plans(monkeypatch):
             graph_reads.extend(smiles.to_list())
             return np.arange(len(smiles))
     monkeypatch.setattr(train.pl, 'read_parquet', read)
+    monkeypatch.setattr(train.pl, 'read_parquet_schema',
+                        lambda path: frames[train.TABLES.index(str(path.relative_to(train.ROOT)))].schema)
     monkeypatch.setattr(train.FingerprintStore, 'load', fp_load)
     monkeypatch.setattr(train, 'graph_cache', Cache)
     monkeypatch.setattr(train.GraphStore, 'cached', lambda cache: SimpleNamespace(atoms=lambda rows: np.ones(len(rows))))
@@ -65,14 +67,16 @@ def test_disabled_sources_do_not_load_and_preserve_training_plans(monkeypatch):
     requested = []
     def masks(root, manifest, held_out, sizes, tables):
         requested.append(set(sizes))
-        return {name: np.array([False, True, False]) if name == 'decoys' else np.zeros(size, bool)
-                for name, size in sizes.items()}
-    monkeypatch.setattr(provenance, 'negative_exclusion_masks', masks)
+        train_masks = {name: np.array([False, True, False]) if name == 'decoys' else np.zeros(size, bool)
+                       for name, size in sizes.items()}
+        return train_masks, {'decoys': np.array([True, False, False])}
+    monkeypatch.setattr(provenance, 'negative_masks_and_selection', masks)
     audited_full = train.MoleculeData(np.array([1]), True, 'audit.json')
     audited_subset = train.MoleculeData(np.array([1]), True, 'audit.json', (train.OWNER, train.DECOY))
     assert requested == [{'decoys', 'foreign', 'hard'}, {'decoys'}]
     np.testing.assert_array_equal(audited_full.decoy_ok, audited_subset.decoy_ok)
     assert not audited_subset.decoy_ok[1]
+    np.testing.assert_array_equal(audited_subset.decoy_rows(0, train=False), [1, 2])
 
 
 def test_source_selection_retains_historical_eval_and_requested_negatives():

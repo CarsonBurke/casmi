@@ -307,7 +307,7 @@ class MoleculeData:
     Structures in `held_out` (mol ids: validation and evaluation-query structures) are never trained as
     decoys of any kind (by metric key): as negatives they would be trained as wrong answers, depressing exactly the
     scores the validation and the evaluation measure (a hidden-test truth is a decoy only by chance).
-    Validation ranks against them all the same (`train=False`)."""
+    Validation ranks against them unless a signed selection mask withholds them (`train=False`)."""
 
     def __init__(self, held_out: np.ndarray, graphs: bool, negative_exclusions: str | Path | None = None,
                  enabled_sources: tuple[int, ...] = (OWNER, DECOY, FOREIGN, HARD)):
@@ -352,14 +352,19 @@ class MoleculeData:
         self.ok = {source: self.usable[source] & ~np.isin(self.hashes[source], self.hashes[OWNER][held_out])
                    for source in EXCLUSION_NAMES}
         self.decoy_ok, self.foreign_ok, self.hard_ok = self.ok[DECOY], self.ok[FOREIGN], self.ok[HARD]
+        self.selection_ok = self.usable.copy()
         if negative_exclusions:
-            from casmi.inverse.provenance import negative_exclusion_masks
+            from casmi.inverse.provenance import negative_masks_and_selection
             names = {source: name for source, name in EXCLUSION_NAMES.items() if source in enabled}
-            masks = negative_exclusion_masks(ROOT, Path(negative_exclusions), held_out,
-                                             {name: len(self.ok[source]) for source, name in names.items()},
-                                             {name: TABLES[source] for source, name in names.items()})
+            masks, selection = negative_masks_and_selection(
+                ROOT, Path(negative_exclusions), held_out,
+                {name: len(self.ok[source]) for source, name in names.items()},
+                {name: TABLES[source] for source, name in names.items()},
+            )
             for source, name in names.items():
                 self.ok[source] &= ~masks[name]
+                if name in selection:
+                    self.selection_ok[source] = self.usable[source] & ~selection[name]
         self.graphs = store if graphs else None
 
     def _load_owned(self, source: int, enabled: bool, n: int) -> None:
@@ -385,10 +390,9 @@ class MoleculeData:
 
     def decoy_rows(self, m: int, train: bool = True) -> np.ndarray:
         """Same-formula decoy rows of structure m (another metric key); for training, never a held-out
-        structure, while validation ranks against every one (other held-out isomers are among the
-        hardest competitors)."""
+        structure. Validation uses its own exclusions when the manifest supplies them."""
         rows = np.arange(self.lo[m], self.hi[m])
-        ok = self.ok[DECOY] if train else self.usable[DECOY]
+        ok = self.ok[DECOY] if train else self.selection_ok[DECOY]
         return rows[(self.hashes[DECOY][rows] != self.hashes[OWNER][m]) & ok[rows]]
 
     def owned_rows(self, source: int, m: int, train: bool = True, same_formula: bool = False) -> np.ndarray:
@@ -397,7 +401,7 @@ class MoleculeData:
         `same_formula`, only those of m's formula."""
         lo, hi, order = self.owned[source]
         rows = np.arange(lo[m], hi[m]) if order is None else order[lo[m] : hi[m]]
-        keep = (self.ok[source] if train else self.usable[source])[rows]
+        keep = (self.ok[source] if train else self.selection_ok[source])[rows]
         keep &= self.hashes[source][rows] != self.hashes[OWNER][m]
         if same_formula:
             keep &= self.same_formula[source][rows]
@@ -521,7 +525,7 @@ class ContrastiveBatches(IterableDataset):
             d = self.mols.decoy_rows(m)
             d = d[~np.isin(hashes[DECOY][d], np.r_[hashes[HARD][h], taken])]
             d = rng.choice(d, min(cfg.decoys - len(h) - len(g), len(d)), replace=False)
-            f = self.mols.foreign_rows(m)
+            f = self.mols.foreign_rows(m) if cfg.foreign else np.zeros(0, np.int64)
             f = f[~np.isin(hashes[FOREIGN][f], taken)]
             f = rng.choice(f, min(cfg.foreign, len(f)), replace=False)
             n = len(g) + len(h) + len(d)
@@ -990,6 +994,55 @@ def write_run_state(run: Path, status: str, step: int, total: int, best: float, 
     temporary.replace(run / "run_state.json")
 
 
+def training_input(cfg: InverseTrainConfig) -> tuple[SpectrumStore, MoleculeData, np.ndarray, np.ndarray]:
+    """Load exactly the measured populations and candidate views used by training and model selection."""
+    spectra = SpectrumStore()
+    splits = ROOT / cfg.splits
+    if cfg.negative_exclusions:
+        from casmi.inverse.provenance import verify_corrected_splits
+
+        verify_corrected_splits(ROOT, Path(cfg.negative_exclusions), splits)
+    held_out = np.load(splits / "train_excluded_mols.npy")
+    mols = MoleculeData(held_out, graphs=cfg.model.mol_tower == "graph", negative_exclusions=cfg.negative_exclusions,
+                        enabled_sources=enabled_training_sources(cfg))
+    usable = usable_spectra(spectra, mols, cfg)
+    train = usable & ~np.isin(spectra.mol_id, held_out)
+    train[np.load(splits / "train_excluded_spectra.npy")] = False
+    val = np.load(splits / "val_spectra.npy")
+    return spectra, mols, train, val[usable[val]]
+
+
+def training_checkpoint(model, opts, hook, ema, cfg, shape, binding, progress) -> dict:
+    return {
+        "model": model.state_dict(), "opt": [opt.state_dict() for opt in opts], "hook": hook.state_dict(),
+        "ema": ema.state_dict() if ema is not None else None, "rng_cpu": torch.get_rng_state(),
+        "rng_cuda": torch.cuda.get_rng_state() if next(model.parameters()).is_cuda else None,
+        "config": asdict(cfg), "shape": shape.record(), "split_binding": binding, **progress,
+    }
+
+
+def restore_training_checkpoint(ckpt: Path, model, opts, hook, ema, cfg, shape, binding) -> dict:
+    """Restore the complete training cursor after checking the recipe, packing and physical split."""
+    state = torch.load(ckpt, map_location="cpu", weights_only=False)
+    if canonical_objective_config(state.get("config")) != asdict(cfg):
+        raise SystemExit(f"{ckpt} recipe differs from the resumed configuration")
+    if state.get("shape") != shape.record():
+        raise SystemExit(f"{ckpt} was written for batch shape {state.get('shape')}, not {shape.record()}")
+    if changed := binding_changes(state, binding):
+        raise SystemExit(f"{ckpt} was kept from other data than this run's splits; differs in {', '.join(changed)}")
+    model.load_state_dict(state["model"])
+    for opt, s in zip(opts, state["opt"], strict=True):
+        opt.load_state_dict(s)
+    device_lrs(opts)
+    if ema is not None:
+        ema.load_state_dict(state["ema"])
+    hook.load_state_dict(state["hook"])
+    torch.set_rng_state(state["rng_cpu"])
+    if next(model.parameters()).is_cuda:
+        torch.cuda.set_rng_state(state["rng_cuda"])
+    return {k: state[k] for k in ("step", "best", "epoch", "in_epoch", "attempt") if k in state}
+
+
 def main(argv: list[str] | None = None) -> None:
     session_start = time.monotonic()
     cfg = parse_config(InverseTrainConfig(), argv)
@@ -1005,20 +1058,8 @@ def main(argv: list[str] | None = None) -> None:
     run = ROOT / cfg.run_dir
     run.mkdir(parents=True, exist_ok=True)
 
-    spectra = SpectrumStore()
+    spectra, mols, train, val = training_input(cfg)
     cfg.model.n_adducts = len(spectra.adducts)
-    splits = ROOT / cfg.splits
-    if cfg.negative_exclusions:
-        from casmi.inverse.provenance import verify_corrected_splits
-        verify_corrected_splits(ROOT, Path(cfg.negative_exclusions), splits)
-    held_out = np.load(splits / "train_excluded_mols.npy")
-    mols = MoleculeData(held_out, graphs=cfg.model.mol_tower == "graph", negative_exclusions=cfg.negative_exclusions,
-                        enabled_sources=enabled_training_sources(cfg))
-    ok = usable_spectra(spectra, mols, cfg)
-    train = ok.copy()
-    train[np.isin(spectra.mol_id, held_out)] = False
-    train[np.load(splits / "train_excluded_spectra.npy")] = False
-    val = validation_spectra(spectra, mols, cfg)
     groups = group_by_mol(np.nonzero(train)[0], spectra.mol_id)
     libs = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "libs"])
     e180_only = libs.filter(pl.col("libs") == pl.lit(["enveda-180"]))["mol_id"].to_numpy()
@@ -1039,6 +1080,8 @@ def main(argv: list[str] | None = None) -> None:
         isomer_eval = IsomerEval(val, spectra.mol_id, mols, spectra, shape, cfg.val_spectra_per_mol, cfg.workers)
     npx_eval = None
     if cfg.npx_spectra_per_mol:
+        held_out = np.load(ROOT / cfg.splits / "train_excluded_mols.npy")
+        ok = usable_spectra(spectra, mols, cfg)
         npx = ok & (spectra.lib_id == LIB_INDEX["enveda-np-examples"]) & np.isin(spectra.mol_id, held_out)
         npx_eval = IsomerEval(np.flatnonzero(npx), spectra.mol_id, mols, spectra, shape, cfg.npx_spectra_per_mol,
                               cfg.workers, prefix="npx")
@@ -1111,30 +1154,13 @@ def main(argv: list[str] | None = None) -> None:
     attempt = uuid.uuid4().hex  # a fresh start's; a resumed run continues its checkpoint's
     ckpt = run / "last.pt"
     if ckpt.exists():
-        state = torch.load(ckpt, map_location="cpu", weights_only=False)
-        if canonical_objective_config(state.get("config")) != asdict(cfg):
-            raise SystemExit(f"{ckpt} recipe differs from the resumed configuration")
-        if state.get("shape") != shape.record():
-            raise SystemExit(f"{ckpt} was written for batch shape {state.get('shape')}, not {shape.record()}")
-        if changed := binding_changes(state, binding):
-            raise SystemExit(f"{ckpt} was kept from other data than this run's splits; differs in {', '.join(changed)}")
-        model.load_state_dict(state["model"])
-        for opt, s in zip(opts, state["opt"], strict=True):
-            opt.load_state_dict(s)
-        device_lrs(opts)
-        if ema is not None:
-            ema.load_state_dict(state["ema"])
-        hook.load_state_dict(state["hook"])
-        step, best, ds.epoch, in_epoch = state["step"], state["best"], state["epoch"], state["in_epoch"]
-        attempt = state.get("attempt", attempt)
-        torch.set_rng_state(state["rng_cpu"])
-        torch.cuda.set_rng_state(state["rng_cuda"])
-    checkpointer = Checkpointer(ckpt, lambda: {
-        "model": model.state_dict(), "opt": [opt.state_dict() for opt in opts], "hook": hook.state_dict(),
-        "ema": ema.state_dict() if ema is not None else None, "step": step, "best": best, "epoch": ds.epoch,
-        "in_epoch": in_epoch, "rng_cpu": torch.get_rng_state(), "rng_cuda": torch.cuda.get_rng_state(),
-        "config": asdict(cfg), "shape": shape.record(), "split_binding": binding, "attempt": attempt},
-        cfg.checkpoint_minutes)
+        cursor = restore_training_checkpoint(ckpt, model, opts, hook, ema, cfg, shape, binding)
+        step, best, ds.epoch, in_epoch = cursor["step"], cursor["best"], cursor["epoch"], cursor["in_epoch"]
+        attempt = cursor.get("attempt", attempt)
+    checkpointer = Checkpointer(
+        ckpt, lambda: training_checkpoint(model, opts, hook, ema, cfg, shape, binding,
+                                          {"step": step, "best": best, "epoch": ds.epoch,
+                                           "in_epoch": in_epoch, "attempt": attempt}), cfg.checkpoint_minutes)
 
     forward_model = partial(model, return_raw=True) if cfg.sigreg_weight else model
     fwd = compile_static(forward_model, cfg.compile_mode)
