@@ -16,12 +16,19 @@ from casmi.cache import locked
 from scripts.bench.incumbent_drive import lease_receipt
 
 ROOT = Path(__file__).resolve().parents[2]
+COMPILER = ROOT.parents[1] / "data/tmp/bench_20261120/refit/compiler"
+COMPILER_ENV = {"TORCHINDUCTOR_CACHE_DIR": str(COMPILER / "inductor"),
+                "TRITON_CACHE_DIR": str(COMPILER / "triton"),
+                "NUMBA_CACHE_DIR": str(COMPILER / "numba")}
 
 
 def scoped(module: str, *args) -> list[str]:
-    return ["systemd-run", "--user", "--scope", "--property=CPUWeight=25", "nice", "-n", "10", "env",
+    priority = 'level=$(nice); if (( level < 10 )); then exec nice -n "$((10-level))" "$@"; fi; exec "$@"'
+    return ["systemd-run", "--user", "--scope", "--property=CPUWeight=25", "env",
             f"PYTHONPATH={ROOT / 'src'}:{ROOT}", "POLARS_MAX_THREADS=2", "OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=1",
-            "NUMBA_NUM_THREADS=2", "TORCHINDUCTOR_COMPILE_THREADS=2", sys.executable, "-m", module, *map(str, args)]
+            "NUMBA_NUM_THREADS=2", "TORCHINDUCTOR_COMPILE_THREADS=2",
+            *(f"{name}={path}" for name, path in COMPILER_ENV.items()), "bash", "-c", priority, "_",
+            sys.executable, "-m", module, *map(str, args)]
 
 
 def stage(command: list[str], out: Path) -> None:
@@ -29,12 +36,15 @@ def stage(command: list[str], out: Path) -> None:
         subprocess.run(command, cwd=ROOT, check=True)
 
 
-def read_part(data: Path, root: Path, part: dict, idx: int, pack: Path, out: Path, checkpoint: Path) -> dict:
+def read_part(data: Path, root: Path, part: dict, idx: int, pack: Path, out: Path, checkpoint: Path,
+              spectra: Path | None = None, label: str | None = None) -> dict:
     record = root / "leases" / f"{idx:04d}.json"
     if (out / "manifest.json").exists() and not record.exists():
         raise ValueError("signed inverse output has no lease receipt")
     command = scoped("scripts.bench.refit_inverse_scores", "read", "--data", data, "--pack", pack,
                      "--checkpoint", checkpoint, "--out", out)
+    if spectra is not None:
+        command.extend(["--spectra", str(spectra)])
     bound = round(65 + 35e-6 * part["pairs"])
     if bound > 900:
         raise ValueError("inverse scoring part exceeds the maximum lease")
@@ -43,13 +53,13 @@ def read_part(data: Path, root: Path, part: dict, idx: int, pack: Path, out: Pat
         job = saved["job"]
     else:
         uid = os.getuid()
-        job_name = f"casmi-bench-clean-{root.name}-inv-{idx:04d}"
+        job_name = f"casmi-bench-clean-{label or root.name}-inv-{idx:04d}"
         plan_id = receipt.file_digest(root / "plan/manifest.json")["sha256"]
         model_id = receipt.file_digest(checkpoint)["sha256"]
         made = subprocess.check_output([
             "mlq", "--idempotency-key", f"{job_name}-{plan_id[:16]}-{model_id[:16]}", "submit", "--json",
             "--name", job_name, "--priority", "0", "--max-parallel-runs", "2", "--cwd", str(ROOT),
-            "--time-limit", str(bound), "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
+            "--time-limit", f"{bound}s", "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
             "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "--", *command,
         ], text=True)
         job = int(json.loads(made)["id"])

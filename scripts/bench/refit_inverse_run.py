@@ -12,7 +12,7 @@ from pathlib import Path
 from casmi import receipt, usage
 from casmi.cache import locked
 from scripts.bench.incumbent_drive import lease_receipt
-from scripts.bench.refit_evidence_run import scoped
+from scripts.bench.refit_evidence_run import COMPILER_ENV, scoped
 
 ROOT = Path(__file__).resolve().parents[2]
 TERMINAL = {"completed", "culled"}
@@ -26,7 +26,8 @@ def status(run: Path) -> dict:
 def run_slice(prepared: Path, out: Path) -> None:
     with usage.Scope(whole=True) as scope:
         code = subprocess.run([sys.executable, "-m", "scripts.bench.refit_inverse", "train",
-                               "--prepared", str(prepared)], cwd=ROOT, check=False).returncode
+                               "--prepared", str(prepared)], cwd=ROOT, check=False,
+                               env=os.environ | COMPILER_ENV).returncode
     receipt.write(out, {"exit": code, "scope": scope.report()})
     raise SystemExit(code)
 
@@ -61,7 +62,7 @@ def fit(prepared: Path, out: Path, budget: float) -> None:
             launch = scoped("scripts.bench.refit_inverse_run", "slice", "--prepared", prepared, "--out", measured_path)
             call = ["mlq", "--idempotency-key", f"{name}-{signature['sha256'][:20]}", "submit", "--json",
                     "--name", name, "--priority", "0", "--max-parallel-runs", "1", "--cwd", str(ROOT),
-                    "--time-limit", str(limit), "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
+                    "--time-limit", f"{limit}s", "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
                     "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "--", *launch]
             job = int(json.loads(subprocess.check_output(call, text=True))["id"])
             entry = {"inputs": signature, "job": job, "first_step": previous["step"], "limit_s": limit}
