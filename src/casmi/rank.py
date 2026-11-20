@@ -305,7 +305,32 @@ def stage2_shortlist(pool: Path, rerank: Path, top: int) -> tuple[pl.DataFrame, 
     table's scores, and the mask of its shortlist (the top `top` per query by stage 1)."""
     full = read_pool(pool, columns=[*KEYS, "is_true", *prior_score().meta.root_names()])
     full = aligned(full, read_rows(rerank, [*KEYS, "rank_score", "rank_score_non_np"]))
-    return full, full.select(shortlist(top))["rank_score"].to_numpy()
+    short = full.select(shortlist(top))["rank_score"].to_numpy()
+    # The metric keys the report reads (`tie_counts`), for the rows that can take a slot above a truth: the shortlist
+    # (stage 2 lifts it above every other row, so a truth off it ranks beyond MAX_RANK while it holds that many keys:
+    # it does, as a shortlist shorter than MAX_RANK is the whole query), the truths, and the rows at or above their
+    # truth by the prior, which is not lifted.
+    prior = prior_score().cast(pl.Float64).fill_nan(None).fill_null(-float("inf"))
+    above = full.select(pl.col("is_true") | (prior >= prior.filter(pl.col("is_true")).max().over("qid"))).to_series()
+    rows = np.flatnonzero(short | above.fill_null(False).to_numpy())
+    return with_pool_keys(full, pool, rows), short
+
+
+def with_pool_keys(cands: pl.DataFrame, pool: Path, rows: np.ndarray, at: np.ndarray | None = None) -> pl.DataFrame:
+    """`cands`, the rows of `pool` at positions `at` (None: all, in order), with their metric keys (`mkey`, which
+    `casmi.eval.report.tie_counts` reads) on the positions `rows` (ascending; indices into `cands`) and null on the
+    rest, which then count as rivals of their own. Keys are the pool's `mkey` if it has one, else those of its SMILES,
+    resolved once here through the key cache (`casmi.eval.candidates.metric_keys`)."""
+    from casmi.eval.candidates import metric_keys
+
+    at = rows if at is None else at[rows]
+    if "mkey" in pl.read_parquet_schema(pool):
+        values = read_rows(pool, ["mkey"], at)["mkey"].cast(pl.String)
+    else:
+        smiles = read_rows(pool, ["smiles"], at)["smiles"]
+        keys = metric_keys(smiles.drop_nulls().unique().to_list(), 8)
+        values = smiles.to_frame().join(keys, on="smiles", how="left", maintain_order="left")["key"]
+    return cands.with_columns(pl.Series("mkey", dtype=pl.String).extend_constant(None, cands.height).scatter(rows, values))
 
 
 def above_shortlist(stage1: np.ndarray, short: np.ndarray, stage2: np.ndarray, bound: float | None = None) -> np.ndarray:
@@ -883,7 +908,10 @@ def main() -> None:
     if args.no_report:
         return
     scores = ["prior", "rank_score", "rank_score_non_np"]
-    reported = contenders(cands.with_columns(prior_score().alias("prior")), scores)
+    reported = contenders(cands.with_columns(prior_score().alias("prior")).with_row_index("_row"), scores)
+    if "mkey" not in reported.columns:  # stage 1 reads the whole pool: keys of the rows reported
+        reported = with_pool_keys(reported, args.pool, np.arange(reported.height), reported["_row"].to_numpy())
+    reported = reported.drop("_row")
     # Expected-tie RR is the canonical definition; the midrank headline is the one recorded through 2026-10-24.
     for name, score in (("prior", "prior"), ("ranker", "rank_score")):
         table, _ = report(reported, queries, score, ties="expected")

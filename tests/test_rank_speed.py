@@ -56,7 +56,7 @@ def _pool(n_q: int = 120, n_c: int = 40, seed: int = 0) -> tuple[pl.DataFrame, p
     })
     queries = pl.DataFrame({"qid": np.arange(n_q, dtype=np.uint32), "pool": rng.choice(["np", "pub", "e180"], n_q),
                             "cls": rng.choice(["C1", "C2", "C3"], n_q), "nn_lib": rng.uniform(0.3, 1.0, n_q)})
-    return cands, queries
+    return cands.with_columns(mkey=pl.col("ik14")), queries
 
 
 def test_np_features_are_those_clearing_changes():
