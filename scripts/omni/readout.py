@@ -11,7 +11,7 @@ confirmation panel (keys and formulas) hold are scored, never trained on.
 
 Channels, beside stage 2's (inverse, forward, prior, library, formula):
   omni   an omni network's score parts on every row (`casmi.omni.evaluate.channels`, the all-formula table
-         data/e2s/omni/w1-all): its total, rho-weighted log-likelihood, R's cell and list terms, per-spectrum
+         data/e2s/omni/w1 and its complement w1-rest): its total, rho-weighted log-likelihood, R's cell and list terms, per-spectrum
          log-likelihood max/mean/min, and the spectra it read (`spec_n`).
   omnip  the network's own structure prior.
   c2     c2's native q on every row it scored (`c2_q`), and on the predicted formula's rows alone its PMI and
