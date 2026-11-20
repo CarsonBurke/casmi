@@ -290,7 +290,34 @@ paths. The kernel symlinks them to mounted inputs. The legacy inverse
 cache under `data/cache/rdkit-*/molgraph_a9_b3_max128` remains writable.
 Use the same base and writer releases as the frozen source. The output is
 `data/kaggle/SLUG` and carries the standard release receipt. Its size depends
-on the selected store files.
+on the selected store files. The locally staged
+`data/kaggle/casmi-overlay-v10-guided-fp-pipefast` occupies 23,829,487,949
+bytes including the copied source and frozen models. Its three existing
+guided fingerprint assets total 23,614,556,346 bytes. The overlay builder
+requires all three and checks their database SHA-256 before release.
+The staged reader reproduced every seed field on the frozen 40-query panel.
+[Staged guided read](../data/tmp/pipefast_20261120/guided-staged-fingerprints.json)
+
+For the same frozen-v4 overlay, `--entropy-reference PATH` stages Astra's
+existing `h1/w1/entropy_reference` projection under
+`data/analog_reference/`. The 2,024,623,209 bytes include the projection
+and completion receipt. The builder checks the base release receipt,
+the frozen spectrum loader and analog search implementation, and all
+payload digests. The .510 notebook checks the pins and index control
+files and links the projection at the original
+`data/test/work/analog_index` path. The local
+`data/kaggle/casmi-overlay-v10-guided-entropy-pipefast` contains that
+projection and the original packed guided fingerprints
+(25,854,111,430 bytes total). Its frozen search reproduced all 1,000
+analog rows on the 40-query panel. This overlay is staged locally.
+[Mounted analog replay](../data/tmp/pipefast_20261120/entropy-staged-parity.json)
+
+The frozen library timing uses
+`data/tmp/pipefast_20261120/library-fresh-numba-paired/` as a same-host
+compiler cache (1,059,046 bytes). The driver
+`profile_frozen_library.py` builds it with the archived 40-query library
+call and reopens it in a fresh process with the same source and host ABI.
+[Library compiler-cache replay](../data/tmp/pipefast_20261120/library-restored-split.json)
 
 The inverse catalogue export stages at `data/kaggle/casmi-inverse-catalogue-v1`.
 Its input is the 91,048,415-row released `structures.parquet` with SHA-256
@@ -316,7 +343,45 @@ Build continuation is mlq 22076. The separate two-shard rehearsal
 `data/tmp/pipefast_20261120/inverse-catalogue-final-pilot` has 32,768 rows
 and occupies 30.46 MB. The paired overlay is
 `data/kaggle/casmi-overlay-v10-guided-inverse-pilot` (214.95 MB).
-The full bundle and T4 parity are pending.
+`scripts/pipefast/package_inverse_catalogue.py` stages the upload at
+`data/kaggle/casmi-inverse-catalogue-v1-upload`. It groups two shards
+per ZIP and puts the key index in a separate ZIP, with the unchanged
+manifest alongside. The 48 data entries fit the Kaggle top-level
+file limit. The two-shard pilot compressed from 30.46 MB to 11.68 MB
+and all archived files preserved their exact paths and SHA-256
+receipts. Kaggle version 1 of the private
+[`marvintmb/casmi-inverse-catalogue-v1`](https://www.kaggle.com/datasets/marvintmb/casmi-inverse-catalogue-v1)
+is the transport pilot. Its downloaded manifest and all 16 expanded
+payload files matched their SHA-256 receipts. The runtime accepts the
+ZIP-stem directories that Kaggle adds to the mount.
+
+After the full issued-list gate, `scripts/pipefast/publish_inverse_catalogue.py`
+publishes the 91M-row version and the separate private
+`casmi-overlay-v10-guided-inverse-catalogue` that pins its manifest.
+The release validates Kaggle's full expanded file inventory before
+publishing the overlay. The local Kaggle entry point is staged at
+`data/tmp/pipefast_20261120/catalogue-t4-kernel/` and binds the
+frozen .510 writer release. Jobs 22086–22088 gate publisher 22091.
+The full bundle and T4 parity are pending. Bulk package 22087 and
+publisher 22091 are held while the reader is evaluated for Kaggle's
+GCS FUSE access pattern. The local catalogue remains the source of
+the built records. The published Kaggle catalogue has a different
+file SHA-256 and row-group layout. The ordered SMILES and mass
+streams matched across all 91,048,415 rows. A release can reuse
+the existing chemistry by absolute catalogue row once both file
+identities and that ordinal proof are pinned.
+
+The mount and layout experiments are in
+`data/tmp/pipefast_20261120/{kaggle-mount-probe,mount-census}/`.
+The private CPU notebook reads the existing assets and writes only
+timing and identity receipts. It measured 224 MB/s for the first
+sequential read, 2.05 MB/s for 1 MiB scattered reads, and .047 MB/s
+for random 4 KiB pages. A separate coalesced read reached 89 MB/s
+at 32 MiB and 131 MB/s at 64 MiB. The sampled compact inverse FP
+codec retained every feature index and count. These measurements
+price query-independent mass tiles with prebuilt graphs and a compact
+FP representation. T4 end-to-end gather parity remains open.
+[Mount I/O](../data/tmp/pipefast_20261120/kaggle-mount-probe/output/mount-probe.json) · [Tile projection](../data/tmp/pipefast_20261120/mount-census/tile-budget.json)
 
 `kaggle/build_assets.py --writer SLUG --frozen-writer SOURCE --data-root ../../data`
 clones the original writer source, checkpoint and policy with the compiler

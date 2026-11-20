@@ -18382,3 +18382,700 @@ endpoint probes use CPU BF16 encoding plus FP32 decoding, and the original combi
 not recover component trajectories or establish sensitivity to CE weight, learning rate or step count.
 The probe used 332.64 CPU-s and 5.84 GiB anonymous peak with six threads and zero GPU.
 [Loss and gradient probe](docs/history/c2rank-discriminative-2026-11-20/loss_gradient_probe.json)
+### W1 joint GPU work in the frozen release
+
+The live inverse scorer and the frozen .510 Kaggle scorer use
+different cross paths. The frozen model already projects every
+molecule tower token's K/V once per cross layer. A trial to add
+reuse in the live scorer was withdrawn before a GPU run. The served
+path gathers all 129 token slots for every scan pair, including
+padding. At width 256 with FP16 keys and two cross layers, those keys
+and the fragment-pooling tower states total 330,240 bytes per pair
+before masks and query evidence. This is a logical gather payload.
+The T4 traffic depends on cache reuse, fusion and the attention
+backend. First measure how many masked trailing slots can be avoided
+with token buckets that preserve pair order.
+
+Padding census prediction. Use the same frozen 604,024 base candidates
+and 122 spectra. Read atom counts from registered inverse graph rows
+and peak counts from the recorded spectra. Reconstruct the frozen
+graph-order blocks and their 4,096-pair slices. Count useful graph
+slots, the maximum token count when pair order stays intact, and the
+payload if pairs use 16/32/64/129-token groups. Count shape fill
+separately so the savings estimate includes tail padding. No
+chemistry or model inference runs. The floor is one cache-key lookup
+per distinct drawing and one pair count per recorded scan membership.
+Expect 3–18 CPU-s, 4–28 wall-s and .5–1.4 GiB sampled anon on two
+cores, no GPU, 45 s cap.
+
+The read-only census measured 1,856,344 pairs in 75 frozen blocks from
+604,024 distinct graph rows. Of these, 1,855,468 pairs fit in 32 slots
+and 876 in 64. Keeping every original 4,096-pair slice in order while
+selecting its smallest safe 32/64/129-token capacity reduces slots
+from 261,021,696 to 72,482,816, 72.2% fewer. Independently grouping
+pairs by width would incur more tail fill (74,645,504 slots). The
+useful graph-slot floor is 44,208,689. The read took 9.39 wall-s,
+6.79 scoped CPU-s and .715 GiB sampled anon. Main process peak RSS
+was 4.07 GiB including mapped cache file pages.
+[Padding census](data/tmp/pipefast_20261120/catalogue-joint-padding.json)
+
+Frozen scorer bucket trial. Use the original graph tower and pair
+slot order. Slice K/V, tower states, validity and fragment mask atom
+membership to the same 32, 64 or 129 token bound at the pair gather.
+The selected width always covers every valid graph slot in the slice.
+Compare six score arrays within 8e-6 and all six top-25 identities
+per query on the frozen 604,024-row roster. Run both arms with FP16
+on the local 5090 to match the T4 precision policy. Tensor access and
+SDPA backend can still differ by device. The logical gather volume
+floor is 113.2 GB of useful K/V and pooling states; padded logical
+volumes are 668.2 GB and 185.6 GB. The scope does not treat those
+logical bytes as measured device DRAM reads. Predict 16–40 kernel-s
+combined, 80–250 wall-s, 140–460 CPU-s, 3–7 GiB sampled anon and ≤12 GiB
+allocated device peak. Use six collators and eight affinity cores
+separate from the catalogue builder. Stop at 295 s. Before inference,
+compare eager frozen FP16 cross outputs on a small fixture with
+different graph lengths, padding, fragments and attribution.
+
+Job 22082 passed the eager FP16 cross fixture and finished both arms.
+The ranking gate failed. Frozen and bucketed scorer wall times were
+29.63 and 45.79 s, with 12.63 and 11.74 s of summed GPU kernels.
+The bucketed arm compiled two new pair shapes. Both arms ran alongside
+the catalogue builder on separate affinity cores. Scoped CPU was
+79.32 and 125.45 s, sampled anon peak 3.44 and 3.83 GiB, and
+peak device allocation 10.04 and 9.76 GiB. The maximum XE difference
+was .004172, and the joint maximum top-25 list changed on at least one
+query. The prototype was kept out of the served code.
+[FP16 pairs and parity report](data/tmp/pipefast_20261120/frozen-joint-buckets/parity.json)
+
+#### Exact host-side fragment target reuse
+
+Each pair loop recomputes the same peak tolerance, ion/shift target
+mass and search bounds for a given spectrum. Precompute those arrays
+once. For each peak, skip ranges outside the molecule's sorted mass
+extent before the lower-bound search. Keep the original ion, shift
+and ascending fragment visit order. That preserves error tie breaking,
+mask unions, and the count over every matched penalty. Measure on
+the previously registered 16 H1 plan blocks with byte-exact code,
+mask and float32 statistics parity. Reuse each loaded block across
+arms and surface first-call compilation separately. The original warm
+matcher consumed 6.93 CPU-s for 1.65M pairs. Expect 4–7 warm CPU-s in
+the target-reuse arm, 20–52 scoped CPU-s and 25–80 wall-s total, with a
+95 s limit, one worker and zero GPU. Peak anon predicts 1.0–2.5 GiB
+under one active paired block. The working-data floor is the
+fragment and output buffers for that block plus roughly 32 bytes of
+precomputed range data per scan/peak/ion/shift combination.
+
+Catalogue-backed issued-list gate prediction. Use the 40-query
+placeholder panel with the previously qualified frozen overlay source,
+the reference entropy index and the frozen .510 writer. Give each arm
+separate empty writable inverse caches. The control fills those caches
+from the exact existing shared values, so the experiment does not
+repeat per-structure chemistry. The mounted arm reads catalogue hits
+from the sealed export, with the same shared values for off-catalogue
+drawings. This isolates loader and append order through the full
+served path. Require the serialized submission to match exactly and
+record W1 and writer intermediate evidence. The two arms process the
+same spectra, candidate graph fingerprints, shortlist and writer
+placements. Estimate 20–65 kernel-s, 310–700 wall-s, 430–1000 CPU-s,
+and 5–9 GiB sampled anon per arm. The online memory floor includes
+one 2.5 GiB graph state block on GPU and bounded collator buffers on
+host. Use eight affinity cores, six collators and separate 760 s
+leases. The mounted run follows the full catalogue seal and the
+control.
+
+Exact matcher job 22084 passed. Codes, both mask words and float32
+statistics matched byte-for-byte on every pair in the 16 warm blocks
+and the first block. Warm matcher CPU fell from 7.896 to 3.503 s
+(56%). Whole-run cost was 34.91 wall-s, 32.95 scoped CPU-s and
+1.28 GiB sampled anon. This is a matcher microprofile within real
+prepared blocks. It does not yet measure a scorer wall-time gain.
+[Exact matcher receipt](data/tmp/pipefast_20261120/joint-target-reuse.json)
+
+Catalogue issued-list control is 22085. Mounted arm 22086 starts
+after the control and the full catalogue build have both succeeded.
+[Paired gate driver](data/tmp/pipefast_20261120/catalogue-issued-gate/replay.py)
+
+Kaggle archive packaging prediction. The service allows 50 top-level
+data files and unpacks uploaded zip paths into the dataset mount.
+Group two catalogue shards per archive, put the key index in its
+own archive, and ship the unchanged manifest. This gives 48 data
+files for the 92-shard release. The floor includes one sequential
+read of each packed byte, compression and the compressed output
+write. A two-shard fixture should consume <2 CPU-s, <4 wall-s and
+<.45 GiB anon on one core with no GPU. Compare the unpacked fixture
+against the pinned payload byte-for-byte before authorizing the
+full pack step. For 75–125 GB, predict .5–1.8 CPU-h, 30–115 wall-min,
+<.55 GiB anon and approximately 30–85 GB of packaged output. Price
+the upload separately from the sealed compressed size.
+[Kaggle dataset specifications](https://www.kaggle.com/docs/datasets)
+
+Archive fixture passed. The two-shard 30,464,221-byte payload
+compressed to 11,684,709 bytes. All 16 archived files matched their
+original SHA-256 receipts after decompression. The manifest is
+byte-identical. Packaging used .209 scoped CPU-s, .222 wall-s and
+.057 GiB sampled anon. Scaling only the measured CPU rate gives
+.14–.24 CPU-h for 75–125 GB. Allow for storage and compression
+variance with .14–.45 CPU-h, 10–35 wall-min, and <.55 GiB anon on
+one core. Queue the production package after the catalogue seal,
+with a 38-min limit and zero GPU.
+[Packaging measurements](data/tmp/pipefast_20261120/catalogue-package-check/scope.json)
+
+The overlay staging and archive regression test reuse the measured
+pilot staging cost (<4 CPU-s, <12 wall-s, <.5 GiB anon) and test CLI
+mount-file limits on a 92-shard tiny fixture (<3 CPU-s, <7 wall-s,
+<.6 GiB sampled anon). Both use one core and zero GPU.
+
+Private Kaggle dataset transfer rehearsal. Publish the 11.68 MB
+two-shard package as the first version of the requested private
+dataset slug. Verify the service's expanded paths and download
+the 2.3 KB manifest to compare its pin. The floor is one 11.68 MB
+upload and one 2.3 KB download with the dataset API requests.
+Expect ≤4 CPU-s, 3–45 wall-s before server ingest, and <.3 GiB
+sampled anon on one core with no GPU. The 40-query mounted parity
+job still depends on the full local catalogue.
+
+The v1 transfer took 8.44 wall-s and .453 scoped CPU-s with .054 GiB
+sampled anon. Kaggle exposed 16 payload files and the manifest, with
+every archive expanded below a directory named after its ZIP stem.
+The downloaded manifest SHA-256 matched the original pin. Support
+both the direct offline and the actual archive-expanded layout.
+
+The first full issued-list arm (22085) finished in 305 s launcher
+wall time, 602.28 CPU-s in the dedicated replay scope and 6.99 GiB
+sampled peak anon. It issued all 40 lists. The mounted arm will
+compare against this exact fresh-cache-order control.
+
+Bulk private transfer prediction. Publish the complete catalogue as
+the second version under the same slug, then the overlay that pins
+its manifest. Require the issued-list gate, sealed package and
+overlay to succeed first. The floor is the compressed payload over
+the actual uplink, one small manifest download and remote file
+inventory. At 30–85 GB and 2–9 MB/s, the wire term is about 55–710
+wall-min. Large files in the pilot reported 4.7 MB/s including
+transfer setup. Predict .05–.5 CPU-h, <.6 GiB sampled anon, one
+affinity core, no GPU, and a 750-min cap including pricing variance,
+Kaggle ingest and pin verification. The CLI records the actual
+package size before upload.
+
+Kaggle download verification reopened the actual expanded pilot using
+the runtime loader. All 16 payload file hashes matched the pin and the
+key index covered 32,768 rows. The verification took 3.03 wall-s,
+.289 scoped CPU-s and .108 GiB sampled anon. The full issued-list
+arm now uses the same archive-prefix layout through read-only local
+links, and records the number of catalogue and fallback lookups.
+[Remote verification](data/tmp/pipefast_20261120/catalogue-package-check/remote-verify.log)
+
+Post-transport regression prediction. Run the complete focused
+catalogue, cache, Kaggle assets and writer seam tests on two affinity
+cores with CUDA disabled. Expect <=80 CPU-s, <=95 wall-s and
+<2.5 GiB sampled anon. This covers native and expanded archive
+appends, NPY shard resumption, manifest pinning and bootstrap wiring.
+
+The broad regression run passed 71 cases and found one fixture-only
+path error in the new expanded-layout corruption check. Both append
+parity arms had already passed. Correct the corruption check to
+modify the actual expanded path, then the four catalogue tests passed
+in 58.38 wall-s, 49.26 scoped CPU-s and .941 GiB sampled anon.
+Packaging now hashes each member while streaming it to ZIP.
+The publisher requires a byte-identical 40-query receipt bound to
+the catalogue and replay source digests. It confirms Kaggle's current
+version before sending a bulk transfer and verifies version 2's
+manifest and full expanded inventory before publishing the overlay.
+Local package and overlay jobs are 22087 and 22088. Publisher 22091
+starts after those jobs and the bound issued-list gate succeed.
+
+### Approved graph and guided-fingerprint release path
+
+The approved canonical graph plan is already on pipefast. The 501,636
+compared canonical records are exact legacy bytes. The nine legacy-only
+drawings retain the former producer when a mounted drawn snapshot lacks
+them. The graph fixture now asserts that only an uncovered drawing is
+passed to that fallback and that the resulting legacy row IDs stay in
+the prior sorted append order.
+
+Guided asset preflight and stage prediction. Stage the existing
+`data/e2s/isomers` metadata, row map and packed Morgan bits under a
+separate frozen-replay overlay. Require the three files together and
+the exact frozen database SHA-256. Preserve scorer/checkpoint/fold
+bytes. The floor is one sequential receipt pass over about 23.6 GB
+after reflink, plus validation reads. Predict 18–65 CPU-s, 22–105
+wall-s, <1 GiB sampled anonymous memory and no GPU on two cores.
+Use a 130 s cap. Separately rerun the graph, guided and overlay
+fixtures (<100 CPU-s, <130 wall-s and <2 GiB sampled anon) on two
+cores. For the same frozen 40-query guided sample using the staged
+pack, predict 9–35 CPU-s, 10–45 wall-s and .8–2.5 GiB sampled anon,
+at most six workers, zero GPU. Its floor is at most 557M packed
+word intersections for the same 3.48M window memberships and the
+exact top-k reductions. Use a 60 s limit.
+
+Staging job 22098 wrote the 23,829,487,949-byte frozen overlay,
+including 23,614,556,346 bytes of existing guided assets. It took
+17.33 wall-s, 14.97 scoped CPU-s and .157 GiB peak sampled anon.
+The 20 frozen model and scorer files matched their source digests.
+All 105 graph, guided and staging tests passed in 10.21 wall-s
+(10.07 scoped CPU-s, .852 GiB sampled anon).
+
+Job 22101 opened the guided assets from the staged overlay using
+the source's default path. It examined all 3,481,829 archived
+window memberships and reproduced all 8,800 seed rows including
+similarities and provenance. It used 5.50 wall-s, 10.70 scoped CPU-s
+and .939 GiB sampled peak anon. The overlay is staged locally.
+[Guided read and scope](data/tmp/pipefast_20261120/guided-staged-fingerprints.json) · [Driver](data/tmp/pipefast_20261120/check_staged_fingerprints.py)
+
+### Frozen stage-1 and stage-2 serving thread comparison
+
+Extend the one-versus-six base measurement to all three frozen LightGBM
+passes on the same 40 queries. Use archived inverse scores, analog hits,
+guided seeds, forward scores and peak dumps from the completed catalogue
+control. Reconstruct the two full-pool ranker inputs using the frozen
+feature/merge path and run the tiny readout on CPU for the stage-2 input.
+Require exact input rosters and bit-identical fold means for 1, 6 and 8
+native booster threads on each pinned matrix. Keep matrix preparation
+and model loading in separate wall/CPU totals. CPU readout rounding may
+differ from the former GPU readout. It is shared by all Stage-2 thread
+arms and is outside the booster timer. This profiles serving thread counts
+on the local CPU.
+
+The work floor is 1.81B, 1.92B and .06B tree evaluations per thread
+setting, with the original tree paths and feature reductions. The
+matrix floor is the frozen model's dense feature matrix at each stage,
+plus five fold score vectors. Predict 265–390 CPU-s, 115–220 wall-s,
+2.5–6 GiB sampled anon and zero GPU under the eight-core scope. Run
+the arms one at a time, cap at 245 s and reuse the archived evidence.
+
+22102 halted before either booster ran on the base-roster identity gate.
+Reuse the prior exact-drawing key reconciliation for the released library
+alias, and keep the original cost cap. The repair only admits a one-to-one
+match on query, SMILES and formula, then requires the archived key order.
+
+Job 22104 passed on the frozen 40-query control. The base and guided
+candidate rosters, original guided reference drawings, 20,000
+forward shortlist keys and final ranking keys all matched the archive.
+Every fold-mean bit matched at 1, 6 and 8 native prediction threads.
+
+| LightGBM pass | Rows | 1 thread wall-s | 6 threads wall-s | 8 threads wall-s | Booster load and matrix wall-s |
+|---|---:|---:|---:|---:|---:|
+| Stage 1 | 604,024 | 31.81 | 6.64 | 5.24 | .46 |
+| Guided stage 1 | 640,566 | 38.54 | 7.48 | 7.66 | .43 |
+| Stage 2 | 20,000 | 1.63 | .42 | .32 | .05 |
+| Total | | 71.98 | 14.54 | 13.22 | .95 |
+
+Prediction charged 71.88, 74.18 and 86.07 CPU-s in those three
+thread arms. Going from six to eight threads saved 1.32 s of prediction
+wall across the three passes, while guided prediction alone used
+12.03 more CPU-s and took .18 s longer in that arm. The whole job
+took 141.82 wall-s and 312.12 scoped CPU-s with 5.82 GiB peak sampled
+anon and 4.23 GiB main process peak RSS. The other workload was
+catalogue staging on separate affinity cores. The stage-2 readout used
+the shared archived peak layout on CPU. No GPU was leased and no run
+modified the frozen scorer. At six threads the three boosters together
+use less wall time than the qualified warm writer launcher on this host.
+[Ranker timing receipt](data/tmp/pipefast_20261120/serving-rankers.json) · [Driver](data/tmp/pipefast_20261120/profile_serving_rankers.py)
+
+### Frozen v4 400-query T4 budget before publication
+
+The frozen run issued all 400 lists at 11,960 s. The 40-query source
+profile uses the same scorer, checkpoints and output policy. The
+workload scale is 694/75 inverse blocks (9.25), 46/5 guided inverse
+blocks (9.20), 31,796,953/3,481,829 guided window memberships (9.13),
+200,000/20,000 forward shortlist rows (10), 1,213/122 acquisitions
+(9.94), and 400/40 placement queries (10). Blocks proxy for pair
+counts because the full T4 trace does not contain a pair census.
+
+| Device term | 5090 kernel-s on 40 queries | Device scale and work | Projected T4 kernel-s |
+|---|---:|---|---:|
+| Initial inverse | 13.00 | 9.25 × 3.22–5.60 | 388–674 |
+| Guided inverse | .768 | 9.20 × 3.22–5.60 | 23–40 |
+| Forward and peak readout | .840 | 10 × 3.22–5.60 | 27–47 |
+| Writer with reusable compiler archive | 6.98 | 10 × 3.22–5.60 | 225–391 |
+
+The factors are 209.5/65 for dense FP16 tensor output with FP32
+accumulation and 1,792/320 for peak device memory bandwidth. They
+describe equal-utilization sensitivities. Turing kernel selection,
+FP16 versus BF16, launch/capture costs and host copies can move the
+measured result outside that span. Copies are separate: at 1–2.5
+times the local copy time per work unit, budget 12–30 s for initial
+inverse and 3–8 s across the other stages. The sampled initial
+cross-projection count alone gives a T4 arithmetic floor of about
+43 s (302.27 TFLOP × 9.25 / 65). It excludes towers, attention,
+fragment pooling, all host work and transfer. The fitted wall
+envelope preserves serial stage boundaries, with overlap allowed
+inside each mixed GPU/host stage.
+[NVIDIA T4](https://www.nvidia.com/en-us/data-center/tesla-t4/) · [NVIDIA 5090 architecture](https://images.nvidia.com/aem-dam/Solutions/geforce/blackwell/nvidia-rtx-blackwell-gpu-architecture.pdf) · [Warm local device counters](data/tmp/pipefast_20261120/baseline/gpu-activity/stages.jsonl)
+
+| Serial budget item | 400-query wall-s | Basis |
+|---|---:|---|
+| Setup, conversion and retrieval | 50–90 | Frozen v4 measured 83 s |
+| Initial edits and merge | 160–390 | Local 15–22 s × 9.24 work, then historical v4 ceiling |
+| Initial inverse after cache resolution | 520–970 | Device band, copies and local warm collation residual with 1–2× host-time sensitivity |
+| Catalogue resolution and off-catalogue chemistry | 140–520 | Local cold-append profile, plus uncertainty from actual mount I/O and the generated keys that still miss |
+| Library features | 75–765 | Local 6.5–8.4 s × 10; unchanged v4 host ceiling |
+| Analog search and features | 180–880 | Local 18–21 s × 10, with the projected index present; keep the former v4 interval as a conservative upper case |
+| All three LightGBM passes | 130–280 | Measured 6/8-thread serving, × 9–10 rows with host-speed allowance |
+| Guided seed windows and packed selection | 50–200 | Staged 5.50 s × 9.13; allow mount and CPU variation |
+| Guided edits and merge | 105–155 | Frozen v4's 148 s after seed selection |
+| Guided inverse and evidence | 65–200 | Joint device band and local producer, plus the host analog evidence interval |
+| Forward and peak readout | 180–380 | Local 18.29 s warm forward × 10 as host-sensitive baseline; old v4 interval about 350 s |
+| Writer and placement | 340–640 | 225–391 s device service plus scaled local host residue, one restore and placement setup |
+| Issued-list serialization and final keys | 15–45 | Local metric-key phase and v4's 34 s after writer |
+| **Total** | **2,010–5,515** | Scenario envelope, not a confidence interval |
+
+This conditional 0.56–1.53 h estimate assumes the qualified packed
+guided asset, full exact-record inverse catalogue, native-equivalent
+entropy index, T4-local writer compiler archive, and at least six
+effective prediction threads. On the old ranker host behavior alone
+the two full-pool passes cost 1,542 s, so replace the row in the
+envelope if the kernel lacks that thread budget. A catalogue mount
+can dominate if remote random access constrains the cache reader.
+The high end deliberately retains 765 and 880 s for the uncertain
+library and analog terms. The mount, archive and host assumptions
+have to be checked in any eventual T4 replay.
+
+Persisted inputs already qualified locally include the 94 MB
+writer compiler archive (fresh-run writer service 66.53 → 17.72 s
+plus .79 s restore, exact tables and lists), the shared canonical
+drawn graph store and the staged 23.61 GB guided fingerprints
+(8,800 exact seeds). The full inverse catalogue is still being
+sealed. A cold prebuilt run is expected to reuse these assets.
+Off-catalogue edits, new model shapes and the actual Kaggle mount
+can still add cold work. Publisher 22091 is held. No upload was
+started for this estimate. The next warm candidate is the
+library/analog host path, with the prebuilt entropy index removing
+the index-build part before measuring its remaining search and feature work.
+[Frozen v4 run](data/tmp/insert_20261119/v4_out/casmi-w1-writer.log) · [Local ranker timings](data/tmp/pipefast_20261120/serving-rankers.json) · [Writer archive parity](data/tmp/pipefast_20261120/writer-cache/parity.json)
+
+### Frozen entropy index mount and warm analog replay
+
+Stage Astra's existing 25-file native-equivalent projection into a
+separate W1 overlay. Bind its completion receipt to the exact v4
+asset receipt and frozen analog search source. Verify payload SHA-256
+offline. The notebook links the verified read-only projection at the
+frozen scorer's original work location. This removes local index
+construction while leaving the original search and copy guards.
+The artifact floor is a reflink and two sequential digest passes over
+2.02 GB, without reindexing. Stage the previously qualified guided
+asset in the same local overlay. The overlay can be paired with the
+full inverse catalogue after that build seals. Predict 14–45 CPU-s,
+16–75 wall-s and <.65 GiB sampled anon on two cores, zero GPU. Cap at
+95 s.
+
+Run the frozen search entry point through the actual notebook mount
+on all 122 acquisitions of the 40-query control and compare exact
+analog molecule IDs, similarity bits and source-row IDs with the
+archive. Use the same six workers. The work floor is native hybrid
+posting traversal and exact per-structure/top-25 reductions over
+the two registered polarity indexes. Predict 9–28 wall-s, 25–65 CPU-s
+and 1–3 GiB sampled anon, zero GPU, 45 s cap. The fixture suite
+covers frozen runtime/corpus/payload mismatch and the mounted seam;
+budget <100 CPU-s, <130 wall-s and <2 GiB sampled anon (two cores).
+
+Library host split prediction. Reconstruct the frozen 40-query base
+pool from its cached generated drawings and archived keys. Run the
+exact library producer twice in one fresh process with a fresh local
+Numba cache. Compare every library feature, and count pair and
+distinct query/reference spectra inside the native matcher. The
+floor is the exact peak matching across the 58,716 sampled pairs
+and per-spectrum preparation once per unique input. This diagnoses
+how much of the old T4's 765 s could be compilation or repeated
+preparation before changing the model input path. Expect 30–95
+scoped CPU-s, 25–90 wall-s, and <3.5 GiB sampled anon, with six
+Numba threads in an eight-core scope and zero GPU. Cap at 110 s.
+
+Staging job 22115 took 20.35 wall-s, 18.05 scoped CPU-s and .172 GiB
+sampled peak anon. The mounted replay 22118 loaded the frozen index
+at the normal notebook work path and returned all 1,000 archived
+analog rows exactly, including source rows and similarities. Mount
+and mask validation took .008 wall-s. Search took 10.44 wall-s,
+27.55 scoped CPU-s and .448 GiB sampled anon with six workers.
+The old scorer accepted its existing mask and did not rebuild.
+The updated asset and bootstrap suite passed 60 tests, including
+same-size mask corruption, repeated mounting and both native source
+digests. The staged overlay and all verification runs are local.
+[Mounted search receipt](data/tmp/pipefast_20261120/entropy-staged-parity.json) · [Driver](data/tmp/pipefast_20261120/check_staged_entropy.py)
+
+22119 reached both matching arms but failed the unqualified bitwise
+comparison of the reduction table. In the retry keep a fresh Numba
+cache and compare exact raw pair IDs and similarity scores in
+canonical pair order. Require unchanged maxima, counts and nulls.
+Allow up to 2e-15 in the Float64 group mean due to the native
+unordered join/reduction. The retry has the same compute cap. No
+changed library implementation is being qualified in this diagnostic.
+
+The existing catalogue-backed 40-query issued-list gate (22086)
+will reuse the qualified notebook mount in an isolated frozen W1
+work directory. It records the entropy-index digest with its
+catalogue parity receipt. This keeps the complete issued-list gate
+in the already-budgeted lease. The component search parity above
+does not stand in for a completed issued-list replay.
+
+The paired retry 22123 measured 58,716 native pairs over 122 query
+and 21,535 distinct reference spectra. All raw match values, maxima,
+null masks and counts were exact. The maximum Float64 mean difference
+was 1.11e-16. Fresh library work took 6.60 wall-s and 7.98 CPU-s with
+an empty Numba cache. The repeated stage took .405 wall-s and 1.98
+CPU-s. Whole job cost was 27.24 wall-s, 38.85 CPU-s, peak RSS
+1.92 GiB and sampled anon 1.38 GiB. This rules out library matching
+as a large warm local workload on this sample. It does not explain
+the remainder of the old T4 host interval. The next measured warm
+neural term is base inverse; the exact fragment-target result above
+has no dependence on the library reducer's mean order.
+[Fresh and warm library receipt](data/tmp/pipefast_20261120/library-warm-split.json)
+
+New-process compiler-cache check. Reuse 22123's exact Numba directory,
+host, source path and archived feature inputs. The first match in a
+new process should load the existing objects and follow the unchanged
+pair arithmetic. Predict .6–3.0 first-stage wall-s and 20–45 whole-job
+CPU-s, 17–45 wall-s and <2 GiB sampled anon. Six threads, zero GPU,
+55 s cap. The floor remains reading the referenced spectra and
+computing the 58,716 pair scores.
+
+New-process replay 22126 reopened the 1,059,046-byte same-host
+Numba cache. The first library call took 1.83 wall-s, down from
+6.60 s with an empty cache. Its immediate repeat was .86 s. Raw
+pair scores were exact, and the mean difference was again 1.11e-16.
+The whole replay took 21.06 wall-s, 35.50 scoped CPU-s and 1.14 GiB
+sampled anon. This qualifies the host compiler-cache reuse on the
+local frozen ABI. The staged Kaggle overlay carries the data index,
+and compiler objects for the pinned Kaggle host remain unqualified.
+[Restored library receipt](data/tmp/pipefast_20261120/library-restored-split.json)
+
+### Kaggle mount and reachable-catalogue decision
+
+Before a payload upload, measure the existing Kaggle input mount from a
+private CPU notebook with the released assets already attached. Read the
+first 256 MiB of the real catalogue twice using 4 MiB sequential calls.
+Read disjoint 1 MiB extents and 16,384 unique random 4 KiB pages with four
+readers. Record first shape, filesystem type, bandwidth and call
+latencies, with a working-disk capacity read and no payload copied.
+Predict 10–150 wall-s, 2–25 CPU-s, ≤.2 GiB process RSS and zero GPU.
+The floor is the requested 832 MiB plus provider-side page amplification
+over the mounted object. Cap the remote run at 180 s. A CPU-notebook mount
+read is evidence about this backend, with T4 host and attachment-size
+scaling still unverified.
+
+For the exact visible 400-query census, run frozen conversion into
+scratch and read only the catalogue's sorted mass column. Count the
+union of the 10 ppm base and guided windows with searchsorted.
+For sealed catalogue shards compare the byte-span of the requested
+base rows using the existing CSR offsets, with no graph or fingerprint
+derivation. Floor is one mass-column decode per intersecting row
+group and one lookup per merged interval. Predict 4–22 CPU-s,
+5–32 wall-s and <1.2 GiB sampled anon on two cores, no GPU, 45 s cap.
+Use the result only to price a possible runtime selection, since the
+hidden rerun may land in different mass windows.
+
+Visible reachability census 22127 kept all 400 queries and 1,213
+scans. Counting only catalogue rows gave 4,586,771 base memberships,
+4,015,816 distinct physical base rows, 14,333,104 base scan pairs,
+and 353 disjoint physical intervals in 54 row groups. The previous
+4,588,463 retrieval count also includes the library merge. Guided
+matched the frozen log's 31,796,953 window memberships. The union
+across both paths was 19,010,365 raw catalogue rows in 65 groups.
+The count decoded 3.87 MB of compressed mass-column data and took
+3.48 wall-s, 3.17 scoped CPU-s and .259 GiB sampled anon. Among
+2,494,888 reachable rows in the sealed groups, exact inverse CSR reads
+totalled 1.500 GB of fingerprints and .775 GB of graphs. At the same
+mean width the full visible base needs about 2.41 GB of FP and 1.25 GB
+of graph payload. The high-mass groups can have wider rows.
+[Reachability census](data/tmp/pipefast_20261120/mount-census/receipt.json)
+
+Compact inverse fingerprint fixture and read prediction. Sample 1,024
+evenly spaced physical rows from each sealed catalogue shard. The
+fingerprint indexes are sorted within each sparse row. Encode positive
+index gaps as small varints with an inline unit-count flag, followed by
+one byte for each explicit uint8 count. Preserve every uint16 index,
+uint8 count and offset. Compare exact decode over the full sample.
+Keep one streamed sample in memory and use the same CPU scope for
+measurement, separate Numba first compilation from warmed codec.
+Floor is one CSR gather plus one full payload encode and decode.
+Predict 4–22 CPU-s, 5–36 wall-s and <.8 GiB sampled anon, one core
+and zero GPU, with a 55 s cap. This previews a lossless layout and
+does not create a second production store.
+
+Published Kaggle limits are 200 GB per dataset, 200 GB total private
+dataset storage and 50 top-level data files. The 20 GB notebook limit
+applies to saved outputs. The public notebook specification gives
+29 GB RAM and four CPU cores for the T4 configuration, and states that
+inputs are mounted. It does not give an aggregate attached-input
+byte limit. The actual account and final expanded attachments must
+therefore be checked before bulk publication. The existing archive
+layout uses 48 entries. The frozen base, guided+entropy overlay and
+writer account for 32.46 GB of expanded inputs before the inverse
+catalogue. At the previous 75–125 GB expanded catalogue estimate
+the bundle would be 107–157 GB mounted. The earlier account listing
+showed 24.39 GB of reported dataset sizes. The same expanded scenario
+would put reported holdings plus the new overlay and writer near
+125–175 GB, but that listing is not an authoritative account quota.
+The proposed ~64 GB transport size is not an expanded-size proof.
+[Kaggle datasets](https://www.kaggle.com/docs/datasets) · [Kaggle notebooks](https://www.kaggle.com/docs/notebooks)
+
+Compact FP trial 22131 decoded all 43,008 sampled records and all
+6,839,689 index/count entries exactly. Raw CSR was 20.86 MB versus
+10.90 MB compact, a 47.8% saving including the offsets. Warm decode
+was .026 s on 42,000 rows after the initial Numba invocation.
+The scoped trial took 8.99 wall-s, 3.31 CPU-s and .108 GiB sampled anon.
+The sample covers 42 sealed mass groups. It does not price the ZIP
+transfer ratio or the unsealed high-mass tail.
+[Compact FP proof](data/tmp/pipefast_20261120/mount-census/compact-fp.json)
+
+Graph break-even boundary. Initial v4 graph fill took 1,739 s
+across 1,204 chunks, separate from the 1,239 s FP fill. As a
+deliberately favorable on-demand estimate, the local parse plus graph
+pack measured 1.870 CPU-s per 8,192 structures. On 4,015,816 visible
+DB rows that is about 916 CPU-s, or 229 wall-s at four fully
+utilized cores, before lookups, appends and T4-host differences.
+The reference payload contains about 1.25 GB of graph bytes for those
+rows. On-demand graph construction starts to win on online wall only
+below about 5.5 MB/s effective selected graph reads under that optimistic
+CPU model. If the alternative also compacts FP, the additional bytes
+for the current raw full-record reader are about 2.40 GB, moving the
+break-even to about 10.5 MB/s. With compact FP in both arms, the
+threshold remains 5.5 MB/s. Count off-catalogue edits equally in both.
+
+The first CPU mount probe reached Kaggle's 180-second cancellation
+with no output beyond an empty log. That does not identify which
+phase consumed the time. Retry with a progress receipt after input
+discovery and after each phase, at most 30 read-seconds per phase,
+128 MiB sequential first and repeat, 64 one-MiB extents, and 1,024
+four-KiB pages. This issues 324 MiB logical bytes if completed,
+bounded by four readers, <.2 GiB RSS, and no GPU. Predict 5–115
+execution wall-s and 1–15 CPU-s. The 300 s remote cap leaves room
+for the earlier provisioning variability.
+
+The visible 19.01M-row union is a workload census. Guided windows
+read the existing r2 bit store. The inverse count-FP and graph reads
+are the 4.02M-row base union and subsequently selected products.
+A release made from just the visible union would exercise exact
+fallbacks at unseen masses, with unknown cold wall. For full
+coverage the relevant physical ranges can be selected at runtime,
+without changing the lexical append order or the candidate drawings.
+In that plan the exposed dataset size governs validation and quotas;
+requested physical extents and mount read amplification govern wall.
+
+| Option | Visible base logical inverse payload | Additional host work |
+|---|---:|---|
+| Full coverage with prebuilt FP and graphs | about 3.66 GB | Original exact key lookup, range reads, local append |
+| Only the visible base ranges | about 3.66 GB plus row index | Same reads on the visible test, unknown exact fallback volume on hidden queries |
+| Compact FP with graphs built at runtime | about 1.26 GB | About 229 s of graph building even on the optimistic four-core model |
+| Compact FP plus prebuilt graphs | about 2.51 GB | Extrapolate about 2.5 single-core CPU-s for lossless decode before mount overhead |
+
+The thresholds use equal effective read rates and no producer overlap.
+With different storage access patterns, compare measured elapsed read
+time for each arm plus actual graph work and decode. The compact proof
+does not establish the upload ZIP savings or the whole serving parity.
+Package job 22087 and publisher 22091 are held. The offline exact
+record computation continues so the selected layout can reuse it.
+
+The phased Kaggle CPU mount probe completed on `fuse.gcsfuse` with
+four affinity cores and a 33.45 MB peak process RSS. The first 128 MiB
+sequential pass achieved 223.6 MB/s and its immediate repeat 2,943
+MB/s. Four readers completed 52/64 scattered 1 MiB reads in 26.56 s
+(2.05 MB/s, median 1.43 s). The disjoint 4 KiB arm completed 304/1,024
+reads in 26.27 s (.047 MB/s, median .328 s). The phase deadlines
+censored both scattered arms. Mounted input discovery took .96 s
+after code start, and the probe did not measure provider provisioning
+before code start. The working filesystem initially had 20.94 GB free.
+Random mmap is unsuitable at these measured cold rates. These are CPU
+host measurements of the current published asset, not T4 CSR gather
+measurements.
+[Private mount probe](https://www.kaggle.com/code/marvintmb/casmi-release-mount-probe) · [Receipt](data/tmp/pipefast_20261120/kaggle-mount-probe/output/mount-probe.json)
+
+The same run detected a release identity gap. Published `casmi-assets`
+v2 mounts `data/db/structures.parquet` at 2,585,918,377 bytes, versus
+2,641,311,657 bytes in the local frozen release. The published asset
+file listing does not expose the local `casmi-release.json`, and the
+published v10 overlay holds the models. A byte/row-order assumption
+cannot make these release pins interchangeable.
+
+Cold run-size prediction. Repeat on the same existing Kaggle input with
+8, 32 and 64 MiB contiguous runs from disjoint offsets, two handles,
+4 MiB reads within a run. Then digest the whole mounted catalogue and
+read its Parquet footer to bind the remote release. This reads about
+3.02 GB. Predict 20–145 wall-s, 4–30 CPU-s, <.35 GiB peak RSS and zero
+GPU. The byte floor is one full SHA stream plus 416 MiB of timed
+ranges. Cap the CPU notebook at 300 s including provisioning variation.
+
+Physical run-size census prediction. Reuse the converted visible
+test and sealed offsets from 22127. For each base mass interval in
+a sealed group, count the byte ranges in a hypothetical row-ordered
+object with interleaved inverse records. Price all touched 8/32/64 MiB
+tiles in raw FP plus graph, lossless compact FP plus graph, and compact
+FP alone. Apply the observed .522 FP ratio only as a size model.
+Construct no files or molecule records. Floor is the same small mass
+column read plus exact offsets for the covered rows. Expect <6 CPU-s,
+<15 wall-s, <.65 GiB sampled anon and zero GPU on two cores, 30 s cap.
+
+The enlarged-run probe measured 30.93, 88.62 and 131.30 MB/s for
+8, 32 and 64 MiB respectively. The partly warmed full SHA pass
+took 15.30 s (169.05 MB/s). The published catalogue has 91,048,415
+rows in 91 groups, and SHA-256
+`59a277a85df904bbf6dc1e4565bcc7e3acc9918bb177561346fb977905c6e2b9`.
+The offline snapshot uses the same row count in 92 groups and
+binds SHA-256 `a5ae36bc9e97b1330c4ce2033bacbef40f5d1c9670847147defe83042a18f16d`.
+Thus group-number offsets cannot be reused by matching source files
+by name. Verify ordinal identity separately before relying on it.
+[Coalesced mount receipt](data/tmp/pipefast_20261120/kaggle-mount-probe/runs-output/coalesced-probe.json)
+
+The sealed-group tile model covered 2,494,888 reachable rows. At
+32 MiB, it predicts 7.32 GB for raw FP+graphs, 6.23 GB for compact
+FP+graphs and 4.54 GB for compact FP alone. Scale to 4.016M visible
+base rows and apply the measured 88.62 MB/s to give about 133, 113
+and 82 s of reads. Add about 2.5 single-core CPU-s for compact FP,
+and at least the illustrative 229 wall-s for on-demand graphs.
+At 64 MiB compact FP+graphs is similarly about 113 s, with more
+byte amplification. Choose query-independent mass-ordered coverage
+with prebuilt graph records and sequential coalesced staging. Use
+32 MiB as the first tile candidate, with 64 MiB available for long
+contiguous extents. The compact FP encoding is a candidate for
+reducing bytes and must pass the issued-list gate if adopted.
+This selects a layout, while leaving the current random-read
+format held pending the actual mounted gather and expanded quota gate.
+[Tile projection](data/tmp/pipefast_20261120/mount-census/tile-budget.json)
+
+Ordered catalogue comparison prediction. Stream only `smiles` and
+`mono` on both actual releases with matching SHA-256 codecs. Hash
+SMILES lengths and UTF-8 streams independently of Parquet batch
+and row-group breaks, and hash the Float64 masses in ordinal order.
+The floor is one column decode and digest per release. Predict
+16–95 wall-s on the Kaggle CPU mount, 12–65 CPU-s and <.5 GiB RSS,
+no GPU and a 210 s remote cap. For the local read predict 5–24 CPU-s,
+6–40 wall-s, <.75 GiB sampled anon on one core and a 60 s cap.
+Equal hashes would establish physical row equality for just those
+columns, without overriding the existing file-digest release pin.
+
+The CASMI overview confirms a separate nine-hour maximum for entries,
+with internet disabled. The competition host confirms the public
+placeholder is replaced during the submission rerun, so the visible
+mass footprint cannot be used as the exact hidden cache window.
+[Code requirements](https://www.kaggle.com/competitions/enveda-CASMI26-molecule-id-mass-spectra/overview) · [Host clarification](https://www.kaggle.com/competitions/enveda-CASMI26-molecule-id-mass-spectra/discussion/741404)
+
+The local ordinal digest arm 22148 finished in 10.45 wall-s and
+10.25 scoped CPU-s. Scoped anon was 1.38 GiB and process peak RSS
+1.53 GB. This exceeded the projected anon envelope, consistent with
+the Parquet reader retaining per-column decode/allocator buffers
+beyond the per-batch arithmetic estimate. The job used two
+projected columns and one streaming reader, with the 3 GiB cap.
+[Local ordered catalogue receipt](data/tmp/pipefast_20261120/kaggle-mount-probe/local-ordered-catalogue.json)
+
+Under the tiled layout the compact+graph arm reads about 2.72 GB
+more than compact-only on the visible base. At the optimistic
+229 s graph build cost that is a coalesced break-even of about
+11.9 MB/s, versus the measured 88.6 MB/s for 32 MiB runs. This is
+a larger margin than the raw scatter comparison and points in
+the opposite direction. A production tile reader should stream
+the required payload extents and write the original append slots
+locally. A remote hash index accessed by random binary search
+would still pay the bad access pattern. Binding exact source
+ordinals or scanning a compact index sequentially are candidate
+ways to avoid that term.
+
+The private ordered read completed in 45.79 wall-s, 40.39 CPU-s
+and 421.85 MB process peak RSS. Every ordered SMILES length, UTF-8
+drawing byte and Float64 mass matched across all 91,048,415 physical
+rows. The file SHA and grouping still differ. Absolute catalogue
+ordinals can identify the existing records across these two pinned
+files. The published release needs an explicit file-to-ordinal
+binding, rather than trusting equal row counts or shard numbers.
+This check covers drawings and masses. It does not claim equality
+of the full Parquet schema's other feature columns.
+[Published ordered catalogue receipt](data/tmp/pipefast_20261120/kaggle-mount-probe/rows-output/ordered-catalogue.json)

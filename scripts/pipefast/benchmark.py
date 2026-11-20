@@ -292,7 +292,7 @@ def profile_inverse_cpu(out: Path) -> None:
     emit(out, {"stage": "inverse_cpu_sample", "blocks": len(blocks), "work": work, "scope": scope.report()})
 
 
-def profile_w1(out: Path) -> None:
+def profile_w1(out: Path, *, work: Path | None = None) -> None:
     from casmi import cache, submit
     from casmi.eval import library
     from casmi.forward import readout
@@ -348,6 +348,8 @@ def profile_w1(out: Path) -> None:
         "--workers", str(WORKERS), "--", "--mode", "ranker", "--workers", str(WORKERS),
         "--sample", str(out / "sample.csv"), "--out", str(out / "submission.csv"),
     ]
+    if work is not None:
+        sys.argv.extend(("--work", str(work)))
     release.main()
 
 

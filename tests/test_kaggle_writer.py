@@ -242,3 +242,36 @@ def test_compiler_archive_requires_matching_writer_runtime_and_payload(tmp_path,
         module.restore(writer, archive, "recorded")
     record = json.loads((archive / module.MANIFEST).read_text())
     assert record["sha256"] == hashlib.sha256(b"compiled").hexdigest()
+
+
+def test_entropy_reference_mount_checks_receipts_before_linking(tmp_path):
+    spec = importlib.util.spec_from_file_location("writer_entropy_test", BOOTSTRAP)
+    bootstrap = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bootstrap)
+    overlay = tmp_path / "overlay"
+    reference = overlay / bootstrap.ENTROPY_REFERENCE
+    reference.mkdir(parents=True)
+    (reference / "usable.sha256").write_bytes(b"mask")
+    raw = json.dumps({"outputs": {"usable.sha256": {"bytes": 4, "sha256": hashlib.sha256(b"mask").hexdigest()}}}).encode()
+    (reference / "complete.json").write_bytes(raw)
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "casmi-release.json").write_bytes(b"base")
+    binding = {"receipt_sha256": hashlib.sha256(raw).hexdigest(),
+               "assets_sha256": hashlib.sha256(b"base").hexdigest()}
+    header = {"entropy_reference": binding}
+    tree = tmp_path / "tree"
+    index = tree / "data/test/work/analog_index"
+
+    bootstrap.mount_entropy_reference({}, overlay, assets, tree)
+    assert not index.exists()
+    bootstrap.mount_entropy_reference(header, overlay, assets, tree)
+    assert index.is_symlink() and index.resolve() == reference
+    bootstrap.mount_entropy_reference(header, overlay, assets, tree)
+    (assets / "casmi-release.json").write_bytes(b"another release")
+    with pytest.raises(ValueError, match="base pins"):
+        bootstrap.mount_entropy_reference(header, overlay, assets, tmp_path / "other")
+    (assets / "casmi-release.json").write_bytes(b"base")
+    (reference / "usable.sha256").write_bytes(b"bad!")
+    with pytest.raises(ValueError, match="payload mismatch"):
+        bootstrap.mount_entropy_reference(header, overlay, assets, tmp_path / "bad")
