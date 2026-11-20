@@ -20,7 +20,7 @@ from casmi.aligned.score import Scorer
 from casmi.denovo.tokens import Vocab
 from casmi.receipt import file_digest
 from scripts.c2rank import discriminative as base, discriminative_read as reader
-from scripts.c2rank.discriminative_audit import ORIGIN_SHA
+from scripts.c2rank.discriminative_audit import FIT_SHA, ORIGIN_SHA
 from scripts.physics.c2_peak_inputs import FIT, QUERIES, PeakInputStore, fit_bags
 from scripts.physics.c2_peak_marks import ROOT as MARK_ROOT, load_mark_contexts
 
@@ -115,6 +115,12 @@ def bound_stage(out):
     for role in ("fit", "eval"):
         require_digest(out / f"{role}_peak_extent.parquet", inputs["coverage"][role]["extent"])
     require_digest(QUERIES, inputs["queries"])
+    if inputs["fit_binding"]["sha256"] != FIT_SHA:
+        raise ValueError("Prepared inputs do not bind the frozen continuation fit")
+    mark = json.loads(MARKS.read_text())
+    if (mark["receipt"]["fit_binding"] != inputs["fit_binding"] or
+            mark["receipt"]["embargo"] != inputs["embargo"] or mark["restored"] != inputs.get("tails")):
+        raise ValueError("Mark calibration used a different acquisition or embargo policy")
     return inputs
 
 
@@ -284,8 +290,10 @@ def score_arm(out, available, arm, device):
     model, vocabulary = writer(device)
     graft = PeakGraft(model.config).to(device).eval()
     graft.load_state_dict(saved["adapter"], strict=True)
-    scans = pl.read_parquet(QUERIES, columns=["q_spectra"])["q_spectra"].explode(empty_as_null=False)
-    physical = Peaks(out, np.unique(scans.to_numpy()))
+    bags = pl.read_parquet(QUERIES, columns=["q_spectra"])["q_spectra"]
+    if (bags.list.len() > model.config.spectra).any():
+        raise ValueError("Signed query exceeds the released acquisition extent")
+    physical = Peaks(out, np.unique(bags.explode(empty_as_null=False).to_numpy()))
     released = arm == ARMS[1]
 
     def memory_for(formula, evidence, bags, _hypothesis):
@@ -346,6 +354,7 @@ def profile(out, available, device):
         projected[arm] = {"fit_gpu_s_upper": float(train + 16), "read_gpu_s_upper": float(historic * max(relative, 1) + 24)}
     budget = sum(x["fit_gpu_s_upper"] + x["read_gpu_s_upper"] for x in projected.values()) + 25
     return {"samples": result, "projected": projected, "gpu_s_upper": budget,
+            "parity": file_digest(out / "parity.json"), "peak_input": file_digest(out / "peak_input.json"),
             "wall_s": perf_counter() - began,
             "approved_to_continue": bool(budget <= 720)}
 
@@ -374,6 +383,8 @@ def main():
                 profile_receipt = json.loads((args.out / "profile.json").read_text())
                 if not profile_receipt["approved_to_continue"]:
                     raise ValueError("Measured cost requires lead approval")
+                require_digest(args.out / "parity.json", profile_receipt["parity"])
+                require_digest(args.out / "peak_input.json", profile_receipt["peak_input"])
                 function = fit_arm if args.stage == "fit" else score_arm
                 output = function(args.out, available, args.arm, device)
                 name = f"{args.arm}_{args.stage}"

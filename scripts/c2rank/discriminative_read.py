@@ -160,7 +160,7 @@ def read_requests(model, store, spellings, bag, spectra, formulas, hypothesis, v
         if memory_for is None:
             memory = encode(model, formula, v)
         else:
-            memory = memory_for(formula, v, [spectra[i] for i in bag_id], formula_id)
+            memory = memory_for(formula, v, [spectra[i][:model.config.spectra] for i in bag_id], formula_id)
         scores[rows] = -read(model, groups, formula, *memory)[:, 0].cpu().numpy()
         batches[b] += 1
     if not np.isfinite(scores).all():
