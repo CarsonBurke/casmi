@@ -929,3 +929,13 @@ It reads integrate2's audited cohort, the signed release archives
 and the native spectrum offsets without repeating fragment matching.
 Consumers are the full stored-peak likelihood comparison and its
 ABLATIONS entry.
+
+`data/tmp/physics_20261119/molecule_first/` holds the graph-only
+control on the original signed alignment comparison (~2.8 MiB).
+`fit_cpu/molecule_summary.npz` stores one 216-float summary per
+2,890 registered molstore rows, ordered by physical row. The fitting
+receipt binds the three source banks and rosters. Builders
+`scripts/physics/train_joint.py` (`molecule_compare`),
+`scripts/physics/read_control.py --reference-fit` and
+`scripts/physics/control_bands.py --molecule-reference`. Consumers are
+the graph-only control and the residual Judge design gate.

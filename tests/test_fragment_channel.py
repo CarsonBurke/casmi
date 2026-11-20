@@ -31,6 +31,19 @@ def bank():
     )
 
 
+def test_molecule_control_uses_bound_graph_features_without_hidden_state():
+    from scripts.physics.joint_judge import MOLECULE_WIDTH, MoleculeFragmentChannel
+
+    channel = MoleculeFragmentChannel(width=10)
+    features = np.arange(3 * MOLECULE_WIDTH, dtype=np.float32).reshape(3, MOLECULE_WIDTH) / MOLECULE_WIDTH
+    channel.use_features(features)
+    out = channel(torch.tensor([2, 0, 2]), torch.zeros(3, 128))
+    assert out.shape == (3, 10)
+    torch.testing.assert_close(out[0], out[2])
+    torch.testing.assert_close(channel(torch.tensor([0, 2]), torch.ones(2, 128)), out[[1, 0]])
+    assert "features" not in channel.state_dict()
+
+
 def test_fragment_channel_shares_a_physical_view_and_exposes_missingness():
     channel = FragmentChannel(bank(), d=8, heads=2)
     got = channel(torch.tensor([3, 1, 0, 2]), torch.zeros(4, 5))

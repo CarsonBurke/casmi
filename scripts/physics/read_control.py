@@ -33,11 +33,7 @@ def ranks(roster, scores):
                         "rr": grouped_rr(starts, labels, value), "top1": np.where(better == 0, 1 / (tied + 1), 0.)})
 
 
-def read(fit, roster_path, controls, out, arms=ARMS):
-    seal_path = controls.with_name("split.json")
-    sealed = json.loads(seal_path.read_text())
-    if file_digest(controls) != sealed["outputs"][controls.stem]:
-        raise ValueError("Control cohort changed after signing")
+def verified_fit(fit, roster_path):
     cfg = json.loads((fit.parent / "config.json").read_text())
     bank_path = Path(cfg["eval"]["bank"]) / "build.json"
     bank = json.loads(bank_path.read_text())
@@ -46,6 +42,28 @@ def read(fit, roster_path, controls, out, arms=ARMS):
     used = json.loads((fit / "usage.json").read_text())
     if used["config"] != file_digest(fit.parent / "config.json"):
         raise ValueError("Trained configuration changed after the scoring run")
+    stages = [*cfg["train"], cfg["eval"]]
+    bindings = [{"bank": file_digest(Path(stage["bank"]) / "build.json"),
+                 "roster": file_digest(Path(stage["roster"]))} for stage in stages]
+    if any(any(row[key] != identity for key, identity in bindings[row["stage"]].items())
+           for row in used["stages"]):
+        raise ValueError("A fit stage's bank or roster changed after scoring")
+    return cfg, bank_path
+
+
+def read(fit, roster_path, controls, out, arms=ARMS, reference_fit=None):
+    seal_path = controls.with_name("split.json")
+    sealed = json.loads(seal_path.read_text())
+    if file_digest(controls) != sealed["outputs"][controls.stem]:
+        raise ValueError("Control cohort changed after signing")
+    cfg, bank_path = verified_fit(fit, roster_path)
+    if reference_fit is None:
+        reference_fit = fit
+    else:
+        reference, _ = verified_fit(reference_fit, roster_path)
+        settings = ("train", "eval", "pretraining_lists", "vocab", "pair_budget", "edge_budget", "list_budget", "lr")
+        if any(cfg.get(key) != reference.get(key) for key in settings):
+            raise ValueError("Both fits must use the same train/eval sides and optimizer/batch settings")
     cohort = pl.read_parquet(controls, columns=["bag_id", "e180", "formula"])
     if cohort.height != 64 or cohort["formula"].n_unique() != cohort.height:
         raise ValueError("The fixed control cohort must have 64 distinct formulas")
@@ -54,7 +72,7 @@ def read(fit, roster_path, controls, out, arms=ARMS):
             or roster.select("bag_id").join(cohort, on="bag_id", how="anti").height
             or roster.group_by("qid").agg(pl.col("is_true").sum()).filter(pl.col("is_true") != 1).height):
         raise ValueError("Control ranking needs exactly one truth and distinct candidate identities in each signed list")
-    paths = [fit / "arms" / f"{arm}.parquet" for arm in arms]
+    paths = [root / "arms" / f"{arm}.parquet" for arm, root in zip(arms, (reference_fit, fit), strict=True)]
     labels = ("pooled", "axial") if arms == ARMS else ("reference", "challenger")
     a, b = (ranks(roster, pl.read_parquet(p)).select("bag_id", "rr", "top1") for p in paths)
     paired = cohort.join(a, on="bag_id", how="left", validate="1:1").join(
@@ -80,7 +98,7 @@ def read(fit, roster_path, controls, out, arms=ARMS):
         }
     paired.sort("bag_id").write_parquet(out / "control_rr.parquet")
     return {"comparison": dict(zip(labels, arms, strict=True)), "summary": summary, "inputs": {str(p): file_digest(p) for p in (
-        roster_path, controls, seal_path, bank_path, fit / "usage.json", *paths,
+        roster_path, controls, seal_path, bank_path, fit / "usage.json", reference_fit / "usage.json", *paths,
     )}}
 
 
@@ -89,10 +107,11 @@ def main():
     for key in ("fit", "roster", "controls", "out"):
         parser.add_argument(key, type=Path)
     parser.add_argument("--arms", nargs=2, metavar=("REFERENCE", "CHALLENGER"), default=ARMS)
+    parser.add_argument("--reference-fit", type=Path, help="Reuse an already fitted reference arm on identical sides")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
     with usage.Scope() as scope:
-        result = read(args.fit, args.roster, args.controls, args.out, tuple(args.arms))
+        result = read(args.fit, args.roster, args.controls, args.out, tuple(args.arms), args.reference_fit)
     result.update(scope=scope.report(), main=usage.process())
     (args.out / "control_rr.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))

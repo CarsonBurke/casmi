@@ -25,7 +25,7 @@ ORIGIN = {
 }
 
 
-def band_read(roster_path, fit, out, arms=ARMS):
+def band_read(roster_path, fit, out, arms=ARMS, molecule_reference=None):
     roster = pl.read_parquet(roster_path).sort(KEY)
     if roster.select(KEY).is_duplicated().any():
         raise ValueError("Control drawing identities must be unique")
@@ -44,7 +44,13 @@ def band_read(roster_path, fit, out, arms=ARMS):
     data = roster.select(*KEY, "channel", "is_true").with_columns(
         tanimoto=pl.Series(np.divide(inter, union, where=union > 0, out=np.full(len(bits), np.nan)))
     )
-    paths = [fit / "arms" / f"{arm}.parquet" for arm in arms.values()]
+    if molecule_reference is None:
+        paths = [fit / "arms" / f"{arm}.parquet" for arm in arms.values()]
+    else:
+        paths = [molecule_reference / "arms" / "independent_fragment.parquet",
+                 fit / "arms" / "independent_fragment_molecule.parquet",
+                 molecule_reference / "arms" / "independent_token_only.parquet"]
+        arms = ("aligned", "molecule", "token")
     for name, path in zip(arms, paths, strict=True):
         score = pl.read_parquet(path).sort(KEY)
         if not score.select(KEY).equals(data.select(KEY)) or not score["score"].is_finite().fill_null(False).all():
@@ -70,12 +76,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("roster", "fit", "out"):
         parser.add_argument(key, type=Path)
-    parser.add_argument("--peak-cap", action="store_true", help="Compare the two capped Judge arms")
+    compare = parser.add_mutually_exclusive_group()
+    compare.add_argument("--peak-cap", action="store_true", help="Compare the two capped Judge arms")
+    compare.add_argument("--molecule-reference", type=Path, help="Compare the molecule-only fit to frozen aligned and token arms")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
     with usage.Scope() as scope:
         arms = {"peak128": "independent_fragment_peak128", "peak64": "independent_fragment_peak64"} if args.peak_cap else ARMS
-        result = band_read(args.roster, args.fit, args.out, arms)
+        result = band_read(args.roster, args.fit, args.out, arms, args.molecule_reference)
     result.update(scope=scope.report(), main=usage.process())
     (args.out / "usage.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))

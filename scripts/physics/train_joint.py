@@ -21,7 +21,7 @@ from casmi import usage
 from casmi.e2s.fragment_channel import FragmentChannel, PeakAxisChannel
 from casmi.e2s.kpack import ranges
 from casmi.receipt import file_digest
-from scripts.physics.joint_judge import IndependentFragmentJudge, NullFragmentChannel
+from scripts.physics.joint_judge import IndependentFragmentJudge, MoleculeFragmentChannel, NullFragmentChannel, molecule_summary
 
 FRAGMENT_WIDTH = 32
 
@@ -66,7 +66,7 @@ def pair_cells(channel):
 
 def fragment_mode(config):
     mode = config.get("fragment_mode", "alignment_compare")
-    if mode not in ("alignment_compare", "axial_compare", "peak_cap_compare"):
+    if mode not in ("alignment_compare", "axial_compare", "peak_cap_compare", "molecule_compare"):
         raise ValueError("Unknown paired comparison for the fragment channel")
     return mode
 
@@ -136,6 +136,40 @@ def training_limit(config, k, stage):
 def lists_of(p):
     qid = p["qid"].to_numpy()
     return np.split(np.arange(len(p)), np.flatnonzero(qid[1:] != qid[:-1]) + 1) if len(p) else []
+
+
+def molecule_side(stages, frames, out):
+    from casmi.cache import random_access
+    from casmi.e2s.fragment_overflow import ExactFragmentStore
+    from casmi.molstore import mol_cache
+    from scripts.physics.fragment_bank import RECORD_COLUMNS
+
+    cache = mol_cache()
+    store = ExactFragmentStore(cache)
+    for name, _ in RECORD_COLUMNS:
+        random_access(store._mapped[name])
+        if store.columns is not None and name in store.columns:
+            random_access(store.columns[name])
+    row_maps = []
+    for stage, frame in zip(stages, frames, strict=True):
+        bank = json.loads((Path(stage["bank"]) / "build.json").read_text())
+        if (bank["fragment_generation"], bank["overflow_generation"], bank["overflow_rows"]) != (
+            cache.generation(), store.overflow.generation(), len(store.extra)
+        ):
+            raise ValueError("The molecule-side control requires the bank's registered fragments")
+        roster = pl.read_parquet(stage["roster"], columns=["qid", "drawing_id", "row"])
+        matched = frame.select("qid", "drawing_id").join(
+            roster, on=["qid", "drawing_id"], how="left", validate="1:1", maintain_order="left")
+        if matched["row"].null_count():
+            raise ValueError("Missing physical fragment rows in the molecule-side control")
+        row_maps.append(matched["row"].to_numpy())
+    physical, inverse = np.unique(np.concatenate(row_maps), return_inverse=True)
+    if not np.isin(store.status[physical], [0, 1]).all():
+        raise ValueError("The molecule-side control requires registered fragment rows")
+    features = np.stack([molecule_summary(store, row) for row in physical])
+    np.savez(out / "molecule_summary.npz", row=physical, features=features)
+    parts = np.split(inverse, np.cumsum([len(frame) for frame in frames[:-1]]))
+    return [features[rows] for rows in parts]
 
 
 def validate_training(stages):
@@ -285,8 +319,11 @@ def run(config, out, device_name="cuda"):
     first = stages[0]
     mode = fragment_mode(config)
     axial, peak_cap = mode == "axial_compare", mode == "peak_cap_compare"
+    molecule = mode == "molecule_compare"
+    frames = [frame_of(stage, training_limit(config, k, stage)) for k, stage in enumerate(stages)]
+    graph_features = molecule_side(stages, frames, out) if molecule else None
     channel_type = PeakAxisChannel if axial else FragmentChannel
-    channel = channel_type.of(Path(first["bank"]), frame_of(first, training_limit(config, 0, first)),
+    channel = channel_type.of(Path(first["bank"]), frames[0],
                               d=FRAGMENT_WIDTH, max_peaks=128 if peak_cap else None)
     options = {"across_candidates": True} if axial else {"shuffle_alignment": True}
     if peak_cap:
@@ -299,6 +336,8 @@ def run(config, out, device_name="cuda"):
     if peak_cap:
         names = ("independent_fragment_peak128", "independent_fragment_peak64")
     channels = dict(zip(names, (channel, control_channel), strict=True))
+    if molecule:
+        channels = {"independent_fragment_molecule": MoleculeFragmentChannel(channel.width)}
     if config.get("token_baseline"):
         channels["independent_token_only"] = NullFragmentChannel(channel.width)
     models = {}
@@ -313,11 +352,13 @@ def run(config, out, device_name="cuda"):
     token_order = None
     for k, stage in enumerate(stages):
         training = k < len(stages) - 1
-        frame = frame_of(stage, training_limit(config, k, stage))
+        frame = frames[k]
         if k:
             channel.bind_source(str(k), Path(stage["bank"]), frame)
             channel.use_source(str(k))
             control_channel.use_bank(channel.bank, channel.pair_row)
+        if molecule:
+            channels["independent_fragment_molecule"].use_features(graph_features[k])
         cap_read = {}
         if peak_cap:
             scans = np.diff(channel.bank.scan_off)
