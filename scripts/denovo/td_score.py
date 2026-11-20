@@ -39,7 +39,18 @@ def cache_scores(sources, comparisons):
     )
 
 
-def prepare(root, out, workers):
+def drawings_for_score(out, workers):
+    from casmi.structure.graph import graph_cache
+
+    proposals = pl.read_parquet(out / "proposals.parquet")
+    eligible = proposals.filter("is_true")["qid"].unique()
+    drawings = proposals.filter(pl.col("qid").is_in(eligible.implode())).select("canonical").unique().sort("canonical")
+    ids = graph_cache().rows(drawings["canonical"], workers=workers) if len(drawings) else []
+    drawings.with_columns(pl.Series("graph", ids, pl.Int64)).write_parquet(out / "drawings.parquet")
+    return {"drawings": len(drawings), "queries": len(eligible)}
+
+
+def prepare(root, out):
     from casmi.one.fread import graph_supported
     from casmi.structure.graph import graph_cache
 
@@ -59,12 +70,15 @@ def prepare(root, out, workers):
         proposals.with_columns(pl.col("qid").cast(pl.UInt32))
         .join(targets, on="qid", how="inner", validate="m:1")
     )
-    drawings = rows.select("canonical").unique().sort("canonical")
-    store = graph_cache()
-    graph = store.rows(drawings["canonical"], workers=workers)
+    if rows.is_empty():
+        rows.with_columns(
+            pl.lit(None, dtype=pl.String).alias("ik14"), pl.lit(None, dtype=pl.Float64).alias("cached")
+        ).write_parquet(out / "physical_scores.parquet")
+        return {"positive_queries": len(ids), "f_supported_queries": 0, "new_views": 0}
+
+    drawings = pl.read_parquet(out / "drawings.parquet")
     drawings = drawings.with_columns(
-        pl.Series("graph", graph, pl.Int64),
-        pl.Series("supported", graph_supported(store.columns(), graph)),
+        pl.Series("supported", graph_supported(graph_cache().columns(), drawings["graph"].to_numpy())),
     )
     rows = rows.join(drawings, on="canonical", validate="m:1").with_columns(pl.col("graph").cast(pl.String).alias("ik14"))
     cached = cache_scores([basin, holdout], rows)
@@ -168,17 +182,21 @@ def finish(root, out):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("prepare", "finish"))
+    parser.add_argument("stage", choices=("drawings", "prepare", "finish"))
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--workers", type=int, default=4, choices=range(1, 9))
     args = parser.parse_args()
+    stages = {
+        "drawings": (lambda: drawings_for_score(args.out, args.workers), "f0_drawings.json"),
+        "prepare": (lambda: prepare(args.root, args.out), "f0_prepare.json"),
+        "finish": (lambda: {"groups": finish(args.root, args.out)}, "evaluation.json"),
+    }
+    run, name = stages[args.stage]
     with Scope(0.1, whole=True) as scope:
-        payload = prepare(args.root, args.out, args.workers) if args.stage == "prepare" else {
-            "groups": finish(args.root, args.out)
-        }
+        payload = run()
     payload.update(scope=scope.report(), process=process())
-    path = args.out / ("f0_prepare.json" if args.stage == "prepare" else "evaluation.json")
+    path = args.out / name
     path.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n")
     if args.stage == "prepare" and payload["new_views"]:
         (args.out / "f0/prepare.json").write_text(path.read_text())
