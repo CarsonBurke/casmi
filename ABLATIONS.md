@@ -21227,3 +21227,44 @@ channel has. On e180/C2 it still trails stage 2 by .02.
 Cross-fitting c2 would matter only if omni trained against c2 inside
 its objective, learning the residual of c2. That needs out-of-sample c2
 scores on omni's units.
+
+### 2026-11-20 · omni2: omni and omni-inv on kin2, under the series guard · planned
+
+**Arms.** A matched pair, identical except J:
+- `--ladder omni`: E kinetics, donor matching, group units, Q, R, scalar
+  prior, one unit epoch;
+- `--ladder omni-inv`: the same plus J, the inverse channel
+  (`casmi.omni.inverse`).
+
+Both start warm from kin2's ema_16400, with kin2's 16400 read as the
+base read, under the completed series guard (2,822 steps an epoch). The
+library is read nowhere. The instrument class (domain) is read on the
+calibration path only, so goal 2's "no library token, keep the
+instrument class" is already the preset. Checkpoints: the scheduled
+final step, never selected by S1.
+
+**Price.** About 10 GPU-min an arm in one 15-min slice each, 21 for the
+pair. omni-e1 took 555 s at one epoch, at 108 ms/step with the reads and
+compile. J's per-cell MLP adds roughly a tenth to the step.
+
+**Analytic minimum.** 2,822 steps x 108 ms = 5.1 GPU-min an arm, 10.2
+for the pair.
+
+**Reads.** Each arm is read on:
+- W1 same-formula rows against kin2 and against each other. omni-inv
+  is also read with J zeroed (`--without-inverse`), on the same graphs.
+- Bench v3 dev against stage1, stage2 and fwd_readout on identical rows,
+  per stratum (`casmi.omni.benchread`).
+- Both series panels once incumbent rosters exist there.
+
+**Prediction.**
+- omni's S1 sel is .725 +- .015. omni-e1 reached .735, but the guard
+  takes 4.7% of its data, and 102 S1 truths are now unseen structures.
+- omni-inv minus omni on W1 same-formula rows is +.015, range -.005
+  to +.04.
+- omni-inv minus its own J-zeroed read is larger than omni-inv minus
+  omni, because R co-adapts to J.
+- If J adds nothing, the diagnosis starts at these points:
+  - J's logit scale (out weight norm);
+  - its share of the cell margin;
+  - whether the detached glob starves the candidate side.
