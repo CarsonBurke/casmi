@@ -20041,3 +20041,10 @@ The combined preflight suite passed 33 tests, and the recovery attention
 fixtures passed three. [Predictions and measured-path budgets](data/tmp/physics_20261119/c2_peak_graft/PREDICTIONS-TRAIN.md) ·
 [Original profile](data/tmp/physics_20261119/c2_peak_graft/input_raw/profile.json) ·
 [Recovery profile](data/tmp/physics_20261119/c2_peak_graft/input_raw/read_profile.json).
+
+A reduction of the paired per-query rank file found 39 rank changes
+among the 1,750 positive-weight queries. A single C1 query moving
+from second to first contributes +.001000 to the +.001001 matched
+headline change. The other rank changes sum to about +.000001 after
+weighting. The reduction used .011 scoped CPU-s and .027 GiB anon.
+[Paired per-query ranks](data/tmp/physics_20261119/c2_peak_graft/input_raw/placement/per_query.parquet).
