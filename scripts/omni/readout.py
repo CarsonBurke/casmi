@@ -67,8 +67,8 @@ STAGE2_POOLS = {"np": 1.0, "pub": 1.0}  # W1's stage 2 trains on np and pub, and
 OMNI_CHANNELS = {"score": "omni_total", "ll": "omni_ll", "r_cell": "omni_r_cell", "r_list": "omni_r_list",
                  "prior": "omni_prior", "spec_max": "omni_spec_max", "spec_mean": "omni_spec_mean",
                  "spec_min": "omni_spec_min", "n_spec": "spec_n"}
-FORM = {"ppm", "abs_ppm", "query_mass", "n_cands", "n_formulas", "formula_isomers", "formula_share",
-        "formula_literature", "formula_np", "formula_library"}
+# The formula's fit and the list's shape; the formula's literature, NP and library counts are prior (PRIOR).
+FORM = {"ppm", "abs_ppm", "query_mass", "n_cands", "n_formulas", "formula_isomers", "formula_share"}
 
 
 # ---------------------------------------------------------------------------------------------------- the table
