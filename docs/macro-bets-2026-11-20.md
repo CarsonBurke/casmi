@@ -139,7 +139,7 @@ measurements today make the obvious builds weak **(today)**:
   median Morgan-2 Tanimoto .50, and only 33% have a relative at ≥ .7. Truths .510 already ranks in the top 25 sit at
   .65. This measures subset availability: a third of the missed truths have a close catalogue relative. It is
   not an upper bound on edit reach. Edits can reach truths below .7 (Astra: BOND2 query 25030 is an exact-key hit
-  whose best donor is .604). `nn_catalogue.py` also excludes only the standard InChIKey-14 equal to the metric key,
+  whose best donor is .604). Even a single graph move does not need .7: 5 of 11 verified single-move witnesses fall below it under this same fingerprint (`challenge_switch/similarity.json`; a different cohort, no rate implied). `nn_catalogue.py` also excludes only the standard InChIKey-14 equal to the metric key,
   not every tautomer alias, so the statistic is not a rigorous C3 mask (`nn_catalogue.py`).
 - **Glycoside or tailoring enumeration.** 10% of C3 misses are glycosides, and 6% have their aglycone in the
   catalogue. That is worth ≤ .002 (`glyco.py`).
