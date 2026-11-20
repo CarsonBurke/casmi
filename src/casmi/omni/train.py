@@ -1283,6 +1283,13 @@ class Inputs:
     plan: odata.OmniPlan
     hits: int
     raw_peaks: np.ndarray | None = None
+    # The groups the reads index, without the training exclusion (`OConfig.exclude`): a read is no training, and
+    # reading the same sets as every earlier run keeps their reads pairable (`ktrain.same_index`). None: `g`.
+    read_g: Groups | None = None
+
+    @property
+    def reads(self) -> Groups:
+        return self.g if self.read_g is None else self.read_g
 
 
 def inputs(cfg: OConfig, log=print) -> Inputs:
@@ -1293,7 +1300,9 @@ def inputs(cfg: OConfig, log=print) -> Inputs:
     _, tcfg = load_model(Path(cfg.fwd), torch.device("cpu"))
     model_cfg = cfg.model(tcfg.model)
     omni_cfg = cfg.omni(model_cfg, kinetics_adducts(cfg, model_cfg))
-    g = Groups.load(held_groups(sel, groups), groups, cfg.excluded())
+    exclude = cfg.excluded()
+    g = Groups.load(held_groups(sel, groups), groups, exclude)
+    read_g = None if exclude is None else Groups.load(held_groups(sel, groups), groups)
     store, spectra = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
     lists = None
     if cfg.arm == "full" and cfg.units == "group":
@@ -1306,7 +1315,7 @@ def inputs(cfg: OConfig, log=print) -> Inputs:
         f"{cfg.steps}, read every {cfg.read_every}, cull after {cfg.cull_after}")
     shapes = (*([plan.nll_shape] if plan.nll_shape is not None else []), *plan.comb_shapes)
     raw = odata.corpus_peak_counts(spectra) if any("s_raw_peaks" in sh.layout()[0] for sh in shapes) else None
-    return Inputs(cfg, tcfg, model_cfg, omni_cfg, g, store, spectra, lists, plan, hits, raw)
+    return Inputs(cfg, tcfg, model_cfg, omni_cfg, g, store, spectra, lists, plan, hits, raw, read_g)
 
 
 class Run:
@@ -1585,9 +1594,9 @@ def train(cfg: OConfig) -> None:
     inp = inputs(cfg, log)
     cfg, plan = inp.cfg, inp.plan
     if cfg.read_layout == "query":
-        reader = QueryReader(cfg, inp.g, inp.hits, device, inp.raw_peaks)
+        reader = QueryReader(cfg, inp.reads, inp.hits, device, inp.raw_peaks)
     else:
-        reader = OmniReader(cfg, inp.g, inp.hits, device, inp.raw_peaks)
+        reader = OmniReader(cfg, inp.reads, inp.hits, device, inp.raw_peaks)
     index = reader.index()
     same_index(index, base_dir / "index.npz", "base")
     log(f"read shapes {[asdict(sh) for sh in reader.shapes]}; layout {reader.layout}")
@@ -1802,7 +1811,7 @@ def train(cfg: OConfig) -> None:
     finally:
         if cfg.prior == "scalar" and last_full and result["status"] in ("done", "culled"):
             try:  # the run's result stands without it
-                s2c = s2_classes(index, inp.g, Path(cfg.groups))
+                s2c = s2_classes(index, inp.reads, Path(cfg.groups))
                 result["with_prior"] = fit_prior(cfg, index, last_full, base_raw, reader.lists["ik14"], s2c, out)
                 log(f"prior fit at read {last_full['step']}: {json.dumps(result['with_prior'], default=float)}")
             except Exception as e:  # noqa: BLE001
@@ -2426,7 +2435,7 @@ def profile_reads(cfg: OConfig, inp: Inputs, run: Run) -> dict:
     t = time.monotonic()
     lap = lambda: time.monotonic() - t  # noqa: E731
     out = {}
-    reader = (QueryReader if cfg.read_layout == "query" else OmniReader)(cfg, inp.g, inp.hits, run.device, inp.raw_peaks)
+    reader = (QueryReader if cfg.read_layout == "query" else OmniReader)(cfg, inp.reads, inp.hits, run.device, inp.raw_peaks)
     index = reader.index()
     base_raw = dict(np.load(cfg.base_path()))
     out["setup_s"] = lap()

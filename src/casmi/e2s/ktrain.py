@@ -1626,11 +1626,15 @@ def train(cfg: KConfig) -> None:
     hits = int(json.loads((base_dir / "prepare.json").read_text())["hits"])
     _, tcfg = load_model(Path(cfg.fwd), torch.device("cpu"))
     model_cfg = cfg.model(tcfg.model)
-    g = Groups.load(held_groups(sel, groups), groups, cfg.excluded())
+    exclude = cfg.excluded()
+    g = Groups.load(held_groups(sel, groups), groups, exclude)
+    # The reads index the groups without the exclusion: a read is no training, and reading the same sets as every
+    # earlier run keeps their reads pairable (`same_index`).
+    g_read = g if exclude is None else Groups.load(held_groups(sel, groups), groups)
     store, spectra = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
     plan = build_plan(cfg, g, CostTables(store, spectra, groups / "edges.npz"))
     log(f"plan: {json.dumps(plan.info)}; S2 structures dropped from training lists: {g.dropped_s2}; held-out panels' spectra excluded: {g.excluded}, list rows {g.guarded} ({cfg.exclude or 'none'})")
-    reader = Reader(cfg, g, hits, device)
+    reader = Reader(cfg, g_read, hits, device)
     index = reader.index()
     same_index(index, base_dir / "index.npz", "base")
     log(f"read shapes {[asdict(sh) for sh in reader.shapes]}; layout {reader.layout}")
