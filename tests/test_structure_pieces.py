@@ -166,3 +166,87 @@ def test_scan_puts_rows_without_a_fingerprint_in_the_series():
          np.zeros(threads, np.int64), ATOMIC_NUMBER)
     h = hist.sum(0)
     assert h.sum() > 0 and h[:, :, :SKEL_BIN].sum() == 0
+
+
+def _formula(smiles):
+    from rdkit.Chem.rdMolDescriptors import CalcMolFormula
+
+    return CalcMolFormula(Chem.MolFromSmiles(smiles))
+
+
+@pytest.mark.parametrize("smiles", ["OCC1OC(Oc2ccc(C(=O)NCc3ccccc3)cc2)C(O)C(O)C1O", "CCOC(=O)CC(C)CCN(C)C",
+                                    "C[N+](C)(C)CC(=O)[O-]"])
+def test_piece_formula_equality_is_formula_equality(smiles):
+    from casmi.structure.pieces import piece_formula
+
+    mol, g = _graph(smiles)
+    info, masks, *_ = enumerate_pieces(*g, 2, ATOMIC_NUMBER)
+    by_hash, by_formula = {}, {}
+    for r in range(len(info)):
+        caps = [int(c) for c in info[r, 3:5] if c >= 0]
+        f = _formula(capped_smiles(mol, (int(masks[r, 0]), int(masks[r, 1])), caps))
+        h = int(piece_formula(g[0], g[1], masks[r, 0], masks[r, 1], len(caps), ATOMIC_NUMBER))
+        by_hash.setdefault(h, set()).add(f)
+        by_formula.setdefault(f, set()).add(h)
+    assert all(len(v) == 1 for v in by_hash.values()) and all(len(v) == 1 for v in by_formula.values())
+
+
+def test_formula_scan_holds_every_same_formula_piece_outside_the_owners_series():
+    """Targets: both sides of one bond of each of two owners (two sides share a formula, so one formula has two
+    owners). For each side, the pieces (whole, side, middle) of the vocabulary rows that have the side's formula and
+    a row outside the side's owner's series (bin <= tau) are its held set, after `reduce` and `held`; the brute
+    force goes through RDKit's formulas of the capped pieces, at two thresholds."""
+    import polars as pl
+
+    from casmi.chem import morgan_fingerprints
+    from casmi.structure.pieces import _tan_bin, formula_scan, piece_formula
+    from casmi.studies.assembly_select import held, reduce
+
+    owners = ["CCOC(=O)CC(C)CCN(C)C", "OCC1OC(OC(C)CO)C(O)C(O)C1O", "CCCOC(=O)CC(C)CCN(C)C"]
+    sides = []  # (owner, formula hash, formula)
+    for o, smi in enumerate(owners):
+        mol, g = _graph(smi)
+        info, masks, *_ = enumerate_pieces(*g, 1, ATOMIC_NUMBER)
+        b = int(info[info[:, 0] == 1][2 if o < 2 else 4, 1])  # owner 2's bond leaves owner 0's amine side
+        for r in np.flatnonzero((info[:, 0] == 1) & (info[:, 1] == b)):
+            sides.append((o, int(piece_formula(g[0], g[1], masks[r, 0], masks[r, 1], 1, ATOMIC_NUMBER)),
+                          _formula(capped_smiles(mol, (int(masks[r, 0]), int(masks[r, 1])), [int(info[r, 3])]))))
+    order = sorted(range(len(sides)), key=lambda i: sides[i][1])
+    fh = np.array([sides[i][1] for i in order], np.uint64)
+    tgt_fh, first = np.unique(fh, return_index=True)
+    assert len(tgt_fh) < len(fh)  # a formula shared by two owners' sides
+    fh_off = np.append(first, len(fh)).astype(np.int64)
+    side_owner = np.array([sides[i][0] for i in order], np.int64)
+    frame = pl.DataFrame({"s": np.arange(len(fh), dtype=np.uint32), "d": np.searchsorted(tgt_fh, fh).astype(np.uint32)})
+    vocab = ["CCCOC(=O)C", "CC(C)CCN(C)C", "OCC1OC(OC)C(O)C(O)C1O", "CCN(CC)CC(C)CC(=O)OC", "c1ccccc1O",
+             "CC(O)COC1OC(CO)C(O)C(O)C1O", "CCOC(=O)CC(C)CCN(C)CC"]
+    atom, a_off, bond, feat, b_off = _store(vocab)
+    fps, owner_fp = morgan_fingerprints(vocab), morgan_fingerprints(owners)
+    skels = np.array([1, 2, 3, 4, 5, 77, 6], np.uint64)
+    owner_skel = np.array([99, 77, 98], np.uint64)  # row 5 has owner 1's skeleton
+    rows = np.arange(len(vocab), dtype=np.int64)
+    for tau in (2, 6):
+        args = (atom, a_off, bond, feat, b_off, rows, fps, skels, tgt_fh, fh_off, side_owner, owner_fp,
+                bits_of(owner_fp), owner_skel, tau, ATOMIC_NUMBER)
+        empty = np.zeros(0, np.int64)
+        counts = formula_scan(*args, np.zeros(len(rows), np.int64), empty, empty.astype(np.uint64),
+                              empty.astype(np.int8), empty.astype(np.int8), False)
+        off = np.concatenate([[0], np.cumsum(counts)[:-1]]).astype(np.int64)
+        n = int(counts.sum())
+        out = (np.zeros(n, np.int64), np.zeros(n, np.uint64), np.zeros(n, np.int8), np.zeros(n, np.int8))
+        assert np.array_equal(formula_scan(*args, off, *out, True), counts)
+        h = held(*reduce(out, tau), frame)
+        got = {(order[s], d, v) for s, d, v in h.select("s", "dig", "v").iter_rows()}
+        want = set()
+        for i, smi in enumerate(vocab):
+            mol, g = _graph(smi)
+            info, masks, _, dig, _ = enumerate_pieces(*g, 2, ATOMIC_NUMBER)
+            for r in range(len(info)):
+                caps = [int(c) for c in info[r, 3:5] if c >= 0]
+                f = _formula(capped_smiles(mol, (int(masks[r, 0]), int(masks[r, 1])), caps))
+                for si, (o, _, sf) in enumerate(sides):
+                    b = SKEL_BIN if skels[i] == owner_skel[o] else _tan_bin(fps[i], owner_fp[o], bits_of(owner_fp)[o])
+                    if f == sf and b <= tau:
+                        want.add((si, int(dig[r]), int(info[r, 0] == 2)))
+        assert got == want and len(want) > 0, tau
+        assert (out[0] >= 0).any() and (out[0] < 0).any()  # both kinds of record occur

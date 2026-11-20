@@ -353,6 +353,130 @@ def scan(atom, atom_off, bond, bond_feat, bond_off, rows, ids, fps, skels, tgt_m
     return out
 
 
+# --- formula-keyed scan: the same-formula competitors of target pieces ----------------------------------------------
+
+FORMULA_H = np.uint64(0x9FB21C651E98DF25)  # hydrogen's term in the additive formula hash
+
+
+@njit(cache=True, inline="always")
+def _fvalue(atomic, element, hs):
+    """An atom's term in the additive formula hash: its element, plus its hydrogens (charge ignored, as in mass)."""
+    return _mix(np.uint64(atomic[element]) * np.uint64(0xD6E8FEB86659FD93) + np.uint64(7)) + np.uint64(hs) * FORMULA_H
+
+
+@njit(cache=True)
+def piece_formula(element, hs, m0, m1, caps, atomic):
+    """Formula hash of the piece on atoms (m0, m1) with `caps` capping hydrogens: equal exactly when the molecular
+    formulas are (up to a 64-bit collision)."""
+    f = np.uint64(caps) * FORMULA_H
+    for a in range(len(element)):
+        if _has(m0, m1, a):
+            f += _fvalue(atomic, element[a], hs[a])
+    return f
+
+
+@njit(cache=True)
+def _formula_row(element, hs, charge, ends, kind, ring, atomic, fp_row, skel_row, tgt_fh, fh_off, side_owner,
+                 owner_fp, owner_bits, owner_skel, tau_bin, fill, out_s, out_d, out_v, out_b, at):
+    n = len(element)
+    br = eligible(element, ends, kind, ring)
+    nb = len(br)
+    sides = _sides(n, ends, br)
+    full0 = ~np.uint64(0) if n >= 64 else (ONE << np.uint64(n)) - ONE
+    full1 = np.uint64(0) if n <= 64 else (~np.uint64(0) if n >= 128 else (ONE << np.uint64(n - 64)) - ONE)
+    whole = np.uint64(0)
+    for a in range(n):
+        whole += _fvalue(atomic, element[a], hs[a])
+    side_f = np.empty(nb, np.uint64)
+    for i in range(nb):
+        side_f[i] = piece_formula(element, hs, sides[i, 0], sides[i, 1], 0, atomic)
+    k = 0
+    # pieces in `enumerate_pieces`' order: the whole and the sides (vocabulary kind 0), then the middles (kind 1)
+    for i in range(-1, nb):
+        for side in range(2 if i >= 0 else 1):
+            if i < 0:
+                f, m0, m1, cap = whole, full0, full1, np.int64(-1)
+            else:
+                f = (side_f[i] if side == 0 else whole - side_f[i]) + FORMULA_H
+                m0 = sides[i, 0] if side == 0 else full0 & ~sides[i, 0]
+                m1 = sides[i, 1] if side == 0 else full1 & ~sides[i, 1]
+                cap = np.int64(ends[br[i], side])
+            d = _find(tgt_fh, f)
+            if d >= 0:
+                dg = piece_digest(element, hs, charge, ends, kind, m0, m1, cap, -1, False, atomic) if fill else np.uint64(0)
+                k = _emit(d, dg, 0, fp_row, skel_row, fh_off, side_owner, owner_fp, owner_bits, owner_skel, tau_bin,
+                          fill, out_s, out_d, out_v, out_b, at, k)
+    for i in range(nb):
+        for j in range(i + 1, nb):
+            m0, m1, ci, cj, ii, jj = _middle(sides, ends, br, i, j, n)
+            hi = side_f[i] if ii else whole - side_f[i]
+            hj = side_f[j] if jj else whole - side_f[j]
+            d = _find(tgt_fh, hi + hj - whole + np.uint64(2) * FORMULA_H)
+            if d >= 0:
+                dg = piece_digest(element, hs, charge, ends, kind, m0, m1, ci, cj, False, atomic) if fill else np.uint64(0)
+                k = _emit(d, dg, 1, fp_row, skel_row, fh_off, side_owner, owner_fp, owner_bits, owner_skel, tau_bin,
+                          fill, out_s, out_d, out_v, out_b, at, k)
+    return k
+
+
+@njit(cache=True, inline="always")
+def _bin(s, fp_row, skel_row, side_owner, owner_fp, owner_bits, owner_skel):
+    o = side_owner[s]
+    return SKEL_BIN if skel_row == owner_skel[o] else _tan_bin(fp_row, owner_fp[o], owner_bits[o])
+
+
+@njit(cache=True)
+def _emit(d, dg, vkind, fp_row, skel_row, fh_off, side_owner, owner_fp, owner_bits, owner_skel, tau_bin, fill, out_s,
+          out_d, out_v, out_b, at, k):
+    """The records of one piece of formula d. A row outside the series of every side of formula d (bin <= tau_bin
+    against each owner) holds it for all of them: one record, side -1 - d. Otherwise one record per side with the
+    row's bin against that side's owner. A refused certificate is recorded with digest 0. Without `fill`, only
+    counts."""
+    near = False
+    for s in range(fh_off[d], fh_off[d + 1]):
+        if _bin(s, fp_row, skel_row, side_owner, owner_fp, owner_bits, owner_skel) > tau_bin:
+            near = True
+            break
+    if not near:
+        if fill:
+            out_s[at + k], out_d[at + k], out_v[at + k], out_b[at + k] = -1 - d, dg, vkind, 0
+        return k + 1
+    for s in range(fh_off[d], fh_off[d + 1]):
+        if fill:
+            out_s[at + k], out_d[at + k], out_v[at + k] = s, dg, vkind
+            out_b[at + k] = _bin(s, fp_row, skel_row, side_owner, owner_fp, owner_bits, owner_skel)
+        k += 1
+    return k
+
+
+@njit(cache=True, parallel=True)
+def formula_scan(atom, atom_off, bond, bond_feat, bond_off, rows, fps, skels, tgt_fh, fh_off, side_owner, owner_fp,
+                 owner_bits, owner_skel, tau_bin, atomic, off, out_s, out_d, out_v, out_b, fill):
+    """The same-formula pieces of store rows `rows` for target sides grouped by formula hash: sorted `tgt_fh`, the
+    sides of formula d at fh_off[d]:fh_off[d + 1], side s owned by structure side_owner[s]. A side holds a piece
+    when a row holding it has bin <= tau_bin against the side's owner (`_emit`'s records). With fill False,
+    returns each row's record count and certifies nothing; with fill True, writes row i's records from off[i] (the
+    counts' exclusive cumulative sum) and returns the counts again. Rows are skipped as `scan` skips them."""
+    counts = np.zeros(len(rows), np.int64)
+    for i in prange(len(rows)):
+        r = rows[i]
+        a0, a1, b0, b1 = atom_off[r], atom_off[r + 1], bond_off[r], bond_off[r + 1]
+        n = a1 - a0
+        if n == 0 or n > 128:
+            continue
+        element = atom[a0:a1, 0]
+        skip = False
+        for a in range(n):
+            if element[a] == H:
+                skip = True
+        if skip:
+            continue
+        counts[i] = _formula_row(element, atom[a0:a1, 2], atom[a0:a1, 3], bond[b0:b1], bond_feat[b0:b1, 0],
+                                 bond_feat[b0:b1, 2] != 0, atomic, fps[i], skels[i], tgt_fh, fh_off, side_owner,
+                                 owner_fp, owner_bits, owner_skel, tau_bin, fill, out_s, out_d, out_v, out_b, off[i])
+    return counts
+
+
 def bits_of(fp: np.ndarray) -> np.ndarray:
     """Per fingerprint row its on-bit count, as `scan` takes the owners'."""
     return np.bitwise_count(fp).sum(1).astype(np.uint64)
