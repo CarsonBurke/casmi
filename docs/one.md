@@ -78,7 +78,10 @@ So F's fidelity bounds both the ranking and the writer's novel reach.
   .09-.20 at .5-.85 (e180). On host synthetic chemistry every scorer reaches .94-.99. The ~.12 floor
   within one acquisition holds only against measured rivals. Over full DB windows (np-ex median 882 rivals, 0.46% with
   spectra, which carry 93% of the expected confusions) spectra alone cap expected RR at about .61-.79, so the floor is
-  .2-.4 (ABLATIONS `toy-observe`, 2026-11-19). The confusions are near isomers: substituent position .41,
+  .2-.4 (ABLATIONS `toy-observe`, 2026-11-19). WITHDRAWN as a cap 2026-11-20 (Astra challenge,
+  `data/tmp/toys_20261119/astra/challenge_observe/`): 145/250 windows carrying 94% of modelled confusions lie beyond
+  every e180 calibration query, all Tanimoto >= .85 margins come from one pair, and dependence alone spans .61-.87.
+  The full-window ceiling is unknown; near-isomer work stays open. The confusions are near isomers: substituent position .41,
   chain .33, substituent exchange .33, skeletal .19 per truth. The prior must order those without popularity (the
   literature count works on np-ex, .994, only because its truths are famous). c2 beats the spectrum-only ceiling on
   the queries it gets first (.94 vs .68), so its prior already carries part of this.
