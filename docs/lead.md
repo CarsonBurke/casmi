@@ -63,7 +63,7 @@ to a domain's observability ceiling, then widen. T-A observability map, T-B flav
 world, T-D class-grammar writer, T-X Astra's own toys; a red team checks the strategy. Results go to ABLATIONS `toy-*`.
 
 Direction 2026-11-20 (user): go hard on de novo (C3); C2 very ambitiously. Agents: c2-rank (listwise C2 ranker,
-served by the deadline), lit-denovo and lit-spec (recent literature; critique of our forward/inverse/writer choices).
+to be served), lit-denovo and lit-spec (recent literature; critique of our forward/inverse/writer choices).
 The toys so far (docs/toys.md, with Astra's corrections): today's writing mechanisms achieve <= .03 each, which is not
 a limit; the full-window ceiling and the C2 headroom are unmeasured (the .61-.79 cap and the .30 budget are withdrawn);
 the prior's value depends on candidate source; T-B's frozen outer test (folds 1-4, 1,247 views): the fragment-explanation scorer gets RR .405,
@@ -87,3 +87,12 @@ about 1 GPU-h verifier fine-tune, gets make-fast work before it runs. Profile th
 minimum, and restructure: cached frozen latents with heads trained on top, one spectrum encode per list, one
 structure encode per distinct structure, and experiments in minutes. Unfreeze or fine-tune only after a head shows
 signal. Applies to the c2-rank verifier, Astra's f0 read and editor falsifier, and every new training plan.
+
+No timelines 2026-11-20 (user, AGENTS.md). De novo re-checked. The rethink's "about .01" is a rate for today's
+mechanisms (one writer at reach 124/688, NP .036 F-ordered). It is not a ceiling and not grounds to deprioritise.
+Hidden weight in edit-reachable (.13-.21) and novel (.09-.17) truths is as large as the near-isomer ranking term.
+Decision: de novo generation runs at full ambition alongside the shared verifier, not only as its consumer.
+- Astra's editor falsifier;
+- the FRIGID/MIST audit as the published-baseline reach read on our panel;
+- T-C / writer-on-world.
+Rank by expected final-score gain, the deciding read and compute cost.
