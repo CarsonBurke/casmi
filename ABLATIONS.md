@@ -15765,54 +15765,6 @@ legacy kernels. Keep the legacy scorer there and use packages for the two
 validated shapes (128,310 of 145,260 views). The selected shape boundary is
 numerical, and is independent of the test's throughput distribution.
 
-Final mixed-path validation uses production dispatch and the same 17 extra
-lookup entries for the serialized buckets. Legacy buckets see the original
-table extents and original module bindings. The two execution bindings share
-checkpoint storage. Forecast 25–50 s with FX hits, 0.018 CPU-h (minimum .006),
-5.69 GPU-s packing floor and about 7.2 GPU-s at observed batch counts. Forecast
-2.9 GiB scoped anon (minimum .2) and 1.45 GiB device (minimum 1.0). Allow a
-165 s lease to cover two possible cold legacy lowers plus the loader's measured
-variance. The final gate covers all requested scores and both references.
-
-Production dispatch passed in 21884. All 145,260 scores were finite. Against
-the paired baseline, 140,104 matched exactly, median error was 0, p99 2.38e-7
-and max 1.91e-6 nats. The comparison with job 21750 had max 1.43e-6 nats.
-The 24- and 40-atom packages ran with shifted tables and all guards enabled.
-The original scorer handled the remaining views with two FX hits. The read
-used 47.37 scoped CPU-s, 2.73 GiB scoped anon and 1.30 GiB device memory.
-The queue wrapper took 47 s.
-
-| 145,260-pair replay | Scorer wall (s) | First calls (s) | Capture (s) | Loader wait (s) | Static GPU floor (s) |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Legacy loader and warm compile, 21783 | 97.14 | 28.39 | .32 | 58.63 | 5.68 |
-| Dynamic loader and warm compile, 21834 | 38.86 | 19.16 | .22 | 8.60 | 6.03 |
-| Dynamic loader with two packages, 21884 | 40.48 | 10.44 | .23 | 9.34 | 6.03 |
-
-The final path took 6.7 times its static GPU floor. The packages removed
-Dynamo tracing and protected the two validated buckets against new I/O table
-extents. Package loading increased graph setup from .76 to 8.96 s in the
-two treatment jobs. The mixed path did not improve wall over the loader-only
-warm run on these observations. Filesystem conditions varied. Both paths avoid
-much of the original replay's wait. The standalone `casmi.one.fread` source is
-absent from the base branch. These results and the new default apply to
-`challenge_f0_score.gpu` and wrappers that delegate to it.
-
-[Input recovery](data/tmp/f0fast_20261119/prepare-usage.json) ·
-[Original CPU loader](data/tmp/f0fast_20261119/loader-4.json) ·
-[Dynamic CPU loader](data/tmp/f0fast_20261119/loader-4-dynamic.json) ·
-[Demand paging](data/tmp/f0fast_20261119/loader-4-dynamic-demand.json) ·
-[Eight workers](data/tmp/f0fast_20261119/loader-8-dynamic.json) ·
-[16 KiB advice](data/tmp/f0fast_20261119/loader-4-dynamic-gap16384.json) ·
-[EMA comparison](data/tmp/f0fast_20261119/ema-compare.json) ·
-[Warm baseline](data/tmp/f0fast_20261119/baseline.json) ·
-[Loader-only replay](data/tmp/f0fast_20261119/loader-dynamo.json) ·
-[Rejected export replay](data/tmp/f0fast_20261119/aot.json) ·
-[Export build](data/tmp/f0fast_20261119/build-usage.json) ·
-[Dynamo builds](data/tmp/f0fast_20261119/build-dynamo-usage.json) ·
-[24-atom replay](data/tmp/f0fast_20261119/dynamo24.json) ·
-[All-package replay](data/tmp/f0fast_20261119/dynamo-all.json) ·
-[Production replay](data/tmp/f0fast_20261119/production.json)
-
 ### Physics · Exact drawing coverage on Astra's historical training side
 
 The historical R1 first128 side contains 5,212 signed pairs. The physics
@@ -15853,6 +15805,57 @@ payload is 14.36 MB before serialization/runtime and handoff overhead.
 This measures the queue's payload bound. The next real append will measure
 the resulting whole-scope peak.
 [Offset and lookup receipt](data/tmp/physics_20261119/fragment_recovery/append_memory.json).
+
+### Physics · Signed production c2 training views
+
+Astra's first128 held a fixed 64+64 source split and retained all 65,536
+native trajectories. Among the 128 attempted fit bags, both the 128- and
+512-attempt prefixes retained the same 122 fragment- and scan-complete
+bags, all with at least four distinct c2 negatives. Join each curated
+native roster to the sealed R2 joint spelling store by exact SMILES and
+metric key. Eight shorter-depth and seven longer-depth rows had no sealed
+canonical spelling, including three and two c2 negatives respectively.
+Excluding those rows left all 122 bags at both depths, with 1,700 versus
+1,712 lists' candidate occurrences and 9,060 versus 9,088 distinct physical
+drawing/scan requests. The exact spelling bindings used .040 total scoped
+CPU-s and .079 GiB maximum anonymous peak. Astra's combined physical
+preparation and publication used 18.58 CPU-s and .575 GiB anonymous.
+
+Build the shared Judge's measured fragment bank at the cheaper 128-attempt
+depth. All 9,060 native views were readable and produced 2.763M edges and
+444,220 fragment entries. The four packed column streams total 85.8 MB.
+Scoped CPU was 3.084 s, anonymous peak .389 GiB and process RSS .931 GiB.
+No GPU was used. The formula-disjoint control and simulated training
+bindings remain separate inputs to the paired Judge fit.
+[Astra prefix read](data/tmp/hardneg_20261120/physics/first128/price.json) ·
+[Measured roster receipt](data/tmp/physics_20261119/measured_prefix128/usage.json) ·
+[Bank receipt](data/tmp/physics_20261119/measured_prefix128/bank/build.json).
+
+### Physics · Bind the exact synth2 simulator drawings
+
+The simulator uses the DB row of the wpack2 prior's raw InChIKey14 and maps
+that DB row through `isomers/db_to_row.npy` to the drawn graph. The witness
+uses the existing formula buckets and raw DB key/spelling arrays, verifies
+the prior key index and DB row round trip, checks the graph's atom-count
+vector and hashes its atom/bond/feature bytes. The shared fragment store
+uses the same physical spelling and graph arrays. All 1,091 sampled prior
+rows from 320 formula groups passed the binding. 955 needed base fragment
+records (39.15 MB of columns). The inventory used 1.765 CPU-s / .363 GiB
+anonymous; the bounded append and byte verification used 6.130 CPU-s /
+.293 GiB anonymous (43 s elapsed with file I/O).
+
+The first simulation roster excludes the frozen S2, v1 truth and W1
+formulas, fresh CASMI 2022 and GNPS, and the signed 64-bag control formulas.
+It deduplicates registered same-formula DB identities and uses synthetic
+scans from the actual prior drawing. All 1,818 pair views on its 512 lists
+were readable and produced 1.057M edges and 340,009 fragment entries
+(50.8 MB of packed columns). The bank took 3.294 CPU-s / .396 GiB anonymous
+and .886 GiB process RSS. Synth2 here was built with forward-v2. No GPU
+training or ranking was performed.
+[Exact witness](data/tmp/physics_20261119/synth2_drawings/binding.json) ·
+[Synthetic roster](data/tmp/physics_20261119/synth2_roster/usage.json) ·
+[Bank receipt](data/tmp/physics_20261119/synth2_roster/bank/build.json).
+
 ### Macro · Relatives' measured spectra on the .510 lists (2026-11-20, CPU; no gain over placebo when fused)
 
 The question was whether a candidate's nearest measured structural relatives, with their spectra, separate the truth
@@ -15965,6 +15968,70 @@ generated-lineage rows, and using it gives a meaningless −.27 to −.36 net ch
   diagnoses transfer to the 2022 cohort only; it does not settle P or a for hidden 2026.
 
 [Script](scripts/macro/a1_probe.py) · [Readout](data/tmp/macro_20261120/a1/probe.json)
+
+#### Guarded measured reissue
+
+Astra retired the auxiliary R2 side before any read after finding an
+incomplete candidate-key embargo in its blind pool. No physics fit
+consumed it. The rebind uses the guarded joint spelling side and validates
+the signed union of 10,435 key exclusions and the ledger's physical-scan
+exclusions. No eligible row or spelling crossed either embargo. The two
+rosters still have 122 bags, 1,700/1,712 pairs and 9,060/9,088 physical
+views at 128/512 attempts. Their scoped CPU totaled .130 s with .093 GiB
+maximum anonymous peak.
+
+The corrected 128-attempt roster matches the original bank's ordered
+exact drawings, fragment rows, depth status, and native scans. The new
+bank receipt binds the corrected roster and hardlinks the existing
+arrays. This took .010 scoped CPU-s and .318 GiB anonymous peak. The
+forecast missed the eager runtime import, which already accounted for
+.316 GiB at scope entry. Those imports now run only when computing a
+bank. No evidence was re-enumerated and no GPU was used.
+[Corrected roster](data/tmp/physics_20261119/measured_guarded128/usage.json) ·
+[Rebound evidence](data/tmp/physics_20261119/measured_guarded128/bank/build.json).
+
+### Physics · Frozen F terminal teacher for D11
+
+The signed denovo fit plan supplied 1,520 physical graph/scan requests,
+covering 380 exact drawings and 304 corpus scans. Both candidate embargoes
+and D10 formulas/scans were checked before preparation. All graph IDs
+matched the shared physical drawing store and all cached atom/bond arrays
+matched the drawn graph. No fragment records were generated. Preparation
+used 1.785 CPU-s / .444 GiB anonymous plus .356 CPU-s / .071 GiB for the
+physical graph byte comparison.
+
+The protected GPU queue delayed the native CUDA lease, so the integrated
+FP32 CPU reference scored the same prepared instances from f0 step 4737
+EMA. All 1,520 log likelihoods are finite, covering all 760 required
+paired drawing/scan rows across the 76 supported fit bags. The score table
+retains unrounded float32 values, graph IDs and original corpus scan IDs.
+The receipt declares CPU FP32. Numerical equality to archived CUDA BF16
+scores was not tested. The CPU read used 38.23 CPU-s, 1.286 GiB anonymous
+and 1.843 GiB process RSS. GPU job 21975 was canceled before start.
+No GPU or D10 inference was performed. The scalar teacher may be
+in-sample for F, and denovo's held-out comparison remains separate.
+[Scores](data/tmp/physics_20261119/d11_f_teacher/scores.parquet) ·
+[Receipt](data/tmp/physics_20261119/d11_f_teacher/receipt.json).
+
+### Physics · Candidate-axis channel preparation
+
+The fragment channel exposes per-drawing, per-observed-peak states and
+an explicit match mask. The axial arm adds peer attention within exact
+query/scan/peak columns and smoothed within-pool support weighting before
+candidate pooling. The matched pooled control uses the same fragment
+inputs, cell projections and parameter count. Missing views have no
+cells, and columns with no explained cells contribute zero. Both arms
+use the existing writer-free listwise Judge and the same whole-list
+budgets.
+
+Offset-only pricing found 115,035 synthetic cells across 512 lists and
+666,489 measured cells across 122 fit lists. The largest lists have 256
+and 17,250 cells respectively. The forecast was low because query
+peaks repeat across candidate views. The lookup took .0124 CPU-s and
+.032 GiB anonymous peak. Both arms are selectable through
+`fragment_mode=axial_compare`. No fit or ranking result yet.
+[Protocol](docs/history/physics-2026-11-19.md#peak-by-candidate-comparison) ·
+[Cell price](data/tmp/physics_20261119/axial_price.json).
 
 ### Ideation probe 7 · Transform-constrained test networking (2026-11-20, CPU)
 
@@ -19946,3 +20013,663 @@ with .487 GiB scoped anon.
 [Fixed lookup receipt](data/tmp/f0_nocap_20261120/lookup.json) ·
 [Published ledger](data/tmp/f0_nocap_20261120/scores.parquet) ·
 [Publish and bridge receipt](data/tmp/f0_nocap_20261120/publish.json)
+
+### Physics · Exact spelling bindings and independent control bank
+
+Merged the c2-rank and hard-negative interfaces from trunk and reused
+Astra's single literal-spelling cache. All 861 signed control drawings
+retain their exact token bytes. The independent control bank covers
+61 of 64 frozen owners, with 4,323 views, 1.440M edges, and 46.5 MB of
+packed columns. It took 3.039 CPU-s, .391 GiB peak anonymous, and
+.862 GiB process RSS. Its formulas are disjoint from the measured and
+simulated training rosters.
+
+Only 731 of 988 selected synth2 drawings had a supported literal
+spelling in the frozen vocabulary and length limit. Keeping whole
+lists leaves 231 of 512 synthetic lists and 806 pairs. No substitute
+drawing was used. The two spelling sides took .520 total scoped CPU-s
+and .083 GiB maximum anonymous. The paired axial price uses a nested
+128-list subset of those 231 complete synthetic lists, all 122
+measured fit bags, and all 61 readable controls. It recovers exact
+candidate token positions on each of those stages.
+[Control bank](data/tmp/physics_20261119/control64_prefix128/bank/build.json) ·
+[Synth2 spelling support](data/tmp/physics_20261119/synth2_roster/cands/literal.json) ·
+[Paired job price](data/tmp/physics_20261119/axial_first/price/price.json).
+
+All 257 unsupported synthetic literal drawings are outside the fixed
+vocabulary and all contain stereo notation. None hit the token-length
+cap. This is a coverage restriction of the first synthetic comparison.
+The cache-only lookup took .029 CPU-s and .028 GiB anonymous peak.
+[Lexical exclusion counts](data/tmp/physics_20261119/synth2_roster/cands/unsupported_summary.json).
+
+### Physics · Pooled versus candidate-axis Judge on independent controls
+
+The first paired fit used 128 complete literal-spelled synth2 lists for
+four epochs, then 122 guarded measured fit lists for four epochs. The
+writer-free Judge, token bytes, fragment edges, parameter count, optimizer
+settings, initialization, list boundaries and batch order match across
+arms. The axial arm combines learned peak-column peer context and
+smoothed within-pool support weighting. It used neither writer
+likelihoods nor source-provenance features.
+
+On 61 complete, formula-disjoint controls, pooled RR@25 was .25079 and
+axial RR@25 .24292 (delta −.00787, paired 95% bootstrap interval
+[−.01614, −.00013]). Axial won seven lists, tied 33, and lost 21; both
+were first on two. All-64 accounting with three physically unreadable
+owners at zero gave .23903 versus .23153 (delta −.00750, interval
+[−.01551, +.00010]). All-owner Enveda and other deltas were −.00946 and
+−.00554. The sign was opposite the positive prediction. This favors
+the pooled arm for this small protocol and leaves separate attention
+and rarity effects unresolved.
+
+The fit used CPU FP32 and unfused AdamW for both arms while the GPU
+queue was blocked. The paired fit and score used 56.53 scoped CPU-s
+(.01570 CPU-h), .819 GiB peak anonymous and 1.462 GiB process RSS,
+with no GPU. Measured training took 12.827 s pooled and 12.830 s
+axial. Job 22006 was canceled before starting. The control read used
+.033 CPU-s and .054 GiB anonymous.
+[Fit receipt](data/tmp/physics_20261119/axial_first/fit_cpu/usage.json) ·
+[Paired control metrics](data/tmp/physics_20261119/axial_first/control_read/control_rr.json).
+
+#### Final guarded D11 release
+
+Denovo's donor-eligibility correction removed seven unselected scan
+matches. The selected pair, drawing and request files are byte-identical
+to those underlying the score table. The release independently checked
+both protected key sets (10,435 in union), 135,714 embargoed physical
+scans, D10 formula and scan disjointness, and exact equality of all 1,520
+finite score keys. It hardlinks the original frozen CPU FP32 likelihoods
+and publishes a new receipt, using .053 CPU-s and .061 GiB peak
+anonymous. No inference was repeated.
+[Final guarded receipt](data/tmp/physics_20261119/d11_f_teacher_guarded/receipt.json).
+
+### Physics · Aligned peak evidence, shuffled alignment, and token-only controls
+
+Same writer-free Judge, 128 frozen synthetic fit lists and 122 guarded
+measured fit lists. Compare the pooled fragment channel, its
+equal-parameter within-scan rotation, and a token-only Judge with the
+same-width channel input zeroed. Use four epochs per fit stage and the
+same 82 updates per arm. Control formulas are disjoint from both fit
+stages.
+
+On all 61 readable controls, expected RR@25 was .25898 aligned, .25937
+rotated, and .22067 token-only. The aligned change was −.00040 versus
+rotation (paired 95% interval [−.02240, +.01587]) and +.03830 versus
+token-only ([+.00233, +.07339]). Top-1 was 3, 4, and 3 respectively.
+All-64 RR, assigning zero to the three unreadable owners, was .24684,
+.24722, and .21033. The physical channel improved rank versus the
+lexical-only control. The aggregate ranking read did not attribute
+that improvement to correct peak alignment.
+
+On control pairs below .5 Tanimoto, aligned/sham/token truth-win
+fractions were .864/.814/.559 for 59 catalogue rivals, .700/.600/.467
+for 30 oracle-seeded generated rivals, .644/.607/.511 for 219 c2
+writes, and .640/.623/.526 for 114 c5 writes. Generated rivals at
+.5–.7 and ≥.7 went against alignment by .130 (23 pairs) and .125
+(8). These are descriptive fixed-control pair comparisons with half
+credit for ties. The far-cell effects did not produce an overall
+RR or top-1 advantage over rotation. Scaling the tested alignment
+recipe needs an independent ranking gate.
+
+Fit and scoring took 58.93 scoped CPU-s, .786 GiB anonymous and
+1.438 GiB process RSS on CPU FP32, with no GPU. The two RR reads used
+.057 CPU-s and at most .054 GiB anonymous. The origin/Tanimoto read
+used 1.081 CPU-s and .170 GiB anonymous and filled 752 missing exact
+drawn fingerprints in the existing Morgan cache.
+[Fit receipt](data/tmp/physics_20261119/alignment_first/fit_cpu/usage.json) ·
+[Aligned versus rotation](data/tmp/physics_20261119/alignment_first/vs_independent_fragment_sham/control_rr.json) ·
+[Aligned versus token-only](data/tmp/physics_20261119/alignment_first/vs_independent_token_only/control_rr.json) ·
+[Origin and Tanimoto bands](data/tmp/physics_20261119/alignment_first/bands/origin_bands.tsv).
+
+### Physics · 64 versus 128 peaks on the same signed Judge lists
+
+The corpus bank already packs the strongest 128 raw peaks without a
+relative intensity floor, then excludes the precursor band. The paired
+cap64 arm masks all but the 64 strongest remaining peaks by stored
+fp16 sqrt weight, with m/z order breaking ties. Both use the original
+weights and normalization. This tests removing peaks from the stored
+basis. The two pooled Judges were refit from identical initialization
+on 128 fixed synth2 and 122 measured hard-negative lists, with the same
+token bytes, lists, order, and batch plan. Both scored the identical
+861 drawings. The cap affected zero synthetic scans, 342/647 measured
+fit scans and 164/307 control scans, removing 18,474 and 8,623 measured
+peaks respectively.
+
+On 61 readable protected controls, cap64 RR@25 was .26452 and cap128
+was .25898. The 128−64 delta was −.00554 (paired 95% bootstrap interval
+[−.01234, +.00026], 4/45/12 wins/ties/losses), contrary to the small
+positive prediction. Both placed three truths first. All-64 RR was
+.25212/.24684. The mean delta was −.00598 on the 49 bags with at least
+one bound truth scan affected by the cap and −.00374 on the other 12.
+The full input had lower truth-win rates against far c2 writes by
+.032 (219 pairs) and far catalogue rivals by .034 (59 pairs). Far
+generated rivals tied (30 pairs). For c2 writes at .5–.7 and ≥.7,
+the deltas were −.015 (196 pairs) and −.014 (72 pairs). The
+c5-written .5–.7 cell favored 128 by .033 (61 pairs). The fixed
+controls give no reason to increase the active read for this pooled
+Judge. Transfer to full W1 lists or the leaderboard is unmeasured.
+
+Fit and scoring used 34.25 scoped CPU-s (.00951 CPU-h), .733 GiB
+scope anon and 1.425 GiB RSS. Cap64 saved 2.31 s of measured fit wall
+time and .135 s of control inference wall time versus cap128. The
+RR/exposure reads used .038 CPU-s and the origin/Tanimoto read .227
+CPU-s. Zero GPU and no fragment re-enumeration.
+[Fit receipt](data/tmp/physics_20261119/peak_cap_first/fit_cpu/usage.json) ·
+[Paired ranks](data/tmp/physics_20261119/peak_cap_first/control_read/control_rr.json) ·
+[Exposure](data/tmp/physics_20261119/peak_cap_first/control_read/exposure.json) ·
+[Origin × Tanimoto](data/tmp/physics_20261119/peak_cap_first/bands/origin_bands.tsv).
+
+### Physics · 64 versus 128 peaks, expanded adaptive fit
+
+Astra's signed adaptive selection supplied 256/263 physically usable
+fit bags, 3,616 drawings and 18,298 views. Exact spelling admitted
+254 complete bags (3,588 rows) to both arms. Two unsupported drawings
+excluded their entire lists. No signed control formula appeared in
+either training source, and no control acquisition appeared in
+measured fit. The adaptive control roster was byte-identical to the
+first comparison, so both read the existing bank and tokens. This
+expands the measured training set on the same controls.
+
+On the same 61 readable lists, cap64 RR@25 was .25946 and cap128 was
+.25790 (128−64 −.00156, paired 95% interval [−.01033, +.00662];
+7/47/7 wins/ties/losses). Both ranked two truths first. All-64 RR
+was .24730/.24581. Neither arm exceeded its first-fit point estimate
+on these controls. Cap128 moved far truth-win rates by +.014 for
+c2 writes (219 pairs), 0 catalogue (59), +.033 generated (30) and
+−.009 c5 writes (114). The far c2 sign changed from the smaller fit.
+The larger measured read still gives no basis to pay for 128 in this
+pooled head. Full .510 ranking and leaderboard transfer are unmeasured.
+
+The adaptive bank reused 9,060 views under identical raw scan file
+stamps, physical m/z coordinates and fragment-store generations. It
+matched 9,238 remaining views and serialized 5.843M edges. This took
+7.13 CPU-s and .402 GiB scope anon. Process RSS was 1.000 GiB versus
+.90 forecast, while scoped file pages at the anon peak were .558 GiB.
+The initial reuse attempt stopped before writing after comparing
+serialized stamp lists to live tuples. Normalizing the comparison
+fixed it. Exact spelling used .513 CPU-s/.077 GiB anon. The fit price
+was 51.31M total paired edge visits as an upper bound. Fit and
+scoring used 95.04 CPU-s (.02640 CPU-h), .764 GiB anon and 1.538 GiB
+RSS, with zero GPU. CPU time exceeded the 79 s forecast by 16 s.
+The measured-stage timings were 19.29 and 27.28 wall seconds for 64
+and 128, respectively. The fit receipt does not isolate the overrun
+between sparse gather, list attention and optimizer work. RR and
+origin reads used .227 CPU-s combined. The final binding check
+verified signed scan order and all 18,298 bank links in .036 CPU-s.
+[Bank receipt](data/tmp/physics_20261119/peak_cap_fit256/bank/build.json) ·
+[Fit receipt](data/tmp/physics_20261119/peak_cap_fit256/fit_cpu/usage.json) ·
+[Paired ranks](data/tmp/physics_20261119/peak_cap_fit256/control_read/control_rr.json) ·
+[Origin × Tanimoto](data/tmp/physics_20261119/peak_cap_fit256/bands/origin_bands.tsv).
+
+### Physics · Full stored peaks and censoring, step 1 scope
+
+Step 4737 scores each retained scan as the sum of normalized
+sqrt-intensity weights times log mixture density. The fragment term
+uses a softmax over every valid formula/ion item and Gaussian m/z
+error with domain scale, an absolute scale component, and a
+domain/polarity calibration offset. The competing term is
+candidate-independent uniform noise with density 1/max(precursor,50).
+The gate takes acquisition and observed peak features. The reported
+explained fraction is weighted posterior signal responsibility.
+Unmatched items compete for the item softmax denominator. The
+step-4737 score has no observed-region integral or learned intensity
+mark density. The separate kinetics reader already has soft
+detectability and renormalization, using the weakest kept peak and
+accounting for whether a spectrum was cut. Those terms are absent
+from step 4737.
+
+Writer and frozen c2 token reads use the 64 strongest peaks in
+`casmi.aligned.pack`, with no relative intensity floor there. F's
+weighted reader and the measured physics bank use up to 128.
+The fragment bank then masks the narrow precursor band. The analog
+cleaner applies its 1%-of-base-peak filter below precursor−1.6 Da
+before centroid merging. The shared corpus drops nonpositive or
+nonfinite peaks and m/z above precursor+2 Da, limits spectra to the
+512 strongest surviving peaks, and normalizes to the base peak.
+Absolute intensity and an instrument detection limit are absent from
+the registered scan table. The weakest retained mark is a measured
+order statistic. A censoring read needs a documented acquisition
+boundary or a detection model fit on independent training data.
+
+The frozen blocker cohort contains 10,749 pairs from 839 queries,
+24,591 distinct issued drawing/physical scan views and 1,901 scans.
+There are 598 scans over 128 stored peaks and 202 at the shared
+512 limit. The exact archive supplies 6,450 view scores and 1,307
+complete pairs, on which the archived truth-win fraction is .40092.
+That subset is selected by archive coverage. The full 2,750-query
+archive baseline is expected RR@25 .27399 for listed key reps and
+.25238 for listed plus all frozen c2 writes. Native-weighted values
+are .23709 and .17569. These are standalone frozen F likelihoods on
+the fixed rosters. The full archive has 4,420,017 finite physical
+views, 1,746,911 over 128 stored peaks. Full native peak work is
+714.28M events versus 329.04M at 128. The archive stores scalar
+likelihoods and cannot produce uncapped or censored scores itself.
+
+With the stock shape, extrapolation of f0fast's 145,260-view
+production run gives approximately 183 s device-service floor and
+715 s at measured production throughput for the whole archive. The
+new read has 2.17× native peak events, and requires a real-path
+benchmark for the above-cap scorer. The projected exact blocker
+read is 24.6k total views before envelope checks, with about 4 s of
+stock-shape throughput before setup. The verified inventory used 2.75 CPU-s,
+1.052 GiB anon and 1.359 GiB RSS. The compatible-drawing mask and
+full key-rep sort increased peak anonymous memory beyond the .90 GiB
+forecast. Two finite incompatible release drawings were masked under
+the release evaluator's policy. RR was unchanged. No GPU. A first rejected inventory
+joined upstream scan labels, corrected by indexing the native peak
+offsets directly. Uncapped and censored RR are pending the score
+read and a defensible detection calibration.
+[Scope and archive baseline](data/tmp/physics_20261119/no_caps_scope/scope.json) ·
+[Bound views](data/tmp/physics_20261119/no_caps_scope/blocker_views.parquet).
+
+The cap-only comparison can change 3,177 blocker pairs across 328
+queries (debit .13747). By pool, the affected counts are 520/964
+Enveda-180, 1,127/1,729 NP and 1,530/8,056 public. Only 313 of these
+affected pairs have complete exact archived scores. The affected
+query clusters have effective size 32.65 by allocated debit. Report
+paired formula/query-cluster uncertainty because a few heavy queries
+can dominate. The projected strata read used .019 CPU-s and .043 GiB
+anon. Macro's review calls for a tail-addition control with the
+original 128 inputs and weights held fixed. The ordinary all-peak
+read changes rank/count noise features and normalization as well as
+adding peaks, so the two contrasts answer distinct questions.
+[Coverage strata](data/tmp/physics_20261119/no_caps_scope/blocker_strata.json).
+
+The lead stopped the frozen f0 rescore after the archive read.
+The limited weighted exposure and the existing reader's dependence
+on peak-set features moved the uncapped design to the new Judge.
+No uncapped or censored ranking result was produced.
+
+F0fast independently published 24,591 paired step-4737 view scalars on
+the signed (SID, spectrum_row) support before stopping its jobs. Available
+input `data/tmp/f0_nocap_20261120/scores.parquet`, SHA-256
+`8838be0cd0aac8d39813815358891e92e7067071dfb3c463c9a95911a3ff3c48`.
+The columns include `native_capped128_ll` and `native_plus_delta_ll`
+for the matched cap contrast. The scalars lack the per-bin detection
+probabilities required for the undetected-bin term. The lead closed the
+replay. No aggregation or censoring was run.
+[Published view scores](data/tmp/f0_nocap_20261120/scores.parquet).
+
+### Physics · Candidate-graph-only control for the pooled fragment channel
+
+The molecule-only channel projects means of fragment chemistry and
+log fragment counts in four cut-depth bins. It reads all registered
+fragments for each exact drawing, with no observed m/z, intensity,
+scan-count, provenance or generator likelihood inputs. It refits the
+same writer-free listwise Judge on the same 128 synthetic and 122
+measured lists, vocabulary, 82 update partitions and 61 readable
+controls as the frozen aligned, rotated and token-only arms. It uses
+the same channel output width. The graph summary projection differs
+from the sparse peak-channel architecture.
+
+Expected RR@25 on 61 controls was .22557 graph-only, .22067
+token-only, .25898 aligned, and .25937 rotated. Graph-only minus token
+was +.00489 (paired 95% interval [−.00012,+.01177], 8/48/5
+wins/ties/losses), below the +.01–.04 prediction. Graph-only minus
+aligned was −.03341 ([−.06874,+.00371]), and graph-only minus
+rotated was −.03381 ([−.07885,+.00829]). Three top-1 truths for
+graph-only, token-only and aligned; four for rotated. All-64
+graph/token/aligned/rotated RR was .21499/.21033/.24684/.24722.
+The tested graph summary recovers about 13% of the aligned channel's
+point gain. Together with the rotation result, this favors retaining
+observed-peak-dependent evidence for the residual Judge, while
+leaving the value of exact peak alignment unresolved.
+
+With Tanimoto below .5, aligned minus graph-only truth-win differences
+were +.123 for 219 c2 writes, +.114 for 114 c5 writes, +.288 for 59
+catalogue rivals, and +.233 for 30 generated rivals. For c2 writes
+at .5–.7 and ≥.7 the differences were +.046 and −.056 (196 and 72
+pairs). Pair cells are descriptive. The independent lists and
+fit cannot measure .510 residual uplift.
+
+The fit built 216-float summaries for 2,890 unique exact drawings and
+ran in 3.87 scope CPU-s, .511 GiB anonymous and 1.116 GiB RSS, zero
+GPU. The measured anon peak included 6.99 GiB of cgroup file pages
+from randomly reading large registered maps with default readahead.
+The builder now advises random access for the fragment, graph and
+overflow maps. Its cold file-page reduction remains unmeasured.
+The three paired RR reads used .064 CPU-s combined and the origin
+and Tanimoto read used .163 CPU-s.
+[Fit and scope](data/tmp/physics_20261119/molecule_first/fit_cpu/usage.json) ·
+[Versus token-only](data/tmp/physics_20261119/molecule_first/vs_independent_token_only/control_rr.json) ·
+[Versus aligned](data/tmp/physics_20261119/molecule_first/vs_independent_fragment/control_rr.json) ·
+[Versus rotation](data/tmp/physics_20261119/molecule_first/vs_independent_fragment_sham/control_rr.json) ·
+[Origin × Tanimoto](data/tmp/physics_20261119/molecule_first/bands/origin_bands.tsv).
+
+### Physics · N0 floor stress price and residual handoff
+
+The 1% stress inventory uses exact native scan positions and applies
+its hypothetical cutoff relative to each scan's own stored base peak
+before the unchanged reader cap. Of the 2,750 eval queries, the
+c2 input would change on 969/1,000 Enveda-180, 205/250 NP, and
+911/1,500 public. Placeholder changes are 385/400. Across both
+panels the affected candidate exposure is 1,544,755 c2 rows.
+Of 4,420,017 archived step-4737 views, 3,186,250 are affected.
+The placeholder adds an upper bound of 579,000 affected views
+and 606,500 native reference views. These are exposure counts.
+
+Projected c2 dual-pass service is ~248 GPU-s at the earlier eval
+rate; a conditional-only read can skip the unchanged prior.
+The f0 same-shape price based on the registered production profile
+is ~181 device-s and ~707 s throughput occupancy, including the
+placeholder reference. The newer f0fast wrapper benchmark makes
+that earlier occupancy anchor conservative. It does not price the
+missing frozen W1 input replay, which also needs affected inverse,
+fwd-v2/readout and analog features. The visible placeholder provides
+the archived 400×500 rank roster and c2 rehearsal, not a complete
+cache of those perturbed feature values. The lead declined the
+full score read and directed the next test to the corrected
+fixed-slot residual Judge. No score perturbation ran.
+
+Inventory cost .401 CPU-s and .256 GiB scope anon; projected
+reader work calculation used .006 CPU-s/.026 GiB anon. Zero GPU.
+[N0 exposure](data/tmp/physics_20261119/floor_n0/scope.json) ·
+[Reader price anchors](data/tmp/physics_20261119/floor_n0/price.json).
+
+**Residual Judge coverage input.** The corrected threshold-loss roster
+has 922,852 movable rows in 2,744 queries and 2,242,332 views over
+6,749 exact scans, with 353,527,372 stored candidate–peak cells. All
+but 11 rows have complete registered fragment enumerations. The row
+and fold binder used .969 CPU-s and .667 GiB anon. Anonymous peak was
+.067 GiB above forecast while retaining the projected slot and
+fragment joins. No candidate slots or formula folds changed.
+
+The first input is eight pooled fractions, for any compatible
+fragment and independently for intact, hydrogen-transfer and
+water-loss families. Each family uses uniform peak weight and
+strictly rank-invariant intensity weight, including tied midranks.
+Every stored peak enters, with the upstream corpus maximum of 512
+retained. The theoretical ion-validity ceiling is unchanged. This
+tests candidate/scan peak coverage without storing a billion expanded
+edges. It is a pooled input arm, with learnable candidate-axis
+attention and an explicit observation likelihood still unmeasured.
+
+On the same 9,798-row real profile, direct family matching agreed
+with the full contact reducer within 5.96e-7. The two passes used
+19.06 and 10.84 scoped CPU-s. The first full run was stopped for low
+CPU utilization during disk faults. A connected-graph shortcut
+preserves the signed formula basis using only the first two cut
+flags and first formula index. It reused identical physical
+coordinates and gave byte-identical features in 4.88 CPU-s,
+.404 GiB anonymous and 1.556 GiB process RSS. The full restart uses
+bounded file read-ahead and reuses those profiled rows. The
+matched-width comparator in c2-rank's `placement_train` inherits
+job 22034's signed folds, anchor and threshold objective.
+[Signed scope](data/tmp/physics_20261119/slot_scope/usage.json) ·
+[Reference parity](data/tmp/physics_20261119/slot_peak_direct_profile/parity.json) ·
+[Connected shortcut](data/tmp/physics_20261119/slot_peak_connected_profile/usage.json).
+
+The full connected-record build published 922,852 ordered finite
+eight-feature rows (19,745,678 bytes) covering all 2,242,332 native
+views, including the 11 limited fragment records. Reused profile
+rows are byte-identical. Validation CPU-s .257, anonymous peak
+.319 GiB. Full build 172.25 CPU-s (.04785 CPU-h), .690 GiB scoped
+anonymous, 8.576 GiB process RSS and zero GPU. The process RSS
+forecast missed file-backed mapped pages during the scan. With
+cgroup anonymous bounded at .690 GiB, the process RSS peak includes
+at least 7.886 GiB outside anonymous memory. These pages came from
+streaming the registered stores, while no candidate–peak matrix or
+expanded edge bank was allocated. Six threads shared the mapped
+files. The completed results supersede the stopped first attempt.
+[Full feature receipt](data/tmp/physics_20261119/slot_peak_contacts/usage.json) ·
+[Validation and profile reuse](data/tmp/physics_20261119/slot_peak_contacts/validation.json).
+
+**Outcome on the fixed-slot residual.** Job 22042 paired the full
+coverage input with a same-width zero channel under the corrected
+22034 loss and signed out-of-fold placement. Across all 1,750
+native-weighted eval queries, coverage RR@25 was .589993, versus
+.590814 for the matched zero arm and .590840 for authenticated
+.510. The paired coverage-minus-zero change was −.000822
+(formula-cluster 95% interval [−.002625,+.000629]). On 892 native C2
+queries the contrast was +.000710 [−.000725,+.002155], below the
++.001–.003 forecast. By itself the coverage arm was −.000959
+versus .510 in C2, with zero firsts won and five lost. With rank
+one held, the paired C2 contrast was +.001114
+[+.000083,+.002457] and matched all-class −.000245
+[−.001772,+.000867]. This indicates a small possible C2 tail gain.
+The primary full-roster estimate supports retaining .510. The fit
+did not train a marked or ordinal likelihood and did not exercise
+learned candidate-axis attention.
+
+The GPU fit used 62.84 wall-s, 62.53 scoped CPU-s, 1.555 GiB anon,
+2.270 GiB RSS and 2.024 GiB peak device memory. Both arms produced
+922,852 finite out-of-fold rows.
+[Fit](data/tmp/c2rank_20261119/exact_slots_contacts_v1/train.placement.json) ·
+[Native paired contrasts](data/tmp/physics_20261119/slot_peak_contacts/replay_contrast.json) ·
+[Full-roster replay](data/tmp/c2rank_20261119/exact_slots_contacts_v1/slot_results).
+
+### Physics · Pooled Judge at 128 versus all stored fragment peaks
+
+A paired CPU FP32 refit uses the original pooled topology at both
+peak settings. The capped arm selects the strongest 128 peaks
+before the narrow precursor exclusion. The expanded arm takes
+all peaks stored by the corpus, which upstream retains at most
+512, with that same precursor convention. Both use square-root
+intensity normalized over the selected scan and its log feature.
+Neither applies a 1% floor. The frozen 128 synthetic training
+lists retain exactly their original rendered spectra. Each pair of
+arms shares the measured roster, optimizer updates, budget-based
+partitions, folds and all 861 control rows. No physical view or
+candidate support changes between arms.
+
+| Measured fit lists | RR@25 at 128 | RR@25 full | Full minus 128, paired 95% interval | All-64 RR 128 / full |
+|---:|---:|---:|---|---|
+| 122 | .25079 | .25116 | +.00037 [−.00836,+.00848] | .23903 / .23939 |
+| 254 | .25118 | .25399 | +.00281 [−.00589,+.01220] | .23940 / .24208 |
+
+The first capped arm exactly reproduces the original pooled
+score parquet byte for byte. The top-1 count is two for both arms
+at both training sizes. Full wins/ties/losses are 6/50/5 and 9/41/11.
+This shows little consistent ranking benefit in the tested pooled
+configuration. The larger fit uses the same protected controls,
+so it does not give an independent validation sample. Below .5
+Tanimoto, the c2-write truth-win changes are +.009 and −.014
+(219 pairs each), catalogue is unchanged (59), generated is 0
+and −.033 (30), and c5-write is −.009 and −.026 (114).
+The near c2-write cells are small and their deltas are within
+two percentage points.
+
+Bank expansion reused all 9,060 measured and 4,323 control views
+from the first experiment and added matches in 3,508 and 1,626
+views. The larger bank reused all 18,298 views across the first
+expanded (9,060) and second capped (9,238) sources, adding matches
+only in 3,382 of the latter. Bank builds used 7.51 CPU-s combined,
+peak .388 GiB scope anon and 1.160 GiB RSS. The paired fits used
+61.75 and 111.51 CPU-s, 1.035/.901 GiB scope anon and
+1.673/1.970 GiB RSS. Full added 79% and 69% measured-stage
+wall work within the pairs. RR and origin/Tanimoto reads together
+used .668 CPU-s. Zero GPU. The requested full N0 score replay
+remains unrun under the lead's compute decision. The lead's hold
+precludes further physics variants.
+
+[Original-size fit](data/tmp/physics_20261119/full_peak_first/fit_cpu/usage.json) ·
+[Original-size controls](data/tmp/physics_20261119/full_peak_first/control_read/control_rr.json) ·
+[Original-size bands](data/tmp/physics_20261119/full_peak_first/bands/origin_bands.tsv) ·
+[Adaptive larger fit](data/tmp/physics_20261119/full_peak_fit256/fit_cpu/usage.json) ·
+[Larger controls](data/tmp/physics_20261119/full_peak_fit256/control_read/control_rr.json) ·
+[Larger bands](data/tmp/physics_20261119/full_peak_fit256/bands/origin_bands.tsv).
+
+### c2 full-peak input inventory (2026-11-20)
+
+The released c2 reader loses stored peaks in 1,953/2,750 native bags
+(Enveda 948/1,000, NP 219/250, public 786/1,500). It uses 219,172 of
+1,113,449 peaks across 6,759 physical scans. The initial top-64 cut is
+per scan and the second cut divides 118 slots equally among ordered
+scans. TRAIN has 261.21M stored peaks, 3.33× its packed inventory. The
+signed 1,024-bag continuation fit has 750,373 peaks, 7.40× its quota-118
+input. The corpus caps export at 512, reached by 844 eval scans. Counts
+measure the available input. 22077 tests only quotas 64 and 118.
+
+The proposed warm start preserves served c2 at step zero and adds
+count-linear latent attention over all stored peaks. Relative amplitude
+enters as a calibrated mark likelihood ratio. Compare against an
+identical graft restricted to released input. Initial fit and paired
+placement are forecast at 462–595 GPU-s including parity/profile.
+The measured inventory used .699 CPU-s, .156 GiB anonymous and
+.279 GiB RSS. There was no GPU run.
+[Plan, predictions and gate](docs/history/c2-full-peak-plan-2026-11-20.md) ·
+[Signed count receipt](docs/history/c2-full-peak-inventory-2026-11-20.json).
+
+c2rank2's raw extent audit on the same historical bags recovers 465,548
+additional clean peaks beyond the store cap. It measures 1,578,997 total
+and a maximum 13,316 peaks per bag. The plan now specifies where to bind
+boundary rows and distinguishes stored-peak costs from a raw replay forecast.
+[Raw extent and trainer handoff](docs/history/c2-full-peak-plan-2026-11-20.md#raw-extent-and-trainer-handoff).
+
+### c2 full-peak physical input and embargo
+
+The frozen Enveda confirmation panel denies seven of the 1,024 signed
+continuation fit bags and their 231 candidate paths on normalized
+formula. There are zero key overlaps or unresolved entries. Both arms
+use the remaining 1,017 bags and 31,626 paths with the same original
+physical scans and candidate IDs. The fit has 962,490 cleaned raw peaks,
+741,042 at the corpus limit and 100,536 at released reader support.
+Native eval has 1,578,997, 1,113,449 and 219,172, respectively. Released
+support drops more than half the peaks in 1,451/2,750 eval bags under
+either full policy. The sparse raw extension verifies exactly the
+registered top 512 on all 1,312 cap-hit scans and recovers 686,996
+additional peaks without duplicating the stored portions.
+
+The stored preflight used .089 CPU-s, .093 GiB scope anonymous and .273 GiB
+RSS. Raw preparation and hashing used 14.48 CPU-s, .533 GiB scope anonymous
+and .844 GiB RSS. The anonymous working set exceeded the .20 GiB analytic
+minimum because the projected source row groups require Arrow decompression
+buffers in addition to the sparse selected output. A 1,024-row decode batch
+kept it below the .65 GiB forecast for that path. Six CPU fixtures passed
+for native peak selection, raw subset verification and ragged bag order.
+No fit or GPU profile is part of this preflight.
+[Predictions](data/tmp/physics_20261119/c2_peak_graft/PREDICTIONS-INPUT.md) ·
+[Raw input receipt](data/tmp/physics_20261119/c2_peak_graft/input_raw/peak_input.json) ·
+[Stored input receipt](data/tmp/physics_20261119/c2_peak_graft/input_stored/peak_input.json).
+
+#### Signed c2 recurrence marks
+
+Calibration used the restored physical peak views of the 1,017 admitted
+TRAIN bags. It compared distinct same-owner, same acquisition-context
+repeat scans with shifted-mass controls, skipping two duplicate scans.
+Complete formula groups stayed on one side of the split. Of 279 repeat
+pairs, 227 were in fit and 52 in holdout. Pluskal/Orbitrap supplied the
+only supported acquisition cells (199 fit pairs, 10,609 peaks, matched
+and shifted rates .890 and .00028). On 2,671 held-out peaks, recurrence
+log loss was .253 with height and .277 with height marginalized.
+
+The 2,335 Enveda timsTOF fit scans had recorded collision-energy sequences
+but zero exact same-owner settings repeats. The mark bias is neutral
+there, with amplitude available as a regular peak feature. The calibrated
+mark likelihood therefore tests recurrence on Pluskal and cannot support
+a claim about faint Enveda peaks. The raw-restored fit used .790 scoped
+CPU-s, .129 GiB anonymous and .312 GiB RSS. No GPU. The disjoint-bin unit
+test checks the candidate-specific undetected-bin term, export-censored
+support and normalized probabilities over all observation outcomes.
+[Mark receipt](data/tmp/physics_20261119/c2_full_peak/peak_marks.json) ·
+[Predictions](data/tmp/physics_20261119/c2_full_peak/mark_prediction.md) ·
+[Normalization test](tests/test_aligned_peak_marks.py).
+
+**Staged graft CPU parity.** The admitted raw fit uses 962,490 peaks
+across 1,017 signed TRAIN owners, compared with 100,536 peaks at released
+support. Both arms keep the same released quota-118 compatibility trunk and
+receive a zero-output-initialized adapter over their respective peak input.
+The adapter keeps the decoder memory size fixed and uses packed cross-attention
+over the peaks. Frozen c2 and the zero graft matched memory and score bits
+on CPU across three fit-batch sizes (10,525, 15,175 and 31,607 raw peaks,
+seven represented canonical bucket paths per arm). CPU parity and host
+preparation used 22.87 CPU-s, .845 GiB anonymous, 1.496 GiB RSS. The
+first try timed out when it needlessly rescored all rivals in each sampled
+list on CPU. Using one canonical spelling per occupied length bucket
+kept the exact parity check and removed the redundant rival work. The
+measured 22.87 CPU-s also exceeds the revised 6–14 s forecast because the
+scope includes once-only top-118 annotation for all fit bags and repeated
+legacy encodes required by the reference Scorer comparison. The measured
+memory matches the revised budget.
+
+Only Pluskal provides enough calibrated repeat support for a nonzero
+intensity mark likelihood in this fit. Enveda still contributes relative
+intensity features. Absolute likelihood bin normalization and censoring
+are tested separately, with no such absolute score added to this graft.
+[Preparation receipt](data/tmp/physics_20261119/c2_peak_graft/input_raw/parity.json) ·
+[Profile price and decision rule](data/tmp/physics_20261119/c2_peak_graft/PREDICTIONS-TRAIN.md).
+
+**Paired full-source c2 graft, exact .510 placement.** Jobs 22199 and
+22200 fit the same new adapter for 256 updates on 1,017 train lists
+and 31,626 exact spelling paths per pass. The old writer was frozen.
+The full arm used every cleaned source peak in each bound acquisition,
+including restored tails. The control used the exact released peak
+support. Both used the same capacity, mark model, training loss and
+ordered lists. Final 64-update mean losses were .102598 and .102550.
+Each fixed-proposal read covered 1,347,720 canonical paths and 935,017
+compatible exact slots. Astra's replay issued all 2,750 bags.
+
+| Native MRR@25 contrast | Judge | C2 | C3 | C2 firsts won/lost |
+|---|---:|---:|---:|---:|
+| Full minus .510 | +.000194 [−.004583,+.005603] | +.003688 [−.004203,+.013805] | −.004475 [−.011063,+.000690] | 6/21 |
+| Released-support graft minus .510 | −.000807 | +.003845 | −.004571 | 6/21 |
+| Full minus released-support graft | +.001001 [−.000125,+.003145] | −.000157 [−.000479,0] | +.000096 [−.000013,+.000316] | 0/0 |
+
+The full arm passes all three specified point thresholds. The matched
+comparison gives no C2 lift attributable to extra peaks and the observed
+judge gain is larger in the less-clipped stratum. The full-versus-.510
+C2 gains among highly clipped cases are also present in the control,
+including identical firsts. Keep .510 on this evidence. The comparison
+tests the frozen-proposal scorer, and the learned mark bias was neutral
+for Enveda due to no eligible exact repeats.
+
+| Loss at release | Judge-weighted queries (C2) | Full minus .510 judge / C2 | Full minus control judge / C2 |
+|---|---:|---:|---:|
+| >50% | 598 (297) | +.004708 / +.016859 | +.000126 / −.000007 |
+| ≤50% | 1,152 (595) | −.002894 / −.002364 | +.001599 / −.000226 |
+
+The raw >50% stratum covers 1,451 of all 2,750 bags. The table excludes
+zero-weight bags. Intervals use the paired formula-cluster bootstrap.
+[C2 firsts, strata and all confidence intervals](data/tmp/physics_20261119/c2_peak_graft/input_raw/placement/paired_summary.tsv) ·
+[Exact replay and hashes](docs/history/c2-full-peak-placement-2026-11-20.json).
+
+22195 passed the zero-graft CUDA parity and backward profile, pricing the
+initial chain at 552 GPU-s. 22201 spent 100 s before an asynchronous
+misaligned-address CUDA fault in the new attention path. The traceback
+does not identify the kernel. A length-bucketed math backend masks pad
+keys and keeps padded peak work below twice actual peaks. It agreed
+with an independent per-bag reference on odd and empty lengths. Both
+reads used this same backend with the original fitted checkpoints.
+Recovery profile 22206 passed at 64 native owners and a maximum 13,316
+peaks per bag and repriced the chain at 638 GPU-s including the failed
+work. Actual occupied GPU-s were 11 (profile), 39/38 (fits), 100
+(failed read), 7 (reprofile) and 180/181 (reads 22207/22208), totaling
+556. Fits peaked at 1.601 GiB scoped anon, 2.393 GiB RSS and 11.37 GiB
+allocated device. Reads peaked at 1.908 GiB anon, 2.564 GiB RSS and
+1.905 GiB device. Replay 22209 used 5.25 CPU-s and 1.442 GiB scope anon.
+The combined preflight suite passed 33 tests, and the recovery attention
+fixtures passed three. [Predictions and measured-path budgets](data/tmp/physics_20261119/c2_peak_graft/PREDICTIONS-TRAIN.md) ·
+[Original profile](data/tmp/physics_20261119/c2_peak_graft/input_raw/profile.json) ·
+[Recovery profile](data/tmp/physics_20261119/c2_peak_graft/input_raw/read_profile.json).
+
+A reduction of the paired per-query rank file found 39 rank changes
+among the 1,750 positive-weight queries. A single C1 query moving
+from second to first contributes +.001000 to the +.001001 matched
+headline change. The other rank changes sum to about +.000001 after
+weighting. The reduction used .011 scoped CPU-s and .027 GiB anon.
+[Paired per-query ranks](data/tmp/physics_20261119/c2_peak_graft/input_raw/placement/per_query.parquet).
+
+**Astra independent replay and fixed-precision comparison.** Astra checked
+both checkpoint and score-export digests and independently sorted the exports
+into the frozen slots. All 68,725 issued keys and ranks and all 2,750 truth
+ranks matched for each arm and its rank-one-locked variant. Thirteen of the
+39 differing positive-weight truth ranks change RR@25. Qid 1507 (C1) is
+the single rank-two to rank-one move in the matched comparison.
+
+Against the untouched FP32 decoder / 118 quota origin on identical slots,
+the full arm changes native judge by +.000814 [−.004134,+.006270], C2 by
++.004901 [−.003273,+.015069] with 9 firsts won and 21 lost, and C3 by
+−.004566 [−.011225,+.000500]. These are fixed-proposal placement differences.
+
+Full minus the released-support graft has the following native headline
+contributions by initial .510 truth rank. Values use the global native
+weight denominator, so they sum to the matched headline change.
+
+| Initial .510 truth rank | Positive-weight queries | Contribution |
+|---|---:|---:|
+| 1 | 946 | −.00001146 |
+| 2–25 | 622 | +.00097446 |
+| Outside 25 or absent | 182 | +.00003788 |
+
+[Fixed-precision origin ranks](data/tmp/c2rank_20261119/discriminative/result/placement_origin118/per_query.parquet) ·
+[Paired graft ranks](data/tmp/physics_20261119/c2_peak_graft/input_raw/placement/per_query.parquet).

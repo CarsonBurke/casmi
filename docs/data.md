@@ -985,6 +985,32 @@ usage receipt (~5 KB). Builder `scripts/physics/measured_side.py` verifies
 candidate and graph IDs against the original side and binds shared molstore
 rows. The physics Judge uses this coverage to price preparation of the
 production c2 training side.
+
+`data/tmp/physics_20261119/measured_prefix{128,512}/` contains the exact
+bindings of Astra's signed first128 native candidate rosters to
+`data/aligned/hardneg/v1/sides/c2rank_first128_r2/joint/cands`. Both include
+122 fit bags. Builder `scripts/physics/measured_side.py --prefix`; consumer
+`scripts/physics/train_joint.py` uses the signed candidate row positions.
+`measured_prefix128/bank/` is the complete measured physics input
+(86 MB, 1,700 pairs and 9,060 physical views), built by
+`scripts/physics/fragment_bank.py`. The 512 side keeps only its bound
+1,712-row roster and receipt (~80 KB). `measured_prefix_spelling.json`
+records the exact spelling coverage lookup for both rosters.
+
+`data/tmp/physics_20261119/synth2_drawings/` (~0.19 MB) binds 1,091 exact
+`data/aligned/synth2` prior rows to raw DB rows, drawn graph SIDs, graph
+byte digests, exact SMILES and shared molstore rows. Builder
+`scripts/physics/synthetic_drawings.py` uses the simulator's DB and drawn
+graph maps. Its append added 955 shared molstore records at
+[18,026,683, 18,027,638), with 39.15 MB of column data. Existing cache
+readers can reuse those records.
+
+`data/tmp/physics_20261119/synth2_roster/` contains the embargoed 512-list
+pretraining roster (1,818 pairs), with up to three distinct same-formula
+rivals per synthetic truth. Its compatible sparse fragment bank takes
+about 52 MB. Built by `scripts/physics/synthetic_roster.py` and
+`scripts/physics/fragment_bank.py`, consumed by the shared Judge trainer.
+
 `scripts/macro/relatives.py` writes `data/tmp/macro_20261120/relatives/`. `relations.parquet` (31,863,899 B)
 has one row per candidate–relative pair: the 11 nearest measured library structures by Morgan r2/2048 Tanimoto for
 each of 82,117 eval_lists v1 candidates, with plain, shift-augmented and placebo entropy similarities to the query
@@ -1015,6 +1041,27 @@ absent share and gross absent credit under each RR assumption, and C3 RR by near
 `data/eval_lists/v1/{rows,queries}.parquet` and Astra's `challenge_native_sim/binding/joint_incumbents_2750/queried.parquet` (W1 and .510 issued ranks). The
 [A1 ablation](../ABLATIONS.md#macro--a1-known-first-simulated-like-for-like-2026-11-20-cpu-seconds-the-board-fixes-arr_a--026)
 and `docs/macro-2026-11-20.md` §1a consume it.
+
+`data/tmp/physics_20261119/measured_guarded{128,512}/` supersedes the
+`measured_prefix{128,512}/` spelling bindings. It uses Astra's signed
+guarded R2 joint candidate store. The 128-attempt bank hardlinks the
+original evidence after verifying its ordered physical rows and peak
+coordinates. Use the guarded receipt and candidate store for training.
+
+`data/tmp/physics_20261119/d11_f_teacher/` is the frozen F scalar teacher
+input/output for denovo D11. `scripts/physics/f_teacher.py` verifies
+denovo's signed branch and view plan, excludes D10 formulas/physical scans
+and uses the guarded R2 drawings. The prepared stage holds 1,520 exact
+graph/scan keys, 380 reused molstore drawings, 304 packed corpus scans,
+and input receipts (~0.4 MB). The score stage exports one unrounded
+native likelihood per requested `(graph_sid, spectrum_row)`, with null
+for unread views and a checkpoint/request/score receipt. Denovo's
+`value_teacher_labels.py` aggregates only complete own/donor contrasts.
+
+`data/tmp/physics_20261119/axial_price.json` (~1 KB) records candidate-peak
+cell counts and largest complete lists for the guarded measured and
+synthetic banks. It reads only their existing offsets and pair keys.
+The pooled/axial experiment uses it to set whole-list batch budgets.
 
 ### Library analog inputs for the shared judge
 
@@ -1454,3 +1501,176 @@ caches missing parent cuts and graphs. `edits.parquet` records the
 ordered unique novel edits. `result.json` binds them and counts
 exact truth keys at each predeclared cutoff. D27 and the lead use
 the readout to decide whether this proposal path warrants a judge.
+
+`data/tmp/physics_20261119/{synth2_roster,control64_prefix128}/cands/`
+holds exact literal spelling bytes and whole-list lexical eligibility
+for the two declared sides (under 0.2 MB combined). It is packed by
+`scripts/physics/literal_side.py` from the registered hard-negative
+literal cache. `control64_prefix128/bank/` holds the same canonical
+61 control lists' physical evidence, 861 pairs and 4,323 views (~47 MB).
+The paired protocol config and CPU price are in
+`data/tmp/physics_20261119/axial_first/`. The shared Judge consumes
+these candidate, evidence and split receipts.
+
+`data/tmp/physics_20261119/axial_first/fit_cpu/` holds the two matched
+CPU-trained Judge states, 861 scores per arm, and training receipt
+(~0.62 MB). `control_read/` contains 64 paired control RR/top1 rows
+and support/uncertainty summaries. Builders `scripts/physics/train_joint.py`
+and `scripts/physics/read_control.py`; consumed by the axial comparison
+and its ABLATIONS entry.
+
+`data/tmp/physics_20261119/d11_f_teacher_guarded/` is the final D11
+scalar teacher release. Its receipt binds both exclusion sources, the
+D10 guard and the final donor plan. It hardlinks the original 1,520
+score rows. The old `d11_f_teacher/` release path is held as lineage.
+Use the guarded path in denovo's `value_teacher_labels.py`.
+
+`data/tmp/physics_20261119/alignment_first/` holds the matched
+aligned/sham/token-only Judge on the signed control64 roster. It contains
+the frozen config and price, CPU fit states and scores (~0.86 MB), exact
+all-64 and common-support ranks under `vs_*/`, and the origin × Tanimoto
+table under `bands/`. Builders `scripts/physics/train_joint.py`,
+`scripts/physics/read_control.py` and `scripts/physics/control_bands.py`.
+The latter filled 752 missing exact drawings in the shared
+`morgan2-2048` cache.
+
+`data/tmp/physics_20261119/peak_cap_first/` holds the frozen config,
+two CPU-trained pooled Judge states, and 861 identical drawing keys
+with scores per arm (~0.60 MiB total). Both arms read the same existing
+fragment banks. Builders are `scripts/physics/train_joint.py` for the
+fit and receipts, `scripts/physics/read_control.py` for the exact 64
+matched rank rows under `control_read/`, and
+`scripts/physics/control_bands.py --peak-cap` for the origin and
+Tanimoto read under `bands/`. The exposure receipt joins the truth
+pair's supported view IDs to scan lengths. Consumers are the peak-cap
+ABLATIONS entry and the unified Judge.
+
+`data/tmp/physics_20261119/peak_cap_fit256/` holds the signed adaptive
+fit bank (256 physical lists, 3,616 drawings, 18,298 views, ~179 MiB)
+and its exact literal side (254 supported complete lists).
+`scripts/physics/fragment_bank.py --reuse-views` reused 9,060 physical
+views from `measured_guarded128/bank` by molstore drawing row and
+corpus scan under matching store generations and physical coordinates.
+`scripts/physics/literal_side.py` used the shared literal spelling
+cache. The expanded cap comparison consumed these with the prior
+control bank and uses the same scoring and read builders as
+`peak_cap_first/`. The folder contains matching cap64/cap128 states,
+config, price, and control receipts linked from ABLATIONS.
+
+`data/tmp/physics_20261119/no_caps_scope/` holds the 10,749 frozen
+W1 blocker edge rows, their 24,591 distinct issued drawing/physical
+scan requests, and the step-4737 coverage, baseline RR and projected
+peak-work receipt. Builder `scripts/physics/no_caps_scope.py`.
+It reads integrate2's audited cohort, the signed release archives
+and the native spectrum offsets without repeating fragment matching.
+Consumers are the full stored-peak likelihood comparison and its
+ABLATIONS entry.
+
+`data/tmp/physics_20261119/molecule_first/` holds the graph-only
+control on the original signed alignment comparison (~2.8 MiB).
+`fit_cpu/molecule_summary.npz` stores one 216-float summary per
+2,890 registered molstore rows, ordered by physical row. The fitting
+receipt binds the three source banks and rosters. Builders
+`scripts/physics/train_joint.py` (`molecule_compare`),
+`scripts/physics/read_control.py --reference-fit` and
+`scripts/physics/control_bands.py --molecule-reference`. Consumers are
+the graph-only control and the residual Judge design gate.
+
+`data/tmp/physics_20261119/floor_n0/` stores the hypothetical
+1%-of-base cutoff exposure per native scan and query for the 400
+visible placeholder and 2,750 eval queries, plus affected reader work
+and cost anchors. Builder `scripts/physics/floor_probe.py`; consumer
+the N0 robustness pricing entry. It holds no perturbed model scores.
+
+`data/tmp/physics_20261119/slot_scope/` binds the 922,852
+compatible movable residual Judge rows of job 22034 in exact
+incumbent order to the aligned table, signed formula folds and
+existing molstore rows. The roster and receipt occupy ~17.7 MiB.
+`slot_peak_{profile,direct_profile,connected_profile}/` each hold a
+24-query, 9,798-row candidate peak-coverage profile (~0.23 MiB
+each). Builders `scripts/physics/slot_scope.py` and
+`scripts/physics/slot_peak_contacts.py`. The eight numeric outputs
+are uniform and intensity-midrank coverage for the four ion-family
+indicators. Readers gather `(qid,drawing_id)` against the same
+five-fold residual placement harness.
+
+`data/tmp/physics_20261119/slot_peak_contacts/` publishes the
+same eight coverage columns for all 922,852 signed movable
+candidates (19.75 MB). `usage.json` binds the physical sources, row
+counts and reused profile, and `validation.json` confirms exact key
+order and finite scores. This is the input to
+`scripts/c2rank/placement_train.py --contacts`.
+
+The coverage folder also retains `replay_contrast.json`, a copy of
+the native-weighted paired coverage/zero comparisons from c2-rank's
+full-roster replay of job 22042.
+
+`data/tmp/physics_20261119/full_peak_{first,fit256}/` holds the
+paired pooled 128/all-stored fragment-peak fits on the same 61
+readable protected controls. The directories occupy ~210 MiB
+and ~268 MiB. `fragment_bank.py --all-stored-peaks --reuse-views`
+reuses existing exact drawing/scan edges and recomputes only newly
+admitted peak matches. The 122-list measured and control bank
+expansions are in `full_peak_first/`; the second 254-list fit
+reuses that control bank. Each directory stores the matched config,
+price, model states, scores, edge receipts, paired control ranks,
+and origin/Tanimoto cells. Consumers are `train_joint.py` mode
+`full_peak_compare`, `read_control.py`, and
+`control_bands.py --full-peak`.
+
+The [c2 full-peak inventory](history/c2-full-peak-inventory-2026-11-20.json)
+is a 9.1 KB aggregate receipt over the wpack2 role rows, 2,750 native eval
+bags and signed 1,024-bag continuation fit. It contains count distributions,
+quota losses, input hashes and measured CPU/memory, with no duplicated
+per-spectrum records. Builder
+[scripts/physics/c2_peak_inventory.py](../scripts/physics/c2_peak_inventory.py)
+reads registered physical offsets and bound rows. Consumer
+[full-peak c2 encoder plan](history/c2-full-peak-plan-2026-11-20.md).
+
+The c2 graft input receipts are under
+[data/tmp/physics_20261119/c2_peak_graft/](../data/tmp/physics_20261119/c2_peak_graft/).
+The stored and raw policies each bind the admitted fit population and all
+2,750 native eval bags to ordered physical scan IDs. Their per-bag
+`{fit,eval}_peak_extent.parquet` files carry full and released-support counts
+and a strict more-than-half loss flag. The raw policy adds a sparse
+`raw_peak_tails.npz` extension (8,265,946 bytes) of the existing corpus
+spectrum store. It stores only the missing cleaned m/z and intensity records
+for 1,312 checked at-limit scans, with empty tails for rows whose full clean
+count equals 512. The original top-512 m/z and intensity arrays reproduce
+exactly before a tail is admitted. No peak records are copied for other rows.
+[Builder and reader](../scripts/physics/c2_peak_inputs.py) ·
+[Raw input receipt](../data/tmp/physics_20261119/c2_peak_graft/input_raw/peak_input.json) ·
+[Stored input receipt](../data/tmp/physics_20261119/c2_peak_graft/input_stored/peak_input.json).
+
+The c2 [intensity mark receipt](../data/tmp/physics_20261119/c2_full_peak/peak_marks.json)
+stores the normalized mark log ratios, acquisition context labels,
+signed TRAIN and raw-tail bindings, and repeat calibration metrics for the
+all-peak/capped graft comparison. Its two tables (Pluskal/Orbitrap and pooled
+Pluskal) share their measured support. Unknown contexts contribute neutral
+log odds. The JSON is about 7 KiB and stores no per-peak or per-molecule
+arrays. The builder
+[scripts/physics/c2_peak_marks.py](../scripts/physics/c2_peak_marks.py)
+reads protected-panel-filtered fit rows, projected corpus acquisition metadata
+and the sparse raw restoration. The c2 full-peak adapter consumes it.
+
+The c2 graft experiment's
+[parity receipt](../data/tmp/physics_20261119/c2_peak_graft/input_raw/parity.json)
+also binds the two prepared host caches. `fit_batches.pt` (26 MiB,
+1,017 bags and 31,626 candidate paths) and `profile_batches.pt` (1.3 MiB,
+three actual batches) contain compatibility writer annotations, grouped
+canonical tokens and ordered physical scan IDs. Builder and consumer
+`scripts/physics/c2_peak_train.py` reuses the discriminative cohort and
+separate registered raw tails. The prepared caches do not duplicate
+the all-clean peak payload.
+
+In the registered c2 graft input directory, the full and released-support
+arms add two `.pt` adapter checkpoints (~2.0 MB each), two fit receipts,
+two exact 935,017-row slot exports (~18.7 MB each) and two read receipts.
+Both score 1,347,720 canonical paths on the original c2 spelling banks.
+`scripts/physics/c2_peak_train.py` binds and builds them. Its profile
+receipts record the fitted path and device budgets. The
+[placement export](../data/tmp/physics_20261119/c2_peak_graft/input_raw/placement/)
+is ~39 MB including the combined score frame, Astra's issued lists
+and full per-query ranks, the paired comparison and confidence intervals.
+`scripts/physics/c2_peak_placement.py` builds it using Astra's issuer.
+Consumers are the c2 encoder ablation and the native .510 gate.

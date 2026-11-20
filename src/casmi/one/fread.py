@@ -179,6 +179,39 @@ class _Status:
         return int(self.recs._rec(int(i)).status)
 
 
+class RegisteredRecords:
+    """Committed molstore records addressed by original graph SID, in F's stable mass order."""
+
+    def __init__(self, store, rows):
+        self.store, self.rows = store, rows
+        self.status = {sid: int(store.status[row]) for sid, row in rows.items()}
+        self.cached = None
+
+    def atoms(self, sid):
+        return self.store.atoms(self.rows[sid])
+
+    def bond_arrays(self, sid):
+        return self.store.bond_arrays(self.rows[sid])
+
+    def _ordered(self, sid):
+        if sid != self.cached:
+            formulas, masses = self.store.formula_table(self.rows[sid])
+            order = np.argsort(masses, kind="stable")
+            self.rank = np.empty(len(order), np.int32)
+            self.rank[order] = np.arange(len(order), dtype=np.int32)
+            self.formulas, self.masses = formulas[order], masses[order]
+            self.cached = sid
+
+    def fragments(self, sid):
+        self._ordered(sid)
+        lo, hi, cuts, bonds, formula = self.store.fragments(self.rows[sid])
+        return lo, hi, cuts, bonds, self.rank[formula]
+
+    def formula_table(self, sid):
+        self._ordered(sid)
+        return self.formulas, self.masses
+
+
 # --------------------------------------------------------------------------------------------------- prepare
 
 
@@ -298,6 +331,8 @@ class Stream(torch.utils.data.IterableDataset):
         rows, specs = map(np.asarray, instance_arrays(self.out / "instances.npz", "row", "spec"))
         fragment_rows = self.out / "fragment_rows.npz"
         sid = mrow = mols = None
+        with np.load(self.out / "instances.npz") as archive:
+            registered = archive["mol_row"] if "mol_row" in archive.files else None
         if self.molstore_rows or fragment_rows.is_file():
             from casmi.molstore import MolStore, mol_cache
 
@@ -312,6 +347,11 @@ class Stream(torch.utils.data.IterableDataset):
                         raise ValueError("The fragment manifest is missing a requested graph")
         else:
             recs = GraphRecords(graph_cache().columns())
+            if registered is not None:
+                from casmi.molstore import MolStore, mol_cache
+
+                recs = RegisteredRecords(MolStore(mol_cache()), dict(zip(
+                    rows.tolist(), registered.tolist(), strict=True)))
 
         from casmi.e2s.kpack import PackedSpectra
 
