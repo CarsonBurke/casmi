@@ -142,6 +142,8 @@ SIDE_OUTPUTS = ("tok.npy", "tok_off.npy")
 
 
 def _read_binding(side):
+    if (side / "RETIRED.json").exists() or (side.parent / "RETIRED.json").exists():
+        raise ValueError("this side was retired before training use")
     read = side / "read"
     binding = json.loads((read / "read.json").read_text())
     for root, field, names in ((side, "inputs", SIDE_INPUTS), (read, "outputs", SIDE_OUTPUTS)):
@@ -159,6 +161,7 @@ def pair_table(side: Path, device="cpu"):
     pins feature order and physical candidates so another scorer's arrays cannot silently be substituted.
     """
     from casmi.aligned.head import PairTable
+
     from casmi.aligned.score import Candidates
 
     _read_binding(side)
@@ -247,13 +250,15 @@ def _read_terms_locked(side: Path, checkpoint: Path, device_name: str):
     import inspect
 
     import torch
+
     from casmi.aligned.pack import Acquired
     from casmi.aligned.score import Candidates, TokenReader, _cuda, load, plan
-
     from casmi.denovo.tokens import Vocab
     from casmi.inverse.annotate import formula_counts
     from casmi.spectra import SpectrumStore
 
+    if (side / "RETIRED.json").exists() or (side.parent / "RETIRED.json").exists():
+        raise ValueError("this side was retired before training use")
     binding = {name: _digest(side / name) for name in SIDE_INPUTS}
     checkpoint_hash = _digest(checkpoint / "best.pt")
     code = Path(inspect.getfile(TokenReader)).parent

@@ -21,6 +21,8 @@ def _blocks(sides):
         side = Path(item)
         blind = side.name == "blind"
         root = side.parent if blind else side
+        if (root / "RETIRED.json").exists():
+            raise ValueError("this side was retired before training use")
         manifest = json.loads((root / "side.json").read_text())
         prefix = "blind/" if blind else ""
         cohort = manifest["inputs"]["selection"]["sha256"]

@@ -431,3 +431,45 @@ def test_joint_read_preserves_spelling_and_hypothesis_across_two_layouts(tmp_pat
     got, off = scatter(values, np.array([0, 2, 4, 6]), maps[1]["read_row"].to_numpy())
     np.testing.assert_array_equal(got, values[[2, 3, 4, 5]])
     assert off.tolist() == [0, 2, 4]
+
+    # Curriculum-local numbering can identify a common owner by a different integer. Its physical scans,
+    # drawing and hypothesis are the join, including when its own rows use positional feature IDs.
+    third = tmp_path / "curriculum"
+    shutil.copytree(sides[1], third)
+    pairs = (
+        pl.read_parquet(third / "pairs.parquet").drop("feature_row").with_columns(bag=pl.lit(42, pl.Int64))
+    )
+    bags = pl.read_parquet(third / "bags.parquet").with_columns(bag=pl.lit(42, pl.Int64))
+    pairs.write_parquet(third / "pairs.parquet")
+    bags.write_parquet(third / "bags.parquet")
+    full, maps = joint_side([*sides, third], tmp_path / "joint3")
+    assert len(full) == 3 and maps[1].equals(maps[2])
+    bags.with_columns(spectra=pl.col("spectra").list.reverse()).write_parquet(third / "bags.parquet")
+    with pytest.raises(ValueError, match="ordered source spectra"):
+        joint_side([*sides, third], tmp_path / "bad")
+
+
+def test_joint_native_rechecks_all_guard_sets(tmp_path):
+    from scripts.hardneg.joint import assert_guarded
+
+    ledger = tmp_path / "ledger.json"
+    ledger.write_text(json.dumps([["foreign-global"], [10, 11]]))
+    panel = tmp_path / "panel.parquet"
+    pl.DataFrame({"key": ["foreign-panel"]}).write_parquet(panel)
+    paths = {"ledger_exclusions": ledger, "protected_keys": panel}
+    manifest = {
+        "guard_files": {k: str(v) for k, v in paths.items()},
+        "inputs": {k: file_digest(v) for k, v in paths.items()},
+    }
+    side = tmp_path / "train"
+    side.mkdir()
+    pl.DataFrame({"spectra": [[12, 13]]}).write_parquet(side / "bags.parquet")
+    for held in ("foreign-global", "foreign-panel"):
+        pl.DataFrame({"metric_key": [held]}).write_parquet(side / "pairs.parquet")
+        with pytest.raises(ValueError, match="forbidden identity"):
+            assert_guarded(tmp_path, manifest, [side])
+    pl.DataFrame({"metric_key": ["allowed"]}).write_parquet(side / "pairs.parquet")
+    assert_guarded(tmp_path, manifest, [side])
+    pl.DataFrame({"spectra": [[10, 13]]}).write_parquet(side / "bags.parquet")
+    with pytest.raises(ValueError, match="held acquisition"):
+        assert_guarded(tmp_path, manifest, [side])

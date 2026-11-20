@@ -18,9 +18,55 @@ from scripts.hardneg import judge
 PHYSICAL_READ = ["bag_id", "smiles", "hypothesis"]
 
 
+def assert_guarded(root, manifest, sides):
+    """Independently check all serialized consumable rosters against the same global and panel guard union."""
+    if (root / "RETIRED.json").exists() or "guard_files" not in manifest:
+        raise ValueError("native training requires a side with both the ledger and panel embargo")
+    guards = {name: Path(path) for name, path in manifest["guard_files"].items()}
+    for name, path in guards.items():
+        if file_digest(path) != manifest["inputs"][name]:
+            raise ValueError("training embargo file was changed")
+    ledger, spectra = json.loads(guards["ledger_exclusions"].read_text())
+    keys = sorted(set(ledger).union(pl.read_parquet(guards["protected_keys"], columns=["key"])["key"]))
+    for side in sides:
+        for p in (side / "pairs.parquet", side / "graph_pairs.parquet"):
+            if (
+                p.exists()
+                and pl.scan_parquet(p)
+                .filter(pl.col("metric_key").is_in(keys))
+                .select(pl.len())
+                .collect()
+                .item()
+            ):
+                raise ValueError("a frozen training side exposes a globally or locally forbidden identity")
+        scans = pl.read_parquet(side / "bags.parquet", columns=["spectra"]).explode("spectra")
+        if scans.filter(pl.col("spectra").is_in(spectra)).height:
+            raise ValueError("a frozen training side exposes an externally held acquisition")
+
+
 def joint_side(sides, out):
     rosters = [pl.read_parquet(side / "pairs.parquet") for side in sides]
-    both = pl.concat([p.select("bag", *PHYSICAL_READ, "metric_key") for p in rosters])
+    rosters = [p if "feature_row" in p else p.with_row_index("feature_row") for p in rosters]
+    exposures = [pl.read_parquet(side / "bags.parquet").select("bag", "bag_id", "spectra") for side in sides]
+    for bags, pairs in zip(exposures, rosters, strict=True):
+        if (
+            bags["bag_id"].n_unique() != len(bags)
+            or bags["bag"].n_unique() != len(bags)
+            or (
+                pairs.select("bag_id", "bag")
+                .unique()
+                .join(bags.select("bag_id", "bag"), on=["bag_id", "bag"], how="anti")
+                .height
+            )
+        ):
+            raise ValueError("local pair table points to a different physical owner")
+    bags = pl.concat([b.select("bag_id", "spectra") for b in exposures]).unique().sort("bag_id")
+    if bags["bag_id"].n_unique() != len(bags):
+        raise ValueError("a common bag has different ordered source spectra")
+    bags = bags.with_row_index("bag")
+    both = pl.concat([p.select(*PHYSICAL_READ, "metric_key") for p in rosters]).join(
+        bags.select("bag_id", "bag"), on="bag_id", validate="m:1", maintain_order="left"
+    )
     if (
         both.select("smiles", "metric_key").unique()["smiles"].n_unique()
         != both.select("smiles", "metric_key").unique().height
@@ -35,7 +81,7 @@ def joint_side(sides, out):
     if spellings["smiles"].n_unique() != len(spellings):
         raise ValueError("conflicting metric identities for one physical string")
     vocab = [json.loads((side / "cands/vocab.json").read_text())["tokens"] for side in sides]
-    if vocab[0] != vocab[1]:
+    if any(v != vocab[0] for v in vocab[1:]):
         raise ValueError("cannot combine different native vocabularies")
     records = {}
     for side in sides:
@@ -50,15 +96,6 @@ def joint_side(sides, out):
             if s in records and records[s] != seq:
                 raise ValueError("same drawing and vocabulary has a different token sequence")
             records[s] = seq
-    bags = (
-        pl.concat(
-            [pl.read_parquet(side / "bags.parquet").select("bag", "bag_id", "spectra") for side in sides]
-        )
-        .unique()
-        .sort("bag")
-    )
-    if bags["bag_id"].n_unique() != len(bags) or bags["bag"].n_unique() != len(bags):
-        raise ValueError("physical bag numbering differs")
     rows = rows.join(spellings.select("smiles", "c"), on="smiles", validate="m:1", maintain_order="left")
     maps = [
         p.select("feature_row", *PHYSICAL_READ)
@@ -100,14 +137,68 @@ def scatter(terms, off, where):
     return terms[at], new_off
 
 
-def read(side, checkpoint, device):
+def _published(side, manifest):
+    for name, digest in manifest["files"].items():
+        if file_digest(side / name) != digest:
+            raise ValueError(f"published source side changed: {name}")
+
+
+def curriculum_plan(side, curriculum):
+    """Price and freeze one combined physical master. The signed original two-arm master stays available."""
+    source = curriculum.parent / "manifest.json"
+    m = json.loads(source.read_text())
+    for name in judge.SIDE_INPUTS:
+        if file_digest(curriculum / name) != m["files"][f"{curriculum.name}/{name}"]:
+            raise ValueError("curriculum native input disagrees with its signed selection")
+    receipt = side / "side.json"
+    base = json.loads(receipt.read_text())
+    _published(side, base)
+    assert_guarded(side, base, [side, side / "blind", curriculum])
+    args = {
+        "side": file_digest(receipt),
+        "curriculum": file_digest(source),
+        "planner": file_digest(Path(__file__)),
+    }
+    out = side / "joint_curriculum"
+    with locked(side / ".joint-plan.lock"):
+        if out.exists():
+            result = json.loads((out / "plan.json").read_text())
+            if result["inputs"] != args:
+                raise ValueError("different source or builder for this frozen curriculum master")
+            _published(out, result)
+            return out, result
+        with tempfile.TemporaryDirectory(dir=side) as stage:
+            ready = Path(stage) / "master"
+            physical, maps = joint_side([side, side / "blind", curriculum], ready)
+            lengths = np.diff(np.load(ready / "cands/sp_off.npy"))[physical["c"].to_numpy()] - 1
+            prior = np.union1d(maps[0]["read_row"], maps[1]["read_row"])
+            shared = len(np.intersect1d(prior, maps[2]["read_row"]))
+            result = dict(
+                inputs=args,
+                distinct_reads=len(physical),
+                owners=physical["bag_id"].n_unique(),
+                target_tokens=int(lengths.sum()),
+                logical_rows=sum(map(len, maps)),
+                logical_sides=[len(m) for m in maps],
+                curriculum_shared=shared,
+                curriculum_new=len(maps[2]) - shared,
+                files={str(p.relative_to(ready)): file_digest(p) for p in ready.rglob("*") if p.is_file()},
+            )
+            (ready / "plan.json").write_text(json.dumps(result, indent=2) + "\n")
+            ready.rename(out)
+    return out, result
+
+
+def read(side, checkpoint, device, curriculum=None):
     sides = [side, side / "blind"]
     manifest = json.loads((side / "side.json").read_text())
+    joint = side / "joint"
+    if curriculum is not None:
+        sides.append(curriculum)
+        joint, _ = curriculum_plan(side, curriculum)
     with locked(side / ".joint.lock"):
-        for name, digest in manifest["files"].items():
-            if file_digest(side / name) != digest:
-                raise ValueError(f"published source side changed: {name}")
-        joint = side / "joint"
+        _published(side, manifest)
+        assert_guarded(side, manifest, sides)
         if not joint.exists():
             joint_side(sides, joint)
         result = judge.read_terms(joint, checkpoint, device)
@@ -161,7 +252,7 @@ def read(side, checkpoint, device):
                 "read": file_digest(dest / "read/read.json"),
                 "order": file_digest(dest / "pairs.parquet"),
             }
-            if index:
+            if index == 1:
                 local = pl.read_parquet(dest / "pairs.parquet", columns=["bag_id"])
                 native_off = np.load(dest / "read/tok_off.npy", mmap_mode="r")
                 local_terms = np.load(dest / "read/tok.npy", mmap_mode="r")
@@ -208,9 +299,17 @@ def main():
     ap.add_argument("side", type=Path)
     ap.add_argument("checkpoint", type=Path)
     ap.add_argument("--device", choices=["cpu", "cuda"], default="cuda")
+    ap.add_argument("--curriculum", type=Path)
+    ap.add_argument("--plan-only", action="store_true")
     args = ap.parse_args()
     with Scope(interval=0.1, whole=True) as usage:
-        report = read(args.side, args.checkpoint, args.device)
+        if args.plan_only:
+            if args.curriculum is None:
+                ap.error("--plan-only requires a signed --curriculum native side")
+            _, report = curriculum_plan(args.side, args.curriculum)
+            print(json.dumps({k: v for k, v in report.items() if k != "files"}, indent=2))
+            return
+        report = read(args.side, args.checkpoint, args.device, args.curriculum)
     report["usage"] = usage.report()
     report["joint_builder"] = file_digest(Path(__file__))
     (args.side / "joint_read.json").write_text(json.dumps(report, indent=2) + "\n")

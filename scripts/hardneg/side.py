@@ -182,6 +182,9 @@ def strict_side(
     if parent_d not in physical_split["inputs"].values():
         raise ValueError("guard manifest is not the declared c2-rank embargo parent")
     allowed = certified_table(panel / "allowed_bags.parquet", physical_split, "allowed_bags")
+    ledger_keys, ledger_spectra = hardneg.training_exclusions(store)
+    if chosen.select("spectra").explode("spectra").filter(pl.col("spectra").is_in(ledger_spectra)).height:
+        raise ValueError("registered selection contains an externally held physical spectrum")
     identity = [
         "bag_id",
         "mol_id",
@@ -212,6 +215,7 @@ def strict_side(
         "adapter": file_digest(Path(judge.__file__)),
         "guard_parent": parent_d,
         "protected_keys": file_digest(parent / "protected_keys.parquet"),
+        "ledger_exclusions": file_digest(store / "rounds/00000000/exclusions.json"),
         "catalogue_receipt": file_digest(catalogue_dir / "binding.json")
         if catalogue_dir is not None
         else None,
@@ -234,7 +238,9 @@ def strict_side(
                 json.loads((parent / "split.json").read_text()),
                 "protected_keys",
             )
-            guards = guards.select(metric_key="key").unique()
+            local_keys = guards["key"].to_list()
+            protected = sorted(set(ledger_keys).union(local_keys))
+            guards = pl.DataFrame({"metric_key": protected}, schema={"metric_key": pl.String})
             owners, all_rows = judge.training_view(store, iterations, chosen["bag_id"].to_list())
             if all_rows.filter(
                 pl.col("is_true") & pl.col("metric_key").is_in(guards["metric_key"].to_list())
@@ -262,7 +268,7 @@ def strict_side(
             owners = owners.join(labels, on="bag_id", validate="1:1", maintain_order="left")
             metadata = labels.select("bag_id", "fold", "e180")
             all_rows, cache = judge.bind_graphs(all_rows)
-            issuers = issuer_table(cat, c2_pool)
+            issuers = issuer_table(cat, c2_pool).join(guards, on="metric_key", how="anti")
             pairs = pairs.drop("graph_sid").join(
                 all_rows.select(*judge.PHYSICAL, "graph_sid", "graph_available"),
                 on=judge.PHYSICAL,
@@ -337,6 +343,16 @@ def strict_side(
             lengths = np.diff(np.load(ready / "cands/sp_off.npy"))[pairs["spelling"].to_numpy()] - 1
             report = dict(
                 inputs=args,
+                guard_files={
+                    "ledger_exclusions": str((store / "rounds/00000000/exclusions.json").resolve()),
+                    "protected_keys": str((parent / "protected_keys.parquet").resolve()),
+                },
+                guard_counts={
+                    "ledger_keys": len(ledger_keys),
+                    "panel_keys": len(local_keys),
+                    "union_keys": len(protected),
+                    "ledger_spectra": len(ledger_spectra),
+                },
                 independent_pool=blind,
                 joint_price=joint_price,
                 files=files,
