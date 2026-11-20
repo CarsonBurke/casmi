@@ -794,3 +794,11 @@ and offsets, and the four `*.bin` streams hold fragment and ion-edge arrays.
 [scripts/physics/fragment_bank.py](../scripts/physics/fragment_bank.py)
 uses the registered molstore generation, roster, and native corpus scans.
 The sparse judge and resource-sizing analysis consume the bank.
+
+The [centred f0 scoring adapter](../scripts/rerank/f0_centre_score.py)
+now takes preparation code and the physical ledger reader from the merged
+checkout. The GPU phase uses f0fast's checkout-mode executor and verifies
+that its model sources agree byte-for-byte with the merged model. The
+registered step-4737 checkpoint SHA remains the data binding. Each phase
+receipt records the imported model source paths. The old snapshot is
+historical data.
