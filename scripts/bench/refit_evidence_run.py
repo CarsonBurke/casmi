@@ -1,0 +1,124 @@
+"""Prepare and lease guarded donor evidence in bounded, resumable parts."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from casmi import receipt
+from casmi.cache import locked
+from scripts.bench.incumbent_drive import lease_receipt
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def scoped(module: str, *args) -> list[str]:
+    return ["systemd-run", "--user", "--scope", "--property=CPUWeight=25", "nice", "-n", "10", "env",
+            f"PYTHONPATH={ROOT / 'src'}:{ROOT}", "POLARS_MAX_THREADS=2", "OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=1",
+            "NUMBA_NUM_THREADS=2", "TORCHINDUCTOR_COMPILE_THREADS=2", sys.executable, "-m", module, *map(str, args)]
+
+
+def stage(command: list[str], out: Path) -> None:
+    if not (out / "manifest.json").is_file():
+        subprocess.run(command, cwd=ROOT, check=True)
+
+
+def read_part(data: Path, root: Path, part: dict, idx: int, pack: Path, out: Path, checkpoint: Path) -> dict:
+    record = root / "leases" / f"{idx:04d}.json"
+    if (out / "manifest.json").exists() and not record.exists():
+        raise ValueError("signed inverse output has no lease receipt")
+    command = scoped("scripts.bench.refit_inverse_scores", "read", "--data", data, "--pack", pack,
+                     "--checkpoint", checkpoint, "--out", out)
+    bound = round(65 + 35e-6 * part["pairs"])
+    if bound > 900:
+        raise ValueError("inverse scoring part exceeds the maximum lease")
+    if record.exists():
+        saved = json.loads(record.read_text())
+        job = saved["job"]
+    else:
+        uid = os.getuid()
+        job_name = f"casmi-bench-clean-{root.name}-inv-{idx:04d}"
+        plan_id = receipt.file_digest(root / "plan/manifest.json")["sha256"]
+        model_id = receipt.file_digest(checkpoint)["sha256"]
+        made = subprocess.check_output([
+            "mlq", "--idempotency-key", f"{job_name}-{plan_id[:16]}-{model_id[:16]}", "submit", "--json",
+            "--name", job_name, "--priority", "0", "--max-parallel-runs", "1", "--cwd", str(ROOT),
+            "--time-limit", str(bound), "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
+            "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "--", *command,
+        ], text=True)
+        job = int(json.loads(made)["id"])
+        receipt.write(record, {"part": part, "job": job, "limit_s": bound})
+    completed = out / "manifest.json"
+    if not completed.exists():
+        finished = subprocess.run(["mlq", "follow", str(job)], check=False)
+        if not completed.exists():
+            finished.check_returncode()
+            raise RuntimeError(f"job {job} exited before publishing signed inverse scores")
+    measured = lease_receipt(job)
+    receipt.write(record, {"part": part, "limit_s": bound, **measured})
+    shutil.rmtree(pack / "blocks", ignore_errors=True)
+    return measured
+
+
+def evidence(a) -> None:
+    next_path = a.root / "plan"
+    queries = a.donors / "queries.parquet"
+    common = ["--data", a.data, "--roster", a.roster, "--donors", queries]
+    binding = a.root / "leases"
+    binding.mkdir(parents=True, exist_ok=True)
+    stage(scoped("scripts.bench.refit_inverse_scores", "plan", *common, "--out", next_path), next_path)
+    parts = json.loads((next_path / "manifest.json").read_text())["parts"]
+    common += ["--plan", next_path, "--workers", a.workers]
+
+    def prepare(i):
+        serial = f"{i:04d}"
+        pack, reference = a.root / "packs" / serial, a.root / "reference-scores" / serial
+        score_path = a.root / "inverse-scores" / serial
+        stage(scoped("scripts.bench.refit_reference", "features", *common, "--reference", a.reference,
+                     "--hits", a.hits, "--part", i, "--out", reference), reference)
+        if not (score_path / "manifest.json").is_file():
+            stage(scoped("scripts.bench.refit_inverse_scores", "pack", *common, "--recipe", a.recipe,
+                         "--part", i, "--out", pack), pack)
+        return pack, score_path
+
+    if not parts:
+        raise ValueError("there are no candidate–scan requests for this donor stage")
+    leased = 0.0
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        current = pool.submit(prepare, 0)
+        for i, part in enumerate(parts):
+            pack, out = current.result()
+            if i + 1 < len(parts):
+                current = pool.submit(prepare, i + 1)
+            charged = read_part(a.data, a.root, part, i, pack, out, a.checkpoint)
+            leased += charged["leased_gpu_s"]
+    extra = ["--without-library"] if a.without_library else []
+    stage(scoped("scripts.bench.refit_evidence", "--donors", a.donors, "--roster", a.roster, "--plan", next_path,
+                 "--inverse", a.root / "inverse-scores", "--reference", a.root / "reference-scores",
+                 "--out", a.out, *extra), a.out)
+    receipt.write(a.root / "cost.json", {"lease_s": leased, "parts": len(parts)})
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__)
+    for name in ("data", "root", "donors", "roster", "reference", "hits", "recipe", "checkpoint", "out"):
+        p.add_argument(f"--{name}", type=Path, required=True)
+    p.add_argument("--workers", type=int, default=2, choices=range(1, 9))
+    p.add_argument("--without-library", action="store_true")
+    a = p.parse_args()
+    for name, value in vars(a).items():
+        if isinstance(value, Path):
+            setattr(a, name, value.resolve())
+    a.root.mkdir(parents=True, exist_ok=True)
+    with locked(a.root / "controller.lock"):
+        evidence(a)
+
+
+if __name__ == "__main__":
+    main()
