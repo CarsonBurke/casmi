@@ -57,21 +57,6 @@ def serving() -> pl.DataFrame:
     return df.join(tf, on="qid", how="left").with_columns(group=pl.col("formula") == pl.col("tf"))
 
 
-def collapse(mkey: np.ndarray, v: np.ndarray, t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """One row per metric key (rows sorted by key; a null key stays its own row): the key's best finite value (NaN if
-    none is scored) and whether it is the truth."""
-    known = np.array([k is not None for k in mkey])
-    if known.all() and len(mkey) and (mkey[1:] != mkey[:-1]).all():
-        return v, t
-    vk, tk, mk = v[known], t[known], mkey[known]
-    start = np.flatnonzero(np.r_[True, mk[1:] != mk[:-1]]) if len(mk) else np.zeros(0, np.int64)
-    w = np.where(np.isfinite(vk), vk, -np.inf)
-    best = np.maximum.reduceat(w, start) if len(mk) else w
-    best = np.where(np.isfinite(best), best, np.nan)
-    tt = np.logical_or.reduceat(tk, start) if len(mk) else tk
-    return np.r_[best, v[~known]], np.r_[tt, t[~known]]
-
-
 def rr_reorder(df: pl.DataFrame, col: str | None) -> pl.DataFrame:
     """Per query with a listed truth: expected RR (`casmi.metric.grouped_rr`, the shared missing-score policy) when
     `col` orders the truth-formula group: the group's scored rows take its best W1 values in col's order (col's
@@ -79,7 +64,6 @@ def rr_reorder(df: pl.DataFrame, col: str | None) -> pl.DataFrame:
     truth, never tied; an unscored truth is a miss); other formulas keep their W1 values. col None = W1 itself."""
     out = []
     for (qid,), g in df.filter(pl.col("tf").is_not_null()).group_by("qid"):
-        g = g.sort("mkey")
         v = g["rank_score"].to_numpy().astype(np.float64)
         t = g["is_true"].to_numpy()
         mkey = g["mkey"].to_numpy()
@@ -99,9 +83,8 @@ def rr_reorder(df: pl.DataFrame, col: str | None) -> pl.DataFrame:
                 sv[o] = m[rid]
                 gv[ok] = sv
             new[grp] = gv
-        # the issued list holds one row per metric key: each key keeps its best-scored drawing
-        new, t = collapse(mkey, new, t)
-        out.append((qid, float(grouped_rr(np.zeros(1, np.int64), t, new)[0])))
+        # the issued list holds one row per metric key: each key counts once, at its best-scored drawing
+        out.append((qid, float(grouped_rr(np.zeros(1, np.int64), t, new, mkey)[0])))
     return pl.DataFrame(out, schema=["qid", "rr"], orient="row")
 
 
