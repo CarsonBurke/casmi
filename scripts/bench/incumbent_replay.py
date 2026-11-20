@@ -295,9 +295,8 @@ def guide(args, out: Path) -> dict:
             "new_candidate_scan_pairs": sum(scan_counts[qid] * n for qid, n in new.group_by("qid").len().iter_rows())}
 
 
-def shortlist(args, out: Path) -> dict:
+def shortlist(args, out: Path, *, warm_forward: bool = True) -> dict:
     from casmi import submit
-    from casmi.forward.score import candidate_store
 
     grown = pl.read_parquet(args.work / "guide/pool.parquet")
     base = pl.read_parquet(args.work / "guide/base-evidence.parquet")
@@ -316,7 +315,10 @@ def shortlist(args, out: Path) -> dict:
     chosen = table.filter(positions)
     chosen.write_parquet(out / "shortlist.parquet")
     start = time.monotonic()
-    candidate_store(chosen["smiles"].unique().sort().to_list(), args.workers)
+    if warm_forward:
+        from casmi.forward.score import candidate_store
+
+        candidate_store(chosen["smiles"].unique().sort().to_list(), args.workers)
     return {"stage1_rows": len(pool), "shortlist_rows": len(chosen), "ranker_s": ranker_s,
             "warm_forward_s": time.monotonic() - start}
 
@@ -368,17 +370,19 @@ def readout_phase(args, out: Path) -> dict:
     return readout(out, args.work / "stage2", args.work / "readout-pack", args.w1 / "data/models/readout.pt")
 
 
-def rank_stage2(args, out: Path) -> dict:
+def rank_stage2(args, out: Path, *, with_forward: bool = True) -> dict:
     from casmi.rank import above_shortlist
 
     stage1 = pl.read_parquet(args.work / "shortlist/stage1.parquet")
     chosen = pl.read_parquet(args.work / "shortlist/shortlist.parquet")
     if not chosen.select(KEYS).equals(stage1.filter("shortlist").select(KEYS)):
         raise ValueError("stage-two shortlist has different physical rows")
-    forward = pl.read_parquet(args.work / "stage2/forward.parquet")
-    readout = pl.read_parquet(args.work / "readout/forward-readout.parquet")
-    f = forward.join(readout, on=KEYS, how="left")
-    table = chosen.join(f, on=KEYS, how="left", maintain_order="left", validate="1:1")
+    table = chosen
+    if with_forward:
+        forward = pl.read_parquet(args.work / "stage2/forward.parquet")
+        readout = pl.read_parquet(args.work / "readout/forward-readout.parquet")
+        f = forward.join(readout, on=KEYS, how="left", validate="1:1")
+        table = chosen.join(f, on=KEYS, how="left", maintain_order="left", validate="1:1")
     start = time.monotonic()
     raw = fold_mean(args.w1 / "data/models/ranker_s2", table, args.workers)
     ranker_s = time.monotonic() - start
@@ -386,7 +390,7 @@ def rank_stage2(args, out: Path) -> dict:
     lifted = above_shortlist(stage1["score"].to_numpy(), stage1["shortlist"].to_numpy(), raw)
     ranked = stage1.drop("shortlist").with_columns(score=pl.Series(lifted))
     ranked.write_parquet(out / "stage2.parquet")
-    return {"stage1_rows": len(stage1), "stage2_rows": len(forward), "ranker_s": ranker_s}
+    return {"stage1_rows": len(stage1), "stage2_rows": len(table), "ranker_s": ranker_s}
 
 
 def writer(args, out: Path) -> dict:

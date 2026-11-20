@@ -31,6 +31,8 @@ def partition(queries: Path, roster: Path, maximum: int) -> list[dict]:
     scans = pl.scan_parquet(queries).select("qid", pl.col("spectra").list.len().alias("scans"))
     counts = (pl.scan_parquet(roster).group_by("qid", maintain_order=True).len()
               .join(scans, on="qid", how="left", maintain_order="left", validate="m:1").collect())
+    if counts.is_empty():
+        return []
     if not counts["qid"].is_sorted() or counts["scans"].null_count() or not counts["scans"].min():
         raise ValueError("the physical roster must be sorted and every query must have an acquisition")
     chunks = []
@@ -207,6 +209,7 @@ def main() -> None:
     p.add_argument("--max-pairs", type=int, default=4_000_000)
     p.add_argument("--workers", type=int, default=2, choices=range(1, 9))
     p.add_argument("--device", default="cuda", choices=("cpu", "cuda"))
+    p.add_argument("--spectra", type=Path, help="the physically bound spectrum store for the signed query bags")
     p.add_argument("--fixture", action="store_true", help="pack a reduced native shape for the real CPU write fixture")
     a = p.parse_args()
     required = {"plan": ("roster", "donors"), "pack": ("roster", "donors", "recipe", "plan", "part"),
@@ -223,7 +226,7 @@ def main() -> None:
                 result = {"roster": receipt.file_digest(a.roster), "donors": receipt.file_digest(a.donors),
                           "parts": partition(a.donors, a.roster, a.max_pairs)}
             else:
-                spec_path = a.data / "corpus/spectra_store"
+                spec_path = a.spectra or a.data / "corpus/spectra_store"
                 spectra = SpectrumStore(spec_path)
                 meta = receipt.file_digest(spec_path / "meta.parquet")
                 if a.stage == "pack":

@@ -23,7 +23,7 @@ def issued_rr(bags: pl.DataFrame, issued: pl.DataFrame, keys: pl.DataFrame) -> p
     return pl.DataFrame({"qid": rows["qid"], "rank": pl.Series(ranks, dtype=pl.UInt8)})
 
 
-def compare(args, out) -> dict:
+def compare(args, out, *, with_writer: bool = True, with_forward: bool = True) -> dict:
     from incumbent_projection import panel_answers
 
     from casmi.submit import top_answers
@@ -33,16 +33,20 @@ def compare(args, out) -> dict:
     stage1 = pl.read_parquet(root / "shortlist/stage1.parquet", columns=["qid", "ik14", "smiles", "score"])
     stage2 = pl.read_parquet(root / "rank-stage2/stage2.parquet", columns=stage1.columns)
     shortlist = pl.read_parquet(root / "shortlist/shortlist.parquet", columns=["qid", "ik14", "formula", "smiles"])
-    forward = pl.read_parquet(root / "readout/forward-readout.parquet")
-    writer = pl.read_parquet(root / "writer/rows.parquet")
     keys = ["qid", "ik14"]
-    fused = stage2.update(pl.read_parquet(root / "writer/fused-shortlist.parquet"), on=keys)
     scope = shortlist.join(bags.select("qid", "formula", pl.col("key").alias("truth")), on=["qid", "formula"], how="inner")
-    scope = scope.join(forward.select(*keys, "fwd_readout"), on=keys, how="left", validate="1:1")
-    scope = scope.join(writer.select(*keys, "writer"), on=keys, how="left", validate="1:1")
-    stages = {"stage1": top_answers(stage1, "score", args.workers), "stage2": top_answers(stage2, "score", args.workers),
-              "fused": top_answers(fused, "score", args.workers),
-              "issued": pl.read_parquet(root / "issue/issued.parquet")}
+    scores = {"F_rr": with_forward, "c2_q_rr": with_writer}
+    for enabled, path, field in ((with_forward, "readout/forward-readout.parquet", "fwd_readout"),
+                                 (with_writer, "writer/rows.parquet", "writer")):
+        if enabled:
+            scope = scope.join(pl.read_parquet(root / path, columns=[*keys, field]), on=keys, how="left", validate="1:1")
+        else:
+            scope = scope.with_columns(pl.lit(None, pl.Float64).alias(field))
+    stages = {"stage1": top_answers(stage1, "score", args.workers), "stage2": top_answers(stage2, "score", args.workers)}
+    if with_writer:
+        fused = stage2.update(pl.read_parquet(root / "writer/fused-shortlist.parquet"), on=keys)
+        stages["fused"] = top_answers(fused, "score", args.workers)
+    stages["issued"] = pl.read_parquet(root / "issue/issued.parquet")
     smiles = pl.concat([scope["smiles"], *(rows["smiles"].explode(empty_as_null=False) for rows in stages.values())])
     smiles = smiles.drop_nulls().unique()
     # Keep the frozen issue order and evaluate it with the benchmark's stereo-free identities.
@@ -71,8 +75,8 @@ def compare(args, out) -> dict:
     per_query = per_query.with_columns(
         *[(1.0 / pl.col(f"{name}_rank")).fill_null(0).alias(f"{name}_rr") for name in stages],
     ).sort("qid")
-    per_query.write_parquet(out / "per-query.parquet")
-    rr_columns = [f"{name}_rr" for name in stages] + ["F_rr", "c2_q_rr"]
+    per_query.drop(*(name for name, enabled in scores.items() if not enabled)).write_parquet(out / "per-query.parquet")
+    rr_columns = [f"{name}_rr" for name in stages] + [name for name, enabled in scores.items() if enabled]
     return {
         "queries": len(per_query),
         "rr": per_query.select(pl.col(rr_columns).mean()).row(0, named=True),

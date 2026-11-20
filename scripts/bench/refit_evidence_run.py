@@ -89,6 +89,10 @@ def evidence(a) -> None:
 
     if not parts:
         raise ValueError("there are no candidate–scan requests for this donor stage")
+    if a.prepare_only:
+        for i in range(min(a.prepare_only, len(parts))):
+            prepare(i)
+        return
     leased = 0.0
     with ThreadPoolExecutor(max_workers=1) as pool:
         current = pool.submit(prepare, 0)
@@ -113,11 +117,15 @@ def main() -> None:
     if os.getpriority(os.PRIO_PROCESS, 0) < 10:
         os.setpriority(os.PRIO_PROCESS, 0, 10)
     p = argparse.ArgumentParser(description=__doc__)
-    for name in ("data", "root", "donors", "roster", "reference", "hits", "recipe", "checkpoint", "out"):
+    for name in ("data", "root", "donors", "roster", "reference", "hits", "recipe", "out"):
         p.add_argument(f"--{name}", type=Path, required=True)
+    p.add_argument("--checkpoint", type=Path)
     p.add_argument("--workers", type=int, default=2, choices=range(1, 9))
     p.add_argument("--without-library", action="store_true")
+    p.add_argument("--prepare-only", type=int, default=0, metavar="PARTS", help="stage bounded CPU inputs without a lease")
     a = p.parse_args()
+    if a.prepare_only < 0 or (not a.prepare_only and a.checkpoint is None):
+        p.error("give a checkpoint for GPU reads, or a positive number of CPU-only parts")
     for name, value in vars(a).items():
         if isinstance(value, Path):
             setattr(a, name, value.resolve())
