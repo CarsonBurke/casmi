@@ -21,8 +21,9 @@ import polars as pl
 import torch
 import torch.nn.functional as F
 
-from casmi.forward.data import ITEMS, N_LOSS, N_CARRIER
-from casmi.forward.model import LOGIT_CAP, NOISE_GATE_BOUND, scatter_lse
+from casmi.forward.data import ITEMS, N_CARRIER, N_LOSS
+from casmi.forward.likelihood import scatter_lse
+from casmi.forward.model import LOGIT_CAP, NOISE_GATE_BOUND
 from casmi.forward.train import TrainConfig
 from casmi.molstore import MolStore
 from casmi.spectra import LIBS, SpectrumStore

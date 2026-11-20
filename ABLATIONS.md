@@ -13233,3 +13233,1154 @@ absent from the base branch. These results and the new default apply to
 [24-atom replay](data/tmp/f0fast_20261119/dynamo24.json) ·
 [All-package replay](data/tmp/f0fast_20261119/dynamo-all.json) ·
 [Production replay](data/tmp/f0fast_20261119/production.json)
+
+## 2026-11-15: omni R, a check of its candidate-only part (proposed; nothing run)
+
+R (`casmi.omni.readout`) scores a (query, candidate) cell from the candidate's (row, peak) edges. Under the
+donor-centred objective (`casmi.omni.objective`) any part of R that depends on the candidate alone cancels in both
+matching directions, so it gets no gradient. It is not constrained to 0, though, and it enters the raw score that
+inference ranks. It starts at 0 (zero-initialised output) and moves only through parameters it shares with the
+query-dependent part; weight decay bounds it.
+- Check, on the +R ladder arm's evaluation cells: R's variance over queries with the candidate fixed, against its
+  variance over candidates with the query fixed; and the rank change when R is replaced by R minus its per-candidate
+  mean over queries.
+- Prediction: the per-candidate mean is under 10 % of R's variance over candidates, and the rank change is under .005
+  MRR. If it is larger, R has a structure-only term the objective cannot see (C1), and inference should rank on the
+  centred R.
+
+## 2026-11-16: aligned writer v0 (de novo head; queued, job 20891)
+
+Design, measurements, reads and predictions: `docs/history/aligned-design-2026-11-16.md` (red-teamed before any run;
+its per-cell table replaces an earlier aggregate reading that W1's lead is mostly prior). Code `src/casmi/aligned/`
+(commit 2b05f91, snapshot b8b4eb877367). Store `data/aligned/wpack` (job 20873; `docs/data.md`).
+- What runs: `casmi.aligned.wtrain`, 30k steps, ~53M parameters; query rows (1-7 spectra as annotated peak tokens)
+  and formula-only prior rows in one decoder pass; dev read every 1k steps on S1 (nats per structure with spectra,
+  with the formula alone, and their difference `evidence`).
+- Predicted cost: 45-75 GPU-min (analytic ~3e17 FLOP, ≈ 50 min at 100 TFLOP/s); limit 150 min.
+- Predictions (reach, kill line, conditioning, arms): the design's "Predictions" section.
+- Truth novelty (`data/aligned/novelty.parquet`): median nearest neighbour .70 e180, .82-.84 np/pub; ≥ .7 for .47-.52
+  e180, .83-.98 np/pub; < .5 for under .015 of any cell. Reach is read by band.
+- 11 evaluation truths have no spelling within the vocabulary and 162 tokens (6 pub C2, 5 pub C3): unreachable.
+- Requeued before it started (20886 cancelled, never ran): it spelled query rows randomly and prior rows canonically,
+  so `evidence` (formula-only minus with-spectra nats, read on a random spelling) would have counted the spelling
+  style as evidence. Now each molecule's first spelling is the canonical one (266,200 of 266,527 molecules have it
+  inside the vocabulary and length; 4,368,287 spellings), training draws it half the time and reads teacher-force
+  it. Pack spelling files rebuilt (197 s, 0.21 CPU-h, anon peak 5.3 GiB); spectra, peak and prior files
+  byte-identical. Commit da83b2a, snapshot 2501a61a53ec.
+- Staged, not in v0: prior structures with synthesised spectra as a third row group
+  (`wtrain --recipe '{"synth": STORE}'`, commit 8dcbf52; the store is being built by `casmi.aligned.synth`).
+
+**Ranking read added (same day; `read/s1_slice_*` in each run's TensorBoard, the rows and metric of omni's tag).**
+Truth against the same-formula database structures of the 882 S1 lists, RR@25 as sel / e180 / other. An unspellable
+rival (37 rows) ranks above the truth. Scope: within-formula ordering under the true formula only; not omni's
+`val/sel` (which also holds other-formula and generated rows), not W1's evaluation shortlist, not reach.
+
+| run | step | dev nll | own (likelihood with spectra) | pmi (with spectra - formula only) | prior (formula only) |
+|---|---|---|---|---|---|
+| w0 (job 20891 stopped at 13k of 30k; read job 20912) | 13,000 | 7.56 | .646 / .809 / .484 | .683 / .848 / .518 | .123 / .046 / .201 |
+| w3k (job 20911; 3,000-step schedule, 12.9 min wall) | 3,000 | 14.50 | .290 / .273 / .308 | .337 / .352 / .323 | .119 / .058 / .180 |
+| omni-full2 (its `read/s1_slice_own_rr_*`) | 2,400 / 4,000 | | .816 / .956 / .676 and .783 / .928 / .638 | | .077 (sel) |
+
+- Predicted for w0: e180 .45-.65, other .15-.30. Measured far higher. A likelihood-only writer, mid-schedule, with
+  no ranking loss and no candidate structure encoder, is within .10-.13 sel of omni-full2 on these rows.
+- pmi > own by .03-.05 at every read of both runs: subtracting the formula-only likelihood helps against database
+  decoys. Hypothesis: the learned prior favours typical structures and the truth is not typical among its formula's
+  database rows. Unresolved: whether this holds on W1's shortlist, whose decoys come from other generators.
+- Ranking rose at every read with falling nll in w3k (.09 -> .29 over 3k steps) and is much higher in w0 at nll
+  7.56; nothing here shows a plateau. 3k-step arms are far from where a design lands.
+- Process: every GPU job now fits the queue's 15 minutes (`wtrain --minutes`, `synth build --minutes` pause and
+  resume). w0 is being continued to 30k in such slices (jobs 20918+), predictions in
+  `data/tmp/aligned_20261116/predictions.md`.
+
+**w0 to its end, and on W1's shortlist (same day).** Resumed in 15-minute slices (jobs 20918+); culled at step
+24,000: dev nll 6.90 at 20-22k then rising (7.05), evidence falling 7.38 -> 6.81: the 263k molecules with spectra
+are being fitted. S1 slice read at the end: own .707 / .864 / .550, pmi .715 / .881 / .549, flat within .01 from
+18k. best.pt = step 21,000.
+
+`score run` on best.pt (job 20927, 283 s wall, 225 GPU-s; 823,057 of 825,277 rows scored; `runs/aligned/w0/w1/`,
+TensorBoard `w1/`). Same-formula RR@25 on W1's evaluation shortlist rows, unweighted, expected ties:
+
+| cell | n | fwd_readout | writer (sum of spellings) | writer_canon | writer_prior (formula only) | writer_pmi |
+|---|---|---|---|---|---|---|
+| all | 2215 | .460 | .542 | .537 | .146 | .392 |
+| e180 C2 / C3 | 517 / 111 | .773 / .745 | .778 / .746 | .772 / .746 | .046 / .057 | .659 / .603 |
+| np C1 / C2 / C3 | 40 / 113 / 95 | .385 / .284 / .295 | .521 / .590 / .522 | .514 / .586 / .503 | .280 / .299 / .253 | .238 / .288 / .214 |
+| pub C1 / C2 / C3 | 136 / 769 / 434 | .334 / .330 / .374 | .453 / .422 / .443 | .455 / .417 / .442 | .202 / .162 / .163 | .302 / .288 / .313 |
+
+- writer - fwd_readout, paired per query: all +.082 (CI90 .066 to .100); np C2 +.305, np C3 +.228, pub C2 +.091,
+  pub C3 +.069; e180 equal. Predicted np .22-.30, pub .22-.32, e180 .60-.72: all exceeded.
+- Here the prior helps and pmi loses (-.068 against fwd_readout), the opposite of the S1 slice read (pmi +.01-.04).
+  The decoys differ: S1's are database structures of the formula, W1's shortlist holds generated and edited ones,
+  which the learned prior marks as untypical. So "subtract the prior" is a property of the decoy set, not of the
+  writer. On np the formula-only prior alone (.25-.30) matches fwd_readout.
+- W1's headline with its truth-present formula groups reordered by a score: W1 .541, writer .300, fwd_readout .308.
+  Traced to the headline's obscurity weights, not to a different row set: in the headline's own cells the writer's
+  unweighted `mrr` leads fwd_readout everywhere (np C2 .585 vs .284, np C3 .511 vs .288; paired all +.065, CI90 .052
+  to .079), but weighted `mrr_w` the lead shrinks or flips (np C3 .315 vs .285, np C2 .524 vs .285, e180 C2 .702 vs
+  .715). The writer's gain sits on the queries the weights discount (typical structures, where its learned prior
+  does the work) and it loses a little on the obscure ones. Hypothesis to test: a score between `writer` and
+  `writer_pmi` (prior partly removed) does better under the weights. Either score alone is far under W1's learned
+  ranker (.541).
+- Tested (CPU, `runs/aligned/w0/w1/report_lambda.json`; lambda chosen on these same queries): writer_canon -
+  lambda x writer_prior under the headline weights: lambda 0 .2989, .15 .3017, .30 .2937, .50 .2747, .70 .2494, 1
+  (pmi) .1948. The hypothesis is not supported: removing part of the prior does not recover the weighted
+  headline. The weighted deficit against fwd_readout is in pub C2 (`mrr_w` .253 vs .304) and e180 C2 (.699 vs .715);
+  np C1-C3 lead (.506/.522/.304 vs .379/.285/.285). Standalone, the writer is about fwd_readout on the headline.
+- Not measured yet: other-formula ranking, any fusion.
+
+**Reach of w0 (best.pt, step 21,000; jobs 20934 + 20938, 1,024 samples a query, true formula given;
+`runs/aligned/w0/reach/`, TensorBoard `reach/`).** Share of evaluation queries whose truth is among the writer's
+distinct valid structures within rank k; `W1 made` = W1's generator pool on the same queries.
+
+| cell | n | reach@1 | @10 | @128 | W1 made @128 |
+|---|---|---|---|---|---|
+| e180 C2 | 536 | .440 | .804 | .914 | .246 |
+| e180 C3 | 464 | .489 | .795 | .925 | .239 |
+| np C1 / C2 / C3 | 40 / 113 / 97 | .275 / .363 / .268 | .575 / .664 / .588 | .625 / .726 / .753 | 1.0 / .991 / .938 |
+| pub C1 / C2 / C3 | 136 / 779 / 585 | .228 / .231 / .263 | .456 / .494 / .520 | .588 / .635 / .651 | .912 / .890 / .733 |
+
+- On the queries whose truth W1's pool lacks: e180 C3 (353) reach@1 .453, @10 .779, @128 .918; pub C3 (136) .213 /
+  .412 / .485. Predicted e180 C3 reach@128 .15-.35, outside the pool .05-.20: wrong by a wide margin.
+- By novelty (largest Tanimoto to a training or prior structure): e180 C3 under .6 (49) reach@10 .592, .6-.7 (173)
+  .809, .7-.85 (217) .816. Reach falls with novelty but does not collapse.
+- Leak checks run: 0 of 2,750 evaluation metric keys among the training molecules' keys; 0 among the usable prior
+  rows' ik14 (5,384 corpus rows excluded). Not checked: near-duplicates the keys do not merge.
+- Scope: the true formula is an input here. The served pipeline must infer it; reach under an inferred formula is
+  unmeasured. np/pub reach is under W1's pool, which is database retrieval the writer does not have.
+- The formula-only control (job 20939) is running.
+
+**j0: writer + judge, alternating updates (job 20951, cancelled at ~1,300 steps; `runs/aligned/j0`).** From
+ws0/best.pt (step 12,000, dev nll 7.09, own sel .691), the judge head added, every other step a batch of candidate
+lists with its own optimiser update (listwise loss + the list truths' likelihood).
+
+| read | dev nll | own sel | judge sel | queries' train nll/token |
+|---|---|---|---|---|
+| init (ws0) | 7.09 | .691 | - | .236 |
+| 500 | 13.18 | .531 | .543 | .43 |
+| 1,000 | 18.88 | .302 | .355 | .58 |
+
+- The writer was lost: past the written line (dev nll over 7.6) at the first read. Train nll/token was .209 at step
+  100 and rose with the warm-up; list_loss 2.88, list_top1 .49 at step 1,000.
+- Supported: the batches are sound (step 100 sits at ws0's loss on both kinds). Not separated: the list steps'
+  normalised updates (a 24-truth likelihood term and the head's gradient moving the weights as far as a 576-row
+  writer batch) against a fresh optimiser at the full rate (ws0 stood at .69 of it).
+- j1 changes all of these at once (one update from both losses, the lists' gradient capped at half the writer's norm
+  on shared weights, no truth term, the rate at .67): if it holds, the cause is still not attributed beyond what
+  `train/grad_norm_lists` against `train/grad_norm_writer` shows.
+
+**j1-j3: the judge head, three ways (jobs 20953 lost, 20959 lost, 20961 cancelled; one partial slice each; `runs/aligned/j{1,2,3}`).**
+All from ws0/best.pt (dev nll 7.09, own sel .687 as read at step 6), one update from a writer batch and a list batch.
+
+| run | lists' gradient | lists | step | dev nll | own sel | judge sel |
+|---|---|---|---|---|---|---|
+| j1 | head + shared weights, capped at .5 of the writer's norm | half measured, half synthesised | 500 | 8.31 | .653 | .664 |
+| j2 | head only | half and half | 1,000 | 7.34 | .683 | .672 |
+| j3 | head only | synthesised only | 500 | 7.59 | .682 | .648 |
+
+- The lists' gradient is what costs the writer: without it on the shared weights (j2, j3) train nll per token stays
+  at ws0's .23; capped at half (j1) it rises to .285 by step 900. Its norm there passes the writer's by step 200.
+- The head lowers its training loss (j2 .74 -> .53) and ranks S1 below the likelihood it starts from, in every arm.
+  Training top-1 is .91 on measured truths and .82-.84 on synthesised ones against ~.55 on S1, but synthesised-only
+  lists (j3) hurt S1 more, not less: fitted truths are not the cause.
+- Supported: a head over the writer's pooled decoder states, trained on lists of uniform prior isomers, is not a
+  judge. Not shown: whether the fault is the inputs or the rivals. No arm ran past 1,300 steps (systemd-oomd killed
+  the queue's unit three times: swap held by other projects).
+- Review fixes in this code (commit 998b889): zeroed gradients after an update, an initial read, simulated
+  precursors with a measured error, the cap per tensor.
+
+
+## 2026-11-17: aligned, the board (refuted), W1 fused with the writer, and an evaluation aligned with the competition
+
+Predictions and outcomes: `data/tmp/aligned_20261116/predictions.md`; scripts and reports `data/tmp/aligned_20261116/union/`.
+
+**The board (guessing game; commits a3032d5, fe9d918; job 21042, run b1).** One conditional p(structure | spectra,
+formula, board): up to 8 whole candidate structures in the memory, each open or ruled out; training reads the truth
+given a board of the network's own best 8 of 20 same-formula candidates, at a turn its own game reaches, drawn in
+proportion to 1 / (turn + 1); the list is emitted by guessing, ruling out, guessing again. 1,000 updates from ws0
+step 12,000 (417 s in all).
+- S1 slice RR sel, own / sequential / board: .688 / .567 / .580 at the start (board embeddings untrained), .683 /
+  .681 / .683 at 500, .691 / .687 / .688 at 1,000 (other .537 / .530 / .532).
+- Training: the board takes .30 nats off the truth's NLL where the truth is on it, .53 on turns with a guess ruled
+  out (5-6% of turns), .68 where the truth is off it; list top-1 .88 (measured .92, synthesised .83).
+- Supported: the board trains and changes no held-out ranking in 1,000 updates (sequential - own -.004; predicted
+  +.000 to +.015). Ruling out a miss renormalises a posterior and cannot reorder it, so a gain here could only come
+  from misspecification the board repairs; none showed. Not run longer.
+- An earlier submission (b0, 6,000 updates in four slices) never trained: wrong interpreter path, a buffer left on
+  the CPU, then out of GPU memory beside a 17 GB job.
+
+**What the writer writes (w0, CPU).** Merging w0's written structures (top 256 of 1,024 samples) with W1's
+same-formula shortlist rows under one likelihood gives the written-only MRR@25 (e180 C2 .579; rows alone .744):
+82-91% of the distinct structures it writes are not database rows, and its most probable one is a row on .55-.85 of
+queries. Rows first, written structures behind: at or above rows alone in 6 of 8 cells. The writer has not learnt
+which structures exist.
+
+**W1 fused with the writer's likelihood (w0, job 20927's scores; CPU).** W1's truth-present formula groups reordered
+by z(W1) + lambda x z(writer_canon), z within (query, formula):
+- Headline (obscurity weights, non-NP mix .22): W1 .5415; lambda .2 .550, .5 .556, .75 .558, 1 .557, 2 .535.
+- Unweighted paired at lambda 1, 2,750 queries: +.0245 (CI90 .020 to .030); np C3 +.069, pub C3 +.051, np C2 +.036,
+  e180 C2 +.027, e180 C3 +.015, pub C2 +.005 (CI spans 0). `writer_pmi` is worse (.549 at best).
+- Lambda was read on these queries (one parameter, a smooth curve). Predicted +.000 to +.012: wrong, W1's forward
+  features do not hold what the generator's likelihood holds. No query structure was a w0 target in any form.
+
+**The evaluation was not aligned with the competition.** The de novo corpus behind the prior left out every query's
+structure (0 of 3,632 query keys among 8,378,423 rows), so a C1/C2 truth was never met even as a bare structure;
+97% of those truths are in the corpus's mined source and would have been rows. In the competition the truths are
+mostly rows of the database we train on.
+- `data/aligned/wpack2`: the pack with 2,453 catalogued truths appended to the prior (C1/C2 evaluation queries; S1
+  queries the database holds) as formula-only rows. No measured spectrum of theirs trains; C3 stays out.
+  `data/aligned/synth2`: synthesised spectra over the whole new prior (building). Recipe field `np_share`: the share
+  of prior-row draws spent on the natural-product rows (383,442 of 8,380,876).
+- Membership is a signal by itself: on W1's shortlist .525 of true rows and .139 of the others are prior rows (S1
+  lists: truths .938, rivals .194). Writer + beta for a prior row, fused with W1 at .75: beta 0 .5583, 1 .5615, 4
+  .5643, 8 .5637, rows-first .520. It moves weight between classes: at beta 4 e180 C2 .864 -> .891 and pub C2 .736
+  -> .746 while np C3 .516 -> .499 and pub C3 .362 -> .343. Its worth on the hidden set depends on the C3 share.
+- Not measured yet: a writer trained on the aligned stores; whether weighting the catalogue helps measured queries.
+
+**Astra 6.2 consult** (problem and measured facts only, no code; `astra_prompt.md`, `astra_answer.md`): the
+renormalisation argument above; an exact expected-reciprocal-rank estimator for a pointer over database rows by an
+exponential race (not built); a gate between a pointer over rows and the open writer as the stated form of rows
+first; its fragment-join scorer is fwd-v2's readout.
+
+**The writer on the aligned stores, catalogue-weighted (runs c0-c3; jobs 21046, 21047, 21050, 21051, 21054).** One
+job each, 3,000 updates (~440 s), from ws0 step 12,000 on `wpack2` + `synth2`; `np_share` is the share of prior-row
+draws spent on the natural-product rows. S1 slice own RR e180 / other / sel, dev nll e180 / other:
+
+| run | from | np_share | e180 | other | sel | nll e180 | nll other |
+|---|---|---|---|---|---|---|---|
+| ws0 | step 12,000 | - | .850 | .528 | .689 | 4.10 | 10.05 |
+| c1 | ws0 12k | 0 | .853 | .564 | .708 | 3.78 | 9.44 |
+| c0 | ws0 12k | .5 | .853 | .606 | .729 | 3.87 | 8.08 |
+| c3 | c0 3k | .5 | .857 | .618 | .738 | 3.94 | 8.04 |
+| c2 | c0 3k | .85 | .872 | .626 | .749 | 3.68 | 7.19 |
+
+- Catalogue weighting: +.042 other over uniform at equal updates, nothing lost on e180. The slope falls: +.078 over
+  the first 3,000 weighted updates, +.012 to +.020 over the next.
+- c1's own +.036 over its start is not attributed (whole synth store, truths as rows, or 3,000 more updates).
+- c2 on W1's shortlist: writer_canon alone .398 headline (w0 .299). Fused, W1 + lambda x z(writer_canon): .569 at
+  .75, .574 at 2 (W1 .5415; w0 fused .558). Unweighted paired at lambda 1 +.026 (CI90 .022 to .030); np C3 +.081,
+  np C2 +.055, pub C3 +.049. The membership bonus adds nothing to c2. Lambda read on the same queries.
+- Not shown: how much of the S1 gain is the truths being catalogue rows against the catalogue's chemistry being
+  better learnt (the C3 cells, whose truths are not rows, also gained on the shortlist, which points at the second).
+- c4 (3,000 more from c2 at .85; jobs 21058 / 21059): S1 e180 / other / sel .862 / .640 / .751, dev nll 3.78 / 7.15.
+  Cross-fitted fusion weight (a random half chooses lambda, the other is read; 200 halvings; unweighted
+  expected-tie RR@25, W1 .5714): w0 +.0235, c2 +.0355, c4 +.0339 (in-sample within .001 of each). What the writer
+  adds to W1 stopped growing between c2 and c4 while S1 other still rose .626 -> .640; every restart first loses
+  ground (c4 at 1,000: other .606) under a fresh warm-up at 2e-4.
+- W1 + a z(writer_canon) + b z(writer_prior) on c4, a in {1.5, 2, 3}, b in {-1 .. 1}: best at b = 0 or within .0002
+  of it. The likelihood as the writer gives it is the mix; neither more nor less of its prior term helps.
+
+**The writer over whole same-formula buckets, no cascade in front (jobs 21069, 21070; `casmi.aligned.score --lists
+bucket`, store `data/aligned/cands_bucket`; `data/tmp/aligned_20261116/agents/whole-bucket/`).** `writer_canon` of
+every identity the 91M-row database holds of the truth's formula (isomer-store representatives, one drawing each),
+true formula given, 700 queries (all np, 300 pub C2, 150 e180 C2, seed 0). c4/best.pt is step 6, so c4 here is c2 +
+6 updates (c2's own read agrees within .013 in every cell); c4's step-3,000 weights are unread, and job 21059's
+"c4" shortlist read was of the same step-6 file. Unweighted; RR@25 with CI90 by query bootstrap.
+
+| cell | n | bucket median | RR@25 | top-1 | in top 25 / 64 / 256 | members + truth | best drawing | W1 | W1 + 2 z(writer) |
+|---|---|---|---|---|---|---|---|---|---|
+| np C1 | 40 | 1,104 | .539 (.43-.65) | .450 | .775 / .850 / .950 | .713 | .663 | .920 | .923 |
+| np C2 | 113 | 767 | .590 (.53-.65) | .442 | .894 / .920 / 1.00 | .720 | .690 | .822 | .879 |
+| np C3 (truth left in the bucket) | 97 | 884 | .535 (.47-.60) | .381 | .866 / .928 / .938 | .656 | .579 | .449 | .546 |
+| pub C2 | 300 | 480 | .531 (.49-.57) | .383 | .890 / .940 / .983 | .682 | .551 | .769 | .777 |
+| e180 C2 | 150 | 3,474 | .717 (.67-.76) | .573 | .967 / .973 / .993 | .987 (oracle: no truth is a member) | .717 | .850 | .872 |
+
+- Thresholds: e180 C2 .717 (refuted under .55) and top-64 recall .937 over all 700 (refuted under .85; np C1 .850,
+  CI90 .75-.93) are not crossed. As a ranker the single pass is .15-.38 under W1 on every C1/C2 cell (paired
+  writer - fused: e180 C2 -.155, pub C2 -.246, np C2 -.289, np C1 -.384; all CIs exclude 0). It holds as a filter:
+  top 256 keeps .94-1.00 of truths.
+- By bucket size (all cells): under 300 .630, 300-1k .558, 1k-3k .542, 3k-10k .572, over 10k .579: size is not what
+  costs. By catalogue members in the bucket: 0-5 .687, 6-25 .630, 26-100 .496, over 100 .443.
+- Members + truth: +.13 to +.17 on np and pub C2. Of the rivals above the truth 10-34% are catalogue members (np C2
+  .32, pub C2 .34, e180 C2 .01), 11-40% prior rows (12% of bucket rows are): most are bulk rows the writer never met.
+- `best drawing`: the truth's best-scored drawing on hand (its representative or a tautomer on W1's shortlist)
+  against the same rivals. Where the representative's drawing differs from the corpus's (np C1 11 of 40, np C2 17 of
+  113, np C3 12 of 97, pub C2 31 of 300) RR is .01-.15 on np; job 21059's .676 np C2 on the shortlist rows was the
+  best of ~2.7 true drawings a query. One drawing per identity understates the writer; an upper reading, since
+  rivals keep one drawing.
+- The same score on W1's truth-formula shortlist rows (+ the truth) is lower than on the whole bucket (np C2 .548,
+  bucket and made rows together .511): generated rows are harder rivals than database rows.
+- Cost: 2,205,672 reads in 140 GPU-s with compile (c2 105), steady 22k rows/s at 1.25 GB; spelling .19 CPU-ms a
+  structure. At 1/8 on a T4: ~2.8k rows/s, about 1.1 s a query at this draw's 3.2k rows a query (inferred, not run).
+- Scope: the true formula and adduct are given (W1 infers the formula: W1 inside the truth's formula is within .02 of
+  W1). C2 truths are prior rows the writer met as bare structures (91 of 113 np C2 by key: RR .686 against .193 for
+  the 22 whose database key differs from the appended one); whether hidden truths are as aligned is not shown.
+
+### c3/c4 were read at their sixth update; restarts cost ground; c5 (2026-11-17)
+
+- `best.pt` was kept at the lowest `dev/nll`. Under catalogue weighting that likelihood rises while the ranking
+  improves, so c3 and c4 kept `best.pt` at step 6: job 21059's "c4" shortlist read (cross-fitted +.0339) was of
+  c2's weights plus six updates, and says nothing about c4. Selection and culling now use `read/s1_slice_own_rr_sel`.
+- Every c-run dipped at 1,000 updates (S1 sel, c4: .752 -> .730 -> .743 -> .751; c2: .731 -> .721 -> .741 -> .749):
+  fresh optimizers and a full-rate restart. c4's 3,000 updates netted nothing.
+- c5 (job 21074): from c2's `last.pt` with its optimizer moments (`init` now carries them), warmup 0, lr 1e-4 / muon
+  .0017, np_share .85, 3,000 updates. S1 sel .745 (raw start; c2 averaged .749) -> .745 -> .748 -> .757; other
+  .621 -> .643; e180 .870 -> .872. No dip. The catalogue lever is not spent but slow, and the gain came as the
+  rate decayed. Not read on the shortlist.
+- Drawings: the whole-bucket read found truths scored near zero where the database representative's drawing
+  differs from the training one (tautomers, zwitterions). On 20,000 natural-product prior rows the corpus drawing
+  equals the store's on 99.995%, so catalogued structures without spectra are not exposed; the mismatch is of
+  measured molecules, trained in their library drawing. An InChI-derived drawing agrees between the two sources
+  on 99.975% and equals RDKit's canonical drawing on 80% (0.6 ms a structure).
+
+### One ordering over database rows and written structures (2026-11-17)
+
+Question: can one ordering of W1's truth-formula rows and c2's freshly written structures beat ranking rows alone?
+Scratch: `data/tmp/aligned_20261116/agents/open-set/` (`prep.py`, `score_group.py`, `score_union.py`,
+`fwd_union.py`, `analysis.py`; `report.json`, `per_query.parquet`, `analysis.log`). Predictions were written first
+(`predictions.md`, "Open set").
+
+Setup. c2 free-decoded the 2,750 evaluation queries under the truth's formula (`runs/aligned/c2/reach`, 512 draws).
+Union per query: the truth-formula shortlist rows in the top 48 by W1 or by the fusion, every such row the writer
+wrote, and the writer's top 50 distinct structures (metric key) that are no such row: 169,577 rows and 124,121
+written structures. Every candidate got c2's canonical likelihood and fwd-v2's `fwd_ll` and readout by the code
+used on rows (`fwd_ll` reproduces the stored row scores at r = .999994; the readout, whose context is the list, at
+within-query r .990). A C3 truth is marked as no database structure. Systems: W1; (b) W1 fused with the writer at
+lambda 1 (reproduces the official .5681); `c insert`, where rows keep (b)'s order and a cross-fitted linear listwise
+model scores each written structure into (b)'s units (5 random halves); `c gate`/`c gbm`, which also reorder the
+rows (linear, LightGBM lambdarank). A written structure takes the list position just above the next group row
+below it; rows of other formulas keep W1's positions.
+
+Unweighted expected-tie MRR@25:
+
+| cell | n | W1 | (b) | c insert | insert, bias -1 | c gate | c gbm | writer alone | best of (b), writer |
+|---|---|---|---|---|---|---|---|---|---|
+| e180 C2 | 536 | .840 | .855 | .848 | .866 | .808 | .830 | .546 | .888 |
+| e180 C3 | 464 | .165 | .174 | .605 | .548 | .601 | .685 | .592 | .626 |
+| np C1 | 40 | .920 | .915 | .912 | .915 | .924 | .915 | .556 | .935 |
+| np C2 | 113 | .822 | .877 | .877 | .877 | .865 | .872 | .578 | .900 |
+| np C3 | 97 | .449 | .530 | .526 | .532 | .612 | .728 | .492 | .662 |
+| pub C1 | 136 | .767 | .791 | .790 | .791 | .769 | .763 | .373 | .808 |
+| pub C2 | 779 | .746 | .762 | .753 | .760 | .741 | .739 | .380 | .784 |
+| pub C3 | 585 | .318 | .366 | .419 | .408 | .507 | .563 | .381 | .529 |
+| headline | | .5415 | .5681 | .5754 | .5765 | .5828 | .6147 | | |
+
+- Thresholds (fixed beforehand: over (b), at least +.10 on e180 C3 and +.03 on pub C3, no C1/C2 cell down more than
+  .005). `c insert` as fitted: +.431 [90% +.398, +.465] and +.053 [+.038, +.067], but pub C2 -.009 [-.012, -.005]
+  and e180 C2 -.007: the cost line fails. With one bias on written structures (in (b)'s units; chosen on the whole
+  set, not cross-fitted) every bias from -2 to -0.5 passes all three: at -1, e180 C3 +.374, pub C3 +.042, worst
+  C1/C2 cell -.002 (pub C2), e180 C2 +.011. At -3 pub C3 falls to +.028. The hypothesis survives, on a one-parameter
+  in-sample choice with a wide passing range.
+- The gain is where the truth is no shortlist row: 309 of 464 e180 C3 queries (`c insert` .655, the writer alone
+  .651), 74 of 585 pub C3 (.471 against .575), 1 of 97 np C3. Share of (best of two - (b)) realised by `c insert`:
+  e180 C3 .95, pub C3 .32, np C3 none. Headline +.007 to +.008: its pools hold few such queries.
+- Rows reordered too (`c gate`, `c gbm`): larger C3 and headline numbers, C1/C2 costs of .02 to .05 (fails the
+  cost line). Leaving the written structures out of `c gate` keeps most of it (pub C3 +.085, np C3 +.079 over (b);
+  e180 C2 -.046): that part is a reordering of rows by the writer's free-decode score, the readout and the
+  database flag, a different lever from the open set, strongest where the truth is a row the writer also wrote
+  (pub C3, 320 queries: (b) .524, `c gate` .654, `c gbm` .781, best of two .688). `c gbm` beats the best-of-two
+  oracle there; it is cross-fitted by query, and not otherwise audited for leakage.
+- The database and NP flags on written structures carry nothing: `c insert` without them is equal to .003 in
+  every cell.
+- By the truth's nearest known structure (C3, `c insert` minus (b), bands <.6, .6-.7, .7-.85, >=.85): e180 +.34
+  (n 49), +.47 (173), +.41 (217), +.52 (25); pub +.13 (31), +.07 (66), +.06 (263), +.03 (225); np none. No e180 or
+  pub band without gain, and on pub the gain is largest for the most novel truths; the writer alone falls from .61
+  to .37 below .6 on e180.
+- Not measured: the writer was given the true formula (reach and group both); the union reads 48 rows a group, so
+  a tail row never competes with a written structure (margin rows are under 1% of the learned top 25); a written
+  tautomer of an unread tail row counts as a separate wrong entry; 12-21% of C1/C2 truth rows carry no database
+  flag by InChIKey14, a labelling asymmetry not chased.
+- Cost: reach 584 s wall (539 s decode); group likelihoods 78 s; union likelihoods 97 s; forward 264 s + 309 s; the
+  readout's fold map 110 s; prep 1.0 CPU-h (metric keys of the top 100 written a query), ~126k molstore records
+  appended.
+
+#### Follow-ups: a writer-only insert, the row reordering audited, the forensic mixture (2026-11-17, CPU)
+
+`data/tmp/aligned_20261116/agents/open-set/followup.py` (`followup.log`, `followup.json`,
+`followup_per_query.parquet`), on the same union. Bias nested: on the fitting half's inner cross-fitted scores, the
+largest bias of {-4 .. +0.5} with e180 C2 and pooled np/pub C1+C2 each within .003 of (b) (rule fixed beforehand).
+
+Minus (b), unweighted MRR@25 (5 repeats; gbm 2):
+
+| design | e180 C2 | e180 C3 | np C1 | np C2 | np C3 | pub C1 | pub C2 | pub C3 |
+|---|---|---|---|---|---|---|---|---|
+| insert full, nested bias | +.009 | +.374 | .000 | .000 | +.001 | .000 | -.002 | +.041 |
+| insert writer-only, fitted | -.011 | +.341 | -.003 | .000 | .000 | -.005 | -.007 | +.039 |
+| insert writer-only, nested bias | +.004 | +.276 | .000 | .000 | +.003 | .000 | -.002 | +.031 |
+| gate | -.048 | +.426 | +.010 | -.012 | +.082 | -.022 | -.021 | +.141 |
+| gbm | -.031 | +.509 | -.003 | +.007 | +.190 | -.035 | -.020 | +.194 |
+| gbm, rows only | -.016 | +.025 | -.003 | +.008 | +.190 | -.034 | -.012 | +.142 |
+| gbm, no flags, rows only | -.015 | +.018 | +.007 | -.016 | +.097 | -.037 | -.024 | +.066 |
+| gate, fitted at the forensic mixture | +.029 | +.337 | +.027 | +.019 | -.172 | +.007 | +.024 | -.040 |
+| gbm, fitted at the forensic mixture | +.005 | +.465 | -.004 | +.015 | .000 | .000 | .000 | +.047 |
+| gbm, forensic mixture, rows only | +.004 | +.014 | -.004 | +.015 | +.004 | +.001 | +.003 | .000 |
+| rows: (b) + "the writer wrote it", fit on C1/C2 | +.006 | +.005 | +.022 | .000 | +.013 | -.003 | -.002 | +.020 |
+
+- Writer-only insert (no forward score on written structures) at the nested bias passes the three thresholds: e180
+  C3 +.276 [90% +.249, +.304], pub C3 +.031 [+.021, +.042] (the interval straddles the +.03 line), worst C1/C2 cell
+  -.002. It keeps about three quarters of the full insert's gain. Rule, in (b)'s units, for a written structure
+  that is no shortlist row of its formula: s = 3.774 + .1348 wc_gap - .0199 pmi + .5922 wl - .0962 ln_rank - .0714
+  margin - .2616 ln_n - .4878 top_row + .7311 bmax - .2086 no_wc, then bias -0.5 (the rule's choice over all
+  queries, 5 of 5 splits; the per-half choices were -1 or -0.5); it sits below every group row with b >= s.
+  Definitions in `followup.py` (`WRITER_ONLY`). ln_n and the ranks are of a 512-draw decode under the true formula.
+- The row reordering does not survive as a result. (a) Without the database/NP flags (dropped, or permuted within
+  query: equal) gbm's rows-only gain halves (np C3 +.190 -> +.097, pub C3 +.142 -> +.066) and what is left still
+  costs pooled C1/C2 -.021 [-.029, -.013]. (b) Fitted with C3 at .10 of the mix and e180 C2 at .16, gbm's rows-only
+  gain on np/pub C3 is +.001 [-.012, +.014], and the linear gate's flips sign (np C3 -.172, pub C3 -.040, C2 up
+  .02-.03): the reordering is a class-prior trade carried by the flags, the mechanism of P6
+  (docs/history/lb-forensics-2026-11-09.md, 3). What gbm keeps at that mixture is the open set (e180 C3 +.465, pub
+  C3 +.047), the same as the insert. (c) "The writer wrote this row", fitted on C1/C2 alone, takes a positive
+  weight (+1.6 against b's 1.7 a unit) but moves pooled C1/C2 by +.001 [-.002, +.005]; unseen C3 rows gain +.019
+  [+.013, +.026] on np/pub. Real evidence in sign, small, and not shown to help C2.
+- Forensic mixture (np/pub C2 .39, n 892; e180 C2 .16, n 536; np/pub C3 .23, n 682; zero stratum .22 at 0; e180 C3
+  is in no stratum), value minus (b) [90% stratified bootstrap]: W1 -.023; insert full +.009 [+.006, +.012]; insert
+  writer-only +.006 [+.004, +.009]; gate +.015 and gbm +.033 as first fitted, which is the artefact above; fitted at
+  the forensic mixture gate +.000 [-.005, +.006], gbm +.011 [+.005, +.017] (open set only); rows + "wrote" (C1/C2
+  fit) +.005 [+.002, +.007]. With the low-coverage strata of basis Kc (nn_lib <= .6; C2 n 187, C3 n 137): insert
+  full +.011, writer-only +.007. The judge's own error is about .02 a system, and every C3 term here is a simulated
+  deletion.
+
+## 2026-11-17: unlabelled spectra (GeMS) as supervision for the writer: feasibility (CPU only; nothing trained)
+
+Question: can real unlabelled spectra, pseudo-labelled with the writer's posterior over catalogue members in the
+precursor window, supervise the writer? Scratch `data/tmp/aligned_20261116/agents/self-train/` (`feat.py`,
+`curves.py`, `combine.py`, `bands.py`, `near.py`, `formula.py`, `gems_basic.py`, `gems_match.py`, `gems_yield.py`,
+`gems_c.py`, `taxon.py`, `link.py`; `curves.log`, `gems_match_500k.log`). Store: `data/raw/gems/` (`docs/data.md`).
+
+**Label confidence on labelled queries** (c2's whole-bucket read, 700 queries; candidates = catalogue-member rows of
+the truth's formula; `closed` keeps the truth, `open` removes it, so every label is wrong: the blind pass with the
+truth out of the catalogue). accept / precision of accepted / (open: accept):
+
+| rule | np closed (249) | pub closed (297) | np open (238) | pub open (259) | e180, no truth a member (100) |
+|---|---|---|---|---|---|
+| top-1, all | 1.00 / .58 | 1.00 / .57 | 1.00 | 1.00 | 1.00 |
+| softmax p1 >= .9 | .47 / .88 | .46 / .91 | .35 | .37 | .60 |
+| p1 >= .99 | .35 / .92 | .37 / .96 | .20 | .23 | .39 |
+| canonical log-likelihood >= -2 | .34 / .69 | .23 / .68 | .11 | .09 | 0 |
+| >= -1 | .09 / .91 | .05 / .80 | .008 | .012 | 0 |
+| share of the whole bucket's mass >= .8 | .34 / .89 | .33 / .86 | .16 | .17 | 0 |
+| PMI (with spectra - formula only) >= 6 | .11 / .93 | .15 / .82 | .013 | .046 | 0 |
+| fwd readout picks the same member | .49 / .87 | .54 / .87 | .25 | .31 | .23 |
+| A: fwd agrees and bucket share >= .5 | .37 / .90 | .37 / .87 | .105 | .154 | 0 |
+| B: cross-validated GBM of all of these >= .8 | .17 / .98 | .14 / .95 | .008 | .039 | 0 |
+
+- The relative posterior is not a confidence (reproduces the lead's read). Absolute evidence (likelihood, bucket
+  share, PMI) rejects every e180 label (the wrong member is at Tanimoto .17 to the truth) but not a removed truth:
+  AUC of closed-correct against open labels is .67-.81 for every single quantity, best the forward readout.
+- What survives is a near isomer: accepted open labels sit at median Morgan Tanimoto .66-.71 to the truth (85-89%
+  at >= .5); all open labels at .44-.49. The confidence measures "this scaffold explains the spectrum".
+- Label precision in an unlabelled pool is pi y / (pi a_c + (1 - pi) a_o), pi the unknown share of spectra whose
+  structure is a member. Rule B (y .15, a_c .155, a_o .008 np / .039 pub; 2 and 10 accepted open queries, so a_o is
+  known to a factor of ~3): pi .05 -> .52 / .15, pi .1 -> .69 / .27, pi .25 -> .86 / .53 (np / pub). Rule A:
+  .14 / .25 / .51. No measured rule gives .8 at pi <= .1.
+- By band (rule B, np): nn_lib < .6 accept .22 at 1.00 (n 23), .6-.85 .20 at 1.00, >= .85 .10 at .83; open accept
+  0 / .006 / .016. Accepted labels are the prior's first choice among members 28% of the time (all correct tops 38%).
+- Replicate agreement and per-spectrum scores need a GPU read (not queued): `score run --lists bucket` once per
+  spectrum of a query, ~2.2M rows x 2.4 spectra, ~250 GPU-s. Reasoned, not measured: an absent truth's nearest
+  isomer wins on every replicate, so agreement removes noise errors, not open-set ones.
+- Unknown formula (`formula.py`): NP formulas within 10 ppm of the neutral mass, median 3 (p90 6); the truth's
+  formula holds most member rows of the window (window / truth-formula rows 1.14 np, 1.19 pub, 3.2 e180). The share
+  of peak weight a formula explains does not pick it (truth strictly best .43 np, .45 pub; median .944 against the
+  best rival's .956). Precision under an unknown formula is not measured: it needs c2's likelihood of the window's
+  member rows each under its own formula plus a formula term (~170k rows over the 2,750 queries, < 60 GPU-s on
+  the `w1_all` path; not queued).
+
+**GeMS** (HF `roman-bushuiev/GeMS`, MIT). Read: `GeMS_A1_DreaMS_rand500k` whole, `GeMS_C.0` 1-D fields.
+- Fields: precursor m/z (f32), charge, RT, an accuracy estimate, an LSH code, file name (MassIVE id + run), up to
+  128 (A) or 60 (C) peaks, base peak 1. No adduct, collision energy, polarity or instrument field; instrument and
+  species come by dataset from `massive_metadata.tsv` (96% of spectra covered).
+- A1 sample: 410 datasets, 94% Orbitrap, .4% QTOF, .06% timsTOF; charge 1 everywhere; median 54 peaks. By
+  dataset keywords (rough): human/animal/microbiome 60%, environmental 16%, microbial culture 11%, plant/food 5%.
+  `GeMS_C.0` (20.1M spectra, 1,016 datasets): Orbitrap 60%, QTOF 37% (Bruker maXis/impact 29%), timsTOF .2% (two
+  datasets, 47k spectra); charge unknown on half. Peak quality of C not read (h5dump too slow on its chunking).
+- Precursor m/z quartiles 195 / 273 / 378 (test positive: 300 / 329 / 347, 72% in 300-400; A1 has 20% there). 68%
+  carry a peak within 50 ppm of the stated precursor, 87% of those within 10 ppm.
+- 72% have >= 1 catalogue member within 10 ppm as [M+H]+ (median 19 members, p90 98, p99 479; median 2 NP
+  formulas): 15.5M member rows for the 500k. [M+Na]+ 46%, [M+NH4]+ 61%, [M+H-H2O]+ 69%: the adduct is as open as
+  the structure.
+- Redundancy: 75% have another sample spectrum within 10 ppm at cosine >= .7 (median 16 of them); ~177k clusters
+  by 1 / (1 + neighbours), 138k with a member window.
+- Library: 3.5% match a labelled spectrum at cosine >= .8 within 10 ppm (7.6% at .7): 2,257 molecules, 84% of the
+  matched spectra to a catalogue member, 84% to a training molecule. 13% of those matches (.46% of all spectra)
+  are to an evaluation truth: 180 truths at .8 (88 of the 250 np queries), 245 at .7.
+- Organism as an outside scorer (`taxon.py`, LOTUS pairs): on library-identified spectra the identified structure
+  is reported in the dataset's genus .20-.24 of the time against .02-.03 by chance (about 10x), but only 14% of
+  spectra come from a single non-host genus and 13% of their windows hold a member of that genus.
+- Linkable repeats (`link.py`, `GeMS_C.0`): 72% of spectra share file, precursor (10 ppm) and RT (30 s chain)
+  with another (3.0M features); 94% share dataset, precursor and RT (15 s), 1.0M features across >= 2 files. No
+  energy is recorded, so views are replicate scans and samples, not labelled energies.
+
+**Read.** Yield per 500k A1 spectra at rule B: 138k clusters x pi_new (members without a library spectrum: 1 / 4 /
+10%, assumed) x .15 = 200 / 800 / 2,100 correct new structures against 138k x (1 - pi) x a_o (.005-.02) =
+700-2,700 near-isomer labels: precision ~10% / ~45% / ~75%. Probability of +.02 RR on held-out natural-product
+cells from confidence-filtered pseudo-labels: ~.1 (mine). Design, safeguards and the first experiment are in the
+agent report of this date; the first step is a blind audit on the 17k library-identified GeMS spectra (accepted
+label against library identity, truth in and out of the catalogue), which costs two scoring jobs and no training.
+
+### Analogue context, the ceiling: blind retrieval of measured neighbours and what they decide (2026-11-17, agent analogue-context; CPU only, nothing trained)
+
+Question: is it worth rebuilding the core model around the K library (spectrum, structure) pairs nearest the query's
+spectrum? Scratch `data/tmp/aligned_20261116/agents/analogue-context/` (scripts, logs, per-query tables); predictions
+and outcomes in `data/tmp/aligned_20261116/predictions.md`. About 1.3 CPU-h. Verdict by the two lines fixed in
+advance: retrieval passes (53% against a 40% line), the far-rival read fails (37% against a 55% line). Not worth a
+rebuild as a ranker of database rows; see "inferred" for what this does not test.
+
+- What W1 already holds. `lib_sim_max/mean`, `lib_frag_max` (the candidate's own library spectra); `ana_max`,
+  `ana_wmean`, `ana_t1`, `ana_tmax5`, `ana_s1` with gap/percentile/formula transforms (flash-entropy hybrid search,
+  2,000 spectra, 25 analogs, Morgan r2 Tanimoto of candidate to analog); `in_library`, `formula_library`. Not in W1:
+  DreaMS, rag, per-peak transfer. Prior reads not repeated: analog kernel and its oracle (L641-684, L724-737), the
+  library/analog group dropped from P6 (L6840-6862), DreaMS analog column a duplicate of `ana_max` (L8915-8925),
+  rag_v1 (L9026-9101), analog transfer (L7309-7320, L7522-7546), query-query neighbours (L9592-9608), far rivals
+  (L10244-10263, L10306-10314, L10386-10399).
+- Setup. Library = `wpack2` training spectra (1,863,357; 262,895 molecules; no evaluation key, stricter than W1's
+  `ana_*` library, which keeps the other evaluation truths). Same polarity, precursor within 300 Da, peaks below
+  precursor - 1.6, merged within .02 Da so matches are one-to-one, .01 Da tolerance, molecule score = best spectrum
+  pair. Methods: cosine; modified cosine (exact greedy rerank of the top 2,000 spectra per instrument group; an
+  exhaustive check on 30 query spectra changed no top-100); subformula cosine (fragment and loss formulae,
+  idf-weighted; uses the query's TRUE formula, so not blind); DreaMS embedding cosine. Tanimoto = Morgan r2/2048.
+- Retrieval, share of queries whose top K holds a molecule at Tanimoto >= .6 to the truth (own spectra excluded):
+
+| cell (n) | oracle >= .6 | modcos K=1 / 5 / 20 / 100 | cosine 20 | DreaMS 20 | subformula 20 | modcos 20 at >= .5 / .7 / .85 (oracle) |
+|---|---|---|---|---|---|---|
+| np/pub C2+C3 (1,574) | .78 | .35 / .47 / .53 / .60 | .46 | .50 | .54 | .62 / .41 / .17 (.89 / .60 / .24) |
+| np C2 (113) | .88 | .32 / .56 / .68 / .75 | .61 | .67 | .69 | .74 / .52 / .18 (.96 / .75 / .24) |
+| np C3 (97) | .93 | .35 / .48 / .62 / .69 | .55 | .62 | .68 | .71 / .41 / .09 (.94 / .69 / .21) |
+| pub C2 (779) | .76 | .36 / .47 / .51 / .59 | .46 | .48 | .52 | .60 / .40 / .18 (.89 / .57 / .25) |
+| pub C3 (585) | .76 | .34 / .45 / .52 / .58 | .42 | .48 | .51 | .60 / .39 / .16 (.88 / .59 / .24) |
+| e180 C2 (536) | .66 | .29 / .40 / .46 / .52 | .31 | .31 | .38 | .75 / .24 / .03 (.96 / .33 / .04) |
+| e180 C3 (464) | .71 | .31 / .45 / .52 / .59 | .41 | .40 | .43 | .75 / .28 / .03 (.97 / .41 / .04) |
+
+  Top 20 recovers 69% of the oracle's >= .6 availability on np/pub and 71% on e180. The three blind lists together
+  (20 each) reach .605 on np/pub; with subformula .640. MCS on a subsample (rdFMCS, 1 s cap, 4.5% capped; share of
+  queries where a top-20 molecule shares >= 70% of the truth's heavy atoms, against the Morgan-nearest molecule):
+  np .77 (.90, n 210), pub .67 (.78, n 400), e180 .70 (.65, n 300). At >= .85 the Morgan read flatters pub: 157
+  queries have a different-key neighbour at Tanimoto 1.0, lipid homologues with identical bit vectors.
+- Instrument. np queries are timsTOF, and no np truth has an analogue in the timsTOF (enveda-180) library: oracle
+  >= .6 there 1%, top-20 restricted to it 0%, mean best Tanimoto .19. Every np hit crosses instruments (other-only
+  library .63-.72 by method), and 27% of the mixed top 20 is timsTOF distractors. e180 is the mirror: all hits are
+  same-instrument (other-only .03). Cross-instrument retrieval works; same-instrument neighbours are not what a
+  hidden timsTOF natural product would get.
+- C1 with the truth's own reference spectra visible (146 of 176 C1 truths have one): the truth is top-1 for np
+  .63-.83 and pub .32-.57 by method (subformula best). Without them C1 reads as C2 (np .55, pub .51 at K=20).
+- Discrimination alone. Neighbour score of every same-formula shortlist row (`w1_view()`), RR@25 within the truth's
+  formula group, 2,216 queries with the truth on the shortlist. With formulas fixed every row of a group has the
+  same mass difference to a neighbour, so the mass-difference variant reduces to substructure containment.
+
+| score | e180 C2 | e180 C3 | np C1 | np C2 | np C3 | pub C1 | pub C2 | pub C3 |
+|---|---|---|---|---|---|---|---|---|
+| W1 | .871 | .690 | .937 | .829 | .459 | .769 | .763 | .428 |
+| writer_canon | .761 | .725 | .705 | .667 | .606 | .529 | .526 | .496 |
+| W1 + 1 x z(writer) | .887 | .729 | .931 | .884 | .542 | .794 | .779 | .494 |
+| W1's own `ana_wmean` | .474 | .417 | .617 | .440 | .404 | .555 | .293 | .280 |
+| modcos neighbours, s^4-weighted mean Tanimoto (25) | .474 | .417 | .584 | .430 | .348 | .563 | .273 | .275 |
+| modcos neighbours, sum of s x Tanimoto (20) | .462 | .387 | .528 | .437 | .317 | .520 | .268 | .270 |
+
+  The new retrieval reproduces `ana_wmean` (mean within-group Spearman .92; .43 with the writer, .28 with W1).
+  Cosine, subformula and DreaMS sums read .21-.23 on np/pub C2+C3, their blend .28. C1 without the truth's own
+  references falls to .2-.33.
+- Fused. Adding mu x z(neighbour) within (query, formula) to W1 + 1 x z(writer), all 2,750 queries, unweighted:
+  base .5970; cross-fitted gain -.0005 (variants -.0038 to +.0012; blind blend -.0002, modcos .0000, subformula
+  -.0014, DreaMS -.0008); every variant negative at mu >= .75. Best in-sample (modcos containment, mu .35) +.0017,
+  `headline` .5681 -> .5694 [paired -.001, +.004]; its cells (intervals ignore the selection, so optimistic): e180
+  C2 +.005, e180 C3 .000, np C1 -.005, np C2 -.007 [-.025, +.010], np C3 .000, pub C1 +.007, pub C2 -.003, pub C3
+  +.008 [+.002, +.013]; 135 queries up, 156 down. W1's rank score already contains `ana_*`, so this gain is the
+  incremental value of the neighbours over W1's library features: none. By the best top-20 Tanimoto to the truth
+  (np/pub C2+C3): <= .4 (n 478) -.007, .4-.6 (255) +.013, .6-.85 (577) -.001, > .85 (264) +.006, against the
+  writer's +.03 to +.04 in every band.
+- Far rivals. Fused outcomes with the truth on the shortlist, np/pub C2+C3: win 778, near-rival loss 391,
+  far-rival loss (truth rank 2-25, rank-1 row under .5 to it) 172, beyond 25: 71; e180 486 / 105 / 31 / 6. On the
+  far-rival losses the top-20 neighbours are nearer the truth than the rival (best Tanimoto) in 36% np/pub (n 172),
+  39% e180 (n 31); pooled with C1 37% [90% 32, 42] modcos, 32-35% the other methods, 35% by MCS Tanimoto; clearly
+  (margin >= .1) 15-21%, clearly against 35-42%. Any of the three blind methods favouring (np/pub): 56%; majority
+  31%. Why: 61% of these truths (pooled, n 223) have a training analogue at >= .6, but only 19% have one in the top 20, while 33% of the
+  rivals do. Where one is retrieved (n 34 at .6-.85) the neighbours favour the truth 56%, and 6 of 7 above .85.
+  Controls: near-rival losses 25%, wins against the rank-2 row 56%.
+- Measured: everything above, on the 2,750 queries. Inferred, not measured: (1) the far-rival losses are mostly
+  retrieval failures, so in-context neighbours would not have rescued them whatever read the context; (2) a learned
+  model reading neighbour peaks could use more than fingerprint resemblance (shifted-peak edits, shared
+  subformulae). The one place the measurement leaves room is retrieval itself (53% blind, 78% oracle), and the open
+  set: a writer conditioned on a retrieved scaffold was not tested here, only the ranking of database rows.
+- Not verified: whether DreaMS pretraining saw the public query spectra; the hidden set's analogue availability
+  (np n 210 is the only cross-instrument timsTOF natural-product read); 30 C1 truths without a usable reference;
+  discrimination is conditional on the truth being a shortlist row. Independent review of the scripts found the
+  retrieval, scoring and cross-fit sound; one banded table was recomputed and C1's own references leak into the
+  pooled far-rival read by .005.
+
+### Candidate-side measured relatives: each candidate scored against its own nearest measured structure (2026-11-17, agent candidate-analogue; CPU only, nothing trained)
+
+Scripts, logs and per-query tables: `data/tmp/aligned_20261116/agents/candidate-analogue/` (`prep.py`, `feat.py`,
+`feat_mcs.py`, `analysis.py`, `analysis2.py`, `analysis_mcs.py`, `bands.py`, `gbm.py`, `mcs_check.py`, `audit/`);
+predictions in `data/tmp/aligned_20261116/predictions.md`. The query-side form is the entry above; this is the
+other design: for each candidate C its nearest measured training molecules R by structure (so spectral retrieval
+cannot miss them), and the question whether the edit R -> C explains R's measured spectrum against the query's.
+
+- Prior art (cited). W1's `ana_*` are query-side (hybrid search, then Tanimoto of the candidate to the retrieved
+  analogues). P9 and `casmi.studies.analog_forward` (November 6) put the edit site on the candidate but took the
+  analogues from the query side: no increment. Candidate-side retrieval had not been run.
+- Lists and sample. W1's truth-formula shortlist rows with c2's scores, listed truths only: np C2 113 and C3 95
+  (all), pub C2 200 of 769 and C3 200 of 434, e180 C2 150 of 517 and C3 111 (all): 869 queries, 329,628 rows (median
+  ~450 a query). np+pub figures are weighted to the listed population; intervals are 90% query bootstraps.
+  Same-formula expected-tie RR@25, the truth's best row against non-true rows.
+- References. The 3 nearest by Morgan r2 Tanimoto among the 262,895 training molecules with a training spectrum
+  of the query's adduct, any instrument; up to 8 spectra merged per reference. No reference has a query's key (0
+  of 262,895), no query spectrum is a library row, and by InChIKey block no truth row retrieves its own
+  connectivity; 51 truth rows sit at Tanimoto 1.0 to a different-key homologue.
+- Matchers (cosine-normalised, precursor region dropped): `a` m/z equal; `b` equal or shifted by the precursor
+  difference; `cn` subformula equal or differing by formula(C) - formula(R); `c` as `cn`, each reference peak
+  expected shifted in proportion to the share of the edit site its explaining fragments (<= 2 cuts, H within 3)
+  contain, the site being the reference atoms whose radius-1 environment C lacks; `cm` the same with the site from
+  an MCS (rdFMCS, 1 s cap, 12% capped), on the fused top-50 rows of 408 np/pub queries only (MCS for every pair:
+  ~31 CPU-h). The cheap site and the MCS site agree poorly (Jaccard .27-.37 on 300 pairs).
+- Combination and controls. Conditional logit over base + similarities + matcher terms, 5 folds by query, np+pub
+  fitted apart from e180. `cov`: the similarities alone. `swapw`: reference spectra exchanged among the query's
+  distinct references (structure, site and similarity stay with the candidate). `swapf`: spectra of another
+  query's reference. `own`: the candidate's nearest reference is the candidate itself.
+
+Oracle (a truth with a reference >= .6 resolved to rank 1 over the fused score, listed queries):
+
+| cell | n | fused | share >= .6 | gain |
+|---|---|---|---|---|
+| np C2 | 113 | .883 | .83 | +.098 |
+| np C3 | 95 | .542 | .86 | +.350 |
+| pub C2 | 200 | .774 | .68 | +.125 |
+| pub C3 | 200 | .520 | .83 | +.379 |
+
+Alone, no fit (np+pub, n 608): similarity x match over 3 references `a` .207, `b` .232, `cn` .237, `c` .215; the
+same with `swapw` spectra .05-.06; similarity alone .100; W1's `ana_max` .240; writer_pmi .125. The spectral
+relation is real, and no better than the query-side feature W1 holds.
+
+Added to a base (np+pub, n 608, every arm with `own`; K3):
+
+| base (RR) | `own` alone | `cov` | best real | real - `swapw` |
+|---|---|---|---|---|
+| fused, z(W1) + z(writer_canon) (.689) | +.039 | +.043 | +.045 (`cn`) | `b` +.007 [+.002, +.012], `cn` +.006 [.000, +.011], `c` +.002 [-.002, +.006], all +.005 [-.003, +.012] |
+| W1 (.648) | +.037 | +.053 | +.050 | -.002 to -.001 |
+| writer_pmi (.125) | +.001 | +.233 | +.273 (all) | +.048 [+.032, +.065] |
+| writer_pmi + `ana_max`, `ana_wmean` (.343) | +.037 | +.083 | +.098 (`cn`) | +.013 [+.001, +.025] |
+
+- Per cell over the fused score (`b` K3, the first run, without `own`): np C2 +.022, np C3 +.067, pub C2 +.028,
+  pub C3 +.033, e180 C2 +.026, e180 C3 +.032; `cov` alone +.028, +.056, +.028, +.037, +.022, +.038.
+- Edit localisation adds nothing: `c` - `cn` within +-.003 over the fused score; on the top-50 lists `cm` -
+  `swapw` -.003 [-.008, +.002] and `cm` - `cn` -.006 [-.012, -.001] (over writer_pmi `cm` - `swapw` +.017).
+- By the truth's nearest reference (fused, `b` K3, real - `cov`, first run): < .4 (n 30) +.044 [.000, +.096];
+  .4-.6 (102) -.003; .6-.8 (277) +.001; .8-<1 (148) -.009; 1.0 under another key (51) -.009. With the truth at
+  >= .6, by the share of the fused top-25 rivals that also have a reference >= .6: < .25 (n 71) +.006 [.000,
+  +.014]; .25-.6 (134) -.003; >= .6 (271) -.006.
+- Far-rival losses of the entry above (74 of the 172 are in this sample): real - `swapw` over the fused score `b`
+  K3 +.014 [+.001, +.030], `cn` K3 +.034 [+.005, +.070], K1 arms .000 to -.009, top-50 `cm` .000: small and
+  unstable.
+- LightGBM lambdarank in place of the logit (itself below the plain fused score, .678 against .689): real - `cov`
+  +.000, real - `swapw` -.002.
+
+Fixed lines (written before measuring). Refuted if the best matcher adds under +.01 to the fused score on
+np/pub: not met (+.03 to +.045 nominal). Refuted if the swap removes less than half of the gain: met, it removes
+~13% over the fused score and ~18% over writer_pmi. **Refuted.** Lead candidate at >= +.04 with half spectral: no.
+The learned scorer (one GPU job) was conditional on real rule-based evidence and was not run.
+
+**Warning for any reranker read on C2/C3-only lists.** 4,142 rival rows of these lists are library molecules
+(their nearest reference is themselves; 647 of them in the fused top 25, in 274 of the 608 np/pub queries) and no
+C2/C3 truth is, by the cells' definition. The one indicator `own` is worth +.039 over the fused score, and most
+of what first read as a coverage prior (+.02 to +.03 from similarities alone) was this: with `own` in the fit the
+similarity coefficients collapse. Any feature that can tell a candidate has measured spectra gains about this much
+on these cells and transfers nothing to a set that contains C1 queries. Reads of rerankers on C2/C3 lists need C1
+queries in the same fit, or that signal masked.
+
+- Predictions against outcomes: oracle > +.20 (wrong for C2: +.10, +.13); alone .10-.20 and not above `ana_max`
+  by .03 (right); added to the fused score +.005 (wrong on the nominal +.03 to +.045, right on the spectral
+  part); added to writer_pmi +.05 to +.10 mostly surviving the swap (size wrong, +.25; survival right); `c` adds
+  under .005 over `b` (right); refuted (right, by the swap line and not the +.01 line expected).
+- Measured: everything above. Inferred, not measured: (1) a relative that spectral retrieval misses mostly does
+  not resemble the query under any peak matcher either, so retrieving by structure buys little (the gain over
+  writer_pmi falls from +.048 to +.013 once `ana_*` is in the base); (2) a learned comparator, or a forward model
+  conditioned on the reference's spectrum and the graph edit, could read more than these rules.
+- Not verified: the edit-site weighting of `c` and `cm` by hand (10-47% of reference peaks get an explaining
+  fragment); MCS localisation beyond the top-50 lists; references of another adduct; the pub cells beyond their
+  subsample; one fold assignment. Independent audit (`audit/`): no truth leak, the swap exact cell by cell on
+  64,980 cells, `a` and `b` recomputed to 5 decimals; it found the `own` artefact; `a`, `b` and `cn` depend on the
+  candidate only through its choice of reference, and in 48 of the 281 queries where the truth is not first every
+  rival above it shares the truth's nearest reference.
+
+### A fragment-join search as a second open-set source: reconstructibility and blind budget (2026-11-17, agent assembly-oracle; CPU only, nothing trained)
+
+Question: is a non-autoregressive way of reaching structures outside every database worth building? Hypothesis:
+most missing natural products are familiar pieces in an unseen combination, so joining database pieces under the
+exact formula, with pieces put first by fragment and neutral-loss formulas seen in the spectrum, reaches truths
+the writer's free decoding (c2, 512 draws) never writes. Scratch `data/tmp/aligned_20261116/agents/assembly-oracle/`
+(`frag.py`, `truths.py`, `donors.py`, `analyze.py`, `distinct.py`, `report.py`, `extra.py`; `report.txt`,
+`extra.txt`, `rescued.txt`, `out/per_truth_report.parquet`, `out/distinct_all.parquet`). Predictions and fixed lines
+written first (`data/tmp/aligned_20261116/predictions.md`, "assembly-oracle").
+
+Setup. Population: every C3 query, plus np/pub C2 truths treated as absent. Pieces: every acyclic single bond
+between heavy atoms is cut. BRICS was not used: it skips chain C-C bonds and would cap reconstruction by design.
+A piece is its stereo-free canonical SMILES with a dummy at the attachment point. "Compatible" (L1) also requires
+the atom type across the cut (element, aromatic, in ring) to match on both sides; L0 is the rooted piece alone.
+Middle pieces (two cuts) are L1 only. Donors: the 383,442 natural-product prior rows of `wpack2`. Per query, donors
+with the truth's InChIKey14 or an identical Morgan r2/2048 fingerprint (Tanimoto 1.0) are removed and subtracted
+from piece counts. Haystack: every unordered pair of available L1-compatible pieces whose formulas sum to the
+truth's formula. Peak key: a split counts as supported if a peak's kept subformula (`wpack2` annotations, any of 4
+alternatives) lies within one H of either piece; support is the mean over the query's spectra of the share of
+sqrt-intensity weight on supporting peaks. Pairs are counted by formula split and environment group, not
+enumerated. Exact distinct-graph ranks come from enumerating and joining (molzip) every pair at or above the truth,
+for all np/pub truths whose pair rank is at most 30,000; no truth beyond that could fall inside 10,000. Distinct
+graphs are ~.75 of pairs. The truth's own pair rebuilt the truth in 1,222 of 1,222 cases. Cost: donor pass 1.56
+CPU-h, 47 min wall on 3 workers (predicted .6 CPU-h before middle pieces); analysis ~6 min; distinct ranks ~5 min.
+
+Coverage (unweighted share of n; "W1 pool" = the truth is a row of W1's served pool, `data/aligned/w1pool.parquet`
+`truth_rank` not null):
+
+| cell | n | writer @25 | writer @512 | W1 pool | 2 pieces L0 | 2 pieces L1 | L1, smaller piece >= 4 atoms | <= 3 pieces | keyed |
+|---|---|---|---|---|---|---|---|---|---|
+| e180 C3 | 464 | .856 | .918 | .239 | .080 | .028 | .028 | .237 | .026 |
+| np C2 | 113 | .796 | .823 | 1.000 | .947 | .912 | .717 | .920 | .885 |
+| np C3 | 97 | .763 | .794 | .990 | .948 | .876 | .649 | .897 | .784 |
+| pub C2 | 779 | .632 | .685 | .988 | .828 | .788 | .655 | .854 | .607 |
+| pub C3 | 585 | .638 | .679 | .768 | .831 | .800 | .665 | .853 | .607 |
+
+- **W1's served pool already holds the truth for .990 of np C3 and .768 of pub C3** (np C2 1.000, pub C2 .988),
+  through its structural-edit and guided generator plus retrieval, at a median of ~12.5k rows. Neither the writer
+  (512) nor that pool holds it for np C3 .000, pub C3 .104, pub C2 .008, e180 C3 .073. That is all the room any
+  new reach source has, so the premise that the writer is the only non-database source is false for np/pub.
+- Among truths the writer misses in 512 draws, 2-piece reconstructible: np .70, pub .65. Natural-product donors
+  do not cover the e180 host-library truths.
+
+Budget, inside 10,000 graphs, and incremental beyond the writer = share of ALL truths in the cell that the writer
+misses in 512 draws and the order places within 10,000:
+
+| order | pooled np/pub C2+C3 (n 1,574) | np/pub C3 (682) | pub C3 (585) | np C3 (97) |
+|---|---|---|---|---|
+| pre-registered: support, then donor-count product (pairs); truth in 10k | .448 | .433 | .439 | .392 |
+| the same, incremental beyond writer | .072 | .078 | .085 | .031 |
+| POST HOC: donor-count product over every formula split, exact distinct ranks; truth in 10k | .749 | .774 | .762 | .845 |
+| the same, incremental beyond writer | .168 | .182 | .190 | .134 |
+| the same, beyond writer AND W1 pool | .015 | .031 | .036 | .000 |
+
+- Fixed line (dead under +10 points, worth building over +25, beyond 512 draws in a 10,000-graph budget on np/pub
+  absent truths): **dead as pre-registered** (+7.2 pooled, +7.8 C3; predicted ~+5). The post-hoc order was the
+  third tried, chosen after the first was read. It uses no truth information, and it lands between the lines
+  (+16.8 / +18.2). Of the 264 truths it rescues, 241 are already W1 pool rows, so beyond what is served it adds
+  +1.5 (+1.8 if C2 truths W1 retrieves from the database count as absent). Verdict: not worth building as a reach
+  source. For np/pub absent truths the binding problem is ranking, not reach.
+- The peak key hurts: putting spectrum support first ranks the truth worse than donor frequency alone (median pair
+  rank of np C3: 8,934 against 13). Frequency over ~7e5 joins (median haystack, every split; keyed ~5e4) places np
+  truths at a median of 13-21. That is the structure prior of the catalogue, not the spectrum.
+- Rescued under the post-hoc order (264): by the cut, C-C 121, C-O alcohol/ether 92, ester 26, C-N 11,
+  glycosidic 5, amide 5 (predicted glycosides and esters over .6: refuted). The smaller piece is one heavy atom in
+  126 and at most 3 in 187: one-substituent edits of a catalogued scaffold, which is what W1's edit generator
+  makes. By pathway: terpenoids 73, alkaloids 50, shikimates/phenylpropanoids 45. By the truth's nearest library
+  structure (writer misses), rescued .37 below .6, .47 at .6-.7, .68 at .7-.85, .84 above .85.
+- Score, per query over `c insert`, rescued truths ranked first: beyond writer +.093 pooled / +.130 C3; beyond
+  writer and W1 pool +.015 / +.031. The blind order alone: MRR@25 .096 pooled. An oracle taking the better of the
+  blind order and `c insert` per query: +.017 pooled, +.026 C3.
+- Measured: everything above. Inferred: that the rescued truths are reached by W1's edit generator (241 of 264 are
+  pool rows; the generator's own provenance per row was not read); that a donor-count feature could help W1's
+  ranker on pool rows (not tested; routed to the ranker work).
+- Not verified: the writer's likelihood on the haystack's top candidates (the GPU job was not queued: the rescued
+  truths are pool rows the fusion already scores, and the 23 outside the pool cap the gain at ~1.5 points); 3-piece
+  haystacks (reconstructibility only). Middle-piece availability is slightly undercounted: the search stops after 5
+  donors per worker, and a few lipids exclude up to ~2,100 fingerprint-identical donors. A differently drawn copy
+  of the truth that shares only one of its two pieces would escape the exclusion. Every C3 term is a simulated
+  deletion. An independent red-team reproduced the numbers: own-donor exclusion checked on spot-checked np C2
+  truths; `count_pairs` brute-forced on 3,000 cases; 47,510 donor pairs of the truths' best splits scanned with
+  no copy of the truth found.
+
+### Catalogued rivals the generator also made: mechanism, spectral evidence, and a learned within-formula pass (2026-11-18, agent rival-ranker; CPU only)
+
+Source: `data/tmp/aligned_20261116/agents/rival-ranker/` (`q1_shap.log`, `q1_loo.log`, `q2_bands.log`,
+`rerank4.log`-`rerank8.log`, `srcfit/evaluate.log`, `judge.log`, `d6/`; predictions in `predictions.md`). Subject:
+the made+db rivals (catalogued natural products W1's NP-seeded generator also made). Removing them from above the
+truth is worth +.101 at the forensic mixture, where the fused order (W1 + 2 z writer c2 canon, within formula)
+scores .532. Folds are W1's own, every read is paired against the fused order with a 90% query bootstrap, and C1
+is in training. Branch `rival-ranker` (`casmi.aligned.rerank`, not merged, not served).
+
+Q1, why W1 puts them above the truth (TreeSHAP of the production boosters, rival minus truth, mean per query):
+
+| cell | queries | prior-side | spectral-side | top features |
+|---|---|---|---|---|
+| np/pub C2 | 260 | -.246 (favours the truth) | +.930 (fwd +.65, ana +.23, inv +.15) | fwd_readout_pct +.34, fwd_readout +.17 |
+| np/pub C3 | 349 | +1.02 (literature +.55, NP-likeness +.58) | +.016 | np_likeness +.50, log_pc_synonyms +.24 |
+
+- Spectral-side favours the truth in only 9% of C2 queries. Routes add +.09, membership +.06 (C3).
+- Hypothesis "route support plus NP membership regardless of the spectrum": refuted. In C2 the rivals win on W1's
+  own spectral features. In C3 they win on annotations the simulated deletion strips from the truth.
+- W1-recipe refits without one feature group each (mixture vs the base refit .500): no_routes -.006, no_member
+  -.000, no_gen -.013, no_lit -.026, no_prior -.039. The made+db gain stays .088-.096 in every arm except no
+  generator and no prior together (.047).
+
+Q2, what the spectra say about each winning rival. Bands use writer_pmi, fwd_ll and fwd_readout margins (z within
+formula). "Clear" means all three agree in sign and their mean is beyond T. RR at stake is the mixture gain from
+removing that band's winners:
+
+| band | winners, np/pub C2 / C3 (T .25) | RR at stake, T .25 (obscurity-weighted) | RR at stake, T .5 |
+|---|---|---|---|
+| clearly for the truth (overruled evidence) | 91 / 362 | +.0040 (+.0038) | +.0015 |
+| tie, or the scorers disagree | 857 / 1341 | +.0700 (+.0584) | +.0822 |
+| clearly for the rival | 505 / 262 | +.0045 (+.0032) | +.0021 |
+| cross-formula | 69 / 130 | +.0045 | +.0045 |
+
+- The tie band holds .70-.82 of the loss. Overruled spectral evidence is worth at most .004.
+- In np/pub C2 ties, popularity is a coin flip: the rival is more cited in 43% of pairs, the truth in 54%.
+- The truth is the most-cited row of its fused top 50 in .416 of C2 queries unweighted, but in .193
+  obscurity-weighted. A popularity tie-break that looks right locally is half as reliable under the hidden-set
+  prior; in C3 (simulated deletion) it always picks the rival.
+
+Q3, a cross-fitted lambdarank pass over each group's best 50 rows. The group's fused values are re-dealt in the
+model's order. Training uses the forensic cells, obscurity weights rescaled to mean 1, and C1 at .05:
+
+- **Weight scale matters.** With raw per-row weights (~4e-4), `lambda_l2` and `min_sum_hessian` shrank every arm
+  to the fused order (all arms within +-.002 except an in_library arm). The numbers below rescale to mean 1.
+- **With the simulations in**, every arm gains on simulated C3 and loses pub C1/C2:
+  - all features: +.046 mixture, but pub C1 -.026;
+  - catalogue annotations only: +.032;
+  - explicit in_library: +.058, but pub C1 -.087 (the library-membership artefact);
+  - all features with C3 weight .10: +.040 [+.034, +.045], every C1/C2 cell within .01.
+- **The C3 gain scales with surviving congeners.** By the truth's nearest NP-catalogue neighbour: +.016 at
+  <= .7 (n 188), +.086 at .7-.8, +.140 at .8-.9, +.162 above .9.
+- **The C2 gain sits on the cleared twin**: +.135 there, +.004 on the main score.
+- **Simulation-free test.** Exclude the 495 C3 queries whose truth has a neighbour above .7 from training and
+  reading; no cleared twin; main score:
+
+| arm | mixture [90%] | obscurity-weighted [90%] | kept C3 (n 188) | C1/C2 cells |
+|---|---|---|---|---|
+| all features (incl. donor count) | +.0086 [+.003, +.015] | +.026 [+.014, +.039] | -.028 | no loss > .01 |
+| spectral + annotations | +.0063 | +.023 | -.034 | no loss > .01 |
+| the same, servable (no writer prior/pmi) | +.0045 | +.022 | -.035 | no loss > .01 |
+| `casmi.aligned.rerank fit` (branch) | +.0038 [-.002, +.009] | +.017 [+.008, +.027] | -.034 | no loss > .01 |
+| the same, with the cleared twin (.78/.22) | -.0090 [-.014, -.004] | +.008 [.000, +.017] | | |
+
+- The C2 gain is real on the main score and holds in every truth-popularity quartile (np/pub C2 +.019 to +.047).
+- It is paid for on novel-like C3 (-.03) and on the non-NP twin (a model trained without the twin loses there).
+- judge.py strata, branch pass minus fused: K8 +.005 [+.001, +.010], Kc +.011 [+.002, +.022]. The LB sampling SD
+  of the paired delta over 133 molecules is .013.
+- Verdict against the pre-registered line (under +.015 obscurity-matched, or a C1/C2 cell losing over .01):
+  - passes narrowly only on the obscurity-weighted, twin-free reading;
+  - fails unweighted;
+  - fails once the non-NP stratum is read;
+  - selection over about 20 configurations on one evaluation set.
+  - Not served and no LB probe proposed: a probe cannot separate the predicted +.005-.011 from zero.
+- **Donor count** (assembly-oracle's frequency, self and C3 truth excluded): at most +.013 with C3 gains that
+  scale with congeners, and pub C1/C2 losses over .01 in every configuration.
+  - Its fingerprint exclusion is over-broad: groups of up to 5,317 donors share one Morgan bit vector.
+
+D6, is the local W1 table the served system?
+
+- **Feature code: yes.** The production boosters on the stage-2 features rebuilt by this worktree's
+  `casmi.rank.features` reproduce `data/eval_v2g/ranked_v3frag_g_s2` up to a constant 13.6234 on 2,748 of 2,749
+  queries; the row order is identical. The served overlay's own source (`data/kaggle/casmi-overlay-v10-guided/src`)
+  computes bit-identical features on the same inputs (score difference 0.0).
+- **qid 773 (mol 78926, pub C3), the one exception.** Its truth is a deuterated diacylglycerol (glycerol-d5
+  1,3-dipentadecanoate). The ranked tables (Oct 7-8) were written before `pool.parquet` was rewritten on Nov 12
+  with the isotope fix to truth matching ("Known defect: isotope-labelled truths", 2026-11-10), so they mark no
+  truth there.
+  - Its inputs changed since (lift spread 2.16 on that query alone; is_true itself enters no feature).
+  - Reads that take the label from the current pool give it RR 1/8; `lb_forensics_20261109/rr.parquet` gives 0
+    for every system. Effect on any mixture: about 5e-5.
+- **Inputs: not verified.** The Kaggle rehearsal (`data/tmp/kaggle_dry`, overlay v10-guided, Oct 8) shares 236
+  molecules with the evaluation.
+  - Its top 25 differ from the local served order: Jaccard .46-.61, Kendall tau .51-.63 on shared rows.
+  - Its truth top-1 is higher in every class (C3 .85 vs .23), because the rehearsal's library and candidate DB hold
+    the molecules' own training spectra and the undeleted C3 truths. So it cannot separate an input difference
+    from those.
+  - A clean test needs the kernel's upstream scorers run on the evaluation's queries with the evaluation library
+    (a GPU job; not run).
+  - Every local W1 and fusion number is the offline evaluation's W1, the same code and boosters as served, on
+    offline-computed upstream scores.
+
+Measured: all tables. Inferred: that simulated-C3 and cleared-twin gains transfer poorly (lb-forensics §3 gives C3
+an LB coefficient of about .1), and that tie-band RR needs new spectral evidence rather than a reordering. Not
+verified: fwd_v2 and inv_v3_frag training sets; a W1 stage-2 refit with routes normalised within formula (only the
+pass approximates it); serving the pass.
+
+### Organism and collection co-occurrence among truths as a transductive tie-breaking prior (2026-11-18, agent collection-prior; CPU only, nothing trained)
+
+Question: the hidden truths come from one company. Do they co-occur in organisms (LOTUS/COCONUT) or COCONUT
+collections enough that the organisms implied by the other queries break spectral ties between the truth and
+same-formula catalogued rivals? Scripts and tables: `data/tmp/aligned_20261116/agents/collection-prior/`
+(`taxa.py` builds `taxa.parquet`, see docs/data.md; `conc.py`, `conc2.py`, `prior.py`, `exp1.py`-`exp4.py`,
+red team in `redteam/`). Pre-fixed predictions and refutation lines: `predictions.md` (collection-prior). The first
+concentration run happened before the prediction was written; the entry says so.
+
+**Concentration.** Each truth was compared with up to 20 catalogue decoys of the same formula (nearest mass ± .5 Da
+when none existed; 128 of 207 at genus were same-formula), matched on the number of annotations at that level.
+
+| level | np (n 206-227): any shared taxon with the other truths, truth vs null | ratio [90%] | specificity-weighted lift ratio | pub ratio |
+|---|---|---|---|---|
+| species | .260 vs .140 | 1.86x [1.71, 2.02] | 1.58x | 1.60x |
+| genus | .509 vs .436 | 1.17x [1.13, 1.21] | 1.30x | 1.14x |
+| family | .735 vs .707 | 1.04x | 1.17x | 1.02x |
+| collections | .937 vs .911 | 1.03x | 1.48x | 1.01x |
+
+- Of 250 np truths, 214 carry organisms. They are heavily annotated: median 27.5 genera and 42 species. The top
+  genera are Streptomyces, Artemisia, Solanum and Salvia.
+- np-examples look like widely distributed, purchasable standards, not isolates from a few extracts.
+- e180 truths carry no annotations at all.
+- The "any shared taxon" statistic saturates on heavily annotated truths. The specificity-weighted lift (batch taxon
+  mixture vs catalogue background) is the better measure and still gives 1.30x at genus.
+
+**Transductive prior.** Each query's rows are rescored by `rank_score + w log lift`. The lift is the leave-one-out
+taxon mixture from the other queries' fused posteriors (softmax of rank_score), shrunk toward the catalogue
+background, over that row's taxa. Only rows the store flags as catalogued carry taxa, so simulated C3 truths carry
+none. The leave-one-out lift was checked against a brute-force recomputation.
+
+- **np, one batch of 250:** the in-sample best `w` is 0 at species, genus and family, in both the normalised and the
+  raw form. Collections give +.0016 in-sample and −.0065 cross-fitted on the np-cell mixture (np C3 −.016 ± .009).
+- **pub, batches of 400:** cross-fitted mixture change +.0005.
+- **Random sub-batches of 100-400 from np+pub, also with 20% e180:** in-sample upper bounds are ≤ +.006 at 100
+  queries, ~0 at 400, and ≤ +.0014 with e180.
+- **Oracle mixture (the other queries' TRUE answers), red-team corrected:** species, genus and family give 0;
+  collections give +.003 to +.004. The first read was genus +.0035 and collections +.020; it came from a degenerate
+  non-NP twin, in which withholding truth annotations left the oracle no mass and so demoted every catalogued row.
+  `prior.py` now refuses that combination.
+- **Static profile of the 250 known np truths, applied to pub/e180:** genus ~0, collections −.005.
+- **Tie band (rival-ranker, T .25), np, posterior genus prior:** moves 24 of 314 tie-band winners below the truth
+  (+.0015) and adds 71 new winners above it (−.034).
+- **The posterior mixture confirms itself:** rivals above the truth get a higher lift than the truths (+.075 vs
+  +.045), because the mixture is made of the current top candidates.
+- **C3 ceiling:** C3 truths given their REAL annotations (the most any scaffold or congener smoothing could reach)
+  gain, in-sample: genus 0, species +.004, family +.005.
+- **Class-prior trap, observed:** withholding truth annotations makes a constant penalty on annotated rows worth up to
+  +.10 ("catalogued = not the truth"). It is excluded from every read above.
+
+**Verdict.** Refuted on both pre-fixed lines: genus concentration is below 3x, and the cross-fitted mixture gain is
+below +.01 (it is ~0 to negative). The tie band is not a lead. The room is real: demoting every annotated rival
+perfectly would be worth +.13 per np query. Organism context does not separate the truth from those rivals.
+
+Measured: all tables. Inferred: that the hidden 400 co-occur no more than np-examples. The forensics' obscure,
+low-annotation hidden truths would make the prior weaker still; this is not testable locally. Not built: scaffold
+smoothing for C3 (only its ceiling was measured).
+
+### Writer A/Bs by anneal ablation: read noise, a from-scratch WSD trunk, and one validation (2026-11-18, agent protocol; jobs 21194, 21197-21210; `data/tmp/aligned_20261116/predictions.md` "protocol")
+
+Why: every writer A/B since c5 continued c5/last.pt at 1e-4 with warmup 0 after c5's schedule had ended at 1e-5.
+Ops' restart diagnostics (jobs 21167-21168) located the cost: c5's raw weights read 5.94 / .7523 (dev nll / S1 sel)
+at a rate near zero, ~7.8 / .738 at 1e-4 on the batches they had fitted (the old stream seeded workers by start
+step, so a fresh `init` run replayed its parent's batches; c4 and c5 replayed c2's), ~6.2-6.4 on fresh batches;
+optimiser moments made no difference. Identical controls spread by about +-.02.
+
+Changes (branch `protocol`): batch n of the writer stream is a function of (recipe `seed`, n) alone, any worker
+count, with separate generators per source (queries, synthesised rows, formula-only rows); runs carry the stream
+position (`cursor`) apart from the schedule step; prewarm's warm-up updates are rewound in place
+(`training.Rewind`), so each update is one stream batch, in order, fresh or resumed; `schedule` "wsd" (1 - sqrt
+over the last `decay` steps); `keep_every` keeps whole run states; `branch` continues one under the trunk's recipe
+plus the treatment; reads/<step>.npz keep every per-query read; `python -m casmi.aligned.paired` compares two.
+
+S1 own RR@25, paired over n = 300 e180 + 582 other; SE over queries; MDE = 2.8 SE.
+
+| comparison | sel diff | SE | other diff | SE | e180 diff | SE |
+|---|---|---|---|---|---|---|
+| c5 best read twice | 0 (bitwise) | 0 | 0 | 0 | 0 | 0 |
+| c5 - c2 (best) | +.0087 | .0059 | +.0173 | .0088 | +.0002 | .0079 |
+| c5 - c4 (last, EMA) | +.0067 | .0066 | +.0031 | .0086 | +.0102 | .0101 |
+| ctl2 - ctl (identical branches) | +.0009 | .0038 | -.0001 | .0052 | +.0019 | .0055 |
+| seed1 - ctl (branch on seed 1) | -.0081 | .0076 | -.0095 | .0099 | -.0067 | .0114 |
+| np0 anneal - ctl | -.0258 | .0074 | -.0504 | .0106 | -.0012 | .0104 |
+| np0 from scratch - ctl | -.0166 | .0097 | -.0694 | .0137 | +.0363 | .0137 |
+
+- Trunk (runs/aligned/trunk): c5's data recipe and writer at 3e-4 / .005, warmup 500, constant rate, EMA 1,000,
+  4 workers, seed 0; 7.7-7.9 updates/s, loader wait < .3%, ~5,200 updates a 15-minute slice, no jump at slice
+  boundaries. S1 sel at 3k/6k/9k/12k/15k/18k/21k: .396/.593/.650/.696/.719/.725/.743 (ws0 to 12k .368/.576/.643/.691;
+  w0 at 15k/18k/21k .666/.694/.694). At 21k e180 .836 (w0 .850), other .650 (w0 .538). States every 3,000 steps.
+- Branches (runs/aligned/ab/t12-*): trunk step12000 + 3,000 steps decaying to 0, EMA 300; 7.5-12.5 min each.
+  Control sel .732 (trunk at 12k .696, the trunk's own 15k .719).
+- Training is not bitwise reproducible (identical branches start equal and end apart); reading is. The paired SE
+  holds the per-query training noise. Arms on one stream disagree half as much as arms on different seeds.
+- Validity (np_share .85 vs 0): the anneal arm and the from-scratch pair agree on other (same sign, .72 of the
+  size). On e180 the from-scratch pair gains +.036 (z 2.7) and the anneal arm shows nothing: effects that build
+  over all of training are not seen in a 3,000-step decay, and the anneal's sel verdict (-.026) overstates the
+  from-scratch one (-.017, z 1.7).
+- A 6,000-step decay from the trunk's 21k state (runs/aligned/ab/t21-d6k, two jobs): S1 sel .770 / other .681 /
+  e180 .859; against the served c2 sel +.021 (SE .009), other +.056 (SE .012), e180 -.013 (SE .013), dev nll -.55.
+  Against t12-ctl +.038 (SE .009). Not read on W1's lists.
+- The np rows, from scratch: they cost e180 (likelihood and rank) and buy other; over 15k steps the net on sel is
+  -.017 for removing them (z 1.7, not resolved).
+- Measured: everything in the table and lists. Inferred: that the e180 gap between designs is a slow capacity
+  effect rather than noise (z 3.0 on the scratch-minus-anneal difference, one pair). Not verified: a run-level
+  shift shared by all queries (one null pair of each kind: none at ~1 SE); validity for objective or other data
+  changes; anneal length beyond 3,000; ops' suggestion that NorMuon's fixed-size updates are what turns replayed
+  batches into a hole (update coherence on replayed vs fresh batches, not measured).
+
+### toy-synth: the F-world, search and verification against a known simulator (2026-11-19, completed; red-teamed)
+
+**Question** (lead redirect of toy T-C). Make the real forward model F (f0) the simulator, and its spectra of real
+NP structures the truths. That gives an exact verifier. Do ranking and search reach the world's identifiability
+ceiling when verification is perfect? This separates "the scorer is wrong" from "the search or writer fails" on the
+never-listed line (w0 reach 0/65; verifier-guided editing killed at real F RR .379 < .5, 21421).
+
+**World W(N)** (`casmi.one.fworld`).
+- Truth G and each real acquisition give F's item distribution (f0 step 4737, EMA).
+- A world spectrum is N ions: Binomial(N, .2) of them are uniform noise ions, and the rest are drawn from F's items,
+  merged per m/z with one Gaussian centroid error at F's width. The 128 heaviest peaks are kept, with w = n/N.
+- The verifier is F's likelihood with a constant noise gate and zero offset, which is the world's Bayes rule
+  (unit-tested against the direct formula).
+- Calibration: real replicate cosine median .98 (q25 .90; riken .82). The F-world reaches .93 at N = 300, so the
+  realistic N is 300 or more.
+- Rows: 686 clean-z queries, each truth plus:
+  - **near:** arm A's written structures, 141,859, the rows 21421 read. They are mostly far from the truth: median
+    Morgan Tanimoto .21, and 97% below .45 (shard-0 queries).
+  - **bucket:** up to 255 DB same-formula rivals, 125,544.
+
+**R1, ceiling on fixed lists** (RR@25; every row read through one path):
+
+| set | real f0@4737 | real f0@23067 | world N=10 | N=30 | N=100 | N=300 |
+|---|---|---|---|---|---|---|
+| near | .382 | .410 | .871 | .962 | .988 | .998 |
+| bucket | .705 | .723 | .982 | .996 | .998 | 1.0 |
+
+- In the F-world, A's written rivals separate almost always at realistic N. Predicted .75 [.5, .9]; the outcome was
+  well above it.
+- This says the rivals are far and f0 is decisive on them. It does not say whether reality's channel separates them.
+  The real .38 is either F's error or a narrower real channel; R1 cannot tell which.
+
+**R1b, stability.**
+- A verifier 18k steps later in the same run (f0@23067) judging the f0@4737 world: near RR .953 at N = 300, bucket
+  .999. Predicted .65.
+- In reality the later checkpoint gains +.03 (.382 to .410; predicted .40).
+- Stability holds on far rivals only. On search-pool rivals, the two checkpoints disagree (one says rival >= truth,
+  the other not) on this share of rivals, by Tanimoto to the truth (R2's shard-0 pool, 855k rivals):
+
+  | Tanimoto band | < .3 | .3-.45 | .45-.6 | .6-.8 | >= .8 |
+  |---|---|---|---|---|---|
+  | disagreement | .002 | .022 | .070 | .121 | .112 |
+
+- So R1b does not show that f0's near-isomer distinctions are stable. Checkpoint variance at close Tanimoto is large,
+  and ensembling may help there. The pre-registered "systematic, not fixed by ensembling" reading is withdrawn.
+
+**R2, search under the exact verifier** (`casmi.one.fsearch`).
+- Queries: 120 clean-z queries whose truth A never wrote.
+- World: N = 300, one replicate.
+- Start: A's top 8 by the verifier.
+- Moves: formula-preserving one-edit isomers (`casmi.generate.isomers`); beam 8 (best-so-far), depth 6, about 8k
+  products a query.
+- Final list: visited plus A's written set, ranked by the guide.
+- Truth, list and product scores all go through `Verifier` (8664425). Before, the truth and near rows came from the
+  fread read; 10 of 120 truths moved by more than .01 nats (max .95), changing 3 queries' miss category.
+
+| guide | reach r1 | r6 | RR | RR if found | found first | misses with a rival >= truth |
+|---|---|---|---|---|---|---|
+| greedy Tanimoto beam ("oracle") | .158 | .483 | - | - | - | - |
+| random | .158 | .158 | - | - | - | - |
+| exact verifier | .158 | .450 | .388 | .917 | .81 | .045 (3/66) |
+| cross verifier (f0@23067, R2x) | .150 | .400 | .153 | .605 | .29 | .26 |
+
+- The "oracle" is a greedy beam on Tanimoto to the truth: a heuristic, not a bound on reach. Exact reach is .93 of
+  it, and 52 of the exact arm's 54 hits are also its hits.
+- Round 1 (.158) is the one-edit reach of A's top 8.
+- The random arm freezes, because its fixed random scores keep the same beam, so it measures round 1 only.
+- Predictions missed upward: verifier .12, oracle .25.
+
+**R2x/R2sel, an imperfect verifier.**
+- With the cross verifier guiding and ranking, RR falls from .388 to .153 (D = .235, the pre-registered "between"
+  band). Reach falls only from .45 to .40.
+- R2sel rescores the exact arm's visited set with the cross verifier (shard 0, 60 queries): RR if found .659,
+  against .641 when the cross verifier ranks its own pool. The guide selecting its own errors is small here.
+- Pool against list, size-matched (shard 0; per query, 20 draws of as many pool rivals as its near list has, about
+  221): the share of queries with any rival >= the truth under the cross verifier is .24 in the pool against .05 in
+  the near list (about 4.8x). Under the exact verifier it is .054 against 0.
+- Pool rivals are harder than list rivals even within one Tanimoto band (below .3: cross .004 in the pool, .0001 in
+  the list). Why the pool is harder is not identified.
+
+**Verdict** (scope: the F-world, clean-z, one replicate, 120 queries, A's starts, the isomer move set, beam 8 /
+depth 6):
+1. **Both search and verification lose; reach is the larger loss here.**
+   - Under the exact verifier, the RR lost to truths not reached is .917 to .388.
+   - Replacing the exact verifier by a same-run checkpoint costs .388 to .153.
+   - Ranking is not the problem under exact verification: found truths are first 81% of the time, and 3 of 66 misses
+     have a rival >= the truth.
+   - The 21421 kill holds for f0 as a verifier. It does not refute verifier-guided editing as a design, but this toy
+     cannot price that design in reality.
+2. **Verifier quality must be measured on search pools.** A verifier at .953 on A's fixed list keeps 40% of the
+   search's RR. Its per-query error rate in a size-matched search pool is about 4.8x its rate on the list. Use
+   `fsearch rescore` on a search pool as the verifier metric, not fixed-list RR.
+3. **R1 does not decide between F's error and the real channel** as the cause of the real .38. The channel-ceiling
+   alternative stays open; toy-observe's replicate measurements are the evidence for the real channel.
+
+**Design decisions this changes** (from the pre-registered rules):
+- **R2 rule** (verifier reach >= .7x oracle, so "fund F fidelity"): it is replaced by "fund both". Move-set and search
+  reach are the larger loss (.53 of RR). Verifier fidelity is the second (.235), and is measured on search pools.
+  Since the oracle is a heuristic, .93 is not a reach-efficiency claim.
+- **R1b rule** ("systematic; neither more training nor ensembling fixes it"): withdrawn. Stability holds on far
+  rivals only. Checkpoint ensembles or disagreement penalties remain candidates for close rivals.
+- **R2sel rule** (<= .7, so "list size, not selection"): only the "not mainly selection" half stands. The split
+  between pool size and pool hardness is unresolved.
+
+**Not done:**
+- the learner test (training the one trunk's ranker or writer on F-world spectra against this ceiling);
+- a rule world with rearrangements and H transfer (redirect item 2);
+- a reach bound (exhaustive or wider search) to replace the greedy oracle.
+
+**Cost** (measured against predictions):
+- synth 35 s and 4.2 GB (3 predicted).
+- R1 reads: 4.56M instances at 8.7k/s, 5.1 GB.
+- CPU arms: about 48 CPU-min each (50 predicted).
+- Verifier arms: rounds of 3-5 min under load, CPU expansion and GPU scoring in series (not pipelined). Each needed
+  2-3 x 12-14 min slices, against 9-14 GPU-min predicted. The killed slices left no usage record.
+- Rescore: 856k rows, 595 s, 407 GPU-s. The lists: 26k rows, 30 s each.
+- Anon peak about 7-8 GB in every `Verifier` job (5 predicted), even with 150k graphs resident: localised to the
+  Verifier/loader path, not removed.
+
+**Code and evidence:**
+- Code: `src/casmi/one/{fworld,fsearch}.py`, `tests/test_one_{fworld,fsearch}.py` (branch `toy-synth`).
+- Evidence: `data/tmp/toys_20261119/synth/`:
+  - `NOTES.md` (predictions, outcomes, costs);
+  - `w1*/r1*.{json,parquet}`;
+  - `r2*/report.json`;
+  - `r2_bands.json` (bands, size-matched);
+  - `r2sel/rescore_0.json`, `r2*/rescore_lists.json`.
+
+
+## 2026-11-19 · Judge analog channel
+
+**Prediction before eval donor-bank build.** Read the existing hybrid index once per supplied acquisition, with at most eight retained donor structures per query and 32 query peaks per donor. Registered acquisition-copy groups extend the eval exclusions. Expect at least 95% of queries to retain a usable donor graph and at least 20% of donors to have a resolved nonzero same-adduct shift match. The latter is a data-contract check. The build uses no ranking labels beyond the existing C1/C2/C3 library visibility protocol.
+
+Compute prediction for 6,759 searches and at most 22,000 donor alignments on four workers is 0.12 CPU-h, 0 GPU-s and 0.9 GiB anonymous peak. The minimum work is one hybrid index read per acquisition, about 32 GB of float32 score-vector traffic at 1.2M spectra per polarity before sparse index visits, and at most 704,000 peak rows written (18.8 MiB). At 25 GB/s the vector traffic alone is 1.3 wall-s. Alignment writes require one pass over those retained peaks. Anonymous payload floor is about 55 MiB for the copy-group arrays, returned peak rows and one float32 score vector per worker. Interpreter and library metadata memory add to that floor. This build tests the input contract and produces the bank for a paired ranker arm.
+
+**Prediction before bank validation.** Apply the registered C1 audit's processed-copy exclusions to the completed hits and verify the retained query acquisitions, donor identities and registered mirror groups. Expect the exclusion to remove at most 98 hits from the old served retrieval and leave at least 95% of bags supported. One metadata check and linear scan of the peaks for the changed rows suffice. Estimate under 0.002 CPU-h and 0 GPU-s. Anonymous peak estimate 0.35 GiB including interpreter and store metadata, with about 35 MiB for packed peak output and row vectors as the practical payload floor. This keeps the same retrieval cutoff and replicates the builder's post-retrieval omission rule.
+
+**Outcome.** The eval bank supports 2,743 of 2,750 queries after removing 12 selected processed-copy donors, with 21,931 donors, 18,106 distinct donor graphs and 386,499 peak rows. Nonzero shifts matched for 12,775 donors (58.2%). The full bank passed acquisition, mirror, own-identity and library-row checks. See the [bank receipt](data/tmp/judge_analog_20261119/eval/build.json).
+
+The build used 1,348 scoped CPU-s (0.375 CPU-h), 0 GPU-s and 2.04 GiB scoped anonymous peak. The original prediction counted score-vector traffic and underpriced the hybrid search, which used 426 of 457 wall-s. Validation and processed-copy removal used 0.532 CPU-s and 0.383 GiB anon. Two donor graph rows were added to the existing molgraph cache, one unsupported. The validated bank occupies 10.9 MiB. The PairTable fixture backpropagates through the graph and peak inputs in the common judge. The bank build and fixture have no MRR comparison. The paired ranking read is the same judge trained with and without the channel using the same formula folds, evaluated standalone against W1 and the shipped roster.
+
+**Prediction before acquisition conditioning.** Astra's paired public near-isomer error increased .086 when references moved across deposits. Condition the per-peak interpretation of analogs on acquisition agreement instead of using the raw match as interchangeable evidence. Keep the donor roster, graph rows and peak alignments fixed. Expect most alignments to have known library provenance, with a substantial subset lacking comparable CE metadata. The condition join costs .001 CPU-h, 0 GPU-s and .42 GiB anonymous peak. The minimum is one projected read of physical row IDs and the instrument and CE metadata, one join over the distinct selected acquisitions, and 1.0 MiB of features written in donor order. It requires about .0002 CPU-h and 25 MiB of payload above runtime. The materialization establishes the feature contract. Its eventual MRR test is a paired held-out shared-judge fit with and without the conditions on the same donor roster.
+
+
+**Acquisition condition outcome.** The sidecar covers all 21,931 retained donors. The measured query and donor have the same library label on 12,564 alignments, the same known instrument text on 14,382 and comparable recorded CE on 11,084. Library-label equality follows Astra's deposit comparison. A label can include separate depositions. The learned condition transform acts inside the peak encoder so the same direct or shifted match can be interpreted differently across conditions. A zero-context arm preserves the same model shape and donor roster. Compute was .244 scoped CPU-s and .188 GiB anonymous peak, with zero GPU. [Condition receipt](data/tmp/judge_analog_20261119/eval/conditions.json)
+
+**Prediction before analog batch profile.** The shared judge trainer now consumes the fixed bank. Vectorize graph-record unpacking so the host no longer builds one Python array tuple per donor graph during collation. Profile the complete issued-query pass with the trainer's 64-query batches, comparing exact tensors and timing both collation paths. Predict a reduction in host unpacking time of at least 20%, with total measured CPU below .003 CPU-h, 0 GPU-s and anonymous peak below .48 GiB. The minimum work is two gathers of the unique graph records and peak rows for each batch plus exact equality; their payload and the output tensor copies alone need at most approximately 30 MiB resident above the dependency runtime.
+
+**Collation outcome.** Across all 2,732 truth-formula query lists and 1,358,707 PairTable rows, host collation fell from .422 to .192 s per pass. All batch tensors were equal. The profile used .408 scoped CPU-s, .344 GiB anonymous peak, and zero GPU. This measures the bank loader. The judge's paired training time and held-out MRR depend on its GPU fit. [Collation receipt](data/tmp/judge_analog_20261119/collation.json)
+
+### Fixed background for centred f0
+
+**Prediction before request planning.** A fixed same-formula/adduct bank gives comparable donor spectra without depending on the candidate. Retain up to four independent registered background identities per cell, withhold every issued eval identity, its acquisition copy groups and known processed copies, and omit a candidate's own key without replacement. The bank is independent of the judge holdout. The frozen f0 upstream training exposure is inherited. I expect direct support on at least 25% of native-readable pairs and about 0.5–1.5M new graph/scan pairs. The minimum work is one pass over projected corpus/manifest IDs, selection within the needed formula/adduct cells and a deduplicated physical-pair join to the existing archives. Plan estimate .008 CPU-h and 0 GPU-s, with .002 CPU-h analytic minimum for those projected inputs and joins, 1.3 GiB anonymous peak and roughly .26 GiB minimum for the candidate/scan key tables and request buffers. This phase counts exact requests before GPU admission.
+
+**Full planning outcome and frontier prediction.** Full inventory has 4,684,030 fresh physical pairs, 19,559 cached/control rows, 2,662 exact formula/adduct cells and 8,584 bank spectra. CPU was 9.64 s and anonymous peak 1.58 GiB. This would take about 175 GPU-s at the 145,260-view AOT package floor and more than 15 minutes of total device reservation at its measured throughput. The first operational read therefore requests centres for the serving top 25 W1-listed and top 25 released-c2 candidates per bag. Use the same bank with all PairTable rows retained in the judge. Prediction before frontier binding is 250k–400k fresh views, .008 CPU-h (minimum .003 for registered-key joins), 0 GPU-s and 1.0 GiB anon (minimum .20 GiB). Expect most native-ranked fronts to include at least one requested candidate with a direct centre.
+
+**Frontier binding outcome and preparation prediction.** The serving frontier selects 123,690 pairs, with 395,889 fresh eligible graph/scan reads. Previously scored physical pairs are reused. The 3,655 unbound SIDs account for 15,064 fresh views and remain unread. Binding took 4.65 CPU-s and 1.19 GiB anon, with no GPU. Expect the shared preparation path to reuse the registered fragment bindings and one packed copy per distinct donor scan. Estimate .008 CPU-h, 0 GPU-s, 1.2 GiB anon. Minimum .002 CPU-h and .19 GiB for spatially sorted request vectors and the compact scan pack. Six native reads bind the package numerics.
+
+**Packaged scoring prediction.** The shared preparation bound 93,224 graphs, 8,582 scans and six parity controls, yielding 941 chunks. It reused 1,068 packed acquisitions, consumed 3.98 CPU-s and .81 GiB anon. The GPU request is 395,895 graph/view reads less existing overlap. The AOT reference's measured medians applied to the prepared bucket counts give 12.97 GPU-s at chunk occupancy and roughly 11 GPU-s at the analytic packing minimum. Expect 13–25 s of device service and about 100–155 s elapsed, with host graph loading and cold pages the largest uncertainty. Estimate .038 CPU-h, 1.9 GiB peak anonymous and 1.4 GiB peak GPU memory. The host payload minimum is roughly .9 GiB for the package/runtime and live buffer/worker batch slots, and the model and static batch payload need roughly 1.1 GiB GPU. Admit a 205 s wall slice for startup and loader variance. The AOT scorer is required to avoid recompilation. Require six native controls with absolute median ≤ .01 and maximum ≤ .06, consistent with the matched AOT reference’s maximum of .05670, and zero unread submitted rows.
+
+**Prediction before CPU publication and slot replay.** Expect direct centres for at least half of frontier rows, with a larger family-supported share. Preserve formula slots in the full W1 roster. Raw f0 and centred f0 reorder the same fully covered frontier rows, with W1 order breaking ties, and every query counts. Expect a positive paired gain for centred over raw f0 of around .005–.020 judge MRR from reducing far-rival offsets. W1 remains the adoption baseline. For publication and replay estimate .006 CPU-h total, 0 GPU-s and 1.0 GiB anonymous peak, against .002 CPU-h and .23 GiB minimum for the compact scalar joins, weighted rank counts and formula-family bootstrap.
+
+**Prediction before bound-record eligibility check.** Read only the resident atom-feature and status columns for the 93,224 bound fragment rows. Expect fewer than 0.1% to fail the frozen trunk's atom, H, charge or status envelope. This check prevents an unsupported archive binding from aborting the AOT read. Estimate .001 CPU-h and .33 GiB anonymous peak, with minima .0004 CPU-h and .045 GiB of selected atom/status payload, and zero GPU.
+
+**Scorer admission and eligibility.** All 93,224 bound graph rows passed the frozen trunk's status, atom-count, H and charge envelope. The selected-column check used 2.32 CPU-s and .088 GiB anon. Job 21840 is the packaged read. [Eligibility receipt](data/tmp/f0_centre_20261119/frontier/eligibility.json)
+
+The background uses no issued truth spectra, and the family pseudo-prior is computed from candidate-only background scores across this fixed frontier. It uses the evaluated candidate roster without labels. The reported comparison is therefore a fixed-roster read. For a transfer claim, use an independently frozen catalogue prior before scoring a new roster.
+
+**Reprice after backend qualification.** Job 21783 took 108 s at the queue wrapper for the 145,260-view matched panel, with a 5.68 GPU-s packing floor and maximum parity error 1.91e-6 nats/view. Build 21790 failed to publish and 21791 was skipped. Replacement build 21805 published the packages, but the 21806 read failed numerical parity with a .05670 peak error. This supersedes the earlier AOT admission estimate and .06 control gate. Job 21840 was held before it acquired the GPU. Require the published .006 maximum and a .001 median on all six archived controls, together with zero unread submitted rows.
+
+The parity-passing optimized loader/Dynamo control 21834 took 46 s at the wrapper for the same panel and reproduced the reference within 1.91e-6 nats. Pricing the actual 93,224-graph frontier from its bucket medians and the maximum of graph and scan occupancy gives lower bounds of 448/377/120/57 batches and **15.17 GPU-s** before edge constraints. The earlier input-chunk count understated the packed batch count because the loader can split a chunk. Expect about 16–22 GPU-s of service. With a parity-qualified package across all four buckets, budget 85–145 s wall at 3.0 GiB scoped anon and 1.4 GiB device peak. The verified compile fallback uses the same GPU floor and has an estimated 120–340 s reservation depending on whether the new table extents cause cold first calls. These are extrapolations from the 145k-view panel. No centre read was charged against the rejected export.
+
+**Frontier control and full-cache price.** Every fitted arm receives the same fixed W1/c2 selection bit, including the frontier-only baseline and the raw-plus-support control. Publication joins that bit to all PairTable keys before handling score availability. This preserves membership for a selected drawing whose f0 is unreadable. The initial fixed-slot replay already holds eligibility fixed between raw and centred arms. Full centres remain a one-time graph/adduct cache.
+
+Before the full shape census, expect a 150–190 GPU-s graph/view packing minimum. Estimate .002 CPU-h and .65 GiB anon (minimum .0003 CPU-h and .12 GiB for projected IDs and joins), 0 GPU-s. Count each distinct requested graph and physical view once and apply f0fast's frozen bucket medians. This prices the full scope before fragment binding and edge constraints.
+
+The full census contains 1,080,960 graphs. Across 24/40/64/96-atom buckets the
+graph counts are 569,468 / 410,289 / 81,780 / 19,423 and the view counts are
+2,597,111 / 1,758,400 / 269,197 / 59,322. The registered Dynamo medians give a
+187.12 GPU-s minimum before edge constraints. The census used .79 CPU-s and
+.332 GiB anon. A 900 s full reservation requires at least 5,205 views/s. The
+rejected export's 43.29 s per 145,260 views would take about 23.3 min scoped
+at the same view rate. The loader-only parity-passing 38.86 s path implies
+about 20.9 min scoped by view count. Neither clears the threshold on its
+measured rate. Reprice the full one-time cache using the qualified package's
+measured occupancy and wall rate when all four shapes pass parity.
+[Full shape census](data/tmp/f0_centre_20261119/full_price.json)
+
+**Frontier admission on verified compile.** The first-bucket Dynamo package
+21838 stopped on a thread-count guard. Proceed with the numerically qualified
+compile backend used by 21834, at the same 15.17 GPU-s lower bound and roughly
+16–22 GPU-s of service. The prepared graph/scan mix and possible cold shape
+lowering support a 120–340 s wall estimate and a 390 s lease for the launched
+scorer. Worker, package, and live buffers give a minimum near .9 GiB anon
+and 1.1 GiB device. Expect up to .11 CPU-h, 3.0 GiB anon and 1.4 GiB device.
+The compiled path changes only the scoring backend. Frontier and background
+requests are fixed. Require the .001 median and .006 maximum parity gates.

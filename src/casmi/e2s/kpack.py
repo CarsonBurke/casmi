@@ -245,6 +245,92 @@ def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192) -
     (out / "packed.json").write_text(json.dumps({"molecules": n, "formulas_sorted_by_mass": True}) + "\n")
 
 
+@njit(cache=True, nogil=True)
+def _fnv(h, data, a, b):
+    for k in range(a, b):
+        h = (h ^ np.uint64(data[k])) * np.uint64(0x100000001B3)
+    return h
+
+
+@njit(cache=True, nogil=True)
+def _graph_digests(atom_off, atoms, na, bond_off, bonds, nb, bond_feat, nf, rows, out):
+    """FNV-1a over each row's atom count, bond count and graph bytes (columns as flat bytes, `n*` bytes an entry)."""
+    for j in range(len(rows)):
+        i = rows[j]
+        a0, a1, b0, b1 = atom_off[i], atom_off[i + 1], bond_off[i], bond_off[i + 1]
+        h = (np.uint64(0xCBF29CE484222325) ^ np.uint64(a1 - a0)) * np.uint64(0x100000001B3)
+        h = (h ^ np.uint64(b1 - b0)) * np.uint64(0x100000001B3)
+        h = _fnv(h, atoms, a0 * na, a1 * na)
+        h = _fnv(h, bonds, b0 * nb, b1 * nb)
+        out[j] = _fnv(h, bond_feat, b0 * nf, b1 * nf)
+
+
+@njit(cache=True, nogil=True)
+def _equal_bytes(x, x0, y, y0, n):
+    for k in range(n):  # noqa: SIM110  (numba compiles the loop, not `all` of a generator)
+        if x[x0 + k] != y[y0 + k]:
+            return False
+    return True
+
+
+@njit(cache=True, nogil=True)
+def _same_graphs(a_atom_off, a_atoms, na, a_bond_off, a_bonds, nb, a_feat, nf, b_atom_off, b_atoms, _na, b_bond_off,
+                 b_bonds, _nb, b_feat, _nf, i, j, out):
+    """Per k, whether row i[k] of a and row j[k] of b hold equal graph bytes (both stores' entry widths alike)."""
+    for k in range(len(i)):
+        p, q = i[k], j[k]
+        n, m = a_atom_off[p + 1] - a_atom_off[p], a_bond_off[p + 1] - a_bond_off[p]
+        out[k] = (n == b_atom_off[q + 1] - b_atom_off[q] and m == b_bond_off[q + 1] - b_bond_off[q]
+                  and _equal_bytes(a_atoms, a_atom_off[p] * na, b_atoms, b_atom_off[q] * na, n * na)
+                  and _equal_bytes(a_bonds, a_bond_off[p] * nb, b_bonds, b_bond_off[q] * nb, m * nb)
+                  and _equal_bytes(a_feat, a_bond_off[p] * nf, b_feat, b_bond_off[q] * nf, m * nf))
+
+
+def _graph_columns(store: MolStore) -> tuple[np.ndarray, ...]:
+    """Per graph column its offsets, its entries as flat bytes (a view) and its bytes an entry."""
+    def flat(x):
+        x = np.asarray(x)
+        return x.reshape(-1).view(np.uint8), x.itemsize * int(np.prod(x.shape[1:]))
+
+    return store.atom_off, *flat(store.atom_feat), store.bond_off, *flat(store.bonds), *flat(store.bond_feat)
+
+
+def graph_digests(store: MolStore, rows: np.ndarray) -> np.ndarray:
+    """A 64-bit FNV-1a digest of each row's graph arrays as stored (atom_feat, bonds, bond_feat, in their atom and
+    bond order): equal graphs, equal digests; `same_graphs` tells a collision apart."""
+    out = np.empty(len(rows), np.uint64)
+    _graph_digests(*_graph_columns(store), np.asarray(rows, np.int64), out)
+    return out
+
+
+def same_graphs(a: MolStore, i: np.ndarray, b: MolStore, j: np.ndarray) -> np.ndarray:
+    """Whether row i[k] of `a` and row j[k] of `b` hold equal graph arrays, per k."""
+    out = np.empty(len(i), np.bool_)
+    _same_graphs(*_graph_columns(a), *_graph_columns(b), np.asarray(i, np.int64), np.asarray(j, np.int64), out)
+    return out
+
+
+def source_rows(packed: MolStore, source: MolStore, n_source: int, chunk: int = 1 << 20) -> tuple[np.ndarray, np.ndarray]:
+    """The rows of `source` (of its first `n_source`) each molecule of a store of copied records (`pack_store`) may
+    have been copied from: every source row whose graph arrays equal its own, as CSR (offsets, rows ascending).
+    Packing copies a record's graph arrays verbatim, so its own source row is among them; any other is a record
+    the arrays cannot tell from it (a stereoisomer drawn in the same atom order, say). One pass over the source's
+    graph columns, read in order."""
+    digest = np.empty(n_source, np.uint64)
+    for c0 in range(0, n_source, chunk):
+        digest[c0 : c0 + chunk] = graph_digests(source, np.arange(c0, min(n_source, c0 + chunk)))
+    order = np.argsort(digest, kind="stable")
+    digest = digest[order]
+    mine = graph_digests(packed, np.arange(len(packed)))
+    lo, hi = np.searchsorted(digest, mine, "left"), np.searchsorted(digest, mine, "right")
+    n = hi - lo
+    p = np.repeat(np.arange(len(packed)), n)
+    s = order[np.repeat(lo - (np.cumsum(n) - n), n) + np.arange(int(n.sum()))]
+    keep = same_graphs(packed, p, source, s)
+    p, s = p[keep], s[keep]
+    return np.r_[0, np.cumsum(np.bincount(p, minlength=len(packed)))].astype(np.int64), s
+
+
 class PackedStore(MolStore):
     """A `pack_store` directory: a `MolStore` whose formulas are sorted by mass, plus `code` / `code_off` (which
     `read_ahead` reads too)."""

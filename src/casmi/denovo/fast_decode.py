@@ -14,6 +14,7 @@ import torch.nn.functional as F
 
 from casmi.denovo.model import DecodeCache, Generator
 from casmi.denovo.tokens import Vocab
+from casmi.device import amp_dtype
 
 
 class DecodeWorkspace:
@@ -28,8 +29,9 @@ class DecodeWorkspace:
         self.temperature = temperature
         self.graph_chunk = graph_chunk
         self.rng = torch.Generator(device=memory.device) if method == 'sample' else None
+        self.dtype = amp_dtype(memory.device)  # bf16; fp16 on a GPU without native bf16
         self.project = torch.compile(self._project_memory, fullgraph=True)
-        with torch.autocast('cuda', dtype=torch.bfloat16):
+        with torch.autocast('cuda', dtype=self.dtype):
             cross = self.project(memory)
         shape = (width, model.config.heads, length, model.config.d // model.config.heads)
         self.cache = DecodeCache([k.new_zeros(shape) for k, _ in cross],
@@ -96,7 +98,7 @@ class DecodeWorkspace:
         self.score.copy_(next_score)
 
     def _body(self):
-        with torch.autocast('cuda', dtype=torch.bfloat16, cache_enabled=False):
+        with torch.autocast('cuda', dtype=self.dtype, cache_enabled=False):
             logits = self.forward(self.token, self.remaining, self.cache)
             logp, probabilities = self.probabilities(logits)
             if self.method == 'sample':
@@ -117,6 +119,15 @@ class DecodeWorkspace:
         self.ids[:, 0] = self.vocab.bos
         # Future KV slots are masked, so old values need not be zeroed.
 
+    def _new_graph(self) -> torch.cuda.CUDAGraph:
+        """A graph to capture the decode into, with the sampling generator registered: a graph advances only the
+        generators registered with it on replay. Torch 2.10 (Kaggle's image) refuses to capture a draw from any other
+        ("Attempt to increase offset for a CUDA generator not in capture mode"); 2.14 captured it unregistered."""
+        graph = torch.cuda.CUDAGraph()
+        if self.rng is not None:
+            graph.register_generator_state(self.rng)
+        return graph
+
     def capture(self, heavy: torch.Tensor):
         """Compile/warm/capture without consuming the caller's sampling RNG state."""
         if self.graph is not None:
@@ -131,7 +142,7 @@ class DecodeWorkspace:
                     self._body()
             torch.cuda.current_stream(self.token.device).wait_stream(side)
             self.reset(heavy)
-            graph = torch.cuda.CUDAGraph()
+            graph = self._new_graph()
             with torch.cuda.graph(graph, capture_error_mode='thread_local'):
                 for _ in range(self.graph_chunk):
                     self._body()
@@ -139,7 +150,7 @@ class DecodeWorkspace:
             remainder_graph = None
             if remainder:
                 self.reset(heavy)
-                remainder_graph = torch.cuda.CUDAGraph()
+                remainder_graph = self._new_graph()
                 with torch.cuda.graph(remainder_graph, capture_error_mode='thread_local'):
                     for _ in range(remainder):
                         self._body()
@@ -150,7 +161,7 @@ class DecodeWorkspace:
             self.reset(heavy)
 
     def update_memory(self, memory: torch.Tensor, mask: torch.Tensor):
-        with torch.autocast('cuda', dtype=torch.bfloat16):
+        with torch.autocast('cuda', dtype=self.dtype):
             for (new_k, new_v), (k, v) in zip(self.project(memory), self.cache.cross, strict=True):
                 k[:1].copy_(new_k)
                 v[:1].copy_(new_v)

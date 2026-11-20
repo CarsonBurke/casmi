@@ -1,0 +1,173 @@
+"""`casmi.omni.evaluate`: the within-formula reorder that gives a same-formula score W1's headline (W1 by its own
+scores is W1; a group keeps its positions; ties, unscored rows and unscored groups), the table's per-query cells,
+the table reader's layout (every cell read once, on the toy store), a run's recorded config in this tree, and on
+the GPU the table reader against the training reads' own per-query read."""
+
+from __future__ import annotations
+
+import dataclasses
+
+import numpy as np
+import polars as pl
+import pytest
+import torch
+from test_e2s_kpack import packed, setup  # noqa: F401  (module fixtures)
+from test_e2s_ktrain import kdirs, toy  # noqa: F401
+from test_omni_train import _toy_base
+
+from casmi.e2s.ktrain import keys_of
+from casmi.omni import data as odata
+from casmi.omni import evaluate as ev
+from casmi.omni.train import LADDER, OConfig
+
+KEYS = ["qid", "ik14"]
+
+
+def ranked(rows) -> pl.DataFrame:
+    """A shortlist slice: (qid, formula, ik14, rank_score, rank_score_non_np, score, score_non_np)."""
+    return pl.DataFrame(rows, schema={"qid": pl.UInt32, "formula": pl.String, "ik14": pl.String, "rank_score": pl.Float64,
+                                      "rank_score_non_np": pl.Float64, "score": pl.Float64,
+                                      "score_non_np": pl.Float64}, orient="row")
+
+
+def test_within_formula_moves_rows_within_their_groups_positions():
+    """Query 0's formula A reversed by the score (its twin by its own order); B, unscored, kept; query 1's group
+    with a tie (the pair takes its values' mean) and an unscored row (last)."""
+    t = ranked([
+        (0, "A", "a1", 3.0, 3.5, 1.0, 2.0), (0, "A", "a2", 2.0, 2.5, 2.0, 3.0), (0, "A", "a3", 1.0, 0.5, 3.0, 1.0),
+        (0, "B", "b1", 5.0, 5.0, None, None), (0, "B", "b2", 4.0, 4.0, None, None),
+        (1, "A", "c1", 9.0, 9.0, None, None), (1, "A", "c2", 8.0, 8.0, 1.0, 1.0), (1, "A", "c3", 7.0, 7.0, 1.0, 1.0),
+        (1, "A", "c4", 6.0, 6.0, 0.0, 0.0)])
+    out = ev.within_formula(t)
+    assert out["rank_score"].to_list() == [1.0, 2.0, 3.0, 5.0, 4.0, 6.0, 8.5, 8.5, 7.0]
+    assert out["rank_score_non_np"].to_list() == [2.5, 3.5, 0.5, 5.0, 4.0, 6.0, 8.5, 8.5, 7.0]
+    by = lambda f: f.group_by("qid", "formula").agg(pl.col("rank_score").sum()).sort("qid", "formula")  # noqa: E731
+    assert by(out).equals(by(t))  # each group keeps its values
+
+
+def test_within_formula_by_w1s_own_scores_is_w1():
+    """W1's scores as the score (ties among them included): every value back where it was, so the headline is W1's
+    (`self_check` on the real tables reads .5415)."""
+    rng = np.random.default_rng(0)
+    n = 400
+    w = np.round(rng.normal(size=n), 1)  # rounded: ties within groups
+    w_np = np.round(w + rng.normal(scale=0.5, size=n), 1)
+    t = ranked([(int(q), f"F{f}", f"k{i}", float(a), float(b), float(a), float(b))
+                for i, (q, f, a, b) in enumerate(zip(rng.integers(0, 5, n), rng.integers(0, 4, n), w, w_np, strict=True))])
+    out = ev.within_formula(t)
+    np.testing.assert_array_equal(out["rank_score"].to_numpy(), w)
+    np.testing.assert_array_equal(out["rank_score_non_np"].to_numpy(), w_np)
+
+
+def test_within_formula_refuses_scores_that_match_no_row():
+    t = ranked([(0, "A", "a1", 1.0, 1.0, None, None)])
+    with pytest.raises(ValueError, match="no row has a score"):
+        ev.within_formula(t)
+
+
+def test_read_cells_are_rows_against_their_querys_spectra():
+    """A cell per scored row, its id the row's table index; each against every spectrum of its query; unscored rows
+    (no record, or a query without spectra) read nothing."""
+    t = pl.DataFrame({"qid": [7, 7, 3, 3, 9], "row": [0, 1, 2, 0, 4], "ok": [True, True, False, True, False]},
+                     schema_overrides={"qid": pl.UInt32})
+    q = pl.DataFrame({"qid": [3, 7, 9], "spectra": [[5], [1, 2], []]},
+                     schema={"qid": pl.UInt32, "spectra": pl.List(pl.Int64)})
+    c = ev.read_cells(t, q)
+    assert c.cell.tolist() == [0, 1, 3] and c.row.tolist() == [0, 1, 0]
+    spectra = {int(qq): c.spec[c.spec_off[qq] : c.spec_off[qq + 1]].tolist() for qq in np.unique(c.query)}
+    assert [spectra[int(qq)] for qq in c.query] == [[1, 2], [1, 2], [5]]
+
+
+def test_table_reader_reads_every_cell_once(toy, tmp_path):  # noqa: F811
+    """On the toy store: three queries (one longer than a unit's columns), each row in one batch, at one grid cell;
+    the layout fitted without a GPU."""
+    store, ps, _, _ = toy
+    spec = {0: [0, 2], 1: [1], 2: [2, 3]}
+    rows = {0: [0, 1], 1: [2, 3, 4, 0, 5, 1, 3, 2, 4, 5], 2: [1]}
+    terms = [(c, q, r, s) for c, (q, r) in enumerate((q, r) for q in spec for r in rows[q]) for s in spec[q]]
+    cells = odata.QueryCells.of_terms(*(np.array(x, np.int64) for x in zip(*terms, strict=True)))
+    cfg = OConfig(steps=40, cands=4, read_shapes=2, workers=0, eval_pairs=4_000)
+    rs = odata.QueryReadSet("table", store, ps, cells, cfg.cands)
+    keys = np.unique(keys_of(rs.i_mol, rs.i_spec))
+    np.savez(tmp_path / "edges.npz", keys=keys, edges=np.full(len(keys), 3, np.int32))
+    reader = ev.TableReader(cfg, 4, torch.device("cpu"), rs, tmp_path / "edges.npz", None)
+    seen = np.concatenate([rs.cells_of(b)[0] for b in range(len(rs.ends))])
+    assert np.sort(seen).tolist() == list(range(len(cells.cell)))
+    assert len(rs.ends) >= 1 and set(rs.buckets.tolist()) <= set(range(len(reader.shapes)))
+    for b in range(len(rs.ends)):
+        _, pos = rs.cells_of(b)
+        a, e = rs.batch(b)
+        assert len(np.unique(pos)) == len(pos) and pos.max() < (e - a) * cfg.cands
+
+
+def test_run_config_reads_a_snapshots_paths_as_the_same_files_from_anywhere(tmp_path, monkeypatch):
+    """A run's recorded config (`asdict`, through JSON) back as its `OConfig`. The run ran in snapshot `a`, since
+    pruned; it is read from the tree and from another snapshot `b` (whose ROOT is `.snap/b`, as a job's is), each
+    with runs and data linked as `snap_submit` links them. Its paths are the same files either way; names, unset
+    paths ("") and relative paths are kept."""
+    import json
+
+    main = tmp_path / "main"
+    for d in ("runs/forward/v2", "runs/e2s/ktrain/kin", "data/e2s/ksel"):
+        (main / d).mkdir(parents=True)
+    tree = tmp_path / "tree"
+    for b in (tree, tree / ".snap/b"):
+        b.mkdir(parents=True)
+        for name in ("runs", "data"):
+            (b / name).symlink_to(main / name)
+    ran = tree / ".snap/a"  # never made: pruned
+    cfg = OConfig(**LADDER["omni-full"] | {"ladder": "omni-full"})
+    paths = {"init": "runs/e2s/ktrain/kin/ema_16400.pt", "fwd": "runs/forward/v2/best.pt", "sel": "data/e2s/ksel"}
+    recorded = json.loads(json.dumps(dataclasses.asdict(cfg) | {k: str(ran / v) for k, v in paths.items()}
+                                     | {"edges": "", "base_read": "read.npz"}))
+    read = []
+    for root in (tree, tree / ".snap/b"):
+        monkeypatch.setattr(ev.otrain, "ROOT", root)
+        read.append(ev.run_config(recorded))
+    assert read[0] == read[1]
+    assert {k: getattr(read[0], k) for k in paths} == {k: str(main / v) for k, v in paths.items()}
+    assert (read[0].edges, read[0].base_read, read[0].ladder) == ("", "read.npz", "omni-full")
+    assert read[0].lambdas == cfg.lambdas  # JSON's list back as the tuple
+
+
+def test_network_takes_one_checkpoint_of_the_right_kind(tmp_path):
+    with pytest.raises(ValueError, match="an omni checkpoint or a rung 2 one"):
+        ev.network(None, None)
+    torch.save({"model": {}, "weights": "ema", "config": {"arm": "mle"}}, tmp_path / "ktrain.pt")
+    with pytest.raises(ValueError, match="not an omni run"):
+        ev.network(tmp_path / "ktrain.pt", None)
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_table_reads_are_the_training_reads(kdirs, deterministic):  # noqa: F811
+    """S1's own read (read 0) as a table: the table reader scores each cell as the training reads' per-query reader
+    (`QueryReader`, set "s1") does, on one network, to bf16's rounding (other batches, other reduction orders)."""
+    from casmi.e2s.kpack import PackedSpectra, PackedStore
+    from casmi.omni import train as otrain
+
+    root, base = _toy_base(kdirs)
+    edges = root / "omni_edges.npz"
+    cfg = OConfig(**LADDER["matching"] | base | {"emission": "pair", "ladder": "matching", "edges": str(edges),
+                                                 "members": 3, "cands": 8, "read_layout": "query"})
+    if not edges.exists():
+        otrain.prepare(cfg)
+    if not cfg.query_read_edges().exists():  # another test prepared `edges` for instance reads
+        otrain.prepare_read_edges(cfg)
+    inp = otrain.inputs(cfg)
+    run = otrain.Run(cfg, inp, torch.device("cuda"))
+    q = otrain.QueryReader(cfg, inp.g, inp.hits, run.device, inp.raw_peaks)
+    q.graphs(run.net, run.pool)
+    want = q._run_q("s1", q.bf16)["score"]
+    R, terms = q.n_reads, q.terms.filter(pl.col("read") == 0)  # S1's own read: cell ids cell * R, as the reader's
+    cell = terms["cell"].to_numpy()
+    own = odata.QueryCells.of_terms(cell * R, q.cell_q[cell] * R, terms["row"].to_numpy(), terms["spectrum"].to_numpy())
+    sel = kdirs[2]
+    rs = odata.QueryReadSet("table", PackedStore(sel / "packed"), PackedSpectra.load(sel / "spectra"), own, cfg.cands)
+    t = ev.TableReader(cfg, inp.hits, run.device, rs, sel / "edges.npz", inp.raw_peaks)
+    t.graphs(run.net, run.pool)
+    got, over = t()
+    assert over == 0
+    ids = np.unique(own.cell)
+    assert np.isfinite(got[ids]).all()
+    np.testing.assert_allclose(got[ids], want[ids], rtol=2e-2, atol=0.5)

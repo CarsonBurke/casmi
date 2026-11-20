@@ -67,6 +67,8 @@ from torch.utils.tensorboard import SummaryWriter
 from casmi.checkpoint import save_atomic
 from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, compiled, use_expandable_segments
 from casmi.e2s.gpumatch import RaggedModel, count_edges, expand
+
+from casmi.e2s.gpumatch import TRIM, EdgeCount, RaggedModel, expand
 from casmi.e2s.kpack import (
     COSTS,
     INST_COSTS,
@@ -86,6 +88,12 @@ from casmi.forward.model import INDEX_FIELDS, LOGIT_CAP, ForwardConfig, ForwardM
 from casmi.forward.train import hidden_matrices
 from casmi.kernels.match_lik import match_likelihood
 from casmi.kernels.pair_lse import pair_lse
+
+from casmi.forward.model import INDEX_FIELDS, LOGIT_CAP, ForwardConfig, ForwardModel, PairHeading, scatter_lse
+from casmi.forward.train import hidden_matrices
+from casmi.kernels.match_lik import match_likelihood
+from casmi.kernels.pair_lse import pair_lse
+from casmi.tb import SummaryWriter
 from casmi.training import (
     EMA,
     Waited,
@@ -265,14 +273,24 @@ class Groups:
 
 
 def held_groups(sel: Path = SEL, groups: Path = GROUPS) -> np.ndarray:
-    """S2's list groups: ksel's, or (before ksel is built: the plan stage) the same draw replayed."""
-    if (sel / "s2.parquet").exists():
-        return np.unique(pl.read_parquet(sel / "s2.parquet", columns=["group"])["group"].to_numpy())
-    from casmi.e2s.ksel import SelConfig, draw_held
-
-    sc = SelConfig()
-    list_groups = np.unique(pl.read_parquet(groups / "cands.parquet", columns=["group"])["group"].to_numpy())
-    return draw_held(np.random.default_rng(sc.seed), list_groups, sc.heldout)
+    """S2's list groups, as written: ksel's `s2.parquet` (its one draw, `ksel.draw_held`) and the copy a list
+    source pins beside its lists (`groups`/s2.parquet: kgroups_all holds ksel's), which must agree where both
+    exist. Never drawn again here: a replay over another source's lists (kgroups_all lists every eligible group)
+    would draw another S2. Raises if neither file exists, if they differ, or if a held group has no list in
+    `groups`."""
+    found = {p: np.unique(pl.read_parquet(p, columns=["group"])["group"].to_numpy())
+             for p in (sel / "s2.parquet", groups / "s2.parquet") if p.exists()}
+    if not found:
+        raise FileNotFoundError(f"no S2 set: neither {sel / 's2.parquet'} nor {groups / 's2.parquet'} exists "
+                                "(build ksel, or copy its s2.parquet beside the lists)")
+    (first, held), *rest = found.items()
+    for p, other in rest:
+        if not np.array_equal(held, other):
+            raise ValueError(f"S2 sets differ: {first} and {p}")
+    listed = np.unique(pl.read_parquet(groups / "cands.parquet", columns=["group"])["group"].to_numpy())
+    if not np.isin(held, listed).all():
+        raise ValueError(f"{int((~np.isin(held, listed)).sum())} S2 groups have no list in {groups}")
+    return held
 
 
 def pick(off: np.ndarray, spec: np.ndarray, order: np.ndarray, k: np.ndarray, rng: np.random.Generator):
@@ -627,6 +645,9 @@ def build_plan(cfg: KConfig, g: Groups, ct: CostTables) -> Plan:
             specs.append(spec[: off[keep]])
             ends += (en + n_items).tolist()
             n_items, n_specs = n_items + keep, n_specs + int(off[keep])
+        if not ends:  # a phase of no steps (phase_b 0)
+            z = np.zeros(0, np.int64)
+            return Stream(z, np.zeros(1, np.int64), z, z), 0
         return Stream(np.concatenate(items), np.r_[0, np.concatenate(offs)].astype(np.int64), np.concatenate(specs),
                       np.asarray(ends, np.int64)), e
 
@@ -808,6 +829,20 @@ class KForward(ForwardModel):
         "edge_overflow" and "hit_overflow", which the caller must find zero."""
         batch = {k: v.long() if k in INDEX_FIELDS else v for k, v in batch.items()}
         frag, glob = self.fragment_states(batch)
+
+class FusedPairHead(PairHeading):
+    """fwd-v2's pair head (`PairHeading`) on an expanded, unmatched batch, with the matching and the mixture
+    likelihood fused (`casmi.kernels.match_lik`): `KForward`'s, and `casmi.omni.emission.PairHead`'s, which holds
+    the head without the trunk."""
+
+    def emit(self, batch: dict[str, torch.Tensor], frag: torch.Tensor, glob: torch.Tensor, edges: int, hits: int,
+             gate_detach: torch.Tensor | None = None, read: bool = False,
+             gate: torch.Tensor | None = None) -> dict[str, torch.Tensor]:
+        """`KForward.parts` past the trunk: the FiLM pair head on the fragment states `frag` and molecule states
+        `glob` (`fragment_states` of `batch`, whose index fields are already int64), the noise gate and the fused
+        likelihood; `parts`' arguments. `gate`: bounded per-peak noise logits (the batch's instance peaks,) from
+        elsewhere (a query trunk's, candidate-independent) in place of this head's own gate; `gate_detach` then has
+        nothing to detach."""
         with torch.autocast(frag.device.type, enabled=False):
             cond = self.cond(batch["adduct_id"], batch["lib_id"], batch["domain_id"], batch["mode"], batch["ce"],
                              batch["precursor_mz"])
@@ -832,6 +867,10 @@ class KForward(ForwardModel):
             row_logits = scatter_lse(logits, batch["pair_row"], batch["row_spec"].shape[0])
             logit_absmax = raw_logits.detach().abs().amax()
         if gate_detach is None:
+
+        if gate is not None:
+            t = gate
+        elif gate_detach is None:
             t = self.noise_logits(batch, glob, cond)
         else:  # states [live; detached], each instance indexing the copy it reads
             mol = batch["spec_mol"] + gate_detach.long() * glob.shape[0]
@@ -839,6 +878,28 @@ class KForward(ForwardModel):
         out = match_likelihood(batch, row_logits, t, self.offset_ppm, self.log_sigma_ppm, self.log_sigma_abs,
                                edges=edges, hits=hits, per_peak=self.per_peak_noise)
         return out | {"logit_absmax": logit_absmax}, glob
+
+                               edges=edges, hits=hits, per_peak=gate is not None or self.per_peak_noise)
+        return out | {"logit_absmax": logit_absmax}
+
+
+class KForward(FusedPairHead, ForwardModel):
+    """`ForwardModel` on an expanded, unmatched `RaggedShape` batch (`gpumatch.expand`'s two dicts, merged): matching
+    and the mixture likelihood run fused (`casmi.kernels.match_lik`), and its molecule states are returned too (the
+    prior head's and the probes' input). `parts` is `ForwardModel._forward_tensor`'s body with `glob` kept and the
+    fused likelihood; `tests/test_e2s_ktrain.py` asserts the outputs equal `RaggedModel` over `ForwardModel`."""
+
+    def parts(self, batch: dict[str, torch.Tensor], edges: int, hits: int, gate_detach: torch.Tensor | None = None,
+              read: bool = False) -> tuple[dict[str, torch.Tensor], torch.Tensor]:
+        """`edges`, `hits`: the shape's edge capacity and window cap. `gate_detach` (per spectrum instance, bool):
+        instances whose noise gate reads their molecule's state detached (the state's other uses, and the same
+        molecule's other instances, keep its gradient). `read`: forward only (no autograd), the pair head and its
+        row log-sum-exp fused (`casmi.kernels.pair_lse`: no per-pair intermediates; the same function, its
+        rounding within ~1e-5 of the compiled torch sequence). Outputs include the matching's "edges",
+        "edge_overflow" and "hit_overflow", which the caller must find zero."""
+        batch = {k: v.long() if k in INDEX_FIELDS else v for k, v in batch.items()}
+        frag, glob = self.fragment_states(batch)
+        return self.emit(batch, frag, glob, edges, hits, gate_detach, read), glob
 
 
 class Prior(nn.Module):
@@ -865,13 +926,17 @@ class KNet(nn.Module):
         """The likelihood model's (NorMuon on `hidden_matrices`, AdamW on the rest: fwd-v2's) and the prior head's
         own AdamW (at fwd-v2's AdamW lr and weight decay). Apart, because the prior has no gradient in phase B:
         it stays frozen there, and Muon's same-shape stacks never change membership (`casmi.optim.Muon`)."""
-        f = make_optimizers(self.f, hidden_matrices(self.f), tcfg)
-        if self.prior is None:
-            return f, []
-        prior = [torch.optim.AdamW(param_groups(list(self.prior.parameters()), self.prior, tcfg.weight_decay), lr=tcfg.lr,
-                                   betas=(0.9, 0.98), fused=True, capturable=True)]
-        device_lrs(prior)
-        return f, prior
+        return make_optimizers(self.f, hidden_matrices(self.f), tcfg), prior_optimizers(self.prior, tcfg)
+
+
+def prior_optimizers(prior: Prior | None, tcfg) -> list[torch.optim.Optimizer]:
+    """The prior head's own AdamW, at fwd-v2's AdamW lr and weight decay (none without a head)."""
+    if prior is None:
+        return []
+    opts = [torch.optim.AdamW(param_groups(list(prior.parameters()), prior, tcfg.weight_decay), lr=tcfg.lr,
+                              betas=(0.9, 0.98), fused=True, capturable=True)]
+    device_lrs(opts)
+    return opts
 
 
 class KLoss(RaggedModel):
@@ -1020,16 +1085,20 @@ def s1_tables(sel: Path = SEL) -> tuple[pl.DataFrame, pl.DataFrame, int]:
     return lists, queries, reads
 
 
-def s1_terms(lists: pl.DataFrame, queries: pl.DataFrame, reads: int) -> pl.DataFrame:
+def s1_terms(lists: pl.DataFrame, queries: pl.DataFrame, reads: int, keep_window: bool = False) -> pl.DataFrame:
     """(cell, read, row, spectrum) of every S1 term: read 0 the query's own spectra, read 1 + d donor d's. Donor
-    reads leave out the window's rows: no rival set of a swap read holds them (`casmi.e2s.kread.S1.swap`)."""
+    reads leave out the window's rows (no rival set of a swap read holds them: `casmi.e2s.kread.S1.swap`) unless
+    `keep_window`: a score that reads its whole list (omni's R_list) must see under a donor's spectra the list it
+    sees under the query's own, or the swap control measures the change of list along with the spectra."""
     qrs = []
     for q, own, donors in queries.select("q", "own", "donors").iter_rows():
         qrs += [(q, 0, s) for s in own]
         qrs += [(q, 1 + d, s) for d, don in enumerate(donors) for s in don["spectra"] if s >= 0]
     qrs = pl.DataFrame(qrs, schema={"q": pl.UInt32, "read": pl.Int64, "spectrum": pl.Int64}, orient="row")
     cells = lists.with_row_index("cell").select("cell", "q", "row", "kind")
-    t = cells.join(qrs, on="q").filter((pl.col("read") == 0) | (pl.col("kind") != "window"))
+    t = cells.join(qrs, on="q")
+    if not keep_window:
+        t = t.filter((pl.col("read") == 0) | (pl.col("kind") != "window"))
     return t.select("cell", "read", "row", "spectrum").sort("cell", "read", "spectrum")
 
 
@@ -1104,9 +1173,12 @@ class Reader:
     read keeps each S1 row's own and donor spectra in one batch). `__call__` returns the raw read
     (`casmi.e2s.kread`) and the probe rows' states."""
 
-    def __init__(self, cfg: KConfig, g: Groups, hits: int, device, with_counts: bool = True):
+    def __init__(self, cfg: KConfig, g: Groups, hits: int, device, with_counts: bool = True,
+                 edges: tuple[Path, Path] | None = None):
+        """`edges`: kgroups' and ksel's counted edges (default prepare's, in their data directories)."""
         self.cfg, self.g, self.hits, self.device = cfg, g, hits, device
         groups, sel = Path(cfg.groups), Path(cfg.sel)
+        kg_edges, s1_edges = edges or (groups / "edges.npz", sel / "edges.npz")
         kg_store, kg_spec = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
         s1_store, s1_spec = PackedStore(sel / "packed"), PackedSpectra.load(sel / "spectra")
         self.lists, self.queries, self.n_reads = s1_tables(sel)
@@ -1119,8 +1191,8 @@ class Reader:
         self.s2_terms = group_terms(g, self.s2_m, s2["spectra"].to_list())
         self.memo_terms = group_terms(g, self.memo_m, memo["spectra"].to_list())
         self.probe_rows = np.unique(self.s2_terms["row"].to_numpy())
-        ct_kg = CostTables(kg_store, kg_spec, groups / "edges.npz" if with_counts else None)
-        ct_s1 = CostTables(s1_store, s1_spec, sel / "edges.npz" if with_counts else None)
+        ct_kg = CostTables(kg_store, kg_spec, kg_edges if with_counts else None)
+        ct_s1 = CostTables(s1_store, s1_spec, s1_edges if with_counts else None)
         t = self.terms
         kg_keys = np.r_[keys_of(self.s2_terms["row"], self.s2_terms["spectrum"]),
                         keys_of(self.memo_terms["row"], self.memo_terms["spectrum"])]
@@ -1182,6 +1254,9 @@ class Reader:
         over = torch.zeros((), dtype=torch.int64, device=self.device)
         loader = DataLoader(ReadBatches(rs, self.collate[name], starts, ends, buckets), batch_size=None,
                             num_workers=self.cfg.workers, pin_memory=True, prefetch_factor=4)
+
+                            num_workers=self.cfg.workers, pin_memory=True,
+                            prefetch_factor=4 if self.cfg.workers else None)
         for a, e, k, mols, buf in loader:
             out = fwds[k](buf)
             spans.append((a, e))
@@ -1291,6 +1366,9 @@ class CountBatches(IterableDataset):
     def __init__(self, i_mol, i_spec, ends, collate):
         self.i_mol, self.i_spec, self.ends, self.collate = i_mol, i_spec, ends, collate
 
+    def __len__(self) -> int:
+        return len(self.ends)
+
     def __iter__(self):
         info = get_worker_info()
         for b, (a, e) in enumerate(zip(np.r_[0, self.ends[:-1]], self.ends, strict=True)):
@@ -1298,9 +1376,27 @@ class CountBatches(IterableDataset):
                 yield a, e, self.collate(self.i_mol[a:e], self.i_spec[a:e])["buf"]
 
 
-def count_universe(store: PackedStore, spectra: PackedSpectra, keys: np.ndarray, cfg: KConfig, out: Path, log) -> dict:
-    """Every (row, spectrum) of `keys` (unique, sorted): its edges at `count_hits` window rows, on the GPU in one
-    eager pass (a measurement made once and stored, as `casmi.e2s.kpack` counts); raises if a window is wider."""
+def count_pass(shape, loader, n_keys: int, log, name: str, rows_of=None) -> tuple[np.ndarray, int]:
+    """Edges per key of every batch of `loader` ((a, e, buf): keys [a, e) collated into one host buffer of `shape`),
+    counted on the GPU (`gpumatch.EdgeCount`: compiled, one CUDA graph a batch, no synchronisation until the pass
+    ends), and the widest window. Raises if any window's ends failed the exact bounds past `gpumatch.TRIM`."""
+    counter = EdgeCount(shape, torch.device("cuda"), rows_of)
+    counted = torch.zeros(n_keys, dtype=torch.int32, device="cuda")
+    batches = len(loader)
+    for b, (a, e, buf) in enumerate(loader):
+        counted[a:e] = counter(buf)[: e - a]
+        if b % 2000 == 0 or b == batches - 1:
+            log(f"  {name}: batch {b}/{batches}")
+    trimmed = int(counter.trimmed_total)
+    assert trimmed == 0, f"{trimmed} windows with more than {TRIM} end rows outside the exact bounds"
+    return counted.cpu().numpy(), int(counter.widest_max)
+
+
+def count_universe(store: PackedStore, spectra: PackedSpectra, keys: np.ndarray, cfg: KConfig, out: Path, log,
+                   rows=None) -> dict:
+    """Every (row, spectrum) of `keys` (unique, sorted): its edges (`count_pass`; a measurement made once and stored,
+    as `casmi.e2s.kpack` counts); raises if a window is wider than `count_hits`, the window cap a step matches with.
+    `rows`: `count_edges`' (the kinetics head's isotope sub-rows)."""
     i_mol, i_spec = keys >> 32, keys & 0xFFFFFFFF
     costs = Costs.of(store, spectra, i_mol, i_spec)
     shape = RaggedShape.fit(costs, cfg.count_pairs, 1.0, cfg.row_len, cfg.chunk_len)
@@ -1318,6 +1414,10 @@ def count_universe(store: PackedStore, spectra: PackedSpectra, keys: np.ndarray,
             if b % 500 == 0:
                 log(f"  {out.name}: batch {b}/{len(ends)}")
     edges, widest = counted.cpu().numpy(), int(wide)
+
+                        num_workers=cfg.workers, pin_memory=True,
+                        prefetch_factor=4 if cfg.workers else None)
+    edges, widest = count_pass(shape, loader, len(keys), log, out.name, None if rows is None else lambda v: rows)
     assert widest <= cfg.count_hits, f"a window of {widest} rows: count with more hits"
     np.savez(out, keys=keys, edges=edges, widest=np.int64(widest), hits=np.int64(cfg.count_hits))
     pairs = int(costs.inst[:, INST_COSTS.index("pairs")].sum())
@@ -1409,6 +1509,11 @@ def same_index(index: dict[str, np.ndarray], path: Path, name: str) -> None:
 # TensorBoard (<run>/tb). A read is of the averaged weights; its headline numbers go under the val/ names the
 # older trainers (`casmi.e2s.train`) use, so runs compare on one chart, and every numeric field of the read goes
 # under read/ by its path.
+
+# TensorBoard (<run>/tb, tags flattened by `casmi.tb.flat_tag`). A read is of the averaged weights; its headline
+# numbers go under the val/ names the older trainers (`casmi.e2s.train`) use, so runs compare on one chart, and every
+# other numeric field of the read goes under read/ by its path, less what READ_RESTATED names (the gates and
+# pre-registered comparisons `kread.summarise` copies out of s1: each is already there).
 READ_TAGS = {"sel/sel": "val/sel", "s1/all/own/rr/all": "val/rr", "s1/all/own/rr/e180": "val/rr_e180",
              "s1/all/own/rr/other": "val/rr_other", "s1/all/own/top1/all": "val/top1",
              "s1/all/swap/rr/all": "val/rr_swap", "s1/generated/own/rr/all": "val/rr_vs_generated",
@@ -1419,6 +1524,9 @@ TRAIN_TAGS = {"nll": "train/nll", "ce": "train/ce", "prior_ce": "train/prior_ce"
               "grad_cos": "train/grad_cos", "grad_nll": "train/grad_nll", "grad_ce": "train/grad_ce",
               "ms_per_step": "perf/ms_per_step", "loader_wait": "perf/loader_wait", "gpu_idle": "perf/gpu_idle",
               "edge_overflow": "perf/edge_overflow", "hit_overflow": "perf/hit_overflow"}
+
+
+READ_RESTATED = ("swap_gate", "pass", "vs_ref/dep_all", "vs_ref/dep_generated", "vs_base/dep_generated")
 
 
 def numeric_leaves(d: dict, prefix: str) -> dict[str, float]:
@@ -1443,6 +1551,10 @@ def read_scalars(summ: dict) -> dict[str, float]:
     leaves = numeric_leaves({k: v for k, v in summ.items() if k != "step"}, "read")
     return {tag: leaves[f"read/{path}"] for path, tag in READ_TAGS.items() if f"read/{path}" in leaves} | leaves
 
+    headline = {tag: leaves.pop(f"read/{path}") for path, tag in READ_TAGS.items() if f"read/{path}" in leaves}
+    restated = tuple(f"read/{path}/" for path in READ_RESTATED)
+    return headline | {tag: v for tag, v in leaves.items() if not f"{tag}/".startswith(restated)}
+
 
 class Board:
     """The run's TensorBoard writer, rebuilt from its JSONL logs when opened: tb/ always shows exactly what
@@ -1453,6 +1565,11 @@ class Board:
 
     def __init__(self, out: Path):
         self.out, self.writer = out, None
+
+    DESCRIPTIONS: dict[str, str] = {}  # tags' descriptions, written with each value (TensorBoard shows them)
+
+    def __init__(self, out: Path, tb: Path | None = None):
+        self.out, self.tb, self.writer = out, tb or out / "tb", None
         self.rebuild()
 
     def rebuild(self) -> None:
@@ -1460,6 +1577,9 @@ class Board:
             self.writer.close()
         shutil.rmtree(self.out / "tb", ignore_errors=True)
         self.writer = SummaryWriter(self.out / "tb")
+
+        shutil.rmtree(self.tb, ignore_errors=True)
+        self.writer = SummaryWriter(self.tb)
         self.offsets = dict.fromkeys((name for name, _ in self.LOGS), 0)
         self.sync()
 
@@ -1484,6 +1604,8 @@ class Board:
     def add(self, rec: dict, scalars, flush: bool = True) -> None:
         for tag, v in scalars(rec).items():
             self.writer.add_scalar(tag, v, rec["step"])
+
+            self.writer.add_scalar(tag, v, rec["step"], description=self.DESCRIPTIONS.get(tag))
         if flush:
             self.writer.flush()
 
@@ -1655,6 +1777,9 @@ def train(cfg: KConfig) -> None:
             collates = [KCollator(store, spectra, sh, g) for sh in shapes]
             loader = Waited(DataLoader(StepBatches(plan, collates, start, stop, with_rank),
                                        batch_size=None, num_workers=cfg.workers, pin_memory=True, prefetch_factor=4))
+
+                                       batch_size=None, num_workers=cfg.workers, pin_memory=True,
+                                       prefetch_factor=4 if cfg.workers else None))
             # GPU busy time per log window, from events around each step's work. The host's wait on the loader is
             # reported too, but it is not the GPU's loss: graph replays are asynchronous, so the host waits while
             # queued steps still run.
@@ -1742,6 +1867,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("stage", choices=("prepare", "train", "plan", "tb"))
     ap.add_argument("--follow", type=float, default=0.0, help="tb: seconds between syncs of a live run (0: once)")
+
     for f, v in asdict(KConfig()).items():
         if isinstance(v, bool):
             ap.add_argument(f"--{f.replace('_', '-')}", action=argparse.BooleanOptionalAction, default=v)
