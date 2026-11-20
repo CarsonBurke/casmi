@@ -20500,13 +20500,27 @@ scores and completion flags before the CPU keying phase.
 The real writer preflight passed on Enveda qid 3. It wrote raw
 two-column likelihoods for four shortlist drawings, sampled eight
 CPU trajectories, scored seven written structures, ran the native
-issuer, and projected three valid `(qid, isomer_row)` pairs. It
+issuer, and exercised the catalogue writer with the old numeric ID join. It
 used 11.88 CPU-s and 4.56 GiB anon, which exceeded the memory
 forecast. The CPU path uses eager attention with an explicit
 query-axis broadcast of the native one-dimensional mask. The first
 eager attempt needed that CPU-only adjustment. CPU preflight verifies
 the real I/O and post-processing path. CUDA graph behavior is
 measured in the capped production leases.
+
+The numeric join paired two different query orderings. Native serving
+tables use the row number in the blinded input, while membership,
+catalogue windows and weights have their own panel IDs. The production
+join now verifies `molecule_id` one-to-one. The real audit moved
+1,478 of 2,000 Enveda IDs and 1,997 of 2,000 NP IDs. The replacement
+CPU fixture ran the full writer path on native query 35 in 13.85 CPU-s
+and 1.283 GiB scoped anon. It wrote four shortlist reads, used eight
+decode trajectories, read six sampled rows, and issued nine slots.
+Projection emitted two exact physical drawing matches for panel
+query 34. A separate run through the frozen W1 issuer and current
+truth-formula evaluation wrote the paired results on the same bag
+in 8.69 CPU-s and .741 GiB anon. The fixture validates identity and
+issue order, using a reduced candidate list.
 
 Before admitting the NP inverse GPU slice, exercise its packed
 reader and native reductions on two real NP candidate drawings
@@ -20529,6 +20543,28 @@ final LightGBM outputs preserved both keys and finite scores.
 The CPU test used 5.66 CPU-s and .646 GiB scoped anon. Its
 single real batch occupies 1.41 MB. Both writer GPU jobs were
 released after the real CPU issue and catalogue writes passed.
+
+For remaining forward leases, stage peak descriptors and offsets
+with the batch input. Write native densities and raw F scores on
+the GPU job and link the CPU layout into the readout input after
+the density write. Repeat the two-real-drawing CPU path through
+the final rank write to verify the split. Predict 4–20 CPU-s.
+The real CPU path took 5.13 CPU-s and .679 GiB scoped anon.
+The final lightGBM, native forward, and peak readout tables were
+bit-identical to the unsplit fixture.
+
+The signed forward-v2 historical sampler replay contains all 2,000
+Enveda held owners and all 8,438 of their eligible Enveda-180 scans.
+The masked replay measures frozen deployment behavior. The lead
+approved staged guard-clean W1 fitting before c2, with the frozen
+panel replay first in GPU priority. The planning band is 55–73
+leased GPU-min and 5–15 CPU-h for an inverse-driven first comparison,
+85–115 GPU-min and 7–21 CPU-h through full W1, before held-panel
+replay. The legacy c2 chain starts from random ws0 initialization
+on Enveda-containing data and has no clean ancestor. Clean c2
+would add 88–114 leased GPU-min and 4–7 CPU-h with shared clean F.
+It is deferred. [Itemized budget](docs/bench.md#guard-clean-incumbent-price) ·
+[Forward sampler evidence](data/tmp/toys_20261119/astra/challenge_native_sim/v2_exposure/training/RESULT.md)
 
 **Bound panels and corrected results.** Both frozen 2,000-owner
 rosters carry exact physical catalogue slices. Static prior

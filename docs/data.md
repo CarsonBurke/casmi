@@ -1553,6 +1553,16 @@ builder](../scripts/bench/incumbent_price.py) ·
 [Catalogue projection](../scripts/bench/incumbent_projection.py) ·
 [Replay launcher](../scripts/bench/incumbent_run.sh)
 
+After both ends of every contiguous tranche are signed, the
+arm's `incumbent-v1` directory combines issued lists, physical
+slots, per-query stage outcomes and catalogue q/q_prior. The
+manifest points to each native shortlist, F, stage-two and writer
+receipt. It keeps the full candidate and forward stores in place.
+The slot table records the native issuer's `scorer_key` and the
+benchmark's stereo-free `metric_key` in the original issue
+order. The publication includes chemical-cluster paired intervals.
+[Arm publisher](../scripts/bench/incumbent_publish.py)
+
 `data/tmp/bench_20261120/key_fill/plan` is the 656 MiB signed worklist
 for the full historical W1-formula C2 pool. `done/` records durable
 appends to the existing literal cache. The projection

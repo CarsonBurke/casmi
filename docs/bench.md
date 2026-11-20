@@ -393,8 +393,10 @@ processed re-deposits. Score new models on their common full
 truth-formula catalogue windows. Use a separately bound W1 replay
 to assess actual retrieval and stage behavior. Mask held reference
 rows before analogue selection and recompute library-match features.
-The masked frozen incumbent remains an exposure-affected deployment
-reference. Exposure can strengthen a shortcut or hurt a shifted read.
+The masked frozen incumbent measures legacy deployment behavior.
+The forward-v2 sampler replay places all 2,000 Enveda arm keys and
+their 8,438 eligible Enveda-180 corpus scans in optimizer batches.
+Use a guard-clean fit as the incumbent for model selection.
 
 The full active guard adds the two processed-copy overlays and
 the supplemental comparison against unindexed measured and
@@ -475,8 +477,8 @@ unchanged bag's predictions are reusable.
 ### Incumbent shortlist replay
 
 The lead approved up to 180 leased GPU-minutes across both arms.
-Read the Enveda arm first and measure its tranche rates before
-replaying the chemistry arm. The replay uses the frozen W1 and c2
+The first Enveda tranche measures the frozen stage profile and replay
+cost. The replay uses the frozen W1 and c2
 models, masked released references, native FP16 and at most 15
 minutes per GPU lease. Separate CPU scopes prepare inverse, forward,
 peak-readout and writer inputs and run the LightGBM rankers. The fresh
@@ -485,8 +487,12 @@ command reads only W1 shortlists; the larger catalogue windows
 are available to new models and static priors.
 
 Fresh shortlist score tables join on `(qid, ik14)` within a
-tranche receipt. Bind the physical `smiles` or the recorded
-writer-scored drawing before joining a model's scalar scores.
+tranche receipt. This `qid` is the serving query row. Join
+`molecule_id` to reach the panel `qid` used by the catalogue
+windows, weights and truth identities. Native and panel IDs differ for
+1,478 Enveda and 1,997 chemistry bags. The catalogue q/q_prior table
+uses panel `qid` with `isomer_row`. Bind the physical `smiles` or the
+recorded writer-scored drawing before joining a model's scalar scores.
 Retain raw stage-two scores, because the release's additive
 shortlist lift uses an extremum over each tranche. Each arm's
 writer carries the native RNG state and first-per-key scoring
@@ -504,40 +510,61 @@ path on CPU with reduced batch dimensions.
 [Masked reference receipt](../data/tmp/bench_20261120/incumbent-reference-v1/manifest.json) ·
 [Replay launcher](../scripts/bench/incumbent_run.sh)
 
-### Archived price of a collection-clean W1
+### Guard-clean incumbent price
 
-Production W1 has three LightGBM ensembles. The base stage-one ranker
-seeds guided retrieval, the guided stage-one ranker selects the top
-500, and stage two uses the forward channels. A declared fixed-roster
-comparison can refit only the guided and stage-two rankers. To replay
-the full pipeline, refit all three and regenerate guided candidates and
-the stage-two shortlist. Make the ranker training and readout folds
-respect the collection and formula guard. Audit or retrain forward v2
-and its peak readout before calling the whole incumbent clean.
-[Base/guided recipe](../data/tmp/guided/chain.sh) · [Stage-two recipe](../data/tmp/v10_g/fit.sh)
+Start with fresh v3_frag weights and the base and guided stage-one
+LightGBMs. Rebuild guided candidates from the fresh base ranker and
+issue its top 500. A shortlist refit that uses the available stage-one
+features gives an inverse-driven comparison at **55–73 leased GPU-min**
+and about **5–15 host CPU-h**. The production stage-two comparison adds
+fresh F, fold-matched peak readout and all 18 forward features. Budget
+**85–115 GPU-min and 7–21 CPU-h** through this W1 fit, before scoring
+either held arm. F fitting can run once the guard is staged, while
+CPU ranker steps proceed between inverse leases.
+[Base and guided recipe](../data/tmp/guided/chain.sh) ·
+[Stage-two recipe](../data/tmp/v10_g/fit.sh)
 
-| Component | Archived measured price |
-|---|---:|
-| v3_frag inverse fit | 2,098 leased GPU-s for 7,182 updates. Comparable NP fold fits took 1,473–1,600 GPU-s. |
-| Inverse scores for historical ranker training | 3,378 + 748 leased GPU-s for full base and guided reads. The old np/pub donor subset cuts the guided-union load from 102.33M to 60.16M candidate–scan requests before the new embargo. |
-| Base LightGBM fit and full-score output | 756 wall-s on 37.75M rows. |
-| Stage-two LightGBM fit and score | 98–128 wall-s in similar refits, with 1,245 process CPU-s on one fit plus OOF read. |
-| Forward v2 fit, shortlist scores, peak readout | 1,368, 451 and 69 leased GPU-s. |
+| Component | Leased GPU-min | Host CPU-h estimate | Depends on |
+|---|---:|---:|---|
+| Training masks and donor assembly | 0 | .5–2 | Both arms' signed joint guard and overlays, normalized identities, physical scan IDs, and held reference, selection and candidate-negative exclusions. |
+| v3_frag inverse fit | 35–40 | 1.2–4 | Guarded train and validation lists and decoys. The archived 7,182-update lease took 2,098 s and selected EMA step 5,130. |
+| Base and guided inverse training scores | 20–33 | 2–5 | Fresh inverse, guarded candidate pools and the regenerated guided additions. The old np/pub donor roster after bag exclusions has 43.67M base and 4.44M guided candidate–scan pairs. |
+| Base and guided LightGBM folds | 0 | 1–3 | Fresh inverse scores, masked analogues and library, and eligible priors and labels. The 118-feature base model seeds guided retrieval and the 123-feature model selects the new top 500. |
+| Inverse-driven shortlist LightGBM folds | 0 | .3–.8 | Fresh guided shortlist and its non-forward features. This is the optional first comparison. |
+| F-v2 fit | 23–26 | .6–2.5 | Guarded fragments, measured training and validation. The archived 1,368 s lease autoculled at step 6,364 and selected EMA step 5,180. |
+| Forward scores and peak densities | 4–13 | .5–1.5 | Fresh F and new donor shortlist, with native candidate–scan batching. The guarded old shortlist has 1.64M pairs. |
+| Five-fold peak readout | 1–3 | .2–.6 | Fresh F densities and observed peaks with the stage-two donor folds. |
+| Stage-two LightGBM folds | 0 | .3–.8 | Fresh inverse, three base forward channels and their 15 query/formula transforms, with out-of-fold peak scores. The fit uses 141 features. |
+| c2 clean pack, prior and template masks | 0 | .2–.5 | Guarded measured samples, teacher/template source and normalized keys in all prior inputs. |
+| Regenerate `synth` and `synth2` | 38–49 | 2.8–4.2 | Shared clean F-v2 and eligible acquisition conditions. The 8.38M-row `synth2` archive took 33.1 leased GPU-min and 8.8 active GPU-min. Stage host work outside the lease. |
+| Train ws0 → c0 → c2 from scratch | 50–65 | 1–2 | Clean packs, both synthetic stores, and guarded validation. The archive consumed 52.0 leased GPU-min and retained 12,000 + 3,000 + 3,000 updates. |
 
-Budget **1.4–2.5 leased GPU-hours** per guarded fit and a 154-owner replay
-using np/pub ranker donors, including an allowance for forward retraining.
-The lead declined retraining the frozen incumbent for the current panels.
-CPU retrieval, masks, features and LightGBM fits are separate. Reprice the full proposed read from native candidate–scan
-counts. H1's archived W1 replay used 501 leased GPU-s and 7,075 scoped
-CPU-s on 154 owners and 1,997 acquisitions. For the inverse fit, the
-recipe requires about 1.84M positive draws and 29.4M cross-head
-candidate slots. The old GPU-only rate gives about 1,355 GPU-s as an
-empirical work reference before loader, validation and capture. Reading
-c2 cleanly adds the parent writer, prior and forward synthetic lineage
-and needs a separate price. Current scoring uses
-`casmi.forward.predict.forward_scores_with_peaks`. The historical
-readout fit needs its frozen implementation or an explicit fold-aware
-port.
+The positive overlay leaves 1,721,967 of 1,907,084 inverse-fit scans
+and 1,729,204 of 1,914,339 forward-fit scans. The price uses 1,454
+whole old np/pub donor bags as a workload sample. New guided edits and
+negative vetoes change the final request count. CPU figures are
+planning bands anchored to archived trainer, batch-prep and fold work.
+Price extra upstream outer folds and held-panel inference separately.
+[Guard receipt](../data/bench/series-guard/weights-v3/report.json) ·
+[Staged replay costs](../data/tmp/bench_20261120/incumbent/enveda-series/00000-00128/phase-costs.json)
+
+Stop at W1 for a clean comparison without c2. A clean c2 adds
+**88–114 leased GPU-min and 4–7 CPU-h**, for about **170–230 GPU-min
+and 11–28 CPU-h** including W1. The served lineage is
+c2 step 3,000 ← c0 step 3,000 ← ws0 step 12,000 ← random initialization.
+The archived compatibility chain has no pre-Enveda checkpoint. Both
+writer packs make all 2,000 Enveda arm keys eligible for measured
+training. The normalized prior includes 225 of those keys, with 57 in
+`synth` and 225 in `synth2`. Both stores used the exposed F-v2
+checkpoint and Enveda-derived acquisition conditions. A 3,000-update
+guarded continuation from c2 costs about 7.4–12.5 GPU-min and inherits
+that exposure. The clean quote retains Enveda training inputs outside
+the joint guard. A collection-wide embargo would remove 43.8% of
+writer fit scans and require new synthetic condition and peak
+template sources. The lead approved W1 up through full stage two.
+The incumbent panel replays have GPU priority. Clean c2 is deferred.
+[Writer lineage and synth recipe](../data/tmp/aligned_20261116/predictions.md) ·
+[Forward sampler replay](../data/tmp/toys_20261119/astra/challenge_native_sim/v2_exposure/training/RESULT.md)
 
 ## Full-roster key pricing
 
