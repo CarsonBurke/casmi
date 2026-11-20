@@ -1,5 +1,6 @@
 """The writer kernel's seam in a frozen release (`kaggle/writer/w1.py`), with stub packages for both source trees."""
 
+import importlib.util
 import json
 import subprocess
 import sys
@@ -10,6 +11,7 @@ import polars as pl
 import pytest
 
 W1 = Path(__file__).resolve().parents[1] / "kaggle/writer/w1.py"
+BOOTSTRAP = W1.with_name("casmi_w1_writer.py")
 
 # A frozen release: its ranking, then answers by score, then the file.
 SUBMIT = """
@@ -123,3 +125,46 @@ def test_a_stage_that_read_few_queries_fails_the_run(trees):
     done = run("lambda n: n", read=0.4)
     assert done.returncode != 0 and "read only 0.40 of the queries" in done.stderr
     assert not (root / "submission.csv").exists()
+
+
+@pytest.fixture
+def bootstrap(tmp_path, monkeypatch):
+    for name in ("INPUT", "WORK", "TREE"):
+        monkeypatch.setenv(f"CASMI_{name}", str(tmp_path / name.lower()))
+    spec = importlib.util.spec_from_file_location("writer_bootstrap", BOOTSTRAP)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_bootstrap_refuses_to_choose_between_attached_overlays(bootstrap):
+    for directory in ("frozen", "fast"):
+        marker = bootstrap.INPUT / directory / "casmi-overlay.json"
+        marker.parent.mkdir(parents=True)
+        marker.touch()
+    with pytest.raises(ValueError, match="multiple casmi-overlay.json"):
+        bootstrap.find("casmi-overlay.json")
+
+
+def test_bootstrap_budgets_the_frozen_w1_and_writer_from_available_cores(bootstrap, monkeypatch):
+    for bundle, marker in (
+        ("competition", "test.parquet"),
+        ("assets", "casmi-assets.json"),
+        ("overlay", "casmi-overlay.json"),
+        ("writer", "casmi-writer.json"),
+    ):
+        path = bootstrap.INPUT / bundle / marker
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"mode": "ranker"}))
+    for bundle in ("overlay", "writer"):
+        (bootstrap.INPUT / bundle / "src").mkdir()
+    monkeypatch.setattr(bootstrap, "verify", lambda writer: None)
+    monkeypatch.setattr(bootstrap.os, "sched_getaffinity", lambda pid: {2, 8, 10})
+    calls = []
+    monkeypatch.setattr(bootstrap.subprocess, "run", lambda args, **kwargs: calls.append(args))
+    bootstrap.main()
+    run = calls[-1]
+    seam = run.index("--")
+    assert run[run.index("--workers") + 1] == "3"
+    submit = run[seam + 1:]
+    assert submit[submit.index("--workers") + 1] == "3"

@@ -41,6 +41,8 @@ START = time.monotonic()
 def find(name: str, required: bool = True) -> Path | None:
     """By name anywhere under the input root: mount paths differ between competition and dataset versions."""
     hits = sorted(glob.glob(f"{INPUT}/**/{name}", recursive=True))
+    if len(hits) > 1:
+        raise ValueError(f"multiple {name} files under {INPUT}: {hits}")
     if required and not hits:
         raise FileNotFoundError(f"{name} not found under {INPUT}")
     return Path(hits[0]) if hits else None
@@ -87,6 +89,7 @@ def main() -> None:
     source = TREE / "writer/src"
     shutil.copytree(writer / "src", source)
     rerun = bool(os.environ.get(RERUN))
+    workers = min(len(os.sched_getaffinity(0)), 8)
     print("W1:", overlay, "mode:", mode, "writer:", json.dumps(header), "rerun:", rerun, flush=True)
 
     def run(*args: object, path: Path = TREE / "src", module: bool = True) -> None:
@@ -101,15 +104,16 @@ def main() -> None:
         keep.mkdir(parents=True)
         run("casmi.aligned.serve", "--ranked", check.parent / "ranked.parquet", "--test", TREE / "data/test", "--run", writer / "run",
             *(x for k, v in header["arguments"].items() for x in (f"--{k}", v)), "--work", work,
-            "--workers", min(os.cpu_count() or 1, 8), "--out", keep / "answers.parquet", path=source)
+            "--workers", workers, "--out", keep / "answers.parquet", path=source)
         for name in ("report.json", "written.parquet"):
             if (work / name).exists():
                 shutil.copy(work / name, keep / name)
         stamp("writer stage checked; no submission")
         return
     run(writer / "w1.py", "--release", writer, "--source", source, "--test", TREE / "data/test", "--work", work,
+        "--workers", workers,
         *([] if rerun else ["--keep", keep]), "--", "--mode", mode, "--sample", test.parent / "sample_submission.csv",
-        "--out", WORK / "submission.csv", module=False)
+        "--workers", workers, "--out", WORK / "submission.csv", module=False)
     stamp("submission written")
 
 
