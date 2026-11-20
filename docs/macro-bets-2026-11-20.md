@@ -37,8 +37,11 @@ draft. Its corrections are folded in, and the retracted bet is listed at the end
   panels and −.483 on movable slots. The residual cannot find it either.
 - **The insert channel over-transferred.** On the board the inserts gave +.012, against +.006 offline. Astra's
   placement test shows why they are not worth more: the verifier (f0 + .1q) ranks c2's own writes above correct
-  catalogue truths (−.085 over all 2,750). Removing that self-preference is the same correction as removing the
-  structure offset.
+  catalogue truths (−.085 over all 2,750). That self-preference is not the structure offset T1 measures (Astra,
+  correction to e61534d). On 4,793 harmful own-write crossings the formula-only margin favours the truth by 4.50
+  nats. Native spectrum conditioning moves the score 10.01 nats toward the wrong write. Signed matched
+  wrong-spectrum controls leave +1.33 [.71, 2.04] for the coupled score. So it comes from how c2 reads the spectrum
+  against its own writes, not from a graph-only prior.
 - **The np pool is the right instrument but the wrong population** **(today)**. All 250 enveda-np-examples
   molecules have spectra in 3-9 other training libraries (mean 7.3), and 98.8% are in the catalogue. The hidden
   set's library-only probe scored .151. np-ex gains are therefore read through the judge, not np alone.
@@ -60,7 +63,9 @@ guards (`data/tmp/hardneg_20261120/`).
 
 The loss directly penalises the structure-dependent offset: the part of log q that ranks a rival above the truth
 whatever the spectrum. It does so with the spectrum in context, which pmi and the post-hoc readers could not. The
-own-write negatives target the self-preference that sinks the insert placement. This is the principle in macro §3
+own-write negatives are a separate target. They address the spectrum-conditioned preference for c2's own writes,
+which Astra's crossings show is not the graph-only offset. That is a second mechanism, and the gate reads it
+separately (C3 and placement), not by analogy to T1. This is the principle in macro §3
 (discriminative training with shared nuisance) applied to c2, the model whose gains transfer, rather than to F.
 
 **Why the evidence doesn't rule it out, and the two precedents that lower its odds.**
@@ -107,8 +112,10 @@ judge offline (red-team reconstruction from `rows.parquet`). Suppose the discrim
 
 **Mechanism.** The inserts over-transferred (board +.012 against +.006 offline), presumably because the hidden set
 has more absent truths than eval's simulated C3 weights. They are capped at 50 with a −.5 bias because the verifier
-ranks c2's own writes above correct catalogue truths. With Bet 1's own-write negatives, that failure is what the
-model is trained against. A verifier that separates truths from c2's own near writes lets the insert count and bias
+ranks c2's own writes above correct catalogue truths. That preference is spectrum-conditioned: formula-only
+favours the truth by 4.50 nats, and conditioning moves it 10.01 nats toward the write (Astra). Bet 1's own-write
+negatives train against exactly that pair, with the spectrum in context. Whether that removes it is what this
+bet's gate reads. A verifier that separates truths from c2's own near writes lets the insert count and bias
 grow without displacing listed truths. Displacement is what costs −.168 in the placement test.
 
 **Why the evidence doesn't rule it out.** The placement losses were all measured with the old verifier (f0 + .1q).
@@ -130,13 +137,15 @@ If the hidden absent share is about .35-.4, raising those truths' RR from about 
 measurements today make the obvious builds weak **(today)**:
 - **Editing a catalogue relative.** For the 138 never-listed eval C3 truths, the nearest COCONUT/LOTUS relative has
   median Morgan-2 Tanimoto .50, and only 33% have a relative at ≥ .7. Truths .510 already ranks in the top 25 sit at
-  .65. So relative-editing reaches at most about a third of what is missed, on a population closer to the library
-  than the hidden set (`nn_catalogue.py`).
+  .65. This measures subset availability: a third of the missed truths have a close catalogue relative. It is
+  not an upper bound on edit reach. Edits can reach truths below .7 (Astra: BOND2 query 25030 is an exact-key hit
+  whose best donor is .604). `nn_catalogue.py` also excludes only the standard InChIKey-14 equal to the metric key,
+  not every tautomer alias, so the statistic is not a rigorous C3 mask (`nn_catalogue.py`).
 - **Glycoside or tailoring enumeration.** 10% of C3 misses are glycosides, and 6% have their aglycone in the
   catalogue. That is worth ≤ .002 (`glyco.py`).
 
-The writer that matters is c2 itself, so Bet 1 is the writing route too. No separate generator should be funded.
-denovo's edit search stays on its existing gate (native net ≥ +.005).
+Bet 1 also changes c2 as a writer. Alternate writers (denovo's edit search and others) stay open, each judged by
+its actual net-C3 gate (native net ≥ +.005), not by these availability numbers.
 
 ## Retracted or closed (do not re-propose)
 
