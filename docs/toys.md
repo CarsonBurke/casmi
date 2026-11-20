@@ -118,6 +118,11 @@ Results and status: ABLATIONS.md entries named `toy-*`.
   matched spectrum swaps have only 8 NP queries. So the writer's samples carry structure information that no single
   complete proposal holds. The cheap use is site/edit ranking on existing misses; it does not yet justify training a
   new NP writer.
+  Follow-up (Astra, same dir): the simplest use fails. With the first graph fixed, repairing its bond inventory from
+  the query's own other 31 samples gains only +.006 F1 [-.021, .034] over a matched placebo (another query's 31,
+  matched on formula/library/adduct/domain/bag size). Only 3 of 547 misses have an exact rooted one-bond crossover
+  from the first graph (.002 representation RR@25), 18 with any two sources, 53 under a looser bond-inventory
+  oracle. Hard crossover is deprioritised. Sample consensus survives only as a feature that selects valid edits.
 - Writer outputs on natural lists (2026-11-20, Astra, `astra/challenge_writer/writer.json`). On all 688 clean-z
   queries, the actual writes plus the full same-formula DB were scored with no truth injection:
   - writer order: RR@25 .031;
