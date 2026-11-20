@@ -3,7 +3,7 @@ the writer did not write, when the score is the world's own likelihood?
 
     python -m casmi.one.fsearch prepare --world W --out OUT [--queries 120] [--ions 300]     # CPU
     python -m casmi.one.fsearch run --out OUT --arm verifier|oracle|random [--shard I --shards N]  # verifier: GPU
-    python -m casmi.one.fsearch rescore --src OUT --out OUT2 --run R --world W [--shard I]       # GPU
+    python -m casmi.one.fsearch rescore --out OUT [--src OUT0 --shard I] --run R --world W     # GPU
     python -m casmi.one.fsearch report --out OUT
 
 Queries: a uniform draw (seed 0) of the clean-z queries whose truth arm A did not write (basin line 2's written set,
@@ -318,40 +318,62 @@ def _graphs(smiles: list[str]) -> tuple[list[tuple[np.ndarray, np.ndarray, np.nd
     return out, usage.process()
 
 
-def rescore(src: Path, dst: Path, shard: int, run_dir: Path, eps: float, world: Path, chunk: int = 2000, rows: int = 150_000) -> None:
-    """DST/verifier/visited_<shard>.parquet: SRC's verifier-arm visited set with every score replaced by another
-    verifier's (`run_dir`). DST holds that verifier's queries and near scores (`prepare`). Ranking a set the search did
-    not select by this verifier's errors separates "a larger list" from "a list chosen by the guide" in a search
-    guided by this verifier."""
+def _score(pool, verifier: Verifier, qids: list[int], smiles: list[str], wids: dict[int, np.ndarray], workers: dict[int, dict],
+           chunk: int = 2000, rows: int = 150_000) -> tuple[np.ndarray, int]:
+    """Per (query, SMILES) its verifier score over the query's world spectra (-inf where unreadable), drawing graphs
+    in `pool` one search round's worth at a time, as `run` holds and scores them; and the count RDKit refused."""
+    score = np.full(len(smiles), -np.inf)
+    unreadable = 0
+    for lo in range(0, len(smiles), rows):
+        graphs = []
+        for part, cpu in pool.imap(_graphs, [smiles[i:i + chunk] for i in range(lo, min(lo + rows, len(smiles)), chunk)]):
+            workers[cpu["pid"]] = cpu
+            graphs += part
+        at = [lo + i for i, g in enumerate(graphs) if g is not None]
+        unreadable += len(graphs) - len(at)
+        if at:
+            score[at] = verifier([graphs[i - lo] for i in at], [wids[qids[i]] for i in at])
+    return score, unreadable
+
+
+def rescore(src: Path | None, dst: Path, shard: int, run_dir: Path, eps: float, world: Path) -> None:
+    """Score through `Verifier`, the path products are scored by, so every compared score shares one path:
+    - always DST's lists: the truth (queries.parquet `truth_score`) and A's written structures (near_scores.parquet
+      `score`), which `prepare` took from the fread read; those are kept as `truth_score_read` / `score_read`;
+    - with `src`, DST/verifier/visited_<shard>.parquet: SRC's verifier-arm visited set with every score replaced by
+      this verifier's. Ranking a set the search did not select by this verifier's errors separates "a larger list"
+      from "a list chosen by the guide"."""
     from multiprocessing import get_context
 
     from casmi import usage
 
     t0 = time.monotonic()
-    v = pl.read_parquet(src / "verifier" / f"visited_{shard}.parquet")
     q = pl.read_parquet(dst / "queries.parquet")
+    near = pl.read_parquet(dst / "near_scores.parquet")
     wids = dict(zip(q["qid"].to_list(), [np.asarray(x, np.int64) for x in q["world_ids"].to_list()], strict=True))
-    smiles = v["smiles"].to_list()
-    qids = v["qid"].to_list()
-    score = np.full(v.height, -np.inf)
-    unreadable = 0
     workers: dict[int, dict] = {}
+    report: dict = {"src": str(src) if src else None, "shard": shard, "run": str(run_dir)}
     with usage.Scope() as scope, get_context("forkserver").Pool(WORKERS) as pool:
         verifier = Verifier(run_dir, eps, world / "spectra")
-        for lo in range(0, v.height, rows):  # one search round's worth at a time, as `run` holds and scores them
-            graphs = []
-            for part, cpu in pool.imap(_graphs, [smiles[i:i + chunk] for i in range(lo, min(lo + rows, v.height), chunk)]):
-                workers[cpu["pid"]] = cpu
-                graphs += part
-            at = [lo + i for i, g in enumerate(graphs) if g is not None]
-            unreadable += len(graphs) - len(at)
-            score[at] = verifier([graphs[i - lo] for i in at], [wids[qids[i]] for i in at])
-    (dst / "verifier").mkdir(parents=True, exist_ok=True)
-    v.with_columns(score=pl.Series(score)).write_parquet(dst / "verifier" / f"visited_{shard}.parquet")
-    report = {"src": str(src), "shard": shard, "rows": v.height, "unreadable": unreadable, "run": str(run_dir),
-              "seconds": time.monotonic() - t0, "gpu_s": verifier.gpu_s,
-              "workers_cpu_s": sum(x["cpu_s"] for x in workers.values()), "main": usage.process(), "scope": scope.report()}
-    (dst / f"rescore_{shard}.json").write_text(json.dumps(report, indent=1, default=float) + "\n")
+        if "truth_score_read" not in q.columns:
+            ts, bad_t = _score(pool, verifier, q["qid"].to_list(), q["truth_smiles"].to_list(), wids, workers)
+            ns, bad_n = _score(pool, verifier, near["qid"].to_list(), near["smiles"].to_list(), wids, workers)
+            q = q.rename({"truth_score": "truth_score_read"}).with_columns(truth_score=pl.Series(ts))
+            near = near.rename({"score": "score_read"}).with_columns(score=pl.Series(ns))
+            q.write_parquet(dst / "queries.parquet")
+            near.write_parquet(dst / "near_scores.parquet")
+            report |= {"truths": q.height, "near": near.height, "unreadable_lists": bad_t + bad_n,
+                       "truth_abs_diff_max": float((q["truth_score"] - q["truth_score_read"]).abs().max()),
+                       "near_abs_diff_max": float((near["score"] - near["score_read"]).abs().max())}
+        if src is not None:
+            v = pl.read_parquet(src / "verifier" / f"visited_{shard}.parquet")
+            score, bad = _score(pool, verifier, v["qid"].to_list(), v["smiles"].to_list(), wids, workers)
+            (dst / "verifier").mkdir(parents=True, exist_ok=True)
+            v.with_columns(score=pl.Series(score)).write_parquet(dst / "verifier" / f"visited_{shard}.parquet")
+            report |= {"rows": v.height, "unreadable": bad}
+    report |= {"seconds": time.monotonic() - t0, "gpu_s": verifier.gpu_s,
+               "workers_cpu_s": sum(x["cpu_s"] for x in workers.values()), "main": usage.process(), "scope": scope.report()}
+    (dst / f"rescore_{'lists' if src is None else shard}.json").write_text(json.dumps(report, indent=1, default=float) + "\n")
     print(json.dumps(report, indent=1, default=float))
 
 
@@ -384,8 +406,9 @@ def report(out: Path) -> None:
         if d.name == "verifier":
             near = pl.read_parquet(out / "near_scores.parquet") if (out / "near_scores.parquet").exists() else None
             pool = v.select("qid", "ik", "score")
-            if near is not None:
-                pool = pl.concat([pool, near.select("qid", "ik", "score")]).unique(["qid", "ik"], keep="first")
+            if near is not None:  # the starts (round 0) are near rows: take their scores from the list, scored as it is
+                pool = pl.concat([v.filter(pl.col("round") > 0).select("qid", "ik", "score"),
+                                  near.select("qid", "ik", "score")]).unique(["qid", "ik"], keep="first")
             rivals = (pool.join(q.select("qid", "truth_ik", "truth_score"), on="qid").filter(pl.col("ik") != pl.col("truth_ik"))
                       .group_by("qid").agg(b=(pl.col("score") > pl.col("truth_score")).sum(),
                                            t=(pl.col("score") == pl.col("truth_score")).sum(), best_rival=pl.col("score").max()))
@@ -410,7 +433,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("stage", choices=("prepare", "run", "rescore", "report"))
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--src", type=Path, help="rescore: the search whose verifier-arm visited set is rescored into OUT")
+    ap.add_argument("--src", type=Path, help="rescore: also rescore this search's verifier-arm visited set into OUT")
     ap.add_argument("--world", type=Path, default=ROOT / "data/tmp/toys_20261119/synth/w1")
     ap.add_argument("--run", type=Path, default=ROOT / "runs/one/forward/f0/step4737")
     ap.add_argument("--arm", choices=("verifier", "oracle", "random"))

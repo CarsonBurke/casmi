@@ -67,10 +67,11 @@ def test_report_scores_reach_rank_and_misses(tmp_path):
     """Four queries: found and first; missed behind a rival; missed though it beats every rival; found tied with one."""
     q = pl.DataFrame({"qid": [1, 2, 3, 4], "truth_ik": ["T1", "T2", "T3", "T4"], "truth_score": [5.0, 5.0, 5.0, 5.0]})
     q.write_parquet(tmp_path / "queries.parquet")
-    pl.DataFrame({"qid": [1, 3], "ik": ["N1", "N3"], "score": [3.0, 1.0]}).write_parquet(tmp_path / "near_scores.parquet")
+    # A4 is a start (round 0): its stale search-time score (9) yields to the list's (5, a tie with the truth)
+    pl.DataFrame({"qid": [1, 3, 4], "ik": ["N1", "N3", "A4"], "score": [3.0, 1.0, 5.0]}).write_parquet(tmp_path / "near_scores.parquet")
     (tmp_path / "verifier").mkdir()
     pl.DataFrame({"qid": [1, 1, 2, 3, 4, 4], "round": [0, 2, 1, 1, 0, 1], "smiles": ["C"] * 6,
-                  "ik": ["A1", "T1", "A2", "A3", "A4", "T4"], "score": [4.0, 5.0, 6.0, 2.0, 5.0, 5.0],
+                  "ik": ["A1", "T1", "A2", "A3", "A4", "T4"], "score": [4.0, 5.0, 6.0, 2.0, 9.0, 5.0],
                   "sim": [.2, 1.0, .3, .4, .5, 1.0]}).write_parquet(tmp_path / "verifier" / "visited_0.parquet")
     fsearch.report(tmp_path)
     r = json.loads((tmp_path / "report.json").read_text())["verifier"]
