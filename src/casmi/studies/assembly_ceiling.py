@@ -729,7 +729,7 @@ class SitePrior:
     def _tensors(d: pl.DataFrame):
         import torch
 
-        d = d.sort(["ex", "side"])
+        d = d.sort(["ex", "side"], maintain_order=True)  # stable: a caller's order within a side is kept
         ex_codes = d["ex"].rank("dense").to_numpy().astype(np.int64) - 1
         return {"ex": torch.from_numpy(ex_codes), "side": torch.from_numpy(d["side"].to_numpy().astype(np.int64)),
                 "h0": torch.from_numpy(d["h0"].to_numpy()), "h1": torch.from_numpy(d["h1"].to_numpy()),
@@ -740,24 +740,7 @@ class SitePrior:
     @staticmethod
     def nll(U, V, W, x):
         """Mean negative log-probability of the true class pair."""
-        import torch
-
-        E = x["E"]
-        s = U[x["h0"]] + V[x["h1"]] + x["logn"]
-        slot = (x["ex"] * 2 + x["side"]) * SITE_TYPES + x["ty"]
-        mx = torch.full((E * 2 * SITE_TYPES,), -torch.inf).scatter_reduce(0, slot, s.detach(), "amax")
-        se = torch.zeros(E * 2 * SITE_TYPES).index_add(0, slot, torch.exp(s - mx[slot]))
-        present = torch.isfinite(mx)
-        lse = torch.where(present, torch.log(se.clamp_min(1e-30)) + torch.where(present, mx, 0.0), -1e4)
-        lse = lse.view(E, 2, SITE_TYPES)  # -1e4 where a type is absent: no weight, no NaN gradient
-        Ws = (W + W.T) / 2
-        total = torch.logsumexp((lse[:, 0, :, None] + lse[:, 1, None, :] + Ws).view(E, -1), 1)
-        tr = x["true"]
-        st, et, sd, ty = s[tr], x["ex"][tr], x["side"][tr], x["ty"][tr]
-        o = torch.argsort(et * 2 + sd)
-        st, ty = st[o].view(E, 2), ty[o].view(E, 2)
-        true = st[:, 0] + st[:, 1] + Ws[ty[:, 0], ty[:, 1]]
-        return (total - true).mean()
+        return pair_nll(U[x["h0"]] + V[x["h1"]] + x["logn"], W, x)
 
     @classmethod
     def fit(cls, d: pl.DataFrame, l2: float, steps: int = 400):
@@ -780,6 +763,28 @@ class SitePrior:
 
         return float(self.nll(torch.from_numpy(self.U), torch.from_numpy(self.V), torch.from_numpy(self.W),
                               self._tensors(d)))
+
+
+def pair_nll(s, W, x):
+    """Mean negative log-probability of the true class pair of each example, a pair's score being its two site
+    scores `s` (one per site row of `SitePrior._tensors`' order) plus the symmetrised type term W."""
+    import torch
+
+    E = x["E"]
+    slot = (x["ex"] * 2 + x["side"]) * SITE_TYPES + x["ty"]
+    mx = torch.full((E * 2 * SITE_TYPES,), -torch.inf).scatter_reduce(0, slot, s.detach(), "amax")
+    se = torch.zeros(E * 2 * SITE_TYPES).index_add(0, slot, torch.exp(s - mx[slot]))
+    present = torch.isfinite(mx)
+    lse = torch.where(present, torch.log(se.clamp_min(1e-30)) + torch.where(present, mx, 0.0), -1e4)
+    lse = lse.view(E, 2, SITE_TYPES)  # -1e4 where a type is absent: no weight, no NaN gradient
+    Ws = (W + W.T) / 2
+    total = torch.logsumexp((lse[:, 0, :, None] + lse[:, 1, None, :] + Ws).view(E, -1), 1)
+    tr = x["true"]
+    st, et, sd, ty = s[tr], x["ex"][tr], x["side"][tr], x["ty"][tr]
+    o = torch.argsort(et * 2 + sd)
+    st, ty = st[o].view(E, 2), ty[o].view(E, 2)
+    true = st[:, 0] + st[:, 1] + Ws[ty[:, 0], ty[:, 1]]
+    return (total - true).mean()
 
 
 def prior() -> dict:
