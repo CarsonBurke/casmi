@@ -399,9 +399,24 @@ and summed teacher-forced losses under six token laws for 6,192 distinct cached 
 known-path reach and costs (5,609 B). The builder is `scripts/denovo/decoder_law.py`, job
 21698. The graph-mass decision and the D1 entry in ABLATIONS consume these outputs.
 
+The D1 draw-budget export `draw_budget.parquet` (22,422 B) gives each of 688 clean-z
+targets its cached spelling support, expected reach at 512 draws, and draw count for
+50% reach of the known paths. `draw_budget.json` (839 B) binds the existing score file
+and records quantiles and scoped cost. Builder `python -m scripts.denovo.draw_budget`
+reads the baseline masked scores and reconciles the original D1 summaries. The lead's
+reach diagnosis and the D1 ABLATIONS entry consume the export.
+
 `headroom.json` (5,793 B) is the D2 source/formula ceiling and mixture grid from the D0
 receipts, built by `scripts/denovo/headroom.py`. `series_reach.json` (3,807 B) carries the
 1,313-query D3 comparison as raw summaries and ten common cells with counts, rates and
 effective sample sizes. `scripts/denovo/series_reach.py` reads the archived v3 A read and
 gathers existing heavy-atom counts from wpack2. The D2/D3 ABLATIONS entries and generation
 decision consume both receipts.
+
+D4's `probability_wall.parquet` (80,990 B) contains all 564 A misses, training and prior
+similarities, F ranks, and canonical conditional/formula-only margins for two physical
+emitted rivals. `probability_wall.json` (36,229 B) carries crossed cells, archived T-C
+wrong-bag summaries, and resources. `probability_wall_first.json` (21,670 B) retains the
+first host-cost receipt. `scripts/denovo/probability_wall.py` reads D1, the existing
+A and F score archives, K1 forced-truth read and T-C result. Consumers are D4 in ABLATIONS
+and the next writer-mechanism decision.

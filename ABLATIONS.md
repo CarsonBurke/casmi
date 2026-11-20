@@ -12563,6 +12563,17 @@ Other scope notes:
   - Estimate about 2 GPU-min per arm, to be profiled. Not queued; it needs approval.
 - T-A and T-B (fingerprint probe of the inverse space) are unblocked and not run.
 
+D1 postprocessing publishes one row per target with the summed probability of its nine
+known paths, P512 and the minimum draw count for 50% reach of those paths. All 688 counts
+were finite. The median is 78.0 million across all targets. The old-miss medians and P512
+replicate the original report. Draw counts use Float64, so very large stored counts have
+approximate integer precision. They upper-bound the corresponding whole-key budgets
+under the same reconstructed independent-draw law. Postprocessing used .982 scoped
+CPU-s against .36 predicted, including interpreter startup and input/output. Peak RSS
+was .087 GiB and anonymous peak .036 GiB. No additional GPU inference.
+[Per-target budgets](data/tmp/denovo_20261119/draw_budget.parquet) ·
+[Input hash and usage](data/tmp/denovo_20261119/draw_budget.json).
+
 ### D2 · Generation and judgement headroom by population (2026-11-19, completed, CPU)
 
 D0 availability labels, retained writer keys and issued metric-key RR@25, with no new scoring.
@@ -12618,3 +12629,70 @@ The .510 native replay matches all 2,750 per-query rewards. On C2 (1,428 queries
 On 688 clean-z targets, the nine-path D1 law would yield 74.42 hits (SD 3.81) if it captured all graph mass and batches were independently sampled from that reconstructed law. A’s original 512-draw batches found 124. The incremental decoder’s archived sampled-path mass exceeds the nine-spelling estimate by over 1 nat on 21 hits, including 18 with literally identical canonical output. Taking the maximum of these overlapping lower bounds increases estimated known-path reach from .1082 to .1231, and .0514 to .0707 on NP-like targets. Raw sampled paths are unavailable. Additional traversals and offline/incremental score differences still need to be distinguished, especially on the 564 original misses. [Per-query evidence, numerical assumptions and CPU receipt](data/tmp/toys_20261119/astra/challenge_decoder_mass/RESULT.md)
 
 The original six-accession GNPS direct-Gold confirmation file yields zero fresh structures. All five unique physical spectra copy Pluskal acquisitions under conflicting structures. All have fewer than four peaks and had escaped the original copy map. Preserve the original file and exclude it from confirmation. [Exact conflict pairs](data/tmp/toys_20261119/astra/challenge_f0_placement/policy/gnps2_direct_gold/disposition.json)
+
+### D4 · Clean-z misses by F rank and training proximity (2026-11-19, completed, CPU)
+
+All 564 clean-z misses of writer A step 15000 at 512 draws. Nearest-training Tanimoto
+is the v3 holdout's distance to eligible measured training, with .6 fixed as the
+near/far split. F is step 4737. Insert the true key for the archived diagnostic
+contest against natural A writes, score expected RR at ties, and count first and
+positive RR@25. This prices a verifier with the truth made available.
+
+| Training similarity | F first | F 2–25 | Outside 25 | F unsupported |
+|---|---:|---:|---:|---:|
+| <.5 | 78 | 94 | 104 | 1 |
+| .5–.6 | 29 | 26 | 70 | 0 |
+| .6–.7 | 15 | 11 | 46 | 0 |
+| ≥.7 | 50 | 19 | 21 | 0 |
+
+Reproduced 322/563 credited and 172 first among F-supported misses. Adding the whole
+DB formula bucket leaves 313 credited and 169 first. F credits 227/402 distant
+(<.6) versus 95/162 nearer misses. On NP-like queries it credits 45/104 distant and
+22/53 nearer, 67/157 overall. The largest cell is distant with positive F RR.
+An absolute claim about F's spectra needs a same-rival, wrong-bag control.
+
+The paired formula-only and conditional q scores use the archived canonical
+serialization. Truth-minus-rival medians on F-first cases were as follows. Compute
+PMI per pair as conditional minus formula-only before taking medians. Columns need
+not add after aggregation.
+
+| F-first group | n | Median path length | q / prior / PMI against A first write | q / prior / PMI against top-F write |
+|---|---:|---:|---:|---:|
+| Training similarity <.6 | 107 | 48 | −10.87 / −4.52 / −3.91 | −3.74 / −1.57 / −1.13 |
+| Training similarity ≥.6 | 65 | 105 | −17.17 / −27.30 / +6.91 | +25.01 / +13.63 / +8.72 |
+
+The first write is selected by the actual generator, and top-F by the native
+forward score. The pair joins use the archive's raw structure IDs. The metric-key
+rank replay handles aliases separately, and a crossed scoring comparison needs one
+pinned physical drawing per key. Canonical q margins and these selected rivals are
+proxies for the underlying graph distribution.
+The prediction that q would trail for both groups failed against the F-selected
+rival. Choosing A's actual first write recovers a negative conditional median for
+both. Formula-only preference matters even where F reads the query; longer paths
+coincide with the largest nearer-group prior deficits.
+
+Archived T-C supplies a partial intervention on F. On 302 D4 misses with same-formula,
+same-library/domain/adduct donor bags, the mean fraction of sampled lower-ranked
+writes that the truth beats is .845 on the true spectra and .571 on donor spectra.
+For distant other chemistry it is .872/.492 (179 queries); for distant NP it is
+.745/.571 (38). Against the original F-selected top 25, 109 truths lead on the
+native spectra and 32 on donors. T-C pairs use matched subsets, nearest collision
+energy, and possible donor reuse, with BF16 GPU native scores and FP32 CPU donor
+scores. That last rank contrast has selection on the native score. The paired
+writer spectrum interaction remains unmeasured.
+
+Decision: prioritize transferring query-specific F evidence into proposals for the
+distant, F-readable cell. Keep scaffold/partial-graph conditioning as a distinct
+hypothesis for near, long-path cases with positive PMI. Drop standalone graph
+marginalization from the next round until identical sampled trajectories show a
+material objective benefit. Astra found additional mass on archive hits beyond
+D1's cached paths; the complete-path probability on the misses remains open.
+
+Final streaming run used .746 scoped CPU-s, .298 GiB process RSS and .196 GiB
+anonymous peak, zero GPU. The first run's .794 GiB anonymous peak exceeded the
+forecast because materialized score joins preceded filtering. Pushing projected
+query filters into the scans and using streaming reduced that peak.
+[Predictions](data/tmp/denovo_20261119/PREDICTIONS.md) ·
+[Paired query rows](data/tmp/denovo_20261119/probability_wall.parquet) ·
+[Cells and resources](data/tmp/denovo_20261119/probability_wall.json) ·
+[First receipt](data/tmp/denovo_20261119/probability_wall_first.json).
