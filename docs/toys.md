@@ -150,3 +150,12 @@ Results and status: ABLATIONS.md entries named `toy-*`.
 
   Transport to rivals without spectra remains the larger unknown. A pilot should acquire exact difficult molecular
   pairs across conditions.
+- T-B outer (2026-11-20, frozen config, folds 1-4, 1,247 held-out views; ABLATIONS `toy-discriminate`):
+  - fragment-explanation RR .405 (top-1 .241; far .605, mid .640, near .777), against a prediction of .38-.44 and a
+    fold-0 development score of .429;
+  - same clean eval queries: np-ex frag .455 / c2 .610 / F .337 (n=25), pub frag .328 / c2 .407 (n=9);
+  - by the pre-registered rule (within .05 of c2), frag is a feature, not the reader;
+  - membership trap withdrawn: matched within views, fitted truths sit at the 88.8th rival percentile and unseen
+    truths at the 88.0th; generic DB rivals at the 49.8th;
+  - failures per token support: identical ~30%, small difference ~33%, clear difference ~37%; the evidence the
+    model ignored favours the truth in ~12%.

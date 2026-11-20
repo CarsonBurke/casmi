@@ -66,9 +66,10 @@ Direction 2026-11-20 (user): go hard on de novo (C3); C2 very ambitiously. Agent
 served by the deadline), lit-denovo and lit-spec (recent literature; critique of our forward/inverse/writer choices).
 The toys so far (docs/toys.md, with Astra's corrections): today's writing mechanisms achieve <= .03 each, which is not
 a limit; the full-window ceiling and the C2 headroom are unmeasured (the .61-.79 cap and the .30 budget are withdrawn);
-the prior's value depends on candidate source; T-B's fragment-explanation scorer leads in flavonoids (.429 vs F .275 on fold 0, which is
-development after nine rounds of selection on it; the frozen outer test is pending). The membership trap (listwise
-scorers rank training truths above novel ones) is a hypothesis awaiting a matched within-query test.
+the prior's value depends on candidate source; T-B's frozen outer test (folds 1-4, 1,247 views): the fragment-explanation scorer gets RR .405,
+beating F (.337) but below c2 on the same clean queries (np-ex .455 vs .610, n=25), so it is a feature, not the
+spectrum reader. The membership trap is withdrawn: fitted and unseen truths sit at the same rival percentile;
+real same-formula natural products crowd novel truths (plausibility, not memorisation).
 
 Machine 2026-11-19: NVIDIA userspace 620.70 vs loaded module 615.71 breaks NVML until a reboot. Workaround:
 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:False`.
