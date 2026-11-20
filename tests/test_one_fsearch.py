@@ -78,3 +78,9 @@ def test_report_scores_reach_rank_and_misses(tmp_path):
     assert abs(r["rr"] - (1 + 0 + 0 + .75) / 4) < 1e-9
     assert abs(r["rr_if_every_truth_were_found"] - (1 + .5 + 1 + .75) / 4) < 1e-9
     assert r["found_ranked_first"] == 0.5 and r["misses_with_a_rival_ge_truth"] == 0.5
+
+
+def test_graphs_keep_order_and_mark_refusals():
+    out, cpu = fsearch._graphs([SEED, "not a smiles", TRUTH])
+    assert out[1] is None and cpu["cpu_s"] >= 0
+    assert all(len(g[0]) == 13 for g in (out[0], out[2]))
