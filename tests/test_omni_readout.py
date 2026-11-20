@@ -434,8 +434,9 @@ def model_cfg(names) -> ForwardConfig:
 def omni(names, **kw):
     from casmi.omni.model import OmniConfig, OmniModel
 
-    cfg = OmniConfig(model_cfg(names), emission="kinetics", adducts=names, query=True, readout=True, matching="donor",
-                     prior="none", d_row=24, query_dim=32, query_heads=2, d_q=16, readout_dim=32, readout_heads=4, **kw)
+    cfg = OmniConfig(model_cfg(names), **dict(
+        emission="kinetics", adducts=names, query=True, readout=True, matching="donor", prior="none", d_row=24,
+        query_dim=32, query_heads=2, d_q=16, readout_dim=32, readout_heads=4) | kw)
     torch.manual_seed(0)
     return OmniModel(cfg)
 

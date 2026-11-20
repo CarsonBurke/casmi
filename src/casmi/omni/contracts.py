@@ -400,7 +400,8 @@ class QueryOut(NamedTuple):
     (where it would shrink trivially). Per distinct peak (upeaks,): gate, the bounded noise logit (|t| <=
     `casmi.forward.model.NOISE_GATE_BOUND`; E reads it through the batch's peak_u), and state (upeaks, d_q),
     q_p, R's and G's peak input (None where neither runs). gate_cap (len(CAP_STATS),) float64: how deep the valid
-    peaks' gate logits sit in the bound (`casmi.forward.model.cap_stats`), a monitor (None: not reported)."""
+    peaks' gate logits sit in the bound (`casmi.forward.model.cap_stats`), a monitor (None: not reported). query_h,
+    peak_h, peak_query, peak_valid: the trunk's final states J pools (`casmi.omni.inverse`)."""
 
     z: torch.Tensor
     du1: torch.Tensor
@@ -411,6 +412,12 @@ class QueryOut(NamedTuple):
     gate: torch.Tensor
     state: torch.Tensor | None
     gate_cap: torch.Tensor | None = None
+    # J's inputs (`casmi.omni.inverse`): per query the mean of its valid slots' final states (queries, d); per distinct
+    # peak its final state (upeaks, d), its query (upeaks,) int64 and whether it is a real peak (upeaks,) bool.
+    query_h: torch.Tensor | None = None
+    peak_h: torch.Tensor | None = None
+    peak_query: torch.Tensor | None = None
+    peak_valid: torch.Tensor | None = None
 
 
 class EdgeTable(NamedTuple):

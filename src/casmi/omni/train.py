@@ -181,6 +181,8 @@ LADDER["omni"] = LADDER["emission"] | {
 LADDER["omni-control"] = LADDER["omni"] | {"query": False, "readout": False}
 # List context in R (`readout.py`'s list term; data/tmp/omni_20261116/list_r_design.md): R_list, read against omni.
 LADDER["omni-list"] = LADDER["omni"] | {"readout_list": True}
+# The inverse channel J (`casmi.omni.inverse`), added to R's cell term: read against omni (and omni-full2/e1-units).
+LADDER["omni-inv"] = LADDER["omni"] | {"inverse": True}
 assert not any(k in p and t in p for p in LADDER.values() for k, t in EPOCH_TWINS.items()), "a preset gives both twins"
 
 
@@ -205,6 +207,10 @@ class OConfig(KConfig):
     prior: str = "head"  # "head" | "none" | "scalar" (full arm; the mle arm has none)
     readout_grad: bool = False
     readout_list: bool = False  # R's list term (`OmniConfig.readout_list`): reads add it per query (`QueryLayout`)
+    inverse: bool = False  # J (`OmniConfig.inverse`)
+    inverse_grad: bool = False
+    inverse_dim: int = 128
+    inverse_heads: int = 4
     qce_weight: float = 1.0
     # R's gauge pin (`objective.gauge`): its weight in the matching; 0 sizes it at the first combined step to
     # `gauge_share` of that batch's matching loss per nat^2 (the pin is 0 at init: R starts at 0), then fixes it.
@@ -375,7 +381,8 @@ class OConfig(KConfig):
                           readout_grad=self.readout_grad, adducts=adducts, d_row=self.d_row, d_psi=self.d_psi,
                           query_dim=self.query_dim, query_layers=self.query_layers, d_z=self.d_z, d_q=self.d_q,
                           readout_dim=self.readout_dim, readout_heads=self.readout_heads,
-                          readout_list=self.readout_list)
+                          readout_list=self.readout_list, inverse=self.inverse, inverse_grad=self.inverse_grad,
+                          inverse_dim=self.inverse_dim, inverse_heads=self.inverse_heads)
 
     def edges_path(self) -> Path:
         """`edges`, else: with lattice rows the `lattice` stage's (the lattice rows' edges too); group units' counts
@@ -651,7 +658,7 @@ def step_sets(param_sets: dict, opts: dict, shape: OmniShape) -> list[tuple[str,
 
 SCOPE = "omni:"  # the profiler scopes' prefix (`OmniStep`, `profile_parts`)
 # The network's parts (`OmniModel`'s children), as the profile names them.
-PARTS = {"structure": "S", "query": "Q", "emission": "E", "readout": "R", "edit": "G", "prior": "prior",
+PARTS = {"structure": "S", "query": "Q", "emission": "E", "readout": "R", "edit": "G", "inverse": "J", "prior": "prior",
          "scalar_prior": "prior"}
 
 
@@ -1323,7 +1330,7 @@ class Run:
         self.alpha = torch.tensor(cfg.alphas[0], device=device)
         self.gauge_weight = torch.tensor(cfg.gauge_weight, device=device)
         # Without R, or without donor matching (whose objective is the only one with the pin), there is none to weigh.
-        self.gauge_sized = cfg.gauge_weight > 0 or not cfg.readout or cfg.matching != "donor"
+        self.gauge_sized = cfg.gauge_weight > 0 or not (cfg.readout or cfg.inverse) or cfg.matching != "donor"
         self.counts = odata.step_counts(inp.plan, inp.g, inp.lists)
         # Data passes through each step: an NLL item is one phase's member (L in phase A, L and R in B); a unit one
         # of an epoch's units (group units).
@@ -1546,7 +1553,7 @@ class Run:
                     neg[:] = 0
                     if self.unit_epochs is not None:
                         rec["unit_epochs"] = float(self.unit_epochs[step])
-                    if cfg.readout:
+                    if cfg.readout or cfg.inverse:
                         rec |= {"gauge": tot["gauge"] / units, "gauge_spread": tot["gauge_spread"] / units,
                                 "gauge_weight": float(self.gauge_weight)}
                 if cos is not None:
@@ -1728,7 +1735,7 @@ def train(cfg: OConfig) -> None:
             if control:
                 state["donor_high"] = state["donor_high"] + 1 if summ["swap_gate"]["gain"] > cfg.kill_donor else 0
             state["step"] = step
-            state["gauge_weight"] = float(run.gauge_weight) if run.gauge_sized and cfg.readout else None
+            state["gauge_weight"] = float(run.gauge_weight) if run.gauge_sized and (cfg.readout or cfg.inverse) else None
             result["last_read"] = {k: summ.get(k) for k in ("step", "read", "sel", "vs_ref", "vs_base", "nll", "swap_gate", "pass")}
             save_atomic(run.checkpoint(state), out / "ckpt.pt")
             return summ
