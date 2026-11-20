@@ -654,3 +654,20 @@ retrieval and cut categories to C1/C2. The original `by_source.tsv`
 and indexed-witness fields are a current-membership audit and must stay
 out of the candidate and guide pipelines. The receipt also counts the
 predeclared C3 nearest-library < .7 writer slice.
+
+### Frozen independent writer yardstick
+
+`data/tmp/writer_yardstick_20261120/` holds the reusable 512-draw
+benchmark produced by `scripts/denovo/writer_yardstick.py`.
+`panel.parquet` (68 KiB) retains the 2,750 signed evaluation labels and
+weights. `bags.parquet` (36 KiB) binds the native physical acquisition
+IDs and archived W1 formula. `stock.parquet` (22 MiB) stores 1,314,419
+fixed W1 identities and F0 scores, with exact C3 target keys removed.
+The archive baseline `release512.parquet` (116 KiB) stores one row per
+query with reach and independent ranking results. Its source/similarity
+breakdown and receipts appear in `release512.tsv` and `release512.json`.
+`calibration.json` (8 KiB) binds the A1 and W0 probe replays and transport
+scenarios. All inputs are existing stores. The labelled panel and
+background are evaluator-only. Future arm results are keyed by the
+arm binding hash and use the same immutable background and judge.
+[Protocol and arm contract](history/writer-yardstick-2026-11-20.md)
