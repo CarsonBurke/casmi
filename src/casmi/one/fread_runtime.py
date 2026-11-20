@@ -12,6 +12,7 @@ import struct
 import zipfile
 from copy import deepcopy
 from functools import partial
+from itertools import groupby
 from pathlib import Path
 
 import numpy as np
@@ -62,8 +63,22 @@ def instance_arrays(path: Path, *names: str) -> tuple[np.ndarray, ...]:
             return tuple(data[name] for name in names)
 
 
-def batch_loader(stream, workers, *, optimized, pin_memory=True):
+def coalesce_jobs(jobs, workers):
+    """Pack adjacent same-shape jobs from a row-ordered instance plan."""
+    out = []
+    for bucket, group in groupby(jobs, key=lambda job: job[0]):
+        indices = [selected for _, selected in group]
+        span = min(4, max(1, len(indices) // max(1, 2 * workers)))
+        for start in range(0, len(indices), span):
+            part = indices[start : start + span]
+            out.append((bucket, np.concatenate(part) if len(part) > 1 else part[0]))
+    return out
+
+
+def batch_loader(stream, workers, *, optimized, pin_memory=True, coalesce=False):
     """Keep a small queue of pinned batches and assign the next chunk to the next free worker."""
+    if coalesce:
+        stream.jobs = coalesce_jobs(stream.jobs, workers)
     options = {}
     if workers:
         context = mp.get_context("forkserver")
@@ -179,6 +194,16 @@ def raw_on_wire(fn, wire):
     return fn(fdata.on_device(wire))
 
 
+def load_wire_archive(path, namespace, external_data):
+    """Restore bundled Triton kernels locally, without starting a compiler pool."""
+    from torch._inductor import config
+
+    with config.patch(compile_threads=1), path.open("rb") as package:
+        return torch.compiler.load_compiled_function(
+            package, f_globals=namespace, external_data=external_data
+        )
+
+
 @torch.no_grad()
 def build_raw_package(path, model, shape, device):
     """Build the raw spectrum forward for one static shape. The verifier publishes it."""
@@ -260,10 +285,7 @@ def raw_functions(model, buckets, device, package_root=None):
                     package_model = shared_model(model, requires_grad=False)
                 bound, namespace, args = package_model, globals(), ()
             try:
-                with path.open("rb") as package:
-                    compiled = torch.compiler.load_compiled_function(
-                        package, f_globals=namespace, external_data={"model": bound}
-                    )
+                compiled = load_wire_archive(path, namespace, {"model": bound})
             except (OSError, RuntimeError, ValueError, pickle.UnpicklingError, EOFError) as error:
                 print(f"bucket {k}: cannot load {path.name}, using torch.compile ({error})", flush=True)
             else:
