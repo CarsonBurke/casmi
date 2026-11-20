@@ -19267,3 +19267,14 @@ The released .510 ordering reproduced Astra's historical native baseline of **.5
 The Stage 2 direct Occam arm gained 10 net C2 firsts relative to its control and +.001046 native C3 RR, with −.032866 native RR@25 versus .510 overall. As standalone scores, raw support and the penalized prior changed native RR@25 by −.481920 and −.525586 versus .510. The fixed-slot results do not support deploying the Occam features. [All arm and class metrics](data/tmp/occam_20261120/gate-metrics.tsv)
 
 The four fits took 2,512.4 scoped CPU-s. Successful measured stages including the reference parity check and placement totaled .730 CPU-h, versus the preliminary 1.5 CPU-h quote. Peak process RSS was 2.881 GiB; peak sampled anon was 2.546 GiB. No GPU usage. Raw and one-cut exact-H coverage matched Astra's original code within 3.0e−8 and 1.2e−8 on 64 exact drawing/bag pairs. [Plan and replay commands](data/tmp/occam_20261120/PLAN.md) · [Fitted prior](data/tmp/occam_20261120/costs.json) · [Reference parity](data/tmp/occam_20261120/coverage-parity.json) · [Peak fit receipt](data/tmp/occam_20261120/rank-fit-s2-occam.json)
+
+**C2 first-place mechanism check.** For each rescue, use the old wrong first as the blocker. For each regression, use the new wrong first. Match its exact issued drawing to the stored explanation features. Since both learned costs are positive, raw support above one-cut/exact-H support means at least one supported peak requires an extra cut or H shift in its cheapest explanation. The table counts won/lost firsts across all 1,428 C2 queries.
+
+| Comparison | All won/lost | Extra cut or H shift | Strict only | Zero explanation |
+|---|---:|---:|---:|---:|
+| Primary Stage 2 residual vs .510 | 35 / 824 | 35 / 811 | 0 / 5 | 0 / 8 |
+| Direct Stage 2 Occam vs .510 | 53 / 88 | 52 / 85 | 0 / 1 | 1 / 2 |
+| Direct Stage 2 Occam vs matched control | 15 / 5 | 15 / 4 | 0 / 1 | 0 / 0 |
+| Direct Stage 1 Occam vs matched control | 21 / 21 | 21 / 18 | 0 / 2 | 0 / 1 |
+
+Every flipped first had a blocker feature row. In the primary arm, permissive-only peaks accounted for a median .633 versus .631 of annotated sqrt intensity among the permissive blockers in wins and losses. The matched Stage 2 comparison had 7 wins and 5 losses on positive-native-weight queries. Its 20 C2 flips are a small diagnostic, and permissive support also occurs in almost every regression against .510. The split gives little evidence of selective suppression. The postprocess reused the saved explanations and exact slot outputs in .37 CPU-s at .418 GiB peak RSS. [Blocker events](data/tmp/occam_20261120/c2-blocker-events.parquet) · [Breakdown](data/tmp/occam_20261120/c2-blocker-summary.tsv) · [Builder](data/tmp/occam_20261120/c2-blockers.py) · [Receipt](data/tmp/occam_20261120/c2-blocker-receipt.json)
