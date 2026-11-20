@@ -20645,6 +20645,53 @@ drawings in 10.87 CPU-s and .785 GiB anon.
 [Forward fit proof](data/tmp/bench_20261120/guarded-forward-cpu-proof-v1/proof.json) ·
 [Forward donor proof](data/tmp/bench_20261120/guarded-forward-donors-staged-cpu-proof/proof.json)
 
+Stage one clean donor inverse part of up to 4M candidate–scan
+pairs while the GPU review runs. Expect 180–430 CPU-s, below
+3.8 GiB scoped anon and about 13–17 GB packed scratch on two
+workers. The minimum is one bound fingerprint and graph lookup
+per distinct drawing, one native collation per candidate–scan
+pair, and one masked library/analogue feature write per row.
+The CPU-only stage publishes its packed receipt without leasing
+the GPU.
+
+The guarded donor base keeps 18,527,745 rows in 1,454 bags,
+or 41,916,052 candidate–acquisition pairs. Structure vetoes
+remove 769,063 rows, followed by 15 library-only rows. The
+four-worker build used .576 CPU-h and reached 9.82 GiB scoped
+anon. This exceeded the 4–7 GiB estimate during bulk graph
+and drawing joins. A future rebuild can bound those intermediates
+by streaming the candidate mask in physical row blocks. The
+measured-neighbour radius is verified on the registered measured
+universe. Morgan distance is unverified on 18,522,287 retained
+outside rows, which still underwent exact identity and scaffold
+checks. [Guarded donor base](data/tmp/bench_20261120/refit/rank/base/manifest.json)
+
+GpuFast measured 183.60–188.06 ms per resident inverse update
+under the guarded batch shape. At 6,769 updates this sets a
+21-minute resident floor before validation, graph setup, host
+handoff and durable writes. Evaluating only the final condition
+query reached 170.46 ms, around 19.2 resident GPU-min. It retains
+all valid keys and values, and the condition token still uses the
+same attention, residual and MLP functions. The shape change moves
+floating-point reductions and dropout draws. Several complete-block
+joint scores exceeded the exploratory numerical parity tolerance.
+Use the equivalent computation for the fresh inverse fit, with
+baseline reductions for the scorer. The isolated v3 runtime reuses
+the v2 data and recipe signatures and passed a real CPU update,
+selection and resume in 23.65 CPU-s and 2.228 GiB scoped anon.
+The original baseline lease was canceled before start. The first
+optimized fit slice measures loader, graph setup and validation
+against the resident floor. [Source change](data/tmp/gpufast_20261120/inverse-final-query.patch) ·
+[Optimized real CPU proof](data/tmp/bench_20261120/refit/preflight/inverse-train-v3/manifest.json)
+
+The first guarded donor part carries 1,787,427 candidates and
+4M pairs. It used 216.96 CPU-s for inverse staging and 9.53
+CPU-s for masked features. Peak anon was 2.717 GiB in the pack,
+and shared files accounted for most of its cgroup peak. Native
+payloads occupied 21.81 GB, above the initial storage forecast.
+[Staged pack](data/tmp/bench_20261120/refit/batch-work/base/packs/0000/manifest.json) ·
+[Masked features](data/tmp/bench_20261120/refit/batch-work/base/reference-scores/0000/manifest.json)
+
 **Bound panels and corrected results.** Both frozen 2,000-owner
 rosters carry exact physical catalogue slices. Static prior
 reads used 11.88 CPU-s on Enveda and 4.01 CPU-s on NP. Enveda
