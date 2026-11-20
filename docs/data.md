@@ -260,6 +260,10 @@ Under `data/tmp/toys_20261119/astra/`, `REPORT2.md` uses two CPU writers which e
 
 Total file sizes for these experimental data and receipts are 109.6 KiB for `peptide/`, 130.8 KiB for `peptide_transfer/` and 1.49 MiB for `bond/`. The expanded census holds 233 key-verified peptide identities. The length-transfer fit trained on 67 dipeptides and issued lists on 81 other keys.
 
+### Issued-list evaluation manifest
+
+`data/eval_lists/v1/` is the common W1 and c2 writer row set for the next-submission read and C2 verifier. It retains 2,750 query bags including the empty list, 1,371,319 original W1 rows and 482,217 actually emitted rows from both W1-formula decoder shards. The 1,817,476 distinct (query, physical drawing) pairs can be scored once and joined back to every source row. `queries.parquet` carries corpus spectrum-row IDs, class, source and judge weights. `rows.parquet` preserves native IDs, catalogue provenance, release fusion/order, canonical writer scores, separate eligibility/admission and the exact competition identity of the output spelling. `structures.parquet` maps 1,696,675 scored drawings to the registered graph and metric-key stores. Use a drawing ID for model inference and the competition identity for an output slot. The three tables occupy 212 MiB. The [schema](../data/eval_lists/v1/SCHEMA.md) and [immutable input and output hashes](../data/eval_lists/v1/build.json) record the build. Builder [challenge_f0_manifest.py](../scripts/toys/challenge_f0_manifest.py). Consumers are the matched f0 placement study and c2-rank's verifier evaluation.
+
 ### Independent challenger reads, 2026-11-20
 
 All paths below are relative to `data/tmp/toys_20261119/astra/`. These receipts and projected query outcomes are used by `CHALLENGE.md` and the corresponding ABLATIONS entry.
