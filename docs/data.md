@@ -382,3 +382,10 @@ and summed teacher-forced losses under six token laws for 6,192 distinct cached 
 (195,069 B). `decoder_law.json` binds the checkpoint, holdout and aligned code, and reports
 known-path reach and costs (5,609 B). The builder is `scripts/denovo/decoder_law.py`, job
 21698. The graph-mass decision and the D1 entry in ABLATIONS consume these outputs.
+
+`headroom.json` (5,793 B) is the D2 source/formula ceiling and mixture grid from the D0
+receipts, built by `scripts/denovo/headroom.py`. `series_reach.json` (3,807 B) carries the
+1,313-query D3 comparison as raw summaries and ten common cells with counts, rates and
+effective sample sizes. `scripts/denovo/series_reach.py` reads the archived v3 A read and
+gathers existing heavy-atom counts from wpack2. The D2/D3 ABLATIONS entries and generation
+decision consume both receipts.

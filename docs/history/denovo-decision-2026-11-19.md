@@ -103,3 +103,75 @@ condition is h > d / (g + d) when the remaining changes are zero. This is decisi
 The public anchors admit absence from .002 to .451 under one bounded reweighting exercise.
 The .32 loss-budget point estimate is unsuitable as a fixed training mixture or for translating
 a local score delta to the hidden leaderboard. [Support bounds](../../data/tmp/toys_20261119/astra/challenge_mix/RESULT.md)
+
+## Population sensitivity and the next completion test
+
+Astra owns the issuer and cross-fitted admission. D0 is a historical replay. Generation
+experiments pass the whole identity roster to Astra's `build_roster` and `admission`.
+New distinct keys use virtual ranks after the original list, canonical c2 q and independent
+F where available. A new generator overlay needs its own held-out read. The primary fit
+was pending when this was written. Astra's hard-head replay lost .0246 native-judge RR
+against .510. [Issuer contract](../../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/CONTRACT.md) ·
+[Hard-head outcomes](../../data/tmp/toys_20261119/astra/challenge_f0_placement/head_lock/outcomes.json)
+
+D2 shows why the choice depends on both chemistry and achievable rank. At assumed absent
+share .32, crediting every fixed-formula new identity at rank five gives at most +.0053
+headline on an entirely Enveda-180-like absence population or +.0525 on an entirely
+clean-z-like one. The rank-one headroom of a judge working only on reached keys is .489
+and .095 per absent query respectively. Comparing equal captured fractions of each
+rank-one bound, generation wins at a clean-like mixture share above .360. Comparing
+rank-five additions to rank-one judgement raises the crossing to .873.
+[Population grid](../../data/tmp/denovo_20261119/headroom.json)
+
+D3 puts series retention on the same model and formula regime. On ten shared source,
+NP-likeness, spectrum-count and size cells, A reaches .099 on clean z and .428 on clean
+z_mate. The raw .180 versus .675 difference includes population selection. Standardization
+covers about 79% of each cohort and still leaves a .329 reach gap. This motivates
+measuring actual series and catalogue availability in a fresh labelled panel. Use one
+frozen writer and shortlist, the same formula alternatives and acquisition eligibility,
+and stratify by verified catalogue absence, available half-core series and analogue
+distance. Include both artificial e180 deletions and independently acquired, genuinely
+absent measured natural products. The fresh panel needs identity and spectrum-copy audits
+before use. Astra's frozen GNPS2 Direct Gold HRMS cohort retained two structures, both
+catalogued. It supplies no verified catalogue-absent examples for this comparison.
+[Fixed-writer comparison](../../data/tmp/denovo_20261119/series_reach.json) ·
+[GNPS2 cohort](../../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/gnps2_direct_gold/RESULT.md)
+
+A labelled validation panel estimates the response of each regime. Private proportions
+need private availability labels or additional observations and a transport model. If such
+a probe is authorized, prepare two diagnostic packets with candidates outside the entire
+W1 key pool. Use archived c2-only keys in one and exact keys unique to the new generator
+in the other, with comparable issued-rank budgets. Freeze response vectors on the crossed
+labelled panel. A meaningful probe requires substantially different ratios of scores
+between the candidate populations, after allowing for public-like cases and score
+uncertainty. Historical score vectors leave public and Enveda-180 C3 compatible at the same
+zero signature, and the existing transport missed the held-out .510 release by .0755.
+
+For the next generation mechanism, test whether a **blindly chosen retained subgraph**
+leaves a learnable completion task. On 100 old misses, the closest of A's first 32 writes
+had a witnessed coupling within 6 edited bond entries on 37 and within 12 on 67. Truth
+guided the atom alignment, so these are structural existence witnesses. Given both true
+pieces, A's attachment RR moves from .477 on matched wrong bags to .739 on the true bag.
+This justifies an experiment that combines compatible frozen regions with spectral decoding.
+[Examples and distance method](../../data/tmp/aligned_20261116/agents/basin/DESIGN.md) ·
+[Attachment experiment, job 21634](../../ABLATIONS.md)
+
+1. Freeze starts from the writer and memory, then propose a fixed budget of retained
+   subgraphs at different sizes. Use the same region-selection algorithm on the matched
+   wrong-spectrum control. Test support with cached graph arrays after committing each
+   mask. A supported candidate must embed every retained labelled atom and bond in the
+   target and respect the remaining formula. Track any incomplete search as unresolved.
+   Report support of truly constrained masks and the empty-start arm independently. The
+   empty graph has universal structural support and provides the ordinary decoder control.
+2. Test the correct versus formula/acquisition-matched wrong and formula-only bags on
+   the same blind starts and masks. Hold out complete series and use the same naturally
+   reachable alternatives for the evidence read. The learned completion may introduce
+   edges and ring closures within the unresolved region. It can generate a missing
+   connecting graph and avoids the hard two-piece join restriction.
+3. Compare new exact keys to a second same-checkpoint empty-start draw at equal decoded
+   token and verifier cost. Count all query rows and isolate genuinely incremental keys.
+   For a +.02 headline at assumed absence weight .32 and .6 average RR per new hit, the
+   generator needs 10.4 percentage points of additional absent-query reach before
+   displacement. On clean z that is 12.7% of old misses. At 37% blind-mask compatibility
+   it would require solving roughly one third of compatible misses. Use measured blind
+   compatibility and same-mask spectral gains to choose whether to train at wider scale.
