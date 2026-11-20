@@ -11372,7 +11372,7 @@ Side findings:
 - `pieces.scan`'s prange splits rows statically, so the largest molecules (database tail) leave cores idle: half
   of job 21480's 19 minutes went to the last 3% of rows.
 
-### Assembly attachment test: does the spectrum pick the true join of two true pieces? (2026-11-19, completed, agent assembly; job 21634 GPU, CPU otherwise; `data/tmp/aligned_20261116/predictions.md` "Assembly attachment test"; `data/tmp/assembly_20261119/attach/`; code `studies/assembly_attach.py`, `scripts/studies/assembly_wa.py`)
+### Assembly attachment test: does the spectrum pick the true join of two true pieces? (2026-11-19, completed; line closed, agent assembly; job 21634 GPU, CPU otherwise; `data/tmp/aligned_20261116/predictions.md` "Assembly attachment test"; `data/tmp/assembly_20261119/attach/`; code `studies/assembly_attach.py`, `scripts/studies/assembly_wa.py`)
 
 Question: given the two true pieces of a cut, does the query spectrum rank the true connection above the
 spectrum-free site prior? This is the step the ceilings entry above handed over as P.
@@ -11435,16 +11435,54 @@ Reading:
 - On the residual, no attachment reader clears the .03 line, even with the true pieces given.
   - With the writer the ceiling is .016 canonical and .028 at an oracle cut.
   - Most of the canonical figure is the writer's NP structural prior, not the spectrum.
-- Piece selection (S) is the remaining unmeasured factor. It can only lower these figures, so it cannot fund
-  assembly on the exclusive residue.
-- On clean z (not exclusive of holder routes) S must be at least .21 for the line.
-- The cheapest decisive test is counted, not learned. It is proposed in the predictions file, not run:
-  1. Bin certified vocabulary pieces by formula in `pieces.scan` and count, per true side, the same-formula
-     vocabulary pieces. M4 world takes about 4 CPU-min; z takes about 1.1 CPU-h in two slices.
-  2. Only if median M_A x M_B is under about 100, rank same-formula pieces by their own cleavages.
-- Prediction: step 1 kills the line.
+- Piece selection (S) was the remaining factor. It can only lower these figures, so it cannot fund assembly on
+  the exclusive residue. On clean z (not exclusive of holder routes) S must be at least .21. Step 1 measured it,
+  below.
 - Open, not separated here: whether A's z misses are generation failures, or truths outranked outside these
   near-isomer sets.
+
+**Finding for the verifier work (c2-rank) and the rethink.** Writer A reads true joins at RR .74 on clean z and .73
+on z_np, given the two true pieces. That is against .385 / .253 for the site prior and .431 / .277 for the
+fragment head. The candidates are the distinct rejoins of the pieces, a median of 56 keys.
+- On z the whole gain is spectral: with a same-formula wrong spectrum, the writer falls to the prior.
+- On NP cuts about .21 of it is spectral; the rest (about .34 over the prior) is the writer's structural prior,
+  which a wrong spectrum keeps.
+- Scope: this is near-isomer discrimination within one molecule's rejoins. It is not retrieval over a formula's
+  isomers. Most of these truths are A's own misses at 25.
+
+**Piece selection, step 1 (counted; `studies/assembly_select.py`, `structure.pieces.formula_scan`).** Per true
+side of each canonical cut, count the distinct vocabulary pieces that share the side's formula and are held under
+the same rule.
+
+| set | held canonical cuts | median M_A / M_B | median pair M_A x M_B | pair at most 100 |
+|---|---|---|---|---|
+| clean z (database sample, lower bound) | 430 | at least 1,673 / 7,969 | at least 1.1x10^7 | 0 |
+| z_np (lower bound) | 83 | at least 1,229 / 6,013 | at least 7.4x10^6 | 0 |
+| M4 residual (2017 world, exact) | 152 | 321 / 1,059 | 2.5x10^5 | .013 |
+
+- The pair count is a lower bound on the choices left once the formula split is known: it ignores other splits
+  and isobaric formulas.
+- The z vocabulary is a random 4.6% of the database plus A's training rows. Every count grows with rows, so the
+  medians are lower bounds.
+- Check:
+  - M4: 1,257 of 1,257 held cuts count both true sides, and no unheld cut does.
+  - z: 286 of 430 do (sample), and no unheld cut does.
+- Step 2 (spectral ranking within formula) was not run: its condition, median pair under about 100, failed by five
+  orders of magnitude.
+- Clean z needed S of at least .21. That means the spectrum putting the true pair first among at least 10^7
+  same-formula pairs a fifth of the time, on truths writer A already misses at 25.
+
+**Line closed.**
+- The residual is under the .03 line even with the true pieces given.
+- On clean z the selection factor cannot plausibly reach .21.
+- Astra's two-constraint test is not started.
+- What would reopen it: a piece vocabulary drawn from the query's spectrum-retrieved neighbourhood instead of
+  keyed on formula. That is the holder-anchored edit route, which the residual excludes by definition.
+- Cost: M4 world 171 CPU-s, 44 s, 4.37 GB; z training rows 50 CPU-s; z database sample 552 CPU-s at 1.84 GB.
+  - Defect: the sample's random-row gather from the 23 GB mmaps was page-fault bound, 1 core effective. Use
+    contiguous random blocks.
+  - The first M4 attempt was OOM-killed by per-owner fan-out of records. Fixed: formula-wide records, plus batches
+    bounded by exact counts.
 
 Corrections made during the run (red-team review, before any reading):
 - The lift and the swap control were first taken against a per-cut max(P, H0), which understated both. Fixed.
