@@ -78,3 +78,22 @@ def test_postfit_frozen_base_joins_only_exact_scans():
     base = pl.DataFrame({"row": [21, 20, 21, 20], "spectrum_row": [31, 30, 30, 31], "score": [6., 1., 3., 2.]})
     assert compare(assignments, requests, base)["base"].to_list() == [2.0, None]
     assert compare(assignments, requests, base.head(3))["base"].null_count() == 2
+
+
+def test_roster_shards_keep_entire_physical_views():
+    from scripts.physics.score_roster import shard_bounds
+
+    group = np.array([4, 2, 6, 1, 9])
+    assert list(shard_bounds(group, 9)) == [(0, 2), (2, 4), (4, 5)]
+
+
+def test_roster_requests_share_physical_views_and_leave_missing_unscored():
+    import polars as pl
+
+    from scripts.physics.score_roster import physical_requests
+
+    roster = pl.DataFrame({
+        "row": [10, 10, 11, 12, None], "spectrum_rows": [[3, 1], [1, 3], [3], [], [3]],
+        "fragment_status": [0, 0, 1, 0, -1],
+    })
+    assert physical_requests(roster).rows() == [(10, 1), (10, 3)]

@@ -36,7 +36,8 @@ def main():
     physical = pl.read_parquet(args.physical)
     args.arms.mkdir(parents=True, exist_ok=True)
     for arm in ("physics", "sham"):
-        arm_scores(roster, physical, arm).write_parquet(args.arms / f"{arm}.parquet")
+        result = arm_scores(roster, physical, arm)
+        result.select(*ID, "score").write_parquet(args.arms / f"{arm}.parquet")
 
 
 if __name__ == "__main__":
