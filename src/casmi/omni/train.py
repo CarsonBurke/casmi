@@ -1502,9 +1502,11 @@ class Run:
         cfg = self.cfg
         return [("A", 0, cfg.boundary, cfg.arm == "full"), ("B", cfg.boundary, cfg.steps, False)]
 
-    def steps(self, phase: str, start: int, stop: int, with_rank: bool, on_log, on_step=None) -> None:
+    def steps(self, phase: str, start: int, stop: int, with_rank: bool, on_log, on_step=None,
+              closes: frozenset[int] = frozenset()) -> None:
         """Steps [start, stop) of a phase through the loader and the step graphs. Every `log_every` steps (and at
-        the phase's end, and where a gradient cosine was taken) `on_log(step, record, totals)`; after every step
+        the phase's end, where a gradient cosine was taken, and after each step count in `closes`: the reads, so a
+        checkpoint there leaves no window's totals unread) `on_log(step, record, totals)`; after every step
         `on_step(step)`, which may raise to stop."""
         cfg, plan, tcfg = self.cfg, self.inp.plan, self.inp.tcfg
         shapes = plan.comb_shapes if with_rank else (plan.nll_shape,)
@@ -1539,7 +1541,7 @@ class Run:
             if n_marked < len(marks):
                 marks[n_marked][1].record()
                 n_marked += 1
-            if (step + 1) % cfg.log_every == 0 or step + 1 == stop or cos is not None:
+            if (step + 1) % cfg.log_every == 0 or step + 1 == stop or cos is not None or step + 1 in closes:
                 tot = self.totals.take()  # synchronises
                 wall, wait = time.monotonic() - t_log, loader.take()
                 t_log = time.monotonic()
@@ -1747,8 +1749,6 @@ def train(cfg: OConfig) -> None:
                     run.alpha.fill_(cfg.alphas[i])
             if control:
                 state["donor_high"] = state["donor_high"] + 1 if summ["swap_gate"]["gain"] > cfg.kill_donor else 0
-            state["step"] = step
-            state["gauge_weight"] = float(run.gauge_weight) if run.gauge_sized and (cfg.readout or cfg.inverse) else None
             result["last_read"] = {k: summ.get(k) for k in ("step", "read", "sel", "vs_ref", "vs_base", "nll", "swap_gate", "pass")}
             save_live(step)
             return summ
@@ -1772,7 +1772,11 @@ def train(cfg: OConfig) -> None:
         saved = [time.monotonic()]  # the live state's last checkpoint
 
         def save_live(step: int) -> None:
+            """The live state at `step` (ckpt.pt). Only where a log window just closed (`on_log` ran: its totals,
+            the overflow counts and the kill lines, are in `state` and checked), so a resume continues as if the
+            run had not stopped."""
             state["step"] = step
+            state["gauge_weight"] = float(run.gauge_weight) if run.gauge_sized and (cfg.readout or cfg.inverse) else None
             save_atomic(run.checkpoint(state), out / "ckpt.pt")
             saved[0] = time.monotonic()
 
@@ -1780,15 +1784,23 @@ def train(cfg: OConfig) -> None:
             progress[0] = step + 1
             if in_rank[0]:
                 state["alpha_steps"][state["alpha_i"]] += 1
-            if step + 1 not in read_at:
-                if cfg.stop_after and time.monotonic() - t_start >= cfg.stop_after and step + 1 < cfg.steps:
+            read = step + 1 in read_at
+            if read:
+                check_read(step, do_read(step + 1))
+            elif (step + 1) % cfg.log_every:
+                return False  # mid-window: no checkpoint (`save_live`)
+            if cfg.stop_after and time.monotonic() - t_start >= cfg.stop_after and step + 1 < cfg.steps:
+                if not read:
                     save_live(step + 1)
-                    result.update(status="paused", step=step + 1)
-                    raise _Paused
-                if time.monotonic() - saved[0] >= cfg.checkpoint_every:
-                    save_live(step + 1)
-                return False
-            summ = do_read(step + 1)
+                result.update(status="paused", step=step + 1)
+                raise _Paused
+            if read or time.monotonic() - saved[0] < cfg.checkpoint_every:
+                return read  # a read's wall time is not the loader's or the GPU's (Run.steps restarts its window)
+            save_live(step + 1)
+            return True  # nor is the checkpoint's
+
+        def check_read(step: int, summ: dict) -> None:
+            """The kill lines and the autocull on the read of `step + 1`."""
             # A run without a likelihood term (`likelihood` off) reads its NLL but is not held to it.
             if cfg.likelihood and step + 1 >= cfg.kill_nll_after * cfg.steps and summ["nll"]["base"]["excess"] > cfg.kill_nll:
                 kill("NLL over base + kill_nll", step + 1)
@@ -1799,7 +1811,6 @@ def train(cfg: OConfig) -> None:
                     do_read(step + 1, full=True, control=False)
                 result.update(status="culled", reason=reason, step=step + 1)
                 raise _Killed(reason)
-            return True
 
         phase_start, in_rank = [0], [False]
         first = state["step"]
@@ -1816,7 +1827,7 @@ def train(cfg: OConfig) -> None:
                 continue
             phase_start[0], in_rank[0] = start, with_rank
             waits.clear()
-            run.steps(phase, start, stop, with_rank, on_log, on_step)
+            run.steps(phase, start, stop, with_rank, on_log, on_step, closes=frozenset(read_at))
         result.update(status="done", step=cfg.steps)
     except (_Killed, _Paused):
         pass
