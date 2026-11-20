@@ -20031,3 +20031,29 @@ additional clean peaks beyond the store cap. It measures 1,578,997 total
 and a maximum 13,316 peaks per bag. The plan now specifies where to bind
 boundary rows and distinguishes stored-peak costs from a raw replay forecast.
 [Raw extent and trainer handoff](docs/history/c2-full-peak-plan-2026-11-20.md#raw-extent-and-trainer-handoff).
+
+### c2 full-peak physical input and embargo
+
+The frozen Enveda confirmation panel denies seven of the 1,024 signed
+continuation fit bags and their 231 candidate paths on normalized
+formula. There are zero key overlaps or unresolved entries. Both arms
+use the remaining 1,017 bags and 31,626 paths with the same original
+physical scans and candidate IDs. The fit has 962,490 cleaned raw peaks,
+741,042 at the corpus limit and 100,536 at released reader support.
+Native eval has 1,578,997, 1,113,449 and 219,172, respectively. Released
+support drops more than half the peaks in 1,451/2,750 eval bags under
+either full policy. The sparse raw extension verifies exactly the
+registered top 512 on all 1,312 cap-hit scans and recovers 686,996
+additional peaks without duplicating the stored portions.
+
+The stored preflight used .089 CPU-s, .093 GiB scope anonymous and .273 GiB
+RSS. Raw preparation and hashing used 14.48 CPU-s, .533 GiB scope anonymous
+and .844 GiB RSS. The anonymous working set exceeded the .20 GiB analytic
+minimum because the projected source row groups require Arrow decompression
+buffers in addition to the sparse selected output. A 1,024-row decode batch
+kept it below the .65 GiB forecast for that path. Six CPU fixtures passed
+for native peak selection, raw subset verification and ragged bag order.
+No fit or GPU profile is part of this preflight.
+[Predictions](data/tmp/physics_20261119/c2_peak_graft/PREDICTIONS-INPUT.md) ·
+[Raw input receipt](data/tmp/physics_20261119/c2_peak_graft/input_raw/peak_input.json) ·
+[Stored input receipt](data/tmp/physics_20261119/c2_peak_graft/input_stored/peak_input.json).

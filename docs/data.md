@@ -1611,3 +1611,18 @@ per-spectrum records. Builder
 [scripts/physics/c2_peak_inventory.py](../scripts/physics/c2_peak_inventory.py)
 reads registered physical offsets and bound rows. Consumer
 [full-peak c2 encoder plan](history/c2-full-peak-plan-2026-11-20.md).
+
+The c2 graft input receipts are under
+[data/tmp/physics_20261119/c2_peak_graft/](../data/tmp/physics_20261119/c2_peak_graft/).
+The stored and raw policies each bind the admitted fit population and all
+2,750 native eval bags to ordered physical scan IDs. Their per-bag
+`{fit,eval}_peak_extent.parquet` files carry full and released-support counts
+and a strict more-than-half loss flag. The raw policy adds a sparse
+`raw_peak_tails.npz` extension (8,265,946 bytes) of the existing corpus
+spectrum store. It stores only the missing cleaned m/z and intensity records
+for 1,312 checked at-limit scans, with empty tails for rows whose full clean
+count equals 512. The original top-512 m/z and intensity arrays reproduce
+exactly before a tail is admitted. No peak records are copied for other rows.
+[Builder and reader](../scripts/physics/c2_peak_inputs.py) ·
+[Raw input receipt](../data/tmp/physics_20261119/c2_peak_graft/input_raw/peak_input.json) ·
+[Stored input receipt](../data/tmp/physics_20261119/c2_peak_graft/input_stored/peak_input.json).
