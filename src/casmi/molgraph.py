@@ -185,7 +185,7 @@ class GraphStore:
         return np.asarray(self.data[pos]), out_off
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _fill(data, off, slot, row, start, row_len, feat, kind, tok_mol, pair, mol_tok, tok, length):
     """Writes each gathered molecule i (into molecule slot slot[i], token row row[i] from position
     start[i]; skipped when row[i] < 0) into the batch arrays."""

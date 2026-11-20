@@ -71,7 +71,7 @@ def _record_fragments(data, o, max_cuts):
     return mass[order], cuts[order].astype(np.uint8), masks
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def _fragments(data, off, max_cuts):
     n_mol = len(off) - 1
     frag_off = np.zeros(n_mol + 1, np.int64)
@@ -121,7 +121,7 @@ def _popcount(x):
     return (x * np.uint64(0x0101010101010101)) >> np.uint64(56)
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def match_fragments(frag_off, masses, cuts, masks, pair_mol, pair_spec, mz, n_mz, deltas, out_code, out_mask, out_stat,
                     tol_ppm=TOL_PPM, tol_abs=TOL_ABS):
     """For each pair p of molecule pair_mol[p] and spectrum pair_spec[p], and each of the spectrum's m/z
@@ -176,7 +176,7 @@ def fragment_code(cuts, dh, delta):
     return 1 + 2 * (cuts * N_DH + dh + MAX_DH) + delta
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)
 def match_alternatives(frag_off, masses, cuts, masks, pair_mol, pair_spec, mz, n_mz, deltas,
                        out_query, out_code, out_mask, out_error, out_count,
                        tol_ppm=TOL_PPM, tol_abs=TOL_ABS):

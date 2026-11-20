@@ -218,7 +218,7 @@ def test_real_worker_collation_matches_parent_static_shape(monkeypatch):
 
     from casmi.inverse.model import InverseConfig
 
-    model = SimpleNamespace(cfg=InverseConfig(**TOY, **JOINT, fragment_cuts=0), cross=object())
+    model = SimpleNamespace(cfg=InverseConfig(**TOY, **JOINT, fragment_cuts=2), cross=object())
     spectra = ToySpectra(3, np.random.default_rng(18))
     cands = pl.DataFrame({"qid": [0, 0, 1], "ik14": ["a", "b", "c"],
                           "smiles": ["CCO", "CCN", "CCO"], "formula": ["C2H6O", "C2H7N", "C2H6O"]})
@@ -230,15 +230,13 @@ def test_real_worker_collation_matches_parent_static_shape(monkeypatch):
     monkeypatch.setattr(score, "BLOCK_CANDS", 2)
     with score.JointScoringContext(model, {"max_peaks": 32}, cands, spectra, "cpu", workers=1) as context:
         prepared = context.prepare(np.arange(3), queries)
-        for i, future in enumerate(prepared.items):
-            direct, worker = prepared.blocks[i], future.result()
-            for key in ("cand", "cand_mol", "pair_cand", "pair_spec", "pair_ann"):
-                assert torch.equal(direct[key], worker[key]), "worker mapping differs: "+key
-            assert len(direct["chunks"]) == len(worker["chunks"])
-            for (a, ac), (b, bc) in zip(direct["chunks"], worker["chunks"], strict=True):
-                assert ac == bc
-                for name in prepared.blocks.shape.views(a):
-                    av = prepared.blocks.shape.views(a)[name]
-                    bv = prepared.blocks.shape.views(b)[name]
-                    torch.testing.assert_close(av, bv, atol=0, rtol=0, equal_nan=True, msg="worker field "+name)
-                assert torch.equal(a, b), "worker collated molecule buffer differs"
+        assert len(prepared.blocks) > 1
+        subjects = zip(prepared.items, score.block_items(prepared.blocks, workers=2, threaded=True), strict=True)
+        for i, (future, threaded) in enumerate(subjects):
+            direct = prepared.blocks[i]
+            for worker in (future.result(), threaded):
+                for key in ("cand", "cand_mol", "pair_cand", "pair_spec", "pair_ann", "frag", "fmask", "fstat"):
+                    assert torch.equal(direct[key], worker[key]), "worker mapping differs: "+key
+                for (a, ac), (b, bc) in zip(direct["chunks"], worker["chunks"], strict=True):
+                    assert ac == bc
+                    assert torch.equal(a, b), "worker collated molecule buffer differs"

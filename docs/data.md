@@ -25,6 +25,29 @@ Conventions:
 
 Read `casmi.hardneg.training_bags` and `training_pairs` at explicit iterations for one true structure and one rival per distinct competition key. Use `observations` to recover every retained origin and drawing. `scripts/hardneg/judge.py` adapts these rows to the graph judge and the c2-rank native per-token `PairTable`. Initial producers are `scripts/hardneg/own.py` (actual c5 own-spectrum draws) and `retrieval.py` (same-formula isomers and v7 structural edits seeded using the labelled training owner). `python -m scripts.hardneg.loop bootstrap` publishes the signed initial sources. Its `propose` command ingests new writer/search discoveries on registered bags and `refresh` accepts an independently scored candidate pool, retaining rivals tied with or above the scored target. Use the corresponding `proposal_binding` or `score_binding` at the producing end to bind weights, data and training snapshot. An attempted generator bag with zero outputs has no observation in a later discovery batch.
 
+`data/tmp/c2rank_20261119/discriminative/fit_v1/` is the signed input for the paired c2 continuation.
+It packs 1,024 measured TRAIN bags with 1,024 truths, 14,620 same-formula catalogue rivals and 16,213
+own writes. Every list has at least one rival. The selected order comes from the signed retrieval reservoir
+and own-write rounds 2/3, with at most 16 keys per origin. The exact drawing keys are joined to
+`c2rank_first128_r2_guarded/lexical_fill_v1` publication `63fecd32…fdeef` before selection. All 26 repaired
+drawings are eligible in the pre-cap input pool, and four appear in the ordered fit lists with byte-identical
+token sequences. `bags.parquet` binds acquisitions, `pairs.parquet` binds origin and spelling indices, and
+`sp_tok.npy` with `sp_off.npy` is a compact ordered export of shared literal spelling cache values. The
+[builder](../data/tmp/c2rank_20261119/discriminative/fit_rows.py) uses the existing Astra literal cache helper.
+`binding.json` records all source and output hashes. Pack build used 2.28 CPU-s and .321 GiB anonymous peak.
+
+The same `discriminative/` directory retains the frozen audit and read bindings, FP32 bucket profile, and the
+two final 512-step checkpoints (203 MiB each). Each origin/control/treatment read writes raw finite q on the
+1,347,720 archived listed requests within 1,371,319 raw database rows, plus a scalar fused-order export for
+935,017 compatible fixed .510 slots. The raw and slot tables are about 18 MiB each per arm.
+`*_pairs.parquet` holds 34,466 complete ordered native/donor bag requests and formula-only scores on 5,567
+distinct endpoints, using Astra's frozen physical token and acquisition bindings. `control64/` holds the separate
+signed internal continuation read of 1,611 physical candidates across 64 bags.
+[Continuation, bindings and audit](../scripts/c2rank/discriminative.py) and
+[matched reader](../scripts/c2rank/discriminative_read.py) produce these artifacts. Astra's placement runner and
+[paired report](../scripts/c2rank/discriminative_report.py) write `result/`, with issued keys, per-query ranks,
+C2/C3 crossed cells and formula-cluster mechanism contrasts.
+
 Inputs to round zero live in `data/tmp/hardneg_20261120/`. The 11,904 allowed bags and 61,503 train-spectrum rows are bound in `own/registry_v2`. The 1,014-bag writer slice occupies 0.34 MiB of retained observations plus 0.58 MiB of physical token and native score bindings in `own/pilot_512`. The W1 search and catalogue input contains 196,938 observations on 11,733 bags. `retrieval/pool.parquet` stores the 15 MiB signed reservoir for independent rescoring, including all candidates retained at its full sampled depth on 1,014 bags. Consumers are `scripts/hardneg/fit_cached.py` and the graph and token judge adapters. The source manifests bind the original contests, checkpoints and veto policy. The v7 search source supplies real training alternatives from seeds selected using the owner fingerprint. Both historical archives injected their positive row after removing the target from nominated alternatives. Their source columns describe training origins and cannot identify which sources would have nominated a target at serving. For c2-rank or physics training, use the stricter formula split in [c2rank/split.json](../data/tmp/hardneg_20261120/c2/draw_split/c2rank/split.json), which also binds the five-fold assignment. It admits 8,542 of the 11,904 bags and 739 of the matched pilot. Reuse stored spelling bytes with the original vocabulary. A spelling new to the native reader is resolved in the optional `hardneg/v1/spellings/literal-v1-<vocab SHA>/` cache by `scripts/hardneg/judge.py`.
 
 The measured-reference fidelity study in `data/tmp/toys_20261119/astra/challenge_reference_fidelity/` binds 35,100 original two-energy panels and their 196,761 pairwise contests in `reader/`. The first fixed sample retains 160 whole panels. `simulation/` holds f0 step-4737 expected spectra and a 300-ion sensitivity. `fwdv2/` holds 3,006 query- or standard-conditioned spectra from the native fwd-v2 checkpoint, with rendered peaks in its 3.1 MiB `spectra.parquet`. Both use 682 molecule graphs and preserve the 1,945 original-condition and 2,025 query-condition requests. The builders are `reader/bind.py`, `simulation/{prepare,generate,publish}.py` and `fwdv2/run.py`. `reader/{cosine,assay}.py` produces physical scan-level cosines, full-list RR, paired source/CE summaries and Tanimoto-band contributions. [Study and source receipts](../data/tmp/toys_20261119/astra/challenge_reference_fidelity/reader/RESULT.md)
@@ -225,6 +248,7 @@ uses these artifacts.
 
 To stage an accelerated copy of the frozen W1 overlay for the .510 writer
 kernel, use `kaggle/build_assets.py --overlay SLUG --frozen-w1 SOURCE --base BASE`.
+From a Git worktree, pass `--data-root ../../data` to read and stage in the shared data directory.
 It copies the released score and ranker entry points and checkpoints, then
 replaces the cache and guided readers. Include `data/e2s/isomers/meta.json`,
 `data/e2s/isomers/db_to_row.npy` and `data/e2s/isomers/fp.npy` together under
@@ -236,6 +260,21 @@ cache under `data/cache/rdkit-*/molgraph_a9_b3_max128` remains writable.
 Use the same base and writer releases as the frozen source. The output is
 `data/kaggle/SLUG` and carries the standard release receipt. Its size depends
 on the selected store files.
+
+`kaggle/build_assets.py --writer SLUG --frozen-writer SOURCE --data-root ../../data`
+clones the original writer source, checkpoint and policy with the compiler
+archive launcher. For a writer-only Kaggle check, set
+`"export_writer_compiler": true` in its `casmi-ranked.json` marker to export
+`writer/compiler/{casmi-writer-compiler.json,writer-compiler.bin}` under
+the kernel output. Those two files form a separate optional mount for
+the full notebook. The manifest binds the archive to the writer source,
+its runtime path, weights, Torch and Triton builds, and GPU. The 5090 rehearsal
+archive is 94 MB. The staged `data/kaggle/casmi-writer-c2-insert-pipefast`
+writer is 208 MiB. The staged `data/kaggle/casmi-writer-check-pipefast`
+copies the 200,000 W1 rows from the existing 400-query writer check
+(6.0 MB) and opts in to export. Build the T4 archive with the same pinned
+image using the [staged writer-only kernel](../data/tmp/pipefast_20261120/writer-cache/t4-kernel/).
+[Measured archive replay](../ABLATIONS.md)
 
 ## `data/tmp/` topics over ~5 GB (scratch; `excl` = btrfs exclusive)
 
