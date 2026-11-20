@@ -130,6 +130,8 @@ def test_inverse_cache_reuses_drawn_records_in_legacy_order(tmp_path):
 def test_inverse_cache_can_read_a_mounted_drawn_snapshot(tmp_path):
     from casmi.cache import CSRCache
     from casmi.molgraph import GraphCache, encode
+    from casmi.molstore import GROUPS as FORWARD_GROUPS
+    from casmi.molstore import GraphRecordCache, MolStore, process_smiles
     from casmi.structure.graph import GROUPS, _graph_chunk
 
     asset = CSRCache(tmp_path / "asset", _graph_chunk, GROUPS)
@@ -147,5 +149,16 @@ def test_inverse_cache_can_read_a_mounted_drawn_snapshot(tmp_path):
     data, _, off = legacy.arrays()
     for smiles, row in zip(["CCO", "CCN"], rows, strict=True):
         np.testing.assert_array_equal(data[off[row] : off[row + 1]], encode(smiles))
+    forward = GraphRecordCache(tmp_path / "writable-forward", drawn)
+    rows = forward.rows(pl.Series(["CCO", "CCN"]), workers=1)
+    store = MolStore(forward)
+    for smiles, row in zip(["CCO", "CCN"], rows, strict=True):
+        expected = process_smiles(smiles)
+        assert store.status[row] == expected.status
+        for group, columns in FORWARD_GROUPS.items():
+            if group is not None:
+                off = getattr(store, group)
+                for name in columns:
+                    np.testing.assert_array_equal(getattr(store, name)[off[row] : off[row + 1]], getattr(expected, name))
     assert len(asset) == 1
     assert not (mount / "lock").exists()
