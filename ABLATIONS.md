@@ -13430,13 +13430,21 @@ generated-lineage rows, and using it gives a meaningless −.27 to −.36 net ch
 - Solving −.010 = (1 − a)·u − a·RR_a:
   - RR_a = eval C3 gives a = .077 (.006-.148 within ±.025 board noise).
   - RR_a = C3 below nearest-library .7 (.265) gives a = .097 (.008-.185).
-  - The product a·RR_a ≈ .026 (.002-.05) is what the board identifies.
+  - The product a·RR_a ≈ .026 (.002-.05) is what this equation identifies.
 - With W1's level, (1 − a)·P ≈ .484 for present-truth RR P. So either a ≈ .08-.10 and P ≈ .53 (against eval's
   .748), or P is eval-like, a ≈ .35 and RR_a ≈ .07.
 - The registered prediction ("simulated net change −.035 to 0") missed. At the judge's C3 share (.39) the
   simulated change is −.113; −.010 corresponds to a C3 share near .09.
-- Writer yardstick on the .510 lists: W1's C3 RR below nearest-library .7 is .29 pub (225) / .46 np (27), against
-  .45 / .58 at ≥ .7.
+- A first version labelled v1's numbers ".510 lists". v1's `issued_key_rank` is the weight-2 order before .510
+  inserts writes; .510's issued ranks are in Astra's `challenge_native_sim/binding/joint_incumbents_2750`.
+- Second equation, from the lead's pointer: the board's W1 → .510 step (+.026) against the offline step on the same
+  queries (judge: C1 +.0145, C2 −.0054, C3 +.094). Present truths contribute ≈ 0, so a·k_a ≈ .28 (.01-.54), with
+  k_a the hidden/eval transfer of absent RR. Taking e180 C3 as the absent model instead (step +.31) gives .08
+  (.00-.17). known-first's gross over W1's C3 RR gives .10 (.01-.20) judge-like and .16 e180-like. The equations
+  agree on a·k_a ≈ .1-.2. Then (1 − a)·P ≈ .44-.48: either a ≈ .1-.2 with P ≈ .53-.56, or P eval-like with
+  a ≈ .35-.4 and k_a ≈ .3-.5.
+- Writer yardstick at .510's issued ranks: C3 RR below nearest-library .7 is .336 pub (225) / .477 np (27) / .440
+  e180 (272), against W1's .250 / .361 / .115.
 - Next read: H1, .510's absolute RR on the frozen CASMI 2022 panel's 154 present truths, read when Astra's gate
   opens it (≤ .60 means the transfer-gap branch).
 

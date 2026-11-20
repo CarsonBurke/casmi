@@ -7,14 +7,18 @@ a row is known when it carries any `casmi.rank.KNOWN` flag; W1's `generated` fla
 C1 truths are reached by generation too). An identity is known if any of its listed rows is.
 
 Two lists. The board probe ran on the .484 served ranking; its per-class stand-in RRs are the registered table,
-restated here. `data/eval_lists/v1` holds the .510 weight-2 order over W1's listed rows (writes are not issued
-there), recomputed. On each, under the native judge's np/pub class mix, with u the uplift on present (C1/C2)
+restated here. `data/eval_lists/v1` holds the weight-2 order over W1's listed rows, before .510 inserts writes
+(`issued_key_rank`; the inserted positions are not in v1), recomputed. On each, under the native judge's np/pub class mix, with u the uplift on present (C1/C2)
 truths and r W1's RR on absent (C3) truths that known-first removes, the board's net change n identifies
 
     a = (u − n) / (u + r),   gross generated mass a·r = r·(u − n) / (u + r)
 
 if hidden absent truths are ranked like eval C3. If they are ranked worse (smaller r), the same n means a larger a.
-The writer yardstick (C3 RR by nearest-library similarity, < .7) is reported for the .510 lists.
+A second board equation is the W1 → .510 step itself (.484 → .510), against the offline step on the same queries
+from Astra's joint incumbent ranks (`challenge_native_sim/binding/joint_incumbents_2750/queried.parquet`: `rr_w1`,
+`rr510`): +.026 = (1 − a)·k_p·Δ_present + a·k_a·Δ_absent, with k the hidden/eval transfer of RR. With Δ_present
+≈ 0 under the judge, it identifies a·k_a; known-first's gross, divided by W1's C3 RR, is a second estimate of it.
+The writer yardstick (C3 RR below nearest-library .7) is reported on .510's issued ranks from the same file.
 
     python .worktrees/macro/scripts/macro/a1_probe.py      # CPU, seconds
 """
@@ -28,10 +32,13 @@ import polars as pl
 
 ROOT = Path("/home/marvin/Documents/repositories/casmi")
 LISTS = ROOT / "data/eval_lists/v1"
+JOINT = (
+    ROOT / "data/tmp/toys_20261119/astra/challenge_native_sim/binding/joint_incumbents_2750/queried.parquet"
+)
 OUT = ROOT / "data/tmp/macro_20261120/a1"
 TOP = 25
 CLASS_WEIGHT = {"C1": 0.16, "C2": 0.45, "C3": 0.39}
-BOARD = {"known_first": 0.474, "w1": 0.484}
+BOARD = {"known_first": 0.474, "w1": 0.484, "release510": 0.510}
 BOARD_NOISE = (
     0.025  # a single public-board difference under about .025 is not resolved (ABLATIONS 2026-11-10)
 )
@@ -121,16 +128,12 @@ def main() -> None:
         f = judged.filter(pl.col("cls") == "C3", pl.col("nn_lib") < 0.7)
         return wmean(f, "w1")
 
-    c3 = judged.filter(pl.col("cls") == "C3").with_columns(
-        band=pl.when(pl.col("nn_lib") >= 0.7).then(pl.lit(">=.7")).otherwise(pl.lit("<.7"))
-    )
+    joint = pl.read_parquet(JOINT, columns=["qid", "pool", "cls", "nn_lib", "judge_weight", "rr_w1", "rr510"])
     yardstick = (
-        c3.group_by("pool", "band")
-        .agg(
-            pl.len().alias("queries"),
-            pl.col("w1").mean().alias("rr"),
-            pl.col("known_first").mean().alias("rr_kf"),
-        )
+        joint.filter(pl.col("cls") == "C3")
+        .with_columns(band=pl.when(pl.col("nn_lib") >= 0.7).then(pl.lit(">=.7")).otherwise(pl.lit("<.7")))
+        .group_by("pool", "band")
+        .agg(pl.len().alias("queries"), pl.col("rr_w1").mean(), pl.col("rr510").mean())
         .sort("pool", "band")
         .to_dicts()
     )
@@ -156,11 +159,39 @@ def main() -> None:
         s484[cls] = (n, *(sum(v[0] * v[i] for v in cells) / n for i in (1, 2)))
     u484, r484 = present_absent(s484)
     u510, r510 = present_absent({c: (0, by_class[c]["w1"], by_class[c]["known_first"]) for c in by_class})
+    jj = joint.filter(pl.col("judge_weight").is_not_null())
+    step = {
+        c: {k: wmean(jj.filter(pl.col("cls") == c), k) for k in ("rr_w1", "rr510")}
+        for c in ("C1", "C2", "C3")
+    }
+    c12 = CLASS_WEIGHT["C1"] + CLASS_WEIGHT["C2"]
+    d_present = sum(CLASS_WEIGHT[c] / c12 * (step[c]["rr510"] - step[c]["rr_w1"]) for c in ("C1", "C2"))
+    e180 = joint.filter(pl.col("pool") == "e180", pl.col("cls") == "C3")
+    absent = {  # (offline C3 step, W1's C3 RR) if hidden absent truths are like judged np/pub C3 or like e180 C3
+        "judge_like": (step["C3"]["rr510"] - step["C3"]["rr_w1"], step["C3"]["rr_w1"]),
+        "e180_like": (float(e180["rr510"].mean() - e180["rr_w1"].mean()), float(e180["rr_w1"].mean())),
+    }
+    gain = BOARD["release510"] - BOARD["w1"]
+    gross_kf = {t: v["gross_generated_mass"] for t, v in solve(u484, r484).items()}
+    noise = {"point": 0.0, "noise_lo": -BOARD_NOISE, "noise_hi": BOARD_NOISE}
+    step_probe = {
+        "offline_by_class_judge": step,
+        "delta_present": d_present,
+        "board_gain": gain,
+        **{
+            f"a_k_absent_{tag}": {
+                "delta_absent": d,
+                "from_step": {t: max(gain + e, 0.0) / d for t, e in noise.items()},
+                "from_known_first": {t: g / rr for t, g in gross_kf.items()},
+            }
+            for tag, (d, rr) in absent.items()
+        },
+    }
     report = {
         "board": {"net": net, "noise": BOARD_NOISE, "lists": ".484 served ranking"},
         "identification": {
             "lists_484_standin": {"uplift_present": u484, "rr_absent": r484, **solve(u484, r484)},
-            "lists_510": {"uplift_present": u510, "rr_absent": r510, **solve(u510, r510)},
+            "lists_weight2_no_inserts": {"uplift_present": u510, "rr_absent": r510, **solve(u510, r510)},
             "absent_ranked_like_c3_below_07": {
                 "rr_absent": (r_lo := by_c3_lo()),
                 **solve(u484, r_lo),
@@ -168,6 +199,7 @@ def main() -> None:
         },
         "by_class": by_class,
         "judge_mix_sweep_over_c3_share": sweep,
+        "step_probe_w1_to_510": step_probe,
         "c3_yardstick": yardstick,
     }
     OUT.mkdir(parents=True, exist_ok=True)

@@ -546,9 +546,9 @@ production c2 checkpoint, `data/aligned/wpack2` and `data/eval_lists/v1`. The
 [D0 ablation](../ABLATIONS.md#macro--d0-c2-on-astras-reference-fidelity-panels-2026-11-20-gpu-seconds) and
 `docs/macro-2026-11-20.md` §3-§4 consume them.
 
-`scripts/macro/a1_probe.py` writes `data/tmp/macro_20261120/a1/probe.json` (3,153 B): the known-first reordering
+`scripts/macro/a1_probe.py` writes `data/tmp/macro_20261120/a1/probe.json` (4,523 B): the known-first reordering
 simulated on `data/eval_lists/v1` by class under the native judge, the registered .484 stand-in, the solved
 absent share and gross absent credit under each RR assumption, and C3 RR by nearest-library band. Its inputs are
-`data/eval_lists/v1/{rows,queries}.parquet`. The
+`data/eval_lists/v1/{rows,queries}.parquet` and Astra's `challenge_native_sim/binding/joint_incumbents_2750/queried.parquet` (W1 and .510 issued ranks). The
 [A1 ablation](../ABLATIONS.md#macro--a1-known-first-simulated-like-for-like-2026-11-20-cpu-seconds-the-board-fixes-arr_a--026)
 and `docs/macro-2026-11-20.md` §1a consume it.
