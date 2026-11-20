@@ -15,10 +15,11 @@ from casmi import usage
 from casmi.cache import random_access, read_ahead
 from casmi.e2s.explain import scan_peaks
 from casmi.e2s.fragment_channel import STREAMS, FragmentGraph
+from casmi.e2s.fragment_overflow import ExactFragmentStore
 from casmi.e2s.kpack import PackedSpectra
 from casmi.e2s.simulated_peaks import from_synth2
 from casmi.forward.spectrum_subset import SpectrumSubset
-from casmi.molstore import MolStore, mol_cache
+from casmi.molstore import mol_cache
 from casmi.receipt import file_digest
 from casmi.spectra import AdductVocab, CORPUS
 
@@ -59,7 +60,11 @@ def measure(roster_path, out, synth2=None, profile_per_cell=0):
     cache = mol_cache()
     if (receipt["fragment_cache"], receipt["cache_generation"]) != (cache.root.name, cache.generation()):
         raise ValueError("Rebind the roster to the current shared fragment generation")
-    store = MolStore(cache)
+    store = ExactFragmentStore(cache)
+    if "overflow_rows" in receipt and (
+        receipt["overflow_generation"], receipt["overflow_rows"]
+    ) != (store.overflow.generation(), len(store.extra)):
+        raise ValueError("Rebind the roster to the current depth-three extension")
     for key, _ in RECORD_COLUMNS:
         random_access(store._mapped[key])
     requests, pair_off, pair_view = bind_views(roster)
@@ -88,6 +93,7 @@ def measure(roster_path, out, synth2=None, profile_per_cell=0):
     state = store.status[atom_row]
     if not np.isin(state, [0, 1]).all():
         raise ValueError("The roster has a stale registered fragment status")
+    capped = (state == 1) & ~np.isin(atom_row, list(store.extra))
     edge_off = np.zeros(len(requests) + 1, np.int64)
     bounds = np.r_[0, np.flatnonzero(atom_row[1:] != atom_row[:-1]) + 1, len(atom_row)]
     with ExitStack() as stack:
@@ -123,7 +129,7 @@ def measure(roster_path, out, synth2=None, profile_per_cell=0):
             f_base = f_end
     arrays = {
         "pair_off": pair_off, "pair_view": pair_view, "view_scan": view_scan,
-        "view_quality": (1 - state / 3).astype(np.float16),
+        "view_quality": (1 - capped / 3).astype(np.float16),
         "scan_off": np.r_[0, np.cumsum([len(x) for x in mz])],
         "query": np.concatenate(query).astype(np.float16), "weight": np.concatenate(weight).astype(np.float16),
         "peak_mz": np.concatenate(mz).astype(np.float64),
@@ -136,6 +142,7 @@ def measure(roster_path, out, synth2=None, profile_per_cell=0):
     return {"roster": file_digest(roster_path), "keys": file_digest(out / "pairs.parquet"), "pairs": len(roster),
             "peak_basis": {name: file_digest(out / name) for name in ("views.parquet", "peak_mz.npy")},
             "supported_views": int(real[view_scan].sum()), "fragment_generation": cache.generation(),
+            "overflow_generation": store.overflow.generation(), "overflow_rows": len(store.extra),
             "edges": int(arrays["edge_off"][-1]), "fragments": f_base,
             "vocabulary_sha256": vocabulary, "spectra_source": source,
             "queries": roster["qid"].n_unique(), "profile_per_cell": profile_per_cell,

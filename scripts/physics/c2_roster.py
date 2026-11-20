@@ -10,6 +10,7 @@ import numpy as np
 import polars as pl
 
 from casmi import usage
+from casmi.e2s.fragment_overflow import ExactFragmentStore
 from casmi.molstore import mol_cache
 from casmi.receipt import file_digest
 
@@ -28,7 +29,9 @@ def bind():
     rows = bound["row"].fill_null(-1).to_numpy()
     status = np.full(bound.height, -1, np.int8)
     have = rows >= 0
-    status[have] = cache.columns()["status"][rows[have]]
+    store = ExactFragmentStore(cache)
+    status[have] = store.status[rows[have]]
+    status[(status == 1) & np.isin(rows, list(store.extra))] = 0
     drawing_rows = bound.select("drawing_id", "row").with_columns(fragment_status=pl.Series(status))
     bags = pl.scan_parquet(EVAL / "queries.parquet").select("qid", spectrum_rows="q_spectra")
     result = (pairs.join(drawing_rows.lazy(), on="drawing_id", how="left", validate="m:1")
@@ -38,7 +41,8 @@ def bind():
     if result["spectrum_rows"].null_count() or result.select("qid", "drawing_id").is_duplicated().any():
         raise ValueError("Ambiguous or absent c2-rank acquisition binding")
     return result, {"unique_drawings": drawings.height, "fragment_cache": cache.root.name,
-                    "cache_generation": cache.generation()}
+                    "cache_generation": cache.generation(), "overflow_generation": store.overflow.generation(),
+                    "overflow_rows": len(store.extra)}
 
 
 def main():

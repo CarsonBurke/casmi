@@ -160,3 +160,18 @@ def test_peak_channel_retains_identity_and_joint_gradients_without_scalar_aggreg
     assert channel.node[-1].weight.grad.abs().sum() > 0
     empty = channel.peak_features(torch.tensor([3]), hidden[:1])
     assert empty.hidden.shape == (0, 8) and empty.requested.tolist() == [0]
+
+
+def test_overflow_contains_only_complete_third_depth():
+    from casmi.e2s.fragment_overflow import missing_depth_three
+    from casmi.fragments import enumerate_fragments
+
+    bonds = np.array([[0, 1], [0, 2], [0, 3], [0, 4]])
+    atoms = np.zeros((5, 9), dtype=np.int8)
+    atoms[:, 0] = 1
+    a = missing_depth_three(atoms, bonds)
+    lo, hi, depth, cuts, capped = enumerate_fragments(5, bonds[:, 0], bonds[:, 1], 3, 4096)
+    assert not capped
+    wanted = depth == 3
+    for name, values in (("frag_lo", lo), ("frag_hi", hi), ("frag_cuts", depth), ("frag_cut_bonds", cuts)):
+        np.testing.assert_array_equal(a[name], values[wanted])
