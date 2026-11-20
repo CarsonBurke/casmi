@@ -21463,6 +21463,23 @@ hypothesis. The fitted model only reorders the hypotheses inside their slots:
   half-core mates as well. So it measures the regime where fragments are not known, which v3 C3 contains almost
   none of (e180) or a minority of (pub, about 30%).
 
+**Half-core exposure (lead's check; `halfcore_exposure.py`, CPU, about 40 min on 2 workers).** This uses
+novel-eval's series rule: a training molecule is a series member of a truth if it carries one of the truth's
+single-cut cores of at least half the truth's heavy atoms (`casmi.generate.products.cuts`). Every C3 truth has such
+a core. The share of truths with at least one series member among c2's training molecules is e180 99.4% (median 31
+members), np 86.6% (6) and pub 81.4% (5).
+
+c2 reach by series-member count (0 / 1-2 / 3-10 / >10):
+- e180: n 3/13/74/374; @1 .33/.23/.35/.50, @512 .67/.85/.88/.90.
+- pub: n 109/123/117/236; @1 .05/.10/.27/.48, @10 .19/.36/.62/.79, @512 .32/.46/.75/.88.
+- np: n 13/24/20/40; @512 .62/.63/.85/.90.
+
+This corrects the BRICS reading. e180's flat dependence on scaffold and Tanimoto distance is series familiarity
+that those axes miss: nearly every e180 C3 truth has a training series (median 31 members), and reach@1 still
+doubles with member count. v3 e180 C3 is not the series-absent regime: 3 of 464 queries are. pub's series-absent
+share is 19% (109 queries); there c2 reaches .32@512 and .05@1, close to novel_z clean z (.18 written). Every v3 C3
+reach number above is a read on a familiar series, except pub's series-absent fifth.
+
 **Series-absent reach (novel_z; planned, CPU; `python -m casmi.absent.novel`).** These are the 1,424 hold-out
 queries (z_np, z_other, z_mate, ...). Sources:
 - writer A (`runs/aligned/ab/novel-z` step 15000, trained under the hold-out): its archived 512 draws at the truth
