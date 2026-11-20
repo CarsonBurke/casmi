@@ -1626,3 +1626,14 @@ exactly before a tail is admitted. No peak records are copied for other rows.
 [Builder and reader](../scripts/physics/c2_peak_inputs.py) ·
 [Raw input receipt](../data/tmp/physics_20261119/c2_peak_graft/input_raw/peak_input.json) ·
 [Stored input receipt](../data/tmp/physics_20261119/c2_peak_graft/input_stored/peak_input.json).
+
+The c2 [intensity mark receipt](../data/tmp/physics_20261119/c2_full_peak/peak_marks.json)
+stores the normalized mark log ratios, acquisition context labels,
+signed TRAIN and raw-tail bindings, and repeat calibration metrics for the
+all-peak/capped graft comparison. Its two tables (Pluskal/Orbitrap and pooled
+Pluskal) share their measured support. Unknown contexts contribute neutral
+log odds. The JSON is about 7 KiB and stores no per-peak or per-molecule
+arrays. The builder
+[scripts/physics/c2_peak_marks.py](../scripts/physics/c2_peak_marks.py)
+reads protected-panel-filtered fit rows, projected corpus acquisition metadata
+and the sparse raw restoration. The c2 full-peak adapter consumes it.

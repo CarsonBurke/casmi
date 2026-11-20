@@ -20057,3 +20057,26 @@ No fit or GPU profile is part of this preflight.
 [Predictions](data/tmp/physics_20261119/c2_peak_graft/PREDICTIONS-INPUT.md) ·
 [Raw input receipt](data/tmp/physics_20261119/c2_peak_graft/input_raw/peak_input.json) ·
 [Stored input receipt](data/tmp/physics_20261119/c2_peak_graft/input_stored/peak_input.json).
+
+#### Signed c2 recurrence marks
+
+Calibration used the restored physical peak views of the 1,017 admitted
+TRAIN bags. It compared distinct same-owner, same acquisition-context
+repeat scans with shifted-mass controls, skipping two duplicate scans.
+Complete formula groups stayed on one side of the split. Of 279 repeat
+pairs, 227 were in fit and 52 in holdout. Pluskal/Orbitrap supplied the
+only supported acquisition cells (199 fit pairs, 10,609 peaks, matched
+and shifted rates .890 and .00028). On 2,671 held-out peaks, recurrence
+log loss was .253 with height and .277 with height marginalized.
+
+The 2,335 Enveda timsTOF fit scans had recorded collision-energy sequences
+but zero exact same-owner settings repeats. The mark bias is neutral
+there, with amplitude available as a regular peak feature. The calibrated
+mark likelihood therefore tests recurrence on Pluskal and cannot support
+a claim about faint Enveda peaks. The raw-restored fit used .790 scoped
+CPU-s, .129 GiB anonymous and .312 GiB RSS. No GPU. The disjoint-bin unit
+test checks the candidate-specific undetected-bin term, export-censored
+support and normalized probabilities over all observation outcomes.
+[Mark receipt](data/tmp/physics_20261119/c2_full_peak/peak_marks.json) ·
+[Predictions](data/tmp/physics_20261119/c2_full_peak/mark_prediction.md) ·
+[Normalization test](tests/test_aligned_peak_marks.py).
