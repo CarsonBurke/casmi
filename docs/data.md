@@ -555,3 +555,8 @@ files by reference. [Builder](../scripts/rerank/analog_repack.py) ·
 The c2-rank consumer path `data/tmp/f0_centre_20261119/features.parquet`
 points to `frontier/features.parquet`. Job 21852 publishes that table from
 the validated 21840 physical scores.
+
+The published frontier feature file is 12.04 MB (1,382,499 PairTable rows);
+`centres.parquet` is 2.70 MB (129,640 graph/formula/adduct rows).
+[Publication receipt](../data/tmp/f0_centre_20261119/frontier/publish.json) ·
+[Fixed-slot replay](../data/tmp/f0_centre_20261119/frontier/read.json)

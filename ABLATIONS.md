@@ -12990,3 +12990,12 @@ differ in 2,651 donor alignments. There are 509,462 and 600,889 query-side
 peak rows in the 64- and 128-cap banks. The CPU comparison cleaned each of
 the 25,308 distinct acquisitions once and used 5.30 CPU-s, .416 GiB scope
 anon and 0 GPU. [Peak cap receipt](data/tmp/judge_analog_20261119/peak_caps.json)
+
+**PairTable handoff.** Job 21852 succeeded after the CPU publisher moved to
+priority 3. The canonical symlink and the frontier path resolve to the same
+table. All 1,382,499 keys match PairTable. All 123,690 frontier bits match
+the frozen selection, including rows with missing f0. Raw is available for
+1,382,497 rows, direct centre support covers 102,447 rows, and 1,199,484 have
+direct or family support on at least one native acquisition. Publication
+used 3.66 scoped CPU-s and 1.25 GiB anon. The full-cache gate remains the
+matched fitted judge comparison. [Publication receipt](data/tmp/f0_centre_20261119/frontier/publish.json)
