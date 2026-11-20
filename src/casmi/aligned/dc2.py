@@ -481,18 +481,24 @@ def _load(path: Path, device) -> tuple[Writer, dict]:
 
 @torch.no_grad()
 def parity(model: Writer, v: dict) -> dict:
-    """`read_matrix` against `Writer.read` (one memory row per candidate) on a batch: the same sums up to bf16."""
-    with torch.autocast("cuda", dtype=torch.bfloat16):
+    """`read_matrix` against `Writer.read` (one memory row per candidate) on a batch, both in full fp32: the same
+    sums up to fp32 rounding (in bf16 the two differ by rounding alone, ~0.15 nats a sequence at the median, as their
+    matmul shapes differ)."""
+    precision = torch.get_float32_matmul_precision()
+    torch.set_float32_matmul_precision("highest")
+    try:
         nll, count = read_matrix(model, v)
         memory, mask = model.encode(v["formula"], **{k: v[k] for k in EVIDENCE})
         B, N, L = v["tokens"].shape
         owner = torch.arange(B, device=nll.device).repeat_interleave(N)
         ref = model.read(v["tokens"].long().flatten(0, 1), owner, v["formula"], memory, mask).view(B, N, 2)
+    finally:
+        torch.set_float32_matmul_precision(precision)
     real = count > 0
     d = (nll - ref[..., 0]).abs()[real]
     out = {"pairs": int(real.sum()), "max_abs": d.max().item(), "p50_abs": d.median().item(),
            "count_equal": bool((count == ref[..., 1]).all())}
-    if out["max_abs"] > 0.25 or not out["count_equal"]:
+    if out["max_abs"] > 2e-3 or not out["count_equal"]:
         raise ValueError(f"shared-memory read disagrees with Writer.read: {out}")
     return out
 
@@ -625,6 +631,21 @@ def val_read(checkpoint: Path, groups: Path, out: Path, seed: int = 0) -> dict:
     return report
 
 
+def arith(alpha: float, out: Path) -> dict:
+    """Task arithmetic: origin + alpha * (listwise - mle), the objective's direction without the continuation drift."""
+    origin = torch.load(ORIGIN, map_location="cpu", weights_only=False, mmap=True)
+    arms = {a: torch.load(ROOT / f"runs/dc2/{a}/best.pt", map_location="cpu", weights_only=False, mmap=True)
+            for a in ("listwise", "mle")}
+    model = {k: (v + alpha * (arms["listwise"]["model"][k].to(v) - arms["mle"]["model"][k].to(v)))
+             if v.is_floating_point() else v for k, v in origin["model"].items()}
+    state = origin | {"model": model, "continuation": {"arith": alpha, "origin": str(ORIGIN)}}
+    out.mkdir(parents=True, exist_ok=True)
+    tmp = out / "best.pt.tmp"
+    torch.save(state, tmp)
+    tmp.replace(out / "best.pt")
+    return {"alpha": alpha, "checkpoint": str(out / "best.pt")}
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -636,11 +657,17 @@ def main() -> None:
     r = sub.add_parser("val")
     r.add_argument("--checkpoint", type=Path, required=True)
     r.add_argument("--out", type=Path, required=True)
+    a = sub.add_parser("arith")
+    a.add_argument("--alpha", type=float, required=True)
+    a.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
     groups = OUT / "groups"
     start = time.monotonic()
     if args.cmd == "groups":
         build_groups(groups)
+        return
+    if args.cmd == "arith":
+        print(json.dumps(arith(args.alpha, args.out)))
         return
     with usage.Scope() as scope:
         if args.cmd == "train":

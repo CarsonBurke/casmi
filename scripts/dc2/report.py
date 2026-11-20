@@ -59,7 +59,8 @@ def per_query(bench: Bench, scores: dict[str, np.ndarray], roster: str) -> pl.Da
     cache = bench.read_cache
     projection = [np.load(cache / f"{roster}_{name}.npy", mmap_mode="r") for name in ("row_to_key", "key_off", "key_truth")]
     mask = bench.row_mask(roster)
-    t = bench.queries.select("query_id", "qid", "panel", "stratum", "pool", "cls")
+    t = bench.queries.select("query_id", "qid", "panel", "stratum", "pool", "cls").with_columns(
+        truth_retrieved=pl.read_parquet(cache / f"incumbents_{roster}.parquet")["truth_retrieved"])
     for name, values in scores.items():
         rr, scored = projected_rr(*projection, values[mask])
         t = t.with_columns(pl.Series(name, rr), pl.Series(f"{name}_truth_scored", scored))
