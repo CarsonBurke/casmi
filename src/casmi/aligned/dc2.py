@@ -50,10 +50,10 @@ import torch.nn.functional as F
 
 from casmi import usage
 from casmi.aligned.pack import FormulaIndex, WriterPack, key_ids
-from casmi.data.held_panels import SERIES, exclusion
 from casmi.aligned.wdata import _evidence, _targets, fill_query, spectra_counts
 from casmi.aligned.writer import ABSENT, EVIDENCE, Writer, config_of
 from casmi.batchbuf import layout, views
+from casmi.data.held_panels import SERIES, exclusion
 from casmi.inverse.annotate import N_ELEMENTS, formula_counts
 
 ROOT = Path(__file__).resolve().parents[3]
