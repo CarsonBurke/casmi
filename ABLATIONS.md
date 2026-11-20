@@ -17435,3 +17435,116 @@ a 175-min time limit. Sealed row groups remain reusable on interruption.
 Continuation queued as 22076 and resumed from the sealed first shard.
 A package version, a full-panel parity run, and a mounted T4 timing
 remain outstanding.
+
+### W1 joint GPU work in the frozen release
+
+The live inverse scorer and the frozen .510 Kaggle scorer use
+different cross paths. The frozen model already projects every
+molecule tower token's K/V once per cross layer. A trial to add
+reuse in the live scorer was withdrawn before a GPU run. The served
+path gathers all 129 token slots for every scan pair, including
+padding. At width 256 with FP16 keys and two cross layers, those keys
+and the fragment-pooling tower states total 330,240 bytes per pair
+before masks and query evidence. This is a logical gather payload.
+The T4 traffic depends on cache reuse, fusion and the attention
+backend. First measure how many masked trailing slots can be avoided
+with token buckets that preserve pair order.
+
+Padding census prediction. Use the same frozen 604,024 base candidates
+and 122 spectra. Read atom counts from registered inverse graph rows
+and peak counts from the recorded spectra. Reconstruct the frozen
+graph-order blocks and their 4,096-pair slices. Count useful graph
+slots, the maximum token count when pair order stays intact, and the
+payload if pairs use 16/32/64/129-token groups. Count shape fill
+separately so the savings estimate includes tail padding. No
+chemistry or model inference runs. The floor is one cache-key lookup
+per distinct drawing and one pair count per recorded scan membership.
+Expect 3–18 CPU-s, 4–28 wall-s and .5–1.4 GiB sampled anon on two
+cores, no GPU, 45 s cap.
+
+The read-only census measured 1,856,344 pairs in 75 frozen blocks from
+604,024 distinct graph rows. Of these, 1,855,468 pairs fit in 32 slots
+and 876 in 64. Keeping every original 4,096-pair slice in order while
+selecting its smallest safe 32/64/129-token capacity reduces slots
+from 261,021,696 to 72,482,816, 72.2% fewer. Independently grouping
+pairs by width would incur more tail fill (74,645,504 slots). The
+useful graph-slot floor is 44,208,689. The read took 9.39 wall-s,
+6.79 scoped CPU-s and .715 GiB sampled anon. Main process peak RSS
+was 4.07 GiB including mapped cache file pages.
+[Padding census](data/tmp/pipefast_20261120/catalogue-joint-padding.json)
+
+Frozen scorer bucket trial. Use the original graph tower and pair
+slot order. Slice K/V, tower states, validity and fragment mask atom
+membership to the same 32, 64 or 129 token bound at the pair gather.
+The selected width always covers every valid graph slot in the slice.
+Compare six score arrays within 8e-6 and all six top-25 identities
+per query on the frozen 604,024-row roster. Run both arms with FP16
+on the local 5090 to match the T4 precision policy. Tensor access and
+SDPA backend can still differ by device. The logical gather volume
+floor is 113.2 GB of useful K/V and pooling states; padded logical
+volumes are 668.2 GB and 185.6 GB. The scope does not treat those
+logical bytes as measured device DRAM reads. Predict 16–40 kernel-s
+combined, 80–250 wall-s, 140–460 CPU-s, 3–7 GiB sampled anon and ≤12 GiB
+allocated device peak. Use six collators and eight affinity cores
+separate from the catalogue builder. Stop at 295 s. Before inference,
+compare eager frozen FP16 cross outputs on a small fixture with
+different graph lengths, padding, fragments and attribution.
+
+Job 22082 passed the eager FP16 cross fixture and finished both arms.
+The ranking gate failed. Frozen and bucketed scorer wall times were
+29.63 and 45.79 s, with 12.63 and 11.74 s of summed GPU kernels.
+The bucketed arm compiled two new pair shapes. Both arms ran alongside
+the catalogue builder on separate affinity cores. Scoped CPU was
+79.32 and 125.45 s, sampled anon peak 3.44 and 3.83 GiB, and
+peak device allocation 10.04 and 9.76 GiB. The maximum XE difference
+was .004172, and the joint maximum top-25 list changed on at least one
+query. The prototype was kept out of the served code.
+[FP16 pairs and parity report](data/tmp/pipefast_20261120/frozen-joint-buckets/parity.json)
+
+#### Exact host-side fragment target reuse
+
+Each pair loop recomputes the same peak tolerance, ion/shift target
+mass and search bounds for a given spectrum. Precompute those arrays
+once. For each peak, skip ranges outside the molecule's sorted mass
+extent before the lower-bound search. Keep the original ion, shift
+and ascending fragment visit order. That preserves error tie breaking,
+mask unions, and the count over every matched penalty. Measure on
+the previously registered 16 H1 plan blocks with byte-exact code,
+mask and float32 statistics parity. Reuse each loaded block across
+arms and surface first-call compilation separately. The original warm
+matcher consumed 6.93 CPU-s for 1.65M pairs. Expect 4–7 warm CPU-s in
+the target-reuse arm, 20–52 scoped CPU-s and 25–80 wall-s total, with a
+95 s limit, one worker and zero GPU. Peak anon predicts 1.0–2.5 GiB
+under one active paired block. The working-data floor is the
+fragment and output buffers for that block plus roughly 32 bytes of
+precomputed range data per scan/peak/ion/shift combination.
+
+Catalogue-backed issued-list gate prediction. Use the 40-query
+placeholder panel with the previously qualified frozen overlay source,
+the reference entropy index and the frozen .510 writer. Give each arm
+separate empty writable inverse caches. The control fills those caches
+from the exact existing shared values, so the experiment does not
+repeat per-structure chemistry. The mounted arm reads catalogue hits
+from the sealed export, with the same shared values for off-catalogue
+drawings. This isolates loader and append order through the full
+served path. Require the serialized submission to match exactly and
+record W1 and writer intermediate evidence. The two arms process the
+same spectra, candidate graph fingerprints, shortlist and writer
+placements. Estimate 20–65 kernel-s, 310–700 wall-s, 430–1000 CPU-s,
+and 5–9 GiB sampled anon per arm. The online memory floor includes
+one 2.5 GiB graph state block on GPU and bounded collator buffers on
+host. Use eight affinity cores, six collators and separate 760 s
+leases. The mounted run follows the full catalogue seal and the
+control.
+
+Exact matcher job 22084 passed. Codes, both mask words and float32
+statistics matched byte-for-byte on every pair in the 16 warm blocks
+and the first block. Warm matcher CPU fell from 7.896 to 3.503 s
+(56%). Whole-run cost was 34.91 wall-s, 32.95 scoped CPU-s and
+1.28 GiB sampled anon. This is a matcher microprofile within real
+prepared blocks. It does not yet measure a scorer wall-time gain.
+[Exact matcher receipt](data/tmp/pipefast_20261120/joint-target-reuse.json)
+
+Catalogue issued-list control is 22085. Mounted arm 22086 starts
+after the control and the full catalogue build have both succeeded.
+[Paired gate driver](data/tmp/pipefast_20261120/catalogue-issued-gate/replay.py)
