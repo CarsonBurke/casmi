@@ -223,6 +223,44 @@ def test_enveda180_rows_follow_massbank_at_its_ids(built, tmp_path):
     assert np.flatnonzero(~usable).tolist() == [0, 1, 3, 9]  # the held-out structure's corpus, MassBank and release rows
 
 
+def test_panel_withheld_covers_its_keys_and_accessions(built):
+    """A panel's keys withhold their structures' every row; an accession alone withholds that added row."""
+    root, _, mol = built
+    lib = root / "library"
+    structures = library.reference_structures(["mol_id", "key", "smiles"], lib)
+    ethyl = structures.filter(pl.col("smiles") == ETHYL)
+    mols, rows = library.panel_withheld(pl.DataFrame({"key": ethyl["key"], "accession": ["MSBNK-B-4"]}), None, lib)
+    assert mols.tolist() == ethyl["mol_id"].to_list() and rows.tolist() == [4, 5]
+    mols, rows = library.panel_withheld(pl.DataFrame({"key": ["NOTAKEY"], "accession": ["MSBNK-A-0"]}), None, lib)
+    assert mols.tolist() == [] and rows.tolist() == [3]
+    panel = root / "panel.parquet"
+    pl.DataFrame({"key": ["NOTAKEY"], "accession": ["MSBNK-B-5"]}).write_parquet(panel)
+    assert library.panel_withheld(panel, None, lib)[1].tolist() == [5]  # a panel file
+
+
+def test_panel_withheld_finds_copies_of_spectra_the_library_lacks(built, tmp_path):
+    """A panel spectrum absent from the library (a relabel the build dropped; the served library) still withholds
+    the library rows carrying its peaks under another structure, found from the panel's own store; without that
+    store the call refuses rather than withhold less."""
+    root, _, _ = built
+    lib = root / "library"
+    store = library.reference_store(lib)
+    mz, intensity = store.peaks(1)
+    pl.DataFrame({
+        "spec_id": [1, 2], "mol_id": [0, 0], "lib": "gnps", "domain": "orbitrap", "high_res": True,
+        "adduct": "[M+H]+", "mode": [store.meta["mode"][1], store.meta["mode"][1]],
+        "precursor_mz": [float(store.precursor_mz[1])] * 2, "ppm": 0.0, "n_peaks": [len(mz), 2], "ce": [[20.0]] * 2,
+        "mz": [mz.tolist(), [55.5, 66.6]], "intensity": [intensity.tolist(), [1.0, 0.5]],
+    }, schema_overrides={"mol_id": pl.UInt32, "spec_id": pl.UInt32, "ppm": pl.Float32,
+                         "intensity": pl.List(pl.Float32)}).write_parquet(tmp_path / "panel_spectra.parquet")
+    build_spectrum_store(tmp_path / "panel_spectra.parquet", tmp_path / "panel_store", vocab=["[M+H]+"])
+    panel = pl.DataFrame({"key": ["NOTAKEY"], "accession": ["CCMSLIB-NOT-BUILT"]})
+    mols, rows = library.panel_withheld(panel, SpectrumStore(tmp_path / "panel_store"), lib)
+    assert mols.tolist() == [] and rows.tolist() == [1]
+    with pytest.raises(ValueError, match="not in"):
+        library.panel_withheld(panel, None, lib)
+
+
 def test_eval_leave_one_out_withholds_added_spectra(built):
     root, _, mol = built
     store = library.reference_store(root / "library")
