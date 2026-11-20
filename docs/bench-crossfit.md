@@ -16,7 +16,7 @@ learner needs these scores on its own training bags.
 | Five-fold OOF on 2,000 training donors | About 16–34 including the same held reads | Calibrates a stack on training-roster rows with out-of-sample scores for every channel. Donor selection and external transfer still need independent confirmation. |
 | Dense OOF for every measured bag | About 400–1,560 before external or deployment scoring | Produces out-of-sample features for training-roster consumers at corpus scale. Current dense F and paired writer work dominates the cost. |
 
-One-fit cost from scratch is 35–40 GPU-min inverse, 23–26 F,
+Previous end-to-end prices from scratch were 35–40 GPU-min inverse, 23–26 F,
 21–32 kin2 plus omni, and 88–114 c2 including cleanup of its
 synthetic lineage with the same clean F. This is about 2.8–3.6
 GPU-h for the four components. The full W1 reference also includes
@@ -28,6 +28,53 @@ rosters, before adjusting for native formula hypotheses and admitted
 writes. The nested scalar mixer uses CPU. Allow .2–.9 GPU-h for
 one nested peak-head family on cached raw densities or a fixed
 window of training negatives. Count actual cells before admitting it.
+
+### GPU admission and the one-hour target
+
+The current rates do not support the one-hour target. This table
+distinguishes charged time from extrapolated resident work and scoped
+operation floors. Matrix floors assume the 5090's theoretical 209.5
+TFLOP/s for dense BF16. They omit other mandatory operations, host
+transfers, checkpoint writes and selection. Use actual usable bandwidth,
+mandatory operator counts and scratch size to complete the floor for
+each proposal. Admit a new lease only after a real CPU run through final
+output and agreement on its measured gap. The inverse fit is held.
+
+| Work | Current price | Scoped floor and remaining work |
+|---|---|---|
+| Inverse fit, 6,769 updates | 19.23 resident min at 170.46 ms/update after the final-query SDPA change. The 35–40 leased-min estimate predates production profiling of the sealed recipe. | Useful matrices take at least 4.14 min. Current padded matrices take at least 5.53 min. Bucket graph and peak lengths and price exact input transfer (81.65 MB/update today), graph setup and result writes. Trace the remaining reductions and materialized gradients. Peak allocated 14.05 GB, single lease. |
+| Forward fit, up to 8,160 updates | About 8.3 resident min at 61 ms/update. Closest completed legacy schedule was 22.8 leased min for 6,364 updates. Same-shape AOT reuse hits 12/12 and still takes about 21–23 s at startup. | Main matrices take at least 2.04 min for the full schedule. Representative pinned transfer and pair/fragment kernels take 5.6 and 2.5–3 ms/update. Reduce variable-shape padding and preserve cache keys across slices. The measured FiLM hoist has no gain. Allocated peak varied from 10.45 to 17.60 GB across profiles. |
+| KIN2 and full Omni fits | Legacy price 21–32 leased min combined. At 16,400 KIN2 and 2,822 Omni updates, recent 30.55 and 82.30 ms controls imply 12.2 resident min. Full Omni cold setup measured 768 s. | KIN2's representative main matrix floor is 4.47 ms/update, or 1.22 min at 16,400 updates. A separate padded-shape census estimates 8.11 ms for KIN2 and 10.90 ms for one Omni epoch, or 2.22 and .51 min respectively. Cross-slice cache persistence must preserve native results. Reuse static graph and fragment inputs. Price the fit with the additional Zenodo veto because the archived KIN2 parent is exposed by formula. |
+| Writer fits, ws0 → c0 → c2 | 18,000 native updates. Archived fits used about 52 leased min, of which 38.70 min elapsed during updates and 3.95 min were loader waits within those windows. | The current padded shapes require at least 19.42 min for the counted dense projections, attention and NorMuon matrices. With d=512 and eight decoder blocks there are 58.72M projection FLOPs per decoder token before cross-memory K/V and attention. Eliminate masked memory and token padding, and use the single valid memory slot for formula-only attention. Reuse warm programs across slices and preserve the three loss groups. |
+| Regenerate writer synthetic rows with clean F | Full legacy generation was 32.72 leased min, 8.77 GPU min across 8.38M usable drawings. Scaling to the current planned 1.814M-row union gives about 7.1 leased and 1.9 GPU min before fixed costs and condition deduplication. | At most 3.629M condition draws on the schedule union before the final scaffold mask and slot deduplication. Count exact supported drawing-plus-condition and fragment slots. Keep static graph and fragment packs across branches, then generate only reachable conditions with the terminal clean F. Used conditions and templates must be embargo-clean. |
+| Held inverse read | On the 36.520M known-formula proxy, about 5.8 resident min at the native pack's 105k drawing–scan pairs/s. The complete served path additionally evaluates predicted formulas and guided drawings. Base reads in the two native first-128 runs scored 6.98M and 6.81M pairs in 131.5 and 76.0 leased s. | The sampled base profile's 22.81 TFLOP per 68,555 cells gives a roughly 58 s matrix floor on the proxy at the same shape mix. 18.42 TFLOP is genuinely cross-pair work in that profile. Reuse model-specific projected candidates and spectra, retaining peak/atom interactions and witness features. Price native base and guided lists separately. |
+| Held F and optional F peak read | First-128 native Enveda used 134.95 leased s on 274,795 F cells, 103.65 s in the model and 9.62 leased s in peak readout. The 7.082M known-formula cap-500 proxy is about 58 leased min at the first rate or 16 min at the older donor rate. Both reflect their native shape mix. | The pilot counts 96.45 TFLOP in padded graph/fragment projections plus 7.28 TFLOP in pair projections. They require at least .50 s at peak BF16, with attention, pooling, FP32 logits, peak matching and mandatory data movement additional. Run the fragment projection once per drawing and emission once per exact condition. The proxy contains 5.517M conditions and 7.082M scan likelihoods. Price full-arm fragment and peak-match counts and optional readout separately. |
+| Held KIN2/Omni read | The archived KIN2 first-128 Enveda cut scored 63,961 candidate–bag rows in 161.0 leased s. Its 124.4 s graph setup dwarfed 4.77 s arithmetic. An older 808,591-row read spent 40.41 s in arithmetic. | Reuse static graph and fragment encodings within each checkpoint and shared scan evidence within each bag. Reuse identical emission only with the same condition and model. Candidate/scan emission matching and full Omni readout are still required. Count actual per-cell fragments and observed edges for both arms, including the added readout shapes. The two timings do not price a complete full Omni read. |
+| Held c2 conditional, prior and optional writes | Native first-128 Enveda used 52.50 + 12.93 leased s for shortlist and written-row teachers, plus 48.71 s for 512-draw generation. Teacher and sampler scale to about 34 and 25 min at the same per-bag rates across both arms. | The pilot teacher has 376.32 TFLOP of useful decoder linears plus 10.8 TFLOP of shared cross K/V projections, down from 86.4 TFLOP when repeated. The sampler has 159 TFLOP of useful token linears over 2.709M live row-steps. These projections take at least 1.85 s and .76 s for the two pilot phases. Count unique hypotheses, spellings and tokens. Preserve generation draws and restore archived token tables only when every bag, drawing and weight binding agrees. |
+| Nested scalar and peak readout | Scalar is CPU-only. The peak fit and read previously allowed .2–.9 GPU-h as an unvalidated range. | Freeze the exact cached peak arrays, negatives and fold roles. Count unique peak-edge cells and reuse the raw emission across folds. Fit small CPU calibration first. A learned peak head needs separate fit, read and resident bandwidth prices. |
+
+Optional clean W1 donor-ranker reconstruction adds a 41.916M-pair
+inverse base read, about 6.7 resident min at 105k pairs/s with a 66.6 s
+sampled matrix floor. Its guided inverse, F shortlist and optional peak
+head also need their own signed denominators. Both LightGBM fits and
+masked reference features use CPU. Charge shared raw outputs once
+across the stack and the baseline when model, data and scope match.
+
+The signed blind work census joined the native acquisition arrays to
+the known-formula roster by `molecule_id`. Both arms cover 7.632M
+disjoint physical drawings and 23,873 scans. The full formula windows
+yield 36.520M drawing–scan cells and 30.986M drawing–condition cells.
+The cap-500 proxy has 1.379M drawings, 7.082M scan cells and 5.517M
+condition cells. Its inputs give zero exact repeat conditions on Enveda
+and 47% reuse on NP. The keys use the model's float32 precursor and
+full finite collision-energy vector, adduct, library, domain and
+polarity. Treat the collision-energy vector as conservative because F
+reads summaries. Copies of predicted formula lists, written candidates,
+and bags with their own peak matches require a separate native census.
+No new model fit or read is admitted under these prices. [Blind census](../data/tmp/bench_20261120/series-work-v1.json) ·
+[GpuFast profiles](../data/tmp/gpufast_20261120/) ·
+[Native pilot phase costs](../data/tmp/bench_20261120/incumbent/enveda-series/00000-00128/phase-costs.json) ·
+[Zenodo model audit](../data/tmp/bench_20261120/zenodo-audit/receipt.json)
 
 ### Nested evaluation and precision
 
@@ -47,8 +94,8 @@ for uncertainty within each arm. Also read one-arm-to-the-other
 transfer. Independent scalar sources can enter directly because their
 weights were trained outside both arms.
 
-About 3,180 outer-training and 2,540 inner-training clusters are
-available before reserving confirmation and closing cross-arm groups.
+About 2,327 outer-training and 1,862 inner-training families are
+available after reservation and joint closure.
 Use nested learning curves at 200, 400, 800, 1,600 and all available
 families, matched across scorer variants. Start with a regularized
 few-weight evidence mixer and a separate population prior. Compare
@@ -65,20 +112,28 @@ absent examples and a C1 transport claim needs independent references.
 
 ### Confirmation and when to buy training OOF
 
-Reserve 800–1,000 families across the two arms before further score
-inspection. Exclude every family represented in previous masked or
-clean pilot predictions. A 1,000-family confirmation reserve has
-ideal MDE .022–.027 at paired SD .25–.30, or .031–.038 on 500
-families in one arm. Three thousand remaining families leave about
-2,400 outer-training and 1,920 inner-training groups before closure.
-This holdback protects against repeated selection within the same
-collection design.
+The random holdback reserves 900 closed families, 450 per arm.
+They cover 450 Enveda and 512 NP bags. The remaining 2,909 families
+provide five development folds. All families represented by either
+native first-128 pilot stay in development. Historical dc2 evaluated
+an existing exposed checkpoint on both arms before reservation.
+Families are ineligible for confirmation if they enter training, fitting,
+weighting or selection of a shipping variant, or if their per-family
+outcomes are read by the researchers making those choices. The
+evaluator alone opens sealed membership and releases confirmation
+aggregates. The ideal family-weighted MDE is .023–.028 pooled at paired
+SD .25–.30. With uniform bag weights, the per-arm MDE is .033–.040 on
+Enveda and .039–.047 on NP, whose 512 bags have 318 effective families.
+This holdback measures adaptive fit within the same collection design.
+[Role freeze](data.md#candidate-scorer-bench)
 
 The signed external Zenodo confirmation has 110 keys, 109 formulas
 and 450 spectra with median 18 peaks. Its keys and formulas are
 disjoint from both arms, and 107 keys are catalogue present. Ideal
-MDE is about .067–.081 at this size. Verify the separate embargo for
-every component and reserve it as a low-peak check for large effects.
+MDE is about .067–.081 at this size. The guarded inverse and F inputs
+pass the separate embargo. The archived F, c2 and KIN2/Omni families
+have same-formula exposure in fit or teacher roles. Keep Zenodo as an
+independent low-peak check for clean replacements. [Role audit](../data/tmp/bench_20261120/zenodo-audit/receipt.json)
 A larger independent confirmation can be built from the WFSR and
 Tübingen standards collections. The earlier census found 1,170
 eligible catalogue keys across about 1,064 formula groups before

@@ -20757,3 +20757,33 @@ overlap comparator. These are verified processed matches under
 the declared tolerance, with unknown acquisition provenance.
 [Enveda overlay](data/bench/enveda-series/processed-guard-v2/manifest.json) ·
 [Chemistry overlay](data/bench/np-series/processed-guard-v2/manifest.json)
+
+## 2026-11-20 — Bench confirmation roles and fit/read admission
+
+The random holdback assigns whole chemistry and acquisition families.
+It reserves 900 families (450 Enveda bags and 512 NP bags), and assigns
+2,909 development families to five folds. None of the 256 pilot-linked
+families entered the reserve. The signed role manifest records the
+pre-reservation dc2 reads. Membership and randomness are private
+evaluator inputs. The reserve will supply aggregate comparisons after
+the design is frozen. [Confirmation registry](docs/data.md#candidate-scorer-bench)
+
+A blind census counts drawing–scan work by the width of each signed
+known-formula window and its native acquisitions. The minimum to
+count is one pass over both arm memberships and acquisition metadata.
+In .681 CPU-s and .082 GiB peak anon it counted 7.632M disjoint
+drawings across 23,873 scans, 36.520M drawing–scan cells and 30.986M
+conservative exact forward-condition cells. At cap 500 the paired
+counts are 7.082M and 5.517M. No exact condition repeats on Enveda at
+that cap, while 47% of NP conditions can reuse emitters. Every observed
+scan still needs its candidate match. The predictor's formula hypotheses
+and written roster are outside these denominators. [Blind work receipt](data/tmp/bench_20261120/series-work-v1.json)
+
+Archive replay and native matrix counts price every planned fit and
+read in the one-fit benchmark. Measured prices still exceed the
+roughly one-hour target. Native read shapes
+and model-preserving optimizations still need verification. No new
+bench leases ran. The inverse and NP guided commands are held before
+their first attempts. Both also need removal of their reduced GPU
+scope CPU weight. New launchers use GPU host nice 10 with default CPU weight
+and CPU-only priority nice 19. [Admission table](docs/bench-crossfit.md#gpu-admission-and-the-one-hour-target)

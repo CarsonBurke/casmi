@@ -1556,6 +1556,31 @@ Zenodo embargo remains separate.
 `data/tmp/bench_20261120/incumbent-reference-v1` binds a 2.2 MB
 mask and shared packaged entropy index to the native W1 released
 corpus. `incumbent_price` holds blind candidate–scan counts.
+`series-work-v1.json` (3 KiB) records aggregate physical drawing,
+scan, model-visible condition and stored-peak counts for both signed
+known-formula windows and the cap-500 proxy. The builder verifies
+the catalogue and native acquisition receipts without reading model
+scores. Bench and GpuFast use it to price reusable forward emission
+and irreducible observed-scan work. [Builder](../scripts/bench/series_work.py) ·
+[Work census](../data/tmp/bench_20261120/series-work-v1.json)
+
+`data/tmp/bench_20261120/wfsr_tuebingen_audit` (3.3 MiB) binds published
+stocks or native scan metadata, whole-source keys and formulas, and
+physical copy exclusions for WFSR and Tübingen. It includes all 7,973
+uploaded spectra, including truth-ineligible records with copy evidence.
+`held-reference-scans.parquet` marks 8,989 physical serving rows and
+`exposure-manifest.json` prices candidate checkpoint lineage. The
+Tübingen stock-to-scan assignment and cross-label flags still need
+adjudication before publication as a confirmation panel. [Independent collection study](bench.md#independent-cross-domain-arm)
+· [Builders and receipts](../data/tmp/bench_20261120/wfsr_tuebingen_audit/)
+
+`data/tmp/bench_20261120/zenodo-audit` (44 KiB) checks the separate
+Zenodo confirmation by physical spectrum and every model role that
+could read protected keys or formulas. The prepared inverse and F
+population receipts pass. Archived inverse, F, writer and KIN2/Omni
+have formula exposure. [Population and role checks](../data/tmp/bench_20261120/zenodo-audit/receipt.json) ·
+[Checkpoint bindings](../data/tmp/bench_20261120/zenodo-audit/bindings.json)
+
 `incumbent/{enveda-series,np-series}` stores the phased shortlist
 replay, including native masked analogue hits, stage-one lists,
 stage-two and forward features, c2 scores and sampled drawings,

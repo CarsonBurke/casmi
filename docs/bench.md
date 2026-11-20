@@ -369,11 +369,37 @@ For WFSR + Tübingen, a whole-source key/formula veto removes 148,368 of
 1,914,486 nominal W1 spectra and 141,510 of 1,863,357 c2 training spectra.
 All 1,174 candidate eval keys before the cross-label check have a recorded
 copy edge to the serving library. Removing 12 conflicting scans costs
-four Tübingen keys. Freeze only after resolving two held formulas and
-checking sparse and processed copy links. WFSR's source already merges
-and thresholds peaks. The comparison can preserve all released peaks
-and the original NCE units. [Census replay](../data/tmp/bench_20261120/primary_collection_census.py) ·
+four Tübingen keys. The 1,170 count remains an eligibility ceiling.
+WFSR's source already merges and thresholds peaks. Preserve all
+released peaks and the original NCE units. [Census replay](../data/tmp/bench_20261120/primary_collection_census.py) ·
 [Counts and resource receipt](../data/tmp/bench_20261120/primary_collection_census.tsv)
+
+The WFSR supplement links all 6,993 released accessions to 1,001
+stocks by name and trimmed drawing. The 980 Tübingen accessions name
+unique `(file, scan)` pairs across the published 17 positive and 17
+negative native files. Tübingen still needs an independent stock-to-pool
+ledger and a raw-scan audit. The source inventory has 1,289 metric keys
+and 1,161 formula strings including the resolved alias. Formula strings
+support identity resolution. One iron-containing key has no supported
+formula and remains in the key and copy veto.
+[Source receipt](../data/tmp/bench_20261120/wfsr_tuebingen_audit/source-manifest.json) ·
+[WFSR stock workbook](https://acs.figshare.com/articles/journal_contribution/30329361) ·
+[Tübingen positive deposit](https://massive.ucsd.edu/ProteoSAFe/dataset.jsp?accession=MSV000092049) ·
+[Tübingen negative deposit](https://massive.ucsd.edu/ProteoSAFe/dataset.jsp?accession=MSV000092050)
+
+Exact, sparse and processed checks on all 7,973 uploaded spectra mark
+8,989 physical serving rows, including 34 registered copy siblings.
+Processed cross-key matches flag potential duplicate acquisitions and
+still need label adjudication. W1 forward EMA5180 has 102,326 source
+matches among actual fit draws and 2,689 among selection scans. The
+old inverse, writer and KIN2/Omni lineages have fit or teacher exposure.
+The inputs staged for the two existing development arms still admit
+about 130,000 overlapping fit scans each for inverse and F if every
+same-formula owner is counted. The clean refits instead apply exact
+source keys, direct measured Morgan radius 2, 2,048-bit neighbours
+at Tanimoto ≥ .70, and explicit physical copies in every model role.
+[Copy audit](../data/tmp/bench_20261120/wfsr_tuebingen_audit/copy-manifest.json) ·
+[Checkpoint exposure](../data/tmp/bench_20261120/wfsr_tuebingen_audit/exposure-manifest.json)
 
 Use both collections for the paired read and report each lab separately.
 At 1,064 independent formula groups, paired SD .25–.30 gives an ideal
