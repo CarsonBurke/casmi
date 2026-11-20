@@ -54,3 +54,67 @@ def test_known_path_reach_keeps_one_denominator_per_graph():
     assert result["arms"]["sample"]["known_path_p512"] > result["canonical_p512"]
     expected_draws = 33  # .5 probability for two paths with masses exp(-4) and exp(-6).
     assert result["arms"]["sample"]["median_draws50_on_old_misses"] == expected_draws
+
+
+def test_bf16_rounding_before_probability_reduction_amplifies_same_path_error():
+    # Two competing logits straddle the BF16 rounding midpoint at 64.25.
+    # Each pair differs by much less than .01 in FP32, while BF16 jumps .5.
+    vocab = SimpleNamespace(pad=0, bos=1, eos=2)
+    atoms = torch.tensor([[0], [0], [0], [1], [0]])
+    remaining = torch.tensor([[1], [1], [0]])
+    targets = torch.tensor([4, 3, 2])
+    teacher = torch.tensor([[0., 0., 0., 64.2499, 64.],
+                            [0., 0., 0., 64., 64.2499],
+                            [0., 0., 4., 0., -8.]])
+    incremental = torch.tensor([[0., 0., 0., 64.2501, 64.],
+                                [0., 0., 0., 64., 64.2501],
+                                [0., 0., 4., 0., -8.]])
+    valid = allowed_tokens(remaining, atoms, vocab)
+    workspace = SimpleNamespace(atoms=atoms, remaining=remaining, vocab=vocab,
+                                done=torch.zeros(3, dtype=torch.bool), score=torch.zeros(3),
+                                method="sample", temperature=1.)
+    results = []
+    for dtype in (torch.float32, torch.bfloat16):
+        dense = -token_nll(teacher.to(dtype), teacher.to(dtype), valid, targets)[:, 1]
+        step = DecodeWorkspace._probabilities(workspace, incremental.to(dtype))[0]
+        sampled = step.gather(1, targets[:, None]).squeeze(1)
+        assert sampled[-1] == dense[-1]
+        results.append(float((dense - sampled).sum()))
+    assert abs(results[0]) < .001
+    expected = 2 * (torch.nn.functional.softplus(torch.tensor(.5)) - torch.log(torch.tensor(2.)))
+    torch.testing.assert_close(torch.tensor(results[1]), expected)
+
+
+def test_fp32_teacher_and_incremental_scores_agree_with_reused_cache():
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    from casmi.denovo.model import N_HEAVY, Generator, GeneratorConfig
+    from casmi.denovo.tokens import Vocab
+
+    with torch.random.fork_rng(devices=[]), torch.inference_mode(), sdpa_kernel(SDPBackend.MATH):
+        torch.manual_seed(411)
+        vocab = Vocab.build({"C", "O"})
+        model = Generator(GeneratorConfig(vocab=len(vocab.tokens), d=32, heads=2, enc_layers=0,
+                                          dec_layers=1, max_len=8)).eval()
+        block = model.decoder[0]
+        for layer in (block.out, block.cross_out, block.ffn[-1]):
+            torch.nn.init.normal_(layer.weight, std=.1)
+        ids = torch.tensor(vocab.encode("CCO"), dtype=torch.long)[None]
+        inputs, targets = ids[:, :-1], ids[:, 1:]
+        atoms = torch.as_tensor(vocab.atoms())
+        assert atoms.shape[1] == N_HEAVY
+        remaining = atoms[ids].sum(1)[:, None] - atoms[inputs].cumsum(1)
+        memory = torch.randn(1, 5, 32)
+        mask = torch.tensor([[True, True, False, True, False]])
+        cache = model.init_cache(memory, mask)
+        for slot in cache.keys + cache.values:
+            slot.fill_(23)
+        full = model.decode(inputs, remaining, memory, mask)
+        step = torch.stack([model.step(inputs[:, j], remaining[:, j], cache)
+                            for j in range(inputs.shape[1])], 1)
+        valid = allowed_tokens(remaining, atoms, vocab)
+        a = token_nll(full, full, valid, targets)[..., 1]
+        b = token_nll(step, step, valid, targets)[..., 1]
+        assert cache.position.item() == inputs.shape[1]
+        assert torch.isfinite(a).all()
+        torch.testing.assert_close(a, b, atol=2e-5, rtol=0)

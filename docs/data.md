@@ -623,3 +623,17 @@ baseline, eval_v2/candidates, eval_v2g/pool and eval_lists/v1, plus rerank's
 `PYTHONPATH=src:.:../rerank`). The reader uses the shared isomer index,
 skeleton certificates and metric-key cache. Consumers are the D15
 ablation and the lead's macro allocation.
+
+### Same-token precision replay
+
+`data/tmp/denovo_precision_20261120/` holds D16 receipts. `cuda.json`
+(~3 KiB) contains one 43-position archived T-D replay, with the named
+prefix and suffix scores, historical D1/incremental references and GPU
+job 22002 resource measurements. Builder
+`scripts/denovo/precision_replay.py` reads the T-D plan/token tape, A
+checkpoint and wpack2 without materialising additional structures.
+`layers.json` (~60 KiB) contains four eager CPU traces (two paths × two
+precisions) and paired output-rounding interventions, built by the
+sibling `layers.py` from the same checkpoint and archived D1 spellings.
+`operator.json` (~1 KiB) retains the negative first small-model result.
+Consumers are the D16 ablation and the independent q precision work.
