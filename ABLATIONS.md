@@ -13445,7 +13445,8 @@ generated-lineage rows, and using it gives a meaningless −.27 to −.36 net ch
   a ≈ .35-.4 and k_a ≈ .3-.5.
 - Writer yardstick at .510's issued ranks: C3 RR below nearest-library .7 is .336 pub (225) / .477 np (27) / .440
   e180 (272), against W1's .250 / .361 / .115.
-- Next read: H1, .510's absolute RR on the frozen CASMI 2022 panel's 154 present truths, read when Astra's gate
-  opens it (≤ .60 means the transfer-gap branch).
+- Next read: H1, .510's absolute RR on the frozen CASMI 2022 panel's 154 present truths. The lead authorized it
+  now, as one pre-registered incumbent number; Astra computes it (≤ .60 means the transfer-gap branch, ≥ .68 that
+  catalogue ranking transfers).
 
 [Script](scripts/macro/a1_probe.py) · [Readout](data/tmp/macro_20261120/a1/probe.json)
