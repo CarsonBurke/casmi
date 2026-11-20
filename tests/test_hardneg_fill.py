@@ -22,6 +22,7 @@ def test_missing_rivals_share_truth_rank_and_unhit_remains_in_denominator():
 
 def test_native_fill_preserves_original_drawing_and_checks_the_reader(tmp_path):
     import json
+
     from casmi.receipt import file_digest
     from scripts.hardneg import judge
     from scripts.hardneg.fill_read import layout
