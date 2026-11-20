@@ -637,3 +637,11 @@ precisions) and paired output-rounding interventions, built by the
 sibling `layers.py` from the same checkpoint and archived D1 spellings.
 `operator.json` (~1 KiB) retains the negative first small-model result.
 Consumers are the D16 ablation and the independent q precision work.
+
+D17 adds `positions.tsv` (~12 KiB) and `positions.json` (~1 KiB) to
+`data/tmp/denovo_precision_20261120/` for the 43 scored positions of the
+single q172005 path under BF16 and FP32. They contain chosen and maximum
+logit differences, normalization terms and chosen-token log probabilities.
+Builder `scripts/denovo/path_positions.py` checks the raw tape against
+the D1 spelling and uses the same registered A checkpoint, wpack2 and T-D
+evidence rows. Consumer is the decoder parity reference and D17.

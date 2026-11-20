@@ -90,6 +90,7 @@ def test_fp32_teacher_and_incremental_scores_agree_with_reused_cache():
 
     from casmi.denovo.model import N_HEAVY, Generator, GeneratorConfig
     from casmi.denovo.tokens import Vocab
+    from scripts.denovo.path_positions import path_logits
 
     with torch.random.fork_rng(devices=[]), torch.inference_mode(), sdpa_kernel(SDPBackend.MATH):
         torch.manual_seed(411)
@@ -118,3 +119,14 @@ def test_fp32_teacher_and_incremental_scores_agree_with_reused_cache():
         assert cache.position.item() == inputs.shape[1]
         assert torch.isfinite(a).all()
         torch.testing.assert_close(a, b, atol=2e-5, rtol=0)
+
+        # An ambient BF16 read must not leak into the FP32 decoder reference.
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            dense, incremental, counts = path_logits(
+                model, ids, atoms[ids].sum(1), atoms, memory.bfloat16(), mask, fp32=True,
+            )
+        assert dense.dtype == incremental.dtype == torch.float32
+        assert torch.equal(counts, remaining)
+        dense_nll = token_nll(dense, dense, valid, targets)[..., 1]
+        inc_nll = token_nll(incremental, incremental, valid, targets)[..., 1]
+        torch.testing.assert_close(dense_nll, inc_nll, atol=2e-5, rtol=0)
