@@ -12,7 +12,7 @@ from casmi import usage
 from casmi.receipt import file_digest
 
 from scripts.c2rank.discriminative import ROOT
-from scripts.c2rank.discriminative_read import LISTS, MANIFEST, PLACEBO, PLACEMENT, QKEY
+from scripts.c2rank.discriminative_read import KEYS, LISTS, MANIFEST, PLACEBO, PLACEMENT, QKEY
 
 ARMS = ("origin", "mle", "listwise")
 OUT = ROOT / "result"
@@ -191,13 +191,73 @@ def mechanism():
                  or (cell["tier"] == "exact" and cell["margin"] == "spectrum_margin"))]
 
 
+def quota_precision():
+    """Decompose the untouched checkpoint's placement delta on common physical support."""
+    sources = {}
+    per = {}
+    for arm in ("origin", "origin118"):
+        receipt = replay(arm) / "per_query.parquet"
+        per[arm] = pl.read_parquet(receipt).filter(pl.col("arm") == arm).sort("qid")
+        sources[str(receipt)] = file_digest(receipt)
+    fields = ["qid", "key", "cls", "formula", "old_rank", "baseline", "judge_weight"]
+    wide, narrow = per["origin118"], per["origin"]
+    if not narrow.select(fields).equals(wide.select(fields)):
+        raise ValueError("Quota comparison lost the shared .510 baseline")
+    quota = narrow.with_columns(old_rank=wide["new_rank"], delta=narrow["rr"] - wide["rr"])
+    paths = {arm: ROOT / f"{arm}_q.parquet" for arm in per}
+    q = {arm: pl.read_parquet(path) for arm, path in paths.items()}
+    if not q["origin"].select(KEYS).equals(q["origin118"].select(KEYS)):
+        raise ValueError("Quota comparison lost the shared raw W1 roster")
+    q64, q118 = (q[arm]["q_fp32"] for arm in ("origin", "origin118"))
+    if not q64.is_not_null().equals(q118.is_not_null()):
+        raise ValueError("Quota comparison changed raw q support")
+    archive = (pl.scan_parquet(LISTS / "rows.parquet").filter(pl.col("source") == "listed")
+               .select(*KEYS, "q_cond").collect())
+    if not archive.select(KEYS).equals(q["origin"].select(KEYS)):
+        raise ValueError("Raw archive and matched read row orders differ")
+    released = archive["q_cond"]
+    released = released.set(~released.is_finite().fill_null(False), None)
+    if not released.is_not_null().equals(q118.is_not_null()):
+        raise ValueError("Released archive has different finite q support")
+    abs_quota = (q64 - q118).drop_nulls().abs().to_numpy()
+    abs_precision = (q118 - released).drop_nulls().abs().to_numpy()
+    sources.update({str(path): file_digest(path) for path in paths.values()})
+    for name in ("origin_read.json", "origin118_read.json"):
+        path = ROOT / name
+        sources[str(path)] = file_digest(path)
+    result = {}
+    for name, body in (("precision_fp32_118_vs_510", wide), ("quota_64_minus_118_fp32", quota),
+                       ("total_fp32_64_vs_510", narrow)):
+        cells = body.with_columns(weight=pl.col("judge_weight")).filter(pl.col("weight") > 0)
+        result[name] = {"all": metrics(cells),
+                        **{cls: metrics(cells.filter(pl.col("cls") == cls)) for cls in ("C1", "C2", "C3")}}
+    for label, values in (("quota", abs_quota), ("precision", abs_precision)):
+        result[f"raw_q_{label}_abs_nats"] = dict(zip(
+            ("p50", "p95", "p99"), np.quantile(values, [.5, .95, .99]).tolist(), strict=True))
+    result["raw_q_pairs"] = len(abs_quota)
+    result["inputs"] = sources
+    return result
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--place-only", choices=ARMS)
-    arm = ap.parse_args().place_only
+    stage = ap.add_mutually_exclusive_group()
+    stage.add_argument("--place-only", choices=(*ARMS, "origin118"))
+    stage.add_argument("--quota", action="store_true")
+    args = ap.parse_args()
+    arm = args.place_only
     OUT.mkdir(exist_ok=True)
     if arm:
         print(replay(arm))
+        sys.exit(0)
+    if args.quota:
+        with usage.Scope() as scope:
+            result = quota_precision()
+        result["usage"] = scope.report()
+        with (OUT / "quota_precision.json").open("x") as f:
+            json.dump(result, f, indent=2)
+            f.write("\n")
+        print(json.dumps({key: v for key, v in result.items() if key != "inputs"}))
         sys.exit(0)
     with usage.Scope() as scope:
         result = placement()

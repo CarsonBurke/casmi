@@ -30,10 +30,13 @@ LISTS = 16
 UPDATES = 512
 
 
-def load(device, path=ORIGIN):
+def load(device, path=ORIGIN, *, peaks=64):
     torch.set_float32_matmul_precision("highest")
     state = torch.load(path, map_location="cpu", mmap=True, weights_only=False)
-    model = Writer(replace(config_of(state["config"]), peaks=64), Vocab(tuple(state["vocab"])))
+    config = config_of(state["config"])
+    if peaks is not None:
+        config = replace(config, peaks=peaks)
+    model = Writer(config, Vocab(tuple(state["vocab"])))
     model.load_state_dict(state["model"])
     return model.to(device), tuple(state["vocab"])
 
