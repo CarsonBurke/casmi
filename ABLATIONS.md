@@ -16559,3 +16559,16 @@ tests passed. No population reread, q-store update or adapter fit.
 [Paired CUDA scores](data/tmp/denovo_precision_20261120/d22/cuda_positions.json) ·
 [CUDA token positions](data/tmp/denovo_precision_20261120/d22/cuda_positions.tsv) ·
 [CPU counterpart](data/tmp/denovo_precision_20261120/d22/positions.json).
+
+D22 cross-device read on the identical saved token positions: CUDA
+minus CPU is −.274711 nat dense and −.123567 nat incremental with
+BF16 decoders, compared with −.006249 and −.006239 when both decoders
+use the FP32 reference. Each device still encoded its spectrum in
+BF16 independently. The residual is consistent with that encoder
+difference and other device arithmetic, which this read does not
+separate. It is smaller than the preregistered .01-nat residual
+prediction. These are single-path observations. They do not re-estimate
+D12's CPU-to-CUDA p99 on 660 drawings or establish that its difference
+vanishes with FP32 accumulator buffers. Both historical reductions
+already ran in FP32. Cached aggregation used .005 scoped CPU-s and
+zero GPU. [Cross-device receipt](data/tmp/denovo_precision_20261120/d22/cross_device.json).

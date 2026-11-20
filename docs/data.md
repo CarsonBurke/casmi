@@ -1136,3 +1136,9 @@ path and T-D acquisition inputs, comparing common-memory BF16 and FP32
 decoders on CPU and CUDA. The CUDA receipt binds job 22028's reference
 gate and event timing. Consumer is the production precision qualification
 discussion. No historical q artefacts are regenerated here.
+
+D22's `cross_device.json` (~1.5 KiB) joins the two saved per-position
+traces on precision, scored token index and token ID. It records dense
+and incremental CPU-to-CUDA scalar gaps on the one matched path. The
+builder is a projected Polars join and grouped sum over the outputs of
+`path_positions.py`. D22 consumes it without a model reread.
