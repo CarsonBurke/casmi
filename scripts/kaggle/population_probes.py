@@ -122,27 +122,38 @@ def read(x: np.ndarray, w: np.ndarray) -> tuple[float, float]:
 
 
 def absent_map(df: pl.DataFrame, rank: np.ndarray, w: np.ndarray, noise: np.ndarray, absent_credit: float,
-               shares=np.arange(0.0, 0.61, 0.05)) -> list[dict]:
-    """The top1 probe's prediction as a function of the hidden absent share a, given the board's absent credit (the
-    rows_not_pubchem probe, a * RR_absent) and .510: the present truths carry .510 - absent_credit = (1 - a) * RR_p, so
-    each a fixes RR_p; a present RR below eval's is a ranking deficit (geometric demotion fitted to it, present truths
-    only), above it is not reachable. Absent truths keep eval C3's hit@1/MRR ratio."""
+               shares=np.arange(0.0, 0.61, 0.05), present_zero=(0.0, 0.1, 0.2, 0.3)) -> list[dict]:
+    """The top1 probe's prediction over the hidden absent share a and a zero share z of the present truths (wrong
+    formula, unreadable input, a present truth ranked past every list), given the board's absent credit (the
+    rows_not_pubchem probe, a * RR_absent) and .510. The scored present truths carry .510 - absent_credit =
+    (1 - a)(1 - z) RR_p, so each (a, z) fixes RR_p; one below eval's present RR is a ranking deficit (geometric demotion
+    fitted to it, present truths only), one above it is not reachable. a < absent_credit would need RR_absent > 1 and
+    is left out; `rr_absent` is what each a implies, against eval's. Absent truths keep eval's hit@1/MRR ratio for
+    them. `sd_given_credit` is top1's board SD once .510 and rows_not_pubchem are read (eval moments, linear
+    conditioning)."""
     present = df["truth_pubchem"].to_numpy()
-    rr = depth_rr(rank, 1, 25)
+    rr, hit = depth_rr(rank, 1, 25), depth_rr(rank, 1, 1)
     wp, wa = w * present, w * ~present
     rp_eval = float(wp @ rr / wp.sum())
-    ratio_absent = float(wa @ depth_rr(rank, 1, 1) / (wa @ rr))
+    ra_eval = float(wa @ rr / wa.sum())
+    ratio_absent = float(wa @ hit / (wa @ rr))
+    cov = np.cov(np.stack([hit, rr, rr * ~present]), aweights=w)  # top1 given .510 and the absent credit
+    sd_given = float(np.sqrt(cov[0, 0] - cov[0, 1:] @ np.linalg.solve(cov[1:, 1:], cov[1:, 0])) / np.sqrt(N_BOARD))
     out = []
-    for a in shares:
-        rp = (BOARD - absent_credit) / (1 - a)
-        row = {"a": round(float(a), 2), "rr_present": rp, "rr_present_eval": rp_eval}
-        if rp > rp_eval + 1e-9:
-            row["top1"] = None
-        else:
-            m = fit_shape(rank, wp / wp.sum(), rp, "geometric", noise)
-            hp = float((wp / wp.sum()) @ depth_rr(demoted(rank, "geometric", m, noise), 1, 1).mean(0))
-            row |= {"demotion": m, "top1": (1 - a) * hp + absent_credit * ratio_absent}
-        out.append(row)
+    for z in present_zero:
+        for a in shares:
+            if a < absent_credit:
+                continue
+            rp = (BOARD - absent_credit) / ((1 - a) * (1 - z))
+            row = {"present_zero": z, "a": round(float(a), 2), "rr_absent": absent_credit / a if a else None,
+                   "rr_absent_eval": ra_eval, "rr_present": rp, "rr_present_eval": rp_eval, "sd_given_credit": sd_given}
+            if rp > rp_eval + 1e-9:
+                row["top1"] = None
+            else:
+                m = fit_shape(rank, wp / wp.sum(), rp, "geometric", noise)
+                hp = float((wp / wp.sum()) @ depth_rr(demoted(rank, "geometric", m, noise), 1, 1).mean(0))
+                row |= {"demotion": m, "top1": (1 - a) * (1 - z) * hp + absent_credit * ratio_absent}
+            out.append(row)
     return out
 
 
