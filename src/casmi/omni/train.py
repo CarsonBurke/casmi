@@ -1673,8 +1673,11 @@ def train(cfg: OConfig) -> None:
             with contextlib.ExitStack() as averaged:
                 for ema in run.emas.values():
                     averaged.enter_context(ema.applied())
+                # The averaged weights are kept before the read, so a slice killed mid-read keeps the step's model.
+                save_atomic({"model": {k: v.detach().cpu() for k, v in run.net.state_dict().items()}, "weights": "ema",
+                             "step": step, "config": asdict(cfg), "model_config": asdict(inp.model_cfg),
+                             "omni": _omni_record(inp.omni_cfg)}, out / f"ema_{step}.pt")
                 raw, glob = reader(full=full, fast=True) if is_fast else reader(full=full)
-                ema_weights = {k: v.detach().cpu() for k, v in run.net.state_dict().items()}
             # An uncontrolled read beside the step's controlled one, not over it: the cull's full read after a fast
             # one, the warm start's step-0 read.
             kind = "fast" if is_fast else "full" if full else "s1"
@@ -1714,9 +1717,6 @@ def train(cfg: OConfig) -> None:
             if control and same and step < cfg.steps:
                 summ["cull"] = cull(cfg, state["cull"], step, summ, cull_trace(idx, raw, summ))
                 summ["cull_trend"] = state["cull"]["trend"]
-            save_atomic({"model": ema_weights, "weights": "ema", "step": step, "config": asdict(cfg),
-                         "model_config": asdict(inp.model_cfg), "omni": _omni_record(inp.omni_cfg)},
-                        out / f"ema_{step}.pt")
             reads_log.write(json.dumps(summ, default=float) + "\n")
             reads_log.flush()
             board.read(json.loads(json.dumps(summ, default=float)))
