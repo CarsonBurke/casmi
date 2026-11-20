@@ -87,8 +87,13 @@ def zscore(t: pl.DataFrame, x: np.ndarray) -> np.ndarray:
 def fit_weight(za: np.ndarray, zb: np.ndarray, g: np.ndarray, y: np.ndarray) -> float:
     """The weight w of the conditional logit softmax over each query's rows of za + w zb, by its truth's likelihood
     (queries without a scored truth left out)."""
-    has = np.bincount(g, weights=y, minlength=g.max() + 1) > 0
-    keep = has[g] & np.isfinite(za) & np.isfinite(zb)
+    finite = np.isfinite(za) & np.isfinite(zb)
+    if not finite.any():
+        return 0.0
+    has = np.bincount(g[finite], weights=y[finite], minlength=g.max() + 1) > 0  # a scored truth
+    keep = has[g] & finite
+    if not keep.any():
+        return 0.0
     za, zb, y = za[keep], zb[keep], y[keep]
     _, gi = np.unique(g[keep], return_inverse=True)
     n = gi.max() + 1
@@ -108,9 +113,12 @@ def fit_weight(za: np.ndarray, zb: np.ndarray, g: np.ndarray, y: np.ndarray) -> 
 
 
 def fuse(t: pl.DataFrame, a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, list[float]]:
-    """z(a) + w z(b) over `t`'s rows, w cross-fitted over the queries' truth-formula folds; the fold weights. Rows
-    either score leaves unscored stay NaN."""
+    """z(a) + w z(b) over `t`'s rows, w cross-fitted over the queries' truth-formula folds; the fold weights. A row
+    one score leaves unscored takes that score's query mean (z 0), so the fusion reads every row either scores, as
+    each standalone score reads its own; rows neither scores stay NaN."""
     za, zb = zscore(t, a), zscore(t, b)
+    either = np.isfinite(za) | np.isfinite(zb)
+    za, zb = np.where(either, np.nan_to_num(za), np.nan), np.where(either, np.nan_to_num(zb), np.nan)
     q = t["qid"].to_numpy()
     _, g = np.unique(q, return_inverse=True)
     fold = np.array([zlib.crc32(f.encode()) % FOLDS for f in t["truth_formula"].to_list()])
@@ -118,7 +126,7 @@ def fuse(t: pl.DataFrame, a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, lis
     out, ws = np.full(len(q), np.nan), []
     for f in range(FOLDS):
         train, test = fold != f, fold == f
-        w = fit_weight(za[train], zb[train], g[train], y[train]) if train.any() else 0.0
+        w = fit_weight(za[train], zb[train], g[train], y[train])
         out[test] = za[test] + w * zb[test]
         ws.append(w)
     return out, ws

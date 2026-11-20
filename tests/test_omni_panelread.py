@@ -81,3 +81,22 @@ def test_paired_reads_only_queries_both_read():
     p = pr.paired(np.array([1.0, 0.5, np.nan, 0.2]), np.array([0.5, 0.5, 1.0, np.nan]), rng)
     assert p["n"] == 2 and p["diff"] == pytest.approx(0.25)
     assert p["ci90"][0] <= p["diff"] <= p["ci90"][1]
+
+
+def test_fit_weight_leaves_out_queries_whose_truth_is_unscored():
+    """A query whose true row one score leaves unscored carries no label: kept, it would only pull w toward a flat
+    fusion. Blanking zb's truth in 30% of queries leaves the fit at the generating 2."""
+    rng = np.random.default_rng(1)
+    n, rows = 3000, 8
+    za, zb = rng.normal(size=(n, rows)), rng.normal(size=(n, rows))
+    y = np.zeros((n, rows), bool)
+    y[np.arange(n), (za + 2 * zb + rng.gumbel(size=za.shape)).argmax(1)] = True
+    zb[(rng.random(n) < 0.3)[:, None] & y] = np.nan
+    g = np.repeat(np.arange(n), rows)
+    assert abs(pr.fit_weight(za.ravel(), zb.ravel(), g, y.ravel().astype(float)) - 2) < 0.2
+
+
+def test_fuse_reads_a_row_one_score_leaves_unscored_at_that_scores_mean():
+    t = pl.DataFrame({"qid": [0, 0, 0], "is_true": [True, False, False], "truth_formula": ["F"] * 3})
+    fused, _ = pr.fuse(t, np.array([3.0, 2.0, np.nan]), np.array([np.nan, 1.0, np.nan]))
+    assert np.isfinite(fused[:2]).all() and np.isnan(fused[2])
