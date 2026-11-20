@@ -235,7 +235,7 @@ archive launcher. For a writer-only Kaggle check, set
 `writer/compiler/{casmi-writer-compiler.json,writer-compiler.bin}` under
 the kernel output. Those two files form a separate optional mount for
 the full notebook. The manifest binds the archive to the writer source,
-its runtime path, weights, Torch and Triton builds, GPU and matmul setting. The 5090 rehearsal
+its runtime path, weights, Torch and Triton builds, and GPU. The 5090 rehearsal
 archive is 94 MB. The staged `data/kaggle/casmi-writer-c2-insert-pipefast`
 writer is 208 MiB. The staged `data/kaggle/casmi-writer-check-pipefast`
 copies the 200,000 W1 rows from the existing 400-query writer check

@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import platform
+import subprocess
 import sys
 from pathlib import Path
 
@@ -19,13 +21,18 @@ def writer_binding(release: Path) -> str:
     return hashlib.sha256(json.dumps(model, sort_keys=True).encode()).hexdigest()
 
 
-def runtime_binding(device) -> dict:
+def gpu_binding(device) -> list:
+    import torch
+
+    gpu = torch.cuda.get_device_properties(device)
+    return [gpu.name, gpu.major, gpu.minor]
+
+
+def runtime_binding(gpu: list) -> dict:
     import torch
     import triton
 
-    from casmi.aligned import serve
-
-    gpu = torch.cuda.get_device_properties(device)
+    source = importlib.util.find_spec("casmi.aligned.serve").origin
     return {
         "torch": str(torch.__version__),
         "torch_git": torch.version.git_version,
@@ -33,17 +40,16 @@ def runtime_binding(device) -> dict:
         "triton": triton.__version__,
         "python": sys.implementation.cache_tag,
         "machine": platform.machine(),
-        "gpu": [gpu.name, gpu.major, gpu.minor],
-        "matmul": torch.get_float32_matmul_precision(),
-        "source": str(Path(serve.__file__).resolve()),
+        "gpu": gpu,
+        "source": str(Path(source).resolve()),
     }
 
 
-def restore(release: Path, archive: Path, device) -> None:
+def restore(release: Path, archive: Path, gpu: list) -> None:
     import torch
 
     manifest = json.loads((archive / MANIFEST).read_text())
-    if manifest["writer"] != writer_binding(release) or manifest["runtime"] != runtime_binding(device):
+    if manifest["writer"] != writer_binding(release) or manifest["runtime"] != runtime_binding(gpu):
         print("writer compiler archive does not match the writer or runtime", flush=True)
         return
     payload = (archive / PAYLOAD).read_bytes()
@@ -54,7 +60,7 @@ def restore(release: Path, archive: Path, device) -> None:
     print(f"restored writer compiler archive ({len(payload)} bytes)", flush=True)
 
 
-def export(release: Path, out: Path, device) -> None:
+def export(release: Path, out: Path, gpu: list) -> None:
     import torch
 
     saved = torch.compiler.save_cache_artifacts()
@@ -63,19 +69,25 @@ def export(release: Path, out: Path, device) -> None:
     payload, _ = saved
     out.mkdir(parents=True, exist_ok=False)
     (out / PAYLOAD).write_bytes(payload)
-    record = {"writer": writer_binding(release), "runtime": runtime_binding(device),
+    record = {"writer": writer_binding(release), "runtime": runtime_binding(gpu),
               "sha256": hashlib.sha256(payload).hexdigest()}
     (out / MANIFEST).write_text(json.dumps(record, indent=2) + "\n")
     print(f"exported writer compiler archive ({len(payload)} bytes)", flush=True)
 
 
 def main(release: Path, arguments: list[str]) -> None:
-    from casmi.aligned import serve
-
     archive = os.environ.get("CASMI_WRITER_COMPILER_ARCHIVE")
     destination = os.environ.get("CASMI_WRITER_COMPILER_OUT")
+    if archive is not None:
+        # Restore before the writer loads a model or imports its scoring code.
+        # A child probes the visible device without initialising CUDA here.
+        gpu = json.loads(subprocess.check_output([sys.executable, __file__, "--gpu-binding"]))
+        restore(release, Path(archive), gpu)
+
+    from casmi.aligned import serve
+
     sys.argv = [serve.__file__, *arguments]
-    if archive is None and destination is None:
+    if destination is None:
         serve.main()
         return
     if not hasattr(serve, "Served"):
@@ -87,9 +99,6 @@ def main(release: Path, arguments: list[str]) -> None:
         nonlocal device
         served = original(*args, **kwargs)
         device = served.device
-        # The frozen loader configures the allocator before CUDA initialises.
-        if archive is not None:
-            restore(release, Path(archive), device)
         return served
 
     serve.Served.load = staticmethod(load)
@@ -97,8 +106,11 @@ def main(release: Path, arguments: list[str]) -> None:
     if destination is not None:
         if device is None:
             raise ValueError("writer did not load a model for compiler archive export")
-        export(release, Path(destination), device)
+        export(release, Path(destination), gpu_binding(device))
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), sys.argv[2:])
+    if sys.argv[1:] == ["--gpu-binding"]:
+        print(json.dumps(gpu_binding("cuda")))
+    else:
+        main(Path(sys.argv[1]), sys.argv[2:])
