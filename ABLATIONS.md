@@ -19690,6 +19690,16 @@ The limited weighted exposure and the existing reader's dependence
 on peak-set features moved the uncapped design to the new Judge.
 No uncapped or censored ranking result was produced.
 
+F0fast independently published 24,591 paired step-4737 view scalars on
+the signed (SID, spectrum_row) support before stopping its jobs. Available
+input `data/tmp/f0_nocap_20261120/scores.parquet`, SHA-256
+`8838be0cd0aac8d39813815358891e92e7067071dfb3c463c9a95911a3ff3c48`.
+The columns include `native_capped128_ll` and `native_plus_delta_ll`
+for the matched cap contrast. The scalars lack the per-bin detection
+probabilities required for the undetected-bin term. The lead closed the
+replay. No aggregation or censoring was run.
+[Published view scores](data/tmp/f0_nocap_20261120/scores.parquet).
+
 ### Physics · Candidate-graph-only control for the pooled fragment channel
 
 The molecule-only channel projects means of fragment chemistry and
