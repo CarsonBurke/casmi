@@ -1,6 +1,6 @@
 """The first head read: `casmi.aligned.head.TokenHead` over c2's per-token reads, cross-fit on the eval lists.
 
-    PYTHONPATH=src python scripts/c2rank/head.py train OUT      # GPU (mlq): every arm x fold, held-out scores
+    PYTHONPATH=src python scripts/c2rank/head.py train OUT PART # GPU (mlq): a part's arms x folds, held-out scores
     PYTHONPATH=src python scripts/c2rank/head.py read OUT       # CPU: standalone readouts, placement ledgers
     PYTHONPATH=src python scripts/c2rank/head.py export OUT DEST  # CPU: the single-scan side's arms for physics
     PYTHONPATH=src python scripts/c2rank/head.py folds         # CPU: the folds as files (TABLE, SCAN folds.parquet)
@@ -22,6 +22,10 @@ Arms:
 - head+prov+kgcol: head+prov plus the kgroups column term (one structure over its group's same-library bags).
 - kg-row, kg-row+col, kg-col: trained on kgroups alone (c2 training molecules; no c2 samples among the rivals), once,
   and read on every eval query.
+- judge, judge+prov: `casmi.aligned.head.Judge` (token head + a set transformer over each list).
+- judge+analog, judge+prov+analog, judge+prov+analog0: the judge with rerank's library-analog channel
+  (`casmi.analog_channel`; acquisition-conditioned, and with zero conditions as the paired control). Seeds are per
+  fit and shared with the channel-free judge; the channel draws from its own.
 Fixed schedule (no early stopping on the held-out fold): EPOCHS over the lead source's lists (eval queries where they
 are a source), each step a batch from every source, losses summed.
 """
@@ -122,15 +126,29 @@ ARMS = {
     "kg-col": (False, False, ("kg_col",)),
     "judge": (False, False, ("eval_row",)),
     "judge+prov": (True, False, ("eval_row",)),
+    "judge+analog": (False, False, ("eval_row",)),
+    "judge+prov+analog": (True, False, ("eval_row",)),
+    "judge+prov+analog0": (True, False, ("eval_row",)),
 }
+# +analog: rerank's library-analog channel with each donor's acquisition conditions (library, instrument, adduct,
+# CE differences: `casmi.analog_conditions`); +analog0: the same channel with zero conditions (the paired control)
+ANALOG = ROOT / "data/tmp/judge_analog_20261119/eval"  # rerank's library-analog bank (`casmi.analog_channel`)
 
 
-def train(out: Path) -> None:
+PARTS = ("base", "analog")  # train jobs: the analog arms apart (each a GPU slice); files carry the part's name
+
+
+def part_of(arm: str) -> str:
+    return "analog" if arm.endswith(("+analog", "+analog0")) else "base"
+
+
+def train(out: Path, part: str) -> None:
     import torch
 
     from casmi import usage
     from casmi.aligned.head import Judge, PairTable, TokenHead, list_loss
     from casmi.aligned.score import Candidates
+    from casmi.analog_channel import AnalogBank, PairAnalogChannel
 
     out.mkdir(parents=True, exist_ok=True)
     start = time.monotonic()
@@ -154,6 +172,8 @@ def train(out: Path) -> None:
         decoy = np.zeros(len(p), bool)
         decoy[decoys(p)] = True
         qid, fold = p["qid"].to_numpy(), p["fold"].to_numpy()
+        bank = AnalogBank(ANALOG, EVAL / "queries.parquet")
+        bank0 = AnalogBank(ANALOG, EVAL / "queries.parquet", graphs=bank.graphs, conditioned=False)
         qlists = lists(qid, tf)
         qfold = np.array([fold[r[0]] for r in qlists])
         k, kg_rows, kg_cols, ctarget = kg_lists()
@@ -199,13 +219,23 @@ def train(out: Path) -> None:
 
         scores, log = [], []
         gpu = 0.0
-        for arm, (prov, placebo, sources) in ARMS.items():
+        for arm, (prov, placebo, sources) in ((a, v) for a, v in ARMS.items() if part_of(a) == part):
             target = decoy if placebo else true
             folded = "eval_row" in sources
             for f in range(FOLDS if folded else 1):
                 tic = time.perf_counter()
-                model = Judge if arm.startswith("judge") else TokenHead
-                head = model(vocab, kinds=3 if prov else 0).to(dev)
+                analog = part_of(arm) == "analog"
+                # per fit seeds, the same for an arm with and without a channel (the channel draws from its own)
+                torch.manual_seed(f)
+                if arm.startswith("judge"):
+                    channels = []
+                    if analog:
+                        with torch.random.fork_rng(devices=[]):
+                            torch.manual_seed(1000 + f)
+                            channels = [PairAnalogChannel(bank0 if arm.endswith("0") else bank, qid)]
+                    head = Judge(vocab, kinds=3 if prov else 0, channels=channels).to(dev)
+                else:
+                    head = TokenHead(vocab, kinds=3 if prov else 0).to(dev)
                 opt = torch.optim.AdamW(head.parameters(), lr=LR, weight_decay=1e-4)
                 rng = np.random.default_rng(f)
                 src = {}
@@ -241,7 +271,8 @@ def train(out: Path) -> None:
                 te = np.concatenate(held)
                 scores.append(pl.DataFrame({"pair": te.astype(np.uint32), "arm": arm, "score": score(head, held)}))
                 # a spectrum's drawings share a formula, so a list is in one fold
-                mine = [r for r in scan_lists if not folded or scan_fold[r[0]] == f]
+                # (an analog channel is bound to the eval table's rows: no single-scan reads)
+                mine = [] if analog else [r for r in scan_lists if not folded or scan_fold[r[0]] == f]
                 if mine:
                     te = np.concatenate(mine)
                     scan_scores.append(pl.DataFrame({"pair": te.astype(np.uint32), "arm": arm,
@@ -250,15 +281,15 @@ def train(out: Path) -> None:
                 torch.cuda.synchronize()
                 gpu += time.perf_counter() - tic
                 print(json.dumps(log[-1] | {"steps": steps, "s": time.perf_counter() - tic}), flush=True)
-        pl.concat(scores).write_parquet(out / "scores.parquet")
+        pl.concat(scores).write_parquet(out / f"scores.{part}.parquet")
         keys = sc.with_row_index("pair").select(pl.col("pair").cast(pl.UInt32), "row", "spectrum_row", read_ok=pl.Series(scan_ok))
-        scan = pl.concat(scan_scores).join(keys, on="pair", maintain_order="left")
-        scan.write_parquet(out / "scan_scores.parquet")
-        pl.DataFrame(log).write_parquet(out / "train_log.parquet")
+        if scan_scores:
+            pl.concat(scan_scores).join(keys, on="pair", maintain_order="left").write_parquet(out / f"scan_scores.{part}.parquet")
+        pl.DataFrame(log).write_parquet(out / f"train_log.{part}.parquet")
         report = {"pairs": len(p), "kg_pairs": k.height, "kg_row_lists": len(kg_rows), "kg_col_lists": len(kg_cols),
                   "eval_lists": len(qlists), "scan_pairs": sc.height, "scan_unread": int((~scan_ok).sum()), "train_s": gpu, "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30}
     report |= {"seconds": time.monotonic() - start, "scope": scope.report(), "main": usage.process()}
-    (out / "train.json").write_text(json.dumps(report, indent=1) + "\n")
+    (out / f"train.{part}.json").write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps(report, indent=1))
 
 
@@ -288,16 +319,35 @@ def readouts(p: pl.DataFrame, arms: dict[str, np.ndarray], q: pl.DataFrame) -> t
         t = np.where(true, s, -np.inf)
         best = pl.DataFrame({"qid": qid, "t": t}).group_by("qid").agg(pl.col("t").max())
         x = (g.select("qid", "prov", "tanimoto", "is_true").with_columns(s=pl.Series(s)).filter(~pl.col("is_true"))
-             .join(best, on="qid").filter(pl.col("t").is_finite(), pl.col("s").is_not_nan()))
+             .join(best, on="qid").filter(pl.col("t").is_finite(), pl.col("s").is_not_nan())
+             .join(q.select("qid", "analog", "deposit"), on="qid", how="left"))
         for band, lo, hi in BANDS:
-            y = x.filter(pl.col("tanimoto") >= lo, pl.col("tanimoto") < hi)
-            pair.append(y.with_columns(w=1 / pl.len().over("qid", "prov")).group_by("prov").agg(
-                queries=pl.col("qid").n_unique(), rivals=pl.len(),
-                beats=((pl.col("s") > pl.col("t")) * pl.col("w")).sum() / pl.col("w").sum()).with_columns(arm=pl.lit(name), band=pl.lit(band)))
+            y = x.filter(pl.col("tanimoto") >= lo, pl.col("tanimoto") < hi).with_columns(w=1 / pl.len().over("qid", "prov"))
+            # all queries, then apart by the query's analog cells (rerank's channel: resolved shift match; deposit)
+            for cell, by in (("all", None), ("analog", "analog"), ("deposit", "deposit")):
+                keys = ["prov"] if by is None else ["prov", by]
+                pair.append(y.group_by(keys).agg(
+                    queries=pl.col("qid").n_unique(), rivals=pl.len(),
+                    beats=((pl.col("s") > pl.col("t")) * pl.col("w")).sum() / pl.col("w").sum())
+                    .select("prov", "queries", "rivals", "beats", qcell=pl.lit(cell) if by is None else pl.format(f"{by}={{}}", by))
+                    .with_columns(arm=pl.lit(name), band=pl.lit(band)))
     # every query counts: one without truth-formula rows (or an unscored truth) is a miss
     rr = (pl.concat(rr).select("arm", "lists").unique().join(q, how="cross")
           .join(pl.concat(rr), on=["arm", "lists", "qid"], how="left").with_columns(pl.col("rr").fill_null(0.0)))
     return rr, pl.concat(pair)
+
+
+def analog_cells() -> pl.DataFrame:
+    """Per query, its analog bank cells: analog = resolved (a donor with a usable shift match) / unresolved (donors,
+    none resolved); deposit = same (a donor from the query's library) / cross (donors, none of its library). A query
+    without donors is "none" in both."""
+    from casmi.analog_conditions import CONDITION_FIELDS
+
+    d = pl.read_parquet(ANALOG / "donors.parquet", columns=["qid", "shift_usable"])
+    same = np.load(ANALOG / "conditions.npy", mmap_mode="r")[:, CONDITION_FIELDS.index("same_library")] > 0
+    return (d.with_columns(same=pl.Series(same)).group_by("qid")
+            .agg(analog=pl.when(pl.col("shift_usable").any()).then(pl.lit("resolved")).otherwise(pl.lit("unresolved")),
+                 deposit=pl.when(pl.col("same").any()).then(pl.lit("same")).otherwise(pl.lit("cross"))))
 
 
 def summarise(rr: pl.DataFrame) -> pl.DataFrame:
@@ -306,6 +356,9 @@ def summarise(rr: pl.DataFrame) -> pl.DataFrame:
     top10 = rr.select("qid", "judge_weight").unique("qid").sort("judge_weight", descending=True).head(10)["qid"]
     rr = rr.with_columns(w10=pl.when(pl.col("qid").is_in(top10.implode())).then(0.0).otherwise(pl.col("judge_weight")))
     cells = {"all": pl.lit(True), "named slice": pl.col("slice")}
+    for col in ("analog", "deposit"):
+        for v in rr[col].unique().sort().to_list():
+            cells[f"{col}={v}"] = pl.col(col) == v
     for pool in ("e180", "np", "pub"):
         cells[pool] = pl.col("pool") == pool
         for cls in ("C1", "C2", "C3"):
@@ -365,10 +418,10 @@ def read(out: Path) -> None:
         sums = np.add.reduceat(tok.astype(np.float64), off[:-1], axis=0)
         read_ok = np.isfinite(sums).all(1)
         q_c2, prior = -sums[:, 0], -sums[:, 1]  # log likelihoods
-        sc = pl.read_parquet(out / "scores.parquet")
+        sc = pl.concat([pl.read_parquet(f) for f in sorted(out.glob("scores.*.parquet"))])
         arms = {"c2 q": q_c2, "c2 pmi": q_c2 - prior,
                 "W1": p["w1_score"].fill_null(np.nan).to_numpy(), "W1+2c2": p["weight2_score"].fill_null(np.nan).to_numpy()}
-        for arm in ARMS:
+        for arm in [a for a in ARMS if a in set(sc["arm"].unique().to_list())]:
             a = sc.filter(pl.col("arm") == arm)
             v = np.full(len(p), np.nan)
             v[a["pair"].to_numpy()] = a["score"].to_numpy()
@@ -384,6 +437,7 @@ def read(out: Path) -> None:
         q = pl.read_parquet(EVAL / "queries.parquet", columns=["qid", "pool", "cls", "judge_weight"])
         named = pl.read_parquet(SLICE).filter(pl.col("bucket").is_in(["rep_separates", "unknown_partial"]))["qid"]
         q = q.with_columns(slice=pl.col("qid").is_in(named.cast(pl.UInt32).implode()), judge_weight=pl.col("judge_weight").fill_null(0.0))
+        q = q.join(analog_cells(), on="qid", how="left").with_columns(pl.col("analog", "deposit").fill_null("none"))
         rr, pair = readouts(p, arms, q)
         rr.write_parquet(out / "rr.parquet")
         pair.write_parquet(out / "pairwise.parquet")
@@ -413,7 +467,12 @@ def read(out: Path) -> None:
                                    "displaced_credit_shipped_insert", "effective_n").to_dicts()
     with pl.Config(tbl_rows=400, tbl_width_chars=220, tbl_cols=12):
         print(summary.filter(pl.col("cell").is_in(["all", "named slice", "e180", "np", "pub", "pub C2", "np C2", "pub C3", "np C3"])))
-        print(pair.filter(pl.col("band").is_in([">=.7", "<.5"])).sort("band", "prov", "arm"))
+        print(pair.filter(pl.col("band").is_in([">=.7", "<.5"]), pl.col("qcell") == "all").sort("band", "prov", "arm"))
+        judges = [a for a in arms if a.startswith("judge") and not a.endswith("-prior")]
+        print(summary.filter(pl.col("cell").str.starts_with("analog=") | pl.col("cell").str.starts_with("deposit="),
+                             pl.col("arm").is_in(judges), pl.col("lists") == "full"))
+        print(pair.filter(pl.col("band") == ">=.7", pl.col("qcell").str.starts_with("deposit="), pl.col("arm").is_in(judges))
+              .sort("qcell", "prov", "arm"))
     report = {"placement": place, "displaced_by_band": bands, "seconds": time.monotonic() - start, "scope": scope.report(), "main": usage.process()}
     (out / "read.json").write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps(report["placement"], indent=1))
@@ -445,13 +504,14 @@ def export(out: Path, dest: Path) -> None:
     for name, v in arms.items():
         keys.with_columns(score=pl.Series(v).fill_nan(None)).sort("row", "spectrum_row").write_parquet(dest / f"{name}.parquet")
         written[name] = int(np.isfinite(v).sum())
-    if (out / "scan_scores.parquet").exists():
-        s = pl.read_parquet(out / "scan_scores.parquet")
+    trained = sorted(out.glob("scan_scores.*.parquet"))
+    if trained:
+        s = pl.concat([pl.read_parquet(f) for f in trained])
         for arm, part in s.group_by("arm"):
             t = keys.join(part.filter("read_ok").select("row", "spectrum_row", "score"), on=["row", "spectrum_row"], how="left")
             t.sort("row", "spectrum_row").write_parquet(dest / f"{arm[0]}.parquet")
             written[arm[0]] = int(t["score"].count())
-    bound = [SCAN / "pairs.parquet", SCAN / "tok.npy", *([out / "scan_scores.parquet"] if (out / "scan_scores.parquet").exists() else [])]
+    bound = [SCAN / "pairs.parquet", SCAN / "tok.npy", *trained]
     report = {"arms": written, "pairs": sc.height, "bindings": {str(x): file_digest(x) for x in bound}}
     (dest / "manifest.json").write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps(report, indent=1))
@@ -462,5 +522,8 @@ if __name__ == "__main__":
         export(Path(sys.argv[2]), Path(sys.argv[3]))
     elif sys.argv[1] == "folds":
         folds()
+    elif sys.argv[1] == "train":
+        assert sys.argv[3] in PARTS, f"train OUT PART, PART one of {PARTS}"
+        train(Path(sys.argv[2]), sys.argv[3])
     else:
         {"train": train, "read": read}[sys.argv[1]](Path(sys.argv[2]))
