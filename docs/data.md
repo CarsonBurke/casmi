@@ -266,6 +266,13 @@ All paths below are relative to `data/tmp/toys_20261119/astra/`. These receipts 
 
 | Directory | Rows, builder, approximate size |
 |---|---|
+| `challenge_c2_witness/` | Issued W1 and W1+2c2 for 2,750 eval queries, matched-reference controls and exact-label audit. Local read.py. 108 KiB. |
+| `challenge_c2_attribution/` | 2,749 response vectors for 23 historical scores, exact extremizing weights and bounds. Local read.py. 268 KiB. |
+| `challenge_c2_transfer/` | 2,750 pre-issuance query outcomes, whole-source and whole-formula held-out fits and a supported-reference slot guard. Local run.py and protect.py. 250 KiB. |
+| `challenge_write_budget/` | Five retained-budget replays for 688 clean-z queries plus exact-key reach bounds for real serving draws on 490 pool-absent eval C3 queries. Local read.py and serve.py. 180 KiB. |
+| `challenge_writer_pair/` | Two 512-draw writer archives on the same 688 clean-z queries, per-query coverage and 25-slot replay. Local read.py. 33 KiB. |
+| `challenge_insert_misses/` | Release gate and final-rank replay across 2,750 lists, 490 W1-absent C3, 43 exact zero-credit traces; three policies, f0 archive coverage and oracle checks. Local read.py, f0.py and admitted.py. 119 KiB. |
+| `challenge_isotopes/` | 1,428 C2 queries with actual first two W1 identities and scan-level carbon and sham statistics aggregated per query. scripts/toys/challenge_isotope.py. 70 KiB. |
 | `challenge_writer/` | 688 clean-z queries on written and full formula buckets, 143,313 reconciled writer ID rows, 2,155 simulated spectra and 120 searches. Builders `scripts/toys/challenge_writer.py` and `scripts/toys/challenge_writer_keys.py`. About 1.5 MiB. |
 | `challenge_blockers/` | T-B fold-0 exposure for 1,130 training identities, 75 paired C2 contests, C2 stage 1c query-weighted intensity summaries and visible/proxy intensity floors. Local `read.py`, `crossed.py`, `intensity_weight.py`, `floor.py`, `outer.py`, `arbiter.py`; includes 34 outer-fold reader comparisons and reference coverage for W1/c2 failures. About 80 KiB. |
 | `challenge_observe/` | Sensitivities of the 250 np-ex formula windows and measured intersections on 166 truths. Local `read.py`, `nulls.py`, `cross.py`. About 44 KiB. |
