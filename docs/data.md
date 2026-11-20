@@ -1694,3 +1694,36 @@ The Occam missing-support audit adds about 668 KiB. `missing-support-rows.parque
 The [stage-transfer audit](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/stage_loss/transfer/RESULT.md) joins the 154 external H1 and 1,428 historical C2 frozen stage ledgers. In the linked directory, `turnover/owners.parquet` holds all 1,582 owner trajectories through issuance. `components/comparison_edges.parquet` holds 31,732 stage/owner/slot comparisons for the 105 external and 372 historical final failures with midrank truths or omitted shortlist survivors. Builders and field definitions are in the two subdirectories. `stage1_evidence` contains the matched rank-25 endpoints and raw paired NP annotation inputs. `h1_features` holds 5,357 stage-two higher-rival comparisons on the 105 focal owners plus five recovered heads, per-feature estimates, per-family bounds, 26 feature-exchange controls and 154 forward-neutralization ranks. `historical_features` contains 4,613 comparable higher-rival pairs, exact held-out-fold features and contributions, boundary TreeSHAP, masked-feature checks and 1,428 forward-neutralization ranks. Root-level `head_margins.parquet` holds the stage-one leader and strongest wrong score on 926 correct leaders, while `starting_rank_cells.tsv` and `preservation.tsv` retain the adjustment and earlier-rank price. These are evidence for the C2 ranking objective. Per-read receipts bind sources, output sizes or hashes, compute and memory. The [candidate-specific NP fill](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/stage_loss/transfer/h1_features/fill_np.json) reads 50 distinct drawings through the registered shared NP-score store, adding one 36-row part (2,199 B). The complete audit directory is approximately 32 MB.
 
 The [combined issued blocker ledger](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/stage_loss/transfer/missed_blockers/all_blockers.parquet) contains 3,238 physical comparisons (269,777 B). The 35 H1 and 31 historical missed shortlist survivors add 1,650 distinct submitted query–rank pairs to the 1,588 midrank comparisons. The builder `transfer/missed_blockers/combine.py` joins the signed endpoints, frozen/current reference and catalogue witnesses, elemental and one-cut comparisons and the prior midrank ledger. `chem/cut_sides.parquet` (351,406 B) retains the newly required drawn graph cut digests alongside the registered midrank cache. The [build report](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/stage_loss/transfer/missed_blockers/RESULT.md) uses these rows, native and uniform weighted shares in `cohorts.tsv` (77,197 B), and the 128 protected TRAIN trajectories in `mined_owner_stages.parquet`.
+## Candidate scorer bench
+
+`data/bench/v3/` (330 MiB) packs 2,750 historical queries with 1,496,054 physical
+W1/actual-write rows and 8,345 guarded TRAIN bags with 579,972 natural
+formula-prior nominations. It uses 50,003 distinct original spectra.
+`peaks/` holds the shared float64 uncapped release m/z and intensity
+arrays with CSR offsets and source-row pointers. The hard-linked raw
+payload includes 515 unused scans from the first build. `{dev,train}/`
+holds query and acquisition metadata, formula codes, metric keys,
+graph and existing score pointers, and available incumbent scores in
+memory-mapped columns. `read_cache_v2/` stores fixed per-query incumbent
+RR, the physical-to-query/key projections and graph extents from the
+shared CSR store. All arrays and sources carry hashes in their local
+bindings. [Builder](../src/casmi/bench/build.py) ·
+[Reader](../src/casmi/bench/__main__.py) ·
+[Usage and split contract](bench.md).
+
+`data/bench/fresh/v1/{fresh-massbank,fresh-enveda}.parquet` holds signed
+prospective identities, exact catalogue witnesses, source accession,
+instrument, adduct, energy and uncapped release peaks. MassBank has
+75 keys and 1,075 scans. Enveda has 102 keys and 330 scans. Together their
+manifest files are about 318 KiB. `{massbank,enveda}-input/` holds
+the standard serving input and per-query reference exclusions bound
+to `data/library` (about 1 MiB combined). The original identity manifests and
+`answers.parquet` are evaluator inputs. [Panel builder](../scripts/bench/panel.py) ·
+[Blind input preparation](../scripts/bench/prepare.py) ·
+[Manifest and hashes](../data/bench/fresh/v1/manifest.json).
+
+`data/tmp/bench_20261120/` retains the exposure audit, build receipts,
+parity and fit/read latency records used in ABLATIONS. Its run folders
+hold just the small ridge weights, paired query RR and measurements.
+[Audit](../data/tmp/bench_20261120/audit.json) ·
+[Timed scorer](../src/casmi/bench/example.py).
