@@ -4,7 +4,15 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.inverse.fragments import M_H, MAX_DH, alternatives, fragment_code, match_fragments
+from casmi.inverse.fragments import (
+    M_H,
+    MAX_DH,
+    alternatives,
+    fragment_code,
+    fragment_windows,
+    match_fragment_windows,
+    match_fragments,
+)
 from casmi.inverse.model import CrossHead, InverseConfig
 
 
@@ -56,6 +64,23 @@ def test_matches_independent_oracle_and_legacy_union():
         union = np.bitwise_or.reduce(out["mask"][0, selected], axis=0, initial=0)
         assert np.array_equal(union, legacy_mask[0, q])
     assert np.all(out["query"][out["code"] == 0] == -1)
+
+
+def test_prepared_windows_preserve_legacy_match_bytes():
+    frags, _, _, mz, _, _ = fixture()
+    mz = np.vstack([mz, mz + .002])
+    lengths = np.array([4, 3])
+    deltas = np.array([[0., np.nan], [0., .25]])
+    pair_mol = np.array([0, 0, 0])
+    pair_spec = np.array([1, 0, 1])
+    original = (np.zeros((3, 4), np.uint8), np.zeros((3, 4, 2), np.uint64),
+                np.zeros((3, 4, 3), np.float32))
+    prepared = tuple(np.zeros_like(a) for a in original)
+    match_fragments(*frags, pair_mol, pair_spec, mz, lengths, deltas, *original)
+    windows = fragment_windows(mz, lengths, deltas)
+    match_fragment_windows(*frags, pair_mol, pair_spec, lengths, *windows, *prepared)
+    for before, after in zip(original, prepared, strict=True):
+        np.testing.assert_array_equal(before.view(np.uint8), after.view(np.uint8))
 
 
 def test_capacity_is_round_robin_and_counts_are_uncapped():

@@ -42,6 +42,8 @@ from casmi.inverse.data import (
 from casmi.inverse.fragments import (
     N_FRAGMENT_STATS,
     alternatives,
+    fragment_windows,
+    match_fragment_windows,
     match_fragments,
     molecule_fragments,
 )
@@ -175,7 +177,7 @@ class JointBlocks(Dataset):
 
     def __init__(self, cands: pl.DataFrame, spec_lo: np.ndarray, spec_hi: np.ndarray, spec_mz: list[np.ndarray],
                  spec_deltas: np.ndarray, spec_prec: np.ndarray, cross_peaks: int, fragment_cuts: int = 0,
-                 fragment_alternatives: int = 0, *, mapped=None):
+                 fragment_alternatives: int = 0, *, mapped=None, prepare_windows: bool = True):
         if mapped is None:
             fp_c, g_c = fp_cache(), graph_cache()
             self.fp_row = fp_c.rows(cands["smiles"])
@@ -193,6 +195,8 @@ class JointBlocks(Dataset):
         self.query_n = np.array([1 + len(m) for m in spec_mz], np.int64)
         for k, m in enumerate(spec_mz):
             self.query_mz[k, 0], self.query_mz[k, 1 : 1 + len(m)] = spec_prec[k], m
+        self.match_windows = (fragment_windows(self.query_mz, self.query_n, spec_deltas)
+                              if fragment_cuts and prepare_windows else None)
         if cross_peaks:
             codes, formula_id = np.unique(cands["formula"].to_numpy(), return_inverse=True)
             self.formula_id, self.n_formulas = formula_id.astype(np.int64), len(codes)
@@ -249,8 +253,12 @@ class JointBlocks(Dataset):
             code = np.zeros((len(pair_cand), 1 + self.cross_peaks), np.uint8)
             mask = np.zeros((len(pair_cand), 1 + self.cross_peaks, 2), np.uint64)
             stat = np.zeros((len(pair_cand), 1 + self.cross_peaks, N_FRAGMENT_STATS), np.float32)
-            match_fragments(*frags, cand_mol[pair_cand], pair_spec, self.query_mz, self.query_n, self.spec_deltas, code,
-                            mask, stat)
+            if self.match_windows is None:
+                match_fragments(*frags, cand_mol[pair_cand], pair_spec, self.query_mz, self.query_n, self.spec_deltas,
+                                code, mask, stat)
+            else:
+                match_fragment_windows(*frags, cand_mol[pair_cand], pair_spec, self.query_n, *self.match_windows,
+                                       code, mask, stat)
             item |= {"frag": torch.from_numpy(code), "fmask": torch.from_numpy(mask.view(np.int64)),
                      "fstat": torch.from_numpy(stat)}
             if self.fragment_alternatives:
@@ -398,7 +406,8 @@ class JointScoringContext:
         blocks = JointBlocks(cands, spans["lo"].to_numpy(), spans["hi"].to_numpy(), mzs, deltas,
                              self.spectra.precursor_mz[ids], cross, self.model.cfg.fragment_cuts,
                              self.model.cfg.fragment_alternatives,
-                             mapped=(self.fp_rows[rows], self.graph_rows[rows], self.fps, self.graphs))
+                             mapped=(self.fp_rows[rows], self.graph_rows[rows], self.fps, self.graphs),
+                             prepare_windows=self.pool is None)
         plan = {k: v for k, v in blocks.__dict__.items() if k not in ("fps", "graphs", "ann")}
         items = ([self.pool.submit(_joint_worker_item, plan, i) for i in range(len(blocks))]
                  if self.pool is not None else [])

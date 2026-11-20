@@ -177,6 +177,62 @@ def fragment_code(cuts, dh, delta):
 
 
 @njit(cache=True, nogil=True)
+def fragment_windows(mz, n_mz, deltas, tol_ppm=TOL_PPM, tol_abs=TOL_ABS):
+    """Compute each spectrum's search bounds once, in legacy ion and hydrogen-shift order."""
+    windows = np.empty((*mz.shape, deltas.shape[1] * N_DH, 3), np.float64)
+    tolerance = np.empty(mz.shape, np.float64)
+    for s in range(len(mz)):
+        for q in range(n_mz[s]):
+            radius = max(tol_ppm * 1e-6 * mz[s, q], tol_abs)
+            tolerance[s, q] = radius
+            for ion in range(deltas.shape[1]):
+                for dh in range(-MAX_DH, MAX_DH + 1):
+                    target = mz[s, q] - deltas[s, ion] - dh * M_H
+                    windows[s, q, ion * N_DH + dh + MAX_DH] = (target - radius, target + radius, target)
+    return windows, tolerance
+
+
+@njit(cache=True, nogil=True)
+def match_fragment_windows(frag_off, masses, cuts, masks, pair_mol, pair_spec, n_mz, windows, tolerance,
+                           out_code, out_mask, out_stat):
+    """The legacy matcher with prepared windows and an early rejection outside the fragment mass span."""
+    for p in range(len(pair_mol)):
+        i, s = pair_mol[p], pair_spec[p]
+        lo, hi = frag_off[i], frag_off[i + 1]
+        if lo == hi:
+            continue
+        lowest, highest = masses[lo], masses[hi - 1]
+        atoms = _popcount(masks[hi - 1, 0]) + _popcount(masks[hi - 1, 1])
+        for q in range(n_mz[s]):
+            best_pen, best_err, code, n = 255, np.inf, 0, 0
+            u0, u1 = np.uint64(0), np.uint64(0)
+            for slot in range(windows.shape[2]):
+                lower, upper, target = windows[s, q, slot]
+                if not (upper >= lowest and lower <= highest):
+                    continue
+                ion, dh = slot // N_DH, slot % N_DH - MAX_DH
+                j = lo + np.searchsorted(masses[lo:hi], lower)
+                while j < hi and masses[j] <= upper:
+                    n += 1
+                    pen = cuts[j] + abs(dh)
+                    err = target - masses[j]
+                    if pen < best_pen:
+                        best_pen, best_err, u0, u1 = pen, np.inf, np.uint64(0), np.uint64(0)
+                    if pen == best_pen:
+                        u0 |= masks[j, 0]
+                        u1 |= masks[j, 1]
+                        if abs(err) < abs(best_err):
+                            best_err, code = err, fragment_code(cuts[j], dh, ion)
+                    j += 1
+            if n:
+                out_code[p, q] = code
+                out_mask[p, q, 0], out_mask[p, q, 1] = u0, u1
+                out_stat[p, q, 0] = np.log1p(n)
+                out_stat[p, q, 1] = (_popcount(u0) + _popcount(u1)) / atoms
+                out_stat[p, q, 2] = best_err / tolerance[s, q]
+
+
+@njit(cache=True, nogil=True)
 def match_alternatives(frag_off, masses, cuts, masks, pair_mol, pair_spec, mz, n_mz, deltas,
                        out_query, out_code, out_mask, out_error, out_count,
                        tol_ppm=TOL_PPM, tol_abs=TOL_ABS):
