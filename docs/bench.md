@@ -421,6 +421,19 @@ identity. The `molecule_id` column joins blind acquisition rows.
 [Enveda roster binding](../data/bench/enveda-series/catalogue-v1/manifest.json) ·
 [Chemistry roster binding](../data/bench/np-series/catalogue-v1/manifest.json)
 
+Run a new scorer on a fresh catalogue arm with its original peaks.
+
+    python -m casmi.bench.catalogue /absolute/data enveda-series my_scorer:score --out /absolute/report
+
+The scorer takes a `CatalogueBag` with the known formula, original
+ordered scans, an `IsomerStore` and a physical candidate slice. It
+returns one scalar per drawing or NaN where unread. An optional
+`--checkpoint PATH` calls `my_scorer:load(path, store)` first.
+The report pairs the result with the three frozen catalogue priors,
+using expected tie RR@25 and chemical-neighbourhood bootstrap, with
+unweighted and obscurity-1 results. The W1 shortlist replay has a
+separate receipt because its candidates and formula hypotheses differ.
+
 Compare truth coverage, stage-one RR, paired stage-two and c2 deltas,
 and correct-head retention. Keep the membership fixed when evaluating
 those changes. Run standalone, same-roster evidence RR and the
@@ -428,7 +441,7 @@ full-chain result with retrieval misses kept. Mark truth-formula
 conditioning on the standalone read.
 
 Read every change on both the acquisition and chemistry arms. A
-promoted test-facing change must preserve performance in both.
+promoted gain requires a paired improvement on each arm.
 Report the paired delta and interval on each arm and its source
 strata, resampling chemical-neighbourhood groups.
 At paired SD .25–.30, 1,000 independent groups give an ideal
