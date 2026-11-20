@@ -97,7 +97,9 @@ def _lookup(root: Path, schema: dict, key: str, want: pl.Series) -> pl.DataFrame
                 found.append(pl.from_arrow(batch.take(pa.array(hit))).select(list(schema)).cast(schema))
     if not found:
         return pl.DataFrame(schema=schema)
-    return pl.concat(found).filter(pl.col(key).is_in(want.implode()))
+    # A key that more than one part holds (parts written outside the lock, or merged caches) is read from the
+    # oldest part, so callers joining on `key` get one row a key.
+    return pl.concat(found).filter(pl.col(key).is_in(want.implode())).unique(key, keep="first", maintain_order=True)
 
 
 def _imap(fn: Callable, items: list, workers: int, chunk: int, desc: str) -> Iterator:
@@ -114,7 +116,8 @@ def cached_values(root: Path, keys: list[str], compute: Callable[[list[str]], li
     """(key, *schema) for every distinct entry of `keys` (SMILES unless the caller encodes more).
 
     Missing ones are computed by `compute` (a picklable function from a chunk of keys to one tuple per
-    key) and added to the cache directory `root` as a new part. Only the requested rows are loaded."""
+    key) and added to the cache directory `root` as a new part. Only the requested rows are loaded, a record batch at a
+    time (`_lookup`), one row per key."""
     schema = {key: pl.String, **schema}
     want = pl.DataFrame({key: keys}, schema={key: pl.String}).unique()
     with locked(root / "lock"):
