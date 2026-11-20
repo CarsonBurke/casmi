@@ -259,7 +259,13 @@ paths. The kernel symlinks them to mounted inputs. The legacy inverse
 cache under `data/cache/rdkit-*/molgraph_a9_b3_max128` remains writable.
 Use the same base and writer releases as the frozen source. The output is
 `data/kaggle/SLUG` and carries the standard release receipt. Its size depends
-on the selected store files.
+on the selected store files. The locally staged
+`data/kaggle/casmi-overlay-v10-guided-fp-pipefast` occupies 23,829,487,949
+bytes including the copied source and frozen models. Its three existing
+guided fingerprint assets total 23,614,556,346 bytes. The overlay builder
+requires all three and checks their database SHA-256 before release.
+The staged reader reproduced every seed field on the frozen 40-query panel.
+[Staged guided read](../data/tmp/pipefast_20261120/guided-staged-fingerprints.json)
 
 The inverse catalogue export stages at `data/kaggle/casmi-inverse-catalogue-v1`.
 Its input is the 91,048,415-row released `structures.parquet` with SHA-256

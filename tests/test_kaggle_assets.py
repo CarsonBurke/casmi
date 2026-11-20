@@ -488,7 +488,8 @@ def test_writer_release_carries_source_checkpoint_entry_point_and_arguments(buil
 
 def test_frozen_w1_overlay_keeps_scorers_and_adds_only_performance_assets(builder, tmp_path, monkeypatch):
     monkeypatch.setattr(builder, "ROOT", tmp_path)
-    base = staged_base(builder, tmp_path / "base", [])
+    db = "data/db/structures.parquet"
+    base = staged_base(builder, tmp_path / "base", [db])
     archive = tmp_path / "archive"
     (archive / "src/casmi").mkdir(parents=True)
     (archive / "src/casmi/submit.py").write_text("frozen submission entry point")
@@ -510,8 +511,19 @@ def test_frozen_w1_overlay_keeps_scorers_and_adds_only_performance_assets(builde
     packed = shared_root / "e2s/isomers/fp.npy"
     packed.parent.mkdir(parents=True)
     packed.write_bytes(b"packed bits")
+    (packed.parent / "db_to_row.npy").write_bytes(b"packed rows")
+    meta = packed.parent / "meta.json"
+    meta.write_text(json.dumps({"database": {"sha256": "wrong"}}))
+    files = sorted(builder.GUIDED_FINGERPRINT_FILES)
+    with pytest.raises(ValueError, match="complete guided fingerprint set"):
+        builder.stage_overlay("partial-w1", None, None, None, None, "ranker", [extra], base,
+                              frozen_w1=archive, data_root=shared_root)
+    with pytest.raises(ValueError, match="guided fingerprint asset belongs to another database"):
+        builder.stage_overlay("wrong-w1", None, None, None, None, "ranker", files, base,
+                              frozen_w1=archive, data_root=shared_root)
+    meta.write_text(json.dumps({"database": builder.file_digest(base / db)}))
 
-    builder.stage_overlay("fast-w1", None, None, None, None, "ranker", [extra], base,
+    builder.stage_overlay("fast-w1", None, None, None, None, "ranker", files, base,
                           frozen_w1=archive, data_root=shared_root)
     out = shared_root / "kaggle/fast-w1"
     assert (out / "src/casmi/submit.py").read_bytes() == (archive / "src/casmi/submit.py").read_bytes()
@@ -520,6 +532,7 @@ def test_frozen_w1_overlay_keeps_scorers_and_adds_only_performance_assets(builde
         if file.is_file():
             assert (out / file.relative_to(archive)).read_bytes() == file.read_bytes()
     manifest = json.loads((out / builder.RELEASE).read_text())
-    assert manifest["files"][extra] == builder.file_digest(packed)
+    for rel in files:
+        assert manifest["files"][rel] == builder.file_digest(shared_root / rel.removeprefix("data/"))
     with pytest.raises(ValueError, match="unrecognized"):
         builder.stage_overlay("fast-w1", None, None, None, None, "ranker", ["data/corpus"], base, frozen_w1=archive)

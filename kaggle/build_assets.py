@@ -97,6 +97,7 @@ FROZEN_W1_UPDATES = (
     "cache.py", "usage.py", "molgraph.py", "structure/__init__.py", "structure/graph.py",
     "fingerprint_bits.py", "generate/guided.py", "inverse/catalogue.py",
 )
+GUIDED_FINGERPRINT_FILES = frozenset(f"data/e2s/isomers/{name}" for name in ("meta.json", "fp.npy", "db_to_row.npy"))
 
 
 def _identity(path: Path) -> tuple[int, ...]:
@@ -339,18 +340,22 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
         raise ValueError(f"{base} is not staged base assets")
     if frozen_w1 is not None and (inverse is not None or mode != "ranker"):
         raise ValueError("a frozen W1 overlay takes its models and ranker mode from the source release")
+    packed = GUIDED_FINGERPRINT_FILES.intersection(data)
+    if frozen_w1 is not None and packed and packed != GUIDED_FINGERPRINT_FILES:
+        raise ValueError("stage the complete guided fingerprint set (meta.json, fp.npy, db_to_row.npy)")
     catalogue_pin = None
-    if inverse_catalogue is not None:
-        if frozen_w1 is None:
-            raise ValueError("the inverse catalogue asset requires --frozen-w1")
-        marker = inverse_catalogue / INVERSE_CATALOGUE_MANIFEST
-        contents = json.loads(marker.read_text())
+    if inverse_catalogue is not None and frozen_w1 is None:
+        raise ValueError("the inverse catalogue asset requires --frozen-w1")
+    if frozen_w1 is not None and (packed or inverse_catalogue is not None):
         db = "data/db/structures.parquet"
         source = frozen_w1 if (frozen_w1 / db).is_file() else base
         receipt = json.loads((source / RELEASE).read_text())["files"][db]
-        if contents["format"] != INVERSE_CATALOGUE_FORMAT or contents["catalogue_sha256"] != receipt["sha256"]:
-            raise ValueError("inverse catalogue asset belongs to another database")
-        catalogue_pin = file_digest(marker)["sha256"]
+        if inverse_catalogue is not None:
+            marker = inverse_catalogue / INVERSE_CATALOGUE_MANIFEST
+            contents = json.loads(marker.read_text())
+            if contents["format"] != INVERSE_CATALOGUE_FORMAT or contents["catalogue_sha256"] != receipt["sha256"]:
+                raise ValueError("inverse catalogue asset belongs to another database")
+            catalogue_pin = file_digest(marker)["sha256"]
     if frozen_w1 is not None:
         if frozen_w1.resolve() == destination.resolve():
             raise ValueError("the performance overlay needs a separate slug from its frozen W1 source")
@@ -358,9 +363,7 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
             path = Path(rel)
             graph = (len(path.parts) >= 4 and path.parts[:2] == ("data", "cache")
                      and path.parts[2].startswith("rdkit-") and path.parts[3].startswith("graph_drawn_"))
-            fingerprints = (path.parent == Path("data/e2s/isomers")
-                            and path.name in {"meta.json", "fp.npy", "db_to_row.npy"})
-            if not (graph or fingerprints):
+            if not (graph or path.as_posix() in GUIDED_FINGERPRINT_FILES):
                 raise ValueError(f"unrecognized frozen W1 performance asset: {rel}")
 
     def build(out: Path) -> None:
@@ -379,6 +382,10 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
                 snapshot(ROOT / rel, out / rel)
             for rel in data:
                 snapshot(data_root / Path(rel).relative_to("data"), out / rel)
+            if packed:
+                meta = json.loads((out / "data/e2s/isomers/meta.json").read_text())
+                if meta["database"]["sha256"] != receipt["sha256"]:
+                    raise ValueError("guided fingerprint asset belongs to another database")
             header["data"] = list(dict.fromkeys([*header.get("data", []), *data]))
             if catalogue_pin is not None:
                 header["inverse_catalogue_sha256"] = catalogue_pin
