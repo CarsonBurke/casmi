@@ -1,19 +1,15 @@
 """Training exclusion for held-out evaluation panels: which corpus spectra and structures no model may train on.
 
-The rule (the lead's, 2026-11-20, for the Enveda and NP series panels) is the union of two sources.
-  - Bench's joint series guard (`data/bench/series-guard/v2`, docs/bench.md "Paired scoring and promotion"):
-    every truth of both panels, every measured corpus key at Morgan r2 Tanimoto >= .70 to a truth, the measured
-    members of its specific scaffolds (at least two cycles, at most 50 keys), and the reference scans of those
-    keys with their registered copies.
-  - Every corpus structure whose stereo-free Murcko scaffold is one of either panel's held scaffolds
-    (`held-scaffolds.parquet`), whatever the scaffold's size: 16,427 keys beyond the guard, 15,897 of them NP.
-A scan is held when its structure is held or the guard lists it. The formula vetoes are not applied. The panels'
-own held-corpus.parquet and held-reference-scans.parquet are those vetoes (every corpus key sharing a formula
-with a series member, and its scans: 34% of kgroups' spectra for the Enveda panel alone). Same-formula structures
-that are not members are not the leak.
+The rule (the lead's, revised 2026-11-20) is bench's joint series guard, `data/bench/series-guard/v2`
+(docs/bench.md "Paired scoring and promotion"). It covers the Enveda and NP series panels. A structure is held
+when its key is in held-corpus.parquet (both panels' truths and every measured corpus key at Morgan r2, 2,048-bit
+Tanimoto >= .70 to a truth) or its stereo-free Murcko scaffold is one of held-scaffolds.parquet's 1,318 specific
+cores. A scan is held when its structure is held or held-reference-scans.parquet lists it. It costs 6.9% of c2's
+fit scans. The formula vetoes are not applied: the panels' own held-corpus and held-reference-scans files
+(`data/bench/{enveda,np}-series/v1/`) are those vetoes, every corpus key sharing a formula with a series member and
+its scans. Same-formula structures that are not members are not the leak.
 
-Every table is bound by its sha256, so a rebuilt panel or guard fails loudly instead of silently moving what
-trains.
+Every table is bound by its sha256, so a rebuilt guard fails loudly instead of silently moving what trains.
 """
 
 from __future__ import annotations
@@ -49,13 +45,11 @@ PANELS = {
         corpus=(BENCH / "series-guard/v2/held-corpus.parquet",
                 "16660aa27f9bffe836e8e7477cf103e30d2f0562d9c2fd84dc625ece502ee46b"),
         scans=(BENCH / "series-guard/v2/held-reference-scans.parquet",
-               "08a5729208971021256e70d7f77ad9a9ffe173d7dc4cb32ef6c8780d2b522613")),
-    "enveda-series-v1": HeldSource(scaffolds=(BENCH / "enveda-series/v1/held-scaffolds.parquet",
-                                              "7a0fd8e099e66f2ba7f91111970cc69eb1e9097bba3910b81f6cf924fabceb45")),
-    "np-series-v1": HeldSource(scaffolds=(BENCH / "np-series/v1/held-scaffolds.parquet",
-                                          "cd136548866d2c54fd52a1b03819496a18a306b64e8ccb4c7e590923a4086edd")),
+               "08a5729208971021256e70d7f77ad9a9ffe173d7dc4cb32ef6c8780d2b522613"),
+        scaffolds=(BENCH / "series-guard/v2/held-scaffolds.parquet",
+                   "b5e38cfa6b5e9b8e97ae58fbba397f545a1ad38399b3eeb86a8a25a35a23717e")),
 }
-SERIES = "series-guard-v2,enveda-series-v1,np-series-v1"  # the rule above
+SERIES = "series-guard-v2"  # the rule above
 
 
 def _bound(path: Path, sha256: str) -> Path:

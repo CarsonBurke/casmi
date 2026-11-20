@@ -21137,17 +21137,25 @@ and the final read (2.7 min).
 **Analytic minimum.** 10.4 GPU-min, the 16400 steps at the measured 38
 ms.
 
-**Revision: the NP series panel joins the rule.** Training now also
-excludes every corpus structure whose stereo-free Murcko scaffold is a
-held scaffold of either panel, with no size cap. That adds 16,427 keys
-beyond the guard, 15,897 of them NP. With it, kgroups loses 18.2% of
-its training spectra, and 27,037 of 257,398 training members (10.5%)
-train no more. The 4.7% figure above was for the guard alone. Kin2 was
-resubmitted under the full rule (job 22262).
+**Revision: the guard alone.** The lead's final rule is
+`series-guard/v2` for both panels:
+- its held-corpus: truths plus Morgan r2 analogues at .70 or above;
+- its 1,318 specific scaffold cores;
+- its reference scans.
 
-**Prediction.** At 16400, selection is within .015 of kin's .700 and
-truth NLL within .02 of kin's .413. The lost members are mostly NP
-scaffold families, so np reads may fall more than the rest.
+The cores add no structure beyond its held-corpus, so the rule holds
+13,234 structures. In kgroups it removes 9.6% of training spectra
+(180,028), and 12,214 of 257,398 training members train no more. The
+4.7% figure above is kin's stream-A members under the same guard.
+
+An intermediate rule had added every member of the panels' own held
+scaffolds: 18.2% of spectra. Its kin2 submit (job 22262) failed at
+import, because a bare `python` in the mlq command resolved to the
+system interpreter. Nothing trained under that rule. Kin2 runs under
+the guard as job 22263.
+
+**Prediction.** At 16400, selection is within .01 of kin's .700 and
+truth NLL within .02 of kin's .413.
 ### 2026-11-20 · omni2: out-of-sample omni + c2 fusion, cross-fitted over formula folds · CPU
 
 **Setup.** Bench v3 dev queries, which c2 never trained on. Predicted
