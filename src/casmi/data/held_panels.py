@@ -10,7 +10,7 @@ overlays (`{enveda,np}-series/processed-guard-v2/extra-reference-scans.parquet`)
 (`weights-v3/held-reference-scans.parquet`); the guard's README fixes this union. A listed scan is found by its
 spectrum_row, the physical row of the spectrum store's meta.parquet, and checked there against both of the guard's
 identities, the release ID (spec_id: the same name means the physical row in data/aligned/wpack2, so no join uses
-it alone) and the owner. A row past the store's end must be a scan the store does not hold. It costs 6.9% of c2's fit scans. The formula vetoes are not applied: the panels' own held-corpus and held-reference-scans files
+it alone) and the owner. A row past the store's end must be a scan the store does not hold. It costs 9.30% of c2's fit scans. The formula vetoes are not applied: the panels' own held-corpus and held-reference-scans files
 (`data/bench/{enveda,np}-series/v1/`) are those vetoes, every corpus key sharing a formula with a series member and
 its scans. Same-formula structures that are not members are not the leak.
 
@@ -97,7 +97,14 @@ def _store_rows(scans: pl.DataFrame, meta: pl.DataFrame, path: Path) -> np.ndarr
     return row[inside]
 
 
-def exclusion(panels: tuple[str, ...] = tuple(PANELS), corpus: Path = CORPUS) -> Exclusion:
+def exclusion(panels: tuple[str, ...] = tuple(PANELS), corpus: Path = CORPUS, *, bench: Path | None = None) -> Exclusion:
+    """Read the release guard from the registered data root, including from an isolated worktree."""
+    def bound(source: tuple[Path, str], root: Path = BENCH) -> Path:
+        path, sha256 = source
+        if bench is not None:
+            path = (bench if root == BENCH else bench.parent) / path.relative_to(root)
+        return _bound(path, sha256)
+
     meta = pl.read_parquet(corpus / "spectra_store" / "meta.parquet", columns=["spec_id", "mol_id"])
     keys = pl.read_parquet(corpus / "structures.parquet", columns=["mol_id", "key"])
     rows = meta.join(keys, on="mol_id", how="left", maintain_order="left")
@@ -106,16 +113,16 @@ def exclusion(panels: tuple[str, ...] = tuple(PANELS), corpus: Path = CORPUS) ->
     sources = [PANELS[n] for n in panels]
     held, listed = [], np.zeros(meta.height, bool)
     for src in sources:
-        held += [pl.read_parquet(_bound(*t), columns=["mol_id", "key"]) for t in src.corpus]
+        held += [pl.read_parquet(bound(t), columns=["mol_id", "key"]) for t in src.corpus]
         for t in src.scans:
-            scans = pl.read_parquet(_bound(*t), columns=["spectrum_row", "spec_id", "mol_id"])
+            scans = pl.read_parquet(bound(t), columns=["spectrum_row", "spec_id", "mol_id"])
             listed[_store_rows(scans, meta, t[0])] = True
-    scaffolds = [pl.read_parquet(_bound(*t), columns=["scaffold"]) for s in sources for t in s.scaffolds]
+    scaffolds = [pl.read_parquet(bound(t), columns=["scaffold"]) for s in sources for t in s.scaffolds]
     if scaffolds:
         held_sc = pl.concat(scaffolds)["scaffold"].unique()
         if (held_sc == "").any():
             raise ValueError("a held scaffold is empty (acyclic): it would hold every acyclic structure")
-        sc = pl.read_parquet(_bound(*SCAFFOLDS), columns=["mol_id", "key", "scaffold"])
+        sc = pl.read_parquet(bound(SCAFFOLDS, ROOT / "data"), columns=["mol_id", "key", "scaffold"])
         held.append(sc.filter(pl.col("scaffold").is_in(held_sc.implode())).select("mol_id", "key"))
     held = pl.concat(held).unique() if held else pl.DataFrame(schema={"mol_id": pl.UInt32, "key": pl.String})
     # A held structure outside the corpus (bench's supplement owners carry bench-local mol ids past the corpus's) is
