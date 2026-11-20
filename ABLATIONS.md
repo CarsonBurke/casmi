@@ -21437,6 +21437,11 @@ hypothesis. The fitted model only reorders the hypotheses inside their slots:
   - P7: wrong, too low. It was +.028 / +.030 against +.005–.02 / +.003–.015, and C3 +.067 / +.071 against +.02–.05.
   - P8: wrong in sign. c2 adds +.014 / +.024; self-preference does not dominate.
   - P9: wrong, too high (.877 against .90–.94).
+- **The release's split is at a uniform optimum** (`data/tmp/writer_20261120/shift.py`, `place/shift.json`). Every
+  hypothesis row of the release, or of the hybrid, was shifted by a whole number of slots (the release is stored
+  as −rank). The best shift is 0 on each panel separately. One slot either way costs .02-.06 on pub, .02-.06 on
+  np and .02-.12 on e180. The 25-slot split needs no constant correction per lab. What `indep` gains in-domain
+  from the split is per-query adaptivity, and that adaptivity is what fails across labs.
 - **Ship candidate.** Hybrid `indep` read with the panel held out: +.0085, C2-safe. It needs F0 and A′ on every
   hypothesis row at serve time. A′ currently covers admitted writes and listed rows of the chosen formula.
 
@@ -21457,6 +21462,21 @@ hypothesis. The fitted model only reorders the hypotheses inside their slots:
   pub's reach rides on series familiarity. The archived series-absent hold-out (novel_z: clean z .099) withholds
   half-core mates as well. So it measures the regime where fragments are not known, which v3 C3 contains almost
   none of (e180) or a minority of (pub, about 30%).
+
+**Series-absent reach (novel_z; planned, CPU; `python -m casmi.absent.novel`).** These are the 1,424 hold-out
+queries (z_np, z_other, z_mate, ...). Sources:
+- writer A (`runs/aligned/ab/novel-z` step 15000, trained under the hold-out): its archived 512 draws at the truth
+  formula, edited up to rank 10;
+- library analogues (top 8) with every held structure and twin withheld from the index.
+
+Read on clean z (a rival exists and `db_skel` is 0) against the mates.
+
+Predictions:
+- P10. A direct@512 on clean z reproduces the archived written rate, .18. One edit of A's top 10 adds +.03 to +.08
+  on clean z. Two edits add +.08 to +.15 in total. The archived witness analysis puts 37 of 100 misses within six
+  edited bond entries, but the 36-edit set covers only group moves. On mates, edits add +.02 to +.05 over .68.
+- P11. Library analogues on clean z: one edit .01-.04, two edits .03-.08. With every half-core sharer withheld,
+  analogues are scaffold-distant.
 
 ## 2026-11-20 — Write gate: one distribution over catalogue rows, writes and neither (proposed, predictions)
 

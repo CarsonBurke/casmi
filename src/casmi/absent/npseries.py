@@ -103,7 +103,14 @@ def main() -> None:
     args.out.mkdir(parents=True, exist_ok=True)
     with usage.Scope() as scope:
         t = truths(args.workers)
-        seeds = pl.concat([analogues(t, regime, args.workers).cast(SEEDS_SCHEMA) for regime in ("truth", "series")])
+        parts = []
+        for regime in ("truth", "series"):
+            # each regime's analogue search is the slow step: persist it, and reuse it on a rerun
+            path = args.out / f"seeds_{regime}.parquet"
+            if not path.exists():
+                analogues(t, regime, args.workers).cast(SEEDS_SCHEMA).write_parquet(path)
+            parts.append(pl.read_parquet(path))
+        seeds = pl.concat(parts)
         seeds.write_parquet(args.out / "seeds.parquet")
         r = reach(seeds, t, {"lib_truth": K, "lib_series": K}, args.workers)
         r.write_parquet(args.out / "reach.parquet")

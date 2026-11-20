@@ -58,6 +58,7 @@ HYP = {
     "pmi": ("pmi_gap", "pmi_missing"),
     "w1": ("s_gap", "log_rank_w1"),
     "indep": ("f0_gap", "f0_rank", "f0_missing", "a_gap", "a_rank", "a_missing"),
+    "f0": ("f0_gap", "f0_rank", "f0_missing"),
 }
 INDEP_QUERY = ("i_f0_margin", "i_a_margin", "i_pmi_margin", "i_f0_head", "i_a_head")
 NOMEM = tuple(c for name, g in GROUPS.items() if name != "membership" for c in g)
@@ -68,11 +69,13 @@ VARIANTS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "writer_only": (("kind", "writer", "w1"), NOMEM),
     "indep": (("kind", "writer", "pmi", "w1", "indep"), NOMEM + INDEP_QUERY),
     "indep_noc2": (("kind", "w1", "indep"), NOWRITER + ("i_f0_margin", "i_a_margin", "i_f0_head", "i_a_head")),
+    # what serving needs: F0 is in the pipeline, A′ is not
+    "indep_noa": (("kind", "writer", "pmi", "w1", "f0"), NOMEM + ("i_f0_margin", "i_pmi_margin", "i_f0_head")),
 }
 TASKS = [(v, s) for v in VARIANTS for s in ("formula", "panel")]
 CONTRASTS = (*((f"{v}{s}", "release") for v in VARIANTS for s in ("", "_lopo")),
              ("indep", "writer_only"), ("indep_lopo", "writer_only_lopo"), ("indep", "indep_noc2"),
-             ("indep_lopo", "indep_noc2_lopo"), ("no_insert", "release"))
+             ("indep_lopo", "indep_noc2_lopo"), ("indep", "indep_noa"), ("indep_lopo", "indep_noa_lopo"), ("no_insert", "release"))
 
 
 def evidence(bench: Bench, data: Path) -> pl.DataFrame:
