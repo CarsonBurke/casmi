@@ -21345,3 +21345,33 @@ at 5-15 TFLOP/s effective, 35-100 s per epoch, 8 epochs 5-13 GPU-min plus compil
 peak bf16. GPU peak < 6 GB (peak arrays 1.0 GB, lists 0.2 GB, activations at 16k cells ~2-3 GB), `--max-parallel-runs
 2`. Host RSS ~4 GB. Control: ~0.3 CPU-h features + GBM at 4 threads; lists 1.1 CPU-min.
 
+**Results: controls (measured 2026-11-20, before the reader trained).** `data/libmatch/control/v1/read/`. Standalone
+scores give every unreferenced key the list's null score (one tie group, no tie-break); `_ref` places the null below
+every referenced key (the ranking read, free of the null bias). Note "rule" here is the three hand rules on the same
+4 scans x 4 drawn references as the GBM, not the red team's all-pairs .724.
+
+| bench v3 dev, roster all | presence | count | rule | ef_max | gbm | gbm_ref | fused gbm | lib_sim_max | stage 2 | release |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| pub C1 (136), rivals | .374 | .400 | .613 | .601 | .424 | .683 | .739 | .614 | .768 | .794 |
+| pub C1, drop | .395 | .420 | .611 | .595 | .384 | .703 | .764 | .614 | .768 | .794 |
+| np C1 (40), rivals | .448 | .714 | .871 | .878 | .450 | .865 | .890 | .912 | .920 | .923 |
+| pub C2 (779), rivals | | | | | | | .758 | | .748 | .766 |
+| np C2 (113), rivals | | | | | | | .836 | | .822 | .881 |
+| e180 C2 (536), rivals | | | | | | | .860 | | .840 | .863 |
+
+Fused gbm (stage 2 + a x positive + c x negative evidence, cross-fitted over halves on the class-mix objective),
+class-mix weighted, pool-balanced np+pub: rivals .6421 vs stage 2 .6383 (+.004); drop .6386 (+.0003).
+
+np-series (guard-clean; catalogue roster, unreferenced keys tie at the null), C1 lists with >= 2 referenced keys:
+drop (466): presence .566, count .618, rule .816, ef_max .821, gbm .604, gbm_ref .864; rivals (499): .553 / .589 /
+.797 / .801 / .587 / .863. C2 lists with a referenced rival, null above every rival: gbm 92.5% (drop, 532) and
+93.6% (rivals, 671).
+
+What these show: (1) learned calibration of the pair features ranks referenced keys better than the hand rules on the
+hidden-like np-series C1 (+.05-.07) and on pub C1 (+.07-.09 over rule, gbm_ref vs rule), and presence/count alone
+are far below; (2) the GBM's null is set for a 50% C1 prior and puts the null above many C1 truths (gbm .42 vs
+gbm_ref .68 on pub C1), so its standalone read is a null-bias read, not a ranking read; (3) fused into stage 2 it
+helps C2 (demoting referenced rivals that do not match, notably same-lab enveda-180 references under "rivals") and
+costs C1 (pub C1 .739 vs .768), net +.004 on the mix under "rivals" and nil under "drop". Not shown: whether a better
+ranking than stage 2's on pub C1 exists (gbm_ref .68-.70 is below stage 2 .768, which also uses structure priors).
+
