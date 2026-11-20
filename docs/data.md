@@ -1142,3 +1142,12 @@ traces on precision, scored token index and token ID. It records dense
 and incremental CPU-to-CUDA scalar gaps on the one matched path. The
 builder is a projected Polars join and grouped sum over the outputs of
 `path_positions.py`. D22 consumes it without a model reread.
+
+D7's `fixture.parquet` and `fixture.json` in
+`data/tmp/denovo_parity_20261119/` bind its 18 ordered raw token
+trajectories, formula counts, 75 physical scans and masked/unmasked CPU
+FP32 path references. They also record the historical D1 BF16 CUDA
+teacher totals. `scripts/denovo/parity_fixture.py` joins the existing
+holdout, wpack2 and archived position data. Consumer is f0fast's writer
+precision qualification. It is separate from the D12 crossed-path fixture and
+serves as evaluation evidence only.

@@ -16572,3 +16572,16 @@ D12's CPU-to-CUDA p99 on 660 drawings or establish that its difference
 vanishes with FP32 accumulator buffers. Both historical reductions
 already ran in FP32. Cached aggregation used .005 scoped CPU-s and
 zero GPU. [Cross-device receipt](data/tmp/denovo_precision_20261120/d22/cross_device.json).
+
+D7 precision-owner handoff. Published the 18 BOS-through-EOS token
+paths, expected CPU FP32 masked and unmasked totals and historical
+CUDA BF16 totals together with their 75 ordered physical scan rows.
+Every stored chosen-token ID matches the archived D7 position
+trace. The pack's legacy `spec_id` maps to a corpus array row. The
+provider `spec_id` is a separate witness. Confusing the two caused
+the first attempt to fail before output. The sealed CPU-only binding
+used .718 scoped CPU-s, .321 GiB RSS and .158 GiB anonymous. Also
+handed off the existing D12 660 path and 259 scan-pair inputs plus
+their CPU/CUDA BF16 outputs. No new score or benchmark was run.
+[D7 fixture](data/tmp/denovo_parity_20261119/fixture.parquet) ·
+[Fixture receipt](data/tmp/denovo_parity_20261119/fixture.json).
