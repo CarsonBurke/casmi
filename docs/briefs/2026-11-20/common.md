@@ -133,3 +133,9 @@ row term on donors (omni `src/casmi/omni/objective.py`). 23,919 training formula
 - No timelines or calendar estimates. Rank work by expected final-score gain and compute cost.
 - Report to the lead (session 0849a5f4) with `cagents send 0849a5f4 "..."`: results, decisions you need, and
   disagreements with reasons. Don't send acknowledgements. Other sessions are colleagues, not the user.
+
+## Standard for negative results (lead, after user correction)
+"It was tried and lost" never closes an idea. A loss says something in the implementation, objective, data,
+evaluation rows or integration was suboptimal. Before setting a direction aside, state what specifically lost
+and why (established by measurement, not asserted), what the optimal version would change, and the cheapest test
+of that. Apply this to your own runs too: a null or negative read ends with a diagnosis, not a verdict.
