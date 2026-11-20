@@ -15815,3 +15815,27 @@ expanded edge bank was allocated. Six threads shared the mapped
 files. The completed results supersede the stopped first attempt.
 [Full feature receipt](data/tmp/physics_20261119/slot_peak_contacts/usage.json) ·
 [Validation and profile reuse](data/tmp/physics_20261119/slot_peak_contacts/validation.json).
+
+**Outcome on the fixed-slot residual.** Job 22042 paired the full
+coverage input with a same-width zero channel under the corrected
+22034 loss and signed out-of-fold placement. Across all 1,750
+native-weighted eval queries, coverage RR@25 was .589993, versus
+.590814 for the matched zero arm and .590840 for authenticated
+.510. The paired coverage-minus-zero change was −.000822
+(formula-cluster 95% interval [−.002625,+.000629]). On 892 native C2
+queries the contrast was +.000710 [−.000725,+.002155], below the
++.001–.003 forecast. By itself the coverage arm was −.000959
+versus .510 in C2, with zero firsts won and five lost. With rank
+one held, the paired C2 contrast was +.001114
+[+.000083,+.002457] and matched all-class −.000245
+[−.001772,+.000867]. This indicates a small possible C2 tail gain.
+The primary full-roster estimate supports retaining .510. The fit
+did not train a marked or ordinal likelihood and did not exercise
+learned candidate-axis attention.
+
+The GPU fit used 62.84 wall-s, 62.53 scoped CPU-s, 1.555 GiB anon,
+2.270 GiB RSS and 2.024 GiB peak device memory. Both arms produced
+922,852 finite out-of-fold rows.
+[Fit](data/tmp/c2rank_20261119/exact_slots_contacts_v1/train.placement.json) ·
+[Native paired contrasts](data/tmp/physics_20261119/slot_peak_contacts/replay_contrast.json) ·
+[Full-roster replay](data/tmp/c2rank_20261119/exact_slots_contacts_v1/slot_results).

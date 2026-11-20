@@ -964,3 +964,7 @@ candidates (19.75 MB). `usage.json` binds the physical sources, row
 counts and reused profile, and `validation.json` confirms exact key
 order and finite scores. This is the input to
 `scripts/c2rank/placement_train.py --contacts`.
+
+The coverage folder also retains `replay_contrast.json`, a copy of
+the native-weighted paired coverage/zero comparisons from c2-rank's
+full-roster replay of job 22042.
