@@ -126,7 +126,62 @@ def prepare(out, workers):
     }
 
 
-def score(out, workers):
+def score_cpu(out):
+    """Run the native F reference in float32 on small, uncompiled CPU batches."""
+    from dataclasses import replace
+
+    import torch
+
+    from casmi.e2s.kpack import PackedSpectra
+    from casmi.molstore import MolStore, mol_cache
+    from casmi.one import fdata, fread
+
+    torch.set_num_threads(2)
+    torch.set_float32_matmul_precision("highest")
+    model, saved = fread.load(RUN, torch.device("cpu"))
+    step = saved["step"]
+    del saved
+    with np.load(out / "instances.npz") as data:
+        sids, rows, scans = (data[key] for key in ("row", "mol_row", "spec"))
+    cache = mol_cache()
+    plans = fread.chunks(sids, cache.graphs.columns()["atom_off"])
+    store = fread.RegisteredRecords(MolStore(cache), dict(zip(sids.tolist(), rows.tolist(), strict=True)))
+    packed = fdata.Spectra(PackedSpectra.load(out / "spectra"))
+    spectra = {int(s): fdata.spectrum(packed, int(s)) for s in np.unique(scans)}
+    scores = np.full(len(sids), np.nan, dtype=np.float32)
+    batches = 0
+    with torch.inference_mode():
+        for bucket, instances in plans:
+            base = fdata.SHAPES[bucket]
+            group_sids, starts = np.unique(sids[instances], return_index=True)
+            bounds = np.r_[starts, len(instances)]
+            for g in range(0, len(group_sids), 8):
+                end = min(g + 8, len(group_sids))
+                n = int(bounds[end] - bounds[g])
+                shape = replace(base, rows=end - g, spectra=n, edges=min(base.edges, n * base.peaks * 64))
+                batch = fdata.Batch.empty(shape, wire=True)
+                positions = []
+                for i in range(g, end):
+                    idx = instances[bounds[i]:bounds[i + 1]]
+                    sid = int(group_sids[i])
+                    rec = fdata.record(store, sid, shape.frags)
+                    if rec is None:
+                        continue
+                    if not batch.add(sid, rec, [spectra[int(scans[p])] for p in idx]):
+                        raise ValueError("A D11 CPU batch exceeded its edge or slot capacity")
+                    positions.extend(idx.tolist())
+                if positions:
+                    buf = torch.from_numpy(batch.buf)
+                    inputs = fdata.on_device(fdata.wire_of(shape).views(buf))
+                    scores[positions] = model(inputs)["ll"][:len(positions)].float().numpy()
+                    batches += 1
+    np.savez(out / "ll_0.npz", ll=scores, mine=np.ones(len(scores), dtype=bool))
+    (out / "read_0.json").write_text(json.dumps({"step": step, "backend": "cpu-fp32", "batches": batches,
+                                                "unread": int((~np.isfinite(scores)).sum())}, indent=2) + "\n")
+
+
+def score(out, workers, device):
+    from casmi.cache import write_part
     from casmi.molstore import mol_cache
     from casmi.one import fread
 
@@ -142,7 +197,10 @@ def score(out, workers):
         raise ValueError("Prepared sparse physical score inputs were changed")
     if file_digest(PLAN / "teacher_requests.parquet")["sha256"] != prep["requests_sha256"]:
         raise ValueError("Teacher request source changed")
-    fread.read(RUN, out, shard=0, shards=1, workers=workers)
+    if device == "cpu":
+        score_cpu(out)
+    else:
+        fread.read(RUN, out, shard=0, shards=1, workers=workers)
     read = json.loads((out / "read_0.json").read_text())
     if read["step"] != prep["step"]:
         raise ValueError("Forward reader returned a different checkpoint step")
@@ -154,8 +212,9 @@ def score(out, workers):
         table = table.select(KEY).with_columns(ll=pl.Series(np.where(np.isfinite(ll), ll, np.nan)).fill_nan(None))
     all_rows = pl.read_parquet(PLAN / "teacher_requests.parquet").join(table, on=KEY, how="left", validate="1:1")
     path = out / "scores.parquet"
-    all_rows.sort(KEY).write_parquet(path)
-    return {**prep, "weights": "EMA", "score_basis": "native f0 log likelihood, BF16 forward, unrounded float32 export",
+    write_part(all_rows.sort(KEY), path)
+    return {**prep, "weights": "EMA", "backend": "cpu-fp32" if device == "cpu" else "cuda-bf16",
+            "score_basis": "native f0 log likelihood, unrounded float32 export",
             "read": file_digest(out / "read_0.json"), "finite": all_rows["ll"].is_finite().sum(),
             "scores_sha256": file_digest(path)["sha256"]}
 
@@ -165,11 +224,15 @@ def main():
     parser.add_argument("stage", choices=("prepare", "score"))
     parser.add_argument("out", type=Path)
     parser.add_argument("--workers", type=int, choices=range(1, 9), default=2)
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
     args = parser.parse_args()
     if args.stage == "prepare":
         args.out.mkdir(parents=True, exist_ok=False)
+    elif (args.out / "receipt.json").exists():
+        raise FileExistsError("The published teacher receipt already owns this output directory")
     with usage.Scope() as scope:
-        report = (prepare if args.stage == "prepare" else score)(args.out, args.workers)
+        report = (prepare(args.out, args.workers) if args.stage == "prepare"
+                  else score(args.out, args.workers, args.device))
     report.update(scope=scope.report(), main=usage.process())
     (args.out / ("prepare.json" if args.stage == "prepare" else "receipt.json")).write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))
