@@ -1,4 +1,8 @@
+import json
+
 import numpy as np
+import polars as pl
+import pytest
 import torch
 
 from scripts.c2rank import placement_train as fit
@@ -40,3 +44,21 @@ def test_threshold_loss_prices_current_rival_at_first_more_than_deep_rival():
     score.backward()
     assert residual.grad[1] < 0
     assert residual.grad[0] > residual.grad[2] > residual.grad[3] == 0
+
+
+def test_full_contact_features_bind_in_pair_order_and_keep_unread_rows(tmp_path):
+    keys = pl.DataFrame({"qid": [3, 3], "drawing_id": [40, 41]})
+    path = tmp_path / "features.parquet"
+    keys.reverse().with_columns(pl.Series(name, [None, 0.25]) for name in fit.CONTACT_COLUMNS).write_parquet(path)
+    receipt = {"method": "full-stored-rank-coverage-v1", "profile_per_pool": 0,
+               "features": fit.file_digest(path), "rows": 2}
+    side = tmp_path / "usage.json"
+    side.write_text(json.dumps(receipt))
+    arms = fit.contact_evidence(keys, tmp_path, "cpu")
+    ids, hidden = torch.arange(2), torch.zeros(2, 128)
+    expected = torch.tensor([[0.25] * 8 + [1.0], [0.0] * 9])
+    torch.testing.assert_close(arms["slot-contacts-full"][0](ids, hidden), expected)
+    torch.testing.assert_close(arms["slot-contacts-control"][0](ids, hidden), torch.zeros_like(expected))
+    side.write_text(json.dumps(receipt | {"profile_per_pool": 1}))
+    with pytest.raises(ValueError, match="full placement roster"):
+        fit.contact_evidence(keys, tmp_path, "cpu")

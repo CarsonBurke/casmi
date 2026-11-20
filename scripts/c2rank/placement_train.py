@@ -27,6 +27,9 @@ PLACEMENT = c2rank.ROOT / "data/tmp/toys_20261119/astra/challenge_c2_510/placeme
 PAIR_KEYS = ("qid", "drawing_id", "metric_key")
 ARMS = ("slot-structure-q0", "slot-analog-q0", "slot-analog-q")
 THRESHOLD_ARMS = ("slot2-structure", "slot2-f0-raw", "slot2-f0-centred")
+CONTACT_ARMS = ("slot-contacts-control", "slot-contacts-full")
+CONTACT_COLUMNS = tuple(f"coverage_{kind}_{stat}" for stat in ("mean", "rank")
+                        for kind in ("any", "intact", "transfer", "loss"))
 F0_NATIVE = c2rank.EVAL / "f0_step4737"
 BATCH = 32
 PENALTY = 0.1
@@ -121,6 +124,23 @@ def f0_evidence(rows: pl.DataFrame, arms: tuple[str, ...], device):
     return channels
 
 
+def contact_evidence(rows: pl.DataFrame, root: Path, device):
+    """Bind physics2's full-roster coverage table without dropping unsupported rows."""
+    path = root / "features.parquet"
+    receipt = json.loads((root / "usage.json").read_text())
+    if (receipt["method"] != "full-stored-rank-coverage-v1" or receipt["profile_per_pool"]
+            or receipt["features"] != file_digest(path) or receipt["rows"] != len(rows)):
+        raise ValueError("Fragment coverage does not bind the full placement roster")
+    keys = ("qid", "drawing_id")
+    features = pl.read_parquet(path, columns=[*keys, *CONTACT_COLUMNS])
+    bound = rows.select(keys).join(features.with_columns(bound=pl.lit(True)), on=keys, how="left",
+                                  validate="1:1", maintain_order="left")
+    if bound["bound"].null_count() or features.height != len(rows):
+        raise ValueError("Fragment coverage rows differ from the movable placement roster")
+    channel = TableChannel(bound.select(CONTACT_COLUMNS).to_numpy()).to(device)
+    return {"slot-contacts-control": [AbsentChannel(channel.width)], "slot-contacts-full": [channel]}
+
+
 def batches(indices: np.ndarray, lists: list[np.ndarray]):
     for start in range(0, len(indices), BATCH):
         selected = indices[start:start + BATCH]
@@ -131,15 +151,19 @@ def batches(indices: np.ndarray, lists: list[np.ndarray]):
         yield selected, np.concatenate(batch), offsets, np.repeat(np.arange(len(size)), size), shape
 
 
-def train(out: Path, arms: tuple[str, ...]) -> None:
+def train(out: Path, arms: tuple[str, ...], *, contacts: Path | None = None) -> None:
     path = PLACEMENT / "slot_inputs.parquet"
     binding_path = PLACEMENT / "binding.json"
     binding = json.loads(binding_path.read_text())
     start = time.monotonic()
     dev = torch.device("cuda")
-    use_thresholds = all(arm in THRESHOLD_ARMS for arm in arms)
-    if not use_thresholds and any(arm in THRESHOLD_ARMS for arm in arms):
-        raise ValueError("Use distinct runs for threshold and fixed-swap arms")
+    use_f0 = all(arm in THRESHOLD_ARMS for arm in arms)
+    use_contacts = all(arm in CONTACT_ARMS for arm in arms)
+    use_thresholds = use_f0 or use_contacts
+    if not (use_thresholds or all(arm in ARMS for arm in arms)):
+        raise ValueError("Use separate runs for fixed-swap, F0 and fragment coverage arms")
+    if use_contacts != (contacts is not None):
+        raise ValueError("Supply --contacts when fitting the fragment coverage arms")
     with usage.Scope(whole=True) as scope:
         rows = roster(path, binding)
         qid, fold = rows["qid"].to_numpy(), rows["fold"].to_numpy()
@@ -174,7 +198,9 @@ def train(out: Path, arms: tuple[str, ...]) -> None:
         weights = torch.from_numpy(value if use_thresholds else weight).to(dev)
 
         analog = AnalogBank(c2rank.ANALOG, truth_path) if any(arm.startswith("slot-analog") for arm in arms) else None
-        f0_channels = f0_evidence(rows, arms, dev) if use_thresholds else {}
+        evidence = f0_evidence(rows, arms, dev) if use_f0 else {}
+        if use_contacts:
+            evidence = contact_evidence(rows, contacts, dev)
         writer = AbsentChannel(len(WRITER_COLUMNS) + 1)
         if "slot-analog-q" in arms:
             features = pl.read_parquet(path, columns=WRITER_COLUMNS)[rows["slot_row"].to_numpy()].to_numpy()
@@ -190,7 +216,7 @@ def train(out: Path, arms: tuple[str, ...]) -> None:
                 tic = time.monotonic()
                 torch.manual_seed(f)
                 if use_thresholds:
-                    channels = f0_channels[arm]
+                    channels = evidence[arm]
                 else:
                     analog_channel = AbsentChannel(ANALOG_WIDTH + 1)
                     if arm != "slot-structure-q0":
@@ -251,7 +277,9 @@ def train(out: Path, arms: tuple[str, ...]) -> None:
               "movable_rows": len(rows), "query_count": len(lists), "fit_queries": int((target >= 0).sum()),
               "scope": scope.report(), "main": usage.process(), "seconds": time.monotonic() - start,
               "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30}
-    if use_thresholds:
+    if use_contacts:
+        report["bindings"]["contacts"] = file_digest(contacts / "usage.json")
+    if use_f0:
         report["bindings"]["f0_direct"] = file_digest(F0_NATIVE / "scores.parquet")
         if "slot2-f0-centred" in arms:
             report["bindings"]["f0_centre"] = file_digest(c2rank.F0)
@@ -261,12 +289,14 @@ def train(out: Path, arms: tuple[str, ...]) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--arm", choices=(*ARMS, *THRESHOLD_ARMS), nargs="+", default=ARMS)
+    all_arms = (*ARMS, *THRESHOLD_ARMS, *CONTACT_ARMS)
+    parser.add_argument("--arm", choices=all_arms, nargs="+", default=ARMS)
+    parser.add_argument("--contacts", type=Path)
     parser.add_argument("--export", action="store_true", help="Export existing scores without fitting")
     args = parser.parse_args()
     if args.export:
-        info = {arm: (True, False) for arm in (*ARMS, *THRESHOLD_ARMS)}
+        info = {arm: (True, False) for arm in all_arms}
         print(json.dumps(c2rank.write_oof(args.out, args.out / "oof", info, bindings=(
             PLACEMENT / "slot_inputs.parquet", args.out / "train.placement.json")), indent=2))
     else:
-        train(args.out, tuple(dict.fromkeys(args.arm)))
+        train(args.out, tuple(dict.fromkeys(args.arm)), contacts=args.contacts)
