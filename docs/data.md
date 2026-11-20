@@ -521,3 +521,13 @@ build, using the existing positive anchor map and certificate shortlist plus com
 `catalogue_c3.parquet`, `catalogue_c3_ranks.csv`, `catalogue_c3_placebo.csv` and `catalogue_c3_usage.json`
 under `data/tmp/rerank_20261119/` (129,141 B together). The
 [static C3 membership ablation](../ABLATIONS.md#static-c3-versus-indexed-catalogue-membership) consumes them.
+
+`scripts/macro/relatives.py` writes `data/tmp/macro_20261120/relatives/`. `relations.parquet` (31,863,899 B)
+has one row per candidate–relative pair: the 11 nearest measured library structures by Morgan r2/2048 Tanimoto for
+each of 82,117 eval_lists v1 candidates, with plain, shift-augmented and placebo entropy similarities to the query
+and an own-key flag. `cands.parquet` (9,419,394 B) aggregates those to per-candidate scores, with the candidate's
+own key kept (`dep`) and removed (`rel`). `build.json` (527 B) is the CPU receipt. `scripts/macro/relatives_read.py`
+writes `read.json` (16,061 B): coverage, relation-band tables, pairwise wins and the cross-fitted arms by class. The
+inputs are eval_lists v1, the spectra store, the eval-protocol split masks, `Mirrors` and the Morgan cache. The
+[relatives ablation](../ABLATIONS.md#macro--relatives-measured-spectra-on-the-510-lists-2026-11-20-cpu-no-gain-over-placebo-when-fused)
+and `docs/macro-2026-11-20.md` §2 consume them.
