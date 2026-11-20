@@ -184,3 +184,9 @@ matching scan counts); 6.75% of rehearsal bags are negative-only and 24.25% mixe
 - Stage host-side inputs outside the lease; a GPU job should start computing within seconds.
 - Exercise the full job path (including the final write) on a tiny real input on CPU before queuing.
 - Checkpoint at least every 5 minutes of training so a killed slice keeps its progress.
+
+## GPU sharing (lead)
+The GPU runs one mlq job at a time only because every job declares `--max-parallel-runs 1`. A job whose peak GPU
+memory is under ~12 GB, or that is host-bound (reads, scoring, small models), should declare
+`--max-parallel-runs 2` (or 3 if under ~8 GB) so it can share the 5090 with another such job. Keep 1 for large
+training runs that saturate the GPU (judge base) and for timing benchmarks.
