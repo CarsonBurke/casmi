@@ -126,7 +126,9 @@ Results and status: ABLATIONS.md entries named `toy-*`.
 - Writer outputs on natural lists (2026-11-20, Astra, `astra/challenge_writer/writer.json`). On all 688 clean-z
   queries, the actual writes plus the full same-formula DB were scored with no truth injection:
   - writer order: RR@25 .031;
-  - f0 ranking the writes: .080; f0 on the union with the DB: .079; f0 + .1 x conditional writer score: .085;
+  - f0 ranking the writes: .080; f0 on the union with the DB: .079 and f0 + .1 x conditional writer score: .085
+    (both provisional: the writes use competition keys, while the DB rows use the standard IK14 of each identity's
+    representative, so the union double-counts at least 15 slots on 6 queries; Astra is resolving the overlaps);
   - on 171 NP-like rows: .028 / .036 / .043.
 
   So ranking the current writer's output is recoverable, and F should rank writes. f0 has warm-up exposure, and
