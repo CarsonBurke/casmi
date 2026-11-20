@@ -15890,3 +15890,24 @@ precludes further physics variants.
 [Adaptive larger fit](data/tmp/physics_20261119/full_peak_fit256/fit_cpu/usage.json) ·
 [Larger controls](data/tmp/physics_20261119/full_peak_fit256/control_read/control_rr.json) ·
 [Larger bands](data/tmp/physics_20261119/full_peak_fit256/bands/origin_bands.tsv).
+
+### c2 full-peak input inventory (2026-11-20)
+
+The released c2 reader loses stored peaks in 1,953/2,750 native bags
+(Enveda 948/1,000, NP 219/250, public 786/1,500). It uses 219,172 of
+1,113,449 peaks across 6,759 physical scans. The initial top-64 cut is
+per scan and the second cut divides 118 slots equally among ordered
+scans. TRAIN has 261.21M stored peaks, 3.33× its packed inventory. The
+signed 1,024-bag continuation fit has 750,373 peaks, 7.40× its quota-118
+input. The corpus caps export at 512, reached by 844 eval scans. Counts
+measure the available input. 22077 tests only quotas 64 and 118.
+
+The proposed warm start preserves served c2 at step zero and adds
+count-linear latent attention over all stored peaks. Relative amplitude
+enters as a calibrated mark likelihood ratio. Compare against an
+identical graft restricted to released input. Initial fit and paired
+placement are forecast at 462–595 GPU-s including parity/profile.
+The measured inventory used .699 CPU-s, .156 GiB anonymous and
+.279 GiB RSS. There was no GPU run.
+[Plan, predictions and gate](docs/history/c2-full-peak-plan-2026-11-20.md) ·
+[Signed count receipt](docs/history/c2-full-peak-inventory-2026-11-20.json).

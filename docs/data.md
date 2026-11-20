@@ -981,3 +981,12 @@ price, model states, scores, edge receipts, paired control ranks,
 and origin/Tanimoto cells. Consumers are `train_joint.py` mode
 `full_peak_compare`, `read_control.py`, and
 `control_bands.py --full-peak`.
+
+The [c2 full-peak inventory](history/c2-full-peak-inventory-2026-11-20.json)
+is a 9.1 KB aggregate receipt over the wpack2 role rows, 2,750 native eval
+bags and signed 1,024-bag continuation fit. It contains count distributions,
+quota losses, input hashes and measured CPU/memory, with no duplicated
+per-spectrum records. Builder
+[scripts/physics/c2_peak_inventory.py](../scripts/physics/c2_peak_inventory.py)
+reads registered physical offsets and bound rows. Consumer
+[full-peak c2 encoder plan](history/c2-full-peak-plan-2026-11-20.md).
