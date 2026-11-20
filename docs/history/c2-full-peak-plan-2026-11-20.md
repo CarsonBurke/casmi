@@ -243,3 +243,64 @@ diagnostics, so its wall time cannot isolate quota throughput.
   weights while retaining its gradient with respect to encoder memory.
   The historical objective is a matched encoder control. The targeted
   objective remains c2rank2's separate experiment.
+
+### Observable-region likelihood
+
+The relative-mark log ratio in the graft is an input feature. Each of its
+two mark densities normalizes conditional on a recorded peak. Any channel
+that exports a **spectrum log likelihood** must also normalize over which
+peaks were recorded. A noise or signal gate evaluated at the observed m/z
+does not establish that normalization. The same rule applies whether the
+conditioned hypothesis is a formula or a candidate graph.
+
+Define the observable bins V(s) from acquisition coverage and known export
+rules, shared across candidates on scan s. Use disjoint resolution bins
+with an observation law for at most one retained event per bin. If the
+readout admits multiple events, it needs an explicitly normalized count
+and mark law for those bins. Let d(c,b,s) be the probability of a recorded
+event in b, including background and missed detection, and let f(z|c,b,s)
+be the normalized conditional mark law, including any atom at the base
+peak. For a relative-height mark model, handle base-peak normalization
+with a joint observation law or condition on the base-peak reference and
+score the remaining marks given that reference. Shared acquisition
+nuisance can affect the d's and mark laws. It cannot change across rivals
+or turn bin support on and off for one candidate. Observe a bin and its
+marks with probability d times f, or an absence with probability 1−d.
+With O the detected bins, the bin-level sum is
+
+    log L(c) = sum_{b in O} log[d(c,b,s) f(z_b|c,b,s)]
+             + sum_{b in V(s) outside O} log[1 − d(c,b,s)].
+
+Equivalently, add observed log odds, log[d/(1−d)] plus log f, to a
+candidate-specific baseline sum of log(1−d) over all observable bins.
+Use one form or the other. Combining log odds with only the absent-bin
+baseline would double count the observed-bin correction. The factorized
+sum assumes independent detection indicators given the shared acquisition
+nuisance. Any dependencies introduced by the readout need to be built
+into the normalized observation law.
+
+An observed-only score omits the second sum and can reward a candidate
+for assigning high detection probability to many bins. Compute the
+absence baseline once for the same acquisition and hypothesis, using
+shared background and sparse candidate overrides when available.
+An out-of-window bin contributes zero. If the scan has an unresolved
+top-K export, unrecorded bins may contain censored detections. Score the
+known export operation through its normalized truncation likelihood or
+omit the absolute-likelihood channel for that scan with an explicit
+support flag. Do not infer a detection threshold from its weakest
+retained peak. The relative-mark attention feature can still use its
+recorded peaks.
+
+**Required unit test for the scoring implementation.** Exhaustively
+enumerate a two-bin observation space, each bin absent, detected with
+a weak mark, or detected with a strong mark. Use two candidates with
+d = (.8,.7) and (.3,.1). Give candidate A conditional weak/strong
+probabilities (.25,.75) and (.60,.40) for the two bins, and candidate B
+(.50,.50) and (.20,.80). For each candidate, assert the nine probabilities
+sum to one within 1e-12 in float64 and the two log formulas above agree
+for every outcome. For first-bin strong and second-bin absent the expected
+likelihoods are .18 and .135, so the ratio is 4/3. An observed-only term
+would yield 4. Score a third bin outside V(s) with an arbitrary changed
+candidate probability and assert both results remain identical. Include
+a support test that a missing tail from a capped scan does not become
+a set of known absences.
