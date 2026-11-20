@@ -21041,3 +21041,29 @@ harder bracket for these comparisons. The .53–.56 hidden catalogue RR
 estimate is conditional on the public-board transport assumptions. Future
 prospective calibration should report both source and catalogue-annotation
 strata. [Bench protocol](docs/bench.md)
+
+## 2026-11-20 — Write gate: one distribution over catalogue rows, writes and neither (proposed, predictions)
+
+**Question.** The .510 release places up to 50 c2 writes per query at a fixed bias of −.5. Can a calibrated,
+per-query split of rank mass between the catalogue and the writer, read from serving-time evidence, beat it on
+identical rows? How much does such a gate rest on catalogue membership, which the internal panels' selection rewards?
+
+**Design.** `casmi.gate` (branch `gate`). Per query, one conditional logit over every ordered catalogue row (logit
+monotone in the fused score gap to the head and in log release rank, so the catalogue keeps its order), every
+admitted write (writer evidence: q gap to the best write, sampled gap, log sample rank, q − prior) and a null outcome
+(truth in neither). Query evidence (catalogue margins and mass, formula spread, writer-vs-catalogue q, whether the
+writer's own top samples are listed, scans/mass/size, and in `full` only membership/popularity of the head) sets the
+write and null offsets relative to the catalogue. Listwise NLL of the truth's key, aliases summed. Items are ranked
+by P, which maximises expected RR if P is calibrated. Cross-fit over five truth-formula folds; L2 by inner formula
+CV. Variants: `const` (no query evidence), `full`, `nomem` (no membership), `member` (membership only). Read on
+`data/bench/v3` dev, roster `all`, against the archived .510 order on its exact ordered rows.
+
+**Predictions (before running).**
+- Absent-from-catalogue truths: 1,163/2,750 under the release's ordered rows (e180 C3 dominates).
+- `full` − release, all 2,750: +.003 to +.015; C2 between −.002 and +.003 (less write displacement), C3 +.005 to
+  +.03. np within ±.003.
+- `nomem` within .004 of `full` overall; membership importance concentrated in pub.
+- `const` − release within ±.005 (the release's placement rule is already fitted, in sample, on these queries).
+- Per-query scalar-shift oracle − release: +.03 to +.06.
+- Held-out gate AUC for "truth not among catalogue rows": .85-.93 (`full`).
+- Cost: 4 variants x 85 L-BFGS fits at about 8 s each, about 45 CPU-min on 8 threads; peak RSS below 3 GB. No GPU.
