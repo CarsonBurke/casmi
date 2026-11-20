@@ -532,9 +532,10 @@ def test_step_batches_read_ahead_yields_the_same_batches_byte_for_byte(step_plan
         assert run(a, b, with_rank, True) == want
 
 
-def test_step_batches_read_ahead_announces_each_next_step_before_collating_it(step_plan, monkeypatch):
-    """In one process: before collating step s it has asked for s and s + 1, each step's rows and spectra exactly once,
-    in step order; and nothing without read-ahead."""
+def test_step_batches_read_ahead_announces_each_step_just_before_collating_it(step_plan, monkeypatch):
+    """In one process: each step's rows and spectra asked for exactly once, in step order, right before it collates
+    and not before the step is asked of the worker (its pages would wait out the prefetch limit in the page cache);
+    and nothing without read-ahead."""
     from casmi.e2s.ktrain import StepBatches
 
     store, ps, g, shape, plan, mols = step_plan
@@ -555,7 +556,11 @@ def test_step_batches_read_ahead_announces_each_next_step_before_collating_it(st
     assert [x for x in log if x[0] == "store"] == want
     assert [x for x in log if x[0] == "spectra"] == [("spectra", spectra_of(s)) for s in (4, 5, 6)]
     kinds = [x[0] for x in log if x[0] != "spectra"]
-    assert kinds == ["store", "store", "collate", "store", "collate", "collate"]
+    assert kinds == ["store", "collate"] * 3
+    log.clear()
+    it = iter(StepBatches(plan, [Logged(store, ps, shape, g)], 4, 7, True))
+    next(it)
+    assert [x[0] for x in log if x[0] != "spectra"] == ["store", "collate"]  # step 5 not asked for while 4 waits
     log.clear()
     assert len(list(StepBatches(plan, [Logged(store, ps, shape, g)], 4, 7, True, read_ahead=False))) == 3
     assert log == [("collate",)] * 3

@@ -13,7 +13,7 @@ import pytest
 import torch
 from test_e2s_kpack import packed, setup  # noqa: F401  (module fixtures)
 from test_e2s_ktrain import kdirs, toy  # noqa: F401
-from test_omni_train import _toy_base
+from test_omni_train import TOY_MATCH, _toy_base
 
 from casmi.e2s.ktrain import keys_of
 from casmi.omni import data as odata
@@ -116,7 +116,7 @@ def test_run_config_reads_a_snapshots_paths_as_the_same_files_from_anywhere(tmp_
         for name in ("runs", "data"):
             (b / name).symlink_to(main / name)
     ran = tree / ".snap/a"  # never made: pruned
-    cfg = OConfig(**LADDER["omni-full"] | {"ladder": "omni-full"})
+    cfg = OConfig(**LADDER["omni"] | {"ladder": "omni"})
     paths = {"init": "runs/e2s/ktrain/kin/ema_16400.pt", "fwd": "runs/forward/v2/best.pt", "sel": "data/e2s/ksel"}
     recorded = json.loads(json.dumps(dataclasses.asdict(cfg) | {k: str(ran / v) for k, v in paths.items()}
                                      | {"edges": "", "base_read": "read.npz"}))
@@ -126,8 +126,21 @@ def test_run_config_reads_a_snapshots_paths_as_the_same_files_from_anywhere(tmp_
         read.append(ev.run_config(recorded))
     assert read[0] == read[1]
     assert {k: getattr(read[0], k) for k in paths} == {k: str(main / v) for k, v in paths.items()}
-    assert (read[0].edges, read[0].base_read, read[0].ladder) == ("", "read.npz", "omni-full")
+    assert (read[0].edges, read[0].base_read, read[0].ladder) == ("", "read.npz", "omni")
     assert read[0].lambdas == cfg.lambdas  # JSON's list back as the tuple
+
+
+def test_run_config_drops_removed_fields_and_refuses_what_this_tree_does_not_train():
+    """A finished run's config from before a training choice was removed: the removed field is dropped (the
+    two-stream runs' `nll`, `schedule_pairs`; reads use the network and read fields), and a combination no longer
+    trained (group units with phase B, the old matching arm) is refused, pointing at the run's snapshot."""
+    import json
+
+    recorded = json.loads(json.dumps(dataclasses.asdict(OConfig(**LADDER["omni"] | {"ladder": "omni-e1"}))))
+    cfg = ev.run_config(recorded | {"nll": "stream", "schedule_pairs": 600_000})
+    assert cfg == ev.run_config(recorded) and cfg.likelihood
+    with pytest.raises(ValueError, match="'matching': a configuration this tree does not train .* snapshot"):
+        ev.run_config(recorded | {"ladder": "matching", "phase_b": 0.15, "reference": "mle"})
 
 
 def test_network_takes_one_checkpoint_of_the_right_kind(tmp_path):
@@ -148,8 +161,7 @@ def test_table_reads_are_the_training_reads(kdirs, deterministic):  # noqa: F811
 
     root, base = _toy_base(kdirs)
     edges = root / "omni_edges.npz"
-    cfg = OConfig(**LADDER["matching"] | base | {"emission": "pair", "ladder": "matching", "edges": str(edges),
-                                                 "members": 3, "cands": 8, "read_layout": "query"})
+    cfg = OConfig(**base | TOY_MATCH | {"ladder": "matching", "edges": str(edges), "read_layout": "query"})
     if not edges.exists():
         otrain.prepare(cfg)
     if not cfg.query_read_edges().exists():  # another test prepared `edges` for instance reads
@@ -166,8 +178,8 @@ def test_table_reads_are_the_training_reads(kdirs, deterministic):  # noqa: F811
     rs = odata.QueryReadSet("table", PackedStore(sel / "packed"), PackedSpectra.load(sel / "spectra"), own, cfg.cands)
     t = ev.TableReader(cfg, inp.hits, run.device, rs, sel / "edges.npz", inp.raw_peaks)
     t.graphs(run.net, run.pool)
-    got, over = t()
-    assert over == 0
+    got, over, lists = t()
+    assert over == 0 and lists is None  # no list term in this arm
     ids = np.unique(own.cell)
     assert np.isfinite(got[ids]).all()
     np.testing.assert_allclose(got[ids], want[ids], rtol=2e-2, atol=0.5)

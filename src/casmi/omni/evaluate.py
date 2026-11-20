@@ -3,18 +3,20 @@ that every ladder arm is also read against W1 on the evaluation cells (`docs/his
 the competition's metric beside S1's sel.
 
     python -m casmi.omni.evaluate build                       # CPU: the table, its store and spectra (OUT)
-    python -m casmi.omni.evaluate score --ckpt runs/omni/ladder/omni-full/ema_4000.pt --name omni-full   # GPU
+    python -m casmi.omni.evaluate score --ckpt runs/omni/ladder/omni/ema_3020.pt --name omni          # GPU
     python -m casmi.omni.evaluate score --kin runs/e2s/ktrain/kin/ema_16400.pt --name kin                # GPU
-    python -m casmi.omni.evaluate report --name omni-full --reference kin                                # CPU
+    python -m casmi.omni.evaluate report --name omni --reference kin                                     # CPU
     python -m casmi.omni.evaluate report --self-check         # W1 reordered by its own scores is W1 (.5415)
     python -m casmi.omni.evaluate report ... --queries data/tmp/omni_w1_check/overlap/untrained.parquet   # a subset
 
 Rows. W1's stage-2 shortlist (`casmi.e2s.evaluate.W1_SHORT`, the top 500 of stage 1 per query), its (query,
 formula) groups that hold a truth (`casmi.e2s.evaluate.formula_rows`): the rows a likelihood score orders without
 a cross-formula calibration, as the s0 evaluation read them (ABLATIONS.md, "E2S slice scorer s0: full evaluation").
-A query is read through its spectra the forward trainers may use (`casmi.e2s.data.training_spectra`: eligible,
-singly charged known adducts), all of them, as W1 read its queries; a query with none such, or a row whose
-structure has no record (status 2), is unscored.
+A query is read through every spectrum a test query could be read through (`readable_spectra`: singly charged
+known adducts, high resolution where fwd-v2 trained only on it), all of them, as W1 read its queries; a row whose
+structure has no record (status 2) is unscored. Not the trainers' `casmi.e2s.data.training_spectra`: its precursor
+error is against the truth's mass, which a test query does not have, and its peak floor is a training choice (it
+left 48 pub queries without a spectrum and cut 53 others' spectra, all of which fwd-v2 read).
 
 Scores. A network reads the table in the per-query layout (`TableReader`, the reads' `train.QueryLayout`: per
 query its rows in units of `cands` columns, each row against every spectrum of its query) and scores each row with
@@ -67,7 +69,7 @@ from casmi.rank import KEYS, shortlist_view, stage2_shortlist
 from casmi.studies.fgate_standalone import QUERIES, per_query
 
 OUT = otrain.ROOT / "data/e2s/omni/w1"
-KIN_NETWORK = "omni-full-control"  # the ladder preset a rung 2 checkpoint is read as (`--kin`)
+KIN_NETWORK = "omni-control"  # the ladder preset a rung 2 checkpoint is read as (`--kin`)
 COUNT_HITS = 32  # the edge count's window cap (rung 2's count's); the reads' is the widest window it saw
 GROUP = ["qid", "formula"]
 RANKS = ("rank_score", "rank_score_non_np")
@@ -85,6 +87,14 @@ def table() -> pl.DataFrame:
     return t
 
 
+def readable_spectra(spectra, high_res_only: bool) -> np.ndarray:
+    """Per corpus spectrum, whether a query may be read through it, from its own label-free fields alone: a known,
+    singly charged adduct (the emission annotates peaks under it) and, with `high_res_only`, high resolution."""
+    adduct = np.maximum(spectra.adduct_id, 0)
+    ok = (spectra.adduct_id >= 0) & (np.abs(spectra.adducts.charge[adduct]) == 1)
+    return ok & spectra.high_res if high_res_only else ok
+
+
 def query_spectra(qids: pl.Series, usable: np.ndarray) -> pl.DataFrame:
     """(qid, spectra): each query's `usable` spectra (a bool per corpus spectrum), sorted; an empty list where it has
     none."""
@@ -97,7 +107,6 @@ def build(out: Path, workers: int = 8) -> None:
     """The table (`table.parquet`: the rows, their store `row` and whether they are scored, `ok`), the queries'
     spectra (`queries.parquet`), the rows' records packed (`packed/`, `kpack.pack_store`: each distinct SMILES once)
     and the spectra packed (`spectra/`, fwd-v2's peak cut and intensity power, as ksel packs S1's)."""
-    from casmi.e2s.data import training_spectra
     from casmi.e2s.kgroups import FWD_V2, records
     from casmi.e2s.kpack import pack_store
     from casmi.forward.score import load_model
@@ -111,7 +120,7 @@ def build(out: Path, workers: int = 8) -> None:
     t = table()
     _, fwd_cfg = load_model(FWD_V2, torch.device("cpu"))
     spectra = SpectrumStore()
-    q = query_spectra(t["qid"].unique(), training_spectra(spectra, fwd_cfg))
+    q = query_spectra(t["qid"].unique(), readable_spectra(spectra, fwd_cfg.high_res_only))
     log(f"{t.height} rows of {t['qid'].n_unique()} queries; {q.filter(pl.col('spectra').list.len() == 0).height} "
         "queries without a usable spectrum")
     smiles = pl.Series(list(dict.fromkeys(t["smiles"].to_list())), dtype=pl.String)
@@ -192,13 +201,21 @@ def in_tree(path: str) -> str:
 
 
 def run_config(recorded: dict) -> otrain.OConfig:
-    """The `OConfig` a run recorded (`asdict`; JSON's lists back to tuples), its paths in this tree (`in_tree`)."""
+    """The `OConfig` a run recorded (`asdict`; JSON's lists back to tuples), its paths in this tree (`in_tree`).
+    For reads (its network and read fields): a field this tree no longer has (a training choice since removed, as
+    the two-stream runs' `nll`) is dropped, so the config is not the run's training (`nll` "none" reads back with the
+    likelihood on), and a combination this tree no longer trains (group units with phase B) is refused, the run then
+    read with its snapshot's code (its recorded paths are in .snap/<id>/)."""
     out = {}
     for f in fields(otrain.OConfig):
         if f.name in recorded:
             v = recorded[f.name]
             out[f.name] = tuple(v) if isinstance(v, list) else in_tree(v) if isinstance(v, str) else v
-    return otrain.OConfig(**out)
+    try:
+        return otrain.OConfig(**out)
+    except ValueError as e:
+        raise ValueError(f"run {recorded.get('ladder')!r}: a configuration this tree does not train ({e}); read it with "
+                         "its snapshot's code") from e
 
 
 def network(ckpt: Path | None, kin: Path | None) -> tuple[otrain.OConfig, OmniModel, dict]:

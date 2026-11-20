@@ -341,7 +341,10 @@ def match(v: dict[str, torch.Tensor], edges: int, hits: int = 4, tol_ppm: float 
 
 # Window rows checked at either end against the exact bounds (`count_edges`): only rows inside the 1e-6 Da widening of
 # `_search` can fail them, and a window whose last checked end row still fails is reported (`peak_edges`' `trimmed`).
-TRIM = 2
+# Failing rows form a contiguous prefix or suffix (item m/z is monotone in mass within a spectrum and column), but
+# distinct rows can share the widening: kgroups_all's top-up had an M+2 sub-row and another formula's monoisotopic
+# row 3.7e-7 Da apart, both just under one window's low bound. 4 is headroom, not a bound; `trimmed` still reports.
+TRIM = 4
 
 
 def peak_edges(bx: dict[str, torch.Tensor], tol_ppm: float = MATCH_PPM,

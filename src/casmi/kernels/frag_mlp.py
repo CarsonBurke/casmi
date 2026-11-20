@@ -28,7 +28,7 @@ import triton.language as tl
 from torch.library import triton_op, wrap_triton
 from triton.language.extra.cuda import libdevice
 
-from casmi.kernels.gather import _BLOCK, _block_sums_kernel, _row_finish_kernel
+from casmi.kernels.gather import _BLOCK, _block_finish_kernel, _block_sums_kernel
 
 
 @triton.jit
@@ -176,15 +176,17 @@ def _table_sum(grad: torch.Tensor, idx: torch.Tensor, rows: int, dtype: torch.dt
     offsets = torch.searchsorted(keys, torch.arange(rows + 1, device=idx.device, dtype=keys.dtype))
     nnz, features = keys.numel(), grad.shape[1]
     blocks = triton.cdiv(nnz, _BLOCK)
-    out = torch.empty((rows, features), device=grad.device, dtype=dtype)
+    out = torch.zeros((rows, features), device=grad.device, dtype=dtype)  # rows without entries
     partial = torch.empty((blocks, 2, features), device=grad.device, dtype=torch.float32)
     block_f = min(64, triton.next_power_of_2(features))
     if blocks:
-        wrap_triton(_uniform_or_segmented)[(blocks, triton.cdiv(features, block_f))](
+        grid = (blocks, triton.cdiv(features, block_f))
+        wrap_triton(_uniform_or_segmented)[grid](
             grad, perm, keys, offsets, out, partial, nnz, rows, features,
             1 if idx.ndim == 1 else idx.shape[1], block_f, _BLOCK)
-    wrap_triton(_row_finish_kernel)[(rows, triton.cdiv(features, block_f))](
-        offsets, out, partial, features, features, BLOCK=_BLOCK, BLOCK_F=block_f, BLOCK_B=16)
+        # One program per block, not per table row (`segment_sum`'s finish): most rows lie within a block.
+        wrap_triton(_block_finish_kernel)[grid](
+            keys, offsets, out, partial, rows, features, features, BLOCK=_BLOCK, BLOCK_F=block_f, BLOCK_B=16)
     return out
 
 

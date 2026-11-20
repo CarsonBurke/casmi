@@ -436,21 +436,30 @@ def _pack_items(item_off, i_mol, i_spec, inst_cost, mol_cost, spec_cost, item_co
     return ends[: k + 1], totals[: k + 1], over[: k + 1]
 
 
-def pack_items(ct: CostTables, i_mol, i_spec, item_off, item_cost, limits, rows=0, row_len=0):
-    return _pack_items(item_off, i_mol, i_spec, ct.inst(i_mol, i_spec), ct.mol, ct.spec, item_cost,
+def pack_items(ct: CostTables, i_mol, i_spec, item_off, item_cost, limits, rows=0, row_len=0, query=None):
+    """`_pack_items` under the cost tables. `query` (per instance, or None): a batch lays its spectra out per
+    (query, spectrum) slot (the omni trainer's Q layout), so the spectrum costs (`SPEC_COSTS`) count once per slot,
+    a spectrum two queries share twice; without it once per spectrum, as `RaggedCollator` lays them out."""
+    key, spec_cost = i_spec, ct.spec
+    if query is not None:
+        slots, key = np.unique((np.asarray(query, np.int64) << 32) | np.asarray(i_spec, np.int64), return_inverse=True)
+        spec_cost = ct.spec[slots & 0xFFFFFFFF]
+    return _pack_items(item_off, i_mol, key, ct.inst(i_mol, i_spec), ct.mol, spec_cost, item_cost,
                        np.asarray(limits, np.int64), COSTS.index("tokens"), rows, row_len)
 
 
 def stream_caps(ct: CostTables, parts: list[tuple], budget: int, quantile: float) -> np.ndarray:
     """Capacities (`COSTS` then item dimensions) for batches of `budget` pairs of these items (parts: (i_mol, i_spec,
-    item_off, item_cost)): `fit_caps` over the pair-budgeted packing, at least the largest single item."""
+    item_off, item_cost) or with `pack_items`' per-instance `query` after them): `fit_caps` over the pair-budgeted
+    packing, at least the largest single item."""
     totals, single = [], []
-    for i_mol, i_spec, item_off, item_cost in parts:
+    for i_mol, i_spec, item_off, item_cost, *query in parts:
+        q = query[0] if query else None
         D = len(COSTS) + item_cost.shape[1]
         lim = np.full(D, np.iinfo(np.int64).max // 4)
         lim[COSTS.index("pairs")] = budget
-        totals.append(pack_items(ct, i_mol, i_spec, item_off, item_cost, lim)[1])
-        single.append(pack_items(ct, i_mol, i_spec, item_off, item_cost, np.zeros(D, np.int64))[1].max(0))
+        totals.append(pack_items(ct, i_mol, i_spec, item_off, item_cost, lim, query=q)[1])
+        single.append(pack_items(ct, i_mol, i_spec, item_off, item_cost, np.zeros(D, np.int64), query=q)[1].max(0))
     return fit_caps(np.concatenate(totals), np.max(single, 0), COSTS.index("pairs"), budget, quantile)
 
 
@@ -749,10 +758,19 @@ class StepBatches(IterableDataset):
     which the DataLoader, reading its workers in turn from worker 0, then yields in order. Each step comes with its
     shape's index: `collates[i]` collates shape i's batches (combined steps: `Plan.comb_bucket`; NLL steps: 0).
 
-    With `read_ahead` (the default), a worker asks for its next step's records before collating the current one
-    (`KCollator.read_ahead`: exactly the byte ranges it will read, the maps advised random). Without it, a store
-    larger than the page cache is read one blocking page fault at a time, each reading ahead megabytes the step does
-    not use (`casmi.e2s.kio`, which measures both: off is its baseline)."""
+    With `read_ahead` (the default), a worker asks for a step's records when the step is asked of it, then collates
+    it (`KCollator.read_ahead`: exactly the byte ranges it will read, the maps advised random): the reads run in
+    parallel, and collation waits on reads in flight rather than starting each one. Without it, a store larger than
+    the page cache is read one blocking page fault at a time, each reading ahead megabytes the step does not use
+    (`casmi.e2s.kio`, which measures both: off is its baseline).
+
+    Not a step earlier: a worker ahead of the trainer then waits on the DataLoader's prefetch limit, for about
+    workers x prefetch_factor of the trainer's steps (~0.5 s at 80 ms a step), while the pages it asked for sit unused
+    in a page cache under pressure. Asked for a step early, on kgroups_all at a trainer's pace (80 ms a step, 6
+    workers, a host at load ~30 with its swap full), 5-7x as many pages were missing at collation (evicted, or never
+    read: read-ahead gives up rather than reclaim), each a blocking fault (on a compressed btrfs extent, a 128 KiB
+    read and decompression); under memory pressure collation's p90 rose to 0.9 s against 31 ms asked for here, the
+    loader stall that killed job 20913 for GPU idle. Unthrottled, the two run alike (~100 steps/s)."""
 
     def __init__(self, plan: Plan, collates: list[KCollator], start: int, stop: int, with_rank: bool,
                  read_ahead: bool = True):
@@ -768,22 +786,12 @@ class StepBatches(IterableDataset):
     def collate(self, s: int, b: int, batches: tuple) -> dict:
         return self.collates[b](*batches)
 
-    def _next(self, s: int) -> tuple[int, tuple]:
-        b, batches = self.step(s)
-        if self.read_ahead:
-            self.collates[b].read_ahead(*batches)
-        return b, batches
-
     def __iter__(self):
         info = get_worker_info()
-        steps = range(self.start + (info.id if info else 0), self.stop, info.num_workers if info else 1)
-        if not steps:
-            return
-        nxt = self._next(steps[0])
-        for i, s in enumerate(steps):
-            b, batches = nxt
-            if i + 1 < len(steps):
-                nxt = self._next(steps[i + 1])  # read while this step collates
+        for s in range(self.start + (info.id if info else 0), self.stop, info.num_workers if info else 1):
+            b, batches = self.step(s)
+            if self.read_ahead:
+                self.collates[b].read_ahead(*batches)
             yield s, b, self.collate(s, b, batches)
 
 
