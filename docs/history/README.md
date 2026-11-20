@@ -24,6 +24,7 @@ Frozen records and protocols. [Current ontology](../DESIGN.md), [research](../re
 | [Main consolidation](consolidation-2026-10-16.md) | PR ancestry, CPU validation, source registry and worktree retirement | Repository integration only; no scientific adoption |
 | [Alignment CPU readiness](measured-alignment-cpu-readiness-2026-10-15.json) | Source assembly, recipe, U inputs, census and CPU review receipt | Wiring only; paired exports and production CUDA evidence remain absent |
 | [Alignment production sources](measured-alignment-production-sources-2026-10-15.json) | Exact common-relative array/corpus/bank roles and decoder config | Large declarations require runtime verification; not a correctness certificate |
+| [Frame rethink 2026-11-20](rethink-2026-11-20.md) | Independent rethink (agent `rethink`): what a spectrum determines, the hidden loss by term, label/dedupe/depositor audits, rank-shape identity, T1 2×2 assignment readout, the two-way red team with Astra's editor programme | Measured parts are in ABLATIONS `rethink-frame`; sections 8-10 override 0-7; the funding order is a proposal |
 | [Competition metric notebook](casmi-mean-reciprocal-rank.ipynb) | Preserved reference implementation | Historical source snapshot; verify current metric parity separately |
 
 `reports/` and `research_notes/` also contain prior proposal research; do not treat proposals
