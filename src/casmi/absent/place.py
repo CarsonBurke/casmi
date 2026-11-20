@@ -162,7 +162,7 @@ def build(bench: Bench, data: Path) -> tuple[Items, pl.DataFrame, pl.DataFrame]:
     cat = cat.with_columns(m_rank=pl.int_range(1, pl.len() + 1).over("qid"),
                            m_s1=pl.col("s").first().over("qid")).with_columns(
         s_gap_m=pl.col("s") - pl.col("m_s1"), log_rank_m=pl.col("m_rank").cast(pl.Float64).log())
-    h = pl.concat([base.h, query_margins(e, nq)], how="horizontal")
+    h = pl.concat([base.h, query_margins(e, nq)], how="horizontal", strict=True)
     items = replace(base, cat_row=cat["bench_row"].to_numpy(), cat_q=cat["qid"].to_numpy(),
                     cat_x=cat.select("s_gap_m", "log_rank_m").to_numpy(), cat_y=cat["y"].to_numpy(),
                     w_row=hyp["bench_row"].to_numpy(), w_q=hyp["qid"].to_numpy(), w_y=hyp["y"].to_numpy(),

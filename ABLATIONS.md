@@ -21326,6 +21326,71 @@ np-series repeats it with the truth deleted from the catalogue (analogue index w
   better proposal is small (≤ .08 of queries) next to the reached-but-misranked share (e180 ~.45, pub ~.45).
 - P5. np-series, truth deleted: analogue one-edit reach .10-.25; two-edit .25-.45.
 
+**Ceiling result (v3 dev C3, CPU).** `python -m casmi.absent.v3`. Took 3,050 CPU-s, peak 3.4 GB. Every one-edit hit
+passed the metric-key check (1,217/1,217). 32% of the library hits are detaches from a derivative; the "edit1" rows
+below exclude them. Each cell is the share of C3 truths reached (e180 / pub / np):
+
+| Source | direct@1 | direct@10 | direct@512 | edit1 of top 10 (8 lib) | edit2 of top 10 |
+|---|---|---|---|---|---|
+| c2 writes at W1's formula | .463 / .275 / .361 | .784 / .552 / .701 | .894 / .662 / .784 | .407 / .391 / .546 | .830 / .641 / .794 |
+| c2 at the truth formula (oracle) | .478 / .284 / .361 | .810 / .568 / .711 | .918 / .672 / .784 | | |
+| W1 roster | .142 / .251 / .340 | .233 / .624 / .845 | .239 / .732 / .959 | .248 / .561 / .773 | .289 / .720 / .959 |
+| library analogues | 0 / 0 / 0 | | | .086 / .145 / .320 | .159 / .316 / .536 |
+
+The truth is reached by the union of every source, added cumulatively:
+
+| Union | e180 | pub | np |
+|---|---|---|---|
+| now: W1 roster ∪ c2 writes (512) | .907 | .851 | .979 |
+| + one edit of the c2 top 10 | .912 | .853 | .979 |
+| + one edit of the W1 top 10 | .912 | .862 | .979 |
+| + one edit of the library top 8 | .912 | .862 | .979 |
+| + two edits of all three | .914 | .875 | .990 |
+| + c2 512 at the truth formula | .942 | .889 | .990 |
+
+- **Predictions.**
+  - P1 wrong, too high: +.005 / +.002 against +.01–.03 / +.02–.05.
+  - P2 held for e180 (.086) and np (.320). pub was just under its band (.145). Two edits added +.07 / +.17 / +.22,
+    so pub and np went over the predicted +.05–.15.
+  - P3 wrong, too high: +.009 against +.02–.06.
+  - P4 under the band for e180 (.914) and pub (.875), held for np (.990).
+  - The conclusion P4 was meant to support holds more strongly than predicted. Better proposal can add at most
+    about .03 of v3 C3 queries. The reached-but-misranked share is the lever: release C3 RR is .474 / .425 / .547,
+    against .91 / .86 / .98 reached.
+- **Why the edit sources add nothing.** One edit of c2's top writes reaches 41% of e180 truths, but those truths are
+  already among c2's 512 draws: the sampler covers its own one-edit neighbourhood. One edit of the W1 top 10 likewise
+  repeats the guided edits W1 already applied. The truths no source reaches are far from every seed, and they
+  cluster:
+  - pub at nn_lib < .6: 130 queries, 34% unreached, about 44 of pub's 87 misses;
+  - e180 at nn_lib < .7: about 11% unreached.
+  - Formula choice explains part of it: c2 at the truth formula adds +.028 e180 and +.014 pub.
+- **Consequence for the build.** Spend nothing on edit proposal for v3 C3. If proposal gets compute, it goes to
+  formula breadth (c2 at the formulas ranked second and below), which is worth up to .028 on e180. The main work is
+  verification and placement of rows that already exist.
+
+[Summary](data/tmp/writer_20261120/reach_v3/summary.json) · [Rows](data/tmp/writer_20261120/reach_v3/reach.parquet)
+
+**Placement with independent verification (planned, CPU; written while the fit ran, before any of its output).**
+`python -m casmi.absent.place` (`casmi.absent.place`) uses the gate's conditional logit with two changes:
+- **Catalogue channel.** It holds database members only, kept in release order.
+- **Hypotheses.** Listed non-members (edit products) and admitted writes are hypotheses, scored on one scale. 647
+  listed non-member truths and 381 write truths fall here, against 1,571 member truths.
+
+There are three variants, each read under truth-formula folds and leave-one-panel-out, with no membership inputs:
+- `writer_only`: kind, c2 q/sampled/rank, and W1 score/rank.
+- `indep`: adds F0 and A′ gaps and ranks, c2 PMI, and query margins from the independent scores.
+- `indep_noc2`: drops c2's q, sampled score, rank and PMI, so no self-preference is possible.
+
+Predictions:
+- P6. `writer_only` − release: formula folds +.005 to +.015; panel held out −.005 to +.005. It is the gate's
+  `nomem` with edit products moved to the hypothesis side.
+- P7. `indep` − `writer_only`: formula +.005 to +.02 over all 2,750 queries (C3 +.02 to +.05); panel held out
+  +.003 to +.015. On listed and written rows, z(F0)+z(q)+z(A′) beat the release order by +.16 on e180 C3, but it
+  also loses on C2, and the fit has to trade the two.
+- P8. `indep_noc2` − `indep`: −.01 to 0. c2's q stays informative despite self-preference. If `indep_noc2` ≥
+  `indep`, self-preference dominates c2's evidence on its own writes.
+- P9. Held-out AUC for "truth not a member": `indep` .90-.94.
+
 ## 2026-11-20 — Write gate: one distribution over catalogue rows, writes and neither (proposed, predictions)
 
 **Question.** The .510 release places up to 50 c2 writes per query at a fixed bias of −.5. Can a calibrated,
