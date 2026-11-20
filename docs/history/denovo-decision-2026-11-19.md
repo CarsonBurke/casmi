@@ -117,13 +117,24 @@ rank unless observed. Pass the untouched .510 order as `old_order` to `admission
 for the trace and `serve_query` for the issued first 25 keys. Abstention reproduces
 the full original order, including short lists. Record the action, key and one-based
 ranks, expected RR change, head and write probabilities, and protection flag. Reused
-archive queries use their held-source fit. External queries use the frozen future
-fit in a separate held-out check under a fixed proposal and verifier-call budget.
-Astra's source/formula-held-out fit on the reused c2 roster missed its
-native-judge gate (−.00021, interval [−.00325, +.00317]). A new generator overlay requires
-its own held-out evaluation. The earlier hard-head replay lost .0246 native-judge RR
-against .510. [Issuer contract](../../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/CONTRACT.md) ·
-[Cross-fitted results](../../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/emitter/summary.tsv) ·
+archive queries use their held-source fit. For external queries, read
+`future_queries` from the selected issuer JSON (`emitter_evaluate.json` for the
+frozen primary and `aprime_evaluate.json` for the predeclared secondary).
+Pass its `final.coef`, `gate` and `threshold` through the issuer API. Freeze the
+selection before opening the overlay outcomes and check it on independent data
+under a fixed proposal and verifier-call budget.
+
+On the historical .510 c2-origin roster, the primary missed its native-judge
+gate at −.00021 [−.00325, +.00317]. The predeclared A′ secondary scored +.00108
+[−.00165, +.00460] on the native judge and +.00813 under uniform weights.
+The matched one-promotion oracle gained +.02131 native judge with known truth,
+or +.00836 with rank one held fixed. These bounds cover movable, release-admitted
+c2 writes. The native interval includes zero for each fit. Keep the primary
+and secondary separate on the prospective writer overlay. The earlier hard-head
+replay lost .0246 native-judge RR against .510.
+[Issuer contract](../../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/CONTRACT.md) ·
+[Primary and oracle](../../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/RESULT.md) ·
+[A′ secondary](../../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/APRIME.md) ·
 [Hard-head outcomes](../../data/tmp/toys_20261119/astra/challenge_f0_placement/head_lock/outcomes.json)
 
 D2 shows why the choice depends on both chemistry and achievable rank. At assumed absent
