@@ -81,3 +81,9 @@ explain the same fragment formulas, so any function of that set is near-invarian
 Two independent rethinks are running, kept apart so neither anchors the other: Astra (c8af77e8) and the agent
 `rethink` (data/tmp/rethink_20261120/DESIGN.md). The lead's own read is written in advance in
 agents/lead/RETHINK.md. Synthesis follows once both are in.
+
+Iteration speed 2026-11-20 (user). Ambitious ideas must be fast to iterate. A plan costed in GPU-hours, such as the
+about 1 GPU-h verifier fine-tune, gets make-fast work before it runs. Profile the real path, write the analytic
+minimum, and restructure: cached frozen latents with heads trained on top, one spectrum encode per list, one
+structure encode per distinct structure, and experiments in minutes. Unfreeze or fine-tune only after a head shows
+signal. Applies to the c2-rank verifier, Astra's f0 read and editor falsifier, and every new training plan.
