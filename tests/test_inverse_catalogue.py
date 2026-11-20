@@ -1,5 +1,7 @@
 import hashlib
 import json
+import shutil
+from zipfile import ZipFile
 
 import numpy as np
 import polars as pl
@@ -10,6 +12,7 @@ from casmi.cache import FingerprintCache, KeyIndex, write_part
 from casmi.inverse.catalogue import ENV, FORMAT, FP, GRAPH, MANIFEST, PIN, open_catalogue, shard_columns
 from casmi.receipt import file_digest
 from scripts.pipefast import build_inverse_catalogue as exporter
+from scripts.pipefast import package_inverse_catalogue as packager
 
 
 def fingerprints(names):
@@ -22,7 +25,8 @@ def graphs(names):
     return idx.astype(np.uint8), None, length
 
 
-def test_mount_preserves_writable_append_order_and_bytes(tmp_path, monkeypatch):
+@pytest.mark.parametrize("expanded", [False, True])
+def test_mount_preserves_writable_append_order_and_bytes(tmp_path, monkeypatch, expanded):
     release = tmp_path / "release"
     release.mkdir()
     shards, names = [], ["bbb", "c", "aa", "ddd"]
@@ -46,6 +50,16 @@ def test_mount_preserves_writable_append_order_and_bytes(tmp_path, monkeypatch):
     marker = release / MANIFEST
     marker.write_text(json.dumps(manifest))
     pin = hashlib.sha256(marker.read_bytes()).hexdigest()
+    if expanded:
+        (release / packager.METADATA).write_text("{}")
+        packed = tmp_path / "upload"
+        packager.package(release, packed)
+        release = tmp_path / "kaggle"
+        release.mkdir()
+        shutil.copyfile(packed / MANIFEST, release / MANIFEST)
+        for path in packed.glob("*.zip"):
+            with ZipFile(path) as archive:
+                archive.extractall(release / path.stem)
 
     for name, kwargs in ((FP, {"fingerprint_chunk": fingerprints}),
                          (GRAPH, {"fingerprint_chunk": graphs, "idx_dtype": np.uint8, "val_dtype": None})):
@@ -67,7 +81,8 @@ def test_mount_preserves_writable_append_order_and_bytes(tmp_path, monkeypatch):
         open_catalogue(release, "bad-pin")
     open_catalogue.cache_clear()
     shard_columns.cache_clear()
-    (release / "shard-0/graph_idx.npy").write_bytes(b"")
+    payload = release / "payload-000" if expanded else release
+    (payload / "shard-0/graph_idx.npy").write_bytes(b"")
     with pytest.raises(ValueError, match="payload mismatch"):
         open_catalogue(release, pin)
 
@@ -96,3 +111,34 @@ def test_exporter_resumes_shards_and_checks_content_before_sealing(tmp_path, mon
     manifest, _, _, ends = open_catalogue(out, result["manifest"]["sha256"])
     assert manifest["catalogue_sha256"] == file_digest(db)["sha256"]
     np.testing.assert_array_equal(ends, [2, 4])
+
+
+def test_upload_archives_keep_catalogue_paths_under_file_limit(tmp_path):
+    source, dest = tmp_path / "sealed", tmp_path / "upload"
+    shards = [{"path": f"shard-{i:03d}", "rows": 1} for i in range(92)]
+    contents = {f"{s['path']}/fp_off.npy": s["path"].encode() for s in shards}
+    contents["keys/000000000092/keys.json"] = b"fixture key index"
+    for name, raw in contents.items():
+        path = source / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+    manifest = {"format": FORMAT, "shards": shards, "files": {name: file_digest(source / name) for name in contents}}
+    (source / MANIFEST).write_text(json.dumps(manifest))
+    (source / packager.METADATA).write_text("{}")
+
+    report = packager.package(source, dest)
+
+    assert report["archives"] == 47
+    assert len(list(dest.iterdir())) == 49  # 48 data files plus CLI metadata
+    assert (dest / MANIFEST).read_bytes() == (source / MANIFEST).read_bytes()
+    paths = []
+    for path in dest.glob("*.zip"):
+        with ZipFile(path) as archive:
+            for name in archive.namelist():
+                paths.append(name)
+                assert archive.read(name) == contents[name]
+    assert sorted(paths) == sorted(contents)
+    altered = source / "shard-000/fp_off.npy"
+    altered.write_bytes(b"x" * altered.stat().st_size)
+    with pytest.raises(ValueError, match="sealed catalogue payload changed"):
+        packager.package(source, tmp_path / "bad-upload")

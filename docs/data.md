@@ -285,6 +285,25 @@ Build continuation is mlq 22076. The separate two-shard rehearsal
 `data/tmp/pipefast_20261120/inverse-catalogue-final-pilot` has 32,768 rows
 and occupies 30.46 MB. The paired overlay is
 `data/kaggle/casmi-overlay-v10-guided-inverse-pilot` (214.95 MB).
+`scripts/pipefast/package_inverse_catalogue.py` stages the upload at
+`data/kaggle/casmi-inverse-catalogue-v1-upload`. It groups two shards
+per ZIP and puts the key index in a separate ZIP, with the unchanged
+manifest alongside. The 48 data entries fit the Kaggle top-level
+file limit. The two-shard pilot compressed from 30.46 MB to 11.68 MB
+and all archived files preserved their exact paths and SHA-256
+receipts. Kaggle version 1 of the private
+[`marvintmb/casmi-inverse-catalogue-v1`](https://www.kaggle.com/datasets/marvintmb/casmi-inverse-catalogue-v1)
+is the transport pilot. Its downloaded manifest and all 16 expanded
+payload files matched their SHA-256 receipts. The runtime accepts the
+ZIP-stem directories that Kaggle adds to the mount.
+
+After the full issued-list gate, `scripts/pipefast/publish_inverse_catalogue.py`
+publishes the 91M-row version and the separate private
+`casmi-overlay-v10-guided-inverse-catalogue` that pins its manifest.
+The release validates Kaggle's full expanded file inventory before
+publishing the overlay. The local Kaggle entry point is staged at
+`data/tmp/pipefast_20261120/catalogue-t4-kernel/` and binds the
+frozen .510 writer release. Jobs 22086–22088 gate publisher 22091.
 The full bundle and T4 parity are pending.
 
 `kaggle/build_assets.py --writer SLUG --frozen-writer SOURCE --data-root ../../data`

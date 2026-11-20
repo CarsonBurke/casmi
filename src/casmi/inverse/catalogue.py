@@ -22,6 +22,26 @@ FP = "fp_morgan3-4096_ap2048_tt1024"
 GRAPH = "molgraph_a9_b3_max128"
 KINDS = {FP: ("fp", "idx", "val"), GRAPH: ("graph", "idx")}
 SHARD_FILES = ("fp_off.npy", "fp_idx.npy", "fp_val.npy", "graph_off.npy", "graph_idx.npy")
+# The manifest and key-index ZIP take two of Kaggle's 50 data entries.
+MAX_SHARD_ARCHIVES = 48
+
+
+def shards_per_archive(count: int) -> int:
+    return -(-count // MAX_SHARD_ARCHIVES)
+
+
+def archive_stem(number: int) -> str:
+    return f"payload-{number:03d}"
+
+
+def payload_roots(root: Path, shards: list[dict]) -> dict[str, Path]:
+    """Kaggle expands the archives into directories named after their ZIP stems."""
+    if (root / "keys").is_dir():
+        return dict.fromkeys([*(s["path"] for s in shards), "keys"], root)
+    width = shards_per_archive(len(shards))
+    count = -(-len(shards) // width)
+    paths = {s["path"]: root / archive_stem(i // width) for i, s in enumerate(shards)}
+    return paths | {"keys": root / archive_stem(count)}
 
 
 @lru_cache(maxsize=4)
@@ -34,8 +54,9 @@ def open_catalogue(root: Path, digest: str):
     if manifest["format"] != FORMAT or manifest["rdkit"] != rdkit.__version__:
         raise ValueError("inverse catalogue format or RDKit version mismatch")
     shards = manifest["shards"]
-    if any(Path(s["path"]).name != s["path"] or s["rows"] <= 0 for s in shards):
+    if not shards or any(Path(s["path"]).name != s["path"] or s["rows"] <= 0 for s in shards):
         raise ValueError("invalid inverse catalogue shard")
+    payload = payload_roots(root, shards)
     key_path = f"keys/{manifest['rows']:012d}"
     required = {f"{s['path']}/{name}" for s in shards for name in SHARD_FILES}
     required |= {f"{key_path}/{name}.npy" for name in KEY_ARRAYS} | {f"{key_path}/keys.json"}
@@ -43,9 +64,10 @@ def open_catalogue(root: Path, digest: str):
         raise ValueError("inverse catalogue receipt lacks required files")
     for name, receipt in manifest["files"].items():
         path = Path(name)
-        if path.is_absolute() or ".." in path.parts or (root / path).stat().st_size != receipt["bytes"]:
+        if (path.is_absolute() or ".." in path.parts or not path.parts or path.parts[0] not in payload
+                or (payload[path.parts[0]] / path).stat().st_size != receipt["bytes"]):
             raise ValueError(f"inverse catalogue payload mismatch: {name}")
-    index = KeyIndex(root)
+    index = KeyIndex(payload["keys"])
     count, key_arrays = index.open(manifest["catalogue_sha256"])
     dtypes = {"hash": np.uint64, "check": np.uint64, "row": np.int64}
     if (count != manifest["rows"] or key_arrays is None
@@ -112,14 +134,17 @@ def restore_order(parts, size, names):
 
 def _catalogue_chunk(task):
     root, digest, kind, rows, fallback, arg = task
-    manifest, _, _, ends = open_catalogue(root, digest)
+    manifest, index, _, ends = open_catalogue(root, digest)
     which = np.searchsorted(ends, rows, side="right")
     parts = []
     for shard in np.unique(which[rows >= 0]):
         positions = np.flatnonzero((which == shard) & (rows >= 0))
         base = ends[shard - 1] if shard else 0
         spec = manifest["shards"][shard]
-        columns = shard_columns(root / spec["path"], kind, spec["rows"])
+        parent = root
+        if index.root.parent != root:
+            parent /= archive_stem(shard // shards_per_archive(len(ends)))
+        columns = shard_columns(parent / spec["path"], kind, spec["rows"])
         offsets, lengths = spans(columns, rows[positions] - base)
         parts.append((positions, columns, offsets, lengths))
     missing = np.flatnonzero(rows < 0)

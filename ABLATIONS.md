@@ -17548,3 +17548,92 @@ prepared blocks. It does not yet measure a scorer wall-time gain.
 Catalogue issued-list control is 22085. Mounted arm 22086 starts
 after the control and the full catalogue build have both succeeded.
 [Paired gate driver](data/tmp/pipefast_20261120/catalogue-issued-gate/replay.py)
+
+Kaggle archive packaging prediction. The service allows 50 top-level
+data files and unpacks uploaded zip paths into the dataset mount.
+Group two catalogue shards per archive, put the key index in its
+own archive, and ship the unchanged manifest. This gives 48 data
+files for the 92-shard release. The floor includes one sequential
+read of each packed byte, compression and the compressed output
+write. A two-shard fixture should consume <2 CPU-s, <4 wall-s and
+<.45 GiB anon on one core with no GPU. Compare the unpacked fixture
+against the pinned payload byte-for-byte before authorizing the
+full pack step. For 75–125 GB, predict .5–1.8 CPU-h, 30–115 wall-min,
+<.55 GiB anon and approximately 30–85 GB of packaged output. Price
+the upload separately from the sealed compressed size.
+[Kaggle dataset specifications](https://www.kaggle.com/docs/datasets)
+
+Archive fixture passed. The two-shard 30,464,221-byte payload
+compressed to 11,684,709 bytes. All 16 archived files matched their
+original SHA-256 receipts after decompression. The manifest is
+byte-identical. Packaging used .209 scoped CPU-s, .222 wall-s and
+.057 GiB sampled anon. Scaling only the measured CPU rate gives
+.14–.24 CPU-h for 75–125 GB. Allow for storage and compression
+variance with .14–.45 CPU-h, 10–35 wall-min, and <.55 GiB anon on
+one core. Queue the production package after the catalogue seal,
+with a 38-min limit and zero GPU.
+[Packaging measurements](data/tmp/pipefast_20261120/catalogue-package-check/scope.json)
+
+The overlay staging and archive regression test reuse the measured
+pilot staging cost (<4 CPU-s, <12 wall-s, <.5 GiB anon) and test CLI
+mount-file limits on a 92-shard tiny fixture (<3 CPU-s, <7 wall-s,
+<.6 GiB sampled anon). Both use one core and zero GPU.
+
+Private Kaggle dataset transfer rehearsal. Publish the 11.68 MB
+two-shard package as the first version of the requested private
+dataset slug. Verify the service's expanded paths and download
+the 2.3 KB manifest to compare its pin. The floor is one 11.68 MB
+upload and one 2.3 KB download with the dataset API requests.
+Expect ≤4 CPU-s, 3–45 wall-s before server ingest, and <.3 GiB
+sampled anon on one core with no GPU. The 40-query mounted parity
+job still depends on the full local catalogue.
+
+The v1 transfer took 8.44 wall-s and .453 scoped CPU-s with .054 GiB
+sampled anon. Kaggle exposed 16 payload files and the manifest, with
+every archive expanded below a directory named after its ZIP stem.
+The downloaded manifest SHA-256 matched the original pin. Support
+both the direct offline and the actual archive-expanded layout.
+
+The first full issued-list arm (22085) finished in 305 s launcher
+wall time, 602.28 CPU-s in the dedicated replay scope and 6.99 GiB
+sampled peak anon. It issued all 40 lists. The mounted arm will
+compare against this exact fresh-cache-order control.
+
+Bulk private transfer prediction. Publish the complete catalogue as
+the second version under the same slug, then the overlay that pins
+its manifest. Require the issued-list gate, sealed package and
+overlay to succeed first. The floor is the compressed payload over
+the actual uplink, one small manifest download and remote file
+inventory. At 30–85 GB and 2–9 MB/s, the wire term is about 55–710
+wall-min. Large files in the pilot reported 4.7 MB/s including
+transfer setup. Predict .05–.5 CPU-h, <.6 GiB sampled anon, one
+affinity core, no GPU, and a 750-min cap including pricing variance,
+Kaggle ingest and pin verification. The CLI records the actual
+package size before upload.
+
+Kaggle download verification reopened the actual expanded pilot using
+the runtime loader. All 16 payload file hashes matched the pin and the
+key index covered 32,768 rows. The verification took 3.03 wall-s,
+.289 scoped CPU-s and .108 GiB sampled anon. The full issued-list
+arm now uses the same archive-prefix layout through read-only local
+links, and records the number of catalogue and fallback lookups.
+[Remote verification](data/tmp/pipefast_20261120/catalogue-package-check/remote-verify.log)
+
+Post-transport regression prediction. Run the complete focused
+catalogue, cache, Kaggle assets and writer seam tests on two affinity
+cores with CUDA disabled. Expect <=80 CPU-s, <=95 wall-s and
+<2.5 GiB sampled anon. This covers native and expanded archive
+appends, NPY shard resumption, manifest pinning and bootstrap wiring.
+
+The broad regression run passed 71 cases and found one fixture-only
+path error in the new expanded-layout corruption check. Both append
+parity arms had already passed. Correct the corruption check to
+modify the actual expanded path, then the four catalogue tests passed
+in 58.38 wall-s, 49.26 scoped CPU-s and .941 GiB sampled anon.
+Packaging now hashes each member while streaming it to ZIP.
+The publisher requires a byte-identical 40-query receipt bound to
+the catalogue and replay source digests. It confirms Kaggle's current
+version before sending a bulk transfer and verifies version 2's
+manifest and full expanded inventory before publishing the overlay.
+Local package and overlay jobs are 22087 and 22088. Publisher 22091
+starts after those jobs and the bound issued-list gate succeed.
