@@ -178,8 +178,16 @@ def test_read_rows_gathers_positions(tmp_path):
     cands, _ = _pool(n_q=30, n_c=50)
     cands.write_parquet(tmp_path / "pool.parquet", row_group_size=97)
     rows = np.sort(np.random.default_rng(0).choice(cands.height, 400, replace=False))
-    assert read_rows(tmp_path / "pool.parquet", ["qid", "ik14", "inv_mean"], rows).equals(
-        cands.select("qid", "ik14", "inv_mean")[rows])
+    cols = ["qid", "ik14", "inv_mean"]
+    for span in (1, 97, 300, 1 << 20):  # one group per read, group-sized, several groups, the whole table
+        assert read_rows(tmp_path / "pool.parquet", cols, rows, span=span).equals(cands.select(cols)[rows])
+    shuffled = np.r_[rows[::-1], rows[:5]]  # positions are read in file order, each once
+    assert read_rows(tmp_path / "pool.parquet", cols, shuffled, span=97).equals(cands.select(cols)[rows])
+    edges = np.array([0, 96, 97, 193, 194, cands.height - 1])
+    assert read_rows(tmp_path / "pool.parquet", cols, edges, span=1).equals(cands.select(cols)[edges])
+    assert read_rows(tmp_path / "pool.parquet", cols, np.zeros(0, np.int64)).equals(cands.select(cols).head(0))
+    with pytest.raises(IndexError):
+        read_rows(tmp_path / "pool.parquet", cols, np.array([cands.height]))
 
 
 def test_contenders_keep_the_metrics():

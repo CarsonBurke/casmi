@@ -45,6 +45,11 @@ treat unscored negatives correctly, but they tie an unscored truth with unscored
 - Generator (v13) checkpoint selection uses no relatives and one acquisition per identity, unlike
   training and production generation (`casmi.denovo.train`); a relative-aware gain can go unselected.
 - C1 may retain independent reference acquisitions. C2 may retain unlabeled database structure.
+- Acquisition copies (ABLATIONS `mirror-audit`): libraries re-deposit each other's records (13% of library rows have
+  a copy; `data/library/mirrors`). Withhold a query's records by copy group (`Mirrors.copies`) plus processed copies,
+  not by a similarity threshold on the feature the ranker reads: the served `c1_mirrors` (entropy >= .95) truncates
+  the truth's library similarity, and W1 learned to demote truths above .93. A C1 query needs an independent
+  reference, not a copy, in a second library. Exclusions by mol_id miss copies filed under another label.
   C3 excludes truth/equivalents and unrealistic regeneration routes from the declared universe.
 - For transferable-chemistry claims, exclude held-out identities from completion/fragment priors too.
   Test C2 transductive exposure separately. Simulation of C2 answers needs a truth-excluded control.
