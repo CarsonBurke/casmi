@@ -26,6 +26,8 @@ from scripts.c2rank import head as c2rank
 PLACEMENT = c2rank.ROOT / "data/tmp/toys_20261119/astra/challenge_c2_510/placement"
 PAIR_KEYS = ("qid", "drawing_id", "metric_key")
 ARMS = ("slot-structure-q0", "slot-analog-q0", "slot-analog-q")
+THRESHOLD_ARMS = ("slot2-structure", "slot2-f0-raw", "slot2-f0-centred")
+F0_NATIVE = c2rank.EVAL / "f0_step4737"
 BATCH = 32
 PENALTY = 0.1
 ANALOG_WIDTH = 48
@@ -80,6 +82,45 @@ def loss(residual: torch.Tensor, anchor: torch.Tensor, group: torch.Tensor, trut
     return pair_loss.sum() / len(truth) + PENALTY * residual.square().mean()
 
 
+def threshold_loss(residual, anchor, group, truth, offsets, value, shape):
+    """Train against the current score needed to reach each paying absolute slot."""
+    logits = (anchor + residual).float()
+    local = torch.arange(len(logits), device=logits.device) - offsets[group]
+    rivals = logits.new_full(shape, -torch.inf)
+    rivals[group, local] = logits
+    rivals[torch.arange(len(truth), device=truth.device), truth - offsets] = -torch.inf
+    threshold = rivals.sort(dim=1, descending=True, stable=True).values
+    utility = logits.new_zeros(shape)
+    utility[group, local] = value
+    # RR(rank) is the sum of the drops across all thresholds the truth clears.
+    drop = utility - F.pad(utility[:, 1:], (0, 1))
+    temperature = 0.25
+    misses = temperature * F.softplus((threshold - logits[truth, None]) / temperature)
+    return (drop * misses).sum() / len(truth) + PENALTY * residual.square().mean()
+
+
+def f0_evidence(rows: pl.DataFrame, arms: tuple[str, ...], device):
+    keys = rows.select("qid", "drawing_id")
+    direct_path = F0_NATIVE / "scores.parquet"
+    binding_path = F0_NATIVE / "binding.json"
+    receipt = json.loads(binding_path.read_text())
+    if receipt["files"]["scores.parquet"] != file_digest(direct_path):
+        raise ValueError("The archived f0 ledger changed")
+    direct = pl.read_parquet(direct_path, columns=["qid", "drawing_id", "f0_sum", "n_views"])
+    direct = keys.join(direct, on=["qid", "drawing_id"], how="left", validate="1:1", maintain_order="left")
+    raw = direct.select(x=pl.col("f0_sum") / pl.col("n_views"))
+    channels = {"slot2-structure": [AbsentChannel(2), AbsentChannel(2)]}
+    if any("-f0-" in arm for arm in arms):
+        raw_channel = TableChannel(raw.to_numpy() / 32.0).to(device)
+        channels["slot2-f0-raw"] = [raw_channel, AbsentChannel(2)]
+        if "slot2-f0-centred" in arms:
+            features = pl.read_parquet(c2rank.F0, columns=["qid", "drawing_id", "f0_centre", "f0_centre_views"])
+            centre = keys.join(features, on=["qid", "drawing_id"], how="left", validate="1:1", maintain_order="left")
+            centre = centre.select(x=pl.when(pl.col("f0_centre_views") > 0).then(pl.col("f0_centre")))
+            channels["slot2-f0-centred"] = [raw_channel, TableChannel(centre.to_numpy() / 32.0).to(device)]
+    return channels
+
+
 def batches(indices: np.ndarray, lists: list[np.ndarray]):
     for start in range(0, len(indices), BATCH):
         selected = indices[start:start + BATCH]
@@ -96,6 +137,9 @@ def train(out: Path, arms: tuple[str, ...]) -> None:
     binding = json.loads(binding_path.read_text())
     start = time.monotonic()
     dev = torch.device("cuda")
+    use_thresholds = all(arm in THRESHOLD_ARMS for arm in arms)
+    if not use_thresholds and any(arm in THRESHOLD_ARMS for arm in arms):
+        raise ValueError("Use distinct runs for threshold and fixed-swap arms")
     with usage.Scope(whole=True) as scope:
         rows = roster(path, binding)
         qid, fold = rows["qid"].to_numpy(), rows["fold"].to_numpy()
@@ -127,9 +171,10 @@ def train(out: Path, arms: tuple[str, ...]) -> None:
                     weight[indices] = w
                     target[i] = present.item()
         anchor = torch.from_numpy(logits).to(dev)
-        weights = torch.from_numpy(weight).to(dev)
+        weights = torch.from_numpy(value if use_thresholds else weight).to(dev)
 
-        analog = AnalogBank(c2rank.ANALOG, truth_path) if set(arms) != {"slot-structure-q0"} else None
+        analog = AnalogBank(c2rank.ANALOG, truth_path) if any(arm.startswith("slot-analog") for arm in arms) else None
+        f0_channels = f0_evidence(rows, arms, dev) if use_thresholds else {}
         writer = AbsentChannel(len(WRITER_COLUMNS) + 1)
         if "slot-analog-q" in arms:
             features = pl.read_parquet(path, columns=WRITER_COLUMNS)[rows["slot_row"].to_numpy()].to_numpy()
@@ -144,13 +189,16 @@ def train(out: Path, arms: tuple[str, ...]) -> None:
             for f in range(c2rank.FOLDS):
                 tic = time.monotonic()
                 torch.manual_seed(f)
-                analog_channel = AbsentChannel(ANALOG_WIDTH + 1)
-                if arm != "slot-structure-q0":
-                    with torch.random.fork_rng(devices=[]):
-                        torch.manual_seed(1000 + f)
-                        analog_channel = PairAnalogChannel(analog, qid, width=ANALOG_WIDTH)
-                writer_channel = writer if arm == "slot-analog-q" else AbsentChannel(writer.width)
-                channels = [analog_channel, writer_channel]
+                if use_thresholds:
+                    channels = f0_channels[arm]
+                else:
+                    analog_channel = AbsentChannel(ANALOG_WIDTH + 1)
+                    if arm != "slot-structure-q0":
+                        with torch.random.fork_rng(devices=[]):
+                            torch.manual_seed(1000 + f)
+                            analog_channel = PairAnalogChannel(analog, qid, width=ANALOG_WIDTH)
+                    writer_channel = writer if arm == "slot-analog-q" else AbsentChannel(writer.width)
+                    channels = [analog_channel, writer_channel]
                 judge = Judge(len(store.vocab), channels=channels, writer_free=True).to(dev)
                 optimizer = torch.optim.AdamW(judge.parameters(), lr=c2rank.LR, weight_decay=1e-4, fused=True)
                 rng = np.random.default_rng(f)
@@ -173,7 +221,11 @@ def train(out: Path, arms: tuple[str, ...]) -> None:
                     for selected, batch, offsets, group, shape in batches(sequence, lists):
                         t = torch.from_numpy(offsets + target[selected]).to(dev, non_blocking=True)
                         residual, ids, group = predict(batch, group, shape)
-                        objective = loss(residual, anchor[ids], group, t, weights[ids])
+                        if use_thresholds:
+                            start_at = torch.from_numpy(offsets).to(dev, non_blocking=True)
+                            objective = threshold_loss(residual, anchor[ids], group, t, start_at, weights[ids], shape)
+                        else:
+                            objective = loss(residual, anchor[ids], group, t, weights[ids])
                         optimizer.zero_grad(set_to_none=True)
                         objective.backward()
                         optimizer.step()
@@ -199,17 +251,21 @@ def train(out: Path, arms: tuple[str, ...]) -> None:
               "movable_rows": len(rows), "query_count": len(lists), "fit_queries": int((target >= 0).sum()),
               "scope": scope.report(), "main": usage.process(), "seconds": time.monotonic() - start,
               "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30}
+    if use_thresholds:
+        report["bindings"]["f0_direct"] = file_digest(F0_NATIVE / "scores.parquet")
+        if "slot2-f0-centred" in arms:
+            report["bindings"]["f0_centre"] = file_digest(c2rank.F0)
     (out / "train.placement.json").write_text(json.dumps(report, indent=2) + "\n")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
-    parser.add_argument("--arm", choices=ARMS, nargs="+", default=ARMS)
+    parser.add_argument("--arm", choices=(*ARMS, *THRESHOLD_ARMS), nargs="+", default=ARMS)
     parser.add_argument("--export", action="store_true", help="Export existing scores without fitting")
     args = parser.parse_args()
     if args.export:
-        info = {arm: (True, False) for arm in ARMS}
+        info = {arm: (True, False) for arm in (*ARMS, *THRESHOLD_ARMS)}
         print(json.dumps(c2rank.write_oof(args.out, args.out / "oof", info, bindings=(
             PLACEMENT / "slot_inputs.parquet", args.out / "train.placement.json")), indent=2))
     else:

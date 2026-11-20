@@ -30,3 +30,13 @@ def test_batched_loss_targets_the_current_lists(monkeypatch):
     fit.loss(residual, anchor, torch.from_numpy(groups), truth, weights).backward()
     assert residual.grad[truth].lt(0).all()
     assert residual.grad[[0, 2, 4]].gt(0).all()
+
+
+def test_threshold_loss_prices_current_rival_at_first_more_than_deep_rival():
+    anchor, value = map(torch.from_numpy, fit.slot_values(np.array([1, 4, 26, 90])))
+    residual = torch.zeros(4, requires_grad=True)
+    group, truth, offsets = torch.zeros(4, dtype=torch.long), torch.tensor([1]), torch.tensor([0])
+    score = fit.threshold_loss(residual, anchor, group, truth, offsets, value, (1, 4))
+    score.backward()
+    assert residual.grad[1] < 0
+    assert residual.grad[0] > residual.grad[2] > residual.grad[3] == 0
