@@ -97,3 +97,12 @@ Decision: de novo generation runs at full ambition alongside the shared verifier
 - the FRIGID/MIST audit as the published-baseline reach read on our panel;
 - T-C / writer-on-world.
 Rank by expected final-score gain, the deciding read and compute cost.
+
+Rethink T1 2026-11-20 (ABLATIONS `rethink-frame`). On held-out measured same-formula pairs, existing readers already
+assign spectra to structures as well as a cross-library lookup does: writer .93 pub, .95 np; lookup .85/.86. They are
+weak only at Tanimoto >= .7: writer .77 [.61,.93] on 15 formulas, where even the lookup gets .64. Library membership
+alone gets .64-.69. So the C2 loss on W1's lists is structure offsets plus near-isomer reading against generated
+rivals, not general spectrum reading. Serving score is uncentred: log q(G|S) - log p_train(G) + log pi(G). The
+column term is an auxiliary head that must lift the >= .7 band on unseen generated rivals. Next reads: c2-rank's
+head read stratified by Tanimoto band, and Astra's repair menu recall by band. Submission 58583159 = .510 is the
+incumbent.
