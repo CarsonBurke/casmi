@@ -127,8 +127,9 @@ Results and status: ABLATIONS.md entries named `toy-*`.
   queries, the actual writes plus the full same-formula DB were scored with no truth injection:
   - writer order: RR@25 .031;
   - f0 ranking the writes: .080; f0 on the union with the DB: .079 and f0 + .1 x conditional writer score: .085
-    (both provisional: the writes use competition keys, while the DB rows use the standard IK14 of each identity's
-    representative, so the union double-counts at least 15 slots on 6 queries; Astra is resolving the overlaps);
+    (key overlaps resolved per competition identity: 693 of 143,313 written keys overlap DB negatives, 33 aliases
+    on 16 queries; the figures are unchanged to four decimals: .0791 / .0849, NP .0358 / .0425; all 124 hits are
+    absent from the ordinary same-formula DB; `astra/challenge_writer/KEYMAP.md`);
   - on 171 NP-like rows: .028 / .036 / .043.
 
   So ranking the current writer's output is recoverable, and F should rank writes. f0 has warm-up exposure, and
