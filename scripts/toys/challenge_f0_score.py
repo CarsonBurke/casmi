@@ -21,12 +21,15 @@ import numpy as np
 import polars as pl
 
 WORK = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(WORK))
+from scripts.toys.f0_inputs import CHECKPOINT, file_sha  # noqa: E402
+from scripts.toys.f0_inputs import SortedRecords as SortedRecords  # noqa: E402
+
 MAIN = (WORK / "data").resolve().parent
 BASIN = MAIN / "data/tmp/basin_20261119"
 BASE = MAIN / "data/tmp/toys_20261119/astra/challenge_f0_placement"
 OUT = BASE / "scoring"
 RUN = MAIN / "runs/one/forward/f0/step4737"
-CHECKPOINT = "ade3f2e6a8b3c2e3d7491496bea0b04353027cc58c554c66e313a7c55a7dfb35"
 STEP = 4737
 DYNAMO_ATOMS = (24, 40)  # Full paired parity passed with shifted lookup extents.
 COLS = ["qid", "drawing_id"]
@@ -59,11 +62,6 @@ def write_json(path, values):
     temp.write_text(json.dumps(values, indent=1) + "\n")
     temp.replace(path)
     print(json.dumps(values, indent=1), flush=True)
-
-
-def file_sha(path):
-    with path.open("rb") as source:
-        return hashlib.file_digest(source, "sha256").hexdigest()
 
 
 def pair_keys(rows, specs):

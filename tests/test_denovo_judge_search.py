@@ -107,3 +107,14 @@ def test_miss_curve_preserves_overlap_and_uses_full_native_weights():
     assert at32["union"] == 3
     assert at32["edit_new_mass"] == pytest.approx(.04)
     assert at32["union_mass"] == pytest.approx(.05)
+
+
+def test_wave1_reach_applies_drawing_budget_before_exact_key_cap():
+    from scripts.denovo.wave1_reach import measure
+
+    rows = pl.DataFrame({"qid": [1, 1], "metric_key": ["rival", "truth"], "proposal_order": [0, 24]})
+    targets = pl.DataFrame({"qid": [1, 2], "metric_key": ["truth", "unreached"]})
+    pilot = measure(rows, targets, drawing_cap=24, key_cap=16)
+    wide = measure(rows, targets, drawing_cap=128, key_cap=16)
+    assert (pilot["hits"], pilot["mean_pool"]) == (0, .5)
+    assert (wide["hits"], wide["mean_pool"]) == (1, 1.)
