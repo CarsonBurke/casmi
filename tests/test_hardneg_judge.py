@@ -473,3 +473,25 @@ def test_joint_native_rechecks_all_guard_sets(tmp_path):
     pl.DataFrame({"spectra": [[10, 13]]}).write_parquet(side / "bags.parquet")
     with pytest.raises(ValueError, match="held acquisition"):
         assert_guarded(tmp_path, manifest, [side])
+
+
+def test_known_literal_refactor_preserves_reader_identity_only():
+    from scripts.hardneg.blocks import reader_identity
+
+    original = "99a932b63c5d141a7b175c112d8e54a844994d009285175e3e8df3b6e46d20c5"
+    refactor = "beb2f19d3e1e4455a641add98863b91335f257d3a5200d2faea558f935d5117d"
+
+    def bound(adapter, device="cuda", code="a"):
+        return reader_identity(
+            {
+                "checkpoint_sha256": "c",
+                "device": device,
+                "inputs": {"cands/vocab.json": "v"},
+                "runtime": {"adapter": adapter, "score": code},
+            }
+        )
+
+    assert bound(original) == bound(refactor)
+    assert bound(original) != bound(refactor, device="cpu")
+    assert bound(original) != bound(refactor, code="b")
+    assert bound(original) != bound("unknown")

@@ -11,6 +11,18 @@ from casmi.receipt import file_digest
 from scripts.hardneg import judge
 
 
+def reader_identity(binding):
+    """Compare the scored layout, numeric runtime and precision; archived adapters can be byte-distinct."""
+    runtime = dict(binding.get("runtime") or {})
+    # The signed first128 adapter and bcbedf1 have identical Python ASTs for read_terms,
+    # _read_terms_locked and _read_cpu; bcbedf1 extracted the separate pre-read literal spelling cache.
+    original = "99a932b63c5d141a7b175c112d8e54a844994d009285175e3e8df3b6e46d20c5"
+    lexical_refactor = "beb2f19d3e1e4455a641add98863b91335f257d3a5200d2faea558f935d5117d"
+    if runtime.get("adapter") == lexical_refactor:
+        runtime["adapter"] = original
+    return binding["checkpoint_sha256"], binding.get("device"), runtime, binding["inputs"]["cands/vocab.json"]
+
+
 def _blocks(sides):
     """Read the signed owner denominator, including lists ineligible for supervised learning."""
     seen = set()
@@ -95,11 +107,7 @@ def combined_pair_table(sides, device="cpu"):
     for side, owners, block, cohort, count in _blocks(sides):
         rows, table = judge.pair_table(side, "cpu")
         binding = json.loads((side / "read/read.json").read_text())
-        identity = (
-            binding["checkpoint_sha256"],
-            binding.get("runtime"),
-            binding["inputs"]["cands/vocab.json"],
-        )
+        identity = reader_identity(binding)
         if expected is not None and identity != expected:
             raise ValueError("cannot combine different token checkpoints, runtimes or vocabularies")
         if table.pairs != count:
