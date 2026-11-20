@@ -34,7 +34,9 @@ accuracy of 19%". On the MassSpecGym formula-known retrieval it gets 0.3403 vs F
 **Retrieval (Sec. 3.2.1).**
 - **Database.** The training set only, "to mitigate concerns about data leakage".
 - **Match.** One reference structure: the top Morgan-fingerprint Tanimoto match, excluding entries
-  with a different adduct or instrument type.
+  with a different adduct or instrument type. Code (2026-11-19): entries with an *identical* fingerprint
+  (Jaccard 0: self, other CEs, stereoisomers) are excluded; retrieval runs per candidate at inference; reference
+  peaks are read from 0.1 Da bins; CE never excludes ([ms-pred-code-2026-11](ms-pred-code-2026-11.md) 1.7).
 - **Spectra.** Up to three of the reference's spectra with the collision energies closest to the
   target's. Retrieval therefore needs collision-energy labels.
 
@@ -82,7 +84,8 @@ neighbour search over the training library, and matching. No speed numbers are r
 - **Evaluation binning.** 0.1 Da bins, 15,000 dims, molecules up to 1,500 Da.
 - **MassSpecGym (Sec. 4.2.3).** MARASON was retrained from scratch on MassSpecGym. Spectra without CE
   labels got pseudo-labels "using a NIST-pretrained model", so NIST-derived information enters the
-  MassSpecGym run through the CE labels. That is forbidden-data use by our rules.
+  MassSpecGym run through the CE labels. That is forbidden-data use by our rules. (The MassSpecGym configs at
+  e2fc3a9 train on `msg_simulation`, observed CEs only; the paper-era labels file is not in the repo.)
 - **MassSpecGym protocol.** Table 2 is "with known chemical formula", i.e. same-formula candidates, up
   to 256 under MassSpecGym's protocol (the cap is not restated in this paper). Baselines are "quoted
   from Bushuiev et al.", the MassSpecGym paper. Whether the evaluation uses the simulation-challenge

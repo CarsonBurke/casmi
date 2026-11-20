@@ -40,7 +40,8 @@ gnn is a gated graph NN (4 layers, hidden 512; Table A10). counts is a sine-only
 with a learned token for "not yet decoded" (A.5.3). The probability that element j has count a is
   p(f'_j = a) = alpha_a * sigmoid(MLP_F(c'))_a + (1 − alpha_a) * sigmoid(MLP_D(c'))_{F_j − a}
 This mixes a "forward" head (count present) and a "difference" head (count lost from the precursor), with a
-learned gate alpha. The idea follows NEIMS's mass-difference output. Counts above the precursor's count are
+learned gate alpha. (Code, 2026-11-19: the gate is a network output per context and count,
+`scarf_pred/scarf_model.py:466-474`, not one parameter per count.) The idea follows NEIMS's mass-difference output. Counts above the precursor's count are
 masked, with max count N = 160. Training is binary cross-entropy at every non-leaf node with teacher forcing;
 levels are expanded in parallel. At inference the tree is grown level by level and the top 300 formulae by
 probability are kept. A fixed top-300 worked better than a likelihood threshold (Sec. 3.3).

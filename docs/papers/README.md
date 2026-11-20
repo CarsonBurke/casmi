@@ -1,7 +1,7 @@
 # Literature: index and synthesis
 
 Reviewed 2026-10-09; forward/inverse/data rows updated 2026-11-19. The critique of our own scorers against this
-literature, with ranked replacements, is [critique-2026-11.md](critique-2026-11.md). These are agent-friendly notes on the published work behind each part of our pipeline.
+literature, with ranked replacements, is [critique-2026-11.md](critique-2026-11.md). A whole-codebase read of ms-pred (ICEBERG, GLACIER, MARASON, SCARF) at e2fc3a9, compared with F / fwd-v2 / c2 / W1, is [ms-pred-code-2026-11.md](ms-pred-code-2026-11.md). These are agent-friendly notes on the published work behind each part of our pipeline.
 Each paper has a note `<slug>.md` that follows [TEMPLATE.md](TEMPLATE.md): claim, method, data (with
 forbidden sources flagged), results copied with their table or section, caveats, and relevance to CASMI.
 The fetched text is in `full/<slug>.md` (converted HTML or PDF, references removed; each file's first line
