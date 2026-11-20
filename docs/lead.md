@@ -27,6 +27,9 @@ rules for every new agent: [briefs/2026-11-20/common.md](briefs/2026-11-20/commo
 
 Open lines from before the restart are listed in [briefs/2026-11-20/open-lines.md](briefs/2026-11-20/open-lines.md).
 
+## Lead process rules
+- The lead never pushes from the root checkout; it commits there only, and lead2 (merge operator) runs the suite and pushes main.
+
 ## User directives (binding)
 - 2026-11-20: the lead owns the project and every decision, including Kaggle; the user is an advisor.
 - 2026-11-20: beware many locally decent components that are far from optimal as a whole. AlphaFold 3 (architecture as prior, combined end-to-end training, objectives and gradient paths chosen with care) is the model of how to do it.
