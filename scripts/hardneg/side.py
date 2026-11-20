@@ -78,6 +78,42 @@ def annotate_issuers(rows, issuers):
     )
 
 
+def project_emissions(composite, selection, split_path, attempted, den, rows):
+    """Project a published producer onto an independently registered physical subset, retaining every emission."""
+    split = json.loads(split_path.read_text())
+    role = composite["cohort_role"]
+    parent = split_path.parent / (role + ".parquet")
+    if composite["cohort_binding"] != file_digest(split_path) or composite["cohort"] != file_digest(parent):
+        raise ValueError("C2 producer was bound to a different parent cohort")
+    produced = certified_table(parent, split, role)
+    selected = certified_table(selection, split, selection.stem)
+    if produced["bag_id"].n_unique() != len(produced) or selected["bag_id"].n_unique() != len(selected):
+        raise ValueError("cohort has repeated physical owners")
+    if (
+        produced.columns != selected.columns
+        or selected.join(produced, on=selected.columns, how="anti").height
+    ):
+        raise ValueError("selected block is not a registered subset of the producer cohort")
+    physical = ["bag_id", "spectra", "formula"]
+    if not attempted.select(physical).sort("bag_id").equals(produced.select(physical).sort("bag_id")):
+        raise ValueError("producer attempted different source spectra or formulas")
+    if not den.select("qid", "bag_id").equals(attempted.select("qid", "bag_id")):
+        raise ValueError("producer denominator changed its owner bindings")
+    identity = selected.select("bag_id")
+    selected_den = den.join(identity, on="bag_id", how="semi")
+    selected_rows = rows.join(identity, on="bag_id", how="semi")
+    observed = selected_rows.group_by("qid", "bag_id").len()
+    check = selected_den.join(observed, on=["qid", "bag_id"], how="left", validate="1:1").with_columns(
+        pl.col("len").fill_null(0)
+    )
+    if (
+        len(selected_rows) != selected_den["emitted"].sum()
+        or check.filter(pl.col("emitted") != pl.col("len")).height
+    ):
+        raise ValueError("producer projection lost a physical nomination")
+    return selected_rows, selected_den
+
+
 def published_emissions(store, iterations, emitted, finish_path, selection, split_path):
     source = finish_path.parent
     finish = json.loads(finish_path.read_text())
@@ -100,9 +136,6 @@ def published_emissions(store, iterations, emitted, finish_path, selection, spli
         finish["emitted"] != digests["emitted.parquet"]
         or finish["binding"] != digests["binding.json"]
         or composite["checkpoint"]["sha256"] != FROZEN_C2
-        or composite["cohort"] != file_digest(selection)
-        or composite["cohort_role"] != selection.stem
-        or composite["cohort_binding"] != file_digest(split_path)
         or signed["producer_artifact"] != file_digest(artifact)
         or not all(composite["files"][k] == v for k, v in digests.items())
     ):
@@ -119,7 +152,14 @@ def published_emissions(store, iterations, emitted, finish_path, selection, spli
     rows = pl.read_parquet(emitted)
     if not rows["producer"].eq(composite["producer"]).all():
         raise ValueError("wrong C2 version for an emitted row")
-    return rows
+    return project_emissions(
+        composite,
+        selection,
+        split_path,
+        pl.read_parquet(source / "attempted.parquet"),
+        pl.read_parquet(source / "denominator.parquet"),
+        rows,
+    )
 
 
 def strict_side(
@@ -153,11 +193,13 @@ def strict_side(
         r["outputs"].get("pool") == file_digest(search) for r in base["inputs"]["producers"]
     ):
         raise ValueError("native search/spelling source disagrees with round zero")
-    c2_pool = None
+    c2_pool = c2_den = None
     if (c2_pool_path is None) != (c2_binding is None):
         raise ValueError("need both the actual C2 emissions and their producer binding")
     if c2_pool_path is not None:
-        c2_pool = published_emissions(store, iterations, c2_pool_path, c2_binding, selection, split_path)
+        c2_pool, c2_den = published_emissions(
+            store, iterations, c2_pool_path, c2_binding, selection, split_path
+        )
     cat = None
     if catalogue_dir is not None:
         receipt = json.loads((catalogue_dir / "binding.json").read_text())
@@ -316,7 +358,7 @@ def strict_side(
                     c2_pool,
                     guards["metric_key"].to_list(),
                     (own, search, CONTESTS),
-                    pl.read_parquet(c2_binding.parent / "denominator.parquet"),
+                    c2_den,
                 )
                 # This primary arm is the label-censored historical corpus. Learned kinds are exclusively
                 # available on the complete, independent producer union in blind/. Conditional intersection

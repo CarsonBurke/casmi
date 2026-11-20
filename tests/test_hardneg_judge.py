@@ -495,3 +495,37 @@ def test_known_literal_refactor_preserves_reader_identity_only():
     assert bound(original) != bound(refactor, device="cpu")
     assert bound(original) != bound(refactor, code="b")
     assert bound(original) != bound("unknown")
+
+
+def test_signed_suffix_keeps_every_emission_and_every_attempt(tmp_path):
+    from scripts.hardneg.side import project_emissions
+
+    parent = pl.DataFrame(
+        {
+            "bag_id": ["a", "b", "c"],
+            "spectra": [[1, 2], [3], [4]],
+            "formula": ["A", "B", "C"],
+            "fold": [0, 1, 2],
+        }
+    )
+    group = tmp_path / "suffix.parquet"
+    block = tmp_path / "block.parquet"
+    split = tmp_path / "split.json"
+    parent.write_parquet(group)
+    parent.tail(2).write_parquet(block)
+    split.write_text(json.dumps({"outputs": {"suffix": file_digest(group), "block": file_digest(block)}}))
+    cert = {"cohort_role": "suffix", "cohort": file_digest(group), "cohort_binding": file_digest(split)}
+    attempted = parent.select("bag_id", "spectra", "formula").with_row_index("qid")
+    den = attempted.select("qid", "bag_id").with_columns(emitted=pl.Series([1, 0, 2]))
+    rows = pl.DataFrame(
+        {"qid": pl.Series([0, 2, 2], dtype=pl.UInt32), "bag_id": ["a", "c", "c"], "key": ["a1", "c1", "c2"]}
+    )
+    projected, owners = project_emissions(cert, block, split, attempted, den, rows)
+    assert projected["key"].to_list() == ["c1", "c2"] and owners["bag_id"].to_list() == ["b", "c"]
+    with pytest.raises(ValueError, match="lost a physical nomination"):
+        project_emissions(cert, block, split, attempted, den, rows.head(2))
+    altered = parent.tail(2).with_columns(fold=pl.lit(4, pl.Int64))
+    altered.write_parquet(block)
+    split.write_text(json.dumps({"outputs": {"suffix": file_digest(group), "block": file_digest(block)}}))
+    with pytest.raises(ValueError, match="registered subset"):
+        project_emissions(cert | {"cohort_binding": file_digest(split)}, block, split, attempted, den, rows)
