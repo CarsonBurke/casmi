@@ -16,7 +16,7 @@ SLICE_SECONDS = 15 * 60
 TERMINAL = {"succeeded", "failed", "cancelled", "lost"}
 
 
-def leases(ledger: dict) -> tuple[int, int]:
+def leases(ledger: dict, stage: str) -> tuple[int, int]:
     used_ms = reserved_ms = 0
     for row in ledger["jobs"]:
         status = json.loads(subprocess.check_output(["mlq", "show", str(row["job"]), "--json"]))
@@ -25,6 +25,8 @@ def leases(ledger: dict) -> tuple[int, int]:
             if end is not None:
                 used_ms += end - attempt["createdAt"]
         if status["state"] not in TERMINAL:
+            if row["stage"] == stage:
+                raise RuntimeError(f"incumbent lease {row['job']} for {stage} is still {status['state']}")
             reserved_ms += max(status["timeLimitMs"], row["limit"] * 1000)
     return used_ms, reserved_ms
 
@@ -40,7 +42,7 @@ def main() -> None:
         parser.error("a capped GPU stage must use 1–900 seconds and a submit command after --")
     with locked(args.ledger.with_suffix(".lock")):
         ledger = json.loads(args.ledger.read_text()) if args.ledger.exists() else {"jobs": []}
-        used, outstanding = leases(ledger)
+        used, outstanding = leases(ledger, args.name)
         if used + outstanding + (args.limit + 5) * 1000 > APPROVED_SECONDS * 1000:
             raise ValueError("the approved incumbent replay budget cannot cover this slice")
         out = subprocess.check_output(

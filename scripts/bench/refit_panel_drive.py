@@ -12,7 +12,7 @@ from pathlib import Path
 from casmi import receipt
 from casmi.cache import locked
 from scripts.bench.incumbent_drive import lease_receipt
-from scripts.bench.refit_evidence_run import ROOT, read_part, scoped, stage
+from scripts.bench.refit_evidence_run import REFIT_PRIORITY, ROOT, read_part, scoped, stage
 
 
 def panel_cpu(a, work: Path, phase: str, *extra) -> None:
@@ -105,13 +105,13 @@ def forward(a, work: Path) -> None:
             raise ValueError(f"{phase} output lacks a corresponding held-panel GPU lease receipt")
         if output.is_file() and booked.is_file() and "leased_gpu_s" in json.loads(booked.read_text()):
             continue
-        command = scoped("scripts.bench.refit_panel_forward", phase, *opts)
+        command = scoped("scripts.bench.refit_panel_forward", phase, *opts, gpu=True)
         if booked.exists():
             job = json.loads(booked.read_text())["job"]
         else:
             label = f"casmi-bench-clean-{a.arm}-{a.start:05d}-{phase}"
             call = ["mlq", "--idempotency-key", f"{label}-{shortlist[:16]}-{origins[:16]}", "submit", "--json",
-                    "--name", label, "--priority", "0", "--max-parallel-runs", str(parallel), "--cwd", str(ROOT),
+                    "--name", label, "--priority", str(REFIT_PRIORITY), "--max-parallel-runs", str(parallel), "--cwd", str(ROOT),
                     "--time-limit", f"{limit}s", "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
                     "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "--", *command]
             job = int(json.loads(subprocess.check_output(call, text=True))["id"])
@@ -120,7 +120,8 @@ def forward(a, work: Path) -> None:
             finished = subprocess.run(["mlq", "follow", str(job)], check=False)
             raw = work / "stage2/peaks/complete.json"
             if not output.is_file() and phase == "stage2" and raw.is_file():
-                subprocess.run(["env", "CUDA_VISIBLE_DEVICES=", *command], cwd=ROOT, check=True)
+                recovery = scoped("scripts.bench.refit_panel_forward", phase, *opts)
+                subprocess.run(["env", "CUDA_VISIBLE_DEVICES=", *recovery], cwd=ROOT, check=True)
             if not output.is_file():
                 finished.check_returncode()
                 raise RuntimeError(f"held-panel lease {job} did not publish {phase}")
@@ -147,8 +148,7 @@ def main() -> None:
     for name, path in vars(a).items():
         if isinstance(path, Path):
             setattr(a, name, path.resolve())
-    if os.getpriority(os.PRIO_PROCESS, 0) < 10:
-        os.setpriority(os.PRIO_PROCESS, 0, 10)
+    os.setpriority(os.PRIO_PROCESS, 0, 19)
     a.work.mkdir(parents=True, exist_ok=True)
     with locked(a.work / "controller.lock"):
         binding = {"arm": a.arm, "range": [a.start, a.stop], "inverse": receipt.file_digest(a.inverse_weights),

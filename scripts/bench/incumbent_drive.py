@@ -37,8 +37,8 @@ def pending(arm: str, start: int, stop: int, phase: str, root: Path) -> int | No
         job = int(record["job"])
         state = json.loads(subprocess.check_output(["mlq", "show", str(job), "--json"]))["state"]
         if state == "held":
-            subprocess.run(["mlq", "release", str(job)], check=True)
-        if state in ("held", "queued", "running", "succeeded"):
+            raise RuntimeError(f"incumbent lease {job} is held by the scheduler")
+        if state in ("queued", "running", "succeeded"):
             return job
     return None
 

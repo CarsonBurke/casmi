@@ -13,7 +13,7 @@ from casmi import receipt
 from casmi.cache import locked
 from casmi.forward.refit import lease_command
 from scripts.bench.incumbent_drive import lease_receipt
-from scripts.bench.refit_evidence_run import ROOT, scoped, stage
+from scripts.bench.refit_evidence_run import REFIT_PRIORITY, ROOT, scoped, stage
 
 TERMINAL = {"completed", "culled"}
 
@@ -45,7 +45,7 @@ def fit_forward(a, history: Path) -> float:
             break
         elif total >= a.fit_budget * 60:
             raise RuntimeError(f"forward fitting reached its review threshold at {total / 60:.2f} GPU-min")
-        job = booked(record, lease_command(a.prepared, a.run, number, 0))
+        job = booked(record, lease_command(a.prepared, a.run, number, REFIT_PRIORITY))
         subprocess.run(["mlq", "follow", str(job)], check=False)
         resource = a.run / "leases" / f"{number:03d}.json"
         after = json.loads(status.read_text()) if status.exists() else {}
@@ -74,9 +74,9 @@ def donor_phase(a, history: Path, phase: str, output: Path, limit: int, parallel
     name = f"casmi-bench-clean-forward-{phase}"
     shortlist = receipt.file_digest(a.work / "fit-guided/shortlist.parquet")["sha256"]
     model = receipt.file_digest(a.run / "best.pt")["sha256"]
-    command = scoped("scripts.bench.refit_forward_scores", phase, *common)
+    command = scoped("scripts.bench.refit_forward_scores", phase, *common, gpu=True)
     args = ["mlq", "--idempotency-key", f"{name}-{shortlist[:16]}-{model[:16]}", "submit", "--json",
-            "--name", name, "--priority", "0", "--max-parallel-runs", str(parallel), "--cwd", str(ROOT),
+            "--name", name, "--priority", str(REFIT_PRIORITY), "--max-parallel-runs", str(parallel), "--cwd", str(ROOT),
             "--time-limit", f"{limit}s", "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
             "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "--", *command]
     job = booked(record, args)
@@ -84,7 +84,8 @@ def donor_phase(a, history: Path, phase: str, output: Path, limit: int, parallel
         result = subprocess.run(["mlq", "follow", str(job)], check=False)
         raw = a.work / "forward-peaks/peaks/complete.json"
         if phase == "peaks" and not output.exists() and raw.is_file():
-            subprocess.run(["env", "CUDA_VISIBLE_DEVICES=", *command], cwd=ROOT, check=True)
+            recovery = scoped("scripts.bench.refit_forward_scores", phase, *common)
+            subprocess.run(["env", "CUDA_VISIBLE_DEVICES=", *recovery], cwd=ROOT, check=True)
         if not output.exists():
             result.check_returncode()
             raise RuntimeError(f"{phase} exited without its signed output")

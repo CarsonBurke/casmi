@@ -311,7 +311,7 @@ def lease_command(directory: Path, run: Path, number: int, priority: int) -> lis
     bus = f"/run/user/{os.getuid()}"
     environment = {
         "PYTHONPATH": str(repo / "src"), "XDG_RUNTIME_DIR": bus, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={bus}/bus",
-        "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:False", "TORCHINDUCTOR_COMPILE_THREADS": "2",
+        "TORCHINDUCTOR_COMPILE_THREADS": "2",
         "POLARS_MAX_THREADS": "4", "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1",
         "TORCHINDUCTOR_CACHE_DIR": str(directory.parent / "guarded-forward-compiler/inductor"),
         "TRITON_CACHE_DIR": str(directory.parent / "guarded-forward-compiler/triton"),
@@ -322,7 +322,8 @@ def lease_command(directory: Path, run: Path, number: int, priority: int) -> lis
         "--time-limit", f"{OUTER_LEASE_SECONDS}s", "--yield-signal", "SIGUSR1", "--yield-exit-code", str(YIELD_EXIT),
         "--idempotency-key", f"guarded-forward-v2-{ident}",
         *[arg for name, value in environment.items() for arg in ("--env", f"{name}={value}")], "--",
-        "systemd-run", "--user", "--scope", "--quiet", str(interpreter), "-m", "casmi.forward.refit", "run",
+        "systemd-run", "--user", "--scope", "--quiet", interpreter,
+        str(repo / "scripts/bench/run_priority.py"), "10", interpreter, "-m", "casmi.forward.refit", "run",
         "--slice", str(number), "--prepared", str(directory), "--run", str(run),
     ]
 

@@ -10,7 +10,7 @@ arm=$1
 start=$2
 stop=$3
 phase=$4
-workers=${CASMI_BENCH_WORKERS:-6}
+workers=${CASMI_BENCH_WORKERS:-4}
 here=$(cd -- "$(dirname -- "$0")" && pwd)
 worktree=$(git -C "$here" rev-parse --show-toplevel)
 git_dir=$(git -C "$worktree" rev-parse --path-format=absolute --git-common-dir)
@@ -32,13 +32,14 @@ then
 fi
 work="$replay/$part"
 mkdir -p "$work" "$trial/incumbent/compiler"
-command=(systemd-run --user --scope --property=CPUWeight=25 env "PYTHONPATH=$source" PYTHONDONTWRITEBYTECODE=1
+runtime=(env "PYTHONPATH=$source" PYTHONDONTWRITEBYTECODE=1
     POLARS_MAX_THREADS=2 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
     TORCHINDUCTOR_COMPILE_THREADS=2 PYTHONUNBUFFERED=1
     "NUMBA_CACHE_DIR=$trial/incumbent/compiler/numba"
     "TORCHINDUCTOR_CACHE_DIR=$trial/incumbent/compiler/inductor"
     "TRITON_CACHE_DIR=$trial/incumbent/compiler/triton"
-    "$repo/.venv/bin/python" "$here/incumbent_replay.py" "$phase"
+    "$repo/.venv/bin/python" "$here/run_priority.py")
+command=("$repo/.venv/bin/python" "$here/incumbent_replay.py" "$phase"
     --test "$data/bench/$arm/input-v1/input"
     --reference "$trial/incumbent-reference-v1"
     --hits "$replay/analog-hits"
@@ -60,7 +61,7 @@ then
 fi
 case "$phase" in
     prepare|bind-base|pack-base|base-cpu|guide|bind-guided|pack-guided|shortlist|pack-forward|readout-pack|rank-stage2|writer-pack|writer-read-post|writer-written-pack|writer-written-post|writer|issue|compare|catalogue-q)
-        exec "${command[@]}"
+        exec systemd-run --user --scope --property=CPUWeight=25 "${runtime[@]}" 19 "${command[@]}"
         ;;
     inverse-base|inverse-guided|stage2|readout|writer-read|writer-decode|writer-written-read)
         limit=${5:?GPU phases require a projected lease limit}
@@ -80,7 +81,7 @@ case "$phase" in
             --ledger "$trial/incumbent/gpu-leases.json" --name "casmi-bench-$arm-$part-$phase" --limit "$limit" \
             -- --max-parallel-runs "$parallel" --priority 2 --cwd "$worktree" \
             --env "XDG_RUNTIME_DIR=/run/user/$uid" --env "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$uid/bus" \
-            -- "${command[@]}"
+            -- systemd-run --user --scope "${runtime[@]}" 10 "${command[@]}"
         ;;
     *)
         printf 'unknown phase %s\n' "$phase" >&2

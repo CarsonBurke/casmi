@@ -16,18 +16,23 @@ from casmi.cache import locked
 from scripts.bench.incumbent_drive import lease_receipt
 
 ROOT = Path(__file__).resolve().parents[2]
+REFIT_PRIORITY = 3
 COMPILER = ROOT.parents[1] / "data/tmp/bench_20261120/refit/compiler"
 COMPILER_ENV = {"TORCHINDUCTOR_CACHE_DIR": str(COMPILER / "inductor"),
                 "TRITON_CACHE_DIR": str(COMPILER / "triton"),
                 "NUMBA_CACHE_DIR": str(COMPILER / "numba")}
 
 
-def scoped(module: str, *args) -> list[str]:
-    priority = 'level=$(nice); if (( level < 10 )); then exec nice -n "$((10-level))" "$@"; fi; exec "$@"'
-    return ["systemd-run", "--user", "--scope", "--property=CPUWeight=25", "env",
+def scoped(module: str, *args, gpu: bool = False) -> list[str]:
+    target = 10 if gpu else 19
+    scope = ["systemd-run", "--user", "--scope"]
+    if not gpu:
+        scope.append("--property=CPUWeight=25")
+    return [*scope, "env",
             f"PYTHONPATH={ROOT / 'src'}:{ROOT}", "POLARS_MAX_THREADS=2", "OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=1",
             "NUMBA_NUM_THREADS=2", "TORCHINDUCTOR_COMPILE_THREADS=2",
-            *(f"{name}={path}" for name, path in COMPILER_ENV.items()), "bash", "-c", priority, "_",
+            *(f"{name}={path}" for name, path in COMPILER_ENV.items()),
+            sys.executable, str(Path(__file__).with_name("run_priority.py")), str(target),
             sys.executable, "-m", module, *map(str, args)]
 
 
@@ -42,7 +47,7 @@ def read_part(data: Path, root: Path, part: dict, idx: int, pack: Path, out: Pat
     if (out / "manifest.json").exists() and not record.exists():
         raise ValueError("signed inverse output has no lease receipt")
     command = scoped("scripts.bench.refit_inverse_scores", "read", "--data", data, "--pack", pack,
-                     "--checkpoint", checkpoint, "--out", out)
+                     "--checkpoint", checkpoint, "--out", out, gpu=True)
     if spectra is not None:
         command.extend(["--spectra", str(spectra)])
     bound = round(65 + 35e-6 * part["pairs"])
@@ -58,7 +63,7 @@ def read_part(data: Path, root: Path, part: dict, idx: int, pack: Path, out: Pat
         model_id = receipt.file_digest(checkpoint)["sha256"]
         made = subprocess.check_output([
             "mlq", "--idempotency-key", f"{job_name}-{plan_id[:16]}-{model_id[:16]}", "submit", "--json",
-            "--name", job_name, "--priority", "0", "--max-parallel-runs", "2", "--cwd", str(ROOT),
+            "--name", job_name, "--priority", str(REFIT_PRIORITY), "--max-parallel-runs", "2", "--cwd", str(ROOT),
             "--time-limit", f"{bound}s", "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
             "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "--", *command,
         ], text=True)
@@ -124,8 +129,7 @@ def evidence(a) -> None:
 
 
 def main() -> None:
-    if os.getpriority(os.PRIO_PROCESS, 0) < 10:
-        os.setpriority(os.PRIO_PROCESS, 0, 10)
+    os.setpriority(os.PRIO_PROCESS, 0, 19)
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("data", "root", "donors", "roster", "reference", "hits", "recipe", "out"):
         p.add_argument(f"--{name}", type=Path, required=True)

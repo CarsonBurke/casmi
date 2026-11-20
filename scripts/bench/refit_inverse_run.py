@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -12,7 +13,7 @@ from pathlib import Path
 from casmi import receipt, usage
 from casmi.cache import locked
 from scripts.bench.incumbent_drive import lease_receipt
-from scripts.bench.refit_evidence_run import COMPILER_ENV, scoped
+from scripts.bench.refit_evidence_run import COMPILER_ENV, REFIT_PRIORITY, scoped
 
 ROOT = Path(__file__).resolve().parents[2]
 TERMINAL = {"completed", "culled"}
@@ -59,9 +60,10 @@ def fit(prepared: Path, out: Path, budget: float) -> None:
                 raise RuntimeError("remaining approved GPU budget is shorter than a normal inverse slice")
             name = f"casmi-bench-clean-inverse-{i:02d}"
             previous = status(run_path)
-            launch = scoped("scripts.bench.refit_inverse_run", "slice", "--prepared", prepared, "--out", measured_path)
-            call = ["mlq", "--idempotency-key", f"{name}-{signature['sha256'][:20]}", "submit", "--json",
-                    "--name", name, "--priority", "0", "--max-parallel-runs", "1", "--cwd", str(ROOT),
+            launch = scoped("scripts.bench.refit_inverse_run", "slice", "--prepared", prepared, "--out", measured_path, gpu=True)
+            command_id = hashlib.sha256(json.dumps(launch).encode()).hexdigest()[:12]
+            call = ["mlq", "--idempotency-key", f"{name}-{signature['sha256'][:20]}-{command_id}", "submit", "--json",
+                    "--name", name, "--priority", str(REFIT_PRIORITY), "--max-parallel-runs", "1", "--cwd", str(ROOT),
                     "--time-limit", f"{limit}s", "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
                     "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "--", *launch]
             job = int(json.loads(subprocess.check_output(call, text=True))["id"])
@@ -72,8 +74,12 @@ def fit(prepared: Path, out: Path, budget: float) -> None:
                 raise RuntimeError(f"inverse lease {job} needs diagnosis before resuming")
             total += entry["leased_gpu_s"]
             continue
+        if lease_receipt(job)["job_state"] == "held":
+            raise RuntimeError(f"inverse lease {job} is held by the scheduler")
         finished = subprocess.run(["mlq", "follow", str(job)], check=False)
         measured = lease_receipt(job)
+        if measured["job_state"] in {"queued", "held", "running"}:
+            raise RuntimeError(f"inverse lease {job} is still {measured['job_state']}")
         after = status(run_path)
         total += measured["leased_gpu_s"]
         valid = (measured_path.exists() and after["step"] > entry["first_step"]
