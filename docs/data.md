@@ -601,3 +601,25 @@ D13's completed A tapes in `data/tmp/denovo_value_20261120/` are
 `rollout_occupancy.parquet` (304 checked prefixes, 12 KiB). The builder
 and checkpoint are bound in `rollout.json`. The planned continuation
 head was retired at the judge-search pivot.
+
+### Full .510 roster miss ledger
+
+`data/tmp/roster_misses_20261120/` covers the 151 exact competition keys
+missing from the complete native .510 order. `misses.parquet` (~32 KiB)
+binds weighted query, stage, formula and indexed catalogue-witness fields.
+`raw_hits.parquet` and `pool_hits.parquet` (~6 KiB total) retain the
+underlying masked retrieval and W1 pool matches. `by_source.tsv` groups
+these by source, formula correctness and observed mass window. The
+two C2 retrieval discrepancies have `alias_mass_check.parquet` (~5 KiB),
+which binds all matching certified aliases to their source DB formula and
+mass. The scope receipts include `receipt.json`, `initial_receipt.json`,
+`alias_receipt.json`, and the projected mass parity read
+`mass_reconstruction.json` (150 paired observations). One query without
+an archived mass keeps only a separate estimate.
+
+Builder `scripts/denovo/roster_misses.py` consumes the frozen denovo
+baseline, eval_v2/candidates, eval_v2g/pool and eval_lists/v1, plus rerank's
+`catalogue_c3.parquet` and its membership reader (rerank `c5e7174` in
+`PYTHONPATH=src:.:../rerank`). The reader uses the shared isomer index,
+skeleton certificates and metric-key cache. Consumers are the D15
+ablation and the lead's macro allocation.

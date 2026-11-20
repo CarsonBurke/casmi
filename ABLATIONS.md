@@ -12542,7 +12542,9 @@ block and its 8-query tail can have different compiled shapes. For a future
 different steering arm, bind a verified Inductor cache, use a single encoder
 block shape including the tail, and separately time load, first encode/compile,
 prefix prefill, steady graph replay, and tape copy/flush on the real job. Fixed
-prefix steering failed its gate, so no repeat of T-D is scheduled.
+prefix steering failed its gate and is closed. The follow-up four-query RR
+read was skipped. The archived four-hit contest below is descriptive and
+does not reopen the arm.
 [Lease accounting](data/tmp/td_20261119/cost_reconciliation.json).
 
 Keying parsed 199,302 raw lexical forms once across all arms, more than predicted
@@ -12987,3 +12989,57 @@ generation wall, 19.18 scoped CPU-s, 1.876 GiB RSS, 1.533 GiB anonymous and
 attempts for 21839. Physics owns its separately queued terminal teacher
 job 21975 and held it when denovo dropped the dependency.
 [D13 rollout receipt](data/tmp/denovo_value_20261120/rollout.json).
+
+### D15 · Where the full .510 roster loses exact keys (2026-11-20)
+
+From the 2,750 signed native queries, the full .510 order lacks 151 keys
+(5.49% by count, .089127 native judge mass). Joined the exact indexed
+competition key, archived masked raw retrieval, W1 expanded pool, and
+physical W1/c2 release rows. The C3 positives are simulated catalogue
+deletions by construction. Their share below describes this native
+replay. Hidden catalogue absence remains unidentified.
+
+| Source | Indexed and C3-deleted | Indexed, mass-window miss | Retrieved, cut before W1 roster | Absent from usable index | W1 first formula right / wrong / unavailable |
+|---|---:|---:|---:|---:|---:|
+| pub | 84 | 2 | 1 | 7 | 72 / 21 / 1 |
+| np | 1 | 0 | 0 | 0 | 1 / 0 / 0 |
+| e180 | 48 | 0 | 4 | 4 | 40 / 16 / 0 |
+| Total | 133 | 2 | 5 | 11 | 113 / 37 / 1 |
+| Native judge mass | .083863 | .000578 | .002895 | .001792 | |
+
+All 150 archived retrieval masses put the labelled truth within 4.255 ppm.
+One empty bag (pub C2, indexed absent) has no observed mass-window status.
+The deterministic reconstruction differed from 44 of the 150 archived
+masses by more than 1e-8 Da (maximum .001381 Da). It is retained only as
+an estimate for the empty bag. The two indexed, nonretrieved keys are
+pub C2. Both indexed aliases have one fewer H than the charged truth and
+fall at −2,275 and −2,044 ppm. An exhaustive same-skeleton check across
+the current index found exactly one matching row per key, all candidate
+keys resolved. Both true acquisition masses were within 2.16 ppm and
+both W1 first formulas differed from truth. This isolates a catalogue
+representation mismatch on those pairs rather than a generally narrow
+precursor window.
+
+All five raw retrieved truths survived into the expanded W1 pool before
+falling outside the full .510 roster. The only one with positive native
+weight was pub, with .002895 total mass. Thirteen C3 truths were recovered
+in the generated W1 pool and still missed the roster. The c2 archive
+contained 12 of the C3 misses, six met the eligibility cut and zero met
+the actual 50-write admission cut. The native E180 sample contributes
+zero to the reported judge measure. Zero cases were unresolved on the
+90.82M-row usable index. The 11 negative certificates apply to that
+index, whose build excludes unsupported database structures.
+
+The first ledger took 9.78 scoped CPU-s, 1.119 GiB RSS and .657 GiB
+anonymous. The corrected warm ledger took 6.24 CPU-s, 1.408 GiB RSS and
+.626 GiB anonymous. The alias check used 5.73 scoped CPU-s, .761 GiB RSS
+and .526 GiB anonymous. These reads used zero GPU-s.
+
+Within the eligible positive-weight misses in this audit, the W1
+shortlist cut accounts for more native weight than indexed retrieval
+errors. The simulated C3 material is much larger and cannot set the
+hidden reach budget. Hold further denovo work for macro allocation.
+[Predictions](data/tmp/roster_misses_20261120/PREDICTIONS.md) ·
+[Source and formula cells](data/tmp/roster_misses_20261120/by_source.tsv) ·
+[Scope receipt](data/tmp/roster_misses_20261120/receipt.json) ·
+[All-alias mass witnesses](data/tmp/roster_misses_20261120/alias_mass_check.parquet).
