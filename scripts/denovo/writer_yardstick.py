@@ -3,19 +3,21 @@
 import argparse
 import json
 from hashlib import sha256
+from math import isclose
 from pathlib import Path
 
 import polars as pl
 
 from casmi.usage import Scope, process
 from scripts.denovo.td_decode import digest
-from scripts.denovo.writer_benchmark import ORDER, TRUTH
+from scripts.denovo.writer_benchmark import ORDER, PANEL, TRUTH
 
 BASE = Path("tmp/denovo_writer_bench_20261120/baseline.parquet")
 F = Path("eval_lists/v1/f0_step4737")
 NATIVE = Path("eval_lists/v1/rows.parquet")
 A1 = Path("tmp/macro_20261120/a1/probe.json")
 W0 = Path("tmp/v10_redteam/probe_rr.parquet")
+ASTRA_RANKS = PANEL.with_name("ranks.tsv")
 RELEASE = Path("kaggle/casmi-writer-c2-insert/casmi-writer.json")
 F0_SHA = "ade3f2e6a8b3c2e3d7491496bea0b04353027cc58c554c66e313a7c55a7dfb35"
 KEY = ["qid", "metric_key"]
@@ -144,6 +146,65 @@ def weighted_mean(q, name):
     return q.select((pl.col(name) * pl.col("judge_weight")).sum() / pl.col("judge_weight").sum()).item()
 
 
+def decision_cell(q, columns):
+    mass = q["judge_weight"].sum()
+    return {
+        "queries": len(q), "native_mass": mass,
+        "native_ESS": mass**2 / (q["judge_weight"] ** 2).sum() if mass else None,
+        "native_conditional": {name: weighted_mean(q, name) if mass else None for name in columns},
+        "native_full_contribution": {name: (q[name] * q["judge_weight"]).sum() for name in columns},
+        "uniform": {name: q[name].mean() for name in columns},
+    }
+
+
+def decision_readout(rows):
+    columns = ("reach512", "mixed_top25_best", "mixed_top25_worst", "mixed_rr_best", "mixed_rr_worst")
+    primary = rows.filter("headline")
+    return {
+        "primary_public_C3_below_0.7": decision_cell(primary.filter(pl.col("pool") == "pub"), columns),
+        "all_C3_below_0.7": decision_cell(primary, columns),
+        "C3_below_0.7_by_source": {
+            pool: decision_cell(cell, columns) for (pool,), cell in primary.group_by("pool")
+        },
+        "secondary_C3_0.7_to_0.85": decision_cell(
+            rows.filter((pl.col("cls") == "C3") & (pl.col("band") == "0.7_to_0.85")), columns,
+        ),
+    }
+
+
+def served_reference(data, panel):
+    """Verify .484 W1 and .510 against Astra's original 524-query replay."""
+    incoming = pl.read_parquet(data / PANEL, columns=[
+        "qid", "W1_supported_truth", "release510_supported_truth",
+    ])
+    far = panel.filter("headline").join(incoming, on="qid", validate="1:1").with_columns(
+        newly_present=~pl.col("W1_supported_truth") & pl.col("release510_supported_truth"),
+    ).with_columns(new_truth_rank_credit=pl.when("newly_present").then("baseline_rr").otherwise(0.))
+    if far.height != 524 or not far["stock_present"].equals(far["release510_supported_truth"]):
+        raise ValueError("Astra's released roster disagrees with the signed benchmark")
+    references = pl.read_csv(data / ASTRA_RANKS, separator="\t").filter(
+        (pl.col("scope") == "full_roster") & (pl.col("subset") == "low_C3")
+        & (pl.col("exposure_kind") == "all") & (pl.col("exposure") == "all"),
+    )
+    cells = []
+    for pool, cell in [("all", far), *[(k[0], v) for k, v in far.partition_by("pool", as_dict=True).items()]]:
+        stats = decision_cell(cell, ("rr_w1", "baseline_rr", "new_truth_rank_credit"))
+        archive = references.filter(pl.col("pool") == pool)
+        if (len(archive) != (2 if stats["native_mass"] else 1)
+                or archive["weighting"].n_unique() != len(archive)):
+            raise ValueError("Missing exact Astra source baseline")
+        for published in archive.iter_rows(named=True):
+            method = "uniform" if published["weighting"] == "uniform" else "native_conditional"
+            if (len(cell) != published["queries"] or not isclose(stats[method]["rr_w1"], published["W1"], abs_tol=1e-12)
+                    or not isclose(stats[method]["baseline_rr"], published["release510"], abs_tol=1e-12)
+                    or (method == "native_conditional" and not isclose(
+                        stats["native_ESS"], published["ESS"], abs_tol=1e-9,
+                    ))):
+                raise ValueError("Recomputed W1 or .510 rank baseline differs from Astra")
+        cells.append((pool, {**stats, "newly_present": cell["newly_present"].sum()}))
+    return dict(cells)
+
+
 def known_first_components(gross, displacement, board_w1_gain):
     """Positive net means keeping writes beats the known-first demotion."""
     net = gross - displacement
@@ -264,8 +325,11 @@ def transport_deltas(rows, baseline, calibration):
     )
     measured = paired_components(joined, ("old_best", "old_worst"))
     present = present_components(measured)
+    c3 = measured.filter(pl.col("cls") == "C3")
+    public_far = c3.filter((pl.col("pool") == "pub") & (pl.col("band") == "below_0.7"))
+    cells = [("primary_public_C3_below_0.7", public_far), *[(k[0], v) for k, v in c3.group_by("band")]]
     report = {}
-    for (band,), cell in measured.filter(pl.col("cls") == "C3").group_by("band"):
+    for band, cell in cells:
         credit = bounds(cell, "delta")
         scenarios = []
         for row in calibration["scenarios"]:
@@ -281,7 +345,11 @@ def transport_deltas(rows, baseline, calibration):
                 "under_known_first_transfer": project_net(credit, row["w1_effective_weight"], weighted),
                 "under_W0_transfer": project_net(credit, row["w0_effective_weight"], weighted),
             })
-        report[band] = {"native_C3_writer_rr_delta": credit, **present, "conditional_transport": scenarios}
+        report[band] = {
+            "native_C3_writer_rr_delta": credit,
+            "uniform_C3_writer_rr_delta": {side: cell[f"delta_{side}"].mean() for side in ("lower", "upper")},
+            **present, "conditional_transport": scenarios,
+        }
     return report
 
 
@@ -362,7 +430,7 @@ def build(data, out, arm):
         panel.write_parquet(out / "panel.parquet")
         bags.write_parquet(out / "bags.parquet")
         name = "release512"
-        inputs = (BASE, NATIVE, F / "binding.json", RELEASE, TRUTH, ORDER, A1, W0)
+        inputs = (BASE, NATIVE, F / "binding.json", RELEASE, TRUTH, ORDER, A1, W0, PANEL, ASTRA_RANKS)
         (out / "calibration.json").write_text(json.dumps(probe_calibration(data, panel), indent=2) + "\n")
     else:
         sealed = json.loads((out / "release512.json").read_text())
@@ -385,11 +453,15 @@ def build(data, out, arm):
         "stock_keys": len(stock), "stock_keys_scored": stock["f0"].count(),
         "stock_exact_truth_aliases_deleted": unmasked_size - len(stock) if unmasked_size is not None else None,
         "judge_binding_sha256": judge_sha,
+        "decision_readout": decision_readout(results),
         "offline_gross_displacement": offline_components(results),
         "bindings": {str(p): digest(data / p) for p in inputs},
         "outputs": {file: digest(out / file) for file in output_names},
     }
-    if arm is not None:
+    if arm is None:
+        report["exact_served_w1_to_510"] = served_reference(data, panel)
+    else:
+        report["exact_served_w1_to_510"] = sealed["exact_served_w1_to_510"]
         reference = pl.read_parquet(out / "release512.parquet")
         calibration = json.loads((out / "calibration.json").read_text())
         report.update(arm_binding_sha256=digest(arm / "binding.json"),
@@ -413,6 +485,14 @@ def refresh_net_calibration(data, out):
     calibration.write_text(json.dumps(probe_calibration(data, panel), indent=2) + "\n")
     receipt["outputs"]["calibration.json"] = digest(calibration)
     receipt["offline_gross_displacement"] = offline_components(rows)
+    receipt["decision_readout"] = decision_readout(rows)
+    receipt["exact_served_w1_to_510"] = served_reference(data, panel)
+    for source in (PANEL, ASTRA_RANKS):
+        key = str(source)
+        current = digest(data / source)
+        if key in receipt["bindings"] and receipt["bindings"][key] != current:
+            raise ValueError("The Astra baseline binding changed")
+        receipt["bindings"][key] = current
     return receipt
 
 

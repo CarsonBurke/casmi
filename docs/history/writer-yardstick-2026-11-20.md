@@ -4,8 +4,9 @@ The primary panel is the 524 native C3 evaluation queries with
 truth-to-nearest-library Tanimoto below .7. The 430 C3 queries in
 [.7, .85) are the secondary panel. The 192 above or at .85 are
 retained as a check. Keep NP, public and Enveda-180 distinct in reports.
+Native-weighted public C3 below .7 is the first decision readout.
 Native weights omit Enveda-180, so report uniform and native-weighted
-metrics together. The complete 2,750-query panel also retains C1/C2
+metrics together and count E180-only lifts as zero native gain. The complete 2,750-query panel also retains C1/C2
 and their independently ranked stock-only comparison.
 
 The archive baseline is the released step-3000 c2 writer's retained

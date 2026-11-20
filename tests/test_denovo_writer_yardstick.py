@@ -83,7 +83,8 @@ def test_writer_transport_applies_the_same_mix_to_credit_and_present_truth_loss(
     from scripts.denovo.writer_yardstick import offline_components, transport_deltas
 
     rows = pl.DataFrame({
-        "qid": [1, 2, 3], "cls": ["C3", "C2", "C2"], "band": ["below_0.7"] * 3, "judge_weight": [.4, .3, .3],
+        "qid": [1, 2, 3], "cls": ["C3", "C2", "C2"], "band": ["below_0.7"] * 3,
+        "judge_weight": [.4, .3, .3], "pool": ["pub"] * 3,
         "stock_rr_best": [0., 1., .5], "stock_rr_worst": [0., 1., .5],
         "mixed_rr_best": [.5, .5, .5], "mixed_rr_worst": [.5, .5, .5],
     })
@@ -97,8 +98,22 @@ def test_writer_transport_applies_the_same_mix_to_credit_and_present_truth_loss(
     standalone = offline_components(rows)
     assert standalone["gross_C3_writing_credit_by_band"]["below_0.7"]["lower"] == .5
     assert standalone["present_truth_displacement"]["upper"] == .25
-    contrast = transport_deltas(rows, reference, calibration)["below_0.7"]["conditional_transport"][0]
+    projections = transport_deltas(rows, reference, calibration)
+    assert projections["primary_public_C3_below_0.7"]["uniform_C3_writer_rr_delta"]["lower"] == .5
+    contrast = projections["below_0.7"]["conditional_transport"][0]
     assert contrast["present_truth_displacement"]["upper"] == .15
     assert contrast["under_known_first_transfer"]["gross_C3_writer_credit_delta"]["lower"] == .10
     assert contrast["under_known_first_transfer"]["net_rr_delta"]["lower"] == pytest.approx(-.05)
     assert contrast["under_W0_transfer"]["net_rr_delta"]["upper"] == pytest.approx(0.)
+
+
+
+def test_zero_native_weight_source_contributes_only_to_uniform_read():
+    from scripts.denovo.writer_yardstick import decision_cell
+
+    e180 = pl.DataFrame({"judge_weight": [0., 0.], "hit": [True, False]})
+    read = decision_cell(e180, ("hit",))
+    assert read["uniform"]["hit"] == .5
+    assert read["native_conditional"]["hit"] is None
+    assert read["native_full_contribution"]["hit"] == 0.
+    assert read["native_ESS"] is None
