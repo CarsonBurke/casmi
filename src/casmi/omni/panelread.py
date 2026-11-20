@@ -16,6 +16,11 @@ metric key), and paired per query against `--reference` (mean difference, 90% qu
 Queries whose truth is not on the read's rows are left out of both (NaN): the shortlist's recall is stage 1's, the
 same for every scorer here.
 
+Leaky references. Every incumbent here trained on the panel's own spectra (stage 2 reads .967 on Enveda's truth
+formulas), so their reads, and fusions with them, are a leaky ceiling, labelled as such (`leaky`), never a bar.
+Omni is paired against a guard-clean reference: `--reference`, by default the first `--name` (kin2, the warm start
+omni trained from under the same guard).
+
 Fusions. One weight over per-query z-scores (`fuse`: a z(first) + w z(second) conditional logit), cross-fitted over
 five folds of the queries by the truth's formula (crc32), each fold read at the weight the other four fit, so no
 query's own label sets its weight. Pairs: omni with q (the late fusion an inverse channel trained inside omni must
@@ -44,6 +49,13 @@ INCUMBENTS = {  # name: (file in bench's work directory, its score column)
     "F": ("readout/forward-readout.parquet", "fwd_readout"),
     "q": ("writer/rows.parquet", "writer"),
 }
+LEAKY = frozenset(INCUMBENTS)  # trained on the panels' spectra: no incumbent is guard-clean yet
+
+
+def leaky(name: str) -> bool:
+    """Whether a read (a score, or a fusion `a+wb`) uses an incumbent."""
+    a, _, b = name.partition("+w")
+    return a in LEAKY or b in LEAKY
 
 
 def rows(out: Path, panel: Path, work: Path, names: list[str]) -> tuple[pl.DataFrame, list[str]]:
@@ -153,7 +165,8 @@ def read(t: pl.DataFrame, names: list[str], found: list[str], reference: str | N
             scores["F+wq"], weights["F+wq"] = fuse(s, scores["F"], scores["q"])
         rr = {n: per_query(s, x) for n, x in scores.items()}
         res = {"queries": int(np.isfinite(next(iter(rr.values()))).sum()), "rr": {n: float(np.nanmean(v)) for n, v in rr.items()},
-               "scored_rows": {n: int(np.isfinite(x).sum()) for n, x in scores.items()}, "weights": weights}
+               "scored_rows": {n: int(np.isfinite(x).sum()) for n, x in scores.items()}, "weights": weights,
+               "leaky": [n for n in rr if leaky(n)]}
         if reference is not None:
             rng = np.random.default_rng(seed)
             res["vs_" + reference] = {n: paired(v, rr[reference], rng) for n, v in rr.items() if n != reference}
@@ -171,7 +184,8 @@ def show(result: dict) -> None:
             p = res[ref].get(n) if ref else None
             tail = f"  {p['diff']:+.4f} [{p['ci90'][0]:+.4f}, {p['ci90'][1]:+.4f}]" if p else ""
             w = res["weights"].get(n)
-            print(f"  {n:24s} {v:.4f}{tail}" + (f"  w {np.round(w, 2).tolist()}" if w else ""))
+            print(f"  {n:24s} {v:.4f}{tail}" + (f"  w {np.round(w, 2).tolist()}" if w else "")
+                  + ("  (leaky ceiling)" if n in res.get("leaky", ()) else ""))
 
 
 def main() -> None:
@@ -180,10 +194,11 @@ def main() -> None:
     ap.add_argument("--panel", type=Path, required=True, help="the panel's input directory (its answers)")
     ap.add_argument("--work", type=Path, required=True, help="bench's work directory for the shortlist's queries")
     ap.add_argument("--name", action="append", default=[], help="an omni score (`evaluate score --out`)")
-    ap.add_argument("--reference", help="the score every other is paired against (default: F)")
+    ap.add_argument("--reference", help="the guard-clean score every other is paired against (default: the first "
+                    "--name; an incumbent only with no --name, and then as a leaky reference)")
     args = ap.parse_args()
     t, found = rows(args.out, args.panel, args.work, args.name)
-    reference = args.reference or ("F" if "F" in found else None)
+    reference = args.reference or (args.name[0] if args.name else "F" if "F" in found else None)
     result = read(t, args.name, found, reference) | {"names": args.name, "incumbents": found, "reference": reference}
     show(result)
     tag = "_".join(args.name) or "incumbents"

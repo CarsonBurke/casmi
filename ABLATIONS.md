@@ -21407,6 +21407,13 @@ the pair 21, their W1 scores 6.5, panel 4.5. That is about 10 over the
   unscored now fuses at that score's query mean. The incumbents' reads are
   unchanged.
 
+**Revision: the panel's references (lead).** The incumbents trained on the
+panel's own spectra, which is why stage 2 reads .967. Until guard-clean
+incumbents exist, omni on the panels is paired against guard-clean
+references only: kin2, and a one-weight fusion with a clean c2 if one
+appears. panelread now pairs against the first `--name` by default and
+labels every read that uses an incumbent, alone or fused, "leaky ceiling".
+
 ## 2026-11-20: dc2, c2 trained on the decision it serves (agent dc2; brief `docs/briefs/2026-11-20/dc2.md`; code `src/casmi/aligned/dc2.py`; runs `runs/dc2/{listwise,mle}`; scratch `data/tmp/dc2_20261120/`)
 
 Status: bench v3 complete; held-panel reads pending bench's incumbents. No continuation (mle, listwise, raw) and no

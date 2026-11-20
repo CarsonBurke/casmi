@@ -100,3 +100,8 @@ def test_fuse_reads_a_row_one_score_leaves_unscored_at_that_scores_mean():
     t = pl.DataFrame({"qid": [0, 0, 0], "is_true": [True, False, False], "truth_formula": ["F"] * 3})
     fused, _ = pr.fuse(t, np.array([3.0, 2.0, np.nan]), np.array([np.nan, 1.0, np.nan]))
     assert np.isfinite(fused[:2]).all() and np.isnan(fused[2])
+
+
+def test_reads_using_an_incumbent_are_leaky():
+    assert pr.leaky("F") and pr.leaky("omni+wq") and pr.leaky("F+wq")
+    assert not pr.leaky("omni") and not pr.leaky("kin2")
