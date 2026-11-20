@@ -875,3 +875,10 @@ literal cache. `control64_prefix128/bank/` holds the same canonical
 The paired protocol config and CPU price are in
 `data/tmp/physics_20261119/axial_first/`. The shared Judge consumes
 these candidate, evidence and split receipts.
+
+`data/tmp/physics_20261119/axial_first/fit_cpu/` holds the two matched
+CPU-trained Judge states, 861 scores per arm, and training receipt
+(~0.62 MB). `control_read/` contains 64 paired control RR/top1 rows
+and support/uncertainty summaries. Builders `scripts/physics/train_joint.py`
+and `scripts/physics/read_control.py`; consumed by the axial comparison
+and its ABLATIONS entry.

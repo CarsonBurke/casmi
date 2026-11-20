@@ -227,12 +227,15 @@ def price(config):
     return {"stages": result, "device_run": False}
 
 
-def run(config, out):
+def run(config, out, device_name="cuda"):
     from casmi.aligned.head import list_loss
 
     torch.manual_seed(0)
-    torch.set_float32_matmul_precision("high")
-    device = torch.device("cuda")
+    device = torch.device(device_name)
+    cuda = device.type == "cuda"
+    torch.set_float32_matmul_precision("high" if cuda else "highest")
+    if not cuda:
+        torch.set_num_threads(2)
     budgets = [config[name] for name in ("pair_budget", "edge_budget", "list_budget")]
     if min(budgets) < 1:
         raise ValueError("All batch budgets must be positive")
@@ -257,7 +260,7 @@ def run(config, out):
         # Same parameter initialization across arms. Both see the same host batch order.
         torch.manual_seed(0)
         model = IndependentFragmentJudge(config["vocab"], evidence).to(device)
-        optimizer = torch.optim.AdamW(model.parameters(), lr=config.get("lr", .001), fused=True)
+        optimizer = torch.optim.AdamW(model.parameters(), lr=config.get("lr", .001), fused=cuda)
         models[arm] = model, optimizer
     rng = np.random.default_rng(0)
     usage_stages = []
@@ -290,7 +293,8 @@ def run(config, out):
 
         for arm, (model, optimizer) in models.items():
             model.train(training)
-            torch.cuda.synchronize()
+            if cuda:
+                torch.cuda.synchronize()
             start = time.monotonic()
             if training:
                 for plan in plans:
@@ -310,7 +314,8 @@ def run(config, out):
                 arms.mkdir(exist_ok=True)
                 frame.select("qid", "drawing_id").with_columns(score=pl.Series(scores).fill_nan(None)).write_parquet(
                     arms / f"{arm}.parquet")
-            torch.cuda.synchronize()
+            if cuda:
+                torch.cuda.synchronize()
             usage_stages.append({"stage": k, "arm": arm, "pairs": len(frame), "lists": len(groups),
                                  "edges_upper_bound": int(costs.sum()), "seconds": time.monotonic() - start,
                                  "bank": file_digest(Path(stage["bank"]) / "build.json"),
@@ -318,7 +323,8 @@ def run(config, out):
         del table
     for arm, (model, _) in models.items():
         torch.save(model.state_dict(), out / f"{arm}.pt")
-    return {"stages": usage_stages, "device_gib": torch.cuda.max_memory_allocated() / 2**30}
+    return {"stages": usage_stages, "device": device.type,
+            "device_gib": torch.cuda.max_memory_allocated() / 2**30 if cuda else None}
 
 
 def main():
@@ -326,6 +332,7 @@ def main():
     parser.add_argument("config", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--price-only", action="store_true", help="Compute bound from actual lists without opening a CUDA device")
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     if any(args.out.iterdir()):
@@ -334,7 +341,7 @@ def main():
     if "pretraining_lists" in config and (type(config["pretraining_lists"]) is not int or config["pretraining_lists"] < 1):
         parser.error("pretraining_lists must be a positive integer")
     with usage.Scope() as scope:
-        result = price(config) if args.price_only else run(config, args.out)
+        result = price(config) if args.price_only else run(config, args.out, args.device)
     result.update(config=file_digest(args.config), scope=scope.report(), main=usage.process())
     (args.out / ("price.json" if args.price_only else "usage.json")).write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
