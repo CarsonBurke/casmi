@@ -8,6 +8,7 @@ import dataclasses
 from types import SimpleNamespace
 
 import numpy as np
+import polars as pl
 import pytest
 import torch
 from test_e2s_kpack import packed, setup  # noqa: F401  (module fixtures)
@@ -79,9 +80,32 @@ def test_truth_deletion_removes_exactly_the_deleted_members_near_rows(share, nea
 def test_mined_near_column_is_what_deletion_reads():
     """With a mined table's lists, a deleted member loses every row marked near it, whatever delete_near."""
     g, lists, ct = hand()
-    mined = dataclasses.replace(lists, near=np.array([e[5] for e in HAND]), weighted=True)
+    mined = dataclasses.replace(lists, near=np.array([e[5] for e in HAND]), marked=True)
     us, counts = one_unit(g, mined, ct, delete_share=1.0, delete_near=1)
     assert us.col.tolist() == [0, 1, 2, 6, 9] and counts["near_rows_deleted"] == 3
+
+
+def test_mined_table_of_zero_weights_reads_as_kgroups_lists(tmp_path):
+    """A table of kgroups' own non-truth rows at log-weight 0, each list's first NEAREST row of an owner marked near
+    it: the same units as kgroups' lists at delete_near 1, unweighted (the shape kgroups' lists have)."""
+    g, lists, ct = hand()
+    vocab = np.array([f"K{i}" for i in range(9)])
+    rest = [(i, e) for i, e in enumerate(HAND) if e[1] != TRUTH]
+    firsts = {}
+    for i, e in rest:
+        if e[1] == NEAREST:
+            firsts.setdefault(e[2], i)
+    pl.DataFrame({"group": [int(np.searchsorted(g.g_off, i, side="right") - 1) for i, _ in rest],
+                  "row": [e[0] for _, e in rest], "logw": 0.0, "kind": [e[1] for _, e in rest],
+                  "key": [vocab[e[3]] if e[3] >= 0 else "" for _, e in rest],
+                  "near": [e[2] if firsts.get(e[2]) == i else -1 for i, e in rest]}).write_parquet(tmp_path / "m.parquet")
+    mined = Lists.mined(g, lists.key, tmp_path / "m.parquet", vocab)
+    assert mined.marked and not mined.weighted
+    assert (mined.row == lists.row).all() and (mined.key == lists.key).all() and (mined.kind == lists.kind).all()
+    for share in (0.0, 1.0):
+        a_, _ = one_unit(g, lists, ct, delete_share=share, delete_near=1)
+        b_, _ = one_unit(g, mined, ct, delete_share=share, delete_near=1)
+        assert a_.col.tolist() == b_.col.tolist()
 
 
 def test_r_only_units_and_budget():

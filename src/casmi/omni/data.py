@@ -123,7 +123,8 @@ SIZE_BITS = {"mols": 3, "bonds": 3, "formulas": 3, "uspectra": 2, "upeaks": 2, "
 class Lists:
     """Candidate lists, CSR by group (`g_off`), each entry: its store row, kind (kgroups' KINDS, or MINED), owner
     (the mol_id whose quota drew it; a truth's own mol_id), key id (-1: no key), log-weight, near (the mol_id it is a
-    near neighbour of in a mined table, -1). `weighted`: the log-weights are a mining round's (`OmniShape.weighted`)."""
+    near neighbour of in a mined table, -1). `marked`: a mined table's (its `near` decides what a deletion takes);
+    `weighted`: some log-weight is not 0 (`OmniShape.weighted`: a table of zeros reads as kgroups' lists do)."""
 
     g_off: np.ndarray
     row: np.ndarray
@@ -132,6 +133,7 @@ class Lists:
     key: np.ndarray
     logw: np.ndarray
     near: np.ndarray
+    marked: bool = False
     weighted: bool = False
 
     @classmethod
@@ -177,7 +179,8 @@ class Lists:
         return cls(g_off=g_off, row=parts["row"].to_numpy().astype(np.int64),
                    kind=parts["kind"].to_numpy().astype(np.int64), owner=parts["owner"].to_numpy().astype(np.int64),
                    key=parts["key"].to_numpy().astype(np.int64), logw=parts["logw"].to_numpy().astype(np.float32),
-                   near=parts["near"].to_numpy().astype(np.int64), weighted=True)
+                   near=parts["near"].to_numpy().astype(np.int64), marked=True,
+                   weighted=bool(parts["logw"].ne(0).any()))
 
 
 def list_keys(groups: Path, g: Groups) -> tuple[np.ndarray, np.ndarray]:
@@ -360,7 +363,7 @@ def unit_epoch(g: Groups, lists: Lists, ct: CostTables, ucfg: UnitConfig, epoch:
         keep = ~dup
         counts["metric_dups_dropped"] += int(dup.sum())
         for m in g.mol_id[mem[deleted]]:
-            if lists.weighted:
+            if lists.marked:
                 near = (lists.near[a:e] == m) & ~is_truth
             else:
                 near = (kind == NEAREST) & (owner == m) & keep
@@ -697,7 +700,7 @@ def build_plan(cfg, g: Groups, ct: CostTables, lists: Lists | None = None,
                      "units_per_batch": float(per_batch.mean()), "terms_per_batch": float(terms.mean()),
                      "spectra_per_member": float(np.diff(units.spec_off).mean()),
                      "truth_spectra_per_batch": float(truths.mean()), "cols_mean": float(units.n.mean()),
-                     "counts": counts, "caps": caps_dict(u_caps) | {"units": int(u_caps[-1])}, "mined": lists.weighted,
+                     "counts": counts, "caps": caps_dict(u_caps) | {"units": int(u_caps[-1])}, "mined": lists.marked,
                      "digest": units.digest()}
     # The schedule's epoch: rung 1's NLL epoch at `nll_pairs` (one stream has no NLL epoch of its own; at 600k it is
     # the two-stream omni-full2's 694 steps, so the schedule did not move when stream A went).
