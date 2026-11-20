@@ -167,3 +167,14 @@ ananicy-cpp on this machine gives every `bash` process nice -4 (type Doc-View), 
 `nice -n 10 cmd` from an agent shell runs at nice 6 and worker pools have been running *above* normal priority.
 Launch CPU work at an absolute priority: `nice -n $((10 - $(nice))) cmd` or `renice -n 10 -p <pid>` right after
 start (workers inherit from the parent at fork); keep at most 8 workers per agent.
+
+## Correction (codex-hidden, data/tmp/hidden_20261120/RESULT.md): the hidden test is unprofiled
+The local Kaggle `test.parquet` (400 bags, 1,213 scans) is the visible rehearsal: every scan exactly matches an
+Enveda-180 training record (adduct, precursor, peaks, intensities). Every "hidden test" acquisition fact in these
+briefs (timsTOF 20/40/60 eV, ~79% [M+H]+, ~230 peaks, 18.6% negative-mode scans) describes that rehearsal, i.e.
+Enveda-180 synthetic chemistry (median Ertl -1.5, 0% COCONUT/LOTUS), not the private set. The private set's
+acquisition and chemistry are unknown; the public board (133 molecules) is the only direct evidence about it.
+Consequences: neither held panel is known to match the hidden set; keep reading both (enveda-series for Enveda-like
+acquisition, np-series for NP chemistry transfer) plus v3 by source/class, and do not weight them numerically.
+Polarity: on v3 e180 C2 the .510 order scores .797 on negative-only bags vs .860 positive-only (-.039 after
+matching scan counts); 6.75% of rehearsal bags are negative-only and 24.25% mixed.
