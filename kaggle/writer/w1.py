@@ -17,6 +17,10 @@ and what the writer wrote (`written.parquet`).
 
 A failure of the stage fails the run, and so does a stage that read under `MIN_READ` of the queries: a file of the
 frozen ranking alone would score as that release does and say nothing of the writer.
+
+A header `probe` (`PROBES`) makes the release a leaderboard probe: the answers are the stage's, but only queries whose
+issued head has the probe's property keep them; every other query is left unanswered (the frozen release's fallback,
+which scores nothing). Its public score is then the release's credit carried by that subset of the board.
 """
 
 from __future__ import annotations
@@ -36,6 +40,9 @@ import polars as pl
 KEYS = ["qid", "ik14"]
 MIN_READ = 0.5  # of the queries; the visible test and the evaluation's are read in full
 KEPT = 500
+# Probe name -> (candidate rows with the property, whether to answer the queries whose head lacks it instead).
+NP_MEMBER = pl.col("in_coconut") | pl.col("in_lotus")
+PROBES = {"np_head": (NP_MEMBER, False), "not_np_head": (NP_MEMBER, True)}
 
 
 def stage_arguments(release: Path) -> list[str]:
@@ -88,6 +95,26 @@ def staged(cands: pl.DataFrame, args: argparse.Namespace) -> pl.DataFrame:
     return answers
 
 
+def probed(chosen: pl.DataFrame, table: pl.DataFrame, cands: pl.DataFrame, probe: str) -> pl.DataFrame:
+    """`chosen` (qid, smiles list) with the lists emptied where the head lacks (or, inverted, has) the probe's
+    property. The head's identity is its row in the stage's `table` (qid, ik14, smiles), so a written structure that
+    is a ranking row under the writer's own spelling still counts as that row; one that is no ranking row lacks every
+    catalogue property."""
+    having, invert = PROBES[probe]
+    rows = cands.filter(having).select(*KEYS).unique()
+    heads = chosen.select("qid", smiles=pl.col("smiles").list.first()).join(
+        table.select("qid", "ik14", "smiles").unique(["qid", "smiles"]), on=["qid", "smiles"], how="left")
+    if heads["ik14"].null_count():
+        raise ValueError("a probe head is not a row of the stage's table")
+    keep = heads.join(rows, on=KEYS, how="semi")["qid"]
+    answer = pl.col("qid").is_in(keep.implode())
+    out = chosen.with_columns(pl.when(~answer if invert else answer).then(pl.col("smiles"))
+                              .otherwise(pl.lit([], dtype=chosen.schema["smiles"])))
+    answered = out.filter(pl.col("smiles").list.len() > 0).height
+    print(f"probe {probe}: {answered} of {out.height} queries answered", flush=True)
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--release", type=Path, required=True, help="the writer release: casmi-writer.json, run/best.pt")
@@ -103,13 +130,18 @@ def main() -> None:
 
     from casmi import submit
 
+    probe = json.loads((args.release / "casmi-writer.json").read_text()).get("probe")
+    if probe is not None and probe not in PROBES:
+        raise ValueError(f"unknown probe {probe!r}: one of {sorted(PROBES)}")
     answers, write = submit.top_answers, submit.write_submission
     plain: list[pl.DataFrame] = []
 
     def top_answers(cands: pl.DataFrame, score: str, workers: int) -> pl.DataFrame:
         if args.keep is not None:
             plain.append(answers(cands, score, workers))
-        return answers(staged(cands, args), score, workers)
+        table = staged(cands, args)
+        chosen = answers(table, score, workers)
+        return chosen if probe is None else probed(chosen, table, cands, probe)
 
     def write_submission(chosen: pl.DataFrame, queries: pl.DataFrame, sample: Path, out: Path) -> None:
         if args.keep is not None:

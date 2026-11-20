@@ -58,6 +58,7 @@ it reorders within formula, so the frozen release's own datasets stay the bytes 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import subprocess
@@ -457,7 +458,7 @@ def committed_source() -> str:
 
 
 def stage_writer(slug: str, run: Path | None, weight: float | None, top: int, stage: dict[str, str] | None = None,
-                 *, frozen: Path | None = None, data_root: Path | None = None) -> None:
+                 *, frozen: Path | None = None, data_root: Path | None = None, probe: str | None = None) -> None:
     """Stage writer release `slug`: the source tree, `run`'s best.pt as `run/best.pt`, the frozen release's entry
     point (`kaggle/writer/w1.py`) and the header the kernel reads the stage's arguments from (`arguments`:
     `casmi.aligned.serve`'s options by name; `stage` adds to the weight and the shortlist)."""
@@ -484,6 +485,9 @@ def stage_writer(slug: str, run: Path | None, weight: float | None, top: int, st
         checkpoint = run / "best.pt"
         step = int(torch.load(checkpoint, map_location="cpu", weights_only=False)["step"])
         header = {"run": str(run), "step": step, "arguments": {"weight": weight, "top": top, **(stage or {})}, "head": head}
+    header.pop("probe", None)
+    if probe is not None:
+        header["probe"] = probe  # read by the entry point (`w1.py` PROBES), never passed to the stage
 
     def build(out: Path) -> None:
         if frozen is None:
@@ -505,6 +509,14 @@ def stage_writer(slug: str, run: Path | None, weight: float | None, top: int, st
         _write_json(out / "dataset-metadata.json", {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
 
     publish(destination, build)
+
+
+def writer_probes() -> dict:
+    """The probes the writer entry point knows, from the entry point itself."""
+    spec = importlib.util.spec_from_file_location("writer_entry", WRITER)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.PROBES
 
 
 def main() -> None:
@@ -530,6 +542,8 @@ def main() -> None:
     ap.add_argument("--prior-shift", type=Path,
                     help="casmi.prior_shift artifact calibrated on this Stage 2's held-out scores (test-time adaptation)")
     ap.add_argument("--legacy-folds", type=int, help="explicit fold count from an unmanaged ranker's recipe; not provenance")
+    ap.add_argument("--probe", choices=sorted(writer_probes()),
+                    help="make the writer release a leaderboard probe (`kaggle/writer/w1.py` PROBES)")
     ap.add_argument("--overlay", metavar="SLUG")
     ap.add_argument("--frozen-w1", type=Path, help="source W1 overlay for a performance-only copy with the same rankers")
     ap.add_argument("--inverse-catalogue", type=Path, help="bind a separately mounted catalogue cache to the frozen W1 overlay")
@@ -547,13 +561,15 @@ def main() -> None:
         ap.error("--entropy-reference requires --frozen-w1")
     if args.frozen_writer is not None and (not args.writer or args.overlay):
         ap.error("--frozen-writer requires --writer")
+    if args.probe is not None and not args.writer:
+        ap.error("--probe requires --writer")
     if args.data_root is not None and not (args.overlay or args.writer):
         ap.error("--data-root requires --overlay or --writer")
     if args.writer:
         if args.frozen_writer is None and (args.run is None or args.weight is None):
             ap.error("--writer requires --run and --weight")
         stage_writer(args.writer, args.run, args.weight, args.top, dict(x.split("=", 1) for x in args.stage),
-                     frozen=args.frozen_writer, data_root=args.data_root)
+                     frozen=args.frozen_writer, data_root=args.data_root, probe=args.probe)
         return
     try:
         inverse = None if args.inverse is None else inverse_models(args.inverse)

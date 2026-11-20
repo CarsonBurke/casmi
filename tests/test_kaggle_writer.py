@@ -73,7 +73,9 @@ def trees(tmp_path):
     test = tmp_path / "test"
     test.mkdir()
     pl.DataFrame({"qid": [0, 0, 0, 1, 1], "ik14": list("ABCEF"), "smiles": list("abcef"), "formula": ["X"] * 5,
-                  "score": [9.0, 8.0, 7.0, 2.0, 1.0], "other": range(5)}).write_parquet(test / "cands.parquet")
+                  "score": [9.0, 8.0, 7.0, 2.0, 1.0], "other": range(5),
+                  "in_coconut": [True, False, False, False, True], "in_lotus": [False, True, False, False, False],
+                  }).write_parquet(test / "cands.parquet")
     release = tmp_path / "release"
     release.mkdir()
     (release / "casmi-writer.json").write_text(json.dumps({"arguments": {"weight": 2.0, "policy": "interleave"}}))
@@ -117,6 +119,43 @@ def test_compiler_launcher_without_cache_runs_a_frozen_source_without_the_served
     done = run("lambda n: n", compiler=True)
     assert done.returncode == 0, done.stderr
     assert pl.read_csv(root / "submission.csv").rows() == [(0, "w;c"), (1, "f;e")]
+
+
+@pytest.mark.parametrize(("probe", "rows"), [("np_head", [(0, ""), (1, "f;e")]), ("not_np_head", [(0, "w;c"), (1, "")])])
+def test_a_probe_answers_only_the_queries_whose_issued_head_has_its_property(trees, probe, rows):
+    root, run = trees
+    header = root / "release/casmi-writer.json"
+    header.write_text(json.dumps({**json.loads(header.read_text()), "probe": probe}))
+    done = run("lambda n: n", "--keep", str(root / "keep"))
+    assert done.returncode == 0, done.stderr
+    # Query 0's head is the stage's written structure W0, no ranking row; query 1's head F is a COCONUT member.
+    # An emptied list is what the real `write_submission` turns into its fallback answer.
+    assert pl.read_csv(root / "submission.csv").rows() == rows
+    assert pl.read_csv(root / "keep/plain.csv").rows() == [(0, "a;b"), (1, "e;f")]
+
+
+def test_a_probe_reads_a_written_head_that_is_a_ranking_row_as_that_row():
+    spec = importlib.util.spec_from_file_location("writer_entry", W1)
+    w1 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(w1)
+    # Query 0's head is a written spelling "w" of ranking row A, a COCONUT member beyond the shortlist; query 1's head
+    # "x" is a written structure that is no ranking row.
+    chosen = pl.DataFrame({"qid": [0, 1], "smiles": [["w", "b"], ["x", "e"]]})
+    table = pl.DataFrame({"qid": [0, 0, 1, 1], "ik14": ["A", "B", "X", "E"], "smiles": ["w", "b", "x", "e"],
+                          "score": [3.0, 2.0, 3.0, 2.0]})
+    cands = pl.DataFrame({"qid": [0, 0, 1], "ik14": ["A", "B", "E"], "smiles": ["a", "b", "e"],
+                          "in_coconut": [True, False, True], "in_lotus": [False, False, False]})
+    assert w1.probed(chosen, table, cands, "np_head").rows() == [(0, ["w", "b"]), (1, [])]
+    assert w1.probed(chosen, table, cands, "not_np_head").rows() == [(0, []), (1, ["x", "e"])]
+
+
+def test_an_unknown_probe_fails_the_run(trees):
+    root, run = trees
+    header = root / "release/casmi-writer.json"
+    header.write_text(json.dumps({**json.loads(header.read_text()), "probe": "np_tail"}))
+    done = run("lambda n: n")
+    assert done.returncode != 0 and "unknown probe 'np_tail'" in done.stderr
+    assert not (root / "submission.csv").exists()
 
 
 def test_a_stage_without_a_table_fails_the_run(trees):

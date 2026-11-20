@@ -21292,3 +21292,95 @@ GPU used by dc2, measured: 48.0 min before the served re-read, +2.4 (re-read), +
 Scratch kept: `data/tmp/dc2_20261120/{groups,groups_guard,read/*,derived/*,donors/*,report2,report3,twoterm*,strata*}`;
 arith checkpoints rebuilt bit-exactly in `runs/dc2/arith{1,2}`; their per-row reads deleted (~4.3 GPU-min each to
 restore).
+
+### 2026-11-20 · kaggle: the public board as an instrument (submission path, paired power, candidates, a probe) · CPU only
+
+No Kaggle action was taken. Scripts: `scripts/kaggle/lb_power.py` (power, transfer, candidates, probes) and
+`scripts/kaggle/rehearsal_score.py` (scores archived T4 commit outputs on the 400 visible molecules, whose truths are
+recovered by exact spectrum match to Enveda-180 records). Outputs: `data/tmp/kaggle_20261120/{power,rehearsal}/`.
+One independent red-team review was run. It corrected the transfer fit (below) and a probe-matching defect, both
+fixed before this record.
+
+**1. Submission path today.**
+- A full run of the served .510 kernel (`casmi-w1-writer` v4, the script at insert f13f5d1) takes 11,969 s
+  (3.32 h) on T4 against the 9 h limit. Every submission is a full rerun on the hidden set: a commit run on the
+  visible 400 (about 3.3 h) and then the scoring rerun (about 3.4-3.7 h).
+- There is no rerank-only path; the `casmi-ranked.json` check mode writes no submission.
+- A variant at the writer seam (policy, insert gate, probe) is one new writer-release dataset (208 MB,
+  `build_assets.py --writer SLUG --frozen-writer data/kaggle/casmi-writer-c2-insert ...`) plus a kernel push. It
+  needs no new W1 datasets.
+- Main's `kaggle/writer/kernel-metadata.json` still attaches the tail release, and main's kernel script carries the
+  pipefast hooks, so pushing from main does not reproduce v4.
+- Pipefast's faster runtime (projected 36-98 min on T4, never measured there) is blocked. It needs an 85-121 GB
+  upload, and its full-catalogue issued-list gate 22086 failed strict parity (2 of 40 lists).
+- Determinism, measured on Kaggle's own outputs:
+  - Two T4 commit runs of the .498 kernel are byte-identical. Four local replays of W1 are byte-identical.
+  - Plain W1 lists from T4 runs on different days differ on 0, 9 and 16 of 400 molecules. In every case the first
+    difference is at rank 5 or deeper (median 16), and no rehearsal RR changes.
+  - Public jitter from rerunning identical code is therefore below about .001. Pipefast found no 3-repeat
+    byte-identical gate on record.
+
+**2. Paired power of the 133-molecule board.**
+- Model: D = mean over the board of d_i = RR_B − RR_A, so the SD of D is sqrt(f·m2 − Δ²)/sqrt(133). Here f is the
+  share of queries a change touches and m2 = E[d² | touched].
+- With ρ = E[d | touched]/sqrt(m2), the minimum touched share for one-sided α .05 and power .8 is k/(ρ²(1+k)),
+  where k = (z_α + z_β)²/133. That gives 6 board molecules at ρ = 1, 16 at ρ = .6, 66 at ρ = .3, and none
+  possible at ρ = .15.
+- Historical steps touched 15-36% of queries at ρ .4-.7 (eval mix), giving a one-sided MDE of .03-.07 on the board.
+  The observed steps were +.014 and +.012.
+- Transfer from offline to the board, fitted by GLS through the origin with the full covariance of arm errors:
+  - Every public delta shares the reference's 133 draws; the mean error correlation is .29 against W1 and .59
+    against .510. The first, independent-error fit (k ≈ .35-.38 against .510) was wrong for that reason.
+  - Near-incumbent family (10 arms, eval-uniform mix): **k = .23 ± .16**, chi²/dof 1.9, the same for either
+    reference. Per source it is unstable: pub −.11, np −.14, e180 .11.
+  - All 23 arms: k ≈ .72 ± .10, chi²/dof about 5. Large differences transfer; small ones barely do.
+  - So an offline gain must be ≳ .1 before the board can see it. The `sd_public` reported is for the population
+    effect. For public against private with N hidden molecules it scales by sqrt(1 + 133/(N − 133)).
+- Prediction check:
+  - .498 → .510 was +.012 public. Offline it is +.012 pub-only, +.0006 np, +.135 e180, +.056 eval-uniform.
+  - The board matches pub-like and is about 5 SD from e180-like, agreeing with Astra's public_insert read.
+
+**3. Candidates (against .510; offline Δ eval-uniform [pub / np / e180]; board Δ = .23 × offline ± board SD).**
+
+| candidate (branch `gate`) | offline Δ | predicted public | board SD | verdict |
+|---|---|---|---|---|
+| `nomem_lopo` (membership-free gate, panel held out) | +.0016 [−.0037 / −.0048 / +.0111] | +.0004 | .008 | don't submit: invisible and negative on pub/np |
+| `nomem` (formula folds, in-distribution) | +.0080 | +.0019 | .008 | not a transfer read |
+| `full_lopo` (membership-aware gate) | −.0080 | −.0019 | .010 | closed |
+| `full` (in-distribution) | +.0107 | +.0025 | .009 | not a transfer read |
+| oracle per-query shift (ceiling) | +.0386 | +.009 | .012 | even the ceiling is barely visible |
+
+Astra's saved-output policies (public_insert RESULT) and denovo's rank-25 reserve (+.0003) are all within
+±.005 of .510. No ready candidate has an expected public or private gain above noise, so none is worth a slot for
+score.
+
+**4. A probe that is worth a slot: NP-head mask.**
+- What it does: the .510 run, with answers kept only where the issued head is a COCONUT/LOTUS candidate row. Every
+  other query is left unanswered (fallback `CCO`).
+- What it measures: the share F of the board's .510 credit on NP-headed queries. probe(S) + probe(not S) = .510 up
+  to the ≤.001 jitter and 3-decimal rounding.
+- Offline F by mix (from the eval fused-head flags, which differ from the issued head on 4 of 2,749 queries): pub
+  .78, np .80, native judge .80, eval-uniform .49, e180 .00. On the visible rehearsal 0 of 400 heads are NP
+  members. The board SD of the probe score is about .04, so the SD of F is about .08.
+- **Pre-registered:** probe score .40 [.32, .48] if the hidden set is NP/pub-like (working assumption from H1 and
+  the .498 → .510 step); ≤ .02 if Enveda-like; .25 at the eval mix. The Enveda-like share of hidden credit is then
+  e ≈ 1 − F/.79 ± .1.
+  - Read F ≥ .65 as: board credit sits on catalogue-NP queries, so weight the np-series panels and NP/catalogue
+    features.
+  - Read F ≤ .30 as: Enveda-like synthetic chemistry dominates, so weight enveda-series.
+- Implementation:
+  - `kaggle/writer/w1.py` reads `probe` from the release header (`PROBES`) and matches the head by (qid, ik14)
+    through the stage's table, so a written spelling of a ranking row counts as that row.
+  - `build_assets.py --probe` writes the header field. Tests are in `tests/test_kaggle_writer.py`.
+  - On the archived eval lists the probe answers exactly the 1,315 of 2,749 queries whose fused head is an NP
+    member (1,315/1,315 agree, 0 extra).
+  - Staged release: `data/kaggle/casmi-writer-c2-insert-probe-nphead`. Its `src` and checkpoint are byte-identical
+    to the .510 release; only the header, `w1.py` and `compile_cache.py` differ. Kernel directory:
+    `data/tmp/kaggle_20261120/kernel-probe-nphead`.
+
+**What would make the board sharper.** Variants with high ρ (changes confined to queries where the evidence says
+they help) need far fewer touched molecules. Subset probes, which split .510's credit along a runtime-observable
+property, give about .04-SD reads of quantities no offline panel identifies. The cheapest speed-up per variant, not
+built, is a commit run on a few visible queries, with the full set only on the scoring rerun. It saves about 3.2 h
+per submission, at the cost of the full-scale T4 rehearsal; that is acceptable only for seam-level variants of the
+proven .510 path.
