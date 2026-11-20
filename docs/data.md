@@ -466,3 +466,14 @@ peak rows for 2,743 queries. Its lookup added two entries to the existing
 `graph_cache().rows` path. One lacks a usable graph. The
 [bank receipt](../data/tmp/judge_analog_20261119/eval/build.json) records
 the retrieval and validation resource use.
+
+The eval bank's `conditions.npy` adds 1.0 MiB for 21,931 donor/acquisition
+alignments. It stores equality and availability for the library label,
+instrument family, instrument text and adduct, plus recorded collision-energy
+differences with a comparable-unit flag. Library equality uses the same
+`lib` field as Astra's deposit comparison. It has library-level resolution.
+The [condition builder](../scripts/rerank/analog_conditions.py) joins the
+physical rows back to the registered corpus and extension spectrum metadata.
+The [condition receipt](../data/tmp/judge_analog_20261119/eval/conditions.json)
+binds its rows to the donor table. The bank loads this evidence by default.
+Use `conditioned=False` for the same-roster, zero-context control.

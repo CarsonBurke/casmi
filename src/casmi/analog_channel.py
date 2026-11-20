@@ -12,6 +12,7 @@ import torch
 from torch import nn
 
 from casmi.aligned.head import Channel
+from casmi.analog_conditions import CONDITION_FIELDS
 from casmi.analog_evidence import PEAK_FIELDS
 from casmi.analogs import TOL_DA
 from casmi.molgraph import HEADER, GraphStore, graph_cache
@@ -30,6 +31,7 @@ class AnalogBatch:
     peaks: torch.Tensor
     peak_donor: torch.Tensor
     context: torch.Tensor
+    conditions: torch.Tensor
     donor_slots: torch.Tensor
     pair_query: torch.Tensor
 
@@ -69,7 +71,7 @@ def _graph_inputs(store: GraphStore, rows: np.ndarray) -> tuple[np.ndarray, ...]
 class AnalogBank:
     """Read donors in query order and gather each batch's donor graph and scan match only once."""
 
-    def __init__(self, path: Path, query_input: Path, graphs: GraphStore | None = None):
+    def __init__(self, path: Path, query_input: Path, graphs: GraphStore | None = None, *, conditioned: bool = True):
         manifest = json.loads((path / "build.json").read_text())
         if manifest["query_input"] != file_digest(query_input):
             raise ValueError("the analog bank belongs to a different query table")
@@ -86,6 +88,15 @@ class AnalogBank:
             raise ValueError("analog bank donor rows must be grouped by query in ascending order")
         self.rows = d["graph_row"].to_numpy()
         self.context = d.select("sim", pl.col("delta_mz") / 500.0, pl.col("shift_usable").cast(pl.Float32)).to_numpy()
+        if conditioned:
+            receipt = json.loads((path / "conditions.json").read_text())
+            if receipt["donors"] != file_digest(path / "donors.parquet") or tuple(receipt["fields"]) != CONDITION_FIELDS:
+                raise ValueError("analog acquisition conditions do not match the donor rows or schema")
+            self.conditions = np.load(path / "conditions.npy", mmap_mode="r")
+            if self.conditions.shape != (len(d), len(CONDITION_FIELDS)):
+                raise ValueError("incorrect analog acquisition condition dimensions")
+        else:
+            self.conditions = np.zeros((len(d), len(CONDITION_FIELDS)), np.float32)
         self.peaks = np.load(path / "peaks.npy", mmap_mode="r")
         self.peak_off = np.load(path / "peak_off.npy", mmap_mode="r")
         self.k = manifest["k"]
@@ -105,7 +116,7 @@ class AnalogBank:
         peaks[:, :2] /= 500
         peaks[:, [4, 6]] /= TOL_DA
         inputs = (*_graph_inputs(self.graphs, graph), donor_graph)
-        evidence = (peaks, peak_seg, self.context[donor], slots, pair_query)
+        evidence = (peaks, peak_seg, self.context[donor], self.conditions[donor], slots, pair_query)
         return AnalogBatch(*(torch.from_numpy(a) for a in inputs), len(graph),
                            *(torch.from_numpy(a) for a in evidence))
 
@@ -128,7 +139,9 @@ class AnalogChannel(nn.Module):
         self.atom = nn.Linear(N_ATOM_FEAT, width)
         self.bond = nn.Linear(N_BOND_FEAT, width)
         self.graph_updates = nn.ModuleList(nn.Linear(2 * width, width) for _ in range(2))
-        self.peak = nn.Sequential(nn.Linear(len(PEAK_FIELDS), width), nn.SiLU(), nn.Linear(width, width))
+        self.peak = nn.Linear(len(PEAK_FIELDS), width)
+        self.condition = nn.Linear(len(CONDITION_FIELDS), width, bias=False)
+        self.peak_out = nn.Linear(width, width)
         self.donor = nn.Linear(2 * width + 3, width)
         self.candidate = nn.Linear(candidate_width, width)
         self.value = nn.Linear(width, width)
@@ -142,7 +155,8 @@ class AnalogChannel(nn.Module):
             neighbors = _mean(h[src] + bond, dst, len(h))
             h = h + nn.functional.silu(layer(torch.cat((h, neighbors), -1)))
         graphs = _mean(h, batch.atom_graph, batch.graph_count)
-        peak = _mean(self.peak(batch.peaks), batch.peak_donor, len(batch.donor_graph))
+        peak = self.peak(batch.peaks) + self.condition(batch.conditions)[batch.peak_donor]
+        peak = _mean(self.peak_out(nn.functional.silu(peak)), batch.peak_donor, len(batch.donor_graph))
         evidence = torch.cat((graphs[batch.donor_graph], peak, batch.context), -1)
         return nn.functional.silu(self.donor(evidence))
 

@@ -7,6 +7,7 @@ import torch
 
 from casmi.aligned.head import Judge, PairTable, list_loss
 from casmi.analog_channel import AnalogBank, PairAnalogChannel
+from casmi.analog_conditions import CONDITION_FIELDS, condition_features
 from casmi.analog_evidence import mirror_exclusions, peak_evidence, shift_usable
 from casmi.molgraph import GraphStore, graph_cache
 from casmi.receipt import file_digest
@@ -46,7 +47,15 @@ def test_pairtable_judge_trains_through_analog_channel(tmp_path):
     np.save(tmp_path / "peak_off.npy", [0, 1, 2])
     record = np.array([2, 1, 0, *([1] * 9), *([2] * 9), 0, 1, 1, 0, 0], np.uint8)
     store = GraphStore(record, np.array([0, len(record)]))
+    condition = np.zeros((2, len(CONDITION_FIELDS)), np.float32)
+    condition[:, 0] = 1
+    np.save(tmp_path / "conditions.npy", condition)
+    (tmp_path / "conditions.json").write_text(json.dumps({
+        "donors": file_digest(tmp_path / "donors.parquet"), "fields": CONDITION_FIELDS,
+    }))
     bank = AnalogBank(tmp_path, q, graphs=store)
+    control = AnalogBank(tmp_path, q, graphs=store, conditioned=False)
+    assert not control.batch(np.array([15])).conditions.any()
     with pytest.raises(ValueError, match="different query table"):
         AnalogBank(tmp_path, tmp_path / "donors.parquet", graphs=store)
     b = bank.batch(np.array([15, 3, 15]))
@@ -72,3 +81,19 @@ def test_pairtable_judge_trains_through_analog_channel(tmp_path):
     assert torch.isfinite(score).all()
     grad = channel.encoder.donor.weight.grad
     assert grad is not None and torch.isfinite(grad).all() and grad.abs().sum() > 0
+    cond_grad = channel.encoder.condition.weight.grad
+    assert cond_grad is not None and torch.isfinite(cond_grad).all() and cond_grad.abs().sum() > 0
+
+
+def test_condition_comparison_distinguishes_unknown_and_mismatch():
+    query = pl.DataFrame({"lib": ["a", "a", "unknown"], "domain": ["qtof"] * 3,
+                          "instrument": ["QTOF", "QTOF", None], "adduct": ["[M+H]+"] * 3,
+                          "ce": [[20., 40.], [25.], None], "ce_units": ["eV", "NCE", None]})
+    donor = pl.DataFrame({"lib": ["b", "a", None], "domain": ["qtof", "itft", "unknown"],
+                          "instrument": [" qtof ", "itft", None], "adduct": ["[M+H]+", "[M+Na]+", None],
+                          "ce": [[20.], [25.], [10.]], "ce_units": ["ev", "eV", "eV"]})
+    got = condition_features(query, donor)
+    np.testing.assert_allclose(got[:, :8], [[1, 0, 1, 1, 1, 1, 1, 1],
+                                           [1, 1, 1, 0, 1, 0, 1, 0],
+                                           [0, 0, 0, 0, 0, 0, 0, 0]])
+    np.testing.assert_allclose(got[:, 8:], [[1, .2, .4, .2], [0, 0, 0, 0], [0, 0, 0, 0]])
