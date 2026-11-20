@@ -1,7 +1,8 @@
 """A c2 checkpoint's served read of every roster identity of a held series panel (Enveda, NP).
 
     PYTHONPATH=src python scripts/dc2/panel.py spell PANEL OUT              # CPU: the panel's candidate store
-    PYTHONPATH=src python scripts/dc2/panel.py read RUN PANEL CANDS OUT     # GPU (mlq): RUN/best.pt on every identity
+    PYTHONPATH=src python scripts/dc2/panel.py stage PANEL CANDS STAGED      # CPU: the read's host inputs
+    PYTHONPATH=src python scripts/dc2/panel.py read RUN STAGED OUT [--dry N] # GPU (mlq): RUN/best.pt on every identity
     PYTHONPATH=src python scripts/dc2/panel.py twoterm PANEL OUT ARM=READ_DIR ...  # CPU: standalone q + c b, cross-fit
 
 PANEL is `data/bench/<panel>` (catalogue-v1/rosters.parquet, input-v1/input/{queries.parquet,spectra_store}). A query's
@@ -11,8 +12,8 @@ are one structure, so the representative's read is the identity's.
 
 The read is the served one, `casmi.aligned.serve.likelihoods`: each structure's RDKit canonical spelling
 (`write_candidates`), read by `ListReader` with the formula-only pass, the query's own spectra (known adducts) and its
-formula, at `casmi.device.amp_dtype` precision. `spell` builds the store once per panel on the CPU, so the GPU jobs
-read it. Writes OUT/eval.parquet: (qid, isomer_row, q_cond, q_prior), the panel's score join, which
+formula, at `casmi.device.amp_dtype` precision. `spell` builds the store and `stage` the pairs once per panel on the
+CPU, so a GPU job only plans and reads; `read --dry N` runs that job's path on the CPU first (see `read`). Writes OUT/eval.parquet: (qid, isomer_row, q_cond, q_prior), the panel's score join, which
 `scripts/dc2/twoterm.py --join qid isomer_row` reads; and OUT/read.json (cost, coverage).
 
 `twoterm` is the standalone half of the two-term sweep on a panel, which needs no stage 2: PMI + w b (PMI = q_cond -
@@ -90,50 +91,101 @@ def spell(panel: Path, out: Path) -> None:
     print(json.dumps(report, default=str), flush=True)
 
 
-def read(run: Path, panel: Path, cands: Path, out: Path) -> None:
-    import torch
-
-    from casmi import usage
-    from casmi.aligned.score import Candidates, ListReader, plan
-    from casmi.aligned.serve import Served
+def stage(panel: Path, cands: Path, out: Path) -> None:
+    """The read's host inputs, built once on the CPU: the readable pairs (qid, isomer_row, candidate row of `cands`),
+    their formulas' element counts and the query bounds; the queries' spectra."""
+    from casmi.aligned.score import Candidates
     from casmi.inverse.annotate import formula_counts
-    from casmi.receipt import file_digest
-    from casmi.spectra import SpectrumStore
 
     start = time.monotonic()
     t, meta = pairs(panel)
     spell_report = json.loads((cands.parent / "spell.json").read_text())
     if spell_report["isomer_store"] != meta["isomer_store"] or spell_report["pairs"] != t.height:
         raise ValueError("the candidate store was spelled for another roster")
-    queries = roster(panel).select("qid", "spectra")
-    served = Served.load(run, queries, SpectrumStore(panel / "input-v1/input/spectra_store"))
     store = Candidates(cands)
     c = store.rows(t["isomer_row"].cast(pl.String))
     formula = formula_counts(t["formula"].to_list())
     readable = (formula.sum(1) > 0) & store.canonical[c]
-    r, c, formula = t.filter(pl.Series(readable)), c[readable], formula[readable]
+    out.mkdir(parents=True, exist_ok=True)
+    t.select("qid", "isomer_row").write_parquet(out / "pairs.parquet")
+    np.save(out / "readable.npy", readable)
+    np.save(out / "cand.npy", c[readable])
+    np.save(out / "formula.npy", formula[readable])
+    roster(panel).select("qid", "spectra").write_parquet(out / "queries.parquet")
+    report = {"panel": str(panel.resolve()), "cands": str(cands.resolve()), "pairs": t.height, "readable": int(readable.sum()),
+              "seconds": time.monotonic() - start}
+    (out / "stage.json").write_text(json.dumps(report, indent=1) + "\n")
+    print(json.dumps(report), flush=True)
+
+
+def read(run: Path, staged: Path, out: Path, dry: int = 0) -> None:
+    """RUN/best.pt over the staged pairs (GPU). `dry` > 0: the same path on the CPU over the first `dry` queries,
+    with the model's scores replaced by NaN (the writer runs only under CUDA graphs): staging, the spectra, `plan`'s
+    packing, the score columns, the saved arrays and the final write all run as in the job."""
+    import torch
+
+    from casmi import usage
+    from casmi.aligned.score import Candidates, ListReader, aggregate, plan
+    from casmi.receipt import file_digest
+    from casmi.spectra import SpectrumStore
+
+    start = time.monotonic()
+    info = json.loads((staged / "stage.json").read_text())
+    panel, store = Path(info["panel"]), Candidates(Path(info["cands"]))
+    t = pl.read_parquet(staged / "pairs.parquet")
+    readable = np.load(staged / "readable.npy")
+    c, formula = np.load(staged / "cand.npy"), np.load(staged / "formula.npy")
+    queries = pl.read_parquet(staged / "queries.parquet")
+    r = t.filter(pl.Series(readable))
+    if dry:
+        keep = set(queries["qid"].head(dry).to_list())
+        sel = r["qid"].is_in(list(keep)).to_numpy()
+        r, c, formula = r.filter(pl.Series(sel)), c[sel], formula[sel]
+        t, queries = t.filter(pl.col("qid").is_in(list(keep))), queries.filter(pl.col("qid").is_in(list(keep)))
     qid = r["qid"].to_numpy()
     bounds = np.flatnonzero(np.r_[True, qid[1:] != qid[:-1], True])
+    spectra = SpectrumStore(panel / "input-v1/input/spectra_store")
     out.mkdir(parents=True, exist_ok=True)
     with usage.Scope() as scope:
-        reader = ListReader(served.model, served.device, prior=True)
         tic = time.monotonic()
-        with torch.inference_mode():
-            p = plan(served.acquired, served.model.config, store, c, bounds,
-                     [served.own.get(int(q)) for q in qid[bounds[:-1]]], formula, random=False)
-            scores = reader.read(p, log=lambda m: print(f"writer: {m}, {time.monotonic() - start:.0f}s", flush=True))
+        if dry:
+            from casmi.aligned.pack import Acquired
+            from casmi.aligned.serve import query_rows
+            from casmi.aligned.writer import config_of
+            from casmi.denovo.tokens import Vocab
+
+            state = torch.load(Path(run) / "best.pt", map_location="cpu", weights_only=False, mmap=True)
+            config, step = config_of(state["config"]), int(state["step"])
+            rows, own = query_rows(queries, spectra)
+            acquired = Acquired.of(spectra, rows, Vocab(tuple(state["vocab"])))
+            p = plan(acquired, config, store, c, bounds, [own.get(int(q)) for q in qid[bounds[:-1]]], formula,
+                     random=False)
+            batches = sum(1 for _ in p.batches)
+            scores = aggregate(p.table_row, p.first, np.full((len(p.table_row), 2), np.nan), p.rows)
+            precision, gpu_s, peak = "dry", 0.0, 0.0
+        else:
+            from casmi.aligned.serve import Served
+
+            served = Served.load(run, queries, spectra)
+            step = served.step
+            reader = ListReader(served.model, served.device, prior=True)
+            with torch.inference_mode():
+                p = plan(served.acquired, served.model.config, store, c, bounds,
+                         [served.own.get(int(q)) for q in qid[bounds[:-1]]], formula, random=False)
+                scores = reader.read(p, log=lambda m: print(f"writer: {m}, {time.monotonic() - start:.0f}s", flush=True))
+            precision, batches, gpu_s = str(reader.steps[0].dtype).removeprefix("torch."), reader.batches, reader.gpu_s
+            peak = torch.cuda.max_memory_allocated() / 2**30
         read_s = time.monotonic() - tic
     # The GPU's work first, before anything can fail on it: the served columns (`serve.likelihoods`) per readable row.
     q_cond, q_prior = scores["writer_canon"], scores["writer_prior"]
     np.savez(out / "scores.npz", qid=qid, isomer_row=r["isomer_row"].to_numpy(), q_cond=q_cond, q_prior=q_prior)
     got = r.select("qid", "isomer_row", q_cond=pl.Series(q_cond), q_prior=pl.Series(q_prior))
-    t.select("qid", "isomer_row").join(got, on=["qid", "isomer_row"], how="left", maintain_order="left").with_columns(
+    t.join(got, on=["qid", "isomer_row"], how="left", maintain_order="left").with_columns(
         pl.col("q_cond", "q_prior").fill_nan(None)).write_parquet(out / "eval.parquet")
-    report = {"checkpoint": file_digest(Path(run) / "best.pt"), "step": served.step, "panel": str(panel),
-              "pairs": t.height, "readable": int(readable.sum()), "scored": int(np.isfinite(q_cond).sum()),
-              "precision": str(reader.steps[0].dtype).removeprefix("torch."), "batches": reader.batches,
-              "gpu_s": reader.gpu_s, "read_s": read_s, "seconds": time.monotonic() - start,
-              "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30, "scope": scope.report(), "main": usage.process()}
+    report = {"checkpoint": file_digest(Path(run) / "best.pt"), "step": step, "panel": str(panel), "dry": dry,
+              "pairs": t.height, "readable": r.height, "scored": int(np.isfinite(q_cond).sum()),
+              "precision": precision, "batches": batches, "gpu_s": gpu_s, "read_s": read_s,
+              "seconds": time.monotonic() - start, "gpu_peak_gb": peak, "scope": scope.report(), "main": usage.process()}
     (out / "read.json").write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps(report), flush=True)
 
@@ -205,11 +257,15 @@ def main() -> None:
     s = sub.add_parser("spell")
     s.add_argument("panel", type=Path)
     s.add_argument("out", type=Path)
+    g = sub.add_parser("stage")
+    g.add_argument("panel", type=Path)
+    g.add_argument("cands", type=Path, help="the panel's `spell` OUT/cands")
+    g.add_argument("out", type=Path)
     r = sub.add_parser("read")
     r.add_argument("run", type=Path)
-    r.add_argument("panel", type=Path)
-    r.add_argument("cands", type=Path, help="the panel's `spell` OUT/cands")
+    r.add_argument("staged", type=Path, help="the panel's `stage` OUT")
     r.add_argument("out", type=Path)
+    r.add_argument("--dry", type=int, default=0, help="CPU, the first DRY queries, NaN scores: the job path")
     t = sub.add_parser("twoterm")
     t.add_argument("panel", type=Path)
     t.add_argument("out", type=Path)
@@ -217,8 +273,10 @@ def main() -> None:
     args = ap.parse_args()
     if args.cmd == "spell":
         spell(args.panel, args.out)
+    elif args.cmd == "stage":
+        stage(args.panel, args.cands, args.out)
     elif args.cmd == "read":
-        read(args.run, args.panel, args.cands, args.out)
+        read(args.run, args.staged, args.out, args.dry)
     else:
         twoterm(args.panel, args.out, {k: Path(v) for k, v in (a.split("=", 1) for a in args.arms)})
 
