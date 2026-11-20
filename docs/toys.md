@@ -118,3 +118,13 @@ Results and status: ABLATIONS.md entries named `toy-*`.
   matched spectrum swaps have only 8 NP queries. So the writer's samples carry structure information that no single
   complete proposal holds. The cheap use is site/edit ranking on existing misses; it does not yet justify training a
   new NP writer.
+- Writer outputs on natural lists (2026-11-20, Astra, `astra/challenge_writer/writer.json`). On all 688 clean-z
+  queries, the actual writes plus the full same-formula DB were scored with no truth injection:
+  - writer order: RR@25 .031;
+  - f0 ranking the writes: .080; f0 on the union with the DB: .079; f0 + .1 x conditional writer score: .085;
+  - on 171 NP-like rows: .028 / .036 / .043.
+
+  So ranking the current writer's output is recoverable, and F should rank writes. f0 has warm-up exposure, and
+  no DB here contains the truth, so this does not measure displacement of C1/C2 answers; judge that on mixed natural
+  lists. The historical kill of q in F measured inserted-answer lists (.374 -> .225). On actual outputs, q helps
+  slightly (.079 -> .085). Subtracting q on misses fails (-.234).
