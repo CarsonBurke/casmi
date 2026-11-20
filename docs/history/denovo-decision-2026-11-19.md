@@ -241,3 +241,32 @@ provisional host RSS 2.2 GiB. F scoring, any new trajectory collection and end-t
 natural decoder evaluations are separate work items. Scope them from measured cache
 coverage and present the full cost before queueing the fit. Neither the crossed read
 nor training was queued in D4.
+
+## T-D · F-selected full-model prefixes
+
+Run the FRIGID audit proposal at 512 extra draws under three policies: a fresh A restart,
+A-selected archived prefixes and F-selected archived prefixes. Freeze 100 clean-z NP-like
+and 100 other archive misses; use the original true formula and acquired bags. Give each
+of eight distinct stems 64 draws where possible. Both selectors use the same finite-F,
+spellable roster and the same blind stem length for each query. Copy one prefix KV state
+into its draw lanes. Record actual paid and live sequence positions. Decode with the
+registered graph RNG, which makes the restart a contemporary control for both guided
+arms. The original archived batches used an earlier RNG implementation.
+
+After generation, count natural exact keys and keep at most 32 incremental keys per
+arm. F scores compete with the same full catalogue bucket and archived A writes.
+This answer-only cohort has no incumbent truth loss by construction. The endpoint
+cannot price displacement on the mixed production lists. Using f0 for both parent
+selection and final scoring also couples those two steps. An exact-key reach change is
+independent of that final score. An improvement over the restart and A-selected prefix
+is evidence for steering. A failure narrows the literal-prefix mechanism while leaving
+partial-graph completion and fragment-conditioned generation open. [Frozen protocol and costs](../../data/tmp/td_20261119/PREDICTIONS.md)
+
+The completed test reached four new identities with F prefixes, four with unrestricted
+restart and two with A prefixes. The common cap retained three, one and zero respectively.
+F-prefix gains were confined to non-NP queries. F-prefix RR .00342 trailed restart .00500,
+while costing .697 times its decoder lane-steps after the archived F scores were supplied.
+The ≥5 retained-extra gate failed. The next candidate for the physics interface is an
+evidence-conditioned decoder or completion mask that can change the encoding of a retained
+graph. F's score of the whole parent provides too weak a basis for choosing a fixed lexical
+stem in this experiment. [Paired outcomes](../../data/tmp/td_20261119/evaluation.json)

@@ -556,3 +556,39 @@ binds source hashes and resources. Builder
 [external-arm exporter](../scripts/physics/export_arm.py) maps exact
 physical view scores back to c2-rank's query/drawing IDs, retaining missing
 outputs when any requested scan is unsupported.
+
+### T-D forced-prefix steering
+
+`data/tmp/td_20261119/` holds the prospective 200-query clean-z A-miss test. `plan.parquet`
+(63,822 B) stores the original wpack2 acquisition rows and 8–24-token blind stems for
+both selection rules. `plan.json` (1,311 B) records eligibility, cached truth-path
+overlap, vocabulary and build cost. Builder `scripts/denovo/td_plan.py` uses the archived
+A writes and f0 scalars, plus the v3 query builder at novel-read 1275dbe. The generator
+`td_decode.py` uses the RNG-fixed aligned revision d20266e, and saves compact
+`tokens.npy` and `logp.npy` for all 307,200 paths, with `decode.json` binding the plan,
+checkpoint and scope. The raw tape is about 49 MiB, and is also the incremental probability
+audit input.
+
+`td_keys.py` normalizes each distinct raw spelling once into the scratch
+`lexical_chemistry.parquet` using the registered skeleton definition. It reads the
+existing truth graph digests and appends exact keys through the shared
+`metric_keys_nostereo` cache. Outputs `reach.parquet` and `reach.json` cover all
+query/arm pairs, and `proposals.parquet` holds up to 32 incremental keys per arm on
+queries with a natural hit. `td_score.py` reads exact matching f0 graph/bag sums and
+uses the existing packed spectra, graph store and f0 read for new supported pairs.
+Its `rr.parquet` and `evaluation.json` feed the T-D decision. Compute receipts and
+retained outputs for the completed read are recorded in ABLATIONS.
+
+`hit_paths.parquet` (2,468 B) pins each successful T-D draw to its exact tape and
+matched D1 spelling row, if present, with both log probabilities. `hit_paths.json`
+(667 B) records the numerical comparison and scoped CPU use. Builder
+`scripts/denovo/td_path_audit.py` reads the existing lexical/metric caches and raw tape.
+Consumers are the T-D ABLATIONS entry and follow-up likelihood parity checks.
+
+The T-D F verification leaves `drawings.parquet` (actual drawn-store SIDs), the physical
+score roster, and `f0/` with 1,587 log likelihoods bound to the reused L2 packed spectra.
+The archived reader at basin's snapshot wrote those scalars. `f0/publication_usage.json`
+records CPU recovery of its 316 score rows, and `evaluation.json` plus `rr.parquet` issue
+the complete 600 query/arm RR observations. T-D read those F scores and discarded
+zero-hit query scoring by construction. See the T-D entry in ABLATIONS for coverage
+and queue costs.
