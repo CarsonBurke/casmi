@@ -20021,7 +20021,7 @@ for Enveda due to no eligible exact repeats.
 The raw >50% stratum covers 1,451 of all 2,750 bags. The table excludes
 zero-weight bags. Intervals use the paired formula-cluster bootstrap.
 [C2 firsts, strata and all confidence intervals](data/tmp/physics_20261119/c2_peak_graft/input_raw/placement/paired_summary.tsv) ·
-[Exact replay and hashes](data/tmp/physics_20261119/c2_peak_graft/input_raw/placement/paired_report.json).
+[Exact replay and hashes](docs/history/c2-full-peak-placement-2026-11-20.json).
 
 22195 passed the zero-graft CUDA parity and backward profile, pricing the
 initial chain at 552 GPU-s. 22201 spent 100 s before an asynchronous
