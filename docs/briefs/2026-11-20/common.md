@@ -190,3 +190,9 @@ The GPU runs one mlq job at a time only because every job declares `--max-parall
 memory is under ~12 GB, or that is host-bound (reads, scoring, small models), should declare
 `--max-parallel-runs 2` (or 3 if under ~8 GB) so it can share the 5090 with another such job. Keep 1 for large
 training runs that saturate the GPU (judge base) and for timing benchmarks.
+
+## Aim (user, restated)
+The goal is the model that gets as close to 100% on the board as possible, not the next +.01-.05. The spectra carry
+the information (references reach ~.9) and some truths are absent from every catalogue. Judge designs by whether
+they can approach that ceiling, not by whether they beat .510 next week; incremental board-transfer arithmetic is a
+tool for choosing submissions, not for choosing research directions.
