@@ -142,6 +142,8 @@ ARMS = {
     "judge+f0": (False, False, ("eval_row",)),
     "judge@1/4": (False, False, ("eval_row",)),
     "judge@1/2": (False, False, ("eval_row",)),
+    "judge+analog64": (False, False, ("eval_row",)),
+    "judge+analog128": (False, False, ("eval_row",)),
     "judge+hn": (False, False, ("eval_row", "hn_row")),
     "judge+hn-mined": (False, False, ("eval_row", "hn_row")),
     "judge+hn-random": (False, False, ("eval_row", "hn_row")),
@@ -160,15 +162,18 @@ HN_ROWS = 16  # hn bags a step (~one pass over the training bags an epoch)
 # truth is never a reach edit, so head+prov+kgcol is doubly diagnostic.)
 # +f0front / +f0raw / +f0: rerank's centred-f0 table channel (`casmi.aligned.f0_centre.f0_channel`): the frontier bit
 # alone (control), raw + support + frontier (centre zeroed), and raw + shrunk centre + support + frontier.
-F0 = ROOT / "data/tmp/f0_centre_20261119/features.parquet"
+F0 = ROOT / "data/tmp/f0_centre_20261119/frontier/features.parquet"  # published by rerank's job 21852
 # -q0: writer-free judge (`Judge(writer_free=True)`: every c2 term masked); without a channel it is spectrum-blind (a
 # structure-and-provenance control), with the analog channel its spectrum evidence is the library's alone
 # +analog: rerank's library-analog channel with each donor's acquisition conditions (library, instrument, adduct,
 # CE differences: `casmi.analog_conditions`); +analog0: the same channel with zero conditions (the paired control)
 ANALOG = ROOT / "data/tmp/judge_analog_20261119/eval"  # rerank's library-analog bank (`casmi.analog_channel`)
+# +analog64 / +analog128: the same donor rows, conditions and query input with the query and donor peaks capped at 64
+# and 128 after the same 1% cleaning (2,651 of 21,931 alignments change): the peak-cap arm on identical rows
+ANALOG_CAPS = {"64": ROOT / "data/tmp/judge_analog_20261119/eval64", "128": ROOT / "data/tmp/judge_analog_20261119/eval128"}
 
 
-PARTS = ("base", "analog", "q0", "f0", "curve", "hn")  # train jobs: the analog arms apart (each a GPU slice); files carry the part's name
+PARTS = ("base", "analog", "q0", "f0", "curve", "hn", "peaks")  # train jobs: the analog arms apart (each a GPU slice); files carry the part's name
 
 
 def part_of(arm: str) -> str:
@@ -178,6 +183,8 @@ def part_of(arm: str) -> str:
         return "curve"
     if "+hn" in arm:
         return "hn"
+    if arm.endswith(("+analog64", "+analog128")):
+        return "peaks"
     if "+f0" in arm:
         return "f0"
     return "analog" if arm.endswith(("+analog", "+analog0")) else "base"
@@ -276,7 +283,7 @@ def train(out: Path, part: str) -> None:
             folded = "eval_row" in sources
             for f in range(FOLDS if folded else 1):
                 tic = time.perf_counter()
-                analog = arm.endswith(("+analog", "+analog0"))
+                analog = arm.endswith(("+analog", "+analog0", "+analog64", "+analog128"))
                 # per fit seeds, the same for an arm with and without a channel (the channel draws from its own)
                 torch.manual_seed(f)
                 if arm.startswith("judge"):
@@ -284,7 +291,10 @@ def train(out: Path, part: str) -> None:
                     if analog:
                         with torch.random.fork_rng(devices=[]):
                             torch.manual_seed(1000 + f)
-                            channels = [PairAnalogChannel(bank0 if arm.endswith("0") else bank, qid)]
+                            cap = arm.removeprefix("judge+analog")
+                            use = (AnalogBank(ANALOG_CAPS[cap], EVAL / "queries.parquet", graphs=bank.graphs) if cap in ANALOG_CAPS
+                                   else bank0 if arm.endswith("0") else bank)
+                            channels = [PairAnalogChannel(use, qid)]
                     if "+f0" in arm:
                         channels = [f0_channel(F0, p.select("qid", "drawing_id"), centred=arm.endswith("+f0"),
                                                frontier_only=arm.endswith("front")).to(dev)]
