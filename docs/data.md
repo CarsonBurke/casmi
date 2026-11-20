@@ -383,6 +383,13 @@ and summed teacher-forced losses under six token laws for 6,192 distinct cached 
 known-path reach and costs (5,609 B). The builder is `scripts/denovo/decoder_law.py`, job
 21698. The graph-mass decision and the D1 entry in ABLATIONS consume these outputs.
 
+The D1 draw-budget export `draw_budget.parquet` (22,422 B) gives each of 688 clean-z
+targets its cached spelling support, expected reach at 512 draws, and draw count for
+50% reach of the known paths. `draw_budget.json` (839 B) binds the existing score file
+and records quantiles and scoped cost. Builder `python -m scripts.denovo.draw_budget`
+reads the baseline masked scores and reconciles the original D1 summaries. The lead's
+reach diagnosis and the D1 ABLATIONS entry consume the export.
+
 `headroom.json` (5,793 B) is the D2 source/formula ceiling and mixture grid from the D0
 receipts, built by `scripts/denovo/headroom.py`. `series_reach.json` (3,807 B) carries the
 1,313-query D3 comparison as raw summaries and ten common cells with counts, rates and

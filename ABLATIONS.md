@@ -12362,6 +12362,17 @@ budget further jobs. [Protocol](data/tmp/denovo_20261119/PREDICTIONS.md) ·
 [Resources and endpoints](data/tmp/denovo_20261119/decoder_law.json) ·
 [Cached spelling scores](data/tmp/denovo_20261119/spelling_scores.parquet)
 
+D1 postprocessing publishes one row per target with the summed probability of its nine
+known paths, P512 and the minimum draw count for 50% reach of those paths. All 688 counts
+were finite. The median is 78.0 million across all targets. The old-miss medians and P512
+replicate the original report. Draw counts use Float64, so very large stored counts have
+approximate integer precision. They upper-bound the corresponding whole-key budgets
+under the same reconstructed independent-draw law. Postprocessing used .982 scoped
+CPU-s against .36 predicted, including interpreter startup and input/output. Peak RSS
+was .087 GiB and anonymous peak .036 GiB. No additional GPU inference.
+[Per-target budgets](data/tmp/denovo_20261119/draw_budget.parquet) ·
+[Input hash and usage](data/tmp/denovo_20261119/draw_budget.json).
+
 ### D2 · Generation and judgement headroom by population (2026-11-19, completed, CPU)
 
 D0 availability labels, retained writer keys and issued metric-key RR@25, with no new scoring.
