@@ -21380,6 +21380,33 @@ when bench publishes it.
 the pair 21, their W1 scores 6.5, panel 4.5. That is about 10 over the
 60-min allowance, so the lead was asked to extend it.
 
+**Revision: the lead's GPU job hygiene, checked against the queue.**
+- **Persist before post-processing.** omni's trainer saved each
+  ema_<step>.pt after that step's read, so a slice killed mid-read lost the
+  model, which is how kin2-a lost ema_16400. It now saves before the read
+  (c115a4a). Reads already write their raw npz before summarising. Scores
+  write their parquet as the job's last step, and panelread and reports
+  run on CPU.
+- **Checkpoints.** omni checkpoints at every read, a quarter epoch: about
+  705 steps, or 76 s plus the read. kin2-b's resume is 1,400 steps.
+- **Host staging.** W1 and the panel are packed on CPU. The panel's edge
+  count, the one input built inside a score job, is GPU matching: W1's
+  took 60 s, so the panel's is about 9 s.
+- **CPU rehearsal.** omni's trainer and scorer run only on CUDA, through
+  graphs and compiled kernels, and GPU tests stay off the host. So the
+  rehearsal is the CPU suite (32 pass) plus every host step on real
+  inputs: the panel build, the incumbents' panelread, and the held-free
+  reads.
+- The omni pair and its scores were requeued on snapshot e27b6fb54d46:
+  omni-kin2 22331 and omni-inv-kin2 22332, held for the kin2 W1 check;
+  W1 scores 22333 and 22334; panel scores 22335 and 22336. Panel kin2 is
+  still 22328.
+- A review of panelread found that `fit_weight` kept queries whose true row
+  one score leaves unscored, which pulls w toward a flat fusion (2.03 to
+  1.39 on synthetic data). Fixed in 4cab0e2. A row one score leaves
+  unscored now fuses at that score's query mean. The incumbents' reads are
+  unchanged.
+
 ## 2026-11-20: dc2, c2 trained on the decision it serves (agent dc2; brief `docs/briefs/2026-11-20/dc2.md`; code `src/casmi/aligned/dc2.py`; runs `runs/dc2/{listwise,mle}`; scratch `data/tmp/dc2_20261120/`)
 
 Status: bench v3 complete; held-panel reads pending bench's incumbents. No continuation (mle, listwise, raw) and no
