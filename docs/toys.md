@@ -128,3 +128,14 @@ Results and status: ABLATIONS.md entries named `toy-*`.
   no DB here contains the truth, so this does not measure displacement of C1/C2 answers; judge that on mixed natural
   lists. The historical kill of q in F measured inserted-answer lists (.374 -> .225). On actual outputs, q helps
   slightly (.079 -> .085). Subtracting q on misses fails (-.234).
+- T-A scan dependence (2026-11-20, Astra 3d067bc1). Each rival's error rate was kept fixed and its outcomes
+  randomly recombined across replicate scans:
+  - Intact scans gain .010 RR [.005, .015] on 310 hard e180 cells and .016 [.012, .019] on 874 Pluskal cells. So
+    within observed replicate cells, scan dependence is modest, and the arbitrary-dependence end of T-A's .40-.93
+    span overstates it.
+  - Persistence is rival-specific: after a loss, the next scan loses to the same rival .42/.43 of the time, against
+    .18/.22 for a matched different rival.
+  - On np-ex bags with reference support, actual reference RR is .882 against .956 predicted by e180 transfer.
+
+  Transport to rivals without spectra remains the larger unknown. A pilot should acquire exact difficult molecular
+  pairs across conditions.
