@@ -1581,6 +1581,24 @@ into roster order and binds the one donor fold map.
 [Inverse batch builder](../scripts/bench/refit_inverse_scores.py) ·
 [CPU publisher](../scripts/bench/refit_evidence.py)
 
+`data/tmp/bench_20261120/refit/inverse-prepared-v2` is the 42 MiB
+guarded W1 inverse input. It pins the physical train and selection
+lists, candidate-negative masks, the native recipe and the isolated
+source snapshot. `refit/batch-work` holds temporary packed inverse
+payloads and per-lease receipts when the clean fit's donor evidence
+is issued. `guarded-forward-v2` is the 6.7 MiB forward fit binding,
+with independent fit and selection row ordinals and the signed
+confirmation embargo. Forward donor staging reuses the shared
+graph and fragment store, then writes out-of-fold readout rows
+and the five portable readout heads under `refit/rank/forward-scores`.
+The held-panel CPU bridge under `refit/panel` binds the original
+masked observation and reference manifests to every stage and
+accepts signed clean scores in exact physical row order.
+[Inverse input builder](../scripts/bench/refit_inverse.py) ·
+[Forward fit builder](../src/casmi/forward/refit.py) ·
+[Forward donor scorer](../scripts/bench/refit_forward_scores.py) ·
+[Clean panel CPU bridge](../scripts/bench/refit_panel_cpu.py)
+
 `data/tmp/bench_20261120/key_fill/plan` is the 656 MiB signed worklist
 for the full historical W1-formula C2 pool. `done/` records durable
 appends to the existing literal cache. The projection

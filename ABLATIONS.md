@@ -20620,6 +20620,31 @@ Publication took .541 CPU-s and .080 GiB scoped anon. The lead
 capped frozen exposed replay at one tranche per arm.
 [Pilot publication](data/bench/enveda-series/incumbent-pilot-v1/manifest.json)
 
+The clean inverse input leaves 247,579 usable training owners and
+1,706,691 scans for 6,769 planned updates. The separate confirmation
+formula embargo applies to both fit and selection candidates. The
+signed specific-scaffold pass classified 1,624,002 reachable
+unmeasured multicycle drawings and found 27,137 veto matches.
+The second inverse preparation used 341.03 CPU-s and 1.318 GiB
+scoped anon. Its CPU fixture ran a real update over two guarded
+fit scans, selected on 23 validation candidate draws, wrote best
+and last state and restored the next batch cursor. It took 34.51
+CPU-s and 2.153 GiB anon with reduced batch dimensions.
+[Inverse guard input](data/tmp/bench_20261120/refit/inverse-prepared-v2/manifest.json) ·
+[Inverse checkpoint proof](data/tmp/bench_20261120/refit/preflight/inverse-train-v2/manifest.json)
+
+The forward split keeps 1,713,893 training and 14,814 selection
+scans. The native CPU checkpoint proof exercised two separate
+updates and resumed between them. The staged F donor proof used
+11 physical rows from five real bags. The seven raw peak and score
+files were byte-identical to live collation, and the final five-fold
+readout preserved one unsupported row. The proof took 6.86 CPU-s,
+.857 GiB anon and 245,857 packed bytes. The held-panel CPU proof
+ran the non-forward ranker, issuer and metric write on four real
+drawings in 10.87 CPU-s and .785 GiB anon.
+[Forward fit proof](data/tmp/bench_20261120/guarded-forward-cpu-proof-v1/proof.json) ·
+[Forward donor proof](data/tmp/bench_20261120/guarded-forward-donors-staged-cpu-proof/proof.json)
+
 **Bound panels and corrected results.** Both frozen 2,000-owner
 rosters carry exact physical catalogue slices. Static prior
 reads used 11.88 CPU-s on Enveda and 4.01 CPU-s on NP. Enveda
