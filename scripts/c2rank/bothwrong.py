@@ -12,7 +12,7 @@ structures). Truth: the metric representative (`rep.py`). Per (query, rival):
   model's group top-1 (third readers)
 Calibration of "a reference that rejects the rival": on C1 queries (truth has library spectra), the distribution of
 the best same-adduct cosine of the query to its own truth's library spectra, copies of the query's records excluded
-(`pairs.is_copy`); tau = its 10th percentile per pool.
+(copy groups, `casmi.data.mirrors`); tau = its 10th percentile per pool.
 
 Buckets (first that applies; Astra: a failed cosine or a missing reference does not by itself make a ceiling or a
 prior-only case):
@@ -27,7 +27,7 @@ prior-only case):
   third_reader    F or the inverse model puts the truth first in the group (chance ~1/480 at the median group size)
   unknown_partial a truth replicate beats every rival reference we hold, but some rival has none
   unknown         none of the above (reference-unmeasured or uninformative)
-Copies (`pairs.is_copy`) are dropped from every reference and replicate set.
+Copies (the copy map, `casmi.data.mirrors`, through `pairs.best_cos`) are dropped from every reference and replicate set.
 Shares of the cell's RR loss (1 - rr_W1), flat and judge-weighted.
 """
 

@@ -61,22 +61,34 @@ def peaks(store, i):
     return np.asarray(mz, np.float64), np.sqrt(it / max(it.max(), 1e-12)) if len(it) else it
 
 
-def is_copy(mq: np.ndarray, mr: np.ndarray) -> bool:
-    """The same peak list deposited twice (a cross-library copy, or the query's own record): equal peak count and every
-    m/z within 1e-3. Intensity scaling is ignored; an independent acquisition never matches this."""
-    return len(mq) == len(mr) and bool(np.all(np.abs(np.sort(mq) - np.sort(mr)) < 1e-3))
+_GROUP = None
+
+
+def copy_group() -> np.ndarray:
+    """Copy group per library-store row (`casmi.data.mirrors`; the corpus store's rows are its first rows)."""
+    global _GROUP
+    if _GROUP is None:
+        from casmi.data.mirrors import Mirrors
+
+        _GROUP = Mirrors.open().group
+    return _GROUP
 
 
 def best_cos(store_q, qs, store_r, rs, adduct_q, adduct_r):
-    """Best same-adduct cosine of any query spectrum to any reference. A reference that copies any of the query's
-    spectra is dropped for all of them: the library store holds the corpus rows, and libraries mirror each other's
-    records, so a copy is the query itself, not a second acquisition."""
+    """Best same-adduct cosine of any query spectrum to any reference. A reference in the copy group of any of the
+    query's spectra (`casmi.data.mirrors`) is dropped for all of them: the library store holds the corpus rows, and
+    libraries mirror each other's records, so a copy is the query itself, not a second acquisition. Processed copies
+    (one peak list a subset of another's) are not in the map and stay."""
+    group = copy_group()
+    own = set(group[np.asarray(list(qs), np.int64)].tolist()) if len(qs) else set()
     q = [(a, *peaks(store_q, a)) for a in qs]
     q = [(a, mq, wq) for a, mq, wq in q if len(mq)]
     best = np.nan
     for b in rs:
+        if int(group[b]) in own:
+            continue
         mr, wr = peaks(store_r, b)
-        if len(mr) == 0 or any(is_copy(mq, mr) for _, mq, _ in q):
+        if len(mr) == 0:
             continue
         for a, mq, wq in q:
             if adduct_q[a] != adduct_r[b]:
