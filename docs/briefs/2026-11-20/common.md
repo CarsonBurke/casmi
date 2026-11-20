@@ -196,3 +196,30 @@ The goal is the model that gets as close to 100% on the board as possible, not t
 the information (references reach ~.9) and some truths are absent from every catalogue. Judge designs by whether
 they can approach that ceiling, not by whether they beat .510 next week; incremental board-transfer arithmetic is a
 tool for choosing submissions, not for choosing research directions.
+
+## Approach-level critiques (2026-11-20 evening): what changes
+Two independent critiques: `docs/briefs/2026-11-20/macro-1.md` and `data/tmp/critic_20261120/critique.md`. Read both.
+They agree on four points, and the lead adopts them:
+1. **Measurement first.** No architecture comparison means anything while incumbents trained on the panel spectra
+   (clean kin2 .78 vs leaky stage 2 .96 on the Enveda block), and stacking fitted on in-sample component scores trusts
+   memorising parts (c2 AUC .989 in-sample vs .827 held out). bench's guard-clean refit is the critical path. The end
+   state is K-fold by scaffold cluster, with out-of-fold scores from every component and fusion fitted only on OOF
+   scores.
+2. **Train on the decision you serve.** Every scorer line trains on lists unlike the served ones (judge 48 rows vs
+   about 5,400; dc2 .93 on its own lists vs .47 on bench). A shared served-roster object is being built
+   (`.worktrees/roster`): full same-formula pools with no top-500 cut, plus writes, identical for train and test, with
+   in-sample/OOF provenance. Lines should sample negatives from it, re-mined from their own mistakes, instead of
+   keeping private rosters.
+3. **Keep prior and evidence apart.** The evidence score should carry no per-structure offset (donor-centred or
+   forward-shaped). The population prior, including P(absent), is a small separate term. Its weight is set on
+   test-like data and by board probes, never learned jointly from selection-biased panels.
+4. **Use the board to measure the hidden population** (C1 share, absent share, failure share, prior strength), not
+   to pick among variants.
+They disagree on omni. The macro critic would stop omni-scale (omni + c2 .817 vs stage 2 .838); the independent critic
+would fold omni in as an auxiliary or teacher. The lead keeps omni as a candidate evidence trunk: that stage 2 is
+leaky, omni wins on every C3 row set, and its gain came from donor-centred discriminative matching, which both
+critiques endorse. omni-scale is redirected from steps and width to served-roster hard negatives on full spectra.
+Library matching is now a line of its own (`.worktrees/libmatch`): the board fit puts about a quarter of hidden-public
+truths in C1, where references read at only .61 against a .98 ceiling.
+Agree shared interfaces (roster schema, OOF folds, panel joins) directly with the owning agent. Copy the lead on
+decisions, but don't route every exchange through the lead.
