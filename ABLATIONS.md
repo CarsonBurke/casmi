@@ -15372,3 +15372,29 @@ peak, 2.236 GiB process RSS and 2.006 GiB allocated GPU peak. The new objective 
 with raw F0, and those changes cost score in this replay. This tests F0's scalar likelihood at the
 fixed incumbent slots. Testing candidate-specific fragment evidence requires the corresponding signed
 physics bank on that roster.
+
+**All-peak fragment coverage.** Job 22042 tests eight candidate-level coverage features over every stored peak on
+the same 922,852 movable rows. They measure unweighted and intensity-rank-weighted coverage by any compatible
+ion, intact fragments, hydrogen transfer and water loss. Physics2's signed table covers every row. The
+same-width control gets zeros. Both use the threshold objective, five formula folds and eight epochs, with
+neither writer scores nor provenance in the learned correction. The .510 anchor stays fixed across fits.
+
+| Placement arm | Native C2 Δ vs .510 | C2 Δ, rank one held | Native all-class Δ |
+|---|---:|---:|---:|
+| Zero contact features | −.001669 | +.000299 | −.000026 |
+| All-peak contact features | −.000959 | +.001412 | −.000848 |
+
+Coverage versus control adds +.000710 native C2 [−.000725, +.002155] with rank one movable and
++.001114 [+.000083, +.002457] with rank one fixed. The locked coverage arm's C2 gain over .510 still spans
+zero [−.000600, +.004006]. The all-class paired delta is −.000822 [−.002625, +.000629]. Coverage wins no
+native C2 first places and loses five. Its C2 rank 2–5 and rank 6–25 cells contribute +.000307 and +.000329
+to the full native judge, against −.001067 from incumbent firsts. Keep .510. The pooled coverage result
+does not measure the learnable peak-to-fragment channel. Lead2 parked the 64/128 pooled attention trial,
+whose full-roster sparse edge streams are still pending.
+
+The fit ran from `ac466e3` snapshot `ca09aa2681b5`, using 62.8 wall-s, 62.5 CPU-s, 1.555 GiB anonymous
+peak, 2.270 GiB process RSS, and 2.024 GiB allocated GPU peak.
+[Signed physical input](data/tmp/physics_20261119/slot_peak_contacts/usage.json) ·
+[Fixed-slot outputs](data/tmp/c2rank_20261119/exact_slots_contacts_v1/slot_results) ·
+[Paired contrasts](data/tmp/c2rank_20261119/slot_contrasts.json) ·
+[Starting truth ranks](data/tmp/c2rank_20261119/initial_rank.tsv)
