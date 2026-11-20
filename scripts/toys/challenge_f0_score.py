@@ -22,13 +22,15 @@ import numpy as np
 import polars as pl
 
 WORK = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(WORK))
+from scripts.toys.f0_inputs import CHECKPOINT, SortedRecords, file_sha  # noqa: E402
+
 MAIN = (WORK / "data").resolve().parent
 BASIN = MAIN / "data/tmp/basin_20261119"
 SNAP = BASIN / "snap/src"
 BASE = MAIN / "data/tmp/toys_20261119/astra/challenge_f0_placement"
 OUT = BASE / "scoring"
 RUN = MAIN / "runs/one/forward/f0/step4737"
-CHECKPOINT = "ade3f2e6a8b3c2e3d7491496bea0b04353027cc58c554c66e313a7c55a7dfb35"
 STEP = 4737
 COLS = ["qid", "drawing_id"]
 # Inherited when a forkserver child imports __mp_main__.
@@ -53,11 +55,6 @@ def write_json(path, values):
     temp.write_text(json.dumps(values, indent=1) + "\n")
     temp.replace(path)
     print(json.dumps(values, indent=1), flush=True)
-
-
-def file_sha(path):
-    with path.open("rb") as source:
-        return hashlib.file_digest(source, "sha256").hexdigest()
 
 
 def pair_keys(rows, specs):
@@ -305,36 +302,6 @@ def prepare(manifest):
             np.searchsorted([s.atoms for s in fdata.SHAPES], nat), minlength=len(fdata.SHAPES)
         ).tolist(),
     }
-
-
-class SortedRecords:
-    """Shared fragment columns in the exact stable mass order of the original packed reader."""
-
-    def __init__(self, store):
-        self.store = store
-        self.status = store.status
-        self.atoms = store.atoms
-        self.bond_arrays = store.bond_arrays
-        self.cached_row = -1
-
-    def sort_table(self, row):
-        if row != self.cached_row:
-            formulas, mass = self.store.formula_table(row)
-            order = np.argsort(mass, kind="stable")
-            rank = np.empty(len(order), np.int32)
-            rank[order] = np.arange(len(order))
-            self.rank = rank
-            self.formulas, self.mass = formulas[order], mass[order]
-            self.cached_row = row
-
-    def formula_table(self, row):
-        self.sort_table(row)
-        return self.formulas, self.mass
-
-    def fragments(self, row):
-        self.sort_table(row)
-        lo, hi, cuts, bonds, formula = self.store.fragments(row)
-        return lo, hi, cuts, bonds, self.rank[formula]
 
 
 class CachedStream(fread.Stream):
