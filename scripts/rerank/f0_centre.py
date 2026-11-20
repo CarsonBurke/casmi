@@ -190,8 +190,8 @@ def fit_centres(groups: pl.DataFrame, scores: pl.DataFrame) -> pl.DataFrame:
 
 def publish(out: Path) -> dict:
     scored = json.loads((out / "scoring/gpu.json").read_text())["result"]
-    if (scored["backend"] != "aot" or scored["unread"] or scored["controls"] != 6
-            or scored["control_abs_median"] > .01 or scored["control_abs_max"] > .06):
+    if (scored["backend"] not in ("compile", "dynamo-package") or scored["unread"] or scored["controls"] != 6
+            or scored["control_abs_median"] > .001 or scored["control_abs_max"] > .006):
         raise ValueError("f0 package failed the frozen archived-control gate")
     group = pl.read_parquet(out / "groups.parquet").cast({key: pl.Int64 for key in KEY})
     req = pl.read_parquet(out / "f_requests_all.parquet")
