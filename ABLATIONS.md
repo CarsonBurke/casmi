@@ -15331,8 +15331,9 @@ replayed the 20 signed fold checkpoints and trained the other 18, taking 228 wal
 anonymous peak and 7.981 GiB allocated GPU peak. The analog comparison took 236 wall-s and 222 CPU-s.
 The residual fit took 92 wall-s, 91 CPU-s, 1.602 GiB anonymous and 2.004 GiB allocated GPU peak.
 The observed time fell below the predicted occupancy range. Keep .510 for listed-slot ordering. The
-remaining curve, hard-negative, analog peak-cap and f0 replacement arms are held. A q0 comparison of
-own writes has a separate purpose because listed-slot placement holds every written candidate fixed.
+curve, analog peak-cap and f0 replacement jobs were cancelled before start. The hard-negative job
+21952 remains held because its training bags lack .510 incumbent ranks. A q0 comparison of own writes
+has a separate purpose because listed-slot placement holds every written candidate fixed.
 
 **Writer-free archive.** With q and provenance removed, native C2 replacement delta is −.6902 for structure
 and −.6828 with analog. Holding rank one gives −.0752 and −.0761. Among own-write rivals of Tanimoto at
