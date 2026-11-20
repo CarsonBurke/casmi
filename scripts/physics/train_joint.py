@@ -96,13 +96,22 @@ def pair_table(frame, path, device):
 
 
 def frame_of(stage, pretraining_lists=None):
-    roster = pl.scan_parquet(stage["roster"])
+    roster_path = Path(stage["roster"])
+    roster = pl.scan_parquet(roster_path)
     columns = ["qid", "drawing_id", "is_true"]
-    if "candidate_row" in roster.collect_schema():
+    if "candidates" in stage:
         candidates = Path(stage["candidates"])
         if any((root / "RETIRED.json").exists() for root in (candidates.parent, candidates.parent.parent)):
             raise ValueError("The candidate side was retired by its publisher")
-        roster_path = Path(stage["roster"])
+        literal = candidates / "literal.json"
+        if literal.exists():
+            receipt = json.loads(literal.read_text())
+            if receipt["roster"] != file_digest(roster_path) or any(
+                file_digest(candidates / name) != digest for name, digest in receipt["files"].items()
+            ):
+                raise ValueError("The exact spelling support or its source roster changed")
+            roster = roster.join(pl.scan_parquet(candidates / "blocked_lists.parquet"), on="qid", how="anti")
+    if "candidate_row" in roster.collect_schema():
         receipt = json.loads(roster_path.with_name("usage.json").read_text())
         if file_digest(roster_path) != receipt["outputs"]["roster"]:
             raise ValueError("The native roster changed after binding candidate rows")

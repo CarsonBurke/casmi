@@ -865,3 +865,13 @@ frontier-only arm zeroes the other fields. The raw-plus-support arm preserves
 raw availability and support while zeroing the centre. The
 [full-cache shape census](../data/tmp/f0_centre_20261119/full_price.json) (1.1 kB)
 prices the 4,684,030 fresh physical requests by graph and view occupancy.
+
+`data/tmp/physics_20261119/{synth2_roster,control64_prefix128}/cands/`
+holds exact literal spelling bytes and whole-list lexical eligibility
+for the two declared sides (under 0.2 MB combined). It is packed by
+`scripts/physics/literal_side.py` from the registered hard-negative
+literal cache. `control64_prefix128/bank/` holds the same canonical
+61 control lists' physical evidence, 861 pairs and 4,323 views (~47 MB).
+The paired protocol config and CPU price are in
+`data/tmp/physics_20261119/axial_first/`. The shared Judge consumes
+these candidate, evidence and split receipts.
