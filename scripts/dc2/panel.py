@@ -3,7 +3,8 @@
     PYTHONPATH=src python scripts/dc2/panel.py spell PANEL OUT              # CPU: the panel's candidate store
     PYTHONPATH=src python scripts/dc2/panel.py stage PANEL CANDS STAGED      # CPU: the read's host inputs
     PYTHONPATH=src python scripts/dc2/panel.py read RUN STAGED OUT [--dry N] # GPU (mlq): RUN/best.pt on every identity
-    PYTHONPATH=src python scripts/dc2/panel.py twoterm PANEL OUT ARM=READ_DIR ...  # CPU: standalone q + c b, cross-fit
+    PYTHONPATH=src python scripts/dc2/panel.py twoterm PANEL OUT ARM=READ_DIR ... [--rows Q_AND_PRIOR ...]
+                                                                             # CPU: standalone q + c b, cross-fit
 
 PANEL is `data/bench/<panel>` (catalogue-v1/rosters.parquet, input-v1/input/{queries.parquet,spectra_store}). A query's
 candidates are its formula's identity representatives in the panel's isomer store (`casmi.e2s.isomers`, unmasked;
@@ -20,6 +21,9 @@ CPU, so a GPU job only plans and reads; `read --dry N` runs that job's path on t
 q_prior, b = q_prior, w = 1 is q) over every identity, the truth being the roster's catalogue_row (its own identity
 representative). RR@25 counts ties half and an unscored truth as 0. w is cross-fitted over 5 folds by a hash of the
 truth formula (`twoterm.FOLDS`), as on bench v3. The fused half reads stage 2 from bench's incumbent pack.
+An arm may also be bench's served projection (`<tranche>/catalogue-q/q-and-prior.parquet`: served c2's q and
+formula-only q_prior on its top-500 shortlist and its written structures, catalogue rows only). `--rows` with those
+tranches scores every arm on exactly the served rows of the queries they cover, which is where serving uses c2.
 """
 
 from __future__ import annotations
@@ -203,7 +207,23 @@ def truth_rr(t: pl.DataFrame, truth: pl.DataFrame, score: np.ndarray) -> np.ndar
     return truth.select("qid").join(rr, on="qid", how="left")["rr"].fill_null(0.0).to_numpy()
 
 
-def twoterm(panel: Path, out: Path, reads: dict[str, Path]) -> dict:
+def scores(source: Path) -> pl.DataFrame:
+    """(qid, isomer_row, q_cond, q_prior) from a `read` OUT directory, or from bench's served projection
+    (`catalogue-q/q-and-prior.parquet`: served c2's q and formula-only q_prior on its shortlist and writes)."""
+    if source.is_dir():
+        return pl.read_parquet(source / "eval.parquet", columns=["qid", "isomer_row", "q_cond", "q_prior"])
+    return pl.read_parquet(source, columns=["qid", "isomer_row", "q", "q_prior"]).rename({"q": "q_cond"})
+
+
+def served_rows(paths: list[Path]) -> pl.DataFrame:
+    """The (qid, isomer_row) pairs bench's served q covers, over every projected tranche given."""
+    rows = pl.concat([pl.read_parquet(p, columns=["qid", "isomer_row", "origin"]) for p in paths])
+    if rows.select("qid", "isomer_row").is_duplicated().any():
+        raise ValueError("served tranches overlap")
+    return rows
+
+
+def twoterm(panel: Path, out: Path, reads: dict[str, Path], rows: list[Path] | None = None) -> dict:
     import hashlib
 
     from twoterm import FOLDS, W
@@ -212,11 +232,22 @@ def twoterm(panel: Path, out: Path, reads: dict[str, Path]) -> dict:
 
     truth = (pl.read_parquet(panel / "catalogue-v1/rosters.parquet", columns=["qid", "catalogue_row", "formula"])
              .sort("qid").rename({"catalogue_row": "isomer_row"}))
+    scope = None
+    if rows:  # every arm on the served rows of the queries bench covers; a truth outside them scores 0 in all arms
+        scope = served_rows(rows)
+        truth = truth.join(scope.select("qid").unique(), on="qid", how="semi")
+        covered = truth.join(scope, on=["qid", "isomer_row"], how="semi")
+        print(f"served rows {scope.height:,} over {truth.height} queries; truth among them {covered.height}"
+              f" ({scope.group_by('origin').len().sort('origin').rows()})", flush=True)
     fold = np.array([int.from_bytes(hashlib.sha256(f.encode()).digest()[:8], "little") % FOLDS
                      for f in truth["formula"].to_list()])
     pq, summary = truth.select("qid"), {}
     for arm, read in reads.items():
-        t = pl.read_parquet(read / "eval.parquet")
+        t = scores(read)
+        if scope is not None:
+            t = t.join(scope.select("qid", "isomer_row"), on=["qid", "isomer_row"], how="semi")
+            if (missing := scope.height - t.height) and read.is_dir():
+                raise ValueError(f"{arm} lacks {missing} served rows")
         q, b = t["q_cond"].fill_null(np.nan).to_numpy(), t["q_prior"].fill_null(np.nan).to_numpy()
         grid = {w: truth_rr(t, truth, q - b + w * b) for w in W}
         rr = np.stack([grid[w] for w in W], 1)
@@ -269,7 +300,8 @@ def main() -> None:
     t = sub.add_parser("twoterm")
     t.add_argument("panel", type=Path)
     t.add_argument("out", type=Path)
-    t.add_argument("arms", nargs="+", help="ARM=READ_DIR")
+    t.add_argument("arms", nargs="+", help="ARM=READ_DIR, or ARM=bench's catalogue-q/q-and-prior.parquet")
+    t.add_argument("--rows", type=Path, nargs="*", help="bench's q-and-prior.parquet tranches: score on these rows only")
     args = ap.parse_args()
     if args.cmd == "spell":
         spell(args.panel, args.out)
@@ -278,7 +310,7 @@ def main() -> None:
     elif args.cmd == "read":
         read(args.run, args.staged, args.out, args.dry)
     else:
-        twoterm(args.panel, args.out, {k: Path(v) for k, v in (a.split("=", 1) for a in args.arms)})
+        twoterm(args.panel, args.out, {k: Path(v) for k, v in (a.split("=", 1) for a in args.arms)}, args.rows)
 
 
 if __name__ == "__main__":
