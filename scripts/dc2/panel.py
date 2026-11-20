@@ -123,11 +123,14 @@ def read(run: Path, panel: Path, cands: Path, out: Path) -> None:
                      [served.own.get(int(q)) for q in qid[bounds[:-1]]], formula, random=False)
             scores = reader.read(p, log=lambda m: print(f"writer: {m}, {time.monotonic() - start:.0f}s", flush=True))
         read_s = time.monotonic() - tic
-    got = r.select("qid", "isomer_row", q_cond=pl.Series(scores["writer"]), q_prior=pl.Series(scores["prior"]))
+    # The GPU's work first, before anything can fail on it: the served columns (`serve.likelihoods`) per readable row.
+    q_cond, q_prior = scores["writer_canon"], scores["writer_prior"]
+    np.savez(out / "scores.npz", qid=qid, isomer_row=r["isomer_row"].to_numpy(), q_cond=q_cond, q_prior=q_prior)
+    got = r.select("qid", "isomer_row", q_cond=pl.Series(q_cond), q_prior=pl.Series(q_prior))
     t.select("qid", "isomer_row").join(got, on=["qid", "isomer_row"], how="left", maintain_order="left").with_columns(
         pl.col("q_cond", "q_prior").fill_nan(None)).write_parquet(out / "eval.parquet")
     report = {"checkpoint": file_digest(Path(run) / "best.pt"), "step": served.step, "panel": str(panel),
-              "pairs": t.height, "readable": int(readable.sum()), "scored": int(np.isfinite(scores["writer"]).sum()),
+              "pairs": t.height, "readable": int(readable.sum()), "scored": int(np.isfinite(q_cond).sum()),
               "precision": str(reader.steps[0].dtype).removeprefix("torch."), "batches": reader.batches,
               "gpu_s": reader.gpu_s, "read_s": read_s, "seconds": time.monotonic() - start,
               "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30, "scope": scope.report(), "main": usage.process()}
