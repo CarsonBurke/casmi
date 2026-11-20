@@ -507,3 +507,20 @@ def test_repack_rewrites_the_spectra_under_the_new_cap_and_links_the_rest(setup,
     assert rec["spectra"] == len(ids) and rec["peaks"] == int(want.off[-1]) and rec["factor"] > 1
     with pytest.raises(ValueError, match="power"):
         rp.repack(src, tmp_path / "out2", max_peaks=full, power=1.0)
+
+
+
+def test_past_cap_reads_what_a_narrower_pack_drops_per_query():
+    """A query is cut when one of its spectra holds more peaks than the cap; `past` is the mean over its spectra of
+    the weight share past the cap strongest (an uncut spectrum's is 0)."""
+    from types import SimpleNamespace
+
+    import polars as pl
+
+    from casmi.e2s.repack import past_cap
+
+    # Spectrum 0: five peaks (the cap keeps 3: the weights 5, 4, 3 of 15); spectrum 1: two; spectrum 2: three.
+    pack = SimpleNamespace(off=np.array([0, 5, 7, 10]), w=np.array([1, 5, 2, 4, 3, 1, 1, 2, 2, 2], np.float32))
+    t = past_cap(pack, pl.DataFrame({"qid": [0, 1, 2], "spectra": [[0, 1], [1], [2, 1]]}), cap=3)
+    assert t["cut"].to_list() == [True, False, False] and t["n_cut"].to_list() == [1, 0, 0]
+    assert np.allclose(t["past"].to_list(), [3 / 15 / 2, 0.0, 0.0])

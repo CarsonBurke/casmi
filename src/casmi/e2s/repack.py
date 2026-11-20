@@ -20,6 +20,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import polars as pl
 
 from casmi.e2s.kpack import PackedSpectra
 from casmi.spectra import CORPUS, SpectrumStore
@@ -76,13 +77,40 @@ def repack(src: Path, out: Path, max_peaks: int, power: float = 0.5) -> dict:
     return record
 
 
+def past_cap(spectra: PackedSpectra, queries: pl.DataFrame, cap: int) -> pl.DataFrame:
+    """Per query of an evaluation build (`queries.parquet`: qid, spectra) what a `cap`-peak pack of its spectra drops
+    from this (wider) pack: `cut` whether any of its spectra holds more than `cap` peaks here (a query with none reads
+    the same peaks under both caps), `n_cut` how many, and `past` the mean over its spectra of the weight share past
+    the `cap` strongest peaks (0 for an uncut spectrum)."""
+    n = np.diff(spectra.off)
+    share = np.zeros(len(n))
+    for s in np.flatnonzero(n > cap):
+        w = np.sort(np.asarray(spectra.w[spectra.off[s]: spectra.off[s + 1]], np.float64))[::-1]
+        share[s] = w[cap:].sum() / w.sum()
+    return (queries.explode("spectra", empty_as_null=True).drop_nulls("spectra")
+            .with_columns(cut=pl.col("spectra").map_batches(lambda x: pl.Series(n[x.to_numpy()] > cap)),
+                          past=pl.col("spectra").map_batches(lambda x: pl.Series(share[x.to_numpy()])))
+            .group_by("qid", maintain_order=True).agg(cut=pl.col("cut").any(), n_cut=pl.col("cut").sum(),
+                                                       past=pl.col("past").mean()))
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--src", type=Path, required=True)
+    ap.add_argument("--src", type=Path)
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--max-peaks", type=int, required=True)
+    ap.add_argument("--max-peaks", type=int)
     ap.add_argument("--power", type=float, default=0.5, help="the intensity power the source was packed at")
+    ap.add_argument("--strata", type=int, metavar="CAP", help="instead: write `--out`/peak_strata.parquet, what a "
+                    "CAP-peak pack drops per query of the evaluation build `--out` (`past_cap`)")
     args = ap.parse_args()
+    if args.strata:
+        cap = args.strata
+        t = past_cap(PackedSpectra.load(args.out / "spectra"), pl.read_parquet(args.out / "queries.parquet"), cap)
+        t.write_parquet(args.out / "peak_strata.parquet")
+        print(json.dumps({"cap": cap, "queries": t.height, "cut": int(t["cut"].sum()), "past_mean": t["past"].mean()}))
+        return
+    if args.src is None or args.max_peaks is None:
+        ap.error("a repack needs --src and --max-peaks")
     print(json.dumps({k: v for k, v in repack(args.src, args.out, args.max_peaks, args.power).items() if k != "linked"}))
 
 
