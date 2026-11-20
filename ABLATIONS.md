@@ -21137,9 +21137,17 @@ and the final read (2.7 min).
 **Analytic minimum.** 10.4 GPU-min, the 16400 steps at the measured 38
 ms.
 
-**Prediction.** At 16400 the read is within .01 of kin: selection near
-.700 and truth NLL near .413. The guard takes 4.7% of members, which
-is too few to move either by more.
+**Revision: the NP series panel joins the rule.** Training now also
+excludes every corpus structure whose stereo-free Murcko scaffold is a
+held scaffold of either panel, with no size cap. That adds 16,427 keys
+beyond the guard, 15,897 of them NP. With it, kgroups loses 18.2% of
+its training spectra, and 27,037 of 257,398 training members (10.5%)
+train no more. The 4.7% figure above was for the guard alone. Kin2 was
+resubmitted under the full rule (job 22262).
+
+**Prediction.** At 16400, selection is within .015 of kin's .700 and
+truth NLL within .02 of kin's .413. The lost members are mostly NP
+scaffold families, so np reads may fall more than the rest.
 ### 2026-11-20 · omni2: out-of-sample omni + c2 fusion, cross-fitted over formula folds · CPU
 
 **Setup.** Bench v3 dev queries, which c2 never trained on. Predicted

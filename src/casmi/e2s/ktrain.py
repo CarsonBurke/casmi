@@ -64,7 +64,7 @@ from torch import nn
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
 from casmi.checkpoint import save_atomic
-from casmi.data.held_panels import Exclusion, exclusion
+from casmi.data.held_panels import SERIES, Exclusion, exclusion
 from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, compiled, use_expandable_segments
 from casmi.e2s.gpumatch import TRIM, EdgeCount, RaggedModel, expand
 from casmi.e2s.kpack import (
@@ -164,7 +164,7 @@ class KConfig:
     mle_dir: str = str(RUNS / "mle")
     resume: bool = False
     # Held-out panels whose scans no member trains on (`casmi.data.held_panels`; comma-separated names, "" none).
-    exclude: str = "series-guard-v2"
+    exclude: str = SERIES
 
     def __post_init__(self):
         if self.read_every < 1 or self.full_read_every < 1:
