@@ -3,6 +3,7 @@
     PYTHONPATH=src python scripts/c2rank/head.py train OUT PART # GPU (mlq): a part's arms x folds, held-out scores
     PYTHONPATH=src python scripts/c2rank/head.py read OUT       # CPU: standalone readouts, placement ledgers
     PYTHONPATH=src python scripts/c2rank/head.py export OUT DEST  # CPU: the single-scan side's arms for physics
+    PYTHONPATH=src python scripts/c2rank/head.py oof OUT       # CPU: every arm's raw out-of-fold eval scores (OUT/oof)
     PYTHONPATH=src python scripts/c2rank/head.py folds         # CPU: the folds as files (TABLE, SCAN folds.parquet)
 
 Interface for other arms: the rows are `c2tables/v1/eval/pairs.parquet` (one key-rep drawing per (qid, metric key),
@@ -62,9 +63,15 @@ def fold_of(formula: str) -> pl.Expr:
 def frame() -> pl.DataFrame:
     pairs = pl.read_parquet(TABLE / "pairs.parquet").with_row_index("pair")
     # by the truth formula (from the queries: a query with W1-formula rows alone still gets a fold to be scored in)
-    fold = pl.read_parquet(EVAL / "queries.parquet", columns=["qid", "formula"])
-    fold = fold.select("qid", fold_of("formula"))
-    return pairs.with_columns(provenance()).join(fold, on="qid", how="left", maintain_order="left")
+    return with_folds(pairs.with_columns(provenance()), TABLE / "folds.parquet", ("qid",))
+
+
+def with_folds(pairs: pl.DataFrame, path: Path, keys: tuple[str, ...]) -> pl.DataFrame:
+    folds = pl.read_parquet(path, columns=[*keys, "fold"])
+    bound = pairs.join(folds, on=keys, how="left", validate="m:1", maintain_order="left")
+    if bound["fold"].null_count() or not bound["fold"].is_between(0, FOLDS - 1).all():
+        raise ValueError(f"Missing or invalid fold in {path}")
+    return bound
 
 
 def decoys(p: pl.DataFrame) -> np.ndarray:
@@ -111,7 +118,7 @@ def kg_lists() -> tuple[pl.DataFrame, list[np.ndarray], list[np.ndarray], np.nda
     col = k.filter(~pl.col("s2")).join(truth, on=["group", "lib", "metric_key"], how="inner").with_columns(t=pl.col("bag") == pl.col("own"))
     col = col.filter(pl.len().over("group", "lib", "metric_key") >= 2)
     gid = col.select(g=pl.struct("group", "lib", "metric_key").rank("dense"))["g"].to_numpy()
-    pair = col["pair"].to_numpy()
+    pair = col["pair"].cast(pl.Int64).to_numpy()
     order = np.argsort(gid, kind="stable")
     cuts = np.flatnonzero(np.r_[True, gid[order][1:] != gid[order][:-1], True])
     cols = [pair[order[x:y]] for x, y in zip(cuts[:-1], cuts[1:], strict=True)]
@@ -142,6 +149,8 @@ ARMS = {
     "judge+f0": (False, False, ("eval_row",)),
     "judge@1/4": (False, False, ("eval_row",)),
     "judge@1/2": (False, False, ("eval_row",)),
+    "judge+analog64": (False, False, ("eval_row",)),
+    "judge+analog128": (False, False, ("eval_row",)),
     "judge+hn": (False, False, ("eval_row", "hn_row")),
     "judge+hn-mined": (False, False, ("eval_row", "hn_row")),
     "judge+hn-random": (False, False, ("eval_row", "hn_row")),
@@ -160,15 +169,18 @@ HN_ROWS = 16  # hn bags a step (~one pass over the training bags an epoch)
 # truth is never a reach edit, so head+prov+kgcol is doubly diagnostic.)
 # +f0front / +f0raw / +f0: rerank's centred-f0 table channel (`casmi.aligned.f0_centre.f0_channel`): the frontier bit
 # alone (control), raw + support + frontier (centre zeroed), and raw + shrunk centre + support + frontier.
-F0 = ROOT / "data/tmp/f0_centre_20261119/features.parquet"
+F0 = ROOT / "data/tmp/f0_centre_20261119/frontier/features.parquet"  # published by rerank's job 21852
 # -q0: writer-free judge (`Judge(writer_free=True)`: every c2 term masked); without a channel it is spectrum-blind (a
 # structure-and-provenance control), with the analog channel its spectrum evidence is the library's alone
 # +analog: rerank's library-analog channel with each donor's acquisition conditions (library, instrument, adduct,
 # CE differences: `casmi.analog_conditions`); +analog0: the same channel with zero conditions (the paired control)
 ANALOG = ROOT / "data/tmp/judge_analog_20261119/eval"  # rerank's library-analog bank (`casmi.analog_channel`)
+# +analog64 / +analog128: the same donor rows, conditions and query input with the query and donor peaks capped at 64
+# and 128 after the same 1% cleaning (2,651 of 21,931 alignments change): the peak-cap arm on identical rows
+ANALOG_CAPS = {"64": ROOT / "data/tmp/judge_analog_20261119/eval64", "128": ROOT / "data/tmp/judge_analog_20261119/eval128"}
 
 
-PARTS = ("base", "analog", "q0", "f0", "curve", "hn")  # train jobs: the analog arms apart (each a GPU slice); files carry the part's name
+PARTS = ("base", "analog", "q0", "f0", "curve", "hn", "peaks")  # train jobs: the analog arms apart (each a GPU slice); files carry the part's name
 
 
 def part_of(arm: str) -> str:
@@ -178,6 +190,8 @@ def part_of(arm: str) -> str:
         return "curve"
     if "+hn" in arm:
         return "hn"
+    if arm.endswith(("+analog64", "+analog128")):
+        return "peaks"
     if "+f0" in arm:
         return "f0"
     return "analog" if arm.endswith(("+analog", "+analog0")) else "base"
@@ -191,11 +205,21 @@ def train(out: Path, part: str) -> None:
     from casmi.aligned.head import Judge, PairTable, TokenHead, list_loss
     from casmi.aligned.score import Candidates
     from casmi.analog_channel import AnalogBank, PairAnalogChannel
+    from casmi.receipt import file_digest
 
     out.mkdir(parents=True, exist_ok=True)
     start = time.monotonic()
     torch.manual_seed(0)
     dev = torch.device("cuda")
+    part_arms = {arm: spec for arm, spec in ARMS.items() if part_of(arm) == part}
+    resume_path = out / f"resume.{part}.json"
+    recovered = {}
+    if resume_path.exists():
+        resume = json.loads(resume_path.read_text())
+        for name, digest in resume["bindings"].items():
+            if file_digest(Path(name)) != digest:
+                raise ValueError(f"Recovered fits used a different {name}")
+        recovered = {(row["arm"], row["fold"]): row for row in resume["fits"]}
 
     def table_of(root: Path, c: np.ndarray) -> tuple[PairTable, np.ndarray]:
         store = Candidates(root / "cands")
@@ -211,15 +235,28 @@ def train(out: Path, part: str) -> None:
         kind = torch.from_numpy(p["prov"].to_numpy()).to(dev)
         tf = p["truth_formula"].to_numpy() & read_ok  # an unread pair would read as a perfect candidate: never trained on
         true = p["is_true"].to_numpy() & tf
-        decoy = np.zeros(len(p), bool)
-        decoy[decoys(p)] = True
+        if any(placebo for _, placebo, _ in part_arms.values()):
+            decoy = np.zeros(len(p), bool)
+            decoy[decoys(p)] = True
         qid, fold = p["qid"].to_numpy(), p["fold"].to_numpy()
-        bank = AnalogBank(ANALOG, EVAL / "queries.parquet")
-        bank0 = AnalogBank(ANALOG, EVAL / "queries.parquet", graphs=bank.graphs, conditioned=False)
+        if part in ("analog", "q0", "peaks"):
+            bank = AnalogBank(ANALOG, EVAL / "queries.parquet")
+            if part == "analog":
+                bank0 = AnalogBank(ANALOG, EVAL / "queries.parquet", graphs=bank.graphs, conditioned=False)
         qlists = lists(qid, tf)
         qfold = np.array([fold[r[0]] for r in qlists])
-        k, kg_rows, kg_cols, ctarget = kg_lists()
-        kg_table, kg_ok = table_of(KG, k["c"].to_numpy())
+        scoring = lists(qid * 2 + p["truth_formula"].to_numpy(), np.ones(len(p), bool))
+        kg_counts = dict(kg_pairs=0, kg_row_lists=0, kg_col_lists=0)
+        if part == "base":
+            k, kg_rows, kg_cols, ctarget = kg_lists()
+            kg_table, kg_ok = table_of(KG, k["c"].to_numpy())
+            kg_true = k["is_true"].to_numpy() & kg_ok
+            kg_kind = torch.from_numpy(k["prov"].to_numpy()).to(dev)
+            kg_rows = [r[kg_ok[r]] for r in kg_rows]
+            kg_cols = [r[kg_ok[r]] for r in kg_cols]
+            kg_rows = [r for r in kg_rows if kg_true[r].any()]
+            kg_cols = [r for r in kg_cols if len(r) >= 2 and ctarget[r].any()]
+            kg_counts = dict(kg_pairs=k.height, kg_row_lists=len(kg_rows), kg_col_lists=len(kg_cols))
         if part == "hn":
             hn = pl.read_parquet(HN / "pairs.parquet").join(
                 pl.read_parquet(HARDNEG_FOLDS, columns=["bag", "fold"]).with_columns(pl.col("bag").cast(pl.Int64)), on="bag",
@@ -229,13 +266,6 @@ def train(out: Path, part: str) -> None:
             hn_true = hn["is_true"].to_numpy() & hn_ok
             hn_kind = torch.zeros(hn.height, dtype=torch.long, device=dev)
             hn_fold = hn["fold"].to_numpy()
-        kg_true = k["is_true"].to_numpy() & kg_ok
-        kg_kind = torch.from_numpy(k["prov"].to_numpy()).to(dev)
-        kg_rows = [r[kg_ok[r]] for r in kg_rows]
-        kg_cols = [r[kg_ok[r]] for r in kg_cols]
-        kg_rows = [r for r in kg_rows if kg_true[r].any()]
-        kg_cols = [r for r in kg_cols if len(r) >= 2 and ctarget[r].any()]
-
         def step_loss(head, tab, kinds, batch, target):
             r = np.concatenate(batch)
             grp = np.repeat(np.arange(len(batch)), [len(x) for x in batch])
@@ -263,7 +293,11 @@ def train(out: Path, part: str) -> None:
         sides = {}
         for name in SIDES:
             root = ROOT / "data/aligned/c2tables/v1" / name
-            sc = pl.read_parquet(root / "pairs.parquet").with_columns(fold_of("formula"))
+            sc = pl.read_parquet(root / "pairs.parquet")
+            if name == "s2scan":
+                sc = with_folds(sc, root / "folds.parquet", ("row", "spectrum_row", "formula"))
+            else:
+                sc = sc.with_columns(fold_of("formula"))
             tab, ok = table_of(root, sc["c"].to_numpy())
             sides[name] = (sc, tab, ok, torch.zeros(sc.height, dtype=torch.long, device=dev), sc["fold"].to_numpy(),
                            lists(sc["bag"].to_numpy(), np.ones(sc.height, bool)), [])
@@ -271,12 +305,12 @@ def train(out: Path, part: str) -> None:
 
         scores, log = [], []
         gpu = 0.0
-        for arm, (prov, placebo, sources) in ((a, v) for a, v in ARMS.items() if part_of(a) == part):
+        for arm, (prov, placebo, sources) in part_arms.items():
             target = decoy if placebo else true
             folded = "eval_row" in sources
             for f in range(FOLDS if folded else 1):
                 tic = time.perf_counter()
-                analog = arm.endswith(("+analog", "+analog0"))
+                analog = arm.endswith(("+analog", "+analog0", "+analog64", "+analog128"))
                 # per fit seeds, the same for an arm with and without a channel (the channel draws from its own)
                 torch.manual_seed(f)
                 if arm.startswith("judge"):
@@ -284,53 +318,65 @@ def train(out: Path, part: str) -> None:
                     if analog:
                         with torch.random.fork_rng(devices=[]):
                             torch.manual_seed(1000 + f)
-                            channels = [PairAnalogChannel(bank0 if arm.endswith("0") else bank, qid)]
+                            cap = arm.removeprefix("judge+analog")
+                            use = (AnalogBank(ANALOG_CAPS[cap], EVAL / "queries.parquet", graphs=bank.graphs) if cap in ANALOG_CAPS
+                                   else bank0 if arm.endswith("0") else bank)
+                            channels = [PairAnalogChannel(use, qid)]
                     if "+f0" in arm:
                         channels = [f0_channel(F0, p.select("qid", "drawing_id"), centred=arm.endswith("+f0"),
                                                frontier_only=arm.endswith("front")).to(dev)]
                     head = Judge(vocab, kinds=3 if prov else 0, channels=channels, writer_free="-q0" in arm).to(dev)
                 else:
                     head = TokenHead(vocab, kinds=3 if prov else 0).to(dev)
-                opt = torch.optim.AdamW(head.parameters(), lr=LR, weight_decay=1e-4)
-                rng = np.random.default_rng(f)
-                src = {}
-                if folded:
-                    train_lists = [r for r, g in zip(qlists, qfold, strict=True) if g != f and target[r].any()]
-                    if "@" in arm:
-                        a, b = arm.split("@")[1].split("/")
-                        keep = np.random.default_rng(100 + f).permutation(len(train_lists))[:len(train_lists) * int(a) // int(b)]
-                        train_lists = [train_lists[i] for i in np.sort(keep)]
-                    src["eval_row"] = (train_lists, QUERIES, table, kind, target)
-                if "kg_row" in sources:
-                    src["kg_row"] = (kg_rows, KG_ROWS, kg_table, kg_kind, kg_true)
-                if "kg_col" in sources:
-                    src["kg_col"] = (kg_cols, KG_COLS, kg_table, kg_kind, ctarget)
-                if "hn_row" in sources:
-                    mask = hn[arm.split("-")[1] if "-" in arm else "base"].to_numpy() & hn_ok
-                    bags = [r for r in lists(hn["bag"].to_numpy(), mask) if hn_fold[r[0]] != f and hn_true[r].any() and len(r) >= 2]
-                    src["hn_row"] = (bags, HN_ROWS, hn_table, hn_kind, hn_true)
-                lead = next(iter(src))
-                steps = 0
-                for epoch in range(EPOCHS):
-                    perms = {n: rng.permutation(len(v[0])) for n, v in src.items()}
-                    n_steps = -(-len(src[lead][0]) // src[lead][1])
-                    total = {n: 0.0 for n in src}
-                    for i in range(n_steps):
-                        loss = 0.0
-                        for n, (ls, size, tab, kinds, tgt) in src.items():
-                            idx = np.take(perms[n], np.arange(i * size, (i + 1) * size), mode="wrap")
-                            part = step_loss(head, tab, kinds, [ls[j] for j in idx], tgt)
-                            total[n] += float(part) / n_steps
-                            loss = loss + part
-                        opt.zero_grad(set_to_none=True)
-                        loss.backward()
-                        opt.step()
-                        steps += 1
-                    log.append({"arm": arm, "fold": f, "epoch": epoch, **{f"loss_{n}": v for n, v in total.items()}})
+                checkpoint = out / "models" / f"{arm}.f{f}.pt"
+                previous = recovered.get((arm, f))
+                if previous is not None:
+                    if file_digest(checkpoint) != previous["checkpoint"]:
+                        raise ValueError(f"Recovered checkpoint changed: {checkpoint}")
+                    head.load_state_dict(torch.load(checkpoint, map_location=dev, weights_only=True))
+                    steps = previous["steps"]
+                    log.append({key: value for key, value in previous.items() if key in ("arm", "fold", "epoch")
+                                or key.startswith("loss_")} | {"recovered": True})
+                else:
+                    opt = torch.optim.AdamW(head.parameters(), lr=LR, weight_decay=1e-4)
+                    rng = np.random.default_rng(f)
+                    src = {}
+                    if folded:
+                        train_lists = [r for r, g in zip(qlists, qfold, strict=True) if g != f and target[r].any()]
+                        if "@" in arm:
+                            a, b = arm.split("@")[1].split("/")
+                            keep = np.random.default_rng(100 + f).permutation(len(train_lists))[:len(train_lists) * int(a) // int(b)]
+                            train_lists = [train_lists[i] for i in np.sort(keep)]
+                        src["eval_row"] = (train_lists, QUERIES, table, kind, target)
+                    if "kg_row" in sources:
+                        src["kg_row"] = (kg_rows, KG_ROWS, kg_table, kg_kind, kg_true)
+                    if "kg_col" in sources:
+                        src["kg_col"] = (kg_cols, KG_COLS, kg_table, kg_kind, ctarget)
+                    if "hn_row" in sources:
+                        mask = hn[arm.split("-")[1] if "-" in arm else "base"].to_numpy() & hn_ok
+                        bags = [r for r in lists(hn["bag"].to_numpy(), mask) if hn_fold[r[0]] != f and hn_true[r].any() and len(r) >= 2]
+                        src["hn_row"] = (bags, HN_ROWS, hn_table, hn_kind, hn_true)
+                    lead = next(iter(src))
+                    steps = 0
+                    for epoch in range(EPOCHS):
+                        perms = {n: rng.permutation(len(v[0])) for n, v in src.items()}
+                        n_steps = -(-len(src[lead][0]) // src[lead][1])
+                        total = {n: torch.zeros((), device=dev) for n in src}
+                        for i in range(n_steps):
+                            loss = 0.0
+                            for n, (ls, size, tab, kinds, tgt) in src.items():
+                                idx = np.take(perms[n], np.arange(i * size, (i + 1) * size), mode="wrap")
+                                component_loss = step_loss(head, tab, kinds, [ls[j] for j in idx], tgt)
+                                total[n] += component_loss.detach()
+                                loss = loss + component_loss
+                            opt.zero_grad(set_to_none=True)
+                            loss.backward()
+                            opt.step()
+                            steps += 1
+                        log.append({"arm": arm, "fold": f, "epoch": epoch, **{f"loss_{n}": float(v) / n_steps for n, v in total.items()}})
                 head.eval()
                 # held-out lists as trained: a query's truth-formula rows, and apart its W1-formula rows
-                held = [r for r in lists(qid * 2 + p["truth_formula"].to_numpy(), np.ones(len(p), bool))
-                        if not folded or fold[r[0]] == f]
+                held = [r for r in scoring if not folded or fold[r[0]] == f]
                 te = np.concatenate(held)
                 scores.append(pl.DataFrame({"pair": te.astype(np.uint32), "arm": arm, "score": score(head, held)}))
                 # a spectrum's drawings share a formula, so a list is in one fold
@@ -340,18 +386,22 @@ def train(out: Path, part: str) -> None:
                     if mine:
                         te = np.concatenate(mine)
                         got.append(pl.DataFrame({"pair": te.astype(np.uint32), "arm": arm, "score": score(head, mine, tab, kinds)}))
-                torch.save(head.state_dict(), out / "models" / f"{arm}.f{f}.pt")
+                if previous is None:
+                    torch.save(head.state_dict(), checkpoint)
                 torch.cuda.synchronize()
                 gpu += time.perf_counter() - tic
                 print(json.dumps(log[-1] | {"steps": steps, "s": time.perf_counter() - tic}), flush=True)
-        pl.concat(scores).write_parquet(out / f"scores.{part}.parquet")
         for name, (sc, _, ok, *_, got) in sides.items():
             if got:
                 keys = sc.with_row_index("pair").select(pl.col("pair").cast(pl.UInt32), *SIDES[name], read_ok=pl.Series(ok))
                 pl.concat(got).join(keys, on="pair", maintain_order="left").write_parquet(out / f"{name}_scores.{part}.parquet")
         pl.DataFrame(log).write_parquet(out / f"train_log.{part}.parquet")
-        report = {"pairs": len(p), "kg_pairs": k.height, "kg_row_lists": len(kg_rows), "kg_col_lists": len(kg_cols),
-                  "eval_lists": len(qlists), **{f"{n}_pairs": v[0].height for n, v in sides.items()}, **{f"{n}_unread": int((~v[2]).sum()) for n, v in sides.items()}, "train_s": gpu, "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30}
+        score_path = out / f"scores.{part}.parquet"
+        staged = score_path.with_suffix(".new")
+        pl.concat(scores).write_parquet(staged)
+        staged.replace(score_path)
+        report = {"pairs": len(p), **kg_counts,
+                  "eval_lists": len(qlists), "recovered_fits": len(recovered), **{f"{n}_pairs": v[0].height for n, v in sides.items()}, **{f"{n}_unread": int((~v[2]).sum()) for n, v in sides.items()}, "train_s": gpu, "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30}
     report |= {"seconds": time.monotonic() - start, "scope": scope.report(), "main": usage.process()}
     (out / f"train.{part}.json").write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps(report, indent=1))
@@ -600,6 +650,50 @@ def folds() -> None:
     sc.with_columns(fold_of("formula")).write_parquet(SCAN / "folds.parquet")
 
 
+def oof(out: Path, dest: Path | None = None) -> dict:
+    """Every trained arm's raw eval scores as files Astra's placement test binds to: dest/ARM.parquet ('/' as '_'; qid,
+    drawing_id, metric_key, formula, truth_formula, fold, score; higher is better; null where the pair was not scored
+    or c2 could not read it) over every row of the eval table, and dest/manifest.json. A folded arm's score for a row
+    comes from the model whose held-out fold is the row's query's fold (`fold`, TABLE/folds.parquet; W1-formula rows
+    too); an arm without eval sources (kg-) trained once on kgroups (no eval query; `folded` false). +prov arms read
+    provenance, a label-correlated input on these rows: diagnostic only (`provenance_input`)."""
+    tok, off = np.load(TABLE / "tok.npy", mmap_mode="r"), np.load(TABLE / "tok_off.npy")
+    read_ok = np.isfinite(np.add.reduceat(np.asarray(tok, np.float64), off[:-1], axis=0)).all(1)
+    arm_info = {arm: ("eval_row" in sources, prov) for arm, (prov, _, sources) in ARMS.items()}
+    return write_oof(out, dest or out / "oof", arm_info, read_ok, (TABLE / "tok.npy",))
+
+
+def write_oof(out: Path, dest: Path, arm_info: dict[str, tuple[bool, bool]],
+              read_ok: np.ndarray | None = None, bindings: tuple[Path, ...] = ()) -> dict:
+    """Export scores in the frozen eval row order, optionally masking unread writer terms."""
+    from casmi.receipt import file_digest
+
+    dest.mkdir(parents=True, exist_ok=True)
+    p = frame()
+    keys = p.select("qid", "drawing_id", "metric_key", "formula", "truth_formula", "fold")
+    trained = sorted(out.glob("scores.*.parquet"))
+    arms = {}
+    for f in trained:
+        for (arm,), a in pl.read_parquet(f).group_by("arm"):
+            assert arm not in arms, f"{arm} is in two score files"
+            v = np.full(len(p), np.nan)
+            v[a["pair"].to_numpy()] = a["score"].to_numpy()
+            if read_ok is not None:
+                v[~read_ok] = np.nan
+            name = arm.replace("/", "_")  # judge@1/4 -> judge@1_4.parquet
+            keys.with_columns(score=pl.Series(v).fill_nan(None)).write_parquet(dest / f"{name}.parquet")
+            folded, provenance = arm_info[arm]
+            arms[arm] = {"path": f"{name}.parquet", "from": f.name, "scored": int(np.isfinite(v).sum()),
+                         "folded": folded, "provenance_input": provenance}
+    report = {"rows": len(p), "arms": dict(sorted(arms.items())),
+              "bindings": {str(x): file_digest(x) for x in (TABLE / "pairs.parquet", TABLE / "folds.parquet",
+                                                             *bindings, *trained)}}
+    if read_ok is not None:
+        report["read_ok"] = int(read_ok.sum())
+    (dest / "manifest.json").write_text(json.dumps(report, indent=1) + "\n")
+    return report
+
+
 def export(out: Path, dest: Path) -> None:
     """The single-scan side's scores as base arms for physics (`SCAN`): dest/NAME.parquet (row, spectrum_row, score;
     higher is better; null where unread), one per arm: c2-q (c2's summed log likelihood, frozen), c2-pmi (minus the
@@ -632,7 +726,9 @@ def export(out: Path, dest: Path) -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "export":
+    if sys.argv[1] == "oof":
+        print(json.dumps(oof(Path(sys.argv[2])), indent=1))
+    elif sys.argv[1] == "export":
         export(Path(sys.argv[2]), Path(sys.argv[3]))
     elif sys.argv[1] == "folds":
         folds()

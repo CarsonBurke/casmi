@@ -16538,3 +16538,119 @@ The sealed rank ledgers were reused at .051 scoped CPU-s, .159 GiB
 RSS and .052 GiB anonymous, without model scoring.
 [Astra ranks](data/tmp/toys_20261119/astra/challenge_native_sim/binding/joint_incumbents_2750/ranks.tsv) ·
 [Decision readout and served replay](data/tmp/writer_yardstick_20261120/release512.json).
+**Frontier admission on verified compile.** The first-bucket Dynamo package
+21838 stopped on a thread-count guard. Proceed with the numerically qualified
+compile backend used by 21834, at the same 15.17 GPU-s lower bound and roughly
+16–22 GPU-s of service. The prepared graph/scan mix and possible cold shape
+lowering support a 120–340 s wall estimate and a 390 s lease for the launched
+scorer. Worker, package, and live buffers give a minimum near .9 GiB anon
+and 1.1 GiB device. Expect up to .11 CPU-h, 3.0 GiB anon and 1.4 GiB device.
+The compiled path changes only the scoring backend. Frontier and background
+requests are fixed. Require the .001 median and .006 maximum parity gates.
+
+## c2 token-table reader latency
+
+Replay job 21666's full eval panel, with 1,382,499 pairs, 65,874,554 targets, and
+the published step-3000 per-token outputs as reference. Profile the original
+3,253-batch schedule without publishing token tables. The historical 221.6 s
+`gpu_s` was host loop time after each batch was packed. It included initial
+compilation, capture, GPU service, synchronized D2H and CPU scatter. The
+historical read took 233.6 s. This predicts at most ~12 s of packing plus plan
+when the filesystem and compiler conditions are comparable.
+
+Prediction before queueing the profile. Device service floor ~95 GPU-s, CPU
+minimum ~0.004 CPU-h for plan, packing and scatter, expected ~0.060 CPU-h.
+Predict 190–280 s occupied with the prior compile behavior and up to 2.1 GiB
+scope anon (minimum ~0.35 GiB for final outputs and live input/work buffers).
+Peak device forecast 1.3 GiB (minimum ~0.6 GiB for the model and live shape).
+Use 315 s from the 271 s previous wrapper and observed startup/compile variance.
+
+Warm control 21903 matched the historical values at all 65,874,554 targets
+and reproduced the offsets. The read and reference check took 131.07 s, with
+142.23 s scoped wall and 147 s at the wrapper. The three bucket sample medians
+were 35.40, 33.13 and 32.82 ms across 2,079, 776 and 398 batches. Their weighted
+sum is 112.4 GPU-s for the existing fixed schedule. The batches equal the
+row-count packing bound. First calls took 5.83 s in total, capture .13 s, the
+plan 2.08 s and timed serial packing 7.25 s. The steady loop, including each
+synchronous output transfer and scatter, took 114.13 s. There is no phase
+trace for the 21666 cold-to-warm difference. Scope CPU was 140.19 s, anon
+peak 2.28 GiB and device peak 1.23 GiB.
+
+Overlap contrast. Keep order, bucket dimensions, model graph and packed input
+contents. Pin a single batch ahead in a CPU thread. Put the FP32-to-FP16 copy
+inside capture, then asynchronously copy to two pinned output slots and
+retire each after the next replay has been enqueued. Forecast 118–130 s for the
+scorer (warm cache), 112.4 GPU-s at current shapes, and .036 CPU-h (minimum
+.004). Forecast 2.0 GiB anon (minimum ~.35, no whole-output float64 copy) and
+1.3 GiB device (minimum ~.6). Wrapper limit 172 s includes the original 147 s
+and filesystem variance. Require identical offsets and all FP16 payload bits.
+
+Job 21917 passed exact offsets and both FP16 columns at all 65,874,554
+targets. Both readers used c2 step 3000, checkpoint SHA-256
+`b8aab786911d20930f236941958a4992419df46c017e1fb8c333fdb831e65450`.
+The candidate scored the full panel in 120.74 s and took 131.04 s scoped
+including the reference scan and summary. The wrapper took 135 s.
+
+| Eval read | Scoped wall with reference check (s) | Read plus reference scan (s) | Wait for input (s) | First calls (s) | Capture (s) | Static device service estimate (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Warm serial, 21903 | 142.23 | 131.07 | 7.25 | 5.83 | .13 | 112.4 |
+| Warm overlap, 21917 | 131.04 | 121.96 | 1.47 | 6.22 | .17 | 110.0 |
+
+The overlap reader had three local FX cache hits. Its 120.74 s scorer time
+is 1.10× its sampled fixed-schedule service estimate. The ~95 s analytic
+estimate remains a separate target. The schedule processes 91,426,208
+static target slots per condition for 65,874,554 actual targets. It already
+uses the row-count bound of 3,253 batches. Output waits include waiting for
+replay and overlap the loop intervals. The original cold lease had no
+separate trace to assign its additional wall time.
+
+Use bounded input and output overlap as the default. Keep the existing
+Inductor cache and compiled model. Use FP64 reduction directly over the FP16
+token table for the report, keeping the original reduction and parity
+statistics. The optimized run used 143.31 CPU-s, 2.32 GiB whole-scope anon and
+1.23 GiB device peak. The control starts sampling after opening the input
+tables. Both readers use the existing scoring table and compiler cache. The profile command reads the published table and
+writes only a receipt. This run covers the complete eval side. The other
+sides share the same reader.
+
+[Warm serial receipt](data/tmp/c2_read_fast_20261119/baseline.json) ·
+[Warm overlap receipt](data/tmp/c2_read_fast_20261119/overlap.json)
+
+### toy-c2rank · cached listwise judge and fixed-slot residual (2026-11-20)
+
+**Status.** The archive-list comparison is queued. The exact-slot residual is prepared. The placement test uses
+the replay of the public .510 submission as its incumbent.
+
+**Question.** Can a judge distinguish held-out truths from serving rivals and improve their actual ranks? The
+first comparison learns over truth-formula lists that include writes. The residual comparison learns on the
+exact movable listed set, with the .510 order as its starting point. Writer-free corrections use canonical
+spelling tokens and permitted evidence channels. In the residual comparison, the incumbent itself still carries
+the evidence that produced .510.
+
+**Placement protocol.** Astra's [fixed-slot contract](data/tmp/toys_20261119/astra/challenge_c2_510/placement/CONTRACT.md)
+binds all 2,750 queries, deduplicated metric keys, physical representatives and frozen formula folds. Eligible,
+compatible scored identities of the W1-selected formula permute over their original listed slots. Ties retain
+incumbent order. The primary outcome is paired MRR@25 delta over .510, with the native judge weights and
+formula-cluster intervals. Rank-one locked, source-uniform, truth-formula RR, T1 and S2 reads are diagnostics.
+Provenance inputs are confined to labeled diagnostic arms. No fitting on the fresh panel.
+
+**Reference.** The native C2 baseline is .70899 across 892 positive-weight queries. Replacement by raw q, PMI
+or W1 changes C2 MRR@25 by −.35558, −.58955 and −.000004. With rank one locked, their changes are −.03667,
+−.07447 and +.00340. All-class changes are −.19461, −.48291 and −.02959. The [reference replay](data/tmp/toys_20261119/astra/challenge_c2_510/placement/RESULT.md)
+includes coverage, losses from first place and leave-top-ten-out sensitivity.
+
+**Residual treatment.** On registered exact-slot rows, add the judge's correction to −ln(incumbent absolute rank).
+A zero correction preserves the permutation. Train on four of the five signed query-formula folds with the same
+eight-epoch schedule across arms. The logistic loss weights comparisons to the truth by their exact incumbent
+RR@25 swap utility, normalized per actionable query, plus a squared score correction penalty. Score the fifth
+fold, including queries with no movable truth. Compare spelling only, spelling plus the conditioned analog bank
+and the same analog arm with the archived q and PMI summaries. The input audit bound 922,852 movable rows across
+2,744 queries and 2,175 movable truths before excluding zero-utility lists. Spelling and analog corrections use
+the spelling store independently of c2's token likelihood table. The treatment is supervised by truth labels
+only inside its training folds.
+
+**Artifacts.** Frozen rows and folds are documented in [data.md](docs/data.md). Original jobs are 21816, 21863,
+21864–21867, 21952, 21990 and 21991. Run receipts, pre-run cost and outcome predictions, and the handoff are in
+[data/tmp/c2rank_20261119](data/tmp/c2rank_20261119/NOTES.md). The placement trainer is
+[scripts/c2rank/placement_train.py](scripts/c2rank/placement_train.py). No trained-arm placement outcome is
+available at this entry.
