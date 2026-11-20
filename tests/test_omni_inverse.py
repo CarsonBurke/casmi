@@ -88,3 +88,17 @@ def test_param_set_and_config_contract():
         pass
     else:
         raise AssertionError("J without Q must be refused")
+
+
+def test_j_runs_in_fp32_under_the_steps_bf16_autocast(units_case):  # noqa: F811
+    names, shape, v = units_case
+    net = omni(names, inverse=True)
+    perturb(net)
+    with torch.autocast("cpu", dtype=torch.bfloat16):
+        j = net.inverse(net.forward_parts(v, shape, 16).s.glob, net.query(v, shape, __import__(
+            "casmi.omni.contracts", fromlist=["x"]).spectrum_index(v, shape)), units(v, shape))
+        res = OmniLoss(net, shape, 16)._forward_tensor(v)
+    assert j.dtype == torch.float32 and torch.isfinite(j).all()
+    (res["ce"] + res["qce"]).backward()
+    assert all(torch.isfinite(p.grad).all() for p in net.inverse.parameters() if p.grad is not None)
+    assert net.inverse.out.weight.grad.abs().sum() > 0
