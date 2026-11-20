@@ -62,7 +62,9 @@ def staged(cands: pl.DataFrame, args: argparse.Namespace) -> pl.DataFrame:
         torch.cuda.empty_cache()
         free, total = torch.cuda.mem_get_info()
         print(f"writer stage: GPU {free / 2**30:.1f} of {total / 2**30:.1f} GiB free", flush=True)
-    subprocess.run([sys.executable, "-m", "casmi.aligned.serve", "--ranked", ranked, "--test", args.test, *stage_arguments(args.release),
+    compiler = args.release / "compile_cache.py"
+    serve = [compiler, args.release] if compiler.is_file() else ["-m", "casmi.aligned.serve"]
+    subprocess.run([sys.executable, *serve, "--ranked", ranked, "--test", args.test, *stage_arguments(args.release),
                     "--work", args.work, "--workers", str(args.workers), "--out", out],
                    check=True, cwd=args.source.parent, env={**os.environ, "PYTHONPATH": str(args.source)})
     report = json.loads((args.work / "report.json").read_text())

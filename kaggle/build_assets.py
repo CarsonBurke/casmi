@@ -402,34 +402,61 @@ def committed_source() -> str:
     return git("rev-parse", "HEAD")
 
 
-def stage_writer(slug: str, run: Path, weight: float, top: int, stage: dict[str, str] | None = None) -> None:
+def stage_writer(slug: str, run: Path | None, weight: float | None, top: int, stage: dict[str, str] | None = None,
+                 *, frozen: Path | None = None, data_root: Path | None = None) -> None:
     """Stage writer release `slug`: the source tree, `run`'s best.pt as `run/best.pt`, the frozen release's entry
     point (`kaggle/writer/w1.py`) and the header the kernel reads the stage's arguments from (`arguments`:
     `casmi.aligned.serve`'s options by name; `stage` adds to the weight and the shortlist)."""
-    import torch
-
     if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
         raise ValueError("writer slug must be a single dataset name other than assets")
-    if not weight > 0 or top < 1:
-        raise ValueError("a writer release needs a positive weight and shortlist")
-    head = committed_source()
-    step = int(torch.load(run / "best.pt", map_location="cpu", weights_only=False)["step"])
+    destination = (ROOT / "data" if data_root is None else data_root) / "kaggle" / slug
+    if frozen is not None:
+        if frozen.resolve() == destination.resolve():
+            raise ValueError("use a separate slug for the frozen writer performance release")
+        if run is not None or weight is not None or stage:
+            raise ValueError("a frozen writer retains its original checkpoint and arguments")
+        checkpoint = frozen / "run/best.pt"
+        header = json.loads((frozen / "casmi-writer.json").read_text())
+        if not isinstance(header.get("arguments"), dict):
+            raise ValueError("frozen writer header lacks its original stage arguments")
+        frozen_files = json.loads((frozen / RELEASE).read_text())["files"]
+        frozen_source = {name: receipt for name, receipt in frozen_files.items() if name.startswith("src/")}
+    else:
+        import torch
+
+        if run is None or weight is None or not weight > 0 or top < 1:
+            raise ValueError("a writer release needs a run, positive weight and positive shortlist")
+        head = committed_source()
+        checkpoint = run / "best.pt"
+        step = int(torch.load(checkpoint, map_location="cpu", weights_only=False)["step"])
+        header = {"run": str(run), "step": step, "arguments": {"weight": weight, "top": top, **(stage or {})}, "head": head}
 
     def build(out: Path) -> None:
-        copy_source(out)
-        snapshot(run / "best.pt", out / "run/best.pt")
+        if frozen is None:
+            copy_source(out)
+        else:
+            snapshot(frozen / "src", out / "src", exclude=("__pycache__",))
+            staged_source = {p.relative_to(out).as_posix(): file_digest(p)
+                             for p in (out / "src").rglob("*") if p.is_file()}
+            if not staged_source or staged_source != frozen_source:
+                raise ValueError("frozen writer source does not match its release receipt")
+        snapshot(checkpoint, out / "run/best.pt")
+        digest = file_digest(out / "run/best.pt")
+        if frozen is not None and digest != header["checkpoint"]:
+            raise ValueError("frozen writer checkpoint digest mismatch")
         snapshot(WRITER, out / WRITER.name)
-        _write_json(out / "casmi-writer.json",
-                    {"run": str(run), "step": step, "checkpoint": file_digest(out / "run/best.pt"),
-                     "arguments": {"weight": weight, "top": top, **(stage or {})}, "head": head})
+        compiler = WRITER.with_name("compile_cache.py")
+        snapshot(compiler, out / compiler.name)
+        _write_json(out / "casmi-writer.json", {**header, "checkpoint": digest})
         _write_json(out / "dataset-metadata.json", {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
 
-    publish(ROOT / "data/kaggle" / slug, build)
+    publish(destination, build)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--writer", metavar="SLUG", help="stage a writer release (with --run, --weight) and nothing else")
+    ap.add_argument("--writer", metavar="SLUG", help="stage a writer release from a run or a frozen writer")
+    ap.add_argument("--frozen-writer", type=Path, help="clone the writer model and scoring source with new launch code")
     ap.add_argument("--run", type=Path, help="the writer's run directory (its best.pt)")
     ap.add_argument("--weight", type=float, help="the writer's weight beside the served ranking's own score")
     ap.add_argument("--top", type=int, default=500, help="the served ranking's stage-2 shortlist per query")
@@ -453,17 +480,20 @@ def main() -> None:
     ap.add_argument("--frozen-w1", type=Path, help="source W1 overlay for a performance-only copy with the same rankers")
     ap.add_argument("--mode", default="ranker", choices=["ranker", "prior", "np-prior", "np-last"])
     ap.add_argument("--data", nargs="*", default=[])
-    ap.add_argument("--data-root", type=Path, help="shared data directory for overlay inputs and staged output")
+    ap.add_argument("--data-root", type=Path, help="shared data directory for staged output and overlay inputs")
     ap.add_argument("--base", type=Path, help="the staged base assets an overlay runs on (required with --overlay)")
     args = ap.parse_args()
     if args.frozen_w1 is not None and (not args.overlay or args.writer):
         ap.error("--frozen-w1 requires --overlay")
-    if args.data_root is not None and (not args.overlay or args.writer):
-        ap.error("--data-root requires --overlay")
+    if args.frozen_writer is not None and (not args.writer or args.overlay):
+        ap.error("--frozen-writer requires --writer")
+    if args.data_root is not None and not (args.overlay or args.writer):
+        ap.error("--data-root requires --overlay or --writer")
     if args.writer:
-        if args.run is None or args.weight is None:
+        if args.frozen_writer is None and (args.run is None or args.weight is None):
             ap.error("--writer requires --run and --weight")
-        stage_writer(args.writer, args.run, args.weight, args.top, dict(x.split("=", 1) for x in args.stage))
+        stage_writer(args.writer, args.run, args.weight, args.top, dict(x.split("=", 1) for x in args.stage),
+                     frozen=args.frozen_writer, data_root=args.data_root)
         return
     try:
         inverse = None if args.inverse is None else inverse_models(args.inverse)
