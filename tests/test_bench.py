@@ -3,7 +3,11 @@ from types import SimpleNamespace
 
 import numpy as np
 import polars as pl
+import pytest
 
+import casmi.bench as bench
+from casmi import receipt
+from casmi.bench import Bench, build
 from casmi.bench.__main__ import paired_intervals, query_rr
 from casmi.bench.build import take_rows
 
@@ -14,6 +18,26 @@ def test_project_raw_rows_in_source_order(tmp_path: Path):
     frame.write_parquet(path, row_group_size=3)
     ids = np.array([0, 2, 4, 8])
     assert pl.from_arrow(take_rows(path, ["id", "mz"], ids, batch_size=2)).equals(frame[ids].select("id", "mz"))
+
+
+def test_replacing_the_archived_issue_order_rejects_the_pack_build(tmp_path, monkeypatch):
+    path = tmp_path / build.RELEASE
+    path.parent.mkdir(parents=True)
+    archived = pl.DataFrame({"metric_key": ["AAAAAAAAAAAAAA", "BBBBBBBBBBBBBB"], "old_rank": [1, 2]})
+    archived.write_parquet(path)
+    digest = receipt.file_digest(path)
+    monkeypatch.setattr(bench, "RELEASE_SHA256", digest["sha256"])
+    assert build.release_binding(tmp_path) == digest
+
+    archived.with_columns(old_rank=3 - pl.col("old_rank")).write_parquet(path)
+    with pytest.raises(ValueError, match="differs from the frozen benchmark reference"):
+        build.build(tmp_path, tmp_path / "pack", None, [], 96)
+
+    pack = tmp_path / "pack"
+    pack.mkdir()
+    receipt.write(pack / "binding.json", {"inputs": {str(build.RELEASE): receipt.file_digest(path)}})
+    with pytest.raises(ValueError, match="differs from the frozen benchmark reference"):
+        Bench(pack / "dev", tmp_path)
 
 
 def test_rr_preserves_empty_rosters_and_metric_key_ties():

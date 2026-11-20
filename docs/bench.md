@@ -44,6 +44,16 @@ formula for a conditional diagnostic. Use its scores separately from
 formula inference. Run `python -m casmi.bench.read_cache PACK` once after a
 fresh pack build to enable the cached key grouping and graph dimensions.
 
+For same-roster .510 comparisons, pin the archived issued order in
+`release_order.parquet`. The builder verifies its frozen SHA-256 and
+records it in the pack binding. Readers require that binding, and both
+formula modes project the same order. Pipefast reported that two legacy
+.510 reruns changed the issued lists for 3 of 40 queries. Exact ties were sensitive to GPU reduction
+order, and inverse means moved by about 1e−5. A canonical tie-break release
+can be evaluated against this archive as a separate comparison.
+[Archived issue order](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/release_order.parquet) ·
+[Pack binding](../data/bench/v3/binding.json)
+
 The five comparators use guided W1 stage one, W1 stage two, conditional
 c2 q, same-formula W1+2q, and the archived final order. W1 stage one is a
 123-feature LightGBM LambdaRank model using inverse-model scores, catalogue
@@ -158,8 +168,11 @@ remain unverified at the desired .02–.03 resolution.
 answer table separates identity from the scorer's molecule/scan IDs.
 Before inference, pair the converted input with the exact runtime
 reference snapshot and pass its exclusions to retrieval, analogy and
-seed selection. Use the frozen ranker, forward and writer settings. Read
-truth coverage, the stage profile and paired head transitions by source.
+seed selection. Use the frozen ranker, forward and writer settings.
+On each new prospective panel, publish the exact incumbent candidate
+roster and ordered issue with a content hash before using it in paired
+scorer reads. Read truth coverage, the stage profile and paired head
+transitions by source.
 Use catalogue membership and direct NP annotation availability to assess
 whether a gain survives changes in those shortcuts. The H1 profile
 supplies the harder reference point for that comparison.

@@ -16,6 +16,13 @@ from casmi.structure.graph import graph_cache
 INCUMBENTS = ("stage1", "stage2", "q", "stage2_q", "release")
 VERSION = 2
 READ_CACHE = "read_cache_v2"
+RELEASE = Path("tmp/toys_20261119/astra/challenge_f0_placement/policy/release_order.parquet")
+RELEASE_SHA256 = "0414d1ce6eab986844d749c845f46f785d21e596adb9f90254839df5169bcb79"
+
+
+def require_release(binding: dict) -> None:
+    if binding.get("sha256") != RELEASE_SHA256:
+        raise ValueError("the issued .510 archive differs from the frozen benchmark reference")
 
 
 @dataclass(frozen=True)
@@ -35,6 +42,9 @@ class Bench:
     def __init__(self, path: Path, data: Path):
         self.path = path
         self.data = data
+        binding_path = path.parent / "binding.json"
+        packed = json.loads(binding_path.read_text())
+        require_release(packed["inputs"].get(str(RELEASE), {}))
         self.manifest = json.loads((path / "binding.json").read_text())
         if self.manifest["version"] != VERSION:
             raise ValueError("unrecognized bench format")
@@ -60,7 +70,7 @@ class Bench:
         self.read_cache = None
         if (cache / "binding.json").exists():
             saved = json.loads((cache / "binding.json").read_text())
-            if saved["pack"] != file_digest(path.parent / "binding.json"):
+            if saved["pack"] != file_digest(binding_path):
                 raise ValueError("the scorer read cache belongs to a different bench")
             self.read_cache = cache
 

@@ -14,13 +14,12 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from casmi import receipt, usage
-from casmi.bench import INCUMBENTS, VERSION
+from casmi.bench import INCUMBENTS, RELEASE, VERSION, require_release
 from casmi.cache import locked
 from casmi.structure.graph import graph_cache
 
 LISTS = Path("eval_lists/v1")
 ASTRA = Path("tmp/toys_20261119/astra")
-RELEASE = ASTRA / "challenge_f0_placement/policy/release_order.parquet"
 STAGE_ONE = Path("eval_v2g/ranked_v3_frag_hn_nosid.parquet")
 REGISTRY = Path("tmp/hardneg_20261120/c2/draw_split")
 PRIOR = Path("denovo/corpus/corpus.parquet")
@@ -84,6 +83,12 @@ def dev_queries(data: Path, panel: Path | None) -> pl.DataFrame:
         if len(queries) != len(selected):
             raise ValueError("panel contains unknown qids")
     return queries.sort("qid").with_columns(query_id=pl.col("qid").cast(pl.String))
+
+
+def release_binding(data: Path) -> dict:
+    binding = receipt.file_digest(data / RELEASE)
+    require_release(binding)
+    return binding
 
 
 def dev_rows(data: Path, queries: pl.DataFrame) -> pl.DataFrame:
@@ -317,12 +322,14 @@ def build(
             saved = json.loads((out / "binding.json").read_text())
             if saved["request"] != request:
                 raise ValueError("a different request owns this bench path")
+            require_release(saved["inputs"].get(str(RELEASE), {}))
             return saved
         tmp = out.with_name(f".{out.name}.tmp")
         shutil.rmtree(tmp, ignore_errors=True)
         tmp.mkdir()
         try:
             with usage.Scope(whole=True) as scope:
+                release = release_binding(data)
                 dev = dev_queries(data, panel)
                 train = train_queries(data, dev, exclude_libs, embargo)
                 scans = scans_used(data, (dev, train))
@@ -339,7 +346,7 @@ def build(
                     LISTS / "build.json", LISTS / "queries.parquet", LISTS / "rows.parquet",
                     LISTS / "structures.parquet", REGISTRY / "split.json", REGISTRY / "protected_keys.parquet",
                     REGISTRY / "c2rank" / "split.json", REGISTRY / "c2rank" / "allowed_bags.parquet",
-                    PRIOR_KEYS / "manifest.json", RELEASE, STAGE_ONE, SPECTRA, RAW, *CONFIRMATION,
+                    PRIOR_KEYS / "manifest.json", STAGE_ONE, SPECTRA, RAW, *CONFIRMATION,
                 ]
                 result = {
                     "request": request,
@@ -347,7 +354,7 @@ def build(
                     "train": train_manifest,
                     "scans": len(scans),
                     "peaks": {p.name: receipt.file_digest(p) for p in (tmp / "peaks").iterdir()},
-                    "inputs": {str(path): receipt.file_digest(data / path) for path in paths},
+                    "inputs": {str(RELEASE): release, **{str(path): receipt.file_digest(data / path) for path in paths}},
                     "source": receipt.source_digests(),
                     "versions": receipt.versions(),
                     "usage": scope.report(),
