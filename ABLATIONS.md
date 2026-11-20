@@ -21611,6 +21611,30 @@ How the read separates the explanations:
 its scores 22406 (W1) and 22407 (panel); kin2@512 22378 (W1) and 22379 (panel). At 128: the omni-kin2 resume 22388
 and its scores 22394 and 22396; omni-inv-kin2's slice b 22389 and its scores 22395 and 22397 (each with the noJ read).
 
+### 2026-11-20 · omni2: scope of the guard for every omni2 run, and what the confirmation needs · note
+
+**What these runs can be used for.**
+- kin2, omni-kin2, omni-inv-kin2 and omni-p512 all train under `series-guard-v2` (`casmi.data.held_panels`):
+  - guard v2;
+  - the Enveda and NP processed-guard-v2 overlays;
+  - the 51-key supplement;
+  - no formula veto, by the lead's 2026-11-20 rule.
+- Their reads are labelled **series-guard-v2 scope**. They answer questions inside that scope: omni against kin2,
+  omni-inv against omni, and 128 against 512 peaks.
+- They are not usable for the WFSR/Tübingen or Zenodo confirmation. An independent audit (d28921d2) found that
+  kin2 admits 15,206 same-formula Zenodo scans. Under v2 that is by design, not a leak.
+
+**The plan (the lead, 2026-11-20).** omni-p512 trains under v2, so the 128-vs-512 contrast shares omni-kin2's
+scope. When bench publishes the wider guard on main, the winning omni recipe is retrained under it for the clean
+stack, fusion and confirmation. The v2 checkpoints are not reused for those. The wider guard holds out, as well:
+- WFSR/Tübingen by exact key;
+- measured direct Morgan >= .70;
+- physical copies;
+- the formula veto, for Zenodo only.
+
+**omni-kin2's final read** (series-guard-v2 scope): step 2822, full S1 read against kin2, sel +.028 (SE .009,
+n 882, z 3.2). Its W1 and panel scores are queued (22394, 22396).
+
 ## 2026-11-20: dc2, c2 trained on the decision it serves (agent dc2; brief `docs/briefs/2026-11-20/dc2.md`; code `src/casmi/aligned/dc2.py`; runs `runs/dc2/{listwise,mle}`; scratch `data/tmp/dc2_20261120/`)
 
 Status: bench v3 complete; held-panel reads pending bench's incumbents. No continuation (mle, listwise, raw) and no
