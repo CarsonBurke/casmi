@@ -1178,3 +1178,17 @@ source-formula summaries, and `result.json` binds the outputs and
 the cached-score capacity. The edit evaluator and lead consume the
 results. The existing `judge_edit_drawings/` operation cache now
 holds 748 KiB across the original pilot and D24.
+
+D25 uses `data/tmp/denovo_edit_net_20261120/` (~90 MiB). The
+`edit_net.py` stages freeze the 73,562 exact edit pairs and 36,217
+eligible alternatives, 68,375 issued top-25 incumbent pairs, the native
+physical scans and Astra policy. `seed_graphs/` caches the previously
+unregistered parent cuts and graphs. `fread/` holds signed requests,
+registered graph-to-fragment rows and the step-4737 output of 22064.
+`refresh/fread/` holds the exact archive positions refreshed by 22070
+with the same runtime. Both reuse the existing signed spectrum pack.
+`f0.parquet` and `incumbent_f0.parquet` contain the accepted complete
+bag scores with missingness, sealed by `gather_f.json`. `issue.json`,
+`issued25.parquet`, `paired.parquet`, and `d24_f0_ranks.parquet` hold
+evaluation results and proposal diagnostics. The paired truth ledger is
+evaluator-only. D25 and Astra's placement comparison consume these files.
