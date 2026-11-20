@@ -369,6 +369,31 @@ their packages. The experimental export and larger Dynamo archives were discarde
 [Package consumer](../scripts/toys/challenge_f0_score.py) ·
 [Build and replay evidence](../ABLATIONS.md#frozen-f0-read-latency)
 
+Tracked `casmi.one.fread` uses raw wire executables in the same cache directory.
+They take the original wire fields and run acquisition, peak noise and likelihood in
+the same BF16 forward. Four verified archives for 24, 40, 64 and 96 atoms occupy
+87.5 MiB. The 24- and 40-atom variants retain the original `read_fn` signature
+and parameter flags. Their filenames end in `-raw-direct-7197ec8b3fd7662a.ptd`.
+The other two end in `-raw-5c4cb158bf61213e.ptd`. The raw compiler entry point
+and flags enter the key alongside the model, wire and runtime binding above.
+Read jobs supply the verified step-4737 EMA parameters and rebuild CUDA graphs
+for the buckets they encounter. The archives use the registered f0 Inductor cache.
+An explicitly configured alternate cache or a missing archive uses the ordinary
+compiler. The builder stages candidates with
+`benchmark_f0_fread.py build` and promotes passing buckets with `verify --publish`.
+[Builder and verifier](../scripts/toys/benchmark_f0_fread.py) ·
+[Runtime](../src/casmi/one/fread_runtime.py) ·
+[Paired evidence](../ABLATIONS.md#frozen-f0-tracked-fread-integration)
+
+The tracked lookup reader adds one 24-atom Dynamo archive (19.7 MiB) to the same
+directory. It takes the existing acquisition table interface and serves checkout-based
+challenge reads that select `CASMI_F0_CHECKOUT=1`. The snapshot remains the default
+and keeps its separately keyed archives. Jobs 22022, 22025 and 22026 validated the
+raw and lookup aliases for the prospective merge sources. The approved names
+share file storage through hard links. Changes to the binding select a fresh
+cache key. [Source-binding receipt](../data/tmp/f0_fread_integration_20261120/merged/bindings.json) ·
+[Lookup profiler](../scripts/toys/benchmark_f0_read.py)
+
 For structure exposure in the writer prior, [the original normalized keys](../data/tmp/v13/execution_root_v4/arrays/keys.npy) cover all 8,383,807 original corpus rows in order (`S14`, 117,373,426 bytes, SHA-256 `922013dfab43244ee496981ccf9b7ff488ae5416b7b8d5bbe5276db9aae628cc`). The frozen builder `casmi.denovo.data.prepare_keys` used `casmi.chem.metric_key` on each non-excluded source spelling, with blanks for excluded or failed rows. The source `data/denovo/corpus/corpus.parquet` has SHA-256 `5d85231e82859be88a2c398ee18ef3d56709c083029688b4437c5673b6bab2db`. Apply the recorded row exclusions before appending the separate `wpack2/prior_added.parquet` entries. The writer-origin study uses this mapping to distinguish a real negative membership from an unnormalized alias. [Frozen builder](../data/tmp/v13/execution_root_v4/source/src/casmi/denovo/data.py)
 
 The [CASMI 2022 confirmation manifest](../data/splits/panel_policy_fresh.parquet) is an internal, evaluation-only panel of 156 c2-unexposed metric keys on 145 formulas, with 2,022 raw-matched acquisitions. It occupies 766,810 bytes, SHA-256 `ee50321daddbc123fa9a99c7e1a47b5a8e11b40e936087aa26a1248cddc36537`. The query membership, normalized collision energies, six native adducts and 22 dependency digests are in the [panel receipt](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/panel.json). The consumer is the prospective .510 placement check. Raw spectra have their own open licence. The organizer’s publicly released answer key and the label-bearing joined file have no separate redistribution licence. [Rights by source](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/external_sources/PROVENANCE.md) · [Organizer link correction](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/external_sources/PROVENANCE_ADDENDUM.md)
