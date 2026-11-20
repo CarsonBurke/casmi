@@ -7,10 +7,8 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.metric import grouped_rr
 from casmi.usage import Scope, process
 from scripts.denovo.td_decode import ARMS
-from scripts.toys.challenge_writer import candidates
 
 PHYSICAL = ["qid", "graph"]
 
@@ -20,6 +18,9 @@ def cache_scores(sources, comparisons):
     qids = comparisons["qid"].unique()
     rows = []
     for archive in sources:
+        info = json.loads((archive / "scores/f.json").read_text())
+        if info["step"] != 4737 or info["weights"] != "EMA of last.pt" or not info["recipe_holdout"].endswith("/novel_z.parquet"):
+            raise ValueError(f"Unbound forward scores at {archive}")
         by_graph = (
             pl.scan_parquet(archive / "rows.parquet")
             .select("qid", "ik14", "graph", "spec_id")
@@ -34,6 +35,7 @@ def cache_scores(sources, comparisons):
         pl.concat(rows).collect(engine="streaming")
         .join(comparisons.select("qid", "spec_id").unique(), on=["qid", "spec_id"], how="semi")
         .group_by(*PHYSICAL).agg(cached=pl.col("score").first(), n_values=pl.col("score").n_unique())
+        .with_columns(cached=pl.when(pl.col("n_values") == 1).then("cached"))
     )
 
 
@@ -86,7 +88,40 @@ def prepare(root, out, workers):
             "ambiguous_cached_pairs": cached.filter(pl.col("n_values") > 1).height, "dropped": []}
 
 
+def old_competition_keys(root, qids, threshold):
+    from scripts.toys.challenge_writer import candidates
+    from scripts.toys.challenge_writer_keys import db_metric_keys
+
+    old = candidates(root, qids).filter(~pl.col("is_true") & (pl.col("in_db") | pl.col("w_rank").is_not_null()))
+    old = old.join(threshold, on="qid", how="inner").filter(
+        pl.col("F") >= pl.col("min_truth")
+    ).drop("min_truth")
+    # Only rows at or above the lowest eligible truth can affect any arm's RR.
+    db_rows = (
+        pl.scan_parquet(root / "data/aligned/cands_holdout/table.parquet")
+        .filter(pl.col("bucket") & ~pl.col("is_true") & pl.col("qid").is_in(qids.implode()))
+        .select("qid", "ik14", pl.col("row").alias("db_row"))
+        .join(old.filter("in_db").select("qid", "ik14").lazy(), on=["qid", "ik14"], how="semi")
+        .collect(engine="streaming")
+    )
+    if len(db_rows) != old.filter("in_db").height:
+        raise ValueError("Missing a ranked catalogue key from its physical bucket")
+
+    def mmap(name):
+        return np.load(root / "data/e2s/isomers" / f"{name}.npy", mmap_mode="r")
+
+    exact = db_metric_keys(mmap, db_rows, {}, db_rows["db_row"].n_unique()) if len(db_rows) else pl.DataFrame(
+        schema={"db_row": pl.Int64, "writer_key": pl.String}
+    )
+    old = old.join(db_rows.join(exact, on="db_row", validate="m:1"), on=["qid", "ik14"], how="left", validate="1:1")
+    if old.filter(pl.col("in_db") & pl.col("writer_key").is_null()).height:
+        raise ValueError("Unresolved competition key on a scored catalogue rival")
+    return old.select("qid", key=pl.coalesce("writer_key", "ik14"), F="F", is_true="is_true")
+
+
 def finish(root, out):
+    from casmi.metric import grouped_rr
+
     base = pl.read_parquet(out / "reach.parquet")
     ids = base.filter("retained_hit")["qid"].unique().cast(pl.UInt32)
     if len(ids):
@@ -96,17 +131,15 @@ def finish(root, out):
             scores = pl.read_parquet(path).rename({"score": "new_score"})
             new = new.join(scores, on=["qid", "ik14"], how="left", validate="m:1")
         else:
+            prep = json.loads((out / "f0_prepare.json").read_text())
+            if prep["new_views"]:
+                raise ValueError("Forward scoring has not completed")
             new = new.with_columns(new_score=pl.lit(None, dtype=pl.Float64))
         new = new.with_columns(F=pl.coalesce("cached", "new_score")).select("qid", "arm", "key", "is_true", "F")
-        old = candidates(root, ids).filter(~pl.col("is_true") & (pl.col("in_db") | pl.col("w_rank").is_not_null()))
-        aliases = (
-            pl.scan_parquet(root / "data/tmp/toys_20261119/astra/challenge_writer/writer_db_keys.parquet")
-            .filter(pl.col("qid").is_in(ids.implode()))
-            .select("qid", pl.col("writer_key").alias("ik14"), "db_key").collect()
+        threshold = new.filter(pl.col("is_true") & pl.col("F").is_finite()).group_by("qid").agg(
+            min_truth=pl.col("F").min()
         )
-        old = old.join(aliases, on=["qid", "ik14"], how="left", validate="1:1").select(
-            "qid", key=pl.coalesce("db_key", "ik14"), F="F", is_true="is_true",
-        )
+        old = old_competition_keys(root, ids, threshold)
         fixed, additions = [t.partition_by("qid", as_dict=True) for t in (old, new)]
         records = []
         for qid in ids:
