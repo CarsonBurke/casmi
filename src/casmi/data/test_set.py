@@ -28,14 +28,10 @@ ROOT = Path(__file__).resolve().parents[3]
 PROXY_LIB = "enveda-np-examples"
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--src", type=Path, default=ROOT / "data/raw/competition/test.parquet")
-    ap.add_argument("--out", type=Path, default=ROOT / "data/test")
-    args = ap.parse_args()
-    args.out.mkdir(parents=True, exist_ok=True)
-
-    t = pq.read_table(args.src)
+def convert(src: Path, out: Path, corpus: Path = CORPUS) -> None:
+    """Convert a release-format blind input with the designated corpus adduct vocabulary."""
+    out.mkdir(parents=True, exist_ok=True)
+    t = pq.read_table(src)
     df = pl.from_arrow(t.drop_columns(["ms2_mzs", "ms2_normalized_intensities"]))
     mzl = t.column("ms2_mzs").combine_chunks()
     inl = t.column("ms2_normalized_intensities").combine_chunks()
@@ -70,11 +66,11 @@ def main() -> None:
     o32 = o.astype(np.int32)
     spectra = spectra.append_column("mz", pa.ListArray.from_arrays(pa.array(o32), pa.array(m)))
     spectra = spectra.append_column("intensity", pa.ListArray.from_arrays(pa.array(o32), pa.array(i)))
-    pq.write_table(spectra, args.out / "spectra.parquet")
+    pq.write_table(spectra, out / "spectra.parquet")
 
-    vocab = (CORPUS / "spectra_store/adducts.txt").read_text().split("\n")
-    build_spectrum_store(args.out / "spectra.parquet", args.out / "spectra_store", vocab=vocab)
-    meta = pl.read_parquet(args.out / "spectra_store/meta.parquet")
+    vocab = (corpus / "spectra_store/adducts.txt").read_text().split("\n")
+    build_spectrum_store(out / "spectra.parquet", out / "spectra_store", vocab=vocab)
+    meta = pl.read_parquet(out / "spectra_store/meta.parquet")
     readable = (meta["adduct_id"] >= 0).to_numpy() & (np.diff(o) > 0)
     queries = (
         meta.with_row_index("idx")
@@ -84,10 +80,18 @@ def main() -> None:
         .sort("mol_id")
         .with_columns(pl.col("mol_id").replace_strict(dict(enumerate(molecules)), return_dtype=pl.String).alias("molecule_id"))
     )
-    queries.write_parquet(args.out / "queries.parquet")
+    queries.write_parquet(out / "queries.parquet")
     print(f"test: {len(molecules)} molecules, {spectra.num_rows} spectra, "
           f"unknown adducts {(meta['adduct_id'] < 0).sum()}, empty spectra {(np.diff(o) == 0).sum()}; "
           f"{queries.height} queries of the {int(readable.sum())} readable spectra")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--src", type=Path, default=ROOT / "data/raw/competition/test.parquet")
+    ap.add_argument("--out", type=Path, default=ROOT / "data/test")
+    args = ap.parse_args()
+    convert(args.src, args.out)
 
 
 if __name__ == "__main__":
