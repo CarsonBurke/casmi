@@ -1,0 +1,362 @@
+"""The first head read: `casmi.aligned.head.TokenHead` over c2's per-token reads, cross-fit on the eval lists.
+
+    PYTHONPATH=src python scripts/c2rank/head.py train OUT      # GPU (mlq): every arm x fold, held-out scores
+    PYTHONPATH=src python scripts/c2rank/head.py read OUT       # CPU: standalone readouts, placement ledgers
+
+Lists: a query's truth-formula rows of `c2tables/v1/eval` (key-rep drawings, listed and written), one row softmax per
+query. Folds: 5, by the truth formula (a fold's formulas are unseen in training). Each arm trains on four folds and
+scores every row (W1-formula rows too, for the placement replay) of the fifth.
+Arms:
+- head: the token head, row loss on the truth.
+- head+prov: the same, each pair also given its provenance (0 catalogue, 1 listed-generated, 2 c2's own sample).
+- placebo, placebo+prov: trained on a matched decoy target in place of the truth (per query, the non-true row of the
+  truth's provenance nearest the truth's c2 rank), read against the real truths: what a head gains without reading
+  which structure is right.
+- head+prov+kgcol: head+prov plus the kgroups column term (one structure over its group's same-library bags).
+- kg-row, kg-row+col, kg-col: trained on kgroups alone (c2 training molecules; no c2 samples among the rivals), once,
+  and read on every eval query.
+Fixed schedule (no early stopping on the held-out fold): EPOCHS over the lead source's lists (eval queries where they
+are a source), each step a batch from every source, losses summed.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+
+ROOT = Path("/home/marvin/Documents/repositories/casmi")
+TABLE = ROOT / "data/aligned/c2tables/v1/eval"
+EVAL = ROOT / "data/eval_lists/v1"
+FOLDS, EPOCHS, QUERIES, LR = 5, 8, 64, 1e-3
+
+
+def provenance() -> pl.Expr:
+    return (pl.when(pl.col("source") == "written").then(2).when(pl.col("generated").fill_null(False)).then(1).otherwise(0)
+            .cast(pl.Int64).alias("prov"))
+
+
+def frame() -> pl.DataFrame:
+    pairs = pl.read_parquet(TABLE / "pairs.parquet").with_row_index("pair")
+    # by the truth formula (from the queries: a query with W1-formula rows alone still gets a fold to be scored in)
+    fold = pl.read_parquet(EVAL / "queries.parquet", columns=["qid", "formula"])
+    fold = fold.select("qid", fold=(pl.col("formula").hash(0) % FOLDS).cast(pl.Int64))
+    return pairs.with_columns(provenance()).join(fold, on="qid", how="left", maintain_order="left")
+
+
+def decoys(p: pl.DataFrame) -> np.ndarray:
+    """Per query with a truth among its truth-formula rows: the matched decoy's pair (same provenance as the truth,
+    nearest c2 rank by q)."""
+    g = p.filter("truth_formula").with_columns(rank=pl.col("q_cond").rank("ordinal", descending=True).over("qid"))
+    t = g.filter("is_true").group_by("qid").agg(pl.col("prov").first().alias("tprov"), pl.col("rank").min().alias("trank"))
+    c = g.filter(~pl.col("is_true")).join(t, on="qid").filter(pl.col("prov") == pl.col("tprov"))
+    c = c.with_columns(d=(pl.col("rank") - pl.col("trank")).abs()).sort("qid", "d", "pair").unique("qid", keep="first")
+    return c["pair"].to_numpy()
+
+
+KG = ROOT / "data/aligned/c2tables/v1/kgroups5k"
+KG_ROWS, KG_COLS = 512, 512  # kgroups row lists (bags) and column lists a step
+
+
+def lists(key: np.ndarray, keep: np.ndarray) -> list[np.ndarray]:
+    """The pairs of each value of `key` among `keep`, one array per list (in key order)."""
+    at = np.flatnonzero(keep)
+    k = key[at]
+    order = np.argsort(k, kind="stable")
+    cuts = np.flatnonzero(np.r_[True, k[order][1:] != k[order][:-1], True])
+    return [at[order[x:y]] for x, y in zip(cuts[:-1], cuts[1:], strict=True)]
+
+
+def kg_lists() -> tuple[pl.DataFrame, list[np.ndarray], list[np.ndarray], np.ndarray]:
+    """kgroups pairs; row lists (a bag over its group's candidates: target its member's truth) and column lists
+    (a member's truth structure over its group's bags of the truth bag's library: target the member's own bag; at
+    least two bags); and the column target per pair."""
+    k = pl.read_parquet(KG / "pairs.parquet").with_row_index("pair")
+    # provenance as on the eval side: generated (reach edits) 1, else 0; kgroups holds no sample of c2's
+    k = k.with_columns(prov=pl.when(pl.col("kind").is_in([4, 5])).then(1).otherwise(0).cast(pl.Int64))
+    rows = lists(k["bag"].to_numpy(), np.ones(k.height, bool))
+    truth = k.filter("is_true").select("group", "lib", "metric_key", own="bag")
+    col = k.join(truth, on=["group", "lib", "metric_key"], how="inner").with_columns(t=pl.col("bag") == pl.col("own"))
+    col = col.filter(pl.len().over("group", "lib", "metric_key") >= 2)
+    gid = col.select(g=pl.struct("group", "lib", "metric_key").rank("dense"))["g"].to_numpy()
+    pair = col["pair"].to_numpy()
+    order = np.argsort(gid, kind="stable")
+    cuts = np.flatnonzero(np.r_[True, gid[order][1:] != gid[order][:-1], True])
+    cols = [pair[order[x:y]] for x, y in zip(cuts[:-1], cuts[1:], strict=True)]
+    ctarget = np.zeros(k.height, bool)
+    ctarget[pair[col["t"].to_numpy()]] = True
+    return k, rows, cols, ctarget
+
+
+# arm: provenance input, placebo target, sources (eval_row: eval queries of the training folds; kg_row, kg_col)
+ARMS = {
+    "head": (False, False, ("eval_row",)),
+    "head+prov": (True, False, ("eval_row",)),
+    "placebo": (False, True, ("eval_row",)),
+    "placebo+prov": (True, True, ("eval_row",)),
+    "head+prov+kgcol": (True, False, ("eval_row", "kg_col")),
+    "kg-row": (False, False, ("kg_row",)),
+    "kg-row+col": (False, False, ("kg_row", "kg_col")),
+    "kg-col": (False, False, ("kg_col",)),
+}
+
+
+def train(out: Path) -> None:
+    import torch
+
+    from casmi import usage
+    from casmi.aligned.head import PairTable, TokenHead, list_loss
+    from casmi.aligned.score import Candidates
+
+    out.mkdir(parents=True, exist_ok=True)
+    start = time.monotonic()
+    torch.manual_seed(0)
+    dev = torch.device("cuda")
+
+    def table_of(root: Path, c: np.ndarray) -> tuple[PairTable, np.ndarray]:
+        store = Candidates(root / "cands")
+        tok, off = np.load(root / "tok.npy"), np.load(root / "tok_off.npy")
+        ok = np.isfinite(np.add.reduceat(tok.astype(np.float32), off[:-1], axis=0)).all(1)
+        return PairTable.of(tok, off, store.tok, store.off, store.sp[c], dev), ok
+
+    with usage.Scope() as scope:
+        p = frame()
+        store = Candidates(TABLE / "cands")
+        table, read_ok = table_of(TABLE, store.rows(p["drawing_id"].cast(pl.String)))
+        vocab = len(store.vocab)
+        kind = torch.from_numpy(p["prov"].to_numpy()).to(dev)
+        tf = p["truth_formula"].to_numpy() & read_ok  # an unread pair would read as a perfect candidate: never trained on
+        true = p["is_true"].to_numpy() & tf
+        decoy = np.zeros(len(p), bool)
+        decoy[decoys(p)] = True
+        qid, fold = p["qid"].to_numpy(), p["fold"].to_numpy()
+        qlists = lists(qid, tf)
+        qfold = np.array([fold[r[0]] for r in qlists])
+        k, kg_rows, kg_cols, ctarget = kg_lists()
+        kg_table, kg_ok = table_of(KG, k["c"].to_numpy())
+        kg_true = k["is_true"].to_numpy() & kg_ok
+        kg_kind = torch.from_numpy(k["prov"].to_numpy()).to(dev)
+        kg_rows = [r[kg_ok[r]] for r in kg_rows]
+        kg_cols = [r[kg_ok[r]] for r in kg_cols]
+        kg_rows = [r for r in kg_rows if kg_true[r].any()]
+        kg_cols = [r for r in kg_cols if len(r) >= 2 and ctarget[r].any()]
+
+        def step_loss(head, tab, kinds, batch, target):
+            r = np.concatenate(batch)
+            grp = np.repeat(np.arange(len(batch)), [len(x) for x in batch])
+            pairs = torch.from_numpy(r).to(dev)
+            s = head(*tab.gather(pairs), pairs=len(r), kind=kinds[pairs])
+            return list_loss(s, torch.from_numpy(grp).to(dev), torch.from_numpy(target[r]).to(dev), len(batch))
+
+        def score(head, pairs_np):
+            got = []
+            with torch.no_grad():
+                for a in range(0, len(pairs_np), 1 << 16):
+                    pairs = torch.from_numpy(pairs_np[a:a + (1 << 16)]).to(dev)
+                    got.append(head(*table.gather(pairs), pairs=len(pairs), kind=kind[pairs]).float().cpu().numpy())
+            return np.concatenate(got)
+
+        scores, log = [], []
+        gpu = 0.0
+        for arm, (prov, placebo, sources) in ARMS.items():
+            target = decoy if placebo else true
+            folded = "eval_row" in sources
+            for f in range(FOLDS if folded else 1):
+                tic = time.perf_counter()
+                head = TokenHead(vocab, kinds=3 if prov else 0).to(dev)
+                opt = torch.optim.AdamW(head.parameters(), lr=LR, weight_decay=1e-4)
+                rng = np.random.default_rng(f)
+                src = {}
+                if folded:
+                    src["eval_row"] = ([r for r, g in zip(qlists, qfold, strict=True) if g != f and target[r].any()], QUERIES,
+                                       table, kind, target)
+                if "kg_row" in sources:
+                    src["kg_row"] = (kg_rows, KG_ROWS, kg_table, kg_kind, kg_true)
+                if "kg_col" in sources:
+                    src["kg_col"] = (kg_cols, KG_COLS, kg_table, kg_kind, ctarget)
+                lead = next(iter(src))
+                steps = 0
+                for epoch in range(EPOCHS):
+                    perms = {n: rng.permutation(len(v[0])) for n, v in src.items()}
+                    n_steps = -(-len(src[lead][0]) // src[lead][1])
+                    total = {n: 0.0 for n in src}
+                    for i in range(n_steps):
+                        loss = 0.0
+                        for n, (ls, size, tab, kinds, tgt) in src.items():
+                            idx = np.take(perms[n], np.arange(i * size, (i + 1) * size), mode="wrap")
+                            part = step_loss(head, tab, kinds, [ls[j] for j in idx], tgt)
+                            total[n] += float(part) / n_steps
+                            loss = loss + part
+                        opt.zero_grad(set_to_none=True)
+                        loss.backward()
+                        opt.step()
+                        steps += 1
+                    log.append({"arm": arm, "fold": f, "epoch": epoch, **{f"loss_{n}": v for n, v in total.items()}})
+                head.eval()
+                te = np.concatenate([r for r in lists(qid, np.ones(len(p), bool)) if not folded or fold[r[0]] == f])
+                scores.append(pl.DataFrame({"pair": te.astype(np.uint32), "arm": arm, "score": score(head, te)}))
+                torch.cuda.synchronize()
+                gpu += time.perf_counter() - tic
+                print(json.dumps(log[-1] | {"steps": steps, "s": time.perf_counter() - tic}), flush=True)
+        pl.concat(scores).write_parquet(out / "scores.parquet")
+        pl.DataFrame(log).write_parquet(out / "train_log.parquet")
+        report = {"pairs": len(p), "kg_pairs": k.height, "kg_row_lists": len(kg_rows), "kg_col_lists": len(kg_cols),
+                  "eval_lists": len(qlists), "train_s": gpu, "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30}
+    report |= {"seconds": time.monotonic() - start, "scope": scope.report(), "main": usage.process()}
+    (out / "train.json").write_text(json.dumps(report, indent=1) + "\n")
+    print(json.dumps(report, indent=1))
+
+
+SLICE = ROOT / "data/tmp/c2rank_20261119/headroom/bothwrong.parquet"  # named slice: rep_separates + unknown_partial
+ASTRA = ROOT / ".worktrees/astra-toys/scripts/toys/challenge_f0_evaluate.py"
+BANDS = [(">=.7", .7, 2.0), (".5-.7", .5, .7), ("<.5", -1.0, .5)]
+
+
+def readouts(p: pl.DataFrame, arms: dict[str, np.ndarray], q: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """Standalone within-group reads of every arm on the truth-formula lists: RR (one row per metric key, NaN
+    unscored) on the full lists and on their listed rows, and the pairwise share of rivals the truth beats per
+    provenance x Tanimoto band (each query weighs 1 within a cell)."""
+    from casmi.metric import grouped_rr
+
+    tf = p["truth_formula"].to_numpy()
+    g = p.filter(pl.Series(tf))
+    qid, listed = g["qid"].to_numpy(), (g["source"] == "listed").to_numpy()
+    true, keys = g["is_true"].to_numpy(), g["metric_key"].cast(pl.String).to_list()
+    rr, pair = [], []
+    for name, score in arms.items():
+        s = score[tf]
+        for lists, keep in (("full", np.ones(len(g), bool)), ("listed", listed)):
+            qq = qid[keep]
+            starts = np.flatnonzero(np.r_[True, qq[1:] != qq[:-1]])
+            r = grouped_rr(starts, true[keep], s[keep], [k for k, m in zip(keys, keep, strict=True) if m])
+            rr.append(pl.DataFrame({"qid": qq[starts], "arm": name, "lists": lists, "rr": r}))
+        t = np.where(true, s, -np.inf)
+        best = pl.DataFrame({"qid": qid, "t": t}).group_by("qid").agg(pl.col("t").max())
+        x = (g.select("qid", "prov", "tanimoto", "is_true").with_columns(s=pl.Series(s)).filter(~pl.col("is_true"))
+             .join(best, on="qid").filter(pl.col("t").is_finite(), pl.col("s").is_not_nan()))
+        for band, lo, hi in BANDS:
+            y = x.filter(pl.col("tanimoto") >= lo, pl.col("tanimoto") < hi)
+            pair.append(y.with_columns(w=1 / pl.len().over("qid", "prov")).group_by("prov").agg(
+                queries=pl.col("qid").n_unique(), rivals=pl.len(),
+                beats=((pl.col("s") > pl.col("t")) * pl.col("w")).sum() / pl.col("w").sum()).with_columns(arm=pl.lit(name), band=pl.lit(band)))
+    # every query counts: one without truth-formula rows (or an unscored truth) is a miss
+    rr = (pl.concat(rr).select("arm", "lists").unique().join(q, how="cross")
+          .join(pl.concat(rr), on=["arm", "lists", "qid"], how="left").with_columns(pl.col("rr").fill_null(0.0)))
+    return rr, pl.concat(pair)
+
+
+def summarise(rr: pl.DataFrame) -> pl.DataFrame:
+    """Mean RR per arm x lists x cell, unweighted and judge-weighted (with N_eff); missing truths count 0."""
+    rr = rr.with_columns(pl.col("rr").fill_nan(0.0))
+    cells = {"all": pl.lit(True), "named slice": pl.col("slice")}
+    for pool in ("e180", "np", "pub"):
+        for cls in ("C1", "C2", "C3"):
+            cells[f"{pool} {cls}"] = (pl.col("pool") == pool) & (pl.col("cls") == cls)
+    out = []
+    for cell, m in cells.items():
+        x = rr.filter(m)
+        out.append(x.group_by("arm", "lists").agg(
+            n=pl.len(), rr=pl.col("rr").mean(),
+            judge=(pl.col("rr") * pl.col("judge_weight")).sum() / pl.col("judge_weight").sum(),
+            n_eff=pl.col("judge_weight").sum() ** 2 / (pl.col("judge_weight") ** 2).sum()).with_columns(cell=pl.lit(cell)))
+    return pl.concat(out).sort("cell", "lists", "arm")
+
+
+def displaced(d: Path, p: pl.DataFrame, arm: str = "F_only") -> list[dict]:
+    """Astra's allocation (displacement/chem): on each query the arm's F_only order harms against the shipped .510,
+    the RR drop split evenly over the identities newly ahead of the truth, each banded by its Morgan Tanimoto to
+    the truth (unresolved: a rival outside this table's rows). Unweighted and judge-weighted sums over all queries."""
+    native = pl.read_parquet(ROOT / "data/tmp/toys_20261119/astra/challenge_f0_placement/displacement/chem/native_issued25.parquet",
+                             columns=["qid", "metric_key", "issued_rank"])
+    q = pl.read_parquet(EVAL / "queries.parquet", columns=["qid", "key", "judge_weight"]).with_columns(pl.col("judge_weight").fill_null(0.0))
+    mine = pl.read_parquet(d / "issued25.parquet").filter(pl.col("arm") == arm).select("qid", "issued_keys")
+    tan = p.filter("truth_formula").select("qid", "metric_key", "tanimoto").unique(["qid", "metric_key"])
+    nat = {k: dict(zip(g["metric_key"].to_list(), g["issued_rank"].to_list(), strict=True)) for (k,), g in native.group_by("qid")}
+    rows = []
+    for qid, keys, key, w in mine.join(q, on="qid").select("qid", "issued_keys", "key", "judge_weight").iter_rows():
+        old = nat.get(qid, {})
+        r_old = old.get(key)
+        rr_old = 1 / r_old if r_old is not None and r_old <= 25 else 0.0
+        r_new = keys.index(key) + 1 if key in keys else None
+        rr_new = 1 / r_new if r_new is not None else 0.0
+        if rr_new >= rr_old:
+            continue
+        ahead_old = {k for k, r in old.items() if r_old is not None and r < r_old}
+        ahead = [k for k in (keys[: r_new - 1] if r_new else keys) if k not in ahead_old]
+        for k in ahead:
+            rows.append({"qid": qid, "metric_key": k, "loss": (rr_old - rr_new) / len(ahead), "w": w})
+    x = pl.DataFrame(rows, schema={"qid": pl.UInt32, "metric_key": pl.String, "loss": pl.Float64, "w": pl.Float64})
+    x = x.join(tan, on=["qid", "metric_key"], how="left").with_columns(
+        band=pl.when(pl.col("tanimoto").is_null()).then(pl.lit("unresolved")).when(pl.col("tanimoto") >= .7).then(pl.lit(">=.7"))
+        .when(pl.col("tanimoto") >= .5).then(pl.lit(".5-.7")).otherwise(pl.lit("<.5")))
+    wsum = q["judge_weight"].sum()
+    return (x.group_by("band").agg(pairs=pl.len(), queries=pl.col("qid").n_unique(), loss=pl.col("loss").sum() / q.height,
+                                   judge_loss=(pl.col("loss") * pl.col("w")).sum() / wsum).sort("band").to_dicts())
+
+
+def read(out: Path) -> None:
+    import subprocess
+
+    from casmi import usage
+
+    start = time.monotonic()
+    with usage.Scope() as scope:
+        p = frame().with_columns(pl.read_parquet(TABLE / "tanimoto.parquet")["tanimoto"])
+        tok, off = np.load(TABLE / "tok.npy"), np.load(TABLE / "tok_off.npy")
+        sums = np.add.reduceat(tok.astype(np.float64), off[:-1], axis=0)
+        read_ok = np.isfinite(sums).all(1)
+        q_c2, prior = -sums[:, 0], -sums[:, 1]  # log likelihoods
+        sc = pl.read_parquet(out / "scores.parquet")
+        arms = {"c2 q": q_c2, "c2 pmi": q_c2 - prior,
+                "W1": p["w1_score"].fill_null(np.nan).to_numpy(), "W1+2c2": p["weight2_score"].fill_null(np.nan).to_numpy()}
+        for arm in ARMS:
+            a = sc.filter(pl.col("arm") == arm)
+            v = np.full(len(p), np.nan)
+            v[a["pair"].to_numpy()] = a["score"].to_numpy()
+            v[~read_ok] = np.nan
+            arms[arm] = v
+            arms[f"{arm} -prior"] = v - prior
+        q = pl.read_parquet(EVAL / "queries.parquet", columns=["qid", "pool", "cls", "judge_weight"])
+        named = pl.read_parquet(SLICE).filter(pl.col("bucket").is_in(["rep_separates", "unknown_partial"]))["qid"]
+        q = q.with_columns(slice=pl.col("qid").is_in(named.cast(pl.UInt32).implode()), judge_weight=pl.col("judge_weight").fill_null(0.0))
+        rr, pair = readouts(p, arms, q)
+        rr.write_parquet(out / "rr.parquet")
+        pair.write_parquet(out / "pairwise.parquet")
+        summary = summarise(rr)
+        summary.write_parquet(out / "summary.parquet")
+        # placement replay: each arm's scores as the f0 ledger of Astra's evaluator; its F_only arm is insertion by
+        # the score alone into the incumbent (.498) list, read against the shipped .510 insert.
+        views = pl.read_parquet(EVAL / "queries.parquet", columns=["qid", "spectra"]).select("qid", n=pl.col("spectra").list.len())
+        every = pl.scan_parquet(EVAL / "rows.parquet").select("qid", "drawing_id", "metric_key", "formula").unique(["qid", "drawing_id"]).collect()
+        place, bands = {}, {}
+        for name in [a for a in arms if not a.startswith("W1")]:
+            # every drawing of a key takes its representative's score (the evaluator reads a key at its best drawing)
+            led = every.join(p.select("qid", "metric_key", "formula", s=pl.Series(arms[name])),
+                             on=["qid", "metric_key", "formula"], how="left")
+            led = led.join(views, on="qid").select("qid", "drawing_id", f0_sum=pl.col("s").fill_null(np.nan),
+                                                   n_views=pl.col("n").cast(pl.UInt32), n_scored=pl.col("n").cast(pl.UInt32))
+            d = out / "placement" / name.replace(" ", "_").replace("+", "p")
+            d.mkdir(parents=True, exist_ok=True)
+            led.write_parquet(d / "ledger.parquet")
+            run = subprocess.run([sys.executable, str(ASTRA), "evaluate", "--data", str(ROOT / "data"), "--scores",
+                                  str(d / "ledger.parquet"), "--out", str(d)], capture_output=True, text=True)
+            if run.returncode:
+                raise RuntimeError(f"placement replay of {name} failed:\n{run.stderr[-4000:]}")
+            h = pl.read_parquet(d / "summary.parquet").filter(pl.col("arm") == "F_only", pl.col("cell") == "all")
+            bands[name] = displaced(d, p)
+            place[name] = h.select("weight", "rr", "over_shipped_insert", "gross_gain_shipped_insert",
+                                   "displaced_credit_shipped_insert", "effective_n").to_dicts()
+    with pl.Config(tbl_rows=400, tbl_width_chars=220, tbl_cols=12):
+        print(summary.filter(pl.col("cell").is_in(["all", "named slice", "pub C2", "np C2", "pub C3", "np C3"])))
+        print(pair.filter(pl.col("band").is_in([">=.7", "<.5"])).sort("band", "prov", "arm"))
+    report = {"placement": place, "displaced_by_band": bands, "seconds": time.monotonic() - start, "scope": scope.report(), "main": usage.process()}
+    (out / "read.json").write_text(json.dumps(report, indent=1) + "\n")
+    print(json.dumps(report["placement"], indent=1))
+
+
+if __name__ == "__main__":
+    {"train": train, "read": read}[sys.argv[1]](Path(sys.argv[2]))

@@ -27,6 +27,7 @@ from casmi.aligned.score import (
     ScoreBucket,
     Scorer,
     ScoreShape,
+    TokenScorer,
     aggregate,
     fill_tokens,
     listed,
@@ -561,6 +562,29 @@ def test_scorer_reads_each_spelling_as_the_writer_teaches_it(pack):
     assert out[4].tolist() == [0, 0, 0]  # an empty row
     assert not torch.isclose(out[0, 0], out[2, 0], atol=1e-3)  # one spelling under two queries' memories
     assert not torch.isclose(out[0, 0], out[0, 1], atol=1e-3)  # and with against without its spectra
+
+
+def test_token_scorer_splits_the_scorers_sums_over_the_targets(pack):
+    c = small_config()
+    model = randomised(Writer(c, VOCAB))
+    shape = ScoreShape(ScoreBucket(16, 5), c)
+    buf, v = shape.empty(VOCAB.pad)
+    rows = evidence_rows(pack, c, [np.array([0, 1]), np.array([4])])
+    for k, x in rows.items():
+        v[k][:2] = x
+    v["formula"][:2] = pack.m_formula[[0, 2]]
+    spellings = np.array([0, 3, 0, 3])
+    for i, slot in enumerate((0, 1, 1, 0)):
+        fill_tokens(v["tokens"], v["owner"], i, slot, pack.sp_tok, np.asarray(pack.sp_off), spellings[i:i + 1])
+    t = {k: torch.from_numpy(x) for k, x in v.items()}
+    args = t["tokens"], t["owner"], t["formula"], {k: t[k] for k in EVIDENCE}
+    with torch.no_grad():
+        sums, per = Scorer(model)(*args), TokenScorer(model)(*args)
+    assert per.shape == (shape.bucket.rows, 15, 2)
+    torch.testing.assert_close(per.sum(1), sums[:, :2], rtol=1e-4, atol=1e-4)
+    targets = t["tokens"][:, 1:]
+    assert (per[targets == VOCAB.pad] == 0).all()  # padding carries nothing
+    assert (per >= 0).all()
 
 
 def test_aggregate_sums_spellings_and_keeps_the_canonical_apart():

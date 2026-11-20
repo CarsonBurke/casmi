@@ -63,7 +63,7 @@ from casmi import usage
 from casmi.aligned.pack import MAX_LEN, Acquired, WriterPack, _encode, _init_spell, _spell
 from casmi.aligned.pack import OUT as PACK
 from casmi.aligned.wdata import Bucket, _acquired, annotate, bucket_of, copy_peaks
-from casmi.aligned.writer import ABSENT, EVIDENCE, Writer, WriterConfig, config_of, teacher_sums
+from casmi.aligned.writer import ABSENT, EVIDENCE, Writer, WriterConfig, config_of, teacher_sums, token_nll
 from casmi.batchbuf import layout, views
 from casmi.cuda_graph import GraphedStep, StaticBatch, compiled, use_expandable_segments
 from casmi.denovo.tokens import Vocab
@@ -336,13 +336,15 @@ def aggregate(table_row: np.ndarray, first: np.ndarray, nll: np.ndarray, rows: i
 
 @dataclass
 class Plan:
-    """Lists packed for `ListReader.read`: per spelling record its list row and whether it is the row's canonical
-    spelling, and the batches (bucket, buffer, the records of its rows in order)."""
+    """Lists packed for `ListReader.read`: per spelling record its list row, whether it is the row's canonical
+    spelling and its spelling (a row of the store's `off`), and the batches (bucket, buffer, the records of its rows
+    in order)."""
 
     rows: int
     table_row: np.ndarray
     first: np.ndarray
     batches: Iterable[tuple[int, torch.Tensor, np.ndarray]]
+    spelling: np.ndarray
 
 
 def plan(pack: WriterPack | Acquired, config: WriterConfig, store: Candidates, cand: np.ndarray, bounds: np.ndarray,
@@ -361,7 +363,8 @@ def plan(pack: WriterPack | Acquired, config: WriterConfig, store: Candidates, c
     edges = np.concatenate([[0], ends])[bounds]
     hypothesis = np.unique(formula, axis=0, return_inverse=True)
     return Plan(len(cand), np.repeat(np.arange(len(cand)), counts), first,
-                _pack(pack, config, store, spellings, edges, spectra, hypothesis[0], np.repeat(hypothesis[1].ravel(), counts)))
+                _pack(pack, config, store, spellings, edges, spectra, hypothesis[0], np.repeat(hypothesis[1].ravel(), counts)),
+                spellings)
 
 
 def _pack(pack: WriterPack | Acquired, config: WriterConfig, store: Candidates, spellings: np.ndarray, edges: np.ndarray,
@@ -441,6 +444,71 @@ class ListReader:
                 log(f"{i} batches, {int(np.isfinite(nll[:, 0]).sum())}/{len(nll)} spellings")
         scored = np.isfinite(nll[:, 0])
         return aggregate(plan.table_row[scored], plan.first[scored], nll[scored], plan.rows)
+
+
+class TokenScorer(nn.Module):
+    """`Scorer`'s two passes kept per token: for each spelling (N, L) of hypothesis `owner`, each target token's
+    negative log likelihood with the hypothesis's evidence and with its formula alone, (N, L - 1, 2) fp32 (0 past
+    the spelling's end). Their sums are `Scorer`'s first two columns; the per-token split is what a listwise head
+    reads (which tokens the spectra support beyond the formula)."""
+
+    def __init__(self, model: Writer):
+        super().__init__()
+        self.model = model
+
+    def forward(self, tokens: torch.Tensor, owner: torch.Tensor, formula: torch.Tensor,
+                evidence: dict[str, torch.Tensor]) -> torch.Tensor:
+        m = self.model
+        owner, tokens = owner.long(), tokens.long()
+        inputs, targets = tokens[:, :-1], tokens[:, 1:]
+        remaining = m.heavy(formula)[owner][:, None] - m.token_atoms[inputs].cumsum(1)
+        memory, mask = m.encode(formula, **evidence)
+        cond = token_nll(m.decode(inputs, remaining, memory[owner], mask[owner]), targets, m.config.pad)
+        alone, alone_mask = m.encode_formula(formula)
+        prior = token_nll(m.decode(inputs, remaining, alone[owner], alone_mask[owner]), targets, m.config.pad)
+        return torch.stack([cond, prior], -1)
+
+
+class TokenStep(GraphedStep):
+    def __init__(self, forward, shape: ScoreShape, device: torch.device, pool=lambda: None):
+        super().__init__(StaticBatch(shape, device), warmup=1, pool=pool)
+        self.forward, self.dtype = forward, amp_dtype(device)
+        self.out = torch.zeros(shape.bucket.rows, shape.bucket.length - 1, 2, device=device)
+
+    def _body(self) -> None:
+        v = self.batch.views
+        with torch.no_grad(), torch.autocast("cuda", dtype=self.dtype, cache_enabled=False):
+            self.out.copy_(self.forward(v["tokens"], v["owner"], v["formula"], {k: v[k] for k in EVIDENCE}))
+
+
+class TokenReader:
+    """Per-token negative log likelihoods of lists' spellings (`TokenScorer`), one compiled module and a CUDA graph per
+    length bucket. `read` returns them flat, (targets, 2) fp16 (with the spectra, with the formula alone), and the
+    offsets of each spelling record's targets (`off[r]:off[r + 1]`, a spelling of L tokens has L - 1); a record the
+    plan leaves unread (its query has no spectra, or its spelling no bucket) keeps NaN."""
+
+    def __init__(self, model: Writer, device: torch.device, pool=lambda: None):
+        forward = compiled(TokenScorer(model), variants=len(BUCKETS))
+        self.steps = [TokenStep(forward, ScoreShape(b, model.config), device, pool) for b in BUCKETS]
+        self.gpu_s, self.batches = 0.0, 0
+
+    def read(self, plan: Plan, store: Candidates, log=None) -> tuple[np.ndarray, np.ndarray]:
+        lengths = np.diff(store.off)[plan.spelling] - 1
+        off = np.concatenate([[0], np.cumsum(lengths)]).astype(np.int64)
+        out = np.full((off[-1], 2), np.nan, np.float16)
+        for i, (b, buf, records) in enumerate(plan.batches):
+            tic = time.perf_counter()
+            step = self.steps[b]
+            step(buf)
+            got = step.out[: len(records)].half().cpu().numpy()
+            at = np.arange(got.shape[1])
+            held = at < lengths[records][:, None]
+            out[(off[records][:, None] + at)[held]] = got[held]
+            self.gpu_s += time.perf_counter() - tic
+            self.batches += 1
+            if log is not None and i % 500 == 0:
+                log(f"{i} batches")
+        return out, off
 
 
 POOL = 16  # a query's candidates the game is played over: its best by the empty-board likelihood
