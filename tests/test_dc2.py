@@ -40,3 +40,16 @@ def test_objective_finite_with_padding_and_missing_candidates():
     ce = 2 * (np.logaddexp(1, -3) - 1)
     assert loss.item() == pytest.approx(1.9 + ce / 10, rel=1e-5)
     assert stats["top1_centred"].item() == 1.0
+
+
+def test_raw_objective_reads_uncentred_scores():
+    B, N = 2, 2
+    nll = torch.tensor([[10.0, 12.0], [11.0, 9.0]], requires_grad=True)
+    count = torch.full((B, N), 5.0)
+    v = _views([0, 1], [0, 0], [1.0, 1.0])
+    loss, _ = objective(nll, count, v, 1.0, centre=False)
+    loss.backward()
+    # raw: s[0] = (-10, -12), own 0; s[1] = (-11, -9), own 1
+    ce = (np.logaddexp(-10, -12) + 10) + (np.logaddexp(-11, -9) + 9)
+    assert loss.item() == pytest.approx(1.9 + ce / 10, rel=1e-5)
+    assert torch.isfinite(nll.grad).all()

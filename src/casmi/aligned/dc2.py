@@ -1,7 +1,7 @@
 """c2 trained on the decision it serves: same-formula ranking of structures for a spectrum (docs/briefs/2026-11-20/dc2.md).
 
     python -m casmi.aligned.dc2 groups                       # CPU: the formula groups, embargo and folds
-    python -m casmi.aligned.dc2 train --arm listwise|mle     # GPU (mlq): a continuation of the served c2, then its val read
+    python -m casmi.aligned.dc2 train --arm listwise|raw|mle # GPU (mlq): a continuation of the served c2, then its val read
     python -m casmi.aligned.dc2 val --run runs/aligned/c2    # GPU (mlq): a checkpoint's val read alone
 
 Unit: a formula with k >= 2 measured training structures in the writer pack (`casmi.aligned.pack`). A step draws
@@ -17,7 +17,9 @@ Objective (arm listwise): MLE (per-token mean NLL of each bag's own structure) +
 summed over bags and divided by the same token count as the MLE term (so a bag's CE weighs as its sequence NLL). Any
 spectrum-independent per-structure offset b_j adds equally to s[i, j] and to its donor mean and cancels in c: the loss
 cannot reward the structure offset that q carries (brief; `casmi.omni.objective`). Arm mle: the MLE term alone on the
-same bags, same steps, same optimizer: the matched control for the objective.
+same bags, same steps, same optimizer: the matched control for the objective. Arm raw: the same CE on the raw s, the
+order the served q ranks by, so the per-structure offset is trained too (the bench read showed that offset is signal
+there: removing any share of it from q loses, standalone and fused).
 
 Embargo (`groups`): every evaluation and S1 query's formula and key, W1's first formula of every evaluation query, the
 Enveda external panel's keys and formulas (`scripts.c2rank.external_embargo`), the prospective bench panels' keys and
@@ -421,8 +423,9 @@ def centred(s: torch.Tensor, group: torch.Tensor, donors: torch.Tensor, groups: 
     return s - (total[group] - s) / donors.clamp(min=1)[:, None]
 
 
-def objective(nll, count, v, weight: float):
-    """(loss, stats): MLE on each bag's own structure + `weight` x the donor-centred listwise CE (module docstring)."""
+def objective(nll, count, v, weight: float, centre: bool = True):
+    """(loss, stats): MLE on each bag's own structure + `weight` x the listwise CE over the group's candidates, on
+    donor-centred scores (`centre`, arm listwise) or on the raw scores the served q ranks by (arm raw)."""
     B, N = nll.shape
     bag = v["group"] < B
     own = v["own"]
@@ -437,7 +440,7 @@ def objective(nll, count, v, weight: float):
     s = (-nll).masked_fill(~real, 0.0)
     # A padding bag reads zeros throughout (finite, no gradient): -inf rows would give NaN gradients through logsumexp.
     valid = real & bag[:, None]
-    c = centred(s, v["group"], v["donors"], B)
+    c = centred(s, v["group"], v["donors"], B) if centre else s
     c = torch.where(valid, c, torch.where(bag[:, None], -torch.inf, 0.0))
     ce = (torch.logsumexp(c, 1) - c[rows, own]) * bag
     listwise = ce.sum() / tokens
@@ -518,8 +521,8 @@ def train(arm: str, out: Path, recipe: Recipe, groups: Path) -> dict:
     device = torch.device("cuda")
     model, state = _load(ORIGIN, device)
     model.train()
-    cands = recipe.cands if arm == "listwise" else 1
-    weight = recipe.weight if arm == "listwise" else 0.0
+    cands = 1 if arm == "mle" else recipe.cands
+    weight = 0.0 if arm == "mle" else recipe.weight
     draws = Draws(groups, "train", model.config, cands, recipe.seed)
     opts = make_optimizers(model, model.hidden_matrices(), recipe)
     params = list(model.parameters())
@@ -530,7 +533,7 @@ def train(arm: str, out: Path, recipe: Recipe, groups: Path) -> dict:
     def step_fn(v):
         with torch.autocast("cuda", dtype=torch.bfloat16):
             nll, count = read_matrix(model, v)
-        return objective(nll, count, v, weight)
+        return objective(nll, count, v, weight, centre=arm == "listwise")
 
     step_c = torch.compile(step_fn, dynamic=False)
     loader = torch.utils.data.DataLoader(Stream(draws, 0, recipe.steps), batch_size=None, num_workers=recipe.workers,
@@ -651,7 +654,7 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("groups")
     t = sub.add_parser("train")
-    t.add_argument("--arm", choices=("listwise", "mle"), required=True)
+    t.add_argument("--arm", choices=("listwise", "raw", "mle"), required=True)
     t.add_argument("--steps", type=int, default=Recipe.steps)
     t.add_argument("--out", type=Path)
     r = sub.add_parser("val")
