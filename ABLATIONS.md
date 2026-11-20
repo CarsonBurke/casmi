@@ -12340,17 +12340,16 @@ NLL was 10.3399 in both. For NP-like it was 14.0370 in both. Most of the measure
 deficit survives the real formula mask. The median draw-to-50% estimates for the **known
 spelling subset** among archive misses were 735 million overall and 12.4 billion NP-like.
 These are upper bounds on draws needed for the whole graph under the corresponding independent
-draw law. The gaps from archived reach show the omission of unsaved spelling trajectories
-matters, and the archived sampling RNG and finite draws also limit direct comparison.
+draw law. The nine-path estimate trails the observed archive. Unsaved trajectories,
+archived sampling RNG and finite-sample variation can all contribute to the gap.
 
 Expected known-path reach at 512 from cooling, warming, prior floor and evidence-temperature
 was .10559, .10625, .09660 and .10718 overall, and .04948, .05179, .04832 and .05331 NP-like.
 Every policy missed the positive gate of +.025 overall or +.020 NP-like. Decline a natural
 decoder rerun for these four laws. Increasing probability on correct graph identities remains
 the direction for clean-z reach. The cached traversal gain was small, so the graph-marginal
-training objective must be judged by new natural keys at fixed decode work. These results
-do not measure the impact of retraining or establish a bound on policy differences over
-uncached spellings.
+training objective must be judged by new natural keys at fixed decode work. Retraining
+and policy differences over uncached spellings remain open.
 
 Job 21698/17294 completed once. 19.22 scoped CPU-s, 36.12 s through the GPU read path,
 68 s wrapper wall, 1.44 GiB process RSS, 1.12 GiB scoped anonymous peak, 0.80 GiB allocated
