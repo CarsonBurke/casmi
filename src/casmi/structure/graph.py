@@ -98,9 +98,11 @@ def _featuriser_digest() -> str:
     return hashlib.sha1("\n".join([*code, repr((ELEMENTS, _HYB, MAX_ATOMS, GROUPS))]).encode()).hexdigest()[:12]
 
 
-def graph_cache() -> CSRCache:
+def graph_cache(cache: Path | None = None) -> CSRCache:
     """Drawn graphs cached across runs (`drawn_graph`), keyed by SMILES; the name pins the record."""
-    return CSRCache(CACHE / f"graph_drawn_a{N_ATOM_FEAT}_b{N_BOND_FEAT}_{_featuriser_digest()}", _graph_chunk, GROUPS)
+    root = CACHE if cache is None else cache / CACHE.name
+    root = root / f"graph_drawn_a{N_ATOM_FEAT}_b{N_BOND_FEAT}_{_featuriser_digest()}"
+    return CSRCache(root, _graph_chunk, GROUPS)
 
 
 # --- the database rows -----------------------------------------------------------------------------------------

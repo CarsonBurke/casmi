@@ -1,0 +1,112 @@
+"""Fixed-roster candidate scoring with shared graph and acquisition stores."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Collection, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+
+from casmi.receipt import file_digest
+from casmi.structure.graph import graph_cache
+
+INCUMBENTS = ("stage1", "stage2", "q", "stage2_q", "release")
+VERSION = 2
+READ_CACHE = "read_cache_v2"
+
+
+@dataclass(frozen=True)
+class Query:
+    """Inputs for one scorer call. Row indexes address the split's contiguous candidate arrays."""
+
+    query_id: str
+    formula: str | None
+    candidates: dict[str, np.ndarray]
+    scans: pl.DataFrame
+    peaks: tuple[tuple[np.ndarray, np.ndarray], ...]
+
+
+class Bench:
+    """Open an immutable train or development split. Candidate columns and raw peaks are read-only maps."""
+
+    def __init__(self, path: Path, data: Path):
+        self.path = path
+        self.data = data
+        self.manifest = json.loads((path / "binding.json").read_text())
+        if self.manifest["version"] != VERSION:
+            raise ValueError("unrecognized bench format")
+        self.queries = pl.read_parquet(path / "queries.parquet")
+        self.scan_meta = pl.read_parquet(path / "scans.parquet")
+        self.formulas = pl.read_parquet(path / "formulas.parquet")["formula"].to_numpy()
+        self.query_off = self._array("query_off")
+        self.scan_off = self._array("scan_off")
+        raw = path.parent / "peaks"
+        self.peak_off = np.load(raw / "peak_off.npy", mmap_mode="r")
+        self.mz = np.asarray(np.load(raw / "mz.npy", mmap_mode="r"))
+        self.intensity = np.asarray(np.load(raw / "intensity.npy", mmap_mode="r"))
+        self.rows = {name: np.asarray(self._array(name)) for name in self.manifest["columns"]}
+        n = self.manifest["queries"]
+        if len(self.queries) != n or self.query_off.shape != (n + 1,) or self.scan_off.shape != (n + 1,):
+            raise ValueError("pack query indexes do not match the declared population")
+        if (self.query_off[-1] != self.manifest["rows"] or self.scan_off[-1] != len(self.scan_meta)
+                or any(a.shape != (self.query_off[-1],) for a in self.rows.values())):
+            raise ValueError("pack row columns do not match the CSR indexes")
+        if self.peak_off[-1] != len(self.mz) or self.mz.shape != self.intensity.shape:
+            raise ValueError("pack raw peak columns have inconsistent lengths")
+        cache = path.parent / READ_CACHE
+        self.read_cache = None
+        if (cache / "binding.json").exists():
+            saved = json.loads((cache / "binding.json").read_text())
+            if saved["pack"] != file_digest(path.parent / "binding.json"):
+                raise ValueError("the scorer read cache belongs to a different bench")
+            self.read_cache = cache
+
+    def _array(self, name: str) -> np.ndarray:
+        return np.load(self.path / f"{name}.npy", mmap_mode="r")
+
+    def graphs(self) -> dict[str, np.ndarray]:
+        """Shared graph CSR columns, addressed by `sid` (original drawing) or `score_sid`."""
+        store = graph_cache(self.data / "cache")
+        if store.generation() != self.manifest["graph_generation"]:
+            raise ValueError("the graph-store ordinals in this bench refer to a different generation")
+        return store.columns()
+
+    def row_mask(self, roster: str) -> np.ndarray:
+        if roster == "all":
+            return self.rows["key"] != b""
+        if roster == "predicted":
+            return self.rows["predicted_formula"] & (self.rows["key"] != b"")
+        if roster == "truth":
+            return self.rows["truth_formula"] & (self.rows["key"] != b"")
+        raise ValueError(f"unknown roster {roster}")
+
+    def training_mask(self, role: str = "fit", excluded_libs: Collection[str] = ()) -> np.ndarray:
+        """Query mask for a training role, optionally withholding every bag with a named acquisition source."""
+        if self.path.name != "train":
+            raise ValueError("training roles are defined only on the training split")
+        keep = self.queries["panel"].to_numpy() == role
+        if excluded_libs:
+            group = np.repeat(np.arange(len(self.queries)), np.diff(self.scan_off))
+            excluded = self.scan_meta["lib"].is_in(list(excluded_libs)).to_numpy()
+            keep &= np.bincount(group[excluded], minlength=len(keep)) == 0
+        return keep
+
+    def items(self, roster: str = "predicted") -> Iterator[tuple[np.ndarray, Query]]:
+        cols = {name: arr for name, arr in self.rows.items() if name not in ("truth_formula", "formula_code")}
+        selected = self.row_mask(roster)
+        formula_col = "truth_formula" if roster == "truth" else "formula"
+        for i, (qid, formula) in enumerate(self.queries.select("query_id", formula_col).iter_rows()):
+            a, b = self.query_off[i : i + 2]
+            rows = np.flatnonzero(selected[a:b]) + a
+            scan_a, scan_b = self.scan_off[i : i + 2]
+            scans = self.scan_meta.slice(int(scan_a), int(scan_b - scan_a))
+            peaks = []
+            for raw_row in scans["peak_row"]:
+                start, stop = self.peak_off[raw_row : raw_row + 2]
+                peaks.append((self.mz[start:stop], self.intensity[start:stop]))
+            candidates = {c: v[rows] for c, v in cols.items()}
+            candidates["formula"] = self.formulas[self.rows["formula_code"][rows]]
+            yield rows, Query(qid, formula, candidates, scans, tuple(peaks))
