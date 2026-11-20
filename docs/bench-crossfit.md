@@ -71,7 +71,11 @@ full finite collision-energy vector, adduct, library, domain and
 polarity. Treat the collision-energy vector as conservative because F
 reads summaries. Copies of predicted formula lists, written candidates,
 and bags with their own peak matches require a separate native census.
-No new model fit or read is admitted under these prices. [Blind census](../data/tmp/bench_20261120/series-work-v1.json) ·
+The lead admitted the expanded-guard inverse fit as the first dependency.
+The revised prepared shape has 6,727 updates and its fresh fit uses the
+final-query shortcut only during training. Held reads wait for replay
+qualification. The other model and read prices still need admission.
+[Blind census](../data/tmp/bench_20261120/series-work-v1.json) ·
 [GpuFast profiles](../data/tmp/gpufast_20261120/) ·
 [Native pilot phase costs](../data/tmp/bench_20261120/incumbent/enveda-series/00000-00128/phase-costs.json) ·
 [Zenodo model audit](../data/tmp/bench_20261120/zenodo-audit/receipt.json)
