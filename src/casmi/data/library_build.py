@@ -46,6 +46,7 @@ PRECURSOR_DA = 0.5  # records whose precursor m/z is given to at most one decima
 DUP_BIN_DA = 0.02
 DUP_COSINE = 0.9
 DUP_PRECURSOR_DA = 0.02
+DUP_CHUNK = 1 << 16  # added rows per pass of the duplicate test (memory: their pairs)
 HASH_MIN_INTENSITY = 0.01
 
 
@@ -128,14 +129,22 @@ def duplicates(added: pa.Table, reference: SpectrumStore) -> np.ndarray:
     duplicate |= np.array([(m, h) in ref_hash and h is not None
                            for m, h in zip(meta["mol_id"].to_list(), hashes, strict=True)], bool)
 
-    pairs = meta.select("a", pl.col("mol_id").cast(pl.UInt32), "mode", "precursor_mz").join(
-        ref, on=["mol_id", "mode"], suffix="_ref")
-    if pairs.height:
-        cosine, entropy = _pair_similarity(pairs["a"].to_numpy().astype(np.int64), pairs["r"].to_numpy().astype(np.int64),
-                                           mz, intensity, off, np.asarray(reference.mz), np.asarray(reference.intensity),
-                                           reference.peak_off, DUP_BIN_DA)
-        near = (np.abs(pairs["precursor_mz"] - pairs["precursor_mz_ref"]).to_numpy() <= DUP_PRECURSOR_DA) & (cosine >= DUP_COSINE)
-        duplicate[np.unique(pairs["a"].to_numpy()[near | (entropy >= MIRROR_SIM)])] = True
+    # Every added row against its structure's reference rows of its mode, DUP_CHUNK added rows at a time: a structure
+    # can hold hundreds of reference spectra (MSn trees), so all pairs at once are tens of millions.
+    query = meta.select("a", pl.col("mol_id").cast(pl.UInt32), "mode")
+    ref = ref.select("r", "mol_id", "mode")
+    precursor_q, precursor_r = meta["precursor_mz"].to_numpy(), reference.precursor_mz
+    ref_mz, ref_intensity = np.asarray(reference.mz), np.asarray(reference.intensity)
+    for start in range(0, query.height, DUP_CHUNK):
+        pairs = query.slice(start, DUP_CHUNK).join(ref, on=["mol_id", "mode"])
+        if not pairs.height:
+            continue
+        a, r = pairs["a"].to_numpy().astype(np.int64), pairs["r"].to_numpy().astype(np.int64)
+        del pairs
+        cosine, entropy = _pair_similarity(a, r, mz, intensity, off, ref_mz, ref_intensity, reference.peak_off,
+                                           DUP_BIN_DA)
+        near = (np.abs(precursor_q[a] - precursor_r[r]) <= DUP_PRECURSOR_DA) & (cosine >= DUP_COSINE)
+        duplicate[a[near | (entropy >= MIRROR_SIM)]] = True
     return duplicate
 
 
@@ -154,7 +163,8 @@ def additions(records: pl.DataFrame, corpus_structures: pl.DataFrame, reference:
         pl.col("normalized_smiles").str.contains(".", literal=True).alias("mixture"),
         ion_mode_ok=massbank.ion_mode_consistent(records),
         release=pl.col("row").min().over("ingest_lib"))
-    selected = records.filter(pl.col("admissible"))
+    peaks = ("ms2_mzs", "ms2_normalized_intensities")  # filters and joins run on the rest: they would copy the peaks
+    selected = records.drop(*peaks).filter(pl.col("admissible"))
     counts["admissible"] = selected.height
     selected = selected.filter(pl.col("spectrum_type") == "MS2")
     counts["ms2"] = selected.height
@@ -173,14 +183,15 @@ def additions(records: pl.DataFrame, corpus_structures: pl.DataFrame, reference:
     smiles_to_mol = per_smiles.select("normalized_smiles", "key").join(keys, on="key").drop("key")
     masses = pl.concat([corpus_structures.select("mol_id", pl.col("mass").alias("mol_mass")).cast({"mol_id": pl.UInt32}),
                         new.select("mol_id", pl.col("mass").alias("mol_mass"))])
-    meta = corpus.acquisition(records.join(smiles_to_mol, on="normalized_smiles", how="left", maintain_order="left"),
-                              masses)
+    meta = corpus.acquisition(
+        records.drop(*peaks).join(smiles_to_mol, on="normalized_smiles", how="left", maintain_order="left"), masses)
 
     lists = records.select("ms2_mzs", "ms2_normalized_intensities", "precursor_mz").to_arrow()
     mzl, inl = lists.column("ms2_mzs").combine_chunks(), lists.column("ms2_normalized_intensities").combine_chunks()
     offsets = mzl.offsets.to_numpy().astype(np.int64)
     precursor = records["precursor_mz"].fill_null(0.0).to_numpy()  # no precursor: no peak survives
     offsets, mz, intensity = corpus.clean_peaks(offsets - offsets[0], mzl.values.to_numpy(), inl.values.to_numpy(), precursor)
+    del lists, mzl, inl
     meta = meta.with_columns(pl.Series("n_peaks", np.diff(offsets)), pl.Series("precise_mz", corpus.precise_mz(offsets, mz)))
     keep = corpus.usable(meta.join(selected.select("row"), on="row", how="semi", maintain_order="left"))
     counts["corpus_filters"] = keep.height
