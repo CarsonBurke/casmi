@@ -79,8 +79,9 @@ def measure(roster_path, out, synth2=None, profile_per_cell=0):
         spectra = SpectrumSubset(path, scans, expected_vocabulary_sha256=vocabulary)
         known = np.flatnonzero(spectra.adduct_id >= 0)
         known = known[np.abs(spectra.adducts.charge[spectra.adduct_id[known]]) == 1]
-        packed = PackedSpectra.build(spectra, known)
-        source = {"kind": "corpus", "stamps": spectra.source_stamps}
+        packed = PackedSpectra.build(spectra, known, max_peaks=128)
+        source = {"kind": "corpus", "stamps": spectra.source_stamps,
+                  "peak_cap_before_precursor_exclusion": 128, "relative_intensity_floor": None}
     else:
         source = {"kind": "synth2", "build": file_digest(synth2 / "build.json")}
         if receipt.get("spectra_namespace") != source:

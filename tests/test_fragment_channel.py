@@ -40,6 +40,21 @@ def test_fragment_channel_shares_a_physical_view_and_exposes_missingness():
     assert channel.node[-1].weight.grad.abs().sum() > 0
 
 
+def test_peak_cap_remaps_edges_without_changing_physical_indices_or_weights():
+    b = bank()
+    b.weight = np.array([.001, .009])
+    b.view_spectrum_row = np.array([90, 90])
+    b.peak_mz = np.array([100., 200.])
+    packet = b.gather(np.array([0, 1, 2]), peak_keys=True, peak_mask=b.peak_mask(1))
+    np.testing.assert_array_equal(packet["peak_index"], [1, 1])
+    np.testing.assert_array_equal(packet["peak_mz"], [200., 200.])
+    np.testing.assert_array_equal(packet["weight"], [.009, .009])
+    np.testing.assert_array_equal(packet["edge_peak"], [0])
+    np.testing.assert_array_equal(packet["ion"], np.ones((1, ION_WIDTH)))
+    np.testing.assert_array_equal(packet["view_pair"], [0, 0, 1])
+    np.testing.assert_array_equal(packet["requested"], [1, 2, 1])
+
+
 def test_peak_axis_mixes_candidates_within_physical_peaks_and_lists():
     b = bank()
     b.pair_qid = np.array([7, 7, 7, 8])

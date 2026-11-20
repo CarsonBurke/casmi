@@ -185,14 +185,24 @@ class FragmentBank:
         if len(self.view_scan) and (self.view_scan.min() < 0 or self.view_scan.max() >= len(self.scan_off) - 1):
             raise ValueError("Fragment bank has an invalid scan reference")
 
-    def gather(self, pairs, *, shuffle_alignment=False, peak_keys=False, candidate_cells=False):
+    def peak_mask(self, cap):
+        """Keep the strongest nonprecursor peaks on the stored scan basis."""
+        if cap < 1:
+            raise ValueError("Peak cap must be positive")
+        keep = np.ones(len(self.weight), dtype=bool)
+        for scan in np.flatnonzero(np.diff(self.scan_off) > cap):
+            lo, hi = self.scan_off[scan:scan + 2]
+            order = np.argsort(-self.weight[lo:hi], kind="stable")
+            keep[lo + order[cap:]] = False
+        return keep
+
+    def gather(self, pairs, *, shuffle_alignment=False, peak_keys=False, candidate_cells=False, peak_mask=None):
         at, n = ranges(self.pair_off, pairs)
         present = self.pair_view[at] >= 0
         pair = np.repeat(np.arange(len(pairs)), n)[present]
         views, back = np.unique(self.pair_view[at][present], return_inverse=True)
         peaks, pn = ranges(self.scan_off, self.view_scan[views])
         edges, en = ranges(self.edge_off, views)
-        fragment, ei = np.unique(self.edge_fragment[edges], return_inverse=True)
         starts = np.cumsum(pn) - pn
         local_peak = self.edge_peak[edges]
         if shuffle_alignment:
@@ -200,18 +210,31 @@ class FragmentBank:
             # move together; graph features, ion attributes and edge counts are retained.
             size = np.repeat(pn, en)
             local_peak = (local_peak + size // 2) % size
+        edge_peak = np.repeat(starts, en) + local_peak
+        peak_view = np.repeat(np.arange(len(views)), pn)
+        peak_index = np.arange(len(peaks)) - starts[peak_view] if peak_keys else None
+        if peak_mask is not None:
+            keep = peak_mask[peaks]
+            keep_edge = keep[edge_peak]
+            edge_peak = (np.cumsum(keep) - 1)[edge_peak[keep_edge]]
+            edges = edges[keep_edge]
+            peaks, peak_view = peaks[keep], peak_view[keep]
+            pn = np.bincount(peak_view, minlength=len(views))
+            if peak_keys:
+                peak_index = peak_index[keep]
+        fragment, ei = np.unique(self.edge_fragment[edges], return_inverse=True)
         packet = {
             "query": self.query[peaks], "weight": self.weight[peaks],
             "fragment": self.fragment[fragment], "ion": self.ion[edges],
-            "edge_peak": np.repeat(starts, en) + local_peak, "edge_fragment": ei,
-            "peak_view": np.repeat(np.arange(len(views)), pn), "view_pair": back, "pair": pair,
+            "edge_peak": edge_peak, "edge_fragment": ei,
+            "peak_view": peak_view, "view_pair": back, "pair": pair,
             "n_views": len(views), "requested": n, "quality": self.view_quality[views][back],
         }
         if peak_keys:
             if self.view_spectrum_row is None:
                 raise ValueError("Per-peak features require the physical view witness")
             packet["spectrum_row"] = self.view_spectrum_row[views]
-            packet["peak_index"] = np.arange(len(peaks)) - starts[packet["peak_view"]]
+            packet["peak_index"] = peak_index
             if self.peak_mz is not None:
                 packet["peak_mz"] = self.peak_mz[peaks]
         if candidate_cells:
@@ -271,6 +294,7 @@ class FragmentChannel(nn.Module):
         self.edge = nn.Linear(ION_WIDTH, 2 * d, bias=False)
         self.update = nn.Linear(2 * d, d)
         self.pair_row = None
+        self.peak_mask = None
         self.sources = {}
 
     @staticmethod
@@ -320,7 +344,7 @@ class FragmentChannel(nn.Module):
         rows = ids.numpy()
         packet = self.bank.gather(rows if self.pair_row is None else self.pair_row[rows],
                                   shuffle_alignment=self.shuffle_alignment, peak_keys=peak_keys,
-                                  candidate_cells=candidate_cells)
+                                  candidate_cells=candidate_cells, peak_mask=self.peak_mask)
         n_views = packet.pop("n_views")
         n_cell_groups = packet.pop("n_cell_groups", None)
         values = {}

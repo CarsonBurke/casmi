@@ -66,7 +66,7 @@ def pair_cells(channel):
 
 def fragment_mode(config):
     mode = config.get("fragment_mode", "alignment_compare")
-    if mode not in ("alignment_compare", "axial_compare"):
+    if mode not in ("alignment_compare", "axial_compare", "peak_cap_compare"):
         raise ValueError("Unknown paired comparison for the fragment channel")
     return mode
 
@@ -245,16 +245,19 @@ def run(config, out, device_name="cuda"):
         raise ValueError("At least one declared training stage is required")
     validate_training(config["train"])
     first = stages[0]
-    axial = fragment_mode(config) == "axial_compare"
+    mode = fragment_mode(config)
+    axial, peak_cap = mode == "axial_compare", mode == "peak_cap_compare"
     channel_type = PeakAxisChannel if axial else FragmentChannel
     channel = channel_type.of(Path(first["bank"]), frame_of(first, training_limit(config, 0, first)),
                               d=FRAGMENT_WIDTH)
-    options = {"across_candidates": True} if axial else {"shuffle_alignment": True}
+    options = {"across_candidates": True} if axial else {"shuffle_alignment": not peak_cap}
     control_channel = channel_type(channel.bank, d=FRAGMENT_WIDTH, **options)
     control_channel.pair_row = channel.pair_row
     control_channel.load_state_dict(channel.state_dict())
     names = ("independent_fragment_pooled", "independent_fragment_axial") if axial else (
         "independent_fragment", "independent_fragment_sham")
+    if peak_cap:
+        names = ("independent_fragment_peak128", "independent_fragment_peak64")
     channels = dict(zip(names, (channel, control_channel), strict=True))
     if config.get("token_baseline"):
         channels["independent_token_only"] = NullFragmentChannel(channel.width)
@@ -275,6 +278,14 @@ def run(config, out, device_name="cuda"):
             channel.bind_source(str(k), Path(stage["bank"]), frame)
             channel.use_source(str(k))
             control_channel.bank, control_channel.pair_row = channel.bank, channel.pair_row
+        cap_read = {}
+        if peak_cap:
+            scans = np.diff(channel.bank.scan_off)
+            if (scans > 128).any():
+                raise ValueError("Peak cap comparison requires a bank of at most 128 peaks per scan")
+            control_channel.peak_mask = channel.bank.peak_mask(64) if (scans > 64).any() else None
+            cap_read = {"scans": len(scans), "scans_over_64": int((scans > 64).sum()),
+                        "peaks_removed_at_64": int(np.maximum(scans - 64, 0).sum())}
         table, vocab = pair_table(frame, Path(stage["candidates"]), device)
         if config["vocab"] != len(vocab) or (token_order is not None and vocab != token_order):
             raise ValueError("The Judge and training stages must share the exact vocabulary order")
@@ -322,7 +333,7 @@ def run(config, out, device_name="cuda"):
             usage_stages.append({"stage": k, "arm": arm, "pairs": len(frame), "lists": len(groups),
                                  "edges_upper_bound": int(costs.sum()), "seconds": time.monotonic() - start,
                                  "bank": file_digest(Path(stage["bank"]) / "build.json"),
-                                 "roster": file_digest(Path(stage["roster"]))})
+                                 "roster": file_digest(Path(stage["roster"])), **cap_read})
         del table
     for arm, (model, _) in models.items():
         torch.save(model.state_dict(), out / f"{arm}.pt")

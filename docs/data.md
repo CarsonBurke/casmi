@@ -897,3 +897,14 @@ table under `bands/`. Builders `scripts/physics/train_joint.py`,
 `scripts/physics/read_control.py` and `scripts/physics/control_bands.py`.
 The latter filled 752 missing exact drawings in the shared
 `morgan2-2048` cache.
+
+`data/tmp/physics_20261119/peak_cap_first/` holds the frozen config,
+two CPU-trained pooled Judge states, and 861 identical drawing keys
+with scores per arm (~0.60 MiB total). Both arms read the same existing
+fragment banks. Builders are `scripts/physics/train_joint.py` for the
+fit and receipts, `scripts/physics/read_control.py` for the exact 64
+matched rank rows under `control_read/`, and
+`scripts/physics/control_bands.py --peak-cap` for the origin and
+Tanimoto read under `bands/`. The exposure receipt joins the truth
+pair's supported view IDs to scan lengths. Consumers are the peak-cap
+ABLATIONS entry and the unified Judge.

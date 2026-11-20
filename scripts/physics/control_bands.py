@@ -25,7 +25,7 @@ ORIGIN = {
 }
 
 
-def band_read(roster_path, fit, out):
+def band_read(roster_path, fit, out, arms=ARMS):
     roster = pl.read_parquet(roster_path).sort(KEY)
     if roster.select(KEY).is_duplicated().any():
         raise ValueError("Control drawing identities must be unique")
@@ -44,8 +44,8 @@ def band_read(roster_path, fit, out):
     data = roster.select(*KEY, "channel", "is_true").with_columns(
         tanimoto=pl.Series(np.divide(inter, union, where=union > 0, out=np.full(len(bits), np.nan)))
     )
-    paths = [fit / "arms" / f"{arm}.parquet" for arm in ARMS.values()]
-    for name, path in zip(ARMS, paths, strict=True):
+    paths = [fit / "arms" / f"{arm}.parquet" for arm in arms.values()]
+    for name, path in zip(arms, paths, strict=True):
         score = pl.read_parquet(path).sort(KEY)
         if not score.select(KEY).equals(data.select(KEY)) or not score["score"].is_finite().fill_null(False).all():
             raise ValueError("Origin band comparisons require fully matched candidate lists")
@@ -58,8 +58,9 @@ def band_read(roster_path, fit, out):
         .when(pl.col("tanimoto") < .7).then(pl.lit(".5–.7")).otherwise(pl.lit("≥.7")),
     )
     cells = data.group_by("origin", "band").agg(pair_count=pl.len(), bags=pl.col("qid").n_unique(),
-                                                **{name: pl.col(name).mean() for name in ARMS})
-    cells = cells.with_columns(aligned_minus_sham=pl.col("aligned") - pl.col("sham")).sort("origin", "band")
+                                                **{name: pl.col(name).mean() for name in arms})
+    left, right, *_ = arms
+    cells = cells.with_columns((pl.col(left) - pl.col(right)).alias(f"{left}_minus_{right}")).sort("origin", "band")
     cells.write_csv(out / "origin_bands.tsv", separator="\t")
     return {"cells": cells.to_dicts(), "fingerprint_cache": fp.root.name, "known_before": known,
             "resolved_drawings": roster["smiles"].n_unique(), "inputs": {str(p): file_digest(p) for p in (roster_path, *paths)}}
@@ -69,10 +70,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("roster", "fit", "out"):
         parser.add_argument(key, type=Path)
+    parser.add_argument("--peak-cap", action="store_true", help="Compare the two capped Judge arms")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
     with usage.Scope() as scope:
-        result = band_read(args.roster, args.fit, args.out)
+        arms = {"peak128": "independent_fragment_peak128", "peak64": "independent_fragment_peak64"} if args.peak_cap else ARMS
+        result = band_read(args.roster, args.fit, args.out, arms)
     result.update(scope=scope.report(), main=usage.process())
     (args.out / "usage.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
