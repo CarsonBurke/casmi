@@ -182,3 +182,39 @@ change needs its own matched decode and C3 reach read.
 Physics owns the input path, mark fit and encoder design. c2rank2 owns the
 signed trainer and placement adapter. The checkpoint migration is the shared
 interface. CPU inventory is complete. GPU work awaits lead approval.
+
+## Raw extent and trainer handoff
+
+c2rank2 independently restored cleaned source counts for the same historical
+2,750 bags by binding the original competition rows wherever the stored
+scan reached 512. This is the exact source extent for those eval acquisitions
+under the registered cleanup rule. It contains 1,578,997 peaks, 1.42× the
+stored volume and 7.20× the release. The median is still 207, p95 is
+2,228, p99 is 4,424 and max is 13,316 (linear-interpolated quantiles in that
+receipt). The fit/control counts in that receipt describe a different
+registry from the signed 1,024-bag fit. Count and bind the latter before
+queueing. [Raw extent receipt](../../data/tmp/c2rank_20261119/protected_blocker_peak_extent.json) ·
+Builder: c2-rank ff46b0b, scripts/c2rank/blocker_peak_extent.py.
+
+Prefer all cleaned source peaks in the treatment if both signed arms can
+bind their same original acquisitions. Use the current store directly below
+512 and recover just the boundary rows, reproducing their stored top-512 subset
+and verifying m/z and intensity before admitting the restored tail. Stream the
+outliers using the same exact partial softmax merge. The extra 465,548 eval
+peaks add about .038 TFLOP of QK, AV and K/V projection per traversal of
+the eval bags before formula multiplicity, and leave the fixed decoder
+memory length unchanged. Count unique bag/formula owners and prepare this
+subset before pricing its final GPU reservation. The 462–595 GPU-s table
+prices the stored-peak arm. A provisional additional 35–65 GPU-s covers
+raw-shape profiling and wider peak encoding, subject to the exact fit count
+and measured iterations. The prior raw extent audit cost 11.54 CPU-s and
+1.48 GiB anonymous, for a broader scan panel and counts only. Use that as
+the preparation comparator and record peak RSS when staging payloads.
+
+c2rank2 confirmed the integration points in the merged trainer.
+Keep full-peak staging on the acquisition side. The bridge is encoded memory
+and mask. Use Cohort.batch, load_cohort, update and fit from discriminative.py,
+with Writer.encode/_run and DecoderBlock.project_memory as the architecture
+interfaces. Use the signed origin118 scorer at matching precision for parity
+and the released path independently. The 64-quota job also ran fixed-pair
+diagnostics, so its wall time cannot isolate quota throughput.

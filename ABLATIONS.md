@@ -15911,3 +15911,9 @@ The measured inventory used .699 CPU-s, .156 GiB anonymous and
 .279 GiB RSS. There was no GPU run.
 [Plan, predictions and gate](docs/history/c2-full-peak-plan-2026-11-20.md) ·
 [Signed count receipt](docs/history/c2-full-peak-inventory-2026-11-20.json).
+
+c2rank2's raw extent audit on the same historical bags recovers 465,548
+additional clean peaks beyond the store cap. It measures 1,578,997 total
+and a maximum 13,316 peaks per bag. The plan now specifies where to bind
+boundary rows and distinguishes stored-peak costs from a raw replay forecast.
+[Raw extent and trainer handoff](docs/history/c2-full-peak-plan-2026-11-20.md#raw-extent-and-trainer-handoff).
