@@ -169,7 +169,7 @@ class FragmentBank:
         if len(self.view_scan) and (self.view_scan.min() < 0 or self.view_scan.max() >= len(self.scan_off) - 1):
             raise ValueError("Fragment bank has an invalid scan reference")
 
-    def gather(self, pairs):
+    def gather(self, pairs, *, shuffle_alignment=False):
         at, n = ranges(self.pair_off, pairs)
         present = self.pair_view[at] >= 0
         pair = np.repeat(np.arange(len(pairs)), n)[present]
@@ -178,10 +178,16 @@ class FragmentBank:
         edges, en = ranges(self.edge_off, views)
         fragment, ei = np.unique(self.edge_fragment[edges], return_inverse=True)
         starts = np.cumsum(pn) - pn
+        local_peak = self.edge_peak[edges]
+        if shuffle_alignment:
+            # Same nonzero cycle for every candidate on a scan. Complete alternative sets
+            # move together; graph features, ion attributes and edge counts are retained.
+            size = np.repeat(pn, en)
+            local_peak = (local_peak + size // 2) % size
         return {
             "query": self.query[peaks], "weight": self.weight[peaks],
             "fragment": self.fragment[fragment], "ion": self.ion[edges],
-            "edge_peak": np.repeat(starts, en) + self.edge_peak[edges], "edge_fragment": ei,
+            "edge_peak": np.repeat(starts, en) + local_peak, "edge_fragment": ei,
             "peak_view": np.repeat(np.arange(len(views)), pn), "view_pair": back, "pair": pair,
             "n_views": len(views), "requested": n, "quality": self.view_quality[views][back],
         }
@@ -190,11 +196,12 @@ class FragmentBank:
 class FragmentChannel(nn.Module):
     """One Judge channel. Returns a hidden vector and an acquisition support fraction."""
 
-    def __init__(self, bank: FragmentBank, d=64, heads=4):
+    def __init__(self, bank: FragmentBank, d=64, heads=4, *, shuffle_alignment=False):
         super().__init__()
         if d < 1 or heads < 1 or d % heads:
             raise ValueError("The fragment latent must divide evenly across attention heads")
         self.bank, self.d, self.heads = bank, d, heads
+        self.shuffle_alignment = shuffle_alignment
         self.width = d + 2
         self.peak = nn.Linear(PEAK_WIDTH, d)
         self.node = nn.Sequential(nn.Linear(FRAGMENT_WIDTH, d), nn.SiLU(), nn.Linear(d, 2 * d))
@@ -226,10 +233,10 @@ class FragmentChannel(nn.Module):
         return bank, row.to_numpy()
 
     @classmethod
-    def of(cls, root, keys, d=64, heads=4):
+    def of(cls, root, keys, d=64, heads=4, *, shuffle_alignment=False):
         """Bind bank rows to exact c2 pair identities, even when table order differs."""
         bank, row = cls._binding(root, keys)
-        channel = cls(bank, d, heads)
+        channel = cls(bank, d, heads, shuffle_alignment=shuffle_alignment)
         channel.pair_row = row
         return channel
 
@@ -245,7 +252,8 @@ class FragmentChannel(nn.Module):
         if ids.device.type != "cpu":
             raise ValueError("FragmentChannel needs host pair IDs")
         rows = ids.numpy()
-        packet = self.bank.gather(rows if self.pair_row is None else self.pair_row[rows])
+        packet = self.bank.gather(rows if self.pair_row is None else self.pair_row[rows],
+                                  shuffle_alignment=self.shuffle_alignment)
         n_views = packet.pop("n_views")
         if not n_views:
             return hidden.new_zeros((len(ids), self.width))

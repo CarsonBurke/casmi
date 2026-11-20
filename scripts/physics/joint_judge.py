@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import torch
 from torch import nn
 
 from casmi.e2s.fragment_channel import FragmentChannel
@@ -20,11 +19,11 @@ class IndependentFragmentJudge(nn.Module):
         super().__init__()
         from casmi.aligned.head import Judge
 
-        self.model = Judge(vocab, channels=[channel, *channels])
+        self.model = Judge(vocab, channels=[channel, *channels], writer_free=True)
 
     @property
     def fragments(self) -> FragmentChannel:
         return self.model.channels[0]
 
     def forward(self, tokens, terms, seg, pos, pairs, group, kind=None, ids=None):
-        return self.model(tokens, torch.zeros_like(terms), seg, pos, pairs, group, ids=ids)
+        return self.model(tokens, terms, seg, pos, pairs, group, ids=ids)

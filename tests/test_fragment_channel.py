@@ -91,3 +91,13 @@ def test_joint_batching_preserves_lists_under_sparse_edge_budget():
     assert list(pack_lists(groups, pair_cost(channel), 4, 3, 2)) == [[[0, 2]], [[1, 3]]]
     with pytest.raises(ValueError, match="priced batch budget"):
         list(pack_lists(groups, pair_cost(channel), 4, 1, 2))
+
+
+def test_fragment_sham_preserves_views_fragments_and_ion_relations():
+    b = bank()
+    real = b.gather(np.array([1, 0, 2]))
+    sham = b.gather(np.array([1, 0, 2]), shuffle_alignment=True)
+    np.testing.assert_array_equal(real["edge_peak"], [0, 1])
+    np.testing.assert_array_equal(sham["edge_peak"], [1, 0])
+    for key in real.keys() - {"edge_peak"}:
+        np.testing.assert_array_equal(sham[key], real[key])
