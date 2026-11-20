@@ -8,9 +8,9 @@ Set: explain.py's candidates (W1-failed C2 queries: truth, every rival above it,
 are written to a small spectrum store three times: `real`; `shuf`, intensities permuted among a spectrum's peaks
 (m/z kept, seeded); `flat`, every peak the same intensity. A scorer's paired win rate of the truth over an
 above-rival under `real` minus under `shuf`/`flat` is what intensity allocation contributes beyond which ions are
-present. Both readers keep a spectrum's most intense peaks up to a cap (writer 64, fwd-v2 128), so every variant
-is first cut to the spectrum's 64 most intense peaks (the smaller cap; ties lower m/z, the writer's rule) and only
-then permuted or flattened: the three variants read the same ions. The number of spectra over each cap is reported.
+present, conditional on peak selection. All variants start with the same top 64 real peaks per scan. The writer
+also divides its checkpoint's peak budget among the retained scans. Freeze that final selection on the real scan
+before permuting the weights of the retained ions. The forward reader can use all 64 peaks in each scan.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import json
 import shutil
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -31,6 +32,44 @@ FWD = ROOT / "runs/forward/v2/best.pt"
 CANDS = ROOT / "data/aligned/cands_w1_all"
 VARIANTS = ("real", "shuf", "flat")
 CAP = 64
+
+
+def fixed_writer_peaks(acquired, queries: pl.DataFrame, peak_budget: int):
+    """Freeze each real scan's final writer quota. The acquisitions follow the flattened order in queries."""
+    owners = list(queries.select("qid", "variant").iter_rows())
+    scan_counts = queries["spectra"].list.len().to_numpy()
+    starts = np.cumsum(np.r_[0, scan_counts[:-1]])
+    real_groups = {qid: (start, count) for (qid, variant), start, count in zip(owners, starts, scan_counts, strict=True)
+                   if variant == "real"}
+    masses, weights, offsets = [], [], [0]
+    for (qid, variant), start, count in zip(owners, starts, scan_counts, strict=True):
+        real_start, real_count = real_groups[qid]
+        if count != real_count or count == 0:
+            raise ValueError(f"inconsistent or empty scan list for query {qid}, variant {variant}")
+        quota = peak_budget // count
+        for slot in range(count):
+            r = real_start + slot
+            i = start + slot
+            real = slice(*acquired.peak_off[r:r + 2])
+            current = slice(*acquired.peak_off[i:i + 2])
+            mz = acquired.p_mz[real]
+            if not np.array_equal(mz, acquired.p_mz[current]):
+                raise ValueError(f"initial peak masses differ across variants for query {qid}, scan {slot}")
+            w = acquired.p_w[current]
+            if len(mz) > quota:
+                real_w = acquired.p_w[real]
+                keep = np.sort(np.argsort(-real_w, kind="stable")[:quota])
+                mz = mz[keep]
+                if variant == "shuf":
+                    # Draw once per physical query/scan, independently of candidate identity or batch.
+                    w = np.random.default_rng([qid, slot]).permutation(real_w[keep])
+                else:
+                    w = w[keep]
+            masses.append(mz)
+            weights.append(w)
+            offsets.append(offsets[-1] + len(mz))
+    return replace(acquired, peak_off=np.asarray(offsets, dtype=acquired.peak_off.dtype),
+                   p_mz=np.concatenate(masses), p_w=np.concatenate(weights))
 
 
 def store(out: Path) -> None:
@@ -101,9 +140,12 @@ def score(out: Path) -> None:
     with usage.Scope() as scope:
         model, state, device = _cuda(C2)
         sp = pq["spectra"].to_list()
-        flat = np.concatenate([np.asarray(x, np.int64) for x in sp])
-        edges = np.cumsum([0, *(len(x) for x in sp)])
+        writer_queries = pq.with_columns(pl.col("spectra").list.head(model.config.spectra))
+        writer_scans = writer_queries["spectra"].to_list()
+        flat = np.concatenate([np.asarray(x, np.int64) for x in writer_scans])
+        edges = np.cumsum([0, *(len(x) for x in writer_scans)])
         acq = Acquired.of(st, flat, Vocab(tuple(state["vocab"])))
+        acq = fixed_writer_peaks(acq, writer_queries, model.config.peaks)
         own = {int(p): np.arange(a, b) for p, a, b in zip(pq["pid"], edges[:-1], edges[1:], strict=True)}
         cs = Candidates(CANDS)
         c = cs.rows(t["ik14"])
@@ -116,7 +158,8 @@ def score(out: Path) -> None:
             sc = reader.read(plan(acq, model.config, cs, c[ok], bounds, [own[int(p)] for p in pid[bounds[:-1]]], formula[ok], random=False))
         writer = np.full(t.height, np.nan)
         writer[ok] = sc["writer_canon"]
-        report |= {"writer_gpu_s": reader.gpu_s}
+        report |= {"writer_gpu_s": reader.gpu_s, "writer_fixed_peak_support": True,
+                   "writer_peak_budget": model.config.peaks, "writer_scan_cap": model.config.spectra}
         del reader, model
         torch.cuda.empty_cache()
         tic = time.monotonic()
