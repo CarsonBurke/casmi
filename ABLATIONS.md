@@ -15163,3 +15163,24 @@ generated-lineage rows, and using it gives a meaningless −.27 to −.36 net ch
   diagnoses transfer to the 2022 cohort only; it does not settle P or a for hidden 2026.
 
 [Script](scripts/macro/a1_probe.py) · [Readout](data/tmp/macro_20261120/a1/probe.json)
+
+#### Guarded measured reissue
+
+Astra retired the auxiliary R2 side before any read after finding an
+incomplete candidate-key embargo in its blind pool. No physics fit
+consumed it. The rebind uses the guarded joint spelling side and validates
+the signed union of 10,435 key exclusions and the ledger's physical-scan
+exclusions. No eligible row or spelling crossed either embargo. The two
+rosters still have 122 bags, 1,700/1,712 pairs and 9,060/9,088 physical
+views at 128/512 attempts. Their scoped CPU totaled .130 s with .093 GiB
+maximum anonymous peak.
+
+The corrected 128-attempt roster matches the original bank's ordered
+exact drawings, fragment rows, depth status, and native scans. The new
+bank receipt binds the corrected roster and hardlinks the existing
+arrays. This took .010 scoped CPU-s and .318 GiB anonymous peak. The
+forecast missed the eager runtime import, which already accounted for
+.316 GiB at scope entry. Those imports now run only when computing a
+bank. No evidence was re-enumerated and no GPU was used.
+[Corrected roster](data/tmp/physics_20261119/measured_guarded128/usage.json) ·
+[Rebound evidence](data/tmp/physics_20261119/measured_guarded128/bank/build.json).

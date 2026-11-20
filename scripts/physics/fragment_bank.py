@@ -12,16 +12,7 @@ import numpy as np
 import polars as pl
 
 from casmi import usage
-from casmi.cache import random_access, read_ahead
-from casmi.e2s.explain import scan_peaks
-from casmi.e2s.fragment_channel import STREAMS, FragmentGraph
-from casmi.e2s.fragment_overflow import ExactFragmentStore
-from casmi.e2s.kpack import PackedSpectra
-from casmi.e2s.simulated_peaks import from_synth2
-from casmi.forward.spectrum_subset import SpectrumSubset
-from casmi.molstore import mol_cache
 from casmi.receipt import file_digest
-from casmi.spectra import AdductVocab, CORPUS
 
 RECORD_COLUMNS = (
     ("formulas", "formula_off"), ("formula_mass", "formula_off"), ("atom_feat", "atom_off"),
@@ -49,6 +40,16 @@ def bind_views(roster):
 
 
 def measure(roster_path, out, synth2=None, profile_per_cell=0):
+    from casmi.cache import random_access, read_ahead
+    from casmi.e2s.explain import scan_peaks
+    from casmi.e2s.fragment_channel import STREAMS, FragmentGraph
+    from casmi.e2s.fragment_overflow import ExactFragmentStore
+    from casmi.e2s.kpack import PackedSpectra
+    from casmi.e2s.simulated_peaks import from_synth2
+    from casmi.forward.spectrum_subset import SpectrumSubset
+    from casmi.molstore import mol_cache
+    from casmi.spectra import AdductVocab, CORPUS
+
     roster = pl.read_parquet(roster_path, columns=["qid", "drawing_id", "row", "fragment_status", "spectrum_rows"])
     receipt = json.loads(roster_path.with_name("usage.json").read_text())
     if profile_per_cell:
@@ -150,20 +151,45 @@ def measure(roster_path, out, synth2=None, profile_per_cell=0):
             "stream_bytes": {name: (out / f"{name}.bin").stat().st_size for name in STREAMS}}
 
 
+def rebind(roster_path, out, source):
+    """Reuse physical evidence when a roster's spelling index is reissued."""
+    source_receipt = source / "build.json"
+    report = json.loads(source_receipt.read_text())
+    original = source.parent / "roster.parquet"
+    if report["profile_per_cell"] or file_digest(original) != report["roster"]:
+        raise ValueError("The source evidence requires its complete original roster")
+    columns = ["qid", "drawing_id", "row", "fragment_status", "spectrum_rows", "smiles", "graph_sid"]
+    before, after = (pl.read_parquet(path, columns=columns) for path in (original, roster_path))
+    if not before.equals(after):
+        raise ValueError("Evidence cannot be reused across a changed physical drawing or acquisition roster")
+    if file_digest(source / "pairs.parquet") != report["keys"] or any(
+        file_digest(source / name) != value for name, value in report["peak_basis"].items()
+    ):
+        raise ValueError("The source evidence pair order or peak basis changed")
+    for path in source.iterdir():
+        if path.is_file() and path != source_receipt:
+            (out / path.name).hardlink_to(path)
+    return {**report, "roster": file_digest(roster_path), "reused_bank": file_digest(source_receipt)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("roster", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--synth2", type=Path, help="Registered synthetic acquisition store for a synth2-bound roster")
+    parser.add_argument("--reuse-bank", type=Path, help="Evidence bank with an identical ordered physical roster")
     parser.add_argument("--profile-per-cell", type=int, default=0, help="Entire measured v1 lists per source/class for a resource profile")
     args = parser.parse_args()
     if args.profile_per_cell < 0 or (args.profile_per_cell and args.synth2):
         parser.error("Profiles use a nonnegative measured-list count")
+    if args.reuse_bank and (args.profile_per_cell or args.synth2):
+        parser.error("Reuse takes an existing complete measured bank")
     args.out.mkdir(parents=True, exist_ok=True)
     if any(args.out.iterdir()):
         parser.error("Use an empty output directory")
     with usage.Scope() as scope:
-        report = measure(args.roster, args.out, args.synth2, args.profile_per_cell)
+        report = (rebind(args.roster, args.out, args.reuse_bank) if args.reuse_bank
+                  else measure(args.roster, args.out, args.synth2, args.profile_per_cell))
     report.update(scope=scope.report(), main=usage.process())
     (args.out / "build.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))

@@ -736,3 +736,9 @@ absent share and gross absent credit under each RR assumption, and C3 RR by near
 `data/eval_lists/v1/{rows,queries}.parquet` and Astra's `challenge_native_sim/binding/joint_incumbents_2750/queried.parquet` (W1 and .510 issued ranks). The
 [A1 ablation](../ABLATIONS.md#macro--a1-known-first-simulated-like-for-like-2026-11-20-cpu-seconds-the-board-fixes-arr_a--026)
 and `docs/macro-2026-11-20.md` §1a consume it.
+
+`data/tmp/physics_20261119/measured_guarded{128,512}/` supersedes the
+`measured_prefix{128,512}/` spelling bindings. It uses Astra's signed
+guarded R2 joint candidate store. The 128-attempt bank hardlinks the
+original evidence after verifying its ordered physical rows and peak
+coordinates. Use the guarded receipt and candidate store for training.

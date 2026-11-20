@@ -79,12 +79,15 @@ def frame_of(stage, pretraining_lists=None):
     roster = pl.scan_parquet(stage["roster"])
     columns = ["qid", "drawing_id", "is_true"]
     if "candidate_row" in roster.collect_schema():
+        candidates = Path(stage["candidates"])
+        if any((root / "RETIRED.json").exists() for root in (candidates.parent, candidates.parent.parent)):
+            raise ValueError("The candidate side was retired by its publisher")
         roster_path = Path(stage["roster"])
         receipt = json.loads(roster_path.with_name("usage.json").read_text())
         if file_digest(roster_path) != receipt["outputs"]["roster"]:
             raise ValueError("The native roster changed after binding candidate rows")
         for name, digest in receipt["candidate_files"].items():
-            if file_digest(Path(stage["candidates"]) / name) != digest:
+            if file_digest(candidates / name) != digest:
                 raise ValueError("The declared spelling store differs from the bound candidate rows")
         columns.append("candidate_row")
     roster = roster.select(columns)
