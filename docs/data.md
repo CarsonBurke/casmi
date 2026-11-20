@@ -213,6 +213,20 @@ stores (maintenance.md), which is why they are separate.
 | `tmp/aligned_20261116/submit` | 0.4G | the fused submission's scratch: `local_eval.py` (the served fusion, the written lists and the insert on the evaluation queries), `check_sub.py`, `dry.sh`; `eval_bf16`, `eval_fp16` (c2's likelihood of every contested shortlist row through `casmi.aligned.serve`, jobs 21065/21068); `w_*` (written lists, jobs 21085-21088); `i_*` (insert gate, jobs 21095-21107: `rows.parquet`, `written.parquet`, `answers.parquet`); `check/` (the visible test's served shortlist, 200k rows: private Kaggle dataset `marvintmb/casmi-writer-check`, which makes a kernel run a check of the stage alone); `t4_check/`, `t4_full/` (kernel outputs) | ABLATIONS.md 2026-11-17 (the fused submission; the insert gate) | scratch; `check/` is the source of a Kaggle dataset |
 | `tmp/aligned_20261116/agents/submit2` | ~0.1G | submit2's checks of the writer kernel: `kout_latest/` (v1 kernel output), `verify_kernel.py` (frozen W1 re-derives the kernel's files; drawings; scorer vs stereo-free key; tail clashes), `stage_replay.py` + `compare_replay.py` (`replay_fp16`, `replay_bf16`: the c2 stage replayed locally on v1's ranking, job 21201), `tail_replay/` (the fixed tail stage on v1's ranking, job 21195), `tail_local.py` (+ .parquet: the tail probe's local RR per cell), `tree/`, `stage_src_c2/` (writable copies of the frozen W1 and c2 release sources), `kout_tail/` (v2 kernel output) | ABLATIONS.md 2026-11-18 (the fused LB score; the tail probe) | scratch |
 
+To stage an accelerated copy of the frozen W1 overlay for the .510 writer
+kernel, use `kaggle/build_assets.py --overlay SLUG --frozen-w1 SOURCE --base BASE`.
+It copies the released score and ranker entry points and checkpoints, then
+replaces the cache and guided readers. Include `data/e2s/isomers/meta.json`,
+`data/e2s/isomers/db_to_row.npy` and `data/e2s/isomers/fp.npy` together under
+`--data` to enable mapped guided selection. They total about 23 GB. For
+inverse graph reuse, stage the existing drawn cache's `database.json`, graph
+columns, offsets and index at their existing `data/cache/rdkit-*/graph_drawn_*`
+paths. The kernel symlinks them to mounted inputs. The legacy inverse
+cache under `data/cache/rdkit-*/molgraph_a9_b3_max128` remains writable.
+Use the same base and writer releases as the frozen source. The output is
+`data/kaggle/SLUG` and carries the standard release receipt. Its size depends
+on the selected store files.
+
 ## `data/tmp/` topics over ~5 GB (scratch; `excl` = btrfs exclusive)
 
 The physics recovery receipts are in `data/tmp/physics_20261119/fragment_recovery`

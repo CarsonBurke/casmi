@@ -15426,3 +15426,18 @@ inputs. The dependent job 22013 was skipped. The replacement full replay is
 22014. All 71 focused cache, guided and pool tests passed. The current forward
 cache's mounted-snapshot handling was also tested against every cache column
 on a fixture with one covered and one uncovered drawing.
+
+Guided seed parity passed on 22010 attempt 2. One alternate library key was
+rebound to the archived key on an identical drawing. Reconstructed
+references reproduced all 8,800 frozen seed rows with exact scores and
+provenance. Selection used 12.01 wall-s and 16.99 CPU-s, versus 66.34 and
+272.48 in the full baseline. The mapped selection phase reached 1.34 GiB
+sampled anonymous memory in its process scope, versus 6.23 GiB with the W1
+baseline process retaining upstream state. Reference reconstruction ran
+separately at 76.02 wall-s and 98.46 CPU-s and is outside selection timing.
+[Guided measurements](data/tmp/pipefast_20261120/guided-indexed.json) · [Reconstruction receipt](data/tmp/pipefast_20261120/guided-references.json)
+
+The frozen-overlay staging fixture preserved every checkpoint and fold file
+and matched the unchanged entry point. The Kaggle asset and writer seam suite
+passed (51 tests). It uses local fixtures. No Kaggle/T4 execution of the new
+overlay is recorded.
