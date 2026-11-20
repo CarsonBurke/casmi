@@ -21044,7 +21044,7 @@ strata. [Bench protocol](docs/bench.md)
 
 ## 2026-11-20: dc2, c2 trained on the decision it serves (agent dc2; brief `docs/briefs/2026-11-20/dc2.md`; code `src/casmi/aligned/dc2.py`; runs `runs/dc2/{listwise,mle}`; scratch `data/tmp/dc2_20261120/`)
 
-Status: running.
+Status: done, negative for serving. Neither continuation beats the served c2 at release; the served c2 stays.
 
 **Design.** Continuation of the served c2 (`runs/aligned/c2/best.pt`, sha256 b8aab786…, step 3,000) on formula groups:
 formulas with k >= 2 measured training structures in `data/aligned/wpack2`. A step draws groups; each gives up to 4
@@ -21079,3 +21079,64 @@ swap side (~0.3M pairs, ~50 s each, x3). Total ~20 GPU-min of the 60.
 e180 and pub C2, less on np (whose C2 truths sit on catalogue/NP shortcuts c2 does not read); W1+2q +.000 to +.008
 overall. The MLE continuation within +-.003 of the served c2 everywhere. If listwise falls behind mle on bench while
 winning val, the in-sample val (and training on c2's own fitted spectra) misled the objective.
+
+**Results.** Training: listwise 426 train-s (0.105 s/step; ~190 s of it torch.compile across the 3 length buckets),
+10.7 GB peak; mle 386 s (0.07 s/step, ~250 s compile). Parity with `Writer.read` in fp32: max 1.1e-4 nats per sequence
+(the bf16 read differs by 0.15 nats median from rounding alone, so the check runs in fp32). Listwise training: centred
+top-1 .74 -> .82, raw top-1 flat ~.87, CE 1.58 -> .73.
+
+Val fold (1,054 formulas, 4,576 bags, in-sample spectra):
+
+| arm | raw RR | centred RR | swap RR | 2x2 interaction |
+|---|---|---|---|---|
+| origin (served) | .930 | .788 | .228 | .977 |
+| mle | .924 | .781 | .228 | .977 |
+| listwise | .922 | .859 | .224 | .978 |
+
+Bench v3 dev, predicted roster, 2,750 queries, paired bootstrap (rep-only rows; served reproduces .6061 stage2_q /
+.6605 release on these rows; `data/tmp/dc2_20261120/report2/report.json`):
+
+| order | served | mle | listwise | listwise - mle | listwise - served |
+|---|---|---|---|---|---|
+| q | .4443 | .4306 | .4399 | +.0093 [+.003, +.016] | -.0044 [-.013, +.003] |
+| W1 + 2q | .6061 | .6026 | .6038 | +.0012 [-.003, +.005] | -.0023 [-.007, +.002] |
+| release | .6605 | .6571 | .6586 | +.0015 [-.003, +.006] | -.0019 [-.006, +.002] |
+
+The truth roster agrees (listwise vs served at release, -.0017). Listwise vs mle on q by stratum: pub/C2 +.017
+[+.005, +.029], e180/C2 +.014 [-.001, +.029], np/C1 +.057 (n=40). Listwise vs served on stage2_q pub/C2: -.010
+[-.020, -.001]; at release pub/C3 +.0075 (n.s.).
+
+Eval swap (598 queries of the 274 shared eval formulas; truth rank under a same-formula query's spectra):
+
+| arm | own RR | swap RR | 2x2 (389 pairs) |
+|---|---|---|---|
+| served | .471 | .078 | .967 |
+| mle | .441 | .072 | .954 |
+| listwise | .462 | .081 | .941 |
+
+Task arithmetic (no training; `origin + a * (listwise - mle)`; |listwise - mle| = 16.0 vs |mle - origin| = 18.3 in
+weight norm): a = 1 gives q .4334 (-.011 vs served), release .6543 (-.0062 [-.010, -.002]), swap RR .080. a = 2
+collapses: q .3400, release .6250 (-.036). The direction the objective learned is tied to the drifted continuation
+point; it does not transfer to the origin.
+
+GPU: ~43 min wall of the 60 granted (2 trainings ~16 min including compile, origin val ~1, 4 eval+swap re-reads ~4.3
+min each, served swap ~1.5).
+
+**Predictions vs outcome.** Centred val RR up for listwise: hit (+.071). Raw RR up: miss (flat/down). Swap RR down:
+miss, on val (.228 -> .224, negligible) and eval (.078 -> .081). Standalone q +.01 to +.03 over mle on e180 and pub C2:
+hit (+.014, +.017); overall +.009. W1 + 2q +.000 to +.008: +.0012, at the bottom of the range. MLE continuation within
++-.003 of served: miss (q -.0137 [-.022, -.005]; release -.0034). That miss is the result: continuing c2 with a fresh
+optimizer at its end-of-cosine rates, no EMA, on canonical-spelled members of k >= 2 formulas only costs more than the
+objective earns. The objective's gain is real against its matched control but smaller than the drift of the recipe.
+
+**What this rules in and out.** The served raw q is dominated by the per-structure offset (swap RR .078 on eval versus
+own .471; 2x2 interaction ~.97 everywhere, so spectra do interact, but the offset sets most of the order). A training
+objective that cancels the offset does not remove it from the raw score: the loss never sees the offset, so nothing
+pushes it down; listwise only sharpened the spectrum-conditional part (centred RR +.07). Removing the offset needs it
+removed at serving time, not in training: q_centred(j) = s(query, j) - mean over donors of s(donor, j), with donors
+the training-pack bags of the query's W1 formula (>= 1 donor for 96% of e180, 83-88% np, 74-77% pub; pub median 3-4).
+That read costs ~8.5 GPU-min per checkpoint at K = 4 donors and is not run here. A continuation that does not drift
+would need c2's own MLE stream (random spellings, formula-only rows) mixed in and weight averaging; untested.
+
+Scratch kept: `data/tmp/dc2_20261120/{groups,read/{served,mle,listwise},report2}`; arith checkpoints and their reads
+deleted (`dc2.py arith --alpha A --out DIR` rebuilds them bit-exactly from the two runs).
