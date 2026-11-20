@@ -36,7 +36,7 @@ def slots(listed: pl.DataFrame, features: pl.DataFrame) -> pl.DataFrame:
 
 def uncertainty(q: pl.DataFrame, delta: str) -> list[float]:
     sums = q.group_by("family").agg(
-        numerator=(pl.col(delta) * pl.col("weight")).sum(), denominator=pl.col("weight").sum())
+        numerator=(pl.col(delta) * pl.col("weight")).sum(), denominator=pl.col("weight").sum()).sort("family")
     n, d = sums["numerator"].to_numpy(), sums["denominator"].to_numpy()
     rng = np.random.default_rng(0)
     draws = []
