@@ -133,6 +133,10 @@ Results and status: ABLATIONS.md entries named `toy-*`.
   no DB here contains the truth, so this does not measure displacement of C1/C2 answers; judge that on mixed natural
   lists. The historical kill of q in F measured inserted-answer lists (.374 -> .225). On actual outputs, q helps
   slightly (.079 -> .085). Subtracting q on misses fails (-.234).
+  Scope (Astra correction): the writer received the true formula, and only its top 256 of 512 draws were saved;
+  that cut removes 15,326 of 159,372 distinct valid structures on 267 queries, though no logged correct rank exceeded
+  256. So .079/.085 are for the saved writes plus every same-formula DB rival under the true formula. They do not
+  cover formula inference or rescoring every draw.
 - T-A scan dependence (2026-11-20, Astra 3d067bc1). Each rival's error rate was kept fixed and its outcomes
   randomly recombined across replicate scans:
   - Intact scans gain .010 RR [.005, .015] on 310 hard e180 cells and .016 [.012, .019] on 874 Pluskal cells. So
