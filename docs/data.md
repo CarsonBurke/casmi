@@ -1128,3 +1128,11 @@ scenarios. All inputs are existing stores. The labelled panel and
 background are evaluator-only. Future arm results are keyed by the
 arm binding hash and use the same immutable background and judge.
 [Protocol and arm contract](history/writer-yardstick-2026-11-20.md)
+
+D22 adds `data/tmp/denovo_precision_20261120/d22/`, with paired
+`cuda_positions.{json,tsv}` and `positions.{json,tsv}` (about 32 KiB
+allocated). `scripts/denovo/path_positions.py` reuses the signed D17
+path and T-D acquisition inputs, comparing common-memory BF16 and FP32
+decoders on CPU and CUDA. The CUDA receipt binds job 22028's reference
+gate and event timing. Consumer is the production precision qualification
+discussion. No historical q artefacts are regenerated here.

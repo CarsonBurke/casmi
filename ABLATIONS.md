@@ -16521,3 +16521,41 @@ The sealed rank ledgers were reused at .051 scoped CPU-s, .159 GiB
 RSS and .052 GiB anonymous, without model scoring.
 [Astra ranks](data/tmp/toys_20261119/astra/challenge_native_sim/binding/joint_incumbents_2750/ranks.tsv) ·
 [Decision readout and served replay](data/tmp/writer_yardstick_20261120/release512.json).
+
+### D22 · Paired CUDA BF16 and FP32 verification of the saved path (2026-11-20)
+
+On the same 44-token q172005 path, encode the native spectrum once
+in BF16 and reuse that exact memory in both decoder arms. Compare
+teacher forcing and incremental decode in BF16 and in IEEE FP32
+with freshly projected FP32 caches. The one-path comparison uses
+eager math SDPA in both arms. Incremental probabilities go through
+the production sampler mask and log-softmax, which returns FP32.
+The prior production-shape compiled CUDA replay is D16.
+
+| Device and precision | Incremental minus teacher path logp | Max absolute token gap |
+|---|---:|---:|
+| CUDA BF16 | +.015980 nat | .034415 nat |
+| CUDA FP32 | −.00000876 nat | .00001669 nat |
+| CPU BF16 | −.135164 nat | .176714 nat |
+| CPU FP32 | −.00001928 nat | .00001669 nat |
+
+The controlled CUDA reference cleared the 1e-4 nat path and per-token
+gates. BF16 drifts at position 1 on CUDA and position 6 on CPU, so
+the position and magnitude depend on the execution. Both BF16 arms
+already used FP32 probability reduction. The production score-buffer
+dtype stays explicit as in D18. This confirms the reference
+arithmetic. It does not validate a precision switch for the compiled
+production-width writer or the stability of old teacher artifacts.
+
+Job 22028 used the allocator override and completed on its first
+attempt. Wrapper 4.2 s, CUDA event-bracketed interval 1.739 s
+(includes host synchronization), peak device allocation .243 GiB,
+3.13 scoped CPU-s, 1.968 GiB process RSS and 1.353 GiB scoped
+anonymous. The latter two exceeded forecast. The scope had 1.275 GiB
+of file pages at the anonymous peak. The CPU counterpart used
+2.25 CPU-s, 1.074 GiB RSS and .595 GiB anonymous. Six decoder-law
+tests passed. No population reread, q-store update or adapter fit.
+[Predictions](data/tmp/denovo_precision_20261120/PREDICTIONS.md) ·
+[Paired CUDA scores](data/tmp/denovo_precision_20261120/d22/cuda_positions.json) ·
+[CUDA token positions](data/tmp/denovo_precision_20261120/d22/cuda_positions.tsv) ·
+[CPU counterpart](data/tmp/denovo_precision_20261120/d22/positions.json).
