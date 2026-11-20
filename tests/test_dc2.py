@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from casmi.aligned.dc2 import centred, objective
+from casmi.aligned.dc2 import centred, group_ranks, objective
 
 
 def _views(own, group, donors):
@@ -25,7 +25,7 @@ def test_centred_cancels_structure_offsets():
 
 
 def test_objective_finite_with_padding_and_missing_candidates():
-    B, N = 4, 3
+    B = 4
     nll = torch.tensor([[10.0, 12.0, 30.0], [11.0, 9.0, 31.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]], requires_grad=True)
     count = torch.tensor([[5.0, 5.0, 0.0], [5.0, 5.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
     v = _views([0, 1, 0, 0], [0, 0, B, B], [1.0, 1.0, 0.0, 0.0])
@@ -53,3 +53,25 @@ def test_raw_objective_reads_uncentred_scores():
     ce = (np.logaddexp(-10, -12) + 10) + (np.logaddexp(-11, -9) + 9)
     assert loss.item() == pytest.approx(1.9 + ce / 10, rel=1e-5)
     assert torch.isfinite(nll.grad).all()
+
+
+def test_group_ranks_follow_each_bags_own_column_not_its_row():
+    """Bag order within a group is not candidate order: permuting the bags (rows and their own columns together)
+    permutes the reads and changes no rank."""
+    rng = np.random.default_rng(0)
+    S = rng.normal(size=(3, 5))
+    own = np.array([0, 1, 2])
+    bags, pairs = group_ranks(S, own)
+    perm = np.array([2, 0, 1])
+    bags_p, pairs_p = group_ranks(S[perm], own[perm])
+    assert sorted((perm[i], r, c) for i, r, c in bags_p) == sorted(bags)
+    assert sorted((perm[i], perm[j], *x) for i, j, *x in pairs_p) == sorted(pairs)
+    # bag 0's own structure tops its row: rank 1
+    S2 = S.copy()
+    S2[0, 0] = 10.0
+    assert group_ranks(S2, own)[0][0][1] == 1
+
+
+def test_group_ranks_refuse_bags_sharing_a_structure():
+    with pytest.raises(ValueError, match="distinct"):
+        group_ranks(np.zeros((2, 3)), np.array([1, 1]))
