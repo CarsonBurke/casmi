@@ -15386,3 +15386,43 @@ GiB anonymous peak. The work floor is bounded packed selection plus the same
 exact neural and ranker work inventoried above. Cap the lease at 550 s.
 Gate on identical ordered issued SMILES for all 40 queries, preserving all
 reported score differences and candidate memberships.
+
+Stage arithmetic checks on the same frozen sample. The ranker ensembles have
+3,000 trees each. Initial Stage 1, guided Stage 1 and Stage 2 perform 1.812B,
+1.922B and .060B tree evaluations respectively. Each evaluation traverses the
+chosen path. Feature construction requires query and formula reductions, with
+roughly one pass over the consumed columns per reduction. A compiled tree
+runtime can reduce branch and instruction overhead while preserving the folds.
+
+The forward device reports 6,883,815 peak-density layout slots and 61,000
+acquisition/candidate slots before structural eligibility. Exact work includes
+one graph encoding per distinct encoded structure, its fragment reductions,
+and a likelihood reduction per peak after candidate/ion matching. The current
+packing schedules graph encodings per acquisition group of up to four, so
+a candidate with more views can pay repeated graph work. The lower bound on
+the density payload alone is 13.8 MB in FP16, before the graph, fragment and
+ion tensors.
+
+The c2 writer's packed spellings contain 762,683 incumbent and 158,988 written
+teacher-forcing positions after dropping BOS. It reads written positions
+with their own spectra and under the prior. The eight width-512 decoder
+layers require roughly 58.72 MFLOP per position in self/cross projections and
+feed-forward linears. This term alone prices the two likelihood phases at
+.214 + .089 s on the 5090 or .689 + .287 s on a T4 at dense FP16 peak rates.
+Attention, masking, evidence encoders, vocabulary heads and memory traffic
+add to that bound. Generation schedules 512 paths on each of 40 queries
+with 23 positions per graph replay. The schedule therefore uses between
+0.47M and 3.30M path/position slots. The variable count of replay launches
+and active positions was not saved. Preserving the draw stream rules out
+changing query order or the random-consumption schedule by default.
+[Format and profile](data/tmp/pipefast_20261120/baseline/writer/report.json) · [T4 specifications](https://www.nvidia.com/en-us/data-center/tesla-t4/)
+
+The first guided parity reconstruction (22010) stopped on a pool-key mismatch
+before selection. The retry reuses archived keys only for exact matches on
+(qid, SMILES, formula), after checking that every unmatched row has one match
+in the archived population. This handles the frozen library lookup's alternate
+connectivity keys on the same drawing while preserving the original scorer
+inputs. The dependent job 22013 was skipped. The replacement full replay is
+22014. All 71 focused cache, guided and pool tests passed. The current forward
+cache's mounted-snapshot handling was also tested against every cache column
+on a fixture with one covered and one uncovered drawing.
