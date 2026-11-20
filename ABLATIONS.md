@@ -21041,3 +21041,41 @@ harder bracket for these comparisons. The .53–.56 hidden catalogue RR
 estimate is conditional on the public-board transport assumptions. Future
 prospective calibration should report both source and catalogue-annotation
 strata. [Bench protocol](docs/bench.md)
+
+## 2026-11-20: dc2, c2 trained on the decision it serves (agent dc2; brief `docs/briefs/2026-11-20/dc2.md`; code `src/casmi/aligned/dc2.py`; runs `runs/dc2/{listwise,mle}`; scratch `data/tmp/dc2_20261120/`)
+
+Status: running.
+
+**Design.** Continuation of the served c2 (`runs/aligned/c2/best.pt`, sha256 b8aab786…, step 3,000) on formula groups:
+formulas with k >= 2 measured training structures in `data/aligned/wpack2`. A step draws groups; each gives up to 4
+of its members as bags (1..9 training spectra drawn as c2's own queries, 118-peak bag quota, as served) and one
+16-slot candidate list shared by its bags (the bag members, then other measured members and catalogue isomers of the
+formula, half each where both suffice). Every candidate is read against every bag of its group (canonical spelling:
+the served q). Loss (arm `listwise`): per-token MLE of each bag's own structure + donor-centred listwise CE
+(c[i, j] = s[i, j] - mean over the group's other bags of s[i', j]; CE over j with target own(i)), the CE summed per bag
+over the MLE's token count. A per-structure offset cancels in c, so the loss cannot reward it. Arm `mle`: the MLE term
+alone on the identical bags (same seed stream, checked), same 1,600 steps, optimizer (NorMuon 5e-4 / AdamW 3e-5,
+c2's end-of-cosine rates, 50 warm-up, cosine to 0).
+- Groups (`dc2.py groups`, 2 CPU-s): 21,347 formulas after the embargo (23,724 before), 162,207 members, 3.40M catalogue
+  rows; 1,054 formulas are the `val` fold (hash 1/20), trained by neither arm. Embargo: every eval/S1 query formula and
+  key, W1's first formula of every eval query, the Enveda external panel's 110 keys / 109 formulas, both prospective
+  bench panels' keys and formulas: 3,387 formulas, 3,921 keys; catalogue rows of embargoed keys are not candidates.
+- Reads: (1) val fold: per group up to 8 bags x 32 candidates; raw-score RR of the own structure (standalone q), centred
+  RR, swap read (own structure's rank under another member's spectra: the offset alone), 2x2 interaction. Val spectra
+  are c2 training spectra for every arm (in-sample for the origin; relative read only). (2) bench v3 dev: the eval side
+  `data/aligned/c2tables/v1/eval` re-read with each checkpoint (key-representative rows, parity with released q),
+  standalone q RR and W1 stage-2 + 2q, the release order with listed rows reordered by the new fusion, per panel and
+  class, served vs MLE continuation vs listwise on identical rows. (3) eval swap: the 274 eval formulas shared by 2+
+  queries (622 queries): a query's truth-formula rows read with a same-formula query's spectra.
+
+**Price (written before queueing).** Listwise: ~7.8 TFLOP a step (768 reads x 55 tokens, fwd+bwd through the 8-layer
+decoder; encoder 48 bags negligible); analytic minimum at ~200 TFLOP/s bf16 ~0.04 s/step, expected ~0.08 s/step:
+1,600 steps ~2-3 min + compile ~1.5 min + val read ~0.5 min: ~6 GPU-min (limit 15). MLE arm: 48 reads a step, ~1.5
+GPU-min + compile. Origin val read ~1 GPU-min. Bench re-reads: 222 GPU-s each (measured for the origin), x2, plus the
+swap side (~0.3M pairs, ~50 s each, x3). Total ~20 GPU-min of the 60.
+
+**Predictions.** Val: listwise raises centred RR and raw RR over mle and origin; swap RR falls (offset share down);
+2x2 interaction stays >= origin. Bench: standalone q RR (truth-formula roster) +.01 to +.03 over the MLE continuation on
+e180 and pub C2, less on np (whose C2 truths sit on catalogue/NP shortcuts c2 does not read); W1+2q +.000 to +.008
+overall. The MLE continuation within +-.003 of the served c2 everywhere. If listwise falls behind mle on bench while
+winning val, the in-sample val (and training on c2's own fitted spectra) misled the objective.
