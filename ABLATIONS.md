@@ -15463,7 +15463,7 @@ has no BF16/64 cell. Neither 64-peak continuation qualifies for deployment or H1
 
 The extra read occupied 182.2 GPU-s, for 13.96 GPU-min across the complete experiment. It used 1.73 GiB
 peak allocated device memory and 2.56 GiB anonymous RAM per casmi.usage.
-[Quota decomposition and matched support](data/tmp/c2rank_20261119/discriminative/result/quota_precision.json)
+[Quota decomposition and matched support](docs/history/c2rank-discriminative-2026-11-20/quota_precision.json)
 
 **CPU calibration follow-up.** A single scalar on the standardized q score was fitted independently for
 each checkpoint across the five sealed formula folds. All occurrences of each truth key stayed in one fold.
@@ -15480,7 +15480,7 @@ held-out replay exactly. A global positive temperature cancels in the existing q
 Relative to each arm's fixed weight 2, calibration changes native judge MRR@25 by −.00091 for the untouched
 checkpoint, −.00263 for MLE and −.01136 for listwise. The result supplies no deployment candidate and
 no basis for the conditional longer fit. The calibration used 59.75 CPU-s, 1.89 GiB anonymous peak, and zero
-GPU. [Fold weights and calibrated placement](data/tmp/c2rank_20261119/discriminative/result/calibration/report.json)
+GPU. [Fold weights and calibrated placement](docs/history/c2rank-discriminative-2026-11-20/calibration.json)
 
 **Listwise CE contribution.** CPU backward on two original 16-list minibatches reconstructs both terms
 with the shared truth-token denominator. At initialization CE was 32–38% of combined loss and its
@@ -15491,4 +15491,4 @@ at initialization. The CE term engaged and largely agreed with the MLE direction
 endpoint probes use CPU BF16 encoding plus FP32 decoding, and the original combined-loss logs do
 not recover component trajectories or establish sensitivity to CE weight, learning rate or step count.
 The probe used 332.64 CPU-s and 5.84 GiB anonymous peak with six threads and zero GPU.
-[Loss and gradient probe](data/tmp/c2rank_20261119/discriminative/result/loss_gradient_probe.json)
+[Loss and gradient probe](docs/history/c2rank-discriminative-2026-11-20/loss_gradient_probe.json)
