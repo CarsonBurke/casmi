@@ -330,6 +330,17 @@ The [alternate writer A′ evidence](../data/eval_lists/v1/q_aprime_step15000/) 
 
 The [CASMI 2022 confirmation manifest](../data/splits/panel_policy_fresh.parquet) is an internal, evaluation-only panel of 156 c2-unexposed metric keys on 145 formulas, with 2,022 raw-matched acquisitions. It occupies 766,810 bytes, SHA-256 `ee50321daddbc123fa9a99c7e1a47b5a8e11b40e936087aa26a1248cddc36537`. The query membership, normalized collision energies, six native adducts and 22 dependency digests are in the [panel receipt](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/panel.json). The consumer is the prospective .510 placement check. Raw spectra have their own open licence. The organizer’s publicly released answer key and the label-bearing joined file have no separate redistribution licence. [Rights by source](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/external_sources/PROVENANCE.md) · [Organizer link correction](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/external_sources/PROVENANCE_ADDENDUM.md)
 
+The [Enveda-180 external panel](../data/splits/panel_enveda_ext_frozen.parquet) is an internal, evaluation-only panel of 110 metric keys on 109 formulas, with 450 timsTOF spectra in the hidden test's adducts. Each spectrum's release peaks are embedded in the file. It occupies 126,631 bytes, SHA-256 `36e61d184bb2d7cc8ae1785b61437c55f6b028a1ea03f5647a85c869f854441a`; the sorted key list hashes to `c4f9230dfe1ee56d498c32a0e0759d4308411de3ce2747ce3717a02dd4f89d30`. It was frozen on 2026-11-20 before any model scored it.
+- **Origin:** Astra's physically verified unexposed Enveda Zenodo subset (CC BY 4.0).
+- **Exclusions:** development truth keys and formulas, including the `s2_window` decision harness.
+- **Negative exposure:** 79 keys appear as wrong candidates in decoy, F0 or c2 training tables (`negative_exposures`); 31 never do.
+- **Catalogue:** 107 keys are in the catalogue and 3 are absent. None is in COCONUT or LOTUS.
+- **Peak density:** the release was filtered at about 1% of base peak, so spectra have a median of 18 peaks against the hidden test's 230.
+
+[Builder](../scripts/macro/panel_enveda_freeze.py) · [Receipt with input digests](../data/tmp/macro_20261120/panels/enveda_ext_freeze.json) · [Exposure screen](../data/tmp/macro_20261120/panels/enveda_ext_screen.parquet)
+
+The [CASMI 2016/2017 exposure screen](../data/tmp/macro_20261120/panels/casmi1617_screen.parquet) covers 188 CASMI 2016 and 170 CASMI 2017 answer keys. The downloads are in `data/raw/casmi_hist/`. Its [summary](../data/tmp/macro_20261120/panels/casmi1617_summary.json) leaves 0 and 4 c2/F0/dev-unexposed keys. It was built by the [screen script](../scripts/macro/panel_casmi1617_screen.py).
+
 The [complete .510 order](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/release_order.parquet) stores metric identity, original source, physical representative ID and 1-based slot across all 2,750 bags (25.9 MiB). All 68,725 issued positions match the original release. [Placement API and builder](../scripts/toys/challenge_safe_placement.py) · [Frozen constraints and result tables](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/CONTRACT.md)
 
 ### Independent challenger reads, 2026-11-20
