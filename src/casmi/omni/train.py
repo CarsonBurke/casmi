@@ -71,7 +71,8 @@ consecutive reads.
 
 Writes `run_dir` (default runs/omni/ladder/<ladder or arm>; it must not exist unless `--resume`) as rung 1 does: config.json,
 plan.json, index.npz, log.jsonl, reads.jsonl, reads/<step>.npz, ema_<step>.pt, ckpt.pt (live weights, every
-optimiser and average, the loop's state; `--resume` continues bitwise: the streams are functions of the step),
+optimiser and average, the loop's state, at every read and every `checkpoint_every` seconds; `--resume` continues
+bitwise: the streams are functions of the step; `stop_after` ends a slice there as "paused"),
 result.json, and tb/ (`OmniBoard`: rung 1's tags plus the omni losses).
 """
 
@@ -198,6 +199,12 @@ class OConfig(KConfig):
     # madvise calls, mostly system time) plus 6-11 ms collating, against a 34 ms step; two workers starved the GPU
     # (killed for GPU idle at 7,400). Six keep the loader ahead under that load, within the eight-worker budget.
     workers: int = 6
+    # Wall time between checkpoints of the live state (ckpt.pt, beside the one every read writes): a slice killed at
+    # its limit loses at most this much (common.md: at least every 5 min). `stop_after` (0: never), seconds from the
+    # trainer's start: checkpoint and stop as "paused" at the first step past it, so a slice ends on its own before
+    # its queue limit and the next resumes from that step (`--resume`, bitwise: the streams are functions of the step).
+    checkpoint_every: float = 300.0
+    stop_after: float = 0.0
     emission: str = "pair"
     lattice: bool = False
     query: bool = False
@@ -1256,6 +1263,10 @@ class _Killed(Exception):
     pass
 
 
+class _Paused(Exception):
+    """`OConfig.stop_after` passed: the live state is checkpointed at the step, for `--resume`."""
+
+
 @dataclass
 class Inputs:
     """What a run reads: the configuration of fwd-v2's trainer, the model config, the groups, store, lists and
@@ -1739,7 +1750,7 @@ def train(cfg: OConfig) -> None:
             state["step"] = step
             state["gauge_weight"] = float(run.gauge_weight) if run.gauge_sized and (cfg.readout or cfg.inverse) else None
             result["last_read"] = {k: summ.get(k) for k in ("step", "read", "sel", "vs_ref", "vs_base", "nll", "swap_gate", "pass")}
-            save_atomic(run.checkpoint(state), out / "ckpt.pt")
+            save_live(step)
             return summ
 
         def on_log(step, rec, tot, idle_wall):
@@ -1758,11 +1769,24 @@ def train(cfg: OConfig) -> None:
             if step - phase_start[0] >= cfg.kill_wait_steps and sum(w for w, _ in recent) > cfg.kill_wait * sum(t for _, t in recent):
                 kill("GPU idle", step + 1)
 
+        saved = [time.monotonic()]  # the live state's last checkpoint
+
+        def save_live(step: int) -> None:
+            state["step"] = step
+            save_atomic(run.checkpoint(state), out / "ckpt.pt")
+            saved[0] = time.monotonic()
+
         def on_step(step) -> bool:
             progress[0] = step + 1
             if in_rank[0]:
                 state["alpha_steps"][state["alpha_i"]] += 1
             if step + 1 not in read_at:
+                if cfg.stop_after and time.monotonic() - t_start >= cfg.stop_after and step + 1 < cfg.steps:
+                    save_live(step + 1)
+                    result.update(status="paused", step=step + 1)
+                    raise _Paused
+                if time.monotonic() - saved[0] >= cfg.checkpoint_every:
+                    save_live(step + 1)
                 return False
             summ = do_read(step + 1)
             # A run without a likelihood term (`likelihood` off) reads its NLL but is not held to it.
@@ -1794,7 +1818,7 @@ def train(cfg: OConfig) -> None:
             waits.clear()
             run.steps(phase, start, stop, with_rank, on_log, on_step)
         result.update(status="done", step=cfg.steps)
-    except _Killed:
+    except (_Killed, _Paused):
         pass
     except BaseException as e:  # a crash still leaves its status
         import traceback
