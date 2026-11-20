@@ -19827,3 +19827,16 @@ The tiny model is a timing load, with RR about .0084 on this archive.
 [Final latency](data/tmp/bench_20261120/latency_keyed/result.json) ·
 [Direct vs projected RR parity](data/tmp/bench_20261120/parity.json) ·
 [Read-cache receipt](data/bench/v3/read_cache_v2/binding.json)
+
+**Transfer interpretation after the source check.** The 123-feature W1
+stage-one LambdaRank model already uses catalogue and NP cues. Stage
+two adds 18 forward-derived features. Historical public and NP-example
+selection makes the catalogue annotations predictive of truth. The
+archived cutoff-pair attribution confirms that the NP-likeness
+contribution reverses sign on the H1 endpoints. The measured-training
+checks support the split's C2 spectral withholding. The
+annotation shift and sparse-copy audit describe separate mechanisms. Treat H1 as the
+harder bracket for these comparisons. The .53–.56 hidden catalogue RR
+estimate is conditional on the public-board transport assumptions. Future
+prospective calibration should report both source and catalogue-annotation
+strata. [Bench protocol](docs/bench.md)
