@@ -50,3 +50,20 @@ def test_list_loss_is_the_mean_cross_entropy_of_groups_with_a_target():
     want = (torch.nn.functional.cross_entropy(s[:3][None], torch.tensor([1]))
             + torch.nn.functional.cross_entropy(s[3:5][None], torch.tensor([1]))) / 2
     torch.testing.assert_close(got, want)
+
+
+def test_the_untrained_judge_is_the_token_head_and_lists_do_not_mix():
+    from casmi.aligned.head import Judge
+
+    t, tok = table()
+    judge = Judge(vocab=8)
+    pairs = torch.tensor([0, 1, 2])
+    group = torch.tensor([0, 0, 1])
+    s = judge(*t.gather(pairs), pairs=3, group=group)
+    torch.testing.assert_close(s, judge.head(*t.gather(pairs), pairs=3))
+    torch.nn.init.normal_(judge.out.weight)
+    alone = judge(*t.gather(torch.tensor([2])), pairs=1, group=torch.tensor([0]))
+    both = judge(*t.gather(pairs), pairs=3, group=group)
+    torch.testing.assert_close(both[2], alone[0])  # list 1 does not see list 0
+    swapped = judge(*t.gather(torch.tensor([1, 0, 2])), pairs=3, group=group)
+    torch.testing.assert_close(swapped[[1, 0, 2]], both)  # a list is a set

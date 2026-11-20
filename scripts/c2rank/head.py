@@ -3,6 +3,11 @@
     PYTHONPATH=src python scripts/c2rank/head.py train OUT      # GPU (mlq): every arm x fold, held-out scores
     PYTHONPATH=src python scripts/c2rank/head.py read OUT       # CPU: standalone readouts, placement ledgers
 
+Interface for other arms: the rows are `c2tables/v1/eval/pairs.parquet` (one key-rep drawing per (qid, metric key),
+truth formula and W1's first formula); per-pair head inputs are that table's `tok.npy`/`tok_off.npy` (`PairTable`).
+An arm scored elsewhere enters `read` as OUT/arms/NAME.parquet (qid, drawing_id, score: higher is better) and gets
+every readout below (RR cells, pairwise bands, placement replay and its displacement by band).
+
 Lists: a query's truth-formula rows of `c2tables/v1/eval` (key-rep drawings, listed and written), one row softmax per
 query. Folds: 5, by the truth formula (a fold's formulas are unseen in training). Each arm trains on four folds and
 scores every row (W1-formula rows too, for the placement replay) of the fifth.
@@ -102,6 +107,8 @@ ARMS = {
     "kg-row": (False, False, ("kg_row",)),
     "kg-row+col": (False, False, ("kg_row", "kg_col")),
     "kg-col": (False, False, ("kg_col",)),
+    "judge": (False, False, ("eval_row",)),
+    "judge+prov": (True, False, ("eval_row",)),
 }
 
 
@@ -109,7 +116,7 @@ def train(out: Path) -> None:
     import torch
 
     from casmi import usage
-    from casmi.aligned.head import PairTable, TokenHead, list_loss
+    from casmi.aligned.head import Judge, PairTable, TokenHead, list_loss
     from casmi.aligned.score import Candidates
 
     out.mkdir(parents=True, exist_ok=True)
@@ -149,15 +156,23 @@ def train(out: Path) -> None:
             r = np.concatenate(batch)
             grp = np.repeat(np.arange(len(batch)), [len(x) for x in batch])
             pairs = torch.from_numpy(r).to(dev)
-            s = head(*tab.gather(pairs), pairs=len(r), kind=kinds[pairs])
+            s = call(head, tab, kinds, pairs, torch.from_numpy(grp).to(dev))
             return list_loss(s, torch.from_numpy(grp).to(dev), torch.from_numpy(target[r]).to(dev), len(batch))
 
-        def score(head, pairs_np):
+        def call(head, tab, kinds, pairs, group):
+            if isinstance(head, Judge):
+                return head(*tab.gather(pairs), pairs=len(pairs), group=group, kind=kinds[pairs])
+            return head(*tab.gather(pairs), pairs=len(pairs), kind=kinds[pairs])
+
+        def score(head, scored: list[np.ndarray]):
+            """Scores of whole lists (a judge reads a list at once), a few at a time."""
             got = []
             with torch.no_grad():
-                for a in range(0, len(pairs_np), 1 << 16):
-                    pairs = torch.from_numpy(pairs_np[a:a + (1 << 16)]).to(dev)
-                    got.append(head(*table.gather(pairs), pairs=len(pairs), kind=kind[pairs]).float().cpu().numpy())
+                for a in range(0, len(scored), 32):
+                    part = scored[a:a + 32]
+                    pairs = torch.from_numpy(np.concatenate(part)).to(dev)
+                    grp = torch.from_numpy(np.repeat(np.arange(len(part)), [len(x) for x in part])).to(dev)
+                    got.append(call(head, table, kind, pairs, grp).float().cpu().numpy())
             return np.concatenate(got)
 
         scores, log = [], []
@@ -167,7 +182,8 @@ def train(out: Path) -> None:
             folded = "eval_row" in sources
             for f in range(FOLDS if folded else 1):
                 tic = time.perf_counter()
-                head = TokenHead(vocab, kinds=3 if prov else 0).to(dev)
+                model = Judge if arm.startswith("judge") else TokenHead
+                head = model(vocab, kinds=3 if prov else 0).to(dev)
                 opt = torch.optim.AdamW(head.parameters(), lr=LR, weight_decay=1e-4)
                 rng = np.random.default_rng(f)
                 src = {}
@@ -197,8 +213,11 @@ def train(out: Path) -> None:
                         steps += 1
                     log.append({"arm": arm, "fold": f, "epoch": epoch, **{f"loss_{n}": v for n, v in total.items()}})
                 head.eval()
-                te = np.concatenate([r for r in lists(qid, np.ones(len(p), bool)) if not folded or fold[r[0]] == f])
-                scores.append(pl.DataFrame({"pair": te.astype(np.uint32), "arm": arm, "score": score(head, te)}))
+                # held-out lists as trained: a query's truth-formula rows, and apart its W1-formula rows
+                held = [r for r in lists(qid * 2 + p["truth_formula"].to_numpy(), np.ones(len(p), bool))
+                        if not folded or fold[r[0]] == f]
+                te = np.concatenate(held)
+                scores.append(pl.DataFrame({"pair": te.astype(np.uint32), "arm": arm, "score": score(head, held)}))
                 torch.cuda.synchronize()
                 gpu += time.perf_counter() - tic
                 print(json.dumps(log[-1] | {"steps": steps, "s": time.perf_counter() - tic}), flush=True)
@@ -252,8 +271,11 @@ def readouts(p: pl.DataFrame, arms: dict[str, np.ndarray], q: pl.DataFrame) -> t
 def summarise(rr: pl.DataFrame) -> pl.DataFrame:
     """Mean RR per arm x lists x cell, unweighted and judge-weighted (with N_eff); missing truths count 0."""
     rr = rr.with_columns(pl.col("rr").fill_nan(0.0))
+    top10 = rr.select("qid", "judge_weight").unique("qid").sort("judge_weight", descending=True).head(10)["qid"]
+    rr = rr.with_columns(w10=pl.when(pl.col("qid").is_in(top10.implode())).then(0.0).otherwise(pl.col("judge_weight")))
     cells = {"all": pl.lit(True), "named slice": pl.col("slice")}
     for pool in ("e180", "np", "pub"):
+        cells[pool] = pl.col("pool") == pool
         for cls in ("C1", "C2", "C3"):
             cells[f"{pool} {cls}"] = (pl.col("pool") == pool) & (pl.col("cls") == cls)
     out = []
@@ -262,7 +284,8 @@ def summarise(rr: pl.DataFrame) -> pl.DataFrame:
         out.append(x.group_by("arm", "lists").agg(
             n=pl.len(), rr=pl.col("rr").mean(),
             judge=(pl.col("rr") * pl.col("judge_weight")).sum() / pl.col("judge_weight").sum(),
-            n_eff=pl.col("judge_weight").sum() ** 2 / (pl.col("judge_weight") ** 2).sum()).with_columns(cell=pl.lit(cell)))
+            n_eff=pl.col("judge_weight").sum() ** 2 / (pl.col("judge_weight") ** 2).sum(),
+            judge_no_top10=(pl.col("rr") * pl.col("w10")).sum() / pl.col("w10").sum()).with_columns(cell=pl.lit(cell)))
     return pl.concat(out).sort("cell", "lists", "arm")
 
 
@@ -320,6 +343,12 @@ def read(out: Path) -> None:
             v[~read_ok] = np.nan
             arms[arm] = v
             arms[f"{arm} -prior"] = v - prior
+        # external arms (e.g. the physics adapter): OUT/arms/NAME.parquet with (qid, drawing_id, score), read like any
+        # other arm; a pair the file lacks is unscored
+        for f in sorted((out / "arms").glob("*.parquet")):
+            x = p.select("qid", "drawing_id").join(pl.read_parquet(f, columns=["qid", "drawing_id", "score"]),
+                                                   on=["qid", "drawing_id"], how="left", maintain_order="left")
+            arms[f.stem] = x["score"].fill_null(np.nan).to_numpy().astype(np.float64)
         q = pl.read_parquet(EVAL / "queries.parquet", columns=["qid", "pool", "cls", "judge_weight"])
         named = pl.read_parquet(SLICE).filter(pl.col("bucket").is_in(["rep_separates", "unknown_partial"]))["qid"]
         q = q.with_columns(slice=pl.col("qid").is_in(named.cast(pl.UInt32).implode()), judge_weight=pl.col("judge_weight").fill_null(0.0))
@@ -346,12 +375,12 @@ def read(out: Path) -> None:
                                   str(d / "ledger.parquet"), "--out", str(d)], capture_output=True, text=True)
             if run.returncode:
                 raise RuntimeError(f"placement replay of {name} failed:\n{run.stderr[-4000:]}")
-            h = pl.read_parquet(d / "summary.parquet").filter(pl.col("arm") == "F_only", pl.col("cell") == "all")
+            h = pl.read_parquet(d / "summary.parquet").filter(pl.col("arm") == "F_only", (pl.col("cell") == "all") | pl.col("cell").str.starts_with("pool="))
             bands[name] = displaced(d, p)
-            place[name] = h.select("weight", "rr", "over_shipped_insert", "gross_gain_shipped_insert",
+            place[name] = h.select("cell", "weight", "rr", "over_shipped_insert", "gross_gain_shipped_insert",
                                    "displaced_credit_shipped_insert", "effective_n").to_dicts()
     with pl.Config(tbl_rows=400, tbl_width_chars=220, tbl_cols=12):
-        print(summary.filter(pl.col("cell").is_in(["all", "named slice", "pub C2", "np C2", "pub C3", "np C3"])))
+        print(summary.filter(pl.col("cell").is_in(["all", "named slice", "e180", "np", "pub", "pub C2", "np C2", "pub C3", "np C3"])))
         print(pair.filter(pl.col("band").is_in([">=.7", "<.5"])).sort("band", "prov", "arm"))
     report = {"placement": place, "displaced_by_band": bands, "seconds": time.monotonic() - start, "scope": scope.report(), "main": usage.process()}
     (out / "read.json").write_text(json.dumps(report, indent=1) + "\n")
