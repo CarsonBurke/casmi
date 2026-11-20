@@ -1,6 +1,7 @@
 """A packed directory (kgroups, ksel, an omni evaluation build) again under another peak cap, beside the original.
 
     python -m casmi.e2s.repack --src data/e2s/kgroups --out data/e2s/kgroups512 --max-peaks 512
+    python -m casmi.e2s.repack --out data/e2s/omni/w1-512 --strata 128   # per query, what the 128 cap drops
 
 Every pack today keeps each spectrum's 128 strongest peaks (fwd-v2's `max_peaks`); the corpus store keeps up to 512.
 The repack writes `spectra/` again (`PackedSpectra.write`, streamed) for exactly the spectra the source kept, from
