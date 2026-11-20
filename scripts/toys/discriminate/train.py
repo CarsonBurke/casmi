@@ -11,7 +11,7 @@ rank the read measures. Arms:
   frag   fragment explanation: a token is explained by the candidate's bond-cleavage fragments (k <= 3) of its
          heavy formula, H within +-3; per (token, fragment) a learned logit from the fragment's atoms (mean of
          GNN states over its mask), its cut count and H shift, and the token; per token logsumexp over its
-         fragments, or a learned unexplained logit; score = sum_t g(t) m(t, c)
+         fragments, or a learned unexplained logit; score = sum_t sigmoid(gate(t)) logsigmoid(that logit)
   fwd    forward presence likelihood on frag's fragment states, trained on truths only (no rivals): per fragment and
          H shift a Bernoulli logit that its ion is seen; an ion of several fragments is a noisy-OR; score = log p(the
          view's token set | candidate) = sum over the candidate's ions of log p(seen or not) + LOG_EPS per token none
@@ -153,9 +153,10 @@ class GNN(nn.Module):
 
 
 class Scorer(nn.Module):
-    def __init__(self, arm: str, n_feat: int):
+    def __init__(self, arm: str, n_feat: int, head: str = "free", pair: str = "concat", gate_bias: float | None = None):
         super().__init__()
         self.arm = arm.split("+")[0]
+        self.head, self.pair_form = head, pair
         self.prior = arm.endswith("+prior") or arm == "prior"
         self.gnn = GNN()
         self.tok = nn.Sequential(nn.Linear(n_feat, D), nn.GELU(), nn.Linear(D, D))
@@ -171,16 +172,25 @@ class Scorer(nn.Module):
             self.ln = nn.ModuleList([nn.LayerNorm(D) for _ in range(2)])
             self.out = nn.Linear(D, 1)
             self.gate = nn.Linear(D, 1)
+            if gate_bias is not None:
+                nn.init.constant_(self.gate.bias, gate_bias)
         if self.arm in ("frag", "fwd"):
             self.cut_emb = nn.Embedding(5, D)
             # pair logit MLP([fragment, token, shift]) with its first layer factorised: per fragment and per token
             # projections added per pair, so no (pairs, 3D) input is built
-            self.pair_f = nn.Linear(D, 2 * D)
-            self.pair_t = nn.Linear(D, 2 * D, bias=False)
-            self.pair_d = nn.Embedding(2 * DH + 1, 2 * D)
+            if pair == "factor":
+                self.pair_f = nn.Linear(D, 2 * D)
+                self.pair_t = nn.Linear(D, 2 * D, bias=False)
+                self.pair_d = nn.Embedding(2 * DH + 1, 2 * D)
+                nn.init.normal_(self.pair_d.weight, std=0.02)
+            else:  # "concat": Linear over [fragment, token, shift embedding] (round 1's form; builds (pairs, 3D))
+                self.dh_emb = nn.Embedding(2 * DH + 1, D)
+                self.pair_in = nn.Linear(3 * D, 2 * D)
             self.pair = nn.Sequential(nn.GELU(), nn.Linear(2 * D, D), nn.GELU(), nn.Linear(D, 1))
             self.null = nn.Linear(D, 1)
             self.gate = nn.Linear(D, 1)
+            if gate_bias is not None:  # -3: token weights start near .05, the list scores near uniform
+                nn.init.constant_(self.gate.bias, gate_bias)
         if self.arm == "fwd":
             self.ion = nn.Sequential(nn.Linear(D, 2 * D), nn.GELU(), nn.Linear(2 * D, 2 * DH + 1))
 
@@ -256,7 +266,11 @@ class Scorer(nn.Module):
         uf, inv = torch.unique(pf, return_inverse=True)
         gpos = f_pos[uf]
         fe = self.frag_states(dv, h, gpos, f_own[uf], a_start)
-        logit = self.pair(self.pair_f(fe)[inv] + self.pair_t(tf)[pt] + self.pair_d(pdh)).squeeze(-1).float()
+        if self.pair_form == "factor":
+            pre = self.pair_f(fe)[inv] + self.pair_t(tf)[pt] + self.pair_d(pdh)
+        else:
+            pre = self.pair_in(torch.cat([fe[inv], tf[pt], self.dh_emb(pdh)], -1))
+        logit = self.pair(pre).squeeze(-1).float()
         # per (candidate, token): logsumexp over its fragments
         cand_p = f_own[pf]
         tokidx = rank[pt]
@@ -266,8 +280,16 @@ class Scorer(nn.Module):
         explained = se > 0
         lse = torch.where(explained, mx + torch.log(se.clamp(min=1e-30)), torch.zeros_like(se))
         null = self.null(tok).squeeze(-1).float()[owner].reshape(-1)  # per token, gathered per candidate
+        # per token the log-probability that the candidate accounts for it (bounded above, gradient <= 1), weighted
+        # by a bounded token gate: unbounded terms and softplus gates exploded at lr 1e-3 and left the gates dead
         m = torch.where(explained, lse, null).reshape(n_c, T)
-        g = (Fn.softplus(self.gate(tok)).squeeze(-1).float() * tmask)[owner]
+        if self.head == "bounded":
+            m, g = Fn.logsigmoid(m), torch.sigmoid(self.gate(tok))
+        elif self.head == "tanh":  # either sign, |m| < 5, gate in (0, 1)
+            m, g = 5.0 * torch.tanh(m / 5.0), torch.sigmoid(self.gate(tok))
+        else:  # "free": the raw logit and a softplus gate (round 1's form)
+            g = Fn.softplus(self.gate(tok))
+        g = (g.squeeze(-1).float() * tmask)[owner]
         return score + (g * m).sum(1)
 
     def likelihood(self, dv, h, a_start, cands, owner, views, t_pos, t_own) -> torch.Tensor:
@@ -367,6 +389,9 @@ def main() -> None:
     ap.add_argument("--k", type=int, default=256, help="candidates a view (truth included)")
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--name", default=None)
+    ap.add_argument("--head", default="free", choices=("bounded", "tanh", "free"), help="frag per-token term")
+    ap.add_argument("--pair", default="concat", choices=("factor", "concat"), help="frag pair layer")
+    ap.add_argument("--gate-bias", default="default", help='token gate bias at init, or "default" (torch init)')
     ap.add_argument("--widen", action="store_true", help="train on all D folds' training series; read S and P")
     args = ap.parse_args()
     name = args.name or f"{args.arm}_f{args.fold}_x{args.frac:g}"
@@ -403,7 +428,7 @@ def main() -> None:
         for v, qq in zip(fit_v.tolist(), fit_v_q.tolist(), strict=True):
             by_q.setdefault(qq, []).append(v)
         fit_keys = np.array(sorted(by_q))
-        model = Scorer(args.arm, data.n_feat).to(dev)
+        model = Scorer(args.arm, data.n_feat, args.head, args.pair, None if args.gate_bias == "default" else float(args.gate_bias)).to(dev)
         opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01)
         warm = 200
         sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1, (s + 1) / warm) * 0.5 * (1 + math.cos(math.pi * min(s, args.steps) / args.steps)))
@@ -413,6 +438,7 @@ def main() -> None:
         best, best_step, log = -1.0, -1, []
         state_best = None
         t_train = 0.0
+        dead = 0
         for step in range(1, args.steps + 1):
             t0 = time.monotonic()
             picks = rng.choice(fit_keys, size=args.views, replace=len(fit_keys) < args.views)
@@ -444,13 +470,20 @@ def main() -> None:
                 loss = listwise(s, o, torch.as_tensor(target, device=dev), args.views)
             opt.zero_grad(set_to_none=True)
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            gnorm = torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            if not torch.isfinite(loss) or gnorm.item() == 0.0:
+                dead += 1
+                if dead >= 50:  # a dead or diverged network: stop rather than spend the slice
+                    raise FloatingPointError(f"step {step}: loss {loss.item()}, grad norm {gnorm.item()} for 50 steps")
+            else:
+                dead = 0
             opt.step()
             sched.step()
             torch.cuda.synchronize()
             t_train += time.monotonic() - t0
             if step % 50 == 0:
                 tb.add_scalar("train/loss", loss.item(), step)
+                tb.add_scalar("train/grad_norm", gnorm.item(), step)
             if step % args.every == 0 or step == args.steps:
                 r = summary(read(model, data, dev_v))
                 r.update(step=step, loss=loss.item(), train_s=t_train)
@@ -468,7 +501,7 @@ def main() -> None:
         t_read = time.monotonic() - t1
         test.write_parquet(out / "test.parquet")
         torch.save(state_best, out / "best.pt")
-        res = {"arm": args.arm, "fold": args.fold, "frac": args.frac, "widen": args.widen, "fit_truths": len(fit_keys),
+        res = {"arm": args.arm, "head": args.head, "pair": args.pair, "gate_bias": args.gate_bias, "lr": args.lr, "steps": args.steps, "fold": args.fold, "frac": args.frac, "widen": args.widen, "fit_truths": len(fit_keys),
                "fit_views": len(fit_v), "best_step": best_step, "dev_best": best, "test": summary(test),
                "log": log, "train_s": t_train, "read_s": t_read, "test_candidates": int(test["n"].sum() + len(test)),
                "seconds": time.monotonic() - start, "main": usage.process(),

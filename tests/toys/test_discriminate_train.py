@@ -4,6 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import torch.nn.functional as Fn
 
 spec = importlib.util.spec_from_file_location("toyb_train", Path(__file__).parents[2] / "scripts/toys/discriminate/train.py")
 tr = importlib.util.module_from_spec(spec)
@@ -88,3 +89,55 @@ def test_fwd_likelihood_finite_gradient_at_extreme_logits():
                       torch.arange(1), torch.arange(2), torch.zeros(2, dtype=torch.long))
     ll.sum().backward()
     assert torch.isfinite(ll).all() and torch.isfinite(logits.grad).all()
+
+
+def _toy_data(g: np.random.Generator):
+    """Three candidates (4-6 atoms, chain bonds, 2-5 fragments each) and two views (3 and 0 tokens)."""
+    from types import SimpleNamespace
+
+    n_at = [4, 6, 5]
+    atom_off = np.concatenate([[0], np.cumsum(n_at)])
+    bonds = [np.stack([np.arange(n - 1), np.arange(1, n)], 1) for n in n_at]
+    bond_off = np.concatenate([[0], np.cumsum([len(b) for b in bonds])])
+    nf = [3, 2, 5]
+    frag_off = np.concatenate([[0], np.cumsum(nf)])
+    masks = [int(g.integers(1, 1 << n_at[c])) for c in range(3) for _ in range(nf[c])]
+    F = sum(nf)
+    t = lambda a: torch.as_tensor(np.asarray(a))
+    return SimpleNamespace(
+        atom_off=t(atom_off), atom_feat=t(g.integers(0, 3, (atom_off[-1], 9))), bond_off=t(bond_off),
+        bonds=t(np.concatenate(bonds)), bond_feat=t(g.integers(0, 3, (bond_off[-1], 3))), frag_off=t(frag_off),
+        frag_gid=t(g.integers(0, 3, F)), frag_h=t(g.integers(0, 4, F)), frag_cuts=t(g.integers(1, 4, F)),
+        frag_lo=t(np.array(masks, np.int64)), frag_hi=t(np.zeros(F, np.int64)),
+        t_off=t([0, 3, 3]), t_gid=t([0, 1, 2]), t_h=t([1, 2, 0]), t_feat=t(g.normal(size=(3, 5)).astype(np.float32)))
+
+
+def test_frag_score_brute_force():
+    """The vectorised frag score equals a per-candidate, per-token, per-fragment evaluation."""
+    g = np.random.default_rng(3)
+    dv = _toy_data(g)
+    torch.manual_seed(0)
+    m = tr.Scorer("frag", 5).eval()
+    cands, owner, views = torch.arange(3), torch.tensor([0, 0, 1]), torch.tensor([0, 1])
+    got = m(dv, views, cands, owner).detach()
+    for c in range(3):
+        a0, a1 = int(dv.atom_off[c]), int(dv.atom_off[c + 1])
+        b0, b1 = int(dv.bond_off[c]), int(dv.bond_off[c + 1])
+        h = m.gnn(dv.atom_feat[a0:a1].long(), dv.bonds[b0:b1, 0].long(), dv.bonds[b0:b1, 1].long(), dv.bond_feat[b0:b1].long())
+        v = int(owner[c])
+        total = 0.0
+        for k in range(int(dv.t_off[v]), int(dv.t_off[v + 1])):
+            tf = m.tok(dv.t_feat[k])
+            logits = []
+            for f in range(int(dv.frag_off[c]), int(dv.frag_off[c + 1])):
+                dh = int(dv.t_h[k]) - int(dv.frag_h[f])
+                if int(dv.frag_gid[f]) != int(dv.t_gid[k]) or abs(dh) > tr.DH:
+                    continue
+                atoms = [i for i in range(a1 - a0) if (int(dv.frag_lo[f]) >> i) & 1]
+                fe = h[atoms].mean(0) + m.cut_emb(dv.frag_cuts[f].long())
+                pre = m.pair_in(torch.cat([fe, tf, m.dh_emb(torch.tensor(dh + tr.DH))]))
+                logits.append(m.pair(pre).squeeze())
+            term = torch.logsumexp(torch.stack(logits), 0) if logits else m.null(tf).squeeze()
+            total += float(Fn.softplus(m.gate(tf)).squeeze() * term)
+        assert abs(float(got[c]) - total) < 1e-4 * max(1.0, abs(total)), (c, float(got[c]), total)
+    assert float(got[2]) == 0.0  # a view without tokens scores 0 without the prior
