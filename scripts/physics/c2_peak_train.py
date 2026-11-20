@@ -297,7 +297,7 @@ def score_arm(out, available, arm, device):
     slots = reader.slot_scores(rows.with_columns(reader.score_order(rows, "q_fp32")))
     binding = json.loads(reader.MANIFEST.read_text())
     scored_paths = int(rows["q_fp32"].is_not_null().sum())
-    if len(slots) != binding["exact_slot_replay"] or scored_paths != binding["read_paths"][0]:
+    if len(slots) != binding["exact_slot_replay"] or scored_paths != sum(binding["read_paths"]):
         raise ValueError("The peak arm changed exact-slot or W1 spelling coverage")
     path = out / f"{arm}_slots.parquet"
     slots.select(*reader.SLOT_KEYS, "score", arm=pl.lit(arm)).write_parquet(path)
