@@ -31,7 +31,7 @@ import polars as pl
 from numba import njit
 
 from casmi.cache import cached_values
-from casmi.chem import MORGAN_BITS, morgan_cache, pack_morgan
+from casmi.chem import MORGAN_BITS, MORGAN_RADIUS, morgan_cache, pack_morgan
 from casmi.eval.candidates import BUCKET, window_buckets
 from casmi.fingerprint_bits import _bits, _popcount
 from casmi.generate import pipeline
@@ -81,6 +81,8 @@ def catalogue_fingerprints(path: Path) -> tuple[np.ndarray, np.ndarray] | None:
     if not header.is_file():
         return None
     meta = json.loads(header.read_text())
+    if meta.get("fingerprint") != f"morgan{MORGAN_RADIUS}-{MORGAN_BITS} bits":
+        raise ValueError(f"incompatible fingerprint definition at {path}")
     source = meta["database"]
     with pipeline.DB.open("rb") as db:
         if hashlib.file_digest(db, "sha256").hexdigest() != source["sha256"]:
@@ -89,7 +91,7 @@ def catalogue_fingerprints(path: Path) -> tuple[np.ndarray, np.ndarray] | None:
     rows = np.asarray(np.load(path / "db_to_row.npy", mmap_mode="r"))
     if fp.shape != (meta["rows"], MORGAN_BITS // 64) or fp.dtype != np.uint64:
         raise ValueError(f"invalid packed fingerprints at {path}")
-    if rows.shape != (source["rows"],) or rows.dtype.kind != "i":
+    if rows.shape != (source["rows"],) or rows.dtype != np.int32:
         raise ValueError(f"invalid database row map at {path}")
     return fp, rows
 
@@ -106,6 +108,8 @@ def seed_similarities(seeds: pl.DataFrame, refs: pl.DataFrame, catalogue, worker
     else:
         fp, row_map = catalogue
         rows = row_map[seeds["db_row"].to_numpy()]
+        if rows.min(initial=-1) < -1 or rows.max(initial=-1) >= len(fp):
+            raise ValueError("guided database rows map outside the packed fingerprint store")
     missing = (rows < 0) & np.isin(s_q, r_q)
     requested = pl.concat([seeds["seed_smiles"].filter(missing).rename("smiles"), refs["smiles"]]).unique()
     cache = morgan_cache()

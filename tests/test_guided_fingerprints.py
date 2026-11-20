@@ -3,6 +3,7 @@ import json
 
 import numpy as np
 import polars as pl
+import pytest
 
 from casmi.cache import FingerprintCache
 from casmi.chem import _morgan_bits_chunk, morgan_fingerprints, tanimoto
@@ -33,7 +34,7 @@ def test_indexed_guided_seeds_preserve_database_windows_and_order(tmp_path, monk
     with db.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
     (store / "meta.json").write_text(json.dumps(
-        {"rows": len(fp), "database": {"sha256": digest, "rows": len(smiles)}}))
+        {"rows": len(fp), "fingerprint": "morgan2-2048 bits", "database": {"sha256": digest, "rows": len(smiles)}}))
     fallback = FingerprintCache(tmp_path / "morgan", _morgan_bits_chunk, val_dtype=None)
     monkeypatch.setattr(guided, "morgan_cache", lambda: fallback)
     masses = pl.DataFrame({"qid": [4, 9], "query_mass": [mass, mass]})
@@ -49,3 +50,7 @@ def test_indexed_guided_seeds_preserve_database_windows_and_order(tmp_path, monk
     baseline = tanimoto(morgan_fingerprints(known["seed_smiles"].to_list()),
                         morgan_fingerprints(refs["smiles"].to_list())).max(1).astype(np.float32)
     np.testing.assert_array_equal(known["seed_sim"].to_numpy(), baseline)
+    mapping[1] = len(fp)
+    np.save(store / "db_to_row.npy", mapping)
+    with pytest.raises(ValueError, match="map outside"):
+        guided.select_seeds(masses, refs, 3, 10, 1, isomers=store)
