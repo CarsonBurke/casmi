@@ -21041,3 +21041,102 @@ harder bracket for these comparisons. The .53–.56 hidden catalogue RR
 estimate is conditional on the public-board transport assumptions. Future
 prospective calibration should report both source and catalogue-annotation
 strata. [Bench protocol](docs/bench.md)
+
+### 2026-11-20 · omni2: why omni's selection gain did not reach the W1 rows · CPU, archived reads
+
+The gain did transfer. The .292 against .308 comparison set omni
+against fwd_readout, which is fwd_ll plus a learned readout (+.062 over
+fwd_ll). Omni's own base, kin, sits at the fwd_ll level (−.004). On
+identical W1 same-formula rows, omni-full2 minus kin is +.046 [90% CI
+.035, .057]: np/pub +.043, e180 +.052. Its selection gain was +.037.
+Omni-full2 minus fwd_readout is −.018 overall: e180 +.001 [−.02, .02],
+np/pub −.022. 48 pub queries went unscored under the old spectrum
+filter (fixed by 278f1a0). Reading only the scored queries gives the
+same gap. [W1 report](data/e2s/omni/w1/report_omni-full2_kin.json)
+
+**Complementarity.** Z-scored sums on the W1 same-formula rows:
+
+| scorer | all | e180 C2 |
+|---|---|---|
+| omni | .441 | .770 |
+| aligned writer | .542 | .778 |
+| omni + writer | .637 | .862 |
+
+On bench v3 e180/C2, restricted to the rows omni scored:
+
+| scorer | RR |
+|---|---|
+| omni | .741 |
+| c2 q | .732 |
+| omni + 2 z(q) | .817 |
+| stage2 | .838 |
+| stage2_q | .861 |
+
+Scripts: `data/tmp/omni2_20261120/`.
+
+**c2 is in-sample on omni's training units.** On kgroups members (c2
+trained on them), pmi AUC is .989 and q AUC .992. On held-out eval
+truth-formula lists they are .827 and .960, with the prior at .848.
+The bench's train bags are c2rank training bags too. So a fusion weight
+fit on either set would over-trust c2. Instead the inverse channel is
+trained inside omni's objective: J, `casmi.omni.inverse`, preset
+omni-inv.
+
+**Fusion with c2 is set aside here, not closed.** Nothing lost in a
+measured run. The obstacle is measured: c2's scores on omni's training
+units are in-sample (AUC .989 against .827 held out), so a weight fit
+there would over-trust c2.
+
+The better version fits the fusion weight only where c2 is out of
+sample. One option is the held-out evaluation lists, where the .827 AUC
+was measured. The other is cross-fitted c2 scores over folds of the
+groups. Either keeps the fused score's c2 term honest.
+
+The cheapest test needs CPU only. Fit the single z(q) weight on the
+held-out lists, then read omni + w z(q) on bench and W1 rows against
+omni + J. The test is pending J's run, so both fusions can be compared
+on identical rows.
+
+### 2026-11-20 · omni2: rebuilding the kin warm start under the series guard · planned
+
+The 2026-11-18 disk cleanup deleted `runs/e2s/ktrain/kin/ema_16400.pt`
+and every `runs/omni/ladder/*.pt`. Kin is rebuilt as `kin2` with
+rung2-kinetics' ktrain and kin's own config: the mle arm, head
+kinetics, 16,400 steps, cond_dropout .2.
+
+**Two changes.**
+- **Training data under the series guard.** `data/bench/series-guard/v2`
+  is bench's joint guard for the Enveda and NP series panels: key,
+  Tanimoto .70 neighbourhood and specific-scaffold structures, their
+  reference scans, and no formula veto. `casmi.data.held_panels` binds
+  it by sha256. `Groups.load` drops the guard's scans from training
+  members and its structures from training lists; S2 is untouched.
+  - Kin's NLL stream goes from 196,192 to 187,044 stream-A members and
+    its digest from 4c0fc7d04ba26f06 to 072c403ba6ab96b8.
+  - So kin2 is unpaired. mle saw the old stream, so kin2 reads against
+    the fwd-v2 base.
+  - In omni's plan, the unit epoch goes from 3,020 to 2,822 steps and
+    units from 21,756 to 21,251.
+  - The panel's own `enveda-series/v1/held-corpus.parquet` is the
+    formula veto: 118k keys, 34% of kgroups' spectra. It is not used.
+- **Fewer reads.** `read_every` goes from 1500 to 15000, so reads fall
+  at 13940, 15000 and 16400 only. Kin's reads took 12 of its roughly 23
+  minutes. Training does not depend on the reads.
+
+**Price.** About 21 GPU-min over two mlq slices. Slice one, a 15 min
+limit:
+- about 2 min of startup and compile;
+- 13940 steps at kin's 38 ms (8.8 min);
+- the 13940 read (1.3 min) and checkpoint;
+- 1060 steps and the 15000 read and checkpoint (1.1 min);
+- about 1.5 min lost when the limit kills the slice.
+
+Slice two resumes: about 2 min of startup, then 1400 steps (0.9 min)
+and the final read (2.7 min).
+
+**Analytic minimum.** 10.4 GPU-min, the 16400 steps at the measured 38
+ms.
+
+**Prediction.** At 16400 the read is within .01 of kin: selection near
+.700 and truth NLL near .413. The guard takes 4.7% of members, which
+is too few to move either by more.
