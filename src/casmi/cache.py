@@ -26,6 +26,7 @@ import multiprocessing as mp
 import os
 import shutil
 import time
+from collections import deque
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from functools import partial
@@ -108,7 +109,18 @@ def _imap(fn: Callable, items: list, workers: int, chunk: int, desc: str) -> Ite
 
 def _imap_tasks(fn: Callable, tasks: list, workers: int, desc: str) -> Iterator:
     with mp.get_context("forkserver").Pool(workers) as pool:
-        yield from tqdm(pool.imap(fn, tasks), total=len(tasks), desc=desc)
+        # Rows commit in input order. Keep a small window so a slow chunk or
+        # an fsync cannot leave every completed record buffered in the parent.
+        pending = deque()
+        with tqdm(total=len(tasks), desc=desc) as progress:
+            for task in tasks:
+                pending.append(pool.apply_async(fn, (task,)))
+                if len(pending) == workers * 2:
+                    yield pending.popleft().get()
+                    progress.update()
+            while pending:
+                yield pending.popleft().get()
+                progress.update()
 
 
 def cached_values(root: Path, keys: list[str], compute: Callable[[list[str]], list[tuple]], schema: dict,
@@ -549,7 +561,7 @@ class CSRCache:
                     assert all(len(values[name]) == entries for name in cols), f"{self.root.name}: malformed chunk"
                 for group, cols in self.groups.items():
                     for name, (dtype, _) in cols.items():
-                        streams[name].write(np.ascontiguousarray(values[name], dtype).tobytes())
+                        streams[name].write(np.ascontiguousarray(values[name], dtype))
                     if group is not None:
                         lens = np.asarray(lengths[group], np.int64)
                         streams[group].write((ends[group] + np.cumsum(lens)).tobytes())

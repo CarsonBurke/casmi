@@ -15,6 +15,7 @@ import os
 import sys
 import time
 from collections import Counter
+from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
 
@@ -32,6 +33,7 @@ BASE = MAIN / "data/tmp/toys_20261119/astra/challenge_f0_placement"
 OUT = BASE / "scoring"
 RUN = MAIN / "runs/one/forward/f0/step4737"
 STEP = 4737
+DYNAMO_ATOMS = (24, 40)  # Full paired parity passed with shifted lookup extents.
 COLS = ["qid", "drawing_id"]
 # Inherited when a forkserver child imports __mp_main__.
 GPU = "gpu" in sys.argv
@@ -307,6 +309,22 @@ def prepare(manifest):
 class CachedStream(fread.Stream):
     """Each shared fragment row enters once; a graph with many views can span multiple batches."""
 
+    profile_batches = False
+    cursor = None
+    read_ahead_fragments = True
+
+    def assigned_jobs(self, worker, workers):
+        if self.cursor is None:
+            yield from self.jobs[worker::workers]
+            return
+        while True:
+            with self.cursor.get_lock():
+                index = self.cursor.value
+                if index == len(self.jobs):
+                    return
+                self.cursor.value += 1
+            yield self.jobs[index]
+
     def _out(self, batch, slots):
         keys = batch.keys
         repeated = int(keys[0] == self.previous_tail) + sum(
@@ -341,7 +359,9 @@ class CachedStream(fread.Stream):
 
         self.previous_tail = -1
         self.sections = Counter()
-        self.profile = "--shard" in sys.argv and sys.argv[sys.argv.index("--shard") + 1] == "0"
+        self.profile = self.profile_batches or (
+            "--shard" in sys.argv and sys.argv[sys.argv.index("--shard") + 1] == "0"
+        )
 
         def timed(key, fn, *args):
             if not self.profile:
@@ -377,11 +397,12 @@ class CachedStream(fread.Stream):
                 int(spectra.carrier_h[s]),
             )
 
-        for k, inst in self.jobs[worker::workers]:
+        for k, inst in self.assigned_jobs(worker, workers):
             sh = fdata.SHAPES[k]
             urow, first = np.unique(rows[inst], return_index=True)
             # Sparse reads against the 478GB shared store should not pull large unrelated ranges.
-            timed("read_ahead_s", store.read_ahead, urow)
+            if self.read_ahead_fragments:
+                timed("read_ahead_s", store.read_ahead, urow)
             batch, slots = timed("empty_buffer_s", fdata.Batch.empty, sh, self.wire), []
             for row, a, end in zip(urow, first, np.r_[first[1:], len(inst)], strict=True):
                 rec = timed("record_s", fdata.record, records, int(row), sh.frags)
@@ -410,6 +431,31 @@ class CachedStream(fread.Stream):
                     a = stop
             if batch.rows:
                 yield self._out(batch, slots)
+
+
+def batch_loader(out, jobs, *, workers=4, profile=False, optimized=False, pin_memory=True, read_ahead=True):
+    import multiprocessing as mp
+
+    import torch
+
+    stream = CachedStream(out, jobs, wire=True)
+    stream.profile_batches = profile
+    stream.read_ahead_fragments = read_ahead
+    context = mp.get_context("forkserver")
+    if optimized:
+        # These imports do not touch CUDA. Load them once in the forkserver,
+        # whose children then share the read-only pages.
+        context.set_forkserver_preload(["torch", "numba", "polars", "casmi.molstore", "casmi.one.fdata"])
+        stream.cursor = context.Value("q", 0)
+    return torch.utils.data.DataLoader(
+        stream,
+        batch_size=None,
+        num_workers=workers,
+        pin_memory=pin_memory,
+        prefetch_factor=2 if optimized else 4,
+        multiprocessing_context=context,
+        in_order=not optimized,
+    )
 
 
 def stratify(jobs, mrow):
@@ -508,7 +554,9 @@ def plan():
     return results
 
 
-def gpu(shard, shards):
+def gpu(
+    shard, shards, *, profile=False, aot=False, optimized_loader=True, dynamo=None, bucket=None, lookup_padding=0
+):
     import torch
     from casmi.one.ftrain import cap_compile_pool
 
@@ -530,6 +578,8 @@ def gpu(shard, shards):
     with np.load(OUT / "chunks.npz") as d:
         idx, off, bk, ng = d["index"], d["offset"], d["bucket"], d["ng"]
         for i in np.flatnonzero(d["profile"] == (shard == 0)):
+            if bucket is not None and bk[i] != bucket:
+                continue
             inst = idx[off[i] : off[i + 1]]
             jobs.append((int(bk[i]), inst))
             mine[inst] = True
@@ -537,59 +587,135 @@ def gpu(shard, shards):
     cap_compile_pool()
     device = torch.device("cuda")
     torch.set_float32_matmul_precision("high")
-    model, saved = fread.load(RUN, device)
-    assert saved["step"] == STEP
-    del saved
+    planned = time.monotonic()
+    root = MAIN / "data/cache/torchinductor_f0_step4737/aoti"
+    used = {k for k, _ in jobs}
+    paths = {}
+    if aot or dynamo is True or (dynamo is None and next(root.glob("*.ptd"), None) is not None):
+        # The model stays pinned to SNAP. Only the executable loader comes from this checkout.
+        casmi.__path__.append(str(WORK / "src/casmi"))
+        from casmi.one.forward import ForwardConfig
+
+        from casmi import f0_runtime
+
+        cond_dim = ForwardConfig().d_cond
+        paths = {
+            k: f0_runtime.package_path(root, fdata.SHAPES[k], cond_dim, device=device).with_suffix(
+                ".pt2" if aot else ".ptd"
+            )
+            for k in sorted(used)
+            if aot or dynamo is True or fdata.SHAPES[k].atoms in DYNAMO_ATOMS
+        }
+        missing = [path for path in paths.values() if not path.is_file()]
+        if (aot or dynamo is True) and missing:
+            raise FileNotFoundError(f"build the missing f0 executables before profiling: {missing}")
+        paths = {k: path for k, path in paths.items() if path.is_file()}
+    legacy = used - paths.keys()
+    resolved_backend = time.monotonic()
+    loader = batch_loader(OUT, jobs, profile=profile, optimized=optimized_loader)
+    batches = iter(loader) if optimized_loader else loader
+    launched = time.monotonic()
+    if paths and not legacy:
+        model = f0_runtime.load_ema(RUN, device)
+    else:
+        model, saved = fread.load(RUN, device)
+        assert saved["step"] == STEP
+        del saved
+    if profile:
+        torch.cuda.synchronize()
+    loaded = time.monotonic()
     # Cache all distinct acquisitions in one profile job; the second job loads precisely these rows.
     native = np.unique(specs)
     cond, noise, computed = cache_acquisition(model, native)
+    if profile:
+        torch.cuda.synchronize()
+    acquired = time.monotonic()
     slot = torch.as_tensor(np.r_[np.searchsorted(native, specs), 0], device=device)
 
-    class Values(torch.nn.Module):
-        def __init__(self, v):
-            super().__init__()
-            self.register_buffer("values", v, persistent=False)
+    functions, models = {}, {}
+    if paths and not aot:
+        package_model = model
+        if legacy:
+            # Use the same device storage with separate module bindings and gradient flags.
+            shared = {id(p): torch.nn.Parameter(p.detach(), requires_grad=False) for p in model.parameters()}
+            shared.update({id(b): b for b in model.buffers()})
+            package_model = deepcopy(model, shared)
+        package_model.f.acquisition = f0_runtime.Precomputed()
+        package_model.f.noise = f0_runtime.Precomputed()
+        package_slot, package_cond, package_noise = slot, cond, noise
+        if lookup_padding:
+            package_slot = torch.cat((slot, slot.new_zeros(lookup_padding)))
+        tail = max(lookup_padding, 2 - len(cond))
+        if tail:
+            package_cond = torch.cat((cond, cond.new_zeros((tail, cond.shape[1]))))
+            package_noise = torch.cat((noise, noise.new_zeros((tail, noise.shape[1]))))
+        # Preserve the serialized guard's metadata on detached, no-grad inputs.
+        package_cond = package_cond.detach().requires_grad_()
+        package_noise = package_noise.detach().requires_grad_()
+        for k, path in paths.items():
+            functions[k] = f0_runtime.load_dynamo(path, package_model, package_slot, package_cond, package_noise)
+            models[k] = package_model
+    elif paths:
+        if cond.shape[1] != cond_dim or cond.dtype != torch.float32 or noise.dtype != torch.float32:
+            raise ValueError("cached acquisition or noise tensors disagree with the f0 executable signature")
 
-        def forward(self, ids, *unused):
-            return self.values[ids]
+        def acquisition(wire):
+            ids = slot[wire["slot"]]
+            return cond[ids], noise[ids]
 
-    model.f.acquisition, model.f.noise = Values(cond), Values(noise)
+        for k, path in paths.items():
+            functions[k] = f0_runtime.load_package(path, model, acquisition, device)
+            models[k] = model
 
-    # In the pinned F code lib and peak_feat are used only by acquisition and noise respectively.
-    # Passing a compact lookup index through those fields preserves all conditional emission terms.
-    def forward(b):
-        ids = slot[b["slot"]]
-        b["lib"], b["peak_feat"] = ids, ids
-        return model(b)
+    if legacy:
+        class Values(torch.nn.Module):
+            def __init__(self, v):
+                super().__init__()
+                self.register_buffer("values", v, persistent=False)
 
-    compiled = [torch.compile(forward, dynamic=False) for _ in fdata.SHAPES]
+            def forward(self, ids, *unused):
+                return self.values[ids]
+
+        model.f.acquisition, model.f.noise = Values(cond), Values(noise)
+
+        # The pinned F code reads lib and peak_feat only in acquisition and noise.
+        def forward(b):
+            ids = slot[b["slot"]]
+            b["lib"], b["peak_feat"] = ids, ids
+            return model(b)
+
+        def wire_forward(fn):
+            return lambda wire: fn(fdata.on_device(wire))
+
+        for k in legacy:
+            functions[k] = wire_forward(torch.compile(forward, dynamic=False))
+            models[k] = model
     pool = torch.cuda.graph_pool_handle()
-    graphs = [
-        GraphedForward(
-            model,
-            lambda v, fn=fn: fn(fdata.on_device(v)),
-            StaticBatch(fdata.wire_of(shape), device),
+    graphs = {
+        k: GraphedForward(
+            models[k],
+            fn,
+            StaticBatch(fdata.wire_of(fdata.SHAPES[k]), device),
             torch.bfloat16,
             pool=lambda: pool,
         )
-        for fn, shape in zip(compiled, fdata.SHAPES, strict=True)
-    ]
-    loader = torch.utils.data.DataLoader(
-        CachedStream(OUT, jobs, wire=True),
-        batch_size=None,
-        num_workers=4,
-        pin_memory=True,
-        prefetch_factor=4,
-        multiprocessing_context="forkserver",
-    )
+        for k, fn in functions.items()
+    }
     ll = torch.full((n + 1,), torch.nan, device=device)
-    counts = [Counter() for _ in graphs]
-    events = [[] for _ in graphs]
+    counts = [Counter() for _ in fdata.SHAPES]
+    events = [[] for _ in fdata.SHAPES]
     ready = time.monotonic()
     first_input = None
-    for b in loader:
+    submitted = ready
+    loader_wait = 0.0
+    for b in batches:
+        arrived = time.monotonic()
+        loader_wait += arrived - submitted
         if first_input is None:
-            first_input = time.monotonic()
+            first_input = arrived
+            if paths and not aot:
+                # Match the Torch thread count recorded by the serialized Dynamo guard.
+                torch.set_num_threads(2)
         k = int(b["bucket"])
         c = counts[k]
         c.update({key: float(value) for key, value in b["sections"].items()})
@@ -608,7 +734,10 @@ def gpu(shard, shards):
             events[k].append((begin, end))
         if c["batches"] < 2:
             torch.cuda.synchronize()
-            c["first_two_s"] += time.monotonic() - clock
+            elapsed = time.monotonic() - clock
+            c["first_two_s"] += elapsed
+            if profile:
+                c["first_call_s" if c["batches"] == 0 else "capture_s"] += elapsed
         c.update(
             batches=1,
             trunks=int(b["n_graphs"]),
@@ -616,6 +745,7 @@ def gpu(shard, shards):
             views=int(b["n_instances"]),
             edges=int(b["n_edges"]),
         )
+        submitted = time.monotonic()
     result = ll[:-1].cpu().numpy()
     end_read = time.monotonic()
     floor_gpu = 0.0
@@ -650,6 +780,8 @@ def gpu(shard, shards):
         diffs = np.abs(result[ctrl] - d["archive"][d["pos"][ctrl]])
     report = {
         "step": STEP,
+        "backend": "aot" if aot else "dynamo-mixed" if paths and legacy else "dynamo-package" if paths else "compile",
+        "packaged_atom_buckets": [fdata.SHAPES[k].atoms for k in paths],
         "shard": shard,
         "shards": shards,
         "instances": int(mine.sum()),
@@ -668,6 +800,21 @@ def gpu(shard, shards):
         "seconds": time.monotonic() - start,
         "main": usage.process(),
     }
+    if profile:
+        from torch._dynamo.utils import counters
+
+        report["phases"] = {
+            "plan_s": planned - start,
+            "backend_selection_s": resolved_backend - planned,
+            "loader_launch_s": launched - resolved_backend,
+            "model_s": loaded - launched,
+            "acquisitions_s": acquired - loaded,
+            "graph_setup_s": ready - acquired,
+            "loader_wait_s": loader_wait,
+            "last_input_to_host_result_s": end_read - submitted,
+            "report_s": time.monotonic() - end_read,
+            "inductor_counters": dict(counters["inductor"]),
+        }
     return report
 
 

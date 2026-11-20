@@ -74,7 +74,7 @@ def append(out, workers):
     if not (cache.graphs.root / "database.json").exists():
         raise ValueError("The standard append requires the registered drawn-graph store")
     before = len(cache)
-    row = cache.rows(drawings["smiles"], workers=workers, chunk=32, commit_rows=4096)
+    row = cache.rows(drawings["smiles"], workers=workers, chunk=8, commit_rows=4096)
     status = cache.columns()["status"][row]
     draws = drawings.select("sid", "smiles").with_columns(row=pl.Series(row), state=pl.Series(status))
     draws.write_parquet(out / "appended.parquet")

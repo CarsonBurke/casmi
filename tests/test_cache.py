@@ -14,6 +14,36 @@ def _lengths(smiles: list[str]) -> list[tuple[int]]:
     return [(len(s),) for s in smiles]
 
 
+def test_ordered_cache_results_bound_submissions(monkeypatch):
+    class Pool:
+        inflight = 0
+        high = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def apply_async(self, fn, args):
+            self.inflight += 1
+            self.high = max(self.high, self.inflight)
+            return self.Result(self, fn, args)
+
+        class Result:
+            def __init__(self, pool, fn, args):
+                self.pool, self.fn, self.args = pool, fn, args
+
+            def get(self):
+                self.pool.inflight -= 1
+                return self.fn(*self.args)
+
+    pool = Pool()
+    monkeypatch.setattr(casmi.cache.mp, "get_context", lambda _: type("Context", (), {"Pool": lambda _, workers: pool})())
+    assert list(casmi.cache._imap_tasks(int, list(map(str, range(16))), 2, "cache")) == list(range(16))
+    assert (pool.high, pool.inflight) == (4, 0)
+
+
 def test_cached_values_compute_only_missing(tmp_path):
     path = tmp_path / "lengths"
     first = cached_values(path, SMILES[:3] + SMILES[:1], _lengths, {"n": pl.Int64}, workers=2)
