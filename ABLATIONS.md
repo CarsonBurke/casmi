@@ -15252,8 +15252,8 @@ sides share the same reader.
 
 ### toy-c2rank · cached listwise judge and fixed-slot residual (2026-11-20)
 
-**Status.** Base, analog, writer-free archive and exact-slot residual comparisons completed. The threshold
-F0 comparison is prepared. Placement uses the replay of the public .510 submission.
+**Status.** Base, analog, writer-free archive, exact-slot residual and threshold F0 comparisons completed.
+Placement uses the replay of the public .510 submission.
 
 **Question.** Can a judge distinguish held-out truths from serving rivals and improve their actual ranks? The
 first comparison learns over truth-formula lists that include writes. The residual comparison learns on the
@@ -15352,3 +15352,23 @@ The centred diagnostic adds a published background estimate on 826,645 rows. Its
 construction used a writer-selected frontier. No frontier flag, source label or writer likelihood enters
 the structure or raw F0 model. The structure control receives zeros in both feature blocks with identical
 parameter shapes. The final order still uses the incumbent anchor.
+
+| Threshold comparison | Native C2 Δ [95% interval] | C2 Δ, rank one held | Native all-class Δ [95% interval] |
+|---|---:|---:|---:|
+| Spelling only | −.000120 [−.002234, +.002321] | +.000269 | +.000696 [−.001145, +.002769] |
+| Raw F0 | −.001508 [−.005464, +.001904] | +.000463 | −.002158 [−.004867, +.000283] |
+| Raw F0 + centred background | +.000315 [−.001616, +.002703] | +.000703 | +.000304 [−.001214, +.001964] |
+
+Raw F0 loses five native C2 first places and gains two. Queries starting at first contribute −.000906
+to the full native judge. C2 queries starting at ranks 2–5 and 6–25 contribute +.000096 and +.000132.
+The centre arm loses two native C2 first places and gains none. Centre minus raw is +.001823
+[−.000292, +.005518] on native C2 under this historical centre selection. Raw minus spelling-only is
+−.001388 [−.004871, +.000636]. The best all-class point estimate is the spelling-only control. Keep .510.
+[Placement](data/tmp/c2rank_20261119/exact_slots_f0_v2/slot_results) ·
+[Initial truth rank](data/tmp/c2rank_20261119/initial_rank.tsv)
+
+Job 22034 ran from `294766e`, snapshot `ab1a538e1397`. It used 69.7 wall-s, 70.4 CPU-s, 1.616 GiB anonymous
+peak, 2.236 GiB process RSS and 2.006 GiB allocated GPU peak. The new objective made more head changes
+with raw F0, and those changes cost score in this replay. This tests F0's scalar likelihood at the
+fixed incumbent slots. Testing candidate-specific fragment evidence requires the corresponding signed
+physics bank on that roster.
