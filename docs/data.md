@@ -404,3 +404,25 @@ wrong-bag summaries, and resources. `probability_wall_first.json` (21,670 B) ret
 first host-cost receipt. `scripts/denovo/probability_wall.py` reads D1, the existing
 A and F score archives, K1 forced-truth read and T-C result. Consumers are D4 in ABLATIONS
 and the next writer-mechanism decision.
+
+### T-D forced-prefix steering
+
+`data/tmp/td_20261119/` holds the prospective 200-query clean-z A-miss test. `plan.parquet`
+(63,822 B) stores the original wpack2 acquisition rows and 8–24-token blind stems for
+both selection rules. `plan.json` (1,311 B) records eligibility, cached truth-path
+overlap, vocabulary and build cost. Builder `scripts/denovo/td_plan.py` uses the archived
+A writes and f0 scalars, plus the v3 query builder at novel-read 1275dbe. The generator
+`td_decode.py` uses the RNG-fixed aligned revision d20266e, and saves compact
+`tokens.npy` and `logp.npy` for all 307,200 paths, with `decode.json` binding the plan,
+checkpoint and scope. The raw tape is about 49 MiB, and is also the incremental probability
+audit input.
+
+`td_keys.py` normalizes each distinct raw spelling once into the scratch
+`lexical_chemistry.parquet` using the registered skeleton definition. It reads the
+existing truth graph digests and appends exact keys through the shared
+`metric_keys_nostereo` cache. Outputs `reach.parquet` and `reach.json` cover all
+query/arm pairs, and `proposals.parquet` holds up to 32 incremental keys per arm on
+queries with a natural hit. `td_score.py` reads exact matching f0 graph/bag sums and
+uses the existing packed spectra, graph store and f0 read for new supported pairs.
+Its `rr.parquet` and `evaluation.json` feed the T-D decision. Compute receipts and
+retained outputs for the completed read are recorded in ABLATIONS.
