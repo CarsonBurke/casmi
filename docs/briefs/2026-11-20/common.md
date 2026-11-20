@@ -61,6 +61,25 @@ weak in places) and full texts under `data/tmp/af3_notes/` (af3_main, af3_si, af
 not just the layers. Earlier "one model" plans in this repo are `docs/one.md` and
 `docs/history/e2s-design-2026-11-11.md`; judge why they stalled before reusing them.
 
+## Correction (lead, after a red-team): H1 is not hidden-like on acquisition
+H1 is Orbitrap QE-HF at NCE 35/45/65 with no eV values on any scan, half its scans negative mode, 49% of queries
+on Na/NH4/formate/Cl adducts, and larger molecules (median 29 heavy atoms; training median 23). The hidden test is
+timsTOF at 20/40/60 eV, about 79% [M+H]+, about 230 peaks per scan, close to Enveda-180's acquisition. Internal
+e180 C2 has no catalogue shortcut (prior alone .023) yet W1 scores .840 and F .745 there. So H1's .37 mixes
+acquisition shift (adduct, polarity, energy, instrument), size and selection, and its cause is open; it is not a
+direct estimate of the hidden-set deficit. What carries over from H1: our internal panels are inflated by catalogue
+and NP-annotation selection (np C2 prior alone .854, pub .472), and ranking gains must be shown on panels that match
+the hidden acquisition (timsTOF, eV, [M+H]+) with chemistry the models have not seen. A stratified H1 read by adduct,
+polarity and size is running (lead).
+
+Precedent to know before designing a new model: "omni" (`docs/history/omni-model-2026-11-15.md`, `src/casmi/omni/`)
+already built a kinetics emission with a detection floor, per-spectrum nuisance, donor-centred two-way matching and a
+separate prior. Its matching gained +.05 sel but it scored .292 vs fwd_readout .308 on W1 rows
+(`docs/history/aligned-design-2026-11-16.md`); marked-Poisson emission variants on branch `omni-s` (b03dc03) lost
+.036-.061 sel. A column softmax added to a row CE does not remove a structure offset the row CE rewards; centre the
+row term on donors (omni `src/casmi/omni/objective.py`). 23,919 training formulas have >=2 measured structures
+(90.6% of training molecules), so formula-grouped units with k>=2 are plentiful.
+
 ## Measured facts worth carrying
 - The information exists in the spectra: with measured reference spectra for every rival, a cosine-sum reader
   reaches .92 on Enveda-180 and .987 on public within-deposit (rivals almost never have references: 301/302,715).
