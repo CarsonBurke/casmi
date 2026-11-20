@@ -390,10 +390,28 @@ def within_formula(t: pl.DataFrame, scores: tuple[str, str] = ("score", "score_n
     return reordered(t, RANKS, scores, GROUP)
 
 
-def w1_view() -> tuple[pl.DataFrame, pl.DataFrame]:
+def w1_view(cache: Path = OUT / "w1_view.parquet") -> tuple[pl.DataFrame, pl.DataFrame]:
     """W1 as served on the rows its metrics read (`casmi.rank.shortlist_view`; `casmi.e2s.evaluate.replacement`'s
-    calls) with each shortlist row's formula, and the queries (qid, pool, cls, and what the weights read)."""
+    calls) with each shortlist row's formula, and the queries (qid, pool, cls, and what the weights read). The view
+    is built from the 3 GB pool, stage 1 and served tables (about 9 GB resident) once, then read from `cache`, which
+    records its inputs' digests beside it (`<cache>.json`) and is rebuilt when any differs."""
+    from casmi.receipt import file_digest
+
     queries = read_queries(e2s_eval.SPLIT_QUERIES)
+    inputs = {n: getattr(e2s_eval, n) for n in ("POOL", "STAGE1", "SERVED", "W1_SHORT")}
+    digests = {n: file_digest(p) for n, p in inputs.items()} | {"top": e2s_eval.TOP}
+    record = cache.with_suffix(".json")
+    if cache.exists() and record.exists() and json.loads(record.read_text()) == digests:
+        return pl.read_parquet(cache), queries
+    w1 = _w1_view()
+    tmp = cache.with_suffix(".tmp.parquet")
+    w1.write_parquet(tmp)
+    tmp.replace(cache)
+    record.write_text(json.dumps(digests, indent=1) + "\n")
+    return w1, queries
+
+
+def _w1_view() -> pl.DataFrame:
     view, short, _ = shortlist_view(*stage2_shortlist(e2s_eval.POOL, e2s_eval.STAGE1, e2s_eval.TOP))
     served = pl.scan_parquet(e2s_eval.SERVED).select(*KEYS, *RANKS).join(view.lazy().select(KEYS), on=KEYS,
                                                                          how="semi").collect()
@@ -401,7 +419,7 @@ def w1_view() -> tuple[pl.DataFrame, pl.DataFrame]:
     formula = pl.read_parquet(e2s_eval.W1_SHORT, columns=[*KEYS, "formula"])
     w1 = w1.join(formula, on=KEYS, how="left", maintain_order="left").with_columns(short=pl.Series(short))
     assert w1.filter("short")["formula"].null_count() == 0, "a shortlist row without its formula"
-    return w1, queries
+    return w1
 
 
 def headline(w1: pl.DataFrame, queries: pl.DataFrame, scores: dict[str, pl.DataFrame], reference: str | None,

@@ -201,3 +201,21 @@ def test_panel_answers_key_by_input_row_through_molecule_id(tmp_path):
                  ).write_parquet(tmp_path / "answers.parquet")
     with pytest.raises(ValueError, match="without an answer"):
         ev.panel_answers(tmp_path)
+
+
+def test_w1_view_is_built_once_and_rebuilt_when_an_input_changes(tmp_path, monkeypatch):
+    """The view is cached beside its inputs' digests: a second read does not rebuild it; a changed input does."""
+    from casmi.e2s import evaluate as e2s_eval
+
+    files = {n: tmp_path / f"{n}.bin" for n in ("POOL", "STAGE1", "SERVED", "W1_SHORT")}
+    for n, p in files.items():
+        p.write_bytes(n.encode())
+        monkeypatch.setattr(e2s_eval, n, p)
+    monkeypatch.setattr(ev, "read_queries", lambda path: pl.DataFrame({"qid": [0]}))
+    built = []
+    monkeypatch.setattr(ev, "_w1_view", lambda: built.append(1) or pl.DataFrame({"qid": [len(built)]}))
+    cache = tmp_path / "w1_view.parquet"
+    assert ev.w1_view(cache)[0]["qid"].to_list() == [1]
+    assert ev.w1_view(cache)[0]["qid"].to_list() == [1] and len(built) == 1
+    files["SERVED"].write_bytes(b"other")
+    assert ev.w1_view(cache)[0]["qid"].to_list() == [2]
