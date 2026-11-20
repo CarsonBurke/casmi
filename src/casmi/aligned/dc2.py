@@ -332,8 +332,8 @@ class Draws:
         buf, v = shape.empty(self.pad)
         pool = self.by_bucket[b]
         order = pool[rng_groups.permutation(len(pool))]
-        i = slot = 0
-        for g in order:
+        i = 0
+        for slot, g in enumerate(order):
             room = shape.bags - i
             if room < 2:
                 break
@@ -353,7 +353,6 @@ class Draws:
                         v["tokens"][i, c, :len(tok)] = tok
                     v["own"][i] = t
                 i += 1
-            slot += 1
         return b, buf
 
     def val_groups(self):
@@ -618,6 +617,29 @@ def train(arm: str, out: Path, recipe: Recipe, groups: Path) -> dict:
 
 
 @torch.no_grad()
+def group_ranks(S: np.ndarray, own: np.ndarray) -> tuple[list[tuple], list[tuple]]:
+    """One val group's reads from its (bags, cands) score matrix S, bag i's own structure in column own[i]: per bag
+    (i, its structure's rank by the raw score, by the donor-centred score); per ordered pair of bags (i, j): (i, j,
+    the rank of i's structure on j's spectra, the 2x2 interaction s(i, i) + s(j, j) > s(i, j) + s(j, i), and whether
+    i's structure beats j's own on j's spectra). The raw and centred ranks count ties half; the swap rank counts only
+    strictly higher scores."""
+    k, n = S.shape
+    if len(np.unique(own)) != k or (own < 0).any() or (own >= n).any():
+        raise ValueError(f"{k} bags do not own {k} distinct candidates of {n}")
+    C = S - (S.sum(0, keepdims=True) - S) / max(k - 1, 1)
+    bags, pairs = [], []
+    for i in range(k):
+        mine, cmine = S[i, own[i]], C[i, own[i]]
+        bags.append((i, 1 + (S[i] > mine).sum() + 0.5 * ((S[i] == mine).sum() - 1),
+                     1 + (C[i] > cmine).sum() + 0.5 * ((C[i] == cmine).sum() - 1)))
+        for j in range(k):
+            if j != i:  # bag j's spectra, structure i: where structure i ranks when the spectra are a donor's
+                theirs = S[j, own[i]]
+                pairs.append((i, j, 1 + (S[j] > theirs).sum(), mine + S[j, own[j]] > S[i, own[j]] + theirs,
+                              theirs > S[j, own[j]]))
+    return bags, pairs
+
+
 def val_read(checkpoint: Path, groups: Path, out: Path, seed: int = 0) -> dict:
     """Every val group's (bags, cands) log likelihood matrix: per bag its own structure's rank among the group's
     candidates by the raw score (the served q) and by the donor-centred score, the swap read (its own structure's
@@ -630,25 +652,19 @@ def val_read(checkpoint: Path, groups: Path, out: Path, seed: int = 0) -> dict:
     read = torch.compile(read_matrix, dynamic=False)
     per_bag, pairs = [], []
     tic = time.perf_counter()
-    for b, shape, buf, meta in draws.val_groups():
+    for _bucket, shape, buf, meta in draws.val_groups():
         v = shape.views(torch.from_numpy(buf).to(device))
         with torch.autocast("cuda", dtype=torch.bfloat16):
             nll, count = read(model, v)
         s = (-nll).masked_fill(count == 0, -torch.inf).double().cpu().numpy()
         group, own = v["group"].cpu().numpy(), v["own"].cpu().numpy()
-        for slot, (f, k, n, members) in enumerate(meta):
+        for slot, (f, k, n, _members) in enumerate(meta):
             idx = np.flatnonzero(group == slot)
-            S = s[idx][:, :n]  # (k, n), row i bag of member own[idx[i]] = i
-            C = S - (S.sum(0, keepdims=True) - S) / max(k - 1, 1)
-            for i in range(k):
-                raw_rank = 1 + (S[i] > S[i, i]).sum() + 0.5 * ((S[i] == S[i, i]).sum() - 1)
-                c_rank = 1 + (C[i] > C[i, i]).sum() + 0.5 * ((C[i] == C[i, i]).sum() - 1)
-                per_bag.append((f, i, k, n, raw_rank, c_rank))
-                for j in range(k):
-                    if j != i:
-                        # bag j's spectra, structure i: where structure i ranks when the spectra are a donor's
-                        swap_rank = 1 + (S[j] > S[j, i]).sum()
-                        pairs.append((f, i, j, swap_rank, S[i, i] + S[j, j] > S[i, j] + S[j, i], S[j, i] > S[j, j]))
+            if len(idx) != k:
+                raise ValueError(f"val group of formula {f}: {len(idx)} bags, expected {k}")
+            bags, swaps = group_ranks(s[idx][:, :n], own[idx])
+            per_bag += [(f, i, k, n, raw, cen) for i, raw, cen in bags]
+            pairs += [(f, *x) for x in swaps]
     t = pl.DataFrame(per_bag, schema=["f", "i", "k", "n", "raw_rank", "c_rank"], orient="row")
     p = pl.DataFrame(pairs, schema=["f", "i", "j", "swap_rank", "interaction", "swap_win"], orient="row")
     out.mkdir(parents=True, exist_ok=True)
