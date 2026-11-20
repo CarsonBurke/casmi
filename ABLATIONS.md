@@ -20582,6 +20582,31 @@ after the separate hit search. Both full and reduced fixtures used
 old weights as an I/O check. [Reference receipt](data/tmp/bench_20261120/refit/reference/manifest.json) ·
 [Reduced fixture evidence](data/tmp/bench_20261120/refit/preflight/scores/manifest.json)
 
+The first Enveda replay tranche signed 128 bags and all 3,200
+issued slots. All-formula RR@25 is .86517 guided stage one,
+.95573 stage two, .96094 c2 fused and .96094 issued. On the
+truth-formula shortlist, the truth is present for all 128 bags,
+F readout is .92062 and c2 q is .89719. Stage two retains 99 of
+100 correct stage-one heads. This is a frozen exposure diagnostic.
+The accepted stages took 416.482 leased GPU-s, of which 12.931
+were the generated-only writer read. The final issuer took 35.33
+CPU-s, metric comparison 48.25, and physical projection 1.04.
+The signed catalogue table includes 11,180 exact drawing matches
+from 78,295 native writer-scored rows. Join on the panel qid and
+`isomer_row`; the replay's native qids are mapped through
+`molecule_id`. [Outcome receipt](data/tmp/bench_20261120/incumbent/enveda-series/00000-00128/compare/complete.json) ·
+[Writer score binding](data/tmp/bench_20261120/incumbent/enveda-series/00000-00128/catalogue-q/complete.json)
+
+The clean ranker donor freeze keeps 1,455 bags and 3,288 scans.
+The historical base pool has candidates for 1,454 donor bags.
+The signed five-fold donor map was written in 1.96 CPU-s with
+.414 GiB scoped anon. Search the guarded serving reference once
+for donor analogues. The measured NP pilot used 4.81 CPU-s per
+scan. Predict 3–5 CPU-h and under 1.4 GiB on two workers at
+3,288 scans. The minimum is one masked comparison against the
+indexed reference windows of each eligible donor spectrum.
+[Donor freeze](data/tmp/bench_20261120/refit/rank/freeze/manifest.json)
+
 **Bound panels and corrected results.** Both frozen 2,000-owner
 rosters carry exact physical catalogue slices. Static prior
 reads used 11.88 CPU-s on Enveda and 4.01 CPU-s on NP. Enveda
