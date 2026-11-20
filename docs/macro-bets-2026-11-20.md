@@ -48,6 +48,15 @@ draft. Its corrections are folded in, and the retracted bet is listed at the end
 - **The public board** scores 133 molecules (sd ≈ .04). The top (about .54) is within one sd of .510 and says
   nothing about method. Paired differences under about .025 are not resolved. Every bet needs an offline gate.
 
+**H1 (after this doc's first version).** .510 scores .370 [.307, .432] on 154 catalogue-present CASMI 2022
+targets, against eval's .748 (macro doc §1a). Present-truth ranking transfers to a real challenge at about .5. The
+small-a branch is favoured, which:
+- raises the weight of Bet 1 (present-truth ranking) relative to Bets 2-3 (absent-truth credit);
+- discounts all their eval gains.
+
+The 2022 panel is the only independent real-challenge read we have. It should be Bet 1's pre-registered
+confirmation arm after the eval gate.
+
 ## Bet 1 (reframing: learn the ranking inside the model that transfers): discriminative c2
 
 **Mechanism.** Fine-tune the production c2 with its maximum-likelihood loss kept, plus a listwise cross-entropy
