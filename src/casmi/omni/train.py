@@ -1582,7 +1582,7 @@ class Run:
         assert expect == stop, f"phase {phase} ended at step {expect}, not {stop}"
 
 
-def train(cfg: OConfig) -> None:
+def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: bool = False) -> None:
     _Bypasses.installed()  # before any compile
     t_start = time.monotonic()
     log = lambda m: print(f"[{time.monotonic() - t_start:7.0f}s] {m}", flush=True)  # noqa: E731
@@ -1591,6 +1591,8 @@ def train(cfg: OConfig) -> None:
     if cfg.resume:
         assert (out / "ckpt.pt").exists(), f"nothing to resume in {out}"
     else:
+        if defer_read_warmup:
+            raise ValueError("deferred reader warmup is only supported when resuming a run")
         assert not out.exists(), f"{out} exists: a run directory is opened fresh (or pass --resume)"
     device = torch.device("cuda")
     # Everything that can refuse the run is checked before its directory exists.
@@ -1681,12 +1683,19 @@ def train(cfg: OConfig) -> None:
             result.update(status="killed", reason=reason, step=step)
             raise _Killed(reason)
 
+        reader_warm = not defer_read_warmup
+
         def do_read(step: int, full: bool | None = None, control: bool = True, note: dict | None = None) -> dict:
             """The read of `step` (full per `full_reads` unless `full` says), its record (with `note`) and
             checkpoint; with `control` the controllers' updates and the autocull's verdict on it ("cull" in the
             record), both in the state the checkpoint saves (without: a second read of a step already controlled,
             or the warm start's step 0, which no cull line counts)."""
+            nonlocal reader_warm
             t = time.monotonic()
+            if not reader_warm:
+                seconds = prewarm(reader.warm_inputs())
+                log(f"deferred reader warmup: {json.dumps({'seconds': seconds, 'compile': compile_record()})}")
+                reader_warm = True
             full = step in full_reads if full is None else full
             is_fast = fast is not None and not full
             with contextlib.ExitStack() as averaged:
@@ -1781,6 +1790,9 @@ def train(cfg: OConfig) -> None:
             saved[0] = time.monotonic()
 
         def on_step(step) -> bool:
+            if time_first_step and step == first:
+                torch.cuda.synchronize(device)
+                log(f"first update complete: {json.dumps({'step': step + 1, 'compile': compile_record()})}")
             progress[0] = step + 1
             if in_rank[0]:
                 state["alpha_steps"][state["alpha_i"]] += 1
@@ -1816,7 +1828,8 @@ def train(cfg: OConfig) -> None:
         first = state["step"]
         todo = [(phase, max(start, first), stop, with_rank) for phase, start, stop, with_rank in run.phases()]
         reader.graphs(run.net, run.pool)
-        log(f"prewarm: {json.dumps(run.prewarm(todo, reader.warm_inputs()) | {'compile': compile_record()})}")
+        reader_inputs = () if defer_read_warmup else reader.warm_inputs()
+        log(f"prewarm: {json.dumps(run.prewarm(todo, reader_inputs) | {'compile': compile_record()})}")
         if run.init is not None and not cfg.resume:
             # The warm start before any update, against the base read: the shift the init itself makes (the library
             # dropped; with Q on, Q's fresh gate for the checkpoint's), apart from what training moves.
@@ -2450,7 +2463,7 @@ def compile_record() -> dict:
             "aot_bypass_reasons": dict(_Bypasses.installed().reasons)}
 
 
-def profile_reads(cfg: OConfig, inp: Inputs, run: Run) -> dict:
+def profile_reads(cfg: OConfig, inp: Inputs, run: Run, *, cache_only: bool = False) -> dict:
     """A read's seconds by stage on the real path, the network as it stands (a read's time does not depend on its
     weights): the reader's setup, its graphs (compile and capture), a fast read twice (the first after the graphs)
     and a full read, each read's summary (`kread.summarise`) apart."""
@@ -2459,15 +2472,20 @@ def profile_reads(cfg: OConfig, inp: Inputs, run: Run) -> dict:
     lap = lambda: time.monotonic() - t  # noqa: E731
     out = {}
     reader = (QueryReader if cfg.read_layout == "query" else OmniReader)(cfg, inp.reads, inp.hits, run.device, inp.raw_peaks)
-    index = reader.index()
-    base_raw = dict(np.load(cfg.base_path()))
+    if not cache_only:
+        index = reader.index()
+        base_raw = dict(np.load(cfg.base_path()))
     out["setup_s"] = lap()
     t = time.monotonic()
     reader.graphs(run.net, run.pool)
-    prewarm(reader.warm_inputs())
+    warm_inputs = reader.warm_inputs()
+    prewarm(warm_inputs)
     out["graphs_s"] = lap()  # compiled and warmed (`Run.prewarm`'s reads part); each first read captures
-    out["graphs"] = len(reader.warm_inputs())
+    out["graphs"] = len(warm_inputs)
+    del warm_inputs
     out["compile"] = compile_record()
+    if cache_only:
+        return out
     if cfg.fast_reads:
         fast = kread.s1_subset(index, base_raw, reader.fast_q)
         for i in range(2):
@@ -2770,13 +2788,16 @@ def count_lattice_edges(store: PackedStore, spectra: PackedSpectra, keys: np.nda
 def parse(argv: list[str] | None = None) -> tuple[str, OConfig, argparse.Namespace]:
     """The stage and the run's configuration: a ladder preset (`--ladder`), then every flag given explicitly."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("count", "prepare", "read-edges", "lattice", "neardup", "train", "plan", "bench", "tb"))
+    ap.add_argument("stage", choices=("count", "prepare", "read-edges", "lattice", "neardup", "train", "plan", "bench",
+                                      "prime-read-cache", "tb"))
     ap.add_argument("--bench-start", type=int, default=0)
     ap.add_argument("--bench-steps", type=int, default=300)
     ap.add_argument("--bench-profile-steps", type=int, default=4, help="eager steps profiled by part (0: none)")
     ap.add_argument("--bench-reads", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--bench-graph-replays", type=int, default=0,
                     help="step-graph replays profiled by kernel source (0: none; compiles cold)")
+    ap.add_argument("--defer-read-warmup", action="store_true", help="warm cached readers when a resumed run first reads")
+    ap.add_argument("--time-first-step", action="store_true", help="synchronize and log when training's first update completes")
     defaults = asdict(OConfig())
     for f, v in defaults.items():
         name = f"--{f.replace('_', '-')}"
@@ -2795,7 +2816,10 @@ def parse(argv: list[str] | None = None) -> tuple[str, OConfig, argparse.Namespa
         for k, twin in ((steps, epochs), (epochs, steps)):
             if k in given:
                 preset.pop(twin, None)
-    return args.stage, OConfig(**(preset | given)), args
+    cfg = OConfig(**(preset | given))
+    if args.defer_read_warmup and not (args.stage == "train" and cfg.resume):
+        ap.error("--defer-read-warmup requires train --resume")
+    return args.stage, cfg, args
 
 
 def main() -> None:
@@ -2812,10 +2836,15 @@ def main() -> None:
     elif stage == "neardup":
         print(f"near-duplicate S1 queries: {int(near_duplicates(cfg).sum())}")
     elif stage == "train":
-        train(cfg)
+        train(cfg, defer_read_warmup=args.defer_read_warmup, time_first_step=args.time_first_step)
     elif stage == "bench":
         bench(cfg, args.bench_start, args.bench_steps, args.bench_profile_steps, args.bench_reads,
               args.bench_graph_replays)
+    elif stage == "prime-read-cache":
+        _Bypasses.installed()
+        inp = inputs(cfg)
+        run = Run(inp.cfg, inp, torch.device("cuda"))
+        print(json.dumps(profile_reads(inp.cfg, inp, run, cache_only=True)), flush=True)
     elif stage == "tb":
         OmniBoard(Path(cfg.run_dir)).close()
     else:  # the plan alone (CPU)
