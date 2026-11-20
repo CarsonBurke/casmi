@@ -1293,7 +1293,7 @@ def inputs(cfg: OConfig, log=print) -> Inputs:
     _, tcfg = load_model(Path(cfg.fwd), torch.device("cpu"))
     model_cfg = cfg.model(tcfg.model)
     omni_cfg = cfg.omni(model_cfg, kinetics_adducts(cfg, model_cfg))
-    g = Groups.load(held_groups(sel, groups), groups)
+    g = Groups.load(held_groups(sel, groups), groups, cfg.excluded())
     store, spectra = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
     lists = None
     if cfg.arm == "full" and cfg.units == "group":
@@ -1302,7 +1302,7 @@ def inputs(cfg: OConfig, log=print) -> Inputs:
     lattice = odata.LatticeCounts(cfg.lattice_paths()[0]) if cfg.lattice else None
     plan = odata.build_plan(cfg, g, CostTables(store, spectra, cfg.edges_path()), lists, lattice)
     cfg = cfg.sized(plan)
-    log(f"plan: {json.dumps(plan.info)}; S2 structures dropped from training lists: {g.dropped_s2}; steps "
+    log(f"plan: {json.dumps(plan.info)}; S2 structures dropped from training lists: {g.dropped_s2}; held-out panels' spectra excluded: {g.excluded}, list rows {g.guarded} ({cfg.exclude or 'none'}); steps "
         f"{cfg.steps}, read every {cfg.read_every}, cull after {cfg.cull_after}")
     shapes = (*([plan.nll_shape] if plan.nll_shape is not None else []), *plan.comb_shapes)
     raw = odata.corpus_peak_counts(spectra) if any("s_raw_peaks" in sh.layout()[0] for sh in shapes) else None
@@ -2757,7 +2757,7 @@ def main() -> None:
         OmniBoard(Path(cfg.run_dir)).close()
     else:  # the plan alone (CPU)
         groups = Path(cfg.groups)
-        g = Groups.load(held_groups(Path(cfg.sel), groups), groups)
+        g = Groups.load(held_groups(Path(cfg.sel), groups), groups, cfg.excluded())
         store, spectra = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
         lists = None
         if cfg.arm == "full" and cfg.units == "group":

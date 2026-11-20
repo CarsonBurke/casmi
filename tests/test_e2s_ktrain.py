@@ -655,6 +655,29 @@ def test_groups_drop_s2_truth_keys_from_training_lists(tmp_path):
     assert g.truth_pos.tolist() == [0, 1, 2, 0, 1, 0, 1, -1]
 
 
+def test_groups_exclude_held_panel_scans_and_structures_from_training_only(tmp_path):
+    from casmi.data.held_panels import Exclusion
+
+    write_kgroups(tmp_path)
+    spectra = np.zeros(9, bool)
+    spectra[[3, 7]] = True  # one of molecule 1's scans and one of molecule 2's
+    # Held structures: member 101 (K101, its truth row in group 0), S2's member 104 (read, never trained: untouched)
+    # and the rival X4 of group 2.
+    ex = Exclusion(spectra=spectra, mols=np.array([101, 104]), keys=pl.Series(["K101", "K104", "X4"]))
+    g = Groups.load(np.array([1]), tmp_path, ex)
+    got = [g.spec[g.spec_off[i] : g.spec_off[i + 1]].tolist() for i in range(len(g.mol_id))]
+    assert got == [[6, 8], [], [4, 5], [0, 1, 2], [6, 7, 8], [4, 5], [6, 8], [0, 1, 2]]  # S2 (103, 104) keeps all
+    assert g.excluded == 3 + 1 + 1 + 1 + 1
+    # Group 0 loses K101 by key; group 2 loses X4 by key and its keyless row 1, which is 101's database form (as
+    # S2's rows go). S2's list is whole.
+    assert g.guarded == 1 + 2 and np.diff(g.g_off).tolist() == [3, 6, 2, 0]
+    assert g.l_row[g.g_off[0] : g.g_off[1]].tolist() == [0, 2, 5]
+    assert g.truth_pos.tolist() == [0, -1, 1, 0, 1, 0, 1, -1]
+    assert g.trains.tolist() == [True, False, True, False, False, True, True, True]
+    whole = Groups.load(np.array([1]), tmp_path)
+    assert whole.excluded == whole.guarded == 0 and whole.trains.tolist() == (~whole.held).tolist()
+
+
 def test_donors_skip_the_truths_structure_and_match_adduct_and_energy():
     from casmi.e2s.ksel import donors_of
 

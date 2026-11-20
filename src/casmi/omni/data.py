@@ -316,7 +316,7 @@ class UnitConfig:
 def eligible(g: Groups, members: str) -> np.ndarray:
     """Per member whether it may be a unit member: in a training list (truth listed, group not held out) and, for
     "r", in R."""
-    ok = ~g.held & (g.truth_pos >= 0)
+    ok = g.trains & (g.truth_pos >= 0)
     return ok & g.is_r if members == "r" else ok
 
 
@@ -441,7 +441,7 @@ def solo_epoch(g: Groups, ucfg: UnitConfig, us: UnitStream, epoch: int) -> tuple
     `row`) with its spectra drawn by the units' rule (`UnitConfig.spectra_counts`, else `spectra_per_mol`; capped by
     its spectra), from (seed, 4, epoch). (rows, spec_off, spec), stream A's item form."""
     rng = np.random.default_rng((ucfg.seed, 4, epoch))
-    alone = ~g.held & (np.diff(g.spec_off) > 0)
+    alone = g.trains.copy()
     alone[us.member] = False
     order = rng.permutation(np.flatnonzero(alone))
     p_spec = np.asarray(ucfg.spectra_counts, np.float64)
@@ -556,8 +556,8 @@ def nll_epoch_steps(cfg, g: Groups, ct: CostTables, pairs: int) -> int:
         i_mol, i_spec, item_off = nll_instances(g.row[order], off, spec)
         return i_mol, i_spec, item_off, np.zeros((len(order), 0), np.int64)
 
-    a = epoch(np.flatnonzero(~g.held & ~g.is_r), 0)
-    caps = stream_caps(ct, [a, epoch(np.flatnonzero(~g.held), 1)], pairs, cfg.shape_quantile)
+    a = epoch(np.flatnonzero(g.trains & ~g.is_r), 0)
+    caps = stream_caps(ct, [a, epoch(np.flatnonzero(g.trains), 1)], pairs, cfg.shape_quantile)
     shape = ktrain.KShape.from_caps(caps_dict(caps), cfg.row_len, cfg.chunk_len, cands=cfg.cands)
     return len(pack_items(ct, *a, shape.limits(), shape.rows, cfg.row_len)[0])
 

@@ -64,6 +64,7 @@ from torch import nn
 from torch.utils.data import DataLoader, IterableDataset, get_worker_info
 
 from casmi.checkpoint import save_atomic
+from casmi.data.held_panels import Exclusion, exclusion
 from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, compiled, use_expandable_segments
 from casmi.e2s.gpumatch import TRIM, EdgeCount, RaggedModel, expand
 from casmi.e2s.kpack import (
@@ -162,6 +163,8 @@ class KConfig:
     run_dir: str = ""
     mle_dir: str = str(RUNS / "mle")
     resume: bool = False
+    # Held-out panels whose scans no member trains on (`casmi.data.held_panels`; comma-separated names, "" none).
+    exclude: str = "series-guard-v2"
 
     def __post_init__(self):
         if self.read_every < 1 or self.full_read_every < 1:
@@ -182,6 +185,11 @@ class KConfig:
             raise ValueError(f"attn_pool_heads {cfg.attn_pool_heads} must divide d_model {cfg.d_model} into at most "
                              "64 features a head (the fused fragment pooling)")
         return cfg
+
+    def excluded(self) -> Exclusion | None:
+        """What `exclude`'s panels hold out of training (None: no panel)."""
+        names = tuple(n for n in self.exclude.split(",") if n)
+        return exclusion(names) if names else None
 
     @property
     def boundary(self) -> int:
@@ -223,12 +231,23 @@ class Groups:
     l_owner: np.ndarray
     l_drawn: np.ndarray
     dropped_s2: int = 0  # training-list rows taken out: S2's structures (by key or store row)
+    excluded: int = 0  # training members' spectra taken out by `exclude` (held-out panels' scans)
+    guarded: int = 0  # training-list rows taken out by `exclude`: held structures (by key, or a held member's row)
+
+    @property
+    def trains(self) -> np.ndarray:
+        """Per member: whether it trains. Not S2 (held out), and with a spectrum left after `load`'s exclusion."""
+        return ~self.held & (np.diff(self.spec_off) > 0)
 
     @classmethod
-    def load(cls, held_groups: np.ndarray, groups: Path = GROUPS) -> Groups:
+    def load(cls, held_groups: np.ndarray, groups: Path = GROUPS, exclude: Exclusion | None = None) -> Groups:
         """kgroups' members and lists, with S2's truths taken out of every training list: S2's structures are seen
         by no arm, not even as rivals. A row is S2's by key, or by store row (a drawn form without a key can be the
-        very record of an S2 member's database form)."""
+        very record of an S2 member's database form). `exclude` (`casmi.data.held_panels`): held-out panels'
+        structures and scans, which nothing trains on, outside S2 (read, never trained on): no training member
+        keeps a held scan, a held member keeps none, and no training list keeps a held structure (by key, or by a
+        held member's store rows), as S2's are taken out. A member left without spectra stops training (`trains`)
+        but keeps its place and group."""
         m = pl.read_parquet(groups / "members.parquet").sort("mol_id")
         c = pl.read_parquet(groups / "cands.parquet").with_row_index("i").sort("group", "i")
         held = pl.col("group").is_in(pl.Series(held_groups).implode())
@@ -240,6 +259,17 @@ class Groups:
         assert c.filter(drop & (pl.col("kind") == 0)).height == 0, "an S2 truth is a training list's truth"
         dropped = c.filter(drop).height
         c = c.filter(~drop)
+        guarded, held_m = 0, np.zeros(m.height, bool)
+        if exclude is not None:
+            held_m = (m["mol_id"].is_in(pl.Series(exclude.mols).implode()) & ~m["group"].is_in(
+                pl.Series(held_groups).implode())).to_numpy()
+            gm = m.filter(pl.Series(held_m))
+            out = ~held & (pl.col("key").is_in(exclude.keys.implode())
+                           | pl.col("row").is_in(pl.concat([gm["row"], gm["list_row"]]).unique().implode()))
+            assert c.filter(out & (pl.col("kind") == 0) & ~pl.col("owner").is_in(gm["mol_id"].implode())).height == 0, \
+                "a held structure is an unheld member's truth"
+            guarded = c.filter(out).height
+            c = c.filter(~out)
         n_groups = int(m["group"].max()) + 1
         g_off = np.searchsorted(c["group"].to_numpy(), np.arange(n_groups + 1)).astype(np.int64)
         pos = np.arange(c.height) - g_off[c["group"].to_numpy()]
@@ -251,14 +281,19 @@ class Groups:
         assert (m.filter(has)["trow"] == m.filter(has)["list_row"]).all(), "a list's truth row is not its list_row"
         lens = np.diff(g_off)
         assert lens.max() <= 64 and (lens[np.unique(c["group"].to_numpy())] > 0).all()
-        spec = m["spectra"]
         group = m["group"].to_numpy()
+        held = np.isin(group, held_groups)
+        spec = m["spectra"].explode(empty_as_null=False).to_numpy().astype(np.int64)
+        owner = np.repeat(np.arange(m.height), m["spectra"].list.len().to_numpy())
+        gone = np.zeros(len(spec), bool) if exclude is None else (exclude.spectra[spec] | held_m[owner]) & ~held[owner]
+        spec, owner = spec[~gone], owner[~gone]
         return cls(mol_id=m["mol_id"].to_numpy(), row=m["row"].to_numpy(), list_row=m["list_row"].to_numpy(), group=group,
-                   is_r=(m["split"] == "R").to_numpy(), held=np.isin(group, held_groups), e180=m["e180"].to_numpy(),
-                   spec_off=np.r_[0, np.cumsum(spec.list.len().to_numpy())].astype(np.int64),
-                   spec=spec.explode(empty_as_null=False).to_numpy().astype(np.int64), truth_pos=m["pos"].fill_null(-1).to_numpy().astype(np.int64),
+                   is_r=(m["split"] == "R").to_numpy(), held=held, e180=m["e180"].to_numpy(),
+                   spec_off=np.r_[0, np.cumsum(np.bincount(owner, minlength=m.height))].astype(np.int64),
+                   spec=spec, truth_pos=m["pos"].fill_null(-1).to_numpy().astype(np.int64),
                    g_off=g_off, l_row=c["row"].to_numpy(), l_kind=c["kind"].to_numpy().astype(np.int64),
-                   l_owner=c["owner"].to_numpy(), l_drawn=c["drawn"].to_numpy(), dropped_s2=dropped)
+                   l_owner=c["owner"].to_numpy(), l_drawn=c["drawn"].to_numpy(), dropped_s2=dropped,
+                   excluded=int(gone.sum()), guarded=guarded)
 
     def list_len(self, groups: np.ndarray) -> np.ndarray:
         return self.g_off[groups + 1] - self.g_off[groups]
@@ -585,7 +620,7 @@ class Plan:
 def rank_units(g: Groups, ct: CostTables, cfg: KConfig) -> tuple[np.ndarray, np.ndarray]:
     """R members of training list groups, and how many spectra each unit takes: at most `spectra_per_mol`, fewer
     where its list's fragments times its spectra would exceed `rank_pairs`."""
-    units = np.flatnonzero(g.is_r & ~g.held & (g.truth_pos >= 0))
+    units = np.flatnonzero(g.is_r & g.trains & (g.truth_pos >= 0))
     cs = np.r_[0, np.cumsum(ct.frags[g.l_row])]
     lf = (cs[g.g_off[1:]] - cs[g.g_off[:-1]])[g.group[units]]
     k = np.minimum(np.minimum(cfg.spectra_per_mol, np.diff(g.spec_off)[units]), cfg.rank_pairs // np.maximum(lf, 1))
@@ -598,8 +633,8 @@ def build_plan(cfg: KConfig, g: Groups, ct: CostTables) -> Plan:
     sum of the two streams' capacities with token rows and fragment chunks measured on every combined step."""
     t0 = time.monotonic()
     k_nll = lambda pool: np.full(len(pool), cfg.spectra_per_mol)  # noqa: E731
-    pool_a = np.flatnonzero(~g.held & ~g.is_r)
-    pool_b = np.flatnonzero(~g.held)
+    pool_a = np.flatnonzero(g.trains & ~g.is_r)
+    pool_b = np.flatnonzero(g.trains)
     units, k_rank = rank_units(g, ct, cfg)
     k_of = np.zeros(len(g.mol_id), np.int64)
     k_of[units] = k_rank
@@ -1394,7 +1429,7 @@ def kgroups_universe(g: Groups, reader: Reader, cfg: KConfig) -> np.ndarray:
     spectra (the likelihood), each rank unit's list against all its spectra (any epoch's choice), and the reads."""
     n = np.diff(g.spec_off)
     keys = [keys_of(np.repeat(g.row, n), g.spec)]
-    units = np.flatnonzero(g.is_r & ~g.held & (g.truth_pos >= 0))
+    units = np.flatnonzero(g.is_r & g.trains & (g.truth_pos >= 0))
     i_mol, i_spec, _, _ = rank_instances(g, units, *pick(g.spec_off, g.spec, units, n[units], np.random.default_rng(0)))
     keys.append(keys_of(i_mol, i_spec))
     keys.append(reader.sets["kg"].keys)
@@ -1591,10 +1626,10 @@ def train(cfg: KConfig) -> None:
     hits = int(json.loads((base_dir / "prepare.json").read_text())["hits"])
     _, tcfg = load_model(Path(cfg.fwd), torch.device("cpu"))
     model_cfg = cfg.model(tcfg.model)
-    g = Groups.load(held_groups(sel, groups), groups)
+    g = Groups.load(held_groups(sel, groups), groups, cfg.excluded())
     store, spectra = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
     plan = build_plan(cfg, g, CostTables(store, spectra, groups / "edges.npz"))
-    log(f"plan: {json.dumps(plan.info)}; S2 structures dropped from training lists: {g.dropped_s2}")
+    log(f"plan: {json.dumps(plan.info)}; S2 structures dropped from training lists: {g.dropped_s2}; held-out panels' spectra excluded: {g.excluded}, list rows {g.guarded} ({cfg.exclude or 'none'})")
     reader = Reader(cfg, g, hits, device)
     index = reader.index()
     same_index(index, base_dir / "index.npz", "base")
@@ -1836,7 +1871,7 @@ def main() -> None:
             board.close()
     else:  # the plan alone (CPU): sizes for the predictions
         groups = Path(cfg.groups)
-        g = Groups.load(held_groups(Path(cfg.sel), groups), groups)
+        g = Groups.load(held_groups(Path(cfg.sel), groups), groups, cfg.excluded())
         store, spectra = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
         edges = groups / "edges.npz"
         plan = build_plan(cfg, g, CostTables(store, spectra, edges if edges.exists() else None))
