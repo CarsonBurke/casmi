@@ -1,89 +1,124 @@
-"""Self-mined same-formula negatives for omni's group units: one offline round under a trained omni network
-(`docs/history/omni-model-2026-11-15.md` C4; agent omni-scale, ABLATIONS 2026-11-20 "omni-scale: mined").
+"""Training lists shaped like the served decision: rounds of self-mined same-formula negatives over the whole pool,
+importance-weighted (`docs/history/omni-model-2026-11-15.md` C4; agent omni-scale, ABLATIONS 2026-11-20
+"omni-scale: phase 2").
 
-    python -m casmi.omni.mine draw --out DIR                  # CPU: per training list group a sample of its pool
-    python -m casmi.omni.mine build --out DIR                 # CPU: the sample's records and spectra packed
-    python -m casmi.omni.evaluate score --out DIR --ckpt <omni ema_*.pt> --name miner     # GPU: the network's scores
-    python -m casmi.omni.mine select --out DIR --name miner --store data/e2s/kgroups_mined  # CPU: the new lists
-    python -m casmi.omni.train prepare ... --groups data/e2s/kgroups_mined --mined data/e2s/kgroups_mined/mined.parquet \
-        --edges-base data/e2s/omni/edges_kinetics.npz --edges data/e2s/omni/edges_kinetics_mined.npz   # GPU
+    python -m casmi.omni.mine draw --out DIR                         # CPU: per training group, a sample of its pool
+    python -m casmi.omni.mine store --out DIR --store data/e2s/kmine  # CPU: one store holding every sampled record
+    python -m casmi.omni.mine table --out DIR --store data/e2s/kmine --spectra data/e2s/kgroups512 --name t512
+    python -m casmi.omni.evaluate score --out DIR/t512 --ckpt <omni ema_*.pt> --name r1          # GPU, each round
+    python -m casmi.omni.mine lists --out DIR --store data/e2s/kmine --table t512 --name r1        # CPU, each round
+    python -m casmi.omni.train prepare ... --groups data/e2s/kmine512 --mined data/e2s/kmine/universe.parquet ...
+    python -m casmi.omni.train train ... --groups data/e2s/kmine512 --mined data/e2s/kmine/lists_r1.parquet ...
 
-Why. kgroups' lists are a group's truths, their nearest database rows, natural products, a generated share and a
-uniform third (`kgroups.QUOTA`). A uniform row is its formula pool's typical member, and the trained network ranks
-the truth above nearly all of them (train top1 .87-.90 at a CE that barely moves). So a third of each list carries
-almost no gradient. Here the network trained on those lists ranks a sample of each group's whole formula pool
-against its members' own spectra. The rows it puts above, or nearest above, a member's truth replace the group's
-uniform rows. List lengths, every other kind, the units and the spectra are unchanged, so a run on the new lists
-differs from its reference only in which database rows fill the uniform third.
+Why. Every scorer here was trained on lists unlike the ones it serves. kgroups' lists are a group's truths and at
+most 64 rows (nearest isomers, natural products, generated rows, a uniform share). The served decision ranks the
+truth against its formula's whole pool, a median of thousands of rows. On its own lists omni's train top1 is .87-.90
+at a CE that barely moves: those lists are solved, and their CE is a poor estimate of the loss on the served pool.
+Here each list is the group's truths, then H hard rows at weight 1, then m rows drawn uniformly from the rest of the
+pool. The hard rows are the rivals the previous round's network ranks highest against the members' own truths.
+Each uniform row carries log-weight log(N_rest / m), where N_rest is the pool's size less its hard catalogue rows.
+That makes the list CE an importance-sampled estimate of the CE over the whole pool: the uniform rows stand for the
+mass of everything not listed (`objective.matching` adds `q_logw` after donor centring; `data.Lists.mined`). Round
+r's hard rows come from round r-1's network (round 0: a trained omni run), so each round trains on its
+predecessor's mistakes.
 
-Draw (`draw`). Per training list group (kgroups' lists less S2's; two or more training members after the series
-guard; not of an embargoed formula, the Enveda-180 external panel's), its formula's database identities
-(`IsomerStore`'s representative rows, under the split's masks: no held-out structure or competitor). Excluded is
-every row whose metric key is a key of the group's list (stored, or its structure's own: `ktrain.list_keys`), a
-held structure's (`casmi.data.held_panels`), an S2 truth's, or a key of S1's lists, the evaluation shortlists
-(`kgroups.a3_keys`, W1's) or the external panel. Of what is left, `near` rows are drawn from the members'
-nearest isomers (`Anchors.knn`: exact by Tanimoto over the whole group, highest of any member first) and `uniform`
-more uniformly from the rest of the pool. The proposal so has support everywhere (Tanimoto alone held half of C4's
-beaters). Queries: up to `members` training members (a fixed draw), each read through up to `spectra` of its
-readable training spectra (the guard's scans are not among them), against its truth (its list form) and every
-drawn row of its group.
+The pool (`CataloguePool`). A formula's database identities: `IsomerStore`'s representative rows under the split's
+masks (no held-out structure or competitor), uncut (no top-500 retrieval). It is the one place a pool is read. A
+roster-backed pool (catalogue plus c2's writes, the shared served roster) implements the same methods and replaces
+it, so that writes enter both the hard set and the weighted mass. Until then kgroups' generated rows (its reach
+share) enter only as hard rows, and their mass is not corrected for.
 
-Select (`select`). Per query, each drawn row's margin over the query's truth under the scores; per row, its
-largest margin over the group's queries. Per group, the rows by that margin, highest first, replace the group's
-uniform list rows one for one (as many as it has: a group with fewer scored rows keeps the rest of its uniform
-rows). Rows above a truth come first by construction; the rest are the hardest the sample holds. The new store
-(`--store`) is kgroups' records in their rows, then the selected records appended (`kpack.pack_store`). kgroups'
-rows keep their ids, so every edge count, member row and plan input stays valid. Alongside are kgroups' members,
-lists and S2 copy unchanged, its spectra linked, smiles.parquet over every record (the guard's re-keying), and
-`mined.parquet`, the lists a run trains on (`train --mined`, `data.Lists.mined`): every non-truth row of kgroups'
-lists that is not a replaced uniform row, in list order and with its kind, then the group's mined rows (kind
-`data.MINED`), all at log-weight 0. A list's first NEAREST row of each owner is marked `near` it, which is what
-kgroups' lists delete at `delete_near` 1. The mined rows' edges are counted by `train prepare` (`--edges-base`
-kgroups' count), which adds what the base lacks.
+Draw (`draw`). Per training list group, a fixed sample of its pool, plus the pool's size. A training list group
+is one of kgroups' lists less S2's, with two or more training members after the series guard, and not of an
+embargoed formula (the Enveda-180 external panel's). The sample is `near` rows from the members' nearest isomers
+(`Anchors.knn`: exact by Tanimoto over the whole group, highest of any member first) and `uniform` more drawn
+uniformly from the pool. Excluded is every row whose metric key is:
+  - a key of the group's list (stored, or its structure's own: `ktrain.list_keys`);
+  - a held structure's (`casmi.data.held_panels`);
+  - an S2 truth's;
+  - a key of S1's lists, of the evaluation shortlists (`kgroups.a3_keys`, W1's) or of the external panel.
+A group's candidates are its guarded kgroups list rows (src "list", their kind kept) and the sample (src "near" and
+"uniform"). Queries: up to `members` training members (a fixed draw), each read through up to `spectra` of its
+training spectra (the guard's scans are not among them), against its truth and every candidate of its group.
+
+Store (`store`). kgroups' records in their rows, then the sample's records (`kpack.pack_store`). kgroups' rows keep
+their ids, so every edge count, member row and plan input stays valid, and no round repacks. Alongside:
+  - kgroups' members, lists, S2 copy and smiles.parquet (its list rows' SMILES, which the guard re-keys: linked, so
+    the key cache holds);
+  - pool.parquet: the candidates, with their store `row`;
+  - groups.parquet: group, formula, pool size;
+  - `universe.parquet`: every candidate as a mined table, for `train prepare`, so one edge count covers every row
+    any round can list.
+The store's spectra are kgroups' (128 peaks). `<store>512` is the same store over omni2's 512-peak pack
+(`kgroups512`).
+
+Table (`table`). A scoring directory for `evaluate score` over the store's records, with no repack: table.parquet
+(one row per query and candidate, the query's truth first), queries.parquet, and links to the store and a spectra
+pack.
+
+Lists (`lists`). Per candidate, its largest margin over a truth across the group's queries under a round's scores.
+Per group, the negative budget is its kgroups list length less its truths: `hard_share` of it is hard and the rest
+uniform. Rows of kgroups' NEAREST kind keep their first-per-owner `near` mark, which is what kgroups' lists delete
+at `delete_near` 1.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import time
 from pathlib import Path
 
 import numpy as np
 import polars as pl
 
+from casmi.e2s.kgroups import REACH_GEN
 from casmi.e2s.ktrain import GROUPS, ROOT, SEL
 from casmi.omni.data import MINED, NEAREST, TRUTH
 
 EXTERNAL = ROOT / "data/splits/panel_enveda_ext_frozen.parquet"  # the Enveda-180 external panel: keys and formulas
-NEAR, UNIFORM_ROWS, MEMBERS, SPECTRA = 32, 64, 3, 2
+NEAR, UNIFORM_ROWS, MEMBERS, SPECTRA, HARD_SHARE = 32, 64, 3, 2, 0.5
 
 
-def banned_keys(groups: Path, held: np.ndarray, exclude) -> tuple[np.ndarray, set[str]]:
-    """The metric keys no mined row may hold (module docstring: held structures, S2's truths, S1's lists, the
-    evaluation shortlists, the external panel), sorted S14; and the embargoed formulas."""
-    from casmi.e2s import evaluate as e2s_eval
-    from casmi.e2s.kgroups import a3_keys
+class CataloguePool:
+    """The served same-formula pool over the structure catalogue (module docstring): what a roster-backed pool
+    replaces, method for method."""
 
-    c = pl.read_parquet(groups / "cands.parquet", columns=["group", "kind", "key"])
-    s2 = c.filter(pl.col("group").is_in(pl.Series(held).implode()) & (pl.col("kind") == TRUTH))["key"]
-    s1 = pl.read_parquet(SEL / "lists.parquet", columns=["ik14"])["ik14"]
-    w1 = pl.read_parquet(e2s_eval.W1_SHORT, columns=["ik14"])["ik14"]
-    ext = pl.read_parquet(EXTERNAL, columns=["key", "formula"])
-    named = pl.concat([s.cast(pl.String) for s in (s2, s1, w1, exclude.keys, ext["key"])]).drop_nulls()
-    keys = np.asarray(named.filter(named != "").to_list(), "S14")
-    return np.unique(np.concatenate([keys, a3_keys()[0]])), set(ext["formula"].to_list())
+    def __init__(self):
+        from casmi.e2s.isomers import STORE, IsomerStore
+        from casmi.e2s.kgroups import SPLITS
 
+        self.store = IsomerStore.open(STORE, SPLITS)
+        self.anchors = self.store.anchors
 
-def own_keys(groups: Path) -> pl.DataFrame:
-    """(group, key): every key a group's list holds, stored or its structure's own (`ktrain.list_keys`), before any
-    guard: a group's own rows are never drawn again."""
-    from casmi.e2s.ktrain import list_keys
+    def rows(self, formula: str) -> np.ndarray:
+        """The formula's pool (store rows); empty if the catalogue has no such formula."""
+        try:
+            G = self.store.group(formula)
+        except KeyError:
+            return np.zeros(0, np.int64)
+        r = np.arange(G.start, G.start + G.reps, dtype=np.int64)
+        return r[~self.store.blocked[r]]
 
-    c = pl.read_parquet(groups / "cands.parquet", columns=["group", "row", "key"])
-    structure = c.select("group", "row").join(list_keys(groups), on="row", how="left").select("group", "key")
-    return (pl.concat([c.select("group", "key"), structure])
-            .filter(pl.col("key").is_not_null() & (pl.col("key") != "")).unique())
+    def nearest(self, mols: np.ndarray, k: int) -> np.ndarray:
+        """The `k` pool rows nearest any of `mols` (corpus mol ids), by their best Tanimoto, highest first."""
+        knn, sim = self.anchors.knn[mols].ravel(), self.anchors.sim[mols].ravel()
+        ok = knn >= 0
+        ok[ok] = ~self.store.blocked[knn[ok]]
+        return (pl.DataFrame({"row": knn[ok].astype(np.int64), "sim": sim[ok]}).group_by("row").agg(pl.col("sim").max())
+                .sort(["sim", "row"], descending=[True, False]).head(k)["row"].to_numpy())
+
+    def keys(self, rows: np.ndarray, workers: int) -> np.ndarray:
+        """Each row's metric key (str; empty where RDKit gives none)."""
+        return self.store.metric_keys(rows, workers).astype(str)
+
+    def smiles(self, rows: np.ndarray) -> list[str]:
+        return self.store.smiles(rows)
+
+    def similarity(self, rows: np.ndarray, mols: np.ndarray) -> np.ndarray:
+        """Per row, its largest Tanimoto to any of `mols`."""
+        return tanimoto_max(np.asarray(self.store.fp[rows]), np.asarray(self.anchors.fp[mols]))
 
 
 def tanimoto_max(fp: np.ndarray, of: np.ndarray) -> np.ndarray:
@@ -96,50 +131,78 @@ def tanimoto_max(fp: np.ndarray, of: np.ndarray) -> np.ndarray:
     return best
 
 
-def draw(out: Path, groups: Path = GROUPS, near: int = NEAR, uniform: int = UNIFORM_ROWS, members: int = MEMBERS,
-         spectra: int = SPECTRA, seed: int = 0, workers: int = 6, log=print) -> dict:
-    """The draw (module docstring). Writes `out`/draw.parquet (group, row: the isomer store's, src "near" or
-    "uniform", key, smiles, tanimoto: its largest to the group's training members), `out`/rows.parquet (the
-    scoring table `evaluate.pack` reads: qid, ik14, formula, smiles, is_true, group), `out`/queries.parquet (qid,
-    mol_id, group, spectra) and draw.json, the counts it returns."""
-    import torch
+def banned_keys(groups: Path, held: np.ndarray, exclude) -> tuple[np.ndarray, set[str]]:
+    """The metric keys no sampled row may hold (module docstring: held structures, S2's truths, S1's lists, the
+    evaluation shortlists, the external panel), sorted; and the embargoed formulas."""
+    from casmi.e2s import evaluate as e2s_eval
+    from casmi.e2s.kgroups import a3_keys
 
+    c = pl.read_parquet(groups / "cands.parquet", columns=["group", "kind", "key"])
+    s2 = c.filter(pl.col("group").is_in(pl.Series(held).implode()) & (pl.col("kind") == TRUTH))["key"]
+    s1 = pl.read_parquet(SEL / "lists.parquet", columns=["ik14"])["ik14"]
+    w1 = pl.read_parquet(e2s_eval.W1_SHORT, columns=["ik14"])["ik14"]
+    ext = pl.read_parquet(EXTERNAL, columns=["key", "formula"])
+    named = pl.concat([s.cast(pl.String) for s in (s2, s1, w1, exclude.keys, ext["key"])]).drop_nulls()
+    a3 = a3_keys()[0].astype(str)
+    return np.unique(np.concatenate([named.filter(named != "").to_numpy().astype(str), a3])), set(ext["formula"])
+
+
+def own_keys(groups: Path) -> pl.DataFrame:
+    """(group, key): every key a group's list holds, stored or its structure's own (`ktrain.list_keys`), before any
+    guard: a group's own rows are never sampled again."""
+    from casmi.e2s.ktrain import list_keys
+
+    c = pl.read_parquet(groups / "cands.parquet", columns=["group", "row", "key"])
+    structure = c.select("group", "row").join(list_keys(groups), on="row", how="left").select("group", "key")
+    return (pl.concat([c.select("group", "key"), structure])
+            .filter(pl.col("key").is_not_null() & (pl.col("key") != "")).unique())
+
+
+def load_groups(groups: Path):
+    """kgroups as a run loads it (S2 held out, the series guard applied), its S2 groups and the exclusion."""
     from casmi.data.held_panels import exclusion
-    from casmi.e2s.isomers import STORE, IsomerStore
-    from casmi.e2s.kgroups import FWD_V2, SPLITS
-    from casmi.e2s.ktrain import Groups, held_groups, list_keys
-    from casmi.forward.score import load_model
-    from casmi.omni.evaluate import readable_spectra
-    from casmi.spectra import SpectrumStore
+    from casmi.e2s.ktrain import Groups, held_groups
+
+    exclude = exclusion()
+    held = held_groups(SEL, groups)
+    return Groups.load(held, groups, exclude), held, exclude
+
+
+def draw(out: Path, groups: Path = GROUPS, near: int = NEAR, uniform: int = UNIFORM_ROWS, members: int = MEMBERS,
+         spectra: int = SPECTRA, seed: int = 0, workers: int = 6, pool: CataloguePool | None = None,
+         log=print) -> dict:
+    """The draw (module docstring). Writes:
+      - `out`/cands.parquet: cand, group, src, kind, owner, krow (a list candidate's kgroups row, else -1), prow (a
+        sampled candidate's pool row, else -1), key, smiles, tanimoto;
+      - `out`/groups.parquet: group, formula, pool (its size);
+      - `out`/queries.parquet: qid, mol_id, group, spectra, truth_row (the member's kgroups list row);
+      - draw.json: the counts it returns."""
+    from casmi.e2s.ktrain import list_keys
+    from casmi.omni.data import list_keys as entry_keys
 
     t0 = time.monotonic()
     log_t = lambda msg: log(f"[{time.monotonic() - t0:6.0f}s] {msg}")  # noqa: E731
     rng = np.random.default_rng((seed, 0x6D696E65))
-    exclude = exclusion()
-    held = held_groups(SEL, groups)
-    g = Groups.load(held, groups, exclude)
-    store = IsomerStore.open(STORE, SPLITS)
-    anchors = store.anchors
+    g, held, exclude = load_groups(groups)
+    pool = pool or CataloguePool()
     formula = pl.read_parquet(groups / "members.parquet", columns=["mol_id", "formula"]).sort("mol_id")
     assert (formula["mol_id"].to_numpy() == g.mol_id).all()
     formula = formula["formula"].to_numpy()
     smiles = pl.read_parquet(groups / "smiles.parquet")
     assert (smiles["row"].to_numpy() == np.arange(smiles.height)).all(), "smiles.parquet is not in record order"
     smiles = smiles["smiles"].to_numpy()
-    truth_key = (pl.DataFrame({"row": g.list_row}).join(list_keys(groups), on="row", how="left", maintain_order="left")
-                 ["key"].fill_null("").to_numpy())
+    structure_key = pl.DataFrame({"row": np.arange(len(smiles))}).join(
+        list_keys(groups), on="row", how="left", maintain_order="left")["key"].fill_null("").to_numpy()
+    eid, vocab = entry_keys(groups, g)
+    entry_key = np.where(eid >= 0, vocab[np.maximum(eid, 0)], structure_key[g.l_row])
     banned, embargoed = banned_keys(groups, held, exclude)
     own = own_keys(groups)
-    _, fwd_cfg = load_model(FWD_V2, torch.device("cpu"))
-    usable = readable_spectra(SpectrumStore(), fwd_cfg.high_res_only)
     log_t(f"loaded; {len(banned)} banned keys, {len(embargoed)} embargoed formulas")
 
-    # Proposals per group: the members' nearest isomers by their best similarity, then a uniform draw of the pool,
-    # each oversampled for what the keys take out (the nearest overlap the list's own NEAREST rows; uniform rows
-    # rarely meet a list or a banned key).
+    # Per group: its list candidates, then pool proposals (each share oversampled for what the keys take out).
     trains = g.trains
-    counts = {"list_groups": int((np.diff(g.g_off) > 0).sum()), "few_members": 0, "embargoed": 0, "no_formula": 0}
-    prop, eligible = [], {}
+    counts = {"list_groups": int((np.diff(g.g_off) > 0).sum()), "few_members": 0, "embargoed": 0, "no_pool": 0}
+    lists, prop, info = [], [], []
     for grp in np.flatnonzero(np.diff(g.g_off) > 0).tolist():
         mem = np.flatnonzero((g.group == grp) & trains)
         if len(mem) < 2:
@@ -150,194 +213,251 @@ def draw(out: Path, groups: Path = GROUPS, near: int = NEAR, uniform: int = UNIF
         if f in embargoed:
             counts["embargoed"] += 1
             continue
-        try:
-            G = store.group(f)
-        except KeyError:
-            counts["no_formula"] += 1
+        rows = pool.rows(f)
+        if not len(rows):
+            counts["no_pool"] += 1
             continue
-        mol = g.mol_id[mem]
-        knn, sim = anchors.knn[mol].ravel(), anchors.sim[mol].ravel()
-        nb = (pl.DataFrame({"row": knn[knn >= 0].astype(np.int64), "sim": sim[knn >= 0]})
-              .group_by("row").agg(pl.col("sim").max())
-              .sort(["sim", "row"], descending=[True, False]).head(2 * near)["row"].to_numpy())
-        k = min(G.reps, uniform + uniform // 4)
-        uni = G.start + rng.choice(G.reps, k, replace=False).astype(np.int64)
+        a, e = int(g.g_off[grp]), int(g.g_off[grp + 1])
+        neg = np.flatnonzero(g.l_kind[a:e] != TRUTH) + a
+        lists.append(pl.DataFrame({"group": grp, "krow": g.l_row[neg].astype(np.int64),
+                                   "kind": g.l_kind[neg].astype(np.int64), "owner": g.l_owner[neg].astype(np.int64),
+                                   "key": entry_key[neg].astype(str)}))
+        nb = pool.nearest(g.mol_id[mem], 2 * near)
+        uni = rng.choice(rows, min(len(rows), uniform + uniform // 4), replace=False)
         uni = uni[~np.isin(uni, nb)]
-        prop.append(pl.DataFrame({"group": grp, "row": np.r_[nb, uni],
+        prop.append(pl.DataFrame({"group": grp, "prow": np.r_[nb, uni].astype(np.int64),
                                   "src": ["near"] * len(nb) + ["uniform"] * len(uni),
                                   "order": np.arange(len(nb) + len(uni))}))
-        eligible[grp] = mem
+        info.append((grp, f, len(rows), mem))
     p = pl.concat(prop)
-    p = p.filter(pl.Series(~store.blocked[p["row"].to_numpy()]))
-    log_t(f"{len(eligible)} groups, {p.height} proposals; keying them")
-    p = p.with_columns(key=pl.Series(store.metric_keys(p["row"].to_numpy(), workers).astype(str)))
+    log_t(f"{len(info)} groups, {p.height} proposals; keying them")
+    p = p.with_columns(key=pl.Series(pool.keys(p["prow"].to_numpy(), workers)))
     counts["proposals"] = p.height
-    p = (p.filter((pl.col("key") != "") & ~pl.col("key").is_in(pl.Series(banned.astype(str)).implode()))
+    p = (p.filter((pl.col("key") != "") & ~pl.col("key").is_in(pl.Series(banned).implode()))
          .join(own, on=["group", "key"], how="anti")
          .sort("group", "order").unique(["group", "key"], keep="first", maintain_order=True))
     p = (p.filter(pl.int_range(pl.len()).over("group", "src")
                   < pl.when(pl.col("src") == "near").then(near).otherwise(uniform))
          .drop("order"))
-    p = p.with_columns(smiles=pl.Series(store.smiles(p["row"].to_numpy()), dtype=pl.String))
-    log_t(f"{p.height} drawn; queries")
+    p = p.with_columns(smiles=pl.Series(pool.smiles(p["prow"].to_numpy()), dtype=pl.String))
+    lt = pl.concat(lists)
+    lt = lt.with_columns(smiles=pl.Series(smiles[lt["krow"].to_numpy()].tolist(), dtype=pl.String))
+    log_t(f"{p.height} sampled; similarities and queries")
 
-    # Queries and the scoring table.
-    parts, rows, queries = [], [], []
-    for part in p.partition_by("group", maintain_order=True):
-        grp = int(part["group"][0])
-        mem = eligible[grp]
-        parts.append(part.with_columns(tanimoto=pl.Series(tanimoto_max(
-            np.asarray(store.fp[part["row"].to_numpy()]), np.asarray(anchors.fp[g.mol_id[mem]])))))
+    mem_of = {grp: mem for grp, _, _, mem in info}
+    sims = [pool.similarity(part["prow"].to_numpy(), g.mol_id[mem_of[int(part["group"][0])]])
+            for part in p.partition_by("group", maintain_order=True)]
+    p = p.with_columns(tanimoto=pl.Series(np.concatenate(sims)))
+    cands = pl.concat([
+        lt.select("group", src=pl.lit("list"), kind="kind", owner="owner", krow="krow", prow=pl.lit(-1, pl.Int64),
+                  key="key", smiles="smiles", tanimoto=pl.lit(None, pl.Float64)),
+        p.select("group", "src", kind=pl.lit(MINED, pl.Int64), owner=pl.lit(-1, pl.Int64), krow=pl.lit(-1, pl.Int64),
+                 prow="prow", key="key", smiles="smiles", tanimoto="tanimoto"),
+    ]).with_row_index("i").sort("group", "i").drop("i").with_row_index("cand").with_columns(pl.col("cand").cast(pl.Int64))
+    queries = []
+    for grp, _, _, mem in info:
         for i in rng.permutation(mem)[:members].tolist():
             sp = g.spec[g.spec_off[i]:g.spec_off[i + 1]]
-            sp = sp[usable[sp]]
-            if not len(sp):
-                continue
-            qid = len(queries)
-            queries.append({"qid": qid, "mol_id": int(g.mol_id[i]), "group": grp,
-                            "spectra": np.sort(rng.choice(sp, min(spectra, len(sp)), replace=False)).tolist()})
-            rows.append(pl.DataFrame({"qid": qid, "ik14": [str(truth_key[i]), *part["key"]], "formula": formula[i],
-                                      "smiles": [str(smiles[g.list_row[i]]), *part["smiles"]],
-                                      "is_true": [True] + [False] * part.height, "group": grp},
-                                     schema_overrides={"qid": pl.UInt32}))
+            queries.append({"qid": len(queries), "mol_id": int(g.mol_id[i]), "group": grp,
+                            "spectra": np.sort(rng.choice(sp, min(spectra, len(sp)), replace=False)).tolist(),
+                            "truth_row": int(g.list_row[i])})
     out.mkdir(parents=True, exist_ok=True)
-    p = pl.concat(parts)
-    t = pl.concat(rows)
     q = pl.DataFrame(queries, schema={"qid": pl.UInt32, "mol_id": pl.Int64, "group": pl.Int64,
-                                      "spectra": pl.List(pl.Int64)})
-    p.write_parquet(out / "draw.parquet")
-    t.write_parquet(out / "rows.parquet")
+                                      "spectra": pl.List(pl.Int64), "truth_row": pl.Int64})
+    gt = pl.DataFrame({"group": [i[0] for i in info], "formula": [i[1] for i in info],
+                       "pool": [i[2] for i in info]})
+    cands.write_parquet(out / "cands.parquet")
+    gt.write_parquet(out / "groups.parquet")
     q.write_parquet(out / "queries.parquet")
-    counts |= {"groups": len(parts), "drawn": p.height, "near": int((p["src"] == "near").sum()),
-               "queries": q.height, "rows": t.height,
-               "instances": int(t.join(q.select("qid", n=pl.col("spectra").list.len()), on="qid")["n"].sum()),
-               "distinct_smiles": t["smiles"].n_unique(),
+    per_q = q.select("group", n=pl.col("spectra").list.len()).join(cands.group_by("group").len(), on="group")
+    counts |= {"groups": gt.height, "candidates": cands.height,
+               "by_src": dict(cands.group_by("src").len().iter_rows()), "queries": q.height,
+               "cells": int((per_q["len"] + 1).sum()), "instances": int(((per_q["len"] + 1) * per_q["n"]).sum()),
+               "new_smiles": p["smiles"].n_unique(), "pool_median": float(gt["pool"].median()),
                "tanimoto_median": {s: p.filter(pl.col("src") == s)["tanimoto"].median() for s in ("near", "uniform")},
                "seconds": time.monotonic() - t0,
                "config": {"near": near, "uniform": uniform, "members": members, "spectra": spectra, "seed": seed,
-                          "groups": str(groups)}}
+                          "groups": str(groups), "pool": type(pool).__name__}}
     (out / "draw.json").write_text(json.dumps(counts, indent=1) + "\n")
     log(json.dumps(counts))
     return counts
 
 
-def build(out: Path, workers: int = 6) -> None:
-    """The draw's table and queries packed for `evaluate score` (`evaluate.pack`, over the corpus's spectra)."""
-    import torch
-
-    from casmi.e2s.kgroups import FWD_V2
-    from casmi.forward.score import load_model
-    from casmi.omni.evaluate import pack
-    from casmi.spectra import SpectrumStore
-
-    t = pl.read_parquet(out / "rows.parquet")
-    q = pl.read_parquet(out / "queries.parquet").select("qid", "spectra")
-    _, fwd_cfg = load_model(FWD_V2, torch.device("cpu"))
-    pack(out, t, q, SpectrumStore(), fwd_cfg, {"draw": out / "draw.parquet", "rows": out / "rows.parquet"}, workers)
-
-
-def margins(out: Path, name: str) -> pl.DataFrame:
-    """Per (group, drawn key): its largest margin over its query's truth across the group's queries under scores
-    `name`, in how many of them it beat the truth, and its record in the scoring store (`srow`). A query whose
-    truth went unscored, and an unscored row, are left out."""
-    t = pl.read_parquet(out / "table.parquet")
-    s = pl.read_parquet(out / "scores" / f"{name}.parquet")
-    assert s.height == t.height and (s["qid"] == t["qid"]).all()
-    t = t.with_columns(score=s["score"])
-    truth = t.filter("is_true").select("qid", truth="score").drop_nulls()
-    r = (t.filter(~pl.col("is_true")).join(truth, on="qid").drop_nulls("score")
-         .with_columns(margin=pl.col("score") - pl.col("truth")))
-    return r.group_by("group", "ik14").agg(margin=pl.col("margin").max(), beats=(pl.col("margin") > 0).sum(),
-                                            queries=pl.len(), srow=pl.col("row").first())
-
-
-def mined_table(g, groups: Path, picked: pl.DataFrame) -> pl.DataFrame:
-    """The lists a run trains on (module docstring): per group of `g` (guarded, as a run loads it) its non-truth
-    rows in list order less as many uniform rows as `picked` (group, row: the new store's, key) gives it, then
-    those, in `picked`'s order."""
-    from casmi.e2s.kgroups import UNIFORM
-    from casmi.omni.data import list_keys
-
-    key, vocab = list_keys(groups, g)
-    grp = np.repeat(np.arange(len(g.g_off) - 1), np.diff(g.g_off))
-    lt = pl.DataFrame({"group": grp, "row": g.l_row, "kind": g.l_kind, "owner": g.l_owner,
-                       "key": np.where(key >= 0, vocab[np.maximum(key, 0)], "")}).with_row_index("i")
-    lt = (lt.join(picked.group_by("group").agg(n=pl.len()), on="group", how="left", maintain_order="left")
-          .with_columns(pl.col("n").fill_null(0), u=pl.int_range(pl.len()).over("group", "kind")))
-    keep = lt.filter((pl.col("kind") != TRUTH) & ~((pl.col("kind") == UNIFORM) & (pl.col("u") < pl.col("n"))))
+def universe_table(pool: pl.DataFrame) -> pl.DataFrame:
+    """Every featurised candidate as a mined table (`data.Lists.mined`'s columns, log-weight 0), with each owner's
+    first NEAREST row marked near it."""
     first = (pl.col("kind") == NEAREST) & (pl.int_range(pl.len()).over("group", "owner", "kind") == 0)
-    keep = keep.with_columns(near=pl.when(first).then(pl.col("owner")).otherwise(-1), src=0)
-    new = picked.with_columns(kind=pl.lit(MINED, pl.Int64), near=pl.lit(-1, pl.Int64), src=pl.lit(1),
-                              i=pl.int_range(pl.len(), dtype=pl.UInt32))
-    cols = ["group", "row", "kind", "key", "near", "src", "i"]
-    t = pl.concat([keep.select(cols), new.select(cols)], how="vertical_relaxed").sort("group", "src", "i")
-    return t.select("group", "row", "kind", "key", "near", logw=pl.lit(0.0, pl.Float32))
+    return pool.filter("featurised").select("group", "row", "kind", "key",
+                                            near=pl.when(first).then(pl.col("owner")).otherwise(-1),
+                                            logw=pl.lit(0.0, pl.Float32))
 
 
-def select(out: Path, name: str, groups: Path, dest: Path, log=print) -> dict:
-    """The new lists and their store (module docstring, "Select")."""
-    from casmi.data.held_panels import exclusion
-    from casmi.e2s.kgroups import UNIFORM
+def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT / "data/e2s/kgroups512",
+          workers: int = 6, log=print) -> dict:
+    """The store (module docstring) at `dest`, and `dest`512 over the 512-peak pack. `dest` must not exist."""
+    from casmi.e2s.kgroups import records
     from casmi.e2s.kpack import PackedStore, pack_store
-    from casmi.e2s.ktrain import Groups, held_groups
+    from casmi.molstore import MolStore, mol_cache
+    from casmi.omni.evaluate import UNSCORED
 
     t0 = time.monotonic()
-    g = Groups.load(held_groups(SEL, groups), groups, exclusion())
-    grp = np.repeat(np.arange(len(g.g_off) - 1), np.diff(g.g_off))
-    n_uni = pl.DataFrame({"group": grp[g.l_kind == UNIFORM]}).group_by("group").agg(n=pl.len())
-    ranked = (margins(out, name).join(n_uni, on="group")
-              .sort(["group", "margin", "ik14"], descending=[False, True, False])
-              .filter(pl.int_range(pl.len()).over("group") < pl.col("n")))
-    new_s = ranked["srow"].unique(maintain_order=True).to_numpy()
+    log_t = lambda msg: log(f"[{time.monotonic() - t0:6.0f}s] {msg}")  # noqa: E731
+    cands = pl.read_parquet(out / "cands.parquet")
+    new = cands.filter(pl.col("src") != "list")["smiles"].unique(maintain_order=True)
+    found = records(new, workers, log_t)
     n_base = len(np.load(groups / "packed/status.npy"))
-    at = pl.DataFrame({"srow": new_s, "row": np.arange(n_base, n_base + len(new_s), dtype=np.int64)})
-    ranked = ranked.join(at, on="srow", how="left", maintain_order="left")
-    picked = ranked.select("group", "row", key="ik14")
-    lists = mined_table(g, groups, picked)
-
+    at = found.with_row_index("i").select("smiles", row=pl.col("i").cast(pl.Int64) + n_base, idx="idx")
     dest.mkdir(parents=True)
-    base, scored = PackedStore(groups / "packed"), PackedStore(out / "packed")
-    pack_store([(base, i) for i in range(n_base)] + [(scored, int(i)) for i in new_s], dest / "packed")
+    pack_store([(PackedStore(groups / "packed"), i) for i in range(n_base)]
+               + [(MolStore(mol_cache()), int(i)) for i in at["idx"].to_numpy()], dest / "packed")
+    log_t("packed")
+    cands = (cands.join(at.select("smiles", srow="row"), on="smiles", how="left", maintain_order="left")
+             .with_columns(row=pl.when(pl.col("src") == "list").then(pl.col("krow")).otherwise(pl.col("srow")))
+             .drop("srow"))
+    assert cands["row"].null_count() == 0
+    status = np.load(dest / "packed/status.npy")
+    cands = cands.with_columns(featurised=pl.Series(status[cands["row"].to_numpy()] != UNSCORED))
     for f in ("members.parquet", "cands.parquet", "s2.parquet", "build.json"):
         (dest / f).write_bytes((groups / f).read_bytes())
-    (dest / "spectra").symlink_to((groups / "spectra").resolve(), target_is_directory=True)
-    record_smiles = (pl.read_parquet(out / "table.parquet", columns=["row"])
-                     .with_columns(smiles=pl.read_parquet(out / "rows.parquet", columns=["smiles"])["smiles"])
-                     .unique("row").rename({"row": "srow"}))
-    added = at.join(record_smiles, on="srow", how="left").sort("row").select("row", "smiles")
-    assert added["smiles"].null_count() == 0
-    pl.concat([pl.read_parquet(groups / "smiles.parquet"), added]).write_parquet(dest / "smiles.parquet")
-    lists.write_parquet(dest / "mined.parquet")
-    summary = {"groups": picked["group"].n_unique(), "mined_rows": picked.height, "records": len(new_s),
-               "uniform_rows": int(n_uni["n"].sum()), "beaters": int((ranked["margin"] > 0).sum()),
-               "groups_with_beater": ranked.filter(pl.col("margin") > 0)["group"].n_unique(),
-               "margin": {str(x): ranked["margin"].quantile(x) for x in (0.1, 0.5, 0.9)},
-               "list_rows": lists.height, "base_records": n_base, "scores": name, "source": str(out),
-               "seconds": time.monotonic() - t0}
-    (dest / "mined.json").write_text(json.dumps(summary, indent=1) + "\n")
+    for f in ("spectra", "smiles.parquet", "smiles.json"):
+        if (groups / f).exists():
+            (dest / f).symlink_to((groups / f).resolve())
+    cands.write_parquet(dest / "pool.parquet")
+    (dest / "groups.parquet").write_bytes((out / "groups.parquet").read_bytes())
+    universe = universe_table(cands)
+    universe.write_parquet(dest / "universe.parquet")
+    d512 = dest.with_name(dest.name + "512")
+    d512.mkdir()
+    for f in dest.iterdir():
+        if f.name != "spectra":
+            (d512 / f.name).symlink_to(f.resolve())
+    (d512 / "spectra").symlink_to((spectra512 / "spectra").resolve(), target_is_directory=True)
+    summary = {"base_records": n_base, "records": len(status), "added": at.height,
+               "unfeaturised": int((~cands["featurised"]).sum()), "universe_rows": universe.height,
+               "seconds": time.monotonic() - t0, "draw": str(out)}
+    (dest / "store.json").write_text(json.dumps(summary, indent=1) + "\n")
     log(json.dumps(summary))
     return summary
 
 
+def table(out: Path, dest: Path, spectra: Path, name: str) -> Path:
+    """A scoring directory `out`/`name` over the store at `dest` and the spectra pack of the groups directory
+    `spectra`: per query its truth, then every featurised candidate of its group."""
+    from casmi.spectra import SpectrumStore
+
+    d = out / name
+    d.mkdir()
+    pool = pl.read_parquet(dest / "pool.parquet").filter("featurised")
+    q = pl.read_parquet(out / "queries.parquet")
+    truth = q.select("qid", "group", cand=pl.lit(-1, pl.Int64), row="truth_row", ik14=pl.lit(""),
+                     is_true=pl.lit(True))
+    rest = q.select("qid", "group").join(pool.select("group", "cand", "row", ik14="key"), on="group").with_columns(
+        is_true=pl.lit(False))
+    t = (pl.concat([truth, rest], how="vertical_relaxed").sort("qid", "cand").with_columns(ok=pl.lit(True)))
+    t.write_parquet(d / "table.parquet")
+    q.select("qid", "spectra").write_parquet(d / "queries.parquet")
+    (d / "packed").symlink_to((dest / "packed").resolve(), target_is_directory=True)
+    (d / "spectra").symlink_to((spectra / "spectra").resolve(), target_is_directory=True)
+    (d / "build.json").write_text(json.dumps({"store": str(SpectrumStore().path), "rows": t.height,
+                                              "queries": q.height, "spectra": str(spectra)}, indent=1) + "\n")
+    return d
+
+
+def margins(t: pl.DataFrame, score: pl.Series) -> pl.DataFrame:
+    """Per (group, cand) of a scored table (`table`'s rows, `score` aligned): its largest margin over its query's
+    truth across the group's queries, and how often it beat it. A query whose truth went unscored, and an unscored
+    row, are left out."""
+    t = t.with_columns(score=score)
+    truth = t.filter("is_true").select("qid", truth="score").drop_nulls()
+    r = (t.filter(~pl.col("is_true")).join(truth, on="qid").drop_nulls("score")
+         .with_columns(margin=pl.col("score") - pl.col("truth")))
+    return r.group_by("group", "cand").agg(margin=pl.col("margin").max(), beats=(pl.col("margin") > 0).sum(),
+                                            queries=pl.len())
+
+
+def round_lists(budget: np.ndarray, pool: pl.DataFrame, groups_t: pl.DataFrame, mg: pl.DataFrame,
+                hard_share: float = HARD_SHARE, seed: int = 0) -> tuple[pl.DataFrame, dict]:
+    """A round's mined table (module docstring, "Lists"): per group of `groups_t` (group, pool: its size), from its
+    featurised candidates in `pool` with margins `mg`, its hard rows by margin (log-weight 0), then its uniform rows
+    (log-weight log(N_rest / m)). `budget`: per kgroups group, its list's non-truth rows."""
+    rng = np.random.default_rng((seed, 0x6C697374))
+    size = dict(groups_t.select("group", "pool").iter_rows())
+    pool = pool.filter("featurised").join(mg, on=["group", "cand"], how="left")
+    out, stats = [], {"hard": 0, "uniform": 0, "groups_short_uniform": 0, "hard_beaters": 0}
+    for part in pool.partition_by("group", maintain_order=True):
+        grp = int(part["group"][0])
+        b = int(budget[grp])
+        hard = (part.filter(pl.col("margin").is_not_null()).sort(["margin", "cand"], descending=[True, False])
+                .head(round(hard_share * b)))
+        rest = part.filter((pl.col("src") == "uniform") & ~pl.col("cand").is_in(hard["cand"].implode()))
+        m = min(b - hard.height, rest.height)
+        stats["groups_short_uniform"] += int(m < b - hard.height)
+        uni = rest[np.sort(rng.choice(rest.height, m, replace=False))]
+        # The pool rows the hard set takes out of the mass the uniform rows stand for: every catalogue row (all
+        # but kgroups' generated ones).
+        n_rest = size[grp] - int((hard["kind"] != REACH_GEN).sum())
+        logw = math.log(max(n_rest, m) / m) if m else 0.0
+        first = (pl.col("kind") == NEAREST) & (pl.int_range(pl.len()).over("owner", "kind") == 0)
+        out.append(pl.concat([
+            hard.select("group", "row", "kind", "key", near=pl.when(first).then(pl.col("owner")).otherwise(-1),
+                        logw=pl.lit(0.0, pl.Float32), src="src", margin="margin"),
+            uni.select("group", "row", "kind", "key", near=pl.lit(-1, pl.Int64), logw=pl.lit(logw, pl.Float32),
+                       src="src", margin="margin"),
+        ]))
+        stats["hard"] += hard.height
+        stats["uniform"] += uni.height
+        stats["hard_beaters"] += int((hard["margin"] > 0).sum())
+    t = pl.concat(out)
+    weighted = t.filter(pl.col("logw") > 0)["logw"]
+    stats |= {"groups": len(out), "rows": t.height,
+              "logw": {str(x): weighted.quantile(x) for x in (0.1, 0.5, 0.9)},
+              "hard_by_src": dict(t.filter(pl.col("logw") == 0).group_by("src").len().iter_rows())}
+    return t.drop("src", "margin"), stats
+
+
+def lists(out: Path, dest: Path, table_name: str, name: str, groups: Path = GROUPS, hard_share: float = HARD_SHARE,
+          log=print) -> dict:
+    """`dest`/lists_<name>.parquet from scores `name` of table `table_name` (`round_lists`), and its summary."""
+    g, _, _ = load_groups(groups)
+    grp = np.repeat(np.arange(len(g.g_off) - 1), np.diff(g.g_off))
+    budget = np.bincount(grp[g.l_kind != TRUTH], minlength=len(g.g_off) - 1)
+    d = out / table_name
+    t = pl.read_parquet(d / "table.parquet")
+    s = pl.read_parquet(d / "scores" / f"{name}.parquet")
+    assert s.height == t.height and (s["qid"] == t["qid"]).all()
+    lt, stats = round_lists(budget, pl.read_parquet(dest / "pool.parquet"), pl.read_parquet(dest / "groups.parquet"),
+                            margins(t, s["score"]), hard_share)
+    lt.write_parquet(dest / f"lists_{name}.parquet")
+    stats |= {"scores": str(d / "scores" / f"{name}.parquet"), "hard_share": hard_share}
+    (dest / f"lists_{name}.json").write_text(json.dumps(stats, indent=1) + "\n")
+    log(json.dumps(stats))
+    return stats
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("draw", "build", "select"))
-    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("stage", choices=("draw", "store", "table", "lists"))
+    ap.add_argument("--out", type=Path, required=True, help="the working directory (draw's output, the tables)")
     ap.add_argument("--groups", type=Path, default=GROUPS)
+    ap.add_argument("--store", type=Path, help="store/table/lists: the store directory")
+    ap.add_argument("--spectra", type=Path, help="table: the groups directory whose spectra pack is read")
+    ap.add_argument("--table", help="lists: the scoring table's name")
+    ap.add_argument("--name", help="table: its name; lists: the scores' name")
     ap.add_argument("--near", type=int, default=NEAR)
     ap.add_argument("--uniform", type=int, default=UNIFORM_ROWS)
     ap.add_argument("--members", type=int, default=MEMBERS)
-    ap.add_argument("--spectra", type=int, default=SPECTRA)
+    ap.add_argument("--spectra-per-query", type=int, default=SPECTRA)
+    ap.add_argument("--hard-share", type=float, default=HARD_SHARE)
     ap.add_argument("--workers", type=int, default=6)
-    ap.add_argument("--name", help="select: the scores' name")
-    ap.add_argument("--store", type=Path, help="select: the new store's directory (must not exist)")
     a = ap.parse_args()
     if a.stage == "draw":
-        draw(a.out, a.groups, a.near, a.uniform, a.members, a.spectra, workers=a.workers)
-    elif a.stage == "build":
-        build(a.out, a.workers)
+        draw(a.out, a.groups, a.near, a.uniform, a.members, a.spectra_per_query, workers=a.workers)
+    elif a.stage == "store":
+        store(a.out, a.store, a.groups, workers=a.workers)
+    elif a.stage == "table":
+        print(table(a.out, a.store, a.spectra, a.name))
     else:
-        select(a.out, a.name, a.groups, a.store)
+        lists(a.out, a.store, a.table, a.name, a.groups, a.hard_share)
 
 
 if __name__ == "__main__":
