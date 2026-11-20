@@ -21156,6 +21156,43 @@ the guard as job 22263.
 
 **Prediction.** At 16400, selection is within .01 of kin's .700 and
 truth NLL within .02 of kin's .413.
+
+**Revision: job 22267 killed at step 1100, guard completed, resubmitted.**
+- Job 22263 failed before training: the guard changed the S2 and
+  memorisation read terms, so the read index differed from base's.
+  Readers now index the unexcluded groups (commit e7bfe7f).
+- Job 22267 hit the GPU idle kill line at step 1100, before its
+  first checkpoint: 3.3 GPU-min spent, nothing kept.
+  - Loader wait was .98 of wall time over steps 100-200 and .45-.54
+    over 500-800; the GPU was idle .57 and .33 of those windows.
+  - The host load average was 110 on 24 cores, from other projects (an
+    emulator, tensorboard servers, a judge pack) and kswapd. kin's
+    stepping is unchanged at 31 ms/step wherever the loader kept up.
+  - So the cause is contention, not the model. The kill line is kept.
+    The rerun uses 4 loader workers instead of 2; workers do not change
+    the step stream.
+- The exclusion now binds the whole guard per its README:
+  - both panels' processed-guard-v2 copy overlays;
+  - the 51-owner supplement (`weights-v3/held-owners.parquet`; 23 owners
+    have no corpus record and are held by key alone) and its scan
+    closure.
+  Training spectra excluded: 180,028 to 180,104 (+76).
+- A review found 58 held structures still listed as training negatives:
+  drawn copies without a key and rows keyed otherwise than their
+  structure. `Groups.load` now re-keys every list row of a held
+  formula's group from its SMILES (598k rows, cached). That drops
+  exactly those 58, for 4,467 rows in all. mle reads no lists, so kin2
+  was unaffected; omni is.
+- Scans join on the guard's spec_id. It is the release ID that
+  `spectra_store/meta.parquet` stores, not the wpack2 physical row. All
+  252,560 guard scans that the store holds agree on owner.
+- **Selection.** The guard also covers checkpoint selection, and S1
+  holds 102 of its 882 truths as held structures. No arm here selects
+  by S1: kin2 takes ema_16400, and omni takes its scheduled final
+  checkpoint. S1 is read only, never used to choose. Kill lines on
+  S1 NLL can only stop a run.
+- Resubmitted: kin2-a 22279 and kin2-b 22280 (snapshot 48110e4a1856),
+  then W1 kin2 22281. Price as above; 3.3 GPU-min already spent.
 ### 2026-11-20 · omni2: out-of-sample omni + c2 fusion, cross-fitted over formula folds · CPU
 
 **Setup.** Bench v3 dev queries, which c2 never trained on. Predicted
