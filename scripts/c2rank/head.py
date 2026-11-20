@@ -600,7 +600,8 @@ def export(out: Path, dest: Path) -> None:
             t = keys.join(part.filter("read_ok").select("row", "spectrum_row", "score"), on=["row", "spectrum_row"], how="left")
             t.sort("row", "spectrum_row").write_parquet(dest / f"{arm[0]}.parquet")
             written[arm[0]] = int(t["score"].count())
-    bound = [SCAN / "pairs.parquet", SCAN / "tok.npy", *trained]
+    # the folds file binds the out-of-fold claim: a folded arm's model for a row never trained on its fold
+    bound = [SCAN / "pairs.parquet", SCAN / "tok.npy", SCAN / "folds.parquet", TABLE / "folds.parquet", *trained]
     report = {"arms": written, "pairs": sc.height, "bindings": {str(x): file_digest(x) for x in bound}}
     (dest / "manifest.json").write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps(report, indent=1))
