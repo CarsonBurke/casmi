@@ -920,3 +920,12 @@ cache. The expanded cap comparison consumed these with the prior
 control bank and uses the same scoring and read builders as
 `peak_cap_first/`. The folder contains matching cap64/cap128 states,
 config, price, and control receipts linked from ABLATIONS.
+
+`data/tmp/physics_20261119/no_caps_scope/` holds the 10,749 frozen
+W1 blocker edge rows, their 24,591 distinct issued drawing/physical
+scan requests, and the step-4737 coverage, baseline RR and projected
+peak-work receipt. Builder `scripts/physics/no_caps_scope.py`.
+It reads integrate2's audited cohort, the signed release archives
+and the native spectrum offsets without repeating fragment matching.
+Consumers are the full stored-peak likelihood comparison and its
+ABLATIONS entry.

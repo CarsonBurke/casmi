@@ -15612,3 +15612,61 @@ verified signed scan order and all 18,298 bank links in .036 CPU-s.
 [Fit receipt](data/tmp/physics_20261119/peak_cap_fit256/fit_cpu/usage.json) ·
 [Paired ranks](data/tmp/physics_20261119/peak_cap_fit256/control_read/control_rr.json) ·
 [Origin × Tanimoto](data/tmp/physics_20261119/peak_cap_fit256/bands/origin_bands.tsv).
+
+### Physics · Full stored peaks and censoring, step 1 scope
+
+Step 4737 scores each retained scan as the sum of normalized
+sqrt-intensity weights times log mixture density. The fragment term
+uses a softmax over every valid formula/ion item and Gaussian m/z
+error with domain scale, an absolute scale component, and a
+domain/polarity calibration offset. The competing term is
+candidate-independent uniform noise with density 1/max(precursor,50).
+The gate takes acquisition and observed peak features. The reported
+explained fraction is weighted posterior signal responsibility.
+Unmatched items compete for the item softmax denominator. The
+step-4737 score has no observed-region integral or learned intensity
+mark density. The separate kinetics reader already has soft
+detectability and renormalization, using the weakest kept peak and
+accounting for whether a spectrum was cut. Those terms are absent
+from step 4737.
+
+Writer and frozen c2 token reads use the 64 strongest peaks in
+`casmi.aligned.pack`, with no relative intensity floor there. F's
+weighted reader and the measured physics bank use up to 128.
+The fragment bank then masks the narrow precursor band. The analog
+cleaner applies its 1%-of-base-peak filter below precursor−1.6 Da
+before centroid merging. The shared corpus drops nonpositive or
+nonfinite peaks and m/z above precursor+2 Da, limits spectra to the
+512 strongest surviving peaks, and normalizes to the base peak.
+Absolute intensity and an instrument detection limit are absent from
+the registered scan table. The weakest retained mark is a measured
+order statistic. A censoring read needs a documented acquisition
+boundary or a detection model fit on independent training data.
+
+The frozen blocker cohort contains 10,749 pairs from 839 queries,
+24,591 distinct issued drawing/physical scan views and 1,901 scans.
+There are 598 scans over 128 stored peaks and 202 at the shared
+512 limit. The exact archive supplies 6,450 view scores and 1,307
+complete pairs, on which the archived truth-win fraction is .40092.
+That subset is selected by archive coverage. The full 2,750-query
+archive baseline is expected RR@25 .27399 for listed key reps and
+.25238 for listed plus all frozen c2 writes. Native-weighted values
+are .23709 and .17569. These are standalone frozen F likelihoods on
+the fixed rosters. The full archive has 4,420,017 finite physical
+views, 1,746,911 over 128 stored peaks. Full native peak work is
+714.28M events versus 329.04M at 128. The archive stores scalar
+likelihoods and cannot produce uncapped or censored scores itself.
+
+With the stock shape, extrapolation of f0fast's 145,260-view
+production run gives approximately 183 s device-service floor and
+715 s at measured production throughput for the whole archive. The
+new read has 2.17× native peak events, and requires a real-path
+benchmark for the above-cap scorer. The projected exact blocker
+read is 24.6k total views before envelope checks, with about 4 s of
+stock-shape throughput before setup. The inventory used 2.00 CPU-s,
+.906 GiB anon and 1.379 GiB RSS. No GPU. A first rejected inventory
+joined upstream scan labels, corrected by indexing the native peak
+offsets directly. Uncapped and censored RR are pending the score
+read and a defensible detection calibration.
+[Scope and archive baseline](data/tmp/physics_20261119/no_caps_scope/scope.json) ·
+[Bound views](data/tmp/physics_20261119/no_caps_scope/blocker_views.parquet).
