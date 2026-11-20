@@ -14,9 +14,11 @@ is .510 (submission 58583159); the top of the board is about .54. The public boa
 ## What is served (.510)
 1. Formula inference, then retrieval of same-formula candidates from a 91M-structure catalogue
    (PubChem, COCONUT, LOTUS) plus structural edits of seeds.
-2. W1 stage 1: an inverse model (spectrum and structure towers plus a cross head) scores candidates; top 500 kept.
-3. W1 stage 2: LightGBM over about 23 features (inverse, forward model F, library/analog similarity, popularity,
-   NP flags).
+2. W1 stage 1 (`ranker_g`): a LightGBM lambdarank over 123 features (54 base): inverse-model scores (spectrum and
+   structure towers plus a cross head), PubChem/COCONUT/LOTUS popularity and membership flags, NP-likeness,
+   library and analog similarity, formula statistics. No forward-model features. Top 500 kept.
+3. W1 stage 2 (`ranker_s2`): LightGBM over 141 features (57 base): the stage-1 families plus 18 forward-model (F)
+   features. Served models: `data/kaggle/casmi-overlay-v10-guided/data/models/`.
 4. Add 2 x c2 q: c2 is a spectrum+formula -> SMILES writer; q is its teacher-forced log-likelihood of a candidate.
 5. Insert up to 50 of c2's own written structures at bias -.5.
 
@@ -26,32 +28,63 @@ is .510 (submission 58583159); the top of the board is about .54. The public boa
   C2 panel scores .811 for the same pipeline.
 - All 154 truths are retrieved; the loss is ranking. Stage RR on H1 vs internal eval C2:
   stage 1 .368 vs .733; stage 2 .385 vs .788; W1+2q .386 vs .813; final .370 vs .811.
-  c2 adds almost nothing on H1, and 82.6% of the gap is already present at W1 stage 1.
+  c2 fusion adds almost nothing on H1, and inserting c2's writes costs .0167 there (19 regressions, 0 gains).
+  82.6% of the gap is already present at W1 stage 1, a ranker that leans on catalogue and NP features. (Split
+  differently, about 89% of the loss is after the top-500 cut; both are valid. The internal C2 panel is 779 pub,
+  536 e180, 113 np, so not like-for-like with H1. The cause of the stage-1 shift is open.)
+- Stage 2 destroys correct heads on H1: it keeps 23 of 41 correct stage-1 leaders, against 813 of 885 internally.
+  Where truths left the top 25 at c2 fusion (11 cases), 195 of the 200 entering rivals were preferred by c2 alone.
 - On H1, the stage-2 wrong winner shares the truth's formula in 106/108 cases; swapping popularity and catalogue
-  flags between winner and truth leaves the winner ahead in at least 102/108. The models do not read what
-  distinguishes isomers in a fresh lab's spectra.
-- Our internal eval is leaky toward memorisation: every one of the 250 enveda-np-examples molecules has spectra in
-  3-9 other training libraries (mean 7.3), and libraries re-deposit each other's records (13% of rows have a copy).
-- Working hypothesis (macro, `docs/macro-2026-11-20.md` section 1a): the hidden set's catalogue-present ranking is
-  much closer to H1 than to internal eval; eval gains transfer at roughly .5-.7. The hidden class mix is unknown;
+  flags between winner and truth leaves the winner ahead in at least 102/108 (with forward channels held fixed).
+  The truth had the higher PubChem popularity in 80/108; COCONUT/LOTUS membership favoured the rival 30 times, the
+  truth 3. Hypothesis, not established: the models do not read what distinguishes isomers in a fresh lab's spectra.
+- Internal eval is biased by how its truths were selected, not (as far as checked) by spectral leakage: C2/C3 query
+  molecules' spectra are withheld from training (`src/casmi/data/splits.py`, `train_excluded_mols.npy`). But the
+  public pool contains only COCONUT/LOTUS members and 249/250 np truths are in COCONUT, so catalogue and NP features
+  are a shortcut there. In the stage-1 attribution NP-likeness favoured the truth internally (-.97 SD) but the rival
+  on H1 (+.24 SD); 0 of 8 displaced H1 truths had an NP-likeness value vs 16 of 17 internally
+  (`data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/stage_loss/transfer/stage1_evidence/RESULT.md`).
+  Library series and relatives also inflate offline C3. Per-checkpoint split bindings were not audited.
+- Working hypothesis (macro, `docs/macro-2026-11-20.md` section 1a): H1 is a lower bracket for hidden
+  catalogue-present ranking, not an estimate; the A1 equations put it near .53-.56 (working range .48-.75), well
+  below internal .75-.81. Eval gains transfer at roughly .5-.7. The hidden class mix is unknown;
   absent-from-catalogue truths are a smaller lever than present-truth ranking.
+
+## Design principle (user, 2026-11-20)
+Beware a stack of components that are each locally decent but far from optimal as a whole; that describes the
+served pipeline (retrieval, two LightGBMs over ~140 hand-built features, a frozen writer score added at weight 2,
+inserts at a fixed bias). AlphaFold 3 is the reference for the alternative: one network whose architecture
+encodes the domain's priors (pair representations, triangle updates, atom/token hierarchy), trained end to end with
+objectives chosen so gradients reach every part (auxiliary distogram and confidence heads, diffusion with a
+mini-rollout, recycling), instead of separately fit stages. Our notes: `docs/papers/alphafold3.md` (sections 1-10;
+weak in places) and full texts under `data/tmp/af3_notes/` (af3_main, af3_si, af2_si). Read the design reasons,
+not just the layers. Earlier "one model" plans in this repo are `docs/one.md` and
+`docs/history/e2s-design-2026-11-11.md`; judge why they stalled before reusing them.
 
 ## Measured facts worth carrying
 - The information exists in the spectra: with measured reference spectra for every rival, a cosine-sum reader
   reaches .92 on Enveda-180 and .987 on public within-deposit (rivals almost never have references: 301/302,715).
-  For near isomers it lives in which of two shared fragments is stronger: on public queries the query sides with
-  the truth .807 of the time on such shared-peak intensity orderings (Astra, `data/tmp/toys_20261119/astra/CHALLENGE.md`).
+  Caveats: those panels have few rivals (35.5/7.1/2.1 per target), and across collections measured references
+  lose a third of near pairs (.344 error vs .014 within); H1 and the hidden set are cross-collection.
+  For near isomers it lives in which of two shared fragments is stronger: on 11 public queries the query sides with
+  the truth .807 [.650, .927] of the time on such shared-peak intensity orderings (Astra, `data/tmp/toys_20261119/astra/CHALLENGE.md`).
   Our forward model F does not capture this; real intensities do not help F against the rivals that beat the truth.
 - Rivals that beat the truth explain more peak intensity only through permissive explanations (multiple cuts,
-  H-shifts); restricting to a single exact cut removes their advantage. Explanations need a price.
-- Preprocessing throws away evidence: a 64-peak cap (and 118-peak bag quota for c2) and a 1% intensity floor drop
-  peaks exclusive to truth or rival on about a third of truth/rival pairs. The raw store keeps up to 512 peaks/scan.
+  H-shifts); restricting to a single exact cut removes their advantage (an association; cause open). That suggests
+  explanations need a price.
+- Preprocessing drops evidence: c2's 64-peak cap and 118-peak bag quota, and the analog reader's 1% floor, drop
+  peaks exclusive to truth or rival on about a third of truth/rival pairs (F, f0 and the inverse model read 128).
+  The raw store keeps up to 512 peaks/scan. Yet every test that added peaks back to an existing model was null
+  (full-peak c2 graft +.001, judge refit on all peaks +.0004): extra peaks help only a model that can use them.
 - c2 reads spectra well in a 2x2 interaction test (.93) but its serving score carries a spectrum-independent
   structure offset (.80). c2 also prefers its own writes over correct catalogue truths.
 - Closed (do not re-propose without a new reason): post-hoc readers and residuals over frozen scores (all null or
   negative), source detection, test-time label-shift EM, GeMS/DreaMS as extra columns or data, inverse
-  ensembles at stage 2, formula hedging, the stage-1 cut, GNPS-ext, test-set networking, small listwise or
-  hard-negative fine-tunes of c2 judged on .510 placement (-.006), one-switch edit search (+.003-.005 at best).
+  ensembles at stage 2, formula hedging, GNPS-ext, test-set networking. Every one was judged on internal eval only,
+  which does not transfer; they are closed as recipes, not as ideas. Not closed: the stage-1 top-500 cut costs .003
+  internally but .058 on H1; the one listwise c2 continuation (512 updates on 1,024 bags, a training design solvable
+  without reading spectra, confounded by a 118->64 peak change that explains 90% of its -.006) closes that design,
+  not discriminative training of c2. Edit search: D25 net -.001, one-edit ceiling about +.006.
   `docs/macro-bets-2026-11-20.md` lists these with evidence.
 
 ## Panels and their rules
@@ -61,7 +94,9 @@ is .510 (submission 58583159); the top of the board is about .54. The public boa
 - H1 (CASMI 2022, 154 present targets, `data/splits/panel_policy_fresh.parquet`): sealed; every further read needs
   the lead's approval and a pre-registered prediction.
 - Enveda-180 external Zenodo panel (`data/splits/panel_enveda_ext_frozen.parquet`, 110 keys / 109 formulas,
-  timsTOF): confirmation only. Its keys and formulas are embargoed from all training, including as negatives.
+  timsTOF): confirmation only. Embargo its keys and formulas from all new training, including as negatives
+  (79 of its 110 keys already appear as negatives in old decoy/F0/c2 tables). Its spectra were filtered to about
+  1% of base peak (median 18 peaks vs about 230 in the hidden test).
 - Data: never NIST or NIST-derived or proprietary libraries. Allowed sources are listed in `AGENTS.md`.
 
 ## Infrastructure
@@ -69,8 +104,8 @@ is .510 (submission 58583159); the top of the board is about .54. The public boa
   lives in the root `data/` (gitignored), use absolute paths. Stores are registered in `docs/data.md`; read it
   before deriving anything.
 - One RTX 5090 (32 GB), 24 cores, shared. GPU only through `mlq` (`scripts/e2s/submit.sh`), slices of 15 min or less.
-  Bring anything over 15 GPU-min total to the lead with a measured price. NVML driver mismatch: submit GPU jobs
-  with `--env PYTORCH_CUDA_ALLOC_CONF=expandable_segments:False` (submit.sh may already do this; check).
+  Bring anything over 15 GPU-min total to the lead with a measured price. The NVML driver mismatch cleared with
+  today's reboot; do not force `expandable_segments:False` unless NVML init fails again.
 - Record experiments in `ABLATIONS.md` on your branch (predictions before runs, results after). Commit and push
   your branch freely; the lead merges into the trunk. No Co-Authored-By or any self-credit in commits.
 - No Kaggle actions of any kind (datasets, kernels, submissions) without the user's approval via the lead.

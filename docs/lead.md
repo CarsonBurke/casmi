@@ -19,12 +19,15 @@ rules for every new agent: [briefs/2026-11-20/common.md](briefs/2026-11-20/commo
 |---|---|---|---|---|
 | bench: transfer-faithful dev panel and fast loop | agent f3b62d1e | codex 09f8da2b | [bench](briefs/2026-11-20/bench.md) | .worktrees/bench |
 | judge: same-formula ranker that transfers | agent 971d844a | claude opus, plan1 | [judge](briefs/2026-11-20/judge.md) | .worktrees/judge |
-| ideation: first-principles designs | agent d8c48fa4 | claude fable, claude/system | [ideation](briefs/2026-11-20/ideation.md) | root (read-only) |
+| ideation: first-principles designs | agent 11263690 | claude fable, 787a3e59 | [ideation](briefs/2026-11-20/ideation.md) | root (read-only) |
 | tta: test-time adaptation of c2 | 4a9df60e (agent eca59a16) | codex 09f8da2b | data/tmp/lead_briefs_20261120/tta.md | .worktrees/tta |
 
 Open lines from before the restart are listed in [briefs/2026-11-20/open-lines.md](briefs/2026-11-20/open-lines.md).
 
 ## User directives (binding)
+- 2026-11-20: the lead owns the project and every decision, including Kaggle; the user is an advisor.
+- 2026-11-20: beware many locally decent components that are far from optimal as a whole. AlphaFold 3 (architecture as prior, combined end-to-end training, objectives and gradient paths chosen with care) is the model of how to do it.
+- 2026-11-20: be careful with Fable usage. For ideation prefer Astra, Gemini Neon (`agy`) and Opus agents.
 - Goal: build something great with the potential for 100%, unbiased by what exists; judge parts by structural ceiling.
 - One model, smart architecture: one trunk with forward, prior and writer readouts; proceed fully and ambitiously.
 - The novel writer (truths in no database) is the most important part to get optimal. Do not conflate training data
