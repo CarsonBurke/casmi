@@ -15,6 +15,7 @@ import polars as pl
 
 from casmi import usage
 from casmi.data.mirrors import Mirrors
+from casmi.e2s.fragment_overflow import ExactFragmentStore
 from casmi.molstore import mol_cache
 from casmi.receipt import file_digest
 from scripts.physics.matched_panel import KG, S2
@@ -105,15 +106,30 @@ def bind_roster(bags, candidates):
     ids = found["row"].fill_null(-1).to_numpy()
     ok = ids >= 0
     states = np.full(len(ids), -1, np.int8)
-    states[ok] = cache.columns()["status"][ids[ok]]
+    store = ExactFragmentStore(cache)
+    states[ok] = store.status[ids[ok]]
+    states[np.isin(ids, list(store.extra))] = 0
     drawings = found.with_columns(fragment_status=pl.Series(states))
     source = bags.select("bag_id", "formula", spectrum_rows="spectra").sort("bag_id").with_row_index("qid")
     rows = (candidates.join(source, on="bag_id", validate="m:1")
             .join(drawings, on="smiles", validate="m:1").drop("smiles").sort("qid", "drawing_id"))
-    return rows, {"fragment_cache": cache.root.name, "cache_generation": cache.generation()}
+    return rows, {"fragment_cache": cache.root.name, "cache_generation": cache.generation(),
+                  "overflow_generation": store.overflow.generation(), "overflow_rows": len(store.extra)}
 
 
-def run(root, rounds, out, primary, independent, limit, search_limit=0):
+def admit_lists(roster, primary, minimum):
+    """Keep the truth and complete rivals only on bags with enough c2 negatives."""
+    complete = roster.filter(pl.col("fragment_status") == 0)
+    admitted = complete.group_by("qid").agg(
+        positives=pl.col("is_true").sum(),
+        own_c2=(~pl.col("is_true") & (pl.col("source") == "own_write") & (pl.col("producer") == primary)).sum(),
+    ).filter(pl.col("positives") == 1, pl.col("own_c2") >= minimum)
+    return complete.join(admitted.select("qid"), on="qid", how="semi")
+
+
+def run(root, rounds, out, primary, independent, limit, search_limit=0, minimum=2):
+    if not 1 <= minimum <= limit:
+        raise ValueError("The per-bag c2 minimum must be positive and at most the writer limit")
     # Use the registry reader so a half-published round or changed split seal cannot enter the fit.
     from casmi import hardneg
 
@@ -134,9 +150,7 @@ def run(root, rounds, out, primary, independent, limit, search_limit=0):
         candidates = pl.concat([candidates, search_rivals(bags, candidates, registry_search, search_limit).select(candidates.columns)])
     roster, fragment_basis = bind_roster(bags, candidates)
     coverage = roster.group_by("producer", "fragment_status").len().to_dicts()
-    complete = roster.filter(pl.col("fragment_status") == 0)
-    admitted = complete.group_by("qid").agg(pl.col("is_true").sum().alias("positives"), pl.len().alias("candidates"))
-    roster = complete.join(admitted.filter(pl.col("positives") == 1, pl.col("candidates") >= 2).select("qid"), on="qid", how="semi")
+    roster = admit_lists(roster, primary, minimum)
     absent = {primary, *independent} - set(roster.filter(pl.col("source") == "own_write")["producer"].drop_nulls())
     if absent:
         raise ValueError(f"No complete fragment-backed training negatives for {sorted(absent)}")
@@ -145,7 +159,8 @@ def run(root, rounds, out, primary, independent, limit, search_limit=0):
         table.write_parquet(out / f"{name}.parquet")
     return {
         **fragment_basis, "rounds": rounds, "root": str(root.resolve()), "primary": primary, "independent": independent,
-        "limit_per_writer": limit, "search_limit": search_limit, "bags": len(bags), "candidates": len(candidates),
+        "limit_per_writer": limit, "min_c2_per_bag": minimum, "search_limit": search_limit,
+        "bags": len(bags), "candidates": len(candidates),
         "fragment_bound_by_source": roster.group_by("source").len().to_dicts(),
         "provenance": provenance.group_by("producer").agg(pl.len(), bags=pl.col("bag_id").n_unique()).to_dicts(),
         "fragment_coverage": coverage, "fragment_bound_bags": roster["qid"].n_unique(),
@@ -163,6 +178,7 @@ def main():
     parser.add_argument("--primary", required=True, help="Exact c2 writer producer from the published registry")
     parser.add_argument("--independent", action="append", default=[])
     parser.add_argument("--limit", type=int, default=8)
+    parser.add_argument("--min-c2-per-bag", type=int, default=2)
     parser.add_argument("--search-per-source", type=int, default=0, help="Cap additional same-formula registry search and isomer draws")
     args = parser.parse_args()
     if args.search_per_source < 0:
@@ -171,7 +187,8 @@ def main():
     if any(args.out.iterdir()):
         parser.error("Use an empty output directory so failed reads cannot leave an older binding receipt")
     with usage.Scope() as scope:
-        report = run(args.registry, args.round, args.out, args.primary, args.independent, args.limit, args.search_per_source)
+        report = run(args.registry, args.round, args.out, args.primary, args.independent, args.limit,
+                     args.search_per_source, args.min_c2_per_bag)
     report.update(scope=scope.report(), main=usage.process())
     (args.out / "usage.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report, indent=2))

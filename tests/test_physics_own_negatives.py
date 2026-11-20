@@ -1,7 +1,7 @@
 import polars as pl
 import pytest
 
-from scripts.physics.own_negatives import own_lists
+from scripts.physics.own_negatives import admit_lists, own_lists
 
 
 def fixtures():
@@ -38,6 +38,18 @@ def test_independent_writer_cannot_substitute_for_required_c2():
     bags, obs = fixtures()
     with pytest.raises(ValueError, match="required producer"):
         own_lists(bags, obs.filter(pl.col("producer") == "c5"), ["F2"], [7], primary="c2", independent=["c5"], limit=8)
+
+
+def test_c2_minimum_counts_only_complete_own_writes_per_bag():
+    roster = pl.DataFrame({
+        "qid": [1] * 4 + [2] * 4 + [3] * 3,
+        "is_true": [True, False, False, False] * 2 + [True, False, False],
+        "source": ["truth", "own_write", "own_write", "own_write", "truth", "own_write", "own_write",
+                   "search_pool", "truth", "own_write", "own_write"],
+        "producer": [None, "c2", "c2", "c5", None, "c2", "c2", "c2", None, "c2", "c2"],
+        "fragment_status": [0, 0, 0, 0, 0, 0, 1, 0, -1, 0, 0],
+    })
+    assert admit_lists(roster, "c2", 2).equals(roster.head(4))
 
 
 def test_placement_trainer_keeps_complete_bags_from_both_writers():
