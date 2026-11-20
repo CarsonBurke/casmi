@@ -148,6 +148,73 @@ def annotate(pairs: dict[str, np.ndarray], off: np.ndarray, precursor_mz: np.nda
                     "same_mode": mode[a] == mode[b]}
 
 
+def pairs_with(store, mz: np.ndarray, intensity: np.ndarray, off: np.ndarray, precursor_mz: np.ndarray,
+               mode: np.ndarray, tol: float = TOL_BUILD) -> dict[str, np.ndarray]:
+    """The annotated candidate pairs (`candidate_pairs`, `annotate`) among a store's rows and new spectra (CSR `mz`,
+    `intensity` by `off`, m/z sorted within each, with their precursor m/z and mode), the store's rows numbered as in
+    the store and new spectrum i as `len(store) + i`: the pairs the store extended by them would have, less those
+    between two store rows. Only store rows whose peak count and largest m/z a new spectrum shares (within `tol`) are
+    read, which no pair under the rule can avoid."""
+    n_new, n_ref = np.diff(off), np.diff(store.peak_off)
+    if not len(n_new):
+        return {"a": np.zeros(0, np.int64), "b": np.zeros(0, np.int64), "dmz": np.zeros(0, np.float32),
+                "icos": np.zeros(0, np.float32), "n": np.zeros(0, np.int16), "dprec": np.zeros(0, np.float32),
+                "same_mode": np.zeros(0, bool)}
+    if n_new.min() < 1:
+        raise ValueError("a spectrum without peaks has no copy rule")
+    new_key = np.sort(n_new.astype(np.float64) * 1e5 + mz[off[1:] - 1])
+    ref_key = n_ref.astype(np.float64) * 1e5 + np.asarray(store.mz[store.peak_off[1:] - 1], np.float64)
+    at = np.searchsorted(new_key, ref_key - tol)
+    near = (at < len(new_key)) & (new_key[np.minimum(at, len(new_key) - 1)] <= ref_key + tol)
+    rows = np.flatnonzero(near & (n_ref > 0))
+    starts, stops = store.peak_off[rows], store.peak_off[rows + 1]
+    take = np.concatenate([np.arange(a, b) for a, b in zip(starts, stops, strict=True)]) if len(rows) else \
+        np.zeros(0, np.int64)
+    both_off = np.concatenate([[0], np.cumsum(stops - starts), np.cumsum(n_new) + (stops - starts).sum()])
+    both_mz = np.concatenate([np.asarray(store.mz[take], np.float64), mz.astype(np.float64)])
+    both_in = np.concatenate([np.asarray(store.intensity[take], np.float32), intensity.astype(np.float32)])
+    pairs = candidate_pairs(both_mz, both_in, both_off.astype(np.int64), tol)
+    precursor = np.concatenate([store.precursor_mz[rows], precursor_mz]).astype(np.float64)
+    modes = np.concatenate([store.meta["mode"].to_numpy()[rows], np.asarray(mode)])
+    pairs = annotate(pairs, both_off, precursor, modes)
+    index = np.concatenate([rows, len(store) + np.arange(len(n_new))]).astype(np.int64)
+    keep = pairs["b"] >= len(rows)  # at least one new spectrum (b > a)
+    return {k: (index[v[keep]] if k in ("a", "b") else v[keep]) for k, v in pairs.items()}
+
+
+def copies_in(store, mz: np.ndarray, intensity: np.ndarray, off: np.ndarray, precursor_mz: np.ndarray,
+              mode: np.ndarray, n_min: int = N_MIN) -> np.ndarray:
+    """The store rows that copy (`is_copy`) one of the spectra given (CSR `mz`/`intensity` by `off`, m/z sorted within
+    each, with precursor m/z and mode), under any structure. A smaller `n_min` also takes the rows whose shorter peak
+    lists agree under the rest of the rule: not told from an independent acquisition of the ion, but read the same,
+    which is what an evaluation exclusion must withhold."""
+    keep = np.diff(off) > 0
+    if not keep.any():
+        return np.zeros(0, np.int64)
+    if not keep.all():
+        take = np.concatenate([np.arange(off[i], off[i + 1]) for i in np.flatnonzero(keep)])
+        mz, intensity = mz[take], intensity[take]
+        off = np.concatenate([[0], np.cumsum(np.diff(off)[keep])])
+        precursor_mz, mode = np.asarray(precursor_mz)[keep], np.asarray(mode)[keep]
+    pairs = pairs_with(store, np.asarray(mz, np.float64), np.asarray(intensity, np.float32), off, precursor_mz, mode)
+    copy = is_copy(pairs, n_min=n_min) & (pairs["a"] < len(store))
+    return np.unique(pairs["a"][copy])
+
+
+def copies_of(store, rows: np.ndarray, n_min: int = N_MIN) -> np.ndarray:
+    """The store rows, other than `rows`, that copy (`copies_in`) one of the store's `rows` under any structure."""
+    rows = np.unique(np.asarray(rows, np.int64))
+    rows = rows[np.diff(store.peak_off)[rows] > 0]
+    if not len(rows):
+        return np.zeros(0, np.int64)
+    starts, stops = store.peak_off[rows], store.peak_off[rows + 1]
+    take = np.concatenate([np.arange(a, b) for a, b in zip(starts, stops, strict=True)])
+    off = np.concatenate([[0], np.cumsum(stops - starts)])
+    found = copies_in(store, store.mz[take], store.intensity[take], off, store.precursor_mz[rows],
+                      store.meta["mode"].to_numpy()[rows], n_min)
+    return np.setdiff1d(found, rows)
+
+
 def _compute(store: Path) -> dict[str, np.ndarray]:
     from casmi.spectra import SpectrumStore
 
