@@ -116,7 +116,7 @@ class EditProposer:
             self.seeds.update({s: extra.seed(extra.find(s)) for s in missing})
         self.missing_seeds = len(missing)
 
-    def expand(self, parents, blocked, depth, *, width=WIDTH, drawings=DRAWINGS, exchanges=EXCHANGES):
+    def expand(self, parents, blocked, depth, *, width=WIDTH, drawings=DRAWINGS, exchanges=EXCHANGES, key_workers=0):
         rows = []
         counters = dict(exchange_menu=0, construction_checks=0, fallback_products=0, shortlisted_drawings=0,
                         missing_seed_graphs=self.missing_seeds, seed_queries=0)
@@ -141,7 +141,7 @@ class EditProposer:
         edits = pl.DataFrame(rows, schema={**schema, "operation": pl.String}, orient="row")
         drawings = cached_values(self.cache, edits["operation"].to_list(), make_drawings,
                                  {"smiles": pl.String}, workers=0, key="operation").drop_nulls("smiles")
-        ids = metric_keys(drawings["smiles"].unique().to_list(), workers=0).rename({"key": "metric_key"})
+        ids = metric_keys(drawings["smiles"].unique().to_list(), workers=key_workers).rename({"key": "metric_key"})
         ids = ids.with_columns(drawing=pl.Series([drawing_id(s) for s in ids["smiles"]], dtype=pl.String))
         parsed = edits.join(drawings, on="operation", validate="m:1").join(ids, on="smiles", validate="m:1")
         return shortlist(parsed, blocked, width=width), counters

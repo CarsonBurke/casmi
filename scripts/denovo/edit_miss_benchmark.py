@@ -22,27 +22,10 @@ CUTS = (16, 32, 128, 256, 512)
 SEED_COLS = ["qid", "formula", "metric_key", "smiles", "drawing", "in_library"]
 
 
-def seal(data, out):
-    """Only this adapter can see evaluation keys. Allowed parent slots are filled after deletion."""
-    frozen = data / FROZEN
-    seal = json.loads((frozen / "release512.json").read_text())
-    for f in ("panel.parquet", "bags.parquet", "release512.parquet", "stock.parquet"):
-        if file_hash(frozen / f) != seal["outputs"][f]:
-            raise ValueError(f"Frozen yardstick changed: {f}")
-    panel = pl.read_parquet(frozen / "panel.parquet").filter((pl.col("cls") == "C3") & ~pl.col("stock_present"))
-    if len(panel) != 138 or panel["headline"].sum() != 96:
-        raise ValueError("Expected exactly 138 C3 full-roster misses, 96 below .7")
-    keys = panel.select("qid", metric_key="key")
-    split = pl.read_parquet(data / "splits/queries.parquet", columns=["key"]).with_row_index("qid")
-    if keys.join(split.rename({"key": "metric_key"}), on=KEY, how="anti").height:
-        raise ValueError("The edit statistics' frozen held-out keys differ from the competition identities")
-    qids = panel.select("qid")
-    queries = pl.read_parquet(frozen / "bags.parquet").join(qids, on="qid", how="semi").rename(
-        {"w1_formula": "formula"},
-    ).sort("qid")
+def bind_sources(data, queries, keys, *, verify_donors=True):
+    """Construct blind allowed parents and stock membership from evaluator-owned identities."""
+    qids = queries.select("qid")
     actual = pl.scan_parquet(data / ORDER).join(qids.lazy(), on="qid", how="semi").collect()
-    if actual.join(keys, on=KEY, how="semi").height:
-        raise ValueError("At least one exact target key occurs in the full native roster")
     native = pl.scan_parquet(data / ROWS).select(
         *KEY, "ik14", "source", "issued_smiles", "in_library", "w1_raw_rank",
     ).join(qids.lazy(), on="qid", how="semi").collect()
@@ -63,10 +46,14 @@ def seal(data, out):
     ).collect()
     library = reference_structures(["mol_id", "smiles", "key"]).cast({"mol_id": donors.schema["mol_id"]})
     donors = donors.join(library.rename({"key": "library_key"}), on="mol_id", validate="m:1")
-    certificates = metric_keys(
-        donors["smiles"].unique().to_list(), workers=0,
-    ).rename({"key": "metric_key"})
-    donors = donors.join(certificates, on="smiles", validate="m:1")
+    if verify_donors:
+        certificates = metric_keys(
+            donors["smiles"].unique().to_list(), workers=0,
+        ).rename({"key": "metric_key"})
+        donors = donors.join(certificates, on="smiles", validate="m:1")
+    else:
+        # The registered reference library stores exact competition keys by mol_id.
+        donors = donors.with_columns(metric_key=pl.col("library_key"))
     alias_rows = donors.join(keys.rename({"metric_key": "target_key"}), on="qid", validate="m:1").filter(
         (pl.col("target_key") == pl.col("library_key")) | (pl.col("target_key") == pl.col("metric_key")),
     )
@@ -88,11 +75,36 @@ def seal(data, out):
     ).drop_nulls("formula")
     if len(seeds.join(keys, on=KEY, how="semi")):
         raise ValueError("Deleted target remained in the proposal request")
+    return seeds, actual.select(*KEY), len(donors), len(alias_rows)
+
+
+def seal(data, out):
+    """Only this adapter can see evaluation keys. Allowed parent slots are filled after deletion."""
+    frozen = data / FROZEN
+    seal = json.loads((frozen / "release512.json").read_text())
+    for f in ("panel.parquet", "bags.parquet", "release512.parquet", "stock.parquet"):
+        if file_hash(frozen / f) != seal["outputs"][f]:
+            raise ValueError(f"Frozen yardstick changed: {f}")
+    panel = pl.read_parquet(frozen / "panel.parquet").filter((pl.col("cls") == "C3") & ~pl.col("stock_present"))
+    if len(panel) != 138 or panel["headline"].sum() != 96:
+        raise ValueError("Expected exactly 138 C3 full-roster misses, 96 below .7")
+    keys = panel.select("qid", metric_key="key")
+    split = pl.read_parquet(data / "splits/queries.parquet", columns=["key"]).with_row_index("qid")
+    if keys.join(split.rename({"key": "metric_key"}), on=KEY, how="anti").height:
+        raise ValueError("The edit statistics' frozen held-out keys differ from the competition identities")
+    qids = panel.select("qid")
+    queries = pl.read_parquet(frozen / "bags.parquet").join(qids, on="qid", how="semi").rename(
+        {"w1_formula": "formula"},
+    ).sort("qid")
+    actual = pl.scan_parquet(data / ORDER).join(qids.lazy(), on="qid", how="semi").collect()
+    if actual.join(keys, on=KEY, how="semi").height:
+        raise ValueError("At least one exact target key occurs in the full native roster")
+    seeds, blocked, analog_rows, aliases = bind_sources(data, queries, keys)
     queries.write_parquet(out / "queries.parquet")
     seeds.select(*SEED_COLS, "source").write_parquet(out / "parents.parquet")
-    actual.select(*KEY).write_parquet(out / "blocked.parquet")
+    blocked.write_parquet(out / "blocked.parquet")
     return {"queries": len(queries), "parents": len(seeds), "parent_sources": seeds.group_by("source").len().to_dicts(),
-            "analog_rows": len(donors), "aliases": len(alias_rows), "missing_hypotheses": queries["formula"].null_count(),
+            "analog_rows": analog_rows, "aliases": aliases, "missing_hypotheses": queries["formula"].null_count(),
             "sources": {str(data / name): file_hash(data / name) for name in (ORDER, ROWS, DONORS / "donors.parquet")},
             "statistics": {f: file_hash(data / TABLES / f) for f in Generator.FILES},
             "requests": {f: file_hash(out / f) for f in ("queries.parquet", "parents.parquet", "blocked.parquet")}}
