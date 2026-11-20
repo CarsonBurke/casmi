@@ -43,8 +43,33 @@ def serving() -> pl.DataFrame:
     inv = pl.scan_parquet(EV / "scores/inv_v3_frag.parquet").select(*KEYS, "joint_mean").join(
         df.lazy().select(KEYS), on=KEYS, how="semi").collect(engine="streaming")
     df = df.join(inv, on=KEYS, how="left")
+    # truth as the metric defines it: the row's competition key (casmi.chem.metric_key: stereo-free,
+    # tautomer-canonical InChIKey-14, cached by SMILES) equals the query's key. The ranked file's is_true is older and
+    # misses keys whose ik14 differs (kept as is_true_ranked for audit).
+    from casmi.eval.candidates import metric_keys
+
+    mk = metric_keys(df["smiles"].drop_nulls().unique().to_list(), 4)
+    q = pl.read_parquet(ROOT / "data/splits/queries.parquet", columns=["key"]).with_row_index("qid")
+    df = (df.rename({"is_true": "is_true_ranked"}).join(mk.rename({"key": "mkey"}), on="smiles", how="left")
+          .join(q.rename({"key": "qkey"}), on="qid", how="left")
+          .with_columns(is_true=(pl.col("mkey") == pl.col("qkey")).fill_null(False)).drop("qkey"))
     tf = df.filter("is_true").group_by("qid").agg(tf=pl.col("formula").first())
     return df.join(tf, on="qid", how="left").with_columns(group=pl.col("formula") == pl.col("tf"))
+
+
+def collapse(mkey: np.ndarray, v: np.ndarray, t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """One row per metric key (rows sorted by key; a null key stays its own row): the key's best finite value (NaN if
+    none is scored) and whether it is the truth."""
+    known = np.array([k is not None for k in mkey])
+    if known.all() and len(mkey) and (mkey[1:] != mkey[:-1]).all():
+        return v, t
+    vk, tk, mk = v[known], t[known], mkey[known]
+    start = np.flatnonzero(np.r_[True, mk[1:] != mk[:-1]]) if len(mk) else np.zeros(0, np.int64)
+    w = np.where(np.isfinite(vk), vk, -np.inf)
+    best = np.maximum.reduceat(w, start) if len(mk) else w
+    best = np.where(np.isfinite(best), best, np.nan)
+    tt = np.logical_or.reduceat(tk, start) if len(mk) else tk
+    return np.r_[best, v[~known]], np.r_[tt, t[~known]]
 
 
 def rr_reorder(df: pl.DataFrame, col: str | None) -> pl.DataFrame:
@@ -54,8 +79,10 @@ def rr_reorder(df: pl.DataFrame, col: str | None) -> pl.DataFrame:
     truth, never tied; an unscored truth is a miss); other formulas keep their W1 values. col None = W1 itself."""
     out = []
     for (qid,), g in df.filter(pl.col("tf").is_not_null()).group_by("qid"):
+        g = g.sort("mkey")
         v = g["rank_score"].to_numpy().astype(np.float64)
         t = g["is_true"].to_numpy()
+        mkey = g["mkey"].to_numpy()
         grp = g["group"].to_numpy()
         new = v.copy()
         if col is not None:
@@ -72,6 +99,8 @@ def rr_reorder(df: pl.DataFrame, col: str | None) -> pl.DataFrame:
                 sv[o] = m[rid]
                 gv[ok] = sv
             new[grp] = gv
+        # the issued list holds one row per metric key: each key keeps its best-scored drawing
+        new, t = collapse(mkey, new, t)
         out.append((qid, float(grouped_rr(np.zeros(1, np.int64), t, new)[0])))
     return pl.DataFrame(out, schema=["qid", "rr"], orient="row")
 

@@ -239,7 +239,7 @@ def read(out: Path) -> None:
         # the check that bag 0 re-reads the served values
         chk = r.select(pl.corr("writer", "c2_canon").alias("writer~c2_canon"), (pl.col("writer") - pl.col("c2_canon")).abs().max().alias("max_abs_diff"))
         print(chk)
-        serv = pl.read_parquet(HEAD / "serving.parquet", columns=["qid", "ik14", "is_true", "rank_score", "group", "tf"])
+        serv = pl.read_parquet(HEAD / "serving.parquet", columns=["qid", "ik14", "is_true", "mkey", "rank_score", "group", "tf"])
         serv = serv.join(r.drop("is_true", "c2_canon", "c2_prior", "fwd_readout"), on=["qid", "ik14"], how="left").join(
             rows.select("qid", "ik14", "c2_canon", "c2_prior", "fwd_readout"), on=["qid", "ik14"], how="left").with_columns(
             c2_pmi=pl.col("c2_canon") - pl.col("c2_prior"))
@@ -250,8 +250,12 @@ def read(out: Path) -> None:
         res = res.join(rr_reorder(serv, None).select("qid", rr_W1="rr"), on="qid", how="left")
         for c in cols:
             res = res.join(rr_reorder(serv, c).select("qid", pl.col("rr").alias(f"rr_{c}")), on="qid", how="left")
-        side = r.filter("is_true").group_by("qid").agg(w_side=pl.col("writer_side").mean(), f_side=pl.col("fwd_ll_side").mean())
+        side = r.drop("is_true").join(serv.select("qid", "ik14", "is_true"), on=["qid", "ik14"]).filter("is_true").group_by("qid").agg(w_side=pl.col("writer_side").mean(), f_side=pl.col("fwd_ll_side").mean())
         res = res.join(side, on="qid", how="left")
+        arb = pl.read_parquet(HEAD / "arbiter.parquet", columns=["qid", "w1_right", "c2_right", "w"])
+        res = res.join(arb, on="qid", how="left").with_columns(
+            cell=pl.when(pl.col("w1_right") & pl.col("c2_right")).then(pl.lit("both_right")).when("w1_right").then(pl.lit("w1_only"))
+            .when("c2_right").then(pl.lit("c2_only")).otherwise(pl.lit("both_wrong")))
         res.write_parquet(out / "rr.parquet")
         pl.Config.set_tbl_rows(60)
         pl.Config.set_tbl_cols(30)
@@ -261,6 +265,11 @@ def read(out: Path) -> None:
             print(name)
             print(res.filter(f).group_by("pool", "cls").agg(pl.len(), nb=pl.col("nb").mean(), *[pl.col(c).mean().round(3) for c in rc],
                                                              w_side=pl.col("w_side").mean().round(3), f_side=pl.col("f_side").mean().round(3)).sort("pool", "cls"))
+        print("C2 by W1 x c2 cell (queries with >= 4 bags)")
+        print(res.filter(pl.col("cls") == "C2", pl.col("nb") >= 4).group_by("pool", "cell").agg(pl.len(), *[pl.col(c).mean().round(3) for c in rc])
+              .sort("pool", "cell"))
+        jw = res.filter(pl.col("cls") == "C2", pl.col("w").is_not_null(), pl.col("nb") >= 4)
+        print("C2 np+pub judge-weighted (>= 4 bags):", {c: round(float((jw["w"] * jw[c]).sum() / jw["w"].sum()), 4) for c in rc})
     print(scope.report())
 
 
