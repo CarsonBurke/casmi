@@ -715,6 +715,10 @@ uses the existing packed spectra, graph store and f0 read for new supported pair
 Its `rr.parquet` and `evaluation.json` feed the T-D decision. Compute receipts and
 retained outputs for the completed read are recorded in ABLATIONS.
 
+`cost_reconciliation.json` reconciles the T-D framework's decode timers with the
+wrapper and the actual scheduled lane counts. It reads the T-D decode and E2S
+usage receipts, and is consumed by the T-D ablation.
+
 `hit_paths.parquet` (2,468 B) pins each successful T-D draw to its exact tape and
 matched D1 spelling row, if present, with both log probabilities. `hit_paths.json`
 (667 B) records the numerical comparison and scoped CPU use. Builder
@@ -898,3 +902,230 @@ full-bank cache slices. Arithmetic, temperature-specific log-mean-exp
 and future reweighting can all read the same scalars. The cached
 [fixed-bank comparison](../data/tmp/cached_rerank_20261120/fixed_lse.json)
 reused them for beta 1 with no scoring rerun.
+
+### D5 blind retained-graph compatibility
+
+`data/tmp/partial_graph_20261119/` stores one cached-graph assay on the 200 T-D
+archive misses. `masks.parquet` (147,145 B; 6,368 rows) binds query, parent
+competition key and drawn-graph SID to each blind mask. `compatibility.parquet`
+(160,714 B; same rows) adds strict and relaxed target embedding outcomes, search
+trials and status. `queries.parquet` (4,482 B; 800 rows) includes one record per
+query, parent selector and removal size, including queries with no mask.
+`result.json` (2,982 B) provides group counts and resource use. Builder
+`python -m scripts.denovo.partial_graph` reads the T-D plan, holdout and L2 SID
+tables, and the registered drawn graph store. No structures or descriptors are
+added to that store. Consumers are the D5 entry in ABLATIONS and the de novo
+generation decision note.
+
+### D6 same-path probability replay
+
+`data/tmp/denovo_mass_20261119/` uses the existing 200-query T-D restart tape and
+the corresponding D1 spelling rows. `paths.parquet` is the frozen 92,491-row union,
+with exact uint8 token byte strings, EOS status, draw multiplicity, incremental
+log probability and optional D1 spelling row. `nonfinite.parquet` records 200 query
+denominators and `prepare.json` binds the T-D and replay stores by SHA-256. Builder
+`scripts/denovo/mass_replay.py` also produces `teacher.parquet`, independent
+teacher-forced log probabilities on those path IDs. `scripts/denovo/mass_partition.py`
+reuses T-D lexical chemistry and the registered metric-key cache for
+`path_keys.parquet` (49,642 valid-formula finished sampled paths). It resolves
+candidate truth matches and possible same-query drawing aliases by actual key. Other
+single-drawing skeleton classes use a query-local identity under the registered
+metric-key skeleton invariant. The absolute key on those rows can be null.
+The same script groups the stored probabilities into `path_labels.parquet`,
+`drawings.parquet`, `keys.parquet` and `truth.parquet`. Stage JSON files record
+coverage and resources. `sampled.json` retains the provisional incremental-only
+partition and all four sampled truth hits. Consumers are the D6 experiment and
+training decision.
+
+### D7 canonical path parity
+
+`data/tmp/denovo_parity_20261119/` binds the 18 same-canonical Astra archive-gap
+cases to their corresponding D1 canonical paths. `paths.parquet` (36 rows, 8,105 B)
+stores per-path scores at FP32 and BF16. `positions.parquet` (1,550 rows, 23,902 B)
+stores token IDs and each of the four compared scores. Builder
+`scripts/denovo/canonical_parity.py` uses the historical aligned checkout, A checkpoint,
+wpack2 and the registered Astra/D1 scores. It writes `result.json` (1,626 B) with
+resource counts. A scoped Polars reduction of the path table writes `bridge.json`
+(1,156 B) with the direct CUDA comparison and conditional unshared-mass bound.
+Consumers are D7 and the graph-mass decision.
+
+### D8 and D9 F-readable steering
+
+`data/tmp/td_20261119/readable.json` (3,707 B) opens D4's F-readable subset in
+the completed T-D paired outcomes without rescoring. Builder `scripts/denovo/td_readable.py`;
+consumer is the D8 entry in ABLATIONS.
+
+`data/tmp/denovo_steer_20261119/preflight.parquet` contains one row for each of
+the 564 clean-z misses (9.6 KiB). `preflight.json` records rank-stratified held-out
+F prediction and scoped cost. The earlier all-pairs variant is in `all_pair_preflight.json`. The builder is `scripts/denovo/steering_preflight.py`.
+`guide.parquet` (1.6 MiB) binds 564 spectrum/formula rows, the 200 T-D fresh
+restart rows, and 323,328 sparse transitions, action tokens and soft scores.
+`guide.json` gives capacity, vocabulary, SHA-256 and scoped cost. Builder
+`scripts/denovo/steering_plan.py` uses the registered L2 and holdout F scores,
+wpack2 and the T-D plan. Consumers are `scripts/denovo/steering_decode.py`,
+the D9 ablation and `scripts/denovo/steering_eval.py`.
+
+`reuse_formula.json` records zero mismatches in the 200 reused query formulas.
+The transient D9 submit service was paused when the lead held further writer
+work for the shared precision correction and native benchmark. The paired decoder
+and its predictions remain available. Fresh F scoring depends on actual capped
+shape counts.
+
+### Fixed crossed bags and prefix branch support
+
+`data/tmp/denovo_crossed_20261120/` binds 132 clean-z query rows to 259
+own/donor physical scan pairs and 660 exact drawn graph SID/token rows.
+`pairs.parquet` (8.7 KiB) and `drawings.parquet` (20 KiB) are bound by
+`plan.json`. Builder `scripts/denovo/crossed_bags_plan.py` reuses T-C donors,
+native spectrum rows, wpack2, corpus structures and the shared graph index.
+`f_views.parquet` (29 KiB), `scores.parquet` (26 KiB) and `queries.parquet`
+(7.4 KiB) hold raw F views, F/A candidate scores and query interactions.
+`scripts/denovo/crossed_bags_score.py` streams cached F step-4737 members and
+reads A on CPU. `scripts/denovo/crossed_bags_sensitivity.py` produces
+`sensitivity.json` (3.8 KiB), with checkpoint receipts and score-margin
+direction by T-C rival role. Consumers are the D10 ablation and value-head plan.
+
+`data/tmp/denovo_value_20261120/` records signed guarded first128 R2 native
+candidate branch support. `branches.parquet` holds 512 path divergences and
+D10 formula eligibility; `preflight.json` binds the published physical side
+and reports support. `prepared_only.json` is the preliminary c5-only witness and
+`overlap.json` the exact D10 identity/formula/scan check. Builder is
+`scripts/denovo/value_branches.py`. It reuses guarded candidate token offsets and
+adds no molecular descriptors. Consumers are D11 and the prefix-value prototype.
+
+### Native CUDA crossed read and training teacher requests
+
+`data/tmp/denovo_crossed_cuda_20261120/` holds the D12 CUDA read of D10's
+identical draws and native scans. `teacher.parquet` (660 rows) stores A's masked
+and unmasked own/donor scores. `scores.parquet` adds archived F and
+`queries.parquet` stores per-query contrasts. `result.json` binds inputs and
+scope. Builder `scripts/denovo/crossed_bags_cuda.py`, job 21954. Consumers are
+the q parity and continuation-generation decisions.
+
+D13 adds `teacher_{pairs,draws,requests}.parquet` to
+`data/tmp/denovo_value_20261120/` for 76 signed native training bags, 152 exact
+matched scans and 1,520 unique (graph SID, corpus spectrum row) F observations.
+`teacher_plan.json` binds both training embargoes and the branch/source SHA.
+Builder `scripts/denovo/value_teacher_plan.py` reuses official physical stores.
+`scripts/denovo/value_teacher_labels.py` binds the returned F scores and
+derives crossed terminal targets. `scripts/denovo/value_rollouts.py` writes
+A's `rollout_tokens.npy`, `rollout_logp.npy` and the binding and occupancy
+tables once job 21964 succeeds. Consumers are the physics teacher export and
+the prefix-state adapter.
+
+### Native writer benchmark
+
+`data/tmp/denovo_writer_bench_20261120/baseline.parquet` binds all 2,750 exact
+.510 query ranks, true competition keys, formula clusters, source, W1 score,
+weights and exposure flags to Astra's signed 524-query far C3 head metric.
+`baseline.json` stores input SHAs, counts and CPU usage. Builder and optional
+paired list scorer `scripts/denovo/writer_benchmark.py`; consumes
+`challenge_native_sim/binding/joint_incumbents_2750`, the release order,
+eval_lists/v1 truth and existing mix24 witnesses. Consumer is writer-arm
+evaluation. It uses the existing Astra issuer and derives no new chemistry.
+
+Astra's sealed CASMI 2022 catalogue-deleted tier is a separate prospective
+writer read. Its private mask stays inside the trusted harness. Writer consumers
+receive blinded bags and provenance-screened per-query views. Natural and
+deleted formula, memory, proposal and guide caches have separate bindings.
+The historical writer benchmark above retains its own rank and source ledger.
+[Sealed binding receipt](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/catalogue_deleted/binding.json) ·
+[Integration contract](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/catalogue_deleted/INTEGRATION.md)
+
+### Native judge-guided edit search
+
+`data/tmp/judge_search_20261120/` stores the 64-qid native .510 edit pilot.
+`queries.parquet` (4 KiB) binds W1 formula and measured acquisition row IDs;
+`release_order.parquet` (632 KiB) is the complete original order for these
+queries. `anchors.parquet` (68 KiB) gives 1,024 exact issued drawings, with
+509 tagged as initial parents. `wave1.parquet` (76 KiB) contains 892 novel
+keys, exact drawings, edit depth and parent lineage. `judge_wave1.parquet`
+(116 KiB) is the 1,916-row blinded physical scoring request.
+`prepare.json` binds the outputs and resource use. `prepare_v0.json`
+records the cold proposal cost before the final issued-SID binding.
+`initial_graphs/<seed-set SHA256>/structures.arrow` (1.5 MiB) extends
+the existing reach SeedGraphs layout for 441 missing physical seed strings.
+`data/cache/rdkit-*/judge_edit_drawings/` (32 KiB initially) caches bounded
+`cuts.couple` results keyed by the marked core and substituent strings
+(the distinct attachment operation, separate from the reactive-site
+couplings cache). Competition keys use the existing `metric_keys_nostereo`
+store. Builder is `scripts/denovo/judge_search.py`; consumers are the
+independent judge export and Astra's issuer.
+[Search contract](history/judge-search-2026-11-20.md)
+
+D13's completed A tapes in `data/tmp/denovo_value_20261120/` are
+`rollout_tokens.npy` (6.1 MiB), `rollout_logp.npy` (156 KiB),
+`rollout_bags.parquet` (76 training bags, 8 KiB) and
+`rollout_occupancy.parquet` (304 checked prefixes, 12 KiB). The builder
+and checkpoint are bound in `rollout.json`. The planned continuation
+head was retired at the judge-search pivot.
+
+### Full .510 roster miss ledger
+
+`data/tmp/roster_misses_20261120/` covers the 151 exact competition keys
+missing from the complete native .510 order. `misses.parquet` (~32 KiB)
+binds weighted query, stage, formula and indexed catalogue-witness fields.
+`raw_hits.parquet` and `pool_hits.parquet` (~6 KiB total) retain the
+underlying masked retrieval and W1 pool matches. `by_source.tsv` groups
+these by source, formula correctness and observed mass window. The
+two C2 retrieval discrepancies have `alias_mass_check.parquet` (~5 KiB),
+which binds all matching certified aliases to their source DB formula and
+mass. The scope receipts include `receipt.json`, `initial_receipt.json`,
+`alias_receipt.json`, and the projected mass parity read
+`mass_reconstruction.json` (150 paired observations). One query without
+an archived mass keeps only a separate estimate.
+
+Builder `scripts/denovo/roster_misses.py` consumes the frozen denovo
+baseline, eval_v2/candidates, eval_v2g/pool and eval_lists/v1, plus rerank's
+`catalogue_c3.parquet` and the checked-out `scripts.rerank.catalogue_c3`
+membership reader. The reader uses the shared isomer index,
+skeleton certificates and metric-key cache. Consumers are the D15
+ablation and the lead's macro allocation.
+
+### Same-token precision replay
+
+`data/tmp/denovo_precision_20261120/` holds D16 receipts. `cuda.json`
+(~3 KiB) contains one 43-position archived T-D replay, with the named
+prefix and suffix scores, historical D1/incremental references and GPU
+job 22002 resource measurements. Builder
+`scripts/denovo/precision_replay.py` reads the T-D plan/token tape, A
+checkpoint and wpack2 without materialising additional structures.
+`layers.json` (~60 KiB) contains four eager CPU traces (two paths × two
+precisions) and paired output-rounding interventions, built by the
+sibling `layers.py` from the same checkpoint and archived D1 spellings.
+`operator.json` (~1 KiB) retains the negative first small-model result.
+Consumers are the D16 ablation and the independent q precision work.
+
+D17 adds `positions.tsv` (~12 KiB) and `positions.json` (~1 KiB) to
+`data/tmp/denovo_precision_20261120/` for the 43 scored positions of the
+single q172005 path under BF16 and FP32. They contain chosen and maximum
+logit differences, normalization terms and chosen-token log probabilities.
+Builder `scripts/denovo/path_positions.py` checks the raw tape against
+the D1 spelling and uses the same registered A checkpoint, wpack2 and T-D
+evidence rows. Consumer is the decoder parity reference and D17.
+
+D15's `protocol_summary.tsv`, `protocol_by_source.tsv` and
+`protocol_receipt.json` (about 2 KiB combined) are the evaluation-safe
+regrouping produced by `roster_misses.py --protocol`. These summaries
+classify every C3 miss as absent by construction and restrict catalogue
+retrieval and cut categories to C1/C2. The original `by_source.tsv`
+and indexed-witness fields are a current-membership audit and must stay
+out of the candidate and guide pipelines. The receipt also counts the
+predeclared C3 nearest-library < .7 writer slice.
+
+### Frozen independent writer yardstick
+
+`data/tmp/writer_yardstick_20261120/` holds the reusable 512-draw
+benchmark produced by `scripts/denovo/writer_yardstick.py`.
+`panel.parquet` (68 KiB) retains the 2,750 signed evaluation labels and
+weights. `bags.parquet` (36 KiB) binds the native physical acquisition
+IDs and archived W1 formula. `stock.parquet` (22 MiB) stores 1,314,419
+fixed W1 identities and F0 scores, with exact C3 target keys removed.
+The archive baseline `release512.parquet` (116 KiB) stores one row per
+query with reach and independent ranking results. Its source/similarity
+breakdown and receipts appear in `release512.tsv` and `release512.json`.
+`calibration.json` (8 KiB) binds the A1 and W0 probe replays and transport
+scenarios. All inputs are existing stores. The labelled panel and
+background are evaluator-only. Future arm results are keyed by the
+arm binding hash and use the same immutable background and judge.
+[Protocol and arm contract](history/writer-yardstick-2026-11-20.md)

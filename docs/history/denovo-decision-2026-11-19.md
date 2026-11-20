@@ -49,8 +49,9 @@ estimate of the gain from a new objective. [D1](../../data/tmp/denovo_20261119/d
 
 The original representation bet was to train on the **mass of a graph under the actual proposal law**,
 with spectrum-specific correction learned against competitors that the writer would emit.
-The D4 revision below defers that objective and prioritizes transfer of measured spectrum
-evidence. The original design uses the writer as both an evidence reader and a generator,
+D4 identifies measured spectral evidence that could inform the writer. Astra's archive
+replay shows the cached traversal subset is insufficient to choose between objective changes
+and spectral conditioning. The original design uses the writer as both an evidence reader and a generator,
 compatible with the shared trunk and its cached graph and spectrum views. It differs from changing the mixture of
 series-adjacent simulations or choosing local atom tokens with exact fragment support.
 
@@ -107,12 +108,33 @@ a local score delta to the hidden leaderboard. [Support bounds](../../data/tmp/t
 
 ## Population sensitivity and the next completion test
 
-Astra owns the issuer and cross-fitted admission. D0 is a historical replay. Generation
-experiments pass the whole identity roster to Astra's `build_roster` and `admission`.
-New distinct keys use virtual ranks after the original list, canonical c2 q and independent
-F where available. A new generator overlay needs its own held-out read. The primary fit
-was pending when this was written. Astra's hard-head replay lost .0246 native-judge RR
-against .510. [Issuer contract](../../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/CONTRACT.md) ·
+Astra owns the issuer and cross-fitted admission. D0 is a historical replay. Use the
+issuer implemented on kinetics-readahead in `f316e3f`. Build one roster per query with
+`build_roster`. Collapse external draws by competition key and remove keys already in
+the release. Give the remaining rows virtual ranks greater than max(25, list length),
+canonical c2 q, frozen F summed over the actual spectral bag, and null c2 sampling
+rank unless observed. Pass the untouched .510 order as `old_order` to `admission`
+for the trace and `serve_query` for the issued first 25 keys. Abstention reproduces
+the full original order, including short lists. Record the action, key and one-based
+ranks, expected RR change, head and write probabilities, and protection flag. Reused
+archive queries use their held-source fit. For external queries, read
+`future_queries` from the selected issuer JSON (`emitter_evaluate.json` for the
+frozen primary and `aprime_evaluate.json` for the predeclared secondary).
+Pass its `final.coef`, `gate` and `threshold` through the issuer API. Freeze the
+selection before opening the overlay outcomes and check it on independent data
+under a fixed proposal and verifier-call budget.
+
+On the historical .510 c2-origin roster, the primary missed its native-judge
+gate at −.00021 [−.00325, +.00317]. The predeclared A′ secondary scored +.00108
+[−.00165, +.00460] on the native judge and +.00813 under uniform weights.
+The matched one-promotion oracle gained +.02131 native judge with known truth,
+or +.00836 with rank one held fixed. These bounds cover movable, release-admitted
+c2 writes. The native interval includes zero for each fit. Keep the primary
+and secondary separate on the prospective writer overlay. The earlier hard-head
+replay lost .0246 native-judge RR against .510.
+[Issuer contract](../../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/CONTRACT.md) ·
+[Primary and oracle](../../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/RESULT.md) ·
+[A′ secondary](../../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/APRIME.md) ·
 [Hard-head outcomes](../../data/tmp/toys_20261119/astra/challenge_f0_placement/head_lock/outcomes.json)
 
 D2 shows why the choice depends on both chemistry and achievable rank. At assumed absent
@@ -139,14 +161,11 @@ catalogued. It supplies no verified catalogue-absent examples for this compariso
 [GNPS2 cohort](../../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/gnps2_direct_gold/RESULT.md)
 
 A labelled validation panel estimates the response of each regime. Private proportions
-need private availability labels or additional observations and a transport model. If such
-a probe is authorized, prepare two diagnostic packets with candidates outside the entire
-W1 key pool. Use archived c2-only keys in one and exact keys unique to the new generator
-in the other, with comparable issued-rank budgets. Freeze response vectors on the crossed
-labelled panel. A meaningful probe requires substantially different ratios of scores
-between the candidate populations, after allowing for public-like cases and score
-uncertainty. Historical score vectors leave public and Enveda-180 C3 compatible at the same
-zero signature, and the existing transport missed the held-out .510 release by .0755.
+remain unidentified. The 24-anchor transport sensitivity, at fourfold source leverage,
+allows .097–.395 W1 full-pool absence and .091–.365 joint C3 absence. These are feasible
+ranges conditional on the transport assumptions. The clean-z and Enveda-180 C3 response
+curves should be evaluated across this range. Submit to Kaggle on a credible gain.
+[24-anchor sensitivity](../../data/tmp/toys_20261119/astra/challenge_f0_placement/mix24/RESULT.md)
 
 For the next generation mechanism, test whether a **blindly chosen retained subgraph**
 leaves a learnable completion task. On 100 old misses, the closest of A's first 32 writes
@@ -215,8 +234,11 @@ truth–rival score interaction between true and wrong bags. Proceed with F supe
 where F has surplus query-specific separation over A. A strong writer interaction
 paired with a bad formula-only margin favors the blind retained-scaffold experiment.
 Run the numerical replay on identical sampled paths if collecting fresh draws.
-Astra's path-mass audit found missing mass or numerical discrepancies on hits, so
-the nine-spelling delta cannot establish an effect of a new training objective.
+Astra's path-mass audit found 124 archive hits against 74.4 expected from nine paths.
+Among 531 targets with cached P512 at most .01, the archive found 11 against .262
+expected. Sampled mass exceeds cached mass by more than one nat on 21 original hits.
+The cached subset understates reach on these cells, and the historical archive discarded
+the tokens needed to distinguish alternate mass from numerical implementation differences.
 [Independent mass audit](../../data/tmp/toys_20261119/astra/challenge_decoder_mass/RESULT.md)
 
 **Cost before scheduling.** There are at most 470 donor-supported T-C bags. A five-graph,
@@ -270,3 +292,100 @@ The ≥5 retained-extra gate failed. The next candidate for the physics interfac
 evidence-conditioned decoder or completion mask that can change the encoding of a retained
 graph. F's score of the whole parent provides too weak a basis for choosing a fixed lexical
 stem in this experiment. [Paired outcomes](../../data/tmp/td_20261119/evaluation.json)
+
+## D5 revision after the cached graph assay
+
+At 40% connected removal, the 200 T-D misses gave 39 strict matches for F-selected
+parents and 23 for A, including 14 and 12 NP-like matches respectively. These results
+fail the .38 pooled and .30 NP-like advancement gate. Relaxing bond orders, charges,
+hydrogens and attachment constraints gave 79 and 67 matches. That leaves softer
+topology features open. Advance the paired own/donor evidence test for continuation
+values first. A tested hard mask can take credit only on compatible targets. After
+reweighting NP-like queries, F's strict compatibility is .219 among clean-z old misses.
+At rank five, full compatible-miss conversion, and no displacement, the fourfold
+mix24 sensitivity gives +.0035 to +.0142 gross for the pure clean-z-like response.
+The earlier fixed-formula Enveda-180 C3 reach ceiling gives +.0016 to +.0065 under
+the same rank and admission assumptions. Evaluate after Astra's existing issuer
+and preserve the uncertainty in the private mix.
+[D5 outcomes](../../data/tmp/partial_graph_20261119/result.json)
+
+## D7 parity on the matched archive-gap canonical paths
+
+The archive stores a sum of distinct sampled path probabilities by drawing, and the
+D1 estimate sums nine fixed paths. A matching canonical drawing leaves token overlap
+unknown. On the 18 such archive-gap cases, fixed D1 canonical paths give a maximum
+incremental-to-teacher gap of .000029 nat in CPU FP32 and .493 nat in CPU BF16. Formula
+mask gains are below .001 nat and EOS scores agree. The exact-token replay leaves
+historical compiled CUDA differences open. Judge the graph-marginal objective on
+full same-path replay and ultimately on new exact-key reach.
+[D7 results](../../data/tmp/denovo_parity_20261119/result.json)
+
+## F-readable steering after D7
+
+The T-D overlap with the frozen F-readable group shows that hard prefixes can
+move a few keys into the top 25. It also shows unchanged raw reach and lower RR
+than the matched restart in the overlap. The next cheap test uses shrinkage-based
+continuation values from all archived writes and keeps every baseline-legal token.
+Its held-out high-versus-low F trial reaches .612 concordance overall and .622
+on the 322-readable cell. The guide uses terminal F and can inherit structural
+selection effects. Natural exact-key results decide its value.
+[Paired plan](../../data/tmp/denovo_steer_20261119/PREDICTIONS.md)
+
+The integrated proposal path should use query-level peak states at generation.
+Physics currently exports drawing-dependent per-scan and per-peak features. Those
+are targets for distillation or inputs cached for retrieved complete candidate
+drawings. For novelty, supervise the prefix decoder on measured true and emitted
+rival completions with those per-peak features as a training-time teacher. Use
+the same terminal drawings with matched donor and own bags to isolate the spectral
+part of the evidence. At decoding time condition on the current prefix hidden
+state and the existing query peak latents, and output a soft value per next action.
+This permits new subgraphs and ring closures. Compare the integrated head, archived
+guide and fresh A at equal output and F budgets, with a matched-donor ablation.
+The generation line owns proposals and uses Astra's frozen issuer for mixed-list
+evaluation. The physics line owns fragment features and their physical alignment.
+
+## Fixed-graph gate and division of work
+
+On D10's strict support, F gains .330 in truth preference on its own scan bags
+against matched wrong bags. A loses .038 on the same physical pairs and exact
+drawings. The surplus is .367 [.271,.464] overall and .420 on 119 F-readable
+misses. T-C's candidate selection and five NP-like queries limit transport.
+Use the guarded signed native c2 side for a value-head warm start and preserve D10
+formula groups. There are 125 formula-disjoint fit bags and 500 branch pairs after
+excluding the three shared formulas. Physics owns completed-drawing features and
+their scan binding with c2-rank. Generation owns A's natural trajectories and
+prefix residual. Start with scalar completed-graph own/donor targets; train a
+small residual per possible next action and use natural A trajectories for prefix
+occupancy. Keep the native vs shuffled spectrum control and matched A restart.
+[Crossed results](../../data/tmp/denovo_crossed_20261120/result.json) ·
+[Value protocol](../../data/tmp/denovo_value_20261120/PREDICTIONS.md)
+
+## Sealed CASMI 2022 writer gate
+
+Evaluate new writer arms in Astra's paired 156-bag natural and exact catalogue-deleted
+views. The 154 initially catalogue-present bags measure the intervention. The two
+already-absent bags are equality controls under matched inputs and RNG. Each view gets
+its own native formula selection and complete .510 baseline. Use 512 matched raw draws
+per query per generator arm, the frozen placement fit, and the same capped verification
+and admission budgets. Evaluate each policy on the same physical proposal batch.
+Report exact generation and issued recall, RR@25 and displacement, including zero and
+unsupported rows, and audit equality of inputs and outputs on both controls.
+
+The trusted harness removes every physical row carrying the sealed competition key
+before search, formula selection, neighbour retrieval, memory softmax or truncation,
+including cross-formula aliases and contributions to aggregates. The blind inference
+process receives only the allowed views and bags. The historical C3 filter is scoped
+to its original cohort. Regenerated exact hits remain eligible with blinded lineage
+and separate evidence. The approved frozen checkpoint weights can be shared; each
+query-specific retrieval, edited parent, feature or guide is bound to its view. T-D
+and D9 historical ranked rival archives are unqualified inputs for this tier. The
+first eligible use of either mechanism needs its guide rebuilt inside each allowed
+view, with independently logged proposal lineage.
+
+Before queueing, have Astra verify full active-provider coverage, aliases, backfill
+and control equality, and price actual physical requests. A two-view, two-generator
+case at the frozen cap uses 319,488 raw trajectories before any physical cache reuse.
+The two W1 reruns and matched scoring need their own measured prices. The exact
+intervention and the historical 524-query far-C3 head metric have separate baselines.
+[Sealed rule](../../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/catalogue_deleted/RULE.md) ·
+[Trusted-harness integration](../../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/catalogue_deleted/INTEGRATION.md)

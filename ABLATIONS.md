@@ -14751,6 +14751,30 @@ separately measured. A-prefix arm wall includes the first width-eight kernel com
 The A, F and restart arms executed 5.25M, 5.31M and 7.62M model lane-steps respectively.
 Their balanced panel is a deliberate NP oversample relative to all 564 misses.
 
+The 224.40 s wrapper time reconciles to 169.96 s across the three arm timers
+(59.17 restart, 63.58 A-prefix, 47.21 F-prefix), 2.04 s first graph setup and
+52.41 s outside those timers. The latter covers startup, weight/pack loading,
+evidence and encoder work, cache updates and final tape publication. No trace
+splits these components. The 16.36 s A-prefix minus F-prefix wall gap includes
+first-use width-eight compilation and different per-query execution; it is
+not an isolated compile measurement. The arm timers combine decoder / attention /
+KV traffic, short prefill loops, CUDA graph launches, active-lane polling and
+host transfer. Actual paid work was 18.116M suffix and .063M width-eight prefill
+positions. Scaling the original 12 s dense-only floor to that schedule gives
+about 15.36 s. F verification was a separate lease.
+
+The arms already shared one process, spectrum encode, width-512 decode workspace
+and width-eight one-token prefill kernel. The 8/16/24-token stem lengths vary
+Python loop count while keeping the prefill kernel shape. A 32-query encoder
+block and its 8-query tail can have different compiled shapes. For a future
+different steering arm, bind a verified Inductor cache, use a single encoder
+block shape including the tail, and separately time load, first encode/compile,
+prefix prefill, steady graph replay, and tape copy/flush on the real job. Fixed
+prefix steering failed its gate and is closed. The follow-up four-query RR
+read was skipped. The archived four-hit contest below is descriptive and
+does not reopen the arm.
+[Lease accounting](data/tmp/td_20261119/cost_reconciliation.json).
+
 Keying parsed 199,302 raw lexical forms once across all arms, more than predicted
 but inside the CPU estimate. It used 134.09 scoped CPU-s and .840 GiB anonymous peak;
 four normalization workers used 96.25 CPU-s. Graph SIDs for the four retained-hit
@@ -15808,3 +15832,709 @@ memory. The current W1 submit entry point passes the explicit CPU budget to
 all three LightGBM passes. These measurements use the frozen base-pass
 booster and matrix. The frozen Kaggle overlay retains its own ranker source.
 [Ranker thread-budget receipt](data/tmp/pipefast_20261120/guided-rank-threads.json)
+### D5 · Blind retained-graph compatibility on T-D clean-z misses (2026-11-19)
+
+The same 200 archive misses supplied two blind menus of four parents, selected by
+A order or F score. For each parent, remove a connected breadth-first region at
+20% or 40% of heavy atoms from either of two deterministic roots. Freeze masks before
+examining target graphs. Strict matching requires the retained induced graph to
+preserve typed bonds, elements, charges, and the hydrogen count and degree at
+non-ports. An atom on the removed region's boundary can change its hydrogen count
+and attach to a new piece. Relaxed matching retains elements and induced connectivity
+and frees the other constraints. Both labels use a single archived target drawing per
+competition key. They measure compatibility with the menu, with no completion model.
+
+| Removed | Parent selector | Strict NP / other | Relaxed NP / other | Strict / relaxed unresolved |
+|---:|:---|---:|---:|---:|
+| 20% | A | 5 / 3 | 17 / 7 | 0 / 0 |
+| 20% | F | 7 / 13 | 15 / 18 | 0 / 1 |
+| 40% | A | 12 / 11 | 40 / 27 | 1 / 3 |
+| 40% | F | 14 / 25 | 46 / 33 | 0 / 8 |
+
+Each stratum contains 100 queries. Both menus cover 796/796 planned parents per
+selector, and one non-NP query has no parent in either. All 6,368 emitted masks
+had a usable truth drawing and matched heavy atom count. Unresolved counts exclude
+queries with a confirmed hit. Strict support at 40% is .195 for F and .115 for A,
+below the forecast and the .38 overall/.30 NP advancement gate. Relaxed F support
+is .395 (at most .435 if all unresolved searches succeed). The large relaxation gain
+shows retained topological overlap under jointly relaxed constraints. D5 is closed
+and hard-mask completion stops. The continuation-value read and fit remain on
+hold. The F-selected parent menus preserve more strict support than the A menus
+on this panel, mostly on other chemistry.
+
+Reweighting F's strict 40% support by the 157/564 NP-like share among all archive
+misses gives .219. At 564/688 old misses and mix24's fourfold-leverage .097–.395
+full-pool absence, that implies +.0035 to +.0142 gross MRR at rank five under the
+pure clean-z-like response and perfect conversion of compatible misses. Astra
+admission and zero displacement are assumptions in this calculation. The earlier
+fixed-formula Enveda-180 C3 headroom yields +.0016 to +.0065 over the same absence
+range at rank five, before selection. The D5 mask assay covers clean z. Private
+population weights remain unidentified.
+
+The scoped run read 1,771 distinct cached graphs and did 129,057 strict and 1,105,759
+relaxed candidate trials. It used 5.914 CPU-s with the unit-test-warmed matcher, .407
+GiB peak process RSS, .170 GiB peak anonymous scope memory and zero GPU. The strict
+embedding, ports, explicit hydrogen and mask tests passed.
+[Predictions](data/tmp/partial_graph_20261119/PREDICTIONS.md) ·
+[Frozen masks](data/tmp/partial_graph_20261119/masks.parquet) ·
+[Mask labels](data/tmp/partial_graph_20261119/compatibility.parquet) ·
+[Query rows](data/tmp/partial_graph_20261119/queries.parquet) ·
+[Counts and costs](data/tmp/partial_graph_20261119/result.json) ·
+[Builder](scripts/denovo/partial_graph.py).
+
+### D6 · Same-token replay of the T-D restart (2026-11-19)
+
+Astra's independent archive check finds 124 correct keys against 74.4 expected from
+D1's nine cached paths. The ≤.01 estimated-P512 cell has 11 hits against .262
+expected. Sampled-path log mass is more than one nat higher than the cached subset
+on 21 hits. This undermines the interpretation of D1's draw budgets as describing
+complete identities. The historical archive discarded raw paths, leaving alternative
+traversals and implementation differences unresolved.
+[Astra archive check](data/tmp/toys_20261119/astra/challenge_decoder_mass/RESULT.md)
+
+D6 reuses all 102,400 unrestricted T-D restart draws on the 200 old misses, without
+new generation. The union includes 90,692 distinct sampled paths and 92,491 paths
+when merged with D1. The 221 finite unfinished draws are included in replay parity
+and excluded from finished molecule mass. No incremental score varies across repeated
+paths. The SHA-bound final preflight used 2.93 CPU-s, .313 GiB process RSS and .160 GiB
+anonymous scope peak. GPU job 21839 independently teacher-forces all unique paths
+using the original spectral bags, checkpoint and formula law. The mass accounting uses each
+path once per query and separates canonical-drawing identity from competition keys.
+[Predictions](data/tmp/denovo_mass_20261119/PREDICTIONS.md) ·
+[Finite path roster](data/tmp/denovo_mass_20261119/paths.parquet) ·
+[Binding and cost](data/tmp/denovo_mass_20261119/prepare.json).
+
+CPU pre-read: 49,642 exact-formula completed paths give 47,202 query/drawing
+classes and 47,060 query/metric-key classes, including 138 multi-drawing keys.
+Only 930 distinct drawings required explicit metric-key lookup. The registered
+skeleton invariant resolves the membership of the remaining singleton classes.
+Summed over queries, the sampler assigns 1.123 observed mass to nonmodal paths
+within drawings and .178 to nonmodal drawings within keys. Among the 1,303
+multipath drawings, the median nonmodal path share is .112. Three of four restart
+truths, including the single NP-like hit, use paths absent from D1. These results
+use incremental probabilities. Same-law truth union and parity await the separate
+teacher read.
+
+The first all-drawings normalization was stopped after 606 CPU-s and 196.5 s wall
+when throughput missed forecast. Systemd reported 1.3 GiB total memory peak and
+661.5 MiB swap peak. There is no process RSS receipt from that interrupted run.
+The exact membership redesign reduced the number of canonical key requests
+from 47,196 to 930 and used 17.71 CPU-s, .757 GiB process RSS and .613 GiB peak
+anonymous across workers. The sampled only aggregation used 1.27 CPU-s and .307
+GiB process RSS. The CPU publisher waits on successful completion of job 21839.
+[Key coverage and resources](data/tmp/denovo_mass_20261119/key.json) ·
+[Sampled-only mass](data/tmp/denovo_mass_20261119/sampled.json).
+
+### D7 · Priority parity diagnosis of Astra's 18 canonical-drawing gaps (2026-11-19)
+
+Astra's `same_canonical` joins on the output drawing. The historical reach reader
+deduplicates raw token trajectories at first EOS, canonicalizes their structures,
+then saves the logsumexp of the drawn structure's distinct sampled paths. D1 sums
+its fixed nine token paths. The historical reach table omits the underlying tokens,
+so overlap and log probability of matching historical draws remain unknown. Under
+the hypothetical common numerical law, the archive-to-cache ratios imply at least
+.698 of sampled drawing mass outside D1 in every one of these 18 cases (median
+lower bound .884). The inference is conditional on parity for the historical run.
+
+Force the exact D1 canonical token paths for these 18 queries through both readers
+in the archived aligned checkout. Checkpoint, query acquisition selection and
+formula counts agree. Both branches use the same unaugmented evidence. The
+sampler uses temperature one, the formula mask, first EOS and a summed score.
+Run independent eager CPU readers with math SDPA and report per-position scores.
+
+| Comparison over 18 identical token paths | FP32 maximum absolute difference (nat) | BF16 maximum absolute difference (nat) |
+|:---|---:|---:|
+| Incremental vs D1 teacher | .000029 | .492628 |
+| Incremental vs saved D1 CUDA teacher | .535363 | .527205 |
+| Incremental vs D1 on the EOS position | 0 | 0 |
+| Native unmasked teacher vs D1 unmasked | 0 | 0 |
+
+The formula mask adds at most .000651 nat, median .00019. The observed BF16
+difference on exact paths is compatible with attention and rounding differences.
+This read leaves the historical compiled CUDA sampler's numerics unresolved. Native
+q is an unmasked token sum on the fixed inputs checked here. Candidate features on
+other evidence or lengths require separate validation. D6 supplies an actual
+sample-tape comparison with the newer RNG-fixed T-D runtime.
+
+The first attempt hit a rank-one-mask restriction in fused CPU SDPA. Systemd recorded
+6.96 CPU-s and 2.3 GiB total peak memory before it exited. The math-SDPA read used 10.21
+scoped CPU-s, 1.168 GiB process RSS, .750 GiB peak anonymous and zero GPU. It scored
+775 active and 972 scheduled positions per reader/precision. The scalar bridge used
+.096 CPU-s. Reported to the lead and Astra.
+[Predictions](data/tmp/denovo_parity_20261119/PREDICTIONS.md) ·
+[Path scores](data/tmp/denovo_parity_20261119/paths.parquet) ·
+[Per-token scores](data/tmp/denovo_parity_20261119/positions.parquet) ·
+[Scope and totals](data/tmp/denovo_parity_20261119/result.json) ·
+[CUDA bridge](data/tmp/denovo_parity_20261119/bridge.json) ·
+[Replay](scripts/denovo/canonical_parity.py).
+
+### D8 · T-D on the frozen F-readable subset (2026-11-19)
+
+D4 defines 322/564 F-readable archive misses by forced-truth F RR@25 against
+the old writer contestants. T-D's independently frozen 200-query sample contains
+110 of the 322, including 45 NP-like. Both F-prefix and fresh A recover four raw
+keys in this overlap. After the common 32-new-key cap and F ranking with the
+catalogue and original writes, three F-prefix and one fresh-A truth earn top-25
+credit. The F wins occur on other chemistry, and the fresh A win is NP-like.
+Mean RR@25 in the overlap is .00622 for F-prefix and .00909 for fresh A. Outside
+the overlap neither arm obtains credit. The raw and credited counts on all 200
+are 4→3 versus 4→1, with mean RR .00342 versus .00500. These are observations on
+110 of the 322. Fixed F prefixes remain below their advancement gate.
+The join used 1.25 CPU-s, .154 GiB peak process RSS and zero GPU.
+[Prediction](data/tmp/td_20261119/PREDICTIONS.md) ·
+[Outcome](data/tmp/td_20261119/readable.json) · [Reader](scripts/denovo/td_readable.py).
+
+### D9 · Soft F continuation guide evidence and frozen paired test (2026-11-19)
+
+Estimate F-based terminal weights from the original same-query writer archive.
+Condition on the observed prefix, shrink the weight to its parent's value, and
+shift a legal token logit by the child-minus-parent log weight. Unsupported children
+enter an absorbing neutral state. This avoids committing the whole beginning of
+one selected molecule. F can reflect structure preferences as well as spectral
+information, so the preflight alone is evidence for transfer across emitted
+candidates.
+
+Hold out a deterministic quarter of the archived keys. Within held-out original
+A-rank quartiles, compare the inferred trajectory score on pairs with different
+cached F. Macro concordance is .5843 on 558/564 supported overall, .5905 on 317/322
+supported F-readable, and .5864 on 155/157 NP-like. For 98.1% of the readable cases,
+at least one D1 spelling reaches a nonneutral learned edge. Its first such
+position has median 1.5. These coverage values use known paths. The prior gate
+(.55 overall, .52 NP-like, .70 support, .50 coverage) passes. The frozen all-rival
+guide uses 118,187 archive keys and 323,328 sparse edges. It shares 200 matching
+fresh-restart tape rows with T-D and contains all 564 archive misses. Preflight
+used 4.45 CPU-s and .276 GiB process peak. Freeze used 4.61 CPU-s and .378 GiB process
+peak. Both use zero GPU. The first freeze invocation stopped at import before
+loading data, and the published freeze uses the novel-read holdout builder.
+
+The paired test stages supply 512 draws and at most 32 new F-scored keys per arm.
+Primary endpoints are tie-aware reach@25 on all 322 F-readable and all 564, with
+the same full formula catalogue and fixed archived writes. Reusing the verified
+200 fresh restarts reduces new sampling to 928 query/arm runs. The GPU test is
+priced and unsubmitted pending the independent D6 numerical replay.
+[Preregistration and costs](data/tmp/denovo_steer_20261119/PREDICTIONS.md) ·
+[Per-query preflight](data/tmp/denovo_steer_20261119/preflight.parquet) ·
+[Coverage and resources](data/tmp/denovo_steer_20261119/preflight.json) ·
+[Guide table](data/tmp/denovo_steer_20261119/guide.parquet) ·
+[Guide binding](data/tmp/denovo_steer_20261119/guide.json).
+
+Independent review detected the initial all-pairs versus preregistered high/low F
+definition and the missing formula text in the guide. The corrected high/low preflight
+gives .6124 overall, .6222 F-readable, and .6182 NP-like at the same support counts.
+A readable truth path touches a nonneutral edge past token four on 86.96% of the
+322. This remains support on known paths. The revised CPU stages used 4.77 and
+4.85 CPU-s and .349 and .405 GiB process peak respectively. The final guide binds
+formula text so exact-chemistry keying uses the same original query formula.
+[Initial all-pairs receipt](data/tmp/denovo_steer_20261119/all_pair_preflight.json) ·
+[Final high/low receipt](data/tmp/denovo_steer_20261119/preflight.json).
+
+### D10 · Fixed-graph spectrum interaction in F and A (2026-11-20)
+
+Freeze the clean-z archive misses which have T-C dissimilar donors and exact
+common support. Match library, domain, adduct, resolution flag and CE mean
+within five units. All retained pairs also match ion mode. Donors share the
+formula, differ at Morgan Tanimoto <=.30, do not reuse a donor molecule across
+queries, and do not match a retained rival key. The direct copy screen applies
+the stored mirror peak/mass rule to the selected own/donor row pair. CE means
+leave vector-level acquisition differences open. Native corpus row IDs map to
+the same wpack2 acquisitions used by A. Each reader uses the same fixed physical
+drawings, and the two A conditions use identical tokens.
+
+| Cell | Complete queries | F own − donor preference | A own − donor preference | F surplus |
+|:---|---:|---:|---:|---:|
+| All | 132 | +.330 | −.038 | +.367 |
+| F-readable | 119 | +.378 | −.042 | +.420 |
+| Far from training | 128 | +.328 | −.041 | +.369 |
+| NP-like | 5 | +.350 | −.100 | +.450 |
+
+All formula-cluster bootstrap interval [.271,.464]. F wins .820 own/.491 donor,
+A .472/.509. A's formula mask leaves those fractions unchanged. The arithmetic
+score-margin interaction cancels additive per-drawing offsets. Its sign favours
+the truth on .748 of 528 pairs for F and .475 for A, with similar values when
+small interactions are given half credit. F's positive surplus persists within
+both archived rival-role groups, +.329 on T-C's F-top and +.363 on its random-rest
+draws. Both roles were conditioned on the T-C F ranking. The result supports the
+predeclared first value-head prototype on this roster. Five NP cases supply
+weak evidence for NP transport. Crossed scans use native F step 4737 own GPU
+views and archived donor CPU views. The T-C numerics bridge is truth-only.
+
+Initial binding used 2.32 CPU-s and .114 GiB anonymous. RSS was 1.36 GiB versus a
+.35 GiB forecast. The lookup took the full eligible T-C string set through the
+registered native draw index, which touches file-backed hash and key pages before
+reducing to 660 physically identical rows. Scope recorded 3.63 GiB file memory
+at its anonymous peak. The scorer used 28.58 CPU-s, 1.549 GiB process RSS and
+1.038 GiB anonymous, .049/.038 GiB above forecast respectively. The two phases
+held mmap F array pages and one batch of repeated A memory/attention tensors
+alongside the model. No per-allocation trace is available. The extra summaries
+used saved scores. Zero GPU was used.
+[Predictions](data/tmp/denovo_crossed_20261120/PREDICTIONS.md) ·
+[Parities and scope](data/tmp/denovo_crossed_20261120/result.json) ·
+[Rival-role and margin checks](data/tmp/denovo_crossed_20261120/sensitivity.json).
+
+### D11 · Native candidate branches for the prefix-value warm start (2026-11-20)
+
+Physics owns the completed-drawing fragment teacher and judge integration.
+Generation owns A's rollouts, prefix-state value, decoder and matched reach.
+Start with scalar terminal contrasts on native scans. Any later per-peak
+distillation needs physically aligned ion or mass evidence because peak
+ordinals are local to a scan.
+
+Reuse Astra's guarded first128 R2 tape-independent signed candidates and
+canonical spelling offsets. All 128 physical FIT bags bind to the original
+selection. Four native c2 false formula-matched candidates per bag supply 512
+truth/rival branches and 347 distinct bag/prefix/action contexts. Median shared
+non-BOS prefix depth is 8, p90 is 27. There are zero shared molecules and scans
+with D10. Three formulas overlap and are marked ineligible, leaving 125 bags and
+500 branches for D10-formula-disjoint fit. These are signed c2 terminal candidates.
+A's observed next-action occupancy and the crossed terminal targets are still
+needed. The first prepared table had 1,271 c5 own candidates and zero c2. The
+first signed binding stopped on the case of the fit role and was corrected to
+the literal role. The final binding used 1.29 CPU-s, .202 GiB process RSS and zero
+GPU. No fit was queued.
+[Predictions](data/tmp/denovo_value_20261120/PREDICTIONS.md) ·
+[Preflight](data/tmp/denovo_value_20261120/preflight.json) ·
+[Formula overlap](data/tmp/denovo_value_20261120/overlap.json) ·
+[Branches](data/tmp/denovo_value_20261120/branches.parquet).
+
+### D12 · Native CUDA read on D10's identical acquisitions (2026-11-20)
+
+After the 18-path D7 diagnosis was reported, job 21954 repeated A's native CUDA
+BF16 score on exactly D10's 132 matched queries, 660 drawings and 259 scan pairs.
+It reused the archived physical F rows. A own-minus-donor preference is −.0265
+(CPU −.0379). F surplus is .356 [.258,.455] overall, and .403 [.303,.498]
+on the 119 F-readable queries. Masked and unmasked candidate win fractions
+coincide. CPU-to-CUDA A path log probability absolute p99 is .699 nat for own
+and .945 for donor, with maxima .938 and 1.117. This is teacher-to-teacher
+device variation on these token paths. The historical archive still lacks the
+raw sampled tokens needed to assign its drawing-level mass discrepancy.
+
+Writer wall was 8.64 s on a 14 s reservation (55 s lease limit), 4.57 CPU-s,
+1.834 GiB process RSS, 1.127 GiB scoped anonymous and .694 GiB device.
+The process RSS and anonymous forecast overruns were .384 and .077 GiB.
+The scope had 2.61 GiB file pages at the anonymous peak, including mmap-bound
+writer inputs and checkpoint pages. Individual process allocations were not
+sampled. The small experiment used 57,738 active vs 71,280 scheduled positions.
+Batch padding inflated token work 23.5%. The approved adapter will extract just
+one state per distinct needed prefix.
+[Predictions](data/tmp/denovo_crossed_cuda_20261120/PREDICTIONS.md) ·
+[GPU result and resources](data/tmp/denovo_crossed_cuda_20261120/result.json).
+
+### D13 · Guarded native teacher and A prefix occupancy binding (2026-11-20)
+
+D11's 125 formula-disjoint FIT bags provide 76 with two strict matched donor
+scans, for 152 scan pairs and 1,520 unique F graph/acquisition views. Donors
+have the same formula, distinct keys from all fixed terminals, and wpack2
+training-role scans. Matches use the native library/domain/adduct/mode/resolution,
+finite CE within five and direct peak-copy exclusion. Both guarded key embargos
+(10,435 union keys) and the 135,714-row acquisition embargo are bound to this
+request. The second embargo eliminated seven possible but unselected matches,
+leaving the selected manifests byte-identical. The guarded CPU binding used
+2.38 CPU-s, .420 GiB RSS and .115 GiB anonymous. The physical targets are owned
+by physics, with F step 4737 and unrounded per-view likelihood requested.
+Adapter labels require all views for both drawings in both conditions.
+
+Draft state-collection job 21959 was cancelled before start when the two-source
+embargo check was added. Guarded job 21964 is the priority-3 replacement and
+depends on D12. It measures actual A prefix occupancy on the own matched scans
+and retains the full token and score tapes. The signed terminal F response is
+required for fitting the continuation head.
+[Requests](data/tmp/denovo_value_20261120/teacher_requests.parquet) ·
+[Binding receipt](data/tmp/denovo_value_20261120/teacher_plan.json) ·
+[Rollout reservation](data/tmp/denovo_value_20261120/rollout_lease.json).
+
+### Writer benchmark · Exact native .510 baseline and delta accounting (2026-11-20)
+
+Signed 2,750 queries from Astra's joint incumbents build. Joined exact physical
+competition truth keys to the complete .510 issued order and reproduced
+every archived rank-derived RR. For the 524 C3 nn_lib<.7 queries, conditional
+native .510 RR is .291184, W1 .199865, weight .304212. Uniform .510/W1 is
+.397473/.185577. The initial .361 forecast mixed in the NP W1 cell.
+The full .510 order lacks 96 headline truths (57 public, 1 NP, 38 E180), carrying
+.080998 total native weight. On all 2,750, full .510 lacks 151 truths with
+.089127 native weight. 523 of the 524 headline rows are unexposed under the
+recorded replay, and the remaining copy has weight zero.
+
+The paired scorer takes an already-issued overlay, separates novel .510-stock
+recovery from every incumbent RR gain/loss, and reports net vs the literal
+baseline. It uses source breakdowns, paired formula intervals and existing
+mix24 weights. No second issuer. C3 is a diagnostic slice; full 2,750-row issued
+evaluation is needed for release claims. Planned comparison 512 draws and
+32 F keys per arm, projected 415–535 GPU-s for 524 and .12–.35 CPU-h. Production
+flags, exact formulation and source exposure must stay bound. The baseline
+CPU read used 1.47 scoped CPU-s and .200 GiB process RSS. No benchmark writer
+decode or fit queued.
+
+The current lead reassigned correction of c2/F network precision to f0fast.
+Native teacher and sample score reduction already use FP32; D7/D12 gaps
+include BF16 network or kernel differences. Paused the automatic post-parity
+steering submission. The continuation head remains separate from this benchmark
+and has no measured gain.
+[Preregistered protocol and price](data/tmp/denovo_writer_bench_20261120/PREDICTIONS.md) ·
+[Exact baseline](data/tmp/denovo_writer_bench_20261120/baseline.json) ·
+[Binding and evaluator](scripts/denovo/writer_benchmark.py).
+
+### Writer benchmark · Sealed catalogue-deleted CASMI 2022 tier (2026-11-20)
+
+Astra's sealed rule and mask match their published hashes (761a7483… and
+635f419e…). New generator arms enter the trusted per-query harness for the
+156-bag paired natural/deletion comparison. The harness excludes exact
+competition identities across formulas before every active retrieval or derived
+feature, with distinct per-view native formula selection and .510 baselines.
+Both already-absent queries are matched-input controls. Independently generated
+structures retain credit through blinded provenance. Historical T-D/D9 guides
+need rebuilding in the appropriate view before they are eligible. This adds a
+prospective evaluation tier and preserves the original historical C3 benchmark
+scope. Provider coverage and price are pending a concrete eligible arm.
+[Sealed rule](data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/catalogue_deleted/RULE.md) ·
+[Adapter contract](data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/catalogue_deleted/INTEGRATION.md).
+
+### D14 · Independent-judge edit search, first native wave (2026-11-20)
+
+Switched from F-distilled writer continuation to bounded, judge-verified
+edits from the released catalogue and writer drawings. The trial freezes
+64 qids by a fixed hash over the signed 2,750-query roster, before reading
+any outcomes, and follows the W1 first formula. The first wave is common.
+For the second wave, the exchange-rate control and the independent judge
+each select up to two parents from it. The judge uses the fraction of
+fixed native anchors beaten, with a penalty for disagreement across
+eligible members. Each arm uses up to 768 construction checks, at most
+24 shortlisted drawings and 16 distinct new competition keys per query
+per wave. Menu enumeration precedes the cap and is counted separately.
+Final issuance belongs to Astra's existing policy.
+
+Wave one produced **892 keys outside the full .510 order on 63/64 queries**
+from 509 parents, with 1,024 native scoring anchors. No labels were joined.
+The generator ranked 91,065 exchanges, made 2,477 construction checks
+with zero per-product RDKit fallback, and shortlisted 1,469 drawings before
+exact-key filtering. The cold proposal pass used 29.71 scoped CPU-s,
+1.611 GiB process RSS and .952 GiB anonymous; the sealed warm replay used
+8.65 scoped CPU-s, 1.643 GiB RSS and .900 GiB anonymous, with zero GPU in
+both cases. The cold pass included construction of 441 missing seed graphs
+and additions to the shared metric-key cache. Warm RSS exceeded the 1.5 GiB
+forecast. Scope file pages at the anonymous peak were 1.88 GiB while
+sealing; the timings do not separate which mapped files were resident.
+
+The scorer must cover new physical drawings and fixed anchors with an
+exposure-valid writer-independent judge. The first native head and
+hard-negative jobs (21864 and 21952) remained queued at this read. No
+verified second-wave or paired RR result, list issuance or submission.
+[Predictions](data/tmp/judge_search_20261120/PREDICTIONS.md) ·
+[Sealed receipt](data/tmp/judge_search_20261120/prepare.json) ·
+[Cold proposal measurement](data/tmp/judge_search_20261120/prepare_v0.json) ·
+[Judge contract](docs/history/judge-search-2026-11-20.md).
+
+D13's previously queued rollout 21964 finished before the pivot. It
+collected 38,912 draws across 76 training bags, with 295 of 304 measured
+prefixes visited and both alternatives visited at 260. It used 17.40 s of
+generation wall, 19.18 scoped CPU-s, 1.876 GiB RSS, 1.533 GiB anonymous and
+1.631 GiB peak device memory. No continuation head was fitted. Replay jobs
+21839 (D6) and the dependent publisher were retired with zero new GPU
+attempts for 21839. Physics owns its separately queued terminal teacher
+job 21975 and held it when denovo dropped the dependency.
+[D13 rollout receipt](data/tmp/denovo_value_20261120/rollout.json).
+
+### D15 · Where the full .510 roster loses exact keys (2026-11-20)
+
+From the 2,750 signed native queries, the full .510 order lacks 151 keys
+(5.49% by count, .089127 native judge mass). Joined the exact indexed
+competition key, archived masked raw retrieval, W1 expanded pool, and
+physical W1/c2 release rows. The evaluation's C3 catalogue is deliberately masked.
+All C3 misses are absent under that protocol. Current membership is
+recorded as a counterfactual audit and cannot route a C3 query to the
+catalogue. Using its unmasked exact key in a generator or guide would
+leak the deleted answer. Hidden catalogue absence remains unidentified.
+
+| Source | C1/C2 retrieved, cut before roster | C1/C2 indexed, mass-window miss | C1/C2 absent from usable index | C3 absent by protocol | W1 first formula right / wrong / unavailable |
+|---|---:|---:|---:|---:|---:|
+| pub | 1 | 2 | 5 | 86 | 72 / 21 / 1 |
+| np | 0 | 0 | 0 | 1 | 1 / 0 / 0 |
+| e180 | 4 | 0 | 1 | 51 | 40 / 16 / 0 |
+| Total | 5 | 2 | 6 | 138 | 113 / 37 / 1 |
+| Native judge mass | .002895 | .000578 | .001444 | .084210 | |
+
+All 13 C1/C2 misses are C2. Within the 138 C3 misses, the unmasked
+index contains 133 keys and lacks five. These membership facts leave
+all 138 in the C3 writer population. For writer comparisons the primary
+offline slice is C3 with truth-to-nearest-library Tanimoto < .7. It
+contains 524 queries, with 96 full .510 misses and .080998 missing
+native mass. Similarity is an evaluation label for stratification.
+The protocol regrouping read only the existing ledgers, taking .029
+scoped CPU-s, .239 GiB process RSS and .070 GiB anonymous.
+
+All 150 archived retrieval masses put the labelled truth within 4.255 ppm.
+One empty bag (pub C2, indexed absent) has no observed mass-window status.
+The deterministic reconstruction differed from 44 of the 150 archived
+masses by more than 1e-8 Da (maximum .001381 Da). It is retained only as
+an estimate for the empty bag. The two indexed, nonretrieved keys are
+pub C2. Both indexed aliases have one fewer H than the charged truth and
+fall at −2,275 and −2,044 ppm. An exhaustive same-skeleton check across
+the current index found exactly one matching row per key, all candidate
+keys resolved. Both true acquisition masses were within 2.16 ppm and
+both W1 first formulas differed from truth. This isolates a catalogue
+representation mismatch on those pairs rather than a generally narrow
+precursor window.
+
+All five raw retrieved truths survived into the expanded W1 pool before
+falling outside the full .510 roster. The only one with positive native
+weight was pub, with .002895 total mass. Thirteen C3 truths were recovered
+in the generated W1 pool and still missed the roster. The c2 archive
+contained 12 of the C3 misses, six met the eligibility cut and zero met
+the actual 50-write admission cut. The native E180 sample contributes
+zero to the reported judge measure. Zero cases were unresolved on the
+90.82M-row usable index. The 11 negative certificates cover the six
+unindexed C2 misses and five C3 misses, and pertain to that usable index.
+The build excludes unsupported database structures.
+
+The first ledger took 9.78 scoped CPU-s, 1.119 GiB RSS and .657 GiB
+anonymous. The corrected warm ledger took 6.24 CPU-s, 1.408 GiB RSS and
+.626 GiB anonymous. The alias check used 5.73 scoped CPU-s, .761 GiB RSS
+and .526 GiB anonymous. These reads used zero GPU-s.
+
+Within the eligible positive-weight misses in this audit, the W1
+shortlist cut accounts for more native weight than indexed retrieval
+errors. The simulated C3 material is much larger and cannot set the
+hidden reach budget. Hold further denovo work for macro allocation.
+[Predictions](data/tmp/roster_misses_20261120/PREDICTIONS.md) ·
+[Protocol source and formula cells](data/tmp/roster_misses_20261120/protocol_by_source.tsv) ·
+[Unmasked membership audit](data/tmp/roster_misses_20261120/by_source.tsv) ·
+[Scope receipt](data/tmp/roster_misses_20261120/receipt.json) ·
+[All-alias mass witnesses](data/tmp/roster_misses_20261120/alias_mass_check.parquet).
+
+### D16 · Same-token sampler versus teacher precision (2026-11-20)
+
+On the largest reported T-D gap (q172005 F-prefix draw 6), all 44 tokens
+through EOS match D1 spelling row 2740295 exactly. The stored incremental
+and D1 teacher scores are −10.685351 and −11.129838 nat. Replayed the exact
+T-D encoder batch, eight-stem prefill and 512-lane incremental shapes on
+CUDA. With forced tokens, the incremental score was −10.686325, within
+.000974 nat of the archived draw. The D1-style masked dense decoder on
+the same T-D memory scored −11.301307. The paired difference was **.614982
+nat**, comprising .437172 from the first 16 forced positions and .177809
+from the suffix. The discrepancy starts before the width change and
+requires neither draw randomness nor different acquisition inputs. This
+dense control uses one sequence and the T-D encoder. The remaining
+.171469-nat difference from D1's historical dense score combines original
+encoder and batch execution differences and has no separate attribution.
+
+The same acquired views and fixed paths were passed separately through
+eager incremental and dense CPU math-SDPA. FP32 path gaps were −.000010
+and +.000020 nat for q172005 and q144187. BF16 gaps were −.135164 and
+−.486466. Layer 0 had identical BF16 inputs and QKV projection outputs.
+Differences appeared after attention and also in an FFN with equal
+inputs. To separate output rounding from upstream error, reprojected
+both saved final states using BF16 operands and a float32 result.
+That changed the gaps to −.105543 and −.025389. Rerounding these logits
+bitwise recovered both original BF16 logit matrices in both cases.
+Widening the original operands as well gave −.056425 and +.023153.
+Final logit rounding explains most of the q144187 gap and a smaller
+part of q172005's CPU gap. Those fractions do not localize the CUDA
+difference by operator. FP32 post-logit masking, log-softmax and summing
+were already in place. The tests exercise both rounding amplification
+on a minimal fixture and FP32 cache reuse including stale future slots.
+
+News for D1: the clean-z archive statistics aggregate distinct raw paths
+after canonicalizing each drawing. Their tape was not retained. D16
+demonstrates a numerical discrepancy on exactly the same tokens, while
+D1's archive-versus-cached drawing sum also depends on the spelling sets.
+D16 cannot assign the historical excess to one of those mechanisms or
+bound the error on the rest of the population. Keep q-based comparisons
+under their stated engine/precision bindings. No served q law or
+historical score store changed in this experiment.
+
+The CPU rounding trace took 3.14 scoped CPU-s, 1.090 GiB RSS and .643 GiB
+anonymous. CUDA job 22002 used 12.3 s wrapper time, with 2.63 s encoder,
+.63 s dense decode, 4.44 s workspace/prefill and 1.25 s suffix windows
+including any first-use compile and synchronization. Scope measured
+12.25 CPU-s, 2.121 GiB RSS, 1.888 GiB anonymous and 1.636 GiB peak device.
+The lease did not measure kernel-only active GPU time. RSS and anonymous
+memory exceeded their forecasts. No new q-dependent experiment was
+queued.
+[Predictions](data/tmp/denovo_precision_20261120/PREDICTIONS.md) ·
+[CUDA same-path replay](data/tmp/denovo_precision_20261120/cuda.json) ·
+[Layer-level intervention](data/tmp/denovo_precision_20261120/layers.json).
+
+### D17 · Per-position localization and common FP32 reference (2026-11-20)
+
+Restricted the follow-up to the 44-token q172005 tape from the .4445-nat
+CUDA comparison. The T-D tape and D1 spelling are byte-identical. Both
+CPU decoder paths use the same BF16-encoded spectrum memory and formula
+mask. The first five vocabulary logit vectors agree in BF16. At scored
+position 6 (`O`), a legal rival differs by .125 logit and the chosen
+token's probability is unchanged at recorded precision. Position 8
+(`N`) is the first chosen-logit and chosen-logp difference. Teacher and
+cached chosen logits are 38.25 and 38.00, and their logp values are
+−.001829 and −.002348. At position 10 (`C`), the first material gap,
+chosen logits are 36.25 and 36.00 and logp values are −1.141063 and
+−1.317777. The decoder's logits differ before masking or probability
+reduction, on identical position and remaining-atom schedules.
+
+The new common FP32 reference disables ambient autocast before projecting
+KV from the shared encoder memory and keeps both decoder reads in FP32.
+On this exact CPU trajectory it reduces the cumulative gap from −.135164
+to −.00001928 nat, with maximum per-token gap .00001669. The unit test
+exercises the guarded path inside a BF16 caller and checks formula counts,
+output dtype and full-versus-step per-token scores. The existing test
+also shows half-nat amplification from BF16 logit rounding before an FP32
+reduction. This fixes the comparison in the reference reader. The
+serving CUDA BF16 path retains its original numerical law and needs a
+separate paired parity and throughput gate before adopting a new one.
+No population tape run was initiated. Exact-path agreement is the gate
+to clear before using a replacement reader for a population result.
+
+The sealed single-path read took 3.84 scoped CPU-s, 1.079 GiB RSS and
+.598 GiB anonymous, zero GPU.
+[Per-position trace](data/tmp/denovo_precision_20261120/positions.tsv) ·
+[Scope and path totals](data/tmp/denovo_precision_20261120/positions.json).
+
+### D18 · Historical writer q precision and downstream bindings (2026-11-20)
+
+Traced both historical A paths and the release/cross-writer q consumers.
+The sampler and D1 teacher both used BF16 CUDA autocast for the network
+and output head. Both cast the resulting logits to FP32 before taking
+probabilities. The sampler and D1 teacher accumulated the chosen-token
+scores in FP32. The archive's host drawing aggregation and D1's
+spelling-buffer aggregation used Float64. The observed same-token
+drift is upstream of these reductions. D16 shows that returning FP32
+logits from BF16 operands substantially helps one control and leaves
+a material residual on the other. No reader switched precision.
+
+The unit fixture passes BF16 logits into native sample probabilities
+and the masked teacher law, verifies FP32 results and sums 32 decisions.
+Default-independent FP32 storage is explicit in the sampling score,
+beam archive and forced-prefix accumulator. The fixture also checks
+that BF16 rounding of the final sum would fail. No chemistry or
+model evaluation was needed for this source-and-receipt inventory.
+No new GPU runs or table reads were queued.
+[Producer and consumer inventory](docs/history/q-precision-2026-11-20.md).
+
+### D19 · Frozen 512-draw writer yardstick with independent F0 (2026-11-20)
+
+The release c2 archive is a same-input baseline for future writers.
+Used all retained keys from the 512 native draws under W1's first
+formula and scored the archived representative with frozen F0 step
+4737 EMA and complete physical acquisition bags. The stock list uses
+one original W1 order representative per key. For C3, a trusted
+evaluator anti-join removed 641 matching stock targets across source
+and formula, including historical W1-generated successes. The fixed
+background and truth labels never enter the generation contract.
+This is a retrospective writer comparison, separate from the sealed
+prospective catalogue-deleted gate and the existing protected issuer.
+
+| C3 nearest-library band | Queries | Archive exact key reached | Writer-only F0 top 25 | Stock + writer F0 top 25 | Mixed F0 MRR@25, uniform / native |
+|---|---:|---:|---:|---:|---:|
+| <.7 | 524 | 383 | 331 | 311 | .28092 / .11770 |
+| .7–.85 | 430 | 344 | 280 | 249 | .24167 / .10613 |
+| ≥.85 | 192 | 155 | 128 | 81 | .14256 / .10475 |
+
+Below .7 the 383 reaches comprise 125/225 public, 20/27 NP and
+238/272 Enveda-180. Mixed top-25 counts are 88, 11 and 212. Aggregate
+reach and mixed top-25 exceeded forecast with the Enveda-180 mix.
+Native weights omit Enveda-180. Among the primary stratum's 96 truths
+outside the full .510 stock, the archive reaches 12 and nine score in
+the independent mixed top 25. Those nine are neither issued promotions
+nor a gain claim. The independent stock-only and stock-plus-writer
+controls also record how new rivals could knock out existing truths.
+All 481,002 writer representatives have complete F and 862 out of
+1,314,419 stock representatives are unread. Treating those unread
+rivals above or below each scored truth changes neither C3 top-25
+count. Exact ties are deterministic by key.
+
+Calibrated conditional scenarios replay the historical .484 to .474
+known-first result and the .074 W0 novel-first result, alongside the
+old .135 forecast. Each fit explicitly accounts for the historical
+present component. At assumed .33 absence and the <.7 proxy, the
+effective writer weights are .0813 from known-first and .1412 from W0.
+Forcing the known-first factor on W0 gives .055 and forcing the W0
+factor on known-first gives .458. A shared factor that reproduces both
+points under these exact assumed present baselines requires
+amplification (2.50–2.96), outside a unit-attenuation model. Separate
+fits reproduce the anchors by construction. Neither the discrepancy
+nor the fitted fractions identify the hidden mix from the noisy probes.
+External paired arms report both transport sensitivities; served net
+RR and stock protection remain an independent gate.
+
+The final seal used 2.49 scoped CPU-s and zero GPU. Peak .940 GiB
+process RSS and .829 GiB anonymous exceeded the .88/.72 forecast.
+Per-source projected joins and rank counting without a mixed union
+reduced CPU work and preserved the result hash. The remaining
+anonymous overhead was not localized to an allocator. No new writer
+decode, F scoring job or submission was made.
+[Contract](docs/history/writer-yardstick-2026-11-20.md) ·
+[Predictions](data/tmp/writer_yardstick_20261120/PREDICTIONS.md) ·
+[Source/band results](data/tmp/writer_yardstick_20261120/release512.tsv) ·
+[Probe calibration](data/tmp/writer_yardstick_20261120/calibration.json) ·
+[Seal](data/tmp/writer_yardstick_20261120/release512.json).
+
+### D20 · Net known-first calibration and writer displacement (2026-11-20)
+
+The board comparison is W1 minus known-first = +.010. Keeping writes
+earns gross C3 reciprocal-rank credit and displaces some present truths.
+Known-first minus W1 has the opposite sign. The offline present-truth
+term is the reciprocal rank restored by the actual demotion.
+
+| At assumed .33 absence | Gross C3 writer credit | Present displacement | W1 minus known-first |
+|---|---:|---:|---:|
+| Fitted with the .484 stand-in | .02154 | .01154 | +.01000 |
+| Fitted with the weight-2 stand-in | .02274 | .01274 | +.01000 |
+| Unattenuated C3 <.7, .484 present term | .08741 | .01154 | +.07587 |
+| W0 transfer on C3 <.7, .484 present term | .03741 | .01154 | +.02587 |
+
+The first two rows reconstruct the board by construction. The W0
+cross-probe prediction is .01587 above the point result, inside the
+registered .025 board-noise scale. Transporting the .017–.029 offline
+C2 displacement endpoints gives a .02139–.02943 required gross
+writer-credit sensitivity at the same assumed .33 absence. The
+different scenarios preserve the uncertainty in hidden prevalence
+and transport.
+
+The cached writer benchmark now reports gross C3 writing credit by
+band, C1/C2 truth displacement, uplift and net separately. Against
+independently ranked stock alone, the release archive contributes
+.11770 conditional native RR in C3 below .7 and incurs .06840–.06850
+conditional present-truth displacement. Those terms each have their
+own population denominator. The standalone F0 comparison is not an
+issued .510 order. For new writers the paired transport projects both
+absent credit and present net against the archive under the same
+assumed mix. Literal served-list gains and losses remain in the
+separate paired issuer read.
+
+Refreshed only the scalar reports from the sealed rank and historical
+probe rows. The refresh took .024 scoped CPU-s, .185 GiB RSS and
+.083 GiB anonymous. Judge and ranking hashes stayed fixed. Zero GPU.
+[Net calibration](data/tmp/writer_yardstick_20261120/calibration.json) ·
+[Standalone gains and losses](data/tmp/writer_yardstick_20261120/release512.json).
+
+### D21 · Native-weighted writer decision readout and exact served baseline (2026-11-20)
+
+Recomputed Astra's full-roster W1 and .510 baseline on the 524 C3
+queries below .7 and matched the registered per-source ranks, weights
+and effective sample sizes. The exact served lists are a separate
+baseline from the independent F0 writer contest.
+
+| Source | Queries | Uniform W1 → .510 RR | Native judge mass | Newly present | Full native RR credit on newly present |
+|---|---:|---:|---:|---:|---:|
+| Public | 225 | .25003 → .33614 | .20583 | 33 | .00939 |
+| NP | 27 | .36127 → .47693 | .09838 | 1 | .00075 |
+| Enveda-180 | 272 | .11482 → .44032 | 0 | 186 | 0 |
+| All | 524 | .18558 → .39747 | .30421 | 220 | .01014 |
+
+Native-weighted conditional RR for the 524 goes from .19986 to
+.29118 at effective sample size 87.31. The .18365 uniform credit on
+newly present truths is averaged over the 524. The .01014 weighted
+credit is a contribution to the entire native judge. Public accounts
+for .00939 of that contribution. These are gross new-truth amounts.
+A paired release decision also accounts for changed ranks of all
+already-present truths.
+
+The first writer readout is now native-weighted public C3 below .7,
+with uniform and source sensitivities beside it. On that cell,
+archived c2's independent F0 baseline is .43772 reach at 512 and
+.29474 mixed top-25, compared with .55556 and .39111 uniform.
+Secondary C3 .7–.85 remains in both weightings. Enveda-180 remains a
+uniform/source read with zero contribution to native totals. The
+report differentiates source-conditional rates from full-judge
+contributions and handles zero-weight source rows explicitly.
+The sealed rank ledgers were reused at .051 scoped CPU-s, .159 GiB
+RSS and .052 GiB anonymous, without model scoring.
+[Astra ranks](data/tmp/toys_20261119/astra/challenge_native_sim/binding/joint_incumbents_2750/ranks.tsv) ·
+[Decision readout and served replay](data/tmp/writer_yardstick_20261120/release512.json).

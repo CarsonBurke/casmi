@@ -108,6 +108,9 @@ def _imap(fn: Callable, items: list, workers: int, chunk: int, desc: str) -> Ite
 
 
 def _imap_tasks(fn: Callable, tasks: list, workers: int, desc: str) -> Iterator:
+    if workers == 0:
+        yield from map(fn, tasks)
+        return
     with mp.get_context("forkserver").Pool(workers) as pool:
         # Rows commit in input order. Keep a small window so a slow chunk or
         # an fsync cannot leave every completed record buffered in the parent.

@@ -804,6 +804,7 @@ class Products:
     checked: int = 0
     dropped: int = 0
     rdkit: int = 0
+    menu: int = 0  # exchanges ranked before the construction limit
 
     def __len__(self) -> int:
         return len(self.seed)
@@ -883,7 +884,7 @@ def _products(seeds: SeedSet, formula: str, count: int, tables: _Tables, exchang
     n = int(state[0])
     place = out_ex[:n]
     return Products(seeds, tables.subs, ex.seed[place], ex.site[place], ex.sub[place], place, ex.count[place], ex.score[place],
-                    out_skel[:n], out_ident[:n], keys, made, drawing, n < count and at < len(ex), at, int(state[1]), int(state[2]), rdkit)
+                    out_skel[:n], out_ident[:n], keys, made, drawing, n < count and at < len(ex), at, int(state[1]), int(state[2]), rdkit, len(ex))
 
 
 @dataclass(frozen=True)
