@@ -1,6 +1,9 @@
 """Print dc2 report cells compactly: per roster and order, each arm's RR and paired deltas by stratum."""
-import json, sys
-r = json.load(open(sys.argv[1]))
+import json
+import sys
+from pathlib import Path
+
+r = json.loads(Path(sys.argv[1]).read_text())
 for roster, cells in r["rosters"].items():
     for first, rows in cells.items():
         if first.split(":")[0] != sys.argv[2]:
