@@ -128,16 +128,17 @@ def score(out: Path, k: int) -> None:
     from casmi.aligned.pack import Acquired
     from casmi.aligned.score import Candidates, ListReader, _cuda, plan
     from casmi.denovo.tokens import Vocab
-    from casmi.forward.score import forward_scores
+    from casmi.forward.score import candidate_store, load_model, score_items
     from casmi.inverse.annotate import formula_counts
     from casmi.spectra import SpectrumStore
 
     start = time.monotonic()
     # k < 0: the cost profile, every 20th bag (a sample across pools and bag kinds)
     pick = (pl.col("bid") % 20 == 0) if k < 0 else pl.col("bid").is_between(*chunks(out)[k])
+    check = len(sys.argv) > 4 and sys.argv[4] == "check"  # a second read of a chunk beside the first (path check)
     t = reads(out).filter(pick)
     bags = pl.read_parquet(out / "bags.parquet").filter(pick)
-    name = "profile" if k < 0 else f"scores_{k:02d}"
+    name = "profile" if k < 0 else (f"check_{k:02d}" if check else f"scores_{k:02d}")
     st = SpectrumStore()
     report: dict = {"chunk": k, "bags": bags.height, "reads": t.height}
     with usage.Scope() as scope:
@@ -167,13 +168,27 @@ def score(out: Path, k: int) -> None:
         report |= {"writer_gpu_s": reader.gpu_s, "writer_s": time.monotonic() - tic, "writer_batches": reader.batches}
         del reader, model
         torch.cuda.empty_cache()
-        # fwd-v2: summed log-likelihood over the bag's high-resolution spectra
+        # fwd-v2: summed log-likelihood over each bag's spectra. One item per (query, candidate) holding every bag's
+        # spectra, read per spectrum: the candidate's graph is collated once per 4 spectra, not once per bag.
         tic = time.monotonic()
-        qs = {int(b): [int(x) for x in s_] for b, s_ in zip(bags["bid"], sp, strict=True)}
-        f = forward_scores(FWD, t.select(qid="bid", ik14="ik14", smiles="smiles"), qs, st, 8)
-        report |= {"forward_s": time.monotonic() - tic, "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30}
-        t.select("bid", "ik14").with_columns(pl.Series("writer", writer).fill_nan(None), f["fwd_ll"], f["fwd_explained"]).write_parquet(
-            out / f"{name}.parquet")
+        fmodel, fcfg = load_model(FWD, torch.device("cuda"))
+        u = t.select("qid", "ik14", "smiles").unique(["qid", "ik14"], maintain_order=True).with_row_index("item")
+        mstore, mol = candidate_store(u["smiles"].to_list(), 8)
+        ok_m = mstore.status[mol] != 2
+        by_q = {int(q_): (np.repeat(np.asarray(b_, np.int64), [len(x) for x in s_]), [int(y) for x in s_ for y in x])
+                for q_, b_, s_ in bags.group_by("qid").agg(pl.col("bid"), pl.col("spectra")).iter_rows()}
+        keep = np.flatnonzero(ok_m)
+        q_of = u["qid"].to_numpy()
+        items = [(int(mol[i]), by_q[int(q_of[i])][1]) for i in keep]
+        ll, ex = score_items(fmodel, mstore, st, items, fcfg, workers=8, per_spectrum=True)
+        slot_bid = np.concatenate([by_q[int(q_of[i])][0] for i in keep]) if len(keep) else np.zeros(0, np.int64)
+        slot_item = np.repeat(keep, [len(s_) for _, s_ in items])
+        f = (pl.DataFrame({"item": slot_item.astype(np.uint32), "bid": slot_bid, "ll": ll, "ex": ex})
+             .group_by("item", "bid").agg(fwd_ll=pl.col("ll").sum(), fwd_explained=pl.col("ex").mean())
+             .join(u.select("item", "ik14"), on="item").drop("item"))
+        report |= {"forward_s": time.monotonic() - tic, "forward_items": len(items), "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30}
+        t.select("bid", "ik14").with_columns(pl.Series("writer", writer).fill_nan(None)).join(
+            f.with_columns(pl.col("bid").cast(t["bid"].dtype)), on=["bid", "ik14"], how="left").write_parquet(out / f"{name}.parquet")
     report |= {"seconds": time.monotonic() - start, "scope": scope.report(), "main": usage.process()}
     (out / f"{name}.json").write_text(json.dumps(report, indent=1))
     print(json.dumps(report, indent=1))

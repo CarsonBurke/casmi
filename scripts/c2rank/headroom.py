@@ -17,7 +17,7 @@ import numpy as np
 import polars as pl
 
 from casmi import usage
-from casmi.metric import expected_rr
+from casmi.metric import expected_rr, grouped_rr
 
 ROOT = Path("/home/marvin/Documents/repositories/casmi")
 EV = ROOT / "data/eval_v2g"
@@ -48,30 +48,32 @@ def serving() -> pl.DataFrame:
 
 
 def rr_reorder(df: pl.DataFrame, col: str | None) -> pl.DataFrame:
-    """Per query with a listed truth: expected RR when `col` orders the truth-formula group (group takes its W1
-    values in col's order; col's ties share the mean of the values they span); col None = W1 itself."""
+    """Per query with a listed truth: expected RR (`casmi.metric.grouped_rr`, the shared missing-score policy) when
+    `col` orders the truth-formula group: the group's scored rows take its best W1 values in col's order (col's
+    ties share the mean of the values they span), its rows col did not score become unscored (below every finite
+    truth, never tied; an unscored truth is a miss); other formulas keep their W1 values. col None = W1 itself."""
     out = []
     for (qid,), g in df.filter(pl.col("tf").is_not_null()).group_by("qid"):
-        v = g["rank_score"].to_numpy()
+        v = g["rank_score"].to_numpy().astype(np.float64)
         t = g["is_true"].to_numpy()
         grp = g["group"].to_numpy()
         new = v.copy()
         if col is not None:
             s = g[col].to_numpy()[grp].astype(np.float64)
-            s = np.where(np.isnan(s), np.nanmin(s) - 1 if np.isfinite(s).any() else 0.0, s)  # unscored rows last
-            vals = np.sort(v[grp])[::-1]
-            o = np.argsort(-s, kind="stable")
-            so = s[o]
-            rid = np.cumsum(np.r_[True, so[1:] != so[:-1]]) - 1
-            m = np.bincount(rid, vals) / np.bincount(rid)
-            gv = np.empty(grp.sum())
-            gv[o] = m[rid]
+            ok = np.isfinite(s)
+            gv = np.full(grp.sum(), np.nan)
+            if ok.any():
+                vals = np.sort(v[grp])[::-1][: ok.sum()]
+                o = np.argsort(-s[ok], kind="stable")
+                so = s[ok][o]
+                rid = np.cumsum(np.r_[True, so[1:] != so[:-1]]) - 1
+                m = np.bincount(rid, vals) / np.bincount(rid)
+                sv = np.empty(ok.sum())
+                sv[o] = m[rid]
+                gv[ok] = sv
             new[grp] = gv
-        tv = new[t].max()
-        neg = ~t
-        out.append((qid, int((new[neg] > tv).sum()), int((new[neg] == tv).sum())))
-    q = pl.DataFrame(out, schema=["qid", "better", "tied"], orient="row")
-    return q.with_columns(rr=pl.Series(expected_rr(q["better"].to_numpy(), q["tied"].to_numpy())))
+        out.append((qid, float(grouped_rr(np.zeros(1, np.int64), t, new)[0])))
+    return pl.DataFrame(out, schema=["qid", "rr"], orient="row")
 
 
 def main() -> None:
@@ -91,7 +93,7 @@ def main() -> None:
         res = q.join(n_list, on="qid", how="left").join(comp.drop("n_list"), on="qid", how="left")
         for name, col in (("W1", None), ("c2", "c2_canon"), ("c2prior", "c2_prior"), ("c2pmi", "c2_pmi"),
                           ("F", "fwd_readout"), ("inv", "joint_mean"), ("W1grp", "rank_score")):
-            r = rr_reorder(df, col).select("qid", pl.col("rr").alias(f"rr_{name}"), pl.col("better").alias(f"b_{name}"))
+            r = rr_reorder(df, col).select("qid", pl.col("rr").alias(f"rr_{name}"))
             res = res.join(r, on="qid", how="left")
         # oracle: truth first within its group (other formulas keep W1 values)
         o = (df.filter(pl.col("tf").is_not_null()).group_by("qid").agg(
