@@ -62,7 +62,17 @@ from casmi.aligned.writer import (
 from casmi.chem import ELEMENT_INDEX, ELEMENT_MASSES, ELEMENTS
 from casmi.denovo.model import DecodeCache
 from casmi.denovo.tokens import HEAVY, Vocab
-from casmi.inverse.annotate import M_H, RDBE_WEIGHT, TOL_ABS, TOL_PPM, formula_counts, ion_deltas
+from casmi.inverse.annotate import (
+    A_MATCHED,
+    M_H,
+    N_ANN,
+    RDBE_WEIGHT,
+    TOL_ABS,
+    TOL_PPM,
+    formula_counts,
+    ion_deltas,
+)
+from casmi.inverse.annotate import annotate as annotate_inverse
 
 PROTON = ion_deltas(1, float("nan"))
 
@@ -105,6 +115,19 @@ def test_annotation_is_the_nearest_subformulas_in_order():
             assert abs(abs(err[q, a]) * ERR_UNIT * m - e_abs) < ERR_UNIT * m
         assert not alt[q, len(want):].any()
     assert n[2] == 0  # no ion of this formula weighs 20
+
+
+def test_inverse_and_writer_share_the_formula_annotation_window():
+    formula = formula_counts(["C10H22"])[0].astype(np.int64)
+    low, high = formula_counts(["C3H6", "C10H20"]) @ ELEMENT_MASSES + PROTON[0]
+    mz = np.array([low + 0.0015, low + 0.0025, high + 0.0025])
+    # The low ion uses the 2 mDa floor. At the higher ion, 20 ppm exceeds 2.5 mDa.
+    matched = [True, False, True]
+    inverse = np.zeros((len(mz), N_ANN), np.int16)
+    annotate_inverse(formula, mz, PROTON, inverse)
+    _, _, _, n = annotate(formula, mz, PROTON)
+    assert inverse[:, A_MATCHED].astype(bool).tolist() == matched
+    assert (n > 0).tolist() == matched
 
 
 def test_annotation_keeps_the_carrier_ion_apart():

@@ -86,8 +86,9 @@ aromaticity, rings, smallest ring, hybridization, valence), bond type/conjugatio
 Unsupported graphs use fingerprint-initialized global token only. Packing does not connect molecules
 or spectra by attention.
 
-[Formula annotations](../src/casmi/inverse/annotate.py): max(20 ppm, 0.002 Da), same for all formula
-isomers. [Fragment evidence](../src/casmi/inverse/fragments.py): ≤2 cuts in v3_frag, ±2 H, cap 8192 with
+[Formula annotations](../src/casmi/inverse/annotate.py) use max(20 ppm, 0.002 Da) for all isomers of
+one formula. The [aligned writer](../src/casmi/aligned/annotate.py) uses the same window for its top four
+alternatives. [Fragment evidence](../src/casmi/inverse/fragments.py): ≤2 cuts in v3_frag, ±2 H, cap 8192 with
 lower-cut fallback. Prefer minimum cuts/abs shift; union tied atom masks. Feed match codes, ambiguity,
 coverage/error and pooled matched-fragment/complement states. No trajectory or assignment posterior.
 
@@ -144,8 +145,9 @@ fwd_ll = sum_s spec_ll(s)
 fwd_explained = mean_s sum_p w[p] * ion_responsibility(p)
 ```
 
-Item mass probabilities normalize per spectrum; learned gate assigns noise share. Matches use
-max(30 ppm, 0.003 Da); Gaussian error has a domain-specific ppm scale, global absolute scale,
+Item mass probabilities normalize per spectrum; learned gate assigns noise share. The forward
+[item matcher](../src/casmi/forward/data.py) uses its own window, max(30 ppm, 0.003 Da).
+Gaussian error has a domain-specific ppm scale, global absolute scale,
 and domain/polarity offset.
 [Scoring](../src/casmi/forward/score.py) returns null for unusable molecules.
 `spec_ll` is weighted peak density: no peak-count/detection model, explicit missing-ion likelihood,
