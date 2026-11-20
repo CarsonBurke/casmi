@@ -12891,3 +12891,18 @@ largest worker was .39 GiB RSS. No GPU was used.
 [Inventory and append receipts](data/tmp/physics_20261119/fragment_recovery) ·
 [Truth support by pool and class](data/tmp/physics_20261119/fragment_recovery/truth_peak_mass.tsv) ·
 [Recovered coverage](data/tmp/physics_20261119/c2_roster_recovered/coverage.tsv).
+
+### Physics · Exact drawing coverage on Astra's historical training side
+
+The historical R1 first128 side contains 5,212 signed pairs. The physics
+binder verifies signed native acquisition order, canonical spelling positions
+and graph SIDs, then selects 3,198 graph-available same-formula rows in its
+128 TRAIN fit bags. Shared molstore coverage is 209 complete, 7 capped and
+2,982 absent. 122 of the 128 truths are complete and six are capped.
+The forecast that most rivals would already have fragments was incorrect.
+All selected drawings already have registered graphs. Price the fragment
+fill on the production c2 side once it is signed so each required drawing
+is computed once. The lookup took .372 scoped CPU-s, .128 GiB anonymous
+and .737 GiB process RSS. No training or GPU use.
+[Coverage](data/tmp/physics_20261119/measured_r1/coverage.tsv) ·
+[Receipt](data/tmp/physics_20261119/measured_r1/usage.json).

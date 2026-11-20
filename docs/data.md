@@ -496,3 +496,10 @@ and offsets, and the four `*.bin` streams hold fragment and ion-edge arrays.
 [scripts/physics/fragment_bank.py](../scripts/physics/fragment_bank.py)
 uses the registered molstore generation, roster, and native corpus scans.
 The sparse judge and resource-sizing analysis consume the bank.
+
+`data/tmp/physics_20261119/measured_r1/` holds the signed Astra training-side
+fragment coverage by source, producer and record status, plus its input and
+usage receipt (~5 KB). Builder `scripts/physics/measured_side.py` verifies
+candidate and graph IDs against the original side and binds shared molstore
+rows. The physics Judge uses this coverage to price preparation of the
+production c2 training side.
