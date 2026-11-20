@@ -260,8 +260,10 @@ def count(out: Path, cfg: otrain.OConfig, keys: np.ndarray, log) -> dict:
     return json.loads((out / "count.json").read_text())
 
 
-def score(out: Path, name: str, ckpt: Path | None = None, kin: Path | None = None) -> None:
-    """`scores/<name>.parquet` (qid, ik14, score; null where unscored) and `scores/<name>.json`."""
+def score(out: Path, name: str, ckpt: Path | None = None, kin: Path | None = None, without_inverse: bool = False) -> None:
+    """`scores/<name>.parquet` (qid, ik14, score; null where unscored) and `scores/<name>.json`. `without_inverse`:
+    then the same network read again with J's output zeroed in place (the captured graphs read the weights where
+    they lie), as `<name>-noJ`: J's share of the score, the rest of the network as training J left it."""
     t0 = time.monotonic()
     log = lambda m: print(f"[{time.monotonic() - t0:7.0f}s] {m}", flush=True)  # noqa: E731
     device = torch.device("cuda")
@@ -280,25 +282,34 @@ def score(out: Path, name: str, ckpt: Path | None = None, kin: Path | None = Non
     t1 = time.monotonic()
     otrain.prewarm(reader.warm_inputs())
     t2 = time.monotonic()
-    by_cell, over, lists = reader()
-    t3 = time.monotonic()
-    assert over == 0, "a read batch overflowed"
-    s = np.full(t.height, np.nan)
-    s[: len(by_cell)] = by_cell
-    (out / "scores").mkdir(exist_ok=True)
-    t.select(*KEYS).with_columns(score=pl.Series(s).fill_nan(None)).write_parquet(out / "scores" / f"{name}.parquet")
-    res = {"network": record, "config": {"ladder": cfg.ladder, "query": cfg.query, "readout": cfg.readout,
-                                         "readout_list": cfg.readout_list,
-                                         "emission": cfg.emission, "cands": cfg.cands, "eval_pairs": cfg.eval_pairs},
-           "cells": len(rs.cell), "scored": int(np.isfinite(s).sum()), "hits": counted["widest"],
-           "layout": reader.layout, "seconds": {"setup": t1 - t0, "graphs": t2 - t1, "read": t3 - t2},
-           "peak_vram_gib": torch.cuda.max_memory_reserved(device) / 2**30}
-    if lists is not None:  # R_list's spread across each query's candidates, as read and shuffled; per query too
-        res["lists"] = otrain.list_summary(lists)
-        pl.DataFrame({"qid": queries["qid"].gather(lists[:, 0].astype(np.int64)), "cells": lists[:, 1].astype(np.int64),
-                      "sd": lists[:, 2], "sd_shuffled": lists[:, 3]}).write_parquet(out / "scores" / f"{name}_lists.parquet")
-    (out / "scores" / f"{name}.json").write_text(json.dumps(res, indent=1, default=float) + "\n")
-    log(json.dumps(res, default=float))
+    if without_inverse and net.inverse is None:
+        raise ValueError(f"{ckpt}: its network has no J to drop")
+    for name, drop in ((name, False), *(((f"{name}-noJ", True),) if without_inverse else ())):
+        if drop:
+            with torch.no_grad():
+                net.inverse.out.weight.zero_()
+                net.inverse.out.bias.zero_()
+            record = record | {"inverse_dropped": True}
+        r0 = time.monotonic()
+        by_cell, over, lists = reader()
+        t3 = time.monotonic()
+        assert over == 0, "a read batch overflowed"
+        s = np.full(t.height, np.nan)
+        s[: len(by_cell)] = by_cell
+        (out / "scores").mkdir(exist_ok=True)
+        t.select(*KEYS).with_columns(score=pl.Series(s).fill_nan(None)).write_parquet(out / "scores" / f"{name}.parquet")
+        res = {"network": record, "config": {"ladder": cfg.ladder, "query": cfg.query, "readout": cfg.readout,
+                                             "readout_list": cfg.readout_list,
+                                             "inverse": cfg.inverse, "emission": cfg.emission, "cands": cfg.cands, "eval_pairs": cfg.eval_pairs},
+               "cells": len(rs.cell), "scored": int(np.isfinite(s).sum()), "hits": counted["widest"],
+               "layout": reader.layout, "seconds": {"setup": t1 - t0, "graphs": t2 - t1, "read": t3 - r0},
+               "peak_vram_gib": torch.cuda.max_memory_reserved(device) / 2**30}
+        if lists is not None:  # R_list's spread across each query's candidates, as read and shuffled; per query too
+            res["lists"] = otrain.list_summary(lists)
+            pl.DataFrame({"qid": queries["qid"].gather(lists[:, 0].astype(np.int64)), "cells": lists[:, 1].astype(np.int64),
+                          "sd": lists[:, 2], "sd_shuffled": lists[:, 3]}).write_parquet(out / "scores" / f"{name}_lists.parquet")
+        (out / "scores" / f"{name}.json").write_text(json.dumps(res, indent=1, default=float) + "\n")
+        log(json.dumps(res, default=float))
 
 
 # ----------------------------------------------------------------------------------------------------- report
@@ -435,6 +446,7 @@ def main() -> None:
     ap.add_argument("--ckpt", type=Path, help="score: an omni run's ema_<step>.pt")
     ap.add_argument("--kin", type=Path, help=f"score: a rung 2 kinetics checkpoint, read as {KIN_NETWORK}")
     ap.add_argument("--name", action="append", default=[], help="score: the scores' name; report: one per score")
+    ap.add_argument("--without-inverse", action="store_true", help="score: also read with J zeroed, as <name>-noJ")
     ap.add_argument("--reference", help="report: the name every other score is paired against")
     ap.add_argument("--self-check", action="store_true", help="report: W1 reordered by its own scores is W1")
     ap.add_argument("--queries", type=Path, help="report: a parquet whose qid column is the queries to read")
@@ -445,7 +457,7 @@ def main() -> None:
     elif args.stage == "score":
         if len(args.name) != 1:
             ap.error("score takes one --name")
-        score(args.out, args.name[0], args.ckpt, args.kin)
+        score(args.out, args.name[0], args.ckpt, args.kin, args.without_inverse)
     elif args.self_check:
         result = self_check()
         print(json.dumps(result))
