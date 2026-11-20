@@ -184,10 +184,19 @@ def reduce(data, td, out):
     complete_mass = compared.filter("finished").group_by("qid").agg(
         teacher=pl.col("teacher").exp().sum(), incremental=pl.col("incremental").exp().sum(),
     ).with_columns(log_mass_delta=(pl.col("teacher") / pl.col("incremental")).log())
+    hit = truth.filter(pl.col("sampled_truth_paths") > 0)
+    partitions = partition_summary(drawings, keys)
+    checks = {
+        "teacher_parity": parity["all"]["teacher_nonfinite"] == 0 and parity["all"]["abs"]["0.99"] <= 1.0,
+        "multipath_nonmodal_median_at_least_point_20": partitions["multipath_other_share"]["0.5"] >= .20,
+        "truth_outside_d1_at_least_half_union": hit.filter(pl.col("sampled_only_share") >= .50).height > 0,
+    }
     return {
         "parity": parity,
         "complete_abs_log_mass_delta": quantiles(complete_mass["log_mass_delta"].abs()),
-        "partitions": partition_summary(drawings, keys),
+        "partitions": partitions,
+        "objective_followup_checks": checks,
+        "objective_followup_gate": all(checks.values()),
         "teacher_nonfinite": paths.filter(~pl.col("teacher").is_finite()).height,
         "truth_by_pool": truth.group_by("pool").agg(
             queries=pl.len(),
@@ -196,7 +205,7 @@ def reduce(data, td, out):
             d1_expected_reaches=pl.col("d1_p512").sum(),
             union_expected_reaches=pl.col("union_p512").sum(),
         ).sort("pool").to_dicts(),
-        "truth_hits": truth.filter(pl.col("sampled_truth_paths") > 0).to_dicts(),
+        "truth_hits": hit.to_dicts(),
     }
 
 
