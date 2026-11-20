@@ -139,3 +139,49 @@ def test_jobs_chunk_units_by_atom_bucket():
     out = fsynth.jobs(units, n)
     by = {k: sorted(np.concatenate([u for kk, u in out if kk == k]).tolist()) for k in {k for k, _ in out}}
     assert by[0] == [0, 3, 5] and by[len(atoms) - 1] == [2] and 1 in by[1] and 4 in by[1]
+
+
+def test_zero_peak_wire_preserves_model_input(batch):  # noqa: F811
+    from dataclasses import replace
+
+    from test_one_forward import make_spectrum
+
+    b, recs = batch
+    rng = np.random.default_rng(9)
+    shape = b.shape
+    comp = fdata.Batch.empty(replace(shape, peaks=0, edges=0), wire=True)
+    orig = fdata.Batch.empty(shape)
+    for i, rec in enumerate(recs):
+        sp = make_spectrum(np.array([100., 109.]), rng)
+        assert orig.add(i, rec, [sp])
+        mz, w, feat = fsynth.EMPTY_PEAKS
+        assert comp.add(i, rec, [replace(sp, mz=mz, w=w, feat=feat)])
+    a, c = tensors(orig), fdata.on_device(tensors(comp))
+    for key in set(a) - {"peak_w", "peak_mz", "peak_feat", "peak_valid", "e_peak", "e_item", "e_dmz", "e_valid"}:
+        torch.testing.assert_close(c[key], a[key], rtol=0, atol=0, equal_nan=True)
+
+
+def test_streamed_ions_match_store_layout_and_track_conditions(tmp_path):
+    from casmi.one.fsynth_store import IonSummary, IonWriter
+
+    src, old, stream = (tmp_path / name for name in ("source", "old", "stream"))
+    store(src)
+    fsynth.copy_store(src, old, reflink="auto")
+    fsynth.copy_store(src, stream, reflink="auto")
+    rows, cond = np.array([0, 0]), np.array([0, 1])
+    mz = np.array([[200.0, 210.0, 0, 0], [0, 0, 0, 0]])
+    lp = np.array([[-0.1, -2.0, -np.inf, -np.inf], [-np.inf] * 4], np.float32)
+    expected = fsynth.write(old, rows, cond, mz, lp, np.array([2]))
+    writer = IonWriter(stream)
+    summary = IonSummary(src, np.arange(3), 2, fsynth.ion_cosine, fsynth.COSINE_DA)
+    for k in [1, 0]:
+        ix = np.array([k])
+        writer.append(rows[ix], cond[ix], mz[ix], lp[ix])
+        summary.append(rows[ix], cond[ix], mz[ix], lp[ix])
+    assert writer.finish(np.array([2])) == expected
+    for name, x in read(old).items():
+        np.testing.assert_array_equal(read(stream)[name], x)
+    t = summary.table(np.array([fsynth.OK, 0, fsynth.NO_GRAPH]))
+    assert t.columns == ["row", "state", "cond", "cos", "written"]
+    assert t["cond"].to_list() == [[0, 1], None, None]
+    assert t["written"].to_list() == [1, None, None]

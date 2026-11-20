@@ -510,12 +510,13 @@ def load(ckpt: Path):
 
 # --- build -------------------------------------------------------------------------------------------------------
 
-def prior_graph_rows(pack: Path) -> np.ndarray:
+def prior_graph_rows(pack: Path, rows: np.ndarray | None = None) -> np.ndarray:
     """The drawn-graph store row of every pack prior row (`casmi.aligned.pack.prior_keys`): the isomer-store row of
     the database row of its key; -1 without one."""
     from casmi.aligned.pack import prior_keys
 
-    prior = prior_keys(pack).to_frame()
+    keys = prior_keys(pack)
+    prior = (keys if rows is None else keys.gather(rows)).to_frame()
     db = (pl.scan_parquet(DATABASE).select("ik14").with_row_index("db_row")
           .join(prior.lazy().unique(), on="ik14", how="semi").collect(engine="streaming"))
     assert db["ik14"].is_unique().all(), "the database holds one row per InChIKey14"
