@@ -242,6 +242,41 @@ appear in Table 4; Figure 3 is figure only and is not transcribed.
 - **NIST dependence.** The most convincing gains (NIST'20) use forbidden data.
 - **Missing hyperparameters.** Model sizes and n_query are not in the text; the code is the reference.
 
+## Code-verified details (coleygroup/ms-pred e2fc3a9, read 2026-11-19)
+
+Read from the public repository (`src/ms_pred/glacier/joint_model.py`, `iceberg/graph_mutate.py`,
+`configs/glacier/joint_train_msg.yaml`, `joint_contr_finetune_msg.yaml`). These fill the gaps the text leaves.
+Code at a later commit than the paper may differ from what produced the tables.
+
+- **Sizes (MassSpecGym config).** hidden 256; Graphormer 5 layers; fragment decoder 4 layers (fragment attends
+  to its own atoms through a memory mask); intensity encoder 3 layers across fragments; intensity decoder 4
+  layers. max-breakpoints 200 query slots, max-broken-bonds 6, linsat-tau 15; 150,000 bins (0.01 Da).
+- **Conditioning.** `embed-collision: True`, `embed-instrument: True` with instruments [Orbitrap, QTOF];
+  supported adducts [M+H]+ only. A missing CE defaults to 0.0 in the dataset; a NaN CE maps to a fixed zero
+  embedding.
+- **Fragment token.** MLP over [root token, formula embedding of the fragment, formula embedding of
+  root − fragment, one-hot broken-bond count].
+- **H-shift masking (answers "Not specified" above).** Shifts run −6..+6. Removal is capped at
+  min(fragment H, 6) and addition at min(H outside the fragment, 6). The broken-bond count is only a feature;
+  it does not bound the shift.
+- **CMF mass.** The two base masses are [fragment + adduct mass] (CRF) and [fragment − electron mass] (CMF) in
+  positive mode. Outputs are independent sigmoids, summed per bin.
+- **Losses.** `inten-loss: cosine`; `frag-weight 0.1`; MAGMa teacher forcing for 2,500 steps, then decay 0.9
+  per 2,500 steps. Total = inten + frag_weight * magma_weight * frag (+ contr in finetuning).
+- **Contrastive finetuning.** `contr-loss-fn: entropy` (the ranking distance is JS-type entropy, while the fit
+  loss stays cosine); `num-decoys 5` sampled from a pre-generated pool of `all-decoy-nums 20`;
+  `contr-threshold 0.4`; `sk-tau 0.05` (App. E says 0.5); lr 0.00027, batch 16. top1_prob = Sinkhorn of
+  −|d_i − sorted d_j| at tau, entry [0,0]; contr = relu(−log(top1_prob + 0.4)). Validation uses Hungarian
+  matching instead of Sinkhorn. So the MassSpecGym headline is closest to (delta 0.4, d 5) in code defaults,
+  not the (0.6, 3) inferred above; which run produced Table 1 remains unstated.
+- **Decoys (`generate_decoys`).** 50% `mutate()` and 50% PubChem same formula, deduplicated by InChIKey, stereo
+  removed. `mutate()` is formula-preserving, with move probabilities down/up bond 0.03, down bond + make ring
+  0.14, break ring + up bond 0.03, break ring + make ring 0.2, cut-and-paste 0.6.
+- **Consequence for the reading of the gain.** ICEBERG 2.0's Score also has 3 fragment-set attention layers
+  (see [iceberg2](iceberg2.md)), so cross-fragment attention does not distinguish GLACIER from ICEBERG. The
+  remaining candidates are the Graphormer backbone, fragment-to-own-atom attention, the 200-slot learned
+  support trained jointly with intensities, and the sparse unbinned output.
+
 ## Relevance to CASMI
 
 What GLACIER does that forward-v2 does not:
@@ -270,7 +305,8 @@ What their evidence predicts for our same-formula problem:
   fragments are MAGMa-supervised. Nothing shows it beats exhaustive enumeration at separating isomers.
   Their ablations compare against GraphDETR, not enumeration.
 - **The likely accuracy source.** It is plausibly the shared Graphormer embedding with masked fragment
-  attention plus cross-fragment attention. That would give context-dependent intensities on shared
+  attention plus cross-fragment attention. (Code check: ICEBERG 2.0 also has 3 cross-fragment layers, so the
+  cross-fragment part cannot explain GLACIER's lead over ICEBERG; it remains what both have and F lacks.) That would give context-dependent intensities on shared
   peaks, which is where our losses concentrate (shared-peak density 38%). This is extrapolation; the
   paper does not decompose its gain.
 

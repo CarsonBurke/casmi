@@ -151,6 +151,17 @@ recall"), n = 6 steps.
 - Full-text glitch fixed: Eq. 2-4 had lost their bracketing in conversion; corrected in
   [full/iceberg2.md](full/iceberg2.md) from the PMC MathML.
 
+## Code-verified details (coleygroup/ms-pred e2fc3a9, read 2026-11-19)
+
+From `configs/iceberg/*.yaml` and `src/ms_pred/iceberg/inten_model.py`; code may postdate the paper's runs.
+- **Fragment-set attention is present everywhere.** `frag-set-layers: 3` in every Score config; GGNN 4 layers,
+  hidden 256. Generate keeps `max-nodes: 100`.
+- **Loss differs by dataset.** `loss-fn: entropy` only in the NIST20 configs; the MassSpecGym (msg_all,
+  msg_simulation) and NIST23 configs use `cosine`. The entropy-loss ablation (+7.4 top-1) is therefore NIST-only
+  and was not adopted as the MassSpecGym default.
+- **Contrastive finetuning.** `num-decoys 3`; the ranking distance is the configured fit loss; offset hard-coded
+  at 0.5: contr = relu(−log(top1_prob + 0.5)). MassSpecGym configs support [M+H]+ and [M+Na]+.
+
 ## Relevance to CASMI
 
 What they do that we do not:
