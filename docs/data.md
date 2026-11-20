@@ -272,3 +272,5 @@ All paths below are relative to `data/tmp/toys_20261119/astra/`. These receipts 
 | `challenge_mix/` | 2,749 complete historical 23-arm response vectors and 188 dated M4 keys. Local `audit.py`, `rejudge.py` and panel builder. About 72 KiB. |
 | `challenge_prior/` | 685 clean-z queries and matched NP-NP polarity controls. Local `rivals.py`, `paired.py`, `ion.py` and control read. About 172 KiB. |
 | `challenge_pieces/` | 688 clean-z and 2,167 temporal grammar misses; cached cut-index lookup. Local `read.py`. About 88 KiB. |
+
+Under `data/tmp/toys_20261119/astra/challenge/`, `gate_queries.parquet` (48 KiB, 2,750 original evaluation queries) and `gate.json` (11 KiB, paired results and accounting) are built by `scripts/toys/challenge_insert_gate.py` from the archived i_w1_0/1 writes/rows, placement and release RR tables and stored split metadata. `calibration.json` (3.8 KiB, 880 S1 queries, five formula-held-out fits) is built by `scripts/toys/challenge_calibration.py` from member_rows and ksel identities. Both feed the independent challenge and `gate_findings.md`; neither is a training input.
