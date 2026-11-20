@@ -70,7 +70,8 @@ def main() -> None:
                 bk=((pl.col("score") > pl.col("ts")) & pl.col("known")).sum(), tk=((pl.col("score") == pl.col("ts")) & pl.col("known")).sum(),
                 bn=((pl.col("score") > pl.col("ts")) & ~pl.col("known")).sum(), tn=((pl.col("score") == pl.col("ts")) & ~pl.col("known")).sum(),
                 n_known=pl.col("known").sum())
-            per_view.append(test.join(g, on="view").with_columns(fold=pl.lit(f)))
+            # a list holding only the truth has no rival rows: keep it (no rival above it)
+            per_view.append(test.join(g, on="view", how="left").fill_null(0).with_columns(fold=pl.lit(f)))
             st = x.group_by("view", "band", "pop", "member").agg(
                 k=pl.col("pct").filter(pl.col("known")).mean(), n=pl.col("pct").filter(~pl.col("known")).mean(),
                 nk=pl.col("known").sum(), nn=(~pl.col("known")).sum()).filter((pl.col("nk") > 0) & (pl.col("nn") > 0))
