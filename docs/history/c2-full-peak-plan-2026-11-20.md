@@ -218,3 +218,28 @@ with Writer.encode/_run and DecoderBlock.project_memory as the architecture
 interfaces. Use the signed origin118 scorer at matching precision for parity
 and the released path independently. The 64-quota job also ran fixed-pair
 diagnostics, so its wall time cannot isolate quota throughput.
+
+### Migration checks
+
+- Pin the compatibility trunk to quota 118 at load, save and read in both
+  arms. The existing continuation loader defaults to 64, its checkpoint
+  records 64, and its scorer forces 64 outside origin118. Assert quota
+  118 at all three boundaries. Preserve the original per-scan top-64 cut
+  for that compatibility trunk.
+- Add packed physical m/z, positive intensity, bag offsets and per-peak
+  acquisition slots as a keyword-only full_peaks input. The fit binds it
+  to the corpus scan IDs behind Cohort.batch. At read time, reconstruct
+  each active memory row from _pack's request indices and raw owner
+  positions. Verify that every request for an owner maps to exactly one
+  (ordered acquisition bag, hypothesis formula) before attaching its
+  evidence. Keep canonical tokens, row support and slot export unchanged.
+- The graft returns memory [B,128,512] and a boolean mask [B,128] with
+  True for valid slots. The optional pure latent encoder returns
+  [B,42,512] and [B,42]. Decoder callers are extent-independent.
+  encode_formula continues to return [B,1,512] and an all-valid mask.
+- Store a separately versioned adapter state with the checkpoint digest,
+  evidence policy and fit binding in its own output namespace. Strictly
+  load the original Writer keys. During the graft fit, freeze the decoder
+  weights while retaining its gradient with respect to encoder memory.
+  The historical objective is a matched encoder control. The targeted
+  objective remains c2rank2's separate experiment.
