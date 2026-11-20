@@ -22,10 +22,22 @@ CHECKPOINT = "ade3f2e6a8b3c2e3d7491496bea0b04353027cc58c554c66e313a7c55a7dfb35"
 KEY = ["graph_sid", "spectrum_row"]
 
 
+def check_cached_graphs(graphs, records, sids, rows):
+    from casmi.structure.graph import clipped
+
+    for sid, row in zip(sids, rows, strict=True):
+        atom = slice(graphs["atom_off"][sid], graphs["atom_off"][sid + 1])
+        bond = slice(graphs["bond_off"][sid], graphs["bond_off"][sid + 1])
+        exact = clipped(graphs["atom"][atom]), graphs["bond"][bond], graphs["bond_feat"][bond]
+        cached = records.atoms(row), *records.bond_arrays(row)
+        if not all(np.array_equal(a, b) for a, b in zip(exact, cached, strict=True)):
+            raise ValueError(f"Molstore row {row} differs from signed graph SID {sid}")
+
+
 def prepare(out, workers):
     from casmi.e2s.kpack import PackedSpectra
     from casmi.forward.spectrum_subset import SpectrumSubset
-    from casmi.molstore import mol_cache
+    from casmi.molstore import MolStore, mol_cache
     from casmi.one import fdata, fread
     from casmi.spectra import CORPUS
 
@@ -76,10 +88,12 @@ def prepare(out, workers):
     exact = drawings.join(graphs.found(drawings["smiles"]), on="smiles", validate="1:1", how="left")
     if not (exact["graph_sid"] == exact["row"]).fill_null(False).all():
         raise ValueError("A graph SID is not that exact signed drawing")
-    supported = fread.graph_supported(graphs.columns(), drawings["graph_sid"].to_numpy().astype(np.int64))
+    graph_cols = graphs.columns()
+    supported = fread.graph_supported(graph_cols, drawings["graph_sid"].to_numpy().astype(np.int64))
     draws = drawings.filter(pl.Series(supported))
     found_before = cache.found(draws["smiles"]).height
     mol_rows = cache.rows(draws["smiles"], workers=workers, chunk=8, commit_rows=512)
+    check_cached_graphs(graph_cols, MolStore(cache), draws["graph_sid"].to_numpy().astype(np.int64), mol_rows)
     draws = draws.with_columns(mol_row=pl.Series(mol_rows))
     subset_path = CORPUS / "spectra_store"
     views = requests["spectrum_row"].unique().sort().to_numpy().astype(np.int64)
@@ -96,7 +110,7 @@ def prepare(out, workers):
     read.write_parquet(out / "instances.parquet")
     ids = read["graph_sid"].to_numpy().astype(np.int64)
     np.savez(out / "instances.npz", row=ids, mol_row=read["mol_row"].to_numpy(), spec=read["local"].to_numpy())
-    jobs = fread.chunks(ids, graphs.columns()["atom_off"])
+    jobs = fread.chunks(ids, graph_cols["atom_off"])
     nchunks = {str(i): sum(k == i for k, _ in jobs) for i in range(len(fdata.SHAPES))}
     return {
         "step": 4737, "checkpoint_sha256": CHECKPOINT, "weights": "EMA",

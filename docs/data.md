@@ -742,3 +742,13 @@ and `docs/macro-2026-11-20.md` §1a consume it.
 guarded R2 joint candidate store. The 128-attempt bank hardlinks the
 original evidence after verifying its ordered physical rows and peak
 coordinates. Use the guarded receipt and candidate store for training.
+
+`data/tmp/physics_20261119/d11_f_teacher/` is the frozen F scalar teacher
+input/output for denovo D11. `scripts/physics/f_teacher.py` verifies
+denovo's signed branch and view plan, excludes D10 formulas/physical scans
+and uses the guarded R2 drawings. The prepared stage holds 1,520 exact
+graph/scan keys, 380 reused molstore drawings, 304 packed corpus scans,
+and input receipts (~0.4 MB). The score stage exports one unrounded
+native likelihood per requested `(graph_sid, spectrum_row)`, with null
+for unread views and a checkpoint/request/score receipt. Denovo's
+`value_teacher_labels.py` aggregates only complete own/donor contrasts.
