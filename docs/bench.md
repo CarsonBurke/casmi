@@ -509,9 +509,10 @@ unchanged bag's predictions are reusable.
 
 ### Incumbent shortlist replay
 
-The lead approved up to 180 leased GPU-minutes across both arms.
 The first Enveda tranche measures the frozen stage profile and replay
-cost. The replay uses the frozen W1 and c2
+cost. Exposed incumbent pilots cover the first 128 native bags per
+arm. The Enveda tranche is complete and the NP guided stage is held.
+These results are optimistic bounds for the exposed models. The replay uses the frozen W1 and c2
 models, masked released references, native FP16 and at most 15
 minutes per GPU lease. Separate CPU scopes prepare inverse, forward,
 peak-readout and writer inputs and run the LightGBM rankers. The fresh

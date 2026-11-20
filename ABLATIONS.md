@@ -20825,3 +20825,29 @@ inputs in 5.80 CPU-s and .824 GiB anon. No production lease was
 submitted. [Staged F](data/tmp/bench_20261120/guarded-forward-wfsr-tuebingen-v2/manifest.json) ·
 [Population audit](data/tmp/bench_20261120/guarded-forward-wfsr-tuebingen-v2-populations.json) ·
 [Resume proof](data/tmp/bench_20261120/guarded-forward-wfsr-tuebingen-v2-cpu-proof/proof.json)
+
+Inverse preparation reused the earlier typed scaffold exclusions,
+verified that every reachable split remained a subset, and wrote
+the extended key and copy masks. It resolved 1,195,040 candidate
+literals through the shared key cache and computed 1,015 misses.
+Preparation used 59.22 CPU-s and .685 GiB peak anon. A shared
+metric-key lock accounted for most of the elapsed wait. The native
+fit now has 1,645,248 scans across 246,228 owners and 6,727 planned
+updates. Running the same final-query shortcut only in training
+preserves the original full-query validation and serving shape.
+The real CPU fixture trained, wrote the selected and resumable
+weights, and restored the exact next batch in 38.39 CPU-s and
+2.098 GiB peak anon. [Sealed inverse inputs](data/tmp/bench_20261120/refit/whole-source-v2/inverse-prepared-training-only/manifest.json) ·
+[Native CPU proof](data/tmp/bench_20261120/refit/whole-source-v2/inverse-cpu-proof/manifest.json)
+
+The lead admitted the expanded-guard inverse fit. Its 6,727 planned
+updates imply 19.11 resident GPU-min at the earlier 170.46 ms matched
+control. The earlier useful-matrix rate implies about 4.11 GPU-min,
+before mandatory transfers, reductions, validation and writes. The new
+guard changes packing, so measure actual update time and startup/validation
+on the first slice. Allow up to 30 cumulative leased GPU-min including
+cold setup and EMA validation, with each slice capped at 15. The recipe
+checkpoints every four minutes and uses persistent Inductor, Triton and
+Numba directories. The fit uses one concurrent lease because the earlier
+native allocation peak was 14.05 GB. Priority is 3. Held scoring remains
+gated on GpuFast's replay closures. [Admission evidence](docs/bench-crossfit.md#gpu-admission-and-the-one-hour-target)

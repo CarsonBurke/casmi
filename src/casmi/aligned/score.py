@@ -934,17 +934,23 @@ class S1Read:
     `casmi.e2s.kread.split` does. With `game` (a network with a board) also the list it emits."""
 
     def __init__(self, reader: ListReader, pack: WriterPack, config: WriterConfig, game: BoardRead | None = None):
-        self.reader, self.game, self.pack, self.store = reader, game, pack, Candidates(CANDS["s1"])
+        self.reader, self.game, self.pack = reader, game, pack
+        store = pack.path / "selection" if pack.guard else CANDS["s1"]
+        self.store = Candidates(store)
         s1 = {int(q): (int(mol), np.asarray(rows, np.int64), pool == "e180") for q, mol, rows, pool in
               pack.queries.filter(set="s1").select("qid", "mol", "spectra", "pool").iter_rows()}
-        t = pl.read_parquet(CANDS["s1"] / "table.parquet")
-        if pack.holdout:  # a hold-out's molecules are not read (`WriterPack`)
+        table = store / "table.parquet"
+        if pack.guard and pack.guard["selection"] != _digest(table):
+            raise ValueError("writer fit view does not bind its selection lists")
+        t = pl.read_parquet(table)
+        if pack.holdout and not pack.guard:  # a hold-out's molecules are not read (`WriterPack`)
             t = t.filter(pl.col("qid").is_in(list(s1)))
         qid = t["qid"].to_numpy()
         self.bounds = bounds = np.flatnonzero(np.r_[True, qid[1:] != qid[:-1], True])
         assert len(bounds) - 1 == t["qid"].n_unique(), "the table's rows are not grouped by query"
-        built = json.loads((CANDS["s1"] / "build.json").read_text())["lists_sha256"]
-        assert built == _digest(KSEL / "lists.parquet"), "the development lists changed: rerun `score cands --lists s1`"
+        if not pack.guard:
+            built = json.loads((store / "build.json").read_text())["lists_sha256"]
+            assert built == _digest(KSEL / "lists.parquet"), "the development lists changed: rerun `score cands --lists s1`"
         heads = [s1[int(q)] for q in qid[bounds[:-1]]]
         self.q, self.is_true = np.repeat(np.arange(len(heads)), np.diff(bounds)), t["is_true"].to_numpy()
         self.e180 = np.array([h[2] for h in heads])

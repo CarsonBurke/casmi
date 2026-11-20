@@ -1,0 +1,112 @@
+# Guarded c2 writer refit
+
+The proposed arm fits ws0 from fresh weights, then c0 and c2 from its own
+guarded phase endpoints. It keeps 12,000 + 3,000 + 3,000 updates, ws0's
+30,000-update cosine schedule, and natural-product mixture parameters of
+0, .50, and .85. The ws0 synthetic population is a fixed uniform draw
+of 2,358,885 structurally eligible guarded rows, matching the size of the
+historical time-limited subset. Each handoff exports the endpoint EMA
+weights.
+The recipient starts a new optimizer, EMA, and native batch cursor.
+Selection uses the native S1 objective on the guarded canonical drawings.
+The runner records both the selected weights and the fixed training endpoint.
+Historical commands and measurements are in mlq jobs 20929, 20933, 20936,
+21046 and 21050.
+
+The fit uses the joint Enveda/NP series guard and the active WFSR/Tübingen
+v2 key, measured-neighbour, and copy guard. WFSR/Tübingen formulas help
+identify matching keys. The separate external Zenodo embargo removes
+matching normalized keys and formulas. The guards apply to measured
+spectra, acquisition donors, templates, prior rows, and selection draws.
+The fit keeps the archived prior spelling rows and writer vocabulary.
+The sparse synthetic store requires a terminal forward checkpoint with
+the same signed guard, trained from scratch and selected on validation
+likelihood.
+
+CPU preparation reuses the source's normalized metric keys and the shared
+literal-keyed Murcko cache. The sampled writer stream determines a union
+of synthetic drawing and acquisition requests before forward inference.
+The plan records training rows and the additional requests needed for
+graph warmup and loader prefetch. Equal adduct, precursor, and complete
+collision-energy vectors on a drawing share one forward result. Each
+condition slot keeps its original template and Gumbel draws. A requested
+missing leading ion invalidates the projection. Both pack views read the
+same ion buffers.
+
+The original-prior mask is checkpointed before S1 candidate classification
+uses the shared key-cache lock. A separate audit binds the planned F graph
+rows to their native drawing literals. For original prior rows that still
+match the archived mined drawing, the guarded writer spelling certifies
+the same molecule after stereo removal. Changed representatives and
+appended rows receive exact drawing checks before the simulator can open
+the worklist.
+
+## Code and evidence
+
+`data/tmp/bench_20261120/refit/writer/` contains CPU receipts and compact
+writer staging. `census-v1.json` is a 14.72 CPU-s count under the joint
+series and Zenodo guards before the WFSR/Tübingen addition and exact
+candidate scaffold classification. It found 1,674,880 measured fit scans,
+780 S1 queries, and 1,814,377 distinct planned synthetic prior rows
+including warmup and prefetch. That row count is 21.65% of the historical
+8.38M-row `synth2` store. The stage reported 1.02 GiB anonymous memory.
+
+`census-v2.json` applies the signed WFSR/Tübingen v2 guard. It found
+1,616,690 measured fit scans, 752 potentially legal S1 queries, 2,352
+bag-count queries, and 47,293 normalized-key or Zenodo-formula prior
+vetoes. The native two-worker schedule requests 1,810,777 distinct
+drawings including warmup and prefetch before scaffold filtering. The
+count used 12.93 CPU-s and 0.90 GiB peak anonymous memory.
+
+`scaffold-price-v2/manifest.json` reads every 64th native prior row. Of
+108,641 multicycle candidates, the shared 2-core test ruled out 13,296
+and the literal-keyed cache served 94,835 exact scaffold lookups. The
+sample found 2,068 held cores and resolved every lookup. It used 50.95
+CPU-s and 1.80 GiB peak anonymous memory. The main variable parsing work
+scales to about 0.40 CPU-h. The signed plan was priced at 0.52–0.80 CPU-h
+and under 3 GiB peak anonymous memory, with two workers at nice 19 and
+CPUWeight 10. `prepare-runtime-v2/` freezes the source of that plan.
+
+`cpu-probe-v3/` is the provisional real-model proof under the same earlier
+guard. The small, freshly initialized writer took one gradient update on
+real measured and prior rows, scored eight candidates on two real S1
+queries, saved its guarded selection and resume state, and reproduced the
+second packed batch byte for byte after restore. Loss was 41.51 with a
+gradient norm of 16.07. The run used 69.6 CPU-s and 1.57 GiB peak anonymous
+memory. The proof covered measured and formula-only branches. The clean
+ion simulator and production fit remain gated on the final receipts.
+
+- [Native stream census](../../scripts/bench/refit_writer.py)
+- [Signed CPU preparation](../../scripts/bench/refit_writer_prepare.py)
+- [CPU update and durable resume](../../scripts/bench/refit_writer_probe.py)
+- [Clean F binding and sparse simulation](../../scripts/bench/refit_writer_synth.py)
+- [Fit phases and weight-only handoff](../../scripts/bench/refit_writer_run.py)
+
+## Cost
+
+The historical TensorBoard windows accounted for 38.70 minutes during
+18,000 updates, including 3.95 minutes of measured loader waits. The
+remaining 34.75 minutes are a host-side resident-training proxy. The
+historical mlq leases were 52.0 minutes.
+
+At 209.5 dense BF16 FP32-accumulate TFLOP/s, the historical padded shapes
+have a 19.42-minute arithmetic floor. Measured and synthetic dense
+operations account for 7.16 minutes each, formula-only dense operations
+for 3.50, attention for .66, and NorMuon for .92. Selection and traffic
+are additional. Across the archived bucket mix, one pass over the staged
+input wire transfers roughly 65 GB. The FP32 EMA alone reads and writes
+roughly 7.65 TB over the fit, about 4.3 seconds at 1,792 GB/s. Splitting
+off the formula-only single-key cross-attention
+removes about .91 floor minutes of padded KV and attention work. Keeping
+only the real causal decoder prefix and the unmasked encoder memory offers
+a larger exact optimization. Both optimizations require measured parity
+and improvement before altering the archived writer objective path.
+
+The historical synthetic forward store used 526 active GPU-s over 8.38M
+drawings and 1,986 leased seconds. At the initial sparse row count, the
+linear active-GPU estimate is about 1.9 minutes before equal-condition
+deduplication. A 220,000-drawing part at the old feed rate requires about
+79–107 seconds of two-worker host time and 13–15 seconds of active GPU,
+plus setup. Host preparation and persistent compiled shapes dominate the
+opportunity to close that gap. Production compute awaits the terminal
+shared F receipt and a costed simulation plan.
