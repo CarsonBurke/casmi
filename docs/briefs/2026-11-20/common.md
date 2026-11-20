@@ -161,3 +161,9 @@ and inverse channels are strongly complementary; the stage 1 -> stage 2 gap is n
 - Rules that follow: read every scorer against a same-information reference, standalone and then fused, never as a
   replacement; keep likelihood and prior as separate terms; get gains from a discriminative objective; archive
   checkpoints and per-row reads for every arm (the 11-18 cleanup deleted all omni checkpoints).
+
+## CPU priority (lead, 2026-11-20)
+ananicy-cpp on this machine gives every `bash` process nice -4 (type Doc-View), and children inherit it, so
+`nice -n 10 cmd` from an agent shell runs at nice 6 and worker pools have been running *above* normal priority.
+Launch CPU work at an absolute priority: `nice -n $((10 - $(nice))) cmd` or `renice -n 10 -p <pid>` right after
+start (workers inherit from the parent at fork); keep at most 8 workers per agent.
