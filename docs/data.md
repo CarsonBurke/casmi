@@ -427,6 +427,10 @@ uses the existing packed spectra, graph store and f0 read for new supported pair
 Its `rr.parquet` and `evaluation.json` feed the T-D decision. Compute receipts and
 retained outputs for the completed read are recorded in ABLATIONS.
 
+`cost_reconciliation.json` reconciles the T-D framework's decode timers with the
+wrapper and the actual scheduled lane counts. It reads the T-D decode and E2S
+usage receipts, and is consumed by the T-D ablation.
+
 `hit_paths.parquet` (2,468 B) pins each successful T-D draw to its exact tape and
 matched D1 spelling row, if present, with both log probabilities. `hit_paths.json`
 (667 B) records the numerical comparison and scoped CPU use. Builder

@@ -12523,6 +12523,28 @@ separately measured. A-prefix arm wall includes the first width-eight kernel com
 The A, F and restart arms executed 5.25M, 5.31M and 7.62M model lane-steps respectively.
 Their balanced panel is a deliberate NP oversample relative to all 564 misses.
 
+The 224.40 s wrapper time reconciles to 169.96 s across the three arm timers
+(59.17 restart, 63.58 A-prefix, 47.21 F-prefix), 2.04 s first graph setup and
+52.41 s outside those timers. The latter covers startup, weight/pack loading,
+evidence and encoder work, cache updates and final tape publication. No trace
+splits these components. The 16.36 s A-prefix minus F-prefix wall gap includes
+first-use width-eight compilation and different per-query execution; it is
+not an isolated compile measurement. The arm timers combine decoder / attention /
+KV traffic, short prefill loops, CUDA graph launches, active-lane polling and
+host transfer. Actual paid work was 18.116M suffix and .063M width-eight prefill
+positions. Scaling the original 12 s dense-only floor to that schedule gives
+about 15.36 s. F verification was a separate lease.
+
+The arms already shared one process, spectrum encode, width-512 decode workspace
+and width-eight one-token prefill kernel. The 8/16/24-token stem lengths vary
+Python loop count while keeping the prefill kernel shape. A 32-query encoder
+block and its 8-query tail can have different compiled shapes. For a future
+different steering arm, bind a verified Inductor cache, use a single encoder
+block shape including the tail, and separately time load, first encode/compile,
+prefix prefill, steady graph replay, and tape copy/flush on the real job. Fixed
+prefix steering failed its gate, so no repeat of T-D is scheduled.
+[Lease accounting](data/tmp/td_20261119/cost_reconciliation.json).
+
 Keying parsed 199,302 raw lexical forms once across all arms, more than predicted
 but inside the CPU estimate. It used 134.09 scoped CPU-s and .840 GiB anonymous peak;
 four normalization workers used 96.25 CPU-s. Graph SIDs for the four retained-hit
