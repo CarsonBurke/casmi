@@ -110,9 +110,11 @@ a local score delta to the hidden leaderboard. [Support bounds](../../data/tmp/t
 Astra owns the issuer and cross-fitted admission. D0 is a historical replay. Generation
 experiments pass the whole identity roster to Astra's `build_roster` and `admission`.
 New distinct keys use virtual ranks after the original list, canonical c2 q and independent
-F where available. A new generator overlay needs its own held-out read. The primary fit
-was pending when this was written. Astra's hard-head replay lost .0246 native-judge RR
+F where available. Astra's source/formula-held-out fit on the reused c2 roster missed its
+native-judge gate (−.00021, interval [−.00325, +.00317]). A new generator overlay requires
+its own held-out evaluation. The earlier hard-head replay lost .0246 native-judge RR
 against .510. [Issuer contract](../../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/CONTRACT.md) ·
+[Cross-fitted results](../../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/emitter/summary.tsv) ·
 [Hard-head outcomes](../../data/tmp/toys_20261119/astra/challenge_f0_placement/head_lock/outcomes.json)
 
 D2 shows why the choice depends on both chemistry and achievable rank. At assumed absent
