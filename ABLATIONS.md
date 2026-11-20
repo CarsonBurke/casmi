@@ -15181,3 +15181,132 @@ scorer. Worker, package, and live buffers give a minimum near .9 GiB anon
 and 1.1 GiB device. Expect up to .11 CPU-h, 3.0 GiB anon and 1.4 GiB device.
 The compiled path changes only the scoring backend. Frontier and background
 requests are fixed. Require the .001 median and .006 maximum parity gates.
+### Ideation probe 7 · Transform-constrained test networking (2026-11-20, CPU)
+
+Gate: at least 20% of test queries linked with edge precision at least .80. Before the read, predicted under 10%
+visible connectivity at .60. Reused the frozen netseed links (greedy modified cosine, sqrt-intensity weights,
+.02 Da fragment tolerance, at least six matches). The 1,213 scans and 400 molecule IDs in
+`data/raw/competition/test.parquet` match the registered test store and archived link roster. The available Kaggle
+file is the visible Enveda timsTOF proxy. The 6,759 evaluation scans likewise bind to the 2,750 bags in
+`data/eval_lists/v1/queries.parquet`. No visible truth file was read.
+
+Require same polarity and singly charged monomer adducts. On the neutral precursor differences, test the fixed
+22 elemental changes in `netseed.TAILORING`, including H2, CH2, O, hexose, acetyl and prenyl. Allow the sum of
+10 ppm errors on the two precursor m/z values, with a combined floor of 2 mDa. A neutral-zero difference needs
+different adduct formulas. For each unordered pair keep its highest-cosine admitted scan pair in either direction.
+Eval composition precision tests exact directional truth formula differences, and adduct precision tests identity
+by competition key. Test formulas are unobserved.
+
+| Modified cosine floor | Visible linked queries / 400 | Visible edges | Eval linked queries / 2,750 | Eval composition confirmed | Eval adduct confirmed | One exchange among exact edges with cached check |
+|---|---:|---:|---:|---:|---:|---:|
+| .60 | 19 / 400 (4.75%) | 11 | 370 (13.45%) | 279 / 289 | 0 / 5 | 62 / 270 |
+| .70 | 8 / 400 (2.00%) | 4 | 234 (8.51%) | 153 / 154 | 0 / 4 | 48 / 153 |
+| .80 | 6 / 400 (1.50%) | 3 | 128 (4.65%) | 75 / 75 | 0 / 1 | 34 / 75 |
+
+No visible adduct edge passed. The eval roster has one bag per competition identity, so its same-key adduct
+column cannot calibrate a deployment with split bags. Exact elemental deltas strongly agree with eval truths.
+The cached single-substituent exchange check is a narrower structural test with incomplete coverage. Within NP eval,
+at .60 and .70 there are 74/250 and 60/250 linked queries with 52/54 and 34/36 exact edges, respectively. Within pub
+the comparable counts are 147/1,500 and 109/1,500. This mix sensitivity matters. The available visible file misses the
+coverage gate at every floor, even before checking graph relationships. A hidden collection containing densely
+sampled NP congeners could have different connectivity. Spectral-only visible coverage is 45.25%, 23.00%, and
+10.75%; the fixed delta screen accounts for most of the loss.
+
+One process, no GPU. Predicted .003 CPU-h and .30 GiB peak RSS (analytic estimate .0004 CPU-h and about 12 MiB of
+numeric/string input and reduction state, excluding loaded libraries). Measured .54 process CPU-s including startup,
+.25 GiB RSS and .089 GiB scope anon peak. The archived links avoid repeating spectral matching.
+[Prediction](data/tmp/probes_20261120/network-plan.md) · [Read and input hashes](data/tmp/probes_20261120/network.json) ·
+[Builder](scripts/probes/network.py)
+
+### Ideation probe · Peak removal on W1 blocker pairs (2026-11-20, CPU)
+
+The frozen plain-W1 listed-placebo ledger holds 12,870 truth/blocker pairs with truth at rank 2–500.
+Of 11,399 same-formula pairs, 10,749 have complete cached D3 records for both issued drawings and readable
+native bags. These pairs account for .30310 of the ledger's .32385 allocated judge debit.
+The audit uses the positive peak store, which already caps spectra at 512. It applies each reader's mask
+to those stored peaks in native order. The analog floor uses the surviving base peak below precursor minus
+1.6 Da before centroiding. A difference is an observed native m/z with an allowed D3 item on only one side.
+Square-root weights are normalized over the full scan before masking.
+
+| Reader mask or restored band | Any full-law exclusive peak in mask / 10,749 | All full-law exclusive peaks in mask |
+|---|---:|---:|
+| Outside writer top 64 | 3,891 (36.2%) | 681 (6.34%) |
+| Restored on moving from writer 64 to physics 128 | 3,507 (32.6%) | |
+| Outside physics top 128 | 2,644 (24.6%) | 275 (2.56%) |
+| Precursor peak within the forward m/z tolerance | 0 | 0 |
+| Analog precursor exclusion region | 6 | 0 |
+| Analog 1% floor, before centroiding | 3,640 (33.9%) | 1,062 (9.88%) |
+
+The top-64 mask affects edges carrying 46.3% of the readable pairs' allocated debit. Rates differ by source
+(NP 1,319/1,729, pub 1,981/8,056 and e180 591/964). Debit where every
+full-law exclusive peak falls outside the cap drops from .02784 at 64 to .00697 at 128. Under one-cut,
+no-H-shift/no-water 10-ppm scoring, only 1,501 pairs (14.0%) have a difference outside 64. The direction
+prediction failed under the full law. The mean full-scan sqrt weight dropped by the writer cap is .243%
+for truth-exclusive peaks and .362% for blocker-exclusive peaks. The support inventory gives a reason to
+run a controlled c2 64→128 comparison. It leaves the sign and amount of any rank gain open. The read
+gives a weaker case for expanding the physics cap above 128.
+
+Strict independent measured references cover 32 public pairs and 63 edge–scans after matching source, instrument,
+adduct, mode and exact CE and excluding copy groups. A native observed exclusive appears outside 64 on 2/32
+pairs, in the narrow precursor band on 5/32, in the broad analog precursor region on 21/32 and under the analog
+floor on 12/32. This selected reference subset covers .00172 judge debit. The precursor findings distinguish
+measured presence from candidate fragment-mass feasibility. They leave the all-pair frequency and any model
+gain unresolved.
+
+Predicted 50 CPU-s, 1.4 GiB process RSS and .65 GiB scope anon (estimated floors 11 CPU-s and .34 GiB anon).
+Measured 14.77 scoped CPU-s, 1.24 GiB RSS and .760 GiB scope anon, including the projected reference join.
+One process, no new fragment store or GPU.
+[Prediction](data/tmp/probes_20261120/preprocessing-plan.md) ·
+[Graph and per-cell counts](data/tmp/probes_20261120/preprocessing/graph.tsv) ·
+[Independent-reference counts](data/tmp/probes_20261120/preprocessing/empirical.tsv) ·
+[Input and resource receipt](data/tmp/probes_20261120/preprocessing/receipt.json) ·
+[Physical reference assignments](data/tmp/probes_20261120/preprocessing/references.parquet) ·
+[Builder](scripts/probes/preprocessing.py)
+
+### Ideation probe 8 · GeMS coverage and organism tags (2026-11-20, CPU)
+
+Gate: at least 25% coverage on the 250 NP eval bags and species AUC at least .80 against same-formula
+rivals. Screened precursors for all 20,122,333 local C.0 and 500,000 A1 spectra. A sorted precursor index
+locates windows before decoding native HDF5 slices. A hit requires 10 ppm precursor agreement, compatible known charge,
+four or more matches within .01 Da, and sqrt-intensity cosine of the strongest 16 fragment peaks.
+GeMS retains positive ionization. The hit read uses positive acquisitions and reports both all-query and
+positive-eligible denominators. [GeMS methods](https://doi.org/10.1038/s41587-025-02663-3)
+
+Withhold unattributed datasets, disallowed source mentions and recognizable evaluation-source provenance
+from the metadata. Search for copied spectra across all 6,759 frozen evaluation acquisitions of both
+polarities. Withhold the entire dataset on a detected raw or processed copy. Before the spectral copy
+screen, .80 coverage was 107 NP and 248 pub. The screen removed 14 datasets
+(3 equal-length and 11 additional top-16 copy groups, 41 scan pairs). The evaluation sources lack a MassIVE
+accession crosswalk, so unobserved overlaps remain possible. This is a spectrum-match rate with detected
+overlaps excluded. Each match may still be another identity or adduct.
+
+| Cosine floor | NP, all 250 | NP, positive eligible 218 | Pub, all 1,500 | Pub, positive eligible 1,279 |
+|---|---:|---:|---:|---:|
+| .80 | 107 (42.8%) | 107 (49.1%) | 234 (15.6%) | 234 (18.3%) |
+| .90 | 51 (20.4%) | 51 (23.4%) | 146 (9.73%) | 146 (11.4%) |
+
+At .80, count each retained dataset once per query. Match its binomial tags to LOTUS/COCONUT species on
+the exact catalogue aliases and collapse rivals by competition key. Each matching dataset contributes
+the inverse of its species count. Report macro within-query truth-versus-rival AUC with ties worth
+one half. A hit without usable species scores contributes ties.
+
+| Source | Hit queries with rivals | Rival pairs | Species AUC | Species AUC on tagged hits | Genus AUC |
+|---|---:|---:|---:|---:|---:|
+| NP | 107 | 43,774 | .691 | .738 (86 queries) | .742 |
+| Pub | 234 | 94,764 | .555 | .573 (177 queries) | .586 |
+
+Species matches score the truth above zero on 41 NP and 26 pub queries. NP coverage passes at .80 cosine.
+Species separation misses the gate, including on tagged hits. The genus sensitivity reaches .782 on 92 tagged
+NP hits. The combined gate gives no basis for building the taxonomy prior under this matching rule.
+
+Predicted .050 CPU-h, 0 GPU-s and .72 GiB process RSS after a 644,458-row native-slab profile
+(analytic CPU floor .027 CPU-h). Full scan and first taxonomy pass used 78.85 scoped CPU-s. The first join
+peaked at 5.46 GiB anon and 5.71 GiB RSS by exploding alias lists across all 1,750 targets. Filter to retained
+hit queries, project scalar aliases, and stream label unions across their sorted keys. The saved-hit replay
+preserves coverage and per-query AUC, uses 1.52 scoped CPU-s, .375 GiB anon and .555 GiB RSS, and reads no HDF5
+peaks. The scan-only profile peaked at .268 GiB anon. No GPU ran.
+[Protocol and reproduction](data/tmp/probes_20261120/gems-plan.md) ·
+[Scan and exclusions](data/tmp/probes_20261120/gems.json) ·
+[Optimized taxonomy replay](data/tmp/probes_20261120/gems-rescore.json) ·
+[Replay parity](data/tmp/probes_20261120/gems-parity.json) ·
+[Builder](scripts/probes/gems.py)

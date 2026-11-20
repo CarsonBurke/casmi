@@ -1,6 +1,7 @@
 """Exact audited spellings, canonical aliases and durable normalization progress."""
 import json
 import sqlite3
+from pathlib import Path
 
 import polars as pl
 import pytest
@@ -43,7 +44,7 @@ def audit(tmp_path, monkeypatch):
     protocol = tmp_path / module.PROTOCOL
     protocol.write_text(json.dumps({'artifacts': {'corrected_corpus_metric_keys.parquet': {
         'path': module.AUDIT, 'sha256': module._digest(cache)}}, 'source_changed_during_audit': False,
-        'executing_source_hashes': {'src/casmi/chem.py': module.METRIC_SHA256}}))
+        'executing_source_hashes': {'src/casmi/chem.py': module.AUDIT_CHEM_SHA256}}))
     monkeypatch.setattr(module, 'AUDIT_PINS', {name: module._digest(tmp_path / name)
                                               for name in (module.AUDIT, module.PROTOCOL, module.STRUCTURES)})
     return tmp_path, structures
@@ -169,3 +170,11 @@ def test_spawn_normalization_matches_original_chemistry(tmp_path):
         mol = Chem.MolFromSmiles(normalized)
         assert result[s] == {'canonical_smiles': normalized, 'metric_key': metric_key(normalized),
                               'formula': None if mol is None else CalcMolFormula(mol)}
+
+
+def test_metric_pin_tracks_function_and_enumerator():
+    source = Path(metric_key.__code__.co_filename).read_bytes()
+    assert module._metric_digest(source) == module.METRIC_SHA256
+    assert module._metric_digest(source + b'\ndef other(): return Chem.MolFromSmiles("C")\n') == module.METRIC_SHA256
+    assert module._metric_digest(source.replace(b'[:14]', b'[:13]', 1)) != module.METRIC_SHA256
+    assert module._metric_digest(source + b'\n_TAUTOMER.SetMaxTautomers(1)\n') != module.METRIC_SHA256

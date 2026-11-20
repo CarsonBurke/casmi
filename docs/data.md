@@ -188,6 +188,13 @@ stores (maintenance.md), which is why they are separate.
 | `raw/gems/` | 11G | GeMS (HF `roman-bushuiev/GeMS`, MIT; unlabelled MS/MS from MassIVE): `GeMS_A1_DreaMS_rand500k.hdf5` 2.2G (500,000 spectra, 128 peaks, DreaMS embeddings), `GeMS_A1_DreaMS_rand50k.hdf5` 0.2G, `GeMS_C/GeMS_C.0.hdf5` 9.3G (20,122,333 spectra, 60 peaks; one of ten shards; re-downloadable in ~15 min, delete first if space is needed), `massive_metadata.tsv` 18M (instrument, species per MassIVE dataset) **V** | precursor_mz, charge, RT, accuracy estimate, lsh, name (MSV id + run), spectrum (n, 2, peaks); no adduct, energy or polarity | `curl -C -` from the dataset's `data/` tree (2026-11-17); no h5py in the venv: `data/tmp/aligned_20261116/agents/self-train/h5conv.sh` (h5dump to raw arrays) | the feasibility read of 2026-11-17 (ABLATIONS); nothing in `src/` |
 | `denovo/corpus` | 10.5G | v13 de novo corpus: corpus.parquet, fps, embed, vocab **V** | | `python -m casmi.denovo.corpus` | denovo bench/evaluate, scripts/v13 **I**. v13 line; mtime 10-11 |
 
+`data/tmp/probes_20261120/gems-hits.parquet` (84 KiB) is the best scan match per (eval query, admitted
+MassIVE dataset) before copy-dataset exclusion. It stores cosine, corpus spectrum row, GeMS shard and
+its row. The copy witness list and input stamps are in `gems.json`. `scripts.probes.gems --rescore` uses
+both files to rebuild `gems-taxonomy.parquet` (6.3 KiB, one row per hit query and taxonomic rank)
+without opening either shard. The [coverage and taxonomy probe](../ABLATIONS.md#ideation-probe-8--gems-coverage-and-organism-tags-2026-11-20-cpu)
+uses these artifacts.
+
 ## Evaluation stores (`data/eval`, `data/eval_v2`, `data/eval_v2g`)
 
 | path | size | contents | builder | consumers | status |
