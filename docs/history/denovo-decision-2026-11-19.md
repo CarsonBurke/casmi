@@ -308,3 +308,27 @@ mask gains are below .001 nat and EOS scores agree. The exact-token replay leave
 historical compiled CUDA differences open. Judge the graph-marginal objective on
 full same-path replay and ultimately on new exact-key reach.
 [D7 results](../../data/tmp/denovo_parity_20261119/result.json)
+
+## F-readable steering after D7
+
+The T-D overlap with the frozen F-readable group shows that hard prefixes can
+move a few keys into the top 25. It also shows unchanged raw reach and lower RR
+than the matched restart in the overlap. The next cheap test uses shrinkage-based
+continuation values from all archived writes and keeps every baseline-legal token.
+Its held-out trial of observed F ordering passes .584 concordance overall and .590
+on the 322-readable cell. The guide uses terminal F and can inherit structural
+selection effects. Natural exact-key results decide its value.
+[Paired plan](../../data/tmp/denovo_steer_20261119/PREDICTIONS.md)
+
+The integrated proposal path should use query-level peak states at generation.
+Physics currently exports drawing-dependent per-scan and per-peak features. Those
+are targets for distillation or inputs cached for retrieved complete candidate
+drawings. For novelty, supervise the prefix decoder on measured true and emitted
+rival completions with those per-peak features as a training-time teacher. Use
+the same terminal drawings with matched donor and own bags to isolate the spectral
+part of the evidence. At decoding time condition on the current prefix hidden
+state and the existing query peak latents, and output a soft value per next action.
+This permits new subgraphs and ring closures. Compare the integrated head, archived
+guide and fresh A at equal output and F budgets, with a matched-donor ablation.
+The generation line owns proposals and uses Astra's frozen issuer for mixed-list
+evaluation. The physics line owns fragment features and their physical alignment.

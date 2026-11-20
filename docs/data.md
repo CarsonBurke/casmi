@@ -486,3 +486,19 @@ wpack2 and the registered Astra/D1 scores. It writes `result.json` (1,626 B) wit
 resource counts. A scoped Polars reduction of the path table writes `bridge.json`
 (1,156 B) with the direct CUDA comparison and conditional unshared-mass bound.
 Consumers are D7 and the graph-mass decision.
+
+### D8 and D9 F-readable steering
+
+`data/tmp/td_20261119/readable.json` (3,707 B) opens D4's F-readable subset in
+the completed T-D paired outcomes without rescoring. Builder `scripts/denovo/td_readable.py`;
+consumer is the D8 entry in ABLATIONS.
+
+`data/tmp/denovo_steer_20261119/preflight.parquet` contains one row for each of
+the 564 clean-z misses (9.6 KiB). `preflight.json` records rank-stratified held-out
+F prediction and scoped cost. The builder is `scripts/denovo/steering_preflight.py`.
+`guide.parquet` (1.6 MiB) binds 564 spectrum/formula rows, the 200 T-D fresh
+restart rows, and 323,328 sparse transitions, action tokens and soft scores.
+`guide.json` gives capacity, vocabulary, SHA-256 and scoped cost. Builder
+`scripts/denovo/steering_plan.py` uses the registered L2 and holdout F scores,
+wpack2 and the T-D plan. Consumers are `scripts/denovo/steering_decode.py`,
+the D9 ablation and `scripts/denovo/steering_eval.py`.

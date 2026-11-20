@@ -1,9 +1,9 @@
 """Read exact metric-key reach from T-D's raw draws before doing any new F calls."""
 
 import argparse
-from concurrent.futures import ProcessPoolExecutor
 import json
 import multiprocessing as mp
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -41,13 +41,13 @@ def normalize(chunk):
     return rows, process()
 
 
-def raw_paths(tokens, scores, plan, vocab):
-    if tokens.shape[:3] != (len(plan), len(ARMS), DRAWS) or scores.shape != tokens.shape[:-1]:
+def raw_paths(tokens, scores, plan, vocab, arms=ARMS):
+    if tokens.shape[:3] != (len(plan), len(arms), DRAWS) or scores.shape != tokens.shape[:-1]:
         raise ValueError("Raw data are outside the frozen decode schedule")
     known = {}
     rows, counts = [], []
     for i, qid in enumerate(plan["qid"]):
-        for j, arm in enumerate(ARMS):
+        for j, arm in enumerate(arms):
             paths = tokens[i, j]
             finite = np.isfinite(scores[i, j])
             eos = paths == vocab.eos
@@ -66,10 +66,7 @@ def raw_paths(tokens, scores, plan, vocab):
 
 def lookup_chemistry(paths, artifact, workers):
     usage = Workers()
-    if artifact.exists():
-        cached = pl.read_parquet(artifact)
-    else:
-        cached = pl.DataFrame(schema=SCHEMA)
+    cached = pl.read_parquet(artifact) if artifact.exists() else pl.DataFrame(schema=SCHEMA)
     need = (
         paths.select("raw").unique().join(cached.select("raw"), on="raw", how="anti")["raw"].sort().to_list()
     )
