@@ -154,7 +154,8 @@ Results and status: ABLATIONS.md entries named `toy-*`.
 - T-B outer (2026-11-20, frozen config, folds 1-4, 1,247 held-out views; ABLATIONS `toy-discriminate`):
   - fragment-explanation RR .405 (top-1 .241; far .605, mid .640, near .777), against a prediction of .38-.44 and a
     fold-0 development score of .429;
-  - same clean eval queries: np-ex frag .455 / c2 .610 / F .337 (n=25), pub frag .328 / c2 .407 (n=9);
+  - same clean eval queries: np-ex frag .455 / c2 .644 (n=25), pub frag .328 / c2 .479 (n=9), after Astra fixed
+    the missing-score tie (was c2 .610 / .407); frag vs c2 on np: 5 gains, 14 losses, net -.189 [-.338, -.022];
   - by the pre-registered rule (within .05 of c2), frag is a feature, not the reader;
   - membership trap withdrawn: matched within views, fitted truths sit at the 88.8th rival percentile and unseen
     truths at the 88.0th; generic DB rivals at the 49.8th;

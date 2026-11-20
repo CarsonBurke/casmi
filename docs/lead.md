@@ -67,7 +67,7 @@ served by the deadline), lit-denovo and lit-spec (recent literature; critique of
 The toys so far (docs/toys.md, with Astra's corrections): today's writing mechanisms achieve <= .03 each, which is not
 a limit; the full-window ceiling and the C2 headroom are unmeasured (the .61-.79 cap and the .30 budget are withdrawn);
 the prior's value depends on candidate source; T-B's frozen outer test (folds 1-4, 1,247 views): the fragment-explanation scorer gets RR .405,
-beating F (.337) but below c2 on the same clean queries (np-ex .455 vs .610, n=25), so it is a feature, not the
+beating F (.337) but below c2 on the same clean queries (np-ex .455 vs .644, n=25, missing-score tie fixed), so it is a feature, not the
 spectrum reader. The membership trap is withdrawn: fitted and unseen truths sit at the same rival percentile;
 real same-formula natural products crowd novel truths (plausibility, not memorisation).
 
