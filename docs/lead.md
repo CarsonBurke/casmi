@@ -33,6 +33,7 @@ Snapshot of the previous lead's notes: [history/lead-2026-11-12.md](history/lead
 | 58262078 | P-B: W1 ranks 26-50 | .012 |
 | 58492694 | W1 shortlist reordered with writer c2, weight 2 (kernel casmi-w1-writer v1); offline np +.064, e180 +.023 over W1, so LB/offline transfer ~.22 | .498 |
 | 58526901 | tail probe: W1 top-formula ranks 26-500 by c2, excl. its 25 | .018 (pred ~.010, line .03) |
+| 58583159 | W1 + c2 weight 2 + c2 writer inserts (bias -.5), kernel v4; pred +.017 [+.003,+.05] over 58492694 | .510 |
 
 ## Next (2026-11-19)
 Hidden-like proxy is enveda-np-examples (np-ex); test.parquet is an e180 placeholder. Loss budget (basin DESIGN.md):
