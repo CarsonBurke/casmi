@@ -494,7 +494,15 @@ class CSRCache:
                 todo = sorted(set(want.to_list()) - set(found["smiles"].to_list()))
                 if todo:
                     n = len(self)
-                    self._append(todo, n, workers, chunk, commit_rows, *self.plan(todo, chunk, workers))
+                    source = os.environ.get("CASMI_INVERSE_CATALOGUE")
+                    if source and self.root.name in {"fp_morgan3-4096_ap2048_tt1024", "molgraph_a9_b3_max128"}:
+                        from casmi.inverse.catalogue import plan
+
+                        workers = min(workers, 8, len(os.sched_getaffinity(0)))
+                        prepared = plan(self, todo, chunk, workers, Path(source))
+                    else:
+                        prepared = self.plan(todo, chunk, workers)
+                    self._append(todo, n, workers, chunk, commit_rows, *prepared)
                     found = pl.concat([found, pl.DataFrame({"smiles": todo, "row": np.arange(n, n + len(todo))},
                                                            schema=found.schema)])
         rows = smiles.to_frame("smiles").join(found, on="smiles", how="left", maintain_order="left")["row"]

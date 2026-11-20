@@ -69,6 +69,8 @@ from pathlib import Path
 from casmi.cache import locked
 from casmi.data import curated as curated_db
 from casmi.data.library import STORE_FILES
+from casmi.inverse.catalogue import FORMAT as INVERSE_CATALOGUE_FORMAT
+from casmi.inverse.catalogue import MANIFEST as INVERSE_CATALOGUE_MANIFEST
 from casmi.ranker_artifact import CONTRACT, MANIFEST, load_boosters
 from casmi.receipt import file_digest
 from casmi.submit import inverse_models
@@ -93,7 +95,7 @@ RELEASE = "casmi-release.json"
 POE_MANIFEST = "poe_artifact.json"
 FROZEN_W1_UPDATES = (
     "cache.py", "usage.py", "molgraph.py", "structure/__init__.py", "structure/graph.py",
-    "fingerprint_bits.py", "generate/guided.py",
+    "fingerprint_bits.py", "generate/guided.py", "inverse/catalogue.py",
 )
 
 
@@ -322,7 +324,7 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
                   stage2_backend: str = "lightgbm", readout: Path | None = None, envprior: Path | None = None,
                   ranker_guided: Path | None = None, guided_k: int = 20, guided_refs: int = 5,
                   prior_shift: Path | None = None, frozen_w1: Path | None = None,
-                  data_root: Path | None = None) -> None:
+                  data_root: Path | None = None, inverse_catalogue: Path | None = None) -> None:
     """Stage overlay `slug` for the staged base assets `base`."""
     if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
         raise ValueError("overlay slug must be a single dataset name other than assets")
@@ -337,6 +339,18 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
         raise ValueError(f"{base} is not staged base assets")
     if frozen_w1 is not None and (inverse is not None or mode != "ranker"):
         raise ValueError("a frozen W1 overlay takes its models and ranker mode from the source release")
+    catalogue_pin = None
+    if inverse_catalogue is not None:
+        if frozen_w1 is None:
+            raise ValueError("the inverse catalogue asset requires --frozen-w1")
+        marker = inverse_catalogue / INVERSE_CATALOGUE_MANIFEST
+        contents = json.loads(marker.read_text())
+        db = "data/db/structures.parquet"
+        source = frozen_w1 if (frozen_w1 / db).is_file() else base
+        receipt = json.loads((source / RELEASE).read_text())["files"][db]
+        if contents["format"] != INVERSE_CATALOGUE_FORMAT or contents["catalogue_sha256"] != receipt["sha256"]:
+            raise ValueError("inverse catalogue asset belongs to another database")
+        catalogue_pin = file_digest(marker)["sha256"]
     if frozen_w1 is not None:
         if frozen_w1.resolve() == destination.resolve():
             raise ValueError("the performance overlay needs a separate slug from its frozen W1 source")
@@ -366,6 +380,8 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
             for rel in data:
                 snapshot(data_root / Path(rel).relative_to("data"), out / rel)
             header["data"] = list(dict.fromkeys([*header.get("data", []), *data]))
+            if catalogue_pin is not None:
+                header["inverse_catalogue_sha256"] = catalogue_pin
             _write_json(out / "casmi-overlay.json", header)
             _write_json(out / "dataset-metadata.json",
                         {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
@@ -478,6 +494,7 @@ def main() -> None:
     ap.add_argument("--legacy-folds", type=int, help="explicit fold count from an unmanaged ranker's recipe; not provenance")
     ap.add_argument("--overlay", metavar="SLUG")
     ap.add_argument("--frozen-w1", type=Path, help="source W1 overlay for a performance-only copy with the same rankers")
+    ap.add_argument("--inverse-catalogue", type=Path, help="bind a separately mounted catalogue cache to the frozen W1 overlay")
     ap.add_argument("--mode", default="ranker", choices=["ranker", "prior", "np-prior", "np-last"])
     ap.add_argument("--data", nargs="*", default=[])
     ap.add_argument("--data-root", type=Path, help="shared data directory for staged output and overlay inputs")
@@ -485,6 +502,8 @@ def main() -> None:
     args = ap.parse_args()
     if args.frozen_w1 is not None and (not args.overlay or args.writer):
         ap.error("--frozen-w1 requires --overlay")
+    if args.inverse_catalogue is not None and args.frozen_w1 is None:
+        ap.error("--inverse-catalogue requires --frozen-w1")
     if args.frozen_writer is not None and (not args.writer or args.overlay):
         ap.error("--frozen-writer requires --writer")
     if args.data_root is not None and not (args.overlay or args.writer):
@@ -518,7 +537,8 @@ def main() -> None:
             ap.error("--overlay requires --base, the staged base assets it runs on")
         stage_overlay(args.overlay, inverse, args.ranker, args.forward, args.ranker_s2, args.mode, args.data,
                       args.base, args.legacy_folds, args.stage2_backend, args.readout, args.envprior,
-                      args.ranker_guided, args.guided_k, args.guided_refs, args.prior_shift, args.frozen_w1, args.data_root)
+                      args.ranker_guided, args.guided_k, args.guided_refs, args.prior_shift, args.frozen_w1, args.data_root,
+                      args.inverse_catalogue)
         return
     if inverse is None or args.data:
         ap.error("base assets require a model pair and use DATA rather than --data")

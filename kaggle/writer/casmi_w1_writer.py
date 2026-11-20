@@ -38,6 +38,7 @@ WORK = Path(os.environ.get("CASMI_WORK", "/kaggle/working"))  # notebook output
 TREE = Path(os.environ.get("CASMI_TREE", "/tmp/casmi"))  # code and intermediate data
 RERUN = "KAGGLE_IS_COMPETITION_RERUN"
 START = time.monotonic()
+CATALOGUE_MANIFEST = "casmi-inverse-catalogue.json"
 
 
 def find(name: str, required: bool = True) -> Path | None:
@@ -66,6 +67,21 @@ def stamp(what: str) -> None:
     print(f"[{time.monotonic() - START:7.0f}s] {what}", flush=True)
 
 
+def inverse_catalogue_env(header: dict, overlay: Path, assets: Path) -> dict[str, str]:
+    if (pin := header.get("inverse_catalogue_sha256")) is None:
+        return {}
+    marker = find(CATALOGUE_MANIFEST)
+    raw = marker.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != pin:
+        raise ValueError("inverse catalogue manifest does not match the W1 overlay pin")
+    db = "data/db/structures.parquet"
+    bundle = overlay if (overlay / db).is_file() else assets
+    receipt = json.loads((bundle / "casmi-release.json").read_text())["files"][db]
+    if json.loads(raw)["catalogue_sha256"] != receipt["sha256"]:
+        raise ValueError("inverse catalogue manifest belongs to another W1 database")
+    return {"CASMI_INVERSE_CATALOGUE": str(marker.parent), "CASMI_INVERSE_CATALOGUE_SHA256": pin}
+
+
 def main() -> None:
     test = find("test.parquet")
     assets, overlay, writer = (find(name).parent for name in ("casmi-assets.json", "casmi-overlay.json", "casmi-writer.json"))
@@ -87,7 +103,8 @@ def main() -> None:
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.unlink(missing_ok=True)
             dst.symlink_to(f)
-    mode = json.loads((overlay / "casmi-overlay.json").read_text())["mode"]
+    w1_header = json.loads((overlay / "casmi-overlay.json").read_text())
+    mode = w1_header["mode"]
     # The writer's source beside it, copied so that its compiled caches have somewhere to go.
     source = TREE / "writer/src"
     shutil.copytree(writer / "src", source)
@@ -109,10 +126,10 @@ def main() -> None:
         writer_env["CASMI_WRITER_COMPILER_OUT"] = str(keep / "compiler")
     print("W1:", overlay, "mode:", mode, "writer:", json.dumps(header), "rerun:", rerun, flush=True)
 
-    def run(*args: object, path: Path = TREE / "src", module: bool = True) -> None:
+    def run(*args: object, path: Path = TREE / "src", module: bool = True, extra_env: dict | None = None) -> None:
         print("+", *args, flush=True)
         subprocess.run([sys.executable, *(["-m"] if module else []), *map(str, args)], check=True, cwd=TREE,
-                       env={**os.environ, **writer_env, "PYTHONPATH": str(path)})
+                       env={**os.environ, **writer_env, **(extra_env or {}), "PYTHONPATH": str(path)})
 
     run("casmi.data.test_set", "--src", test)
     stamp("test set converted")
@@ -130,7 +147,8 @@ def main() -> None:
     run(writer / "w1.py", "--release", writer, "--source", source, "--test", TREE / "data/test", "--work", work,
         "--workers", workers,
         *([] if rerun else ["--keep", keep]), "--", "--mode", mode, "--sample", test.parent / "sample_submission.csv",
-        "--workers", workers, "--out", WORK / "submission.csv", module=False)
+        "--workers", workers, "--out", WORK / "submission.csv", module=False,
+        extra_env=inverse_catalogue_env(w1_header, overlay, assets))
     stamp("submission written")
 
 
