@@ -324,6 +324,11 @@ def finalize(out):
     side = out / "native"
     receipt = judge._read_binding(side)
     require(receipt["checkpoint_sha256"] == C2, "unexpected native C2 checkpoint")
+    for name in judge.SIDE_INPUTS:
+        require(
+            receipt["inputs"][name] == snapshot_info["files"][f"native/{name}"]["sha256"],
+            "native scores were read from different frozen curriculum inputs: " + name,
+        )
     terms = np.load(side / "read/tok.npy", mmap_mode="r")
     off = np.load(side / "read/tok_off.npy", mmap_mode="r")
     rows = pl.read_parquet(out / "membership.parquet")

@@ -28,3 +28,31 @@ def test_exact_curricula_keep_all_three_arms_matched_after_a_physical_loss():
     assert np.array_equal(
         c.complete_bags(all_rows, np.ones(len(all_rows), bool))["smiles"], all_rows["smiles"]
     )
+
+
+def test_matching_reader_receipt_still_has_to_match_the_original_acquisitions(tmp_path):
+    import json
+
+    from casmi.receipt import file_digest
+
+    side = tmp_path / "native"
+    read = side / "read"
+    read.mkdir(parents=True)
+    (side / "cands").mkdir()
+    for name in c.judge.SIDE_INPUTS:
+        (side / name).write_bytes(name.encode())
+    (tmp_path / "membership.parquet").write_bytes(b"membership")
+    files = {"membership.parquet": file_digest(tmp_path / "membership.parquet")}
+    files.update({f"native/{name}": file_digest(side / name) for name in c.judge.SIDE_INPUTS})
+    (tmp_path / "manifest.json").write_text(json.dumps({"files": files}))
+    (side / "bags.parquet").write_bytes(b"replaced acquisitions, unchanged pair ids")
+    for name in c.judge.SIDE_OUTPUTS:
+        (read / name).write_bytes(b"values")
+    binding = {
+        "inputs": {name: c.judge._digest(side / name) for name in c.judge.SIDE_INPUTS},
+        "outputs": {name: c.judge._digest(read / name) for name in c.judge.SIDE_OUTPUTS},
+        "checkpoint_sha256": c.C2,
+    }
+    (read / "read.json").write_text(json.dumps(binding))
+    with pytest.raises(ValueError, match="different frozen curriculum inputs: bags.parquet"):
+        c.finalize(tmp_path)
