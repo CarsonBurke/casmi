@@ -192,7 +192,8 @@ def read(pack: Path, spectra: SpectrumStore, checkpoint: Path, out: Path, device
         raise ValueError("the inverse scorer changed physical candidate order")
     cands.hstack(result.drop("qid", "ik14")).write_parquet(out / "inverse.parquet")
     evidence = {"pack": receipt.file_digest(pack / "manifest.json"), "checkpoint": receipt.file_digest(checkpoint),
-                "roster": saved["roster"], "donors": saved["donors"], "part": saved["part"]}
+                "roster": saved["roster"], "donors": saved["donors"], "part": saved["part"],
+                "scorer": receipt.file_digest(Path(score.__file__))}
     if device.type == "cuda":
         evidence["gpu_peak_bytes"] = {"allocated": torch.cuda.max_memory_allocated(), "reserved": torch.cuda.max_memory_reserved()}
     return evidence

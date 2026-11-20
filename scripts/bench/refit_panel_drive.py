@@ -1,0 +1,173 @@
+"""Drive one guard-clean held-panel tranche through the staged W1 replay."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+from casmi import receipt
+from casmi.cache import locked
+from scripts.bench.incumbent_drive import lease_receipt
+from scripts.bench.refit_evidence_run import ROOT, read_part, scoped, stage
+
+
+def panel_cpu(a, work: Path, phase: str, *extra) -> None:
+    if (work / phase / "complete.json").is_file():
+        return
+    runtime = a.data / "tmp/bench_20261120/incumbent/runtime-w1/src"
+    command = scoped("scripts.bench.refit_panel_cpu")
+    command[command.index(f"PYTHONPATH={ROOT / 'src'}:{ROOT}")] = f"PYTHONPATH={runtime}"
+    command[-2:] = [str(ROOT / "scripts/bench/refit_panel_cpu.py")]
+    argv = [phase, "--data", a.data, "--work", work, "--arm", a.arm, "--start", a.start, "--stop", a.stop,
+            "--workers", a.workers, "--rankers", a.rankers, *extra]
+    subprocess.run([*command, *map(str, argv)], cwd=ROOT, check=True)
+
+
+def inverse(a, phase: str, roster: Path) -> float:
+    work = a.work / "inverse-work" / phase
+    out = a.work / phase
+    if (out / "complete.json").is_file():
+        charges = json.loads((work / "cost.json").read_text())
+        return charges["leased_gpu_s"]
+    queries = a.work / "prepare/queries.parquet"
+    spectra = a.data / "bench" / a.arm / "input-v1/input/spectra_store"
+    extra = ["--data", a.data, "--roster", roster, "--donors", queries, "--spectra", spectra]
+    plan_path = work / "plan"
+    (work / "leases").mkdir(parents=True, exist_ok=True)
+    stage(scoped("scripts.bench.refit_inverse_scores", "plan", *extra, "--out", plan_path), plan_path)
+    spec = json.loads((plan_path / "manifest.json").read_text())
+    total = 0.0
+    for i, part in enumerate(spec["parts"]):
+        serial = f"{i:04d}"
+        pack, target = work / "packs" / serial, work / "inverse-scores" / serial
+        if not (target / "manifest.json").is_file():
+            stage(scoped("scripts.bench.refit_inverse_scores", "pack", *extra, "--plan", plan_path, "--part", i,
+                         "--recipe", a.inverse_recipe, "--workers", a.workers, "--out", pack), pack)
+        label = f"{a.arm}-{a.start:05d}-{phase.removeprefix('inverse-')}"
+        measured = read_part(a.data, work, part, i, pack, target, a.inverse_weights, spectra, label)
+        total += measured["leased_gpu_s"]
+    receipt.write(work / "cost.json", {"leased_gpu_s": total, "parts": len(spec["parts"])})
+    panel_cpu(a, a.work, phase, "--plan", plan_path, "--inverse-parts", work / "inverse-scores")
+    return total
+
+
+def ready(a) -> float:
+    panel_cpu(a, a.work, "prepare")
+    panel_cpu(a, a.work, "base-cpu")
+    total = inverse(a, "inverse-base", a.work / "prepare/pool.parquet")
+    panel_cpu(a, a.work, "guide")
+    total += inverse(a, "inverse-guided", a.work / "guide/new.parquet")
+    panel_cpu(a, a.work, "shortlist")
+    return total
+
+
+def view(a, read_forward: bool) -> Path:
+    target = a.work / ("with-f" if read_forward else "no-f")
+    target.mkdir(exist_ok=True)
+    for phase in ("prepare", "base-cpu", "guide", "inverse-base", "inverse-guided", "shortlist"):
+        destination = target / phase
+        if not destination.is_symlink():
+            destination.symlink_to(a.work / phase, target_is_directory=True)
+    return target
+
+
+def outputs(a, read_forward: bool) -> None:
+    target = view(a, read_forward)
+    if read_forward:
+        forward(a, target)
+    panel_cpu(a, target, "rank-stage2", *(("--forward",) if read_forward else ()))
+    panel_cpu(a, target, "issue")
+    panel_cpu(a, target, "compare")
+
+
+def forward(a, work: Path) -> None:
+    opts = ["--data", a.data, "--arm", a.arm, "--work", work, "--rankers", a.rankers,
+            "--checkpoint", a.forward_weights, "--workers", a.workers]
+    packed = work / "pack-forward/complete.json"
+    if not packed.is_file():
+        subprocess.run(scoped("scripts.bench.refit_panel_forward", "pack-forward", *opts), cwd=ROOT, check=True)
+    staged = json.loads(packed.read_text())["native"]
+    forecast = {"stage2": (round(45 + 1.55 * staged["blocks"]), 2),
+                "readout": (round(45 + 80e-6 * staged["packed_acquisitions"]), 3)}
+    uid = os.getuid()
+    origins = receipt.file_digest(a.rankers / "forward-scores/manifest.json")["sha256"]
+    shortlist = receipt.file_digest(work / "shortlist/complete.json")["sha256"]
+    for phase, (limit, parallel) in forecast.items():
+        if limit > 900:
+            raise ValueError(f"{phase} requires smaller held-panel tranches")
+        output = work / phase / "complete.json"
+        booked = work / f"{phase}-gpu.json"
+        if output.is_file() and not booked.is_file():
+            raise ValueError(f"{phase} output lacks a corresponding held-panel GPU lease receipt")
+        if output.is_file() and booked.is_file() and "leased_gpu_s" in json.loads(booked.read_text()):
+            continue
+        command = scoped("scripts.bench.refit_panel_forward", phase, *opts)
+        if booked.exists():
+            job = json.loads(booked.read_text())["job"]
+        else:
+            label = f"casmi-bench-clean-{a.arm}-{a.start:05d}-{phase}"
+            call = ["mlq", "--idempotency-key", f"{label}-{shortlist[:16]}-{origins[:16]}", "submit", "--json",
+                    "--name", label, "--priority", "0", "--max-parallel-runs", str(parallel), "--cwd", str(ROOT),
+                    "--time-limit", f"{limit}s", "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
+                    "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", "--", *command]
+            job = int(json.loads(subprocess.check_output(call, text=True))["id"])
+            receipt.write(booked, {"job": job, "limit_s": limit})
+        if not output.is_file():
+            finished = subprocess.run(["mlq", "follow", str(job)], check=False)
+            raw = work / "stage2/peaks/complete.json"
+            if not output.is_file() and phase == "stage2" and raw.is_file():
+                subprocess.run(["env", "CUDA_VISIBLE_DEVICES=", *command], cwd=ROOT, check=True)
+            if not output.is_file():
+                finished.check_returncode()
+                raise RuntimeError(f"held-panel lease {job} did not publish {phase}")
+        receipt.write(booked, {"limit_s": limit, **lease_receipt(job)})
+        if phase == "stage2":
+            shutil.rmtree(work / "pack-forward/native/blocks", ignore_errors=True)
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--arm", required=True, choices=("enveda-series", "np-series"))
+    p.add_argument("--start", required=True, type=int)
+    p.add_argument("--stop", required=True, type=int)
+    p.add_argument("--mode", default="no-f", choices=("no-f", "shortlist", "with-f"))
+    for name in ("data", "work", "rankers", "inverse-weights", "inverse-recipe"):
+        p.add_argument(f"--{name}", required=True, type=Path)
+    p.add_argument("--forward-weights", type=Path)
+    p.add_argument("--workers", type=int, default=2, choices=range(1, 9))
+    a = p.parse_args()
+    if not 0 <= a.start < a.stop <= 2000:
+        p.error("give a native range in 0..2000")
+    if a.mode == "with-f" and a.forward_weights is None:
+        p.error("give the selected forward checkpoint for the full panel read")
+    for name, path in vars(a).items():
+        if isinstance(path, Path):
+            setattr(a, name, path.resolve())
+    if os.getpriority(os.PRIO_PROCESS, 0) < 10:
+        os.setpriority(os.PRIO_PROCESS, 0, 10)
+    a.work.mkdir(parents=True, exist_ok=True)
+    with locked(a.work / "controller.lock"):
+        binding = {"arm": a.arm, "range": [a.start, a.stop], "inverse": receipt.file_digest(a.inverse_weights),
+                   "recipe": receipt.file_digest(a.inverse_recipe), "models": str(a.rankers),
+                   "donor_freeze": receipt.file_digest(a.rankers / "freeze/manifest.json"),
+                   "base_fit": receipt.file_digest(a.rankers / "fit-base/manifest.json"),
+                   "guided_fit": receipt.file_digest(a.rankers / "fit-guided/manifest.json")}
+        manifest = a.work / "controller-inputs.json"
+        if manifest.exists() and json.loads(manifest.read_text()) != binding:
+            raise ValueError("this held-panel work directory belongs to different weights or bags")
+        if not manifest.exists():
+            receipt.write(manifest, binding)
+        charge = ready(a)
+        if a.mode == "shortlist":
+            view(a, True)
+        else:
+            outputs(a, a.mode == "with-f")
+        receipt.write(a.work / f"{a.mode}-cost.json", {"inverse_gpu_s": charge, "native_range": [a.start, a.stop]})
+
+
+if __name__ == "__main__":
+    main()

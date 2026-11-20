@@ -42,6 +42,8 @@ def assemble(donors: Path, roster: Path, plan: Path, scores: Path, reference_sco
                 raise ValueError(f"mixed physical score stream at {signed}")
             if entry[source] != origins.setdefault(source, entry[source]):
                 raise ValueError(f"mixed scoring configuration at {signed}")
+            if source == "checkpoint" and entry.get("scorer") != origins.setdefault("scorer", entry.get("scorer")):
+                raise ValueError(f"mixed inverse scorer source at {signed}")
             receipts[str(signed)] = receipt.file_digest(signed)
             for name in names:
                 table = pl.scan_parquet(checked(root / name, entry["outputs"][name]))

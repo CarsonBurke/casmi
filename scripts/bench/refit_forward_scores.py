@@ -6,6 +6,7 @@ import argparse
 import json
 import shutil
 import tempfile
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -191,12 +192,16 @@ def peaks(data: Path, donors: Donors, warm_dir: Path, prepared: Path, model_run:
         raise ValueError("the staged forward batches were bound to a different guarded fit")
     stage = warm_dir / "native"
     require_file(stage / "manifest.json", preparation["native"]["staged"])
-    use_expandable_segments()
-    if not torch.cuda.is_bf16_supported(including_emulation=False):
-        raise RuntimeError("guarded donor forward export requires native CUDA BF16")
     path = out / "peaks"
     queries = dict(donors.queries.select("qid", "spectra").iter_rows())
-    raw = predict.forward_scores_with_peaks(ckpt, donors.candidates, queries, None, workers, peaks=path, staged=stage)
+    if (path / "complete.json").is_file():
+        host = predict._staged_header(stage, donors.candidates, queries)["host"]
+        raw = predict._reuse(path, predict._bindings(ckpt, host, torch.bfloat16))
+    else:
+        use_expandable_segments()
+        if not torch.cuda.is_bf16_supported(including_emulation=False):
+            raise RuntimeError("guarded donor forward export requires native CUDA BF16")
+        raw = predict.forward_scores_with_peaks(ckpt, donors.candidates, queries, None, workers, peaks=path, staged=stage)
     if not raw.select(*KEYS).equals(donors.candidates.select(*KEYS)):
         raise ValueError("forward peaks altered or reordered the physical roster")
     return provenance | {"native_export": receipt.file_digest(path / "complete.json"),
@@ -272,9 +277,13 @@ def main() -> None:
     folder = {"warm": "forward-warm", "peaks": "forward-peaks", "readout": "forward-scores"}[args.phase]
     out = work / folder
     with locked(work / f".{folder}.lock"):
-        if out.exists():
+        persistent = args.phase == "peaks"
+        if (out / "manifest.json").exists() or (out.exists() and not persistent):
             raise FileExistsError(out)
-        with tempfile.TemporaryDirectory(prefix=f".{folder}.", dir=work) as name:
+        if persistent:
+            out.mkdir(exist_ok=True)
+        location = nullcontext(out) if persistent else tempfile.TemporaryDirectory(prefix=f".{folder}.", dir=work)
+        with location as name:
             stage = Path(name)
             with usage.Scope(whole=True) as scope:
                 donors = Donors.open(work)
@@ -287,7 +296,8 @@ def main() -> None:
                     report = readout(donors, work / "forward-peaks", work / "forward-warm", stage)
             receipt.write(stage / "manifest.json", {"format": 1, **donors.binding, **report,
                                                    "scope": scope.report(), "source": receipt.source_digests()})
-            stage.rename(out)
+            if stage != out:
+                stage.rename(out)
     print(out / "manifest.json")
 
 
