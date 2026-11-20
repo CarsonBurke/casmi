@@ -178,3 +178,9 @@ Consequences: neither held panel is known to match the hidden set; keep reading 
 acquisition, np-series for NP chemistry transfer) plus v3 by source/class, and do not weight them numerically.
 Polarity: on v3 e180 C2 the .510 order scores .797 on negative-only bags vs .860 positive-only (-.039 after
 matching scan counts); 6.75% of rehearsal bags are negative-only and 24.25% mixed.
+
+## GPU job hygiene (lead, after ~40 GPU-min lost today to avoidable failures)
+- Persist raw model outputs immediately after the GPU work, before any post-processing; post-process on CPU.
+- Stage host-side inputs outside the lease; a GPU job should start computing within seconds.
+- Exercise the full job path (including the final write) on a tiny real input on CPU before queuing.
+- Checkpoint at least every 5 minutes of training so a killed slice keeps its progress.
