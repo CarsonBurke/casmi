@@ -1,6 +1,7 @@
 # Cluster: forward MS/MS prediction for ranking candidate structures
 
-Reviewed 2026-10-09. Scope: models that turn a structure into a predicted spectrum, published 2019 or later and
+Reviewed 2026-10-09; updated 2026-11-19 (new papers, code check of ICEBERG/GLACIER, Wild v2 numbers; critique of
+our own scorers in [critique-2026-11.md](critique-2026-11.md)). Scope: models that turn a structure into a predicted spectrum, published 2019 or later and
 judged by how well they rank candidates, especially same-formula isomers. Every number below is copied from a
 per-paper note, which cites its table or section in the fetched full text under [full/](full/).
 
@@ -20,6 +21,11 @@ per-paper note, which cites its table or section in the fetched full text under 
 | MassFormer (2021/23) | [massformer.md](massformer.md) | Graph transformer, binned output (brief) |
 | 3DMolMS (2023) | [3dmolms.md](3dmolms.md) | 3D point-cloud encoder (brief) |
 | Graff-MS (2023) | [graff-ms.md](graff-ms.md) | Formula and neutral-loss vocabulary classification (brief) |
+| FERA-MS (2026) | [fera-ms.md](fera-ms.md) | FraGNNet-style depth-3 DAG, H-shift + neutral-loss channels, multi-level CE, out-of-support bucket (NIST20) |
+| DeepMS2Reasoner / AIMe (2026) | [deepms2reasoner.md](deepms2reasoner.md) | Neuro-symbolic Markov fragmentation DAG, Graphormer action/halting heads, shared "other" bin (NIST20) |
+| FlexMS (2026) | [flexms.md](flexms.md) | Benchmark crossing 11 molecule encoders with binned heads; fit and ranking diverge |
+| GIF (2025) | [gif.md](gif.md) | LLM-generated fragments and intensities; a negative result (cosine .35 vs FraGNNet .52) |
+| ActiveMS (2026) | [activems.md](activems.md) | Candidate verification ordering from candidate-candidate predicted-spectrum similarity |
 
 Related audit, written by another agent: [full/massspecgym-wild.md](full/massspecgym-wild.md) (MassSpecGym v1.5).
 
@@ -82,6 +88,20 @@ Other settings, each reported only once:
 - Same-formula PubChem sets for ESP: on NPLIB1, plain MLP/GNN forward models beat the ESP ensemble and MIST
   beats all of them ([esp.md](esp.md) Table 1D, Sec. 3.6).
 
+## State of the art, November 2026 update
+
+- **GLACIER is still the best published forward model on a comparable protocol.** No paper since reports
+  MassSpecGym formula-track or simulation-subset numbers against it. FERA-MS and DeepMS2Reasoner train on NIST20
+  and compare only to FraGNNet/ICEBERG v1 under their own decoy protocols; FlexMS benchmarks binned heads only;
+  GIF is worse than FraGNNet.
+- **Full test, data-safe retrains (Wild v2 Table 3, formula known, Hit@1):** GLACIER 39.47, ICEBERG 36.18
+  (imputed CEs). The best inverse model there, MIST trained with 78M GLACIER-simulated pairs, gets 40.31; GLACIER
+  leads at Hit@5/20. Source: the massspecgym-wild note on branch lit-denovo.
+- **Code check (ms-pred e2fc3a9).** ICEBERG 2.0 also has 3 fragment-set attention layers, so cross-fragment
+  attention does not explain GLACIER's lead (item 4 below is corrected). ICEBERG's MassSpecGym configs train with
+  cosine, not entropy; the +7.4 entropy step is NIST-only. GLACIER's H shift is bounded by hydrogen availability
+  (≤6 each way), not by broken bonds. Details in [glacier.md](glacier.md) and [iceberg2.md](iceberg2.md).
+
 ## State of the art for same-formula isomer ranking (October 2026)
 
 - **Best reported:** GLACIER with contrastive finetuning, 49.88% Recall@1 (CI 48.25–51.49) on MassSpecGym's
@@ -109,7 +129,7 @@ What each item does to forward-v2 is our extrapolation, marked as such.
 
 1. **Intensity modelling and the scoring rule matter more than fragment reach.**
    - ICEBERG 2025 ablation (Extended Data Table 1): replacing the loss with the entropy loss is the largest
-     single step (top-1 0.214 → 0.288). Charge migration adds 0.307 → 0.335. CE adds 0.203 → 0.214.
+     single step (top-1 0.214 → 0.288). This is a NIST20 result; the released MassSpecGym configs use cosine. Charge migration adds 0.307 → 0.335. CE adds 0.203 → 0.214.
    - FraGNNet Tables 9–10: the scoring rule alone moves top-1 from 25.4 (cosine) to 35.7 (sqrt cosine) to 36.0
      (the model's own loss).
    - FraGNNet Tables 4, 6 and 8:
@@ -122,8 +142,8 @@ What each item does to forward-v2 is our extrapolation, marked as such.
      FraGNNet-D3 support equals our ≤3-boundary-cut support.
 2. **Charge-site and hydrogen channels.**
    - Charge migration is the one ion-state change with a measured retrieval gain (+2.8 top-1, ICEBERG 2025
-     Ext. Data Table 1). GLACIER carries it forward: 13 H states (±6) × CRF/CMF = 26 outputs (Sec. 3.3), shifts
-     bounded by the number of broken bonds (Appendix C).
+     Ext. Data Table 1). GLACIER carries it forward: 13 H states (±6) × CRF/CMF = 26 outputs (Sec. 3.3). The
+     paper says shifts are bounded by broken bonds; the code bounds them by hydrogen availability (≤6 each way).
    - No paper ablates the width of the H window for retrieval. FraGNNet uses ±4, FIORA 5 states, ours ±3 plus
      0–2 waters. Our vocabulary extensions lowered the truth-vs-isomer reach ratio.
    - **Supports, as a test:** a charge-retention/charge-migration split of our ion items with the H window
@@ -147,8 +167,10 @@ What each item does to forward-v2 is our extrapolation, marked as such.
    - The gain cannot be separated from the backbone and set-level attention: GLACIER publishes no ablation
      with a fixed backbone.
    - Our enumeration already covers its support, since GLACIER's k=3 breakpoint atoms are trained from MAGMa
-     and so do not reach beyond it. Its plausible benefit for us is the **fragment-set attention** (global
-     consistency between fragments), which our formula pooling lacks.
+     and so do not reach beyond it. Its plausible benefit for us is **fragment-set attention** (global
+     consistency between fragments), which our formula pooling lacks. Correction (2026-11-19 code check):
+     ICEBERG 2.0 has 3 such layers too, so this is what both models have and F lacks, not the source of
+     GLACIER's lead over ICEBERG.
    - **Supports, as a test:** a set-attention layer over enumerated fragment states. A detector is not needed.
 5. **Retrieval augmentation and test-time specialisation are unproven for isomer sets.**
    - MARASON helps on NIST (0.278 vs 0.202) but trails ICEBERG 2.0 on the MassSpecGym formula challenge (34.03

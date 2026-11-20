@@ -1,6 +1,7 @@
 # Literature: index and synthesis
 
-Reviewed 2026-10-09. These are agent-friendly notes on the published work behind each part of our pipeline.
+Reviewed 2026-10-09; forward/inverse/data rows updated 2026-11-19. The critique of our own scorers against this
+literature, with ranked replacements, is [critique-2026-11.md](critique-2026-11.md). These are agent-friendly notes on the published work behind each part of our pipeline.
 Each paper has a note `<slug>.md` that follows [TEMPLATE.md](TEMPLATE.md): claim, method, data (with
 forbidden sources flagged), results copied with their table or section, caveats, and relevance to CASMI.
 The fetched text is in `full/<slug>.md` (converted HTML or PDF, references removed; each file's first line
@@ -20,8 +21,10 @@ quoted from the notes; the load-bearing ones were re-checked against `full/`.
 | Area | Notes |
 |---|---|
 | Benchmarks and audits | [massspecgym](massspecgym.md), [massspecgym-leaderboard](massspecgym-leaderboard.md), [massspecgym-wild](massspecgym-wild.md), [spurious-evals](spurious-evals.md), [casmi-challenges](casmi-challenges.md), [formula-structure-comparison](formula-structure-comparison.md), [denovo-review-2026](denovo-review-2026.md) |
-| Inverse / retrieval | [mist](mist.md), [mist-cf](mist-cf.md), [sirius-csifingerid-cosmic](sirius-csifingerid-cosmic.md), [jestr](jestr.md), [mvp](mvp.md), [flare](flare.md), [retrieval-loss-tradeoff](retrieval-loss-tradeoff.md), [dreams](dreams.md), [specbridge](specbridge.md) (withdrawn), [genret](genret.md) |
-| Forward | [glacier](glacier.md), [iceberg](iceberg.md), [iceberg2](iceberg2.md), [scarf](scarf.md), [fragnnet](fragnnet.md), [marason](marason.md), [fiora](fiora.md), [sparc](sparc.md), [molspecflow](molspecflow.md), [esp](esp.md), [cfm-id-4](cfm-id-4.md), [massformer](massformer.md), [3dmolms](3dmolms.md), [graff-ms](graff-ms.md) |
+| Inverse / retrieval | [mist](mist.md), [mist-cf](mist-cf.md), [sirius-csifingerid-cosmic](sirius-csifingerid-cosmic.md), [jestr](jestr.md), [mvp](mvp.md), [flare](flare.md), [retrieval-loss-tradeoff](retrieval-loss-tradeoff.md), [dreams](dreams.md), [specbridge](specbridge.md) (withdrawn), [genret](genret.md), [msalign](msalign.md), [separability-alignability](separability-alignability.md), [ms-cher](ms-cher.md), [uncertfp](uncertfp.md), [csu-ms2](csu-ms2.md), [cross-instrument-dg](cross-instrument-dg.md), [ms2metgan](ms2metgan.md), [bin-or-not](bin-or-not.md) |
+| Spectrum encoders and similarity | [lsm-ms2](lsm-ms2.md), [iona](iona.md), [ms2deepscore2](ms2deepscore2.md) |
+| Forward | [glacier](glacier.md), [iceberg](iceberg.md), [iceberg2](iceberg2.md), [scarf](scarf.md), [fragnnet](fragnnet.md), [marason](marason.md), [fiora](fiora.md), [sparc](sparc.md), [molspecflow](molspecflow.md), [esp](esp.md), [cfm-id-4](cfm-id-4.md), [massformer](massformer.md), [3dmolms](3dmolms.md), [graff-ms](graff-ms.md), [fera-ms](fera-ms.md), [deepms2reasoner](deepms2reasoner.md), [flexms](flexms.md), [gif](gif.md), [activems](activems.md) |
+| Data, calibration and confidence | [enveda-180](enveda-180.md), [spectraverse](spectraverse.md), [selective-retrieval](selective-retrieval.md), [conformal-retrieval](conformal-retrieval.md) |
 | De novo: fingerprint / spectrum to structure | [frigid](frigid.md), [ms-gpt](ms-gpt.md), [diffms](diffms.md), [linegraph-diffusion](linegraph-diffusion.md), [core-gen](core-gen.md), [mbgen](mbgen.md), [flowms](flowms.md), [msflow](msflow.md) (withdrawn), [ms-bart](ms-bart.md), [mist-molforge](mist-molforge.md), [marlin](marlin.md), [testtime-tuning](testtime-tuning.md), [msnovelist](msnovelist.md), [spec2mol](spec2mol.md), [massgenie](massgenie.md), [ms2mol](ms2mol.md), [sour](sour.md), [mass-asm](mass-asm.md), [esdm](esdm.md), [denims](denims.md) |
 | De novo: scaffold, seed or reference conditioned | [madgen](madgen.md), [msanchor](msanchor.md), [foam](foam.md), [sitgen](sitgen.md), [metgenx](metgenx.md), [omg](omg.md), [msgo](msgo.md), [diffnovo](diffnovo.md) (paywalled; no numbers), [gems](gems.md), [anchora](anchora.md), [mars](mars.md) |
 | De novo: synthesis and benchmarks (2026-11) | [denovo-2026-11](denovo-2026-11.md) (synthesis for the de novo decision), [critical-mass](critical-mass.md), [nn-fp-baselines](nn-fp-baselines.md), [llm-tools-msms](llm-tools-msms.md), [llm-cot-ms](llm-cot-ms.md) |
@@ -43,8 +46,9 @@ quoted from the notes; the load-bearing ones were re-checked against `full/`.
   pretraining-analog leakage, and the true formula leaking into the mass track. Use its corrected tables and
   treat unaudited claims as unverified.
 - **A popularity prior alone is competitive.**
-  - PubChem's default order ignores the spectrum, yet gets 49.98 % HR@1 on the MassSpecGym formula track. Only
-    MIST vFRIGID (53.76) beats it at HR@1.
+  - PubChem's default order ignores the spectrum, yet gets 49.98 % HR@1 on the MassSpecGym formula track. In the October
+    record only MIST vFRIGID (53.76) beat it at HR@1; that row was withdrawn as test-informed (Wild v2), and the
+    clean leaders are MIST 4M-aug 40.31 and GLACIER 39.47, both below it.
   - MassSpecGym's audit treats this as a benchmark shortcut. CASMI, whose truths are known compounds, has
     rewarded it: in CASMI 2016 the ChemSpider reference count alone got 143 top-1, against the category
     winner's 146.
@@ -121,7 +125,7 @@ everything.
   - MS-GPT (23.91 %) and DualLGD (23.89 %) claim more but are unreproduced. DualLGD uses the flagged DiffMS
     encoder.
 - NPLIB1, closer to our natural products and in-distribution: FRIGID 25.03 / 33.37, MS-GPT 29.76 / 41.07.
-- Retrieval on MassSpecGym gets 53.76 % HR@1 among ≤256 formula-matched candidates that contain the truth.
+- Retrieval on MassSpecGym gets 40.31 % HR@1 (clean v2; the earlier 53.76 was test-informed) among ≤256 formula-matched candidates that contain the truth.
   De novo only matters for truths absent from every database.
 
 **What limits it.**
@@ -218,8 +222,8 @@ there is a result in ABLATIONS.md.
      retrieval in v1, and only cosine (0.721 → 0.736) in v2.
    - Our vocabulary extensions lowered a reach-ratio diagnostic. That was not a ranking ablation.
 6. **Inverse model.**
-   - Forward-simulated augmentation is the literature's largest lever (MIST 9.57 → 53.76 HR@1 from a
-     194k-spectrum base). Tested at our scale: np +0.011, under the gate.
+   - Forward-simulated augmentation is the literature's largest lever (MIST 9.57 → 40.31 HR@1 clean, with 78M
+     GLACIER-simulated pairs, from a 194k-spectrum base; the earlier 53.76 was test-informed). Tested at our scale: np +0.011, under the gate.
    - Stage-1-mined decoys: tested (`v3_mined8`, stage 1 +0.011, stage 2 −0.001).
    - Untested: per-query consensus spectra (MVP +2.9 HR@1, formula track, oracle grouping) and a
      peak-atom MaxSim feature from the cross head (FLARE).
