@@ -333,7 +333,12 @@ def config_of(saved: dict) -> WriterConfig:
     return WriterConfig(**{k: v for k, v in saved.items() if k != "judge"})
 
 
+def token_nll(logits: torch.Tensor, targets: torch.Tensor, pad: int) -> torch.Tensor:
+    """Per target token: its next-token negative log likelihood (0 on padding), (B, L) fp32."""
+    nll = F.cross_entropy(logits.float().flatten(0, 1), targets.flatten(), ignore_index=pad, reduction="none")
+    return nll.view(targets.shape)
+
+
 def teacher_sums(logits: torch.Tensor, targets: torch.Tensor, pad: int) -> torch.Tensor:
     """Per row: summed next-token negative log likelihood and target count, (B, 2) fp32."""
-    nll = F.cross_entropy(logits.float().flatten(0, 1), targets.flatten(), ignore_index=pad, reduction="none")
-    return torch.stack([nll.view(targets.shape).sum(1), (targets != pad).sum(1).float()], 1)
+    return torch.stack([token_nll(logits, targets, pad).sum(1), (targets != pad).sum(1).float()], 1)

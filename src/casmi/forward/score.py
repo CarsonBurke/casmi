@@ -45,8 +45,8 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 class PackedItems(IterableDataset):
-    """Units (item id, molecule index, spectra) packed in order into batches of `collator.shape`; every
-    batch carries the item id of each of its spectra (`owner`)."""
+    """Units (owner, molecule index, spectra) packed in order into batches of `collator.shape`; every batch carries
+    each of its spectra's owner (`owner`): the unit's item id, or an array of one id per spectrum."""
 
     def __init__(self, store: MolStore, collator: Collator, units: list[tuple[int, int, list[int]]], costs: np.ndarray):
         self.store, self.collator = store, collator
@@ -57,7 +57,7 @@ class PackedItems(IterableDataset):
         info = get_worker_info()
         for b, units in enumerate(self.batches):
             if info is None or b % info.num_workers == info.id:
-                owner = np.concatenate([np.full(len(specs), i) for i, _, specs in units])
+                owner = np.concatenate([np.broadcast_to(np.asarray(i, np.int64), len(specs)) for i, _, specs in units])
                 parts = collate_fitting(self.collator, [(MoleculeSource(self.store, m), specs) for _, m, specs in units])
                 for _, batch in parts:  # consecutive spectra
                     n = batch["n_spectra"]
@@ -94,10 +94,12 @@ def load_model(ckpt: Path, device: torch.device, *, pair_lse_backend: str = "sca
 
 @torch.no_grad()
 def score_items(model, store, spectra: SpectrumStore, items, train_cfg: TrainConfig, workers=14,
-                *, pair_lse_backend: str | None = None, neighbours=None):
+                *, pair_lse_backend: str | None = None, neighbours=None, per_spectrum: bool = False):
     """Per item: summed log-likelihood over its spectra and mean explained intensity fraction. A
     retrieval-augmented model reads `neighbours` (`casmi.forward.reference.Neighbours`, rows of `store`;
-    None scores every item without a reference)."""
+    None scores every item without a reference). `per_spectrum`: instead each spectrum's log-likelihood and
+    explained fraction, flat in item order. One molecule read against many spectra (a candidate against several
+    spectrum sets) is then one item, its graph collated once per `spectra_per_mol` spectra rather than once per set."""
     model_backend = getattr(model, "pair_lse_backend", "scatter")
     backend = check_pair_lse_backend(pair_lse_backend if pair_lse_backend is not None else model_backend)
     if backend != model_backend:
@@ -113,7 +115,13 @@ def score_items(model, store, spectra: SpectrumStore, items, train_cfg: TrainCon
     n_peaks = np.diff(spectra.peak_off)
     # Items with more spectra than training batches held per molecule are scored in chunks.
     R = train_cfg.spectra_per_mol
-    units = [(i, m, specs[j : j + R]) for i, (m, specs) in enumerate(items) for j in range(0, len(specs), R)]
+    if per_spectrum:
+        first = np.cumsum([0, *(len(specs) for _, specs in items)])
+        units = [(first[i] + np.arange(j, min(j + R, len(specs))), m, specs[j : j + R])
+                 for i, (m, specs) in enumerate(items) for j in range(0, len(specs), R)]
+    else:
+        units = [(i, m, specs[j : j + R]) for i, (m, specs) in enumerate(items) for j in range(0, len(specs), R)]
+    n_out = int(first[-1]) if per_spectrum else len(items)
     costs = item_costs(store, n_peaks, [(m, specs) for _, m, specs in units], train_cfg.max_peaks)
     shape = fit_batch_shape(costs, train_cfg, train_cfg.pair_budget)
     if backend != "scatter":
@@ -127,8 +135,8 @@ def score_items(model, store, spectra: SpectrumStore, items, train_cfg: TrainCon
     ds = PackedItems(store, collator, units, costs)
     loader = DataLoader(ds, batch_size=None, num_workers=workers, pin_memory=True, prefetch_factor=4)
     forward = GraphedForward(model, compile_static(model, train_cfg.compile_mode), StaticBatch(shape, device), precision)
-    ll = torch.zeros(len(items), device=device, dtype=torch.float64)
-    expl = torch.zeros(len(items), device=device, dtype=torch.float64)
+    ll = torch.zeros(n_out, device=device, dtype=torch.float64)
+    expl = torch.zeros(n_out, device=device, dtype=torch.float64)
     for batch in loader:
         if backend != "scatter":
             # Revalidate the actual worker-produced buffer before the single transfer/capture.
@@ -139,6 +147,8 @@ def score_items(model, store, spectra: SpectrumStore, items, train_cfg: TrainCon
         n = batch["n_spectra"]
         ll.index_add_(0, owner, out["spec_ll"][:n].double())
         expl.index_add_(0, owner, out["explained"][:n].double())
+    if per_spectrum:
+        return ll.cpu().numpy(), expl.cpu().numpy()
     n_spec = torch.tensor([len(s) for _, s in items], device=device, dtype=torch.float64)
     return ll.cpu().numpy(), (expl / n_spec).cpu().numpy()
 

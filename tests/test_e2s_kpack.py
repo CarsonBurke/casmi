@@ -39,6 +39,8 @@ from casmi.e2s.kpack import (
     pack_store,
     ranges,
     runs,
+    same_graphs,
+    source_rows,
     within,
 )
 from casmi.forward.data import MATCH_ABS, MATCH_PPM, BatchOverflow, BatchShape, Collator, MoleculeSource
@@ -125,6 +127,24 @@ def test_packed_store_sorts_formulas_and_keeps_fragments(setup, packed):  # noqa
         np.testing.assert_array_equal(p.atoms(i), store.atoms(src))
         n = p.atom_off[i + 1] - p.atom_off[i]
         assert len(p.code[p.code_off[i] : p.code_off[i + 1]]) == n * n
+
+
+def test_source_rows_finds_each_records_own_row(setup, packed, tmp_path):  # noqa: F811
+    """Each packed molecule's source rows are its own and those of equal graph arrays (a repeat of a SMILES made
+    into a second row here), nothing else; and only among the first `n_source` rows."""
+    store, _ = setup
+    p, _ = packed
+    twice = tmp_path / "twice"
+    pack_store([(store, i) for i in (*range(len(store)), 0)], twice)  # row len(store) repeats row 0's arrays
+    source = MolStore(twice)
+    off, rows = source_rows(p, source, len(source))
+    for i, src in enumerate(ORDER):
+        expect = [src, len(store)] if src == 0 else [src]
+        assert rows[off[i] : off[i + 1]].tolist() == expect
+    off, rows = source_rows(p, source, len(store))
+    assert np.array_equal(rows, np.asarray(ORDER)) and np.array_equal(np.diff(off), np.ones(len(ORDER)))
+    a, b = np.arange(len(store)), np.roll(np.arange(len(store)), 1)
+    assert same_graphs(store, a, source, a).all() and not same_graphs(store, a, source, b).any()
 
 
 def test_pack_store_chunks_and_sources_agree(setup, tmp_path):  # noqa: F811
