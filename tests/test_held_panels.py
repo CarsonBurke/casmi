@@ -95,6 +95,18 @@ def test_an_owner_outside_the_corpus_is_held_by_key(corpus, guard, tmp_path, mon
     assert sorted(ex.keys.to_list()) == ["K1", "K2", "K3", "KX"]
 
 
+def test_a_missing_id_inside_the_corpus_range_is_refused(corpus, guard, tmp_path, monkeypatch):
+    """Only ids past the corpus's are bench-local; a gap inside the corpus's range is a broken table."""
+    held, scans, scaffolds = guard
+    for table in (corpus / "structures.parquet", corpus / "spectra_store/meta.parquet"):
+        pl.read_parquet(table).filter(pl.col("mol_id") != 2).write_parquet(table)  # ids 0, 1, 3, 4 remain
+    owners = _write(pl.DataFrame({"mol_id": pl.Series([2], dtype=pl.UInt32), "key": ["K2"]}), tmp_path / "o.pq")
+    monkeypatch.setattr(held_panels, "PANELS", {"g": HeldSource(corpus=(held, owners), scans=(scans,),
+                                                                    scaffolds=(scaffolds,))})
+    with pytest.raises(ValueError, match="id range"):
+        exclusion(("g",), corpus)
+
+
 def test_several_scan_tables_are_unioned(corpus, guard, tmp_path, monkeypatch):
     held, scans, scaffolds = guard
     more = _write(pl.DataFrame({"spec_id": pl.Series([0], dtype=pl.UInt32)}), tmp_path / "more.pq")

@@ -104,6 +104,9 @@ def exclusion(panels: tuple[str, ...] = tuple(PANELS), corpus: Path = CORPUS) ->
     joined = held.join(keys, on="mol_id", how="left")
     if (joined["key_right"] != joined["key"]).any():
         raise ValueError("a held structure's mol id is not its corpus record")
+    outside = joined.filter(pl.col("key_right").is_null())["mol_id"]
+    if outside.len() and outside.min() <= keys["mol_id"].max():
+        raise ValueError(f"held mol id {outside.min()} is in the corpus's id range but has no corpus record")
     in_corpus = joined.filter(pl.col("key_right").is_not_null())
     spectra = (rows["key"].is_in(held["key"].implode())
                | rows["spec_id"].is_in(pl.concat(scans)["spec_id"].implode())).to_numpy()
