@@ -267,7 +267,7 @@ All paths below are relative to `data/tmp/toys_20261119/astra/`. These receipts 
 | Directory | Rows, builder, approximate size |
 |---|---|
 | `challenge_writer/` | 688 clean-z queries on written and full formula buckets, 143,313 reconciled writer ID rows, 2,155 simulated spectra and 120 searches. Builders `scripts/toys/challenge_writer.py` and `scripts/toys/challenge_writer_keys.py`. About 1.5 MiB. |
-| `challenge_blockers/` | T-B fold-0 exposure for 1,130 training identities, 75 paired C2 contests, C2 stage 1c query-weighted intensity summaries and visible/proxy intensity floors. Local `read.py`, `crossed.py`, `intensity_weight.py`, `floor.py`, `outer.py`; includes 34 outer-fold reader comparisons. About 68 KiB. |
+| `challenge_blockers/` | T-B fold-0 exposure for 1,130 training identities, 75 paired C2 contests, C2 stage 1c query-weighted intensity summaries and visible/proxy intensity floors. Local `read.py`, `crossed.py`, `intensity_weight.py`, `floor.py`, `outer.py`, `arbiter.py`; includes 34 outer-fold reader comparisons and reference coverage for W1/c2 failures. About 80 KiB. |
 | `challenge_observe/` | Sensitivities of the 250 np-ex formula windows and measured intersections on 166 truths. Local `read.py`, `nulls.py`, `cross.py`. About 44 KiB. |
 | `challenge_mix/` | 2,749 complete historical 23-arm response vectors and 188 dated M4 keys. Local `audit.py`, `rejudge.py` and panel builder. About 72 KiB. |
 | `challenge_consensus/` | 547 missed clean-z truths, 39 strictly matched swaps, graph predicates and rooted one-bond splice witnesses. Local `read.py`, `control.py`, `crossover.py`, `skeleton.py`. About 260 KiB. |
