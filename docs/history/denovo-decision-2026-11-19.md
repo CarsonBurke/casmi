@@ -348,3 +348,33 @@ small residual per possible next action and use natural A trajectories for prefi
 occupancy. Keep the native vs shuffled spectrum control and matched A restart.
 [Crossed results](../../data/tmp/denovo_crossed_20261120/result.json) ·
 [Value protocol](../../data/tmp/denovo_value_20261120/PREDICTIONS.md)
+
+## Sealed CASMI 2022 writer gate
+
+Evaluate new writer arms in Astra's paired 156-bag natural and exact catalogue-deleted
+views. The 154 initially catalogue-present bags measure the intervention. The two
+already-absent bags are equality controls under matched inputs and RNG. Each view gets
+its own native formula selection and complete .510 baseline. Use 512 matched raw draws
+per query per generator arm, the frozen placement fit, and the same capped verification
+and admission budgets. Evaluate each policy on the same physical proposal batch.
+Report exact generation and issued recall, RR@25 and displacement, including zero and
+unsupported rows, and audit equality of inputs and outputs on both controls.
+
+The trusted harness removes every physical row carrying the sealed competition key
+before search, formula selection, neighbour retrieval, memory softmax or truncation,
+including cross-formula aliases and contributions to aggregates. The blind inference
+process receives only the allowed views and bags. The historical C3 filter is scoped
+to its original cohort. Regenerated exact hits remain eligible with blinded lineage
+and separate evidence. The approved frozen checkpoint weights can be shared; each
+query-specific retrieval, edited parent, feature or guide is bound to its view. T-D
+and D9 historical ranked rival archives are unqualified inputs for this tier. The
+first eligible use of either mechanism needs its guide rebuilt inside each allowed
+view, with independently logged proposal lineage.
+
+Before queueing, have Astra verify full active-provider coverage, aliases, backfill
+and control equality, and price actual physical requests. A two-view, two-generator
+case at the frozen cap uses 319,488 raw trajectories before any physical cache reuse.
+The two W1 reruns and matched scoring need their own measured prices. The exact
+intervention and the historical 524-query far-C3 head metric have separate baselines.
+[Sealed rule](../../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/catalogue_deleted/RULE.md) ·
+[Trusted-harness integration](../../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/catalogue_deleted/INTEGRATION.md)

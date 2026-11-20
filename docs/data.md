@@ -565,3 +565,11 @@ paired list scorer `scripts/denovo/writer_benchmark.py`; consumes
 `challenge_native_sim/binding/joint_incumbents_2750`, the release order,
 eval_lists/v1 truth and existing mix24 witnesses. Consumer is writer-arm
 evaluation. It uses the existing Astra issuer and derives no new chemistry.
+
+Astra's sealed CASMI 2022 catalogue-deleted tier is a separate prospective
+writer read. Its private mask stays inside the trusted harness. Writer consumers
+receive blinded bags and provenance-screened per-query views. Natural and
+deleted formula, memory, proposal and guide caches have separate bindings.
+The historical writer benchmark above retains its own rank and source ledger.
+[Sealed binding receipt](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/catalogue_deleted/binding.json) ·
+[Integration contract](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/catalogue_deleted/INTEGRATION.md)
