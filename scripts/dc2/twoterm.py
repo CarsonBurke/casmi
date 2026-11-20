@@ -82,6 +82,22 @@ def crossfit(pq: pl.DataFrame, names: list[str], fold: np.ndarray) -> tuple[np.n
     return out, chosen
 
 
+def frame(pack: Path, join: list[str]) -> tuple[Bench, pl.DataFrame, np.ndarray]:
+    """The pack's dev split, its rows (row, qid, formula, stage2, join columns, and the release order if archived) and
+    each query's truth-formula fold."""
+    root = json.loads((pack / "binding.json").read_text())
+    bench = Bench(pack / "dev", Path(root["request"]["data"]))
+    n = bench.query_off[-1]
+    qid = np.repeat(bench.queries["qid"].to_numpy(), np.diff(bench.query_off))
+    cols = {"row": np.arange(n), "qid": qid, "formula": bench.rows["formula_code"], "stage2": bench.rows["stage2"]}
+    cols |= {c: bench.rows[c] for c in join if c != "qid"}
+    if "release" in bench.rows and np.isfinite(np.asarray(bench.rows["release"], float)).any():
+        cols |= {"release": bench.rows["release"], "written": bench.rows["written"]}
+    fold = np.array([int.from_bytes(hashlib.sha256(f.encode()).digest()[:8], "little") % FOLDS
+                     for f in bench.queries["truth_formula"].to_list()])
+    return bench, pl.DataFrame(cols), fold
+
+
 def main() -> None:
     import argparse
 
@@ -92,19 +108,9 @@ def main() -> None:
     ap.add_argument("--join", nargs="+", default=["qid", "drawing_id"])
     ap.add_argument("--roster", default="predicted")
     args = ap.parse_args()
-    out, pack = args.out, args.pack
+    out = args.out
     reads = {k: Path(v) for k, v in (a.split("=", 1) for a in args.arms)}
-    root = json.loads((pack / "binding.json").read_text())
-    bench = Bench(pack / "dev", Path(root["request"]["data"]))
-    n = bench.query_off[-1]
-    qid = np.repeat(bench.queries["qid"].to_numpy(), np.diff(bench.query_off))
-    cols = {"row": np.arange(n), "qid": qid, "formula": bench.rows["formula_code"], "stage2": bench.rows["stage2"]}
-    cols |= {c: bench.rows[c] for c in args.join if c != "qid"}
-    if "release" in bench.rows and np.isfinite(np.asarray(bench.rows["release"], float)).any():
-        cols |= {"release": bench.rows["release"], "written": bench.rows["written"]}
-    rows = pl.DataFrame(cols)
-    fold = np.array([int.from_bytes(hashlib.sha256(f.encode()).digest()[:8], "little") % FOLDS
-                     for f in bench.queries["truth_formula"].to_list()])
+    bench, rows, fold = frame(args.pack, args.join)
     out.mkdir(parents=True, exist_ok=True)
     summary, final = {}, None
     for arm, read in reads.items():

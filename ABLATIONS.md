@@ -21044,7 +21044,11 @@ strata. [Bench protocol](docs/bench.md)
 
 ## 2026-11-20: dc2, c2 trained on the decision it serves (agent dc2; brief `docs/briefs/2026-11-20/dc2.md`; code `src/casmi/aligned/dc2.py`; runs `runs/dc2/{listwise,mle}`; scratch `data/tmp/dc2_20261120/`)
 
-Status: running (raw arm). Neither continuation so far beats the served c2 at release; diagnosis below, then the raw arm.
+Status: bench v3 complete; held-panel reads pending bench's incumbents. No continuation (mle, listwise, raw) and no
+two-term serving (formula-only prior or donor bank) beats the served c2 at release on bench v3. Listwise's
+donor-centred PMI is measurably better (+.028 over its formula-only PMI, +.052 over served's bank PMI), but on bench
+v3 every two-term order is q + c x b, so a better PMI cannot surface where the prior is rewarded; the Enveda panel
+(prior alone ~.006) is the deciding read.
 
 **Design.** Continuation of the served c2 (`runs/aligned/c2/best.pt`, sha256 b8aab786…, step 3,000) on formula groups:
 formulas with k >= 2 measured training structures in `data/aligned/wpack2`. A step draws groups; each gives up to 4
@@ -21137,7 +21141,10 @@ contradict both claims.
   one-donor centred read. RR at b = 1: served .049, mle .052, listwise .097 (+.048 [+.034, +.062] vs served); at
   b = .5: .187 / .190 / .285 (+.098 [+.077, +.118]). The spectrum-conditional part listwise trained roughly doubles out
   of sample. Raw q (b = 0) ranks the truth at .468 (served), so the term it improved is small next to the offset.
-- *On this bench the offset is signal, not nuisance.* Removing any share of it loses. Standalone, at b = .1 served
+- *On bench v3 the offset is signal, not nuisance* (scope: bench v3's panels reward the structure prior by selection. On the
+  held series panels catalogue popularity alone scores RR .0057 (Enveda) and .416 (NP), `data/bench/*-series/prior-v1`,
+  and c2's own b(G) is unread there and leak-inflated: served c2 trained on most panel truths. The b share is settled
+  only after the same sweep runs on both panels). Removing any share of it loses. Standalone, at b = .1 served
   -.033 [-.047, -.021] and listwise -.026; no b > 0 beats b = 0 for any arm. Fused (W1 + 2q and the release order,
   622 swap queries, other queries unchanged): b = .1 +.0006 (flat), b = .3 -.009, b = 1 -.139 [-.165, -.115]. The
   formula-only prior points the same way: q + g x q_prior (g = .2 / .5) lifts standalone q by +.017 / +.019 for
@@ -21178,5 +21185,110 @@ vs mle +.015 to +.035 and >= listwise; W1 + 2q and release vs mle +.000 to +.005
 remains, so raw cannot clear served by much). If q rises but fused stays flat, the q gain sits again where stage 2
 already wins. Eval swap RR up: the offset is trained.
 
-Scratch kept: `data/tmp/dc2_20261120/{groups,read/{served,mle,listwise},report2}`; arith checkpoints and their reads
-deleted (`dc2.py arith --alpha A --out DIR` rebuilds them bit-exactly from the two runs).
+**Arm raw: result** (jobs 22270/22271, 408 + 196 s; `data/tmp/dc2_20261120/report3`). Val: raw RR .928, centred
+.782, swap .2275 (mle .924/.781/.228). Bench, predicted roster: q .4313 (vs mle +.0007 [-.004, +.006], vs listwise
+-.0086, vs served -.0130); W1 + 2q .6032 (vs mle +.0006); release .6584 (vs mle +.0013 [-.001, +.004], vs served
+-.0021 [-.006, +.002]). Eval swap: own RR .451, swap RR .069 (down from mle's .072). Predictions: val raw RR, centred
+RR, swap up, bench q +.015 to +.035 over mle: all missed. Release vs mle +.000 to +.005: hit. Why it fails (measured, from
+the training logs): the origin already ranks these raw lists at top-1 .87 (CE .43 at step 100), and the arm ends at
+.886 / .39, so the raw CE has almost no gradient beyond MLE and the arm stays mle. The centred task was hard (CE 1.58
+-> .73), and listwise learned what it asked. The training lists are far easier than the bench's: val raw RR .93 against
+.47 within the bench truth formula (median 567 candidates, including c2's own writes). What the optimal raw version
+changes: negatives that resemble the bench (c2's top-written structures for the bag's spectra, W1-like near isomers),
+not random catalogue isomers. Cheapest test: draw negatives from c2's beam writes on training bags; one arm, the same
+recipe, ~15 GPU-min with the writes.
+
+**Task arithmetic, for the record:** origin + (listwise - mle) loses -.0062 at release against served and a = 2
+collapses (-.036). The continuation's drift is not a direction that can be subtracted from the objective's change.
+The drift and the objective's change are entangled in weight space, not additive.
+
+**Formula-only two-term serving, cross-fitted (CPU, archived reads; `data/tmp/dc2_20261120/twoterm_prior`).** q
+split as PMI = q_cond - q_prior and b = q_prior (each arm's own formula-only read; served from the full re-read
+`read/served_reread`), served as PMI + w b standalone and z(stage2) + a z(PMI + w b) inside the release order, (a, w)
+picked on the other four truth-formula folds. The refactored order reproduces the served incumbent exactly (.6605).
+Standalone, every arm takes more prior than q carries (w = 1.25-1.5 chosen in all 20 arm-folds):
+
+| arm | q | two-term, cross-fit | vs own q | PMI alone (w = 0) |
+|---|---|---|---|---|
+| served | .4443 | .4659 | +.0215 [+.015, +.028] | .1089 |
+| mle | .4307 | .4487 | +.0180 [+.012, +.024] | .1139 |
+| listwise | .4399 | .4524 | +.0125 [+.007, +.018] | .0942 |
+| raw | .4313 | .4546 | +.0232 [+.016, +.030] | .1327 |
+
+Fused, the cross-fit picks the incumbent (a = 2, w = 1) in 19 of 20 arm-folds. Release: served .6605 (+.0000), mle
+.6566 (-.0005 vs its incumbent), listwise .6586 and raw .6584 (+.0000). Every move off (2, 1) loses in-sample (served:
+w = 1.5 .6579, w = .5 .6522; a = 1.5 .6563, a = 3 .6566). So the extra prior weight that helps q alone is already in
+stage 2, and the fusion's (2, 1) is at its optimum on this bench. Listwise's PMI is the weakest of the four, standalone
+.094 and fused at w = 0 .562 (others .607-.620). Centring trained the spectrum-vs-donor contrast, and that contrast
+is not the formula-only PMI. Its gain shows only under a donor reference (centred RR .859 val, swap +.048). Scope: this
+is bench v3, which rewards the prior by selection. The same script runs on the held panels
+(`twoterm.py OUT ARM=READ --pack data/bench/<panel> --join qid isomer_row`) once their reads exist.
+
+**Donor-bank two-term serving: price and predictions (written before queueing; lead-approved, ~17 GPU-min).**
+`scripts/dc2/donors.py`. Bank: K = 4 guard-clean training molecules per eval formula (2,436 formulas, 9,742 bags;
+same-formula donors 4/3/2/1/0 for 1,396/122/181/242/495 formulas; the rest from the same element set at closest mass,
+reported as their own stratum). Each bag's size is drawn from the eval bag-size distribution. 5.25M (formula,
+candidate, donor) reads per checkpoint against the measured 126 GPU-s per 1.38M eval pairs: ~8 GPU-min + ~1.5 load/plan
+~ 9.5 min wall per checkpoint, served and listwise ~19. Analytic minimum ~4 min each: the shared reader always computes
+the formula-only column too, so the decoder work doubles. Serving: b_hat(j) = mean over donors whose structure is not j
+of s(d, j), PMI_hat = s(query, j) - b_hat. Orders standalone PMI_hat + w b_hat and fused z(W1) + a z(PMI_hat + w b_hat),
+(a, w) cross-fitted by truth-formula fold (`scripts/dc2/twoterm.py`, which nests the incumbent at a = 2, w = 1).
+Predictions: standalone, the cross-fit picks w > 1 (more prior than q carries, as with the formula-only prior:
+w = 1.25-1.5, +.012 to +.023 over each arm's q); bank b_hat matches or beats the formula-only prior by +.000 to +.010.
+Fused: served two-term within +-.003 of its incumbent (stage 2 already carries the prior); listwise two-term minus mle
+two-term +.000 to +.005. Gains, if any, sit in the same-formula donor stratum.
+
+**Donor-bank two-term serving: result** (jobs 22274/22275, 492 + 487 s wall, 0 of 5.25M pairs unread; the guard as
+it stands at derive drops one bag the 51-owner supplement now holds; `scripts/dc2/{donors,twoterm,strata,donor_sim}.py`;
+`data/tmp/dc2_20261120/{derived/*_bank*,twoterm_bank_*,strata_*,donor_sim_served.json}`). Strata are the truth
+formula's same-formula donor count: same 4 (1,689 queries), same 1-3 (561), same 0 = nearest formulas only (482),
+truth formula unread (18).
+
+An identity governs every result below. PMI_hat + b_hat = q exactly, so any two-term score a PMI + b' b is
+a q + (b' - a) b: the family is q + c b, and a PMI estimate can change an order only through b and c. Standalone the
+cross-fit takes c = +.25 (w = 1.25 in all folds, both arms); fused it takes c ~ 0.
+
+| read (bench v3 dev, predicted roster) | served bank | listwise bank |
+|---|---|---|
+| standalone two-term, cross-fit | .4568; vs formula-only two-term -.0091 [-.016, -.002] | .4480; vs formula-only -.0043 [-.009, +.000] |
+| release, cross-fit | .6590; vs incumbent -.0015 [-.0029, -.0000] | .6567; vs own incumbent -.0019, vs served -.0037 [-.008, +.001] |
+| b_hat alone vs formula-only prior alone | -.0172 [-.027, -.008] (same 0: -.051) | +.0009 [-.008, +.009] |
+| PMI_hat alone vs formula-only PMI alone | -.0385 [-.045, -.032] (same 4: -.044) | +.0279 [+.021, +.035] (same 4: +.045) |
+| Spearman of b_hat with formula-only prior (median within query) | .73 | .82 |
+
+Listwise's PMI_hat vs served's PMI_hat: +.052 [+.046, +.058] overall, +.072 on same 4, +.017/+.022 on same 0/1-3. On
+bench v3, then, listwise learned what it was trained on: the contrast of a candidate's score on the query against
+same-formula donor spectra. This replicates val (centred RR .859 vs .781) and the swap read (+.048) on the transfer
+bench. The combined orders cannot carry it because c > 0 here. Predictions: standalone w > 1, hit (1.25); bank b_hat
+matches or beats formula-only +.000 to +.010, missed (served -.017, listwise +.001); served fused within +-.003 of its
+incumbent, hit (-.0015); listwise two-term minus mle two-term, not readable (no mle donor read; vs served -.0037);
+gains in the same-formula stratum, hit for listwise's PMI, absent in combined orders.
+
+Why served's bank b_hat loses to its formula-only prior (measured):
+- *Pooling.* Mean of donor log scores estimates E_s log q, below log E_s q = log p(G | F), the marginal PMI
+  subtracts. Log-mean-exp (`derive --pool lme`, the same reads) sits a median 7.9 nats higher. It lifts b alone by
+  +.009 (to -.0085 [-.018, +.001] vs formula-only) but leaves PMI at -.038 and the fused order at -.0015. Pooling is
+  not the main cause.
+- *Donor likeness.* With 4 same-formula donors, the bank's PMI deficit vs formula-only is -.038 when the truth's
+  largest Morgan Tanimoto to a donor is < .3 (1,066 queries) and -.069 to -.082 at .4-.7 (250 queries); Spearman
+  -.11. A donor resembling the truth scores the truth high on its own spectrum, and subtracting it removes genuine
+  evidence. This explains roughly a third of the deficit at most.
+- *Noise.* Donor-to-donor spread of s(d, j), bag-centred, is 5.3 nats median, so the 4-donor mean carries ~2.65 nats
+  of per-candidate noise against within-query spreads of 7.3 (prior) and 11.2 (PMI): ~13% added variance on b.
+- The formula-only read has neither problem: it is the model's own estimate of b(G), with no donor structure and
+  no spectrum sampling.
+
+What the optimal version changes, and its cheapest test: served's donor estimate is beaten by the formula-only prior
+on bench v3, so that term should be the formula-only read. Listwise's PMI gain needs a panel where a smaller prior
+weight is right (c < 0), which bench v3 is not by selection. The Enveda series panel (catalogue prior alone ~.006,
+2,000 queries, median 1,410 identities) is that panel. Cheapest test: listwise and served own + formula-only reads
+on Enveda (5.37M drawings at the measured 126 GPU-s per 1.38M pairs: ~8 GPU-min per checkpoint; NP 2.26M, ~3.5),
+then `twoterm.py --pack ... --join qid isomer_row` with c free. Listwise's PMI would add a bank read (K = 4: 21.5M
+pairs, ~33 GPU-min per checkpoint on Enveda). Before that, the read without
+donors tells whether c < 0 is chosen there at all. If it is not, the donor read is moot.
+
+GPU used by dc2, measured: 48.0 min before the served re-read, +2.4 (re-read), +16.3 (donor reads) = 66.8 min.
+
+Scratch kept: `data/tmp/dc2_20261120/{groups,groups_guard,read/*,derived/*,donors/*,report2,report3,twoterm*,strata*}`;
+arith checkpoints rebuilt bit-exactly in `runs/dc2/arith{1,2}`; their per-row reads deleted (~4.3 GPU-min each to
+restore).

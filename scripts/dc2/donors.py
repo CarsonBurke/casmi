@@ -14,7 +14,7 @@ drawn from the evaluation queries' bag-size distribution (seeded by the key), at
 
 Every (F, candidate) pair is read against each of F's donor bags, conditioned on F (the served read: canonical
 spelling, 118-peak quota). For an evaluation row of candidate j:
-    b_hat(j)   = mean over F's donors d whose structure is not j of s(d, j)
+    b_hat(j)   = pool over F's donors d whose structure is not j of s(d, j)  (--pool mean | lme, see POOL)
     PMI_hat(j) = s(query, j) - b_hat(j)
 `derive` re-applies the guard as it stands, dropping any bag it has come to hold since the bank was cut. It writes an
 arm's read with q_prior := b_hat (q_cond unchanged), so `scripts/dc2/twoterm.py` serves the two terms with cross-fitted
@@ -38,6 +38,10 @@ from read import EVAL, SIDE, read_side  # noqa: E402
 
 K = 4
 SEED = 0
+# How F's donor scores of a candidate pool into b_hat: "mean" of the log scores estimates E_s log q(G | s); "lme"
+# (log-mean-exp) estimates log E_s q(G | s) = log p(G | F), the marginal that PMI subtracts. By Jensen the mean sits
+# below it, pulled down by any donor whose spectrum disfavours the candidate.
+POOL = {"mean": lambda s: s.mean(), "lme": lambda s: (s - s.max()).exp().mean().log() + s.max()}
 
 
 def _h(key: str) -> int:
@@ -151,7 +155,7 @@ def read(checkpoint: Path, out: Path) -> None:
     print(json.dumps(report), flush=True)
 
 
-def derive(arm_read: Path, donor_read: Path, derived: Path) -> dict:
+def derive(arm_read: Path, donor_read: Path, derived: Path, pool: str = "mean") -> dict:
     from casmi.data.held_panels import SERIES, exclusion
 
     ex = exclusion((SERIES,))  # the guard as it stands now, which may have grown since the bank was cut
@@ -163,8 +167,8 @@ def derive(arm_read: Path, donor_read: Path, derived: Path) -> dict:
     pairs = pl.read_parquet(SIDE / "pairs.parquet", columns=["qid", "drawing_id", "formula", "metric_key"])
     j = (pairs.join(s, on=["formula", "drawing_id"], how="left")
          .filter(pl.col("donor_key") != pl.col("metric_key"))  # structure != j
-         .group_by("qid", "drawing_id").agg(b_hat=pl.col("s").filter(pl.col("s").is_finite()).mean(),
-                                            donors=pl.col("s").is_finite().sum()))
+         .filter(pl.col("s").is_finite())
+         .group_by("qid", "drawing_id").agg(b_hat=POOL[pool](pl.col("s")), donors=pl.len()))
     own = pl.read_parquet(arm_read / "eval.parquet")
     t = own.join(j.with_columns(pl.col("qid").cast(own["qid"].dtype), pl.col("drawing_id").cast(own["drawing_id"].dtype)),
                  on=["qid", "drawing_id"], how="left", maintain_order="left")
@@ -172,7 +176,7 @@ def derive(arm_read: Path, donor_read: Path, derived: Path) -> dict:
     t.select("qid", "drawing_id", "q_cond", q_prior="b_hat").write_parquet(derived / "eval.parquet")
     strata = b.group_by("formula").agg(pl.col("same").first())
     strata.write_parquet(derived / "strata.parquet")
-    report = {"guard_dropped_bags": int(held.sum()), "rows": len(t), "b_hat_missing": int(t["b_hat"].null_count()),
+    report = {"pool": pool, "guard_dropped_bags": int(held.sum()), "rows": len(t), "b_hat_missing": int(t["b_hat"].null_count()),
               "donors_per_row": t["donors"].fill_null(0).value_counts().sort("donors").rows()}
     (derived / "derive.json").write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps(report), flush=True)
@@ -190,13 +194,14 @@ def main() -> None:
     d.add_argument("arm_read", type=Path)
     d.add_argument("donor_read", type=Path)
     d.add_argument("derived", type=Path)
+    d.add_argument("--pool", choices=tuple(POOL), default="mean")
     args = ap.parse_args()
     if args.cmd == "bank":
         bank(args.out)
     elif args.cmd == "read":
         read(args.checkpoint, args.out)
     else:
-        derive(args.arm_read, args.donor_read, args.derived)
+        derive(args.arm_read, args.donor_read, args.derived, args.pool)
 
 
 if __name__ == "__main__":
