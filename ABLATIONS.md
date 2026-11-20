@@ -21295,6 +21295,17 @@ for the pair.
   to +.04.
 - omni-inv minus its own J-zeroed read is larger than omni-inv minus
   omni, because R co-adapts to J.
+- **The bar J must clear (lead).** omni-inv alone must beat the
+  cross-fitted one-weight fusion z(omni) + w z(q) of the matched omni arm
+  with c2's q, on identical rows, on both held panels. Before the series
+  panels carry q, the same read runs on bench v3 dev (formula folds,
+  `data/tmp/omni2_20261120/fusion_cf.py`) as the first gate. There the
+  reference is omni-full2 + w q at .539 all, .817 e180/C2. My
+  expectation is that J alone falls short of it. c2 is a separately
+  trained model with far more capacity on the inverse direction, and
+  J reads only omni's own units. The informative reads are therefore
+  also omni-inv + w q against omni + w q: whether J adds anything that
+  late fusion with c2 does not already supply.
 - If J adds nothing, the diagnosis starts at these points:
   - J's logit scale (out weight norm);
   - its share of the cell margin;
