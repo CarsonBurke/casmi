@@ -21437,6 +21437,25 @@ labels every read that uses an incumbent, alone or fused, "leaky ceiling".
 - **GPU spent.** About 6 for kin2-b, 1.9 for the W1 score and 2.7 for the panel score.
   Running total about 40 of 70 (the lead approved 70).
 
+**Revision: omni-kin2 slice a (22331) hit its 15-min limit, at step 900.**
+- **Cause: a cold compile.** Prewarm took 612 s. Every graph missed
+  inductor's cache (35 fxgraph misses, 453 s compiling), because the
+  guard's plan has other shapes than omni-e1's.
+- **Steps were faster:** 82 ms/step against omni-e1's 108.
+- **Kept:** ema_706, ckpt and the 0 and 706 fast reads; its graphs are
+  now cached.
+- **Resubmitted:**
+  - omni-kin2-b 22365 resumes: about 6 GPU-min, warm cache, 2,116 steps.
+  - omni-inv-kin2 22332 will compile cold too (J's graphs are new), so
+    it gets a guarded resume slice, 22366.
+  - Scores were moved behind the slices: omni-kin2 22367 (W1) and 22369
+    (panel); omni-inv-kin2 22368 (W1) and 22370 (panel).
+  - omni-p512 also compiles cold, so it gets a third guarded slice
+    (22371); its scores are now 22372 (W1) and 22373 (panel).
+- A guarded slice exits at once when result.json says done.
+- **Spent:** 15 GPU-min, about 56 in all. If every queued slice runs to
+  its limit, the total stays under 150.
+
 ### 2026-11-20 · omni2: full peaks, omni at the store's 512 · planned
 
 **Why.** Every pack keeps each spectrum's 128 strongest peaks, fwd-v2's
