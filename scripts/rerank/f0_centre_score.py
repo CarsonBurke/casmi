@@ -15,8 +15,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("phase", choices=["prepare-f", "gpu"])
     ap.add_argument("ledger", type=Path)
-    ap.add_argument("--backend", choices=["compile", "dynamo-package"], default="compile",
-                    help="dynamo-package requires a parity-qualified package for every used bucket")
+    ap.add_argument("--backend", choices=["compile", "dynamo-package", "fixed-lookup"], default="compile",
+                    help="package backends require parity-qualified archives for this checkout")
     args = ap.parse_args()
     os.environ["CASMI_PLACEBO_LEDGER_DIR"] = str(args.ledger.resolve())
     source = CHECKOUT / "src"
@@ -44,7 +44,8 @@ def main() -> None:
         phase = challenge_placebo_score.prepare_f
     else:
         native.gpu = functools.partial(
-            native.gpu, aot=False, dynamo=args.backend == "dynamo-package", optimized_loader=True)
+            native.gpu, aot=False, dynamo=args.backend == "dynamo-package", optimized_loader=True,
+            fixed_lookup=args.backend == "fixed-lookup")
         phase = challenge_placebo_score.read_f
     with usage.Scope() as scope:
         spent = phase()

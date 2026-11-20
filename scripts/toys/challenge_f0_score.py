@@ -53,6 +53,9 @@ from casmi.one.fread_runtime import batch_loader as wire_batch_loader  # noqa: E
 if any(not Path(module.__file__).resolve().is_relative_to(WORK / "src") for module in (casmi, fdata, fread)):
     raise RuntimeError("the frozen F reader requires the model modules from its own checkout")
 
+# Older ledger wrappers use this flag to check the provenance of the loaded model.
+CHECKOUT = True
+
 
 def write_json(path, values):
     temp = path.with_suffix(".tmp")

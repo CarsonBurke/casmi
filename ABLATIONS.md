@@ -17674,3 +17674,17 @@ constraints. Predict 19–45 s combined wall plus process startup, .022
 CPU-h vs .012 minimum, 3.4 GiB scoped anon vs .2 and 1.4 GiB GPU vs 1.1.
 Lease 65 s and disable expandable segments for the current NVML issue.
 Use staged hard links until all four shapes pass.
+
+The projection used 10.93 CPU-s and .89 GiB anon, including the full
+source index read before sampling. Job 22089 replayed all 43,076 views
+with both checkouts. The merged reader loaded all four raw archives in
+196 batches and took 8.80 s versus 9.72 s for the integrated control.
+All masks matched and no view was unread. Median error was zero and max
+was 1.43e-6 nats. The merged keys resolved to already published hard
+links, so qualification required no new package payload. Both readings
+used 1.26 GiB device allocation, with 3.12 GiB scoped anon peak across
+the two processes and 59.12 CPU-s. Queue wall was 25 s. The allocator
+override remained active.
+
+[Input preparation](data/tmp/f0_trunk_rebind_20261120/prepare.log) ·
+[Paired read and source keys](data/tmp/f0_trunk_rebind_20261120/verification.json)
