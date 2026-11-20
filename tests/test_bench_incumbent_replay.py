@@ -10,7 +10,7 @@ import pytest
 from casmi.cache import KeyIndex, key_hashes
 from scripts.bench.incumbent_blocks import packed_reader, save_block
 from scripts.bench.incumbent_compare import issued_rr
-from scripts.bench.incumbent_projection import catalogue_rows
+from scripts.bench.incumbent_projection import catalogue_rows, panel_answers
 from scripts.bench.incumbent_replay import ordered_lookup
 from scripts.bench.series import c2_fit_rows
 
@@ -79,3 +79,18 @@ def test_writer_projection_requires_the_same_drawing_and_retains_paired_scalars(
                            "spelling": ["NCO", "NCO", "CCO"], "writer": [-1., -3., -4.], "prior": [-2., -5., -6.],
                            "origin": ["shortlist", "written", "written"]})
     assert catalogue_rows(roster, scored, store).select("qid", "isomer_row", "q", "q_prior").rows() == [(7, 1, -1., -2.)]
+
+
+def test_native_query_order_maps_by_molecule_id(tmp_path: Path):
+    native = tmp_path / "input"
+    native.mkdir()
+    pl.DataFrame({"molecule_id": ["b", "a"], "spectra": [[7], [8]]}).write_parquet(native / "queries.parquet")
+    pl.DataFrame({"qid": pl.Series([0, 1], dtype=pl.UInt32), "molecule_id": ["a", "b"],
+                  "key": ["truth_a", "truth_b"], "formula": ["CH4", "C2H6"]}).write_parquet(tmp_path / "answers.parquet")
+    mapped = panel_answers(native)
+    assert mapped.select("qid", "panel_qid", "molecule_id", "key").rows() == [
+        (0, 1, "b", "truth_b"), (1, 0, "a", "truth_a"),
+    ]
+    issued = pl.DataFrame({"qid": pl.Series([0, 1], dtype=pl.UInt32), "smiles": [["CC"], ["C"]]})
+    keys = pl.DataFrame({"smiles": ["CC", "C"], "key": ["truth_b", "truth_a"]})
+    assert issued_rr(mapped, issued, keys)["rank"].to_list() == [1, 1]

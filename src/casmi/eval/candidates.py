@@ -72,9 +72,9 @@ def _keys(smiles: list[str]) -> list[tuple[str | None]]:
     return [(metric_key(s),) for s in smiles]
 
 
-def metric_keys(smiles: list[str], workers: int) -> pl.DataFrame:
+def metric_keys(smiles: list[str], workers: int, *, cache: Path = KEY_CACHE) -> pl.DataFrame:
     """(smiles, key): metric keys, cached across runs (`casmi.cache.cached_values`)."""
-    return cached_values(KEY_CACHE, smiles, _keys, {"key": pl.String}, workers)
+    return cached_values(cache, smiles, _keys, {"key": pl.String}, workers)
 
 
 BUCKET = 100.0  # mass buckets per Da for window joins

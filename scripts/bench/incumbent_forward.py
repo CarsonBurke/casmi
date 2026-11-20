@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -28,9 +29,12 @@ def stage(out: Path, checkpoint: Path, candidates, spectra, query_spectra: dict,
     root.mkdir()
     original_store, original_load = score.candidate_store, score.load_model
     header = {}
+    usable = None
 
     def candidate_store(smiles, workers):
+        nonlocal usable
         store, rows = original_store(smiles, workers)
+        usable = store.status[rows] != 2
         np.save(out / "mol-rows.npy", rows)
         header["store_generation"] = score.mol_cache().generation()
         header["candidate_rows"] = len(rows)
@@ -53,6 +57,23 @@ def stage(out: Path, checkpoint: Path, candidates, spectra, query_spectra: dict,
         shape = collator.shape
         np.save(out / "n-spec.npy", scorer.n_spec.numpy())
         np.save(out / "peak-off.npy", scorer.peak_off)
+        layout = out / "features"
+        layout.mkdir()
+        (layout / "max_peaks.txt").write_text(str(collator.max_peaks))
+        off = np.full(len(candidates), -1, np.int64)
+        sizes = np.zeros(len(candidates), np.int64)
+        off[usable], sizes[usable] = scorer.peak_off[:-1], np.diff(scorer.peak_off)
+        candidates.select("qid", "ik14").with_columns(peak_off=pl.Series(off), n_peaks=pl.Series(sizes)).with_columns(
+            pl.when(pl.col("n_peaks") > 0).then(pl.col(c)).alias(c) for c in ("peak_off", "n_peaks")
+        ).write_parquet(layout / "cands.parquet")
+        used = candidates["qid"].unique().sort().to_list()
+        queries, descriptions, weights = score.query_peaks(collator, {q: query_spectra[q] for q in used})
+        query_peaks = dict(queries.select("qid", "n_peaks").iter_rows())
+        if any(n != query_peaks[q] for q, n in zip(candidates["qid"].to_numpy()[usable], sizes[usable], strict=True)):
+            raise ValueError("prepacked forward peaks differ from the query layout")
+        queries.write_parquet(layout / "queries.parquet")
+        np.save(layout / "desc.npy", descriptions)
+        np.save(layout / "w.npy", weights)
         header.update({"shape": {name: int(n) for name, n in asdict(shape).items()},
                        "collation": {"max_peaks": int(collator.max_peaks), "intensity_power": float(collator.power),
                                      "tol_ppm": float(collator.tol_ppm), "tol_abs": float(collator.tol_abs)},
@@ -162,10 +183,16 @@ def bind(root: Path) -> dict:
     # Fingerprints, where needed, are already in the staged model buffers.
     score.reads_fingerprints = lambda _model: False
     score.score_items = score_items
+
+    def write_raw_peaks(out, scorer, _cands, _usable, _queries):
+        out.mkdir(parents=True, exist_ok=True)
+        np.save(out / "dens.npy", scorer.dens[:-1].cpu().numpy())
+
+    score.write_peaks = write_raw_peaks
     return profile
 
 
-def prepare_readout(out: Path, source: Path) -> dict:
+def prepare_readout(out: Path, source: Path, packed: Path | None = None) -> dict:
     from casmi.forward.readout import KEYS, peak_rows
 
     forward = pl.read_parquet(source / "forward.parquet")
@@ -173,7 +200,15 @@ def prepare_readout(out: Path, source: Path) -> dict:
     cands = forward.select(KEYS).with_columns(is_true=pl.lit(False)).join(
         pl.DataFrame({"qid": qids, "q": np.arange(len(qids))}), on="qid",
     )
-    cands, scored = peak_rows(cands, forward, source / "features")
+    peaks = source / "features"
+    if packed is not None:
+        layout = (packed if (packed / "features/cands.parquet").is_file() else source) / "features"
+        peaks = out / "features"
+        peaks.mkdir()
+        os.link(source / "features/dens.npy", peaks / "dens.npy")
+        for name in ("max_peaks.txt", "cands.parquet", "queries.parquet", "desc.npy", "w.npy"):
+            os.link(layout / name, peaks / name)
+    cands, scored = peak_rows(cands, forward, peaks)
     cands.select(KEYS).write_parquet(out / "keys.parquet")
     scored.write_parquet(out / "scored.parquet")
     return {"rows": len(cands), "scored": len(scored), "queries": len(qids)}
@@ -189,7 +224,8 @@ def readout(out: Path, source: Path, packed: Path, model: Path, device_name: str
     keys = pl.read_parquet(packed / "keys.parquet")
     scored = pl.read_parquet(packed / "scored.parquet")
     queries = keys["qid"].n_unique()
-    table = PeakTable(source / "features", scored, queries, device)
+    peaks = (packed if (packed / "features").is_dir() else source) / "features"
+    table = PeakTable(peaks, scored, queries, device)
     values = torch.full((len(scored),), torch.nan, device=device)
     predict(load_readouts(model, device), table, np.arange(queries), values)
     values = values.cpu().numpy()

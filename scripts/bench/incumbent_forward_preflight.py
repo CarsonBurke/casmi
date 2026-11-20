@@ -51,7 +51,7 @@ def main() -> None:
         raw = score.forward_scores(models / "forward.pt", features, specs, spectra, workers=1,
                                    lib_as={}, peaks=paths["stage2"] / "features")
         raw.write_parquet(paths["stage2"] / "forward.parquet")
-        prepare_readout(paths["readout-pack"], paths["stage2"])
+        prepare_readout(paths["readout-pack"], paths["stage2"], paths["pack-forward"])
         readout(paths["readout"], paths["stage2"], paths["readout-pack"], models / "readout.pt", device_name="cpu")
         rank_stage2(SimpleNamespace(work=a.out, w1=a.runtime, workers=1), paths["rank-stage2"])
         ranked = pl.read_parquet(paths["rank-stage2"] / "stage2.parquet")

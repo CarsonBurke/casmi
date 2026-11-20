@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
-import numpy as np
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
 import polars as pl
 
 
@@ -19,12 +24,12 @@ def issued_rr(bags: pl.DataFrame, issued: pl.DataFrame, keys: pl.DataFrame) -> p
 
 
 def compare(args, out) -> dict:
-    from casmi.eval.candidates import metric_keys
-    from casmi.metric import grouped_rr
+    from incumbent_projection import panel_answers
+
     from casmi.submit import top_answers
 
     root = args.work
-    bags = pl.read_parquet(args.test.parent / "answers.parquet").sort("qid").slice(args.start, args.stop - args.start)
+    bags = panel_answers(args.test).filter(pl.col("qid").is_between(args.start, args.stop - 1))
     stage1 = pl.read_parquet(root / "shortlist/stage1.parquet", columns=["qid", "ik14", "smiles", "score"])
     stage2 = pl.read_parquet(root / "rank-stage2/stage2.parquet", columns=stage1.columns)
     shortlist = pl.read_parquet(root / "shortlist/shortlist.parquet", columns=["qid", "ik14", "formula", "smiles"])
@@ -40,21 +45,29 @@ def compare(args, out) -> dict:
               "issued": pl.read_parquet(root / "issue/issued.parquet")}
     smiles = pl.concat([scope["smiles"], *(rows["smiles"].explode(empty_as_null=False) for rows in stages.values())])
     smiles = smiles.drop_nulls().unique()
-    metric = metric_keys(smiles.to_list(), args.workers)
-    per_query = bags.select("qid")
+    # Keep the frozen issue order and evaluate it with the benchmark's stereo-free identities.
+    source = Path(__file__).resolve().parents[2] / "src"
+    resolver = Path(__file__).with_name("incumbent_projection.py")
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        drawings, keys_file = Path(tmp) / "smiles.parquet", Path(tmp) / "keys.parquet"
+        shortlist_scores, conditional = Path(tmp) / "shortlist.parquet", Path(tmp) / "conditional.parquet"
+        smiles.to_frame().write_parquet(drawings)
+        scope.write_parquet(shortlist_scores)
+        stats = subprocess.check_output([
+            sys.executable, str(resolver), str(drawings), str(keys_file), "--workers", str(args.workers),
+            "--shortlist", str(shortlist_scores), "--conditional", str(conditional),
+            "--data", str(args.test.parents[3]),
+        ], env={**os.environ, "PYTHONPATH": str(source)}, text=True)
+        metric = pl.read_parquet(keys_file)
+        conditional_rr = pl.read_parquet(conditional)
+    slots = pl.read_parquet(root / "issue/issued-slots.parquet")
+    slots.join(metric.rename({"key": "metric_key"}), on="smiles", validate="m:1", maintain_order="left").write_parquet(
+        out / "issued-slots.parquet",
+    )
+    per_query = bags.select("qid", "panel_qid", "molecule_id")
     for name, table in stages.items():
         per_query = per_query.join(issued_rr(bags, table, metric).rename({"rank": f"{name}_rank"}), on="qid", validate="1:1")
-    conditional = scope.join(metric, on="smiles", how="left", validate="m:1").filter(pl.col("key").is_not_null()).sort("qid")
-    for name, field in (("F", "fwd_readout"), ("c2_q", "writer")):
-        if conditional.height:
-            groups = conditional["qid"].to_numpy()
-            starts = np.r_[0, np.flatnonzero(groups[1:] != groups[:-1]) + 1]
-            targets = conditional.select(pl.col("key") == pl.col("truth")).to_series().to_numpy()
-            values = grouped_rr(starts, targets, conditional[field].to_numpy(), keys=conditional["key"].to_list())
-            rows = pl.DataFrame({"qid": conditional["qid"][starts], f"{name}_rr": pl.Series(values).fill_nan(None)})
-            per_query = per_query.join(rows, on="qid", how="left", validate="1:1")
-        else:
-            per_query = per_query.with_columns(pl.lit(None, pl.Float64).alias(f"{name}_rr"))
+    per_query = per_query.join(conditional_rr, on="qid", how="left", validate="1:1")
     per_query = per_query.with_columns(
         *[(1.0 / pl.col(f"{name}_rank")).fill_null(0).alias(f"{name}_rr") for name in stages],
     ).sort("qid")
@@ -64,7 +77,7 @@ def compare(args, out) -> dict:
         "queries": len(per_query),
         "rr": per_query.select(pl.col(rr_columns).mean()).row(0, named=True),
         "conditional_truth_retrieved": int(per_query["F_rr"].is_not_null().sum()),
-        "conditional_rows": len(conditional),
+        "conditional_rows": int(stats.splitlines()[-1]),
         "correct_stage1_heads": int((per_query["stage1_rank"] == 1).sum()),
         "correct_stage1_heads_retained": int(((per_query["stage1_rank"] == 1) & (per_query["stage2_rank"] == 1)).sum()),
     }

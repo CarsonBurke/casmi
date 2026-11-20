@@ -14,6 +14,7 @@ import polars as pl
 def main() -> None:
     import incumbent_writer as writer
     import torch
+    from incumbent_replay import issue_answers
 
     writer.environment()
     from casmi import usage
@@ -21,7 +22,6 @@ def main() -> None:
     from casmi.inverse.annotate import formula_counts
     from casmi.queries import read_queries
     from casmi.spectra import SpectrumStore
-    from casmi.submit import top_answers
 
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("runtime", "test", "shortlist", "rank-scores", "out"):
@@ -112,10 +112,10 @@ def main() -> None:
         with_prior = pl.read_parquet(args.work / "writer/rows.parquet").filter(pl.col("writer").is_finite())
         if not with_prior.height or not with_prior["prior"].is_finite().fill_null(False).all():
             raise ValueError("real preflight did not exercise the paired scores")
-        issued = top_answers(pl.read_parquet(args.work / "writer/issuer-input.parquet"), "score", args.workers)
+        reports["issue"] = issue_answers(pl.read_parquet(args.work / "writer/issuer-input.parquet"), q, args.workers, args.work)
+        issued = pl.read_parquet(args.work / "issued.parquet")
         if issued["qid"].to_list() != [qid] or not issued["smiles"].list.len().min():
             raise ValueError("real preflight did not publish the expected nonempty bag")
-        issued.write_parquet(args.work / "issued.parquet")
         if not np.isfinite(np.load(args.work / "writer-read/raw-nll.npy")).all():
             raise ValueError("real preflight raw teacher scores were incomplete")
     print(json.dumps({"qid": qid, "stages": reports, "scope": scope.report()}, indent=2), flush=True)

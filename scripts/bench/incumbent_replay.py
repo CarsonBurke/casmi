@@ -359,7 +359,7 @@ def readout_phase(args, out: Path) -> dict:
     from incumbent_forward import prepare_readout, readout
 
     if args.phase == "readout-pack":
-        return prepare_readout(out, args.work / "stage2")
+        return prepare_readout(out, args.work / "stage2", args.work / "pack-forward")
     from casmi.cuda_graph import use_expandable_segments
 
     use_expandable_segments()
@@ -407,13 +407,28 @@ def writer(args, out: Path) -> dict:
     return action(args, out, q, spectra)
 
 
-def issue(args, out: Path) -> dict:
+def issue_answers(rows: pl.DataFrame, q: pl.DataFrame, workers: int, out: Path) -> dict:
     from casmi import submit
+    from casmi.eval.candidates import metric_keys
 
-    rows = pl.read_parquet(args.work / "writer/issuer-input.parquet")
-    answers = submit.top_answers(rows, "score", args.workers)
+    answers = q.select("qid").join(submit.top_answers(rows, "score", workers), on="qid", how="left",
+                                   validate="1:1", maintain_order="left")
+    answers = answers.with_columns(smiles=pl.when(pl.col("smiles").list.len() > 0).then("smiles").otherwise(
+        pl.lit([submit.FALLBACK], dtype=pl.List(pl.String)),
+    ))
     answers.write_parquet(out / "issued.parquet")
-    return {"issued_bags": len(answers)}
+    slots = answers.with_columns(slot=pl.int_ranges(1, pl.col("smiles").list.len() + 1, dtype=pl.UInt8)).explode(
+        "slot", "smiles", empty_as_null=False,
+    )
+    keys = metric_keys(slots["smiles"].unique().to_list(), workers).rename({"key": "scorer_key"})
+    slots.join(keys, on="smiles", validate="m:1", maintain_order="left").write_parquet(out / "issued-slots.parquet")
+    return {"issued_bags": len(answers), "issued_slots": len(slots)}
+
+
+def issue(args, out: Path) -> dict:
+    rows = pl.read_parquet(args.work / "writer/issuer-input.parquet")
+    q, _ = queries(args)
+    return issue_answers(rows, q, args.workers, out)
 
 
 def main() -> None:
@@ -464,7 +479,7 @@ def main() -> None:
         "inverse-base": ["pack-base", "prepare"], "guide": ["inverse-base", "prepare"], "bind-guided": ["guide"],
         "pack-guided": ["bind-guided", "guide"], "inverse-guided": ["pack-guided", "guide"],
         "shortlist": ["guide", "inverse-guided"], "pack-forward": ["shortlist"], "stage2": ["shortlist", "pack-forward"],
-        "readout-pack": ["stage2"], "readout": ["stage2", "readout-pack"],
+        "readout-pack": ["stage2", "pack-forward"], "readout": ["readout-pack"],
         "rank-stage2": ["shortlist", "stage2", "readout"], "writer-pack": ["rank-stage2"], "writer-read": ["writer-pack"],
         "writer-read-post": ["writer-pack", "writer-read"], "writer-decode": ["writer-pack"],
         "writer-written-pack": ["writer-pack", "writer-decode"], "writer-written-read": ["writer-written-pack"],
@@ -485,7 +500,7 @@ def main() -> None:
                        "store": digest(args.guide_isomers / "meta.json")}
     else:
         guide_index = None
-    if args.phase == "compare":
+    if args.phase in ("compare", "catalogue-q"):
         binding = json.loads((args.test.parent / "manifest.json").read_text())
         require_file(args.test.parent / "answers.parquet", binding["outputs"]["answers.parquet"])
     runtime = {"w1": digest(args.w1 / "mount.json"), "writer": digest(args.writer / "casmi-writer.json")}
