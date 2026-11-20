@@ -11307,6 +11307,11 @@ Setup:
 | M4 world, beyond one exchange | .186 | .330 | | | .030 | .114 |
 | M4 db (.6), beyond one exchange | .290 | .407 | | | .059 | .160 |
 
+Caveat (2026-11-20, Astra 3d067bc1): the "beyond one exchange" rows test only the literal exchanged flag. The
+structural oracle counts removed, added or exchanged as one exchange, and toy-holders also counts moved, so these
+rows include truths that other routes already credit. They are neither a lower nor an upper bound until a joined
+remeasurement reports.
+
 - tau hardly moves clean z (canonical held .514 / .588 / .604 at .4 / .6 / none).
 - Two-cut productions add about +.19 coverage on z (.91) and +.08 on M4. They also add a second attachment choice.
 - Ring-fused truths with no cut leaving >= 3 atoms: .02 on z, .13 on M4.

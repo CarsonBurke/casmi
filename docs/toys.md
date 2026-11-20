@@ -90,6 +90,9 @@ Results and status: ABLATIONS.md entries named `toy-*`.
   today's mechanisms achieve, not limits. Assembly's .030 includes the structure-only site prior, while the true
   pieces are held on .186 (canonical) / .330 (any cut). The .49 holder rank is specific to its verifier. The
   spectrum-conditioned attachment test is reopened.
+  Further (Astra 3d067bc1): "beyond one exchange" there means not literally exchanged, while the oracle counts
+  removed/added/exchanged and holders counts moved too, so these M4 "beyond" figures overlap routes already
+  credited. Pending a joined remeasurement, they are not a bound in either direction.
 - Correction (2026-11-20, Astra): T-C's "exact verifier" is not the simulator's Bayes rule. The simulator draws
   one centroid per ion mass, while the verifier raises its density to the ion multiplicity, and top-128 censoring
   is a further mismatch. .917 is a forced-insertion score, not a ceiling, and the reach-vs-fidelity ordering is
