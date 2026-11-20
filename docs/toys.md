@@ -84,6 +84,10 @@ Results and status: ABLATIONS.md entries named `toy-*`.
   extrapolation (dependence alone spans .61-.87), and "c2 loses .30 to separable rivals" counts losses against a
   one-sided oracle. Replacing c2 on all rivals gives -.016 or +.062. Both are removed from decisions: the ceiling and
   the C2 headroom are unmeasured, and near-isomer work stays open.
+- Correction (2026-11-20, Astra): the writing figures (assembly .030 on M4 beyond, holders .005-.02) are what
+  today's mechanisms achieve, not limits. Assembly's .030 includes the structure-only site prior, while the true
+  pieces are held on .186 (canonical) / .330 (any cut). The .49 holder rank is specific to its verifier. The
+  spectrum-conditioned attachment test is reopened.
 - Holders (2026-11-19, ABLATIONS `toy-holders`): the inverse model finds a one-exchange holder at hit@1 .12 and @10 .34
   (hidden-like weight); recovered ≈ .005-.02 MRR, ≤ .05 even with perfect recall. Parked. With assembly (.01-.02)
   and two-donor writing (3/685), no writing mechanism is worth more than ~.02 today. Priority returns to the
