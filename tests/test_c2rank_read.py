@@ -3,6 +3,7 @@ from pathlib import Path
 
 import numpy as np
 import polars as pl
+import pytest
 
 
 def head():
@@ -27,3 +28,15 @@ def test_a_query_without_rows_counts_zero_in_every_cell():
     assert s["n"].item() == 3
     np.testing.assert_allclose(s["rr"].item(), 1.5 / 3)
     np.testing.assert_allclose(s["judge"].item(), 1.5 / 4)
+
+
+def test_signed_folds_preserve_pair_order_and_require_coverage(tmp_path):
+    h = head()
+    path = tmp_path / "folds.parquet"
+    pl.DataFrame({"qid": [2, 1], "fold": [0, 4]}).write_parquet(path)
+    pairs = pl.DataFrame({"qid": [1, 2, 1], "pair": [0, 1, 2]})
+    bound = h.with_folds(pairs, path, ("qid",))
+    assert bound["pair"].to_list() == [0, 1, 2]
+    assert bound["fold"].to_list() == [4, 0, 4]
+    with pytest.raises(ValueError, match="Missing or invalid fold"):
+        h.with_folds(pl.DataFrame({"qid": [3]}), path, ("qid",))

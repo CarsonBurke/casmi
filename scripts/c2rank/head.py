@@ -63,9 +63,15 @@ def fold_of(formula: str) -> pl.Expr:
 def frame() -> pl.DataFrame:
     pairs = pl.read_parquet(TABLE / "pairs.parquet").with_row_index("pair")
     # by the truth formula (from the queries: a query with W1-formula rows alone still gets a fold to be scored in)
-    fold = pl.read_parquet(EVAL / "queries.parquet", columns=["qid", "formula"])
-    fold = fold.select("qid", fold_of("formula"))
-    return pairs.with_columns(provenance()).join(fold, on="qid", how="left", maintain_order="left")
+    return with_folds(pairs.with_columns(provenance()), TABLE / "folds.parquet", ("qid",))
+
+
+def with_folds(pairs: pl.DataFrame, path: Path, keys: tuple[str, ...]) -> pl.DataFrame:
+    folds = pl.read_parquet(path, columns=[*keys, "fold"])
+    bound = pairs.join(folds, on=keys, how="left", validate="m:1", maintain_order="left")
+    if bound["fold"].null_count() or not bound["fold"].is_between(0, FOLDS - 1).all():
+        raise ValueError(f"Missing or invalid fold in {path}")
+    return bound
 
 
 def decoys(p: pl.DataFrame) -> np.ndarray:
@@ -271,7 +277,11 @@ def train(out: Path, part: str) -> None:
         sides = {}
         for name in SIDES:
             root = ROOT / "data/aligned/c2tables/v1" / name
-            sc = pl.read_parquet(root / "pairs.parquet").with_columns(fold_of("formula"))
+            sc = pl.read_parquet(root / "pairs.parquet")
+            if name == "s2scan":
+                sc = with_folds(sc, root / "folds.parquet", ("row", "spectrum_row", "formula"))
+            else:
+                sc = sc.with_columns(fold_of("formula"))
             tab, ok = table_of(root, sc["c"].to_numpy())
             sides[name] = (sc, tab, ok, torch.zeros(sc.height, dtype=torch.long, device=dev), sc["fold"].to_numpy(),
                            lists(sc["bag"].to_numpy(), np.ones(sc.height, bool)), [])
@@ -279,7 +289,8 @@ def train(out: Path, part: str) -> None:
 
         scores, log = [], []
         gpu = 0.0
-        for arm, (prov, placebo, sources) in ((a, v) for a, v in ARMS.items() if part_of(a) == part):
+        part_arms = {arm: spec for arm, spec in ARMS.items() if part_of(arm) == part}
+        for arm, (prov, placebo, sources) in part_arms.items():
             target = decoy if placebo else true
             folded = "eval_row" in sources
             for f in range(FOLDS if folded else 1):
@@ -330,9 +341,9 @@ def train(out: Path, part: str) -> None:
                         loss = 0.0
                         for n, (ls, size, tab, kinds, tgt) in src.items():
                             idx = np.take(perms[n], np.arange(i * size, (i + 1) * size), mode="wrap")
-                            part = step_loss(head, tab, kinds, [ls[j] for j in idx], tgt)
-                            total[n] += float(part) / n_steps
-                            loss = loss + part
+                            component_loss = step_loss(head, tab, kinds, [ls[j] for j in idx], tgt)
+                            total[n] += float(component_loss) / n_steps
+                            loss = loss + component_loss
                         opt.zero_grad(set_to_none=True)
                         loss.backward()
                         opt.step()
@@ -355,12 +366,15 @@ def train(out: Path, part: str) -> None:
                 torch.cuda.synchronize()
                 gpu += time.perf_counter() - tic
                 print(json.dumps(log[-1] | {"steps": steps, "s": time.perf_counter() - tic}), flush=True)
-        pl.concat(scores).write_parquet(out / f"scores.{part}.parquet")
         for name, (sc, _, ok, *_, got) in sides.items():
             if got:
                 keys = sc.with_row_index("pair").select(pl.col("pair").cast(pl.UInt32), *SIDES[name], read_ok=pl.Series(ok))
                 pl.concat(got).join(keys, on="pair", maintain_order="left").write_parquet(out / f"{name}_scores.{part}.parquet")
         pl.DataFrame(log).write_parquet(out / f"train_log.{part}.parquet")
+        score_path = out / f"scores.{part}.parquet"
+        staged = score_path.with_suffix(".new")
+        pl.concat(scores).write_parquet(staged)
+        staged.replace(score_path)
         report = {"pairs": len(p), "kg_pairs": k.height, "kg_row_lists": len(kg_rows), "kg_col_lists": len(kg_cols),
                   "eval_lists": len(qlists), **{f"{n}_pairs": v[0].height for n, v in sides.items()}, **{f"{n}_unread": int((~v[2]).sum()) for n, v in sides.items()}, "train_s": gpu, "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30}
     report |= {"seconds": time.monotonic() - start, "scope": scope.report(), "main": usage.process()}
@@ -623,9 +637,6 @@ def oof(out: Path, dest: Path | None = None) -> dict:
     dest = dest or out / "oof"
     dest.mkdir(parents=True, exist_ok=True)
     p = frame()
-    folds = pl.read_parquet(TABLE / "folds.parquet", columns=["qid", "fold"])
-    bound = p.select("qid").join(folds, on="qid", how="left", maintain_order="left")["fold"]
-    assert (bound == p["fold"]).all(), "train's folds and TABLE/folds.parquet disagree"
     tok, off = np.load(TABLE / "tok.npy", mmap_mode="r"), np.load(TABLE / "tok_off.npy")
     read_ok = np.isfinite(np.add.reduceat(np.asarray(tok, np.float64), off[:-1], axis=0)).all(1)
     keys = p.select("qid", "drawing_id", "metric_key", "formula", "truth_formula", "fold")
