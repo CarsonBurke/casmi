@@ -1,6 +1,6 @@
 # The one model: lead's design sketch (2026-11-20, draft for critique)
 
-**Status: largely superseded by a red-team the same day.** Most of this design is "omni" (2026-11-15), which was
+**Status: largely superseded by a red-team the same day.** Most of this design is "omni" (2026-11-15), which was (CORRECTION: omni did not lose; see common.md)
 built and lost on W1 rows (.292 vs fwd_readout .308); its Poisson emission variants lost .036-.061 sel. The column
 softmax does not cancel an offset the row CE rewards (use donor-centred row scores). Section 1's diagnosis explains
 internal inflation (catalogue/NP selection) but not the H1 deficit, which is confounded by Orbitrap, missing eV,

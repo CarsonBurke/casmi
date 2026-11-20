@@ -1,3 +1,6 @@
+"""`casmi.data.held_panels`: the training exclusion holds a scan when its structure is held (by key, by guard
+corpus row or by a held scaffold) or when the guard lists the scan itself, and refuses tables it was not bound to."""
+
 import hashlib
 
 import polars as pl
@@ -7,61 +10,131 @@ from casmi.data import held_panels
 from casmi.data.held_panels import HeldSource, exclusion
 
 
-def bound(path, frame):
-    frame.write_parquet(path)
+def _write(df: pl.DataFrame, path) -> tuple:
+    df.write_parquet(path)
     return path, hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 @pytest.fixture
-def corpus(tmp_path, monkeypatch):
-    """Five structures; store rows whose release IDs (spec_id) are not their row numbers."""
-    store = tmp_path / "corpus" / "spectra_store"
-    store.mkdir(parents=True)
-    pl.DataFrame({"spec_id": [10, 11, 20, 30, 31, 40, 50, 60], "mol_id": [1, 1, 2, 3, 3, 4, 5, 5]},
-                 schema={"spec_id": pl.UInt32, "mol_id": pl.UInt32}).write_parquet(store / "meta.parquet")
-    pl.DataFrame({"mol_id": [1, 2, 3, 4, 5], "key": ["A", "B", "C", "D", "E"],
-                  "formula": ["F1", "F2", "F3", "F3", "F5"]},
-                 schema={"mol_id": pl.UInt32, "key": pl.String, "formula": pl.String}).write_parquet(
-        tmp_path / "corpus" / "structures.parquet")
-    monkeypatch.setattr(held_panels, "SCAFFOLDS", bound(tmp_path / "scaffolds.parquet", pl.DataFrame(
-        {"mol_id": [1, 2, 3, 4, 5], "key": ["A", "B", "C", "D", "E"], "scaffold": ["s1", "s2", "s3", "s3", ""]},
-        schema={"mol_id": pl.UInt32, "key": pl.String, "scaffold": pl.String})))
-    return tmp_path
+def corpus(tmp_path):
+    """Five structures; store rows 0-7. Structure 1 is a guard truth, 3 shares a held scaffold, row 6 is a listed
+    reference scan of the otherwise free structure 4."""
+    root = tmp_path / "corpus"
+    (root / "spectra_store").mkdir(parents=True)
+    pl.DataFrame({"spec_id": pl.Series(range(8), dtype=pl.UInt32),
+                  "mol_id": pl.Series([0, 1, 1, 2, 3, 3, 4, 0], dtype=pl.UInt32)}
+                 ).write_parquet(root / "spectra_store/meta.parquet")
+    pl.DataFrame({"mol_id": pl.Series(range(5), dtype=pl.UInt32), "key": ["K0", "K1", "K2", "K3", "K4"],
+                  "formula": ["F0", "F1", "F2", "F1", "F4"]}).write_parquet(root / "structures.parquet")
+    return root
 
 
-def panel(tmp, monkeypatch, owners_known=(True, False)):
-    """Held: structure A by key, an owner B with a corpus record and an owner Z without one, scaffold s3 (C and D)
-    and the scan with release ID 50 (store row 6; its spectrum_row is another table's row, 7 here)."""
-    src = HeldSource(
-        corpus=(bound(tmp / "held.parquet", pl.DataFrame({"mol_id": [1], "key": ["A"]},
-                                                         schema={"mol_id": pl.UInt32, "key": pl.String})),
-                bound(tmp / "owners.parquet", pl.DataFrame(
-                    {"mol_id": [2, 99], "key": ["B", "Z"], "has_corpus_row": list(owners_known)},
-                    schema={"mol_id": pl.UInt32, "key": pl.String, "has_corpus_row": pl.Boolean}))),
-        scans=(bound(tmp / "scans.parquet", pl.DataFrame({"spec_id": [50], "spectrum_row": [7]},
-                                                         schema={"spec_id": pl.UInt32, "spectrum_row": pl.UInt32})),),
-        scaffolds=bound(tmp / "sc.parquet", pl.DataFrame({"scaffold": ["s3"]})))
-    monkeypatch.setattr(held_panels, "PANELS", {"p": src})
+@pytest.fixture
+def guard(tmp_path, monkeypatch):
+    held = _write(pl.DataFrame({"mol_id": pl.Series([1], dtype=pl.UInt32), "key": ["K1"]}), tmp_path / "corpus.pq")
+    scans = _write(pl.DataFrame({"spec_id": pl.Series([6], dtype=pl.UInt32)}), tmp_path / "scans.pq")
+    scaffolds = _write(pl.DataFrame({"scaffold": ["c1ccccc1"]}), tmp_path / "scaffolds.pq")
+    table = _write(pl.DataFrame({"mol_id": pl.Series(range(5), dtype=pl.UInt32),
+                                 "key": ["K0", "K1", "K2", "K3", "K4"],
+                                 "scaffold": ["", "C1CCCCC1", "C1CCNCC1", "c1ccccc1", ""]}),
+                   tmp_path / "all_scaffolds.pq")
+    monkeypatch.setattr(held_panels, "SCAFFOLDS", table)
+    monkeypatch.setattr(held_panels, "PANELS", {"g": HeldSource(corpus=(held,), scans=(scans,),
+                                                                    scaffolds=(scaffolds,))})
+    return held, scans, scaffolds
 
 
-def test_exclusion_holds_structures_keys_and_scans_by_release_id(corpus, monkeypatch):
-    panel(corpus, monkeypatch)
-    ex = exclusion(("p",), corpus / "corpus")
-    # Rows of A (0, 1), B (2), C (3, 4), D (5), and the scan released as 50 (row 6); E's other scan (row 7) trains.
-    assert ex.spectra.tolist() == [True] * 7 + [False]
-    assert ex.mols.tolist() == [1, 2, 3, 4]
-    assert ex.keys.to_list() == ["A", "B", "C", "D", "Z"]  # Z: held by key alone
-    assert ex.formulas.to_list() == ["F1", "F2", "F3"]
+def test_held_scans_follow_keys_scaffolds_and_listed_scans(corpus, guard):
+    ex = exclusion(("g",), corpus)
+    # K1 by guard row (rows 1, 2), K3 by scaffold (rows 4, 5), row 6 listed; K0's acyclic "" scaffold is not held.
+    assert ex.spectra.tolist() == [False, True, True, False, True, True, True, False]
+    assert ex.mols.tolist() == [1, 3]
+    assert sorted(ex.keys.to_list()) == ["K1", "K3"]
+    assert ex.formulas.to_list() == ["F1"]  # K1's and K3's
 
 
-def test_exclusion_refuses_an_owner_table_that_disagrees_with_the_corpus(corpus, monkeypatch):
-    panel(corpus, monkeypatch, owners_known=(True, True))  # Z claims a corpus record it has not
-    with pytest.raises(ValueError, match="has_corpus_row"):
-        exclusion(("p",), corpus / "corpus")
+def test_no_panels_hold_nothing(corpus, guard):
+    ex = exclusion((), corpus)
+    assert not ex.spectra.any() and ex.mols.size == 0 and ex.keys.len() == 0
 
 
-def test_exclusion_refuses_a_rebuilt_table(corpus, monkeypatch):
-    panel(corpus, monkeypatch)
-    pl.DataFrame({"scaffold": ["s3", "s1"]}).write_parquet(corpus / "sc.parquet")
+def test_a_rebuilt_table_fails_loudly(corpus, guard, monkeypatch):
+    held, scans, scaffolds = guard
+    pl.DataFrame({"spec_id": pl.Series([5, 6], dtype=pl.UInt32)}).write_parquet(scans[0])
     with pytest.raises(ValueError, match="sha256"):
-        exclusion(("p",), corpus / "corpus")
+        exclusion(("g",), corpus)
+
+
+def test_an_empty_held_scaffold_is_refused(corpus, guard, tmp_path, monkeypatch):
+    held, scans, _ = guard
+    empty = _write(pl.DataFrame({"scaffold": ["c1ccccc1", ""]}), tmp_path / "bad.pq")
+    monkeypatch.setattr(held_panels, "PANELS", {"g": HeldSource(corpus=(held,), scans=(scans,), scaffolds=(empty,))})
+    with pytest.raises(ValueError, match="acyclic"):
+        exclusion(("g",), corpus)
+
+
+def test_a_held_row_must_match_its_corpus_record(corpus, guard, tmp_path, monkeypatch):
+    _, scans, scaffolds = guard
+    wrong = _write(pl.DataFrame({"mol_id": pl.Series([1], dtype=pl.UInt32), "key": ["K2"]}), tmp_path / "w.pq")
+    monkeypatch.setattr(held_panels, "PANELS", {"g": HeldSource(corpus=(wrong,), scans=(scans,),
+                                                                    scaffolds=(scaffolds,))})
+    with pytest.raises(ValueError, match="corpus record"):
+        exclusion(("g",), corpus)
+
+
+def test_an_owner_outside_the_corpus_is_held_by_key(corpus, guard, tmp_path, monkeypatch):
+    """Bench's supplement owners carry bench-local mol ids past the corpus's: their key holds the corpus scans of
+    that key (K2: row 3) and their mol id is not reported as a corpus mol."""
+    held, scans, scaffolds = guard
+    owners = _write(pl.DataFrame({"mol_id": pl.Series([99, 98], dtype=pl.UInt32), "key": ["K2", "KX"]}),
+                    tmp_path / "owners.pq")
+    monkeypatch.setattr(held_panels, "PANELS", {"g": HeldSource(corpus=(held, owners), scans=(scans,),
+                                                                    scaffolds=(scaffolds,))})
+    ex = exclusion(("g",), corpus)
+    assert ex.spectra.tolist() == [False, True, True, True, True, True, True, False]
+    assert ex.mols.tolist() == [1, 3]
+    assert sorted(ex.keys.to_list()) == ["K1", "K2", "K3", "KX"]
+
+
+def test_a_missing_id_inside_the_corpus_range_is_refused(corpus, guard, tmp_path, monkeypatch):
+    """Only ids past the corpus's are bench-local; a gap inside the corpus's range is a broken table."""
+    held, scans, scaffolds = guard
+    for table in (corpus / "structures.parquet", corpus / "spectra_store/meta.parquet"):
+        pl.read_parquet(table).filter(pl.col("mol_id") != 2).write_parquet(table)  # ids 0, 1, 3, 4 remain
+    owners = _write(pl.DataFrame({"mol_id": pl.Series([2], dtype=pl.UInt32), "key": ["K2"]}), tmp_path / "o.pq")
+    monkeypatch.setattr(held_panels, "PANELS", {"g": HeldSource(corpus=(held, owners), scans=(scans,),
+                                                                    scaffolds=(scaffolds,))})
+    with pytest.raises(ValueError, match="id range"):
+        exclusion(("g",), corpus)
+
+
+def test_several_scan_tables_are_unioned(corpus, guard, tmp_path, monkeypatch):
+    held, scans, scaffolds = guard
+    more = _write(pl.DataFrame({"spec_id": pl.Series([0], dtype=pl.UInt32)}), tmp_path / "more.pq")
+    monkeypatch.setattr(held_panels, "PANELS", {"g": HeldSource(corpus=(held,), scans=(scans, more),
+                                                                    scaffolds=(scaffolds,))})
+    ex = exclusion(("g",), corpus)
+    assert ex.spectra.tolist() == [True, True, True, False, True, True, True, False]
+
+
+def test_the_bound_series_guard_tables_are_the_ones_on_disk():
+    paths = [t for src in held_panels.PANELS.values() for t in (*src.corpus, *src.scans, *src.scaffolds)]
+    paths.append(held_panels.SCAFFOLDS)
+    if not all(path.exists() for path, _ in paths):
+        pytest.skip("series guard tables are not present")
+    for path, sha in paths:
+        assert held_panels._bound(path, sha) == path
+    assert held_panels.SERIES in held_panels.PANELS
+
+
+def test_listed_scans_join_by_release_id_not_physical_row(corpus, guard, tmp_path, monkeypatch):
+    """The guard's spec_id is the release ID meta.parquet stores, its spectrum_row the store's physical row; once
+    the two differ, a scan is found by its release ID."""
+    held, _, scaffolds = guard
+    meta = pl.read_parquet(corpus / "spectra_store/meta.parquet")
+    meta.with_columns(spec_id=pl.col("spec_id") + 100).write_parquet(corpus / "spectra_store/meta.parquet")
+    listed = _write(pl.DataFrame({"spec_id": pl.Series([106], dtype=pl.UInt32),
+                                  "spectrum_row": pl.Series([6], dtype=pl.UInt32)}), tmp_path / "listed.pq")
+    monkeypatch.setattr(held_panels, "PANELS", {"g": HeldSource(corpus=(held,), scans=(listed,),
+                                                                    scaffolds=(scaffolds,))})
+    assert exclusion(("g",), corpus).spectra.tolist() == [False, True, True, False, True, True, True, False]
