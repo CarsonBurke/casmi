@@ -503,3 +503,14 @@ usage receipt (~5 KB). Builder `scripts/physics/measured_side.py` verifies
 candidate and graph IDs against the original side and binds shared molstore
 rows. The physics Judge uses this coverage to price preparation of the
 production c2 training side.
+
+`data/tmp/physics_20261119/measured_prefix{128,512}/` contains the exact
+bindings of Astra's signed first128 native candidate rosters to
+`data/aligned/hardneg/v1/sides/c2rank_first128_r2/joint/cands`. Both include
+122 fit bags. Builder `scripts/physics/measured_side.py --prefix`; consumer
+`scripts/physics/train_joint.py` uses the signed candidate row positions.
+`measured_prefix128/bank/` is the complete measured physics input
+(86 MB, 1,700 pairs and 9,060 physical views), built by
+`scripts/physics/fragment_bank.py`. The 512 side keeps only its bound
+1,712-row roster and receipt (~80 KB). `measured_prefix_spelling.json`
+records the exact spelling coverage lookup for both rosters.
