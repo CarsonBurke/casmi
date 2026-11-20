@@ -42,3 +42,37 @@ def test_origin_groups_split_only_inside_formulas():
     np.testing.assert_allclose(np.add.reduceat(np.exp(normalized), candidates.start), 1)
     np.testing.assert_array_equal(origins.size, [2, 1, 1])
     np.testing.assert_array_equal(np.add.reduceat(origins.truth, origins.start), [1, 0, 1])
+
+
+def test_source_bar_ties_share_rank_credit_between_singleton_origins():
+    from scripts.rerank.hierarchical import groups
+    from scripts.rerank.source_bar import simulate
+
+    qids = np.array([0, 0, 1, 1])
+    source_truth = np.array([True, False, False, True])
+    candidate = groups(qids, source_truth, np.array([1, 2, 1, 2]), np.arange(4))
+    origin = groups(qids, source_truth, np.array([0, 1, 0, 1]), np.array([0, 2]))
+    draws, top, option_count = simulate(candidate, origin, np.zeros(4), 2, power=5)
+    np.testing.assert_allclose(draws[:, 0, :].sum(axis=0), 1.5)
+    np.testing.assert_allclose(top[:, 0], .5)
+    np.testing.assert_array_equal(option_count, [2, 2])
+
+
+def test_placebos_average_each_donor_once_and_keep_match_tiers():
+    from scripts.rerank.placebo import paired_read
+
+    edge = pl.DataFrame({"edge_id": [0], "qid": [0], "formula": ["A"], "pool": ["np"],
+                         "cls": ["C3"], "band": ["<.5"], "tier": ["2–25"],
+                         "judge_loss": [.1], "query_credit": [.2]})
+    bags = pl.DataFrame({
+        "edge_id": [0, 0, 0, 0], "slot": [0, 1, 2, 3], "tier": ["exact", "exact", "exact", "fallback"],
+        "donor_mol_id": [0, 0, 1, 2], "changed_lib": [False] * 4, "changed_domain": [False] * 4,
+        "changed_instrument": [False] * 4, "equal_annotated_ce": [True] * 4,
+    })
+    native = pl.DataFrame({"edge_id": [0], "native": [.1]})
+    donor = pl.DataFrame({"edge_id": [0] * 4, "slot": [0, 1, 2, 3], "donor": [.2, .4, -.2, .2]})
+    read = paired_read(edge, bags, native, donor, "f0")
+    exact = read.filter(pl.col("assay") == "exact").row(0, named=True)
+    assert exact["n_donors"] == 2 and exact["n_bags"] == 3
+    np.testing.assert_allclose([exact["placebo"], exact["residual"]], [.05, .05])
+    assert read.filter(pl.col("assay") == "eight_exact").is_empty()
