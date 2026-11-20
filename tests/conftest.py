@@ -1,9 +1,19 @@
 import os
 
-import pytest
+# GPU work goes through mlq, which sets MLQ_JOB_ID in every job; a local run hides the devices, so GPU-marked tests
+# skip. Set before anything initialises CUDA, which reads the variable then. CASMI_ALLOW_LOCAL_GPU=1 overrides it.
+GPU_HIDDEN = "MLQ_JOB_ID" not in os.environ and os.environ.get("CASMI_ALLOW_LOCAL_GPU") != "1"
+if GPU_HIDDEN:
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+
+import pytest  # noqa: E402
 
 # Deterministic cuBLAS for tests that compare runs bitwise (`deterministic`); set before CUDA initialises.
 os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+
+
+def pytest_report_header(config) -> str | None:
+    return "GPU hidden: not an mlq job (no MLQ_JOB_ID); GPU tests skip" if GPU_HIDDEN else None
 
 
 @pytest.fixture

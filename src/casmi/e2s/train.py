@@ -72,7 +72,6 @@ import polars as pl
 import torch
 from sklearn.metrics import roc_auc_score
 from torch.utils.data import DataLoader
-from torch.utils.tensorboard import SummaryWriter
 
 from casmi.checkpoint import Checkpointer, save_atomic
 from casmi.config import parse_config
@@ -124,6 +123,7 @@ from casmi.inverse.train import trained_negatives, write_run_state
 from casmi.metric import expected_rr
 from casmi.receipt import file_digest
 from casmi.spectra import SpectrumStore
+from casmi.tb import SummaryWriter
 from casmi.training import (
     EMA,
     GradNorms,

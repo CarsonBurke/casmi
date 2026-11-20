@@ -583,11 +583,10 @@ def rank(args):
 
 
 def report(args):
-    from casmi.studies.arm_rr import arm_rr
-    from torch.utils.tensorboard import SummaryWriter
-
     from casmi.eval.report import NON_NP_SHARE, query_weights
     from casmi.queries import read_queries
+    from casmi.studies.arm_rr import arm_rr
+    from casmi.tb import SummaryWriter
     queries = read_queries(args.queries)
     if queries['qid'].n_unique() != len(queries):
         raise ValueError('frozen query IDs must be unique')
@@ -655,9 +654,8 @@ def report(args):
 
 
 def judge(args):
-    from torch.utils.tensorboard import SummaryWriter
-
     from casmi.studies import lb_calibration
+    from casmi.tb import SummaryWriter
     # Execute the exact historical 14-score likelihood, never present it as a recalibrated hard-C3 forecast.
     lb = ['prior=.119', 'np_prior=.169', 'np_last=.01', 'e7=.325', 'v2base=.318', 'k_np22=.346',
           'e7fix_k=.351', 'joint_x2_hn=.38', 'v3_frag_s2=.466', 'v3_jepa_s2=.45',
