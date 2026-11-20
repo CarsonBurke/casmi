@@ -21044,13 +21044,10 @@ strata. [Bench protocol](docs/bench.md)
 
 ## 2026-11-20: dc2, c2 trained on the decision it serves (agent dc2; brief `docs/briefs/2026-11-20/dc2.md`; code `src/casmi/aligned/dc2.py`; runs `runs/dc2/{listwise,mle}`; scratch `data/tmp/dc2_20261120/`)
 
-Status: bench v3 complete; held-panel standalone read (mle vs listwise) complete; served-row comparison pending
-bench's incumbent pack. No continuation (mle, listwise, raw) and no two-term serving (formula-only prior or donor
-bank) beats the served c2 at release on bench v3. Listwise's donor-centred PMI is measurably better (+.028 over its
-formula-only PMI, +.052 over served's bank PMI), but on bench v3 every two-term order is q + c x b, so a better PMI
-cannot surface where the prior is rewarded. On the held panels listwise trails mle (NP q -.019 [-.027, -.012],
-Enveda -.0045), and both panels take c < 0. Every panel truth is in c2's training pack, so these panel reads likely
-measure leak, not transfer (see the held-panel results).
+Status: closed; GPU stopped at the lead's direction (107.0 min). The NP served-row read is pending: bench's NP pilot
+has written no served projection. Conclusion at the end of this entry. On bench v3 no c2 continuation (mle, listwise,
+raw) and no two-term serving (formula-only prior or donor bank) beats the served c2 at release. Every held-panel
+truth is in c2's training pack, so the panels cannot decide the prior weight of a c2-derived score.
 
 **Design.** Continuation of the served c2 (`runs/aligned/c2/best.pt`, sha256 b8aab786…, step 3,000) on formula groups:
 formulas with k >= 2 measured training structures in `data/aligned/wpack2`. A step draws groups; each gives up to 4
@@ -21396,6 +21393,55 @@ GPU used by dc2, measured: 48.0 min before the served re-read, +2.4 (re-read), +
 lost to the first panel jobs (KeyError after the GPU work, 22283-22287), +19.2 for the panel reads (NP 182/187 s,
 Enveda 392/392 s wall) = 107.0 min.
 
-Scratch kept: `data/tmp/dc2_20261120/{groups,groups_guard,read/*,derived/*,donors/*,report2,report3,twoterm*,strata*}`;
+**Conclusion.** dc2 trained the served c2 to rank same-formula candidates and asked how to weight q = PMI + b on
+transfer-faithful data. The wording below separates measured results from inference.
+
+Established on bench v3 (2,750 queries; c2 never trained on their truths):
+- *Continuing c2 does not help at release.* Neither MLE continuation, the donor-centred listwise loss nor a raw listwise
+  loss improves on the served c2 in the release order (.6605). mle reaches .6566, listwise .6586, raw .6584. The MLE continuation drifts
+  -.0137 on q alone, inside the same-formula ranking.
+- *Splitting q into its two terms does not help at release.* The formula-only split raises q alone by +.0215 at
+  w = 1.25-1.5. The fused order keeps (a = 2, w = 1) in 19 of 20 arm-folds, so stage 2 already carries that extra prior.
+- *The served donor bank is a worse b than the model's own formula-only read.* Fused -.0015 [-.0029, -.0000]; PMI
+  alone -.0385. Measured causes: donors that resemble the truth subtract its genuine evidence, about a third of the
+  deficit at most; 4-donor noise adds ~13% variance on b; pooling contributes little.
+- *Listwise learned the contrast it was asked for, but bench v3 cannot use it.* Centred val RR +.071; donor-centred
+  PMI +.028 over its own formula-only PMI and +.052 over served's bank PMI. Its formula-only PMI is weaker than mle's
+  (-.020). Every two-term order is q + c x b, so a better PMI can matter only where c < 0 is chosen, and bench v3
+  chooses c > 0.
+
+Held panels (all 2,000 truths per panel are in c2's training pack):
+- *Full roster.* Listwise trails mle on NP q (-.019 [-.027, -.012]) and is flat on Enveda (-.0045). Both panels take
+  c < 0 (w = .5-.75), against bench v3's w = 1.25-1.5.
+- *Enveda served rows, pilot of 128 queries.* Served and mle are level on PMI. Listwise's PMI trails mle by -.027,
+  about its bench v3 deficit, so the deficit is generic and forgetting does not explain it. All three arms take w < 1;
+  served takes w = 0.
+- *NP served rows.* Pending bench's NP projection. On arrival:
+  `panel.py twoterm data/bench/np-series OUT served=Q mle=READ listwise=READ --rows Q`.
+
+What the leak prevents:
+- Deciding whether c < 0 on the panels is chemistry or memorisation. PMI alone is .96 on Enveda's served rows and .11
+  on bench v3; no read on these panels separates the two causes.
+- Reading whether listwise's donor-centred PMI transfers to panel chemistry. Its donor-bank read on a leaked panel
+  would compare that PMI against memorisation, so it was skipped (pre-registered trigger not met: listwise did not
+  lead mle on Enveda).
+- Any absolute panel level for a c2-derived score.
+
+What a c2 trained from scratch under series-guard v2 (~88-114 GPU-min; deferred by the lead until the clean W1
+reference and the judge/omni panel reads) would decide, in order:
+1. *The weight.* Read q, q_prior and the served rows' cross-fit w on both panels, at bench's incumbent cost.
+   - If the clean c2 still takes w < 1 on Enveda, c < 0 is the panel's chemistry. The release's fixed (2, 1) is then
+     wrong there, and the weight should depend on the query or be learned.
+   - If it takes w >= 1, the panels' c < 0 was memorisation and (2, 1) stands.
+2. *Whether the donor-centred objective is worth training.* This matters only if (1) finds c < 0. The cheapest test
+   is then a listwise continuation of the clean c2 plus the Enveda donor-bank read (~33 GPU-min). Bench v3's evidence
+   says the bank should hold same-formula donors that do not resemble the truth.
+3. *Whether a c2-derived term is still a lever at all.* Clean c2 in the fused release against the clean W1 reference
+   on both panels.
+
+Verdict: training c2 on its same-formula decision is not the lever on bench v3; that result is measured. On panel
+chemistry it is undetermined, and only a clean c2 can settle it.
+
+Scratch kept: `data/tmp/dc2_20261120/{groups,groups_guard,read/*,derived/*,donors/*,report2,report3,twoterm*,strata*,panel/*}`;
 arith checkpoints rebuilt bit-exactly in `runs/dc2/arith{1,2}`; their per-row reads deleted (~4.3 GPU-min each to
 restore).
