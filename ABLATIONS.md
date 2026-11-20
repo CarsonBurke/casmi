@@ -15112,3 +15112,148 @@ generated-lineage rows, and using it gives a meaningless −.27 to −.36 net ch
   diagnoses transfer to the 2022 cohort only; it does not settle P or a for hidden 2026.
 
 [Script](scripts/macro/a1_probe.py) · [Readout](data/tmp/macro_20261120/a1/probe.json)
+
+### Pipefast · Frozen .510 execution baseline (2026-11-20, registered)
+
+Run the v4 W1 overlay and c2-interleave release with the full v4 scoring budgets on 40
+competition-placeholder queries. Select sorted positions 5, 15, …, 395 by scan count,
+median precursor m/z and molecule ID, then retain every acquisition. Compare optimized
+arms to the frozen release on the same ordered sample and device. The writer advances
+one RNG stream across queries, so the full Kaggle run is a timing reference. Record
+the exact issued SMILES in order and keep keyed scores at each changed stage. Use the
+shared RDKit cache, as in local replays. The v4 T4 run had a cold cache.
+
+Predictions before preparation. Conversion reads under 5 MiB and writes under 1 MiB
+of test inputs. Its data payload floor is under 10 MiB plus the converter runtime.
+Expect 3–12 CPU-s, 4–18 wall-s and 0.4–1.0 GiB peak anonymous memory including imports
+and Numba compilation. Allow 35 s for a cold compile and concurrent I/O.
+
+Predictions before scoring. Expect roughly 0.45M catalogue rows, 0.55–0.7M stage-1
+pool rows, 1.6–2.3M inverse pairs, 3–4M guided seed-window memberships, 20k stage-2
+slots, and up to 20,480 writer trajectories. Budget 0.35–0.9 CPU-h, 75–200 device-s
+and 350–740 wall-s on RTX 5090, including cold analog index generation, local
+cache lookup and shape compilation. Peak anonymous RSS prediction 8–14 GiB,
+dominated by the corpus analog index build. A streamed index needs at least about
+1.9 GiB of output arrays if held in memory, plus spectrum and sort workspace. Online
+working data should be sub-GiB per bounded stage before runtime and workers. Expect
+under 12 GiB GPU allocation. Use six workers and an eight-core affinity set, leaving
+two cores for compilation. Cap the GPU attempt at 870 s.
+
+Initial arithmetic floor, to refine from stage counters. The inverse cross head alone
+does about 172 MFLOP/pair of projections at 65 query tokens and width 256. True query
+lengths and graph lengths determine attention and fragment pooling work. At 1.6–2.3M
+pairs, the unpadded projection term at 65 tokens would be 275–396 TFLOP. The frozen
+padded gather also moves up to 330 kB of BF16 graph states and cross keys per pair
+before attention, a logical payload of 528–759 GB. The optimized roofline must price
+unique state reads and compulsory outputs separately from these repeated gathers.
+Exact guided search needs up to five 2048-bit intersections per admitted seed,
+followed by a bounded top-20 per window. It can stream packed rows from the existing
+isomer store. Library search requires the score reductions and traversal of matched
+spectral postings. Stage 2 requires the forward graph, fragment and condition work
+for usable shortlist pairs and the peak-density reduction. The writer requires
+autoregressive steps for each active trajectory plus likelihood reads for placement.
+Apply dtype-specific tensor throughput and memory-bandwidth bounds and keep shape
+compilation, caches, host work and copy overlap visible in the measured comparison.
+
+[Profiler](scripts/pipefast/benchmark.py) · [Frozen T4 log](data/tmp/insert_20261119/v4_out/casmi-w1-writer.log)
+
+Preparation measured 3.90 wall-s, 3.34 CPU-s and .178 GiB peak anonymous memory
+in the dedicated conversion scope. All 122 acquisitions survived. The exact
+window census reads only mass on intersecting row groups. Predict ≤3 CPU-s,
+≤5 wall-s and <.4 GiB anonymous peak for Arrow, Polars, bounded row groups and
+runtime imports. It does no fingerprint or candidate scoring work.
+
+The sample has 501,645 raw catalogue rows, 1,543,872 initial catalogue/scan
+pairs, and 3,481,829 guided window memberships. The guided comparison bound is
+17,409,145 reference pairs, or 557,092,640 64-bit intersections before grouping,
+assuming five distinct references. Reading one 256-byte fingerprint per window
+membership would be 0.89 GB before reuse. The mass census reads 2.90 MB across 55
+row groups in .227 wall-s, .194 CPU-s and .101 GiB peak anonymous memory. There
+are at most 61,000 stage-2 candidate/scan slots. [Sample and scope receipts](data/tmp/pipefast_20261120/baseline/stages.jsonl)
+
+The v4 T4 timestamp differences give the following wall reference. Cache construction
+is estimated from the full fp and graph progress timers inside initial inverse.
+The library interval's cause is still open. A previous local cold-file replay of the
+same corpus and full visible population finished its library feature interval in
+12 s, including JIT (perf-integrate, mlq 19123).
+
+| Frozen v4 stage | Wall-s on 400 placeholder queries |
+|---|---:|
+| Process setup, release mount, conversion and retrieval | 83 |
+| Initial edits and pool merge | 392 |
+| Initial inverse, including about 2,978 s in fingerprint and graph cache fills | 4,288 |
+| Library features | 765 |
+| Analog index, search and features | 881 |
+| Stage-1 ranker | 725 |
+| Guided seed search, edits and merge | 2,303 |
+| Guided inverse and other evidence | 404 |
+| Guided ranker | 817 |
+| Forward, peak readout and Stage-2 ranking | 380 |
+| Plain-selection, writer handoff and issued list, including a 794 s writer stage | 923 |
+
+The library projector and compiled guided ranker on `perf-integrate` have useful
+component measurements on a later source/data binding. The full-pool prebuilt
+inverse replay also shows that changing cache row order can change all six score
+columns. Preserving row order restored bit parity over 5,596,466 rows. Each reused
+optimization needs same-source parity on this sample before being adopted.
+
+Local baseline queued as mlq 21968 through `scripts/e2s/submit.sh`. The run uses
+the default allocator in place of expandable CUDA segments because the loaded
+615.71.09 kernel module and 620.70.06 NVML library disagree. The stage durations
+describe this local configuration.
+
+H1's first successful inverse slice motivated separating the CPU producer.
+For the same 40-query population, time frozen catalogue retrieval and initial edits,
+full `JointBlocks` mapping and formula setup, then 16 spaced blocks in cache order.
+A block holds about 8,000 candidate rows. Expect about 129,000 chosen candidate rows
+and 0.4M scan pairs. Predict 120–470 CPU-s and 55–220 wall-s with warm shared
+fingerprint/graph rows. A cold append is visible as a separate cache phase. Peak
+anonymous RSS prediction 3–7 GiB due to the old index joins. A block needs its packed
+tower input plus 29 bytes per pair/peak for fragment evidence, about 45–60 MB
+at 24,000 pairs, plus graphs, arrays, and the process runtime. RSS is sampled inside
+a dedicated scope. Cap at 290 s. GPU cost is zero.
+
+The first CPU launch (21981) stopped at import because the harness filename
+`profile.py` shadowed Python's standard-library module. It made no measurements.
+The renamed harness uses 21984 for CPU preparation and 21985 for the GPU baseline.
+The superseded GPU job 21968 was canceled before admission.
+
+CPU attempt 21984 reached 501,836 retrieved rows in 1.81 wall-s and 5.37 CPU-s.
+It then hit a cgroup OOM during legacy generation after edit products, with
+12.0 GiB anonymous RSS at the kill and 49.92 CPU-s charged. The frozen value-cache
+join materializes the modern shared identity cache. The local measurement now
+uses the project's bounded reader for the same shared cache records in both
+release processes. It leaves checkpoint, chemistry producers, scoring and
+ranking source frozen. This is a local store adaptation. Cold Kaggle figures
+above come from the untouched kernel.
+
+The local baseline reuses Astra's receipt-bound legacy-layout entropy reference
+for the same frozen corpus. The cold index build remains in the T4 timing above
+and in the earlier full-corpus CPU replay (87.97 s, mlq 19220 on perf-integrate).
+The shared projection consumes the frozen index and verifies exact layout and
+search on a fixture. [Index receipt](data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/h1/w1/entropy_reference/complete.json)
+
+CPU preparation succeeded on 21984 attempt 2 after the reader adaptation. The
+dedicated scope used 232.46 CPU-s in about 90 wall-s and sampled 3.72 GiB peak
+anonymous memory. The cgroup lifetime peak reached 12 GiB including file pages.
+Initial pool has 604,024 rows. Both cache fills commit to the shared stores.
+
+| CPU producer | Wall-s | CPU-s | Sampled anon peak GiB |
+|---|---:|---:|---:|
+| Catalogue and library-window retrieval | 1.95 | 6.33 | .81 |
+| Initial generation | 16.70 | 22.74 | 1.24 |
+| Initial merge | .15 | .37 | 1.41 |
+| Fingerprint lookup and append | 17.32 | 84.12 | 3.72 |
+| Graph lookup and append | 20.28 | 95.32 | 3.04 |
+| Complete inverse-block setup, including both lookups | 40.24 | 182.23 | 3.72 |
+| 16 of 75 inverse blocks, one host process | 30.55 | 20.64 | 1.41 |
+| 15 blocks after first-use preparation | 11.86 | 7.56 | 1.41 |
+
+The 16 blocks contain 127,599 structures and 392,014 pairs. Across the last 15,
+tower packing uses 3.67 CPU-s, fragment enumeration 1.88 CPU-s and fragment matching
+1.33 CPU-s. The first block alone uses 13.07 CPU-s including JIT. The complete
+mapping and partial-cold record build dominate this read. This supports reading the
+existing canonical graph store before changing the cross head. It does not price a
+different cache population or explain the T4 library interval.
+
+[CPU breakdown and counts](data/tmp/pipefast_20261120/baseline/cpu/stages.jsonl)
