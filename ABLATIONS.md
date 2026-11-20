@@ -20606,6 +20606,19 @@ scan. Predict 3–5 CPU-h and under 1.4 GiB on two workers at
 3,288 scans. The minimum is one masked comparison against the
 indexed reference windows of each eligible donor spectrum.
 [Donor freeze](data/tmp/bench_20261120/refit/rank/freeze/manifest.json)
+The donor search completed with 36,200 hits in 547.53 CPU-s
+and .630 GiB scoped anon, well below the NP-based forecast.
+[Donor analogue result](data/tmp/bench_20261120/refit/rank/donor-analogs/manifest.json)
+
+The signed Enveda exposure pilot publication preserves the 128
+native IDs and their exact catalogue windows, with per-query
+weights and 2,000 chemical-cluster bootstrap draws. The unweighted
+stage-two minus stage-one contrast is +.09056 [95% CI .05442,
+.13067]. Fused c2 minus stage two is +.00521 [−.01172, .02474].
+Obscurity-weighted ESS is 2.51 clusters in this native prefix.
+Publication took .541 CPU-s and .080 GiB scoped anon. The lead
+capped frozen exposed replay at one tranche per arm.
+[Pilot publication](data/bench/enveda-series/incumbent-pilot-v1/manifest.json)
 
 **Bound panels and corrected results.** Both frozen 2,000-owner
 rosters carry exact physical catalogue slices. Static prior

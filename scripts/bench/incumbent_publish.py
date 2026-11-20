@@ -24,7 +24,7 @@ ARTIFACTS = {
 }
 
 
-def assemble(data: Path, arm: str, out: Path) -> dict:
+def assemble(data: Path, arm: str, out: Path, native_stop: int | None = None) -> dict:
     panel = data / "bench" / arm
     membership = panel / "v1/manifest.json"
     query_input = receipt.file_digest(panel / "input-v1/manifest.json")
@@ -32,11 +32,13 @@ def assemble(data: Path, arm: str, out: Path) -> dict:
     members = json.loads(membership.read_text())
     if receipt.file_digest(queries_path) != members["outputs"][queries_path.name]:
         raise ValueError("the frozen query membership changed")
-    expected = pl.read_parquet(queries_path, columns=["qid"]).sort("qid")
+    panel_ids = pl.read_parquet(queries_path, columns=["qid"]).sort("qid")
     mapping = panel_answers(panel / "input-v1/input").select("qid", "panel_qid", "molecule_id")
-    native = mapping.select("qid")
-    if not mapping.select(pl.col("panel_qid").sort().alias("qid")).equals(expected):
+    if not mapping.select(pl.col("panel_qid").sort().alias("qid")).equals(panel_ids):
         raise ValueError("published native query IDs do not map to frozen panel IDs")
+    stop = mapping.height if native_stop is None else native_stop
+    if not 1 <= stop <= mapping.height:
+        raise ValueError("publication coverage must lie inside the frozen native query set")
     root = data / "tmp/bench_20261120"
     replay = root / "incumbent" / arm
     reference = receipt.file_digest(root / "incumbent-reference-v1/manifest.json")
@@ -54,6 +56,8 @@ def assemble(data: Path, arm: str, out: Path) -> dict:
                            how="left", validate="1:1", suffix="_native")
     if windows.height != mapping.height or windows["qid_native"].null_count():
         raise ValueError("catalogue windows belong to different panel members")
+    mapping = mapping.head(stop)
+    native = mapping.select("qid")
     starts, parts, tables = 0, [], {name: [] for name in ARTIFACTS}
     root_receipts = ("shortlist", "stage2", "readout", "rank-stage2", "writer", "issue", "compare", "catalogue-q")
     for path in sorted(replay.iterdir()):
@@ -61,7 +65,9 @@ def assemble(data: Path, arm: str, out: Path) -> dict:
         if not bounds or not (path / "catalogue-q/complete.json").is_file():
             continue
         begin, end = map(int, bounds.groups())
-        if begin != starts or end <= begin:
+        if begin >= stop:
+            break
+        if begin != starts or end <= begin or end > stop:
             raise ValueError(f"signed replay coverage has a gap or overlap at {path.name}")
         bindings = {}
         records = {}
@@ -96,17 +102,18 @@ def assemble(data: Path, arm: str, out: Path) -> dict:
             tables[name].append(chunk)
         parts.append({"range": [begin, end], "stages": bindings})
         starts = end
-    if not parts or starts != expected.height:
-        raise ValueError(f"signed replay covers {starts} of {expected.height} queries")
+    if not parts or starts != stop:
+        raise ValueError(f"signed replay covers {starts} of {stop} queries")
     outputs = {name: pl.concat(chunks) for name, chunks in tables.items()}
     outputs["q-and-prior.parquet"] = outputs["q-and-prior.parquet"].sort("qid", "isomer_row")
     outputs["query-map.parquet"] = mapping
     for name in ("issued.parquet", "per-query.parquet"):
         if not outputs[name].select("qid").equals(native):
             raise ValueError(f"{name} has a missing or duplicate query")
-    for name, key in (("issued-slots.parquet", "slot"), ("q-and-prior.parquet", "isomer_row")):
+    for name, key, domain in (("issued-slots.parquet", "slot", native["qid"]),
+                              ("q-and-prior.parquet", "isomer_row", mapping["panel_qid"])):
         table = outputs[name]
-        if table.select(pl.struct("qid", key).is_duplicated().any()).item() or not table["qid"].is_in(expected["qid"].implode()).all():
+        if table.select(pl.struct("qid", key).is_duplicated().any()).item() or not table["qid"].is_in(domain.implode()).all():
             raise ValueError(f"{name} has an invalid physical join key")
     slots = outputs["issued-slots.parquet"].group_by("qid", maintain_order=True).agg("smiles")
     if not slots.equals(outputs["issued.parquet"]):
@@ -123,7 +130,7 @@ def assemble(data: Path, arm: str, out: Path) -> dict:
     if not observed.select(mapping.columns).equals(mapping):
         raise ValueError("per-query evaluation belongs to different panel members")
     values = observed.join(weights.rename({"qid": "panel_qid"}), on="panel_qid", validate="1:1", maintain_order="left")
-    if values.height != expected.height:
+    if values.height != stop:
         raise ValueError("the evaluation weights do not cover all published queries")
     methods = ("stage1_rr", "stage2_rr", "fused_rr", "issued_rr")
     rr = values.select(methods).to_numpy()
@@ -134,7 +141,8 @@ def assemble(data: Path, arm: str, out: Path) -> dict:
             changes, weight, values["cluster"].to_numpy(), 2000,
         )
     return {
-        "arm": arm, "queries": starts, "membership": receipt.file_digest(membership), "query_input": query_input,
+        "arm": arm, "queries": starts, "panel_queries": panel_ids.height, "native_range": [0, stop],
+        "membership": receipt.file_digest(membership), "query_input": query_input,
         "catalogue": catalogue_digest, "reference": reference, "runtime": runtime, "tranches": parts,
         "outputs": {name: receipt.file_digest(out / name) for name in outputs}, "methods": methods,
         "contrasts": contrasts, "contrast_order": ["stage2-stage1", "fused-stage2", "issued-fused", "issued-stage1"],
@@ -149,15 +157,16 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--data", required=True, type=Path)
     p.add_argument("--arm", required=True, choices=("enveda-series", "np-series"))
+    p.add_argument("--pilot", type=int, metavar="NATIVE_QUERIES", help="publish a signed native prefix separately")
     a = p.parse_args()
-    out = a.data / "bench" / a.arm / "incumbent-v1"
+    out = a.data / "bench" / a.arm / ("incumbent-v1" if a.pilot is None else "incumbent-pilot-v1")
     with locked(out.with_name(f".{out.name}.lock")):
         if out.exists():
             raise FileExistsError(out)
         with tempfile.TemporaryDirectory(prefix=f".{out.name}.", dir=out.parent) as tmp:
             stage = Path(tmp)
             with usage.Scope(whole=True) as scope:
-                result = assemble(a.data, a.arm, stage)
+                result = assemble(a.data, a.arm, stage, a.pilot)
             receipt.write(stage / "manifest.json", result | {"scope": scope.report()})
             stage.rename(out)
 

@@ -109,9 +109,11 @@ pack builder. Then build the read cache.
 H1 is a retired CASMI 2022 archive. Its stage-one/stage-two/W1+2q/final
 physical-order RR was .368/.385/.386/.370. Archived historical C2 was
 .733/.788/.813/.811. These are observed differences across collections.
-Test-facing ranking decisions use a clean timsTOF holdout. The
-public-board decomposition's working .53–.56 for hidden catalogue-present
-RR is conditional on the unknown absent-truth share and performance.
+Development decisions use both clean arms and show their acquisition
+and chemistry results separately. Private test acquisition and chemistry
+remain unknown. The public-board decomposition's working .53–.56 for
+private catalogue-present RR is conditional on the unknown absent-truth
+share and performance.
 [Archived transfer analysis](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/stage_loss/transfer/RESULT.md) ·
 [Leaderboard decomposition](macro-2026-11-20.md)
 
@@ -129,14 +131,16 @@ r2/2048 Tanimoto from the archived truth to the measured writer-train
 set. Library-coverage medians for the same pools were .797/.741/.645.
 [Metadata replay and quantiles](../data/tmp/bench_20261120/shift_support.json)
 
-- **Acquisition.** The unlabeled competition input has 1,213 timsTOF
+- **Acquisition.** The visible competition rehearsal has 1,213 timsTOF
   scans on 400 bags, a median of three scans per bag and 230 released
   peaks per scan [IQR 101–443]. 959 scans are `[M+H]+` and the
-  recorded energies are 20/40/60 eV. The Enveda confirmation release
+  recorded energies are 20/40/60 eV. Every rehearsal scan has an exact
+  Enveda-180 training match. The Enveda confirmation release
   has a median of 18 peaks. The archived H1 receipt records 1,997
   Orbitrap QE-HF scans and 75,488 cleaned peaks across 154 bags,
   NCE 35/45/65, and no absolute eV in the serving input.
   [Acquisition receipts](../data/tmp/bench_20261120/shift_support.json) ·
+  [Rehearsal identity audit](../data/tmp/hidden_20261120/RESULT.md) ·
   [Archived H1 inputs](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/h1/input/input.json)
 - **Selection and prior.** H1 draws independently sourced AnalytiCon
   and eMolecules standards. Historical public truth selection requires
@@ -260,12 +264,12 @@ whether a gain survives changes in those shortcuts.
 
 ## Primary development proposal
 
-### Test-facing timsTOF arm
+### Enveda acquisition arm
 
 Use timsTOF MS/MS from known standards, with intact protonated bags and
 native eV annotations. Preserve all released peaks and distinguish
 stepped energies from single-energy scans. Report support for the
-competition's adduct, energy and peak-count distributions, including
+visible rehearsal's adduct, energy and peak-count distributions, including
 coverage of natural-product and other standards. Qualify the reference
 standards by tracing the stock identifier or vial through acquisition
 and precursor/retention-time mapping to the deposited scans. The
@@ -276,8 +280,9 @@ The frozen Enveda series arm has 2,000 catalogue-present targets on
 distinct exact scaffolds and formulas, with 8,434 acquisitions.
 79.002% are protonated and the median is 238 release peaks. All
 acquisitions have native 20/40/60 eV annotations. Sixteen truths have
-RDKit NP score above zero. The panel matches much of the competition's
-acquisition support and measures predominantly synthetic chemistry.
+RDKit NP score above zero. The panel matches much of the visible
+rehearsal's acquisition support and measures predominantly synthetic
+chemistry.
 The `input-v1/blind.parquet` file preserves all 2,869,550 release peaks.
 The serving-compatible `input-v1/input` uses the customary cleaning
 and cap. Use the corresponding input fingerprint when comparing
