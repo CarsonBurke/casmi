@@ -98,7 +98,14 @@ def acquire(args):
         or cohort["role"].n_unique() != 1
     ):
         raise ValueError("one external TRAIN partition per physics acquisition shard")
-    return cohort.drop("spectra_right", "formula_right").sort("qid"), prep
+    cohort = cohort.drop("spectra_right", "formula_right").sort("qid")
+    span = getattr(args, "native_span", None)
+    if span is not None:
+        start, stop = span
+        if block is None or not 0 <= start < stop <= len(cohort):
+            raise ValueError("raw bag span must lie within the registered block")
+        cohort = cohort.slice(start, stop - start)
+    return cohort, prep
 
 
 def views(args, bags):
@@ -235,7 +242,7 @@ def validated_traces(args, bags):
     native_hash = file_digest(args.native / "native.json")
     if native_hash["sha256"] not in json.dumps(cert):
         raise ValueError("ordinal provenance is unrelated to the raw C2 run")
-    traces = pl.read_parquet(args.ordinals)
+    traces = pl.scan_parquet(args.ordinals).filter(pl.col("qid").is_in(sorted(selected_qids))).collect()
     if traces.select(pl.struct("qid", "draw").is_duplicated().any()).item():
         raise ValueError("repeated trajectory")
     counts = (
@@ -342,13 +349,17 @@ def other_sources(args, bags):
             candidate_formula="formula",
             native_hypothesis_formula="formula",
         )
-        source = pl.concat([source, nominees], how="vertical_relaxed")
+        source = pl.concat(
+            [source, nominees.join(bags.select("bag_id"), on="bag_id", how="semi")], how="vertical_relaxed"
+        )
         signatures["catalogue"] = file_digest(args.catalogue / "binding.json")
     return source.join(guards, on="metric_key", how="anti"), signatures
 
 
 def stamped_inputs(args):
+    span = getattr(args, "native_span", None)
     return {
+        **({"raw_block_span": list(span)} if span is not None else {}),
         "selection": file_digest(args.selection),
         "split": file_digest(args.split),
         "attempted": file_digest(args.native / "attempted.parquet"),
@@ -564,6 +575,13 @@ def parameters():
     ap.add_argument(
         "--block", type=int, help="Zero-based independently registered 128-owner block within --native"
     )
+    ap.add_argument(
+        "--native-span",
+        type=int,
+        nargs=2,
+        metavar=("START", "STOP"),
+        help="Process only this half-open owner span of an independently sealed block",
+    )
     ap.add_argument("--without-catalogue", action="store_true")
     ap.add_argument("--without-r2-side", action="store_true")
     ap.add_argument("--ordinals", type=Path)
@@ -646,7 +664,9 @@ def complete(bags, proposals, slots, workers):
         )
         pass_no += 1
     if basis is None:
-        raise ValueError("no valid physical records on the registered cohort")
+        empty = bags.select(smiles="truth_smiles").unique()
+        acquired, basis = physical_records(empty, workers)
+        all_known.append(acquired)
     return choose(checked, pl.concat(all_known), slots), pl.concat(all_known), basis, pass_no
 
 
@@ -742,6 +762,18 @@ def publish_prefix(dest, bags, proposals, chosen, slots, records, basis, attempt
     return report
 
 
+def decode_budget(raw):
+    """Use the signed whole-lease denominator on a joint fit/control acquisition."""
+    if "joint" in raw:
+        archive = Path(raw["joint"]["archive"]) / "native.json"
+        check_file(archive, raw["joint"]["shared_native"])
+        parent = load(archive)
+        if parent["native_decode_s"] != raw["joint_decode_s"]:
+            raise ValueError("different duration for the same native lease")
+        return {"seconds": parent["native_decode_s"], "owners": len(parent["status"]), "whole_joint": True}
+    return {"seconds": raw["native_decode_s"], "owners": len(raw["status"]), "whole_joint": False}
+
+
 def publish(args):
     prep = prepare(args)
     bags, _ = acquire(args)
@@ -775,9 +807,13 @@ def publish(args):
         finish = load(finished)
         check_file(source, finish["drawings"])
         check_file(args.native / "native.json", finish["inputs"]["native"])
-        if list(range(finish["inputs"]["start"], finish["inputs"]["stop"])) != bags["qid"].to_list():
+        registered = list(range(finish["inputs"]["start"], finish["inputs"]["stop"]))
+        if args.native_span is not None:
+            start, stop = args.native_span
+            registered = registered[start:stop]
+        if registered != bags["qid"].to_list():
             raise ValueError("sealed raw block bounds differ from selected native qids")
-    emitted = pl.read_parquet(source)
+    emitted = pl.scan_parquet(source).filter(pl.col("bag_id").is_in(bags["bag_id"].to_list())).collect()
     by_size = {n: prefix_draws(traces, n) for n in (128, 512)}
     fields = ["bag_id", "rank", "metric_key", "smiles"]
     if (
@@ -830,7 +866,8 @@ def publish(args):
     )
     return {
         "inputs": inputs,
-        "native_decode_s": raw["native_decode_s"],
+        "native_decode_s": raw.get("native_decode_s"),
+        "decode_lease": decode_budget(raw),
         "prefix128": {"usable": short["usable_bags"], "at_least_four": short["at_least_four"]},
         "prefix512": {"usable": long["usable_bags"], "at_least_four": long["at_least_four"]},
         "adaptive": {
@@ -917,6 +954,7 @@ def certify(args):
             support = {}
             regs = {}
             raw = load(args.native / "native.json")
+            lease = decode_budget(raw)
             for n in (128, 512):
                 source = args.out / f"prefix{n}"
                 out = dest / f"prefix{n}"
@@ -994,16 +1032,18 @@ def certify(args):
                 }
                 pricing[n] = {}
                 for label, target, attempted in (
-                    ("fit256", 256, math.ceil(256 / ratio)),
-                    ("fit1024", 1024, math.ceil(1024 / ratio)),
+                    ("fit256", 256, math.ceil(256 / ratio) if ratio else None),
+                    ("fit1024", 1024, math.ceil(1024 / ratio) if ratio else None),
                     ("protected64", 64 * ratio, 64),
                 ):
                     pricing[n][label] = {
                         "attempted_est": attempted,
                         "usable_est": target,
-                        "native_gpu_s_width512": attempted * raw["native_decode_s"] / len(raw["status"]),
+                        "native_gpu_s_width512": attempted * lease["seconds"] / lease["owners"]
+                        if attempted is not None
+                        else None,
                         "physical_projected": {
-                            k: {m: math.ceil(v * target / usable) for m, v in a.items()}
+                            k: {m: math.ceil(v * target / usable) if usable else None for m, v in a.items()}
                             for k, a in metrics.items()
                         },
                     }
@@ -1033,7 +1073,8 @@ def certify(args):
                 "known_control_acquisition_rows": hold["spectra"].explode(empty_as_null=False).n_unique(),
                 "source_basis": "production C2 native prefix under oracle formula; registered measured TRAIN acquisitions; physical formula-equality and union guards before chemistry-identity selection",
                 "pricing_basis": "Linear projection from the observed balanced 128. Current native width 512 rounds 128 to one full block. Extension of already archived raw draws costs no additional decode. New 128-wide sampling needs separate calibration and produces a different random stream.",
-                "native_decode_seconds": raw["native_decode_s"],
+                "native_decode_seconds": raw.get("native_decode_s"),
+                "decode_lease": lease,
                 "no_control_outcomes_used": bags["role"].item(0) == "fit",
                 "partition": bags["role"].item(0),
             }

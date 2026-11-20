@@ -95,19 +95,23 @@ def build(data, selection, split_path, protected, guard_receipt, out, cohort_rol
     manifest = json.loads((archived / "manifest.json").read_text())
     split = json.loads(split_path.read_text())
     guards = json.loads(guard_receipt.read_text())
-    lineage = []
-    parent = split_path
     target = file_digest(guard_receipt)
-    while file_digest(parent) != target:
-        if parent.resolve() in lineage:
+
+    def verify_ancestry(parent, seen):
+        if file_digest(parent) == target:
+            return
+        resolved = parent.resolve()
+        if resolved in seen:
             raise ValueError("cycle in split receipt lineage")
-        lineage.append(parent.resolve())
         receipt = json.loads(parent.read_text())
         parents = [(Path(k), v) for k, v in receipt["inputs"].items() if Path(k).name == "split.json"]
-        if len(parents) != 1:
-            raise ValueError("cohort split lacks a unique signed parent guard")
-        parent, signature = parents[0]
-        checked(parent, signature)
+        if not parents:
+            raise ValueError("cohort split lacks a signed path to the registered guard")
+        for ancestor, signature in parents:
+            checked(ancestor, signature)
+            verify_ancestry(ancestor, seen | {resolved})
+
+    verify_ancestry(split_path, set())
     if cohort_role != selection.stem:
         raise ValueError("selection needs its registered cohort role")
     inputs = {
