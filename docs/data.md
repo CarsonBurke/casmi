@@ -378,3 +378,23 @@ input receipts, archives, score tables and store metadata.
 | `allocation.csv`, `rivals.csv`, `allocation_usage.json` | 79 arm/source/class/tier and 484 blocker strata; one CPU resource receipt | 69,064 B | `scripts.rerank.allocate`; ablation tables |
 | `reader_queries.parquet`, `reader.csv`, `reader_usage.json` | 2,750 W1 issued-list bags; 702 summary rows; coefficients, coverage and resources for 32 conditional-logit fits | 254,699 B | `scripts.rerank.reader`; hierarchical controls and ablation tables |
 | `hierarchical_queries.parquet`, `hierarchical.csv`, `hierarchical_usage.json` | 2,750 bags; 540 summary rows; coefficients and resources for 24 fits | 198,809 B | `scripts.rerank.hierarchical`; ablation tables |
+
+### Denovo reach and protected admission
+
+`data/tmp/denovo_20261119/` contains the preregistered D0/D1 predictions and D0 replay results.
+D0's `per_query.parquet` contains 2,750 native issued pairs, the exact full-pool availability
+flag, writer coverage, issued list length, and RR for each reserve/scorer (85,341 B).
+`result.json` holds source and policy aggregates and resource receipts (49,275 B).
+[scripts/denovo/admission.py](../scripts/denovo/admission.py) reads eval_lists/v1, the
+unlisted study truth flags, the native .510 metric-key issue, and the frozen clean-z write
+budget. Consumers are the D0 loss decomposition and the never-listed research decision.
+[scripts/denovo/decoder_law.py](../scripts/denovo/decoder_law.py) reads the registered wpack2
+spelling and spectrum arrays to reconcile 688 clean-z queries and plan the decoder audit.
+The preflight receipt `decoder_plan.json` records the number of queries, paths, tokens,
+spectra and resource use (704 B). These reads derive no new molecular descriptors.
+
+D1's `spelling_scores.parquet` stores the exact wpack2 spelling-row ID, query, canonical flag
+and summed teacher-forced losses under six token laws for 6,192 distinct cached paths
+(195,069 B). `decoder_law.json` binds the checkpoint, holdout and aligned code, and reports
+known-path reach and costs (5,609 B). The builder is `scripts/denovo/decoder_law.py`, job
+21698. The graph-mass decision and the D1 entry in ABLATIONS consume these outputs.

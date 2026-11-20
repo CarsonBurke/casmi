@@ -12409,3 +12409,83 @@ then `-m scripts.rerank.hierarchical`, each with `data/tmp/rerank_20261119`.
 [Hierarchical per-query results](data/tmp/rerank_20261119/hierarchical_queries.parquet) ·
 [Hierarchical coefficients and usage](data/tmp/rerank_20261119/hierarchical_usage.json) ·
 [Exact inputs](data/tmp/rerank_20261119/inputs.sha256)
+
+### D0 · Natural writer reach and protected admission on .510 (2026-11-19, completed, CPU)
+
+Replayed the exact metric-key output order of 58583159 over all 2,750 archived W1-formula
+bags. Joined actual retained c2 writes and f0 step-4737 scalars from eval_lists/v1, and measured
+clean z separately using A at 512 draws and its retained 256 prefix with true formula. For clean
+z the evaluator is F + .1q on the natural writer/DB union. For serving the evaluator is the
+frozen release. Exact issued ranks and expected RR@25 on score ties give the following
+decomposition of the gap to a correct rank-one answer.
+
+| Population | n | Emitted / credited | Missing key | Emitted, outside 25 | Within top 25, remaining RR loss |
+|---|---:|---:|---:|---:|---:|
+| Clean z | 688 | 124 / 114 | .820 | .015 | .081 |
+| Clean z NP-like | 171 | 14 / 14 | .918 | .000 | .039 |
+| Public C3, W1 pool absent | 136 | 66 / 52 | .515 | .103 | .223 |
+| Enveda-180 C3, W1 pool absent | 353 | 310 / 268 | .122 | .119 | .370 |
+| NP-ex C3, W1 pool absent | 1 | 1 / 1 | .000 | .000 | .500 |
+
+Clean-z novelty is series-held-out and formula supplied. C3 pool absence in the served
+simulation reflects masking and candidate production. It does not establish modern catalogue
+absence. The single NP-ex opportunity cannot estimate recovery of private NP truths. The
+prediction that reach would dominate clean z and that e180 would split evenly at the cutoff
+held. Summing the two judgement components yields a judge-limited e180 rank-one gap.
+
+The released archive has 2,749 full lists and one empty query. Appending into vacant slots is
+the only policy in this replay that guarantees every issued rank, and even a label-informed
+selector recovered zero. Reserving rank 25 for the best non-duplicate F + .1q write rescued 24
+queries and lost five, +.00028 uniform and +.00076 native-judge MRR@25. Eight reserve slots
+rescued 48 and harmed 31, +.00037/.00099. Even perfect selection among the saved writes with
+rank 24 protected caps gain at +.00115 uniform and +.00137 native judge. No release change.
+The deterministic addition rule only admits distinct keys and restores the incumbent suffix
+when too few writes are available. Missing scorer values fall back after finite scores in
+archived retained writer rank. [Predictions](data/tmp/denovo_20261119/PREDICTIONS.md) ·
+[Paired outcomes](data/tmp/denovo_20261119/per_query.parquet) ·
+[Counts and costs](data/tmp/denovo_20261119/result.json) ·
+[Replay](scripts/denovo/admission.py). One dedicated scope used 1.00 CPU-s, .352 GiB process
+peak RSS and .303 GiB anonymous peak. No GPU.
+
+### D1 · Formula-masked graph probability on clean z (2026-11-19, completed, GPU 21698)
+
+A step 15000, 688 clean-z v3 identities, 2,173 spectrum acquisitions, and nine distinct
+cached wpack2 spellings per identity. The model and holdout hashes and the pinned
+novel-read revision are in the result. The 358,245 target positions were scored under both
+spectrum-conditioned and formula-only contexts with one context encode and cross projection
+per bag. Teachers were forced through complete cached paths under the formula mask. The
+mask matches the incremental decoder's admissibility logic. The parallel BF16 forward
+is a reconstruction of that law, with separate numerical kernels.
+
+| Clean-z group | Realized archive reach | Canonical path, expected P512 | Nine known paths, expected P512 | Nine known paths, expected P512 among archive misses |
+|---|---:|---:|---:|---:|
+| All (688) | .18023 | .10534 | .10817 | .00634 |
+| NP-like (171) | .08187 | .05105 | .05145 | .00278 |
+| Other (517) | .21277 | .12329 | .12694 | .00771 |
+
+The first spelling's median NLL was 19.4483 unmasked and 19.4471 masked. Median worst-three
+NLL was 10.3399 in both. For NP-like it was 14.0370 in both. Most of the measured canonical
+deficit survives the real formula mask. The median draw-to-50% estimates for the **known
+spelling subset** among archive misses were 735 million overall and 12.4 billion NP-like.
+These are upper bounds on draws needed for the whole graph under the corresponding independent
+draw law. The nine-path estimate trails the observed archive. Unsaved trajectories,
+archived sampling RNG and finite-sample variation can all contribute to the gap.
+
+Expected known-path reach at 512 from cooling, warming, prior floor and evidence-temperature
+was .10559, .10625, .09660 and .10718 overall, and .04948, .05179, .04832 and .05331 NP-like.
+Every policy missed the positive gate of +.025 overall or +.020 NP-like. Decline a natural
+decoder rerun for these four laws. Increasing probability on correct graph identities remains
+the direction for clean-z reach. The cached traversal gain was small, so the graph-marginal
+training objective must be judged by new natural keys at fixed decode work. Retraining
+and policy differences over uncached spellings remain open.
+
+Job 21698/17294 completed once. 19.22 scoped CPU-s, 36.12 s through the GPU read path,
+68 s wrapper wall, 1.44 GiB process RSS, 1.12 GiB scoped anonymous peak, 0.80 GiB allocated
+device peak. The eager read path includes temporary per-length projection gathers, CPU
+evidence staging and transfers. Its wall time is larger than the arithmetic-only floor
+and also 1.1 s beyond the upper read forecast. The whole-process RSS overran the prediction
+by .34 GiB and the anonymous peak by .47 GiB. The read has no stage-wise host allocation or
+GPU activity trace. Profile an actual training path before using these measurements to
+budget further jobs. [Protocol](data/tmp/denovo_20261119/PREDICTIONS.md) ·
+[Resources and endpoints](data/tmp/denovo_20261119/decoder_law.json) ·
+[Cached spelling scores](data/tmp/denovo_20261119/spelling_scores.parquet)
