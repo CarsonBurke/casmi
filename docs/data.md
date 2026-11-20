@@ -521,3 +521,38 @@ build, using the existing positive anchor map and certificate shortlist plus com
 `catalogue_c3.parquet`, `catalogue_c3_ranks.csv`, `catalogue_c3_placebo.csv` and `catalogue_c3_usage.json`
 under `data/tmp/rerank_20261119/` (129,141 B together). The
 [static C3 membership ablation](../ABLATIONS.md#static-c3-versus-indexed-catalogue-membership) consumes them.
+
+`data/tmp/physics_20261119/assignment/` is the typed measured assignment
+pack (about 350 MiB). `pairs.parquet` maps 25,963 measured quartets to
+deduplicated physical drawing/acquisition instances. `instance_key.npy`
+stores packed kgroups row and physical corpus spectrum ID. `contact.npy`
+stores fp16 typed fragment contacts; `query.npy` holds shared observed
+peak features, and `inst_off.npy`, `scan_off.npy`, `dense_scan.npy` and
+`spectrum_row.npy` bind their ranges. Builder and consumer
+[scripts/physics/assignment.py](../scripts/physics/assignment.py) use kgroups
+and the registered S2 assignment panel. Resource and input receipt is
+`usage.json`.
+
+`data/tmp/physics_20261119/synthetic_support/` is the CPU condition inventory
+of 18,803 eligible measured training quartets against wpack2's prior key index
+and synth2's condition arrays. `pairs.parquet` preserves prior row lookups and
+condition state, `summary.tsv` gives coverage counts and `usage.json` binds
+resources and archive inputs. [Builder](../scripts/physics/synthetic_support.py)
+uses the canonical prior-key encoding from the aligned checkout. The physics
+synthetic-arm design and ABLATIONS consume the inventory.
+
+`data/tmp/physics_20261119/base_requests/` binds the 22,071 exact S2
+physical scoring requests for c2-rank's frozen baseline, including the
+registered kgroups drawing and corpus spectrum-row ID. `requests.parquet`
+and `usage.json` are consumed by the exact-scan base comparison. Builder
+[scripts/physics/base_requests.py](../scripts/physics/base_requests.py).
+
+`data/tmp/physics_20261119/c2_roster/` binds all 1,382,499 existing c2-rank
+eval rows to the current shared molstore generation and the token reader's
+ordered acquisition IDs. `roster.parquet` is the row/scan adapter input,
+`coverage.tsv` records the missing and truncated strata, and `usage.json`
+binds source hashes and resources. Builder
+[scripts/physics/c2_roster.py](../scripts/physics/c2_roster.py). The
+[external-arm exporter](../scripts/physics/export_arm.py) maps exact
+physical view scores back to c2-rank's query/drawing IDs, retaining missing
+outputs when any requested scan is unsupported.
