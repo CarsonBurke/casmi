@@ -21414,6 +21414,29 @@ references only: kin2, and a one-weight fusion with a clean c2 if one
 appears. panelread now pairs against the first `--name` by default and
 labels every read that uses an incumbent, alone or fused, "leaky ceiling".
 
+**Result: kin2 (22310 resume, 22311 W1, 22328 panel).**
+- **S1 at 16400.** sel .6898 against kin's .6959: -.006 +- .008 on all
+  882 queries, +.004 +- .008 on the 780 held-free ones. Truth NLL is .446
+  against kin's .413. That misses my .02 prediction; the extra NLL falls on
+  the guard's unseen truths, and selection is within noise.
+- **W1 same-formula RR, kin2 - kin.** -.008 [-.018, +.002] over n = 2,215,
+  no cell beyond noise. For scale, omni-full2 - kin is +.046
+  [+.036, +.058]. So the warm start is reproduced within noise, and the
+  pair (22331, 22332) was released.
+- **Guard-clean.** kin2 trains from a fresh initialisation; only fwd-v2's
+  training hyperparameters are read. It is the panel's clean reference.
+- **Enveda panel, block 0-128.** kin2 reads .782 on the truth formula and
+  .779 on the whole shortlist. Leaky ceiling, truth formula: stage2 .967,
+  F .921, q .897, stage1 .882. One-weight fusions with a leaky score fit
+  w of about 5-17 on it and land at that score's own read.
+- **Report memory.** `evaluate report` rebuilt W1's served view from the
+  3 GB of pool, stage 1 and served tables, about 9 GB resident. With swap
+  at 60 of 60 GB, it stalled holding 8.8 GB of swap and was killed. The
+  view is now cached on disk, bound by sha256 to its inputs (1a5679a). The
+  same-formula reads above were run without it, under a 6 GB cap.
+- **GPU spent.** About 6 for kin2-b, 1.9 for the W1 score and 2.7 for the panel score.
+  Running total about 40 of 70 (the lead approved 70).
+
 ## 2026-11-20: dc2, c2 trained on the decision it serves (agent dc2; brief `docs/briefs/2026-11-20/dc2.md`; code `src/casmi/aligned/dc2.py`; runs `runs/dc2/{listwise,mle}`; scratch `data/tmp/dc2_20261120/`)
 
 Status: bench v3 complete; held-panel reads pending bench's incumbents. No continuation (mle, listwise, raw) and no
