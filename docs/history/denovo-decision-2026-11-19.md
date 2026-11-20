@@ -389,3 +389,22 @@ The two W1 reruns and matched scoring need their own measured prices. The exact
 intervention and the historical 524-query far-C3 head metric have separate baselines.
 [Sealed rule](../../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/catalogue_deleted/RULE.md) ·
 [Trusted-harness integration](../../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/catalogue_deleted/INTEGRATION.md)
+
+## Edit reach and insertion decision (2026-11-20)
+
+On the 96 far C3 truths absent from the full .510 roster, blind
+two-wave edits reached 22, released c2 reached 12 and their union
+reached 29. The union reached 44 of all 138 C3 roster misses. Under
+independent F0 ranking against masked W1 stock, the far union placed
+17 truths in the top 25 compared with 9 for the writer, and raised
+gross native RR contribution from .002103 to .006986.
+
+The fixed Astra slot-2 rule did not transfer that gain to .510.
+Seven absent C3 truths entered the top 25, yielding +.002019 gross
+native RR. Present-truth losses consumed .003111, for net −.001092
+with paired 95% interval [−.003611, +.002018]. The rule preserved every
+rank-one truth and evicted two rank-25 truths. This closes the tested
+insertion design. The edit proposal result remains available as
+evidence for candidate generation.
+[D24 and D25 ablations](../../ABLATIONS.md#d24--two-wave-edit-reach-on-exact-c3-510-misses-2026-11-20) ·
+[Paired replay](../../data/tmp/denovo_edit_net_20261120/issue.json).
