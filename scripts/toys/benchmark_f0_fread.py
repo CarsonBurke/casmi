@@ -15,7 +15,7 @@ import torch
 from casmi import usage
 from casmi.f0_runtime import F0_SHA256, load_ema
 from casmi.one import fdata, fread
-from casmi.one.fread_runtime import EXACT_READ_ATOMS, build_exact_package, build_raw_package, raw_package_path
+from casmi.one.fread_runtime import build_raw_package, raw_package_path
 from casmi.one.ftrain import cap_compile_pool
 from casmi.structure.graph import graph_cache
 
@@ -57,12 +57,9 @@ def build(staging, buckets):
     model = load_ema(RUN, device)
     for k in buckets:
         shape = fdata.SHAPES[k]
-        target = raw_package_path(staging, shape, model.f.config.d_cond, device)
+        target = raw_package_path(staging, shape, model, device)
         start = time.monotonic()
-        if shape.atoms in EXACT_READ_ATOMS:
-            build_exact_package(target, model, shape, device)
-        else:
-            build_raw_package(target, model.requires_grad_(False), shape, device)
+        build_raw_package(target, model, shape, device)
         print(f"{target.name} {target.stat().st_size} bytes in {time.monotonic() - start:.3f} s", flush=True)
 
 
@@ -115,7 +112,7 @@ def verify(out, baseline, staging, workers, publish):
     report = {"checks": checks, "accepted_buckets": accepted, "published": publish, "read": receipt}
     (out / "verification.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report))
-    if not accepted or any(p["median_abs"] > 0.001 or p["max_abs"] > 0.006 for p in checks.values()):
+    if not accepted or any(p["median_abs"] > .001 or p["max_abs"] > .006 for p in checks.values()):
         raise ValueError("the reader did not pass the paired fread comparison")
 
 
