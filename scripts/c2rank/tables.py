@@ -205,6 +205,29 @@ def spell_t1() -> None:
     print(json.dumps(report, indent=1))
 
 
+HARDNEG = ROOT / "data/tmp/hardneg_20261120/judge/curriculum/v1"  # Astra's signed mining side (`scripts/hardneg`)
+
+
+def link_hn() -> None:
+    """The side `hn1` over Astra's native mining side (its `cands/` store, linked; its row order: `membership.parquet`'s):
+    pairs keep every native column, read under the native hypothesis formula (`formula` here; the bag's truth formula
+    as `truth_formula`); bags carry their ordered spectrum rows."""
+    out = OUT / "hn1"
+    out.mkdir(parents=True, exist_ok=True)
+    pairs = pl.read_parquet(HARDNEG / "native/pairs.parquet")
+    member = pl.read_parquet(HARDNEG / "membership.parquet")
+    assert pairs.select("bag_id", "metric_key").equals(member.select("bag_id", "metric_key")), "membership order"
+    pairs = pairs.rename({"formula": "truth_formula"}).with_columns(formula="hypothesis", bag=pl.col("bag").cast(pl.Int64),
+                                                                     c=pl.col("c").cast(pl.Int64))
+    assert (pairs["bag"].diff().drop_nulls() >= 0).all()
+    pairs.hstack(member.select("base", "mined", "random")).write_parquet(out / "pairs.parquet")
+    (pl.read_parquet(HARDNEG / "native/bags.parquet").select(pl.col("bag").cast(pl.Int64), pl.col("spectra").cast(pl.List(pl.Int64)))
+     .write_parquet(out / "bags.parquet"))
+    if not (out / "cands").exists():
+        (out / "cands").symlink_to(HARDNEG / "native/cands")
+    print(json.dumps({"pairs": pairs.height, "bags": pairs["bag"].n_unique()}))
+
+
 def read(side: str) -> None:
     import torch
 
@@ -313,6 +336,8 @@ if __name__ == "__main__":
         spell_scan(Path(sys.argv[2]) if len(sys.argv) > 2 else REQUESTS)
     elif cmd == "spell-t1":
         spell_t1()
+    elif cmd == "link-hn":
+        link_hn()
     elif cmd == "read":
         read(sys.argv[2])
     elif cmd == "tanimoto":

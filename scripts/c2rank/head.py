@@ -142,7 +142,16 @@ ARMS = {
     "judge+f0": (False, False, ("eval_row",)),
     "judge@1/4": (False, False, ("eval_row",)),
     "judge@1/2": (False, False, ("eval_row",)),
+    "judge+hn": (False, False, ("eval_row", "hn_row")),
+    "judge+hn-mined": (False, False, ("eval_row", "hn_row")),
+    "judge+hn-random": (False, False, ("eval_row", "hn_row")),
 }
+# +hn: the judge also trained on Astra's signed mining side (`c2tables/v1/hn1`, TRAIN bags formula-embargoed from eval,
+# S2 and the fresh panel; its official folds): the base rows, base + mined rivals, base + an equal count of random
+# rivals (the control). A bag is a row list, target its truth; no provenance input. `judge` is the no-hn reference.
+HN = ROOT / "data/aligned/c2tables/v1/hn1"
+HARDNEG_FOLDS = ROOT / "data/tmp/hardneg_20261120/judge/curriculum/v1/folds.parquet"
+HN_ROWS = 16  # hn bags a step (~one pass over the training bags an epoch)
 # judge@F: the judge trained on a share F of each fold's training queries (a fixed draw per fold), the same epochs:
 # a learning curve with `judge` as its full point, read on the same held-out folds
 # Provenance (+prov) is a diagnostic input only: in the archives behind eval_lists, true nominations were removed and
@@ -159,7 +168,7 @@ F0 = ROOT / "data/tmp/f0_centre_20261119/features.parquet"
 ANALOG = ROOT / "data/tmp/judge_analog_20261119/eval"  # rerank's library-analog bank (`casmi.analog_channel`)
 
 
-PARTS = ("base", "analog", "q0", "f0", "curve")  # train jobs: the analog arms apart (each a GPU slice); files carry the part's name
+PARTS = ("base", "analog", "q0", "f0", "curve", "hn")  # train jobs: the analog arms apart (each a GPU slice); files carry the part's name
 
 
 def part_of(arm: str) -> str:
@@ -167,6 +176,8 @@ def part_of(arm: str) -> str:
         return "q0"
     if "@" in arm:
         return "curve"
+    if "+hn" in arm:
+        return "hn"
     if "+f0" in arm:
         return "f0"
     return "analog" if arm.endswith(("+analog", "+analog0")) else "base"
@@ -209,6 +220,15 @@ def train(out: Path, part: str) -> None:
         qfold = np.array([fold[r[0]] for r in qlists])
         k, kg_rows, kg_cols, ctarget = kg_lists()
         kg_table, kg_ok = table_of(KG, k["c"].to_numpy())
+        if part == "hn":
+            hn = pl.read_parquet(HN / "pairs.parquet").join(
+                pl.read_parquet(HARDNEG_FOLDS, columns=["bag", "fold"]).with_columns(pl.col("bag").cast(pl.Int64)), on="bag",
+                how="left", maintain_order="left")
+            assert hn["fold"].null_count() == 0
+            hn_table, hn_ok = table_of(HN, hn["c"].to_numpy())
+            hn_true = hn["is_true"].to_numpy() & hn_ok
+            hn_kind = torch.zeros(hn.height, dtype=torch.long, device=dev)
+            hn_fold = hn["fold"].to_numpy()
         kg_true = k["is_true"].to_numpy() & kg_ok
         kg_kind = torch.from_numpy(k["prov"].to_numpy()).to(dev)
         kg_rows = [r[kg_ok[r]] for r in kg_rows]
@@ -285,6 +305,10 @@ def train(out: Path, part: str) -> None:
                     src["kg_row"] = (kg_rows, KG_ROWS, kg_table, kg_kind, kg_true)
                 if "kg_col" in sources:
                     src["kg_col"] = (kg_cols, KG_COLS, kg_table, kg_kind, ctarget)
+                if "hn_row" in sources:
+                    mask = hn[arm.split("-")[1] if "-" in arm else "base"].to_numpy() & hn_ok
+                    bags = [r for r in lists(hn["bag"].to_numpy(), mask) if hn_fold[r[0]] != f and hn_true[r].any() and len(r) >= 2]
+                    src["hn_row"] = (bags, HN_ROWS, hn_table, hn_kind, hn_true)
                 lead = next(iter(src))
                 steps = 0
                 for epoch in range(EPOCHS):
