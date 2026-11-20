@@ -6,12 +6,16 @@ import json
 from collections.abc import Collection, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 import polars as pl
 
 from casmi.receipt import file_digest
 from casmi.structure.graph import graph_cache
+
+if TYPE_CHECKING:
+    from casmi.molgraph import GraphStore
 
 INCUMBENTS = ("stage1", "stage2", "q", "stage2_q", "release")
 VERSION = 2
@@ -48,6 +52,9 @@ class Bench:
         self.manifest = json.loads((path / "binding.json").read_text())
         if self.manifest["version"] != VERSION:
             raise ValueError("unrecognized bench format")
+        self.incumbents = tuple(self.manifest.get("incumbents", INCUMBENTS))
+        self.roster_scope = self.manifest.get("roster_scope", "archived_shortlist")
+        self.rosters = tuple(self.manifest.get("rosters", ("predicted", "all", "truth")))
         self.queries = pl.read_parquet(path / "queries.parquet")
         self.scan_meta = pl.read_parquet(path / "scans.parquet")
         self.formulas = pl.read_parquet(path / "formulas.parquet")["formula"].to_numpy()
@@ -78,13 +85,26 @@ class Bench:
         return np.load(self.path / f"{name}.npy", mmap_mode="r")
 
     def graphs(self) -> dict[str, np.ndarray]:
-        """Shared graph CSR columns, addressed by `sid` (original drawing) or `score_sid`."""
+        """Shared graph CSR columns, addressed by nonnegative `sid` or `score_sid`."""
         store = graph_cache(self.data / "cache")
         if store.generation() != self.manifest["graph_generation"]:
             raise ValueError("the graph-store ordinals in this bench refer to a different generation")
         return store.columns()
 
+    def legacy_graphs(self) -> GraphStore:
+        """Inverse graph byte records for nonnegative `molgraph_row` pointers in a full pool."""
+        from casmi.molgraph import GraphStore
+        from casmi.molgraph import graph_cache as inverse_graph_cache
+
+        store = inverse_graph_cache(self.data / "cache")
+        generation = self.manifest.get("molgraph_generation")
+        if generation is None or store.generation() != generation:
+            raise ValueError("the bench has no pointers into this inverse graph-store generation")
+        return GraphStore.cached(store)
+
     def row_mask(self, roster: str) -> np.ndarray:
+        if roster not in self.rosters:
+            raise ValueError(f"roster {roster!r} is not available for {self.roster_scope}")
         if roster == "all":
             return self.rows["key"] != b""
         if roster == "predicted":

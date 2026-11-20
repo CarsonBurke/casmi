@@ -13,7 +13,7 @@ import numpy as np
 import polars as pl
 
 from casmi import receipt, usage
-from casmi.bench import INCUMBENTS, Bench, Query
+from casmi.bench import Bench, Query
 from casmi.metric import grouped_rr
 
 Scorer = Callable[[Query], np.ndarray]
@@ -34,25 +34,39 @@ def read_scores(bench: Bench, scorer: Scorer, roster: str) -> np.ndarray:
 def query_rr(bench: Bench, scores: dict[str, np.ndarray], roster: str) -> pl.DataFrame:
     """All declared query rows, including empty rosters and unscored/absent truths."""
     mask = bench.row_mask(roster)
-    group = np.repeat(np.arange(len(bench.queries)), np.diff(bench.query_off))[mask]
-    starts = np.searchsorted(group, np.arange(len(bench.queries) + 1))
-    nonempty = np.diff(starts) != 0
+    n = len(bench.queries)
     truth_keys = np.asarray(bench.queries["truth_key"].fill_null("").to_numpy(), dtype="S14")
-    keys = bench.rows["key"][mask]
-    true = (keys != b"") & (keys == truth_keys[group])
-    present = np.bincount(group, weights=true, minlength=len(nonempty)) > 0
-    keys = keys.astype(object)
-    keys[keys == b""] = None
-    result = bench.queries.select("query_id", "panel", "stratum").with_columns(truth_retrieved=pl.Series(present))
+    present = np.zeros(n, dtype=bool)
+    result_rr = {name: np.zeros(n) for name in scores}
+    result_scored = {name: np.zeros(n, dtype=bool) for name in scores}
     for name, values in scores.items():
         if values.shape != mask.shape:
             raise ValueError(f"{name}: score array does not match the packed rows")
-        selected = values[mask]
-        rr = np.zeros(len(nonempty))
-        rr[nonempty] = np.nan_to_num(grouped_rr(starts[:-1][nonempty], true, selected, keys=keys), nan=0)
-        finite = np.bincount(group, weights=true & np.isfinite(selected), minlength=len(nonempty)) > 0
-        result = result.with_columns(pl.Series(name, rr), pl.Series(f"{name}_truth_scored", finite))
-    return result
+    # Bound the transient key objects even when this is the full, pre-shortlist archive.
+    for first in range(0, n, 64):
+        last = min(first + 64, n)
+        start, stop = bench.query_off[[first, last]]
+        keep = mask[start:stop]
+        group = np.repeat(np.arange(last - first), np.diff(bench.query_off[first:last + 1]))[keep]
+        starts = np.searchsorted(group, np.arange(last - first + 1))
+        nonempty = np.diff(starts) != 0
+        query_index = first + np.flatnonzero(nonempty)
+        keys = bench.rows["key"][start:stop][keep]
+        true = (keys != b"") & (keys == truth_keys[first + group])
+        present[first:last] = np.bincount(group, weights=true, minlength=last - first) > 0
+        keys = keys.astype(object)
+        keys[keys == b""] = None
+        for name, values in scores.items():
+            selected = values[start:stop][keep]
+            result_rr[name][query_index] = np.nan_to_num(
+                grouped_rr(starts[:-1][nonempty], true, selected, keys=keys), nan=0)
+            result_scored[name][first:last] = (
+                np.bincount(group, weights=true & np.isfinite(selected), minlength=last - first) > 0)
+    return bench.queries.select("query_id", "panel", "stratum").with_columns(
+        truth_retrieved=pl.Series(present),
+        **{name: pl.Series(rr) for name, rr in result_rr.items()},
+        **{f"{name}_truth_scored": pl.Series(scored) for name, scored in result_scored.items()},
+    )
 
 
 def projected_rr(
@@ -116,9 +130,9 @@ def summarize(per_query: pl.DataFrame, names: tuple[str, ...], draws: int) -> li
 def evaluate(bench: Bench, score: np.ndarray, roster: str, draws: int) -> tuple[pl.DataFrame, list[dict]]:
     if bench.path.name != "dev":
         raise ValueError("archived incumbent comparisons are available on the development split")
-    names = ("scorer", *INCUMBENTS)
+    names = ("scorer", *bench.incumbents)
     if bench.read_cache is None:
-        conditions = {name: bench.rows[name] for name in INCUMBENTS}
+        conditions = {name: bench.rows[name] for name in bench.incumbents}
         per_query = query_rr(bench, {"scorer": score, **conditions}, roster)
     else:
         projection = [
@@ -142,9 +156,9 @@ def load_scorer(spec: str) -> tuple[Callable, dict | None]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("pack", type=Path, help="bench directory holding dev/ and train/")
+    parser.add_argument("pack", type=Path, help="bench directory holding dev/")
     parser.add_argument("scorer", help="module:function, or a module:loader for --checkpoint")
-    parser.add_argument("--checkpoint", type=Path, help="loader(checkpoint, bench) returns a query scorer")
+    parser.add_argument("--checkpoint", type=Path, help="loader(checkpoint, bench) returns the scorer")
     parser.add_argument("--batch", action="store_true", help="scorer(bench, roster) returns all packed row scores")
     parser.add_argument("--roster", choices=("predicted", "all", "truth"), default="predicted")
     parser.add_argument("--bootstrap", type=int, default=2000)
@@ -156,6 +170,8 @@ def main() -> None:
         start = time.perf_counter()
         root = json.loads((args.pack / "binding.json").read_text())
         bench = Bench(args.pack / "dev", Path(root["request"]["data"]))
+        if args.roster not in bench.rosters:
+            parser.error(f"{bench.roster_scope} supports {', '.join(bench.rosters)} rosters")
         scorer, scorer_source = load_scorer(args.scorer)
         if args.checkpoint:
             scorer = scorer(args.checkpoint, bench)
@@ -167,14 +183,16 @@ def main() -> None:
         per_query, cells = evaluate(bench, scores, args.roster, args.bootstrap)
         result = {
             "metric": "expected grouped RR@25, unscored or unretrieved truths score zero",
-            "roster": args.roster, "scorer": args.scorer, "scorer_file": scorer_source,
-            "release_order": "exact_archive" if args.roster == "all" else "formula_projection",
+            "roster": args.roster, "roster_scope": bench.roster_scope,
+            "incumbents": bench.incumbents, "scorer": args.scorer, "scorer_file": scorer_source,
             "checkpoint": receipt.file_digest(args.checkpoint) if args.checkpoint else None,
             "pack": receipt.file_digest(args.pack / "binding.json"),
             "bootstrap": args.bootstrap, "cells": cells,
             "wall_s": {"open": opened - start, "scoring": scored - opened, "report": time.perf_counter() - scored},
             "usage": scope.report(), "process": usage.process(),
         }
+        if "release" in bench.incumbents:
+            result["release_order"] = "exact_archive" if args.roster == "all" else "formula_projection"
     if args.out:
         args.out.mkdir(parents=True, exist_ok=True)
         receipt.write(args.out / "result.json", result)

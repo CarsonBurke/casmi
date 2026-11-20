@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import shutil
+from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
@@ -42,13 +43,14 @@ CANDIDATE_COLS = {
 }
 
 
-def take_rows(path: Path, columns: list[str], ids: np.ndarray, batch_size: int = 1 << 17) -> pa.Table:
-    """Project ordered physical offsets by touching only the requested parquet row groups."""
-    ids = np.asarray(ids, dtype=np.int64)
+def iter_rows(path: Path, columns: list[str], ids: np.ndarray, batch_size: int = 1 << 17) -> Iterator[pa.RecordBatch]:
+    """Project ordered physical offsets, one batch of the requested parquet row groups at a time."""
+    ids = np.asarray(ids)
     pf = pq.ParquetFile(path)
-    if np.any(np.diff(ids) <= 0) or (len(ids) and (ids[0] < 0 or ids[-1] >= pf.metadata.num_rows)):
+    if (ids.ndim != 1 or ids.dtype.kind not in "iu" or np.any(ids[1:] <= ids[:-1])
+            or (len(ids) and (ids[0] < 0 or ids[-1] >= pf.metadata.num_rows))):
         raise ValueError(f"{path}: row IDs must be increasing, unique and in range")
-    parts, offset = [], 0
+    offset = 0
     for group in range(pf.num_row_groups):
         end = offset + pf.metadata.row_group(group).num_rows
         left, right = np.searchsorted(ids, [offset, end])
@@ -59,14 +61,18 @@ def take_rows(path: Path, columns: list[str], ids: np.ndarray, batch_size: int =
                 stop = start + len(batch)
                 after = left + np.searchsorted(ids[left:right], stop)
                 if after > left:
-                    parts.append(batch.take(pa.array(ids[left:after] - start)))
+                    yield batch.take(pa.array(ids[left:after] - start))
                     left = after
                 if left == right:
                     break
                 start = stop
         offset = end
-    schema = pa.schema([pf.schema_arrow.field(c) for c in columns])
-    return pa.Table.from_batches(parts, schema=schema)
+
+
+def take_rows(path: Path, columns: list[str], ids: np.ndarray, batch_size: int = 1 << 17) -> pa.Table:
+    schema = pq.read_schema(path)
+    return pa.Table.from_batches(iter_rows(path, columns, ids, batch_size),
+                                 schema=pa.schema([schema.field(c) for c in columns]))
 
 
 def dev_queries(data: Path, panel: Path | None) -> pl.DataFrame:
