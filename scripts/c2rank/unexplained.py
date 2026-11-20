@@ -51,8 +51,11 @@ def all_annotations(formula, mz, deltas):
 def main() -> None:
     d = Path(sys.argv[1])
     with usage.Scope() as scope:
-        c = pl.read_parquet(d / "explain.parquet", columns=["qid", "ik14", "role", "pool", "mrow"])
-        c = c.filter(pl.col("role") != "below")
+        sys.path.insert(0, str(Path(__file__).parent))
+        from rep import per_query, representative
+
+        c = pl.read_parquet(d / "explain.parquet", columns=["qid", "ik14", "role", "pool", "mrow", "rank_score"])
+        c = representative(c.filter(pl.col("role") != "below"))
         q = pl.read_parquet(ROOT / "data/splits/queries.parquet").with_row_index("qid").join(c.select("qid").unique(), on="qid")
         ms = MolStore(mol_cache())
         st = SpectrumStore()
@@ -145,18 +148,19 @@ def main() -> None:
         p = pl.DataFrame(prom, schema=["qid", "ik14", "role", "pool", "n_heavy_formulas"], orient="row")
         pl.Config.set_tbl_cols(20)
         pl.Config.set_tbl_width_chars(250)
-        print("share of annotated sqrt intensity by cause (mean over (query, candidate)); unannotated share of all:")
-        print(r.group_by("pool", "role").agg(pl.len(), *[pl.col(k_).mean().round(3) for k_ in CAUSES],
-                                             unann=(pl.col("w_unann") / (pl.col("w_unann") + pl.col("w_ann"))).mean().round(3)).sort("pool", "role"))
+        print("share of annotated sqrt intensity by cause (equal query weight; truth = the metric representative):")
+        print(per_query(r, ["pool", "role"], [*[pl.col(k_).mean().round(3) for k_ in CAUSES],
+                                              (pl.col("w_unann") / (pl.col("w_unann") + pl.col("w_ann"))).mean().alias("unann")]))
         tr = r.filter(pl.col("role") == "truth").select("qid", *[pl.col(k_).alias("t_" + k_) for k_ in CAUSES])
         ab = r.filter(pl.col("role") == "above").join(tr, on="qid")
-        print("above-rival minus truth, per pair (mean):")
-        print(ab.group_by("pool").agg(pl.len(), *[(pl.col(k_) - pl.col("t_" + k_)).mean().round(3).alias("d_" + k_) for k_ in CAUSES]).sort("pool"))
+        print("above-rival minus truth (pairs averaged within a query, then over queries):")
+        print(per_query(ab, ["pool"], [*[(pl.col(k_) - pl.col("t_" + k_)).mean().alias("d_" + k_) for k_ in CAUSES],
+                                       ((pl.col("explained") + pl.col("loss_frag")) - (pl.col("t_explained") + pl.col("t_loss_frag"))).mean().alias("d_with_loss")]))
         tp = p.filter(pl.col("role") == "truth").select("qid", t_n=pl.col("n_heavy_formulas"))
-        print("promiscuity: distinct heavy formulas of the k<=3 table, rival vs truth:")
-        print(p.filter(pl.col("role") == "above").join(tp, on="qid").group_by("pool").agg(
-            pl.len(), rival=pl.col("n_heavy_formulas").median(), truth=pl.col("t_n").median(),
-            rival_more=(pl.col("n_heavy_formulas") > pl.col("t_n")).mean()).sort("pool"))
+        print("promiscuity: distinct heavy formulas of the k<=3 table, rival vs truth (equal query weight):")
+        print(per_query(p.filter(pl.col("role") == "above").join(tp, on="qid"), ["pool"], [
+            pl.col("n_heavy_formulas").mean().alias("rival"), pl.col("t_n").mean().alias("truth"),
+            (pl.col("n_heavy_formulas") > pl.col("t_n")).mean().alias("rival_more")]))
     print(scope.report())
 
 

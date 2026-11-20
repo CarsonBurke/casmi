@@ -135,7 +135,10 @@ def support(ms, row, tok, formula, prec_mass):
 def main() -> None:
     d = Path(sys.argv[1])
     with usage.Scope() as scope:
-        c = pl.read_parquet(d / "explain.parquet")
+        sys.path.insert(0, str(Path(__file__).parent))
+        from rep import representative
+
+        c = representative(pl.read_parquet(d / "explain.parquet"))
         sv = pl.read_parquet(d / "serving.parquet", columns=["qid", "ik14", "prow"])
         lib = (pl.scan_parquet(ROOT / "data/eval_v2g/pool.parquet").select("lib_mol_id").with_row_index("prow")
                .filter(pl.col("prow").is_in(sv.join(c.select("qid", "ik14"), on=["qid", "ik14"], how="semi")["prow"].implode()))
@@ -188,18 +191,23 @@ def main() -> None:
         pl.Config.set_tbl_rows(40)
         pl.Config.set_tbl_width_chars(250)
         pl.Config.set_tbl_cols(20)
-        print("1-2. support and absence, by role:")
-        print(r.group_by("pool", "role").agg(
-            pl.len(), same_support=pl.col("same3").mean(), t_only3=pl.col("t_only3").mean(), r_only3=pl.col("r_only3").mean(),
-            t_only1=pl.col("t_only1").mean(), r_only1=pl.col("r_only1").mean(),
-            abs_t=pl.col("abs_t").mean(), abs_r=pl.col("abs_r").mean(),
-            abs_truth_lower=(pl.col("abs_t") < pl.col("abs_r")).mean(), abs_tie=(pl.col("abs_t") == pl.col("abs_r")).mean()).sort("pool", "role"))
-        print("3. measured rivals (above or below the truth):")
-        m = r.filter(pl.col("cos_rival").is_not_null() & pl.col("cos_rival").is_not_nan())
-        print(m.group_by("pool", "role").agg(
-            pl.len(), cos_rival=pl.col("cos_rival").mean(), rep_same=pl.col("cos_rep_same").mean(), rep_other=pl.col("cos_rep_other").mean(),
-            sep_same=(pl.col("cos_rep_same") > pl.col("cos_rival")).mean(), n_same=pl.col("cos_rep_same").is_not_nan().sum(),
-            sep_other=(pl.col("cos_rep_other") > pl.col("cos_rival")).mean(), n_other=pl.col("cos_rep_other").is_not_nan().sum()).sort("pool", "role"))
+        from rep import per_query
+
+        r = r.with_columns(pl.col(pl.Float64).fill_nan(None))
+        ok = pl.col("abs_t").is_not_null() & pl.col("abs_r").is_not_null()
+        print("1-2. support and absence, by role (equal query weight):")
+        print(per_query(r, ["pool", "role"], [
+            pl.col("same3").cast(pl.Float64).mean().alias("same_support"),
+            (pl.col("t_only3") > pl.col("r_only3")).mean().alias("truth_more"), (pl.col("r_only3") > pl.col("t_only3")).mean().alias("rival_more"),
+            pl.col("t_only3").mean(), pl.col("r_only3").mean(),
+            (pl.col("abs_t") < pl.col("abs_r")).filter(ok).mean().alias("abs_truth_fewer"),
+            (pl.col("abs_t") == pl.col("abs_r")).filter(ok).mean().alias("abs_tie"),
+            (pl.col("abs_t") > pl.col("abs_r")).filter(ok).mean().alias("abs_rival_fewer")]))
+        m = r.filter(pl.col("cos_rival").is_not_null()).with_columns(rep=pl.max_horizontal("cos_rep_same", "cos_rep_other"))
+        print("3. rivals with a library spectrum (equal query weight; replicate = best of same/other library):")
+        print(per_query(m, ["pool", "role"], [pl.len().alias("pairs"), pl.col("cos_rival").mean(), (pl.col("cos_rival") > 0.8).mean().alias("rival_cos_gt_.8"),
+                                               pl.col("rep").is_not_null().mean().alias("has_rep"),
+                                               (pl.col("rep") > pl.col("cos_rival")).filter(pl.col("rep").is_not_null()).mean().alias("rep_wins")]))
     print(scope.report())
 
 
