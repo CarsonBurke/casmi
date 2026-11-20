@@ -23,10 +23,10 @@ r's hard rows come from round r-1's network (round 0: a trained omni run), so ea
 predecessor's mistakes.
 
 The pool (`CataloguePool`). A formula's database identities: `IsomerStore`'s representative rows under the split's
-masks (no held-out structure or competitor), uncut (no top-500 retrieval). It is the one place a pool is read. A
-roster-backed pool (catalogue plus c2's writes, the shared served roster) implements the same methods and replaces
-it, so that writes enter both the hard set and the weighted mass. Until then kgroups' generated rows (its reach
-share) enter only as hard rows, and their mass is not corrected for.
+masks (no held-out structure or competitor) and off every blocked skeleton (kgroups' rule), uncut (no top-500
+retrieval). It is the one place a pool is read. A roster-backed pool (catalogue plus c2's writes, the shared served
+roster) implements the same methods and replaces it, so that writes enter both the hard set and the weighted mass.
+Until then kgroups' generated rows (its reach share) enter only as hard rows, and their mass is not corrected for.
 
 Draw (`draw`). Per training list group, a fixed sample of its pool, plus the pool's size. A training list group
 is one of kgroups' lists less S2's, with two or more training members after the series guard, and not of an
@@ -43,7 +43,7 @@ training spectra (the guard's scans are not among them), against its truth and e
 
 Store (`store`). kgroups' records in their rows, then the sample's records (`kpack.pack_store`). kgroups' rows keep
 their ids, so every edge count, member row and plan input stays valid, and no round repacks. Alongside:
-  - kgroups' members, lists, S2 copy and smiles.parquet (its list rows' SMILES, which the guard re-keys: linked, so
+  - kgroups' members, lists and smiles.parquet (its list rows' SMILES, which the guard re-keys: linked, so
     the key cache holds);
   - pool.parquet: the candidates, with their store `row`;
   - groups.parquet: group, formula, pool size;
@@ -91,6 +91,14 @@ class CataloguePool:
 
         self.store = IsomerStore.open(STORE, SPLITS)
         self.anchors = self.store.anchors
+        self.skels = self.store.blocked_skeletons()
+
+    def allowed(self, rows: np.ndarray) -> np.ndarray:
+        """Per row, whether training may list it: unmasked and off every blocked skeleton (kgroups' rule for its
+        database rows, which covers the evaluation shortlists' structures whatever their stored keys)."""
+        ok = ~self.store.blocked[rows]
+        ok[ok] = ~np.isin(self.store.skel[rows[ok]], self.skels)
+        return ok
 
     def rows(self, formula: str) -> np.ndarray:
         """The formula's pool (store rows); empty if the catalogue has no such formula."""
@@ -99,13 +107,13 @@ class CataloguePool:
         except KeyError:
             return np.zeros(0, np.int64)
         r = np.arange(G.start, G.start + G.reps, dtype=np.int64)
-        return r[~self.store.blocked[r]]
+        return r[self.allowed(r)]
 
     def nearest(self, mols: np.ndarray, k: int) -> np.ndarray:
         """The `k` pool rows nearest any of `mols` (corpus mol ids), by their best Tanimoto, highest first."""
         knn, sim = self.anchors.knn[mols].ravel(), self.anchors.sim[mols].ravel()
         ok = knn >= 0
-        ok[ok] = ~self.store.blocked[knn[ok]]
+        ok[ok] = self.allowed(knn[ok].astype(np.int64))
         return (pl.DataFrame({"row": knn[ok].astype(np.int64), "sim": sim[ok]}).group_by("row").agg(pl.col("sim").max())
                 .sort(["sim", "row"], descending=[True, False]).head(k)["row"].to_numpy())
 
@@ -308,6 +316,10 @@ def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT 
     n_base = len(np.load(groups / "packed/status.npy"))
     at = found.with_row_index("i").select("smiles", row=pl.col("i").cast(pl.Int64) + n_base, idx="idx")
     dest.mkdir(parents=True)
+    for f in ("members.parquet", "cands.parquet", "build.json"):
+        (dest / f).write_bytes((groups / f).read_bytes())
+    for f in ("spectra", "smiles.parquet", "smiles.json"):
+        (dest / f).symlink_to((groups / f).resolve())
     pack_store([(PackedStore(groups / "packed"), i) for i in range(n_base)]
                + [(MolStore(mol_cache()), int(i)) for i in at["idx"].to_numpy()], dest / "packed")
     log_t("packed")
@@ -317,11 +329,6 @@ def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT 
     assert cands["row"].null_count() == 0
     status = np.load(dest / "packed/status.npy")
     cands = cands.with_columns(featurised=pl.Series(status[cands["row"].to_numpy()] != UNSCORED))
-    for f in ("members.parquet", "cands.parquet", "s2.parquet", "build.json"):
-        (dest / f).write_bytes((groups / f).read_bytes())
-    for f in ("spectra", "smiles.parquet", "smiles.json"):
-        if (groups / f).exists():
-            (dest / f).symlink_to((groups / f).resolve())
     cands.write_parquet(dest / "pool.parquet")
     (dest / "groups.parquet").write_bytes((out / "groups.parquet").read_bytes())
     universe = universe_table(cands)
