@@ -957,3 +957,10 @@ each). Builders `scripts/physics/slot_scope.py` and
 are uniform and intensity-midrank coverage for the four ion-family
 indicators. Readers gather `(qid,drawing_id)` against the same
 five-fold residual placement harness.
+
+`data/tmp/physics_20261119/slot_peak_contacts/` publishes the
+same eight coverage columns for all 922,852 signed movable
+candidates (19.75 MB). `usage.json` binds the physical sources, row
+counts and reused profile, and `validation.json` confirms exact key
+order and finite scores. This is the input to
+`scripts/c2rank/placement_train.py --contacts`.

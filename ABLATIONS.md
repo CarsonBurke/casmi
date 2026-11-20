@@ -15800,3 +15800,18 @@ job 22034's signed folds, anchor and threshold objective.
 [Signed scope](data/tmp/physics_20261119/slot_scope/usage.json) ·
 [Reference parity](data/tmp/physics_20261119/slot_peak_direct_profile/parity.json) ·
 [Connected shortcut](data/tmp/physics_20261119/slot_peak_connected_profile/usage.json).
+
+The full connected-record build published 922,852 ordered finite
+eight-feature rows (19,745,678 bytes) covering all 2,242,332 native
+views, including the 11 limited fragment records. Reused profile
+rows are byte-identical. Validation CPU-s .257, anonymous peak
+.319 GiB. Full build 172.25 CPU-s (.04785 CPU-h), .690 GiB scoped
+anonymous, 8.576 GiB process RSS and zero GPU. The process RSS
+forecast missed file-backed mapped pages during the scan. With
+cgroup anonymous bounded at .690 GiB, the process RSS peak includes
+at least 7.886 GiB outside anonymous memory. These pages came from
+streaming the registered stores, while no candidate–peak matrix or
+expanded edge bank was allocated. Six threads shared the mapped
+files. The completed results supersede the stopped first attempt.
+[Full feature receipt](data/tmp/physics_20261119/slot_peak_contacts/usage.json) ·
+[Validation and profile reuse](data/tmp/physics_20261119/slot_peak_contacts/validation.json).
