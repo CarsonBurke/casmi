@@ -25,6 +25,8 @@ gap to the formula's best, the formula's best against the query's, the formula's
     python scripts/omni/readout.py assemble --omni omni-kin2         # CPU: the candidate table with the channels
     python scripts/omni/readout.py fit --omni omni-kin2 A1 A2 ...    # CPU: each arm's OOF scores and boosters
     python scripts/omni/readout.py read --omni omni-kin2             # CPU: per cell, paired against the references
+    python scripts/omni/readout.py panel --omni omni-kin2 A2 A2e --table data/e2s/omni/enveda-s1 \
+        --work data/tmp/bench_20261120/incumbent/enveda-series/00000-00128   # CPU: clean arms on a held panel
 """
 
 from __future__ import annotations
@@ -207,6 +209,7 @@ ARMS = {
     "A1x": Arm(OMNI_CORE, objective="rank_xendcg"),
     "S2e": Arm(STAGE2, pools=E180),
     "A1e": Arm(OMNI_CORE, pools=E180),
+    "A2e": Arm(("OMNI", "OMNIP", "PRIOR", "LIB", "FORM"), pools=E180),
     # A1 with one family pair kept apart
     "A1-omni*prior": Arm(OMNI_CORE, ("OMNI", "PRIOR")),
     "A1-pmi*prior": Arm(OMNI_CORE, ("PMI", "PRIOR")),
@@ -325,6 +328,32 @@ def read(omni: str, draws: int = 2000) -> dict:
     return result
 
 
+def panel(omni: str, arms: list[str], table: Path, work: Path) -> None:
+    """Arms trained on dev applied to a series panel's issued shortlist: bench's candidate inputs (`work`/shortlist/
+    shortlist.parquet) with omni `omni`'s channels on the panel (`table`/scores/<omni>_channels.parquet), each row
+    scored by the mean of the arm's five fold boosters (no panel query is in any fold's training), written as
+    `table`/scores/readout-<arm>-<omni>.parquet for `casmi.omni.panelread`. Only arms whose inputs are guard-clean on
+    the panel are allowed: omni (trained under the series guard), the explicit prior, library and formula; inverse,
+    forward and c2 trained on the panel's spectra."""
+    import lightgbm as lgb
+
+    clean = {"OMNI", "OMNIP", "PRIOR", "LIB", "FORM"}
+    cands = pl.read_parquet(work / "shortlist/shortlist.parquet").drop("score")
+    ch = (pl.read_parquet(table / "scores" / f"{omni}_channels.parquet")
+          .select("qid", "ik14", *[pl.col(k).cast(pl.Float64).alias(v) for k, v in OMNI_CHANNELS.items()]))
+    cands = (cands.join(ch, on=rank.KEYS, how="left", validate="1:1", maintain_order="left")
+             .sort("qid", maintain_order=True))
+    feats = rank.features(cands)[0]
+    for name in arms:
+        if not set(ARMS[name].keep) <= clean:
+            raise ValueError(f"arm {name} reads {sorted(set(ARMS[name].keep) - clean)}, not guard-clean on a panel")
+        boosters = [lgb.Booster(model_file=str(OUT / omni / f"{name}_fold{f}.txt")) for f in range(FOLDS)]
+        x = feats.select(boosters[0].feature_name()).to_numpy()
+        s = np.mean([b.predict(x, num_threads=6) for b in boosters], axis=0)
+        cands.select(rank.KEYS).with_columns(score=s).write_parquet(table / "scores" / f"readout-{name}-{omni}.parquet")
+        print(f"{name}: {len(s)} rows scored", flush=True)
+
+
 def show(result: dict, names: list[str] | None = None) -> None:
     for roster, cells in result["rosters"].items():
         print(f"\n== roster {roster}: RR (and minus stage2_q)")
@@ -338,11 +367,15 @@ def show(result: dict, names: list[str] | None = None) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("assemble", "fit", "read"))
+    ap.add_argument("stage", choices=("assemble", "fit", "read", "panel"))
     ap.add_argument("arms", nargs="*")
     ap.add_argument("--omni", required=True, help="the omni network's score name in data/e2s/omni/w1-all/scores")
+    ap.add_argument("--table", type=Path, help="panel: omni's panel table (data/e2s/omni/enveda-s1)")
+    ap.add_argument("--work", type=Path, help="panel: bench's incumbent work directory for the panel block")
     args = ap.parse_args()
-    if args.stage == "assemble":
+    if args.stage == "panel":
+        panel(args.omni, args.arms, args.table, args.work)
+    elif args.stage == "assemble":
         print(assemble(args.omni))
     elif args.stage == "fit":
         unknown = set(args.arms) - set(ARMS)
