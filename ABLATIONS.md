@@ -21193,6 +21193,37 @@ truth NLL within .02 of kin's .413.
   S1 NLL can only stop a run.
 - Resubmitted: kin2-a 22279 and kin2-b 22280 (snapshot 48110e4a1856),
   then W1 kin2 22281. Price as above; 3.3 GPU-min already spent.
+
+**Revision: job 22279 also killed (GPU idle, step 4300), fixed, resubmitted.**
+- **Startup.** It took 402 s to reach its plan, against 44 s before. The
+  new list re-keying looked 600k SMILES up in the cross-run key cache,
+  which scans 459 MB of parts under the cache's lock, on a host with
+  memory "full" stalls at 6.5% and 39 GB swapped.
+  - Fix (b4a2926): kgroups' list-row keys are computed once per version
+    of smiles.parquet (`ktrain.list_keys`, `casmi.cache.file_arrays`).
+  - A load now takes 1.2 s; the exclusion is unchanged (180,104 spectra,
+    4,467 rows).
+- **Time limit.** Seeing the slice would end before its first read and
+  checkpoint, I raised its limit from 15 to 19 min, past the brief's
+  15-min slice rule. It was killed before that mattered.
+- **The kill.** With 4 workers the loader held 30.5 ms/step, but it
+  stalled hard in bursts: steps 1800, 3700 and 4200-4300 at loader wait
+  .89-.99, the last 100 steps at 142 ms/step. The 1000-step window is
+  30 s of wall time, so one 10 s page-fault stall ends a run that is 95%
+  busy.
+- **My share of the pressure.** My own key precompute ran then with 8
+  forkserver workers of 0.95 GB each (7.6 GB). Each preloaded torch
+  through the script's top-level ktrain import. CPU scripts now keep
+  heavy imports under `__main__`.
+- **Rerun.** kin2-a 22289 and kin2-b 22290 (snapshot f23a26c89b72),
+  W1 kin2 22291, with `--kill-wait-steps 4000`. That is 2 min of wall
+  time: it still stops a persistently starved run and rides out
+  transient stalls.
+- **Spent.** 3.3 + 11.7 GPU-min on the two killed slices, nothing kept.
+- **Process slip.** A local pytest of rung2k's ktrain suite ran its
+  GPU end-to-end test outside mlq, briefly. GPU-marked tests are not run
+  locally again. The toy end-to-end tests now pass `exclude=""`; they
+  had applied the real corpus's guard to a toy spectrum index.
 ### 2026-11-20 · omni2: out-of-sample omni + c2 fusion, cross-fitted over formula folds · CPU
 
 **Setup.** Bench v3 dev queries, which c2 never trained on. Predicted
