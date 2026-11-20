@@ -42,6 +42,10 @@ and keep it. Name the definition next to every new number; `casmi.rank` prints b
   C3 excludes truth/equivalents and unrealistic regeneration routes from the declared universe.
 - For transferable-chemistry claims, exclude held-out identities from completion/fragment priors too.
   Test C2 transductive exposure separately. Simulation of C2 answers needs a truth-excluded control.
+- Temporal M4 (188 dated post-2017 NP spectrum targets) is not held out from c2 (Astra 2026-11-20,
+  `data/tmp/toys_20261119/astra/challenge_mix/panel.json`). 129 have exact measured-training membership in the c2
+  pack, 15 are recorded untrained, and 44 have no exact-key row. Use the 59 exact-unexposed targets only as a
+  feasibility screen, and apply relative, simulator and auxiliary-head exclusions before claiming transfer from M4.
 - Nest all learned dependencies for outer claims: scoring, readout, guided references/pools, generation,
   rankers, calibration. The historical W1 stage-1 → guided-pool residual remains a limitation.
 

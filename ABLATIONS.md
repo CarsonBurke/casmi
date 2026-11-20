@@ -11278,6 +11278,9 @@ Code: `src/casmi/studies/observe.py`, `tests/test_observe.py`, `scripts/toys/obs
   in any case: the modelled two-sided change from replacing c2 is -.054 (independence) / +.024 (frailty).
 - **On rivals with reference spectra** (796 rivals, 166 queries), expected RR@25 is reference .8775, c2 .8723 and
   F .8559. The reference minus c2 nets +.005 (95% CI -.034, +.043); `cross.json`.
+  This does not put c2 at a reference oracle. The comparator is one cross-library entropy readout with
+  truth-conditioned availability, and the zero mean nets swings of .069 (reference better) and .064 (c2 better), so
+  measured-rival cases remain recoverable.
 
 ### Piece-assembly ceilings: piece coverage and attachment ambiguity on clean z and M4 (2026-11-19, agent assembly; jobs 21480/21481/21496, CPU otherwise; `data/tmp/aligned_20261116/predictions.md`, the "assembly" entries; `data/tmp/assembly_20261119/{,m4/,m4db/}`)
 Question: can a spectrum-conditioned piece assembler (rethink test C, Astra D1) reach truths no list or writer reaches?
