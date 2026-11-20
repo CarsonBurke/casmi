@@ -259,3 +259,16 @@ Under `data/tmp/toys_20261119/astra/`, `REPORT2.md` uses two CPU writers which e
 `NOTES.md`, `BOND2_NOTES.md`, `PEPTIDE_READ_NOTES.md` and `PEPTIDE_ABSENCE_NOTES.md` contain the predictions and usage records. `BOND2.md` and `PEPTIDE_READ.md` give the detailed audits.
 
 Total file sizes for these experimental data and receipts are 109.6 KiB for `peptide/`, 130.8 KiB for `peptide_transfer/` and 1.49 MiB for `bond/`. The expanded census holds 233 key-verified peptide identities. The length-transfer fit trained on 67 dipeptides and issued lists on 81 other keys.
+
+### Independent challenger reads, 2026-11-20
+
+All paths below are relative to `data/tmp/toys_20261119/astra/`. These receipts and projected query outcomes are used by `CHALLENGE.md` and the corresponding ABLATIONS entry.
+
+| Directory | Rows, builder, approximate size |
+|---|---|
+| `challenge_writer/` | 688 clean-z queries on written and full bucket unions; 2,155 simulated spectra and 120 searches. `scripts/toys/challenge_writer.py`. About 70 KiB. |
+| `challenge_blockers/` | T-B fold-0 exposure for 1,130 training identities, per-ion summaries and 75 paired C2 contests. Local `read.py`, `crossed.py`. About 36 KiB. |
+| `challenge_observe/` | Sensitivities of the 250 np-ex formula windows and measured intersections on 166 truths. Local `read.py`, `nulls.py`, `cross.py`. About 44 KiB. |
+| `challenge_mix/` | 2,749 complete historical 23-arm response vectors and 188 dated M4 keys. Local `audit.py`, `rejudge.py` and panel builder. About 72 KiB. |
+| `challenge_prior/` | 685 clean-z queries and matched NP-NP polarity controls. Local `rivals.py`, `paired.py`, `ion.py` and control read. About 172 KiB. |
+| `challenge_pieces/` | 688 clean-z and 2,167 temporal grammar misses; cached cut-index lookup. Local `read.py`. About 88 KiB. |
