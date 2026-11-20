@@ -37,8 +37,8 @@ def clustered(frame, field, weight):
 
 def metrics(frame, field="delta"):
     old, new = pl.col("old_rank"), pl.col("new_rank")
-    n, won, lost = frame.select(pl.len(), ((old != 1) & (new == 1)).sum(),
-                                ((old == 1) & (new != 1)).sum()).row(0)
+    n, won, lost = frame.select(pl.len(), ((old != 1) & (new == 1)).sum().alias("won"),
+                                ((old == 1) & (new != 1)).sum().alias("lost")).row(0)
     avg, lo, hi = clustered(frame, field, "weight")
     return {"n": n, "mass": frame["weight"].sum(), "delta": avg,
             "ci_lo": lo, "ci_hi": hi, "first_won": won, "first_lost": lost}

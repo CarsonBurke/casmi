@@ -25,7 +25,7 @@ Conventions:
 
 Read `casmi.hardneg.training_bags` and `training_pairs` at explicit iterations for one true structure and one rival per distinct competition key. Use `observations` to recover every retained origin and drawing. `scripts/hardneg/judge.py` adapts these rows to the graph judge and the c2-rank native per-token `PairTable`. Initial producers are `scripts/hardneg/own.py` (actual c5 own-spectrum draws) and `retrieval.py` (same-formula isomers and v7 structural edits seeded using the labelled training owner). `python -m scripts.hardneg.loop bootstrap` publishes the signed initial sources. Its `propose` command ingests new writer/search discoveries on registered bags and `refresh` accepts an independently scored candidate pool, retaining rivals tied with or above the scored target. Use the corresponding `proposal_binding` or `score_binding` at the producing end to bind weights, data and training snapshot. An attempted generator bag with zero outputs has no observation in a later discovery batch.
 
-`data/tmp/c2rank_20261119/discriminative/fit_v1/` is the signed input for the proposed paired c2 continuation.
+`data/tmp/c2rank_20261119/discriminative/fit_v1/` is the signed input for the paired c2 continuation.
 It packs 1,024 measured TRAIN bags with 1,024 truths, 14,620 same-formula catalogue rivals and 16,213
 own writes. Every list has at least one rival. The selected order comes from the signed retrieval reservoir
 and own-write rounds 2/3, with at most 16 keys per origin. The exact drawing keys are joined to
@@ -35,6 +35,18 @@ token sequences. `bags.parquet` binds acquisitions, `pairs.parquet` binds origin
 `sp_tok.npy` with `sp_off.npy` is a compact ordered export of shared literal spelling cache values. The
 [builder](../data/tmp/c2rank_20261119/discriminative/fit_rows.py) uses the existing Astra literal cache helper.
 `binding.json` records all source and output hashes. Pack build used 2.28 CPU-s and .321 GiB anonymous peak.
+
+The same `discriminative/` directory retains the frozen audit and read bindings, FP32 bucket profile, and the
+two final 512-step checkpoints (203 MiB each). Each origin/control/treatment read writes raw finite q on the
+1,347,720 archived listed requests within 1,371,319 raw database rows, plus a scalar fused-order export for
+935,017 compatible fixed .510 slots. The raw and slot tables are about 18 MiB each per arm.
+`*_pairs.parquet` holds 34,466 complete ordered native/donor bag requests and formula-only scores on 5,567
+distinct endpoints, using Astra's frozen physical token and acquisition bindings. `control64/` holds the separate
+signed internal continuation read of 1,611 physical candidates across 64 bags.
+[Continuation, bindings and audit](../scripts/c2rank/discriminative.py) and
+[matched reader](../scripts/c2rank/discriminative_read.py) produce these artifacts. Astra's placement runner and
+[paired report](../scripts/c2rank/discriminative_report.py) write `result/`, with issued keys, per-query ranks,
+C2/C3 crossed cells and formula-cluster mechanism contrasts.
 
 Inputs to round zero live in `data/tmp/hardneg_20261120/`. The 11,904 allowed bags and 61,503 train-spectrum rows are bound in `own/registry_v2`. The 1,014-bag writer slice occupies 0.34 MiB of retained observations plus 0.58 MiB of physical token and native score bindings in `own/pilot_512`. The W1 search and catalogue input contains 196,938 observations on 11,733 bags. `retrieval/pool.parquet` stores the 15 MiB signed reservoir for independent rescoring, including all candidates retained at its full sampled depth on 1,014 bags. Consumers are `scripts/hardneg/fit_cached.py` and the graph and token judge adapters. The source manifests bind the original contests, checkpoints and veto policy. The v7 search source supplies real training alternatives from seeds selected using the owner fingerprint. Both historical archives injected their positive row after removing the target from nominated alternatives. Their source columns describe training origins and cannot identify which sources would have nominated a target at serving. For c2-rank or physics training, use the stricter formula split in [c2rank/split.json](../data/tmp/hardneg_20261120/c2/draw_split/c2rank/split.json), which also binds the five-fold assignment. It admits 8,542 of the 11,904 bags and 739 of the matched pilot. Reuse stored spelling bytes with the original vocabulary. A spelling new to the native reader is resolved in the optional `hardneg/v1/spellings/literal-v1-<vocab SHA>/` cache by `scripts/hardneg/judge.py`.
 
