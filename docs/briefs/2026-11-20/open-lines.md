@@ -17,3 +17,8 @@ Ideas and work from before the restart that are still promising, with their stat
 Closed at the restart: c2rank2 and rerank cross-fitted fine-tuning on historical eval bags (their gates cannot certify
 transfer; small listwise c2 fits read -.006 on .510 placement), integrate2's Occam features in the stage-2 LightGBM
 (stage 2 is being replaced; the principle moves to judge).
+
+Previous "one judge" (listwise head over frozen cached latents, c2-rank), for the record: every arm with a fixed-slot
+.510 read lost. Base 21864 -.34 to -.41 on C2 (placebo included), q-free 21866 -.69, residual 22019 -.001 with zero
+first-place changes. The F0 arms (21991, 21867, 21952, 21990) were cancelled untrained. Hard-negative arms became
+macro Bet 1, closed at -.0014 to -.0065. Source: `data/tmp/aligned_20261116/agents/lead/NOTES.md` lines 1195-1206, 1284.
