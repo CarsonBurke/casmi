@@ -11267,6 +11267,18 @@ Decision at 2026-11-19 (proposed to the lead):
 
 Code: `src/casmi/studies/observe.py`, `tests/test_observe.py`, `scripts/toys/observe/` (branch `toy-observe`). Reads: `data/tmp/toys_20261119/observe/{NOTES.md,ceiling.log,vs_models.log,npex_*.parquet,measured.parquet}`.
 
+
+**Corrections (2026-11-20, Astra challenges; `data/tmp/toys_20261119/astra/challenge_observe/`).**
+- **The full-window cap (.61-.79) is withdrawn as a cap.** 145 of 250 np-ex windows, carrying 94% of the modelled
+  confusions, lie beyond every e180 calibration query, and all Tanimoto >= .85 margins come from one pair. Across
+  confusion scale and dependence, the ceiling spans .40-.93 (`result.json`).
+- **Null-policy bug in `vs_models`.** A missing candidate score was counted as tied with a finite truth. With the
+  normal fill-below-finite policy on the same 656,711 rivals, c2 goes from .669 to .707 (84 missing negatives, 48
+  queries); F stays .348 (`nulls.json`). The one-sided "separable" allocation goes from .30 to .26. It is one-sided
+  in any case: the modelled two-sided change from replacing c2 is -.054 (independence) / +.024 (frailty).
+- **On rivals with reference spectra** (796 rivals, 166 queries), expected RR@25 is reference .8775, c2 .8723 and
+  F .8559. The reference minus c2 nets +.005 (95% CI -.034, +.043); `cross.json`.
+
 ### Piece-assembly ceilings: piece coverage and attachment ambiguity on clean z and M4 (2026-11-19, agent assembly; jobs 21480/21481/21496, CPU otherwise; `data/tmp/aligned_20261116/predictions.md`, the "assembly" entries; `data/tmp/assembly_20261119/{,m4/,m4db/}`)
 Question: can a spectrum-conditioned piece assembler (rethink test C, Astra D1) reach truths no list or writer reaches?
 Two ceilings, measured with the true pieces handed over; c = held x RR@25 per query.
