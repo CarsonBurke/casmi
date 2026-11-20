@@ -21,6 +21,7 @@ def _private_caches(tmp_path, monkeypatch):
     """Tests never read or extend the repository's cross-run caches (`casmi.cache`)."""
     import casmi.chem as chem
     import casmi.data.corpus as corpus
+    import casmi.data.gnps as gnps
     import casmi.eval.candidates as candidates
     import casmi.generate.pipeline as pipeline
     import casmi.inverse.data as inverse_data

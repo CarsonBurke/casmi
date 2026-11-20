@@ -87,7 +87,8 @@ def _build(root):
 def test_receipt_counts_every_filter(built):
     _, receipt, _ = built
     assert receipt["filters"] == {"records": 14, "admissible": 12, "ms2": 11, "single_structure_mode_consistent": 9,
-                                  "corpus_filters": 9, "precursor_consistent": 7, "new": 3, "new_structures": 1}
+                                  "corpus_filters": 9, "precursor_consistent": 7, "not_duplicate": 3, "new": 3,
+                                  "new_structures": 1}
     assert receipt["first_added_row"] == 3 and receipt["first_new_mol_id"] == 2 and receipt["first_added_spec_id"] == 31
     assert receipt["added"] == {"by_lib": {"massbank_ext": 3}, "spectra": 3, "new_structures": 1, "high_res": 3,
                                 "by_mode": {"positive": 3}}
@@ -143,6 +144,30 @@ def test_no_added_spectrum_mirrors_a_corpus_spectrum(built):
     added = np.arange(len(store)) >= 3
     assert len(c1_mirrors(store, every, added)) == 0
     assert set(c1_mirrors(store, every, ~added)) == {0, 1, 2}  # each corpus spectrum mirrors itself
+
+
+def test_copies_of_a_reference_spectrum_under_any_structure(tmp_path):
+    """An added spectrum is a copy (`casmi.data.mirrors`' rule) of a reference row whatever its structure label."""
+    peaks = [61.0284, 89.0597, 117.0910, 145.1223]
+    pl.DataFrame({
+        "spec_id": [1, 2], "mol_id": [0, 0], "lib": "gnps", "domain": "qtof", "high_res": True, "adduct": "[M+H]+",
+        "mode": "positive", "precursor_mz": [200.0, 200.0], "ppm": 0.0, "n_peaks": [4, 2], "ce": [[20.0], [40.0]],
+        "mz": [peaks, peaks[:2]], "intensity": [[0.2, 1.0, 0.5, 0.1], [0.3, 1.0]],
+    }, schema_overrides={"mol_id": pl.UInt32, "spec_id": pl.UInt32, "ppm": pl.Float32, "intensity": pl.List(pl.Float32)}
+    ).write_parquet(tmp_path / "spectra.parquet")
+    build_spectrum_store(tmp_path / "spectra.parquet", tmp_path / "store", vocab=["[M+H]+"])
+    added = pl.DataFrame({
+        "mz": [[m + 3e-4 for m in peaks], peaks, [*peaks[:3], peaks[3] + 3e-3], peaks, [], peaks[:2], peaks[:2]],
+        "intensity": [[2.0, 10.0, 5.0, 1.0], [0.2, 1.0, 0.5, 0.1], [0.2, 1.0, 0.5, 0.1], [1.0, 0.1, 0.1, 0.1], [],
+                      [0.6, 2.0], [1.0, 0.1]],
+        "precursor_mz": [200.0] * 7,
+        "mode": ["positive", "negative", "positive", "positive", "positive", "positive", "positive"],
+    }, schema_overrides={"intensity": pl.List(pl.Float32)}).to_arrow()
+    # a rescaled copy; the other polarity; one m/z 3 mDa off; other intensities; no peaks; a two-peak copy (below
+    # the rule's N_MIN, held to the rest of it); two peaks at other intensities
+    assert library_build.copies(added, SpectrumStore(tmp_path / "store")).tolist() == [
+        True, False, False, False, False, True, False]
+    assert library_build.copies(added.slice(4, 1), SpectrumStore(tmp_path / "store")).tolist() == [False]  # no peaks
 
 
 def test_massbank_ext_reuses_the_trained_massbank_row():
