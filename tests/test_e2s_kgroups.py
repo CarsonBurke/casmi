@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 
@@ -57,6 +58,19 @@ def test_records_extend_the_shared_cache(tmp_path, monkeypatch):
     assert len(cache) == 3 and all(n[i] == len(s) for s, i in got.iter_rows())  # the misses were appended to it
     assert dict(got.iter_rows())["CCO"] == cco  # a cached row keeps its row
     assert not list(tmp_path.glob("**/molstore"))  # no private store
+
+
+def test_committed_before_is_the_first_row_written_after(tmp_path):
+    """A store packed at time t can hold only the rows whose index parts were written by then."""
+    cache = CSRCache(tmp_path / "mols", _length_chunk, {None: {"n": (np.int64, ())}})
+    cache.rows(pl.Series(["C", "CC"]), workers=1)
+    cache.rows(pl.Series(["CCC"]), workers=1)
+    first, second = sorted((cache.root / "index").glob("*.parquet"))
+    os.utime(first, (100.0, 100.0))
+    os.utime(second, (200.0, 200.0))
+    assert kgroups.committed_before(cache, 150.0) == int(second.stem) == 2
+    assert kgroups.committed_before(cache, 50.0) == 0
+    assert kgroups.committed_before(cache, 250.0) == len(cache) == 3
 
 
 def test_member_is_isin_on_sorted_keys():
