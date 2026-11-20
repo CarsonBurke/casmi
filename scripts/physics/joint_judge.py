@@ -19,7 +19,7 @@ class IndependentFragmentJudge(nn.Module):
         super().__init__()
         from casmi.aligned.head import Judge
 
-        self.model = Judge(vocab, channels=[channel, *channels], writer_free=True)
+        self.model = Judge(vocab, channels=[channel, *channels], writer_free=True, d=64, layers=1, hidden=64)
 
     @property
     def fragments(self) -> FragmentChannel:

@@ -23,6 +23,8 @@ from casmi.e2s.kpack import ranges
 from casmi.receipt import file_digest
 from scripts.physics.joint_judge import IndependentFragmentJudge
 
+FRAGMENT_WIDTH = 32
+
 
 def pack_lists(groups, edges, pair_budget, edge_budget, list_budget):
     """Greedy bounded batching without splitting a complete candidate list."""
@@ -68,8 +70,19 @@ def pair_table(frame, path, device):
     return PairTable(token, terms, torch.from_numpy(off).to(device)), candidates.vocab
 
 
-def frame_of(stage):
-    return pl.read_parquet(stage["roster"], columns=["qid", "drawing_id", "is_true"]).sort("qid", "drawing_id")
+def frame_of(stage, pretraining_lists=None):
+    roster = pl.scan_parquet(stage["roster"]).select("qid", "drawing_id", "is_true")
+    if pretraining_lists is not None:
+        q = roster.select("qid").unique().with_columns(order=pl.col("qid").hash(17)).sort("order", "qid")
+        roster = roster.join(q.head(pretraining_lists).select("qid"), on="qid", how="semi")
+    return roster.sort("qid", "drawing_id").collect()
+
+
+def training_limit(config, k, stage):
+    if k >= len(config["train"]):
+        return None
+    source = json.loads((Path(stage["bank"]) / "build.json").read_text())["spectra_source"]["kind"]
+    return config.get("pretraining_lists") if source == "synth2" else None
 
 
 def lists_of(p):
@@ -121,8 +134,8 @@ def price(config):
     rng = np.random.default_rng(0)
     result = []
     for k, stage in enumerate(stages):
-        frame = frame_of(stage)
-        channel = FragmentChannel.of(Path(stage["bank"]), frame)
+        frame = frame_of(stage, training_limit(config, k, stage))
+        channel = FragmentChannel.of(Path(stage["bank"]), frame, d=FRAGMENT_WIDTH)
         groups = lists_of(frame)
         costs = pair_cost(channel)
         training = k < len(stages) - 1
@@ -142,7 +155,7 @@ def price(config):
             "pairs": len(frame), "lists": len(groups), "max_batch_pairs": max_pairs,
             "max_batch_edge_upper_bound": max_edges, "max_padded_listwise_attention_slots": max_listwise_slots,
             "both_arm_edge_visits_upper_bound": 2 * edge_visits,
-            "largest_float32_kv_tensor_upper_bytes": max_edges * 2 * channel.d * 4,
+            "largest_float32_fragment_gather_upper_bytes": max_edges * channel.d * 4,
         })
     return {"stages": result, "device_run": False}
 
@@ -161,8 +174,9 @@ def run(config, out):
         raise ValueError("At least one declared training stage is required")
     validate_training(config["train"])
     first = stages[0]
-    channel = FragmentChannel.of(Path(first["bank"]), frame_of(first))
-    control_channel = FragmentChannel(channel.bank, shuffle_alignment=True)
+    channel = FragmentChannel.of(Path(first["bank"]), frame_of(first, training_limit(config, 0, first)),
+                                 d=FRAGMENT_WIDTH)
+    control_channel = FragmentChannel(channel.bank, d=FRAGMENT_WIDTH, shuffle_alignment=True)
     control_channel.pair_row = channel.pair_row
     control_channel.load_state_dict(channel.state_dict())
     channels = {"independent_fragment": channel, "independent_fragment_sham": control_channel}
@@ -178,7 +192,7 @@ def run(config, out):
     token_order = None
     for k, stage in enumerate(stages):
         training = k < len(stages) - 1
-        frame = frame_of(stage)
+        frame = frame_of(stage, training_limit(config, k, stage))
         if k:
             channel.bind_source(str(k), Path(stage["bank"]), frame)
             channel.use_source(str(k))
@@ -245,6 +259,8 @@ def main():
     if any(args.out.iterdir()):
         parser.error("Use an empty output directory")
     config = json.loads(args.config.read_text())
+    if "pretraining_lists" in config and (type(config["pretraining_lists"]) is not int or config["pretraining_lists"] < 1):
+        parser.error("pretraining_lists must be a positive integer")
     with usage.Scope() as scope:
         result = price(config) if args.price_only else run(config, args.out)
     result.update(config=file_digest(args.config), scope=scope.report(), main=usage.process())

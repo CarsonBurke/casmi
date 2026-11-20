@@ -101,3 +101,37 @@ def test_fragment_sham_preserves_views_fragments_and_ion_relations():
     np.testing.assert_array_equal(sham["edge_peak"], [1, 0])
     for key in real.keys() - {"edge_peak"}:
         np.testing.assert_array_equal(sham[key], real[key])
+
+
+def test_factored_attention_matches_dense_edges_and_gradients():
+    channel = FragmentChannel(bank(), d=8, heads=2)
+    q = torch.randn(3, 8, requires_grad=True)
+    fragments = torch.randn(3, FRAGMENT_WIDTH, requires_grad=True)
+    ion = torch.randn(5, ION_WIDTH, requires_grad=True)
+    peak = torch.tensor([0, 0, 1, 1, 1])
+    frag = torch.tensor([0, 1, 1, 2, 2])
+    k, v = (channel.node(fragments)[frag] + channel.edge(ion)).chunk(2, -1)
+    raw = (q[peak].reshape(-1, 2, 4) * k.reshape(-1, 2, 4)).sum(-1) / 2
+    expected = []
+    for pos in range(len(q)):
+        select = peak == pos
+        mass = torch.cat([raw[select], raw.new_zeros(1, 2)]).softmax(dim=0)[:-1]
+        expected.append((mass[:, :, None] * v[select].reshape(-1, 2, 4)).sum(0).flatten())
+    dense = torch.stack(expected)
+    actual = channel.attend(q, fragments, ion, peak, frag)
+    torch.testing.assert_close(actual, dense)
+    wrt = (q, fragments, ion, channel.edge.weight, channel.node[-1].weight)
+    for new, old in zip(torch.autograd.grad(actual.square().sum(), wrt),
+                        torch.autograd.grad(dense.square().sum(), wrt), strict=True):
+        torch.testing.assert_close(new, old, atol=1e-6, rtol=1e-5)
+
+
+def test_pretraining_limits_are_nested_complete_lists(tmp_path):
+    from scripts.physics.train_joint import frame_of
+
+    p = tmp_path / "roster.parquet"
+    pl.DataFrame({"qid": [4, 4, 5, 5, 6, 6], "drawing_id": [0, 1] * 3, "is_true": [1, 0] * 3}).write_parquet(p)
+    stage = {"roster": str(p)}
+    first, second, all_rows = (frame_of(stage, k) for k in (1, 2, None))
+    assert set(first["qid"]) < set(second["qid"]) < set(all_rows["qid"])
+    assert first.height == 2 and second.height == 4

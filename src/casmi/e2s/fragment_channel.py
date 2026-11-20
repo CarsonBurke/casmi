@@ -263,19 +263,28 @@ class FragmentChannel(nn.Module):
             packet[k] = y.float() if np.issubdtype(x.dtype, np.floating) else y.long()
         return self.encode(packet, len(ids), n_views)
 
-    def encode(self, p, pairs, n_views):
-        peak, frag = p["edge_peak"], p["edge_fragment"]
-        q = self.peak(p["query"])
-        k, v = (self.node(p["fragment"])[frag] + self.edge(p["ion"])).chunk(2, dim=-1)
+    def attend(self, q, fragment, ion, peak, frag):
+        """Factor linear ion K/V projections outside the expanded edge axis."""
         h, w = self.heads, self.d // self.heads
-        logit = ((q[peak].reshape(-1, h, w) * k.reshape(-1, h, w)).sum(-1) / w**.5).float()
-        # Softmax over actual explanations plus a zero-valued null at logit zero.
+        k, v = self.node(fragment).reshape(-1, 2, h, w).unbind(1)
+        wk, wv = self.edge.weight.reshape(2, h, w, ION_WIDTH).unbind(0)
+        qh = q.reshape(-1, h, w)
+        # qᵀWk i is evaluated in ion space. Wv can be applied after the weighted sum.
+        ion_query = torch.einsum("phd,hdi->phi", qh, wk)
+        logit = ((qh[peak] * k[frag]).sum(-1) + (ion_query[peak] * ion[:, None, :]).sum(-1)) / w**.5
+        logit = logit.float()
         top = logit.new_zeros((len(q), h)).scatter_reduce(
             0, peak[:, None].expand(-1, h), logit.detach(), "amax")
         mass = (logit - top[peak]).exp()
         norm = (-top).exp().index_add(0, peak, mass)
-        value = v.float().reshape(-1, h, w) * (mass / norm[peak])[:, :, None]
-        context = value.new_zeros((len(q), self.d)).index_add_(0, peak, value.reshape(-1, self.d))
+        weight = (mass / norm[peak])[:, :, None]
+        base = logit.new_zeros((len(q), h, w)).index_add_(0, peak, v[frag].float() * weight)
+        edge = logit.new_zeros((len(q), h, ION_WIDTH)).index_add_(0, peak, ion[:, None, :].float() * weight)
+        return (base + torch.einsum("phi,hdi->phd", edge, wv.float())).reshape(-1, self.d)
+
+    def encode(self, p, pairs, n_views):
+        q = self.peak(p["query"])
+        context = self.attend(q, p["fragment"], p["ion"], p["edge_peak"], p["edge_fragment"])
         zero = torch.zeros_like(context)
         # Preserve query context for compatibility while keeping unmatched peaks neutral.
         update = torch.nn.functional.silu(self.update(torch.cat([q, context], dim=1)))
