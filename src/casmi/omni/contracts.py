@@ -365,6 +365,23 @@ class LatticeNorm(Protocol):
         ...
 
 
+class ItemPrice(Protocol):
+    """Priced explanations, `Emission.price`'s hook: per item row of the kinetics emission an additive term in each
+    of its items' logits, at native [row, item] (`casmi.forward.kinetics.Emission._kinetics`' `row_price`): before
+    the soft cap, the validity mask and every normaliser, so the price moves the energy normaliser, the item share,
+    the isotope sub-items, detection and the detected mass as the row's own terms do.
+
+    `__call__(s, q, b, v, shape)`: S's and Q's outputs, the emission's batch `b` after `merge_lattice` (its rows:
+    row_spec the instance, row_formula the structure table's row, row_mass, row_h, row_o, row_lattice; with
+    sampled normaliser rows their norm_* alike), the views `v` and the shape. Returns {"row_price": (rows, ITEMS)
+    float32}, and with materialised normaliser rows in `b` (norm_spec) also "norm_price" (norm rows, ITEMS): a
+    priced item row over an unpriced partition is refused. An enumerated normaliser (`StructureOut.norm`) takes no
+    price, so the hook and it are exclusive."""
+
+    def __call__(self, s: StructureOut, q: QueryOut | None, b: dict[str, torch.Tensor], v: dict[str, torch.Tensor],
+                 shape: OmniShape) -> dict[str, torch.Tensor]: ...
+
+
 class StructureOut(NamedTuple):
     """S, per candidate and query-free. The structure table is the batch's formula rows, then with lattice rows on
     its lattice rows: table row r < formulas is formula r; formulas + l lattice row l (selected or sampled per

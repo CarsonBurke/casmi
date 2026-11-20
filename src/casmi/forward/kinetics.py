@@ -598,6 +598,8 @@ class Emission(nn.Module):
             return None
         nb = {"row_spec": b["norm_spec"], "row_mass": b["norm_mass"], "row_h": b["norm_h"], "row_o": b["norm_o"],
               "row_formula": b["norm_formula"], "row_lattice": torch.ones_like(b["norm_spec"], dtype=torch.bool)}
+        if "norm_price" in b:  # the item prices of the materialised rows, as `row_price` the item rows'
+            nb["row_price"] = b["norm_price"]
         return NormaliserRows(self, b, nb, b["norm_logw"])
 
     def row_logits(self, terms: torch.Tensor, spec: SpectrumTerms, b: dict[str, torch.Tensor], norm=None):
@@ -621,6 +623,11 @@ class Emission(nn.Module):
         log_floor = torch.log(w_min.clamp(min=1e-30)) + spec.floor_shift
         per_u = torch.cat([spec.u1, spec.u2, spec.log_pi, spec.r, spec.tau, spec.tau_slope, spec.precursor[:, None],
                            spec.precursor_slope[:, None], log_floor[:, None], spec.log_detect[:, None], spec.log_t], -1)
+        if "row_price" in b and norm is not None and not (isinstance(norm, NormaliserRows) and "row_price" in norm.nb):
+            # Priced item rows over an unpriced partition would not be one distribution: materialised normaliser rows
+            # need their own prices (norm_price), and an enumerated normaliser (`LatticeNorm`) never materialises its
+            # rows, so no (row, item) price can reach them.
+            raise ValueError("row prices need priced normaliser rows (norm_price), not unpriced or enumerated ones")
         if norm is None and self.fused and terms.is_cuda:
             return self._fused_row_logits(terms, per_u, cls, b)
         inst = gather(per_u, b["inst_spec"])  # (S, INST_WIDTH): per instance its spectrum's (INST_LAYOUT)
@@ -685,14 +692,18 @@ class Emission(nn.Module):
         logits, absmax, cap = kinetic_row_logits(
             terms.contiguous(), per_u.contiguous(), rs, b["inst_spec"].long(), fidx, cls[rs], vbits, pbits,
             b["row_mass"].float(), charge, carrier_mass, b["spec_pmz"].clamp(min=1.0).float(), iso, sform,
-            tab[I_H, q].contiguous(), tab[I_O, q].contiguous(), rows["iso_inv"], key_sorted, key_pos)
+            tab[I_H, q].contiguous(), tab[I_O, q].contiguous(), rows["iso_inv"], key_sorted, key_pos,
+            b.get("row_price"))
         return rows, logits, None, absmax, cap
 
     def _kinetics(self, terms: torch.Tensor, inst: torch.Tensor, cls: torch.Tensor, b: dict[str, torch.Tensor],
                   r: dict[str, torch.Tensor]) -> _RowKinetics:
         """The soft-capped logits per energy (n, ITEMS, K) of rows `r` (row_spec, row_mass, row_h, row_o,
-        row_formula, optional row_lattice) of the batch `b`, `inst` the per-instance acquisition terms and `cls`
-        each instance's adduct class."""
+        row_formula, optional row_lattice, optional row_price) of the batch `b`, `inst` the per-instance acquisition
+        terms and `cls` each instance's adduct class. `row_price` (n, ITEMS) float32: per row an additive term in each
+        item's logit, at every energy, before the soft cap and the validity mask, so it reaches every normaliser
+        (the energy z, the normaliser rows' kinetic mass, the item share, the isotope sub-items, detection and the
+        detected mass) as the row's own terms do."""
         U, C, K = terms.shape[0], len(ADDUCT_CLASSES), N_ENERGIES
         S = b["spec_valid"].shape[0]
         rs = r["row_spec"].long()
@@ -727,6 +738,8 @@ class Emission(nn.Module):
         at_precursor = ((m - pmz).abs() <= torch.clamp(MATCH_PPM * 1e-6 * pmz, min=MATCH_ABS)).float()
         spline = hat(torch.stack([tau_r, tau_s], 1), rho)  # (n, 2, ITEMS)
         base = alpha + spline[:, 0] + (wf * rr).sum(-1, keepdim=True) + pb[:, None] * at_precursor
+        if "row_price" in r:
+            base = base + r["row_price"].float()
         slope = kappa - barrier + spline[:, 1] + pbs[:, None] * at_precursor
         raw = base[..., None] + slope[..., None] * u1r[:, None, :] - eta[..., None] * u2r[:, None, :]  # (n, ITEMS, K)
         absmax = raw.detach().abs().amax()
