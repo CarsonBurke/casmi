@@ -26,7 +26,13 @@ The score is both directions read off the same joint, plus an explicit catalogue
   therefore live in an explicit tilt t, with written structures at log w_new tied to the ~.2 non-listed share.
   alpha is fitted on series-held-out rows (expected near 0). No separate p_chem until something learned shows
   value on held-out chemistry.
-- **alpha, beta** today are .1-.3, which measures F/q miscalibration. Joint training should move them toward 1.
+- **alpha, beta** today are .1-.3. Corrected 2026-11-20 (Astra 3d067bc1): beta -> 1 is not a calibration target.
+  If q and F are exact for the same joint and conditioning, log q(G|S,f) - log q(G|f) = log F(S|G,f) + a per-query
+  constant. Then the pmi and log F are the same evidence twice, and unit weights on both double it against any
+  non-constant tilt t or written-structure weight. A calibrated rule weights the evidence once,
+  w log F + (1 - w) pmi with w set by their relative error. Fusing two imperfect estimates (K1) is still supported.
+  With a flat prior, rank cannot see the evidence temperature, so judge it by proper list loss out of formula and
+  by actual write displacement as well as RR.
   "One readout" (alignment attention in q absorbing F's channel) is a bet, not the core.
 - **Writer.** q is a score as well as the proposal. Its log-likelihood must be ranking-grade: either exact
   (masked autoregressive with exact canonical masking) or with a candidate-invariant gap. A diffusion ELBO's
