@@ -67,13 +67,27 @@ class Waited[T]:
         return seconds
 
 
+SCHEDULES = ("cosine", "wsd")
+
+
 def lr_at(step: float, total: int, warmup: int, cfg) -> float:
-    """Linear warmup over `warmup` steps, then cosine decay to `min_lr_frac` of `lr` at `total`. `step` is the
-    schedule position, fractional for a part of a planned batch (`casmi.forward.train.physical_updates`)."""
+    """Linear warmup over `warmup` steps, then a decay to `min_lr_frac` of `lr` at `total`. `step` is the schedule
+    position, fractional for a part of a planned batch (`casmi.forward.train.physical_updates`).
+
+    `cfg.schedule` (default "cosine") picks the decay. "cosine": a cosine over every step after the warm-up.
+    "wsd" (warmup-stable-decay): `lr` held constant until the last `cfg.decay` steps, then 1 - sqrt of their
+    elapsed share (Hägele et al. 2024: it beats a linear decay, and a constant phase lets any of its checkpoints
+    start a decay of its own: one long run serves runs of many lengths)."""
     if step < warmup:
         return cfg.lr * (step + 1) / warmup
-    t = min(1.0, (step - warmup) / max(1, total - warmup))
-    return cfg.lr * (cfg.min_lr_frac + (1 - cfg.min_lr_frac) * 0.5 * (1 + math.cos(math.pi * t)))
+    schedule = getattr(cfg, "schedule", "cosine")
+    if schedule == "cosine":
+        t = min(1.0, (step - warmup) / max(1, total - warmup))
+        return cfg.lr * (cfg.min_lr_frac + (1 - cfg.min_lr_frac) * 0.5 * (1 + math.cos(math.pi * t)))
+    if schedule == "wsd":
+        t = min(1.0, max(0.0, (step - (total - cfg.decay)) / max(1, cfg.decay)))
+        return cfg.lr * (cfg.min_lr_frac + (1 - cfg.min_lr_frac) * (1 - math.sqrt(t)))
+    raise ValueError(f"unknown schedule {schedule}; one of {SCHEDULES}")
 
 
 def param_groups(params: list[torch.nn.Parameter], model: torch.nn.Module, weight_decay: float) -> list[dict]:
@@ -102,11 +116,14 @@ def set_lr_scale(opts: list[torch.optim.Optimizer], scale: float) -> None:
 
 
 def make_optimizers(model: torch.nn.Module, hidden: list[torch.nn.Parameter], cfg,
-                    lr_scale: dict[int, float] | None = None) -> list[torch.optim.Optimizer]:
+                    lr_scale: dict[int, float] | None = None,
+                    params: list[torch.nn.Parameter] | None = None) -> list[torch.optim.Optimizer]:
     """Muon or NorMuon (`cfg.optimizer`, casmi.optim) on the `hidden` weight matrices and AdamW on every
     other trained parameter (`requires_grad`), capturable in a CUDA graph (device learning rates, see device_lrs).
-    `lr_scale` (parameter id -> factor) scales some parameters' learning rates (their own groups). An optimiser
-    with no parameters to train is left out (a run that trains no hidden matrix has AdamW alone).
+    `lr_scale` (parameter id -> factor) scales some parameters' learning rates (their own groups). `params`: the
+    parameters to train, a subset of `model`'s (default all of them; `hidden` must lie within it), where one
+    model's parameters are split across optimisers stepped by different losses. An optimiser with no parameters to
+    train is left out (a run that trains no hidden matrix has AdamW alone).
 
     Muon's weights take decoupled weight decay `cfg.muon_wd` (cautious for NorMuon). Without it their
     norms grow without bound: orthogonalised updates have a fixed size whatever the weight's, and in the
@@ -115,7 +132,7 @@ def make_optimizers(model: torch.nn.Module, hidden: list[torch.nn.Parameter], cf
         raise ValueError(f"unknown optimizer {cfg.optimizer}; one of {OPTIMIZERS}")
     lr_scale = lr_scale or {}
     ids = {id(p) for p in hidden}
-    rest = [p for p in model.parameters() if id(p) not in ids and p.requires_grad]
+    rest = [p for p in (model.parameters() if params is None else params) if id(p) not in ids and p.requires_grad]
 
     def by_scale(params: list[torch.nn.Parameter]) -> dict[float, list[torch.nn.Parameter]]:
         out: dict[float, list[torch.nn.Parameter]] = {}
@@ -158,6 +175,38 @@ class GradNorms:
             norms.append(torch.linalg.vector_norm(torch.stack(torch._foreach_norm(grads))) if grads
                          else torch.zeros((), device=ps[0].device))
         return norms
+
+
+class Rewind:
+    """A copy of a run's trained state (parameters, optimiser state, `EMA`s) that `restore` writes back into the
+    same tensors, so CUDA graphs captured on them stay valid. Optimiser state made after the copy (a fresh run's
+    first steps create it) is zeroed, its initial value for AdamW and Muon. For warm-up calls that must not
+    advance a run (`casmi.cuda_graph.prewarm`: its calls are real steps)."""
+
+    def __init__(self, params: list[torch.nn.Parameter], opts: list[torch.optim.Optimizer], emas: list[EMA]):
+        self.opts, self.emas = opts, emas
+        self.live = [*params, *(t for e in emas for t in (*e.avg, e.n))]
+        with torch.no_grad():
+            self.saved = [t.detach().clone() for t in self.live]
+            self.state = [(t, t.detach().clone()) for t in self._opt_state()]  # holds the tensors: their ids stay theirs
+
+    def _opt_state(self) -> list[torch.Tensor]:
+        values = [v for opt in self.opts for s in opt.state.values() for v in s.values()]
+        if not all(isinstance(v, torch.Tensor) for v in values):
+            raise TypeError("optimiser state outside tensors cannot be rewound in place")
+        return values
+
+    @torch.no_grad()
+    def restore(self) -> None:
+        torch._foreach_copy_(self.live, self.saved)
+        known = {id(t) for t, _ in self.state}
+        if not known <= {id(t) for t in self._opt_state()}:
+            raise RuntimeError("optimiser state was replaced, not updated in place: a graph may hold the old tensors")
+        for t, saved in self.state:
+            t.copy_(saved)
+        for t in self._opt_state():
+            if id(t) not in known:
+                t.zero_()
 
 
 def ema_decay(cfg, steps_per_epoch: int) -> float:

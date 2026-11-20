@@ -13,7 +13,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from torch.utils.tensorboard import SummaryWriter
+from casmi.tb import SummaryWriter
 
 
 def scalars(row):

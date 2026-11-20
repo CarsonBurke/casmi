@@ -32,7 +32,7 @@ def inputs(tmp_path, monkeypatch):
         "pc_literature": rng.poisson(3, N_Q * N_C), "pc_patents": 0, "pc_synonyms": 1, "pc_n_cids": 1,
         "in_pubchem": True, "in_coconut": is_true & member_q[qid], "in_lotus": False, "in_library": False,
         "is_true": is_true,
-    })
+    }).with_columns(mkey=pl.col("ik14"))  # distinct structures: a metric key each (`tie_counts`)
     keys = pool.select("qid", "ik14")
     inv = keys.with_columns(inv_mean=pl.Series(rng.normal(size=N_Q * N_C) + 1.5 * is_true))
     fwd = keys.with_columns(fwd_ll=pl.Series(rng.normal(size=N_Q * N_C) + 4.0 * is_true))
@@ -50,7 +50,7 @@ def _run(monkeypatch, *args) -> None:
 
 
 def _mrr(table: pl.DataFrame, score: str) -> float:
-    return float(np.mean(1 / true_ranks(table, score)["rank"].to_numpy()))
+    return float(np.mean(1 / true_ranks(table.with_columns(mkey=pl.col("ik14")), score)["rank"].to_numpy()))
 
 
 def _stage1(paths, tmp_path, monkeypatch) -> pl.DataFrame:

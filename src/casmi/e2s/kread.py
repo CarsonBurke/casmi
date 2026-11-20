@@ -261,32 +261,45 @@ def margins(df: pl.DataFrame) -> np.ndarray:
 
 
 def s2_reads(index: dict, raw: dict) -> dict[str, np.ndarray]:
-    """S2 per member: own RR and top1; swap (mean over the list's other members as donors, both truths left out
-    of the rivals); whether its truth is listed drawn."""
+    """S2 per member (in member order): own RR and top1; swap (mean over the list's other members as donors, both
+    truths left out of the rivals); whether its truth is listed drawn. A member's rows are its list in position
+    order (`group_reads`), every member of a group over the same list, so a list offset is a position in each."""
     df = group_reads(index, raw, "s2")
-    members = {int(d["m"][0]): d for d in df.partition_by("m", maintain_order=True)}
-    out = {k: [] for k in ("own_rr", "own_top1", "swap_rr", "swap_top1", "drawn")}
-    groups: dict[int, list[int]] = {}
-    for m, d in members.items():
-        groups.setdefault(int(d["group"][0]), []).append(m)
-    one = lambda v, t, riv: rr_top1(np.array([(v[riv] > v[t]).sum()]), np.array([(v[riv] == v[t]).sum()]))  # noqa: E731
-    for m, d in members.items():
-        u, truth = d["u"].to_numpy(), int(d["truth"][0])
-        out["drawn"].append(bool(d["drawn"][truth]))
-        rr, top1 = one(u, truth, np.arange(len(u)) != truth)
-        out["own_rr"].append(rr[0])
-        out["own_top1"].append(top1[0])
-        srr, stop = [], []
-        for m2 in groups[int(d["group"][0])]:
-            if m2 == m:
-                continue
-            v, t2 = members[m2]["u"].to_numpy(), int(members[m2]["truth"][0])
-            a, b = one(v, truth, (np.arange(len(v)) != truth) & (np.arange(len(v)) != t2))
-            srr.append(a[0])
-            stop.append(b[0])
-        out["swap_rr"].append(np.mean(srr) if srr else np.nan)
-        out["swap_top1"].append(np.mean(stop) if stop else np.nan)
-    return {k: np.asarray(v) for k, v in out.items()}
+    m, u = df["m"].to_numpy(), df["u"].to_numpy()
+    _, start, count = np.unique(m, return_index=True, return_counts=True)  # sorted by m: each member's rows contiguous
+    mi = np.repeat(np.arange(len(start)), count)
+    off = np.arange(len(m)) - start[mi]
+    truth = df["truth"].to_numpy()[start].astype(np.int64)
+    group = df["group"].to_numpy()[start]
+
+    def rank(rows: np.ndarray, of: np.ndarray, t: np.ndarray, rival: np.ndarray, n: int):
+        """RR and top1 per unit `of` (n of them) of score row `t`'s u among rows `rows` that are rivals."""
+        v, vt = u[rows], u[t]
+        better = np.bincount(of, weights=rival & (v > vt), minlength=n).astype(np.int64)
+        tied = np.bincount(of, weights=rival & (v == vt), minlength=n).astype(np.int64)
+        return rr_top1(better, tied)
+
+    rows = np.arange(len(m))
+    own_rr, own_top1 = rank(rows, mi, (start + truth)[mi], off != truth[mi], len(start))
+    # Every ordered pair (a, b) of members of one group, a != b: a's truth under b's spectra.
+    order = np.argsort(group, kind="stable")
+    _, g_start, g_count = np.unique(group[order], return_index=True, return_counts=True)
+    per = np.repeat(g_count, g_count)  # each member's group size, in `order`
+    a = np.repeat(order, per)
+    first = np.repeat(np.repeat(g_start, g_count), per)
+    b = order[first + np.arange(len(a)) - np.repeat(np.cumsum(per) - per, per)]
+    a, b = a[a != b], b[a != b]
+    pi = np.repeat(np.arange(len(a)), count[b])  # pair of each expanded row
+    p_rows = start[b][pi] + np.arange(len(pi)) - np.repeat(np.cumsum(count[b]) - count[b], count[b])
+    p_off = p_rows - start[b][pi]
+    rival = (p_off != truth[a][pi]) & (p_off != truth[b][pi])
+    s_rr, s_top1 = rank(p_rows, pi, start[b][pi] + truth[a][pi], rival, len(a))
+    n_pairs = np.bincount(a, minlength=len(start))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        swap_rr = np.where(n_pairs > 0, np.bincount(a, weights=s_rr, minlength=len(start)) / n_pairs, np.nan)
+        swap_top1 = np.where(n_pairs > 0, np.bincount(a, weights=s_top1, minlength=len(start)) / n_pairs, np.nan)
+    return {"own_rr": own_rr, "own_top1": own_top1, "swap_rr": swap_rr, "swap_top1": swap_top1,
+            "drawn": df["drawn"].to_numpy()[start + truth].astype(bool)}
 
 
 def fp32_agreement(index: dict, raw: dict) -> dict:

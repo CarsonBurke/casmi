@@ -221,7 +221,7 @@ def _headline_inputs(seed: int = 0):
     s1 = np.where(truth, 10.0, rng.normal(size=len(qid)))  # every truth in the stage-1 shortlist
     full = pl.DataFrame({"qid": qid, "ik14": [f"K{c:02d}" for c in np.tile(np.arange(N_C), N_Q)], "is_true": truth,
                          "pc_literature": rng.poisson(3, len(qid)).astype(float), "pc_patents": 0.0, "pc_synonyms": 0,
-                         "rank_score": s1, "rank_score_non_np": s1})
+                         "rank_score": s1, "rank_score_non_np": s1}).with_columns(mkey=pl.col("ik14"))
     short = full.select(pl.col("rank_score").rank("ordinal", descending=True).over("qid") <= TOP).to_series().to_numpy()
     queries = pl.DataFrame({"qid": np.arange(N_Q, dtype=np.uint32), "pool": [("np", "pub")[q % 2] for q in range(N_Q)],
                             "cls": [CLASSES[q // 2 % 3] for q in range(N_Q)], "nn_lib": rng.uniform(0.3, 1.0, N_Q)})

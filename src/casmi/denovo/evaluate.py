@@ -166,7 +166,7 @@ def write_scalars(writer, prefix: str, values: dict, step: int = 0) -> None:
 
 
 def generate(args) -> None:
-    from torch.utils.tensorboard import SummaryWriter
+    from casmi.tb import SummaryWriter
 
     with SummaryWriter(str(args.out / 'tb'), flush_secs=30) as writer:
         _generate(args, writer)
@@ -392,7 +392,7 @@ def inverse_rank(products: pl.DataFrame, queries: pl.DataFrame, model, cfg: dict
 
 
 def rescore(args) -> None:
-    from torch.utils.tensorboard import SummaryWriter
+    from casmi.tb import SummaryWriter
 
     with SummaryWriter(str(args.out / 'tb'), flush_secs=30) as writer:
         _rescore(args, writer)

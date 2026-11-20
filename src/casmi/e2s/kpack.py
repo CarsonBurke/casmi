@@ -31,6 +31,7 @@ from numba.core import cgutils, types
 from numba.extending import intrinsic
 
 from casmi.batchbuf import layout, views
+from casmi.cache import random_access, read_ahead
 from casmi.chem import ELEMENTS
 from casmi.forward.data import (
     MATCH_ABS,
@@ -245,13 +246,18 @@ def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192) -
 
 
 class PackedStore(MolStore):
-    """A `pack_store` directory: a `MolStore` whose formulas are sorted by mass, plus `code` / `code_off`."""
+    """A `pack_store` directory: a `MolStore` whose formulas are sorted by mass, plus `code` / `code_off` (which
+    `read_ahead` reads too)."""
 
     def __init__(self, path: Path):
         super().__init__(path)
         assert json.loads((Path(path) / "packed.json").read_text())["formulas_sorted_by_mass"]
-        self.code = np.asarray(np.load(Path(path) / "code.npy", mmap_mode="r"))
+        self._mapped["code"] = np.load(Path(path) / "code.npy", mmap_mode="r")
+        self.code = np.asarray(self._mapped["code"])
         self.code_off = np.load(Path(path) / f"{CODE_GROUP}.npy")
+
+    def _record_columns(self) -> list[tuple[np.ndarray, np.ndarray]]:
+        return [*super()._record_columns(), (self._mapped["code"], self.code_off)]
 
 
 @dataclass
@@ -312,6 +318,16 @@ class PackedSpectra:
                    ce=np.asarray(spectra.ce, np.float32), precursor_mz=np.asarray(spectra.precursor_mz, np.float64),
                    charge=np.asarray(ad.charge, np.int64)[a], carrier_mass=np.asarray(ad.carrier_mass, np.float64)[a],
                    carrier_h=carrier_h[a], kept=keep)
+
+    def read_ahead(self, ids: np.ndarray) -> None:
+        """Starts reading these spectra's peaks (every per-peak column) into the page cache, the maps advised random
+        (`MolStore.read_ahead`, the same contract; the advice is idempotent, so given on every call). Nothing for a
+        pack built in memory."""
+        ids = np.unique(np.asarray(ids, np.int64))
+        for column in (self.mz, self.w, self.feat):
+            if column is not None:
+                random_access(column)
+                read_ahead(column, self.off[ids], self.off[ids + 1])
 
     def check(self, ids: np.ndarray) -> None:
         """Raises unless every spectrum of `ids` was kept: one left out would collate as a spectrum without peaks."""
@@ -612,6 +628,13 @@ class RaggedCollator:
         self._peaks = [("p_mz", np.asarray(spectra.mz), 1), ("p_w", np.asarray(spectra.w), 1)]
         if shape.peak_feats:
             self._peaks.append(("p_feat", np.asarray(spectra.feat).reshape(-1), shape.peak_feats))
+
+    def read_ahead(self, i_mol: np.ndarray, i_spec: np.ndarray) -> None:
+        """Starts reading what collating these instances will read (their molecules' records, their spectra's
+        peaks) into the page cache, without waiting (`PackedStore.read_ahead`, `PackedSpectra.read_ahead`): call it
+        for the next batch while collating this one."""
+        self.store.read_ahead(i_mol)
+        self.spectra.read_ahead(i_spec)
 
     def views(self, buf: np.ndarray) -> dict[str, np.ndarray]:
         """Views of a host batch using this collator's cached layout; no per-batch shape arithmetic."""

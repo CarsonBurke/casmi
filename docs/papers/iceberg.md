@@ -49,6 +49,10 @@ skeletal rearrangements and recombinations cannot be represented (Sec. 3.1).
 Inference / DAG decoding (Sec. 2.3, Eq. 3; Sec. 3.1): fragment probability is the product of step
 probabilities along its highest-likelihood path; a beam keeps the top 100 fragments at each depth; among
 isomeric fragments only the highest-scoring is kept; the final 100 most likely fragments go to Score.
+(Code at e2fc3a9, ICEBERG 2.1, differs: the beam is a global top-100 across depths with first-found
+deduplication; there is no > 2-heavy-atom filter in `magma/fragmentation.py`; and the MAGMa fragment hash is one
+WL iteration over element labels only, because of a `cur_hash`/`cur_hashes` typo (line 329), so distinct
+fragments can collide. See [ms-pred-code-2026-11](ms-pred-code-2026-11.md) 1.1 and 1.5.)
 
 ICEBERG Score (Eq. 4-7, 9): each fragment gets h_i = MLP([GNN(M), GNN(M) - GNN(S_i), GNN(S_i), onehot(b),
 Enc(f_i), Enc(f_0 - f_i)]); a Transformer over all fragments (3 layers; SI Table 9) outputs, per fragment and

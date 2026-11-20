@@ -10,12 +10,17 @@ chunks), so a group's truths are real rivals to each other. Each member is in L 
 (R: about `r_share` of scaffolds; an acyclic molecule is its own scaffold): the likelihood trains on L, ranking
 queries come from R.
 
-`rank_groups` of the groups that have at least two members, one of them in R, also get one shared candidate list
-of at most `cands` rows: the members' truths, then per member in turn its nearest database isomers, reach rows
-(`casmi.generate.reach`, the version it exports: the generator's products for the member as owner) that are a database
-compound, other reach rows, natural-product members of the formula and uniform isomers, by quota. A row that is a
-member under the metric (same key) or repeats a row already listed is skipped; a keyless reach row whose skeleton
-a member or another row of the group shares is dropped (it could be that compound), not keyed.
+`rank_groups` of the groups that have at least two members, one of them in R (eligible), also get one shared
+candidate list, and with `all_eligible` every eligible group does: the `rank_groups` drawn first and listed exactly
+as a build without it lists them, from the build's random stream, then the rest from a stream of their own
+(`list_tiers`, `tier_streams`). The rest's records follow the first tier's in packed/, so the first tier's packed
+rows are a build's without the rest too: S2 (ksel draws it from those lists), its reads and every edge count keyed
+by those rows stay valid. A list holds at most `cands` rows: the members' truths, then per member in turn its
+nearest database isomers, reach rows (`casmi.generate.reach`, the version it exports: the generator's products for
+the member as owner) that are a database compound, other reach rows, natural-product members of the formula and
+uniform isomers, by quota. A row that is a member under the metric (same key) or repeats a row already listed is
+skipped; a keyless reach row whose skeleton a member or another row of the group shares is dropped (it could be
+that compound), not keyed.
 
 Source parity (section 3): "generated" must not only ever label negatives.
 - A member of a novel owner (reach's `known` false: its world cut at its `r`, serving's C3) whose truth the
@@ -136,7 +141,7 @@ def records(smiles: pl.Series, workers: int, log=print) -> pl.DataFrame:
     featurising and appending those it lacks (at most 8 processes). Open the cache's `MolStore` after this, so its
     view covers the appended rows."""
     cache, distinct = mol_cache(), smiles.unique()
-    cached = cache.index().join(distinct.to_frame("smiles").lazy(), on="smiles", how="semi").select(pl.len()).collect().item()
+    cached = len(cache.found(distinct))
     log(f"{len(distinct)} distinct structures; {cached} in the shared molecule cache, {len(distinct) - cached} to featurise into it")
     idx = cache.rows(distinct, workers=min(workers, 8), chunk=256)
     log("featurised")
@@ -148,6 +153,7 @@ class GroupConfig:
     max_members: int = 6
     r_share: float = 0.25
     rank_groups: int = 20_000
+    all_eligible: bool = False  # list every eligible group: `rank_groups` of them first, as without it (`list_tiers`)
     cands: int = 64
     profile: int = 0  # > 0: stop before writing; time featurising and packing this many of the records (`profile`)
     seed: int = 0
@@ -170,6 +176,32 @@ def chunk_formulas(mols: np.ndarray, formula: np.ndarray, max_members: int, rng:
     return group
 
 
+def list_tiers(eligible: np.ndarray, rank_groups: int, all_eligible: bool, rng: np.random.Generator) -> list[np.ndarray]:
+    """The groups that get a list, in tiers (each sorted): `rank_groups` of `eligible` at random (the build's one
+    draw for them, consuming `rng` alike either way), then with `all_eligible` the rest."""
+    first = np.sort(rng.choice(eligible, min(rank_groups, len(eligible)), replace=False))
+    return [first, np.setdiff1d(eligible, first)] if all_eligible else [first]
+
+
+def tier_streams(rng: np.random.Generator, seed: int, tiers: int) -> list[np.random.Generator]:
+    """Each tier's random stream: the build's `rng` for the first, so its draws are a one-tier build's; tier t's
+    own (seed, t) after, so no later tier moves an earlier one's."""
+    return [rng, *(np.random.default_rng((seed, t)) for t in range(1, tiers))]
+
+
+def draw_truths(reachable: np.ndarray, tier: np.ndarray, rngs: list[np.random.Generator], target: float) -> tuple[np.ndarray, list[float]]:
+    """Which members' truths are listed as drawn (source parity): per tier t (`tier`: per member, -1 unlisted),
+    each of its `reachable` members with the probability that makes `target` the share of drawn truths among the
+    tier's list truths, one uniform per member from the tier's stream. Returns the flags and each tier's
+    probability."""
+    drawn, p = np.zeros(len(tier), bool), []
+    for t, r in enumerate(rngs):
+        in_t = tier == t
+        p.append(min(1.0, target * int(in_t.sum()) / max(int((reachable & in_t).sum()), 1)))
+        drawn |= reachable & in_t & (r.random(len(tier)) < p[t])
+    return drawn, p
+
+
 def generated_truth_share(owners: pl.DataFrame, budget: int = ROWS) -> float:
     """The share of served queries holding their truth in the list that hold it as a generated row only: class C3
     (the database lacks the truth) at the rate the generator writes a novel training owner's key within `budget`
@@ -181,18 +213,19 @@ def generated_truth_share(owners: pl.DataFrame, budget: int = ROWS) -> float:
 
 
 class Reach:
-    """Sealed reach tables (`casmi.generate.reach`, its VERSION) of a set of owners: their rows not `deleted` (main
+    """Sealed reach tables (`casmi.generate.reach`, its VERSION unless `version` pins the making they were sealed
+    under: the tables' layout is one across versions) of a set of owners: their rows not `deleted` (main
     rows, then self rows: seed -1) as columns, their seeds' stored SMILES, whether the generator wrote their own
     key within ROWS rows (`made`, `made_smiles`)."""
 
     COLUMNS = ("mol_id", "order", "key", "skel", "ident", "seed", "site", "sub", "db_row")
 
-    def __init__(self, path: Path, owners: np.ndarray):
+    def __init__(self, path: Path, owners: np.ndarray, version: int = VERSION):
         self.path = path
         inputs = json.loads((path / "manifest.json").read_text())["inputs"]
-        if inputs["version"] != VERSION or inputs["parameters"]["rows"] != ROWS:
+        if inputs["version"] != version or inputs["parameters"]["rows"] != ROWS:
             raise ValueError(f"{path}: reach rows of version {inputs['version']}, {inputs['parameters']['rows']} a list; "
-                             f"this reads version {VERSION}, {ROWS}")
+                             f"this reads version {version}, {ROWS}")
         want = pl.Series(np.asarray(owners).astype(np.uint32)).implode()
 
         def read(name: str) -> pl.LazyFrame:
@@ -330,7 +363,7 @@ def profile(out: Path, cfg: GroupConfig, smiles: pl.Series, stages: dict[str, fl
     timed on a random `cfg.profile` of those not in the shared cache (one process, µs per row); writes profile.json."""
     from casmi.e2s.kpack import pack_store
 
-    cached = mol_cache().index().join(smiles.to_frame("smiles").lazy(), on="smiles", how="semi").collect()
+    cached = mol_cache().found(smiles)
     missing = smiles.filter(~smiles.is_in(cached["smiles"].implode()))
     sample = missing.sample(min(cfg.profile, len(missing)), seed=cfg.seed).to_list()
     assert sample, "every record is cached: nothing to time"
@@ -355,7 +388,9 @@ def profile(out: Path, cfg: GroupConfig, smiles: pl.Series, stages: dict[str, fl
     print(json.dumps(result, indent=1), flush=True)
 
 
-def build(out: Path, cfg: GroupConfig, reach_dir: Path = REACH) -> None:
+def build(out: Path, cfg: GroupConfig, reach_dir: Path = REACH, reach_version: int = VERSION) -> None:
+    """`reach_version`: the making the reach tables in `reach_dir` must be of (`Reach`); an older one rebuilds a
+    build made on them (data/e2s/kgroups: v6, the splits root's tables)."""
     t0 = time.monotonic()
     out.mkdir(parents=True, exist_ok=True)
     stages: dict[str, float] = {}
@@ -398,18 +433,24 @@ def build(out: Path, cfg: GroupConfig, reach_dir: Path = REACH) -> None:
     keys = st["key"].to_list()
     log(f"{len(mols)} members in {group.max() + 1} groups; R {in_r.mean():.3f}; e180 {e180.mean():.3f}", "scaffolds")
 
-    # Groups that get a candidate list: >= 2 members, one in R.
+    # Groups that get a candidate list: >= 2 members, one in R; in tiers, each drawing from its own stream.
     size = np.bincount(group)
     has_r = np.bincount(group, weights=in_r) > 0
     eligible = np.flatnonzero((size >= 2) & has_r)
-    ranked = np.sort(rng.choice(eligible, min(cfg.rank_groups, len(eligible)), replace=False))
-    log(f"{len(eligible)} groups eligible for lists; {len(ranked)} drawn")
+    tiers = list_tiers(eligible, cfg.rank_groups, cfg.all_eligible, rng)
+    rngs = tier_streams(rng, cfg.seed, len(tiers))
+    ranked = np.sort(np.concatenate(tiers))
+    tier_of = np.full(len(size), -1, np.int64)
+    for t, gs in enumerate(tiers):
+        tier_of[gs] = t
+    log(f"{len(eligible)} groups eligible for lists; {len(ranked)} listed, by tier {[len(t) for t in tiers]}")
     pos = np.argsort(group, kind="stable")
     g_start = np.r_[0, np.cumsum(size)]
-    in_list = np.isin(group, ranked)
+    m_tier = tier_of[group]
+    in_list = m_tier >= 0
     listed = np.flatnonzero(in_list)
 
-    reach = Reach(reach_dir, mols[in_list])
+    reach = Reach(reach_dir, mols[in_list], reach_version)
     reach.check(store_inputs(store, SPLITS))
     log(f"reach rows for {len(reach.mols)} of {len(listed)} list members", "sources")
     # Source parity: the truths of novel owners (a world cut at their `r`: serving's C3, the database lacks the
@@ -418,11 +459,10 @@ def build(out: Path, cfg: GroupConfig, reach_dir: Path = REACH) -> None:
     novel = ~pl.DataFrame({"mol_id": mols.astype(np.uint32)}).join(reach.owners, on="mol_id", how="left", maintain_order="left")["known"].fill_null(True).to_numpy()
     reachable = in_list & novel & (made >= 0) & np.array([s is not None for s in made_smiles])
     target = generated_truth_share(reach.owners)
-    p_drawn = min(1.0, target * len(listed) / max(int(reachable.sum()), 1))
-    drawn_truth = reachable & (rng.random(len(mols)) < p_drawn)
+    drawn_truth, p_drawn = draw_truths(reachable, m_tier, rngs, target)
     log(f"truths made within {ROWS} rows: {reachable.sum()} of {len(listed)}; serving's generated share {target:.3f}; "
-        f"listed as drawn {drawn_truth.sum()} (p {p_drawn:.3f})")
-    first, runs = prefix(store, a.group[mols[pos[g_start[ranked]]]], 256)
+        f"listed as drawn {drawn_truth.sum()} (p by tier {[round(p, 3) for p in p_drawn]})")
+    prefixes = [prefix(store, a.group[mols[pos[g_start[gs]]]], 256) for gs in tiers]
     log("uniform prefixes", "prefix")
     # A member's truth drawing is its store row's where it has one, and so is its skeleton.
     member_skel = np.zeros(len(mols), np.uint64)
@@ -433,32 +473,34 @@ def build(out: Path, cfg: GroupConfig, reach_dir: Path = REACH) -> None:
     assert (member_skel[listed] != 0).all(), "a member truth without a skeleton"
     log("member skeletons", "member_skeletons")
 
-    # Pass 1: per group, an over-full list of rivals by quota (1.5x), keyed where known.
+    # Pass 1: per group, an over-full list of rivals by quota (1.5x), keyed where known; tier by tier, each group's
+    # draws from its tier's stream.
     cands = Candidates(store.ik14, store.skel)
     reach_seen = 0
-    for j, g in enumerate(ranked.tolist()):
-        idx = pos[g_start[g]:g_start[g + 1]]
-        quota = (cfg.cands - len(idx)) // len(idx)
-        # The members' own database identities (representative rows): no member's compound is another's rival.
-        # Database rows carry the store's InChIKey, not the metric key, so a key match alone would miss some.
-        owns = own[idx][own[idx] >= 0]
-        for i in idx.tolist():
-            m = int(mols[i])
-            want = {k: int(np.ceil(1.5 * share * quota)) for k, share in QUOTA}
-            near = a.knn[m]
-            near = near[(near >= 0) & ~np.isin(near, owns)]
-            cands.add_db(g, NEAREST, m, near[~store.blocked[near]][: want[NEAREST]])
-            # A truth listed as drawn is no seed: serving would have no self rows for it.
-            rr = reach.rows(m, self_rows=not drawn_truth[i])
-            reach_seen += rr.height > 0
-            cands.add_reach(g, m, rr, owns, want[REACH_DB], want[REACH_GEN], rng)
-            nps = index.members(int(a.group[m]))
-            nps = nps[~np.isin(nps, owns) & ~store.blocked[nps]]
-            cands.add_db(g, NP_KIND, m, rng.permutation(nps)[: want[NP_KIND]])
-            uni = first[runs[j]:runs[j + 1]]
-            cands.add_db(g, UNIFORM, m, rng.permutation(uni[~np.isin(uni, owns)])[: quota])
-        if j % 2000 == 0:
-            log(f"lists {j}/{len(ranked)}")
+    for t, (gs, r, (first, runs)) in enumerate(zip(tiers, rngs, prefixes, strict=True)):
+        for j, g in enumerate(gs.tolist()):
+            idx = pos[g_start[g]:g_start[g + 1]]
+            quota = (cfg.cands - len(idx)) // len(idx)
+            # The members' own database identities (representative rows): no member's compound is another's rival.
+            # Database rows carry the store's InChIKey, not the metric key, so a key match alone would miss some.
+            owns = own[idx][own[idx] >= 0]
+            for i in idx.tolist():
+                m = int(mols[i])
+                want = {k: int(np.ceil(1.5 * share * quota)) for k, share in QUOTA}
+                near = a.knn[m]
+                near = near[(near >= 0) & ~np.isin(near, owns)]
+                cands.add_db(g, NEAREST, m, near[~store.blocked[near]][: want[NEAREST]])
+                # A truth listed as drawn is no seed: serving would have no self rows for it.
+                rr = reach.rows(m, self_rows=not drawn_truth[i])
+                reach_seen += rr.height > 0
+                cands.add_reach(g, m, rr, owns, want[REACH_DB], want[REACH_GEN], r)
+                nps = index.members(int(a.group[m]))
+                nps = nps[~np.isin(nps, owns) & ~store.blocked[nps]]
+                cands.add_db(g, NP_KIND, m, r.permutation(nps)[: want[NP_KIND]])
+                uni = first[runs[j]:runs[j + 1]]
+                cands.add_db(g, UNIFORM, m, r.permutation(uni[~np.isin(uni, owns)])[: quota])
+            if j % 2000 == 0:
+                log(f"tier {t}: lists {j}/{len(gs)}")
     c = cands.frame()
     log(f"pass 1: {c.height} rows; {reach_seen} of {len(listed)} list members with reach rows", "draw")
     pass1 = c.height
@@ -518,17 +560,23 @@ def build(out: Path, cfg: GroupConfig, reach_dir: Path = REACH) -> None:
     c = c.with_columns(smiles=pl.Series(smiles.tolist(), dtype=pl.String)).filter(pl.col("smiles").is_not_null())
     log(f"{int(drawn.sum())} rows drawn, {undrawable} undrawable (left out)", "drawings")
 
-    # Records, packed: every member truth (its database form, and its drawing where its list presents it so),
-    # then the candidates' distinct drawings.
+    # Records, packed: every member truth (its database form), then per tier its truths' drawings where its lists
+    # present them so and its candidates' drawings, each record once (where first met): a tier's rows do not move
+    # with the tiers after it.
     list_smiles = [s if d else t for s, d, t in zip(made_smiles, drawn_truth.tolist(), truth_smiles, strict=True)]
     truths = pl.DataFrame({"mol_id": mols, "group": group, "formula": formula, "split": np.where(in_r, "R", "L"),
                            "e180": e180, "smiles": truth_smiles, "list_smiles": list_smiles, "drawn": drawn_truth,
                            "key": keys, "spectra": [by_mol[int(m)].tolist() for m in mols]},
                           schema_overrides={"spectra": pl.List(pl.Int64)})
-    smiles = pl.Series(list(dict.fromkeys(truth_smiles + [s for s, d in zip(made_smiles, drawn_truth.tolist(), strict=True) if d]
-                                          + c["smiles"].to_list())), dtype=pl.String)
+    c_tier = tier_of[c["group"].to_numpy()]
+    order = list(truth_smiles)
+    for t in range(len(tiers)):
+        order += [made_smiles[i] for i in np.flatnonzero(drawn_truth & (m_tier == t)).tolist()]
+        order += c.filter(pl.Series(c_tier == t))["smiles"].to_list()
+    smiles = pl.Series(list(dict.fromkeys(order)), dtype=pl.String)
     log(f"{len(smiles)} distinct records", "checks")
     counts = {"members": len(mols), "list_members": len(listed), "list_groups": len(ranked), "eligible_groups": len(eligible),
+              "tiers": [len(t) for t in tiers],
               "reach_members": reach_seen, "truths_made": int(reachable.sum()), "truths_drawn": int(drawn_truth.sum()),
               "generated_truth_share": target, "p_drawn": p_drawn, "pass1_rows": pass1,
               "kept_rows": c.height, "drawn_rows": int(c["drawn"].sum()), "undrawable": undrawable, "records": len(smiles)}
@@ -581,7 +629,7 @@ def build(out: Path, cfg: GroupConfig, reach_dir: Path = REACH) -> None:
                "drawn_by_kind": {KINDS[x]: n for x, n in c.filter("drawn").group_by("kind").len().sort("kind").iter_rows()},
                "list_truths_drawn": float(truth_rows["drawn"].mean()),
                "packed_records": len(refs), "unfeaturisable": bad, "spectra": int(len(ids)), "leak": leak,
-               "reach": {"path": str(reach_dir), "manifest_rows": json.loads((reach_dir / "manifest.json").read_text()).get("rows")},
+               "reach": {"path": str(reach_dir), "version": reach_version, "manifest_rows": json.loads((reach_dir / "manifest.json").read_text()).get("rows")},
                "seconds": time.monotonic() - t0}
     (out / "build.json").write_text(json.dumps(summary, indent=1, default=str) + "\n")
     log(json.dumps(summary, default=str))
@@ -590,11 +638,16 @@ def build(out: Path, cfg: GroupConfig, reach_dir: Path = REACH) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--reach", type=Path, default=REACH, help="sealed reach tables (reach.VERSION)")
+    ap.add_argument("--reach", type=Path, default=REACH, help="sealed reach tables")
+    ap.add_argument("--reach-version", type=int, default=VERSION,
+                    help="the making the reach tables must be of (default reach.VERSION; 6 rebuilds data/e2s/kgroups)")
     for f, v in asdict(GroupConfig()).items():
-        ap.add_argument(f"--{f.replace('_', '-')}", type=type(v), default=v)
+        if isinstance(v, bool):
+            ap.add_argument(f"--{f.replace('_', '-')}", action=argparse.BooleanOptionalAction, default=v)
+        else:
+            ap.add_argument(f"--{f.replace('_', '-')}", type=type(v), default=v)
     args = ap.parse_args()
-    build(args.out, GroupConfig(**{f: getattr(args, f) for f in asdict(GroupConfig())}), args.reach)
+    build(args.out, GroupConfig(**{f: getattr(args, f) for f in asdict(GroupConfig())}), args.reach, args.reach_version)
 
 
 if __name__ == "__main__":

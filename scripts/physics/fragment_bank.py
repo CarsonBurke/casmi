@@ -1,0 +1,173 @@
+"""Build a shared ragged peak–fragment bank for one frozen candidate roster."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from contextlib import ExitStack
+from pathlib import Path
+
+import numpy as np
+import polars as pl
+
+from casmi import usage
+from casmi.cache import random_access, read_ahead
+from casmi.e2s.explain import scan_peaks
+from casmi.e2s.fragment_channel import STREAMS, FragmentGraph
+from casmi.e2s.fragment_overflow import ExactFragmentStore
+from casmi.e2s.kpack import PackedSpectra
+from casmi.e2s.simulated_peaks import from_synth2
+from casmi.forward.spectrum_subset import SpectrumSubset
+from casmi.molstore import mol_cache
+from casmi.receipt import file_digest
+from casmi.spectra import AdductVocab, CORPUS
+
+RECORD_COLUMNS = (
+    ("formulas", "formula_off"), ("formula_mass", "formula_off"), ("atom_feat", "atom_off"),
+    ("bonds", "bond_off"), ("bond_feat", "bond_off"), ("frag_lo", "frag_off"), ("frag_hi", "frag_off"),
+    ("frag_formula", "frag_off"), ("frag_cuts", "frag_off"), ("frag_cut_bonds", "frag_off"),
+)
+
+
+def bind_views(roster):
+    """Exact physical graph/scan requests in sorted graph order, plus each pair's view references."""
+    if roster.select("qid", "drawing_id").is_duplicated().any():
+        raise ValueError("A fragment bank needs unique query/drawing identities")
+    lengths = roster["spectrum_rows"].list.len().to_numpy()
+    if roster["spectrum_rows"].null_count():
+        raise ValueError("Missing spectrum list in a bound roster")
+    views = (roster.select("row", "fragment_status", spectrum_row="spectrum_rows")
+             .explode("spectrum_row", empty_as_null=False))
+    requested = (views.filter(pl.col("fragment_status").is_in([0, 1])).select("row", "spectrum_row")
+                 .drop_nulls().unique().sort("row", "spectrum_row").with_row_index("view"))
+    if requested.is_empty():
+        raise ValueError("No registered fragment views in this roster")
+    return requested, np.r_[0, np.cumsum(lengths)], views.join(
+        requested, on=["row", "spectrum_row"], how="left", maintain_order="left", validate="m:1"
+    )["view"].cast(pl.Int64).fill_null(-1).to_numpy()
+
+
+def measure(roster_path, out, synth2=None, profile_per_cell=0):
+    roster = pl.read_parquet(roster_path, columns=["qid", "drawing_id", "row", "fragment_status", "spectrum_rows"])
+    receipt = json.loads(roster_path.with_name("usage.json").read_text())
+    if profile_per_cell:
+        groups = (pl.read_parquet("data/eval_lists/v1/queries.parquet", columns=["qid", "pool", "cls"])
+                  .join(roster.select("qid").unique(), on="qid")
+                  .with_columns(order=pl.col("qid").hash(17)).sort("order", "qid")
+                  .group_by("pool", "cls", maintain_order=True).head(profile_per_cell))
+        roster = roster.join(groups.select("qid"), on="qid", how="semi", maintain_order="left")
+    cache = mol_cache()
+    if (receipt["fragment_cache"], receipt["cache_generation"]) != (cache.root.name, cache.generation()):
+        raise ValueError("Rebind the roster to the current shared fragment generation")
+    store = ExactFragmentStore(cache)
+    if "overflow_rows" in receipt and (
+        receipt["overflow_generation"], receipt["overflow_rows"]
+    ) != (store.overflow.generation(), len(store.extra)):
+        raise ValueError("Rebind the roster to the current depth-three extension")
+    for key, _ in RECORD_COLUMNS:
+        random_access(store._mapped[key])
+    requests, pair_off, pair_view = bind_views(roster)
+    scans, view_scan = np.unique(requests["spectrum_row"].to_numpy(), return_inverse=True)
+    path = CORPUS / "spectra_store"
+    vocab = (path / "adducts.txt").read_bytes()
+    vocabulary = hashlib.sha256(vocab).hexdigest()
+    if synth2 is None:
+        if receipt.get("spectra_namespace", "corpus") != "corpus":
+            raise ValueError("The roster does not name physical corpus scans")
+        spectra = SpectrumSubset(path, scans, expected_vocabulary_sha256=vocabulary)
+        known = np.flatnonzero(spectra.adduct_id >= 0)
+        known = known[np.abs(spectra.adducts.charge[spectra.adduct_id[known]]) == 1]
+        packed = PackedSpectra.build(spectra, known)
+        source = {"kind": "corpus", "stamps": spectra.source_stamps}
+    else:
+        source = {"kind": "synth2", "build": file_digest(synth2 / "build.json")}
+        if receipt.get("spectra_namespace") != source:
+            raise ValueError("The synthetic roster is not bound to this synth2 generation")
+        packed = from_synth2(synth2, scans, AdductVocab(vocab.decode().split("\n")))
+    mz, query, weight = zip(*(scan_peaks(packed, i) for i in range(len(scans))), strict=True)
+    real = packed.kept & np.array([len(x) > 0 and np.isfinite(x).all() for x in weight])
+    bad = np.r_[~real[view_scan], False]
+    pair_view = np.where(bad[pair_view], -1, pair_view)
+    atom_row = requests["row"].to_numpy()
+    state = store.status[atom_row]
+    if not np.isin(state, [0, 1]).all():
+        raise ValueError("The roster has a stale registered fragment status")
+    capped = (state == 1) & ~np.isin(atom_row, list(store.extra))
+    edge_off = np.zeros(len(requests) + 1, np.int64)
+    bounds = np.r_[0, np.flatnonzero(atom_row[1:] != atom_row[:-1]) + 1, len(atom_row)]
+    with ExitStack() as stack:
+        streams = {name: stack.enter_context(open(out / f"{name}.bin", "wb")) for name in STREAMS}
+        f_base = 0
+        for g, (a, b) in enumerate(zip(bounds[:-1], bounds[1:], strict=True)):
+            if g % 256 == 0:
+                draws = atom_row[bounds[g:min(g + 256, len(bounds) - 1)]]
+                for name, index in RECORD_COLUMNS:
+                    offsets = getattr(store, index)
+                    read_ahead(store._mapped[name], offsets[draws], offsets[draws + 1])
+            if not real[view_scan[a:b]].any():
+                continue
+            graph = FragmentGraph(store, atom_row[a])
+            hits = []
+            for v in range(a, b):
+                scan = view_scan[v]
+                if not real[scan]:
+                    continue
+                peak, frag, attrs = graph.match(mz[scan], packed.precursor_mz[scan], packed.charge[scan],
+                                                packed.carrier_mass[scan], packed.carrier_h[scan])
+                hits.append((v, peak, frag, attrs))
+            fragments = np.unique(np.concatenate([frag for _, _, frag, _ in hits]))
+            f_end = f_base + len(fragments)
+            if f_end > np.iinfo(np.int32).max:
+                raise OverflowError("Use separate fragment banks before the int32 fragment basis fills")
+            graph.features(fragments).astype(np.float16).tofile(streams["fragment"])
+            for v, peak, frag, attrs in hits:
+                peak.tofile(streams["edge_peak"])
+                (np.searchsorted(fragments, frag) + f_base).astype(np.int32).tofile(streams["edge_fragment"])
+                attrs.astype(np.float16).tofile(streams["ion"])
+                edge_off[v + 1] = len(peak)
+            f_base = f_end
+    arrays = {
+        "pair_off": pair_off, "pair_view": pair_view, "view_scan": view_scan,
+        "view_quality": (1 - capped / 3).astype(np.float16),
+        "scan_off": np.r_[0, np.cumsum([len(x) for x in mz])],
+        "query": np.concatenate(query).astype(np.float16), "weight": np.concatenate(weight).astype(np.float16),
+        "peak_mz": np.concatenate(mz).astype(np.float64),
+        "edge_off": np.cumsum(edge_off),
+    }
+    for name, arr in arrays.items():
+        np.save(out / f"{name}.npy", arr)
+    roster.select("qid", "drawing_id").write_parquet(out / "pairs.parquet")
+    requests.write_parquet(out / "views.parquet")
+    return {"roster": file_digest(roster_path), "keys": file_digest(out / "pairs.parquet"), "pairs": len(roster),
+            "peak_basis": {name: file_digest(out / name) for name in ("views.parquet", "peak_mz.npy")},
+            "supported_views": int(real[view_scan].sum()), "fragment_generation": cache.generation(),
+            "overflow_generation": store.overflow.generation(), "overflow_rows": len(store.extra),
+            "edges": int(arrays["edge_off"][-1]), "fragments": f_base,
+            "vocabulary_sha256": vocabulary, "spectra_source": source,
+            "queries": roster["qid"].n_unique(), "profile_per_cell": profile_per_cell,
+            "edge_counts_per_view": np.quantile(np.diff(arrays["edge_off"]), [.5, .9, .99, 1]).tolist(),
+            "stream_bytes": {name: (out / f"{name}.bin").stat().st_size for name in STREAMS}}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("roster", type=Path)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--synth2", type=Path, help="Registered synthetic acquisition store for a synth2-bound roster")
+    parser.add_argument("--profile-per-cell", type=int, default=0, help="Entire measured v1 lists per source/class for a resource profile")
+    args = parser.parse_args()
+    if args.profile_per_cell < 0 or (args.profile_per_cell and args.synth2):
+        parser.error("Profiles use a nonnegative measured-list count")
+    args.out.mkdir(parents=True, exist_ok=True)
+    if any(args.out.iterdir()):
+        parser.error("Use an empty output directory")
+    with usage.Scope() as scope:
+        report = measure(args.roster, args.out, args.synth2, args.profile_per_cell)
+    report.update(scope=scope.report(), main=usage.process())
+    (args.out / "build.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps(report, indent=2))
+
+
+if __name__ == "__main__":
+    main()

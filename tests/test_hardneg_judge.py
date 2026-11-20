@@ -61,9 +61,16 @@ def test_grouped_softmax_gradient():
     assert result["objective"] < fit_cached.objective(np.zeros(4), x, *bounds, fit_cached.L2)[0]
 
 
+def _has_module(name):
+    try:
+        return importlib.util.find_spec(name) is not None
+    except ModuleNotFoundError:
+        return False
+
+
 def test_native_pairtable_and_list_update(tmp_path):
     aligned = os.environ.get("CASMI_C2_NATIVE_SRC")
-    if not aligned and importlib.util.find_spec("casmi.aligned") is None:
+    if not aligned and not _has_module("casmi.aligned.head"):
         pytest.skip(
             "set CASMI_C2_NATIVE_SRC to the c2-rank checkout's src to test its optional native reader"
         )

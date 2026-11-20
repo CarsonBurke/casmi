@@ -124,7 +124,7 @@ def test_no_item_likelihood_is_uniform_with_finite_zero_gradients():
 
 
 def test_finite_item_likelihood_matches_legacy_point_density_law():
-    from casmi.forward.model import mixture_likelihood
+    from casmi.forward.likelihood import mixture_likelihood
     logits = torch.linspace(-1.0, 1.0, ITEMS)[None]
     args = (likelihood_batch(), logits, torch.tensor([-2.0]), torch.zeros((1, 2)),
             torch.tensor([math.log(4.0)]), torch.tensor(math.log(0.0005)))

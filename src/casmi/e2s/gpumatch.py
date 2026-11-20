@@ -26,6 +26,7 @@ import torch
 
 from casmi.batchbuf import TORCH_DTYPES
 from casmi.chem import ELECTRON
+from casmi.cuda_graph import GraphedStep, StaticBatch
 from casmi.forward.data import (
     I_H,
     I_O,
@@ -47,35 +48,61 @@ from casmi.forward.data import (
 from casmi.molstore import MAX_K, N_ATOM_FEAT
 
 
-def columns(device) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Per item column: H shift, water losses, carrier (0: proton), float64 on `device` (made there: a CPU
-    constant copied in would break CUDA-graph capture; float64 so that every product below is float64)."""
-    j = torch.arange(ITEMS, device=device, dtype=torch.float64)
-    return (torch.div(j, N_LOSS * N_CARRIER, rounding_mode="floor") - (N_H // 2),
-            torch.remainder(torch.div(j, N_CARRIER, rounding_mode="floor"), N_LOSS), torch.remainder(j, N_CARRIER))
+def columns(device, dtype=torch.float64) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Per item column: H shift, water losses, carrier (0: proton), on `device` (made there: a CPU constant copied
+    in would break CUDA-graph capture), in `dtype`: float64 so that every product with them is float64, or an
+    integer type for exact counting."""
+    # Integer arithmetic, then the dtype: a compiled graph inlines these into every (row, item) element, where
+    # float64 floor division costs tens of instructions at consumer GPUs' fp64 rate.
+    j = torch.arange(ITEMS, device=device)
+    return tuple(c.to(dtype) for c in (j // (N_LOSS * N_CARRIER) - N_H // 2, j // N_CARRIER % N_LOSS, j % N_CARRIER))
 
 
 SCALE = 16384.0  # spectrum stride of the sort key: above any ion m/z
+# A row's item columns (`item_table`'s `cols`, int8): COL_ALL (negative) every item; else the column field
+# (cols & 3: COL_PROTON, COL_CARRIER or COL_EITHER) and, with COL_PLAIN set, only the shift-0, loss-0 items (a lattice
+# row's: every H and H2O variant of a lattice subformula is a row of its own).
+COL_ALL, COL_PROTON, COL_CARRIER, COL_EITHER, COL_PLAIN = -1, 0, 1, 2, 4
+
+
+def item_mz(mass, charge, carrier_mass, shift, loss, k):
+    """Item m/z of rows of neutral `mass` (float64) in item columns (`columns`' shift, loss, carrier), for a
+    spectrum's float64 charge and carrier mass (NaN: none), all broadcast: `item_table`'s, element by element (so a
+    row's m/z here is bitwise its table entry)."""
+    has_carrier = ~torch.isnan(carrier_mass)
+    carrier = torch.where(has_carrier, carrier_mass, torch.zeros_like(carrier_mass))
+    delta = torch.where(k == 0, torch.sign(charge) * M_H, carrier)
+    return mass + shift * M_H - loss * M_H2O + delta - charge * ELECTRON
 
 
 def item_table(mass, h, o, charge, carrier_mass, carrier_h, p_mz, max_water: int = N_LOSS - 1,
-               tol_ppm: float = MATCH_PPM, tol_abs: float = MATCH_ABS):
+               tol_ppm: float = MATCH_PPM, tol_abs: float = MATCH_ABS, cap_shift=None, cols=None):
     """Per row (float64 mass, H and O counts; its spectrum's charge, carrier mass (NaN: none), carrier H and
     precursor m/z): item m/z (R, ITEMS), monotone in mass along every column, and validity, as
-    `casmi.forward.data.item_table` plus the precursor cap of `Collator.match`."""
+    `casmi.forward.data.item_table` plus the precursor cap of `Collator.match`. `cap_shift` (R,) float64: an isotope
+    sub-row's offset above its monoisotopic row (`casmi.forward.kinetics`), which the precursor cap subtracts: a
+    satellite is valid exactly where its monoisotopic item is (the precursor's own isotopes pass the isolation).
+    `cols` (R,) int8: the items a row is valid in (`COL_ALL`, ...): an isotope sub-row's centroid is one ion's, and
+    where the proton's and the carrier's differ it is the carrier's alone; a lattice row holds its plain items."""
     dev = mass.device
-    shift, loss, k = columns(dev)
-    charge = charge.to(torch.float64)[:, None]
-    sign = torch.sign(charge)
+    m = item_mz(mass[:, None], charge.to(torch.float64)[:, None], carrier_mass[:, None], *columns(dev))
+    # The column and the counts in int32: the same small integers as in float64, compared exactly at the integer
+    # rate (a compiled graph evaluates these per (row, item) element; float64 runs at 1/64 of float32 on consumer
+    # GPUs). Only the masses are float64.
+    shift, loss, k = columns(dev, torch.int32)
+    proton = k == 0
     has_carrier = ~torch.isnan(carrier_mass)[:, None]
-    carrier = torch.where(has_carrier, carrier_mass[:, None], torch.zeros_like(carrier_mass[:, None]))
-    delta = torch.where(k == 0, sign * M_H, carrier)
-    dh = torch.where(k == 0, sign, carrier_h.to(torch.float64)[:, None])
-    m = mass[:, None] + shift * M_H - loss * M_H2O + delta - charge * ELECTRON
-    n_h = h.to(torch.float64)[:, None] + shift + dh - 2 * loss
-    valid = (loss <= max_water) & (o[:, None] >= loss) & ((k == 0) | has_carrier) & (n_h >= 0) & (m > 1.0)
+    dh = torch.where(proton, torch.sign(charge.to(torch.int32)[:, None]), carrier_h.to(torch.int32)[:, None])
+    n_h = h.to(torch.int32)[:, None] + shift + dh - 2 * loss
+    valid = (loss <= max_water) & (o.to(torch.int32)[:, None] >= loss) & (proton | has_carrier) & (n_h >= 0)
     p = p_mz[:, None]
-    valid &= m <= p + torch.clamp(tol_ppm * 1e-6 * p, min=tol_abs)
+    capped = m if cap_shift is None else m - cap_shift[:, None]
+    valid &= (capped > 1.0) & (capped <= p + torch.clamp(tol_ppm * 1e-6 * p, min=tol_abs))
+    if cols is not None:
+        c = cols.to(torch.int32)[:, None]
+        field = c & 3
+        plain = ((c & COL_PLAIN) == 0) | ((shift == 0) & (loss == 0))
+        valid &= (c < 0) | (((field == COL_EITHER) | (k == field)) & plain)
     return m, valid
 
 
@@ -148,7 +175,7 @@ def expand(v: dict[str, torch.Tensor], shape) -> tuple[dict[str, torch.Tensor], 
     b["bond_tok"] = torch.where(bv[:, None], tok0[bm][:, None] + 1 + bl, 0).int()
     b["bond_u"] = torch.where(bv, bl[:, 0], 0).to(u8)
     b["bond_feat"] = torch.where(bv[:, None], v["bond_feat"].view(u8), 0)
-    _, _, uvalid, ustart = segments(nu, shape.formulas)
+    umol, _, uvalid, ustart = segments(nu, shape.formulas)
     b["formula_vec"] = torch.where(uvalid[:, None], v["formulas"], 0)
     fmass = torch.where(uvalid, v["formula_mass"], 0.0)
 
@@ -163,6 +190,10 @@ def expand(v: dict[str, torch.Tensor], shape) -> tuple[dict[str, torch.Tensor], 
     cb = v["frag_cut_bonds"].long()
     b["frag_cut_bonds"] = _put(SL, -1, torch.int32, (fslot, torch.where(cb >= 0, cb + bstart[fm][:, None], -1)), trail=(MAX_K,))
     b["frag_formula"] = _put(SL, 0, torch.int32, (fslot, v["frag_formula"].long() + ustart[fm]))
+    # Per slot its formula, `formulas` (out of range) for padding slots; per formula its molecule.
+    U = shape.formulas
+    x = {"slot_formula": _put(SL, U, torch.int64, (fslot, v["frag_formula"].long() + ustart[fm])),
+         "formula_mol": torch.where(uvalid, umol, 0)}
 
     # Instances: conditions from their spectrum (padding as `Collator` pads).
     ivalid = torch.arange(S, device=dev) < n_inst
@@ -178,8 +209,9 @@ def expand(v: dict[str, torch.Tensor], shape) -> tuple[dict[str, torch.Tensor], 
     pmz = torch.where(ivalid, v["s_pmz"][isp], 0.0)
     b["precursor_mz"] = pmz.float()
     b["log_range"] = torch.where(ivalid, torch.log(pmz + 2.0), math.log(2.0)).float()
-    x = {"spec_charge": charge, "spec_carrier_mass": torch.where(ivalid, v["s_carrier_mass"][isp], 0.0),
-         "spec_carrier_h": torch.where(ivalid, v["s_carrier_h"][isp].long(), 0), "spec_pmz": pmz}
+    x |= {"spec_charge": charge, "spec_carrier_mass": torch.where(ivalid, v["s_carrier_mass"][isp], 0.0),
+          "spec_carrier_h": torch.where(ivalid, v["s_carrier_h"][isp].long(), 0), "spec_pmz": pmz, "inst_spec": isp,
+          "inst_mol_formula": torch.where(ivalid, ustart[im] + nu[im] - 1, 0).clamp(min=0)}
 
     # Item rows: per instance, its molecule's formulas (mass order).
     rs, rl, rv, rstart = segments(torch.where(ivalid, nu[im], 0), R)
@@ -188,6 +220,7 @@ def expand(v: dict[str, torch.Tensor], shape) -> tuple[dict[str, torch.Tensor], 
     x["row_mass"] = torch.where(rv, fmass[fidx], 0.0)
     x["row_h"] = torch.where(rv, b["formula_vec"][fidx, I_H].long(), 0)
     x["row_o"] = torch.where(rv, b["formula_vec"][fidx, I_O].long(), 0)
+    x["row_formula"] = fidx
     # Pairs: per instance, every fragment of its molecule against the instance's row of the fragment's formula,
     # the fragments taken in formula order (a stable sort of the batch's fragments by molecule, then formula). So
     # `pair_row` is nondecreasing (the padding pairs, last, read the dummy row R - 1) and an item row's pairs are
@@ -206,45 +239,76 @@ def expand(v: dict[str, torch.Tensor], shape) -> tuple[dict[str, torch.Tensor], 
     b["peak_spec"] = torch.where(qv, qs, S - 1).int()
     b["peak_w"] = torch.where(qv, v["p_w"][up], 0.0)
     x["peak_mz"] = torch.where(qv, v["p_mz"][up], 0.0)
+    x["peak_u"] = up
     if shape.peak_feats:
         b["peak_feat"] = torch.where(qv[:, None], v["p_feat"][up], 0.0)
+    # Distinct spectra and their peaks (what a per-spectrum computation reads, once however many instances share a
+    # spectrum). Slots past the batch's spectra and peaks hold stale bytes: everything is masked before use.
+    Su, Pu = shape.uspectra, shape.upeaks
+    uv = npk > 0  # collated spectra have peaks; `RaggedCollator` zeroes the counts past its spectra
+    x |= {"u_valid": uv, "u_peaks": npk, "u_adduct": torch.where(uv, v["s_adduct"].long(), 0),
+          "u_lib": torch.where(uv, v["s_lib"].long(), 0), "u_domain": torch.where(uv, v["s_domain"].long(), 0),
+          "u_charge": torch.where(uv, v["s_charge"].long(), 0),
+          "u_ce": torch.where(uv[:, None], v["s_ce"], math.nan), "u_pmz": torch.where(uv, v["s_pmz"], 0.0),
+          "u_drop": torch.where(uv, v["s_drop"].long(), 0) if "s_drop" in v else torch.zeros(Su, dtype=torch.int64, device=dev)}
+    us, _, upv, _ = segments(npk, Pu)
+    x |= {"up_spec": torch.where(upv, us, Su), "up_valid": upv, "up_mz": torch.where(upv, v["p_mz"], 0.0),
+          "up_w": torch.where(upv, v["p_w"], 0.0)}
     return b, x
 
 
 MATCHED = ("item_valid", "e_peak", "e_item", "e_dmz", "e_mz")
 
 
-def _windows(v: dict[str, torch.Tensor], hits: int, tol_ppm: float, tol_abs: float):
-    """Item tables and each real peak's candidate rows per column: (m, valid, cand, col, val, ok, count,
-    peak_real); `ok` (Q, ITEMS, hits) the matches within the first `hits` rows of each window, `count` (Q,
-    ITEMS) the windows' sizes."""
-    R, Q = v["row_mass"].shape[0], v["peak_mz"].shape[0]
+def _search(v: dict[str, torch.Tensor], tol_ppm: float, tol_abs: float):
+    """Item validity and each peak's window per column: (valid, at, lo, hi, mz, w, peak_real); `valid` (R, ITEMS)
+    (also false on rows of padding instances), `at(rows, cols)` the item m/z of rows in columns (`item_mz`: bitwise
+    `item_table`'s), `lo`, `hi` (ITEMS, Q) each window's sorted-row bounds. A column's m/z is the row's mass plus a
+    constant of its spectrum and column, so every window is a search of the one sorted (instance, mass) key at a
+    target shifted by that constant (no (R, ITEMS) key table), widened by 1e-6 Da either side of [mz - w, mz + w] so
+    that the shift's and the key's float64 rounding lose no match; the ends are then checked exactly (`at`)."""
     S = v["spec_valid"].shape[0]
     dev = v["row_mass"].device
     rs = v["row_spec"].long()
     row_real = v["spec_valid"][rs] & (rs < S - 1)
-    m, valid = item_table(v["row_mass"], v["row_h"].long(), v["row_o"].long(), v["spec_charge"][rs].long(),
+    charge = v["spec_charge"].to(torch.float64)
+    _, valid = item_table(v["row_mass"], v["row_h"].long(), v["row_o"].long(), v["spec_charge"][rs].long(),
                           v["spec_carrier_mass"][rs], v["spec_carrier_h"][rs].long(), v["spec_pmz"][rs],
-                          tol_ppm=tol_ppm, tol_abs=tol_abs)
+                          tol_ppm=tol_ppm, tol_abs=tol_abs, cap_shift=v.get("row_shift"),
+                          cols=v.get("row_cols"))
     valid &= row_real[:, None]
-    # Sorted keys per column: (ITEMS, R). Rows are in (instance, mass) order, so each column is sorted.
-    key = ((rs.to(torch.float64) * SCALE)[None, :] + m.T).contiguous()
+    shift, loss, k = (c[:, None] for c in columns(dev))  # (ITEMS, 1)
+
+    def at(r, c):
+        return item_mz(v["row_mass"][r], charge[rs[r]], v["spec_carrier_mass"][rs[r]], shift[c, 0], loss[c, 0], k[c, 0])
+
+    key = rs.to(torch.float64) * SCALE + v["row_mass"]  # rows are in (instance, mass) order: sorted
     ps = v["peak_spec"].long()
     peak_real = v["spec_valid"][ps] & (ps < S - 1)  # padded peaks point at the dummy spectrum
     mz = v["peak_mz"]
     w = torch.clamp(tol_ppm * 1e-6 * mz, min=tol_abs)
-    target = (ps.to(torch.float64) * SCALE + mz)[None, :].expand(ITEMS, Q).contiguous()
-    lo = torch.searchsorted(key, target - w - 1e-6)
-    hi = torch.searchsorted(key, target + w + 1e-6, right=True)
+    offset = item_mz(0.0, charge[ps][None, :], v["spec_carrier_mass"][ps][None, :], shift, loss, k)  # (ITEMS, Q)
+    base = (ps.to(torch.float64) * SCALE + mz)[None, :] - offset
+    lo = torch.searchsorted(key, base - (w + 1e-6))
+    hi = torch.searchsorted(key, base + (w + 1e-6), right=True)
+    return valid, at, lo, hi, mz, w, peak_real
+
+
+def _windows(v: dict[str, torch.Tensor], hits: int, tol_ppm: float, tol_abs: float):
+    """Item validity and each real peak's candidate rows per column: (valid, cand, col, val, ok, count, peak_real); `ok` (Q, ITEMS, hits) the matches within the first `hits` rows of each window, `count` (Q,
+    ITEMS) the windows' sizes."""
+    R = v["row_mass"].shape[0]
+    valid, at, lo, hi, mz, w, peak_real = _search(v, tol_ppm, tol_abs)
+    dev = valid.device
     count = (hi - lo).T  # (Q, ITEMS)
     cand = lo.T[:, :, None] + torch.arange(hits, device=dev)  # (Q, ITEMS, hits)
     inside = cand < hi.T[:, :, None]
     cand = torch.clamp(cand, max=R - 1)
     col = torch.arange(ITEMS, device=dev)[None, :, None].expand_as(cand)
-    val = m[cand, col]
+    val = at(cand, col)
     ok = inside & valid[cand, col] & peak_real[:, None, None]
     ok &= (val >= (mz - w)[:, None, None]) & (val <= (mz + w)[:, None, None])
-    return m, valid, cand, col, val, ok, count, peak_real
+    return valid, cand, col, val, ok, count, peak_real
 
 
 def match(v: dict[str, torch.Tensor], edges: int, hits: int = 4, tol_ppm: float = MATCH_PPM,
@@ -253,7 +317,7 @@ def match(v: dict[str, torch.Tensor], edges: int, hits: int = 4, tol_ppm: float 
     two dicts, merged), and {"edges", "edge_overflow", "hit_overflow"} as device tensors (no sync)."""
     R, Q, E = v["row_mass"].shape[0], v["peak_mz"].shape[0], edges
     dev = v["row_mass"].device
-    m, valid, cand, col, val, ok, count, peak_real = _windows(v, hits, tol_ppm, tol_abs)
+    valid, cand, col, val, ok, count, peak_real = _windows(v, hits, tol_ppm, tol_abs)
     bits = torch.ones((), dtype=torch.int64, device=dev) << torch.arange(ITEMS, device=dev)
     item_valid = (valid.long() * bits).sum(1)
     item_valid[R - 1] = 1  # the dummy row's one valid item (padding stays finite)
@@ -275,15 +339,79 @@ def match(v: dict[str, torch.Tensor], edges: int, hits: int = 4, tol_ppm: float 
                     "hit_overflow": ((count > hits) & peak_real[:, None]).sum()}
 
 
-def count_edges(v: dict[str, torch.Tensor], shape, hits: int = 16, tol_ppm: float = MATCH_PPM,
-                tol_abs: float = MATCH_ABS) -> tuple[torch.Tensor, torch.Tensor]:
-    """Per instance of a `RaggedShape` batch, its edges (S,) int64; and the largest window over its real peaks
-    (edges are exact only if that is at most `hits`: the caller checks)."""
+# Window rows checked at either end against the exact bounds (`count_edges`): only rows inside the 1e-6 Da widening of
+# `_search` can fail them, and a window whose last checked end row still fails is reported (`peak_edges`' `trimmed`).
+TRIM = 2
+
+
+def peak_edges(bx: dict[str, torch.Tensor], tol_ppm: float = MATCH_PPM,
+               tol_abs: float = MATCH_ABS) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Per peak of an expanded batch (`expand`'s two dicts, merged, item rows replaced as `count_edges`' `rows` do),
+    its edges (Q,) int64, exactly as `match` makes them at any window cap; the largest window over the real peaks
+    (`match`'s `hits` must be at least that); and the windows whose end rows failed the exact bounds past `TRIM`
+    (zero, or a count may be short: the caller asserts). A window's matches are its valid rows (a prefix sum along
+    each sorted column) less the valid rows at its ends outside [mz - w, mz + w]: no per-candidate gather."""
+    valid, at, lo, hi, mz, w, peak_real = _search(bx, tol_ppm, tol_abs)
+    R, dev = valid.shape[0], valid.device
+    prefix = torch.nn.functional.pad(torch.cumsum(valid.T.to(torch.int32), 1), (1, 0))  # (ITEMS, R + 1)
+    n = prefix.gather(1, hi) - prefix.gather(1, lo)  # (ITEMS, Q)
+    col = torch.arange(ITEMS, device=dev)[:, None, None]
+    k = torch.arange(TRIM, device=dev)
+    beyond = (lambda val: val < (mz - w)[:, None], lambda val: val > (mz + w)[:, None])
+    last = []
+    for pos, outside in zip((lo[..., None] + k, hi[..., None] - 1 - k), beyond, strict=True):  # (ITEMS, Q, TRIM)
+        p = pos.clamp(0, R - 1)
+        out = (pos >= lo[..., None]) & (pos < hi[..., None]) & outside(at(p, col))
+        n -= (out & valid.T[col, p]).sum(-1, dtype=torch.int32)
+        last.append(out[..., -1])
+    per_peak = torch.where(peak_real, n.sum(0), 0).long()
+    widest = ((hi - lo) * peak_real).max()
+    trimmed = ((last[0] | last[1]) & peak_real).sum()
+    return per_peak, widest, trimmed
+
+
+def count_edges(v: dict[str, torch.Tensor], shape, *, rows=None, tol_ppm: float = MATCH_PPM,
+                tol_abs: float = MATCH_ABS) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Per instance of a `RaggedShape` batch, its edges (S,) int64 (`peak_edges`), the widest window and the
+    windows trimmed past `TRIM`. `rows`: a function of the expanded batch replacing its item rows
+    (`casmi.forward.kinetics.isotope_rows`: the rows the kinetics head's likelihood matches)."""
     b, x = expand(v, shape)
-    _, _, _, _, _, ok, count, peak_real = _windows(b | x, hits, tol_ppm, tol_abs)
-    per_peak = ok.sum((1, 2))
-    inst = torch.zeros(shape.spectra, dtype=torch.int64, device=per_peak.device).index_add_(0, b["peak_spec"].long(), per_peak)
-    return inst, (count * peak_real[:, None]).max()
+    bx = b | x if rows is None else (b | x) | rows(b | x)
+    per_peak, widest, trimmed = peak_edges(bx, tol_ppm, tol_abs)
+    # An instance's peaks are one run of `peak_spec` (nondecreasing, padding last): a prefix sum's differences, not a
+    # scatter (which lowers to a sort).
+    spec = b["peak_spec"].long()
+    inst = torch.arange(shape.spectra, device=spec.device)
+    total = torch.nn.functional.pad(torch.cumsum(per_peak, 0), (1, 0))
+    return (total[torch.searchsorted(spec, inst, right=True)] - total[torch.searchsorted(spec, inst)]), widest, trimmed
+
+
+class EdgeCount(GraphedStep):
+    """`count_edges` at one `RaggedShape`, compiled (Inductor drops every field of `expand` the count does not read)
+    and replayed from one CUDA graph: a batch costs one host-to-device copy and one launch, and never synchronises.
+    Per call, a host batch buffer in; `counts` (S,), `widest` and `trimmed` (device, valid until the next call) out,
+    and `widest_max`, `trimmed_total` accumulated over every call (device scalars). `rows_of`: a function of the
+    batch's views giving `count_edges`' `rows` (`casmi.omni.emission.Emission.edge_rows`; None: the formula rows)."""
+
+    def __init__(self, shape, device: torch.device, rows_of=None):
+        super().__init__(StaticBatch(shape, device), warmup=2)
+
+        def count(v):
+            return count_edges(v, shape, rows=None if rows_of is None else rows_of(v))
+
+        self.fn = torch.compile(count, dynamic=False, fullgraph=True)
+        self.widest_max = torch.zeros((), dtype=torch.int64, device=device)
+        self.trimmed_total = torch.zeros((), dtype=torch.int64, device=device)
+
+    def _body(self) -> None:
+        self.counts, self.widest, self.trimmed = self.fn(self.batch.views)
+        torch.maximum(self.widest_max, self.widest, out=self.widest_max)
+        self.trimmed_total.add_(self.trimmed)
+
+    @torch.no_grad()
+    def __call__(self, buf: torch.Tensor) -> torch.Tensor:
+        super().__call__(buf)
+        return self.counts
 
 
 class RaggedModel(torch.nn.Module):

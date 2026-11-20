@@ -107,3 +107,14 @@ def test_rss_wrapper_measures_the_scope_systemd_run_makes(tmp_path):
     assert scope["cpu_s"] >= 2 * BUSY and scope["anon_peak_gb"] >= 1.9 * HELD / GIB
     # The command's own process is all RUSAGE_CHILDREN saw: neither worker's memory.
     assert record["largest_waited_rss_gb"] < HELD / GIB
+
+
+def test_process_peak_is_the_childs_own_after_exec():
+    """A child exec'd from a parent holding HELD bytes reports its own small peak, not the parent's (ru_maxrss
+    survives execve; VmHWM does not)."""
+    held = np.ones(HELD // 8)
+    held[::512] += 1.0
+    code = "import json; from casmi.usage import process; print(json.dumps(process()))"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
+    del held
+    assert json.loads(out)["peak_rss_gb"] < HELD / GIB / 2

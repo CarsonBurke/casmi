@@ -57,7 +57,7 @@ import numpy as np
 import polars as pl
 
 from casmi.data.splits import CLASS_MIX
-from casmi.metric import MAX_RANK, expected_rr
+from casmi.metric import MAX_RANK, expected_rr, key_counts
 
 HEADLINE_POOLS = {"np": 0.5, "pub": 0.5}
 # Share of hidden C1/C2 truths outside COCONUT and LOTUS, from the prior and np-prior leaderboard probes
@@ -139,23 +139,45 @@ def query_weights(queries: pl.DataFrame, truth_pop: pl.DataFrame, obscurity: flo
                             * pl.col("w") / pl.col("w").sum().over("cls")).alias("w"))
 
 
-def tie_counts(cands: pl.DataFrame, score: str | pl.Expr) -> pl.DataFrame:
-    """(qid, better, tied): the negatives scored above and equal to each query's true structure; queries without
-    it are absent.
+KEY_COLUMNS = ("mkey", "smiles")  # where `tie_counts` reads a row's metric key: given, or of its SMILES (cached)
 
-    `cands` has a boolean `is_true` column; several rows may be true (tautomeric forms of the answer
-    under different standard InChIKeys). The best-scored true row counts, and other true rows never
-    push it down, as in a submission where tautomers are merged. NaN and null scores rank last.
+
+def tie_counts(cands: pl.DataFrame, score: str | pl.Expr, workers: int = 8) -> pl.DataFrame:
+    """(qid, better, tied): the negatives scored above and equal to each query's true structure, one per metric key;
+    queries without it are absent.
+
+    `cands` has a boolean `is_true` column and the rows' metric keys (`casmi.chem.metric_key`), given as `mkey` or
+    read from `smiles` through the key cache (`casmi.eval.candidates.metric_keys`). The list is read as issued: a
+    rival counts once however many drawings (InChIKey-14s) of it the table holds, at its best-scored one, and a row of
+    the truth's key is the truth (`casmi.metric.key_counts`; keys are asked only for the rows at or above the truth).
+    Several rows may be true (tautomeric forms of the answer under different standard InChIKeys): the best-scored
+    true row counts, and other true rows never push it down. NaN and null scores rank last.
     """
+    column = next((c for c in KEY_COLUMNS if c in cands.columns), None)
+    if column is None:
+        raise ValueError(f"tie_counts reads the rows' metric keys from one of {KEY_COLUMNS}; the table has neither "
+                         "(docs/validation.md, Readouts: rivals count once per metric key)")
     expr = pl.col(score) if isinstance(score, str) else score
-    scored = cands.select("qid", "is_true", expr.cast(pl.Float64).fill_nan(None).fill_null(-float("inf")).alias("s"))
-    truth = scored.filter(pl.col("is_true")).group_by("qid").agg(pl.col("s").max().alias("s_true"))
-    return (
-        scored.filter(~pl.col("is_true"))
-        .join(truth, on="qid", how="right")
-        .group_by("qid")
-        .agg((pl.col("s") > pl.col("s_true")).sum().alias("better"), (pl.col("s") == pl.col("s_true")).sum().alias("tied"))
-    )
+    t = cands.select("qid", "is_true", expr.cast(pl.Float64).fill_nan(None).fill_null(-float("inf")).alias("s"),
+                     pl.col(column).alias("k"))
+    t = t.filter(pl.col("is_true").any().over("qid")).sort("qid", maintain_order=True)
+    if t.height == 0:
+        return pl.DataFrame(schema={"qid": cands.schema["qid"], "better": pl.UInt32, "tied": pl.UInt32})
+    qid = t["qid"].to_numpy()
+    starts = np.flatnonzero(np.r_[True, qid[1:] != qid[:-1]])
+
+    def keys_of(rows: np.ndarray) -> list[str | None]:
+        k = t["k"].gather(rows)
+        if column == "smiles":
+            from casmi.eval.candidates import metric_keys
+
+            k = k.to_frame("smiles").join(metric_keys(k.drop_nulls().unique().to_list(), workers), on="smiles",
+                                          how="left", maintain_order="left")["key"]
+        return k.to_list()
+
+    _, better, tied, _ = key_counts(starts, t["is_true"].to_numpy(), t["s"].to_numpy(), keys_of)
+    return pl.DataFrame({"qid": qid[starts], "better": better, "tied": tied},
+                        schema={"qid": cands.schema["qid"], "better": pl.UInt32, "tied": pl.UInt32})
 
 
 def true_ranks(cands: pl.DataFrame, score: str | pl.Expr) -> pl.DataFrame:

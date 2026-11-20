@@ -34,6 +34,7 @@ unresolved questions and evidence links. Preserve measurement scope; keep interp
 - Don't think about seeds. This is a very deterministic training loop what doesn't warrant multiple
 - Keep a reasonable epistemology. You should maintain uncertainty about what runs, diagnostics and architecture say about broader truths. Don't over-rely on ablation results. Things are often much more complicated than "X works or it doesn't", not to mention there are so many implementation details. There are no simple answers or easy conclusions without a good mental model (and those are often wrong as well).
 - Objective: leaderboard score of the final model at the deadline (2026-12-14). Gains to the served pipeline and intermediate submissions count only as steps toward it.
+- No timelines. Don't estimate how long work will take in calendar time, write schedules ("in ~4 days", "N days left"), or value and rank ideas by what seems achievable "by the deadline". Model time estimates are unreliable and far more can be done before the deadline than they suggest. Rank work by expected final-score gain, the read that decides it, and compute cost (GPU/CPU-hours); the deadline only says when the final model is scored.
 - Choose direction by analysis: what a spectrum determines about a structure, what each component can learn from its inputs under its loss, where hidden-set weight is lost. Runs answer what analysis leaves open.
 - Assume published methods are in competing submissions. Adapting one is baseline work. Prefer designs that follow from properties of this problem and its data.
 - Pick the design with the highest expected final score, then reduce its cost (caching, shared computation, exact indexes, different factorisation). Cost and uncertainty are not grounds for picking a weaker design.
@@ -54,18 +55,26 @@ problem, not a style problem.
   distinct structure: in a store build when every structure needs the value, or lazily into a persistent cache keyed
   by structure when only the structures a path touches do (cost the precompute against the lazy total).
 - Before queueing: write the job's estimated CPU-h / GPU-s and its analytic minimum (the work the answer
-  requires on this hardware) in the experiment's predictions. A gap over ~3x is a design problem to fix first.
+  requires on this hardware) in the experiment's predictions. There is no acceptable gap: any GPU time not spent on
+  that work (padding, launch overhead, optimiser fixed cost, recompiles, loader stalls, reads inside training
+  slices) is a defect to measure and remove. A job ships as close to the minimum as the code can get.
 - Measure the answer, not by brute force: count, index or difference instead of enumerating and materialising.
 - CPU jobs over 0.5 CPU-h: at most 8 workers unless the lead approves more. Bound memory, record peak RSS.
+- Memory is held to the same standard as GPU time. Before running, predict the job's peak RSS and its minimum (the
+  bytes the answer needs resident). Any excess is a defect to remove, not a limit to raise: workers share read-only
+  stores through mmap or receive only their slice, never a whole copy each; data streams in chunks instead of being
+  materialised; scripts that start a pool keep all work under `if __name__ == "__main__":` (forkserver children
+  re-import them). A memory cap does not make a wasteful program acceptable. Record measured peak against the
+  prediction; a gap is a bug to diagnose.
 - Measure with `casmi.usage`, never `RUSAGE_CHILDREN` (blind to forkserver workers): `Scope` for the job's totals
   (CPU, anon peak apart from page cache) under `systemd-run --scope`; `process()` returned from each worker task,
   summed by `Workers`.
 - A job wrapped in `systemd-run --user --scope` needs the user bus, which mlq does not capture by default: submit
   with `--env XDG_RUNTIME_DIR=/run/user/$(id -u) --env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus`
   (`scripts/e2s/submit.sh` does).
-- Set the mlq `--time-limit` to ~2-3x the predicted wall time, not a round default: a job far past its prediction
-  is a bug to diagnose, not to wait out. Schedule work items dynamically (one task each), so one slow item cannot
-  serialise a parallel run.
+- Set the mlq `--time-limit` from the predicted wall time plus its measured variance (warm compile, I/O), not a
+  round default: a job past its prediction is a bug to diagnose, not to wait out. Schedule work items dynamically
+  (one task each), so one slow item cannot serialise a parallel run.
 - A redesign that makes a queued or running job's path obsolete stops that job at once.
 - No smoke runs: correctness via unit tests on small fixtures; cost via a profile of the real path on a
   representative sample.

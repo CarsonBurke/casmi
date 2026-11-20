@@ -24,7 +24,8 @@ import triton.language as tl
 from torch.library import triton_op, wrap_triton
 from triton.language.extra.cuda import libdevice
 
-from casmi.forward.model import LOGIT_CAP, scatter_lse
+from casmi.forward.likelihood import scatter_lse
+from casmi.forward.model import LOGIT_CAP
 
 
 @triton.jit

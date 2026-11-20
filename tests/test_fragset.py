@@ -159,3 +159,39 @@ def test_block_compiles_without_autograd_on_a_context_built_in_graph():
     with torch.no_grad():  # every slot holds atoms, so the runs are the molecules: the context's own
         y = torch.compile(in_graph, fullgraph=True)(x, ctx.run, ctx.lo, ctx.hi, ctx.n_mol, ctx.formula)
         torch.testing.assert_close(y, block(x, ctx), atol=2e-4, rtol=2e-4)
+
+
+def dense_tables(num, idx, nb_k):
+    out = torch.zeros(num.shape[-1], nb_k, dtype=torch.bool)
+    for i in range(num.shape[-1]):
+        out[i, idx[0, 0, i, : num[0, 0, i]].long()] = True
+    return out
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_cross_block_mask_against_the_dense_truth(seed):
+    """Cross attention between two run sequences (runs missing on either side, runs straddling blocks, partial last
+    blocks, keys much shorter than queries): every pair of equal runs lies in a partial or full block, full blocks are
+    exactly those whose every pair is equal, no block is both, and the query-side tables are the transpose."""
+    rng = np.random.default_rng(seed)
+    n_runs = int(rng.integers(5, 60))
+    q_sizes, k_sizes = rng.integers(0, 400, n_runs) * (rng.random(n_runs) < .9), rng.integers(0, 30, n_runs)
+    q_sizes[0] = max(q_sizes[0], 1)
+    q_run = torch.as_tensor(np.repeat(np.arange(n_runs), q_sizes), dtype=torch.int32)
+    k_run = torch.as_tensor(np.repeat(np.arange(n_runs), k_sizes), dtype=torch.int32)
+    if len(k_run) == 0:
+        k_run = torch.tensor([n_runs + 5], dtype=torch.int32)
+    m = run_block_mask(q_run, lambda b, h, q, k: q_run[q] == k_run[k], k_run)
+    nq, nk = -(-len(q_run) // BLOCK), -(-len(k_run) // BLOCK)
+    pad = int(max(q_run[-1], k_run[-1])) + 1
+    qp = torch.cat([q_run, torch.full((nq * BLOCK - len(q_run),), pad, dtype=torch.int32)]).view(nq, BLOCK)
+    kp = torch.cat([k_run, torch.full((nk * BLOCK - len(k_run),), pad, dtype=torch.int32)]).view(nk, BLOCK)
+    eq = qp.view(nq, BLOCK, 1, 1) == kp.view(1, 1, nk, BLOCK)
+    some, every = eq.any(3).any(1), eq.all(3).all(1)
+    partial = dense_tables(m.kv_num_blocks, m.kv_indices, nk)
+    full = dense_tables(m.full_kv_num_blocks, m.full_kv_indices, nk)
+    assert not (partial & full).any()
+    assert torch.equal(full, every)
+    assert not (some & ~(partial | full)).any()
+    assert torch.equal(dense_tables(m.q_num_blocks, m.q_indices, nq), partial.T)
+    assert torch.equal(dense_tables(m.full_q_num_blocks, m.full_q_indices, nq), full.T)

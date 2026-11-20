@@ -8,7 +8,7 @@ import os
 import numpy as np
 import polars as pl
 
-from casmi.cache import file_arrays, read_ahead
+from casmi.cache import file_arrays, page_spans, read_ahead
 from casmi.molstore import MolStore, mol_cache
 from casmi.training import Waited
 
@@ -47,6 +47,24 @@ def test_read_ahead_takes_any_spans_of_a_map_and_ignores_other_arrays(tmp_path):
         assert (mapped == data).all()
     read_ahead(data, np.array([0]), np.array([10]))
     read_ahead(np.load(tmp_path / "a.npy", mmap_mode="r"), np.zeros(0, np.int64), np.zeros(0, np.int64))
+
+
+def test_page_spans_cover_every_span_with_the_fewest_calls_the_gap_allows():
+    rng = np.random.default_rng(0)
+    first = rng.integers(0, 1_000_000, 2_000)
+    end = first + rng.integers(-5, 3_000, 2_000)  # some empty
+    for gap in (0, 4096, 65_536):
+        a, e = map(np.array, page_spans(first, end, gap))
+        assert (a[1:] > e[:-1] + gap).all() and (e > a).all()  # in order, disjoint, apart by more than the gap
+        live = end > first
+        at = np.searchsorted(a, first[live], side="right") - 1
+        assert (at >= 0).all() and (end[live] <= e[at]).all()  # every span inside one merged span
+        covered = np.zeros(1_010_000, bool)
+        for x, y in zip(first[live], end[live], strict=True):
+            covered[x:y] = True
+        assert all(covered[x] and covered[y - 1] for x, y in zip(a, e, strict=True))  # nothing asked beyond them
+    assert page_spans(np.array([0]), np.array([0])) == ([], [])
+    assert page_spans(np.array([8192, 0, 100]), np.array([9000, 4000, 200]), 0) == ([0, 8192], [4000, 9000])
 
 
 def test_store_read_ahead_leaves_the_records_as_they_are():
