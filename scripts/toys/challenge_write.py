@@ -127,6 +127,48 @@ def ties(n, truth):
     return 1 / n, sum(1 / r for r in range(1, min(n, 25) + 1)) / n, min(n, 25) / n
 
 
+def inspect_case(data, output):
+    """Resolve registry membership and actual frozen-list labels for each newly written W1 miss."""
+    matched = json.loads((output / "write_w1.json").read_text())["w1_same_bag_rows"]
+    hits = [
+        r for r in matched if r["place"] and r["place"] <= 25 and r["fin_above"] is None and r["w1_scored"]
+    ]
+    targets = read(
+        data / "tmp/reach_20261111/temporal_spectra_targets.parquet",
+        "mol_id",
+        "min_year",
+        "cid",
+        "in_coconut",
+        "in_lotus",
+        "n_spectra",
+        "ik14",
+    )
+    out = []
+    for row in hits:
+        provenance = targets.filter(pl.col("mol_id") == row["qid"]).to_dicts()[0]
+        counts = (
+            pl.scan_parquet(data / "eval_v2g/pool.parquet")
+            .filter(pl.col("qid") == row["w1_qid"])
+            .select(
+                pl.len().alias("rows"),
+                pl.col("is_true").sum().alias("labelled_truth"),
+                pl.col("generated").sum().alias("generated"),
+                (pl.col("ik14") == row["key"]).sum().alias("literal_metric_key_strings"),
+                (pl.col("ik14") == provenance["ik14"]).sum().alias("literal_reporting_key_strings"),
+            )
+            .collect()
+            .to_dicts()[0]
+        )
+        out.append(dict(matched=row, catalogue=provenance, pool=counts))
+    scored = read(output / "write_temporal.parquet", "qid").unique()
+    selection = targets.join(scored, left_on="mol_id", right_on="qid", how="inner").select(
+        pl.len(),
+        pl.any_horizontal("in_coconut", "in_lotus").sum().alias("in_either_np_catalogue"),
+        pl.col("cid").is_not_null().sum().alias("has_cid"),
+    )
+    return {"witnesses": out, "scored_target_provenance": selection.to_dicts()[0]}
+
+
 def assembly(tmp, output):
     root = tmp / "assembly_20261119/m4"
     mmp = tmp / "mmp_20261109"
@@ -286,9 +328,17 @@ if __name__ == "__main__":
     p.add_argument(
         "--w1-only", action="store_true", help="Read W1 ranks only, using previously saved temporal rows"
     )
+    p.add_argument(
+        "--check-witness",
+        action="store_true",
+        help="Resolve actual W1 candidate rows and target catalogue provenance for matched recoveries",
+    )
     args = p.parse_args()
     with Scope(0.1, whole=True) as scope:
-        if args.w1_only:
+        if args.check_witness:
+            result = inspect_case(args.data, args.out)
+            name = "write_w1_case.json"
+        elif args.w1_only:
             strict = read(args.out / "write_temporal.parquet").filter(pl.col("rollback") == "strict")
             result = shared_w1(args.data / "tmp", strict)
             matched = read(
