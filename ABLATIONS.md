@@ -15468,3 +15468,21 @@ patches alone. The guided interval and the separate graph experiment price
 those changes directly. The optimized forward peak readout used .032 kernel-s
 inside .13 wall-s. No new T4 timing has been run.
 [Issued-list and score parity](data/tmp/pipefast_20261120/parity.json) · [Optimized scope and stages](data/tmp/pipefast_20261120/optimized/stages.jsonl) · [Optimized issued lists](data/tmp/pipefast_20261120/optimized/submission.csv)
+
+Ranker thread-budget prediction. Compare 1 and 6 native LightGBM prediction
+threads on the same matrix reconstructed for the 604,024-row base pass. Use
+the frozen five boosters and exact fold-mean bits as the gate. The workload
+is about 1.81B tree evaluations. Expect 25–42 CPU-s per arm, 30–40 wall-s at
+one thread and 7–18 s at six. Preparation adds 30–75 wall-s, 45–105 CPU-s
+and up to 5 GiB sampled anonymous memory. The matrix and score-vector
+payload floor is roughly one dense feature matrix plus five vectors.
+Cap the scope at 170 s, six workers and zero GPU.
+
+Job 22023 reproduced all 604,024 Stage-1 fold means bit for bit. One thread
+took 50.04 wall-s and 44.20 CPU-s. Six threads took 7.93 wall-s and 44.36
+CPU-s, within 1.08× of the one-thread CPU work divided by six. The complete
+job took 99.68 wall-s, 163.78 CPU-s and 3.03 GiB peak sampled anonymous
+memory. The current W1 submit entry point passes the explicit CPU budget to
+all three LightGBM passes. These measurements use the frozen base-pass
+booster and matrix. The frozen Kaggle overlay retains its own ranker source.
+[Ranker thread-budget receipt](data/tmp/pipefast_20261120/guided-rank-threads.json)

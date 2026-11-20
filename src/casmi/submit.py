@@ -171,7 +171,9 @@ def ranker_scores(queries: pl.DataFrame, qstore: SpectrumStore, cands: pl.DataFr
     evidence, analogs = stage1_evidence(pool, queries, qstore, inverse, unseen_lib, work, workers, done,
                                         exclusions=exclusions)
     ranked = aligned(pool, evidence)
-    ranked = ranked.with_columns(pl.Series("score", predict(ranker, ranked, held_out(exclusions, ranked["qid"]))))
+    threads = min(max(workers, 1), 8)
+    scores = predict(ranker, ranked, held_out(exclusions, ranked["qid"]), num_threads=threads)
+    ranked = ranked.with_columns(pl.Series("score", scores))
     done("ranked")
     if guided_ranker is None:
         return ranked
@@ -187,7 +189,8 @@ def ranker_scores(queries: pl.DataFrame, qstore: SpectrumStore, cands: pl.DataFr
         evidence = extend(grown.select("qid", "ik14"), [evidence, additional])
     ranked = aligned(grown, evidence)
     done(f"guided pool: {grown.height} rows ({new.height} newly scored)")
-    return ranked.with_columns(pl.Series("score", predict(guided_ranker, ranked, held_out(exclusions, ranked["qid"]))))
+    scores = predict(guided_ranker, ranked, held_out(exclusions, ranked["qid"]), num_threads=threads)
+    return ranked.with_columns(pl.Series("score", scores))
 
 
 ENV_COLUMNS = {"env_ratio", "env_np", "env_np_min", "env_seen"}
@@ -337,7 +340,7 @@ def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, for
         checked = join_stage2_evidence(sub, scored.select("qid", "ik14", "poe_score"))
         ranked = checked["poe_score"].to_numpy()
     else:
-        ranked = predict(ranker, sub, held_out(exclusions, sub["qid"]))
+        ranked = predict(ranker, sub, held_out(exclusions, sub["qid"]), num_threads=min(max(workers, 1), 8))
     if len(ranked) != sub.height or not np.isfinite(ranked).all():
         raise ValueError("Stage-2 combiner produced missing or nonfinite scores")
     if prior_shift is not None:
