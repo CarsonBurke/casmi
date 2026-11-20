@@ -1563,6 +1563,21 @@ benchmark's stereo-free `metric_key` in the original issue
 order. The publication includes chemical-cluster paired intervals.
 [Arm publisher](../scripts/bench/incumbent_publish.py)
 
+`data/tmp/bench_20261120/refit/reference` binds one Boolean mask
+per native W1 reference spectrum for ranker donor library and analogue
+features, plus the eligible high-resolution library-owner list. The
+masks are 2.18 MB each and reuse the released masked entropy index.
+They add the historical donor exclusions and external confirmation
+embargo. The donor's own owner is excluded for C2/C3 analogue searches.
+Frozen physical donor slices are staged under `refit/rank`.
+Each inverse slice stages native batches, scan and annotation arrays,
+and exact candidate order before the GPU read. The CPU feature
+assembler streams signed inverse, library and analogue scores back
+into roster order and binds the one donor fold map.
+[Reference builder](../scripts/bench/refit_reference.py) ·
+[Inverse batch builder](../scripts/bench/refit_inverse_scores.py) ·
+[CPU publisher](../scripts/bench/refit_evidence.py)
+
 `data/tmp/bench_20261120/key_fill/plan` is the 656 MiB signed worklist
 for the full historical W1-formula C2 pool. `done/` records durable
 appends to the existing literal cache. The projection

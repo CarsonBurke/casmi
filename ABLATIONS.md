@@ -20566,6 +20566,22 @@ would add 88–114 leased GPU-min and 4–7 CPU-h with shared clean F.
 It is deferred. [Itemized budget](docs/bench.md#guard-clean-incumbent-price) ·
 [Forward sampler evidence](data/tmp/toys_20261119/astra/challenge_native_sim/v2_exposure/training/RESULT.md)
 
+The clean rank donor reference retains 1,913,882 analogue and
+1,829,781 direct-library spectra of the 2,184,776 released rows.
+The prediction was under 20 CPU-s, with one reference-mask pass and
+the historical C1 copy check as the minimum. It took 14.09 CPU-s
+and .627 GiB scoped anon. For the new inverse score interface, the
+real CPU fixture plans and packs two historical NP donor drawings,
+runs current W1-compatible weights and writes the exact native scores
+through the final evidence publication. The full static inference
+shape took 53.29 CPU-s and 8.05 GiB anon for two pairs. Reduce the
+CPU-only fixture shape to the input scale. The reduced native pack
+and read took 13.60 CPU-s combined with a sampled anon peak of
+1.28 GiB. The two direct-library and analogue rows took 3.50 CPU-s
+after the separate hit search. Both full and reduced fixtures used
+old weights as an I/O check. [Reference receipt](data/tmp/bench_20261120/refit/reference/manifest.json) ·
+[Reduced fixture evidence](data/tmp/bench_20261120/refit/preflight/scores/manifest.json)
+
 **Bound panels and corrected results.** Both frozen 2,000-owner
 rosters carry exact physical catalogue slices. Static prior
 reads used 11.88 CPU-s on Enveda and 4.01 CPU-s on NP. Enveda
