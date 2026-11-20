@@ -18170,3 +18170,19 @@ a 175-min time limit. Sealed row groups remain reusable on interruption.
 Continuation queued as 22076 and resumed from the sealed first shard.
 A package version, a full-panel parity run, and a mounted T4 timing
 remain outstanding.
+
+The public raw-reader check 22097 passed on all 43,076 views and all
+four archives, with identical slots and masks. The shared-execution
+reader took 9.74 s versus 9.62 s for the integrated control, at
+1.19e-6 nats maximum error and zero median. The job occupied 26 s
+including both processes, with 62 CPU-s and 3.1 GiB anonymous peak.
+The final checkout passed 55 focused CPU tests. The native F wrappers
+share `fread.Stream` and `fread.score_batches`, and the rerank wrapper
+imports its own checkout's tracked challenge module.
+
+[Cold checkout breakdown](data/tmp/f0_one_reader_20261120/panel/baseline-profile.json) ·
+[H2D and steady launch intervals](data/tmp/f0_one_reader_20261120/device.json) ·
+[Archive build](data/tmp/f0_one_reader_20261120/build/build.json) ·
+[Staged parity](data/tmp/f0_one_reader_20261120/qualified/verify.json) ·
+[Automatic dispatch](data/tmp/f0_one_reader_20261120/dispatch/dispatch.json) ·
+[Public raw paired read](data/tmp/f0_one_reader_20261120/raw-verify.json)
