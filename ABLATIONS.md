@@ -23945,3 +23945,25 @@ A red team (independent subagent) checked the first run. Three fixes went in bef
 - **Predictions.**
   - LR's fitted w is below LIB's in at least 3 of 5 folds.
   - At fitted weights, LR minus LIB np C2 is at least -.004 (closing most of the -.012), with C1 at least -.005 and the board at least 0.
+
+**Results: c2_q's weight under the matched LR ranker** (`lrq.py`, registered 5f31719). Regime: strict HELD_EXCLUDE, bench v3 dev, OOF, paired stratified bootstrap. Host: 61 CPU-s, 0.9 GiB.
+
+Fitted q weights by fold:
+
+| Ranker | Fold 0 | Fold 1 | Fold 2 | Fold 3 | Fold 4 | Best in-sample objective |
+|---|---|---|---|---|---|---|
+| LR | 1.5 | 1 | 1 | 1 | 1.5 | .7641 at w = 1 |
+| LIB | 1.5 | 2 | 1.5 | 2 | 1.5 | .7668 at w = 1.5 |
+| Strict S2o-nbL | 2 | 2 | 1.5 | 2 | 2 | .7605 at w = 2 |
+
+| Δ | np C1 | np C2 | np C3 | pub C1 | pub C2 | pub C3 | Board mix |
+|---|---|---|---|---|---|---|---|
+| LR - LIB, both at + 2q (reproduces librival) | +.001 | -.012 [-.038, +.009] | -.014 | +.011 | -.004 | +.002 | -.0035 [-.010, +.002] |
+| LR - LIB, both at fitted w (primary) | +.012 [-.003, +.038] | -.006 [-.028, +.014] | -.011 | +.004 | -.002 | -.012 [-.021, -.002] | -.0021 [-.009, +.005] |
+| LIB fitted - strict S2o-nbL + 2q | -.004 | +.013 | -.005 | +.004 | +.003 | -.003 | +.0033 [-.002, +.009] |
+| LR fitted - strict S2o-nbL + 2q | +.007 | +.008 | -.016 | +.008 | +.001 | -.014 [-.024, -.005] | +.0012 [-.005, +.008] |
+
+- **First prediction holds.** LR takes a lower q weight than LIB in 3 of 5 folds and ties in 2. Part of what q carried is now inside the ranker.
+- **Second prediction fails.** Refitting q halves the np C2 flip (-.012 to -.006), but the result misses the registered -.004 bar. The board stays below LIB (-.002, interval across 0), and pub C3 turns significantly negative (-.012).
+- LIB at its own fitted weight beats LR's best in-sample (.7668 against .7641). No q weight makes the LR feature pay on the board, so the LR channel has no case at the ranker or fusion level on this bench.
+- The limit is the one librival names: lib_lr > ln 10 for 10 of 19 supported NP C2 reference rivals against 18 of 32 NP C1 truths. On NP the LR does not separate library rivals from library truths.
