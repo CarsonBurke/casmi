@@ -1056,7 +1056,7 @@ ORIGIN_CATALOGUE, ORIGIN_EDIT, ORIGIN_WRITE, ORIGIN_LIBRARY = 1, 2, 4, 8
 ORIGIN_BITS = {"catalogue": ORIGIN_CATALOGUE, "edit": ORIGIN_EDIT, "write": ORIGIN_WRITE, "library": ORIGIN_LIBRARY}
 ORIGINS = ("catalogue", "edit_product", "served_write", "library_only")
 CLEAN_EXPOSURE = ("structure", "analogue", "unseen")  # a writer that never trained on the bag's truth's spectra
-PROVENANCE_BATCH = 100  # bags per row group
+PROVENANCE_BATCH = 500  # bags per row group and per sweep of the edit products' memory maps
 PROVENANCE_SCHEMA = {
     "qid": pl.UInt32, "local": pl.String, "cat_row": pl.Int64, "ik14": pl.String, "metric_key": pl.String,
     "sid": pl.Int64, "smiles": pl.String, "group": pl.Int32, "origins": pl.UInt8, "edit_name": pl.String,
@@ -1089,13 +1089,13 @@ def _stored_keys(store: IsomerStore, rows: np.ndarray) -> np.ndarray:
     return out
 
 
-def bag_provenance(r, qid: int, library: pl.DataFrame, writes: pl.DataFrame | None, edits: str | None,
-                   truth_metric: str | None, metric_keys) -> pl.DataFrame:
+def bag_provenance(r, qid: int, library: pl.DataFrame, writes: pl.DataFrame | None, generated: pl.DataFrame | None,
+                   edits: str | None, truth_metric: str | None, metric_keys) -> pl.DataFrame:
     """One panel bag's candidates as serving assembles them, one row per identity, with every origin that puts it
     there (`origins`, ORIGIN_* bits) and the provenance of each. A catalogue identity is its representative row; any
     other is its standard InChIKey14, as served generation and the library-only rule dedupe (a write RDKit gives no
-    key, its SMILES). An edit product carries its best route (`Roster.generated`) and `edit_generator` (`edits`, the
-    edits stage's code key); a write the best-ranked write of it and `write_generator`. `library` is
+    key, its SMILES). An edit product carries its best route (`generated`, this bag's `Roster.generated_many` rows)
+    and `edit_generator` (`edits`, the edits stage's code key); a write the best-ranked write of it and `write_generator`. `library` is
     `Roster.library()` with `ik14` added; `writes` this bag's guard-clean writes (None: none); `edits` None leaves
     the edit columns null. `metric_key`: a library entry's and a write's; an edit product's only in a bag whose truth
     is not catalogued (`metric_keys`, SMILES to keys), where `is_truth` also holds on the truth's (`truth_metric`), as
@@ -1119,14 +1119,12 @@ def bag_provenance(r, qid: int, library: pl.DataFrame, writes: pl.DataFrame | No
             cat_row=pl.when(in_held).then("ident_row").otherwise(-1), ik14="ik14", metric_key="key", sid="sid",
             smiles="smiles", group="group", origins=pl.lit(ORIGIN_LIBRARY, pl.UInt8),
             is_truth=(pl.col("ident_row") == q["truth_row"]) & (q["truth_row"] >= 0)))
-    if edits is not None:
-        gen = r.generated(qid, exclude=0)
-        if gen.height:
-            parts.append(gen.select(
-                cat_row=pl.when("in_catalogue").then("cat_row").otherwise(-1), ik14="ik14", smiles="smiles",
-                group="group", origins=pl.lit(ORIGIN_EDIT, pl.UInt8), edit_name="edit_name", seed_ik14="seed_ik14",
-                n_routes=pl.col("n_routes").cast(pl.UInt32), edit_generator=pl.lit(f"edits@{edits}"),
-                is_truth="is_truth"))
+    if edits is not None and generated is not None and generated.height:
+        parts.append(generated.select(
+            cat_row=pl.when("in_catalogue").then("cat_row").otherwise(-1), ik14="ik14", smiles="smiles",
+            group="group", origins=pl.lit(ORIGIN_EDIT, pl.UInt8), edit_name="edit_name", seed_ik14="seed_ik14",
+            n_routes=pl.col("n_routes").cast(pl.UInt32), edit_generator=pl.lit(f"edits@{edits}"),
+            is_truth="is_truth"))
     if writes is not None and writes.height:
         w = writes.with_columns(ik14=pl.Series(_ik14(writes["smiles"].to_list()), dtype=pl.String))
         parts.append(w.select(
@@ -1246,8 +1244,11 @@ def _build_provenance(r, out: Path, workers: int, published: bool, metric_keys) 
         writer, counts = None, []
         try:
             for lo in range(0, max(len(qids), 1), PROVENANCE_BATCH):
-                part = pl.concat([bag_provenance(r, qid, library, by_qid.get(qid), edits, truth_metric[qid],
-                                                 metric_keys) for qid in qids[lo:lo + PROVENANCE_BATCH]]
+                batch = qids[lo:lo + PROVENANCE_BATCH]
+                gen = ({k[0]: v for k, v in r.generated_many(batch, exclude=0).partition_by("qid", as_dict=True).items()}
+                       if edits is not None and batch else {})
+                part = pl.concat([bag_provenance(r, qid, library, by_qid.get(qid), gen.get(qid), edits,
+                                                 truth_metric[qid], metric_keys) for qid in batch]
                                  or [bag_provenance_empty()])
                 table = part.to_arrow()
                 writer = writer or pq.ParquetWriter(tmp, table.schema, compression="zstd")

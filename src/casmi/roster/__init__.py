@@ -347,72 +347,127 @@ class Roster:
                                c3=pl.read_parquet(d / "c3_excluded.parquet"))
 
     def edit_routes(self, qid: int, exclude: int | None = None, smiles: bool = True) -> pl.DataFrame:
-        """A bag's served one-edit generation as its full route table: one row per (edit, seed, product) over every
-        seed `seed_ranges` puts one edit from the bag's window centre (an eval C3 bag less the seeds its truth
-        implies, as served), products RDKit gives no InChIKey dropped, as served. Per product: `ik14`, `mono`,
-        `group` (its formula's isomer group), `cat_row` (the catalogue identity of its database key; -1 none),
-        `in_db`; `in_catalogue`, whether served would find it among the bag's database candidates (a catalogue row
-        in the window that `exclude`, defaulting as in `catalogue`, does not remove: an eval C3 truth an edit
-        regenerates is a new generated row, as served); `is_truth` (the truth's identity; where the truth is not
-        catalogued, its metric key equal to the product's InChIKey14, which misses a tautomer under another key)."""
+        """A bag's served one-edit generation as its full route table (`edit_routes_many` of the one bag)."""
+        return self.edit_routes_many([qid], exclude, smiles).drop("qid")
+
+    def edit_routes_many(self, qids, exclude: int | None = None, smiles: bool = True) -> pl.DataFrame:
+        """Bags' served one-edit generation as one route table: a row per (bag, edit, seed, product) over every seed
+        `seed_ranges` puts one edit from the bag's window centre (an eval C3 bag less the seeds its truth implies, as
+        served), products RDKit gives no InChIKey dropped, as served. A bag's seeds under an edit are contiguous, so
+        are its routes. Per product: `ik14`, `mono`, `group` (its formula's isomer group), `cat_row` (the catalogue
+        identity of its database key; -1 none), `in_db`; `in_catalogue`, whether served would find it among the bag's
+        database candidates (a catalogue row in the window that `exclude`, defaulting per bag as in `catalogue`, does
+        not remove: an eval C3 truth an edit regenerates is a new generated row, as served); `is_truth` (the truth's
+        identity; where the truth is not catalogued, its metric key equal to the product's InChIKey14, which misses
+        a tautomer under another key). Product arrays are read once per distinct product, in product order (one
+        sweep of the memory maps however many bags). `product` ids are in SMILES order."""
+        out = self._routes(qids, exclude)
+        if smiles:
+            out = self._with_smiles(out)
+        return out.join(self._edits.seeds.drop("mono").with_columns(pl.col("seed").cast(pl.Int64)), on="seed",
+                        how="left", maintain_order="left")
+
+    def _routes(self, qids, exclude: int | None) -> pl.DataFrame:
+        """`edit_routes_many` without the seeds' provenance and the products' SMILES."""
         x = self._edits
-        q = self.table.row(qid, named=True)
-        if exclude is None:
-            exclude = {"train": TRAIN_EXCLUDE, "eval": C3_ABSENT}.get(q["pop"], 0)
+        qids = np.asarray(qids, np.int64)
+        q = self.table[qids]
         n = x.seeds.height
         seed_mass = x.seeds["mono"].to_numpy()
-        e_parts, s_parts, i_parts = [], [], []
+        mass = q["mass"].to_numpy()
+        b_parts, e_parts, i_parts = [], [], []
         for e in range(len(x.edit_mass)):
-            lo, hi = seed_ranges(seed_mass, np.array([q["mass"]]), x.edit_mass[e])
-            s = np.arange(lo[0], hi[0])
-            start, stop = x.route_off[e * n + s], x.route_off[e * n + s + 1]
+            lo, hi = seed_ranges(seed_mass, mass, x.edit_mass[e])
+            start, stop = np.asarray(x.route_off[e * n + lo]), np.asarray(x.route_off[e * n + hi])
             k = stop - start
+            b_parts.append(np.repeat(np.arange(len(q)), k))
             e_parts.append(np.full(int(k.sum()), e, np.uint8))
-            s_parts.append(np.repeat(s, k))
             i_parts.append(np.repeat(start, k) + (np.arange(k.sum()) - np.repeat(np.cumsum(k) - k, k)))
-        edit, seed = np.concatenate(e_parts), np.concatenate(s_parts)
-        product = np.asarray(x.route_product[np.concatenate(i_parts).astype(np.int64)]).astype(np.int64)
-        keep = x.product_ik14[product] != b""
-        if q["pop"] == "eval" and q["cls"] == "C3":
-            keep &= ~np.isin(seed, x.c3.filter(pl.col("qid") == qid)["seed"].to_numpy())
-        edit, seed, product = edit[keep], seed[keep], product[keep]
-        cat = np.asarray(x.product_cat_row[product])
+        bag, edit, idx = np.concatenate(b_parts), np.concatenate(e_parts), np.concatenate(i_parts).astype(np.int64)
+        order = np.argsort(idx, kind="stable")  # route order: the route arrays read front to back
+        bag, edit, idx = bag[order], edit[order], idx[order]
+        seed = np.searchsorted(x.route_off, idx, side="right") - 1 - edit.astype(np.int64) * n
+        product, inv = np.unique(np.asarray(x.route_product[idx]).astype(np.int64), return_inverse=True)
+        ik14_u = np.asarray(x.product_ik14[product])
+        keep = ik14_u[inv] != b""
+        pop, cls = q["pop"].cast(pl.String).to_numpy(), q["cls"].cast(pl.String).to_numpy()
+        c3 = np.flatnonzero((pop == "eval") & (cls == "C3"))
+        if len(c3):
+            gone = x.c3.with_columns(pl.col("qid").cast(pl.Int64)).join(
+                pl.DataFrame({"qid": qids[c3], "bag": c3}), on="qid")
+            hit = pl.DataFrame({"bag": bag, "seed": seed}).with_row_index("i").join(
+                gone.select(pl.col("bag").cast(pl.Int64), pl.col("seed").cast(pl.Int64)), on=["bag", "seed"])["i"]
+            keep[hit.to_numpy()] = False
+        bag, edit, seed, inv = bag[keep], edit[keep], seed[keep], inv[keep]
+        cat_u = np.asarray(x.product_cat_row[product])
+        cat = cat_u[inv]
+        if exclude is None:
+            excl = np.select([pop == "train", pop == "eval"], [TRAIN_EXCLUDE, C3_ABSENT], 0)[bag]
+        else:
+            excl = np.full(len(bag), exclude)
         safe = np.maximum(cat, 0)
-        in_cat = (cat >= q["w_start"]) & (cat < q["w_stop"]) & ((np.asarray(self.roles[safe]) & exclude) == 0)
-        truth = q["truth_row"]
-        ik14 = np.asarray(x.product_ik14[product])
-        is_truth = (cat == truth) & (truth >= 0) if truth >= 0 else ik14 == (q["key"] or "").encode()
-        out = pl.DataFrame({"edit": edit, "seed": seed, "product": product}).with_columns(
-            edit_name=x.edit_name.gather(edit), ik14=pl.Series(ik14.astype(str)),
-            mono=pl.Series(np.asarray(x.product_mono[product])), group=pl.Series(np.asarray(x.product_group[product])),
-            cat_row=pl.Series(cat), in_db=pl.Series(np.asarray(x.product_in_db[product])),
-            in_catalogue=pl.Series(in_cat), is_truth=pl.Series(is_truth))
-        if smiles:
-            end = np.asarray(x.product_smiles_end[product])
-            begin = np.where(product > 0, np.asarray(x.product_smiles_end[np.maximum(product - 1, 0)]), 0)
-            out = out.with_columns(smiles=pl.Series([bytes(x.smiles[b:e]).decode() for b, e in zip(begin, end, strict=True)],
-                                                    dtype=pl.String))
-        return out.join(x.seeds.drop("mono").with_columns(pl.col("seed").cast(pl.Int64)), on="seed", how="left",
-                        maintain_order="left")
+        rows_u, rows_inv = np.unique(safe, return_inverse=True)
+        roles = np.asarray(self.roles[rows_u])[rows_inv]
+        w_start, w_stop = q["w_start"].to_numpy()[bag], q["w_stop"].to_numpy()[bag]
+        in_cat = (cat >= w_start) & (cat < w_stop) & ((roles & excl) == 0)
+        truth = q["truth_row"].to_numpy()[bag]
+        key = np.asarray(q["key"].fill_null("").to_list(), "S14")[bag]
+        ik14 = ik14_u[inv]
+        is_truth = np.where(truth >= 0, cat == truth, ik14 == key)
+        return pl.DataFrame({"qid": pl.Series(qids[bag], dtype=pl.UInt32), "edit": edit,
+                             "seed": seed, "product": product[inv]}).with_columns(
+            edit_name=x.edit_name.gather(edit), ik14=pl.Series(ik14).cast(pl.String),
+            mono=pl.Series(np.asarray(x.product_mono[product])[inv]),
+            group=pl.Series(np.asarray(x.product_group[product])[inv]), cat_row=pl.Series(cat),
+            in_db=pl.Series(np.asarray(x.product_in_db[product])[inv]), in_catalogue=pl.Series(in_cat),
+            is_truth=pl.Series(is_truth))
+
+    def product_smiles(self, products: np.ndarray) -> pl.DataFrame:
+        """(product, smiles) of sorted distinct product ids, read in one pass over the SMILES heap."""
+        x = self._edits
+        products = np.asarray(products, np.int64)
+        end = np.asarray(x.product_smiles_end[products])
+        begin = np.where(products > 0, np.asarray(x.product_smiles_end[np.maximum(products - 1, 0)]), 0)
+        heap = x.smiles
+        return pl.DataFrame({"product": products, "smiles": pl.Series(
+            [bytes(heap[b:e]).decode() for b, e in zip(begin.tolist(), end.tolist(), strict=True)], dtype=pl.String)})
 
     def edit_products(self, qid: int, exclude: int | None = None, smiles: bool = True) -> pl.DataFrame:
-        """A bag's generated rows as served `generate` gives them: one per product, the provenance of its most
+        """A bag's generated rows as served `generate` gives them (`edit_products_many` of the one bag)."""
+        return self.edit_products_many([qid], exclude, smiles).drop("qid")
+
+    def edit_products_many(self, qids, exclude: int | None = None, smiles: bool = True) -> pl.DataFrame:
+        """Bags' generated rows as served `generate` gives them: one per (bag, product), the provenance of its most
         natural-product-like route (seed organisms, then literature, then seed key and edit name) and `n_routes`."""
-        r = self.edit_routes(qid, exclude, smiles)
-        keep = [c for c in r.columns if c not in ("edit", "seed", "product")]
-        return r.sort(["seed_organisms", "seed_literature", "seed_ik14", "edit_name"],
-                      descending=[True, True, False, False]).group_by("product", maintain_order=True).agg(
-            [pl.col(c).first() for c in keep] + [pl.len().alias("n_routes")])
+        seeds = self._edits.seeds.drop("mono").with_columns(pl.col("seed").cast(pl.Int64))
+        rank = ["seed_organisms", "seed_literature", "seed_ik14"]
+        # Only the ranking columns ride along through the sort; the rest of the seed's provenance joins after.
+        r = self._routes(qids, exclude).join(seeds.select("seed", *rank), on="seed", how="left", maintain_order="left")
+        keep = [c for c in r.columns if c not in ("qid", "edit", "product", *rank)]
+        out = r.sort([*rank, "edit_name"], descending=[True, True, False, False], maintain_order=True).group_by(
+            ["qid", "product"], maintain_order=True).agg([pl.col(c).first() for c in keep] + [pl.len().alias("n_routes")])
+        out = out.join(seeds, on="seed", how="left", maintain_order="left")
+        return self._with_smiles(out) if smiles else out
+
+    def _with_smiles(self, frame: pl.DataFrame) -> pl.DataFrame:
+        return frame.join(self.product_smiles(np.unique(frame["product"].to_numpy())), on="product", how="left",
+                          maintain_order="left")
 
     def generated(self, qid: int, exclude: int | None = None) -> pl.DataFrame:
-        """A bag's generated structures as served `eval.pool.generated_structures` makes them for the pool: one per
-        InChIKey14, the product of its best-studied seed (organisms, then literature; served leaves ties to the
-        sort, here broken by seed key, edit name and SMILES), `n_routes` summed over its products."""
-        p = self.edit_products(qid, exclude)
-        keep = [c for c in p.columns if c not in ("ik14", "n_routes")]
-        return p.sort(["seed_organisms", "seed_literature", "seed_ik14", "edit_name", "smiles"],
-                      descending=[True, True, False, False, False]).group_by("ik14", maintain_order=True).agg(
-            [pl.col(c).first() for c in keep] + [pl.col("n_routes").sum()])
+        """A bag's generated structures as the served pool makes them (`generated_many` of the one bag)."""
+        return self.generated_many([qid], exclude).drop("qid")
+
+    def generated_many(self, qids, exclude: int | None = None) -> pl.DataFrame:
+        """Bags' generated structures as served `eval.pool.generated_structures` makes them for the pool: one per
+        (bag, InChIKey14), the product of its best-studied seed (organisms, then literature; served leaves ties to
+        the sort, here broken by seed key, edit name and SMILES: product ids are in SMILES order), `n_routes` summed
+        over its products."""
+        p = self.edit_products_many(qids, exclude, smiles=False)
+        keep = [c for c in p.columns if c not in ("qid", "ik14", "n_routes")]
+        out = p.sort(["seed_organisms", "seed_literature", "seed_ik14", "edit_name", "product"],
+                     descending=[True, True, False, False, False], maintain_order=True).group_by(
+            ["qid", "ik14"], maintain_order=True).agg([pl.col(c).first() for c in keep] + [pl.col("n_routes").sum()])
+        return self._with_smiles(out)
 
     def library(self) -> pl.DataFrame:
         """Library-only structures (no database row shares their InChIKey14), sorted by mass. `guard`/`legacy`

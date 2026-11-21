@@ -232,6 +232,13 @@ def test_build_edits_serves_every_bag_its_seeds_products(tmp_path, monkeypatch):
     expect1 = set().union(*(apply_edit("c1ccccc1O", e) for e in EDITS if abs(e.mass) < 1e-6))
     assert set(r.edit_products(1)["smiles"].to_list()) == expect1
     assert r.edit_products(2).height == 0
+    many = r.edit_products_many([2, 0, 1])  # one sweep for several bags: each bag's rows as served alone
+    for qid in (0, 1, 2):
+        assert many.filter(pl.col("qid") == qid).drop("qid").sort("product").equals(r.edit_products(qid).sort("product"))
+    gen = r.generated_many([0, 1])
+    assert gen.filter(pl.col("qid") == 0).drop("qid").sort("ik14").equals(r.generated(0).sort("ik14"))
+    assert gen.select("qid", "ik14").is_unique().all()
+    assert r.edit_routes_many([0, 1]).height == r.edit_routes(0).height + r.edit_routes(1).height
     assert not (tmp_path / "edits/routes.parts").exists() and not (tmp_path / "edits/products.parts").exists()
 
 
@@ -256,7 +263,7 @@ def test_bag_provenance_merges_every_origin_onto_one_row_per_identity(monkeypatc
         "ident_row": [5, -1, -1, -1], "sid": [50, 51, 52, 53], "guard": [False] * 4, "legacy": [False] * 4,
         "panel_withheld": [False, False, True, False], "in_prior": [False] * 4,
         "ik14": ["K0000000000005", "LIBONLYAAAAAAA", "WITHHELDSTDAAA", "NOFORMULASTDAA"]})
-    r.generated = lambda qid, exclude=None: pl.DataFrame({
+    generated = pl.DataFrame({
         "edit_name": ["attach:hexose", "move:methyl", "redox:h2"], "ik14": ["K0000000000004", "LIBONLYAAAAAAA",
                                                                             "TAUTOMERAAAAAA"],
         "group": pl.Series([1, 1, 1], dtype=pl.Int32), "cat_row": [4, -1, -1], "in_catalogue": [True, False, False],
@@ -274,7 +281,7 @@ def test_bag_provenance_merges_every_origin_onto_one_row_per_identity(monkeypatc
     keys = {"OCC": "LIBMETRICAAAAA", "truth-tautomer": "TRUTHMETRICAAA"}
     std = {"c1ccccc1": "UHOVQNZJYSORNB", "OCC-best": "LIBONLYAAAAAAA"}
     monkeypatch.setattr("casmi.roster.build._ik14", lambda smiles: [std.get(s) for s in smiles])
-    p = bag_provenance(r, 0, library, writes, "deadbeef0000", "TRUTHMETRICAAA", lambda smiles: [keys.get(s) for s in smiles])
+    p = bag_provenance(r, 0, library, writes, generated, "deadbeef0000", "TRUTHMETRICAAA", lambda smiles: [keys.get(s) for s in smiles])
     got = {(row["cat_row"], row["ik14"] or row["smiles"]): row for row in p.iter_rows(named=True)}
     # rows 4, 5; the library-only key (an edit product and a write too); the tautomer product; the no-formula library
     # entry; benzene; two unparseable writes, one row each
@@ -303,10 +310,10 @@ def test_bag_provenance_merges_every_origin_onto_one_row_per_identity(monkeypatc
     assert p["qid"].unique().to_list() == [0] and p["is_truth"].sum() == 1
     r.table = r.table.with_columns(truth_row=pl.lit(-1, pl.Int64))  # an uncatalogued truth: read by metric key
     monkeypatch.setattr("casmi.roster.build._ik14", lambda smiles: [std.get(s) for s in smiles])
-    p = bag_provenance(r, 0, library, writes, "deadbeef0000", "TRUTHMETRICAAA", lambda smiles: [keys.get(s) for s in smiles])
+    p = bag_provenance(r, 0, library, writes, generated, "deadbeef0000", "TRUTHMETRICAAA", lambda smiles: [keys.get(s) for s in smiles])
     tautomer = p.filter(pl.col("ik14") == "TAUTOMERAAAAAA").row(0, named=True)
     assert tautomer["is_truth"] and tautomer["metric_key"] == "TRUTHMETRICAAA"
-    bare = bag_provenance(r, 0, library, None, None, "TRUTHMETRICAAA", lambda smiles: [None] * len(smiles))
+    bare = bag_provenance(r, 0, library, None, None, None, "TRUTHMETRICAAA", lambda smiles: [None] * len(smiles))
     assert len(bare) == 4 and bare["edit_name"].null_count() == 4 and bare["write_generator"].null_count() == 4
 
 
