@@ -1765,3 +1765,21 @@ query, roster scope and c2-fusion state, with expected tie RR, reference support
 NP literature strata (about 75 KiB). `frozen.json` holds paired cell results, input and
 code hashes and resource usage (about 104 KiB). The librival ABLATIONS result consumes
 these tables. [Builder](../scripts/librival/frozen.py).
+
+`data/tmp/librival_20261121/continuous/` binds the cross-collection
+same-identity versus measured-isomer LR experiment. The opportunity
+tables contain 259,318 guarded training pairs and 36,997 benchmark
+pairs (3.1 MiB). The evidence directory retains the model and
+acquisition support, 9,483 query/key LR scores and the separately
+scan-guarded fit table (768 KiB). The three ranker arms hold immutable
+fold receipts, fold boosters and 1,371,319 aligned OOF scores each
+(about 22 MiB per arm). The xpanel directory holds common-support and
+matched per-key errors and the receipt (28 KiB). The paired report and
+11,000 query/scope/fusion rows occupy about 290 KiB. The paired
+reader and omni-full's fusion experiment consume the benchmark
+scores. [Opportunity builder](../scripts/librival/opportunities.py) ·
+[LR learner](../scripts/librival/likelihood.py) ·
+[Fit guard](../scripts/librival/guarded_inputs.py) ·
+[Held confirmation](../scripts/librival/xpanel.py) ·
+[Ranker fit](../scripts/librival/refit.py) ·
+[Paired reader](../scripts/librival/paired.py).

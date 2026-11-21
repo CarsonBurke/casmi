@@ -21878,3 +21878,224 @@ workspaces. Attribution of that gap is unmeasured. Fixture tests covered candida
 multiple drawings, an empty query and a vetoed truth. [Reader](scripts/librival/frozen.py).
 [Report](data/tmp/librival_20261121/frozen/frozen.json) and
 [paired query scores](data/tmp/librival_20261121/frozen/per_query.parquet).
+
+### 2026-11-21 · librival: acquisition-matched continuous reference LR · pre-registration
+
+**Estimand.** Conditional odds of a query and independently acquired reference coming from the same canonical
+identity versus measured different identities with the same formula. Use libmatch train_v2 as the bounded
+opportunity index, add the current CLEAN_SERIES owner/key/scan guard to its original holdouts, and require
+cross-collection, same-adduct, mirror-disjoint pairs. In each exact matched contrast, anchor the same query scan
+and match the reference collection, instrument domain, collision-energy comparability, precision and broad
+peak-count bin. Select the reference by acquisition metadata before computing similarities. Give both hypotheses
+equal total weight in each contrast, with anchors weighted equally. The contrast population is relative to the
+available measured isomers in train_v2, which samples from the catalogue of measured structures. It does not
+identify the density for all unmeasured isomers or guarantee transfer to the shortlist's strongest false rivals.
+
+Fit one low-capacity logistic tree ensemble on full and fragment entropy, matched fragment coverage in each
+direction, shared-fragment square-root intensity cosine and shared peak count, conditioned on acquisition.
+Formula hash buckets 2–9 fit a fixed 300-round recipe, bucket 1 estimates one logit temperature, and bucket 0
+is a locked internal read. Unsupported acquisition bins (fewer than 12 training formulas at a pooled instrument
+× energy × precision condition) provide neutral evidence. At candidate level, average Bayes factors over
+reference collections within each query scan, then across scans. This is a normalized mixture of pair evidence,
+with equal metadata-selected weights and no multiplication across correlated scans. A candidate whose every
+opportunity is unsupported is scored as missing. We will check both likelihood discrimination and calibrated
+false-positive tails. No labels from bench or xpanel fit the new reference model.
+
+**Endpoint.** Three independent formula-fold OOF readout fits on one guarded training row mask. LIB is
+S2o-nbL with its original library features, masked removes the LIB family, and LR replaces LIB with the
+candidate-level continuous LR. The rest of S2o-nbL and the late +2q fusion are shared. Fit on np/pub only as in
+the incumbent. Exclude held query scans/owners/keys, held candidate keys from both labels and feature
+aggregates, and confirmation keys and formulas. Evaluate on the complete archived W1 stage-2 shortlist
+without re-cutting. Upstream and shared-reference features are inherited from the archived recipe, and are
+exposed. The new fit and spectral reader eligibility use HELD_EXCLUDE.
+
+Report expected tie RR@25 (canonical key), all and known shortlist rows, raw and +2q, per pool/class.
+The C1 promotion gate requires LR − LIB ≥ 0 separately on NP and pub for fused all rows, with both paired
+95% lower bounds ≥ −.015. Assess supported-truth C1 as a diagnostic, preserving the same full-query
+denominator. Pub C2 obscurity uses the assigned truth's absolute literature bins (0/missing, 1–5, >5, absent
+from shortlist separately) and within-pool-class annotated thirds. Pub C3 predominantly has no catalogue
+literature value. For that class, split by the existing nearest-library coverage `nn_lib` bins and report truth
+reach separately. Both splits are evaluation-only. Read NP board-matched development when its roster and
+guard are signed. Never choose a board mix from these results.
+
+**Predictions.** At least 1,000 independent training formulas survive, and matched identity-vs-isomer weighted
+error falls at least .02 versus raw fragment entropy on locked formulas, with weighted Brier < .20 and an
+LR > 10 assigned to fewer than 5% of the weighted held isomers. LR − LIB on fused all rows: NP C2 .000
+to +.020, pub C2 +.000 to +.018, e180 C2 within ±.010. Pub C2 lower literature third gains more than upper
+if better reference discrimination offsets popularity where it matters. Every pub C3 coverage-bin delta
+is within ±.015; a larger improvement in low-coverage C3 would warrant checking whether it comes solely
+from moving referenced rivals off the head. The high retention of C1 truth utility in LIB makes the gate
+hard: anticipate NP C1 −.020 to +.010, pub C1 −.010 to +.030. Effects near zero are comparable to refit noise.
+
+**Price.** CPU only. Guarded opportunity selector estimate ≤50 CPU-s and .9 GiB peak anon, an initial
+count over selected CSR segments with no materialized spectra, plus a second pass that fills only matched
+pair rows. The minimum is two scans of candidate/ref CSR regions accessible after eligibility, and roughly
+the loaded compact numeric metadata and CSR (~.25 GiB). Count-selected physical pairs size the learner
+before it starts. Read spectral pairs from the signed library store in ascending physical scan order.
+Three LightGBM ranker arms are 1,050–1,200 CPU-s each at five one-thread folds, sequentially in separate
+agents.slice scopes. Peak anon estimate 4 GiB each, historical 3.5 GiB. The lower work budget is about
+980 CPU-s for five 600-round histogram fits plus 70 CPU-s for guard, feature construction and OOF scoring.
+Floor is about 2 GiB for the prepared fold bins and float32 feature matrix; monitor actual anon and RSS.
+Cap 4.5 GiB subject to live host availability. The paired reader is about 15 CPU-s and 1.5 GiB anon.
+Zero GPU throughout.
+
+**Learner price after the metadata count.** Count pass took 4.64 CPU-s, .319 GiB peak anonymous and
+.500 GiB process RSS. It found 54,506 same-identity and 204,812 isomer opportunities for fit/calibration/read,
+and 36,997 bench scoring opportunities. Cap selector materialization at 2 GiB, projected under 15 CPU-s.
+Price likelihood learning and scoring at 80 CPU-s, ≤1.2 GiB peak anonymous (2.5 GiB scope cap). Maximum
+296,315 unique scan-pair alignments. The minimum is one sorted gather of the union of referenced physical
+scans and one feature evaluation per unique pair, followed by 300 histogram rounds on the fit fold only.
+Budget ~25 CPU-s pair alignment and overhead, ~40 CPU-s fit and predictions, ~15 CPU-s imports,
+Numba compilation and table operations. Estimate ~.25 GiB compact peak arrays and .08 GiB feature/data
+bins at peak before runtime and joins. Measure actual selected peak bytes and cgroup I/O separately.
+
+**Independent near-isomer confirmation, registered before read.** Use the existing held libmatch xpanel v1, with
+both reference identities in the family guard. Within each query scan and reference collection, require the
+same instrument, precision, CE category and peak bin on both hypotheses. Reuse the fitted LR and
+fragment entropy on exactly the same matched opportunities. Audit actual fitting opportunity keys, physical
+rows and mirror groups against the entire frozen confirmation panel before scoring. Average collection-level
+errors within query/rival pairs, then rivals within acquisition, then acquisitions within query key. Pair
+0/½/1 errors and bootstrap by query metric key. Predict exact matching retains 25–65% of panel query/rival
+entries; ≥75% of matched entries retain supported acquisition. Predict common-supported fragment entropy
+error .13–.30 and LR lowers the error by .00–.04. CPU only, 10–25 CPU-s and .65 GiB anon peak. Minimum is
+one read of each touched selected spectrum and one spectral evaluation per pair; expect <30 MiB of
+selected numeric metadata and peak buffers, and no refit or GPU.
+
+**Fit-time scan-guard amendment.** A metadata-only audit of the matched ranker fit mask found 15 of
+16,156 eligible LR opportunity rows from a held physical scan or its mirror, affecting six (query, key)
+pairs. Eleven opportunity rows use held physical scans and four use mirrors. Rerender LR values for
+affected query/key pairs after dropping those reference opportunities, using frozen weights and only
+the originally selected surviving rows. Bind this copy to LR training and the original score table to
+evaluation. The candidate row mask, other feature values and eligibility remain identical across arms.
+Predict negligible RR effect versus uncorrected treatment because fewer than 0.1% of eligible
+opportunities are removed. The correction performs no fit. About 6 CPU-s, .65 GiB peak anonymous,
+minimum one pass over the signed guard and compact opportunity table plus scoring the touched pairs.
+
+### 2026-11-21 · librival: acquisition-matched reference LR · spectral evidence
+
+The metadata selector retained 259,318 train-side pair rows from 8,417 anchor keys (54,506 same-identity,
+204,812 same-formula isomer). Each exact query/acquisition contrast had one positive and equal weighted
+positive and negative mass. Formula buckets produced 207,719 fit rows across 3,439 formulas, 26,257
+calibration rows and 25,342 test rows across 416 formulas. Fifty-two pooled acquisition conditions met
+the twelve-formula support rule. The logit scale was 1.093.
+
+| Spectral pair read | Fragment entropy error | Conditional LR error | LR − entropy |
+|---|---:|---:|---:|
+| Locked formulas, weighted matched pairs | .0994 | .0965 | −.0029 |
+| Held near-isomer xpanel, common supported (531 query keys) | .2330 | .2253 | −.0077 [−.0264, +.0099] |
+
+Locked-formula cross-entropy was .3345 and Brier .1057. A 10:1 ratio was exceeded by 52.9% of weighted truths
+and 2.26% of weighted measured isomers. These pass the Brier and tail predictions. The planned .02 pair-error
+improvement over fragment entropy did not occur. On the guarded near-isomer panel, exact matching retained
+3,885/7,863 query × rival pairs (49.4%), LR support retained 3,846 of those (99.0%). Actual train opportunity
+rows had zero overlapping keys, physical scans or mirror groups. Error is substantially higher on these closer
+isomers even in matched acquisitions. The learner provides calibrated magnitude on its sampled contrasts,
+with limited evidence of improved discrimination over plain fragment entropy.
+
+The eval opportunity set contains 36,997 pairs, of which 27,453 had supported conditions. They yield 9,483
+candidate scores across 2,157 benchmark queries. A separate fit-only copy drops 6,127 held or mirror reference
+opportunities across the entire benchmark, with 8,246 candidate scores remaining. Among eligible fit groups,
+the audit found 15 removed opportunities across six query/key pairs. The full evaluation table is otherwise
+unchanged and retains independent references for C1.
+
+| Step | CPU-s | Peak anon GiB | Peak process RSS GiB |
+|---|---:|---:|---:|
+| Select and write opportunity tables | 7.66 | .284 | .559 |
+| Fit and read LR | 25.91 | .404 | .560 |
+| Held xpanel confirmation | 5.11 | .273 | .509 |
+| Fit-only reference exclusion audit | 4.59 | .411 | .641 |
+| Rerender guard-filtered fit scores | 2.64 | .318 | .505 |
+
+Zero GPU. LR fitting/scoring touched 210.3 MB of compact peak slices before accounting for shared rows
+between training and benchmark. Cgroup physical reads were 1,002.8 MB across 195,897 operations. Xpanel
+touched 7.35 MB of peaks and read 318.9 MB physically, including metadata, code and cache misses. Both
+used sorted scan-row gathers with mmap random advice, and cold I/O remains the main measured overhead.
+[Learner and receipt](data/tmp/librival_20261121/continuous/evidence/lr.json).
+[Held confirmation](data/tmp/librival_20261121/continuous/xpanel/xpanel_lr.json).
+
+**Fit receipt reconciliation.** Omni-full edited its own `readout.fit` while these controls were running,
+adding `held_rows` and documenting the same issue. Librival bypasses that entry point and supplies its
+own held row mask. A source diff confirmed that the two bound readout file revisions have identical
+helper implementations for all functions called by the three fits. The paired reader recognizes
+those two exact digests and still checks the fit-row digest, formula-fold digest, data inputs, versions
+and shared parameters. Its ranker script receipt allows the LR arm's explicitly bound fit-only reference
+guard amendment.
+
+**Fixed-rival diagnostic, registered after the paired cell read.** The C1 gate passed, while fused NP/pub C2
+lost RR and pub C2 losses were concentrated on queries whose LIB best non-truth is measured. Read the LR
+of that fixed non-truth before any treatment reranking. Select a single metric-key rival by the highest fused
+LIB score, with metric-key order breaking exact ties. Separately read the LR of known C1 truths. Predict over
+5% of supported fixed library rivals in pub C2 exceed 10:1, versus 2.26% in matched held-formula negatives.
+This is descriptive selection into the incumbent's hard false tail, with evaluation at candidate rather than
+pair level. Price as a repeated paired read plus sorting a narrow fixed-rival projection, <20 CPU-s and
+≤1.5 GiB anon. Zero GPU.
+
+### 2026-11-21 · librival: acquisition-matched reference LR · matched ranker results
+
+Bench v3 dev, 2,750 queries, the archived 1,371,319-row W1 stage-2 shortlist. Each arm fit the same
+679,638 eligible shortlist rows before rank sampling, with 1,234 labelled fit queries. The five
+truth-formula folds, CLEAN_SERIES held-negative filter and confirmation embargo were shared.
+LIB is the S2o-nbL refit, masked removes LIB and LR replaces LIB. New learner and fit eligibility
+are HELD_EXCLUDE. The shared W1 retrieval and archived spectral features remain exposed. Report
+expected tie RR@25 by canonical metric key, with 2,000 paired query bootstrap draws.
+
+| Pool/class | n | LIB +2q | Masked +2q | LR +2q | LR − LIB [95%] | LR − masked |
+|---|---:|---:|---:|---:|---:|---:|
+| np C1 | 40 | .9550 | .9583 | .9563 | +.0012 [.0000, +.0037] | −.0021 |
+| pub C1 | 136 | .7577 | .7636 | .7691 | +.0114 [−.0059, +.0302] | +.0055 |
+| np C2 | 113 | .9111 | .9125 | .8989 | −.0121 [−.0370, +.0078] | −.0136 |
+| pub C2 | 779 | .7758 | .7702 | .7715 | −.0043 [−.0100, +.0017] | +.0012 |
+| e180 C2 | 536 | .8861 | .8858 | .8884 | +.0023 [−.0024, +.0072] | +.0026 |
+| np C3 | 97 | .5969 | .5856 | .5829 | −.0140 [−.0375, +.0053] | −.0026 |
+| pub C3 | 585 | .4201 | .4194 | .4220 | +.0018 [−.0064, +.0099] | +.0026 |
+| e180 C3 | 464 | .1947 | .1942 | .1919 | −.0028 [−.0077, +.0015] | −.0023 |
+
+**C1 and scope.** Passes the registered fused C1 gate. NP's 32 supported truths already score 1 on
+all three arms. Public's 92 supported C1 truths gain +.0226 [−.0006, +.0480], and the 44 unsupported
+truths lose .0118 [−.0374, +.0037]. Raw LR − LIB is −.0271 [−.0648, −.0001] on NP C1 and +.0275
+[+.0091, +.0492] on pub C1. The NP C1 preservation depends on the registered served fusion. Known-only
+fused C1 shifts are .0000 and +.0078 on NP and pub. Known-only C2 shifts are −.0121, −.0045 and +.0018
+on NP, pub and e180. No C3 truth is in the known-only rows. Raw C2 shifts are +.0042, −.0082 and −.0005
+on NP, pub and e180. In particular the NP C2 point estimate changes sign with +2q.
+
+**Obscurity.** On pub C2, the absolute literature bins ≤5 are close to zero. Zero/missing (143)
+gets −.0028 [−.0199, +.0132], and 1–5 (177) gets −.0004 [−.0093, +.0084]. The 451 queries above five
+lose .0064 [−.0151, +.0013]. Eight truths have no shortlist row. The three literature thirds gain
+−.0017, −.0005 and −.0108, in ascending literature count. The lower-third point estimate exceeds
+the upper-third estimate as predicted. Neither low-annotation point estimate is a measured lift.
+Pub C3 nearest-library coverage-bin deltas from lowest to highest are +.0002, +.0021, −.0097,
++.0069 and +.0040, with intervals spanning zero. In the lowest band, nn_lib < .5, only 22/64 truths
+are shortlisted and LR adds +.0002 [−.0074, +.0066]. Over the 435/585 pub C3 query truths reached by
+the shortlist, LR adds +.0025 [−.0081, +.0132]. The board-matched NP panel was unavailable in this read.
+
+**Failure mechanism.** LR loses .0205 [−.0401, −.0020] on the 190 public C2 queries whose incumbent best
+non-truth is a library key, against +.0009 [−.0039, +.0061] on the other 589. Masked loses .0137 in
+that same fixed-rival cell. Among 105 LR-supported fixed pub C2 library rivals, 60 have BF > 1 and
+5 have BF > 10 (4.8%, a small miss of the >5% prediction). On NP C2 the corresponding counts are
+17/19 above 1 and 10/19 above 10. NP C1 truths exceed 10 at a similar rate among those supported (18/32).
+These are selected candidate-level values, while the 2.26% held-formula tail was a weighted single-pair
+rate. The direct comparison that matters is that the measured NP winners and correct C1 references
+both regularly receive large positive scores under this reader. The selected NP rival tail is poorly separated from NP C1 truths. The sampled isomer
+alternative is an actionable explanation, alongside acquisition transport and candidate aggregation.
+Whole-ranker adjustments and late c2 also affect RR, so the five-fold read cannot isolate their effects.
+
+**Decision.** Keep matched LIB as the ranking reference. The continuous channel preserves fused C1,
+but loses the NP/public C2 gains it was built for and does not establish an obscurity benefit. The
+specific next contrast is to learn the denominator on measured isomers mined by a reference-blind
+serving shortlist, with positive and negative acquisition support matched after selection. Retain
+the current LR as the control and compare calibration on fixed incumbent hard rivals before another full
+ranker fit. A score conditioned on shortlist competitiveness needs that same conditioning under both
+hypotheses and should avoid treating the ranker's reference features as independent observations.
+
+| Arm | CPU-s | Peak anon GiB | Peak process RSS GiB |
+|---|---:|---:|---:|
+| LIB | 983.09 | 3.635 | 3.863 |
+| Masked | 1,009.56 | 3.433 | 3.666 |
+| LR | 1,034.17 | 3.536 | 3.800 |
+| Final paired reader including fixed rivals | 8.01 | .779 | 1.013 |
+
+CPU only, separate agents.slice scopes. Fixture checks cover matched sampling, holdout disjointness,
+spectral kernels, fit eligibility and key-level RR ties/misses. The actual fit receipts matched
+training rows, formula folds and shared settings. [Paired result](data/tmp/librival_20261121/continuous/paired.json).
+[Per-query scores](data/tmp/librival_20261121/continuous/paired_queries.parquet).
+[Paired reader](scripts/librival/paired.py) and [fit recipe](scripts/librival/refit.py).
