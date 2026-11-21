@@ -1,7 +1,8 @@
 """Queue an mlq job against a frozen copy of this worktree's code, so a queued job tests exactly the code it was
 planned against while anyone keeps landing CPU-tested changes in the live tree.
 
-    snap_submit.py NAME LIMIT [--snapshot HASH] [--memory-max SIZE] [--compile-threads N] [mlq submit options ...]
+    snap_submit.py NAME LIMIT [--snapshot HASH] [--memory-max SIZE] [--compile-threads N] [--line LINE]
+        [mlq submit options ...]
         -- COMMAND ...
     snap_submit.py --prune
 
@@ -179,6 +180,11 @@ def submit(argv: list[str]) -> None:
         i = opts.index("--memory-max")
         memory_max = opts[i + 1]
         del opts[i : i + 2]
+    line = "omni"  # the job is named casmi-LINE-NAME and its usage row LINE/NAME
+    if "--line" in opts:
+        i = opts.index("--line")
+        line = opts[i + 1]
+        del opts[i : i + 2]
     if "--compile-threads" in opts:
         i = opts.index("--compile-threads")
         compile_threads = int(opts[i + 1])
@@ -191,8 +197,8 @@ def submit(argv: list[str]) -> None:
     scope = ["systemd-run", "--user", "--scope", "--quiet", "-p", f"MemoryMax={memory_max}", "-p", "MemorySwapMax=0"]
     run = ['bash', '-c', f'set -o pipefail; export TORCHINDUCTOR_COMPILE_THREADS={compile_threads}; '
            '"$@" 2>&1 | tee -a "$0"', str(logs / f"{name}.log"),
-           PYTHON, str(snap / "scripts/chain_sf/rss.py"), f"omni/{name}", str(SNAP / "rss.jsonl"), "--", *scope, *cmd]
-    out = subprocess.run(["mlq", "submit", "--json", "--name", f"casmi-omni-{name}", "--time-limit", limit,
+           PYTHON, str(snap / "scripts/chain_sf/rss.py"), f"{line}/{name}", str(SNAP / "rss.jsonl"), "--", *scope, *cmd]
+    out = subprocess.run(["mlq", "submit", "--json", "--name", f"casmi-{line}-{name}", "--time-limit", limit,
                           "--cwd", str(snap), "--env", f"PYTHONPATH={snap / 'src'}",
                           "--env", f"XDG_RUNTIME_DIR=/run/user/{uid}",
                           "--env", f"DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus", *opts, "--", *run],
