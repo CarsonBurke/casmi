@@ -10,13 +10,15 @@ from __future__ import annotations
 
 import argparse
 import json
-from contextlib import contextmanager
+import os
+from contextlib import contextmanager, suppress
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
 import polars as pl
+import pyarrow.parquet as pq
 
 from casmi import rank, receipt, usage
 from casmi.cache import FingerprintCache, locked
@@ -50,6 +52,7 @@ STAGE2_SCORES = {"forward.parquet": FORWARD, "readout.parquet": READOUT}
 RECIPE = {"folds": 5, "rounds": 600, "max_neg": 2000, "pools": {"np": 1.0, "pub": 1.0},
           "non_np_share": 0.22, "hard_neg": 500, "hard_by": "joint_mean"}
 TOP = 500
+ARCHIVE_BATCH = 1 << 16
 
 
 def signature(path: Path) -> dict:
@@ -117,6 +120,19 @@ def remove_library_only(rows: pl.LazyFrame, owners: pl.Series) -> pl.LazyFrame:
     private_only = pl.col("in_library") & ~pl.any_horizontal("in_pubchem", "in_coconut", "in_lotus", "generated")
     return rows.filter(~private_only | keep_library).with_columns(
         in_library=pl.col("in_library") & keep_library, lib_mol_id=pl.when(keep_library).then(pl.col("lib_mol_id")))
+
+
+def write_incremental_pool(archive: Path, target: Path, qids: pl.Series,
+                           denied: pl.Series, owners: pl.Series) -> None:
+    """Maintain the old physical row order and bound wide-row decoding and encoding to one batch."""
+    schema = pl.DataFrame(schema=pl.read_parquet_schema(archive)).to_arrow().schema
+    keep = pl.col("qid").is_in(qids.implode()) & ~pl.col("smiles").is_in(denied.implode())
+    with pq.ParquetWriter(target, schema, compression="zstd") as writer:
+        for block in pq.ParquetFile(archive).iter_batches(batch_size=ARCHIVE_BATCH, use_threads=False):
+            kept = pl.from_arrow(block).lazy().filter(keep)
+            cleaned = remove_library_only(kept, owners).collect()
+            if not cleaned.is_empty():
+                writer.write_table(cleaned.to_arrow())
 
 
 def check_reference(data: Path, frozen: dict, reference_info: dict) -> None:
@@ -195,6 +211,42 @@ def price_base(data: Path, work: Path, reference: Path, previous: Path) -> dict:
                                    "scope_counts": prices, "possible_alias_drawings_estimate": distinct}
 
 
+def incremental_base(data: Path, selected: pl.LazyFrame, guard: CandidateGuard,
+                     staging: Path, workers: int) -> tuple[pl.DataFrame, dict]:
+    """Keep each graph working set narrow and look up exact identity keys just once."""
+    from casmi.structure.graph import graph_cache
+    from scripts.bench.refit_rank_graph import held_topologies, stored_keys
+
+    guard = guard.whole_source_only()
+    graphs = graph_cache(data / "cache")
+    candidates = identity_prefilter(selected.select("smiles", "formula"), guard.whole_source)
+    shortlist = candidates.filter(pl.col("whole_literal") | pl.col("identity_probe")).select("smiles", "formula")
+    counts = {"probe_rows": 0, "probe_drawings": 0, "skeleton_exclusions": 0, "sparse_keys": 0}
+    pending = []
+    with TemporaryDirectory(prefix=".identities-", dir=staging) as tmp:
+        parts = Path(tmp)
+        partition = (pl.col("smiles").hash(seed=0) % 8).alias("partition")
+        shortlist.sink_parquet(pl.PartitionBy(parts, key=partition, include_key=False),
+                               engine="streaming")
+        topology = held_topologies(graphs, guard.held_drawings)
+        for part in sorted(parts.rglob("*.parquet")):
+            rows = pl.read_parquet(part)
+            counts["probe_rows"] += len(rows)
+            prepared = guard.prepare(rows, workers, topology)
+            counts["probe_drawings"] += len(prepared)
+            counts["skeleton_exclusions"] += int(prepared["different_key"].sum())
+            pending.append(prepared.filter(pl.col("need_key") | pl.col("need_fields") | pl.col("key").is_not_null()))
+    remaining = pl.concat(pending) if pending else guard.prepare(pl.DataFrame(schema={"smiles": pl.String,
+                                                                                    "formula": pl.String}), workers)
+    exact = remaining.filter("need_key")["smiles"]
+    sparse = stored_keys(data / "e2s/isomers", graphs, graphs.found(exact)).drop_nulls("key")
+    counts["sparse_keys"] = len(sparse)
+    remaining = remaining.join(sparse.rename({"key": "indexed_key"}), on="smiles", how="left", validate="1:1")
+    remaining = remaining.with_columns(key=pl.coalesce("key", "indexed_key")).drop("indexed_key")
+    counts["literal_key_requests"] = remaining.filter(pl.col("need_key") & pl.col("key").is_null()).height
+    return guard.resolve(remaining, workers), counts
+
+
 def base(data: Path, work: Path, reference: Path, out: Path, workers: int, previous: Path | None = None) -> dict:
     donors = work / "freeze"
     selection = pl.read_parquet(output(donors, "queries.parquet"))
@@ -205,31 +257,33 @@ def base(data: Path, work: Path, reference: Path, out: Path, workers: int, previ
     archive, parent = (previous_base(previous, frozen, reference) if previous is not None else
                        (data / "eval_v2/pool.parquet", None))
     selected = pl.scan_parquet(archive).filter(pl.col("qid").is_in(selection["qid"].implode()))
+    lookup = {}
     if previous is not None:
-        guard = guard.whole_source_only()
-        selected = identity_prefilter(selected, guard.whole_source)
-        drawings = selected.filter(pl.col("whole_literal") | pl.col("identity_probe")).select("smiles", "formula")
+        status, lookup = incremental_base(data, selected, guard, out, workers)
     else:
-        drawings = selected.select("smiles", "formula")
-    drawings = drawings.unique().collect(engine="streaming")
-    status = guard.assess(drawings, workers)
-    masked = selected.join(status.lazy(), on="smiles", how="left", maintain_order="left")
+        status = guard.assess(selected.select("smiles", "formula").unique().collect(engine="streaming"), workers)
+    # In the incremental case the antecedent proves unchanged rows and only keys surviving
+    # the topology screen are scored here. The final wide stream uses a small deny set.
+    reports = selected.select("smiles", "is_true")
     if previous is not None:
-        reports = masked.filter(pl.col("whole_literal") | pl.col("identity_probe"))
-        masked = masked.drop("whole_literal", "identity_probe").with_columns(pl.col(*REASONS).fill_null(False))
-    else:
-        reports = masked
+        reports = reports.filter(pl.col("smiles").is_in(status["smiles"].implode()))
+    reports = reports.join(status.lazy(), on="smiles", how="inner")
     report = base_mask_summary(reports)
     if any(report["positives"][c] for c in ("series_identity", "external", "whole_source")):
         raise ValueError("a positive archived donor identity failed the donor guard")
     report["distinct_drawings"] = mask_summary(status.lazy())
-    kept = masked.filter(~veto()).drop(*REASONS, "measured")
-    cleaned = remove_library_only(kept, pl.read_parquet(library)["mol_id"])
-    cleaned.sink_parquet(out / "pool.parquet")
-    result = rows_summary(pl.scan_parquet(out / "pool.parquet"), selection)
+    target = out / "pool.parquet"
+    denied = status.filter(veto())["smiles"]
+    owners = pl.read_parquet(library)["mol_id"]
+    if previous is not None:
+        write_incremental_pool(archive, target, selection["qid"], denied, owners)
+    else:
+        kept = selected.filter(~pl.col("smiles").is_in(denied.implode()))
+        remove_library_only(kept, owners).sink_parquet(target, engine="streaming")
+    result = rows_summary(pl.scan_parquet(target), selection)
     return donor_binding(donors) | {"archive": signature(archive), "reference": frozen["reference"], "parent": parent,
-                                   "mask_scope": "whole_source_prefilter" if parent is not None else "full",
-                                   "masks": report, **result}
+                                   "mask_scope": "whole_source_key_resolution" if parent is not None else "full",
+                                   "identity_lookup": lookup, "masks": report, **result}
 
 
 @contextmanager
@@ -464,6 +518,11 @@ def main() -> None:
     elif args.phase == "price-base":
         parser.error("price-base requires --previous-work")
     reference = (args.reference or args.work.parent / "reference").resolve()
+    if args.phase == "base" and args.previous_work is not None:
+        # The host's automatic niceness rule can override the launcher's value during Python startup.
+        for entry in Path("/proc/self/task").iterdir():
+            with suppress(ProcessLookupError):
+                os.setpriority(os.PRIO_PROCESS, int(entry.name), 19)
     args.work.mkdir(parents=True, exist_ok=True)
     out = args.work / args.phase
     with locked(args.work / f".{args.phase}.lock"):

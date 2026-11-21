@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+import numpy as np
 import polars as pl
 from rdkit import Chem, RDLogger
 from rdkit.Chem import rdMolDescriptors
@@ -219,7 +220,8 @@ class CandidateGuard:
         return replace(self, held=self.held.clear(), core_held=self.core_held.clear(), external=self.external.clear(),
                        held_formulas=whole.drawings["heavy"].unique(), held_drawings=whole.drawings.select("smiles", "heavy"))
 
-    def prepare(self, candidates: pl.DataFrame, workers: int) -> pl.DataFrame:
+    def prepare(self, candidates: pl.DataFrame, workers: int,
+                topology: tuple[np.ndarray, pl.Series] | None = None) -> pl.DataFrame:
         """Select expensive lookups with necessary matches on the packed graph and skeleton stores."""
         rows = formulas(candidates.unique()).select("smiles", "hill").unique()
         if rows["smiles"].null_count() or rows["smiles"].n_unique() != rows.height:
@@ -243,7 +245,7 @@ class CandidateGuard:
         if self.held_drawings is not None:
             from scripts.bench.refit_rank_graph import graph_filters
 
-            rows = graph_filters(self.cache.parent, rows, core, key, self.core_held, self.held_drawings, workers)
+            rows = graph_filters(self.cache.parent, rows, core, key, self.core_held, self.held_drawings, workers, topology)
         else:
             rows = rows.with_columns(different_core=pl.lit(False), different_key=pl.lit(False))
         return rows.with_columns(need_fields=pl.col("hill").is_null() | (core & ~pl.col("different_core")),
@@ -256,14 +258,18 @@ class CandidateGuard:
         by the candidate's neutral formula. The series formula is a prefilter for key lookup only. All candidates
         with enough rings are eligible for the scaffold lookup, irrespective of their formula.
         """
-        rows = self.prepare(candidates, workers)
+        return self.resolve(self.prepare(candidates, workers), workers)
+
+    def resolve(self, rows: pl.DataFrame, workers: int) -> pl.DataFrame:
+        """Resolve the drawings that remain possible matches after indexed screening."""
         need_fields = rows.filter(pl.col("need_fields"))
         if need_fields.height:
             fields = cached_values(self.cache / "murcko_stereo_free_v1", need_fields["smiles"].to_list(), structure_chunk,
                                    {"parsed_scaffold": pl.String, "parsed_hill": pl.String}, workers, chunk=512)
             rows = rows.join(fields, on="smiles", how="left", validate="1:1").with_columns(
                 scaffold=pl.coalesce("scaffold", "parsed_scaffold"), hill=pl.coalesce("hill", "parsed_hill"))
-        need_key = rows.filter(pl.col("need_key") & (pl.col("hill").is_null() | heavy_formula().is_in(self.held_formulas.implode())))
+        need_key = rows.filter(pl.col("need_key") & pl.col("key").is_null() &
+                               (pl.col("hill").is_null() | heavy_formula().is_in(self.held_formulas.implode())))
         if need_key.height:
             keys = metric_keys(need_key["smiles"].to_list(), workers, cache=self.cache / "metric_keys_nostereo")
             rows = rows.join(keys.rename({"key": "normalized"}), on="smiles", how="left", validate="1:1").with_columns(

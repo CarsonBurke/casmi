@@ -22,9 +22,16 @@ from scripts.bench.refit_rank import (
     remove_library_only,
     select_evidence,
     signature,
+    write_incremental_pool,
 )
 from scripts.bench.refit_rank_data import CandidateGuard, WholeSourceGuard, donor_queries, heavy_formula
-from scripts.bench.refit_rank_graph import core_hash, legacy_signatures, merge_hashes
+from scripts.bench.refit_rank_graph import (
+    core_hash,
+    heavy_topology,
+    legacy_signatures,
+    legacy_topology_mismatches,
+    merge_hashes,
+)
 from scripts.bench.refit_reference import refine
 
 
@@ -127,6 +134,18 @@ def test_legacy_inverse_bytes_preserve_core_and_heavy_skeleton():
     assert digests.tolist() == [skeleton_digest(s) for s in drawings]
 
 
+def test_legacy_identity_screen_ignores_stereo_protons_and_bond_order():
+    # Deuterating an H leaves the heavy graph. The legacy pack may omit the explicit atom.
+    drawings = ["CC(=O)C", "C=C(C)O", "[2H]CC(=O)C", "CCCO", "C1COC1"]
+    packed = [encode(s) for s in drawings]
+    targets = np.array([heavy_topology(*drawn_graph(Chem.MolFromSmiles(drawings[0]))[:2])], dtype=np.uint64)
+    rows = np.arange(len(drawings))
+    enabled = np.array([True, True, True, True, False])
+    excluded = legacy_topology_mismatches(rows, enabled, np.concatenate(packed),
+                                          np.r_[0, np.cumsum([len(x) for x in packed])], targets)
+    assert excluded.tolist() == [False, False, False, True, False]
+
+
 def test_bulk_hash_merge_checks_secondary_and_handles_absence():
     queries = np.array([[7, 17], [9, 20], [1, 1], [8, 14], [9, 11]], dtype=np.uint64)
     ids = np.argsort(queries[:, 0], kind="stable")
@@ -140,6 +159,22 @@ def test_library_only_candidate_without_usable_owner_disappears():
                         "in_lotus": [False] * 3, "generated": [False] * 3})
     retained = remove_library_only(rows.lazy(), pl.Series([2])).collect()
     assert retained.select("ik14", "in_library", "lib_mol_id").rows() == [("b", True, 2), ("c", False, None)]
+
+
+def test_incremental_archive_writer_keeps_physical_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from scripts.bench import refit_rank
+
+    monkeypatch.setattr(refit_rank, "ARCHIVE_BATCH", 2)
+    archive, target = tmp_path / "archive.parquet", tmp_path / "pool.parquet"
+    rows = pl.DataFrame({"qid": [7, 3, 7, 7, 6], "ik14": ["c", "a", "d", "e", "b"],
+                         "smiles": ["C", "N", "O", "S", "P"], "lib_mol_id": [9, 1, 2, 8, 3],
+                         "in_library": [True] * 5, "generated": [False] * 5, "in_lotus": [False] * 5,
+                         "in_coconut": [False] * 5, "in_pubchem": [True, True, False, False, False]})
+    rows.write_parquet(archive)
+    write_incremental_pool(archive, target, pl.Series([6, 7]), pl.Series(["O"]), pl.Series([3]))
+    actual = pl.read_parquet(target)
+    assert actual.schema == rows.schema
+    assert actual.select("qid", "ik14", "in_library", "lib_mol_id").rows() == [(7, "c", False, None), (6, "b", True, 3)]
 
 
 def test_score_stream_checks_physical_order_and_held_out_heads(tmp_path: Path):

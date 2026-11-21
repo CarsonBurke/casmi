@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -13,7 +14,7 @@ from casmi.chem import ELEMENT_INDEX
 from casmi.molstore import N_ATOM_FEAT
 from casmi.structure.certify import digest, skeleton_certificate
 from casmi.structure.digests import ATOMIC_NUMBER, DigestStore, _code_digest
-from casmi.structure.graph import drawn_graph, graph_cache
+from casmi.structure.graph import HeapStrings, drawn_graph, graph_cache
 from casmi.structure.skeleton import check_skeleton, skeleton_digest
 
 HYDROGEN = ELEMENT_INDEX["H"]
@@ -99,6 +100,63 @@ def core_hashes(rows, atom, bond, atom_off, bond_off):
         row = rows[i]
         out[i] = core_hash(atom[atom_off[row]:atom_off[row + 1]], bond[bond_off[row]:bond_off[row + 1]])
     return out
+
+
+@njit(cache=True)
+def heavy_topology(atoms, bonds):
+    """Hash element-labelled heavy connectivity, independently of bond order and atom order."""
+    n = len(atoms)
+    if not n:
+        return np.uint64(0)
+    degrees = np.zeros(n, np.uint16)
+    for a, b in bonds:
+        if atoms[a, 0] != HYDROGEN and atoms[b, 0] != HYDROGEN:
+            degrees[a] += 1
+            degrees[b] += 1
+    labels = np.zeros(n, np.uint64)
+    messages = np.empty(n, np.uint64)
+    for a in range(n):
+        if atoms[a, 0] != HYDROGEN:
+            labels[a] = _mix(np.uint64((int(atoms[a, 0]) + 1) * 256 + degrees[a]))
+    for _ in range(2):
+        messages[:] = labels
+        for a, b in bonds:
+            if atoms[a, 0] != HYDROGEN and atoms[b, 0] != HYDROGEN:
+                messages[a] += _mix(labels[b])
+                messages[b] += _mix(labels[a])
+        for a in range(n):
+            if atoms[a, 0] != HYDROGEN:
+                labels[a] = _mix(messages[a])
+    total = np.uint64(0)
+    for a in range(n):
+        total += labels[a]
+    return _mix(total) | np.uint64(1)
+
+
+@njit(cache=True, parallel=True)
+def packed_topologies(rows, atom, bond, atom_off, bond_off):
+    out = np.empty(len(rows), np.uint64)
+    for i in prange(len(rows)):
+        row = rows[i]
+        out[i] = heavy_topology(atom[atom_off[row]:atom_off[row + 1]], bond[bond_off[row]:bond_off[row + 1]])
+    return out
+
+
+def held_topologies(graphs, held: pl.DataFrame) -> tuple[np.ndarray, pl.Series]:
+    found = graphs.found(held["smiles"]).sort("row")
+    cols = graphs.columns()
+    values = packed_topologies(found["row"].to_numpy(), cols["atom"], cols["bond"],
+                               cols["atom_off"], cols["bond_off"])
+    indexed = found.select("smiles", topology=pl.Series(values)).filter(pl.col("topology") != 0)
+    missing = held.join(indexed.select("smiles"), on="smiles", how="anti")
+    # A target missing both graph stores still has its signed drawing. Unsupported graphs stay unknown.
+    fallback = []
+    for s in missing["smiles"]:
+        a, b, _ = drawn_graph(Chem.MolFromSmiles(s))
+        fallback.append(heavy_topology(a, b))
+    missing = missing.with_columns(topology=pl.Series(fallback, dtype=pl.UInt64))
+    all_known = np.unique(np.r_[indexed["topology"].to_numpy(), missing["topology"].to_numpy()])
+    return all_known[all_known != 0], missing.filter(pl.col("topology") == 0)["heavy"].unique()
 
 
 def reference_cores(scaffolds: pl.Series) -> np.ndarray:
@@ -187,6 +245,22 @@ def legacy_signatures(rows, core, key, idx, off):
     return cores, skeleton
 
 
+@njit(cache=True, parallel=True)
+def legacy_topology_mismatches(rows, enabled, idx, off, targets):
+    excluded = np.zeros(len(rows), np.bool_)
+    for i in prange(len(rows)):
+        if not enabled[i]:
+            continue
+        start = off[rows[i]]
+        n, m = int(idx[start]), int(idx[start + 1]) + 256 * int(idx[start + 2])
+        if n:
+            a, b = start + 3, start + 3 + n * N_ATOM_FEAT
+            label = heavy_topology(idx[a:b].reshape(n, N_ATOM_FEAT), idx[b:b + 2 * m].reshape(m, 2))
+            at = np.searchsorted(targets, label)
+            excluded[i] = label != 0 and (at == len(targets) or targets[at] != label)
+    return excluded
+
+
 @njit(cache=True)
 def merge_hashes(order, hashes, index_hash, index_check, index_rows):
     """Visit each complete index once and check both halves of every matched key."""
@@ -231,47 +305,79 @@ def find_drawings(graphs, names: pl.Series) -> pl.DataFrame:
     return pl.concat(tables) if tables else pl.DataFrame(schema=graphs.INDEX_SCHEMA)
 
 
-def legacy_filters(cache: Path, missing: pl.DataFrame, targets: np.ndarray, workers: int) -> tuple[pl.DataFrame, pl.DataFrame]:
+def stored_keys(path: Path, graphs, found: pl.DataFrame) -> pl.DataFrame:
+    """Read sparse exact metric keys for the graph prefix in IsomerStore row order."""
+    meta = json.loads((path / "meta.json").read_text())
+    database = json.loads((graphs.root / "database.json").read_text())
+    if (database["store_build"], database["rows"]) != (meta["build"], meta["rows"]):
+        raise ValueError("the graph cache prefixes a different isomer store")
+    prefix = found.filter(pl.col("row") < meta["rows"])
+    indexes = np.load(path / "key_rows.npy", mmap_mode="r")
+    positions = np.searchsorted(indexes, prefix["row"].to_numpy()).clip(max=len(indexes) - 1)
+    matches = indexes[positions] == prefix["row"].to_numpy()
+    hit = prefix.filter(pl.Series(matches))
+    names = HeapStrings(np.load(path / "smiles_heap.npy", mmap_mode="r"),
+                        np.load(path / "smiles_off.npy", mmap_mode="r"))
+    if any(names[i] != name for name, i in hit.iter_rows()):
+        raise ValueError("an isomer-store key does not address the exact graph drawing")
+    keys = np.load(path / "key.npy", mmap_mode="r")[positions[matches]]
+    return hit.select("smiles").with_columns(pl.Series("key", keys.astype(str)).replace("", None))
+
+
+def legacy_filters(cache: Path, missing: pl.DataFrame, targets: np.ndarray, workers: int,
+                   key_topologies: np.ndarray | None = None) -> tuple[pl.DataFrame, pl.DataFrame]:
     from casmi.molgraph import graph_cache as legacy_cache
 
     legacy = legacy_cache(cache)
     found = find_drawings(legacy, missing["smiles"]).join(missing, on="smiles", validate="1:1").sort("row")
     if found.is_empty():
         return (pl.DataFrame(schema={"smiles": pl.String, "different_core": pl.Boolean}),
-                pl.DataFrame(schema={"smiles": pl.String, "skeleton": pl.UInt64}))
+                pl.DataFrame(schema={"smiles": pl.String, "skeleton": pl.UInt64, "topology_excluded": pl.Boolean}))
     idx, _, off = legacy.arrays()
     threads = get_num_threads()
     try:
         set_num_threads(min(threads, workers))
-        cores, skeleton = legacy_signatures(found["row"].to_numpy(), found["core"].to_numpy(), found["key"].to_numpy(), idx, off)
+        rows = found["row"].to_numpy()
+        excluded = (legacy_topology_mismatches(rows, found["screen_topology"].to_numpy(), idx, off, key_topologies)
+                    if key_topologies is not None else np.zeros(len(found), bool))
+        cores, skeleton = legacy_signatures(rows, found["core"].to_numpy(), found["key"].to_numpy() & ~excluded, idx, off)
     finally:
         set_num_threads(threads)
     core = found.select("smiles", different_core=pl.Series((cores != 0) & ~(targets == 0).any() & ~np.isin(cores, targets)))
-    key = found.select("smiles", skeleton=pl.Series(skeleton)).filter(pl.col("skeleton") != 0)
+    key = found.select("smiles", skeleton=pl.Series(skeleton), topology_excluded=pl.Series(excluded)).filter(
+        (pl.col("skeleton") != 0) | pl.col("topology_excluded"))
     return core, key
 
 
 def graph_filters(cache: Path, rows: pl.DataFrame, core: pl.Expr, key: pl.Expr,
-                  scaffolds: pl.Series, held: pl.DataFrame, workers: int) -> pl.DataFrame:
+                  scaffolds: pl.Series, held: pl.DataFrame, workers: int,
+                  topology: tuple[np.ndarray, pl.Series] | None = None) -> pl.DataFrame:
     """Only omit expensive matches if the packed necessary conditions can rule them out."""
     graphs = graph_cache(cache)
-    requests = rows.filter(core | key).select("smiles", core=core, key=key)
+    requests = rows.filter(core | key).select("smiles", "heavy", core=core, key=key)
     found = find_drawings(graphs, pl.concat([requests["smiles"], held["smiles"].drop_nulls()]).unique())
     core_rows = found.join(rows.filter(core).select("smiles"), on="smiles", how="semi")
     different_core = core_candidates(graphs, core_rows, scaffolds, workers)
     keys = rows.filter(key).select("smiles", "heavy")
-    known = skeleton_lookup(graphs, found.join(keys.select("smiles"), on="smiles", how="semi"))
+    known = skeleton_lookup(graphs, found.join(keys.select("smiles"), on="smiles", how="semi")).with_columns(
+        topology_excluded=pl.lit(False))
     missing = requests.join(found.select("smiles"), on="smiles", how="anti")
     if missing.height:
-        legacy_core, legacy_key = legacy_filters(cache, missing, reference_cores(scaffolds), workers)
+        topologies = None
+        if topology is not None:
+            topologies, uncertain = topology
+            missing = missing.with_columns(screen_topology=pl.col("key") & pl.col("heavy").is_not_null() &
+                                           ~pl.col("heavy").is_in(uncertain.implode()))
+        legacy_core, legacy_key = legacy_filters(cache, missing, reference_cores(scaffolds), workers, topologies)
         different_core = pl.concat([different_core, legacy_core])
         known = pl.concat([known, legacy_key])
     selected = held_skeletons(graphs, held, found)
     unknown_heavy = selected.filter(pl.col("skeleton").fill_null(0) == 0)["heavy"].unique()
     known_heavy = selected["skeleton"].drop_nulls().unique()
     different_key = keys.join(known, on="smiles", how="inner").select(
-        "smiles", different_key=(pl.col("heavy").is_not_null() & ~pl.col("heavy").is_in(unknown_heavy.implode()) &
-                                (pl.col("skeleton") != 0) & ~pl.col("skeleton").is_in(known_heavy.implode())),
+        "smiles", different_key=pl.col("topology_excluded") | (
+            pl.col("heavy").is_not_null() & ~pl.col("heavy").is_in(unknown_heavy.implode()) &
+            (pl.col("skeleton") != 0) & ~pl.col("skeleton").is_in(known_heavy.implode())),
     )
     return rows.join(different_core, on="smiles", how="left", validate="1:1").join(
         different_key, on="smiles", how="left", validate="1:1").with_columns(
