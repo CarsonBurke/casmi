@@ -1758,3 +1758,9 @@ parity and fit/read latency records used in ABLATIONS. Its run folders
 hold just the small ridge weights, paired query RR and measurements.
 [Audit](../data/tmp/bench_20261120/audit.json) ·
 [Timed scorer](../src/casmi/bench/example.py).
+
+`data/tmp/prior2_20261121/series_start.json` is the 10 KiB prior2
+baseline receipt. It holds development-only aggregates for the static
+priors and guarded inverse on the NP and Enveda series truth-formula
+catalogue rosters, with archive signatures and compute use. Its consumer
+is the prior2 M1 ABLATIONS entry. [Reader](../scripts/prior2/series_start.py).
