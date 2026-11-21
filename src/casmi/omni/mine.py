@@ -81,7 +81,7 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
-from casmi.e2s.kgroups import REACH_GEN
+from casmi.e2s.kgroups import REACH_GEN, member
 from casmi.e2s.ktrain import GROUPS, ROOT, SEL
 from casmi.omni.data import MINED, NEAREST, TRUTH
 
@@ -106,14 +106,14 @@ class ServedPool:
         self.exclude = inspect.signature(Roster.sampler).parameters["exclude"].default
         self.writer = writer
         self.anchors = self.store.anchors
-        self.skels = self.store.blocked_skeletons()
+        self.skels = self.store.blocked_skeletons()  # ascending: `member` tests it without a sort per call
 
     def allowed(self, rows: np.ndarray) -> np.ndarray:
         """Per row, whether training may list it: no role the roster excludes from training, unmasked, and off
         every blocked skeleton (kgroups' rule for its database rows, which covers the evaluation shortlists'
         structures whatever their stored keys)."""
         ok = ((np.asarray(self.roster.roles[rows]) & self.exclude) == 0) & ~self.store.blocked[rows]
-        ok[ok] = ~np.isin(self.store.skel[rows[ok]], self.skels)
+        ok[ok] = ~member(self.skels, self.store.skel[rows[ok]])
         return ok
 
     def writes(self, groups: np.ndarray, k: int, workers: int) -> pl.DataFrame:
@@ -138,7 +138,7 @@ class ServedPool:
         out = out.filter(pl.int_range(pl.len()).over("group") < k)
         gen = (out["prow"] < 0).to_numpy()
         off = np.ones(out.height, bool)
-        off[gen] = ~np.isin(skeletons(out["smiles"].filter(pl.Series(gen)).to_list(), workers), self.skels)
+        off[gen] = ~member(self.skels, skeletons(out["smiles"].filter(pl.Series(gen)).to_list(), workers))
         return out.filter(pl.Series(off))
 
     def rows(self, formula: str) -> np.ndarray:
