@@ -439,6 +439,14 @@ The forward-v2 sampler replay places all 2,000 Enveda arm keys and
 their 8,438 eligible Enveda-180 corpus scans in optimizer batches.
 Use a guard-clean fit as the incumbent for model selection.
 
+The guarded inverse release scores all truth-formula drawing
+representatives on both arms. Its shared top64 is keyed by
+`(qid,isomer_row)` in roster v2 and by `(pop,input_qid,isomer_row)`
+when joining a native input query. Use it for hard-rival sampling
+and standalone inverse ranking on known formulas. Guard-clean
+stage ranking and the candidate origins it actually reaches are
+separate qualification reads. [Shared inverse release](../data/roster/v2/scores/guarded-w1-inverse-ema-v1/manifest.json)
+
 The full active guard adds the two processed-copy overlays and
 the supplemental comparison against unindexed measured and
 library-tail structures. Its exact writer-pack fit veto is

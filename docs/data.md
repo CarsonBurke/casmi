@@ -1698,6 +1698,19 @@ accepts signed clean scores in exact physical row order.
 [Full W1 stage-two controller](../scripts/bench/refit_forward_run.py) ·
 [Clean held-panel driver](../scripts/bench/refit_panel_drive.py)
 
+`data/roster/v2/scores/guarded-w1-inverse-ema-v1` holds the clean
+W1 inverse on all truth-formula representatives for 4,000 held
+queries. `rows.parquet` contains 7,603,921 physical rows and six
+native score channels in 291.49 MB. `top64.parquet` contains
+225,967 rows in 5.69 MB, ordered within each query by descending
+`joint_mean` and ascending `isomer_row`. Use `(qid,isomer_row)`
+in roster v2 or `(pop,input_qid,isomer_row)` from native panel
+input. `local` addresses the panel answer rows. The manifest pins
+the strict-negative fit, staged score parts and their qualification.
+The hard-rival sampler and paired panel readers consume this release.
+[Catalogue builder](../scripts/bench/refit_catalogue_inverse.py) ·
+[Release manifest](../data/roster/v2/scores/guarded-w1-inverse-ema-v1/manifest.json)
+
 `data/tmp/bench_20261120/oof-plan/census.json` is the
 count-only released corpus census for the cross-fit price.
 It records distinct owners, acquisition bags, capped scans
