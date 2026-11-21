@@ -92,6 +92,7 @@ import inspect
 import json
 import math
 import os
+import shutil
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -438,7 +439,8 @@ def universe_table(pool: pl.DataFrame) -> pl.DataFrame:
 
 def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT / "data/e2s/kgroups512",
           workers: int = 4, log=print) -> dict:
-    """The store (module docstring) at `dest`, and `dest`512 over the 512-peak pack. `dest` must not exist."""
+    """The store (module docstring) at `dest`, and `dest`512 over the 512-peak pack. `dest` must not exist; it is
+    built at `dest`.partial (a stale one is cleared) and renamed into place whole, so a failed build leaves none."""
     from casmi.e2s.kgroups import records
     from casmi.e2s.kpack import PackedStore, pack_store
     from casmi.molstore import MolStore, mol_cache
@@ -451,13 +453,16 @@ def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT 
     found = records(new, workers, log_t)
     n_base = len(np.load(groups / "packed/status.npy"))
     at = found.with_row_index("i").select("smiles", row=pl.col("i").cast(pl.Int64) + n_base, idx="idx")
+    assert not dest.exists() and not dest.with_name(dest.name + "512").exists(), dest
+    final, dest = dest, dest.with_name(dest.name + ".partial")
+    shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True)
     for f in ("members.parquet", "cands.parquet", "build.json"):
         (dest / f).write_bytes((groups / f).read_bytes())
     for f in ("spectra", "smiles.parquet", "smiles.json"):
         (dest / f).symlink_to((groups / f).resolve())
-    pack_store([(PackedStore(groups / "packed"), i) for i in range(n_base)]
-               + [(MolStore(mol_cache()), int(i)) for i in at["idx"].to_numpy()], dest / "packed")
+    base, cache = PackedStore(groups / "packed"), MolStore(mol_cache())  # one each: pack_store groups refs by store
+    pack_store([(base, i) for i in range(n_base)] + [(cache, int(i)) for i in at["idx"].to_numpy()], dest / "packed")
     log_t("packed")
     cands = (cands.join(at.select("smiles", srow="row"), on="smiles", how="left", maintain_order="left")
              .with_columns(row=pl.when(pl.col("src") == "list").then(pl.col("krow")).otherwise(pl.col("srow")))
@@ -469,6 +474,7 @@ def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT 
     (dest / "groups.parquet").write_bytes((out / "groups.parquet").read_bytes())
     universe = universe_table(cands)
     universe.write_parquet(dest / "universe.parquet")
+    dest = dest.rename(final)
     d512 = dest.with_name(dest.name + "512")
     d512.mkdir()
     for f in dest.iterdir():

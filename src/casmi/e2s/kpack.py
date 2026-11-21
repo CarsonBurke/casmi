@@ -188,7 +188,8 @@ def _pair_codes(n_atoms, bond_off, bonds, bond_type, code_off, out):
 def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192) -> None:
     """Molecule i of the store at `out` is record `refs[i]` (a store and its row), formulas sorted by mass.
     Per chunk, prefetch the source ranges, copy each column in source order into its destination slices, then
-    sort the formulas by (molecule, mass) and write the pair codes. The requested row order is preserved."""
+    sort the formulas by (molecule, mass) and write the pair codes. The requested row order is preserved. Sources are
+    grouped by object, so refs from one store must share one instance (each instance holds its own maps)."""
     out.mkdir(parents=True, exist_ok=True)
     n = len(refs)
     stores, index = [], {}
