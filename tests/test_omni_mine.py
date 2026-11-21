@@ -105,6 +105,25 @@ def test_a_hard_write_outside_the_catalogue_leaves_the_mass_whole():
                            "prow": [-1, 70]})
     pool = pl.concat([POOL, writes.select(POOL.columns)])
     budget = np.array([0, 0, 0, 4])
-    t, _ = round_lists(budget, pool, GROUPS_T, mg(c10=5.0, c11=4.0), hard_share=0.5)
+    t, _ = round_lists(budget, pool, GROUPS_T, mg(c10=5.0, c11=4.0), hard_share=0.5,
+                       sources=("list", "near", "uniform", "write"))
     assert t["row"].head(2).to_list() == [400, 401]
     assert np.allclose(t["logw"].tail(2).to_numpy(), math.log(999 / 2))  # only the catalogued write leaves the mass
+
+
+def test_writes_are_a_flagged_slice_left_out_of_the_lists_by_default():
+    """Writes are in-sample for the writer, so a round lists none unless asked; their margins are read against the
+    hard cut either way."""
+    writes = pl.DataFrame({"cand": [10, 11], "group": [3, 3], "src": ["write", "write"], "kind": [MINED, MINED],
+                           "owner": [-1, -1], "row": [400, 401], "key": ["W0", "W1"], "featurised": [True, True],
+                           "prow": [-1, 70]})
+    pool = pl.concat([POOL, writes.select(POOL.columns)])
+    budget = np.array([0, 0, 0, 4])
+    m = mg(c0=2.0, c2=3.0, c10=5.0, c11=1.0)
+    t, stats = round_lists(budget, pool, GROUPS_T, m, hard_share=0.5)
+    assert not t["row"].is_in([400, 401]).any() and t["row"].head(2).to_list() == [102, 100]
+    # The hard cut is c0's 2.0: W0 (5.0) would have made it, W1 (1.0) not; both beat their truth.
+    assert stats["writes"] == {"scored": 2, "beaters": 2, "over_hard_cut": 1, "groups_over_hard_cut": 1}
+    assert "write" not in stats["hard_by_src"] and stats["sources"] == ["list", "near", "uniform"]
+    t, stats = round_lists(budget, pool, GROUPS_T, m, hard_share=0.5, sources=("list", "near", "uniform", "write"))
+    assert t["row"].head(2).to_list() == [400, 102] and stats["hard_by_src"] == {"write": 1, "list": 1}

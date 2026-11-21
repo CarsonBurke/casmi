@@ -24,8 +24,9 @@ predecessor's mistakes.
 
 The pool (`ServedPool`): the shared served roster (`casmi.roster`, `data/roster/v1`), read rather than copied.
 Its catalogue is a formula's database identities, uncut (no top-500 retrieval): `IsomerStore`'s representative
-rows, the roster's own row ids, less the roster's training exclusion (`roster.TRAIN_EXCLUDE`: guard, embargo, the old
-split's held-out structures, eval's C3 truths), the split's masks and every blocked skeleton (kgroups' rules). Its
+rows, the roster's own row ids, less the roster's training exclusion (its sampler's default, so a roster that
+changes what a negative may be changes it here; v1: guard, embargo, the old split's held-out structures, eval's C3
+truths), the split's masks and every blocked skeleton (kgroups' rules). Its
 writes are the served c2's for the training bags of a group's members (`Roster.writes`, in the truth's formula, not
 the truth), best rank first. A write outside the catalogue enters as a hard row alone: it is one of the pool's
 writes, listed as itself, and stands for no mass. kgroups' generated rows (its reach share) are the same.
@@ -61,13 +62,17 @@ pack.
 
 Lists (`lists`). Per candidate, its largest margin over a truth across the group's queries under a round's scores.
 Per group, the negative budget is its kgroups list length less its truths: `hard_share` of it is hard and the rest
-uniform. Rows of kgroups' NEAREST kind keep their first-per-owner `near` mark, which is what kgroups' lists delete
+uniform. Writes are a flagged slice, left out of the lists by default (`sources`): they are the c2's writes for the
+training bags themselves, so in-sample for the writer and easier than the writes it serves on unseen spectra, and
+listing them would confound what the arm tests (the served pool's mass). Their margins are reported apart
+(`writes` in the summary: how many beat a truth, and how many would have made the hard cut). Rows of kgroups' NEAREST kind keep their first-per-owner `near` mark, which is what kgroups' lists delete
 at `delete_near` 1.
 """
 
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import math
 import time
@@ -83,6 +88,7 @@ from casmi.omni.data import MINED, NEAREST, TRUTH
 EXTERNAL = ROOT / "data/splits/panel_enveda_ext_frozen.parquet"  # the Enveda-180 external panel: keys and formulas
 NEAR, UNIFORM_ROWS, WRITES, MEMBERS, SPECTRA, HARD_SHARE = 32, 64, 16, 3, 2, 0.5
 WRITER = "c2-served"
+SOURCES = ("list", "near", "uniform")  # what a round lists; "write" is a flagged slice (module docstring, "Lists")
 
 
 class ServedPool:
@@ -92,11 +98,13 @@ class ServedPool:
     def __init__(self, writer: str = WRITER):
         from casmi.e2s.isomers import STORE, IsomerStore
         from casmi.e2s.kgroups import SPLITS
-        from casmi.roster import TRAIN_EXCLUDE, Roster
+        from casmi.roster import Roster
 
         self.store = IsomerStore.open(STORE, SPLITS)
         self.roster = Roster.open(store=self.store)
-        self.exclude, self.writer = TRAIN_EXCLUDE, writer
+        # The roles a training negative may not hold: whatever the roster's own sampler excludes by default.
+        self.exclude = inspect.signature(Roster.sampler).parameters["exclude"].default
+        self.writer = writer
         self.anchors = self.store.anchors
         self.skels = self.store.blocked_skeletons()
 
@@ -434,19 +442,26 @@ def margins(t: pl.DataFrame, score: pl.Series) -> pl.DataFrame:
 
 
 def round_lists(budget: np.ndarray, pool: pl.DataFrame, groups_t: pl.DataFrame, mg: pl.DataFrame,
-                hard_share: float = HARD_SHARE, seed: int = 0) -> tuple[pl.DataFrame, dict]:
+                hard_share: float = HARD_SHARE, seed: int = 0,
+                sources: tuple[str, ...] = SOURCES) -> tuple[pl.DataFrame, dict]:
     """A round's mined table (module docstring, "Lists"): per group of `groups_t` (group, pool: its size), from its
-    featurised candidates in `pool` with margins `mg`, its hard rows by margin (log-weight 0), then its uniform rows
-    (log-weight log(N_rest / m)). `budget`: per kgroups group, its list's non-truth rows."""
+    featurised candidates in `pool` of a src in `sources`, with margins `mg`, its hard rows by margin (log-weight 0),
+    then its uniform rows (log-weight log(N_rest / m)). `budget`: per kgroups group, its list's non-truth rows. The
+    summary's `writes` reads the scored writes against each group's hard cut whether or not they are listed."""
     rng = np.random.default_rng((seed, 0x6C697374))
     size = dict(groups_t.select("group", "pool").iter_rows())
     pool = pool.filter("featurised").join(mg, on=["group", "cand"], how="left")
+    writes = pool.filter((pl.col("src") == "write") & pl.col("margin").is_not_null())
+    pool = pool.filter(pl.col("src").is_in(sources))
+    cut = {}
     out, stats = [], {"hard": 0, "uniform": 0, "groups_short_uniform": 0, "hard_beaters": 0}
     for part in pool.partition_by("group", maintain_order=True):
         grp = int(part["group"][0])
         b = int(budget[grp])
-        hard = (part.filter(pl.col("margin").is_not_null()).sort(["margin", "cand"], descending=[True, False])
-                .head(round(hard_share * b)))
+        h = round(hard_share * b)
+        hard = part.filter(pl.col("margin").is_not_null()).sort(["margin", "cand"], descending=[True, False]).head(h)
+        # The margin a write would need to be hard here: none with no hard share, any while the hard set is short.
+        cut[grp] = math.inf if h == 0 else hard["margin"].min() if hard.height == h else -math.inf
         rest = part.filter((pl.col("src") == "uniform") & ~pl.col("cand").is_in(hard["cand"].implode()))
         m = min(b - hard.height, rest.height)
         stats["groups_short_uniform"] += int(m < b - hard.height)
@@ -468,14 +483,17 @@ def round_lists(budget: np.ndarray, pool: pl.DataFrame, groups_t: pl.DataFrame, 
         stats["hard_beaters"] += int((hard["margin"] > 0).sum())
     t = pl.concat(out)
     weighted = t.filter(pl.col("logw") > 0)["logw"]
-    stats |= {"groups": len(out), "rows": t.height,
+    over = writes.filter(pl.col("margin") >= pl.col("group").replace_strict(cut, default=math.inf))
+    stats |= {"groups": len(out), "rows": t.height, "sources": list(sources),
               "logw": {str(x): weighted.quantile(x) for x in (0.1, 0.5, 0.9)},
-              "hard_by_src": dict(t.filter(pl.col("logw") == 0).group_by("src").len().iter_rows())}
+              "hard_by_src": dict(t.filter(pl.col("logw") == 0).group_by("src").len().iter_rows()),
+              "writes": {"scored": writes.height, "beaters": int((writes["margin"] > 0).sum()),
+                         "over_hard_cut": over.height, "groups_over_hard_cut": over["group"].n_unique()}}
     return t.drop("src", "margin"), stats
 
 
 def lists(out: Path, dest: Path, table_name: str, name: str, groups: Path = GROUPS, hard_share: float = HARD_SHARE,
-          log=print) -> dict:
+          sources: tuple[str, ...] = SOURCES, log=print) -> dict:
     """`dest`/lists_<name>.parquet from scores `name` of table `table_name` (`round_lists`), and its summary."""
     g, _, _ = load_groups(groups)
     grp = np.repeat(np.arange(len(g.g_off) - 1), np.diff(g.g_off))
@@ -485,7 +503,7 @@ def lists(out: Path, dest: Path, table_name: str, name: str, groups: Path = GROU
     s = pl.read_parquet(d / "scores" / f"{name}.parquet")
     assert s.height == t.height and (s["qid"] == t["qid"]).all()
     lt, stats = round_lists(budget, pl.read_parquet(dest / "pool.parquet"), pl.read_parquet(dest / "groups.parquet"),
-                            margins(t, s["score"]), hard_share)
+                            margins(t, s["score"]), hard_share, sources=sources)
     lt.write_parquet(dest / f"lists_{name}.parquet")
     stats |= {"scores": str(d / "scores" / f"{name}.parquet"), "hard_share": hard_share}
     (dest / f"lists_{name}.json").write_text(json.dumps(stats, indent=1) + "\n")
@@ -508,6 +526,8 @@ def main() -> None:
     ap.add_argument("--members", type=int, default=MEMBERS)
     ap.add_argument("--spectra-per-query", type=int, default=SPECTRA)
     ap.add_argument("--hard-share", type=float, default=HARD_SHARE)
+    ap.add_argument("--with-writes", action="store_true",
+                    help="lists: list the writes too (in-sample for the writer: a separate, flagged arm)")
     ap.add_argument("--edges-base", type=Path, help="table: a kinetics count over kgroups' rows on --spectra's pack")
     ap.add_argument("--workers", type=int, default=4)
     a = ap.parse_args()
@@ -519,7 +539,8 @@ def main() -> None:
     elif a.stage == "table":
         print(table(a.out, a.store, a.spectra, a.name, a.members, a.spectra_per_query, a.edges_base))
     else:
-        lists(a.out, a.store, a.table, a.name, a.groups, a.hard_share)
+        lists(a.out, a.store, a.table, a.name, a.groups, a.hard_share,
+              SOURCES + ("write",) if a.with_writes else SOURCES)
 
 
 if __name__ == "__main__":
