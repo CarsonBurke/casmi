@@ -21448,7 +21448,8 @@ restore).
 
 ## 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 
-Status: **Q1 exposed diagnosis completed (CPU); B0 proposed, awaiting lead approval; arms proposed.** Full design with
+Status: **Q1 exposed diagnosis completed (CPU); arms withdrawn; B0 run (A0 over full rosters, amendment 2); make-fast
+changes in, after-cost pending.** Full design with
 reasoning: `data/tmp/recall_20261121/DESIGN.md` (v2 after a red team, `REDTEAM.md`; v1 kept).
 
 ### Q1: what limits recall, exposed evidence (completed, CPU, existing scores)
@@ -21540,3 +21541,65 @@ edit-reached truths are within .03 of catalogue truths, no simulated-absent trai
 - Open for the line: generated truths (reach vs ranking, via a guarded simulated-absence read once roster v2's edits
   stage lands), and Q3 (compression of a universe A0 scan; B0 re-scoped as its input, only if a two-tower universe
   scan is on the ship path).
+
+### Amendment 2026-11-21 (2): B0 run on the lead's approval; A0 over full rosters next to bench's joint read
+
+The lead approved B0 as registered (one slice, priority 2, 15 min) after the withdrawal above, as the before cost of
+a make-fast change and as the exact full-roster A0 read. Job 22495, 615 s in the lease (predicted 5-10 min).
+
+- Regime: **strict, HELD_EXCLUDE, series-guard v2 (whole-source v2)**; checkpoint sha256 f844f216 (bench's scored
+  checkpoint, the same file). Artefacts `data/tmp/recall_20261121/b0/` (`read.json`, `read_per_bag.parquet`,
+  `vs_bench.json`; `scripts/recall/b0_vs_bench.py`). Read: CPU, 1,528 CPU-s, 3.0 GB anon peak; 0 truth-row
+  disagreements; every bag read.
+- All 2,000 bags a panel, mean over spectra (max agrees within .005 everywhere):
+
+| | served @25 | @500 | @1k | @3k | model @1k | model @3k | truth in roster |
+|---|---|---|---|---|---|---|---|
+| enveda | .967 | .994 | .9965 | .9985 | .9965 | .9985 | 1.000 |
+| np | .709 | .938 | .951 | .961 | .986 | .9965 | .964 |
+| np, familiarity < .4 (321) | | | .910 [.882, .935] | .938 | .960 | .988 [.978, .997] | .950 |
+
+- Against predictions: enveda .95-.99 and np .85-.93 at served @1k, both exceeded (.9965, .951); far band .08-.20
+  below near, observed .049 (np, @1k); library-only outrankers at their rival share, observed share .014 vs .007
+  (enveda, 7 lost bags) and .003 vs .003 (np), too few to read.
+- Same bags as bench (dev: 1,550 enveda, 1,488 np), recall @K. Bench intervals are simultaneous 95%; B0 is exact.
+
+| | K | bench A0 (inv_mean) | bench A1 (xe_mean) | bench joint | B0 A0 served | B0 A0 model |
+|---|---|---|---|---|---|---|
+| enveda | 500 | .9942 | .9961 | .9961 | .9935 | .9935 |
+| enveda | 1000 | .9968 | .9981 | .9974 | .9968 | .9968 |
+| np | 25 | .7224 | .8192 | .8118 | .7224 | .7453 |
+| np | 500 | .9409 | .9483 | .9483 | .9422 | .9711 |
+| np | 1000 | .9536 | .9603 | .9583 | .9536 | .9859 |
+
+- Agreement: the two reads agree on which truths are outside the mass window (49 np dev bags), and B0's
+  catalogue-only rank falls inside bench's inv_mean interval for 99.5% (enveda) / 99.0% (np) of ranked queries. The
+  rest are off by one to five in the exactly ranked same-formula outrankers, in both directions (bench's count higher
+  in 48 queries, lower in 82): near-ties scored in bf16 by the joint path vs fp16 unit embeddings here (inferred).
+  Library-only rows and the full roster's other formulas move no truth across K = 25-1000 (served = catalogue-only).
+- Interpretation: over the full served roster, A0 loses nothing beyond what bench's window read shows, and trails the
+  joint scorer by .003 (enveda @500) to .005-.006 (np @1k, @500). Of np's 4.9% A0 loss at @1k, 3.6 points are truths
+  outside the mass window (the formula/mass step) and 1.3 are A0 ranking of truths in their roster. Kill rule as registered
+  (A0@3k >= .99 in every band): served fails on np only through the .964 roster cap. Given the truth is in its
+  roster, A0@3k passes everywhere except np < .4: .987 [.974, .997], n = 305. Catalogue ranking stays cost-only. The
+  line's open questions are generated truths and the mass step.
+
+### Make-fast: the embedding job's host side (requested by the lead; before = B0)
+
+- B0 before, measured (615 s wall): catalogue 529.6 s, of which tower 158.3 s (140k molecules/s) and loader wait
+  157.8 s; other rows 47.4 s for 4,452 molecules; spectra 13.7 s; startup ~24 s. 1,265 CPU-s, 3.3 GB anon.
+  Inferred split of the remaining ~214 s of the catalogue loop: writing 22.8 GB synchronously in the loop. memmap
+  stores and pwrite+fdatasync both ran at ~200 MB/s on this host under load, so writes account for ~110 s; the rest is
+  unattributed. The 47 s: random reads of the 56 GB shared fp/graph caches, one to two major faults a record at
+  ~3 ms each under host memory pressure (PSI memory full ~7%, IO some ~20%, NVMe device). `madvise` read-ahead did
+  not help reliably (two alternating runs each: 92 / 64 s with, 107 / 24 s without) and was dropped.
+- Changes: (1) the tower's pair codes are built on the device from compact per-row bond lists (`molgraph.graph_pairs`,
+  boolean frontier expansion by batched matmul), replacing the per-molecule host BFS and the 18 MB pair array a chunk.
+  Parity with the former host build (`scripts/recall/pair_parity.py`): 0 of 530,317,312 codes differ over 100,000
+  random catalogue representatives (28 tower chunks) and 0 of 18.9M over edge cases (empty/invalid SMILES, salts and
+  disconnected graphs, chains longer than MAX_SPD, fused rings). Shared by `score.py`'s joint path, training collation,
+  pre-training and the probe (all collate through `pack_graphs`). (2) `prepare` stages the non-catalogue rows' cache
+  records (`other_records.npz`), so the lease does no random cache reads. (3) Embeddings return without a host sync
+  and are written from a thread (`RowWriter`, pwrite, commits after fdatasync), overlapping the next item.
+- After: pending (re-embed of B0's identical staged inputs into `data/tmp/recall_20261121/b0_gpu`, one slice; then
+  `scripts/recall/compare_embeddings.py` for row-by-row equality, predicted bitwise on >= 99.99% of rows).
