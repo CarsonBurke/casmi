@@ -24054,3 +24054,14 @@ Fitted q weights by fold:
   - Recomputing features on one drawing per key moves nothing on np or e180. It costs pub NP-db members .005 and pub C1 .011. That is a small, real pub path through the formula-level counts, and it runs in the direction of a feature that sees the truth's extra drawings.
   - The best-of-spellings dependence is concentrated in np NP-db members (−.30). e180 has none, because its keys carry one drawing.
 - **Pub unrelated-rival read by truth NP-db membership.** 768 of the 769 pub C2 queries have an NP-db member truth, so every one of the 97 (omni_total) and 78 (S2o-nbL) unrelated top rivals sits in the member stratum. With C2-only control thresholds, the noise excess is .39 [.27, .51] (omni_total) and .32 [.17, .46] (S2o-nbL); corroborated shares are .43 / .44. The non-member pub stratum cannot be read at C2 (n = 1).
+
+**Pre-registration: is S1's NP unrelated-loss excess the generated-row provenance effect?** (`uaudit3.py`; the lead's ask after a63aecf). Regime as a63aecf: S1 non-e180, 237 NP-like and 115 synthetic queries, u alone, unrelated = Tanimoto ≤ .2, for omni-kin2, kin2 and fwd-v2. Rival sets: all (slice + generated, as registered), slice only (retrieved database structures), generated only.
+- Reads per rival set:
+  - the unrelated-loss rate;
+  - the NP-like minus synthetic excess: all queries; clean (≥ .75 explained, no RIKEN); size-matched (truth heavy-atom bins ≤15, 16-20, 21-25, 26-30, 31-40, >40, synthetic rates reweighted to NP-like bin shares).
+  - All reads are reimplemented in one script, and the all-rivals row is recomputed by the same code.
+  - NP-likeness (RDKit NP_Score) of beating unrelated rivals against the non-beating unrelated rivals of the same queries: a within-query paired difference, NP-like queries, slice rivals.
+- **Predictions.**
+  - a63aecf found omni-kin2 almost never loses to generated rivals (1 of 210 NP-like cells). So the excess survives on slice-only rivals: for each model and read, the slice-only excess is within .03 of the all-rivals excess, and its interval excludes 0 for the clean and size-matched reads.
+  - Generated-only unrelated-loss rates are below .03 for every model and chemistry.
+  - Beating slice rivals are more NP-like than their queries' non-beating unrelated slice rivals by at least .3 NP_Score (paired), with an interval excluding 0.
