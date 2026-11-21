@@ -22489,3 +22489,28 @@ Predictions:
 - (c) If (b) fails while (a) reproduces, the interaction isn't the mechanism: member truths are hurt by their
   rivals' analog evidence, not their own. The next arm then gates by the truth-vs-rival pair, a list-level feature,
   not a row-level gate.
+
+### 2026-11-21 · ranker: the release train's integration harness · method
+
+`scripts/ranker/lab.py` now takes component scores into a stage-2 refit (new-lines.md, "Release train", step 2).
+
+**Delivering a component.**
+- Format: a parquet keyed like S2o-nbL's rows: `qid` (u32), `ik14` (the shortlist row's InChIKey-14), plus one or more
+  numeric score columns. (qid, ik14) is unique over the 1,371,319 shortlist rows. A row the file lacks reads as
+  missing.
+- Strictness: scores on bench v3 dev must be out of fold for the query, under stage 2's guards (HELD_EXCLUDE; no
+  training on the query's truth or its family).
+- Each score column becomes the six features stage 2 derives for its own model scores: raw, gap to the query's best,
+  within-query percentile, gap to the formula's best, the formula's best against the query's, and the formula's mean.
+- Parity: registering S2o-nbL's own `inv_mean` as a component (source shuffled) reproduces the matrix's six `inv_mean*`
+  columns exactly (max |Δ| 0, NaN pattern identical).
+
+**Running it.**
+- `lab.py component NAME PATH` stores the features with the file's sha256 and per-pool coverage (rows, truths).
+- `lab.py fit BASE:NAME[:NAME...]` refits arm BASE with them, OOF on the same folds. A cleared copy carries its source
+  row's component scores, since they are spectral, not NP annotations.
+- fit.json records each component's sha256.
+- Read the result with `lab.py read BASE:NAME@K --ref BASE@K` (per population, both spellings reads).
+
+**Base.** The base arm for integration reads is the current stage 2 recipe: `inc` until a ranker recipe is adopted.
+Both are read, so a component's gain is never confounded with the recipe change.

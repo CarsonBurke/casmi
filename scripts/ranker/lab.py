@@ -32,13 +32,14 @@ Out of fold everywhere: each query is scored by the booster of the fold that hel
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 os.environ.setdefault("POLARS_MAX_THREADS", "6")
@@ -216,6 +217,7 @@ class Arm:
     pools: dict = field(default_factory=lambda: {"np": 1.0, "pub": 1.0})
     class_mix: dict = field(default_factory=lambda: dict(CLASS_MIX))
     features: str = "all"  # "all" | "noana" | "anagate" (`feature_view`)
+    components: tuple = ()  # registered component scores added as features (`component`; arm name "BASE:NAME:...")
 
 
 ANALOG_PREFIX = "anb_"  # the 25 spectral-analog features (anb_s1 and anb_{max,wmean,t1,tmax5} with their contexts)
@@ -291,10 +293,70 @@ def arm_weights(q: pl.DataFrame, arm: Arm) -> dict[int, float]:
     return dict(w.select("qid", "w").iter_rows())
 
 
+COMPONENTS = LAB / "components"
+CONTEXT = ("", "_gap", "_pct", "_fgap", "_fmax_gap", "_fmean")  # casmi.rank's relativisation of every model score
+
+
+def component(name: str, path: Path) -> dict:
+    """Register a component's per-candidate scores for the release train's integration read (new-lines.md, "Release
+    train"). `path` is a parquet keyed like S2o-nbL's rows: qid (u32) and ik14 (the shortlist row's InChIKey-14;
+    (qid, ik14) is unique over the shortlist), plus one or more numeric score columns; a row it lacks is missing.
+    Scores on bench v3 dev must be strict: out of fold for the query, under the same guards as stage 2 (HELD_EXCLUDE,
+    no training on the query's truth or its family). Each score column becomes the six features stage 2 derives for
+    its own model scores (`CONTEXT`: raw, gap to the query's best, within-query percentile, gap to the formula's best,
+    the formula's best against the query's, the formula's mean), stored over the shortlist rows in row order."""
+    rows = pl.read_parquet(LAB / "rows_full.parquet", columns=["qid", "ik14", "formula", "is_true"])
+    src = pl.read_parquet(path)
+    cols = [c for c, d in src.schema.items() if c not in ("qid", "ik14") and d.is_numeric()]
+    if not cols or not {"qid", "ik14"} <= set(src.columns):
+        raise ValueError(f"{path}: needs qid, ik14 and at least one numeric score column")
+    src = src.select(pl.col("qid").cast(pl.UInt32), pl.col("ik14").cast(pl.String), *cols)
+    if src.select(pl.struct("qid", "ik14").is_duplicated().any()).item():
+        raise ValueError(f"{path}: (qid, ik14) must be unique")
+    t = rows.join(src, on=["qid", "ik14"], how="left", maintain_order="left")
+    t = t.with_columns(pl.col(c).cast(pl.Float64).fill_nan(None) for c in cols)
+    exprs, names = [], []
+    for c in cols:
+        x = pl.col(c)
+        context = (x, x - x.max().over("qid"), x.rank("average").over("qid") / pl.len().over("qid"),
+                   x - x.max().over("qid", "formula"), x.max().over("qid", "formula") - x.max().over("qid"),
+                   x.mean().over("qid", "formula"))
+        for suffix, e in zip(CONTEXT, context, strict=True):
+            exprs.append(e.cast(pl.Float32).alias(f"{name}.{c}{suffix}"))
+            names.append(f"{name}.{c}{suffix}")
+    X = t.select(exprs).to_numpy().astype(np.float32)  # nulls -> NaN
+    COMPONENTS.mkdir(parents=True, exist_ok=True)
+    np.save(COMPONENTS / f"{name}.npy", X)
+    q = pl.read_parquet(LAB / "queries.parquet", columns=["qid", "pool"])
+    cov = (t.join(q, on="qid").group_by("pool")
+           .agg(rows=pl.col(cols[0]).is_not_null().mean(), truths=pl.col(cols[0]).filter("is_true").is_not_null().mean())
+           .sort("pool"))
+    rec = {"name": name, "path": str(Path(path).resolve()), "columns": cols, "names": names,
+           "sha256": hashlib.sha256(Path(path).read_bytes()).hexdigest(),
+           "coverage": {r["pool"]: {"rows": r["rows"], "truths": r["truths"]} for r in cov.iter_rows(named=True)}}
+    (COMPONENTS / f"{name}.json").write_text(json.dumps(rec, indent=1) + "\n")
+    return rec
+
+
+def arm_of(name: str) -> Arm:
+    """A defined arm, or "BASE:COMP[:COMP...]": the arm BASE with the registered components added as features."""
+    base, *comps = name.split(":")
+    arm = ARMS[base]
+    for c in comps:
+        if not (COMPONENTS / f"{c}.npy").exists():
+            raise FileNotFoundError(f"component {c} is not registered (lab.py component {c} PATH)")
+    return replace(arm, components=arm.components + tuple(comps)) if comps else arm
+
+
+def with_components(x: np.ndarray, rows: np.ndarray, comps: list[np.ndarray]) -> np.ndarray:
+    """`x` with the component features of shortlist rows `rows` appended."""
+    return np.concatenate([x, *(c[rows] for c in comps)], axis=1) if comps else x
+
+
 def fit(name: str) -> None:
     import lightgbm as lgb
 
-    arm = ARMS[name]
+    arm = arm_of(name)
     out = LAB / "arms" / name
     if (out / "oof.npy").exists():
         print(f"{name}: done", flush=True)
@@ -327,6 +389,9 @@ def fit(name: str) -> None:
         X_train = np.load(LAB / "X_train.npy", mmap_mode="r")
         X_aug = np.load(LAB / "X_aug.npy", mmap_mode="r")
         aug_index = np.flatnonzero(aug_t)  # training-table rows of the copies, in order
+        # component features per shortlist row; a cleared copy carries its source row's (spectral, not NP) scores
+        comps = [np.load(COMPONENTS / f"{c}.npy", mmap_mode="r") for c in arm.components]
+        comp_names = [n for c in arm.components for n in json.loads((COMPONENTS / f"{c}.json").read_text())["names"]]
 
         params = {**rank.PARAMS, **arm.params, "seed": 0, "num_threads": max(1, THREADS // FOLDS)}
         custom = arm.objective != "lambdarank"
@@ -348,7 +413,8 @@ def fit(name: str) -> None:
             keys = np.concatenate([key_t[tr], key_t[aug_index[ag]]])
             assert (np.diff(qids) >= 0).all()
             x, view_names = feature_view(x, names, arm.features)
-            ds = rank._dataset(x, view_names, label, qids, weight, params)
+            x = with_components(x, np.concatenate([full_row[tr], full_row[aug_index[ag]]]), comps)
+            ds = rank._dataset(x, view_names + comp_names, label, qids, weight, params)
             meta = objectives.ListMeta.build(qids, label, keys, weight, arm.per_row) if custom else None
             return ds, meta
 
@@ -384,7 +450,8 @@ def fit(name: str) -> None:
         acc = np.zeros(len(qid_f))
         for start in range(0, len(qid_f), 1 << 18):
             sl = slice(start, min(start + (1 << 18), len(qid_f)))
-            x = feature_view(np.asarray(X_full[sl]), names, arm.features)[0]
+            x = with_components(feature_view(np.asarray(X_full[sl]), names, arm.features)[0],
+                                np.arange(sl.start, sl.stop), comps)
             for f in range(FOLDS):
                 sel = np.flatnonzero(fold_f[sl] == f)
                 if not len(sel):
@@ -400,6 +467,7 @@ def fit(name: str) -> None:
     rec = {"arm": name, "spec": asdict(arm), "ladder": ladder, "trained_queries": int(trained_q.sum()),
            "copies": int(copied_q.sum()), "kish_ess": float(weight_q.sum() ** 2 / (weight_q ** 2).sum()),
            "omni_full_sha": sha(OMNI_FULL), "ranker_sha": sha(REPO), "wall_s": time.time() - t0,
+           "components": {c: json.loads((COMPONENTS / f"{c}.json").read_text())["sha256"] for c in arm.components},
            "usage": scope.report()}
     (out / "fit.json").write_text(json.dumps(rec, indent=1, default=str) + "\n")
     print(json.dumps(rec, default=str), flush=True)
@@ -565,7 +633,7 @@ def curve(arms: list[str], scope: str = "all", read_as: str = "+2q") -> pl.DataF
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("prep", "fit", "read", "curve"))
+    ap.add_argument("stage", choices=("prep", "fit", "read", "curve", "component"))
     ap.add_argument("arms", nargs="*")
     ap.add_argument("--ref", default="S2o-nbL")
     ap.add_argument("--out", type=Path)
@@ -574,6 +642,9 @@ def main() -> None:
     args = ap.parse_args()
     if args.stage == "prep":
         prep()
+    elif args.stage == "component":  # lab.py component NAME PATH
+        name, path = args.arms
+        print(json.dumps({k: v for k, v in component(name, Path(path)).items() if k != "names"}, indent=1))
     elif args.stage == "fit":
         for a in args.arms:
             fit(a)
