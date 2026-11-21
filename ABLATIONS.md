@@ -22824,9 +22824,9 @@ Regime: strict HELD_EXCLUDE (series guard and Enveda confirmation panel scored, 
 - A1-c2p vs A1 +.003: hit (within .01). Removing c2's prior helps np/pub C2 a little (+.011/+.013) and costs e180 C2 nothing, so there is no sign that it carries memorised structures; the leak bound on it is under .01.
 - A6 vs A1: e180 C2 -.047 hit; np C2 -.029 [-.069, +.008] and pub C2 -.001 miss (-.03 to -.06). Same pattern as the split: cross-family interaction is worth about .05 on e180 C2 and nothing on pub C2.
 - SHAP (refit A1, `shap_A1_chain5.log`; mean |interaction| on the truth-minus-top-rival margin; the pre-fix blocks in `shap_A1_fixed.log` stay withdrawn). Registered: PRIOR x OMNI largest on np/pub, FORM x OMNI on e180. Miss on all three:
-  - np C2: C2P x PRIOR 1.21 is largest, then C2Q x PRIOR .64 and OMNI x PRIOR .48. np C1 and pub C1/C2 have the same top block (.93, .69, .69); OMNI x PRIOR is third on np C1/C2 and fourth on pub C2 (.30).
+  - np C2: C2P x PRIOR 1.21 is largest, then C2Q x PRIOR .64 and OMNI x PRIOR .48. np C1 and pub C1/C2 have the same top block (.93, .69, .69); OMNI x PRIOR is third on np C2, and fourth on np C1 (.33, after PRIOR x ANA .49) and on pub C2 (.30).
   - e180 C2: OMNI x C2Q .62, then OMNI x ANA .38. FORM x OMNI is .012. FORM carries almost nothing in A1 on any cell (main block .003-.008), so it could not have been the e180 partner. That expectation came from the pre-fix blocks.
-  - Diagnosis: C2P and PRIOR both mark catalogued, library-known molecules. Their large block reads as two redundant encodings of one prior trading credit, not as a gain: A1-c2p, which drops C2P, is +.003 against A1 and +.011/+.013 on np/pub C2. So on NP/pub, A1's margin runs through the prior pair, and omni's largest partner there is the prior. On e180 it is c2's spectral q and the analogues.
+  - Diagnosis, hedged: mean |interaction| is unsigned, so it cannot tell redundancy from complementarity. A1-c2p, which drops C2P, is +.003 against A1 and +.011/+.013 on np/pub C2. That shows C2P can be dropped given the rest of the arm, C2Q included. It does not show C2P is redundant with PRIOR specifically. What the blocks do show: on NP/pub, A1's margin runs through c2's prior and the catalogue prior, and omni's largest partner there is the prior. On e180 it is c2's q and the analogues.
   - OMNIP's blocks are exactly 0 on every cell. omni's prior features carry no split in A1 and do nothing in this arm.
 - Panels, registered A2e > omni-kin2 > kin2: hit on point order (.947 > .795 > .779). The last step is not resolved: kin2 - omni-kin2 is -.016 [-.056, +.026].
   - Decomposed on the e180-trained arms:
@@ -22953,7 +22953,7 @@ Regime: strict HELD_EXCLUDE, bench v3 dev, stage 2's shortlist (W1's top 500 of 
 
 ### 2026-11-21 · omni-full: what fwd/omni add on NP, and N1 against the clean inverse · results
 
-Regime: strict HELD_EXCLUDE, bench v3 dev, stage 2's shortlist, out of fold over the truth-formula folds. Population: C1/C2 queries with the truth on the shortlist (np C2 113, np C1 40, pub C2 769, pub C1 136, e180 C2 517; 16 np C2 truths fall outside the shortlist and are not scored). RR as in the pre-registration; intervals are 95% query bootstraps. Script `data/tmp/omnifull_20261120/npspec.py`, outputs `npspec/{report.json, queries.parquet, fullpool.parquet}`; the formula-scope check is `npspec_formula.py` → `npspec/formula_scope.parquet`. In this population omni untrained reads np C2 .276 [.211, .344], pub C2 .289, e180 C2 .771 [.742, .800]. That is the same gap as the roster's .276 / .744.
+Regime: strict HELD_EXCLUDE, bench v3 dev, stage 2's shortlist, out of fold over the truth-formula folds. Population: C1/C2 queries with the truth on the shortlist (np C2 113, np C1 40, pub C2 769, pub C1 136, e180 C2 517). Unscored because the truth is off the shortlist: e180 C2 19 queries, pub C2 10, np none. RR as in the pre-registration; intervals are 95% query bootstraps. Script `data/tmp/omnifull_20261120/npspec.py`, outputs `npspec/{report.json, queries.parquet, fullpool.parquet}`; the formula-scope check is `npspec_formula.py` → `npspec/formula_scope.parquet`. In this population omni untrained reads np C2 .276 [.211, .344], pub C2 .289, e180 C2 .771 [.742, .800]. That is about the roster's gap (.495 here against .468 at .276 / .744).
 
 **(1) Why fwd/omni carry e180 but not NP**
 
@@ -22968,10 +22968,14 @@ Regime: strict HELD_EXCLUDE, bench v3 dev, stage 2's shortlist, out of fold over
 | that rival has the truth's formula | .98 | .93 | .98 | | |
 
 - Reading rule. Peak reweighting closes about 5% of the gap, far from half. NP's rivals are not closer: they sit .15 Tanimoto farther from the truth than e180's. The joint reweighting leaves +.49. Under the rule the cause is the forward models' domain, which was my lean.
-- What "domain" can and cannot mean here:
-  - It is not NP chemistry alone. pub C2 has slightly better analogue coverage than np (median ana_s1 .868 against .857; e180 .918) and few NP rivals, yet it reads as low as np (.289 against .276). It is also flat across peaks and analogue terciles.
-  - What np and pub share, and e180 does not, is public-library acquisition: many instruments and collision energies, against e180's one uniform in-house protocol.
-  - So the best-supported reading is acquisition. The evidence is that the two public pools agree while differing in chemistry. I have not tested acquisition directly. The test is omni's RR within pub by instrument and collision-energy metadata.
+- What "domain" can and cannot mean here (corrected after red team):
+  - Chemistry and acquisition are perfectly confounded across pools. The truth is a catalogued NP (COCONUT or LOTUS) in 113/113 np C2, 768/769 pub C2 and 0/517 e180 C2 queries; np and pub are also both public-library acquisitions. pub is not chemically unlike np on this measure.
+  - ana_s1 is the query's best library *spectral* similarity (`casmi.analogs`), so it tracks acquisition as much as chemistry. Its reweighting cannot split the two.
+  - The rivals cannot split them either. Omni's top failure rivals are catalogued NPs 7-9% of the time, about the shortlist base rate of 11% in every pool.
+  - Omni's and fwd-v2's training sets were not measured here, so "their training domain" is the reading rule's leftover category, not a tested cause.
+  - So: not sparsity (pub, flat across peaks, still reads .709 when e180 is reweighted to its peaks) and not closer rivals. The cause is catalogued-NP chemistry, public acquisition, or both. Only a within-pool test separates them: omni's RR within pub by instrument and collision energy, or by the truth's similarity to omni's training structures.
+  - The np peak test is weak by construction. The pooled quartile edges (27 / 83.5 / 260) are set by pub, and np and e180 sit mostly in p3/p4 (65% and 81%), so most of their gap in peaks falls inside bins. pub is the stronger evidence against sparsity.
+  - 23 pub C2 queries have no omni spectra (omni .034). They are in pub's .289 (.296 without them) and missing from the peak table.
 - Omni loses on NP to rivals it should separate. Its failures go to same-formula structures at median Tanimoto .49, and only 7% of those rivals are catalogued NPs. The shortlist offers NP-like rivals, but omni's ranking mostly does not prefer them.
 - fwd/omni's contribution (N2 - N1 with GUID; N2-g - N1-g without; raw, then + 2q):
 
@@ -22983,9 +22987,11 @@ Regime: strict HELD_EXCLUDE, bench v3 dev, stage 2's shortlist, out of fold over
 | pub C1 | +.057 [+.001, +.111] | | +.186 | |
 | e180 C2 | +.242 [+.209, +.275] | +.096 | +.330 [+.297, +.364] | +.116 |
 
-  - Registered "no NP bin above +.05". Miss on the point: peak bin p4 +.066 [-.030, +.167]. Every other np C2 bin is within ±.02, except p1 at -.266 [-.501, -.048], which is 11 queries. By N1's top rival: catalogued NP +.041, not -.019; both straddle 0.
+  - Registered "no NP bin above +.05", over N2 - N1 and N2-g - N1-g, raw and + 2q, by peak tercile (read by quartile instead). Miss:
+    - N2 - N1: peak bin p4 +.066 [-.030, +.167]. Every other np C2 bin is within ±.02, except p1 at -.266 [-.501, -.048], which is 11 queries. By N1's top rival: catalogued NP +.041, not -.019; both straddle 0.
+    - N2-g - N1-g: every np C2 bin is above +.05 (+.066, +.129, +.346, +.123), and both rival kinds are too (+.227, +.119). A plain miss.
   - Registered "every e180 bin positive". Hit: +.23 to +.28 across peak bins.
-- **The real answer to the lead's question:** fwd/omni do add on NP once GUID is removed: +.192 on np C2, positive on the point in every peak bin and both rival kinds. They add nothing over N1 because N1 already credits, through GUID, the same queries the forward models would. That is the prior route described in (2). So the spectral lever exists on an NP/pub board: omni alone reads .28 there against .77 on e180, and still adds +.19 over a clean inverse. It is hidden behind the prior, which already solves those queries on bench.
+- **The real answer to the lead's question:** fwd/omni do add on NP once GUID is removed: +.192 on np C2, positive on the point in every peak bin and both rival kinds. Over N1 the net is +.001, but that is gains cancelling losses, not pure overlap. Per np C2 query, GUID's gain and fwd/omni's gain correlate at .33. On the 31 queries where fwd/omni gain more than .25 without GUID, N1 is already .78, and N2 still lifts them to .92 (+.14). On the other 82, N2 loses .05 against N1. So the spectral lever exists on an NP board: omni alone reads .28 there against .77 on e180, and still adds +.19 over a GUID-free inverse. On np it is largely masked by what GUID already credits. On pub it is not masked: fwd/omni add +.137 even with GUID present.
 
 **(2) N1's .67 against the clean inverse's .51**
 
@@ -22998,7 +23004,7 @@ Regime: strict HELD_EXCLUDE, bench v3 dev, stage 2's shortlist, out of fold over
 | d. N1 (INV + GUID + FORM); guided effect | .672 [.601, .743]; **+.514** | +.03 to +.12 | miss, by a factor of 4 |
 
 - Other cells, N1-g → N1: np C1 .138 → .686, pub C2 .251 → .448, pub C1 .267 → .512, e180 C2 .489 → .618 (+.129, registered ≤ .03: miss). With + 2q, N1-g reads np C2 .589 and N1 .796. c2_q brings back most of the gap, as expected of the other prior-bearing family.
-- **The .51 is not reproduced.** No raw inverse channel reads above .16 on np C2, whether over the whole pool, the shortlist or the truth's formula. The bench writers' scores in `inv_v3_frag` agree with the stored bench columns to the third decimal (xe_max .1291 against bench's .1291). On e180 C2 the inverse reads joint_mean .514 and xe_mean .479. So the lead's figures (.51 NP, .84 Enveda) are not this population's per-candidate inverse ranking of the truth. The definition has been asked.
+- **The .51 is not reproduced.** No raw inverse channel reads above .16 on np C2, whether over the whole pool, the shortlist or the truth's formula. The bench writers' scores in `inv_v3_frag` agree with the stored bench columns to the third decimal (xe_max .1291 against bench's .1291). On e180 C2 the inverse reads joint_mean .514 and xe_mean .479. So the lead's figures (.51 NP, .84 Enveda) are not this population's per-candidate inverse ranking of the truth on NP. e180's joint_mean .514 equals the .51 to two decimals, which may be the source. The definition has been asked.
 - Shortlist effect ≈ 0. Diagnosis: in this population the truth is on the shortlist by construction, and RR counts only rivals ranked above the truth (0 beyond rank 25). The rivals the shortlist cuts are ones stage 1 ranked low, and the inverse ranks them low too, so cutting them barely changes the truth's RR.
 - **GUID's leak status.**
   - Guided rates (truth / other shortlist rows / rows outside the shortlist):
@@ -23007,14 +23013,14 @@ Regime: strict HELD_EXCLUDE, bench v3 dev, stage 2's shortlist, out of fold over
     - pub C2 .77 / .57 / .22
     - pub C1 .79 / .55 / .18
     - e180 C2 .26 / .41 / .07
-  - Registered ≥ 2× on np/pub C1/C2. Against shortlist rivals this is a miss (1.4-1.6×). Against the pool outside the shortlist it is a hit (4-6×). The readout also reads the continuous features (guided_sim, guided_routes, seed literature), which explains how a 1.4× rate gap is worth +.51.
+  - Registered ≥ 2× on np/pub C1/C2. Against shortlist rivals this is a miss (1.4-1.6×). Against the pool outside the shortlist it is a hit (3.5-6.3×). The readout also reads the continuous features (guided_sim, guided_routes, seed literature), which explains how a 1.4× rate gap is worth +.51.
   - Not a structure leak:
     - By construction, guided references are the query's own stage-1 out-of-fold top candidates, never the truth.
     - Empirically, on e180 the truth is a guided product *less* often than its rivals (.26 against .41). A truth leak would favour the truth on every pool.
-  - The asymmetry is what a prior route predicts. Stage 1 reads the prior, which favours catalogued, literature-rich molecules: np/pub truths often are, e180's are not. Guided generation seeds from what stage 1 likes, so it regenerates np/pub truths and e180 rivals.
-  - GUID carries stage 1's whole judgment, its spectral channels included. The e180 inversion is evidence that the prior is the part doing the work on np/pub, not proof.
+  - The asymmetry fits a prior component. Stage 1 reads the prior, which favours catalogued molecules: np/pub truths are catalogued NPs (113/113, 768/769), e180's are not (0/517). Guided generation seeds from what stage 1 likes, so it regenerates np/pub truths more than e180's.
+  - It is not all prior, though (red team). GUID still adds +.129 on e180 C2, where the truth is uncatalogued and guided *less* often than its rivals. It also survives c2's q, which carries a prior: N1 + 2q - N1-g + 2q is +.207 on np C2. So GUID carries stage 1's judgment, its spectral channels included, with the split unmeasured. The addendum below measures it.
 - Registered rule triggered (N1-g .158 ≤ .60). Every INV-built number on np carries the guided prior route. The numbers are not inflated against a board where the prior is legitimate, since stage 1 is out of fold and serves the same way. What is wrong is attributing them to the inverse:
-  - On np C2 the inverse is worth about .16, and guided generation (stage 1's prior) about .51.
+  - On np C2 the inverse is worth about .16, and guided generation (stage 1's judgment, prior included) about .51.
   - In the nested leakage bound, every arm that reads INV needs a -g twin before its NP gain can be called spectral.
 
 **Host cost.**
@@ -23056,3 +23062,66 @@ Regime: strict HELD_EXCLUDE, bench v3 dev, stage 2's shortlist. Base: S2o-nbL ou
   - If the excess is below +.05, the 92% is the spectral evidence of near rivals, and c2 needs no familiarity fix.
 
 **Price.** One script, CPU only, about 2 GB: the 1.37M-row table and the parity file; Tanimoto from `c2tables/v1/eval/tanimoto.parquet` where it covers rows, else Morgan fingerprints for the top rivals only.
+
+### 2026-11-21 · omni-full: c2's q and familiarity on base-failed queries · results
+
+Regime: strict HELD_EXCLUDE, bench v3 dev, stage 2's shortlist. Base: S2o-nbL out of fold, without + 2q. Failed means base RR < 1. Population: truth on the shortlist (pub C2 769, of which 239 failed; np C2 113, 21 failed; e180 C2 517, 65 failed). Rival = base's top non-truth key. "Unexposed" pools catalogued and generated rivals. Intervals are 95% query bootstraps. Script `data/tmp/omnifull_20261120/c2fam.py`, outputs `c2fam/{queries.parquet, report.json}`, log `c2fam.log`. Every channel orients higher = truth on these queries.
+
+**M1-M3: who prefers the rival over the truth**, failed queries (pub C2; np C2 alongside):
+
+| rival kind (n pub / np) | c2_q | omni_total | fwd_ll | c2_pmi* | c2_prior* | ΔRR from + 2q |
+|---|---|---|---|---|---|---|
+| exposed (57 / 8) | .61 [.49, .74] / .50 | .74 / .63 | .61 / .63 | .59 / .88 | .59 / .13 | +.050 [-.006, +.109] / +.02 |
+| catalogued, unexposed (149 / 8) | .46 / .13 | .72 / .88 | .75 / .63 | .48 / .43 | .50 / .00 | +.115 [+.076, +.154] / +.14 |
+| generated (33 / 5) | .18 / .00 | 1.00 / 1.00 | .94 / .80 | .60 / .80 | .17 / .00 | +.185 [+.076, +.288] / +.40 |
+| gap, exposed - unexposed | **+.20 [+.05, +.35]** / +.42 [+.05, +.75] | -.03 / -.30 | -.17 / -.07 | +.08 / +.26 | +.13 / +.05 | |
+
+\* on rows where both the rival and the truth carry them (the predicted formula's).
+
+- Solved queries' runner-up, gap in c2_q: pub +.29 [+.18, +.41], np +.36 [+.11, +.63], e180 +.22 [+.09, +.35]. omni's gap on the same rows is -.12, -.34 and -.03.
+- e180 C2 failed: c2_q gap -.06 [-.39, +.29], on 9 exposed rivals.
+
+**M4: c2_q's per-row offset.** Within-query z of c2_q, over every C2 non-truth key with a Tanimoto to the truth. Regressors: omni z, fwd_ll z, Tanimoto, exposed, catalogued-only. Query-cluster bootstrap with 200 draws.
+
+| pool (rows, exposed rows) | exposed | catalogued, unexposed | exposure beyond catalogue | Tanimoto | omni z |
+|---|---|---|---|---|---|
+| pub (260,343; 3,442) | **+.91 [+.85, +.96]** | +.37 [+.34, +.39] | +.54 | +.65 | +.12 |
+| np (40,964; 538) | +.87 [+.76, +1.01] | +.40 [+.34, +.47] | +.47 | +1.20 | +.16 |
+| e180 (148,070; 4,857) | +.43 [+.40, +.47] | +.30 [+.27, +.32] | +.14 | +2.72 | .00 |
+
+**Against the registration:**
+- M1, pub C2 failed:
+  - exposed .61, below .85-.95 (miss);
+  - unexposed .40 (catalogued .46, generated .18), below .60-.75 (miss);
+  - gap +.20, at least +.15 (hit).
+  - np gap +.42, at least +.15 (hit, on 8 exposed rivals). e180 -.06, at most +.10 (hit).
+- M1 control: the solved runner-up gap is at least +.10 on all three pools (hit). It is familiarity, not a selection effect of failing.
+- M2: omni's gap within ±.05 holds on pub (-.03, hit) but not on np (-.30 [-.67, +.03], miss): there omni leans *away* from exposed rivals. The c2-specific excess is +.23 on pub and +.72 on np, at least +.10 (hit).
+- M3: c2_pmi's gap is .39 of c2_q's on pub failed (+.08 against +.20) and .59 on solved (+.17 against +.29). Prediction at least half: miss on failed, hit on solved. c2_prior carries a comparable gap (+.13, +.22). The familiarity sits in both halves of c2, not mainly in the spectrum-conditioned read. Caveat: pmi and prior exist only on the predicted formula's rows, so this population is a subset of c2_q's.
+- M4: pub +.91 and np +.87, above the registered +.3 to +.8 (miss, too large). e180 +.43 is smaller (hit).
+- M5: + 2q gives at least +.05 where the rival is unexposed (catalogued +.115, generated +.185: hit). Where it is exposed it gives +.050 [-.006, +.109], against at most +.02 registered: a miss on the point, though the interval covers it.
+- The reading rule holds on both conditions (excess ≥ +.10, offset ≥ +.3), so c2's familiarity is real and specific.
+
+**Reading.**
+- The 92% from the S2o-nb read was a selection effect. That read conditioned on failing *after* + 2q, which keeps exactly the queries where c2_q sided with the rival. Measured on the base before fusion, c2_q prefers an exposed rival in 61% of pub C2 failures. That is +.20 more than for an unexposed rival, with omni showing no such lean (-.03).
+- Per row:
+  - c2_q rates a c2 training molecule +.9 within-query SD higher than an uncatalogued candidate of equal omni, fwd and Tanimoto evidence, on pub and np.
+  - About .4 SD of that is being catalogued at all. c2's prior trained on the catalogue as text, so it rewards catalogued structures. On the board that also favours the truth: C1/C2 truths are catalogued, and generated rivals are not.
+  - The other ~.5 SD is spectrum exposure. On bench it marks a rival every time, because no query truth trained.
+  - On e180 the exposure-beyond-catalogue part is only +.14: e180 acquisition is unlike the public libraries c2 trained on.
+- What + 2q does on failed queries follows the same order. It rescues generated-rival failures (+.19), then catalogued (+.12), and helps least against exposed rivals (+.05). Fusing c2 is weakest exactly where the rival is a molecule c2 saw.
+- Design constraint (no design run here, per the lead):
+  - An exposure discount fitted on bench is guaranteed to look good, since every exposed row is a rival. On the board, hidden C1 truths are exposed, so it costs C1 by an amount bench cannot measure.
+  - A fix has to be either guard-clean by construction or priced against the board's C1 share (a = .20-.27). Candidates:
+    - (a) Retrain c2 under the held exclusion with library molecules withheld per fold, a guard-clean q. GPU.
+    - (b) A discount of about .5 SD on exposure beyond catalogue, applied to C2-like queries through the regime layer's P(C2). It inherits the regime gate's identifiability wall.
+    - (c) A C1 proxy for its cost: c2's read of training molecules on a fresh acquisition (kgroups members' second library), measured before anything ships.
+
+**Host cost.** CPU only: wall 17 s, 27 CPU-s, peak RSS 1.6 GB, read 0.47 GB. GPU: none.
+
+**Addendum, pre-registered before fitting (red team: does "GUID is the prior route" hold?).** Two arms on the base network: N1-gp = INV + PRIOR + FORM, N1-p = INV + GUID + PRIOR + FORM. GUID's increment over PRIOR, N1-p - N1-gp, is the part of stage 1's judgment that guided generation carries and the explicit prior does not.
+- Prediction, np C2: N1-gp .60-.75, within .07 of N1 (.672); N1-p - N1-gp between .00 and +.08.
+- Prediction, e180 C2: N1-p - N1-gp between +.05 and +.12, the spectral part of stage 1 (N1 - N1-g is +.129 there).
+- Reading:
+  - If np's increment is at most +.05, the np part of GUID's +.51 is the prior, delivered differently.
+  - If it is at least +.15, GUID carries spectral evidence on np as well, and "the prior route" was wrong.

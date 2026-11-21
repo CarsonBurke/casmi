@@ -380,6 +380,10 @@ ARMS = {
     # the clean inverse"): the inverse read alone, and what fwd/omni add to it
     "N1-g": Arm(("INV", "FORM")),
     "N2-g": Arm(("INV", "FWD", "FWDR", "OMNI", "FORM")),
+    # How much of GUID is the prior (same entry, red-team addendum): the inverse with the explicit prior, with and
+    # without guided generation's features; GUID's increment over PRIOR is the part of stage 1's judgment that is not prior
+    "N1-gp": Arm(("INV", "PRIOR", "FORM")),
+    "N1-p": Arm(("INV", "GUID", "PRIOR", "FORM")),
     # The C2-aware analogue read (ABLATIONS, omni-full): S2o-lm with every candidate's analogue evidence read with its
     # own structure withheld (ANB), so a measured rival no longer self-matches; its own references stay with LM. nbs
     # gives the self-match excess back as a feature of its own. As C1 evidence only, it enters by `prior_fusion` with
