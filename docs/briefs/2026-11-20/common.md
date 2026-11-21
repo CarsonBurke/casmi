@@ -634,3 +634,29 @@ Rules:
    assembled on the GPU, with about 0-1 loader workers.
 3. The current passes: invfast (inverse retrain path), omni2 (omni's input pipeline and compile), ranker (lab fits:
    Dataset reuse, one model per rung ladder, LightGBM CUDA), writer (a shared cache of canonical drawings).
+
+## Stage-2 fit noise: what a refit moves, and what it does not (ranker, 2026-11-21; ranker ABLATIONS ef18dd7 and after)
+
+- The two "same recipe" S2o-nbL OOF fits that correlate .996 per row and differ by +.013 on np were not the same
+  recipe. The second was fitted after omni-full's strict HELD_EXCLUDE guard (95d7a99, 2,557 held and
+  confirmation-key rows dropped from training). Its features match the first's on every row. So the .013 is the
+  guard's effect on np, a training-set difference. Don't quote it as fit noise.
+- With the recipe and folds fixed, a refit is exact: deterministic=True, seed 0. The lab's `inc` reproduces
+  `S2o-nbL.npy` to 2.4e-7, and a serial refit reproduces `inc` bit for bit.
+- The real fit noise is LightGBM's seed: the bagging (.8) and feature_fraction (.8) draws. The incumbent recipe at 8
+  seeds, 600 rounds, gives this SD of mean RR (+2q best-of) per population:
+
+  | population | seed SD |
+  |---|---|
+  | np·non | .0072 |
+  | np·member | .0059 |
+  | np/C2 | .0082 |
+  | pub·non | .0020 |
+  | pub·member | .0016 |
+  | e180/C2 | .0017 |
+  | e180·non | .0006 |
+
+  A single-seed paired delta has about √2× this: about .010-.012 on np's populations, .0024 on e180 C2. Quote it
+  beside any stage-2 delta.
+- Bagging 8 seeds does not move the level: within ±.0035 of the single-seed mean on every population.
+- Turning subsampling off is not a noise fix. It changes the trade: np·non +.021 [+.005, +.040], e180 −.0035.
