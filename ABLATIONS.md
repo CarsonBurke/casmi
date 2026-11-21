@@ -23256,12 +23256,12 @@ Regime: strict HELD_EXCLUDE, bench v3 dev, npspec's population (C2 np 113, pub 7
 - The registered outcome stands as the conclusion: R3 closes under a quarter, so **NP chemistry is hard for omni beyond nearest-neighbour coverage**, or np-examples differs in protocol in a way the metadata does not show. My earlier exploratory reading, "coverage by the e180 family, so the lever is NP training chemistry measured richly", is withdrawn as a conclusion. It survives only as one hypothesis among:
   - (a) training composition: the 67% e180-flagged members are synthetic, and the NP-like members are sparser public spectra. Whether they "dominate the loss" depends on the loss unit: flagged members average 4.6 spectra each (806k in total), unflagged 12.7 (about 1.09M), so they dominate per molecule, not per spectrum;
   - (b) NP fragmentation being intrinsically harder for omni's architecture (glycosides, fused ring systems, few diagnostic losses);
-  - (c) for np specifically, multi-truth queries and protocol.
+  - (c) for np specifically, multi-drawing truths (corrected below: "multi-truth" was several drawings of one metric-key truth) and protocol.
 - For the lead's either/or the answer is still not acquisition modelling. Between (a) and (b) these data do not choose.
 - Tests that would separate them:
   - Omni's fit on held kgroups members, crossed by e180 flag and NP-likeness. (a) predicts that unflagged NP-like members fit as well as flagged synthetic ones at matched spectra per molecule; (b) predicts NP-like members fit worse whatever their flag.
   - R3 with fragmentation-relevant similarity (ring system or scaffold) instead of Morgan, which also removes the lipid saturation.
-  - np reads split by single and multi truth in every future np read.
+  - np reads split by the truth's drawing count (corrected below; the split is mostly the metric's best-drawing rule).
 - Board relevance: np (Enveda's NP examples on timsTOF) is the closest pool to an NP-like hidden board. Omni's .28 there is the number to move. The bottleneck is NP chemistry, not acquisition; whether training data or the model is the fix is open.
 
 **Host cost.** CPU only, all under 2 GB: omnidom wall 34 s, 51 CPU-s, 1.64 GB (262k fingerprints, 1,559 truths); the rival check 4 CPU-s, 0.9 GB; the npspec catalogue-scope scan streamed lazily, 49 CPU-s, 6.4 GB; the NP-likeness check 4 CPU-s, 0.74 GB. GPU: none.
@@ -23411,7 +23411,7 @@ Regime: omni-kin2's own reads (`runs/omni/ladder/omni-kin2`, EMA step 2822, u al
 - The dose-response is observational. Neighbour-rich NP families (lipids, glycoside series) may be intrinsically harder, which would push the slope down.
 - Morgan saturation on lipid homologues inflates their exposure.
 - memo has 44 NP-like non-e180 molecules, so R4 is low-powered.
-- S1's 882 are single-truth, so the np multiplicity split does not arise here. It stays in every bench np read.
+- S1's 882 have one drawing per truth, so the np drawing split does not arise here.
 
 **Price.** CPU only: covariates 855 CPU-s, 1.22 GB (done); the read a few minutes, under 2 GB.
 
@@ -23636,3 +23636,30 @@ Regime: strict HELD_EXCLUDE, bench v3 dev, OOF, guarded S2o-nbL; `data/tmp/omnif
 - Library rivals above the truth occur in 18% of pub C2 queries and 45% of pub C3 queries.
 - The fix for library-rival losses therefore belongs where the ranker scores them, not in c2_q's fusion weight. That is librival's LR channel entering the ranker as a feature, or S2o-nbL refit with it.
 - S2o-nbLq's C3 gain (c2_q inside the ranker) is consistent with this: it worked on the ranker side. Its C1/C2 cost is not explained by library rows, and this read leaves it open.
+
+### 2026-11-21 · omni-full: the np "multi-truth" split is multi-drawing · correction
+
+Regime: strict HELD_EXCLUDE, bench v3 dev, np C2 (113), bench's "all" roster. Scripts `data/tmp/omnifull_20261120/npmult{,2,3,4}.py`, about 25 CPU-s in total. This answers prior2 407a1ef, which found exactly one metric-key truth per np C2 bag.
+
+**What the split counted.** I counted distinct standard ik14 among the shortlist's is_true rows. Each np C2 bag has exactly one metric-key truth; bags with more than one counted ik14 are bags with several drawings of that truth. On this roster that is 60 multi-drawing bags and 53 single, the same 60 either way. prior2 counts 67 on its own roster. The drawings are tautomer, aromatisation and stereo variants, for example qid 130's flavonol glucoside against its quinoid tautomer. Every truth drawing is a pool row, none a written row. The red team's "several distinct true keys … 4 different structures" was wrong, and I passed it on unchecked.
+
+**The RR did not score drawings as separate truths.** Bench's query_rr gives each metric key one slot with expected ties, and the best-scored true drawing stands for the truth. A recomputation that scores drawing by drawing reproduces bench's RR exactly with the best drawing. The split comes from that best-drawing rule instead. np C2 truth keys average 2.65 drawings in the list, rival keys 1.07 (pub 1.29 against 1.05; e180 1.00 against 1.02), so np truths get a best-of-k that rivals do not.
+
+**omni_total restated** (np C2, metric keys, expected ties; single / multi bags):
+
+| truth represented by | all | single (53) | multi (60) |
+|---|---|---|---|
+| best drawing (as issued) | .276 | .127 | .408 |
+| canonical drawing only (most PubChem CIDs, chosen without scores; other truth drawings removed) | .231 | .127 | .323 |
+| average over drawings | .160 | .127 | .190 |
+
+The same canonical restatement for other scorers (all / multi): fwd_ll .215 → .153 (multi .306 → .188), joint_mean .148 → .121, S2o-nbL + 2q .898 → .871 (multi .939 → .889). pub C2 moves less: omni .286 → .277. e180 is unchanged.
+
+**Does the split mean anything?**
+- About .085 of omni's .28 single/multi difference is the best-of-drawings rule.
+- With the canonical drawing, multi bags still read .20 higher for omni. Rough standard error ±.07, not bootstrapped. The residual is mostly omni's own: fwd_ll +.075, joint_mean +.017, S2o-nbL + 2q +.038.
+- Multi bags differ as a population: less NP-like (median NP-likeness 1.41 against 1.72), smaller (25 against 28 heavy atoms), and with farther training neighbours (median NN .59 against .80). Peaks are similar (133 against 120), and no truth is in the library. That is not the "better-studied, more library copies" profile. Which property of these molecules makes omni read them better is not established.
+- So "multi-truth" as a protocol confound is withdrawn. What remains: (1) a best-of-drawings inflation of np C2, about .045 on omni and .027 on the served ranker; (2) an omni-specific population difference between the drawing groups, unexplained.
+- The earlier note that np's falling NN trend is confounded by multi-truth (78% of the closest tercile) now reads as drawing count, which has its own RR effect.
+
+**Open, for bench or prior2.** Whether the hidden board's pool would also carry several drawings of a truth key. Truth keys carry 2.5× the drawings of rival keys in np C2. If that comes from how the pool absorbed labelled drawings, the canonical-drawing read is the like-for-like np number.
