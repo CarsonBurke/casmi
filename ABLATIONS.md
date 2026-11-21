@@ -22387,3 +22387,103 @@ about 70 s for the table on 6 ring workers. r0 is repriced from measured
 rates: setup 30 s + prewarm 50 s + read about 390 s (omni2's ~40 s per
 808k cells) ≈ 8 min, 1.9x inside its slice (job 22553). m1's training
 reads the same store, so it gains the same.
+
+**Measured (job 22553).** r0 took 255 s wall: setup 35 s, prewarm 36 s,
+read 157 s, loader wait 25 s. VRAM 7.4 GiB, host anonymous peak
+4.0 GiB, cgroup peak 8.0 GiB (page cache included). The 8 min estimate
+was 2x pessimistic: the read ran at about 50k cells/s, against the
+~20k/s taken from omni2.
+
+### 2026-11-21 · omni-scale: m1's inputs (lists r0, prepare) and its first failure · measured
+
+**lists r0 (CPU, 138 s, anonymous peak 3.8 GiB).** 1.02M rows over
+18,418 groups (`data/e2s/kmine/lists_r0.parquet`). Generated rows carry
+.430 of the weighted negatives (target .43); truths drawn .347. The
+drawn-flag AUC is .458 weighted, so the lists don't sort drawn rows by
+margin. The CPU `plan` stage fits 2,827 steps (omni-kin2: 2,822).
+
+**prepare (job 22560, 181 s, anonymous 4.3 GiB).** It counted 10.86M
+instances in 72 s (about 150k/s) into `edges_m1.npz`.
+
+**m1 failed in 41 s (job 22561)** with "an instance without a counted
+edge total". The cause was prepare's plan scope: it drew the epochs from
+the groups loaded *without* the held-out exclusion, and counted only the
+units' instances, not the solo members'. So the count missed instances
+the run's own epochs read. Fixed in bf5914a: `train.training_lists` is
+the one loader of the run's groups and lists, used by `inputs`, `plan` and
+`prepare`, and `data.epoch_keys` covers units and solos together (test).
+The corrected scope found 4,045,551 of 27.9M instances missing over
+`edges_m1`. A delta prepare (job 22566) counted them in 31 s, 138 s
+wall, into `edges_m1b.npz`. m1 then started from that count (job 22567).
+
+**Hardening that followed (3dcff6f, e4dabf6, 2aecf47).**
+- Edge counts now record their store's rows id, and training refuses a
+  count made over other row ids. Both kmine counts were made after the
+  reorder, and their records were stamped with it (f38457cb).
+- `mine reorder` re-rows every row-keyed file the store owns (lists,
+  edge counts), not just the pool and the universe, and never writes
+  through links into kgroups.
+- It resumes after a crash at any point. A table's re-rowing is
+  journaled, so it is never applied twice.
+- It refuses a table at an unexpected rows id, or a degraded (linked)
+  one, before it touches the store.
+
+### 2026-11-21 · omni-scale: m1's loader starved on kmine; step packs · diagnosis, fix, measured (CPU)
+
+**What failed.** m1 slice a (job 22567, 753 s) stopped itself for GPU
+idle at step 1100. Its checkpoint was at 708. Loader wait was 0.01 at
+step 200 and 0.98 by step 1000, and the GPU-idle share rose past the 0.20
+kill line. Steps ran at 82 ms with a fed GPU.
+
+**Cause (CPU, `data/tmp/omniscale_20261120/`: `train_loader_prof.py`,
+`extent_prof.py`, `col_bench.py`, `row_split.py`, `nc_bench.py`).**
+- **Rows per step.** An m1 step reads 483 distinct store rows: 146 from
+  kgroups' fixed prefix and 336 appended. 64 of the 483 were already read
+  by an earlier step.
+- **Scattered reads.** Those rows sit in about 5,400 ranges over 14
+  column files, plus about 450 spectra ranges. Of 12.6 MiB of records,
+  the ranges touch about 182 MiB of 128 KiB extents (14x). The spectra
+  need 0.23 MiB and touch 22 MiB (95x).
+- **Cold steps.** One worker collates a cold step in 684 ms mean (p90
+  1.12 s) and reads 42 MiB from disk. Six workers can't feed an
+  80–105 ms step.
+- **Why omni-kin2 coped.** Its steps on kgroups have the same structure
+  but read 25 MiB at 243 ms cold. Within a run, a second pass over the
+  same steps read 1 MiB per step at 30 ms, because its 36 GB store's
+  steps reuse rows. kmine's 106 GB store reads each row about once an
+  epoch, so caching can't help it.
+- **Not decompression.** An uncompressed copy of one column read the same
+  bytes and was only slightly faster (24 vs 17 ms a step).
+- **Host contention made it worse.** Load ran at 56–62 on 24 cores, kswapd
+  was busy, and other lines' jobs ran at nice 0. Profiles ran at idle CPU
+  weight, so absolute times are inflated; comparisons are like for like.
+
+**Fix (7bd8ced, 1237da4).**
+- **Step pack.** A run's records are gathered in the order its steps read
+  them: each step's distinct rows, ascending, packed again where a later
+  step rereads them. The `train pack` stage builds it.
+- **Reading.** `--step-pack` makes the collators read records from the
+  pack, mapping a step's store rows to its pack rows. The batch buffer
+  holds batch positions, so a step's batch is the store's byte for byte:
+  tested on every step of both phases for group and rank units, and on 8
+  sampled m1 steps over the real store. A run can resume onto a pack
+  mid-way.
+- **Checks.** pack.json records the plan digests, the store and its rows
+  id, and the run refuses a mismatch.
+
+**Built for m1.** 1,415,602 records over 2,832 steps (1,231,657 distinct),
+37 GB. 791 s wall, CPU 825 s, anonymous peak 3.4 GiB. This first build
+gathered in step order and read 499 GB (149 GB from disk) for 38.6 GB of
+records, the scattered pattern again. Later builds gather once in row
+order (one sweep a column) and permute into step order (1237da4).
+
+**Result (CPU, cold, the same idle-weight host).** A step through the pack
+collates in 123 ms mean (median 75, p90 258), reading 4.5 MiB from disk.
+The store took 684 ms and 42 MiB. Six workers then supply a step about
+every 20 ms against the GPU's 80–105 ms. Prediction for m1 resumed onto
+the pack (job 22608, from step 708): loader wait under 0.05 and GPU idle
+under 0.05 per window, the GPU-bound ~82 ms a step.
+
+Unrelated, seen while testing: `test_omni_loss_is_the_same_in_a_padded_shape`
+failed 1 run in 5 on CPU (a gradient compared "to summation order"). It
+predates this work.
