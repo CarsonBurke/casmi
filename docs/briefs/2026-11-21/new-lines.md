@@ -166,3 +166,12 @@ strongest clean stack (inverse plus catalogue prior, .907) nothing helps, not ev
 structure (+.003 [−.013, +.023]). Related NPs are popular NPs, so relatedness duplicates the prior. The one regime left
 (a related batch with obscure truths) exists in no local set, and the visible test reads unrelated (detector .045 against
 np .186), so a gated term can't be checked and isn't built.
+
+### prior2: closed (lead, 2026-11-21; ABLATIONS prior2 entries, branch prior2 24ef9f8)
+The calibrated land-plant occurrence and public-measurement heads don't replace NP-first: across unannotated series rows
+.131/.117 against .173, and at annotated shares .40-.90 plant minus NP-first is −.17 to −.34. Fused into the
+common-evidence W1-style surrogate with an obscurity gate and family cross-fit, they add +.0001 on bench v3 np (zero on
+the 30 referenced-rival queries) and −.166 [−.201, −.132] on obscure unannotated series rows. The gate saw zero positives
+against 20k-24k negatives: metric-key-obscure truths don't exist in training, so it learned "obscure = negative". This
+closes the design, not the information question. Any future prior work needs obscure positives first (e.g. an
+obscurity-matched synthetic or held-out deposit). NP-first plus popularity stays the prior.
