@@ -62,8 +62,11 @@ spectra and with the formula token alone, one CUDA graph per length bucket.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import multiprocessing as mp
+import shutil
+import sys
 import time
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -96,6 +99,7 @@ HOLDOUT_READ = ("holdout", "proposals")  # lists read through a hold-out's queri
 # The evaluation queries whose whole buckets are read, per (pool, class): all of them, or a fixed draw of so many.
 BUCKET_DRAW = {("np", "C1"): None, ("np", "C2"): None, ("np", "C3"): None, ("pub", "C2"): 300, ("e180", "C2"): 150}
 BUCKET_SEED = 0
+SPELL_CHUNK = 50_000  # structures a part of `write_candidates`' spellings holds: a stopped spelling resumes from its parts
 SLOTS = 64  # hypotheses (a query's spectra under one formula) a batch can hold
 SCORES = ("writer", "writer_canon", "writer_prior", "writer_pmi")
 
@@ -276,43 +280,87 @@ def _digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _spelling_inputs(t: pl.DataFrame, tokens: tuple[str, ...], random: int, spelled: bool, drawing: bool,
+                     max_tautomers: int | None, chunk: int) -> str:
+    """A digest of what `write_candidates`' parts are spellings of: the distinct structures in order and the rules."""
+    h = hashlib.sha256(json.dumps([list(tokens), random, spelled, drawing, max_tautomers, chunk]).encode())
+    for col in ("ik14", "smiles"):
+        h.update("\n".join(t[col].cast(pl.String).fill_null("").to_list()).encode())
+        h.update(b"\0")
+    return h.hexdigest()
+
+
 def write_candidates(out: Path, rows: pl.DataFrame, tokens: tuple[str, ...], random: int, workers: int,
                      formulas: bool = False, spelled: bool = False, drawing: bool = False,
-                     max_tautomers: int | None = None) -> dict:
+                     max_tautomers: int | None = None, chunk: int = SPELL_CHUNK) -> dict:
     """A candidate store (`Candidates`) at `out` of the distinct structures of `rows` (ik14, smiles; a key's first
     row gives its SMILES): each one's canonical spelling and `random` random ones in the vocabulary `tokens`, RDKit
     once per structure. `formulas`: also each structure's element counts from the rows' `formula`. `spelled`: the
     rows' SMILES are canonical spellings already (no RDKit, no random ones). `drawing`: each structure is spelled
     from its `casmi.chem.canonical_drawing`, whatever source drew it (a list mixing sources), its tautomers
-    enumerated up to `max_tautomers` (`casmi.chem.tautomer_enumerator`; all by default). Returns the store's
-    counts and the workers' usage."""
+    enumerated up to `max_tautomers` (`casmi.chem.tautomer_enumerator`; all by default).
+
+    The spellings are written as they finish, `chunk` structures a part, to `out/parts/` (removed once the store is
+    written), and each part is logged to stderr: a stopped build resumes from its parts where the structures and rules
+    are the same, and starts again where they are not. Returns the store's counts and the workers' usage."""
     assert not (spelled and random), "structures given as spellings have no molecule to respell"
     assert not (spelled and drawing), "structures given as spellings are not redrawn"
     out.mkdir(parents=True, exist_ok=True)
     t = rows.unique("ik14", keep="first", maintain_order=True)
-    got: dict[int, tuple[list[np.ndarray], bool]] = {}
+    parts, n = out / "parts", -(-len(t) // chunk)
+    digest = _spelling_inputs(t, tokens, random, spelled, drawing, max_tautomers, chunk)
+    meta = parts / "inputs.json"
+    if parts.exists() and (not meta.exists() or json.loads(meta.read_text())["digest"] != digest):
+        print(f"{parts}: parts of other structures or rules; spelling from the start", file=sys.stderr, flush=True)
+        shutil.rmtree(parts)
+    parts.mkdir(exist_ok=True)
+    meta.write_text(json.dumps({"digest": digest, "structures": len(t), "chunk": chunk}) + "\n")
+    part = [parts / f"{k:05d}.npz" for k in range(n)]
+    todo = [k for k in range(n) if not part[k].exists()]
     pool_usage = usage.Workers()
-    tasks = [(i, smiles, random) for i, smiles in enumerate(t["smiles"].to_list())]
-    with mp.get_context("forkserver").Pool(workers, _init_spell, (tokens, drawing, max_tautomers)) as pool:
-        for i, ids, canonical, used in pool.imap_unordered(_encode if spelled else _spell, tasks, chunksize=512):
-            got[i] = (ids, canonical)
-            pool_usage.add(used)
-    counts = np.array([len(got[i][0]) for i in range(len(t))], np.int64)
-    flat = [ids for i in range(len(t)) for ids in got[i][0]]
-    np.save(out / "sp_tok.npy", np.concatenate(flat) if flat else np.zeros(0, np.uint8))
-    np.save(out / "sp_off.npy", np.concatenate([[0], np.cumsum([len(x) for x in flat])]).astype(np.int64))
+    if todo:
+        smiles = t["smiles"].to_list()
+        bounds = [(k, k * chunk, min((k + 1) * chunk, len(t))) for k in todo]
+        tasks = ((i, smiles[i], random) for _, a, b in bounds for i in range(a, b))
+        start, done = time.monotonic(), 0
+        with mp.get_context("forkserver").Pool(workers, _init_spell, (tokens, drawing, max_tautomers)) as pool:
+            results = pool.imap(_encode if spelled else _spell, tasks, chunksize=64)  # in order: a part as it completes
+            for j, (k, a, b) in enumerate(bounds):
+                got = [next(results) for _ in range(a, b)]
+                for _, _, _, used in got:
+                    pool_usage.add(used)
+                flat = [ids for _, spellings, _, _ in got for ids in spellings]
+                tmp = parts / f"{k:05d}.tmp.npz"
+                np.savez(tmp, tok=np.concatenate(flat) if flat else np.zeros(0, np.uint8),
+                         length=np.array([len(x) for x in flat], np.int64),
+                         counts=np.array([len(s) for _, s, _, _ in got], np.int64),
+                         canonical=np.array([c for _, _, c, _ in got], bool))
+                tmp.rename(part[k])
+                done += b - a
+                if n > 1:
+                    s = time.monotonic() - start
+                    left = sum(b2 - a2 for _, a2, b2 in bounds[j + 1:])
+                    print(f"spelled part {k + 1}/{n} ({len(todo) - j - 1} to go): {done:,} structures in {s:.0f}s, "
+                          f"{done / s:.0f}/s, about {left * s / done:.0f}s left", file=sys.stderr, flush=True)
+    read = [np.load(p) for p in part]
+    tok = np.concatenate([z["tok"] for z in read]) if read else np.zeros(0, np.uint8)
+    length = np.concatenate([z["length"] for z in read]) if read else np.zeros(0, np.int64)
+    counts = np.concatenate([z["counts"] for z in read]) if read else np.zeros(0, np.int64)
+    canonical = np.concatenate([z["canonical"] for z in read]) if read else np.zeros(0, bool)
+    np.save(out / "sp_tok.npy", tok)
+    np.save(out / "sp_off.npy", np.concatenate([[0], np.cumsum(length)]).astype(np.int64))
     np.save(out / "c_sp.npy", np.concatenate([[0], np.cumsum(counts)]).astype(np.int64))
     (out / "vocab.json").write_text(json.dumps({"tokens": tokens}) + "\n")
     if formulas:
         from casmi.inverse.annotate import formula_counts
 
         np.save(out / "c_formula.npy", formula_counts(t["formula"].to_list()))
-    t.select("ik14", spellings=pl.Series(counts.astype(np.int32)),
-             canonical=pl.Series([got[i][1] for i in range(len(t))], dtype=pl.Boolean)).write_parquet(out / "cands.parquet")
+    t.select("ik14", spellings=pl.Series(counts.astype(np.int32)), canonical=pl.Series(canonical, dtype=pl.Boolean)).write_parquet(
+        out / "cands.parquet")
+    shutil.rmtree(parts)
     return {"rows": len(rows), "candidates": len(t), "spelled": int((counts > 0).sum()), "spellings": int(counts.sum()),
-            "canonical": int(sum(got[i][1] for i in range(len(t)))), "random": random, "drawing": drawing,
-            "max_tautomers": max_tautomers,
-            "workers": workers, "pool": pool_usage.report()}
+            "canonical": int(canonical.sum()), "random": random, "drawing": drawing, "max_tautomers": max_tautomers,
+            "workers": workers, "parts": n, "parts_resumed": n - len(todo), "pool": pool_usage.report()}
 
 
 def respell(out: Path, smiles: dict[str, str]) -> dict:

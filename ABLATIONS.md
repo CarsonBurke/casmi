@@ -21977,6 +21977,23 @@ Price:
     instances at 2.4 spectra a query: about 590 GPU-s at the measured 9.8k/s (minimum about 195 s at 30k/s).
     Total about 13.3 GPU-min, minimum about 6.7.
 
+- **Spelling cost, measured (2026-11-21; `data/tmp/writer_20261121/spellprof/`).** The price above (1.7 CPU-h per 3M,
+  from `cands_holdout`) assumed about 2 ms a structure. Crossover products cost more because of the tautomer
+  canonicalisation in `canonical_drawing`. Normalising and writing SMILES cost .25 ms; the rest is
+  `TautomerEnumerator.Canonicalize`. On 800 sampled proposals plus 200 truths:
+  - Full enumeration: mean 40.8 ms, median 2.9, p99 527, max 1,129.
+  - Cap 256: mean 15.5 ms, p99 134. Same drawing as full on 997/1000, and 200/200 truths.
+  - Cap 64: mean 6.0 ms. 992/1000, but only 197/200 truths: misses fall on truths at 1.5%, against .6% of the
+    other rows. That is the origin bias the cap must avoid, so the cap stays at 256.
+  - The cost is the heavy-tailed peptide-like joins, those with more than 64 tautomers. A cap cannot be escalated
+    (64, then 256 where truncated) more cheaply: a structure that completes under 64 costs the same under 256.
+  - Price at cap 256: 2.40M distinct structures x 15.5 ms is about 37k CPU-s (10.3 CPU-h), 2.5-3 h wall on 4
+    workers.
+  - The first run at cap 256 (writer-xover-spell2) was stopped by the lead at 36k CPU-s, when the writer session
+    was interrupted and the job had no owner. `write_candidates` wrote nothing until the end, so the work was lost.
+    It now writes its spellings in parts of 50,000 structures to `parts/` as they finish, logs each part with an
+    ETA, and resumes from the parts of the same structures and rules.
+
 **Placement on out-of-fold writes (same read; the lead's redesign (d)).** The served roster's c2 writes are
 in-sample: c2 trained on every training bag's scans. This panel's writes are out-of-fold, because A never trained
 on a hold-out structure.
