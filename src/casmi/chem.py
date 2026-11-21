@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
@@ -195,6 +196,52 @@ def metric_key(smiles: str) -> str | None:
         return Chem.MolToInchiKey(_TAUTOMER.Canonicalize(mol))[:14] or None
     except (ValueError, RuntimeError):
         return None
+
+
+def heavy_composition(smiles: str) -> str | None:
+    """The element counts of a structure's non-hydrogen atoms ("C10N1O2", elements sorted). Everything `metric_key`
+    ignores (stereo, tautomer, protonation, which the InChI main layer moves out, isotopes) leaves it unchanged, so
+    two structures can share a metric key only if they share this. Parsed without sanitising: no valence check."""
+    mol = Chem.MolFromSmiles(smiles, sanitize=False)
+    if mol is None:
+        return None
+    counts = Counter(a.GetSymbol() for a in mol.GetAtoms() if a.GetAtomicNum() != 1)
+    return "".join(f"{e}{counts[e]}" for e in sorted(counts))
+
+
+# Elements whose bonds the standard InChI may disconnect (everything but the non-metals and the noble gases).
+_NON_METALS = frozenset({1, 2, 5, 6, 7, 8, 9, 10, 14, 15, 16, 17, 18, 33, 34, 35, 36, 52, 53, 54, 85, 86})
+
+
+def heavy_skeleton(smiles: str) -> str | None:
+    """A structure's heavy-atom graph as a canonical SMILES: hydrogens, bond orders, aromaticity, charges, isotopes,
+    radicals and stereo dropped, and every bond to a metal cut. Tautomerism and protonation move hydrogens and bond
+    orders but not the graph, and the standard InChI disconnects only metal bonds, so two structures can share a
+    `metric_key` only if they share this (finer than `heavy_composition`, at about five times its cost and a fortieth
+    of the key's). Parsed without sanitising."""
+    mol = Chem.MolFromSmiles(smiles, sanitize=False)
+    if mol is None:
+        return None
+    rw = Chem.RWMol(mol)
+    for b in list(rw.GetBonds()):
+        if b.GetBeginAtom().GetAtomicNum() not in _NON_METALS or b.GetEndAtom().GetAtomicNum() not in _NON_METALS:
+            rw.RemoveBond(b.GetBeginAtomIdx(), b.GetEndAtomIdx())
+        else:
+            b.SetBondType(Chem.BondType.SINGLE)
+            b.SetIsAromatic(False)
+    for i in sorted((a.GetIdx() for a in rw.GetAtoms() if a.GetAtomicNum() == 1), reverse=True):
+        rw.RemoveAtom(i)
+    for a in rw.GetAtoms():
+        a.SetFormalCharge(0)
+        a.SetIsAromatic(False)
+        a.SetIsotope(0)
+        a.SetNumExplicitHs(0)
+        a.SetNoImplicit(True)
+        a.SetNumRadicalElectrons(0)
+        a.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+    out = rw.GetMol()
+    out.UpdatePropertyCache(strict=False)
+    return Chem.MolToSmiles(out, canonical=True, isomericSmiles=False)
 
 
 _NORMALIZER = rdMolStandardize.Normalizer()

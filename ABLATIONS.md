@@ -24192,3 +24192,16 @@ Lead a55506db / 50230f04.
   - So LR is a rival-demotion signal that LIB's similarities do not fully carry, and on NP it misfires.
 - **LR, release bar** (new-lines.md, release train): no stratum gain is large, and np C2 loses .014, more than .005. **Not for release.**
   - A version that keeps the C3 demotion without the NP C2 promotion would need LR's denominator conditioned on NP-like rivals. That is librival's closed hard-denominator question (6b2722f), so I don't reopen it here.
+
+### 2026-11-21 · omni-full: own-structure withholding without keying the whole pool · serving cost
+
+For kaggle (22535/22540): serving would canonicalise the tautomers of every stage-1 row, about 6M rows for 400 queries on 4 CPUs.
+- **Key cost.** Uncached `metric_key` costs about 12 ms a structure. Keying all 1.25M unique shortlist structures is about 14,600 CPU-s.
+- **Filter.** A row can share a metric key with one of its query's analogs only if both have the same heavy-atom skeleton (`casmi.chem.heavy_skeleton`).
+  - The skeleton is the heavy-atom graph with H, bond orders, charges, isotopes and stereo dropped and metal bonds cut. Tautomerism, protonation and the standard InChI's metal disconnection leave it unchanged.
+  - Kaggle's same-formula filter would miss protonation: a carboxylate shares its acid's key with one H fewer.
+- **Cost.** `analog_features` now keys only rows that pass a heavy-atom composition filter (55 µs a structure) and then the skeleton filter (265 µs) (`casmi.analogs.own_keys`).
+  - On bench v3 dev's shortlist, 368k unique structures pass composition and 19,982 pass skeleton. Keying falls from about 14,600 to about 415 CPU-s.
+  - A `key` column given by the caller is used instead (d1242f5).
+- **Parity.** Rebuilding the metric-key analog table with the filter reproduces `anb_mk.parquet` exactly: 0 differing rows on every feature (`anb_ownkeys.py`; 432 CPU-s, 6.1 GiB scope peak).
+  - Training and serving therefore need no refit for it: S2o-nbL-mk's table is what the filtered code computes.

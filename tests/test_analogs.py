@@ -277,3 +277,23 @@ def test_library_matching_skips_each_querys_withheld_spectra(store):
     assert plain["lib_n"].to_list() == [1, 1] and plain["lib_sim_max"].to_list()[0] > 0.8
     assert held.row(1) == plain.row(1)
     assert held.filter(pl.col("qid") == 0).select("lib_n", "lib_sim_max").rows() == [(0, None)]
+
+
+def test_own_keys_keys_every_row_that_could_share_its_querys_analog_key():
+    from casmi.analogs import own_keys
+
+    # Query 0's analog is acetic acid, query 1's is 4-pyridone. The carboxylate and the 13C acid share the acid's
+    # metric key with other H counts or isotopes (a formula filter would miss the carboxylate); the hydroxypyridine
+    # tautomer shares the pyridone's. Methylamine shares no analog's heavy atoms, and the same pyridine drawn under
+    # query 0 has no analog of its composition there.
+    a_qid = pl.Series([0, 1])
+    a_smiles = pl.Series(["CC(=O)O", "O=c1cc[nH]cc1"])
+    qid = pl.Series([0, 0, 0, 0, 1, 1])
+    smiles = pl.Series("smiles", ["CC(=O)[O-]", "[13CH3]C(=O)O", "CN", "CCCC", "Oc1ccncc1", "CCO"])
+    got = own_keys(qid, smiles, a_qid, a_smiles, workers=1)
+    want = [metric_key(s) for s in smiles]
+    analog = {q: metric_key(s) for q, s in zip(a_qid, a_smiles, strict=True)}
+    for q, g, w in zip(qid, got, want, strict=True):
+        assert g == w or (g is None and w != analog[q])  # a row left unkeyed could never have matched
+    assert got[0] == got[1] == analog[0] and got[4] == analog[1]
+    assert got[2] is None and got[3] is None and got[5] is None
