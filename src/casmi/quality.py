@@ -43,7 +43,7 @@ def _deltas(adduct: str) -> np.ndarray | None:
         _, carrier = adduct_carrier(adduct)
     except ValueError:
         carrier = None
-    return ion_deltas(a.charge, formula_mass(carrier) if carrier else np.nan)
+    return ion_deltas(a.charge, formula_mass(carrier) if carrier is not None else np.nan)  # {} carries a charge, no atoms
 
 
 def formula_vector(formula: str) -> np.ndarray | None:

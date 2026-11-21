@@ -24109,6 +24109,11 @@ For omni-scale and inverse2, as a training quality weight (lead, a72fa6c1).
 | spectraverse | 50,933 | .843 | .169 |
 | msdial | 38,188 | .798 | .376 |
 
+- **Correction (review).** The first table scored `[M]+`, `[M]-` and `[M-H2O]+` without their carrier: an empty carrier was read as none, so only the protonated delta was tried.
+  - The rebuilt table changes 704 spectra: 518 `[M]+`, 101 `[M]-` and 85 `[M-H2O]+`, median .74 → .78, .79 → 1.0 and .66 → .68.
+  - The per-library table above is unchanged at three decimals.
+  - Every adduct's deltas now equal `SpectrumStore.adducts`'.
+  - uaudit's S1 values are unaffected.
 - **Use as a weight.** a63aecf found NP-like and synthetic S1 queries had low-share spectra equally often, so a weight on it should not tilt training by chemistry.
   - That was measured on queries, not on training spectra. A user should check the weight's correlation with NP-likeness on their own training rows before relying on it.
 

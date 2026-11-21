@@ -231,6 +231,7 @@ def candidates(net: str | None, columns: list[str] | None = None, neighbour: Pat
 def shortlist_keys(b: Bench, cands: pl.DataFrame) -> pl.Series:
     """Each shortlist row's bench metric key (`cands` in the shortlist's order; "" for a row without one)."""
     listed, idx = shortlist_index(b)
+    assert len(idx) == cands.height and np.array_equal(np.sort(idx), np.arange(cands.height))
     rows = np.empty(cands.height, np.int64)
     rows[idx] = listed
     owner = np.searchsorted(b.query_off[1:], rows, side="right")
