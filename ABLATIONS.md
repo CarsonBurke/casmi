@@ -22484,6 +22484,15 @@ every 20 ms against the GPU's 80–105 ms. Prediction for m1 resumed onto
 the pack (job 22608, from step 708): loader wait under 0.05 and GPU idle
 under 0.05 per window, the GPU-bound ~82 ms a step.
 
+**Measured (job 22608, host load 81 to 91).** The prediction holds once
+warm:
+
+| window | ms/step | loader wait | GPU idle |
+|---|---|---|---|
+| store, 600–700 (slice a) | 114–155 | .73–.96 | .27–.46 |
+| pack, 708–800 (first after compile) | 115 | .116 | .181 |
+| pack, 800–1100 | 83–86 | .006–.007 | .000 |
+
 Unrelated, seen while testing: `test_omni_loss_is_the_same_in_a_padded_shape`
 failed 1 run in 5 on CPU (a gradient compared "to summation order"). It
 predates this work.
