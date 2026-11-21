@@ -26,7 +26,7 @@ from rdkit.Chem import rdFingerprintGenerator
 from casmi.analogs import _clean
 from casmi.chem import parse_adduct
 from casmi.fragments import MAX_ATOMS, enumerate_fragments
-from casmi.metric import expected_rr
+from casmi.metric import expected_rr, place
 from casmi.receipt import file_digest
 from casmi.spectra import SpectrumStore
 
@@ -257,13 +257,13 @@ def diagnostics(short: pl.DataFrame, extra: pl.DataFrame, query: pl.DataFrame, u
                 continue
             best = truth[name].max()
             negatives = group.filter(~pl.col("is_true"))[name].to_numpy()
-            better, tied = int((negatives > best).sum()), int((negatives == best).sum())
-            rv = rival[name].item()
+            better, tied = (int(m.sum()) for m in place(negatives, best))
+            lost, level = place(rival[name].item(), best)  # the rival above the truth, or level with it
             rows.append((group["qid"][0], name, float(expected_rr(np.array([better]), np.array([tied]))[0]),
-                         float(best > rv) + 0.5 * float(best == rv), float(best == rv)))
+                         float(~lost & ~level) + 0.5 * float(level), float(level)))
     d = pl.DataFrame(rows, schema=["qid", "feature", "rr25", "pairwin", "tie"], orient="row").cast({"qid": pl.UInt32})
     d = d.join(query.select("qid", "pool", "cls"), on="qid").with_columns(pl.col("qid").is_in(usable).alias("usable"))
-    return {"tie_definition": "exact score equality; rival selected by cached A3 OOF rank_score within truth formula",
+    return {"tie_definition": "scores within casmi.metric.TIE_RTOL x max(1, |truth|); rival selected by cached A3 OOF rank_score within truth formula",
             "rr_definition": "expected-tie RR@25; truth-present formula groups with at least one false rival",
             "all": d.group_by("feature").agg(pl.len().alias("n"), pl.col("rr25", "pairwin", "tie").mean()).to_dicts(),
             "usable_analogs": d.filter("usable").group_by("feature").agg(pl.len().alias("n"), pl.col("rr25", "pairwin", "tie").mean()).to_dicts(),

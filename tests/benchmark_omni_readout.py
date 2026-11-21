@@ -35,7 +35,7 @@ from casmi.forward.score import load_model  # noqa: E402
 from casmi.omni import data as odata  # noqa: E402
 from casmi.omni.contracts import SPECTRUM_INDEX, OmniShape, structure_index, units  # noqa: E402
 from casmi.omni.model import OmniLoss, OmniModel  # noqa: E402
-from casmi.omni.train import OConfig, kinetics_adducts  # noqa: E402
+from casmi.omni.train import LADDER, OConfig, kinetics_adducts  # noqa: E402
 
 
 def unit_batch(pairs: int, seed_units: int):
@@ -62,7 +62,7 @@ def unit_batch(pairs: int, seed_units: int):
     rs = RaggedShape.fit(costs, int(costs.inst[:, INST_COSTS.index("pairs")].sum()), 1.0)  # the trainer's row_len
     slack = 8  # token rows beyond the fit's one: first-fit placement of large molecules
     rs = dataclasses.replace(rs, rows=rs.rows + slack, atoms=(rs.rows + slack) * rs.row_len, chunks=rs.chunks + slack)
-    raw = odata.corpus_peak_counts(ps)
+    raw = odata.store_peak_counts(ps)
     up = lambda x: -(-int(max(x, 1)) // 64) * 64  # noqa: E731
     base = dataclasses.asdict(rs) | {"units": len(us), "members": ucfg.members, "cands": ucfg.cands,
                                       "queries": up(len(us.member)), "raw_peaks": True}
@@ -122,7 +122,7 @@ def main():
     dev = torch.device("cuda")
     store, ps, g, lists, us, nll, raw, base, pairs = unit_batch(args.pairs, 0)
     model_cfg = load_model(FWD_V2, torch.device("cpu"))[1].model
-    oc = OConfig(emission="kinetics", query=True, readout=True, matching="donor", units="group")
+    oc = OConfig(**LADDER["omni"])  # the whole model
     adducts = kinetics_adducts(oc, model_cfg)
     cfg_on = oc.omni(model_cfg, adducts)
     cfg_off = dataclasses.replace(cfg_on, readout=False)

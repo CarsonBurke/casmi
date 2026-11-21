@@ -88,7 +88,7 @@ def ktrain_layout(g, reader, n: int) -> tuple[np.ndarray, dict]:
       rest  rows nothing reads.
     The NLL stream reads members in a random order each epoch, so within the hot region only the reads' lists
     gain from the order; the region is contiguous so that a page cache holding it holds every NLL row."""
-    m = np.flatnonzero(~g.held)
+    m = np.flatnonzero(g.trains)
     cells = []
     for members, terms in ((reader.s2_m, reader.s2_terms), (reader.memo_m, reader.memo_terms)):
         t = terms.unique("cell", keep="first").sort("cell")
@@ -97,7 +97,7 @@ def ktrain_layout(g, reader, n: int) -> tuple[np.ndarray, dict]:
     sub = np.r_[np.zeros(len(m), np.int64), np.ones(sum(len(c[0]) for c in cells), np.int64)]
     rows = np.r_[g.row[m], *(c[1] for c in cells)]
     hot = rows[np.lexsort((np.arange(len(rows)), sub, grp))]  # stable within (group, kind)
-    units = np.flatnonzero(g.is_r & ~g.held & (g.truth_pos >= 0))
+    units = np.flatnonzero(g.is_r & g.trains & (g.truth_pos >= 0))
     lg = np.unique(g.group[units])
     idx, _ = ranges(g.g_off, lg)
     lists = g.l_row[idx]
@@ -155,7 +155,7 @@ def analyse(groups: Path) -> dict:
     reads = ktrain_reads(plan, g, reader)
     # Rows a rank list shares with another list or with the hot region: their bytes are what duplicating them
     # into every list would cost.
-    units = np.flatnonzero(g.is_r & ~g.held & (g.truth_pos >= 0))
+    units = np.flatnonzero(g.is_r & g.trains & (g.truth_pos >= 0))
     idx, _ = ranges(g.g_off, np.unique(g.group[units]))
     lr = g.l_row[idx]
     u, c = np.unique(lr, return_counts=True)

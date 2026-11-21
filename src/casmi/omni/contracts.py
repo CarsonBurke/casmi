@@ -365,6 +365,25 @@ class LatticeNorm(Protocol):
         ...
 
 
+class ItemPrice(Protocol):
+    """Priced explanations, `Emission.price`'s hook: per item row of the kinetics emission an additive term in each
+    of its items' soft-capped logits at every energy, at native [row, item] (`casmi.forward.kinetics.Emission.
+    _kinetics`' `row_price`): a log factor on the item's share the cap does not bound, before the validity mask and
+    every normaliser, so the price moves the energy normaliser, the item share, the isotope sub-items, detection
+    and the detected mass as the row's own logits do. The cap that bounds the kinetic logit (30) does not bound a
+    price; every normaliser it reaches is a max-shifted log-sum-exp in float32, so no finite price overflows one.
+
+    `__call__(s, q, b, v, shape)`: S's and Q's outputs, the emission's batch `b` after `merge_lattice` (its rows:
+    row_spec the instance, row_formula the structure table's row, row_mass, row_h, row_o, row_lattice; with
+    sampled normaliser rows their norm_* alike), the views `v` and the shape. Returns {"row_price": (rows, ITEMS)
+    float32}, and with materialised normaliser rows in `b` (norm_spec) also "norm_price" (norm rows, ITEMS): a
+    priced item row over an unpriced partition is refused. An enumerated normaliser (`StructureOut.norm`) takes no
+    price, so the hook and it are exclusive."""
+
+    def __call__(self, s: StructureOut, q: QueryOut | None, b: dict[str, torch.Tensor], v: dict[str, torch.Tensor],
+                 shape: OmniShape) -> dict[str, torch.Tensor]: ...
+
+
 class StructureOut(NamedTuple):
     """S, per candidate and query-free. The structure table is the batch's formula rows, then with lattice rows on
     its lattice rows: table row r < formulas is formula r; formulas + l lattice row l (selected or sampled per
@@ -400,7 +419,8 @@ class QueryOut(NamedTuple):
     (where it would shrink trivially). Per distinct peak (upeaks,): gate, the bounded noise logit (|t| <=
     `casmi.forward.model.NOISE_GATE_BOUND`; E reads it through the batch's peak_u), and state (upeaks, d_q),
     q_p, R's and G's peak input (None where neither runs). gate_cap (len(CAP_STATS),) float64: how deep the valid
-    peaks' gate logits sit in the bound (`casmi.forward.model.cap_stats`), a monitor (None: not reported)."""
+    peaks' gate logits sit in the bound (`casmi.forward.model.cap_stats`), a monitor (None: not reported). query_h,
+    peak_h, peak_query, peak_valid: the trunk's final states J pools (`casmi.omni.inverse`)."""
 
     z: torch.Tensor
     du1: torch.Tensor
@@ -411,13 +431,19 @@ class QueryOut(NamedTuple):
     gate: torch.Tensor
     state: torch.Tensor | None
     gate_cap: torch.Tensor | None = None
+    # J's inputs (`casmi.omni.inverse`): per query the mean of its valid slots' final states (queries, d); per distinct
+    # peak its final state (upeaks, d), its query (upeaks,) int64 and whether it is a real peak (upeaks,) bool.
+    query_h: torch.Tensor | None = None
+    peak_h: torch.Tensor | None = None
+    peak_query: torch.Tensor | None = None
+    peak_valid: torch.Tensor | None = None
 
 
 class EdgeTable(NamedTuple):
     """The (item, peak) edges of a batch's matching, exported by the kinetics emission (its owner) for R: one entry
     per (item row, item column, instance peak) within the matching tolerance, `shape.edges` entries, the first `n`
-    real, grouped by peak (ascending), within a peak by column then item row (the kernel's order; R's scatters need
-    no other); padding entries hold peak = the instance peak capacity and table_row = the
+    real, grouped by peak (ascending), within a peak by column then item row (the kernel's order). R needs the
+    peak order (its segment sums read the edges as presorted by peak), not the order within a peak; padding entries hold peak = the instance peak capacity and table_row = the
     structure table's size, `StructureOut.row_terms.shape[0]` (sentinels R's scatters drop; without lattice rows the
     table is the formulas alone, so this is rung 2's formula count), zeros elsewhere. Sampled lattice rows have no
     edges. An item row is a structure table row's

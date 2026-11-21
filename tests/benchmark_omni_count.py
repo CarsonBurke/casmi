@@ -23,7 +23,6 @@ from pathlib import Path
 import numpy as np
 import torch
 from torch.profiler import ProfilerActivity, profile
-from torch.utils.data import DataLoader
 
 from casmi.cuda_graph import use_expandable_segments
 from casmi.e2s import ktrain
@@ -35,8 +34,7 @@ from casmi.omni.train import OConfig, isotope_counter
 
 
 def loader_of(i_mol, i_spec, ends, store, spectra, shape, workers):
-    return DataLoader(CountBatches(i_mol, i_spec, ends, RaggedCollator(store, spectra, shape)), batch_size=None,
-                      num_workers=workers, pin_memory=True, prefetch_factor=4 if workers else None)
+    return CountBatches(i_mol, i_spec, ends, RaggedCollator(store, spectra, shape), workers, torch.device("cuda"))
 
 
 def main():

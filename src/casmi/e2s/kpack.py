@@ -21,7 +21,8 @@ included (counted once per instance: `casmi.e2s.gpumatch.count_edges`), so a bat
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -123,6 +124,20 @@ def _copy_rows(dst, src, offsets, rows, width):
         pos += n
 
 
+@njit(cache=True, nogil=True)
+def _copy_packed_rows(dst, src, src_off, src_rows, dst_starts, width):
+    """Copy in source order into the already-sized pack, preserving the caller's destination order."""
+    i = 0
+    while i < len(src_rows):
+        a, b = src_off[src_rows[i]], src_off[src_rows[i] + 1]
+        d = dst_starts[i]
+        i += 1
+        while i < len(src_rows) and src_off[src_rows[i]] == b and dst_starts[i] == d + b - a:
+            b = src_off[src_rows[i] + 1]
+            i += 1
+        _copy_nonoverlapping(dst, src, d * width, a * width, (b - a) * width)
+
+
 def first_unique(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """The distinct values of `x` in order of first appearance, and each element's index among them."""
     u, first, inv = np.unique(x, return_index=True, return_inverse=True)
@@ -169,10 +184,19 @@ def _pair_codes(n_atoms, bond_off, bonds, bond_type, code_off, out):
                 out[o + u * n + w] = np.uint8(spd[u, w] * N_BOND_CODES + bt[u, w])
 
 
-def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192) -> None:
+# Threads copying a pack's records: enough reads in flight for an NVMe drive at random 4 KiB pages, few enough that
+# they cost nothing waiting (each mostly blocked in a page fault).
+PACK_THREADS = 32
+
+
+def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192, threads: int = PACK_THREADS) -> None:
     """Molecule i of the store at `out` is record `refs[i]` (a store and its row), formulas sorted by mass.
-    Vectorised over chunks of `chunk` records: per chunk and column, one gather per source store, one sort of
-    the formulas by (molecule, mass), and the pair codes in one compiled loop."""
+    Per chunk, prefetch the source ranges, copy each column in source order into its destination slices, then
+    sort the formulas by (molecule, mass) and write the pair codes. The requested row order is preserved.
+
+    The copies run on `threads` threads (the copy releases the GIL), each over a run of the chunk's source rows:
+    records drawn from a large store (the shared molecule cache) sit on pages scattered across it, each copy
+    faulting them in a page at a time, so the threads are what keeps many reads in flight."""
     out.mkdir(parents=True, exist_ok=True)
     n = len(refs)
     stores, index = [], {}
@@ -204,42 +228,58 @@ def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192) -
             for name, (dtype, shape) in cols.items():
                 arrays[name] = np.lib.format.open_memmap(out / f"{name}.npy", "w+", dtype, (int(offs[g][-1]), *shape))
     arrays["code"] = np.lib.format.open_memmap(out / "code.npy", "w+", np.uint8, (int(offs[CODE_GROUP][-1]),))
+    def prepare(c0: int) -> list:
+        """Chunk c0's (store, source rows, destination rows) in source order, their records asked for."""
+        sources = []
+        for k, st in enumerate(stores):
+            dst_rows = np.flatnonzero(src[c0:min(n, c0 + chunk)] == k)
+            if len(dst_rows):
+                src_rows = row[c0 + dst_rows]
+                order = np.argsort(src_rows, kind="stable")
+                src_rows, dst_rows = src_rows[order], dst_rows[order]
+                st.read_ahead(src_rows)
+                sources.append((st, src_rows, dst_rows))
+        return sources
+
+    pool = ThreadPoolExecutor(threads)
+    upcoming = pool.submit(prepare, 0)
     for c0 in range(0, n, chunk):
         c1 = min(n, c0 + chunk)
-        part = {}
+        sources = upcoming.result()
+        if c1 < n:  # the next chunk's records asked for while this one's are copied
+            upcoming = pool.submit(prepare, c1)
+
+        part, copies = {}, []
         for g in groups:
-            lo = offs[g][c0]
+            a, b = offs[g][c0], offs[g][c1]
+            dst_off = offs[g][c0:c1 + 1] - a
             for name, (dtype, shape) in GROUPS[g].items():
-                part[name] = np.empty((int(offs[g][c1] - lo), *shape), dtype)
-            for k, st in enumerate(stores):
-                sel = np.flatnonzero(src[c0:c1] == k)
-                if len(sel) == 0:
-                    continue
-                off = getattr(st, g)
-                r = row[c0 + sel]
-                if len(sel) == c1 - c0:  # one source: the chunk is contiguous in `part`
-                    rs = runs(off[r], off[r + 1] - off[r])
-                    for name in GROUPS[g]:
-                        copy_runs(part[name], getattr(st, name), rs)
+                # Stage transformed columns so the output pages receive their final contents once.
+                if name in ("formulas", "formula_mass", "frag_formula"):
+                    dst = np.empty((int(b - a), *shape), dtype)
                 else:
-                    s_idx, _ = ranges(off, r)
-                    d_idx, _ = ranges(offs[g][c0 : c1 + 1] - lo, sel)
-                    for name in GROUPS[g]:
-                        part[name][d_idx] = getattr(st, name)[s_idx]
+                    dst = np.asarray(arrays[name][a:b])
+                part[name] = dst
+                width = int(np.prod(shape)) if shape else 1
+                for st, src_rows, dst_rows in sources:
+                    for run in np.array_split(np.arange(len(src_rows)), threads):
+                        if len(run):
+                            copies.append((dst.reshape(-1), getattr(st, name).reshape(-1), getattr(st, g),
+                                           src_rows[run], dst_off[dst_rows[run]], width))
+        for _ in pool.map(lambda c: _copy_packed_rows(*c), copies):  # disjoint destinations
+            pass
         # Formulas by (molecule, mass), stable; fragments' formula indices follow.
         order = _sort_formulas(offs["formula_off"][c0 : c1 + 1] - offs["formula_off"][c0],
                                offs["frag_off"][c0 : c1 + 1] - offs["frag_off"][c0], part["formula_mass"],
                                part["frag_formula"])
-        part["formulas"] = part["formulas"][order]
-        part["formula_mass"] = part["formula_mass"][order]
-        code = np.empty(int(offs[CODE_GROUP][c1] - offs[CODE_GROUP][c0]), np.uint8)
+        fa, fb = offs["formula_off"][c0], offs["formula_off"][c1]
+        arrays["formulas"][fa:fb] = part["formulas"][order]
+        arrays["formula_mass"][fa:fb] = part["formula_mass"][order]
+        arrays["frag_formula"][offs["frag_off"][c0]:offs["frag_off"][c1]] = part["frag_formula"]
         _pair_codes(sizes["atom_off"][c0:c1], offs["bond_off"][c0 : c1 + 1] - offs["bond_off"][c0], part["bonds"],
-                    part["bond_feat"][:, 0].astype(np.int64), offs[CODE_GROUP][c0:c1] - offs[CODE_GROUP][c0], code)
-        part["code"] = code
-        for g in [*groups, CODE_GROUP]:
-            names = ["code"] if g == CODE_GROUP else list(GROUPS[g])
-            for name in names:
-                arrays[name][offs[g][c0] : offs[g][c1]] = part[name]
+                    part["bond_feat"][:, 0].astype(np.int64), offs[CODE_GROUP][c0:c1] - offs[CODE_GROUP][c0],
+                    np.asarray(arrays["code"][offs[CODE_GROUP][c0]:offs[CODE_GROUP][c1]]))
+    pool.shutdown()
     for v in arrays.values():
         v.flush()
     (out / "packed.json").write_text(json.dumps({"molecules": n, "formulas_sorted_by_mass": True}) + "\n")
@@ -366,29 +406,24 @@ class PackedSpectra:
     carrier_h: np.ndarray
     kept: np.ndarray  # per spectrum: whether `build` kept it (the rest have no peaks and may not be collated)
 
-    @classmethod
-    def build(cls, spectra, ids: np.ndarray | None = None, max_peaks: int = 128, power: float = 0.5,
-              features: bool = False, tol_ppm: float = MATCH_PPM, tol_abs: float = MATCH_ABS) -> PackedSpectra:
-        """From a `SpectrumStore` (or a stand-in with `peaks`, `adducts`, and per-spectrum arrays); spectra not
-        in `ids` (default: all) keep no peaks."""
+    @staticmethod
+    def _peaks(spectra, s: int, max_peaks: int, power: float, features: bool, tol_ppm: float, tol_abs: float):
+        """Spectrum `s`'s `max_peaks` strongest peaks in m/z order, their weights (intensity ** power, summing to 1)
+        and, with `features`, their per-peak features."""
+        mz, it = spectra.peaks(int(s))
+        if len(mz) > max_peaks:
+            k = np.sort(np.argpartition(-it, max_peaks)[:max_peaks])
+            mz, it = mz[k], it[k]
+        mz, it = np.asarray(mz, np.float64), np.asarray(it, np.float32)
+        w = it.astype(np.float64) ** power
+        feat = peak_features(mz, it, float(spectra.precursor_mz[s]), tol_ppm, tol_abs) if features else None
+        return mz, (w / w.sum()).astype(np.float32), feat
+
+    @staticmethod
+    def _conditions(spectra, keep: np.ndarray) -> dict[str, np.ndarray]:
+        """The per-spectrum columns: conditions, and the carrier of each spectrum's adduct."""
         from casmi.chem import adduct_carrier
 
-        n = len(spectra.adduct_id)
-        keep = np.zeros(n, bool)
-        keep[np.arange(n) if ids is None else ids] = True
-        mzs, ws, feats, lens = [], [], [], np.zeros(n, np.int64)
-        for s in np.flatnonzero(keep):
-            mz, it = spectra.peaks(int(s))
-            if len(mz) > max_peaks:
-                k = np.sort(np.argpartition(-it, max_peaks)[:max_peaks])
-                mz, it = mz[k], it[k]
-            mz, it = np.asarray(mz, np.float64), np.asarray(it, np.float32)
-            w = it.astype(np.float64) ** power
-            mzs.append(mz)
-            ws.append((w / w.sum()).astype(np.float32))
-            if features:
-                feats.append(peak_features(mz, it, float(spectra.precursor_mz[s]), tol_ppm, tol_abs))
-            lens[s] = len(mz)
         ad = spectra.adducts
         carrier_h = np.zeros(len(ad.names), np.int64)
         for i, name in enumerate(ad.names):
@@ -397,13 +432,62 @@ class PackedSpectra:
         a = np.asarray(spectra.adduct_id, np.int64)
         assert (a[keep] >= 0).all(), "a kept spectrum's adduct is outside the vocabulary"
         a = np.where(keep, a, 0)  # the rest are never collated
+        return dict(adduct_id=a, lib_id=np.asarray(spectra.lib_id, np.int64), domain_id=np.asarray(spectra.domain_id, np.int64),
+                    ce=np.asarray(spectra.ce, np.float32), precursor_mz=np.asarray(spectra.precursor_mz, np.float64),
+                    charge=np.asarray(ad.charge, np.int64)[a], carrier_mass=np.asarray(ad.carrier_mass, np.float64)[a],
+                    carrier_h=carrier_h[a], kept=keep)
+
+    @staticmethod
+    def _kept(spectra, ids: np.ndarray | None) -> np.ndarray:
+        n = len(spectra.adduct_id)
+        keep = np.zeros(n, bool)
+        keep[np.arange(n) if ids is None else ids] = True
+        return keep
+
+    @classmethod
+    def build(cls, spectra, ids: np.ndarray | None = None, max_peaks: int = 128, power: float = 0.5,
+              features: bool = False, tol_ppm: float = MATCH_PPM, tol_abs: float = MATCH_ABS) -> PackedSpectra:
+        """From a `SpectrumStore` (or a stand-in with `peaks`, `adducts`, and per-spectrum arrays); spectra not
+        in `ids` (default: all) keep no peaks. In memory: `write` streams a large pack to disk instead."""
+        keep = cls._kept(spectra, ids)
+        mzs, ws, feats, lens = [], [], [], np.zeros(len(keep), np.int64)
+        for s in np.flatnonzero(keep):
+            mz, w, feat = cls._peaks(spectra, s, max_peaks, power, features, tol_ppm, tol_abs)
+            mzs.append(mz)
+            ws.append(w)
+            if features:
+                feats.append(feat)
+            lens[s] = len(mz)
         cat = lambda xs, dt, shape=(): np.concatenate(xs).astype(dt) if xs else np.zeros((0, *shape), dt)  # noqa: E731
         return cls(mz=cat(mzs, np.float64), w=cat(ws, np.float32), off=np.r_[0, np.cumsum(lens)].astype(np.int64),
-                   feat=cat(feats, np.float32, (N_PEAK_FEATURES,)) if features else None,
-                   adduct_id=a, lib_id=np.asarray(spectra.lib_id, np.int64), domain_id=np.asarray(spectra.domain_id, np.int64),
-                   ce=np.asarray(spectra.ce, np.float32), precursor_mz=np.asarray(spectra.precursor_mz, np.float64),
-                   charge=np.asarray(ad.charge, np.int64)[a], carrier_mass=np.asarray(ad.carrier_mass, np.float64)[a],
-                   carrier_h=carrier_h[a], kept=keep)
+                   feat=cat(feats, np.float32, (N_PEAK_FEATURES,)) if features else None, **cls._conditions(spectra, keep))
+
+    @classmethod
+    def write(cls, spectra, out: Path, ids: np.ndarray | None = None, max_peaks: int = 128, power: float = 0.5,
+              features: bool = False, tol_ppm: float = MATCH_PPM, tol_abs: float = MATCH_ABS) -> PackedSpectra:
+        """`build`'s pack (the same bytes), streamed into `out`'s files as `save` lays them out: the per-peak columns
+        are sized from the store's peak counts and filled spectrum by spectrum, so resident memory stays the
+        per-spectrum columns' whatever the pack's size. Returns the pack, loaded (`load`)."""
+        keep = cls._kept(spectra, ids)
+        lens = np.where(keep, np.minimum(np.diff(spectra.peak_off), max_peaks), 0).astype(np.int64)
+        off = np.r_[0, np.cumsum(lens)].astype(np.int64)
+        out.mkdir(parents=True, exist_ok=True)
+        mm = lambda name, dt, shape=(): np.lib.format.open_memmap(out / f"{name}.tmp.npy", "w+", dt, (int(off[-1]), *shape))  # noqa: E731
+        mz, w = mm("mz", np.float64), mm("w", np.float32)
+        feat = mm("feat", np.float32, (N_PEAK_FEATURES,)) if features else None
+        for s in np.flatnonzero(keep):
+            a, b = off[s], off[s + 1]
+            mz[a:b], w[a:b], f = cls._peaks(spectra, s, max_peaks, power, features, tol_ppm, tol_abs)
+            if features:
+                feat[a:b] = f
+        for name, v in (("mz", mz), ("w", w), ("feat", feat)):
+            if v is not None:
+                v.flush()
+                (out / f"{name}.tmp.npy").replace(out / f"{name}.npy")
+        np.save(out / "off.npy", off)
+        for k, v in cls._conditions(spectra, keep).items():
+            np.save(out / f"{k}.npy", v)
+        return cls.load(out)
 
     def read_ahead(self, ids: np.ndarray) -> None:
         """Starts reading these spectra's peaks (every per-peak column) into the page cache, the maps advised random
@@ -543,6 +627,79 @@ class RaggedShape:
                    codes=up(c["codes"]), uspectra=up(c["uspectra"]), upeaks=up(c["upeaks"]), spectra=up(c["spectra"] + 1),
                    item_rows=up(c["item_rows"] + 1), pairs=up(c["pairs"] + 1), peaks=up(c["peaks"] + 1),
                    edges=up(c["edges"]), peak_feats=peak_feats, **extra)
+
+
+# What the edge count reads of a `RaggedShape` batch (`casmi.e2s.gpumatch.count_rows`): per molecule its formulas,
+# per distinct spectrum its conditions and its peaks' m/z, the instances.
+COUNT_COLUMNS = ("n", "m_formulas", "formulas", "formula_mass", "s_adduct", "s_charge", "s_pmz", "s_carrier_mass",
+                 "s_carrier_h", "s_peaks", "p_mz", "i_mol", "i_spec")
+
+
+@dataclass(frozen=True)
+class CountShape:
+    """The edge count's batch: of `ragged`'s columns, `COUNT_COLUMNS` alone, at its capacities and dtypes. A batch
+    `pack_instances` packed for `ragged` collates here (`CountCollator`) and counts the same
+    (`casmi.e2s.gpumatch.count_edges`); the fragments, bonds, atoms, pair codes and peak weights it never reads are
+    neither gathered on the host nor copied to the device."""
+
+    ragged: RaggedShape
+
+    mols = property(lambda self: self.ragged.mols)
+    formulas = property(lambda self: self.ragged.formulas)
+    uspectra = property(lambda self: self.ragged.uspectra)
+    upeaks = property(lambda self: self.ragged.upeaks)
+    spectra = property(lambda self: self.ragged.spectra)
+    item_rows = property(lambda self: self.ragged.item_rows)
+    peaks = property(lambda self: self.ragged.peaks)
+
+    def fields(self) -> dict[str, tuple[np.dtype, tuple[int, ...]]]:
+        f = self.ragged.fields()
+        return {k: f[k] for k in COUNT_COLUMNS}
+
+    def layout(self):
+        return layout(self.fields())
+
+    def views(self, buf):
+        return views(buf, self.layout()[0])
+
+
+def size_class(x, bits: int):
+    """`x` (an int, or an int array elementwise) rounded up to `bits` significant binary digits: the canonical
+    sizes, consecutive ones 1 / 2**bits to 2 / 2**bits apart, that a static shape's capacities snap to, so plans
+    whose capacities differ by a little share one shape and its compiled graphs. Exact in integers for `bits` up to
+    53 (the bit length is read off a float64) and results below 2**63."""
+    a = np.asarray(x, np.int64)
+    step = np.left_shift(np.int64(1), np.maximum(np.frexp(a)[1] - bits, 0))  # frexp's exponent: the bit length
+    out = -(-a // step) * step
+    return int(out) if out.ndim == 0 else out
+
+
+# Significant binary digits each fitted capacity of a static shape keeps (`size_class`, `canonical`): finer where
+# padding costs a step, coarser where it is free or the fitted values scatter across datasets. Measured (job 20920,
+# the omni plan's first bucket, each group grown 20%): the instance side (spectra, item rows, peaks, edges) .45 ms a
+# step per 1%, token rows ~.12, chunks ~.1, the rest (molecules, bonds, formulas, the query slots and their peaks)
+# within the noise (+-.1). Fragments, pair codes and pairs are a read's alone (a training plan derives the first two
+# from its chunks and rows and budgets the third); `hits` is the match's window rows (`gpumatch.RaggedModel`), `lattice`
+# a lattice read's cells a batch (`omni.train.OmniReader`).
+SIZE_BITS = {"mols": 3, "bonds": 3, "formulas": 3, "uspectra": 2, "upeaks": 2, "queries": 2, "units": 3, "spectra": 4,
+             "item_rows": 4, "peaks": 4, "edges": 4, "rows": 3, "chunks": 4, "frags": 4, "codes": 4, "pairs": 4,
+             "hits": 2, "lattice": 3}
+# The capacities every canonical shape snaps (`canonical`); a read's add `READ_SNAPPED`'s.
+SNAPPED = ("mols", "bonds", "formulas", "uspectra", "upeaks", "spectra", "item_rows", "peaks", "edges")
+READ_SNAPPED = (*SNAPPED, "frags", "codes", "pairs")
+
+
+def canonical(sh, dims: tuple[str, ...] = SNAPPED):
+    """`sh` (a `RaggedShape`) with capacities `dims` and, where it has any, its units rounded up to their size classes
+    (`SIZE_BITS`; counts kept the multiples of 64 `RaggedShape.from_caps` makes them). Every compiled graph bakes its
+    shape in, so a shape fitted to its data alone compiles anew for each dataset; snapped, the datasets whose fits
+    differ by a little lay their batches out in one shape and share its graphs from the persistent caches. Pack under
+    the fitted shape and lay out in this one: the batches are the fitted ones, only their padding grows (inert). Not
+    the token rows and fragment chunks (the atoms they hold), which a fit sets per bucket (`size_class` of the
+    batches' needs, then `ktrain.bucket_caps`)."""
+    snap = lambda d: size_class(getattr(sh, d), SIZE_BITS[d])  # noqa: E731
+    units = {"units": snap("units")} if getattr(sh, "units", 0) else {}
+    return replace(sh, **units, **{d: -(-snap(d) // 64) * 64 for d in dims})
 
 
 def fit_caps(totals: np.ndarray, single: np.ndarray, budget_dim: int, budget: int, quantile: float) -> np.ndarray:
@@ -783,6 +940,61 @@ class RaggedCollator:
         v["s_peaks"][:ns] = npk
         for name, src, width in self._peaks:
             _copy_rows(v[name].reshape(-1), src, sp.off, specs, width)
+        v["i_mol"][:n_inst] = im
+        v["i_spec"][:n_inst] = isp
+        return {"buf": torch.from_numpy(buf), "n_spectra": n_inst}
+
+
+class CountCollator:
+    """Instances -> one `CountShape` buffer, as `RaggedCollator` writes the same columns (molecules in arrival order,
+    spectra ascending, compact arrays written up to their counts and the small ones zeroed past them): per molecule
+    its formula table, per distinct spectrum its conditions and peaks' m/z. Raises `BatchOverflow` if they do not
+    fit (never for a batch `pack_instances` packed for the shape's `ragged`)."""
+
+    SMALL = ("n", "m_formulas", "s_peaks", "i_mol", "i_spec")
+
+    def __init__(self, store: PackedStore, spectra: PackedSpectra, shape: CountShape):
+        self.store, self.spectra, self.shape = store, spectra, shape
+        self.layout, self.nbytes = shape.layout()
+        self._fields = [(k, d, s, o, o + int(np.prod(s)) * d.itemsize) for k, (d, s, o) in self.layout.items()]
+        self._formula_off = np.asarray(store.formula_off)
+        self._columns = [(name, np.asarray(getattr(store, name)).reshape(-1), int(np.prod(getattr(store, name).shape[1:])))
+                         for name in ("formulas", "formula_mass")]
+        self._mz = np.asarray(spectra.mz)
+
+    def views(self, buf: np.ndarray) -> dict[str, np.ndarray]:
+        return {k: buf[o:e].view(d).reshape(s) for k, d, s, o, e in self._fields}
+
+    def __call__(self, i_mol: np.ndarray, i_spec: np.ndarray, out: np.ndarray | None = None) -> dict:
+        sp, shape = self.spectra, self.shape
+        buf = np.empty(self.nbytes, np.uint8) if out is None else out
+        v = self.views(buf)
+        for k in self.SMALL:
+            v[k][...] = 0
+        mols, im = first_unique(np.asarray(i_mol, np.int64))
+        specs, isp = np.unique(np.asarray(i_spec, np.int64), return_inverse=True)
+        sp.check(specs)
+        nm, n_inst = len(mols), len(im)
+        if n_inst == 0:
+            raise ValueError("no instances")
+        nu = (self._formula_off[mols + 1] - self._formula_off[mols]).astype(np.int64)
+        npk = (sp.off[specs + 1] - sp.off[specs]).astype(np.int64)
+        for name, total, cap in (("molecules", nm, shape.mols), ("formulas", nu.sum(), shape.formulas),
+                                 ("spectra", len(specs), shape.uspectra), ("peaks", npk.sum(), shape.upeaks),
+                                 ("instances", n_inst, shape.spectra - 1), ("item rows", nu[im].sum(), shape.item_rows - 1),
+                                 ("instance peaks", npk[isp].sum(), shape.peaks - 1)):
+            if total > cap:
+                raise BatchOverflow(name)
+        v["n"][:] = (nm, n_inst)
+        v["m_formulas"][:nm] = nu
+        for name, src, width in self._columns:
+            _copy_rows(v[name].view(src.dtype).reshape(-1), src, self._formula_off, mols, width)
+        ns = len(specs)
+        for k, x in (("adduct", sp.adduct_id), ("charge", sp.charge), ("pmz", sp.precursor_mz),
+                     ("carrier_mass", sp.carrier_mass), ("carrier_h", sp.carrier_h)):
+            v[f"s_{k}"][:ns] = x[specs]
+        v["s_peaks"][:ns] = npk
+        _copy_rows(v["p_mz"], self._mz, sp.off, specs, 1)
         v["i_mol"][:n_inst] = im
         v["i_spec"][:n_inst] = isp
         return {"buf": torch.from_numpy(buf), "n_spectra": n_inst}

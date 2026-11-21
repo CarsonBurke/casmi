@@ -546,3 +546,49 @@ metric_keys_s14) keyed by the exact input string, with b"" meaning no key. Warm 
 Never loop `metric_key` per row over many structures. `candidates.KEY_CACHE` and `_keys` are gone (the old cache is
 `candidates.LEGACY_KEY_CACHE`, read-only and frozen), so a branch using them must switch when it merges main. A new key
 still costs about 0.6 ms per tautomer, dominated by molecules near RDKit's 1000-tautomer limit.
+
+## Compiles must hit the persistent cache: static shapes in size classes, never fitted exactly (omni2, 2026-11-21)
+Inductor's FX graph and AOTAutograd caches are on, persistent and shared (`TORCHINDUCTOR_CACHE_DIR`, which snap_submit
+sets to /var/tmp/torchinductor_marvin). They are keyed by graph content; snapshot paths, hash seeds and the entry point
+(`-m` or imported) don't move a key. Reads still compiled cold at 98-162 s a network, because every static capacity
+was fitted to its dataset exactly and the widest match window (`hits`) was baked into the graph as an int. Each new
+table was a new graph and a new key. Measured on omni-kin2 over enveda-s1 (jobs 22557-22570): cold 114 s at 8 compile
+threads (162 s at 2), warm 28-41 s, 3/3 FX and AOTAutograd hits. Warm remainder: Dynamo tracing 10-13 s (never cached),
+graph loads 3 s, a Triton re-benchmark of 11 s that the autotune cache does not yet skip. Training plans already
+snapped (f865d92: a warm start 69 s against 265-391 s cold).
+Rules:
+1. A static shape's capacity is `kpack.size_class(fitted, SIZE_BITS[dim])` (and `canonical` for a whole shape), never
+   the fitted value, and never a Python int that varies with the data. Training plans, QueryLayout, ktrain.Reader,
+   `hits` and lattice caps do this as of f6950de. A new static dimension gets a SIZE_BITS entry.
+2. Before claiming a compile is cold for a reason outside the key, run it twice in fresh processes and read the second
+   run's `compile` record (a read's JSON; `omni.train.compile_record`): `fxgraph_cache_hit` against `_miss`.
+   A miss on the repeat means something in the graph varies; find it (`TORCH_LOGS=recompiles,graph_breaks`, or the
+   keys' "cache hash details" at DEBUG). Don't add process-level workarounds.
+3. Jobs that should share graphs (arms of one fine-tune, reads of several tables) must produce identical shape tuples.
+   Check that on CPU (diff `plan.comb_shapes` or `QueryLayout(...).shapes`) before pricing them as warm.
+4. Cold compile time scales with `--compile-threads` (2 by default): 8 threads saved 48 s per cold read compile for
+   +0.3 GiB host memory. Training compiles' memory at 8 is unmeasured; measure it before raising a training job's.
+5. The cache is LRU-pruned to 48 GiB (`casmi.compile_cache`, 3c4cb7a: entries used in the last 24 h are never pruned).
+   Every process that imports `casmi` stamps the entries it uses; at most once every 6 h, one of them starts the prune
+   detached at idle priority, and its report is in `<cache>/.pruned`. Don't delete cache files by hand. A tool that
+   compiles without importing `casmi` must call `casmi.compile_cache.track()`, or the prune will take its warm graphs
+   by creation date.
+
+## omni reads at fp16 or fp32, never bf16 (lead, 2026-11-21; omni2's fp16-gate arbitration)
+bf16 reads are deterministic for fixed code and batch shapes: a same-day bf16 re-read of W1 matched its first read
+to a median 2.4e-7. They shift with any change to code or layout, though. Two bf16 reads of omni-kin2 on the
+128-query enveda-s1 panel, 11-20 and 11-21, with size-classed read shapes and a merge in between, disagree by .0066
+MRR@25 (7 queries), which is above our decision bars. fp16 sits about 9x closer to fp32 (score |diff| median .0008
+against bf16's .0074, p99 .007 against .059), and kaggle's 982efda fp16 read matches fp32 on every query (mlq 22577).
+Rules:
+1. Omni dev, panel and reference reads use fp16 (the serving precision, the default since 3894180) or fp32 (the
+   arbiter). Never bf16.
+2. Every omni read made before b598b23 (11-20 21:49), and every `auto` read from then until 3894180 (11-21 10:38),
+   is bf16. Its JSON has no "precision" field, or says bfloat16. Don't use one as a gate reference or a parity
+   baseline; re-read it at fp16 or fp32. The omni128 qualification reference now is
+   data/e2s/omni/enveda-s1/scores/omni-kin2-fp32now_channels.parquet.
+3. A model trained on omni channels (a stage-2 ranker) states its channels' precision. S2o-nbL's
+   (cands_omni-kin2.parquet, 11-20 21:01) are bf16. Served against fp16 channels, the skew is negligible: board-mix
+   +.0002 (SE .0004), every pool and class cell within 1.3 SE of zero (shipped fold boosters re-scored out of fold on
+   the 787k W1 rows that have an fp16 read; data/tmp/omni2_20261121/skew/). Raw scores without + 2q move more (np C2
+   -.011, SE .006), and + 2q absorbs it. Refits train on fp16 channels anyway.

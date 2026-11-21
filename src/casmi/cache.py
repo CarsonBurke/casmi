@@ -208,13 +208,21 @@ def read_ahead(array: np.ndarray, starts: np.ndarray, stops: np.ndarray) -> None
 
 
 READ_AHEAD_GAP = 16 * mmap.PAGESIZE  # spans this close are asked for as one: a call costs more than reading the gap
+# The most one `madvise(MADV_WILLNEED)` is relied on to read: the kernel truncates each call to about its read-ahead
+# window and silently drops the rest (measured on this host, a cold 32 MiB span asked for in one call: 3-12% of it
+# resident; in calls of 256 KiB, the devices' read_ahead_kb: all of it, at ~0.1 ms a call). Unsplit, a batch of a
+# store read in row order (a candidate table's pack, its records in the order the reads take them) is one span of
+# megabytes a column, nearly all of it then faulted in a page at a time.
+READ_AHEAD_CHUNK = 256 << 10
 
 
-def page_spans(first: np.ndarray, end: np.ndarray, gap: int = READ_AHEAD_GAP) -> tuple[list[int], list[int]]:
+def page_spans(first: np.ndarray, end: np.ndarray, gap: int = READ_AHEAD_GAP,
+               chunk: int = READ_AHEAD_CHUNK) -> tuple[list[int], list[int]]:
     """Byte spans [first, end) (empty ones dropped) merged where they overlap or lie within `gap` bytes of each
-    other, in order: what `read_ahead` asks for, one `madvise` a span. A batch's records sit in a few runs of nearby
-    rows (molecules and spectra in row order), so this is a few hundred calls where one a record is thousands, each
-    a system call that may wait on the kernel's reclaim when memory is short."""
+    other, then cut into pieces of at most `chunk` bytes (`chunk` a multiple of the page), in order: what
+    `read_ahead` asks for, one `madvise` a piece. A batch's records sit in a few runs of nearby rows (molecules and
+    spectra in row order), so this is a few hundred calls where one a record is thousands, each a system call that
+    may wait on the kernel's reclaim when memory is short."""
     keep = end > first
     first, end = np.asarray(first)[keep], np.asarray(end)[keep]
     if not len(first):
@@ -224,7 +232,10 @@ def page_spans(first: np.ndarray, end: np.ndarray, gap: int = READ_AHEAD_GAP) ->
     reach = np.maximum.accumulate(end)
     new = np.r_[True, first[1:] > reach[:-1] + gap]
     at = np.flatnonzero(new)
-    return first[at].tolist(), np.maximum.reduceat(end, at).tolist()
+    first, end = first[at], np.maximum.reduceat(end, at)
+    pieces = -(-(end - first) // chunk)
+    starts = np.repeat(first, pieces) + chunk * (np.arange(pieces.sum()) - np.repeat(np.cumsum(pieces) - pieces, pieces))
+    return starts.tolist(), np.minimum(starts + chunk, np.repeat(end, pieces)).tolist()
 
 
 def key_hashes(keys: list[str]) -> np.ndarray:

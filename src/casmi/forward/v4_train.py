@@ -26,7 +26,7 @@ import torch.nn.functional as F
 from casmi.checkpoint import Checkpointer, save_atomic
 from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, compile_static, use_expandable_segments
 from casmi.forward.train import Progress, hidden_matrices, preserve_rng
-from casmi.metric import expected_rr
+from casmi.metric import expected_rr, place
 from casmi.receipt import file_digest
 from casmi.training import EMA, device_lrs, ema_decay, lr_at, make_optimizers, set_lr_scale
 
@@ -137,7 +137,7 @@ def expected_ranking_metrics(queries: pl.DataFrame, candidates: pl.DataFrame, sc
         if truth in values:
             truth_score = values[truth]
             negatives = np.array([score for key, score in values.items() if key != truth])
-            better, tied = int((negatives > truth_score).sum()), int((negatives == truth_score).sum())
+            better, tied = (int(m.sum()) for m in place(negatives, truth_score))
             rr = float(expected_rr(np.array([better]), np.array([tied]))[0])
             top1 = 1.0 / (tied + 1) if better == 0 else 0.0
         else:

@@ -55,8 +55,8 @@ from casmi.forward.data import C13_SHIFT, I_H, I_O, ITEMS, MATCH_ABS, MATCH_PPM,
 from casmi.forward.isotopes import ISOTOPES, WEIGHT_SUMS, centroids, order_log_shares, pair_weights, weights
 from casmi.forward.model import CAP_NEAR, CAP_STATS, LOGIT_CAP, cap_stats, merge_cap
 from casmi.kernels import kinetic_rows
-from casmi.kernels.gather import gather, segment_pool
-from casmi.kernels.kinetic_rows import kinetic_row_logits
+from casmi.kernels.gather import gather, segment_amax, segment_pool
+from casmi.kernels.kinetic_rows import FLOOR, kinetic_row_logits
 from casmi.kernels.match_lik import match_likelihood
 from casmi.spectra import MAX_CE_VALUES
 
@@ -395,6 +395,19 @@ class Acquisition(nn.Module):
                 log_t=lookup(self.log_t_domain, dom))
 
 
+def energy_normaliser(capped: torch.Tensor, valid: torch.Tensor, rs: torch.Tensor, S: int) -> torch.Tensor:
+    """(S, N_ENERGIES) float32: per instance the log of its item rows' summed exp(logit) over valid items, per energy
+    (the energy softmax's normaliser z), from the rows' logits `capped` (n, ITEMS, K), validity `valid` (n, ITEMS)
+    and instances `rs` (n,); log FLOOR where an instance has no valid item. Max-shifted per instance: an item price
+    is not bounded by the soft cap, and an unshifted exp() overflows float32 past a logit of 88 whatever the sum."""
+    x = torch.where(valid[..., None], capped, -torch.inf)
+    top = segment_amax(x.amax(1), rs, S)
+    total = segment_pool(torch.exp(x - gather(top, rs)[:, None, :]).sum(1), rs, S)
+    # Each nonempty instance's largest term is exp(0), so the clamp moves only empty ones (whose log would be -inf
+    # with an infinite gradient behind the where); a NaN logit's NaN carries into z.
+    return torch.where(total != 0, torch.log(total.clamp(min=1.0)) + top, math.log(FLOOR))
+
+
 class _RowKinetics(NamedTuple):
     """A row set's soft-capped logits and what its detection reads (`Emission._kinetics`)."""
 
@@ -563,12 +576,15 @@ class Emission(nn.Module):
         top = torch.full((S,), -torch.inf, device=logits.device).scatter_reduce(0, rs, row_lse.detach(), "amax")
         top = torch.maximum(top, ex.detach())
         top = torch.where(torch.isfinite(top), top, 0.0)
-        total = segment_pool(torch.exp(row_lse - top[rs])[:, None], rs, S)[:, 0] + torch.exp(ex - top)
+        total = segment_pool(torch.exp(row_lse - top[rs])[:, None], rs, S, presorted=True)[:, 0] + torch.exp(ex - top)
         z = torch.log(total.clamp(min=1e-30)) + top
         # The edge's sub-row, then its column: a gather over the flat (sub-row, item) logits would make its backward
         # a segment sum over every item of every row, nearly all empty (~16 ms a step at real sizes).
         own = torch.gather(gather(logits, sub), 1, col[:, None])[:, 0]
-        share = own - gather(z[:, None], rs[sub])[:, 0]
+        # Sorted (the gathers' backward sorts skipped): the sub-rows by instance (`isotope_rows`), the edges by peak
+        # (`match_likelihood`), each real edge on a sub-row of its peak's instance, the padding edges last, on the
+        # dummy peak and the last sub-row (whose instance is the largest).
+        share = own - gather(z[:, None], rs[sub], presorted=True)[:, 0]
         with torch.no_grad():
             offset_ppm, log_sigma_ppm, log_sigma_abs = (m.float() for m in measure)
             ps = b["peak_spec"].long()[peak]
@@ -582,7 +598,7 @@ class Emission(nn.Module):
         return {"peak": torch.where(real, peak, Q), "row": torch.where(real, b["row_formula"][orig % R1], table_rows),
                 "iso": torch.where(real, orig // R1, 0), "col": torch.where(real, col, 0),
                 "log_share": torch.where(real, share, zero), "ppm": torch.where(real, ppm, zero),
-                "dmz": torch.where(real, dmz, zero), "gate": torch.where(real, gather(gate[:, None], peak)[:, 0], zero),
+                "dmz": torch.where(real, dmz, zero), "gate": torch.where(real, gather(gate[:, None], peak, presorted=True)[:, 0], zero),
                 "n": n}
 
     def rows(self, b: dict[str, torch.Tensor]) -> dict[str, torch.Tensor]:
@@ -595,6 +611,8 @@ class Emission(nn.Module):
             return None
         nb = {"row_spec": b["norm_spec"], "row_mass": b["norm_mass"], "row_h": b["norm_h"], "row_o": b["norm_o"],
               "row_formula": b["norm_formula"], "row_lattice": torch.ones_like(b["norm_spec"], dtype=torch.bool)}
+        if "norm_price" in b:  # the item prices of the materialised rows, as `row_price` the item rows'
+            nb["row_price"] = b["norm_price"]
         return NormaliserRows(self, b, nb, b["norm_logw"])
 
     def row_logits(self, terms: torch.Tensor, spec: SpectrumTerms, b: dict[str, torch.Tensor], norm=None):
@@ -618,13 +636,17 @@ class Emission(nn.Module):
         log_floor = torch.log(w_min.clamp(min=1e-30)) + spec.floor_shift
         per_u = torch.cat([spec.u1, spec.u2, spec.log_pi, spec.r, spec.tau, spec.tau_slope, spec.precursor[:, None],
                            spec.precursor_slope[:, None], log_floor[:, None], spec.log_detect[:, None], spec.log_t], -1)
+        if "row_price" in b and norm is not None and not (isinstance(norm, NormaliserRows) and "row_price" in norm.nb):
+            # Priced item rows over an unpriced partition would not be one distribution: materialised normaliser rows
+            # need their own prices (norm_price), and an enumerated normaliser (`LatticeNorm`) never materialises its
+            # rows, so no (row, item) price can reach them.
+            raise ValueError("row prices need priced normaliser rows (norm_price), not unpriced or enumerated ones")
         if norm is None and self.fused and terms.is_cuda:
             return self._fused_row_logits(terms, per_u, cls, b)
         inst = gather(per_u, b["inst_spec"])  # (S, INST_WIDTH): per instance its spectrum's (INST_LAYOUT)
         item = self._kinetics(terms, inst, cls, b, b)
-        total = segment_pool(torch.where(item.valid[..., None], torch.exp(item.capped), 0.0).sum(1), item.rs, S)
+        z = energy_normaliser(item.capped, item.valid, item.rs, S)  # (S, K)
         absmax, cap = item.absmax, item.cap
-        z = torch.log(total.clamp(min=1e-30))  # (S, K)
         extra = None
         if norm is not None:  # one call: a fused op runs one backward pass over its rows for both outputs
             z, extra = norm.normalise(terms, inst, cls, z)
@@ -682,14 +704,18 @@ class Emission(nn.Module):
         logits, absmax, cap = kinetic_row_logits(
             terms.contiguous(), per_u.contiguous(), rs, b["inst_spec"].long(), fidx, cls[rs], vbits, pbits,
             b["row_mass"].float(), charge, carrier_mass, b["spec_pmz"].clamp(min=1.0).float(), iso, sform,
-            tab[I_H, q].contiguous(), tab[I_O, q].contiguous(), rows["iso_inv"], key_sorted, key_pos)
+            tab[I_H, q].contiguous(), tab[I_O, q].contiguous(), rows["iso_inv"], key_sorted, key_pos,
+            b.get("row_price"))
         return rows, logits, None, absmax, cap
 
     def _kinetics(self, terms: torch.Tensor, inst: torch.Tensor, cls: torch.Tensor, b: dict[str, torch.Tensor],
                   r: dict[str, torch.Tensor]) -> _RowKinetics:
         """The soft-capped logits per energy (n, ITEMS, K) of rows `r` (row_spec, row_mass, row_h, row_o,
-        row_formula, optional row_lattice) of the batch `b`, `inst` the per-instance acquisition terms and `cls`
-        each instance's adduct class."""
+        row_formula, optional row_lattice, optional row_price) of the batch `b`, `inst` the per-instance acquisition
+        terms and `cls` each instance's adduct class. `row_price` (n, ITEMS) float32: per row a term added to each
+        item's soft-capped logit at every energy (a log factor on the item's share, which the cap does not bound),
+        before the validity mask, so it reaches every normaliser (the energy z, the normaliser rows' kinetic mass,
+        the item share, the isotope sub-items, detection and the detected mass) as the row's own logits do."""
         U, C, K = terms.shape[0], len(ADDUCT_CLASSES), N_ENERGIES
         S = b["spec_valid"].shape[0]
         rs = r["row_spec"].long()
@@ -727,7 +753,10 @@ class Emission(nn.Module):
         slope = kappa - barrier + spline[:, 1] + pbs[:, None] * at_precursor
         raw = base[..., None] + slope[..., None] * u1r[:, None, :] - eta[..., None] * u2r[:, None, :]  # (n, ITEMS, K)
         absmax = raw.detach().abs().amax()
-        return _RowKinetics(rs, fidx, LOGIT_CAP * torch.tanh(raw / LOGIT_CAP), valid, lpi, lf, ld, lt1, lt2, absmax,
+        capped = LOGIT_CAP * torch.tanh(raw / LOGIT_CAP)
+        if "row_price" in r:
+            capped = capped + r["row_price"].float()[..., None]
+        return _RowKinetics(rs, fidx, capped, valid, lpi, lf, ld, lt1, lt2, absmax,
                             cap_stats(raw, LOGIT_CAP, valid[..., None]))
 
     def _detected(self, b: dict[str, torch.Tensor], k: _RowKinetics, z: torch.Tensor) -> torch.Tensor:
