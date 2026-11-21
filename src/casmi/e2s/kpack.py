@@ -185,46 +185,76 @@ def _pair_codes(n_atoms, bond_off, bonds, bond_type, code_off, out):
                 out[o + u * n + w] = np.uint8(spd[u, w] * N_BOND_CODES + bt[u, w])
 
 
+@dataclass(frozen=True)
+class _Layout:
+    """Where `refs` go in a packed store: each ref's source (`stores[src[i]]`, row `row[i]`), its entries a group and
+    its status, and every group's offsets (from 0). Sources are grouped by object, so refs from one store must share
+    one instance (each instance holds its own maps)."""
+
+    stores: list
+    src: np.ndarray
+    row: np.ndarray
+    sizes: dict
+    offs: dict
+    status: np.ndarray
+
+    @classmethod
+    def of(cls, refs: list[tuple[MolStore, int]]) -> _Layout:
+        n = len(refs)
+        stores, index = [], {}
+        src = np.empty(n, np.int64)
+        row = np.empty(n, np.int64)
+        for i, (st, m) in enumerate(refs):
+            k = index.setdefault(id(st), len(stores))
+            if k == len(stores):
+                stores.append(st)
+            src[i], row[i] = k, m
+        sizes = {g: np.zeros(n, np.int64) for g in GROUPS if g is not None}
+        status = np.zeros(n, np.int8)
+        for k, st in enumerate(stores):
+            sel = src == k
+            r = row[sel]
+            for g in list(sizes):
+                off = getattr(st, g)
+                sizes[g][sel] = off[r + 1] - off[r]
+            status[sel] = st.status[r]
+        sizes[CODE_GROUP] = sizes["atom_off"] ** 2
+        offs = {g: np.r_[0, np.cumsum(s)].astype(np.int64) for g, s in sizes.items()}
+        return cls(stores, src, row, sizes, offs, status)
+
+    def columns(self) -> dict[str, tuple[np.dtype, tuple, int]]:
+        """Every column's (dtype, row shape, entries)."""
+        out = {name: (np.dtype(dtype), shape, int(self.offs[g][-1]))
+               for g, cols in GROUPS.items() if g is not None for name, (dtype, shape) in cols.items()}
+        return out | {"code": (np.dtype(np.uint8), (), int(self.offs[CODE_GROUP][-1]))}
+
+
 def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192) -> None:
-    """Molecule i of the store at `out` is record `refs[i]` (a store and its row), formulas sorted by mass.
-    Per chunk, prefetch the source ranges, copy each column in source order into its destination slices, then
-    sort the formulas by (molecule, mass) and write the pair codes. The requested row order is preserved. Sources are
-    grouped by object, so refs from one store must share one instance (each instance holds its own maps)."""
+    """Molecule i of the store at `out` is record `refs[i]` (a store and its row), formulas sorted by mass
+    (`_pack_into`). The requested row order is preserved; refs from one store must share one instance (`_Layout`)."""
     out.mkdir(parents=True, exist_ok=True)
-    n = len(refs)
-    stores, index = [], {}
-    src = np.empty(n, np.int64)
-    row = np.empty(n, np.int64)
-    for i, (st, m) in enumerate(refs):
-        k = index.setdefault(id(st), len(stores))
-        if k == len(stores):
-            stores.append(st)
-        src[i], row[i] = k, m
-    groups = [g for g in GROUPS if g is not None]
-    sizes = {g: np.zeros(n, np.int64) for g in groups}
-    status = np.zeros(n, np.int8)
-    for k, st in enumerate(stores):
-        sel = src == k
-        r = row[sel]
-        for g in groups:
-            off = getattr(st, g)
-            sizes[g][sel] = off[r + 1] - off[r]
-        status[sel] = st.status[r]
-    sizes[CODE_GROUP] = sizes["atom_off"] ** 2
-    offs = {g: np.r_[0, np.cumsum(s)].astype(np.int64) for g, s in sizes.items()}
-    for g, o in offs.items():
+    lay = _Layout.of(refs)
+    for g, o in lay.offs.items():
         np.save(out / f"{g}.npy", o)
-    np.save(out / "status.npy", status)
-    arrays = {}
-    for g, cols in GROUPS.items():
-        if g is not None:
-            for name, (dtype, shape) in cols.items():
-                arrays[name] = np.lib.format.open_memmap(out / f"{name}.npy", "w+", dtype, (int(offs[g][-1]), *shape))
-    arrays["code"] = np.lib.format.open_memmap(out / "code.npy", "w+", np.uint8, (int(offs[CODE_GROUP][-1]),))
+    np.save(out / "status.npy", lay.status)
+    arrays = {name: np.lib.format.open_memmap(out / f"{name}.npy", "w+", dtype, (rows, *shape))
+              for name, (dtype, shape, rows) in lay.columns().items()}
+    _pack_into(arrays, lay, chunk)
+    for v in arrays.values():
+        v.flush()
+    (out / "packed.json").write_text(json.dumps({"molecules": len(refs), "formulas_sorted_by_mass": True}) + "\n")
+
+
+def _pack_into(arrays: dict[str, np.ndarray], lay: _Layout, chunk: int) -> None:
+    """Writes `lay`'s records into `arrays` (every column, entry 0 on). Per chunk, prefetch the source ranges, copy
+    each column in source order into its destination slices, then sort the formulas by (molecule, mass) and write
+    the pair codes."""
+    groups = [g for g in GROUPS if g is not None]
+    offs, src, row, n = lay.offs, lay.src, lay.row, len(lay.src)
     for c0 in range(0, n, chunk):
         c1 = min(n, c0 + chunk)
         sources = []
-        for k, st in enumerate(stores):
+        for k, st in enumerate(lay.stores):
             dst_rows = np.flatnonzero(src[c0:c1] == k)
             if len(dst_rows):
                 src_rows = row[c0 + dst_rows]
@@ -256,41 +286,55 @@ def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192) -
         arrays["formulas"][fa:fb] = part["formulas"][order]
         arrays["formula_mass"][fa:fb] = part["formula_mass"][order]
         arrays["frag_formula"][offs["frag_off"][c0]:offs["frag_off"][c1]] = part["frag_formula"]
-        _pair_codes(sizes["atom_off"][c0:c1], offs["bond_off"][c0 : c1 + 1] - offs["bond_off"][c0], part["bonds"],
-                    part["bond_feat"][:, 0].astype(np.int64), offs[CODE_GROUP][c0:c1] - offs[CODE_GROUP][c0],
+        _pair_codes(lay.sizes["atom_off"][c0:c1], offs["bond_off"][c0 : c1 + 1] - offs["bond_off"][c0],
+                    part["bonds"], part["bond_feat"][:, 0].astype(np.int64),
+                    offs[CODE_GROUP][c0:c1] - offs[CODE_GROUP][c0],
                     np.asarray(arrays["code"][offs[CODE_GROUP][c0]:offs[CODE_GROUP][c1]]))
-    for v in arrays.values():
-        v.flush()
-    (out / "packed.json").write_text(json.dumps({"molecules": n, "formulas_sorted_by_mass": True}) + "\n")
 
 
-GROW_CHUNK_BYTES = 1 << 27
-
-
-def _grow_npy(path: Path, extra: np.ndarray) -> None:
-    """Appends `extra` along the first axis of the .npy at `path`, in place: its bytes at the end, then the header's
-    first dimension rewritten. numpy pads a header so that dimension can grow without moving the data
+def _npy_header(f, more: int) -> tuple[tuple, np.dtype, int, bytes]:
+    """Of the open version 1.0 .npy `f`: its shape, dtype, data offset, and its header rewritten for `more` rows.
+    numpy pads a header so the first dimension can grow without moving the data
     (`numpy.lib.format.GROWTH_AXIS_MAX_DIGITS`); a header without that room raises rather than rewrite the file."""
     from numpy.lib import format as npf
 
+    f.seek(0)
+    assert npf.read_magic(f) == (1, 0), f"{f.name}: not a version 1.0 .npy"
+    shape, fortran, dtype = npf.read_array_header_1_0(f)
+    start = f.tell()
+    assert not fortran, f"{f.name}: Fortran order"
+    header = io.BytesIO()
+    npf.write_array_header_1_0(header, {"descr": npf.dtype_to_descr(dtype), "fortran_order": False,
+                                        "shape": (shape[0] + more, *shape[1:])})
+    if header.tell() != start:
+        raise ValueError(f"{f.name}: its header has no room for {more} more rows")
+    return shape, dtype, start, header.getvalue()
+
+
+def _grow_npy(path: Path, extra: np.ndarray) -> None:
+    """Appends `extra` along the first axis of the .npy at `path`, in place: its bytes at the end, synced, then the
+    header's first dimension rewritten."""
     with open(path, "r+b") as f:
-        assert npf.read_magic(f) == (1, 0), f"{path}: not a version 1.0 .npy"
-        shape, fortran, dtype = npf.read_array_header_1_0(f)
-        start = f.tell()
-        assert not fortran and dtype == extra.dtype and shape[1:] == extra.shape[1:], f"{path}: another layout"
-        header = io.BytesIO()
-        npf.write_array_header_1_0(header, {"descr": npf.dtype_to_descr(dtype), "fortran_order": False,
-                                            "shape": (shape[0] + len(extra), *shape[1:])})
-        if header.tell() != start:
-            raise ValueError(f"{path}: its header has no room to grow")
+        shape, dtype, start, header = _npy_header(f, len(extra))
+        assert dtype == extra.dtype and shape[1:] == extra.shape[1:], f"{path}: another layout"
         assert f.seek(0, io.SEEK_END) == start + int(np.prod(shape)) * dtype.itemsize, f"{path}: truncated"
-        step = max(1, GROW_CHUNK_BYTES // max(extra[:1].nbytes, 1))  # streamed: `extra` may be a map of GBs
-        for a in range(0, len(extra), step):
-            f.write(np.ascontiguousarray(extra[a:a + step]).data)
+        f.write(np.ascontiguousarray(extra).data)
         f.flush()
         os.fsync(f.fileno())
         f.seek(0)
-        f.write(header.getvalue())  # the magic string, the header's length, the header
+        f.write(header)  # the magic string, the header's length, the header
+
+
+def _open_tail(path: Path, rows: int) -> tuple[np.memmap, bytes]:
+    """Room for `rows` more rows at the end of the .npy at `path`, mapped writable, and the header that will claim
+    them: the file grows (sparse) past its header's rows, which `roll_back` cuts while that header is unwritten."""
+    with open(path, "r+b") as f:
+        shape, dtype, start, header = _npy_header(f, rows)
+        row_bytes = int(np.prod(shape[1:], dtype=np.int64)) * dtype.itemsize
+        end = start + shape[0] * row_bytes
+        assert f.seek(0, io.SEEK_END) == end, f"{path}: not at its header's rows (roll back first)"
+        f.truncate(end + rows * row_bytes)
+    return np.memmap(path, dtype, "r+", offset=end, shape=(rows, *shape[1:])), header
 
 
 def _fit_npy(path: Path, rows: int) -> None:
@@ -341,31 +385,29 @@ def roll_back(out: Path) -> int:
     return n
 
 
-def append_store(out: Path, refs: list[tuple[MolStore, int]], scratch: Path) -> np.ndarray:
+def append_store(out: Path, refs: list[tuple[MolStore, int]], chunk: int = 8192) -> np.ndarray:
     """Appends records `refs` to the packed store at `out`, in place, as rows `len(out)` on (their order), and
-    returns those rows: packed as `pack_store` packs (formulas by mass, pair codes) into `scratch` (a directory it
-    creates and removes), then each column's entries and each offset array's (shifted by `out`'s totals) appended
-    to `out`'s files, the molecule-level ones (offsets, status) last: status is the commit point, and an append that
-    died before it is rolled back first (`roll_back`). Rows already in the store keep their ids and
-    bytes, so every count and plan over them stays valid. One appender at a time (the caller locks); a reader
-    opened before an append keeps its view of the rows it had."""
-    import shutil
-
-    scratch.mkdir(parents=True)
-    try:
-        n = roll_back(out)
-        pack_store(refs, scratch)
-        offs = [g for g in GROUPS if g is not None] + [CODE_GROUP]
-        columns = [name for g, cols in GROUPS.items() if g is not None for name in cols] + ["code"]
-        for name in columns:
-            _grow_npy(out / f"{name}.npy", np.load(scratch / f"{name}.npy", mmap_mode="r"))
-        for g in offs:
-            base = np.load(out / f"{g}.npy", mmap_mode="r")[-1]
-            _grow_npy(out / f"{g}.npy", np.load(scratch / f"{g}.npy")[1:] + base)
-        _grow_npy(out / "status.npy", np.load(scratch / "status.npy"))
-        _write_json(out / "packed.json", json.loads((out / "packed.json").read_text()) | {"molecules": n + len(refs)})
-    finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+    returns those rows: packed as `pack_store` packs (formulas by mass, pair codes), straight into room grown at the
+    end of each column's file (`_open_tail`); synced, the columns' headers claim it, then the molecule-level arrays
+    (offsets shifted by `out`'s totals, then status) grow. Status is the commit point, and an append that died before
+    it is rolled back first (`roll_back`). Rows already in the store keep their ids and bytes, so every count and plan
+    over them stays valid. One appender at a time (the caller locks); a reader opened before an append keeps its view
+    of the rows it had."""
+    n = roll_back(out)
+    lay = _Layout.of(refs)
+    tails = {name: _open_tail(out / f"{name}.npy", rows) for name, (_, _, rows) in lay.columns().items()}
+    _pack_into({name: tail for name, (tail, _) in tails.items()}, lay, chunk)
+    for name, (tail, header) in tails.items():
+        tail.flush()  # the rows' bytes durable before the header claims them
+        with open(out / f"{name}.npy", "r+b") as f:
+            f.write(header)
+            f.flush()
+            os.fsync(f.fileno())
+    for g, o in lay.offs.items():
+        base = np.load(out / f"{g}.npy", mmap_mode="r")[-1]
+        _grow_npy(out / f"{g}.npy", o[1:] + base)
+    _grow_npy(out / "status.npy", lay.status)
+    _write_json(out / "packed.json", json.loads((out / "packed.json").read_text()) | {"molecules": n + len(refs)})
     return np.arange(n, n + len(refs))
 
 

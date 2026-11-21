@@ -174,7 +174,7 @@ def test_append_maps_catalogue_rows_to_store_rows_appending_only_what_the_store_
     # A dead call: its journal written and its records committed (S5 at row 5), its map never written.
     pl.concat([pl.read_parquet(dest / "appended.parquet"),
                pl.DataFrame({"smiles": ["S5"], "row": [5]}, schema_overrides={"row": pl.Int64})]).write_parquet(dest / "appended.parquet")
-    append_store(dest / "packed", [(store, 0)], tmp_path / "scratch")
+    append_store(dest / "packed", [(store, 0)])
     r = append(dest, np.array([17, 18]), smiles_of, log=quiet)
     assert r["row"].to_list() == [5, 6] and r["appended"].to_list() == [False, True] and asked[-1] == ["S6"]
     assert len(PackedStore(dest / "packed")) == 7

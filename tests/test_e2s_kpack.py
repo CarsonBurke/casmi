@@ -495,17 +495,16 @@ def test_read_ahead_asks_for_exactly_the_records_and_peaks_and_leaves_them_as_th
     assert all((np.array(x) == b).all() for x, b in zip((store.code, store.atom_feat, ps.mz, ps.feat), before, strict=True))
 
 
-@pytest.mark.parametrize("chunk", [kpack.GROW_CHUNK_BYTES, 1])
-def test_append_store_equals_packing_everything_at_once(packed, tmp_path, monkeypatch, chunk):
+@pytest.mark.parametrize("chunk", [8192, 1])
+def test_append_store_equals_packing_everything_at_once(packed, tmp_path, chunk):
     """Packing some records then appending the rest, in place, gives the store packing them all at once, file by
-    file and byte for byte; the rows returned are the appended ones. Also with each column streamed a row at a time."""
-    monkeypatch.setattr(kpack, "GROW_CHUNK_BYTES", chunk)
+    file and byte for byte; the rows returned are the appended ones. Also packed a record a chunk."""
     store, _ = packed
     refs = [(store, i) for i in range(len(store))] + [(store, 1), (store, 0)]
     pack_store(refs, tmp_path / "whole")
     pack_store(refs[:3], tmp_path / "grown")
-    rows = append_store(tmp_path / "grown", refs[3:], tmp_path / "scratch")
-    assert rows.tolist() == list(range(3, len(refs))) and not (tmp_path / "scratch").exists()
+    rows = append_store(tmp_path / "grown", refs[3:], chunk)
+    assert rows.tolist() == list(range(3, len(refs)))
     for f in sorted((tmp_path / "whole").iterdir()):
         assert f.read_bytes() == (tmp_path / "grown" / f.name).read_bytes(), f.name
     assert len(PackedStore(tmp_path / "grown")) == len(refs)
@@ -525,6 +524,6 @@ def test_an_append_that_died_part_way_is_rolled_back_before_the_next(packed, tmp
     _grow_npy(g / "atom_off.npy", np.load(tmp_path / "dead/atom_off.npy")[1:] + np.load(g / "atom_off.npy")[-1])
     with open(g / "frag_lo.npy", "ab") as f:  # bytes written, header not yet rewritten
         f.write(b"\0" * 24)
-    append_store(g, refs[2:], tmp_path / "scratch")
+    append_store(g, refs[2:])
     for f in sorted((tmp_path / "whole").iterdir()):
         assert f.read_bytes() == (g / f.name).read_bytes(), f.name

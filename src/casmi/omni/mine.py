@@ -93,7 +93,6 @@ import argparse
 import inspect
 import json
 import math
-import os
 import shutil
 import subprocess
 import time
@@ -466,7 +465,7 @@ def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT 
         (dest / f).symlink_to((groups / f).resolve())
     subprocess.run(["cp", "-r", "--reflink=auto", groups / "packed", dest / "packed"], check=True)
     cache = MolStore(mol_cache())
-    rows = append_store(dest / "packed", [(cache, int(i)) for i in at["idx"].to_numpy()], dest / "append_scratch")
+    rows = append_store(dest / "packed", [(cache, int(i)) for i in at["idx"].to_numpy()])
     assert (rows == at["row"].to_numpy()).all()
     log_t("packed")
     cands = (cands.join(at.select("smiles", srow="row"), on="smiles", how="left", maintain_order="left")
@@ -586,8 +585,7 @@ def append(dest: Path, prows: np.ndarray, smiles_of: Callable[[np.ndarray], list
             got = pl.DataFrame({"smiles": found["smiles"], "new_row": np.arange(n, n + len(found), dtype=np.int64)})
             write_parquet(pl.concat([done, got.rename({"new_row": "row"})]), journal)
             cache = MolStore(mol_cache())
-            rows = append_store(dest / "packed", [(cache, int(i)) for i in found["idx"].to_numpy()],
-                                dest / f"append_scratch_{os.getpid()}")
+            rows = append_store(dest / "packed", [(cache, int(i)) for i in found["idx"].to_numpy()])
             assert (rows == got["new_row"].to_numpy()).all()
             new = (new.join(got, on="smiles", how="left", maintain_order="left")
                    .with_columns(pl.coalesce("row", "new_row").alias("row")).drop("new_row"))
