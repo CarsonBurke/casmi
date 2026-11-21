@@ -64,7 +64,7 @@ def serve(table: Path, queries: Path, store: Path, ckpt: Path, work: Path, out: 
         raise ValueError(f"{queries} repeats a qid")
     if missing := t["qid"].unique().filter(~t["qid"].unique().is_in(q["qid"].cast(t.schema["qid"]).implode())).len():
         raise ValueError(f"{missing} of {table}'s queries are not in {queries}")
-    ids = q["spectra"].explode().drop_nulls()
+    ids = q["spectra"].explode(empty_as_null=False)
     if len(ids) and (ids.min() < 0 or ids.max() >= len(spectra)):
         raise ValueError(f"{queries} names spectra outside {store}")
     q = readable_queries(q, spectra, t.schema["qid"])
