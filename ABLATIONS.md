@@ -22764,3 +22764,14 @@ Caveats:
 - The seed SDs have 2 df, so the z values are rough, but the np·non interval excludes 0. nosub is not adopted as the
   lab's base.
 - Per the rule, reads go to seed bags. The bag-k SDs come from `inc-s3`…`s7` (running).
+
+**How arms are read from here: screen, then confirm on bags.** Pre-registered before the bag SDs are in.
+- Every arm is fitted once (seed 0) and read against `inc`@R as now. Each population's delta sits beside the
+  single-seed delta SD, √2 × the incumbent's seed SD at that rung.
+- An arm is settled on the screen if, on every population the guard or the decision reads, the bar lies more than 2
+  delta-SDs from its point estimate. A clear fail ends it, and so does a clear miss of the selection bar.
+- Arms whose verdict lies within 2 delta-SD of a bar get seeds 1-3. Their bag-4, against `inc`'s bag-4
+  (`inc&inc-s1&inc-s2&inc-s3`), is the read that counts, with the bag-4 SD beside it.
+- So bags are spent where noise can change a decision, not on every arm.
+- Shortlisted candidates are always read as bag-4. The release recipe is then a bag-4 if bag-4 beats bag-1 by more
+  than its SD on the populations that matter. Otherwise it is one model.
