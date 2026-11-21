@@ -1769,3 +1769,24 @@ is the prior2 M1 ABLATIONS entry. [Reader](../scripts/prior2/series_start.py).
 bench-v3 NP C2 baseline receipt. It binds the signed strict bench
 inverse and eval_v2g pool ordinals to prior/inverse aggregates on
 known and all-row truth-formula scopes. [Reader](../scripts/prior2/v3_np_start.py).
+
+`data/tmp/prior2_20261121/donors-v1/` is the 8.5 MiB donor census.
+`lotus-census.parquet` holds linked land-plant reports with indexed
+formulas, keyed by standard key, formula, taxon and reference.
+`measurement-census.parquet` holds independent roster-v2 owner/source
+records from MassBank, RIKEN and Enveda-180. `formula-support.parquet`
+counts eligible catalogue representatives per formula group before the
+additional family veto. The signed receipt records source and copy
+counts. The training admission consumes these as preliminary inputs.
+[Builder](../scripts/prior2/census.py) ·
+[Receipt](../data/tmp/prior2_20261121/donors-v1/census.json).
+
+`data/tmp/prior2_20261121/admitted-v1/` is the 4.0 MiB positive
+admission release. It stores LOTUS and MassBank/RIKEN cases by
+catalogue representative and formula, a per-row veto ledger, and
+the signed held skeleton, packed Morgan and multicycle-core arrays
+used for fitting controls. The builder can add held drawings
+missing from the packed digest store to the shared
+`held_skeleton_certificate-v1` cache keyed by drawing using the
+same registered certificate. [Builder](../scripts/prior2/admit.py) ·
+[Receipt](../data/tmp/prior2_20261121/admitted-v1/admission.json).

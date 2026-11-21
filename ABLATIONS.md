@@ -22004,3 +22004,193 @@ It still performs the 1.24 GB release hash and the shared key-cache
 lookup. The point estimates agreed to 1e-12. GPU use was zero.
 [Reader](scripts/prior2/v3_np_start.py) ·
 [Receipt](data/tmp/prior2_20261121/v3_np_start.json)
+
+### Prior2 donor and support census registration
+
+Read raw LOTUS land-plant records and the signed roster-v2 measured
+training register before constructing model controls. LOTUS is the
+strict occurrence target because it links a specific organism and
+reference to a structure. COCONUT puts organisms and DOIs in separate
+lists, so it cannot supply the same supervision without inventing
+links. Require a land-plant lineage, an identified taxon and an
+identified reference. Collapse DOI and Wikidata aliases with witnessed
+links, then deduplicate records. Report how this changes counts and
+formula coverage. Count measurement cases by source and formula on
+the signed train roster, using the existing copy ledger and a
+consistent source assignment for mirror components. Exclude sources
+on unresolved or disallowed provenance. Distinguish preliminary
+catalogue support and guard-role losses from the later exact
+identity/scaffold/Morgan veto on all admitted training choices.
+
+Predict 70k–210k distinct qualifying LOTUS standard keys, at least
+50k with a formula supported by the catalogue, and many more
+unrepresented structures in the measured corpus than the overlap
+between its public and plant-report cases. Predict the guard will
+remove more than 5% of the plant records that match a measured
+owner. Formula overlap does not imply candidate or cohort overlap.
+The census will count per-source unique identities, admissible
+source–identity pairs, raw distinct formula groups and role-mask
+eligible formula-candidate counts. Counts before the family veto
+are an upper bound on model support.
+
+Minimum work is one narrow gzip projection, passes over signed
+roster and mirror metadata and indexed catalogue count lookups.
+No graph parsing or new model training in this census. Forecast
+25–100 CPU-s, at most 1.4 GiB peak anon including input joins, and
+up to 1.3 GB physical reads, with zero GPU. Cap at 2 GiB, no swap,
+and two Polars threads inside an idle unnamed agents.slice scope.
+
+For model reads, report NP and Enveda series, strict bench-v3 NP C2
+and pub C2. Use canonical annotation as COCONUT or LOTUS membership
+anywhere on the known aliases of the metric truth, and keep publication
+obscurity separate. The historical NP-first versus prior board probe
+implies about .78 annotated among C1/C2 under its old transport
+assumptions (conditional 90% range .57–1). The later np_head masks
+the predicted head and rows_not_pubchem measures absent-PubChem
+credit. Neither identifies C2 annotation. Report paired C2 deltas
+at annotated fractions .40, .60, .78 and .90, both observed
+strata and any break-even fraction. Vary the NP/pub proxy composition
+separately and expose unsupported cells. The .119 prior probe anchors
+obscurity under its model. Scaling to total RR uses a separate C2
+share .55 [.38, .69] and is a scenario only.
+
+Freeze referenced-rival membership at the best non-truth metric
+key under a common guarded baseline. Require an independent,
+guard-eligible reference before calling the rival referenced.
+Report added head promotion, reference-stratified paired RR,
+and the within-group contrast between evidence + old and evidence
++ old + ascertainment. The ascertainment feature specification
+excludes any library membership, counts, reference availability,
+similarity or copy-group information at inference. Acquisition
+metadata and mirrors are target construction only.
+
+**Donor census result.** The LOTUS release contains 709,740 records.
+The land-plant class and taxon/reference filter admits 533,298 linked
+rows and 439,583 unique structure–taxon–reference reports on
+94,779 standard keys. Of those, 93,244 keys have an indexed formula
+in 15,700 groups. This verifies formula coverage. Exact catalogue
+identity support and held-family losses remain to be measured.
+Of 8,111 LOTUS keys with a measured-corpus alias witness, 2,607
+(32%) map to a CLEAN_SERIES-vetoed owner. This is a lower-bound
+census of the broader exclusion and usefully large relative to the
+prediction. Most LOTUS keys have no measured owner witness.
+
+On the signed roster-v2 training register, the usable catalogue
+MassBank and RIKEN source labels go from 5,455 and 6,913 unique keys
+to 4,346 and 5,745 respectively after dropping groups with a
+cross-source or cross-identity copy. Enveda-180 changes from
+165,201 to 165,196. Use MassBank and RIKEN as separate direct
+ascertainment populations and leave the synthetic Enveda distribution
+out of their fit. Copy closure here uses the archived mirror rule,
+which cannot certify every processed copy. Require identity/family
+separation when holding out MassBank or RIKEN for calibration.
+
+Across the three source supports and LOTUS formulas, there are
+38,271 groups and 40.82M nonradical catalogue representatives
+before the additional training-family veto. Median group width is
+279, with p90 2,730 and p99 11,727. The formula widths and sparse
+positive counts rule out materialising a list per source report.
+Deduplicate formula/candidate features and use equal-probability
+sampled choice sets for fitting. Read complete formula buckets for
+calibration by source and roster width.
+
+The completed run used 14.16 CPU-s, .91 GiB peak anon, 1.34 GiB
+process RSS and 1.11 GB physical reads, with no GPU. An initial
+land-plant selector missed LOTUS's Streptophyta convention. The
+follow-up projection hit its memory cap. The final code streams the
+gzip input with bounded batches, requires a land-plant class within
+Streptophyta, and computes the membership mask once before aggregation.
+[Builder](scripts/prior2/census.py) ·
+[Receipt](data/tmp/prior2_20261121/donors-v1/census.json)
+
+**Positive admission registration.** Map each eligible LOTUS key
+and formula to its actual catalogue representative, without inserting
+absent keys. Guard both LOTUS and measurement positives using the
+signed role mask and the full identity/scaffold and direct Morgan
+screen intended for negative controls. Use all bench-v3 evaluation
+truths as additional family anchors. Include whole-source reference
+drawings and veto measured held keys even outside the catalogue.
+Cross-check lookup by verifying type/shape and a per-stage
+ledger. Predict 80k–93k LOTUS keys with a catalogue mapping and
+a 15–35% veto on matched LOTUS keys; expect measured source
+attrition to be smaller because the roster already guards series.
+The minimum is indexed standard-key/formula mapping, packed Morgan
+reads for the eligible positives/anchors, and cached scaffold
+queries, computing any cache misses only once. Catalogue arrays
+and caches dominate physical I/O. Price 90–430 CPU-s, peak anon
+.9–2.1 GiB, physical reads ≤5 GB, zero GPU. Use a 3 GiB idle
+agents.slice scope with at most four workers and no swap.
+
+**Fit and calibration registration.** Use source-specific conditional
+logits on shared Morgan features. Keep this first fit structure-only
+to isolate chemical generalisation and to prevent any measurement
+availability shortcut. Hold all RIKEN outcomes and publications in a
+deterministic 10% reference-ID partition out of the shared fit. Exclude
+their physical identities and families from both task heads' positives
+and controls. Fit plant occurrence on the remaining LOTUS reports,
+giving each publication total weight one, and the measurement head on
+independent MassBank keys. Hold the synthetic Enveda source aside.
+
+For each surviving formula, generate a uniformly ordered sequence of
+eligible representatives. Keep the first 17 and take the first 16
+excluding the case. A set with fewer independent rivals uses all that
+remain. Reusing the draw across cases of a formula preserves the
+uniform sampled conditional likelihood for each case. The index
+applies the same strict guard to every draw and evaluates each
+distinct representative once per pass.
+
+For each held source take up to 24 cases from each of the four
+predeclared formula-width strata (≤100, 101–500, 501–2,500, >2,500).
+Use inverse selection fractions for calibration, full guarded
+formula alternatives, and two formula-disjoint calibration folds.
+Read conditional log loss vs uniform and source-weighted RR@25.
+Publish production temperatures from the whole held donor set only
+after the cross-calibrated read. Predict both heads improve uniform
+held-source log loss, with the plant head improving at least .20 nat
+and MassBank→RIKEN at least .05 nat. The score remains a proxy for
+public reporting or source ascertainment. It gives no private
+population prevalence.
+
+Admission cost is dominated by cached geometry lookups and the
+subset of previously uncached multicyle drawings. Use the positive
+admission's actual per-row price to tighten the estimate before
+launching. The conservative work bound is about 1M distinct rows
+across drawn controls and full held buckets. Minimum is their
+packed bits, exact guard searches and absent scaffold-cache rows.
+Forecast 240–1,400 CPU-s for the choice build, ≤2.3 GiB anon plus
+shared file cache, and at most four workers. Use a 3.5 GiB idle
+ceiling with no swap. A fitting pass walks about 16 alternatives
+per case and a single sparse feature matrix, with no data
+materialisation beyond the requested candidate union. Forecast
+30–240 CPU-s and <1.5 GiB anon for both heads, full calibration and
+final writes. No GPU work. Reprice after the exact row census.
+
+**Positive admission result.** Of the 93,244 LOTUS standard keys
+with indexed formulas, the exact key/formula projection yields
+92,350 distinct catalogue representatives. After the outer guard,
+58,238 remain (36.9% removed). MassBank retains 2,890 of 4,346
+and RIKEN 3,597 of 5,745. Across the union of physical representatives
+the first exclusion comes from roles (5,809), skeleton or unresolved
+identity (1,871), exact Morgan family or unresolved fingerprint
+(10,139), and specific multicycle core (18,090). Alias drawings
+inherit the strictest decision for their metric representative.
+The guard uses the signed series, WFSR/Tübingen, bench-v3 and
+Zenodo embargo witnesses. The additional bench-v3 and Zenodo
+anchors are part of the prior's guard recipe.
+
+The exact run took 50.55 CPU-s, .67 GiB peak anon, 2.09 GiB
+process RSS and 14.04 GB physical reads. CPU and anonymous memory
+were below forecast. Physical reads exceeded the 5 GB forecast;
+sparse, synchronous faults across the compressed isomer arrays
+dominated elapsed work. Use bounded concurrent preadv of coalesced
+packed-fingerprint extents for choice builds and scoring, within the
+same agents.slice limits. The fit build's planned physical ceiling
+is 28 GB across input verification, packed reads, strings and cache
+lookups. Its CPU and anon ceilings remain as registered above.
+One failed admission found zero packed fingerprints for held
+structures outside the isomer representation. Those held fingerprints
+now use the existing shared Morgan cache. Candidate drawings with a
+missing guard witness fail closed.
+
+[Admission builder](scripts/prior2/admit.py) ·
+[Receipt](data/tmp/prior2_20261121/admitted-v1/admission.json).
