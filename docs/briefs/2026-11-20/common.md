@@ -178,3 +178,21 @@ Consequences: neither held panel is known to match the hidden set; keep reading 
 acquisition, np-series for NP chemistry transfer) plus v3 by source/class, and do not weight them numerically.
 Polarity: on v3 e180 C2 the .510 order scores .797 on negative-only bags vs .860 positive-only (-.039 after
 matching scan counts); 6.75% of rehearsal bags are negative-only and 24.25% mixed.
+
+## GPU job hygiene (lead, after ~40 GPU-min lost today to avoidable failures)
+- Persist raw model outputs immediately after the GPU work, before any post-processing; post-process on CPU.
+- Stage host-side inputs outside the lease; a GPU job should start computing within seconds.
+- Exercise the full job path (including the final write) on a tiny real input on CPU before queuing.
+- Checkpoint at least every 5 minutes of training so a killed slice keeps its progress.
+
+## GPU sharing (lead)
+The GPU runs one mlq job at a time only because every job declares `--max-parallel-runs 1`. A job whose peak GPU
+memory is under ~12 GB, or that is host-bound (reads, scoring, small models), should declare
+`--max-parallel-runs 2` (or 3 if under ~8 GB) so it can share the 5090 with another such job. Keep 1 for large
+training runs that saturate the GPU (judge base) and for timing benchmarks.
+
+## Aim (user, restated)
+The goal is the model that gets as close to 100% on the board as possible, not the next +.01-.05. The spectra carry
+the information (references reach ~.9) and some truths are absent from every catalogue. Judge designs by whether
+they can approach that ceiling, not by whether they beat .510 next week; incremental board-transfer arithmetic is a
+tool for choosing submissions, not for choosing research directions.
