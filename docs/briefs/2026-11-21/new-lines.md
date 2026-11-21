@@ -159,3 +159,10 @@ fragment penalty charges an ordinary even-electron one-H shift as much as an ext
 Remember the audit's caution: inverse gains have mostly washed out downstream (the list objective's raw +.249 on NP
 reached +.035 at stage 2). So every arm reads standalone and through the fused ranker, on bench v3 np, pub and e180
 C2 under strict HELD_EXCLUDE, known and all rows, with the canonical-drawing read beside the issued one.
+
+### joint: closed (lead, 2026-11-21; ABLATIONS "Joint line", merged e496604)
+Over the bare inverse, realistic joint scoring helps on bench v3 np (+.049 [+.010, +.090], placebo +.008). Over the
+strongest clean stack (inverse plus catalogue prior, .907) nothing helps, not even the oracle with every neighbour's true
+structure (+.003 [−.013, +.023]). Related NPs are popular NPs, so relatedness duplicates the prior. The one regime left
+(a related batch with obscure truths) exists in no local set, and the visible test reads unrelated (detector .045 against
+np .186), so a gated term can't be checked and isn't built.
