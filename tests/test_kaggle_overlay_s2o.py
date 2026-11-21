@@ -182,6 +182,44 @@ def test_queries_without_a_readable_spectrum_are_null_by_design_but_bounded(tree
     assert done.returncode != 0 and "read nothing of" in done.stderr
 
 
+def test_withheld_analog_features_leave_out_only_the_candidates_own_structure(tree):
+    done = run(tree, """
+        import numpy as np
+        from casmi.analogs import FEATURES, _feature_chunk
+        from casmi.chem import pack_morgan
+
+        # Fingerprints as CSR rows of on-bit indices; rows 0-3 are candidates A-D, rows 4-6 the analogs' structures.
+        bits = [[1, 2, 3], [1, 2, 9], [5, 6], [7], [1, 2, 3], [1, 2, 9, 10], [5, 6, 11]]
+        off = np.cumsum([0, *map(len, bits)])
+        idx = np.concatenate(bits).astype(np.uint16)
+
+        class Fps:
+            def arrays(self):
+                return idx, None, off
+
+        # query 0: analogs A (sim .9), B' (.6) and C' (.5): candidate A is the top analog, B and C are not analogs;
+        # query 1: one analog, D itself, so D withheld has none.
+        qid = np.array([0, 0, 0, 1])
+        keys = np.array(["A", "B", "C", "D"])
+        a_qid, a_key, a_sim = np.array([0, 0, 0, 1]), np.array(["A", "Bx", "Cx", "D"]), np.array([.9, .6, .5, .7])
+        a_fp = pack_morgan(idx, off, np.array([4, 5, 6, 3]))
+        rows = np.arange(4)
+        plain = _feature_chunk(qid, Fps(), rows, a_qid, a_fp, a_sim)
+        both = _feature_chunk(qid, Fps(), rows, a_qid, a_fp, a_sim, keys=keys, a_key=a_key)
+        n = len(FEATURES)
+        assert np.array_equal(both[:, :n], plain, equal_nan=True)  # ana_* are the frozen ones
+        assert np.array_equal(both[1:3, n:], plain[1:3], equal_nan=True)  # not an analog: nothing withheld
+        # A against B' and C' alone: Tanimoto .4 (2 bits of 5) and 0, sims .6 and .5
+        w = np.array([.6, .5]) ** 4 / (np.array([.6, .5]) ** 4).sum()
+        np.testing.assert_allclose(both[0, n:], [.4 * .6, .4 * w[0], .4, .4, .9], rtol=1e-6)
+        assert np.isnan(both[3, n:n + 4]).all() and both[3, n + 4] == np.float32(.7)
+        assert plain[0, 0] == np.float32(.9) and plain[3, 0] == np.float32(.7)  # each its own top analog, unwithheld
+        print("ok")
+    """)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "ok"
+
+
 def test_rank_features_derive_the_omni_features_s2o_reads(tree):
     done = run(tree, """
         import polars as pl

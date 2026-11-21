@@ -154,9 +154,11 @@ def stage1_evidence(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumS
         analogs = search_analogs(queries.select("qid", "spectra"), qstore, index, workers, rows=True)
         work.mkdir(parents=True, exist_ok=True)
         analogs.write_parquet(work / "analogs.parquet")
-    mol_smiles = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "smiles"])
+    # ana_* as the frozen stage 1 reads them, and anb_* (each candidate's own structure withheld) for S2o-nbL's
+    # stage 2, in one pass: they differ only on candidates that are one of their query's analogs.
+    mol_smiles = pl.read_parquet(ROOT / "data/corpus/structures.parquet", columns=["mol_id", "smiles", "key"])
     tables.append(analog_features(pool.select("qid", "ik14", "smiles"), analogs, mol_smiles.cast({"mol_id": pl.Int64}),
-                                  workers))
+                                  workers, withhold_own=True))
     done("analog features")
     evidence = pool.select(KEYS)
     for scores in tables:

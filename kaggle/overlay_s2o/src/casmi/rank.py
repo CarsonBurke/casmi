@@ -76,7 +76,10 @@ FLAGS = ("in_pubchem", "in_coconut", "in_lotus", "in_library", "generated", "gui
 SCORES = ("prior", "inv_mean", "inv_max", "xe_mean", "xe_max", "joint_mean", "joint_max", "fwd_ll", "fwd_ll_mean", "fwd_explained", "fwd_score", "fwd_readout", "comb_readout", "omni_score", "omni_novel_bonus", "lib_sim_max", "lib_sim_mean",
           "lib_frag_max", "ana_max", "ana_wmean", "ana_t1", "ana_tmax5",
           # An omni network's score parts (`casmi.omni.evaluate`'s channels), which S2o's stage 2 reads.
-          "omni_total", "omni_ll", "omni_r_cell", "omni_r_list", "omni_spec_max", "omni_spec_mean", "omni_spec_min")
+          "omni_total", "omni_ll", "omni_r_cell", "omni_r_list", "omni_spec_max", "omni_spec_mean", "omni_spec_min",
+          # The analog features with the candidate's own structure withheld (`casmi.analogs.WITHHELD`), which
+          # S2o-nbL's stage 2 reads in place of ana_*.
+          "anb_max", "anb_wmean", "anb_t1", "anb_tmax5")
 # Scores of a query rather than a candidate (`casmi.omni.score`: the probability that the truth is not
 # among the known candidates), read unrelativised; under a model's name as `SCORES` are.
 QUERY_SCORES = ("omni_p_novel",)
@@ -133,7 +136,7 @@ def feature_exprs(cands: pl.DataFrame) -> tuple[pl.DataFrame, dict[str, pl.Expr]
     for c in FLAGS:
         if c in df.columns:
             add(c, pl.col(c).cast(pl.Float64))
-    for c in ("np_likeness", "seed_np_likeness", "n_routes", "ana_s1", "guided_sim", "guided_routes", "spec_n"):
+    for c in ("np_likeness", "seed_np_likeness", "n_routes", "ana_s1", "anb_s1", "guided_sim", "guided_routes", "spec_n"):
         if c in df.columns:
             add(c, pl.col(c).cast(pl.Float64))
     # Query-level scores (the same for every candidate of a query, so read as they are, not relativised).

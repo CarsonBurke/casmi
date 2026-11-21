@@ -120,13 +120,16 @@ FROZEN_W1_UPDATES = (
     "cache.py", "usage.py", "molgraph.py", "structure/__init__.py", "structure/graph.py",
     "fingerprint_bits.py", "generate/guided.py", "inverse/catalogue.py",
 )
-# The frozen W1 tree's files S2o's stage 2 changes (submit.py's omni hook, rank.py's omni features), and the
-# features those add to the frozen stage 2's: omni's seven score channels relativised as `casmi.rank.SCORES` are,
-# and the count of the spectra omni read.
+# The frozen W1 tree's files S2o's stage 2 changes (submit.py's omni hook and its analog call, rank.py's omni and
+# withheld-analog features, analogs.py's withholding), and the features those add to the frozen stage 2's: omni's
+# seven score channels relativised as `casmi.rank.SCORES` are, and the count of the spectra omni read. S2o-nbL also
+# reads the analog features with each candidate's own structure withheld (anb_*) in place of ana_*.
 S2O_PATCH = ROOT / "kaggle/overlay_s2o/src"
+RELATIVE = ("", "_gap", "_pct", "_fgap", "_fmax_gap", "_fmean")
 OMNI_SCORES = ("omni_total", "omni_ll", "omni_r_cell", "omni_r_list", "omni_spec_max", "omni_spec_mean", "omni_spec_min")
-S2O_FEATURES = frozenset({"spec_n", *(f"{c}{suffix}" for c in OMNI_SCORES
-                                      for suffix in ("", "_gap", "_pct", "_fgap", "_fmax_gap", "_fmean"))})
+S2O_FEATURES = frozenset({"spec_n", *(f"{c}{suffix}" for c in OMNI_SCORES for suffix in RELATIVE)})
+WITHHELD_FEATURES = frozenset({"anb_s1", *(f"anb_{c}{suffix}" for c in ("max", "wmean", "t1", "tmax5")
+                                           for suffix in RELATIVE)})
 # omni's release: its commit's `src` read from the run's tree beside W1's, with the overlay's pack driver at its top;
 # files omni opens under that tree (its checkpoint's recorded fwd-v2, the corpus's adduct vocabulary its edge count
 # reads) by where the W1 tree holds them; its read's precision (the T4 that scores a submission has no bf16).
@@ -500,7 +503,7 @@ def extract(commit: str, path: str, dst: Path) -> None:
 def stage_s2o(out: Path, boosters: Path, omni_commit: str) -> dict:
     """Make the frozen W1 copy at `out` serve S2o: `S2O_PATCH` over its source (only over the files it was cut from,
     `base.json` beside it), `boosters`' fold*.txt in place of its stage-2 boosters (whose features must be the frozen
-    ones plus `S2O_FEATURES`, nothing else) and omni's release at data/models/omni, where the patched submit.py finds
+    ones plus `S2O_FEATURES`, and for S2o-nbL `WITHHELD_FEATURES`, nothing else) and omni's release at data/models/omni, where the patched submit.py finds
     it: `omni_commit`'s `src` (this repository's), whose serve call (`casmi.omni.serve`) reads the channels, the
     checkpoint S2o's channels came from (its contract's `omni_checkpoint`) and omni.json (`OMNI_PRECISION`). The serve
     call must import from its own tree.
@@ -522,8 +525,11 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str) -> dict:
     if len(names) != 1:
         raise ValueError("S2o's fold boosters read different features")
     added = set(next(iter(names))) - set(lgb.Booster(model_file=str(frozen[0])).feature_name())
-    if added != S2O_FEATURES:
-        raise ValueError(f"S2o's features beyond the frozen stage 2's are not omni's: {sorted(added ^ S2O_FEATURES)}")
+    withheld = bool(added & WITHHELD_FEATURES)
+    expected = S2O_FEATURES | WITHHELD_FEATURES if withheld else S2O_FEATURES
+    if added != expected:
+        reads = "omni's and the withheld analogs'" if withheld else "omni's"
+        raise ValueError(f"S2o's features beyond the frozen stage 2's are not {reads}: {sorted(added ^ expected)}")
     fitted = json.loads((boosters / CONTRACT).read_text())["receipt"]["config"]["omni_checkpoint"]
     if len(fitted) != 1 or not (ROOT / fitted[0]).is_file():
         raise ValueError(f"S2o's contract names no one omni checkpoint here ({fitted})")
@@ -552,7 +558,7 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str) -> dict:
         snapshot(release, out / "data/models/omni", exclude=("__pycache__",))
     snapshot(checkpoint, out / "data/models/omni" / checkpoint.name)
     return {"boosters": str(boosters), "folds": {f.name: file_digest(f)["sha256"] for f in folds},
-            "features": len(next(iter(names))), "omni": header, "omni_checkpoint": fitted[0],
+            "features": len(next(iter(names))), "withheld_analogs": withheld, "omni": header, "omni_checkpoint": fitted[0],
             "omni_ckpt_sha256": file_digest(checkpoint)["sha256"],
             "patch": {str(f.relative_to(S2O_PATCH)): file_digest(f)["sha256"] for f in sorted(S2O_PATCH.rglob("*.py"))}}
 
