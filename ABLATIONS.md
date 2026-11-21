@@ -23774,3 +23774,67 @@ A red team found no join or index bug, but the reading does not stand as compute
   - At least half of omni's NP-like pair losses are on pairs the oracle separates (model-side headroom).
 
 **Price.** CPU, a few minutes, under 4 GB, agents.slice, niceness 0.
+
+**Results: corrected bound and npchem's decomposition** (`ebound2.py`, registered 0a93fb5). Regime: S2 and memo kgroups members outside e180, strict HELD_EXCLUDE; omni-kin2's u read 2822. Variant B (other-library references) is primary: 117 NP-like and 173 synthetic members, 334 and 601 pairs. Variant A: 181 and 765 members. Host: 70 CPU-s and 1.75 GiB peak per run, six runs with the fixes below; no GPU.
+
+A red team (independent subagent) checked the first run. Three fixes went in before these numbers, and two reads were added post hoc:
+- **Fix:** sugar multisets were keyed by unit atom count, which depends on linkage (hesperidin {9,10} against neohesperidin {10,10}). They are now keyed by ring size, ring and exocyclic carbons, and every O bonded to them.
+- **Fix:** the decomposition's > .99 filter now uses x's full spectrum, as the oracle does, not its top 50 peaks.
+- **Fix:** `remove()` set boundary-atom H counts after index-shifting deletions. It now sets them before.
+- **Post-hoc read:** informative pairs only. The truth's best reference must reach .1 or .3 similarity on some query. 39 NP-like pairs whose truth never reaches .1 carry 19 of the 32.5 NP-like confusion units, mostly 0 against 0 ties.
+- **Post-hoc read:** peak controls of the same size, drawn at random from all of x's peaks or from the other classes only.
+
+**Corrected-bound predictions, scored.** Each cell gives the point estimate with its member-clustered 95% interval.
+
+| Read | B, all pairs (registered) | B, truth ≥ .1 | B, truth ≥ .3 | A, all pairs |
+|---|---|---|---|---|
+| NP / synthetic pair confusion | .097 / .012 (8.4×) | .045 / .003 | .039 / .003 | .045 / .002 (26×) |
+| Confusion units, NP / synthetic | 32.5 / 7 | 13.5 / 2 | 11.5 / 2 | 23 / 5 |
+| Gap, oracle | .092 [.054, .135] | .050 [.020, .082] | .042 [.014, .071] | .054 [.031, .079] |
+| Gap, omni (same pairs) | .097 [.062, .134] | .084 [.045, .126] | .086 [.048, .127] | .105 [.074, .140] |
+| Gap ratio | .95 [.50, 1.65] | .59 [.26, 1.09] | .48 [.18, .91] | .52 [.30, .82] |
+| Share of omni's NP losses on oracle-separated pairs | .69 [.50, .88] | .71 [.50, .93] | .71 [.50, .92] | .84 [.71, .94] |
+| Share of oracle NP confusions omni gets right | .75 [.56, .91] | .56 [.29, .86] | .48 [.20, .83] | .65 [.41, .85] |
+
+- **Confusion ratio 3-6×: miss, high.** It is 8.4× in B and 26× in A. Synthetic confusion is 2 to 7 units, so no ratio is stable: on informative pairs, B's bootstrap upper bound is unbounded. Read it as "NP-like confusion is an order of magnitude above synthetic", not as a number.
+- **Gap ratio .45-.75: miss as registered (.95). Inside the band once zero-evidence pairs go (.59, .48).** Variant A sits at .52 and then .42. The registered .95 is inflated by pairs where neither candidate has a usable reference, and the oracle scores those as coin flips. All intervals are wide (117 NP-like members). The reading stays a range: about half of omni's NP-like gap matches the measured-reference oracle's.
+- **Model-side headroom ≥ half: holds.** Omni's NP-like pair losses on pairs the oracle separates are .69-.71 in B and .84 in A, and that holds on informative pairs.
+- Omni gets right about half of the oracle's informative NP-like confusions (.48-.56). So the two fail on largely different pairs. The oracle is not a pairwise upper bound, and the gap ratio compares magnitudes, not an irreducible share.
+
+**Rival types (B pairs, after the typing fix).**
+
+| Type | NP-like pairs (share) | Oracle confusion | omni beat rate |
+|---|---|---|---|
+| Different scaffold | 213 (.64) | .073 | .080 |
+| Aglycone isomer | 37 (.11) | .176 | .081 |
+| Regio (stripped-core MCS ≥ .85) | 38 (.11) | .066 | .079 |
+| Same stripped scaffold | 35 (.10) | .143 | .000 |
+| Acyl position | 8 (.02) | .375 | .250 |
+| Sugar position | 3 (.01) | .000 | .333 |
+
+- Synthetic pairs: 97% different scaffold, at oracle .010 and omni .002.
+- The remaining same-aglycone pairs typed regio are C- against O-glycosides, pyranose against furanose pentoses, and 2'-C- against 2'-O-methyl nucleosides.
+- The oracle has trouble with acyl-position, aglycone-isomer and same-scaffold pairs. Omni is not worse there.
+- Most of omni's NP-like losses come from the different-scaffold majority, where omni (.080) and the oracle (.073) lose at the same rate on largely different pairs.
+
+**npchem's decomposition.** B, [M+H]+ and [M-H]-, 710 NP-like and 1,648 synthetic (pair, query) rows. Peak classes are by the two candidates' ≤ 3-cut fragment spaces.
+
+| | Shared | H-shift | Distinct formula | Unexplained | All peaks |
+|---|---|---|---|---|---|
+| NP-like, sqrt-intensity share | .42 | .12 | .17 | .29 | |
+| Synthetic, sqrt-intensity share | .29 | .15 | .42 | .14 | |
+| NP-like, separation | .77 | .78 | .82 | .81 | .84 |
+| Synthetic, separation | .85 | .84 | .92 | .83 | .93 |
+| NP-like, minus random peaks of the same size | -.04 [-.09, .01] | -.03 [-.07, .02] | +.04 [.00, .09] | +.03 [-.02, .08] | |
+| NP-like, minus other-class peaks of the same size | -.03 [-.06, .00] | -.01 [-.06, .03] | -.02 [-.06, .02] | +.02 [-.02, .05] | |
+| Synthetic, minus random peaks of the same size | -.03 [-.06, .01] | -.01 [-.03, .02] | +.04 [.01, .07] | -.02 [-.06, .03] | |
+
+- **Sugar position (distinct share < .10, H-shift strongest): untestable.** There are 3 pairs and 7 rows in B coverage. The distinct share is .11 and H-shift separates worst (.25 on 7 rows).
+- **Different scaffold, most separation in distinct formulas: synthetic only.** Synthetic distinct-formula peaks beat random peaks by .04 [.01, .07]. NP-like different-scaffold pairs show no class above random (each within ±.02).
+- **NP-like unexplained > .40, synthetic < .30: miss for NP-like (.29), holds for synthetic (.14).** Unexplained peaks separate NP-like pairs far above chance (.81). They do no better than random peaks, though, so this is no evidence for rearrangement chemistry specifically.
+- **Diagnosis.** The measured-reference oracle's evidence is spread across the spectrum. Any subset of x's peaks of a given size separates about as well as any fragment class, so a replicate reference matches x everywhere. The ≤ 3-cut fragment classes do not localise where identity lives:
+  - shared-route peaks, the same-formula intensity ratios (42% of NP-like intensity), are slightly the least informative per peak;
+  - H-shift items are no better than random;
+  - distinct-formula and unexplained peaks are a few points better.
+- **Limits.** Separation is near ceiling (.84 on a 0 / .5 / 1 scale), so the test only rules out class advantages above about .05-.09. It measures information present in measured references, not what a de novo predictor can extract.
+- **For npchem's design.** This gives no case for a dedicated H-shift channel. A model that scores formula presence alone would discard the 42% of NP-like intensity on shared routes, which separates about as well per peak as the rest. The aglycone-isomer localisation seen before the fixes (21 members, distinct peaks in a quarter of rows, no interval) does not stand.
