@@ -22295,3 +22295,44 @@ Predictions (joint_mean, same rows as bench's reads, paired bootstrap):
 Decision rule: if the qtof token recovers >= half of +.115 on the 76 and costs e180 < .02, the shortcut is the
 main cause and the retrain is `domain_dropout` .1 + `serve_domain` unknown (item 3 recipe), not a serving swap. If it
 recovers < a quarter, the gap is in the spectra themselves and the lever is training-side (NP data, item 3).
+
+### Item 5, result: MAX_SPD diameter split (CPU analysis, no retrain; 3,240 CPU-s, ~1,190 of it wasted on an OOM and a kill)
+
+Scripts and outputs: `data/tmp/inverse2_20261121/diameter/` (collect.py, features.py, analyze.py, extra.py;
+effects.parquet, report.json, extra.json). Diameter is heavy-atom hops, as the graph tower sees the molecule; the
+difference is truths with diameter > 16 minus those with diameter <= 16, stratified by heavy-atom band, with a 95%
+bootstrap within band x group cells.
+- Shares with diameter > 16: eval np 16%, e180 2.2%, held np-series 31.5%, held enveda-series 3.9% (matches the audit).
+- Held np-series, f844f216, same-formula: inv_mean -.087 [-.157, -.015], joint_mean -.040 [-.109, +.032], xe_mean
+  -.018. Eval pub, inv_v3: +.122 [+.077, +.166] inv, +.162 joint (the opposite sign; long-chain lipids). Eval np and
+  e180: intervals span 0 (n >16 = 40 and 14).
+- No dose-response: diameter > 20 vs 17-20 inside the > 16 group is -.039 [-.119, +.047] on held np; the share of
+  atom pairs beyond 16 hops is -.039 per +.1 [-.089, +.005] on held np and +.10 on pub.
+- Confounded: the NP > 16 truths are 52-60% glycosides (9-18% of the <= 16). A regression adjusting for sugars,
+  chain length, ring systems and rotatable bonds keeps held-np inv at -.123 [-.189, -.061], so glycoside chemistry
+  the measures miss (labile sugar losses) remains a candidate cause.
+- The cap blurs rivals too: 75-90% of the top-25 same-formula rivals of a > 16 truth also have diameter > 16.
+- Ceiling, if all of it were the cap and fully fixed: about .087 x .315 = .027 on inv alone, .013 on joint, under 5%
+  of the np-vs-enveda gap.
+Decision: no MAX_SPD=32 retrain on this evidence. The cheapest further test, if ever wanted, is an inference-only
+read with distance buckets beyond 16 (out of distribution for the bias table). Lead's requested heavy-atom bands
+(<16, 16-25, >25) are reported beside every item-1/2/3 read instead.
+
+### Item 2, pre-registration (design and predictions; held until invfast's trainer path lands)
+
+Treatment: fine-tune f844f216 (EMA 4,805) with `objective="lists"` (`casmi.inverse.lists`: groups of same-formula
+training structures sharing a 24-molecule list of ANCE-mined, generated and database rivals; joint-score list CE),
+guarded splits (bench's whole-source v2) and strict negatives extended to the mined and generated tables (masks
+rebuilt against bench's protected keys and red-teamed by an independent subagent before queueing). Domain settings
+unchanged from f844f216 (domain_dropout 0, serve_domain "") so the read isolates the objective; selection on
+`val_sf_mrr`. Control: f844f216 on identical rows. Reason for the priority (omni-full, common.md 7833c44): NP truths
+lose to ordinary database rivals of their formula, which the list objective puts in every list, while the contrastive
+recipe trains against 15 random same-formula isomers (median Tanimoto .16).
+Predictions, joint_mean, catalogued keys, as issued (best of spellings), paired vs f844f216:
+- bench v3 np C2 (113, all NP-database members): +.06 [+.01, +.11]; all keys +.05 [.00, +.10].
+- pub C2 truths that are NP-database members: +.04 [.00, +.08]; non-members +.02 [-.01, +.05].
+- e180 C2: -.01 [-.03, +.01].
+- Canonical-drawing read: same signs, magnitudes within .01 of the issued read.
+- Through stage 2 (S2o-nbL refit with the f844f216 columns replaced, against the same refit with f844f216's):
+  np C2 +.01 [-.01, +.03], pub C2 +.005, e180 0 +- .01. History: the 11-08 list objective's raw +.249 reached +.035
+  at stage 2, so I expect most of the standalone gain to wash out unless it changes which rows survive.
