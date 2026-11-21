@@ -21696,8 +21696,12 @@ hypothesis. The fitted model only reorders the hypotheses inside their slots:
     - The price was 785 s against a predicted 8-12 GPU-min and an analytic 3.3 GPU-min. The batches themselves
       took 64 s (bf16) and 68 s (fp16). Compiles took 70 s (bf16, partly warm) and 278 s (fp16, cold), and the
       GPU waited on collation for 177 s and 123 s, on a loaded host.
-    - The fp16 headroom pass (`margins`) failed: the fp16 read left `torch.cuda.is_bf16_supported` patched to
-      False, so bf16 autocast refused. Fixed; it is re-queued alone (the reads are persisted and skipped).
+    - The fp16 headroom pass (`margins`, kaggle's check) failed at first: the fp16 read left
+      `torch.cuda.is_bf16_supported` patched to False, so bf16 autocast refused. After the fix it ran alone (22484
+      attempt 2, about 21 s, 1.7 GB anon). Over 17 eager bf16 batches in all four buckets, the largest ReLU² input
+      is 27.25 against fp16's 255.9 (about 9x headroom), the largest module output is 742.6
+      (`trunk.blocks.1.ffn.2`, about 88x under 65,504), and no module reaches fp16's maximum. Together with P23's
+      exact null sets, F0 needs no fp16 guard on a T4.
     - An earlier count said 58-63k rows moved in every query. It counted the release's unordered rows, which are
       NaN on both sides, as moved (NaN ≠ NaN). Fixed in `compare.py` and `f0.py`. The A′ decision counts above in
       this section were inflated the same way: `indep` bf16 moves 1,715 rows (16 within the best 25), fp16 438,315
