@@ -2646,10 +2646,12 @@ def prepare_read_edges(cfg: OConfig, log=print) -> None:
 
 def stale_rows(edges: Path, packed: Path) -> str | None:
     """The rows id of the store at `packed` (`kpack.rows_id`), refusing the edge count `edges` if its .json record
-    (`top_up`'s) names another: a count keyed by row ids the store has since permuted (`mine.reorder`). A count
-    without a record, or one from before records named it, is taken as the store's."""
+    (`top_up`'s) was counted over this same store under another rows id: keyed by row ids the store has since
+    permuted (`mine.reorder`). A count over another store (kgroups' under kmine, whose first rows are kgroups' and
+    never move) is taken as it is, as is one without a record or from before records named their store."""
     rows, record = rows_id(packed), edges.with_suffix(".json")
-    if record.exists() and json.loads(record.read_text()).get("rows_id", rows) != rows:
+    made = json.loads(record.read_text()) if record.exists() else {}
+    if "store" in made and Path(made["store"]).resolve() == packed.resolve() and made.get("rows_id") != rows:
         raise ValueError(f"{edges} was counted over other row ids of {packed}: re-row it (`mine reorder`) or recount")
     return rows
 
@@ -2669,7 +2671,7 @@ def top_up(cfg: OConfig, base: Path, out: Path, keys: np.ndarray, store: PackedS
     out.parent.mkdir(parents=True, exist_ok=True)
     part = out.with_name(out.stem + "_new.npz")
     res = {"base": str(base), "base_counted": len(have["keys"]), "missing": len(missing), "emission": cfg.emission,
-           "rows_id": rows}
+           "store": str(packed.resolve()), "rows_id": rows}
     if len(missing):
         rows = isotope_counter(torch.device("cuda")) if cfg.emission == "kinetics" else None
         res["count"] = ktrain.count_universe(store, spectra, missing, replace(cfg, count_hits=int(have["hits"])), part,

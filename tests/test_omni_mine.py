@@ -297,7 +297,8 @@ def test_reorder_puts_an_old_store_in_group_order_and_re_rows_its_files_and_tabl
         "base_records": 2, "records": 5, "rows_from": None, "rows_id": rid}
     e = np.load(dest / "edges_m1.npz")
     assert e["keys"].tolist() == keys_of([1, 3, 4], [5, 5, 5]).tolist() and e["edges"].tolist() == [1, 3, 2]
-    assert json.loads((dest / "edges_m1.json").read_text()) == {"missing": 3, "rows_id": rid}
+    assert json.loads((dest / "edges_m1.json").read_text()) == {
+        "missing": 3, "store": str((dest / "packed").resolve()), "rows_id": rid}
     assert stale_rows(dest / "edges_m1.npz", dest / "packed") == rid
     tt = pl.read_parquet(t / "table.parquet")
     assert tt["row"].to_list() == [0, 4, 2] and atoms(after, tt["row"]) == rec_table
@@ -371,6 +372,27 @@ def test_reorder_resumes_after_a_crash_and_refuses_what_it_cannot_re_row(setup, 
     after = PackedStore(dest / "packed")
     assert [after.atoms(r).tolist() for r in [0, 4, 2]] == rec_table
 
-    (dest / "edges_m1.json").write_text(json.dumps({"rows_id": None}))
-    with pytest.raises(ValueError, match="re-row"):
+    (tmp_path / "elsewhere").mkdir()  # a table over another store is refused, this store permuted or not
+    (t / "packed").unlink()
+    (t / "packed").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    with pytest.raises(ValueError, match="not a table"):
+        mine.reorder(dest, [t], log=lambda m: None)
+
+    (dest / "edges_m1.json").write_text(json.dumps({"store": str(dest / "packed"), "rows_id": None}))
+    with pytest.raises(ValueError, match="re-row"):  # this store, counted before its permutation
         stale_rows(dest / "edges_m1.npz", dest / "packed")
+    (dest / "edges_m1.json").write_text(json.dumps({"store": str(tmp_path / "kgroups/packed"), "rows_id": None}))
+    assert stale_rows(dest / "edges_m1.npz", dest / "packed") == rid  # kgroups' count: its rows never move
+
+
+def test_reorder_refuses_rows_an_unfinished_append_left_before_touching_the_store(setup, tmp_path):  # noqa: F811
+    from casmi.e2s.kpack import rows_id
+    from casmi.omni import mine
+
+    store, _ = setup
+    dest, _ = _old_store(store, tmp_path)
+    pl.DataFrame({"row": [2, 5]}).write_parquet(dest / "appended.parquet")  # row 5: past the store's committed 5
+    with pytest.raises(ValueError, match="finish its append"):
+        mine.reorder(dest, [], log=lambda m: None)
+    assert rows_id(dest / "packed") is None and pl.read_parquet(dest / "pool.parquet")["row"].to_list() == [1, 3, 2, 4, 3]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["kgroups.parquet", "kmine", "work"]

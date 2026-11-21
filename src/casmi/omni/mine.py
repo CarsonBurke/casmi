@@ -98,6 +98,7 @@ import argparse
 import inspect
 import json
 import math
+import os
 import shutil
 import subprocess
 import time
@@ -512,66 +513,109 @@ def _rekey(path: Path, inv: np.ndarray, out) -> None:
     written to `out` (a path or file), sorted again."""
     from casmi.e2s.ktrain import keys_of
 
-    e = dict(np.load(path))
+    with np.load(path) as z:
+        e = dict(z)
     keys = keys_of(inv[e["keys"] >> 32], e["keys"] & 0xFFFFFFFF)
     by = np.argsort(keys)
     np.savez(out, **e | {"keys": keys[by], "edges": e["edges"][by]})
 
 
-def _rerow_store_files(part: Path, inv: np.ndarray, to: str) -> list[str]:
-    """Every row-keyed file a store directory holds of its own (symlinks, which are kgroups', are left), re-rowed in
-    place: each parquet's `row` column (pool, universe, lists_*, rows, appended; kgroups' rows map to themselves)
-    and each edge count (`train.prepare`'s, with `keys`), whose .json record gains the rows id `to`."""
-    done = []
-    for f in sorted(part.iterdir()):
+def _durable(*paths: Path) -> None:
+    """Each of `paths` (a file or a directory) synced to disk."""
+    for p in paths:
+        fd = os.open(p, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _row_keyed(d: Path) -> list[tuple[Path, np.ndarray]]:
+    """Each row-keyed file the store directory `d` holds of its own (symlinks, which are kgroups', are left) with
+    its store rows: each parquet's `row` column (pool, universe, lists_*, rows, appended) and each edge count's
+    (`train.prepare`'s, `keys` (row, spectrum))."""
+    out = []
+    for f in sorted(d.iterdir()):
         if f.is_symlink() or not f.is_file():
             continue
         if f.suffix == ".parquet" and "row" in pl.read_parquet_schema(f):
+            out.append((f, pl.read_parquet(f, columns=["row"])["row"].fill_null(-1).to_numpy()))
+        elif f.suffix == ".npz":
+            with np.load(f) as z:
+                if "keys" in z.files:
+                    out.append((f, z["keys"] >> 32))
+    return out
+
+
+def _rerow_store_files(part: Path, inv: np.ndarray, to: str, packed: Path) -> list[str]:
+    """`_row_keyed`'s files re-rowed through `inv`, in place and synced (kgroups' rows map to themselves); an edge
+    count's .json record gains the store `packed` and the rows id `to` (`train.stale_rows`)."""
+    done = []
+    for f, _ in _row_keyed(part):
+        if f.suffix == ".parquet":
             t = pl.read_parquet(f)
             t.with_columns(row=pl.Series(inv[t["row"].to_numpy()], dtype=t.schema["row"])).write_parquet(f)
-        elif f.suffix == ".npz" and "keys" in np.load(f).files:
-            with open(f.with_name(f".{f.name}.tmp"), "wb") as h:
+            _durable(f)
+        else:
+            tmp = f.with_name(f".{f.name}.tmp")
+            with open(tmp, "wb") as h:
                 _rekey(f, inv, h)
-            f.with_name(f".{f.name}.tmp").replace(f)
+                h.flush()
+                os.fsync(h.fileno())
+            tmp.replace(f)
             record = f.with_suffix(".json")
             if record.exists() and not record.is_symlink():
-                record.write_text(json.dumps(json.loads(record.read_text()) | {"rows_id": to}, indent=1) + "\n")
-        else:
-            continue
+                record.write_text(json.dumps(json.loads(record.read_text()) | {"store": str(packed), "rows_id": to},
+                                             indent=1) + "\n")
+                _durable(record)
         done.append(f.name)
     return done
 
 
 def reorder(dest: Path, tables: list[Path] = (), log=print) -> dict:
     """A store `store` built before it wrote `group_order` (rows in the cache's order), put in it: a reflink copy of
-    `dest` regrouped (`regroup`), every row-keyed file it holds re-rowed (`_rerow_store_files`), then swapped in for
-    `dest`; store.json records the rows id it came from ("rows_from") and the one it has. `tables`: scoring
-    directories built over the old row ids (`table`), re-rowed to the new ones (`retable`). Idempotent and resumable:
-    rerun after a crash at any point it finishes the swap, and a table already re-rowed is left as it is."""
+    `dest` regrouped (`regroup`), every row-keyed file it holds re-rowed (`_rerow_store_files`), synced, then swapped
+    in for `dest` (under the store's append lock); store.json records the rows id it came from ("rows_from") and the
+    one it has. `tables`: scoring directories built over the old row ids (`table`), re-rowed to the new ones
+    (`retable`), each refused unless it is over this store. Idempotent and resumable: rerun after a crash at any
+    point it finishes the swap, and a table already re-rowed is left as it is."""
+    from casmi.cache import locked
     from casmi.e2s.kpack import rows_id
 
     t0 = time.monotonic()
+    dest = dest.resolve()
     part, old = dest.with_name(dest.name + ".grouped.partial"), dest.with_name(dest.name + ".ungrouped")
     if not dest.exists() and part.exists() and old.exists():  # died between the swap's renames
         part.rename(dest)
     tables = list(dict.fromkeys(Path(d).resolve() for d in tables))
+    for d in tables:  # refused before any work
+        if (d / "packed").resolve() != dest / "packed":
+            raise ValueError(f"{d}: not a table over {dest}")
     tally = {}
-    if rows_id(dest / "packed") is None:
-        for d in tables:  # refused before any work
-            if (d / "packed").resolve() != (dest / "packed").resolve():
-                raise ValueError(f"{d}: not a table over {dest}")
-            _retable_from(d, None)
-        shutil.rmtree(part, ignore_errors=True)
-        subprocess.run(["cp", "-r", "--reflink=auto", dest, part], check=True)
-        info = json.loads((part / "store.json").read_text())
-        pool, tally = regroup(part, pl.read_parquet(part / "pool.parquet"), info["base_records"], log)
-        tally["rerowed"] = _rerow_store_files(part, _inverse(np.load(part / "order.npy")), tally["rows_id"])
-        (part / "store.json").write_text(json.dumps(info | {"rows_from": None, "rows_id": tally["rows_id"]},
-                                                    indent=1) + "\n")
-        dest.rename(old)
-        part.rename(dest)
+    with locked(dest / "append.lock"):
+        if rows_id(dest / "packed") is None:
+            for d in tables:
+                _retable_from(d, None)
+            n = len(np.load(dest / "packed/status.npy", mmap_mode="r"))
+            for f, rows in _row_keyed(dest):  # an append that died before it committed leaves rows past the store
+                if len(rows) and (rows.min() < 0 or rows.max() >= n):
+                    raise ValueError(f"{f}: rows outside the store's {n}: finish its append (rerun it), then reorder")
+            shutil.rmtree(part, ignore_errors=True)
+            subprocess.run(["cp", "-r", "--reflink=auto", dest, part], check=True)
+            info = json.loads((part / "store.json").read_text())
+            _, tally = regroup(part, pl.read_parquet(part / "pool.parquet"), info["base_records"], log)
+            tally["rerowed"] = _rerow_store_files(part, _inverse(np.load(part / "order.npy")), tally["rows_id"],
+                                                  dest / "packed")
+            (part / "store.json").write_text(json.dumps(info | {"rows_from": None, "rows_id": tally["rows_id"]},
+                                                        indent=1) + "\n")
+            _durable(part / "store.json", part / "order.npy", part)
+            dest.rename(old)
+            part.rename(dest)
+            _durable(dest.parent)  # the swap durable before the old store goes
     shutil.rmtree(old, ignore_errors=True)
     info = json.loads((dest / "store.json").read_text())
+    if info.get("rows_id") != rows_id(dest / "packed"):
+        raise ValueError(f"{dest}/store.json names rows id {info.get('rows_id')}, its store another")
     if tables and "rows_from" not in info:
         raise ValueError(f"{dest}: permuted when it was built (`store`), not by reorder: its tables need no re-rowing")
     order = np.load(dest / "order.npy")
