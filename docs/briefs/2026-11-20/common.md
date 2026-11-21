@@ -531,3 +531,30 @@ So no panel or reweighting is a board proxy, and with the private mix unknown, n
 read reports separately: bench v3 np (NP-database-member timsTOF), Enveda-180, pub, and NP-series QTOF where relevant,
 each with the NP-member flag as a stratum. Best-of-spellings stays the primary read and the one-representative read
 the bound beside it. A decision that wins on one stratum and loses on another goes to the lead with both numbers.
+
+## Compiles must hit the persistent cache: static shapes in size classes, never fitted exactly (omni2, 2026-11-21)
+Inductor's FX graph and AOTAutograd caches are on, persistent and shared (`TORCHINDUCTOR_CACHE_DIR`, which snap_submit
+sets to /var/tmp/torchinductor_marvin). They are keyed by graph content; snapshot paths, hash seeds and the entry point
+(`-m` or imported) don't move a key. Reads still compiled cold at 98-162 s a network, because every static capacity
+was fitted to its dataset exactly and the widest match window (`hits`) was baked into the graph as an int. Each new
+table was a new graph and a new key. Measured on omni-kin2 over enveda-s1 (jobs 22557-22570): cold 114 s at 8 compile
+threads (162 s at 2), warm 28-41 s, 3/3 FX and AOTAutograd hits. Warm remainder: Dynamo tracing 10-13 s (never cached),
+graph loads 3 s, a Triton re-benchmark of 11 s that the autotune cache does not yet skip. Training plans already
+snapped (f865d92: a warm start 69 s against 265-391 s cold).
+Rules:
+1. A static shape's capacity is `kpack.size_class(fitted, SIZE_BITS[dim])` (and `canonical` for a whole shape), never
+   the fitted value, and never a Python int that varies with the data. Training plans, QueryLayout, ktrain.Reader,
+   `hits` and lattice caps do this as of f6950de. A new static dimension gets a SIZE_BITS entry.
+2. Before claiming a compile is cold for a reason outside the key, run it twice in fresh processes and read the second
+   run's `compile` record (a read's JSON; `omni.train.compile_record`): `fxgraph_cache_hit` against `_miss`.
+   A miss on the repeat means something in the graph varies; find it (`TORCH_LOGS=recompiles,graph_breaks`, or the
+   keys' "cache hash details" at DEBUG). Don't add process-level workarounds.
+3. Jobs that should share graphs (arms of one fine-tune, reads of several tables) must produce identical shape tuples.
+   Check that on CPU (diff `plan.comb_shapes` or `QueryLayout(...).shapes`) before pricing them as warm.
+4. Cold compile time scales with `--compile-threads` (2 by default): 8 threads saved 48 s per cold read compile for
+   +0.3 GiB host memory. Training compiles' memory at 8 is unmeasured; measure it before raising a training job's.
+5. The cache is LRU-pruned to 48 GiB (`casmi.compile_cache`, 3c4cb7a: entries used in the last 24 h are never pruned).
+   Every process that imports `casmi` stamps the entries it uses; at most once every 6 h, one of them starts the prune
+   detached at idle priority, and its report is in `<cache>/.pruned`. Don't delete cache files by hand. A tool that
+   compiles without importing `casmi` must call `casmi.compile_cache.track()`, or the prune will take its warm graphs
+   by creation date.
