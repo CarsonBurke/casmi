@@ -21640,5 +21640,8 @@ Scripts `scripts/recall/c3_trace.py`, `scripts/recall/c3_edit_reach.py`; per-que
   i.e. 10-25 ppm below 500 Da against the 10 ppm window; the bag median ignores a precise scan where one exists. The
   Kaggle test input is timsTOF with 4-decimal precursors (379 of 400 molecules; 20 at 3 decimals; 1 at 2), so the
   board lacks this cap; the np panel's absolute recall is understated by ~3.6 points at the mass step.
+  B0 served A0 on np, all 2,000 bags / the 1,928 with the truth in the window (the board-transferable read):
+  @1 .196 / .203, @25 .7085 / .735, @100 .866 / .898, @500 .938 / .973, @1k .951 / .9865, @3k .9605 / .9964.
+  (enveda: every truth in its window, unchanged.)
 - Value for the board: C3-like truths are ~.063 of it; the pub reach gap reachable by nothing is .126 of C3, worth
   ~.002 at an assumed C3 RR of .3. No further generated-reach work proposed in this line.
