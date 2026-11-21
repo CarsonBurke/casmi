@@ -73,6 +73,9 @@ S2 = DATA / "tmp/anatomy_20261120/s2"
 OMNI_TABLES = (DATA / "e2s/omni/w1", DATA / "e2s/omni/w1-rest", DATA / "e2s/omni/w1-fix")
 REREAD = DATA / "tmp/dc2_20261120/read/served_reread/eval.parquet"
 CONFIRMATION = DATA / "splits/panel_enveda_ext_frozen.parquet"
+# Every shortlist row's analog features with its own structure withheld (`casmi.analogs.analog_features(withhold_own=True)`
+# over W1's analog search, data/eval_v2/analogs_k.parquet), row-aligned with the shortlist: anb_* and ana_self.
+NEIGHBOUR_ANALOGS = DATA / "tmp/omnifull_20261120/anb.parquet"
 LIBMATCH_CALIB = DATA / "libmatch/calib/v1"  # libmatch's per-candidate reference conditions (`casmi.libmatch.calib`)
 OUT = DATA / "tmp/omnifull_20261120/readout"
 FOLDS = 5
@@ -203,6 +206,14 @@ def assemble(omni: str | None) -> Path:
     return out
 
 
+def candidates(net: str | None) -> pl.DataFrame:
+    """`assemble(net)`'s table with the neighbour-only analog columns (`NEIGHBOUR_ANALOGS`) beside it."""
+    cands = pl.read_parquet(assemble(net))
+    anb = pl.read_parquet(NEIGHBOUR_ANALOGS)
+    assert anb.height == cands.height and (anb["qid"] == cands["qid"]).all() and (anb["ik14"] == cands["ik14"]).all()
+    return pl.concat([cands, anb.drop("qid", "ik14")], how="horizontal")
+
+
 def network_of(arm: "Arm", omni: str) -> str | None:
     """The omni network an arm reads (None for an arm without omni's families)."""
     return omni if {"OMNI", "OMNIP"} & set(arm.keep) else None
@@ -244,11 +255,13 @@ def families(names: list[str]) -> dict[str, list[str]]:
     them: its seed's literature too, set only for a guided candidate), FWD (fwd-v2's raw likelihood and explained share), FWDR (its readout: a per-peak MLP fitted on dev's own
     labels out of fold), OMNI (omni's evidence), OMNIP (its prior), PMI, C2P (c2's prior), C2Q
     (c2's unsplit q), LIB (similarity to the candidate's library spectra), ANA (to its structural analogues' spectra;
-    both read from the query's spectra, `rank.SPECTRAL`), LM (libmatch's calibrated reader LLR, `lm_columns`: the
+    both read from the query's spectra, `rank.SPECTRAL`), ANB (ANA with the candidate's own structure withheld from
+    the analogs, `NEIGHBOUR_ANALOGS`: a measured candidate read as an unmeasured one), ANS (what withholding took
+    away: ana_max's self-match excess, reference evidence like LIB), LM (libmatch's calibrated reader LLR, `lm_columns`: the
     same reference evidence as LIB, read by a learned reader), FORM, PRIOR (the explicit prior: catalogue, popularity, NP, generation, library membership)."""
     out: dict[str, list[str]] = {k: [] for k in
-                                 ("INV", "FWD", "FWDR", "OMNI", "OMNIP", "PMI", "C2P", "C2Q", "LIB", "ANA", "LM", "FORM",
-                                  "PRIOR")}
+                                 ("INV", "FWD", "FWDR", "OMNI", "OMNIP", "PMI", "C2P", "C2Q", "LIB", "ANA", "ANB", "ANS", "LM",
+                                  "FORM", "PRIOR")}
     for n in names:
         fam = ("INV" if n.startswith(("inv_", "xe_", "joint_", "guided", "log_guided")) else
                "FWDR" if n.startswith("fwd_readout") else
@@ -259,6 +272,8 @@ def families(names: list[str]) -> dict[str, list[str]]:
                "C2P" if n.startswith("c2_prior") else
                "C2Q" if n.startswith("c2_q") else
                "LIB" if n.startswith("lib_") else
+               "ANS" if n.startswith("ana_self") else
+               "ANB" if n.startswith("anb_") else
                "ANA" if n.startswith("ana_") else
                "LM" if n.startswith("lm_") else
                "FORM" if n in FORM else "PRIOR")
@@ -273,7 +288,7 @@ EVIDENCE = ("OMNI", "PMI", "FORM")
 OMNI_CORE = ("OMNI", "OMNIP", "PMI", "C2P", "C2Q", "PRIOR", *LIBRARY, "FORM")
 # The strict split (`rank.SPECTRAL`): every family read from the query's spectra on one side, none on the other. EVIDENCE
 # above leaves LIB (spectral) and C2Q (PMI + prior) on E+P's prior side; the S arms keep them apart.
-SPECTRAL_FAMILIES = ("OMNI", "PMI", *LIBRARY, "LM", "FORM", "INV", "FWD", "FWDR")
+SPECTRAL_FAMILIES = ("OMNI", "PMI", *LIBRARY, "ANB", "ANS", "LM", "FORM", "INV", "FWD", "FWDR")
 
 
 @dataclass(frozen=True)
@@ -297,6 +312,8 @@ E180 = {"np": 1.0, "pub": 1.0, "e180": 1.0}
 # The hidden test's class shares as the board budget estimates them (C1 .22, C2 .55, absent .19 read as C3),
 # renormalised; CLASS_MIX, the recipe's training weights, puts twice this share on C3.
 HIDDEN_MIX = {c: v / 0.96 for c, v in {"C1": 0.22, "C2": 0.55, "C3": 0.19}.items()}
+# Stage 2 with libmatch's reader in place of LIB, and omni's evidence
+S2O_LM = tuple(f for f in STAGE2 if f != "LIB") + ("LM", "OMNI")
 ARMS = {
     "S2": Arm(STAGE2),  # stage 2's 141 inputs, refit on the formula folds: the matched reference
     "A1": Arm(OMNI_CORE),  # omni + c2 split + explicit prior + library + formula; no inverse, no forward model
@@ -344,9 +361,19 @@ ARMS = {
     # late +2q fusion as served; and with libmatch's reader LLR in place of stage 2's lib_* features (S2-lm without
     # omni, the reader's own share)
     "S2o": Arm(STAGE2 + ("OMNI",)),
-    "S2o-lm": Arm(tuple(f for f in STAGE2 if f != "LIB") + ("LM", "OMNI")),
+    "S2o-lm": Arm(S2O_LM),
     "S2-lm": Arm(tuple(f for f in STAGE2 if f != "LIB") + ("LM",)),
     "A2-lm": Arm(("OMNI", "PRIOR", "ANA", "LM", "FORM")),  # the clean arm with the same replacement, for the panel
+    # The leakage bound (ABLATIONS, omni-full, "how much of NP C2's .89 to believe"): S2o-lm's families added in
+    # groups, N4 being S2o-lm itself
+    "N1": Arm(("INV", "FORM")),
+    "N2": Arm(("INV", "FWD", "FWDR", "OMNI", "FORM")),
+    "N3": Arm(("INV", "FWD", "FWDR", "OMNI", "ANA", "LM", "FORM")),
+    # The C2-aware analogue read (ABLATIONS, omni-full): S2o-lm with every candidate's analogue evidence read with its
+    # own structure withheld (ANB), so a measured rival no longer self-matches; its own references stay with LM, and
+    # nbs gives the self-match excess back as a feature of its own
+    "S2o-nb": Arm(tuple("ANB" if f == "ANA" else f for f in S2O_LM)),
+    "S2o-nbs": Arm(tuple("ANB" if f == "ANA" else f for f in S2O_LM) + ("ANS",)),
     # The decision layer at the target's class weights (HIDDEN_MIX) instead of the recipe's (CLASS_MIX)
     "A4h": Arm(STAGE2 + ("OMNI", "OMNIP", "PMI", "C2P", "C2Q"), class_mix=HIDDEN_MIX),
     "S2oh": Arm(STAGE2 + ("OMNI",), class_mix=HIDDEN_MIX),
@@ -431,7 +458,7 @@ def fit(omni: str, name: str) -> None:
         return
     t0 = time.time()
     with usage.Scope(whole=True) as scope:
-        cands = pl.read_parquet(assemble(net))
+        cands = candidates(net)
         b = bench()
         folds = fold_map(b)
         ok = b.queries["qid"].filter(pl.Series(trainable(b)))
@@ -504,7 +531,7 @@ def terms(omni: str, name: str) -> None:
     ev_fams = SPECTRAL_FAMILIES if arm.constraints == "split" else EVIDENCE
     evidence = {n for f in ev_fams for n in fam[f]}
     sides = [tree_sides(b, evidence) for b in boosters]
-    cands = pl.read_parquet(assemble(net))
+    cands = candidates(net)
     fold = rank.folds_of(cands["qid"].to_numpy(), fold_map(bench()), FOLDS)
     e, p = np.full(len(cands), np.nan), np.full(len(cands), np.nan)
     threads = int(os.environ["POLARS_MAX_THREADS"])
@@ -704,13 +731,13 @@ def ship(omni: str, name: str, model_dir: Path) -> None:
     ckpts = sorted({json.loads((t / "scores" / f"{omni}.json").read_text())["network"]["ckpt"] for t in OMNI_TABLES}) if net else []
     assert len(ckpts) <= 1, f"omni {omni} was scored by several checkpoints: {ckpts}"
     record = json.loads((out / f"{name}.json").read_text())
-    made = receipt({"cands": assemble(net), "popularity": S2 / "popularity.parquet",
+    made = receipt({"cands": assemble(net), "neighbour_analogs": NEIGHBOUR_ANALOGS, "popularity": S2 / "popularity.parquet",
                     "queries": DATA / "splits/queries.parquet", "omni": tables},
                    {"arm": name, "spec": record["spec"], "omni_checkpoint": ckpts, "rounds": 600, "max_neg": 2000,
                     "non_np_share": 0.22, "hard_neg": 500, "hard_by": "joint_mean", "class_mix": arm.class_mix},
                    {"fold_map": folds})
     rank.save_boosters(boosters, model_dir, made)
-    cands = pl.read_parquet(assemble(net))
+    cands = candidates(net)
     held = rank.folds_of(cands["qid"].to_numpy(), folds, FOLDS)
     gap = float(np.nanmax(np.abs(rank.predict(model_dir, cands, held, num_threads=int(os.environ.get("POLARS_MAX_THREADS", 4)))
                                  - np.load(out / f"{name}.npy"))))
