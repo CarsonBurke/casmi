@@ -605,6 +605,40 @@ class RaggedShape:
                    edges=up(c["edges"]), peak_feats=peak_feats, **extra)
 
 
+# What the edge count reads of a `RaggedShape` batch (`casmi.e2s.gpumatch.count_rows`): per molecule its formulas,
+# per distinct spectrum its conditions and its peaks' m/z, the instances.
+COUNT_COLUMNS = ("n", "m_formulas", "formulas", "formula_mass", "s_adduct", "s_charge", "s_pmz", "s_carrier_mass",
+                 "s_carrier_h", "s_peaks", "p_mz", "i_mol", "i_spec")
+
+
+@dataclass(frozen=True)
+class CountShape:
+    """The edge count's batch: of `ragged`'s columns, `COUNT_COLUMNS` alone, at its capacities and dtypes. A batch
+    `pack_instances` packed for `ragged` collates here (`CountCollator`) and counts the same
+    (`casmi.e2s.gpumatch.count_edges`); the fragments, bonds, atoms, pair codes and peak weights it never reads are
+    neither gathered on the host nor copied to the device."""
+
+    ragged: RaggedShape
+
+    mols = property(lambda self: self.ragged.mols)
+    formulas = property(lambda self: self.ragged.formulas)
+    uspectra = property(lambda self: self.ragged.uspectra)
+    upeaks = property(lambda self: self.ragged.upeaks)
+    spectra = property(lambda self: self.ragged.spectra)
+    item_rows = property(lambda self: self.ragged.item_rows)
+    peaks = property(lambda self: self.ragged.peaks)
+
+    def fields(self) -> dict[str, tuple[np.dtype, tuple[int, ...]]]:
+        f = self.ragged.fields()
+        return {k: f[k] for k in COUNT_COLUMNS}
+
+    def layout(self):
+        return layout(self.fields())
+
+    def views(self, buf):
+        return views(buf, self.layout()[0])
+
+
 def size_class(x, bits: int):
     """`x` (an int, or an int array elementwise) rounded up to `bits` significant binary digits: the canonical
     sizes, consecutive ones 1 / 2**bits to 2 / 2**bits apart, that a static shape's capacities snap to, so plans
@@ -854,6 +888,61 @@ class RaggedCollator:
         v["s_peaks"][:ns] = npk
         for name, src, width in self._peaks:
             _copy_rows(v[name].reshape(-1), src, sp.off, specs, width)
+        v["i_mol"][:n_inst] = im
+        v["i_spec"][:n_inst] = isp
+        return {"buf": torch.from_numpy(buf), "n_spectra": n_inst}
+
+
+class CountCollator:
+    """Instances -> one `CountShape` buffer, as `RaggedCollator` writes the same columns (molecules in arrival order,
+    spectra ascending, compact arrays written up to their counts and the small ones zeroed past them): per molecule
+    its formula table, per distinct spectrum its conditions and peaks' m/z. Raises `BatchOverflow` if they do not
+    fit (never for a batch `pack_instances` packed for the shape's `ragged`)."""
+
+    SMALL = ("n", "m_formulas", "s_peaks", "i_mol", "i_spec")
+
+    def __init__(self, store: PackedStore, spectra: PackedSpectra, shape: CountShape):
+        self.store, self.spectra, self.shape = store, spectra, shape
+        self.layout, self.nbytes = shape.layout()
+        self._fields = [(k, d, s, o, o + int(np.prod(s)) * d.itemsize) for k, (d, s, o) in self.layout.items()]
+        self._formula_off = np.asarray(store.formula_off)
+        self._columns = [(name, np.asarray(getattr(store, name)).reshape(-1), int(np.prod(getattr(store, name).shape[1:])))
+                         for name in ("formulas", "formula_mass")]
+        self._mz = np.asarray(spectra.mz)
+
+    def views(self, buf: np.ndarray) -> dict[str, np.ndarray]:
+        return {k: buf[o:e].view(d).reshape(s) for k, d, s, o, e in self._fields}
+
+    def __call__(self, i_mol: np.ndarray, i_spec: np.ndarray, out: np.ndarray | None = None) -> dict:
+        sp, shape = self.spectra, self.shape
+        buf = np.empty(self.nbytes, np.uint8) if out is None else out
+        v = self.views(buf)
+        for k in self.SMALL:
+            v[k][...] = 0
+        mols, im = first_unique(np.asarray(i_mol, np.int64))
+        specs, isp = np.unique(np.asarray(i_spec, np.int64), return_inverse=True)
+        sp.check(specs)
+        nm, n_inst = len(mols), len(im)
+        if n_inst == 0:
+            raise ValueError("no instances")
+        nu = (self._formula_off[mols + 1] - self._formula_off[mols]).astype(np.int64)
+        npk = (sp.off[specs + 1] - sp.off[specs]).astype(np.int64)
+        for name, total, cap in (("molecules", nm, shape.mols), ("formulas", nu.sum(), shape.formulas),
+                                 ("spectra", len(specs), shape.uspectra), ("peaks", npk.sum(), shape.upeaks),
+                                 ("instances", n_inst, shape.spectra - 1), ("item rows", nu[im].sum(), shape.item_rows - 1),
+                                 ("instance peaks", npk[isp].sum(), shape.peaks - 1)):
+            if total > cap:
+                raise BatchOverflow(name)
+        v["n"][:] = (nm, n_inst)
+        v["m_formulas"][:nm] = nu
+        for name, src, width in self._columns:
+            _copy_rows(v[name].view(src.dtype).reshape(-1), src, self._formula_off, mols, width)
+        ns = len(specs)
+        for k, x in (("adduct", sp.adduct_id), ("charge", sp.charge), ("pmz", sp.precursor_mz),
+                     ("carrier_mass", sp.carrier_mass), ("carrier_h", sp.carrier_h)):
+            v[f"s_{k}"][:ns] = x[specs]
+        v["s_peaks"][:ns] = npk
+        _copy_rows(v["p_mz"], self._mz, sp.off, specs, 1)
         v["i_mol"][:n_inst] = im
         v["i_spec"][:n_inst] = isp
         return {"buf": torch.from_numpy(buf), "n_spectra": n_inst}
