@@ -283,13 +283,13 @@ def draw(out: Path, groups: Path = GROUPS, near: int = NEAR, uniform: int = UNIF
         neg = np.flatnonzero(g.l_kind[a:e] != TRUTH) + a
         lists.append(pl.DataFrame({"group": grp, "krow": g.l_row[neg].astype(np.int64),
                                    "kind": g.l_kind[neg].astype(np.int64), "owner": g.l_owner[neg].astype(np.int64),
-                                   "key": entry_key[neg].astype(str)}))
+                                   "key": entry_key[neg].astype(str)}, schema_overrides={"group": pl.Int64}))
         nb = pool.nearest(g.mol_id[mem], 2 * near)
         uni = rng.choice(rows, min(len(rows), uniform + uniform // 4), replace=False)
         uni = uni[~np.isin(uni, nb)]
         prop.append(pl.DataFrame({"group": grp, "prow": np.r_[nb, uni].astype(np.int64),
                                   "src": ["near"] * len(nb) + ["uniform"] * len(uni),
-                                  "order": np.arange(len(nb) + len(uni))}))
+                                  "order": np.arange(len(nb) + len(uni))}, schema_overrides={"group": pl.Int64}))
         info.append((grp, f, len(rows), mem))
     p = pl.concat(prop)
     log_t(f"{len(info)} groups, {p.height} proposals; keying them")
@@ -307,7 +307,9 @@ def draw(out: Path, groups: Path = GROUPS, near: int = NEAR, uniform: int = UNIF
     w = (w.filter(~pl.col("key").is_in(pl.Series(banned).implode()))
          .join(own, on=["group", "key"], how="anti").join(p.select("group", "key"), on=["group", "key"], how="anti")
          .filter(pl.int_range(pl.len()).over("group") < writes))
-    p = pl.concat([p, w.select("group", "prow", src=pl.lit("write"), key="key", smiles="smiles")], how="diagonal")
+    # Each group's writes after its sample: one contiguous run per group, which the similarities' partition assumes.
+    p = (pl.concat([p, w.select("group", "prow", src=pl.lit("write"), key="key", smiles="smiles")], how="diagonal")
+         .sort("group", maintain_order=True))
     lt = pl.concat(lists)
     lt = lt.with_columns(smiles=pl.Series(smiles[lt["krow"].to_numpy()].tolist(), dtype=pl.String))
     log_t(f"{p.height} sampled; similarities and queries")
