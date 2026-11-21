@@ -265,3 +265,22 @@ Under `systemd-run --user --scope` the `nice -n $((19 - $(nice)))` form doesn't 
 - T4 budget: full scoring of every row breaks 9 h (CPU fragment enumeration first). The cascade, shipped
   spectrum-independent artefacts, fp16 and a watchdog bring it to about 1.5-5 h depending on K2. Almost all rates are
   projected from the 5090; a T4 timing kernel is needed early. Packaging may hit Kaggle's 200 GB private cap.
+
+## Hidden-board loss budget (lead, from data/tmp/budget_20261121/BUDGET.md; intervals 10-90%)
+- Headroom left over .510 with today's mechanisms: about .19 [.14, .24].
+- Shares: C1 (own reference) .22 [.12, .31]; C2 (catalogue, no reference) .55 [.38, .69]; absent .19 [.09, .34];
+  formula/adduct/input failures about .04. About a third of hidden queries score roughly zero.
+- Hidden truths are lost outright, not demoted: the board's W1 top-1/MRR ratio (.862) matches the eval-predicted .869;
+  a CASMI-2022-shaped demotion is 2-3.5 SD away. So present-truth effort goes to truths outside the 25 (recall, no hard
+  cut, cross-lab-robust scoring), not to reordering ranks 2-5.
+- C2 lost past 25 is the largest lever in expectation (.058 [.015, .11]), but its recoverability is unmeasured.
+- The C1 share rests on one anchor (October libonly .151): without it C1 = 0 [0, .19]. rows_library decides libmatch's
+  priority.
+- Measurements that narrow it most:
+  1. where present truths are lost on guard-clean held panels (cut at 500, ranks 26-500, wrong formula), from bench's
+     clean rows;
+  2. rows_library;
+  3. rows_not_pubchem + np_head + the stack on familiar vs series-absent absent panels.
+- Correction to the target-architecture note: omni-full's A1 readout numbers are retracted (missing-PMI leak); the clean
+  Enveda-block readout A2e (omni + explicit prior + library + formula, no c2) reads .947 vs omni-kin2 .795 and leaky
+  stage 2 .956; arms that split it are queued.

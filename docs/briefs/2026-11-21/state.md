@@ -93,6 +93,8 @@ Read scope labels this way:
 | Polarity on dev e180 C2 | negative-only .797 (50) vs positive-only .860 (349); -.039 after scan matching | | `data/tmp/hidden_20261120/RESULT.md` |
 
 ### 1.3 Components on dev (bench v3, 2,750 queries; stage 2's top-500 rows; formula folds)
+**RETRACTED (omni-full, 11839a4): the A1 column and the A1-vs-stage2_q numbers below are contaminated.** c2's PMI and prior came from a reread keyed per (query, drawing) that skipped drawings, so PMI was missing on 24% of truth rows vs 5% of rivals (np C2 63% vs 8%) and its absence marked the truth. Now joined per metric key; every arm with PMI or c2's prior is refitting. S2, S2e, A2 and A2e have no PMI/prior and stand. Do not cite A1 until the refit lands.
+
 Source: `data/tmp/omnifull_20261120/readout/omni-kin2/read.json` [unrecorded]. CIs there are 95%. Roster `all`.
 The `predicted` roster agrees within .005, except np C1 (n=40), where it is about .025 lower.
 
