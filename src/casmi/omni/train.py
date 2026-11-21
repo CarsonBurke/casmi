@@ -118,6 +118,7 @@ from casmi.e2s.ktrain import (
 )
 from casmi.forward.model import CAP_EXTREMES, CAP_STATS, cap_empty
 from casmi.omni import data as odata
+from casmi.omni import startup
 from casmi.omni.contracts import OmniShape, cell_sum
 from casmi.omni.model import EMISSIONS, MATCHINGS, OmniConfig, OmniLoss, OmniModel, OmniRead
 from casmi.omni.prior import ScalarPrior, molecule_classes
@@ -808,20 +809,25 @@ class OmniReader(Reader):
         self.collate = {k: [odata.ReadCollator(rs.store, rs.spectra, sh, self.raw_peaks) for sh in self.shapes]
                         for k, rs in self.sets.items()}
 
-    def warm_inputs(self) -> list[tuple[GraphedForward, torch.Tensor]]:
-        """Per read graph (`graphs`) a batch of its shape (`Run.prewarm`): the first of S1's own set for the fp32
-        graphs, of any set for the bf16 ones; a shape no batch takes is never called."""
-        out = []
-        for fwds, names in ((self.bf16, list(self.sets)), (self.fp32, ["s1_own"])):
-            for k, g in enumerate(fwds):
+    def warm_buffers(self, warmup: startup.Warmup | None = None):
+        for fp32, names in ((False, self.sets), (True, ("s1_own",))):
+            for k, shape in enumerate(self.shapes):
                 for name in names:
                     rs = self.sets[name]
-                    if g is None or not (hit := np.flatnonzero(rs.buckets == k)).size:
+                    if not (hit := np.flatnonzero(rs.buckets == k)).size:
                         continue
-                    a, e = (int(rs.ends[hit[0] - 1]) if hit[0] else 0), int(rs.ends[hit[0]])
-                    out.append((g, self.collate[name][k](rs.i_mol[a:e], rs.i_spec[a:e])["buf"]))
+                    if warmup is not None:
+                        buf = warmup.load(startup.read_key(fp32, k), shape.layout()[1])
+                    else:
+                        a, e = (int(rs.ends[hit[0] - 1]) if hit[0] else 0), int(rs.ends[hit[0]])
+                        collate = (self.collate[name][k] if hasattr(self, "collate")
+                                   else odata.ReadCollator(rs.store, rs.spectra, shape, self.raw_peaks))
+                        buf = collate(rs.i_mol[a:e], rs.i_spec[a:e])["buf"]
+                    yield fp32, k, buf
                     break
-        return out
+
+    def warm_inputs(self, warmup: startup.Warmup | None = None) -> list[tuple[GraphedForward, torch.Tensor]]:
+        return [((self.fp32 if fp32 else self.bf16)[k], buf) for fp32, k, buf in self.warm_buffers(warmup)]
 
     def _compiled(self, net: OmniModel, shape):
         read = OmniRead(net, shape, self.hits)
@@ -936,19 +942,24 @@ class QueryLayout:
         self.qcollate = {n: [odata.QueryReadCollator(rs.store, rs.spectra, sh, self.raw_peaks) for sh in self.shapes]
                          for n, rs in self.qsets.items()}
 
-    def warm_inputs(self) -> list[tuple[GraphedForward, torch.Tensor]]:
-        """Per read graph (`graphs`) a batch of its shape (`Run.prewarm`): the first of `fp32_sets`' for the fp32
-        graphs, of any set for the bf16 ones; a shape no batch takes is never called."""
-        out = []
-        for fwds, names in ((self.bf16, list(self.qsets)), (self.fp32, list(self.fp32_sets))):
-            for k, g in enumerate(fwds):
+    def warm_buffers(self, warmup: startup.Warmup | None = None):
+        for fp32, names in ((False, self.qsets), (True, self.fp32_sets)):
+            for k, shape in enumerate(self.shapes):
                 for name in names:
                     rs = self.qsets[name]
-                    if g is None or not (hit := np.flatnonzero(rs.buckets == k)).size:
+                    if not (hit := np.flatnonzero(rs.buckets == k)).size:
                         continue
-                    out.append((g, self.qcollate[name][k](rs, int(hit[0]))["buf"]))
+                    if warmup is not None:
+                        buf = warmup.load(startup.read_key(fp32, k), shape.layout()[1])
+                    else:
+                        collate = (self.qcollate[name][k] if hasattr(self, "qcollate")
+                                   else odata.QueryReadCollator(rs.store, rs.spectra, shape, self.raw_peaks))
+                        buf = collate(rs, int(hit[0]))["buf"]
+                    yield fp32, k, buf
                     break
-        return out
+
+    def warm_inputs(self, warmup: startup.Warmup | None = None) -> list[tuple[GraphedForward, torch.Tensor]]:
+        return [((self.fp32 if fp32 else self.bf16)[k], buf) for fp32, k, buf in self.warm_buffers(warmup)]
 
     def _compiled(self, net: OmniModel, shape):
         read = QueryRead(net, shape, self.hits)
@@ -1296,7 +1307,7 @@ class Inputs:
         return self.g if self.read_g is None else self.read_g
 
 
-def inputs(cfg: OConfig, log=print) -> Inputs:
+def inputs(cfg: OConfig, log=print, *, cache: startup.Cache | None = None, stage_startup: bool = False) -> Inputs:
     from casmi.forward.score import load_model
 
     groups, sel = Path(cfg.groups), Path(cfg.sel)
@@ -1313,14 +1324,68 @@ def inputs(cfg: OConfig, log=print) -> Inputs:
     if cfg.arm == "full" and cfg.units == "group":
         key, vocab = odata.list_keys(groups, g)
         lists = odata.Lists.mined(g, key, Path(cfg.mined), vocab) if cfg.mined else odata.Lists.of_groups(g, key)
-    lattice = odata.LatticeCounts(cfg.lattice_paths()[0]) if cfg.lattice else None
-    plan = odata.build_plan(cfg, g, CostTables(store, spectra, cfg.edges_path()), lists, lattice)
+    def build_plan():
+        lattice = odata.LatticeCounts(cfg.lattice_paths()[0]) if cfg.lattice else None
+        return odata.build_plan(cfg, g, CostTables(store, spectra, cfg.edges_path()), lists, lattice)
+
+    if cache is None:
+        plan = build_plan()
+    elif stage_startup:
+        plan = cache.ensure_plan(cfg, build_plan)
+    else:
+        start = time.perf_counter()
+        plan = cache.load_plan()
+        log(f"startup plan cache: {cache.path.name}, load {time.perf_counter() - start:.3f}s")
     cfg = cfg.sized(plan)
     log(f"plan: {json.dumps(plan.info)}; S2 structures dropped from training lists: {g.dropped_s2}; held-out panels' spectra excluded: {g.excluded}, list rows {g.guarded} ({cfg.exclude or 'none'}); steps "
         f"{cfg.steps}, read every {cfg.read_every}, cull after {cfg.cull_after}")
     shapes = (*([plan.nll_shape] if plan.nll_shape is not None else []), *plan.comb_shapes)
     raw = odata.store_peak_counts(spectra) if any("s_raw_peaks" in sh.layout()[0] for sh in shapes) else None
     return Inputs(cfg, tcfg, model_cfg, omni_cfg, g, store, spectra, lists, plan, hits, raw, read_g, s1_held)
+
+
+def training_collates(inp: Inputs, shapes) -> list[odata.OmniCollator]:
+    return [odata.OmniCollator(inp.store, inp.spectra, sh, inp.g, inp.lists, raw_peaks=inp.raw_peaks,
+                               dropout=inp.cfg.cond_dropout, seed=inp.cfg.seed) for sh in shapes]
+
+
+def prepare_startup(cfg: OConfig, root: Path, cursor: int | None = None) -> None:
+    start = time.perf_counter()
+    cache = startup.Cache(root, cfg)
+    if cursor is None and cfg.resume:
+        path = Path(cfg.run_dir or RUNS / cfg.name) / "ckpt.pt"
+        cursor = int(torch.load(path, weights_only=False, map_location="cpu", mmap=True)["state"]["step"])
+    cursor = 0 if cursor is None else cursor
+    inp = inputs(cfg, cache=cache, stage_startup=True)
+    if not 0 <= cursor < inp.cfg.steps:
+        raise ValueError(f"Omni warmup cursor {cursor} is outside the training plan")
+
+    def batches():
+        for _, begin, end, with_rank in startup.phases(inp.cfg, cursor):
+            if begin >= end:
+                continue
+            shapes = inp.plan.comb_shapes if with_rank else (inp.plan.nll_shape,)
+            collates = training_collates(inp, shapes)
+            for _, step in startup.warm_steps(inp.plan, begin, end, with_rank):
+                _, _, batch = next(iter(odata.OmniStepBatches(inp.plan, collates, step, step + 1, with_rank)))
+                yield startup.train_key(with_rank, step), batch["buf"]
+
+    plan_s = time.perf_counter() - start
+    start = time.perf_counter()
+    cache.save_batches(f"train-{cursor}", batches, cfg)
+    train_s = time.perf_counter() - start
+
+    def reader_batches():
+        reader_type = QueryReader if inp.cfg.read_layout == "query" else OmniReader
+        reader = reader_type(inp.cfg, getattr(inp, "reads", inp.g), inp.hits, torch.device("cpu"), inp.raw_peaks)
+        for fp32, bucket, buf in reader.warm_buffers():
+            yield startup.read_key(fp32, bucket), buf
+
+    start = time.perf_counter()
+    cache.save_batches("readers", reader_batches, cfg)
+    print(json.dumps({"startup_cache": str(cache.path), "cursor": cursor,
+                      "plan_and_inputs_s": plan_s, "train_buffers_s": train_s,
+                      "reader_layout_and_buffers_s": time.perf_counter() - start}), flush=True)
 
 
 class Run:
@@ -1454,7 +1519,8 @@ class Run:
         fresh = lr_at(step, self.cfg.steps, self.warmup, self.inp.tcfg) / self.inp.tcfg.lr
         set_lrs(self.all_opts, fresh, self.warm_scale(step) if self.init is not None and self.cfg.warm_lr_mult else fresh)
 
-    def prewarm(self, phases: list[tuple[str, int, int, bool]], reads: list[tuple[GraphedStep, torch.Tensor]] = ()) -> dict:
+    def prewarm(self, phases: list[tuple[str, int, int, bool]], reads: list[tuple[GraphedStep, torch.Tensor]] = (),
+                *, warmup: startup.Warmup | None = None) -> dict:
         """Every graph the run will capture warmed before any captures (`cuda_graph.prewarm`): per phase (name, start,
         stop, with rank) each of its shapes' step graph (and gradient-cosine graph) on the first step of the phase that
         takes the shape, and the reads' graphs (`reads`: graph, batch); R's gauge pin sized on the phase's first step
@@ -1467,17 +1533,22 @@ class Run:
             if start >= stop:
                 continue
             shapes = plan.comb_shapes if with_rank else (plan.nll_shape,)
-            buckets = plan.comb_bucket[start:stop] if with_rank else np.zeros(stop - start, np.int64)
-            collates = self.collates(shapes)
-            for b in np.unique(buckets).tolist():
-                s = start + int(np.flatnonzero(buckets == b)[0])
-                _, _, batch = next(iter(odata.OmniStepBatches(plan, collates, s, s + 1, with_rank)))
+            collates = self.collates(shapes) if warmup is None else None
+
+            def get_buffer(s, b):
+                if warmup is not None:
+                    return warmup.load(startup.train_key(with_rank, s), shapes[b].layout()[1])
+                return next(iter(odata.OmniStepBatches(plan, collates, s, s + 1, with_rank)))[2]["buf"]
+
+            for b, s in startup.warm_steps(plan, start, stop, with_rank):
+                buf = get_buffer(s, b)
                 step, diag = self.step_graph(("comb", b) if with_rank else ("nll",), shapes[b])
-                if with_rank and not self.gauge_sized:  # `steps`' rule: the phase's first step sizes it
-                    _, _, first = next(iter(odata.OmniStepBatches(plan, collates, start, start + 1, with_rank)))
-                    self.size_gauge(shapes[int(buckets[0])], self.step_graph(("comb", int(buckets[0])),
-                                                                             shapes[int(buckets[0])])[0], first["buf"])
-                calls += [(g, batch["buf"]) for g in (step, diag) if g is not None and all(g is not c for c, _ in calls)]
+                if with_rank and not self.gauge_sized:  # size the gauge on the phase's first batch
+                    first_bucket = int(plan.comb_bucket[start])
+                    first = buf if start == s else get_buffer(start, first_bucket)
+                    self.size_gauge(shapes[first_bucket], self.step_graph(("comb", first_bucket),
+                                                                         shapes[first_bucket])[0], first)
+                calls += [(g, buf) for g in (step, diag) if g is not None and all(g is not c for c, _ in calls)]
         torch.cuda.synchronize()
         batches_s = time.perf_counter() - t  # the batches collated in-process, the gauge sized
         torch.cuda.empty_cache()
@@ -1494,13 +1565,10 @@ class Run:
                 "pairs_cap": max(sh.pairs for sh in plan.comb_shapes) if plan.comb_shapes else plan.nll_shape.pairs}
 
     def collates(self, shapes) -> list[odata.OmniCollator]:
-        i, cfg = self.inp, self.cfg
-        return [odata.OmniCollator(i.store, i.spectra, sh, i.g, i.lists, raw_peaks=i.raw_peaks, dropout=cfg.cond_dropout,
-                                   seed=cfg.seed) for sh in shapes]
+        return training_collates(self.inp, shapes)
 
     def phases(self) -> list[tuple[str, int, int, bool]]:
-        cfg = self.cfg
-        return [("A", 0, cfg.boundary, cfg.arm == "full"), ("B", cfg.boundary, cfg.steps, False)]
+        return startup.phases(self.cfg)
 
     def steps(self, phase: str, start: int, stop: int, with_rank: bool, on_log, on_step=None,
               closes: frozenset[int] = frozenset()) -> None:
@@ -1582,7 +1650,8 @@ class Run:
         assert expect == stop, f"phase {phase} ended at step {expect}, not {stop}"
 
 
-def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: bool = False) -> None:
+def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: bool = False,
+          startup_cache: Path | None = None) -> None:
     _Bypasses.installed()  # before any compile
     t_start = time.monotonic()
     log = lambda m: print(f"[{time.monotonic() - t_start:7.0f}s] {m}", flush=True)  # noqa: E731
@@ -1598,7 +1667,11 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
     # Everything that can refuse the run is checked before its directory exists.
     if cfg.read_layout == "instance":
         OmniReader.check(cfg)
-    inp = inputs(cfg, log)
+    cache = startup.Cache(startup_cache, cfg) if startup_cache is not None else None
+    # Opened before any GPU work: a deferred reader warmup would otherwise find a missing group at the first read,
+    # after training steps it would lose.
+    read_warmup = cache.open_batches("readers") if cache is not None else None
+    inp = inputs(cfg, log, cache=cache) if cache is not None else inputs(cfg, log)
     cfg, plan = inp.cfg, inp.plan
     if cfg.read_layout == "query":
         reader = QueryReader(cfg, inp.reads, inp.hits, device, inp.raw_peaks)
@@ -1693,7 +1766,7 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
             nonlocal reader_warm
             t = time.monotonic()
             if not reader_warm:
-                seconds = prewarm(reader.warm_inputs())
+                seconds = prewarm(reader.warm_inputs(read_warmup))
                 log(f"deferred reader warmup: {json.dumps({'seconds': seconds, 'compile': compile_record()})}")
                 reader_warm = True
             full = step in full_reads if full is None else full
@@ -1828,8 +1901,10 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
         first = state["step"]
         todo = [(phase, max(start, first), stop, with_rank) for phase, start, stop, with_rank in run.phases()]
         reader.graphs(run.net, run.pool)
-        reader_inputs = () if defer_read_warmup else reader.warm_inputs()
-        log(f"prewarm: {json.dumps(run.prewarm(todo, reader_inputs) | {'compile': compile_record()})}")
+        reader_inputs = () if defer_read_warmup else reader.warm_inputs(read_warmup)
+        warmup = (cache.open_batches(f"train-{first}")
+                  if cache is not None and any(start < stop for _, start, stop, _ in todo) else None)
+        log(f"prewarm: {json.dumps(run.prewarm(todo, reader_inputs, warmup=warmup) | {'compile': compile_record()})}")
         if run.init is not None and not cfg.resume:
             # The warm start before any update, against the base read: the shift the init itself makes (the library
             # dropped; with Q on, Q's fresh gate for the checkpoint's), apart from what training moves.
@@ -2789,7 +2864,7 @@ def parse(argv: list[str] | None = None) -> tuple[str, OConfig, argparse.Namespa
     """The stage and the run's configuration: a ladder preset (`--ladder`), then every flag given explicitly."""
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("stage", choices=("count", "prepare", "read-edges", "lattice", "neardup", "train", "plan", "bench",
-                                      "prime-read-cache", "tb"))
+                                      "prime-read-cache", "prepare-startup", "tb"))
     ap.add_argument("--bench-start", type=int, default=0)
     ap.add_argument("--bench-steps", type=int, default=300)
     ap.add_argument("--bench-profile-steps", type=int, default=4, help="eager steps profiled by part (0: none)")
@@ -2798,6 +2873,8 @@ def parse(argv: list[str] | None = None) -> tuple[str, OConfig, argparse.Namespa
                     help="step-graph replays profiled by kernel source (0: none; compiles cold)")
     ap.add_argument("--defer-read-warmup", action="store_true", help="warm cached readers when a resumed run first reads")
     ap.add_argument("--time-first-step", action="store_true", help="synchronize and log when training's first update completes")
+    ap.add_argument("--startup-cache", type=Path, help="directory containing CPU-staged plans and warmup batches")
+    ap.add_argument("--startup-step", type=int, help="checkpoint cursor to stage (defaults to the resume cursor)")
     defaults = asdict(OConfig())
     for f, v in defaults.items():
         name = f"--{f.replace('_', '-')}"
@@ -2819,11 +2896,20 @@ def parse(argv: list[str] | None = None) -> tuple[str, OConfig, argparse.Namespa
     cfg = OConfig(**(preset | given))
     if args.defer_read_warmup and not (args.stage == "train" and cfg.resume):
         ap.error("--defer-read-warmup requires train --resume")
+    if args.stage == "prepare-startup" and args.startup_cache is None:
+        ap.error("prepare-startup requires --startup-cache")
+    if args.startup_step is not None and args.stage != "prepare-startup":
+        ap.error("--startup-step is only supported by prepare-startup")
+    if args.startup_cache is not None and args.stage not in ("prepare-startup", "train"):
+        ap.error("--startup-cache requires prepare-startup or train")
     return args.stage, cfg, args
 
 
 def main() -> None:
     stage, cfg, args = parse()
+    if stage == "prepare-startup":
+        prepare_startup(cfg, args.startup_cache, args.startup_step)
+        return
     use_expandable_segments()
     if stage == "count":
         count_rung(cfg)
@@ -2836,7 +2922,8 @@ def main() -> None:
     elif stage == "neardup":
         print(f"near-duplicate S1 queries: {int(near_duplicates(cfg).sum())}")
     elif stage == "train":
-        train(cfg, defer_read_warmup=args.defer_read_warmup, time_first_step=args.time_first_step)
+        train(cfg, defer_read_warmup=args.defer_read_warmup, time_first_step=args.time_first_step,
+              startup_cache=args.startup_cache)
     elif stage == "bench":
         bench(cfg, args.bench_start, args.bench_steps, args.bench_profile_steps, args.bench_reads,
               args.bench_graph_replays)
