@@ -1813,3 +1813,14 @@ part's bytes. [Reader](../scripts/prior2/legacy_read.py) ·
 C2 librival pair diagnostic. It joins librival's frozen metric keys
 to the signed prior2 ordinal scores and reports pair preferences and
 obscurity across aliases. [Reader](../scripts/prior2/librival_handoff.py).
+
+`data/tmp/prior2_20261121/fusion-v2/` holds the guarded NP
+cross-fit. Its fold and veto tables bind the matched v3 NP C2
+and reserved NP-series dev truth families, including other
+members of their measured kgroups. The four per-query tables
+cover v3 known-only, v3 all rows, NP-series catalogue rows,
+and the frozen 31 librival C2 pairs. The fit receipt binds
+those tables, input signatures, calibration and fit support.
+[Builder](../scripts/prior2/fuse.py) ·
+[Fold receipt](../data/tmp/prior2_20261121/fusion-v2/freeze.json) ·
+[Fit receipt](../data/tmp/prior2_20261121/fusion-v2/result.json).
