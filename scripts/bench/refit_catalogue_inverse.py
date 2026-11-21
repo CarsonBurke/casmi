@@ -153,7 +153,7 @@ def pack(a, out: Path) -> dict:
     spectra = SpectrumStore(path)
     config = json.loads(a.recipe.read_text())
     result = prepare(qfile, None, spectra, config, part, out, a.workers, candidates=candidates,
-                     maximum_block_pairs=a.max_block_pairs, random_cache_reads=True)
+                     maximum_block_pairs=a.max_block_pairs, random_cache_reads=True, compact_cache_reads=True)
     return result | {"roster": spec["roster"], "donors": spec["outputs"]["queries.parquet"],
                      "plan": receipt.file_digest(manifest), "corpus_meta": corpus_meta}
 

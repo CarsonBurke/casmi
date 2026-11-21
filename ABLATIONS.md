@@ -21153,3 +21153,17 @@ cross-block reuse. Expect a material decrease from 36–64 GB per
 million cells. Above roughly 6.8 GB, measure a storage-ordered gather
 with output row order restored. Keep the four existing CPU workers
 and 6 GiB per-scope cap. No additional GPU work or duplicate pack.
+
+Part 20's worker crossed about 6.8 GB of physical reads during its
+fifth of 16 blocks, with four complete blocks. The three live sparse
+mappings had the random access flag. Apply the storage-ordered gather
+on fresh parts. Compact each fingerprint and graph store by sorted row
+for the current block, run the original collator on that local view
+and restore the original candidate and block identifiers. Fragment
+matching and tower collation reuse the block's graph records. Check
+byte-exact native tensors, including aliases, mixed formulas, empty
+fingerprints and alternatives. Expect the same 229 MB per million
+cells of required records. The compact scratch adds at most one
+block's records, indices and gather intermediates to resident memory.
+Continue under the same scope limits and compare worker reads plus
+per-block collation and write time.

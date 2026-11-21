@@ -13,7 +13,7 @@ from scripts.bench.refit_catalogue_inverse import (
     top_rows,
     verify_rows,
 )
-from scripts.bench.refit_inverse_scores import block_bounds
+from scripts.bench.refit_inverse_scores import block_bounds, compact_block
 from scripts.bench.refit_window_recall import count_interval
 from scripts.bench.refit_window_sample import draw
 
@@ -39,6 +39,29 @@ def test_split_preserves_physical_rows_and_complete_bags():
     assert block_bounds(np.array([3, 3, 3, 2, 2]), max_candidates=4, max_pairs=5) == [
         (0, 1), (1, 2), (2, 4), (4, 5),
     ]
+
+
+def test_compact_native_block_preserves_wire_inputs(monkeypatch):
+    import torch
+
+    from casmi.chem import PROTON
+    from casmi.inverse import score
+    from casmi.molgraph import GraphStore, encode
+
+    for name, limit in {"MOL_CHUNK": 2, "GRAPH_ROWS": 2, "MOL_ENTRIES": 64}.items():
+        monkeypatch.setattr(score, name, limit)
+    records = [encode(smiles) for smiles in ("C", "CC", "CCO", "CN")]
+    graph_store = GraphStore(np.concatenate(records), np.r_[0, np.cumsum([len(p) for p in records])])
+    fp_store = score.FingerprintStore(np.arange(8, dtype=np.uint16), np.arange(8, dtype=np.uint8),
+                                      np.array([0, 1, 1, 5, 8]))
+    cands = pl.DataFrame({"formula": ["C2H6O", "CH4", "C2H6O", "CH5N", "C2H6"]})
+    mapped = np.array([2, 3, 2, 0, 1]), np.array([2, 0, 2, 3, 1]), fp_store, graph_store
+    spectra = [np.array([27.0, 35.0]), np.array([28.0]), np.array([29.0, 34.0])]
+    native = score.JointBlocks(cands, np.array([1, 0, 0, 2, 1]), np.array([3, 1, 1, 3, 2]), spectra,
+                               np.stack([score.ion_deltas(1, PROTON)] * 3), np.array([35.0, 40.0, 45.0]),
+                               2, 2, 1, mapped=mapped)
+    native.blocks = [(0, 1), (1, 5)]
+    torch.testing.assert_close(compact_block(native, 1), native[1], rtol=0, atol=0)
 
 
 def test_top64_has_stable_physical_ties_and_merges_split_candidates():

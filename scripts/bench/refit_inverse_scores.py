@@ -8,7 +8,9 @@ import multiprocessing as mp
 import tempfile
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import nullcontext
+from copy import copy
 from dataclasses import asdict
+from functools import partial
 from pathlib import Path
 from time import perf_counter
 from types import SimpleNamespace
@@ -24,7 +26,7 @@ from scripts.bench.refit_reference import checked
 IDENTITY = ("qid", "ik14", "smiles")
 LAYOUT = ("cross_peaks", "fragment_cuts", "fragment_alternatives")
 _packed = None
-_blocks = None
+_block_item = None
 
 
 def partition(queries: Path, roster: Path, maximum: int) -> list[dict]:
@@ -56,11 +58,12 @@ def partition(queries: Path, roster: Path, maximum: int) -> list[dict]:
     return chunks
 
 
-def worker_init(out: Path, layout: dict, bounds: list, cache_generation: dict, random_cache_reads: bool = False) -> None:
+def worker_init(out: Path, layout: dict, bounds: list, cache_generation: dict, random_cache_reads: bool = False,
+                compact_cache_reads: bool = False) -> None:
     from casmi.cache import random_access
     from casmi.inverse import score
 
-    global _packed, _blocks
+    global _packed, _block_item
     _packed = out
     dataset = score.JointBlocks.__new__(score.JointBlocks)
     for name in WORKER_ARRAYS:
@@ -77,25 +80,52 @@ def worker_init(out: Path, layout: dict, bounds: list, cache_generation: dict, r
     for key in (*LAYOUT, "n_formulas"):
         setattr(dataset, key, layout[key])
     dataset.match_windows = score.fragment_windows(dataset.query_mz, dataset.query_n, dataset.spec_deltas)
-    _blocks = dataset
+    _block_item = partial(compact_block, dataset) if compact_cache_reads else dataset.__getitem__
+
+
+def compact_block(dataset, block: int) -> dict:
+    """Read each selected record once in its own cache order, then run native collation."""
+    lo, hi = dataset.blocks[block]
+    candidates = dataset.order[lo:hi]
+    fp_ids, local_fp = np.unique(dataset.fp_row[candidates], return_inverse=True)
+    graph_ids, local_graph = np.unique(dataset.graph_row[candidates], return_inverse=True)
+    fingerprints = dataset.fps.gather(fp_ids)
+    fp_offsets = np.r_[0, np.cumsum(dataset.fps.lengths(fp_ids))]
+    local = copy(dataset)
+    local.fps = type(dataset.fps)(fingerprints.idx, fingerprints.val, fp_offsets)
+    local.graphs = type(dataset.graphs)(*dataset.graphs.gather(graph_ids))
+    local.fp_row, local.graph_row = local_fp, local_graph
+    local.spec_lo, local.spec_hi = dataset.spec_lo[candidates], dataset.spec_hi[candidates]
+    local.formula_id = dataset.formula_id[candidates]
+    local.order = np.arange(len(candidates))
+    local.blocks = [(0, len(candidates))]
+    item = local[0]
+    item["index"] = block
+    item["cand"] = item["cand"].new_tensor(candidates)
+    return item
 
 
 def pack_block(block: int) -> dict:
-    item = _blocks[block]
+    start = perf_counter()
+    item = _block_item(block)
     item["chunks"] = [(data, int(n)) for data, n in item["chunks"]]
     path = _packed / "blocks" / f"{block:06d}.pt"
+    collated = perf_counter()
     output = save_block(item, path)
+    written = perf_counter()
     counters = {}
     if Path("/proc/self/io").is_file():
         for key, value in (line.split(":", 1) for line in Path("/proc/self/io").read_text().splitlines()):
             if key in {"read_bytes", "write_bytes"}:
                 counters[key] = int(value)
-    return {"block": block, "pairs": len(item["pair_cand"]), **output, "worker": usage.process() | counters}
+    return {"block": block, "pairs": len(item["pair_cand"]), **output, "worker": usage.process() | counters,
+            "collate_s": collated - start, "write_s": written - collated}
 
 
 def prepare(queries: Path, roster: Path | None, spectra: SpectrumStore, config: dict, part: dict, out: Path, workers: int,
             fixture: bool = False, *, candidates: pl.DataFrame | None = None,
-            maximum_block_pairs: int | None = None, random_cache_reads: bool = False) -> dict:
+            maximum_block_pairs: int | None = None, random_cache_reads: bool = False,
+            compact_cache_reads: bool = False) -> dict:
     from casmi.cache import KeyIndex
     from casmi.inverse import score
     from scripts.bench.incumbent_replay import ordered_lookup
@@ -147,8 +177,9 @@ def prepare(queries: Path, roster: Path | None, spectra: SpectrumStore, config: 
     (out / "blocks").mkdir()
     layout = {k: getattr(ds, k) for k in (*LAYOUT, "n_formulas")} | {"shape": asdict(ds.shape)}
     costs = usage.Workers()
+    initargs = (out, layout, ds.blocks, generations, random_cache_reads, compact_cache_reads)
     with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("forkserver"), initializer=worker_init,
-                             initargs=(out, layout, ds.blocks, generations, random_cache_reads)) as ex:
+                             initargs=initargs) as ex:
         records = []
         for result in ex.map(pack_block, range(len(ds)), chunksize=1):
             costs.add(result.pop("worker"))
@@ -159,7 +190,8 @@ def prepare(queries: Path, roster: Path | None, spectra: SpectrumStore, config: 
           if costs.last and all(key in row for row in costs.last.values())}
     return {"part": part, "rows": len(cands), "scans": len(spec_ids), "blocks": records, "layout": layout, "fixture": fixture,
             "checkpoint_shape": {"max_peaks": config["max_peaks"], "model": asdict(cfg)},
-            "worker_usage": costs.report() | io, "random_cache_reads": random_cache_reads}
+            "worker_usage": costs.report() | io, "random_cache_reads": random_cache_reads,
+            "compact_cache_reads": compact_cache_reads}
 
 
 def block_bounds(scans: np.ndarray, max_candidates: int, max_pairs: int) -> list[tuple[int, int]]:
