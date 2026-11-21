@@ -130,8 +130,6 @@ S2O_FEATURES = frozenset({"spec_n", *(f"{c}{suffix}" for c in OMNI_SCORES
 # omni's release: its commit's `src` read from the run's tree beside W1's, with the overlay's pack driver at its top;
 # files omni opens under that tree (its checkpoint's recorded fwd-v2, the corpus's adduct vocabulary its edge count
 # reads) by where the W1 tree holds them; its read's precision (the T4 that scores a submission has no bf16).
-OMNI_LINKS = {"runs/forward/v2/best.pt": "data/models/forward.pt",
-              "data/corpus/spectra_store/adducts.txt": "data/corpus/spectra_store/adducts.txt"}
 OMNI_PRECISION = "fp16"
 GUIDED_FINGERPRINT_FILES = frozenset(f"data/e2s/isomers/{name}" for name in ("meta.json", "fp.npy", "db_to_row.npy"))
 ENTROPY_REFERENCE = Path("data/analog_reference")
@@ -463,7 +461,7 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
             if entropy_reference is not None:
                 header["entropy_reference"] = stage_entropy_reference(entropy_reference, out / ENTROPY_REFERENCE, base, out)
             if s2o is not None:
-                header["stage2_omni"] = stage_s2o(out, s2o, omni, base)
+                header["stage2_omni"] = stage_s2o(out, s2o, omni)
             _write_json(out / "casmi-overlay.json", header)
             _write_json(out / "dataset-metadata.json",
                         {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
@@ -499,13 +497,13 @@ def extract(commit: str, path: str, dst: Path) -> None:
         archive.extractall(dst, filter="data")
 
 
-def stage_s2o(out: Path, boosters: Path, omni_commit: str, base: Path) -> dict:
+def stage_s2o(out: Path, boosters: Path, omni_commit: str) -> dict:
     """Make the frozen W1 copy at `out` serve S2o: `S2O_PATCH` over its source (only over the files it was cut from,
     `base.json` beside it), `boosters`' fold*.txt in place of its stage-2 boosters (whose features must be the frozen
     ones plus `S2O_FEATURES`, nothing else) and omni's release at data/models/omni, where the patched submit.py finds
-    it: `omni_commit`'s `src` (this repository's), the overlay's pack driver (`omni_pack.py`) at its top, the
-    checkpoint S2o's channels came from (its contract's `omni_checkpoint`) and omni.json (`OMNI_LINKS`, each checked to
-    be the very file omni was qualified with here, and `OMNI_PRECISION`). Omni's read must import from its own tree.
+    it: `omni_commit`'s `src` (this repository's), whose serve call (`casmi.omni.serve`) reads the channels, the
+    checkpoint S2o's channels came from (its contract's `omni_checkpoint`) and omni.json (`OMNI_PRECISION`). The serve
+    call must import from its own tree.
     Returns the header's record."""
     import lightgbm as lgb
 
@@ -530,27 +528,17 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str, base: Path) -> dict:
     if len(fitted) != 1 or not (ROOT / fitted[0]).is_file():
         raise ValueError(f"S2o's contract names no one omni checkpoint here ({fitted})")
     checkpoint = ROOT / fitted[0]
-    links = {}
-    for theirs, ours in OMNI_LINKS.items():
-        held = next((root / ours for root in (out, base) if (root / ours).is_file()), None)
-        if held is None:
-            raise ValueError(f"neither the overlay nor the assets hold {ours}, which omni reads as {theirs}")
-        qualified, held = file_digest(ROOT / theirs)["sha256"], file_digest(held)["sha256"]
-        if qualified != held:
-            raise ValueError(f"the W1 tree's {ours} is not the {theirs} omni was qualified with")
-        links[theirs] = {"target": ours, "sha256": held}
     commit = resolve_commit(omni_commit)
-    header = {"commit": commit, "src": "src", "ckpt": checkpoint.name, "precision": OMNI_PRECISION, "links": links}
+    header = {"commit": commit, "src": "src", "ckpt": checkpoint.name, "precision": OMNI_PRECISION}
     with tempfile.TemporaryDirectory() as scratch:
         release = Path(scratch) / "omni"
         extract(commit, "src", release)
-        if not (release / "src/casmi/omni/evaluate.py").is_file():
-            raise ValueError(f"{commit} has no casmi.omni.evaluate")
-        snapshot(S2O_PATCH.parent / "omni_pack.py", release / "src/omni_pack.py")
-        imported = subprocess.run([sys.executable, "-c", "import casmi.omni.evaluate"], cwd=scratch, capture_output=True,
+        if not (release / "src/casmi/omni/serve.py").is_file():
+            raise ValueError(f"{commit} has no casmi.omni.serve")
+        imported = subprocess.run([sys.executable, "-c", "import casmi.omni.serve"], cwd=scratch, capture_output=True,
                                   text=True, env={**os.environ, "PYTHONPATH": str(release / "src")})
         if imported.returncode:
-            raise ValueError(f"omni's read does not import from its own tree:\n{imported.stderr[-2000:]}")
+            raise ValueError(f"omni's serve call does not import from its own tree:\n{imported.stderr[-2000:]}")
         (release / "omni.json").write_text(json.dumps(header, indent=1) + "\n")
         for f in sorted(S2O_PATCH.rglob("*.py")):
             rel = Path("src") / f.relative_to(S2O_PATCH)
@@ -566,7 +554,6 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str, base: Path) -> dict:
     return {"boosters": str(boosters), "folds": {f.name: file_digest(f)["sha256"] for f in folds},
             "features": len(next(iter(names))), "omni": header, "omni_checkpoint": fitted[0],
             "omni_ckpt_sha256": file_digest(checkpoint)["sha256"],
-            "omni_pack_sha256": file_digest(S2O_PATCH.parent / "omni_pack.py")["sha256"],
             "patch": {str(f.relative_to(S2O_PATCH)): file_digest(f)["sha256"] for f in sorted(S2O_PATCH.rglob("*.py"))}}
 
 

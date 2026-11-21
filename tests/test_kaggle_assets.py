@@ -686,10 +686,7 @@ def test_s2o_on_a_frozen_w1_copy_swaps_stage_2_and_adds_the_omni_release(builder
     sha = lambda text: __import__("hashlib").sha256(text.encode()).hexdigest()
     (patch.parent / "base.json").write_text(json.dumps({"files": {"casmi/submit.py": sha("frozen submit.py"),
                                                                    "casmi/rank.py": sha("frozen rank.py")}}))
-    adducts = "data/corpus/spectra_store/adducts.txt"  # omni's edge count reads the corpus's vocabulary
-    base = staged_base(builder, tmp_path / "base", ["data/db/structures.parquet", adducts])
-    (tmp_path / adducts).parent.mkdir(parents=True)
-    (tmp_path / adducts).write_text("fixture")
+    base = staged_base(builder, tmp_path / "base", ["data/db/structures.parquet"])
     archive = tmp_path / "archive"
     (archive / "src/casmi").mkdir(parents=True)
     for name in ("submit.py", "rank.py", "other.py"):
@@ -708,20 +705,16 @@ def test_s2o_on_a_frozen_w1_copy_swaps_stage_2_and_adds_the_omni_release(builder
         path = tmp_path / "src/casmi" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("updated " + name)
-    (patch.parent / "omni_pack.py").write_text("PACK = True\n")
-    forward = tmp_path / "runs/forward/v2/best.pt"  # what omni was qualified with here: the W1 tree's forward.pt
-    forward.parent.mkdir(parents=True)
-    forward.write_text("forward.pt")
 
     def git(*args: str) -> str:
         return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=tmp_path, check=True,
                               capture_output=True, text=True).stdout.strip()
 
-    def commit(evaluate: str) -> str:
+    def commit(serve: str) -> str:
         (tmp_path / "src/casmi/omni").mkdir(parents=True, exist_ok=True)
         for d in ("casmi", "casmi/omni"):
             (tmp_path / "src" / d / "__init__.py").write_text("")
-        (tmp_path / "src/casmi/omni/evaluate.py").write_text(evaluate)
+        (tmp_path / "src/casmi/omni/serve.py").write_text(serve)
         git("add", "src/casmi/__init__.py", "src/casmi/omni")
         git("commit", "-qm", "omni")
         return git("rev-parse", "HEAD")
@@ -751,14 +744,6 @@ def test_s2o_on_a_frozen_w1_copy_swaps_stage_2_and_adds_the_omni_release(builder
     with pytest.raises(ValueError, match="names no one omni checkpoint"):
         stage("stale-s2o", s2o, good)
     (s2o / "contract.json").write_text(contract)
-    forward.write_text("another forward")
-    with pytest.raises(ValueError, match="not the runs/forward/v2/best.pt omni was qualified with"):
-        stage("fwd-s2o", s2o, good)
-    forward.write_text("forward.pt")
-    (tmp_path / adducts).write_text("another vocabulary")
-    with pytest.raises(ValueError, match="not the data/corpus/spectra_store/adducts.txt omni was qualified with"):
-        stage("vocab-s2o", s2o, good)
-    (tmp_path / adducts).write_text("fixture")
     broken = commit("import casmi.omni.missing\n")
     with pytest.raises(ValueError, match="does not import"):
         stage("broken-s2o", s2o, broken)
@@ -774,13 +759,10 @@ def test_s2o_on_a_frozen_w1_copy_swaps_stage_2_and_adds_the_omni_release(builder
     for i in range(5):
         assert (out / f"data/models/ranker_s2/fold{i}.txt").read_bytes() == (s2o / f"fold{i}.txt").read_bytes()
     release = out / "data/models/omni"
-    assert (release / "src/casmi/omni/evaluate.py").read_text() == "READ = True\n"
-    assert (release / "src/omni_pack.py").read_text() == "PACK = True\n"
+    assert (release / "src/casmi/omni/serve.py").read_text() == "READ = True\n"
     assert (release / "ema.pt").read_bytes() == b"weights"
     assert (out / "data/models/ranker_s2/contract.json").read_text() == contract
-    omni = {"commit": good, "src": "src", "ckpt": "ema.pt", "precision": "fp16", "links": {
-        "runs/forward/v2/best.pt": {"target": "data/models/forward.pt", "sha256": builder.file_digest(forward)["sha256"]},
-        adducts: {"target": adducts, "sha256": builder.file_digest(tmp_path / adducts)["sha256"]}}}
+    omni = {"commit": good, "src": "src", "ckpt": "ema.pt", "precision": "fp16"}
     assert json.loads((release / "omni.json").read_text()) == omni
     header = json.loads((out / "casmi-overlay.json").read_text())["stage2_omni"]
     assert header["features"] == 2 + len(builder.S2O_FEATURES) and header["omni"] == omni

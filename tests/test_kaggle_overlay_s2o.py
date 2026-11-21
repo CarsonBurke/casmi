@@ -1,7 +1,6 @@
 """The S2o overlay patch (`kaggle/overlay_s2o`): the frozen W1 tree's submit.py and rank.py with omni's channels
 joined before stage 2. Run in a copy of the frozen tree with the patch laid over it, as the staged overlay is."""
 
-import hashlib
 import json
 import shutil
 import subprocess
@@ -15,73 +14,53 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 PY = sys.executable
 PATCH = ROOT / "kaggle/overlay_s2o/src"
-OMNI_PACK = ROOT / "kaggle/overlay_s2o/omni_pack.py"
 FROZEN = Path("/home/marvin/Documents/repositories/casmi/data/kaggle/casmi-overlay-v10-guided/src")
 
 pytestmark = pytest.mark.skipif(not FROZEN.is_dir(), reason="the frozen W1 overlay is not staged here")
 
-# omni's modules as the pack and the read use them: fwd-v2's config, a store, `evaluate`'s pack and score stage.
+# omni's serve call as the hook runs it (`casmi.omni.serve`'s interface and refusals): spectrum 2 is not one omni
+# reads, a row whose ik14 is UNSCORED has no record.
 FAKES = {
-    "casmi/e2s/kgroups.py": """
-from pathlib import Path
-FWD_V2 = Path(__file__).resolve().parents[3] / "runs/forward/v2/best.pt"
-""",
-    "casmi/forward/score.py": """
-from types import SimpleNamespace
-def load_model(path, device):
-    assert path.read_bytes() == b"fwd-v2", path  # the tree's forward model, linked where omni looks
-    return None, SimpleNamespace(high_res_only=True)
-""",
-    "casmi/spectra.py": """
-import numpy as np
-class SpectrumStore:
-    def __init__(self, path):
-        self.path = path
-        self.readable = np.array([True, True, False])  # spectrum 2 is not one omni reads
-""",
-    "casmi/omni/evaluate.py": """
+    "casmi/omni/serve.py": """
 import argparse, json
 from pathlib import Path
 import polars as pl
+import torch
 
-def readable_spectra(store, high_res_only):
-    assert high_res_only
-    return store.readable
+READABLE = [True, True, False]
 
-def pack(out, t, q, spectra, fwd_cfg, inputs, workers):
+def main():
+    ap = argparse.ArgumentParser()
+    for a in ("--table", "--queries", "--spectra", "--ckpt", "--work", "--out", "--precision", "--workers"):
+        ap.add_argument(a, required=True)
+    a = ap.parse_args()
     # Run from the copy beside the W1 tree, as real files: its file-relative data root is the run's tree.
     here = Path(__file__)
     assert not here.is_symlink() and here.resolve().parents[3] == Path.cwd().resolve(), here
-    assert not t["is_true"].any() and set(inputs) == {"table", "queries", "store"}
-    out.mkdir(parents=True)
-    t = t.join(q, on="qid", how="left")
-    t.with_columns(ok=(pl.col("ik14") != "UNSCORED") & (pl.col("spectra").list.len() > 0)).write_parquet(out / "table.parquet")
-    q.write_parquet(out / "queries.parquet")
-    (out / "build.json").write_text(json.dumps({"store": str(spectra.path)}))
-
-def score(out, ckpt, precision):
-    assert ckpt.name == "ema.pt" and precision == "fp16"
-    t = pl.read_parquet(out / "table.parquet")
-    (out / "scores").mkdir()
+    assert a.precision == "fp16" and Path(a.ckpt).name == "ema.pt"
+    vocabulary = torch.load(a.ckpt, weights_only=False)["omni"]["adducts"]
+    if (Path(a.spectra) / "adducts.txt").read_text().split() != vocabulary:
+        raise ValueError(f"{a.spectra}'s adduct vocabulary is not the network's")
+    t = pl.read_parquet(a.table)
+    q = pl.read_parquet(a.queries)
+    assert set(t["qid"]) <= set(q["qid"])
+    q = q.with_columns(pl.col("spectra").list.eval(pl.element().filter(pl.element().map_elements(
+        lambda s: READABLE[s], return_dtype=pl.Boolean))))
+    t = t.join(q, on="qid", how="left", maintain_order="left")
+    ok = (pl.col("ik14") != "UNSCORED") & (pl.col("spectra").list.len() > 0)
     read = {"score": pl.col("ik14").str.len_chars().cast(pl.Float64), "ll": pl.lit(-1.0), "r_cell": pl.lit(0.5),
             "r_list": pl.lit(0.25), "prior": pl.lit(0.0), "spec_max": pl.lit(2.0), "spec_mean": pl.lit(1.0),
             "spec_min": pl.lit(0.0), "n_spec": pl.col("spectra").list.len().cast(pl.UInt32)}
-    # as `evaluate.channels`: every channel null where the row is unscored
-    t.select("qid", "ik14", **{k: pl.when("ok").then(v) for k, v in read.items()}).write_parquet(
-        out / "scores/omni_channels.parquet")
+    Path(a.work).mkdir(parents=True)
+    # every channel null where the row is unscored, in the table's order
+    t.select("qid", "ik14", **{k: pl.when(ok).then(v) for k, v in read.items()}).write_parquet(a.out)
+    print(json.dumps({"rows": t.height}))
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("stage")
-    for a in ("--out", "--name", "--ckpt", "--precision"):
-        ap.add_argument(a)
-    a = ap.parse_args()
-    assert a.stage == "score" and a.name == "omni"
-    score(Path(a.out), Path(a.ckpt), a.precision)
+    main()
 """,
 }
-FWD = hashlib.sha256(b"fwd-v2").hexdigest()
-ADDUCTS = "[M+H]+\n[M-H]-\n"  # the network's vocabulary, the corpus's, and the test store's
+ADDUCTS = "[M+H]+\n[M-H]-\n"  # the network's vocabulary and the test store's
 
 
 @pytest.fixture(scope="module")
@@ -90,11 +69,8 @@ def tree(tmp_path_factory) -> Path:
     shutil.copytree(FROZEN, root / "src", ignore=shutil.ignore_patterns("__pycache__"))
     for f in PATCH.rglob("*.py"):
         shutil.copy(f, root / "src" / f.relative_to(PATCH))
-    (root / "data/models").mkdir(parents=True)
-    (root / "data/models/forward.pt").write_bytes(b"fwd-v2")
-    for store in ("data/corpus/spectra_store", "store"):
-        (root / store).mkdir(parents=True)
-        (root / store / "adducts.txt").write_text(ADDUCTS)
+    (root / "store").mkdir()
+    (root / "store/adducts.txt").write_text(ADDUCTS)
     (root / "other_store").mkdir()
     (root / "other_store/adducts.txt").write_text("[M+Na]+\n")
     # The release as the kernel lays it out: its files links into a read-only input dataset.
@@ -102,14 +78,10 @@ def tree(tmp_path_factory) -> Path:
     for name, source in FAKES.items():
         (dataset / "src" / name).parent.mkdir(parents=True, exist_ok=True)
         (dataset / "src" / name).write_text(textwrap.dedent(source))
-    for d in ("casmi", "casmi/e2s", "casmi/forward", "casmi/omni"):
+    for d in ("casmi", "casmi/omni"):
         (dataset / "src" / d / "__init__.py").write_text("")
-    shutil.copy(OMNI_PACK, dataset / "src/omni_pack.py")
     torch.save({"omni": {"adducts": ADDUCTS.split()}}, dataset / "ema.pt")
-    adducts = {"target": "data/corpus/spectra_store/adducts.txt", "sha256": hashlib.sha256(ADDUCTS.encode()).hexdigest()}
-    (dataset / "omni.json").write_text(json.dumps({"src": "src", "ckpt": "ema.pt", "precision": "fp16", "links": {
-        "runs/forward/v2/best.pt": {"target": "data/models/forward.pt", "sha256": FWD},
-        "data/corpus/spectra_store/adducts.txt": adducts}}))
+    (dataset / "omni.json").write_text(json.dumps({"src": "src", "ckpt": "ema.pt", "precision": "fp16"}))
     release = root / "data/models/omni"
     for f in dataset.rglob("*"):
         if f.is_file():
@@ -147,9 +119,8 @@ def test_omni_channels_are_renamed_to_the_columns_stage_2_reads(tree):
         print(c.schema["qid"], c.schema["spec_n"])
     """)
     assert done.returncode == 0, done.stderr
-    assert "1 of 40 rows of readable queries unscored" in done.stdout
+    assert "1 of 40 rows of read queries unscored" in done.stdout
     assert not (tree / "work/omni").exists()
-    assert (tree / "runs/forward/v2/best.pt").resolve() == (tree / "data/models/forward.pt").resolve()
     columns, rows, dtypes = done.stdout.strip().split("\n")[-3:]
     assert columns == str(sorted(["qid", "ik14", "omni_total", "omni_ll", "omni_r_cell", "omni_r_list",
                                   "omni_spec_max", "omni_spec_mean", "omni_spec_min", "spec_n"]))
@@ -173,26 +144,7 @@ def test_omni_leaving_much_of_the_shortlist_unscored_fails_the_run(tree):
     assert done.returncode != 0 and "unscored" in done.stderr
 
 
-def test_a_file_omni_opens_that_is_not_the_qualified_one_fails_the_run(tree, tmp_path):
-    other = tmp_path / "other"
-    shutil.copytree(tree, other, symlinks=True, ignore=shutil.ignore_patterns("runs", "work"))
-    (other / "data/models/forward.pt").write_bytes(b"fwd-v3")
-    done = run(other, """
-        import polars as pl
-        from pathlib import Path
-        from casmi import submit
-
-        class Store:
-            path = Path("store")
-
-        table = pl.DataFrame({"qid": [0], "ik14": ["AB"], "smiles": ["C"]})
-        submit.omni_channels(Path("data/models/omni"), table, pl.DataFrame({"qid": [0], "spectra": [[0]]}), Store(), 1,
-                             Path("work/omni"))
-    """)
-    assert done.returncode != 0 and "not the file omni reads as runs/forward/v2/best.pt" in done.stderr
-
-
-def test_a_test_store_whose_adducts_are_not_the_networks_fails_the_run(tree):
+def test_omni_refusing_the_test_store_fails_the_run(tree):
     done = run(tree, """
         import polars as pl
         from pathlib import Path
@@ -205,7 +157,7 @@ def test_a_test_store_whose_adducts_are_not_the_networks_fails_the_run(tree):
         submit.omni_channels(Path("data/models/omni"), table, pl.DataFrame({"qid": [0], "spectra": [[0]]}), Store(), 1,
                              Path("work/omni3"))
     """)
-    assert done.returncode != 0 and "not the network's vocabulary" in done.stderr
+    assert done.returncode != 0 and "not the network's" in done.stderr
 
 
 def test_queries_without_a_readable_spectrum_are_null_by_design_but_bounded(tree):
@@ -225,9 +177,9 @@ def test_queries_without_a_readable_spectrum_are_null_by_design_but_bounded(tree
     """
     done = run(tree, body.replace("N  #", "1  #"))
     assert done.returncode == 0, done.stderr
-    assert "0 of 19 rows of readable queries unscored" in done.stdout and done.stdout.strip().endswith("1")
+    assert "0 of 19 rows of read queries unscored" in done.stdout and done.stdout.strip().endswith("1")
     done = run(tree, body.replace("N  #", "3  #"))
-    assert done.returncode != 0 and "no spectrum omni reads" in done.stderr
+    assert done.returncode != 0 and "read nothing of" in done.stderr
 
 
 def test_rank_features_derive_the_omni_features_s2o_reads(tree):
