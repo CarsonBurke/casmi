@@ -82,8 +82,24 @@ def minus(a: Formula, b: Formula) -> Formula | None:
 
 
 def ik14(mol: Chem.Mol) -> str | None:
+    """The plain InChIKey14: a twentieth of `casmi.chem.metric_key`'s cost (no tautomer canonicalisation). Proposals
+    are deduplicated by it at build; the metric key is taken where it decides a rank (`read`)."""
     key = Chem.MolToInchiKey(mol)
     return key[:14] if key else None
+
+
+def truth_keys(smiles: str) -> frozenset[str]:
+    """Every plain InChIKey14 a drawing of the truth can have: those of its enumerated tautomers, stereo removed,
+    and its metric key. A proposal is the truth (same metric key) exactly when its plain key is among them, up to
+    the enumerator's tautomer limit."""
+    from rdkit.Chem.MolStandardize import rdMolStandardize
+
+    from casmi.chem import metric_key
+
+    mol = Chem.MolFromSmiles(smiles)
+    Chem.RemoveStereochemistry(mol)
+    keys = {ik14(t) for t in rdMolStandardize.TautomerEnumerator().Enumerate(mol)} | {ik14(mol), metric_key(smiles)}
+    return frozenset(k for k in keys if k)
 
 
 def pieces(draws: list[str]) -> dict[str, tuple[Formula, int]]:
@@ -118,7 +134,7 @@ def joins(draws: list[str], target: Formula) -> list[tuple[int, int, str, str]]:
             continue
         for a, ra in ps:
             for b, rb in by_f[g]:
-                if f == g and b <= a:
+                if f == g and b < a:  # one formula on both sides: each unordered pair once, self-pairs (dimers) kept
                     continue
                 if a == HYDROGEN and b == HYDROGEN:
                     continue
@@ -133,10 +149,12 @@ def _join(a: str, b: str) -> str | None:
     return couple(a, [b])
 
 
-def propose(task: tuple[int, list[str], str, int]) -> pl.DataFrame:
-    """One query's proposals: its distinct draws, then up to `max_cands` new joins in donor-rank order."""
+def propose(task: tuple[int, list[str], str, int, str | None]) -> pl.DataFrame:
+    """One query's proposals: its distinct draws, then up to `max_cands` new joins in donor-rank order, each marked
+    `is_true` against the truth's drawings (`truth_keys`; none given: all false)."""
     RDLogger.DisableLog("rdApp.*")
-    qid, draws, target_formula, max_cands = task
+    qid, draws, target_formula, max_cands, truth = task
+    truths = truth_keys(truth) if truth else frozenset()
     target = formula(target_formula)
     out, seen = [], set()
     for rank, s in enumerate(draws, 1):
@@ -162,28 +180,27 @@ def propose(task: tuple[int, list[str], str, int]) -> pl.DataFrame:
         seen.add(k)
         n += 1
         out.append({"qid": qid, "ik14": k, "smiles": s, "source": "cross", "rank": n, "key_hi": hi, "key_lo": lo})
-    return pl.DataFrame(out, schema=SCHEMA, orient="row")
+    return pl.DataFrame(out, schema=SCHEMA, orient="row").with_columns(is_true=pl.col("ik14").is_in(list(truths)))
 
 
 def build(out: Path, max_cands: int, workers: int, clean_z: bool) -> dict:
-    t = pl.read_parquet(NOVEL / "truths.parquet").select("qid", "ik14", "pool", "clean")
+    t = pl.read_parquet(NOVEL / "truths.parquet").select("qid", "smiles", "pool", "clean")
     if clean_z:
         t = t.filter(pl.col("clean") & pl.col("pool").is_in(["z_np", "z_other"]))
     s = pl.read_parquet(NOVEL / "seeds.parquet").filter(pl.col("source") == "az").sort("qid", "rank")
     draws = s.group_by("qid", maintain_order=True).agg("smiles")
     # the query formula: A drew at the truth's formula, so every draw carries it; read it off the first valid draw
-    x = t.join(draws, on="qid", how="inner")
+    x = t.rename({"smiles": "truth"}).join(draws, on="qid", how="inner")
     tasks = []
-    for qid, sm in zip(x["qid"].to_list(), x["smiles"].to_list(), strict=True):
+    for qid, truth, sm in zip(x["qid"].to_list(), x["truth"].to_list(), x["smiles"].to_list(), strict=True):
         f = next((CalcMolFormula(m) for m in map(Chem.MolFromSmiles, sm) if m is not None), None)
         if f is not None:
-            tasks.append((qid, sm, f, max_cands))
+            tasks.append((qid, sm, f, max_cands, truth))
     with usage.Scope() as scope, mp.get_context("forkserver").Pool(workers) as pool:
         p = pl.concat(pool.imap_unordered(propose, tasks, chunksize=1))
     if p["qid"].n_unique() != len(tasks):
         raise RuntimeError(f"proposals cover {p['qid'].n_unique()} of {len(tasks)} queries")
-    p = (p.join(t.select("qid", truth="ik14"), on="qid").with_columns(is_true=pl.col("ik14") == pl.col("truth"))
-         .drop("truth").sort("qid", "source", "rank", descending=[False, True, False]))
+    p = p.sort("qid", "source", "rank", descending=[False, True, False])
     out.mkdir(parents=True, exist_ok=True)
     p.write_parquet(out / "proposals.parquet")
     q = p.group_by("qid").agg(draw=(pl.col("is_true") & (pl.col("source") == "draw")).any(),
@@ -233,9 +250,10 @@ def _rr(rows: pl.DataFrame, weights: dict[str, float], offset: float = 0.0) -> p
     """Per query of `rows` (qid, is_true, prop, score columns): the truth's expected RR@25 under the weighted score,
     each proposal row (`prop`) shifted by `offset` (+-inf: every proposal above or below every catalogue row)."""
     s = reduce(operator.add, [pl.col(c) * w for c, w in weights.items()])  # a null term leaves the score null
-    if offset:
-        # a large finite shift stands for +-inf: the scores are log-likelihood sums of at most a few thousand nats
-        s = s + pl.when("prop").then(pl.lit(float(np.clip(offset, -1e9, 1e9)))).otherwise(0.0)
+    if np.isneginf(offset):  # proposals last: an unscored proposal too, so this is the catalogue-only order
+        s = pl.when("prop").then(s.fill_null(0.0) - 1e12).otherwise(s)
+    elif offset:  # a large finite shift stands for +inf: scores are log-likelihood sums of at most thousands of nats
+        s = s + pl.when("prop").then(pl.lit(float(min(offset, 1e9)))).otherwise(0.0)
     r = rows.with_columns(s=s)
     t = r.filter("is_true").select("qid", ts="s")
     assert t["qid"].is_unique().all()
@@ -250,6 +268,45 @@ def _rr(rows: pl.DataFrame, weights: dict[str, float], offset: float = 0.0) -> p
 # The channel split as one offset on every proposal row, in the score's units (nats); +-inf: proposals last or first.
 OFFSETS = (-np.inf, -64.0, -32.0, -16.0, -8.0, -4.0, -2.0, -1.0, 0.0, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, np.inf)
 P_ABSENT = tuple(round(x, 2) for x in np.linspace(0, 1, 11))
+
+
+TOP = 32  # proposals per query and scorer keyed by metric key: with the truth at rank <= 25, at most 24 rows are above
+
+
+def _metric_keys(smiles: list[str]) -> list[str | None]:
+    from casmi.chem import metric_key
+
+    RDLogger.DisableLog("rdApp.*")
+    return [metric_key(x) for x in smiles]
+
+
+def _metric_dedupe(props: pl.DataFrame, catalogue: pl.DataFrame, workers: int = 4) -> tuple[pl.DataFrame, dict]:
+    """Proposals as the competition key sees them, where it decides a rank: each query's best `TOP` proposals under
+    every scorer get their metric key (`casmi.chem.metric_key`); a proposal whose metric key a catalogue row of its
+    query holds, or an earlier proposal (draws first, then join order) holds, is dropped. The rest keep their plain
+    key: a duplicate there sits below `TOP` other proposals, so below rank 25 unless the truth is too."""
+    top = pl.lit(False)
+    for w in SCORERS.values():
+        sc = reduce(operator.add, [pl.col(c) * v for c, v in w.items()])
+        top = top | (sc.rank("ordinal", descending=True).over("qid") <= TOP).fill_null(False)
+    props = props.with_row_index("i").with_columns(top=top)
+    need = props.filter("top")
+    with mp.get_context("forkserver").Pool(workers) as pool:
+        chunks = [need["smiles"][i:i + 512].to_list() for i in range(0, need.height, 512)]
+        keys = [k for part in pool.map(_metric_keys, chunks) for k in part]
+    props = props.join(need.select("i", mk=pl.Series(keys, dtype=pl.String)), on="i", how="left", maintain_order="left")
+    props = props.with_columns(key=pl.coalesce("mk", "ik14"))
+    listed = props.join(catalogue.select("qid", key="ik14"), on=["qid", "key"], how="semi")["i"]
+    order = props.sort(["qid", pl.col("source") != "draw", "rank"])
+    order = order.filter(pl.col("i").is_in(listed.implode()).not_())
+    # a key once a query, and the truth once (its drawings are one metric key whether or not they were keyed here)
+    repeat = order.filter((pl.int_range(pl.len()).over("qid", "key") > 0)
+                          | (pl.col("is_true") & (pl.col("is_true").cum_sum().over("qid") > 1)))["i"]
+    drop = pl.concat([listed, repeat]).unique()
+    report = {"keyed": need.height, "plain_differs": int((need["ik14"] != pl.Series(keys, dtype=pl.String)).sum()),
+              "listed_dropped": listed.len(), "repeat_dropped": repeat.len(),
+              "truth_dropped": int(props.filter(pl.col("i").is_in(drop.implode()))["is_true"].sum())}
+    return props.filter(~pl.col("i").is_in(drop.implode())).drop("i", "top", "mk", "key"), report
 
 
 def _boot(d: np.ndarray, rng: np.random.Generator, boot: int) -> list[float]:
@@ -270,25 +327,28 @@ def read(out: Path, n: int, boot: int = 2000) -> dict:
               .with_columns(prop=pl.lit(False)))
     pt = pl.read_parquet(out / f"cands_{n}" / "table.parquet", columns=["qid", "ik14", "is_true"])
     props = (_scored(pt, out / f"a_{n}" / "scores", out / f"f_{n}" / "scores" / "f_ll.parquet")
-             .join(pl.read_parquet(out / f"proposals_{n}.parquet", columns=["qid", "ik14", "source"]), on=["qid", "ik14"])
+             .join(pl.read_parquet(out / f"proposals_{n}.parquet", columns=["qid", "ik14", "source", "rank", "smiles"]),
+                   on=["qid", "ik14"], maintain_order="left")
              .with_columns(prop=pl.lit(True)))
+    props, dedupe = _metric_dedupe(props, bucket.filter(~pl.col("is_true")))
     arm_props = {"D": props.filter(pl.col("source") == "draw"), "X": props}
     modes = {}
     for arm, pr in arm_props.items():
         modes[(arm, "C3")] = pl.concat([bucket.filter(~pl.col("is_true")).select(cols), pr.select(cols)])
         modes[(arm, "C2")] = pl.concat([bucket.select(cols), pr.filter(~pl.col("is_true")).select(cols)])
-    per = q.join(props.filter("is_true").select("qid", truth_source="source"), on="qid", how="left")
+    per = q.join(props.filter("is_true").group_by("qid").agg(truth_source=pl.col("source").min()), on="qid",
+                 how="left", maintain_order="left")
     grid: dict[tuple, np.ndarray] = {}
     for (arm, mode), rows in modes.items():
         for name, w in SCORERS.items():
             for off in (OFFSETS if name == "S1" else (0.0,)):
-                r = q.select("qid").join(_rr(rows, w, off), on="qid", how="left").fill_null(0.0)
+                r = q.select("qid").join(_rr(rows, w, off), on="qid", how="left", maintain_order="left").fill_null(0.0)
                 grid[(arm, mode, name, off)] = r["rr"].to_numpy()
                 if off == 0.0:
                     per = per.with_columns(pl.Series(f"{arm}_{mode}_{name}", r["rr"].to_numpy()))
     per.write_parquet(out / f"read_{n}.parquet")
     rng = np.random.default_rng(0)
-    res: dict = {"n": n, "queries": per.height, "pmi_weight": PMI_WEIGHT}
+    res: dict = {"n": n, "queries": per.height, "pmi_weight": PMI_WEIGHT, "dedupe": dedupe}
     pool = per["pool"].to_numpy()
     for cell, m in (("clean z", np.ones(len(pool), bool)), ("z_np", pool == "z_np"), ("z_other", pool == "z_other")):
         r: dict = {}
