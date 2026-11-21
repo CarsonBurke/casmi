@@ -260,6 +260,9 @@ ARMS = {
     "Es+Ps": Arm(("OMNI", "PMI", "LIB", "FORM", "PRIOR", "C2P"), "split"),
     "Es*Ps": Arm(("OMNI", "PMI", "LIB", "FORM", "PRIOR", "C2P")),
     "Os+Ps": Arm(("OMNI", "LIB", "FORM", "PRIOR"), "split"),
+    "Os": Arm(("OMNI", "LIB", "FORM")),
+    "Ose": Arm(("OMNI", "LIB", "FORM"), pools=E180),
+    "Os+Pse": Arm(("OMNI", "LIB", "FORM", "PRIOR"), "split", pools=E180),
     # Membership-balanced training (dataidea #1): the truth's (COCONUT/LOTUS, popularity) cell weighted to its
     # same-formula rivals' distribution, so "catalogued or popular, so right" is not learnable from the weights
     "S2b": Arm(STAGE2, balance=True),
@@ -380,11 +383,33 @@ def oof_scores(name: str, omni: str) -> np.ndarray:
     return np.load(OUT / (network_of(ARMS[arm], omni) or "base") / "fused" / f"{name}.npy")
 
 
+def tree_sides(booster, evidence: set[str]) -> tuple[np.ndarray, np.ndarray]:
+    """Per tree of a two-term booster: whether it reads only evidence features (a tree without splits counts as
+    evidence), and its leaf values (trees x max leaves, NaN padded). Raises if a tree reads both sides."""
+    trees = booster.dump_model()["tree_info"]
+    names = booster.feature_name()
+    side = np.zeros(len(trees), bool)
+    values = np.full((len(trees), max(t["num_leaves"] for t in trees)), np.nan)
+    for t, tree in enumerate(trees):
+        used, stack = set(), [tree["tree_structure"]]
+        while stack:
+            node = stack.pop()
+            if "leaf_value" in node:
+                values[t, node.get("leaf_index", 0)] = node["leaf_value"]
+            else:
+                used.add(names[node["split_feature"]])
+                stack += [node["left_child"], node["right_child"]]
+        if used & evidence and used - evidence:
+            raise ValueError(f"tree {t} reads both sides: {sorted(used)}")
+        side[t] = not used - evidence
+    return side, values
+
+
 def terms(omni: str, name: str) -> None:
-    """A two-term arm (constraints "split" or "evidence|prior": no tree reads both sides) taken apart: every tree's
-    output is on one side, so TreeSHAP's contributions summed over a side are that side's term exactly (the bias
-    with the evidence). Writes fused/<arm>[ev].npy and [pr].npy, OOF as the arm's score (each query by its held-out
-    fold's booster), and checks that they sum to it."""
+    """A two-term arm (constraints "split" or "evidence|prior": no tree reads both sides) taken apart: every tree is
+    on one side, so a side's term is the sum of its trees' leaf values (trees without splits go with the evidence).
+    Writes fused/<arm>[ev].npy and [pr].npy, OOF as the arm's score (each query by its held-out fold's booster), and
+    checks that they sum to it."""
     import lightgbm as lgb
 
     arm = ARMS[name]
@@ -396,25 +421,29 @@ def terms(omni: str, name: str) -> None:
     names = boosters[0].feature_name()
     fam = families(names)
     ev_fams = SPECTRAL_FAMILIES if arm.constraints == "split" else EVIDENCE
-    ev = np.array([any(n in fam[f] for f in ev_fams) for n in names])
+    evidence = {n for f in ev_fams for n in fam[f]}
+    sides = [tree_sides(b, evidence) for b in boosters]
     cands = pl.read_parquet(assemble(net))
     fold = rank.folds_of(cands["qid"].to_numpy(), fold_map(bench()), FOLDS)
     e, p = np.full(len(cands), np.nan), np.full(len(cands), np.nan)
+    threads = int(os.environ["POLARS_MAX_THREADS"])
     for rows, _, m in rank.feature_blocks(cands, names):
         for f in range(FOLDS):
             sel = fold[rows] == f
             if sel.any():
-                c = boosters[f].predict(m[sel], pred_contrib=True, num_threads=int(os.environ["POLARS_MAX_THREADS"]))
-                e[rows[sel]] = c[:, :-1][:, ev].sum(1) + c[:, -1]
-                p[rows[sel]] = c[:, :-1][:, ~ev].sum(1)
+                side, values = sides[f]
+                leaf = boosters[f].predict(m[sel], pred_leaf=True, num_threads=threads).astype(np.intp)
+                v = values[np.arange(len(side)), leaf]
+                e[rows[sel]] = v[:, side].sum(1)
+                p[rows[sel]] = v[:, ~side].sum(1)
     total = np.load(out / f"{name}.npy")
     gap = float(np.nanmax(np.abs(e + p - total)))
     assert gap < 1e-4, f"terms of {name} miss its score by {gap}"
     (out / "fused").mkdir(exist_ok=True)
     np.save(out / "fused" / f"{name}[ev].npy", e)
     np.save(out / "fused" / f"{name}[pr].npy", p)
-    print(f"{name}: terms sum to the score within {gap:.1e}; sd evidence {np.std(e):.3f}, prior {np.std(p):.3f}",
-          flush=True)
+    print(f"{name}: terms sum to the score within {gap:.1e}; sd evidence {np.std(e):.3f}, prior {np.std(p):.3f}; "
+          f"evidence trees per fold {[int(s.sum()) for s, _ in sides]} of {len(sides[0][0])}", flush=True)
 
 
 def prior_fusion(omni: str, evidence: str, prior: str, pools: tuple[str, ...] = ("np", "pub")) -> Path:
