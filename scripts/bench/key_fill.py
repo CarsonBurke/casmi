@@ -8,9 +8,11 @@ complete physical row-to-key sidecar after all worklist groups have committed.
 from __future__ import annotations
 
 import argparse
+from hashlib import sha256
 import json
 import multiprocessing as mp
 import shutil
+import tempfile
 import time
 from pathlib import Path
 
@@ -28,6 +30,7 @@ from scripts.bench.key_price import ISOMERS, POOL, QUERIES
 WAVE = 65_536
 TASK = 32
 BATCH = 1 << 16
+PROJECTION_BUCKETS = 32
 SCHEMA = {"smiles": pl.String, "key": pl.String}
 SPARSE_INPUTS = tuple(
     ISOMERS / name for name in ("meta.json", "key_rows.npy", "key.npy", "smiles_off.npy", "smiles_heap.npy")
@@ -260,70 +263,137 @@ def fill(data: Path, work: Path, count: int) -> dict:
         return result
 
 
+def _partition(db, query: str, paths: list, output: Path) -> None:
+    target = str(output).replace("'", "''")
+    db.execute(f"""COPY (SELECT *, (hash(smiles) % {PROJECTION_BUCKETS})::UINTEGER AS bucket FROM ({query}))
+                TO '{target}' (FORMAT PARQUET, PARTITION_BY (bucket), COMPRESSION ZSTD)""", paths)
+
+
+def _read_binding(path: Path) -> tuple[dict, dict]:
+    raw = path.read_bytes()
+    return json.loads(raw), {"bytes": len(raw), "sha256": sha256(raw).hexdigest()}
+
+
+def _cache_projection_inputs(parts: list[Path], work: Path, signed: dict, filled: dict) -> dict:
+    paths = {p.name: p for p in parts}
+    if set(signed["initial_cache_parts"]) - paths.keys():
+        raise ValueError("a source literal-cache part disappeared")
+    digests = {name: receipt.file_digest(path) for name, path in paths.items()}
+    count = 0
+    for index in range(filled["groups"]):
+        wave = json.loads((work / "done" / f"{index:05d}.json").read_text())
+        name = f"{signed['run']}-{index:05d}.parquet"
+        if wave["plan"] != filled["worklist"] or wave["part"] != digests.get(name):
+            raise ValueError(f"the committed fill wave no longer matches its journal: {index}")
+        count += wave["rows"]
+    if count != signed["rows"]["todo"]:
+        raise ValueError("the fill journal does not cover the sealed worklist")
+    return digests
+
+
+def _file_stamp(path: Path) -> tuple:
+    stat = path.stat()
+    return stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
 def project(data: Path, work: Path, out: Path) -> dict:
-    """Read the native cache as it stands and encode each physical row's resolved key."""
+    """Project the sealed physical roster once from the append-only literal cache."""
     plan = work / "plan"
+    out.parent.mkdir(parents=True, exist_ok=True)
     with locked(work / ".run.lock"), locked(out.with_name(f".{out.name}.lock")), usage.Scope(whole=True) as scope:
-        signed = _plan(data, plan)
-        filled = json.loads((work / "fill.json").read_text())
-        if filled["worklist"] != signed["outputs"]["todo.parquet"]:
-            raise ValueError("the published fill does not match the prepared worklist")
+        signed, plan_id = _read_binding(plan / "binding.json")
+        filled, fill_id = _read_binding(work / "fill.json")
+        if (filled["worklist"] != signed["outputs"]["todo.parquet"] or
+                filled["todo"] != signed["rows"]["todo"]):
+            raise ValueError("the complete fill addresses a different worklist")
         if out.exists():
-            old = json.loads((out / "binding.json").read_text())
-            if old["worklist"] != filled["worklist"]:
-                raise ValueError("the projection belongs to a different worklist")
-            return old
-        staged = out.with_name(f".{out.name}.tmp")
-        shutil.rmtree(staged, ignore_errors=True)
-        staged.mkdir(parents=True)
+            previous = json.loads((out / "binding.json").read_text())
+            if (previous["plan"], previous["fill"]) != (plan_id, fill_id):
+                raise ValueError("the projection belongs to a different worklist or fill")
+            return previous
+        cache = cache_root(data)
+        if signed["source"]["config"]["metric_cache"] != str(cache):
+            raise ValueError("the worklist binds a different typed literal cache")
+        parts = _parts(cache)
+        stamps = {p: _file_stamp(p) for p in [*parts, plan / "rows.duckdb"]}
+        for root, entries in ((data, signed["source"]["inputs"]), (plan, signed["outputs"])):
+            for name, expected in entries.items():
+                if receipt.file_digest(root / name) != expected:
+                    raise ValueError(f"the immutable key projection input changed: {name}")
+        metadata = pq.ParquetFile(plan / "todo.parquet").metadata
+        if (metadata.num_row_groups, metadata.num_rows) != (filled["groups"], filled["todo"]):
+            raise ValueError("the completed fill has a different worklist shape")
+        cache_digests = _cache_projection_inputs(parts, work, signed, filled)
         total = signed["rows"]["physical"]
-        rows = np.lib.format.open_memmap(staged / "pool_rows.npy", "w+", dtype=np.uint32, shape=(total,))
-        keys = np.lib.format.open_memmap(staged / "metric_keys.npy", "w+", dtype="S14", shape=(total,))
-        parts = _parts(cache_root(data))
-        with _db(plan / "rows.duckdb", work / "spill", read_only=True) as db:
-            db.execute(
-                """CREATE TEMP TABLE literal AS
-                   SELECT c.smiles, arg_min_null(c.key, (c.filename, c.file_row_number)) AS key
-                   FROM read_parquet(?, filename=true, file_row_number=true) c
-                   SEMI JOIN wanted USING (smiles) GROUP BY c.smiles""",
-                [[str(p) for p in parts]],
-            )
-            read = db.execute(
-                """SELECT p.pool_row, CASE WHEN l.smiles IS NOT NULL THEN l.key ELSE s.key END AS key,
-                          l.smiles IS NOT NULL OR s.smiles IS NOT NULL AS resolved
-                   FROM physical p LEFT JOIN literal l USING (smiles) LEFT JOIN sparse s USING (smiles)
-                   ORDER BY p.pool_row"""
-            ).to_arrow_reader(BATCH)
-            first = 0
-            keyless = 0
-            for block in read:
-                size = block.num_rows
-                resolved = block.column("resolved").to_numpy(zero_copy_only=False)
-                if not np.all(resolved):
-                    raise ValueError("physical rows still need exact metric keys")
-                key = block.column("key").to_pylist()
-                if any(k is not None and (len(k) != 14 or not k.isascii() or not k.isalpha() or not k.isupper())
-                       for k in key):
-                    raise ValueError("invalid metric key in the registered literal cache")
-                sl = slice(first, first + size)
-                rows[sl] = block.column("pool_row").to_numpy()
-                keys[sl] = np.asarray([s or "" for s in key], dtype="S14")
-                keyless += sum(s is None for s in key)
-                first += size
-        if first != total or not np.all(rows[1:] > rows[:-1]):
-            raise ValueError("key projection is not the exact increasing physical roster")
-        rows.flush()
-        keys.flush()
-        result = {
-            "inputs": {str(p): signed["source"]["inputs"][str(p)] for p in (POOL, QUERIES)},
-            "outputs": {p.name: receipt.file_digest(p) for p in staged.iterdir()},
-            "worklist": filled["worklist"],
-            "rows": total, "keyless": keyless,
-            "usage": scope.report(), "process": usage.process(),
-        }
-        receipt.write(staged / "binding.json", result)
-        staged.rename(out)
-        return result
+        with (tempfile.TemporaryDirectory(dir=work, prefix="project-partitions-") as scratch_dir,
+              tempfile.TemporaryDirectory(dir=out.parent, prefix=f".{out.name}-") as staged_dir):
+            scratch, staged = Path(scratch_dir), Path(staged_dir)
+            rows = np.lib.format.open_memmap(staged / "pool_rows.npy", "w+", dtype=np.uint32, shape=(total,))
+            keys = np.lib.format.open_memmap(staged / "metric_keys.npy", "w+", dtype="S14", shape=(total,))
+            written, keyless = np.zeros(total, dtype=bool), 0
+            with _db(plan / "rows.duckdb", scratch / "spill", read_only=True) as db:
+                db.execute("SET partitioned_write_max_open_files = 16")
+                cursor = db.execute("SELECT pool_row FROM physical ORDER BY pool_row").to_arrow_reader(BATCH)
+                at = 0
+                for batch in cursor:
+                    rows[at:at + batch.num_rows] = batch.column("pool_row").to_numpy()
+                    at += batch.num_rows
+                if at != total or not np.all(rows[1:] > rows[:-1]):
+                    raise ValueError("the worklist is not the exact increasing physical roster")
+                _partition(db, "SELECT * FROM physical", [], scratch / "physical")
+                if parts:
+                    _partition(db, 'SELECT smiles, "key", filename, file_row_number '
+                              'FROM read_parquet(?, filename=true, file_row_number=true)',
+                              [[str(p) for p in parts]], scratch / "literal")
+                for physical in sorted((scratch / "physical").glob("bucket=*")):
+                    literal = scratch / "literal" / physical.name
+                    arguments = [str(physical / "*.parquet")]
+                    if literal.is_dir():
+                        source = "SELECT * FROM read_parquet(?, hive_partitioning=false)"
+                        arguments.append(str(literal / "*.parquet"))
+                    else:
+                        source = 'SELECT NULL::VARCHAR smiles, NULL::VARCHAR AS "key", NULL::VARCHAR filename, 0::BIGINT file_row_number WHERE false'
+                    cursor = db.execute(f"""
+                        WITH target AS (SELECT * FROM read_parquet(?, hive_partitioning=false)),
+                             source_keys AS ({source}), chosen AS (
+                            SELECT c.smiles, arg_min_null(c.key, (c.filename, c.file_row_number)) AS key
+                            FROM source_keys c SEMI JOIN target USING (smiles) GROUP BY c.smiles
+                        )
+                        SELECT p.pool_row, CASE WHEN c.smiles IS NOT NULL THEN c.key ELSE s.key END AS key,
+                               c.smiles IS NOT NULL OR s.smiles IS NOT NULL AS resolved
+                        FROM target p LEFT JOIN chosen c USING (smiles) LEFT JOIN sparse s USING (smiles)
+                        ORDER BY p.pool_row
+                    """, arguments).to_arrow_reader(BATCH)
+                    for batch in cursor:
+                        physical_rows = batch.column("pool_row").to_numpy()
+                        index = np.searchsorted(rows, physical_rows)
+                        if (len(index) != len(np.unique(index)) or (index >= total).any() or written[index].any() or
+                                not np.array_equal(rows[index], physical_rows) or
+                                not batch.column("resolved").to_numpy(zero_copy_only=False).all()):
+                            raise ValueError("metric keys lack a complete unique physical projection")
+                        selected = batch.column("key").to_pylist()
+                        if any(k is not None and (len(k) != 14 or not k.isascii() or not k.isalpha() or not k.isupper()) for k in selected):
+                            raise ValueError("the metric cache contains an invalid key")
+                        keys[index] = np.asarray([k or "" for k in selected], dtype="S14")
+                        written[index] = True
+                        keyless += sum(k is None for k in selected)
+            if not written.all():
+                raise ValueError("some historical C2 rows lack a resolved key")
+            if any(_file_stamp(path) != stamp for path, stamp in stamps.items()):
+                raise ValueError("a source file changed during key projection")
+            rows.flush()
+            keys.flush()
+            result = {"inputs": {str(p): signed["source"]["inputs"][str(p)] for p in (POOL, QUERIES)},
+                      "outputs": {p.name: receipt.file_digest(p) for p in staged.iterdir()},
+                      "worklist": filled["worklist"], "plan": plan_id, "fill": fill_id,
+                      "cache_parts": cache_digests, "buckets": PROJECTION_BUCKETS,
+                      "builder": receipt.file_digest(Path(__file__)), "duckdb": duckdb.__version__,
+                      "rows": total, "keyless": keyless, "usage": scope.report()}
+            if scope.path is not None and (scope.path / "io.stat").is_file():
+                result["scope_io_cumulative"] = (scope.path / "io.stat").read_text().splitlines()
+            receipt.write(staged / "binding.json", result)
+            staged.rename(out)
+            return result
 
 
 def main() -> None:

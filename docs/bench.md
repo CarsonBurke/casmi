@@ -653,3 +653,11 @@ incremental commits for an 8M-row append. Reconcile concurrent appends at
 commit and sign the literal drawing coverage and key digest. Preserve the
 pinned RDKit metric. A candidate's native database IK14 differs from its
 metric key on about 10% of the non-catalogue sample.
+
+The permanent fill finished all 125 groups and added 7,929,378 literal
+entries to the shared cache in 15.42 scoped CPU-hours across both
+resumable runs. The bounded projection verified all 125 journals
+and 301 cache parts. It wrote the same 12,108,031 physical row ordinals
+and metric keys byte for byte on two passes, with 24 keyless rows.
+The signed result took 95.69 CPU-s and .87 GiB peak anon on the
+second pass. [Physical projection](../data/bench/full_c2_keys/v1/binding.json)
