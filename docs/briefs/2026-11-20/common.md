@@ -230,3 +230,19 @@ the same nice level as GPU jobs' host threads. From now on: CPU-only jobs (prep,
 nice 19, via `nice -n $((19 - $(nice)))`. Processes inside an mlq GPU lease stay at nice 10 and must not lower their
 own CPUWeight. Keep total casmi CPU-only workers to about 12 across all agents while a GPU lease is active: about 4
 per agent unless the lead approves more. The lead reniced running pools to 19 on 2026-11-20 16:11.
+
+## Negative-eligibility regimes (agreed with bench)
+- **Strict, `HELD_EXCLUDE`:** held structures are excluded as negatives as well as their scans. All clean incumbents use
+  this regime: staged inverse, the rebuilt W1 LightGBM, guarded F and guarded c2. Any comparison against them trains
+  the new learner under `HELD_EXCLUDE` too.
+- **Competition, the roster's default:** held structures are eligible as negatives (structures only; their scans and
+  analogues stay withheld). Hidden truths are always eligible in reality. Use it for models meant for submission, and
+  report it as a separate regime.
+- Don't assume the RR direction from decoy eligibility alone: changing negatives also moves rivals and shared
+  representations. Every read states its regime. Archived incumbents (W1/.510, served c2) are labelled exposed.
+
+## CPU priority, corrected (omni2's finding)
+Under `systemd-run --user --scope` the `nice -n $((19 - $(nice)))` form doesn't hold: jobs were observed at nice 15 or
+-4, probably because ananicy-cpp re-applies niceness. For CPU-only jobs use the scope's cgroup instead:
+`systemd-run --user --scope -p CPUWeight=idle -p IOWeight=1 -p MemoryMax=<predicted peak + margin> -p MemorySwapMax=0 ...`
+(cpu.idle, which renicing can't undo). GPU-lease jobs keep the default CPUWeight. The worker limit is unchanged.
