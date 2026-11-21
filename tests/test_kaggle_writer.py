@@ -363,6 +363,7 @@ def test_the_t4_qualification_runs_after_the_submission_on_the_commit_run_and_ne
         import json, os, subprocess, sys, time
         from pathlib import Path
         assert "PYTHONPATH" not in os.environ and Path.cwd() == Path({str(bootstrap.TREE)!r})
+        assert os.environ["TORCHINDUCTOR_COMPILE_THREADS"] == "2"
         a = sys.argv[1:]
         assert a[a.index("--bench-src") + 1].endswith("bench") and "--enforce" in a
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
@@ -478,3 +479,9 @@ def test_the_floored_probe_answers_only_queries_whose_every_scan_is_floored(tmp_
     chosen = pl.DataFrame({"qid": [0, 1, 2], "smiles": [["a", "b"], ["c"], ["d"]]}).with_columns(pl.col("qid").cast(pl.UInt32))
     out = w1.probed(chosen, pl.DataFrame(), pl.DataFrame(), "floored", tmp_path)
     assert out.rows() == [(0, ["a", "b"]), (1, []), (2, [])]
+
+
+def test_the_writer_reports_values_are_found_at_any_depth(bootstrap):
+    report = {"rows": 3, "slot_fill": {"f0": {"spectra_unknown_adduct": 2}, "variants": [{"spectra_unknown_adduct": 0}]}}
+    assert list(bootstrap.reported(report, "spectra_unknown_adduct")) == [2, 0]
+    assert list(bootstrap.reported({"rows": 3}, "spectra_unknown_adduct")) == []

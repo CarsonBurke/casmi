@@ -123,6 +123,18 @@ def inverse_catalogue_env(header: dict, overlay: Path, assets: Path) -> dict[str
     return {"CASMI_INVERSE_CATALOGUE": str(marker.parent), "CASMI_INVERSE_CATALOGUE_SHA256": pin}
 
 
+def reported(value: object, key: str):
+    """Every value of `key` anywhere in a nested report."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if k == key:
+                yield v
+            yield from reported(v, key)
+    elif isinstance(value, list):
+        for v in value:
+            yield from reported(v, key)
+
+
 def qualify(rerun: bool) -> None:
     """gpufast's T4 serving qualification (`t4_qualification.py` beside its manifest, its readers' trees and inputs in
     its own dataset), on the commit run only and after the submission is written. It is a diagnostic: its failure or
@@ -146,6 +158,7 @@ def qualify(rerun: bool) -> None:
                str(bundle / "bench"), "--out", str(WORK / "t4-qualification"), "--trace", "--enforce"]
     print("+", *command, flush=True)
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}  # each arm sets its own reader's tree
+    env["TORCHINDUCTOR_COMPILE_THREADS"] = "2"  # gpufast's: compile workers within the host's memory
     try:
         process = subprocess.Popen(command, cwd=TREE, env=env, start_new_session=True)
     except OSError as error:
@@ -263,6 +276,8 @@ def main() -> None:
         "--workers", workers, "--out", WORK / "submission.csv", module=False,
         extra_env=inverse_catalogue_env(w1_header, overlay, assets))
     stamp("submission written")
+    if (report := keep / "report.json").is_file():  # F0 sums a query's spectra of known adduct only; dev had no others
+        stamp(f"writer stage: spectra of unknown adduct {list(reported(json.loads(report.read_text()), 'spectra_unknown_adduct'))}")
     qualify(rerun)
 
 
