@@ -26,7 +26,7 @@ split by the truth's NP-database membership (COCONUT/LOTUS), and per class withi
 best drawing, the scorer's read) is primary. The one-representative read (the truth at one canonical drawing: in
 PubChem, then most CIDs, then listed order, as bench's np_gap `canonical_rr`) is the bound beside it.
 
-Rows: W1's stage-2 shortlist on bench v3 dev (1,371,319 rows, 2,749 queries; e180 scored, never trained on).
+Rows: W1's stage-2 shortlist on bench v3 dev (1,371,319 rows, 2,749 queries; e180 scored; the e- arms train on it, out of fold by family, as release fits do: 6c77cb7).
 Out of fold everywhere: each query is scored by the booster of the fold that held it out.
 """
 
@@ -108,21 +108,28 @@ def families(queries: pl.DataFrame, threshold: float = 0.7) -> np.ndarray:
     return connected_components(g, directed=False)[1]
 
 
-def family_folds(fam: np.ndarray, trained: np.ndarray, seed: int = 0) -> np.ndarray:
+def family_folds(fam: np.ndarray, trained: np.ndarray, seed: int = 0, strata: np.ndarray | None = None) -> np.ndarray:
     """Families to folds, largest first, each to the fold with the fewest trained queries so far (ties: fewest
-    queries); families of equal size in the order of their ids (seed 0, the lab's folds) or of a random permutation
-    (another seed: a fresh, equally balanced assignment)."""
+    trained, then fewest queries); families of equal size in the order of their ids (seed 0, the lab's folds) or of
+    a random permutation (another seed: a fresh, equally balanced assignment). With `strata` (a label per query, e.g.
+    its pool) the fewest is per stratum: a family goes where its strata's trained shares are lowest, each stratum's
+    load relative to its total, so every stratum is spread evenly; with one stratum this is the plain assignment."""
     ids, inv = np.unique(fam, return_inverse=True)
-    size_t = np.bincount(inv, trained.astype(float))
+    lab_s, s_of = np.unique(np.zeros(len(fam), int) if strata is None else strata, return_inverse=True)
+    size_s = np.zeros((len(ids), len(lab_s)))
+    np.add.at(size_s, (inv, s_of), trained.astype(float))
+    total_s = np.maximum(size_s.sum(0), 1.0)
+    size_t = size_s.sum(1)
     size = np.bincount(inv)
     tie = ids if seed == 0 else np.random.default_rng(seed).permutation(len(ids))
     order = np.lexsort((tie, -size, -size_t))
-    load_t, load = np.zeros(FOLDS), np.zeros(FOLDS)
+    load_s, load = np.zeros((len(lab_s), FOLDS)), np.zeros(FOLDS)
     fold_of = np.zeros(len(ids), int)
     for c in order:
-        f = int(np.lexsort((load, load_t))[0])
+        share = (size_s[c] / total_s) @ (load_s / total_s[:, None])  # the family's strata's loads, by its mass
+        f = int(np.lexsort((load, load_s.sum(0), share))[0])
         fold_of[c] = f
-        load_t[f] += size_t[c]
+        load_s[:, f] += size_s[c]
         load[f] += size[c]
     return fold_of[inv]
 
@@ -367,6 +374,20 @@ ARMS |= {
     "m1-l2_100": Arm(folds="family", rounds=2000, wscale="mean1", params={"lambda_l2": 100.0}),
     "m1-e180": Arm(folds="family", rounds=1500, wscale="mean1", pools={"np": 1.0, "pub": 1.0, "e180": 1.0}),
 }
+# e180 in training (lead, 2654bacc: Enveda-180 is allowed release data, and every shipped model is refit on all of it).
+# Development fits train on np, pub and e180, on family folds balanced over all three; e180 is read strictly out of
+# fold by family, and the e180 guard reads against `e-inc` in this setup. The held-out arms above stay as the transfer
+# diagnostic (how the ranker does on an acquisition population it has not seen), not a gate.
+E180 = {"np": 1.0, "pub": 1.0, "e180": 1.0}
+ARMS |= {
+    "e-inc": Arm(folds="family", pools=E180),  # the guard's reference: the incumbent recipe in this setup
+    "e-noguide": Arm(folds="family", pools=E180, features="noguide"),
+    "e-noguide6": Arm(folds="family", pools=E180, features="noguide6"),
+    "e-m1": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180),  # m1-e180 on balanced folds
+    "e-m1-noguide": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, features="noguide"),
+}
+# The setup's own seed noise (e180's OOF SD changes once e180 is trained on).
+ARMS |= {f"e-inc-s{s}": Arm(folds="family", pools=E180, params={"seed": s}) for s in (1, 2)}
 TIER2 = {
     "a0": dict(alpha=0.0), "a.5": dict(alpha=0.5), "cap4": dict(cap=4.0),
     "l15": dict(params={"num_leaves": 15}), "l63": dict(params={"num_leaves": 63}),
@@ -426,6 +447,24 @@ def arm_of(name: str) -> Arm:
     return replace(ARMS[base], variant=variant)
 
 
+def arm_folds(q: pl.DataFrame, arm: Arm) -> np.ndarray:
+    """Per query, its fold. Family folds are balanced over the queries the arm trains on (its pools); with e180 in
+    training, per pool, so e180's families spread evenly (the lab's stored `fold_family` balances np and pub only and
+    left 985 of e180's 1,000 queries in two folds); with np and pub and seed 0 this is the stored assignment."""
+    if arm.folds == "formula":
+        assert "e180" not in arm.pools, "e180 in training is read out of fold by family: family folds"
+        assert not arm.fold_seed, "fresh fold assignments are drawn for family folds"
+        return q["fold_formula"].to_numpy()
+    trained = (q["trainable"] & q["has_pos"] & q["pool"].is_in(list(arm.pools))).to_numpy()
+    if "e180" not in arm.pools:  # the lab's assignment (phase A and tier 2 compare on it)
+        folds = family_folds(q["family"].to_numpy(), trained, arm.fold_seed)
+    else:  # each pool spread evenly: e180 is a stratum the guard reads on its own
+        folds = family_folds(q["family"].to_numpy(), trained, arm.fold_seed, strata=q["pool"].to_numpy())
+    if set(arm.pools) == {"np", "pub"} and not arm.fold_seed:
+        assert (folds == q["fold_family"].to_numpy()).all()
+    return folds
+
+
 def fit(name: str) -> None:
     import lightgbm as lgb
 
@@ -442,11 +481,7 @@ def fit(name: str) -> None:
         rt = pl.read_parquet(LAB / "rows_train.parquet")
         src = LAB if arm.variant is None else VARIANTS / arm.variant
         names = json.loads((src / "prep.json").read_text())["names"]
-        fold_q = q[f"fold_{arm.folds}"].to_numpy()
-        if arm.fold_seed:
-            assert arm.folds == "family", "fresh fold assignments are drawn for family folds"
-            trained = (q["trainable"] & q["has_pos"] & q["pool"].is_in(["np", "pub"])).to_numpy()
-            fold_q = family_folds(q["family"].to_numpy(), trained, arm.fold_seed)
+        fold_q = arm_folds(q, arm)
         w = arm_weights(q, arm)
         weight_q = np.zeros(q.height)
         weight_q[list(w)] = list(w.values())
@@ -693,21 +728,25 @@ def read(specs: list[str], ref: str, draws: int = 2000, scope: str = "all", e180
     return res
 
 
-GUARD_REF = "inc@600"  # the current stage 2 (S2o-nbL's recipe), against which the guard reads
+GUARD_REF = "e-inc@600"  # the incumbent recipe with e180 in training: the guard gates against it (lead, 2654bacc)
+TRANSFER_REF = "inc@600"  # the held-out-e180 incumbent: the same bars, reported as a transfer diagnostic, not a gate
 GUARD_E180_C2, GUARD_ANY = -0.010, -0.015  # lead's guard (ABLATIONS, "the concrete guard")
 
 
 def guard(res: dict) -> dict:
-    """Per arm, the lead's guard on the + 2q best-of deltas against GUARD_REF (point estimates): e180 C2 no worse than
-    GUARD_E180_C2, and no population or pool x class worse than GUARD_ANY; empty when the read's ref is another."""
-    if res["ref"] != GUARD_REF or "e180·non" not in res["units"]:
+    """Per arm, the lead's guard on the + 2q best-of deltas (point estimates): e180 C2 no worse than GUARD_E180_C2,
+    and no population or pool x class worse than GUARD_ANY. Against GUARD_REF it is the gate; against TRANSFER_REF
+    (e180 held out of both fits) the same bars read as the transfer diagnostic; empty against any other ref."""
+    if res["ref"] not in (GUARD_REF, TRANSFER_REF) or "e180·non" not in res["units"]:
         return {}
+    kind = "gate" if res["ref"] == GUARD_REF else "transfer"
     out = {}
-    for spec in res["units"]["e180·non"][f"vs {GUARD_REF}+2q"]:
-        d = {u: row[f"vs {GUARD_REF}+2q"][spec][0] for u, row in res["units"].items()}
+    for spec in res["units"]["e180·non"][f"vs {res['ref']}+2q"]:
+        d = {u: row[f"vs {res['ref']}+2q"][spec][0] for u, row in res["units"].items()}
         worst = min(d, key=d.get)
         e = d.get("e180/C2", 0.0)
-        out[spec] = {"pass": e >= GUARD_E180_C2 and d[worst] >= GUARD_ANY, "e180_C2": e, "worst": [worst, d[worst]]}
+        out[spec] = {"kind": kind, "pass": e >= GUARD_E180_C2 and d[worst] >= GUARD_ANY, "e180_C2": e,
+                     "worst": [worst, d[worst]]}
     return out
 
 
@@ -720,7 +759,8 @@ def show(res: dict) -> None:
             ds = "" if d is None else f"  {d[0]:+.4f} [{d[1]:+.4f}, {d[2]:+.4f}]"
             print(f"   {k:30s} {v:.4f}{ds}")
     for spec, g in res.get("guard", {}).items():
-        print(f"GUARD {spec:30s} {'PASS' if g['pass'] else 'FAIL'}  e180/C2 {g['e180_C2']:+.4f}  "
+        label = "GUARD" if g["kind"] == "gate" else "TRANSFER (diagnostic)"
+        print(f"{label} {spec:30s} {'PASS' if g['pass'] else 'FAIL'}  e180/C2 {g['e180_C2']:+.4f}  "
               f"worst {g['worst'][0]} {g['worst'][1]:+.4f}")
 
 
