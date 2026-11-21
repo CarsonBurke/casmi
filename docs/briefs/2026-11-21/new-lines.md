@@ -190,3 +190,21 @@ when it has gone through the train:
 Owners: omni-full owns stage 2 (the refit that absorbs each component), ranker owns the harness and the ranker recipe,
 and kaggle owns packaging. Next candidates on the train: omni-scale m1 (replacing omni-kin2's channels), npchem's NP
 fine-tune, inverse2's retrained inverse, omni-full's LR feature and self-match fix, and ranker's weight-scale winner.
+
+## Architecture lines from the scout (lead, 2026-11-21; data/tmp/archscout_20261121/REPORT.md)
+The scout ranked three builds by the measured bottleneck each targets. It judged delta-rule and linear attention,
+hyper-connections, differential attention, MoE, latent diffusion, flow-matching emission, GRPO, process-guided SMC,
+H-Net and HiT-style grouping to address no bottleneck measured here (reasons in §4-5). The FRIGID authors report that a
+widely reused MIST checkpoint is contaminated, so 2026 de novo headline numbers need discounting.
+1. Bag-level mass-RoPE spectrum encoder with cross-CE packing. It goes to inverse2 as arms A/B/C, about 35 GPU-min,
+   registered C−A +.04 [0, +.08] on NP xe. Mechanism: peaks are linked by neutral losses +.23 to +.42 above chance, and
+   43-94% of groups have two or more CEs; the encoder sees only absolute m/z, scan by scan.
+2. editsearch (new line, .worktrees/editsearch): seed-anchored edit search (GEMS-style edit policy trained on
+   catalogue shortest-edit paths), complete-molecule verification by inverse plus omni, FRIGID-style focusing by
+   fragment attribution. For absent truths: c2 reaches .08 of NP truths at 512, while seeds lie within 12 edits for .50.
+   Registered reach@512 .15 [.08, .25]. Up to 2.5 GPU-h after a red-team.
+3. crosshead (new line, .worktrees/crosshead): peak-by-atom cross head over omni's per-peak explanations, with a
+   listwise readout, built on the judge's design. For the C2 bucket (.058). Registered NP C2 +.02 [0, +.04] at the
+   ranker. Up to 2 GPU-h after a red-team.
+All three go through the release train. Scout's estimate for the three together: +.015 to .04 of the .19 headroom;
+they aren't additive, because all pass through the same ranker.
