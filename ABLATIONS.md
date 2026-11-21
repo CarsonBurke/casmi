@@ -22811,3 +22811,11 @@ does not move the registered point of .516.
 - Not uploaded. The v5 commit run uses the uploaded copy, so its omni128 gate is expected to miss the same way. It
   will be rescored offline against the fp32 reference from the run's T4 scores. The next approved upload carries the
   fixed reference.
+- Follow-up (omni2, lead-accepted): the restage now points at the canonical
+  `data/e2s/omni/enveda-s1/scores/omni-kin2-fp32now_channels.parquet` (same sha b9e0dcb9…; only the provenance
+  changed).
+- `stage_qualification` refuses the fault that let this gate go unexercised:
+  - an omni arm's reference must declare its precision (float32/fp32/float16/fp16) in the read receipt beside it;
+  - no two arms may share one reference read.
+  - Checked: the old reference (no precision field) is refused; the fp32 read and omni512's fp16 reference pass.
+  - f0's and inverse's gates are absolute-error envelopes built from bf16 replays, so their references are exempt.

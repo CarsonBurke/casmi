@@ -569,6 +569,19 @@ QUALIFICATION = "casmi-t4-qualification.json"  # the kernel's marker, and the ru
 QUALIFICATION_RUNNER = ("t4_qualification.py", "precision_metrics.py", "omni_labelled_precision.py")
 QUALIFICATION_FIELDS = {"inverse": {"src", "pack", "checkpoint", "spectra", "reference"},
                         **{arm: {"src", "pack", "checkpoint", "reference"} for arm in ("omni128", "omni512", "f0")}}
+# The omni gate is an MRR@25 delta of .005 on 128 queries, below bf16's own read-to-read spread (.0066), so its
+# reference must be a read at T4 precision or finer, as its read's receipt declares.
+OMNI_REFERENCE_PRECISION = {"float32", "fp32", "float16", "fp16"}
+
+
+def reference_precision(reference: Path) -> str | None:
+    """The precision an omni score read declares in its receipt beside it (`X.json` for `X.parquet` or
+    `X_channels.parquet`); None when there is no receipt or it declares none (reads before b598b23 were bf16 and
+    recorded no precision)."""
+    receipt = reference.with_name(reference.name.removesuffix(".parquet").removesuffix("_channels") + ".json")
+    if not receipt.is_file():
+        return None
+    return json.loads(receipt.read_text()).get("precision")
 
 
 def stage_qualification(slug: str, spec: Path, runner: str, bench: str, pins: dict[str, str],
@@ -592,6 +605,16 @@ def stage_qualification(slug: str, spec: Path, runner: str, bench: str, pins: di
             raise ValueError(f"{spec}'s {arm} needs {sorted(QUALIFICATION_FIELDS[arm])}")
     if unknown := set(pins) - set(cfg):
         raise ValueError(f"pins for arms the spec lacks: {sorted(unknown)}")
+    for arm, fields in cfg.items():
+        if not arm.startswith("omni"):
+            continue
+        reference = (spec.parent / fields["reference"]).resolve(strict=True)
+        if (precision := reference_precision(reference)) not in OMNI_REFERENCE_PRECISION:
+            raise ValueError(f"{arm}'s reference {reference} declares precision {precision!r}; its MRR gate needs "
+                             f"one of {sorted(OMNI_REFERENCE_PRECISION)}")
+    references = [(spec.parent / fields["reference"]).resolve(strict=True) for fields in cfg.values()]
+    if len({file_digest(r)["sha256"] for r in references}) != len(references):
+        raise ValueError("two arms share one reference read")
     runner, bench = resolve_commit(runner), resolve_commit(bench)
     pins = {arm: resolve_commit(commit) for arm, commit in pins.items()}
     sources: dict[Path, str | None] = {}
