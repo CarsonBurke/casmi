@@ -5,6 +5,7 @@ from __future__ import annotations
 import multiprocessing as mp
 import zlib
 from dataclasses import InitVar, asdict, dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -389,12 +390,8 @@ class InverseShape:
         the molecule slot of each list slot (-1: none) and `pair_pos` (spectra,) each spectrum's own slot;
         without them every spectrum's list is its own C slots, as in the training layout. `cross_only`: molecule
         slots that are negatives of the cross head alone (`mol_cross_only`)."""
-        nbytes = self.layout()[1]
-        buf = np.zeros(nbytes, np.uint8)
+        buf = empty_batch(self).copy()
         v = self.views(buf)
-        if self.fragment_alternatives:
-            v["x_alt_query"][:] = -1
-        v["tok_spec"][:] = -1
         n = len(spec_ids)
         assert n <= self.spectra
         if n:
@@ -405,9 +402,6 @@ class InverseShape:
                     v[k][:n] = a
             if target_hash is not None:
                 v["target_hash"][:n] = target_hash
-        v["fp_row"][:] = self.mols - 1  # padding entries: zero counts on the dummy molecule
-        if self.graph_rows:
-            reset_graphs(v, self.mols - 1)
         dropped = 0
         if mols is not None:
             fps, slots = mols.fps, np.asarray(mols.slots, np.int64)
@@ -525,3 +519,19 @@ if __name__ == "__main__":
     root = Path(__file__).resolve().parents[3]
     smiles = pl.read_parquet(root / "data/corpus/structures.parquet", columns=["smiles"])["smiles"].to_list()
     build_fp_store(smiles, root / "data/corpus/fp")
+
+
+@lru_cache(maxsize=8)
+def empty_batch(shape: InverseShape) -> np.ndarray:
+    """A shape's flat batch with every field at its empty value, built once per shape and process and copied by
+    `InverseShape.collate` (a copy is a fraction of zeroing the buffer and resetting its graph pair matrix)."""
+    buf = np.zeros(shape.layout()[1], np.uint8)
+    v = shape.views(buf)
+    if shape.fragment_alternatives:
+        v["x_alt_query"][:] = -1
+    v["tok_spec"][:] = -1
+    v["fp_row"][:] = shape.mols - 1  # padding entries: zero counts on the dummy molecule
+    if shape.graph_rows:
+        reset_graphs(v, shape.mols - 1)
+    buf.flags.writeable = False
+    return buf
