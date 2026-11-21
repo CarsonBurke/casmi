@@ -5,6 +5,7 @@ from casmi import receipt
 from scripts.bench.refit_catalogue_inverse import FEATURES, compare_scores, plan_parts, require_canary, top_rows, verify_rows
 from scripts.bench.refit_catalogue_run import groups
 from scripts.bench.refit_inverse_scores import block_bounds
+from scripts.bench.refit_window_sample import draw
 
 
 def test_split_preserves_physical_rows_and_complete_bags():
@@ -69,3 +70,15 @@ def test_mean_tolerance_preserves_exact_maxima_and_top64():
     assert result["changed_cells"] == 2
     wrong = stable.with_columns(pl.col("xe_max") + 1e-8)
     assert not compare_scores(wrong, reference)["maxima_exact"]
+
+
+def test_off_formula_sample_counts_only_window_representatives():
+    reps = np.array([5, 20, 20])
+    offsets = np.array([0, 5, 25, 45])
+    first = np.array([100, 200, 400, 500])
+    count, rows = draw(0, 3, 1, 77, offsets, reps, first)
+    assert count == 25 and len(rows) == len(np.unique(rows)) == 3
+    assert np.isin(rows, np.r_[100:105, 400:420]).all()
+    assert np.array_equal(rows, draw(0, 3, 1, 77, offsets, reps, first)[1])
+    assert draw(0, 1, 1, 77, offsets, reps, first)[0] == 5
+    assert draw(1, 2, 1, 77, offsets, reps, first)[0] == 0

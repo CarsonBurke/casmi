@@ -1565,6 +1565,15 @@ the same buffers at the late EMA checkpoints. Retain the manifest and
 byte-parity receipt with the training-spool receipts when removing
 payloads. [Selection cache](../data/tmp/bench_20261120/refit/whole-source-v2/inverse-spool-v1/selection/manifest.json)
 
+`data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/off-formula-sample`
+freezes 2,067,467 physical roster-v2 rows for the catalogue-only recall
+estimate. `queries.parquet` binds each bag's population size, sample
+size, log inclusion probability, query IDs and slice in the 8.27 MB
+`isomer_rows.npy` array. The sample addresses other-formula
+representatives in each measured mass window and is uniform within a
+query. [Builder](../scripts/bench/refit_window_sample.py) ·
+[Sample manifest](../data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/off-formula-sample/manifest.json)
+
 `data/bench/series-guard/confirmation-v1` (39 KiB) registers the holdback for
 shipping selection within the two existing arms. The joint family map
 closes the `weights-v3` components with exact key, scaffold, registered

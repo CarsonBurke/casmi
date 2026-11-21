@@ -21062,3 +21062,21 @@ about 9–10 CPU-h of packing. Edit routes and the full panel write
 provenance are still pending. Keep this read on the truth formula, and
 price the separable inverse tower or weighted other-formula sampling
 for cascade recall after the guarded forward fit is admitted.
+
+For the later catalogue-only recall estimate, sample approximately
+10% of each query's other-formula representatives without replacement.
+The signed counts are 2,067,467 sampled rows and 11,351,841 candidate–scan
+cells, adding 31.2% to the truth-formula read. Preserve the physical IDs,
+population, sample size and log inclusion probability in each query's
+record. The exact recall definition retains 72 NP truths whose formula
+falls outside the measured window as retrieval misses. A cold all-row
+inverse tower would encode 22.16M distinct structures into 22.7 GB of
+FP16 embeddings before any cross-head survivors. The sample's measured
+projection is about 2.1–3.7 warm GPU-min, .68 CPU-h and 43 GB streamed.
+Freezing the metadata alone expects under 8 CPU-s and .6 GiB anon for
+8.27 MB of physical row IDs plus the query sidecar. [Window and sample counts](data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/served-window-price.json)
+
+The frozen sample contains 2,067,467 physical rows, with the expected
+11,351,841 candidate–scan cells and all 4,000 query sidecars. Building
+the selection used 1.08 CPU-s and .106 GiB peak anon. It prepares
+the catalogue-only estimate after the forward fit. [Frozen sample](data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/off-formula-sample/manifest.json)
