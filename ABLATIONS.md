@@ -23867,3 +23867,38 @@ A red team (independent subagent) checked the first run. Three fixes went in bef
 - Losses that are shared and fault-enriched point to a data problem, which would also corrupt training.
 - Losses that are shared and not fault-enriched point to records that are sound but hard: spectrum quality or chemistry no model has learnt.
 - omni-only losses that are not fault-enriched point to omni's calibration across chemistries.
+
+**Results: unrelated-loss audit, three models** (`uaudit.py`, registered b86d466; inv_v3 follows when mlq job 22573 runs). Regime: S1 non-e180, 237 NP-like and 115 synthetic queries, slice + generated rivals, u alone. Host: 20 CPU-s, 1.9 GiB, plus post-hoc reads (`uaudit2.py`, `uaudit_rivals.py`) of under a CPU-minute each.
+
+| Unrelated-loss rate | omni-kin2 | kin2 | fwd-v2 | cfrag |
+|---|---|---|---|---|
+| NP-like | .186 | .249 | .241 | .564 |
+| Synthetic | .096 | .113 | .122 | .389 |
+
+- **P1 holds: the losses are shared.**
+  - NP-like loss-set lift over independence is 3.1 [2.6, 3.9] for omni-kin2/kin2, 3.2 [2.7, 4.1] for omni-kin2/fwd-v2 and 3.3 [2.7, 4.1] for kin2/fwd-v2. Against cfrag it is 1.5.
+  - Of omni-kin2's 44 NP-like unrelated losses, 30 are shared with both kin2 and fwd-v2, 8 with one of them, and 6 are omni-kin2's alone.
+  - No unrelated rival beats more than one truth. None has a measured spectrum in the corpus, and omni-kin2 almost never loses to generated rivals (1 of 210 NP-like cells).
+- **P2 fails in its first half: records are not at fault.**
+  - Across all 352 queries' own spectra there is no adduct whose charge sign contradicts the record's ion mode, and no other common adduct fitting a precursor that the labelled adduct misses by more than 10 ppm.
+  - Precursor errors over 10 ppm are the only flag: 6.7% of NP-like shared-loss queries against 4.3% of no-loss ones, ratio 1.5 [0, 5.4]. Faults explain at most 2 of the 30 shared losses.
+- **P3 holds.** No library holds half the shared losses. RIKEN is over-represented: 12 of 30 shared losses (40%) against 24.5% of NP-like queries. Its NP-like spectra are sparse (median 12 peaks) and poorly explained (.68).
+- **P4 is untestable.** There are 6 omni-only queries, of which 1 is faulty.
+- **Spectrum quality is a chemistry-independent factor** (post hoc). The share of sqrt intensity below the precursor that subformulas of the truth formula explain predicts unrelated losses:
+  - AUC is .66 [.56, .76] (NP-like) and .82 [.62, .96] (synthetic) for omni-kin2, and .62 and .68 for fwd-v2.
+  - Below .6 explained, 43-45% of NP-like and 27% of synthetic queries lose under each model.
+  - NP-like queries have no more such spectra than synthetic ones (20% against 23%).
+- **Size is a second chemistry-independent factor** (post hoc). Truths with ≤ 20 heavy atoms lose 36-64% of the time in both chemistries. NP-like truths are not smaller: median 28 heavy atoms against 25.
+- **The NP-like excess survives both** (post hoc). NP-like minus synthetic unrelated-loss rate:
+
+| Read | omni-kin2 | kin2 | fwd-v2 |
+|---|---|---|---|
+| All queries | +.090 [.017, .162] | +.136 | +.119 |
+| ≥ .75 explained, no RIKEN | +.103 [.043, .163] | +.130 | +.093 |
+| Size-matched (heavy-atom bins, NP-like weights) | +.135 [.07, .20] | +.19 [.13, .27] | +.18 [.12, .25] |
+
+  The NP-like excess sits at 16-25 heavy atoms: NP-like 21-25 loses .23-.33 against synthetic .04.
+- **Reading.**
+  - NP-like truths lose to unrelated structures under clean, correctly labelled spectra, across a contrastive, a kinetic and a forward model. That is neither a public-record fault, which would also corrupt training, nor omni-kin2's calibration.
+  - It is shared model ignorance of mid-size NP-like chemistry against same-formula rivals that are themselves mostly NP-like (68% of rivals beating all three are NP-like, against 52% of non-beating ones).
+  - Separately, low-quality spectra (unexplained intensity: contamination or co-isolation) and small molecules cost every model in both chemistries. Those same spectra are in training, so a training-side quality weight is a chemistry-neutral lever worth testing.
