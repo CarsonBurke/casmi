@@ -1791,3 +1791,20 @@ guard cross-check on 679,638 fit rows (under 1 KiB), consumed by ABLATIONS.
 paired C1/C2/C3 comparisons against omni-full's held-negative
 S2o-nbL vector, by pool, fusion and shortlist scope (about 16 KiB).
 [Reader](../scripts/librival/guarded_compare.py).
+
+`data/tmp/librival_20261121/hard_blockers/` contains the reference-blind
+top-48 nomination join, its guard and source receipt, and 67,917 matched
+training pair rows (about 1.1 MiB). The hard run uses this table for its
+LR fit and the previous benchmark opportunity table for evaluation.
+`data/tmp/librival_20261121/hard/` retains the resulting LR weights,
+guarded and evaluation evidence, the LR ranker fold artifacts, and
+paired RR. Its LIB and masked controls link to the first continuous
+run. The `types/` result adds Bayes factors for both LR variants to
+31 fixed NP C2 non-truth keys and 40 NP C1 truth keys (about 20 KiB).
+The closing ABLATIONS entry consumes these files.
+[Miner](../scripts/librival/hard_blockers.py) ·
+[Type reader](../scripts/librival/rival_types.py).
+
+The hard directory's `prior_lr_pair.json` holds direct paired deltas
+against the original continuous LR on the same 11,000 query/scope/fusion
+rows, with both input digests and resource readings (under 8 KiB).
