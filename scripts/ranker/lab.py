@@ -216,27 +216,34 @@ class Arm:
     per_row: bool = False  # custom objectives: every row its own key (key_ndcg is then LightGBM's lambdarank)
     pools: dict = field(default_factory=lambda: {"np": 1.0, "pub": 1.0})
     class_mix: dict = field(default_factory=lambda: dict(CLASS_MIX))
-    features: str = "all"  # "all" | "noana" | "anagate" (`feature_view`)
+    features: str = "all"  # "all", "anagate", or a key of DROPS (`feature_view`)
     components: tuple = ()  # registered component scores added as features (`component`; arm name "BASE:NAME:...")
 
 
 ANALOG_PREFIX = "anb_"  # the 25 spectral-analog features (anb_s1 and anb_{max,wmean,t1,tmax5} with their contexts)
+# Guided generation's traces: dev's guided candidates are seeded by ranked_v3_frag_hn_nosid, whose folds are by query
+# (congeners across folds), so the route counts and seed similarity partly encode dev's stage-1 accuracy (lead).
+GUIDED_CORE = ("guided_routes", "n_routes", "guided_sim")
+GUIDED_ALL = (*GUIDED_CORE, "guided", "guided_kind", "log_guided_seed_literature")
+DROPS = {"noana": lambda n: n.startswith(ANALOG_PREFIX), "noguide": lambda n: n in GUIDED_CORE,
+         "noguide6": lambda n: n in GUIDED_ALL}
 
 
 def feature_view(x: np.ndarray, names: list[str], view: str) -> tuple[np.ndarray, list[str]]:
-    """The arm's feature matrix from S2o-nbL's: "all" as is; "noana" without the analog features; "anagate" with each
+    """The arm's feature matrix from S2o-nbL's: "all" as is; a DROPS key without those features; "anagate" with each
     analog feature split by the candidate's own NP-database membership (in_coconut or in_lotus, as the row holds it:
     cleared copies read non-member) into `<f>@np` and `<f>@non`, the other side missing (NaN), so a split on either
     reads the analog evidence of one membership only (kaggle's stratified ablation: analogs help non-member truths and
     hurt member truths, an interaction the trees don't find from the flags)."""
     if view == "all":
         return x, names
+    if view in DROPS:
+        keep = [i for i, n in enumerate(names) if not DROPS[view](n)]
+        return x[:, keep], [names[i] for i in keep]
+    assert view == "anagate", view
     ana = [i for i, n in enumerate(names) if n.startswith(ANALOG_PREFIX)]
     rest = [i for i in range(len(names)) if i not in set(ana)]
     base, base_names = x[:, rest], [names[i] for i in rest]
-    if view == "noana":
-        return base, base_names
-    assert view == "anagate", view
     member = (x[:, names.index("in_coconut")] > 0) | (x[:, names.index("in_lotus")] > 0)
     a = x[:, ana]
     gated = np.concatenate([np.where(member[:, None], a, np.nan), np.where(member[:, None], np.nan, a)], axis=1)
@@ -271,6 +278,11 @@ ARMS |= {f"m1-{k}": Arm(folds="family", rounds=1500, wscale=SCALE, **v) for k, v
 # The lead's arm (kaggle's stratified ablation of .510's stage 2): analog features gated by the candidate's
 # membership, with dropping them as the control.
 ARMS |= {f"m1-{k}": Arm(folds="family", rounds=1500, wscale=SCALE, features=k) for k in ("noana", "anagate")}
+# The lead's priority arm: guided-generation features dropped, at the incumbent's scale, on its folds and on family
+# folds (against `inc`@600 and `fam`@600); and all six guided traces on family folds.
+ARMS |= {"inc-noguide": Arm(features="noguide"), "fam-noguide": Arm(folds="family", features="noguide"),
+         "fam-noguide6": Arm(folds="family", features="noguide6"),
+         "m1-noguide": Arm(folds="family", rounds=1500, wscale="mean1", features="noguide")}
 
 
 def arm_weights(q: pl.DataFrame, arm: Arm) -> dict[int, float]:
