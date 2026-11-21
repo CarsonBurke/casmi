@@ -230,3 +230,95 @@ def test_build_edits_serves_every_bag_its_seeds_products(tmp_path, monkeypatch):
     assert set(r.edit_products(1)["smiles"].to_list()) == expect1
     assert r.edit_products(2).height == 0
     assert not (tmp_path / "edits/routes.parts").exists() and not (tmp_path / "edits/products.parts").exists()
+
+
+def test_bag_provenance_merges_every_origin_onto_one_row_per_identity(monkeypatch):
+    from casmi.roster import LIBRARY_PANEL, Roster
+    from casmi.roster.build import ORIGIN_CATALOGUE, ORIGIN_EDIT, ORIGIN_LIBRARY, ORIGIN_WRITE, bag_provenance
+
+    roles = np.zeros(10, np.uint16)
+    roles[5] = LIBRARY_PANEL
+    fake = _roster(roles, truth_row=[4], tgroup=[1], win=[(1, 2)])  # window: group 1, reps 4 and 5
+    r = Roster.__new__(Roster)
+    r.roles = fake.roles
+    r.store = SimpleNamespace(**vars(fake.store), ik14=np.array([b"K%013d" % i for i in range(10)], "S14"),
+                              key_rows=np.array([5]), key=np.array([b"METRICKEYFIVE5"], "S14"))
+    r.table = fake.table.with_columns(qid=pl.Series([0], dtype=pl.UInt32), pop=pl.Series(["np"]),
+                                      local=pl.Series(["np-7"]), truth_in_library=pl.Series([False]),
+                                      mass=pl.Series([100.0]), key=pl.Series(["K0000000000004"]))
+    # The library keys structures by metric key; outside the catalogue identity is the standard InChIKey14 (`ik14`).
+    library = pl.DataFrame({
+        "lib_mol_id": [1, 2, 3, 4], "key": ["METRICKEYFIVE5", "LIBMETRICAAAAA", "WITHHELDAAAAAA", "NOFORMULAAAAAA"],
+        "smiles": ["C5", "CCO", "CCN", "[Xx]"], "mono": [100.0] * 4, "group": pl.Series([1, 1, 1, -1], dtype=pl.Int32),
+        "ident_row": [5, -1, -1, -1], "sid": [50, 51, 52, 53], "guard": [False] * 4, "legacy": [False] * 4,
+        "panel_withheld": [False, False, True, False], "in_prior": [False] * 4,
+        "ik14": ["K0000000000005", "LIBONLYAAAAAAA", "WITHHELDSTDAAA", "NOFORMULASTDAA"]})
+    r.generated = lambda qid, exclude=None: pl.DataFrame({
+        "edit_name": ["attach:hexose", "move:methyl", "redox:h2"], "ik14": ["K0000000000004", "LIBONLYAAAAAAA",
+                                                                            "TAUTOMERAAAAAA"],
+        "group": pl.Series([1, 1, 1], dtype=pl.Int32), "cat_row": [4, -1, -1], "in_catalogue": [True, False, False],
+        "is_truth": [True, False, False], "smiles": ["truth-drawn", "OCC", "truth-tautomer"],
+        "seed_ik14": ["SEEDAAAAAAAAAA", "SEEDBBBBBBBBBB", "SEEDCCCCCCCCCC"],
+        "n_routes": pl.Series([3, 1, 2], dtype=pl.UInt32)})
+    writes = pl.DataFrame({"qid": [0] * 5, "source": ["w"] * 5,
+                           "smiles": ["C5-drawn", "c1ccccc1", "OCC-best", "not a smiles", "also not one"],
+                           "sid": [60, 61, 62, 63, 64],
+                           "metric_key": ["METRICKEYFIVE5", "UHOVQNZJYSORNB", "LIBMETRICAAAAA", None, None],
+                           "write_logp": pl.Series([-1.0, -2.0, -0.5, -3.0, -4.0], dtype=pl.Float32),
+                           "rank": pl.Series([4, 2, 1, 5, 6], dtype=pl.UInt32), "ident_row": [5, -1, -1, -1, -1],
+                           "group": pl.Series([1, 1, 1, -1, -1], dtype=pl.Int32), "is_truth": [False] * 5,
+                           "generator": ["w@abc"] * 5})
+    keys = {"OCC": "LIBMETRICAAAAA", "truth-tautomer": "TRUTHMETRICAAA"}
+    std = {"c1ccccc1": "UHOVQNZJYSORNB", "OCC-best": "LIBONLYAAAAAAA"}
+    monkeypatch.setattr("casmi.roster.build._ik14", lambda smiles: [std.get(s) for s in smiles])
+    p = bag_provenance(r, 0, library, writes, "deadbeef0000", "TRUTHMETRICAAA", lambda smiles: [keys.get(s) for s in smiles])
+    got = {(row["cat_row"], row["ik14"] or row["smiles"]): row for row in p.iter_rows(named=True)}
+    # rows 4, 5; the library-only key (an edit product and a write too); the tautomer product; the no-formula library
+    # entry; benzene; two unparseable writes, one row each
+    assert len(p) == 8, got.keys()
+    truth = got[(4, "K0000000000004")]
+    assert truth["origins"] == ORIGIN_CATALOGUE | ORIGIN_EDIT and truth["is_truth"] and truth["origin"] == "catalogue"
+    assert (truth["edit_name"], truth["n_routes"], truth["edit_generator"]) == ("attach:hexose", 3, "edits@deadbeef0000")
+    assert truth["smiles"] is None and truth["sid"] is None  # a catalogue row's structure is the store's
+    five = got[(5, "K0000000000005")]
+    assert five["origins"] == ORIGIN_CATALOGUE | ORIGIN_LIBRARY | ORIGIN_WRITE
+    assert (five["metric_key"], five["write_rank"], five["write_generator"]) == ("METRICKEYFIVE5", 4, "w@abc")
+    lib_only = got[(-1, "LIBONLYAAAAAAA")]
+    assert lib_only["origins"] == ORIGIN_LIBRARY | ORIGIN_EDIT | ORIGIN_WRITE and lib_only["origin"] == "edit_product"
+    assert (lib_only["smiles"], lib_only["sid"], lib_only["metric_key"]) == ("CCO", 51, "LIBMETRICAAAAA")
+    assert (lib_only["edit_generator"], lib_only["write_generator"], lib_only["write_rank"]) == (
+        "edits@deadbeef0000", "w@abc", 1)
+    tautomer = got[(-1, "TAUTOMERAAAAAA")]
+    assert tautomer["is_truth"] and tautomer["metric_key"] == "TRUTHMETRICAAA"  # the metric reads it as the truth
+    no_formula = got[(-1, "NOFORMULASTDAA")]
+    assert no_formula["origin"] == "library_only" and no_formula["in_window"] and not no_formula["in_truth_formula"]
+    benzene = got[(-1, "UHOVQNZJYSORNB")]
+    assert benzene["origin"] == "served_write" and benzene["write_logp"] == -2.0 and benzene["in_window"]
+    assert {(-1, "not a smiles"), (-1, "also not one")} <= got.keys()
+    assert not got[(-1, "not a smiles")]["in_window"]  # a write the store has no formula for
+    assert "WITHHELDSTDAAA" not in p["ik14"].to_list()  # bench's serving reference withholds it
+    assert p["qid"].unique().to_list() == [0] and p["is_truth"].sum() == 2
+    bare = bag_provenance(r, 0, library, None, None, "TRUTHMETRICAAA", lambda smiles: [None] * len(smiles))
+    assert len(bare) == 4 and bare["edit_name"].null_count() == 4 and bare["write_generator"].null_count() == 4
+
+
+def test_panel_writes_keep_only_guard_clean_bags_of_the_panels(tmp_path):
+    import json
+
+    from casmi.roster import Roster
+    from casmi.roster.build import panel_writes
+
+    d = tmp_path / "writes/c2"
+    d.mkdir(parents=True)
+    pl.DataFrame({"qid": pl.Series([0, 0, 1, 2, 3], dtype=pl.UInt32), "smiles": list("ABCDE")}).write_parquet(
+        d / "rows.parquet")
+    pl.DataFrame({"qid": pl.Series([0, 1, 2], dtype=pl.UInt32),
+                  "exposure": ["unseen", "scan", "analogue"]}).write_parquet(d / "exposure.parquet")
+    (d / "writer.json").write_text(json.dumps({"checkpoint": {"sha256": "0123456789abcdef"}}))
+    r = Roster.__new__(Roster)
+    r.path = tmp_path
+    r.table = pl.DataFrame({"qid": pl.Series([0, 1, 2, 3], dtype=pl.UInt32), "pop": ["np", "enveda", "train", "np"]})
+    by_qid, dropped = panel_writes(r)
+    assert list(by_qid) == [0] and by_qid[0]["smiles"].to_list() == ["A", "B"]
+    assert by_qid[0]["generator"].unique().to_list() == ["c2@0123456789ab"]
+    assert dropped == {"c2": {"rows": 2, "bags": 2}}  # qid 1 trained on its scans; qid 3's exposure is unknown

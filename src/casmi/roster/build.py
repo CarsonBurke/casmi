@@ -5,6 +5,7 @@ rows that need it (writes, library-only structures, edit products), through the 
     nice -n $((19 - $(nice))) uv run python -m casmi.roster.build core --out data/roster/v2 --workers 4
     nice -n $((19 - $(nice))) uv run python -m casmi.roster.build writes --out data/roster/v2 --workers 4
     nice -n $((19 - $(nice))) uv run python -m casmi.roster.build edits --out data/roster/v2 --workers 4
+    nice -n $((19 - $(nice))) uv run python -m casmi.roster.build provenance --out data/roster/v2 --workers 4
 """
 
 from __future__ import annotations
@@ -1018,6 +1019,250 @@ def build_writes(out: Path, workers: int) -> dict:
     return report
 
 
+# --- provenance (stage P) --------------------------------------------------------------------------------------
+
+PANEL_POPS = ("enveda", "np")
+# `origins` bits: what puts an identity among a bag's served candidates. LIBRARY marks an identity the served library
+# holds (a catalogue row with a served library scan, or a library-only structure); `origin` names the first origin by
+# precedence, "library_only" where the library is the only one.
+ORIGIN_CATALOGUE, ORIGIN_EDIT, ORIGIN_WRITE, ORIGIN_LIBRARY = 1, 2, 4, 8
+ORIGIN_BITS = {"catalogue": ORIGIN_CATALOGUE, "edit": ORIGIN_EDIT, "write": ORIGIN_WRITE, "library": ORIGIN_LIBRARY}
+ORIGINS = ("catalogue", "edit_product", "served_write", "library_only")
+CLEAN_EXPOSURE = ("structure", "analogue", "unseen")  # a writer that never trained on the bag's truth's spectra
+PROVENANCE_BATCH = 100  # bags per row group
+PROVENANCE_SCHEMA = {
+    "qid": pl.UInt32, "local": pl.String, "cat_row": pl.Int64, "ik14": pl.String, "metric_key": pl.String,
+    "sid": pl.Int64, "smiles": pl.String, "group": pl.Int32, "origins": pl.UInt8, "edit_name": pl.String,
+    "seed_ik14": pl.String, "n_routes": pl.UInt32, "edit_generator": pl.String, "write_source": pl.String,
+    "write_rank": pl.UInt32, "write_logp": pl.Float32, "write_generator": pl.String, "is_truth": pl.Boolean}
+EDIT_FIELDS = ("edit_name", "seed_ik14", "n_routes", "edit_generator")
+WRITE_FIELDS = ("write_source", "write_rank", "write_logp", "write_generator")
+
+
+def _ik14(smiles: list[str]) -> list[str | None]:
+    """Standard InChIKey14: served generation's and the library-only rule's identity outside the catalogue."""
+    from rdkit import Chem
+
+    out = []
+    for s in smiles:
+        mol = Chem.MolFromSmiles(s) if s else None
+        out.append((Chem.MolToInchiKey(mol)[:14] or None) if mol is not None else None)
+    return out
+
+
+def _stored_keys(store: IsomerStore, rows: np.ndarray) -> np.ndarray:
+    """The store's stored metric key per row (S14), empty where it stores none: a row sharing formula and skeleton
+    with no other row, whose catalogue row alone is its identity."""
+    out = np.zeros(len(rows), "S14")
+    if len(store.key_rows) == 0:
+        return out
+    at = np.minimum(np.searchsorted(store.key_rows, rows), len(store.key_rows) - 1)
+    hit = store.key_rows[at] == rows
+    out[hit] = store.key[at[hit]]
+    return out
+
+
+def bag_provenance(r, qid: int, library: pl.DataFrame, writes: pl.DataFrame | None, edits: str | None,
+                   truth_metric: str | None, metric_keys) -> pl.DataFrame:
+    """One panel bag's candidates as serving assembles them, one row per identity, with every origin that puts it
+    there (`origins`, ORIGIN_* bits) and the provenance of each. A catalogue identity is its representative row; any
+    other is its standard InChIKey14, as served generation and the library-only rule dedupe (a write RDKit gives no
+    key, its SMILES). An edit product carries its best route (`Roster.generated`) and `edit_generator` (`edits`, the
+    edits stage's code key); a write the best-ranked write of it and `write_generator`. `library` is
+    `Roster.library()` with `ik14` added; `writes` this bag's guard-clean writes (None: none); `edits` None leaves
+    the edit columns null. Outside the catalogue `metric_key` is the metric's key (`metric_keys`, SMILES to keys) and
+    `is_truth` holds where it is the truth's (`truth_metric`), as the metric reads a new generated row."""
+    q = r.table.row(qid, named=True)
+    store = r.store
+    cat = r.catalogue(qid, "window")
+    rows = cat.rows.astype(np.int64)
+    parts = [pl.DataFrame({
+        "cat_row": rows, "ik14": pl.Series(np.asarray(store.ik14[rows]).astype(str), dtype=pl.String),
+        "metric_key": pl.Series(_stored_keys(store, rows).astype(str), dtype=pl.String).replace("", None),
+        "group": pl.Series(store.group_of(rows), dtype=pl.Int32),
+        "origins": pl.Series(np.where(cat.in_library, ORIGIN_CATALOGUE | ORIGIN_LIBRARY, ORIGIN_CATALOGUE),
+                             dtype=pl.UInt8),
+        "is_truth": pl.Series(cat.is_truth, dtype=pl.Boolean)})]
+    held = pl.Series(rows).implode()
+    in_held = pl.col("ident_row").is_in(held) & (pl.col("ident_row") >= 0)
+    lib = r.library_rows(qid, library)
+    if lib.height:
+        parts.append(lib.select(
+            cat_row=pl.when(in_held).then("ident_row").otherwise(-1), ik14="ik14", metric_key="key", sid="sid",
+            smiles="smiles", group="group", origins=pl.lit(ORIGIN_LIBRARY, pl.UInt8),
+            is_truth=(pl.col("ident_row") == q["truth_row"]) & (q["truth_row"] >= 0)))
+    if edits is not None:
+        gen = r.generated(qid, exclude=0)
+        if gen.height:
+            parts.append(gen.select(
+                cat_row=pl.when("in_catalogue").then("cat_row").otherwise(-1), ik14="ik14", smiles="smiles",
+                group="group", origins=pl.lit(ORIGIN_EDIT, pl.UInt8), edit_name="edit_name", seed_ik14="seed_ik14",
+                n_routes=pl.col("n_routes").cast(pl.UInt32), edit_generator=pl.lit(f"edits@{edits}"),
+                is_truth="is_truth"))
+    if writes is not None and writes.height:
+        w = writes.with_columns(ik14=pl.Series(_ik14(writes["smiles"].to_list()), dtype=pl.String))
+        parts.append(w.select(
+            cat_row=pl.when(in_held).then("ident_row").otherwise(-1), ik14="ik14", metric_key="metric_key",
+            sid="sid", smiles="smiles", group="group", origins=pl.lit(ORIGIN_WRITE, pl.UInt8),
+            write_source="source", write_rank="rank", write_logp="write_logp", write_generator="generator",
+            is_truth="is_truth"))
+    full = pl.concat([p.select([pl.col(c).cast(t) if c in p.columns else pl.lit(None, t).alias(c)
+                                for c, t in PROVENANCE_SCHEMA.items() if c not in ("qid", "local")])
+                      for p in parts])
+    # The metric's key of every structure outside the catalogue that has none yet (edit products), and the truth by
+    # it: served labels a new generated row by metric key.
+    need = full.filter((pl.col("cat_row") < 0) & pl.col("metric_key").is_null() & pl.col("smiles").is_not_null())
+    if need.height:
+        smiles = need["smiles"].unique().to_list()
+        keys = pl.DataFrame({"smiles": smiles, "metric_now": metric_keys(smiles)},
+                            schema={"smiles": pl.String, "metric_now": pl.String})
+        full = full.join(keys, on="smiles", how="left", maintain_order="left").with_columns(
+            metric_key=pl.when(pl.col("cat_row") < 0).then(pl.coalesce("metric_key", "metric_now"))
+            .otherwise("metric_key")).drop("metric_now")
+    if truth_metric:
+        full = full.with_columns(is_truth=pl.col("is_truth").fill_null(False)
+                                 | ((pl.col("cat_row") < 0) & (pl.col("metric_key") == truth_metric)).fill_null(False))
+    ident = (pl.when(pl.col("cat_row") >= 0).then(pl.format("r{}", "cat_row"))
+             .when(pl.col("ik14").is_not_null()).then(pl.format("k{}", "ik14"))
+             .otherwise(pl.format("s{}", "smiles")))
+    # Rows run catalogue, library, edits, writes: a catalogue row's key and group win, a library entry's drawing
+    # before an edit product's. Each origin's fields come together from its own (best) row.
+    edit_row = pl.col("edit_generator").is_not_null()
+    write_row = pl.col("write_generator").is_not_null()
+    out = full.filter(pl.col("ik14").is_not_null() | pl.col("smiles").is_not_null() | (pl.col("cat_row") >= 0)).group_by(
+        ident.alias("ident"), maintain_order=True).agg(
+        pl.col("cat_row").max(), pl.col("ik14").drop_nulls().first(), pl.col("metric_key").drop_nulls().first(),
+        pl.col("sid").drop_nulls().first(), pl.col("smiles").drop_nulls().first(), pl.col("group").first(),
+        pl.col("origins").bitwise_or(), pl.col("is_truth").any(),
+        *[pl.col(c).filter(edit_row).first() for c in EDIT_FIELDS],
+        *[pl.col(c).filter(write_row).sort_by(pl.col("write_rank").filter(write_row), nulls_last=True).first()
+          for c in WRITE_FIELDS]).drop("ident")
+    o = pl.col("origins")
+    return out.with_columns(
+        qid=pl.lit(qid, pl.UInt32), local=pl.lit(q["local"], pl.String),
+        # A catalogue row's structure is the store's: no drawing of another source stands for it.
+        smiles=pl.when(pl.col("cat_row") >= 0).then(None).otherwise("smiles"),
+        sid=pl.when(pl.col("cat_row") >= 0).then(None).otherwise("sid"),
+    ).select(*PROVENANCE_SCHEMA).with_columns(
+        origin=pl.when((o & ORIGIN_CATALOGUE) > 0).then(pl.lit("catalogue"))
+        .when((o & ORIGIN_EDIT) > 0).then(pl.lit("edit_product"))
+        .when((o & ORIGIN_WRITE) > 0).then(pl.lit("served_write"))
+        .otherwise(pl.lit("library_only")).cast(pl.Enum(ORIGINS)),
+        # Served lists library-only structures and edit products by mass, whether or not the store has their formula.
+        in_window=((pl.col("group") >= q["win_lo"]) & (pl.col("group") < q["win_hi"]))
+        | ((pl.col("group") < 0) & ((o & (ORIGIN_LIBRARY | ORIGIN_EDIT)) > 0)),
+        in_truth_formula=(pl.col("group") == q["tgroup"]) & (q["tgroup"] >= 0))
+
+
+def panel_writes(r) -> tuple[dict[int, pl.DataFrame], dict[str, dict]]:
+    """Every writer's guard-clean writes on the panels, per bag (with `generator`, writer@checkpoint sha), and per
+    writer what was dropped: writes on a bag whose exposure is not in `CLEAN_EXPOSURE` (unknown counts as exposed)."""
+    kept, dropped = [], {}
+    for name, desc in r.writers().items():
+        w = r.writes(name).join(r.table.select("qid", "pop"), on="qid").filter(pl.col("pop").is_in(PANEL_POPS))
+        clean = pl.col("exposure").cast(pl.String).is_in(CLEAN_EXPOSURE).fill_null(False)
+        dropped[name] = {"rows": w.filter(~clean).height, "bags": w.filter(~clean)["qid"].n_unique()}
+        kept.append(w.filter(clean).with_columns(generator=pl.lit(f"{name}@{desc['checkpoint']['sha256'][:12]}")))
+    writes = pl.concat(kept, how="diagonal_relaxed") if kept else pl.DataFrame()
+    return ({k[0]: v for k, v in writes.partition_by("qid", as_dict=True).items()} if writes.height else {}), dropped
+
+
+def _truth_metric_keys(q: pl.DataFrame, workers: int) -> dict[int, str]:
+    """Per bag, its truth's metric key (the corpus key is a standard InChIKey14, which the metric's tautomer rule
+    can merge), falling back to the corpus key."""
+    from casmi.e2s.isomers import metric_keys_of
+
+    owners = pl.read_parquet(OWNERS, columns=["mol_id", "smiles"])
+    t = q.select("qid", "mol_id", "key").join(owners, on="mol_id", how="left", maintain_order="left")
+    has = t["smiles"].is_not_null()
+    keys = np.full(t.height, "", "U14")
+    keys[has.to_numpy()] = metric_keys_of(t["smiles"].filter(has).to_list(), workers).astype(str)
+    return {qid: (k or key) for qid, k, key in zip(t["qid"].to_list(), keys.tolist(), t["key"].to_list(), strict=True)}
+
+
+def build_provenance(out: Path, workers: int) -> dict:
+    """Frozen per-candidate provenance for the held panels' bags (`provenance/{enveda,np}.parquet`, one row per
+    (bag, identity); `provenance/queries.parquet`, per bag), for a recall@K read by origin. Edit columns are filled
+    once the edits stage has published (else null, and the manifest's `complete` is false), under the edits lock so
+    no edits run rewrites them mid-read; writes are kept only from a writer whose exposure on the bag is guard-clean
+    (`CLEAN_EXPOSURE`): a write of a model that trained on the bag's own scans says nothing about guarded recall.
+    `provenance/manifest.json` hashes every input read and every output."""
+    import contextlib
+
+    from casmi.e2s.isomers import metric_keys_of
+    from casmi.roster import Roster
+
+    r = Roster(out)
+    published = (out / "stages/edits.json").is_file() and "edits/route_off.npy" in r.manifest["outputs"]
+    with locked(out.with_name(f".{out.name}.edits.lock")) if published else contextlib.nullcontext():
+        return _build_provenance(r, out, workers, published, lambda s: metric_keys_of(s, workers).astype(str).tolist())
+
+
+def _build_provenance(r, out: Path, workers: int, published: bool, metric_keys) -> dict:
+    edits = json.loads((out / "stages/edits.json").read_text())["edit_cache"].removeprefix("edit_products_") \
+        if published else None
+    library = r.library()
+    library = library.with_columns(ik14=pl.Series(_ik14(library["smiles"].to_list()), dtype=pl.String))
+    by_qid, dropped = panel_writes(r)
+    writer_inputs = [f"writes/{n}/{f}" for n in r.writers() for f in ("rows.parquet", "exposure.parquet", "writer.json")]
+    panels = r.table.filter(pl.col("pop").is_in(PANEL_POPS))
+    truth_metric = _truth_metric_keys(panels, workers)
+    d = out / "provenance"
+    d.mkdir(exist_ok=True)
+    report = {"edits": edits, "writes_kept": sum(w.height for w in by_qid.values()),
+              "writes_dropped_exposed": dropped, "populations": {}}
+    for pop in PANEL_POPS:
+        qids = r.queries(pop)["qid"].to_list()
+        tmp = d / f"{pop}.parquet.tmp"
+        writer, counts = None, []
+        try:
+            for lo in range(0, max(len(qids), 1), PROVENANCE_BATCH):
+                part = pl.concat([bag_provenance(r, qid, library, by_qid.get(qid), edits, truth_metric[qid],
+                                                 metric_keys) for qid in qids[lo:lo + PROVENANCE_BATCH]]
+                                 or [bag_provenance_empty()])
+                table = part.to_arrow()
+                writer = writer or pq.ParquetWriter(tmp, table.schema, compression="zstd")
+                writer.write_table(table)
+                counts.append(part.group_by("qid").agg(
+                    pl.len().alias("n"), *[((pl.col("origins") & b) > 0).sum().alias(n) for n, b in ORIGIN_BITS.items()],
+                    *[(pl.col("origin") == n).sum().alias(f"origin_{n}") for n in ORIGINS],
+                    pl.col("is_truth").any().alias("truth_present"),
+                    pl.col("is_truth").filter(pl.col("origin") == "edit_product").any().alias("truth_new_by_edit"),
+                    pl.col("is_truth").filter(pl.col("origin") == "library_only").any().alias("truth_library_only")))
+        finally:
+            if writer is not None:
+                writer.close()
+        tmp.rename(d / f"{pop}.parquet")
+        c = pl.concat(counts)
+        report["populations"][pop] = {
+            "bags": len(qids), "rows": int(c["n"].sum()), "rows_by_origin_bit": {n: int(c[n].sum()) for n in ORIGIN_BITS},
+            "rows_by_origin": {n: int(c[f"origin_{n}"].sum()) for n in ORIGINS},
+            **{k: int(c[k].fill_null(False).sum()) for k in ("truth_present", "truth_new_by_edit", "truth_library_only")}}
+    exposure = c2_exposure(panels, out)
+    panels.select("qid", "pop", "local", "cls", "lib_other_any", "truth_row", "truth_in_window", "query_mass", "mass",
+                  "win_lo", "win_hi", "tgroup").with_columns(
+        truth_metric=pl.Series([truth_metric[q] for q in panels["qid"].to_list()], dtype=pl.String)).join(
+        exposure, on="qid", how="left", maintain_order="left").write_parquet(d / "queries.parquet")
+    edit_inputs = sorted(str(p.relative_to(out)) for p in (out / "edits").glob("*") if p.is_file()) if edits else []
+    receipt.write(d / "manifest.json", {
+        "edits": edits, "complete": edits is not None, "isomer_build": r.manifest["isomer_build"],
+        "inputs": {p: receipt.file_digest(out / p) for p in (
+            "queries.parquet", "roles.npy", "library.parquet", *writer_inputs,
+            *(["stages/edits.json", *edit_inputs] if edits else []))}
+        | {"served_c2": receipt.file_digest(SERVED_C2), "wpack2": receipt.file_digest(WPACK / "build.json"),
+           "corpus_structures": receipt.file_digest(OWNERS)},
+        "outputs": {p.name: receipt.file_digest(p) for p in sorted(d.glob("*.parquet"))},
+        "origin_bits": ORIGIN_BITS, "origins": ORIGINS, "clean_exposure": CLEAN_EXPOSURE, "report": report})
+    return report
+
+
+def bag_provenance_empty() -> pl.DataFrame:
+    """An empty frame of `bag_provenance`'s schema (a population with no bags)."""
+    return pl.DataFrame(schema=PROVENANCE_SCHEMA).with_columns(
+        origin=pl.lit(None, pl.Enum(ORIGINS)), in_window=pl.lit(None, pl.Boolean),
+        in_truth_formula=pl.lit(None, pl.Boolean))
+
+
 def publish(out: Path, stage: str, report: dict, scope: dict) -> None:
     """Record a stage and rewrite the manifest whole."""
     stages = out / "stages"
@@ -1034,14 +1279,16 @@ def publish(out: Path, stage: str, report: dict, scope: dict) -> None:
                 "guard": list(CLEAN_SERIES), "embargo": [str(p.relative_to(DATA)) for p in CONFIRMATION], "inputs": inputs, "roles": ROLE_NAMES,
                 "stages": sorted(p.stem for p in stages.glob("*.json")),
                 "outputs": {str(p.relative_to(out)): receipt.file_digest(p) for p in
-                            [*sorted(out.glob("*.parquet")), out / "roles.npy", *sorted((out / "edits").glob("*"))]
+                            [*sorted(out.glob("*.parquet")), out / "roles.npy", *sorted((out / "edits").glob("*")),
+                             *sorted((out / "provenance").glob("*.parquet")),
+                             out / "provenance/manifest.json"]
                             if p.is_file()}}
     receipt.write(out / "manifest.json", manifest)
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("stage", choices=("core", "writes", "edits"))
+    ap.add_argument("stage", choices=("core", "writes", "edits", "provenance"))
     ap.add_argument("--out", type=Path, default=DATA / "roster/v2")
     ap.add_argument("--workers", type=int, default=4)
     args = ap.parse_args()
@@ -1050,7 +1297,8 @@ def main() -> None:
     # One run per stage at a time; stages write disjoint files, so writes and edits may run together, and only the
     # manifest's rewrite is serialised across them.
     with locked(out.with_name(f".{out.name}.{args.stage}.lock")), usage.Scope(whole=False, interval=0.5) as scope:
-        report = {"core": build_core, "writes": build_writes, "edits": build_edits}[args.stage](out, args.workers)
+        report = {"core": build_core, "writes": build_writes, "edits": build_edits,
+                  "provenance": build_provenance}[args.stage](out, args.workers)
         report["main"] = usage.process()
     with locked(out.with_name(f".{out.name}.lock")):
         publish(out, args.stage, report, scope.report())
