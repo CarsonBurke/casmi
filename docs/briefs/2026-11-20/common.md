@@ -247,3 +247,21 @@ Under `systemd-run --user --scope` the `nice -n $((19 - $(nice)))` form doesn't 
 -4, probably because ananicy-cpp re-applies niceness. For CPU-only jobs use the scope's cgroup instead:
 `systemd-run --user --scope -p CPUWeight=idle -p IOWeight=1 -p MemoryMax=<predicted peak + margin> -p MemorySwapMax=0 ...`
 (cpu.idle, which renicing can't undo). GPU-lease jobs keep the default CPUWeight. The worker limit is unchanged.
+
+## Target architecture (lead, from data/tmp/architect_20261121/ARCHITECTURE.md; a working target, not settled)
+- One served roster per query (catalogue across formulas, edit products, library-only rows, runtime c2 writes), scored by a
+  cascade: inverse two-tower over all rows -> inverse cross head -> top-K2 rows get omni (with priced explanation), c2 PMI,
+  libmatch, and F only if it earns a place.
+- Decision: evidence score with no per-structure offset + beta * log prior + a term for absent truths; softmax per query,
+  merge rows by metric key, submit the top 25. beta and the absent share come from board probes. Sorting a calibrated
+  posterior is the expected-MRR optimum, so fixed 2*q weights, insert biases and slot quotas are to be retired, not tuned.
+- c2 enters the score as PMI only; its memorised structure prior may act only on the proposal side.
+- Measured risk: on the exposed inverse, generated-origin truths survive a top-1000 cut at .930 vs .986 for catalogue
+  truths. Generated truths are where absent truths live, so the cascade's first stage must be trained for recall on
+  served rosters with generated rows (never with a prior in the cut: the H1 trap). Guarded recall is read from bench's
+  all-row panel inverse scores.
+- Never train with served c2 writes as negatives (they are in-sample and teach "looks generated = wrong"). Use edit
+  products, catalogue rows and simulated absent-truth bags so a row's origin carries no label.
+- T4 budget: full scoring of every row breaks 9 h (CPU fragment enumeration first). The cascade, shipped
+  spectrum-independent artefacts, fp16 and a watchdog bring it to about 1.5-5 h depending on K2. Almost all rates are
+  projected from the 5090; a T4 timing kernel is needed early. Packaging may hit Kaggle's 200 GB private cap.
