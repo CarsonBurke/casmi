@@ -360,6 +360,12 @@ def main() -> None:
     a.out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=f".{a.out.name}-", dir=a.out.parent) as temporary:
         stage = Path(temporary)
+        storage = {}
+        if a.phase == "pack":
+            fs = subprocess.check_output(["findmnt", "-n", "-o", "FSTYPE", "--target", str(stage)], text=True).strip()
+            if fs == "btrfs":
+                subprocess.run(["chattr", "+C", str(stage)], check=True)
+            storage = {"filesystem": fs, "nocow": fs == "btrfs"}
         with usage.Scope(whole=a.phase != "pack") as scope:
             if a.phase == "plan":
                 result = plan(a.data, a.roster, stage, a.max_pairs, a.first_pairs)
@@ -371,7 +377,7 @@ def main() -> None:
                 result = publish(a, stage)
         outputs = {path.name: receipt.file_digest(path) for path in stage.iterdir() if path.is_file()}
         receipt.write(stage / "manifest.json", result | {"format": 1, "driver": receipt.file_digest(Path(__file__)),
-                                                        "scope": scope.report(), "outputs": outputs})
+                                                        "scope": scope.report(), "outputs": outputs, "storage": storage})
         stage.rename(a.out)
     if a.phase == "canary" and not result["passed"]:
         raise RuntimeError(f"the production canary failed score parity. Receipts are retained at {a.out}")

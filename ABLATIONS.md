@@ -21127,3 +21127,13 @@ at idle CPU and I/O weight 1 with a 6 GiB scope cap including file
 cache. Its prior 395-second measurement used four workers inside
 one pack. Measure the new aggregate capacity before setting any
 overlap between the tail of staging and the single GPU lease.
+
+On the pack filesystem, Btrfs uses `compress=zstd:3`. Thread snapshots
+showed one dominant worker TID and 32 of 34 threads asleep. Workers
+were observed in folio and Btrfs wait states. The sampled processes
+had read 11.6–57.6 GB physically and written .24–3.12 GB. The packer
+hashes its outgoing bytes and has no block fsync. The earlier inverse
+spool used COW and did sync its LZ4 writes. Apply NOCOW to each fresh
+empty native pack directory on Btrfs, preserve existing payloads and
+record the filesystem mode per part. Check the observed rate before
+attributing the read amplification or elapsed cost to output COW.
