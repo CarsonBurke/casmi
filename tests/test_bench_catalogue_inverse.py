@@ -6,11 +6,13 @@ from casmi import receipt
 from scripts.bench import refit_window_recall
 from scripts.bench.refit_catalogue_inverse import (
     FEATURES,
+    admission_check,
     compare_scores,
     draw_rows,
     plan_parts,
     require_canary,
     top_rows,
+    verify_admission,
     verify_rows,
 )
 from scripts.bench.refit_inverse_scores import block_bounds, compact_block
@@ -95,6 +97,29 @@ def test_mean_tolerance_preserves_exact_maxima_and_top64():
     assert result["changed_cells"] == 2
     wrong = stable.with_columns(pl.col("xe_max") + 1e-8)
     assert not compare_scores(wrong, reference)["maxima_exact"]
+
+
+def test_admission_marks_drift_and_requires_signed_reference(tmp_path):
+    archived = tmp_path / "reference"
+    archived.mkdir()
+    part = {"spans": [[4, 0, 2]], "start": 0, "stop": 2}
+    stamps = {"pack": {}, "checkpoint": {"sha256": "checkpoint"}, "runtime": {"sha256": "runtime"},
+              "scorer": {"sha256": "scorer"}, "plan": {}, "corpus_meta": {}, "part": part}
+    rows = pl.DataFrame({"qid": [4, 4], "isomer_row": [0, 1], **{name: [1., 2.] for name in FEATURES}})
+    old = archived / "inverse.parquet"
+    rows.write_parquet(old)
+    reference = archived / "manifest.json"
+    receipt.write(reference, stamps | {"timing": {"pinned_inputs": False}, "outputs": {old.name: receipt.file_digest(old)}})
+    fresh = tmp_path / "inverse.parquet"
+    gate = tmp_path / "admission.json"
+    for data, accepted in ((rows, True), (rows.with_columns(pl.col("inv_max") + .02), False)):
+        data.write_parquet(fresh)
+        result = admission_check(fresh, archived, stamps)
+        assert result["passed"] is accepted
+        receipt.write(gate, stamps | {"qualification": result})
+        binding = {"path": str(gate), "manifest": receipt.file_digest(gate), "passed": accepted}
+        assert verify_admission(binding, receipt.file_digest(reference), stamps["checkpoint"],
+                                stamps["runtime"], stamps["scorer"]) is accepted
 
 
 def test_off_formula_sample_counts_only_window_representatives():

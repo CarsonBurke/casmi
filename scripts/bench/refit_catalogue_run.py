@@ -15,7 +15,7 @@ from pathlib import Path
 from casmi import receipt
 from casmi.cache import locked
 from scripts.bench.incumbent_drive import lease_receipt
-from scripts.bench.refit_catalogue_inverse import require_canary, strict_regime, terminal_fit
+from scripts.bench.refit_catalogue_inverse import require_canary, strict_regime, terminal_fit, verify_admission
 from scripts.bench.refit_evidence_run import REFIT_PRIORITY, ROOT, scoped, stage
 from scripts.bench.refit_reference import checked
 
@@ -36,13 +36,21 @@ def driver(a) -> None:
     a.canary = a.canary or home / "canary/manifest.json"
     checkpoint, runtime = terminal_fit(a)
     require_canary(a.canary, checkpoint, runtime, spec.get("canary_plan", plan_id))
-    pinned = json.loads(a.canary.read_text())["pinned_inputs"]
+    qualified = json.loads(a.canary.read_text())
+    pinned = qualified["pinned_inputs"]
+    if pinned:
+        raise ValueError("the full catalogue read requires the pageable inverse canary")
     strict_regime(a.prepared, roster)
     fit = json.loads((a.prepared / "manifest.json").read_text())
     weights = checked(Path(fit["run"]) / "best.pt", checkpoint)
     fast = json.loads((a.canary.parent / "warm-repeat/manifest.json").read_text())
     second = json.loads((a.canary.parent / "second/manifest.json").read_text())
-    cold = json.loads((a.canary.parent / "single-reference/manifest.json").read_text())
+    reference = a.canary.parent / "single-reference"
+    reference_id = qualified["parts"]["single-reference"]
+    reference_manifest = checked(reference / "manifest.json", reference_id)
+    cold = json.loads(reference_manifest.read_text())
+    reference_pack = a.canary.parent.parent / "packs/0000"
+    checked(reference_pack / "manifest.json", cold["pack"])
     per_pair = max(x["timing"]["score_s"] / x["part"]["pairs"] for x in (fast, second))
     startup = max(12.0, watched_seconds(cold) - cold["timing"]["score_s"] + 9.0)
     file_write = max(x["timing"]["parquet_s"] for x in (fast, second))
@@ -50,6 +58,12 @@ def driver(a) -> None:
     scores, leases = home / "scores", home / "leases"
     scores.mkdir(exist_ok=True)
     leases.mkdir(exist_ok=True)
+    scorer = fit["files"]["runtime/src/casmi/inverse/score.py"]
+    for gate_path in leases.glob("*.admission/manifest.json"):
+        passed = json.loads(gate_path.read_text())["qualification"]["passed"]
+        prior_gate = {"path": str(gate_path), "manifest": receipt.file_digest(gate_path), "passed": passed}
+        if not verify_admission(prior_gate, reference_id, checkpoint, runtime, scorer):
+            raise RuntimeError(f"the existing unqualified score parts are held for review: {gate_path}")
 
     def pack_path(i: int) -> Path:
         return home / "packs" / f"{i:04d}"
@@ -103,22 +117,23 @@ def driver(a) -> None:
         if not indices:
             return
         cells = sum(parts[i]["pairs"] for i in indices)
-        estimate = startup + cells * per_pair + (file_write + 1.0) * len(indices)
+        estimate = startup + (cells + cold["part"]["pairs"]) * per_pair + (file_write + 1.0) * (len(indices) + 1)
         limit = math.ceil(1.12 * estimate + 12.0)
         if limit > 900:
             raise ValueError("the grouped catalogue forecast exceeds a single lease")
         first, *remaining = indices
-        cmd = scoped("scripts.bench.refit_inverse_scores", "read", "--data", a.data, "--prepared-fit", a.prepared,
-                     "--checkpoint", weights, "--pack", pack_path(first), "--out", score_path(first),
-                     gpu=True, source=read_source)
-        if pinned:
-            cmd += ["--pin-inputs"]
-        for i in remaining:
-            cmd += ["--next-part", str(pack_path(i)), str(score_path(i))]
         name = f"casmi-bench-held-catalogue-{first:04d}-{indices[-1]:04d}"
         journal = leases / f"{first:04d}-{indices[-1]:04d}.json"
+        admission = journal.with_suffix(".admission")
+        cmd = scoped("scripts.bench.refit_inverse_scores", "read", "--data", a.data, "--prepared-fit", a.prepared,
+                     "--checkpoint", weights, "--pack", pack_path(first), "--out", score_path(first),
+                     "--admission", reference_pack, reference, admission,
+                     gpu=True, source=read_source)
+        for i in remaining:
+            cmd += ["--next-part", str(pack_path(i)), str(score_path(i))]
         bindings = {"parts": indices, "plan": plan_id, "checkpoint": checkpoint, "runtime": runtime,
-                    "packs": [receipt.file_digest(pack_path(i) / "manifest.json") for i in indices]}
+                    "packs": [receipt.file_digest(pack_path(i) / "manifest.json") for i in indices],
+                    "admission_pack": cold["pack"], "admission_reference": reference_id}
         if journal.exists():
             scheduled = json.loads(journal.read_text())
             if scheduled["bindings"] != bindings:
@@ -141,6 +156,16 @@ def driver(a) -> None:
         receipt.write(journal, scheduled | measured)
         if not all(valid(i) for i in indices):
             raise RuntimeError(f"catalogue lease {job} did not publish every signed part")
+        gate_path = admission / "manifest.json"
+        passed = json.loads(gate_path.read_text())["qualification"]["passed"]
+        gate_binding = {"path": str(gate_path), "manifest": receipt.file_digest(gate_path), "passed": passed}
+        for i in indices:
+            scored = json.loads((score_path(i) / "manifest.json").read_text())
+            if scored.get("admission") != gate_binding or not scored.get("batch_composition"):
+                raise ValueError(f"catalogue part {i} lacks its same-process admission or batch composition")
+        receipt.write(journal, scheduled | measured | {"admission": gate_binding})
+        if not verify_admission(gate_binding, reference_id, checkpoint, runtime, scorer):
+            raise RuntimeError(f"catalogue lease {job} finished; unqualified scores and packs are held for review")
         for i in indices:
             shutil.rmtree(pack_path(i) / "blocks")
 

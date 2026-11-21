@@ -26,6 +26,7 @@ PANELS = ("enveda", "np")
 FEATURES = ("inv_mean", "inv_max", "xe_mean", "xe_max", "joint_mean", "joint_max")
 KEYS = ("pop", "local", "input_qid", "qid", "isomer_row")
 MEAN_TOLERANCE = 1e-5
+PARITY_FIELDS = ("means_match", "maxima_exact", "support_equal", "each_query_supported", "top64_equal")
 
 
 def plan_parts(queries: pl.DataFrame, maximum: int, first_limit: int) -> list[dict]:
@@ -254,8 +255,33 @@ def compare_scores(candidate: pl.DataFrame, reference: pl.DataFrame) -> dict:
 
 def parity_passed(comparisons: dict) -> bool:
     return (set(comparisons) == {"traced", "warm-repeat"}
-            and all(all(row[key] for key in ("means_match", "maxima_exact", "support_equal", "each_query_supported", "top64_equal"))
+            and all(all(row[key] for key in PARITY_FIELDS)
                     for row in comparisons.values()))
+
+
+def admission_check(scored: Path, reference: Path, binding: dict) -> dict:
+    path = reference / "manifest.json"
+    archive = json.loads(path.read_text())
+    keys = ("pack", "checkpoint", "runtime", "scorer", "plan", "part", "corpus_meta")
+    if any(archive[key] != binding[key] for key in keys) or archive["timing"].get("pinned_inputs", False):
+        raise ValueError("the same-lease admission reference changed its physical inputs or scorer")
+    columns = ("qid", "isomer_row", *FEATURES)
+    expected = pl.read_parquet(checked(reference / "inverse.parquet", archive["outputs"]["inverse.parquet"]), columns=columns)
+    actual = pl.read_parquet(scored, columns=columns)
+    verify_rows(expected, binding["part"])
+    verify_rows(actual, binding["part"])
+    comparison = compare_scores(actual, expected)
+    return {"reference": receipt.file_digest(path), "comparison": comparison,
+            "passed": all(comparison[name] for name in PARITY_FIELDS)}
+
+
+def verify_admission(binding: dict, reference: dict, checkpoint: dict, runtime: dict, scorer: dict) -> bool:
+    manifest = json.loads(checked(Path(binding["path"]), binding["manifest"]).read_text())
+    result = manifest["qualification"]
+    if (manifest["checkpoint"], manifest["runtime"], manifest["scorer"], result["reference"], result["passed"]) != (
+            checkpoint, runtime, scorer, reference, binding["passed"]):
+        raise ValueError("the score part points to a different same-lease admission")
+    return result["passed"] and all(result["comparison"][name] for name in PARITY_FIELDS)
 
 
 def require_canary(path: Path, checkpoint: dict, runtime: dict, catalogue_plan: dict) -> dict:
@@ -290,11 +316,14 @@ def publish(a, out: Path) -> dict:
     checkpoint, runtime = terminal_fit(a)
     gate = require_canary(a.canary, checkpoint, runtime, spec.get("canary_plan", plan_digest))
     sample = sample_rows(a.plan, spec)
-    pinned = json.loads(a.canary.read_text())["pinned_inputs"]
+    qualified = json.loads(a.canary.read_text())
+    pinned = qualified["pinned_inputs"]
     scorer = json.loads((a.prepared / "manifest.json").read_text())["files"]["runtime/src/casmi/inverse/score.py"]
+    reference = qualified["parts"]["single-reference"]
     regime = strict_regime(a.prepared, roster)
     top = []
     members = {}
+    admissions = {}
     invalid = 0
     sink = None
     try:
@@ -307,6 +336,15 @@ def publish(a, out: Path) -> dict:
                         "corpus_meta": corpus_meta, "scorer": scorer}
             if any(found.get(k) != v for k, v in expected.items()) or found["timing"].get("pinned_inputs", False) != pinned:
                 raise ValueError(f"inverse score slice has a different physical input: {root}")
+            if i >= 2 or sample is not None:
+                gate_binding = found["admission"]
+                gate_id = gate_binding["manifest"]["sha256"]
+                if gate_id not in admissions:
+                    if not verify_admission(gate_binding, reference, checkpoint, runtime, scorer):
+                        raise ValueError("the inverse group is unqualified and its score parts are held for review")
+                    admissions[gate_id] = gate_binding
+                elif gate_binding != admissions[gate_id]:
+                    raise ValueError(f"inverse part {i} changed its admission binding")
             scores = pl.read_parquet(checked(root / "inverse.parquet", found["outputs"]["inverse.parquet"]),
                                      columns=["qid", "isomer_row", *FEATURES])
             verify_rows(scores, part, sample)
@@ -325,6 +363,7 @@ def publish(a, out: Path) -> dict:
     if sample is not None:
         os.link(checked(a.plan / "weights.parquet", spec["outputs"]["weights.parquet"]), out / "weights.parquet")
     return {"roster": spec["roster"], "plan": plan_digest, "counts": spec["counts"], "canary": gate,
+            "admissions": list(admissions.values()),
             "scope_name": spec["scope_name"], "checkpoint": checkpoint, "runtime": runtime, "parts": members,
             "unsupported_joint_rows": invalid, "top_k": 64, "top_score": "joint_mean", "tie_break": "isomer_row",
             "negative_regime": regime, "local_join": ["pop", "local", "isomer_row"],

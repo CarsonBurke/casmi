@@ -21187,3 +21187,21 @@ the forward fit launch with the same 4 GiB host ceiling. The forward
 CPU optimizer/resume proof peaked at .824 GiB anon. The GPU fit still
 has to measure its host working set with the production loader and
 optimizer state.
+
+Full-size compact parts 22 and 26–28 read 4.42–8.80 GB per
+million cells and used 41.17–67.91 scoped CPU-s with 1.74–1.78 GiB
+anon. Part 22 wrote 3.88 GB and spent 597.67 s in collation and
+8.35 s in serialization, out of 706 scoped seconds. Host load and
+roster composition vary across parts. [First full-size compact pack](data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/packs/0022/manifest.json)
+
+Job 22470 reproduced the earlier cross-process drift on the first
+two blocks with either pageable or pinned inputs. In that process,
+the staged tensors and tower outputs were byte-exact across transfer
+modes. Add a full part-zero pageable check to the front of each bulk
+lease, using that lease's native reader and comparing with the signed
+standalone reference. Price another 384k cells, about 8 warm GPU-s
+plus its Parquet write. The check uses exact maxima and top64, and
+1e-5 absolute and relative tolerances for means. Always complete
+scoring if the comparison fails, retain packs and row scores, and
+withhold release. Record batch composition and cumulative host I/O
+in each part receipt. [Transfer isolation](data/tmp/gpufast_20261120/signed-closures/pin-isolation.json)

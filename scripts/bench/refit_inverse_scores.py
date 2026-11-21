@@ -225,6 +225,7 @@ def pin_block(value):
 
 class PackedBlocks:
     on_load = None
+    stats = None
 
     def __init__(self, path: Path, saved: dict, prefetch: ThreadPoolExecutor | None = None):
         from casmi.inverse.score import InverseShape
@@ -253,7 +254,7 @@ class PackedBlocks:
     def __getitem__(self, i):
         if self.on_load is not None and i:
             self.on_load.step()
-        started = perf_counter() if self.on_load is not None else None
+        started = perf_counter() if self.stats is not None else None
         if self.prefetch is None:
             item = self._load(i)
         else:
@@ -266,10 +267,11 @@ class PackedBlocks:
             self.next = ((i + 1, self.prefetch.submit(self._load, i + 1)) if i + 1 < len(self) else None)
         if started is not None:
             pairs = len(item["pair_cand"])
-            self.stats.append({"index": i, "pairs": pairs,
+            chunks = [int(count) for _, count in item["chunks"]]
+            self.stats.append({"index": i, "pairs": pairs, "candidates": len(item["cand"]),
                                "pair_slots": ((pairs + self.pair_chunk - 1) // self.pair_chunk) * self.pair_chunk,
-                               "molecules": sum(n for _, n in item["chunks"]),
-                               "molecule_slots": len(item["chunks"]) * (self.shape.mols - 1),
+                               "molecules": sum(chunks), "molecule_chunks": chunks,
+                               "molecule_slots": len(chunks) * (self.shape.mols - 1),
                                "serialized_bytes": self.records[i]["bytes"], "input_wait_s": perf_counter() - started})
         return item
 
@@ -306,14 +308,14 @@ def read(pack: Path, spectra: SpectrumStore, checkpoint: dict, out: Path, reader
     timing = {"pinned_inputs": pin_inputs}
     with ThreadPoolExecutor(max_workers=1) if pin_inputs else nullcontext() as prefetch:
         blocks = PackedBlocks(pack, saved, prefetch)
+        blocks.stats = []
+        blocks.pair_chunk = score.PAIR_CHUNK
         prepared = SimpleNamespace(blocks=blocks, spec_ids=spec_ids, items=[])
         eager = torch.compiler.set_stance("force_eager") if device.type == "cpu" else nullcontext()
         trace_file = out / "inverse.trace.json.gz"
         if trace:
             if device.type != "cuda" or len(blocks) < 6:
                 raise ValueError("inverse tracing requires a CUDA part with at least six native blocks")
-            blocks.stats = []
-            blocks.pair_chunk = score.PAIR_CHUNK
             blocks.on_load = torch.profiler.profile(
                 activities=[torch.profiler.ProfilerActivity.CPU, torch.profiler.ProfilerActivity.CUDA],
                 schedule=torch.profiler.schedule(wait=2, warmup=1, active=3, repeat=1),
@@ -326,6 +328,8 @@ def read(pack: Path, spectra: SpectrumStore, checkpoint: dict, out: Path, reader
     timing["score_s"] = perf_counter() - start
     if not result.select("qid", "ik14").equals(cands.select("qid", "ik14")):
         raise ValueError("the inverse scorer changed physical candidate order")
+    if [row["pairs"] for row in blocks.stats] != [row["pairs"] for row in saved["blocks"]]:
+        raise ValueError("the inverse reader changed the staged block composition")
     start = perf_counter()
     cands.hstack(result.drop("qid", "ik14")).write_parquet(out / "inverse.parquet")
     timing["parquet_s"] = perf_counter() - start
@@ -336,7 +340,7 @@ def read(pack: Path, spectra: SpectrumStore, checkpoint: dict, out: Path, reader
         timing["sampled_block_indices"] = [3, 4, 5]
     evidence = {"pack": receipt.file_digest(pack / "manifest.json"), "checkpoint": checkpoint,
                 "roster": saved["roster"], "donors": saved["donors"], "part": saved["part"],
-                "scorer": receipt.file_digest(Path(score.__file__)), "timing": timing}
+                "scorer": receipt.file_digest(Path(score.__file__)), "timing": timing, "batch_composition": blocks.stats}
     if "plan" in saved:
         evidence |= {key: saved[key] for key in ("plan", "corpus_meta")}
     if device.type == "cuda":
@@ -346,6 +350,9 @@ def read(pack: Path, spectra: SpectrumStore, checkpoint: dict, out: Path, reader
 
 def publish_read(a) -> None:
     parts = [(a.pack, a.out), *a.next_part]
+    if a.admission is not None:
+        pack, reference, output = a.admission
+        parts.insert(0, (pack, output))
     destinations = [out.resolve() for _, out in parts]
     if len(set(destinations)) != len(parts):
         raise ValueError("inverse read parts must have distinct output directories")
@@ -373,13 +380,15 @@ def publish_read(a) -> None:
         runtime = receipt.file_digest(manifest)
 
     reader = None
+    admission = None
     for index, (pack, out) in enumerate(parts):
-        if out.exists() and not a.next_part:
+        admitting = a.admission is not None and index == 0
+        if out.exists() and (admitting or not a.next_part):
             raise FileExistsError(out)
         out.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=f".{out.name}-", dir=out.parent) as tmp:
             stage = Path(tmp)
-            with usage.Scope(whole=pack == a.pack and out == a.out) as scope:
+            with usage.Scope(whole=index == 0) as scope:
                 saved = json.loads((pack / "manifest.json").read_text())
                 if saved["corpus_meta"] != meta:
                     raise ValueError("the packed scan rows address a different corpus")
@@ -405,9 +414,21 @@ def publish_read(a) -> None:
                 result["timing"]["restore_s"] = restore_s
                 if runtime is not None:
                     result["runtime"] = runtime
+                if admitting:
+                    from scripts.bench.refit_catalogue_inverse import admission_check
+
+                    result["qualification"] = admission_check(stage / "inverse.parquet", reference, result)
+                elif admission is not None:
+                    result["admission"] = admission
+                if scope.path is not None and (scope.path / "io.stat").is_file():
+                    result["scope_io_cumulative"] = (scope.path / "io.stat").read_text().splitlines()
             receipt.write(stage / "manifest.json", {"format": 1, **result, "scope": scope.report(),
                                                    "outputs": {path.name: receipt.file_digest(path) for path in stage.iterdir()}})
             stage.rename(out)
+        if admitting:
+            admission = {"path": str(out / "manifest.json"), "manifest": receipt.file_digest(out / "manifest.json"),
+                         "passed": result["qualification"]["passed"]}
+            print(json.dumps({"admission": admission}), flush=True)
 
 
 def main() -> None:
@@ -426,6 +447,8 @@ def main() -> None:
     p.add_argument("--fixture", action="store_true", help="pack a reduced native shape for the real CPU write fixture")
     p.add_argument("--next-part", action="append", default=[], nargs=2, type=Path, metavar=("PACK", "OUT"),
                    help="score another packed part in the same process with the same checkpoint")
+    p.add_argument("--admission", nargs=3, type=Path, metavar=("PACK", "REFERENCE", "OUT"),
+                   help="qualify a full pageable canary in the same process before scoring the queued parts")
     p.add_argument("--trace-first-part", action="store_true",
                    help="profile three steady native blocks in the first CUDA part")
     p.add_argument("--pin-inputs", action="store_true",
@@ -437,6 +460,8 @@ def main() -> None:
         p.error(f"{a.stage} requires {', '.join(required[a.stage])} and a positive pair limit")
     if (a.trace_first_part or a.pin_inputs) and (a.stage != "read" or a.device != "cuda"):
         p.error("--trace-first-part and --pin-inputs require a CUDA read")
+    if a.admission is not None and (a.stage != "read" or a.device != "cuda" or a.pin_inputs or a.trace_first_part):
+        p.error("--admission requires the unprofiled pageable CUDA reader")
     if a.stage == "read":
         publish_read(a)
         return
