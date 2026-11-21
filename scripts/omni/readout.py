@@ -281,7 +281,8 @@ class Arm:
     """`keep` the families read; `constraints` None (any interaction), "additive" (each tree one family),
     "evidence|prior" (each tree reads `EVIDENCE` alone or the other families alone: a prior term beside an evidence
     term), "split" (the same with the strict `SPECTRAL_FAMILIES` as the evidence side) or a pair of families no tree
-    may combine (each a family or a group of them); `objective` LightGBM's; `pools` the training pools; `balance`
+    may combine (each a family or a group of them); `objective` LightGBM's; `pools` the training pools; `class_mix`
+    the classes' training weights (`casmi.eval.report.query_weights`); `balance`
     the training queries reweighted so the truth's catalogue membership and popularity carry no signal
     (`membership_scale`)."""
     keep: tuple[str, ...]
@@ -289,9 +290,13 @@ class Arm:
     objective: str = "lambdarank"
     pools: dict = field(default_factory=lambda: dict(STAGE2_POOLS))
     balance: bool = False
+    class_mix: dict = field(default_factory=lambda: dict(CLASS_MIX))
 
 
 E180 = {"np": 1.0, "pub": 1.0, "e180": 1.0}
+# The hidden test's class shares as the board budget estimates them (C1 .22, C2 .55, absent .19 read as C3),
+# renormalised; CLASS_MIX, the recipe's training weights, puts twice this share on C3.
+HIDDEN_MIX = {c: v / 0.96 for c, v in {"C1": 0.22, "C2": 0.55, "C3": 0.19}.items()}
 ARMS = {
     "S2": Arm(STAGE2),  # stage 2's 141 inputs, refit on the formula folds: the matched reference
     "A1": Arm(OMNI_CORE),  # omni + c2 split + explicit prior + library + formula; no inverse, no forward model
@@ -342,6 +347,11 @@ ARMS = {
     "S2o-lm": Arm(tuple(f for f in STAGE2 if f != "LIB") + ("LM", "OMNI")),
     "S2-lm": Arm(tuple(f for f in STAGE2 if f != "LIB") + ("LM",)),
     "A2-lm": Arm(("OMNI", "PRIOR", "ANA", "LM", "FORM")),  # the clean arm with the same replacement, for the panel
+    # The decision layer at the target's class weights (HIDDEN_MIX) instead of the recipe's (CLASS_MIX)
+    "A4h": Arm(STAGE2 + ("OMNI", "OMNIP", "PMI", "C2P", "C2Q"), class_mix=HIDDEN_MIX),
+    "S2oh": Arm(STAGE2 + ("OMNI",), class_mix=HIDDEN_MIX),
+    "A1h": Arm(OMNI_CORE, class_mix=HIDDEN_MIX),
+    "S2h": Arm(STAGE2, class_mix=HIDDEN_MIX),
     # A1 with one family pair kept apart
     "A1-omni*prior": Arm(OMNI_CORE, ("OMNI", "PRIOR")),
     "A1-pmi*prior": Arm(OMNI_CORE, ("PMI", "PRIOR")),
@@ -432,14 +442,14 @@ def fit(omni: str, name: str) -> None:
         boosters = rank.fit_boosters(
             cands, train_q, FOLDS, 600, params=params, max_neg=2000,
             drop=tuple(drop), pools=arm.pools, non_np_share=0.22, hard_neg=500, hard_by="joint_mean",
-            popularity=pl.read_parquet(S2 / "popularity.parquet"), class_mix=CLASS_MIX, fold_map=folds,
+            popularity=pl.read_parquet(S2 / "popularity.parquet"), class_mix=arm.class_mix, fold_map=folds,
             query_scale=scale)
         oof, _ = rank.score_oof(cands, boosters, fold_map=folds)
     np.save(out / f"{name}.npy", oof)
     for f, booster in enumerate(boosters):
         booster.save_model(str(out / f"{name}_fold{f}.txt"))
     rec = {"arm": name, "spec": {"keep": arm.keep, "constraints": arm.constraints, "objective": arm.objective,
-                                 "pools": arm.pools, "balance": arm.balance},
+                                 "pools": arm.pools, "balance": arm.balance, "class_mix": arm.class_mix},
            "features": boosters[0].feature_name(), "trained_queries": int(ok.len()), "wall_s": time.time() - t0,
            "usage": scope.report()}
     (out / f"{name}.json").write_text(json.dumps(rec, indent=1, default=str) + "\n")
@@ -697,7 +707,7 @@ def ship(omni: str, name: str, model_dir: Path) -> None:
     made = receipt({"cands": assemble(net), "popularity": S2 / "popularity.parquet",
                     "queries": DATA / "splits/queries.parquet", "omni": tables},
                    {"arm": name, "spec": record["spec"], "omni_checkpoint": ckpts, "rounds": 600, "max_neg": 2000,
-                    "non_np_share": 0.22, "hard_neg": 500, "hard_by": "joint_mean", "class_mix": CLASS_MIX},
+                    "non_np_share": 0.22, "hard_neg": 500, "hard_by": "joint_mean", "class_mix": arm.class_mix},
                    {"fold_map": folds})
     rank.save_boosters(boosters, model_dir, made)
     cands = pl.read_parquet(assemble(net))

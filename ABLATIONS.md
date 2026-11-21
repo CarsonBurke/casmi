@@ -22083,3 +22083,20 @@ stage 2 + 2q.
   110 s), plus an omni-kin2 channel rescore of the Enveda panel (about 1 min). Analytic minimum about 4 min.
 - CPU about 0.6-1.0 CPU-h per arm at 5-6 threads (S2's measured refit: about 270 s per fold-parallel round);
   about 15 arms in total, about 3 GiB peak each.
+
+**Pre-registration, follow-up (2026-11-20 evening, before any read of these arms).** Strict HELD_EXCLUDE; bench v3 dev
+on stage 2's rows.
+- **Training class weights.** Every readout arm so far trains at the recipe's CLASS_MIX (C1 .16 / C2 .45 / C3 .39),
+  twice the board budget's C3 share (C1 .22 / C2 .55 / absent .19, renormalised: HIDDEN_MIX).
+  - Measured before these fits: A4 (stage 2 + omni + c2) is -.020 vs stage2_q at a C3 share of .10, breaks even
+    near .30 and is +.011 at .40. Its C3 gain is bought with C1/C2 at the share it trained at.
+  - Twins at HIDDEN_MIX: A4h, S2oh, A1h, S2h.
+  - Prediction vs the CLASS_MIX twins at HIDDEN_MIX: C1 and C2 losses shrink by .01-.03, the C3 gain shrinks by
+    .02-.04, and the mix improves by +.005 to +.015.
+  - S2h vs S2 changes less (within ±.005): stage 2's inputs carry less class-specific signal to trade.
+  - The worst case over C3 shares .10-.40 improves for A4h.
+- **libmatch's reader LLR in place of stage 2's lib_* features** (family LM, fitted on the np-series lists only):
+  - S2-lm vs S2 and S2o-lm vs S2o: within ±.005 overall. C1 +.00 to +.02, from calibrated per-condition reading;
+    C2 -.00 to -.01.
+  - A2-lm vs A2 on the clean Enveda block: within ±.01. Its truths are unreferenced under the served condition, so
+    the LLR only demotes referenced rivals.
