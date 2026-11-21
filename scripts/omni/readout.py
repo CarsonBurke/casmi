@@ -181,12 +181,14 @@ def trainable(b: Bench) -> np.ndarray:
 
 def families(names: list[str]) -> dict[str, list[str]]:
     """Each feature's family: INV (the inverse model's scores, and stage-1-guided generation's features, which read
-    them), FWD, OMNI (omni's evidence), OMNIP (its prior), PMI, C2P (c2's prior), C2Q
+    them), FWD (fwd-v2's raw likelihood and explained share), FWDR (its readout: a per-peak MLP fitted on dev's own
+    labels out of fold), OMNI (omni's evidence), OMNIP (its prior), PMI, C2P (c2's prior), C2Q
     (c2's unsplit q), LIB, FORM, PRIOR (the explicit prior: catalogue, popularity, NP, generation)."""
     out: dict[str, list[str]] = {k: [] for k in
-                                 ("INV", "FWD", "OMNI", "OMNIP", "PMI", "C2P", "C2Q", "LIB", "FORM", "PRIOR")}
+                                 ("INV", "FWD", "FWDR", "OMNI", "OMNIP", "PMI", "C2P", "C2Q", "LIB", "FORM", "PRIOR")}
     for n in names:
         fam = ("INV" if n.startswith(("inv_", "xe_", "joint_", "guided")) else
+               "FWDR" if n.startswith("fwd_readout") else
                "FWD" if n.startswith("fwd_") else
                "OMNIP" if n.startswith("omni_prior") else
                "OMNI" if n.startswith("omni_") or n == "spec_n" else
@@ -199,7 +201,7 @@ def families(names: list[str]) -> dict[str, list[str]]:
     return out
 
 
-STAGE2 = ("INV", "FWD", "PRIOR", "LIB", "FORM")
+STAGE2 = ("INV", "FWD", "FWDR", "PRIOR", "LIB", "FORM")
 # Read from the query's spectra with no per-structure offset: omni's evidence, c2's PMI, the formula's fit.
 EVIDENCE = ("OMNI", "PMI", "FORM")
 OMNI_CORE = ("OMNI", "OMNIP", "PMI", "C2P", "C2Q", "PRIOR", "LIB", "FORM")
@@ -238,6 +240,10 @@ ARMS = {
     "O": Arm(("OMNI", "FORM")),
     "Oe": Arm(("OMNI", "FORM"), pools=E180),
     "P": Arm(("PRIOR", "LIB", "FORM")),
+    # The same learner on each forward model's outputs alone (forensics' omni-vs-fwd_readout read, recipe-matched):
+    # omni (O), fwd-v2's raw likelihood (F), and with its own learned readout (Fr)
+    "F": Arm(("FWD", "FORM")),
+    "Fr": Arm(("FWD", "FWDR", "FORM")),
     "Pe": Arm(("PRIOR", "LIB", "FORM"), pools=E180),
     # A1 with one family pair kept apart
     "A1-omni*prior": Arm(OMNI_CORE, ("OMNI", "PRIOR")),
