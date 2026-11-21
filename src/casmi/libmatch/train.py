@@ -32,6 +32,7 @@ from casmi.libmatch.model import Peaks, Reader, align, query_features
 
 P = 64
 CELLS = 16384
+ROWS = 2048   # unit x candidate rows (incl. null) per batch: the axial blocks' size, 64 peaks each
 EDGES = (1, 2, 4, 8, 12, 16, 24, 32, 48, 80, 128, 256, 512)
 S_CHOICES = (1, 2, 3, 4, 5, 6)
 K_CHOICES = (1, 2, 4, 8)
@@ -98,7 +99,7 @@ def plan_batches(ids: np.ndarray, twin: np.ndarray, n_c: np.ndarray, rng: np.ran
         while i < len(sel):
             s = int(rng.choice(S_CHOICES)) if train else S_EVAL
             k = int(rng.choice(K_CHOICES)) if train else K_EVAL
-            m = max(1, CELLS // (s * c_pad * k))
+            m = max(1, min(CELLS // (s * c_pad * k), ROWS // (s * (c_pad + 1))))
             take = sel[i:i + m]
             out.append((ids[take], twin[take], s, k, c_pad))
             i += m
@@ -196,7 +197,7 @@ def fit(out: Path, epochs: int, lr: float, seed: int, device: torch.device, limi
             opt.step()
             sched.step()
             step += 1
-            if step in (1, 20, 200, 1000) and cuda:
+            if step in (1, 20, 100, 200, 400, 1000) and cuda:
                 torch.cuda.synchronize()
                 print(f"step {step} {time.time() - t_start:.0f}s since start, {time.time() - t0:.0f}s in epoch, "
                       f"peak {torch.cuda.max_memory_allocated() / 2**30:.2f} GiB, batches/epoch {len(plans[e])}", flush=True)

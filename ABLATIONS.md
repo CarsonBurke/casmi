@@ -21375,3 +21375,24 @@ helps C2 (demoting referenced rivals that do not match, notably same-lab enveda-
 costs C1 (pub C1 .739 vs .768), net +.004 on the mix under "rivals" and nil under "drop". Not shown: whether a better
 ranking than stage 2's on pub C1 exists (gbm_ref .68-.70 is below stage 2 .768, which also uses structure priors).
 
+**Served-condition panels (lead, 2026-11-20).** At serving, guard-held references are withheld, so on the held
+Enveda and NP panels effective C1 = 0, and this component can act there only through C2. Populations for the numbers
+above: the bench v3 dev rows are the internal eval C1/C2/C3 queries (C1 = 136 pub + 40 np). "np-series C1" keeps the
+truth's own library references, which serving withholds: it is an own-key holdout C1 population (guard keys never
+enter training), not the served panel. Served-condition lists (`*_rivals_served_v2`: guard spectra and keys
+withheld) are all C2. Among lists with a referenced rival, the GBM puts the null above every rival in 92.1% of the
+np-series (999 lists, 6.0 rivals on average) and 99.8% of the enveda-series (1,838 lists, 21.7 rivals). The rule and
+entropy scorers put it on top in 0.2-6%. Whether demoting those rivals moves panel RR needs the panel incumbents'
+rows (bench-owned). Not yet read.
+
+**Reader profile (GPU, mlq 22440 and 22442; 13.6 GPU-min of the 15-min profile allowance).**
+- First attempt: CUDA OOM at 466 s, peak above 20 GiB against the predicted < 6 GB, at 1.33 s/batch. Cause: the
+  batches capped reference cells (unit x candidate x reference) but not axial rows (unit x candidate). With k = 1
+  that let 16k rows x 64 peaks through the axial blocks, and masked-SDPA backward buffers grew with them.
+- Fix: also cap rows at 2,048 per batch.
+- Second run: peak 6.9 GiB, 2,486 batches/epoch, 20-65 ms/batch steady (~90 s/epoch). The first ~40 batches took
+  ~250 s (compile and shape-specialisation recompiles). 1,783 batches of epoch 0 done; checkpoint at
+  `data/libmatch/reader/v1/checkpoint.pt`.
+- Full 8 epochs: ~12 min of compute plus compile per slice, i.e. two slices of 15 min or less, resuming from the
+  checkpoint. Awaiting the lead's approval.
+
