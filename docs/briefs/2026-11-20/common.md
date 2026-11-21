@@ -65,7 +65,8 @@ not just the layers. Earlier "one model" plans in this repo are `docs/one.md` an
 **Decision: CASMI 2022 (H1) is retired. Do not use it as a gate, a development panel or a target; no further reads.**
 H1 is Orbitrap QE-HF at NCE 35/45/65 with no eV values on any scan, half its scans negative mode, 49% of queries
 on Na/NH4/formate/Cl adducts, and larger molecules (median 29 heavy atoms; training median 23). The hidden test is
-timsTOF at 20/40/60 eV, about 79% [M+H]+, about 230 peaks per scan, close to Enveda-180's acquisition. Internal
+timsTOF at 20/40/60 eV, about 79% [M+H]+, about 230 peaks per scan, close to Enveda-180's acquisition (WRONG: these describe
+the visible rehearsal, not the private set; see "the hidden test is unprofiled" below). Internal
 e180 C2 has no catalogue shortcut (prior alone .023) yet W1 scores .840 and F .745 there. So H1's .37 mixes
 acquisition shift (adduct, polarity, energy, instrument), size and selection, and its cause is open; it is not a
 direct estimate of the hidden-set deficit. What carries over from H1: our internal panels are inflated by catalogue
@@ -190,3 +191,126 @@ The GPU runs one mlq job at a time only because every job declares `--max-parall
 memory is under ~12 GB, or that is host-bound (reads, scoring, small models), should declare
 `--max-parallel-runs 2` (or 3 if under ~8 GB) so it can share the 5090 with another such job. Keep 1 for large
 training runs that saturate the GPU (judge base) and for timing benchmarks.
+
+## Aim (user, restated)
+The goal is the model that gets as close to 100% on the board as possible, not the next +.01-.05. The spectra carry
+the information (references reach ~.9) and some truths are absent from every catalogue. Judge designs by whether
+they can approach that ceiling, not by whether they beat .510 next week; incremental board-transfer arithmetic is a
+tool for choosing submissions, not for choosing research directions.
+
+## Approach-level critiques (2026-11-20 evening): what changes
+Two independent critiques: `docs/briefs/2026-11-20/macro-1.md` and `data/tmp/critic_20261120/critique.md`. Read both.
+They agree on four points, and the lead adopts them:
+1. **Measurement first.** No architecture comparison means anything while incumbents trained on the panel spectra
+   (clean kin2 .78 vs leaky stage 2 .96 on the Enveda block), and stacking fitted on in-sample component scores trusts
+   memorising parts (c2 AUC .989 in-sample vs .827 held out). bench's guard-clean refit is the critical path. The end
+   state is K-fold by scaffold cluster, with out-of-fold scores from every component and fusion fitted only on OOF
+   scores.
+2. **Train on the decision you serve.** Every scorer line trains on lists unlike the served ones (judge 48 rows vs
+   about 5,400; dc2 .93 on its own lists vs .47 on bench). A shared served-roster object is being built
+   (`.worktrees/roster`): full same-formula pools with no top-500 cut, plus writes, identical for train and test, with
+   in-sample/OOF provenance. Lines should sample negatives from it, re-mined from their own mistakes, instead of
+   keeping private rosters.
+3. **Keep prior and evidence apart.** The evidence score should carry no per-structure offset (donor-centred or
+   forward-shaped). The population prior, including P(absent), is a small separate term. Its weight is set on
+   test-like data and by board probes, never learned jointly from selection-biased panels.
+4. **Use the board to measure the hidden population** (C1 share, absent share, failure share, prior strength), not
+   to pick among variants.
+They disagree on omni. The macro critic would stop omni-scale (omni + c2 .817 vs stage 2 .838); the independent critic
+would fold omni in as an auxiliary or teacher. The lead keeps omni as a candidate evidence trunk: that stage 2 is
+leaky, omni wins on every C3 row set, and its gain came from donor-centred discriminative matching, which both
+critiques endorse. omni-scale is redirected from steps and width to served-roster hard negatives on full spectra.
+Library matching is now a line of its own (`.worktrees/libmatch`): the board fit puts about a quarter of hidden-public
+truths in C1, where references read at only .61 against a .98 ceiling.
+Agree shared interfaces (roster schema, OOF folds, panel joins) directly with the owning agent. Copy the lead on
+decisions, but don't route every exchange through the lead.
+
+## CPU priority: GPU host work above CPU-only work
+GPU jobs have starved under load (omni2's slice was killed for GPU idle at load 77-88), because CPU-only prep runs at
+the same nice level as GPU jobs' host threads. From now on: CPU-only jobs (prep, builds, CPU reads, sweeps) run at
+nice 19, via `nice -n $((19 - $(nice)))`. Processes inside an mlq GPU lease stay at nice 10 and must not lower their
+own CPUWeight. Keep total casmi CPU-only workers to about 12 across all agents while a GPU lease is active: about 4
+per agent unless the lead approves more. The lead reniced running pools to 19 on 2026-11-20 16:11.
+
+## Negative-eligibility regimes (agreed with bench)
+- **Strict, `HELD_EXCLUDE`:** held structures are excluded as negatives as well as their scans. All clean incumbents use
+  this regime: staged inverse, the rebuilt W1 LightGBM, guarded F and guarded c2. Any comparison against them trains
+  the new learner under `HELD_EXCLUDE` too.
+- **Competition, the roster's default:** held structures are eligible as negatives (structures only; their scans and
+  analogues stay withheld). Hidden truths are always eligible in reality. Use it for models meant for submission, and
+  report it as a separate regime.
+- Don't assume the RR direction from decoy eligibility alone: changing negatives also moves rivals and shared
+  representations. Every read states its regime. Archived incumbents (W1/.510, served c2) are labelled exposed.
+
+## CPU priority, corrected (omni2's finding)
+Under `systemd-run --user --scope` the `nice -n $((19 - $(nice)))` form doesn't hold: jobs were observed at nice 15 or
+-4, probably because ananicy-cpp re-applies niceness. For CPU-only jobs use the scope's cgroup instead:
+`systemd-run --user --scope -p CPUWeight=idle -p IOWeight=1 -p MemoryMax=<predicted peak + margin> -p MemorySwapMax=0 ...`
+(cpu.idle, which renicing can't undo). GPU-lease jobs keep the default CPUWeight. The worker limit is unchanged.
+
+## Target architecture (lead, from data/tmp/architect_20261121/ARCHITECTURE.md; a working target, not settled)
+- One served roster per query (catalogue across formulas, edit products, library-only rows, runtime c2 writes), scored by a
+  cascade: inverse two-tower over all rows -> inverse cross head -> top-K2 rows get omni (with priced explanation), c2 PMI,
+  libmatch, and F only if it earns a place.
+- Decision: evidence score with no per-structure offset + beta * log prior + a term for absent truths; softmax per query,
+  merge rows by metric key, submit the top 25. beta and the absent share come from board probes. Sorting a calibrated
+  posterior is the expected-MRR optimum, so fixed 2*q weights, insert biases and slot quotas are to be retired, not tuned.
+- c2 enters the score as PMI only; its memorised structure prior may act only on the proposal side.
+- Measured risk: on the exposed inverse, generated-origin truths survive a top-1000 cut at .930 vs .986 for catalogue
+  truths. Generated truths are where absent truths live, so the cascade's first stage must be trained for recall on
+  served rosters with generated rows (never with a prior in the cut: the H1 trap). Guarded recall is read from bench's
+  all-row panel inverse scores.
+- Never train with served c2 writes as negatives (they are in-sample and teach "looks generated = wrong"). Use edit
+  products, catalogue rows and simulated absent-truth bags so a row's origin carries no label.
+- T4 budget: full scoring of every row breaks 9 h (CPU fragment enumeration first). The cascade, shipped
+  spectrum-independent artefacts, fp16 and a watchdog bring it to about 1.5-5 h depending on K2. Almost all rates are
+  projected from the 5090; a T4 timing kernel is needed early. Packaging may hit Kaggle's 200 GB private cap.
+
+## Hidden-board loss budget (lead, from data/tmp/budget_20261121/BUDGET.md; intervals 10-90%)
+- Headroom left over .510 with today's mechanisms: about .19 [.14, .24].
+- Shares: C1 (own reference) .22 [.12, .31]; C2 (catalogue, no reference) .55 [.38, .69]; absent .19 [.09, .34];
+  formula/adduct/input failures about .04. About a third of hidden queries score roughly zero.
+- Hidden truths are lost outright, not demoted: the board's W1 top-1/MRR ratio (.862) matches the eval-predicted .869;
+  a CASMI-2022-shaped demotion is 2-3.5 SD away. So present-truth effort goes to truths outside the 25 (recall, no hard
+  cut, cross-lab-robust scoring), not to reordering ranks 2-5.
+- C2 lost past 25 is the largest lever in expectation (.058 [.015, .11]), but its recoverability is unmeasured.
+- The C1 share rests on one anchor (October libonly .151): without it C1 = 0 [0, .19]. rows_library decides libmatch's
+  priority.
+- Measurements that narrow it most:
+  1. where present truths are lost on guard-clean held panels (cut at 500, ranks 26-500, wrong formula), from bench's
+     clean rows;
+  2. rows_library;
+  3. rows_not_pubchem + np_head + the stack on familiar vs series-absent absent panels.
+- Correction to the target-architecture note: omni-full's A1 readout numbers are retracted (missing-PMI leak); the clean
+  Enveda-block readout A2e (omni + explicit prior + library + formula, no c2) reads .947 vs omni-kin2 .795 and leaky
+  stage 2 .956; arms that split it are queued.
+
+## Judge reads novel series better; the inverse reads familiar ones (judge, ABLATIONS 4046253; strict, series-guard v2)
+Judge v2 base R2 misses its registration overall (.275 vs .39; judge - inverse -.069 [-.100, -.039]), but the gap is
+graded by the truth's nearest training-owner Tanimoto: <.4 +.069 [-.034, +.170]; .4-.6 +.007; .6-.8 -.091; >=.8 -.106.
+Judge's own RR falls as the neighbour nears while the inverse's holds, so the inverse (and omni's donor-centred matching)
+carry a near-series channel judge lacks; origin adds little within a band. Since hidden truths are likely less familiar
+than eval's, judge is a candidate reader for novel series, read as a fusion member by band before any new judge arm.
+
+## Data: allowed labelled spectra are used up (lead, from data/tmp/dataidea_20261121/IDEAS.md)
+- New keys by InChIKey-14 over the corpus: MassSpecGym v1.5 232 (99.6% covered), full MoNA export 886 (1.158M of its
+  1.317M records are Enveda-180's deposit), MassBank-ext 146, GNPS-NIST14-MATCHES ~5, HMDB 1. Negative mode (27%),
+  other adducts and multiple energies are already in training.
+- Unused: MULTIPLEX (140k synthetic structures, multi-label), GeMS (unlabelled), 341k dimer spectra (Enveda chemistry),
+  Zenodo CCS/isotope/RT (not in test input: auxiliary targets only).
+- 30,947 same-(molecule, adduct) groups exist across collections; no objective uses them yet.
+- NP on timsTOF is nearly empty (300 of 270k molecules); 16,985 NP molecules have QTOF spectra (QTOF is closest to
+  timsTOF, cosine .80 vs Orbitrap .58; "test-like" is a hypothesis).
+- Enveda-180 is mostly series-isolated at Tanimoto >= .7 (64% have no neighbour); dense series are in spectraverse.
+- So gains now come from how data is selected, weighted and paired: membership-neutral weighting (truth's catalogue/NP
+  membership and popularity matched to its rivals), cross-collection contrastive pairs, acquisition-matched
+  leave-one-collection-out panels.
+
+## From the agy ideation triage (data/tmp/ideation_20261121/TRIAGE.md)
+- Robustness to the unknown hidden acquisition (detection floor, peak density) is unmeasured: omni2 runs serve-time floor
+  and peak-cap reads on held panels; if sensitive, omni-scale adds floor/peak-dropout augmentation.
+- The decision layer must integrate over the probe posteriors of the population parameters (absent mass, prior weight)
+  rather than plug in point estimates, and report worst-case regret across them.
+- Writer: rank crossover products with writer A (true join .74) before drawing.
+- Open, unowned, lower value: shift-localized analog evidence (transport's follow-up; hidden anchor coverage ~14%),
+  inverse tower initialised from the DreaMS SSL checkpoint.
