@@ -51,11 +51,11 @@ import polars as pl
 import torch
 from torch.utils.data import DataLoader
 
-from casmi.chem import metric_key
 from casmi.config import parse_config
 from casmi.forward.data import item_costs
 from casmi.forward.ranking import query_ranks, sha256
 from casmi.forward.reference import Neighbours
+from casmi.forward.reference import metric_keys as _metric_keys
 from casmi.molstore import MolStore
 from casmi.spectra import LIB_INDEX, SpectrumStore
 
@@ -74,11 +74,6 @@ SETS = {
 SIM_BINS = (0.0, 0.4, 0.6, 0.8, 1.0001)
 HEADLINE_CELLS = ("npC2", "npC3", "pubC2", "pubC3")
 E180_CELLS = ("e180C2", "e180C3")  # first-class: the hidden test is largely e180-like synthetic truths
-
-
-def _metric_keys(smiles: list[str], workers: int) -> list[str | None]:
-    with ProcessPoolExecutor(workers, mp_context=mp.get_context("forkserver")) as ex:
-        return list(ex.map(metric_key, smiles, chunksize=256))
 
 
 def open_store(spec: Path | str) -> MolStore:

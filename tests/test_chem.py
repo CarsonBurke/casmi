@@ -1,5 +1,6 @@
 """Formula and adduct parsing."""
 
+import numpy as np
 import pytest
 
 from casmi.chem import adduct_carrier, parse_adduct, parse_formula
@@ -32,3 +33,26 @@ def test_adducts():
     assert adduct_carrier("[M+Na]+") == (0, {"Na": 1})
     assert adduct_carrier("[M-2H2O+H]+") == (2, None)
     assert adduct_carrier("[M+CH2O2-H]-") == (0, {"C": 1, "H": 1, "O": 2})
+
+
+SMILES = ["CC(=O)C", "CC(C)=O", "OC1=CC=CC=N1", "O=c1cccc[nH]1", "C[C@H](N)C(=O)O", "not a smiles", "",
+          "[NH3+]CC(=O)[O-]", "CC(=O)NC(C)C(=O)NC(C)C(=O)O"]
+
+
+def test_metric_keys_equal_metric_key_computed_or_read(tmp_path, monkeypatch):
+    from casmi import chem
+
+    query = [*SMILES, None, SMILES[0], SMILES[3]]
+    want = np.array([(chem.metric_key(s) or "") if s is not None else "" for s in query], "S14")
+    store = chem.MetricKeys(tmp_path / "keys")
+    store.COMMIT_ROWS = 2
+    assert (store.keys(query[:4], workers=1) == want[:4]).all()
+    assert (store.keys(query, workers=2, chunk=1) == want).all()  # a pool, committing as tasks finish
+    assert len(store) == len(SMILES)  # each distinct SMILES once; nulls are not stored
+
+    def unreachable(smiles):
+        raise AssertionError(f"recomputed {smiles}")
+
+    monkeypatch.setattr(chem, "_key_column", unreachable)
+    assert (store.keys(query[::-1], workers=2) == want[::-1]).all()  # read from the store
+    assert store.keys([], workers=1).shape == (0,)
