@@ -21295,7 +21295,7 @@ restore).
 
 ## 2026-11-20: libmatch, a listwise reference reader for C1 and its controls (agent libmatch; branch `libmatch`; code `src/casmi/libmatch/`; design `data/tmp/libmatch_20261120/DESIGN.md`; scratch `data/tmp/libmatch_20261120/`)
 
-Status: running. Predictions below were written before any reader or control read.
+Status: completed (reader v1, one seed). Predictions below were written before any reader or control read.
 
 **Question.** How much of the reference evidence does the served library feature leave unused on C1 (truth has a
 reference) without costing C2 (it does not), and is a learned listwise reader better than hand calibration?
@@ -21394,5 +21394,114 @@ rows (bench-owned). Not yet read.
   ~250 s (compile and shape-specialisation recompiles). 1,783 batches of epoch 0 done; checkpoint at
   `data/libmatch/reader/v1/checkpoint.pt`.
 - Full 8 epochs: ~12 min of compute plus compile per slice, i.e. two slices of 15 min or less, resuming from the
-  checkpoint. Awaiting the lead's approval.
+  checkpoint. Approved by the lead.
+
+**Training (mlq 22451, one slice, 8.4 GPU-min; total GPU 22 min with the profiles).** One dynamic compile, shared
+inductor cache, `--max-parallel-runs 2`. It resumed at epoch 0, batch 1,783 and finished 8 epochs in 504 s (43-57
+s/epoch after epoch 0, 2 shape recompiles), then scored the six evaluation lists. Validation (held lists drawn from
+training sources): loss .383 -> .278, C1 top-1 .764 -> .830, C2 null on top .949 -> .965. Still falling slowly at
+epoch 7. `data/libmatch/reader/v1/`.
+
+**Results: reader (measured 2026-11-20).** `data/libmatch/reader/v1/read/`. Same rows and fusion protocol as the
+controls. Gated fusion: separate weights for positive and negative evidence on candidates with at most 2 vs more
+references, plus the gap to the list's best referenced candidate. Fitted by coordinate ascent on one half,
+applied to the other.
+
+| bench v3 dev, roster all (internal eval) | reader | reader_ref | gbm_ref | fused reader | gated reader | fused gbm | gated gbm | stage 2 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| pub C1 (136), rivals | .568 | .696 | .683 | .743 | .749 | .739 | .741 | .768 |
+| pub C1, drop | .608 | .728 | .703 | .765 | .760 | .764 | .766 | .768 |
+| np C1 (40), rivals | .325 | .863 | .865 | .835 | .850 | .890 | .890 | .920 |
+| np C1, drop | .450 | .896 | .806 | .907 | .893 | .876 | .877 | .920 |
+| pub C2 (779), rivals / drop | | | | .752 / .746 | .754 / .748 | .758 / .749 | .757 / .750 | .748 |
+| np C2 (113), rivals / drop | | | | .838 / .818 | .831 / .824 | .836 / .828 | .831 / .828 | .822 |
+| e180 C2 (536), rivals / drop | | | | .864 / .840 | .864 / .841 | .860 / .841 | .859 / .841 | .840 |
+
+Class-mix delta vs stage 2. Each class is the row mean over all bench strata of that class, weighted .16/.45/.39;
+this differs from the pool-balanced figure above, so compare deltas only.
+
+| condition | fused gbm | gated gbm | fused reader | gated reader |
+|---|---:|---:|---:|---:|
+| rivals | +.0042 | +.0037 | +.0036 | +.0044 |
+| drop | -.0007 | -.0001 | -.0016 | -.0017 |
+
+Paired bootstrap (4,000 resamples of queries), reader_ref - gbm_ref:
+
+| population | difference [95% CI] |
+|---|---|
+| pub C1, rivals | +.012 [-.017, +.044] |
+| pub C1, drop | +.026 [-.009, +.060] |
+| np C1, drop | +.090 [+.019, +.170] |
+| np C1, rivals | -.003 [-.097, +.098] |
+
+Own-key holdout C1 (np-series, truth's own references kept, guard keys never trained), lists with >= 2 referenced
+keys:
+
+| condition | lists | reader_ref | gbm_ref | rule | reader_ref - gbm_ref [95% CI] |
+|---|---:|---:|---:|---:|---|
+| drop | 466 | .875 | .864 | .816 | +.012 [-.011, +.035] |
+| rivals | 499 | .872 | .863 | .797 | +.008 [-.011, +.027] |
+
+C2 null on top of every referenced rival (reader vs gbm):
+
+| population | lists | reader | gbm |
+|---|---:|---:|---:|
+| np-series, drop | 532 | 84.2% | 92.5% |
+| np-series, rivals | 671 | 85.1% | 93.6% |
+| served np-series (all C2) | 999 | 85.8% (.16 rivals above the null on average) | 92.1% (.10) |
+| served enveda-series (all C2) | 1,838 | 99.7% | 99.8% |
+
+Against the predictions:
+
+| prediction | outcome |
+|---|---|
+| pub C1 standalone .76 [.70, .82] | missed. reader_ref .696 (null-free ranking), raw reader .568 (null bias as in the GBM) |
+| bench np C1 .95 [.90, .98] | refuted: .863 / .896 |
+| np-series C1 >= rules + .02 | held: +.06 / +.075 |
+| reader > GBM by >= .01 | point estimates +.008 to +.026, every CI includes 0 except np C1 drop (40 queries); not established |
+| pub C1 fused .81 [.77, .85] | missed: .743-.765, below stage 2 .768 in every variant |
+| C2 fused cells >= stage 2 - .003 | held under rivals; failed once under drop (np C2 fused reader .818 vs .822; gated .824 passes) |
+| np-series C2 null on top >= 70% | held (84-86%), below the GBM's 92-94% |
+
+Where the C1 loss sits (CPU, `data/tmp/libmatch_20261120/bottleneck.py`; bench pub C1, rivals):
+- 20 of 136 queries have no truth reference left after copy and processed-copy removal. Stage 2 .636, reader
+  .006. No reference reader can act there.
+- On the 116 with truth references:
+
+  | scorer | RR | vs stage 2 .791 [95% CI] |
+  |---|---:|---|
+  | reader_ref | .815 | +.024 [-.038, +.087] |
+  | gbm_ref | .800 | |
+  | fused reader | .761 | -.029 [-.052, -.009] |
+  | gated reader | .768 | -.023 [-.042, -.008] |
+
+  Fusion as specified (score minus null, weights fitted on the class mix) costs C1 even where the standalone
+  ranking ties stage 2. The weights the C2 cells want push down truths whose own references match poorly.
+- Of the 33 such queries the reader does not rank first, 22 have truth best fine entropy < .3 to their own
+  references (median .07; best rival .53; median 8 truth references). The truth's references are measured in
+  other collections and do not match the query spectrum. On np C1, the 9 misses are near-identical isomer spectra
+  (truth .61 vs rival .70).
+- Caveat: ef_max here is over the 4 x 4 drawn pairs, not all pairs.
+
+What these show:
+1. The listwise reader on the same alignment evidence is not reliably better than a GBM on pair summaries. Where it
+   could act, the null-free ranking ties stage 2 on pub C1 (116) and trails it on np C1.
+2. Gated fusion does not remove the C1 cost: +.004 on the mix under "rivals", nil to slightly negative under
+   "drop", the same as the GBM.
+3. The C1 misses with truth references are mostly cross-collection mismatches: the truth's own references score
+   near zero against the query.
+
+What they do not show:
+- Whether a better spectrum similarity would fix those (the mismatch may be adduct/CE/instrument, not the matcher).
+- Anything about served panels beyond C2 null placement: no panel RR, because the clean incumbent rows (bench,
+  `data/roster/v2/scores/`) have not landed.
+
+Plumbing check on the exposed Enveda first-128 pilot (engineering control only,
+`data/tmp/libmatch_20261120/pilot_plumb.py`):
+- The pilot's qid must be mapped through `incumbent-pilot-v1/query-map.parquet` (it diverges from the panel's qid
+  at query 10).
+- With that mapping, served-list evidence joins 2,325 of 1.72M stage-2 rows in 121 of 128 queries, and 26 of 3,200
+  issued slots (11 in slots 1-5; 25 of the 26 below the null). No truth carries evidence, as required.
+- Stage 2 RR reproduces (.955 vs bench's .956).
+- On served panels this component can touch at most about 1% of issued slots.
 

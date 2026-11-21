@@ -82,7 +82,10 @@ def bench_read(name: str, reader: Path | None, seed: int = 0) -> tuple[pl.DataFr
     # bench list i is bench query i (both follow queries.parquet order)
     assert (lists.meta["qid"].to_numpy() == b.queries["qid"].to_numpy()).all()
     rows = pl.DataFrame({"i": np.arange(len(qi)), "li": qi.astype(np.int64), "key": b.rows["key"].astype(str)})
-    rows = rows.join(cand.select("li", "key", *names), on=["li", "key"], how="left").join(null, on="li", how="left").sort("i")
+    cand = cand.with_columns(*[(pl.col(n) - pl.col(n).max().over("li")).alias(f"{n}_gap") for n in ("gbm", "reader") if n in names])
+    gaps = [c for c in cand.columns if c.endswith("_gap")]
+    rows = rows.join(cand.select(*dict.fromkeys(["li", "key", *names, "count", *gaps])), on=["li", "key"], how="left").join(
+        null, on="li", how="left").sort("i")
     listed = (b.rows["pool_row"] >= 0) & (b.rows["key"] != b"")
     out = {}
     for n in names:
@@ -122,11 +125,41 @@ def bench_read(name: str, reader: Path | None, seed: int = 0) -> tuple[pl.DataFr
             fused_rr[~fit] = rr_grid[best, ~fit]
         out[f"fused_{n}"] = None
         chosen[f"fused_{n}_rr"] = fused_rr
+        # gated: the evidence's weight depends on its sign, the candidate's reference count, and its gap to the
+        # list's best referenced candidate (coordinate ascent over the grid on one half, applied to the other)
+        cnt = rows["count"].fill_null(0.0).to_numpy()
+        gap = rows[f"{n}_gap"].fill_null(0.0).to_numpy()
+        gap = gap / (np.abs(gap[gap != 0]).std() if (gap != 0).sum() > 1 else 1.0) * s2_scale
+        few = cnt <= 2
+        feats = np.stack([pos * few, pos * ~few, neg * few, neg * ~few, gap])
+
+        def rr_of(w):
+            return query_rr(b, {"f": np.where(listed, s2 + w @ feats, np.nan)}, "all")["f"].to_numpy()
+
+        gated_rr = np.zeros(len(b.queries))
+        signed = np.concatenate([-grid[:0:-1], grid])
+        for h in (0, 1):
+            fit = half == h
+            w = np.zeros(len(feats))
+            best = rr_of(w)[fit] @ mix_w[fit]
+            for _ in range(2):
+                for j in range(len(feats)):
+                    for v in (signed if j == 4 else grid):
+                        trial = w.copy()
+                        trial[j] = v
+                        val = rr_of(trial)[fit] @ mix_w[fit]
+                        if val > best + 1e-9:
+                            best, w = val, trial
+            chosen[f"{n}_gated_half{h}"] = w.round(4).tolist()
+            gated_rr[~fit] = rr_of(w)[~fit]
+        out[f"gated_{n}"] = None
+        chosen[f"gated_{n}_rr"] = gated_rr
     std = {k: v for k, v in out.items() if v is not None}
     rr = query_rr(b, std, "all").with_row_index("qi")
     for n in ("gbm", "reader"):
-        if f"fused_{n}_rr" in chosen:
-            rr = rr.with_columns(pl.Series(f"fused_{n}", chosen.pop(f"fused_{n}_rr")))
+        for kind in ("fused", "gated"):
+            if f"{kind}_{n}_rr" in chosen:
+                rr = rr.with_columns(pl.Series(f"{kind}_{n}", chosen.pop(f"{kind}_{n}_rr")))
     inc = pl.read_parquet(RR_ALL).select("qi", pl.col("lib").alias("lib_sim_max"), "stage2", "release")
     rr = rr.with_columns(pl.col("qi").cast(pl.Int64)).join(inc.with_columns(pl.col("qi").cast(pl.Int64)), on="qi")
     return rr, chosen
