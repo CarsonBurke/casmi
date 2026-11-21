@@ -790,7 +790,9 @@ def ship(omni: str, name: str, model_dir: Path) -> None:
                     "(qid, ik14, smiles, sorted by qid), with mol_smiles = casmi.data.library.reference_structures("
                     "['mol_id', 'smiles', 'key']) and the query's analog search unchanged (analogs: qid, mol_id, sim); "
                     "its ana_* columns renamed anb_* (ana_s1 -> anb_s1). A row is scored against its query's analogs "
-                    "other than its own structure; ana_s1 stays the query's best analog similarity"),
+                    "whose key (the corpus metric key) differs from the row's ik14 (standard InChIKey14), so a "
+                    "reference spelt differently keeps its self-match, as in training; ana_s1 stays the query's best "
+                    "analog similarity"),
             "rank.py": "casmi.rank knows the anb_* names: SCORES gains anb_max/anb_wmean/anb_t1/anb_tmax5, anb_s1 is "
                        "read raw, and SPECTRAL gains the anb_ prefix",
             "training table": str(NEIGHBOUR_ANALOGS),

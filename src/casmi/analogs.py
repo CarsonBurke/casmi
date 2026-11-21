@@ -353,8 +353,12 @@ def _feature_chunk(qid: np.ndarray, fps: FingerprintCache, fp_rows: np.ndarray, 
 def analog_features(cands: pl.DataFrame | pl.LazyFrame, analogs: pl.DataFrame, mol_smiles: pl.DataFrame,
                     workers: int = 16, rows_per_task: int = 100_000, *, withhold_own: bool = False) -> pl.DataFrame:
     """(qid, ik14, *FEATURES) for every (qid, ik14, smiles) row of `cands`, which must be sorted by qid. With
-    `withhold_own`, `mol_smiles` also carries each structure's `key` (its ik14) and a row is scored against its
-    query's analogs other than its own structure: as an unmeasured candidate would be."""
+    `withhold_own`, `mol_smiles` also carries each structure's `key` (the corpus's metric key, tautomer-canonical)
+    and a row is scored against its query's analogs whose key differs from the row's `ik14`: as an unmeasured
+    candidate would be. `ik14` is the standard InChIKey14, which differs from the metric key on ~4% of structures, so
+    a candidate whose own reference is among the analogs under another spelling keeps that self-match (57 of 1,117
+    such shortlist rows on bench v3 dev; kaggle's serve red team, 2026-11-21). Kept as fit: `ranker_s2o_nbl_omnikin2`
+    was trained on these features. Comparing metric keys closes it at the next refit."""
     a = analogs.join(mol_smiles, on="mol_id").sort(["qid", "sim"], descending=[False, True])
     a_qid, a_sim = a["qid"].to_numpy(), a["sim"].to_numpy()
     a_key = a["key"].to_numpy() if withhold_own else None
