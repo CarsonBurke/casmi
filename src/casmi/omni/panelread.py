@@ -38,7 +38,7 @@ import numpy as np
 import polars as pl
 from scipy.optimize import minimize
 
-from casmi.metric import MAX_RANK, grouped_rr
+from casmi.metric import MAX_RANK, grouped_rr, place
 from casmi.omni.evaluate import panel_answers
 
 KEYS = ["qid", "ik14"]
@@ -107,8 +107,8 @@ def roster_weights(t: pl.DataFrame) -> np.ndarray:
 
 def roster_rr(t: pl.DataFrame, score: np.ndarray) -> np.ndarray:
     """Per query the expected RR@25 of its truth in its formula's whole served roster, estimated from the build's
-    rows (`roster_weights`): the identities better and tied are the weighted counts of rows scored above and equal to
-    the truth (an unscored row ranks below; an unscored truth is a miss), and `expected_rr` reads real-valued counts
+    rows (`roster_weights`): the identities better and tied are the weighted counts of rows scored above and tied with
+    the truth (`casmi.metric.place`; an unscored row ranks below; an unscored truth is a miss), and `expected_rr` reads real-valued counts
     through the harmonic number's continuation (digamma)."""
     from scipy.special import digamma
 
@@ -120,8 +120,9 @@ def roster_rr(t: pl.DataFrame, score: np.ndarray) -> np.ndarray:
     st = np.full(n, np.nan)
     np.fmax.at(st, g[y], np.where(np.isnan(score[y]), np.nan, s[y]))
     w = roster_weights(t)
-    above = np.bincount(g, weights=w * (s > st[g]), minlength=n)
-    tied = np.bincount(g, weights=w * (s == st[g]), minlength=n)
+    over, level = place(s, st[g])
+    above = np.bincount(g, weights=w * over, minlength=n)
+    tied = np.bincount(g, weights=w * level, minlength=n)
     h = lambda x: digamma(np.asarray(x, np.float64) + 1) + np.euler_gamma  # noqa: E731  (H(x), H(0) = 0)
     lo, hi = np.minimum(above, MAX_RANK), np.minimum(above + tied + 1, MAX_RANK)
     rr = np.where(np.isfinite(st), (h(hi) - h(lo)) / (tied + 1), 0.0)

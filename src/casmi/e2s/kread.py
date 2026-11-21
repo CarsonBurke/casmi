@@ -54,7 +54,7 @@ import polars as pl
 from scipy.stats import rankdata
 
 from casmi.data.held_panels import Exclusion
-from casmi.metric import expected_rr
+from casmi.metric import expected_rr, place
 
 RIVALS = {"all": (1, 2), "generated": (2,), "slice": (1,), "multi": (1, 2, 3)}
 SWAP_RIVALS = ("all", "generated", "slice")
@@ -76,12 +76,13 @@ def nll_noise(nll: np.ndarray, halves: int = 1000, seed: int = 0) -> float:
 
 
 def ranks(score: np.ndarray, q: np.ndarray, is_true: np.ndarray, rival: np.ndarray, nq: int):
-    """Per query: rivals strictly better than the truth, rivals tied with it, and whether the read exists."""
+    """Per query: rivals above the truth, rivals tied with it (`casmi.metric.place`), and whether the read exists."""
     t = np.full(nq, np.nan)
     t[q[is_true]] = score[is_true]
     tq = t[q]
-    better = np.bincount(q, weights=rival & (score > tq), minlength=nq).astype(np.int64)
-    tied = np.bincount(q, weights=rival & (score == tq), minlength=nq).astype(np.int64)
+    above, level = place(score, tq)
+    better = np.bincount(q, weights=rival & above, minlength=nq).astype(np.int64)
+    tied = np.bincount(q, weights=rival & level, minlength=nq).astype(np.int64)
     return better, tied, np.isfinite(t)
 
 
@@ -314,8 +315,9 @@ def s2_reads(index: dict, raw: dict) -> dict[str, np.ndarray]:
     def rank(rows: np.ndarray, of: np.ndarray, t: np.ndarray, rival: np.ndarray, n: int):
         """RR and top1 per unit `of` (n of them) of score row `t`'s u among rows `rows` that are rivals."""
         v, vt = u[rows], u[t]
-        better = np.bincount(of, weights=rival & (v > vt), minlength=n).astype(np.int64)
-        tied = np.bincount(of, weights=rival & (v == vt), minlength=n).astype(np.int64)
+        above, level = place(v, vt)
+        better = np.bincount(of, weights=rival & above, minlength=n).astype(np.int64)
+        tied = np.bincount(of, weights=rival & level, minlength=n).astype(np.int64)
         return rr_top1(better, tied)
 
     rows = np.arange(len(m))

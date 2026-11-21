@@ -120,7 +120,7 @@ from casmi.e2s.score import (
 from casmi.e2s.wrongs import StructurePool, Wrongs
 from casmi.holdout import binding_changes, key_digest, require_kept_from, split_binding
 from casmi.inverse.train import trained_negatives, write_run_state
-from casmi.metric import expected_rr
+from casmi.metric import expected_rr, place_expr
 from casmi.receipt import file_digest
 from casmi.spectra import SpectrumStore
 from casmi.tb import SummaryWriter
@@ -429,8 +429,8 @@ class ValidationRanking:
     def rr(self, score: np.ndarray) -> float:
         """The mean reciprocal rank of the molecules among their rivals by `score` (per table row; ties shared)."""
         t = pl.DataFrame({"qid": self.qid, "is_true": self.is_true, "score": score})
-        truth = pl.col("score").filter("is_true").first()
-        places = t.group_by("qid").agg(better=(pl.col("score") > truth).sum(), tied=(pl.col("score") == truth).sum() - 1)
+        above, level = place_expr(pl.col("score"), pl.col("score").filter("is_true").first())
+        places = t.group_by("qid").agg(better=above.sum(), tied=level.sum() - 1)  # the truth is level with itself
         return float(expected_rr(places["better"].to_numpy(), places["tied"].to_numpy()).mean())
 
     def judge(self, judges: list[GraphedForward]) -> dict[str, float]:
