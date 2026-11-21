@@ -145,6 +145,10 @@ def test_shapes_and_initial_outputs():
     assert out.gate.shape == (Pu,)
     outputs = out._asdict()
     gate_cap = outputs.pop("gate_cap")  # a monitor (`cap_stats`): float64 sums, its count every valid peak's
+    # J's index columns: each unique peak's query and validity
+    peak_query, peak_valid = outputs.pop("peak_query"), outputs.pop("peak_valid")
+    assert peak_query.dtype == torch.int64 and peak_query.shape == (Pu,) and int(peak_query.max()) < Q
+    assert peak_valid.dtype == torch.bool and peak_valid.shape == (Pu,)
     assert all(t.dtype == torch.float32 and torch.isfinite(t).all() for t in outputs.values())
     up_valid = Layout(v, shape, spectrum_index(v, shape)).up_valid
     assert gate_cap.dtype == torch.float64 and gate_cap[0] == int(up_valid.sum()) > 0
