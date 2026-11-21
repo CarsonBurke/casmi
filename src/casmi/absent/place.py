@@ -63,6 +63,10 @@ from casmi.gate.run import (
 F0 = Path("eval_lists/v1/f0_step4737/scores.parquet")
 APRIME = Path("eval_lists/v1/q_aprime_step15000/scores.parquet")
 C2TABLES = Path("aligned/c2tables/v1/eval")
+# The writer release whose answers the dev lists hold (eval_lists/v1/build.json binds its header): the slot fill's
+# features are of its stage, so the weights may serve only a release of the same stage (`slotfill.check_stage`)
+RELEASE_HEADER = Path("kaggle/casmi-writer-c2-insert/casmi-writer.json")
+LISTS_BUILD = Path("eval_lists/v1/build.json")
 
 # Hypothesis features (columns of `Evidence.hyp`), all within-query.
 HYP = {
@@ -226,8 +230,18 @@ def slot_fill(release: np.ndarray, hyp: pl.DataFrame, scores: np.ndarray) -> np.
     return out
 
 
+def release_stage(data: Path) -> dict:
+    """The stage arguments (`slotfill.STAGE`) of the writer release the dev lists were made from."""
+    header = data / RELEASE_HEADER
+    bound = json.loads((data / LISTS_BUILD).read_text())["inputs"]
+    if bound.get(str(header), {}).get("sha256") != receipt.file_digest(header)["sha256"]:
+        raise ValueError(f"{LISTS_BUILD} does not bind {header} as it is")
+    arguments = json.loads(header.read_text())["arguments"]
+    return {k: arguments[k] for k in slotfill.STAGE}
+
+
 def fit_weights(items: Items, hyp: pl.DataFrame, e: pl.DataFrame, bench: Bench, variant: str,
-                reader: Reader) -> tuple[slotfill.Weights, dict]:
+                reader: Reader, stage: dict) -> tuple[slotfill.Weights, dict]:
     """The ship fit: `variant` on every dev query, L2 by the formula folds, exported as `slotfill.Weights`. Parity:
     the model's own hypothesis log-probabilities and `slotfill.serve` on the raw evidence must give the same slot
     fill, row for row."""
@@ -243,7 +257,7 @@ def fit_weights(items: Items, hyp: pl.DataFrame, e: pl.DataFrame, bench: Bench, 
     raw = e.select(*slotfill.RAW, "bench_row").with_columns(pl.col("generated").cast(pl.Boolean))
     w = slotfill.Weights.of(variant, names, p.theta_w, wmu, wsd, l2,
                             {"bench": str(bench.path), "queries": int(len(folds)), "hypotheses": int(len(items.w_q)),
-                             "inner_nll": inner, "fit": info, "columns": list(columns)})
+                             "inner_nll": inner, "fit": info, "columns": list(columns), "stage": stage})
     release = bench.rows["release"]
     lp = model.log_probs(p, lists)
     model_scores = row_scores(items, len(release), np.full(len(items.cat_q), np.nan), lp.w)
@@ -305,9 +319,10 @@ def main() -> None:
         bench = Bench(args.pack / "dev", data)
         items, hyp, e = build(bench, data)
         reader = Reader(bench)
+        stage = release_stage(data)
         for variant in args.fit:
             with usage.Scope() as scope:
-                w, report = fit_weights(items, hyp, e, bench, variant, reader)
+                w, report = fit_weights(items, hyp, e, bench, variant, reader, stage)
             w.save(args.out / f"weights_{variant}.json")
             receipt.write(args.out / f"fit_{variant}.json", report | {"usage": scope.report()})
             print(json.dumps(report["parity"] | report["in_sample"]), flush=True)

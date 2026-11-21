@@ -534,18 +534,27 @@ def test_a_slot_fill_writer_release_carries_the_independent_writer_and_the_weigh
     for path, step in ((run, 7), (aprime, 15)):
         path.mkdir(parents=True)
         torch.save({"step": step}, path / "best.pt")
-    weights = tmp_path / "weights.json"
-    weights.write_text('{"variant": "t"}\n')
+    from casmi.absent.slotfill import Weights
+
+    fitted = {"weight": 2.0, "top": 500, "draws": "512", "insert": "50", "bias": "-0.5"}  # as a release header has them
+
+    def weights_file(name, names, stage=fitted):
+        path = tmp_path / name
+        n = len(names)
+        Weights(name, tuple(names), (1.0,) * n, (1.0,) * n, (0.0,) * n, (1.0,) * n, 1.0, {"stage": stage}).save(path)
+        return path
+
+    weights = weights_file("weights.json", ["a_gap"])
+    fill = {"policy": "slot_fill", "draws": 512, "insert": 50, "bias": -0.5}
     monkeypatch.setattr(builder, "ROOT", tmp_path)
     monkeypatch.setattr(builder, "WRITER", tmp_path / "w1.py")
     monkeypatch.setattr(builder, "committed_source", lambda: "abc")
-    builder.stage_writer("filler", run, 2.0, 500, {"policy": "slot_fill"}, aprime=aprime, slot_fill=weights)
+    builder.stage_writer("filler", run, 2.0, 500, fill, aprime=aprime, slot_fill=weights)
     release = tmp_path / "data/kaggle/filler"
     manifest = json.loads((release / builder.RELEASE).read_text())
     assert {"aprime/best.pt", "slot_fill.json", "run/best.pt"} <= set(manifest["files"])
     header = json.loads((release / "casmi-writer.json").read_text())
-    assert header["arguments"] == {"weight": 2.0, "top": 500, "policy": "slot_fill", "aprime": "aprime",
-                                   "slot-fill": "slot_fill.json"}
+    assert header["arguments"] == {"weight": 2.0, "top": 500, **fill, "aprime": "aprime", "slot-fill": "slot_fill.json"}
     assert header["aprime"] == {"run": str(aprime), "step": 15, "sha256": builder.file_digest(aprime / "best.pt")}
     assert header["slot_fill_sha256"] == builder.file_digest(weights)
     with pytest.raises(ValueError, match="slot_fill"):
@@ -562,15 +571,18 @@ def test_a_slot_fill_writer_release_carries_the_independent_writer_and_the_weigh
     (release / "slot_fill.json").write_text('{"variant": "other"}\n')
     with pytest.raises(ValueError, match="slot-fill digest"):
         builder.stage_writer("filler-fast3", None, None, 500, frozen=release)
-    reads_f0 = tmp_path / "weights_f0.json"
-    reads_f0.write_text('{"variant": "t", "names": ["f0_gap", "a_gap"]}\n')
+    with pytest.raises(ValueError, match="stage differs"):  # the features are of the stage the weights were fitted on
+        builder.stage_writer("filler6", run, 2.0, 500, fill | {"insert": 30}, aprime=aprime, slot_fill=weights)
+    with pytest.raises(ValueError, match="refit"):
+        builder.stage_writer("filler7", run, 2.0, 500, fill, aprime=aprime, slot_fill=weights_file("old.json", ["a_gap"], None))
+    reads_f0 = weights_file("weights_f0.json", ["f0_gap", "a_gap"])
     f0 = tmp_path / "f0.pt"
     torch.save({"step": 4737, "source": {"run": "runs/one/forward/f0/step4737", "sha256": "ab"}}, f0)
     with pytest.raises(ValueError, match="--f0"):
-        builder.stage_writer("filler4", run, 2.0, 500, {"policy": "slot_fill"}, aprime=aprime, slot_fill=reads_f0)
+        builder.stage_writer("filler4", run, 2.0, 500, fill, aprime=aprime, slot_fill=reads_f0)
     with pytest.raises(ValueError, match="--f0"):
-        builder.stage_writer("filler5", run, 2.0, 500, {"policy": "slot_fill"}, aprime=aprime, slot_fill=weights, f0=f0)
-    builder.stage_writer("filler-f0", run, 2.0, 500, {"policy": "slot_fill"}, aprime=aprime, slot_fill=reads_f0, f0=f0)
+        builder.stage_writer("filler5", run, 2.0, 500, fill, aprime=aprime, slot_fill=weights, f0=f0)
+    builder.stage_writer("filler-f0", run, 2.0, 500, fill, aprime=aprime, slot_fill=reads_f0, f0=f0)
     with_f0 = tmp_path / "data/kaggle/filler-f0"
     header = json.loads((with_f0 / "casmi-writer.json").read_text())
     assert header["arguments"]["f0"] == "f0/f0.pt" and (with_f0 / "f0/f0.pt").read_bytes() == f0.read_bytes()

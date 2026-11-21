@@ -505,7 +505,11 @@ def stage_writer(slug: str, run: Path | None, weight: float | None, top: int, st
             header["arguments"] |= {"aprime": "aprime", "slot-fill": "slot_fill.json"}
             header["aprime"] = {"run": str(aprime), "step": int(torch.load(aprime / "best.pt", map_location="cpu",
                                                                              weights_only=False)["step"])}
-            reads_f0 = any(n.startswith("f0") for n in json.loads(slot_fill.read_text()).get("names", ()))
+            from casmi.absent.slotfill import Weights, check_stage
+
+            weights = Weights.load(slot_fill)
+            check_stage(weights, header["arguments"])
+            reads_f0 = any(n.startswith("f0") for n in weights.names)
             if reads_f0 != (f0 is not None):
                 raise ValueError("--f0 is given exactly when the slot fill's weights read F0")
         elif f0 is not None:
