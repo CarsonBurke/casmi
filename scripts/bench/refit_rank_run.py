@@ -17,9 +17,12 @@ def run(a) -> None:
     found = json.loads((a.home / "inverse-fit-leases/complete.json").read_text())
     if found["checkpoint"] != receipt.file_digest(a.weights):
         raise ValueError("the ranker refit requires the selected guarded inverse checkpoint")
+    if found["inputs"] != receipt.file_digest(a.prepared_fit / "manifest.json"):
+        raise ValueError("the inverse fit receipt binds different prepared inputs")
     gpu = {"inverse_fit": found["leased_gpu_s"]}
     common = ["--data", a.data, "--donors", work / "freeze", "--reference", a.home / "reference",
-              "--hits", work / "donor-analogs", "--recipe", a.recipe, "--checkpoint", a.weights]
+              "--hits", work / "donor-analogs", "--recipe", a.prepared_fit / "config.json",
+              "--checkpoint", a.weights, "--prepared-fit", a.prepared_fit]
 
     def evidence(name: str, source: Path) -> None:
         out = work / f"{name}-scores"
@@ -27,6 +30,11 @@ def run(a) -> None:
         mode = ["--without-library"] if name == "guided" else []
         arguments = [*common, "--root", root, "--roster", source, "--out", out, "--workers", a.score_workers, *mode]
         program = [sys.executable, "-m", "scripts.bench.refit_evidence_run", *map(str, arguments)]
+        # The evidence controller verifies the runtime even when a signed output exists.
+        if (out / "manifest.json").is_file():
+            signed = json.loads((out / "manifest.json").read_text())
+            if signed["provenance"]["runtime"] != found["inputs"]:
+                raise ValueError(f"{name} donor evidence binds a different inverse runtime")
         stage(program, out)
         gpu[f"{name}_scores"] = json.loads((root / "cost.json").read_text())["lease_s"]
 
@@ -44,17 +52,17 @@ def run(a) -> None:
         cpu[f"{name}_scores"] = sum(s["cpu_s"] for s in cost["scope"].values())
     for phase in ("freeze", "base", "donor-analogs", "fit-base", "guide", "fit-guided", "fit-no-f"):
         cpu[phase] = json.loads((work / phase / "manifest.json").read_text())["scope"]["cpu_s"]
-    for phase in ("reference", "inverse-prepared-v2"):
-        cpu[phase] = json.loads((a.home / phase / "manifest.json").read_text())["scope"]["cpu_s"]
+    cpu["reference"] = json.loads((a.home / "reference/manifest.json").read_text())["scope"]["cpu_s"]
+    cpu["inverse_prepare"] = json.loads((a.prepared_fit / "manifest.json").read_text())["usage"]["cpu_s"]
     receipt.write(work / "inverse-driven-cost.json",
                   {"leased_gpu_s": gpu, "total_gpu_s": sum(gpu.values()), "cpu_s": cpu, "total_cpu_s": sum(cpu.values())})
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
-    for name in ("data", "home", "weights", "recipe"):
+    for name in ("data", "home", "weights", "prepared-fit"):
         p.add_argument(f"--{name}", required=True, type=Path)
-    p.add_argument("--score-workers", type=int, default=2, choices=range(1, 7))
+    p.add_argument("--score-workers", type=int, default=1, choices=range(1, 7))
     p.add_argument("--rank-workers", type=int, default=4, choices=range(1, 7))
     a = p.parse_args()
     for name, path in vars(a).items():

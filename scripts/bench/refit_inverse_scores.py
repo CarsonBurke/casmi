@@ -445,6 +445,8 @@ def main() -> None:
     p.add_argument("--spectra", type=Path, help="the physically bound spectrum store for the signed query bags")
     p.add_argument("--prepared-fit", type=Path, help="verify inverse source against the sealed training runtime")
     p.add_argument("--fixture", action="store_true", help="pack a reduced native shape for the real CPU write fixture")
+    p.add_argument("--compact-cache-reads", action="store_true",
+                   help="pack only selected cache records, in physical order")
     p.add_argument("--next-part", action="append", default=[], nargs=2, type=Path, metavar=("PACK", "OUT"),
                    help="score another packed part in the same process with the same checkpoint")
     p.add_argument("--admission", nargs=3, type=Path, metavar=("PACK", "REFERENCE", "OUT"),
@@ -483,7 +485,8 @@ def main() -> None:
                 plan = json.loads((a.plan / "manifest.json").read_text())
                 result = prepare(checked(a.donors, plan["donors"]), checked(a.roster, plan["roster"]),
                                  spectra, json.loads(a.recipe.read_text()), plan["parts"][a.part], stage, a.workers,
-                                 a.fixture)
+                                 a.fixture, random_cache_reads=a.compact_cache_reads,
+                                 compact_cache_reads=a.compact_cache_reads)
                 result |= {key: plan[key] for key in ("roster", "donors")} | {"corpus_meta": meta}
         receipt.write(stage / "manifest.json", {"format": 1, **result, "scope": scope.report(),
                                                "outputs": {x.name: receipt.file_digest(x) for x in stage.iterdir() if x.is_file()}})

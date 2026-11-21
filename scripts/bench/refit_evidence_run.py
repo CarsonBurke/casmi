@@ -120,8 +120,10 @@ def evidence(a) -> None:
         stage(scoped("scripts.bench.refit_reference", "features", *common, "--reference", a.reference,
                      "--hits", a.hits, "--part", i, "--out", reference), reference)
         if not (score_path / "manifest.json").is_file():
+            source = a.prepared_fit / "runtime/src" if a.prepared_fit is not None else ROOT / "src"
+            mode = ["--compact-cache-reads"] if a.prepared_fit is not None else []
             stage(scoped("scripts.bench.refit_inverse_scores", "pack", *common, "--recipe", a.recipe,
-                         "--part", i, "--out", pack), pack)
+                         "--part", i, "--out", pack, *mode, source=source, memory_max="4G" if mode else None), pack)
         return pack, score_path
 
     if not parts:
