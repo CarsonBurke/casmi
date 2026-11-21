@@ -23838,3 +23838,32 @@ A red team (independent subagent) checked the first run. Three fixes went in bef
   - distinct-formula and unexplained peaks are a few points better.
 - **Limits.** Separation is near ceiling (.84 on a 0 / .5 / 1 scale), so the test only rules out class advantages above about .05-.09. It measures information present in measured references, not what a de novo predictor can extract.
 - **For npchem's design.** This gives no case for a dedicated H-shift channel. A model that scores formula presence alone would discard the 42% of NP-like intensity on shared routes, which separates about as well per peak as the rest. The aglycone-isomer localisation seen before the fixes (21 members, distinct peaks in a quarter of rows, no interval) does not stand.
+
+**Pre-registration: whose unrelated-structure losses are they, and are the records sound** (`uaudit.py`; the lead's ask after xmodel dbfdb77; CPU, plus inv_v3's S1 scoring, mlq job 22573). Regime: S1 non-e180, NP-like (NP-likeness > 1, 237 queries) and synthetic (< -0.5, 115), the "all" rivals (slice + generated), u alone, as xmodel.
+- **Unrelated loss.** A query has an unrelated loss under model m if a rival at Morgan Tanimoto ≤ .2 to the truth scores strictly above it. Models: omni-kin2, kin2, fwd-v2, inv_v3 (joint_mean of `runs/inverse/v3_frag/best.pt`; S1's 882 queries are its validation molecules, excluded from its training) and cfrag (model-free, [M+H]+ and [M-H]- queries only).
+  - xmodel gives 19-25% of NP-like truths with an unrelated loss under each of the first three, against 10-12% of synthetic.
+- **Shared or specific.**
+  - For each pair of models: the observed overlap of their NP-like unrelated-loss query sets, against independence, as lift = P(both) / (P(a) P(b)).
+  - Query classes: shared (every one of omni-kin2, kin2, fwd-v2; and separately all four with inv_v3), omni-only, other, none.
+  - omni-kin2 and kin2 share a training lineage, so their overlap says less than the overlap with fwd-v2 (a forward model) or inv_v3 (an inverse model).
+- **Record audit** of each query's own spectra (the spectra every model reads):
+  - adduct label;
+  - its charge sign against the record's ion mode;
+  - precursor m/z against the truth formula under the labelled adduct (ppm), and whether another common adduct fits within 5 ppm when the labelled one misses by more than 10 ppm (a mislabel);
+  - library;
+  - peak count;
+  - the share of sqrt intensity below the precursor that subformulas of the truth formula explain (`casmi.aligned.annotate`, 20 ppm), weak for large formulas, so compared within chemistry;
+  - whether the precursor peak is present.
+- A query is **faulty** if any of its own spectra has a mode mismatch, a precursor error over 10 ppm, or a better-fitting other adduct. Faulty rates are compared across the NP-like classes (shared, omni-only, none) and synthetic, with bootstrap intervals.
+- **Rival concentration.** Whether the same unrelated rivals beat several truths, and whether those rivals are library structures.
+
+**Predictions.**
+- P1. The NP-like unrelated-loss sets overlap above independence for every model pair (lift > 1.5), including fwd-v2 against omni-kin2. inv_v3 overlaps less than the omni/kin2 pair does.
+- P2. Record faults are at least 2× as common in NP-like shared-loss queries as in NP-like no-loss queries, but explain under a third of shared losses.
+- P3. No library holds over half of the shared-loss NP-like queries unless it holds over half of all NP-like queries.
+- P4. omni-only unrelated losses are not enriched for faults (ratio < 1.5 against no-loss).
+
+**Reading.**
+- Losses that are shared and fault-enriched point to a data problem, which would also corrupt training.
+- Losses that are shared and not fault-enriched point to records that are sound but hard: spectrum quality or chemistry no model has learnt.
+- omni-only losses that are not fault-enriched point to omni's calibration across chemistries.
