@@ -1024,7 +1024,12 @@ def training_checkpoint(model, opts, hook, ema, cfg, shape, binding, progress) -
 def restore_training_checkpoint(ckpt: Path, model, opts, hook, ema, cfg, shape, binding) -> dict:
     """Restore the complete training cursor after checking the recipe, packing and physical split."""
     state = torch.load(ckpt, map_location="cpu", weights_only=False)
-    if canonical_objective_config(state.get("config")) != asdict(cfg):
+    previous = canonical_objective_config(state.get("config"))
+    # ContrastiveBatches assigns its fixed per-index RNG stream independently
+    # of the worker count. Prefetch concurrency can change when resuming.
+    if previous is not None and cfg.objective == "contrastive":
+        previous["workers"] = cfg.workers
+    if previous != asdict(cfg):
         raise SystemExit(f"{ckpt} recipe differs from the resumed configuration")
     if state.get("shape") != shape.record():
         raise SystemExit(f"{ckpt} was written for batch shape {state.get('shape')}, not {shape.record()}")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import shutil
 import subprocess
 import tempfile
@@ -11,16 +12,25 @@ from pathlib import Path
 from casmi import receipt, usage
 from scripts.bench.refit_inverse import check_prepared
 
-SOURCE = "runtime/src/casmi/inverse/model.py"
+MODULES = ("model", "train", "data")
 
 
-def seal(base: Path, patch: Path, out: Path) -> None:
+def seal(base: Path, patch: Path, out: Path, *, modules: tuple[str, ...] = ("model",),
+         loader_workers: int | None = None) -> None:
     original = check_prepared(base)
+    sources = {f"runtime/src/casmi/inverse/{module}.py" for module in modules}
+    allowed = set(sources)
+    if loader_workers is not None:
+        allowed.add("config.json")
     with tempfile.TemporaryDirectory(prefix=f".{out.name}-", dir=out.parent) as tmp:
         stage = Path(tmp) / "prepared"
         stage.mkdir()
         with usage.Scope(whole=True) as scope:
             for path in base.iterdir():
+                if path.name == "config.json" and loader_workers is not None:
+                    config = json.loads(path.read_text())
+                    receipt.write(stage / path.name, config | {"workers": loader_workers})
+                    continue
                 if path.name not in ("manifest.json", "runtime"):
                     (stage / path.name).symlink_to(path, target_is_directory=path.is_dir())
             runtime = stage / "runtime"
@@ -34,17 +44,17 @@ def seal(base: Path, patch: Path, out: Path) -> None:
             updated = dict(original["files"])
             for name, expected in updated.items():
                 got = receipt.file_digest(stage / name)
-                if got != expected and name != SOURCE:
+                if got != expected and name not in allowed:
                     raise ValueError(f"the inverse implementation also changed {name}")
-            fresh = receipt.file_digest(stage / SOURCE)
-            if fresh == updated[SOURCE]:
+            if all(receipt.file_digest(stage / source) == updated[source] for source in sources):
                 raise ValueError("the proposed inverse implementation made no source change")
-            updated[SOURCE] = fresh
+            updated.update({name: receipt.file_digest(stage / name) for name in allowed})
             extra = [p for p in runtime.rglob("*") if p.is_file() and str(p.relative_to(stage)) not in updated]
             if extra:
                 raise ValueError(f"the inverse implementation added unexpected files: {extra}")
-        result = original | {"files": updated, "implementation": {"base": receipt.file_digest(base / "manifest.json"),
-                             "patch": receipt.file_digest(patch), "module": SOURCE}, "implementation_scope": scope.report()}
+        implementation = {"base": receipt.file_digest(base / "manifest.json"), "patch": receipt.file_digest(patch),
+                          "modules": sorted(sources), "loader_workers": loader_workers}
+        result = original | {"files": updated, "implementation": implementation, "implementation_scope": scope.report()}
         receipt.write(stage / "manifest.json", result)
         check_prepared(stage)
         stage.rename(out)
@@ -54,11 +64,13 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("base", "patch", "out"):
         p.add_argument(f"--{name}", type=Path, required=True)
+    p.add_argument("--module", choices=MODULES, action="append")
+    p.add_argument("--loader-workers", type=int, choices=range(1, 13))
     a = p.parse_args()
     base, patch, out = a.base.resolve(), a.patch.resolve(), a.out.resolve()
     if out.exists():
         raise FileExistsError(out)
-    seal(base, patch, out)
+    seal(base, patch, out, modules=tuple(a.module or ["model"]), loader_workers=a.loader_workers)
 
 
 if __name__ == "__main__":

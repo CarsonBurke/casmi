@@ -254,7 +254,7 @@ def negative_masks(data: Path, out: Path, published: Path, base: dict, keys: pl.
 
 
 def prepare(data: Path, recipe: Path, run: Path, out: Path, published: Path, workers: int,
-            reuse: Path | None = None) -> dict:
+            reuse: Path | None = None, loader_workers: int | None = None) -> dict:
     from casmi.holdout import SPLIT_FILES
     from casmi.inverse.train import FP_STORES
     from scripts.bench.refit_rank_data import CandidateGuard
@@ -315,7 +315,7 @@ def prepare(data: Path, recipe: Path, run: Path, out: Path, published: Path, wor
                     ordinary_reachable_formulas=len(ordinary_formulas), auxiliary_selection_owners=len(selection_owners))
     receipt.write(out / "negative-identity.json", negative)
     cfg.update(splits=str(published / "splits"), negative_exclusions=str(published / "negative-identity.json"),
-               run_dir=str(run), workers=workers, checkpoint_minutes=4.0,
+               run_dir=str(run), workers=workers if loader_workers is None else loader_workers, checkpoint_minutes=4.0,
                session_minutes=12.5, session_eval_reserve_minutes=3.0)
     receipt.write(out / "config.json", cfg)
     runtime = out / "runtime"
@@ -355,7 +355,7 @@ def check_prepared(path: Path, *, require_whole_source: bool = False) -> dict:
     return binding
 
 
-def cpu_probe(prepared: Path, out: Path, published: Path) -> dict:
+def cpu_probe(prepared: Path, out: Path, published: Path, resume_workers: int | None = None) -> dict:
     import torch
 
     from casmi import inverse, optim
@@ -425,11 +425,13 @@ def cpu_probe(prepared: Path, out: Path, published: Path) -> dict:
     checkpoint.maybe_save(force=True)
     checkpoint.close()
     native.write_run_state(out, "paused", 1, 2, best)
-    resumed = native.restore_training_checkpoint(last, model, opts, hook, ema, small, ds.shape, binding)
+    following = replace(small, workers=resume_workers) if resume_workers is not None else small
+    resumed = native.restore_training_checkpoint(last, model, opts, hook, ema, following, ds.shape, binding)
     if resumed != progress:
         raise ValueError("the real CPU inverse fixture did not restore its cursor")
     ds.epoch, ds.skip, ds.stop = resumed["epoch"], resumed["in_epoch"], resumed["in_epoch"] + 1
-    if next(iter(ds))["index"] != resumed["in_epoch"]:
+    next_batch = iter(native.DataLoader(ds, batch_size=None, num_workers=following.workers))
+    if next(next_batch)["index"] != resumed["in_epoch"]:
         raise ValueError("the real CPU inverse fixture did not resume at the next guarded batch")
     best_state = torch.load(out / "best.pt", map_location="cpu", weights_only=False)
     if best_state["split_binding"] != binding or best_state["selection_value"] != best:
@@ -438,10 +440,11 @@ def cpu_probe(prepared: Path, out: Path, published: Path) -> dict:
             "production_updates": int(cfg.epochs * len(production)), "production_shape": production_shape.record(),
             "training_scan_rows": item[1], "selection_scan_row": int(row), "selection_rows": len(validation.cand_row),
             "selection_batches": len(validation), "fixture_shape": ds.shape.record(), "resume": resumed,
-            "loss": loss.item(), "gradient_norm": norm.item(), "selection": metrics, "cpu_fixture_only": True}
+            "loss": loss.item(), "gradient_norm": norm.item(), "selection": metrics, "cpu_fixture_only": True,
+            "resume_workers": following.workers}
 
 
-def execute(prepared: Path, phase: str, out: Path | None = None) -> None:
+def execute(prepared: Path, phase: str, out: Path | None = None, resume_workers: int | None = None) -> None:
     binding = check_prepared(prepared, require_whole_source=phase == "train")
     env = {**os.environ, "PYTHONPATH": str(prepared / "runtime/src"), "POLARS_MAX_THREADS": "2",
            "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1",
@@ -449,6 +452,8 @@ def execute(prepared: Path, phase: str, out: Path | None = None) -> None:
     if phase == "preflight":
         env["CUDA_VISIBLE_DEVICES"] = ""
         args = [str(Path(__file__).resolve()), "_probe", "--prepared", str(prepared), "--out", str(out)]
+        if resume_workers is not None:
+            args.extend(["--resume-workers", str(resume_workers)])
     else:
         run = Path(binding["run"])
         run.mkdir(parents=True, exist_ok=True)
@@ -469,15 +474,18 @@ def main() -> None:
     for arg in ("data", "recipe", "run", "out"):
         prep.add_argument(f"--{arg}", required=True, type=Path)
     prep.add_argument("--workers", type=int, default=4, choices=range(1, 9))
+    prep.add_argument("--loader-workers", type=int, choices=range(1, 13))
     prep.add_argument("--reuse-prepared", type=Path, help="reuse reachable scaffold masks from the prior series preparation")
     for phase in ("preflight", "_probe", "train"):
         parser = sub.add_parser(phase)
         parser.add_argument("--prepared", type=Path, required=True)
         if phase != "train":
             parser.add_argument("--out", type=Path, required=True)
+            parser.add_argument("--resume-workers", type=int, choices=range(1, 13))
     args = p.parse_args()
     if args.phase in {"preflight", "train"}:
-        execute(args.prepared.resolve(), args.phase, args.out.resolve() if args.phase == "preflight" else None)
+        execute(args.prepared.resolve(), args.phase, args.out.resolve() if args.phase == "preflight" else None,
+                getattr(args, "resume_workers", None))
     elif args.phase == "_probe":
         out = args.out.resolve()
         if out.exists():
@@ -487,7 +495,7 @@ def main() -> None:
             staged = Path(scratch) / "output"
             staged.mkdir()
             with usage.Scope(whole=True) as meter:
-                report = cpu_probe(args.prepared.resolve(), staged, out)
+                report = cpu_probe(args.prepared.resolve(), staged, out, args.resume_workers)
             report["usage"] = meter.report()
             report["prepared"] = receipt.file_digest(args.prepared / "manifest.json")
             report["driver"] = receipt.file_digest(Path(__file__))
@@ -508,7 +516,8 @@ def main() -> None:
             with usage.Scope(whole=True) as meter:
                 report = prepare(args.data.resolve(), args.recipe.resolve(), args.run.resolve(),
                                  staged, out, args.workers,
-                                 args.reuse_prepared.resolve() if args.reuse_prepared is not None else None)
+                                 args.reuse_prepared.resolve() if args.reuse_prepared is not None else None,
+                                 args.loader_workers)
             report["usage"] = meter.report()
             receipt.write(staged / "manifest.json", report)
             staged.rename(out)
