@@ -428,6 +428,7 @@ for the 96 affected truth rows. `c2_roster.py` writes
 | topic | excl | what | read by current code | status |
 |---|---|---|---|---|
 | `toys_20261119/discriminate` | 0.4G (`pack/` 5.7G deleted 2026-11-20 by lead; it rebuilds in about 9 min) | toy T-B (ABLATIONS `toy-discriminate`): `pack/` 5.7G (per-candidate k <= 3 fragment pack of 1.09M list candidates: graph arrays, `frag_lo/hi` atom masks, `frag_cuts`, `frag_heavy` (heavy-formula id in its group dictionary), `frag_h`, `dict_keys/off`, `group_ids`; built by `prepare.py` from `molstore_k3`), `lists`/`cands`/`rivals`/`queries` parquet, `peaks.npz`, `views.npz`, `runs/` (result, test reads, scores, residuals), `baselines.parquet`, `NOTES.md` | `scripts/toys/discriminate/*` only | scratch; `pack/` can be deleted once no T-B follow-up reads it (rebuild: `prepare.py`, ~9 min) |
+| `recall_20261121` | 601M | recall line (ABLATIONS `recall`, closed 2026-11-21); every catalogue.npy deleted after the reads: `b0/` B0's guarded A0 read over enveda+np full roster v2 before edit products (`read.json`, `read_per_bag.parquet`, `vs_bench.json`, `other.npy`, `spectra.npy`, `manifest.json`); `b0_gpu/` the make-fast after-cost run's inputs, `other.npy`, `spectra.npy` and `manifest.json` (timings); `compare_b0_gpu.json`, `b0_gpu_diff_rows.npy` (rows differing bitwise from B0), `b0_vs_after_window_ranks.parquet`, `pair_parity_cpu.json`, `pair_parity_cuda.json`, `pair_parity_cuda_compiled.json`, `rerun_chunks/` (positions, compare.json); `edits_sample/` the 40-bag CPU read over today's rosters with edit products (`edits_per_bag.parquet`, `read_outrankers.parquet`, `routes.parquet`); `w1_gen_dilution.parquet`; `c3_trace_bench_v3.parquet`, `c3_edit_reach.parquet`; `DESIGN.md`, `REDTEAM.md` | `casmi.inverse.embed read`, `scripts/recall/*` | scratch, small: keep until the lead merges or drops branch `recall` |
 | `perf_20261109` | <0.1G | perf-integrate's small reports and `e2e/compare-*.json`; the `e2e/` W1 replays (74G) were stripped to their json/md/txt (removed 2026-11-18, lead; `data/tmp/archive/deleted_2026-11-18.txt`) | none | scratch |
 | `reach_20261111` | 0.7G | `generator/` (the frozen generator tables, `Generator.FILES`: `vocabulary`, `rates`, `rates_lib`, and `substituents.parquet`, `products.write_substituents`' per-substituent graph table), vocab and seed evaluations, `predictions.md`, one-off scripts (`encode_structures.py`, `far_sim_f64.py`) | `generate.reach.TABLES` (reach rows), kaggle/e2s/build (serving release), e2s generated | `generator/` is a build input: keep. The rest is scratch (e2s-reach) |
 | `e2s_serve_20261111` | ~3.3G (rehearse_full, full2, full3 share 10.6G with the pack; each ~0.01-0.3G exclusive) | serving rehearsals (pack_dev and pack_drawn_try removed 2026-11-12) | none (ABLATIONS cites) | old rehearsals free ~nothing |
@@ -1759,3 +1760,119 @@ parity and fit/read latency records used in ABLATIONS. Its run folders
 hold just the small ridge weights, paired query RR and measurements.
 [Audit](../data/tmp/bench_20261120/audit.json) ·
 [Timed scorer](../src/casmi/bench/example.py).
+
+`data/tmp/librival_20261121/frozen/` holds the frozen libmatch GBM diagnostic on
+omni-full's bench-v3 S2o-nbL shortlist. `per_query.parquet` has 11,000 rows, one per
+query, roster scope and c2-fusion state, with expected tie RR, reference support and
+NP literature strata (about 75 KiB). `frozen.json` holds paired cell results, input and
+code hashes and resource usage (about 104 KiB). The librival ABLATIONS result consumes
+these tables. [Builder](../scripts/librival/frozen.py).
+
+`data/tmp/librival_20261121/continuous/` binds the cross-collection
+same-identity versus measured-isomer LR experiment. The opportunity
+tables contain 259,318 guarded training pairs and 36,997 benchmark
+pairs (3.1 MiB). The evidence directory retains the model and
+acquisition support, 9,483 query/key LR scores and the separately
+scan-guarded fit table (768 KiB). The three ranker arms hold immutable
+fold receipts, fold boosters and 1,371,319 aligned OOF scores each
+(about 22 MiB per arm). The xpanel directory holds common-support and
+matched per-key errors and the receipt (28 KiB). The paired report and
+11,000 query/scope/fusion rows occupy about 290 KiB. The paired
+reader and omni-full's fusion experiment consume the benchmark
+scores. [Opportunity builder](../scripts/librival/opportunities.py) ·
+[LR learner](../scripts/librival/likelihood.py) ·
+[Fit guard](../scripts/librival/guarded_inputs.py) ·
+[Held confirmation](../scripts/librival/xpanel.py) ·
+[Ranker fit](../scripts/librival/refit.py) ·
+[Paired reader](../scripts/librival/paired.py).
+
+The same run's `eligibility_audit.json` records the metric-key versus standard-ik14
+guard cross-check on 679,638 fit rows (under 1 KiB), consumed by ABLATIONS.
+
+`data/tmp/librival_20261121/continuous/external_guarded.json` stores the
+paired C1/C2/C3 comparisons against omni-full's held-negative
+S2o-nbL vector, by pool, fusion and shortlist scope (about 16 KiB).
+[Reader](../scripts/librival/guarded_compare.py).
+
+`data/tmp/librival_20261121/hard_blockers/` contains the reference-blind
+top-48 nomination join, its guard and source receipt, and 67,917 matched
+training pair rows (about 1.1 MiB). The hard run uses this table for its
+LR fit and the previous benchmark opportunity table for evaluation.
+`data/tmp/librival_20261121/hard/` retains the resulting LR weights,
+guarded and evaluation evidence, the LR ranker fold artifacts, and
+paired RR. Its LIB and masked controls link to the first continuous
+run. The `types/` result adds Bayes factors for both LR variants to
+31 fixed NP C2 non-truth keys and 40 NP C1 truth keys (about 20 KiB).
+The closing ABLATIONS entry consumes these files.
+[Miner](../scripts/librival/hard_blockers.py) ·
+[Type reader](../scripts/librival/rival_types.py).
+
+The hard directory's `prior_lr_pair.json` holds direct paired deltas
+against the original continuous LR on the same 11,000 query/scope/fusion
+rows, with both input digests and resource readings (under 8 KiB).
+
+`data/tmp/prior2_20261121/series_start.json` is the 10 KiB prior2
+baseline receipt. It holds development-only aggregates for the static
+priors and guarded inverse on the NP and Enveda series truth-formula
+catalogue rosters, with archive signatures and compute use. Its consumer
+is the prior2 M1 ABLATIONS entry. [Reader](../scripts/prior2/series_start.py).
+
+`data/tmp/prior2_20261121/v3_np_start.json` is the 3 KiB matched
+bench-v3 NP C2 baseline receipt. It binds the signed strict bench
+inverse and eval_v2g pool ordinals to prior/inverse aggregates on
+known and all-row truth-formula scopes. [Reader](../scripts/prior2/v3_np_start.py).
+
+`data/tmp/prior2_20261121/donors-v1/` is the 8.5 MiB donor census.
+`lotus-census.parquet` holds linked land-plant reports with indexed
+formulas, keyed by standard key, formula, taxon and reference.
+`measurement-census.parquet` holds independent roster-v2 owner/source
+records from MassBank, RIKEN and Enveda-180. `formula-support.parquet`
+counts eligible catalogue representatives per formula group before the
+additional family veto. The signed receipt records source and copy
+counts. The training admission consumes these as preliminary inputs.
+[Builder](../scripts/prior2/census.py) ·
+[Receipt](../data/tmp/prior2_20261121/donors-v1/census.json).
+
+`data/tmp/prior2_20261121/admitted-v1/` is the 4.0 MiB positive
+admission release. It stores LOTUS and MassBank/RIKEN cases by
+catalogue representative and formula, a per-row veto ledger, and
+the signed held skeleton, packed Morgan and multicycle-core arrays
+used for fitting controls. The builder can add held drawings
+missing from the packed digest store to the shared
+`held_skeleton_certificate-v1` cache keyed by drawing using the
+same registered certificate. [Builder](../scripts/prior2/admit.py) ·
+[Receipt](../data/tmp/prior2_20261121/admitted-v1/admission.json).
+
+`data/tmp/prior2_20261121/choices-v1/` stores 6.8 MiB of guarded
+sampled fit sets and complete held-source choice sets, represented
+as isomer rows plus offsets, formula groups and observation weights.
+`model-v1/` stores the 33 KiB calibrated two-head coefficient
+artifact, fit and panel receipts. It scores each packed r2/2048
+candidate with one formula-conditional log utility per head.
+[Choice sets](../scripts/prior2/choice_sets.py) · [Fit](../scripts/prior2/train.py) ·
+[Scoring](../src/casmi/prior2/choice.py).
+
+`model-v1/legacy.scores/` holds 139 MB of signed candidate
+utilities for the legacy panel ablation. Each partition is
+keyed by qid and physical eval_v2g pool ordinal, with one
+column per prior head. Rows cover the signed matched NP
+truth-formula slice and the full pub C2 truth-formula slice.
+The panel receipt binds the input release, model and each
+part's bytes. [Reader](../scripts/prior2/legacy_read.py) ·
+[Receipt](../data/tmp/prior2_20261121/model-v1/legacy.json).
+
+`data/tmp/prior2_20261121/model-v1/librival.json` holds the fixed NP
+C2 librival pair diagnostic. It joins librival's frozen metric keys
+to the signed prior2 ordinal scores and reports pair preferences and
+obscurity across aliases. [Reader](../scripts/prior2/librival_handoff.py).
+
+`data/tmp/prior2_20261121/fusion-v2/` holds the guarded NP
+cross-fit. Its fold and veto tables bind the matched v3 NP C2
+and reserved NP-series dev truth families, including other
+members of their measured kgroups. The four per-query tables
+cover v3 known-only, v3 all rows, NP-series catalogue rows,
+and the frozen 31 librival C2 pairs. The fit receipt binds
+those tables, input signatures, calibration and fit support.
+[Builder](../scripts/prior2/fuse.py) ·
+[Fold receipt](../data/tmp/prior2_20261121/fusion-v2/freeze.json) ·
+[Fit receipt](../data/tmp/prior2_20261121/fusion-v2/result.json).

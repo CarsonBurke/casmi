@@ -65,7 +65,8 @@ not just the layers. Earlier "one model" plans in this repo are `docs/one.md` an
 **Decision: CASMI 2022 (H1) is retired. Do not use it as a gate, a development panel or a target; no further reads.**
 H1 is Orbitrap QE-HF at NCE 35/45/65 with no eV values on any scan, half its scans negative mode, 49% of queries
 on Na/NH4/formate/Cl adducts, and larger molecules (median 29 heavy atoms; training median 23). The hidden test is
-timsTOF at 20/40/60 eV, about 79% [M+H]+, about 230 peaks per scan, close to Enveda-180's acquisition. Internal
+timsTOF at 20/40/60 eV, about 79% [M+H]+, about 230 peaks per scan, close to Enveda-180's acquisition (WRONG: these describe
+the visible rehearsal, not the private set; see "the hidden test is unprofiled" below). Internal
 e180 C2 has no catalogue shortcut (prior alone .023) yet W1 scores .840 and F .745 there. So H1's .37 mixes
 acquisition shift (adduct, polarity, energy, instrument), size and selection, and its cause is open; it is not a
 direct estimate of the hidden-set deficit. What carries over from H1: our internal panels are inflated by catalogue
@@ -129,9 +130,10 @@ row term on donors (omni `src/casmi/omni/objective.py`). 23,919 training formula
   today's reboot; do not force `expandable_segments:False` unless NVML init fails again.
 - Record experiments in `ABLATIONS.md` on your branch (predictions before runs, results after). Commit and push
   your branch freely; the lead merges into the trunk. No Co-Authored-By or any self-credit in commits.
-- No Kaggle actions of any kind (datasets, kernels, submissions) without the user's approval via the lead.
+- No Kaggle actions of any kind (datasets, kernels, submissions) without the lead's approval. The user has delegated
+  that decision to the lead (2026-11-21).
 - No timelines or calendar estimates. Rank work by expected final-score gain and compute cost.
-- Report to the lead (session 0849a5f4) with `cagents send 0849a5f4 "..."`: results, decisions you need, and
+- Report to the lead (session 2edac724 since 2026-11-21; earlier 0849a5f4) with `cagents send 2edac724 "..."`: results, decisions you need, and
   disagreements with reasons. Don't send acknowledgements. Other sessions are colleagues, not the user.
 
 ## Standard for negative results (lead, after user correction)
@@ -246,3 +248,286 @@ Under `systemd-run --user --scope` the `nice -n $((19 - $(nice)))` form doesn't 
 -4, probably because ananicy-cpp re-applies niceness. For CPU-only jobs use the scope's cgroup instead:
 `systemd-run --user --scope -p CPUWeight=idle -p IOWeight=1 -p MemoryMax=<predicted peak + margin> -p MemorySwapMax=0 ...`
 (cpu.idle, which renicing can't undo). GPU-lease jobs keep the default CPUWeight. The worker limit is unchanged.
+
+## Target architecture (lead, from data/tmp/architect_20261121/ARCHITECTURE.md; a working target, not settled)
+- One served roster per query (catalogue across formulas, edit products, library-only rows, runtime c2 writes), scored by a
+  cascade: inverse two-tower over all rows -> inverse cross head -> top-K2 rows get omni (with priced explanation), c2 PMI,
+  libmatch, and F only if it earns a place.
+- Decision: evidence score with no per-structure offset + beta * log prior + a term for absent truths; softmax per query,
+  merge rows by metric key, submit the top 25. beta and the absent share come from board probes. Sorting a calibrated
+  posterior is the expected-MRR optimum, so fixed 2*q weights, insert biases and slot quotas are to be retired, not tuned.
+- c2 enters the score as PMI only; its memorised structure prior may act only on the proposal side.
+- Measured risk: on the exposed inverse, generated-origin truths survive a top-1000 cut at .930 vs .986 for catalogue
+  truths. Generated truths are where absent truths live, so the cascade's first stage must be trained for recall on
+  served rosters with generated rows (never with a prior in the cut: the H1 trap). Guarded recall is read from bench's
+  all-row panel inverse scores.
+- Never train with served c2 writes as negatives (they are in-sample and teach "looks generated = wrong"). Use edit
+  products, catalogue rows and simulated absent-truth bags so a row's origin carries no label.
+- T4 budget: full scoring of every row breaks 9 h (CPU fragment enumeration first). The cascade, shipped
+  spectrum-independent artefacts, fp16 and a watchdog bring it to about 1.5-5 h depending on K2. Almost all rates are
+  projected from the 5090; a T4 timing kernel is needed early. Packaging may hit Kaggle's 200 GB private cap.
+
+## Hidden-board loss budget (lead, from data/tmp/budget_20261121/BUDGET.md; intervals 10-90%)
+- Headroom left over .510 with today's mechanisms: about .19 [.14, .24].
+- Shares: C1 (own reference) .22 [.12, .31]; C2 (catalogue, no reference) .55 [.38, .69]; absent .19 [.09, .34];
+  formula/adduct/input failures about .04. About a third of hidden queries score roughly zero.
+- Hidden truths are lost outright, not demoted: the board's W1 top-1/MRR ratio (.862) matches the eval-predicted .869;
+  a CASMI-2022-shaped demotion is 2-3.5 SD away. So present-truth effort goes to truths outside the 25 (recall, no hard
+  cut, cross-lab-robust scoring), not to reordering ranks 2-5.
+- C2 lost past 25 is the largest lever in expectation (.058 [.015, .11]), but its recoverability is unmeasured.
+- The C1 share rests on one anchor (October libonly .151): without it C1 = 0 [0, .19]. rows_library decides libmatch's
+  priority.
+- Measurements that narrow it most:
+  1. where present truths are lost on guard-clean held panels (cut at 500, ranks 26-500, wrong formula), from bench's
+     clean rows;
+  2. rows_library;
+  3. rows_not_pubchem + np_head + the stack on familiar vs series-absent absent panels.
+- Correction to the target-architecture note: omni-full's A1 readout numbers are retracted (missing-PMI leak); the clean
+  Enveda-block readout A2e (omni + explicit prior + library + formula, no c2) reads .947 vs omni-kin2 .795 and leaky
+  stage 2 .956; arms that split it are queued.
+
+## Judge reads novel series better; the inverse reads familiar ones (judge, ABLATIONS 4046253; strict, series-guard v2)
+Judge v2 base R2 misses its registration overall (.275 vs .39; judge - inverse -.069 [-.100, -.039]), but the gap is
+graded by the truth's nearest training-owner Tanimoto: <.4 +.069 [-.034, +.170]; .4-.6 +.007; .6-.8 -.091; >=.8 -.106.
+Judge's own RR falls as the neighbour nears while the inverse's holds, so the inverse (and omni's donor-centred matching)
+carry a near-series channel judge lacks; origin adds little within a band. Since hidden truths are likely less familiar
+than eval's, judge is a candidate reader for novel series, read as a fusion member by band before any new judge arm.
+
+## Data: allowed labelled spectra are used up (lead, from data/tmp/dataidea_20261121/IDEAS.md)
+- New keys by InChIKey-14 over the corpus: MassSpecGym v1.5 232 (99.6% covered), full MoNA export 886 (1.158M of its
+  1.317M records are Enveda-180's deposit), MassBank-ext 146, GNPS-NIST14-MATCHES ~5, HMDB 1. Negative mode (27%),
+  other adducts and multiple energies are already in training.
+- Unused: MULTIPLEX (140k synthetic structures, multi-label), GeMS (unlabelled), 341k dimer spectra (Enveda chemistry),
+  Zenodo CCS/isotope/RT (not in test input: auxiliary targets only).
+- 30,947 same-(molecule, adduct) groups exist across collections; no objective uses them yet.
+- NP on timsTOF is nearly empty (300 of 270k molecules); 16,985 NP molecules have QTOF spectra (QTOF is closest to
+  timsTOF, cosine .80 vs Orbitrap .58; "test-like" is a hypothesis).
+- Enveda-180 is mostly series-isolated at Tanimoto >= .7 (64% have no neighbour); dense series are in spectraverse.
+- So gains now come from how data is selected, weighted and paired: membership-neutral weighting (truth's catalogue/NP
+  membership and popularity matched to its rivals), cross-collection contrastive pairs, acquisition-matched
+  leave-one-collection-out panels.
+
+## From the agy ideation triage (data/tmp/ideation_20261121/TRIAGE.md)
+- Robustness to the unknown hidden acquisition (detection floor, peak density) is unmeasured: omni2 runs serve-time floor
+  and peak-cap reads on held panels; if sensitive, omni-scale adds floor/peak-dropout augmentation.
+- The decision layer must integrate over the probe posteriors of the population parameters (absent mass, prior weight)
+  rather than plug in point estimates, and report worst-case regret across them.
+- Writer: rank crossover products with writer A (true join .74) before drawing.
+- Open, unowned, lower value: shift-localized analog evidence (transport's follow-up; hidden anchor coverage ~14%),
+  inverse tower initialised from the DreaMS SSL checkpoint.
+
+## Host resources are part of make-fast (lead, after a swap storm; this overrides earlier per-job cap advice)
+What happened: omni-scale's `mine store` grew past 20 GB twice under a 20 GB cap while the machine had ~14 GB free, so
+it pushed everyone else into 25 GB of swap before its own cap fired. Our MemoryMax caps summed to ~160 GB on a 60 GB
+machine. Bench's critical-path staging read ~200x the bytes it needed (readahead on zstd-compressed btrfs plus reclaim)
+and ran at <1 core. We optimised GPU seconds while host memory and I/O were broken, and that cost more wall time than
+all the GPU tuning saved.
+Rules:
+1. Memory is a shared budget. Before launching any job capped above 4 GB, check `MemAvailable` and the sum of live caps
+   (`cat /sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice/*/memory.max`). Cap at
+   min(measured peak + 20%, MemAvailable - 6 GB). Default per CPU job: 6 GB.
+2. A CPU job that needs more than ~8 GB is a design bug until shown otherwise: stream, chunk, or memory-map instead of
+   materialising. Don't raise a cap to get past an OOM: find what grows (memory.stat anon vs file) and fix it.
+3. A job that OOMs or swaps doesn't relaunch unchanged.
+4. Make-fast reports host cost beside GPU cost: peak anon memory, physical bytes read and written against the minimum
+   the job needs, and CPU-s. Random access into stores on compressed btrfs must be sorted or marked random-access.
+5. Make-fast starts from the measured whole-machine bottleneck (memory pressure, I/O, CPU, queue), not from the
+   component that is easiest to profile.
+
+## Architecture test result: evidence + a separately set prior does not match the trees (omni-full, interim; strict)
+On bench v3 dev against stage2_q: free trees over evidence and prior inputs -.004 [-.014, +.005]; two additive terms
+fitted jointly -.023; evidence plus a standalone prior with one weight -.066 (log popularity -.097). The useful prior is
+learned against what evidence leaves unexplained, and the evidence x prior interaction is worth ~.02 (e180 C2, where the
+prior alone is uninformative: a tie-break among spectrally close rivals, not selection learning). On the clean Enveda
+block the interaction is also +.036 [+.018, +.057]. So the target architecture's decision layer is a learned joint
+readout over evidence and a few explicit prior inputs, not evidence + beta * log prior; board probes calibrate it rather
+than set beta. Membership/popularity-balanced weighting (dataidea #1) is closed for now: -.014 overall on dev, +.000 on
+the clean block (125 of 128 truths unannotated); it moves rankings only where rivals are dense in annotated compounds.
+
+## I/O baseline: check any I/O estimate against the hardware (lead, 2026-11-21)
+
+`data/` sits on a Crucial T705 (Gen5 NVMe, btrfs zstd:3). The machine has 24 cores. Measured under normal contention with
+`data/tmp/lead_io/readbench.py` on the 747 GB molecule cache:
+- parallel 8 MB preads, 16-24 threads: 2.9-3.0 GiB/s logical (after decompression);
+- one thread: 0.38 GiB/s.
+
+So reading the whole cache takes about 4-5 min. An estimate in hours, or a measured rate in MB/s, means the access
+pattern is wrong: small synchronous reads, each decompressing a whole 128 KB extent at queue depth 1, or a weight of 1
+held for hours. Before you quote an I/O cost, compare it with these figures. For gathers, coalesce sorted byte ranges
+into 4-16 MB requests, read with a thread pool (os.preadv releases the GIL), and drop pages behind you with
+posix_fadvise(DONTNEED). Prefer a short burst at default IOWeight to hours at IOWeight=1.
+
+Two loader findings from omni2 (2026-11-21, commits 98bf9b5 and 78ff617 on omni2) that apply to every line:
+- One `madvise(WILLNEED)` over a long span reads only about the read-ahead window and silently drops the rest. On a
+  cold 32 MiB span, one call left 3-12% of it resident; issuing it in 256 KiB pieces left 100%. The pages that weren't
+  read then fault in one by one (about 20 KB per I/O at about 3k IOPS). Use `casmi.cache.page_spans`, which cuts spans
+  into 256 KiB pieces.
+- Don't use a DataLoader for large padded batches. Allocating, copying to shm and copying again to pin costs about 40x
+  the collation, and the batches waiting in shm are invisible to rss, which caused the OOMs. Use `casmi.batchring`
+  instead: fixed pinned shared slots that workers collate into in place.
+Result: omni's W1 read went from 215 s (182 s of it waiting on the loader) to 44 s (4 s waiting) under host load 95-115.
+
+## The board is NP/pub-like, and on NP our gains over the inverse come from the prior and c2 (lead, 2026-11-21)
+
+- **Board:**
+  - np_head read .390, so F = .765. The e180-like share is .14 [.08, .23] (CORRECTED from ~.03: the first rule
+    ignored that np_head's credit share depends on truth status; kaggle ABLATIONS 8bfad7a).
+  - rows_not_pubchem read .063.
+  - The hidden board is mostly NP/pub-like. Enveda-like queries are a minority of about .14: weight Enveda results
+    accordingly, don't ignore them.
+  - Details: kaggle's ABLATIONS entry; the joint (a, RR_a, RR_p) posterior is pending there.
+- **NP C2, bench v3 dev, strict, out of fold** (omni-full ABLATIONS 9adaba1). The stack reads .891 (S2o-lm+2q). Building it
+  up one group at a time:
+  - inverse + formula .672;
+  - + fwd/omni +.001;
+  - + analogue/libmatch +.024;
+  - + PRIOR +.160 raw (+.097 with 2q).
+  - PRIOR and c2 together make up .19-.22 of the .891. Neither is guard-clean: PRIOR has COCONUT selection (249/250), and c2
+    trained on the panel structures.
+  - About .70 is the believable upper bound for clean channels. Even that inherits stage 1's prior-reading top-500 cut.
+  - On e180, by contrast, fwd/omni add +.233.
+- **Bench's clean inverse alone:** .51 on NP dev and .84 on Enveda dev, flat across familiarity bands. The board's implied
+  present-truth RR is about .53-.56.
+- **Failure mechanism on present truths** (omni-full anatomy 871f633): a measured rival beats an unmeasured truth through
+  the analogue channel, because the rival matches its own reference. A library rival triples NP's failure rate (.10 to .34).
+- **Consequences:**
+  - The NP series panel is the development target.
+  - The open lever for the board is spectral reading on sparse NP/pub spectra, which today adds nothing over the inverse on
+    NP.
+  - The prior and c2 gains on internal panels should be treated as non-transferring until a guard-clean panel shows
+    otherwise.
+
+## The NP panel carries a precursor-precision recall cap (the board's is unknown) (lead, 2026-11-21)
+
+72 np-series truths (49 in dev) fall outside the 10 ppm window because their public-library spectra (riken, gnps, mona,
+massbank) report precursor m/z to 1-2 decimals: 87% of their scans, against 38% of in-window bags. Under 500 Da that is
+10-25 ppm, and the bag median takes the rounded majority. The local Kaggle test file has 4-decimal precursors (379 of 400
+molecules), but that file is the Enveda-180 rehearsal copy, not the private set (correction, same day), so whether the
+board shares this cap is unknown. Report every NP-series number on all bags and on in-window bags; arm comparisons are
+mostly unaffected. Source: the recall line's ABLATIONS amendment.
+
+The other recall results:
+- Catalogue recall is cost-only: A0@1k is .997 on Enveda, and .986 on NP given the window.
+- Generated-truth reach on pub is worth about .002 on the board.
+- The e180/pub C3 gap between "in pool" and "scored by stage 1" was a measurement artefact: c2's writes carry no stage-1
+  score.
+
+Posterior over the hidden population (kaggle ABLATIONS 8bfad7a), untied | tied deficits:
+- absent share .27 [.12, .47] | .20 [.13, .30];
+- RR_absent .24 | .32;
+- RR_present .62 [.48, .81] | .56 [.48, .63].
+Robust to the tying: the e180 share (.14), the present-truth deficit of about 30% against eval, and the floor
+predictive. The absent-vs-present split depends on the tying. The pub/np split isn't identified.
+
+## Generated rows bury NP truths under any provenance-blind spectral score; rank them with non-spectral features (lead, 2026-11-21; corrected after recall's review)
+
+"Generated" means reached by generation, not uncatalogued: a row can be both known (in PubChem, COCONUT, LOTUS or the
+library) and an edit product. The fair contrast is the truth's rank among known rows against all rows. On today's roster
+(provenance b6612a58, edits d3bcd99ef80a), on a 20 + 20 bag CPU sample:
+- A0: np @100 .90 among known rows against .45 among all rows, and @500 .95 against .70. 96% of the outranking rows are
+  edit products, mostly not from the truth's own seed; one bag fell from rank 8 to 7,078. Enveda is unaffected.
+- W1's own inverse score (inv_mean) dilutes as much: np C2 @100 .876 against .469, @500 .965 against .761; pub C2 @25
+  .817 against .481. So the dilution belongs to spectral scores in general, not to A0.
+- W1's stage-1 ranker over the same rows costs at most .025 @25 (np C1), .054 @1 (e180 C2), and at most .004 from @100
+  on. Its non-spectral features (membership flags, prior counts, formula and route features) fix the dilution; which of
+  them does the work isn't separated.
+- A0's loss sits mostly with truths that are themselves edit products (11 of 19 np): @100 .27 among all rows against
+  1.0 among known rows.
+
+So:
+- Never rank generated and known rows together under a spectral score alone. The design with direct evidence is to feed
+  the spectral score (A0 or an inverse) into a W1-style ranker with provenance and prior features. A separately budgeted
+  generated channel is safe for known truths by construction, but costs generated reach, and its budget is unmeasured.
+- Any recall or held-panel read on roster v2 must say which pool it ranks over and report known-only and all rows
+  separately. omni-full's inverse halves on NP between the two: .30-.34 on catalogued keys against .13-.16 on all keys,
+  where generated rows are 88% of the truth formula's keys.
+Source: recall ABLATIONS amendment 4 (corrected in 3c04744; scripts/recall/w1_gen_dilution.py), omni-full npspec
+catalogue_scope.
+
+## omni is weak on NP chemistry, not on NP acquisition; split np reads by truth multiplicity (lead, 2026-11-21)
+
+The np panel (enveda-np-examples) is Enveda timsTOF, the same lab and instrument as e180. On bench v3 dev C2 with strict
+HELD_EXCLUDE, untrained omni reads .28 on np against .77 on e180, and e180 reweighted to np's collision-energy, mode and
+peak profile still reads .74-.75. So acquisition is not the lever. (CORRECTED for the inverse, lead 2026-11-21: bench's within-truth swap on 76
+bench v3 np bags gives f844f216 .218 on enveda-np-examples timsTOF against .333 on QTOF spectra of the same truths,
++.115 [.045, .186], with source, spectra and domain token bundled; inverse2 is separating the domain token. The omni
+statement stands as measured.) Nearest-neighbour coverage isn't either: np and pub
+truths have closer Morgan neighbours among omni's training members than e180's truths do (.70-.72 against .64), and
+omni's score is flat in that similarity. The e180 family is synthetic (median RDKit NP-likeness -1.49, against 1.51 on
+np), and with both in the model, omni's score falls with NP-likeness (-.085 [-.11, -.06]). Whether that is training
+composition or architecture is open; omni-full's CPU test crosses held members by e180 flag and NP-likeness at matched
+exposure. Within pub: orbitrap .33, qtof .24.
+RESOLVED (omni-full 10c5d13, corrected by its follow-up the same day): np "multi-truth" bags have one truth molecule
+present in the pool as several tautomer spellings (keto/enol, amide/imidic acid, quinoid) with distinct standard
+InChIKeys. Both our metric_key and the official scorer (canonicalize_smiles_to_ik14, RDKit TautomerEnumerator +
+InChIKey14 at the scorer's pinned RDKit 2026.03.3) merge every spelling to the one key in 60/60 np C2 and 110/110 pub C2
+multi-drawing bags. The scorer credits the first guess whose canonical key matches, so for a submission deduplicated by
+key, the key's slot is its best-ranked spelling. Best-of-drawings is therefore the correct metric, and panels keep it.
+DISPUTED (lead, 2026-11-21, candidates audit; being reconciled, data/tmp/audit_merge_20261121): pools merge on
+standard ik14, not the metric key, and about 67% of np truths' extra drawings are uncatalogued edit products, mostly
+guided redox, whose seeds follow stage 1's top candidates. If so, the surplus is generated by our pipeline, gives stage
+1's favourites an uncalibrated best-of-k bonus on the board too, and labels generated rows true in training. Treat
+the next sentence as unconfirmed until the reconciliation lands.
+Truth keys carry 2.65 spellings against 1.07 for rival keys. That surplus is real database content, not a panel
+artefact, but it likely depends on how well studied the truth is (obscure board truths may have fewer spellings). So:
+- The as-issued read is metric-correct (omni np C2 .276, served S2o-nbL+2q .898). The canonical-drawing read (.231,
+  .871) is a pessimistic bound for truths with one spelling. Report both.
+- Never split np by "truth count". About .085 of omni's np number comes from extra chances across spellings.
+- Known metric caveat: metric_key strips stereo before tautomer canonicalisation and the official scorer doesn't; on
+  these bags it changes nothing.
+Also from prior2: on this slice the static prior alone reads .836 (popularity) and .848 (NP-first) against .259/.089 for
+the strict inverse, so bench v3 np is prior-inflated while NP-series is inverse-easy. Neither NP panel stands for the
+board (the prior-only probe reads .119 at obscurity 1).
+
+## The desktop must stay responsive: all agent work runs in agents.slice, with sized worker pools (lead, 2026-11-21)
+
+The user's machine froze repeatedly on 11-21: load 90-150 on 24 CPUs, 15 GB in swap, kswapd busy, and memory and I/O
+stalls. Every job and agent session was its own unit in app.slice beside the user's terminal and browser, each with
+equal CPU weight, so about 40 of ours left the desktop roughly 1/40 of the machine. Agent shells also run at niceness
+-4, which their children inherit. Rules from now on:
+- **Slice.** ~/.config/systemd/user/agents.slice caps all agent work together: CPUWeight 20, IOWeight 20,
+  MemoryHigh 42G, MemoryMax 48G, MemorySwapMax 6G. Unnamed `systemd-run --user` scopes and services (run-*) and new
+  cagents sessions land there automatically. A NAMED unit (`--unit=foo`) does not: pass `--slice=agents.slice` with it.
+  mlqd runs at CPUWeight 20 and IOWeight 20. Never launch bulk work outside these.
+- **Worker pools are a share, not the machine.** Never size a pool to os.cpu_count(). Six to ten lines run at once on 24
+  CPUs, so a line's bulk CPU job defaults to 4 workers, at most 8. Ask the lead before going above 8.
+- **Niceness.** Launch bulk CPU jobs at niceness 0 or higher (systemd-run does this; from an agent shell use
+  `nice -n 4` or more). Use Nice=10-19 for work nobody is waiting on.
+- **Memory.** The per-job cap and the 8 GB design line stand. The slice's MemoryHigh means a job over budget gets
+  throttled, and the whole slice slows. Fix the design rather than raise the cap.
+- **CPU is a cost, like GPU.** Price bulk CPU work in CPU-s before running it, as you do GPU-min. If a job is 10x its
+  price, stop it and find out why. The writer did this with tautomer enumeration.
+
+## Release models train on all allowed data; the evaluation guards are for development only (lead, 2026-11-21)
+
+An independent audit of training data measured what the evaluation guards (series guard v2 plus the whole-source
+guard, src/casmi/data/held_panels.py:128-186) remove from training: 18.7% of all scans, but 51.4% of scans with
+NP-likeness above 1 against 5.1% below -1, 39% of RIKEN and 34% of QTOF, and 32% of NP-like molecules. NP chemistry
+sits in dense series, so a Tanimoto .70 neighbourhood around 3,294 panel truths catches a third of it. The 250
+Enveda-NP molecules, the only NP timsTOF data, are evaluation-only. Consistent with lost data, the clean inverse refit
+trails split-only inv_v3 by -.065 [-.112, -.021] on matched NP but ties it on e180 (-.003 [-.025, +.020]); recipe
+differences confound this.
+Rule: guards define development, selection and panel reads. Every model that ships is refit with the same recipe and
+step count on all allowed data: panel truths, eval and confirmation keys, and the np-examples. The same holds for
+masks that block evaluation-shortlist rows from training negatives (e2s/kgroups competitor mask). Held keys are not
+board molecules, so including them is legitimate for release. A line that ships a model states which data its release
+fit used.
+Also from the audit: about 15% of NP-like public spectra (26% of RIKEN) are below half explained by any subformula of
+their labelled molecule, against 0% for Enveda-180. NP-series queries whose best spectrum is below .8 explained hold
+about 30% of omni's outright losses. Part of "NP truths lose to unrelated structures" is label or calibration noise.
+14.5% of NP-like spectra are exact copies (MoNA 34%, MS-DIAL 50%). The 20 ppm precursor filter drops 7.3% of NP-like
+spectra, mostly correct records with rounded precursors.
+
+## No board proxy: report every read by stratum, with NP-database membership as a standing stratum (lead, 2026-11-21; from bench's NP-gap result, data/tmp/np_gap_20261121)
+Bench reconciled NP-series (.508) against bench v3 np (.259), both using the clean inverse f844f216:
+- Catalogue coverage isn't the cause. Every IsomerStore representative for the 113 bench bags is scored. Under the same
+  one-representative convention, bench falls to .214 (its multi-drawing bonus is +.043 [.014, .077], real board credit).
+- Reweighting series to bench's roster widths gives .474; adding fitted-formula status gives .467; adding truth
+  NP-database membership gives .318 (all 113 bags covered, source effective size 557). Membership, not instrument or width,
+  carries most of the difficulty.
+- NP-series timsTOF is all Enveda-180 (.803 on 225 bags; 1 of 225 is an NP-database member). No series bag comes from
+  bench's enveda-np-examples deposit, so instrument plus NP membership can't be reweighted credibly.
+So no panel or reweighting is a board proxy, and with the private mix unknown, no single mixed number is honest. Every model
+read reports separately: bench v3 np (NP-database-member timsTOF), Enveda-180, pub, and NP-series QTOF where relevant,
+each with the NP-member flag as a stratum. Best-of-spellings stays the primary read and the one-representative read
+the bound beside it. A decision that wins on one stratum and loses on another goes to the lead with both numbers.

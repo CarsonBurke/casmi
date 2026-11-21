@@ -21,7 +21,7 @@ from casmi.inverse.pretrain import (
     effective_rank,
     pretrain_pool,
 )
-from casmi.molgraph import GraphStore, encode
+from casmi.molgraph import GraphStore, encode, graph_pairs
 from casmi.molstore import N_ATOM_FEAT
 
 SMILES = ["CCO", "c1ccccc1O", "CC(C)Cc1ccc(cc1)C(C)C(=O)O", "C1CC2CCC1C2", "[Na+].[Cl-]", "CCN.CC(=O)O",
@@ -116,8 +116,8 @@ def test_loss_trains_the_tower_and_the_mask_vector(graphs):
 
 def test_context_hides_the_types_of_bonds_touching_masked_atoms(graphs):
     views = SHAPE.views(SHAPE.collate(graphs, ROWS, 0.25, seed=0)[0])
-    pair, masked = views["g_pair"].long(), views["g_masked"]
-    ctx, hide = context_view(views["g_pair"], masked, hide_bonds=True)
+    pair, masked = graph_pairs(views), views["g_masked"]
+    ctx, hide = context_view(pair, masked, hide_bonds=True)
     m = masked.view(pair.shape[:2])
     touch = m[:, :, None] | m[:, None, :]
     spd, bond = pair // N_BOND_CODES, pair % N_BOND_CODES
@@ -131,7 +131,7 @@ def test_context_hides_the_types_of_bonds_touching_masked_atoms(graphs):
     assert edge.any() and hide[m_flat].all()
     assert torch.equal(hide[edge], torch.tensor([f in BOND_REVEALING for f in range(N_ATOM_FEAT)]).expand(int(edge.sum()), -1))
     assert not hide[~m_flat & ~edge].any()
-    plain_pair, plain_hide = context_view(views["g_pair"], masked, hide_bonds=False)
+    plain_pair, plain_hide = context_view(pair, masked, hide_bonds=False)
     assert torch.equal(plain_pair, pair) and torch.equal(plain_hide.any(-1), masked)
 
 

@@ -62,7 +62,7 @@ from casmi.inverse.data import pack_first_fit
 from casmi.inverse.model import TOWER_TOKENS, GraphTower, InverseConfig, hidden_matrices
 from casmi.inverse.objectives import SIGReg
 from casmi.inverse.train import DECOY, FOREIGN, HARD, OWNER, MoleculeData
-from casmi.molgraph import HEADER, GraphStore, pack_graphs, reset_graphs
+from casmi.molgraph import HEADER, GraphStore, graph_fields, graph_pairs, pack_graphs, reset_graphs
 from casmi.molstore import N_ATOM_FEAT
 from casmi.tb import SummaryWriter
 from casmi.training import GradNorms, lr_at, make_optimizers, set_lr_scale
@@ -119,13 +119,7 @@ class TowerShape:
         M, G, GL = self.mols, self.graph_rows, self.graph_row_len
         return {
             "mol_valid": (np.bool_, (M,)),
-            "g_feat": (np.uint8, (G * GL, N_ATOM_FEAT)),
-            "g_kind": (np.uint8, (G * GL,)),
-            "g_mol": (np.int16, (G * GL,)),
-            "g_pair": (np.uint8, (G, GL, GL)),
-            "g_mol_tok": (np.int32, (M,)),
-            "g_tok": (np.int32, (M, TOWER_TOKENS)),
-            "g_len": (np.int16, (M,)),
+            **graph_fields(G, GL, M, TOWER_TOKENS),
             "g_masked": (np.bool_, (G * GL,)),  # atom tokens hidden in the context view
             "sig_atoms": (np.int32, (self.atoms,)),  # atom tokens sampled for SIGReg
             "sig_mols": (np.int32, (M - 1,)),  # global tokens of the valid molecules
@@ -271,10 +265,11 @@ class TowerJEPA(nn.Module):
         """The loss, its parts (STATS) and the projections SIGReg saw (atom tokens, molecules)."""
         valid = batch["mol_valid"]
         masked = batch["g_masked"]
-        target, _ = self.tower.tokens(batch, len(valid), fingerprint=False)
-        pair, hide = context_view(batch["g_pair"], masked, self.hide_bonds)
-        context, context_mols = self.tower.tokens(batch | {"g_pair": pair}, len(valid), fingerprint=False, hide=hide,
-                                                  unknown=self.unknown)
+        pair = graph_pairs(batch)
+        target, _ = self.tower.tokens(batch, len(valid), fingerprint=False, pair=pair)
+        context_pair, hide = context_view(pair, masked, self.hide_bonds)
+        context, context_mols = self.tower.tokens(batch, len(valid), fingerprint=False, hide=hide,
+                                                  unknown=self.unknown, pair=context_pair)
         z, p = self.proj(target).float(), self.pred(context).float()
         w = masked.float() / masked.sum().clamp(min=1)
         pred_atoms = (w * (p - z).square().mean(-1)).sum()
