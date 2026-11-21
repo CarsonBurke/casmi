@@ -240,3 +240,9 @@ per agent unless the lead approves more. The lead reniced running pools to 19 on
   report it as a separate regime.
 - Don't assume the RR direction from decoy eligibility alone: changing negatives also moves rivals and shared
   representations. Every read states its regime. Archived incumbents (W1/.510, served c2) are labelled exposed.
+
+## CPU priority, corrected (omni2's finding)
+Under `systemd-run --user --scope` the `nice -n $((19 - $(nice)))` form doesn't hold: jobs were observed at nice 15 or
+-4, probably because ananicy-cpp re-applies niceness. For CPU-only jobs use the scope's cgroup instead:
+`systemd-run --user --scope -p CPUWeight=idle -p IOWeight=1 -p MemoryMax=<predicted peak + margin> -p MemorySwapMax=0 ...`
+(cpu.idle, which renicing can't undo). GPU-lease jobs keep the default CPUWeight. The worker limit is unchanged.
