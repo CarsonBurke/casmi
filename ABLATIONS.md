@@ -22743,3 +22743,24 @@ Caveats:
 - Looser analogues than the family definition could still leak.
 - e180's high top-5 rate means its stage-1 is confident. It does not show that e180's stage-1 was fitted the same
   way; I assumed the fold map rather than reading it from the run.
+
+**Result, `inc-nosub`, and serial refits.** e180 was logged as "noise-fix decision".
+- `inc-serial` reproduces `inc` bit for bit (max |Δ| 0 over every rung). The concurrent booster creation that
+  aborted m1-l2_10 did not alter the fits that finished.
+- `inc-nosub` against the incumbent's three-seed mean, +2q best-of, 600 rounds:
+
+  | population | Δ [95% family CI] | z (seed SD) |
+  |---|---|---|
+  | np·non | +.021 [+.005, +.040] | +13 |
+  | pub·non | +.005 [−.003, +.012] | +3.3 |
+  | np·member | −.009 [−.026, +.007] | −1.0 |
+  | pub·member | −.003 [−.009, +.002] | −1.6 |
+  | e180 C2 | −.006 [−.013, +.001] | −2.2 |
+  | e180·non | −.0035 | −3.2 |
+
+  At 200 rounds every population is within ±.005 except pub/C1 (+.012) and np/C1 (−.009).
+- So it fails the pre-registered "level within ±2 seed SD". Subsampling isn't only noise: removing it changes the
+  trade, more C3/non-member and less e180 and members, with growing fit like the λ/rounds frontier.
+- The seed SDs have 2 df, so the z values are rough, but the np·non interval excludes 0. nosub is not adopted as the
+  lab's base.
+- Per the rule, reads go to seed bags. The bag-k SDs come from `inc-s3`…`s7` (running).
