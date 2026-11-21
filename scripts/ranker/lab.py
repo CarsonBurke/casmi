@@ -295,6 +295,7 @@ class Arm:
     class_mix: dict = field(default_factory=lambda: dict(CLASS_MIX))
     features: str = "all"  # "all", "anagate", or a key of DROPS (`feature_view`)
     variant: str | None = None  # the feature matrices of VARIANTS/<variant> (`prep`; arm name "BASE:VARIANT")
+    constrain: str | None = None  # "prior_additive" (`constraints`)
 
 
 ANALOG_PREFIX = "anb_"  # the 25 spectral-analog features (anb_s1 and anb_{max,wmean,t1,tmax5} with their contexts)
@@ -304,6 +305,26 @@ GUIDED_CORE = ("guided_routes", "n_routes", "guided_sim")
 GUIDED_ALL = (*GUIDED_CORE, "guided", "guided_kind", "log_guided_seed_literature")
 DROPS = {"noana": lambda n: n.startswith(ANALOG_PREFIX), "noguide": lambda n: n in GUIDED_CORE,
          "noguide6": lambda n: n in GUIDED_ALL}
+
+
+# The popularity prior: PubChem's literature, patents, synonyms and CIDs, the combined prior relativised, the formula's
+# literature, PubChem membership. The diagnosis fork (ABLATIONS, e180 attribution) found fam-m1's np/pub gains
+# driven by these on pairs it newly fixes, and its e180 losses spread over the spectral features.
+PRIOR = lambda n: n.startswith(("log_pc_", "prior_")) or n in ("formula_literature", "in_pubchem")  # noqa: E731
+PRIOR_MONOTONE = ("log_pc_literature", "log_pc_synonyms", "prior_pct")
+
+
+def constraints(names: list[str], kind: str | None) -> dict:
+    """LightGBM params constraining the trees: "prior_additive" keeps the popularity prior in its own interaction set
+    (a tree reads the prior alone or the rest alone, so the prior adds to the evidence instead of gating it) and
+    makes the score non-decreasing in literature, synonyms and the prior's percentile."""
+    if kind is None:
+        return {}
+    assert kind == "prior_additive", kind
+    prior = [n for n in names if PRIOR(n)]
+    return {"interaction_constraints": [prior, [n for n in names if not PRIOR(n)]],
+            "monotone_constraints": [1 if n in PRIOR_MONOTONE else 0 for n in names],
+            "monotone_constraints_method": "advanced"}
 
 
 def feature_view(x: np.ndarray, names: list[str], view: str) -> tuple[np.ndarray, list[str]]:
@@ -360,6 +381,10 @@ ARMS |= {f"m1-{k}": Arm(folds="family", rounds=1500, wscale=SCALE, features=k) f
 ARMS |= {"inc-noguide": Arm(features="noguide"), "fam-noguide": Arm(folds="family", features="noguide"),
          "fam-noguide6": Arm(folds="family", features="noguide6"),
          "m1-noguide": Arm(folds="family", rounds=1500, wscale="mean1", features="noguide")}
+# Concurrent booster creation (before 299bcf7) corrupted the heap once: the phase-A arms refit serially, which must
+# reproduce their OOF exactly (deterministic=True). The prior kept additive (the diagnosis fork's proposal 2).
+ARMS |= {"inc-serial": Arm(), "fam-m1-serial": Arm(folds="family", rounds=2000, wscale="mean1"),
+         "m1-addprior": Arm(folds="family", rounds=1500, wscale="mean1", constrain="prior_additive")}
 # Fit-to-fit noise (lead): the same recipe at another seed (LightGBM's seed drives bagging and feature_fraction
 # draws; deterministic=True and fixed folds make everything else identical, `inc` reproducing S2o-nbL to 2.4e-7).
 ARMS |= {f"inc-s{s}": Arm(params={"seed": s}) for s in (1, 2)}
@@ -454,7 +479,7 @@ def fit(name: str) -> None:
             keys = np.concatenate([key_t[tr], key_t[aug_index[ag]]])
             assert (np.diff(qids) >= 0).all()
             x, view_names = feature_view(x, names, arm.features)
-            ds = rank._dataset(x, view_names, label, qids, weight, params)
+            ds = rank._dataset(x, view_names, label, qids, weight, params | constraints(view_names, arm.constrain))
             meta = objectives.ListMeta.build(qids, label, keys, weight, arm.per_row) if custom else None
             return ds, meta
 
@@ -465,8 +490,9 @@ def fit(name: str) -> None:
         # Dataset::GetMultiBinFromSparseFeatures under SerialTreeLearner::Init). Only the boosting rounds run in
         # parallel, one thread each; update() is a ctypes call, which releases the GIL.
         boosters, fobjs = [], []
+        view_names = feature_view(np.zeros((1, len(names)), np.float32), names, arm.features)[1]
         for ds, meta in built:
-            boosters.append(lgb.Booster(params=params, train_set=ds))
+            boosters.append(lgb.Booster(params=params | constraints(view_names, arm.constrain), train_set=ds))
             fobjs.append(objectives.OBJECTIVES[arm.objective](meta) if custom else None)
 
         def train(f: int):
@@ -640,7 +666,26 @@ def read(specs: list[str], ref: str, draws: int = 2000, scope: str = "all") -> d
             row[f"vs {r}"] = {o: [float(delta[:, j].mean()), *np.quantile(boot[:, j], (0.025, 0.975)).tolist()]
                               for j, o in enumerate(others)}
         res["units"][u] = row
+    res["guard"] = guard(res)
     return res
+
+
+GUARD_REF = "inc@600"  # the current stage 2 (S2o-nbL's recipe), against which the guard reads
+GUARD_E180_C2, GUARD_ANY = -0.010, -0.015  # lead's guard (ABLATIONS, "the concrete guard")
+
+
+def guard(res: dict) -> dict:
+    """Per arm, the lead's guard on the + 2q best-of deltas against GUARD_REF (point estimates): e180 C2 no worse than
+    GUARD_E180_C2, and no population or pool x class worse than GUARD_ANY; empty when the read's ref is another."""
+    if res["ref"] != GUARD_REF:
+        return {}
+    out = {}
+    for spec in res["units"]["e180·non"][f"vs {GUARD_REF}+2q"]:
+        d = {u: row[f"vs {GUARD_REF}+2q"][spec][0] for u, row in res["units"].items()}
+        worst = min(d, key=d.get)
+        e = d.get("e180/C2", 0.0)
+        out[spec] = {"pass": e >= GUARD_E180_C2 and d[worst] >= GUARD_ANY, "e180_C2": e, "worst": [worst, d[worst]]}
+    return out
 
 
 def show(res: dict) -> None:
@@ -651,6 +696,9 @@ def show(res: dict) -> None:
             d = row.get(f"vs {res['ref']}{suffix}", {}).get(k)
             ds = "" if d is None else f"  {d[0]:+.4f} [{d[1]:+.4f}, {d[2]:+.4f}]"
             print(f"   {k:30s} {v:.4f}{ds}")
+    for spec, g in res.get("guard", {}).items():
+        print(f"GUARD {spec:30s} {'PASS' if g['pass'] else 'FAIL'}  e180/C2 {g['e180_C2']:+.4f}  "
+              f"worst {g['worst'][0]} {g['worst'][1]:+.4f}")
 
 
 def curve(arms: list[str], scope: str = "all", read_as: str = "+2q") -> pl.DataFrame:
