@@ -151,11 +151,17 @@ def context(block: pl.DataFrame, cols: list[str]) -> np.ndarray:
     return block.select(e.cast(pl.Float32).alias(str(i)) for i, e in enumerate(exprs)).to_numpy(writable=True)
 
 
-def with_extra(cands: pl.DataFrame, path: Path, name: str) -> tuple[pl.DataFrame, list[str]]:
+def with_extra(cands: pl.DataFrame, path: Path, name: str,
+               columns: list[str] | None = None) -> tuple[pl.DataFrame, list[str]]:
     """`cands` with the score columns of parquet `path` (qid, ik14, numeric scores; (qid, ik14) unique; a row it lacks
-    is missing) joined in as `<name>.<column>`."""
+    is missing) joined in as `<name>.<column>`: all of them, or `columns` (a component's scores read as separate
+    arms)."""
     src = pl.read_parquet(path)
     cols = [c for c, d in src.schema.items() if c not in ("qid", "ik14") and d.is_numeric()]
+    if columns is not None:
+        if missing := set(columns) - set(cols):
+            raise ValueError(f"{path}: no numeric columns {sorted(missing)}")
+        cols = [c for c in cols if c in columns]
     if not cols or not {"qid", "ik14"} <= set(src.columns):
         raise ValueError(f"{path}: needs qid, ik14 and at least one numeric score column")
     src = src.select(pl.col("qid").cast(pl.UInt32), pl.col("ik14").cast(pl.String),
@@ -166,7 +172,7 @@ def with_extra(cands: pl.DataFrame, path: Path, name: str) -> tuple[pl.DataFrame
 
 
 def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path | None = None,
-         extra_train: Path | None = None) -> None:
+         extra_train: Path | None = None, columns: list[str] | None = None) -> None:
     """Feature matrices (scoring rows: every shortlist row; training rows: the held-row-filtered list, whose
     query-relative features `fit_boosters` computes without the held rows; cleared copies of the member-truth training
     queries), and for the base (variant None) the row and query tables and the families.
@@ -176,7 +182,8 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
     component's per-candidate scores (`with_extra`; strict on bench v3 dev: out of fold for the query, under stage 2's
     guards), each column adding the six `context` features, computed per table exactly as stage 2's own scores are
     (over the full list for scoring rows, the held-filtered list for training rows); `extra_train` the component's
-    training copy, read on the training rows in place of `extra` (as readout's guarded LR: `arm_candidates`)."""
+    training copy, read on the training rows in place of `extra` (as readout's guarded LR: `arm_candidates`); `columns`
+    the subset of the component's score columns to add (all by default)."""
     out = LAB if variant is None else VARIANTS / variant
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
@@ -196,8 +203,9 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
     extra_cols: list[str] = []
     train_cands = cands
     if extra is not None:
-        cands, extra_cols = with_extra(cands, extra, variant)
-        train_cands = cands if extra_train is None else with_extra(cands.drop(extra_cols), extra_train, variant)[0]
+        cands, extra_cols = with_extra(cands, extra, variant, columns)
+        train_cands = (cands if extra_train is None
+                       else with_extra(cands.drop(extra_cols), extra_train, variant, columns)[0])
     all_names = names + [f"{c}{s}" for c in extra_cols for s in CONTEXT]
 
     def blocks(table: pl.DataFrame, select: np.ndarray | None = None):
@@ -238,7 +246,7 @@ def prep(variant: str | None = None, neighbour: Path | None = None, extra: Path 
     full_rows = np.flatnonzero(~held)
     if variant is not None:
         assert (pl.read_parquet(LAB / "rows_train.parquet")["aug"].to_numpy() == member).all()
-        spec = {"neighbour": neighbour, "extra": extra, "extra_train": extra_train}
+        spec = {"neighbour": neighbour, "extra": extra, "extra_train": extra_train}  # columns: in extra_columns
         cov = {}
         if extra_cols:
             q = pl.read_parquet(LAB / "queries.parquet", columns=["qid", "pool"])
@@ -388,6 +396,10 @@ ARMS |= {
 }
 # The setup's own seed noise (e180's OOF SD changes once e180 is trained on).
 ARMS |= {f"e-inc-s{s}": Arm(folds="family", pools=E180, params={"seed": s}) for s in (1, 2)}
+# The release train's first component under the candidate recipe (omni-full b616ca30): ref_lr and ref_lr_nm as
+# variants over omni-full's anb_mk table (`variant mk`, `mk-lr`, `mk-lrnm`), read as `e-m1:mk-lr` against `e-m1:mk`;
+# beside them the membership-gated analog arm in the same recipe and table.
+ARMS |= {"e-m1-anagate": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, features="anagate")}
 # The winner's curse (lead): the candidate and its reference refitted on a fresh family-fold draw, quoted beside the
 # selection-time read.
 ARMS |= {"e-inc-f7": Arm(folds="family", pools=E180, fold_seed=7),
@@ -846,13 +858,14 @@ def main() -> None:
     ap.add_argument("--neighbour", type=Path, help="variant: replacement neighbour-analog table")
     ap.add_argument("--extra", type=Path, help="variant: a component's scores (qid, ik14, score columns)")
     ap.add_argument("--extra-train", type=Path, help="variant: the component's training copy")
+    ap.add_argument("--columns", nargs="+", help="variant: only these of the component's score columns")
     ap.add_argument("--read-as", default="+2q", choices=("+2q", "+2q~1", ""), help="curve: which read")
     args = ap.parse_args()
     if args.stage == "prep":
         prep()
-    elif args.stage == "variant":  # lab.py variant NAME [--neighbour P] [--extra P [--extra-train P]]
+    elif args.stage == "variant":  # lab.py variant NAME [--neighbour P] [--extra P [--extra-train P] [--columns C..]]
         (name,) = args.arms
-        prep(name, args.neighbour, args.extra, args.extra_train)
+        prep(name, args.neighbour, args.extra, args.extra_train, args.columns)
     elif args.stage == "fit":
         for a in args.arms:
             fit(a)
