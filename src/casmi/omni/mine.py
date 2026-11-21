@@ -111,7 +111,6 @@ NEAR, UNIFORM_ROWS, REACH_ROWS, MEMBERS, SPECTRA, HARD_SHARE = 32, 64, 64, 3, 2,
 # Serving's generated share of truth-formula negatives: the inverse cross head's top 2k on the served eval pool, .41
 # at 1k to .45 at 3k (`data/tmp/omniscale_20261120/k2share`; exposed inverse, selection-biased pool).
 GEN_SHARE = 0.43
-APPEND_CHUNK = 2048  # records a read-ahead: ~0.3 GB of cache spans in flight at the draw's density
 
 
 class ServedPool:
@@ -484,9 +483,12 @@ def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT 
         for f in ("spectra", "smiles.parquet", "smiles.json"):
             (dest / f).symlink_to((groups / f).resolve())
         subprocess.run(["cp", "-r", "--reflink=auto", groups / "packed", dest / "packed"], check=True)
-        rows = append_store(dest / "packed", MolStore(mol_cache()), at["idx"].to_numpy(), chunk=APPEND_CHUNK)
+        tally = []
+        rows = append_store(dest / "packed", MolStore(mol_cache()), at["idx"].to_numpy(), log=tally.append)
         assert (rows == at["row"].to_numpy()).all()
-        log_t("packed")
+        t = tally[0]
+        log_t(f"packed: {t['needed_bytes'] / 2**30:.1f} GiB of records, {t['read_bytes'] / 2**30:.1f} GiB read in "
+              f"{t['seconds']:.0f} s ({t['read_bytes'] / 2**30 / t['seconds']:.2f} GiB/s logical)")
     cands = (cands.join(at.select("smiles", srow="row"), on="smiles", how="left", maintain_order="left")
              .with_columns(row=pl.when(pl.col("src") == "list").then(pl.col("krow")).otherwise(pl.col("srow")))
              .drop("srow"))

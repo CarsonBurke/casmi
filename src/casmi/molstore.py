@@ -347,6 +347,12 @@ class MolStore:
         for column, off in columns:
             read_ahead(column, off[mols], off[mols + 1])
 
+    def column_file(self, name: str) -> tuple[Path, int] | None:
+        """The file holding column `name` and the byte offset of its entry 0, for reading it with system calls
+        (`kpack.append_store`'s gather); None for a column held in memory (an empty one)."""
+        m = self._mapped[name]
+        return (Path(m.filename), int(m.offset)) if isinstance(m, np.memmap) else None
+
     def _record_columns(self) -> list[tuple[np.ndarray, np.ndarray]]:
         """(map, row offsets) of every column holding variable-length records: what `read_ahead` reads."""
         return [(self._mapped[name], getattr(self, group)) for group, cols in GROUPS.items() if group is not None for name in cols]

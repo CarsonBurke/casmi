@@ -495,15 +495,18 @@ def test_read_ahead_asks_for_exactly_the_records_and_peaks_and_leaves_them_as_th
     assert all((np.array(x) == b).all() for x, b in zip((store.code, store.atom_feat, ps.mz, ps.feat), before, strict=True))
 
 
-@pytest.mark.parametrize("chunk", [8192, 1])
-def test_append_store_equals_packing_everything_at_once(packed, tmp_path, chunk):
-    """Packing some records then appending the rest, in place, gives the store packing them all at once, file by
-    file and byte for byte; the rows returned are the appended ones. Also packed a record a chunk."""
+@pytest.mark.parametrize("gather", [{}, {"block": 1, "gap": 1, "request": 1, "threads": 3}, {"block": 600, "gap": 64, "request": 256}])
+def test_append_store_equals_packing_everything_at_once(packed, tmp_path, gather):
+    """Packing some records then appending the rest (out of source order, one twice), in place, gives the store
+    packing them all at once, file by file and byte for byte; the rows returned are the appended ones. Also gathered
+    a record a block and a range a request, and through small gaps under a small request cap."""
     store, _ = packed
-    refs = [(store, i) for i in range(len(store))] + [(store, 1), (store, 0)]
+    refs = [(store, i) for i in range(len(store))] + [(store, 1), (store, 0), (store, 1)]
     pack_store(refs, tmp_path / "whole")
     pack_store(refs[:3], tmp_path / "grown")
-    rows = append_store(tmp_path / "grown", store, [m for _, m in refs[3:]], chunk)
+    tally = []
+    rows = append_store(tmp_path / "grown", store, [m for _, m in refs[3:]], **gather, log=tally.append)
+    assert tally[0]["records"] == len(refs) - 3 and tally[0]["read_bytes"] >= tally[0]["needed_bytes"] > 0
     assert rows.tolist() == list(range(3, len(refs)))
     for f in sorted((tmp_path / "whole").iterdir()):
         assert f.read_bytes() == (tmp_path / "grown" / f.name).read_bytes(), f.name
