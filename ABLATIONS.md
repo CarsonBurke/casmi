@@ -23934,3 +23934,14 @@ A red team (independent subagent) checked the first run. Three fixes went in bef
 - **The post-hoc offset** (unsupported rows at c = 3, i.e. supported rows are demoted unless their LR exceeds e^3) turns C2 positive. It costs C1 as much, leaving the board flat.
   - This is the library-rival veto trade-off in a milder form (librival's frozen veto: C2 +.018 / +.029, C1 -.50 / -.27).
   - A linear term in lib_lr cannot both demote moderate-LR library rivals and keep high-LR library truths, so the response has to be nonlinear and conditioned on the candidate's support. That is the matched ranker refit librival is running, not a fusion term.
+
+**Pre-registration: c2_q's fusion weight under librival's matched LR ranker** (`lrq.py`; librival 7dd6beb, `data/tmp/librival_20261121/continuous/{lr,lib}/oof.npy`, row-aligned raw OOF scores of the matched guarded rankers with and without the LR feature). librival's read is at fixed + 2q, where LR's raw np C2 gain (+.004) flips to -.012. + 2q was tuned for rankers without LR, and part of what q carried (library evidence) may now be inside the ranker.
+- For each ranker: z(s) + w z(q), w in {0, .5, 1, 1.5, 2, 3}, cross-fitted over the readout's 5 formula folds on the class-mix objective (np/pub), as cq.
+- Reads, each with a paired stratified bootstrap:
+  - LR at its fitted w against LIB at its fitted w (primary);
+  - LR against LIB at w = 2 (librival's read);
+  - each against strict S2o-nbL + 2q.
+- Regime: strict HELD_EXCLUDE, bench v3 dev, OOF.
+- **Predictions.**
+  - LR's fitted w is below LIB's in at least 3 of 5 folds.
+  - At fitted weights, LR minus LIB np C2 is at least -.004 (closing most of the -.012), with C1 at least -.005 and the board at least 0.
