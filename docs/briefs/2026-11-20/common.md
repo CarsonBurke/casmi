@@ -365,3 +365,31 @@ Two loader findings from omni2 (2026-11-21, commits 98bf9b5 and 78ff617 on omni2
   the collation, and the batches waiting in shm are invisible to rss, which caused the OOMs. Use `casmi.batchring`
   instead: fixed pinned shared slots that workers collate into in place.
 Result: omni's W1 read went from 215 s (182 s of it waiting on the loader) to 44 s (4 s waiting) under host load 95-115.
+
+## The board is NP/pub-like, and on NP our gains over the inverse come from the prior and c2 (lead, 2026-11-21)
+
+- **Board:**
+  - np_head read .390, so F = .765 and the e180-like share is about .03 (+-.1).
+  - rows_not_pubchem read .063.
+  - The hidden board is NP/pub-like. Enveda-specific results now weigh little.
+  - Details: kaggle's ABLATIONS entry; the joint (a, RR_a, RR_p) posterior is pending there.
+- **NP C2, bench v3 dev, strict, out of fold** (omni-full ABLATIONS 9adaba1). The stack reads .891 (S2o-lm+2q). Building it
+  up one group at a time:
+  - inverse + formula .672;
+  - + fwd/omni +.001;
+  - + analogue/libmatch +.024;
+  - + PRIOR +.160 raw (+.097 with 2q).
+  - PRIOR and c2 together make up .19-.22 of the .891. Neither is guard-clean: PRIOR has COCONUT selection (249/250), and c2
+    trained on the panel structures.
+  - About .70 is the believable upper bound for clean channels. Even that inherits stage 1's prior-reading top-500 cut.
+  - On e180, by contrast, fwd/omni add +.233.
+- **Bench's clean inverse alone:** .51 on NP dev and .84 on Enveda dev, flat across familiarity bands. The board's implied
+  present-truth RR is about .53-.56.
+- **Failure mechanism on present truths** (omni-full anatomy 871f633): a measured rival beats an unmeasured truth through
+  the analogue channel, because the rival matches its own reference. A library rival triples NP's failure rate (.10 to .34).
+- **Consequences:**
+  - The NP series panel is the development target.
+  - The open lever for the board is spectral reading on sparse NP/pub spectra, which today adds nothing over the inverse on
+    NP.
+  - The prior and c2 gains on internal panels should be treated as non-transferring until a guard-clean panel shows
+    otherwise.
