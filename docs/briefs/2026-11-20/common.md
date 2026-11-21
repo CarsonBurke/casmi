@@ -486,3 +486,23 @@ equal CPU weight, so about 40 of ours left the desktop roughly 1/40 of the machi
   throttled, and the whole slice slows. Fix the design rather than raise the cap.
 - **CPU is a cost, like GPU.** Price bulk CPU work in CPU-s before running it, as you do GPU-min. If a job is 10x its
   price, stop it and find out why. The writer did this with tautomer enumeration.
+
+## Release models train on all allowed data; the evaluation guards are for development only (lead, 2026-11-21)
+
+An independent audit of training data measured what the evaluation guards (series guard v2 plus the whole-source
+guard, src/casmi/data/held_panels.py:128-186) remove from training: 18.7% of all scans, but 51.4% of scans with
+NP-likeness above 1 against 5.1% below -1, 39% of RIKEN and 34% of QTOF, and 32% of NP-like molecules. NP chemistry
+sits in dense series, so a Tanimoto .70 neighbourhood around 3,294 panel truths catches a third of it. The 250
+Enveda-NP molecules, the only NP timsTOF data, are evaluation-only. Consistent with lost data, the clean inverse refit
+trails split-only inv_v3 by -.065 [-.112, -.021] on matched NP but ties it on e180 (-.003 [-.025, +.020]); recipe
+differences confound this.
+Rule: guards define development, selection and panel reads. Every model that ships is refit with the same recipe and
+step count on all allowed data: panel truths, eval and confirmation keys, and the np-examples. The same holds for
+masks that block evaluation-shortlist rows from training negatives (e2s/kgroups competitor mask). Held keys are not
+board molecules, so including them is legitimate for release. A line that ships a model states which data its release
+fit used.
+Also from the audit: about 15% of NP-like public spectra (26% of RIKEN) are below half explained by any subformula of
+their labelled molecule, against 0% for Enveda-180. NP-series queries whose best spectrum is below .8 explained hold
+about 30% of omni's outright losses. Part of "NP truths lose to unrelated structures" is label or calibration noise.
+14.5% of NP-like spectra are exact copies (MoNA 34%, MS-DIAL 50%). The 20 ppm precursor filter drops 7.3% of NP-like
+spectra, mostly correct records with rounded precursors.
