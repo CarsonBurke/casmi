@@ -21527,3 +21527,19 @@ Probe kinds:
   - Probe runs keep only the cut lists, and the probes release uses the compile cache, whose T4 parity has not been
     verified. Before any probe score is read, its 40-molecule commit output is checked against .510's
     `v4_out/submission.csv` at the kept positions.
+
+**`rows_not_pubchem` submitted (58641629, 2026-11-21 00:15 UTC), with the lead's approval for it alone.**
+- Commit log: "commit run answers 40 of 400 visible molecules", and "probe rows_not_pubchem: 815 of 1000 answers
+  kept, in 40 of 40 queries".
+- Parity (`scripts/kaggle/probe_parity.py`, against `w1.probed` applied to the T4 .510 lists):
+  - The probe's kept answers equal its own stage table's top 25 exactly (815 of 815).
+  - That table's order differs from .510's T4 run. Ranks 1-7 are identical in all 40 molecules. 55 of 1,000 answers
+    moved by 1-2 positions (all at rank 8 or below), and 2 crossed the 25 cut. 21 of 40 lists are affected.
+  - The cause is the writer stage's interleave order, whose scores are integer ranks, so these are not float ties. It
+    may come from the compile cache, which this release runs and .510 did not, or from T4 run-to-run variation. I have
+    not separated the two.
+  - Effect on a read: a truth at a moved position changes RR by .004 on average, so ≲ .002 on the board, against a
+    read SD of about .03. probe + complement = .510 holds to that tolerance, not exactly.
+  - The local dry run in `probe_checks.DRY` (2026-11-17) predates the scored release, and its lists share nothing with
+    v4's. Its visible-set checks stand as checks of the mask arithmetic only.
+- Pre-registered prediction: eval-like .12-.17; a ≈ .1-.2 with eval-like RR_a implies .035-.07.
