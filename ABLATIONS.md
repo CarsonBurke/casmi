@@ -21811,6 +21811,18 @@ direct .180).**
     of all pieces.
   - A pmi beats A canon on crossover-only truths (A's structure prior reads RR .075 on clean-z truths in K1).
 
+**Panel extension (lead: split crossover-only truths by whether the truth's series has training members).**
+- Clean z is series-absent by construction, so the read adds familiar-series contrasts:
+  - clean z_series (26; a training series member exists);
+  - a seeded sample of 250 clean z_mate (a held z structure shares a half-core).
+- Per truth, `series_members.py` counts A's measured training molecules that carry one of its half-cores (wpack2
+  train less every novel_z structure and twin). Both reads split crossover-only truths by members > 0.
+- The P(absent) split stays on clean z.
+- 964 queries instead of 688: GPU about 34 GPU-min (A about 9, F about 17-25), still inside the 45 GPU-min
+  envelope.
+- Prediction (P16): crossover-only truths with a training series member read RR (S1, C3) at least .10 above
+  series-absent ones, as A's direct rate does (mates .675 against clean z .18).
+
 What does not transfer: the served c2 is not A, and v3 dev is not novel_z. The read gives the shape of the split
 against P and whether crossover survives being listed beside the catalogue. Kaggle's board probe supplies P.
 
