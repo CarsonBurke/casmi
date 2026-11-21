@@ -10,8 +10,9 @@
   "enable_internet": false,
   "dataset_sources": [
     "marvintmb/casmi-assets",
-    "marvintmb/casmi-overlay-v10-guided",
-    "marvintmb/casmi-writer-c2-tail"
+    "marvintmb/casmi-overlay-s2o-nbl",
+    "marvintmb/casmi-writer-c2-slotfill",
+    "marvintmb/casmi-t4-qualification"
   ],
   "competition_sources": [
     "enveda-CASMI26-molecule-id-mass-spectra"
