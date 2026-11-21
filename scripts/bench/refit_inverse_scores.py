@@ -56,7 +56,8 @@ def partition(queries: Path, roster: Path, maximum: int) -> list[dict]:
     return chunks
 
 
-def worker_init(out: Path, layout: dict, bounds: list, cache_generation: dict) -> None:
+def worker_init(out: Path, layout: dict, bounds: list, cache_generation: dict, random_cache_reads: bool = False) -> None:
+    from casmi.cache import random_access
     from casmi.inverse import score
 
     global _packed, _blocks
@@ -68,6 +69,9 @@ def worker_init(out: Path, layout: dict, bounds: list, cache_generation: dict) -
     if (fp.generation(), graph.generation()) != (cache_generation["fp"], cache_generation["graph"]):
         raise ValueError("the inverse cache generation changed before collation")
     dataset.fps, dataset.graphs = score.FingerprintStore.cached(fp), score.GraphStore.cached(graph)
+    if random_cache_reads:
+        for records in (dataset.fps.idx, dataset.fps.val, dataset.graphs.data):
+            random_access(records)
     dataset.shape = score.InverseShape(**layout["shape"])
     dataset.blocks = bounds
     for key in (*LAYOUT, "n_formulas"):
@@ -80,12 +84,18 @@ def pack_block(block: int) -> dict:
     item = _blocks[block]
     item["chunks"] = [(data, int(n)) for data, n in item["chunks"]]
     path = _packed / "blocks" / f"{block:06d}.pt"
-    return {"block": block, "pairs": len(item["pair_cand"]), **save_block(item, path), "worker": usage.process()}
+    output = save_block(item, path)
+    counters = {}
+    if Path("/proc/self/io").is_file():
+        for key, value in (line.split(":", 1) for line in Path("/proc/self/io").read_text().splitlines()):
+            if key in {"read_bytes", "write_bytes"}:
+                counters[key] = int(value)
+    return {"block": block, "pairs": len(item["pair_cand"]), **output, "worker": usage.process() | counters}
 
 
 def prepare(queries: Path, roster: Path | None, spectra: SpectrumStore, config: dict, part: dict, out: Path, workers: int,
             fixture: bool = False, *, candidates: pl.DataFrame | None = None,
-            maximum_block_pairs: int | None = None) -> dict:
+            maximum_block_pairs: int | None = None, random_cache_reads: bool = False) -> dict:
     from casmi.cache import KeyIndex
     from casmi.inverse import score
     from scripts.bench.incumbent_replay import ordered_lookup
@@ -138,15 +148,18 @@ def prepare(queries: Path, roster: Path | None, spectra: SpectrumStore, config: 
     layout = {k: getattr(ds, k) for k in (*LAYOUT, "n_formulas")} | {"shape": asdict(ds.shape)}
     costs = usage.Workers()
     with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("forkserver"), initializer=worker_init,
-                             initargs=(out, layout, ds.blocks, generations)) as ex:
+                             initargs=(out, layout, ds.blocks, generations, random_cache_reads)) as ex:
         records = []
         for result in ex.map(pack_block, range(len(ds)), chunksize=1):
             costs.add(result.pop("worker"))
             records.append(result)
     if sum(r["pairs"] for r in records) != part["pairs"]:
         raise ValueError("the packed scan pairs differ from the plan")
+    io = {key: sum(row[key] for row in costs.last.values()) for key in ("read_bytes", "write_bytes")
+          if costs.last and all(key in row for row in costs.last.values())}
     return {"part": part, "rows": len(cands), "scans": len(spec_ids), "blocks": records, "layout": layout, "fixture": fixture,
-            "checkpoint_shape": {"max_peaks": config["max_peaks"], "model": asdict(cfg)}, "worker_usage": costs.report()}
+            "checkpoint_shape": {"max_peaks": config["max_peaks"], "model": asdict(cfg)},
+            "worker_usage": costs.report() | io, "random_cache_reads": random_cache_reads}
 
 
 def block_bounds(scans: np.ndarray, max_candidates: int, max_pairs: int) -> list[tuple[int, int]]:

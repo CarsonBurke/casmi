@@ -21137,3 +21137,19 @@ spool used COW and did sync its LZ4 writes. Apply NOCOW to each fresh
 empty native pack directory on Btrfs, preserve existing payloads and
 record the filesystem mode per part. Check the observed rate before
 attributing the read amplification or elapsed cost to output COW.
+
+An offset census of the 999,998-cell part 13 counts 229 MB of record
+payload across its 16 blocks. The three sparse fingerprint and graph
+arrays occupy 2.27 GB of 4 KiB pages, or 3.29/7.93 GB when coalesced
+across 16/64 KiB gaps. Three similar in-flight scopes showed up to
+64 GB of worker reads and 6.3–8.2M pages scanned in direct reclaim.
+The first NOCOW worker had already incurred substantial input reads
+before writing its first block. For fresh catalogue packs, apply
+`casmi.cache.random_access` to the three record maps and measure
+worker bytes. Preserve the same offsets, row order and native
+payload. The analytic I/O floor is 229 MB of records or 2.27 GB
+for page-aligned demand reads before filesystem compression and
+cross-block reuse. Expect a material decrease from 36–64 GB per
+million cells. Above roughly 6.8 GB, measure a storage-ordered gather
+with output row order restored. Keep the four existing CPU workers
+and 6 GiB per-scope cap. No additional GPU work or duplicate pack.
