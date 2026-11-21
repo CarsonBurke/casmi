@@ -31,6 +31,16 @@ What the reads identify, and what they do not:
     not identified. `--nh-scale` moves the pub and np cells' NP-head rate to show how e follows it.
   - The step S is nearly redundant with A: c2's writes gain on absent truths, so A already caps it.
 
+The floor probe (`floor_probe.py`: .510's answers only on queries whose every scan's minimum relative intensity
+clears a mask, the rest blank) is predicted under the posterior: a share phi of the board floored (every query kept,
+its RR less the floor's cost, .02), the rest kept at its cell's natural pass rate, so
+
+  probe(phi) = phi * F + (1 - phi) * M        F, M: the board's floored and masked credit (zero strata included)
+
+reported per mask and phi as the read's posterior predictive (the posterior's spread, the board's sampling noise and
+the run-to-run term). The natural pass rate differs about tenfold between pub and np, whose split the reads leave
+open, so M carries that split.
+
 What it cannot represent: hidden truths easier than eval's within a cell (RR above eval's), and chemistry outside the
 three pools; the zero stratum stands in for every kind of deficit (a uniform demotion moves the means alike and the
 variances less, so its intervals are a little wide). N's mask is read with the fused head's flags, which differ from
@@ -63,6 +73,10 @@ JITTER = {"T": 0.002, "A": 0.002, "N": 0.002, "S": 0.002 * np.sqrt(2)}  # run to
 GAPS = (-0.2, -0.1, 0.0, 0.1, 0.2, 0.3, 0.4, 0.5)
 NH_SCALES = (0.85, 1.15)
 SEED = 20261121
+FLOOR = DATA / "tmp/kaggle_20261120/population/floor_probe.parquet"  # floor_probe.py's per-query masks
+FLOOR_MASKS = ("all_scans_min_ge_0.001", "all_scans_min_ge_0.005", "all_scans_min_ge_0.01", "median_peaks_le_50")
+FLOOR_COST = 0.02
+PHIS = (0.0, 0.1, 0.25, 0.5, 1.0)
 SUMMARISED = ("a", "RR_a", "RR_p", "e_w_e180", "w_pub", "w_np", "z_a", "z_p", "F_np_head")
 
 
@@ -70,15 +84,16 @@ def frame() -> pl.DataFrame:
     """Per eval query: pool, absent (truth not in PubChem), rr (.510), nh (its head an NP row), d (.510 - .498)."""
     df, _ = lb_power.load()
     truth = population_probes.load().select(pl.col("qid").cast(pl.UInt32), "truth_pubchem")
-    df = df.join(truth, on="qid", validate="1:1")
+    masks = pl.read_parquet(FLOOR, columns=["qid", *FLOOR_MASKS]).with_columns(pl.col("qid").cast(pl.UInt32))
+    df = df.join(truth, on="qid", validate="1:1").join(masks, on="qid", validate="1:1")
     assert df.height == 2750
-    return df.select("pool", absent=~pl.col("truth_pubchem"), rr="rel510", nh="np_head",
+    return df.select("pool", *FLOOR_MASKS, absent=~pl.col("truth_pubchem"), rr="rel510", nh="np_head",
                      d=pl.col("rel510") - pl.col("gate_no_insert"))
 
 
 def cells(df: pl.DataFrame, rng: np.random.Generator | None = None, nh_scale: float = 1.0) -> tuple:
-    """Per (pool, status) cell, pools x (absent, present): E[v] and E[v v'] of v = (rr, rr * absent, rr * nh, d), and
-    the cell's mean RR. `rng`: each cell's queries resampled with replacement. `nh_scale`: the pub and np cells'
+    """Per (pool, status) cell, pools x (absent, present): E[v] and E[v v'] of v = (rr, rr * absent, rr * nh, d, the
+    floored RR max(rr - FLOOR_COST, 0), then rr * mask for each of FLOOR_MASKS), and the cell's mean RR. `rng`: each cell's queries resampled with replacement. `nh_scale`: the pub and np cells'
     NP-head rate scaled by flipping queries' flags at random (down: NP heads cleared; up: others set, at most all),
     so the moments stay those of a real set of queries."""
     flips = np.random.default_rng([SEED, int(nh_scale * 1000)])
@@ -96,7 +111,8 @@ def cells(df: pl.DataFrame, rng: np.random.Generator | None = None, nh_scale: fl
                     nh = nh & (u < nh_scale)
                 else:
                     nh = nh | (u < min(share * (nh_scale - 1) / (1 - share), 1.0))
-            v = np.stack([r, r * absent, r * nh, x["d"].to_numpy()], 1)
+            v = np.stack([r, r * absent, r * nh, x["d"].to_numpy(), np.clip(r - FLOOR_COST, 0, None),
+                          *(r * x[m].to_numpy() for m in FLOOR_MASKS)], 1)
             m1.append(v.mean(0))
             m2.append(v.T @ v / len(v))
             rr.append(float(r.mean()))
@@ -128,7 +144,16 @@ def sample(reads: dict[str, float], cell: tuple, draws: int, rng: np.random.Gene
                      + len(use) * np.log(2 * np.pi))
     derived = {"a": a, "RR_a": (1 - za) * (w @ rr[:, 0]), "RR_p": (1 - zp) * (w @ rr[:, 1]), "e_w_e180": w[:, 2],
                "w_pub": w[:, 0], "w_np": w[:, 1], "z_a": za, "z_p": zp, "F_np_head": (k @ m1[:, 2]) / (k @ m1[:, 0])}
-    return {"loglik": loglik, "derived": derived, "predicted": {READS[i]: mean[:, j] for j, i in enumerate(use)}}
+    floor = {}
+    floored = len(READS)  # v's floored-RR column; the masks follow it
+    for j, mask in enumerate(FLOOR_MASKS, floored + 1):
+        for phi in PHIS:
+            # Per query a floored row with probability phi, else a masked one: the mixture's mean and board variance.
+            mu = phi * (k @ m1[:, floored]) + (1 - phi) * (k @ m1[:, j])
+            second = phi * (k @ m2[:, floored, floored]) + (1 - phi) * (k @ m2[:, j, j])
+            floor[f"{mask}|{phi}"] = (mu, (second - mu**2) / N_BOARD + JITTER["T"] ** 2)
+    return {"loglik": loglik, "derived": derived, "predicted": {READS[i]: mean[:, j] for j, i in enumerate(use)},
+            "floor": floor}
 
 
 def pooled(samples: list[dict]) -> dict:
@@ -155,9 +180,15 @@ def pooled(samples: list[dict]) -> dict:
         out[name] = {"mean": float(p @ v), "q05": q(v, 0.05), "q50": q(v, 0.5), "q95": q(v, 0.95),
                      "median_sd_over_resamples": float(np.std(medians)) if len(samples) > 1 else None}
     predicted = {r: float(p @ np.concatenate([s["predicted"][r] for s in samples])) for r in samples[0]["predicted"]}
+    noise = np.random.default_rng([SEED, 1]).standard_normal(len(p))  # one draw of the board per posterior draw
+    floor = {}
+    for key in samples[0]["floor"]:
+        mu = np.concatenate([s["floor"][key][0] for s in samples])
+        read = mu + np.sqrt(np.concatenate([s["floor"][key][1] for s in samples])) * noise
+        floor[key] = {"expected": q(mu, 0.5), "read_q05": q(read, 0.05), "read_q50": q(read, 0.5), "read_q95": q(read, 0.95)}
     loglik = np.concatenate([s["loglik"] for s in samples])
     return {"ess": float(1 / (p**2).sum()), "draws": int(len(p)), "resamples": len(samples),
-            "log_marginal": float(logsumexp(loglik) - np.log(len(loglik))), "posterior": out, "predicted_reads": predicted}
+            "log_marginal": float(logsumexp(loglik) - np.log(len(loglik))), "posterior": out, "predicted_reads": predicted, "floor_probe": floor}
 
 
 def main() -> None:
@@ -201,6 +232,12 @@ def main() -> None:
         print(line(f"gap {g}", r))
     for f, r in report["nh_scale"].items():
         print(line(f"nh_scale {f}", r))
+    for name in ("two_reads", "two_reads_tied"):
+        print(f"floor probe under {name}: read median [90% predictive] per phi")
+        for mask in FLOOR_MASKS:
+            cells_ = [f"{phi}: {v['read_q50']:.3f} [{v['read_q05']:.3f}, {v['read_q95']:.3f}]"
+                      for phi in PHIS for v in [report[name]["floor_probe"][f"{mask}|{phi}"]]]
+            print(f"  {mask:24s}", "  ".join(cells_))
 
 
 if __name__ == "__main__":
