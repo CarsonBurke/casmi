@@ -39,8 +39,10 @@ AMP = {"bf16": "bfloat16", "fp16": "float16"}
 
 def pack(table: pl.DataFrame, queries: pl.DataFrame, spectra, out: Path, workers: int, log=print) -> dict:
     """`out`/packed (PackedStore: row i the i-th distinct SMILES of `table`), `out`/spectra (PackedSpectra of every
-    query spectrum, with F0's peak features), `out`/table.parquet (`table` with `row`, its store row) and
-    `out`/queries.parquet (qid, spectra)."""
+    query spectrum, with F0's peak features), `out`/table.parquet (`table` with `row`, its store row, and
+    `ok`, a usable record and a query with spectra), `out`/queries.parquet (qid, spectra) and `out`/build.json (with
+    `store`, the spectrum store whose raw peak counts omni reads): `casmi.omni.evaluate`'s table layout, so its
+    `score --out` reads the same directory."""
     import torch
 
     from casmi.e2s.kgroups import FWD_V2
@@ -61,8 +63,12 @@ def pack(table: pl.DataFrame, queries: pl.DataFrame, spectra, out: Path, workers
     shutil.rmtree(out / "records")
     featurised = time.monotonic()
     row = smiles.to_frame().with_row_index("row").with_columns(pl.col("row").cast(pl.Int64))
-    table.join(row, on="smiles", how="left", maintain_order="left").write_parquet(out / "table.parquet")
     q = queries.select(pl.col("qid").cast(table.schema["qid"]), pl.col("spectra").cast(pl.List(pl.Int64)))
+    usable = np.load(out / "packed/status.npy") != 2  # `casmi.molstore`'s status of a structure without a record
+    t = table.join(row, on="smiles", how="left", maintain_order="left")
+    n_spectra = t.select("qid").join(q.select("qid", n=pl.col("spectra").list.len()), on="qid", how="left",
+                                     maintain_order="left")["n"].fill_null(0).to_numpy()
+    t.with_columns(ok=pl.Series(usable[t["row"].to_numpy()] & (n_spectra > 0))).write_parquet(out / "table.parquet")
     q.write_parquet(out / "queries.parquet")
     ids = np.unique(np.concatenate([np.asarray(s, np.int64) for s in q["spectra"].to_list()]))
     _, cfg = load_model(FWD_V2, torch.device("cpu"))
@@ -74,9 +80,9 @@ def pack(table: pl.DataFrame, queries: pl.DataFrame, spectra, out: Path, workers
     packed.feat = np.concatenate([fdata.spectrum(view, int(i)).feat for i in ids])
     packed.save(out / "spectra")
     report = {"rows": table.height, "queries": q.height, "structures": len(smiles), "spectra": len(ids),
-              "records_unusable": int((np.load(out / "packed/status.npy") == 2).sum()),
+              "records_unusable": int((~usable).sum()), "store": str(spectra.path),
               "featurise_s": featurised - start, "seconds": time.monotonic() - start}
-    (out / "pack.json").write_text(json.dumps(report, indent=1) + "\n")
+    (out / "build.json").write_text(json.dumps(report, indent=1) + "\n")
     log(json.dumps(report))
     return report
 
