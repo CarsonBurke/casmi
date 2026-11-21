@@ -525,36 +525,47 @@ def membership_scale(cands: pl.DataFrame, queries: pl.DataFrame, pools: dict) ->
     return q.select("qid", "scale")
 
 
-def arm_candidates(arm: Arm, net: str | None, b: Bench) -> tuple[pl.DataFrame, pl.DataFrame]:
+def arm_candidates(arm: Arm, net: str | None, b: Bench, release: bool = False) -> tuple[pl.DataFrame, pl.DataFrame]:
     """(the table `arm` scores, the table it trains on): `candidates` with its neighbour table, and for an arm keeping
-    LR, `ref_lr` from `LIB_LR`'s full and guarded copies (the same table otherwise)."""
+    LR, `ref_lr` from `LIB_LR`'s full copy and, for a dev fit, its guarded copy on the training rows (the same table
+    otherwise)."""
     cands = candidates(net, neighbour=arm.neighbour)
     if "LR" not in arm.keep:
         return cands, cands
     keys = shortlist_keys(b, cands)
-    return with_ref_lr(cands, keys, LIB_LR / "bench_lr.parquet"), with_ref_lr(cands, keys, LIB_LR / "bench_lr_fit.parquet")
+    scored = with_ref_lr(cands, keys, LIB_LR / "bench_lr.parquet")
+    return scored, scored if release else with_ref_lr(cands, keys, LIB_LR / "bench_lr_fit.parquet")
 
 
-def fit(omni: str, name: str) -> None:
+def fit_dir(arm: Arm, omni: str, release: bool = False) -> Path:
+    """Where an arm's fit lives: `OUT/<network>`, its release fit under `release/` there."""
+    out = OUT / (network_of(arm, omni) or "base")
+    return out / "release" if release else out
+
+
+def fit(omni: str, name: str, release: bool = False) -> None:
     """Arm `name`'s boosters and OOF scores over the shortlist (`OUT/<network>/<name>.npy`, its record beside; an
-    arm without omni's families under `base`, shared by every network)."""
+    arm without omni's families under `base`, shared by every network). With `release`, the fit that ships
+    (common.md 6c77cb7): the same recipe, folds and rounds on all allowed data, every bench query of the training
+    pools and every row (no `trainable` filter, no `held_rows`, LR's full copy), under `fit_dir(..., release=True)`;
+    its OOF scores are not a dev read."""
     arm = ARMS[name]
     net = network_of(arm, omni)
-    out = OUT / (net or "base")
+    out = fit_dir(arm, omni, release)
     out.mkdir(parents=True, exist_ok=True)
     if (out / f"{name}.npy").exists():
         return
     t0 = time.time()
     with usage.Scope(whole=True) as scope:
         b = bench()
-        cands, train = arm_candidates(arm, net, b)
+        cands, train = arm_candidates(arm, net, b, release)
         folds = fold_map(b)
-        ok = b.queries["qid"].filter(pl.Series(trainable(b)))
+        ok = b.queries["qid"] if release else b.queries["qid"].filter(pl.Series(trainable(b)))
         queries = read_queries(DATA / "splits/queries.parquet")
         drop, params = arm_features(arm, rank.features(cands.head(0))[1])
         train_q = queries.filter(pl.col("qid").is_in(ok.implode()))
         scale = membership_scale(cands, train_q, arm.pools) if arm.balance else None
-        held = held_rows(b, cands)
+        held = np.zeros(cands.height, bool) if release else held_rows(b, cands)
         boosters = rank.fit_boosters(
             train.filter(~pl.Series(held)), train_q, FOLDS, 600, params=params, max_neg=2000,
             drop=tuple(drop), pools=arm.pools, non_np_share=0.22, hard_neg=500, hard_by="joint_mean",
@@ -567,7 +578,7 @@ def fit(omni: str, name: str) -> None:
         booster.save_model(str(out / f"{name}_fold{f}.txt"))
     rec = {"arm": name, "spec": {"keep": arm.keep, "constraints": arm.constraints, "objective": arm.objective,
                                  "pools": arm.pools, "balance": arm.balance, "class_mix": arm.class_mix,
-                                 "neighbour": str(arm.neighbour)},
+                                 "neighbour": str(arm.neighbour), "release": release},
            "features": boosters[0].feature_name(), "trained_queries": int(ok.len()),
            "held_rows_dropped": int(held.sum()), "wall_s": time.time() - t0,
            "usage": scope.report()}
@@ -803,12 +814,13 @@ def panel(omni: str, arms: list[str], table: Path, work: Path, answers: Path) ->
         print(f"{name}: {len(s)} rows scored", flush=True)
 
 
-def ship(omni: str, name: str, model_dir: Path) -> None:
+def ship(omni: str, name: str, model_dir: Path, release: bool = False) -> None:
     """Arm `name`'s five fold boosters as a served ranker (`casmi.rank.save_boosters`: a managed ensemble under a
     receipt binding its candidate table, omni's score tables, the fold map and the recipe), scored at serve time by
     their mean (`casmi.rank.predict`), and `serve.json` beside it: the feature order, the raw columns each serve-time
     input must supply and where they came from in training, and the late c2 fusion the read applied. Checks that
-    `rank.predict` on the training table, each query by its held-out fold, reproduces the arm's OOF scores."""
+    `rank.predict` on the training table, each query by its held-out fold, reproduces the arm's OOF scores. With
+    `release`, ships the arm's release fit (`fit(..., release=True)`) and states the data it used."""
     import lightgbm as lgb
 
     from casmi.analogs import FEATURES as ANALOG_FEATURES
@@ -818,7 +830,7 @@ def ship(omni: str, name: str, model_dir: Path) -> None:
     if "LR" in arm.keep:
         raise NotImplementedError(f"{name} reads ref_lr, which no serve-time path computes yet")
     net = network_of(arm, omni)
-    out = OUT / (net or "base")
+    out = fit_dir(arm, omni, release)
     boosters = [lgb.Booster(model_file=str(out / f"{name}_fold{f}.txt")) for f in range(FOLDS)]
     b = bench()
     folds = fold_map(b)
@@ -852,6 +864,10 @@ def ship(omni: str, name: str, model_dir: Path) -> None:
         "late_fusion": {"with": "c2's native q", "how": "casmi.fusion.fused within (query, formula), z(score) + 2 z(q) "
                         "(readout.fuse_q, the release's +2q)"},
         "oof_parity_max_abs": gap, "trained_queries": record["trained_queries"], "pools": record["spec"]["pools"],
+        "training_data": ("release fit (common.md 6c77cb7): every bench v3 dev query of the pools and every shortlist row, "
+                          "the held panels' and confirmation panel's queries and keys included; its OOF is no dev read"
+                          if record["spec"].get("release") else
+                          "dev fit: queries and rows the held panels' guard or the Enveda confirmation panel hold excluded"),
     }
     if "ANB" in arm.keep:
         anb = [f for f in features if f.startswith("anb_")]
@@ -892,10 +908,11 @@ def main() -> None:
     ap.add_argument("--table", type=Path, help="panel: omni's panel table (data/e2s/omni/enveda-s1)")
     ap.add_argument("--work", type=Path, help="panel: bench's incumbent work directory for the panel block")
     ap.add_argument("--panel", type=Path, help="panel: the panel's input directory (data/bench/enveda-series/input-v1)")
+    ap.add_argument("--release", action="store_true", help="fit, ship: the release fit on all allowed data (6c77cb7)")
     ap.add_argument("--pools", default="np,pub", help="fuse: the pools whose queries fit the prior's weight")
     args = ap.parse_args()
     if args.stage == "ship":  # arms: ARM MODEL_DIR
-        ship(args.omni, args.arms[0], Path(args.arms[1]))
+        ship(args.omni, args.arms[0], Path(args.arms[1]), args.release)
     elif args.stage == "panel":
         panel(args.omni, args.arms, args.table, args.work, args.panel)
     elif args.stage == "assemble":
@@ -911,7 +928,7 @@ def main() -> None:
         if unknown:
             ap.error(f"unknown arms {sorted(unknown)}")
         for name in args.arms or list(ARMS):
-            fit(args.omni, name)
+            fit(args.omni, name, args.release)
     else:
         show(read(args.omni))
 
