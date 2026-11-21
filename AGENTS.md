@@ -97,19 +97,12 @@ problem, not a style problem.
 - Scratch lives in the experiment's `data/tmp/<topic>_<date>/`; delete it when the experiment's entry is
   written, keeping only what the entry cites.
 
-# Lead
+# Speed is everyone's job
 
-The rules above are only as good as their enforcement. The lead enforces them every cycle, without being asked.
-These duties don't lapse with compaction or a new lead session.
-- Run `python scripts/host/lead_audit.py` at the start of each lead cycle and after any burst of approvals. It shows
-  host CPU by worktree and job, and each branch's commits not in main and main commits it lacks.
-- Every casmi job above about a core is one whose price you have seen against its analytic minimum. If you haven't
-  seen it, ask the owner. If the job is far past its price, stop it.
-- A price is a claim to check, not a fact to relay. Before approving budget above about 10 GPU-min or 2k CPU-s,
-  require the profile (where the time goes), the analytic minimum, and why the gap can't close. Recurring offenders
-  to check for: per-arm rebuilds of data that depends only on the dataset; CPU loaders that stall when the host is
-  busy; random reads from stores larger than free RAM; padding; recomputing per-structure chemistry that a store
-  should serve; cold compiles from shapes that aren't size-classed.
-- An established speedup, bug fix or accuracy gain that sits on a branch is a defect. Merge it, or record why not,
-  within the cycle it's established. Worktrees far behind main get main merged in when main carries fixes that
-  matter for their work. Once a branch is fully merged or dead, delete it and its worktree.
+Every agent makes its own paths fast, continuously, as part of the work. Don't wait to be asked or approved, and
+don't treat it as a separate project. Before you run anything expensive, profile it, find the analytic minimum, and
+close the gap. When you touch code that's slow, make it fast. When you notice another line's path is wasteful, tell
+that line. A speedup you've proved goes to main in the same cycle, so every line gets it.
+
+The lead runs `python scripts/host/lead_audit.py` each cycle as a cheap check: CPU by worktree and job, and branch
+work stranded off main. It's a check, not a gate. Merge established speedups, fixes and gains, and delete dead branches.
