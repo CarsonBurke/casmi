@@ -26,6 +26,7 @@ import os
 import threading
 import time
 import uuid
+from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -612,6 +613,15 @@ def rows_id(path: Path) -> str | None:
     return json.loads((Path(path) / "packed.json").read_text()).get("rows_id")
 
 
+def _open_each(stack: ExitStack, paths: dict, flags: int) -> dict:
+    """Each of `paths` opened (os.open) with `flags`, closed when `stack` unwinds, however far the opening got."""
+    fds = {}
+    for name, path in paths.items():
+        fds[name] = os.open(path, flags)
+        stack.callback(os.close, fds[name])
+    return fds
+
+
 def permute_store(src: Path, out: Path, order: np.ndarray, first: int = 0, chunk: int = PERMUTE_CHUNK,
                   window: int = PERMUTE_WINDOW, threads: int = GATHER_THREADS, request: int = GATHER_REQUEST,
                   log=None) -> None:
@@ -658,8 +668,8 @@ def permute_store(src: Path, out: Path, order: np.ndarray, first: int = 0, chunk
     starts = {name: _data_start(src / f"{name}.npy") for name, _, _ in cols}
     swept = written = 0
     with ThreadPoolExecutor(threads) as pool:
-        fds = {name: os.open(src / f"{name}.npy", os.O_RDONLY) for name, _, _ in cols}
-        try:
+        with ExitStack() as stack:
+            fds = _open_each(stack, {name: src / f"{name}.npy" for name, _, _ in cols}, os.O_RDONLY)
             for c0, c1 in _cuts(per_src, chunk):
                 r0, r1 = first + c0, first + c1
                 w = win_of_src[c0:c1]
@@ -685,11 +695,9 @@ def permute_store(src: Path, out: Path, order: np.ndarray, first: int = 0, chunk
                             with open(buckets / f"{win}.{name}", "ab") as f:
                                 f.write(staged[a:b].data)
                     swept += len(buf)
-            for name in fds:
-                os.close(fds[name])
-            fds = {}
-            t1 = time.monotonic()
-            fds = {name: os.open(part / f"{name}.npy", os.O_RDWR) for name, _, _ in cols}
+        t1 = time.monotonic()
+        with ExitStack() as stack:
+            fds = _open_each(stack, {name: part / f"{name}.npy" for name, _, _ in cols}, os.O_RDWR)
             for win, (j0, j1) in enumerate(wins):
                 d0, d1 = first + j0, first + j1
                 srcs = np.sort(order[d0:d1])  # the bucket's rows: the window's, in source order
@@ -715,9 +723,6 @@ def permute_store(src: Path, out: Path, order: np.ndarray, first: int = 0, chunk
                     written += len(placed)
             for fd in fds.values():
                 os.fsync(fd)
-        finally:
-            for fd in fds.values():
-                os.close(fd)
     buckets.rmdir()
     for g, o in new_offs.items():
         np.save(part / f"{g}.npy", o)
