@@ -110,7 +110,8 @@ def run(a, history: Path) -> None:
     costs["peaks"] = donor_phase(a, history, "peaks", a.work / "forward-peaks/manifest.json", cap, 2, common)
     shutil.rmtree(warm / "native/blocks", ignore_errors=True)
     costs["readout"] = donor_phase(a, history, "readout", a.work / "forward-scores/manifest.json", 180, 3, common)
-    stage(scoped("scripts.bench.refit_rank", "fit-stage2", "--data", a.data, "--work", a.work, "--workers", 4),
+    stage(scoped("scripts.bench.refit_rank", "fit-stage2", "--data", a.data, "--work", a.work, "--workers", 4,
+                 memory_max="12G"),
           a.work / "fit-stage2")
     receipt.write(a.work / "full-w1-cost.json", {"inverse_driven": budget, "forward_gpu_s": costs,
                                                 "total_gpu_s": budget["total_gpu_s"] + sum(costs.values())})

@@ -36,7 +36,7 @@ def run(a) -> None:
         phases = ("fit-base", "guide") if name == "base" else ("fit-guided", "fit-no-f")
         for phase in phases:
             command = scoped("scripts.bench.refit_rank", phase, "--data", a.data, "--work", work,
-                             "--reference", a.home / "reference", "--workers", a.rank_workers)
+                             "--reference", a.home / "reference", "--workers", a.rank_workers, memory_max="12G")
             stage(command, work / phase)
     cpu = {"inverse_fit": found["cpu_s"]}
     for name in ("base", "guided"):

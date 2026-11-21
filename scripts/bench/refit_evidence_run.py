@@ -23,11 +23,12 @@ COMPILER_ENV = {"TORCHINDUCTOR_CACHE_DIR": str(COMPILER / "inductor"),
                 "NUMBA_CACHE_DIR": str(COMPILER / "numba")}
 
 
-def scoped(module: str, *args, gpu: bool = False) -> list[str]:
+def scoped(module: str, *args, gpu: bool = False, memory_max: str = "6G") -> list[str]:
     target = 10 if gpu else 19
     scope = ["systemd-run", "--user", "--scope"]
     if not gpu:
-        scope.append("--property=CPUWeight=25")
+        scope.extend(("--property=CPUWeight=idle", "--property=IOWeight=1",
+                      f"--property=MemoryMax={memory_max}", "--property=MemorySwapMax=0"))
     return [*scope, "env",
             f"PYTHONPATH={ROOT / 'src'}:{ROOT}", "POLARS_MAX_THREADS=2", "OPENBLAS_NUM_THREADS=1", "OMP_NUM_THREADS=1",
             "NUMBA_NUM_THREADS=2", "TORCHINDUCTOR_COMPILE_THREADS=2",

@@ -61,7 +61,9 @@ then
 fi
 case "$phase" in
     prepare|bind-base|pack-base|base-cpu|guide|bind-guided|pack-guided|shortlist|pack-forward|readout-pack|rank-stage2|writer-pack|writer-read-post|writer-written-pack|writer-written-post|writer|issue|compare|catalogue-q)
-        exec systemd-run --user --scope --property=CPUWeight=25 "${runtime[@]}" 19 "${command[@]}"
+        exec systemd-run --user --scope --property=CPUWeight=idle --property=IOWeight=1 \
+            --property="MemoryMax=${CASMI_BENCH_MEMORY_MAX:-6G}" --property=MemorySwapMax=0 \
+            "${runtime[@]}" 19 "${command[@]}"
         ;;
     inverse-base|inverse-guided|stage2|readout|writer-read|writer-decode|writer-written-read)
         limit=${5:?GPU phases require a projected lease limit}
