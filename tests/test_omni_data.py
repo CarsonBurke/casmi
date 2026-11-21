@@ -863,3 +863,34 @@ def test_query_read_units_hold_each_query_whole_and_encode_its_cells(kg, queries
         odata.QueryReadCollator(store, ps, dataclasses.replace(sh, units=3), raw)(rs, 0)
     with pytest.raises(ValueError, match="per-query read shape"):
         odata.QueryReadCollator(store, ps, dataclasses.replace(sh, drop=True), raw)
+
+
+def test_floored_steps_read_each_spectrum_through_its_drawn_block_of_the_floor_pack(kg, tmp_path):
+    """With the floors on (`casmi.omni.floors`), a step drawn wholly as recorded is the base pack's step byte for byte,
+    and a step drawn wholly floored is its batches collated through their drawn blocks, which thin some spectra."""
+    from casmi.omni import floors as fl
+
+    store, ps, g, lists, us, nll, sh = unit_batch(kg)
+    ps.save(tmp_path / "spectra")
+    n = len(ps.off) - 1
+    src = tmp_path / "store"  # a source store recording the packed peaks (intensity is w ** (1 / power))
+    src.mkdir()
+    np.save(src / "peak_off.npy", np.asarray(ps.off))
+    np.save(src / "intensity.npy", (np.asarray(ps.w, np.float64) ** (1 / fl.PEAK_POWER)).astype(np.float32))
+    fl.build(tmp_path / "spectra", tmp_path / "floors", src, log=lambda _: None)
+    pack = PackedSpectra.load(tmp_path / "floors")
+    plan = SimpleNamespace(nll=SimpleNamespace(batch=lambda s: nll), rank=SimpleNamespace(batch=lambda s: us),
+                           comb_bucket=np.zeros(8, np.int64))
+
+    def steps(collator, a=0, e=4):
+        return [x["buf"].numpy().tobytes() for _, _, x in odata.OmniStepBatches(plan, [collator], a, e, True)]
+
+    recorded = fl.FloorDraw(n, len(fl.FLOORS), none=1.0)
+    assert steps(OmniCollator(store, pack, sh, g, lists, floors=recorded)) == steps(OmniCollator(store, ps, sh, g, lists))
+    floored = fl.FloorDraw(n, len(fl.FLOORS), none=0.0)
+    (got,) = steps(OmniCollator(store, pack, sh, g, lists, floors=floored), 2, 3)
+    hand = OmniCollator(store, pack, sh, g, lists)(*floored.batches((nll, us), 2), step=2)["buf"].numpy()
+    assert got == hand.tobytes()
+    base = sh.views(OmniCollator(store, ps, sh, g, lists)(nll, us, step=2)["buf"].numpy())
+    thin = sh.views(hand)
+    assert (thin["s_peaks"] <= base["s_peaks"]).all() and thin["s_peaks"].sum() < base["s_peaks"].sum()

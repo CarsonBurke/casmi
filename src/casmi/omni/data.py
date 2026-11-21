@@ -900,8 +900,9 @@ class OmniCollator:
 
     def __init__(self, store: PackedStore, spectra: PackedSpectra, shape: OmniShape, g: Groups,
                  lists: Lists | None = None, prior: tuple[np.ndarray, np.ndarray] | None = None,
-                 raw_peaks: np.ndarray | None = None, dropout: float = 0.0, seed: int = 0):
+                 raw_peaks: np.ndarray | None = None, dropout: float = 0.0, seed: int = 0, floors=None):
         self.k = KCollator(store, spectra, shape, g)
+        self.floors = floors  # `casmi.omni.floors.FloorDraw`: spectra are a floor pack's, read through `floored`
         self.base, self.shape, self.g, self.lists, self.spectra = self.k.base, shape, g, lists, spectra
         self.nbytes = self.base.nbytes
         if shape.prior_inputs and prior is None:
@@ -914,6 +915,11 @@ class OmniCollator:
         # Whether a rank-unit batch needs anything beyond `KCollator`'s buffer.
         self.extras = bool(set(self.base.layout) - set(ktrain.KShape(**{
             f: getattr(shape, f) for f in ktrain.KShape.__dataclass_fields__}).layout()[0]))
+
+    def floored(self, batches: tuple, step: int) -> tuple:
+        """A step's batches with each spectrum read through the block the step draws for it (`FloorDraw`), before
+        both its read-ahead and its collation; as given without floors."""
+        return batches if self.floors is None else self.floors.batches(batches, step)
 
     def read_ahead(self, nll: tuple, units=None) -> None:
         """Starts reading what collating this step will read into the page cache (`KCollator.read_ahead`; a
@@ -1302,7 +1308,11 @@ def store_peak_counts(spectra: PackedSpectra, store: Path | None = None) -> np.n
 
 class OmniStepBatches(StepBatches):
     """`ktrain.StepBatches` (its order and read-ahead) with each step's index handed to its collation (the dropout
-    bits' generator)."""
+    bits' generator), and its spectra read through the step's floors (`OmniCollator.floored`)."""
+
+    def step(self, s: int) -> tuple[int, tuple]:
+        b, batches = super().step(s)
+        return b, self.collates[b].floored(batches, s)
 
     def collate(self, s: int, b: int, batches: tuple) -> dict:
         return self.collates[b](*batches, step=s)
