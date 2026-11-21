@@ -388,6 +388,10 @@ ARMS |= {
 }
 # The setup's own seed noise (e180's OOF SD changes once e180 is trained on).
 ARMS |= {f"e-inc-s{s}": Arm(folds="family", pools=E180, params={"seed": s}) for s in (1, 2)}
+# The winner's curse (lead): the candidate and its reference refitted on a fresh family-fold draw, quoted beside the
+# selection-time read.
+ARMS |= {"e-inc-f7": Arm(folds="family", pools=E180, fold_seed=7),
+         "e-m1-f7": Arm(folds="family", rounds=1500, wscale="mean1", pools=E180, fold_seed=7)}
 TIER2 = {
     "a0": dict(alpha=0.0), "a.5": dict(alpha=0.5), "cap4": dict(cap=4.0),
     "l15": dict(params={"num_leaves": 15}), "l63": dict(params={"num_leaves": 63}),
@@ -651,8 +655,34 @@ def per_query(specs: list[str], fuse: bool = True, scope: str = "all") -> pl.Dat
     member = flags.filter("is_true").group_by("qid").agg(truth_member=pl.col("member").any())
     q = q.join(member, on="qid", how="left", maintain_order="left").with_columns(
         pl.col("truth_member").fill_null(False))
-    q = q.with_columns(unit=pl.col("pool") + pl.when("truth_member").then(pl.lit("·member")).otherwise(pl.lit("·non")))
+    q = q.with_columns(unit=pl.col("pool") + pl.when("truth_member").then(pl.lit("·member")).otherwise(pl.lit("·non")),
+                       cell=pl.col("pool") + "/" + pl.col("cls"))
+    # Obscurity weights (query_weights at OBSCURITY 1, the training weights' importance part), mean 1 within each
+    # pool x class; e180 1. At these weights the popularity prior alone predicts the board's prior-only probe (.1195,
+    # kaggle ABLATIONS "C2 obscurity calibration"): the mixes below are read under them.
+    w = query_weights(read_queries(DATA / "splits/queries.parquet"), pl.read_parquet(R.S2 / "popularity.parquet"),
+                      pools={"np": 1.0, "pub": 1.0})
+    q = q.join(w, on="qid", how="left", maintain_order="left").with_columns(
+        w_obs=(pl.col("w") / pl.col("w").mean().over("pool", "cls")).fill_null(1.0)).drop("w")
     return pl.concat([per, q.drop("qid")], how="horizontal")
+
+
+# The board's class mix (kaggle's posterior, C1 .22 / C2 .55 / C3 .19 of .96), np and pub equally; board14w puts the
+# board posterior's e180-like share (.14 [.08, .23], kaggle 8bfad7a) on e180's classes (no C1 there). Lead (10abf0c0,
+# under d119b47): boardw picks among arms that pass the guards; board14w is reported and never decides.
+BOARD_MIX = {c: v / 0.96 for c, v in {"C1": 0.22, "C2": 0.55, "C3": 0.19}.items()}
+BOARDW = {f"{p}/{c}": w / 2 for c, w in BOARD_MIX.items() for p in ("np", "pub")}
+BOARD14W = {k: 0.86 * v for k, v in BOARDW.items()} | {"e180/C2": 0.14 * 0.55 / 0.74, "e180/C3": 0.14 * 0.19 / 0.74}
+
+
+def mixes(e180: bool) -> dict[str, dict[str, float]]:
+    return {"boardw": BOARDW} | ({"board14w": BOARD14W} if e180 else {})
+
+
+def mix_mean(x: np.ndarray, per: pl.DataFrame, mix: dict[str, float]) -> float:
+    """The cell-weighted mean of per-query `x`, each pool x class cell's mean under the obscurity weights."""
+    cell, w = per["cell"].to_numpy(), per["w_obs"].to_numpy()
+    return float(sum(wc * np.average(x[cell == c], weights=w[cell == c]) for c, wc in mix.items()))
 
 
 def cluster_boot(delta: np.ndarray, cell: np.ndarray, fam: np.ndarray, weights: dict[str, float], draws: int = 2000,
@@ -724,6 +754,19 @@ def read(specs: list[str], ref: str, draws: int = 2000, scope: str = "all", e180
             row[f"vs {r}"] = {o: [float(delta[:, j].mean()), *np.quantile(boot[:, j], (0.025, 0.975)).tolist()]
                               for j, o in enumerate(others)}
         res["units"][u] = row
+    res["mixes"] = {}
+    cell, qw = per["cell"].to_numpy(), per["w_obs"].to_numpy()
+    for name, mix in mixes(bool(e180)).items():
+        r = ref + "+2q"
+        others = [s + "+2q" for s in allspecs if s != ref]
+        val = {c: mix_mean(per[c].to_numpy(), per, mix) for c in [r, *others]}
+        m = np.isin(cell, list(mix))
+        if others:
+            delta = per.select(others).to_numpy()[m] - per[r].to_numpy()[m][:, None]
+            boot = cluster_boot(delta, cell[m], fam[m], mix, draws, qw=qw[m])
+            val |= {f"vs {r}": {o: [val[o] - val[r], *np.quantile(boot[:, j], (0.025, 0.975)).tolist()]
+                               for j, o in enumerate(others)}}
+        res["mixes"][name] = val
     res["guard"] = guard(res)
     return res
 
@@ -758,6 +801,14 @@ def show(res: dict) -> None:
             d = row.get(f"vs {res['ref']}{suffix}", {}).get(k)
             ds = "" if d is None else f"  {d[0]:+.4f} [{d[1]:+.4f}, {d[2]:+.4f}]"
             print(f"   {k:30s} {v:.4f}{ds}")
+    for name, val in res.get("mixes", {}).items():
+        role = "picks among guard passers" if name == "boardw" else "reported, never decides"
+        print(f"== {name} (+2q, obscurity-weighted; {role})")
+        for k, v in val.items():
+            if k.startswith("vs "):
+                continue
+            d = val.get(f"vs {res['ref']}+2q", {}).get(k)
+            print(f"   {k:30s} {v:.4f}" + ("" if d is None else f"  {d[0]:+.4f} [{d[1]:+.4f}, {d[2]:+.4f}]"))
     for spec, g in res.get("guard", {}).items():
         label = "GUARD" if g["kind"] == "gate" else "TRANSFER (diagnostic)"
         print(f"{label} {spec:30s} {'PASS' if g['pass'] else 'FAIL'}  e180/C2 {g['e180_C2']:+.4f}  "
@@ -779,7 +830,8 @@ def curve(arms: list[str], scope: str = "all", read_as: str = "+2q", e180: str |
     for sp in specs:
         a, _, k = sp.partition("@")
         v = per[sp + read_as].to_numpy()
-        out.append({"arm": a, "rounds": int(k)} | {u: float(v[m].mean()) for u, m in us.items()})
+        out.append({"arm": a, "rounds": int(k)} | {u: float(v[m].mean()) for u, m in us.items()}
+                   | {n: mix_mean(v, per, mix) for n, mix in mixes(bool(e180)).items()})
     return pl.DataFrame(out)
 
 
