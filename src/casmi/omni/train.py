@@ -871,11 +871,12 @@ class QueryBatches(torch.utils.data.IterableDataset):
 class QueryLayout:
     """The per-query read machinery over named read sets (`qsets`: `data.QueryReadSet`s, each with its cost tables in
     `cts`), for a subclass that sets them and `cfg`, `hits`, `device` and `raw_peaks`: one unit shape fitted over
-    every set (`_fit`), `read_shapes` read graphs bucketed by fragment chunks, bf16 and, for the sets in
-    `fp32_sets`, fp32 (`graphs`), and a set's pass (`_run_q`). `QueryReader` holds rung 1's read sets;
+    every set (`_fit`), `read_shapes` read graphs bucketed by fragment chunks, under `amp_dtype` autocast (bf16, as
+    training reads) and, for the sets in `fp32_sets`, fp32 (`graphs`), and a set's pass (`_run_q`). `QueryReader` holds rung 1's read sets;
     `casmi.omni.evaluate.TableReader` a candidate table's."""
 
     fp32_sets: tuple[str, ...] = ()
+    amp_dtype: torch.dtype = torch.bfloat16
 
     def _fit(self, cfg: OConfig) -> None:
         """One unit shape over every set (`ktrain.stream_caps` at `eval_pairs`; the token rows any one unit needs),
@@ -930,14 +931,14 @@ class QueryLayout:
                        "chunks_needed_mean": float(every[:, 1].mean()), "chunks_padded_mean": float(chunks[bucket].mean())}
 
     def graphs(self, net: OmniModel, pool) -> None:
-        """Per read shape a bf16 read graph, and an fp32 one for the shapes the batches of `fp32_sets` take; with
+        """Per read shape an `amp_dtype` read graph, and an fp32 one for the shapes the batches of `fp32_sets` take; with
         R's list term, its head for the reads' post pass (`_run_q`: the same module, so an applied average reads)."""
         fp32 = {int(b) for n in self.fp32_sets for b in self.qsets[n].buckets}
         self.list_head = net.readout.lists if net.cfg.readout_list else None
-        self.bf16, self.fp32 = [], []
+        self.amp, self.fp32 = [], []
         for b, shape in enumerate(self.shapes):
             batch = StaticBatch(shape, self.device)
-            self.bf16.append(GraphedForward(*self._compiled(net, shape), batch, torch.bfloat16, pool=pool))
+            self.amp.append(GraphedForward(*self._compiled(net, shape), batch, self.amp_dtype, pool=pool))
             self.fp32.append(GraphedForward(*self._compiled(net, shape), batch, torch.float32, pool=pool) if b in fp32 else None)
         self.qcollate = {n: [odata.QueryReadCollator(rs.store, rs.spectra, sh, self.raw_peaks) for sh in self.shapes]
                          for n, rs in self.qsets.items()}
@@ -959,7 +960,7 @@ class QueryLayout:
                     break
 
     def warm_inputs(self, warmup: startup.Warmup | None = None) -> list[tuple[GraphedForward, torch.Tensor]]:
-        return [((self.fp32 if fp32 else self.bf16)[k], buf) for fp32, k, buf in self.warm_buffers(warmup)]
+        return [((self.fp32 if fp32 else self.amp)[k], buf) for fp32, k, buf in self.warm_buffers(warmup)]
 
     def _compiled(self, net: OmniModel, shape):
         read = QueryRead(net, shape, self.hits)
@@ -1039,7 +1040,7 @@ class QueryReader(QueryLayout, Reader):
     `data.QueryReadSet`): a query is one S1 read (query q under read r: its own spectra, or donor r's), one S2 or
     memorisation member; its candidates are its cells. Per cell the score is s = sum_x rho_x ll(x) + R (`QueryRead`;
     rung 1's plain sum with Q and R off), and the NLL guard's spectra read their plain log-likelihood. Sets: "s1"
-    (every S1 read, bf16), "s1_own" (read 0 alone, fp32), "kg" (S2 and memo), and with `fast_reads` "s1_fast" (a
+    (every S1 read, `amp_dtype`: bf16), "s1_own" (read 0 alone, fp32), "kg" (S2 and memo), and with `fast_reads` "s1_fast" (a
     fixed, e180-stratified share of S1's queries, every read of each: `fast_queries`).
 
     The swap read every arm is gated on keeps the window rows in donor reads (`ktrain.s1_terms`' keep_window): with
@@ -1152,14 +1153,14 @@ class QueryReader(QueryLayout, Reader):
         fields over every cell (NaN off the set: `kread.s1_subset` takes the set's)."""
         assert not (full and fast)
         t0 = time.monotonic()
-        res, r1 = self._s1("s1_fast" if fast else "s1", self.bf16)
+        res, r1 = self._s1("s1_fast" if fast else "s1", self.amp)
         res["seconds"] = np.array([time.monotonic() - t0])
         if not full:
             assert res["overflow"] == 0, "a read batch overflowed"
             return res, None
         R, cells = self.n_reads, self.lists.height
         t1 = time.monotonic()
-        rk = self._run_q("kg", self.bf16, glob_rows=self.probe_rows)
+        rk = self._run_q("kg", self.amp, glob_rows=self.probe_rows)
         t2 = time.monotonic()
         r32, rf = self._s1("s1_own", self.fp32)
         t3 = time.monotonic()
@@ -1174,7 +1175,7 @@ class QueryReader(QueryLayout, Reader):
                 "overflow": np.int64(res["overflow"] + rk["over"] + r32["overflow"]),
                 "seconds": np.array([t1 - t0, t2 - t1, t3 - t2])}
         if "s1_conf" in self.qsets:
-            rc = self._run_q("s1_conf", self.bf16)
+            rc = self._run_q("s1_conf", self.amp)
             conf = np.full(cells * R, np.nan)
             conf[: len(rc["score"])] = rc["score"][: cells * R]
             res["s1_conf_u"] = conf.reshape(cells, R)[:, 0].astype(np.float32)
@@ -1535,7 +1536,7 @@ class Run:
             shapes = plan.comb_shapes if with_rank else (plan.nll_shape,)
             collates = self.collates(shapes) if warmup is None else None
 
-            def get_buffer(s, b):
+            def get_buffer(s, b, with_rank=with_rank, shapes=shapes, collates=collates):
                 if warmup is not None:
                     return warmup.load(startup.train_key(with_rank, s), shapes[b].layout()[1])
                 return next(iter(odata.OmniStepBatches(plan, collates, s, s + 1, with_rank)))[2]["buf"]

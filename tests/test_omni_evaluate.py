@@ -193,7 +193,7 @@ def test_table_reads_are_the_training_reads(kdirs, deterministic):  # noqa: F811
     run = otrain.Run(cfg, inp, torch.device("cuda"))
     q = otrain.QueryReader(cfg, inp.g, inp.hits, run.device, inp.raw_peaks)
     q.graphs(run.net, run.pool)
-    want = q._run_q("s1", q.bf16)["score"]
+    want = q._run_q("s1", q.amp)["score"]
     R, terms = q.n_reads, q.terms.filter(pl.col("read") == 0)  # S1's own read: cell ids cell * R, as the reader's
     cell = terms["cell"].to_numpy()
     own = odata.QueryCells.of_terms(cell * R, q.cell_q[cell] * R, terms["row"].to_numpy(), terms["spectrum"].to_numpy())

@@ -109,8 +109,8 @@ class Cache:
                 nll=stream("nll"), rank=stream("rank"),
                 nll_shape=OmniShape(**record["nll_shape"]) if record["nll_shape"] else None,
                 comb_shapes=tuple(OmniShape(**shape) for shape in record["comb_shapes"]),
-                comb_bucket=arrays["comb_bucket"] if "comb_bucket" in arrays else None,
-                negatives=arrays["negatives"] if "negatives" in arrays else None,
+                comb_bucket=arrays.get("comb_bucket"),
+                negatives=arrays.get("negatives"),
                 **{name: record[name] for name in ("steps_per_epoch", "nll_per_batch", "units_per_batch", "info", "units")},
             )
 
