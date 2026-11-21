@@ -70,16 +70,22 @@ from casmi.e2s.gpumatch import TRIM, EdgeCount, RaggedModel, expand
 from casmi.e2s.kpack import (
     COSTS,
     INST_COSTS,
+    READ_SNAPPED,
+    SIZE_BITS,
     Costs,
+    CountCollator,
+    CountShape,
     PackedSpectra,
     PackedStore,
     RaggedCollator,
     RaggedShape,
     _first_fit,
+    canonical,
     first_unique,
     fit_caps,
     pack_instances,
     ranges,
+    size_class,
     within,
 )
 from casmi.forward.model import INDEX_FIELDS, LOGIT_CAP, ForwardConfig, ForwardModel, PairHeading, scatter_lse
@@ -1207,7 +1213,8 @@ class Reader:
     def __init__(self, cfg: KConfig, g: Groups, hits: int, device, with_counts: bool = True,
                  edges: tuple[Path, Path] | None = None):
         """`edges`: kgroups' and ksel's counted edges (default prepare's, in their data directories)."""
-        self.cfg, self.g, self.hits, self.device = cfg, g, hits, device
+        # The graphs' match window (`gpumatch.RaggedModel` snaps it to a size class): recorded as the graphs use it.
+        self.cfg, self.g, self.hits, self.device = cfg, g, size_class(hits, SIZE_BITS["hits"]), device
         groups, sel = Path(cfg.groups), Path(cfg.sel)
         kg_edges, s1_edges = edges or (groups / "edges.npz", sel / "edges.npz")
         kg_store, kg_spec = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
@@ -1238,21 +1245,25 @@ class Reader:
                                            np.r_[rs.costs.mol.max(0), rs.costs.spec.max(0), rs.costs.inst.max(0)],
                                            COSTS.index("pairs"), cfg.eval_pairs, cfg.shape_quantile)
                                   for rs in self.sets.values()])
-        self.shape = KShape.from_caps(caps_dict(caps), cfg.row_len, cfg.chunk_len)
+        # Packed under the fitted shape, laid out in its size classes (`kpack.canonical`), as the per-query reads.
+        fitted = KShape.from_caps(caps_dict(caps), cfg.row_len, cfg.chunk_len)
         z = np.zeros(0, np.int64)
         need = {}
         for (name, rs), ct in zip(self.sets.items(), (ct_s1, ct_s1, ct_kg), strict=True):
-            rs.ends = pack_instances(rs.costs, self.shape)
+            rs.ends = pack_instances(rs.costs, fitted)
             need[name] = _combined_layout(rs.ends, rs.i_mol, z, z, z, z, z, ct.atoms, ct.frags, cfg.row_len, cfg.chunk_len,
-                                          self.shape.rows)
+                                          fitted.rows)
             assert (need[name][:, 0] > 0).all(), "a read batch's molecules do not place as packed"
-        every = np.concatenate(list(need.values()))
-        chunks = bucket_caps(every[:, 1], cfg.read_shapes)
-        bucket = np.searchsorted(chunks, every[:, 1])
+        self.shape = canonical(fitted, READ_SNAPPED)
+        classed = {n: size_class(nd[:, 1], SIZE_BITS["chunks"]) for n, nd in need.items()}
+        every, every_class = np.concatenate(list(need.values())), np.concatenate(list(classed.values()))
+        chunks = bucket_caps(every_class, cfg.read_shapes)
+        bucket = np.searchsorted(chunks, every_class)
         self.shapes = tuple(replace(self.shape, rows=r, chunks=int(c), atoms=r * cfg.row_len) for c, r in zip(
-            chunks, (int(every[bucket == b, 0].max()) for b in range(len(chunks))), strict=True))
+            chunks, (size_class(int(every[bucket == b, 0].max()), SIZE_BITS["rows"]) for b in range(len(chunks))),
+            strict=True))
         for name, rs in self.sets.items():
-            rs.buckets = np.searchsorted(chunks, need[name][:, 1])
+            rs.buckets = np.searchsorted(chunks, classed[name])
         self.layout = {"chunks": chunks.tolist(), "rows": [sh.rows for sh in self.shapes], "batches": np.bincount(bucket).tolist(),
                        "chunks_needed_mean": float(every[:, 1].mean()), "chunks_padded_mean": float(chunks[bucket].mean()),
                        "chunks_one_shape": self.shape.chunks}
@@ -1391,18 +1402,28 @@ def _unlimited(budget: int) -> np.ndarray:
 # ------------------------------------------------------------------------------------------------------ prepare
 
 
-class CountBatches(IterableDataset):
-    def __init__(self, i_mol, i_spec, ends, collate):
+class CountBatches:
+    """Keys [a, e) a batch (`ends`), each collated by `collate` (it takes `out=`) in a worker into a slot of a
+    `casmi.batchring.BatchRing` bound for `device`: iterating yields (a, e, host buffer), in order. The buffer is
+    the ring's, valid until the item after next (`BatchRing`)."""
+
+    def __init__(self, i_mol, i_spec, ends, collate, workers: int, device: torch.device):
+        from casmi.batchring import BatchRing
+
         self.i_mol, self.i_spec, self.ends, self.collate = i_mol, i_spec, ends, collate
+        self.starts = np.r_[0, ends[:-1]].astype(np.int64)
+        self.ring = BatchRing(np.full(len(ends), collate.nbytes, np.int64), self._fill, max(workers, 1), device)
+
+    def _fill(self, b: int, buf: np.ndarray) -> None:
+        a, e = int(self.starts[b]), int(self.ends[b])
+        self.collate(self.i_mol[a:e], self.i_spec[a:e], buf)
 
     def __len__(self) -> int:
         return len(self.ends)
 
     def __iter__(self):
-        info = get_worker_info()
-        for b, (a, e) in enumerate(zip(np.r_[0, self.ends[:-1]], self.ends, strict=True)):
-            if info is None or b % info.num_workers == info.id:
-                yield a, e, self.collate(self.i_mol[a:e], self.i_spec[a:e])["buf"]
+        for b, buf in self.ring:
+            yield int(self.starts[b]), int(self.ends[b]), buf
 
 
 def count_pass(shape, loader, n_keys: int, log, name: str, rows_of=None) -> tuple[np.ndarray, int]:
@@ -1428,12 +1449,11 @@ def count_universe(store: PackedStore, spectra: PackedSpectra, keys: np.ndarray,
     `rows`: `count_edges`' (the kinetics head's isotope sub-rows)."""
     i_mol, i_spec = keys >> 32, keys & 0xFFFFFFFF
     costs = Costs.of(store, spectra, i_mol, i_spec)
-    shape = RaggedShape.fit(costs, cfg.count_pairs, 1.0, cfg.row_len, cfg.chunk_len)
-    ends = pack_instances(costs, shape)
+    ragged = RaggedShape.fit(costs, cfg.count_pairs, 1.0, cfg.row_len, cfg.chunk_len)
+    ends = pack_instances(costs, ragged)
+    shape = CountShape(ragged)  # the count's columns alone (`kpack.CountCollator`)
     t0 = time.monotonic()
-    loader = DataLoader(CountBatches(i_mol, i_spec, ends, RaggedCollator(store, spectra, shape)), batch_size=None,
-                        num_workers=cfg.workers, pin_memory=True,
-                        prefetch_factor=4 if cfg.workers else None)
+    loader = CountBatches(i_mol, i_spec, ends, CountCollator(store, spectra, shape), cfg.workers, torch.device("cuda"))
     edges, widest = count_pass(shape, loader, len(keys), log, out.name, None if rows is None else lambda v: rows)
     assert widest <= cfg.count_hits, f"a window of {widest} rows: count with more hits"
     np.savez(out, keys=keys, edges=edges, widest=np.int64(widest), hits=np.int64(cfg.count_hits))

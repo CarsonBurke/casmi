@@ -32,7 +32,6 @@ def _private_caches(tmp_path, monkeypatch):
     import casmi.chem as chem
     import casmi.data.corpus as corpus
     import casmi.data.gnps as gnps
-    import casmi.eval.candidates as candidates
     import casmi.generate.pipeline as pipeline
     import casmi.inverse.data as inverse_data
     import casmi.molgraph as molgraph
@@ -40,7 +39,6 @@ def _private_caches(tmp_path, monkeypatch):
     import casmi.structure.graph as structure_graph
 
     cache = tmp_path / "cache"
-    monkeypatch.setattr(candidates, "KEY_CACHE", cache / "metric_keys")
     monkeypatch.setattr(corpus, "INFO_CACHE", cache / "structure_info")
     monkeypatch.setattr(gnps, "INCHI_CACHE", cache / "smiles_of_inchi")
     monkeypatch.setattr(pipeline, "IDENTITY_CACHE", cache / "identities")

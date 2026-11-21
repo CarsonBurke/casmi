@@ -10,7 +10,10 @@ Structures RDKit cannot parse, with an element outside `casmi.chem.ELEMENTS` or 
 
 `pack_graphs` lays molecules out as the forward model's encoder expects them (`casmi.forward.model.
 MoleculeEncoder`): token rows of a global token followed by the atoms, with attention biased by
-shortest-path distance and bond type (`casmi.forward.data` codes) and masked between molecules.
+shortest-path distance and bond type (`casmi.forward.data` codes) and masked between molecules. The host
+batch carries each token row's bonds (`graph_fields`: endpoints and type, ~1 MB per 4,096 molecules); the pair
+codes (rows x L x L, 18 MB per 4,096 molecules) are built from them on the device (`graph_pairs`), where the
+shortest paths are a few batched matrix products instead of a BFS per molecule on the host.
 """
 
 from __future__ import annotations
@@ -19,24 +22,28 @@ from functools import cache
 from pathlib import Path
 
 import numpy as np
+import torch
 from numba import njit
 from rdkit import Chem
 
 from casmi.cache import CACHE, CSRCache, FingerprintCache
 from casmi.chem import ELEMENT_INDEX
 from casmi.forward.data import (
+    MAX_SPD,
     N_BOND_CODES,
     NO_BOND,
     SPD_GLOBAL_IN,
     SPD_GLOBAL_OUT,
     SPD_MASKED,
     SPD_SELF,
-    shortest_paths,
 )
 from casmi.molstore import N_ATOM_FEAT, N_BOND_FEAT, atom_features, bond_features
 
 MAX_ATOMS = 128
 HEADER = 3  # atoms (uint8), bonds (uint16, little-endian)
+# Bond slots per token of a row. A row overflows only if its molecules' bonds exceed 3 per token (global tokens
+# included), an average heavy-atom degree above 6: none in chemistry (ferrocene's iron has 10 bonds, its average 3.6).
+BONDS_PER_TOKEN = 3
 EMPTY = np.zeros(HEADER, np.uint8)
 
 
@@ -176,6 +183,10 @@ class GraphStore:
         """Heavy atoms of each row's structure (0 for an empty graph)."""
         return np.asarray(self.data[self.off[rows]], np.int64)
 
+    def take(self, rows: np.ndarray) -> GraphStore:
+        """These rows as a store in memory (row i = rows[i])."""
+        return GraphStore(*self.gather(rows))
+
     def gather(self, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """(records concatenated, their offsets) of these rows, in order."""
         starts = self.off[rows]
@@ -185,12 +196,35 @@ class GraphStore:
         return np.asarray(self.data[pos]), out_off
 
 
+def graph_fields(rows: int, row_len: int, mols: int, tower_tokens: int) -> dict:
+    """The batch fields of `rows` graph token rows of `row_len` for `mols` molecule slots: per token its atom
+    features, kind (0 padding, 1 global, 2 atom) and molecule slot; per row its bonds (endpoints within the row,
+    and type, 0 for an empty slot); per molecule its global token, its first `tower_tokens` tokens and length."""
+    assert row_len <= 256, "bond endpoints are bytes"
+    B = BONDS_PER_TOKEN * row_len
+    return {
+        "g_feat": (np.uint8, (rows * row_len, N_ATOM_FEAT)),
+        "g_kind": (np.uint8, (rows * row_len,)),
+        "g_mol": (np.int16, (rows * row_len,)),
+        "g_bond_pos": (np.uint8, (rows, B, 2)),
+        "g_bond": (np.uint8, (rows, B)),
+        "g_mol_tok": (np.int32, (mols,)),
+        "g_tok": (np.int32, (mols, tower_tokens)),
+        "g_len": (np.int16, (mols,)),
+    }
+
+
 @njit(cache=True, nogil=True)
-def _fill(data, off, slot, row, start, row_len, feat, kind, tok_mol, pair, mol_tok, tok, length):
+def _fill(data, off, slot, row, start, row_len, feat, kind, tok_mol, bond_pos, bond, mol_tok, tok, length):
     """Writes each gathered molecule i (into molecule slot slot[i], token row row[i] from position
-    start[i]; skipped when row[i] < 0) into the batch arrays."""
+    start[i]; skipped when row[i] < 0) into the batch arrays: its tokens, and its bonds after the bonds
+    already in its row. Returns the first molecule whose row's bond slots overflow (-1 if none)."""
     A = tok.shape[1]
-    spd = np.empty((MAX_ATOMS, MAX_ATOMS), np.int64)
+    rows, capacity = bond.shape
+    used = np.zeros(rows, np.int64)
+    for r in range(rows):
+        while used[r] < capacity and bond[r, used[r]] != 0:
+            used[r] += 1
     for i in range(len(slot)):
         r = row[i]
         if r < 0:
@@ -211,47 +245,80 @@ def _fill(data, off, slot, row, start, row_len, feat, kind, tok_mol, pair, mol_t
             tok_mol[base + 1 + a] = s
             for f in range(N_ATOM_FEAT):
                 feat[base + 1 + a, f] = data[at + a * N_ATOM_FEAT + f]
+        if used[r] + m > capacity:
+            return i
         bd = at + n * N_ATOM_FEAT
         bf = bd + 2 * m
-        bonds = np.empty((m, 2), np.int64)
         for b in range(m):
-            bonds[b, 0] = data[bd + 2 * b]
-            bonds[b, 1] = data[bd + 2 * b + 1]
-        shortest_paths(n, bonds, spd)
-        for u in range(n):
-            for v in range(n):
-                pair[r, o + 1 + u, o + 1 + v] = spd[u, v] * N_BOND_CODES  # bond code 0: not bonded
-            pair[r, o, o + 1 + u] = SPD_GLOBAL_OUT * N_BOND_CODES + NO_BOND
-            pair[r, o + 1 + u, o] = SPD_GLOBAL_IN * N_BOND_CODES + NO_BOND
-        for b in range(m):
-            u, v = bonds[b, 0], bonds[b, 1]
-            t = data[bf + b * N_BOND_FEAT]  # bond type
-            pair[r, o + 1 + u, o + 1 + v] += t
-            pair[r, o + 1 + v, o + 1 + u] += t
+            e = used[r] + b
+            bond_pos[r, e, 0] = o + 1 + data[bd + 2 * b]
+            bond_pos[r, e, 1] = o + 1 + data[bd + 2 * b + 1]
+            bond[r, e] = data[bf + b * N_BOND_FEAT]  # bond type, 1..4
+        used[r] += m
+    return -1
 
 
 def pack_graphs(store: GraphStore, rows: np.ndarray, slots: np.ndarray, out: dict, pack) -> np.ndarray:
     """Writes the molecules of store `rows` into molecule `slots` of a batch's graph fields `out`
-    (views: g_feat, g_kind, g_mol, g_pair, g_mol_tok, g_tok, g_len; already reset by `reset_graphs`),
-    packed first-fit decreasing into its token rows by `pack(sizes, row_len, rows)`. Returns which
-    molecules fit (the others are left out)."""
-    R, L, _ = out["g_pair"].shape
+    (`graph_fields` views, already reset by `reset_graphs`), packed first-fit decreasing into its token
+    rows by `pack(sizes, row_len, rows)`. Returns which molecules fit (the others are left out)."""
+    R = out["g_bond"].shape[0]
+    L = out["g_kind"].shape[0] // R
     data, off = store.gather(rows)
     sizes = 1 + np.asarray(data[off[:-1]], np.int64)
     row, start = pack(sizes, L, R)
-    _fill(data, off, np.asarray(slots, np.int64), row, start, L, out["g_feat"], out["g_kind"], out["g_mol"], out["g_pair"],
-          out["g_mol_tok"], out["g_tok"], out["g_len"])
+    over = _fill(data, off, np.asarray(slots, np.int64), row, start, L, out["g_feat"], out["g_kind"], out["g_mol"],
+                 out["g_bond_pos"], out["g_bond"], out["g_mol_tok"], out["g_tok"], out["g_len"])
+    if over >= 0:
+        raise ValueError(f"store row {rows[over]}: a token row's bonds exceed {out['g_bond'].shape[1]} slots")
     return row >= 0
 
 
 def reset_graphs(out: dict, dummy: int) -> None:
-    """Graph fields (zeroed) made empty: every token padding (attending to itself only) owned by
-    molecule slot `dummy`, and every molecule slot one token long (token 0), so that attention over
-    an empty slot's tokens stays finite."""
-    out["g_pair"][:] = SPD_MASKED * N_BOND_CODES + NO_BOND
-    L = out["g_pair"].shape[1]
-    diag = np.arange(L)
-    out["g_pair"][:, diag, diag] = SPD_SELF * N_BOND_CODES + NO_BOND
+    """Graph fields made empty: every token padding (attending to itself only) owned by molecule slot
+    `dummy`, no bonds, and every molecule slot one token long (token 0), so that attention over an
+    empty slot's tokens stays finite."""
+    out["g_kind"][:] = 0
+    out["g_bond"][:] = 0
+    out["g_bond_pos"][:] = 0
     out["g_mol"][:] = dummy
     out["g_len"][:] = 1
+
+
+def graph_pairs(batch: dict[str, torch.Tensor]) -> torch.Tensor:
+    """The graph tower's pair codes (rows, L, L; uint8, as the host build stored them) of a batch's graph fields, built on their device: between
+    two atoms of a molecule, their shortest-path distance (capped: MAX_SPD + 1 is farther or unreachable) times
+    N_BOND_CODES plus their bond type (0: not bonded); between a molecule's global token and its atoms,
+    SPD_GLOBAL_OUT / SPD_GLOBAL_IN; a global or padding token with itself, SPD_SELF; every other pair masked.
+
+    Distances are breadth-first levels by batched matrix products of the reached set with the adjacency (values
+    are path counts below L, exact in half precision): MAX_SPD products of rows x L x L, ~5% of the tower's
+    work."""
+    pos, bond = batch["g_bond_pos"].long(), batch["g_bond"].long()
+    R, B = bond.shape
+    L = batch["g_kind"].shape[0] // R
+    kind, mol = batch["g_kind"].view(R, L), batch["g_mol"].view(R, L)
+    atom, glob = kind == 2, kind == 1
+    same = mol[:, :, None] == mol[:, None, :]
+    base = torch.arange(R, device=bond.device)[:, None] * (L * L)
+    uv = (base + pos[..., 0] * L + pos[..., 1]).view(-1)
+    vu = (base + pos[..., 1] * L + pos[..., 0]).view(-1)
+    dtype = torch.float16 if bond.is_cuda else torch.float32
+    bonded = (bond > 0).view(-1).to(dtype)
+    adj = torch.zeros(R * L * L, dtype=dtype, device=bond.device)
+    adj = adj.index_add(0, uv, bonded).index_add(0, vu, bonded).view(R, L, L)
+    eye = torch.eye(L, dtype=torch.bool, device=bond.device)
+    seen = eye & atom[:, :, None]
+    spd = torch.full((R, L, L), MAX_SPD + 1, dtype=torch.int64, device=bond.device).masked_fill(seen, 0)
+    for d in range(1, MAX_SPD + 1):
+        reached = (torch.bmm(seen.to(dtype), adj) > 0) | seen
+        spd = spd.masked_fill(reached & ~seen, d)
+        seen = reached
+    code = torch.full((R, L, L), SPD_MASKED * N_BOND_CODES + NO_BOND, dtype=torch.int64, device=bond.device)
+    code = torch.where(atom[:, :, None] & atom[:, None, :] & same, spd * N_BOND_CODES, code)
+    code = torch.where(glob[:, :, None] & atom[:, None, :] & same, SPD_GLOBAL_OUT * N_BOND_CODES + NO_BOND, code)
+    code = torch.where(atom[:, :, None] & glob[:, None, :] & same, SPD_GLOBAL_IN * N_BOND_CODES + NO_BOND, code)
+    code = torch.where(eye & ~atom[:, :, None], SPD_SELF * N_BOND_CODES + NO_BOND, code)
+    code = code.view(-1).index_add(0, uv, bond.view(-1)).index_add(0, vu, bond.view(-1)).view(R, L, L)
+    return code.to(torch.uint8)  # what a compiled backward keeps of it, where int64 would be 8x
 

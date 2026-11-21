@@ -20,6 +20,7 @@ from casmi.e2s.gpumatch import (
     _search,
     _windows,
     count_edges,
+    count_rows,
     expand,
     match,
     peak_edges,
@@ -27,6 +28,8 @@ from casmi.e2s.gpumatch import (
 from casmi.e2s.kpack import (
     COSTS,
     Costs,
+    CountCollator,
+    CountShape,
     PackedSpectra,
     PackedStore,
     RaggedCollator,
@@ -40,8 +43,8 @@ from casmi.e2s.kpack import (
     ranges,
     runs,
     same_graphs,
-    source_rows,
     size_class,
+    source_rows,
     within,
 )
 from casmi.forward.data import MATCH_ABS, MATCH_PPM, BatchOverflow, BatchShape, Collator, MoleculeSource
@@ -220,6 +223,27 @@ def test_count_edges_per_instance(packed):
         assert 0 < widest.item() <= 16 and trimmed.item() == 0
 
 
+
+def test_count_batch_matches_the_ragged_batch(packed):
+    """A `CountShape` batch of the same instances: `count_rows` gives `expand`'s matching fields bitwise (what the
+    isotope and lattice rows read too), so the same counts, from a fraction of the bytes."""
+    store, _ = packed
+    for items in batches(packed):
+        _, rs, *_, new, _, _ = collate_both(packed, items)
+        cs = CountShape(rs)
+        ps = PackedSpectra.build(packed[1], max_peaks=64, power=0.5)
+        buf = CountCollator(store, ps, cs)(*instances(sorted(items, key=lambda it: -int(store.atom_off[it[0] + 1]
+                                                                                     - store.atom_off[it[0]]))))["buf"]
+        b, x = expand(rs.views(new["buf"]), rs)
+        got = count_rows(cs.views(buf), cs)
+        assert set(got) <= set(b | x)
+        for k, t in got.items():
+            torch.testing.assert_close(t, (b | x)[k], rtol=0, atol=0, equal_nan=True, msg=k)
+        for c, r in zip(count_edges(cs.views(buf), cs), count_edges(rs.views(new["buf"]), rs), strict=True):
+            torch.testing.assert_close(c, r, rtol=0, atol=0)
+        assert cs.layout()[1] < rs.layout()[1] / 2
+
+
 def test_peak_edges_is_exact_inside_the_search_widening(packed):
     """Peaks moved to just outside a row's exact window, within `_search`'s 1e-6 Da widening of it (half below, half
     above): the prefix count less its trimmed ends is `match`'s count at an unbounded window cap, peak by peak."""
@@ -274,6 +298,53 @@ def test_graphed_edge_count_equals_eager(packed):
         assert trimmed.item() == 0
         widest = max(widest, w.item())
     assert counter.graph is not None and counter.widest_max.item() == widest and counter.trimmed_total.item() == 0
+    # The count's own batch, through its own graph: the same counts.
+    cs = CountShape(rs)
+    compact, collate_c = EdgeCount(cs, torch.device("cuda")), CountCollator(store, ps, cs)
+    for items in (batches(packed)[2], [(1, [3, 5]), (4, [6]), (1, [0])], batches(packed)[2], [(5, [0, 1])]):
+        ref = counter(collate(*instances(items))["buf"].cuda()).clone()
+        torch.testing.assert_close(compact(collate_c(*instances(items))["buf"].cuda()).clone(), ref, rtol=0, atol=0)
+    assert compact.graph is not None and compact.trimmed_total.item() == 0
+
+
+def test_wider_match_windows_match_the_same_edges_in_the_same_order(packed):
+    """`RaggedModel` rounds its window rows up to a size class (a graph constant shared across datasets): rows past
+    a window's end match nothing, so every field, padding and order included, is the narrower windows' own."""
+    for items in batches(packed):
+        _, rs, _, _, new, _, _ = collate_both(packed, items)
+        assert [RaggedModel(torch.nn.Identity(), rs, h).hits for h in (4, 8, 13, 20)] == [4, 8, 16, 24]
+        b, x = expand(rs.views(new["buf"]), rs)
+        narrow, wide = match(b | x, rs.edges, 4), match(b | x, rs.edges, 11)
+        assert narrow[1]["hit_overflow"].item() == 0 and narrow[1]["edges"].item() > 0
+        for k, t in narrow[0].items():
+            torch.testing.assert_close(wide[0][k], t, rtol=0, atol=0, msg=k)
+        assert all(wide[1][k].item() == t.item() for k, t in narrow[1].items())
+
+
+def test_canonical_shapes_are_size_classes_at_or_above_the_fitted():
+    """`canonical`: each snapped capacity (and the units) the least size class at or above the fitted, a multiple of
+    64; what it does not snap kept; a canonical shape its own canonical shape."""
+    from dataclasses import fields, replace
+
+    from casmi.e2s.kpack import READ_SNAPPED, SIZE_BITS, canonical
+    from casmi.e2s.ktrain import KShape
+
+    rng = np.random.default_rng(0)
+    for _ in range(50):
+        caps = {f.name: int(rng.integers(1, 3_000_000)) for f in fields(RaggedShape) if f.type in ("int", int)}
+        sh = KShape(**caps | {"units": int(rng.integers(1, 200))})
+        for dims in ((), READ_SNAPPED):
+            got = canonical(sh, dims) if dims else canonical(sh)
+            snapped = dims or ("mols", "bonds", "formulas", "uspectra", "upeaks", "spectra", "item_rows", "peaks", "edges")
+            assert got.units == size_class(sh.units, SIZE_BITS["units"])
+            for f in fields(sh):
+                x, y = getattr(sh, f.name), getattr(got, f.name)
+                if f.name in snapped:
+                    assert y >= x and y % 64 == 0 and y == -(-size_class(x, SIZE_BITS[f.name]) // 64) * 64, f.name
+                elif f.name != "units":
+                    assert y == x, f.name
+            assert canonical(got, dims or snapped) == got
+    assert canonical(replace(KShape(**dict.fromkeys(caps, 64)), units=0)).units == 0
 
 
 def test_edge_overflow_is_counted(packed):
@@ -461,3 +532,66 @@ def test_read_ahead_asks_for_exactly_the_records_and_peaks_and_leaves_them_as_th
     ps.read_ahead(specs)
     PackedSpectra.build(spectra, max_peaks=64).read_ahead(specs)  # in memory: nothing to ask for
     assert all((np.array(x) == b).all() for x, b in zip((store.code, store.atom_feat, ps.mz, ps.feat), before, strict=True))
+
+
+@pytest.mark.parametrize("features", [False, True])
+def test_written_pack_is_the_built_pack(setup, tmp_path, features):  # noqa: F811
+    """`PackedSpectra.write` streams the same bytes `build` holds in memory (a cap below some spectra's peak counts,
+    a subset of ids), in `save`'s layout."""
+    _, spectra = setup
+    n = len(spectra.adduct_id)
+    ids = np.arange(0, n, 2)
+    cap = int(np.diff(spectra.peak_off).max()) - 5
+    assert (np.diff(spectra.peak_off)[ids] > cap).any()  # the cap cuts some
+    built = PackedSpectra.build(spectra, ids, max_peaks=cap, features=features)
+    written = PackedSpectra.write(spectra, tmp_path / "w", ids, max_peaks=cap, features=features)
+    for k, v in vars(built).items():
+        got = getattr(written, k)
+        assert (got is None) == (v is None), k
+        if v is not None:
+            assert got.dtype == v.dtype and np.array_equal(got, v, equal_nan=v.dtype.kind == "f"), k
+    assert not list((tmp_path / "w").glob("*.tmp.npy"))
+
+
+def test_repack_rewrites_the_spectra_under_the_new_cap_and_links_the_rest(setup, tmp_path, monkeypatch):  # noqa: F811
+    """The repack keeps the source's spectra, writes them under the new cap, links what the peaks do not determine,
+    leaves out what they do (edge counts), and refuses a store or power that does not reproduce the source."""
+    from casmi.e2s import repack as rp
+
+    _, spectra = setup
+    monkeypatch.setattr(rp, "SpectrumStore", lambda path: spectra)
+    n = len(spectra.adduct_id)
+    ids = np.arange(1, n, 3)
+    full = int(np.diff(spectra.peak_off).max())
+    src = tmp_path / "src"
+    PackedSpectra.build(spectra, ids, max_peaks=full - 5).save(src / "spectra")
+    (src / "packed").mkdir()
+    for name in ("members.parquet", "edges.npz", "count.json"):
+        (src / name).write_text("x")
+    rec = rp.repack(src, tmp_path / "out", max_peaks=full)
+    out = tmp_path / "out"
+    assert sorted(p.name for p in out.iterdir()) == ["members.parquet", "packed", "repack.json", "spectra"]
+    assert (out / "packed").is_symlink() and not (out / "spectra").is_symlink()
+    want = PackedSpectra.build(spectra, ids, max_peaks=full)
+    got = PackedSpectra.load(out / "spectra")
+    assert np.array_equal(got.off, want.off) and np.array_equal(got.mz, want.mz) and np.array_equal(got.w, want.w)
+    assert rec["spectra"] == len(ids) and rec["peaks"] == int(want.off[-1]) and rec["factor"] > 1
+    with pytest.raises(ValueError, match="power"):
+        rp.repack(src, tmp_path / "out2", max_peaks=full, power=1.0)
+
+
+
+def test_past_cap_reads_what_a_narrower_pack_drops_per_query():
+    """A query is cut when one of its spectra holds more peaks than the cap; `past` is the mean over its spectra of
+    the weight share past the cap strongest (an uncut spectrum's is 0)."""
+    from types import SimpleNamespace
+
+    import polars as pl
+
+    from casmi.e2s.repack import past_cap
+
+    # Spectrum 0: five peaks (the cap keeps 3: the weights 5, 4, 3 of 15); spectrum 1: two; spectrum 2: three.
+    pack = SimpleNamespace(off=np.array([0, 5, 7, 10]), w=np.array([1, 5, 2, 4, 3, 1, 1, 2, 2, 2], np.float32))
+    t = past_cap(pack, pl.DataFrame({"qid": [0, 1, 2], "spectra": [[0, 1], [1], [2, 1]]}), cap=3)
+    assert t["cut"].to_list() == [True, False, False] and t["n_cut"].to_list() == [1, 0, 0]
+    assert np.allclose(t["past"].to_list(), [3 / 15 / 2, 0.0, 0.0])

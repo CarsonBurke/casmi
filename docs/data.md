@@ -92,7 +92,7 @@ The .510 replay's frozen full-reference entropy index is shared by the H1 and pi
 | bond-cleavage fragments (k ≤ 3) and their formulas | drawn graph | `molstore_k3_f8192_*` by SMILES (14.5M) | enumerate again for a row the cache holds. Enumeration is numba over (element, H, bonds): from pack arrays it needs no RDKit |
 | skeleton, certificate digest (`casmi.structure.skeleton.skeleton_of`; definition tag `SKELETON = "certificate-v1"`, recorded by every store of skeletons and checked by every reader: `IsomerStore` (store meta and masks manifest), `Pack`, reach rows' inputs via `kgroups.Reach.check`, `DigestStore`; a mismatch raises) | heavy atoms and bonds, exact; RDKit's ElementGraph hash where a certificate is refused | DB rows: `data/e2s/isomers/skel.npy` (installed 2026-11-12 from the DigestStore; equal to it on all 90.8M rows) **V**, the pack's link to it. Every structure by sid: `casmi.structure.digests.DigestStore`, `graph_drawn_a9_b3_387346d8e26b/digests_910c9be1810a/` (built as `digests_35161c1b5981`, renamed when the code digest changed in the unparsable branch only, which no row took) **V**; a tautomeric duplicate's is its representative's (375,584 checked: 0 disagree) **V**. Structures of no DB row: `digests.skeletons(smiles)` (ids by `sids`, appending what the stores lack; the DigestStore is dense by id, so it is digested through the largest id asked, not past it); the 910,192 listed evaluation structures outside the store have sids since 2026-11-12 (job 19897; graph_drawn and DigestStore 91,731,933 rows) **V**; the backlog other paths drew without digests (6,392,172 rows) was digested 2026-11-19 by the streamed `extend` (mlq 21509: 0.196 CPU-h, 129 s, anon peak 0.71 GB; 3,000 sampled skeletons equal `skeleton_digest`; graph_drawn and DigestStore 98,581,719 rows) **V** | parse with RDKit per SMILES and compare with these: a per-SMILES skeleton is `skeleton_digest`, equal by test but not checked against the tag |
 | skeleton, RDKit `ElementGraph` hash (blake2b → uint64), **retired** 2026-11-12 | heavy atoms and connectivity; parts tautomers RDKit cannot sanitise alike (3 classes in the masks) | none: `skel_elementgraph.npy` and `masks_elementgraph_20261111/` were deleted 2026-11-12 (lead-approved, after reach 19899/19900 and kgroups 19920 passed on the certificate masks) | read it: no reader is left, and the tag check refuses a store or masks of it |
-| metric key (stereo-free, tautomer-canonical InChIKey14) | `chem.metric_key`, 5-15 ms | `metric_keys_nostereo` via `eval.candidates.metric_keys` (19.3M SMILES); `isomers/key` (3.0M DB rows in shared formula and skeleton classes); the `key` column of corpus, library and decoy tables | call `metric_key` raw on a table that has a `key` column |
+| metric key (stereo-free, tautomer-canonical InChIKey14) | `chem.metric_key`: 3-6 ms for catalogue rows and truths, 19-36 ms for edit, draw and crossover products, 87 ms for peptide-like rows (mean CPU; 90% of it tautomer enumeration, ~.6 ms a tautomer, up to ~1 s where RDKit's 1,000-tautomer or 1,000-transform limit stops it; `data/tmp/keyfast_20261121/profile_times.parquet`) **V** | `metric_keys_s14` via `chem.metric_keys(smiles, workers)` (S14 array) or `eval.candidates.metric_keys` (DataFrame) (35.0M SMILES); `isomers/key` (3.0M DB rows in shared formula and skeleton classes); the `key` column of corpus, library and decoy tables | call `metric_key` per row over a list (`chem.metric_keys` keys it once, project-wide); key by a canonical SMILES or another spelling than the one given (not proven exact); cap the enumerator (256 or 500 tautomers changed 74 or 38 of 2,089 limit-reaching keys, and 1 of 2,089 that complete) |
 | standard InChIKey14, formula, mono mass | drawn | DB rows: `db/structures.parquet`, `isomers/ik14.npy`. Products: `identities` | |
 | identity digest, drawn (`products.database_identities`[0]) and tautomer ([1]) | certificate | drawn, every DB row: `data/tmp/datacore_20261112/digests/identity.npy` (interim) **V**; stable: `DigestStore.identity` (a duplicate's is its own drawing's, equal to its representative's on 3 of 375,599 rows; equal to the interim on every row) **V**. Tautomer: the tautomer-digest store, reach `skeletons/identities_v1` (`reach.read_identities`: row i64, drawn u64, canonical u64; `manifest.json` names the store build; rows of another build, or of none, are refused). Extended lazily, once ever a row, by each rows build for the rows its products' skeletons reach (1,576,991 rows, 28 MB, after the full v6 build); read by the rows builds and by serving (`reach.serve(..., identities=)`, `ServedRows`), which makes a row it lacks once a process. Not made for every row: 3,000 uniform rows take 5.5 ms each (median 0.9, p99 126, max 957), ~140 CPU-h for 90.8M, against ~0.025 CPU-s a served query. Kept in the definition: 3.2% of parts_c owner-list database hits (11,101 of 350,743) and 2.0% of decoy-list hits (1,015 of 50,521) match only as the row's tautomer | `DigestStore.identity` equals reach's stored drawn digest on all 371,482 rows **V** |
 | seed graph and cuts (`products.Seed`: atom labels, elements, bonds, attach points; per cut core, substituent, atoms, formula) | drawn, as `products.seed_of` makes it | reach `graphs/structures.arrow` (`products.SeedGraphs`, by `smiles_hash`; 728,756 seed-world and corpus structures since 2026-11-12: 659,737, plus the 69,019 uncut world natural products that `reach extend` added (job 19930), from architect-decode's cuts, `data/tmp/reach_20261111/v7/precut.parquet`) **V** | `seed_of` on a stored SMILES (RDKit, ~2 ms) |
@@ -145,7 +145,8 @@ CSR caches hold `index/*.parquet` (smiles, row; one part per commit, named by it
 | `morgan2-2048` | 3.9G | 35.20M SMILES **V** | CSR on-bit indices u16 | `chem.morgan_cache()` **V** | analogs, transductive, studies/loss_budget, scripts v13, dreams **I** | current. Duplicates `isomers/fp.npy` for DB rows |
 | `e2s_graphs_drawn_max96` | 4.9G | 28.99M SMILES **V** | `status` u8; `atom` (A,3) i8 = element, H, charge; `bond` (B,3) u8 = i<j, type. Drawn, stereo removed | `e2s.graphs.graph_cache()` (the only reading since 2026-11-12, `graphs.READING`); CLI `python -m casmi.e2s.graphs` **V** | `Graphs()` in e2s/data, score, regions, wrongs; coupling `mol_tensors` **V** | current. A projection of molgraph (H capped at 4 and charge clipped to ±2 there) |
 | `e2s_graphs_taut_max96` | 3.7G | 20.88M SMILES committed (offsets hold 20.98M: an interrupted append, truncated by the next one) **V** | as drawn, but the canonical tautomer | none since 2026-11-12: the canonical path was removed from `casmi.e2s` **V** | none **V** | **removed 2026-11-12** (lead; listed in `data/tmp/archive/deleted_2026-11-12.txt`) |
-| `metric_keys_nostereo` | 351M | 19.35M SMILES **V** | (smiles, key) | `eval.candidates.metric_keys` (`cached_values`) **V** | most-shared cache: data/{decoys,foreign,hard,generated}, eval candidates and pool, inverse/exclusions, forward v4_data and reference, generate pipeline, editprior, reach, e2s regions and isomers, scripts **I** | current |
+| `metric_keys_s14` | 1.7G (index parquet 0.44G, `key.bin` 0.47G, key index 0.76G; ~49 B a key) | 35,010,995 SMILES (2026-11-21) **V** | `CSRCache`, one S14 column `key` (b"" where RDKit gives none), by the SMILES exactly as given | `chem.MetricKeys` (`chem.metric_keys`; `eval.candidates.metric_keys` and `e2s.isomers.metric_keys_of` read through it). Missing keys are computed outside the lock in a pool of single-SMILES-list tasks (64 a task, completion order) and committed every 2^17 rows (`CSRCache.add`). Seeded from `metric_keys_nostereo` by `scripts/keyfast/migrate.py` (345 CPU-s, anon peak 2.1 GB; every one of its 35,013,191 rows read back equal); old cache equal to `metric_key` on 100,000 random rows, store equal to it on 147,646 adversarial SMILES (`data/tmp/keyfast_20261121/parity*.json`) **V** | every metric-key caller (as `metric_keys_nostereo` below, plus forward reference and rag_eval) | current |
+| `metric_keys_nostereo` | 351M | 19.35M SMILES **V** | (smiles, key) | `eval.candidates.metric_keys` (`cached_values`) **V** | most-shared cache: data/{decoys,foreign,hard,generated}, eval candidates and pool, inverse/exclusions, forward v4_data and reference, generate pipeline, editprior, reach, e2s regions and isomers, scripts **I** | superseded 2026-11-21 by `metric_keys_s14` (its rows copied; a rerun of `scripts/keyfast/migrate.py` copies rows added since). Delete once no branch reads it |
 | `metric_keys_nostereo`, molstore (append, 2026-11-17) | not measured | keys of c2's top 100 written structures a query (2,750 evaluation queries) and molstore records of ~126k written structures (`candidate_store`: 277,232 good, 11,468 and 2 in the other statuses over the union) **V** | the same records, for written structures the stores lacked | `data/tmp/aligned_20261116/agents/open-set/prep.py` (1.0 CPU-h, 8 workers) **V** | the open-set union's forward scores | current; rows are part of the stores above |
 | `identities` | 1.4G | 71.04M SMILES **V** | (smiles, ik14, formula, mono) | `generate.pipeline.IDENTITY_CACHE` **V** | generate guided, couple; studies partspec_admit; denovo/bench **I** | current |
 | `corpus_structure_info_v1` | 6.5M | 255,396 SMILES (corpus training SMILES and every GNPS/MassBank spelling a library build has seen) **V** | (smiles, formula, mass, charge, n_heavy, canonical); all null where RDKit cannot parse or an element is outside `chem.ELEMENTS` | `corpus.INFO_CACHE` through `corpus.build_structures` (`cached_values`; first fill in the 2026-11-20 GNPS build) **V** | `corpus` main, `library_build` (new structures of every release) **V** | current; `_v1` follows `_structure_info` and `ELEMENTS`. Replaces the RDKit pool `build_structures` ran on every build (HMDB's open defect: 195 CPU-s a run) |
@@ -175,6 +176,22 @@ CSR caches hold `index/*.parquet` (smiles, row; one part per commit, named by it
 | `membership/corpus` | **removed 2026-11-18** (6.2G arrays; lead, refused tautomer form) | 274,194 corpus molecules, 2.18M spectra **V** | per-molecule atoms and fragments on the **tautomer** graph (`tautomer: true`); per-spectrum peak and fragment matches, alternatives **V** | `python -m casmi.e2s.membership build`: 318 s × 12 workers ≈ 1.1 CPU-h **V** | its own module only (`coverage`, `discriminate`) **I** | tautomer form, against the drawn decision; **refused** by `MembershipStore` since 2026-11-12 (tautomer form, no recorded reading): rebuild as drawn if needed |
 | `seeds` | 1.9G | 2,187,858 library spectra **V** | ms-entropy flash index (positive/negative) | `python -m casmi.e2s.seeds build` **I** | the serving cascade's generation stage (reach seeds; `seeds.analog_seeds`); e2s/serve and kaggle/e2s/build retired 2026-11-12 **I** | current |
 | `top_analogs` | 6M | 3 parts **V** | owner analog lists | no builder in the repo (`/var/tmp/e2s_top_scratch`) **I** | none in the repo | retired staged-judge pipeline (lead.md) **I** |
+
+## `data/roster/` (the served roster; `casmi.roster` package, branch `roster`)
+
+This is one candidate object for every population: training bags, the Enveda and NP series panels, the internal
+eval (`eval_lists/v1`) and the local Kaggle rehearsal. Each population is built the way serving builds its pool.
+Design and parity table: `data/tmp/roster_20261120/DESIGN.md`. A bag's catalogue roster is two row ranges of the
+isomer store (its ±10 ppm window and its truth formula), not materialised rows. The pairs total 1.35G (training
+bag, formula identity) and 2.93G (bag, window row). There is no top-500 cut.
+
+| path | size | rows, key | contents | builder | consumers | status |
+|---|---|---|---|---|---|---|
+| `roster/v1/queries.parquet` | 26M | 314,659 bags: train 307,509 (252,232 owners, 1,833,686 scans), enveda 2,000, np 2,000, eval 2,750, test 400; `qid` 0..n-1 **V** | Per bag: scans (corpus store rows; test: `test/spectra_store` rows); lib, domain, mode (positive, negative or mixed); served `query_mass` and the window centre `mass` (`mass_shift`, `mass_perturbed`). Bags of libraries other than enveda-180 and enveda-np-examples get truth × (1 + e), e an enveda-180 bag error, unless their precursor is > 10 ppm off; eval copies the served pool's mass. Window groups and rows (inclusive); truth formula group and row ranges; `truth_row` and `truth_status`; `truth_in_window`; `lib_other` / `truth_in_library` (C1 as serving sees it, per bag); `legacy_heldout`; `rehearsal_copy`; `cls`; `kgroup` / `kgroup_held`. Training bags are owner × lib × domain over high-res scans. They exclude series-guard scans, Enveda-external owners, and eval-held scans (C1 query scans and mirror copies of any eval-held scan: 2,621) **V** | `python -m casmi.roster.build core --out data/roster/v1 --workers 4` (nice 19). Measured: 185 CPU-s, anon peak 1.87 GB (cgroup 5.8 GB with page cache) **V** | `casmi.roster.Roster` (`queries`, `catalogue`, `sampler`, `library_rows`) | current; isomer build `a8aca4…` (checked on open) |
+| `roster/v1/roles.npy` | 182M | 90,821,723 u16, one per isomer row; each bit set on every row of an identity **V** | Bits: GUARD 13,504 rows; EMBARGO 379,004; MEASURED 241,128; PANEL_TRUTH 7,597; LEGACY 3,975; C3_ABSENT 1,247; LIBRARY 259,405; LIBRARY_TRAIN 242,659; C2_PRIOR 8,450,952; LIBRARY_EVAL 255,625 (`casmi.roster` constants) **V** | core stage | samplers (default exclusion GUARD\|EMBARGO\|LEGACY\|C3_ABSENT), `Catalogue.in_library` | labels and exclusions, not model input |
+| `roster/v1/library.parquet` | 0.6M | 16,630 library-only structures (no DB row shares their ik14), by mass **V** | lib_mol_id, key, smiles, formula, mono, group, ident_row, sid, guard, legacy, in_prior | core stage | `Roster.library_rows` | current |
+| `roster/v1/test/` | 7M | 1,213 rehearsal scans, 400 bags **V** | `casmi.data.test_set.convert` output, plus `copies.parquet` (scan, lib_row): the library record each scan copies (all 1,213, all of the truth's owner) | core stage | test bags | current |
+| `roster/v1/writes/c2-served/` | 18M | 620,137 writes on 3,826 bags **V** | `rows.parquet` (qid, source, smiles, sid, metric_key, write_logp, rank, cond_scans, listed, group, ident_row, in_window, in_truth_formula, is_truth, in_prior) and `exposure.parquet` (qid, exposure scan/spectra/structure/analogue/unseen, scans_trained, nn) of the served c2 (`runs/aligned/c2/best.pt`, no hold-out). Sources: eval_lists v1 written rows, hardneg c2_own first128 + add_0128_1024 (953 of 1,024 bags placed), bench Enveda pilot. Every training and pilot write is `scan`-exposed; eval: structure 1,596, analogue 601, unseen 545, scan 3 (mirror copies of their scans trained c2) **V** | `python -m casmi.roster.build writes --out data/roster/v1 --workers 4`. Measured: 327 CPU-s, anon peak 1.34 GB **V** | `Roster.writes` | in-sample only; an out-of-fold writer adds `writes/<name>/` with the same code |
 
 ## `data/aligned/` (the aligned writer; `casmi.aligned` package, worktree `.worktrees/aligned`)
 
@@ -416,6 +433,7 @@ for the 96 affected truth rows. `c2_roster.py` writes
 | topic | excl | what | read by current code | status |
 |---|---|---|---|---|
 | `toys_20261119/discriminate` | 0.4G (`pack/` 5.7G deleted 2026-11-20 by lead; it rebuilds in about 9 min) | toy T-B (ABLATIONS `toy-discriminate`): `pack/` 5.7G (per-candidate k <= 3 fragment pack of 1.09M list candidates: graph arrays, `frag_lo/hi` atom masks, `frag_cuts`, `frag_heavy` (heavy-formula id in its group dictionary), `frag_h`, `dict_keys/off`, `group_ids`; built by `prepare.py` from `molstore_k3`), `lists`/`cands`/`rivals`/`queries` parquet, `peaks.npz`, `views.npz`, `runs/` (result, test reads, scores, residuals), `baselines.parquet`, `NOTES.md` | `scripts/toys/discriminate/*` only | scratch; `pack/` can be deleted once no T-B follow-up reads it (rebuild: `prepare.py`, ~9 min) |
+| `recall_20261121` | 601M | recall line (ABLATIONS `recall`, closed 2026-11-21); every catalogue.npy deleted after the reads: `b0/` B0's guarded A0 read over enveda+np full roster v2 before edit products (`read.json`, `read_per_bag.parquet`, `vs_bench.json`, `other.npy`, `spectra.npy`, `manifest.json`); `b0_gpu/` the make-fast after-cost run's inputs, `other.npy`, `spectra.npy` and `manifest.json` (timings); `compare_b0_gpu.json`, `b0_gpu_diff_rows.npy` (rows differing bitwise from B0), `b0_vs_after_window_ranks.parquet`, `pair_parity_cpu.json`, `pair_parity_cuda.json`, `pair_parity_cuda_compiled.json`, `rerun_chunks/` (positions, compare.json); `edits_sample/` the 40-bag CPU read over today's rosters with edit products (`edits_per_bag.parquet`, `read_outrankers.parquet`, `routes.parquet`); `w1_gen_dilution.parquet`; `c3_trace_bench_v3.parquet`, `c3_edit_reach.parquet`; `DESIGN.md`, `REDTEAM.md` | `casmi.inverse.embed read`, `scripts/recall/*` | scratch, small: keep until the lead merges or drops branch `recall` |
 | `perf_20261109` | <0.1G | perf-integrate's small reports and `e2e/compare-*.json`; the `e2e/` W1 replays (74G) were stripped to their json/md/txt (removed 2026-11-18, lead; `data/tmp/archive/deleted_2026-11-18.txt`) | none | scratch |
 | `reach_20261111` | 0.7G | `generator/` (the frozen generator tables, `Generator.FILES`: `vocabulary`, `rates`, `rates_lib`, and `substituents.parquet`, `products.write_substituents`' per-substituent graph table), vocab and seed evaluations, `predictions.md`, one-off scripts (`encode_structures.py`, `far_sim_f64.py`) | `generate.reach.TABLES` (reach rows), kaggle/e2s/build (serving release), e2s generated | `generator/` is a build input: keep. The rest is scratch (e2s-reach) |
 | `e2s_serve_20261111` | ~3.3G (rehearse_full, full2, full3 share 10.6G with the pack; each ~0.01-0.3G exclusive) | serving rehearsals (pack_dev and pack_drawn_try removed 2026-11-12) | none (ABLATIONS cites) | old rehearsals free ~nothing |
@@ -446,7 +464,7 @@ for the 96 affected truth rows. `c2_roster.py` writes
    ElementGraph string, the prefilter before (2026-11-12), split tautomers drawn with a hydrogen atom of their own
    and is gone; ElementGraph survives only as the certificate's fallback for a refused graph and in
    `studies.mmp_reach.graph` (marked fragments, a different object). Its stored uint64 hash was deleted.
-4. **Metric key**: `metric_keys_nostereo`, `isomers/key`, the `key` column of corpus, decoy and library tables, and
+4. **Metric key**: `metric_keys_s14` (and the superseded `metric_keys_nostereo`), `isomers/key`, the `key` column of corpus, decoy and library tables, and
    private `structure_keys.parquet` files (`forward.reference`).
 5. **Morgan r2/2048**: `isomers/fp.npy` (all DB rows), `morgan2-2048`, private `structure_morgan.npy`, and uncached
    calls.
@@ -1749,6 +1767,20 @@ bindings. [Builder](../src/casmi/bench/build.py) ·
 [Reader](../src/casmi/bench/__main__.py) ·
 [Usage and split contract](bench.md).
 
+`data/bench/series-guard/wfsr-tuebingen-v2` is the extra whole-source
+guard used by `casmi.data.held_panels.CLEAN_SERIES` for new clean
+refits. It binds all 1,289 release metric keys, 622 additional
+measured direct Morgan r2/2048 analogue keys at Tanimoto ≥ .70,
+and 8,989 physical serving copy rows. The published owner table
+and exact scan joins add 80,731 corpus scans to the existing series
+guard. `identity-formulas.parquet` carries 1,161 source formula or alias
+strings for exact identity lookup. It has no training mask role. The
+separate Zenodo formula embargo remains in each eligible recipe.
+The historical `SERIES` guard resolves to its original masks.
+[Guard implementation](../src/casmi/data/held_panels.py) ·
+[Publication and pricing builder](../scripts/bench/publish_whole_source_guard.py) ·
+[Whole-source manifest](../data/bench/series-guard/wfsr-tuebingen-v2/manifest.json)
+
 `data/bench/fresh/v1/{fresh-massbank,fresh-enveda}.parquet` holds signed
 prospective identities, exact catalogue witnesses, source accession,
 instrument, adduct, energy and uncapped release peaks. MassBank has
@@ -1765,3 +1797,119 @@ parity and fit/read latency records used in ABLATIONS. Its run folders
 hold just the small ridge weights, paired query RR and measurements.
 [Audit](../data/tmp/bench_20261120/audit.json) ·
 [Timed scorer](../src/casmi/bench/example.py).
+
+`data/tmp/librival_20261121/frozen/` holds the frozen libmatch GBM diagnostic on
+omni-full's bench-v3 S2o-nbL shortlist. `per_query.parquet` has 11,000 rows, one per
+query, roster scope and c2-fusion state, with expected tie RR, reference support and
+NP literature strata (about 75 KiB). `frozen.json` holds paired cell results, input and
+code hashes and resource usage (about 104 KiB). The librival ABLATIONS result consumes
+these tables. [Builder](../scripts/librival/frozen.py).
+
+`data/tmp/librival_20261121/continuous/` binds the cross-collection
+same-identity versus measured-isomer LR experiment. The opportunity
+tables contain 259,318 guarded training pairs and 36,997 benchmark
+pairs (3.1 MiB). The evidence directory retains the model and
+acquisition support, 9,483 query/key LR scores and the separately
+scan-guarded fit table (768 KiB). The three ranker arms hold immutable
+fold receipts, fold boosters and 1,371,319 aligned OOF scores each
+(about 22 MiB per arm). The xpanel directory holds common-support and
+matched per-key errors and the receipt (28 KiB). The paired report and
+11,000 query/scope/fusion rows occupy about 290 KiB. The paired
+reader and omni-full's fusion experiment consume the benchmark
+scores. [Opportunity builder](../scripts/librival/opportunities.py) ·
+[LR learner](../scripts/librival/likelihood.py) ·
+[Fit guard](../scripts/librival/guarded_inputs.py) ·
+[Held confirmation](../scripts/librival/xpanel.py) ·
+[Ranker fit](../scripts/librival/refit.py) ·
+[Paired reader](../scripts/librival/paired.py).
+
+The same run's `eligibility_audit.json` records the metric-key versus standard-ik14
+guard cross-check on 679,638 fit rows (under 1 KiB), consumed by ABLATIONS.
+
+`data/tmp/librival_20261121/continuous/external_guarded.json` stores the
+paired C1/C2/C3 comparisons against omni-full's held-negative
+S2o-nbL vector, by pool, fusion and shortlist scope (about 16 KiB).
+[Reader](../scripts/librival/guarded_compare.py).
+
+`data/tmp/librival_20261121/hard_blockers/` contains the reference-blind
+top-48 nomination join, its guard and source receipt, and 67,917 matched
+training pair rows (about 1.1 MiB). The hard run uses this table for its
+LR fit and the previous benchmark opportunity table for evaluation.
+`data/tmp/librival_20261121/hard/` retains the resulting LR weights,
+guarded and evaluation evidence, the LR ranker fold artifacts, and
+paired RR. Its LIB and masked controls link to the first continuous
+run. The `types/` result adds Bayes factors for both LR variants to
+31 fixed NP C2 non-truth keys and 40 NP C1 truth keys (about 20 KiB).
+The closing ABLATIONS entry consumes these files.
+[Miner](../scripts/librival/hard_blockers.py) ·
+[Type reader](../scripts/librival/rival_types.py).
+
+The hard directory's `prior_lr_pair.json` holds direct paired deltas
+against the original continuous LR on the same 11,000 query/scope/fusion
+rows, with both input digests and resource readings (under 8 KiB).
+
+`data/tmp/prior2_20261121/series_start.json` is the 10 KiB prior2
+baseline receipt. It holds development-only aggregates for the static
+priors and guarded inverse on the NP and Enveda series truth-formula
+catalogue rosters, with archive signatures and compute use. Its consumer
+is the prior2 M1 ABLATIONS entry. [Reader](../scripts/prior2/series_start.py).
+
+`data/tmp/prior2_20261121/v3_np_start.json` is the 3 KiB matched
+bench-v3 NP C2 baseline receipt. It binds the signed strict bench
+inverse and eval_v2g pool ordinals to prior/inverse aggregates on
+known and all-row truth-formula scopes. [Reader](../scripts/prior2/v3_np_start.py).
+
+`data/tmp/prior2_20261121/donors-v1/` is the 8.5 MiB donor census.
+`lotus-census.parquet` holds linked land-plant reports with indexed
+formulas, keyed by standard key, formula, taxon and reference.
+`measurement-census.parquet` holds independent roster-v2 owner/source
+records from MassBank, RIKEN and Enveda-180. `formula-support.parquet`
+counts eligible catalogue representatives per formula group before the
+additional family veto. The signed receipt records source and copy
+counts. The training admission consumes these as preliminary inputs.
+[Builder](../scripts/prior2/census.py) ·
+[Receipt](../data/tmp/prior2_20261121/donors-v1/census.json).
+
+`data/tmp/prior2_20261121/admitted-v1/` is the 4.0 MiB positive
+admission release. It stores LOTUS and MassBank/RIKEN cases by
+catalogue representative and formula, a per-row veto ledger, and
+the signed held skeleton, packed Morgan and multicycle-core arrays
+used for fitting controls. The builder can add held drawings
+missing from the packed digest store to the shared
+`held_skeleton_certificate-v1` cache keyed by drawing using the
+same registered certificate. [Builder](../scripts/prior2/admit.py) ·
+[Receipt](../data/tmp/prior2_20261121/admitted-v1/admission.json).
+
+`data/tmp/prior2_20261121/choices-v1/` stores 6.8 MiB of guarded
+sampled fit sets and complete held-source choice sets, represented
+as isomer rows plus offsets, formula groups and observation weights.
+`model-v1/` stores the 33 KiB calibrated two-head coefficient
+artifact, fit and panel receipts. It scores each packed r2/2048
+candidate with one formula-conditional log utility per head.
+[Choice sets](../scripts/prior2/choice_sets.py) · [Fit](../scripts/prior2/train.py) ·
+[Scoring](../src/casmi/prior2/choice.py).
+
+`model-v1/legacy.scores/` holds 139 MB of signed candidate
+utilities for the legacy panel ablation. Each partition is
+keyed by qid and physical eval_v2g pool ordinal, with one
+column per prior head. Rows cover the signed matched NP
+truth-formula slice and the full pub C2 truth-formula slice.
+The panel receipt binds the input release, model and each
+part's bytes. [Reader](../scripts/prior2/legacy_read.py) ·
+[Receipt](../data/tmp/prior2_20261121/model-v1/legacy.json).
+
+`data/tmp/prior2_20261121/model-v1/librival.json` holds the fixed NP
+C2 librival pair diagnostic. It joins librival's frozen metric keys
+to the signed prior2 ordinal scores and reports pair preferences and
+obscurity across aliases. [Reader](../scripts/prior2/librival_handoff.py).
+
+`data/tmp/prior2_20261121/fusion-v2/` holds the guarded NP
+cross-fit. Its fold and veto tables bind the matched v3 NP C2
+and reserved NP-series dev truth families, including other
+members of their measured kgroups. The four per-query tables
+cover v3 known-only, v3 all rows, NP-series catalogue rows,
+and the frozen 31 librival C2 pairs. The fit receipt binds
+those tables, input signatures, calibration and fit support.
+[Builder](../scripts/prior2/fuse.py) ·
+[Fold receipt](../data/tmp/prior2_20261121/fusion-v2/freeze.json) ·
+[Fit receipt](../data/tmp/prior2_20261121/fusion-v2/result.json).

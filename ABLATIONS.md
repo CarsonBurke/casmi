@@ -21437,13 +21437,493 @@ labels every read that uses an incumbent, alone or fused, "leaky ceiling".
 - **GPU spent.** About 6 for kin2-b, 1.9 for the W1 score and 2.7 for the panel score.
   Running total about 40 of 70 (the lead approved 70).
 
+**Revision: omni-kin2 slice a (22331) hit its 15-min limit, at step 900.**
+- **Cause: a cold compile.** Prewarm took 612 s. Every graph missed
+  inductor's cache (35 fxgraph misses, 453 s compiling), because the
+  guard's plan has other shapes than omni-e1's.
+- **Steps were faster:** 82 ms/step against omni-e1's 108.
+- **Kept:** ema_706, ckpt and the 0 and 706 fast reads; its graphs are
+  now cached.
+- **Resubmitted:**
+  - omni-kin2-b 22365 resumes: about 6 GPU-min, warm cache, 2,116 steps.
+  - omni-inv-kin2 22332 will compile cold too (J's graphs are new), so
+    it gets a guarded resume slice, 22366.
+  - Scores were moved behind the slices: omni-kin2 22367 (W1) and 22369
+    (panel); omni-inv-kin2 22368 (W1) and 22370 (panel).
+  - omni-p512 also compiles cold, so it gets a third guarded slice
+    (22371); its scores are now 22372 (W1) and 22373 (panel).
+- A guarded slice exits at once when result.json says done.
+- **Spent:** 15 GPU-min, about 56 in all. If every queued slice runs to
+  its limit, the total stays under 150.
+
+### 2026-11-20 · omni2: full peaks, omni at the store's 512 · planned
+
+**Why.** Every pack keeps each spectrum's 128 strongest peaks, fwd-v2's
+`max_peaks`, inherited by kin, kin2 and omni. The corpus store keeps up
+to 512.
+- Overall: 31% of corpus spectra exceed 128 peaks, and the cap drops 51%
+  of all peaks.
+- timsTOF, the hidden test's instrument: 66% of spectra exceed 128, and
+  512 holds 2.35x the peaks.
+- The Enveda panel: 71% exceed 128, and 512 holds 2.44x the peaks.
+- On a 4,000-spectrum sample, the peaks past the top 128 carry 20% of the
+  normalised sqrt weight in spectra over 128 peaks (p90 36%).
+
+**The artifacts, from a survey of what omni reads.** Nothing in the network
+or the shapes assumes 128 peaks or fewer. The cut flag compares the raw
+count with the kept count, and capacities are fitted at plan time. So the
+trainer is pointed at a parallel artifact set through existing flags:
+- `--groups data/e2s/kgroups512 --sel data/e2s/ksel512`, written by
+  `casmi.e2s.repack` with the streaming `PackedSpectra.write`. ksel512 has
+  9,626 spectra at 2.22x the peaks. Built on CPU.
+- `--edges-dir runs/e2s/ktrain/kin2_counts512`, from the new `count`
+  stage: rung2k's `count_isotopes` on the compiled count, 4.0M instances.
+- `--edges data/e2s/omni512/edges_kinetics.npz` and ksel_query, from
+  `prepare`: 37M instances.
+- Evaluation: `w1-512` and `enveda-s1-512`, repacked. Their edges are
+  counted inside the first score.
+
+**Price.**
+- count: about 3-4 GPU-min.
+- prepare: 8-10.
+- omni512: one unit epoch at an estimated 150-160 ms/step (range
+  1.25-1.75x of 108 ms; Q measured 2.17x at 512). That is 7.3 min of steps
+  plus compile and reads: 11-16 GPU-min, over two resumed slices (it
+  checkpoints every quarter epoch).
+- Scores: kin2@512 (zero-shot, which separates the cap from training) and
+  omni512 on W1 and the panel, about 8.
+- Total about 40. omni-inv512 (about 16 more) runs only if J beats the late
+  fusion at 128.
+
+**Analytic minimum.** The counts are about 5 min at the measured
+290k instances/s on the GPU side. The arm is 2,822 x 150 ms = 7 min. Scores
+are about 2.
+
+**Reads and confounds.**
+- NLL is not comparable across caps, since the likelihood changes with
+  the weights. omni512 runs `--no-cull`, because the NLL guard against
+  kin2's 128 base read would fire.
+- Selection pairs stay valid, because the index holds no peak content.
+- The decisive reads are omni512 against omni-kin2 on W1 same-formula
+  rows, and on the panel against kin2. Both are guard-clean.
+- kin2@512 against kin2@128 gives the zero-shot effect of the cap. kin2's
+  gate features (rank/n, log n) leave their trained range there; omni
+  drops that gate.
+- The warm start's emission floor was fitted with 34% of spectra cut; at
+  512 the share is 8.7%. E re-fits at the warm start's learning rate.
+- Serving must pack at 512 too, or a gain does not reach the test.
+
+**Built on CPU** (`casmi.e2s.repack`, nice 10, 4 GB cap, no swap). The store
+and power checks passed on all four.
+
+| pack | spectra | peaks at 512 | factor over 128 |
+|---|---|---|---|
+| kgroups512 | 1,895,548 | 260.8M | 2.06 |
+| ksel512 | 9,626 | 1.79M | 2.22 |
+| w1-512 | 5,236 | 0.82M | 2.13 |
+| enveda-s1-512 | 550 | 0.14M | 2.40 |
+
+**Queued** on snapshot bd6885f7e22a:
+- count 22357 (10 min limit);
+- prepare 22358 (15);
+- omni-p512 slice a 22359 (15) and slice b 22360 (`--resume` after any
+  outcome of a; it exits at once if a finished the run);
+- kin2@512 on W1 22361 and on the panel 22363;
+- omni-p512 on W1 22362 and on the panel 22364.
+
+### 2026-11-20 · omni2: where the 512 chain's 26 GPU-min over its minimum go, and what omni-p512 must show that a graft did not · planned
+
+**The overhead, measured where it was measured.** The price was about 40 against an analytic minimum of about 14.
+The 26 between them, as measured on omni-kin2's two slices at 128 and scaled where noted:
+- *Cold compile, once: about 10.* Slice a at 128: plan 128 s, prewarm 612 s (compile 453: trace 56, AOT and
+  inductor about 388, kernels 83). The 512 shapes miss every inductor cache entry, so the first slice pays this
+  again. Later slices on the same snapshot hit the cache: omni-kin2's resumed slice took plan 51 s and prewarm 78 s
+  (33 fx-graph hits, 30 autograd hits, compile 57 s). All three p512 slices run on snapshot bd6885f7e22a, so only
+  slice a is cold.
+- *Resumes: about 3 each, about 6 for two.* Each is a warm plan (51 s), a warm prewarm (78 s), and the steps since
+  the last checkpoint. omni checkpoints at every read, which is a quarter epoch: 706 steps, 1.9 min at 160 ms/step.
+  A time-limit kill loses up to that much.
+- *Reads inside the lease: about 2.* Fast reads took 7 to 17 s each at 128; four reads, about doubled at 512.
+- *count and prepare: about 3 over their counting.* Each loads the groups and builds its universe on the host
+  inside the lease. prepare's universe build was estimated at 2 to 3 min.
+- *Scores: about 5 over their 2 minutes of compute.* Each score job starts up, loads a checkpoint and compiles
+  alone.
+- *Padding at 512.* omni-kin2's plan padded the chunk axis to 1.19x what the batches needed (1,452 against 1,219
+  mean chunks). The 150 to 160 ms/step estimate already includes that, so it is inside the 7-minute minimum and
+  adds nothing more.
+
+**Removed:**
+- count and prepare now run in one lease (22400), not two. count cannot move to the CPU: it counts with gpumatch,
+  which is CUDA. The two together are estimated at 11 to 14 min against a 15-min limit. So the job skips count when
+  count.json exists, and skips everything when `prepared.ok` does. A fallback lease with the same command (22401)
+  runs after any outcome of the first, and costs a few seconds when the first finished.
+- The three train slices (22402, 22403, 22405) share one snapshot, so the cold compile is paid once.
+- The four score jobs run three wide (`--max-parallel-runs 3`, about 4 GB each), so their startups overlap instead
+  of queuing one behind another. They also now check that the run's result.json says "done" before scoring (next
+  item).
+
+**A guard that was not enough.** omni-kin2's resumed slice b (22365) was killed for GPU idle at step 1900; its last
+checkpoint was 1412. The job still exited 0, so mlq marked it succeeded, and the score jobs queued after its
+success would have scored the step-1412 EMA. Its loader had kept the GPU fed (GPU idle under 6%) until step 1400.
+From step 1500 to 1900, with the machine at a load average of 77 to 88 from other work, the GPU was idle 22% to 46%
+per window. That passed the 20% `kill_wait`. The resume (22388) and omni-inv-kin2's slice b (22389) now run at
+`--kill-wait 0.5`: at 30% idle, finishing costs less than a kill plus a resume, and a true stall still trips 0.5.
+Every score job checks for status "done" first.
+
+**Why omni-p512 should differ from the +.001 graft: registered before any read.** omni's kinetics emission already
+censors predicted ions that are absent. Each spectrum gets a detection floor: the log weight of its weakest kept
+peak, shifted by a learned `floor[domain, cut]` (`forward/kinetics.py`, `_row_logits`). A predicted ion's mass
+counts as detected through `det = log q + log sigmoid((log q - log_floor) / exp(log_detect))`. The detected mass
+enters the likelihood's item normaliser, so ions predicted above the floor but absent from the spectrum lower a
+candidate's likelihood. Ions predicted below the floor cost nothing.
+
+At 128 the floor is the 128th peak. For the 34% of training spectra that are cut, that floor is high, and absence
+says little. The cut column of the floor exists to discount it. At 512 only 8.7% are cut, and the floor drops to
+the spectrum's real weakest peak. A predicted ion between the old floor and the new one becomes evidence: present,
+it explains a peak; absent, it counts against the candidate. A graft runs a model fitted under the high floor on
+more peaks, so it can only gain from extra matches. Weak peaks match many candidates alike, which fits +.001. A
+model trained at 512 also fits the absence term to the lower floor.
+
+Predictions, on identical rows, guard-clean:
+1. *Graft control.* kin2@512 zero-shot against kin2@128 (22378 and 22379 against kin2's 128 scores), W1 same-formula
+   rows: between -.015 and +.005. Its floor shift was fitted at 128, so the lower floor at 512 charges it for
+   absences it never learned to weigh. This is the analogue of the cited +.001, run on our own models.
+2. *Trained at 512.* omni-p512 against omni-kin2, W1 same-formula rows: +.010 to +.030. Falsified below +.005.
+3. *Placebo stratum.* A query whose spectra all have 128 peaks or fewer gets identical inputs in both packs. On
+   those queries omni-p512 minus omni-kin2 should be within +-.005. The per-query gain on queries with a cut
+   spectrum should be at least twice that. If the uncut queries gain as much, the gain comes from training at 512
+   on other spectra, not from reading more peaks.
+4. *Dose.* Across the cut queries, the per-query gain should rise with the share of the sqrt weight past the 128th
+   peak (Spearman > 0, 90% bootstrap interval above 0).
+5. *Panel.* Enveda's spectra are 71% cut. omni-p512's gain over kin2 there should exceed omni-kin2's, on the formula
+   and shortlist scopes.
+6. *The fitted floor.* At 512 the gap between the cut and uncut floor shifts (`floor[:, 1] - floor[:, 0]`) should
+   shrink relative to omni-kin2's: fewer spectra are cut, and the remaining cut spectra are cut much deeper, at 512.
+   Read on the CPU from the two checkpoints.
+
+How the read separates the explanations:
+- 1 near 0 and 2 to 4 hit: peaks matter, for a model trained to use the censoring.
+- 1 and 2 both near 0, and 3 flat: these peaks carry nothing this emission can use. The next test is then an
+  emission without the floor's sigmoid (hard censoring at the floor), not more peaks.
+- 2 hits but 3 is flat: the gain is training, not peaks. Train omni-kin2 longer at 128 before crediting the cap.
+
+**Queued** (snapshot bd6885f7e22a): count and prepare 22400, fallback 22401; omni-p512 slices 22402, 22403 and 22405;
+its scores 22406 (W1) and 22407 (panel); kin2@512 22378 (W1) and 22379 (panel). At 128: the omni-kin2 resume 22388
+and its scores 22394 and 22396; omni-inv-kin2's slice b 22389 and its scores 22395 and 22397 (each with the noJ read).
+
+### 2026-11-20 · omni2: scope of the guard for every omni2 run, and what the confirmation needs · note
+
+**What these runs can be used for.**
+- kin2, omni-kin2, omni-inv-kin2 and omni-p512 all train under `series-guard-v2` (`casmi.data.held_panels`):
+  - guard v2;
+  - the Enveda and NP processed-guard-v2 overlays;
+  - the 51-key supplement;
+  - no formula veto, by the lead's 2026-11-20 rule.
+- Their reads are labelled **series-guard-v2 scope**. They answer questions inside that scope: omni against kin2,
+  omni-inv against omni, and 128 against 512 peaks.
+- They are not usable for the WFSR/Tübingen or Zenodo confirmation. An independent audit (d28921d2) found that
+  kin2 admits 15,206 same-formula Zenodo scans. Under v2 that is by design, not a leak.
+
+**The plan (the lead, 2026-11-20).** omni-p512 trains under v2, so the 128-vs-512 contrast shares omni-kin2's
+scope. When bench publishes the wider guard on main, the winning omni recipe is retrained under it for the clean
+stack, fusion and confirmation. The v2 checkpoints are not reused for those. The wider guard holds out, as well:
+- WFSR/Tübingen by exact key;
+- measured direct Morgan >= .70;
+- physical copies;
+- the formula veto, for Zenodo only.
+
+**omni-kin2's final read** (series-guard-v2 scope): step 2822, full S1 read against kin2, sel +.028 (SE .009,
+n 882, z 3.2). Its W1 and panel scores are queued (22394, 22396).
+
+### 2026-11-20 · omni2: omni-p512 against omni-kin2, 512 against 128 peaks · GPU scores, CPU reads
+
+Scope: **series-guard-v2**. Regime: both arms start warm from kin2's ema_16400 (trained at 128), run one unit epoch
+at the warm-start rates (lr scale .05: AdamW 2e-5, Muon 2.5e-4), and are read at their final EMA. omni-kin2 is
+`runs/omni/ladder/omni-kin2/ema_2822.pt` (packs at 128). omni-p512 is `runs/omni/ladder/omni-p512/ema_2827.pt`
+(packs at the store's 512; jobs 22419 and 22420, 22422 W1, 22423 Enveda). Single run per arm; the CIs are 90% query
+bootstraps without run-to-run variance. The W1 512 build has the same 825,277 rows (808,591 scored) and the same
+keys as the 128 build, and Enveda-s1-512 the same 64,000. The 128 scores are read on those identical rows.
+
+| Read | omni-p512 | omni-kin2 | p512 minus omni-kin2 |
+|---|---|---|---|
+| W1 same-formula RR@25 (2,215 q) | .4283 | .4282 | +.0002 [-.007, +.007] |
+| Enveda block, formula rows (128 q) | .792 | .798 | -.007 [-.026, +.012] |
+| Enveda block, shortlist (128 q) | .788 | .795 | -.006 [-.026, +.012] |
+| S1 sel, full (882) | .724 | .718 | +.006 (kin2 base .690 at both caps) |
+
+Reports: `data/e2s/omni/w1-512/report_omni-p512_omni-kin2_kin2-p128_same_formula.json` and
+`data/e2s/omni/enveda-s1-512/panelread_omni-p512_omni-kin2_kin2-p128_omni-inv-kin2.json`.
+
+Graded against the registered predictions ("what omni-p512 must show", above):
+- 2, trained at 512, +.010 to +.030 on W1: **missed**. +.0002 is below the +.005 falsification line.
+- 3, placebo: uncut queries +.004 [-.006, +.014] (1,140), cut queries with less than .15 of the sqrt weight past the
+  128th peak +.003 [-.014, +.019] (473), the most-cut queries -.009 [-.023, +.004] (554). The placebo holds, but the
+  cut queries gain nothing, let alone twice the placebo.
+- 4, dose: Spearman of the per-query gain on the share past the 128th peak, -.050 [-.103, +.007] over 1,027 cut
+  queries. **Missed**; if anything the sign is wrong.
+- 5, Enveda gain over kin2 beyond omni-kin2's: p512 +.010 against omni-kin2's +.016. **Missed**.
+- 6, the fitted floor: `floor[domain, cut] - floor[domain, uncut]` barely moves from the warm start. Domain 0 is 3.10
+  in kin2, 3.14 in omni-kin2 and 3.08 in omni-p512; domains 1 and 2 move by under .04. log_detect moves by under .02.
+  The cut/uncut gap did not shrink in any meaningful way. **Missed**, and this is the informative miss.
+- 1, the kin2@512 graft (22378 and 22379): cancelled before running. It scores kin2 at 512 with no training at all, so
+  its floor is fitted at 128 too, and it cannot answer anything this run did not.
+
+*What it means.* At these rates one epoch from a 128-trained start does not refit the detection floor: the
+parameters that would make the lower 512 floor into evidence stay where kin2 left them. Recorded as: a briefly fine-tuned
+128 emission gains nothing from 512 peaks; the detection floor was not refit. Not as: peaks past 128 are empty. The
+question stays open (lead), to be priced after the clean 128 retrain and omni-scale's m1.
+The registered branch "1 and 2 both near 0, 3 flat" points to an emission without the floor's sigmoid. The floor
+read adds a step before that: a 512 arm whose acquisition parameters train at full rate (or a model trained at 512
+from the start) is the test that was intended, and this run was not it.
+
+Where omni's gain sits, on the same rows: omni-kin2 minus kin2 is +.019 [+.004, +.034] on uncut queries, +.072
+[+.046, +.096] on lightly cut ones and +.067 [+.044, +.089] on the most cut. omni's training gain is three to four
+times larger on spectra that 128 peaks truncate. That gain comes without reading the extra peaks.
+
+Decision: the clean retrain uses omni-kin2's recipe at 128 (lead, 2026-11-20: "at 512 if p512 wins"; it did not).
+
+### 2026-11-20 · omni2: omni over kin2, J's read, and the Enveda block, under the series guard · GPU scores, CPU reads
+
+Scope and regime for every number here: **series-guard-v2 scope** (above). All three arms are trained at 128 peaks,
+warm from kin2's ema_16400, and run for one unit epoch (2,822 steps). Checkpoints are the scheduled final EMA, never
+selected by a read: omni-kin2 and omni-inv-kin2 are `runs/omni/ladder/*/ema_2822.pt`, and kin2 is
+`runs/e2s/ktrain/kin2/ema_16400.pt`. The library is read nowhere and the instrument class is kept. Each comparison
+is a single run per arm. The CIs are 90% query bootstraps, paired on identical rows. They carry no run-to-run
+variance.
+
+**1. omni over kin2, W1 same-formula rows: +.042 [+.031, +.053].** 2,215 queries, 825,277 rows, of which 808,591
+are scored. The metric is RR@25, unweighted, with expected ties. omni-kin2 is .428. kin2 is .386 (W1's own
+`score` cell). On the same rows:
+- omni-kin2 minus fwd_ll: +.030 [+.017, +.042].
+- omni-kin2 minus fwd_readout: -.032 [-.045, -.020]. fwd_readout was fitted on W1's np/pub eval queries, out of
+  fold by query only, so it is a leaky ceiling, not an incumbent.
+- By stratum, omni-kin2 minus fwd_readout:
+  - e180 C2/C3: +.001 [-.019, +.023];
+  - np/pub C2/C3: -.039 [-.055, -.024].
+- S1 sel, full read: +.028 over kin2 (SE .009, n 882).
+
+Report: `data/e2s/omni/w1/report_kin2_omni-kin2_same_formula.json`. Regime: W1's frozen same-formula candidate
+rows, not served rows.
+
+**2. J, the inverse channel: -.0005 [-.007, +.006] on W1 against a registered +.015.** omni-inv-kin2 minus
+omni-kin2 on the same W1 rows. The registered prediction ("omni and omni-inv on kin2", above) was +.015, range
+-.005 to +.04. The point prediction missed, and the CI excludes it.
+
+The J-zeroed read of the same omni-inv weights (`--without-inverse`, same graphs) minus omni-kin2 is +.001
+[-.005, +.007]. J's own read-time contribution, omni-inv minus its own noJ read, is therefore -.002. The second
+registered prediction, that this exceeds omni-inv minus omni because R co-adapts to J, missed as well: both are
+zero.
+
+On S1, omni-inv is .727 and omni-kin2 .718 (held-free: .741 and .732). Treat this as within single-run noise: two
+numerically different resumes of omni-inv (eager and deferred) flipped 18 of 882 S1 top-1s and moved sel by .003.
+
+Report: `data/e2s/omni/w1/report_omni-kin2_omni-inv-kin2_omni-inv-kin2-noJ_same_formula.json`. Verdict: J as
+built does not earn its place. The lead closed J for the clean recipe on this read; "tried and lost" leaves the idea
+open, not this form.
+
+**3. Enveda block: omni-inv over omni-kin2 +.020 [+.003, +.038], with J tied.** The panel is the Enveda series,
+the 128-query shortlist, read on the truth formula's rows (27,465 rows). RR is .818 for omni-inv-kin2 and .798 for
+omni-kin2. On the full 500-row shortlist it is +.021 [+.004, +.039]. The leaky incumbents on the same rows
+(stage1 .882, stage2 .967, F .921) are a ceiling, not a bar. Report:
+`data/e2s/omni/enveda-s1/panelread_omni-kin2_kin2_omni-inv-kin2_omni-inv-kin2-noJ.json`.
+
+*Why this is not a contradiction.* The omni-inv arm's J-zeroed read scores +.022 [+.006, +.041] over omni-kin2 on
+the same rows. So the whole gain is in the weights the two arms share (trunk, E, R), not in J's read:
+
+| Pair, per query (128) | Mean | Queries changed | Up / down | Top-1 gained / lost |
+|---|---|---|---|---|
+| omni-inv minus omni-kin2 | +.020 | 18 | 11 / 7 | 5 / 1 |
+| omni-inv-noJ minus omni-kin2 | +.022 | 18 | 13 / 5 | 5 / 1 |
+| omni-inv minus omni-inv-noJ (J's read) | -.002 | 4 | 1 / 3 | 0 / 0 |
+
+The arm pair differs in more than J. omni-inv trained with J in its loss, so its trunk took a different path. The
++.020 sits in six queries: five gaining .5 of RR (five new top-1s) and one gaining .25. The other twelve changes net
+to about zero. That is a net four top-1s out of 128. Two readings
+remain:
+- Training-path variance. This is the likelier one. Its size matches the measured resume noise (18 of 882 S1 top-1s
+  flipped by a numerical difference alone), and the query bootstrap does not include it. The same arm pair ties on
+  W1's 2,215 queries (-.0005).
+- J as a training-time regulariser. Training with J would shape a trunk that transfers better to Enveda's timsTOF
+  spectra, 71% of which are cut at 128 peaks, without J being useful at read time.
+
+The served-roster panels separate the two. They hold 2,000 queries a population (`evaluate build --roster`), 15
+times this block, with omni-inv scored beside omni-kin2 and kin2. A real regulariser effect should reappear there on
+Enveda and not on W1. Until then the +.020 is labelled inconclusive. It does not reverse the lead's J-out decision,
+which rests on J's read-time contribution being zero on both panels.
+
+### 2026-11-20 · omni2: what weaker query spectra cost omni and kin2 · GPU scores, CPU reads
+
+Scope: **series-guard-v2**. Networks: omni-kin2 `runs/omni/ladder/omni-kin2/ema_2822.pt` and kin2
+`runs/e2s/ktrain/kin2/ema_16400.pt`, unchanged. Only the query spectra change. Each one is re-recorded at serve time
+as a less sensitive acquisition would have recorded it (`casmi.omni.evaluate degrade`, commit ab62d7a):
+- a floor drops peaks under 0.5, 1 or 2% of the spectrum's base peak;
+- a cap keeps the 64 or 32 strongest peaks.
+
+The raw peak count becomes the surviving count, so a thinned spectrum is not marked cut. Candidates, rows and edges
+are recounted on the degraded spectra. Each variant's RR is paired per query against the same network on the source
+build's rows, with 90% query bootstraps (`scripts/omni/degrade_read.py`). The mean is taken over spectra read before
+the 128-peak cut. Jobs: 22455-22461 and 22475-22477 (snapshot c74cf0101a70).
+
+W1 same-formula RR@25, 2,215 queries (base: omni-kin2 .428, kin2 .386):
+
+| Variant | Mean peaks | omni-kin2 | kin2 | omni minus kin2 |
+|---|---|---|---|---|
+| floor 0.5% | 73 -> 37 | -.008 [-.014, -.003] | -.009 [-.014, -.005] | +.001 [-.005, +.008] |
+| floor 1% | 73 -> 30 | -.023 [-.029, -.017] | -.021 [-.027, -.014] | -.002 [-.010, +.006] |
+| floor 2% | 73 -> 22 | -.037 [-.045, -.029] | -.038 [-.045, -.030] | +.000 [-.009, +.010] |
+| cap 64 | 73 -> 45 | -.0005 [-.004, +.003] | +.001 [-.002, +.005] | -.002 [-.007, +.003] |
+| cap 32 | 73 -> 26 | -.005 [-.011, -.000] | -.006 [-.012, -.001] | +.001 [-.006, +.008] |
+
+Enveda series block, truth-formula rows, 128 queries (base: omni-kin2 .798, kin2 .782):
+
+| Variant | omni-kin2 | kin2 | omni minus kin2 |
+|---|---|---|---|
+| floor 0.5% | -.005 [-.035, +.026] | -.036 [-.063, -.013] | +.031 [-.003, +.066] |
+| floor 1% | -.014 [-.047, +.021] | -.042 [-.074, -.011] | +.028 [-.014, +.073] |
+| floor 2% | -.038 [-.072, -.000] | -.071 [-.110, -.033] | +.034 [-.014, +.081] |
+| cap 64 | +.010 [-.012, +.031] | -.010 [-.029, +.007] | +.020 [-.005, +.044] |
+| cap 32 | -.004 [-.030, +.023] | -.025 [-.050, +.001] | +.021 [-.015, +.056] |
+
+What it shows:
+- **Weak peaks are evidence for both networks.** On W1 the floor's cost rises with its height: .008, .023, .037.
+  The 1% floor costs more than .01, so it was reported to the lead and omni-scale.
+- **The cost depends on which spectra lose peaks, not on how many peaks go.** The 32 cap leaves fewer peaks than the
+  1% floor (26 against 30) and costs about a quarter as much (.005 against .023). A cap thins only dense spectra. A
+  floor also strips the weak peaks of sparse spectra, where they are a large share of the evidence.
+- **The 64 cap is free on W1.** A 64-peak pack would cost nothing measurable at serve. omni-scale notes it as a
+  cheaper twin of m1's 128-peak pack, not as a change to m1.
+- **omni is not more fragile than kin2.** On W1 every omni-minus-kin2 interval holds 0, and all five point estimates
+  are within .002 of it. On Enveda, omni loses .02 to .03 less than kin2 at every setting, but every interval crosses
+  0 at n=128. The W1 null is the reliable statement.
+
+Reports: `data/tmp/omni2_20261120/degrade_w1.json` and `degrade_enveda.json`. Builds:
+`data/e2s/omni/deg/{w1,enveda-s1}-{f005,f01,f02,c64,c32}`.
+
+Host cost per W1 variant, both networks scored: about 800 s wall and 794 CPU-s, anon peak 3.3 GB. The page-cache peak
+was 13 GB under a 24 GB cap, which was too high. The last three variants ran under 6 GB. GPU time is about 1 min of
+read per network after a 2 min compile. The degrade build itself is CPU: it repacks the source spectra and symlinks
+the rest.
+
+### 2026-11-21 · omni2: scores within 1e-5 rank as a tie in every evaluation · note, CPU reads
+
+Rule (`casmi.metric.place` and its polars form `place_expr`, `TIE_RTOL = 1e-5`): two scores tie when they differ by
+at most 1e-5 x max(1, |s|), where s is the truth's score. A tie is scored as expected RR. Before this, only an exact
+equality tied, so when the evidence could not separate two candidates the order came from reduction noise: batch
+layout, kernel or precision.
+
+Readers on the rule:
+- `metric.key_counts`, so also `grouped_rr` and `eval.report.tie_counts`;
+- `fgate_standalone.per_query` and `standalone`, the same-formula read that omni evaluate, e2s evaluate and
+  measure use. Their scores are query-centred, so the tolerance is taken from the truth's raw score; for an
+  unscored truth, from the mean it stands at;
+- `panelread.roster_rr`, `e2s.kread`, gate_profile, stage_diagnostic, p5, loss_budget, set_forward,
+  analog_forward, `aligned.holdout`, `_sigreg_probe_eval`, and the e2s and v4 training monitors.
+
+Not converted: `inverse.train.rank_true`, a midrank training monitor on the device. Ad hoc counters outside these
+readers, and scripts under `data/tmp`, still compare exactly.
+
+Pruning before counting changes to match:
+- `rank.contenders` and the metric-key rows in `rank.stage2_shortlist` used to keep rows scored at least as high as
+  the truth. They now also keep rows tied with it within the tolerance.
+- `rank.above_shortlist` and `novelty.mixture_scores` used to shift the head rows up by a lift of
+  2 x max|score| + 1, which multiplied their tie tolerance by the lift. The head now keeps its own scores and the
+  other rows go below it by the lift, so the order is unchanged. Stage-2 tables already written keep the old
+  encoding: a read of one applies the tolerance at the lifted scale.
+
+W1 same-formula RR@25, 2,215 queries, per score at tolerance 0 and 1e-5 (`data/tmp/omni2_20261120/tol/`:
+`tol_move` for the counts and means, `tol_who` for the moved queries, `tol_precision` for the precision pairs; each
+as .py, .json and .log):
+- 1 to 15 queries move per score. The largest single-query move is .25: fwd_ll on qid 1007, a truth at RR 1 that
+  ties one rival within the tolerance and goes to .75.
+- No W1 aggregate moves by more than 1.1e-4. omni-kin2 goes from .42816 to .42819, kin2 from .38648 to .38637,
+  and fwd_readout from .46031 to .46027.
+- On the w1-fix rows (53 queries), the largest aggregate move is 2.3e-4 (kin2ch).
+- **So the rule changes single queries, not aggregates.** Every move here is far inside the .003 to .005 band this
+  record already treats as inconclusive for one run. Paired intervals were not recomputed.
+- Precision accounts for little of it: the queries where omni-kin2 fp16 and fp32 disagree fall from 40 to 34, and
+  bf16 against fp32 from 232 to 225. Most precision differences are real score shifts larger than 1e-5.
+
+**Where there is no evidence, only the prior and stage 2 separate candidates.** Five of the seven queries
+omni-kin2 moves have every spectrum at 2 to 7 peaks, against a W1 median of 76. In three of the seven, omni's scores
+over the truth formula's roughly 500 rows take only 2 or 3 distinct values. Candidates that explain the same few peaks
+score alike, so omni cannot rank isomers on spectra this sparse. At serve, their order comes from the prior and
+stage 2.
+
+### 2026-11-21 · omni2: unknown rows dilute omni on W1 as much as every other spectral score · CPU read
+
+Scope: series-guard-v2, archived W1 scores, unchanged. Under the lead's rule (common.md adccd88), every read now
+reports two pools. This entry splits omni2's W1 same-formula read (`fgate_standalone.per_query`, 2,215 queries) by
+pool:
+- **all rows:** every row of the truth formula, the read every earlier omni2 W1 entry reports;
+- **known rows:** the truths plus only the rivals in PubChem, COCONUT, LOTUS or the library. Known is recall's
+  definition, from `data/eval_v2g/pool.parquet`.
+
+Every W1 row carries the pool flags. 34.5% of rows are known and 41.3% are generated (edit or guided products). Of
+the truths, 58.4% are known and 50.1% are generated; a row can be both. Script and output:
+`data/tmp/omni2_20261121/w1_known.{py,log,json}`.
+
+Queries with a known truth (1,573), the fair contrast (90% query bootstrap on known minus all):
+
+| Score | All rows | Known rows | Known minus all |
+|---|---|---|---|
+| fwd_readout | .473 | .711 | +.238 [.225, .251] |
+| omni-kin2 | .442 | .680 | +.238 [.225, .251] |
+| omni-inv-kin2 | .442 | .677 | +.235 [.223, .248] |
+| fwd_ll | .413 | .672 | +.259 [.246, .272] |
+| kin2 | .404 | .656 | +.251 [.239, .264] |
+
+Over all 2,215 queries, omni-kin2 goes from .428 to .659, kin2 from .386 to .628 and fwd_readout from .460 to .685.
+Queries with an unknown truth (642) gain .19 to .22, but a known-only pool flatters such a truth.
+
+What it shows:
+- **omni is diluted as much as every other spectral score.** Unknown rivals cost each score .24 to .26 on known
+  truths. omni loses no less than fwd_readout and only slightly less than kin2. Its evidence reading does not tell a
+  generated isomer from a catalogued one, and nothing in a spectrum should.
+- **The order of the scores holds in both pools.** omni-kin2 minus kin2 is +.038 on all rows and +.025 on known rows;
+  omni-kin2 minus fwd_readout is -.031 and -.031. Earlier omni2 W1 comparisons stand as comparisons on identical
+  rows, but their absolute values are all-rows values.
+- **Design.** omni reaches serve only through stage 2, beside non-spectral features. Its standalone W1 RR is a
+  measure of evidence reading, not of a served ranking. From here, omni2 reads give the known-rows and all-rows
+  numbers separately. This read does not test whether stage 2 sees provenance in the S2o hook.
+
+### 2026-11-21 · omni2: omni-kin2, omni-inv-kin2 and kin2 on the served-roster panels · GPU scores, CPU reads
+
+Scope: **series-guard-v2**. Networks unchanged: omni-kin2 and omni-inv-kin2 `ema_2822`, kin2 `ema_16400`, all
+read at the fp16 default. Rows: `data/e2s/omni/{np,enveda}-roster`, built with roster v1 (`evaluate build --roster
+--sample 127`). Each query has its truth and a uniform 127 of its formula's other catalogue identities, seeded per
+query. **Pool: catalogue only (known rows), uniform-127 sample, not served-comparable.** Most sampled rivals are
+obscure catalogue isomers, far easier than a served list's. The read is `panelread.roster_rr`: RR@25 over the
+formula's whole roster, with each uniform row standing for N_rest / m' identities, under the 1e-5 tie rule.
+
+| Panel | Queries | n_formula median | Sample covers the roster | kin2 | omni-kin2 (minus kin2) | omni-inv-kin2 (minus kin2) |
+|---|---|---|---|---|---|---|
+| np | 2,000 | 167 | 46% | .616 | .656 +.041 [+.030, +.051] | .653 +.038 [+.027, +.049] |
+| enveda | 2,000 | 1,410 | 6% | .963 | .980 +.017 [+.011, +.023] | .983 +.020 [+.014, +.026] |
+
+Intervals are 90% query bootstraps of the per-query difference against kin2.
+
+What it shows:
+- **omni beats its warm start on both panels at n=2,000.** The NP gain (+.041) is about the size of W1's
+  all-rows gain (+.042). The 128-query Enveda shortlist block could not resolve its +.016; here +.017 is resolved.
+- **omni-inv adds nothing over omni-kin2 here.** Their difference is .003 either way, inside the inconclusive band.
+- **The absolute values are not served numbers.** Enveda's .96 to .98 comes from easy uniform rivals, not small
+  rosters: only 6% of its rosters fit inside the sample. Read these values only against each other.
+
+Reports: `data/e2s/omni/{np,enveda}-roster/panelread_kin2_omni-kin2_omni-inv-kin2.json`. Per-row scores, which the
+judge joins by isomer_row through `table.parquet`: `data/e2s/omni/{np,enveda}-roster/scores/`.
+
+Cost: job 22536, 585 s wall for both builds and three networks. The edge count took 62 s and is done once. Graph
+compiles took 98 to 146 s per network, cold on these new shapes. The reads took 18 to 37 s each; omni-inv-kin2 waited
+18 s on its loader at the 6 GB cap. The analytic minimum was about 190 s; the cold compiles are most of the rest. Host:
+638 CPU-s, anon peak 4.2 GiB, memory.peak 6.0 GiB including page cache. An earlier submission, 22533, failed in 13 s
+on the wrong interpreter, with no GPU time.
+
 ## 2026-11-20: dc2, c2 trained on the decision it serves (agent dc2; brief `docs/briefs/2026-11-20/dc2.md`; code `src/casmi/aligned/dc2.py`; runs `runs/dc2/{listwise,mle}`; scratch `data/tmp/dc2_20261120/`)
 
-Status: bench v3 complete; held-panel reads pending bench's incumbents. No continuation (mle, listwise, raw) and no
-two-term serving (formula-only prior or donor bank) beats the served c2 at release on bench v3. Listwise's
-donor-centred PMI is measurably better (+.028 over its formula-only PMI, +.052 over served's bank PMI), but on bench
-v3 every two-term order is q + c x b, so a better PMI cannot surface where the prior is rewarded; the Enveda panel
-(prior alone ~.006) is the deciding read.
+Status: closed; GPU stopped at the lead's direction (107.0 min). The NP served-row read is pending: bench's NP pilot
+has written no served projection. Conclusion at the end of this entry. On bench v3 no c2 continuation (mle, listwise,
+raw) and no two-term serving (formula-only prior or donor bank) beats the served c2 at release. Every held-panel
+truth is in c2's training pack, so the panels cannot decide the prior weight of a c2-derived score.
 
 **Design.** Continuation of the served c2 (`runs/aligned/c2/best.pt`, sha256 b8aab786…, step 3,000) on formula groups:
 formulas with k >= 2 measured training structures in `data/aligned/wpack2`. A step draws groups; each gives up to 4
@@ -21682,9 +22162,163 @@ then `twoterm.py --pack ... --join qid isomer_row` with c free. Listwise's PMI w
 pairs, ~33 GPU-min per checkpoint on Enveda). Before that, the read without
 donors tells whether c < 0 is chosen there at all. If it is not, the donor read is moot.
 
-GPU used by dc2, measured: 48.0 min before the served re-read, +2.4 (re-read), +16.3 (donor reads) = 66.8 min.
+**Held-panel reads: price and predictions (written before queueing; lead-approved for mle and listwise, served from
+bench's incumbent job).** `scripts/dc2/panel.py`: every roster identity (Enveda 5,355,519, median 1,409.5 per query;
+NP 2,248,402, median 166.5) read the served way (`casmi.aligned.serve.likelihoods`: RDKit canonical spelling,
+`ListReader` with the formula-only pass, the query's own spectra, amp precision), the spelling done once per panel on
+CPU. Price at the measured rate (126 GPU-s per 1.38M pairs) plus the donor jobs' measured ~70 s load/plan/compile per
+job: Enveda ~9.3 min, NP ~4.6 min wall per checkpoint, mle + listwise ~27.8 GPU-min. That is above the ~23 first
+quoted, which left out the per-job overhead. Analytic minimum ~2x lower (the shared reader's two passes at matmul
+peak). Then `twoterm.py --pack <panel> --join qid isomer_row`, standalone on all identities and fused on stage 2's
+listed rows once bench's incumbent pack lands. Lead's decision (approved at ~27.8): no full-roster served read.
+The primary standalone comparison is on the rows bench's served q covers (its top-500 shortlist plus written
+structures), which is where serving would use the score. Full-roster mle vs listwise is a secondary read. Written
+structures outside the catalogue are not in these reads; if bench's served rows include such writes, mle/listwise
+need them read too (small: at most the writes per query). Predictions:
+- Standalone on Enveda (catalogue prior ~.006, but c2's own prior is leak-inflated: served c2 trained on most panel
+  truths, and mle/listwise too): the cross-fit takes w <= 1 (c <= 0) for both arms. On NP (popularity prior .42-.48)
+  it takes w >= 1.25, as on bench v3.
+- Formula-only PMI alone: listwise <= mle on both panels, as on bench v3 (.094 vs .114); listwise's gain lives in the
+  donor-centred PMI, which this read does not contain.
+- q standalone, listwise vs mle: Enveda +.000 to +.015, NP -.005 to +.010.
+- If Enveda takes c < 0 and listwise's q leads mle there, the listwise bank read (~33 GPU-min) is the next step.
+  If Enveda takes c >= 0, the donor-centred PMI has no panel where it can be served, and c2 training on that
+  objective is not the lever.
 
-Scratch kept: `data/tmp/dc2_20261120/{groups,groups_guard,read/*,derived/*,donors/*,report2,report3,twoterm*,strata*}`;
+**Held-panel reads: standalone results, full roster, mle vs listwise (secondary read; jobs 22302-22305; CPU
+post-processing `scripts/dc2/panel.py twoterm`; `data/tmp/dc2_20261120/panel/{enveda,np}-series/{mle,listwise,twoterm}`).**
+All 2,000 truths on each panel are train-flagged in `data/aligned/wpack2`, c2's training pack (98.6% of its
+molecules are). Served c2 trained on every panel truth. Both continuations then held them out (series-guard v2) for
+their 3,000 steps. Score PMI + w x b over every roster identity, with w picked on the other four
+truth-formula folds (RR@25; ties count half; an unscored truth counts 0; 222 of 5.36M Enveda rows and 384 of 2.25M NP rows
+are unscored: unparseable spellings):
+
+| panel | arm | q (w = 1) | cross-fit | w chosen per fold | PMI alone | b alone |
+|---|---|---|---|---|---|---|
+| Enveda | mle | .9379 | .9443 | .5 .5 .5 .75 .5 | .9243 | .0086 |
+| Enveda | listwise | .9334 | .9429 | .5 x 5 | .8694 | .0093 |
+| NP | mle | .7789 | .7877 | .75 x 5 | .6085 | .2849 |
+| NP | listwise | .7595 | .7708 | .75 .5 .75 .75 .5 | .5083 | .2864 |
+
+Paired (2,000 queries per panel): listwise - mle on q, Enveda -.0045 [-.0090, +.0002], NP -.0194 [-.027, -.012]; on
+the cross-fit order -.0014 [-.0052, +.0023] and -.0169 [-.025, -.009]; on PMI alone -.055 [-.064, -.047] and -.100
+[-.110, -.090]; on b alone +.0007 and +.0014 (both CIs span 0). Cross-fit over q: mle +.0065 [+.002, +.011] Enveda,
++.0088 [+.003, +.014] NP; listwise +.0095 and +.0113.
+
+Predictions vs outcome:
+- Enveda takes w <= 1: hit (w = .5 in 9 of 10 arm-folds).
+- NP takes w >= 1.25: miss. NP takes w = .5-.75, the opposite side from bench v3's 1.25-1.5. Its prior alone is
+  strong (.285), but the leaked PMI (.61 alone) is stronger.
+- Formula-only PMI, listwise <= mle: hit. The gap is 3-5x bench v3's (-.055 / -.100 vs -.020).
+- q, listwise vs mle (Enveda +.000 to +.015, NP -.005 to +.010): both missed low. Listwise led mle by +.009 on
+  bench v3. It trails on both panels and loses outright on NP.
+
+Interpretation (inferred, not measured): these panels are leaked for every c2-derived score. The likeliest reading is
+that both the c < 0 choice and listwise's deficit come from that leak, not from the panels' chemistry. PMI alone reads
+.92 on Enveda, against .11 on bench v3, where c2 never saw the truths. A model that memorised spectrum -> structure
+for the truth gives the conditional term more weight than an unseen truth earns. Listwise forgets more of that
+memorisation: its PMI deficit grows from -.020 on bench v3 to -.055/-.100 on the panels. Both arms had the panel
+truths withheld. Distance alone does not explain the gap. Both arms sit almost equally far from c2 in parameter norm
+(listwise 18.80, mle 18.26; 15.99 apart). Whatever erased more of the memorised conditional lies in the direction
+listwise moved, not in how far it moved. Read this way, the panels measure departure from c2's memorised solution,
+not transfer. Telling the two apart takes served c2's q on the same
+rows, which bench's incumbent pack carries. Forgetting predicts served > mle > listwise there, with served's best w
+lower still; transfer predicts no such ordering. On bench v3 the order was served .444 > listwise .440 > mle .431.
+Until then the panel weight reads do not transfer to the hidden test, whose truths c2 did not train on.
+
+Consequence for the pre-registered trigger: Enveda takes c < 0, but listwise's q does not lead mle there (-.0045).
+The written rule needed both, so the listwise bank read (~33 GPU-min) is not triggered. The rule is also moot: on
+leaked truths the bank read would compare a donor-centred PMI against memorisation. Cheapest leak-free test of
+listwise's PMI on panel chemistry: a c2 retrained under series-guard v2. That is a full c2 training run, the lead's call.
+
+**Served rows, Enveda pilot (CPU; bench's signed projection
+`data/tmp/bench_20261120/incumbent/enveda-series/00000-00128/catalogue-q/q-and-prior.parquet`; `panel.py twoterm ...
+--rows`; `data/tmp/dc2_20261120/panel/enveda-series/served-00000-00128`).** Bench's served c2 q and formula-only q_prior
+on its top-500 shortlist plus written structures, catalogue drawings only. That is 11,180 drawings over panel queries
+0-127, collapsing to 11,170 identities. 11,098 drawings are already the identity representative, every truth among
+them, and bench's spelling equals my reads' canonical spelling on all 11,098, so served vs mle/listwise differ by model
+alone. The other 82 drawings collapse onto their representatives; 10 identities had two drawings, max q spread 25.7
+nats, first kept. Every query's truth is among the served rows. All three arms are scored on exactly these rows:
+
+| arm | q (w = 1) | cross-fit | w chosen per fold | PMI alone | b alone |
+|---|---|---|---|---|---|
+| served c2 | .9264 | .9544 | 0 .5 0 0 0 | .9583 | .0711 |
+| mle | .9512 | .9622 | .5 .5 .25 .5 .5 | .9616 | .0700 |
+| listwise | .9330 | .9525 | .25 .5 .25 .5 .25 | .9345 | .0720 |
+
+Paired (128 queries): served - mle on q -.025 [-.049, -.003], on the cross-fit order -.008 [-.027, +.010], on PMI
+-.003 [-.023, +.017]. Listwise - mle on q -.018 [-.035, -.004], on PMI -.027 [-.048, -.011]; listwise - served on
+PMI -.024 [-.047, -.004]. Row agreement with served: mle r = .97 on q (within-query rank correlation .96, served
+3.5 nats higher at the median), listwise r = .90 (.88).
+
+Against the forgetting prediction (served > mle > listwise, served's best w lower still):
+- Served's best w is lower still: yes (0 vs .5).
+- served > mle: no. On PMI they are level. mle held the panel truths out for 3,000 steps and lost nothing measurable.
+  On q mle leads by .025, but only because served's prior weight (w = 1) is further from its optimum; under cross-fit
+  the gap is -.008 [-.027, +.010].
+- mle > listwise: yes. The PMI gap on served rows (-.027) is the size of bench v3's (-.020), where c2 never saw the
+  truths. The full roster's -.055 lies mostly in identities serving never ranks.
+
+So the forgetting reading of listwise's panel deficit does not survive on the rows that matter. On those rows
+listwise's PMI is worse than mle's by about what it is worse on bench v3: a generic deficit, not leak-specific. This
+corrects the interpretation above. What remains leak-confounded is the weight: every c2-derived arm takes w < 1 on
+Enveda's served rows. Served takes w = 0. PMI alone is .96 here and .11 on bench v3, and no read on these panels can
+say how much of that gap is memorisation.
+
+GPU used by dc2, measured: 48.0 min before the served re-read, +2.4 (re-read), +16.3 (donor reads) = 66.8 min; +21.0
+lost to the first panel jobs (KeyError after the GPU work, 22283-22287), +19.2 for the panel reads (NP 182/187 s,
+Enveda 392/392 s wall) = 107.0 min.
+
+**Conclusion.** dc2 trained the served c2 to rank same-formula candidates and asked how to weight q = PMI + b on
+transfer-faithful data. The wording below separates measured results from inference.
+
+Established on bench v3 (2,750 queries; c2 never trained on their truths):
+- *Continuing c2 does not help at release.* Neither MLE continuation, the donor-centred listwise loss nor a raw listwise
+  loss improves on the served c2 in the release order (.6605). mle reaches .6566, listwise .6586, raw .6584. The MLE continuation drifts
+  -.0137 on q alone, inside the same-formula ranking.
+- *Splitting q into its two terms does not help at release.* The formula-only split raises q alone by +.0215 at
+  w = 1.25-1.5. The fused order keeps (a = 2, w = 1) in 19 of 20 arm-folds, so stage 2 already carries that extra prior.
+- *The served donor bank is a worse b than the model's own formula-only read.* Fused -.0015 [-.0029, -.0000]; PMI
+  alone -.0385. Measured causes: donors that resemble the truth subtract its genuine evidence, about a third of the
+  deficit at most; 4-donor noise adds ~13% variance on b; pooling contributes little.
+- *Listwise learned the contrast it was asked for, but bench v3 cannot use it.* Centred val RR +.071; donor-centred
+  PMI +.028 over its own formula-only PMI and +.052 over served's bank PMI. Its formula-only PMI is weaker than mle's
+  (-.020). Every two-term order is q + c x b, so a better PMI can matter only where c < 0 is chosen, and bench v3
+  chooses c > 0.
+
+Held panels (all 2,000 truths per panel are in c2's training pack):
+- *Full roster.* Listwise trails mle on NP q (-.019 [-.027, -.012]) and is flat on Enveda (-.0045). Both panels take
+  c < 0 (w = .5-.75), against bench v3's w = 1.25-1.5.
+- *Enveda served rows, pilot of 128 queries.* Served and mle are level on PMI. Listwise's PMI trails mle by -.027,
+  about its bench v3 deficit, so the deficit is generic and forgetting does not explain it. All three arms take w < 1;
+  served takes w = 0.
+- *NP served rows.* Pending bench's NP projection. On arrival:
+  `panel.py twoterm data/bench/np-series OUT served=Q mle=READ listwise=READ --rows Q`.
+
+What the leak prevents:
+- Deciding whether c < 0 on the panels is chemistry or memorisation. PMI alone is .96 on Enveda's served rows and .11
+  on bench v3; no read on these panels separates the two causes.
+- Reading whether listwise's donor-centred PMI transfers to panel chemistry. Its donor-bank read on a leaked panel
+  would compare that PMI against memorisation, so it was skipped (pre-registered trigger not met: listwise did not
+  lead mle on Enveda).
+- Any absolute panel level for a c2-derived score.
+
+What a c2 trained from scratch under series-guard v2 (~88-114 GPU-min; deferred by the lead until the clean W1
+reference and the judge/omni panel reads) would decide, in order:
+1. *The weight.* Read q, q_prior and the served rows' cross-fit w on both panels, at bench's incumbent cost.
+   - If the clean c2 still takes w < 1 on Enveda, c < 0 is the panel's chemistry. The release's fixed (2, 1) is then
+     wrong there, and the weight should depend on the query or be learned.
+   - If it takes w >= 1, the panels' c < 0 was memorisation and (2, 1) stands.
+2. *Whether the donor-centred objective is worth training.* This matters only if (1) finds c < 0. The cheapest test
+   is then a listwise continuation of the clean c2 plus the Enveda donor-bank read (~33 GPU-min). Bench v3's evidence
+   says the bank should hold same-formula donors that do not resemble the truth.
+3. *Whether a c2-derived term is still a lever at all.* Clean c2 in the fused release against the clean W1 reference
+   on both panels.
+
+Verdict: training c2 on its same-formula decision is not the lever on bench v3; that result is measured. On panel
+chemistry it is undetermined, and only a clean c2 can settle it.
+
+Scratch kept: `data/tmp/dc2_20261120/{groups,groups_guard,read/*,derived/*,donors/*,report2,report3,twoterm*,strata*,panel/*}`;
 arith checkpoints rebuilt bit-exactly in `runs/dc2/arith{1,2}`; their per-row reads deleted (~4.3 GPU-min each to
 restore).
 
@@ -24261,3 +24895,1928 @@ Lead 80b7508d, kaggle 00ac566f.
 - `lab.py variant` at ranker 99cc925 produced `mk` (`--neighbour anb_mk.parquet`), `lrraw` (`components/ref_lr/raw_{score,fit}.parquet`) and `lrnm` (`nm_{score,fit}.parquet`), under `data/tmp/ranker_20261121/variants/`.
 - Host: 127 CPU-s, 2.7 GiB, 7.1 GB disk.
 - LR coverage of truths: np .129 / pub .075 / e180 0 raw; .072 / .022 / 0 gated.
+## 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
+
+Status: **Q1 exposed diagnosis completed (CPU); arms withdrawn; B0 run (A0 over full rosters, amendment 2); make-fast
+after-cost 187 s against 615 s, device pair codes exact on CUDA; C3 reach traced (amendment 3); edit-product
+dilution measured (amendment 4); line closed 2026-11-21 (closing entry below).** Full design with
+reasoning: `data/tmp/recall_20261121/DESIGN.md` (v2 after a red team, `REDTEAM.md`; v1 kept).
+
+### Q1: what limits recall, exposed evidence (completed, CPU, existing scores)
+
+Regime: **exposed** (v3_frag, trained on all non-eval spectra; eval C2/C3 query spectra withheld), served eval pool
+`data/eval_v2g` (41.5M rows, 2,236 in-pool truths, selection-biased by W1-guided rows). Rank = rival identities (ik14,
+best copy) above the truth's best copy; counting ties against the truth changes no number at @1k. Scripts
+`decompose_exposed.py` (query-chunked, 0.9 GB peak), `drawing_check.py`, `rr_at_risk.py`.
+
+| truth class (eval pool labels) | n | A0 @1k | A1 @1k | A1 @3k | W1 stage-2 RR | lost @1k (A1) |
+|---|---|---|---|---|---|---|
+| all | 2,236 | .927 | .955 | .984 | | 100 |
+| has a catalogue copy | 1,197 | .972 | .983 | .996 | .80 | 20 |
+| generated only, W1-guided copy | 859 | .900 | .945 | .981 | .63 | 47 |
+| generated only, plain edits | 180 | .761 | .817 | .917 | .40 | 33 |
+| familiarity < .4 | 62 | .839 | .871 | .952 | | 8 |
+
+- Lost truths (A1, @1k): median rank 2,342 (IQR 1,402-4,771; 11% of their pool); 10 bags hold 37% of outrankers.
+- Outrankers vs rivals (pooled outranker share / rival share / median per-bag ratio): generated .777/.687/1.13; plain
+  edit .612/.590/1.04; W1-guided .165/.097/2.14; truth formula .893/.810/1.12.
+- Truths whose copy has the corpus drawing's exact fingerprint and graph inputs fail as often (drawing is not it).
+- RR mass at risk per query from the cut (W1 stage-2 RR of cut truths; lower bounds for a prior-free B): A1
+  .024/.012/.0067/.0023/.0011 at K = 500/1k/2k/3k/5k; A0 .046/.028/.015/.011/.006.
+
+Interpretation (inferred): misses are whole-truth failures in a minority of bags, not near-sibling confusion;
+outrankers follow pool composition, so rival origin is not the limiter on this pool. Familiarity is a supported
+correlate (A1@1k -.087, 90% CI -.160..-.022, n = 62). Plain-edit truths are hard for the whole W1 stack (W1's guided
+writer did not write them, which selects hard bags), so eval-pool origin labels are W1-pipeline artefacts. A first
+draft's "lost to generated near-siblings" diagnosis was a base rate and is withdrawn. Origin, negatives and objective
+cannot be separated on this pool; the clean read is the held panels on roster v2 provenance.
+
+### Tool: separable A0 over full rosters (`casmi.inverse.embed`, CPU-validated)
+
+`prepare` (CPU: bags, dense representative ranges of windows and truth formulas, shared-cache rows of non-catalogue
+roster rows; checks coverage) → `embed` (GPU: compiled, CUDA-graphed tower from `score.joint_functions`; catalogue
+records from the inverse catalogue export bound to the isomer store's database digest, equal to freshly computed
+records on 400/400 sampled rows; fp16 unit embeddings; resumable) → `read` (CPU: per bag the truth's rank among every
+provenance row under mean and max over spectra; outrankers by truth formula and origin bits with enrichment;
+familiarity bands from the regime's splits; bootstrap 90% CIs; regime recorded). Enveda + np: 22,231,916
+representatives in 2,858 ranges (+ 4,452 non-catalogue rows, 23,873 scans).
+- Served vs model recall: 72 of 2,000 np-series truths are not in their served roster (71 truth formulas outside the
+  +-10 ppm window, 1 empty window; every enveda-series truth is in its roster). `read` ranks such a truth by its own
+  catalogue embedding against the roster (`model@K`), and served recall@K (`@K`) counts it a miss, so np's served
+  recall is capped at .964. Every bag is read (checked).
+- `scripts/recall/selftest_reader.py` (real bags and mapping, synthetic embeddings; 50 enveda bags, the 72 np bags
+  lacking their truth, 28 other np bags): oracle spectra (truth's own vector) give model rank 1 for all 150 and a
+  served hit exactly for the 78 in-roster truths; with each row's vector a fixed function of its identity (database
+  row via the embedder's own mapping; SMILES), ranks recomputed from provenance alone match `read` on 150/150 bags.
+- `scripts/recall/selftest_embed.py` (full path on two real bags, CPU, guarded checkpoint, compiled tower): writes,
+  unit norms, coverage and manifest checked; truths rank 2 of 3,664 (enveda, with library-only rows) and 8 of 187
+  (np); 305 s, 3.1 GB peak RSS.
+- Shared changes: `score.molecule_chunks` / `TOWER_SHAPE` (scorer and embedder share collation);
+  `data.empty_batch` collate template (byte-identical on the tower and guarded training shapes, ~7% faster).
+
+### B0 (proposed): guarded A0 on the held panels
+
+- Regime: **strict, HELD_EXCLUDE, series-guard v2 (whole-source v2)**; checkpoint
+  `runs/inverse/guarded-w1-whole-source-v2/best.pt` (step 4,805); enveda-series and np-series, 2,000 bags each; roster
+  v2 provenance (catalogue window all formulas + library-only; edits stage pending).
+- Price: analytic minimum ~1-1.5 GPU-min (7.7 PFLOP); predicted 5-10 GPU-min, bound by host collation of the pair
+  matrix (measured on 48 random B0 items: 44.7k molecules/s at 4 workers under nice 19 / load 76 with 1.8 cores;
+  ~100k/s at 4 full cores) plus ~1-2 min compile; staged inputs 45 s / 4.3 GB peak; read ~15 CPU-min.
+- Predictions (served A0@1k; np's model@1k is at most .036 higher): enveda .95-.99, np .85-.93; far band (< .4)
+  .08-.20 below near bands; library-only outrankers at their rival share (enrichment <= 1.2).
+- Kill rule: A0@3k >= .99 on both panels in every band -> the line becomes cost-only (smaller K, compression).
+
+### Arms (proposed, after B0; each re-priced with B0's measured cost)
+
+Fine-tunes from best.pt, 1,000 equal steps, 128 bags x 32 list rows, `casmi.inverse.lists` carrier: C0 (guarded
+objective continued), R1 (served-roster sampled softmax, m = 24 uniform window draws offset by log(N/m), + library
+rows, no hard stratum), R1d (R1 + KL(A1 || A0) on negatives only, weight 1); Matryoshka {128, 512} on R1/R1d. 8-12
+GPU-min each plus 6-10 per read; line total ~50-75 GPU-min. Predictions: R1 >= C0 + .02 at np A0@1k; R1d >= R1 + .01
+and closes >= 1/3 of the A0-A1 gap; the far band moves with R1d, not C0. Redirect: C0 ~ R1 ~ R1d -> the objective is
+not the limiter; next is representation. B0e (edit products, simulated absence) waits on roster v2 edits; if
+edit-reached truths are within .03 of catalogue truths, no simulated-absent training.
+
+### Amendment 2026-11-21: B0 and the catalogue-ranking arms withdrawn (nothing run on GPU)
+
+- Evidence (bench, not this line): guard-clean catalogue recall, dev queries, sampled off-formula rows with
+  simultaneous 95% intervals (`data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/catalogue-recall-dev`).
+  A0 (`inv_mean`) @1k: enveda .997 (1,550 queries), np .954 (1,488; 1,439 in mass, about .986 given mass); joint @500:
+  .996 / .948. Both exceed B0's registered predictions (enveda .95-.99, np .85-.93): the exposed eval pool overstated
+  the catalogue-truth loss, and the kill rule (A0@3k >= .99 in every band: catalogue ranking is cost-only) fires
+  on this evidence. C0 / R1 / R1d, sized for +.02 at np A0@1k, are withdrawn.
+- NP mass misses (CPU, roster v2, all 2,000 np-series bags): 72 truths outside the +-10 ppm window, all measured
+  precursors 10-20 ppm off (riken 25, gnps 27, mona 14, massbank 6; none perturbed); enveda-series 0 / 2,000. In-window
+  np |error|: median 1.15 ppm, p99 8.7. Interpretation: the panel's libraries' instruments, not the test's; not a
+  recall lever on the test instrument.
+- Open for the line: generated truths (reach vs ranking, via a guarded simulated-absence read once roster v2's edits
+  stage lands), and Q3 (compression of a universe A0 scan; B0 re-scoped as its input, only if a two-tower universe
+  scan is on the ship path).
+
+### Amendment 2026-11-21 (2): B0 run on the lead's approval; A0 over full rosters next to bench's joint read
+
+The lead approved B0 as registered (one slice, priority 2, 15 min) after the withdrawal above, as the before cost of
+a make-fast change and as the exact full-roster A0 read. Job 22495, 615 s in the lease (predicted 5-10 min).
+
+- Regime: **strict, HELD_EXCLUDE, series-guard v2 (whole-source v2)**; checkpoint sha256 f844f216 (bench's scored
+  checkpoint, the same file). Artefacts `data/tmp/recall_20261121/b0/` (`read.json`, `read_per_bag.parquet`,
+  `vs_bench.json`; `scripts/recall/b0_vs_bench.py`). Read: CPU, 1,528 CPU-s, 3.0 GB anon peak; 0 truth-row
+  disagreements; every bag read.
+- All 2,000 bags a panel, mean over spectra (max agrees within .005 everywhere):
+
+| | served @25 | @500 | @1k | @3k | model @1k | model @3k | truth in roster |
+|---|---|---|---|---|---|---|---|
+| enveda | .967 | .994 | .9965 | .9985 | .9965 | .9985 | 1.000 |
+| np | .709 | .938 | .951 | .961 | .986 | .9965 | .964 |
+| np, familiarity < .4 (321) | | | .910 [.882, .935] | .938 | .960 | .988 [.978, .997] | .950 |
+
+- Against predictions: enveda .95-.99 and np .85-.93 at served @1k, both exceeded (.9965, .951); far band .08-.20
+  below near, observed .049 (np, @1k); library-only outrankers at their rival share, observed share .014 vs .007
+  (enveda, 7 lost bags) and .003 vs .003 (np), too few to read.
+- Same bags as bench (dev: 1,550 enveda, 1,488 np), recall @K. Bench intervals are simultaneous 95%; B0 is exact.
+
+| | K | bench A0 (inv_mean) | bench A1 (xe_mean) | bench joint | B0 A0 served | B0 A0 model |
+|---|---|---|---|---|---|---|
+| enveda | 500 | .9942 | .9961 | .9961 | .9935 | .9935 |
+| enveda | 1000 | .9968 | .9981 | .9974 | .9968 | .9968 |
+| np | 25 | .7224 | .8192 | .8118 | .7224 | .7453 |
+| np | 500 | .9409 | .9483 | .9483 | .9422 | .9711 |
+| np | 1000 | .9536 | .9603 | .9583 | .9536 | .9859 |
+
+- Agreement: the two reads agree on which truths are outside the mass window (49 np dev bags), and B0's
+  catalogue-only rank falls inside bench's inv_mean interval for 99.5% (enveda) / 99.0% (np) of ranked queries. The
+  rest are off by one to five in the exactly ranked same-formula outrankers, in both directions (bench's count higher
+  in 48 queries, lower in 82): near-ties scored in bf16 by the joint path vs fp16 unit embeddings here (inferred).
+  Library-only rows and the full roster's other formulas move no truth across K = 25-1000 (served = catalogue-only).
+- Interpretation: over the full served roster, A0 loses nothing beyond what bench's window read shows, and trails the
+  joint scorer by .003 (enveda @500) to .005-.006 (np @1k, @500). Of np's 4.9% A0 loss at @1k, 3.6 points are truths
+  outside the mass window (the formula/mass step) and 1.3 are A0 ranking of truths in their roster. Kill rule as registered
+  (A0@3k >= .99 in every band): served fails on np only through the .964 roster cap. Given the truth is in its
+  roster, A0@3k passes everywhere except np < .4: .987 [.974, .997], n = 305. Catalogue ranking stays cost-only. The
+  line's open questions are generated truths and the mass step.
+
+### Make-fast: the embedding job's host side (requested by the lead; before = B0)
+
+- B0 before, measured (615 s wall): catalogue 529.6 s, of which tower 158.3 s (140k molecules/s) and loader wait
+  157.8 s; other rows 47.4 s for 4,452 molecules; spectra 13.7 s; startup ~24 s. 1,265 CPU-s, 3.3 GB anon.
+  Inferred split of the remaining ~214 s of the catalogue loop: writing 22.8 GB synchronously in the loop. memmap
+  stores and pwrite+fdatasync both ran at ~200 MB/s on this host under load, so writes account for ~110 s; the rest is
+  unattributed. The 47 s: random reads of the 56 GB shared fp/graph caches, one to two major faults a record at
+  ~3 ms each under host memory pressure (PSI memory full ~7%, IO some ~20%, NVMe device). `madvise` read-ahead did
+  not help reliably (two alternating runs each: 92 / 64 s with, 107 / 24 s without) and was dropped.
+- Changes: (1) the tower's pair codes are built on the device from compact per-row bond lists (`molgraph.graph_pairs`,
+  boolean frontier expansion by batched matmul), replacing the per-molecule host BFS and the 18 MB pair array a chunk.
+  Parity with the former host build (`scripts/recall/pair_parity.py`): 0 of 530,317,312 codes differ over 100,000
+  random catalogue representatives (28 tower chunks) and 0 of 18.9M over edge cases (empty/invalid SMILES, salts and
+  disconnected graphs, chains longer than MAX_SPD, fused rings). Shared by `score.py`'s joint path, training collation,
+  pre-training and the probe (all collate through `pack_graphs`). (2) `prepare` stages the non-catalogue rows' cache
+  records (`other_records.npz`), so the lease does no random cache reads. (3) Embeddings return without a host sync
+  and are written from a thread (`RowWriter`, pwrite, commits after fdatasync), overlapping the next item.
+- After, job 22525 (head db103d0: the changes above plus the BatchRing loader below; same staged inputs, one slice;
+  22519 died at launch on a malformed command, 0 GPU-s): **187 s wall against 615 s**. Catalogue loop 178 s (530),
+  tower 168 s (158; the in-graph pair build), loader wait 3.4 s (158), writes overlapped (7.4 s blocked), other rows
+  0.46 s (47.4), spectra 2.7 s; 431 CPU-s, 3.2 GB anon. The tower is now within 6% of the whole catalogue loop.
+- Parity, B0 against after (`compare_embeddings.py`, `data/tmp/recall_20261121/compare_b0_gpu.json`). The spectrum
+  tower is bitwise equal (23,873 of 23,873). The molecule tower is not: 21,262,538 of 22,231,916 catalogue rows
+  (95.64%) and 4,241 of 4,452 other rows. **The prediction (>= 99.99% bitwise) failed.** The differing rows have min
+  cosine .999984 (median 1 - cos 2.7e-6). About half of each such row's components move, so these aren't output
+  rounding flips but a small upstream perturbation. They're spread over all 5,690 chunks (1.6-15% each) and every
+  slot position (so not packing), at a rate rising smoothly with size (3.2% at 10-20 atoms to 5.8% at 30-40; 3.4% to
+  6.2% from 0 to 7 rings). Consequence, the truth's rank among its window's catalogue representatives: 83 of 3,999
+  bags move, by at most 3 places; recall @25 to @1k is identical; @1 moves by -3 (enveda) and -1 (np)
+  (`b0_vs_after_window_ranks.parquet`).
+- Diagnosis, job 22530 (approved; 374 s), predictions in parentheses:
+  - CUDA pair codes against the host build on 100k of the 969k differing molecules (`pair_parity.py --positions`):
+    0 of 492,437,504 codes differ eager, and 0 compiled (predicted 0, ~70%). Edge cases: 0 of 18.9M either way.
+  - A re-run of 600 random whole chunks with their original spans (`rerun_chunks.py`; 2,348,665 molecules, 103,624
+    of them differing from B0) is bitwise equal to 22525 on every row (predicted equal, ~55%).
+  So the device pair codes are exact and the after path is run-to-run deterministic. The B0/after difference is a
+  deterministic change in the compiled program: the pair codes are now built inside the compiled graph instead of
+  arriving as an input, so inductor's fusion and reduction order differ, and an fp32 difference sometimes flips a bf16
+  rounding. Which reduction changed wasn't isolated, and B0's own run-to-run determinism wasn't tested (its code path
+  is gone). The ">= 99.99% bitwise" prediction assumed identical codes meant identical numerics, which ignored the
+  compiled program. Verdict: the device pair codes that score.py, training and pretraining share are exact; the
+  embedding change is numerical, and its rank effect is negligible. Every catalogue.npy is deleted.
+- Restructure for a fixed-slot ring (BatchRing), before the after run: `prepare` plans the catalogue's tower chunks
+  from the export's graph headers and fingerprint offsets (`score.chunk_plan`, the same greedy as `molecule_chunks`;
+  5,690 chunks, bound to the export sha256) and the loader serves one chunk per item collated into a given buffer.
+  Re-prepared inputs are byte-identical to B0's (bags, other rows, ranges); the CPU self-tests give B0's ranks.
+
+### Amendment 2026-11-21 (3): C3 reach traced on W1's pipeline; roster v2's edits against it; the np panel's mass cap
+
+Asked by the lead (omni-full's `recall_by_pool`: pub C3 .85 in pool against .74 scored by stage 1, e180 .89 against
+.24). Regime: bench v3 dev (2,750 eval queries), W1's served stage 1 (`data/eval_v2g/pool.parquet`, full stage-1 table
+`ranked_v3_frag_hn_nosid`, shortlist top 500); roster v2 eval C3 bags (bench qid = roster `local`); all CPU.
+Scripts `scripts/recall/c3_trace.py`, `scripts/recall/c3_edit_reach.py`; per-query outputs
+`data/tmp/recall_20261121/c3_trace_bench_v3.parquet`, `c3_edit_reach.parquet`.
+
+- `recall_by_pool`'s in_pool is the truth key among bench rows, which are W1's shortlist plus c2's written rows
+  (pool_row -1, no stage-1 score by construction; the two sets are disjoint). The gap is writer-only truths, not a
+  stage-1 drop.
+
+| cell | n | W1 shortlist | in W1 pool, cut at 500 | c2-written only | nowhere |
+|---|---|---|---|---|---|
+| pub C3 | 585 | 435 (.744) | 14 (.024) | 64 (.109; 2 also in the pool) | 74 (.126) |
+| e180 C3 | 464 | 111 (.239) | 0 | 302 (.651) | 51 (.110) |
+| np C3 | 97 | 95 | 1 | 1 | 0 |
+
+- The 14 cut pub truths are NP-seeded edit products from weak seeds (median 2.5 organisms), stage-1 ranks 510 to
+  10,597 in pools of 6k-64k rows; a 1,000 / 2,000 shortlist would hold 4 / 9 of them.
+- Roster v2's served edits, truth judged by the served rule (metric key; `label_truth`): pub 366/585, np 84/97, e180
+  0/464, query for query the set W1's NP-seeded generator reaches. W1's guided generation (database seeds by Tanimoto
+  to the top stage-1 candidates; not in roster v2) adds pub 83, np 12, e180 111.
+- Roster v2's `is_truth` (catalogue row, or InChIKey14 if uncatalogued) misses 3 of 585 pub C3 regenerated truths:
+  tautomers under another InChIKey14 (2), and a product whose InChIKey14 is the truth key but is absent from
+  `db/structures.parquet` (1). No disagreement otherwise. A stereo-free element-graph hash prefilters the metric-key
+  check exactly on W1's pool (913 of 913 truth rows under another InChIKey14 share the truth's).
+- np panel cap (B0: 72 of 2,000 truths outside the window): precursor precision. Their bags' scans are 87% at most
+  2-decimal precursors (in-window bags 38%): high-res library records (riken, gnps, mona, massbank) rounded to 0.01,
+  i.e. 10-25 ppm below 500 Da against the 10 ppm window; the bag median ignores a precise scan where one exists. The
+  Kaggle test input is timsTOF with 4-decimal precursors (379 of 400 molecules; 20 at 3 decimals; 1 at 2), so the
+  board lacks this cap; the np panel's absolute recall is understated by ~3.6 points at the mass step.
+  B0 served A0 on np, all 2,000 bags / the 1,928 with the truth in the window (the board-transferable read):
+  @1 .196 / .203, @25 .7085 / .735, @100 .866 / .898, @500 .938 / .973, @1k .951 / .9865, @3k .9605 / .9964.
+  (enveda: every truth in its window, unchanged.)
+- Value for the board: C3-like truths are ~.063 of it; the pub reach gap reachable by nothing is .126 of C3, worth
+  ~.002 at an assumed C3 RR of .3. No further generated-reach work proposed in this line.
+
+### Amendment 2026-11-21 (4): edit products dilute a spectral embedding score; a ranker with non-spectral features doesn't
+
+The roster v2 provenance was rebuilt today with the edits stage (manifest sha256 b6612a58, edits d3bcd99ef80a; its
+`is_truth` is interim, as the metric-key fix is still being built). B0's rosters predate it: catalogue and library
+rows only (no written rows in either read, no edit products in B0's). On np bag 301930 the truth ranked 8th among
+catalogue rows and 7,078th among all rows. So, on the lead's approval, a seeded CPU sample. Regime: **strict,
+HELD_EXCLUDE, series-guard v2**, B0's checkpoint (f844f216), 20 enveda + 20 np bags drawn with seed 0, embedded and
+read on the CPU with the served path (`scripts/recall/edits_sample.py`; `edits_routes.py`, run on the roster branch,
+marks each product's seeds). Artefacts: `data/tmp/recall_20261121/edits_sample/` (`edits_per_bag.parquet`,
+`read_outrankers.parquet`, `routes.parquet`). The read now also counts rows of one origin only (`*_above_only_*`;
+rows can carry several origins, so per-origin counts overlap).
+
+| A0@K, mean score | @1 | @25 | @100 | @500 | @1k | @3k |
+|---|---|---|---|---|---|---|
+| enveda (20), catalogue rows / all rows | .70 / .70 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 |
+| np (20), catalogue rows / all rows | .30 / .05 | .65 / .40 | .90 / .45 | .95 / .70 | .95 / .80 | .95 / .90 |
+
+- np: the median roster is 6,072 rows, of which 2,295 are catalogue rows and 2,958 are edit products only. In 14 of
+  19 served bags edit rows outrank the truth, and they push it out of the top K in 5 / 9 / 5 / 3 bags at K = 25 /
+  100 / 500 / 1k. Pooled, .962 of the rows outranking the truth are edit products (.954 edit-only). Three bags
+  (302849, 302694, 303919) hold .74 of them.
+- Who the outrankers are: mostly generic NP-seeded products. In 15 of 16 bags with outrankers, their median Morgan
+  Tanimoto to the truth is .13-.47 (from the review). Pooled, .040 come from the truth as a seed and .050 from a seed
+  that also yields the truth. But siblings are ≥ .3 of outrankers in 4 bags (303155 .82, 303262 .43, 301946 .37,
+  302767 .33).
+- The loss sits with truths that are themselves edit products of another seed (11 of 19). All rows / catalogue rows:
+  @25 .18 / .64, @100 .27 / 1, @500 .64 / 1. Their rosters also hold more edit-only rows (median 4,259). For
+  catalogue-only truths (8): @25 .75 / .75, @100 .75 / .875, @500 .875 / 1.
+- Not artefacts: no outranker carries the truth's metric key; ties are zero in every bag; export and SMILES-path
+  records are byte-identical on all 439 catalogue rows checked, truths included (from the review).
+- enveda: no truth below rank 6, and edit rows are 1 of its 13 outrankers.
+- Same generator in W1's served pools: bench v3 dev C1/C2, 1,580 queries with a scored truth; pools of median 12-14k
+  rows, of which 2.4k (e180 C2) to 6.0k (pub C2) are novel; the same 38-edit vocabulary as the roster. Truth's rank
+  among known rows (in PubChem, COCONUT, LOTUS or the library) against all rows, under W1's inverse score alone
+  (`inv_mean`, a spectral embedding score like A0's) and under W1's stage-1 ranker (`rank_score`). Regime exposed,
+  v3_frag. Script `scripts/recall/w1_gen_dilution.py`, output `data/tmp/recall_20261121/w1_gen_dilution.parquet`.
+
+| known / all rows | inv_mean @25 | inv_mean @100 | inv_mean @500 | ranker @1 | ranker @25 | ranker @100 |
+|---|---|---|---|---|---|---|
+| np C1 (40) | .55 / .225 | .775 / .50 | .95 / .775 | .85 / .85 | 1 / .975 | 1 / 1 |
+| np C2 (113) | .619 / .239 | .876 / .469 | .965 / .761 | .726 / .717 | .991 / .982 | 1 / 1 |
+| pub C1 (136) | .868 / .544 | .956 / .676 | 1 / .875 | .662 / .662 | .963 / .963 | .993 / .993 |
+| pub C2 (770) | .817 / .481 | .935 / .687 | .986 / .861 | .608 / .597 | .977 / .970 | .996 / .996 |
+| e180 C2 (521) | .95 / .829 | .988 / .952 | .996 / .992 | .71 / .656 | .973 / .962 | .987 / .983 |
+
+- So the dilution isn't A0's: W1's own spectral score loses as much on the same generator's rows (np C2 @500 .965 to
+  .761, against A0's .95 to .70 on np panel bags). W1's ranker brings it down to at most .025 at @25 and .054 at @1,
+  and at most .004 from @100 on. The ranker carries non-spectral features: membership (`rank.MEMBERSHIP`:
+  in_pubchem, in_coconut, in_lotus, in_library, generated), database prior counts (zero for novel rows), formula
+  aggregates, route and seed features. No ablation here separates which of them does the work.
+- Design answer (the lead's question). Generated rows can share a first-stage ranking with catalogue rows only behind
+  a ranker with non-spectral features. W1's ranker over a spectral score that dilutes like A0's is the direct evidence
+  that this works. A0 alone can't merge them on NP-like queries. Options:
+  - (i) A0 scores into a W1-style ranker with priors. Evidence above: a cost of about .01-.025 at @25.
+  - (ii) A separate, budgeted channel: today's K of catalogue rows by A0, plus K_gen generated rows ranked among
+    themselves. Safe by construction for catalogue truths, at the cost of generated reach. Its K_gen depends on
+    generated truths' rank among generated rows, which this line didn't measure.
+  Size: the 20-bag sample's np drop is .25 at @500 (all-rows 90% interval .55-.85, read.json), not board-weighted. It
+  lands on truths that are themselves edit products, which most bench C1/C2 truths are too. Generated reach's board
+  value (~.002, amendment 3) is a different unit: board score at an assumed RR.
+- The familiarity band (lead's question 224b3a5c), from B0's exact read, in-window np bags: far (train_nn < .4, n =
+  305) A0@1k .957 against near (n = 1,623) .992; @3k .987 against .998. The far band doesn't hold .99 at @1k, so
+  that's catalogue recall's residual: about .035 on 16% of np bags. Enveda has 3 far bags, all hits.
+
+### Closing entry (2026-11-21): the recall line ends
+
+What the line found, each with its regime:
+- **Catalogue recall is cost-only.** On guard-clean reads (strict, HELD_EXCLUDE, series-guard v2), A0 over full
+  rosters (catalogue + library) trails the joint scorer by .003-.006 at @500-@1k (amendment 2). Given the truth is
+  in its window, np A0@1k is .9865 and @3k .9964 (amendment 3). One residual: np truths far from training (train_nn
+  < .4, 16% of np bags) reach A0@1k .957 against .992 near (amendment 4). That's the only place a better first stage
+  would pay on catalogue truths. Enveda has no such band (3 far bags).
+- **The np panel's mass cap is library precursor precision.** Its 3.6 points come from 2-decimal precursors outside
+  the 10 ppm window, which the timsTOF board doesn't have (amendment 3). Enveda is 0 of 2,000 out of window, so not
+  a lever. Report np on in-window bags beside all bags.
+- **Generated reach is small on the board.** The stage-1 "unscored" gap was a measurement artefact (c2-written rows
+  have no stage-1 score). The real stage-1 cut is .024 of pub C3. Pub C3 truths reached by nothing are worth about
+  .002 at an assumed C3 RR of .3 (amendment 3, bench v3 dev, W1 served).
+- **Generated rows dilute spectral scores; keep them away from bare A0.** Edit products push np truths down under A0
+  (sample A0@500 .95 among catalogue rows against .70 among all rows), mostly truths that are themselves edit
+  products. W1's own inverse score dilutes as much, and its ranker with non-spectral features undoes it to at most
+  .025 at @25 (amendment 4). Rule (in common.md, from the lead): generated rows go in a budgeted channel or behind a
+  ranker with non-spectral features, never pooled with catalogue rows under bare A0.
+- **Shared make-fast.** All of it is on branch `recall`, not main:
+  - device pair codes (`molgraph.graph_pairs`, f268987): exact against the host build on CPU and CUDA, eager and
+    compiled; used by score.py, training, pretraining and the probe;
+  - records staged in prepare and a threaded durable writer (3f91844);
+  - chunk plans made in prepare, and collation into a caller's buffer (1416935);
+  - omni2's BatchRing on the embed path (ce4142f).
+  The full-roster embed went from 615 s to 187 s, with the tower now 94% of the catalogue loop and 3.4 s of loader
+  wait. Embeddings shift numerically (95.64% bitwise; ranks move by at most 3 in 83 of 3,999 bags); the cause is
+  the compiled program, not the codes (make-fast section).
+
+Handed on, not done here:
+- Roster v2's `is_truth` misses tautomer and absent-key truths. The lead passed it to the roster builder with the
+  element-graph prefilter design (amendment 3).
+- K_gen for a budgeted generated channel needs generated truths' rank among generated rows, under simulated absence.
+- Whether A0 scores in a W1-style ranker hold the ranker's .01-.025 cost, and which non-spectral features carry it.
+- The far familiarity band, if the first stage is revisited.
+
+Artefacts: `data/tmp/recall_20261121/` (601 MB after deleting every catalogue.npy) and `scripts/recall/`. No GPU
+work is pending. The recall worktree's branch carries the code above for merging at the lead's call.
+
+### 2026-11-21 · librival: frozen GBM reference evidence on the stage-2 shortlist · pre-registration
+
+**Question.** Can the frozen libmatch GBM reject referenced rivals that still outrank the truth after S2o-nbL,
+and which correct library matches would a hard rejection sacrifice? S2o-nbL already excludes each candidate's
+own reference from analogue features. Compare its archived out-of-fold result against a fixed diagnostic that
+masks candidates whose cached GBM margin against the list's null is negative. Read with and without late +2q,
+after fusion, holding every other ordering fixed. Missing evidence keeps the original score. Masking every
+GBM-covered non-truth is a label-informed ceiling for a covered-rival-only intervention. Neither mask is a
+deployment recipe.
+
+**Binding.** Bench v3 dev, same 1,371,319 W1 stage-2 shortlist rows and S2o-nbL score artifacts as omni-full
+5c61fc5. The archived readout excludes held query keys, owners, spectra and confirmation formulas from fits,
+but still permits held negatives. Upstream W1 and c2 are exposed. The GBM was trained under libmatch's series
+guard and bench key holdout and its cached scores use the served reference mask. They are list-relative
+LambdaRank margins from lists larger than the stage-2 shortlist. Join via (qid, canonical metric key) on the
+packed bench mapping. Headline endpoint is the official single assigned key per query and expected tie RR@25,
+paired against S2o-nbL on all and catalogue-only shortlist rows. Report np C2 by its existing truth-multiplicity
+definition, C1 per pool, and C2 by reference coverage and fixed incumbent rival status. Preserve independent
+C1 references under the cached mask. Project no unique board mix because the np/pub weights are unidentified.
+
+**Predictions.** On all rows, fused NP C2 masking gains .010 to .040, with the covered-rival oracle gaining
+.02 to .07. Pub C2 masking gains .003 to .025 and e180 C2 gains .000 to .020. The NP improvement is concentrated
+on queries with a covered incumbent top non-truth, and declines after +2q if c2 lifts a different blocker.
+Unconditional masking costs at least .015 on pub C1. C1 and C2 reference masks share the same GBM threshold of
+zero. A viable replacement must preserve C1 RR separately and improve NP C2 relative to the incumbent and a
+matched no-own-reference arm. The hard mask only diagnoses leverage and does not gate a replacement by itself.
+
+**Price.** CPU only, two Polars threads and single-threaded libraries, expected 12 CPU-s, bound 1.5 GiB
+anonymous peak and about 60 MiB logical inputs. The minimum is a projected read of the two score/metadata
+tables, the compact GBM score and key maps, and one linear pass over shortlist rows per scope/score. Estimated
+working-set floor ~120 MiB (keys, row selectors, two score vectors and GBM state). Compare measured CPU,
+anonymous peak and RSS under a dedicated agents.slice scope. Zero GPU.
+
+**Amendment before the obscurity read.** Lead message 167a3cec supersedes the multiplicity request. Prior2
+407a1ef finds one distinct metric-key truth per NP C2 bag, with multiple W1 drawings of that key in 60.
+Split NP by observed PubChem literature counts of assigned-key shortlist drawings: zero or missing, 1–5,
+and >5. Preserve a separate unchecked bin if the assigned key has no shortlist row. Predict lower baseline
+RR in the zero-or-missing bin and a larger oracle gap there than above five, since reference-bearing
+rivals are expected to retain a relative familiarity advantage. Counts measure available annotations.
+The annotation read uses the same bounds and reuses the cached model and rank scores.
+
+**Readout parity correction.** The first pass counted 516 rows with empty metric keys. The bench's
+`row_mask("all")` excludes them. Apply that rule before scoring or summarising support, then rerun
+the same fixed treatment, controls and intervals. No prediction changes.
+
+**Within-panel obscurity read, pre-registered after absolute-bin support.** The first annotation pass found only
+one NP C2 truth at five or fewer PubChem literature counts. Keep those cuts to show absolute coverage. Also
+split NP C1 and C2 separately at the observed one-third and two-thirds quantiles of assigned-key literature
+counts, keeping equal counts together and unknown truths separate. Predict the C2 covered-rival oracle
+delta is larger in the lower third than the upper third. This compares relative annotation within NP dev
+and still cannot estimate performance on scarcely annotated chemistry. Price as the frozen read, plus
+fingerprinting of the actual shortlist row index and an exact incumbent RR parity check.
+
+### 2026-11-21 · librival: frozen GBM reference evidence on the stage-2 shortlist · results
+
+Bench v3 dev, fixed W1 stage-2 shortlist, out-of-fold S2o-nbL, expected tie RR@25 for one assigned
+metric key per query. Baseline per-query RR matches omni-full's archive exactly across 2,750 queries,
+both raw and with +2q. This reuses the archived **held-query-excluded** readout and exposed upstream
+inputs. The readout's fit admits held negative rows. The frozen GBM's original training lists use the
+libmatch series guard and bench truth-key veto, and its eval lists use the served reference mask.
+Known rows include PubChem, COCONUT, LOTUS or library members. All and known scopes retain every query
+in the denominator. Deltas use 2,000 paired query bootstrap draws (95% intervals).
+
+| Cell | n | S2o-nbL +2q, all | Veto delta, all [95%] | Covered-rival oracle delta, all [95%] | Veto delta, known |
+|---|---:|---:|---:|---:|---:|
+| np C2 | 113 | .9113 | +.0178 [+.0046, +.0328] | +.0400 [+.0192, +.0637] | +.0182 |
+| pub C2 | 779 | .7775 | +.0290 [+.0218, +.0373] | +.0365 [+.0285, +.0453] | +.0323 |
+| e180 C2 | 536 | .8892 | +.0062 [+.0024, +.0110] | +.0062 [+.0024, +.0110] | +.0092 |
+| np C1 | 40 | .9542 | −.5042 [−.6625, −.3542] | +.0125 [.0000, +.0375] | −.5050 |
+| pub C1 | 136 | .7617 | −.2710 [−.3386, −.2040] | +.0675 [+.0412, +.0962] | −.2722 |
+
+- The veto improved 7 NP, 100 pub and 15 Enveda C2 queries, with zero losses. Compared with the oracle
+  mean delta it recovered 45% on NP, 80% on pub and 100% on e180. The veto suppresses no C2 truths because
+  they have no GBM-covered references under these lists.
+- On the 32 NP C2 queries with a GBM-covered best non-truth under the fused incumbent, the veto added
+  +.0469 and the oracle +.1250. On the other 81 the veto added +.0063 and the oracle +.0064. Without +2q,
+  NP C2 veto gained +.0077 with an oracle of +.0299. The fused order leaves additional leverage for this
+  veto, opposite the predicted attenuation. Raw veto deltas on pub and e180 C2 were +.0239 and +.0060.
+- In C1, the truth has GBM evidence in 40/40 NP and 116/136 pub queries. The GBM puts 22 and 57 of those
+  truths below the list null. The veto worsened 22 NP and 55 pub queries and improved seven pub queries.
+  Pub C1's covered-rival oracle shows +.0675 remains available if the treatment can preserve correct
+  reference matches.
+- NP truth-key multiplicity is one. Across literature-count thirds (38/37/38 queries), fused baseline reads
+  .883/.910/.941, veto gain +.018/+.023/+.013 and oracle gain +.031/+.050/+.039. The predicted larger lower
+  versus upper third oracle gap did not occur. Only one NP C2 truth has five or fewer counts, and none
+  have zero or missing counts. The outcome mainly constrains well-annotated NP.
+- Decision: the stock null boundary fails C1 preservation. It identifies an actionable subset of C2 rivals
+  and leaves most NP C2 covered-rival leverage unused. This isolates the hard rejection rule, while the
+  value of the continuous frozen score in a refit remains unmeasured. Compare matched OOF S2o-nbL,
+  S2o-nbL with LIB masked, and the same ranker with the GBM margin replacing LIB under identical
+  held-negative eligibility. Keep the reference-independent features and late fusion fixed across arms.
+  The LR design targets same-identity versus same-formula isomer contrasts conditioned on matched
+  acquisition and independent reference support. A 2×2 contrast compares both identities across the
+  same query and reference collection pair. Audit the false-match tail by held family and held
+  collection, and use a common candidate-level aggregation for training and serving. The existing
+  xpanel can confirm near-isomer transfer, but excludes many NP hard-rival distances.
+
+**Cost and artifacts.** Final read 6.09 CPU-s, .78 GiB peak anonymous, .99 GiB process RSS under a dedicated
+agents.slice scope capped at 2 GiB. Zero GPU. Full provenance hashing streamed 206.7 MiB in addition to
+projected score reads. The .12 GiB working-set floor sized the key and score arrays. Its gap to observed
+peak includes interpreter imports, Polars join/group buffers, and NumPy key conversion and rank
+workspaces. Attribution of that gap is unmeasured. Fixture tests covered candidate/null binding,
+multiple drawings, an empty query and a vetoed truth. [Reader](scripts/librival/frozen.py).
+[Report](data/tmp/librival_20261121/frozen/frozen.json) and
+[paired query scores](data/tmp/librival_20261121/frozen/per_query.parquet).
+
+### 2026-11-21 · librival: acquisition-matched continuous reference LR · pre-registration
+
+**Estimand.** Conditional odds of a query and independently acquired reference coming from the same canonical
+identity versus measured different identities with the same formula. Use libmatch train_v2 as the bounded
+opportunity index, add the current CLEAN_SERIES owner/key/scan guard to its original holdouts, and require
+cross-collection, same-adduct, mirror-disjoint pairs. In each exact matched contrast, anchor the same query scan
+and match the reference collection, instrument domain, collision-energy comparability, precision and broad
+peak-count bin. Select the reference by acquisition metadata before computing similarities. Give both hypotheses
+equal total weight in each contrast, with anchors weighted equally. The contrast population is relative to the
+available measured isomers in train_v2, which samples from the catalogue of measured structures. It does not
+identify the density for all unmeasured isomers or guarantee transfer to the shortlist's strongest false rivals.
+
+Fit one low-capacity logistic tree ensemble on full and fragment entropy, matched fragment coverage in each
+direction, shared-fragment square-root intensity cosine and shared peak count, conditioned on acquisition.
+Formula hash buckets 2–9 fit a fixed 300-round recipe, bucket 1 estimates one logit temperature, and bucket 0
+is a locked internal read. Unsupported acquisition bins (fewer than 12 training formulas at a pooled instrument
+× energy × precision condition) provide neutral evidence. At candidate level, average Bayes factors over
+reference collections within each query scan, then across scans. This is a normalized mixture of pair evidence,
+with equal metadata-selected weights and no multiplication across correlated scans. A candidate whose every
+opportunity is unsupported is scored as missing. We will check both likelihood discrimination and calibrated
+false-positive tails. No labels from bench or xpanel fit the new reference model.
+
+**Endpoint.** Three independent formula-fold OOF readout fits on one guarded training row mask. LIB is
+S2o-nbL with its original library features, masked removes the LIB family, and LR replaces LIB with the
+candidate-level continuous LR. The rest of S2o-nbL and the late +2q fusion are shared. Fit on np/pub only as in
+the incumbent. Exclude held query scans/owners/keys, held candidate keys from both labels and feature
+aggregates, and confirmation keys and formulas. Evaluate on the complete archived W1 stage-2 shortlist
+without re-cutting. Upstream and shared-reference features are inherited from the archived recipe, and are
+exposed. The new fit and spectral reader eligibility use HELD_EXCLUDE.
+
+Report expected tie RR@25 (canonical key), all and known shortlist rows, raw and +2q, per pool/class.
+The C1 promotion gate requires LR − LIB ≥ 0 separately on NP and pub for fused all rows, with both paired
+95% lower bounds ≥ −.015. Assess supported-truth C1 as a diagnostic, preserving the same full-query
+denominator. Pub C2 obscurity uses the assigned truth's absolute literature bins (0/missing, 1–5, >5, absent
+from shortlist separately) and within-pool-class annotated thirds. Pub C3 predominantly has no catalogue
+literature value. For that class, split by the existing nearest-library coverage `nn_lib` bins and report truth
+reach separately. Both splits are evaluation-only. Read NP board-matched development when its roster and
+guard are signed. Never choose a board mix from these results.
+
+**Predictions.** At least 1,000 independent training formulas survive, and matched identity-vs-isomer weighted
+error falls at least .02 versus raw fragment entropy on locked formulas, with weighted Brier < .20 and an
+LR > 10 assigned to fewer than 5% of the weighted held isomers. LR − LIB on fused all rows: NP C2 .000
+to +.020, pub C2 +.000 to +.018, e180 C2 within ±.010. Pub C2 lower literature third gains more than upper
+if better reference discrimination offsets popularity where it matters. Every pub C3 coverage-bin delta
+is within ±.015; a larger improvement in low-coverage C3 would warrant checking whether it comes solely
+from moving referenced rivals off the head. The high retention of C1 truth utility in LIB makes the gate
+hard: anticipate NP C1 −.020 to +.010, pub C1 −.010 to +.030. Effects near zero are comparable to refit noise.
+
+**Price.** CPU only. Guarded opportunity selector estimate ≤50 CPU-s and .9 GiB peak anon, an initial
+count over selected CSR segments with no materialized spectra, plus a second pass that fills only matched
+pair rows. The minimum is two scans of candidate/ref CSR regions accessible after eligibility, and roughly
+the loaded compact numeric metadata and CSR (~.25 GiB). Count-selected physical pairs size the learner
+before it starts. Read spectral pairs from the signed library store in ascending physical scan order.
+Three LightGBM ranker arms are 1,050–1,200 CPU-s each at five one-thread folds, sequentially in separate
+agents.slice scopes. Peak anon estimate 4 GiB each, historical 3.5 GiB. The lower work budget is about
+980 CPU-s for five 600-round histogram fits plus 70 CPU-s for guard, feature construction and OOF scoring.
+Floor is about 2 GiB for the prepared fold bins and float32 feature matrix; monitor actual anon and RSS.
+Cap 4.5 GiB subject to live host availability. The paired reader is about 15 CPU-s and 1.5 GiB anon.
+Zero GPU throughout.
+
+**Learner price after the metadata count.** Count pass took 4.64 CPU-s, .319 GiB peak anonymous and
+.500 GiB process RSS. It found 54,506 same-identity and 204,812 isomer opportunities for fit/calibration/read,
+and 36,997 bench scoring opportunities. Cap selector materialization at 2 GiB, projected under 15 CPU-s.
+Price likelihood learning and scoring at 80 CPU-s, ≤1.2 GiB peak anonymous (2.5 GiB scope cap). Maximum
+296,315 unique scan-pair alignments. The minimum is one sorted gather of the union of referenced physical
+scans and one feature evaluation per unique pair, followed by 300 histogram rounds on the fit fold only.
+Budget ~25 CPU-s pair alignment and overhead, ~40 CPU-s fit and predictions, ~15 CPU-s imports,
+Numba compilation and table operations. Estimate ~.25 GiB compact peak arrays and .08 GiB feature/data
+bins at peak before runtime and joins. Measure actual selected peak bytes and cgroup I/O separately.
+
+**Independent near-isomer confirmation, registered before read.** Use the existing held libmatch xpanel v1, with
+both reference identities in the family guard. Within each query scan and reference collection, require the
+same instrument, precision, CE category and peak bin on both hypotheses. Reuse the fitted LR and
+fragment entropy on exactly the same matched opportunities. Audit actual fitting opportunity keys, physical
+rows and mirror groups against the entire frozen confirmation panel before scoring. Average collection-level
+errors within query/rival pairs, then rivals within acquisition, then acquisitions within query key. Pair
+0/½/1 errors and bootstrap by query metric key. Predict exact matching retains 25–65% of panel query/rival
+entries; ≥75% of matched entries retain supported acquisition. Predict common-supported fragment entropy
+error .13–.30 and LR lowers the error by .00–.04. CPU only, 10–25 CPU-s and .65 GiB anon peak. Minimum is
+one read of each touched selected spectrum and one spectral evaluation per pair; expect <30 MiB of
+selected numeric metadata and peak buffers, and no refit or GPU.
+
+**Fit-time scan-guard amendment.** A metadata-only audit of the matched ranker fit mask found 15 of
+16,156 eligible LR opportunity rows from a held physical scan or its mirror, affecting six (query, key)
+pairs. Eleven opportunity rows use held physical scans and four use mirrors. Rerender LR values for
+affected query/key pairs after dropping those reference opportunities, using frozen weights and only
+the originally selected surviving rows. Bind this copy to LR training and the original score table to
+evaluation. The candidate row mask, other feature values and eligibility remain identical across arms.
+Predict negligible RR effect versus uncorrected treatment because fewer than 0.1% of eligible
+opportunities are removed. The correction performs no fit. About 6 CPU-s, .65 GiB peak anonymous,
+minimum one pass over the signed guard and compact opportunity table plus scoring the touched pairs.
+
+### 2026-11-21 · librival: acquisition-matched reference LR · spectral evidence
+
+The metadata selector retained 259,318 train-side pair rows from 8,417 anchor keys (54,506 same-identity,
+204,812 same-formula isomer). Each exact query/acquisition contrast had one positive and equal weighted
+positive and negative mass. Formula buckets produced 207,719 fit rows across 3,439 formulas, 26,257
+calibration rows and 25,342 test rows across 416 formulas. Fifty-two pooled acquisition conditions met
+the twelve-formula support rule. The logit scale was 1.093.
+
+| Spectral pair read | Fragment entropy error | Conditional LR error | LR − entropy |
+|---|---:|---:|---:|
+| Locked formulas, weighted matched pairs | .0994 | .0965 | −.0029 |
+| Held near-isomer xpanel, common supported (531 query keys) | .2330 | .2253 | −.0077 [−.0264, +.0099] |
+
+Locked-formula cross-entropy was .3345 and Brier .1057. A 10:1 ratio was exceeded by 52.9% of weighted truths
+and 2.26% of weighted measured isomers. These pass the Brier and tail predictions. The planned .02 pair-error
+improvement over fragment entropy did not occur. On the guarded near-isomer panel, exact matching retained
+3,885/7,863 query × rival pairs (49.4%), LR support retained 3,846 of those (99.0%). Actual train opportunity
+rows had zero overlapping keys, physical scans or mirror groups. Error is substantially higher on these closer
+isomers even in matched acquisitions. The learner provides calibrated magnitude on its sampled contrasts,
+with limited evidence of improved discrimination over plain fragment entropy.
+
+The eval opportunity set contains 36,997 pairs, of which 27,453 had supported conditions. They yield 9,483
+candidate scores across 2,157 benchmark queries. A separate fit-only copy drops 6,127 held or mirror reference
+opportunities across the entire benchmark, with 8,246 candidate scores remaining. Among eligible fit groups,
+the audit found 15 removed opportunities across six query/key pairs. The full evaluation table is otherwise
+unchanged and retains independent references for C1.
+
+| Step | CPU-s | Peak anon GiB | Peak process RSS GiB |
+|---|---:|---:|---:|
+| Select and write opportunity tables | 7.66 | .284 | .559 |
+| Fit and read LR | 25.91 | .404 | .560 |
+| Held xpanel confirmation | 5.11 | .273 | .509 |
+| Fit-only reference exclusion audit | 4.59 | .411 | .641 |
+| Rerender guard-filtered fit scores | 2.64 | .318 | .505 |
+
+Zero GPU. LR fitting/scoring touched 210.3 MB of compact peak slices before accounting for shared rows
+between training and benchmark. Cgroup physical reads were 1,002.8 MB across 195,897 operations. Xpanel
+touched 7.35 MB of peaks and read 318.9 MB physically, including metadata, code and cache misses. Both
+used sorted scan-row gathers with mmap random advice, and cold I/O remains the main measured overhead.
+[Learner and receipt](data/tmp/librival_20261121/continuous/evidence/lr.json).
+[Held confirmation](data/tmp/librival_20261121/continuous/xpanel/xpanel_lr.json).
+
+**Fit receipt reconciliation.** Omni-full edited its own `readout.fit` while these controls were running,
+adding `held_rows` and documenting the same issue. Librival bypasses that entry point and supplies its
+own held row mask. A source diff confirmed that the two bound readout file revisions have identical
+helper implementations for all functions called by the three fits. The paired reader recognizes
+those two exact digests and still checks the fit-row digest, formula-fold digest, data inputs, versions
+and shared parameters. Its ranker script receipt allows the LR arm's explicitly bound fit-only reference
+guard amendment.
+
+**Fixed-rival diagnostic, registered after the paired cell read.** The C1 gate passed, while fused NP/pub C2
+lost RR and pub C2 losses were concentrated on queries whose LIB best non-truth is measured. Read the LR
+of that fixed non-truth before any treatment reranking. Select a single metric-key rival by the highest fused
+LIB score, with metric-key order breaking exact ties. Separately read the LR of known C1 truths. Predict over
+5% of supported fixed library rivals in pub C2 exceed 10:1, versus 2.26% in matched held-formula negatives.
+This is descriptive selection into the incumbent's hard false tail, with evaluation at candidate rather than
+pair level. Price as a repeated paired read plus sorting a narrow fixed-rival projection, <20 CPU-s and
+≤1.5 GiB anon. Zero GPU.
+
+### 2026-11-21 · librival: acquisition-matched reference LR · matched ranker results
+
+Bench v3 dev, 2,750 queries, the archived 1,371,319-row W1 stage-2 shortlist. Each arm fit the same
+679,638 eligible shortlist rows before rank sampling, with 1,234 labelled fit queries. The five
+truth-formula folds, CLEAN_SERIES held-negative filter and confirmation embargo were shared.
+LIB is the S2o-nbL refit, masked removes LIB and LR replaces LIB. New learner and fit eligibility
+are HELD_EXCLUDE. The shared W1 retrieval and archived spectral features remain exposed. Report
+expected tie RR@25 by canonical metric key, with 2,000 paired query bootstrap draws.
+
+| Pool/class | n | LIB +2q | Masked +2q | LR +2q | LR − LIB [95%] | LR − masked |
+|---|---:|---:|---:|---:|---:|---:|
+| np C1 | 40 | .9550 | .9583 | .9563 | +.0012 [.0000, +.0037] | −.0021 |
+| pub C1 | 136 | .7577 | .7636 | .7691 | +.0114 [−.0059, +.0302] | +.0055 |
+| np C2 | 113 | .9111 | .9125 | .8989 | −.0121 [−.0370, +.0078] | −.0136 |
+| pub C2 | 779 | .7758 | .7702 | .7715 | −.0043 [−.0100, +.0017] | +.0012 |
+| e180 C2 | 536 | .8861 | .8858 | .8884 | +.0023 [−.0024, +.0072] | +.0026 |
+| np C3 | 97 | .5969 | .5856 | .5829 | −.0140 [−.0375, +.0053] | −.0026 |
+| pub C3 | 585 | .4201 | .4194 | .4220 | +.0018 [−.0064, +.0099] | +.0026 |
+| e180 C3 | 464 | .1947 | .1942 | .1919 | −.0028 [−.0077, +.0015] | −.0023 |
+
+**C1 and scope.** Passes the registered fused C1 gate. NP's 32 supported truths already score 1 on
+all three arms. Public's 92 supported C1 truths gain +.0226 [−.0006, +.0480], and the 44 unsupported
+truths lose .0118 [−.0374, +.0037]. Raw LR − LIB is −.0271 [−.0648, −.0001] on NP C1 and +.0275
+[+.0091, +.0492] on pub C1. The NP C1 preservation depends on the registered served fusion. Known-only
+fused C1 shifts are .0000 and +.0078 on NP and pub. Known-only C2 shifts are −.0121, −.0045 and +.0018
+on NP, pub and e180. No C3 truth is in the known-only rows. Raw C2 shifts are +.0042, −.0082 and −.0005
+on NP, pub and e180. In particular the NP C2 point estimate changes sign with +2q.
+
+**Obscurity.** On pub C2, the absolute literature bins ≤5 are close to zero. Zero/missing (143)
+gets −.0028 [−.0199, +.0132], and 1–5 (177) gets −.0004 [−.0093, +.0084]. The 451 queries above five
+lose .0064 [−.0151, +.0013]. Eight truths have no shortlist row. The three literature thirds gain
+−.0017, −.0005 and −.0108, in ascending literature count. The lower-third point estimate exceeds
+the upper-third estimate as predicted. Neither low-annotation point estimate is a measured lift.
+Pub C3 nearest-library coverage-bin deltas from lowest to highest are +.0002, +.0021, −.0097,
++.0069 and +.0040, with intervals spanning zero. In the lowest band, nn_lib < .5, only 22/64 truths
+are shortlisted and LR adds +.0002 [−.0074, +.0066]. Over the 435/585 pub C3 query truths reached by
+the shortlist, LR adds +.0025 [−.0081, +.0132]. The board-matched NP panel was unavailable in this read.
+
+**Failure mechanism.** LR loses .0205 [−.0401, −.0020] on the 190 public C2 queries whose incumbent best
+non-truth is a library key, against +.0009 [−.0039, +.0061] on the other 589. Masked loses .0137 in
+that same fixed-rival cell. Among 105 LR-supported fixed pub C2 library rivals, 60 have BF > 1 and
+5 have BF > 10 (4.8%, a small miss of the >5% prediction). On NP C2 the corresponding counts are
+17/19 above 1 and 10/19 above 10. NP C1 truths exceed 10 at a similar rate among those supported (18/32).
+These are selected candidate-level values, while the 2.26% held-formula tail was a weighted single-pair
+rate. The direct comparison that matters is that the measured NP winners and correct C1 references
+both regularly receive large positive scores under this reader. The selected NP rival tail is poorly separated from NP C1 truths. The sampled isomer
+alternative is an actionable explanation, alongside acquisition transport and candidate aggregation.
+Whole-ranker adjustments and late c2 also affect RR, so the five-fold read cannot isolate their effects.
+
+**Decision.** Keep matched LIB as the ranking reference. The continuous channel preserves fused C1,
+but loses the NP/public C2 gains it was built for and does not establish an obscurity benefit. The
+specific next contrast is to learn the denominator on measured isomers mined by a reference-blind
+serving shortlist, with positive and negative acquisition support matched after selection. Retain
+the current LR as the control and compare calibration on fixed incumbent hard rivals before another full
+ranker fit. A score conditioned on shortlist competitiveness needs that same conditioning under both
+hypotheses and should avoid treating the ranker's reference features as independent observations.
+
+| Arm | CPU-s | Peak anon GiB | Peak process RSS GiB |
+|---|---:|---:|---:|
+| LIB | 983.09 | 3.635 | 3.863 |
+| Masked | 1,009.56 | 3.433 | 3.666 |
+| LR | 1,034.17 | 3.536 | 3.800 |
+| Final paired reader including fixed rivals | 8.01 | .779 | 1.013 |
+
+CPU only, separate agents.slice scopes. Fixture checks cover matched sampling, holdout disjointness,
+spectral kernels, fit eligibility and key-level RR ties/misses. The actual fit receipts matched
+training rows, formula folds and shared settings. [Paired result](data/tmp/librival_20261121/continuous/paired.json).
+[Per-query scores](data/tmp/librival_20261121/continuous/paired_queries.parquet).
+[Paired reader](scripts/librival/paired.py) and [fit recipe](scripts/librival/refit.py).
+
+**Eligibility audit, registered before count.** Omni-full's upstream guard matches both packed metric keys
+and standard InChIKey-14. Check whether that union would change any of the 679,638 eligible rows used
+in the matched librival fits, and distinguish positive-containing training lists from unlabelled lists.
+Expect fewer than 20 additional exclusions, all negatives, because both use the same canonical store
+and librival already applies CLEAN_SERIES and the confirmation formula embargo. Read projected shortlist
+metadata and guard masks only. About 5 CPU-s and .6 GiB peak anonymous, zero GPU.
+
+**Eligibility audit result.** Adding standard ik14 to the held-key lookup excludes zero additional rows
+from the 679,638 eligible librival fit rows. This includes zero rows in positive-containing lists and
+zero additional positives. The completed fits already satisfy the union on this roster. Omni-full's
+upstream fix remains relevant to its former query-only eligibility. Audit cost 2.50 CPU-s, .436 GiB
+peak anonymous and .628 GiB process RSS. [Count and usage](data/tmp/librival_20261121/continuous/eligibility_audit.json).
+
+**External guarded incumbent comparison, registered before read.** Omni-full 95d7a99 published its
+own held-negative S2o-nbL under the same formula folds and shortlist. Compare frozen librival LR
+and matched LIB against the new external score, carrying forward the archived paired query scopes.
+Keep the original matched contrast as the channel ablation, since omni-full's fit mask differs.
+Predict fused LR minus external guarded S2o-nbL within ±.015 on public/e180 C2 and between −.025
+and +.010 on NP C2. Report C1 separately and preserve all/known and raw/fused scopes. One aligned
+RR read of four vectors and paired intervals. Expect <15 CPU-s, .9 GiB peak anonymous, zero GPU.
+
+**External guarded incumbent comparison, results.** Same complete shortlist and expected key RR@25,
+late +2q, bench v3 dev. LR minus omni-full's guarded S2o-nbL is NP C2 +.0011 [−.0153, +.0177], pub C2
+−.0044 [−.0114, +.0029], and e180 C2 +.0019 [−.0044, +.0082], within the registered ranges. C1 deltas
+are NP −.0021 [−.0063, .0000] and pub +.0066 [−.0125, +.0253]. The strict nonnegative C1 point rule
+would fail NP under this external fit. Known-only fused C2 deltas are +.0012, −.0049 and +.0047 on
+NP, pub and e180. The NP C2 sign changes compared with librival's matched contrast because the matched
+LIB control is +.0133 [−.0059, +.0339] over the external guarded score. Its NP C3 difference is
++.0227 [+.0020, +.0466]. The external comparison mixes different guard masks and fitting populations,
+so keep the matched contrast to judge the channel. No ranking decision changes. 6.12 CPU-s,
+.761 GiB peak anonymous, 1.070 GiB RSS and zero GPU. [External paired results](data/tmp/librival_20261121/continuous/external_guarded.json).
+
+### 2026-11-21 · librival: a reference-blind hard-isomer denominator · stop rule
+
+One bounded round. Replace only LR's measured-isomer alternative with rivals selected by a
+reference-blind serving score, applying the same selection inside each acquisition-matched
+contrast. Preserve equal positive and negative total weight per contrast and identity weighting
+across acquisitions. Use the same guard, formula partition, scoring/aggregation and matched LIB and
+masked controls. No benchmark or held confirmation query enters the LR learner. No tuning on the
+NP C2 or C1 endpoint. Reuse the existing controls whose fit rows, folds and shared inputs match.
+
+Promote only if fused all-row NP C2 LR − matched LIB is positive and the paired 95% lower bound
+exceeds −.005, and if both fused C1 cells meet the previous preservation rule (nonnegative point
+and lower bound at least −.015). Failure of any requirement closes the line with a closing entry
+and hands the residual prioritization problem to prior2. Report overlap of lower/higher BF bands
+with fixed NP C2 library rivals by rival type in either case. A different drawing of the same
+competition metric key is a truth alias and cannot be a scored false rival.
+
+Predict the harder denominator lowers the fraction of supported fixed NP C2 false rivals above BF
+10 from 10/19 to no more than 7/19 on common support. NP C2 LR − matched LIB near +.004, with the
+main risk an interval wider than the promotion tolerance, and C1 within ±.01. No GPU unless needed
+to obtain a genuinely reference-blind mining score, in which case stage and price it first through
+mlq. Price the opportunity/miner join from the actual input sizes before running it. Reuse prior
+LR fit and scoring price (80 CPU-s, ≤1.2 GiB anonymous), one matched ranker arm (1,050–1,200
+CPU-s, ≤4 GiB anonymous), and one paired read (<20 CPU-s, ≤1.5 GiB anonymous). Retain separate
+agents.slice scopes and the shared worker cap.
+
+**Miner census, registered before read.** Use the signed historical v3_frag inverse two-tower nominations
+in `data/decoys/mined.parquet`, up to 48 candidates from the serving 10 ppm DB window per source molecule.
+This miner reads spectrum and candidate representations. It uses no spectral library similarity or reference
+availability as scorer inputs. The historical miner saw training molecules, so it is an exposed nomination
+source, while the new LR rows remain panel-guarded. Restrict nominations to the pre-existing guarded,
+same-formula, matched cross-collection opportunity index. Expect overlap for at least 25% of anchor keys,
+at least 1,000 independent formulas, and fewer measured hard rivals than ordinary alternatives per contrast.
+Count retained contrasts and class/anchor coverage before locking the exact sampler. Approximately 10 CPU-s,
+≤1 GiB anonymous, minimum one projected scan of the three mining columns plus one compact opportunity
+projection. Zero GPU. Rival-type overlap read should classify at least half the eligible NP C2 leaders
+using the cached partitions. Predict the glycoside-position and other positional cells jointly have a
+higher BF>10 share than other classified rivals, with small-cell uncertainty. The type read is <12 CPU-s,
+.9 GiB anonymous, and at most about 150 distinct cached structures.
+
+**Sampler lock after census.** The top-48 nominations retain 67,917 pair rows, 26,888 of 54,506
+original contrasts, 3,901 of 8,417 anchors, and 2,215 of 4,263 formulas (1,806 fit, 197 calibration,
+212 locked test). Both census support predictions pass. Use all recorded nominations that match the
+guarded measured isomer and acquisition. Retain the original positive in each surviving contrast
+and rebalance eligible negatives. No contrast uses a substitute positive. About half the original
+positive opportunities have no nominated alternative and leave together with their negatives.
+This narrows the numerator's acquisition/chemistry population as well as making the denominator
+harder, so the contrast tests the mined recipe as a whole. Keep the fully paired ranker comparison.
+Do not use the narrower above-truth-rank subset. Census cost 3.31 CPU-s, .473 GiB peak anonymous,
+.716 GiB RSS and 484.7 MB physical reads including signing. Zero GPU.
+
+**Fixed-rival evidence.** Use the highest fused matched-LIB non-truth under the original shortlist,
+then keep library keys. There are 31 fixed NP C2 library rivals, of which 19 have LR scores
+from both readers. The comparison cohort is the 32 supported NP C1 truths, identical across reads.
+The relation classifier uses the registered observation-partition cache and requires agreement
+across available library drawings.
+
+| Rival or truth | Total | Common supported | Original BF > 10 | Hard BF > 10 | C1 truth-over-rival AUC, original → hard |
+|---|---:|---:|---:|---:|---:|
+| Positional | 10 | 6 | 3 | 0 | .505 → .542 |
+| Glycoside position or linkage | 1 | 1 | 1 | 0 | .063 → .219 |
+| Other same-formula | 20 | 12 | 6 | 1 | .453 → .461 |
+| Stereo-collapsed false rival | 0 | 0 | — | — | — |
+| All fixed NP C2 library rivals | 31 | 19 | 10 | 1 | .449 → .474 |
+| NP C1 truth | 40 | 32 | 18 | 2 | — |
+
+Type-specific AUC compares against all supported C1 truths and is descriptive at these counts.
+Positional and glycoside cases jointly exceed 10 at 4/7 before mining versus 6/12 for other
+same-formula rivals. The single glycoside case cannot establish a type ordering. Stereo-only
+variants share the competition key and are ineligible distinct false rivals. The 60 NP C2
+queries with multiple truth drawings include tautomer aliases. They carry no separate
+stereochemical outcome. The hard LR meets the predicted reduction in false BF>10, but also
+compresses the true tail. Median log BF goes from 2.62 to .57 for false rivals and 2.40 to .50
+for C1 truths. The comparative AUC stays near chance. Type read 2.70 CPU-s, .487 GiB anonymous,
+.673 GiB RSS. [Type overlap and per-key file](data/tmp/librival_20261121/hard/types/rival_types.json).
+
+Hard-conditional locked formulas contain 4,933 pair rows across 212 formulas. Pair error is
+.2096 from LR and .2001 from fragment entropy, Brier .1842 and cross-entropy .5408. The weighted
+BF>10 rates are 9.95% for same identity and 0.26% for measured-isomer pairs. The lower tail
+rates than the previous lock are on a harder selection and smaller formula population.
+Bench coverage is 9,481 candidate keys on 2,157 queries, two fewer keys than the original.
+LR fit and score 6.02 CPU-s, .229 GiB peak anon and .465 GiB RSS. It touched 73.1 MB of
+compact peak slices and issued 413.2 MB of physical reads. Fit-only guard 2.43 CPU-s,
+.344 GiB anon and .570 GiB RSS. Zero GPU. [Hard LR receipt](data/tmp/librival_20261121/hard/evidence/lr.json).
+
+**Secondary paired comparison, registered before ranker output.** On the frozen evaluation query rows,
+compare the hard-denominator arm directly with the original LR arm as well as with matched LIB.
+Predict most movement is within RR ±.02. This determines if changed Bayes-factor scale actually
+recovers rank positions under the shared readout, and does not change the stop rule.
+Reuse the paired query-score files. Less than 2 CPU-s, .3 GiB peak anonymous, zero GPU.
+
+### 2026-11-21 · librival closed · the hard denominator compresses both tails
+
+Bench v3 dev, HELD_EXCLUDE for the LR learner and ranker fit eligibility, shared exposed W1 upstream
+features, five formula folds, 679,638 eligible fit rows and the same 1,371,319-row shortlist at
+evaluation. The comparison uses the original matched LIB and masked fits, fixed +2q and canonical
+expected RR@25. Intervals are paired 95% over queries.
+
+| Pool/class | n | Matched LIB +2q | Hard LR +2q | Hard LR − LIB [95%] |
+|---|---:|---:|---:|---:|
+| NP C2 | 113 | .9111 | .9031 | −.0080 [−.0266, +.0089] |
+| Public C2 | 779 | .7758 | .7727 | −.0031 [−.0088, +.0029] |
+| Enveda-180 C2 | 536 | .8861 | .8874 | +.0013 [−.0031, +.0058] |
+| NP C1 | 40 | .9550 | .9437 | −.0113 [−.0375, +.0037] |
+| Public C1 | 136 | .7577 | .7763 | +.0187 [−.0005, +.0381] |
+
+Known-only fused NP C2 has the same delta (−.0080). Public and Enveda-180 C2 move −.0029 and
++.0021. Fused all-row C3 moves −.0056 NP, −.0025 public and −.0024 Enveda-180.
+Directly against the original LR, NP C2 gains +.0041 [−.0111, +.0235] and NP C1 loses
+.0125 [−.0375, .0000]. Raw all-row NP C2 is −.0045 [−.0197, +.0070] against matched LIB.
+The hard sampler therefore recovers little of the original fused NP C2 loss and sacrifices C1.
+
+**Stop rule.** Fused NP C2 has a negative point estimate and a lower bound below −.005.
+The NP C1 point and lower bound both fail preservation. Retain LIB and close librival.
+Top-48 mining changed the BF scale without meaningfully separating the supported NP truth
+and rival cohorts. The rest of the observed referenced-rival problem is treated as an
+identifiability limit of the tested evidence on this shortlist. The guard-clean measured
+near-isomer panel and the fixed NP diagnostic cover different populations. This conclusion
+does not rule out better spectral measurements or features. Hand residual candidate
+prioritization by prior and provenance to prior2. Share the typed overlap with npchem
+and omni-full. The board-matched NP panel did not enter any promotion decision.
+
+**Cost.** The only new ranker arm used 937.06 CPU-s, 3.578 GiB peak anonymous and 3.773 GiB
+process RSS. Final paired read 9.63 CPU-s and .799 GiB anonymous. Direct hard-versus-original
+pairing .48 CPU-s and .079 GiB anonymous. No GPU. [Paired results](data/tmp/librival_20261121/hard/paired.json) ·
+[Direct LR comparison](data/tmp/librival_20261121/hard/prior_lr_pair.json) ·
+[Typed Bayes-factor read](data/tmp/librival_20261121/hard/types/rival_types.json).
+
+## Joint line (2026-11-21): rank the hidden queries jointly
+
+Brief: `docs/briefs/2026-11-21/new-lines.md` (joint). Scratch: `data/tmp/joint_20261121/`. Scripts: `scripts/joint/`.
+
+### M1 · How related are the query sets? (CPU, label-free and through truths; completed)
+
+Spectral links are netseed's modified cosine (sqrt weights, .02 Da, >= 6 matched, floor .5), queries against each
+other within a set, reduced to query pairs by their best scan pair. Eval and the visible test reuse netseed's frozen
+links (`data/tmp/netseed_20261110/links_{eval,test}_*`); the two bench panels were linked fresh with the same
+search (`relate_panel.py`, 31 CPU-s, 1.3 GB anon). "Delta" means the neutral precursor difference is one of
+netseed's 22 tailoring masses (10 ppm, floor 2 mDa). Truth relations (`truthrel.py`): Morgan r2 Tanimoto; `edit` =
+formula difference is one tailoring step and the smaller truth embeds in the larger with generic bonds (isomers: same
+generic Murcko scaffold). Subsample sizes are means over 50 random subsets; connectivity grows with set size, so
+compare at equal n. No predictions were written before the eval read; for the panels I expected (unwritten) far
+lower relatedness than np-ex because they hold one query per scaffold and formula. Scope: all queries of each set,
+no candidate lists involved, so HELD_EXCLUDE and known/all rows do not apply.
+
+| set (n drawn) | linked >= .6 | linked >= .6 with delta | oracle: another truth one edit away | oracle: Tanimoto >= .7 | delta share of >= .6 links | edit precision of .6/.7/.8-delta links |
+|---|---|---|---|---|---|---|
+| eval np = np-ex (250 of 250) | .600 | .304 | **.316** | .192 | .186 | .50 / .63 / .71 |
+| eval pub (400 of 1,500) | .172 | .036 | .071 | .103 | .102 | .27 / .30 / .42 |
+| eval e180 (400 of 1,000) | .431 | .027 | .001 | .001 | .029 | 0 / 0 / 0 |
+| visible Kaggle test (400, = e180 rehearsal) | .453 | .058 | (no labels) | | .045 | |
+| np-series (400 of 2,000) | .315 | .045 | .017 | .046 | .039 | .15 / .17 / .17 |
+| enveda-series (400 of 2,000) | .506 | .025 | .000 | .001 | .022 | 0 / 0 / 0 |
+
+- np-ex, the only set from the hidden test's lab and pipeline with NP chemistry, is strongly related: 69 truth pairs
+  are one tailoring edit apart (O 14, CH2 7, CO 6, H2 5, glucuronide 5, hexose 5, ...), and 28 of them carry a
+  spectral link >= .6. Links with a tailoring delta are half true edit pairs at .6 and 71% at .8.
+- Spectral links alone mean nothing structurally on synthetic chemistry (e180, enveda-series: 0 of 1,349 links >= .6
+  join truths at Tanimoto >= .7); the visible test behaves like e180, as it should.
+- The bench series panels do not reproduce np-ex's relatedness: they hold one query per scaffold and formula by
+  construction, so joint inference cannot be read on them as built. (The lead's note that np-series reads easier than
+  bench v3 np is a separate issue; both point to bench v3 np as the read.)
+- The delta share of links (fraction of >= .6 links whose precursor difference is a tailoring mass) is a label-free
+  relatedness detector: .186 np-ex, .102 pub, .02-.045 on e180, the visible test and both panels (chance about .03).
+  It can be computed on the hidden set inside the kernel, so a joint term can gate on the hidden set's own
+  relatedness.
+- What the hidden set looks like is not observable offline. Kaggle's data page says "small molecules detected in
+  complex biological extracts" and lists "confirmed natural products, hypothesised natural products, natural product
+  analogs"; it says nothing about series. np-ex itself is "deliberately common" standards and is still related at .32.
+
+### M2a · Oracle ceiling of neighbour-structure rescoring on bench v3 np C2 (CPU; prediction registered before the read)
+
+Scope: bench v3 dev np C2 (113 queries, np-ex), bench's clean refit inverse (checkpoint f844f216; strict HELD_EXCLUDE
+plus series-guard v2 and whole-source v2), truth formula rows of the eval_v2g pool (1,169,666 rows), all rows and
+known-only (catalogued or truth). Single-truth/multi-truth split to follow. Rescore z(channel) + lam * [candidate is
+one tailoring edit from a linked neighbour's TRUE structure] + mu * max Tanimoto to it; neighbours are other np-ex
+queries (any class) linked by modified cosine. lam/mu chosen in-sample: this is a ceiling, not an estimate.
+Base (bench): xe_mean .123 all rows, .292 known-only.
+
+Facts before the read: 22 of 113 np C2 queries have a >= .6 linked neighbour whose truth is one edit away (35 have a
+>= .6 delta link).
+**Prediction** (xe_mean, best lam/mu, neighbours >= .6 with delta): all rows +.05 [+.02, +.10]; known-only +.06
+[+.02, +.12]. Tanimoto-only boosting gains less than half of the edit boost (the 11-09 finding that similarity does
+not order isomers). If the edit ceiling is under +.02 all rows, partner rescoring is not the lever and the line turns
+to partner-seeded generation for absent truths.
+
+**M2a result (oracle; in-sample lam/mu over a 6x4 grid, xe_mean):**
+
+| scope | neighbours | queries with neighbour / truth one edit from one | base | edit only (lam large) | Tanimoto only (mu 2) | best (lam, mu) |
+|---|---|---|---|---|---|---|
+| all rows | >= .6 delta | 35 / 22 | .123 | .200 | .197 | .241 (.5, 4) |
+| all rows | >= .7 delta | 29 / 18 | .123 | .180 | .172 | .209 (1, 4) |
+| all rows | >= .6 any | 67 / 22 | .123 | .200 | .230 | .295 (.5, 4) |
+| all rows | >= .5 any | 86 / 25 | .123 | .208 | .241 | .317 (.5, 4) |
+| known-only | >= .6 delta | 35 / 22 | .292 | .367 | .390 | .391 (.5, 2) |
+| known-only | >= .5 any | 86 / 25 | .292 | .375 | .435 | .448 (.5, 2) |
+
+- The edit relation is sharp: where a query has any edit-consistent candidate, a median .34% of its rows (all rows) pass.
+- Far above the prediction (+.05): +.118 all rows at >= .6 delta. The prediction that Tanimoto-only gains less than half
+  of the edit boost failed: Tanimoto alone gains about as much, and more when unrelated links are added (>= .5 any).
+  That pattern also fits a batch-chemotype prior (similarity to any np-ex truth favours NP-like candidates over
+  generated rows), not relatedness. So the next read is a placebo, before anything is built on this.
+
+**M2b placebo, prediction (registered before the run):** each real link keeps its score and label, but the neighbour
+becomes a random np-ex query not linked to the query (`placebo.py`, seed 0). If the M2a gain is relatedness, placebo
+neighbours recover under a quarter of it (all rows, >= .6 delta, under +.03). If they recover half or more, the
+gain is a population prior (what W2 found) and has to be measured against an explicit NP/prior feature, not against the
+bare inverse.
+
+**M2b placebo result:** the gain comes from relatedness, and the prediction held. Placebo neighbours recover almost nothing (oracle, xe_mean, in-sample grid):
+
+| scope | neighbours | base | real best | placebo best | placebo Tanimoto only (mu 2) |
+|---|---|---|---|---|---|
+| all rows | >= .6 delta | .123 | .241 | .127 | .126 |
+| all rows | >= .5 any | .123 | .317 | .134 | .132 |
+| known-only | >= .6 delta | .292 | .391 | .307 | .302 |
+| known-only | >= .5 any | .292 | .448 | .304 | .302 |
+
+- With placebo neighbours, the edit relation almost never fires: 0 to 5 queries have an edit-consistent candidate, against 35 to 86 with a neighbour.
+- The Tanimoto-only gain also drops from +.074 to +.003 (all rows, >= .6 delta). So the similarity term reads the linked neighbour's own chemotype, not an "NP-like" population prior. This rules out the W2 / organism-prior explanation for this oracle.
+- The placebo's draw excludes queries linked at >= .5, so the placebo neighbours are slightly less similar than random np-ex truths. A random-truth placebo would sit between the two, and still far below the real neighbours.
+
+**Generation-seed variant (lead's alternative, L9606): no headroom where relatedness exists.**
+- Eval queries whose truth is absent from the eval_v2g pool:
+
+  | pool | C2 | C3 |
+  |---|---|---|
+  | np | 0 of 113 | 1 of 97 |
+  | pub | 9 of 779 | 136 of 585 |
+  | e180 | 15 of 536 | 353 of 464 |
+
+- Of the absent truths, only 2 (pub C3) have a >= .5 linked neighbour one edit away.
+- On np C3, all 25 queries with an edit neighbour already hold the truth as a made row (W1 guided or NP-seeded edits, ranked 1-12 by `truth_made_rank`). Guided generation seeds from database structures (PubChem, COCONUT, LOTUS) ranked by similarity to the query's stage-1 top candidates. Those structures already include the neighbour's chemotype, so a neighbour-answer seed adds nothing that isn't reached already.
+- The absent-truth headroom (.14-.21) sits on pub/e180 C3, where relatedness is about 0 (M1). The generation-seed variant is not worth building on this evidence.
+- Caveat: on the hidden set, the edit target's seed reaches the pool through the database only if it is in the database. That is true for np-ex neighbours (common NPs) and need not be for novel analogues. Neither eval nor the visible test can read that case.
+
+### M3: realistic joint scoring on bench v3 np C2 (label-free, cross-fitted)
+
+**Scope:**
+- bench v3 np C2: 113 queries, strict HELD_EXCLUDE, the whole-source-v2 clean refit, truth formula, eval_v2g pool. All rows and known-only rows.
+- Neighbours are the other np-ex queries linked by modified cosine. C1 and C3 neighbours are scored with the same refit (`neighbour_scores.py`; job label joint-np-c1c3).
+  - All C3 molecules are held out.
+  - 28 of the 40 C1 molecules keep their library spectra in training, as a C1 test query's would. Their own query scans are excluded.
+- `realistic.py`:
+  - Each neighbour sends softmax(z / T) over its top 10 clean candidates.
+  - A target candidate gets z + lam · E[edit] + mu · E[Tanimoto], aggregated (max or sum) over a link set.
+  - Link set, T, aggregation, lam and mu are chosen on the other 4 folds (folds are truth families). An in-fold no-gain choice falls back to base.
+  - Paired delta, resampled by family.
+  - Rows outside each query's top 2000 targets keep their base score.
+- Arms:
+  - `inverse`: label-free.
+  - `c1-library`: C1 neighbours send their truth, standing in for a library hit; an upper bracket.
+
+**Prediction (registered before the read):**
+- inverse arm, all rows: cross-fitted delta +.03 [.00, +.06] (oracle: +.118 at >= .6 delta, in-sample).
+- Neighbour posteriors put the truth in their top 10 for about half the queries, and their wrong top candidates are often edit-consistent with the target's wrong candidates. Both thin the oracle's gain.
+- known-only: about +.02.
+- c1-library: above inverse, by about +.01.
+- If the inverse arm's CI excludes 0, the joint term is worth a gated kernel version. The gate is the label-free delta share of >= .6 links: np-ex .186, visible test .045. If the CI includes 0, the oracle gain does not survive realistic messages at this scale, and the line reports that.
+
+**M3 result, first read** (`data/tmp/joint_20261121/realistic/read`).
+- The cross-fit uses 50 fold seeds; each query's out-of-fold delta is averaged over them. CIs are family-resampled, with the same draws for every arm.
+- Fixes before the read, after a subagent red-team:
+  - The neighbours' known-only messages had included their truths through `cat | is_true`. They now come from catalogued rows only.
+  - Catalogued rows past the all-rows top 2000 got features. The targets are now flagged per scope.
+  - `candrel.py` now computes the formula per candidate; the rewrite gives identical edits on 81,000 pairs.
+
+| scope | arm | over | base | joint | delta [95%] | fold-seed range |
+|---|---|---|---|---|---|---|
+| all | inverse | inverse | .123 | .172 | **+.049 [+.010, +.090]** | +.031 to +.065 |
+| all | inverse, placebo links | inverse | .123 | .131 | +.008 [-.003, +.022] | |
+| all | c1-library | inverse | .123 | .207 | +.084 [+.035, +.134] | |
+| known | inverse | inverse | .292 | .352 | **+.060 [+.010, +.111]** | +.048 to +.077 |
+| known | inverse, placebo links | inverse | .292 | .291 | -.001 [-.016, +.014] | |
+| known | c1-library | inverse | .292 | .395 | +.103 [+.047, +.164] | |
+| all | inverse | stack | .907 | .897 | -.010 [-.025, +.003] | |
+| known | inverse | stack | .905 | .903 | -.002 [-.013, +.009] | |
+
+- The stack is the cross-fitted inverse z + w · z(catalogue prior: log1p literature + COCONUT + LOTUS). It reads .907 on all rows and .905 known-only; the prior alone reads .866.
+- Prediction check:
+  - Over the inverse, the gain beat the prediction: +.049 against +.03 on all rows, and +.060 against +.02 known-only.
+  - c1-library adds +.035 to +.043 over the inverse arm, against a predicted +.01.
+  - The placebo stays at 0.
+- The lead's requirement settles it. On top of the strongest clean non-joint stack, the joint term adds nothing on np C2.
+- Strata (`strata.py`), all rows, inverse arm:
+
+  | stratum | n | over inverse | over stack |
+  |---|---|---|---|
+  | single truth | 46 | +.032 | -.003 |
+  | multi truth | 67 | +.060 | -.014 |
+  | prior top | 89 | +.043 | -.007 |
+  | prior beaten | 24 | +.067 | -.019 [-.055, +.024] |
+
+  - Known-only, prior beaten, over the inverse: +.122 [+.025, +.218].
+  - Literature strata are degenerate here: 111 of 113 np C2 truths have more than 10 PubChem literature entries.
+- Reading: the information the joint term carries is real (the placebo is null, and the gain is largest where the prior fails). But on np-ex, the catalogue prior already holds it, including in the prior-beaten stratum. np-ex neighbours are common NPs, and their likely answers are popular compounds.
+
+**M3b, prediction (registered before the read):** two arms that could make joint complementary to the stack.
+- `stack-messages`: neighbours speak with their own stack posterior (inverse z + .3 z(prior), forensics' np weight, not tuned here). That puts the truth at #1 for about 90% of neighbours, against 12-29% under the inverse.
+- `oracle`: every neighbour sends its truth. This is the ceiling of any neighbour message over the stack.
+- Predictions:
+  - oracle over stack, all rows: +.02 [.00, +.05], carried by the prior-beaten stratum.
+  - stack-messages over stack: +.01 [-.01, +.03].
+  - If the oracle over the stack is about 0, joint scoring has no value on np-ex beyond the catalogue prior. Its only remaining case would be a related batch with obscure truths, which no local set holds.
+
+**M3b result** (`data/tmp/joint_20261121/realistic2/read_oracle`, `read_stack`): the ceiling over the stack is 0. The prediction (oracle +.02 over the stack) failed.
+
+| scope | arm (neighbour messages) | over inverse | over stack |
+|---|---|---|---|
+| all | inverse (re-read; matches the first read exactly) | +.049 [+.010, +.090] | -.010 [-.025, +.003] |
+| all | stack-messages | +.146 [+.074, +.222] | -.005 [-.013, +.001] |
+| all | stack-c1-library | +.161 [+.092, +.232] | -.005 [-.013, +.003] |
+| all | oracle (every neighbour's truth) | +.183 [+.106, +.262] | **+.003 [-.013, +.023]** |
+| known | inverse | +.060 [+.010, +.111] | -.002 [-.013, +.009] |
+| known | stack-messages | +.116 [+.056, +.178] | -.004 [-.018, +.006] |
+| known | oracle | +.147 [+.077, +.217] | **+.004 [-.016, +.029]** |
+
+- The stack reads .907 on all rows and .905 known-only. Oracle over the stack, by stratum (all rows): prior top (n = 89, stack .987) -.002; prior beaten (n = 24, stack .607) +.022 [-.051, +.121], underpowered; single truth +.015, multi truth -.005.
+- On bench v3 np C2, no neighbour message adds to the clean inverse + catalogue prior, not even the true answers. Over the bare inverse, the realistic term gains +.05 to +.06 and the placebo gains 0. So the relatedness information is real, but on np-ex it duplicates the prior: related NPs are popular NPs, and the prior already ranks them first.
+- The remaining case is a related batch whose truths are obscure. There the prior fails, and the over-inverse number (+.049 realistic, gated by the detector) is the estimate. No local set is both related and obscure:
+  - np-ex is related and popular;
+  - e180 is obscure and unrelated: detector .030, and edit-link precision 0;
+  - the visible test reads like e180 (detector .045).
+- Label-free detector (delta share of >= .6 links, 30 batches of 400 each): np-ex .186, pub .108 ± .040, e180 .030 ± .013; mixtures np 200 + e180 200 .126, np 100 + e180 300 .065, np 50 + e180 350 .033. It can gate. The cross-pool weight calibration the lead asked for is not built: on top of the stack the term has no gain to calibrate, on np-ex included.
+- **Status: joint scoring closed as a board lever.** Neither the generation-seed variant (no headroom where relatedness exists) nor the joint rerank (0 over the prior stack, oracle included) has a measurable gain on any local panel. The relatedness detector stays useful as a runtime diagnostic of the private batch.
+
+## 2026-11-21 · prior2 M1 · Selection and complementarity on the series panels
+
+**Registration.** Pair the existing static prior and strict inverse on the
+frozen development roles of bench's NP and Enveda leave-series-out panels.
+Each panel bag has one target identity (C2). Both reads condition on the
+truth formula and use the full known catalogue bucket. Use all development
+bags and separately the nominal precursor-window subset. Confirm the archives'
+identity and candidate-pool contracts before interpreting paired results.
+The prior arms have no fit. The inverse uses the strict HELD_EXCLUDE
+whole-source-v2 checkpoint. Keep confirmation scores sealed. No generated
+candidates or full-chain comparisons enter this read.
+
+Predict NP-first RR .42–.51 on NP and <.02 on Enveda. Predict ≥.25 NP RR
+separation between annotated and unannotated truths. Part of that gap
+should shrink after stratifying by catalogue size. Predict that the optimistic
+selector which takes the better of inverse and NP-first on each bag beats
+inverse by .12–.23 on NP and <.01 on Enveda. This bounds complementarity
+for selection between those two orders. It says nothing about the achievable
+gain of a fused order or whether a selector can identify its wins without
+the answer. Preserve the prior-only top-one rescues and the inverse-only
+top-one wins. Check inverse score extraction against bench's published
+.50795 NP and .83776 Enveda dev figures. Older prior and inverse results
+in the record anchor these ranges. The newly registered reads are the
+paired wins, selector and size sensitivity.
+
+CPU only. Minimum is one projection of the signed role ledger, prior,
+query and inverse-rank payloads and a small grouped aggregation. Expect
+under 4 CPU-s with no more than 200 MiB read, a working data minimum of
+about 15 MiB for the projected buffers and peak anon below .25 GiB with
+the Python and Polars runtime. Use a 512 MiB idle CPU scope with no swap.
+
+**Result.** The archived counts agree for each arm and the join verifies
+the development truth metric keys and catalogue representatives. The prior
+uses expected ties. The published inverse archive breaks score ties by
+isomer row, so the selector pairs the archived orders under those two
+conventions. Intervals resample the signed family clusters.
+
+| Single-truth C2 scope | Bags | Popularity RR@25 | NP-first RR@25 | Strict inverse RR@25 | Selector gain over inverse |
+|---|---:|---:|---:|---:|---:|
+| NP-series dev, full truth-formula catalogue | 1,488 | .397 | .455 | .508 | +.205 [.188, .222] |
+| NP-series dev, in precursor window | 1,439 | .393 | .451 | .511 | +.203 [.187, .220] |
+| NP-series dev, annotated truths | 1,002 | .470 | .592 | .427 | +.279 [.258, .302] |
+| NP-series dev, unannotated truths | 486 | .246 | .173 | .675 | +.052 [.037, .068] |
+| Enveda-series dev, all in window | 1,550 | .006 | .006 | .838 | .000 |
+
+On NP the respective orders put the truth first on 325 and 361 bags
+where the other does not. Of the 325 prior-only top-one cases, 296 are
+annotated. Switching from popularity to NP-first gains .122 on annotated
+truths and costs .074 on unannotated truths. The annotation gap in
+NP-first RR is .419 overall, .215 at ≤100 catalogue keys, .481 at
+101–500, and .415 above 500. The wider strata do not support the
+prediction that catalogue size generally shrinks the gap. Those
+intervals are broad roster-size strata. The panel also selects
+measured compounds with positive RDKit NP score and distinct scaffolds,
+so the contrasts are descriptive. They measure two potentially useful
+orderings on selected data. They cannot identify a deployment gain.
+
+Bench's archive reports .475 NP-first over all 2,000 NP-series bags,
+compared with .455 on this fixed dev role. The historical bench-v3 NP C2
+numbers have a different candidate pool, membership selection and truth
+multiplicity. On its matched 113 bags, bench reports clean inverse .259
+on known keys and .089 on all keys. The .508 above describes the
+series-panel truth-formula bucket. It is not a board proxy.
+
+The original read used 1.37 CPU-s, .094 GiB peak anon, .203 GiB process
+RSS and 45.2 MB physical reads, with zero GPU work. A replay with
+additional cross-manifest checks reproduced every cell exactly. The signed inputs total
+about 6 MB compressed. The process I/O counter includes the runtime
+and filesystem reads outside those payloads. Two setup attempts stopped
+on an archive ID dtype mismatch and an extra bootstrap grouping column
+before reporting scores. The reproduced read is in
+`data/tmp/prior2_20261121/series_start.json`.
+[Reader](scripts/prior2/series_start.py)
+
+**Design for the learned prior.** Start with regularised, source-specific
+formula-conditional choice models that share a small structural term.
+Build two features with different supervision:
+
+1. Plant occurrence from terrestrial-plant structure reports in the
+   allowed LOTUS and COCONUT data. Keep land-plant lineage and reference
+   identifiers, deduplicate shared papers, and exclude ambiguous host
+   assignments. Normalize taxa before weighting reports. Learn from formula-matched
+   structures using cache-backed Ertl and structural features, with
+   a regularized linear Morgan component for broad chemistry that can
+   generalize outside annotated families. Separate source effects from
+   the shared structure term. A public occurrence count can enter a
+   source-independent fit only if its records are disjoint from that
+   fold's target channel. Evaluate the structure term with annotation
+   hidden to check that it can transfer to unannotated candidates.
+2. Public measurement ascertainment from distinct measured owners in
+   allowed independent spectral collections. Collapse mirrored
+   acquisitions and weight owners within collection without reflecting
+   repeated scans. Learn how plant chemistry and independent occurrence,
+   PubChem presence, literature and patent metadata shift the distribution
+   of measured compounds. Hold out whole collection groups when checking
+   calibration. Library membership from the response collection or any
+   copy is an outcome, not a predictor.
+
+Each head estimates the probability of a recorded case within a candidate
+formula bucket for a specified source population. Catalogue controls
+define the denominator of a conditional choice likelihood. Unlabelled
+controls may be analytes in another population. Aggregate repeated
+formula/source likelihood terms so each distinct candidate is featurized
+once and scored once per source bucket. Use exact grouped normalizers
+where feasible and inclusion-corrected control sampling otherwise, then
+verify calibration with full normalizers on held donor-source buckets.
+Use formula-weighted conditional log loss against uniform and fixed-prior
+controls, and top-one reliability by source and roster size.
+Independent case sources, shared metadata and calibration receipts keep
+plant-reporting popularity and spectral-standard selection traceable.
+The target plant-extract sampling process, including extract abundance,
+detection and the absent mass, is unobserved. Ship the two finite score
+features and their support indicators with source-specific calibration.
+An unknown source mixture remains a sensitivity parameter.
+
+**Guard and ranker comparison.** Start from bench's signed guarded donors
+and candidate binding. Apply CLEAN_SERIES and its separate Enveda Zenodo
+key/formula embargo to every fit, feature donor and calibrator, using
+metric keys and held families. Before adding catalogue-only targets or
+controls, carry the bench CandidateGuard identity/core checks outside the
+measured roster and extend the direct Morgan-family veto to those rows.
+Fail the admission audit if either label can contain a held identity
+or family. Any learned feature consumed by a training ranker is generated
+out of fold by family, with the donor spectrum features also out of fold.
+Static metadata observed at inference can describe a held candidate, as
+long as it does not disclose the outcome being predicted.
+
+Fit four W1-style models with identical folds, capacity, evidence,
+route provenance and rows. Compare evidence and provenance alone,
+with today's prior features, with prior2, and with both. Assign
+membership, popularity, their list aggregates and ranks, and
+prior-derived guidance to the old prior arm. Keep route availability
+common and disclose the provenance it carries. Run the first paired
+read with the already scored strict inverse. Add guarded forward
+evidence when it is available on the same donors and panel rows.
+Read on the full catalogue and, once strict generated rows and OOF
+donor scores exist, on the identical complete served union. Measure
+generated-only and known truths separately. Keep the evidence cut fixed
+for replacement and report any later cut change as a separate read.
+
+**Predictions for the next milestone.** On single-truth NP-series dev,
+expect prior2 standalone to beat the static popularity score (.397) and
+land within .025 of NP-first (.455). The likelihood of a reported
+compound should improve within held donor sources, even if its ranker
+utility is small. Expect +.01 to +.04 RR@25 over guarded evidence and
+provenance alone and −.01 to +.02 versus replacing today's prior
+block. Expect a change within .01 on Enveda once the readout sees
+evidence. The strongest test of transfer is incremental gain on
+unannotated truths and on broad within-membership and literature
+strata. Include an Ertl-only comparator for the panel selection rule
+and all-bag and in-window NP denominators. If pooled gain
+disappears there, credit population ascertainment and retain it as
+an explicit, separate feature. Promote a replacement only if it
+improves held donor calibration and has a positive paired NP dev
+effect against the old block with no material Enveda or unannotated
+NP regression. Freeze the decision before opening confirmation.
+Do not infer a private-board population weight from these panels.
+
+Next count the unique donor identities, independent source records,
+guard losses, distinct candidate/formula rows and existing cache hits
+before pricing a fit. The minimum is one narrow projection over the
+signed donor/catalogue stores and indexed lookup of held identities and
+families. Fit and score on CPU using bounded input projections. Any
+persistent feature table belongs in the shared data registry. There is
+no GPU dependency for this design.
+
+### Matched bench-v3 NP scope added at the lead's request
+
+**Registration.** The series-panel table above stays a diagnostic.
+The learned prior and every W1 replacement arm must also read bench v3
+NP C2 on the eval_v2g roster under strict HELD_EXCLUDE. Start with
+bench's exact signed 113-bag incumbent-supported truth-formula slice.
+Report its known-only and all-row scopes and split single- and
+multi-truth bags by distinct metric keys. Preserve the original truth
+and catalogue admission rules. First pair the published strict inverse
+per-query archive with the same static popularity and NP-first
+controls as M1, using expected RR@25 for both. The observed .259/.089
+inverse values anchor the extraction across the known/all scopes.
+Predict .65–.85 NP-first on known keys, with at most .06 lost on
+all rows because generated-only rivals seldom carry NP annotations
+or high PubChem popularity. Predict multi-truth NP-first RR is
+higher on both scopes. These predictions concern the static prior,
+with no fit. Selection remains present on bench v3.
+
+CPU only. The minimum work is one narrow pool-column projection on
+the frozen ordinals, one exact cache projection for unresolved keys and
+one pass over the 1.17M matched rows per comparison. Read the existing
+signed input instead of deriving spectra or keys anew. Include one
+sequential hash of the 1.24 GB pool to bind physical row IDs. Forecast
+10–45 CPU-s, at most 2.5 GiB peak anon, no more than 2 GB of physical
+reads, and zero GPU. A 3 GiB idle CPU scope has swap disabled.
+
+**Matched result.** All 113 bags have exactly one labelled metric
+identity on the signed matched roster. Sixty-seven have multiple
+labelled drawings of that identity. The distinct-key multi-truth
+cell is empty, so the multiplicity prediction cannot be evaluated
+on this slice. This puts the historical drawing-level split in
+question as a split by distinct correct structures.
+
+| eval_v2g truth-formula scope | Bags | PubChem popularity RR@25 | NP-first RR@25 | Strict inverse RR@25 | Hindsight selector gain |
+|---|---:|---:|---:|---:|---:|
+| Known keys | 113 | .836 | .848 | .259 | +.601 [.540, .661] |
+| All rows | 113 | .836 | .848 | .089 | +.767 [.708, .823] |
+
+Expected ties and stereo-free tautomer-canonical metric keys in
+every arm. The inverse uses bench's f844f216 EMA 4805 strict
+HELD_EXCLUDE archive. The two static priors use public metadata
+with no learned fit. The known scope preserves bench's original
+PubChem/COCONUT/LOTUS/library (qid, standard key) admission and
+truth exception. The all-row scope adds generated-only keys on
+the same incumbent-supported truth formula. It does not include
+other formulas or replace a full-chain read.
+
+NP-first lands at the top of the registered band with zero known
+to all loss. Plain popularity retains almost all of it. The
+bench-v3 slice is much harder for the strict inverse and much
+easier for these annotation priors than NP-series. This reversal
+supports keeping both panels and testing within selection strata.
+It does not establish whether a learned prior will improve the
+stack or transfer to the board. Retain the matching scope above
+for every learned comparison and document any narrower supported
+row set before reading it.
+
+The first projection used 12.83 CPU-s, .945 GiB peak anon, and
+2.53 GB physical reads against a 2 GB forecast. The replay replaced
+the lazy scan with the registered physical-ordinal projector and
+reduced reads to 2.21 GB, with 12.42 CPU-s and 1.17 GiB peak anon.
+It still performs the 1.24 GB release hash and the shared key-cache
+lookup. The point estimates agreed to 1e-12. GPU use was zero.
+[Reader](scripts/prior2/v3_np_start.py) ·
+[Receipt](data/tmp/prior2_20261121/v3_np_start.json)
+
+### Prior2 donor and support census registration
+
+Read raw LOTUS land-plant records and the signed roster-v2 measured
+training register before constructing model controls. LOTUS is the
+strict occurrence target because it links a specific organism and
+reference to a structure. COCONUT puts organisms and DOIs in separate
+lists, so it cannot supply the same supervision without inventing
+links. Require a land-plant lineage, an identified taxon and an
+identified reference. Collapse DOI and Wikidata aliases with witnessed
+links, then deduplicate records. Report how this changes counts and
+formula coverage. Count measurement cases by source and formula on
+the signed train roster, using the existing copy ledger and a
+consistent source assignment for mirror components. Exclude sources
+on unresolved or disallowed provenance. Distinguish preliminary
+catalogue support and guard-role losses from the later exact
+identity/scaffold/Morgan veto on all admitted training choices.
+
+Predict 70k–210k distinct qualifying LOTUS standard keys, at least
+50k with a formula supported by the catalogue, and many more
+unrepresented structures in the measured corpus than the overlap
+between its public and plant-report cases. Predict the guard will
+remove more than 5% of the plant records that match a measured
+owner. Formula overlap does not imply candidate or cohort overlap.
+The census will count per-source unique identities, admissible
+source–identity pairs, raw distinct formula groups and role-mask
+eligible formula-candidate counts. Counts before the family veto
+are an upper bound on model support.
+
+Minimum work is one narrow gzip projection, passes over signed
+roster and mirror metadata and indexed catalogue count lookups.
+No graph parsing or new model training in this census. Forecast
+25–100 CPU-s, at most 1.4 GiB peak anon including input joins, and
+up to 1.3 GB physical reads, with zero GPU. Cap at 2 GiB, no swap,
+and two Polars threads inside an idle unnamed agents.slice scope.
+
+For model reads, report NP and Enveda series, strict bench-v3 NP C2
+and pub C2. Use canonical annotation as COCONUT or LOTUS membership
+anywhere on the known aliases of the metric truth, and keep publication
+obscurity separate. The historical NP-first versus prior board probe
+implies about .78 annotated among C1/C2 under its old transport
+assumptions (conditional 90% range .57–1). The later np_head masks
+the predicted head and rows_not_pubchem measures absent-PubChem
+credit. Neither identifies C2 annotation. Report paired C2 deltas
+at annotated fractions .40, .60, .78 and .90, both observed
+strata and any break-even fraction. Vary the NP/pub proxy composition
+separately and expose unsupported cells. The .119 prior probe anchors
+obscurity under its model. Scaling to total RR uses a separate C2
+share .55 [.38, .69] and is a scenario only.
+
+Freeze referenced-rival membership at the best non-truth metric
+key under a common guarded baseline. Require an independent,
+guard-eligible reference before calling the rival referenced.
+Report added head promotion, reference-stratified paired RR,
+and the within-group contrast between evidence + old and evidence
++ old + ascertainment. The ascertainment feature specification
+excludes any library membership, counts, reference availability,
+similarity or copy-group information at inference. Acquisition
+metadata and mirrors are target construction only.
+
+**Donor census result.** The LOTUS release contains 709,740 records.
+The land-plant class and taxon/reference filter admits 533,298 linked
+rows and 439,583 unique structure–taxon–reference reports on
+94,779 standard keys. Of those, 93,244 keys have an indexed formula
+in 15,700 groups. This verifies formula coverage. Exact catalogue
+identity support and held-family losses remain to be measured.
+Of 8,111 LOTUS keys with a measured-corpus alias witness, 2,607
+(32%) map to a CLEAN_SERIES-vetoed owner. This is a lower-bound
+census of the broader exclusion and usefully large relative to the
+prediction. Most LOTUS keys have no measured owner witness.
+
+On the signed roster-v2 training register, the usable catalogue
+MassBank and RIKEN source labels go from 5,455 and 6,913 unique keys
+to 4,346 and 5,745 respectively after dropping groups with a
+cross-source or cross-identity copy. Enveda-180 changes from
+165,201 to 165,196. Use MassBank and RIKEN as separate direct
+ascertainment populations and leave the synthetic Enveda distribution
+out of their fit. Copy closure here uses the archived mirror rule,
+which cannot certify every processed copy. Require identity/family
+separation when holding out MassBank or RIKEN for calibration.
+
+Across the three source supports and LOTUS formulas, there are
+38,271 groups and 40.82M nonradical catalogue representatives
+before the additional training-family veto. Median group width is
+279, with p90 2,730 and p99 11,727. The formula widths and sparse
+positive counts rule out materialising a list per source report.
+Deduplicate formula/candidate features and use equal-probability
+sampled choice sets for fitting. Read complete formula buckets for
+calibration by source and roster width.
+
+The completed run used 14.16 CPU-s, .91 GiB peak anon, 1.34 GiB
+process RSS and 1.11 GB physical reads, with no GPU. An initial
+land-plant selector missed LOTUS's Streptophyta convention. The
+follow-up projection hit its memory cap. The final code streams the
+gzip input with bounded batches, requires a land-plant class within
+Streptophyta, and computes the membership mask once before aggregation.
+[Builder](scripts/prior2/census.py) ·
+[Receipt](data/tmp/prior2_20261121/donors-v1/census.json)
+
+**Positive admission registration.** Map each eligible LOTUS key
+and formula to its actual catalogue representative, without inserting
+absent keys. Guard both LOTUS and measurement positives using the
+signed role mask and the full identity/scaffold and direct Morgan
+screen intended for negative controls. Use all bench-v3 evaluation
+truths as additional family anchors. Include whole-source reference
+drawings and veto measured held keys even outside the catalogue.
+Cross-check lookup by verifying type/shape and a per-stage
+ledger. Predict 80k–93k LOTUS keys with a catalogue mapping and
+a 15–35% veto on matched LOTUS keys. Expect measured source
+attrition to be smaller because the roster already guards series.
+The minimum is indexed standard-key/formula mapping, packed Morgan
+reads for the eligible positives/anchors, and cached scaffold
+queries, computing any cache misses only once. Catalogue arrays
+and caches dominate physical I/O. Price 90–430 CPU-s, peak anon
+.9–2.1 GiB, physical reads ≤5 GB, zero GPU. Use a 3 GiB idle
+agents.slice scope with at most four workers and no swap.
+
+**Fit and calibration registration.** Use source-specific conditional
+logits on shared Morgan features. Keep this first fit structure-only
+to isolate chemical generalisation and to prevent any measurement
+availability shortcut. Hold all RIKEN outcomes and publications in a
+deterministic 10% reference-ID partition out of the shared fit. Exclude
+their physical identities and families from both task heads' positives
+and controls. Fit plant occurrence on the remaining LOTUS reports,
+giving each publication total weight one, and the measurement head on
+independent MassBank keys. Hold the synthetic Enveda source aside.
+
+For each surviving formula, generate a uniformly ordered sequence of
+eligible representatives. Keep the first 17 and take the first 16
+excluding the case. A set with fewer independent rivals uses all that
+remain. Reusing the draw across cases of a formula preserves the
+uniform sampled conditional likelihood for each case. The index
+applies the same strict guard to every draw and evaluates each
+distinct representative once per pass.
+
+For each held source take up to 24 cases from each of the four
+predeclared formula-width strata (≤100, 101–500, 501–2,500, >2,500).
+Use inverse selection fractions for calibration, full guarded
+formula alternatives, and two formula-disjoint calibration folds.
+Read conditional log loss vs uniform and source-weighted RR@25.
+Publish production temperatures from the whole held donor set only
+after the cross-calibrated read. Predict both heads improve uniform
+held-source log loss, with the plant head improving at least .20 nat
+and MassBank→RIKEN at least .05 nat. The score remains a proxy for
+public reporting or source ascertainment. It gives no private
+population prevalence.
+
+Admission cost is dominated by cached geometry lookups and the
+subset of previously uncached multicyle drawings. Use the positive
+admission's actual per-row price to tighten the estimate before
+launching. The conservative work bound is about 1M distinct rows
+across drawn controls and full held buckets. Minimum is their
+packed bits, exact guard searches and absent scaffold-cache rows.
+Forecast 240–1,400 CPU-s for the choice build, ≤2.3 GiB anon plus
+shared file cache, and at most four workers. Use a 3.5 GiB idle
+ceiling with no swap. A fitting pass walks about 16 alternatives
+per case and a single sparse feature matrix, with no data
+materialisation beyond the requested candidate union. Forecast
+30–240 CPU-s and <1.5 GiB anon for both heads, full calibration and
+final writes. No GPU work. Reprice after the exact row census.
+
+**Positive admission result.** Of the 93,244 LOTUS standard keys
+with indexed formulas, the exact key/formula projection yields
+92,350 distinct catalogue representatives. After the outer guard,
+58,238 remain (36.9% removed). MassBank retains 2,890 of 4,346
+and RIKEN 3,597 of 5,745. Across the union of physical representatives
+the first exclusion comes from roles (5,809), skeleton or unresolved
+identity (1,871), exact Morgan family or unresolved fingerprint
+(10,139), and specific multicycle core (18,090). Alias drawings
+inherit the strictest decision for their metric representative.
+The guard uses the signed series, WFSR/Tübingen, bench-v3 and
+Zenodo embargo witnesses. The additional bench-v3 and Zenodo
+anchors are part of the prior's guard recipe.
+
+The exact run took 50.55 CPU-s, .67 GiB peak anon, 2.09 GiB
+process RSS and 14.04 GB physical reads. CPU and anonymous memory
+were below forecast. Physical reads exceeded the 5 GB forecast. Sparse, synchronous faults across the compressed isomer arrays
+dominated elapsed work. Use bounded concurrent preadv of coalesced
+packed-fingerprint extents for choice builds and scoring, within the
+same agents.slice limits. The fit build's planned physical ceiling
+is 28 GB across input verification, packed reads, strings and cache
+lookups. Its CPU and anon ceilings remain as registered above.
+One failed admission found zero packed fingerprints for held
+structures outside the isomer representation. Those held fingerprints
+now use the existing shared Morgan cache. Candidate drawings with a
+missing guard witness fail closed.
+
+[Admission builder](scripts/prior2/admit.py) ·
+[Receipt](data/tmp/prior2_20261121/admitted-v1/admission.json).
+
+The first choice build reached a rejection-only tail. Its last
+filter tried to infer a SMILES column from an empty frame and stopped.
+That path now returns the already determined vetoes directly. A
+minimum draw batch of eight avoids one-at-a-time rescans for the
+last available rivals while preserving uniform order.
+
+**Choice-set result and fit price.** The full source holdout and
+its family exclusion leave 26,817 trainable LOTUS choice sets
+from 54,081 initial fit-side cases and 1,154 MassBank sets from
+2,890. A total of 13,144 distinct held donor anchors define this
+inner guard across both heads. We tested 289,683 training controls.
+The complete held panels cover 399,503 physical representatives
+before the outer guard, yielding all 96 requested choice sets
+per source. The concurrent reader build used 87.13 CPU-s, .93 GiB
+peak anon and 11.83 GB read. Installing explicit niceness in the
+scope gave nice 11. Earlier unnamed scopes inherited the agent
+shell's negative niceness despite CPUWeight=idle.
+
+The fit has at most 475,507 physical alternatives before
+deduplicating the fit matrix (27,971 × 17) and below 399,503
+distinct candidates for held reads. The lower bound is two
+one-time sparse projections and two sparse products per
+objective evaluation for each head. Retain 30–240 CPU-s and
+1.5 GiB anon as the priced optimizer and calibration range.
+The array projection is also bounded by one extent pass per
+candidate union, with 18 GB physical reads covering both phases.
+Use 2.5 GiB maximum, nice ≥0, and zero GPU.
+
+**Fit result.** The CPU fit converged in 76 L-BFGS iterations
+on 159,815 distinct candidates and 7.38M binary features. The
+plant head's complete, held-publication conditional NLL is 5.545
+versus 6.040 for uniform (−.495 nat), and MassBank→RIKEN is 6.080
+versus 6.281 (−.201 nat). These are formula-fold-out temperature
+reads on 96 held cases per source. The numerical thresholds pass.
+The final donor scales are .675 and .401. Held source-weighted
+RR@25 is .067 and .061. Plant top-choice confidence averages
+.068 against .012 expected-tie accuracy, and measurement .039
+against .017. Positive conditional log-loss gains do not imply
+good top-choice reliability or hidden-panel ranking.
+
+Training and complete held calibration used 17.24 CPU-s, .368
+GiB peak anon, .567 GiB process RSS and 1.19 GB physical reads.
+The warm array projection and shared sparse fit were cheaper
+than forecast. Zero GPU.
+[Fit](scripts/prior2/train.py) ·
+[Receipt](data/tmp/prior2_20261121/model-v1/fit.json).
+
+**Standalone panel registration.** Read both heads separately
+against raw popularity and NP-first. On series dev use the
+complete known truth-formula catalogue, both NP precursor-window
+denominators, and no confirmation scores. On bench v3 use strict
+NP C2 on the matched incumbent-supported eval_v2g truth-formula
+slice and pub C2 on the official full truth-formula eval_v2g
+slice until a signed matching guarded spectral archive is available.
+Compare known-only and all rows, marking any unscored truth.
+Keep the official one-canonical-truth definition. Stratify all
+arms by annotation and popularity. Report board-share sensitivity
+where both annotation cells have support. For NP, freeze its
+strongest wrong key under the matched strict inverse in each
+scope and count whether each prior prefers it to the truth, by
+presence of a usable independent reference. The frozen usable
+reference mask is a reference-availability witness, without a
+claim of energy or adduct compatibility.
+
+Predict the plant head leads the measurement head on NP-series
+and lands .32–.47 standalone, with any gain over NP-first more
+likely on the unannotated stratum. Predict both lose to direct
+popularity on bench v3 given the source-selection advantage.
+Expect a larger all-row penalty for the learned structural heads
+than for static metadata. Predict the structural measurement
+head prefers the best wrong key at least as often when that
+rival has a retained reference, even though no availability
+metadata enters that head. This last read measures score association. Harm inside the ranker requires its own paired comparison.
+
+Series minimum is one pass over the known packed rows plus
+the signed narrow priors. Price 12–90 CPU-s, <.8 GiB anon and
+<4 GB physical reads in a 1.5 GiB scope. Bench-v3 CPU price
+60–1,200 CPU-s depending on metric-key and Morgan cache misses,
+<2.7 GiB anon, and <35 GB physical reads. Its minimum is a
+narrow eval_v2g projection, indexed canonical keys, and two
+scores per unique packed or cached sparse candidate. Resolve
+uncached drawings using the existing shared caches once.
+Both jobs use at most four workers, configured nice ≥0, and
+zero GPU.
+
+**Series standalone result.** Single canonical truth, C2 dev,
+complete known truth-formula catalogue, guard applied to all fit
+inputs. RR@25 uses expected ties. The static arms use the archived
+best drawing for each metric identity. The learned arm scores
+the registered representative of each identity.
+
+| NP-series scope | n | Popularity | NP-first | Plant | Measurement |
+|---|---:|---:|---:|---:|---:|
+| All | 1,488 | .397 | .455 | .193 | .127 |
+| In precursor window | 1,439 | .393 | .451 | .190 | .126 |
+| Annotated | 1,002 | .470 | .592 | .223 | .132 |
+| Unannotated | 486 | .246 | .173 | .131 | .117 |
+| Obscure annotated | 180 | .187 | .431 | .339 | .231 |
+| Obscure unannotated | 325 | .069 | .066 | .141 | .114 |
+
+Obscure means static PubChem popularity <1.5, the first
+registered edge. In-window obscure unannotated n=322 scores
+.065/.062/.137/.110 in the same order. The plant-vs-measurement
+ordering prediction holds and the plant headline misses its
+forecast. Both learned heads lose standalone on the pooled and
+both annotation-only strata. On obscure unannotated truths
+the plant head beats both static scores by .072–.075. This
+sensitivity matches the hypothesis that structural shape helps
+where direct annotation and popularity give weak signal. It does
+not establish a ranker gain or explain whether the plant target
+improves on Ertl alone.
+
+Using the NP-series strata as a stress proxy, C2-conditional
+plant-minus-NP-first deltas are −.172/−.238/−.297/−.336 at
+annotated shares .40/.60/.78/.90. Measurement's corresponding
+deltas are −.217/−.298/−.371/−.420. Even the obscure-only
+plant comparison breaks even near .45 annotated and becomes
+negative by .60. These are fixed-roster standalone scenarios,
+without a private-board population or transfer claim. A
+wholesale standalone replacement fails this check. The
+next integration comparison needs to retain population-context
+features and read the interaction on obscure and referenced-rival
+queries before choosing whether either score is useful.
+
+Enveda series dev all 1,550 are in window and unannotated.
+The scores are .0058/.0057/.0078/.0070. The read used 7.92
+CPU-s, .56 GiB peak anon and 1.19 GB physical reads, zero GPU.
+[Series reader](scripts/prior2/read_prior.py) ·
+[Receipt](data/tmp/prior2_20261121/model-v1/series.json).
+
+The first bench-v3 reader hit its hard 3.5 GiB cap after 33.49
+CPU-s while collecting the full pub roster. The replacement
+projects verified physical NP rows and parquet statistics-selected
+pub ranges in 24-query batches, resolves uncovered metric keys
+once across the projection, and retains only per-query scores
+after each batch. The 592 pool row groups' qid boundaries make
+the projection selective. Expect <1.5 GiB anon, under 600 MiB
+temporary parquet output, and unchanged RR endpoints. The
+physical ceiling stays at 35 GB. Use the same idle slice,
+niceness and worker cap, with zero GPU.
+
+The calibration family veto defines each held donor family from
+its registered catalogue representative. It checks all physical
+aliases of fit-side representatives against that held family.
+It does not establish additional near-relative closure around
+every alternative held drawing. The outer panel exclusion uses
+the signed held spectra/library/source witnesses plus the
+canonical series and bench-v3 owners.
+
+The narrowed projection revealed 773 of 779 pub C2 queries
+with retained truth-formula rows, with three of the 773 having
+zero labelled truth rows. Stop the old reader before it drops or
+rejects those nine bags. Reuse its prepared 8.43M physical rows
+and the shared key fill. The stopped phase used 721 CPU-s, chiefly
+about 49k missing metric keys. The resumed run includes all 779
+queries and counts absent or unscored truth as zero. For NP add
+the canonical maximum-CID drawing read, using signed physical
+ordinal for ties, after the as-issued scoring. Pool each score
+over a reference rival's aliases independently before comparing
+the frozen best wrong key to the truth. Report finite pair counts.
+Retain physical-ordinal score sidecars for the eventual W1 ablation.
+
+The remainder has the same candidate prediction and adds one
+static CID projection for NP and the small truth-context lookup.
+Price 150–480 CPU-s depending on Morgan count, <1.5 GiB anon,
+and <25 GB physical reads. Its minimum is one packed or existing
+CSR pass over each candidate slice, plus actual cache misses.
+Keep the 3 GiB cap, nice 11 and zero GPU.
+
+Stop the first resumed scoring path after 45.13 CPU-s because
+per-query-batch sparse fingerprint lookups had already charged
+16.63 GB by the third NP batch. The corpus itself had not grown.
+The repeated lookups walked much of the same compressed records.
+Keep the 24-query metric batches and resolve the fingerprint
+union once. Use a bounded DuckDB literal-index projection, then
+read distinct existing sparse rows in cache order and catalogue
+fingerprints in packed row order. Attach numeric scores by
+ordinal. Price 70–260 CPU-s plus actual uncached Morgan rows,
+peak anon below 1.8 GiB, and <22 GB physical reads. This replaces
+the pending reader. Candidate lists, protocol and weights stay fixed.
+
+**Bench-v3 standalone result.** Strict HELD_EXCLUDE for the
+learned heads. Truth formula supplied, as-issued expected ties
+at the canonical metric key unless a row says canonical drawing.
+The 113 NP bags use bench's incumbent-supported rows. Pub uses
+the complete truth-formula slice and retains all 779 bags in
+the denominator. Six pub bags have no rows and three additional
+bags have rows without a truth. Every admitted truth had both
+learned scores.
+
+| Bench-v3 C2 scope | n | Popularity | NP-first | Plant | Measurement |
+|---|---:|---:|---:|---:|---:|
+| NP known | 113 | .836 | .848 | .112 | .085 |
+| NP all | 113 | .836 | .848 | .028 | .028 |
+| NP known, canonical drawing | 113 | .802 | .814 | .083 | .061 |
+| NP all, canonical drawing | 113 | .802 | .814 | .014 | .020 |
+| Pub known | 779 | .383 | .492 | .102 | .086 |
+| Pub all | 779 | .383 | .492 | .005 | .013 |
+
+All 113 NP truth identities are annotated and none falls below
+the preregistered 1.5 popularity edge. On pub, 772 are annotated
+and seven have unresolved annotation context, with no supported
+unannotated cell. The 140 obscure annotated pub bags read
+.068/.334/.125/.082 on known keys and .068/.334/.007/.005
+on all rows in table order. The plant signal there beats
+popularity on known keys. Membership retains a much larger
+advantage, and general chemistry similarity is badly diluted
+on the expanded roster. No annotation-share weighting is
+identified from either bench-v3 source. The NP-series mixture
+above is a sensitivity comparison and no public-board MRR
+is inferred.
+
+NP's 67 bags with multiple labelled drawings each have just
+one metric truth. Its canonical drawing is chosen by maximum
+PubChem CID count and minimum physical ordinal without reading
+scores. The canonical comparison reduces each prior's RR but
+preserves the main ordering on known keys. Pub likewise has
+no multiple-metric-truth bag, with 144 multi-drawing cases.
+
+**Referenced-rival check.** Select the strongest distinct wrong
+metric key with the strict NP inverse and pool each head
+independently across that key's eligible drawings. On known
+rows the strongest wrong key has a usable reference on 9/113
+bags. The public-measurement head prefers the wrong key on 2/9
+of those versus 31/104 elsewhere. The plant figures are 4/9
+and 27/104. All-row sample support is just two referenced
+cases (measurement and plant 1/2 each). Canonical known has
+six referenced cases. The registered direction for the
+measurement head misses on known rows. Counts are too small
+to establish protection or harm, and this diagnostic does not
+measure interaction inside a refitted ranker. Pub had no
+matching guarded inverse release.
+
+**Cost and handoff.** The completed global projection handled
+8,425,796 physical candidates, 1,768,869 distinct catalogue
+representatives and 5,434,041 distinct sparse Morgan structures.
+Every requested Morgan fingerprint was already cached. It
+used 68.59 CPU-s, 2.32 GiB peak anon versus the 1.8 GiB price,
+7.84 GB reads and 2.18 GB writes, zero GPU. The global
+literal join and sparse score projection use temporary disk
+working sets and avoid the earlier repeated reads. The signed
+139 MB per-ordinal sidecars preserve both utilities for later
+four-arm W1 fusion. That comparison still needs an
+independent guarded W1 donor fit and a matching pub C2
+spectral score release. The existing bench donor freeze
+contains bench-v3 evaluation truths. It needs disjoint or
+explicitly family-cross-fitted donor use before it can train
+these comparisons.
+
+[Bench-v3 reader](scripts/prior2/legacy_read.py) ·
+[Receipt and score hashes](data/tmp/prior2_20261121/model-v1/legacy.json).
+
+All 38 published score partitions passed byte-level signature
+and row-count checks. The global projection gave identical
+ordinal utilities on the NP partitions completed by the
+earlier restarted reader. The bench base spectral release is now
+published as an overlapping donor archive. It covers 61 NP and
+635 pub C2 donor bags and still falls short of an independent
+all-query C2 evaluation release.
+
+### Prior2 · fixed librival handoff
+
+**Registration.** Join the 31 NP C2 rivals frozen under librival's
+matched LIB +2q shortlist to the strict prior2 ordinal scores by
+query, formula and metric key. Keep the rival frozen before any
+prior read. The 19 pairs with both LR variants remain a separate
+subgroup. No spectral ranker is fitted here. At least 25 pairs
+should have both keys in the matched eval_v2g truth-formula
+roster. Expect the plant score to prefer the truth on 45–70%
+of supported pairs and at most five rivals below the registered
+PubChem popularity edge of 1.5. Check candidate-side applicability
+of the obscure-only feature for each endpoint, including whether
+both, neither or only one would receive the score. An annotated
+truth can be obscure. Treat the chemical type as descriptive.
+One signed roster and NP sidecar projection plus narrow static
+metadata for the matched rows. Estimate 2–12 CPU-s, <.7 GiB anon,
+<.5 GB physical reads and zero GPU in an idle agents.slice scope.
+
+Resolve any uncovered spellings through the existing shared key
+cache before pooling, so an alias can affect its key's utility.
+The fallback may scan the compressed cache even for few spellings.
+With fallback, the allowance is 12–45 CPU-s, <.9 GiB anon and
+<1.6 GB physical reads.
+
+For gate coverage also test each drawing separately. A key is
+eligible if any of its physical aliases falls below 1.5. Count
+keys with aliases on both sides of the edge and plant-only versus
+popularity-only correct pair decisions before assessing complementarity.
+The replay has the same projection and resource allowance.
+
+**Result.** All 31 fixed NP C2 pairs match by query, metric key
+and formula, with zero unresolved drawings in the matched query
+slice. Plant prefers the truth on 19/31 and static PubChem
+popularity on 26/31. They have three plant-only correct pair
+decisions and ten popularity-only. On the 19 common-LR pairs
+the corresponding counts are 11 and 16, with two plant-only
+correct decisions. All 31 truths and 28 rivals are annotated.
+By descriptive type, plant prefers the truth on 4/10 positional,
+1/1 glycoside and 14/20 other same-formula pairs.
+
+The obscurity gate changes scope if applied to each drawing.
+Using the strongest recorded popularity per metric key, none
+of the 31 truths and only one rival is obscure. At least one
+alias falls below 1.5 for 15 truths and ten rivals. All 15
+such truths and nine of those rivals have another drawing
+above the edge. Thus a drawing-local gate would activate on
+16 pairs, including nine pairs where both keys activate. Treat
+obscurity as a metric-identity property before applying the
+score in the proposed W1 fit. A draw-local gate would be testing
+alias coverage as well as obscurity. Under the metric-key gate
+the cohort has essentially no support for the narrow plant arm.
+
+This is a pair alignment on rivals selected by the historical
+fused shortlist. It provides no refit or end-to-end RR effect.
+The completed read used 2.27 CPU-s, .39 GiB peak anon and no GPU.
+The score and roster inputs carry release digests. Static
+metadata was projected by ordinal and its query, standard key
+and drawing agree exactly with the matched roster.
+[Reader](scripts/prior2/librival_handoff.py) ·
+[Receipt](data/tmp/prior2_20261121/model-v1/librival.json).
+
+### Prior2 · guarded NP fusion
+
+**Registration before fit or outcome read.** Freeze five folds over all
+strict v3 NP C2 queries and reserved NP-series development queries. Link
+raw and normalized truth IK14 aliases, plus the W1 kgroup when present.
+Group membership is queried by measured owner. The metadata census
+found no kgroup assignments for the 113 v3 NP bags or the signed donor
+archive, so v3 uses the IK14 fallback. Assign each linked component by
+SHA-256 of its lexicographically first family token modulo five. Only
+the 61 NP C2 bags admitted by the signed W1 donor freeze can supervise.
+Use their exact matched eval_v2g truth-formula spectra and denominator
+from the same strict inverse release as the 113 evaluation bags. Remove
+held-fold families from donor targets and their raw/metric truth aliases
+from donor rival rows before choosing negatives. Keep held scoring
+rosters intact. Pub fusion remains pending independent pub spectra.
+
+Read a W1-style LambdaRank surrogate with the six common guarded inverse
+channels, then add the old NP annotation and PubChem popularity, then
+add either plant or public-measurement utility to that same baseline.
+Gate either new utility on max PubChem popularity below 1.5 across
+drawings of the metric key. Enable the gate without a candidate's truth
+label. Use seed 0, 100 rounds, W1 histogram/regularization defaults and
+hard negatives up to 500 metric keys per query, fixed by joint mean
+before new utilities enter. Canonicalize training alias labels by key
+and represent each training key with the drawing with strongest inverse
+joint mean. At scoring, apply the difference from E+old only on gated
+keys with available utility, so refitting cannot reorder two untouched
+keys. Fit one temperature per arm and outer fold from pooled inner
+held predictions on full known-only donor denominators after alias
+pooling, refit the ranker on all four outer training folds, and apply
+that temperature to its scores. A positive scalar changes the reported
+choice probabilities and cannot change ordering. Read all eligible
+physical drawings as issued. Freeze the best wrong key under E+old
+before testing new heads and retain the separate librival frozen pairs.
+No library feature is used in the ranker.
+
+Prediction: plant minus old +.005 to +.025 on obscure-unannotated NP-series
+dev, between -.010 and +.010 on v3 NP C2. Expect at most 2 of the 31
+frozen rivals to activate and less than .01 MRR difference on referenced
+queries overall, with wide paired intervals. Measurement has no
+registered gain. The NP-series annotation-share stress at .40/.60/.78/.90
+is a sensitivity analysis on the easier public panel. Strict v3 NP
+has no unannotated truth support, so its weighted comparison is
+unavailable at all four shares. Known-only and all v3 scopes use
+matching physical rows, with breakdowns by annotation, truth multiplicity
+and alias multiplicity. Report family-cluster paired intervals.
+
+The CPU estimate is 150–1,500 CPU-s, minimum one projection of 1.17M
+matched NP rows and up to 2.25M NP-series rows, one fit for each distinct
+two-fold exclusion plus one outer refit per arm (60 total, up to 24,500
+shortlisted training representatives per fit, 100 rounds), and
+donor-only held prediction. Aim for 2.3 GiB peak anon, minimum about
+0.7 GiB for the resident projected feature columns, join keys, and
+prediction arrays, plus LightGBM bins and join workspaces. One process,
+up to four native threads, nice 10, idle agents.slice scope, no GPU.
+
+Fold map SHA-256 7d078e1aab316d81dc7ebdba02fb3fdff3fadfe2d40254ca10e3fb2c260ba275.
+Frozen donor counts for folds 0–4 are 13/16/11/7/14. The matched v3
+counts are 21/27/21/18/26 and the NP-series counts 319/292/282/315/280.
+
+Before reading outcomes, the gated increment is defined as the augmented
+boosters' per-candidate margin with the head present minus the margin
+from the same booster with that head masked. Add this difference to E+old
+only on eligible keys. This uses a common margin scale within the
+increment and avoids stitching scores from independently fitted trees.
+The activated coefficients can only learn from gated negatives in the
+61 v3 donors. This read tests extrapolation into obscure-positive NP-series
+support. Count gated labelled and unlabelled candidates in each fit.
+
+The final freeze, made before the fit, includes all measured owners
+in the reserved series kgroups and links their standard and metric
+keys. No v3 allocation changed. Final series counts are
+299/298/285/307/299. Fold map SHA-256
+b7d7c56d7983fd49fb467c96e7c48d5492094141616c7e5160acdc0a0040f93c.
+The separate negative-veto map SHA-256 is
+c1c47d7b487045fb1d2918b645e460171d4df35040108821536f31358035103c.
+
+**Result.** Train 60 rankers across the five outer fits and ten
+distinct two-fold exclusions. Outer training uses 45–54 matched
+donor bags and 22,025–26,541 shortlisted keys. Every fold has zero
+plant-gated and zero measurement-gated positives, against
+20,215–24,035 gated negatives per outer fit. The matched inverse
+anchor recovers .25919/.08902 on known/all v3 and .50795 on series
+dev. All 113 v3 truths are annotated, above the obscurity edge,
+and represented by one metric key. There are 46 singleton-drawing
+and 67 multi-drawing bags, with no missing or unscored truth.
+
+| Scope | n | E | E+old | +plant | +measurement | Plant minus old, 95% paired CI |
+|---|---:|---:|---:|---:|---:|---:|
+| v3 NP C2 known | 113 | .18222 | .88951 | .88964 | .88964 | +.00013 [.00000, .00038] |
+| v3 NP C2 all | 113 | .03370 | .88931 | .88964 | .88964 | +.00033 [.00000, .00093] |
+| v3 NP C2 known, one drawing | 46 | .13876 | .84741 | .84773 | .84773 | +.00031 [.00000, .00094] |
+| v3 NP C2 known, many drawings | 67 | .21206 | .91841 | .91841 | .91841 | .00000 [.00000, .00000] |
+| v3 NP C2 all, one drawing | 46 | .01560 | .84692 | .84773 | .84773 | +.00080 [.00000, .00229] |
+| v3 NP C2 all, many drawings | 67 | .04614 | .91841 | .91841 | .91841 | .00000 [.00000, .00000] |
+| NP-series dev, known | 1,488 | .35283 | .54336 | .49348 | .49353 | −.04988 [−.06184, −.03803] |
+| NP-series, annotated | 1,002 | .30096 | .65186 | .62673 | .62673 | −.02513 [−.03727, −.01372] |
+| NP-series, unannotated | 486 | .45976 | .31966 | .21875 | .21892 | −.10091 [−.12538, −.07668] |
+| NP-series, obscure annotated | 180 | .41809 | .58556 | .34115 | .34113 | −.24441 [−.28990, −.19666] |
+| NP-series, obscure unannotated | 325 | .51759 | .23614 | .07030 | .07055 | −.16585 [−.20057, −.13235] |
+
+On the 61 family-held overlap bags both increments are +.00024
+known and +.00061 all. On the 52 non-donor v3 bags both increments
+are exactly zero in both scopes. They change RR on one known and
+two all-row v3 bags. The large old-prior increment comes from the
+matched v3 panel's 100% annotated support. Old loses .14010
+against E on unannotated series and .28145 on obscure unannotated
+series. The bare joint inverse beats the E surrogate on each
+aggregate panel. These measurements use the shared inverse
+channels of matched rosters, which have no aligned held forward
+scores for a full W1 stage-2 replay.
+
+NP-series-only annotation stress, conditional on C2 under the
+registered annotation mixture. The board probes motivate the
+scenario range and give no direct estimate for these arms.
+
+| Assumed board annotation | E | E+old | +plant | +measurement | Plant delta | Measurement delta |
+|---:|---:|---:|---:|---:|---:|---:|
+| .40 | .39624 | .45254 | .38194 | .38204 | −.07060 | −.07050 |
+| .60 | .36448 | .51898 | .46354 | .46360 | −.05544 | −.05538 |
+| .78 | .33590 | .57878 | .53697 | .53701 | −.04180 | −.04177 |
+| .90 | .31684 | .61864 | .58593 | .58595 | −.03271 | −.03270 |
+
+The weighted v3 NP figures are unidentified at all four shares
+because the unannotated cell is empty. Pub fusion remains pending
+bench's independent spectral release. The prior-only pub result
+above remains available.
+
+**Reference interaction.** Keep the top wrong key under E+old.
+Both heads are exactly neutral in RR on the 30 referenced-rival
+v3 queries in both scopes, and all 30 rivals are outside the
+gate. Among librival's independently fixed 31 C2 pairs, one
+rival and zero truth keys activate. Strict preferences for the
+truth are 15/31 with E and 24/31 with each of E+old and the
+two additions. In the 19 pairs with both LR variants these
+counts are 6/19 and 15/19. On 216 series queries with a
+referenced top rival, both additions change RR by −.01700
+[−.03369, −.00174]. On 1,246 with an unreferenced top rival,
+plant is −.05662 and measurement −.05656. Twenty-six series
+bags have no eligible wrong key.
+
+**Interpretation.** The predicted positive transfer to obscure
+unannotated truths fails. The present-versus-masked increment
+lowers the margin of obscure series truths by about 3.37 on
+average for each head, before the temperature scale. The new
+heads yield different RR on only four of 1,488 series bags.
+Together with the zero gated positives, this points to suppression
+associated with activation as the major effect of this fit.
+A feature-availability placebo was not run, so the measurements
+do not identify a causal effect of the numerical utilities apart
+from availability. The near-zero v3 reference effect has no power
+to adjudicate ascertainment as a library shortcut on obscure
+positives. Retain E+old as the measured comparison arm and keep
+both additions out of serving. The old arm's stronger v3 score
+does not resolve whether its NP bias transfers to the board.
+
+Temperatures fitted inside each outer fold used 45–54 inner
+held donor lists. The old logits' five scales were 1.97–2.03
+and the two new arms' 1.88–1.93. Sharpening lowered the fitted
+inner list NLL. These are fit diagnostics and give no outer
+calibration claim on obscure truths.
+
+The complete run took 126.69 CPU-s against a 150–1,500 CPU-s
+allowance, 2.22 GiB peak anonymous and 3.00 GiB including file
+pages. Reads 3.67 GB, writes 0.20 MB, zero GPU. The final
+freeze took 1.48 CPU-s. Two early launches were stopped before
+outcome reads for the gated increment and veto revisions; one
+freeze launch corrected the query-table signature source.
+All published tables passed signature verification. The prior2
+unit suite passed 10 tests.
+[Builder](scripts/prior2/fuse.py) ·
+[Fit and per-stratum receipt](data/tmp/prior2_20261121/fusion-v2/result.json).

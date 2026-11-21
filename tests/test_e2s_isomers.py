@@ -8,6 +8,7 @@ import pytest
 from rdkit import Chem
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
+from casmi import chem
 from casmi.chem import ELEMENT_INDEX, metric_key, morgan_fingerprints, tanimoto
 from casmi.e2s import isomers
 from casmi.e2s.isomers import IsomerStore, describe
@@ -94,10 +95,11 @@ def built(tmp_path_factory):
     isomers.build_keys(root / "db.parquet", scratch, workers=2)
     isomers.build_store(root / "db.parquet", scratch, out)
     isomers.build_anchors(out, root / "corpus.parquet", workers=1, neighbours=8)
-    # The masks give listed structures skeletons by id in the drawn-graph store: a private one (this module-scoped
-    # fixture is set up before the per-test `_private_caches`).
+    # The masks give listed structures skeletons by id in the drawn-graph store and key them through the key store:
+    # private ones (this module-scoped fixture is set up before the per-test `_private_caches`).
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(structure_graph, "CACHE", root / "cache")
+        mp.setattr(chem, "CACHE", root / "cache")
         isomers.build_masks(out, splits, root / "corpus.parquet",
                             [root / "shortlist.parquet", root / "hard.parquet", root / "pooled.parquet"], workers=1, neighbours=2)
     return root, db
@@ -567,7 +569,6 @@ def test_build_resumes_and_is_deterministic(built, tmp_path):
 
 def test_stats_and_bench(built, tmp_path, monkeypatch):
     root, _ = built
-    monkeypatch.setattr("casmi.eval.candidates.KEY_CACHE", tmp_path / "keys")
     decoys = [{"mol_id": m, "formula": formula(s), "smiles": s, "tanimoto": 0.5} for m in (0, 5, 6, 8)
               for s in (DECANOLS[7], "C=CCO")]
     pl.DataFrame(decoys, schema_overrides={"mol_id": pl.UInt32}).write_parquet(tmp_path / "hard.parquet")

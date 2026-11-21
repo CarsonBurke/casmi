@@ -29,7 +29,7 @@ import numpy as np
 import polars as pl
 from numba import njit, prange
 
-from casmi.metric import expected_rr
+from casmi.metric import expected_rr, place_expr
 from casmi.studies.poe import QUERIES, ROOT, SHORT
 
 OUT = ROOT / "data/tmp/fgate_20261109/a3"
@@ -158,11 +158,11 @@ def standalone(t: pl.DataFrame, scores: list[str], meta: pl.DataFrame, selected:
     result = {}
     for c in scores:
         # Supported scores query-centred, unsupported neutral (gate profile's export policy).
-        x = pl.col(c).cast(pl.Float64).fill_nan(None)
-        x = (x - x.mean().over("qid")).fill_null(0.0)
+        raw = pl.col(c).cast(pl.Float64).fill_nan(None)
+        x = (raw - raw.mean().over("qid")).fill_null(0.0)
         best = x.filter(pl.col("is_true")).max()
-        r = present.group_by(g).agg(better=((x > best) & ~pl.col("is_true")).sum(),
-                                    tied=((x == best) & ~pl.col("is_true")).sum())
+        above, level = place_expr(x, best, truth_scale(raw))
+        r = present.group_by(g).agg(better=(above & ~pl.col("is_true")).sum(), tied=(level & ~pl.col("is_true")).sum())
         better, tied = r["better"].to_numpy(), r["tied"].to_numpy()
         r = r.with_columns(pl.Series("rr", expected_rr(better, tied)),
                            pl.Series("top1", np.where(better == 0, 1 / (tied + 1), 0.0)))
@@ -196,14 +196,21 @@ def paired_cells(t: pl.DataFrame, arm: str, ref: str, meta: pl.DataFrame, select
     return out
 
 
+def truth_scale(raw: pl.Expr) -> pl.Expr:
+    """The scale of the truth's tie tolerance (`casmi.metric.place_expr`) for query-centred scores: its raw score,
+    or for an unscored truth (neutral, centred 0) the mean it stands at."""
+    return raw.filter(pl.col("is_true")).max().fill_null(raw.mean())
+
+
 def per_query(t: pl.DataFrame, c: str) -> pl.DataFrame:
     """Per-query RR of score `c` (same policy as `standalone`), for paired intervals."""
     g = ["qid", "formula"]
-    x = pl.col(c).cast(pl.Float64).fill_nan(None)
-    x = (x - x.mean().over("qid")).fill_null(0.0)
+    raw = pl.col(c).cast(pl.Float64).fill_nan(None)
+    x = (raw - raw.mean().over("qid")).fill_null(0.0)
     best = x.filter(pl.col("is_true")).max()
+    above, level = place_expr(x, best, truth_scale(raw))
     r = t.filter(pl.col("is_true").any().over(g)).group_by(g).agg(
-        better=((x > best) & ~pl.col("is_true")).sum(), tied=((x == best) & ~pl.col("is_true")).sum())
+        better=(above & ~pl.col("is_true")).sum(), tied=(level & ~pl.col("is_true")).sum())
     r = r.with_columns(pl.Series("rr", expected_rr(r["better"].to_numpy(), r["tied"].to_numpy())))
     return r.group_by("qid").agg(pl.col("rr").max()).sort("qid")
 

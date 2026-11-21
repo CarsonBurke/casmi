@@ -96,3 +96,13 @@ problem, not a style problem.
   representative sample.
 - Scratch lives in the experiment's `data/tmp/<topic>_<date>/`; delete it when the experiment's entry is
   written, keeping only what the entry cites.
+
+# Speed is everyone's job
+
+Every agent makes its own paths fast, continuously, as part of the work. Don't wait to be asked or approved, and
+don't treat it as a separate project. Before you run anything expensive, profile it, find the analytic minimum, and
+close the gap. When you touch code that's slow, make it fast. When you notice another line's path is wasteful, tell
+that line. A speedup you've proved goes to main in the same cycle, so every line gets it.
+
+The lead runs `python scripts/host/lead_audit.py` each cycle as a cheap check: CPU by worktree and job, and branch
+work stranded off main. It's a check, not a gate. Merge established speedups, fixes and gains, and delete dead branches.

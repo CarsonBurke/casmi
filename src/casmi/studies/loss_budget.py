@@ -53,7 +53,7 @@ from casmi.eval.report import (
     report,
     truth_popularity,
 )
-from casmi.metric import MAX_RANK, expected_rr
+from casmi.metric import MAX_RANK, expected_rr, place_expr
 from casmi.queries import read_queries
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -156,7 +156,7 @@ def world_states(rows: pl.DataFrame, ann: pl.DataFrame, score: str) -> pl.DataFr
     truth = (c.filter(pl.col("is_true")).sort("s", descending=True).group_by("qid").first()
              .select("qid", "ik14", st="s", t_short="short", t_prior="prior").rename({"ik14": "t_ik14"}))
     neg = c.filter(~pl.col("is_true") & pl.col("short")).join(truth, on="qid")
-    above, tied = pl.col("s") > pl.col("st"), pl.col("s") == pl.col("st")
+    above, tied = place_expr(pl.col("s"), pl.col("st"))
     kinds = {"other_formula": ~pl.col("same"), "same_formula": pl.col("same"),
              "close": pl.col("tc").fill_null(0) >= TC_CLOSE, "more_popular": pl.col("prior") > pl.col("t_prior")}
     agg = neg.group_by("qid").agg(
@@ -443,11 +443,12 @@ def errors(args: argparse.Namespace) -> None:
 
 
 def true_position(ranked: Path, score: str) -> pl.DataFrame:
-    """(qid, better, tied): negatives scored above / equal to each query's best true row."""
+    """(qid, better, tied): negatives scored above / tied with each query's best true row (`casmi.metric.place`)."""
     t = pl.scan_parquet(ranked).select("qid", "is_true", pl.col(score).fill_nan(None).fill_null(-np.inf).alias("s"))
     truth = t.filter(pl.col("is_true")).group_by("qid").agg(pl.col("s").max().alias("st"))
+    above, level = place_expr(pl.col("s"), pl.col("st"))
     return (t.filter(~pl.col("is_true")).join(truth, on="qid")
-            .group_by("qid").agg(better=(pl.col("s") > pl.col("st")).sum(), tied=(pl.col("s") == pl.col("st")).sum())
+            .group_by("qid").agg(better=above.sum(), tied=level.sum())
             .collect())
 
 

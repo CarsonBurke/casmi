@@ -76,7 +76,7 @@ from casmi.eval.report import (
     truth_popularity,
 )
 from casmi.generate.editprior import EDIT_SCORES
-from casmi.metric import MAX_RANK
+from casmi.metric import MAX_RANK, place_expr
 from casmi.queries import read_queries
 from casmi.ranker_artifact import RankerArtifact, load_boosters
 from casmi.receipt import receipt, write
@@ -320,9 +320,10 @@ def stage2_shortlist(pool: Path, rerank: Path, top: int) -> tuple[pl.DataFrame, 
     # The metric keys the report reads (`tie_counts`), for the rows that can take a slot above a truth: the shortlist
     # (stage 2 lifts it above every other row, so a truth off it ranks beyond MAX_RANK while it holds that many keys:
     # it does, as a shortlist shorter than MAX_RANK is the whole query), the truths, and the rows at or above their
-    # truth by the prior, which is not lifted.
+    # truth by the prior (or tied with it, `casmi.metric.place`), which is not lifted.
     prior = prior_score().cast(pl.Float64).fill_nan(None).fill_null(-float("inf"))
-    above = full.select(pl.col("is_true") | (prior >= prior.filter(pl.col("is_true")).max().over("qid"))).to_series()
+    above = full.select(pl.col("is_true") | pl.any_horizontal(*place_expr(prior, prior.filter(pl.col("is_true")).max().over("qid"))))
+    above = above.to_series()
     rows = np.flatnonzero(short | above.fill_null(False).to_numpy())
     return with_pool_keys(full, pool, rows), short
 
@@ -345,15 +346,17 @@ def with_pool_keys(cands: pl.DataFrame, pool: Path, rows: np.ndarray, at: np.nda
 
 
 def above_shortlist(stage1: np.ndarray, short: np.ndarray, stage2: np.ndarray, bound: float | None = None) -> np.ndarray:
-    """`stage1` with the `short` rows' scores replaced by `stage2`, lifted above every other row of their
-    query (which keep their stage-1 order). `bound`: the largest |stage-1 score| of the whole table when
-    `stage1` holds only some of its rows (`shortlist_view`), so that the lift, and with it every value
-    (ties from rounding included), is the whole table's. A non-finite score would put a shortlisted row
-    among (or below) the rows the view drops, so the view requires finite ones."""
+    """`stage1` with the `short` rows' scores replaced by `stage2`, the shortlist above every other row of its
+    query (which keep their stage-1 order). The shortlist keeps stage 2's own values and the rest go below them
+    by a lift: a shift of the shortlist would scale its tie tolerance (`casmi.metric.place`, relative to the
+    truth's score) by the lift. `bound`: the largest |stage-1 score| of the whole table when `stage1` holds only
+    some of its rows (`shortlist_view`), so that the lift, and with it every value (ties from rounding
+    included), is the whole table's. A non-finite score would put a shortlisted row among (or below) the rows
+    the view drops, so the view requires finite ones."""
     assert bound is None or np.isfinite(stage2).all() and np.isfinite(bound), "shortlist_view needs finite scores"
     lift = 2 * max(float(np.abs(stage1).max()) if bound is None else bound, float(np.abs(stage2).max())) + 1
     out = stage1 - lift
-    out[short] = stage2 + lift
+    out[short] = stage2
     return out
 
 
@@ -382,13 +385,14 @@ def shortlist_view(full: pl.DataFrame, short: np.ndarray) -> tuple[pl.DataFrame,
 
 def contenders(cands: pl.DataFrame, scores: list[str]) -> pl.DataFrame:
     """The rows of `cands` that its ranking metrics (`casmi.eval.report`) read for `scores`: the true ones and
-    those scored at least as high as their query's best true one by some score (`true_ranks` counts no
-    other), so the metrics are those of `cands` at a fraction of the work."""
+    those above or tied with their query's best true one by some score (`casmi.metric.place`; `true_ranks` counts
+    no other), so the metrics are those of `cands` at a fraction of the work."""
     def score(c: str) -> pl.Expr:  # as `true_ranks` reads it
         return pl.col(c).cast(pl.Float64).fill_nan(None).fill_null(-float("inf"))
 
     best = (score(c).filter(pl.col("is_true")).max().over("qid") for c in scores)
-    return cands.filter(pl.col("is_true") | pl.any_horizontal(score(c) >= b for c, b in zip(scores, best, strict=True)))
+    return cands.filter(pl.col("is_true") | pl.any_horizontal(pl.any_horizontal(*place_expr(score(c), b))
+                                                              for c, b in zip(scores, best, strict=True)))
 
 
 def as_non_np(cands: pl.DataFrame) -> pl.DataFrame:

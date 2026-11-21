@@ -2,20 +2,24 @@
 
 from __future__ import annotations
 
+import multiprocessing as mp
 import re
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from functools import lru_cache
+from pathlib import Path
 
 import numpy as np
+import polars as pl
 from rdkit import Chem, RDLogger
 from rdkit.Chem import rdFingerprintGenerator
 from rdkit.Chem.MolStandardize import rdMolStandardize
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
+from tqdm import tqdm
 
-from casmi.cache import CACHE, FingerprintCache
+from casmi.cache import CACHE, CSRCache, FingerprintCache
 
 RDLogger.DisableLog("rdApp.*")
 
@@ -242,6 +246,94 @@ def heavy_skeleton(smiles: str) -> str | None:
     out = rw.GetMol()
     out.UpdatePropertyCache(strict=False)
     return Chem.MolToSmiles(out, canonical=True, isomericSmiles=False)
+KEY = np.dtype("S14")  # a metric key as stored: ASCII, b"" where `metric_key` gives none
+
+
+def _key_column(smiles: list[str]) -> np.ndarray:
+    return np.array([metric_key(s) or "" for s in smiles], KEY)
+
+
+def _key_columns(smiles: list[str]) -> tuple[dict, dict]:
+    return {"key": _key_column(smiles)}, {}
+
+
+def _key_task(task: tuple[int, list[str]]) -> tuple[int, np.ndarray]:
+    start, smiles = task
+    return start, _key_column(smiles)
+
+
+class MetricKeys(CSRCache):
+    """`metric_key` of every SMILES any run has keyed, by the SMILES exactly as given. Keying by structure (a
+    canonical SMILES) would be exact only if the key were a function of the structure, which RDKit does not promise
+    where enumeration stops at its limits: which tautomers it reaches follows the input's atom order (no case was
+    found in 2,089 such molecules respelled once). One S14 column; lookups binary-search the memory-mapped key
+    index, so a query costs its own size, not the store's. Missing keys are computed outside the lock in small tasks
+    and committed every `COMMIT_ROWS`, so a long job keeps its progress and never blocks another run.
+
+    A key costs about .6 ms of CPU per tautomer RDKit enumerates (90% of `metric_key`): a few ms for most
+    catalogue structures, tens of ms for edit, draw and crossover products, and up to a second for peptide-like
+    and polycarbonyl ones that reach the enumerator's limits (`scripts/keyfast/profile.py`)."""
+
+    COMMIT_ROWS = 1 << 17
+
+    def __init__(self, root: Path | None = None):
+        super().__init__(root or CACHE / "metric_keys_s14", _key_columns, {None: {"key": (KEY, ())}})
+
+    def keys(self, smiles: Sequence[str | None], workers: int = 1, chunk: int = 64) -> np.ndarray:
+        """The metric key of each entry of `smiles` (S14; b"" where RDKit gives none, or for a null), computing the
+        missing ones with `workers` processes, `chunk` SMILES a task, and caching them."""
+        given = pl.Series("smiles", smiles, dtype=pl.String)
+        want = given.drop_nulls().unique()
+        held = self.held(want)
+        todo = want.filter(~want.is_in(held["smiles"].implode())).to_list()
+        new = pl.DataFrame({"smiles": todo, "key": self._compute(todo, workers, chunk)}, schema=held.schema)
+        table = pl.concat([held, new])
+        out = given.to_frame().join(table, on="smiles", how="left", maintain_order="left")["key"].fill_null(b"")
+        return out.to_numpy().astype(KEY)
+
+    def held(self, smiles: pl.Series) -> pl.DataFrame:
+        """(smiles, key) of the distinct `smiles` the store holds, nothing computed."""
+        found = self.found(smiles)
+        rows = found["row"].to_numpy()
+        order = np.argsort(rows)  # read the memory-mapped column in file order
+        keys = np.empty(len(rows), KEY)
+        keys[order] = self.columns()["key"][rows[order]]
+        return pl.DataFrame({"smiles": found["smiles"], "key": keys}, schema={"smiles": pl.String, "key": pl.Binary})
+
+    def _compute(self, smiles: list[str], workers: int, chunk: int) -> np.ndarray:
+        """Keys of `smiles` (none cached), added to the cache every `COMMIT_ROWS`. Tasks are scheduled dynamically
+        and collected in completion order: a key's cost spans three orders of magnitude, and an in-order window
+        would leave workers idle behind a slow task."""
+        out = np.empty(len(smiles), KEY)
+        if not smiles:
+            return out
+        if workers <= 1 or len(smiles) <= chunk:  # one task: a pool would only add its start-up
+            out[:] = _key_column(smiles)
+            self.add(smiles, {"key": out})
+            return out
+        tasks = [(i, smiles[i:i + chunk]) for i in range(0, len(smiles), chunk)]
+        pending: list[int] = []
+        with mp.get_context("forkserver").Pool(min(workers, len(tasks))) as pool:
+            for start, keys in tqdm(pool.imap_unordered(_key_task, tasks), total=len(tasks), desc=self.root.name,
+                                    disable=len(tasks) < 64, mininterval=10):
+                out[start:start + len(keys)] = keys
+                pending.append(start)
+                if len(pending) * chunk >= self.COMMIT_ROWS:
+                    self._commit(smiles, out, pending, chunk)
+        self._commit(smiles, out, pending, chunk)
+        return out
+
+    def _commit(self, smiles: list[str], keys: np.ndarray, starts: list[int], chunk: int) -> None:
+        if starts:
+            done = np.concatenate([np.arange(s, min(s + chunk, len(smiles))) for s in starts])
+            self.add([smiles[i] for i in done.tolist()], {"key": keys[done]})
+            starts.clear()
+
+
+def metric_keys(smiles: Sequence[str | None], workers: int = 1) -> np.ndarray:
+    """`metric_key` of each SMILES, as S14 (b"" where RDKit gives none, or for a null), through the store every
+    run shares (`MetricKeys`): a structure is keyed once, project-wide."""
+    return MetricKeys().keys(smiles, workers)
 
 
 _NORMALIZER = rdMolStandardize.Normalizer()
