@@ -22347,3 +22347,61 @@ Per pool:
 - Probe: read mid-run (during its S2o-lm half): memory.peak .86 GB, 116 CPU-s, 159 MB read. The final totals and the minimum input size were not measured.
 - Main run: peak not captured (the scope ended before it was read), same code path, cap 6 GB.
 - GPU: 0.
+
+### 2026-11-20 · omni-full: decision layer · confidence-conditioned coefficient · pre-registration
+
+Regime: strict HELD_EXCLUDE, bench v3 dev, as above; stand-in population at .198. Registered after the redundancy probe, before any fit.
+
+**Why.** On the base's failed queries the gate has kind information (AUC .72-.75) but is overconfident. One global g must be small enough not to hurt there, which wastes its value elsewhere. Letting g vary with the base's own certainty is the servable, low-capacity form of the recalibration.
+
+**Arm.**
+- Ge-bin-K (K = 2, 4): v2's posterior and the point population, as Ge-pt.
+- g is cross-fitted separately within K bins of the base's within-query z margin (top row minus second). Bin edges are quantiles of the training folds' margins.
+- RR is per query and the mix is additive, so this is exactly a step-function g(margin) with K coefficients.
+
+**Predictions** (mix at .198, paired 95% interval):
+- Ge-bin-2 on S2o-lm: +.000 to +.006. On stage2_q: +.003 to +.009.
+- C1 cost shrinks to -.010 to -.025 (from -.034 / -.032).
+- Ge-bin-4 is within .002 of Ge-bin-2: the extra cut adds variance faster than signal.
+- Neither closes a third of the shuffle gap (+.010 over Ge-pt). The information the gate lacks on failures is not recovered by rescaling.
+
+**Decision rule.** Ship-worthy only under the original rule: S2o-lm's interval excludes 0 and no share in .10-.40 reads below -.002. Otherwise the levers are new evidence and more C1 queries.
+
+### 2026-11-20 · omni-full: decision layer · confidence-conditioned coefficient and kind evidence on failures · results
+
+Regime: strict HELD_EXCLUDE, bench v3 dev, stand-in population at .198, paired 95% intervals. Scripts: `data/tmp/omnifull_20261120/{gate_bins,failed_auc,failed_lm}.py`; outputs in `readout/regime/probe/`.
+
+**Confidence-conditioned g.** Bin edges and per-bin g are chosen on training folds only. K = 1 reproduces Ge-pt exactly.
+
+| base | K=1 | K=2 | K=4 |
+|---|---|---|---|
+| S2o-lm | +.0007 [-.005, +.005] | +.0020 [-.003, +.007]; C1 -.029 | +.0021 [-.003, +.006]; C1 -.024 |
+| stage2_q | +.0036 [-.002, +.009] | +.0011 [-.003, +.005]; C1 -.024 | +.0062 [+.003, +.010]; C1 -.010 |
+
+- Against the pre-registration:
+  - S2o-lm K=2 hit (+.000 to +.006); stage2_q K=2 miss (+.001 against +.003 to +.009);
+  - C1 cost shrinks to -.010 to -.025: S2o-lm miss (-.029), stage2_q hit;
+  - K=4 within .002 of K=2: S2o-lm hit, stage2_q miss;
+  - no arm closes a third of the shuffle gap: hit.
+- stage2_q K=4 is the only interval above 0. It is one of four configurations, its K=2 neighbour reads +.001, and its per-fold g's flip between 0 and .2 in the same bin. I read it as selection noise, not a gain.
+- Decision (lead's time box: stop unless S2o-lm clears +.005): stopped.
+
+**Kind evidence on the base's failed queries** (S2o-lm; stage2_q within .01). Each channel's contrast is the best value among rows of the truth's kind minus the best among rows of the other kind, scored as AUC on labelled queries that have rows of both kinds. Failed means base RR < 1.
+
+| contrast | failed | solved |
+|---|---|---|
+| R vs F (366 failed, 44 R) | fwd_ll .67 [.59, .74], omni_total .65, fwd_readout .64, c2_q .62, omni_ll .60, joint_max / ana_max .58 | .86-.96 |
+| F vs U (700 failed, 340 F) | c2_q .70 [.67, .74], omni_total / fwd_ll .60, fwd_readout / omni_ll .59, joint_max / ana_max .54 | .67-.90 |
+| R vs F by the query's best library LLR (libmatch) | .63 [.56, .71] | .91 [.89, .94] |
+
+- On failed C1, the truth's library LLR has median .45 (solved 2.96), and the truth is the best library row in 50% of queries (solved 87%).
+- On failed C2 with library rows, the best library LLR has median .05 (solved -3.15).
+- So C1 fails where reference agreement itself fails: the true reference matches weakly and decoys match about as well. The readout is not overriding a correct libmatch signal.
+- No libmatch session is live; its reader is merged into omni-full.
+- lm_llr is non-zero only on library rows (27,321 of 28,620, against 89 rows of the other kinds). omni_r_list is constant within almost every query and carries no kind contrast.
+
+**Reading.**
+- Every existing channel's kind signal on the failures is AUC .54-.70. The gate's .72-.75 is about what they jointly carry.
+- Nothing already computed separates kinds on the queries where it would pay. New evidence would have to be a new measurement, not a re-weighting of F0, omni or libmatch outputs.
+
+**Host cost.** CPU only, 0 GPU. The cgroup watcher polled a path that did not exist, so peak and CPU were not captured. The jobs ran under a 2 GB cap without hitting it, about 4 min wall for gate_bins.
