@@ -27,6 +27,7 @@ gap to the formula's best, the formula's best against the query's, the formula's
 
     python scripts/omni/readout.py assemble --omni omni-kin2         # CPU: the candidate table with the channels
     python scripts/omni/readout.py fit --omni omni-kin2 A1 A2 ...    # CPU: each arm's OOF scores and boosters
+    python scripts/omni/readout.py fuse --omni omni-kin2 E P log1p:pc_literature   # CPU: evidence + one prior
     python scripts/omni/readout.py read --omni omni-kin2             # CPU: per cell, paired against the references
     python scripts/omni/readout.py panel --omni omni-kin2 A2 A2e --table data/e2s/omni/enveda-s1 \
         --work data/tmp/bench_20261120/incumbent/enveda-series/00000-00128   # CPU: clean arms on a held panel
@@ -309,6 +310,70 @@ def fit(omni: str, name: str) -> None:
     print(json.dumps({k: v for k, v in rec.items() if k != "features"}, default=str), flush=True)
 
 
+def prior_fusion(omni: str, evidence: str, prior: str, pools: tuple[str, ...] = ("np", "pub")) -> Path:
+    """The architecture test: an evidence-only arm's OOF score plus one separately set log-prior term,
+    a s_E + lam p, the decision a softmax over a query's rows (one per metric key: the shortlist's rows are). `prior`
+    is an arm whose OOF score is a learned prior (P: the explicit prior, library and formula alone), `col:<name>` a
+    candidate column or `log1p:<name>` its log1p (log1p:pc_literature, the catalogue's own popularity prior); a missing
+    value is the query's minimum.
+    (a, lam) are fitted by the listwise CE of the truth (log-sum-exp over its rows) on the trainable queries of
+    `pools` outside each formula fold, and applied to the fold, so no query's label sets its own weights. Writes
+    OUT/<network>/fused/<evidence>+<prior>[@pools].npy and the per-fold weights beside it."""
+    from scipy.optimize import minimize
+
+    net = network_of(ARMS[evidence], omni)
+    se = np.load(OUT / (net or "base") / f"{evidence}.npy")
+    kind, _, col = prior.rpartition(":")
+    cands = pl.read_parquet(assemble(net), columns=["qid", "is_true", *([col] if kind else [])])
+    if kind:
+        v = pl.col(col).cast(pl.Float64).fill_nan(None)
+        v = v.log1p() if kind == "log1p" else v
+        p = cands.select(v.fill_null(v.min().over("qid")).fill_null(0.0).alias("p"))["p"].to_numpy()
+    else:
+        p = np.load(OUT / (network_of(ARMS[prior], omni) or "base") / f"{prior}.npy")
+    b = bench()
+    qid = cands["qid"].to_numpy()
+    truth = cands["is_true"].to_numpy()
+    fold = rank.folds_of(qid, fold_map(b), FOLDS)
+    meta = b.queries.select("qid", "pool").with_columns(ok=pl.Series(trainable(b)))
+    ok_q = meta.filter(pl.col("ok") & pl.col("pool").is_in(list(pools)))["qid"].to_numpy()
+    starts = np.flatnonzero(np.r_[True, qid[1:] != qid[:-1]])
+    seg = np.repeat(np.arange(len(starts)), np.diff(np.r_[starts, len(qid)]))
+    has_truth = np.bincount(seg, truth, len(starts)) > 0
+    x = np.stack([se, p], 1)
+    x = (x - x.mean(0)) / x.std(0)  # weights on a common scale; RR is invariant to it
+
+    def ce(w: np.ndarray, m: np.ndarray) -> tuple[float, np.ndarray]:
+        """Mean listwise CE over the segments in `m` and its gradient in w."""
+        z = x @ w
+        zmax = np.maximum.reduceat(z, starts)[seg]
+        e = np.exp(z - zmax)
+        den = np.bincount(seg, e, len(starts))
+        num = np.bincount(seg, e * truth, len(starts))
+        loss = np.log(den[m]) - np.log(num[m])
+        pa, pt = e / den[seg], np.where(truth, e / np.maximum(num[seg], 1e-300), 0.0)
+        g = np.stack([np.bincount(seg, (pa - pt) * x[:, j], len(starts)) for j in range(2)], 1)
+        return float(loss.mean()), g[m].mean(0)
+
+    out = np.full(len(qid), np.nan)
+    weights = []
+    seg_fold = fold[starts]
+    seg_ok = np.isin(qid[starts], ok_q) & has_truth
+    for f in range(FOLDS):
+        r = minimize(ce, np.array([1.0, 0.0]), args=(seg_ok & (seg_fold != f),), jac=True, method="L-BFGS-B")
+        weights.append(r.x.tolist())
+        rows = fold == f
+        out[rows] = x[rows] @ r.x
+    dest = OUT / (net or "base") / "fused"
+    dest.mkdir(parents=True, exist_ok=True)
+    name = f"{evidence}+{col if kind else prior}" + ("" if pools == ("np", "pub") else "@" + "-".join(pools))
+    np.save(dest / f"{name}.npy", out)
+    (dest / f"{name}.json").write_text(json.dumps({"evidence": evidence, "prior": prior, "pools": pools,
+                                                   "weights (a, lam) per fold, standardised": weights}) + "\n")
+    print(name, np.round(weights, 3).tolist(), flush=True)
+    return dest / f"{name}.npy"
+
+
 # ---------------------------------------------------------------------------------------------------- the reads
 
 
@@ -346,6 +411,8 @@ def read(omni: str, draws: int = 2000) -> dict:
         scores[p.stem] = s
         if not {"PMI", "C2P", "C2Q"} & set(ARMS[p.stem].keep):
             scores[f"{p.stem}+2q"] = fuse_q(b, s)
+    for p in [*sorted((OUT / "base" / "fused").glob("*.npy")), *sorted((OUT / omni / "fused").glob("*.npy"))]:
+        scores[p.stem] = to_bench(b, np.load(p), listed, idx)  # `prior_fusion`'s evidence + one prior term
     refs = [r for r in ("stage2_q", "S2+2q") if r in scores]
     result: dict = {"omni": omni, "rosters": {}}
     for roster in ("all", "predicted"):
@@ -407,16 +474,20 @@ def show(result: dict, names: list[str] | None = None) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("assemble", "fit", "read", "panel"))
+    ap.add_argument("stage", choices=("assemble", "fit", "fuse", "read", "panel"))
     ap.add_argument("arms", nargs="*")
     ap.add_argument("--omni", required=True, help="the omni network's score name in OMNI_TABLES' scores")
     ap.add_argument("--table", type=Path, help="panel: omni's panel table (data/e2s/omni/enveda-s1)")
     ap.add_argument("--work", type=Path, help="panel: bench's incumbent work directory for the panel block")
+    ap.add_argument("--pools", default="np,pub", help="fuse: the pools whose queries fit the prior's weight")
     args = ap.parse_args()
     if args.stage == "panel":
         panel(args.omni, args.arms, args.table, args.work)
     elif args.stage == "assemble":
         print(assemble(args.omni))
+    elif args.stage == "fuse":  # arms: EVIDENCE PRIOR [PRIOR ...]
+        for prior in args.arms[1:]:
+            prior_fusion(args.omni, args.arms[0], prior, tuple(args.pools.split(",")))
     elif args.stage == "fit":
         unknown = set(args.arms) - set(ARMS)
         if unknown:
