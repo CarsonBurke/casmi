@@ -21665,6 +21665,36 @@ hypothesis. The fitted model only reorders the hypotheses inside their slots:
   - P23: fp16 against bf16: median ≤ .01, p99 ≤ .1, with no extra nulls (no overflow).
   - P24: slot fill (`weights_indep`) with fp16 served F0 in place of the archive's moves the sample's mean RR by at
     most .001.
+  - **Revised before the read: F0 reads omni's pack, not the cache.** Omni's serve path (`omni.evaluate.build`)
+    copies the cache records into one `kpack.pack_store` directory and reads only that. Reading the cache directly
+    would keep a second copy of every record on Kaggle's 20 GB disk, so `fserve.pack` now writes omni's layout with
+    omni's recipe (records, then pack_store; table.parquet, queries.parquet, spectra/ with F0's peak features,
+    raw_peaks.npy), and `fserve.score` reads the pack through `fread.Stream.packed` (kaggle's hook, origin/kaggle
+    362aa8c). Each scorer applies its own spectrum rule (F0: known adducts; omni: `training_spectra`, a subset).
+    `tests/test_one_fserve.py` checks that every field of `fdata.record` from the pack equals the cache's
+    `SortedRecords` record, with and without the fragment cap. The parity sample is re-prepared on the pack and
+    P22-P24 stand as written. They now also require the null sets to match exactly: `f0_missing` carries −6.16, so
+    one row null on one side and not the other is a large move.
+- **Coverage skew in the fit's evidence (review, `serve_parity/fit_coverage.py`, `coverage.json`).** Serving reads
+  c2's prior and A′ on every served-formula row and on the writes. The fit's evidence lacks them on some of those
+  rows:
+  - prior: 12,520 rows (11,196 hypotheses, 355 writes; 1,750 queries). c2tables `pairs` holds only key-rep
+    drawings, and none of these rows' drawings is one. Offline they get `pmi_missing` = 1, coefficient +1.14 in
+    `weights_indep`; serving gives them a prior.
+  - A′: 4,460 rows (2,983 hypotheses, 333 writes; 285 queries), 1,629 of them in `pairs`. Cause not yet split
+    (unspellable vs not read).
+  - F0: 860 rows in 19 queries (`n_scored < n_views`). Serving nulls the same rows if the same instances fail; the
+    F0 parity read checks this on its sixth.
+  - Fix: `serve_parity/parity.py` now also reads these rows through the serve path (A′ for the A′ gaps, c2 with
+    the prior for the prior gaps). Fill the fit's evidence from those reads and refit `indep`. The weights now
+    record the release stage they were fitted under (`place.release_stage`, bound by eval_lists' build.json), and
+    `build_assets` refuses a slot-fill release whose weight, top, draws, insert or bias differs
+    (`slotfill.check_stage`).
+  - P25: the refit's panel-held-out hybrid read stays within ±.003 of +.0093. About 1.5% of served-formula
+    hypotheses change `pmi_missing`, and the truth rate there matches the rest (.0012 vs .0011), so it is no leak.
+    The `pmi_missing` coefficient shrinks toward 0 (from +1.14 to below +.6).
+  - P26: no more than 300 of the 4,460 A′ gaps get a served A′. Those rows were unspellable or unreadable offline,
+    and the serve path's own spelling fails on them the same way.
 
 **Is v3 C3 reach memorised? (lead's question; `reach_v3/truths_novelty.parquet`, `scaffold_exposure.py`,
 `fragment_exposure.py`, all CPU.)**
