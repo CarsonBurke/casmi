@@ -442,3 +442,17 @@ So:
   where generated rows are 88% of the truth formula's keys.
 Source: recall ABLATIONS amendment 4 (corrected in 3c04744; scripts/recall/w1_gen_dilution.py), omni-full npspec
 catalogue_scope.
+
+## omni is weak on NP chemistry, not on NP acquisition; split np reads by truth multiplicity (lead, 2026-11-21)
+
+The np panel (enveda-np-examples) is Enveda timsTOF, the same lab and instrument as e180. On bench v3 dev C2 with strict
+HELD_EXCLUDE, untrained omni reads .28 on np against .77 on e180, and e180 reweighted to np's collision-energy, mode and
+peak profile still reads .74-.75. So acquisition is not the lever. Nearest-neighbour coverage isn't either: np and pub
+truths have closer Morgan neighbours among omni's training members than e180's truths do (.70-.72 against .64), and
+omni's score is flat in that similarity. The e180 family is synthetic (median RDKit NP-likeness -1.49, against 1.51 on
+np), and with both in the model, omni's score falls with NP-likeness (-.085 [-.11, -.06]). Whether that is training
+composition or architecture is open; omni-full's CPU test crosses held members by e180 flag and NP-likeness at matched
+exposure. Within pub: orbitrap .33, qtof .24.
+60 of 113 np C2 queries have more than one truth. omni reads .13 on single-truth queries against .41 on multi-truth
+ones, so like-for-like np against e180 is .13 against .77. Split every np read by truth multiplicity.
+Source: omni-full ABLATIONS eba2af9.
