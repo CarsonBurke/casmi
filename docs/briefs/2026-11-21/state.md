@@ -403,3 +403,20 @@ them is a cheap CPU step. The constrained arms test directly whether tree intera
 - Series guard v3 figures: cited from `weights-v3/report.json` via prose; I did not open the report.
 - macro-1's process claims (29% of lease-minutes failed, lead bash counts): transcript only.
 - "Public notebooks put the C3 share near .39" (macro-1): marked underived at the source.
+
+## A clean panel proxy matches the board (lead, 2026-11-21)
+
+Bench mixed the clean inverse's standalone RR@25 at the posterior's population weights (e180-like .14, NP-like .86):
+.554 (.534-.584 across e = .08-.23), or .557 with in-window NP dev. The board's implied present-truth RR for .510's whole
+stack is .56 [.48, .63] (tied) or .62 [.48, .81] (untied).
+
+So the clean inverse alone, on guard-clean panels, matches what .510's full stack achieves on present truths on the
+board. That fits omni-full's leakage bound: on NP, the stack's gain over the inverse comes from the prior and c2, which
+aren't guard-clean.
+
+This is a working hypothesis, not a measurement: the two numbers come from different systems and different scopes.
+If it holds, the guard-clean NP+Enveda panel at these weights is the development target, and only gains measured with
+guard-clean channels there should be expected to transfer.
+
+The test: bench's clean full stack (guarded F, then guard-clean c2 and rankers) on the same panel. If the clean stack
+reads well above about .56 there, either the board deficit has another cause or the hypothesis is wrong.
