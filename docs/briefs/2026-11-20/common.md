@@ -457,6 +457,13 @@ exposure. Within pub: orbitrap .33, qtof .24.
 60 of 113 np C2 queries have more than one truth. omni reads .13 on single-truth queries against .41 on multi-truth
 ones, so like-for-like np against e180 is .13 against .77. Split every np read by truth multiplicity.
 Source: omni-full ABLATIONS eba2af9.
+CORRECTION PENDING (same day): prior2's canonical-key audit (prior2 407a1ef) finds exactly one distinct metric-key truth
+in each of the 113 bags; 67 have several labelled drawings of that one truth. So "multi-truth" may be "multi-drawing",
+and the .13/.41 split may be an artefact of scoring drawings rather than keys. Don't use the multiplicity split until
+omni-full reconciles it. Also from prior2: on this same slice the static prior alone reads .836 (popularity) and .848
+(NP-first), known and all rows alike, against .259/.089 for the strict inverse. Bench v3 np truths are well annotated,
+so the panel is prior-inflated, while NP-series is inverse-easy. Neither NP panel stands for the board (the prior-only
+probe reads .119 at obscurity 1).
 
 ## The desktop must stay responsive: all agent work runs in agents.slice, with sized worker pools (lead, 2026-11-21)
 
