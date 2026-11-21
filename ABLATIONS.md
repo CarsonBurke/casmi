@@ -21322,6 +21322,15 @@ required explicit dense strides for the native matching gather and
 flat-buffer writes outside the compiled expansion.
 [Native reference](data/tmp/bench_20261120/refit/whole-source-v2/forward-resident-reference/manifest.json)
 
+Admission 22499 used 75.18 leased GPU-s. Device upload took 20.03 s
+and all four native batches matched, with zero edge or hit overflows.
+The timed optimizer setup then passed an iterator where EMA requires
+a parameter list. Correct that setup and rerun the same proof with the
+warmed expansion cache. The previous occupied time plus the native
+trainer's measured cold compilation and capture allowance supports a
+225 s cap. The qualified data and original step-zero checkpoint are
+unchanged. [First admission evidence](data/tmp/bench_20261120/refit/whole-source-v2/forward-resident-admission-22499.json)
+
 The existing-score present-truth control reports clean standalone
 truth-formula RR@25 .83776 and top1 1,155/1,550 on Enveda dev, and
 .50795 with 546/1,488 on NP dev. The step-4805 checkpoint's selection
@@ -21329,3 +21338,11 @@ MRR is .77795 on per-spectrum sampled same-formula decoys, giving
 descriptive ratios 1.077 and .653. The signed report includes the
 pre-guard measured-neighbor bins and the exposed .510 control.
 [Present-truth control](data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/present-truth-dev.json)
+
+As the independent key fill closes, project the signed cache into
+the 12,108,031 physical historical C2 rows. The output needs
+217,944,558 data bytes across the UInt32 ordinals and 14-byte keys.
+Use the existing DuckDB 768 MB spill budget and two threads under a
+3 GiB idle CPU scope. Predict 90–450 CPU-s and under 1.5 GiB anon.
+The projection reads the literal cache and sparse witnesses once and
+requires zero new chemistry calculations.

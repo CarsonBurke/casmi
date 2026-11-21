@@ -138,7 +138,7 @@ def profile(a) -> None:
         for opt, state in zip(optim, initial["opt"], strict=True):
             opt.load_state_dict(state)
         native.device_lrs(optim)
-        ema = native.EMA(model.parameters(), native.ema_decay(cfg, manifest["epoch_batches"]))
+        ema = native.EMA(list(model.parameters()), native.ema_decay(cfg, manifest["epoch_batches"]))
         ema.load_state_dict(initial["ema"])
         fwd = native.compile_static(model, cfg.compile_mode)
         static = StaticBatch(shape, device)
