@@ -524,6 +524,19 @@ def test_omni_universe_holds_every_unit_instance(kg):
         ktrain.keys_of(np.repeat(g.row[g.held], 1), g.spec[g.spec_off[np.flatnonzero(g.held)]]), keys).all()
 
 
+def test_unit_keys_are_an_epochs_instances_and_fewer_than_the_universe(kg):
+    """A plan-scoped count (`train.OConfig.count_scope`): the epoch's own instances, which the universe holds, and
+    the same whatever edges the cost tables carry (units read fragments, not edges)."""
+    _, store, ps, g, lists, _ = kg
+    ucfg = UnitConfig(members=3, cands=8, delete_share=0.5, spectra_per_mol=1)
+    us, _ = unit_epoch(g, lists, CostTables(store, ps, None), ucfg, 0)
+    keys = odata.unit_keys(us, lists)
+    i_mol, i_spec, *_ = unit_instances(us, lists)
+    assert np.array_equal(keys, np.unique(ktrain.keys_of(i_mol, i_spec)))
+    universe = odata.omni_universe(g, lists, "all")
+    assert np.isin(keys, universe).all() and len(keys) < len(universe)
+
+
 def test_single_dataset_units_never_mix_classes_and_draw_spectrum_counts(kg):
     """With `single_dataset`, group 0's e180 members (100, 101) form a unit of their own and its lone other member
     (102) none; group 2 (105, 106, neither e180) stays whole. Drawn spectrum counts follow the weights, capped by a

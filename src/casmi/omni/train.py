@@ -241,6 +241,11 @@ class OConfig(KConfig):
     # (`edges_dir`) for the kinetics emission, kgroups' own (`groups`/edges.npz) for the pair one. A previous
     # prepare's output is a valid base for a store that keeps its rows (kgroups `--all-eligible` appends its lists).
     edges_base: str = ""
+    # What `prepare` counts of the group units: "universe", every list row against every spectrum of each eligible
+    # member (any run on these lists); "plan", only the instances of the units this run's unit epochs draw (a run
+    # given `unit_epochs`, whose units do not depend on the counted edges). A run reading an instance the count lacks
+    # stops at planning (`CostTables.inst`).
+    count_scope: str = "universe"
     lattice_dir: str = str(LATTICE)
     lattice_sample: int = 64  # sampled unselected lattice rows per instance (`OmniShape.lattice_sample`)
     d_row: int = 128
@@ -2579,12 +2584,22 @@ def prepare(cfg: OConfig) -> None:
     g = Groups.load(held_groups(sel, groups), groups)
     key, vocab = odata.list_keys(groups, g)
     lists = odata.Lists.mined(g, key, Path(cfg.mined), vocab) if cfg.mined else odata.Lists.of_groups(g, key)
-    universe = [odata.omni_universe(g, lists, m) for m in odata.UNIT_MEMBERS]
+    store, spectra = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
+    if cfg.count_scope == "plan":
+        if not cfg.unit_epochs:
+            raise ValueError("a plan-scoped count needs the run's length in unit epochs: a step count's units depend "
+                             "on the counted edges")
+        ct, ucfg = CostTables(store, spectra, None), odata.unit_config(cfg)
+        universe = [odata.unit_keys(odata.unit_epoch(g, lists, ct, ucfg, e)[0], lists)
+                    for e in range(math.ceil(cfg.unit_epochs))]
+    elif cfg.count_scope == "universe":
+        universe = [odata.omni_universe(g, lists, m) for m in odata.UNIT_MEMBERS]
+    else:
+        raise ValueError(f"count_scope is universe or plan, not {cfg.count_scope!r}")
     if kinetics:  # rung 2's count has no lists: the rank units' too (with the NLL and reads, already in it)
         universe.append(ktrain.kgroups_universe(g, Reader(cfg, g, hits=0, device=torch.device("cuda"),
                                                           with_counts=False), cfg))
     keys = np.unique(np.concatenate(universe))
-    store, spectra = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
     top_up(cfg, base, out, keys, store, spectra, log, t0)
     if cfg.read_layout == "query":
         prepare_read_edges(cfg, log)

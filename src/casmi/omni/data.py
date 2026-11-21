@@ -281,6 +281,12 @@ def unit_instances(us: UnitStream, lists: Lists):
     return i_mol, i_spec, np.r_[0, np.cumsum(per_unit)].astype(np.int64), local[mem], c
 
 
+def unit_keys(us: UnitStream, lists: Lists) -> np.ndarray:
+    """The (row, spectrum) keys (unique, sorted) of every instance of `us`."""
+    i_mol, i_spec, *_ = unit_instances(us, lists)
+    return np.unique(ktrain.keys_of(i_mol, i_spec))
+
+
 # The hidden test's spectra per query, 1 to 9 (data/test/spectra.parquet: 400 queries; acquisition counts, no
 # labels): training's are 4 or fewer, 70% exactly 4 (the leakage audit, data/tmp/leakage_audit_20261115).
 TEST_SPECTRA_COUNTS = (55, 97, 99, 106, 24, 14, 2, 2, 1)
