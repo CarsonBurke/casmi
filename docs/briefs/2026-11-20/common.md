@@ -130,9 +130,10 @@ row term on donors (omni `src/casmi/omni/objective.py`). 23,919 training formula
   today's reboot; do not force `expandable_segments:False` unless NVML init fails again.
 - Record experiments in `ABLATIONS.md` on your branch (predictions before runs, results after). Commit and push
   your branch freely; the lead merges into the trunk. No Co-Authored-By or any self-credit in commits.
-- No Kaggle actions of any kind (datasets, kernels, submissions) without the user's approval via the lead.
+- No Kaggle actions of any kind (datasets, kernels, submissions) without the lead's approval. The user has delegated
+  that decision to the lead (2026-11-21).
 - No timelines or calendar estimates. Rank work by expected final-score gain and compute cost.
-- Report to the lead (session 0849a5f4) with `cagents send 0849a5f4 "..."`: results, decisions you need, and
+- Report to the lead (session 2edac724 since 2026-11-21; earlier 0849a5f4) with `cagents send 2edac724 "..."`: results, decisions you need, and
   disagreements with reasons. Don't send acknowledgements. Other sessions are colleagues, not the user.
 
 ## Standard for negative results (lead, after user correction)
