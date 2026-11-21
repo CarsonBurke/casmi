@@ -21505,3 +21505,98 @@ Plumbing check on the exposed Enveda first-128 pilot (engineering control only,
 - Stage 2 RR reproduces (.955 vs bench's .956).
 - On served panels this component can touch at most about 1% of issued slots.
 
+**Follow-up (lead, 2026-11-20): the 22 mismatches, calibrated evidence, and the cross-collection panel. CPU only.**
+No predictions were written before these reads. The stated expectation was the lead's: a calibrated LLR "removes
+the C1 cost".
+
+*(1) What the 22 mismatches are* (`data/tmp/libmatch_20261120/mismatch.py`; all query scans x all kept truth
+references, `calib/v1/bench_rivals_v2_cond.parquet`):
+
+| truth's best reference vs the query | 22 mismatches | 83 hits | 11 other misses |
+|---|---:|---:|---:|
+| no same-adduct reference (other polarity or adduct) | 10 | 13% | 1 |
+| same adduct, other instrument family | 8 | 28% | 2 |
+| same adduct and instrument | 4 | 59% | 8 |
+| CE within 5 under the same adduct | 1 | 14% | 2 |
+| all-pairs truth similarity < .3 | 16 | 4% | 0 |
+
+- Six of the 22 were artefacts of the control's 4 x 4 draws. Over all pairs their truth similarity is .47-.94.
+- So most mismatches are acquisition mismatches. Only 4 are same-adduct, same-instrument disagreements, which a
+  better spectrum matcher could fix directly.
+- The other 18 need cross-adduct, cross-polarity or cross-instrument reading. The 11 other misses are rivals that
+  genuinely match (median .83).
+
+*(3) Calibrated evidence* (`src/casmi/libmatch/calib.py`, `data/libmatch/calib/v1/`).
+
+Method:
+- LLR(s, c) = log p(s | truth, c) / p(s | not truth, c), with conditions c:
+  - a same-collection reference (yes/no),
+  - best acquisition match (none / adduct / adduct and instrument),
+  - CE within 5,
+  - reference count (1-2 / 3-8 / 9+).
+- Fit: logistic regression with cell and source intercepts plus hinge(s) x condition interactions. Each cell is
+  normalised so that E_F[exp LLR] = 1 over its non-truths, which needs no truths in the cell. A synthetic test
+  recovers Gaussian LLRs (`tests/test_libmatch.py`).
+- Out-of-fold calibration rows: np-series drop/rivals/keep plus the other half of the bench queries' rivals/drop/
+  keep lists. The keep lists are the only source of truths with same-collection references. The reader scored
+  them on CPU.
+- Scorers: the reader (list-relative logit minus null), the GBM, and per-key similarity (all pairs plus
+  same-adduct pairs).
+- Two fusions:
+  - Bayes: stage 2 + T x LLR, where T ~ .6 makes stage 2 a calibrated listwise likelihood.
+  - Stacked: a listwise softmax over stage 2, positive LLR, negative LLR and reference presence, weights fit on the
+    other half under the class mix.
+
+Bench v3 dev, the served "rivals" condition. Deltas vs stage 2, paired bootstrap 95% intervals:
+
+| fusion | class mix | pub C1 | np C1 | pub C2 | np C2 | e180 C2 |
+|---|---|---|---|---|---|---|
+| Bayes, reader | -.001 [-.007, +.005] | +.024 [-.009, +.060] | -.105 | -.020 [-.030, -.012] | -.039 | +.024 |
+| Bayes, GBM | -.011 [-.017, -.006] | -.006 | -.054 | -.021 | -.045 | -.009 |
+| Bayes, per-key similarity | -.019 [-.024, -.013] | +.016 | -.009 | -.031 | -.069 | -.042 |
+| stacked, reader | +.006 [+.002, +.010] | -.017 [-.035, -.001] | -.078 | +.015 | +.014 | +.019 |
+| stacked, GBM | +.005 [+.001, +.008] | -.028 | -.033 | +.017 | +.008 | +.015 |
+| stacked, per-key similarity | +.003 [-.001, +.007] | -.038 | -.038 | +.017 | +.021 | +.011 |
+
+Under "drop", every stacked fusion is within ±.002 of stage 2 on the mix. Bayes positive-only, under "drop", reader:
+pub C1 +.044 [+.014, +.077] but pub C2 -.021.
+
+What this shows:
+- Calibrating the reference evidence does not remove the C1/C2 trade. At full Bayes weight it lifts pub C1 and
+  costs C2/C3 by about as much: referenced rivals rise above unreferenced truths.
+- At the weight the data choose given stage 2, C2 gains and the C1 cost returns.
+- The stacked weights:
+
+  | term | fitted weight |
+  |---|---|
+  | stage 2 | 1.65-1.76 (about 1/T) |
+  | positive LLR | -.34 to +.37 |
+  | negative LLR | .07 to .59 |
+  | reference presence | -1.57 to +.59 |
+
+  Bayes would give the LLR weight 1 against stage 2's 1.7, so the data keep about 0-35% of the evidence. The
+  weights also vary between halves.
+- The cause is double counting, not miscalibration:
+  - Stage 2 already reads the references: the shortlist carries `lib_sim_max`, `lib_frag_max`, `lib_n` and the
+    `ana_*` analogue features.
+  - The per-key similarity scorer's rival LLRs are equal in C1 and C2 lists (mean -1.33 vs -1.28), so the C2 cost
+    is not an artefact of the reader's list-relative score. The reader's rival LLRs do shift (-5.8 in C2 lists vs
+    -4.2 in C1).
+- The principled form is evidence plus a prior in which the reference evidence replaces stage 2's library features
+  rather than adding to them. That needs stage 2 refit without them, which belongs to the decision layer, not here.
+- The best measured gain is the stacked reader: +.006 [+.002, +.010] on the mix under "rivals". It is nil under
+  "drop".
+
+*(2) Guarded cross-collection near-isomer panel* (`src/casmi/libmatch/xpanel.py`, `data/libmatch/xpanel/v1/`).
+- A query is a guard key's spectrum in one collection. Positives are the same key and adduct ([M+H]+/[M-H]-) in
+  other collections; negatives are same-formula keys with Tanimoto >= .7 in other collections. Mirror copies of the
+  query are removed from both sides.
+- Both keys are series-guard keys, so c2 and libmatch never trained on them or their scaffolds.
+- Size: 709 query keys, 1,697 distinct near-isomer key pairs, 3,533 queries, 7,863 (query, rival) pairs.
+- Entropy baseline: pairwise error .172 (query-averaged .166); truth similarity median .89, rival .53.
+- Caveats:
+  - "Collection" is the library label, and gnps/mona aggregate many labs.
+  - Copy detection removes re-deposits but not shared-source processing.
+  - Intervals must be clustered by key.
+- Built on CPU and not yet used; the contrastive reader waits on the rows_library probe.
+

@@ -1130,12 +1130,25 @@ eval bank. It records batch tensor equality and timing for the ABLATIONS entry.
   outside bench v3 dev truths, `held_panels`, the Enveda panel and fresh embargoes (59.6 CPU-s, 8.7 GB anon peak).
   `bench_{rivals,drop}_v2`: the 2,750 bench v3 dev queries under the served mask (`usable_served.npy`, 2.1 MB: the
   `eval_library` mask of bench v3). `np-series_{drop,rivals}_v2`: the 2,000 guard-clean np-series queries.
+  `{bench,np-series}_keep_v2`: the same queries with the query's collection kept for every candidate (the only
+  lists where a truth has same-collection references; calibration input). `{np,enveda}-series_rivals_served_v2`:
+  the served condition (guard spectra and keys withheld; all C2).
 - `control/v1/` (4.5 MB; `python -m casmi.libmatch.control`): the pair-feature LightGBM (`model.txt`), its scores
   on the evaluation lists (`<list>.parquet`: li, ci with -1 the null row, gbm, rule, ef_max, count) and `read/`.
 - `reader/v1/` (`python -m casmi.libmatch.train fit`): checkpoint, `model.pt`, `train_log.json`, raw logits per
-  evaluation list (`<list>.parquet`: li, ci, logit), `read/` (`python -m casmi.libmatch.read`).
+  evaluation list (`<list>.parquet`: li, ci, logit), `read/` (`python -m casmi.libmatch.read`). The `*_keep_v2`
+  logits were scored on CPU in fp32 (`train score --device cpu --names ...`); the rest on GPU in bf16 (CPU vs GPU
+  on np-series rivals: correlation .998, median absolute difference .02 at logit sd 5.1).
+- `calib/v1/` (`python -m casmi.libmatch.calib`): per list, the reference conditions of every candidate
+  (`<list>_cond.parquet`: li, ci, truth, n_ref, n_same, tier, ce5, sim_all, sim_matched, sim_cross over all query
+  scans x kept references), the fitted LLR grid (`llr_table.parquet`), fused bench reads (`<list>_rr.parquet`) and
+  `read.json`. 100 CPU-s for the conditions, 70 s for the read.
+- `xpanel/v1/` (`python -m casmi.libmatch.xpanel --baseline`): the guarded cross-collection near-isomer panel.
+  `queries.parquet` (qid, key, lib, adduct, row: one spectrum per guard key x collection x [M+H]+/[M-H]-),
+  `refs.parquet` (qid, side truth/rival, key, lib, row, tanimoto), `report.json` with the entropy baseline. 30 CPU-s.
 
-Consumers: `casmi.libmatch.read` (ABLATIONS 2026-11-20 libmatch entry).
+Consumers: `casmi.libmatch.read`, `casmi.libmatch.calib`, `casmi.libmatch.xpanel` (ABLATIONS 2026-11-20 libmatch
+entry).
 
 ### Fixed-background f0 input for PairTable
 

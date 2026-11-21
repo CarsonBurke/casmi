@@ -140,13 +140,13 @@ def score(lists: Lists, booster, cols: list[str], args: tuple, seed: int = 1) ->
     return f.select("li", "ci", "truth", "count", "rule", "ef_max", "is_null").with_columns(gbm=pl.Series(s))
 
 
-def rescore() -> None:
-    """Score the evaluation lists with the saved model."""
+def rescore(names=EVAL) -> None:
+    """Score lists (default: the evaluation lists) with the saved model."""
     import lightgbm as lgb
 
     booster = lgb.Booster(model_file=str(OUT / "model.txt"))
     args = feature_args()
-    for name in EVAL:
+    for name in names:
         score(Lists.load(LISTS / name), booster, booster.feature_name(), args).write_parquet(OUT / f"{name}.parquet")
 
 
@@ -155,8 +155,8 @@ def main() -> None:
 
     from casmi import usage
 
-    if sys.argv[1:] == ["rescore"]:
-        return rescore()
+    if sys.argv[1:2] == ["rescore"]:
+        return rescore(tuple(sys.argv[2:]) or EVAL)
 
     OUT.mkdir(parents=True, exist_ok=True)
     with usage.Scope() as scope:

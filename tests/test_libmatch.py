@@ -116,3 +116,26 @@ def test_take_and_subset_copy_and_neighbours():
     nb = _mass_neighbours(pl.DataFrame({"formula": ["A", "B", "C", "D"], "mass": [100.0, 100.01, 101.0078, 105.0]}))
     pairs = set(zip(nb["formula"], nb["other"]))
     assert ("A", "B") in pairs and ("A", "C") in pairs and ("B", "C") in pairs and not any("D" in p for p in pairs)
+
+
+def test_llr_recovers_gaussian_ratio_per_condition():
+    """Truth scores N(mu_c, 1), non-truth N(0, 1): the true LLR is mu_c * s - mu_c^2 / 2, whatever the base rate."""
+    import numpy as np
+    import polars as pl
+
+    from casmi.libmatch.calib import LLR, cells
+
+    rng = np.random.default_rng(0)
+    rows = []
+    for same, mu, n_pos, n_neg in ((0, 2.0, 3000, 20000), (1, 0.5, 300, 20000)):
+        s = np.concatenate([rng.normal(mu, 1, n_pos), rng.normal(0, 1, n_neg)])
+        rows.append(pl.DataFrame({"reader": s, "truth": np.arange(len(s)) < n_pos, "n_same": float(same), "tier": 3.0,
+                                  "ce5": 0.0, "n_ref": 10.0, "source": "a"}))
+    f = cells(pl.concat(rows))
+    m = LLR("reader", C=100.0).fit(f)
+    grid = cells(pl.DataFrame({"reader": [-1.0, 0.0, 1.0, 2.0] * 2, "n_same": [0.0] * 4 + [1.0] * 4, "tier": 3.0,
+                               "ce5": 0.0, "n_ref": 10.0}))
+    got = m(grid)
+    mu = np.array([2.0] * 4 + [0.5] * 4)
+    want = mu * grid["reader"].to_numpy() - mu ** 2 / 2
+    assert np.abs(got - want).max() < 0.35, (got, want)

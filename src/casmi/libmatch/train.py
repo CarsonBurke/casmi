@@ -304,6 +304,7 @@ def main() -> None:
     ap.add_argument("--time-budget", type=float, help="seconds; checkpoint and stop when exceeded")
     ap.add_argument("--compile-cpu", action="store_true", help="compile on CPU too (path test of the compiled run)")
     ap.add_argument("--limit-eval", type=int, help="score only the first N lists of each evaluation set (path test)")
+    ap.add_argument("--names", nargs="+", default=list(EVAL), help="lists to score (under data/libmatch/lists)")
     a = ap.parse_args()
     device = torch.device(a.device)
     if a.what == "fit":
@@ -311,7 +312,7 @@ def main() -> None:
         if (a.out / "model.pt").exists():
             score(a.out, device, limit=a.limit_eval, compile_cpu=a.compile_cpu)
     else:
-        score(a.out, device, limit=a.limit_eval, compile_cpu=a.compile_cpu)
+        score(a.out, device, a.names, limit=a.limit_eval, compile_cpu=a.compile_cpu)
 
 
 if __name__ == "__main__":
