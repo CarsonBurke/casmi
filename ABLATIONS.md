@@ -22587,3 +22587,16 @@ datasets mounted as Kaggle mounts them, fresh tree, `taskset` 4 CPUs, 16 GB cap,
     Fix: `kaggle-qualfix` 76d7475 copies those two files into the panel. casmi-t4-qualification is restaged from it
     (old staging kept as `casmi-t4-qualification.previous-8188e0d`); it verifies, and its only change is the runner.
     No other arm writes through a link; direct writes into the bundle are only `__pycache__`.
+- 22555 (omni128 arm of the restaged bundle, runner 76d7475, bundle bind-mounted read-only via `unshare -rm`,
+  strace): ran to completion, 76.6 s wall, 4.6 GB memory peak, 3.1 GB reserved VRAM. The only EROFS is `__pycache__`.
+  The recount lands in the panel's own copies: edges.npz is byte-identical to the staged one, and count.json differs
+  only in the added `basis` and in `seconds`. So the fix holds on a read-only mount.
+  - Its gate fails on `mrr25_loss_le_0_005`. fp16 read on the 5090 against the arm's reference
+    (`data/e2s/omni/enveda-s1/scores/omni-kin2_channels.parquet`): labelled mrr25 .7854 vs .7947, delta −.0093
+    (paired se .0056; 6 worse, 0 improved); top1 −.0156; 3 winner changes; score max_abs .24.
+  - gpufast's `parity-preflight.json` shows delta 0 for this arm, but it compares the reference with itself (2 CPU-s,
+    no GPU read), so this is the first real fp16 read checked against this reference.
+  - On 2,215 queries, gpufast's fp16-vs-bf16 gate (`omni-w1-labelled-loss-gate.json`) reads +.0011, so fp16 does not
+    cost RR in general. The 128-query panel's 6-0 split is the open question: reference made at another omni commit,
+    or a real fp16 effect on this panel. Not established; handed to gpufast.
+  - The qualification is a report and non-fatal to the submission, and its gates are meant for a T4.
