@@ -21346,3 +21346,191 @@ Use the existing DuckDB 768 MB spill budget and two threads under a
 3 GiB idle CPU scope. Predict 90–450 CPU-s and under 1.5 GiB anon.
 The projection reads the literal cache and sparse witnesses once and
 requires zero new chemistry calculations.
+
+The existing projector first stopped at a source receipt and then
+exhausted its internal DuckDB memory on the global literal aggregation
+under the correctly restored source. Keep the 768 MB DuckDB budget
+and the 3 GiB scope. Stream literal and physical input into 32 hash
+partitions once, resolve oldest exact literals and sparse witnesses
+inside each partition, and scatter to the signed ordering of physical
+rows. This reads about 718 MB of compressed literal records plus
+the signed worklist and uses scratch for the bucketed Parquets.
+
+The two resumed fill scopes spent 15.42 CPU-h, completed all 125
+worklist groups and added 7,929,378 literal cache entries. The first
+bounded projection took 73.87 CPU-s and .84 GiB anon. A second
+projection verified all 125 journals, bound the 301 cache part
+digests, and reproduced both output arrays byte for byte. It took
+95.69 CPU-s and .87 GiB anon, with 7.17 GB physical reads and 3.32 GB
+writes. The immutable projection addresses 12,108,031 historical
+rows and records 24 resolved nulls. [Projection receipt](data/bench/full_c2_keys/v1/binding.json)
+
+Prepare analogue hits for the whole-source W1 donor freeze while
+forward admission waits for the device. The earlier guarded search
+took 547.53 CPU-s over 3,288 scans. Expect 450–650 CPU-s for the
+new 3,081 scans, with .7 GiB anon from the shared mmap and two
+workers. The minimum is one indexed comparison per retained donor
+scan against the whole-source-masked reference. Use a 3 GiB idle
+CPU scope with no swap.
+The refreshed masked reference returned 34,075 hits over 1,370 bags
+in 648.12 CPU-s with .66 GiB peak anon. [Donor analogues](data/tmp/bench_20261120/refit/whole-source-v2/rank/donor-analogs/manifest.json)
+
+Count the whole-source donor base in physical score parts before
+packing cross-head inputs. Its prior census predicts 39.27M
+candidate–scan pairs in ten parts at 4M pairs each. The minimum
+is a sequential read of the roster qid and donor bag widths.
+Expect 4–15 CPU-s and under .65 GiB anon. The plan binds the
+physical pool and bag table and submits no GPU work.
+The plan confirmed all 39,267,674 pairs in ten parts for 1.51 CPU-s
+and .31 GiB peak anon. [Donor plan](data/tmp/bench_20261120/refit/whole-source-v2/batch-work/base/plan/manifest.json)
+
+Resident admission 22506 passed all four native batch comparisons
+with zero edge and hit overflows. Its 15 warm timed updates gave
+10.24 ms collation, 60.55 ms update and 74.97 ms wall. Peak
+CUDA reservation was 23.18/31.38 GiB with 8.20 GiB headroom.
+The new proof used 163.29 leased GPU-s and 2.65 GiB peak host anon.
+The initial migration preserved the original model, EMA, optimizer,
+RNG and step-zero counters. Keep the admitted serial resident path
+for this fit. A separate stream can hide at most 83 GPU-s of
+collation across 8,100 nominal updates, while a new exact admission
+would cost another production-shaped train-and-selection proof.
+[Admission](data/bench/guarded-forward-compact-v1/admission.json) ·
+[Initial migration](runs/forward/guarded-wfsr-tuebingen-v2-resident/initial-migration.json)
+
+Prioritize the NP-series development role for the clean W1 stack.
+The signed native ID bridge selects all 1,488 NP development bags
+across the full arm and 128 bags with 606 acquisitions in the first
+native tranche. Those first 128 are all development because earlier
+pilot families were assigned there. Use the first tranche for native
+pack and ranker admission. Use the full development role for the
+transfer estimate. The initial CPU retrieval reads the same query
+masses once against the catalogue and the new masked reference,
+then merges the existing formula-window edits. The exposed retrieval
+for the same 128 inputs took 119.68 CPU-s and 1.45 GiB peak anon.
+Expect 90–180 CPU-s and under 1.7 GiB anon, scoped at 4 GiB idle
+with two workers. Record rows and candidate–acquisition pairs before
+pricing scores.
+The NP tranche retained 1,416,941 physical rows and 6,812,564
+candidate–acquisition pairs. CPU retrieval used 69.43 CPU-s and
+1.68 GiB peak anon. The same raw acquisition bags are signed for
+both replay stages. [NP development preparation](data/tmp/bench_20261120/refit/whole-source-v2/np-series/dev-00000-00128/prepare/complete.json)
+
+Build the first 4M-pair clean base-donor input part on CPU while the
+qualified F fit runs. Use the sealed inverse source, cache-ordered
+compact native inputs and the already signed analogue hits. The
+earlier first donor part took 216.96 CPU-s for packing and 9.53
+CPU-s for masked features. The measured catalogue route used
+3,060 CPU-s for 36.36M pairs and 7.60M physical candidates. The
+donor pool has fewer acquisitions per row. Expect 210–550 CPU-s,
+under 3.2 GiB peak anon for two native pack workers and roughly
+18–24 GB of wire scratch. The minimum is one compact decode per
+selected block record and one layout for each pair. The work submits
+no GPU jobs.
+The masked features published. The two-worker pack hit the 4 GiB
+scope cap with 1.57 GiB anon in the killed worker and 13 GiB of
+unsealed scratch already laid out. Reuse the signed masked features
+and pack with one worker at the same limit. Expect one live native
+block per worker plus the immutable parent selection and mmap index,
+about 2.6 GiB anon at peak. The needed physical records and outputs
+are unchanged.
+
+The one-worker donor pack published 1,783,065 candidates in 109
+native blocks, with exactly 4,000,000 pairs. It used 297.70 CPU-s,
+3.23 GiB peak anon and 21.58 GB of writes. The worker's 2.19 GiB RSS
+plus the parent roster and index arrays explains why the 2.6 GiB
+estimate was low. Keep one worker at this part size. The signed
+plan, reference features and native wire payload are ready.
+[First clean donor pack](data/tmp/bench_20261120/refit/whole-source-v2/batch-work/base/packs/0000/manifest.json)
+
+Prepare the next two whole-source base-donor parts while the
+forward matcher waits for re-admission. Reuse the same signed
+plan and the completed first part. Use one native pack worker
+in each sequential 4 GiB scope. Expect 470–760 CPU-s and
+about 42–45 GB of additional scratch, with 3.3 GiB peak anon.
+The minimum is one compact-cache decode and one native pair
+layout per request. These scopes produce CPU inputs only.
+
+Production forward job 22511 reached the second guarded validation
+and checkpointed at step 271 on requested pause. The second
+100-update window ran at 1.92 updates/s (522 ms each), with
+six CPU fallbacks in that window and 13 in the first two windows.
+A 75-s utilization sample spanning warm updates and one validation
+averaged 7.72%, with median 1% and 68 samples below 10%.
+The lease used 295.72 GPU-s, 163.20 host CPU-s, 2.80 GiB peak host
+anon and 73.23 GB of physical reads. The 75-ms four-batch admission
+missed the windows wider than four raw rows. The active checkpoint
+preserves optimiser, EMA, RNG, and both validation outcomes.
+[Pause receipt](runs/forward/guarded-wfsr-tuebingen-v2-resident/leases/001.json) ·
+[Utilization sample](data/tmp/bench_20261120/refit/whole-source-v2/forward-resident-leases/fit-001-gpu-warm.csv)
+
+Census the exact raw windows for three native fit epochs and all
+selection batches, without training. Measure total raw candidates,
+widest individual windows, and the overflow tail. The minimum is
+one device reconstruction and two ordered boundary searches per
+real peak and ion item. The admitted 10.24-ms full collator puts
+the compute for roughly 817 batches below nine GPU-s before host
+startup. Expect 45–150 leased seconds including one compile, input
+upload, and sampler CPU work. Use a 185-s limit with 4 GiB host
+and no swap. Select the re-admission native references from actual
+wide windows.
+
+The width census does not require device collation. Cancel 22514
+before admission. Sort each compact neutral-mass slice once, then
+walk the lower and upper widened boundaries over the existing
+m/z-ordered peaks for each ion column and selected acquisition.
+Preserve the original spectrum-stride arithmetic and raw window
+inclusivity. The CPU minimum is one monotone pass over each relevant
+mass and peak range. Expect 60–300 CPU-s and under 1.5 GiB anon
+on one worker, with only compact formula and acquisition fields
+faulted in. Use a 3 GiB idle scope.
+
+The CPU census counted 817 logical batches in 147.57 CPU-s,
+1.48 GiB peak anon and 6.57 GB physical reads. It reproduces
+the first two fallback counters exactly at 7 and 13. Samples
+for epochs 0, 1 and 29 each contain 270 batches, with 20, 22
+and 19 wide batches. None of the seven selection batches exceeds
+four rows per window. The maximum is 1,214,878 raw rows in fit
+epoch 0 batch 55, with widest window six and 82 rows past the old
+four-row truncation. Bind a packed capacity of 1,572,864 rows,
+including the 25% margin rounded to 65,536. Prepare native references
+for that batch and a distinct overflow case, together with the
+ordinary fit and selection controls.
+[CPU census](data/tmp/bench_20261120/refit/whole-source-v2/forward-window-census.json)
+
+Meter the first 271 steps' old CPU fallbacks in schedule order using
+the native collator and the same source stores. Read separate
+cgroup deltas for every native batch to isolate the possible origin
+of the 73.23 GB old-lease read volume. The repeated-process cache
+state differs, so treat physical bytes as measured evidence by phase.
+Expect 55–115 CPU-s from 2.40–2.56 CPU-s per native batch and under
+1.7 GiB peak anon. Use a 3 GiB idle CPU scope with no swap.
+The 21 original native fallback calls alone read 76.59 GB in the
+replay, with median 3.27 GB and maximum 9.36 GB per batch. Input
+and sampler setup read .85 GB before the first fallback. The
+selection and matcher census found no selection fallback. This
+reproduces the old lease's overall I/O scale from the original
+CPU collator over scattered corpus records. The old process's
+aggregate 73.23 GB cannot be divided exactly using a new cache state.
+Six signed references and all metering took 98.01 CPU-s and
+1.04 GiB peak anon. [Native fallback I/O](data/tmp/bench_20261120/refit/whole-source-v2/forward-resident-overflow-reference/native-io-replay.json)
+
+Qualify the packed matcher against six native fit or selection
+shapes, including two measured wide batches. Independently count
+the widest batch's old overflow on device and compare the exact
+discrete and 1e-7-tolerant floating fields. Time 15 steady updates
+from a clone of the step-271 checkpoint with the real optimizer
+and EMA, and run the selection graph. The old admission took
+163.29 leased GPU-s with 8.62 GB resident inputs. The new matcher
+compacts 50.80M padded candidate slots to 1.57M raw slots plus
+the 12.70M-window prefix. Expect 95–210 GPU-s including a fresh
+matcher compile, with about 1.6 GPU-s for the timed updates
+and the same compact upload. Use a 240-s lease and a 4 GiB host
+scope with no swap. Meter the upload separately.
+
+On the NP development arm, report all 1,488 bags and the 1,439
+inside the signed nominal 10 ppm precursor window. The standalone
+truth-formula inverse reaches .50795/.51116 RR@25 and
+546/1,488 versus 532/1,439 top-one. The same rows and scores
+supply both denominators. The new read includes the chemistry
+bands and selection ratios for both scopes.
+[NP window comparison](data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/present-truth-dev-window.json)

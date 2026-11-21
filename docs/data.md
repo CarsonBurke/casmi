@@ -1730,7 +1730,9 @@ compact records for the guarded F fit and selection populations.
 1,665,885 spectrum rows to the original stores. The resident loader
 keeps the molecule and selected acquisition values on device and sends
 batch descriptors during fitting. `content-seal.json` binds the
-verified file identities and digests. [Builder](../src/casmi/forward/resident_data.py)
+verified file identities and digests. `admission.json` binds the
+native parity and timed train-and-selection receipt to the original
+step-zero weights and the loaded source. [Builder](../src/casmi/forward/resident_data.py)
 
 `data/tmp/bench_20261120/oof-plan/census.json` is the
 count-only released corpus census for the cross-fit price.
@@ -1742,13 +1744,17 @@ counts. The files use under 10 kB. [Cross-fit proposal](bench-crossfit.md)
 
 `data/tmp/bench_20261120/key_fill/plan` is the 656 MiB signed worklist
 for the full historical W1-formula C2 pool. `done/` records durable
-appends to the existing literal cache. The projection
-`data/bench/full_c2_keys/v1` will hold two mmap-able arrays for
-12,108,031 physical rows. `data/bench/full_c2/v1` links that
-projection and the uncapped V3 peak arrays and adds approximately
-266 MB of candidate metadata and stage-one evidence. The optional
-graph fallback reuses legacy inverse cache bytes. [Key
-builder](../scripts/bench/key_fill.py) ·
+appends to the existing literal cache. `data/bench/full_c2_keys/v1`
+contains 12,108,031 increasing `uint32` pool ordinals and aligned
+`S14` metric keys, 217.95 MB across the two arrays. An empty entry
+represents a resolved keyless drawing and occurs on 24 physical
+rows. The binding includes the unchanged pool and query digests,
+the source cache part hashes and the complete fill receipt.
+The historical full-pool builder can link this projection with
+the uncapped V3 peak arrays and add approximately 266 MB of
+candidate metadata and stage-one evidence. Its optional graph
+fallback reuses the legacy inverse cache. [Projection receipt](../data/bench/full_c2_keys/v1/binding.json) ·
+[Key builder](../scripts/bench/key_fill.py) ·
 [Historical full-pool builder](../src/casmi/bench/full_pool.py)
 
 `data/tmp/bench_20261120/key_price/` (~1.1 MiB) holds the 10,193-drawing
