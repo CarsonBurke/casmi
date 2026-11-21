@@ -3,6 +3,8 @@
 import hashlib
 import importlib.util
 import json
+import time
+import os
 import subprocess
 import sys
 import textwrap
@@ -347,6 +349,55 @@ def test_a_probe_dataset_cuts_the_submission_and_refuses_a_stage_check(bootstrap
     bootstrap.main()
     entry = calls[-1][:calls[-1].index("--")]
     assert entry[entry.index("--probe") + 1] == "top1"
+
+
+@pytest.mark.parametrize("case", ["passes", "fails", "overruns", "rerun", "late", "unverified"])
+def test_the_t4_qualification_runs_after_the_submission_on_the_commit_run_and_never_fails_it(bootstrap, monkeypatch, case):
+    bundle = bootstrap.INPUT / "qualification"
+    bundle.mkdir(parents=True)
+    (bundle / bootstrap.QUALIFICATION).write_text("{}")
+    marker = bootstrap.TREE / "children"
+    # A runner that starts a reader process of its own, as the real one starts one per arm.
+    body = {"passes": "pass", "fails": "sys.exit(3)", "overruns": "time.sleep(60)"}.get(case, "pass")
+    (bundle / "t4_qualification.py").write_text(textwrap.dedent(f"""
+        import json, os, subprocess, sys, time
+        from pathlib import Path
+        assert "PYTHONPATH" not in os.environ and Path.cwd() == Path({str(bootstrap.TREE)!r})
+        a = sys.argv[1:]
+        assert a[a.index("--bench-src") + 1].endswith("bench") and "--enforce" in a
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        Path({str(marker)!r}).write_text(str(child.pid))
+        out = Path(a[a.index("--out") + 1]); out.mkdir(parents=True); (out / "status.json").write_text("{{}}")
+        {body}
+        child.kill()
+    """))
+    bootstrap.TREE.mkdir(parents=True)
+    def verify(root):
+        if case == "unverified":
+            raise ValueError("writer release: SHA256 mismatch for t4_qualification.py")
+
+    monkeypatch.setattr(bootstrap, "verify", verify)
+    if case == "late":
+        monkeypatch.setattr(bootstrap, "START", time.monotonic() - bootstrap.LIMIT_S)
+    if case == "overruns":  # a deadline just over the 600 s floor, which a wait capped at 5 s reaches at once
+        monkeypatch.setattr(bootstrap, "LIMIT_S", bootstrap.QUALIFICATION_MARGIN_S + 605)
+        real = bootstrap.subprocess.Popen
+
+        class Quick(real):
+            def wait(self, timeout=None):
+                return super().wait(timeout=None if timeout is None else min(timeout, 5))
+
+        monkeypatch.setattr(bootstrap.subprocess, "Popen", Quick)
+    bootstrap.qualify(case == "rerun")  # never raises
+    if case in ("rerun", "late", "unverified"):
+        assert not marker.exists() and not (bootstrap.WORK / "t4-qualification").exists()
+        return
+    assert (bootstrap.WORK / "t4-qualification/status.json").exists()
+    if case == "overruns":  # the runner's own reader died with it
+        pid = int(marker.read_text())
+        time.sleep(0.2)
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
 
 
 def test_compiler_archive_requires_matching_writer_runtime_and_payload(tmp_path, monkeypatch):

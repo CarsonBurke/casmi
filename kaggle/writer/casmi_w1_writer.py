@@ -36,6 +36,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -47,6 +48,9 @@ TREE = Path(os.environ.get("CASMI_TREE", "/tmp/casmi"))  # code and intermediate
 RERUN = "KAGGLE_IS_COMPETITION_RERUN"
 START = time.monotonic()
 CATALOGUE_MANIFEST = "casmi-inverse-catalogue.json"
+QUALIFICATION = "casmi-t4-qualification.json"  # gpufast's T4 serving qualification manifest, beside its runner
+LIMIT_S = 9 * 3600  # Kaggle's run limit
+QUALIFICATION_MARGIN_S = 30 * 60  # left between the qualification's deadline and the limit
 ENTROPY_REFERENCE = Path("data/analog_reference")
 
 
@@ -117,6 +121,45 @@ def inverse_catalogue_env(header: dict, overlay: Path, assets: Path) -> dict[str
     if json.loads(raw)["catalogue_sha256"] != receipt["sha256"]:
         raise ValueError("inverse catalogue manifest belongs to another W1 database")
     return {"CASMI_INVERSE_CATALOGUE": str(marker.parent), "CASMI_INVERSE_CATALOGUE_SHA256": pin}
+
+
+def qualify(rerun: bool) -> None:
+    """gpufast's T4 serving qualification (`t4_qualification.py` beside its manifest, its readers' trees and inputs in
+    its own dataset), on the commit run only and after the submission is written. It is a diagnostic: its failure or
+    overrun is logged and its receipts kept in the output, never the run's failure, and it stops (with every reader
+    process it started) at a deadline that leaves `QUALIFICATION_MARGIN_S` of the limit."""
+    if rerun:
+        return
+    try:
+        if (spec := find(QUALIFICATION, required=False)) is None:
+            return
+        bundle = spec.parent
+        verify(bundle)
+    except (OSError, ValueError) as error:
+        stamp(f"T4 serving qualification skipped: its bundle does not verify ({error}); the submission stands")
+        return
+    budget = LIMIT_S - QUALIFICATION_MARGIN_S - (time.monotonic() - START)
+    if budget < 600:
+        stamp(f"T4 serving qualification skipped: {budget:.0f}s left before its deadline")
+        return
+    command = [sys.executable, str(bundle / "t4_qualification.py"), "--spec", str(spec), "--bench-src",
+               str(bundle / "bench"), "--out", str(WORK / "t4-qualification"), "--trace", "--enforce"]
+    print("+", *command, flush=True)
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}  # each arm sets its own reader's tree
+    try:
+        process = subprocess.Popen(command, cwd=TREE, env=env, start_new_session=True)
+    except OSError as error:
+        stamp(f"T4 serving qualification did not start ({error}); the submission stands")
+        return
+    try:
+        code = process.wait(timeout=budget)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        stamp(f"T4 serving qualification stopped at its {budget:.0f}s deadline; the submission stands")
+        return
+    stamp("T4 serving qualification written" if code == 0 else
+          f"T4 serving qualification failed (exit {code}); the submission stands, receipts in t4-qualification")
 
 
 def mount_entropy_reference(header: dict, overlay: Path, assets: Path, tree: Path) -> None:
@@ -220,6 +263,7 @@ def main() -> None:
         "--workers", workers, "--out", WORK / "submission.csv", module=False,
         extra_env=inverse_catalogue_env(w1_header, overlay, assets))
     stamp("submission written")
+    qualify(rerun)
 
 
 if __name__ == "__main__":
