@@ -24,7 +24,7 @@ def issued_rr(bags: pl.DataFrame, issued: pl.DataFrame, keys: pl.DataFrame) -> p
 
 
 def compare(args, out, *, with_writer: bool = True, with_forward: bool = True) -> dict:
-    from incumbent_projection import panel_answers
+    from incumbent_projection import np_mass_window, panel_answers
 
     from casmi.submit import top_answers
 
@@ -78,13 +78,21 @@ def compare(args, out, *, with_writer: bool = True, with_forward: bool = True) -
     per_query = per_query.with_columns(
         *[(1.0 / pl.col(f"{name}_rank")).fill_null(0).alias(f"{name}_rr") for name in stages],
     ).sort("qid")
-    per_query.drop(*(name for name, enabled in scores.items() if not enabled)).write_parquet(out / "per-query.parquet")
     rr_columns = [f"{name}_rr" for name in stages] + [name for name, enabled in scores.items() if enabled]
-    return {
-        "queries": len(per_query),
-        "rr": per_query.select(pl.col(rr_columns).mean()).row(0, named=True),
-        "conditional_truth_retrieved": int(per_query["F_rr"].is_not_null().sum()),
-        "conditional_rows": int(stats.splitlines()[-1]),
-        "correct_stage1_heads": int((per_query["stage1_rank"] == 1).sum()),
-        "correct_stage1_heads_retained": int(((per_query["stage1_rank"] == 1) & (per_query["stage2_rank"] == 1)).sum()),
-    }
+
+    def summarize(frame):
+        return {"queries": len(frame), "rr": frame.select(pl.col(rr_columns).mean()).row(0, named=True),
+                "top1": {name: int((frame[f"{name}_rank"] == 1).sum()) for name in stages},
+                "conditional_truth_retrieved": int(frame["F_rr"].is_not_null().sum()),
+                "correct_stage1_heads": int((frame["stage1_rank"] == 1).sum()),
+                "correct_stage1_heads_retained": int(((frame["stage1_rank"] == 1) & (frame["stage2_rank"] == 1)).sum())}
+
+    result = summarize(per_query) | {"conditional_rows": int(stats.splitlines()[-1])}
+    if selected is not None and args.arm == "np-series":
+        window, signature = np_mass_window(args.data)
+        per_query = per_query.join(window, on="panel_qid", how="left", validate="1:1", maintain_order="left")
+        if per_query["truth_in_window"].null_count():
+            raise ValueError("the requested NP development bags lack nominal precursor windows")
+        result.update(in_window=summarize(per_query.filter("truth_in_window")), window_source=signature)
+    per_query.drop(*(name for name, enabled in scores.items() if not enabled)).write_parquet(out / "per-query.parquet")
+    return result

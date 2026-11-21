@@ -13,6 +13,11 @@ import polars as pl
 KEYS = ("qid", "ik14")
 
 
+def _digest(path: Path) -> dict:
+    with path.open("rb") as stream:
+        return {"bytes": path.stat().st_size, "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
+
+
 def panel_answers(test: Path) -> pl.DataFrame:
     from casmi.queries import read_queries
 
@@ -28,10 +33,6 @@ def panel_answers(test: Path) -> pl.DataFrame:
 def development_ids(data: Path, arm: str, test: Path) -> tuple[pl.Series, dict]:
     from casmi.queries import read_queries
 
-    def digest(path: Path) -> dict:
-        with path.open("rb") as stream:
-            return {"bytes": path.stat().st_size, "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
-
     root = data / "bench/series-guard/confirmation-v1"
     membership = root / "members.parquet"
     member_manifest = root / "manifest.json"
@@ -40,8 +41,8 @@ def development_ids(data: Path, arm: str, test: Path) -> tuple[pl.Series, dict]:
     panel = test.parent / "manifest.json"
     prior = [sig for path, sig in member_binding["inputs"].items()
              if Path(path).parts[-4:] == ("bench", arm, test.parent.name, panel.name)]
-    membership_id, answers_id = digest(membership), digest(answers)
-    if (membership_id != member_binding["outputs"][membership.name] or prior != [digest(panel)] or
+    membership_id, answers_id = _digest(membership), _digest(answers)
+    if (membership_id != member_binding["outputs"][membership.name] or prior != [_digest(panel)] or
             answers_id != json.loads(panel.read_text())["outputs"][answers.name]):
         raise ValueError("the development selector requires the frozen answers and role membership")
     roles = pl.read_parquet(membership, columns=["arm", "panel_qid", "role"]).filter(pl.col("arm") == arm)
@@ -54,8 +55,21 @@ def development_ids(data: Path, arm: str, test: Path) -> tuple[pl.Series, dict]:
     if mapped["qid"].null_count() or set(mapped["role"]) != {"dev", "confirmation"}:
         raise ValueError("the confirmation roles lack a complete native query mapping")
     return mapped.filter(pl.col("role") == "dev")["qid"].sort(), {
-        "membership": digest(member_manifest), "answers": answers_id, "role": "dev",
+        "membership": _digest(member_manifest), "answers": answers_id, "role": "dev",
     }
+
+
+def np_mass_window(data: Path) -> tuple[pl.DataFrame, dict]:
+    roster = data / "roster/v2"
+    path = roster / "queries.parquet"
+    signature = _digest(path)
+    if signature != json.loads((roster / "manifest.json").read_text())["outputs"][path.name]:
+        raise ValueError("the nominal precursor window must use the signed roster queries")
+    rows = (pl.scan_parquet(path).filter(pl.col("pop") == "np")
+            .select(pl.col("local").cast(pl.UInt32).alias("panel_qid"), "truth_in_window").collect())
+    if rows["truth_in_window"].null_count() or rows["panel_qid"].n_unique() != len(rows):
+        raise ValueError("the nominal precursor windows must bind one value per panel query")
+    return rows, signature
 
 
 def catalogue_rows(roster, scored, store):

@@ -119,6 +119,14 @@ share and performance.
 [Archived transfer analysis](../data/tmp/toys_20261119/astra/challenge_f0_placement/policy/fresh_confirmation/stage_loss/transfer/RESULT.md) ·
 [Leaderboard decomposition](macro-2026-11-20.md)
 
+Run the clean W1 stage profile on NP-series development first. The
+current board attribution places more weight on NP/pub chemistry than
+on Enveda-like acquisitions. The clean standalone inverse reaches
+.50795 RR@25 on all 1,488 NP development bags and .51116 on the
+1,439 inside the nominal precursor window. Both inverse scores
+condition on the truth formula. Enveda remains a separate acquisition
+read. [Clean present-truth read](../data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/present-truth-dev-window.json)
+
 ### Measured support by factor
 
 | Historical C2 pool | Queries | Scans, dominant instrument | Released peaks per scan, median [IQR] | Nearest measured writer-train similarity, median | Truth-formula rows, full pool / shortlist median | Edited share of truth-formula shortlist |
@@ -524,6 +532,16 @@ predictions, and a new drawing requires its scalar read even when an
 unchanged bag's predictions are reusable.
 
 ### Incumbent shortlist replay
+
+The clean replay controller's `--development` flag accepts native
+query ranges and filters within each range by the signed development
+role. It keeps the original native qids and acquisition ordinals.
+The role ledger binds each panel input manifest, and the replay
+bridges panel qids through `molecule_id`. NP has 1,488 development
+bags and 512 reserved confirmation bags. Report NP development
+on all bags and again on the 1,439 whose truths lie in the signed
+10 ppm precursor window. Compare preserves each query's window flag.
+[Replay controller](../scripts/bench/refit_panel_drive.py)
 
 The first Enveda tranche measures the frozen stage profile and replay
 cost. Exposed incumbent pilots cover the first 128 native bags per
