@@ -21600,3 +21600,43 @@ reads).** Sized by `scripts/kaggle/library_probe.py` (`data/tmp/kaggle_20261120/
     matches would lower both reads, and read as a smaller c with a higher m.
   - 16 of eval's 136 pub C1 queries have only copies of the query as references. The board's copy rate is unknown.
   - The libonly lists are the old submission's, replayed on eval by the critic's responses table.
+
+**Novelty probes for judge's regime (design only, not submitted).** Sized by `scripts/kaggle/novelty_probe.py`
+(`data/tmp/kaggle_20261120/population/novelty_probe.{json,parquet}`), on the exact .510 eval lists with eval's pub mix
+reweighted between far (truth nn_lib < .4) and near truths.
+- Judge's gate g is the median nearest-training-owner Tanimoto of the top-10 rows by kin2 + 2·inverse. Its notebook
+  form needs no new models. The frozen overlay ships `casmi.eval.coverage.library_coverage`, identical to main's: Morgan
+  Tanimoto to the nearest corpus structure with a different key, the function behind nn_lib. The assets ship the
+  same corpus (274,194 structures, same sha256), linked where the function looks in the kernel. kin2 is not in the
+  notebook, so .510's own top 10 issued answers stand in.
+- The substitute tracks the band as judge's does: Spearman with nn_lib is .65 overall, .71 pub, .68 np, .46 e180
+  (judge: .66).
+- Query mask (.510's lists only where g < t) is weak. g < .4 gates 17% of far truths, and g < .5 gates 53% of far
+  truths and 8% of near ones. Eval-like (far share .039) against .30 separates at 1.6σ (t = .4) or 1.8σ (t = .5).
+  Adjacent levels separate at ≤ .7σ.
+- Row mask on each answer's own coverage (answers at or above t become placeholders) is better. A matching answer is
+  the truth, so it reads the far-truth credit f·RR_far exactly, with no near leak at t = .4. The same `w1.py`
+  row-mask machinery applies, plus one coverage call over the 25 issued answers per query.
+
+| far share f | row mask t = .4 | SD | query mask g < .4 | SD |
+|---|---|---|---|---|
+| .039 (eval pub) | .021 | .012 | .014 | .010 |
+| .10 | .053 | .019 | .021 | .012 |
+| .20 | .106 | .025 | .033 | .015 |
+| .30 | .159 | .030 | .045 | .017 |
+
+  - Row-mask separations: .04 against .10 at 1.5σ, .10 against .20 at 1.7σ, .20 against .30 at 1.3σ, .04 against
+    .20 at 3.0σ.
+  - t = .5 is weaker (1.0-1.4σ adjacent), because near truths within .4-.5 dilute it.
+- What each reads:
+  - The row mask reads the population parameter: the far share times .510's RR on far truths (eval .537).
+  - The query mask reads the credit in the regime where a g-gated judge would act. That is the operational quantity,
+    but it is too small to read on this board.
+  - Judge's value in the regime is about (gated share) × .07.
+- Confounds:
+  - f and RR_far are confounded, as a and RR_a are. A board deficit concentrated on far truths reads as a smaller f.
+  - Far truths overlap absent ones. Read it beside `rows_not_pubchem`, which shares the same molecules.
+  - The run-to-run term is ≲ .002.
+- Build cost if approved: a coverage row-mask kind in `w1.py` PROBES (corpus fingerprints in the kernel take about a
+  minute of CPU), its eval identity check in `probe_checks`, and a 1 KB probe dataset. The probes release would need a
+  new version, because `w1.py` lives in it.
