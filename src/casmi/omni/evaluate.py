@@ -33,8 +33,9 @@ is 7.6M identities, about 6M without a molecule record, and records cost about 3
 Scores. A network reads the table in the per-query layout (`TableReader`, the reads' `train.QueryLayout`: per
 query its rows in units of `cands` columns, each row against every spectrum of its query) and scores each row with
 the score its sel ranks: s = sum_x rho_x log p(x | c) + R(c) (`train.QueryRead`; rung 2's plain sum with Q and R
-off), under the device's autocast (`casmi.device.amp_dtype`: bf16, fp16 where the GPU has no native bf16; `score
---read NAME=PATH@PRECISION` chooses). Two kinds of network: an omni run's checkpoint (an ema_<step>.pt, its run's own config)
+off), under fp16 autocast by default (`score --read NAME=PATH@PRECISION` chooses: fp16 is the serving precision and
+about 8x closer to fp32 than bf16 at the same speed, so two reads' comparison carries no bf16 near-tie flips; bf16
+only where training-time parity matters). Two kinds of network: an omni run's checkpoint (an ema_<step>.pt, its run's own config)
 and a rung 2 kinetics checkpoint (`NAME=kin:PATH`) read as the whole model's control reads it (`KIN_NETWORK`: S and E loaded,
 its own gate, no Q and no R, the library's weights dropped, as every omni arm drops them: `train.load_kinetics`).
 The edges are counted once under the kinetics emission's isotope rows (`count`), the reads' window cap the widest.
@@ -69,7 +70,7 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.device import amp_dtype, require_fp32_matmul
+from casmi.device import require_fp32_matmul
 from casmi.e2s import evaluate as e2s_eval
 from casmi.e2s.kpack import PackedSpectra, PackedStore
 from casmi.e2s.ktrain import CostTables, count_universe, keys_of
@@ -408,7 +409,7 @@ class TableReader(otrain.QueryLayout):
         return None if self.raw_peaks is None else self.raw_peaks[name]
 
     def graphs(self, net: OmniModel, pool, amp: torch.dtype) -> None:
-        """`net`'s read graphs at autocast `amp` (`casmi.device.amp_dtype` by default; float32 a reference read),
+        """`net`'s read graphs at autocast `amp` (a `Read`'s: fp16 by default; float32 a reference read),
         replacing the last network's."""
         self.amp_dtype = amp
         super().graphs(net, pool)
@@ -532,13 +533,13 @@ def count_basis(out: Path, adducts: tuple[str, ...]) -> dict:
 @dataclass(frozen=True)
 class Read:
     """One read `score` makes: its scores' name, its network (an omni run's ema_<step>.pt; with `kin`, a rung 2
-    kinetics checkpoint read as `KIN_NETWORK`) and its autocast dtype (None: the device's, `casmi.device.amp_dtype`;
-    float32 a reference read, IEEE fp32 matmuls required)."""
+    kinetics checkpoint read as `KIN_NETWORK`) and its autocast dtype (fp16 by default, the serving precision; bf16
+    as training reads; float32 a reference read, IEEE fp32 matmuls required)."""
 
     name: str
     path: Path
     kin: bool = False
-    amp: torch.dtype | None = None
+    amp: torch.dtype = torch.float16
 
     @classmethod
     def parse(cls, spec: str) -> Read:
@@ -550,6 +551,8 @@ class Read:
         amp = PRECISIONS.get(precision) if at else None
         if amp is not None:  # an "@" that ends in no precision is the path's own
             rest = head
+        else:
+            amp = torch.float16
         if not rest:
             raise ValueError(f"{spec!r}: no checkpoint path")
         kin = rest.startswith("kin:")
@@ -599,7 +602,7 @@ def score(outs: list[Path], reads: list[Read], without_inverse: bool = False) ->
         for read in (r for r in reads if (r.path, r.kin) == (path, kin)):
             g0 = time.monotonic()
             torch.cuda.reset_peak_memory_stats(device)  # each read's own peak, not the process's so far
-            reader.graphs(net, lambda: handle, amp_dtype(device) if read.amp is None else read.amp)
+            reader.graphs(net, lambda: handle, read.amp)
             otrain.prewarm(reader.warm_inputs())
             graphs = time.monotonic() - g0
             if without_inverse and net.inverse is None:

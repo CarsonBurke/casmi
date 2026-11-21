@@ -4,7 +4,7 @@ cache's, featurised into it where absent (`kgroups.records`, as `evaluate.pack` 
 later stage to find; their pack in `--work` is deleted once read, leaving the read's scores.
 
     python -m casmi.omni.serve --table T.parquet --queries Q.parquet --spectra STORE --ckpt ema_2822.pt \
-        --work DIR --out C.parquet [--precision auto] [--workers 4]
+        --work DIR --out C.parquet [--precision fp16] [--workers 4]
 
 T: qid, ik14, smiles, one row per (qid, ik14). Q: qid, spectra (rows of the `SpectrumStore` at STORE). C: per row of
 T in its order, `casmi.omni.evaluate.channels` (qid, ik14, score, ll, r_cell, r_list, prior, spec_max, spec_mean,
@@ -15,7 +15,7 @@ readable spectra (`readable_spectra`: known singly charged adducts, high resolut
 them; the spectra packed with fwd-v2's peak cut and intensity power (`FWD_V2_PACKING`, fixed here so the call needs
 no fwd-v2 checkpoint; a test holds them to it); the records the molecule cache's (`kgroups.records`,
 `evaluate.pack`); the network rebuilt from its checkpoint alone (`evaluate.network`) and read at `--precision`
-(`evaluate.score`; auto: bf16 where native, else fp16, the T4's). STORE's adduct vocabulary must be the network's,
+(`evaluate.score`; fp16 by default, the evaluation's and the T4's). STORE's adduct vocabulary must be the network's,
 whose ids the emission reads: a store that orders them otherwise is refused, not misread.
 """
 
@@ -46,7 +46,7 @@ def readable_queries(queries: pl.DataFrame, spectra, qid_dtype) -> pl.DataFrame:
     return queries.select(pl.col("qid").cast(qid_dtype), spectra=pl.Series(keep, dtype=pl.List(pl.Int64)))
 
 
-def serve(table: Path, queries: Path, store: Path, ckpt: Path, work: Path, out: Path, amp: torch.dtype | None,
+def serve(table: Path, queries: Path, store: Path, ckpt: Path, work: Path, out: Path, amp: torch.dtype,
           workers: int) -> dict:
     """`out`: `table`'s rows' channels under `ckpt` (module docstring); `work` holds the pack and the read."""
     from casmi.spectra import SpectrumStore
@@ -91,11 +91,11 @@ def main() -> None:
     ap.add_argument("--ckpt", type=Path, required=True, help="an omni run's ema_<step>.pt")
     ap.add_argument("--work", type=Path, required=True, help="a directory for the pack and the read")
     ap.add_argument("--out", type=Path, required=True, help="the channels parquet")
-    ap.add_argument("--precision", choices=("auto", *ev.PRECISIONS), default="auto")
+    ap.add_argument("--precision", choices=tuple(ev.PRECISIONS), default="fp16")
     ap.add_argument("--workers", type=int, default=4, help="processes featurising the records")
     args = ap.parse_args()
     paths = {k: getattr(args, k).resolve() for k in ("table", "queries", "store", "ckpt", "work", "out")}
-    print(json.dumps(serve(**paths, amp=ev.PRECISIONS.get(args.precision), workers=args.workers), default=float))
+    print(json.dumps(serve(**paths, amp=ev.PRECISIONS[args.precision], workers=args.workers), default=float))
 
 
 if __name__ == "__main__":

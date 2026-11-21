@@ -109,7 +109,8 @@ def test_table_reader_reads_every_cell_once(toy, tmp_path):  # noqa: F811
 
 
 @pytest.mark.parametrize(("spec", "want"), [
-    ("omni=runs/a/ema_1.pt", ev.Read("omni", Path("runs/a/ema_1.pt"))),
+    ("omni=runs/a/ema_1.pt", ev.Read("omni", Path("runs/a/ema_1.pt"), False, torch.float16)),  # fp16 by default
+    ("tr=runs/a/ema_1.pt@bf16", ev.Read("tr", Path("runs/a/ema_1.pt"), False, torch.bfloat16)),
     ("k=kin:runs/k/ema_2.pt@fp16", ev.Read("k", Path("runs/k/ema_2.pt"), True, torch.float16)),
     ("ref=runs/a/ema_1.pt@fp32", ev.Read("ref", Path("runs/a/ema_1.pt"), False, torch.float32)),
     ("at=runs/x@2026/ema.pt", ev.Read("at", Path("runs/x@2026/ema.pt"))),
