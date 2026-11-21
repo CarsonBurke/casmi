@@ -21495,6 +21495,40 @@ Predictions:
 - P11. Library analogues on clean z: one edit .01-.04, two edits .03-.08. With every half-core sharer withheld,
   analogues are scaffold-distant.
 
+**Series-absent result (CPU; `reach_novel/`, 3,716 CPU-s, peak 2.3 GB; then `novel_distance.py`,
+`novel_fragments.py`, `novel_recombine.py`).** Clean z (z_np 171 + z_other 517 = 688 queries):
+
+| Read | z_np | z_other | clean z |
+|---|---|---|---|
+| A direct@512 (archived .18) | .082 | .213 | .180 |
+| A within 2 edits (top 10) | .135 | .226 | .203 |
+| + library analogues within 2 edits | .146 | .226 | .206 |
+| Library alone, within 2 edits | .035 | 0 | .009 |
+| Truth fragments (BRICS) all seen in A's training | .491 | .854 | .76 |
+| Truth fragments all present among A's 512 draws' fragments | .257 | .637 | .54 |
+| ... among A's top 10 / top 64 | .111 / .152 | .323 / .483 | |
+| ... among A's 512 draws plus the analogues | .275 | .647 | .555 |
+
+- **Predictions.**
+  - P10 held for the direct rate (.180 against .18) and was wrong for edits: +.026 against +.08–.15.
+  - P11 was wrong, too high: library one-edit reach is .003, two-edit .009.
+  - Mates (z_mate, clean): direct .675, within two edits .698, so edits add +.023, inside the band.
+- **Distance.** For clean z truths that A misses, the median best Tanimoto to any of the 512 draws is .44 (z_np)
+  and .47 (z_other), and .35 / .33 within the top 10. Only 16% / 12% have a draw at .7 or above. The analogues are
+  further still (median .29 / .26), although 10% of z_other misses have a library structure at .85 or above that
+  is not within two group edits. The edit set (group attach/detach, redox, moves) cannot bridge these distances.
+- **What was withheld** (`reach_novel/fragments.parquet` lists each truth's unseen fragments). By construction
+  the hold-out withholds every half-core: no training molecule carries a single-cut core of at least half a z
+  truth's heavy atoms. It does not withhold BRICS fragments: 85% of clean z_other truths and 49% of clean z_np
+  truths consist only of fragments in A's training (the hold-out's 1,539 training-flag structures were removed
+  from the count). A's reach does not depend on that: z_other .217 with all fragments seen, .219 with half or more.
+- **Diagnosis.** In the series-absent regime A knows the pieces but not their arrangement. Its own draws hold all
+  of the truth's fragments for 64% of z_other queries and 26% of z_np. A proposer that reassembles the pieces of
+  A's draws (re-forming BRICS bonds under the formula) has a ceiling of about .55 on clean z, three times A's
+  direct .18. Edits and analogue edits cannot reach these truths. Coverage is necessary, not sufficient. The next
+  read enumerates formula-matched BRICS recombinations of the draws' fragments and asks whether the truth is among
+  them and how many candidates there are.
+
 ## 2026-11-20 — Write gate: one distribution over catalogue rows, writes and neither (proposed, predictions)
 
 **Question.** The .510 release places up to 50 c2 writes per query at a fixed bias of −.5. Can a calibrated,
