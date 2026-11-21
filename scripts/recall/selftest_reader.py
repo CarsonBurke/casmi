@@ -4,7 +4,7 @@ Real bags, rosters and row mapping; synthetic embeddings, so the expected answer
 - "oracle": random unit vectors per embedded row; each bag's spectra are its truth's own catalogue vector, so every
   truth has model rank 1, and a served hit exactly when the roster holds it.
 - "keyed": each embedded row's vector is a fixed function of its identity (the database row the embedder reads for
-  a catalogue position, via `CatalogueBlocks`' own mapping; the SMILES for a non-catalogue row), spectra random.
+  a catalogue position, via the embedder's own `dense_of` mapping; the SMILES for a non-catalogue row), spectra random.
   The expected ranks are recomputed from provenance alone (cat_row -> database row through the store, SMILES), not
   through the reader's dense mapping, so a rival mapped to the wrong embedding changes ranks.
 Bags: the first 50 enveda bags, every np bag whose truth the served roster lacks (formula outside the window,
@@ -59,8 +59,7 @@ def build(out: Path, mode: str, roster: Roster, qids: np.ndarray) -> None:
     total = int((ranges[:, 1] - ranges[:, 0]).sum())
     rng = np.random.default_rng(0)
     if mode == "keyed":
-        blocks = embed.CatalogueBlocks(dense, None, ranges)
-        cat = keyed(np.asarray(dense.db_row[dense.rows(blocks.dense_of(np.arange(total)))], np.int64))
+        cat = keyed(np.asarray(dense.db_row[dense.rows(embed.dense_of(ranges, np.arange(total)))], np.int64))
         oth = keyed(smiles_keys(others["smiles"]))
     else:
         cat = rng.standard_normal((total, D)).astype(np.float32)

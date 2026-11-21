@@ -164,25 +164,36 @@ TOWER_SHAPE = InverseShape(spectra=1, rows=1, row_len=8, peaks=1, mols=MOL_CHUNK
                            graph_rows=GRAPH_ROWS, graph_row_len=GRAPH_ROW_LEN)
 
 
-def molecule_chunks(shape: InverseShape, fps: FingerprintStore, graphs: GraphStore, fp_rows: np.ndarray,
-                    graph_rows: np.ndarray) -> list[tuple[torch.Tensor, int]]:
-    """Collated tower batches of these molecules, in order: greedily as many as fit the shape's molecule slots,
-    fingerprint entries and (first-fit decreasing) token rows."""
-    tokens = graphs.atoms(graph_rows) + 1
-    entries = fps.lengths(fp_rows)
-    out, a = [], 0
-    while a < len(fp_rows):
-        b = min(a + shape.mols - 1, len(fp_rows))
+def chunk_plan(shape: InverseShape, tokens: np.ndarray, entries: np.ndarray) -> np.ndarray:
+    """Boundaries (k + 1,) of the tower batches molecules with these graph token and fingerprint entry counts take, in
+    order: greedily as many as fit the shape's molecule slots, fingerprint entries and (first-fit decreasing) token
+    rows."""
+    bounds, a = [0], 0
+    while a < len(tokens):
+        b = min(a + shape.mols - 1, len(tokens))
         b = a + max(1, min(np.searchsorted(np.cumsum(tokens[a:b]), shape.graph_rows * shape.graph_row_len, side="right"),
                            np.searchsorted(np.cumsum(entries[a:b]), shape.entries, side="right")))
         while (pack_first_fit(tokens[a:b], shape.graph_row_len, shape.graph_rows)[0] < 0).any():
             b = a + max(1, (b - a) * 15 // 16)
-        batch = MolBatch(fps.gather(fp_rows[a:b]), np.arange(b - a), None, graphs, graph_rows[a:b])
-        buf, dropped = shape.collate(None, [], batch)
-        assert dropped == 0
-        out.append((buf, b - a))
+        bounds.append(b)
         a = b
-    return out
+    return np.array(bounds, np.int64)
+
+
+def collate_chunk(shape: InverseShape, fps: FingerprintStore, graphs: GraphStore, fp_rows: np.ndarray,
+                  graph_rows: np.ndarray, out: np.ndarray | None = None) -> torch.Tensor:
+    """One tower batch of molecules that fit it (one span of `chunk_plan`), collated into `out` if given."""
+    buf, dropped = shape.collate(None, [], MolBatch(fps.gather(fp_rows), np.arange(len(fp_rows)), None, graphs, graph_rows),
+                                 out=out)
+    assert dropped == 0
+    return buf
+
+
+def molecule_chunks(shape: InverseShape, fps: FingerprintStore, graphs: GraphStore, fp_rows: np.ndarray,
+                    graph_rows: np.ndarray) -> list[tuple[torch.Tensor, int]]:
+    """Collated tower batches of these molecules (`chunk_plan`), in order, with their molecule counts."""
+    bounds = chunk_plan(shape, graphs.atoms(graph_rows) + 1, fps.lengths(fp_rows))
+    return [(collate_chunk(shape, fps, graphs, fp_rows[a:b], graph_rows[a:b]), b - a) for a, b in zip(bounds[:-1], bounds[1:], strict=True)]
 
 
 class JointBlocks(Dataset):

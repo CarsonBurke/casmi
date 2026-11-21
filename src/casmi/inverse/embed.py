@@ -43,6 +43,8 @@ from casmi.inverse.data import FingerprintStore, fp_cache
 from casmi.inverse.novelty import max_tanimoto
 from casmi.inverse.score import (
     TOWER_SHAPE,
+    chunk_plan,
+    collate_chunk,
     embed_spectra,
     joint_functions,
     load_inverse,
@@ -55,10 +57,9 @@ from casmi.usage import Scope
 
 ROOT = Path(__file__).resolve().parents[3]
 EXPORT = ROOT / "data/kaggle/casmi-inverse-catalogue-v1"
-BLOCK = 1 << 14  # molecules per loader item: 4 tower chunks of 4,096 (28 MB each collated), so workers x prefetch
-# items in flight stay under 1 GB; the export reads are memory-mapped CSR slices, cheap per call
-COMMIT = 64  # loader items between progress commits (1M molecules)
-IN_FLIGHT = 2  # embedded items queued for the writer (16 MB each) before the loop waits on it
+BLOCK = 1 << 14  # molecules a chunk plan is made over (a tower chunk never spans two) and a StoreBlocks item holds
+COMMIT = 256  # catalogue chunks between progress commits (~1M molecules)
+IN_FLIGHT = 4  # embedded chunks queued for the writer (4 MB each) before the loop waits on it
 
 
 def offsets(lengths: np.ndarray) -> np.ndarray:
@@ -95,6 +96,21 @@ class Export:
             out.append((values, offsets(lengths["off"])))
         (fp, fp_off), (graph, graph_off) = out
         return FingerprintStore(fp["idx"], fp["val"], fp_off), GraphStore(graph["idx"], graph_off)
+
+    def sizes(self, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Graph tokens (heavy atoms + 1) and fingerprint entries of database rows' records, from the offsets and
+        each graph record's header alone: what `chunk_plan` needs, without reading the records."""
+        which = np.searchsorted(self.ends, rows, side="right")
+        tokens, entries = np.empty(len(rows), np.int64), np.empty(len(rows), np.int64)
+        for shard in np.unique(which):
+            pos = np.flatnonzero(which == shard)
+            spec = self.shards[shard]
+            local = rows[pos] - (self.ends[shard - 1] if shard else 0)
+            fp = shard_columns(self.root / spec["path"], KINDS[FP], spec["rows"])
+            graph = shard_columns(self.root / spec["path"], KINDS[GRAPH], spec["rows"])
+            entries[pos] = fp["off"][local + 1] - fp["off"][local]
+            tokens[pos] = np.asarray(graph["idx"][graph["off"][local]], np.int64) + 1
+        return tokens, entries
 
 
 class Dense:
@@ -135,29 +151,45 @@ def merge(lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
     return np.column_stack([spans_, offsets(spans_[:, 1] - spans_[:, 0])[:-1]])
 
 
-class CatalogueBlocks(Dataset):
-    """The representatives of disjoint dense `ranges` in output order (`merge`), cut into loader items of BLOCK
-    output rows regardless of range boundaries, each collated into tower batches."""
+def dense_of(ranges: np.ndarray, out: np.ndarray) -> np.ndarray:
+    """Dense representatives at output positions `out` of disjoint `ranges` (`merge`)."""
+    k = np.searchsorted(ranges[:, 2], out, side="right") - 1
+    return ranges[k, 0] + out - ranges[k, 2]
 
-    def __init__(self, dense: Dense, export: Export, ranges: np.ndarray, start: int = 0):
-        self.dense, self.export, self.ranges = dense, export, ranges
-        self.total = int((ranges[:, 1] - ranges[:, 0]).sum())
-        self.n_items, self.start = -(-self.total // BLOCK), start
+
+def catalogue_plan(dense: Dense, export: Export, ranges: np.ndarray, workers: int) -> np.ndarray:
+    """Boundaries (output positions) of the catalogue's tower chunks: `chunk_plan` over each BLOCK of output rows,
+    from the records' sizes alone (`Export.sizes`), so the job's loader items are whole chunks known in advance."""
+    total = int((ranges[:, 1] - ranges[:, 0]).sum())
+
+    def block(a: int) -> np.ndarray:
+        b = min(a + BLOCK, total)
+        tokens, entries = export.sizes(np.asarray(dense.db_row[dense.rows(dense_of(ranges, np.arange(a, b)))], np.int64))
+        return a + chunk_plan(TOWER_SHAPE, tokens, entries)[:-1]
+
+    with ThreadPoolExecutor(workers) as pool:
+        parts = list(pool.map(block, range(0, total, BLOCK)))
+    return np.concatenate([*parts, [total]]).astype(np.int64)
+
+
+class CatalogueChunks(Dataset):
+    """The representatives of `ranges` in output order, one loader item per tower chunk of `plan`
+    (`catalogue_plan`), from chunk `start` on."""
+
+    def __init__(self, dense: Dense, export: Export, ranges: np.ndarray, plan: np.ndarray, start: int = 0):
+        self.dense, self.export, self.ranges, self.plan, self.start = dense, export, ranges, plan, start
+        self.n_items = len(plan) - 1
 
     def __len__(self) -> int:
         return self.n_items - self.start
 
-    def dense_of(self, out: np.ndarray) -> np.ndarray:
-        k = np.searchsorted(self.ranges[:, 2], out, side="right") - 1
-        return self.ranges[k, 0] + out - self.ranges[k, 2]
-
     def __getitem__(self, i: int) -> dict:
         i += self.start
-        a, b = i * BLOCK, min((i + 1) * BLOCK, self.total)
-        rows = self.dense.rows(self.dense_of(np.arange(a, b)))
-        fps, graphs = self.export.records(self.dense.db_row[rows].astype(np.int64))
+        a, b = int(self.plan[i]), int(self.plan[i + 1])
+        rows = self.dense.rows(dense_of(self.ranges, np.arange(a, b)))
+        fps, graphs = self.export.records(np.asarray(self.dense.db_row[rows], np.int64))
         n = np.arange(b - a)
-        return {"item": i, "out": a, "n": b - a, "chunks": molecule_chunks(TOWER_SHAPE, fps, graphs, n, n)}
+        return {"item": i, "out": a, "n": b - a, "chunks": [(collate_chunk(TOWER_SHAPE, fps, graphs, n, n), b - a)]}
 
 
 class StoreBlocks(Dataset):
@@ -325,15 +357,17 @@ class RowWriter:
         return {"write_seconds": self.write_seconds, "loop_blocked_on_writes_seconds": self.blocked_seconds}
 
 
-def embed_catalogue(embedder: Embedder, dense: Dense, export: Export, ranges: np.ndarray, out: Path, workers: int,
-                    checkpoint_sha256: str) -> dict:
-    """Embeddings of every representative in `ranges` into out/catalogue.npy (row = range out + offset), resumable
-    from out/catalogue.json (the items committed, in order), which binds the file to its ranges and checkpoint."""
+def embed_catalogue(embedder: Embedder, dense: Dense, export: Export, ranges: np.ndarray, plan: np.ndarray, out: Path,
+                    workers: int, checkpoint_sha256: str) -> dict:
+    """Embeddings of every representative in `ranges` into out/catalogue.npy (row = range out + offset), chunk by
+    chunk of `plan`, resumable from out/catalogue.json (the chunks committed, in order), which binds the file to its
+    rows, plan and checkpoint."""
     total = int((ranges[:, 1] - ranges[:, 0]).sum())
     path, progress = out / "catalogue.npy", out / "catalogue.json"
-    fresh = {"items": 0, "rows": total, "d": embedder.d, "checkpoint_sha256": checkpoint_sha256}
+    fresh = {"items": 0, "rows": total, "chunks": len(plan) - 1, "d": embedder.d, "checkpoint_sha256": checkpoint_sha256}
+    bound = ("rows", "chunks", "d", "checkpoint_sha256")
     state = json.loads(progress.read_text()) if progress.exists() else fresh
-    if {k: state.get(k) for k in ("rows", "d", "checkpoint_sha256")} != {k: fresh[k] for k in ("rows", "d", "checkpoint_sha256")}:
+    if {k: state.get(k) for k in bound} != {k: fresh[k] for k in bound}:
         raise ValueError(f"{progress} is of other ranges or another checkpoint: {state}")
     if path.exists() and not progress.exists():
         raise ValueError(f"{path} exists without its progress record")
@@ -343,7 +377,7 @@ def embed_catalogue(embedder: Embedder, dense: Dense, export: Export, ranges: np
         raise ValueError(f"{path} has shape {emb.shape} {emb.dtype}")
     header = emb.offset
     del emb
-    ds = CatalogueBlocks(dense, export, ranges, state["items"])
+    ds = CatalogueChunks(dense, export, ranges, plan, state["items"])
     started = time.perf_counter()
     with RowWriter(path, header, embedder.d * 2) as writer:
         for item in embedder.items(ds, workers):
@@ -396,11 +430,13 @@ def out_rows(ranges: np.ndarray, dense: np.ndarray) -> np.ndarray:
     return ranges[k, 2] + dense - ranges[k, 0]
 
 
-def prepare(roster_dir: Path, pops: list[str], out: Path, qids: np.ndarray | None = None, workers: int = 4) -> None:
+def prepare(roster_dir: Path, pops: list[str], out: Path, qids: np.ndarray | None = None, workers: int = 4,
+            export_root: Path = EXPORT) -> None:
     """Everything the GPU job reads, staged outside it: the bags (`qids` of `pops`, default all) with their scans'
     spectrum rows, the dense ranges to embed (their +-ppm windows and truth formulas), and their roster rows outside
     the catalogue with their shared-cache rows (a cache miss computed here, not in the lease) and records
-    (`stage_records`). Checks that every catalogue row of their provenance is covered."""
+    (`stage_records`), and the catalogue's tower chunks (`catalogue_plan`, bound to the export by its digest). Checks
+    that every catalogue row of their provenance is covered."""
     out.mkdir(parents=True, exist_ok=True)
     with Scope() as scope:
         roster = Roster.open(roster_dir)
@@ -427,12 +463,16 @@ def prepare(roster_dir: Path, pops: list[str], out: Path, qids: np.ndarray | Non
         stage_records(others["fp_row"].to_numpy(), others["graph_row"].to_numpy(), out / "other_records.npz")
         n_scans = bags["scans"].list.len().to_numpy()
         bags = bags.with_columns(scan_lo=pl.Series(offsets(n_scans)[:-1]), scan_hi=pl.Series(offsets(n_scans)[1:]))
+        export = Export(export_root, roster.store.meta["database"]["sha256"])
+        plan = catalogue_plan(dense, export, ranges, workers)
         np.save(out / "ranges.npy", ranges)
+        np.save(out / "chunks.npy", plan)
         others.write_parquet(out / "other.parquet")
         bags.write_parquet(out / "bags.parquet")
     (out / "prepare.json").write_text(json.dumps({
         "roster": str(roster_dir), "pops": pops, "bags": bags.height, "catalogue_rows": int((ranges[:, 1] - ranges[:, 0]).sum()),
-        "ranges": len(ranges), "other_rows": others.height, "spectra": int(n_scans.sum()),
+        "ranges": len(ranges), "chunks": len(plan) - 1, "export": str(export_root), "export_sha256": export.sha256,
+        "other_rows": others.height, "spectra": int(n_scans.sum()),
         "isomer_build": roster.store.meta["build"], "provenance_manifest_sha256": hashlib.sha256(
             (roster_dir / "provenance/manifest.json").read_bytes()).hexdigest(), "usage": scope.report()}, indent=1) + "\n")
 
@@ -444,13 +484,15 @@ def embed(d: Path, ckpt: Path, device: torch.device, workers: int, export_root: 
     with Scope() as scope:
         roster = Roster.open(prep["roster"])
         export = Export(export_root, roster.store.meta["database"]["sha256"])
-        ranges = np.load(d / "ranges.npy")
+        if export.sha256 != prep["export_sha256"]:
+            raise ValueError("the catalogue's chunk plan was made from another export")
+        ranges, plan = np.load(d / "ranges.npy"), np.load(d / "chunks.npy")
         fps, graphs = staged_records(d / "other_records.npz")
         bags = pl.read_parquet(d / "bags.parquet")
         digest = checkpoint_digest(ckpt)
         model, cfg = load_inverse(ckpt, device)
         embedder = Embedder(model, device)
-        timings = {"catalogue": embed_catalogue(embedder, Dense(roster.store), export, ranges, d, workers, digest)}
+        timings = {"catalogue": embed_catalogue(embedder, Dense(roster.store), export, ranges, plan, d, workers, digest)}
         t = time.perf_counter()
         other = np.empty((len(fps), embedder.d), np.float16)
         for item in embedder.items(StoreBlocks(fps, graphs), workers):
@@ -644,6 +686,7 @@ def main() -> None:
     p.add_argument("--roster", type=Path, default=ROOT / "data/roster/v2")
     p.add_argument("--pops", nargs="+", default=["enveda", "np"])
     p.add_argument("--workers", type=int, default=4)
+    p.add_argument("--export", type=Path, default=EXPORT)
     p.add_argument("out", type=Path)
     e = sub.add_parser("embed", help="embed a prepared directory (GPU)")
     e.add_argument("dir", type=Path)
@@ -657,7 +700,7 @@ def main() -> None:
     r.add_argument("--workers", type=int, default=4)
     args = ap.parse_args()
     if args.cmd == "prepare":
-        prepare(args.roster, args.pops, args.out, workers=args.workers)
+        prepare(args.roster, args.pops, args.out, workers=args.workers, export_root=args.export)
     elif args.cmd == "embed":
         embed(args.dir, args.ckpt, torch.device("cuda"), args.workers, args.export)
     else:

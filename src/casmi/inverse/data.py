@@ -375,7 +375,8 @@ class InverseShape:
     def collate(self, spectra: SpectrumStore, spec_ids: list[int], mols: MolBatch | None,
                 target_hash: np.ndarray | None = None, drop: np.ndarray | None = None,
                 formulas: np.ndarray | None = None, pair_mol: np.ndarray | None = None,
-                pair_pos: np.ndarray | None = None, cross_only: np.ndarray | None = None) -> tuple[torch.Tensor, int]:
+                pair_pos: np.ndarray | None = None, cross_only: np.ndarray | None = None,
+                out: np.ndarray | None = None) -> tuple[torch.Tensor, int]:
         """One flat uint8 batch and how many of `mols` it left out. Spectra go in the first slots (those
         that fit no row are invalid), molecules in their `slots` (molecules beyond the graph rows are
         left out, i.e. invalid). `target_hash` (metric keys of the spectra's true structures) and peak
@@ -384,8 +385,13 @@ class InverseShape:
         are annotated against pair by pair. With shared lists (`pairs`), `pair_mol` (spectra, pairs) holds
         the molecule slot of each list slot (-1: none) and `pair_pos` (spectra,) each spectrum's own slot;
         without them every spectrum's list is its own C slots, as in the training layout. `cross_only`: molecule
-        slots that are negatives of the cross head alone (`mol_cross_only`)."""
-        buf = empty_batch(self).copy()
+        slots that are negatives of the cross head alone (`mol_cross_only`). With `out` (a uint8 buffer of the
+        layout's size, e.g. a slot a loader reuses), the batch is collated there in place of a new buffer."""
+        if out is None:
+            buf = empty_batch(self).copy()
+        else:
+            buf = out
+            np.copyto(buf, empty_batch(self))
         v = self.views(buf)
         n = len(spec_ids)
         assert n <= self.spectra
