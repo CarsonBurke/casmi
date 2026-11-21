@@ -17,7 +17,10 @@ Channels, beside stage 2's (inverse, forward, prior, library, formula):
   c2     c2's native q on every row it scored (`c2_q`), and on the predicted formula's rows alone its PMI and
          formula-conditioned structure prior (`c2_pmi`, `c2_prior`, dc2's served reread). The reread exists on the
          predicted and the truth formula's rows only (0 % of the other 385,509), so on any other formula its presence
-         would mark the truth's formula; the predicted formula's rows are blind.
+         would mark the truth's formula; the predicted formula's rows are blind. PMI and prior are per metric key
+         (`c2_columns`): per drawing, their absence marked the truth.
+  omni's own prior is constant on omni-kin2 (its "scalar" prior is fitted after training as a diagnostic, never
+  served), so OMNIP carries nothing there; PRIOR holds the class and literature inputs it would have read.
 
 Each channel enters as stage 2's scores do (`casmi.rank.feature_exprs`: raw, gap to the query's best, percentile,
 gap to the formula's best, the formula's best against the query's, the formula's mean).
@@ -93,19 +96,28 @@ def shortlist_index(b: Bench) -> tuple[np.ndarray, np.ndarray]:
 
 def c2_columns(b: Bench, n: int) -> pl.DataFrame:
     """Per shortlist row (in its order): c2's native q wherever the bench holds it, and its PMI and prior on the
-    predicted formula's rows alone (`__doc__`)."""
+    predicted formula's rows alone (`__doc__`).
+
+    The reread holds (query, drawing) pairs, and not every drawing of a metric key: a key's shortlist row carries one
+    of its drawings, which is often one the reread left out. Truths have more drawings than rivals (2.3 against 1.2
+    per key on the predicted formula), so a per-drawing join leaves the PMI out on 24% of truth rows against 5% of
+    rivals, and its absence marks the truth. PMI and prior are therefore taken per (query, key), the mean over the
+    key's reread drawings: then 0.1% of truth keys and 0.3% of rivals have none."""
     listed, idx = shortlist_index(b)
-    qi = np.repeat(np.arange(b.queries.height), np.diff(b.query_off))[listed]
-    t = pl.DataFrame({"i": idx, "qid": b.queries["qid"].to_numpy()[qi].astype(np.uint32),
-                      "drawing_id": b.rows["drawing_id"][listed].astype(np.uint32),
-                      "q": b.rows["q"][listed], "predicted": b.rows["predicted_formula"][listed]})
+    qi = np.repeat(np.arange(b.queries.height), np.diff(b.query_off))
+    qid = b.queries["qid"].to_numpy()[qi].astype(np.uint32)
     reread = pl.read_parquet(REREAD).with_columns(pl.col("drawing_id").cast(pl.UInt32))
-    t = t.join(reread, on=["qid", "drawing_id"], how="left", validate="m:1").sort("i")
+    per_key = (pl.DataFrame({"qid": qid, "drawing_id": b.rows["drawing_id"].astype(np.uint32), "key": b.rows["key"]})
+               .join(reread, on=["qid", "drawing_id"], how="inner", validate="m:1")
+               .group_by("qid", "key").agg(pmi=(pl.col("q_cond") - pl.col("q_prior")).mean(),
+                                           prior=pl.col("q_prior").mean()))
+    t = pl.DataFrame({"i": idx, "qid": qid[listed], "key": b.rows["key"][listed], "q": b.rows["q"][listed],
+                      "predicted": b.rows["predicted_formula"][listed]})
+    t = t.join(per_key, on=["qid", "key"], how="left", validate="m:1").sort("i")
     assert t["i"].to_list() == list(range(n)), "a shortlist row without its bench row"
     blind = pl.col("predicted")
-    return t.select(c2_q=pl.col("q").fill_nan(None),
-                    c2_pmi=pl.when(blind).then(pl.col("q_cond") - pl.col("q_prior")),
-                    c2_prior=pl.when(blind).then(pl.col("q_prior")))
+    return t.select(c2_q=pl.col("q").fill_nan(None), c2_pmi=pl.when(blind).then("pmi"),
+                    c2_prior=pl.when(blind).then("prior"))
 
 
 def assemble(omni: str | None) -> Path:
@@ -222,6 +234,11 @@ ARMS = {
     "E": Arm(("OMNI", "PMI", "FORM")),
     "E+P": Arm(OMNI_CORE, "evidence|prior"),
     "A1-c2p": Arm(("OMNI", "OMNIP", "PMI", "C2Q", "PRIOR", "LIB", "FORM")),  # without c2's structure prior
+    # The clean arm A2 taken apart, for the panels where c2 is leaky: omni alone in the readout, the prior alone
+    "O": Arm(("OMNI", "FORM")),
+    "Oe": Arm(("OMNI", "FORM"), pools=E180),
+    "P": Arm(("PRIOR", "LIB", "FORM")),
+    "Pe": Arm(("PRIOR", "LIB", "FORM"), pools=E180),
     # A1 with one family pair kept apart
     "A1-omni*prior": Arm(OMNI_CORE, ("OMNI", "PRIOR")),
     "A1-pmi*prior": Arm(OMNI_CORE, ("PMI", "PRIOR")),
@@ -363,7 +380,8 @@ def panel(omni: str, arms: list[str], table: Path, work: Path) -> None:
     for name in arms:
         if not set(ARMS[name].keep) <= clean:
             raise ValueError(f"arm {name} reads {sorted(set(ARMS[name].keep) - clean)}, not guard-clean on a panel")
-        boosters = [lgb.Booster(model_file=str(OUT / omni / f"{name}_fold{f}.txt")) for f in range(FOLDS)]
+        net = network_of(ARMS[name], omni)
+        boosters = [lgb.Booster(model_file=str(OUT / (net or "base") / f"{name}_fold{f}.txt")) for f in range(FOLDS)]
         x = feats.select(boosters[0].feature_name()).to_numpy()
         s = np.mean([b.predict(x, num_threads=6) for b in boosters], axis=0)
         cands.select(rank.KEYS).with_columns(score=s).write_parquet(table / "scores" / f"readout-{name}-{omni}.parquet")
