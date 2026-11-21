@@ -1758,3 +1758,53 @@ parity and fit/read latency records used in ABLATIONS. Its run folders
 hold just the small ridge weights, paired query RR and measurements.
 [Audit](../data/tmp/bench_20261120/audit.json) ·
 [Timed scorer](../src/casmi/bench/example.py).
+
+`data/tmp/librival_20261121/frozen/` holds the frozen libmatch GBM diagnostic on
+omni-full's bench-v3 S2o-nbL shortlist. `per_query.parquet` has 11,000 rows, one per
+query, roster scope and c2-fusion state, with expected tie RR, reference support and
+NP literature strata (about 75 KiB). `frozen.json` holds paired cell results, input and
+code hashes and resource usage (about 104 KiB). The librival ABLATIONS result consumes
+these tables. [Builder](../scripts/librival/frozen.py).
+
+`data/tmp/librival_20261121/continuous/` binds the cross-collection
+same-identity versus measured-isomer LR experiment. The opportunity
+tables contain 259,318 guarded training pairs and 36,997 benchmark
+pairs (3.1 MiB). The evidence directory retains the model and
+acquisition support, 9,483 query/key LR scores and the separately
+scan-guarded fit table (768 KiB). The three ranker arms hold immutable
+fold receipts, fold boosters and 1,371,319 aligned OOF scores each
+(about 22 MiB per arm). The xpanel directory holds common-support and
+matched per-key errors and the receipt (28 KiB). The paired report and
+11,000 query/scope/fusion rows occupy about 290 KiB. The paired
+reader and omni-full's fusion experiment consume the benchmark
+scores. [Opportunity builder](../scripts/librival/opportunities.py) ·
+[LR learner](../scripts/librival/likelihood.py) ·
+[Fit guard](../scripts/librival/guarded_inputs.py) ·
+[Held confirmation](../scripts/librival/xpanel.py) ·
+[Ranker fit](../scripts/librival/refit.py) ·
+[Paired reader](../scripts/librival/paired.py).
+
+The same run's `eligibility_audit.json` records the metric-key versus standard-ik14
+guard cross-check on 679,638 fit rows (under 1 KiB), consumed by ABLATIONS.
+
+`data/tmp/librival_20261121/continuous/external_guarded.json` stores the
+paired C1/C2/C3 comparisons against omni-full's held-negative
+S2o-nbL vector, by pool, fusion and shortlist scope (about 16 KiB).
+[Reader](../scripts/librival/guarded_compare.py).
+
+`data/tmp/librival_20261121/hard_blockers/` contains the reference-blind
+top-48 nomination join, its guard and source receipt, and 67,917 matched
+training pair rows (about 1.1 MiB). The hard run uses this table for its
+LR fit and the previous benchmark opportunity table for evaluation.
+`data/tmp/librival_20261121/hard/` retains the resulting LR weights,
+guarded and evaluation evidence, the LR ranker fold artifacts, and
+paired RR. Its LIB and masked controls link to the first continuous
+run. The `types/` result adds Bayes factors for both LR variants to
+31 fixed NP C2 non-truth keys and 40 NP C1 truth keys (about 20 KiB).
+The closing ABLATIONS entry consumes these files.
+[Miner](../scripts/librival/hard_blockers.py) ·
+[Type reader](../scripts/librival/rival_types.py).
+
+The hard directory's `prior_lr_pair.json` holds direct paired deltas
+against the original continuous LR on the same 11,000 query/scope/fusion
+rows, with both input digests and resource readings (under 8 KiB).
