@@ -369,9 +369,11 @@ Result: omni's W1 read went from 215 s (182 s of it waiting on the loader) to 44
 ## The board is NP/pub-like, and on NP our gains over the inverse come from the prior and c2 (lead, 2026-11-21)
 
 - **Board:**
-  - np_head read .390, so F = .765 and the e180-like share is about .03 (+-.1).
+  - np_head read .390, so F = .765. The e180-like share is .14 [.08, .23] (CORRECTED from ~.03: the first rule
+    ignored that np_head's credit share depends on truth status; kaggle ABLATIONS 8bfad7a).
   - rows_not_pubchem read .063.
-  - The hidden board is NP/pub-like. Enveda-specific results now weigh little.
+  - The hidden board is mostly NP/pub-like. Enveda-like queries are a minority of about .14: weight Enveda results
+    accordingly, don't ignore them.
   - Details: kaggle's ABLATIONS entry; the joint (a, RR_a, RR_p) posterior is pending there.
 - **NP C2, bench v3 dev, strict, out of fold** (omni-full ABLATIONS 9adaba1). The stack reads .891 (S2o-lm+2q). Building it
   up one group at a time:
@@ -408,3 +410,10 @@ The other recall results:
 - Generated-truth reach on pub is worth about .002 on the board.
 - The e180/pub C3 gap between "in pool" and "scored by stage 1" was a measurement artefact: c2's writes carry no stage-1
   score.
+
+Posterior over the hidden population (kaggle ABLATIONS 8bfad7a), untied | tied deficits:
+- absent share .27 [.12, .47] | .20 [.13, .30];
+- RR_absent .24 | .32;
+- RR_present .62 [.48, .81] | .56 [.48, .63].
+Robust to the tying: the e180 share (.14), the present-truth deficit of about 30% against eval, and the floor
+predictive. The absent-vs-present split depends on the tying. The pub/np split isn't identified.
