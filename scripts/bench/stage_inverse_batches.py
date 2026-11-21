@@ -9,16 +9,21 @@ import multiprocessing as mp
 import os
 from dataclasses import asdict
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
 from time import perf_counter, process_time
 
+import numpy as np
+import polars as pl
 import pyarrow as pa
 import torch
 
 from casmi import receipt, usage
+from casmi.cache import locked
+from casmi.config import parse_config
 from casmi.inverse import train as native
 from casmi.inverse.provenance import file_stat
 from scripts.bench.profile_inverse_loader import low_priority, snapshot
+from scripts.bench.refit_inverse import check_prepared
 
 CODEC = "lz4"
 _WRITER: dict = {}
@@ -51,20 +56,18 @@ def baseline_controls(baseline: Path, prepared: Path, setup: dict, start: int, s
     return controls, {"manifest": receipt.file_digest(manifest_path), "files": signatures}
 
 
-def init_worker(ds, stage: Path, setup: dict, controls: dict[int, str], start: int, stop: int) -> None:
+def init_worker(ds, setup: dict, controls: dict[int, str]) -> None:
     low_priority()
-    _WRITER.update(dataset=ds, stage=stage, setup=setup, controls=controls,
-                   codec=pa.Codec(CODEC), round_trips={start, stop - 1})
+    _WRITER.update(dataset=ds, setup=setup, controls=controls, codec=pa.Codec(CODEC))
 
 
-def stage_one(step: int) -> tuple[str, dict, dict, dict]:
+def stage_one(task: tuple[int, Path, bool]) -> tuple[str, dict, dict, dict]:
+    step, directory, round_trip = task
     ds, setup = _WRITER["dataset"], _WRITER["setup"]
     codec, trusted = _WRITER["codec"], _WRITER["controls"]
     if os.getpriority(os.PRIO_PROCESS, 0) != 19:
         raise ValueError("native staging worker lost nice19")
-    epoch, batch = divmod(step, setup["epoch_batches"])
-    if epoch != ds.epoch:
-        raise ValueError("staging attempts to cross its selected native epoch")
+    ds.epoch, batch = divmod(step, setup["epoch_batches"])
     wall, cpu = perf_counter(), process_time()
     buffer = ds.build(*ds.plan(batch))
     if buffer.device.type != "cpu" or buffer.dtype != torch.uint8 or not buffer.is_contiguous():
@@ -82,12 +85,12 @@ def stage_one(step: int) -> tuple[str, dict, dict, dict]:
     wall, cpu = perf_counter(), process_time()
     compressed = codec.compress(raw)
     packing = (perf_counter() - wall, process_time() - cpu)
-    if step in _WRITER["round_trips"]:
+    if round_trip:
         if not codec.decompress(compressed, raw.size).equals(raw):
             raise ValueError(f"lossless packed archive round trip failed at update {step}")
         extra["round_trip"] = True
     name = f"{step:08d}.{CODEC}"
-    path = _WRITER["stage"] / name
+    path = directory / name
     wall, cpu = perf_counter(), process_time()
     with path.open("xb") as stream:
         if stream.write(compressed) != compressed.size:
@@ -110,53 +113,238 @@ def sync_directory(path: Path) -> None:
         os.close(fd)
 
 
-def stage_batches(a, directory: Path) -> dict:
-    ds, setup = snapshot(a.prepared)
-    start, stop = a.start_step, a.start_step + a.steps
-    if setup["cursor"]["step"] != start or ds.skip + a.steps > len(ds):
-        raise ValueError("staging must cover a contiguous interval starting at the durable checkpoint")
-    controls, baseline = baseline_controls(a.baseline, a.prepared, setup, start, stop)
-    cfg = asdict(ds.cfg)
+def batch_recipe(cfg) -> dict:
+    recipe = asdict(cfg)
     for field in ("workers", "staged_batches"):
-        cfg.pop(field, None)
-    binding = native.kept_from(ds.cfg)
+        recipe.pop(field, None)
+    return recipe
+
+
+def expected_names(start: int, stop: int) -> set[str]:
+    return {f"{step:08d}.{CODEC}" for step in range(start, stop)}
+
+
+def collect_batches(pool, directory: Path, start: int, stop: int, *, verify_digest: bool) -> dict:
     outputs, totals = {}, {}
     workers = usage.Workers()
     running_bytes = 0
-    with mp.get_context("fork").Pool(a.workers, init_worker, (ds, directory, setup, controls, start, stop)) as pool:
-        for name, signed, times, use in pool.imap_unordered(stage_one, range(start, stop), chunksize=1):
-            if name in outputs:
-                raise ValueError(f"native staging emitted a duplicate update: {name}")
-            outputs[name] = signed
-            running_bytes += signed["bytes"]
-            workers.add(use)
-            for key, result in times.items():
-                phase = totals.setdefault(key, {"wall_s_sum": 0.0, "cpu_s": 0.0})
-                phase["wall_s_sum"] += result["wall_s"]
-                phase["cpu_s"] += result["cpu_s"]
-            if len(outputs) == 1 or len(outputs) % 32 == 0 or len(outputs) == a.steps:
-                print(f"staged {len(outputs)}/{a.steps} updates, {running_bytes / 1e6:.1f} MB", flush=True)
-        pool.close()
-        pool.join()
-    expected = {f"{step:08d}.{CODEC}" for step in range(start, stop)}
+    tasks = ((step, directory, step in (start, stop - 1)) for step in range(start, stop))
+    for name, signed, times, use in pool.imap_unordered(stage_one, tasks, chunksize=1):
+        if name in outputs:
+            raise ValueError(f"native staging emitted a duplicate update: {name}")
+        outputs[name] = signed
+        running_bytes += signed["bytes"]
+        workers.add(use)
+        for key, result in times.items():
+            phase = totals.setdefault(key, {"wall_s_sum": 0.0, "cpu_s": 0.0})
+            phase["wall_s_sum"] += result["wall_s"]
+            phase["cpu_s"] += result["cpu_s"]
+        if len(outputs) == 1 or len(outputs) % 64 == 0 or len(outputs) == stop - start:
+            print(f"part {start}:{stop}: {len(outputs)}/{stop - start} updates, {running_bytes / 1e6:.1f} MB",
+                  flush=True)
+    expected = expected_names(start, stop)
     if outputs.keys() != expected or {p.name for p in directory.iterdir()} != expected:
         raise ValueError("the staged namespace does not cover the exact global update interval")
     for name, signed in outputs.items():
         path = directory / name
-        if file_stat(path) != signed["stat"] or receipt.file_digest(path) != {
+        if file_stat(path) != signed["stat"] or (verify_digest and receipt.file_digest(path) != {
             key: signed[key] for key in ("bytes", "sha256")
-        }:
+        }):
             raise ValueError(f"staged update changed during publication: {name}")
+    return {"outputs": outputs, "total_bytes": running_bytes, "worker_phases": totals,
+            "workers_observed": workers.report()["workers"]}
+
+
+def stage_batches(a, directory: Path) -> dict:
+    ds, setup = snapshot(a.prepared)
+    start, stop = a.start_step, a.start_step + a.steps
+    if setup["cursor"]["step"] != start or ds.skip + a.steps > len(ds):
+        raise ValueError("qualification must cover one contiguous interval from the durable checkpoint")
+    controls, baseline = baseline_controls(a.baseline, a.prepared, setup, start, stop)
+    binding = native.kept_from(ds.cfg)
+    with mp.get_context("fork").Pool(a.workers, init_worker, (ds, setup, controls)) as pool:
+        result = collect_batches(pool, directory, start, stop, verify_digest=True)
+        pool.close()
+        pool.join()
     if receipt.file_digest(Path(setup["checkpoint_path"])) != setup["checkpoint"]:
         raise ValueError("the durable checkpoint changed during CPU staging")
     return {
         "format": 1, "codec": CODEC, "start_step": start, "stop_step": stop, "steps_per_epoch": len(ds),
-        "shape": setup["shape"], "batch_bytes": setup["batch_bytes"], "binding": binding, "recipe": cfg,
+        "shape": setup["shape"], "batch_bytes": setup["batch_bytes"], "binding": binding, "recipe": batch_recipe(ds.cfg),
         "prepared": setup["prepared"], "prepared_path": str(a.prepared), "checkpoint": setup["checkpoint"],
-        "cursor": setup["cursor"], "baseline": baseline, "outputs": outputs, "total_bytes": running_bytes,
-        "native_setup": setup["phases"], "worker_phases": totals, "worker_usage": workers.report(),
-        "source": receipt.file_digest(Path(__file__)),
+        "cursor": setup["cursor"], "baseline": baseline, "native_setup": setup["phases"],
+        "source": receipt.file_digest(Path(__file__)), **result,
     }
+
+
+def write_durable(path: Path, value: dict) -> None:
+    receipt.write(path, value)
+    with path.open("rb") as stream:
+        os.fsync(stream.fileno())
+    sync_directory(path.parent)
+
+
+def spool_dataset(prepared: Path, origin: dict):
+    """Reopen the qualified deterministic sampler even if weights advance during production."""
+    if Path(native.__file__).resolve().parents[2] != prepared / "runtime/src":
+        raise ValueError("spooling requires the qualified native runtime on PYTHONPATH")
+    check_prepared(prepared, require_whole_source=True)
+    cfg = parse_config(native.InverseTrainConfig(), ["--config", str(prepared / "config.json")])
+    native.validate_objective_config(cfg)
+    if cfg.objective != "contrastive":
+        raise ValueError("the epoch/index spool requires the independent native contrastive stream")
+    spectra, mols, train, _ = native.training_input(cfg)
+    cfg.model.n_adducts = len(spectra.adducts)
+    groups = native.group_by_mol(np.flatnonzero(train), spectra.mol_id)
+    libs = pl.read_parquet(native.ROOT / "data/corpus/structures.parquet", columns=["mol_id", "libs"])
+    ds = native.ContrastiveBatches(
+        groups, mols, spectra, cfg, cfg.seed, downsampled=libs.filter(pl.col("libs") == pl.lit(["enveda-180"]))["mol_id"].to_numpy(),
+    )
+    ds.shape = native.InverseShape(**origin["shape"])
+    if (batch_recipe(cfg) != origin["recipe"] or native.kept_from(cfg) != origin["binding"]
+            or len(ds) != origin["steps_per_epoch"] or ds.shape.layout()[1] != origin["batch_bytes"]):
+        raise ValueError("the reopened native sampler differs from the signed qualification")
+    return ds
+
+
+def part_directory(root: Path, start: int, stop: int) -> Path:
+    return root / "parts" / f"{start:08d}-{stop:08d}"
+
+
+def commit_part(staging: Path, part: Path, report: dict) -> None:
+    write_durable(staging / "manifest.json", report)
+    staging.rename(part)
+    sync_directory(part.parent)
+
+
+def check_part(path: Path, origin: dict, start: int, stop: int) -> dict:
+    info = read_json(path / "manifest.json")
+    expected = expected_names(start, stop)
+    if (info["qualification"] != origin["qualification"] or info["start_step"] != start
+            or info["stop_step"] != stop or info["batch_count"] != stop - start
+            or info["outputs"].keys() != expected
+            or {p.name for p in path.iterdir()} != expected | {"manifest.json"}):
+        raise ValueError(f"part does not represent the requested contiguous interval: {path}")
+    if sum(record["bytes"] for record in info["outputs"].values()) != info["total_bytes"]:
+        raise ValueError(f"inconsistent compressed part byte count: {path}")
+    for name, entry in info["outputs"].items():
+        if file_stat(path / name) != entry["stat"] or entry["bytes"] != entry["stat"]["size"]:
+            raise ValueError(f"staged part changed: {path / name}")
+    return info
+
+
+def extend_prefix(state: dict, root: Path, path: Path, stop: int) -> None:
+    start = state["stop_step"]
+    part = check_part(path, state, start, stop)
+    chunk_manifest = path / "manifest.json"
+    state["chunks"].append({
+        "start_step": start, "stop_step": stop, "path": str(chunk_manifest.relative_to(root)),
+        **receipt.file_digest(chunk_manifest),
+    })
+    for name, entry in part["outputs"].items():
+        state["outputs"][name] = entry | {"path": str((path / name).relative_to(root))}
+    state["stop_step"] = stop
+    state["batch_count"] = stop - state["start_step"]
+    state["total_bytes"] += part["total_bytes"]
+
+
+def publish_prefix(state: dict, root: Path) -> None:
+    frozen = root / "snapshots" / f"{state['stop_step']:08d}.json"
+    if frozen.exists():
+        if read_json(frozen) != state:
+            raise ValueError(f"an immutable prefix already has different contents: {frozen}")
+    else:
+        write_durable(frozen, state)
+    write_durable(root / "manifest.json", state)
+    print(f"published [{state['start_step']}, {state['stop_step']}) with {state['batch_count']} updates "
+          f"and {state['total_bytes'] / 1e9:.3f} GB", flush=True)
+
+
+def produce_spool(a) -> None:
+    root = a.out
+    root.mkdir(parents=True, exist_ok=True)
+    for name in ("parts", "snapshots"):
+        (root / name).mkdir(exist_ok=True)
+    with locked(root / "producer.lock"):
+        produce_locked(a)
+
+
+def produce_locked(a) -> None:
+    root = a.out
+    qualification = a.reuse_qualification
+    origin_path = qualification / "manifest.json"
+    with usage.Scope(whole=True, interval=.1) as meter:
+        qualified = read_json(origin_path)
+        if (qualified["format"], qualified["codec"], qualified["start_step"]) != (1, CODEC, a.start_step):
+            raise ValueError("the qualification does not bind this spool's starting cursor")
+        if (qualified["prepared"] != receipt.file_digest(a.prepared / "manifest.json")
+                or qualified["baseline"]["manifest"] != receipt.file_digest(a.baseline / "manifest.json")):
+            raise ValueError("the qualification used different sealed inputs or byte controls")
+        target = int(qualified["recipe"]["epochs"] * qualified["steps_per_epoch"])
+        if not a.start_step < qualified["stop_step"] <= target or (
+                a.stop_step is not None and a.stop_step != target):
+            raise ValueError("the requested full stop differs from the qualified native update count")
+        fields = ("format", "codec", "start_step", "steps_per_epoch", "shape", "batch_bytes", "binding",
+                  "recipe", "prepared", "prepared_path", "checkpoint", "cursor", "baseline")
+        state = {key: qualified[key] for key in fields}
+        state |= {"qualification": receipt.file_digest(origin_path), "target_stop_step": target,
+                  "stop_step": a.start_step, "batch_count": 0, "total_bytes": 0, "chunks": [], "outputs": {}}
+        previous = root / "manifest.json"
+        if previous.exists():
+            old = read_json(previous)
+            for part in old["chunks"]:
+                start, stop = state["stop_step"], part["stop_step"]
+                if not start < stop <= target:
+                    raise ValueError("published spool is not a contiguous prefix")
+                extend_prefix(state, root, part_directory(root, start, stop), stop)
+            if state != old:
+                raise ValueError("published spool does not agree with its immutable parts")
+        else:
+            start, stop = a.start_step, qualified["stop_step"]
+            part = part_directory(root, start, stop)
+            if not part.exists():
+                staging = Path(mkdtemp(prefix=f".{part.name}-", dir=part.parent))
+                if qualified["outputs"].keys() != expected_names(start, stop):
+                    raise ValueError("qualification has missing or extra global updates")
+                for name, entry in qualified["outputs"].items():
+                    source = qualification / name
+                    if file_stat(source) != entry["stat"]:
+                        raise ValueError(f"qualified file changed before reuse: {source}")
+                    os.link(source, staging / name)
+                commit_part(staging, part, {
+                    "format": 1, "codec": CODEC, "qualification": state["qualification"],
+                    "start_step": start, "stop_step": stop, "batch_count": stop - start,
+                    "outputs": qualified["outputs"], "total_bytes": qualified["total_bytes"],
+                    "reused_qualification": True,
+                })
+            extend_prefix(state, root, part, stop)
+            publish_prefix(state, root)
+        if state["stop_step"] < target:
+            ds = spool_dataset(a.prepared, state)
+            setup = {"epoch_batches": state["steps_per_epoch"], "batch_bytes": state["batch_bytes"]}
+            source = receipt.file_digest(Path(__file__))
+            with mp.get_context("fork").Pool(a.workers, init_worker, (ds, setup, {})) as pool:
+                while state["stop_step"] < target:
+                    start = state["stop_step"]
+                    stop = min(target, start + a.part_size)
+                    part = part_directory(root, start, stop)
+                    if not part.exists():
+                        staging = Path(mkdtemp(prefix=f".{part.name}-", dir=part.parent))
+                        with usage.Scope(interval=.1) as group:
+                            result = collect_batches(pool, staging, start, stop, verify_digest=False)
+                        commit_part(staging, part, {
+                            "format": 1, "codec": CODEC, "qualification": state["qualification"],
+                            "start_step": start, "stop_step": stop, "batch_count": stop - start,
+                            "source": source, "scope": group.report(), **result,
+                        })
+                    extend_prefix(state, root, part, stop)
+                    publish_prefix(state, root)
+                pool.close()
+                pool.join()
+    write_durable(root / "producer-complete.json", {
+        "manifest": receipt.file_digest(root / "manifest.json"), "batch_count": state["batch_count"],
+        "total_bytes": state["total_bytes"], "scope": meter.report(),
+    })
 
 
 def main() -> None:
@@ -165,16 +353,25 @@ def main() -> None:
         p.add_argument(f"--{name}", type=Path, required=True)
     p.add_argument("--start-step", type=int, required=True)
     p.add_argument("--steps", type=int, default=192)
-    p.add_argument("--workers", type=int, choices=(1, 2), default=2)
+    p.add_argument("--workers", type=int, choices=range(1, 5), default=2)
+    p.add_argument("--reuse-qualification", type=Path, help="grow the full run from the immutable qualification")
+    p.add_argument("--part-size", type=int, default=512)
+    p.add_argument("--stop-step", type=int, help="optional assertion of the exclusive planned native end")
     a = p.parse_args()
     low_priority()
     if os.environ.get("CUDA_VISIBLE_DEVICES") != "":
         p.error("set CUDA_VISIBLE_DEVICES to the empty string for this CPU-only build")
-    if a.start_step < 0 or a.steps < 1:
+    if a.start_step < 0 or a.steps < 1 or a.part_size < 1:
         p.error("provide a nonnegative update start and a positive batch count")
     torch.set_num_threads(1)
     torch.set_num_interop_threads(1)
     a.prepared, a.baseline, a.out = a.prepared.resolve(), a.baseline.resolve(), a.out.resolve()
+    if a.reuse_qualification is not None:
+        a.reuse_qualification = a.reuse_qualification.resolve()
+        produce_spool(a)
+        return
+    if a.workers > 2 or a.stop_step is not None:
+        p.error("qualification uses at most two workers and an explicit batch count")
     if a.out.exists():
         raise FileExistsError(a.out)
     a.out.parent.mkdir(parents=True, exist_ok=True)
