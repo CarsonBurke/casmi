@@ -283,6 +283,10 @@ ARMS |= {f"m1-{k}": Arm(folds="family", rounds=1500, wscale=SCALE, features=k) f
 ARMS |= {"inc-noguide": Arm(features="noguide"), "fam-noguide": Arm(folds="family", features="noguide"),
          "fam-noguide6": Arm(folds="family", features="noguide6"),
          "m1-noguide": Arm(folds="family", rounds=1500, wscale="mean1", features="noguide")}
+# Fit-to-fit noise (lead): the same recipe at another seed (LightGBM's seed drives bagging and feature_fraction
+# draws; deterministic=True and fixed folds make everything else identical, `inc` reproducing S2o-nbL to 2.4e-7).
+ARMS |= {f"inc-s{s}": Arm(params={"seed": s}) for s in (1, 2)}
+ARMS |= {f"fam-m1-s{s}": Arm(folds="family", rounds=2000, wscale="mean1", params={"seed": s}) for s in (1, 2)}
 
 
 def arm_weights(q: pl.DataFrame, arm: Arm) -> dict[int, float]:
@@ -405,7 +409,7 @@ def fit(name: str) -> None:
         comps = [np.load(COMPONENTS / f"{c}.npy", mmap_mode="r") for c in arm.components]
         comp_names = [n for c in arm.components for n in json.loads((COMPONENTS / f"{c}.json").read_text())["names"]]
 
-        params = {**rank.PARAMS, **arm.params, "seed": 0, "num_threads": max(1, THREADS // FOLDS)}
+        params = {**rank.PARAMS, "seed": 0, **arm.params, "num_threads": max(1, THREADS // FOLDS)}
         custom = arm.objective != "lambdarank"
         if custom:
             params = {k: v for k, v in params.items() if k not in ("metric", "eval_at", "lambdarank_truncation_level")}
