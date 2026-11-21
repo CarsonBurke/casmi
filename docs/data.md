@@ -1808,3 +1808,19 @@ coefficients and prevalence reads (`result.json`), EM/oracle prior reads (`run2/
   - `a_<N>/` and `f_<N>/`: A's and F's scores.
   - `read_<N>.{parquet,json}`: the read.
   - `f_queries.parquet`: the hold-out F read's (qid, spec_id), from `runs/one/forward/f0/holdout_bucket/rows.parquet`.
+- `place_v2/`: the slot-fill placement read after the s_gap and coverage fixes, built by
+  `python -m casmi.absent.place` (variants `indep`, `indep_noa`, `indep_nof0`). It holds the same file kinds as
+  `place/`.
+  - `weights_<variant>.json`: the serving scorer (`casmi.absent.slotfill.Weights`), fitted on every dev query by
+    `python -m casmi.absent.place --fit <variant>`. `weights_indep.json` is the ship candidate and reads F0 and A′.
+  - `fit_<variant>.json`: that fit's l2, coefficients and model-against-serve parity.
+- `f0_step4737.pt` (258 MB): F0's EMA weights alone, from `runs/one/forward/f0/step4737/last.pt` (sha256 `ade3f2e6…`),
+  written by `python -m casmi.one.fserve export`. They are what a slot-fill release ships as `f0/f0.pt`.
+- `serve_parity/`: the slot fill's inputs read through the serve path, to compare with the archived offline
+  evidence.
+  - `parity.py`: A′ and c2's prior through `casmi.aligned.serve.likelihoods`. It writes
+    `{aprime,c2}_{bf16,fp16}.parquet` (qid, drawing_id, writer[, prior]), `rows.parquet` (the pairs and their
+    canonical spellings) and `spell/`. `compare.py` writes `compare.json`.
+  - `f0.py`: F0 through `casmi.one.fserve` for the dev queries with qid % 6 == 0. `f0_work/` holds the graphs,
+    packed spectra, instances and `table.parquet`. `f0_ll_{bf16,fp16}.npy` hold the instance log-likelihoods,
+    `f0_filled_*.npy` the dev slot fills, and `f0_{prepare,gpu,compare}.json` the reports.

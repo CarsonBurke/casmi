@@ -21601,7 +21601,7 @@ hypothesis. The fitted model only reorders the hypotheses inside their slots:
   serve time. It has to score every listed row (gaps and ranks are taken against the query's best row of any kind),
   and it needs drawn graphs and fragment tables built on the notebook's CPU and an fp16 port for the T4. A′ uses c2's
   own reader on rows c2 already reads. Two variants run under the same machinery and both splits: `indep_noa` (F0,
-  no A′) and `indep_nof0` (A′, no F0), out `place_ablate/`.
+  no A′) and `indep_nof0` (A′, no F0), out `place_v2/` beside the re-read `indep` (planned as `place_ablate/`).
   - P17: hybrid `indep_nof0`, panel held out, +.003 to +.008, keeping at least half of `indep`'s +.0085.
   - P18: hybrid `indep_noa`, panel held out, +.000 to +.006. A′ is c2's architecture under a series hold-out, so it
     shares more with c2's q than F0 does, but on the chosen formula it is the sharper reader.
