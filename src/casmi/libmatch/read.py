@@ -188,6 +188,8 @@ def main() -> None:
         t = summarise(rr, "stratum", cols)
         print(name, chosen), print(t)
         report[name] = {"w": chosen, "by_stratum": t.to_dicts()}
+    # own-key holdout C1 population: series queries with the truth's own library references kept (guard keys never
+    # train); not the served condition, where panel C1 is 0
     for name in ("np-series_drop_v2", "np-series_rivals_v2"):
         s = series_read(name, a.reader)
         s.write_parquet(a.out / f"{name}_rr.parquet")
@@ -198,6 +200,20 @@ def main() -> None:
         t2 = c2.select(pl.len(), *[pl.col(f"{n}_null_top").mean().round(4) for n in names])
         print(name, "C1 by >= 2 referenced keys"), print(t1), print(name, "C2 (with a referenced rival): null on top"), print(t2)
         report[name] = {"c1": t1.to_dicts(), "c2_null_top": t2.to_dicts()}
+    # served condition (guard spectra and keys withheld): every list is C2; the reader can only demote referenced
+    # rivals below the null. Share of lists with a referenced rival whose null tops them, and rivals above the null.
+    for name in ("np-series_rivals_served_v2", "enveda-series_rivals_served_v2"):
+        if not (CONTROL / f"{name}.parquet").exists():
+            continue
+        sc = scores(name, a.reader)
+        names = scorer_names(sc)
+        per = sc.group_by("li").agg(*[(pl.col(n).filter(pl.col("ci") >= 0) > pl.col(n).filter(pl.col("ci") == -1).first()).sum().alias(n)
+                                      for n in names], (pl.col("ci") >= 0).sum().alias("n_ref")).filter(pl.col("n_ref") > 0)
+        t = per.select(pl.len(), pl.col("n_ref").mean().alias("rivals"),
+                       *[(pl.col(n) == 0).mean().round(4).alias(f"{n}_null_top") for n in names],
+                       *[pl.col(n).mean().round(3).alias(f"{n}_above_null") for n in names])
+        print(name, "served (C2 only)"), print(t)
+        report[name] = t.to_dicts()
     (a.out / "read.json").write_text(json.dumps(report, indent=1, default=str))
 
 

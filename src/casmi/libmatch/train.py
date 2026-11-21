@@ -37,7 +37,8 @@ S_CHOICES = (1, 2, 3, 4, 5, 6)
 K_CHOICES = (1, 2, 4, 8)
 S_EVAL, K_EVAL = 12, 8
 CKPT_S = 240
-EVAL = ("bench_rivals_v2", "bench_drop_v2", "np-series_drop_v2", "np-series_rivals_v2")
+EVAL = ("bench_rivals_v2", "bench_drop_v2", "np-series_drop_v2", "np-series_rivals_v2", "np-series_rivals_served_v2",
+        "enveda-series_rivals_served_v2")
 
 
 class DeviceLists:

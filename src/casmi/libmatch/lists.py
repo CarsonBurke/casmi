@@ -314,9 +314,13 @@ def bench_lists(bench_dev: Path = ROOT / "data/bench/v3/dev", usable: np.ndarray
     return lists
 
 
-def series_lists(panel: str, provenance: str = "drop", seed: int = 0) -> Lists:
+def series_lists(panel: str, provenance: str = "drop", served: bool = False, seed: int = 0) -> Lists:
     """One list per series-panel query (`data/bench/<panel>/v1`): its scans, and every library key of its formula
-    with a reference outside the bag's copies, under a `PROVENANCE` condition for the bag's collections."""
+    with a reference outside the bag's copies, under a `PROVENANCE` condition for the bag's collections.
+
+    `served` withholds the series guard's spectra (`casmi.data.held_panels`), as serving does: no panel truth keeps
+    a reference (effective C1 = 0) and close analogues lose theirs. Without it the truth's own library references
+    stay: an own-key holdout C1 population (the guard's keys never enter training), not the served condition."""
     from casmi.data.library import reference_store
 
     store = reference_store()
@@ -327,6 +331,15 @@ def series_lists(panel: str, provenance: str = "drop", seed: int = 0) -> Lists:
     bags = scans.select("list_id", pl.col("spectrum_row").cast(pl.Int64).alias("row"))
     rows = store_rows().join(st.select("mol_id", "key_id", "formula"), on="mol_id")
     rows = rows.join(bags.select("row"), on="row", how="anti")
+    if served:
+        from casmi.data.held_panels import exclusion
+
+        ex = exclusion()
+        held = np.zeros(len(store), bool)
+        held[: len(ex.spectra)] = ex.spectra
+        # the guard's listed spectra cover corpus rows; its keys cover the library extension rows too
+        guard_keys = st.filter(pl.col("key").is_in(ex.keys.implode()))["key_id"]
+        rows = rows.filter(~pl.Series(held[rows["row"].to_numpy()]) & ~pl.col("key_id").is_in(guard_keys.implode()))
     cands = (q.select("list_id", "formula", pl.col("key").alias("truth_key"))
              .join(st.select("formula", "key", "key_id").unique(), on="formula")
              .with_columns(truth=pl.col("key") == pl.col("truth_key")))
@@ -346,9 +359,11 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("what", choices=("train", "bench", "np-series", "enveda-series"))
     ap.add_argument("--provenance", choices=PROVENANCE, default="rivals")
+    ap.add_argument("--served", action="store_true", help="series panels: withhold the guard's spectra")
     ap.add_argument("--out", type=Path)
     args = ap.parse_args()
-    out = args.out or OUT / (f"{args.what}_v2" if args.what == "train" else f"{args.what}_{args.provenance}_v2")
+    tag = "_served" if args.served else ""
+    out = args.out or OUT / (f"{args.what}_v2" if args.what == "train" else f"{args.what}_{args.provenance}{tag}_v2")
     with usage.Scope() as scope:
         if args.what == "train":
             lists = training_lists()
@@ -356,7 +371,7 @@ def main() -> None:
             usable = np.load(ROOT / "data/libmatch/usable_served.npy")
             lists = bench_lists(usable=usable, provenance=args.provenance)
         else:
-            lists = series_lists(args.what, provenance=args.provenance)
+            lists = series_lists(args.what, provenance=args.provenance, served=args.served)
     args.out = out
     lists.save(args.out)
     nc = np.diff(lists.c_off)

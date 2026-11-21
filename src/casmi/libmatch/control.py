@@ -25,7 +25,8 @@ S_MAX = 4
 K = 4
 N_TRAIN = 60_000
 OUT = ROOT / "data/libmatch/control/v1"
-EVAL = ("bench_rivals_v2", "bench_drop_v2", "np-series_drop_v2", "np-series_rivals_v2")
+EVAL = ("bench_rivals_v2", "bench_drop_v2", "np-series_drop_v2", "np-series_rivals_v2", "np-series_rivals_served_v2",
+        "enveda-series_rivals_served_v2")
 RELATIVE = ("ef_max", "ec_max", "es_max", "ef_scan_mean", "rule")
 
 
