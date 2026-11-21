@@ -613,3 +613,20 @@ spectrum (spec_id, row, explained). It rebuilds in about 540 CPU-s.
 - The median is .88. RIKEN and MS-DIAL have about 38% of spectra below .6, against 4-7% for pluskal and Enveda-180.
 - Its chemistry neutrality was measured on S1 queries, not on training spectra. Check its correlation with
   NP-likeness on your own rows before weighting by it.
+
+## A price is a performance claim: profile it before asking for budget (lead, 2026-11-21)
+Several quotes today were accepted as facts when they were performance bugs:
+- inverse retrains at 30 GPU-min plus 4k CPU-s of spool per arm, with a 37.5 GB spool and no staged path in main's
+  trainer;
+- omni steps of 85 ms that need six CPU loader workers, so runs die for GPU idle whenever the host is loaded;
+- 25-35 min stage-2 fits repeated over about 190 cells.
+Raising CPU priority does not fix loader starvation. A GPU job's scope at CPUWeight 2000 still starved (npchem 22601),
+because the contention is between agents.slice and the rest of the host, not inside the slice.
+Rules:
+1. A request for budget above about 10 GPU-min or 2k CPU-s comes with a profile (where the time goes), what the
+   fastest correct design would cost, and why the current path is or isn't close to it. Work that repeats per arm
+   (staging, binning, keying, canonicalising) is built once per content hash and shared.
+2. GPU training must not depend on spare host CPU. Batches come from packed, memory-mapped or GPU-resident stores,
+   assembled on the GPU, with about 0-1 loader workers.
+3. The current passes: invfast (inverse retrain path), omni2 (omni's input pipeline and compile), ranker (lab fits:
+   Dataset reuse, one model per rung ladder, LightGBM CUDA), writer (a shared cache of canonical drawings).
