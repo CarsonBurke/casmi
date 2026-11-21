@@ -786,3 +786,107 @@ def test_s2o_on_a_frozen_w1_copy_swaps_stage_2_and_adds_the_omni_release(builder
     assert header["features"] == 2 + len(builder.S2O_FEATURES) and header["omni"] == omni
     assert header["omni_ckpt_sha256"] == builder.file_digest(fitted)["sha256"]
     assert (archive / "src/casmi/submit.py").read_text() == "frozen submit.py"
+
+
+FAKE_RUNNER = '''
+import argparse, json, sys
+from pathlib import Path
+p = argparse.ArgumentParser()
+p.add_argument("--spec", type=Path); p.add_argument("--bench-src", type=Path); p.add_argument("--preflight", action="store_true")
+a = p.parse_args()
+import precision_metrics, omni_labelled_precision  # the runner's neighbours
+assert (a.bench_src / "scripts/bench/refit_inverse_scores.py").is_file()
+cfg = json.loads(a.spec.read_text())
+print(json.dumps({k: {f: str((a.spec.parent / v).resolve(strict=True)) for f, v in arm.items()} for k, arm in cfg.items()}))
+'''
+
+
+def test_the_qualification_dataset_carries_the_runner_and_every_input_relative_to_its_manifest(builder, tmp_path, monkeypatch):
+    monkeypatch.setattr(builder, "ROOT", tmp_path)
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], cwd=tmp_path, check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    def write(rel: str, text: str) -> Path:
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    git("init", "-q")
+    write("scripts/serving_parity/t4_qualification.py", FAKE_RUNNER)
+    write("scripts/serving_parity/precision_metrics.py", "")
+    write("scripts/serving_parity/omni_labelled_precision.py", "")
+    write("scripts/serving_parity/unrelated.py", "")
+    write("scripts/bench/refit_inverse_scores.py", "PACK = 1\n")
+    write("src/casmi/omni/evaluate.py", "READ = 1\n")
+    git("add", "-A")
+    git("commit", "-qm", "runner, bench and omni")
+    commit = git("rev-parse", "HEAD")
+    write("src/casmi/omni/evaluate.py", "READ = 2\n")  # the live tree moves on; the pin keeps the committed one
+    git("commit", "-qam", "omni moves on")
+
+    work = tmp_path / "work"
+    omni = work / "omni-archive/src"
+    write("work/omni-archive/src/casmi/omni/evaluate.py", "READ = 1\n")
+    write("work/omni-archive/src/casmi/omni/__pycache__/evaluate.pyc", "bytecode")
+    write("work/runtime/src/casmi/inverse/score.py", "SCORE = 1\n")
+    (work / "runtime/data").symlink_to(tmp_path / "scripts", target_is_directory=True)  # a reader's tree's data/
+    write("work/inverse-pack/blocks/000000.pt", "block")
+    write("work/inverse-pack/manifest.json", "{}")
+    write("work/spectra/meta.parquet", "meta")
+    for name in ("best.pt", "ema_128.pt", "ema_512.pt", "ref.parquet", "ref128.parquet", "ref512.parquet"):
+        write(f"work/{name}", name)
+    write("work/graphs/packed/rows.bin", "shared graphs")
+    for panel in ("p128", "p512"):
+        (work / panel).mkdir()
+        (work / panel / "packed").symlink_to(work / "graphs/packed", target_is_directory=True)  # a farm of links
+        write(f"work/{panel}/spectra/mz.npy", panel)
+    arms = {"inverse": {"src": "runtime/src", "pack": "inverse-pack", "checkpoint": "best.pt", "spectra": "spectra",
+                        "reference": "ref.parquet"},
+            "omni128": {"src": str(omni), "pack": "p128", "checkpoint": "ema_128.pt", "reference": "ref128.parquet"},
+            "omni512": {"src": str(omni), "pack": "p512", "checkpoint": "ema_512.pt", "reference": "ref512.parquet"}}
+    spec = work / "spec.json"
+
+    def stage(slug: str, cfg: dict, pins: dict[str, str]) -> Path:
+        spec.write_text(json.dumps(cfg))
+        builder.stage_qualification(slug, spec, commit, commit[:8], pins, data_root=tmp_path / "shared")
+        return tmp_path / "shared/kaggle" / slug
+
+    pins = {"omni128": commit, "omni512": commit[:10]}
+    with pytest.raises(ValueError, match="needs"):
+        stage("missing", {**arms, "omni512": {k: v for k, v in arms["omni512"].items() if k != "reference"}}, pins)
+    with pytest.raises(ValueError, match="pinned differently"):
+        stage("split", arms, {"omni128": commit})
+    write("work/omni-archive/src/casmi/omni/evaluate.py", "READ = 2\n")
+    with pytest.raises(ValueError, match="is not src at"):
+        stage("drifted", arms, pins)
+    write("work/omni-archive/src/casmi/omni/evaluate.py", "READ = 1\n")
+
+    out = stage("qual", arms, pins)
+    manifest = json.loads((out / builder.QUALIFICATION).read_text())
+    assert manifest["omni128"]["src"] == manifest["omni512"]["src"]  # one copy of a shared source
+    assert len(list((out / "sources").iterdir())) == 2
+    assert (out / manifest["omni128"]["src"] / "casmi/omni/evaluate.py").read_text() == "READ = 1\n"
+    assert not list((out / "sources").rglob("__pycache__"))
+    inverse_root = (out / manifest["inverse"]["src"]).parent
+    assert sorted(p.name for p in inverse_root.iterdir()) == ["src"]  # not the reader tree's data/
+    for arm, fields in manifest.items():
+        for field, rel in fields.items():
+            assert not Path(rel).is_absolute() and (out / rel).exists()
+    assert (out / manifest["omni512"]["pack"] / "packed/rows.bin").read_text() == "shared graphs"
+    assert (out / manifest["inverse"]["checkpoint"]).read_text() == "best.pt"
+    assert sorted(p.name for p in out.glob("*.py")) == sorted(builder.QUALIFICATION_RUNNER)
+    assert (out / "bench/scripts/bench/refit_inverse_scores.py").read_text() == "PACK = 1\n"
+    provenance = json.loads((out / "casmi-t4-provenance.json").read_text())
+    assert provenance["runner"] == provenance["bench"] == commit
+    assert {v["commit"] for v in provenance["sources"].values()} == {commit, None}
+    assert builder.RELEASE in {p.name for p in out.iterdir()}
+
+    git("rm", "-q", "scripts/serving_parity/precision_metrics.py")
+    write("scripts/serving_parity/precision_metrics.py", "raise SystemExit('the preflight fails')\n")
+    git("add", "-A")
+    git("commit", "-qm", "a runner that fails")
+    with pytest.raises(ValueError, match="fails its preflight"):
+        builder.stage_qualification("failing", spec, git("rev-parse", "HEAD"), commit, pins, data_root=tmp_path / "shared")

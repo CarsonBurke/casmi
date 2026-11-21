@@ -63,6 +63,15 @@ release:
     uv run python kaggle/build_assets.py --writer casmi-writer-c2-slotfill --run runs/aligned/c2 --weight 2 \
         --stage policy=slot_fill draws=512 insert=50 bias=-0.5 --aprime runs/aligned/ab/novel-z-a1 \
         --slot-fill data/tmp/writer_20261120/place_v2/weights_indep.json --f0 data/tmp/f0_step4737.pt
+
+`--qualification SLUG --spec SPEC --runner COMMIT --bench COMMIT [--pin ARM=COMMIT ...]` stages gpufast's T4 serving
+qualification (`stage_qualification`): the runner, the bench tree, and every input SPEC names, under a manifest
+relative to itself (`casmi-t4-qualification.json`), which the writer kernel runs after its submission on the commit
+run only:
+
+    uv run python kaggle/build_assets.py --qualification casmi-t4-qualification \
+        --spec data/tmp/gpufast_20261120/t4-serving/sm75-preflight/spec-rehearsal-pinned.json --runner 8188e0d \
+        --bench 2d4fa1f --pin omni128=982efda omni512=982efda f0=f2cf390
 """
 
 from __future__ import annotations
@@ -478,6 +487,18 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
     publish(destination, build)
 
 
+def resolve_commit(name: str) -> str:
+    return subprocess.run(["git", "rev-parse", "--verify", f"{name}^{{commit}}"], cwd=ROOT, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def extract(commit: str, path: str, dst: Path) -> None:
+    """`path` as committed at `commit` (this repository's), under `dst` at its repository-relative place."""
+    tree = subprocess.run(["git", "archive", "--format=tar", commit, path], cwd=ROOT, check=True, capture_output=True)
+    with tarfile.open(fileobj=io.BytesIO(tree.stdout)) as archive:
+        archive.extractall(dst, filter="data")
+
+
 def stage_s2o(out: Path, boosters: Path, omni_commit: str, base: Path) -> dict:
     """Make the frozen W1 copy at `out` serve S2o: `S2O_PATCH` over its source (only over the files it was cut from,
     `base.json` beside it), `boosters`' fold*.txt in place of its stage-2 boosters (whose features must be the frozen
@@ -518,14 +539,11 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str, base: Path) -> dict:
         if qualified != held:
             raise ValueError(f"the W1 tree's {ours} is not the {theirs} omni was qualified with")
         links[theirs] = {"target": ours, "sha256": held}
-    commit = subprocess.run(["git", "rev-parse", "--verify", f"{omni_commit}^{{commit}}"], cwd=ROOT, check=True,
-                            capture_output=True, text=True).stdout.strip()
+    commit = resolve_commit(omni_commit)
     header = {"commit": commit, "src": "src", "ckpt": checkpoint.name, "precision": OMNI_PRECISION, "links": links}
     with tempfile.TemporaryDirectory() as scratch:
         release = Path(scratch) / "omni"
-        tree = subprocess.run(["git", "archive", "--format=tar", commit, "src"], cwd=ROOT, check=True, capture_output=True)
-        with tarfile.open(fileobj=io.BytesIO(tree.stdout)) as archive:
-            archive.extractall(release, filter="data")
+        extract(commit, "src", release)
         if not (release / "src/casmi/omni/evaluate.py").is_file():
             raise ValueError(f"{commit} has no casmi.omni.evaluate")
         snapshot(S2O_PATCH.parent / "omni_pack.py", release / "src/omni_pack.py")
@@ -550,6 +568,98 @@ def stage_s2o(out: Path, boosters: Path, omni_commit: str, base: Path) -> dict:
             "omni_ckpt_sha256": file_digest(checkpoint)["sha256"],
             "omni_pack_sha256": file_digest(S2O_PATCH.parent / "omni_pack.py")["sha256"],
             "patch": {str(f.relative_to(S2O_PATCH)): file_digest(f)["sha256"] for f in sorted(S2O_PATCH.rglob("*.py"))}}
+
+
+QUALIFICATION = "casmi-t4-qualification.json"  # the kernel's marker, and the runner's manifest
+QUALIFICATION_RUNNER = ("t4_qualification.py", "precision_metrics.py", "omni_labelled_precision.py")
+QUALIFICATION_FIELDS = {"inverse": {"src", "pack", "checkpoint", "spectra", "reference"},
+                        **{arm: {"src", "pack", "checkpoint", "reference"} for arm in ("omni128", "omni512", "f0")}}
+
+
+def stage_qualification(slug: str, spec: Path, runner: str, bench: str, pins: dict[str, str],
+                        data_root: Path | None = None) -> None:
+    """Stage the T4 serving qualification dataset `slug`: gpufast's runner (`QUALIFICATION_RUNNER` from
+    scripts/serving_parity at `runner`), the bench tree its inverse arm imports (scripts/bench at `bench`, under
+    bench/), and every input `spec` names (its arms' sources, packs, checkpoints, references and spectra), with the
+    manifest rewritten relative to itself as `QUALIFICATION`, which the kernel finds and runs after its submission.
+
+    An arm in `pins` (arm=commit) reads `src` as committed there, and its spec's source must be exactly that tree;
+    an unpinned arm's source is snapshotted (never what sits beside it: a reader's tree root holds only its src, so a
+    read of the tree's data/ fails here as on Kaggle). Arms on one source share one copy. The staged copy must pass
+    the runner's own preflight from it alone."""
+    if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
+        raise ValueError("qualification slug must be a single dataset name other than assets")
+    cfg = json.loads(spec.read_text())
+    if not cfg or set(cfg) - set(QUALIFICATION_FIELDS):
+        raise ValueError(f"{spec} names arms outside {sorted(QUALIFICATION_FIELDS)}")
+    for arm, fields in cfg.items():
+        if set(fields) != QUALIFICATION_FIELDS[arm]:
+            raise ValueError(f"{spec}'s {arm} needs {sorted(QUALIFICATION_FIELDS[arm])}")
+    if unknown := set(pins) - set(cfg):
+        raise ValueError(f"pins for arms the spec lacks: {sorted(unknown)}")
+    runner, bench = resolve_commit(runner), resolve_commit(bench)
+    pins = {arm: resolve_commit(commit) for arm, commit in pins.items()}
+    sources: dict[Path, str | None] = {}
+    for arm, fields in cfg.items():
+        src = (spec.parent / fields["src"]).resolve(strict=True)
+        if sources.setdefault(src, pins.get(arm)) != pins.get(arm):
+            raise ValueError(f"arms reading {src} are pinned differently")
+
+    def build(out: Path) -> None:
+        with tempfile.TemporaryDirectory() as scratch:
+            extract(runner, "scripts/serving_parity", Path(scratch))
+            for name in QUALIFICATION_RUNNER:
+                snapshot(Path(scratch) / "scripts/serving_parity" / name, out / name)
+        extract(bench, "scripts/bench", out / "bench")
+        if not (out / "bench/scripts/bench/refit_inverse_scores.py").is_file():
+            raise ValueError(f"{bench}'s scripts/bench lacks the signed pack reader")
+        staged_src = {}
+        for src, commit in sources.items():
+            name = f"{len(staged_src)}-{commit[:12]}" if commit else f"{len(staged_src)}-snapshot"
+            target = out / "sources" / name
+            if commit is None:
+                snapshot(src, target / "src", exclude=("__pycache__",))
+            else:
+                extract(commit, "src", target)
+                with tempfile.TemporaryDirectory() as scratch:
+                    snapshot(src, Path(scratch) / "src", exclude=("__pycache__",))
+                    differ = subprocess.run(["diff", "-rq", str(Path(scratch) / "src"), str(target / "src")],
+                                            capture_output=True, text=True)
+                if differ.returncode:
+                    raise ValueError(f"{src} is not src at {commit}:\n{differ.stdout[-2000:]}")
+            staged_src[src] = (target / "src").relative_to(out).as_posix()
+        manifest = {}
+        for arm, fields in cfg.items():
+            manifest[arm] = {}
+            for field, value in fields.items():
+                path = (spec.parent / value).resolve(strict=True)
+                if field == "src":
+                    manifest[arm][field] = staged_src[path]
+                    continue
+                rel = Path("arms") / arm / (field if path.is_dir() else f"{field}{''.join(path.suffixes)}")
+                if path.is_dir():  # a pack may be a farm of links to its parts: each part's own bytes
+                    for part in sorted(path.iterdir()):
+                        snapshot(part.resolve(strict=True), out / rel / part.name)
+                else:
+                    snapshot(path, out / rel)
+                manifest[arm][field] = rel.as_posix()
+        _write_json(out / QUALIFICATION, manifest)
+        _write_json(out / "casmi-t4-provenance.json", {
+            "spec": str(spec.resolve()), "spec_sha256": file_digest(spec)["sha256"], "runner": runner, "bench": bench,
+            "sources": {staged_src[src]: {"from": str(src), "commit": commit} for src, commit in sources.items()}})
+        with tempfile.TemporaryDirectory() as scratch:  # the runner's own resolution, from the staged copy alone
+            env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+            checked = subprocess.run([sys.executable, str(out / QUALIFICATION_RUNNER[0]), "--spec", str(out / QUALIFICATION),
+                                      "--bench-src", str(out / "bench"), "--preflight"], cwd=scratch, env=env,
+                                     capture_output=True, text=True)
+        if checked.returncode:
+            raise ValueError(f"the staged qualification fails its preflight:\n{checked.stderr[-2000:]}")
+        for arm, fields in json.loads(checked.stdout).items():
+            if outside := [v for v in fields.values() if not Path(v).is_relative_to(out.resolve())]:
+                raise ValueError(f"the staged {arm} resolves outside the release: {outside}")
+        _write_json(out / "dataset-metadata.json", {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
+
+    publish((ROOT / "data" if data_root is None else data_root) / "kaggle" / slug, build)
 
 
 WRITER = ROOT / "kaggle/writer/w1.py"
@@ -723,6 +833,12 @@ def main() -> None:
     ap.add_argument("--entropy-reference", type=Path, help="stage the signed native entropy index for the frozen corpus")
     ap.add_argument("--s2o", type=Path, help="frozen W1 copy: S2o's fold boosters in place of its stage 2 (with --omni)")
     ap.add_argument("--omni", help="frozen W1 copy: the commit whose omni source reads S2o's channels (with --s2o)")
+    ap.add_argument("--qualification", metavar="SLUG", help="stage the T4 serving qualification dataset (with --spec)")
+    ap.add_argument("--spec", type=Path, help="qualification: the runner's manifest, naming every arm's inputs")
+    ap.add_argument("--runner", help="qualification: the commit of scripts/serving_parity's runner")
+    ap.add_argument("--bench", help="qualification: the commit of scripts/bench, which the inverse arm imports")
+    ap.add_argument("--pin", nargs="*", default=[], metavar="ARM=COMMIT",
+                    help="qualification: arms whose source is src at a commit (checked against the spec's)")
     ap.add_argument("--mode", default="ranker", choices=["ranker", "prior", "np-prior", "np-last"])
     ap.add_argument("--data", nargs="*", default=[])
     ap.add_argument("--data-root", type=Path, help="shared data directory for staged output and overlay inputs")
@@ -744,8 +860,16 @@ def main() -> None:
         ap.error("--commit-queries requires --writer")
     if args.probe_release and (args.writer or args.overlay):
         ap.error("a probe dataset is staged on its own")
-    if args.data_root is not None and not (args.overlay or args.writer or args.probe_release):
-        ap.error("--data-root requires --overlay, --writer or --probe-release")
+    if args.data_root is not None and not (args.overlay or args.writer or args.probe_release or args.qualification):
+        ap.error("--data-root requires --overlay, --writer, --probe-release or --qualification")
+    if args.qualification:
+        if args.spec is None or args.runner is None or args.bench is None:
+            ap.error("--qualification requires --spec, --runner and --bench")
+        if args.writer or args.overlay or args.probe_release:
+            ap.error("a qualification dataset is staged on its own")
+        stage_qualification(args.qualification, args.spec, args.runner, args.bench,
+                            dict(x.split("=", 1) for x in args.pin), data_root=args.data_root)
+        return
     if args.probe_release:
         stage_probe(args.probe_release, args.probe, data_root=args.data_root)
         return
