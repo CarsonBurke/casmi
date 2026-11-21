@@ -22614,7 +22614,23 @@ truths (-.061).
 +.04, falsified below +.005; S1 +.005; panels same sign as W1):
 - top1 +.008 is not falsified, but its interval includes 0.
 - S1 +.0085 is inside its range.
-- Panels are pending (jobs 22618, 22619).
+- Panels: mixed, and not the same sign as W1 overall (below).
+
+**Panels** (RR, m1 minus omni-kin2, 90% query bootstrap; jobs 22618,
+22619, np-roster 262 s / 2.83 GiB anonymous, enveda-roster 316 s /
+2.51 GiB). Split by the series v1 query's truth NP-database membership.
+Script `data/tmp/omniscale_20261120/panel_strata.py`, output
+`panel_strata.json`.
+
+| panel | stratum | n | m1 | omni-kin2 | m1 - omni-kin2 |
+|---|---|---|---|---|---|
+| np-roster (NP-series QTOF) | NP-db members | 1,384 | .6872 | .6910 | -.0038 [-.0127, +.0050] |
+| np-roster | non-members | 616 | .6511 | .6623 | -.0112 [-.0246, +.0023] |
+| enveda-roster | non-members (all) | 2,000 | .9874 | .9844 | **+.0030 [+.0008, +.0053]** |
+
+The NP-series panel leans the same way as W1's np cells, negative and
+largest on non-members, though neither stratum resolves. The enveda
+roster gains a little.
 
 But m1 does not win as a whole. It gains on pub NP-member truths and
 loses on the NP series. The np/C3 loss excludes 0 at 90%, out of seven
