@@ -9,9 +9,11 @@ Tanimoto to those candidates, aggregated over the neighbours in a link set (max 
 The link set, T, the aggregation, lam and mu are selected per fold on the other folds' queries (5 folds over
 truth families: components of the np-ex truth graph under one-edit or Tanimoto >= .7), and the paired delta is
 resampled by family. Scopes: all rows and known-only rows (catalogued or truth), each with its own neighbour
-messages (a known-only test candidate set means known-only neighbour candidates). Arms: `inverse` (every neighbour
-speaks with its inverse posterior) and `c1-library` (C1 neighbours send their library hit, stood in for by their
-truth: an upper bracket). Rows outside the per-query top-2000 targets keep their base score.
+messages (a known-only test candidate set means known-only neighbour candidates). Arms (`ARMS`): neighbours speak
+with their inverse posterior (`inverse`) or their inverse + catalogue-prior posterior (`stack-messages`); the
+`*c1-library` variants let C1 neighbours send their library hit, stood in for by their truth (an upper bracket); and
+`oracle` sends every neighbour's truth. Each is read over the bare inverse and over the cross-fitted inverse + prior
+stack. Rows outside the per-query top-2000 targets keep their base score.
 """
 
 from __future__ import annotations
@@ -70,12 +72,23 @@ def families(qids: np.ndarray) -> np.ndarray:
     return np.array([root[int(q)] for q in qids])
 
 
+ARMS = {
+    # arm: (message source for every neighbour, C1 neighbours send their truth instead)
+    "inverse": ("inverse", False),
+    "c1-library": ("inverse", True),
+    "stack-messages": ("stack", False),
+    "stack-c1-library": ("stack", True),
+    "oracle": ("truth", True),
+}
+
+
 def messages(rel: pl.DataFrame, structures: pl.DataFrame, scope: str, arm: str, temp: float) -> pl.DataFrame:
     """Per (qid, ordinal, neighbour): message-weighted edit and Tanimoto."""
-    s = structures.filter(pl.col("known_scope") == (scope == "known"))
-    if arm == "c1-library":
-        c1 = structures.filter(pl.col("known_scope").is_null())
-        s = pl.concat([s.join(c1.select("qid"), on="qid", how="anti"), c1])
+    source, c1_truth = ARMS[arm]
+    s = structures.filter((pl.col("source") == source) & ((pl.col("scope") == scope) | pl.col("scope").is_null()))
+    if c1_truth:
+        c1 = structures.filter((pl.col("source") == "truth") & (pl.col("neighbour_cls") == "C1"))
+        s = pl.concat([s.join(c1.select("qid"), on="qid", how="anti"), c1]) if source != "truth" else s
     s = s.with_columns(w=((pl.col("z") - pl.col("z").max().over("qid")) / temp).exp())
     s = s.with_columns(w=pl.col("w") / pl.col("w").sum().over("qid")).select(neighbour="qid", slot="slot", w="w")
     return (rel.join(s.with_columns(pl.col("neighbour").cast(pl.Int32)), on=["neighbour", "slot"])
@@ -155,7 +168,7 @@ def main() -> None:
     ap.add_argument("--inputs", type=Path, required=True, help="realistic_inputs.py output, with rel.parquet")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--links", type=Path, help="directed (qid, neighbour, score, label) replacing the eval links (placebo)")
-    ap.add_argument("--arms", nargs="+", default=["inverse", "c1-library"])
+    ap.add_argument("--arms", nargs="+", default=list(ARMS), choices=list(ARMS))
     args = ap.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     targets = pl.read_parquet(args.inputs / "targets.parquet", columns=["qid", "ordinal", "in_all", "in_known"])
