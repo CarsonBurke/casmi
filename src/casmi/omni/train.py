@@ -1362,7 +1362,7 @@ def inputs(cfg: OConfig, log=print) -> Inputs:
     pack = None
     if cfg.step_pack:
         pack = odata.StepPack(Path(cfg.step_pack))
-        pack.check(plan_digests(plan.info), rows_id(groups / "packed"), cfg.steps)
+        pack.check(plan_digests(plan.info), rows_id(groups / "packed"), groups / "packed", cfg.steps)
         log(f"step pack: {cfg.step_pack}, {len(pack.rows)} records over {len(pack.off) - 1} steps")
     log(f"plan: {json.dumps(plan.info)}; S2 structures dropped from training lists: {g.dropped_s2}; held-out panels' spectra excluded: {g.excluded}, list rows {g.guarded} ({cfg.exclude or 'none'}); steps "
         f"{cfg.steps}, read every {cfg.read_every}, cull after {cfg.cull_after}")
@@ -2669,6 +2669,8 @@ def pack(cfg: OConfig, log=print) -> None:
     t0 = time.monotonic()
     if not cfg.step_pack:
         raise ValueError("the pack stage writes --step-pack: give its directory")
+    if cfg.lattice:
+        raise ValueError("lattice rows read the store's records by row: a step pack does not serve them")
     groups = Path(cfg.groups)
     inp = inputs(replace(cfg, step_pack=""), log)
     plan, run = inp.plan, inp.cfg

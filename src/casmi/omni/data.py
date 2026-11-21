@@ -920,40 +920,55 @@ class StepPack:
     @classmethod
     def build(cls, out: Path, store: PackedStore, rows: list[np.ndarray], info: dict, log=None) -> StepPack:
         """The pack at `out` (which must not exist) of `rows` (step s's distinct rows of `store`, ascending), with
-        `info` (the plan digests and store rows id `check` compares; the gather's tallies are added): gathered byte
-        for byte into a new store (`kpack.append_store`: concurrent coalesced reads; the store's formulas are
-        already in mass order and its pair codes come out the same). Built beside (`.partial`), synced, renamed."""
+        `info` (what `check` compares; the build's tallies are added). Gathered as the store reads fastest: every
+        record once a copy, in ascending row order (`kpack.append_store`: one sweep of each column file; the
+        store's formulas are already in mass order and its pair codes come out the same, so each is byte for byte
+        the store's), then put in step order (`kpack.permute_store`: an external sort, sequential reads and writes).
+        Gathered in step order directly, each block of the gather is a step's scattered rows, the reads the pack
+        exists to avoid: m1's first pack read 149 GB from disk for its 36 GB. Built beside (`.partial`), synced,
+        renamed."""
         import os
         import shutil
 
-        from casmi.e2s.kpack import append_store, pack_store
+        from casmi.e2s.kpack import append_store, pack_store, permute_store
 
+        t0 = time.monotonic()
         out = Path(out)
         if out.exists():
             raise ValueError(f"{out} exists: a step pack is built once per plan")
         part = out.with_name(out.name + ".partial")
         shutil.rmtree(part, ignore_errors=True)
         part.mkdir(parents=True)
-        flat = np.concatenate(rows) if rows else np.zeros(0, np.int64)
-        pack_store([], part / "packed")
-        gather = {}
-        append_store(part / "packed", store, flat, log=gather.update)
+        flat = (np.concatenate(rows) if rows else np.zeros(0, np.int64)).astype(np.int64)
+        by_row = np.argsort(flat, kind="stable")
+        pack_store([], part / "sorted")
+        tally = {"gather": {}, "permute": {}}
+        append_store(part / "sorted", store, flat[by_row], log=tally["gather"].update)
+        to_step = np.empty(len(flat), np.int64)
+        to_step[by_row] = np.arange(len(flat))  # step order's record j is the sorted store's record to_step[j]
+        permute_store(part / "sorted", part / "packed", to_step, log=tally["permute"].update)
+        shutil.rmtree(part / "sorted")
         np.save(part / "off.npy", np.r_[0, np.cumsum([len(r) for r in rows])].astype(np.int64))
-        np.save(part / "rows.npy", flat.astype(np.int64))
-        (part / "pack.json").write_text(json.dumps(info | {"records": len(flat), "gather": gather}, indent=1,
-                                                   default=float) + "\n")
+        np.save(part / "rows.npy", flat)
+        info = info | {"records": len(flat), "build": tally | {"seconds": time.monotonic() - t0}}
+        (part / "pack.json").write_text(json.dumps(info, indent=1, default=float) + "\n")
         for f in ("off.npy", "rows.npy", "pack.json"):
             with open(part / f, "rb") as h:
                 os.fsync(h.fileno())
         part.rename(out)
+        fd = os.open(out.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
         if log is not None:
-            log(info | {"records": len(flat), "gather": gather})
+            log(info)
         return cls(out)
 
-    def check(self, digests: list, rows_id: str | None, steps: int) -> None:
-        """Refuses the pack unless it was built for these plan digests and store rows id, over `steps` steps at
-        least."""
-        want = {"digests": list(digests), "rows_id": rows_id}
+    def check(self, digests: list, rows_id: str | None, store: Path, steps: int) -> None:
+        """Refuses the pack unless it was built for these plan digests, of the store at `store` with this rows id,
+        over `steps` steps at least."""
+        want = {"digests": list(digests), "rows_id": rows_id, "store": str(Path(store).resolve())}
         have = {k: self.info.get(k) for k in want}
         if have != want:
             raise ValueError(f"{self.path} was packed for {have}, not this run's {want}: rebuild it (`train pack`)")

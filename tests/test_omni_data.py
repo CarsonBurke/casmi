@@ -932,10 +932,10 @@ def test_a_step_pack_collates_every_step_byte_for_byte_as_the_store(kg, units, t
     assert len(rows) == cfg.steps and all((np.diff(r) > 0).all() for r in rows)
     flat = np.concatenate(rows)
     assert len(flat) > len(np.unique(flat))  # steps share rows: each packs its own copy
-    info = {"digests": list(plan_digests(plan.info)), "rows_id": None}
+    info = {"digests": list(plan_digests(plan.info)), "rows_id": None, "store": str(tmp_path.resolve())}
     pack = odata.StepPack.build(tmp_path / "pack", store, rows, info)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["pack"]
-    pack.check(plan_digests(plan.info), None, cfg.steps)
+    pack.check(plan_digests(plan.info), None, tmp_path, cfg.steps)
     for a, b, rank, shapes in stages:  # into zeroed buffers: rung 1's own batches leave their padding unwritten
         plain = odata.OmniStepBatches(plan, [OmniCollator(store, ps, sh, g, lists) for sh in shapes], a, b, rank)
         over = odata.OmniStepBatches(plan, [OmniCollator(store, ps, sh, g, lists, pack=pack) for sh in shapes], a, b,
@@ -948,11 +948,13 @@ def test_a_step_pack_collates_every_step_byte_for_byte_as_the_store(kg, units, t
                          for c in (plain, over))
             np.testing.assert_array_equal(got, want, err_msg=f"step {s}")
     with pytest.raises(ValueError, match="rebuild"):
-        pack.check(("other", None, None), None, cfg.steps)
+        pack.check(("other", None, None), None, tmp_path, cfg.steps)
     with pytest.raises(ValueError, match="rebuild"):
-        pack.check(plan_digests(plan.info), "r1", cfg.steps)
+        pack.check(plan_digests(plan.info), "r1", tmp_path, cfg.steps)
+    with pytest.raises(ValueError, match="rebuild"):
+        pack.check(plan_digests(plan.info), None, tmp_path / "pack", cfg.steps)
     with pytest.raises(ValueError, match="steps"):
-        pack.check(plan_digests(plan.info), None, cfg.steps + 1)
+        pack.check(plan_digests(plan.info), None, tmp_path, cfg.steps + 1)
     absent = np.setdiff1d(np.arange(len(store)), rows[0])[:1]
     with pytest.raises(ValueError, match="does not hold"):
         pack.of(0, absent)
