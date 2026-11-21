@@ -457,7 +457,7 @@ def slot_filled(out: pl.DataFrame, raw: pl.DataFrame, weights: Path) -> tuple[pl
     report = {"variant": w.variant, "rows": filled.height, "hypotheses": int(filled["hyp"].sum()),
               "moved_rows": moved.height, "queries_moved": moved["qid"].n_unique(),
               "moved_in_best": int((top["slot_fill"] != top["release"]).sum()),
-              "coverage": {c: float(filled.filter("hyp")[c].is_not_null().mean()) for c in ("q", "prior", "a", "f0", "s")}}
+              "coverage": {c: float(filled.filter("hyp")[c].is_not_null().mean() or 0.0) for c in ("q", "prior", "a", "f0", "s")}}
     return out.update(filled.select(*KEYS, score="slot_fill"), on=KEYS), report
 
 
@@ -587,6 +587,10 @@ def served_answers(ranked: pl.DataFrame, queries: pl.DataFrame, spectra: Spectru
                                      "queries_with_new": made.filter(~pl.col("row"))["qid"].n_unique(), "insert": insert, "bias": bias}
     stage = Stage(ranked, made, group, insert, bias)
     out = POLICIES[policy](stage).select(ANSWERS)
+    del served  # c2 is read; the slot fill's readers (A', F0) get the GPU's memory
+    import torch
+
+    torch.cuda.empty_cache()
     if fill is not None:
         out, report["slot_fill"] = served_slot_fill(fill, queries, spectra, stage, short, out, scores, formulas,
                                                     work, workers)
@@ -635,6 +639,8 @@ def main() -> None:
     ap.add_argument("--out", type=Path, required=True, help="the answers' table: qid, ik14, smiles, score")
     args = ap.parse_args()
     fill = None
+    if args.policy != "slot_fill" and (args.aprime or args.slot_fill or args.f0):
+        ap.error("--aprime, --slot-fill and --f0 belong to the slot_fill policy")
     if args.policy == "slot_fill":
         if args.aprime is None or args.slot_fill is None:
             ap.error("slot_fill needs --aprime and --slot-fill")
