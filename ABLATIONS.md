@@ -22405,3 +22405,13 @@ Regime: strict HELD_EXCLUDE, bench v3 dev, stand-in population at .198, paired 9
 - Nothing already computed separates kinds on the queries where it would pay. New evidence would have to be a new measurement, not a re-weighting of F0, omni or libmatch outputs.
 
 **Host cost.** CPU only, 0 GPU. The cgroup watcher polled a path that did not exist, so peak and CPU were not captured. The jobs ran under a 2 GB cap without hitting it; wall time was not measured.
+
+### 2026-11-20 · omni-full: regime-aware decision layer · closed
+
+Regime: strict HELD_EXCLUDE, bench v3 dev.
+
+The line is closed with the lead's agreement:
+- On the queries where the readout fails, the existing channels hold no more kind information than they already supply (per-channel AUC .54-.70, library LLR .63). The gate's .72-.75 is what they carry jointly, and it is consumed overconfidently.
+- The confidence-conditioned coefficient did not clear +.005 on S2o-lm.
+- The regime layer's value (shuffle control +.028 to +.032, oracle +.073 to +.076) needs a new measurement that is informative on those failures. It is not reachable by modelling the current outputs.
+- `scripts/omni/regime.py` stays as the evaluation harness. It will be rerun once with the board's posterior (`--posterior`) when kaggle's lands.
