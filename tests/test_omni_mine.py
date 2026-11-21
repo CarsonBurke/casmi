@@ -19,6 +19,7 @@ from casmi.omni.mine import (
     GEN_SHARE,
     allocate,
     append,
+    lists,
     margins,
     round_lists,
     table,
@@ -126,6 +127,70 @@ def test_table_puts_each_querys_truth_first_then_its_groups_candidates(tmp_path)
     build = json.loads((d / "build.json").read_text())
     assert pl.read_parquet(d / "queries.parquet")["spectra"].to_list() == [[1]] and build["instances"] == 13
     assert build["edges_base"] == str(tmp_path / "e.npz")
+
+
+def test_slice_rows_are_catalogue_rows_of_the_uniform_stratum_and_hard_rows_by_margin():
+    """`widen`'s rows (src "slice") are uniform draws over the same catalogue: hard by margin like any row, and
+    otherwise in the catalogue stratum beside the draw's uniform rows."""
+    extra = pl.DataFrame({"cand": [13, 14, 15], "group": [3] * 3, "src": ["slice"] * 3, "kind": [MINED] * 3,
+                          "owner": [-1] * 3, "row": [500, 501, 502], "key": list("NOP"), "prow": [70, 71, 72],
+                          "featurised": [True] * 3, "drawn": [False] * 3})
+    pool = pl.concat([POOL, extra])
+    budget = np.array([0, 0, 0, 12])
+    t, stats = round_lists(budget, pool, GROUPS_T, mg(c14=5.0, c3=0.5), TRUTHS, hard_share=0.5)
+    assert t["row"].head(2).to_list() == [501, 200] and stats["hard_by_src"] == {"slice": 1, "near": 1}
+    cat = t.filter(pl.col("row").is_between(300, 304) | pl.col("row").is_in([500, 502]))
+    # Every featurised uniform and slice row left, one stratum: the catalogue less its one hard catalogue row.
+    assert cat.height == 6 and np.allclose(cat["logw"].to_numpy(), math.log(998 / 6))
+
+
+def test_a_table_of_one_source_reads_its_groups_queries_only(tmp_path):
+    dest, out = tmp_path / "store", tmp_path / "work"
+    for d in (dest / "packed", tmp_path / "spec" / "spectra", out):
+        d.mkdir(parents=True)
+    (dest / "packed/packed.json").write_text(json.dumps({"molecules": 500, "rows_id": "r1"}))
+    extra = POOL.filter(pl.col("src") == "uniform").head(2).with_columns(
+        cand=pl.Series([20, 21]), group=pl.lit(4, pl.Int64), src=pl.lit("slice"), row=pl.Series([600, 601]))
+    pl.concat([POOL, extra]).write_parquet(dest / "pool.parquet")
+    pl.DataFrame({"qid": [0, 1, 2], "mol_id": [7, 8, 9], "group": [3, 3, 4], "spectra": [[1], [5], [6]],
+                  "truth_row": [10, 11, 12]}, schema_overrides={"qid": pl.UInt32}).write_parquet(out / "queries.parquet")
+    t = pl.read_parquet(table(out, dest, tmp_path / "spec", "s", src="slice") / "table.parquet")
+    assert t["qid"].unique().to_list() == [2] and t["row"].to_list() == [12, 600, 601]
+
+
+def test_lists_merge_the_margins_of_a_second_table_and_refuse_a_candidate_scored_twice(tmp_path, monkeypatch):
+    import casmi.omni.mine as mine
+
+    dest, out = tmp_path / "store", tmp_path / "work"
+    dest.mkdir()
+    extra = pl.DataFrame({"cand": [13], "group": [3], "src": ["slice"], "kind": [MINED], "owner": [-1], "row": [500],
+                          "key": ["N"], "prow": [70], "featurised": [True], "drawn": [False]})
+    pl.concat([POOL, extra]).write_parquet(dest / "pool.parquet")
+    GROUPS_T.write_parquet(dest / "groups.parquet")
+
+    class G:  # one list group (3) of four non-truth rows and two truths
+        g_off = np.array([0, 0, 0, 0, 6])
+        l_kind = np.array([0, 0, 1, 1, 1, 1])
+        l_drawn = np.array([True, False, False, False, False, False])
+
+    monkeypatch.setattr(mine, "load_groups", lambda groups: (G, None, None))
+
+    def scored(name, cands, scores):
+        d = out / name
+        (d / "scores").mkdir(parents=True)
+        t = pl.DataFrame({"qid": [0] * (len(cands) + 1), "group": [3] * (len(cands) + 1), "cand": [-1, *cands],
+                          "is_true": [True] + [False] * len(cands)}, schema_overrides={"qid": pl.UInt32})
+        t.write_parquet(d / "table.parquet")
+        pl.DataFrame({"qid": t["qid"], "score": [0.0, *scores]}).write_parquet(d / "scores" / "r.parquet")
+
+    scored("base", [0, 3], [1.0, -2.0])
+    scored("wide", [13], [4.0])
+    lists(out, dest, "base", "r", also=[("wide", "r")], out_name="r1")
+    t = pl.read_parquet(dest / "lists_r1.parquet")
+    assert t["row"].head(2).to_list() == [500, 100]  # the slice row's margin (4) above the list row's (1)
+    scored("again", [13], [1.0])
+    with pytest.raises(AssertionError, match="two tables"):
+        lists(out, dest, "wide", "r", also=[("again", "r")], out_name="r2")
 
 
 def test_tanimoto_max_over_uint64_words():
