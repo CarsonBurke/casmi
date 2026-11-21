@@ -349,7 +349,8 @@ def omni_channels(release: Path, table: pl.DataFrame, queries: pl.DataFrame, qst
 
     The tree is copied beside this one (`ROOT`/src-omni) as real files: its modules find their data from their own
     location (`casmi.cache.ROOT`, the databases, the molecule cache), which must be this run's tree, not the
-    read-only dataset the release's files link into. The card is handed over with this process's cache emptied."""
+    read-only dataset the release's files link into. The card is handed over with this process's cache emptied, and
+    the call's work directory is removed once its channels are read."""
     import torch
 
     if torch.cuda.is_initialized():  # the serve process needs the card this one has finished with
@@ -368,6 +369,7 @@ def omni_channels(release: Path, table: pl.DataFrame, queries: pl.DataFrame, qst
                     "--work", work, "--out", out, "--workers", str(workers)],
                    check=True, cwd=ROOT, env={**os.environ, "PYTHONPATH": str(src)})
     channels = pl.read_parquet(out, columns=["qid", "ik14", *OMNI_CHANNELS])
+    shutil.rmtree(work)  # its pack (~35 kB a structure) would sit beside the writer stage's; the records stay cached
     if channels.select(pl.struct("qid", "ik14").is_duplicated().any()).item():
         raise ValueError("omni returned a (qid, ik14) twice")
     channels = (channels.rename(OMNI_CHANNELS)

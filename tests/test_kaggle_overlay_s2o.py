@@ -90,6 +90,7 @@ def test_omni_channels_are_renamed_to_the_columns_stage_2_reads(tree):
     """)
     assert done.returncode == 0, done.stderr
     assert "1 of 40 shortlist rows unscored" in done.stdout
+    assert not (tree / "work/omni").exists()
     columns, rows, dtypes = done.stdout.strip().split("\n")[-3:]
     assert columns == str(sorted(["qid", "ik14", "omni_total", "omni_ll", "omni_r_cell", "omni_r_list",
                                   "omni_spec_max", "omni_spec_mean", "omni_spec_min", "spec_n"]))
