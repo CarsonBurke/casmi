@@ -59,10 +59,12 @@ A slot-fill release (`casmi.aligned.serve --policy slot_fill`) also carries the 
 read F0, F0's weights (`--f0 FILE`, `casmi.one.fserve export`'s: `f0/f0.pt`), named in its arguments relative to the
 release:
 
-    uv run python -m casmi.one.fserve export --run runs/one/forward/f0/step4737 --out data/tmp/f0_step4737.pt
+    uv run python -m casmi.one.fserve export --run runs/one/forward/f0/step4737 \
+        --out data/tmp/writer_20261120/f0_step4737.pt
     uv run python kaggle/build_assets.py --writer casmi-writer-c2-slotfill --run runs/aligned/c2 --weight 2 \
         --stage policy=slot_fill draws=512 insert=50 bias=-0.5 --aprime runs/aligned/ab/novel-z-a1 \
-        --slot-fill data/tmp/writer_20261120/place_v2/weights_indep.json --f0 data/tmp/f0_step4737.pt
+        --slot-fill data/tmp/writer_20261120/place_v3/weights_indep.json \
+        --f0 data/tmp/writer_20261120/f0_step4737.pt
 
 `--qualification SLUG --spec SPEC --runner COMMIT --bench COMMIT [--pin ARM=COMMIT ...]` stages gpufast's T4 serving
 qualification (`stage_qualification`): the runner, the bench tree, and every input SPEC names, under a manifest
