@@ -342,3 +342,16 @@ block the interaction is also +.036 [+.018, +.057]. So the target architecture's
 readout over evidence and a few explicit prior inputs, not evidence + beta * log prior; board probes calibrate it rather
 than set beta. Membership/popularity-balanced weighting (dataidea #1) is closed for now: -.014 overall on dev, +.000 on
 the clean block (125 of 128 truths unannotated); it moves rankings only where rivals are dense in annotated compounds.
+
+## I/O baseline: check any I/O estimate against the hardware (lead, 2026-11-21)
+
+`data/` sits on a Crucial T705 (Gen5 NVMe, btrfs zstd:3). The machine has 24 cores. Measured under normal contention with
+`data/tmp/lead_io/readbench.py` on the 747 GB molecule cache:
+- parallel 8 MB preads, 16-24 threads: 2.9-3.0 GiB/s logical (after decompression);
+- one thread: 0.38 GiB/s.
+
+So reading the whole cache takes about 4-5 min. An estimate in hours, or a measured rate in MB/s, means the access
+pattern is wrong: small synchronous reads, each decompressing a whole 128 KB extent at queue depth 1, or a weight of 1
+held for hours. Before you quote an I/O cost, compare it with these figures. For gathers, coalesce sorted byte ranges
+into 4-16 MB requests, read with a thread pool (os.preadv releases the GIL), and drop pages behind you with
+posix_fadvise(DONTNEED). Prefer a short burst at default IOWeight to hours at IOWeight=1.
