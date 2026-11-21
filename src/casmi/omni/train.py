@@ -241,6 +241,10 @@ class OConfig(KConfig):
     delete_share: float = 0.55
     delete_near: int = 1
     mined: str = ""
+    # A JSON of combined-step shapes (`train.py plan`'s comb_shapes, e.g. the elementwise max over a fine-tune's
+    # arms) the group plan lays its steps out in instead of its own size classes (`data.pin_shapes`): runs that
+    # should share compiled graphs share them exactly. Raises if a step does not fit.
+    pin_shapes: str = ""
     neardup: str = ""  # `near_duplicates`' flags (`NEARDUP`): full reads also read S1 without those queries
     edges: str = ""
     # The kinetics emission's counted edges (its isotope sub-rows match more peaks than the item rows): rung 2's
