@@ -627,8 +627,8 @@ Several quotes today were accepted as facts when they were performance bugs:
 Raising CPU priority does not fix loader starvation. A GPU job's scope at CPUWeight 2000 still starved (npchem 22601),
 because the contention is between agents.slice and the rest of the host, not inside the slice.
 Rules:
-1. A request for budget above about 10 GPU-min or 2k CPU-s comes with a profile (where the time goes), what the
-   fastest correct design would cost, and why the current path is or isn't close to it. Work that repeats per arm
+1. Each line profiles its own expensive work and closes the gap to the analytic minimum before running it. This is
+   part of the line's job, not a lead approval step (AGENTS.md, "Speed is everyone's job"). Work that repeats per arm
    (staging, binning, keying, canonicalising) is built once per content hash and shared.
 2. GPU training must not depend on spare host CPU. Batches come from packed, memory-mapped or GPU-resident stores,
    assembled on the GPU, with about 0-1 loader workers.
