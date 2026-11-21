@@ -452,8 +452,10 @@ def score(out: Path, name: str, ckpt: Path | None = None, kin: Path | None = Non
     handle = torch.cuda.graph_pool_handle()
     reader.graphs(net, lambda: handle)
     t1 = time.monotonic()
+    log("graphs built; prewarming (a cold compile spends its time here)")
     otrain.prewarm(reader.warm_inputs())
     t2 = time.monotonic()
+    log(f"prewarmed in {t2 - t1:.0f} s; reading {reader.layout['batches']} batches")
     if without_inverse and net.inverse is None:
         raise ValueError(f"{ckpt}: its network has no J to drop")
     for read_name, drop in ((name, False), *(((f"{name}-noJ", True),) if without_inverse else ())):
