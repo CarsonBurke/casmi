@@ -22594,7 +22594,7 @@ The lead's guard, committed before any tier-2, guided or seed read. It applies t
 - any population (np·member, np·non, pub·member, pub·non, e180·non, and each pool × class) is worse than −.015.
 
 Both are on point estimates, with the interval and the seed SD reported beside them. Status before tier 2:
-- `fam-m1`@200 passes: e180 C2 −.014 fails the −.010 bar? Yes, it fails.
+- `fam-m1`@200 fails (e180 C2 −.014).
 - `fam-m1`@1000 fails (e180 C2 −.030).
 - `m1-l2_100`@600 fails narrowly (e180 C2 −.012).
 - `m1-e180`@200-1500 passes on e180 C2 (+.006 to +.011). On np·non it reads .725-.750 against `inc` .574, so it passes
