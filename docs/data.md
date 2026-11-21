@@ -1783,3 +1783,6 @@ scores. [Opportunity builder](../scripts/librival/opportunities.py) ·
 [Held confirmation](../scripts/librival/xpanel.py) ·
 [Ranker fit](../scripts/librival/refit.py) ·
 [Paired reader](../scripts/librival/paired.py).
+
+The same run's `eligibility_audit.json` records the metric-key versus standard-ik14
+guard cross-check on 679,638 fit rows (under 1 KiB), consumed by ABLATIONS.

@@ -22099,3 +22099,16 @@ spectral kernels, fit eligibility and key-level RR ties/misses. The actual fit r
 training rows, formula folds and shared settings. [Paired result](data/tmp/librival_20261121/continuous/paired.json).
 [Per-query scores](data/tmp/librival_20261121/continuous/paired_queries.parquet).
 [Paired reader](scripts/librival/paired.py) and [fit recipe](scripts/librival/refit.py).
+
+**Eligibility audit, registered before count.** Omni-full's upstream guard matches both packed metric keys
+and standard InChIKey-14. Check whether that union would change any of the 679,638 eligible rows used
+in the matched librival fits, and distinguish positive-containing training lists from unlabelled lists.
+Expect fewer than 20 additional exclusions, all negatives, because both use the same canonical store
+and librival already applies CLEAN_SERIES and the confirmation formula embargo. Read projected shortlist
+metadata and guard masks only. About 5 CPU-s and .6 GiB peak anonymous, zero GPU.
+
+**Eligibility audit result.** Adding standard ik14 to the held-key lookup excludes zero additional rows
+from the 679,638 eligible librival fit rows. This includes zero rows in positive-containing lists and
+zero additional positives. The completed fits already satisfy the union on this roster. Omni-full's
+upstream fix remains relevant to its former query-only eligibility. Audit cost 2.50 CPU-s, .436 GiB
+peak anonymous and .628 GiB process RSS. [Count and usage](data/tmp/librival_20261121/continuous/eligibility_audit.json).
