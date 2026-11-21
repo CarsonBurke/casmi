@@ -292,7 +292,7 @@ def test_bag_provenance_merges_every_origin_onto_one_row_per_identity(monkeypatc
     assert (lib_only["edit_generator"], lib_only["write_generator"], lib_only["write_rank"]) == (
         "edits@deadbeef0000", "w@abc", 1)
     tautomer = got[(-1, "TAUTOMERAAAAAA")]
-    assert tautomer["is_truth"] and tautomer["metric_key"] == "TRUTHMETRICAAA"  # the metric reads it as the truth
+    assert not tautomer["is_truth"] and tautomer["metric_key"] is None  # the catalogued truth is row 4
     no_formula = got[(-1, "NOFORMULASTDAA")]
     assert no_formula["origin"] == "library_only" and no_formula["in_window"] and not no_formula["in_truth_formula"]
     benzene = got[(-1, "UHOVQNZJYSORNB")]
@@ -300,7 +300,12 @@ def test_bag_provenance_merges_every_origin_onto_one_row_per_identity(monkeypatc
     assert {(-1, "not a smiles"), (-1, "also not one")} <= got.keys()
     assert not got[(-1, "not a smiles")]["in_window"]  # a write the store has no formula for
     assert "WITHHELDSTDAAA" not in p["ik14"].to_list()  # bench's serving reference withholds it
-    assert p["qid"].unique().to_list() == [0] and p["is_truth"].sum() == 2
+    assert p["qid"].unique().to_list() == [0] and p["is_truth"].sum() == 1
+    r.table = r.table.with_columns(truth_row=pl.lit(-1, pl.Int64))  # an uncatalogued truth: read by metric key
+    monkeypatch.setattr("casmi.roster.build._ik14", lambda smiles: [std.get(s) for s in smiles])
+    p = bag_provenance(r, 0, library, writes, "deadbeef0000", "TRUTHMETRICAAA", lambda smiles: [keys.get(s) for s in smiles])
+    tautomer = p.filter(pl.col("ik14") == "TAUTOMERAAAAAA").row(0, named=True)
+    assert tautomer["is_truth"] and tautomer["metric_key"] == "TRUTHMETRICAAA"
     bare = bag_provenance(r, 0, library, None, None, "TRUTHMETRICAAA", lambda smiles: [None] * len(smiles))
     assert len(bare) == 4 and bare["edit_name"].null_count() == 4 and bare["write_generator"].null_count() == 4
 

@@ -1097,8 +1097,9 @@ def bag_provenance(r, qid: int, library: pl.DataFrame, writes: pl.DataFrame | No
     key, its SMILES). An edit product carries its best route (`Roster.generated`) and `edit_generator` (`edits`, the
     edits stage's code key); a write the best-ranked write of it and `write_generator`. `library` is
     `Roster.library()` with `ik14` added; `writes` this bag's guard-clean writes (None: none); `edits` None leaves
-    the edit columns null. Outside the catalogue `metric_key` is the metric's key (`metric_keys`, SMILES to keys) and
-    `is_truth` holds where it is the truth's (`truth_metric`), as the metric reads a new generated row."""
+    the edit columns null. `metric_key`: a library entry's and a write's; an edit product's only in a bag whose truth
+    is not catalogued (`metric_keys`, SMILES to keys), where `is_truth` also holds on the truth's (`truth_metric`), as
+    the metric reads a new generated row."""
     q = r.table.row(qid, named=True)
     store = r.store
     cat = r.catalogue(qid, "window")
@@ -1136,10 +1137,11 @@ def bag_provenance(r, qid: int, library: pl.DataFrame, writes: pl.DataFrame | No
     full = pl.concat([p.select([pl.col(c).cast(t) if c in p.columns else pl.lit(None, t).alias(c)
                                 for c, t in PROVENANCE_SCHEMA.items() if c not in ("qid", "local")])
                       for p in parts])
-    # The metric's key of every structure outside the catalogue that has none yet (edit products), and the truth by
-    # it: served labels a new generated row by metric key.
+    # Where the truth is not catalogued, served labels a new generated row the truth by metric key: the metric's key
+    # of every structure outside the catalogue that has none yet (edit products). A catalogued truth is its row (a
+    # panel's always is), so its bag skips that cost: ~4,900 uncatalogued products per panel bag.
     need = full.filter((pl.col("cat_row") < 0) & pl.col("metric_key").is_null() & pl.col("smiles").is_not_null())
-    if need.height:
+    if need.height and q["truth_row"] < 0:
         smiles = need["smiles"].unique().to_list()
         keys = pl.DataFrame({"smiles": smiles, "metric_now": metric_keys(smiles)},
                             schema={"smiles": pl.String, "metric_now": pl.String})
