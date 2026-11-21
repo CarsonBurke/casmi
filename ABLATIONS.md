@@ -22636,3 +22636,23 @@ and .41. With an e180 share e, scale the score by 1/(1−e) first. A score above
   import of the staged `w1.py`, and would have failed the kernel's `verify`. It was replaced at once by a clean version
   (247 files on Kaggle, equal to the staged set). Kernel marvintmb/casmi-w1-writer-probe-floored v1 pushed; commit run
   queued.
+
+### 2026-11-21 · kaggle: channel-transfer probes, design and power (lead's request) · CPU only, nothing submitted
+
+`scripts/kaggle/ablation_power.py` pairs rival-ranker's stage-2 refits without one feature group (`w1_drop`, per-query
+on the 2,750 eval queries) against the served boosters, using `lb_power`'s paired model. Outputs are in
+`data/tmp/kaggle_20261121/ablation_power/`.
+
+| arm (vs .510 stage 2) | pub Δ | np Δ | native-judge Δ | board SD (pub/np) | registered board D |
+|---|---|---|---|---|---|
+| no_lit (popularity, membership kept) | −.013 | −.025 | −.003 | .013/.014 | −.006 [−.033, +.019] |
+| no_ana (analog features; library kept) | −.002 | −.032 | +.016 | .017/.020 | −.004 [−.040, +.030] |
+| no_ana gated by library sim < .6 | −.004 | −.014 | +.020 | .013/.015 | (not proposed) |
+| no_member (control) | +.001 | +.007 | +.005 | .006/.008 | (not proposed) |
+| no c2 + inserts (= W1) | −.053 | −.065 | −.037 | .018/.016 | board already read: −.026 |
+| no inserts (= .498) | −.012 | −.001 | −.006 | .009/.003 | board already read: −.012 |
+
+- The runtime C1 rule (best candidate library similarity ≥ τ) is weak: at τ .6, recall .75, precision .13, firing on
+  37% of queries.
+- Decision rule: removing the channel at D ≥ +.02 drops it; |D| < .02 is inconclusive; D ≤ −.02 means it transfers.
+  One-sided MDE80 is .03-.05, so only a strong disagreement with offline is decisive.
