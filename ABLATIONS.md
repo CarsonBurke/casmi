@@ -21445,3 +21445,330 @@ chemistry it is undetermined, and only a clean c2 can settle it.
 Scratch kept: `data/tmp/dc2_20261120/{groups,groups_guard,read/*,derived/*,donors/*,report2,report3,twoterm*,strata*,panel/*}`;
 arith checkpoints rebuilt bit-exactly in `runs/dc2/arith{1,2}`; their per-row reads deleted (~4.3 GPU-min each to
 restore).
+
+## 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
+
+Status: **Q1 exposed diagnosis completed (CPU); arms withdrawn; B0 run (A0 over full rosters, amendment 2); make-fast
+after-cost 187 s against 615 s, device pair codes exact on CUDA; C3 reach traced (amendment 3); edit-product
+dilution measured (amendment 4); line closed 2026-11-21 (closing entry below).** Full design with
+reasoning: `data/tmp/recall_20261121/DESIGN.md` (v2 after a red team, `REDTEAM.md`; v1 kept).
+
+### Q1: what limits recall, exposed evidence (completed, CPU, existing scores)
+
+Regime: **exposed** (v3_frag, trained on all non-eval spectra; eval C2/C3 query spectra withheld), served eval pool
+`data/eval_v2g` (41.5M rows, 2,236 in-pool truths, selection-biased by W1-guided rows). Rank = rival identities (ik14,
+best copy) above the truth's best copy; counting ties against the truth changes no number at @1k. Scripts
+`decompose_exposed.py` (query-chunked, 0.9 GB peak), `drawing_check.py`, `rr_at_risk.py`.
+
+| truth class (eval pool labels) | n | A0 @1k | A1 @1k | A1 @3k | W1 stage-2 RR | lost @1k (A1) |
+|---|---|---|---|---|---|---|
+| all | 2,236 | .927 | .955 | .984 | | 100 |
+| has a catalogue copy | 1,197 | .972 | .983 | .996 | .80 | 20 |
+| generated only, W1-guided copy | 859 | .900 | .945 | .981 | .63 | 47 |
+| generated only, plain edits | 180 | .761 | .817 | .917 | .40 | 33 |
+| familiarity < .4 | 62 | .839 | .871 | .952 | | 8 |
+
+- Lost truths (A1, @1k): median rank 2,342 (IQR 1,402-4,771; 11% of their pool); 10 bags hold 37% of outrankers.
+- Outrankers vs rivals (pooled outranker share / rival share / median per-bag ratio): generated .777/.687/1.13; plain
+  edit .612/.590/1.04; W1-guided .165/.097/2.14; truth formula .893/.810/1.12.
+- Truths whose copy has the corpus drawing's exact fingerprint and graph inputs fail as often (drawing is not it).
+- RR mass at risk per query from the cut (W1 stage-2 RR of cut truths; lower bounds for a prior-free B): A1
+  .024/.012/.0067/.0023/.0011 at K = 500/1k/2k/3k/5k; A0 .046/.028/.015/.011/.006.
+
+Interpretation (inferred): misses are whole-truth failures in a minority of bags, not near-sibling confusion;
+outrankers follow pool composition, so rival origin is not the limiter on this pool. Familiarity is a supported
+correlate (A1@1k -.087, 90% CI -.160..-.022, n = 62). Plain-edit truths are hard for the whole W1 stack (W1's guided
+writer did not write them, which selects hard bags), so eval-pool origin labels are W1-pipeline artefacts. A first
+draft's "lost to generated near-siblings" diagnosis was a base rate and is withdrawn. Origin, negatives and objective
+cannot be separated on this pool; the clean read is the held panels on roster v2 provenance.
+
+### Tool: separable A0 over full rosters (`casmi.inverse.embed`, CPU-validated)
+
+`prepare` (CPU: bags, dense representative ranges of windows and truth formulas, shared-cache rows of non-catalogue
+roster rows; checks coverage) → `embed` (GPU: compiled, CUDA-graphed tower from `score.joint_functions`; catalogue
+records from the inverse catalogue export bound to the isomer store's database digest, equal to freshly computed
+records on 400/400 sampled rows; fp16 unit embeddings; resumable) → `read` (CPU: per bag the truth's rank among every
+provenance row under mean and max over spectra; outrankers by truth formula and origin bits with enrichment;
+familiarity bands from the regime's splits; bootstrap 90% CIs; regime recorded). Enveda + np: 22,231,916
+representatives in 2,858 ranges (+ 4,452 non-catalogue rows, 23,873 scans).
+- Served vs model recall: 72 of 2,000 np-series truths are not in their served roster (71 truth formulas outside the
+  +-10 ppm window, 1 empty window; every enveda-series truth is in its roster). `read` ranks such a truth by its own
+  catalogue embedding against the roster (`model@K`), and served recall@K (`@K`) counts it a miss, so np's served
+  recall is capped at .964. Every bag is read (checked).
+- `scripts/recall/selftest_reader.py` (real bags and mapping, synthetic embeddings; 50 enveda bags, the 72 np bags
+  lacking their truth, 28 other np bags): oracle spectra (truth's own vector) give model rank 1 for all 150 and a
+  served hit exactly for the 78 in-roster truths; with each row's vector a fixed function of its identity (database
+  row via the embedder's own mapping; SMILES), ranks recomputed from provenance alone match `read` on 150/150 bags.
+- `scripts/recall/selftest_embed.py` (full path on two real bags, CPU, guarded checkpoint, compiled tower): writes,
+  unit norms, coverage and manifest checked; truths rank 2 of 3,664 (enveda, with library-only rows) and 8 of 187
+  (np); 305 s, 3.1 GB peak RSS.
+- Shared changes: `score.molecule_chunks` / `TOWER_SHAPE` (scorer and embedder share collation);
+  `data.empty_batch` collate template (byte-identical on the tower and guarded training shapes, ~7% faster).
+
+### B0 (proposed): guarded A0 on the held panels
+
+- Regime: **strict, HELD_EXCLUDE, series-guard v2 (whole-source v2)**; checkpoint
+  `runs/inverse/guarded-w1-whole-source-v2/best.pt` (step 4,805); enveda-series and np-series, 2,000 bags each; roster
+  v2 provenance (catalogue window all formulas + library-only; edits stage pending).
+- Price: analytic minimum ~1-1.5 GPU-min (7.7 PFLOP); predicted 5-10 GPU-min, bound by host collation of the pair
+  matrix (measured on 48 random B0 items: 44.7k molecules/s at 4 workers under nice 19 / load 76 with 1.8 cores;
+  ~100k/s at 4 full cores) plus ~1-2 min compile; staged inputs 45 s / 4.3 GB peak; read ~15 CPU-min.
+- Predictions (served A0@1k; np's model@1k is at most .036 higher): enveda .95-.99, np .85-.93; far band (< .4)
+  .08-.20 below near bands; library-only outrankers at their rival share (enrichment <= 1.2).
+- Kill rule: A0@3k >= .99 on both panels in every band -> the line becomes cost-only (smaller K, compression).
+
+### Arms (proposed, after B0; each re-priced with B0's measured cost)
+
+Fine-tunes from best.pt, 1,000 equal steps, 128 bags x 32 list rows, `casmi.inverse.lists` carrier: C0 (guarded
+objective continued), R1 (served-roster sampled softmax, m = 24 uniform window draws offset by log(N/m), + library
+rows, no hard stratum), R1d (R1 + KL(A1 || A0) on negatives only, weight 1); Matryoshka {128, 512} on R1/R1d. 8-12
+GPU-min each plus 6-10 per read; line total ~50-75 GPU-min. Predictions: R1 >= C0 + .02 at np A0@1k; R1d >= R1 + .01
+and closes >= 1/3 of the A0-A1 gap; the far band moves with R1d, not C0. Redirect: C0 ~ R1 ~ R1d -> the objective is
+not the limiter; next is representation. B0e (edit products, simulated absence) waits on roster v2 edits; if
+edit-reached truths are within .03 of catalogue truths, no simulated-absent training.
+
+### Amendment 2026-11-21: B0 and the catalogue-ranking arms withdrawn (nothing run on GPU)
+
+- Evidence (bench, not this line): guard-clean catalogue recall, dev queries, sampled off-formula rows with
+  simultaneous 95% intervals (`data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/catalogue-recall-dev`).
+  A0 (`inv_mean`) @1k: enveda .997 (1,550 queries), np .954 (1,488; 1,439 in mass, about .986 given mass); joint @500:
+  .996 / .948. Both exceed B0's registered predictions (enveda .95-.99, np .85-.93): the exposed eval pool overstated
+  the catalogue-truth loss, and the kill rule (A0@3k >= .99 in every band: catalogue ranking is cost-only) fires
+  on this evidence. C0 / R1 / R1d, sized for +.02 at np A0@1k, are withdrawn.
+- NP mass misses (CPU, roster v2, all 2,000 np-series bags): 72 truths outside the +-10 ppm window, all measured
+  precursors 10-20 ppm off (riken 25, gnps 27, mona 14, massbank 6; none perturbed); enveda-series 0 / 2,000. In-window
+  np |error|: median 1.15 ppm, p99 8.7. Interpretation: the panel's libraries' instruments, not the test's; not a
+  recall lever on the test instrument.
+- Open for the line: generated truths (reach vs ranking, via a guarded simulated-absence read once roster v2's edits
+  stage lands), and Q3 (compression of a universe A0 scan; B0 re-scoped as its input, only if a two-tower universe
+  scan is on the ship path).
+
+### Amendment 2026-11-21 (2): B0 run on the lead's approval; A0 over full rosters next to bench's joint read
+
+The lead approved B0 as registered (one slice, priority 2, 15 min) after the withdrawal above, as the before cost of
+a make-fast change and as the exact full-roster A0 read. Job 22495, 615 s in the lease (predicted 5-10 min).
+
+- Regime: **strict, HELD_EXCLUDE, series-guard v2 (whole-source v2)**; checkpoint sha256 f844f216 (bench's scored
+  checkpoint, the same file). Artefacts `data/tmp/recall_20261121/b0/` (`read.json`, `read_per_bag.parquet`,
+  `vs_bench.json`; `scripts/recall/b0_vs_bench.py`). Read: CPU, 1,528 CPU-s, 3.0 GB anon peak; 0 truth-row
+  disagreements; every bag read.
+- All 2,000 bags a panel, mean over spectra (max agrees within .005 everywhere):
+
+| | served @25 | @500 | @1k | @3k | model @1k | model @3k | truth in roster |
+|---|---|---|---|---|---|---|---|
+| enveda | .967 | .994 | .9965 | .9985 | .9965 | .9985 | 1.000 |
+| np | .709 | .938 | .951 | .961 | .986 | .9965 | .964 |
+| np, familiarity < .4 (321) | | | .910 [.882, .935] | .938 | .960 | .988 [.978, .997] | .950 |
+
+- Against predictions: enveda .95-.99 and np .85-.93 at served @1k, both exceeded (.9965, .951); far band .08-.20
+  below near, observed .049 (np, @1k); library-only outrankers at their rival share, observed share .014 vs .007
+  (enveda, 7 lost bags) and .003 vs .003 (np), too few to read.
+- Same bags as bench (dev: 1,550 enveda, 1,488 np), recall @K. Bench intervals are simultaneous 95%; B0 is exact.
+
+| | K | bench A0 (inv_mean) | bench A1 (xe_mean) | bench joint | B0 A0 served | B0 A0 model |
+|---|---|---|---|---|---|---|
+| enveda | 500 | .9942 | .9961 | .9961 | .9935 | .9935 |
+| enveda | 1000 | .9968 | .9981 | .9974 | .9968 | .9968 |
+| np | 25 | .7224 | .8192 | .8118 | .7224 | .7453 |
+| np | 500 | .9409 | .9483 | .9483 | .9422 | .9711 |
+| np | 1000 | .9536 | .9603 | .9583 | .9536 | .9859 |
+
+- Agreement: the two reads agree on which truths are outside the mass window (49 np dev bags), and B0's
+  catalogue-only rank falls inside bench's inv_mean interval for 99.5% (enveda) / 99.0% (np) of ranked queries. The
+  rest are off by one to five in the exactly ranked same-formula outrankers, in both directions (bench's count higher
+  in 48 queries, lower in 82): near-ties scored in bf16 by the joint path vs fp16 unit embeddings here (inferred).
+  Library-only rows and the full roster's other formulas move no truth across K = 25-1000 (served = catalogue-only).
+- Interpretation: over the full served roster, A0 loses nothing beyond what bench's window read shows, and trails the
+  joint scorer by .003 (enveda @500) to .005-.006 (np @1k, @500). Of np's 4.9% A0 loss at @1k, 3.6 points are truths
+  outside the mass window (the formula/mass step) and 1.3 are A0 ranking of truths in their roster. Kill rule as registered
+  (A0@3k >= .99 in every band): served fails on np only through the .964 roster cap. Given the truth is in its
+  roster, A0@3k passes everywhere except np < .4: .987 [.974, .997], n = 305. Catalogue ranking stays cost-only. The
+  line's open questions are generated truths and the mass step.
+
+### Make-fast: the embedding job's host side (requested by the lead; before = B0)
+
+- B0 before, measured (615 s wall): catalogue 529.6 s, of which tower 158.3 s (140k molecules/s) and loader wait
+  157.8 s; other rows 47.4 s for 4,452 molecules; spectra 13.7 s; startup ~24 s. 1,265 CPU-s, 3.3 GB anon.
+  Inferred split of the remaining ~214 s of the catalogue loop: writing 22.8 GB synchronously in the loop. memmap
+  stores and pwrite+fdatasync both ran at ~200 MB/s on this host under load, so writes account for ~110 s; the rest is
+  unattributed. The 47 s: random reads of the 56 GB shared fp/graph caches, one to two major faults a record at
+  ~3 ms each under host memory pressure (PSI memory full ~7%, IO some ~20%, NVMe device). `madvise` read-ahead did
+  not help reliably (two alternating runs each: 92 / 64 s with, 107 / 24 s without) and was dropped.
+- Changes: (1) the tower's pair codes are built on the device from compact per-row bond lists (`molgraph.graph_pairs`,
+  boolean frontier expansion by batched matmul), replacing the per-molecule host BFS and the 18 MB pair array a chunk.
+  Parity with the former host build (`scripts/recall/pair_parity.py`): 0 of 530,317,312 codes differ over 100,000
+  random catalogue representatives (28 tower chunks) and 0 of 18.9M over edge cases (empty/invalid SMILES, salts and
+  disconnected graphs, chains longer than MAX_SPD, fused rings). Shared by `score.py`'s joint path, training collation,
+  pre-training and the probe (all collate through `pack_graphs`). (2) `prepare` stages the non-catalogue rows' cache
+  records (`other_records.npz`), so the lease does no random cache reads. (3) Embeddings return without a host sync
+  and are written from a thread (`RowWriter`, pwrite, commits after fdatasync), overlapping the next item.
+- After, job 22525 (head db103d0: the changes above plus the BatchRing loader below; same staged inputs, one slice;
+  22519 died at launch on a malformed command, 0 GPU-s): **187 s wall against 615 s**. Catalogue loop 178 s (530),
+  tower 168 s (158; the in-graph pair build), loader wait 3.4 s (158), writes overlapped (7.4 s blocked), other rows
+  0.46 s (47.4), spectra 2.7 s; 431 CPU-s, 3.2 GB anon. The tower is now within 6% of the whole catalogue loop.
+- Parity, B0 against after (`compare_embeddings.py`, `data/tmp/recall_20261121/compare_b0_gpu.json`). The spectrum
+  tower is bitwise equal (23,873 of 23,873). The molecule tower is not: 21,262,538 of 22,231,916 catalogue rows
+  (95.64%) and 4,241 of 4,452 other rows. **The prediction (>= 99.99% bitwise) failed.** The differing rows have min
+  cosine .999984 (median 1 - cos 2.7e-6). About half of each such row's components move, so these aren't output
+  rounding flips but a small upstream perturbation. They're spread over all 5,690 chunks (1.6-15% each) and every
+  slot position (so not packing), at a rate rising smoothly with size (3.2% at 10-20 atoms to 5.8% at 30-40; 3.4% to
+  6.2% from 0 to 7 rings). Consequence, the truth's rank among its window's catalogue representatives: 83 of 3,999
+  bags move, by at most 3 places; recall @25 to @1k is identical; @1 moves by -3 (enveda) and -1 (np)
+  (`b0_vs_after_window_ranks.parquet`).
+- Diagnosis, job 22530 (approved; 374 s), predictions in parentheses:
+  - CUDA pair codes against the host build on 100k of the 969k differing molecules (`pair_parity.py --positions`):
+    0 of 492,437,504 codes differ eager, and 0 compiled (predicted 0, ~70%). Edge cases: 0 of 18.9M either way.
+  - A re-run of 600 random whole chunks with their original spans (`rerun_chunks.py`; 2,348,665 molecules, 103,624
+    of them differing from B0) is bitwise equal to 22525 on every row (predicted equal, ~55%).
+  So the device pair codes are exact and the after path is run-to-run deterministic. The B0/after difference is a
+  deterministic change in the compiled program: the pair codes are now built inside the compiled graph instead of
+  arriving as an input, so inductor's fusion and reduction order differ, and an fp32 difference sometimes flips a bf16
+  rounding. Which reduction changed wasn't isolated, and B0's own run-to-run determinism wasn't tested (its code path
+  is gone). The ">= 99.99% bitwise" prediction assumed identical codes meant identical numerics, which ignored the
+  compiled program. Verdict: the device pair codes that score.py, training and pretraining share are exact; the
+  embedding change is numerical, and its rank effect is negligible. Every catalogue.npy is deleted.
+- Restructure for a fixed-slot ring (BatchRing), before the after run: `prepare` plans the catalogue's tower chunks
+  from the export's graph headers and fingerprint offsets (`score.chunk_plan`, the same greedy as `molecule_chunks`;
+  5,690 chunks, bound to the export sha256) and the loader serves one chunk per item collated into a given buffer.
+  Re-prepared inputs are byte-identical to B0's (bags, other rows, ranges); the CPU self-tests give B0's ranks.
+
+### Amendment 2026-11-21 (3): C3 reach traced on W1's pipeline; roster v2's edits against it; the np panel's mass cap
+
+Asked by the lead (omni-full's `recall_by_pool`: pub C3 .85 in pool against .74 scored by stage 1, e180 .89 against
+.24). Regime: bench v3 dev (2,750 eval queries), W1's served stage 1 (`data/eval_v2g/pool.parquet`, full stage-1 table
+`ranked_v3_frag_hn_nosid`, shortlist top 500); roster v2 eval C3 bags (bench qid = roster `local`); all CPU.
+Scripts `scripts/recall/c3_trace.py`, `scripts/recall/c3_edit_reach.py`; per-query outputs
+`data/tmp/recall_20261121/c3_trace_bench_v3.parquet`, `c3_edit_reach.parquet`.
+
+- `recall_by_pool`'s in_pool is the truth key among bench rows, which are W1's shortlist plus c2's written rows
+  (pool_row -1, no stage-1 score by construction; the two sets are disjoint). The gap is writer-only truths, not a
+  stage-1 drop.
+
+| cell | n | W1 shortlist | in W1 pool, cut at 500 | c2-written only | nowhere |
+|---|---|---|---|---|---|
+| pub C3 | 585 | 435 (.744) | 14 (.024) | 64 (.109; 2 also in the pool) | 74 (.126) |
+| e180 C3 | 464 | 111 (.239) | 0 | 302 (.651) | 51 (.110) |
+| np C3 | 97 | 95 | 1 | 1 | 0 |
+
+- The 14 cut pub truths are NP-seeded edit products from weak seeds (median 2.5 organisms), stage-1 ranks 510 to
+  10,597 in pools of 6k-64k rows; a 1,000 / 2,000 shortlist would hold 4 / 9 of them.
+- Roster v2's served edits, truth judged by the served rule (metric key; `label_truth`): pub 366/585, np 84/97, e180
+  0/464, query for query the set W1's NP-seeded generator reaches. W1's guided generation (database seeds by Tanimoto
+  to the top stage-1 candidates; not in roster v2) adds pub 83, np 12, e180 111.
+- Roster v2's `is_truth` (catalogue row, or InChIKey14 if uncatalogued) misses 3 of 585 pub C3 regenerated truths:
+  tautomers under another InChIKey14 (2), and a product whose InChIKey14 is the truth key but is absent from
+  `db/structures.parquet` (1). No disagreement otherwise. A stereo-free element-graph hash prefilters the metric-key
+  check exactly on W1's pool (913 of 913 truth rows under another InChIKey14 share the truth's).
+- np panel cap (B0: 72 of 2,000 truths outside the window): precursor precision. Their bags' scans are 87% at most
+  2-decimal precursors (in-window bags 38%): high-res library records (riken, gnps, mona, massbank) rounded to 0.01,
+  i.e. 10-25 ppm below 500 Da against the 10 ppm window; the bag median ignores a precise scan where one exists. The
+  Kaggle test input is timsTOF with 4-decimal precursors (379 of 400 molecules; 20 at 3 decimals; 1 at 2), so the
+  board lacks this cap; the np panel's absolute recall is understated by ~3.6 points at the mass step.
+  B0 served A0 on np, all 2,000 bags / the 1,928 with the truth in the window (the board-transferable read):
+  @1 .196 / .203, @25 .7085 / .735, @100 .866 / .898, @500 .938 / .973, @1k .951 / .9865, @3k .9605 / .9964.
+  (enveda: every truth in its window, unchanged.)
+- Value for the board: C3-like truths are ~.063 of it; the pub reach gap reachable by nothing is .126 of C3, worth
+  ~.002 at an assumed C3 RR of .3. No further generated-reach work proposed in this line.
+
+### Amendment 2026-11-21 (4): edit products dilute a spectral embedding score; a ranker with non-spectral features doesn't
+
+The roster v2 provenance was rebuilt today with the edits stage (manifest sha256 b6612a58, edits d3bcd99ef80a; its
+`is_truth` is interim, as the metric-key fix is still being built). B0's rosters predate it: catalogue and library
+rows only (no written rows in either read, no edit products in B0's). On np bag 301930 the truth ranked 8th among
+catalogue rows and 7,078th among all rows. So, on the lead's approval, a seeded CPU sample. Regime: **strict,
+HELD_EXCLUDE, series-guard v2**, B0's checkpoint (f844f216), 20 enveda + 20 np bags drawn with seed 0, embedded and
+read on the CPU with the served path (`scripts/recall/edits_sample.py`; `edits_routes.py`, run on the roster branch,
+marks each product's seeds). Artefacts: `data/tmp/recall_20261121/edits_sample/` (`edits_per_bag.parquet`,
+`read_outrankers.parquet`, `routes.parquet`). The read now also counts rows of one origin only (`*_above_only_*`;
+rows can carry several origins, so per-origin counts overlap).
+
+| A0@K, mean score | @1 | @25 | @100 | @500 | @1k | @3k |
+|---|---|---|---|---|---|---|
+| enveda (20), catalogue rows / all rows | .70 / .70 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 | 1 / 1 |
+| np (20), catalogue rows / all rows | .30 / .05 | .65 / .40 | .90 / .45 | .95 / .70 | .95 / .80 | .95 / .90 |
+
+- np: the median roster is 6,072 rows, of which 2,295 are catalogue rows and 2,958 are edit products only. In 14 of
+  19 served bags edit rows outrank the truth, and they push it out of the top K in 5 / 9 / 5 / 3 bags at K = 25 /
+  100 / 500 / 1k. Pooled, .962 of the rows outranking the truth are edit products (.954 edit-only). Three bags
+  (302849, 302694, 303919) hold .74 of them.
+- Who the outrankers are: mostly generic NP-seeded products. In 15 of 16 bags with outrankers, their median Morgan
+  Tanimoto to the truth is .13-.47 (from the review). Pooled, .040 come from the truth as a seed and .050 from a seed
+  that also yields the truth. But siblings are ≥ .3 of outrankers in 4 bags (303155 .82, 303262 .43, 301946 .37,
+  302767 .33).
+- The loss sits with truths that are themselves edit products of another seed (11 of 19). All rows / catalogue rows:
+  @25 .18 / .64, @100 .27 / 1, @500 .64 / 1. Their rosters also hold more edit-only rows (median 4,259). For
+  catalogue-only truths (8): @25 .75 / .75, @100 .75 / .875, @500 .875 / 1.
+- Not artefacts: no outranker carries the truth's metric key; ties are zero in every bag; export and SMILES-path
+  records are byte-identical on all 439 catalogue rows checked, truths included (from the review).
+- enveda: no truth below rank 6, and edit rows are 1 of its 13 outrankers.
+- Same generator in W1's served pools: bench v3 dev C1/C2, 1,580 queries with a scored truth; pools of median 12-14k
+  rows, of which 2.4k (e180 C2) to 6.0k (pub C2) are novel; the same 38-edit vocabulary as the roster. Truth's rank
+  among known rows (in PubChem, COCONUT, LOTUS or the library) against all rows, under W1's inverse score alone
+  (`inv_mean`, a spectral embedding score like A0's) and under W1's stage-1 ranker (`rank_score`). Regime exposed,
+  v3_frag. Script `scripts/recall/w1_gen_dilution.py`, output `data/tmp/recall_20261121/w1_gen_dilution.parquet`.
+
+| known / all rows | inv_mean @25 | inv_mean @100 | inv_mean @500 | ranker @1 | ranker @25 | ranker @100 |
+|---|---|---|---|---|---|---|
+| np C1 (40) | .55 / .225 | .775 / .50 | .95 / .775 | .85 / .85 | 1 / .975 | 1 / 1 |
+| np C2 (113) | .619 / .239 | .876 / .469 | .965 / .761 | .726 / .717 | .991 / .982 | 1 / 1 |
+| pub C1 (136) | .868 / .544 | .956 / .676 | 1 / .875 | .662 / .662 | .963 / .963 | .993 / .993 |
+| pub C2 (770) | .817 / .481 | .935 / .687 | .986 / .861 | .608 / .597 | .977 / .970 | .996 / .996 |
+| e180 C2 (521) | .95 / .829 | .988 / .952 | .996 / .992 | .71 / .656 | .973 / .962 | .987 / .983 |
+
+- So the dilution isn't A0's: W1's own spectral score loses as much on the same generator's rows (np C2 @500 .965 to
+  .761, against A0's .95 to .70 on np panel bags). W1's ranker brings it down to at most .025 at @25 and .054 at @1,
+  and at most .004 from @100 on. The ranker carries non-spectral features: membership (`rank.MEMBERSHIP`:
+  in_pubchem, in_coconut, in_lotus, in_library, generated), database prior counts (zero for novel rows), formula
+  aggregates, route and seed features. No ablation here separates which of them does the work.
+- Design answer (the lead's question). Generated rows can share a first-stage ranking with catalogue rows only behind
+  a ranker with non-spectral features. W1's ranker over a spectral score that dilutes like A0's is the direct evidence
+  that this works. A0 alone can't merge them on NP-like queries. Options:
+  - (i) A0 scores into a W1-style ranker with priors. Evidence above: a cost of about .01-.025 at @25.
+  - (ii) A separate, budgeted channel: today's K of catalogue rows by A0, plus K_gen generated rows ranked among
+    themselves. Safe by construction for catalogue truths, at the cost of generated reach. Its K_gen depends on
+    generated truths' rank among generated rows, which this line didn't measure.
+  Size: the 20-bag sample's np drop is .25 at @500 (all-rows 90% interval .55-.85, read.json), not board-weighted. It
+  lands on truths that are themselves edit products, which most bench C1/C2 truths are too. Generated reach's board
+  value (~.002, amendment 3) is a different unit: board score at an assumed RR.
+- The familiarity band (lead's question 224b3a5c), from B0's exact read, in-window np bags: far (train_nn < .4, n =
+  305) A0@1k .957 against near (n = 1,623) .992; @3k .987 against .998. The far band doesn't hold .99 at @1k, so
+  that's catalogue recall's residual: about .035 on 16% of np bags. Enveda has 3 far bags, all hits.
+
+### Closing entry (2026-11-21): the recall line ends
+
+What the line found, each with its regime:
+- **Catalogue recall is cost-only.** On guard-clean reads (strict, HELD_EXCLUDE, series-guard v2), A0 over full
+  rosters (catalogue + library) trails the joint scorer by .003-.006 at @500-@1k (amendment 2). Given the truth is
+  in its window, np A0@1k is .9865 and @3k .9964 (amendment 3). One residual: np truths far from training (train_nn
+  < .4, 16% of np bags) reach A0@1k .957 against .992 near (amendment 4). That's the only place a better first stage
+  would pay on catalogue truths. Enveda has no such band (3 far bags).
+- **The np panel's mass cap is library precursor precision.** Its 3.6 points come from 2-decimal precursors outside
+  the 10 ppm window, which the timsTOF board doesn't have (amendment 3). Enveda is 0 of 2,000 out of window, so not
+  a lever. Report np on in-window bags beside all bags.
+- **Generated reach is small on the board.** The stage-1 "unscored" gap was a measurement artefact (c2-written rows
+  have no stage-1 score). The real stage-1 cut is .024 of pub C3. Pub C3 truths reached by nothing are worth about
+  .002 at an assumed C3 RR of .3 (amendment 3, bench v3 dev, W1 served).
+- **Generated rows dilute spectral scores; keep them away from bare A0.** Edit products push np truths down under A0
+  (sample A0@500 .95 among catalogue rows against .70 among all rows), mostly truths that are themselves edit
+  products. W1's own inverse score dilutes as much, and its ranker with non-spectral features undoes it to at most
+  .025 at @25 (amendment 4). Rule (in common.md, from the lead): generated rows go in a budgeted channel or behind a
+  ranker with non-spectral features, never pooled with catalogue rows under bare A0.
+- **Shared make-fast.** All of it is on branch `recall`, not main:
+  - device pair codes (`molgraph.graph_pairs`, f268987): exact against the host build on CPU and CUDA, eager and
+    compiled; used by score.py, training, pretraining and the probe;
+  - records staged in prepare and a threaded durable writer (3f91844);
+  - chunk plans made in prepare, and collation into a caller's buffer (1416935);
+  - omni2's BatchRing on the embed path (ce4142f).
+  The full-roster embed went from 615 s to 187 s, with the tower now 94% of the catalogue loop and 3.4 s of loader
+  wait. Embeddings shift numerically (95.64% bitwise; ranks move by at most 3 in 83 of 3,999 bags); the cause is
+  the compiled program, not the codes (make-fast section).
+
+Handed on, not done here:
+- Roster v2's `is_truth` misses tautomer and absent-key truths. The lead passed it to the roster builder with the
+  element-graph prefilter design (amendment 3).
+- K_gen for a budgeted generated channel needs generated truths' rank among generated rows, under simulated absence.
+- Whether A0 scores in a W1-style ranker hold the ranker's .01-.025 cost, and which non-spectral features carry it.
+- The far familiarity band, if the first stage is revisited.
+
+Artefacts: `data/tmp/recall_20261121/` (601 MB after deleting every catalogue.npy) and `scripts/recall/`. No GPU
+work is pending. The recall worktree's branch carries the code above for merging at the lead's call.
