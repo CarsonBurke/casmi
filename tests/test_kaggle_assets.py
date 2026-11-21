@@ -562,6 +562,22 @@ def test_a_slot_fill_writer_release_carries_the_independent_writer_and_the_weigh
     (release / "slot_fill.json").write_text('{"variant": "other"}\n')
     with pytest.raises(ValueError, match="slot-fill digest"):
         builder.stage_writer("filler-fast3", None, None, 500, frozen=release)
+    reads_f0 = tmp_path / "weights_f0.json"
+    reads_f0.write_text('{"variant": "t", "names": ["f0_gap", "a_gap"]}\n')
+    f0 = tmp_path / "f0.pt"
+    torch.save({"step": 4737, "source": {"run": "runs/one/forward/f0/step4737", "sha256": "ab"}}, f0)
+    with pytest.raises(ValueError, match="--f0"):
+        builder.stage_writer("filler4", run, 2.0, 500, {"policy": "slot_fill"}, aprime=aprime, slot_fill=reads_f0)
+    with pytest.raises(ValueError, match="--f0"):
+        builder.stage_writer("filler5", run, 2.0, 500, {"policy": "slot_fill"}, aprime=aprime, slot_fill=weights, f0=f0)
+    builder.stage_writer("filler-f0", run, 2.0, 500, {"policy": "slot_fill"}, aprime=aprime, slot_fill=reads_f0, f0=f0)
+    with_f0 = tmp_path / "data/kaggle/filler-f0"
+    header = json.loads((with_f0 / "casmi-writer.json").read_text())
+    assert header["arguments"]["f0"] == "f0/f0.pt" and (with_f0 / "f0/f0.pt").read_bytes() == f0.read_bytes()
+    assert header["f0"] == {"file": str(f0), "step": 4737, "source": {"run": "runs/one/forward/f0/step4737", "sha256": "ab"},
+                            "sha256": builder.file_digest(f0)}
+    builder.stage_writer("filler-f0-fast", None, None, 500, frozen=with_f0)
+    assert (tmp_path / "data/kaggle/filler-f0-fast/f0/f0.pt").read_bytes() == f0.read_bytes()
 
 
 def test_frozen_w1_overlay_keeps_scorers_and_adds_only_performance_assets(builder, tmp_path, monkeypatch):

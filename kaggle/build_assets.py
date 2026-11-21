@@ -55,12 +55,14 @@ it reorders within formula, so the frozen release's own datasets stay the bytes 
     uv run python kaggle/build_assets.py --writer casmi-writer-c2 --run runs/aligned/c2 --weight 2
 
 A slot-fill release (`casmi.aligned.serve --policy slot_fill`) also carries the independent writer's checkpoint
-(`--aprime RUN`: `aprime/best.pt`) and the scorer's weights (`--slot-fill WEIGHTS`: `slot_fill.json`), named in its
-arguments relative to the release:
+(`--aprime RUN`: `aprime/best.pt`), the scorer's weights (`--slot-fill WEIGHTS`: `slot_fill.json`) and, where those
+read F0, F0's weights (`--f0 FILE`, `casmi.one.fserve export`'s: `f0/f0.pt`), named in its arguments relative to the
+release:
 
+    uv run python -m casmi.one.fserve export --run runs/one/forward/f0/step4737 --out data/tmp/f0_step4737.pt
     uv run python kaggle/build_assets.py --writer casmi-writer-c2-slotfill --run runs/aligned/c2 --weight 2 \
         --stage policy=slot_fill draws=512 insert=50 bias=-0.5 --aprime runs/aligned/ab/novel-z-a1 \
-        --slot-fill data/tmp/writer_20261120/place_v2/weights_indep_nof0.json
+        --slot-fill data/tmp/writer_20261120/place_v2/weights_indep.json --f0 data/tmp/f0_step4737.pt
 """
 
 from __future__ import annotations
@@ -466,7 +468,7 @@ def committed_source() -> str:
 
 def stage_writer(slug: str, run: Path | None, weight: float | None, top: int, stage: dict[str, str] | None = None,
                  *, frozen: Path | None = None, data_root: Path | None = None, aprime: Path | None = None,
-                 slot_fill: Path | None = None) -> None:
+                 slot_fill: Path | None = None, f0: Path | None = None) -> None:
     """Stage writer release `slug`: the source tree, `run`'s best.pt as `run/best.pt`, the frozen release's entry
     point (`kaggle/writer/w1.py`) and the header the kernel reads the stage's arguments from (`arguments`:
     `casmi.aligned.serve`'s options by name; `stage` adds to the weight and the shortlist)."""
@@ -476,12 +478,14 @@ def stage_writer(slug: str, run: Path | None, weight: float | None, top: int, st
     if frozen is not None:
         if frozen.resolve() == destination.resolve():
             raise ValueError("use a separate slug for the frozen writer performance release")
-        if run is not None or weight is not None or stage or aprime is not None or slot_fill is not None:
+        if run is not None or weight is not None or stage or aprime is not None or slot_fill is not None or f0 is not None:
             raise ValueError("a frozen writer retains its original checkpoint and arguments")
         checkpoint = frozen / "run/best.pt"
         header = json.loads((frozen / "casmi-writer.json").read_text())
         if "aprime" in header:  # a slot-fill release keeps its independent writer and weights
             aprime, slot_fill = frozen / "aprime", frozen / "slot_fill.json"
+        if "f0" in header:
+            f0 = frozen / "f0/f0.pt"
         if not isinstance(header.get("arguments"), dict):
             raise ValueError("frozen writer header lacks its original stage arguments")
         frozen_files = json.loads((frozen / RELEASE).read_text())["files"]
@@ -501,6 +505,15 @@ def stage_writer(slug: str, run: Path | None, weight: float | None, top: int, st
             header["arguments"] |= {"aprime": "aprime", "slot-fill": "slot_fill.json"}
             header["aprime"] = {"run": str(aprime), "step": int(torch.load(aprime / "best.pt", map_location="cpu",
                                                                              weights_only=False)["step"])}
+            reads_f0 = any(n.startswith("f0") for n in json.loads(slot_fill.read_text()).get("names", ()))
+            if reads_f0 != (f0 is not None):
+                raise ValueError("--f0 is given exactly when the slot fill's weights read F0")
+        elif f0 is not None:
+            raise ValueError("only a slot_fill release takes --f0")
+        if f0 is not None:
+            header["arguments"]["f0"] = "f0/f0.pt"
+            saved = torch.load(f0, map_location="cpu", mmap=True, weights_only=True)
+            header["f0"] = {"file": str(f0), "step": int(saved["step"]), "source": saved["source"]}
 
     def build(out: Path) -> None:
         if frozen is None:
@@ -520,6 +533,12 @@ def stage_writer(slug: str, run: Path | None, weight: float | None, top: int, st
             if frozen is not None and digests != (header["aprime"]["sha256"], header["slot_fill_sha256"]):
                 raise ValueError("frozen writer slot-fill digest mismatch")
             header["aprime"]["sha256"], header["slot_fill_sha256"] = digests
+        if f0 is not None:
+            snapshot(f0, out / "f0/f0.pt")
+            digest_f0 = file_digest(out / "f0/f0.pt")
+            if frozen is not None and digest_f0 != header["f0"]["sha256"]:
+                raise ValueError("frozen writer F0 digest mismatch")
+            header["f0"]["sha256"] = digest_f0
         if frozen is not None and digest != header["checkpoint"]:
             raise ValueError("frozen writer checkpoint digest mismatch")
         snapshot(WRITER, out / WRITER.name)
@@ -542,6 +561,7 @@ def main() -> None:
                     help="further `casmi.aligned.serve` options of a writer release (policy, draws, insert, bias)")
     ap.add_argument("--aprime", type=Path, help="slot_fill: the independent writer's run directory (its best.pt)")
     ap.add_argument("--slot-fill", type=Path, help="slot_fill: the scorer's weights (`casmi.absent.place --fit`)")
+    ap.add_argument("--f0", type=Path, help="slot_fill: F0's weights (`casmi.one.fserve export`), if the scorer reads F0")
     ap.add_argument("--inverse", nargs="+", help="primary path and optional name=path checkpoints")
     ap.add_argument("--ranker", type=Path)
     ap.add_argument("--ranker-guided", type=Path, help="optional deployed-W1 guided Stage-1 LightGBM ensemble")
@@ -579,7 +599,8 @@ def main() -> None:
         if args.frozen_writer is None and (args.run is None or args.weight is None):
             ap.error("--writer requires --run and --weight")
         stage_writer(args.writer, args.run, args.weight, args.top, dict(x.split("=", 1) for x in args.stage),
-                     frozen=args.frozen_writer, data_root=args.data_root, aprime=args.aprime, slot_fill=args.slot_fill)
+                     frozen=args.frozen_writer, data_root=args.data_root, aprime=args.aprime, slot_fill=args.slot_fill,
+                     f0=args.f0)
         return
     try:
         inverse = None if args.inverse is None else inverse_models(args.inverse)
