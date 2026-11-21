@@ -406,7 +406,7 @@ def key_chunk(drawings, usage_dir):
 
 def resolve_keys(drawings, workers, out):
     from casmi.cache import cached_values
-    from casmi.eval.candidates import KEY_CACHE
+    from casmi.eval.candidates import LEGACY_KEY_CACHE as KEY_CACHE
     from casmi.usage import Workers
 
     with TemporaryDirectory(prefix=".workers-", dir=out) as tmp:

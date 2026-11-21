@@ -208,13 +208,21 @@ def read_ahead(array: np.ndarray, starts: np.ndarray, stops: np.ndarray) -> None
 
 
 READ_AHEAD_GAP = 16 * mmap.PAGESIZE  # spans this close are asked for as one: a call costs more than reading the gap
+# The most one `madvise(MADV_WILLNEED)` is relied on to read: the kernel truncates each call to about its read-ahead
+# window and silently drops the rest (measured on this host, a cold 32 MiB span asked for in one call: 3-12% of it
+# resident; in calls of 256 KiB, the devices' read_ahead_kb: all of it, at ~0.1 ms a call). Unsplit, a batch of a
+# store read in row order (a candidate table's pack, its records in the order the reads take them) is one span of
+# megabytes a column, nearly all of it then faulted in a page at a time.
+READ_AHEAD_CHUNK = 256 << 10
 
 
-def page_spans(first: np.ndarray, end: np.ndarray, gap: int = READ_AHEAD_GAP) -> tuple[list[int], list[int]]:
+def page_spans(first: np.ndarray, end: np.ndarray, gap: int = READ_AHEAD_GAP,
+               chunk: int = READ_AHEAD_CHUNK) -> tuple[list[int], list[int]]:
     """Byte spans [first, end) (empty ones dropped) merged where they overlap or lie within `gap` bytes of each
-    other, in order: what `read_ahead` asks for, one `madvise` a span. A batch's records sit in a few runs of nearby
-    rows (molecules and spectra in row order), so this is a few hundred calls where one a record is thousands, each
-    a system call that may wait on the kernel's reclaim when memory is short."""
+    other, then cut into pieces of at most `chunk` bytes (`chunk` a multiple of the page), in order: what
+    `read_ahead` asks for, one `madvise` a piece. A batch's records sit in a few runs of nearby rows (molecules and
+    spectra in row order), so this is a few hundred calls where one a record is thousands, each a system call that
+    may wait on the kernel's reclaim when memory is short."""
     keep = end > first
     first, end = np.asarray(first)[keep], np.asarray(end)[keep]
     if not len(first):
@@ -224,7 +232,10 @@ def page_spans(first: np.ndarray, end: np.ndarray, gap: int = READ_AHEAD_GAP) ->
     reach = np.maximum.accumulate(end)
     new = np.r_[True, first[1:] > reach[:-1] + gap]
     at = np.flatnonzero(new)
-    return first[at].tolist(), np.maximum.reduceat(end, at).tolist()
+    first, end = first[at], np.maximum.reduceat(end, at)
+    pieces = -(-(end - first) // chunk)
+    starts = np.repeat(first, pieces) + chunk * (np.arange(pieces.sum()) - np.repeat(np.cumsum(pieces) - pieces, pieces))
+    return starts.tolist(), np.minimum(starts + chunk, np.repeat(end, pieces)).tolist()
 
 
 def key_hashes(keys: list[str]) -> np.ndarray:
@@ -534,6 +545,26 @@ class CSRCache:
             self._append(smiles, n, workers, chunk, commit_rows, compute, tasks)
         return np.arange(n, n + len(smiles))
 
+    ADD_CHUNK = 1 << 16  # rows written at a time by `add`
+
+    def add(self, smiles: list[str], values: dict[str, np.ndarray]) -> int:
+        """Appends rows computed by the caller, outside the lock: `values[column][i]` for the distinct `smiles[i]`,
+        of those not held by the time the lock is taken (another run may have committed some meanwhile). For caches
+        of one entry a row (no offsets). Unlike `rows`, which computes under the lock, a run never waits on another
+        run's computation, only on its commit; two runs may both compute a row, and the first to commit adds it.
+        Returns the rows added."""
+        assert set(self.groups) == {None}, f"{self.root.name}: add takes caches of one entry a row"
+        with locked(self.root / "lock"):
+            n = len(self)
+            held = set(self.found(pl.Series(smiles, dtype=pl.String))["smiles"].to_list()) if n else set()
+            keep = np.fromiter((s not in held for s in smiles), bool, len(smiles))
+            new = [s for s, k in zip(smiles, keep, strict=True) if k]
+            if new:
+                kept = {name: np.asarray(v)[keep] for name, v in values.items()}
+                tasks = [{name: v[i:i + self.ADD_CHUNK] for name, v in kept.items()} for i in range(0, len(new), self.ADD_CHUNK)]
+                self._append(new, n, 0, self.ADD_CHUNK, len(new), _computed, tasks)
+        return len(new)
+
     def _append(self, smiles: list[str], n: int, workers: int, chunk: int, commit_rows: int,
                 compute: Callable | None = None, tasks: list | None = None) -> None:
         (self.root / "index").mkdir(parents=True, exist_ok=True)
@@ -587,6 +618,11 @@ class CSRCache:
             if pending:
                 commit()
         self._refresh_keys(min(workers, 8), self.KEY_TAIL)
+
+
+def _computed(values: dict[str, np.ndarray]) -> tuple[dict, dict]:
+    """A chunk of `CSRCache.add`'s rows, as `compute_chunk` gives them (no offsets)."""
+    return values, {}
 
 
 def _fingerprint_columns(fingerprint_chunk: Callable, smiles: list[str]) -> tuple[dict, dict]:

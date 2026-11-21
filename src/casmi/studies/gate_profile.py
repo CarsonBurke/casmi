@@ -23,7 +23,7 @@ import numpy as np
 import polars as pl
 from numba import njit, prange
 
-from casmi.metric import expected_rr
+from casmi.metric import expected_rr, place_expr
 from casmi.studies.p5 import PEAKS
 from casmi.studies.poe import QUERIES, ROOT, SHORT
 
@@ -120,10 +120,8 @@ def standalone(t: pl.DataFrame, scores: list[str], meta: pl.DataFrame) -> dict:
     result = {}
     for c in scores:
         x = pl.col(c).cast(pl.Float64).fill_nan(None).fill_null(-np.inf)
-        best = x.filter(pl.col("is_true")).max()
-        r = present.group_by(g).agg(
-            better=((x > best) & ~pl.col("is_true")).sum(),
-            tied=((x == best) & ~pl.col("is_true")).sum())
+        above, level = place_expr(x, x.filter(pl.col("is_true")).max())
+        r = present.group_by(g).agg(better=(above & ~pl.col("is_true")).sum(), tied=(level & ~pl.col("is_true")).sum())
         better, tied = r["better"].to_numpy(), r["tied"].to_numpy()
         r = r.with_columns(pl.Series("rr", expected_rr(better, tied)),
                            pl.Series("top1", np.where(better == 0, 1 / (tied + 1), 0.0)))
