@@ -146,9 +146,10 @@ def prepare(fit_dir: Path, output: Path, window_census: Path | None, replay_step
             wide = [r for r in rows if r["wide"] and r["split"] == "fit"]
             if not wide:
                 raise ValueError("admission requires measured wide-window training cases")
-            extreme = [max(rows, key=lambda r: r["raw"]),
-                       max(wide, key=lambda r: (r["width"], r["tail"])),
-                       max(wide, key=lambda r: r["tail"])]
+            widest = max(wide, key=lambda r: (r["width"], r["tail"]))
+            other = [r for r in wide if r["epoch"] != widest["epoch"]]
+            extreme = [max(rows, key=lambda r: r["raw"]), widest,
+                       max(other, key=lambda r: (r["tail"], r["raw"]))]
             chosen.update((r["split"], r["epoch"], r["index"]) for r in extreme)
             raw_max = extreme[0]["raw"]
             capacity = (max(raw_max + 65_536, raw_max * 5 // 4) + 65_535) // 65_536 * 65_536
