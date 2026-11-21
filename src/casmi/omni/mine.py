@@ -345,7 +345,7 @@ def universe_table(pool: pl.DataFrame) -> pl.DataFrame:
 
 
 def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT / "data/e2s/kgroups512",
-          workers: int = 6, log=print) -> dict:
+          workers: int = 4, log=print) -> dict:
     """The store (module docstring) at `dest`, and `dest`512 over the 512-peak pack. `dest` must not exist."""
     from casmi.e2s.kgroups import records
     from casmi.e2s.kpack import PackedStore, pack_store
@@ -504,14 +504,16 @@ def main() -> None:
     ap.add_argument("--name", help="table: its name; lists: the scores' name")
     ap.add_argument("--near", type=int, default=NEAR)
     ap.add_argument("--uniform", type=int, default=UNIFORM_ROWS)
+    ap.add_argument("--writes", type=int, default=WRITES)
     ap.add_argument("--members", type=int, default=MEMBERS)
     ap.add_argument("--spectra-per-query", type=int, default=SPECTRA)
     ap.add_argument("--hard-share", type=float, default=HARD_SHARE)
     ap.add_argument("--edges-base", type=Path, help="table: a kinetics count over kgroups' rows on --spectra's pack")
-    ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--workers", type=int, default=4)
     a = ap.parse_args()
     if a.stage == "draw":
-        draw(a.out, a.groups, a.near, a.uniform, a.members, a.spectra_per_query, workers=a.workers)
+        draw(a.out, a.groups, near=a.near, uniform=a.uniform, writes=a.writes, members=a.members,
+             spectra=a.spectra_per_query, workers=a.workers)
     elif a.stage == "store":
         store(a.out, a.store, a.groups, workers=a.workers)
     elif a.stage == "table":
