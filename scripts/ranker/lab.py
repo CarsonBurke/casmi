@@ -108,13 +108,15 @@ def families(queries: pl.DataFrame, threshold: float = 0.7) -> np.ndarray:
     return connected_components(g, directed=False)[1]
 
 
-def family_folds(fam: np.ndarray, trained: np.ndarray) -> np.ndarray:
+def family_folds(fam: np.ndarray, trained: np.ndarray, seed: int = 0) -> np.ndarray:
     """Families to folds, largest first, each to the fold with the fewest trained queries so far (ties: fewest
-    queries); deterministic."""
+    queries); families of equal size in the order of their ids (seed 0, the lab's folds) or of a random permutation
+    (another seed: a fresh, equally balanced assignment)."""
     ids, inv = np.unique(fam, return_inverse=True)
     size_t = np.bincount(inv, trained.astype(float))
     size = np.bincount(inv)
-    order = np.lexsort((ids, -size, -size_t))
+    tie = ids if seed == 0 else np.random.default_rng(seed).permutation(len(ids))
+    order = np.lexsort((tie, -size, -size_t))
     load_t, load = np.zeros(FOLDS), np.zeros(FOLDS)
     fold_of = np.zeros(len(ids), int)
     for c in order:
@@ -296,6 +298,7 @@ class Arm:
     features: str = "all"  # "all", "anagate", or a key of DROPS (`feature_view`)
     variant: str | None = None  # the feature matrices of VARIANTS/<variant> (`prep`; arm name "BASE:VARIANT")
     constrain: str | None = None  # "prior_additive" (`constraints`)
+    fold_seed: int = 0  # family folds: 0 the lab's assignment, another a fresh one (`family_folds`)
 
 
 ANALOG_PREFIX = "anb_"  # the 25 spectral-analog features (anb_s1 and anb_{max,wmean,t1,tmax5} with their contexts)
@@ -438,6 +441,10 @@ def fit(name: str) -> None:
         src = LAB if arm.variant is None else VARIANTS / arm.variant
         names = json.loads((src / "prep.json").read_text())["names"]
         fold_q = q[f"fold_{arm.folds}"].to_numpy()
+        if arm.fold_seed:
+            assert arm.folds == "family", "fresh fold assignments are drawn for family folds"
+            trained = (q["trainable"] & q["has_pos"] & q["pool"].is_in(["np", "pub"])).to_numpy()
+            fold_q = family_folds(q["family"].to_numpy(), trained, arm.fold_seed)
         w = arm_weights(q, arm)
         weight_q = np.zeros(q.height)
         weight_q[list(w)] = list(w.values())
@@ -633,26 +640,37 @@ def cluster_boot(delta: np.ndarray, cell: np.ndarray, fam: np.ndarray, weights: 
     return out
 
 
-def units(per: pl.DataFrame) -> dict[str, np.ndarray]:
+E180_LOOKS = LAB / "e180_looks.jsonl"  # every read that showed e180 (the lead's e180 budget: ABLATIONS)
+
+
+def units(per: pl.DataFrame, e180: bool = False) -> dict[str, np.ndarray]:
     """The read's populations (query masks): each pool x truth NP membership, then each pool x class within it.
-    Never pooled across them (common.md, "No board proxy")."""
+    Never pooled across them (common.md, "No board proxy"). e180 is held out of selection: shown only when asked."""
     out = {}
-    for u in ("np·member", "np·non", "pub·member", "pub·non", "e180·non"):
+    for u in ("np·member", "np·non", "pub·member", "pub·non", *(("e180·non",) if e180 else ())):
         out[u] = (per["unit"] == u).to_numpy()
-    for p in ("np", "pub", "e180"):
+    for p in ("np", "pub", *(("e180",) if e180 else ())):
         for c in ("C1", "C2", "C3"):
             out[f"{p}/{c}"] = ((per["pool"] == p) & (per["cls"] == c)).to_numpy()
     return {k: m for k, m in out.items() if m.any()}
 
 
-def read(specs: list[str], ref: str, draws: int = 2000, scope: str = "all") -> dict:
+def log_e180(specs: list[str], why: str) -> None:
+    with E180_LOOKS.open("a") as f:
+        f.write(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "specs": specs, "why": why}) + "\n")
+
+
+def read(specs: list[str], ref: str, draws: int = 2000, scope: str = "all", e180: str | None = None) -> dict:
     """Each spec against `ref`, per population: mean RR and the paired delta with its 95% family-bootstrap interval,
-    for raw, + 2q and the one-representative + 2q read."""
+    for raw, + 2q and the one-representative + 2q read. e180 (and so the guard) only with `e180`, the reason for the
+    look, which is logged (E180_LOOKS)."""
     allspecs = list(dict.fromkeys([ref, *specs]))
     per = per_query(allspecs, scope=scope)
     fam = per["family"].to_numpy()
     res: dict = {"ref": ref, "scope": scope, "units": {}}
-    for u, m in units(per).items():
+    if e180:
+        log_e180(allspecs, e180)
+    for u, m in units(per, bool(e180)).items():
         row: dict = {"n": int(m.sum()), "rr": {}}
         for suffix in ("", "+2q", "+2q~1"):
             r = ref + suffix
@@ -677,7 +695,7 @@ GUARD_E180_C2, GUARD_ANY = -0.010, -0.015  # lead's guard (ABLATIONS, "the concr
 def guard(res: dict) -> dict:
     """Per arm, the lead's guard on the + 2q best-of deltas against GUARD_REF (point estimates): e180 C2 no worse than
     GUARD_E180_C2, and no population or pool x class worse than GUARD_ANY; empty when the read's ref is another."""
-    if res["ref"] != GUARD_REF:
+    if res["ref"] != GUARD_REF or "e180·non" not in res["units"]:
         return {}
     out = {}
     for spec in res["units"]["e180·non"][f"vs {GUARD_REF}+2q"]:
@@ -701,7 +719,7 @@ def show(res: dict) -> None:
               f"worst {g['worst'][0]} {g['worst'][1]:+.4f}")
 
 
-def curve(arms: list[str], scope: str = "all", read_as: str = "+2q") -> pl.DataFrame:
+def curve(arms: list[str], scope: str = "all", read_as: str = "+2q", e180: str | None = None) -> pl.DataFrame:
     """RR (`read_as`: "+2q" best-of, "+2q~1" one-representative, "" raw) at every ladder round of each arm, per
     population."""
     specs = []
@@ -709,7 +727,9 @@ def curve(arms: list[str], scope: str = "all", read_as: str = "+2q") -> pl.DataF
         ladder = json.loads((LAB / "arms" / a / "fit.json").read_text())["ladder"]
         specs += [f"{a}@{k}" for k in ladder]
     per = per_query(specs, scope=scope)
-    us = units(per)
+    if e180:
+        log_e180(specs, e180)
+    us = units(per, bool(e180))
     out = []
     for sp in specs:
         a, _, k = sp.partition("@")
@@ -725,6 +745,7 @@ def main() -> None:
     ap.add_argument("--ref", default="S2o-nbL")
     ap.add_argument("--out", type=Path)
     ap.add_argument("--scope", default="all", choices=("all", "known"))
+    ap.add_argument("--e180", metavar="WHY", help="read: show e180 (and the guard), logging the reason")
     ap.add_argument("--neighbour", type=Path, help="variant: replacement neighbour-analog table")
     ap.add_argument("--extra", type=Path, help="variant: a component's scores (qid, ik14, score columns)")
     ap.add_argument("--extra-train", type=Path, help="variant: the component's training copy")
@@ -739,13 +760,13 @@ def main() -> None:
         for a in args.arms:
             fit(a)
     elif args.stage == "curve":
-        c = curve(args.arms, args.scope, args.read_as)
+        c = curve(args.arms, args.scope, args.read_as, args.e180)
         with pl.Config(tbl_rows=200, tbl_cols=30, tbl_width_chars=300, float_precision=4):
             print(c)
         if args.out:
             c.write_parquet(args.out)
     else:
-        res = read(args.arms, args.ref, scope=args.scope)
+        res = read(args.arms, args.ref, scope=args.scope, e180=args.e180)
         show(res)
         if args.out:
             args.out.write_text(json.dumps(res, indent=1) + "\n")
