@@ -66,6 +66,10 @@ WPACK = DATA / "aligned/wpack2"
 SERVED_C2 = ROOT / "runs/aligned/c2/best.pt"
 C2_OWN = DATA / "aligned/hardneg/c2_own/v1"
 PILOT = DATA / "tmp/bench_20261120/incumbent/enveda-series/00000-00128"
+# The served c2's writes on the local rehearsal (mlq 22433): the Kaggle writer release (`kaggle/casmi-writer-c2-insert`
+# src and run, c2 step 3000) over the W1 ranking of the visible test (`kaggle/casmi-writer-check-pipefast`), at its
+# served top-1 formula, policy interleave, 512 draws; `written.parquet` qid is the row of `test/queries.parquet`.
+TEST_C2 = DATA / "roster/sources/test-c2-served-v1"
 # Bench's panel serving reference (`scripts/bench/refit_reference.py prepare_serving`): the W1 corpus store's scans
 # served to a panel query (`usable.npy`, corpus store rows: the frozen W1 mask less CLEAN_SERIES and the Zenodo
 # embargo) and the owners left with none (`exclude-mols.npy`, dropped from served library structures). The W1
@@ -878,7 +882,7 @@ def _max_tanimoto(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return out
 
 
-def write_sources(q: pl.DataFrame) -> list[tuple[str, pl.DataFrame, dict]]:
+def write_sources(q: pl.DataFrame, out: Path) -> list[tuple[str, pl.DataFrame, dict]]:
     """The served c2's writes that exist, as (source, rows (qid, smiles, metric_key, sampled (log-probability), rank,
     sid?),
     description). `qid` is the roster's. A hardneg bag pools one owner's scans across up to four acquisitions; its
@@ -918,6 +922,14 @@ def write_sources(q: pl.DataFrame) -> list[tuple[str, pl.DataFrame, dict]]:
                                                             sid=pl.lit(None, pl.Int64)),
                     {"population": "enveda", "formula_source": "served_top1", "draws": 512,
                      "path": str(PILOT / "writer/written.parquet")}))
+    test = pl.read_parquet(TEST_C2 / "written.parquet", columns=["qid", "smiles", "sampled", "place", "listed"])
+    order = pl.read_parquet(out / "test/queries.parquet", columns=["molecule_id"]).with_row_index("qid")
+    rows = (test.join(order, on="qid").select(pl.col("molecule_id").alias("local"), "smiles", "sampled",
+                                              pl.col("place").alias("rank"), "listed")
+            .join(local.filter(pl.col("pop") == "test"), on="local").drop("pop", "local"))
+    sources.append(("test_rehearsal", rows.with_columns(metric_key=pl.lit(None, pl.String), sid=pl.lit(None, pl.Int64)),
+                    {"population": "test", "formula_source": "served_top1", "draws": 512, "path": str(TEST_C2),
+                     "report": json.loads((TEST_C2 / "report.json").read_text())["written"]}))
     return sources
 
 
@@ -930,7 +942,7 @@ def build_writes(out: Path, workers: int) -> dict:
 
     q = pl.read_parquet(out / "queries.parquet")
     store = IsomerStore.open(unmasked=True)
-    frames, found = [], write_sources(q)
+    frames, found = [], write_sources(q, out)
     for name, rows, _ in found:
         # `sampled` is the writer's log-probability of the written drawing in every source; `rank` its place.
         frames.append(rows.with_columns(source=pl.lit(name), write_logp=pl.col("sampled").cast(pl.Float32),
