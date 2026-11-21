@@ -448,7 +448,10 @@ catalogue_scope.
 
 The np panel (enveda-np-examples) is Enveda timsTOF, the same lab and instrument as e180. On bench v3 dev C2 with strict
 HELD_EXCLUDE, untrained omni reads .28 on np against .77 on e180, and e180 reweighted to np's collision-energy, mode and
-peak profile still reads .74-.75. So acquisition is not the lever. Nearest-neighbour coverage isn't either: np and pub
+peak profile still reads .74-.75. So acquisition is not the lever. (CORRECTED for the inverse, lead 2026-11-21: bench's within-truth swap on 76
+bench v3 np bags gives f844f216 .218 on enveda-np-examples timsTOF against .333 on QTOF spectra of the same truths,
++.115 [.045, .186], with source, spectra and domain token bundled; inverse2 is separating the domain token. The omni
+statement stands as measured.) Nearest-neighbour coverage isn't either: np and pub
 truths have closer Morgan neighbours among omni's training members than e180's truths do (.70-.72 against .64), and
 omni's score is flat in that similarity. The e180 family is synthetic (median RDKit NP-likeness -1.49, against 1.51 on
 np), and with both in the model, omni's score falls with NP-likeness (-.085 [-.11, -.06]). Whether that is training
