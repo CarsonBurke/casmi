@@ -21546,6 +21546,86 @@ Predictions:
   read enumerates formula-matched BRICS recombinations of the draws' fragments and asks whether the truth is among
   them and how many candidates there are.
 
+**Crossover ceiling (CPU; `novel_crossover.py`, `reach_novel/crossover.parquet`, all 1,424 queries).** The read
+used single cuts (`casmi.generate.products.cuts`, the hold-out's own cut rule) rather than BRICS bonds. x1 means
+the truth is one side of a single cut of one of A's draws joined at its attachment to the complementary side of a
+single cut of another draw (or the same one). Both sides of every cut are taken; the other side is the whole draw
+less the core. "Pairs" counts unordered formula-complementary piece pairs from all 512 draws, i.e. the candidates
+before deduplication.
+
+| Pool (clean) | n | A direct@512 | within 2 edits | x1@10 | x1@64 | x1@512 | pairs median / q90 |
+|---|---|---|---|---|---|---|---|
+| z_np | 171 | .082 | .135 | .070 | .129 | .164 | 15,413 / 28,594 |
+| z_other | 517 | .213 | .226 | .112 | .240 | .315 | 14,149 / 26,473 |
+| clean z | 688 | .180 | .203 | .102 | .212 | .278 | 14,415 / 27,803 |
+| z_mate | | .675 | .698 | | | .734 | 7,339 / |
+
+- x1@512 contains every direct hit, so crossover covers all of A's writes and adds +.098 on clean z (+.082 z_np,
+  +.102 z_other). Adding two-edit reach changes it by .011.
+- Single-cut crossover recovers half of the fragment-coverage ceiling (.278 of .54). The other half needs two or
+  more joins, or fragments split across three or more draws.
+- **Diagnosis.** The pieces A writes combine into the truth far more often than A writes it: on clean z, crossover
+  reaches 1.55 times A's direct rate. The cost is candidate count: about 14,000 formula-matched joins per query,
+  against 512 draws. Crossover is a proposal source only if a scorer that did not produce the joins can rank the
+  truth among them and among the database's isomers. Two facts bear on that:
+  - K1 (`agents/objective/k1_out.txt`): with the truth inserted among the database bucket, F reads RR .659 on clean
+    z and F + .1 x A_pmi reads .742; A's structure prior reads .075.
+  - The assembly attachment test (above, 2026-11-19): A teacher-forced reads RR .74 among the rejoins of the two
+    true pieces, against .385 for the site prior and .431 for a learned spectrum-conditioned fragment head.
+  Neither measures a truth among thousands of near-isomers built from the same draws, and that is the question.
+
+**Crossover proposer read (planned; `casmi.absent.crossover`, `casmi.aligned.score --lists proposals`,
+`casmi.one.fread`).** Clean z, 688 queries.
+- Proposals: A's distinct draws, plus up to N distinct crossover products that are none of the draws, in donor
+  order. A join's key is the worse of its two pieces' best draw ranks, then the better. Products are coupled by
+  `casmi.generate.cuts.couple`, sanitised, formula-checked and keyed by InChIKey14.
+- Withheld: A trained under novel_z (no training structure carries a half-core of a z truth or of its series).
+  The proposer sees only A's draws and the query formula. F (f0 step 4737) trained under the same hold-out.
+- Scored, through the hold-out read's own spectra, so on one scale with the bucket's archived scores:
+  - A teacher-forced: canon, prior and pmi.
+  - F: the sum over the query's spectra.
+- Ranked among the database bucket (`cands_holdout` less its inserted truth; already scored by both models) plus
+  the proposals. RR@25 with expected ties; a truth not proposed scores 0.
+- Arms, all with the same scorer:
+  - D: bucket + draws;
+  - X: bucket + draws + crossover top N.
+- Scorers:
+  - S1 = F + .1 x A_pmi. This is K1's clean-z pick, fixed and not refitted. It is the primary scorer.
+  - S2 = F alone (independent of the proposer).
+  - S3 = A canon (the proposer family's own likelihood).
+  S2 against S3 on the crossover truths measures self-preference: A ranks joins of its own pieces.
+- Not built: a separately trained spectrum-conditioned assembler. The attachment test's learned head lifted the
+  site prior by +.042 on z and +.014 on z_np given the true pieces, while A teacher-forced lifted it by +.35. In
+  this design the learned spectrum-conditioned join chooser is A's teacher-forced pmi, and F is the independent
+  judge. A dedicated assembler is worth training only if X shows ranking, not coverage, is the binding factor:
+  crossover truths present at N but scored below 25 under S1.
+- N is fixed from the build's truth-rank distribution: the smallest N that keeps 90% of crossover-reachable truths,
+  chosen before any scoring.
+
+Predictions:
+- P12 (build, uncapped at 20,000):
+  - Truth among draws or crossover products on clean z: .27-.28 (the ceiling, less sanitisation losses).
+  - Distinct crossover products per query: median 6,000-10,000.
+  - The donor-order rank of crossover-only truths: median about 2,000, 80% within 8,000.
+- P13 (scored, S1, clean z):
+  - D MRR@25 .08-.10.
+  - X - D: +.01 to +.03.
+  - RR given present for crossover-only truths .15-.30.
+  - Draw truths lose at most .03 RR to the added near-isomer decoys.
+  - S2 beats S3 on crossover-only truths by at least .05.
+  - Kill crossover as a proposer if X - D < +.005 or its 95% CI includes 0.
+
+Price:
+- Build: about 10M couple and InChIKey calls at about 1 ms each, so about 2.8 CPU-h (minimum about 1.4 at
+  0.5 ms), on 4 workers at idle weight. Peak about 1.5 GB.
+- Spelling (`score cands --lists proposals`, drawing): about 1.7 CPU-h per 3M structures, as `cands_holdout`.
+  Graph-store rows for F: about 0.2 CPU-h.
+- GPU, with R = 688 x (about 250 distinct draws + N) rows, about 4.3M at N = 6,000:
+  - A, two passes: 2.53M rows took 221 GPU-s, so about 380 GPU-s.
+  - F: about 2.4 spectra per query, so about 10M instances. At the measured 9.8k/s that is about 1,050 GPU-s;
+    the AOT reader's analytic minimum is about 30k/s, about 350 GPU-s.
+  - Total about 24 GPU-min, minimum about 12. Slices: A in one job, F in two shards, each under 15 min.
+
 ## 2026-11-20 — Write gate: one distribution over catalogue rows, writes and neither (proposed, predictions)
 
 **Question.** The .510 release places up to 50 c2 writes per query at a fixed bias of −.5. Can a calibrated,
