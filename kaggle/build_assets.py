@@ -62,6 +62,7 @@ import importlib.util
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import uuid
 from collections.abc import Callable
@@ -460,10 +461,19 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
 
 
 def stage_s2o(out: Path, boosters: Path, omni: Path) -> dict:
-    """Make the frozen W1 copy at `out` serve S2o: `S2O_PATCH` over its source, `boosters`' fold*.txt in place of its
-    stage-2 boosters (whose features must be the frozen ones plus `S2O_FEATURES`, nothing else) and the omni release
-    `omni` at data/models/omni, where the patched submit.py finds it. Returns the header's record of both."""
+    """Make the frozen W1 copy at `out` serve S2o: `S2O_PATCH` over its source (only over the files it was cut from,
+    `base.json` beside it), `boosters`' fold*.txt in place of its stage-2 boosters (whose features must be the frozen
+    ones plus `S2O_FEATURES`, nothing else) and the omni release `omni` at data/models/omni, where the patched
+    submit.py finds it. The release's checkpoint must be the one the boosters' channels came from (their contract's
+    `omni_checkpoint`) and its serve module must import from its own tree. Returns the header's record of both."""
     import lightgbm as lgb
+
+    base = json.loads((S2O_PATCH.parent / "base.json").read_text())["files"]
+    for rel, sha in base.items():
+        if file_digest(out / "src" / rel)["sha256"] != sha:
+            raise ValueError(f"the frozen W1's {rel} is not the one the S2o patch was cut from")
+    if (out / "data/models/omni").exists():
+        raise ValueError("the frozen W1 copy already carries an omni release")
 
     folds = sorted(boosters.glob("fold*.txt"))
     frozen = sorted((out / "data/models/ranker_s2").glob("fold*.txt"))
@@ -476,8 +486,20 @@ def stage_s2o(out: Path, boosters: Path, omni: Path) -> dict:
     if added != S2O_FEATURES:
         raise ValueError(f"S2o's features beyond the frozen stage 2's are not omni's: {sorted(added ^ S2O_FEATURES)}")
     header = json.loads((omni / "omni.json").read_text())
+    for key in ("src", "ckpt"):
+        if Path(header[key]).is_absolute() or ".." in Path(header[key]).parts:
+            raise ValueError(f"omni.json's {key} must lie inside the release")
     if not (omni / header["ckpt"]).is_file() or not (omni / header["src"] / "casmi/omni/serve.py").is_file():
         raise ValueError(f"{omni} lacks its checkpoint or its serve module")
+    contract = json.loads((boosters / CONTRACT).read_text())
+    fitted = contract["receipt"]["config"]["omni_checkpoint"]
+    if len(fitted) != 1 or file_digest(ROOT / fitted[0])["sha256"] != file_digest(omni / header["ckpt"])["sha256"]:
+        raise ValueError(f"the omni checkpoint is not the one S2o's channels came from ({fitted})")
+    with tempfile.TemporaryDirectory() as scratch:
+        imported = subprocess.run([sys.executable, "-c", "import casmi.omni.serve"], cwd=scratch, capture_output=True,
+                                  text=True, env={**os.environ, "PYTHONPATH": str((omni / header["src"]).resolve())})
+    if imported.returncode:
+        raise ValueError(f"omni's serve module does not import from its own tree:\n{imported.stderr[-2000:]}")
     for f in sorted(S2O_PATCH.rglob("*.py")):
         rel = Path("src") / f.relative_to(S2O_PATCH)
         (out / rel).unlink()
@@ -486,10 +508,11 @@ def stage_s2o(out: Path, boosters: Path, omni: Path) -> dict:
         f.unlink()
     for f in folds:
         snapshot(f, out / "data/models/ranker_s2" / f.name)
+    snapshot(boosters / CONTRACT, out / "data/models/ranker_s2" / CONTRACT)
     snapshot(omni, out / "data/models/omni", exclude=("__pycache__",))
     return {"boosters": str(boosters), "folds": {f.name: file_digest(f)["sha256"] for f in folds},
             "features": len(next(iter(names))), "omni": header,
-            "omni_ckpt_sha256": file_digest(omni / header["ckpt"])["sha256"],
+            "omni_ckpt_sha256": file_digest(omni / header["ckpt"])["sha256"], "omni_checkpoint_fitted": fitted[0],
             "patch": {str(f.relative_to(S2O_PATCH)): file_digest(f)["sha256"] for f in sorted(S2O_PATCH.rglob("*.py"))}}
 
 

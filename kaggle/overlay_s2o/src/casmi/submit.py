@@ -44,8 +44,10 @@ without an answer, so the probe's score comes from classes 2 and 3 only.
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -298,8 +300,7 @@ def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, for
     if omni is not None:
         channels = omni_channels(omni, sub.select("qid", "ik14", "smiles"), queries, qstore, workers, work / "omni")
         fwd = fwd.join(channels, on=["qid", "ik14"], how="left")
-        print(f"[{time.time() - t0:7.0f}s] omni channels: {channels['omni_total'].is_null().sum()} of {sub.height} "
-              f"unscored", flush=True)
+        print(f"[{time.time() - t0:7.0f}s] omni channels joined", flush=True)
     fusion = None
     if critic is not None:
         from casmi.critic.score import critic_scores, fusion_of
@@ -332,6 +333,9 @@ def rerank(pool: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, for
     return pool.with_columns(pl.Series("score", score))
 
 
+# The largest share of the shortlist omni may leave unscored: its channels were fitted with under 1% missing, so far
+# more means its serve call failed in part, and the boosters would read the channels as absent everywhere.
+OMNI_MAX_UNSCORED = 0.05
 # An omni release's channel columns (`casmi.omni.evaluate`'s channels parquet) by the candidate columns
 # `casmi.rank.SCORES` reads them as; the count of a query's spectra omni read is a raw feature.
 OMNI_CHANNELS = {"score": "omni_total", "ll": "omni_ll", "r_cell": "omni_r_cell", "r_list": "omni_r_list",
@@ -341,8 +345,20 @@ OMNI_CHANNELS = {"score": "omni_total", "ll": "omni_ll", "r_cell": "omni_r_cell"
 def omni_channels(release: Path, table: pl.DataFrame, queries: pl.DataFrame, qstore: SpectrumStore, workers: int,
                   work: Path) -> pl.DataFrame:
     """(qid, ik14, `OMNI_CHANNELS`' columns) of `table`'s rows: omni's serve call (`casmi.omni.serve`), run in its
-    own source tree (`release`/omni.json: `src`, `ckpt`, relative to `release`) on the test's spectrum store."""
+    own source tree (`release`/omni.json: `src`, `ckpt`, relative to `release`) on the test's spectrum store.
+
+    The tree is copied beside this one (`ROOT`/src-omni) as real files: its modules find their data from their own
+    location (`casmi.cache.ROOT`, the databases, the molecule cache), which must be this run's tree, not the
+    read-only dataset the release's files link into. The card is handed over with this process's cache emptied."""
+    import torch
+
+    if torch.cuda.is_initialized():  # the serve process needs the card this one has finished with
+        gc.collect()
+        torch.cuda.empty_cache()
     header = json.loads((release / "omni.json").read_text())
+    src = ROOT / "src-omni"
+    shutil.rmtree(src, ignore_errors=True)
+    shutil.copytree(release / header["src"], src, ignore=shutil.ignore_patterns("__pycache__"))
     work.mkdir(parents=True, exist_ok=True)
     table.write_parquet(work / "table.parquet")
     queries.select("qid", "spectra").write_parquet(work / "queries.parquet")
@@ -350,12 +366,18 @@ def omni_channels(release: Path, table: pl.DataFrame, queries: pl.DataFrame, qst
     subprocess.run([sys.executable, "-m", "casmi.omni.serve", "--table", work / "table.parquet",
                     "--queries", work / "queries.parquet", "--spectra", qstore.path, "--ckpt", release / header["ckpt"],
                     "--work", work, "--out", out, "--workers", str(workers)],
-                   check=True, cwd=ROOT, env={**os.environ, "PYTHONPATH": str(release / header["src"])})
+                   check=True, cwd=ROOT, env={**os.environ, "PYTHONPATH": str(src)})
     channels = pl.read_parquet(out, columns=["qid", "ik14", *OMNI_CHANNELS])
     if channels.select(pl.struct("qid", "ik14").is_duplicated().any()).item():
         raise ValueError("omni returned a (qid, ik14) twice")
-    return (channels.rename(OMNI_CHANNELS)
-            .with_columns(pl.col("qid").cast(table.schema["qid"]), pl.col("spec_n").cast(pl.Float64)))
+    channels = (channels.rename(OMNI_CHANNELS)
+                .with_columns(pl.col("qid").cast(table.schema["qid"]), pl.col("spec_n").cast(pl.Float64)))
+    scored = table.join(channels.filter(pl.col("omni_total").is_not_null()), on=["qid", "ik14"], how="semi").height
+    unscored = 1 - scored / max(table.height, 1)
+    print(f"omni channels: {table.height - scored} of {table.height} shortlist rows unscored ({unscored:.4f})", flush=True)
+    if unscored > OMNI_MAX_UNSCORED:
+        raise ValueError(f"omni left {unscored:.3f} of the shortlist unscored (fitted with under .01)")
+    return channels
 
 
 def top_answers(cands: pl.DataFrame, score: str, workers: int, shortlist: int = 4 * MAX_RANK) -> pl.DataFrame:

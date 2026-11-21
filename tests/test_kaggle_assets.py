@@ -613,6 +613,9 @@ def test_s2o_on_a_frozen_w1_copy_swaps_stage_2_and_adds_the_omni_release(builder
     (patch / "casmi/submit.py").write_text("patched submit")
     (patch / "casmi/rank.py").write_text("patched rank")
     monkeypatch.setattr(builder, "S2O_PATCH", patch)
+    sha = lambda text: __import__("hashlib").sha256(text.encode()).hexdigest()
+    (patch.parent / "base.json").write_text(json.dumps({"files": {"casmi/submit.py": sha("frozen submit.py"),
+                                                                   "casmi/rank.py": sha("frozen rank.py")}}))
     base = staged_base(builder, tmp_path / "base", ["data/db/structures.parquet"])
     archive = tmp_path / "archive"
     (archive / "src/casmi").mkdir(parents=True)
@@ -634,11 +637,18 @@ def test_s2o_on_a_frozen_w1_copy_swaps_stage_2_and_adds_the_omni_release(builder
         path.write_text("updated " + name)
     omni = tmp_path / "omni"
     (omni / "src/casmi/omni").mkdir(parents=True)
-    (omni / "src/casmi/omni/serve.py").write_text("serve")
+    for d in ("casmi", "casmi/omni"):
+        (omni / "src" / d / "__init__.py").write_text("")
+    (omni / "src/casmi/omni/serve.py").write_text("SERVE = True\n")
     (omni / "ema.pt").write_bytes(b"weights")
     (omni / "omni.json").write_text(json.dumps({"src": "src", "ckpt": "ema.pt"}))
+    fitted = tmp_path / "runs/omni/ema.pt"
+    fitted.parent.mkdir(parents=True)
+    fitted.write_bytes(b"weights")
+    contract = json.dumps({"receipt": {"config": {"omni_checkpoint": ["runs/omni/ema.pt"]}}})
     wrong = tmp_path / "wrong"
     _boosters(wrong, ["a", "b", "omni_total", "lm_llr"])
+    (wrong / "contract.json").write_text(contract)
     with pytest.raises(ValueError, match="not omni's"):
         builder.stage_overlay("bad-s2o", None, None, None, None, "ranker", [], base, frozen_w1=archive,
                               data_root=tmp_path / "shared", s2o=wrong, omni=omni)
@@ -647,6 +657,22 @@ def test_s2o_on_a_frozen_w1_copy_swaps_stage_2_and_adds_the_omni_release(builder
                               data_root=tmp_path / "shared", s2o=wrong)
     s2o = tmp_path / "s2o"
     _boosters(s2o, ["a", "b", *sorted(builder.S2O_FEATURES)])
+    (s2o / "contract.json").write_text(contract)
+    fitted.write_bytes(b"other weights")
+    with pytest.raises(ValueError, match="not the one S2o's channels came from"):
+        builder.stage_overlay("stale-s2o", None, None, None, None, "ranker", [], base, frozen_w1=archive,
+                              data_root=tmp_path / "shared", s2o=s2o, omni=omni)
+    fitted.write_bytes(b"weights")
+    (omni / "src/casmi/omni/serve.py").write_text("import casmi.omni.missing\n")
+    with pytest.raises(ValueError, match="does not import"):
+        builder.stage_overlay("broken-s2o", None, None, None, None, "ranker", [], base, frozen_w1=archive,
+                              data_root=tmp_path / "shared", s2o=s2o, omni=omni)
+    (omni / "src/casmi/omni/serve.py").write_text("SERVE = True\n")
+    (archive / "src/casmi/submit.py").write_text("another frozen submit")
+    with pytest.raises(ValueError, match="not the one the S2o patch was cut from"):
+        builder.stage_overlay("other-s2o", None, None, None, None, "ranker", [], base, frozen_w1=archive,
+                              data_root=tmp_path / "shared", s2o=s2o, omni=omni)
+    (archive / "src/casmi/submit.py").write_text("frozen submit.py")
 
     builder.stage_overlay("s2o-w1", None, None, None, None, "ranker", [], base, frozen_w1=archive,
                           data_root=tmp_path / "shared", s2o=s2o, omni=omni)
@@ -656,7 +682,8 @@ def test_s2o_on_a_frozen_w1_copy_swaps_stage_2_and_adds_the_omni_release(builder
     assert (out / "src/casmi/other.py").read_text() == "frozen other.py"
     for i in range(5):
         assert (out / f"data/models/ranker_s2/fold{i}.txt").read_bytes() == (s2o / f"fold{i}.txt").read_bytes()
-    assert (out / "data/models/omni/src/casmi/omni/serve.py").read_text() == "serve"
+    assert (out / "data/models/omni/src/casmi/omni/serve.py").read_text() == "SERVE = True\n"
+    assert (out / "data/models/ranker_s2/contract.json").read_text() == contract
     header = json.loads((out / "casmi-overlay.json").read_text())["stage2_omni"]
     assert header["features"] == 2 + len(builder.S2O_FEATURES) and header["omni"] == {"src": "src", "ckpt": "ema.pt"}
     assert header["omni_ckpt_sha256"] == builder.file_digest(omni / "ema.pt")["sha256"]

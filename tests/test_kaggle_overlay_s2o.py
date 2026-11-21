@@ -18,8 +18,13 @@ pytestmark = pytest.mark.skipif(not FROZEN.is_dir(), reason="the frozen W1 overl
 
 FAKE_SERVE = '''
 import argparse
+from pathlib import Path
+
 import polars as pl
 
+# Run from the copy beside the W1 tree, as real files: its file-relative data root is the run's tree.
+here = Path(__file__)
+assert not here.is_symlink() and here.resolve().parents[3] == Path.cwd().resolve(), here
 ap = argparse.ArgumentParser()
 for a in ("--table", "--queries", "--spectra", "--ckpt", "--work", "--out", "--workers"):
     ap.add_argument(a)
@@ -40,13 +45,19 @@ def tree(tmp_path_factory) -> Path:
     shutil.copytree(FROZEN, root / "src", ignore=shutil.ignore_patterns("__pycache__"))
     for f in PATCH.rglob("*.py"):
         shutil.copy(f, root / "src" / f.relative_to(PATCH))
-    release = root / "data/models/omni"
-    (release / "src/casmi/omni").mkdir(parents=True)
+    # The release as the kernel lays it out: its files links into a read-only input dataset.
+    dataset = tmp_path_factory.mktemp("input") / "omni"
+    (dataset / "src/casmi/omni").mkdir(parents=True)
     for d in ("casmi", "casmi/omni"):
-        (release / "src" / d / "__init__.py").write_text("")
-    (release / "src/casmi/omni/serve.py").write_text(FAKE_SERVE)
-    (release / "ema.pt").write_bytes(b"")
-    (release / "omni.json").write_text('{"src": "src", "ckpt": "ema.pt"}')
+        (dataset / "src" / d / "__init__.py").write_text("")
+    (dataset / "src/casmi/omni/serve.py").write_text(FAKE_SERVE)
+    (dataset / "ema.pt").write_bytes(b"")
+    (dataset / "omni.json").write_text('{"src": "src", "ckpt": "ema.pt"}')
+    release = root / "data/models/omni"
+    for f in dataset.rglob("*"):
+        if f.is_file():
+            (release / f.relative_to(dataset)).parent.mkdir(parents=True, exist_ok=True)
+            (release / f.relative_to(dataset)).symlink_to(f)
     return root
 
 
@@ -66,21 +77,40 @@ def test_omni_channels_are_renamed_to_the_columns_stage_2_reads(tree):
         class Store:
             path = Path("store")
 
-        table = pl.DataFrame({"qid": [0, 0, 1], "ik14": ["AB", "UNSCORED", "ABC"], "smiles": ["C", "CC", "CCC"]},
-                             schema_overrides={"qid": pl.UInt32})
+        # 1 of 40 rows unscored (.025, under OMNI_MAX_UNSCORED)
+        filler = [f"X{i:02d}" for i in range(37)]
+        table = pl.DataFrame({"qid": [0, 0, 1, *[1] * 37], "ik14": ["AB", "UNSCORED", "ABC", *filler],
+                              "smiles": ["C", "CC", "CCC", *["C"] * 37]}, schema_overrides={"qid": pl.UInt32})
         queries = pl.DataFrame({"qid": [0, 1], "spectra": [[0, 1], [2]]}, schema_overrides={"qid": pl.UInt32})
         c = submit.omni_channels(Path("data/models/omni"), table, queries, Store(), 1, Path("work/omni"))
-        joined = table.join(c, on=["qid", "ik14"], how="left").sort("qid", "ik14")
+        joined = table.head(3).join(c, on=["qid", "ik14"], how="left").sort("qid", "ik14")
         print(sorted(c.columns))
         print(joined.select("ik14", "omni_total", "spec_n").rows())
         print(c.schema["qid"], c.schema["spec_n"])
     """)
     assert done.returncode == 0, done.stderr
-    columns, rows, dtypes = done.stdout.strip().split("\n")
+    assert "1 of 40 shortlist rows unscored" in done.stdout
+    columns, rows, dtypes = done.stdout.strip().split("\n")[-3:]
     assert columns == str(sorted(["qid", "ik14", "omni_total", "omni_ll", "omni_r_cell", "omni_r_list",
                                   "omni_spec_max", "omni_spec_mean", "omni_spec_min", "spec_n"]))
     assert rows == "[('AB', 2.0, 2.0), ('UNSCORED', None, None), ('ABC', 3.0, 1.0)]"
     assert dtypes == "UInt32 Float64"
+
+
+def test_omni_leaving_much_of_the_shortlist_unscored_fails_the_run(tree):
+    done = run(tree, """
+        import polars as pl
+        from pathlib import Path
+        from casmi import submit
+
+        class Store:
+            path = Path("store")
+
+        table = pl.DataFrame({"qid": [0, 0], "ik14": ["AB", "UNSCORED"], "smiles": ["C", "CC"]})
+        queries = pl.DataFrame({"qid": [0], "spectra": [[0]]})
+        submit.omni_channels(Path("data/models/omni"), table, queries, Store(), 1, Path("work/omni2"))
+    """)
+    assert done.returncode != 0 and "unscored" in done.stderr
 
 
 def test_rank_features_derive_the_omni_features_s2o_reads(tree):

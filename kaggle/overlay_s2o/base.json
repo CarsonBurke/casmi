@@ -1,0 +1,7 @@
+{
+ "source": "data/kaggle/casmi-overlay-v10-guided",
+ "files": {
+  "casmi/submit.py": "9bd33ce1400f69d2026c9cf9ba31be1f86da23327a73d5e996d2fcbc1c2fed1c",
+  "casmi/rank.py": "23ccdaf21e4da23274dac06c71406e45078a3e7237fa6ff3f361611c15ad3c0c"
+ }
+}
