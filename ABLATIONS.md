@@ -21690,7 +21690,8 @@ the same rows. So the whole gain is in the weights the two arms share (trunk, E,
 | omni-inv minus omni-inv-noJ (J's read) | -.002 | 4 | 1 / 3 | 0 / 0 |
 
 The arm pair differs in more than J. omni-inv trained with J in its loss, so its trunk took a different path. The
-+.020 is six queries moving from rank 2 to 1 (and one from 4 to 1), a net four top-1s out of 128. Two readings
++.020 sits in six queries: five gaining .5 of RR (five new top-1s) and one gaining .25. The other twelve changes net
+to about zero. That is a net four top-1s out of 128. Two readings
 remain:
 - Training-path variance. This is the likelier one. Its size matches the measured resume noise (18 of 882 S1 top-1s
   flipped by a numerical difference alone), and the query bootstrap does not include it. The same arm pair ties on
