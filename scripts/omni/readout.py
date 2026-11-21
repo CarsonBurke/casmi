@@ -20,6 +20,7 @@ Channels, beside stage 2's (inverse, forward, prior, library, formula):
          predicted and the truth formula's rows only (0 % of the other 385,509), so on any other formula its presence
          would mark the truth's formula; the predicted formula's rows are blind. PMI and prior are per metric key
          (`c2_columns`): per drawing, their absence marked the truth.
+  lr     librival's continuous library likelihood ratio per metric key (`ref_lr`, `LIB_LR`), beside stage 2's lib_*.
   lm     libmatch's calibrated reader LLR per metric key (`lm_columns`; null for a key without references under the
          served "rivals" condition), the arm-level replacement for stage 2's lib_* features (adding both
          double-counts the same references, libmatch's read).
@@ -78,6 +79,13 @@ CONFIRMATION = DATA / "splits/panel_enveda_ext_frozen.parquet"
 # Every shortlist row's analog features with its own structure withheld (`casmi.analogs.analog_features(withhold_own=True)`
 # over W1's analog search, data/eval_v2/analogs_k.parquet), row-aligned with the shortlist: anb_* and ana_self.
 NEIGHBOUR_ANALOGS = DATA / "tmp/omnifull_20261120/anb.parquet"
+# The same with the row's own structure withheld by its metric key, as `analog_features` now does (17e8d11), not its
+# standard ik14: a reference spelt as another tautomer of the row no longer reads as an analogue (anb_mk.py there).
+NEIGHBOUR_ANALOGS_MK = DATA / "tmp/omnifull_20261120/anb_mk.parquet"
+# librival's continuous library likelihood ratio per (qid, metric key) of the bench rows (lib_lr; null where no
+# supported reference condition reads the key): bench_lr scores, and bench_lr_fit, the same with every LR read through
+# a reference the held panels' guard holds taken out, trains (librival's fit_guard.json, main:scripts/librival/refit.py).
+LIB_LR = DATA / "tmp/librival_20261121/continuous/evidence"
 LIBMATCH_CALIB = DATA / "libmatch/calib/v1"  # libmatch's per-candidate reference conditions (`casmi.libmatch.calib`)
 OUT = DATA / "tmp/omnifull_20261120/readout"
 FOLDS = 5
@@ -208,16 +216,37 @@ def assemble(omni: str | None) -> Path:
     return out
 
 
-def candidates(net: str | None, columns: list[str] | None = None) -> pl.DataFrame:
-    """`assemble(net)`'s table (`columns` of it, None: all) with the neighbour-only analog columns
-    (`NEIGHBOUR_ANALOGS`) beside it."""
-    anb_cols = pl.read_parquet_schema(NEIGHBOUR_ANALOGS).keys() - {"qid", "ik14"}
+def candidates(net: str | None, columns: list[str] | None = None, neighbour: Path = NEIGHBOUR_ANALOGS) -> pl.DataFrame:
+    """`assemble(net)`'s table (`columns` of it, None: all) with the neighbour-only analog columns of table
+    `neighbour` beside it."""
+    anb_cols = pl.read_parquet_schema(neighbour).keys() - {"qid", "ik14"}
     own = None if columns is None else list(dict.fromkeys(["qid", "ik14", *(c for c in columns if c not in anb_cols)]))
     cands = pl.read_parquet(assemble(net), columns=own)
-    anb = pl.read_parquet(NEIGHBOUR_ANALOGS, columns=None if columns is None else
+    anb = pl.read_parquet(neighbour, columns=None if columns is None else
                           ["qid", "ik14", *(c for c in columns if c in anb_cols)])
     assert anb.height == cands.height and (anb["qid"] == cands["qid"]).all() and (anb["ik14"] == cands["ik14"]).all()
     return pl.concat([cands, anb.drop("qid", "ik14")], how="horizontal")
+
+
+def shortlist_keys(b: Bench, cands: pl.DataFrame) -> pl.Series:
+    """Each shortlist row's bench metric key (`cands` in the shortlist's order; "" for a row without one)."""
+    listed, idx = shortlist_index(b)
+    rows = np.empty(cands.height, np.int64)
+    rows[idx] = listed
+    owner = np.searchsorted(b.query_off[1:], rows, side="right")
+    assert np.array_equal(cands["qid"].to_numpy(), b.queries["qid"].to_numpy()[owner])
+    return pl.Series("key", np.asarray(b.rows["key"])[rows].astype(str))
+
+
+def with_ref_lr(cands: pl.DataFrame, keys: pl.Series, table: Path) -> pl.DataFrame:
+    """`cands` with `ref_lr`: LR table `table`'s (`LIB_LR`) lib_lr of each row's metric key (`shortlist_keys`), null
+    for a key it has no read of."""
+    lr = pl.read_parquet(table)
+    assert lr.schema == pl.Schema({"qid": pl.UInt32, "key": pl.String, "lib_lr": pl.Float32}), lr.schema
+    assert lr["lib_lr"].is_finite().all() and not (lr["key"] == "").any()
+    ref = (cands.select("qid").with_columns(keys)
+           .join(lr, on=["qid", "key"], how="left", validate="m:1", maintain_order="left")["lib_lr"])
+    return cands.with_columns(ref_lr=ref)
 
 
 def network_of(arm: "Arm", omni: str) -> str | None:
@@ -280,10 +309,11 @@ def families(names: list[str]) -> dict[str, list[str]]:
     (c2's unsplit q), LIB (similarity to the candidate's library spectra), ANA (to its structural analogues' spectra;
     both read from the query's spectra, `rank.SPECTRAL`), ANB (ANA with the candidate's own structure withheld from
     the analogs, `NEIGHBOUR_ANALOGS`: a measured candidate read as an unmeasured one), ANS (what withholding took
-    away: ana_max's self-match excess, reference evidence like LIB), LM (libmatch's calibrated reader LLR, `lm_columns`: the
+    away: ana_max's self-match excess, reference evidence like LIB), LR (librival's library likelihood ratio, `ref_lr`:
+    LIB's references read by a calibrated likelihood), LM (libmatch's calibrated reader LLR, `lm_columns`: the
     same reference evidence as LIB, read by a learned reader), FORM, PRIOR (the explicit prior: catalogue, popularity, NP, generation, library membership)."""
     out: dict[str, list[str]] = {k: [] for k in
-                                 ("INV", "GUID", "FWD", "FWDR", "OMNI", "OMNIP", "PMI", "C2P", "C2Q", "LIB", "ANA", "ANB", "ANS", "LM",
+                                 ("INV", "GUID", "FWD", "FWDR", "OMNI", "OMNIP", "PMI", "C2P", "C2Q", "LIB", "ANA", "ANB", "ANS", "LR", "LM",
                                   "FORM", "PRIOR")}
     for n in names:
         fam = ("INV" if n.startswith(("inv_", "xe_", "joint_")) else
@@ -299,6 +329,7 @@ def families(names: list[str]) -> dict[str, list[str]]:
                "ANS" if n.startswith("ana_self") else
                "ANB" if n.startswith("anb_") else
                "ANA" if n.startswith("ana_") else
+               "LR" if n.startswith("ref_lr") else
                "LM" if n.startswith("lm_") else
                "FORM" if n in FORM else "PRIOR")
         out[fam].append(n)
@@ -312,7 +343,7 @@ EVIDENCE = ("OMNI", "PMI", "FORM")
 OMNI_CORE = ("OMNI", "OMNIP", "PMI", "C2P", "C2Q", "PRIOR", *LIBRARY, "FORM")
 # The strict split (`rank.SPECTRAL`): every family read from the query's spectra on one side, none on the other. EVIDENCE
 # above leaves LIB (spectral) and C2Q (PMI + prior) on E+P's prior side; the S arms keep them apart.
-SPECTRAL_FAMILIES = ("OMNI", "PMI", *LIBRARY, "ANB", "ANS", "LM", "FORM", "INV", "GUID", "FWD", "FWDR")
+SPECTRAL_FAMILIES = ("OMNI", "PMI", *LIBRARY, "ANB", "ANS", "LR", "LM", "FORM", "INV", "GUID", "FWD", "FWDR")
 
 
 @dataclass(frozen=True)
@@ -323,13 +354,15 @@ class Arm:
     may combine (each a family or a group of them); `objective` LightGBM's; `pools` the training pools; `class_mix`
     the classes' training weights (`casmi.eval.report.query_weights`); `balance`
     the training queries reweighted so the truth's catalogue membership and popularity carry no signal
-    (`membership_scale`)."""
+    (`membership_scale`); `neighbour` the neighbour-only analog table ANB reads. An arm keeping LR reads `ref_lr` from
+    `LIB_LR`'s guarded copy on its training rows and its full copy on every row it scores."""
     keep: tuple[str, ...]
     constraints: str | tuple[str | tuple[str, ...], str | tuple[str, ...]] | None = None
     objective: str = "lambdarank"
     pools: dict = field(default_factory=lambda: dict(STAGE2_POOLS))
     balance: bool = False
     class_mix: dict = field(default_factory=lambda: dict(CLASS_MIX))
+    neighbour: Path = NEIGHBOUR_ANALOGS
 
 
 E180 = {"np": 1.0, "pub": 1.0, "e180": 1.0}
@@ -408,6 +441,11 @@ ARMS = {
     "S2o-nb": Arm(tuple("ANB" if f == "ANA" else f for f in S2O_LM)),
     "S2o-nbs": Arm(tuple("ANB" if f == "ANA" else f for f in S2O_LM) + ("ANS",)),
     "S2o-nbL": Arm(tuple("ANB" if f == "ANA" else f for f in STAGE2 + ("OMNI",))),  # S2o's twin: what kaggle can ship
+    # Its refit with the own structure withheld by metric key (`NEIGHBOUR_ANALOGS_MK`), and with librival's LR beside
+    # LIB on top (ABLATIONS, omni-full, "S2o-nbL refit: metric-key self-match fix and the LR feature").
+    "S2o-nbL-mk": Arm(tuple("ANB" if f == "ANA" else f for f in STAGE2 + ("OMNI",)), neighbour=NEIGHBOUR_ANALOGS_MK),
+    "S2o-nbL-mk-lr": Arm(tuple("ANB" if f == "ANA" else f for f in STAGE2 + ("OMNI", "LR")),
+                         neighbour=NEIGHBOUR_ANALOGS_MK),
     # c2's q inside the ranker instead of + 2q (ABLATIONS, omni-full, "S2o-nbL + C2Q"): the ranker can condition c2_q
     # on library rows (in_library, LIB, ANB), which + 2q cannot; h: under the hidden class mix, with its own baseline
     "S2o-nbLq": Arm(tuple("ANB" if f == "ANA" else f for f in STAGE2 + ("OMNI", "C2Q"))),
@@ -486,6 +524,16 @@ def membership_scale(cands: pl.DataFrame, queries: pl.DataFrame, pools: dict) ->
     return q.select("qid", "scale")
 
 
+def arm_candidates(arm: Arm, net: str | None, b: Bench) -> tuple[pl.DataFrame, pl.DataFrame]:
+    """(the table `arm` scores, the table it trains on): `candidates` with its neighbour table, and for an arm keeping
+    LR, `ref_lr` from `LIB_LR`'s full and guarded copies (the same table otherwise)."""
+    cands = candidates(net, neighbour=arm.neighbour)
+    if "LR" not in arm.keep:
+        return cands, cands
+    keys = shortlist_keys(b, cands)
+    return with_ref_lr(cands, keys, LIB_LR / "bench_lr.parquet"), with_ref_lr(cands, keys, LIB_LR / "bench_lr_fit.parquet")
+
+
 def fit(omni: str, name: str) -> None:
     """Arm `name`'s boosters and OOF scores over the shortlist (`OUT/<network>/<name>.npy`, its record beside; an
     arm without omni's families under `base`, shared by every network)."""
@@ -497,8 +545,8 @@ def fit(omni: str, name: str) -> None:
         return
     t0 = time.time()
     with usage.Scope(whole=True) as scope:
-        cands = candidates(net)
         b = bench()
+        cands, train = arm_candidates(arm, net, b)
         folds = fold_map(b)
         ok = b.queries["qid"].filter(pl.Series(trainable(b)))
         queries = read_queries(DATA / "splits/queries.parquet")
@@ -507,16 +555,18 @@ def fit(omni: str, name: str) -> None:
         scale = membership_scale(cands, train_q, arm.pools) if arm.balance else None
         held = held_rows(b, cands)
         boosters = rank.fit_boosters(
-            cands.filter(~pl.Series(held)), train_q, FOLDS, 600, params=params, max_neg=2000,
+            train.filter(~pl.Series(held)), train_q, FOLDS, 600, params=params, max_neg=2000,
             drop=tuple(drop), pools=arm.pools, non_np_share=0.22, hard_neg=500, hard_by="joint_mean",
             popularity=pl.read_parquet(S2 / "popularity.parquet"), class_mix=arm.class_mix, fold_map=folds,
             query_scale=scale)
+        del train
         oof, _ = rank.score_oof(cands, boosters, fold_map=folds)
     np.save(out / f"{name}.npy", oof)
     for f, booster in enumerate(boosters):
         booster.save_model(str(out / f"{name}_fold{f}.txt"))
     rec = {"arm": name, "spec": {"keep": arm.keep, "constraints": arm.constraints, "objective": arm.objective,
-                                 "pools": arm.pools, "balance": arm.balance, "class_mix": arm.class_mix},
+                                 "pools": arm.pools, "balance": arm.balance, "class_mix": arm.class_mix,
+                                 "neighbour": str(arm.neighbour)},
            "features": boosters[0].feature_name(), "trained_queries": int(ok.len()),
            "held_rows_dropped": int(held.sum()), "wall_s": time.time() - t0,
            "usage": scope.report()}
@@ -572,7 +622,7 @@ def terms(omni: str, name: str) -> None:
     ev_fams = SPECTRAL_FAMILIES if arm.constraints == "split" else EVIDENCE
     evidence = {n for f in ev_fams for n in fam[f]}
     sides = [tree_sides(b, evidence) for b in boosters]
-    cands = candidates(net)
+    cands = arm_candidates(arm, net, bench())[0]
     fold = rank.folds_of(cands["qid"].to_numpy(), fold_map(bench()), FOLDS)
     e, p = np.full(len(cands), np.nan), np.full(len(cands), np.nan)
     threads = int(os.environ["POLARS_MAX_THREADS"])
@@ -764,6 +814,8 @@ def ship(omni: str, name: str, model_dir: Path) -> None:
     from casmi.receipt import receipt
 
     arm = ARMS[name]
+    if "LR" in arm.keep:
+        raise NotImplementedError(f"{name} reads ref_lr, which no serve-time path computes yet")
     net = network_of(arm, omni)
     out = OUT / (net or "base")
     boosters = [lgb.Booster(model_file=str(out / f"{name}_fold{f}.txt")) for f in range(FOLDS)]
@@ -773,13 +825,13 @@ def ship(omni: str, name: str, model_dir: Path) -> None:
     ckpts = sorted({json.loads((t / "scores" / f"{omni}.json").read_text())["network"]["ckpt"] for t in OMNI_TABLES}) if net else []
     assert len(ckpts) <= 1, f"omni {omni} was scored by several checkpoints: {ckpts}"
     record = json.loads((out / f"{name}.json").read_text())
-    made = receipt({"cands": assemble(net), "neighbour_analogs": NEIGHBOUR_ANALOGS, "popularity": S2 / "popularity.parquet",
+    made = receipt({"cands": assemble(net), "neighbour_analogs": arm.neighbour, "popularity": S2 / "popularity.parquet",
                     "queries": DATA / "splits/queries.parquet", "omni": tables},
                    {"arm": name, "spec": record["spec"], "omni_checkpoint": ckpts, "rounds": 600, "max_neg": 2000,
                     "non_np_share": 0.22, "hard_neg": 500, "hard_by": "joint_mean", "class_mix": arm.class_mix},
                    {"fold_map": folds})
     rank.save_boosters(boosters, model_dir, made)
-    cands = candidates(net)
+    cands = candidates(net, neighbour=arm.neighbour)
     held = rank.folds_of(cands["qid"].to_numpy(), folds, FOLDS)
     gap = float(np.nanmax(np.abs(rank.predict(model_dir, cands, held, num_threads=int(os.environ.get("POLARS_MAX_THREADS", 4)))
                                  - np.load(out / f"{name}.npy"))))
@@ -814,7 +866,7 @@ def ship(omni: str, name: str, model_dir: Path) -> None:
                     "training; ana_s1 stays the query's best analog similarity"),
             "rank.py": "casmi.rank knows the anb_* names: SCORES gains anb_max/anb_wmean/anb_t1/anb_tmax5, anb_s1 is "
                        "read raw, and SPECTRAL gains the anb_ prefix",
-            "training table": str(NEIGHBOUR_ANALOGS),
+            "training table": str(arm.neighbour),
         }
     (model_dir / "serve.json").write_text(json.dumps(spec, indent=1) + "\n")
     print(f"{name}: {len(features)} features, OOF parity {gap:.1e}; omni columns {omni_columns}; -> {model_dir}", flush=True)

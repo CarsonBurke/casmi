@@ -97,6 +97,8 @@ SCORES = ("prior", "inv_mean", "inv_max", "xe_mean", "xe_max", "joint_mean", "jo
           # formula-conditioned structure prior, for a readout over the channels (`scripts/omni/readout.py`).
           "omni_total", "omni_ll", "omni_r_cell", "omni_r_list", "omni_prior", "omni_spec_max", "omni_spec_mean",
           "omni_spec_min", "c2_q", "c2_pmi", "c2_prior", "lm_llr",
+          # librival's continuous library likelihood ratio per metric key (`scripts/omni/readout.py`, `ref_lr`).
+          "ref_lr",
           # The analog features with the candidate's own structure withheld, and the self-match they leave out
           # (`casmi.analogs.analog_features(withhold_own=True)`).
           "anb_max", "anb_wmean", "anb_t1", "anb_tmax5", "ana_self",
@@ -457,7 +459,7 @@ PARAMS = {
 # routes, environment, how populated its formula is). `QUERY_SHAPE` features are constant within a query, so a
 # ranking objective reads them only through interactions; `MEMBERSHIP` says which databases list the candidate.
 SPECTRAL = ("inv_", "xe_", "joint_", "fwd_", "comb_readout", "omni_", "lib_sim_", "lib_frag_", "ana_", "anb_", "tana_", "spec_", "occam_",
-            "lm_")
+            "lm_", "ref_lr")
 SPECTRAL_NAMES = ("guided_sim", "ppm", "abs_ppm")
 QUERY_SHAPE = ("query_mass", "n_cands", "n_formulas")
 MEMBERSHIP = ("in_pubchem", "in_coconut", "in_lotus", "in_library", "generated")
