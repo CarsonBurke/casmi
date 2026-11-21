@@ -6,9 +6,9 @@ trunk cannot read it. This is the score bench v3's dev rows carry (`data/eval_li
 `n_scored == n_views`).
 
 F0 reads the serve-time pack every structure scorer reads (`pack`), so a notebook featurises a candidate once: omni's
-table layout (`casmi.omni.evaluate.build`), made the way it makes it. Each distinct SMILES's record in the shared
-molecule cache (`casmi.e2s.kgroups.records`, featurised where absent) is copied into one `kpack.PackedStore`
-(`packed/`, formulas sorted by mass, the order F0 trained on); `table.parquet` holds each row's store `row` and `ok`
+table layout (`casmi.omni.evaluate.build`). Each distinct SMILES is featurised from itself
+(`casmi.molstore.build_store`: the shared molecule cache's record, which a notebook does not have) and copied into
+one `kpack.PackedStore` (`packed/`, formulas sorted by mass, the order F0 trained on), the records then deleted; `table.parquet` holds each row's store `row` and `ok`
 (a record and a query with spectra); `queries.parquet` each query's spectra, all of them; `spectra/` packs those
 of a known adduct (what any scorer reads) with fwd-v2's peak cut and intensity power and F0's per-peak features (`fdata.spectrum`'s), and
 `raw_peaks.npy` their peak counts before the cut (omni's kinetics emission reads them). Which spectra a scorer reads
@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import shutil
 import time
 from pathlib import Path
 
@@ -83,20 +84,19 @@ def raw_peaks(peak_off: np.ndarray) -> np.ndarray:
 def pack(rows: pl.DataFrame, queries: pl.DataFrame, spectra, out: Path, workers: int) -> dict:
     """The serve-time pack of `rows` (qid, ik14, smiles; one per (qid, ik14)) at `out` (the module's layout), and its
     report (also build.json). `queries`: (qid, spectra), ids of `spectra` (a `casmi.spectra.SpectrumStore`)."""
-    from casmi.e2s.kgroups import records
     from casmi.e2s.kpack import PackedSpectra, pack_store
-    from casmi.molstore import MolStore, mol_cache
+    from casmi.molstore import MolStore, build_store
 
     tic = time.monotonic()
     out.mkdir(parents=True, exist_ok=True)
     if rows.select(pl.struct(KEYS).is_duplicated().any()).item():
         raise ValueError("the rows repeat a (qid, ik14)")
     smiles = rows["smiles"].drop_nulls().unique(maintain_order=True)
-    located = smiles.to_frame().join(records(smiles, workers, log=lambda *_: None), on="smiles", how="left",
-                                     maintain_order="left")
-    mols = MolStore(mol_cache())  # opened after `records`, so its view covers what they appended
-    pack_store([(mols, int(i)) for i in located["idx"].to_list()], out / "packed")
+    build_store(smiles.to_list(), out / "records", workers=workers, context="forkserver")  # the caller holds CUDA
+    mols = MolStore(out / "records")
+    pack_store([(mols, i) for i in range(len(smiles))], out / "packed")
     del mols
+    shutil.rmtree(out / "records")  # the pack holds a copy; a notebook's disk holds one
     featurised = time.monotonic()
     usable = np.load(out / "packed/status.npy") != UNUSABLE
     q = queries.select(pl.col("qid").cast(rows.schema["qid"]), pl.col("spectra").cast(pl.List(pl.Int64)))

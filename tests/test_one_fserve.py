@@ -44,7 +44,7 @@ def test_the_pack_holds_each_structure_once_and_f0_sums_its_known_adduct_spectra
     queries = pl.DataFrame({"qid": [1, 0], "spectra": [[2, 3], [0, 1]]})  # F reads no spectrum 3
     d = tmp_path / "pack"
     report = fserve.pack(rows, queries, Spectra(), d, 1)
-    assert len(cache()) == 2 and len(PackedStore(d / "packed").status) == 2  # featurised once, packed once
+    assert len(PackedStore(d / "packed").status) == 2 and not (d / "records").exists()  # one copy of each structure
     table = pl.read_parquet(d / "table.parquet")  # omni's layout: its scorer reads the same directory
     assert table["row"].to_list() == [0, 1, None, 0] and table["ok"].to_list() == [True, True, False, True]
     assert pl.read_parquet(d / "queries.parquet")["spectra"].to_list() == [[2, 3], [0, 1]]  # all of them
@@ -77,14 +77,15 @@ def test_the_read_batches_every_instance_from_the_pack(tmp_path, cache):
 
 @pytest.mark.parametrize("frags", [fdata.SHAPES[-1].frags, 8])
 def test_a_pack_reads_as_the_molecule_cache_it_copies(tmp_path, cache, frags):
-    """Each structure's `fdata.record` from the pack equals the shared cache's record in stable mass order
-    (`SortedRecords`, the read F0's offline scores came from), with and without the fragment cap."""
+    """Each structure's `fdata.record` from the pack (featurised from its SMILES) equals the shared cache's record
+    (featurised from the drawn graph) in stable mass order (`SortedRecords`, the read F0's offline scores came from),
+    with and without the fragment cap."""
     smiles = ["OC(=O)c1ccccc1O", "CC(C)Cc1ccc(cc1)C(C)C(=O)O", "CN1C=NC2=C1C(=O)N(C(=O)N2C)C"]
     rows = pl.DataFrame({"qid": [0] * 3, "ik14": list("abc"), "smiles": smiles})
     fserve.pack(rows, pl.DataFrame({"qid": [0], "spectra": [[0]]}), Spectra(), tmp_path / "pack", 1)
     packed = PackedStore(tmp_path / "pack/packed")
-    cached = SortedRecords(molstore.MolStore(cache()))
     row = dict(kgroups.records(pl.Series(smiles), 1, log=lambda *_: None).iter_rows())
+    cached = SortedRecords(molstore.MolStore(cache()))  # opened after `records` appended them
     for i, idx in enumerate(row[x] for x in smiles):
         a, b = fdata.record(packed, i, frags), fdata.record(cached, idx, frags)
         assert a is not None and b is not None

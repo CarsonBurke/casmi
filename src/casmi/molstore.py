@@ -200,12 +200,13 @@ def _record_columns(smiles: list[str]) -> tuple[dict[str, np.ndarray], dict[str,
     return values, lengths
 
 
-def build_store(smiles: list[str], out: Path, workers: int = 20, chunk: int = 256) -> None:
-    """Process SMILES in parallel and stream the packed arrays to disk, molecule i being `smiles[i]`."""
+def build_store(smiles: list[str], out: Path, workers: int = 20, chunk: int = 256, context: str | None = None) -> None:
+    """Process SMILES in parallel and stream the packed arrays to disk, molecule i being `smiles[i]`. `context`: the
+    pool's start method (forkserver from a process that already runs threads, e.g. one holding CUDA)."""
     out.mkdir(parents=True, exist_ok=True)
     lengths = {g: [] for g in GROUPS if g is not None}
     chunks = [smiles[i : i + chunk] for i in range(0, len(smiles), chunk)]
-    with contextlib.ExitStack() as stack, mp.Pool(workers) as pool:
+    with contextlib.ExitStack() as stack, mp.get_context(context).Pool(workers) as pool:
         tmp = {name: stack.enter_context(open(out / f"{name}.bin", "wb")) for name in COLUMNS}
         for values, lens in tqdm(pool.imap(_record_columns, chunks), total=len(chunks), desc=f"molstore {out.name}"):
             for name, f in tmp.items():
