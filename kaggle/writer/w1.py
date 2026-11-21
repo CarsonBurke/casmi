@@ -26,7 +26,12 @@ the method's merit. Three kinds:
   - a row mask keeps every list at its positions but replaces each answer lacking (or having) the property with a
     placeholder that is never a truth (`PLACEHOLDERS`), so a probe and its complement add up to the unprobed score
     exactly, and the score is the credit carried by truths with the property;
-  - a truncation keeps each list's first answers only.
+  - a truncation keeps each list's first answers only;
+  - a spectrum mask answers only the queries whose every scan looks floored, no peak below a fixed share of its base
+    peak (in the converted test's store: the cleaned peaks, strongest 512, which only raises a scan's minimum where
+    it had more peaks than that), the rest the fallback. A detection floor at or above the share passes every query
+    it touched; an unfloored acquisition passes only when it is naturally sparse (eval: 3% of e180 queries, 7% np,
+    44% pub at .5%), so the score reads the board's floored credit.
 An answer's catalogue properties are those of its row in the frozen release's ranking, matched by identity (qid,
 ik14) through the stage's table; an answer that is no ranking row has none. The ranking holds every database and
 library structure in each query's mass window, so that is the same as asking the database.
@@ -60,6 +65,7 @@ PROBES = {
     "rows_library": ("row", pl.col("in_library"), False),
     "rows_not_library": ("row", pl.col("in_library"), True),
     "top1": ("truncation", 1),
+    "floored": ("spectrum", 0.005),
 }
 # Valid structures with distinct competition keys that no tandem mass spectrum query has as its answer: one per list
 # position, so a scorer that reads each key once still sees every position.
@@ -128,11 +134,41 @@ def identified(chosen: pl.DataFrame, table: pl.DataFrame) -> pl.DataFrame:
     return issued
 
 
-def probed(chosen: pl.DataFrame, table: pl.DataFrame, cands: pl.DataFrame, probe: str) -> pl.DataFrame:
+def floored(test: Path, floor: float) -> pl.Series:
+    """The qids of the converted test set `test` whose every scan has its weakest peak at `floor` of its base peak or
+    above (`casmi.queries.read_queries`'s qid: the queries table's row index unless it carries its own)."""
+    import numpy as np
+
+    store = test / "spectra_store"
+    off = np.load(store / "peak_off.npy").astype(np.int64)
+    intensity = np.asarray(np.load(store / "intensity.npy", mmap_mode="r"), dtype=np.float64)
+    full = np.flatnonzero(np.diff(off) > 0)
+    weakest = np.zeros(len(off) - 1)
+    weakest[full] = np.minimum.reduceat(intensity, off[full]) / np.maximum.reduceat(intensity, off[full])
+    queries = pl.read_parquet(test / "queries.parquet")
+    if "qid" not in queries.columns:
+        queries = queries.with_row_index("qid")
+    passed = weakest >= floor * (1 - 1e-6)
+    scans = queries.select("qid", "spectra").explode("spectra", empty_as_null=False).drop_nulls()
+    per = (scans.with_columns(ok=pl.Series(passed[scans["spectra"].to_numpy()]))
+           .group_by("qid").agg(pl.col("ok").all()))
+    return per.filter("ok")["qid"]
+
+
+def probed(chosen: pl.DataFrame, table: pl.DataFrame, cands: pl.DataFrame, probe: str,
+           test: Path | None = None) -> pl.DataFrame:
     """`chosen` (qid, smiles list) cut by `probe` (`PROBES`); `cands` is the frozen release's ranking, with each row's
-    catalogue properties."""
+    catalogue properties; `test` the converted test set, which a spectrum mask reads."""
     kind, *spec = PROBES[probe]
     empty = pl.lit([], dtype=chosen.schema["smiles"])
+    if kind == "spectrum":
+        kept = floored(test, spec[0])
+        out = chosen.with_columns(pl.when(pl.col("qid").is_in(kept.cast(chosen.schema["qid"]).implode()))
+                                  .then(pl.col("smiles")).otherwise(empty))
+        answered = out.filter(pl.col("smiles").list.len() > 0).height
+        print(f"probe {probe}: {answered} of {out.height} queries answered, every scan's weakest peak at "
+              f"{spec[0]:g} of its base or above", flush=True)
+        return out
     if kind == "truncation":
         out = chosen.with_columns(pl.col("smiles").list.head(spec[0]))
         print(f"probe {probe}: the first {spec[0]} answer(s) of {out.height} queries", flush=True)
@@ -187,7 +223,7 @@ def main() -> None:
             plain.append(answers(cands, score, workers))
         table = staged(cands, args)
         chosen = answers(table, score, workers)
-        return chosen if probe is None else probed(chosen, table, cands, probe)
+        return chosen if probe is None else probed(chosen, table, cands, probe, args.test)
 
     def write_submission(chosen: pl.DataFrame, queries: pl.DataFrame, sample: Path, out: Path) -> None:
         if args.keep is not None:

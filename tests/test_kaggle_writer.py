@@ -404,3 +404,23 @@ def test_entropy_reference_mount_checks_receipts_before_linking(tmp_path):
     (reference / "usable.sha256").write_bytes(b"bad!")
     with pytest.raises(ValueError, match="payload mismatch"):
         bootstrap.mount_entropy_reference(header, overlay, assets, tmp_path / "bad")
+
+
+def test_the_floored_probe_answers_only_queries_whose_every_scan_is_floored(tmp_path):
+    import numpy as np
+
+    spec = importlib.util.spec_from_file_location("writer_entry", W1)
+    w1 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(w1)
+    # Scans: 0 floored at 1%; 1 with a .1% peak; 2 floored at exactly .5%; 3 empty (unreadable, in no query).
+    store = tmp_path / "spectra_store"
+    store.mkdir()
+    np.save(store / "intensity.npy", np.array([100.0, 1.0, 50.0, 100.0, 0.1, 200.0, 1.0], np.float32))
+    np.save(store / "peak_off.npy", np.array([0, 3, 5, 7, 7]))
+    # Query 0: scans 0 and 2 (both floored); query 1: scans 0 and 1 (one unfloored); query 2: no readable scan.
+    pl.DataFrame({"mol_id": [0, 1, 2], "spectra": [[0, 2], [0, 1], []]},
+                 schema_overrides={"spectra": pl.List(pl.UInt32)}).write_parquet(tmp_path / "queries.parquet")
+    assert sorted(w1.floored(tmp_path, 0.005).to_list()) == [0]
+    chosen = pl.DataFrame({"qid": [0, 1, 2], "smiles": [["a", "b"], ["c"], ["d"]]}).with_columns(pl.col("qid").cast(pl.UInt32))
+    out = w1.probed(chosen, pl.DataFrame(), pl.DataFrame(), "floored", tmp_path)
+    assert out.rows() == [(0, ["a", "b"]), (1, []), (2, [])]
