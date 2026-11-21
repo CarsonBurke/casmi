@@ -468,13 +468,28 @@ def group_order(pool: pl.DataFrame, n_base: int, n: int) -> np.ndarray:
     return np.r_[np.arange(n_base), listed, np.setdiff1d(np.arange(n_base, n), listed)]
 
 
+def _inverse(order: np.ndarray) -> np.ndarray:
+    inv = np.empty(len(order), np.int64)
+    inv[order] = np.arange(len(order))
+    return inv
+
+
+def _swap_back(dest: Path) -> None:
+    """Finishes `regroup`'s swap if a build died between its two renames (`packed` moved aside, the permuted copy
+    not yet in its place): the copy is complete, so it goes in."""
+    packed, staged = dest / "packed", dest / "packed.grouped"
+    if not packed.exists() and staged.exists() and (dest / "packed.ungrouped").exists():
+        staged.rename(packed)
+
+
 def regroup(dest: Path, pool: pl.DataFrame, n_base: int, log=print) -> tuple[pl.DataFrame, dict]:
     """Puts the store at `dest`/packed in `group_order`, in place (`kpack.permute_store` builds it beside, then the
     two are swapped), and returns `pool` re-rowed with a record of the permutation (`order.npy` under `dest`). A
     store already permuted (it has a rows id) is taken as this permutation's: a build that died after the swap
-    resumes past it."""
+    resumes past it (`_swap_back` for one that died inside it)."""
     from casmi.e2s.kpack import permute_store, rows_id
 
+    _swap_back(dest)
     packed, staged, old = dest / "packed", dest / "packed.grouped", dest / "packed.ungrouped"
     n = len(np.load(packed / "status.npy", mmap_mode="r"))
     order = group_order(pool, n_base, n)
@@ -488,64 +503,122 @@ def regroup(dest: Path, pool: pl.DataFrame, n_base: int, log=print) -> tuple[pl.
             f"{tally['written_bytes'] / 2**30:.1f} GiB placed in {tally['seconds']:.0f} s")
     shutil.rmtree(old, ignore_errors=True)
     np.save(dest / "order.npy", order)
-    inv = np.empty(n, np.int64)
-    inv[order] = np.arange(n)
+    inv = _inverse(order)
     return pool.with_columns(row=pl.Series(inv[pool["row"].to_numpy()])), tally | {"rows_id": rows_id(packed)}
+
+
+def _rekey(path: Path, inv: np.ndarray, out) -> None:
+    """The edge count at `path` (`keys`: (row, spectrum), sorted; `edges` theirs) with its rows mapped through `inv`,
+    written to `out` (a path or file), sorted again."""
+    from casmi.e2s.ktrain import keys_of
+
+    e = dict(np.load(path))
+    keys = keys_of(inv[e["keys"] >> 32], e["keys"] & 0xFFFFFFFF)
+    by = np.argsort(keys)
+    np.savez(out, **e | {"keys": keys[by], "edges": e["edges"][by]})
+
+
+def _rerow_store_files(part: Path, inv: np.ndarray, to: str) -> list[str]:
+    """Every row-keyed file a store directory holds of its own (symlinks, which are kgroups', are left), re-rowed in
+    place: each parquet's `row` column (pool, universe, lists_*, rows, appended; kgroups' rows map to themselves)
+    and each edge count (`train.prepare`'s, with `keys`), whose .json record gains the rows id `to`."""
+    done = []
+    for f in sorted(part.iterdir()):
+        if f.is_symlink() or not f.is_file():
+            continue
+        if f.suffix == ".parquet" and "row" in pl.read_parquet_schema(f):
+            t = pl.read_parquet(f)
+            t.with_columns(row=pl.Series(inv[t["row"].to_numpy()], dtype=t.schema["row"])).write_parquet(f)
+        elif f.suffix == ".npz" and "keys" in np.load(f).files:
+            with open(f.with_name(f".{f.name}.tmp"), "wb") as h:
+                _rekey(f, inv, h)
+            f.with_name(f".{f.name}.tmp").replace(f)
+            record = f.with_suffix(".json")
+            if record.exists() and not record.is_symlink():
+                record.write_text(json.dumps(json.loads(record.read_text()) | {"rows_id": to}, indent=1) + "\n")
+        else:
+            continue
+        done.append(f.name)
+    return done
 
 
 def reorder(dest: Path, tables: list[Path] = (), log=print) -> dict:
     """A store `store` built before it wrote `group_order` (rows in the cache's order), put in it: a reflink copy of
-    `dest` regrouped (`regroup`), its pool and universe re-rowed, then swapped in for `dest`. `tables`: scoring
-    directories built over `dest`'s old row ids (`table`), re-rowed to the new ones (`retable`)."""
+    `dest` regrouped (`regroup`), every row-keyed file it holds re-rowed (`_rerow_store_files`), then swapped in for
+    `dest`; store.json records the rows id it came from ("rows_from") and the one it has. `tables`: scoring
+    directories built over the old row ids (`table`), re-rowed to the new ones (`retable`). Idempotent and resumable:
+    rerun after a crash at any point it finishes the swap, and a table already re-rowed is left as it is."""
     from casmi.e2s.kpack import rows_id
 
-    if rows_id(dest / "packed") is not None:
-        raise ValueError(f"{dest}: already permuted (rows id {rows_id(dest / 'packed')})")
-    for d in tables:
-        built = json.loads((d / "build.json").read_text()).get("rows_id")
-        assert built is None and (d / "packed").resolve() == (dest / "packed").resolve(), f"{d}: not over {dest}'s rows"
     t0 = time.monotonic()
     part, old = dest.with_name(dest.name + ".grouped.partial"), dest.with_name(dest.name + ".ungrouped")
-    shutil.rmtree(part, ignore_errors=True)
-    subprocess.run(["cp", "-r", "--reflink=auto", dest, part], check=True)
+    if not dest.exists() and part.exists() and old.exists():  # died between the swap's renames
+        part.rename(dest)
+    tables = list(dict.fromkeys(Path(d).resolve() for d in tables))
+    tally = {}
+    if rows_id(dest / "packed") is None:
+        for d in tables:  # refused before any work
+            if (d / "packed").resolve() != (dest / "packed").resolve():
+                raise ValueError(f"{d}: not a table over {dest}")
+            _retable_from(d, None)
+        shutil.rmtree(part, ignore_errors=True)
+        subprocess.run(["cp", "-r", "--reflink=auto", dest, part], check=True)
+        info = json.loads((part / "store.json").read_text())
+        pool, tally = regroup(part, pl.read_parquet(part / "pool.parquet"), info["base_records"], log)
+        tally["rerowed"] = _rerow_store_files(part, _inverse(np.load(part / "order.npy")), tally["rows_id"])
+        (part / "store.json").write_text(json.dumps(info | {"rows_from": None, "rows_id": tally["rows_id"]},
+                                                    indent=1) + "\n")
+        dest.rename(old)
+        part.rename(dest)
+    shutil.rmtree(old, ignore_errors=True)
     info = json.loads((dest / "store.json").read_text())
-    pool, tally = regroup(part, pl.read_parquet(part / "pool.parquet"), info["base_records"], log)
-    pool.write_parquet(part / "pool.parquet")
-    universe_table(pool).write_parquet(part / "universe.parquet")
-    (part / "store.json").write_text(json.dumps(info | {"rows_id": tally["rows_id"]}, indent=1) + "\n")
-    dest.rename(old)
-    part.rename(dest)
-    shutil.rmtree(old)
+    if tables and "rows_from" not in info:
+        raise ValueError(f"{dest}: permuted when it was built (`store`), not by reorder: its tables need no re-rowing")
     order = np.load(dest / "order.npy")
     for d in tables:
-        retable(d, order, tally["rows_id"])
-    out = tally | {"tables": [str(d) for d in tables], "seconds": time.monotonic() - t0}
+        retable(d, order, info["rows_from"], info["rows_id"])
+    out = tally | {"rows_id": info["rows_id"], "tables": [str(d) for d in tables], "seconds": time.monotonic() - t0}
     log(json.dumps(out))
     return out
 
 
-def retable(d: Path, order: np.ndarray, to: str) -> None:
-    """The scoring directory `d` (`table`) re-rowed from its store's previous row ids to the ones `order` gave them
-    (rows id `to`): table.parquet's rows and edges.npz's (row, spectrum) keys. Each file is written beside and
-    renamed over the old; build.json, which records the rows id, last."""
-    from casmi.e2s.ktrain import keys_of
+RETABLE_STAGED = ("table.parquet", "edges.npz", "build.json")  # renamed in this order, build.json (the rows id) last
 
-    inv = np.empty(len(order), np.int64)
-    inv[order] = np.arange(len(order))
-    t = pl.read_parquet(d / "table.parquet")
-    t.with_columns(row=pl.Series(inv[t["row"].to_numpy()])).write_parquet(d / ".table.parquet.tmp")
-    staged = [(d / ".table.parquet.tmp", d / "table.parquet")]
-    if (d / "edges.npz").exists():
-        e = np.load(d / "edges.npz")
-        keys = keys_of(inv[e["keys"] >> 32], e["keys"] & 0xFFFFFFFF)
-        by = np.argsort(keys)
-        with open(d / ".edges.npz.tmp", "wb") as f:
-            np.savez(f, keys=keys[by], edges=e["edges"][by], widest=e["widest"], hits=e["hits"])
-        staged.append((d / ".edges.npz.tmp", d / "edges.npz"))
-    build = json.loads((d / "build.json").read_text())
-    (d / ".build.json.tmp").write_text(json.dumps(build | {"rows_id": to}, indent=1) + "\n")
-    for tmp, path in [*staged, (d / ".build.json.tmp", d / "build.json")]:
-        tmp.replace(path)
+
+def _retable_from(d: Path, frm: str | None) -> None:
+    """Refuses to re-row the table `d` from rows id `frm` unless it holds its own files, built over `frm`."""
+    for name in RETABLE_STAGED[:2]:
+        if (d / name).is_symlink():  # a degraded build's (`evaluate.degrade`): its source's file, re-rowed there
+            raise ValueError(f"{d}/{name} is a link: re-row the table it links to and rebuild this one")
+    if (built := json.loads((d / "build.json").read_text()).get("rows_id")) != frm:
+        raise ValueError(f"{d} was built over rows id {built}, not {frm}: rebuild it")
+
+
+def retable(d: Path, order: np.ndarray, frm: str | None, to: str) -> None:
+    """The scoring directory `d` (`table`) re-rowed from its store's row ids `frm` to the ones `order` gave them
+    (rows id `to`): table.parquet's rows and edges.npz's (row, spectrum) keys. Every file is staged beside, then a
+    journal (.retable.json) is written, then the staged files are renamed over the old ones, build.json (which
+    records the rows id) last. A table already at `to` is left as it is; one whose journal survives a crash has its
+    renames finished; one at neither id is refused."""
+    journal = d / ".retable.json"
+    if not journal.exists():
+        if json.loads((d / "build.json").read_text()).get("rows_id") == to:
+            return
+        _retable_from(d, frm)
+        inv = _inverse(order)
+        t = pl.read_parquet(d / "table.parquet")
+        t.with_columns(row=pl.Series(inv[t["row"].to_numpy()])).write_parquet(d / ".table.parquet.tmp")
+        if (d / "edges.npz").exists():
+            with open(d / ".edges.npz.tmp", "wb") as f:
+                _rekey(d / "edges.npz", inv, f)
+        build = json.loads((d / "build.json").read_text())
+        (d / ".build.json.tmp").write_text(json.dumps(build | {"rows_id": to}, indent=1) + "\n")
+        (d / ".retable.json.tmp").write_text(json.dumps({"from": frm, "to": to}) + "\n")
+        (d / ".retable.json.tmp").replace(journal)
+    for name in RETABLE_STAGED:
+        if (d / f".{name}.tmp").exists():
+            (d / f".{name}.tmp").replace(d / name)
+    journal.unlink()
 
 
 def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT / "data/e2s/kgroups512",
@@ -571,6 +644,8 @@ def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT 
     dest, d512_part = dest.with_name(dest.name + ".partial"), d512.with_name(d512.name + ".partial")
     for d in (d512, d512_part):  # what a failed build left: `dest` itself is renamed last
         shutil.rmtree(d, ignore_errors=True)
+    if dest.exists():
+        _swap_back(dest)
     if _packed(dest, n_base + at.height):  # the packing committed (`append_store`): only the end phase reruns
         log_t(f"{dest}: packing committed, resuming at the pool")
     else:

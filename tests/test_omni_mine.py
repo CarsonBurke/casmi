@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import math
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -235,48 +236,141 @@ def test_a_store_build_that_dies_after_its_packing_commit_resumes_at_the_pool(se
     assert (tmp_path / "kmine512/pool.parquet").resolve() == (tmp_path / "kmine/pool.parquet").resolve()
 
 
-def test_reorder_puts_an_old_store_in_group_order_and_re_rows_its_tables(setup, tmp_path):  # noqa: F811
-    """A store built in the cache's order: after `reorder`, its sampled rows follow (group, cand) with kgroups' rows
-    in place, every record moved with its row; the pool, the universe and a table built over it (its rows and its
-    edge keys) name the same records as before; a second reorder is refused."""
+def _old_store(store, tmp_path):
+    """A store `store` built before group order (rows 0, 1 kgroups'; 2-4 sampled, in the cache's order), with its
+    pool, universe, a list, an edge count, a link to kgroups' file, and a table built over it."""
     from casmi.e2s.ktrain import keys_of
-    from casmi.e2s.kpack import PackedStore, pack_store, rows_id
-    from casmi.omni.mine import reorder
+    from casmi.e2s.kpack import pack_store
 
-    store, _ = setup
     dest = tmp_path / "kmine"
-    pack_store([(store, i) for i in (0, 1, 2, 1, 0)], dest / "packed")  # rows 0, 1 kgroups'; 2-4 sampled, cache order
+    pack_store([(store, i) for i in (0, 1, 2, 1, 0)], dest / "packed")
     (dest / "store.json").write_text(json.dumps({"base_records": 2, "records": 5}))
     pool = pl.DataFrame({"cand": [0, 1, 2, 0, 1], "group": [4, 4, 4, 3, 3], "src": ["list", "near", "uniform", "near", "reach"],
                          "kind": [NEAREST, MINED, MINED, MINED, REACH_GEN], "owner": [7, -1, -1, -1, 8],
                          "key": list("ABCDE"), "row": [1, 3, 2, 4, 3], "featurised": [True] * 5},
                         schema_overrides={"row": pl.Int64})
     pool.write_parquet(dest / "pool.parquet")
+    pool.select("group", "row").write_parquet(dest / "universe.parquet")
+    pl.DataFrame({"group": [3, 4], "row": [4, 2]}).write_parquet(dest / "lists_r0.parquet")
+    np.savez(dest / "edges_m1.npz", keys=keys_of([1, 2, 3], [5, 5, 5]), edges=np.array([1, 2, 3]),
+             widest=np.int64(3), hits=np.int64(2))
+    (dest / "edges_m1.json").write_text(json.dumps({"missing": 3}))
+    pl.DataFrame({"row": [4, 3]}).write_parquet(tmp_path / "kgroups.parquet")
+    (dest / "smiles.parquet").symlink_to(tmp_path / "kgroups.parquet")
     t = tmp_path / "work/t"
     t.mkdir(parents=True)
     (t / "packed").symlink_to(dest / "packed", target_is_directory=True)
     pl.DataFrame({"qid": [0, 0, 0], "row": [0, 2, 4]}, schema_overrides={"row": pl.Int64}).write_parquet(t / "table.parquet")
-    keys = keys_of([0, 2, 4, 4], [5, 5, 5, 6])
-    np.savez(t / "edges.npz", keys=keys, edges=np.array([10, 12, 14, 15]), widest=np.int64(3), hits=np.int64(2))
+    np.savez(t / "edges.npz", keys=keys_of([0, 2, 4, 4], [5, 5, 5, 6]), edges=np.array([10, 12, 14, 15]),
+             widest=np.int64(3), hits=np.int64(2))
     (t / "build.json").write_text(json.dumps({"rows": 3}))
+    return dest, t
+
+
+def test_reorder_puts_an_old_store_in_group_order_and_re_rows_its_files_and_tables(setup, tmp_path):  # noqa: F811
+    """After `reorder`, the sampled rows follow (group, cand) with kgroups' rows in place, every record moved with
+    its row; each row-keyed file the store holds (pool, universe, list, edge count: keys re-sorted, record naming
+    the new rows id) and a table built over it name the same records as before; a link to kgroups' file is not
+    written through; store.json records both rows ids. A second reorder changes nothing."""
+    from casmi.e2s.ktrain import keys_of
+    from casmi.e2s.kpack import PackedStore, rows_id
+    from casmi.omni.mine import reorder
+    from casmi.omni.train import stale_rows
+
+    store, _ = setup
+    dest, t = _old_store(store, tmp_path)
     atoms = lambda p, rows: [p.atoms(int(r)).tolist() for r in rows]  # noqa: E731
     before = PackedStore(dest / "packed")
-    rec_pool, rec_table = atoms(before, pool["row"]), atoms(before, [0, 2, 4])
+    rec_pool, rec_table = atoms(before, [1, 3, 2, 4, 3]), atoms(before, [0, 2, 4])
 
-    reorder(dest, [t], log=lambda m: None)
+    reorder(dest, [t, t / "."], log=lambda m: None)
     after = PackedStore(dest / "packed")
     new = pl.read_parquet(dest / "pool.parquet")
     assert np.load(dest / "order.npy").tolist() == [0, 1, 4, 3, 2]  # group 3 (cands 0, 1), then group 4's row 2
     assert new["row"].to_list() == [1, 3, 4, 2, 3] and atoms(after, new["row"]) == rec_pool
     assert pl.read_parquet(dest / "universe.parquet")["row"].to_list() == new["row"].to_list()
+    assert pl.read_parquet(dest / "lists_r0.parquet")["row"].to_list() == [2, 4]
+    assert pl.read_parquet(tmp_path / "kgroups.parquet")["row"].to_list() == [4, 3]  # the link's target untouched
+    assert (dest / "smiles.parquet").is_symlink()
     rid = rows_id(dest / "packed")
-    assert rid is not None and json.loads((dest / "store.json").read_text())["rows_id"] == rid
+    assert rid is not None and json.loads((dest / "store.json").read_text()) == {
+        "base_records": 2, "records": 5, "rows_from": None, "rows_id": rid}
+    e = np.load(dest / "edges_m1.npz")
+    assert e["keys"].tolist() == keys_of([1, 3, 4], [5, 5, 5]).tolist() and e["edges"].tolist() == [1, 3, 2]
+    assert json.loads((dest / "edges_m1.json").read_text()) == {"missing": 3, "rows_id": rid}
+    assert stale_rows(dest / "edges_m1.npz", dest / "packed") == rid
     tt = pl.read_parquet(t / "table.parquet")
     assert tt["row"].to_list() == [0, 4, 2] and atoms(after, tt["row"]) == rec_table
     e = np.load(t / "edges.npz")
     assert e["keys"].tolist() == sorted(keys_of([0, 4, 2, 2], [5, 5, 5, 6]).tolist())
     assert dict(zip(e["keys"].tolist(), e["edges"].tolist())) == dict(zip(keys_of([0, 4, 2, 2], [5, 5, 5, 6]).tolist(), [10, 12, 14, 15]))
     assert json.loads((t / "build.json").read_text()) == {"rows": 3, "rows_id": rid}
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["kmine", "work"]
-    with pytest.raises(ValueError):
-        reorder(dest, [], log=lambda m: None)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["kgroups.parquet", "kmine", "work"]
+    assert sorted(p.name for p in t.iterdir()) == ["build.json", "edges.npz", "packed", "table.parquet"]
+
+    snapshot = {p: p.read_bytes() for p in [*dest.glob("*.*"), *t.glob("*.*")] if not p.is_symlink()}
+    reorder(dest, [t], log=lambda m: None)
+    assert rows_id(dest / "packed") == rid
+    assert {p: p.read_bytes() for p in snapshot} == snapshot
+
+
+def test_reorder_resumes_after_a_crash_and_refuses_what_it_cannot_re_row(setup, tmp_path, monkeypatch):  # noqa: F811
+    """A reorder that died between its swap's renames, or inside a table's renames (journal written), finishes on a
+    rerun without re-applying anything; a table at another rows id, or a degraded one (linked files), is refused
+    before the store is touched; an edge count recorded over the old rows id is refused by training."""
+    from casmi.e2s.kpack import PackedStore, rows_id
+    from casmi.omni import mine
+    from casmi.omni.train import stale_rows
+
+    store, _ = setup
+    dest, t = _old_store(store, tmp_path)
+    rec_table = [PackedStore(dest / "packed").atoms(r).tolist() for r in [0, 2, 4]]
+    (t / "build.json").write_text(json.dumps({"rows": 3, "rows_id": "other"}))
+    with pytest.raises(ValueError, match="rebuild"):
+        mine.reorder(dest, [t], log=lambda m: None)
+    assert rows_id(dest / "packed") is None
+    (t / "build.json").write_text(json.dumps({"rows": 3}))
+    d = tmp_path / "work/degraded"
+    d.mkdir()
+    (d / "packed").symlink_to(dest / "packed", target_is_directory=True)
+    for name in ("table.parquet", "edges.npz"):
+        (d / name).symlink_to(t / name)
+    with pytest.raises(ValueError, match="link"):
+        mine.reorder(dest, [t, d], log=lambda m: None)
+    assert rows_id(dest / "packed") is None and not (dest / "order.npy").exists()
+
+    real = Path.rename
+    def die_on_swap(self, target):  # the reorder dies after moving `dest` aside, before the copy goes in
+        real(self, target)
+        if self == dest:
+            raise KeyboardInterrupt
+    monkeypatch.setattr(Path, "rename", die_on_swap)
+    with pytest.raises(KeyboardInterrupt):
+        mine.reorder(dest, [t], log=lambda m: None)
+    monkeypatch.setattr(Path, "rename", real)
+    assert not dest.exists()
+
+    staged = Path.replace
+    def die_in_table(self, target):  # the retable dies after its journal and first rename
+        staged(self, target)
+        if Path(target).name == "table.parquet":
+            raise KeyboardInterrupt
+    monkeypatch.setattr(Path, "replace", die_in_table)
+    with pytest.raises(KeyboardInterrupt):
+        mine.reorder(dest, [t], log=lambda m: None)
+    monkeypatch.setattr(Path, "replace", staged)
+    assert (t / ".retable.json").exists() and json.loads((t / "build.json").read_text()) == {"rows": 3}
+
+    mine.reorder(dest, [t], log=lambda m: None)
+    rid = rows_id(dest / "packed")
+    assert pl.read_parquet(t / "table.parquet")["row"].to_list() == [0, 4, 2]  # mapped once, not twice
+    assert json.loads((t / "build.json").read_text()) == {"rows": 3, "rows_id": rid}
+    assert sorted(p.name for p in t.iterdir()) == ["build.json", "edges.npz", "packed", "table.parquet"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["kgroups.parquet", "kmine", "work"]
+    assert pl.read_parquet(dest / "pool.parquet")["row"].to_list() == [1, 3, 4, 2, 3]
+    after = PackedStore(dest / "packed")
+    assert [after.atoms(r).tolist() for r in [0, 4, 2]] == rec_table
+
+    (dest / "edges_m1.json").write_text(json.dumps({"rows_id": None}))
+    with pytest.raises(ValueError, match="re-row"):
+        stale_rows(dest / "edges_m1.npz", dest / "packed")
