@@ -453,7 +453,7 @@ def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT 
     log_t = lambda msg: log(f"[{time.monotonic() - t0:6.0f}s] {msg}")  # noqa: E731
     cands = pl.read_parquet(out / "cands.parquet")
     new = cands.filter(pl.col("src") != "list")["smiles"].unique(maintain_order=True)
-    found = records(new, workers, log_t)
+    found = records(new, workers, log_t).sort("idx", maintain_order=True)  # cache order: packing reads it in a sweep
     n_base = len(np.load(groups / "packed/status.npy"))
     at = found.with_row_index("i").select("smiles", row=pl.col("i").cast(pl.Int64) + n_base, idx="idx")
     assert not dest.exists() and not dest.with_name(dest.name + "512").exists(), dest
