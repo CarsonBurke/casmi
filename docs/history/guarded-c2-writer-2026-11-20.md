@@ -76,6 +76,43 @@ cannot be read from the snapshot. A regression appends an index row after
 opening the maps and verifies that it takes the fallback. The retry saves
 each block's veto and counts before starting the next block.
 
+`prepared-v2-r2/manifest.json` sealed the full 219 MiB plan. The retry
+processed 6,955,220 multicycle rows, discharged 859,051 through the
+packed graph screen, and made 6,064,511 exact literal lookups. It found
+132,913 held-core matches and resolved every lookup. The final mask
+vetoes 180,206 prior rows. The guarded S1 read has 751 queries and
+45,898 rows. The condition and template pools have 776,699 and 801,959
+donors, respectively. The retry used 753.30 CPU-s and 1.75 GiB peak
+anonymous memory. Systemd recorded 744.39 CPU-s for the earlier failed
+attempt. The retry completed without a faulthandler event.
+
+The fit visits 1,797,580 distinct drawings and 3,085,672 full F input
+conditions. Including graph warmup and worker prefetch, the plan has
+1,803,401 drawings and 3,096,216 F requests. It coalesces 221,095
+condition slots with identical inputs on the same drawing. This is
+21.5% of archival `synth2` drawings and 18.5% of its F conditions. The
+expected shared ion arrays need 1.11 GiB at 64 float32 m/z and float16
+log-probability values per request.
+
+The native drawing audit checked 863 changed or appended representatives
+against the exact guard. One database representative matched a protected
+scaffold. Its appended prior row's guarded canonical spelling passed
+exact identity and scaffold checks, matched the native formula, and had
+usable fragments. `graph-guard.json` seals that single replacement and
+binds `graph-overrides.npy` to the original worklist coordinates. The
+drawing and condition counts are unchanged. The completed audit used
+65.37 CPU-s and 0.59 GiB peak anonymous memory. The replacement used
+18.31 CPU-s and 0.77 GiB. The audit can read complete, consistent hits
+from immutable key-cache parts before taking the write lock. It falls
+back to the native locked reader if any requested key is missing or the
+parts or values disagree.
+
+The simulation consumer reopened the actual signed worklist, checked the
+replacement against its original physical position, and matched the
+writer's guard to `guarded-forward-wfsr-tuebingen-v2`. It reached the
+terminal F checkpoint gate. The CPU cache, rank-guard and writer test
+selection passed all 35 tests.
+
 `cpu-probe-v3/` is the provisional real-model proof under the same earlier
 guard. The small, freshly initialized writer took one gradient update on
 real measured and prior rows, scored eight candidates on two real S1
@@ -84,6 +121,12 @@ second packed batch byte for byte after restore. Loss was 41.51 with a
 gradient norm of 16.07. The run used 69.6 CPU-s and 1.57 GiB peak anonymous
 memory. The proof covered measured and formula-only branches. The clean
 ion simulator and production fit remain gated on the final receipts.
+
+`cpu-probe-v4/manifest.json` repeats the CPU proof under the active guard.
+A fresh writer took one real measured and prior update, read eight S1
+candidates, wrote the selected and resume checkpoints, and restored a
+byte-identical next batch at cursor one. Loss was 38.35 and gradient norm
+15.18. The run used 70.55 CPU-s and 0.96 GiB peak anonymous memory.
 
 - [Native stream census](../../scripts/bench/refit_writer.py)
 - [Signed CPU preparation](../../scripts/bench/refit_writer_prepare.py)
@@ -112,10 +155,48 @@ a larger exact optimization. Both optimizations require measured parity
 and improvement before altering the archived writer objective path.
 
 The historical synthetic forward store used 526 active GPU-s over 8.38M
-drawings and 1,986 leased seconds. At the initial sparse row count, the
-linear active-GPU estimate is about 1.9 minutes before equal-condition
-deduplication. A 220,000-drawing part at the old feed rate requires about
+drawings and 1,986 leased seconds. Scaling by the final distinct drawing
+and condition counts brackets the active projection at 1.6–1.9 minutes
+for one teacher. A 220,000-drawing part at the old feed rate requires about
 79–107 seconds of two-worker host time and 13–15 seconds of active GPU,
 plus setup. Host preparation and persistent compiled shapes dominate the
 opportunity to close that gap. Production compute awaits the terminal
 shared F receipt and a costed simulation plan.
+
+## Two-fold writer price
+
+The current `data/roster/v1` training roster has 307,509 bags, 252,232
+owner keys and 1,833,686 physical scans. Its owners cover 1,652,397 of the
+1,652,403 fit scans in the active guarded F plan. The union of both
+recipient folds would leave at most six fit scans from three owners in that
+plan, before any extra scaffold, formula, or copy vetoes. These counts use
+the published roster before reconciling the whole-source overlay. Use
+role-matched fold F fits or an independent teacher certified against both
+recipient sets.
+
+| Two-fold writer schedules | Padded arithmetic floor | Resident training proxy | Writer lease estimate |
+|---|---:|---:|---:|
+| 12,000 + 3,000 + 3,000 per fold | 38.84 min | 69.5 min | About 104 min |
+| 6,000 + 1,500 + 1,500 per fold | 19.42 min | 34.75 min | About 55–70 min |
+
+The reduced replay under the prepared common guard visits 1,111,360 fit
+drawings and 1,871,823 full F conditions. It requests 1,130,869 drawings
+and 1,906,116 distinct conditions including reserve. True fold counts
+depend on recipient exclusions and the resulting condition donor pools.
+The common-guard anchors across two folds are 3.61M drawings and 6.19M
+F conditions at the full schedule, or 2.26M and 3.81M at the reduced
+schedule.
+
+The historical rate projects about 3.2–3.8 active synthetic GPU minutes
+across two teachers at the full schedule and 2.0–2.4 reduced. At the
+current two-worker feed and fixed setup, budget about 14–28 leased minutes
+per fold full and 9–18 reduced. These figures price synthesis separately
+from training F or issuing OOF writes. Eligible fold views can share
+physical inputs. Ion buffers depend on each fold's F weights, legal
+drawings and acquisitions.
+
+Two full 8,160-update F fits add about 4.08 minutes of matrix floor,
+16.6 resident minutes and 46–60 leased minutes at the archive-based
+rate. Two half-length fits add about 2.04 floor, 8.3 resident and 29–40
+leased minutes. These training prices apply when an already matched OOF F
+checkpoint is unavailable.
