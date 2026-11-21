@@ -17,7 +17,13 @@ HELD_EXCLUDE). This lab refits it under other training procedures, all else fixe
 Stages (CPU; agents.slice, at most 8 threads):
     python scripts/ranker/lab.py prep              # feature matrices, query table, families; once
     python scripts/ranker/lab.py fit ARM [ARM...]  # boosters and OOF scores per round on the ladder
-    python scripts/ranker/lab.py read ARM [ARM...] [--ref ARM@ROUNDS]   # per cell, paired, family bootstrap
+    python scripts/ranker/lab.py read ARM [ARM...] [--ref ARM@ROUNDS]   # per stratum, paired, family bootstrap
+    python scripts/ranker/lab.py curve ARM [ARM...]  # per stratum at every ladder round
+
+Reads (common.md, "No board proxy"): never a mixed number. Each population is read on its own: np, pub and e180, each
+split by the truth's NP-database membership (COCONUT/LOTUS), and per class within them. Best-of-spellings (a key at its
+best drawing, the scorer's read) is primary. The one-representative read (the truth at one canonical drawing: in
+PubChem, then most CIDs, then listed order, as bench's np_gap `canonical_rr`) is the bound beside it.
 
 Rows: W1's stage-2 shortlist on bench v3 dev (1,371,319 rows, 2,749 queries; e180 scored, never trained on).
 Out of fold everywhere: each query is scored by the booster of the fold that held it out.
@@ -63,7 +69,6 @@ FOLDS = 5
 LADDER = (50, 100, 150, 200, 300, 400, 500, 600, 800, 1000, 1200, 1500, 2000)
 THREADS = 8  # the line's cap; folds train concurrently on a share each
 # The board budget's class shares (C1 .22, C2 .55, absent .19 read as C3), renormalised; np and pub equal within class.
-BOARD_MIX = {c: v / 0.96 for c, v in {"C1": 0.22, "C2": 0.55, "C3": 0.19}.items()}
 
 
 def sha(path: Path) -> str:
@@ -395,30 +400,49 @@ def row_flags() -> pl.DataFrame:
                     member=(pl.col("in_coconut") | pl.col("in_lotus")).fill_null(False))
 
 
+def canonical_truth() -> np.ndarray:
+    """Per shortlist row: whether it is its query's canonical true drawing (in PubChem, then most PubChem CIDs, then
+    listed order: bench's np_gap `canonical_rr` convention). Other true drawings drop out of the one-representative
+    read."""
+    rows = pl.read_parquet(LAB / "rows_full.parquet", columns=["qid", "is_true"])
+    names = json.loads((LAB / "prep.json").read_text())["names"]
+    X = np.load(LAB / "X_full.npy", mmap_mode="r")
+    t = rows.with_row_index("row").with_columns(
+        pub=pl.Series(np.asarray(X[:, names.index("in_pubchem")])),
+        cids=pl.Series(np.asarray(X[:, names.index("log_pc_n_cids")])).fill_nan(None)).filter("is_true")
+    first = (t.sort(["qid", "pub", "cids", "row"], descending=[False, True, True, False], nulls_last=True)
+             .group_by("qid", maintain_order=True).first()["row"].to_numpy())
+    out = np.zeros(rows.height, bool)
+    out[first] = True
+    return out
+
+
 def per_query(specs: list[str], fuse: bool = True, scope: str = "all") -> pl.DataFrame:
-    """Per query RR (as issued: one slot per metric key, the best drawing) for each score, raw and + 2q. `scope`
-    "known" ranks among known rows only (others unscored; a truth that is not known is a miss)."""
+    """Per query RR for each score: best-of-spellings raw (`s`) and + 2q (`s+2q`), and one-representative + 2q
+    (`s+2q~1`); with the query's pool, class, family, truth NP membership and stratum label (`unit`: pool and
+    membership). `scope` "known" ranks among known rows only (others unscored; a truth that is not known is a
+    miss)."""
     b = R.bench()
     listed, idx = R.shortlist_index(b)
     flags = row_flags()
     keep = np.ones(flags.height, bool) if scope == "all" else flags["known"].to_numpy()
+    other_true = flags["is_true"].to_numpy() & ~canonical_truth()
     scores = {}
     for s in specs:
-        x = R.to_bench(b, np.where(keep, scores_of(s), np.nan), listed, idx)
+        v = np.where(keep, scores_of(s), np.nan)
+        x = R.to_bench(b, v, listed, idx)
         scores[s] = x
         if fuse:
             scores[f"{s}+2q"] = R.fuse_q(b, x)
+            # fused with every drawing present (the fusion is within (query, formula)), then read at one drawing
+            scores[f"{s}+2q~1"] = np.where(R.to_bench(b, other_true.astype(float), listed, idx) == 1, np.nan,
+                                           scores[f"{s}+2q"])
     per = query_rr(b, scores, "all")
     q = pl.read_parquet(LAB / "queries.parquet").select("qid", "pool", "cls", "family", "trainable")
     member = flags.filter("is_true").group_by("qid").agg(truth_member=pl.col("member").any())
-    # Obscurity weights (query_weights at OBSCURITY 1, the training weights' importance part), mean 1 within each
-    # pool x class; e180 1. At these weights the popularity prior alone predicts the board's prior-only probe (.1195,
-    # kaggle ABLATIONS "C2 obscurity calibration"), so they are the read calibrated to the board's prior strength.
-    allq = read_queries(DATA / "splits/queries.parquet")
-    w = query_weights(allq, pl.read_parquet(R.S2 / "popularity.parquet"), pools={"np": 1.0, "pub": 1.0})
-    q = q.join(w, on="qid", how="left", maintain_order="left").with_columns(
-        w_obs=(pl.col("w") / pl.col("w").mean().over("pool", "cls")).fill_null(1.0)).drop("w")
-    q = q.join(member, on="qid", how="left", maintain_order="left").with_columns(pl.col("truth_member").fill_null(False))
+    q = q.join(member, on="qid", how="left", maintain_order="left").with_columns(
+        pl.col("truth_member").fill_null(False))
+    q = q.with_columns(unit=pl.col("pool") + pl.when("truth_member").then(pl.lit("·member")).otherwise(pl.lit("·non")))
     return pl.concat([per, q.drop("qid")], how="horizontal")
 
 
@@ -447,81 +471,66 @@ def cluster_boot(delta: np.ndarray, cell: np.ndarray, fam: np.ndarray, weights: 
     return out
 
 
-def cell_mean(x: np.ndarray, cell: np.ndarray, weights: dict[str, float], qw: np.ndarray | None) -> float:
-    """The cell-weighted mean of per-query `x`, each cell's mean weighted by `qw` (None: plain)."""
-    w = np.ones(len(x)) if qw is None else qw
-    return float(sum(wc * np.average(x[cell == c], weights=w[cell == c]) for c, wc in weights.items()))
-
-
-def mixes() -> dict[str, dict[str, float]]:
-    """Cell weights per read; a name ending in "w" reads each cell under the obscurity weights (`per_query`)."""
-    board = {f"{p}/{c}": w / 2 for c, w in BOARD_MIX.items() for p in ("np", "pub")}
-    cells = {f"{p}/{c}": 1.0 for p in ("np", "pub", "e180") for c in ("C1", "C2", "C3")}
-    # The board posterior's e180-like share (.14 [.08, .23], kaggle 8bfad7a) on e180's classes (no C1 there)
-    e180 = {"e180/C2": 0.55 / 0.74, "e180/C3": 0.19 / 0.74}
-    board14 = {k: 0.86 * v for k, v in board.items()} | {k: 0.14 * v for k, v in e180.items()}
-    out = {"board": board, "board14": board14, "boardw": board, "board14w": board14}
-    out |= {c: {c: 1.0} for c in cells}
-    return out
+def units(per: pl.DataFrame) -> dict[str, np.ndarray]:
+    """The read's populations (query masks): each pool x truth NP membership, then each pool x class within it.
+    Never pooled across them (common.md, "No board proxy")."""
+    out = {}
+    for u in ("np·member", "np·non", "pub·member", "pub·non", "e180·non"):
+        out[u] = (per["unit"] == u).to_numpy()
+    for p in ("np", "pub", "e180"):
+        for c in ("C1", "C2", "C3"):
+            out[f"{p}/{c}"] = ((per["pool"] == p) & (per["cls"] == c)).to_numpy()
+    return {k: m for k, m in out.items() if m.any()}
 
 
 def read(specs: list[str], ref: str, draws: int = 2000, scope: str = "all") -> dict:
+    """Each spec against `ref`, per population: mean RR and the paired delta with its 95% family-bootstrap interval,
+    for raw, + 2q and the one-representative + 2q read."""
     allspecs = list(dict.fromkeys([ref, *specs]))
     per = per_query(allspecs, scope=scope)
-    # (Non-member truths on dev are e180's: np/pub C1/C2 truths are COCONUT/LOTUS members but 13 of 1,068.)
-    cell = per["stratum"].to_numpy()
     fam = per["family"].to_numpy()
-    res: dict = {"ref": ref, "scope": scope, "mixes": {}}
-    cols = [c for c in per.columns if c.split("+")[0] in allspecs and not c.endswith("_truth_scored")]
-    for mix, weights in mixes().items():
-        weights = {c: w for c, w in weights.items() if (cell == c).any()}
-        if not weights:
-            continue
-        qw = per["w_obs"].to_numpy() if mix.endswith("w") else None
-        val = {c: cell_mean(per[c].to_numpy(), cell, weights, qw) for c in cols}
-        row = {"rr": val}
-        for suffix in ("", "+2q"):
+    res: dict = {"ref": ref, "scope": scope, "units": {}}
+    for u, m in units(per).items():
+        row: dict = {"n": int(m.sum()), "rr": {}}
+        for suffix in ("", "+2q", "+2q~1"):
             r = ref + suffix
-            others = [c for c in cols if c.endswith("+2q") == bool(suffix) and c != r]
+            cols = [s + suffix for s in allspecs]
+            row["rr"] |= {c: float(per[c].to_numpy()[m].mean()) for c in cols}
+            others = [c for c in cols if c != r]
             if not others:
                 continue
-            delta = per.select(others).to_numpy() - per[r].to_numpy()[:, None]
-            boot = cluster_boot(delta, cell, fam, weights, draws, qw=qw)
-            row[f"vs {r}"] = {o: [val[o] - val[r], *np.quantile(boot[:, j], (0.025, 0.975)).tolist()]
+            delta = per.select(others).to_numpy()[m] - per[r].to_numpy()[m][:, None]
+            boot = cluster_boot(delta, np.zeros(m.sum(), np.int8), fam[m], {0: 1.0}, draws)
+            row[f"vs {r}"] = {o: [float(delta[:, j].mean()), *np.quantile(boot[:, j], (0.025, 0.975)).tolist()]
                               for j, o in enumerate(others)}
-        res["mixes"][mix] = row
+        res["units"][u] = row
     return res
 
 
 def show(res: dict) -> None:
-    for mix, row in res["mixes"].items():
-        print(f"== {mix}")
+    for u, row in res["units"].items():
+        print(f"== {u} (n={row['n']})")
         for k, v in row["rr"].items():
-            d = row.get(f"vs {res['ref']}" + ("+2q" if k.endswith("+2q") else ""), {}).get(k)
+            suffix = "+2q~1" if k.endswith("~1") else "+2q" if k.endswith("+2q") else ""
+            d = row.get(f"vs {res['ref']}{suffix}", {}).get(k)
             ds = "" if d is None else f"  {d[0]:+.4f} [{d[1]:+.4f}, {d[2]:+.4f}]"
-            print(f"   {k:28s} {v:.4f}{ds}")
+            print(f"   {k:30s} {v:.4f}{ds}")
 
 
-CURVE_CELLS = ("board", "board14", "boardw", "board14w", "np/C1", "np/C2", "np/C3", "pub/C1", "pub/C2", "pub/C3", "e180/C2", "e180/C3")
-
-
-def curve(arms: list[str], scope: str = "all") -> pl.DataFrame:
-    """RR + 2q (and raw on the board mix) at every ladder round of each arm, per cell."""
+def curve(arms: list[str], scope: str = "all", read_as: str = "+2q") -> pl.DataFrame:
+    """RR (`read_as`: "+2q" best-of, "+2q~1" one-representative, "" raw) at every ladder round of each arm, per
+    population."""
     specs = []
     for a in arms:
         ladder = json.loads((LAB / "arms" / a / "fit.json").read_text())["ladder"]
         specs += [f"{a}@{k}" for k in ladder]
     per = per_query(specs, scope=scope)
-    cell = per["stratum"].to_numpy()
-    mx = mixes()
+    us = units(per)
     out = []
     for sp in specs:
         a, _, k = sp.partition("@")
-        row = {"arm": a, "rounds": int(k)}
-        for c in CURVE_CELLS:
-            row[c] = cell_mean(per[sp + "+2q"].to_numpy(), cell, mx[c], per["w_obs"].to_numpy() if c.endswith("w") else None)
-        row["board_raw"] = cell_mean(per[sp].to_numpy(), cell, mx["board"], None)
-        out.append(row)
+        v = per[sp + read_as].to_numpy()
+        out.append({"arm": a, "rounds": int(k)} | {u: float(v[m].mean()) for u, m in us.items()})
     return pl.DataFrame(out)
 
 
@@ -532,6 +541,7 @@ def main() -> None:
     ap.add_argument("--ref", default="S2o-nbL")
     ap.add_argument("--out", type=Path)
     ap.add_argument("--scope", default="all", choices=("all", "known"))
+    ap.add_argument("--read-as", default="+2q", choices=("+2q", "+2q~1", ""), help="curve: which read")
     args = ap.parse_args()
     if args.stage == "prep":
         prep()
@@ -539,8 +549,8 @@ def main() -> None:
         for a in args.arms:
             fit(a)
     elif args.stage == "curve":
-        c = curve(args.arms, args.scope)
-        with pl.Config(tbl_rows=200, tbl_cols=20, tbl_width_chars=250, float_precision=4):
+        c = curve(args.arms, args.scope, args.read_as)
+        with pl.Config(tbl_rows=200, tbl_cols=30, tbl_width_chars=300, float_precision=4):
             print(c)
         if args.out:
             c.write_parquet(args.out)
