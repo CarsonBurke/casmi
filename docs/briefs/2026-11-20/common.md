@@ -456,3 +456,13 @@ exposure. Within pub: orbitrap .33, qtof .24.
 60 of 113 np C2 queries have more than one truth. omni reads .13 on single-truth queries against .41 on multi-truth
 ones, so like-for-like np against e180 is .13 against .77. Split every np read by truth multiplicity.
 Source: omni-full ABLATIONS eba2af9.
+
+## Run bulk CPU jobs at niceness 0 or higher, not the -4 agents inherit (lead, 2026-11-21)
+
+cagents runs agent sessions at niceness -4, and every process an agent starts directly inherits it. A bulk CPU job
+launched from an agent shell therefore outranks other lines' jobs started at 0 through systemd or mlq. On 11-21 this
+starved the writer's spelling job at load 90-150 while bench's and omni-full's -4 workers ran ahead. Launch every bulk
+CPU job (anything above about a CPU-minute, or with worker pools) at an absolute niceness of 0 or higher: through
+`systemd-run --user -p Nice=0 ...` (which also gives you MemoryMax and MemoryPeak accounting), mlq, or
+`nice -n 4 <cmd>` from an agent shell. Keep -4 for the agent process itself only. Lower priority (Nice=10-19) for work
+that is not on anyone's critical path.
