@@ -7,7 +7,8 @@ Rows: W1's stage-2 shortlist (the top 500 of stage 1 per query, all formulas; `d
 exact rows and 141-feature inputs stage 2 ranks), 1,371,319 rows of 2,749 bench v3 dev queries. Every arm is fit
 cross-fitted over five folds of the truth formula (crc32 mod 5), the same folds for every arm, the stage-2 refit
 included; queries whose truth key, molecule or scans the held panels' guard (`casmi.data.held_panels`) or the Enveda
-confirmation panel (keys and formulas) hold are scored, never trained on.
+confirmation panel (keys and formulas) hold are scored, never trained on; and no row whose structure they hold
+(by metric key or ik14) trains as a rival in the queries that do (`held_rows`; fits before 2026-11-21 kept them).
 
 Channels, beside stage 2's (inverse, forward, prior, library, formula):
   omni   an omni network's score parts on every row (`casmi.omni.evaluate.channels`, the all-formula table
@@ -252,6 +253,22 @@ def trainable(b: Bench) -> np.ndarray:
     return out
 
 
+def held_rows(b: Bench, cands: pl.DataFrame) -> np.ndarray:
+    """Per candidate row (`cands`, the shortlist's order): whether its structure is one nothing may train on, by its
+    bench row's key (the corpus metric key) or its standard ik14, against the held panels' guard keys and the Enveda
+    confirmation panel's keys. `trainable` takes such queries out; this takes such rows out of the queries that stay,
+    as rivals too (the kgroups trainers' standard, `casmi.e2s.ktrain.Groups.load`)."""
+    from casmi.data.held_panels import exclusion
+
+    keys = np.asarray(pl.concat([exclusion(corpus=DATA / "corpus").keys,
+                                 pl.read_parquet(CONFIRMATION, columns=["key"])["key"]]).unique().to_numpy(), "S14")
+    listed, idx = shortlist_index(b)
+    assert len(idx) == cands.height and np.array_equal(np.sort(idx), np.arange(cands.height))
+    by_key = np.zeros(cands.height, bool)
+    by_key[idx] = np.isin(np.asarray(b.rows["key"])[listed], keys)
+    return by_key | np.isin(cands["ik14"].to_numpy().astype("S14"), keys)
+
+
 # ---------------------------------------------------------------------------------------------------- the arms
 
 
@@ -488,8 +505,9 @@ def fit(omni: str, name: str) -> None:
         drop, params = arm_features(arm, rank.features(cands.head(0))[1])
         train_q = queries.filter(pl.col("qid").is_in(ok.implode()))
         scale = membership_scale(cands, train_q, arm.pools) if arm.balance else None
+        held = held_rows(b, cands)
         boosters = rank.fit_boosters(
-            cands, train_q, FOLDS, 600, params=params, max_neg=2000,
+            cands.filter(~pl.Series(held)), train_q, FOLDS, 600, params=params, max_neg=2000,
             drop=tuple(drop), pools=arm.pools, non_np_share=0.22, hard_neg=500, hard_by="joint_mean",
             popularity=pl.read_parquet(S2 / "popularity.parquet"), class_mix=arm.class_mix, fold_map=folds,
             query_scale=scale)
@@ -499,7 +517,8 @@ def fit(omni: str, name: str) -> None:
         booster.save_model(str(out / f"{name}_fold{f}.txt"))
     rec = {"arm": name, "spec": {"keep": arm.keep, "constraints": arm.constraints, "objective": arm.objective,
                                  "pools": arm.pools, "balance": arm.balance, "class_mix": arm.class_mix},
-           "features": boosters[0].feature_name(), "trained_queries": int(ok.len()), "wall_s": time.time() - t0,
+           "features": boosters[0].feature_name(), "trained_queries": int(ok.len()),
+           "held_rows_dropped": int(held.sum()), "wall_s": time.time() - t0,
            "usage": scope.report()}
     (out / f"{name}.json").write_text(json.dumps(rec, indent=1, default=str) + "\n")
     print(json.dumps({k: v for k, v in rec.items() if k != "features"}, default=str), flush=True)
