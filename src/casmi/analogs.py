@@ -357,18 +357,23 @@ def analog_features(cands: pl.DataFrame | pl.LazyFrame, analogs: pl.DataFrame, m
     and a row is scored against its query's analogs whose key differs from the row's own metric key (from its smiles,
     `casmi.eval.candidates.metric_keys`): as an unmeasured candidate would be. Comparing metric keys, not the row's
     standard ik14, also withholds a reference spelt as another tautomer (57 of 1,117 self-analog shortlist rows on
-    bench v3 dev kept their self-match under the ik14 comparison). A row RDKit cannot key withholds nothing."""
+    bench v3 dev kept their self-match under the ik14 comparison). A row RDKit cannot key withholds nothing. A `key`
+    column in `cands` gives the rows' metric keys already computed (the served stage 1 carries them; null withholds
+    nothing), so they are not computed a second time."""
     a = analogs.join(mol_smiles, on="mol_id").sort(["qid", "sim"], descending=[False, True])
     a_qid, a_sim = a["qid"].to_numpy(), a["sim"].to_numpy()
     a_key = a["key"].to_numpy() if withhold_own else None
     a_fp = morgan_fingerprints(a["smiles"].to_list())
-    lf = cands.lazy().select("qid", "ik14", "smiles")
+    given_keys = withhold_own and "key" in cands.collect_schema().names()
+    lf = cands.lazy().select("qid", "ik14", "smiles", *(["key"] if given_keys else []))
     qid = lf.select("qid").collect()["qid"]
     assert qid.is_sorted()
     fps = morgan_cache()
     smiles = lf.select("smiles").collect()["smiles"]
     fp_rows = fps.rows(smiles, workers)
-    if withhold_own:
+    if given_keys:
+        row_key = lf.select("key").collect()["key"].to_numpy()
+    elif withhold_own:
         from casmi.eval.candidates import metric_keys
 
         keyed = metric_keys(smiles.unique().drop_nulls().to_list(), workers)

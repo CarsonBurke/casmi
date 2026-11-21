@@ -119,6 +119,11 @@ def test_withholding_own_scores_a_measured_candidate_as_an_unmeasured_one():
         assert own["ana_s1"][r] == pytest.approx(0.9)
     assert own["ana_t1"][0] < 1.0
     assert own.row(2) == full.row(2)  # a row that is no analog is unchanged
+    # Keys the caller already has are used as given, not recomputed from the smiles.
+    keyed = cands.with_columns(key=pl.Series([metric_key(x) for x in smiles]))
+    assert analog_features(keyed, analogs, mols, workers=2, withhold_own=True).equals(own)
+    unkeyed = cands.with_columns(key=pl.Series([None, None, None], dtype=pl.String))
+    assert analog_features(unkeyed, analogs, mols, workers=2, withhold_own=True).drop("ana_s1").equals(full.drop("ana_s1"))
 
 
 def test_morgan_fingerprints_are_rdkit_bit_vectors():
