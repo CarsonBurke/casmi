@@ -592,3 +592,72 @@ def test_frozen_w1_overlay_keeps_scorers_and_adds_only_performance_assets(builde
         assert manifest["files"][rel] == builder.file_digest(shared_root / rel.removeprefix("data/"))
     with pytest.raises(ValueError, match="unrecognized"):
         builder.stage_overlay("fast-w1", None, None, None, None, "ranker", ["data/corpus"], base, frozen_w1=archive)
+
+
+def _boosters(directory: Path, names: list[str]) -> None:
+    import lightgbm as lgb
+    import numpy as np
+
+    directory.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(64, len(names)))
+    for i in range(5):
+        data = lgb.Dataset(x, label=x[:, 0] > 0, feature_name=names, free_raw_data=False)
+        lgb.train({"objective": "binary", "verbose": -1, "num_leaves": 2}, data, 2).save_model(str(directory / f"fold{i}.txt"))
+
+
+def test_s2o_on_a_frozen_w1_copy_swaps_stage_2_and_adds_the_omni_release(builder, tmp_path, monkeypatch):
+    monkeypatch.setattr(builder, "ROOT", tmp_path)
+    patch = tmp_path / "kaggle/overlay_s2o/src"
+    (patch / "casmi").mkdir(parents=True)
+    (patch / "casmi/submit.py").write_text("patched submit")
+    (patch / "casmi/rank.py").write_text("patched rank")
+    monkeypatch.setattr(builder, "S2O_PATCH", patch)
+    base = staged_base(builder, tmp_path / "base", ["data/db/structures.parquet"])
+    archive = tmp_path / "archive"
+    (archive / "src/casmi").mkdir(parents=True)
+    for name in ("submit.py", "rank.py", "other.py"):
+        (archive / "src/casmi" / name).write_text("frozen " + name)
+    (archive / "casmi-overlay.json").write_text(json.dumps({"mode": "ranker", "data": []}))
+    models = archive / "data/models"
+    models.mkdir(parents=True)
+    for name in ("inverse.pt", "forward.pt", "readout.pt"):
+        (models / name).write_text(name)
+    for name in ("ranker", "ranker_g"):
+        (models / name).mkdir()
+        for i in range(5):
+            (models / name / f"fold{i}.txt").write_text(f"{name} {i}")
+    _boosters(models / "ranker_s2", ["a", "b"])
+    for name in builder.FROZEN_W1_UPDATES:
+        path = tmp_path / "src/casmi" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("updated " + name)
+    omni = tmp_path / "omni"
+    (omni / "src/casmi/omni").mkdir(parents=True)
+    (omni / "src/casmi/omni/serve.py").write_text("serve")
+    (omni / "ema.pt").write_bytes(b"weights")
+    (omni / "omni.json").write_text(json.dumps({"src": "src", "ckpt": "ema.pt"}))
+    wrong = tmp_path / "wrong"
+    _boosters(wrong, ["a", "b", "omni_total", "lm_llr"])
+    with pytest.raises(ValueError, match="not omni's"):
+        builder.stage_overlay("bad-s2o", None, None, None, None, "ranker", [], base, frozen_w1=archive,
+                              data_root=tmp_path / "shared", s2o=wrong, omni=omni)
+    with pytest.raises(ValueError, match="go together"):
+        builder.stage_overlay("half-s2o", None, None, None, None, "ranker", [], base, frozen_w1=archive,
+                              data_root=tmp_path / "shared", s2o=wrong)
+    s2o = tmp_path / "s2o"
+    _boosters(s2o, ["a", "b", *sorted(builder.S2O_FEATURES)])
+
+    builder.stage_overlay("s2o-w1", None, None, None, None, "ranker", [], base, frozen_w1=archive,
+                          data_root=tmp_path / "shared", s2o=s2o, omni=omni)
+    out = tmp_path / "shared/kaggle/s2o-w1"
+    assert (out / "src/casmi/submit.py").read_text() == "patched submit"
+    assert (out / "src/casmi/rank.py").read_text() == "patched rank"
+    assert (out / "src/casmi/other.py").read_text() == "frozen other.py"
+    for i in range(5):
+        assert (out / f"data/models/ranker_s2/fold{i}.txt").read_bytes() == (s2o / f"fold{i}.txt").read_bytes()
+    assert (out / "data/models/omni/src/casmi/omni/serve.py").read_text() == "serve"
+    header = json.loads((out / "casmi-overlay.json").read_text())["stage2_omni"]
+    assert header["features"] == 2 + len(builder.S2O_FEATURES) and header["omni"] == {"src": "src", "ckpt": "ema.pt"}
+    assert header["omni_ckpt_sha256"] == builder.file_digest(omni / "ema.pt")["sha256"]
+    assert (archive / "src/casmi/submit.py").read_text() == "frozen submit.py"

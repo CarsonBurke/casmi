@@ -98,6 +98,13 @@ FROZEN_W1_UPDATES = (
     "cache.py", "usage.py", "molgraph.py", "structure/__init__.py", "structure/graph.py",
     "fingerprint_bits.py", "generate/guided.py", "inverse/catalogue.py",
 )
+# The frozen W1 tree's files S2o's stage 2 changes (submit.py's omni hook, rank.py's omni features), and the
+# features those add to the frozen stage 2's: omni's seven score channels relativised as `casmi.rank.SCORES` are,
+# and the count of the spectra omni read.
+S2O_PATCH = ROOT / "kaggle/overlay_s2o/src"
+OMNI_SCORES = ("omni_total", "omni_ll", "omni_r_cell", "omni_r_list", "omni_spec_max", "omni_spec_mean", "omni_spec_min")
+S2O_FEATURES = frozenset({"spec_n", *(f"{c}{suffix}" for c in OMNI_SCORES
+                                      for suffix in ("", "_gap", "_pct", "_fgap", "_fmax_gap", "_fmean"))})
 GUIDED_FINGERPRINT_FILES = frozenset(f"data/e2s/isomers/{name}" for name in ("meta.json", "fp.npy", "db_to_row.npy"))
 ENTROPY_REFERENCE = Path("data/analog_reference")
 
@@ -353,8 +360,12 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
                   ranker_guided: Path | None = None, guided_k: int = 20, guided_refs: int = 5,
                   prior_shift: Path | None = None, frozen_w1: Path | None = None,
                   data_root: Path | None = None, inverse_catalogue: Path | None = None,
-                  entropy_reference: Path | None = None) -> None:
-    """Stage overlay `slug` for the staged base assets `base`."""
+                  entropy_reference: Path | None = None, s2o: Path | None = None,
+                  omni: Path | None = None) -> None:
+    """Stage overlay `slug` for the staged base assets `base`.
+
+    `s2o` (fold boosters) and `omni` (an omni release: omni.json naming its checkpoint and source tree, relative to
+    it) make a frozen W1 copy serve S2o: `stage_s2o`."""
     if not slug or Path(slug).name != slug or slug in {".", "..", "assets"}:
         raise ValueError("overlay slug must be a single dataset name other than assets")
     data_root = ROOT / "data" if data_root is None else data_root
@@ -376,6 +387,8 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
         raise ValueError("the inverse catalogue asset requires --frozen-w1")
     if entropy_reference is not None and frozen_w1 is None:
         raise ValueError("the entropy reference asset requires --frozen-w1")
+    if (s2o is None) != (omni is None) or (s2o is not None and frozen_w1 is None):
+        raise ValueError("S2o's boosters and its omni release go together, on a frozen W1 copy")
     if frozen_w1 is not None and (packed or inverse_catalogue is not None):
         db = "data/db/structures.parquet"
         source = frozen_w1 if (frozen_w1 / db).is_file() else base
@@ -421,6 +434,8 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
                 header["inverse_catalogue_sha256"] = catalogue_pin
             if entropy_reference is not None:
                 header["entropy_reference"] = stage_entropy_reference(entropy_reference, out / ENTROPY_REFERENCE, base, out)
+            if s2o is not None:
+                header["stage2_omni"] = stage_s2o(out, s2o, omni)
             _write_json(out / "casmi-overlay.json", header)
             _write_json(out / "dataset-metadata.json",
                         {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
@@ -442,6 +457,40 @@ def stage_overlay(slug: str, inverse: dict[str | None, Path] | None, ranker: Pat
                     {"title": slug, "id": f"marvintmb/{slug}", "licenses": [{"name": "other"}]})
 
     publish(destination, build)
+
+
+def stage_s2o(out: Path, boosters: Path, omni: Path) -> dict:
+    """Make the frozen W1 copy at `out` serve S2o: `S2O_PATCH` over its source, `boosters`' fold*.txt in place of its
+    stage-2 boosters (whose features must be the frozen ones plus `S2O_FEATURES`, nothing else) and the omni release
+    `omni` at data/models/omni, where the patched submit.py finds it. Returns the header's record of both."""
+    import lightgbm as lgb
+
+    folds = sorted(boosters.glob("fold*.txt"))
+    frozen = sorted((out / "data/models/ranker_s2").glob("fold*.txt"))
+    if len(folds) != 5 or len(frozen) != 5:
+        raise ValueError("S2o and the frozen stage 2 are five fold boosters each")
+    names = {tuple(lgb.Booster(model_file=str(f)).feature_name()) for f in folds}
+    if len(names) != 1:
+        raise ValueError("S2o's fold boosters read different features")
+    added = set(next(iter(names))) - set(lgb.Booster(model_file=str(frozen[0])).feature_name())
+    if added != S2O_FEATURES:
+        raise ValueError(f"S2o's features beyond the frozen stage 2's are not omni's: {sorted(added ^ S2O_FEATURES)}")
+    header = json.loads((omni / "omni.json").read_text())
+    if not (omni / header["ckpt"]).is_file() or not (omni / header["src"] / "casmi/omni/serve.py").is_file():
+        raise ValueError(f"{omni} lacks its checkpoint or its serve module")
+    for f in sorted(S2O_PATCH.rglob("*.py")):
+        rel = Path("src") / f.relative_to(S2O_PATCH)
+        (out / rel).unlink()
+        snapshot(f, out / rel)
+    for f in frozen:
+        f.unlink()
+    for f in folds:
+        snapshot(f, out / "data/models/ranker_s2" / f.name)
+    snapshot(omni, out / "data/models/omni", exclude=("__pycache__",))
+    return {"boosters": str(boosters), "folds": {f.name: file_digest(f)["sha256"] for f in folds},
+            "features": len(next(iter(names))), "omni": header,
+            "omni_ckpt_sha256": file_digest(omni / header["ckpt"])["sha256"],
+            "patch": {str(f.relative_to(S2O_PATCH)): file_digest(f)["sha256"] for f in sorted(S2O_PATCH.rglob("*.py"))}}
 
 
 WRITER = ROOT / "kaggle/writer/w1.py"
@@ -574,6 +623,8 @@ def main() -> None:
     ap.add_argument("--frozen-w1", type=Path, help="source W1 overlay for a performance-only copy with the same rankers")
     ap.add_argument("--inverse-catalogue", type=Path, help="bind a separately mounted catalogue cache to the frozen W1 overlay")
     ap.add_argument("--entropy-reference", type=Path, help="stage the signed native entropy index for the frozen corpus")
+    ap.add_argument("--s2o", type=Path, help="frozen W1 copy: S2o's fold boosters in place of its stage 2 (with --omni)")
+    ap.add_argument("--omni", type=Path, help="frozen W1 copy: the omni release S2o's stage 2 reads (omni.json, ckpt, src)")
     ap.add_argument("--mode", default="ranker", choices=["ranker", "prior", "np-prior", "np-last"])
     ap.add_argument("--data", nargs="*", default=[])
     ap.add_argument("--data-root", type=Path, help="shared data directory for staged output and overlay inputs")
@@ -585,6 +636,8 @@ def main() -> None:
         ap.error("--inverse-catalogue requires --frozen-w1")
     if args.entropy_reference is not None and args.frozen_w1 is None:
         ap.error("--entropy-reference requires --frozen-w1")
+    if (args.s2o is None) != (args.omni is None) or (args.s2o is not None and args.frozen_w1 is None):
+        ap.error("--s2o and --omni go together and require --frozen-w1")
     if args.frozen_writer is not None and (not args.writer or args.overlay):
         ap.error("--frozen-writer requires --writer")
     if (args.probe is None) != (args.probe_release is None):
@@ -628,7 +681,7 @@ def main() -> None:
         stage_overlay(args.overlay, inverse, args.ranker, args.forward, args.ranker_s2, args.mode, args.data,
                       args.base, args.legacy_folds, args.stage2_backend, args.readout, args.envprior,
                       args.ranker_guided, args.guided_k, args.guided_refs, args.prior_shift, args.frozen_w1, args.data_root,
-                      args.inverse_catalogue, args.entropy_reference)
+                      args.inverse_catalogue, args.entropy_reference, args.s2o, args.omni)
         return
     if inverse is None or args.data:
         ap.error("base assets require a model pair and use DATA rather than --data")
