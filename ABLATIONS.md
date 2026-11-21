@@ -21623,6 +21623,16 @@ hypothesis. The fitted model only reorders the hypotheses inside their slots:
     are the same; batch shapes and source version differ.
   - P20: fp16 against bf16: median |Δ| .05-.15 nat, p99 about 1 nat (D0's bf16-vs-fp32 read: median .14, p99 .99).
   - P21: slot fill with every c2-family input replaced by its fp16 serve-path value moves dev RR by at most .002.
+  - **Result (jobs 22492-22493, about 594 GPU-s: A′ bf16 92 s, c2 bf16 152 s, A′ fp16 141 s, c2 fp16 209 s;
+    `serve_parity/compare.json`).**
+    - P19 holds. A′ bf16 against the archive: median |Δ| 0, p99 1.9e-6, max 2.77 nat (1,054,625 pairs). c2's q is
+      exact against the release's (p99 0). The c2 prior against c2tables: median .00085, p99 .0045.
+    - P20 holds at the p99 (A′ .94, q 1.03, prior .90) but not quite at the median: A′ .18, q .18, prior .15 against
+      .05-.15. D0's .14 was bf16 against fp32. Here both sides are 16-bit, so bf16's own 8-bit-mantissa error adds
+      to fp16's.
+    - P21 holds. Slot fill with every input at its fp16 value: `indep` +.00045 [−.0003, +.0013] (19 queries up,
+      27 down), `indep_noa` +.00037, `indep_nof0` +.00038. In bf16 the RR is identical for all three (16 rows
+      move within the best 25 for `indep`). Serving coverage in bf16 (the gaps filled): `indep` +.00002.
 - **A second leak, fixed before the result.** c2tables also holds the truth formula's rows in the 50 dev queries
   where it is not W1's formula. There, `pmi_missing` = 0 marked the truth's formula, a coverage serving cannot have.
   c2's prior and A′ are now kept only on rows of W1's formula and on writes (`place.evidence`, `served_formula`),
@@ -21673,6 +21683,48 @@ hypothesis. The fitted model only reorders the hypotheses inside their slots:
     cache and pack, about 22 GB in all against the 20 GB disk. `build_store` from SMILES measured 0.70 ms a
     structure on 4 workers (179k in 126 s, machine loaded). That is the cost wherever the cache lacks a structure.
     P22-P24 stand. They also require the null sets to match exactly: `f0_missing` carries −6.16.
+  - **Result (job 22484, attempt 1: about 785 s in the slot; `serve_parity/f0_gpu.json`, `f0_compare.json`).**
+    - P22 holds. bf16 served F0 against the archive: median |Δ| .0006 nat a bag, p99 .0135, max .083 (308,834
+      rows). The null sets match exactly (no row scored on one side only); the 99 rows null on both are the 98
+      structures the trunk cannot read and one more.
+    - P23 holds. fp16 against bf16: median .0028, p99 .024, max .10, no extra nulls (no overflow in the read).
+    - P24 sits at its edge. One sample query moves up and none down: +.0011 mean over the 459 sample queries,
+      under `place_v3`'s weights in both precisions and under `place_v2`'s in bf16. Under `place_v2`'s in fp16 it is
+      two queries up and none down: +.0014, past the .001. RR moves in whole places, so one query on 459 is
+      .001; the prediction allowed at most one place flipped. Rows moved within the best 25: 162 (bf16) and 452
+      (fp16) of the 459 queries' lists.
+    - The price was 785 s against a predicted 8-12 GPU-min and an analytic 3.3 GPU-min. The batches themselves
+      took 64 s (bf16) and 68 s (fp16). Compiles took 70 s (bf16, partly warm) and 278 s (fp16, cold), and the
+      GPU waited on collation for 177 s and 123 s, on a loaded host.
+    - The fp16 headroom pass (`margins`) failed: the fp16 read left `torch.cuda.is_bf16_supported` patched to
+      False, so bf16 autocast refused. Fixed; it is re-queued alone (the reads are persisted and skipped).
+    - An earlier count said 58-63k rows moved in every query. It counted the release's unordered rows, which are
+      NaN on both sides, as moved (NaN ≠ NaN). Fixed in `compare.py` and `f0.py`. The A′ decision counts above in
+      this section were inflated the same way: `indep` bf16 moves 1,715 rows (16 within the best 25), fp16 438,315
+      (11,244), serving coverage 75,344 (669). The RR deltas were never affected.
+  - **P25 holds on the read but not on the mechanism (`place_v3/`).** The panel-held-out hybrid `indep` read is
+    +.0091 [+.0050, +.0132] against v2's +.0093. C2 +.0005, C3 +.0213, e180 C3 +.0496. Formula folds +.0190.
+    `indep_noa` panel held out reads −.0046, `indep_nof0` −.0058, so there is still no positive fallback.
+    `pmi_missing` did not shrink toward 0: it went from +1.14 to −.99, and `a_missing` from −2.92 to −.99, the
+    same value (`indep_nof0`: both −1.23). After filling, the 2,665 rows still missing A′ are, by count, the 2,665
+    still missing the prior: the rows neither tokeniser can spell. The indicators are then one column, and the
+    l2 fit splits a single penalty between them (−1.98 on such a row, against −1.78 before). Every other
+    coefficient moved by at most .13 (`f0_missing` −6.16 → −6.03). Cost: about 13,600 CPU-s for all five
+    variants (both splits) and the three fits, 31.8 min wall, 3.5 GB peak.
+  - **The prepare OOM was a polars literal, not the cache.** On the cache path the prepare was killed at 6 GB
+    twice. The step-by-step replay (`serve_parity/diag_steps.py`) shows anon under 1 GB through `records` and
+    `supported`. It then grows about 1.7 GB/s at the known-adduct filter: `list.eval(pl.element().is_in(known))`
+    with `known` the store's 2.18M known spectrum ids, which polars evaluates once per query's list (about 8 GB at
+    459 queries). The kernel would have hit this too, scaled by its query count. The filter is now a lookup in a
+    per-spectrum mask over the exploded ids (`fserve.prepare`). The prepare then took 17 s at 1.2 GB anon.
+  - **This host reads a fresh cache in the kernel's layout.** In place, the 538 GB shared cache is zstd-compressed
+    btrfs on a device other jobs saturate (about 14k read IOPS). At IOWeight=1 the job got about 3 MB/s: `supported`
+    alone faulted for over 4 minutes, and the read would fetch about 30 KB of records a structure at that rate,
+    stalling a GPU slot. `serve_parity/f0.py` therefore runs a copy of the source at `f0_tree/src-writer`, the
+    notebook's layout, so every stage resolves an empty cache under `f0_tree/`, as the kernel's starts. Featurising
+    all 304,179 structures there took about 167 s on 4 workers (0.55 ms a structure, about 2.9 GB anon: 4 workers
+    of about 780 MB and the parent). They take 10.1 GB on disk, about 33 KB a structure. A read-ahead of the rows'
+    offsets was tried in between and did not help (the I/O itself was starved), so it was dropped.
 - **Coverage skew in the fit's evidence (review, `serve_parity/fit_coverage.py`, `coverage.json`).** Serving reads
   c2's prior and A′ on every served-formula row and on the writes. The fit's evidence lacks them on some of those
   rows:
@@ -21693,6 +21745,13 @@ hypothesis. The fitted model only reorders the hypotheses inside their slots:
     The `pmi_missing` coefficient shrinks toward 0 (from +1.14 to below +.6).
   - P26: no more than 300 of the 4,460 A′ gaps get a served A′. Those rows were unspellable or unreadable offline,
     and the serve path's own spelling fails on them the same way.
+  - **P26 was wrong: 1,795 of the 4,460 A′ gaps got a served A′ (`compare.json` gaps).** The 2,665 left match the
+    2,694 rows A′'s tokeniser cannot spell. So the 1,795 were not unspellable. The archived scorer never read them
+    (its pairs were not drawn from these rows), and I took "absent" to mean "unreadable" without splitting the two.
+    Of the 12,520 prior gaps, 9,855 were filled. The bf16 read also gives a prior on 16,815 rows c2tables lacks.
+    9,855 of these are the fit's gaps; the rest lie outside the fit's rows (not split further). The filled values
+    are in `serve_parity/gaps.parquet` (qid, drawing_id, a, prior, from the bf16 read), which the refit
+    (`place_v3`, `--gaps`) takes.
 
 **Is v3 C3 reach memorised? (lead's question; `reach_v3/truths_novelty.parquet`, `scaffold_exposure.py`,
 `fragment_exposure.py`, all CPU.)**
