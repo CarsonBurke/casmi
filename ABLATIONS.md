@@ -24218,3 +24218,23 @@ Lead 80b7508d: hold LR, don't drop it.
   - `ref_lr`: the row's metric-key LR. 10,596 rows, 203 of them truths; fit copy 9,105 / 149.
   - `ref_lr_nm`: `ref_lr` on rows in neither COCONUT nor LOTUS, null on members, the membership-gated variant. 5,122 rows, 79 truths; fit copy 4,708 / 56.
 - The provisional incumbent-recipe read of `ref_lr` is in "S2o-nbL refit, the metric-key self-match fix and the LR feature · results".
+
+### 2026-11-21 · omni-full: ref_lr through ranker's integration harness, raw and membership-gated · pre-registration
+
+The release train's first customer (lead b557ebb6; contract in new-lines.md 7326486).
+- **Arms.** Ranker's `lab.py` at the incumbent recipe, both against `inc@600`:
+  - `inc:ref_lr` adds the six context features of `ref_lr`.
+  - `inc:ref_lr_nm` adds those of `ref_lr_nm`, LR on COCONUT/LOTUS non-member rows only.
+  - Both columns come from `components/ref_lr/{score,fit}.parquet` (542ba9f). The guarded fit copy goes on training rows, through ranker's training-copy slot.
+  - The base keeps ik14-withheld anb, as `inc` does. So this is a different contrast from f0da2a7's mk-lr − mk, which sat on the mk table.
+- **Regime.** Bench v3 dev, OOF formula folds, +2q. Ranker's read: per population, best-of and one-representative.
+  - Provisional: at an effective L2 of about 1,500 the recipe understates new columns. The arms are re-read under ranker's winner before anything ships.
+- **Predictions.**
+  - `ref_lr` reproduces f0da2a7's pattern:
+    - pub C3 and pub truth non-member gain +.004 to +.012;
+    - np C2 and np truth member lose (point −.005 to −.020) on best-of;
+    - |Δ| ≤ .005 on e180 and pub C2.
+  - `ref_lr_nm` keeps the pub non-member gain (+.004 to +.012) and loses the np losses: np C2 and np truth member within ±.005. Member rows carry no LR there, and those were where NP rivals rose.
+  - Diagnosis if `ref_lr_nm` loses the pub gain: the gain came through member rivals' negative LRs, not non-member ones. A sign-gated column, demotion only, is the next variant.
+- **Noise.** Single-arm deltas are read against ranker's fit-to-fit seed arms where they exist, and against my ±.01 per 100-query stratum otherwise.
+- **Cost.** About 7-10k CPU-s per fit at 5 threads, two fits sequential in agents.slice. No GPU.
