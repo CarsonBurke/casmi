@@ -184,7 +184,8 @@ def families(names: list[str]) -> dict[str, list[str]]:
     """Each feature's family: INV (the inverse model's scores, and stage-1-guided generation's features, which read
     them), FWD (fwd-v2's raw likelihood and explained share), FWDR (its readout: a per-peak MLP fitted on dev's own
     labels out of fold), OMNI (omni's evidence), OMNIP (its prior), PMI, C2P (c2's prior), C2Q
-    (c2's unsplit q), LIB, FORM, PRIOR (the explicit prior: catalogue, popularity, NP, generation)."""
+    (c2's unsplit q), LIB (similarity to library and analogue spectra: read from the query's spectra, `rank.SPECTRAL`),
+    FORM, PRIOR (the explicit prior: catalogue, popularity, NP, generation, library membership)."""
     out: dict[str, list[str]] = {k: [] for k in
                                  ("INV", "FWD", "FWDR", "OMNI", "OMNIP", "PMI", "C2P", "C2Q", "LIB", "FORM", "PRIOR")}
     for n in names:
@@ -196,7 +197,7 @@ def families(names: list[str]) -> dict[str, list[str]]:
                "PMI" if n.startswith("c2_pmi") else
                "C2P" if n.startswith("c2_prior") else
                "C2Q" if n.startswith("c2_q") else
-               "LIB" if n.startswith(("lib_", "ana_")) or n == "in_library" else
+               "LIB" if n.startswith(("lib_", "ana_")) else
                "FORM" if n in FORM else "PRIOR")
         out[fam].append(n)
     return out
@@ -206,13 +207,17 @@ STAGE2 = ("INV", "FWD", "FWDR", "PRIOR", "LIB", "FORM")
 # Read from the query's spectra with no per-structure offset: omni's evidence, c2's PMI, the formula's fit.
 EVIDENCE = ("OMNI", "PMI", "FORM")
 OMNI_CORE = ("OMNI", "OMNIP", "PMI", "C2P", "C2Q", "PRIOR", "LIB", "FORM")
+# The strict split (`rank.SPECTRAL`): every family read from the query's spectra on one side, none on the other. EVIDENCE
+# above leaves LIB (spectral) and C2Q (PMI + prior) on E+P's prior side; the S arms keep them apart.
+SPECTRAL_FAMILIES = ("OMNI", "PMI", "LIB", "FORM", "INV", "FWD", "FWDR")
 
 
 @dataclass(frozen=True)
 class Arm:
     """`keep` the families read; `constraints` None (any interaction), "additive" (each tree one family),
     "evidence|prior" (each tree reads `EVIDENCE` alone or the other families alone: a prior term beside an evidence
-    term) or a pair of families no tree may combine; `objective` LightGBM's; `pools` the training pools; `balance`
+    term), "split" (the same with the strict `SPECTRAL_FAMILIES` as the evidence side) or a pair of families no tree
+    may combine; `objective` LightGBM's; `pools` the training pools; `balance`
     the training queries reweighted so the truth's catalogue membership and popularity carry no signal
     (`membership_scale`)."""
     keep: tuple[str, ...]
@@ -246,6 +251,15 @@ ARMS = {
     "P": Arm(("PRIOR", "LIB", "FORM")),
     # The same learner on each forward model's outputs alone (forensics' omni-vs-fwd_readout read, recipe-matched):
     # omni (O), fwd-v2's raw likelihood (F), and with its own learned readout (Fr)
+    # The architecture test on the strict split: spectral evidence alone (Es), the explicit prior alone (Ps; Psc with
+    # c2's structure prior), both as two terms no tree combines (Es+Ps), and both free (Es*Ps); Os+Ps without c2, for
+    # the panels (its free form is A2, OMNIP being constant)
+    "Es": Arm(("OMNI", "PMI", "LIB", "FORM")),
+    "Ps": Arm(("PRIOR",)),
+    "Psc": Arm(("PRIOR", "C2P")),
+    "Es+Ps": Arm(("OMNI", "PMI", "LIB", "FORM", "PRIOR", "C2P"), "split"),
+    "Es*Ps": Arm(("OMNI", "PMI", "LIB", "FORM", "PRIOR", "C2P")),
+    "Os+Ps": Arm(("OMNI", "LIB", "FORM", "PRIOR"), "split"),
     # Membership-balanced training (dataidea #1): the truth's (COCONUT/LOTUS, popularity) cell weighted to its
     # same-formula rivals' distribution, so "catalogued or popular, so right" is not learnable from the weights
     "S2b": Arm(STAGE2, balance=True),
@@ -274,6 +288,10 @@ def arm_features(arm: Arm, names: list[str]) -> tuple[list[str], dict]:
         params |= {"metric": "ndcg"}
     if arm.constraints == "evidence|prior":
         ev = {n for f in EVIDENCE for n in fam[f]}
+        params["interaction_constraints"] = [[i for i, n in enumerate(kept) if n in ev],
+                                             [i for i, n in enumerate(kept) if n not in ev]]
+    elif arm.constraints == "split":
+        ev = {n for f in arm.keep if f in SPECTRAL_FAMILIES for n in fam[f]}
         params["interaction_constraints"] = [[i for i, n in enumerate(kept) if n in ev],
                                              [i for i, n in enumerate(kept) if n not in ev]]
     elif arm.constraints == "additive":
@@ -354,6 +372,51 @@ def fit(omni: str, name: str) -> None:
     print(json.dumps({k: v for k, v in rec.items() if k != "features"}, default=str), flush=True)
 
 
+def oof_scores(name: str, omni: str) -> np.ndarray:
+    """An OOF score over the shortlist: an arm's, or a fused score or term (`prior_fusion`, `terms`) by its name."""
+    if name in ARMS:
+        return np.load(OUT / (network_of(ARMS[name], omni) or "base") / f"{name}.npy")
+    arm = name.split("[")[0].split("~")[0]
+    return np.load(OUT / (network_of(ARMS[arm], omni) or "base") / "fused" / f"{name}.npy")
+
+
+def terms(omni: str, name: str) -> None:
+    """A two-term arm (constraints "split" or "evidence|prior": no tree reads both sides) taken apart: every tree's
+    output is on one side, so TreeSHAP's contributions summed over a side are that side's term exactly (the bias
+    with the evidence). Writes fused/<arm>[ev].npy and [pr].npy, OOF as the arm's score (each query by its held-out
+    fold's booster), and checks that they sum to it."""
+    import lightgbm as lgb
+
+    arm = ARMS[name]
+    if arm.constraints not in ("split", "evidence|prior"):
+        raise ValueError(f"arm {name} is not a two-term arm")
+    net = network_of(arm, omni)
+    out = OUT / (net or "base")
+    boosters = [lgb.Booster(model_file=str(out / f"{name}_fold{f}.txt")) for f in range(FOLDS)]
+    names = boosters[0].feature_name()
+    fam = families(names)
+    ev_fams = SPECTRAL_FAMILIES if arm.constraints == "split" else EVIDENCE
+    ev = np.array([any(n in fam[f] for f in ev_fams) for n in names])
+    cands = pl.read_parquet(assemble(net))
+    fold = rank.folds_of(cands["qid"].to_numpy(), fold_map(bench()), FOLDS)
+    e, p = np.full(len(cands), np.nan), np.full(len(cands), np.nan)
+    for rows, _, m in rank.feature_blocks(cands, names):
+        for f in range(FOLDS):
+            sel = fold[rows] == f
+            if sel.any():
+                c = boosters[f].predict(m[sel], pred_contrib=True, num_threads=int(os.environ["POLARS_MAX_THREADS"]))
+                e[rows[sel]] = c[:, :-1][:, ev].sum(1) + c[:, -1]
+                p[rows[sel]] = c[:, :-1][:, ~ev].sum(1)
+    total = np.load(out / f"{name}.npy")
+    gap = float(np.nanmax(np.abs(e + p - total)))
+    assert gap < 1e-4, f"terms of {name} miss its score by {gap}"
+    (out / "fused").mkdir(exist_ok=True)
+    np.save(out / "fused" / f"{name}[ev].npy", e)
+    np.save(out / "fused" / f"{name}[pr].npy", p)
+    print(f"{name}: terms sum to the score within {gap:.1e}; sd evidence {np.std(e):.3f}, prior {np.std(p):.3f}",
+          flush=True)
+
+
 def prior_fusion(omni: str, evidence: str, prior: str, pools: tuple[str, ...] = ("np", "pub")) -> Path:
     """The architecture test: an evidence-only arm's OOF score plus one separately set log-prior term,
     a s_E + lam p, the decision a softmax over a query's rows (one per metric key: the shortlist's rows are). `prior`
@@ -362,11 +425,11 @@ def prior_fusion(omni: str, evidence: str, prior: str, pools: tuple[str, ...] = 
     value is the query's minimum.
     (a, lam) are fitted by the listwise CE of the truth (log-sum-exp over its rows) on the trainable queries of
     `pools` outside each formula fold, and applied to the fold, so no query's label sets its own weights. Writes
-    OUT/<network>/fused/<evidence>+<prior>[@pools].npy and the per-fold weights beside it."""
+    OUT/<network>/fused/<evidence>~<prior>[@pools].npy and the per-fold weights beside it."""
     from scipy.optimize import minimize
 
-    net = network_of(ARMS[evidence], omni)
-    se = np.load(OUT / (net or "base") / f"{evidence}.npy")
+    net = network_of(ARMS[evidence.split("[")[0]], omni)
+    se = oof_scores(evidence, omni)
     kind, _, col = prior.rpartition(":")
     cands = pl.read_parquet(assemble(net), columns=["qid", "is_true", *([col] if kind else [])])
     if kind:
@@ -374,7 +437,7 @@ def prior_fusion(omni: str, evidence: str, prior: str, pools: tuple[str, ...] = 
         v = v.log1p() if kind == "log1p" else v
         p = cands.select(v.fill_null(v.min().over("qid")).fill_null(0.0).alias("p"))["p"].to_numpy()
     else:
-        p = np.load(OUT / (network_of(ARMS[prior], omni) or "base") / f"{prior}.npy")
+        p = oof_scores(prior, omni)
     b = bench()
     qid = cands["qid"].to_numpy()
     truth = cands["is_true"].to_numpy()
@@ -410,7 +473,8 @@ def prior_fusion(omni: str, evidence: str, prior: str, pools: tuple[str, ...] = 
         out[rows] = x[rows] @ r.x
     dest = OUT / (net or "base") / "fused"
     dest.mkdir(parents=True, exist_ok=True)
-    name = f"{evidence}+{col if kind else prior}" + ("" if pools == ("np", "pub") else "@" + "-".join(pools))
+    # "~", not "+": E+P is an arm
+    name = f"{evidence}~{col if kind else prior}" + ("" if pools == ("np", "pub") else "@" + "-".join(pools))
     np.save(dest / f"{name}.npy", out)
     (dest / f"{name}.json").write_text(json.dumps({"evidence": evidence, "prior": prior, "pools": pools,
                                                    "weights (a, lam) per fold, standardised": weights}) + "\n")
@@ -518,7 +582,7 @@ def show(result: dict, names: list[str] | None = None) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("assemble", "fit", "fuse", "read", "panel"))
+    ap.add_argument("stage", choices=("assemble", "fit", "terms", "fuse", "read", "panel"))
     ap.add_argument("arms", nargs="*")
     ap.add_argument("--omni", required=True, help="the omni network's score name in OMNI_TABLES' scores")
     ap.add_argument("--table", type=Path, help="panel: omni's panel table (data/e2s/omni/enveda-s1)")
@@ -529,6 +593,9 @@ def main() -> None:
         panel(args.omni, args.arms, args.table, args.work)
     elif args.stage == "assemble":
         print(assemble(args.omni))
+    elif args.stage == "terms":
+        for name in args.arms:
+            terms(args.omni, name)
     elif args.stage == "fuse":  # arms: EVIDENCE PRIOR [PRIOR ...]
         for prior in args.arms[1:]:
             prior_fusion(args.omni, args.arms[0], prior, tuple(args.pools.split(",")))
