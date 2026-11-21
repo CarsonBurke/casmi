@@ -611,8 +611,12 @@ Measured on S1 non-e180 queries, against the stage-2 database slice (ABLATIONS e
 `casmi.quality.explained_share` computes it, and data/corpus/explained_share.parquet holds it for every corpus
 spectrum (spec_id, row, explained). It rebuilds in about 540 CPU-s.
 - The median is .88. RIKEN and MS-DIAL have about 38% of spectra below .6, against 4-7% for pluskal and Enveda-180.
-- Its chemistry neutrality was measured on S1 queries, not on training spectra. Check its correlation with
-  NP-likeness on your own rows before weighting by it.
+- It is NOT chemistry-neutral on training spectra (omni-scale, m1's 1.90M kmine spectra). The share below .6 by
+  NP_Score quintile, least to most NP-like, is .048 / .057 / .071 / .123 / .266 (Spearman -.10 per spectrum). The
+  correlation is negative inside every large library (pluskal -.05 to mona -.44), so library mix doesn't explain it.
+  A plain .6 cut would drop 27% of the most NP-like fifth. Part of a low share on NP spectra may be the subformula
+  explainer missing NP rearrangements, not bad spectra. Only use it ranked within NP-likeness x library bins, and
+  judge it on the NP-member stratum.
 
 ## A price is a performance claim: profile it before asking for budget (lead, 2026-11-21)
 Several quotes today were accepted as facts when they were performance bugs:
