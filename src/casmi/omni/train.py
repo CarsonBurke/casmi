@@ -67,7 +67,8 @@ per-query layout (`contracts`, "Reads."): Q- and R-on reads are refused (`OmniRe
 read the prepared counts (the `lattice` stage), which size every shape's lattice capacity. Kill lines: overflow, a
 non-finite loss or gradient, GPU idle over `kill_wait` of the wall time (the step graphs' event-timed share) for
 `kill_wait_steps`, S1's NLL over base + `kill_nll` after `kill_nll_after`, the swap gain over `kill_donor` at two
-consecutive reads.
+consecutive reads. A killed run exits `EXIT_KILLED` (3), so mlq records a failure and
+`--after-success` dependents don't start; a culled or paused one exits 0.
 
 Writes `run_dir` (default runs/omni/ladder/<ladder or arm>; it must not exist unless `--resume`) as rung 1 does: config.json,
 plan.json, index.npz, log.jsonl, reads.jsonl, reads/<step>.npz, ema_<step>.pt, ckpt.pt (live weights, every
@@ -85,6 +86,7 @@ import json
 import logging
 import math
 import re
+import sys
 import time
 from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
@@ -1289,6 +1291,13 @@ class _Killed(Exception):
     pass
 
 
+# The exit status of a `train` stage whose run a kill line stopped (result.json "status": "killed"), so mlq records
+# the attempt as failed and `--after-success` dependents (a scoring job, the next stage of a chain) don't run against
+# a run that never finished. Culled and paused runs exit 0: a cull is the ladder's verdict on a finished read, and a
+# pause is resumed.
+EXIT_KILLED = 3
+
+
 class _Paused(Exception):
     """`OConfig.stop_after` passed: the live state is checkpointed at the step, for `--resume`."""
 
@@ -1666,7 +1675,7 @@ class Run:
 
 
 def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: bool = False,
-          startup_cache: Path | None = None) -> None:
+          startup_cache: Path | None = None) -> dict:
     _Bypasses.installed()  # before any compile
     t_start = time.monotonic()
     log = lambda m: print(f"[{time.monotonic() - t_start:7.0f}s] {m}", flush=True)  # noqa: E731
@@ -1969,6 +1978,7 @@ def train(cfg: OConfig, *, defer_read_warmup: bool = False, time_first_step: boo
             if f is not None:
                 f.close()
     log(json.dumps(result))
+    return result
 
 
 def s2_classes(index: dict, g: Groups, groups: Path) -> tuple[np.ndarray, np.ndarray]:
@@ -2952,8 +2962,10 @@ def main() -> None:
     elif stage == "neardup":
         print(f"near-duplicate S1 queries: {int(near_duplicates(cfg).sum())}")
     elif stage == "train":
-        train(cfg, defer_read_warmup=args.defer_read_warmup, time_first_step=args.time_first_step,
-              startup_cache=args.startup_cache)
+        result = train(cfg, defer_read_warmup=args.defer_read_warmup, time_first_step=args.time_first_step,
+                       startup_cache=args.startup_cache)
+        if result["status"] == "killed":
+            sys.exit(EXIT_KILLED)
     elif stage == "bench":
         bench(cfg, args.bench_start, args.bench_steps, args.bench_profile_steps, args.bench_reads,
               args.bench_graph_replays)
