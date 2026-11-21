@@ -21951,6 +21951,16 @@ Price:
     the AOT reader's analytic minimum is about 30k/s, about 350 GPU-s.
   - Total about 24 GPU-min, minimum about 12. Slices: A in one job, F in two shards, each under 15 min.
 
+- **Build cost, measured mid-run (the panel's 964 queries; `xover_probe/probe.py`).** `propose` costs 28 CPU-s
+  a query on average over 6 seeded queries: 9-15 s below the cap, 56-62 s for the two that reach 20,000
+  products. That comes to about 27,000 CPU-s (7.5 CPU-h) against the priced 2.8 CPU-h for 688 (3.9 at 964). The
+  price assumed about 1 ms a product; the capped queries take about 3 ms. Memory was mispriced too: proposals are
+  about 1 MB a query, held in the parent until one concatenation that copied them, so the end needed about
+  4.2 GB against 1.5 predicted. The running build's cap was raised to 5 GB before it got there (its 2.5 GB would
+  have OOM-killed 13 h of work at the last step). `build` now writes each query's proposals to `parts/` as it
+  finishes and assembles them with a streaming sort, so memory is one query's, a stopped build resumes, and it
+  logs progress.
+
 **Placement on out-of-fold writes (same read; the lead's redesign (d)).** The served roster's c2 writes are
 in-sample: c2 trained on every training bag's scans. This panel's writes are out-of-fold, because A never trained
 on a hold-out structure.

@@ -117,3 +117,17 @@ def test_reach_ranks_truth_among_proposals(tmp_path, monkeypatch):
     per = pl.read_parquet(tmp_path / "reach_5.parquet").sort("qid")
     assert per["X_canon"].to_list() == [3, None] and per["X_pmi"].to_list() == [1, None]
     assert res["clean z"]["X_pmi"]["@1"] == .5 and res["clean z"]["direct (truth among A's draws)"] == 0.0
+
+
+def test_a_query_part_is_its_proposals_written_whole(tmp_path):
+    """`build` writes each query's proposals to parts/QID.parquet as it finishes (resumable, one query in memory):
+    the part is `propose`'s frame exactly, and no partial file is left behind."""
+    import polars as pl
+
+    from casmi.absent.crossover import _propose_part
+
+    task = (7, ["CC(=O)Nc1ccc(O)cc1", "CCOc1ccccc1"], "C10H13NO2", 10_000, "CCOc1ccc(NC(C)=O)cc1")
+    qid, cpu_s = _propose_part(task, tmp_path)
+    assert qid == 7 and cpu_s >= 0
+    assert [p.name for p in tmp_path.iterdir()] == ["7.parquet"]
+    assert pl.read_parquet(tmp_path / "7.parquet").equals(propose(task))

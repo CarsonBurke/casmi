@@ -11,7 +11,8 @@ two sides' formulas summing to the query formula. A query's draws admit a median
 best draw ranks, then the better), couples them in that order (`casmi.generate.cuts.couple`, RDKit sanitised),
 keys each product by InChIKey14 and keeps the first `--max-cands` distinct products that are none of the query's
 draws. Output `proposals.parquet`: qid, ik14, smiles, source ("draw": a distinct draw of A, by its sampled order;
-"cross": a join), rank (draw rank, or join order), key_hi, key_lo, is_true.
+"cross": a join), rank (draw rank, or join order), key_hi, key_lo, is_true; assembled from `parts/QID.parquet`,
+written per query as it finishes (a rerun proposes only the queries without a part).
 
     python -m casmi.absent.crossover build --out data/tmp/writer_20261120/xover --max-cands 20000 --workers 4
     python -m casmi.absent.crossover cap --out data/tmp/writer_20261120/xover --n N   # proposals_N.parquet
@@ -44,8 +45,9 @@ import json
 import multiprocessing as mp
 import operator
 import re
+import time
 from collections import Counter
-from functools import reduce
+from functools import partial, reduce
 from pathlib import Path
 
 import numpy as np
@@ -149,6 +151,15 @@ def _join(a: str, b: str) -> str | None:
     return couple(a, [b])
 
 
+def _propose_part(task: tuple[int, list[str], str, int, str | None], parts: Path) -> tuple[int, float]:
+    """`propose` for one query, written to parts/QID.parquet (whole or not at all); its qid and CPU seconds."""
+    tic = time.process_time()
+    path = parts / f"{task[0]}.parquet"
+    propose(task).write_parquet(path.with_suffix(".tmp"))
+    path.with_suffix(".tmp").rename(path)
+    return task[0], time.process_time() - tic
+
+
 def propose(task: tuple[int, list[str], str, int, str | None]) -> pl.DataFrame:
     """One query's proposals: its distinct draws, then up to `max_cands` new joins in donor-rank order, each marked
     `is_true` against the truth's drawings (`truth_keys`; none given: all false)."""
@@ -206,13 +217,26 @@ def build(out: Path, max_cands: int, workers: int) -> dict:
         f = next((CalcMolFormula(m) for m in map(Chem.MolFromSmiles, sm) if m is not None), None)
         if f is not None:
             tasks.append((qid, sm, f, max_cands, truth))
+    # Each query's proposals go to parts/ as it finishes: memory stays one query's, a stopped build resumes from the
+    # parts it has, and progress is visible. (The first build held every query's frames until one concatenation:
+    # about 1 MB a query, 4.2 GB at its end.)
+    parts = out / "parts"
+    parts.mkdir(parents=True, exist_ok=True)
+    todo = [task for task in tasks if not (parts / f"{task[0]}.parquet").is_file()]
+    print(f"{len(tasks)} queries, {len(tasks) - len(todo)} already proposed", flush=True)
+    tic, cpu = time.monotonic(), 0.0
     with usage.Scope() as scope, mp.get_context("forkserver").Pool(workers) as pool:
-        p = pl.concat(pool.imap_unordered(propose, tasks, chunksize=1))
-    if p["qid"].n_unique() != len(tasks):
-        raise RuntimeError(f"proposals cover {p['qid'].n_unique()} of {len(tasks)} queries")
-    p = p.sort("qid", "source", "rank", descending=[False, True, False])
-    out.mkdir(parents=True, exist_ok=True)
-    p.write_parquet(out / "proposals.parquet")
+        for i, (_qid, cpu_s) in enumerate(pool.imap_unordered(partial(_propose_part, parts=parts), todo, chunksize=1), 1):
+            cpu += cpu_s
+            if i % 25 == 0 or i == len(todo):
+                left = (time.monotonic() - tic) / i * (len(todo) - i)
+                print(f"{i}/{len(todo)} proposed, {cpu / i:.1f} CPU-s a query, about {left / 60:.0f} min left", flush=True)
+    files = sorted(parts.glob("*.parquet"))
+    if {int(f.stem) for f in files} != {task[0] for task in tasks}:
+        raise RuntimeError(f"proposals cover {len(files)} of {len(tasks)} queries")
+    (pl.scan_parquet(files).sort("qid", "source", "rank", descending=[False, True, False])
+     .sink_parquet(out / "proposals.parquet"))
+    p = pl.read_parquet(out / "proposals.parquet", columns=["qid", "source", "is_true"])
     q = p.group_by("qid").agg(draw=(pl.col("is_true") & (pl.col("source") == "draw")).any(),
                               cross=(pl.col("is_true") & (pl.col("source") == "cross")).any(),
                               n_cross=(pl.col("source") == "cross").sum())
