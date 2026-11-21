@@ -13,7 +13,10 @@ must hold on the very frame stage 2 scores (W1's stage-1 top 500, omni's channel
 Features are query-relative (over qid and (qid, formula)), so a sample of whole queries reads them exactly.
 
     python scripts/kaggle/s2o_parity.py read --src TREE --tag NAME [--queries 400]   # under PYTHONPATH=TREE
-    python scripts/kaggle/s2o_parity.py compare
+    python scripts/kaggle/s2o_parity.py compare [--old overlay --new today --model DIR]
+
+The patched overlay (the frozen tree with `kaggle/overlay_s2o`'s rank.py) is a third tree: compared with today's on
+S2o's 184 features it shows the frozen W1 can serve S2o without taking today's rank.py and its imports.
 """
 
 from __future__ import annotations
@@ -53,8 +56,10 @@ def read(src: Path, tag: str, n: int) -> None:
     out.mkdir(parents=True, exist_ok=True)
     x.with_columns(cands["ik14"]).write_parquet(out / "features.parquet")
     preds = {"served": rank.predict(SERVED, cands)}
-    if hasattr(rank, "load_boosters"):  # today's: the managed artefact path S2o needs
+    try:  # the overlay's own rank.py lacks the omni features; today's and the patched overlay's serve S2o
         preds["s2o"] = rank.predict(S2O, cands)
+    except AssertionError as e:
+        print(f"{tag}: S2o not servable: {str(e)[:200]}")
     cands.select("qid", "ik14", **{k: pl.Series(v) for k, v in preds.items()}).write_parquet(out / "predict.parquet")
     print(json.dumps({"tag": tag, "rank": rank.__file__, "rows": cands.height, "features": len(names),
                       "predicted": list(preds), "seconds": time.monotonic() - start}))
@@ -66,12 +71,14 @@ def boosters_features(model_dir: Path) -> list[str]:
     return lgb.Booster(model_file=str(sorted(model_dir.glob("fold*.txt"))[0])).feature_name()
 
 
-def compare() -> None:
+def compare(old_tag: str, new_tag: str, model: Path) -> None:
+    """`old_tag`'s features and served predictions against `new_tag`'s, on `model`'s feature list, and `new_tag`'s
+    S2o predictions against omni-full's score_served."""
     keys = ["qid", "ik14"]
-    old = pl.read_parquet(OUT / "overlay/features.parquet")
-    new = pl.read_parquet(OUT / "today/features.parquet")
-    served = boosters_features(SERVED)
-    missing = {"overlay": [f for f in served if f not in old.columns], "today": [f for f in served if f not in new.columns]}
+    old = pl.read_parquet(OUT / old_tag / "features.parquet")
+    new = pl.read_parquet(OUT / new_tag / "features.parquet")
+    served = boosters_features(model)
+    missing = {old_tag: [f for f in served if f not in old.columns], new_tag: [f for f in served if f not in new.columns]}
     shared = [f for f in served if f in old.columns and f in new.columns]
     j = old.select(*keys, *shared).join(new.select(*keys, *shared), on=keys, how="inner", suffix="_t", validate="1:1")
     diffs = {}
@@ -81,18 +88,25 @@ def compare() -> None:
         d = np.abs(np.nan_to_num(a) - np.nan_to_num(b))
         if na.any() or d.max(initial=0) > 1e-6:
             diffs[f] = {"null_mismatch": int(na.sum()), "max_abs": float(d.max()), "rows_differ": int((d > 1e-6).sum())}
-    po = pl.read_parquet(OUT / "overlay/predict.parquet")
-    pt = pl.read_parquet(OUT / "today/predict.parquet")
+    po = pl.read_parquet(OUT / old_tag / "predict.parquet")
+    pt = pl.read_parquet(OUT / new_tag / "predict.parquet")
     pp = po.join(pt, on=keys, suffix="_t", validate="1:1")
     par = pl.read_parquet(PARITY, columns=[*keys, "score_served"])
-    ps = pt.join(par, on=keys, how="left", validate="1:1")
+
+    def against_served(p: pl.DataFrame) -> dict | None:
+        if "s2o" not in p.columns:
+            return None
+        ps = p.join(par, on=keys, how="left", validate="1:1")
+        return {"matched": int(ps["score_served"].is_not_null().sum()),
+                "max_abs": float((ps["s2o"] - ps["score_served"]).abs().max())}
+
     report = {
-        "rows": j.height, "served_features": len(served), "missing_features": missing, "differing_features": diffs,
+        "old": old_tag, "new": new_tag, "model": str(model), "rows": j.height, "model_features": len(served),
+        "missing_features": missing, "differing_features": diffs,
         "served_predict_max_abs": float((pp["served"] - pp["served_t"]).abs().max()),
-        "s2o_vs_score_served": {"matched": int(ps["score_served"].is_not_null().sum()),
-                                "max_abs": float((ps["s2o"] - ps["score_served"]).abs().max())},
+        "s2o_vs_score_served": {old_tag: against_served(po), new_tag: against_served(pt)},
     }
-    (OUT / "compare.json").write_text(json.dumps(report, indent=1) + "\n")
+    (OUT / f"compare_{old_tag}_{new_tag}.json").write_text(json.dumps(report, indent=1) + "\n")
     print(json.dumps(report, indent=1))
 
 
@@ -102,11 +116,14 @@ def main() -> None:
     ap.add_argument("--src", type=Path)
     ap.add_argument("--tag")
     ap.add_argument("--queries", type=int, default=400)
+    ap.add_argument("--old", default="overlay")
+    ap.add_argument("--new", default="today")
+    ap.add_argument("--model", type=Path, default=SERVED, help="compare: the booster whose features are compared")
     a = ap.parse_args()
     if a.stage == "read":
         read(a.src, a.tag, a.queries)
     else:
-        compare()
+        compare(a.old, a.new, a.model)
 
 
 if __name__ == "__main__":
