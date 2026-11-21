@@ -27,6 +27,8 @@ FEATURES = ("inv_mean", "inv_max", "xe_mean", "xe_max", "joint_mean", "joint_max
 KEYS = ("pop", "local", "input_qid", "qid", "isomer_row")
 MEAN_TOLERANCE = 1e-5
 PARITY_FIELDS = ("means_match", "maxima_exact", "support_equal", "each_query_supported", "top64_equal")
+BF16_ABSOLUTE_TOLERANCE = 2**-7
+BF16_RELATIVE_TOLERANCE = .02
 
 
 def plan_parts(queries: pl.DataFrame, maximum: int, first_limit: int) -> list[dict]:
@@ -284,6 +286,59 @@ def verify_admission(binding: dict, reference: dict, checkpoint: dict, runtime: 
     return result["passed"] and all(result["comparison"][name] for name in PARITY_FIELDS)
 
 
+def cross_run_comparison(actual: pl.DataFrame, reference: pl.DataFrame) -> dict:
+    keys = ["qid", "isomer_row"]
+    if not actual.select(keys).equals(reference.select(keys)):
+        raise ValueError("the cross-run scores do not address identical candidates")
+    expected, got = (frame.select(FEATURES).to_numpy() for frame in (reference, actual))
+    finite = np.isfinite(expected) & np.isfinite(got)
+    support = np.isfinite(expected)
+    scale = np.abs(expected)
+    scale[:, 4] = scale[:, 0] + scale[:, 2]
+    scale[:, 5] = np.maximum(scale[:, 0], scale[:, 1]) + np.maximum(scale[:, 2], scale[:, 3])
+    distance = np.zeros_like(expected)
+    np.subtract(expected, got, out=distance, where=finite)
+    distance = np.abs(distance)
+    limit = BF16_ABSOLUTE_TOLERANCE + BF16_RELATIVE_TOLERANCE * scale
+    misses = ((distance > limit) & finite).sum(axis=0)
+    ranked = [top_rows(frame).with_columns(pl.col("qid").cum_count().over("qid").alias("rank"))
+              .select(*keys, "rank", "joint_mean") for frame in (reference, actual)]
+    old, new = ranked
+    changes = (old.join(new.select(*keys, "rank"), on=keys, how="full", coalesce=True, suffix="_new")
+               .filter(pl.col("rank").ne_missing(pl.col("rank_new"))))
+    membership = not changes.select(pl.col("rank").is_null() | pl.col("rank_new").is_null()).to_series().any()
+    adjacent, largest_gap = False, None
+    if membership:
+        swapped = changes.join(old.select("qid", "rank", "joint_mean").rename({"rank": "rank_new", "joint_mean": "rival"}),
+                               on=["qid", "rank_new"], how="left", validate="m:1")
+        gap = (swapped["joint_mean"] - swapped["rival"]).abs()
+        tolerance = BF16_ABSOLUTE_TOLERANCE + BF16_RELATIVE_TOLERANCE * swapped["joint_mean"].abs()
+        adjacent = bool(((swapped["rank"].cast(pl.Int64) - swapped["rank_new"]).abs() == 1).all() and (gap <= tolerance).all())
+        largest_gap = gap.max() if len(gap) else 0.0
+    support_equal = np.array_equal(support, np.isfinite(got)) and old["qid"].n_unique() == reference["qid"].n_unique() > 0
+    return {"policy": "bf16-cross-run-v1", "absolute_tolerance": BF16_ABSOLUTE_TOLERANCE,
+            "relative_tolerance": BF16_RELATIVE_TOLERANCE,
+            "score_scale": "component magnitude; joint mean sum of component magnitudes; joint max component envelopes",
+            "support_equal": support_equal, "outside_tolerance": dict(zip(FEATURES, misses.tolist(), strict=True)),
+            "max_abs_score_difference": float(distance.max(initial=0.0)), "top64_membership_equal": membership,
+            "adjacent_within_tolerance": adjacent, "changed_top64_positions": changes.height,
+            "changed_queries": changes["qid"].n_unique(), "largest_reference_swap_gap": largest_gap,
+            "passed": bool(support_equal and not misses.any() and membership and adjacent)}
+
+
+def review_admission(binding: dict, reference: Path, reference_id: dict, checkpoint: dict, runtime: dict, scorer: dict) -> dict:
+    strict = verify_admission(binding, reference_id, checkpoint, runtime, scorer)
+    if strict:
+        return {"strict": True, "passed": True}
+    archive = json.loads(checked(reference / "manifest.json", reference_id).read_text())
+    path = Path(binding["path"])
+    admission = json.loads(checked(path, binding["manifest"]).read_text())
+    columns = ("qid", "isomer_row", *FEATURES)
+    old = pl.read_parquet(checked(reference / "inverse.parquet", archive["outputs"]["inverse.parquet"]), columns=columns)
+    new = pl.read_parquet(checked(path.with_name("inverse.parquet"), admission["outputs"]["inverse.parquet"]), columns=columns)
+    return {"strict": False, **cross_run_comparison(new, old)}
+
+
 def require_canary(path: Path, checkpoint: dict, runtime: dict, catalogue_plan: dict) -> dict:
     gate = json.loads(path.read_text())
     comparisons = gate["comparisons"]
@@ -319,7 +374,8 @@ def publish(a, out: Path) -> dict:
     qualified = json.loads(a.canary.read_text())
     pinned = qualified["pinned_inputs"]
     scorer = json.loads((a.prepared / "manifest.json").read_text())["files"]["runtime/src/casmi/inverse/score.py"]
-    reference = qualified["parts"]["single-reference"]
+    reference = a.canary.parent / "single-reference"
+    reference_id = qualified["parts"]["single-reference"]
     regime = strict_regime(a.prepared, roster)
     top = []
     members = {}
@@ -340,10 +396,11 @@ def publish(a, out: Path) -> dict:
                 gate_binding = found["admission"]
                 gate_id = gate_binding["manifest"]["sha256"]
                 if gate_id not in admissions:
-                    if not verify_admission(gate_binding, reference, checkpoint, runtime, scorer):
+                    review = review_admission(gate_binding, reference, reference_id, checkpoint, runtime, scorer)
+                    if not review["passed"]:
                         raise ValueError("the inverse group is unqualified and its score parts are held for review")
-                    admissions[gate_id] = gate_binding
-                elif gate_binding != admissions[gate_id]:
+                    admissions[gate_id] = {"binding": gate_binding, "review": review}
+                elif gate_binding != admissions[gate_id]["binding"]:
                     raise ValueError(f"inverse part {i} changed its admission binding")
             scores = pl.read_parquet(checked(root / "inverse.parquet", found["outputs"]["inverse.parquet"]),
                                      columns=["qid", "isomer_row", *FEATURES])

@@ -8,9 +8,11 @@ from scripts.bench.refit_catalogue_inverse import (
     FEATURES,
     admission_check,
     compare_scores,
+    cross_run_comparison,
     draw_rows,
     plan_parts,
     require_canary,
+    review_admission,
     top_rows,
     verify_admission,
     verify_rows,
@@ -120,6 +122,24 @@ def test_admission_marks_drift_and_requires_signed_reference(tmp_path):
         binding = {"path": str(gate), "manifest": receipt.file_digest(gate), "passed": accepted}
         assert verify_admission(binding, receipt.file_digest(reference), stamps["checkpoint"],
                                 stamps["runtime"], stamps["scorer"]) is accepted
+        receipt.write(gate, stamps | {"qualification": result, "outputs": {fresh.name: receipt.file_digest(fresh)}})
+        binding["manifest"] = receipt.file_digest(gate)
+        review = review_admission(binding, archived, receipt.file_digest(reference), stamps["checkpoint"],
+                                  stamps["runtime"], stamps["scorer"])
+        assert review["passed"] and review["strict"] is accepted
+
+
+def test_cross_run_gate_allows_near_swaps_and_rejects_top64_entry():
+    rows = pl.DataFrame({"qid": [4] * 65, "isomer_row": np.arange(65),
+                         **{name: [1.] * 65 for name in FEATURES}})
+    def bump(row):
+        return rows.with_columns((pl.col("joint_mean") + (pl.col("isomer_row") == row).cast(pl.Float32) * .001)
+                                 .alias("joint_mean"))
+
+    result = cross_run_comparison(bump(1), rows)
+    assert result["passed"] and result["changed_top64_positions"] == 2
+    result = cross_run_comparison(bump(64), rows)
+    assert not result["passed"] and not result["top64_membership_equal"]
 
 
 def test_off_formula_sample_counts_only_window_representatives():

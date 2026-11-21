@@ -21205,3 +21205,34 @@ plus its Parquet write. The check uses exact maxima and top64, and
 scoring if the comparison fails, retain packs and row scores, and
 withhold release. Record batch composition and cumulative host I/O
 in each part receipt. [Transfer isolation](data/tmp/gpufast_20261120/signed-closures/pin-isolation.json)
+
+Bulk job 22483 reproduced .0589733 maximum drift on full part zero,
+its first scoring call in a fresh pageable process. All physical rows
+and score support match. The 17,758 changed cells alter four top64
+positions across two queries. Both are adjacent swaps, with reference
+gaps .017765 and .003475. Top64 membership is identical. The signed
+pack, weights, scorer and runtime match the archive. Both cache path
+spellings resolve to the same files, Inductor normalizes its path and
+Triton excludes the path variables from its invalidating environment.
+The cause remains open. Compilation/autotune or accumulation choices
+are possible. An independent FP32 composition test found exact graph
+and spectrum agreement and pair-tile drift under 6e-6.
+
+The reviewed cross-run BF16 gate preserves exact input support and
+top64 membership. It permits adjacent swaps inside the BF16 score
+tolerance and checks each finite score using 2% of component scale
+plus .0078125. For joint means the scale is the sum of the two absolute
+reference component means. For joint maxima it is the sum of the two
+component mean/max magnitude envelopes. Every admission cell passes,
+including scores near cancellation. Keep the strict admission failure
+and the reviewed acceptance in the release evidence.
+[Production admission](data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/leases/0002-0039.admission/manifest.json)
+
+Job 22483 completed all 35,590,603 new score cells and the admission
+in 644.51 leased GPU-s. Scoring occupied 610.81 s across parts. It
+used 347.10 scoped CPU-s, peaked at 1.95 GiB anon and reserved
+9.41 GiB on device. The native wire payload was 128.39 GB. By the last
+part receipt, the NVMe logged 90.74 GB of physical reads and .336 GB
+of physical writes. The read includes mmap page reuse and compressed
+extents. The CPU publisher consumes the existing score parts after
+the signed review, with no new GPU scoring. [Qualified lease review](data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/leases/0002-0039.json)

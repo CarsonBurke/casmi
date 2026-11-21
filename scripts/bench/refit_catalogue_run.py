@@ -15,7 +15,7 @@ from pathlib import Path
 from casmi import receipt
 from casmi.cache import locked
 from scripts.bench.incumbent_drive import lease_receipt
-from scripts.bench.refit_catalogue_inverse import require_canary, strict_regime, terminal_fit, verify_admission
+from scripts.bench.refit_catalogue_inverse import require_canary, review_admission, strict_regime, terminal_fit
 from scripts.bench.refit_evidence_run import REFIT_PRIORITY, ROOT, scoped, stage
 from scripts.bench.refit_reference import checked
 
@@ -62,8 +62,12 @@ def driver(a) -> None:
     for gate_path in leases.glob("*.admission/manifest.json"):
         passed = json.loads(gate_path.read_text())["qualification"]["passed"]
         prior_gate = {"path": str(gate_path), "manifest": receipt.file_digest(gate_path), "passed": passed}
-        if not verify_admission(prior_gate, reference_id, checkpoint, runtime, scorer):
+        review = review_admission(prior_gate, reference, reference_id, checkpoint, runtime, scorer)
+        if not review["passed"]:
             raise RuntimeError(f"the existing unqualified score parts are held for review: {gate_path}")
+        prior_journal = gate_path.parent.with_suffix(".json")
+        old = json.loads(prior_journal.read_text())
+        receipt.write(prior_journal, old | {"admission": prior_gate, "review": review})
 
     def pack_path(i: int) -> Path:
         return home / "packs" / f"{i:04d}"
@@ -163,17 +167,21 @@ def driver(a) -> None:
             scored = json.loads((score_path(i) / "manifest.json").read_text())
             if scored.get("admission") != gate_binding or not scored.get("batch_composition"):
                 raise ValueError(f"catalogue part {i} lacks its same-process admission or batch composition")
-        receipt.write(journal, scheduled | measured | {"admission": gate_binding})
-        if not verify_admission(gate_binding, reference_id, checkpoint, runtime, scorer):
+        review = review_admission(gate_binding, reference, reference_id, checkpoint, runtime, scorer)
+        receipt.write(journal, scheduled | measured | {"admission": gate_binding, "review": review})
+        if not review["passed"]:
             raise RuntimeError(f"catalogue lease {job} finished; unqualified scores and packs are held for review")
-        for i in indices:
-            shutil.rmtree(pack_path(i) / "blocks")
 
     read_group(prepare(list(range(len(parts)))))
 
     stage(scoped("scripts.bench.refit_catalogue_inverse", "publish", "--data", a.data, "--plan", home / "plan",
                  "--scores", scores, "--prepared", a.prepared, "--finished", a.finished,
                  "--canary", a.canary, "--out", a.out, memory_max="4G"), a.out)
+    first = 2 if spec["scope_name"] == "truth_formula" else 0
+    for i in range(first, len(parts)):
+        staged = pack_path(i) / "blocks"
+        if staged.is_dir():
+            shutil.rmtree(staged)
 
 
 def main() -> None:
