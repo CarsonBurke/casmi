@@ -127,3 +127,35 @@ Plus the drawing-count question omni-full is auditing: whether any per-key featu
 Goal: a ranker training and selection procedure whose gains transfer. Every arm reads on bench v3 dev (guarded fit)
 and on bench's series panels, and the board-matched panel once it exists. Coordinate with omni-full (S2o-nbL owner,
 cagents session b101c8d1) and with kaggle for anything that ships.
+
+## inverse2: fix the inverse model, and build its release fit (added later the same day)
+
+The inverse (spectrum-to-structure scorer) is where NP collapses most among the spectral channels, and two independent
+audits found concrete causes. The scripts are copied to .worktrees/inverse2/data/tmp/audit_inverse_20261121/. Bench owns
+the clean refit's panels and receipts; this line owns improving the model. Coordinate through the lead.
+1. Domain shortcut: the refit has domain_dropout 0 and serve_domain "" (runs/inverse/guarded-w1-whole-source-v2/
+   config.json; score.py:58). Every served spectrum is conditioned as timsTOF, which in training means Enveda-180
+   (781,255 scans against 541 np-examples). A frozen qtof swap already gave +.069 to +.077 within formula on npx
+   (ABLATIONS ~9698). Test now: rescore f844f216 on the matched 113 NP bags with --domain qtof (about 100 GPU-s).
+   Optimum: domain_dropout about .1 and serve_domain unknown at retrain.
+2. Wrong rivals and selection: the refit trains contrastively against 15 random same-formula isomers (median Tanimoto
+   .16), with hard and mined both 0, and selects on val_mrr against random decoys. It's served against about 10k
+   near-isomers. The list objective in inverse/lists.py (ANCE-mined plus generated rivals, joint loss) scored .364 to
+   .424 on npx. Fine-tune with objective=lists (about 45 GPU-min), after extending the negative-exclusion manifest to
+   the mined and generated tables.
+3. Release data: the evaluation guards remove 51% of NP-like scans from training (common.md 6c77cb7). The clean refit
+   trails split-only inv_v3 by −.065 on matched NP but ties it on e180. Test: retrain the refit recipe with split-only
+   exclusions (about 11 GPU-min) and read it on the same matched NP and e180 scopes. The release inverse trains on all
+   allowed data.
+4. Series memorisation, suspected: the global token starts from a 7168x2048 hashed fingerprint table (14.7M
+   parameters) with no weight decay; graph layers added only +.010 over it; 67% of training structures are
+   Enveda-180-only. Arms: fp_weight_decay or fp_bit_dropout; a global token without the fingerprint; e180_share .3.
+   Read on inv_mean for NP.
+5. MAX_SPD=16 (forward/data.py:201): 17.7% of NP truths have graph diameter above 16, against 1.9% of e180. Split the
+   existing NP results by diameter within size bands first; then MAX_SPD=32 if it shows.
+Free on the readout side: the fixed 1:1 inv+xe joint sum costs NP .03 (the best inv weight is 0 on NP and about .5 on
+e180); every "inverse .26" read understates the cross head. The weight belongs inside the fused ranker. Also, the
+fragment penalty charges an ordinary even-electron one-H shift as much as an extra cut (fragments.py:154).
+Remember the audit's caution: inverse gains have mostly washed out downstream (the list objective's raw +.249 on NP
+reached +.035 at stage 2). So every arm reads standalone and through the fused ranker, on bench v3 np, pub and e180
+C2 under strict HELD_EXCLUDE, known and all rows, with the canonical-drawing read beside the issued one.
