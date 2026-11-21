@@ -291,3 +291,17 @@ graded by the truth's nearest training-owner Tanimoto: <.4 +.069 [-.034, +.170];
 Judge's own RR falls as the neighbour nears while the inverse's holds, so the inverse (and omni's donor-centred matching)
 carry a near-series channel judge lacks; origin adds little within a band. Since hidden truths are likely less familiar
 than eval's, judge is a candidate reader for novel series, read as a fusion member by band before any new judge arm.
+
+## Data: allowed labelled spectra are used up (lead, from data/tmp/dataidea_20261121/IDEAS.md)
+- New keys by InChIKey-14 over the corpus: MassSpecGym v1.5 232 (99.6% covered), full MoNA export 886 (1.158M of its
+  1.317M records are Enveda-180's deposit), MassBank-ext 146, GNPS-NIST14-MATCHES ~5, HMDB 1. Negative mode (27%),
+  other adducts and multiple energies are already in training.
+- Unused: MULTIPLEX (140k synthetic structures, multi-label), GeMS (unlabelled), 341k dimer spectra (Enveda chemistry),
+  Zenodo CCS/isotope/RT (not in test input: auxiliary targets only).
+- 30,947 same-(molecule, adduct) groups exist across collections; no objective uses them yet.
+- NP on timsTOF is nearly empty (300 of 270k molecules); 16,985 NP molecules have QTOF spectra (QTOF is closest to
+  timsTOF, cosine .80 vs Orbitrap .58; "test-like" is a hypothesis).
+- Enveda-180 is mostly series-isolated at Tanimoto >= .7 (64% have no neighbour); dense series are in spectraverse.
+- So gains now come from how data is selected, weighted and paired: membership-neutral weighting (truth's catalogue/NP
+  membership and popularity matched to its rivals), cross-collection contrastive pairs, acquisition-matched
+  leave-one-collection-out panels.
