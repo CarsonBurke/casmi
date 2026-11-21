@@ -20851,3 +20851,23 @@ checkpoints every four minutes and uses persistent Inductor, Triton and
 Numba directories. The fit uses one concurrent lease because the earlier
 native allocation peak was 14.05 GB. Priority is 3. Held scoring remains
 gated on GpuFast's replay closures. [Admission evidence](docs/bench-crossfit.md#gpu-admission-and-the-one-hour-target)
+
+Job 22426 replaced the obsolete held command. It started at priority 3
+with default cgroup CPU weight 100 and all monitored trainer threads at
+nice 10. The native selector has 13,444 eligible scans. The first
+durable checkpoint reached step 74 during cold setup and warmup. Live
+allocation reached at least 15,566 MiB, supporting the one-lease limit.
+[Lease receipt](data/tmp/bench_20261120/refit/whole-source-v2/inverse-leases/01.json)
+
+The clean W1 donor build retained 17,489,089 physical draws across
+1,369 populated bags and 39,267,674 candidate–acquisition pairs. It
+removed 509 protected rows and one unresolved row, and kept every
+positive. The packed topology and skeleton guard screened 5,483,755
+drawings and the shared key cache needed 683 new typed entries. The
+build used 158.03 CPU-s. A transient 5.93 GiB anon peak exceeded its
+2.6 GiB forecast. The bounded follow-up verification used 38.87 CPU-s
+and 2.03 GiB, and verified every surviving physical row and its order
+after reference masking. The updated builder writes bounded batches
+and narrows the audit join. The first signed base is usable for future
+admitted reads. [Donor base](data/tmp/bench_20261120/refit/whole-source-v2/rank/base/manifest.json) ·
+[Order and feature verification](data/tmp/bench_20261120/refit/whole-source-v2/rank/base-verification.json)
