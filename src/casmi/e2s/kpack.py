@@ -21,6 +21,7 @@ included (counted once per instance: `casmi.e2s.gpumatch.count_edges`), so a bat
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -183,10 +184,19 @@ def _pair_codes(n_atoms, bond_off, bonds, bond_type, code_off, out):
                 out[o + u * n + w] = np.uint8(spd[u, w] * N_BOND_CODES + bt[u, w])
 
 
-def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192) -> None:
+# Threads copying a pack's records: enough reads in flight for an NVMe drive at random 4 KiB pages, few enough that
+# they cost nothing waiting (each mostly blocked in a page fault).
+PACK_THREADS = 32
+
+
+def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192, threads: int = PACK_THREADS) -> None:
     """Molecule i of the store at `out` is record `refs[i]` (a store and its row), formulas sorted by mass.
     Per chunk, prefetch the source ranges, copy each column in source order into its destination slices, then
-    sort the formulas by (molecule, mass) and write the pair codes. The requested row order is preserved."""
+    sort the formulas by (molecule, mass) and write the pair codes. The requested row order is preserved.
+
+    The copies run on `threads` threads (the copy releases the GIL), each over a run of the chunk's source rows:
+    records drawn from a large store (the shared molecule cache) sit on pages scattered across it, each copy
+    faulting them in a page at a time, so the threads are what keeps many reads in flight."""
     out.mkdir(parents=True, exist_ok=True)
     n = len(refs)
     stores, index = [], {}
@@ -218,19 +228,28 @@ def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192) -
             for name, (dtype, shape) in cols.items():
                 arrays[name] = np.lib.format.open_memmap(out / f"{name}.npy", "w+", dtype, (int(offs[g][-1]), *shape))
     arrays["code"] = np.lib.format.open_memmap(out / "code.npy", "w+", np.uint8, (int(offs[CODE_GROUP][-1]),))
-    for c0 in range(0, n, chunk):
-        c1 = min(n, c0 + chunk)
+    def prepare(c0: int) -> list:
+        """Chunk c0's (store, source rows, destination rows) in source order, their records asked for."""
         sources = []
         for k, st in enumerate(stores):
-            dst_rows = np.flatnonzero(src[c0:c1] == k)
+            dst_rows = np.flatnonzero(src[c0:min(n, c0 + chunk)] == k)
             if len(dst_rows):
                 src_rows = row[c0 + dst_rows]
                 order = np.argsort(src_rows, kind="stable")
                 src_rows, dst_rows = src_rows[order], dst_rows[order]
                 st.read_ahead(src_rows)
                 sources.append((st, src_rows, dst_rows))
+        return sources
 
-        part = {}
+    pool = ThreadPoolExecutor(threads)
+    upcoming = pool.submit(prepare, 0)
+    for c0 in range(0, n, chunk):
+        c1 = min(n, c0 + chunk)
+        sources = upcoming.result()
+        if c1 < n:  # the next chunk's records asked for while this one's are copied
+            upcoming = pool.submit(prepare, c1)
+
+        part, copies = {}, []
         for g in groups:
             a, b = offs[g][c0], offs[g][c1]
             dst_off = offs[g][c0:c1 + 1] - a
@@ -243,8 +262,12 @@ def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192) -
                 part[name] = dst
                 width = int(np.prod(shape)) if shape else 1
                 for st, src_rows, dst_rows in sources:
-                    _copy_packed_rows(dst.reshape(-1), getattr(st, name).reshape(-1), getattr(st, g),
-                                      src_rows, dst_off[dst_rows], width)
+                    for run in np.array_split(np.arange(len(src_rows)), threads):
+                        if len(run):
+                            copies.append((dst.reshape(-1), getattr(st, name).reshape(-1), getattr(st, g),
+                                           src_rows[run], dst_off[dst_rows[run]], width))
+        for _ in pool.map(lambda c: _copy_packed_rows(*c), copies):  # disjoint destinations
+            pass
         # Formulas by (molecule, mass), stable; fragments' formula indices follow.
         order = _sort_formulas(offs["formula_off"][c0 : c1 + 1] - offs["formula_off"][c0],
                                offs["frag_off"][c0 : c1 + 1] - offs["frag_off"][c0], part["formula_mass"],
@@ -256,6 +279,7 @@ def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192) -
         _pair_codes(sizes["atom_off"][c0:c1], offs["bond_off"][c0 : c1 + 1] - offs["bond_off"][c0], part["bonds"],
                     part["bond_feat"][:, 0].astype(np.int64), offs[CODE_GROUP][c0:c1] - offs[CODE_GROUP][c0],
                     np.asarray(arrays["code"][offs[CODE_GROUP][c0]:offs[CODE_GROUP][c1]]))
+    pool.shutdown()
     for v in arrays.values():
         v.flush()
     (out / "packed.json").write_text(json.dumps({"molecules": n, "formulas_sorted_by_mass": True}) + "\n")
