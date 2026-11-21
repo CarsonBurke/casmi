@@ -313,7 +313,10 @@ def run_slice(directory: Path, run: Path, number: int) -> int:
         state = json.loads((run / "run_state.json").read_text())
         leases = run / "leases"
         leases.mkdir(exist_ok=True)
-        receipt.write(leases / f"{number:03d}.json", {"scope": scope.report(), "state": state})
+        resources = {"scope": scope.report(), "state": state}
+        if scope.path is not None and (scope.path / "io.stat").is_file():
+            resources["scope_io_cumulative"] = (scope.path / "io.stat").read_text().splitlines()
+        receipt.write(leases / f"{number:03d}.json", resources)
         return YIELD_EXIT if state["status"] == "paused" and requested() else 0
 
 
