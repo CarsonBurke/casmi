@@ -20,6 +20,7 @@ POOL = pl.DataFrame({
     "src": ["list", "list", "list", "near", "near", "uniform", "uniform", "uniform", "uniform", "uniform"],
     "kind": [NEAREST, NEAREST, REACH_GEN] + [MINED] * 7, "owner": [7, 7, 7] + [-1] * 7,
     "row": [100, 101, 102, 200, 201, 300, 301, 302, 303, 304], "key": list("ABCDEFGHIJ"),
+    "prow": [-1, -1, -1, 50, 51, 60, 61, 62, 63, 64],
     "featurised": [True] * 9 + [False]})
 GROUPS_T = pl.DataFrame({"group": [3], "formula": ["C6H6O"], "pool": [1000]})
 
@@ -95,3 +96,15 @@ def test_tanimoto_max_over_uint64_words():
     fp = np.array([[0b1111, 0], [0b0011, 1]], np.uint64)
     of = np.array([[0b0011, 0], [0, 1]], np.uint64)
     assert np.allclose(tanimoto_max(fp, of), [2 / 4, 2 / 3])
+
+
+def test_a_hard_write_outside_the_catalogue_leaves_the_mass_whole():
+    """A write the catalogue lacks is listed as itself and stands for no pool row; one it holds is a pool row."""
+    writes = pl.DataFrame({"cand": [10, 11], "group": [3, 3], "src": ["write", "write"], "kind": [MINED, MINED],
+                           "owner": [-1, -1], "row": [400, 401], "key": ["W0", "W1"], "featurised": [True, True],
+                           "prow": [-1, 70]})
+    pool = pl.concat([POOL, writes.select(POOL.columns)])
+    budget = np.array([0, 0, 0, 4])
+    t, _ = round_lists(budget, pool, GROUPS_T, mg(c10=5.0, c11=4.0), hard_share=0.5)
+    assert t["row"].head(2).to_list() == [400, 401]
+    assert np.allclose(t["logw"].tail(2).to_numpy(), math.log(999 / 2))  # only the catalogued write leaves the mass

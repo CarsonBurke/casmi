@@ -22,11 +22,13 @@ mass of everything not listed (`objective.matching` adds `q_logw` after donor ce
 r's hard rows come from round r-1's network (round 0: a trained omni run), so each round trains on its
 predecessor's mistakes.
 
-The pool (`CataloguePool`). A formula's database identities: `IsomerStore`'s representative rows under the split's
-masks (no held-out structure or competitor) and off every blocked skeleton (kgroups' rule), uncut (no top-500
-retrieval). It is the one place a pool is read. A roster-backed pool (catalogue plus c2's writes, the shared served
-roster) implements the same methods and replaces it, so that writes enter both the hard set and the weighted mass.
-Until then kgroups' generated rows (its reach share) enter only as hard rows, and their mass is not corrected for.
+The pool (`ServedPool`): the shared served roster (`casmi.roster`, `data/roster/v1`), read rather than copied.
+Its catalogue is a formula's database identities, uncut (no top-500 retrieval): `IsomerStore`'s representative
+rows, the roster's own row ids, less the roster's training exclusion (`roster.TRAIN_EXCLUDE`: guard, embargo, the old
+split's held-out structures, eval's C3 truths), the split's masks and every blocked skeleton (kgroups' rules). Its
+writes are the served c2's for the training bags of a group's members (`Roster.writes`, in the truth's formula, not
+the truth), best rank first. A write outside the catalogue enters as a hard row alone: it is one of the pool's
+writes, listed as itself, and stands for no mass. kgroups' generated rows (its reach share) are the same.
 
 Draw (`draw`). Per training list group, a fixed sample of its pool, plus the pool's size. A training list group
 is one of kgroups' lists less S2's, with two or more training members after the series guard, and not of an
@@ -37,8 +39,9 @@ uniformly from the pool. Excluded is every row whose metric key is:
   - a held structure's (`casmi.data.held_panels`);
   - an S2 truth's;
   - a key of S1's lists, of the evaluation shortlists (`kgroups.a3_keys`, W1's) or of the external panel.
-A group's candidates are its guarded kgroups list rows (src "list", their kind kept) and the sample (src "near" and
-"uniform"). Queries: up to `members` training members (a fixed draw), each read through up to `spectra` of its
+A group's candidates are its guarded kgroups list rows (src "list", their kind kept), the sample (src "near" and
+"uniform") and up to `writes` of its writes (src "write"; under the same exclusions, and off every blocked skeleton
+where the catalogue lacks them). Queries: up to `members` training members (a fixed draw), each read through up to `spectra` of its
 training spectra (the guard's scans are not among them), against its truth and every candidate of its group.
 
 Store (`store`). kgroups' records in their rows, then the sample's records (`kpack.pack_store`). kgroups' rows keep
@@ -78,27 +81,57 @@ from casmi.e2s.ktrain import GROUPS, ROOT, SEL
 from casmi.omni.data import MINED, NEAREST, TRUTH
 
 EXTERNAL = ROOT / "data/splits/panel_enveda_ext_frozen.parquet"  # the Enveda-180 external panel: keys and formulas
-NEAR, UNIFORM_ROWS, MEMBERS, SPECTRA, HARD_SHARE = 32, 64, 3, 2, 0.5
+NEAR, UNIFORM_ROWS, WRITES, MEMBERS, SPECTRA, HARD_SHARE = 32, 64, 16, 3, 2, 0.5
+WRITER = "c2-served"
 
 
-class CataloguePool:
-    """The served same-formula pool over the structure catalogue (module docstring): what a roster-backed pool
-    replaces, method for method."""
+class ServedPool:
+    """The served same-formula pool, read from the shared roster (module docstring): its catalogue rows under the
+    training exclusions, and its writer's writes."""
 
-    def __init__(self):
+    def __init__(self, writer: str = WRITER):
         from casmi.e2s.isomers import STORE, IsomerStore
         from casmi.e2s.kgroups import SPLITS
+        from casmi.roster import TRAIN_EXCLUDE, Roster
 
         self.store = IsomerStore.open(STORE, SPLITS)
+        self.roster = Roster.open(store=self.store)
+        self.exclude, self.writer = TRAIN_EXCLUDE, writer
         self.anchors = self.store.anchors
         self.skels = self.store.blocked_skeletons()
 
     def allowed(self, rows: np.ndarray) -> np.ndarray:
-        """Per row, whether training may list it: unmasked and off every blocked skeleton (kgroups' rule for its
-        database rows, which covers the evaluation shortlists' structures whatever their stored keys)."""
-        ok = ~self.store.blocked[rows]
+        """Per row, whether training may list it: no role the roster excludes from training, unmasked, and off
+        every blocked skeleton (kgroups' rule for its database rows, which covers the evaluation shortlists'
+        structures whatever their stored keys)."""
+        ok = ((np.asarray(self.roster.roles[rows]) & self.exclude) == 0) & ~self.store.blocked[rows]
         ok[ok] = ~np.isin(self.store.skel[rows[ok]], self.skels)
         return ok
+
+    def writes(self, groups: np.ndarray, k: int, workers: int) -> pl.DataFrame:
+        """(group, prow, key, smiles, rank): per group of `groups`, the distinct writes (by metric key, best rank
+        first) of its members' training bags, in the truth's formula and not the truth, at most `k`. `prow` is the
+        catalogue row where the store holds the write (allowed rows only), else -1 (and the write off every blocked
+        skeleton)."""
+        from casmi.structure.digests import skeletons
+
+        bags = self.roster.queries("train").filter(pl.col("kgroup").is_in(pl.Series(groups).implode())
+                                                   & ~pl.col("kgroup_held")).select("qid", group="kgroup")
+        w = (self.roster.writes(self.writer).join(bags, on="qid")
+             .filter(pl.col("in_truth_formula") & ~pl.col("is_truth") & pl.col("metric_key").is_not_null()
+                     & (pl.col("metric_key") != ""))
+             .sort("group", "rank").unique(["group", "metric_key"], keep="first", maintain_order=True))
+        row = w["ident_row"].fill_null(-1).to_numpy().astype(np.int64)
+        ok = np.ones(len(row), bool)
+        inside = row >= 0
+        ok[inside] = self.allowed(row[inside])
+        out = w.select(pl.col("group").cast(pl.Int64), prow=pl.Series(row), key="metric_key", smiles="smiles",
+                       rank="rank").filter(pl.Series(ok))
+        out = out.filter(pl.int_range(pl.len()).over("group") < k)
+        gen = (out["prow"] < 0).to_numpy()
+        off = np.ones(out.height, bool)
+        off[gen] = ~np.isin(skeletons(out["smiles"].filter(pl.Series(gen)).to_list(), workers), self.skels)
+        return out.filter(pl.Series(off))
 
     def rows(self, formula: str) -> np.ndarray:
         """The formula's pool (store rows); empty if the catalogue has no such formula."""
@@ -125,8 +158,11 @@ class CataloguePool:
         return self.store.smiles(rows)
 
     def similarity(self, rows: np.ndarray, mols: np.ndarray) -> np.ndarray:
-        """Per row, its largest Tanimoto to any of `mols`."""
-        return tanimoto_max(np.asarray(self.store.fp[rows]), np.asarray(self.anchors.fp[mols]))
+        """Per row, its largest Tanimoto to any of `mols`; NaN for a row the catalogue lacks (-1)."""
+        out = np.full(len(rows), np.nan)
+        have = rows >= 0
+        out[have] = tanimoto_max(np.asarray(self.store.fp[rows[have]]), np.asarray(self.anchors.fp[mols]))
+        return out
 
 
 def tanimoto_max(fp: np.ndarray, of: np.ndarray) -> np.ndarray:
@@ -176,12 +212,12 @@ def load_groups(groups: Path):
     return Groups.load(held, groups, exclude), held, exclude
 
 
-def draw(out: Path, groups: Path = GROUPS, near: int = NEAR, uniform: int = UNIFORM_ROWS, members: int = MEMBERS,
-         spectra: int = SPECTRA, seed: int = 0, workers: int = 6, pool: CataloguePool | None = None,
+def draw(out: Path, groups: Path = GROUPS, near: int = NEAR, uniform: int = UNIFORM_ROWS, writes: int = WRITES,
+         members: int = MEMBERS, spectra: int = SPECTRA, seed: int = 0, workers: int = 4, pool: ServedPool | None = None,
          log=print) -> dict:
     """The draw (module docstring). Writes:
       - `out`/cands.parquet: cand, group, src, kind, owner, krow (a list candidate's kgroups row, else -1), prow (a
-        sampled candidate's pool row, else -1), key, smiles, tanimoto;
+        catalogue candidate's pool row, else -1), key, smiles, tanimoto;
       - `out`/groups.parquet: group, formula, pool (its size);
       - `out`/queries.parquet: qid, mol_id, group, spectra, truth_row (the member's kgroups list row);
       - draw.json: the counts it returns."""
@@ -192,7 +228,7 @@ def draw(out: Path, groups: Path = GROUPS, near: int = NEAR, uniform: int = UNIF
     log_t = lambda msg: log(f"[{time.monotonic() - t0:6.0f}s] {msg}")  # noqa: E731
     rng = np.random.default_rng((seed, 0x6D696E65))
     g, held, exclude = load_groups(groups)
-    pool = pool or CataloguePool()
+    pool = pool or ServedPool()
     formula = pl.read_parquet(groups / "members.parquet", columns=["mol_id", "formula"]).sort("mol_id")
     assert (formula["mol_id"].to_numpy() == g.mol_id).all()
     formula = formula["formula"].to_numpy()
@@ -248,6 +284,12 @@ def draw(out: Path, groups: Path = GROUPS, near: int = NEAR, uniform: int = UNIF
                   < pl.when(pl.col("src") == "near").then(near).otherwise(uniform))
          .drop("order"))
     p = p.with_columns(smiles=pl.Series(pool.smiles(p["prow"].to_numpy()), dtype=pl.String))
+    w = pool.writes(np.array([i[0] for i in info]), 2 * writes, workers)
+    counts["writes_offered"] = w.height
+    w = (w.filter(~pl.col("key").is_in(pl.Series(banned).implode()))
+         .join(own, on=["group", "key"], how="anti").join(p.select("group", "key"), on=["group", "key"], how="anti")
+         .filter(pl.int_range(pl.len()).over("group") < writes))
+    p = pl.concat([p, w.select("group", "prow", src=pl.lit("write"), key="key", smiles="smiles")], how="diagonal")
     lt = pl.concat(lists)
     lt = lt.with_columns(smiles=pl.Series(smiles[lt["krow"].to_numpy()].tolist(), dtype=pl.String))
     log_t(f"{p.height} sampled; similarities and queries")
@@ -283,9 +325,11 @@ def draw(out: Path, groups: Path = GROUPS, near: int = NEAR, uniform: int = UNIF
                "cells": int((per_q["len"] + 1).sum()), "instances": int(((per_q["len"] + 1) * per_q["n"]).sum()),
                "new_smiles": p["smiles"].n_unique(), "pool_median": float(gt["pool"].median()),
                "tanimoto_median": {s: p.filter(pl.col("src") == s)["tanimoto"].median() for s in ("near", "uniform")},
+               "write_groups": w["group"].n_unique(), "writes_in_catalogue": int((w["prow"] >= 0).sum()),
                "seconds": time.monotonic() - t0,
-               "config": {"near": near, "uniform": uniform, "members": members, "spectra": spectra, "seed": seed,
-                          "groups": str(groups), "pool": type(pool).__name__}}
+               "config": {"near": near, "uniform": uniform, "writes": writes, "members": members, "spectra": spectra,
+                          "seed": seed, "groups": str(groups), "pool": type(pool).__name__,
+                          "roster": str(pool.roster.path), "writer": pool.writer}}
     (out / "draw.json").write_text(json.dumps(counts, indent=1) + "\n")
     log(json.dumps(counts))
     return counts
@@ -407,9 +451,10 @@ def round_lists(budget: np.ndarray, pool: pl.DataFrame, groups_t: pl.DataFrame, 
         m = min(b - hard.height, rest.height)
         stats["groups_short_uniform"] += int(m < b - hard.height)
         uni = rest[np.sort(rng.choice(rest.height, m, replace=False))]
-        # The pool rows the hard set takes out of the mass the uniform rows stand for: every catalogue row (all
-        # but kgroups' generated ones).
-        n_rest = size[grp] - int((hard["kind"] != REACH_GEN).sum())
+        # The pool rows the hard set takes out of the mass the uniform rows stand for: its catalogue rows (kgroups'
+        # rows but its generated ones, and sampled rows the catalogue holds; not writes it lacks).
+        catalogue = pl.when(pl.col("src") == "list").then(pl.col("kind") != REACH_GEN).otherwise(pl.col("prow") >= 0)
+        n_rest = size[grp] - int(hard.select(catalogue.sum()).item())
         logw = math.log(max(n_rest, m) / m) if m else 0.0
         first = (pl.col("kind") == NEAREST) & (pl.int_range(pl.len()).over("owner", "kind") == 0)
         out.append(pl.concat([
