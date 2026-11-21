@@ -37,6 +37,7 @@ EDGES = (1, 2, 4, 8, 12, 16, 24, 32, 48, 80, 128, 256, 512)
 S_CHOICES = (1, 2, 3, 4, 5, 6)
 K_CHOICES = (1, 2, 4, 8)
 S_EVAL, K_EVAL = 12, 8
+S_MAX = max(S_EVAL, *S_CHOICES)  # scan slots of the pooled logits, fixed so no shape depends on the batch's S
 CKPT_S = 240
 EVAL = ("bench_rivals_v2", "bench_drop_v2", "np-series_drop_v2", "np-series_rivals_v2", "np-series_rivals_served_v2",
         "enveda-series_rivals_served_v2")
@@ -52,8 +53,16 @@ class DeviceLists:
         self.device = device
 
     def batch(self, ids: np.ndarray, twin: np.ndarray, s: int, k: int, c_pad: int, gen: torch.Generator):
-        """Unit, candidate and reference rows of lists `ids` (twins mask the truth's candidate)."""
+        """Unit, candidate and reference rows of lists `ids` (twins mask the truth's candidate).
+
+        Every dynamic size is at least 2, so one dynamic compile serves every batch (a size-1 dimension is
+        specialised by the compiler): k = 1 is two identical draws (the pooling is a weighted mean, so the same
+        reference twice reads as once), one candidate pads to two (masked), one list is duplicated (the caller
+        keeps the first `len(ids)` outputs)."""
         dev = self.device
+        if len(ids) == 1:
+            ids, twin = np.repeat(ids, 2), np.repeat(twin, 2)
+        c_pad = max(c_pad, 2)
         ids_t = torch.as_tensor(ids, device=dev)
         n_q = torch.as_tensor(np.minimum(self.n_q[ids], s), device=dev)
         unit_list = torch.repeat_interleave(torch.arange(len(ids), device=dev), n_q)
@@ -79,6 +88,8 @@ class DeviceLists:
         v = torch.rand(cand.shape, device=dev, generator=gen)
         j = torch.arange(k, device=dev)
         pos = ((v[..., None] + j / k) % 1.0 * nr[..., None]).long().clamp(max=(nr[..., None] - 1).clamp(min=0))
+        if k == 1:
+            pos = pos.expand(*pos.shape[:-1], 2)
         r_row = torch.where(cand_mask[..., None], self.r_rows[(r0[..., None] + pos).clamp(max=len(self.r_rows) - 1)], -1)
         return q_row, r_row[unit_list], cand_mask[unit_list], unit_list, unit_pos, target
 
@@ -111,11 +122,22 @@ def plan_batches(ids: np.ndarray, twin: np.ndarray, n_c: np.ndarray, rng: np.ran
 def forward(model, peaks, dl, batch, gen, align_fn=align):
     ids, twin, s, k, c_pad = batch
     q_row, r_row, cand_mask, unit_list, unit_pos, target = dl.batch(ids, twin, s, k, c_pad, gen)
+    for t, dims in ((q_row, (0,)), (r_row, (0, 1, 2)), (cand_mask, (0, 1)), (unit_list, (0,)), (unit_pos, (0,))):
+        for d in dims:
+            torch._dynamo.mark_dynamic(t, d)
     cell, pair, cats = align_fn(peaks, q_row, r_row)
     qf = query_features(peaks, q_row)
     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=peaks.mz.is_cuda):
-        logits = model(cell, pair, cats, qf, cand_mask, unit_list, unit_pos, len(ids), s)
-    return logits, target
+        logits = model(cell, pair, cats, qf, cand_mask, unit_list, unit_pos, len(target), S_MAX)
+    return logits[: len(ids)], target[: len(ids)]
+
+
+def compiled(model, enabled: bool):
+    """The model and the alignment, compiled once with dynamic shapes (inductor's FX and autograd caches persist
+    under TORCHINDUCTOR_CACHE_DIR, so a resumed slice reloads instead of recompiling)."""
+    if not enabled:
+        return model, align
+    return torch.compile(model, dynamic=True), torch.compile(align, dynamic=True)
 
 
 def epoch_lists(meta: pl.DataFrame, label: np.ndarray, n_c: np.ndarray, train_mask: np.ndarray, rng):
@@ -131,7 +153,7 @@ def epoch_lists(meta: pl.DataFrame, label: np.ndarray, n_c: np.ndarray, train_ma
 
 
 def fit(out: Path, epochs: int, lr: float, seed: int, device: torch.device, limit_lists: int | None = None,
-        time_budget: float | None = None) -> None:
+        time_budget: float | None = None, compile_cpu: bool = False) -> None:
     out.mkdir(parents=True, exist_ok=True)
     t_start = time.time()
     lists = Lists.load(LISTS / "train_v2")
@@ -171,8 +193,7 @@ def fit(out: Path, epochs: int, lr: float, seed: int, device: torch.device, limi
         step, e0, b0, log = st["step"], st["epoch"], st["batch"], st["log"]
         print(f"resumed at epoch {e0} batch {b0} step {step}", flush=True)
     cuda = device.type == "cuda"
-    cmodel = torch.compile(model, dynamic=True) if cuda else model
-    calign = torch.compile(align, dynamic=True) if cuda else align
+    cmodel, calign = compiled(model, cuda or compile_cpu)
     gen = torch.Generator(device=device)
     last_ck = time.time()
 
@@ -213,7 +234,7 @@ def fit(out: Path, epochs: int, lr: float, seed: int, device: torch.device, limi
                 save(e, bi + 1)
                 print(f"time budget reached at epoch {e} batch {bi + 1}", flush=True)
                 return
-        val = evaluate(model, peaks, dl, np.flatnonzero(is_val & (n_c > 0)), lists.label, n_c, device)
+        val = evaluate(cmodel, peaks, dl, np.flatnonzero(is_val & (n_c > 0)), lists.label, n_c, device, calign)
         log.append({"epoch": e, "train_loss_sampled": tot / max(n, 1), "seconds": time.time() - t0, **val})
         print(json.dumps(log[-1]), flush=True)
         save(e + 1, 0)
@@ -223,22 +244,23 @@ def fit(out: Path, epochs: int, lr: float, seed: int, device: torch.device, limi
 
 
 @torch.no_grad()
-def predict(model, peaks, dl, ids: np.ndarray, n_c: np.ndarray, device) -> dict[int, np.ndarray]:
+def predict(model, peaks, dl, ids: np.ndarray, n_c: np.ndarray, device, align_fn=align) -> dict[int, np.ndarray]:
     """Logits (null first) per list id."""
     model.eval()
     gen = torch.Generator(device=device)
     gen.manual_seed(12345)
     out = {}
     for batch in plan_batches(ids, np.zeros(len(ids), bool), n_c, np.random.default_rng(0), train=False):
-        logits, _ = forward(model, peaks, dl, batch, gen)
+        logits, _ = forward(model, peaks, dl, batch, gen, align_fn)
         lg = logits.float().cpu().numpy()
         for j, l in enumerate(batch[0]):
             out[int(l)] = lg[j, : 1 + n_c[l]]
     return out
 
 
-def evaluate(model, peaks, dl, ids, label, n_c, device) -> dict:
-    pred = predict(model, peaks, dl, ids, n_c, device)
+def evaluate(model, peaks, dl, ids, label, n_c, device, align_fn=align) -> dict:
+    pred = predict(model, peaks, dl, ids, n_c, device, align_fn)
+    model.train()
     loss, top1_c1, null_c2, n1, n2 = 0.0, 0, 0, 0, 0
     for l, lg in pred.items():
         t = label[l] + 1
@@ -252,16 +274,17 @@ def evaluate(model, peaks, dl, ids, label, n_c, device) -> dict:
     return {"val_loss": loss / max(len(pred), 1), "val_c1_top1": top1_c1 / max(n1, 1), "val_c2_null_top": null_c2 / max(n2, 1)}
 
 
-def score(out: Path, device: torch.device, names=EVAL, limit: int | None = None) -> None:
+def score(out: Path, device: torch.device, names=EVAL, limit: int | None = None, compile_cpu: bool = False) -> None:
     """Raw logits of every evaluation list: <name>.parquet (li, ci; ci = -1 the null row)."""
     peaks = Peaks.from_store(store.arrays(), P, device)
     model = Reader().to(device)
     model.load_state_dict(torch.load(out / "model.pt", map_location=device))
+    cmodel, calign = compiled(model, device.type == "cuda" or compile_cpu)
     for name in names:
         lists = Lists.load(LISTS / name)
         n_c = np.diff(lists.c_off)
         dl = DeviceLists(lists, device)
-        pred = predict(model, peaks, dl, np.arange(min(len(lists), limit or len(lists))), n_c, device)
+        pred = predict(cmodel, peaks, dl, np.arange(min(len(lists), limit or len(lists))), n_c, device, calign)
         li = np.concatenate([np.full(len(v), k) for k, v in sorted(pred.items())])
         ci = np.concatenate([np.arange(len(v)) - 1 for _, v in sorted(pred.items())])
         lg = np.concatenate([v for _, v in sorted(pred.items())])
@@ -279,15 +302,16 @@ def main() -> None:
     ap.add_argument("--device", default="cuda")
     ap.add_argument("--limit-lists", type=int)
     ap.add_argument("--time-budget", type=float, help="seconds; checkpoint and stop when exceeded")
+    ap.add_argument("--compile-cpu", action="store_true", help="compile on CPU too (path test of the compiled run)")
     ap.add_argument("--limit-eval", type=int, help="score only the first N lists of each evaluation set (path test)")
     a = ap.parse_args()
     device = torch.device(a.device)
     if a.what == "fit":
-        fit(a.out, a.epochs, a.lr, a.seed, device, a.limit_lists, a.time_budget)
+        fit(a.out, a.epochs, a.lr, a.seed, device, a.limit_lists, a.time_budget, a.compile_cpu)
         if (a.out / "model.pt").exists():
-            score(a.out, device, limit=a.limit_eval)
+            score(a.out, device, limit=a.limit_eval, compile_cpu=a.compile_cpu)
     else:
-        score(a.out, device, limit=a.limit_eval)
+        score(a.out, device, limit=a.limit_eval, compile_cpu=a.compile_cpu)
 
 
 if __name__ == "__main__":
