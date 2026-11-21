@@ -297,8 +297,9 @@ def write_candidates(out: Path, rows: pl.DataFrame, tokens: tuple[str, ...], ran
     row gives its SMILES): each one's canonical spelling and `random` random ones in the vocabulary `tokens`, RDKit
     once per structure. `formulas`: also each structure's element counts from the rows' `formula`. `spelled`: the
     rows' SMILES are canonical spellings already (no RDKit, no random ones). `drawing`: each structure is spelled
-    from its `casmi.chem.canonical_drawing`, whatever source drew it (a list mixing sources), its tautomers
-    enumerated up to `max_tautomers` (`casmi.chem.tautomer_enumerator`; all by default).
+    from its `casmi.chem.drawing_smiles`, whatever source drew it (a list mixing sources), its tautomers enumerated
+    up to `max_tautomers` (`casmi.chem.tautomer_enumerator`; all by default), through the drawings every run shares
+    (`casmi.chem.CanonicalDrawings`: drawn with `workers` processes where no run has drawn the structure yet).
 
     The spellings are written as they finish, `chunk` structures a part, to `out/parts/` (removed once the store is
     written), and each part is logged to stderr: a stopped build resumes from its parts where the structures and rules
@@ -321,7 +322,14 @@ def write_candidates(out: Path, rows: pl.DataFrame, tokens: tuple[str, ...], ran
     if todo:
         smiles = t["smiles"].to_list()
         bounds = [(k, k * chunk, min((k + 1) * chunk, len(t))) for k in todo]
-        tasks = ((i, smiles[i], random) for _, a, b in bounds for i in range(a, b))
+        if drawing:  # the parts' structures only: those of finished parts are spelled already
+            from casmi.chem import CanonicalDrawings
+
+            rows = [i for _, a, b in bounds for i in range(a, b)]
+            drawn = dict(zip(rows, CanonicalDrawings(max_tautomers).drawings([smiles[i] for i in rows], workers), strict=True))
+            tasks = ((i, smiles[i], random, drawn[i]) for _, a, b in bounds for i in range(a, b))
+        else:
+            tasks = ((i, smiles[i], random) for _, a, b in bounds for i in range(a, b))
         start, done = time.monotonic(), 0
         with mp.get_context("forkserver").Pool(workers, _init_spell, (tokens, drawing, max_tautomers)) as pool:
             results = pool.imap(_encode if spelled else _spell, tasks, chunksize=64)  # in order: a part as it completes
