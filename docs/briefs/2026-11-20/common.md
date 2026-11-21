@@ -560,9 +560,12 @@ Rules:
    by creation date.
 
 ## omni reads at fp16 or fp32, never bf16 (lead, 2026-11-21; omni2's fp16-gate arbitration)
-Two bf16 reads of omni-kin2 on the same 128-query panel disagree by .0066 MRR@25 (7 queries), which is above our
-decision bars. fp16 sits about 9x closer to fp32 (score |diff| median .0008 against bf16's .0074, p99 .007 against
-.059), and kaggle's 982efda fp16 read matches fp32 on every query (mlq 22577). Rules:
+bf16 reads are deterministic for fixed code and batch shapes: a same-day bf16 re-read of W1 matched its first read
+to a median 2.4e-7. They shift with any change to code or layout, though. Two bf16 reads of omni-kin2 on the
+128-query enveda-s1 panel, 11-20 and 11-21, with size-classed read shapes and a merge in between, disagree by .0066
+MRR@25 (7 queries), which is above our decision bars. fp16 sits about 9x closer to fp32 (score |diff| median .0008
+against bf16's .0074, p99 .007 against .059), and kaggle's 982efda fp16 read matches fp32 on every query (mlq 22577).
+Rules:
 1. Omni dev, panel and reference reads use fp16 (the serving precision, the default since 3894180) or fp32 (the
    arbiter). Never bf16.
 2. Every omni read made before b598b23 (11-20 21:49), and every `auto` read from then until 3894180 (11-21 10:38),
@@ -570,5 +573,7 @@ decision bars. fp16 sits about 9x closer to fp32 (score |diff| median .0008 agai
    baseline; re-read it at fp16 or fp32. The omni128 qualification reference now is
    data/e2s/omni/enveda-s1/scores/omni-kin2-fp32now_channels.parquet.
 3. A model trained on omni channels (a stage-2 ranker) states its channels' precision. S2o-nbL's
-   (cands_omni-kin2.parquet, 11-20 21:01) are bf16. The skew against fp16 serving is being measured; see the lead's
-   note on the next refit.
+   (cands_omni-kin2.parquet, 11-20 21:01) are bf16. Served against fp16 channels, the skew is negligible: board-mix
+   +.0002 (SE .0004), every pool and class cell within 1.3 SE of zero (shipped fold boosters re-scored out of fold on
+   the 787k W1 rows that have an fp16 read; data/tmp/omni2_20261121/skew/). Raw scores without + 2q move more (np C2
+   -.011, SE .006), and + 2q absorbs it. Refits train on fp16 channels anyway.
