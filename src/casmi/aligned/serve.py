@@ -375,7 +375,7 @@ FLAGS = ("in_pubchem", "in_coconut", "in_lotus", "generated")  # the ranking's p
 @dataclass(frozen=True)
 class SlotFill:
     """What `slot_fill` adds to `interleave`: the independent writer's run, the scorer's weights
-    (`casmi.absent.slotfill.Weights`), and F0's per-row bag log-likelihood (qid, ik14, f0) where the weights read F0."""
+    (`casmi.absent.slotfill.Weights`), and F0's weights (`casmi.one.fserve.export`'s file) where the weights read F0."""
 
     aprime: Path
     weights: Path
@@ -503,12 +503,33 @@ def served_slot_fill(fill: SlotFill, queries: pl.DataFrame, spectra: SpectrumSto
                 .select(*KEYS, "smiles", "formula"))
     a_made, read_made = likelihoods(aprime, inserted, work / "aprime_written", workers, spelled=True)
     raw = raw.join(pl.concat([a_rows, a_made]).select(*KEYS, a="writer"), on=KEYS, how="left", validate="1:1")
-    f0 = pl.read_parquet(fill.f0, columns=[*KEYS, "f0"]) if fill.f0 is not None else pl.DataFrame(schema={**raw.select(KEYS).schema, "f0": pl.Float64})
-    raw = raw.join(f0.cast({"qid": raw.schema["qid"]}), on=KEYS, how="left", validate="1:1")
+    report = {"distinct": report, "aprime": {"run": str(Path(fill.aprime).resolve()), "step": aprime.step, "rows": read_rows,
+                                             "written": read_made}}
+    device = aprime.device
+    del aprime
+    if fill.f0 is None:
+        raw = raw.with_columns(f0=pl.lit(None, pl.Float64))
+    else:  # every kept row: F0's gaps and ranks are to the query's best row of any kind
+        f0, report["f0"] = served_f0(fill.f0, raw, queries, spectra, device, work / "f0", workers)
+        raw = raw.join(f0, on=KEYS, how="left", validate="1:1")
     raw.write_parquet(work / "slot_fill.parquet")
     filled, fill_report = slot_filled(out, raw, fill.weights)
-    return filled, fill_report | {"distinct": report, "aprime": {"run": str(Path(fill.aprime).resolve()), "step": aprime.step,
-                                                                 "rows": read_rows, "written": read_made}}
+    return filled, fill_report | report
+
+
+def served_f0(weights: Path, rows: pl.DataFrame, queries: pl.DataFrame, spectra: SpectrumStore, device, work: Path,
+              workers: int) -> tuple[pl.DataFrame, dict]:
+    """(qid, ik14, f0) of `rows` (qid, ik14, smiles): F0's log-likelihood of each row summed over its query's spectra
+    (`casmi.one.fserve`), and the read's report."""
+    import torch
+
+    from casmi.one import fserve
+
+    torch.cuda.empty_cache()
+    tic = time.monotonic()
+    model, step = fserve.load(weights, device)
+    f0, report = fserve.f0_scores(rows.select(*KEYS, "smiles"), queries, spectra, model, device, work, workers)
+    return f0, report | {"weights": str(Path(weights).resolve()), "step": step, "seconds": time.monotonic() - tic}
 
 
 def served_answers(ranked: pl.DataFrame, queries: pl.DataFrame, spectra: SpectrumStore, run: Path, policy: str, weight: float,
@@ -608,7 +629,7 @@ def main() -> None:
     ap.add_argument("--bias", type=float, default=BIAS, help="interleave: added to a written structure's score")
     ap.add_argument("--aprime", type=Path, help="slot_fill: the independent writer's run directory (its best.pt)")
     ap.add_argument("--slot-fill", type=Path, help="slot_fill: the scorer's weights (`casmi.absent.place --fit`)")
-    ap.add_argument("--f0", type=Path, help="slot_fill: F0's bag log-likelihood per row (qid, ik14, f0), if the weights read F0")
+    ap.add_argument("--f0", type=Path, help="slot_fill: F0's weights (`casmi.one.fserve export`), if the slot fill reads F0")
     ap.add_argument("--work", type=Path, required=True, help="intermediate files and report.json")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--out", type=Path, required=True, help="the answers' table: qid, ik14, smiles, score")

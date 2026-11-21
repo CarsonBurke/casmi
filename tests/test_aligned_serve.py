@@ -344,7 +344,7 @@ def test_slot_fill_refills_the_hypothesis_slots_of_the_interleave_by_the_indepen
                                                               smiles=pl.col("ik14").replace_strict(smiles))
     monkeypatch.setattr(serve, "likelihoods", likelihoods)
     monkeypatch.setattr(serve, "written", lambda served, formulas, draws, work, workers: (made, {"decoded_queries": 2}))
-    monkeypatch.setattr(serve.Served, "load", classmethod(lambda cls, run, *a: SimpleNamespace(step=1, run=run)))
+    monkeypatch.setattr(serve.Served, "load", classmethod(lambda cls, run, *a: SimpleNamespace(step=1, run=run, device=None)))
     (tmp_path / "run").mkdir()
     Weights.of("t", ("a_gap",), np.array([1.0]), np.zeros(1), np.ones(1), 0.1, {}).save(tmp_path / "w.json")
     fill = serve.SlotFill(tmp_path / "aprime", tmp_path / "w.json")
@@ -372,3 +372,22 @@ def test_slot_fill_refills_the_hypothesis_slots_of_the_interleave_by_the_indepen
     assert "a3" not in raw["ik14"]
     with pytest.raises(ValueError, match="provenance"):
         serve.served_answers(t.drop("generated"), *common[1:], tmp_path / "work2", 1, fill=fill)
+    with pytest.raises(ValueError, match="F0"):  # weights that read F0 need F0's
+        Weights.of("t", ("f0_gap",), np.array([1.0]), np.zeros(1), np.ones(1), 0.1, {}).save(tmp_path / "wf.json")
+        serve.served_answers(*common, tmp_path / "work3", 1, fill=serve.SlotFill(tmp_path / "aprime", tmp_path / "wf.json"))
+    asked = []
+
+    def f0_scores(rows, queries, spectra, model, device, work, workers):
+        asked.append(sorted(rows["ik14"].to_list()))
+        return rows.select("qid", "ik14").with_columns(f0=-pl.col("ik14").replace_strict(a, default=0.0)), {"rows_scored": rows.height}
+
+    import casmi.one.fserve as fserve
+
+    monkeypatch.setattr(fserve, "load", lambda path, device: (None, 4737))
+    monkeypatch.setattr(fserve, "f0_scores", f0_scores)
+    out, report = serve.served_answers(*common, tmp_path / "work4", 1,
+                                       fill=serve.SlotFill(tmp_path / "aprime", tmp_path / "wf.json", tmp_path / "f0.pt"))
+    assert asked == [sorted(["a1", "b1", "a2", "c1", "c2", "d1", "w1", "w2", "b2", "w3", "w4"])]  # every kept row
+    assert report["slot_fill"]["f0"]["step"] == 4737 and report["slot_fill"]["coverage"]["f0"] == 1.0
+    for qid in (0, 1):  # F0 here is -A′: the hypotheses now run the other way
+        assert [k for k in order(out, qid) if k in hyp] == sorted((k for k in order(before, qid) if k in hyp), key=lambda k: a[k])
