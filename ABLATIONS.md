@@ -22404,4 +22404,4 @@ Regime: strict HELD_EXCLUDE, bench v3 dev, stand-in population at .198, paired 9
 - Every existing channel's kind signal on the failures is AUC .54-.70. The gate's .72-.75 is about what they jointly carry.
 - Nothing already computed separates kinds on the queries where it would pay. New evidence would have to be a new measurement, not a re-weighting of F0, omni or libmatch outputs.
 
-**Host cost.** CPU only, 0 GPU. The cgroup watcher polled a path that did not exist, so peak and CPU were not captured. The jobs ran under a 2 GB cap without hitting it, about 4 min wall for gate_bins.
+**Host cost.** CPU only, 0 GPU. The cgroup watcher polled a path that did not exist, so peak and CPU were not captured. The jobs ran under a 2 GB cap without hitting it; wall time was not measured.
