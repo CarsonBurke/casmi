@@ -1808,3 +1808,8 @@ truth-formula slice and the full pub C2 truth-formula slice.
 The panel receipt binds the input release, model and each
 part's bytes. [Reader](../scripts/prior2/legacy_read.py) ·
 [Receipt](../data/tmp/prior2_20261121/model-v1/legacy.json).
+
+`data/tmp/prior2_20261121/model-v1/librival.json` holds the fixed NP
+C2 librival pair diagnostic. It joins librival's frozen metric keys
+to the signed prior2 ordinal scores and reports pair preferences and
+obscurity across aliases. [Reader](../scripts/prior2/librival_handoff.py).
