@@ -24205,3 +24205,16 @@ For kaggle (22535/22540): serving would canonicalise the tautomers of every stag
   - A `key` column given by the caller is used instead (d1242f5).
 - **Parity.** Rebuilding the metric-key analog table with the filter reproduces `anb_mk.parquet` exactly: 0 differing rows on every feature (`anb_ownkeys.py`; 432 CPU-s, 6.1 GiB scope peak).
   - Training and serving therefore need no refit for it: S2o-nbL-mk's table is what the filtered code computes.
+
+### 2026-11-21 · omni-full: ref_lr handed to ranker as a release-train component · hand-off
+
+Lead 80b7508d: hold LR, don't drop it.
+- **Why.** Its value turns on NP-database membership: a gain for non-members, NP rivals pushed up for members. At an effective L2 of about 1,500 the incumbent recipe's trees can barely learn that interaction.
+- **Plan.** ranker re-reads it under the winning recipe, beside the membership-gated analog arm.
+- **Tables** (`lr_component.py`), each row-aligned with `readout/cands_omni-kin2.parquet` (qid, ik14, in its order, 1,371,319 rows):
+  - `data/tmp/omnifull_20261120/components/ref_lr/score.parquet` scores every row.
+  - `fit.parquet` is the guarded copy, for training rows only: every LR read through a held-panel reference removed.
+- **Columns.** Both names are in `casmi.rank.SCORES` and readout family LR.
+  - `ref_lr`: the row's metric-key LR. 10,596 rows, 203 of them truths; fit copy 9,105 / 149.
+  - `ref_lr_nm`: `ref_lr` on rows in neither COCONUT nor LOTUS, null on members, the membership-gated variant. 5,122 rows, 79 truths; fit copy 4,708 / 56.
+- The provisional incumbent-recipe read of `ref_lr` is in "S2o-nbL refit, the metric-key self-match fix and the LR feature · results".

@@ -97,8 +97,9 @@ SCORES = ("prior", "inv_mean", "inv_max", "xe_mean", "xe_max", "joint_mean", "jo
           # formula-conditioned structure prior, for a readout over the channels (`scripts/omni/readout.py`).
           "omni_total", "omni_ll", "omni_r_cell", "omni_r_list", "omni_prior", "omni_spec_max", "omni_spec_mean",
           "omni_spec_min", "c2_q", "c2_pmi", "c2_prior", "lm_llr",
-          # librival's continuous library likelihood ratio per metric key (`scripts/omni/readout.py`, `ref_lr`).
-          "ref_lr",
+          # librival's continuous library likelihood ratio per metric key (`scripts/omni/readout.py`, `ref_lr`), and
+          # the same on rows in neither COCONUT nor LOTUS alone (`ref_lr_nm`).
+          "ref_lr", "ref_lr_nm",
           # The analog features with the candidate's own structure withheld, and the self-match they leave out
           # (`casmi.analogs.analog_features(withhold_own=True)`).
           "anb_max", "anb_wmean", "anb_t1", "anb_tmax5", "ana_self",
