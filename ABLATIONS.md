@@ -24038,3 +24038,19 @@ Fitted q weights by fold:
 - **Third prediction fails, in the opposite direction.** Unrelated winners carry less literature than the truth: median log_pc_literature gap −1.8 (omni_total) / −1.0 (S2o-nbL), against −1.8 / 0 for related losses. Unrelated wins are not prior-driven.
 - **Size.** Fixing all 50 S2o-nbL unrelated losses would add at most .056 to pub C2 RR. The record-noise excess accounts for roughly .01–.018 of that.
 - **Verdict.** The unrelated half of omni's pub losses is enriched for doubtful records: about a quarter to a third excess noise, from formula fit and precursor error. About two-fifths have labels corroborated as often as won queries, so those are true scorer losses that literature does not explain. On np C2, npchem's 11 of 113 are too few to read this way.
+
+**Addendum: the drawing-count and pub-noise reads by stratum, without a board number** (common.md d119b47; `dleak2.py` rerun → `dleak/canonical_strata.json`, `pubnoise_npdb.py`). The board numbers in the two entries above (−.0012, −.142, ".056 of pub C2") are superseded by these strata. Host: about 2 CPU-min, peak 2.2 GiB.
+- **Canonical-drawing re-read**, paired with 95% intervals. Best-of-spellings (R0) is primary; one representative per key (R1) is the bound.
+
+  | stratum | n | R2 − R1 (features over drawings) | R1 − R0 (best-of-spellings) |
+  |---|---|---|---|
+  | np, truth NP-db member | 153 | +.003 [−.011, .017] | −.301 [−.371, −.230] |
+  | np, non-member | 95 | −.002 [−.017, .014] | −.092 [−.150, −.040] |
+  | Enveda-180 (all non-members) | 628 | +.0002 [−.0007, .0011] | +.0004 [.000, .001] |
+  | pub, NP-db member | 902 | −.0047 [−.0079, −.0017] | −.061 [−.077, −.044] |
+  | pub, non-member | 438 | −.004 [−.011, .003] | −.044 [−.062, −.026] |
+
+  - By class, R2 − R1: np C1/C2/C3 +.012 / −.0003 / −.002; e180 C2/C3 −.0001 / +.0004; pub C1/C2/C3 −.011 [−.022, −.003] / −.003 [−.007, −.0005] / −.003.
+  - Recomputing features on one drawing per key moves nothing on np or e180. It costs pub NP-db members .005 and pub C1 .011. That is a small, real pub path through the formula-level counts, and it runs in the direction of a feature that sees the truth's extra drawings.
+  - The best-of-spellings dependence is concentrated in np NP-db members (−.30). e180 has none, because its keys carry one drawing.
+- **Pub unrelated-rival read by truth NP-db membership.** 768 of the 769 pub C2 queries have an NP-db member truth, so every one of the 97 (omni_total) and 78 (S2o-nbL) unrelated top rivals sits in the member stratum. With C2-only control thresholds, the noise excess is .39 [.27, .51] (omni_total) and .32 [.17, .46] (S2o-nbL); corroborated shares are .43 / .44. The non-member pub stratum cannot be read at C2 (n = 1).
