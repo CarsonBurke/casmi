@@ -23724,3 +23724,53 @@ The lead approved (i) an identifiability bound and (ii) a second model family, b
 The npchem/prior2 conflict, settled (inline check, no script kept). In every multi-drawing bag (np C2 60/60, pub C2 110/110), every truth spelling canonicalises to the bag's one answer key, both under `chem.metric_key` and under the official scorer's `canonicalize_smiles_to_ik14`. The latter is RDKit TautomerEnumerator then InChIKey14, with no stereo strip, run at the scorer's pinned RDKit 2026.03.3 (`docs/history/casmi-mean-reciprocal-rank.ipynb`). The spellings are tautomers with distinct standard InChIKeys: keto/enol, amide/imidic acid, quinoid. Examples are qid 20 (valsartan) and qid 123 (lasalocid). So prior2's one metric-key truth per bag is right. npchem's "the metric key does not merge them" is wrong for these bags.
 
 The scorer gives 1/position of the first guess whose canonical key matches, so it credits any spelling. In a key-deduplicated submission, the key's slot is its best spelling. Every truth spelling here is a retrieved pool row. Best-of-drawings, bench's rule, is therefore the correct metric, and the panels keep it. 10c5d13's open question is answered: the canonical-drawing read (omni .231, ranker .871) is a pessimistic bound, not the like-for-like number. The as-issued .276 and .898 stand. The truth keys' surplus of spellings (2.65 against 1.07 per rival key in np C2) is a real test-time property of these molecules in the database.
+
+### 2026-11-21 · omni-full: identifiability bound, red-team corrections, and npchem's evidence decomposition · pre-registration
+
+**First-pass results (ca9171a's design; not yet the reading).** ebound and cfrag ran: `data/tmp/omnifull_20261120/{ebound,cfrag,cfrag_chk}.py`, about 90 CPU-s in total.
+- Oracle B NP-like pair confusion .112 against synthetic .013. omni's beat rate on the same pairs is .085 against .003.
+- Member gaps: oracle B +.059, omni +.113.
+- cfrag gap +.205 (syn .30, NP .094).
+
+A red team found no join or index bug, but the reading does not stand as computed:
+- 77% of the oracle's NP confusion comes from sparse queries whose truth reference matches at ≤ .3, 14 of them zero-against-zero ties scored as full confusion. With ties counted half the NP/synthetic ratio is about 4-5×, not 8×.
+- 65% of omni's NP-like pair losses (20 of 31) are on pairs the oracle never confuses. The concentration ratio's member-clustered interval is [0.8, 4.8].
+- The registered gap ratio moves with aggregation and deduplication: .47 to .72 against the .52 reported. Near-duplicate cross-library references (similarity > .99, mirrored records) reach 43% of NP-like queries and 32% of synthetic ones.
+- Generic Murcko scaffolds keep sugar rings, so the typing put glycoside regio-isomers under "different scaffold".
+- cfrag's NP-like weakness is unexplained spectrum. Its explained share is .37 for NP-like against .57 for synthetic, its NP-like losses are to unrelated rivals while omni's are to close ones, and its Jaccard with omni (.61) is at the independence value (.59). cfrag is no evidence for identifiability.
+- cfrag skipped 33 NP-like queries that had only Na, NH4 or formate adducts.
+
+**Corrected bound** (`ebound2.py`; the population, oracle definition and reading rule of ca9171a are unchanged).
+- Ties count half in every comparison.
+- References with similarity > .99 to x are dropped for every candidate: mirrored records of x itself, or of another molecule's spectrum.
+- The primary aggregation pools per member: a candidate's score is its mean over the member's queries of its best reference's similarity. This puts the oracle on omni's footing, since omni's u pools the member's spectra. The per-query mean is reported beside it.
+- omni's comparator uses B's own rival coverage.
+- Intervals come from member-clustered bootstraps.
+- New reads: the share of omni's NP-like pair losses on pairs the oracle never confuses, and the reverse share.
+- **Retyping**, after stripping glycosyl units (pyranose and furanose rings with their exocyclic OH and CH2OH; the glycosidic O stays on the aglycone) and ester acyl groups:
+  - sugar position: same aglycone, same sugar multiset;
+  - acyl position: same core, same acyl multiset;
+  - aglycone isomer: both glycosides with the same sugars and different aglycones;
+  - regio: maximum-common-substructure coverage ≥ .85 of heavy atoms on the stripped cores;
+  - same stripped generic scaffold;
+  - different scaffold.
+
+**npchem's decomposition: where the separating evidence lives.** This informs npchem's model design.
+- For each pair (truth, rival) and each query x (variant B, deduplicated, [M+H]+ and [M-H]- only), each peak of x is classed by the two candidates' ≤ 3-cut fragment spaces, with ion formula = fragment formula + h H, h in -2..+2:
+  - shared: both reach the peak through an identical (fragment formula, h);
+  - H-shift: both reach the ion, but only through different (fragment formula, h), e.g. radical against even-electron aglycone;
+  - distinct formula: only one candidate's fragments reach the peak;
+  - unexplained: neither does.
+- Reads per type × chemistry:
+  - each class's share of x's sqrt intensity;
+  - the oracle's pair separation (P(truth reference beats rival reference), ties half) with x and every reference restricted to the m/z windows of one class's peaks, against all peaks.
+- Predictions:
+  - Sugar-position pairs: distinct-formula share < .10. Separation mostly in shared intensity ratios and H-shift items, with H-shift separation per unit intensity the highest of any class.
+  - Different-scaffold pairs: most separation in distinct-formula peaks.
+  - NP-like pairs: unexplained share above .40, against synthetic's below .30. Unexplained peaks still separate NP-like pairs better than chance, which is evidence beyond ≤ 3-cut fragments (rearrangements).
+- **Corrected-bound predictions:**
+  - Oracle B pooled NP/synthetic pair-confusion ratio 3-6×.
+  - The gap ratio (oracle B / omni) within .45-.75, which straddles the rule's mixed and identifiability bands, so the reading is reported as a range.
+  - At least half of omni's NP-like pair losses are on pairs the oracle separates (model-side headroom).
+
+**Price.** CPU, a few minutes, under 4 GB, agents.slice, niceness 0.
