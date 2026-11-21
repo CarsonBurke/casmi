@@ -25,8 +25,7 @@ from casmi.inverse.fragments import (
     unpack_atoms,
 )
 from casmi.inverse.model import FP_MORGAN, FP_MORGAN_RADIUS, FP_PAIR, FP_TORSION, TOWER_TOKENS, fingerprint
-from casmi.molgraph import MAX_ATOMS, GraphStore, pack_graphs, reset_graphs
-from casmi.molstore import N_ATOM_FEAT
+from casmi.molgraph import MAX_ATOMS, GraphStore, graph_fields, pack_graphs, reset_graphs
 from casmi.spectra import SpectrumStore
 
 
@@ -324,16 +323,7 @@ class InverseShape:
         if self._formula_metadata:
             fields["mol_formula"] = (np.int16, (M, N_ELEMENTS))
         if self.graph_rows:
-            G, GL = self.graph_rows, self.graph_row_len
-            fields |= {
-                "g_feat": (np.uint8, (G * GL, N_ATOM_FEAT)),
-                "g_kind": (np.uint8, (G * GL,)),
-                "g_mol": (np.int16, (G * GL,)),
-                "g_pair": (np.uint8, (G, GL, GL)),
-                "g_mol_tok": (np.int32, (M,)),
-                "g_tok": (np.int32, (M, TOWER_TOKENS)),
-                "g_len": (np.int16, (M,)),
-            }
+            fields |= graph_fields(self.graph_rows, self.graph_row_len, M, TOWER_TOKENS)
         if self.cross_peaks:
             fields |= {
                 "x_tok": (np.int32, (S, 1 + self.cross_peaks)),
