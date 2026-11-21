@@ -6,7 +6,8 @@ table once as a `casmi.e2s.kpack.PackedStore` row (`casmi.molstore.process_smile
 cache's for the same SMILES, made here in parallel by `build_store` rather than gathered from a cache the kernel
 does not have; formulas sorted by mass), and the queries' spectra as a `PackedSpectra` with fwd-v2's peak cut and intensity power
 (the packing omni's reads use), plus the per-peak features F0 reads (`fdata.spectrum`'s, from the normalised w**2,
-cached at the m/z offsets). `fdata.record` reads a PackedStore row as is, so F0 needs nothing else; omni reads the
+cached at the m/z offsets), and each packed spectrum's peak count before the cut (`raw_peaks.npy`, which omni's
+kinetics emission reads to mark a spectrum as cut). `fdata.record` reads a PackedStore row as is, so F0 needs nothing else; omni reads the
 same directories.
 
 `score` is fread's plain read (one compiled read per bucket, `fread.Stream` batches) under autocast `amp`: bf16
@@ -41,8 +42,8 @@ def pack(table: pl.DataFrame, queries: pl.DataFrame, spectra, out: Path, workers
     """`out`/packed (PackedStore: row i the i-th distinct SMILES of `table`), `out`/spectra (PackedSpectra of every
     query spectrum, with F0's peak features), `out`/table.parquet (`table` with `row`, its store row, and
     `ok`, a usable record and a query with spectra), `out`/queries.parquet (qid, spectra) and `out`/build.json (with
-    `store`, the spectrum store whose raw peak counts omni reads): `casmi.omni.evaluate`'s table layout, so its
-    `score --out` reads the same directory."""
+    `store`, the spectrum store the pack's rows align with) and `out`/raw_peaks.npy (`raw_peaks`):
+    `casmi.omni.evaluate`'s table layout, so its `score --out` reads the same directory."""
     import torch
 
     from casmi.e2s.kgroups import FWD_V2
@@ -79,12 +80,26 @@ def pack(table: pl.DataFrame, queries: pl.DataFrame, spectra, out: Path, workers
     view = fdata.Spectra(packed)
     packed.feat = np.concatenate([fdata.spectrum(view, int(i)).feat for i in ids])
     packed.save(out / "spectra")
+    np.save(out / "raw_peaks.npy", raw_peaks(spectra.peak_off))
     report = {"rows": table.height, "queries": q.height, "structures": len(smiles), "spectra": len(ids),
               "records_unusable": int((~usable).sum()), "store": str(spectra.path),
               "featurise_s": featurised - start, "seconds": time.monotonic() - start}
     (out / "build.json").write_text(json.dumps(report, indent=1) + "\n")
     log(json.dumps(report))
     return report
+
+
+def raw_peaks(peak_off: np.ndarray) -> np.ndarray:
+    """Per spectrum of a store (the pack's rows, aligned with it) its peak count before `PackedSpectra.build`'s cut,
+    int32. A store keeps at most `casmi.data.corpus.MAX_PEAKS` cleaned peaks and does not record the count past that,
+    so a spectrum held at exactly MAX_PEAKS counts MAX_PEAKS + 1: cut, its true count unknown. That is omni's rule
+    (`casmi.omni.data.store_peak_counts`) on the training stores too, so the serve-time counts match what it fit on."""
+    from casmi.data.corpus import MAX_PEAKS
+
+    n = np.diff(np.asarray(peak_off)).astype(np.int32)
+    if n.max(initial=0) > MAX_PEAKS:
+        raise ValueError(f"a store spectrum holds more than {MAX_PEAKS} peaks")
+    return np.where(n == MAX_PEAKS, MAX_PEAKS + 1, n).astype(np.int32)
 
 
 def instances(d: Path) -> tuple[pl.DataFrame, np.ndarray, np.ndarray]:
