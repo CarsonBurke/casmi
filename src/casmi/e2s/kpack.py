@@ -569,9 +569,12 @@ def append_store(out: Path, store: MolStore, rows: np.ndarray, threads: int = GA
 # extent per small range (`_Gather`'s note), so it moves them as an external sort: one sweep of the source in row
 # order, each row's bytes appended to the bucket file of the destination window it lands in, then each window read
 # whole from its bucket and written in place in one piece. Every read and write is sequential and large; memory is
-# about two of a column's share of a chunk or a window.
-PERMUTE_CHUNK = 2 << 30  # source bytes, every column, a sweep step reads
-PERMUTE_WINDOW = 4 << 30  # destination bytes, every column, a bucket holds
+# about two of a column's share of a chunk or a window, plus what the page cache holds unwritten: each placed piece is
+# synced before its pages are dropped (job "omniscale-reorder", 2026-11-21: at 4 and 2 GiB, 4.3 GiB anonymous under a
+# 6 GiB cap, a placing pwrite failed with EIO, the store's bytes all readable after). Buckets are transient, so they
+# are written uncompressed where the filesystem compresses.
+PERMUTE_CHUNK = 1 << 30  # source bytes, every column, a sweep step reads
+PERMUTE_WINDOW = 1 << 30  # destination bytes, every column, a bucket holds
 
 
 def _columns_of() -> list[tuple[str, str, int]]:
@@ -637,6 +640,7 @@ def permute_store(src: Path, out: Path, order: np.ndarray, first: int = 0, chunk
     subprocess.run(["cp", "-r", "--reflink=auto", src, part], check=True)
     buckets = part / ".buckets"
     buckets.mkdir()
+    subprocess.run(["chattr", "+m", buckets], capture_output=True)  # no compression (btrfs); elsewhere a no-op
     cols = _columns_of()
     offs = {g: np.load(src / f"{g}.npy") for g in dict.fromkeys(g for _, g, _ in cols)}
     new_offs = {g: np.r_[0, np.cumsum(np.diff(o)[order])].astype(o.dtype) for g, o in offs.items()}
@@ -705,6 +709,7 @@ def permute_store(src: Path, out: Path, order: np.ndarray, first: int = 0, chunk
                     placed = np.empty_like(buf)
                     _scatter(placed, buf, np.r_[0, np.cumsum(lens)[:-1]], lens, (no[inv[srcs]] - lo) * eb)
                     _pwrite(fds[name], placed, starts[name] + lo * eb)
+                    os.fdatasync(fds[name])  # dirty pages are not dropped: written first, they are
                     os.posix_fadvise(fds[name], starts[name] + lo * eb, len(placed), os.POSIX_FADV_DONTNEED)
                     path.unlink()
                     written += len(placed)
