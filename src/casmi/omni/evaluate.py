@@ -443,7 +443,7 @@ def score(out: Path, name: str, ckpt: Path | None = None, kin: Path | None = Non
     rs = odata.QueryReadSet("table", store, spectra, read_cells(t, queries), cfg.cands)
     build = json.loads((out / "build.json").read_text())
     if build.get("rows_id") != rows_id(out / "packed"):
-        raise ValueError(f"{out} was built over other row ids of its store: re-row it (`mine.retable`) or rebuild it")
+        raise ValueError(f"{out} was built over other row ids of its store: re-row it (`mine reorder --tables`) or rebuild it")
     base = build.get("edges_base")
     counted = count(out, cfg, np.unique(keys_of(rs.i_mol, rs.i_spec)), log, Path(base) if base else None)
     # The store the spectra were packed from (builds before build.json recorded it: the corpus's).

@@ -98,7 +98,7 @@ from casmi.batchring import BatchRing
 from casmi.checkpoint import save_atomic
 from casmi.cuda_graph import GraphedForward, GraphedStep, StaticBatch, prewarm, use_expandable_segments
 from casmi.e2s import kread, ktrain
-from casmi.e2s.kpack import PackedSpectra, PackedStore
+from casmi.e2s.kpack import PackedSpectra, PackedStore, rows_id
 from casmi.e2s.ktrain import (
     CostTables,
     Groups,
@@ -1342,6 +1342,7 @@ def inputs(cfg: OConfig, log=print) -> Inputs:
     s1_held = None if exclude is None else kread.s1_held(exclude, sel)
     store, spectra = PackedStore(groups / "packed"), PackedSpectra.load(groups / "spectra")
     lattice = odata.LatticeCounts(cfg.lattice_paths()[0]) if cfg.lattice else None
+    stale_rows(cfg.edges_path(), groups / "packed")
     plan = odata.build_plan(cfg, g, CostTables(store, spectra, cfg.edges_path()), lists, lattice)
     cfg = cfg.sized(plan)
     log(f"plan: {json.dumps(plan.info)}; S2 structures dropped from training lists: {g.dropped_s2}; held-out panels' spectra excluded: {g.excluded}, list rows {g.guarded} ({cfg.exclude or 'none'}); steps "
@@ -2623,7 +2624,7 @@ def prepare(cfg: OConfig) -> None:
         universe.append(ktrain.kgroups_universe(g, Reader(cfg, g, hits=0, device=torch.device("cuda"),
                                                           with_counts=False), cfg))
     keys = np.unique(np.concatenate(universe))
-    top_up(cfg, base, out, keys, store, spectra, log, t0)
+    top_up(cfg, base, out, keys, store, spectra, groups / "packed", log, t0)
     if cfg.read_layout == "query":
         prepare_read_edges(cfg, log)
 
@@ -2640,22 +2641,35 @@ def prepare_read_edges(cfg: OConfig, log=print) -> None:
     t = ktrain.s1_terms(*ktrain.s1_tables(sel), keep_window=True)
     keys = np.unique(ktrain.keys_of(t["row"].to_numpy(), t["spectrum"].to_numpy()))
     top_up(cfg, base, cfg.query_read_edges(), keys, PackedStore(sel / "packed"), PackedSpectra.load(sel / "spectra"),
-           log)
+           sel / "packed", log)
+
+
+def stale_rows(edges: Path, packed: Path) -> str | None:
+    """The rows id of the store at `packed` (`kpack.rows_id`), refusing the edge count `edges` if its .json record
+    (`top_up`'s) names another: a count keyed by row ids the store has since permuted (`mine.reorder`). A count
+    without a record, or one from before records named it, is taken as the store's."""
+    rows, record = rows_id(packed), edges.with_suffix(".json")
+    if record.exists() and json.loads(record.read_text()).get("rows_id", rows) != rows:
+        raise ValueError(f"{edges} was counted over other row ids of {packed}: re-row it (`mine reorder`) or recount")
+    return rows
 
 
 def top_up(cfg: OConfig, base: Path, out: Path, keys: np.ndarray, store: PackedStore, spectra: PackedSpectra,
-           log, t0: float | None = None) -> None:
+           packed: Path, log, t0: float | None = None) -> None:
     """`out` (and its .json record, its seconds since `t0`: the caller's start, else its own): `base`'s counted
     edges plus those of the `keys` (unique, sorted) it lacks, counted as it was (`ktrain.count_universe` at its
-    window cap; the kinetics emission's isotope rows)."""
+    window cap; the kinetics emission's isotope rows). `store` is the one at `packed`, whose rows id the record
+    names (`stale_rows`)."""
     t0 = time.monotonic() if t0 is None else t0
     assert out != base, "a top-up writes its own edge file, not its base"
+    rows = stale_rows(base, packed)
     have = np.load(base)
     missing = np.setdiff1d(keys, have["keys"], assume_unique=True)
     log(f"{out.name}: {len(keys)} instances, {len(missing)} not in {base}")
     out.parent.mkdir(parents=True, exist_ok=True)
     part = out.with_name(out.stem + "_new.npz")
-    res = {"base": str(base), "base_counted": len(have["keys"]), "missing": len(missing), "emission": cfg.emission}
+    res = {"base": str(base), "base_counted": len(have["keys"]), "missing": len(missing), "emission": cfg.emission,
+           "rows_id": rows}
     if len(missing):
         rows = isotope_counter(torch.device("cuda")) if cfg.emission == "kinetics" else None
         res["count"] = ktrain.count_universe(store, spectra, missing, replace(cfg, count_hits=int(have["hits"])), part,
