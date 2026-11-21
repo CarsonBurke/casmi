@@ -24146,6 +24146,8 @@ Lead a55506db / 50230f04.
 ### 2026-11-21 · omni-full: S2o-nbL refit, the metric-key self-match fix and the LR feature · results
 
 **Result: the self-match fix is neutral everywhere, including the queries it changed. LR beside LIB gains on pub C3 and pub truth non-members and loses on np C2 and np truth members, so it fails the release bar.** (`mkread.py` → `mkread/report.json`; pre-registration a4d45cb.)
+- **Provisional (lead, 2026-11-21).** The incumbent recipe's sum-1 query weights put the effective L2 at about 1,500, which shrinks every leaf. That can understate a new column, or overstate one that duplicates what the model already has.
+  - Both deltas are re-read under ranker's recipe winner before either arm ships.
 - **Regime.** Bench v3 dev, OOF formula folds, +2q, incumbent recipe (lab `inc` parity 2.4e-7). Ranker's weight-scale change is not in.
   - R0 is best-of-spellings (primary). R1 is one random drawing per key (bound).
   - Paired, query-cluster bootstrap, 95%.
