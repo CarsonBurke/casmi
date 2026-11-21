@@ -1,5 +1,8 @@
 # Ship track (lead, 2026-11-21)
 
+**Scope (lead, after the user's steer):** this is a small side lane owned by kaggle, not the project's priority. Other
+lines contribute only small, specific handoffs to it; their primary work stays long-horizon.
+
 Goal: a submission that beats .510 on the board within about a day, built from components that already measure
 positive, while the architecture lines continue. Limits are GPU queue, CPU contention and ~7 h board turnaround,
 not coding time: plan in hours.
