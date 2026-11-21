@@ -75,8 +75,9 @@ pack.
 Lists (`lists`). Per candidate, its largest margin over a truth across the group's queries under a round's scores.
 Per group, the negative budget is its kgroups list length less its truths: `hard_share` of it is hard and the rest
 uniform. The uniform rows are split over the strata in proportion to their remaining mass (each stratum with
-mass and rows left gets one or more), so neither origin is dropped from a list. The generated stratum's mass is the
-union of the members' reach rows: a group's list is shared by its members, as kgroups' are. The summary's origin
+mass and rows left gets one or more), so neither origin is dropped from a list. The generated stratum stands for
+`gen_share` of a group's negative mass (default .43, the generated share of truth-formula negatives in the serving
+cascade's top 2k), not its own row count (the union of the members' reach rows, a different budget from serving's). The summary's origin
 probe reads how far the drawn flag alone separates the truths (kgroups' drawn truths) from the listed negatives,
 unweighted and with each row at its weight exp(logw): an AUC of .5 is no origin cue. Rows of kgroups' NEAREST kind
 keep their first-per-owner `near` mark, which is what kgroups' lists delete
@@ -103,6 +104,9 @@ from casmi.omni.data import MINED, NEAREST, TRUTH
 
 EXTERNAL = ROOT / "data/splits/panel_enveda_ext_frozen.parquet"  # the Enveda-180 external panel: keys and formulas
 NEAR, UNIFORM_ROWS, REACH_ROWS, MEMBERS, SPECTRA, HARD_SHARE = 32, 64, 64, 3, 2, 0.5
+# Serving's generated share of truth-formula negatives: the inverse cross head's top 2k on the served eval pool, .41
+# at 1k to .45 at 3k (`data/tmp/omniscale_20261120/k2share`; exposed inverse, selection-biased pool).
+GEN_SHARE = 0.43
 
 
 class ServedPool:
@@ -594,11 +598,14 @@ def margins(t: pl.DataFrame, score: pl.Series) -> pl.DataFrame:
 
 
 def round_lists(budget: np.ndarray, pool: pl.DataFrame, groups_t: pl.DataFrame, mg: pl.DataFrame,
-                truths: pl.DataFrame, hard_share: float = HARD_SHARE, seed: int = 0) -> tuple[pl.DataFrame, dict]:
+                truths: pl.DataFrame, hard_share: float = HARD_SHARE, gen_share: float = GEN_SHARE,
+                seed: int = 0) -> tuple[pl.DataFrame, dict]:
     """A round's mined table (module docstring, "Lists"): per group of `groups_t` (group, pool, gen_pool: its strata's
     sizes), from its featurised candidates in `pool` with margins `mg`, its hard rows by margin (log-weight 0), then
-    its uniform rows per stratum (log-weight log(N_rest / m) each). `budget`: per kgroups group, its list's non-truth
-    rows. `truths` (group, drawn): the groups' list truths, for the summary's origin probe."""
+    its uniform rows per stratum (log-weight log(N_rest / m) each). The generated stratum stands for `gen_share` of the
+    group's negative mass (serving's mix), N_gen = N_cat gen_share / (1 - gen_share), whatever its own row count
+    (`gen_pool`, which only says whether it has any). `budget`: per kgroups group, its list's non-truth rows.
+    `truths` (group, drawn): the groups' list truths, for the summary's origin probe."""
     rng = np.random.default_rng((seed, 0x6C697374))
     size = {grp: (n, n_gen) for grp, n, n_gen in groups_t.select("group", "pool", "gen_pool").iter_rows()}
     pool = pool.filter("featurised").join(mg, on=["group", "cand"], how="left")
@@ -615,8 +622,8 @@ def round_lists(budget: np.ndarray, pool: pl.DataFrame, groups_t: pl.DataFrame, 
         rest = part.filter(~pl.col("cand").is_in(hard["cand"].implode()))
         strata = {"catalogue": rest.filter(pl.col("src") == "uniform"), "generated": rest.filter(pl.col("src") == "reach")}
         n_cat = size[grp][0] - int(hard.select(catalogue.sum()).item())
-        n_gen = size[grp][1] - int(hard["drawn"].sum())
-        mass = {"catalogue": max(n_cat, 0), "generated": max(n_gen, 0)}
+        n_gen = (size[grp][0] * gen_share / (1 - gen_share) if size[grp][1] else 0) - int(hard["drawn"].sum())
+        mass = {"catalogue": max(n_cat, 0), "generated": max(n_gen, 0.0)}
         m = min(b - hard.height, sum(x.height for x in strata.values()))
         stats["groups_short_uniform"] += int(m < b - hard.height)
         take = allocate(m, mass, {k: x.height for k, x in strata.items()})
@@ -635,7 +642,7 @@ def round_lists(budget: np.ndarray, pool: pl.DataFrame, groups_t: pl.DataFrame, 
         stats["hard_beaters"] += int((hard["margin"] > 0).sum())
     t = pl.concat(out)
     uni = t.filter(pl.col("logw") > 0)
-    stats |= {"groups": len(out), "rows": t.height,
+    stats |= {"groups": len(out), "rows": t.height, "gen_share": gen_share,
               "logw": {k: {str(x): uni.filter(pl.col("drawn") == (k == "generated"))["logw"].quantile(x)
                            for x in (0.1, 0.5, 0.9)} for k in ("catalogue", "generated")},
               "hard_by_src": dict(t.filter(pl.col("logw") == 0).group_by("src").len().iter_rows()),
@@ -643,7 +650,7 @@ def round_lists(budget: np.ndarray, pool: pl.DataFrame, groups_t: pl.DataFrame, 
     return t.drop("src", "margin", "drawn"), stats
 
 
-def allocate(m: int, mass: dict[str, int], avail: dict[str, int]) -> dict[str, int]:
+def allocate(m: int, mass: dict[str, float], avail: dict[str, int]) -> dict[str, int]:
     """`m` uniform rows over strata: one to each stratum with mass and rows left (while `m` allows), then each next row
     to the one furthest below its share of the mass (least rows per unit of mass after it), none more than it has."""
     take = dict.fromkeys(mass, 0)
@@ -672,7 +679,7 @@ def origin_probe(truths: pl.DataFrame, t: pl.DataFrame) -> dict:
 
 
 def lists(out: Path, dest: Path, table_name: str, name: str, groups: Path = GROUPS, hard_share: float = HARD_SHARE,
-          log=print) -> dict:
+          gen_share: float = GEN_SHARE, log=print) -> dict:
     """`dest`/lists_<name>.parquet from scores `name` of table `table_name` (`round_lists`), and its summary."""
     g, _, _ = load_groups(groups)
     grp = np.repeat(np.arange(len(g.g_off) - 1), np.diff(g.g_off))
@@ -684,7 +691,7 @@ def lists(out: Path, dest: Path, table_name: str, name: str, groups: Path = GROU
     s = pl.read_parquet(d / "scores" / f"{name}.parquet")
     assert s.height == t.height and (s["qid"] == t["qid"]).all()
     lt, stats = round_lists(budget, pl.read_parquet(dest / "pool.parquet"), pl.read_parquet(dest / "groups.parquet"),
-                            margins(t, s["score"]), truths, hard_share)
+                            margins(t, s["score"]), truths, hard_share, gen_share)
     lt.write_parquet(dest / f"lists_{name}.parquet")
     stats |= {"scores": str(d / "scores" / f"{name}.parquet"), "hard_share": hard_share}
     (dest / f"lists_{name}.json").write_text(json.dumps(stats, indent=1) + "\n")
@@ -707,6 +714,7 @@ def main() -> None:
     ap.add_argument("--members", type=int, default=MEMBERS)
     ap.add_argument("--spectra-per-query", type=int, default=SPECTRA)
     ap.add_argument("--hard-share", type=float, default=HARD_SHARE)
+    ap.add_argument("--gen-share", type=float, default=GEN_SHARE, help="lists: the generated stratum's share of the mass")
     ap.add_argument("--edges-base", type=Path, help="table: a kinetics count over kgroups' rows on --spectra's pack")
     ap.add_argument("--workers", type=int, default=4)
     a = ap.parse_args()
@@ -718,7 +726,7 @@ def main() -> None:
     elif a.stage == "table":
         print(table(a.out, a.store, a.spectra, a.name, a.members, a.spectra_per_query, a.edges_base))
     else:
-        lists(a.out, a.store, a.table, a.name, a.groups, a.hard_share)
+        lists(a.out, a.store, a.table, a.name, a.groups, a.hard_share, a.gen_share)
 
 
 if __name__ == "__main__":

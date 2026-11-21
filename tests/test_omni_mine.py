@@ -13,7 +13,16 @@ from test_forward import setup  # noqa: F401  (module fixture)
 
 from casmi.e2s.kgroups import NEAREST, REACH_GEN
 from casmi.omni.data import MINED
-from casmi.omni.mine import allocate, append, margins, round_lists, table, tanimoto_max, universe_table
+from casmi.omni.mine import (
+    GEN_SHARE,
+    allocate,
+    append,
+    margins,
+    round_lists,
+    table,
+    tanimoto_max,
+    universe_table,
+)
 
 # Group 3: three list rows (a NEAREST pair of owner 7, a generated one), two near and five uniform catalogue rows (the
 # last unfeaturised), three generated rows.
@@ -27,6 +36,7 @@ POOL = pl.DataFrame({
     "drawn": [False, False, True] + [False] * 7 + [True] * 3})
 GROUPS_T = pl.DataFrame({"group": [3], "formula": ["C6H6O"], "pool": [1000], "gen_pool": [500]})
 TRUTHS = pl.DataFrame({"group": [3, 3], "drawn": [True, False]})
+N_GEN = 1000 * GEN_SHARE / (1 - GEN_SHARE)  # the generated stratum's mass: serving's share of the negatives
 
 
 def mg(**m) -> pl.DataFrame:
@@ -43,14 +53,15 @@ def test_round_lists_take_hard_rows_by_margin_then_uniform_rows_weighted_per_str
     assert t["row"].head(2).to_list() == [102, 100] and (t["logw"].head(2) == 0).all()
     cat, gen = t.row(2, named=True), t.row(3, named=True)
     assert cat["row"] in {300, 301, 302, 303} and cat["kind"] == MINED and gen["row"] in {400, 401, 402}
-    # c0 leaves the catalogue's mass and the generated c2 the generated stratum's: 999 and 499 rows, one drawn of each.
-    assert np.isclose(cat["logw"], math.log(999)) and np.isclose(gen["logw"], math.log(499))
+    # c0 leaves the catalogue's mass and the generated c2 the generated stratum's (serving's share, not its 500 rows).
+    assert np.isclose(cat["logw"], math.log(999)) and np.isclose(gen["logw"], math.log(N_GEN - 1))
     assert t["near"].to_list() == [-1, 7, -1, -1]  # c0 is owner 7's first NEAREST row listed
     assert stats["hard"] == 2 and stats["uniform"] == {"catalogue": 1, "generated": 1} and stats["hard_beaters"] == 2
-    # Negatives drawn: c2 and the generated row, half the rows, a third of the weight (1 + 499 of 1 + 1 + 999 + 499).
+    # Negatives drawn: c2 and the generated row, half the rows; by weight, serving's share of the whole mass.
     o = stats["origin"]
     assert o["truths_drawn"] == 0.5 and o["negatives_drawn"]["unweighted"] == 0.5
-    assert np.isclose(o["negatives_drawn"]["weighted"], 500 / 1500) and np.isclose(o["auc"]["weighted"], 0.5 * (1.5 - 1 / 3))
+    share = N_GEN / (1000 + N_GEN)
+    assert np.isclose(o["negatives_drawn"]["weighted"], share) and np.isclose(o["auc"]["weighted"], 0.5 * (1.5 - share))
 
 
 def test_hard_rows_beyond_the_margins_cut_the_budget_to_uniform_rows():
@@ -62,7 +73,7 @@ def test_hard_rows_beyond_the_margins_cut_the_budget_to_uniform_rows():
     assert stats["groups_short_uniform"] == 1
     gen = t.filter(pl.col("row") >= 400)
     assert np.allclose(t.filter(pl.col("row").is_between(300, 304))["logw"].to_numpy(), math.log(999 / 4))
-    assert gen.height == 3 and np.allclose(gen["logw"].to_numpy(), math.log(500 / 3))
+    assert gen.height == 3 and np.allclose(gen["logw"].to_numpy(), math.log(N_GEN / 3))
 
 
 def test_allocate_splits_the_uniform_rows_by_mass_with_one_each_while_rows_allow():
