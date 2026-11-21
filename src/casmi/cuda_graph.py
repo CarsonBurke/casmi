@@ -27,8 +27,11 @@ from casmi.batchbuf import Layout
 def use_expandable_segments() -> None:
     """Let allocator segments grow in place, so a graph's private pool holds its working set without
     fragmentation (measured at 600k pairs: 6.2 rather than 7.9 GiB reserved for 5.9 GiB allocated).
-    Call before CUDA initialises; an explicit PYTORCH_CUDA_ALLOC_CONF wins."""
-    assert not torch.cuda.is_initialized(), "allocator settings must precede CUDA initialisation"
+    Call before CUDA initialises; an explicit PYTORCH_CUDA_ALLOC_CONF wins. Once set, later calls (a second model
+    loaded in the same process) find it already in effect."""
+    if torch.cuda.is_initialized():
+        assert "PYTORCH_CUDA_ALLOC_CONF" in os.environ, "allocator settings must precede CUDA initialisation"
+        return
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 
