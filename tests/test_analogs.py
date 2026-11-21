@@ -4,7 +4,7 @@ import pytest
 from rdkit import Chem
 
 from casmi.analogs import FEATURES, AnalogIndex, analog_features, build_index, index_ready, search_analogs
-from casmi.chem import metric_key, morgan_fingerprints, tanimoto
+from casmi.chem import MetricKeys, metric_key, morgan_fingerprints, tanimoto
 from casmi.data.domains import DOMAINS
 from casmi.spectra import LIBS, SpectrumStore, build_spectrum_store
 
@@ -290,10 +290,15 @@ def test_own_keys_keys_every_row_that_could_share_its_querys_analog_key():
     a_smiles = pl.Series(["CC(=O)O", "O=c1cc[nH]cc1"])
     qid = pl.Series([0, 0, 0, 0, 1, 1])
     smiles = pl.Series("smiles", ["CC(=O)[O-]", "[13CH3]C(=O)O", "CN", "CCCC", "Oc1ccncc1", "CCO"])
-    got = own_keys(qid, smiles, a_qid, a_smiles, workers=1)
     want = [metric_key(s) for s in smiles]
     analog = {q: metric_key(s) for q, s in zip(a_qid, a_smiles, strict=True)}
+    got = own_keys(qid, smiles, a_qid, a_smiles, workers=1)  # an empty key store (conftest): the filter alone
     for q, g, w in zip(qid, got, want, strict=True):
         assert g == w or (g is None and w != analog[q])  # a row left unkeyed could never have matched
     assert got[0] == got[1] == analog[0] and got[4] == analog[1]
     assert got[2] is None and got[3] is None and got[5] is None
+    # Keys the store holds are read from it, whether or not the filter would have kept their rows.
+    MetricKeys().keys(["CN", "CCO"])
+    got = own_keys(qid, smiles, a_qid, a_smiles, workers=1)
+    assert got[2] == want[2] and got[5] == want[5] and got[3] is None
+    assert got[0] == got[1] == analog[0] and got[4] == analog[1]

@@ -46,7 +46,14 @@ from ms_entropy import clean_spectrum
 from ms_entropy.entropy_search.flash_entropy_search_core import FlashEntropySearchCore
 
 from casmi.cache import FingerprintCache, locked
-from casmi.chem import heavy_composition, heavy_skeleton, morgan_cache, morgan_fingerprints, pack_morgan, tanimoto
+from casmi.chem import (
+    heavy_composition,
+    heavy_skeleton,
+    morgan_cache,
+    morgan_fingerprints,
+    pack_morgan,
+    tanimoto,
+)
 from casmi.data.library import reference_store, reference_structures
 from casmi.eval.library import eval_library
 from casmi.queries import read_queries
@@ -105,26 +112,33 @@ def _skeleton_chunk(smiles: list[str]) -> list[str | None]:
 
 
 def own_keys(qid: pl.Series, smiles: pl.Series, a_qid: pl.Series, a_smiles: pl.Series, workers: int) -> np.ndarray:
-    """Per row (`qid`, `smiles`): its metric key where some analog structure of its query (`a_qid`, `a_smiles`) has
-    its heavy-atom skeleton (`casmi.chem.heavy_skeleton`), None elsewhere. Only such a row can share a metric key with
-    one of its query's analogs, so withholding by these keys is withholding by every row's key. Rows are narrowed by
-    heavy-atom composition first, then by skeleton, and only the survivors are keyed: on bench v3 dev's shortlist,
-    20k of 1.25M unique structures, about 415 CPU-s against about 14,600 to key them all (the key's tautomer
-    canonicalisation is about 12 ms a structure)."""
+    """Per row (`qid`, `smiles`): its metric key wherever withholding by key needs it, None elsewhere. A key the
+    project's store holds (`casmi.chem.MetricKeys`) is read from it; of the rest, only a row with the heavy-atom
+    skeleton (`casmi.chem.heavy_skeleton`) of some analog structure of its query (`a_qid`, `a_smiles`) can share a
+    metric key with one of them, so those alone are keyed (narrowed by heavy-atom composition first, then by
+    skeleton) and every other row is None. Either way, withholding by these keys is withholding by every row's key.
+    On bench v3 dev's shortlist the store holds all 1.25M unique structures (about 3 CPU-s to read); against an
+    empty store, the filter keys 20k of them, about 415 CPU-s against about 14,600 to key them all (the key's
+    tautomer canonicalisation is about 12 ms a structure)."""
+    from casmi.chem import MetricKeys
     from casmi.eval.candidates import metric_keys
 
     rows = pl.DataFrame({"qid": qid, "smiles": smiles}, schema={"qid": qid.dtype, "smiles": pl.String})
-    analogs = pl.DataFrame({"qid": a_qid, "smiles": a_smiles}, schema={"qid": qid.dtype, "smiles": pl.String})
-    with _pool(workers) as ex:
-        for name, fn in (("comp", _composition_chunk), ("skel", _skeleton_chunk)):
-            uniq = pl.concat([rows["smiles"], analogs["smiles"]]).unique().drop_nulls().to_list()
-            chunks = [uniq[i:i + 10_000] for i in range(0, len(uniq), 10_000)]
-            tag = pl.DataFrame({"smiles": uniq, name: [v for part in ex.map(fn, chunks) for v in part]},
-                               schema={"smiles": pl.String, name: pl.String})
-            match = analogs.join(tag, on="smiles").select("qid", name).drop_nulls().unique()
-            rows = rows.join(tag, on="smiles").join(match, on=["qid", name], how="semi").select("qid", "smiles")
+    held = (MetricKeys().held(rows["smiles"].drop_nulls().unique())
+            .select("smiles", key=pl.when(pl.col("key") != b"").then(pl.col("key").cast(pl.String))))
+    rows = rows.join(held, on="smiles", how="anti")
+    if rows.height:
+        analogs = pl.DataFrame({"qid": a_qid, "smiles": a_smiles}, schema={"qid": qid.dtype, "smiles": pl.String})
+        with _pool(workers) as ex:
+            for name, fn in (("comp", _composition_chunk), ("skel", _skeleton_chunk)):
+                uniq = pl.concat([rows["smiles"], analogs["smiles"]]).unique().drop_nulls().to_list()
+                chunks = [uniq[i:i + 10_000] for i in range(0, len(uniq), 10_000)]
+                tag = pl.DataFrame({"smiles": uniq, name: [v for part in ex.map(fn, chunks) for v in part]},
+                                   schema={"smiles": pl.String, name: pl.String})
+                match = analogs.join(tag, on="smiles").select("qid", name).drop_nulls().unique()
+                rows = rows.join(tag, on="smiles").join(match, on=["qid", name], how="semi").select("qid", "smiles")
     need = rows["smiles"].unique().to_list()
-    keyed = (metric_keys(need, workers) if need else pl.DataFrame(schema={"smiles": pl.String, "key": pl.String}))
+    keyed = pl.concat([held, metric_keys(need, workers)]) if need else held
     return smiles.to_frame("smiles").join(keyed, on="smiles", how="left", maintain_order="left")["key"].to_numpy()
 
 
@@ -391,8 +405,8 @@ def analog_features(cands: pl.DataFrame | pl.LazyFrame, analogs: pl.DataFrame, m
     standard ik14, also withholds a reference spelt as another tautomer (57 of 1,117 self-analog shortlist rows on
     bench v3 dev kept their self-match under the ik14 comparison). A row RDKit cannot key withholds nothing. A `key`
     column in `cands` gives the rows' metric keys already computed (the served stage 1 carries them; null withholds
-    nothing), so they are not computed a second time; without it, only rows that could share a key with one of their
-    query's analogs are keyed (`own_keys`)."""
+    nothing), so they are not computed a second time; without it, keys come from the project's key store, and rows it
+    does not hold are keyed only where they could share a key with one of their query's analogs (`own_keys`)."""
     a = analogs.join(mol_smiles, on="mol_id").sort(["qid", "sim"], descending=[False, True])
     a_qid, a_sim = a["qid"].to_numpy(), a["sim"].to_numpy()
     a_key = a["key"].to_numpy() if withhold_own else None
