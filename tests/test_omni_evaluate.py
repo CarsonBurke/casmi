@@ -302,3 +302,40 @@ def test_roster_rows_hold_the_truth_and_a_seeded_sample_of_its_formula():
 def test_roster_rows_refuse_truths_that_do_not_pair_with_the_answers(keys):
     with pytest.raises(ValueError, match="pair by key|repeat a key"):
         ev.roster_rows(_Roster(), "np", _answers(keys), sample=127)
+
+
+class _Spectra:
+    """Three spectra: 4 peaks, none, and one at the store's 512-peak limit."""
+
+    def __init__(self):
+        rng = np.random.default_rng(0)
+        lens = np.array([4, 0, 512])
+        self.peak_off = np.r_[0, np.cumsum(lens)]
+        self.mz = np.sort(rng.uniform(50, 500, lens.sum()))
+        self.it = rng.uniform(0.001, 1, lens.sum()).astype(np.float32)
+        self.it[:4] = [100.0, 0.8, 1.5, 0.4]  # base 100: 1% keeps 100 and 1.5, 0.5% also 0.8
+
+    def peaks(self, i):
+        s = slice(self.peak_off[i], self.peak_off[i + 1])
+        return self.mz[s], self.it[s]
+
+
+def test_degraded_spectra_keep_the_peaks_over_the_floor_and_the_strongest_under_the_cap():
+    store = _Spectra()
+    mz, it = ev.DegradedSpectra(store, floor=0.01).peaks(0)
+    assert it.tolist() == [100.0, 1.5] and (np.diff(mz) > 0).all()
+    assert np.allclose(ev.DegradedSpectra(store, floor=0.005).peaks(0)[1], [100.0, 0.8, 1.5])
+    mz, it = ev.DegradedSpectra(store, cap=3).peaks(2)
+    assert len(it) == 3 and set(it.tolist()) == set(np.sort(store.peaks(2)[1])[-3:].tolist())
+    assert (np.diff(mz) > 0).all()  # still in m/z order
+    assert len(ev.DegradedSpectra(store, floor=0.01).peaks(1)[0]) == 0
+
+
+def test_degraded_raw_counts_are_what_the_acquisition_recorded():
+    store = _Spectra()
+    ids = np.array([0, 2])
+    # Nothing dropped: the store's own counts, its limit written 513 (cut, true count unknown).
+    assert ev.DegradedSpectra(store, floor=1e-9).raw_peaks(ids).tolist() == [4, 0, 513]
+    # A cap is the whole recording: exact. A floor that thins the clipped spectrum makes its count known.
+    assert ev.DegradedSpectra(store, cap=64).raw_peaks(ids).tolist() == [4, 0, 64]
+    assert ev.DegradedSpectra(store, floor=0.5).raw_peaks(ids)[2] < 512

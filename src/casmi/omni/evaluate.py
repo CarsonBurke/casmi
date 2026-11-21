@@ -5,6 +5,7 @@ the competition's metric beside S1's sel.
     python -m casmi.omni.evaluate build                       # CPU: the table, its store and spectra (OUT)
     python -m casmi.omni.evaluate build --all-formulas --out data/e2s/omni/w1-all      # CPU: every formula's rows
     python -m casmi.omni.evaluate build --shortlist SHORTLIST.parquet --panel data/bench/enveda-series/input-v1 --out DIR
+    python -m casmi.omni.evaluate degrade --source DIR --out DIR-floor01 --floor 0.01     # CPU: fewer weak peaks
     python -m casmi.omni.evaluate score --ckpt runs/omni/ladder/omni/ema_3020.pt --name omni          # GPU
     python -m casmi.omni.evaluate score --kin runs/e2s/ktrain/kin/ema_16400.pt --name kin                # GPU
     python -m casmi.omni.evaluate report --name omni --reference kin                                     # CPU
@@ -286,6 +287,84 @@ def pack(out: Path, t: pl.DataFrame, q: pl.DataFrame, spectra, fwd_cfg, inputs: 
     log(json.dumps(summary))
 
 
+# ---------------------------------------------------------------------------------------------------- degrade
+
+
+class DegradedSpectra:
+    """A spectrum store as an acquisition with a higher detection floor or a peak cap would have recorded it: each
+    spectrum's peaks at or above `floor` times its base peak's intensity (`floor`), then its `cap` strongest (`cap`),
+    in m/z order. Every other attribute is the store's. What a model reads of such a spectrum is the peaks left; its
+    raw count (`raw_peaks`) is theirs too, so a spectrum the floor or cap thins is not marked cut by it."""
+
+    def __init__(self, store, floor: float | None = None, cap: int | None = None):
+        if floor is not None and not 0 < floor < 1:
+            raise ValueError(f"floor {floor}: a fraction of the base peak in (0, 1)")
+        if cap is not None and cap < 1:
+            raise ValueError(f"cap {cap}: at least one peak")
+        self.store, self.floor, self.cap = store, floor, cap
+
+    def __getattr__(self, name):
+        return getattr(self.store, name)
+
+    def peaks(self, s: int) -> tuple[np.ndarray, np.ndarray]:
+        mz, it = self.store.peaks(int(s))
+        keep = np.ones(len(it), bool)
+        if self.floor is not None and len(it):
+            keep &= it >= self.floor * it.max()
+        if self.cap is not None and keep.sum() > self.cap:
+            idx = np.flatnonzero(keep)
+            keep[:] = False
+            keep[idx[np.argsort(-it[idx], kind="stable")[: self.cap]]] = True
+        return mz[keep], it[keep]
+
+    def raw_peaks(self, ids: np.ndarray) -> np.ndarray:
+        """Per store spectrum its peak count as recorded (`omni.data.store_peak_counts`' rule: a store holding a
+        spectrum at its 512-peak limit does not know the count past it, written 513), for `ids` after the floor and
+        cap. A cap below the limit is the whole recording: its count is exact."""
+        from casmi.data.corpus import MAX_PEAKS
+
+        n = np.diff(np.asarray(self.store.peak_off)).astype(np.int32)
+        clipped = n == MAX_PEAKS
+        for s in ids:
+            n[s] = len(self.peaks(int(s))[0])
+        return np.where(clipped & (n == MAX_PEAKS), MAX_PEAKS + 1, n).astype(np.int32)
+
+
+def degrade(src: Path, out: Path, floor: float | None = None, cap: int | None = None) -> dict:
+    """A build (`src`: its rows, queries and records, linked) read through its spectra as `DegradedSpectra` records
+    them: the spectra packed again from the source store under the floor and cap (fwd-v2's own peak cut and power
+    after them), their raw counts in raw_peaks.npy (which `score` reads in place of the store's), and the edges left
+    to `score`'s count, since a dropped peak takes its edges with it. Inference only: what a scorer trained on the
+    store's spectra loses when an acquisition records fewer of the weak peaks."""
+    from casmi.e2s.kgroups import FWD_V2
+    from casmi.forward.score import load_model
+    from casmi.spectra import CORPUS, SpectrumStore
+
+    if floor is None and cap is None:
+        raise ValueError("a degraded build takes a floor, a cap or both")
+    if out.exists():
+        raise FileExistsError(f"{out}: a degraded build is written once")
+    built = json.loads((src / "build.json").read_text())
+    _, fwd_cfg = load_model(FWD_V2, torch.device("cpu"))
+    store = SpectrumStore(Path(built["store"]) if built.get("store") else CORPUS / "spectra_store")
+    source = PackedSpectra.load(src / "spectra")
+    ids = np.flatnonzero(np.asarray(source.kept))
+    view = DegradedSpectra(store, floor, cap)
+    out.mkdir(parents=True)
+    for name in ("table.parquet", "queries.parquet", "packed"):
+        (out / name).symlink_to((src / name).resolve())
+    PackedSpectra.build(view, ids, max_peaks=fwd_cfg.max_peaks, power=fwd_cfg.intensity_power).save(out / "spectra")
+    raw = view.raw_peaks(ids)
+    np.save(out / "raw_peaks.npy", raw)
+    before, after = np.diff(np.asarray(source.off))[ids], np.diff(np.load(out / "spectra/off.npy"))[ids]
+    summary = built | {"degraded": {"source": str(src.resolve()), "floor": floor, "cap": cap,
+                                    "peaks_read": {"before": float(before.mean()), "after": float(after.mean())},
+                                    "spectra_thinned": int((after < before).sum()), "spectra": len(ids),
+                                    "spectra_emptied": int((after == 0).sum())}}
+    (out / "build.json").write_text(json.dumps(summary, indent=1) + "\n")
+    return summary["degraded"]
+
+
 # ------------------------------------------------------------------------------------------------------ score
 
 
@@ -436,7 +515,8 @@ def score(out: Path, name: str, ckpt: Path | None = None, kin: Path | None = Non
     counted = count(out, cfg, np.unique(keys_of(rs.i_mol, rs.i_spec)), log)
     # The store the spectra were packed from (builds before build.json recorded it: the corpus's).
     store = json.loads((out / "build.json").read_text()).get("store")
-    raw_peaks = odata.store_peak_counts(spectra, Path(store) if store else None)
+    degraded = out / "raw_peaks.npy"  # a degraded build's (`degrade`): the counts its acquisition recorded
+    raw_peaks = np.load(degraded) if degraded.exists() else odata.store_peak_counts(spectra, Path(store) if store else None)
     reader = TableReader(cfg, counted["widest"], device, rs, out / "edges.npz", raw_peaks)
     log(f"{len(rs.cell)} cells; layout {reader.layout}")
     handle = torch.cuda.graph_pool_handle()
@@ -628,7 +708,7 @@ def show(result: dict) -> None:
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("build", "score", "report"))
+    ap.add_argument("stage", choices=("build", "degrade", "score", "report"))
     ap.add_argument("--out", type=Path, default=OUT)
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--shortlist", type=Path, help="build: a bench series panel's issued shortlist (with --panel)")
@@ -638,6 +718,9 @@ def main() -> None:
     ap.add_argument("--sample", type=int, default=127, help="build --roster: the other identities per query")
     ap.add_argument("--all-formulas", action="store_true",
                     help="build: every shortlist row, all formulas (with --out elsewhere than the default)")
+    ap.add_argument("--source", type=Path, help="degrade: the build whose spectra --out reads degraded")
+    ap.add_argument("--floor", type=float, help="degrade: drop peaks under this fraction of the base peak")
+    ap.add_argument("--cap", type=int, help="degrade: keep each spectrum's strongest peaks, at most this many")
     ap.add_argument("--ckpt", type=Path, help="score: an omni run's ema_<step>.pt")
     ap.add_argument("--kin", type=Path, help=f"score: a rung 2 kinetics checkpoint, read as {KIN_NETWORK}")
     ap.add_argument("--name", action="append", default=[], help="score: the scores' name; report: one per score")
@@ -664,6 +747,10 @@ def main() -> None:
             if args.all_formulas and args.out == OUT:
                 ap.error("an all-formula table goes elsewhere than the truth-formula one (--out)")
             build(args.out, args.workers, args.all_formulas)
+    elif args.stage == "degrade":
+        if args.source is None or args.out == OUT:
+            ap.error("degrade reads --source into a new --out")
+        print(json.dumps(degrade(args.source, args.out, args.floor, args.cap)))
     elif args.stage == "score":
         if len(args.name) != 1:
             ap.error("score takes one --name")
