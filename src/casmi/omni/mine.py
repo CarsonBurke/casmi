@@ -440,10 +440,23 @@ def universe_table(pool: pl.DataFrame) -> pl.DataFrame:
                                             logw=pl.lit(0.0, pl.Float32))
 
 
+def _packed(dest: Path, records: int) -> bool:
+    """Whether a partial store at `dest` holds its committed pack of `records` rows: `append_store` grows status (its
+    commit point) and then writes packed.json, so both at the full count mean every row is durable."""
+    try:
+        meta = json.loads((dest / "packed/packed.json").read_text())
+        status = np.load(dest / "packed/status.npy", mmap_mode="r")
+    except (FileNotFoundError, ValueError):
+        return False
+    return meta["molecules"] == len(status) == records
+
+
 def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT / "data/e2s/kgroups512",
           workers: int = 4, log=print) -> dict:
     """The store (module docstring) at `dest`, and `dest`512 over the 512-peak pack. `dest` must not exist; both are
-    built at `.partial` names (stale ones cleared) and renamed into place, `dest` last: a failed build leaves none."""
+    built at `.partial` names and renamed into place, `dest` last: a failed build leaves neither. A partial `dest` whose
+    packing committed is kept, so a build that died in the pool and universe phases reruns only them; any other
+    partial is cleared."""
     from casmi.e2s.kgroups import records
     from casmi.e2s.kpack import append_store
     from casmi.molstore import MolStore, mol_cache
@@ -459,18 +472,21 @@ def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT 
     assert not dest.exists(), dest
     final, d512 = dest, dest.with_name(dest.name + "512")
     dest, d512_part = dest.with_name(dest.name + ".partial"), d512.with_name(d512.name + ".partial")
-    for d in (dest, d512, d512_part):  # what a failed build left: `dest` itself is renamed last
+    for d in (d512, d512_part):  # what a failed build left: `dest` itself is renamed last
         shutil.rmtree(d, ignore_errors=True)
-    dest.mkdir(parents=True)
-    for f in ("members.parquet", "cands.parquet", "build.json"):
-        (dest / f).write_bytes((groups / f).read_bytes())
-    for f in ("spectra", "smiles.parquet", "smiles.json"):
-        (dest / f).symlink_to((groups / f).resolve())
-    subprocess.run(["cp", "-r", "--reflink=auto", groups / "packed", dest / "packed"], check=True)
-    cache = MolStore(mol_cache())
-    rows = append_store(dest / "packed", cache, at["idx"].to_numpy(), chunk=APPEND_CHUNK)
-    assert (rows == at["row"].to_numpy()).all()
-    log_t("packed")
+    if _packed(dest, n_base + at.height):  # the packing committed (`append_store`): only the end phase reruns
+        log_t(f"{dest}: packing committed, resuming at the pool")
+    else:
+        shutil.rmtree(dest, ignore_errors=True)
+        dest.mkdir(parents=True)
+        for f in ("members.parquet", "cands.parquet", "build.json"):
+            (dest / f).write_bytes((groups / f).read_bytes())
+        for f in ("spectra", "smiles.parquet", "smiles.json"):
+            (dest / f).symlink_to((groups / f).resolve())
+        subprocess.run(["cp", "-r", "--reflink=auto", groups / "packed", dest / "packed"], check=True)
+        rows = append_store(dest / "packed", MolStore(mol_cache()), at["idx"].to_numpy(), chunk=APPEND_CHUNK)
+        assert (rows == at["row"].to_numpy()).all()
+        log_t("packed")
     cands = (cands.join(at.select("smiles", srow="row"), on="smiles", how="left", maintain_order="left")
              .with_columns(row=pl.when(pl.col("src") == "list").then(pl.col("krow")).otherwise(pl.col("srow")))
              .drop("srow"))

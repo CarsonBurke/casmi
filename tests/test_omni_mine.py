@@ -9,6 +9,7 @@ import math
 
 import numpy as np
 import polars as pl
+import pytest
 from test_forward import setup  # noqa: F401  (module fixture)
 
 from casmi.e2s.kgroups import NEAREST, REACH_GEN
@@ -178,3 +179,52 @@ def test_append_maps_catalogue_rows_to_store_rows_appending_only_what_the_store_
     r = append(dest, np.array([17, 18]), smiles_of, log=quiet)
     assert r["row"].to_list() == [5, 6] and r["appended"].to_list() == [False, True] and asked[-1] == ["S6"]
     assert len(PackedStore(dest / "packed")) == 7
+
+
+def test_a_store_build_that_dies_after_its_packing_commit_resumes_at_the_pool(setup, tmp_path, monkeypatch):  # noqa: F811
+    """The pool and universe phases run after `append_store` commits; a build that dies there reruns only them, the
+    partial pack kept (not copied or appended again), and lands the store a clean build would."""
+    import casmi.e2s.kgroups as kgroups
+    import casmi.e2s.kpack as kpack
+    import casmi.molstore as molstore
+    from casmi.e2s.kpack import PackedStore, pack_store
+    from casmi.omni import mine
+
+    store, _ = setup
+    groups, out, s512 = tmp_path / "kgroups", tmp_path / "draw", tmp_path / "kgroups512"
+    pack_store([(store, i) for i in (0, 1)], groups / "packed")
+    for d in (groups / "spectra", s512 / "spectra", out):
+        d.mkdir(parents=True)
+    for f in ("members.parquet", "build.json", "smiles.parquet", "smiles.json"):
+        (groups / f).write_text("{}")
+    cands = pl.DataFrame({"cand": [0, 1, 2, 3], "group": [3] * 4, "src": ["list", "near", "uniform", "reach"],
+                          "kind": [NEAREST, MINED, MINED, REACH_GEN], "owner": [7, -1, -1, 8], "krow": [1, -1, -1, -1],
+                          "key": list("ABCD"), "smiles": ["S1", "S3", "S4", "S3"]})
+    for d in (groups, out):
+        cands.write_parquet(d / "cands.parquet")
+    GROUPS_T.write_parquet(out / "groups.parquet")
+    monkeypatch.setattr(kgroups, "records", lambda s, w, log: pl.DataFrame({"smiles": ["S4", "S3"], "idx": [1, 2]}))
+    monkeypatch.setattr(molstore, "mol_cache", lambda: None)
+    monkeypatch.setattr(molstore, "MolStore", lambda _: store)
+    quiet = lambda m: None  # noqa: E731
+
+    def dies(_):
+        raise MemoryError
+
+    with monkeypatch.context() as m:
+        m.setattr(mine, "universe_table", dies)
+        with pytest.raises(MemoryError):
+            mine.store(out, tmp_path / "kmine", groups, s512, log=quiet)
+    assert not (tmp_path / "kmine").exists() and len(PackedStore(tmp_path / "kmine.partial/packed")) == 4
+
+    def again(*a, **k):
+        raise AssertionError("the committed pack was appended again")
+
+    monkeypatch.setattr(kpack, "append_store", again)
+    summary = mine.store(out, tmp_path / "kmine", groups, s512, log=quiet)
+    packed = PackedStore(tmp_path / "kmine/packed")
+    assert summary["records"] == len(packed) == 4 and [packed.atoms(i).tolist() for i in (2, 3)] == [
+        store.atoms(i).tolist() for i in (1, 2)]  # cache order: S4's record (idx 1) first
+    pool = pl.read_parquet(tmp_path / "kmine/pool.parquet")
+    assert pool["row"].to_list() == [1, 3, 2, 3] and (tmp_path / "kmine/universe.parquet").exists()
+    assert (tmp_path / "kmine512/pool.parquet").resolve() == (tmp_path / "kmine/pool.parquet").resolve()
