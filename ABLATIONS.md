@@ -22748,3 +22748,190 @@ On NP C2 failures with a library rival, the channel prefers the rival in 12/12 c
 | S2o-nbs fit | 2,062 | 4.19 GB | 4.27 GB (scope lifetime, after S2o-nbL) | 7 GB |
 
 Reads and fusions: under 5 GB caps, 1-2 min each.
+
+### 2026-11-21 · omni-full: the readout architecture test after the guided fix · results
+
+Regime: strict HELD_EXCLUDE (series guard and Enveda confirmation panel scored, never trained), bench v3 dev on stage 2's own rows (1,371,319 rows, 2,750 queries; e180 1,000, np 250, pub 1,500), out of fold over the five truth-formula folds. Deltas are paired, with 95% stratified bootstrap intervals (2,000 draws, resampled within pool × class). Mix = C1 .22 / C2 .55 / C3 .19, renormalised. Arms that read no c2 are read + 2q (the served c2 fusion). The guided fix: stage-1-guided generation's features, its seed's literature included, read the inverse model, so they sit in INV, not PRIOR. The pre-fix fits are archived in `readout/*.guidedprior/`. Every number here is from refits after the fix. Code: `scripts/omni/readout.py`. Reads: `data/tmp/omnifull_20261120/{read6,read6_kin2ch}.log` (roster) and `chain5_pairs.py` → `chain5_pairs.{json,log}`. Pre-registration: the omni-full entry above.
+
+**Against stage2_q** (the served stage 2 + 2q):
+
+| arm | e180 C2 | e180 C3 | np C1 | np C2 | np C3 | pub C1 | pub C2 | pub C3 | mix |
+|---|---|---|---|---|---|---|---|---|---|
+| A1 | -.027 [-.045,-.008] | +.014 | -.053 | -.037 [-.086,+.006] | +.155 | -.080 | -.039 [-.057,-.023] | +.076 | -.025 [-.037,-.014] |
+| A3 | -.019 | +.011 | -.007 | -.024 | +.170 | -.089 | -.036 | +.089 | -.020 [-.032,-.009] |
+| A4 | -.011 | +.009 | +.020 | -.039 | +.172 | -.075 | -.025 | +.104 | -.010 [-.020,-.000] |
+| A4h | +.018 [+.005,+.033] | -.009 | +.021 | -.006 | +.014 | -.024 | +.003 | -.016 | -.001 [-.010,+.008] |
+| S2 (refit) | -.017 | +.000 | +.027 | -.019 | +.005 | -.009 | -.001 | +.017 | -.003 [-.009,+.002] |
+| S2o | +.014 [+.003,+.025] | +.006 | +.031 | +.004 | +.024 | -.024 | +.002 | +.026 | +.005 [-.003,+.012] |
+
+**Within the readout:**
+
+| pair | e180 C2 | e180 C3 | np C1 | np C2 | np C3 | pub C1 | pub C2 | pub C3 | mix |
+|---|---|---|---|---|---|---|---|---|---|
+| A5 - A1 (no PRIOR, no LIB) | -.016 | +.003 | -.119 | -.072 | -.056 | -.117 | -.122 | -.025 | -.075 [-.088,-.062] |
+| A6 - A1 (each tree one family) | -.047 [-.063,-.031] | -.015 | -.003 | -.029 [-.069,+.008] | -.101 | -.009 | -.001 [-.016,+.015] | -.070 | -.023 [-.034,-.013] |
+| A1-c2p - A1 | -.002 | +.009 | +.011 | +.011 [-.015,+.037] | -.015 | +.013 | +.013 [+.002,+.023] | -.043 | +.003 [-.004,+.010] |
+| A1e - A1 (e180 trained) | +.054 [+.039,+.070] | -.009 | +.028 | +.002 | -.038 | -.009 | -.004 | -.021 | +.007 [-.000,+.014] |
+| A1x - A1 (rank_xendcg) | -.020 | -.017 | -.014 | -.108 | -.096 | -.076 | -.086 | -.064 | -.060 [-.070,-.049] |
+| Es+Ps - Es (prior, additive) | +.011 [-.010,+.033] | -.017 | +.040 | +.270 [+.204,+.341] | +.180 | +.077 | +.276 [+.252,+.300] | +.070 | +.125 [+.111,+.139] |
+| Es*Ps - Es+Ps (prior × evidence) | +.056 [+.039,+.073] | +.018 | -.039 | +.048 [+.016,+.081] | +.011 | -.019 | +.006 [-.007,+.017] | +.015 | +.014 [+.006,+.021] |
+| A1 - Es*Ps (+ C2Q, OMNIP) | +.009 | +.013 | -.023 | +.001 | +.032 | +.013 | -.009 | +.013 | +.003 [-.003,+.009] |
+
+- The prior/evidence split is read on the arms that were fitted:
+  - Es = OMNI, PMI, LIB, ANA, FORM.
+  - Ps = PRIOR, C2P.
+  - Es+Ps: each tree reads one side. Es*Ps: unconstrained on the same inputs.
+  - Es*Ps is A1 without C2Q and OMNIP; A1 - Es*Ps above shows they add +.003. Two things differ from the registered E and E+P: library sits on the evidence side, and the interaction pair shares one input set.
+- Single family-pair separations (A1-x*y, roster): every pair is within ±.004 of A1 on the mix. The largest C2 move is e180 C2 under A1-omni*prior, -.017 against A1 (.821 vs .838); the other pairs move e180 C2 by under .006. np C1 and pub C1 move by up to ±.027, on 40 and 136 queries.
+
+**omni's training over its warm start** (kin2ch = the kin2 checkpoint read as omni's channels, minus the same arm on omni-kin2; not pre-registered):
+
+| arm | e180 C2 | np C2 | pub C2 | C3 cells | mix |
+|---|---|---|---|---|---|
+| E | -.093 [-.118,-.068] | -.048 | -.023 | -.026 to -.041 | -.044 [-.057,-.031] |
+| A1 | -.030 [-.045,-.017] | -.048 [-.090,-.010] | -.001 | -.010 to -.032 | -.010 [-.018,-.002] |
+| A2 | -.027 | -.026 | -.003 | -.018 to -.071 | -.013 [-.020,-.006] |
+| A3 | -.030 | -.064 | -.002 | -.010 to -.022 | -.011 [-.020,-.003] |
+| A4 | -.020 [-.032,-.009] | -.022 | +.006 | -.004 to +.009 | -.003 [-.010,+.004] |
+
+**Panels** (Enveda block 0-128, shortlist RR@25; strict HELD_EXCLUDE; panel scores regenerated after the refits; `panelread6.log`):
+- Clean on the panel (stage-1 shortlist aside): A2e .947, A2 .912, A2-lm .908, Os+Pse .945, Os+Ps .874, Os .846, Ose .844, O .801, Pe .665, P .512, Ps .002, omni-kin2 .795, kin2 .779 (-.016 [-.056, +.026] against omni-kin2).
+- Leaky reference: stage 2 .956, stage 1 .865.
+- At formula scope: A2 .918, A2e .952.
+- `panelread6.log` holds the only copy: the read's JSON write failed (OSError, file name too long, from the scorer list).
+
+**Against the pre-registration:**
+- A1 - stage2_q:
+  - e180 C2 -.027: miss, just below -.02 to +.01.
+  - np C2 -.037 and pub C2 -.039: hit (-.02 to -.06).
+  - C3: pub +.076 hit, e180 +.014 under, np +.155 over (+.03 to +.08).
+  - Mix -.025: miss (±.02).
+  - A1's C3 edge does not survive the board's class weights. A1h - stage2_q reads C3 -.005 / +.013 / -.025 (e180 / np / pub) and mix -.014 [-.026, -.003]. stage2_q itself was trained at CLASS_MIX, so this is not a matched comparison. It shows that A1 at the board's weights still trails, and its C3 edge is gone.
+- A3 - stage2_q -.020: miss (0 to +.02).
+- A4 - stage2_q -.010: miss (+.01 to +.03). At the board's class weights (A4h) it is -.001 [-.010, +.008]. A4 is S2o plus OMNIP and c2 read inside the trees: A4 - S2o -.015 [-.024, -.006], A4h - S2oh -.004 [-.011, +.004]. S2o (stage 2 + OMNI, c2 by +2q) at +.005 [-.003, +.012] is the best plain twin.
+- S2 refit within .01 of stage2_q: hit (-.003). The formula folds cost stage 2 nothing on the mix, but they do cost e180 C2 -.017.
+- Prior vs evidence, per pool:
+  - e180: interaction +.056 on C2 against +.01 to +.04 (above the range); additive +.011 against +.02 to +.06 (miss, under).
+  - np: interaction +.048, hit (+.03 to +.08); additive +.270, hit (+.15 to +.30).
+  - pub: interaction +.006, miss (+.02 to +.06); additive +.276, miss, over (+.10 to +.25).
+  - The pre-registered decision rule ("e180's interaction under +.01 while np/pub's is large means selection learning; serve E plus a separately set prior") has the opposite outcome. e180 carries the largest interaction and almost no additive prior, so there the prior works as a tie-break among spectrally close rivals. On pub the prior is additive, the selection shortcut. np has both. The fused read agrees. Es+Ps[ev]~Ps, the evidence term plus one separately weighted Ps score (`read6.log`), against Es*Ps:
+    - e180 C2 .705 vs .829 (-.124): the tie-break is lost.
+    - np C2 .884 vs .843 (+.041): a free prior weight exploits the selection shortcut harder than the joint model.
+    - pub C2 .736 vs .738.
+    - C3 loses: np .519 vs .668, pub .342 vs .454.
+    - The unweighted roster mean is -.050.
+    - Ps, unlike Es*Ps's prior side, drops C2P, so inputs change too.
+- A1-c2p vs A1 +.003: hit (within .01). Removing c2's prior helps np/pub C2 a little (+.011/+.013) and costs e180 C2 nothing, so there is no sign that it carries memorised structures; the leak bound on it is under .01.
+- A6 vs A1: e180 C2 -.047 hit; np C2 -.029 [-.069, +.008] and pub C2 -.001 miss (-.03 to -.06). Same pattern as the split: cross-family interaction is worth about .05 on e180 C2 and nothing on pub C2.
+- SHAP: pending. The blocks read earlier (`shap_A1_fixed.log`) came from the pre-fix A1 (`readout/omni-kin2.guidedprior/`), so they are withdrawn. The rerun on the refit A1 is running (`shap_A1_chain5.log`).
+- Panels, registered A2e > omni-kin2 > kin2: hit on point order (.947 > .795 > .779). The last step is not resolved: kin2 - omni-kin2 is -.016 [-.056, +.026].
+  - Decomposed on the e180-trained arms:
+    - A readout over omni alone adds nothing (Oe .806 and O .801, against omni-kin2 .795).
+    - Library adds about +.05 (Os .846, Ose .844).
+    - Prior adds about +.10 on top (Os+Pse .945).
+    - Without omni, prior and library reach only .665 (Pe), so omni carries about .28 of A2e's .947.
+  - The np/pub-trained prior transfers less: Os+Ps reads .874.
+
+**Reading.**
+- omni does not replace stage 2 on stage 2's rows. The omni-centred arm A1 (no INV, FWD or FWDR) reads -.025 against stage2_q.
+  - INV (A3 - A1) recovers +.005 [-.001, +.011].
+  - FWD and FWDR (A4 - A3) recover a further +.010 [+.003, +.018], to -.010.
+  - At the board's class weights, A4h is -.001.
+  - The best readout is still stage 2's inputs plus OMNI, with c2 fused outside by +2q: S2o +.005 and S2o-lm +.007 against stage2_q, and S2o-nbL +.003 [-.003, +.008] over S2o-lm. All are inside noise.
+- Diagnosis:
+  - The gap from A1 is stage 2's spectral inputs, the forward model most.
+  - Reading c2 inside the trees costs at the training class weights (A4 - S2o -.015 [-.024, -.006], mostly np/pub C2 and e180 C2, against C3 gains). At the board's weights the cost is not resolved (A4h - S2oh -.004 [-.011, +.004]). So c2's in-tree C3 gain is the class-weight trade again, and +2q is no worse.
+  - Per pool: the nested bound on NP C2 (entry above) found fwd/omni add +.001 there, so the spectral inputs pay on e180 and pub, not np.
+- omni's own training adds where omni carries the read. kin2ch loses .044 on E (omni + PMI + FORM), .010-.013 on A1, A2 and A3, and .03-.09 on e180 C2 in each. Next to all of stage 2's inputs (A4), the mix difference is not resolved (-.003 [-.010, +.004]), but e180 C2 still loses .020 [-.032, -.009].
+- The prior's role differs by pool: e180 interaction, pub additive, np both. An evidence-only score plus a separately set prior would cost e180 C2 .12 and gain np C2 .04, by exploiting the np selection shortcut harder. The served ranker should keep them in one model.
+- Board weight: kaggle's joint posterior (`data/tmp/kaggle_20261120/population/posterior.json`, 2026-11-21) puts the e180-like (Enveda-acquisition) share at .14 [.08, .23], untied and tied alike, and the np and pub weights at about .43 each. An earlier ~.03 figure was wrong (ABLATIONS 8bfad7a). So the e180 findings above (interaction as tie-break, A6's e180 loss, omni's e180 C2 gains over kin2ch) carry about a seventh of the board's weight, and np/pub carry the rest. On np/pub, the prior is additive (np also interactive), and the omni-centred readouts trail stage2_q on np and pub C1/C2 in every arm. The board-weighted conclusion is unchanged: S2o-type readouts (stage 2's inputs + OMNI, c2 by +2q) are the form to keep.
+
+**Leakage by input** (as registered; nothing new enters):
+- Dev:
+  - omni-kin2 and kin2ch: clean (train_excluded_mols, series guard).
+  - Inverse, fwd, c2 PMI/q: C2/C3 query spectra withheld.
+  - c2's prior: structure-trained over 1,423 dev keys; bounded above at under .01 by A1-c2p.
+  - Catalogue and NP features: selection shortcut on np/pub (249/250 np truths in COCONUT), none on e180.
+  - Stage 1/2 scores: W1's out-of-fold boosters.
+- Panel:
+  - A2/A2e/Os/P inputs (omni-kin2, kin2, catalogue, library with the panel's references withheld, formula): clean.
+  - The readout weights come from dev.
+  - The shortlist was cut by a leaky stage 1 for every scorer alike, so panel RR@25 is an upper bound for all of them.
+
+**Cost.** GPU: 0 this read (the omni-kin2 and kin2 channels were scored earlier, inside the 15 min used so far). Host, all in one capped scope (`omnifull-chain5`, MemoryMax 7 GB, 6 threads):
+
+| job | CPU-s | peak anon | wall |
+|---|---|---|---|
+| 32 arm fits (27 on omni-kin2, 5 on kin2ch), terms, fusions, read5 | 26,927 (7.5 CPU-h) | 5.24 GB (A6) | about 2.6 h of run time; one host suspend of about 10 h falls inside A1-pmi*c2p |
+| roster reads read6 + read6_kin2ch | not sampled | under 5 GB cap | a few min |
+| chain5_pairs (20 pairs) | 43 | 0.79 GB | 69 s, 0.66 GB read |
+
+Per-arm usage, sampled every 0.5 s from the scope's cgroup, is in each arm's `readout/<net>/<arm>.json`. Read and write bytes of the fits were not sampled. They write 398 MB of out-of-fold scores in total.
+
+### 2026-11-21 · omni-full: regime-aware decision layer under kaggle's population posterior · note
+
+Regime: strict HELD_EXCLUDE, bench v3 dev, as in the decision-layer results entry. That entry used a stand-in population (beta, mean .198); this reruns it on kaggle's posterior of the absent share.
+- Kaggle's `population/posterior.json` (two reads) carries quantiles only: q05 .122, q50 .273, q95 .469, mean .282. I fitted beta(4.781, 12.227) to them on the .01 grid: quantiles .1225/.2724/.4697, mean .2811. The fit is in `readout/regime/kaggle_two_reads.json`; outputs are in `readout/regime/kaggle_two_reads/`.
+- Same code, folds and gate (`scripts/omni/regime.py --posterior`). Mix at the posterior's mean, .281.
+
+| base | variant | mix | C1 | C2 | C3 | np | e180 | pub | worst regret (all / central 90%) |
+|---|---|---|---|---|---|---|---|---|---|
+| S2o-lm | v2-point | +.001 [-.004, +.006] | -.040 | +.007 | +.019 | +.005 | +.002 | +.006 | .005 / .005 |
+| S2o-lm | Ge (v2-int) | +.001 [-.004, +.006] | -.040 | +.008 | +.019 | +.003 | +.002 | +.006 | .005 / .005 |
+| stage2_q | v2-point | +.005 [-.001, +.010] | -.044 | +.014 | +.025 | +.015 | +.007 | +.009 | .001 / .001 |
+| stage2_q | Ge (v2-int) | +.006 [+.001, +.011] | -.030 | +.012 | +.021 | +.015 | +.006 | +.010 | .000 / .000 |
+
+- Against the stand-in: S2o-lm's Ge moves from +.0007 to +.0011, and stage2_q's from +.0042 to +.0061. The higher absent share favours the layer's C3 side, and it is still paid for with C1 (-.03 to -.04).
+- The worst regret on S2o-lm rises from .003 to .005 overall and from .001 to .005 inside the central 90%. Two causes: the layer is now tuned at .281, so the low shares regret more (.005 at .10). And kaggle's central interval (.125-.465) now covers the read at .40, where the share-tuned layer gains .009 against Ge's .004. Reads exist at shares .10-.40 only.
+- The shuffle control (+.032 on S2o-lm) and the class ceiling (+.065) are unchanged in kind.
+- The decision stands: not ship-worthy. On S2o-lm, the strongest readout and the layer's base, Ge is within ±.003 of zero under kaggle's posterior as well. On stage2_q, the incumbent stage 2, it clears zero (+.006 [+.001, +.011]), but that only brings stage2_q to about where S2o-lm already sits without a layer (S2o-lm - stage2_q +.007 [-.001, +.015] at the stand-in's mix; that pair was not reread at .281). Kaggle ships S2o. S2o-nbL is the candidate twin.
+
+### 2026-11-21 · omni-full: what fwd/omni add on NP, and N1 against the clean inverse · pre-registration
+
+Regime: strict HELD_EXCLUDE, bench v3 dev, stage 2's shortlist (W1's top 500 of stage 1, every formula), out of fold over the truth-formula folds, unless a read says otherwise. The lead's two follow-ups to the nested bound, CPU only, registered before any of the quantities below is computed.
+
+**Known going in** (roster `read6.log`, nested-bound entry; C2, raw):
+- omni's own score, untrained: e180 .744, np .276, pub .286.
+- fwd-v2's: e180 .681, np .217.
+- N1 (INV + FORM): e180 .597, np .672, pub .444.
+- fwd/omni over N1 (N2 - N1): e180 +.233, np +.001.
+- NP spectra are sparser: median peaks 142 (solved) and 95 (failed), against e180's 232.
+- The inverse reads NP *better* than e180, while omni reads it far worse. So the question is less why fwd/omni add nothing over the inverse on NP, and more why omni alone collapses there (.744 → .276).
+
+**Code change.** guided generation's five features (`guided`, `guided_kind`, `guided_sim`, `guided_routes`, `log_guided_seed_literature`) leave INV for a family of their own, GUID. Every arm that read INV now reads INV + GUID; their stored feature lists are reproduced exactly (S2, S2o, N1, N2, A3 checked). New arms:
+- N1-g = INV + FORM.
+- N2-g = INV + FWD + FWDR + OMNI + FORM.
+
+**(1) Why fwd/omni carry e180 but not NP.** Population: C1/C2 queries with the truth on the shortlist. Score: omni_total untrained, unless named. Three candidate causes:
+- Sparsity.
+  - Omni's RR by the query's median peaks per spectrum (raw store, as in the anatomy), per pool.
+  - e180 reweighted to NP's and to pub's peak distribution (quartile bins of the pooled peaks).
+  - Prediction: within NP, the top peak bin beats the bottom by at least +.10. Reweighting closes under a quarter of the NP-e180 gap: e180 at NP's peaks stays at or above .62.
+- Rivals.
+  - Omni's top-scored non-truth row on its failed C2 queries: catalogued NP or not (COCONUT or LOTUS), Morgan r2/2048 Tanimoto to the truth, same formula or not.
+  - Prediction: catalogued NP in at least 70% on NP, against at most 50% on e180. Median Tanimoto within .05 across pools: omni loses to rivals it should separate, not to near-isomers.
+- Chemistry and acquisition (the forward models' training domain).
+  - Omni's RR by the query's best-analogue similarity (`ana_s1`, terciles), per pool.
+  - e180 reweighted to NP's ana_s1 distribution, then jointly with peaks.
+  - Prediction: within NP, the top tercile beats the bottom by at least +.10. e180 jointly reweighted to NP's peaks and ana_s1 stays at least .30 above NP.
+- Reading rule:
+  - If peak reweighting closes half of the gap or more, the cause is sparsity.
+  - If NP's rivals are closer by .10 Tanimoto or more, the cause is the rivals.
+  - If neither, and the joint reweighting leaves at least .30, the cause is the forward models' domain: NP chemistry and public acquisition are outside what omni and fwd-v2 learned. My lean is the last.
+- fwd/omni's contribution split: N2 - N1 and N2-g - N1-g (raw and + 2q), per pool C2, by peak tercile and by whether N1's top rival is catalogued NP. Prediction: no NP bin above +.05; every e180 bin positive.
+
+**(2) N1's .67 against the clean inverse's .51** (np C2; np C1, pub C2 and e180 C2 alongside):
+- a. The inverse channels untrained (inv_max, xe_max, joint_max) over W1's whole served pool (`eval_v2g/scores/inv_v3_frag.parquet`, 41.5M rows, about 15k per query). RR = 1 / (1 + distinct ik14 scored above the truth's best row).
+  - Prediction: the best channel at .40-.55 on np C2. I expect it to reproduce the lead's .51; the lead's exact definition is asked alongside.
+- b. The same channels over the shortlist only. Shortlist effect = b - a; prediction +.05 to +.15.
+- c. N1-g, trained. Readout effect = N1-g - the best channel in b; prediction +.00 to +.08.
+- d. N1. Guided effect = N1 - N1-g; prediction +.03 to +.12 on np C2, at most +.03 on e180 C2.
+- Leak status of GUID.
+  - Guided references are the query's own stage-1 out-of-fold top candidates, not the truth, and C3 drops truth-only seeds. So GUID is not a structure leak by construction.
+  - Stage 1 reads the prior, though, so GUID is a back door for the prior.
+  - Measured: the rate at which the truth is a guided product against its rivals' rate, per pool × class. Prediction: at least 2× on np/pub C1/C2.
+- If N1-g reads np C2 at .60 or below, every INV-built number on np carries the guided prior route, and the INV arms need -g twins in the leakage bound.
+
+**Price.** CPU only:
+- Two arm fits, about 1,000 CPU-s and 4 GB each.
+- One script: the full-pool inverse scan streamed (41.5M rows, about 1.3 GB on disk), peaks from the spectrum store, fingerprints for about 3k rival pairs.

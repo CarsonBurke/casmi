@@ -255,8 +255,9 @@ def trainable(b: Bench) -> np.ndarray:
 
 
 def families(names: list[str]) -> dict[str, list[str]]:
-    """Each feature's family: INV (the inverse model's scores, and stage-1-guided generation's features, which read
-    them: its seed's literature too, set only for a guided candidate), FWD (fwd-v2's raw likelihood and explained share), FWDR (its readout: a per-peak MLP fitted on dev's own
+    """Each feature's family: INV (the inverse model's scores), GUID (stage-1-guided generation's features: whether a
+    candidate is a guided product, its edit, its seed's similarity to the query's top stage-1 candidates and the seed's
+    literature; stage 1 reads the inverse model and the prior, so GUID carries both), FWD (fwd-v2's raw likelihood and explained share), FWDR (its readout: a per-peak MLP fitted on dev's own
     labels out of fold), OMNI (omni's evidence), OMNIP (its prior), PMI, C2P (c2's prior), C2Q
     (c2's unsplit q), LIB (similarity to the candidate's library spectra), ANA (to its structural analogues' spectra;
     both read from the query's spectra, `rank.SPECTRAL`), ANB (ANA with the candidate's own structure withheld from
@@ -264,10 +265,11 @@ def families(names: list[str]) -> dict[str, list[str]]:
     away: ana_max's self-match excess, reference evidence like LIB), LM (libmatch's calibrated reader LLR, `lm_columns`: the
     same reference evidence as LIB, read by a learned reader), FORM, PRIOR (the explicit prior: catalogue, popularity, NP, generation, library membership)."""
     out: dict[str, list[str]] = {k: [] for k in
-                                 ("INV", "FWD", "FWDR", "OMNI", "OMNIP", "PMI", "C2P", "C2Q", "LIB", "ANA", "ANB", "ANS", "LM",
+                                 ("INV", "GUID", "FWD", "FWDR", "OMNI", "OMNIP", "PMI", "C2P", "C2Q", "LIB", "ANA", "ANB", "ANS", "LM",
                                   "FORM", "PRIOR")}
     for n in names:
-        fam = ("INV" if n.startswith(("inv_", "xe_", "joint_", "guided", "log_guided")) else
+        fam = ("INV" if n.startswith(("inv_", "xe_", "joint_")) else
+               "GUID" if n.startswith(("guided", "log_guided")) else
                "FWDR" if n.startswith("fwd_readout") else
                "FWD" if n.startswith("fwd_") else
                "OMNIP" if n.startswith("omni_prior") else
@@ -286,13 +288,13 @@ def families(names: list[str]) -> dict[str, list[str]]:
 
 
 LIBRARY = ("LIB", "ANA")  # stage 2's library evidence: the candidate's own references and its analogues'
-STAGE2 = ("INV", "FWD", "FWDR", "PRIOR", *LIBRARY, "FORM")
+STAGE2 = ("INV", "GUID", "FWD", "FWDR", "PRIOR", *LIBRARY, "FORM")
 # Read from the query's spectra with no per-structure offset: omni's evidence, c2's PMI, the formula's fit.
 EVIDENCE = ("OMNI", "PMI", "FORM")
 OMNI_CORE = ("OMNI", "OMNIP", "PMI", "C2P", "C2Q", "PRIOR", *LIBRARY, "FORM")
 # The strict split (`rank.SPECTRAL`): every family read from the query's spectra on one side, none on the other. EVIDENCE
 # above leaves LIB (spectral) and C2Q (PMI + prior) on E+P's prior side; the S arms keep them apart.
-SPECTRAL_FAMILIES = ("OMNI", "PMI", *LIBRARY, "ANB", "ANS", "LM", "FORM", "INV", "FWD", "FWDR")
+SPECTRAL_FAMILIES = ("OMNI", "PMI", *LIBRARY, "ANB", "ANS", "LM", "FORM", "INV", "GUID", "FWD", "FWDR")
 
 
 @dataclass(frozen=True)
@@ -322,7 +324,7 @@ ARMS = {
     "S2": Arm(STAGE2),  # stage 2's 141 inputs, refit on the formula folds: the matched reference
     "A1": Arm(OMNI_CORE),  # omni + c2 split + explicit prior + library + formula; no inverse, no forward model
     "A2": Arm(("OMNI", "OMNIP", "PRIOR", *LIBRARY, "FORM")),  # no c2: the held panels' clean arm
-    "A3": Arm(OMNI_CORE + ("INV",)),
+    "A3": Arm(OMNI_CORE + ("INV", "GUID")),
     "A4": Arm(STAGE2 + ("OMNI", "OMNIP", "PMI", "C2P", "C2Q")),  # does omni add to the full stack
     "A5": Arm(("OMNI", "OMNIP", "PMI", "C2P", "C2Q", "FORM")),  # no explicit prior, no library
     "A6": Arm(OMNI_CORE, "additive"),  # A1 with no cross-family interaction
@@ -370,9 +372,13 @@ ARMS = {
     "A2-lm": Arm(("OMNI", "PRIOR", "ANA", "LM", "FORM")),  # the clean arm with the same replacement, for the panel
     # The leakage bound (ABLATIONS, omni-full, "how much of NP C2's .89 to believe"): S2o-lm's families added in
     # groups, N4 being S2o-lm itself
-    "N1": Arm(("INV", "FORM")),
-    "N2": Arm(("INV", "FWD", "FWDR", "OMNI", "FORM")),
-    "N3": Arm(("INV", "FWD", "FWDR", "OMNI", "ANA", "LM", "FORM")),
+    "N1": Arm(("INV", "GUID", "FORM")),
+    "N2": Arm(("INV", "GUID", "FWD", "FWDR", "OMNI", "FORM")),
+    "N3": Arm(("INV", "GUID", "FWD", "FWDR", "OMNI", "ANA", "LM", "FORM")),
+    # N1 and N2 without guided generation's features (ABLATIONS, omni-full, "what fwd/omni add on NP, and N1 against
+    # the clean inverse"): the inverse read alone, and what fwd/omni add to it
+    "N1-g": Arm(("INV", "FORM")),
+    "N2-g": Arm(("INV", "FWD", "FWDR", "OMNI", "FORM")),
     # The C2-aware analogue read (ABLATIONS, omni-full): S2o-lm with every candidate's analogue evidence read with its
     # own structure withheld (ANB), so a measured rival no longer self-matches; its own references stay with LM. nbs
     # gives the self-match excess back as a feature of its own. As C1 evidence only, it enters by `prior_fusion` with
