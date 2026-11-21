@@ -23018,9 +23018,9 @@ Regime: strict HELD_EXCLUDE, bench v3 dev, stage 2's shortlist, out of fold over
     - By construction, guided references are the query's own stage-1 out-of-fold top candidates, never the truth.
     - Empirically, on e180 the truth is a guided product *less* often than its rivals (.26 against .41). A truth leak would favour the truth on every pool.
   - The asymmetry fits a prior component. Stage 1 reads the prior, which favours catalogued molecules: np/pub truths are catalogued NPs (113/113, 768/769), e180's are not (0/517). Guided generation seeds from what stage 1 likes, so it regenerates np/pub truths more than e180's.
-  - It is not all prior, though (red team). GUID still adds +.129 on e180 C2, where the truth is uncatalogued and guided *less* often than its rivals. It also survives c2's q, which carries a prior: N1 + 2q - N1-g + 2q is +.207 on np C2. So GUID carries stage 1's judgment, its spectral channels included, with the split unmeasured. The addendum below measures it.
+  - It is not all prior, though (red team). GUID still adds +.129 on e180 C2, where the truth is uncatalogued and guided *less* often than its rivals. It also survives c2's q, which carries a prior: N1 + 2q - N1-g + 2q is +.207 on np C2. So GUID carries stage 1's judgment, its spectral channels included, with the split unmeasured. The addendum below measures it: over INV + PRIOR, GUID adds nothing on any pool (np C2 -.003, e180 -.017). It is the prior route after all, e180 included.
 - Registered rule triggered (N1-g .158 ≤ .60). Every INV-built number on np carries the guided prior route. The numbers are not inflated against a board where the prior is legitimate, since stage 1 is out of fold and serves the same way. What is wrong is attributing them to the inverse:
-  - On np C2 the inverse is worth about .16, and guided generation (stage 1's judgment, prior included) about .51.
+  - On np C2 the inverse is worth about .16, and guided generation about .51. Per the addendum, all of that .51 is the prior: the explicit prior gives .67 over the inverse, and GUID adds nothing on top of it.
   - In the nested leakage bound, every arm that reads INV needs a -g twin before its NP gain can be called spectral.
 
 **Host cost.**
@@ -23125,3 +23125,23 @@ Regime: strict HELD_EXCLUDE, bench v3 dev, stage 2's shortlist. Base: S2o-nbL ou
 - Reading:
   - If np's increment is at most +.05, the np part of GUID's +.51 is the prior, delivered differently.
   - If it is at least +.15, GUID carries spectral evidence on np as well, and "the prior route" was wrong.
+
+**Addendum, results.** Script `data/tmp/omnifull_20261120/gpread.py`, log `gpread.log`. Same population and RR as above; paired query bootstrap.
+
+| cell | N1-g | N1 | N1-gp | N1-p | N1-p - N1-gp (GUID over PRIOR) | N1-gp - N1 |
+|---|---|---|---|---|---|---|
+| np C2 | .158 | .672 | **.827** | .824 | **-.003 [-.029, +.026]** | +.155 [+.089, +.221] |
+| np C1 | .137 | .684 | .910 | .915 | +.004 [-.054, +.067] | +.226 |
+| pub C2 | .250 | .448 | .686 | .697 | +.011 [-.001, +.023] | +.238 |
+| pub C1 | .267 | .510 | .727 | .747 | +.020 [-.009, +.049] | +.217 |
+| e180 C2 | .490 | .618 | .729 | .712 | -.017 [-.033, -.002] | +.111 |
+
+- Against the addendum's registration:
+  - np C2: N1-gp .827, above .60-.75 and .155 above N1 rather than within .07 (miss: the explicit prior does better than GUID). The increment, -.003, falls inside .00 to +.08 on the point; its interval covers 0 (hit).
+  - e180 C2: the increment is -.017, against +.05 to +.12 (miss). GUID's +.129 over N1-g there is not stage 1's spectral evidence either. PRIOR absorbs all of it.
+- Reading, per the rule (increment at most +.05): GUID is the prior route, on every pool, e180 included.
+  - Over INV + PRIOR, guided generation adds nothing anywhere (-.017 to +.020).
+  - The explicit prior delivers more than GUID does (+.11 to +.24 over N1), so GUID was a lossy copy of it.
+  - This settles the red team's objection to "GUID is the prior route". e180's +.129 is prior too. The e180 prior carries more than catalogue membership (formula-level literature, NP-likeness, generation flags), and that reaches uncatalogued truths.
+- So on np C2: the inverse alone is .16, and the inverse plus the explicit prior is .83. The full stack's .89 (S2o-lm) adds about .06 over that, the forward models, analogues and library together.
+- Host cost: N1-gp 604 CPU-s, 1.91 GB anon peak; N1-p 1,211 CPU-s, 2.51 GB; the read 4 CPU-s, 1.05 GB. GPU: none.
