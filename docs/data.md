@@ -1711,6 +1711,19 @@ The hard-rival sampler and paired panel readers consume this release.
 [Catalogue builder](../scripts/bench/refit_catalogue_inverse.py) ·
 [Release manifest](../data/roster/v2/scores/guarded-w1-inverse-ema-v1/manifest.json)
 
+`data/roster/v2/scores/guarded-w1-inverse-ema-off-formula-v1` binds the
+same six scores to a frozen 10% draw from each query's catalogue mass
+window after removing its truth formula. It has 2,067,467 scored rows
+in 79.82 MB, 229,757 sampled top64 rows in 5.69 MB and a 4,000-query
+weight sidecar in 85.24 kB. The row join is shared with the truth-formula
+release. The sidecar records stratum size, draw size and inclusion
+weight. The evaluator consumes both scores under the development role.
+`held-catalogue-inverse/catalogue-recall-dev` in the whole-source refit
+work directory holds the aggregate recall manifest and the private
+9,114-row, 93.23 kB per-query report.
+[Sample scorer manifest](../data/roster/v2/scores/guarded-w1-inverse-ema-off-formula-v1/manifest.json) ·
+[Recall builder](../scripts/bench/refit_window_recall.py)
+
 `data/tmp/bench_20261120/oof-plan/census.json` is the
 count-only released corpus census for the cross-fit price.
 It records distinct owners, acquisition bags, capped scans

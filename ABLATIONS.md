@@ -21236,3 +21236,29 @@ part receipt, the NVMe logged 90.74 GB of physical reads and .336 GB
 of physical writes. The read includes mmap page reuse and compressed
 extents. The CPU publisher consumes the existing score parts after
 the signed review, with no new GPU scoring. [Qualified lease review](data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/leases/0002-0039.json)
+
+All 40 truth-formula packs used 3,060.37 scoped CPU-s, including both
+canaries, and 129.86 GB of native payload. Peak anon was 3.68 GiB in
+an early four-worker single-pack scope. The 18 storage-ordered packs
+covered 15.59M cells and their workers read 94.75 GB physically and
+wrote 51.44 GB.
+
+The 10% other-formula draw published 2,067,467 rows across the two
+arms and 11,351,841 score cells. Its preparation used 900.96 CPU-s,
+2.22 GiB peak anon, and 39.02 GB native wire. Pack workers read
+100.45 GB and wrote 39.02 GB. Job 22490 scored the draw and its admission
+in 189.48 leased GPU-s, with 130.52 host CPU-s, 1.97 GiB peak anon and
+9.33 GiB device reserve. The 40.48 GB logical GPU-read payload used
+53.51 GB of physical NVMe reads and .10 GB of writes through the final
+part receipt. Its strict admission drift was .08554, with exact top64
+membership and three adjacent swaps. The reviewed component-scale
+gate passed every supported score. [Sample lease](data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/off-formula-score/leases/0000-0011.json)
+
+The development-only catalogue estimate covered 1,550 Enveda queries
+and 1,488 NP queries. Joint-mean recall at 500 was .9961 [.9961, .9968]
+and .9483 [.9409, .9543]. The NP denominator includes 49 truths
+outside the raw mass window, with 1,411 estimated top-500 hits among
+1,439 reachable truths. At 1,000, the estimates were .9974 [.9974,
+.9974] and .9583 [.9550, .9597]. The simultaneous intervals at 25 are
+too wide for a conclusion. The recall read used 5.39 CPU-s and .65 GiB
+peak anon. [Development recall](data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/catalogue-recall-dev/manifest.json)
