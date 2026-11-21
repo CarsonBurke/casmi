@@ -231,7 +231,7 @@ def prepare(cands: Path, queries: Path, out: Path, drop: list[int], workers: int
         from casmi.one.ftrain import HOLDOUT_V3
 
         build = json.loads((cands / "build.json").read_text())
-        if build["lists"] == "holdout":  # a hold-out read binds the hold-out F's recipe names
+        if build["lists"] in ("holdout", "proposals"):  # a hold-out read (its bucket or its proposals) binds the hold-out F's recipe names
             assert build["lists_sha256"] == HOLDOUT_V3, f"{cands} was built from lists {build['lists_sha256']}, not the bound hold-out"
         table = pl.read_parquet(cands / "table.parquet", columns=["qid", "ik14", "is_true", "row"])
         q = pl.read_parquet(queries).select(pl.col("qid").cast(pl.UInt32), "spec_id")

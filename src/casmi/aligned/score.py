@@ -11,6 +11,8 @@
     python -m casmi.aligned.score run --run runs/aligned/NAME --lists holdout --out RUN/holdout_bucket   # GPU
     python -m casmi.aligned.score respell --lists holdout     # CPU, seconds: spell a store's unspelled candidates again
     python -m casmi.aligned.score run ... --lists holdout --out RUN/holdout_bucket --fill   # GPU: their rows only
+    python -m casmi.aligned.score cands --lists proposals --rows P.parquet --store DIR   # CPU: a hold-out's proposals
+    python -m casmi.aligned.score run --run runs/aligned/NAME --lists proposals --store DIR --out OUT   # GPU
 
 Three lists. `s1`: the development queries' lists omni's `val/sel` reads (`data/e2s/ksel/lists.parquet`), their rows
 of the truth's formula (the truth and the `slice` decoys; `window` rows are other formulas and `generated` rows have
@@ -25,7 +27,10 @@ structures, tautomeric duplicates), so a query's whole bucket and its shortlist 
 canonical spellings with spectra only (`writer_canon`) and writes no W1 report: `table.parquet` (qid, ik14, is_true,
 row, member, bucket, w1) holds what a reading of the scores needs. `holdout`: the same of a hold-out's read queries
 (`casmi.aligned.holdout.queries`; the truth is absent from the store, so every bucket holds it inserted), with no
-shortlist; read through the pack's spectra the hold-out read chooses.
+shortlist; read through the pack's spectra the hold-out read chooses. `proposals`: structures some proposer wrote
+for a hold-out's read queries (`--rows`: qid, ik14, smiles, is_true; e.g. `casmi.absent.crossover`), stored at
+`--store` and read exactly as `holdout` is (the same spectra, the same three scores), so their scores stand on one
+scale with the hold-out's bucket.
 
 Rows: `casmi.omni.evaluate`'s table (`data/e2s/omni/w1/table.parquet`): per evaluation query the rows of W1's
 stage-2 shortlist that share the truth's formula, so every row of a query is a structure of one formula and the
@@ -86,7 +91,8 @@ CANDS = {"w1": PACK.parent / "cands_w1", "s1": PACK.parent / "cands_s1", "w1_all
          "bucket": PACK.parent / "cands_bucket", "holdout": PACK.parent / "cands_holdout"}
 KSEL = PACK.parents[1] / "e2s/ksel"
 TABLE = PACK.parents[1] / "e2s/omni/w1/table.parquet"
-RANDOM = {"w1": 2, "s1": 2, "w1_all": 0, "bucket": 0, "holdout": 0}  # random spellings per candidate beside the canonical one
+RANDOM = {"w1": 2, "s1": 2, "w1_all": 0, "bucket": 0, "holdout": 0, "proposals": 0}
+HOLDOUT_READ = ("holdout", "proposals")  # lists read through a hold-out's queries  # random spellings per candidate beside the canonical one
 # The evaluation queries whose whole buckets are read, per (pool, class): all of them, or a fixed draw of so many.
 BUCKET_DRAW = {("np", "C1"): None, ("np", "C2"): None, ("np", "C3"): None, ("pub", "C2"): 300, ("e180", "C2"): 150}
 BUCKET_SEED = 0
@@ -361,13 +367,15 @@ def holdout_table(holdout: Path, pack: WriterPack, store, workers: int) -> pl.Da
     return t
 
 
-def cands(lists: str, workers: int, holdout: Path | None = None, pack: Path = PACK) -> None:
+def cands(lists: str, workers: int, holdout: Path | None = None, pack: Path = PACK, store: Path | None = None,
+          proposals: Path | None = None) -> None:
     """Spell every distinct structure of a list's table; `s1` and `bucket` also write their tables (`s1`: qid, ik14,
-    is_true; `bucket`: `bucket_table`'s columns without the SMILES)."""
+    is_true; `bucket`: `bucket_table`'s columns without the SMILES); `proposals` the rows' (qid, ik14, is_true), at
+    `store`."""
     from casmi.aligned.pack import vocab
 
     start = time.monotonic()
-    out = CANDS[lists]
+    out = store if lists == "proposals" else CANDS[lists]
     out.mkdir(parents=True, exist_ok=True)
     with usage.Scope() as scope:
         if lists == "w1":
@@ -391,13 +399,23 @@ def cands(lists: str, workers: int, holdout: Path | None = None, pack: Path = PA
 
             rows = holdout_table(holdout, WriterPack(pack), IsomerStore.open(unmasked=True), workers)
             rows.drop("smiles").write_parquet(out / "table.parquet")
+        elif lists == "proposals":
+            from casmi.aligned.holdout import queries
+
+            rows = pl.read_parquet(proposals, columns=["qid", "ik14", "smiles", "is_true"]).sort("qid", maintain_order=True)
+            read = set(queries(WriterPack(pack), holdout)["qid"].to_list())
+            assert set(rows["qid"].unique().to_list()) <= read, "a proposal for a query the hold-out does not read"
+            assert rows.group_by("qid", "ik14").len()["len"].max() == 1, "a structure proposed twice for a query"
+            # row -1: no database drawing (`casmi.one.fread` draws a candidate the store cannot spell from its row)
+            rows.drop("smiles").with_columns(row=pl.lit(-1, pl.Int64)).write_parquet(out / "table.parquet")
         else:
             rows = s1_table()
             rows.select("qid", "ik14", "is_true").write_parquet(out / "table.parquet")
         # a hold-out's truth is drawn by its library, its rivals by the database: one drawing for both
         written = write_candidates(out, rows, vocab().tokens, RANDOM[lists], workers, formulas=lists == "w1_all",
-                                   drawing=lists == "holdout")
-        report = {"lists": lists, "lists_sha256": _digest(KSEL / "lists.parquet") if lists == "s1" else _digest(holdout) if lists == "holdout" else None,
+                                   drawing=lists in HOLDOUT_READ)
+        report = {"lists": lists, "lists_sha256": _digest(KSEL / "lists.parquet") if lists == "s1" else _digest(holdout) if lists in HOLDOUT_READ else None,
+                  "proposals": str(proposals) if proposals else None, "proposals_sha256": _digest(proposals) if proposals else None,
                   "queries": rows["qid"].n_unique(), **written, "seconds": time.monotonic() - start, "main": usage.process()}
     report["scope"] = scope.report()
     (out / "build.json").write_text(json.dumps(report, indent=1) + "\n")
@@ -1114,19 +1132,22 @@ def run(args: argparse.Namespace) -> None:
 
     start = time.monotonic()
     lists: str = args.lists
-    assert lists in ("w1", "bucket", "holdout"), "run reads W1's truth-formula shortlist rows (w1) or whole buckets (bucket, holdout)"
-    table = TABLE if lists == "w1" else CANDS[lists] / "table.parquet"
+    assert lists in ("w1", "bucket", "holdout", "proposals"), \
+        "run reads W1's truth-formula shortlist rows (w1), whole buckets (bucket, holdout) or a hold-out's proposals"
+    assert (args.store is not None) == (lists == "proposals"), "--store names a proposals store, and only one"
+    where = args.store if lists == "proposals" else CANDS.get(lists)
+    table = TABLE if lists == "w1" else where / "table.parquet"
     out: Path = args.out or args.run / lists
     (out / "scores").mkdir(parents=True, exist_ok=True)
     if not (out / "table.parquet").exists():
         (out / "table.parquet").symlink_to(table.resolve())
     model, state, device = _cuda(args.run)
-    pack, store = WriterPack(args.pack), Candidates(CANDS[lists])
-    cands_sha = _digest(CANDS[lists] / "cands.parquet")  # the spellings this read is of (`respell` changes them)
+    pack, store = WriterPack(args.pack), Candidates(where)
+    cands_sha = _digest(where / "cands.parquet")  # the spellings this read is of (`respell` changes them)
     assert pack.vocab.tokens == tuple(state["vocab"]), "the run and the pack disagree on the vocabulary"
     t = pl.read_parquet(table, columns=["qid", "ik14"]).with_row_index("row")
     shard, shards = args.shard
-    assert 0 <= shard < shards and (shards == 1 or lists in ("bucket", "holdout")), "a whole-bucket read is sharded"
+    assert 0 <= shard < shards and (shards == 1 or lists in ("bucket", *HOLDOUT_READ)), "a whole-bucket read is sharded"
     assert not (args.fill and shards > 1), "a fill reads the rows a finished read left unscored, at once"
     if args.fill:  # the rows a finished read left null whose candidate a later `respell` gave a spelling
         done = json.loads((out / "scores" / "writer.json").read_text())
@@ -1144,10 +1165,10 @@ def run(args: argparse.Namespace) -> None:
     qid = t["qid"].to_numpy()
     bounds = np.flatnonzero(np.r_[True, qid[1:] != qid[:-1], True])
     assert len(bounds) - 1 == t["qid"].n_unique(), "the table's rows are not grouped by query"
-    if lists == "holdout":  # the cands' hold-out, read through the spectra its read chooses
+    if lists in HOLDOUT_READ:  # the cands' hold-out, read through the spectra its read chooses
         from casmi.aligned.holdout import queries as holdout_queries
 
-        built = json.loads((CANDS[lists] / "build.json").read_text())
+        built = json.loads((where / "build.json").read_text())
         assert built["lists_sha256"] == _digest(args.holdout), "the hold-out's candidates were built from another file"
         read = holdout_queries(pack, args.holdout)
         mol_id = dict(read.select("qid", "mol_id").iter_rows())
@@ -1160,10 +1181,10 @@ def run(args: argparse.Namespace) -> None:
     for g, query in enumerate(queries):
         if query is not None:
             formula[bounds[g]:bounds[g + 1]] = pack.m_formula[query[0]]
-    whole = lists in ("bucket", "holdout")  # canonical spellings only
+    whole = lists in ("bucket", *HOLDOUT_READ)  # canonical spellings only
     # a whole bucket reads its ranking score alone (one decoder pass a row); the hold-out's also the formula-only
     # pass, which its spectrum-channel reads difference against (writer_prior, writer_pmi)
-    kept = ("writer_canon", "writer_prior", "writer_pmi") if lists == "holdout" else ("writer_canon",) if whole else SCORES
+    kept = ("writer_canon", "writer_prior", "writer_pmi") if lists in HOLDOUT_READ else ("writer_canon",) if whole else SCORES
     reader = ListReader(model, device, prior="writer_prior" in kept)  # a pool each: first batches come in any order
     with usage.Scope() as scope, torch.inference_mode():
         scores = reader.read(plan(pack, model.config, store, cand, bounds, [q and q[1] for q in queries], formula,
@@ -1180,7 +1201,7 @@ def run(args: argparse.Namespace) -> None:
             out / "scores" / f"{name}{part}.parquet")
     record = {"run": str(args.run.resolve()), "step": state["step"], "lists": lists, "rows": len(t), "queries": len(queries),
               "shard": [shard, shards], "cands_sha256": cands_sha,
-              "trained_holdout": state.get("holdout"), "holdout_sha256": built["lists_sha256"] if lists == "holdout" else None,
+              "trained_holdout": state.get("holdout"), "holdout_sha256": built["lists_sha256"] if lists in HOLDOUT_READ else None,
               "queries_unscored": sum(q is None or len(q[1]) == 0 for q in queries), "batches": reader.batches,
               "scored_rows": {k: int(np.isfinite(x).sum()) for k, x in scores.items()}, "gpu_s": reader.gpu_s,
               "seconds": time.monotonic() - start, "gpu_peak_gb": torch.cuda.max_memory_allocated() / 2**30,
@@ -1200,24 +1221,28 @@ def run(args: argparse.Namespace) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("stage", choices=("cands", "respell", "dev", "run"))
-    ap.add_argument("--lists", choices=tuple(CANDS), default="w1", help="cands: which lists' candidates; run: w1 or bucket")
+    ap.add_argument("--lists", choices=(*CANDS, "proposals"), default="w1", help="cands: which lists' candidates; run: w1, bucket, holdout or proposals")
     ap.add_argument("--run", type=Path, help="run: the writer's run directory (its best.pt)")
     ap.add_argument("--out", type=Path, help="run: where scores/ go (default RUN/<lists>)")
     ap.add_argument("--pack", type=Path, default=PACK)
     ap.add_argument("--workers", type=int, default=8)
-    ap.add_argument("--holdout", type=Path, default=None, help="--lists holdout: the hold-out file (default casmi.aligned.holdout.NOVEL_Z)")
+    ap.add_argument("--holdout", type=Path, default=None, help="--lists holdout|proposals: the hold-out file (default casmi.aligned.holdout.NOVEL_Z)")
+    ap.add_argument("--store", type=Path, default=None, help="--lists proposals: the proposals' candidate store")
+    ap.add_argument("--rows", type=Path, default=None, help="cands --lists proposals: the proposals (qid, ik14, smiles, is_true)")
     ap.add_argument("--shard", type=lambda x: tuple(int(v) for v in x.split("/")), default=(0, 1),
                     help="run, whole buckets: K/N, this job's share of the queries (every N-th from the K-th); the "
                          "job that finds every shard written merges them")
     ap.add_argument("--fill", action="store_true", help="run: score only the rows a finished read of this checkpoint "
                     "left null whose candidate now has a spelling (after `respell`), into its files")
     args = ap.parse_args()
-    if args.lists == "holdout" and args.holdout is None:
+    if args.lists in HOLDOUT_READ and args.holdout is None:
         from casmi.aligned.holdout import NOVEL_Z
 
         args.holdout = NOVEL_Z
     if args.stage == "cands":
-        cands(args.lists, min(args.workers, 8), args.holdout, args.pack)
+        assert (args.lists == "proposals") == (args.store is not None) == (args.rows is not None), \
+            "cands --lists proposals takes --rows and --store; no other list does"
+        cands(args.lists, min(args.workers, 8), args.holdout, args.pack, args.store, args.rows)
     elif args.stage == "respell":
         respell_lists(args.lists)
     else:
