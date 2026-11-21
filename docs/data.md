@@ -1786,3 +1786,25 @@ coefficients and prevalence reads (`result.json`), EM/oracle prior reads (`run2/
   - `scores_hybrid_*.npy`: the release's values refilled in each model's hypothesis order.
   - `per_query.parquet`, `result.json` and `hybrid.json`: the per-query reads and the contrasts.
 - `decomp.py` and `decomp.parquet`: single-score and z-fusion RR on hypothesis-only lists.
+- `reach_np/seeds_{truth,series}.parquet`: each regime's analogue seeds, persisted before the edit stage and reused
+  on a rerun.
+- `place/shift.json`: the uniform channel shift read in whole slots (`shift.py`).
+- `reach_novel/`: the series-absent reach on the novel_z hold-out (1,424 queries), built by
+  `python -m casmi.absent.novel`.
+  - `truths.parquet`: per query, the held structure, pool, clean flag, lib, np_like, nn_train and ik14.
+  - `seeds.parquet`: A's archived 512 draws (`az`), plus `seeds_lib.parquet`, the library analogues with every held
+    structure and twin withheld from the index (`lib`).
+  - `reach.parquet` and `summary.json`: reach by source, pool and clean, and the unions.
+  - `distance.parquet`, `fragments.parquet` (each truth's unseen BRICS fragments) and `recombine.parquet`, by
+    `novel_distance.py`, `novel_fragments.py` and `novel_recombine.py`.
+  - `crossover.parquet`: per query, x1@{10,64,512} (truth = a join of single-cut pieces of A's draws),
+    `pairs512` (formula-matched pairs) and `n_pieces`, with A's direct and two-edit flags. Built by
+    `novel_crossover.py`.
+- `xover/`: the crossover proposer read on clean z (`casmi.absent.crossover`).
+  - `proposals.parquet` and `build.json`: A's distinct draws plus up to 20,000 crossover products per query in
+    donor order (qid, ik14, smiles, source, rank, key_hi, key_lo, is_true).
+  - `proposals_<N>.parquet`: the scored cap, less the bucket's members.
+  - `cands_<N>/`: its candidate store (`aligned.score cands --lists proposals`).
+  - `a_<N>/` and `f_<N>/`: A's and F's scores.
+  - `read_<N>.{parquet,json}`: the read.
+  - `f_queries.parquet`: the hold-out F read's (qid, spec_id), from `runs/one/forward/f0/holdout_bucket/rows.parquet`.
