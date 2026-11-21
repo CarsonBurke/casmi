@@ -355,3 +355,13 @@ pattern is wrong: small synchronous reads, each decompressing a whole 128 KB ext
 held for hours. Before you quote an I/O cost, compare it with these figures. For gathers, coalesce sorted byte ranges
 into 4-16 MB requests, read with a thread pool (os.preadv releases the GIL), and drop pages behind you with
 posix_fadvise(DONTNEED). Prefer a short burst at default IOWeight to hours at IOWeight=1.
+
+Two loader findings from omni2 (2026-11-21, commits 98bf9b5 and 78ff617 on omni2) that apply to every line:
+- One `madvise(WILLNEED)` over a long span reads only about the read-ahead window and silently drops the rest. On a
+  cold 32 MiB span, one call left 3-12% of it resident; issuing it in 256 KiB pieces left 100%. The pages that weren't
+  read then fault in one by one (about 20 KB per I/O at about 3k IOPS). Use `casmi.cache.page_spans`, which cuts spans
+  into 256 KiB pieces.
+- Don't use a DataLoader for large padded batches. Allocating, copying to shm and copying again to pin costs about 40x
+  the collation, and the batches waiting in shm are invisible to rss, which caused the OOMs. Use `casmi.batchring`
+  instead: fixed pinned shared slots that workers collate into in place.
+Result: omni's W1 read went from 215 s (182 s of it waiting on the loader) to 44 s (4 s waiting) under host load 95-115.
