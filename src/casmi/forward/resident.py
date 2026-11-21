@@ -47,10 +47,13 @@ def _upload(value: np.ndarray, device, *, dummy: bool = False) -> torch.Tensor:
 class ResidentCollator:
     """Keep the registered ragged columns resident and transfer only fixed-size batch descriptors."""
 
-    def __init__(self, store, spectra, shape: BatchShape, device, *, hits: int = 4):
+    def __init__(self, store, spectra, shape: BatchShape, device, *, window_capacity: int):
         if shape.peak_feats and spectra.feat is None:
             raise ValueError("peak-feature collation requires the matching packed spectrum columns")
-        self.shape, self.device, self.hits = ragged_shape(shape), torch.device(device), hits
+        if window_capacity < 1:
+            raise ValueError("resident matching requires a positive raw-window capacity")
+        self.shape, self.device = ragged_shape(shape), torch.device(device)
+        self.window_capacity = window_capacity
         layout, self.nbytes = shape.layout()
         self.views = tuple((name, lo, lo + prod(dims) * dtype.itemsize, TORCH_DTYPES[dtype], dims)
                            for name, (dtype, dims, lo) in layout.items())
@@ -123,7 +126,7 @@ class ResidentCollator:
 
     def expand(self, descriptor: torch.Tensor):
         batch, matching = expand(self.compact(descriptor), self.shape, native_order=True)
-        edges, status = match(batch | matching, self.shape.edges, self.hits)
+        edges, status = match(batch | matching, self.shape.edges, window_capacity=self.window_capacity)
         return batch | edges, torch.stack((status["edge_overflow"], status["hit_overflow"]))
 
     def flatten(self, fields: dict[str, torch.Tensor]) -> torch.Tensor:
@@ -136,10 +139,9 @@ class ResidentCollator:
 class ResidentLoader:
     """Native planned batches and recursive overflow splits, with resident tensor construction."""
 
-    def __init__(self, sampler, source, native, inputs, collator: ResidentCollator, compiled):
-        self.sampler, self.source, self.native = sampler, source, native
+    def __init__(self, sampler, source, inputs, collator: ResidentCollator, compiled):
+        self.sampler, self.source = sampler, source
         self.inputs, self.collator, self.compiled = inputs, collator, compiled
-        self.hit_fallbacks = 0
 
     @staticmethod
     def _rows(index: np.ndarray, rows: list[int]) -> np.ndarray:
@@ -157,8 +159,7 @@ class ResidentLoader:
         fields, status = self.compiled(torch.from_numpy(descriptor).to(self.collator.device))
         edges, hits = status.tolist()
         if hits:
-            self.hit_fallbacks += 1
-            return self.native(batch)
+            raise RuntimeError(f"resident raw-window capacity exceeded by {hits} candidate rows")
         if edges:
             raise BatchOverflow("spectra")
         return {"buf": self.collator.flatten(fields), "n_spectra": n_spectra}

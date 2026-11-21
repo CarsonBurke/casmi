@@ -13,6 +13,7 @@ import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic
 from types import SimpleNamespace
 
 import numpy as np
@@ -289,7 +290,8 @@ def resident_source() -> dict:
 
 def require_resident_admission(fit: Path, resident: Path) -> dict:
     result = json.loads((resident / "admission.json").read_text())
-    if (not result.get("passed") or result["fit"] != receipt.file_digest(fit / "manifest.json") or
+    if (not result.get("passed") or not isinstance(result.get("window_capacity"), int) or result["window_capacity"] < 1 or
+            result["fit"] != receipt.file_digest(fit / "manifest.json") or
             result["resident"] != receipt.file_digest(resident / "manifest.json") or
             result["content_seal"] != receipt.file_digest(resident / "content-seal.json") or
             result["trainer"] != trainer_source() or result["resident_code"] != resident_source()):
@@ -300,7 +302,8 @@ def require_resident_admission(fit: Path, resident: Path) -> dict:
 def resident_binding(fit: Path, resident: Path) -> dict:
     a = require_resident_admission(fit, resident)
     return {"resident_path": str(resident.resolve()), "resident_inputs": a["resident"],
-            "resident_seal": a["content_seal"], "resident_code": a["resident_code"]}
+            "resident_seal": a["content_seal"], "resident_code": a["resident_code"],
+            "resident_window_capacity": a["window_capacity"]}
 
 
 @contextmanager
@@ -323,6 +326,15 @@ def run_slice(directory: Path, run: Path, number: int, resident: Path | None = N
 
     with yield_signal() as requested, locked(run / ".forward-refit.lock"):
         with usage.Scope(whole=True) as scope:
+            phase_io = []
+            io_stat = scope.path / "io.stat" if scope.path is not None else None
+            start = monotonic()
+
+            def record_io(phase: str, step: int) -> None:
+                if io_stat is not None and io_stat.is_file():
+                    phase_io.append({"phase": phase, "step": step, "elapsed_s": monotonic() - start,
+                                     "io": io_stat.read_text().splitlines()})
+
             fit = PreparedFit.open(directory)
             fit.require_whole_source()
             inputs = None
@@ -345,7 +357,9 @@ def run_slice(directory: Path, run: Path, number: int, resident: Path | None = N
             if not (run / "last.pt").exists() and any((run / n).exists() for n in ("best.pt", "run_state.json")):
                 raise ValueError("the authoritative last.pt is missing from this existing refit")
             try:
-                extra = {"resident_inputs": inputs} if inputs is not None else {}
+                extra = ({"resident_inputs": inputs, "resident_window_capacity": fit.binding["resident_window_capacity"],
+                          "record_io": record_io}
+                         if inputs is not None else {})
                 trainer.train(cfg, refit=fit, yield_requested=requested, **extra)
             except SystemExit as stop:
                 if stop.code != trainer.AUTOCULL_EXIT:
@@ -354,6 +368,8 @@ def run_slice(directory: Path, run: Path, number: int, resident: Path | None = N
         leases = run / "leases"
         leases.mkdir(exist_ok=True)
         resources = {"scope": scope.report(), "state": state}
+        if phase_io:
+            resources["phase_io"] = phase_io
         if scope.path is not None and (scope.path / "io.stat").is_file():
             resources["scope_io_cumulative"] = (scope.path / "io.stat").read_text().splitlines()
         receipt.write(leases / f"{number:03d}.json", resources)

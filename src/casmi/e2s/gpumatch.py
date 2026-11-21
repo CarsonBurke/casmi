@@ -320,13 +320,34 @@ def _windows(v: dict[str, torch.Tensor], hits: int, tol_ppm: float, tol_abs: flo
     return valid, cand, col, val, ok, count, peak_real
 
 
+def _packed_windows(v: dict[str, torch.Tensor], capacity: int, tol_ppm: float, tol_abs: float):
+    """Gather only actual raw window rows in peak-major order, up to the signed capacity."""
+    valid, at, lo, hi, mz, w, peak_real = _search(v, tol_ppm, tol_abs)
+    counts = torch.where(peak_real[:, None], (hi - lo).T, 0).reshape(-1)
+    window, offset, real, starts = segments(counts, capacity)
+    peak, col = window // ITEMS, window % ITEMS
+    cand = (lo[col, peak] + offset).clamp(max=valid.shape[0] - 1)
+    val = at(cand, col)
+    ok = real & valid[cand, col] & (val >= mz[peak] - w[peak]) & (val <= mz[peak] + w[peak])
+    overflow = (starts[-1] + counts[-1] - capacity).clamp_min(0)
+    return valid, cand, col, val, ok, peak, overflow
+
+
 def match(v: dict[str, torch.Tensor], edges: int, hits: int = 4, tol_ppm: float = MATCH_PPM,
-          tol_abs: float = MATCH_ABS) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
+          tol_abs: float = MATCH_ABS, *, window_capacity: int | None = None
+          ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
     """`item_valid` and the `edges` edge fields (`MATCHED`, int64 / float64) of an expanded batch (`expand`'s
     two dicts, merged), and {"edges", "edge_overflow", "hit_overflow"} as device tensors (no sync)."""
     R, Q, E = v["row_mass"].shape[0], v["peak_mz"].shape[0], edges
     dev = v["row_mass"].device
-    valid, cand, col, val, ok, count, peak_real = _windows(v, hits, tol_ppm, tol_abs)
+    if window_capacity is None:
+        valid, cand, col, val, ok, count, peak_real = _windows(v, hits, tol_ppm, tol_abs)
+        q_idx = torch.arange(Q, device=dev)[:, None, None].expand_as(cand).reshape(-1)
+        overflow = ((count > hits) & peak_real[:, None]).sum()
+        peak_mz = v["peak_mz"][:, None, None].expand_as(val).reshape(-1)
+    else:
+        valid, cand, col, val, ok, q_idx, overflow = _packed_windows(v, window_capacity, tol_ppm, tol_abs)
+        peak_mz = v["peak_mz"][q_idx]
     bits = torch.ones((), dtype=torch.int64, device=dev) << torch.arange(ITEMS, device=dev)
     item_valid = (valid.long() * bits).sum(1)
     order = v.get("row_order")
@@ -338,7 +359,6 @@ def match(v: dict[str, torch.Tensor], edges: int, hits: int = 4, tol_ppm: float 
     pos = torch.cumsum(flat.long(), 0) - 1
     keep = flat & (pos < E)
     dst = torch.where(keep, pos, torch.full_like(pos, E))
-    q_idx = torch.arange(Q, device=dev)[:, None, None].expand_as(cand).reshape(-1)
     item_index = cand * ITEMS + col
     if order is not None:
         item_index = item_index.clone(memory_format=torch.contiguous_format)
@@ -346,8 +366,6 @@ def match(v: dict[str, torch.Tensor], edges: int, hits: int = 4, tol_ppm: float 
     e_peak = torch.full((E + 1,), Q - 1, dtype=torch.int64, device=dev).scatter_(0, dst, q_idx)
     e_item = torch.full((E + 1,), (R - 1) * ITEMS, dtype=torch.int64, device=dev).scatter_(
         0, dst, item_index.reshape(-1))
-    mz = v["peak_mz"]
-    peak_mz = mz[:, None, None].expand_as(val).reshape(-1)
     e_dmz = torch.zeros(E + 1, dtype=torch.float64, device=dev).scatter_(0, dst, peak_mz - val.reshape(-1))
     e_mz = torch.full((E + 1,), 100.0, dtype=torch.float64, device=dev).scatter_(0, dst, peak_mz)
     fields = {"item_valid": item_valid, "e_peak": e_peak[:E], "e_item": e_item[:E], "e_dmz": e_dmz[:E], "e_mz": e_mz[:E]}
@@ -359,8 +377,7 @@ def match(v: dict[str, torch.Tensor], edges: int, hits: int = 4, tol_ppm: float 
         for name in ("e_peak", "e_item", "e_dmz", "e_mz"):
             fields[name] = fields[name][edge_order]
     n = flat.sum()
-    return fields, {"edges": n, "edge_overflow": torch.clamp(n - E, min=0),
-                    "hit_overflow": ((count > hits) & peak_real[:, None]).sum()}
+    return fields, {"edges": n, "edge_overflow": torch.clamp(n - E, min=0), "hit_overflow": overflow}
 
 
 # Window rows checked at either end against the exact bounds (`count_edges`): only rows inside the 1e-6 Da widening of
