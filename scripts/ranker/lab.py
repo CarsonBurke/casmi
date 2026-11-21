@@ -390,7 +390,9 @@ ARMS |= {"inc-serial": Arm(), "fam-m1-serial": Arm(folds="family", rounds=2000, 
          "m1-addprior": Arm(folds="family", rounds=1500, wscale="mean1", constrain="prior_additive")}
 # Fit-to-fit noise (lead): the same recipe at another seed (LightGBM's seed drives bagging and feature_fraction
 # draws; deterministic=True and fixed folds make everything else identical, `inc` reproducing S2o-nbL to 2.4e-7).
-ARMS |= {f"inc-s{s}": Arm(params={"seed": s}) for s in (1, 2)}
+ARMS |= {f"inc-s{s}": Arm(params={"seed": s}) for s in range(1, 8)}  # 3..7: the bag-k noise curve (`A&B@R` reads)
+# The noise fix by construction: no row or feature subsampling, so the fit is a function of the data alone.
+ARMS |= {"inc-nosub": Arm(params={"bagging_fraction": 1.0, "bagging_freq": 0, "feature_fraction": 1.0})}
 ARMS |= {f"fam-m1-s{s}": Arm(folds="family", rounds=2000, wscale="mean1", params={"seed": s}) for s in (1, 2)}
 
 
@@ -549,7 +551,8 @@ def fit(name: str) -> None:
 
 
 def scores_of(spec: str) -> np.ndarray:
-    """An OOF score over the shortlist rows: `ARM@ROUNDS` (a lab arm at a ladder round), or `S2o-nbL` (omni-full's)."""
+    """An OOF score over the shortlist rows: `ARM@ROUNDS` (a lab arm at a ladder round), `A&B&...@ROUNDS` (the mean
+    of several arms' scores: a seed bag), or `S2o-nbL` (omni-full's)."""
     if spec == "S2o-nbL":
         return np.load(str(INCUMBENT) + ".npy")
     if spec == "prior":  # the PubChem popularity prior alone (the board's prior-only probe read .119)
@@ -557,6 +560,8 @@ def scores_of(spec: str) -> np.ndarray:
         return pl.read_parquet(R.assemble(NET), columns=["pc_literature", "pc_patents", "pc_synonyms", "pc_n_cids"]
                                ).select(prior_score().cast(pl.Float64).fill_null(-1.0)).to_series().to_numpy()
     name, _, k = spec.partition("@")
+    if "&" in name:
+        return np.mean([scores_of(f"{a}@{k}") for a in name.split("&")], axis=0)
     ladder = json.loads((LAB / "arms" / name / "fit.json").read_text())["ladder"]
     oof = np.load(LAB / "arms" / name / "oof.npy", mmap_mode="r")
     return np.asarray(oof[ladder.index(int(k)) if k else -1], dtype=np.float64)

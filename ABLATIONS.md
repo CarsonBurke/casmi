@@ -22653,3 +22653,93 @@ per-population rule stands unless the lead overrides d119b47. The lead's two add
   folds (`Arm.fold_seed`; seed 7 moves 59% of queries at equal balance), not from the selection-time OOF. The
   selection-time and fresh values are reported side by side; their gap measures selection bias plus fold noise. Seed
   noise (`*-s1`, `*-s2`) is read separately, so the two can be told apart.
+
+### 2026-11-21 · ranker: fit-to-fit noise of the incumbent · result, and the fix · pre-registration
+
+Here `inc`, `inc-s1` and `inc-s2` are the incumbent recipe at LightGBM seeds 0, 1 and 2, identical otherwise. The
+table gives the SD across the three seeds (2 df) of each population's mean RR (+2q, best-of), and the share of queries
+whose +2q RR changes across the seeds. A single-seed paired delta has SD √2× this.
+e180 was read for this, logged as "fit-to-fit noise of the incumbent; no candidate is read". It does not draw on the
+three-candidate budget.
+
+| population | n | SD @200 | SD @600 | changed @600 |
+|---|---:|---:|---:|---:|
+| np·member | 153 | .0011 | **.0089** | 7.8% |
+| np·non | 97 | .0022 | .0016 | 25.8% |
+| pub·member | 902 | .0012 | **.0021** | 12.9% |
+| pub·non | 598 | .0020 | .0015 | 13.7% |
+| e180·non | 1000 | .0015 | .0011 | 4.0% |
+| np/C1 | 40 | .0084 | .0017 | 2.5% |
+| np/C2 | 113 | .0029 | **.0126** | 9.7% |
+| pub/C1 | 136 | .0040 | .0036 | 15.4% |
+| pub/C2 | 779 | .0019 | **.0021** | 12.2% |
+| e180/C2 | 536 | .0017 | **.0027** | 5.4% |
+
+The one-representative bound moves with best-of to within .0006 everywhere. File: `seed_noise_inc.json`.
+`inc` has no 1,000-round rung.
+
+**Material by the pre-registered bar.** That bar was ≥ .0017 on the large populations or ≥ .005 on np. At 600 rounds
+np·member (np/C2 .0126), pub·member and e180/C2 clear it. My predictions were right for pub and e180. They were too
+high for np·non and too low for np/C2.
+- The guard's bars are −.010 on e180 C2 and −.015 worst. Against them a single-seed delta has SD .0038 on e180/C2 and
+  .018 on np/C2.
+- So np/C2 alone can fail or pass an arm on the seed. The guard is decided partly by noise unless that is fixed.
+- No guard verdict so far changes: inc-noguide's FAIL is −.032 on np·non, whose single-seed delta SD is .0023.
+- The np/C2 swing is a handful of queries (113, 9.7% changed). An SD of .0126 there means about one to two truths
+  moving between rank 1 and 2–3.
+
+**The fix: two arms, read before any further tier-2 arm.**
+- `inc-s3` … `inc-s7` complete eight seeds of the incumbent. Their score means (`A&B&…@R`, a seed bag) give bag-2 SD
+  from four disjoint pairs and bag-4 SD from two disjoint quadruples. Prediction: SD falls as 1/√k within a factor
+  1.5, so bag-4 np·member ≈ .0045 and e180/C2 ≈ .0014. A bag of k costs k× the fit (about 400 s wall each) and k×
+  the serving trees. Serving stage 2 is 20k rows, .3 s for one model.
+- `inc-nosub` keeps the incumbent's rows and features (bagging and feature_fraction 1.0). The seed then plays no role:
+  SD 0 by construction, one fit per arm.
+  - Prediction: its level is within ±2 seed-SD of the inc seed mean on every population.
+  - Caveat: no subsampling removes the seed's variance, not the fit's sensitivity to small perturbations. An arm's
+    delta then carries an unmeasured chaos term. Only a perturbation read, the fresh-fold refit, sizes it.
+- Decision rule: if `inc-nosub` holds level, the lab moves to nosub, cost 1×. Otherwise every arm and its reference
+  are read as bag-4, cost 4×, reported with the bag-4 SD.
+
+### 2026-11-21 · ranker: where dev's guided-route gap comes from · diagnosis (lead's sibling check)
+
+The lead framed the dev truth-vs-rival gap in guided routes as seeding leakage: the seeding stage 1
+(`ranked_v3_frag_hn_nosid`) uses query folds, so a family member sits in another fold. Three reads say it is mostly
+something else. Script: `diag/sibling_seed.py`. Fold map: `rank.query_folds(2749, 5, 0)`. Families: formula, or
+Morgan Tanimoto ≥ .7.
+
+1. **Siblings amplify the gap; they don't create it.** Mean per-query truth − rival guided routes, split by whether
+   the family has a trained member in another seeding fold:
+
+   | population | no sibling (n, gap) | sibling (n, gap) |
+   |---|---|---|
+   | np C2 | 72, 3.87 | 41, 4.32 |
+   | pub C2 | 555, 1.64 | 214, 3.07 |
+   | pub C3 | 299, 2.22 | 136, 3.42 |
+   | e180 C2 | 507, −.07 | 10, 1.0 |
+
+   The truth's stage-1 top-5 rate is not higher with a sibling: pub C2 .82 with, .89 without.
+2. **e180's stage-1 seeding is at least as good as dev's.** The truth is in the stage-1 top 5 (the guided
+   references) for 493 of 517 e180 C2 queries (95%), against 668 of 769 on pub C2 (87%). Yet the e180 C2 routes gap
+   among those 493 is −.065, against +2.2 on pub C2 and +4.3 on np C2. The references are right, and the truth still
+   gets no extra routes.
+3. **`n_routes` does not depend on stage 1.** It counts routes from the NP-seeded generator
+   (`casmi.generate.pipeline`: COCONUT/LOTUS seeds one edit from the query mass). It shows the same pattern: np C2 +6.3,
+   pub C2 +3.1, e180 C2 −.28.
+
+Diagnosis: the gap measures how many catalogue relatives a truth has one edit away.
+- Dev truths are known catalogue compounds with dense neighbourhoods. e180 truths are not.
+- This is a population difference between dev's truths and serving-like truths, not an artifact of stage 1's folds.
+- Seeding leakage adds to it in pub, up to about 2×, but cannot explain e180's reversal.
+- The same holds for the base generator, which has no stage 1 in it.
+
+Consequence for the regeneration the lead asked to be priced:
+- Family-OOF seeding would remove the sibling amplification.
+- It would leave the density gap, and leave `n_routes` unchanged.
+- The stage-2 fix is the one these features need anyway: arms that drop or constrain them (`*-noguide*`, queued),
+  or training weights matched to serving's obscurity.
+
+Caveats:
+- Looser analogues than the family definition could still leak.
+- e180's high top-5 rate means its stage-1 is confident. It does not show that e180's stage-1 was fitted the same
+  way; I assumed the fold map rather than reading it from the run.
