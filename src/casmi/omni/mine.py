@@ -59,8 +59,10 @@ members (a fixed draw), each read through up to `spectra` of its training spectr
 them), against its truth and every candidate of its group.
 
 Store (`store`). kgroups' packed store, copied by reflink (no new extents on a copy-on-write filesystem), then the
-sample's records appended (`kpack.append_store`). kgroups' rows keep their ids and bytes, so every edge count, member
-row and plan input stays valid, and no round repacks. Alongside:
+sample's records appended (`kpack.append_store`) and put in group order (`group_order`, `regroup`: a read's
+candidates are then a few runs of the store, not one cold extent each). kgroups' rows keep their ids and bytes, so
+every edge count, member row and plan input stays valid, and no round repacks. A store built before the group order
+is put in it by `reorder` (with the tables built over it). Alongside:
   - kgroups' members, lists and smiles.parquet (its list rows' SMILES, which the guard re-keys: linked, so
     the key cache holds);
   - pool.parquet: the candidates, with their store `row`;
@@ -453,6 +455,99 @@ def _packed(dest: Path, records: int) -> bool:
     return meta["molecules"] == len(status) == records
 
 
+def group_order(pool: pl.DataFrame, n_base: int, n: int) -> np.ndarray:
+    """The row order (a permutation of a store's `n` rows) that reads a group's candidates as a few runs: kgroups'
+    `n_base` rows where they are, then the sampled rows in their first appearance in `pool` by (group, cand), then
+    any row no candidate names. Appended in the cache's order (packing's sweep), a 6-query batch's candidates lie in
+    about 400 runs of a 4M-row store, each a cold zstd extent; in this order, about 13 (ABLATIONS, "kmine's row
+    order")."""
+    r = pool.sort("group", "cand")["row"].to_numpy()
+    r = r[r >= n_base]
+    _, first = np.unique(r, return_index=True)
+    listed = r[np.sort(first)]
+    return np.r_[np.arange(n_base), listed, np.setdiff1d(np.arange(n_base, n), listed)]
+
+
+def regroup(dest: Path, pool: pl.DataFrame, n_base: int, log=print) -> tuple[pl.DataFrame, dict]:
+    """Puts the store at `dest`/packed in `group_order`, in place (`kpack.permute_store` builds it beside, then the
+    two are swapped), and returns `pool` re-rowed with a record of the permutation (`order.npy` under `dest`). A
+    store already permuted (it has a rows id) is taken as this permutation's: a build that died after the swap
+    resumes past it."""
+    from casmi.e2s.kpack import permute_store, rows_id
+
+    packed, staged, old = dest / "packed", dest / "packed.grouped", dest / "packed.ungrouped"
+    n = len(np.load(packed / "status.npy", mmap_mode="r"))
+    order = group_order(pool, n_base, n)
+    tally = {}
+    if rows_id(packed) is None:
+        shutil.rmtree(staged, ignore_errors=True)
+        permute_store(packed, staged, order, first=n_base, log=tally.update)
+        packed.rename(old)
+        staged.rename(packed)
+        log(f"regrouped {tally['rows']} rows: {tally['swept_bytes'] / 2**30:.1f} GiB swept, "
+            f"{tally['written_bytes'] / 2**30:.1f} GiB placed in {tally['seconds']:.0f} s")
+    shutil.rmtree(old, ignore_errors=True)
+    np.save(dest / "order.npy", order)
+    inv = np.empty(n, np.int64)
+    inv[order] = np.arange(n)
+    return pool.with_columns(row=pl.Series(inv[pool["row"].to_numpy()])), tally | {"rows_id": rows_id(packed)}
+
+
+def reorder(dest: Path, tables: list[Path] = (), log=print) -> dict:
+    """A store `store` built before it wrote `group_order` (rows in the cache's order), put in it: a reflink copy of
+    `dest` regrouped (`regroup`), its pool and universe re-rowed, then swapped in for `dest`. `tables`: scoring
+    directories built over `dest`'s old row ids (`table`), re-rowed to the new ones (`retable`)."""
+    from casmi.e2s.kpack import rows_id
+
+    if rows_id(dest / "packed") is not None:
+        raise ValueError(f"{dest}: already permuted (rows id {rows_id(dest / 'packed')})")
+    for d in tables:
+        built = json.loads((d / "build.json").read_text()).get("rows_id")
+        assert built is None and (d / "packed").resolve() == (dest / "packed").resolve(), f"{d}: not over {dest}'s rows"
+    t0 = time.monotonic()
+    part, old = dest.with_name(dest.name + ".grouped.partial"), dest.with_name(dest.name + ".ungrouped")
+    shutil.rmtree(part, ignore_errors=True)
+    subprocess.run(["cp", "-r", "--reflink=auto", dest, part], check=True)
+    info = json.loads((dest / "store.json").read_text())
+    pool, tally = regroup(part, pl.read_parquet(part / "pool.parquet"), info["base_records"], log)
+    pool.write_parquet(part / "pool.parquet")
+    universe_table(pool).write_parquet(part / "universe.parquet")
+    (part / "store.json").write_text(json.dumps(info | {"rows_id": tally["rows_id"]}, indent=1) + "\n")
+    dest.rename(old)
+    part.rename(dest)
+    shutil.rmtree(old)
+    order = np.load(dest / "order.npy")
+    for d in tables:
+        retable(d, order, tally["rows_id"])
+    out = tally | {"tables": [str(d) for d in tables], "seconds": time.monotonic() - t0}
+    log(json.dumps(out))
+    return out
+
+
+def retable(d: Path, order: np.ndarray, to: str) -> None:
+    """The scoring directory `d` (`table`) re-rowed from its store's previous row ids to the ones `order` gave them
+    (rows id `to`): table.parquet's rows and edges.npz's (row, spectrum) keys. Each file is written beside and
+    renamed over the old; build.json, which records the rows id, last."""
+    from casmi.e2s.ktrain import keys_of
+
+    inv = np.empty(len(order), np.int64)
+    inv[order] = np.arange(len(order))
+    t = pl.read_parquet(d / "table.parquet")
+    t.with_columns(row=pl.Series(inv[t["row"].to_numpy()])).write_parquet(d / ".table.parquet.tmp")
+    staged = [(d / ".table.parquet.tmp", d / "table.parquet")]
+    if (d / "edges.npz").exists():
+        e = np.load(d / "edges.npz")
+        keys = keys_of(inv[e["keys"] >> 32], e["keys"] & 0xFFFFFFFF)
+        by = np.argsort(keys)
+        with open(d / ".edges.npz.tmp", "wb") as f:
+            np.savez(f, keys=keys[by], edges=e["edges"][by], widest=e["widest"], hits=e["hits"])
+        staged.append((d / ".edges.npz.tmp", d / "edges.npz"))
+    build = json.loads((d / "build.json").read_text())
+    (d / ".build.json.tmp").write_text(json.dumps(build | {"rows_id": to}, indent=1) + "\n")
+    for tmp, path in [*staged, (d / ".build.json.tmp", d / "build.json")]:
+        tmp.replace(path)
+
+
 def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT / "data/e2s/kgroups512",
           workers: int = 4, log=print) -> dict:
     """The store (module docstring) at `dest`, and `dest`512 over the 512-peak pack. `dest` must not exist; both are
@@ -496,6 +591,7 @@ def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT 
              .with_columns(row=pl.when(pl.col("src") == "list").then(pl.col("krow")).otherwise(pl.col("srow")))
              .drop("srow"))
     assert cands["row"].null_count() == 0
+    cands, regrouped = regroup(dest, cands, n_base, log_t)
     status = np.load(dest / "packed/status.npy")
     cands = cands.with_columns(featurised=pl.Series(status[cands["row"].to_numpy()] != UNSCORED))
     cands.write_parquet(dest / "pool.parquet")
@@ -504,7 +600,7 @@ def store(out: Path, dest: Path, groups: Path = GROUPS, spectra512: Path = ROOT 
     universe.write_parquet(dest / "universe.parquet")
     summary = {"base_records": n_base, "records": len(status), "added": at.height,
                "unfeaturised": int((~cands["featurised"]).sum()), "universe_rows": universe.height,
-               "seconds": time.monotonic() - t0, "draw": str(out)}
+               "rows_id": regrouped["rows_id"], "seconds": time.monotonic() - t0, "draw": str(out)}
     (dest / "store.json").write_text(json.dumps(summary, indent=1) + "\n")
     d512_part.mkdir()
     for f in dest.iterdir():  # links to the final paths: dangling until `dest` is renamed
@@ -523,6 +619,7 @@ def table(out: Path, dest: Path, spectra: Path, name: str, members: int = MEMBER
     `spectra`: per query its truth, then every featurised candidate of its group. Of the draw's queries, each
     group's first `members`, each read through its first `per_query` spectra. `edges_base`: a kinetics count over
     kgroups' rows on that spectra pack (`evaluate.count`), so only the sampled rows' instances are counted."""
+    from casmi.e2s.kpack import rows_id
     from casmi.spectra import SpectrumStore
 
     d = out / name
@@ -542,7 +639,7 @@ def table(out: Path, dest: Path, spectra: Path, name: str, members: int = MEMBER
     build = {"store": str(SpectrumStore().path), "rows": t.height, "queries": q.height, "spectra": str(spectra),
              "instances": int(t.group_by("qid").len().join(q.select("qid", s=pl.col("spectra").list.len()), on="qid")
                               .select(pl.col("len") * pl.col("s")).sum().item()),
-             "members": members, "per_query": per_query} | ({"edges_base": str(edges_base)} if edges_base else {})
+             "members": members, "per_query": per_query, "rows_id": rows_id(dest / "packed")} | ({"edges_base": str(edges_base)} if edges_base else {})
     (d / "build.json").write_text(json.dumps(build, indent=1) + "\n")
     return d
 
@@ -759,12 +856,13 @@ def lists(out: Path, dest: Path, table_name: str, name: str, groups: Path = GROU
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("stage", choices=("draw", "store", "table", "lists"))
+    ap.add_argument("stage", choices=("draw", "store", "reorder", "table", "lists"))
     ap.add_argument("--out", type=Path, required=True, help="the working directory (draw's output, the tables)")
     ap.add_argument("--groups", type=Path, default=GROUPS)
     ap.add_argument("--store", type=Path, help="store/table/lists: the store directory")
     ap.add_argument("--spectra", type=Path, help="table: the groups directory whose spectra pack is read")
     ap.add_argument("--table", help="lists: the scoring table's name")
+    ap.add_argument("--tables", type=Path, nargs="*", default=[], help="reorder: scoring directories to re-row")
     ap.add_argument("--name", help="table: its name; lists: the scores' name")
     ap.add_argument("--near", type=int, default=NEAR)
     ap.add_argument("--uniform", type=int, default=UNIFORM_ROWS)
@@ -781,6 +879,8 @@ def main() -> None:
              spectra=a.spectra_per_query, workers=a.workers)
     elif a.stage == "store":
         store(a.out, a.store, a.groups, workers=a.workers)
+    elif a.stage == "reorder":
+        reorder(a.store, a.tables)
     elif a.stage == "table":
         print(table(a.out, a.store, a.spectra, a.name, a.members, a.spectra_per_query, a.edges_base))
     else:

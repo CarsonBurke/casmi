@@ -62,7 +62,7 @@ import polars as pl
 import torch
 
 from casmi.e2s import evaluate as e2s_eval
-from casmi.e2s.kpack import PackedSpectra, PackedStore
+from casmi.e2s.kpack import PackedSpectra, PackedStore, rows_id
 from casmi.e2s.ktrain import CostTables, count_universe, keys_of
 from casmi.eval.report import NON_NP_SHARE, TIES
 from casmi.eval.report import report as cell_report
@@ -442,6 +442,8 @@ def score(out: Path, name: str, ckpt: Path | None = None, kin: Path | None = Non
     queries = pl.read_parquet(out / "queries.parquet")
     rs = odata.QueryReadSet("table", store, spectra, read_cells(t, queries), cfg.cands)
     build = json.loads((out / "build.json").read_text())
+    if build.get("rows_id") != rows_id(out / "packed"):
+        raise ValueError(f"{out} was built over other row ids of its store: re-row it (`mine.retable`) or rebuild it")
     base = build.get("edges_base")
     counted = count(out, cfg, np.unique(keys_of(rs.i_mol, rs.i_spec)), log, Path(base) if base else None)
     # The store the spectra were packed from (builds before build.json recorded it: the corpus's).

@@ -107,6 +107,7 @@ def test_table_puts_each_querys_truth_first_then_its_groups_candidates(tmp_path)
     dest, out = tmp_path / "store", tmp_path / "work"
     for d in (dest / "packed", tmp_path / "spec" / "spectra", out):
         d.mkdir(parents=True)
+    (dest / "packed/packed.json").write_text(json.dumps({"molecules": 500, "rows_id": "r1"}))
     POOL.write_parquet(dest / "pool.parquet")
     pl.DataFrame({"qid": [0, 1], "mol_id": [7, 8], "group": [3, 3], "spectra": [[1, 2], [5]], "truth_row": [10, 11]},
                  schema_overrides={"qid": pl.UInt32}).write_parquet(out / "queries.parquet")
@@ -118,6 +119,7 @@ def test_table_puts_each_querys_truth_first_then_its_groups_candidates(tmp_path)
     assert pl.read_parquet(d / "queries.parquet").columns == ["qid", "spectra"]
     build = json.loads((d / "build.json").read_text())
     assert (d / "packed").resolve() == (dest / "packed").resolve() and "store" in build and "edges_base" not in build
+    assert build["rows_id"] == "r1"  # the store's row ids it was built over (`evaluate.score` refuses others)
     assert build["instances"] == 13 * 2 + 13 * 1  # each query's rows through each of its spectra
     d = table(out, dest, tmp_path / "spec", "t1", members=1, per_query=1, edges_base=tmp_path / "e.npz")
     build = json.loads((d / "build.json").read_text())
@@ -224,7 +226,57 @@ def test_a_store_build_that_dies_after_its_packing_commit_resumes_at_the_pool(se
     summary = mine.store(out, tmp_path / "kmine", groups, s512, log=quiet)
     packed = PackedStore(tmp_path / "kmine/packed")
     assert summary["records"] == len(packed) == 4 and [packed.atoms(i).tolist() for i in (2, 3)] == [
-        store.atoms(i).tolist() for i in (1, 2)]  # cache order: S4's record (idx 1) first
+        store.atoms(i).tolist() for i in (2, 1)]  # group order: S3's record (cand 1; idx 2) first
+    assert summary["rows_id"] == kpack.rows_id(tmp_path / "kmine/packed") is not None
     pool = pl.read_parquet(tmp_path / "kmine/pool.parquet")
-    assert pool["row"].to_list() == [1, 3, 2, 3] and (tmp_path / "kmine/universe.parquet").exists()
+    assert pool["row"].to_list() == [1, 2, 3, 2] and (tmp_path / "kmine/universe.parquet").exists()
+    assert np.load(tmp_path / "kmine/order.npy").tolist() == [0, 1, 3, 2]
+    assert not [p for p in (tmp_path / "kmine").iterdir() if p.name.startswith("packed.")]
     assert (tmp_path / "kmine512/pool.parquet").resolve() == (tmp_path / "kmine/pool.parquet").resolve()
+
+
+def test_reorder_puts_an_old_store_in_group_order_and_re_rows_its_tables(setup, tmp_path):  # noqa: F811
+    """A store built in the cache's order: after `reorder`, its sampled rows follow (group, cand) with kgroups' rows
+    in place, every record moved with its row; the pool, the universe and a table built over it (its rows and its
+    edge keys) name the same records as before; a second reorder is refused."""
+    from casmi.e2s.ktrain import keys_of
+    from casmi.e2s.kpack import PackedStore, pack_store, rows_id
+    from casmi.omni.mine import reorder
+
+    store, _ = setup
+    dest = tmp_path / "kmine"
+    pack_store([(store, i) for i in (0, 1, 2, 1, 0)], dest / "packed")  # rows 0, 1 kgroups'; 2-4 sampled, cache order
+    (dest / "store.json").write_text(json.dumps({"base_records": 2, "records": 5}))
+    pool = pl.DataFrame({"cand": [0, 1, 2, 0, 1], "group": [4, 4, 4, 3, 3], "src": ["list", "near", "uniform", "near", "reach"],
+                         "kind": [NEAREST, MINED, MINED, MINED, REACH_GEN], "owner": [7, -1, -1, -1, 8],
+                         "key": list("ABCDE"), "row": [1, 3, 2, 4, 3], "featurised": [True] * 5},
+                        schema_overrides={"row": pl.Int64})
+    pool.write_parquet(dest / "pool.parquet")
+    t = tmp_path / "work/t"
+    t.mkdir(parents=True)
+    (t / "packed").symlink_to(dest / "packed", target_is_directory=True)
+    pl.DataFrame({"qid": [0, 0, 0], "row": [0, 2, 4]}, schema_overrides={"row": pl.Int64}).write_parquet(t / "table.parquet")
+    keys = keys_of([0, 2, 4, 4], [5, 5, 5, 6])
+    np.savez(t / "edges.npz", keys=keys, edges=np.array([10, 12, 14, 15]), widest=np.int64(3), hits=np.int64(2))
+    (t / "build.json").write_text(json.dumps({"rows": 3}))
+    atoms = lambda p, rows: [p.atoms(int(r)).tolist() for r in rows]  # noqa: E731
+    before = PackedStore(dest / "packed")
+    rec_pool, rec_table = atoms(before, pool["row"]), atoms(before, [0, 2, 4])
+
+    reorder(dest, [t], log=lambda m: None)
+    after = PackedStore(dest / "packed")
+    new = pl.read_parquet(dest / "pool.parquet")
+    assert np.load(dest / "order.npy").tolist() == [0, 1, 4, 3, 2]  # group 3 (cands 0, 1), then group 4's row 2
+    assert new["row"].to_list() == [1, 3, 4, 2, 3] and atoms(after, new["row"]) == rec_pool
+    assert pl.read_parquet(dest / "universe.parquet")["row"].to_list() == new["row"].to_list()
+    rid = rows_id(dest / "packed")
+    assert rid is not None and json.loads((dest / "store.json").read_text())["rows_id"] == rid
+    tt = pl.read_parquet(t / "table.parquet")
+    assert tt["row"].to_list() == [0, 4, 2] and atoms(after, tt["row"]) == rec_table
+    e = np.load(t / "edges.npz")
+    assert e["keys"].tolist() == sorted(keys_of([0, 4, 2, 2], [5, 5, 5, 6]).tolist())
+    assert dict(zip(e["keys"].tolist(), e["edges"].tolist())) == dict(zip(keys_of([0, 4, 2, 2], [5, 5, 5, 6]).tolist(), [10, 12, 14, 15]))
+    assert json.loads((t / "build.json").read_text()) == {"rows": 3, "rows_id": rid}
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["kmine", "work"]
+    with pytest.raises(ValueError):
+        reorder(dest, [], log=lambda m: None)
