@@ -23622,3 +23622,17 @@ Regime: strict HELD_EXCLUDE, bench v3 dev, out of fold, on the **guarded** S2o-n
 **Decision rule.** The 09f48b3 rule unchanged: board ≥ +.003 with lower bound > -.002, C1 pooled ≥ -.010, direction in ≥ 4/5 folds. If the direction holds but board stays below +.003, the conditioner is right but too weak alone, and it passes to librival's LR.
 
 **Price.** About 144 × 3 s ≈ 7 min of one core, under 2 GB, agents.slice, niceness 0.
+
+### 2026-11-21 · omni-full: conditioned c2_q at lm_llr's natural scale · results
+
+Regime: strict HELD_EXCLUDE, bench v3 dev, OOF, guarded S2o-nbL; `data/tmp/omnifull_20261120/cq_llr.py`, 246 CPU-s.
+- **Null, and the mechanism is refuted.** Every fold picks w (2, 2, 2): the served fusion. No grid point beats it even in-sample (.7605 against .7605).
+- Direction w_lo < w_hi: 0/5 folds. The decision rule fails, + 2q stays, and nothing passes to librival as a fusion conditioner.
+
+**Diagnosis** (`cq_diag.py`, guarded). The registered mechanism was that + 2q credits library rivals for having a reference. That is not where the harm comes from:
+- Of the library rivals ranked above the truth after + 2q, 73% (pub C2, np C2) and 97-99% (pub C3, np C3) are already above it on the ranker's raw score.
+- + 2q pulls some of them back down. Of library rivals above the truth on raw s, it keeps 79% (pub C2), 94% (pub C3), 75% (np C2), 70% (np C3) above.
+- So discounting q on low-lm_llr library rows removes a demotion rather than a credit. That is why the fit never takes w_lo < w_hi.
+- Library rivals above the truth occur in 18% of pub C2 queries and 45% of pub C3 queries.
+- The fix for library-rival losses therefore belongs where the ranker scores them, not in c2_q's fusion weight. That is librival's LR channel entering the ranker as a feature, or S2o-nbL refit with it.
+- S2o-nbLq's C3 gain (c2_q inside the ranker) is consistent with this: it worked on the ranker side. Its C1/C2 cost is not explained by library rows, and this read leaves it open.
