@@ -90,8 +90,10 @@ def clean_parent(prepared: Path, run: Path, plan: dict) -> tuple[Path, dict]:
         raise ValueError("writer and F carry different signed corpus or confirmation coordinates")
     last, best = run / "last.pt", run / "best.pt"
     done, selected = (torch.load(p, map_location="cpu", mmap=True, weights_only=False) for p in (last, best))
+    if done.get("split_binding") != selected.get("split_binding"):
+        raise ValueError("last and selected forward checkpoints use different guarded inputs")
     for state in (done, selected):
-        fit.require_resume(state)
+        fit.require_checkpoint(state, prepared)
         cfg = state["config"]
         if cfg.get("init") or cfg.get("fit_lib") or cfg.get("ranking_manifest") or cfg["architecture"] != "graph":
             raise ValueError("synthetic acquisition F must be fresh and select on the jointly guarded corpus")

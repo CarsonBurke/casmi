@@ -45,6 +45,7 @@ from casmi.e2s.kpack import (
 )
 from casmi.forward.data import MATCH_ABS, MATCH_PPM, BatchOverflow, BatchShape, Collator, MoleculeSource
 from casmi.forward.model import ForwardConfig, ForwardModel
+from casmi.forward.resident import ResidentCollator
 from casmi.molstore import MolStore
 
 ORDER = (2, 0, 1, 0, 2, 1)  # each molecule twice and shuffled: a packed store is any list of records
@@ -191,6 +192,42 @@ def test_device_matching_equals_collator(packed):
         # Padding edges point at the dummy peak and row, as `Collator` pads them.
         pad = b["e_peak"] == bs.peaks - 1
         assert (b["e_item"][pad] == (bs.item_rows - 1) * 42).all() and (b["e_mz"][pad] == 100.0).all()
+
+
+def test_native_order_matches_unsorted_collator(setup, tmp_path):  # noqa: F811
+    source, spectra = setup
+    pack_store([(source, i) for i in ORDER], tmp_path, sort_formulas=False)
+    store = PackedStore(tmp_path, sort_formulas=False)
+    items = [(1, [3, 5]), (4, [6]), (3, [0, 1, 2, 4])]
+    shape = _shape(store, spectra, items, slack=3)
+    exact = Collator(spectra, shape, max_peaks=64)([(MoleculeSource(store, m), s) for m, s in items])
+    packed_spectra = PackedSpectra.build(spectra, max_peaks=64)
+    ragged = ragged_of(shape, store, packed_spectra, items)
+    packed = RaggedCollator(store, packed_spectra, ragged, native_placement=True)(*instances(items))
+    rebuilt, info = RaggedModel(torch.nn.Identity(), ragged, hits=16, native_order=True).expanded(ragged.views(packed["buf"]))
+    assert info["edge_overflow"].item() == 0 and info["hit_overflow"].item() == 0
+    assert exact["n_spectra"] == packed["n_spectra"]
+    for name, expected in shape.views(exact["buf"]).items():
+        tolerance = 1e-7 if expected.is_floating_point() else 0.0
+        torch.testing.assert_close(rebuilt[name], expected, rtol=0, atol=tolerance, equal_nan=True, msg=name)
+
+
+def test_resident_gather_preserves_native_repeated_molecule_slots(setup, tmp_path):  # noqa: F811
+    source, spectra = setup
+    pack_store([(source, i) for i in ORDER], tmp_path, sort_formulas=False)
+    store = PackedStore(tmp_path, sort_formulas=False)
+    items = [(1, [3, 5]), (4, [6]), (1, [0, 1, 2, 4])]
+    shape = _shape(store, spectra, items, slack=3)
+    exact = Collator(spectra, shape, max_peaks=64)([(MoleculeSource(store, m), s) for m, s in items])
+    resident = ResidentCollator(store, PackedSpectra.build(spectra, max_peaks=64), shape, "cpu", hits=16)
+    plan, scans = resident.descriptor(items)
+    fields, overflow = torch.compile(resident.expand, backend="aot_eager", fullgraph=True)(torch.from_numpy(plan))
+    wire = resident.flatten(fields)
+    assert not overflow.any()
+    assert exact["n_spectra"] == scans
+    for name, expected in shape.views(exact["buf"]).items():
+        tolerance = 1e-7 if expected.is_floating_point() else 0.0
+        torch.testing.assert_close(shape.views(wire)[name], expected, rtol=0, atol=tolerance, equal_nan=True, msg=name)
 
 
 def test_count_edges_per_instance(packed):

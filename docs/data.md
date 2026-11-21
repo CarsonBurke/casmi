@@ -1724,6 +1724,14 @@ work directory holds the aggregate recall manifest and the private
 [Sample scorer manifest](../data/roster/v2/scores/guarded-w1-inverse-ema-off-formula-v1/manifest.json) ·
 [Recall builder](../scripts/bench/refit_window_recall.py)
 
+`data/bench/guarded-forward-compact-v1` stores 8.62 GB of native-order
+compact records for the guarded F fit and selection populations.
+`owner_rows.npy` and `scan_rows.npy` map the 247,433 owner rows and
+1,665,885 spectrum rows to the original stores. The resident loader
+keeps the molecule and selected acquisition values on device and sends
+batch descriptors during fitting. `content-seal.json` binds the
+verified file identities and digests. [Builder](../src/casmi/forward/resident_data.py)
+
 `data/tmp/bench_20261120/oof-plan/census.json` is the
 count-only released corpus census for the cross-fit price.
 It records distinct owners, acquisition bags, capped scans

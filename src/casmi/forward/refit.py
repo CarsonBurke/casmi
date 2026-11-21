@@ -252,6 +252,15 @@ class PreparedFit:
         if state.get("split_binding") != self.binding or "batches" not in state:
             raise ValueError("cannot resume an unbound checkpoint or one from a different forward refit")
 
+    def require_checkpoint(self, state: dict, directory: Path) -> None:
+        binding = state.get("split_binding", {})
+        if resident := binding.get("resident_path"):
+            expected = self.binding | resident_binding(directory, Path(resident))
+            if binding != expected or "batches" not in state:
+                raise ValueError("resident checkpoint has a different guarded forward binding")
+        else:
+            self.require_resume(state)
+
     def rows(self, spectra: SpectrumStore) -> tuple[np.ndarray, np.ndarray]:
         train = physical_rows(self.train, len(spectra), "guarded training")
         selection = physical_rows(self.selection, len(spectra), "guarded selection")
@@ -271,6 +280,29 @@ def trainer_source() -> dict:
             "runtime": receipt.versions(("numpy", "polars", "torch", "triton"))}
 
 
+def resident_source() -> dict:
+    root = Path(__file__).resolve().parents[1]
+    files = ("forward/resident.py", "forward/resident_data.py", "e2s/gpumatch.py", "e2s/kpack.py", "batchbuf.py",
+             "molstore.py", "spectra.py", "../../scripts/bench/refit_forward_resident_profile.py")
+    return {name: receipt.file_digest(root / name) for name in files}
+
+
+def require_resident_admission(fit: Path, resident: Path) -> dict:
+    result = json.loads((resident / "admission.json").read_text())
+    if (not result.get("passed") or result["fit"] != receipt.file_digest(fit / "manifest.json") or
+            result["resident"] != receipt.file_digest(resident / "manifest.json") or
+            result["content_seal"] != receipt.file_digest(resident / "content-seal.json") or
+            result["trainer"] != trainer_source() or result["resident_code"] != resident_source()):
+        raise ValueError("resident forward fitting requires the matching native admission and memory profile")
+    return result
+
+
+def resident_binding(fit: Path, resident: Path) -> dict:
+    a = require_resident_admission(fit, resident)
+    return {"resident_path": str(resident.resolve()), "resident_inputs": a["resident"],
+            "resident_seal": a["content_seal"], "resident_code": a["resident_code"]}
+
+
 @contextmanager
 def yield_signal():
     requested = False
@@ -286,15 +318,22 @@ def yield_signal():
         signal.signal(signal.SIGUSR1, prior)
 
 
-def run_slice(directory: Path, run: Path, number: int) -> int:
+def run_slice(directory: Path, run: Path, number: int, resident: Path | None = None) -> int:
     from casmi.forward import train as trainer
 
     with yield_signal() as requested, locked(run / ".forward-refit.lock"):
         with usage.Scope(whole=True) as scope:
             fit = PreparedFit.open(directory)
             fit.require_whole_source()
+            inputs = None
+            if resident is not None:
+                from casmi.forward.resident_data import ResidentInputs
+
+                inputs = ResidentInputs.open(resident, directory)
+                fit.binding.update(resident_binding(directory, resident))
             cfg = trainer.TrainConfig(run_dir=str(run), molstore=str(fit.data / "molstore/corpus"),
-                                      splits=str(fit.data / "splits"), workers=8, checkpoint_minutes=CHECKPOINT_MINUTES,
+                                      splits=str(fit.data / "splits"), workers=0 if inputs is not None else 8,
+                                      checkpoint_minutes=CHECKPOINT_MINUTES,
                                       session_minutes=SESSION_MINUTES)
             apply_overrides(cfg, fit.manifest["recipe"])
             if cfg.init or cfg.fit_lib or cfg.ranking_manifest or cfg.architecture != "graph":
@@ -306,7 +345,8 @@ def run_slice(directory: Path, run: Path, number: int) -> int:
             if not (run / "last.pt").exists() and any((run / n).exists() for n in ("best.pt", "run_state.json")):
                 raise ValueError("the authoritative last.pt is missing from this existing refit")
             try:
-                trainer.train(cfg, refit=fit, yield_requested=requested)
+                extra = {"resident_inputs": inputs} if inputs is not None else {}
+                trainer.train(cfg, refit=fit, yield_requested=requested, **extra)
             except SystemExit as stop:
                 if stop.code != trainer.AUTOCULL_EXIT:
                     raise
@@ -320,8 +360,10 @@ def run_slice(directory: Path, run: Path, number: int) -> int:
         return YIELD_EXIT if state["status"] == "paused" and requested() else 0
 
 
-def lease_command(directory: Path, run: Path, number: int, priority: int) -> list[str]:
+def lease_command(directory: Path, run: Path, number: int, priority: int, resident: Path | None = None) -> list[str]:
     PreparedFit.open(directory).require_whole_source()
+    if resident is not None:
+        require_resident_admission(directory, resident)
     repo = Path(__file__).resolve().parents[3]
     interpreter = os.path.abspath(sys.executable)
     ident = hashlib.sha256(f"{directory}\n{run}\n{number}".encode()).hexdigest()
@@ -333,7 +375,7 @@ def lease_command(directory: Path, run: Path, number: int, priority: int) -> lis
         "TORCHINDUCTOR_CACHE_DIR": str(directory.parent / "guarded-forward-compiler/inductor"),
         "TRITON_CACHE_DIR": str(directory.parent / "guarded-forward-compiler/triton"),
     }
-    return [
+    command = [
         "mlq", "submit", "--json", "--name", f"casmi-guarded-forward-v2-{number}",
         "--cwd", str(repo), "--priority", str(priority), "--max-parallel-runs", "1",
         "--time-limit", f"{OUTER_LEASE_SECONDS}s", "--yield-signal", "SIGUSR1", "--yield-exit-code", str(YIELD_EXIT),
@@ -343,6 +385,9 @@ def lease_command(directory: Path, run: Path, number: int, priority: int) -> lis
         str(repo / "scripts/bench/run_priority.py"), "10", interpreter, "-m", "casmi.forward.refit", "run",
         "--slice", str(number), "--prepared", str(directory), "--run", str(run),
     ]
+    if resident is not None:
+        command.extend(("--resident", str(resident)))
+    return command
 
 
 def main() -> None:
@@ -358,15 +403,16 @@ def main() -> None:
         command.add_argument("--slice", type=int, required=True)
         command.add_argument("--prepared", required=True, type=Path)
         command.add_argument("--run", required=True, type=Path)
+        command.add_argument("--resident", type=Path)
     args = parser.parse_args()
     if args.action == "lease":
         if args.slice < 1:
             parser.error("--slice must be positive")
-        print(shlex.join(lease_command(args.prepared.resolve(), args.run.resolve(), args.slice, args.priority)))
+        print(shlex.join(lease_command(args.prepared.resolve(), args.run.resolve(), args.slice, args.priority, args.resident)))
     elif args.action == "run":
         if args.slice < 1:
             parser.error("--slice must be positive")
-        raise SystemExit(run_slice(args.prepared.resolve(), args.run.resolve(), args.slice))
+        raise SystemExit(run_slice(args.prepared.resolve(), args.run.resolve(), args.slice, args.resident))
     else:
         out = args.out.resolve()
         out.parent.mkdir(parents=True, exist_ok=True)

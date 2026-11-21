@@ -562,7 +562,7 @@ def training_population(cfg: TrainConfig, spectra: SpectrumStore, store: MolStor
 
 
 def train(cfg: TrainConfig, *, refit: PreparedFit | None = None,
-          yield_requested: Callable[[], bool] | None = None) -> None:
+          yield_requested: Callable[[], bool] | None = None, resident_inputs=None) -> None:
     if cfg.session_minutes < 0:
         raise ValueError("session_minutes must be non-negative")
     if cfg.fit_lib and not cfg.init:
@@ -597,8 +597,16 @@ def train(cfg: TrainConfig, *, refit: PreparedFit | None = None,
     shape = fit_shape(sampler, cfg)
     sampler.limits = val_sampler.limits = shape.limits()
     collator = make_collator(spectra, shape, cfg)
-    train_loader = make_loader(sampler, store, collator, cfg.workers)
-    val_loader = ReplayLoader(make_loader(val_sampler, store, collator, cfg.workers))
+    if resident_inputs is None:
+        train_loader = make_loader(sampler, store, collator, cfg.workers)
+        val_loader = ReplayLoader(make_loader(val_sampler, store, collator, cfg.workers))
+    else:
+        from casmi.forward.resident import ResidentCollator, ResidentLoader
+
+        resident = ResidentCollator(resident_inputs.store, resident_inputs.spectra, shape, device)
+        compiled = torch.compile(resident.expand, fullgraph=True, dynamic=False)
+        train_loader = ResidentLoader(sampler, store, collator, resident_inputs, resident, compiled)
+        val_loader = ResidentLoader(val_sampler, store, collator, resident_inputs, resident, compiled)
     epoch0 = sampler.batches()
     steps_per_epoch = len(epoch0)
     total = int(cfg.epochs * steps_per_epoch)
@@ -726,6 +734,8 @@ def train(cfg: TrainConfig, *, refit: PreparedFit | None = None,
             writer.add_scalar("train/planned_batches", progress.batches, step)
             writer.add_scalar("perf/spectra_per_s", seen / dt, step)
             writer.add_scalar("perf/steps_per_s", 100 / dt, step)
+            if resident_inputs is not None:
+                writer.add_scalar("perf/resident_hit_fallbacks", train_loader.hit_fallbacks, step)
             for dom in ("timstof", "qtof", "orbitrap"):
                 writer.add_scalar(f"measure/sigma_ppm_{dom}", model.log_sigma_ppm[DOMAIN_INDEX[dom]].exp().item(), step)
                 for mode, name in ((0, "neg"), (1, "pos")):

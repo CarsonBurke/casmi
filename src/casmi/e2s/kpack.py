@@ -40,6 +40,7 @@ from casmi.forward.data import (
     N_PEAK_FEATURES,
     BatchOverflow,
     BatchShape,
+    pack_rows,
     peak_features,
     shortest_paths,
 )
@@ -169,10 +170,10 @@ def _pair_codes(n_atoms, bond_off, bonds, bond_type, code_off, out):
                 out[o + u * n + w] = np.uint8(spd[u, w] * N_BOND_CODES + bt[u, w])
 
 
-def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192) -> None:
-    """Molecule i of the store at `out` is record `refs[i]` (a store and its row), formulas sorted by mass.
+def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192, *, sort_formulas: bool = True) -> None:
+    """Molecule i of the store at `out` is record `refs[i]` (a store and its row).
     Vectorised over chunks of `chunk` records: per chunk and column, one gather per source store, one sort of
-    the formulas by (molecule, mass), and the pair codes in one compiled loop."""
+    the formulas by (molecule, mass) when requested, and the pair codes in one compiled loop."""
     out.mkdir(parents=True, exist_ok=True)
     n = len(refs)
     stores, index = [], {}
@@ -227,11 +228,12 @@ def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192) -
                     for name in GROUPS[g]:
                         part[name][d_idx] = getattr(st, name)[s_idx]
         # Formulas by (molecule, mass), stable; fragments' formula indices follow.
-        order = _sort_formulas(offs["formula_off"][c0 : c1 + 1] - offs["formula_off"][c0],
-                               offs["frag_off"][c0 : c1 + 1] - offs["frag_off"][c0], part["formula_mass"],
-                               part["frag_formula"])
-        part["formulas"] = part["formulas"][order]
-        part["formula_mass"] = part["formula_mass"][order]
+        if sort_formulas:
+            order = _sort_formulas(offs["formula_off"][c0 : c1 + 1] - offs["formula_off"][c0],
+                                   offs["frag_off"][c0 : c1 + 1] - offs["frag_off"][c0], part["formula_mass"],
+                                   part["frag_formula"])
+            part["formulas"] = part["formulas"][order]
+            part["formula_mass"] = part["formula_mass"][order]
         code = np.empty(int(offs[CODE_GROUP][c1] - offs[CODE_GROUP][c0]), np.uint8)
         _pair_codes(sizes["atom_off"][c0:c1], offs["bond_off"][c0 : c1 + 1] - offs["bond_off"][c0], part["bonds"],
                     part["bond_feat"][:, 0].astype(np.int64), offs[CODE_GROUP][c0:c1] - offs[CODE_GROUP][c0], code)
@@ -242,7 +244,7 @@ def pack_store(refs: list[tuple[MolStore, int]], out: Path, chunk: int = 8192) -
                 arrays[name][offs[g][c0] : offs[g][c1]] = part[name]
     for v in arrays.values():
         v.flush()
-    (out / "packed.json").write_text(json.dumps({"molecules": n, "formulas_sorted_by_mass": True}) + "\n")
+    (out / "packed.json").write_text(json.dumps({"molecules": n, "formulas_sorted_by_mass": sort_formulas}) + "\n")
 
 
 @njit(cache=True, nogil=True)
@@ -335,9 +337,10 @@ class PackedStore(MolStore):
     """A `pack_store` directory: a `MolStore` whose formulas are sorted by mass, plus `code` / `code_off` (which
     `read_ahead` reads too)."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, sort_formulas: bool = True):
         super().__init__(path)
-        assert json.loads((Path(path) / "packed.json").read_text())["formulas_sorted_by_mass"]
+        if json.loads((Path(path) / "packed.json").read_text())["formulas_sorted_by_mass"] != sort_formulas:
+            raise ValueError("the packed store uses a different formula order")
         self._mapped["code"] = np.load(Path(path) / "code.npy", mmap_mode="r")
         self.code = np.asarray(self._mapped["code"])
         self.code_off = np.load(Path(path) / f"{CODE_GROUP}.npy")
@@ -693,12 +696,13 @@ class RaggedCollator:
     SMALL = ("n", "m_tok0", "m_atoms", "m_bonds", "m_formulas", "m_frags", "m_slot0", "chunk_row", "s_peaks",
              "i_mol", "i_spec")
 
-    def __init__(self, store: PackedStore, spectra: PackedSpectra, shape: RaggedShape):
+    def __init__(self, store: PackedStore, spectra: PackedSpectra, shape: RaggedShape, *, native_placement: bool = False):
         if shape.peak_feats not in (0, N_PEAK_FEATURES):
             raise ValueError(f"batch shape has {shape.peak_feats} peak feature columns, not {N_PEAK_FEATURES}")
         if shape.peak_feats and spectra.feat is None:
             raise ValueError("the shape carries peak features; build PackedSpectra with features=True")
         self.store, self.spectra, self.shape = store, spectra, shape
+        self.native_placement = native_placement
         self.layout, self.nbytes = shape.layout()
         self._fields = [(k, d, s, o, o + int(np.prod(s)) * d.itemsize) for k, (d, s, o) in self.layout.items()]
         # Keep ndarray views of the existing maps, not memmap subclasses (whose slicing runs Python hooks).
@@ -750,7 +754,8 @@ class RaggedCollator:
                                  ("pairs", nf[im].sum(), shape.pairs - 1), ("instance peaks", npk[isp].sum(), shape.peaks - 1)):
             if total > cap:
                 raise BatchOverflow(name)
-        row, off = first_fit(na + 1, L, shape.rows)  # as `pack_instances` placed them: molecules in arrival order
+        place = pack_rows if self.native_placement else first_fit
+        row, off = place(na + 1, L, shape.rows)
         if (row < 0).any():
             raise BatchOverflow("token rows")
 

@@ -45,7 +45,7 @@ def fit_forward(a, history: Path) -> float:
             break
         elif total >= a.fit_budget * 60:
             raise RuntimeError(f"forward fitting reached its review threshold at {total / 60:.2f} GPU-min")
-        job = booked(record, lease_command(a.prepared, a.run, number, REFIT_PRIORITY))
+        job = booked(record, lease_command(a.prepared, a.run, number, REFIT_PRIORITY, a.resident))
         subprocess.run(["mlq", "follow", str(job)], check=False)
         resource = a.run / "leases" / f"{number:03d}.json"
         after = json.loads(status.read_text()) if status.exists() else {}
@@ -124,11 +124,12 @@ def main() -> None:
     p.add_argument("--workers", type=int, default=2, choices=range(1, 7))
     p.add_argument("--fit-budget", type=float, default=32.5, help="forward fit review threshold in leased GPU-minutes")
     p.add_argument("--fit-only", action="store_true", help="prepare the selected guarded forward checkpoint")
+    p.add_argument("--resident", type=Path, help="signed compact forward inputs for on-device expansion")
     a = p.parse_args()
     for key, value in vars(a).items():
         if isinstance(value, Path):
             setattr(a, key, value.resolve())
-    history = a.work / "forward-leases"
+    history = a.work / ("forward-resident-leases" if a.resident is not None else "forward-leases")
     with locked(history / "controller.lock"):
         if a.fit_only:
             history.mkdir(parents=True, exist_ok=True)

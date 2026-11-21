@@ -106,8 +106,10 @@ def complete_checkpoint(prepared: Path, run: Path, donors: Donors, data: Path) -
     last, best = run / "last.pt", run / "best.pt"
     completed = torch.load(last, map_location="cpu", weights_only=False)
     selection = torch.load(best, map_location="cpu", weights_only=False)
+    if completed.get("split_binding") != selection.get("split_binding"):
+        raise ValueError("last and selected forward checkpoints use different guarded inputs")
     for record in (completed, selection):
-        fit.require_resume(record)
+        fit.require_checkpoint(record, prepared)
         cfg = record["config"]
         if cfg.get("init") or cfg.get("fit_lib") or cfg.get("ranking_manifest") or cfg["architecture"] != "graph":
             raise ValueError("the forward checkpoint has inherited weights or used a different selection")

@@ -21262,3 +21262,70 @@ outside the raw mass window, with 1,411 estimated top-500 hits among
 .9974] and .9583 [.9550, .9597]. The simultaneous intervals at 25 are
 too wide for a conclusion. The recall read used 5.39 CPU-s and .65 GiB
 peak anon. [Development recall](data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/catalogue-recall-dev/manifest.json)
+
+The first guarded F lease hit the 4 GiB host cap before its first
+update, with a durable step-zero checkpoint. The OOM report recorded
+.97 GiB trainer anon and 2.07 GiB shared batch storage at kill. The
+native loader had eight workers and a four-batch prefetch factor.
+Profile four real native fit batches and two native selection batches
+in a one-process streaming CPU scope. The minimum is one collation
+and one live output per selected batch. Expect 10–90 CPU-s including
+initialization, 0 GPU-s and under 2.5 GiB anon. Use the measured batch
+bytes and CPU demand with the prior 60.6–61.2 ms resident update price
+to size the workers and host ceiling. Preserve the sampler and step-zero
+state. [Native F timing](data/tmp/gpufast_20261120/forward-baseline-trace.txt)
+
+The native CPU profile used 25.14 CPU-s and .93 GiB anon. All six
+selected buffers were 81,386,624 bytes. The three steady full fit
+batches cost 2.40–2.56 CPU-s each. At 61 ms per resident update, the
+current collation would need around 40 dedicated CPU cores to saturate
+one GPU, with 5.4–5.8 CPU-h across 8,100 planned batches. Job 22494
+used 48.86 leased GPU-s and kept the step-zero checkpoint.
+[Native batch profile](data/tmp/bench_20261120/refit/whole-source-v2/forward-loader-byte-profile.json)
+
+Build the resident representation once from the signed forward rows.
+The offset census counts 247,433 owners, 1,665,885 acquisitions,
+6.919 GB of raw molecule values, .162 GB of atom pair codes and
+1.377 GB of selected peak values. Upload just these records, offsets
+and acquisition conditions. The whole store should occupy about
+8.6 GB on device, against 659 GB of native padded input traffic across
+the nominal fit schedule. The native 13.9 GiB device working-set
+estimate leaves roughly 10 GiB for expansion workspace and compile.
+Verify this headroom on a production-shape timed fit batch before
+starting the optimizer. Preserve native placement, formula order,
+fragment-pair order, mass-ordered edges and split progress. CPU compact
+preparation expects .06–.25 CPU-h and under 1.5 GiB anon. It reads the
+selected records and writes about 8.6 GB once. Its 3 GiB scope cap
+includes file cache. [Compact byte census](data/tmp/bench_20261120/refit/whole-source-v2/forward-compact-byte-census.json)
+
+For resident admission, preserve two native fit batches and two native
+selection batches with their real order, including final partial and
+repeated-owner cases. Expect 25–65 CPU-s and under 1.5 GiB anon in CPU
+preparation, against one native collation per captured batch. Verify
+each production-shape device field with exact integer equality and
+an absolute float tolerance of 1e-7. Check hit and edge overflow and
+measure reserved memory with the normal optimizer and EMA active.
+Time 15 steady paired resident collation and optimizer updates after
+warmup. At .061 s per update, the 20 timed updates require at least
+1.2 GPU-s plus collation and about .5 s for initial PCIe input traffic.
+Expect 100–370 leased seconds including cold compilation and restore.
+Use a 450 s cap and 4 GiB host scope. The fit resumes only after
+an exact scope-bound admission.
+
+Compact preparation wrote 8,624,501,272 bytes in 57.83 CPU-s with
+.99 GiB peak anon. The independent content check used 10.72 CPU-s
+and .44 GiB anon and sealed all 32 files. Native reference preparation
+formed the four full-shape batches in 27.47 CPU-s and 1.07 GiB anon.
+The compiled CPU fixture preserved native placement and edge order
+with an unsorted formula table and repeated owner slots. AOT tracing
+required explicit dense strides for the native matching gather and
+flat-buffer writes outside the compiled expansion.
+[Native reference](data/tmp/bench_20261120/refit/whole-source-v2/forward-resident-reference/manifest.json)
+
+The existing-score present-truth control reports clean standalone
+truth-formula RR@25 .83776 and top1 1,155/1,550 on Enveda dev, and
+.50795 with 546/1,488 on NP dev. The step-4805 checkpoint's selection
+MRR is .77795 on per-spectrum sampled same-formula decoys, giving
+descriptive ratios 1.077 and .653. The signed report includes the
+pre-guard measured-neighbor bins and the exposed .510 control.
+[Present-truth control](data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/present-truth-dev.json)
