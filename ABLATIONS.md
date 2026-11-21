@@ -24087,3 +24087,27 @@ Fitted q weights by fold:
   - Beaters average 1.3-1.4, against 1.2-1.3 for non-beaters and 2.0 for the truths (beater − truth −.69 to −.73).
   - So the winners are ordinary database NP-like structures of the query's formula, chosen almost at random by NP-likeness. Every model ranks them above a more NP-like truth.
 - **Reading.** The S1 excess is missing NP chemistry against retrieved same-formula database structures, the kind of rival the stage-2 pools hold. It is not the generated-row problem. npchem's 11 of 113 on bench v3 np measures something different: the top rival of the fused stage-2 ranker, which reads priors and library evidence. S1 reads u alone over every rival.
+
+### 2026-11-21 · omni-full: explained share as a reusable spectrum-quality measure · tool
+
+For omni-scale and inverse2, as a training quality weight (lead, a72fa6c1).
+- **Measure.** `casmi.quality.explained_share`. The share of square-root intensity, over fragment peaks below precursor − 1.6 Da, that some subformula of the precursor's formula explains under the record's adduct (`casmi.inverse.annotate`, 20 ppm / .002 Da).
+  - It is uaudit's measure, and on S1 it predicts unrelated-structure losses (a63aecf).
+  - It reproduces uaudit's values exactly: 1,193 S1 spectra, max difference 0, NaN pattern identical.
+- **Table.** `data/corpus/explained_share.parquet`, one row per corpus spectrum: spec_id, row (the `SpectrumStore` row), explained. A receipt sits beside it in `explained_share.json`.
+  - Rebuild with `python -m casmi.quality`: 134 s wall at 4 workers, about 540 CPU-s, 0.7 GiB.
+  - NaN where the measure is undefined: an adduct that is not a singly charged single molecule, a formula element outside `casmi.chem.ELEMENTS`, or no fragment peak. That covers 28,330 of 2,184,776 spectra.
+- **By library** (median; share below .6):
+
+| library | spectra | median | below .6 |
+|---|---|---|---|
+| enveda-180 | 822,361 | .852 | .073 |
+| pluskal_ms2 | 527,576 | .952 | .040 |
+| riken | 334,033 | .807 | .381 |
+| gnps | 214,232 | .859 | .222 |
+| massbank | 101,462 | .993 | .176 |
+| spectraverse | 50,933 | .843 | .169 |
+| msdial | 38,188 | .798 | .376 |
+
+- **Use as a weight.** a63aecf found NP-like and synthetic S1 queries had low-share spectra equally often, so a weight on it should not tilt training by chemistry.
+  - That was measured on queries, not on training spectra. A user should check the weight's correlation with NP-likeness on their own training rows before relying on it.
