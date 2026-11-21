@@ -1,22 +1,17 @@
 """F0's score of served rows: what the slot fill reads as `f0`, computed in the notebook.
 
-A row's score is the sum of F0's log-likelihoods of its structure over every spectrum of its query that F reads (a
-known adduct), null where any of them goes unread (`casmi.one.fread.row_scores`): the structure has no record or the
-trunk cannot read it. This is the score bench v3's dev rows carry (`data/eval_lists/v1/f0_step4737`: `f0_sum` where
-`n_scored == n_views`).
-
-F0 reads the serve-time pack every structure scorer reads (`pack`), so a notebook featurises a candidate once: omni's
-table layout (`casmi.omni.evaluate.build`). Each distinct SMILES is featurised from itself
-(`casmi.molstore.build_store`: the shared molecule cache's record, which a notebook does not have) and copied into
-one `kpack.PackedStore` (`packed/`, formulas sorted by mass, the order F0 trained on), the records then deleted; `table.parquet` holds each row's store `row` and `ok`
-(a record and a query with spectra); `queries.parquet` each query's spectra, all of them; `spectra/` packs those
-of a known adduct (what any scorer reads) with fwd-v2's peak cut and intensity power and F0's per-peak features (`fdata.spectrum`'s), and
-`raw_peaks.npy` their peak counts before the cut (omni's kinetics emission reads them). Which spectra a scorer reads
-is its own rule: F0 its known adducts (`score`), omni its `e2s.data.training_spectra`.
-
-The read is fread's plain path over the pack (`fread.Stream.packed`), `torch.compile`d per bucket under autocast at
-the device's precision (`casmi.device.amp_dtype`: bf16 where native, fp16 on a T4). F's normalisers are max-shifted
-log-sum-exps in fp32 (`casmi.one.forward`), so fp16's range holds them.
+A row's score is the sum of F0's log-likelihoods of its structure over every spectrum of its query, null where any
+of them goes unread (`casmi.one.fread.row_scores`). Unread means the structure has no record or the trunk cannot
+read it. This is the score bench v3's dev rows carry (`data/eval_lists/v1/f0_step4737`: `f0_sum` where
+`n_scored == n_views`). Each structure is read through its record in the shared molecule cache
+(`casmi.e2s.kgroups.records`: `casmi.molstore.mol_cache`, featurised from the drawn-graph store where absent),
+formulas in stable mass order (`casmi.one.fread_runtime.SortedRecords`). These are the records omni's serve path
+packs (`kpack.pack_store`) and the offline F0 read. In the notebook every stage resolves one `casmi.cache.ROOT`, so
+one cache: the shortlist omni scored is already in it, and only the writes are featurised here. F0 reads the cache
+in place, with no copy on the notebook's disk. The spectra
+are packed with fwd-v2's peak settings, as `fread.prepare` packs them. The read is fread's plain path,
+`torch.compile`d per bucket under autocast at the device's precision (`casmi.device.amp_dtype`: bf16 where native,
+fp16 on a T4). F's normalisers are max-shifted (`casmi.one.forward`), so fp16's range holds them.
 
     python -m casmi.one.fserve export --run runs/one/forward/f0/step4737 --out F0.pt   # EMA weights alone
 """
@@ -26,7 +21,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import shutil
 import time
 from pathlib import Path
 
@@ -36,9 +30,8 @@ import torch
 
 from casmi.one import fdata, fread
 
-MAX_PEAKS, POWER = 128, 0.5  # fwd-v2's peak settings (runs/forward/v2/best.pt's config), as omni and `fread.prepare` pack
+MAX_PEAKS, POWER = 128, 0.5  # fwd-v2's peak settings (runs/forward/v2/best.pt's config), as `fread.prepare` packs
 KEYS = ["qid", "ik14"]
-UNUSABLE = 2  # `casmi.molstore`'s status of a structure without a record
 
 
 def load(path: Path, device: torch.device) -> tuple[torch.nn.Module, int]:
@@ -68,98 +61,60 @@ def export(run: Path, out: Path) -> dict:
     return {"step": step, "source_sha256": source, "bytes": out.stat().st_size}
 
 
-def raw_peaks(peak_off: np.ndarray) -> np.ndarray:
-    """Per spectrum of a store its peak count before `PackedSpectra.build`'s cut, int32. A store keeps at most
-    `casmi.data.corpus.MAX_PEAKS` cleaned peaks and does not record the count past that, so a spectrum held at exactly
-    MAX_PEAKS counts MAX_PEAKS + 1: cut, its true count unknown. That is omni's rule
-    (`casmi.omni.data.store_peak_counts`) on its training stores too."""
-    from casmi.data.corpus import MAX_PEAKS as STORED
-
-    n = np.diff(np.asarray(peak_off)).astype(np.int32)
-    if n.max(initial=0) > STORED:
-        raise ValueError(f"a store spectrum holds more than {STORED} peaks")
-    return np.where(n == STORED, STORED + 1, n).astype(np.int32)
-
-
-def pack(rows: pl.DataFrame, queries: pl.DataFrame, spectra, out: Path, workers: int) -> dict:
-    """The serve-time pack of `rows` (qid, ik14, smiles; one per (qid, ik14)) at `out` (the module's layout), and its
-    report (also build.json). `queries`: (qid, spectra), ids of `spectra` (a `casmi.spectra.SpectrumStore`)."""
-    from casmi.e2s.kpack import PackedSpectra, pack_store
-    from casmi.molstore import MolStore, build_store
-
-    tic = time.monotonic()
-    out.mkdir(parents=True, exist_ok=True)
-    if rows.select(pl.struct(KEYS).is_duplicated().any()).item():
-        raise ValueError("the rows repeat a (qid, ik14)")
-    smiles = rows["smiles"].drop_nulls().unique(maintain_order=True)
-    build_store(smiles.to_list(), out / "records", workers=workers, context="forkserver")  # the caller holds CUDA
-    mols = MolStore(out / "records")
-    pack_store([(mols, i) for i in range(len(smiles))], out / "packed")
-    del mols
-    shutil.rmtree(out / "records")  # the pack holds a copy; a notebook's disk holds one
-    featurised = time.monotonic()
-    usable = np.load(out / "packed/status.npy") != UNUSABLE
-    q = queries.select(pl.col("qid").cast(rows.schema["qid"]), pl.col("spectra").cast(pl.List(pl.Int64)))
-    t = (rows.select(*KEYS, "smiles")
-         .join(smiles.to_frame().with_row_index("row").with_columns(pl.col("row").cast(pl.Int64)), on="smiles",
-               how="left", maintain_order="left")
-         .join(q.select("qid", n=pl.col("spectra").list.len()), on="qid", how="left", maintain_order="left"))
-    if t["n"].null_count():
-        raise ValueError("a row's query is not among the queries")
-    has_record = t["row"].is_not_null().to_numpy() & usable[t["row"].fill_null(0).to_numpy()]
-    t = t.select(*KEYS, "row", ok=pl.Series(has_record) & (pl.col("n") > 0))
-    t.write_parquet(out / "table.parquet")
-    q.write_parquet(out / "queries.parquet")
-    listed = np.unique(np.concatenate([np.asarray(x, np.int64) for x in q["spectra"].to_list()] + [np.zeros(0, np.int64)]))
-    ids = listed[np.asarray(spectra.adduct_id)[listed] >= 0]  # no scorer reads an unknown adduct's spectrum
-    packed = PackedSpectra.build(spectra, ids, max_peaks=MAX_PEAKS, power=POWER)
-    view = fdata.Spectra(packed)  # F0's per-peak features, at the offsets of their m/z
-    packed.feat = np.concatenate([fdata.spectrum(view, int(i)).feat for i in ids]
-                                 + [np.zeros((0, fdata.N_PEAK_FEATURES), np.float32)])
-    packed.save(out / "spectra")
-    np.save(out / "raw_peaks.npy", raw_peaks(spectra.peak_off))
-    report = {"rows": t.height, "queries": q.height, "structures": len(smiles), "records_unusable": int((~usable).sum()),
-              "rows_without_smiles": int(rows["smiles"].null_count()), "spectra": len(ids),
-              "spectra_unknown_adduct": len(listed) - len(ids), "featurise_s": featurised - tic, "seconds": time.monotonic() - tic}
-    (out / "build.json").write_text(json.dumps(report, indent=1) + "\n")
-    return report
-
-
-def instances(d: Path) -> pl.DataFrame:
-    """The pack's table rows as F0 reads them (qid, ik14, graph: their store row, supported, spec_id: their query's
-    spectra of a known adduct), and its distinct instances (store row, spectrum), sorted, at `d`/instances.npz: what
-    `fread.Stream` reads."""
-    from casmi.e2s.kpack import PackedSpectra, PackedStore
+def prepare(rows: pl.DataFrame, queries: pl.DataFrame, spectra, work: Path, workers: int) -> tuple[pl.DataFrame, dict]:
+    """The read's inputs at `work` (instances.npz: molecule-cache row and spectrum per instance; spectra/) and per
+    row (qid, ik14, smiles) its cache row (`graph`), whether the trunk reads it, and its query's spectra (`spec_id`).
+    `queries`: (qid, spectra), ids of `spectra` (a `casmi.spectra.SpectrumStore`)."""
+    from casmi.e2s.kgroups import records
+    from casmi.e2s.kpack import PackedSpectra
+    from casmi.molstore import MolStore, mol_cache
     from casmi.one.ftrain import supported
 
-    known = pl.Series(np.flatnonzero(PackedSpectra.load(d / "spectra").kept)).implode()  # `pack`'s: known adducts
-    q = pl.read_parquet(d / "queries.parquet").select(
-        "qid", spec_id=pl.col("spectra").list.eval(pl.element().filter(pl.element().is_in(known))))
-    t = pl.read_parquet(d / "table.parquet").join(q, on="qid", how="left", maintain_order="left")
-    store = PackedStore(d / "packed")
-    graph = t["row"].fill_null(0).to_numpy()
-    t = t.select(*KEYS, graph="row", supported=pl.Series(supported(store, graph)) & pl.col("ok"), spec_id="spec_id")
-    inst = t.filter("supported").select("graph", "spec_id").explode("spec_id", empty_as_null=False).drop_nulls()
-    inst = inst.unique().sort("graph", "spec_id")
-    np.savez(d / "instances.npz", row=inst["graph"].to_numpy(), spec=inst["spec_id"].to_numpy())
-    return t
+    tic = time.monotonic()
+    work.mkdir(parents=True, exist_ok=True)
+    have = records(rows["smiles"].drop_nulls(), workers, log=lambda *_: None).rename({"idx": "graph"})
+    have = have.with_columns(supported=pl.Series(supported(MolStore(mol_cache()), have["graph"].to_numpy())))
+    # F reads a spectrum of a known adduct only. Every dev query's spectra were (`f0_step4737`'s n_views is the
+    # query's count); a served query's other spectra are left out of its sum.
+    known = pl.Series(np.flatnonzero(np.asarray(spectra.adduct_id) >= 0)).implode()
+    q = queries.select(pl.col("qid").cast(rows.schema["qid"]), spec_id=pl.col("spectra").cast(pl.List(pl.Int64)))
+    unknown = int(q["spec_id"].list.len().sum()) - int(q["spec_id"].list.eval(pl.element().is_in(known)).list.sum().sum())
+    q = q.with_columns(pl.col("spec_id").list.eval(pl.element().filter(pl.element().is_in(known))))
+    t = (rows.select(*KEYS, "smiles").join(have, on="smiles", how="left", maintain_order="left")
+         .join(q, on="qid", how="left", maintain_order="left").with_columns(pl.col("supported").fill_null(False)))
+    if t["spec_id"].null_count():
+        raise ValueError("a served row's query has no spectra")
+    ids = np.unique(np.concatenate([np.asarray(x, np.int64) for x in q["spec_id"].to_list()] + [np.zeros(0, np.int64)]))
+    packed = PackedSpectra.build(spectra, ids, max_peaks=MAX_PEAKS, power=POWER)
+    # The molecule-cache read takes each spectrum's peak features from the pack: fdata's own, computed once here
+    # (as `challenge_f0_score.prepare` stores them), at the offsets of their m/z
+    view = fdata.Spectra(packed)
+    packed.feat = np.concatenate([fdata.spectrum(view, int(i)).feat for i in ids] + [np.zeros((0, fdata.N_PEAK_FEATURES), np.float32)])
+    packed.save(work / "spectra")
+    inst = t.filter("supported").select("graph", "spec_id").explode("spec_id", empty_as_null=False).unique()
+    inst = inst.sort("graph", "spec_id")
+    np.savez(work / "instances.npz", row=inst["graph"].to_numpy(), spec=inst["spec_id"].to_numpy())
+    report = {"rows": t.height, "structures": have.height, "unsupported": int((~have["supported"]).sum()),
+              "rows_without_smiles": int(t["smiles"].null_count()), "spectra": len(ids),
+              "spectra_unknown_adduct": unknown, "instances": inst.height, "seconds": time.monotonic() - tic}
+    return t.drop("smiles"), report
 
 
 @torch.no_grad()
-def read(d: Path, model: torch.nn.Module, device: torch.device, workers: int) -> tuple[np.ndarray, dict]:
-    """Every instance's log-likelihood (`d`/instances.npz order; NaN where its record is unusable)."""
+def read(work: Path, model: torch.nn.Module, device: torch.device, workers: int) -> tuple[np.ndarray, dict]:
+    """Every instance's log-likelihood (instances.npz order; NaN where its record is unusable)."""
     from casmi.device import amp_dtype
-    from casmi.e2s.kpack import PackedStore
     from casmi.one.fread_runtime import batch_loader, instance_arrays
+    from casmi.molstore import MolStore, mol_cache
     from casmi.one.ftrain import cap_compile_pool, read_fn, to_device
 
     tic = time.monotonic()
     cap_compile_pool()
     torch.set_float32_matmul_precision("high")
-    (rows,) = instance_arrays(d / "instances.npz", "row")
-    jobs = fread.chunks(np.asarray(rows), np.asarray(PackedStore(d / "packed").atom_off))
-    stream = fread.Stream(d, jobs, wire=False)
-    stream.packed = d / "packed"
+    (rows,) = instance_arrays(work / "instances.npz", "row")
+    jobs = fread.chunks(np.asarray(rows), np.asarray(MolStore(mol_cache()).atom_off))
+    stream = fread.Stream(work, jobs, wire=False)
+    stream.molstore_rows = True  # instances name molecule-cache rows: `SortedRecords` over the shared store
     dtype = amp_dtype(device)
     compiled = {k: torch.compile(read_fn, dynamic=False) for k in sorted({k for k, _ in jobs})}
 
@@ -178,21 +133,15 @@ def read(d: Path, model: torch.nn.Module, device: torch.device, workers: int) ->
     return ll, report
 
 
-def score(d: Path, model: torch.nn.Module, device: torch.device, workers: int) -> tuple[pl.DataFrame, dict]:
-    """(qid, ik14, f0) of every row of the pack at `d`, and the read's report."""
-    t = instances(d)
-    ll, report = read(d, model, device, workers)
-    with np.load(d / "instances.npz") as x:
-        f0 = fread.row_scores(t, x["row"], x["spec"], ll)
-    return t.select(KEYS).with_columns(f0=f0), report | {"rows": t.height, "rows_scored": int(f0.is_not_null().sum())}
-
-
 def f0_scores(rows: pl.DataFrame, queries: pl.DataFrame, spectra, model: torch.nn.Module, device: torch.device,
               work: Path, workers: int) -> tuple[pl.DataFrame, dict]:
-    """(qid, ik14, f0) of `rows` (qid, ik14, smiles), packed at `work`."""
-    packed = pack(rows, queries, spectra, work, workers)
-    f0, read_report = score(work, model, device, workers)
-    return f0, {"pack": packed, "read": read_report}
+    """(qid, ik14, f0) of `rows` (qid, ik14, smiles): F0's log-likelihood summed over each query's spectra."""
+    t, prepared = prepare(rows, queries, spectra, work, workers)
+    ll, read_report = read(work, model, device, workers)
+    with np.load(work / "instances.npz") as d:
+        f0 = fread.row_scores(t, d["row"], d["spec"], ll)
+    out = t.select(KEYS).with_columns(f0=f0)
+    return out, {"prepare": prepared, "read": read_report, "rows_scored": int(f0.is_not_null().sum())}
 
 
 def main() -> None:

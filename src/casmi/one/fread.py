@@ -302,7 +302,6 @@ class Stream(torch.utils.data.IterableDataset):
     record is unusable is left out (its instances stay unread)."""
 
     molstore_rows = False
-    packed: Path | None = None  # a `kpack.PackedStore` whose rows the instances name (`casmi.one.fserve`'s pack)
     view_cache = 4096
     profile_batches = False
     read_ahead_fragments = True
@@ -334,11 +333,7 @@ class Stream(torch.utils.data.IterableDataset):
         sid = mrow = mols = None
         with np.load(self.out / "instances.npz") as archive:
             registered = archive["mol_row"] if "mol_row" in archive.files else None
-        if self.packed is not None:
-            from casmi.e2s.kpack import PackedStore
-
-            mols = recs = PackedStore(self.packed)  # formulas already in mass order: `fdata.record` reads it as is
-        elif self.molstore_rows or fragment_rows.is_file():
+        if self.molstore_rows or fragment_rows.is_file():
             from casmi.molstore import MolStore, mol_cache
 
             mols = MolStore(mol_cache())

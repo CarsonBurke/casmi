@@ -21665,16 +21665,14 @@ hypothesis. The fitted model only reorders the hypotheses inside their slots:
   - P23: fp16 against bf16: median ≤ .01, p99 ≤ .1, with no extra nulls (no overflow).
   - P24: slot fill (`weights_indep`) with fp16 served F0 in place of the archive's moves the sample's mean RR by at
     most .001.
-  - **Revised before the read: F0 reads omni's pack, not the cache.** Omni's serve path (`omni.evaluate.build`)
-    copies the cache records into one `kpack.pack_store` directory and reads only that. Reading the cache directly
-    would keep a second copy of every record on Kaggle's 20 GB disk, so `fserve.pack` now writes omni's layout with
-    omni's recipe (records, then pack_store; table.parquet, queries.parquet, spectra/ with F0's peak features,
-    raw_peaks.npy), and `fserve.score` reads the pack through `fread.Stream.packed` (kaggle's hook, origin/kaggle
-    362aa8c). Each scorer applies its own spectrum rule (F0: known adducts; omni: `training_spectra`, a subset).
-    `tests/test_one_fserve.py` checks that every field of `fdata.record` from the pack equals the cache's
-    `SortedRecords` record, with and without the fragment cap. The parity sample is re-prepared on the pack and
-    P22-P24 stand as written. They now also require the null sets to match exactly: `f0_missing` carries −6.16, so
-    one row null on one side and not the other is a large move.
+  - **Path settled before the read: F0 reads the shared cache in place.** In between, F0 read its own `pack_store`
+    copy (omni's layout), then featurised from SMILES with `build_store`, because the kernel lacks the local 538 GB
+    cache. Both were dropped once kaggle fixed the kernel layout: every stage now resolves one `casmi.cache.ROOT`,
+    so there is one cache. The shortlist omni scored is already in it, only the writes are featurised, and F0
+    copies nothing. A pack would have re-featurised about 200k structures and added about 7.5 GB beside omni's
+    cache and pack, about 22 GB in all against the 20 GB disk. `build_store` from SMILES measured 0.70 ms a
+    structure on 4 workers (179k in 126 s, machine loaded). That is the cost wherever the cache lacks a structure.
+    P22-P24 stand. They also require the null sets to match exactly: `f0_missing` carries −6.16.
 - **Coverage skew in the fit's evidence (review, `serve_parity/fit_coverage.py`, `coverage.json`).** Serving reads
   c2's prior and A′ on every served-formula row and on the writes. The fit's evidence lacks them on some of those
   rows:
