@@ -22074,6 +22074,43 @@ carry W1's stage 2 beside it, or are refitted.
   - Stacked, held out by panel: S2o-nbL release + slot fill reads .6901, against W1 release + slot fill .6727.
     That is +.0174, all from S2o-nbL's own ranking (B_lopo − W1 hybrid +.0150 [+.0088, +.0208]).
 
+**omni serve pack (lead: profile `fserve.pack`, 482 of 646 s and 8 GB scratch; branch `pack-gather` 38cc509, from
+omni2; `data/tmp/writer_20261121/packprof/`).**
+- The 482 s was not F0's. Job 22507 ran omni's serve path, and F0 (`fserve`) reads the cache in place with no pack.
+  Featurisation took 1 s: all 197,309 structures were cached. The rest was `kpack.pack_store`, which copied each
+  record out of the 538 GB shared cache (zstd btrfs). It page-faulted single-threaded in chunks of 8,192 and sat in
+  disk wait. The 197k rows are a sparse subset of the cache's 24.9M, so each fault decompressed a 128 KiB extent.
+- Scratch: the pack is a full copy, 8.41 GB, 42.6 KB a structure (`sizes_22507.json`): formulas 2.0 GB, frag_lo and
+  frag_hi 3.3 GB, frag_cut_bonds 1.25 GB, frag_formula 0.84 GB, formula_mass 0.49 GB, pair codes 0.21 GB. omni's
+  reader uses every column.
+- Cold replay of 22507's rows at IOWeight=1, each pack byte-compared with the old path's (all equal):
+
+  | path | wall | CPU | read from disk | read, logical |
+  |---|---|---|---|---|
+  | old (page faults, 1 thread) | 1,168 s | 113 s | 41.4 GB | 5.7 GB |
+  | gather, 16 threads, 1 MiB gaps | 76 s | 123 s | 37.2 GB | 160 GB |
+  | gather, 16 threads, 128 KiB gaps (default) | 102 s | 80 s | 19.8 GB | 22.1 GB |
+  | gather, 16 threads, 32 KiB gaps | 99 s | 78 s | 19.3 GB | 9.2 GB |
+  | gather, 4 threads, 128 KiB gaps | 247 s | 72 s | 21.7 GB | 22.1 GB |
+
+  Each row is one run on a contended host: the old path's chunks ran from 83 s down to 20 s as other load moved. So
+  the 76 s against 102 s does not rank the gaps by time. 128 KiB is the default: it halves the disk read and CPU of
+  1 MiB, and below one compressed extent a gap costs no extra disk.
+- The fix: coalesced concurrent preads per block of records (16 threads), copies and transforms outside the GIL,
+  and pwrites at each column's place. Memory is bounded per request, the columns are fsynced before
+  `packed.json`, and a failing block cancels the rest. Tests: 153 passed, 11 skipped across kpack, omni data,
+  ktrain, kgroups, omni evaluate and omni serve. A reviewer subagent's medium finding (an unbounded per-column
+  buffer) and five low ones were fixed.
+- Kaggle: not measured, and the 11x does not carry over. On the T4 box the cache is written fresh for exactly the
+  served structures, so the pack reads it almost densely, with no compressed extents. The pack's CPU here was
+  0.4 ms a structure. With the box's slower cores that comes to tens of seconds on 4 threads for 200k structures,
+  plus about 5.6 GB read and 8.4 GB written at the box's unmeasured disk rate.
+- What would remove the pack altogether: omni reading the cache in place, as F0 does. The pack's own work is
+  sorting formulas by mass and the pair codes (0.21 GB); the other 5.6 GB is copied verbatim. If featurisation
+  wrote records with mass-sorted formulas and the scorer built pair codes at collate time, the 8.4 GB scratch and
+  the pack's time would go. That needs omni's reader and F0's record reader to agree on the formula order, so it is
+  for omni2 and kaggle to decide. I have not changed it.
+
 ## 2026-11-20 — Write gate: one distribution over catalogue rows, writes and neither (proposed, predictions)
 
 **Question.** The .510 release places up to 50 c2 writes per query at a fixed bias of −.5. Can a calibrated,
