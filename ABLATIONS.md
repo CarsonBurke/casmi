@@ -21449,7 +21449,7 @@ restore).
 ## 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 
 Status: **Q1 exposed diagnosis completed (CPU); arms withdrawn; B0 run (A0 over full rosters, amendment 2); make-fast
-changes in, after-cost pending.** Full design with
+changes in, after-cost pending; C3 reach traced (amendment 3).** Full design with
 reasoning: `data/tmp/recall_20261121/DESIGN.md` (v2 after a red team, `REDTEAM.md`; v1 kept).
 
 ### Q1: what limits recall, exposed evidence (completed, CPU, existing scores)
@@ -21603,3 +21603,42 @@ a make-fast change and as the exact full-roster A0 read. Job 22495, 615 s in the
   and are written from a thread (`RowWriter`, pwrite, commits after fdatasync), overlapping the next item.
 - After: pending (re-embed of B0's identical staged inputs into `data/tmp/recall_20261121/b0_gpu`, one slice; then
   `scripts/recall/compare_embeddings.py` for row-by-row equality, predicted bitwise on >= 99.99% of rows).
+- Restructure for a fixed-slot ring (BatchRing), before the after run: `prepare` plans the catalogue's tower chunks
+  from the export's graph headers and fingerprint offsets (`score.chunk_plan`, the same greedy as `molecule_chunks`;
+  5,690 chunks, bound to the export sha256) and the loader serves one chunk per item collated into a given buffer.
+  Re-prepared inputs are byte-identical to B0's (bags, other rows, ranges); the CPU self-tests give B0's ranks.
+
+### Amendment 2026-11-21 (3): C3 reach traced on W1's pipeline; roster v2's edits against it; the np panel's mass cap
+
+Asked by the lead (omni-full's `recall_by_pool`: pub C3 .85 in pool against .74 scored by stage 1, e180 .89 against
+.24). Regime: bench v3 dev (2,750 eval queries), W1's served stage 1 (`data/eval_v2g/pool.parquet`, full stage-1 table
+`ranked_v3_frag_hn_nosid`, shortlist top 500); roster v2 eval C3 bags (bench qid = roster `local`); all CPU.
+Scripts `scripts/recall/c3_trace.py`, `scripts/recall/c3_edit_reach.py`; per-query outputs
+`data/tmp/recall_20261121/c3_trace_bench_v3.parquet`, `c3_edit_reach.parquet`.
+
+- `recall_by_pool`'s in_pool is the truth key among bench rows, which are W1's shortlist plus c2's written rows
+  (pool_row -1, no stage-1 score by construction; the two sets are disjoint). The gap is writer-only truths, not a
+  stage-1 drop.
+
+| cell | n | W1 shortlist | in W1 pool, cut at 500 | c2-written only | nowhere |
+|---|---|---|---|---|---|
+| pub C3 | 585 | 435 (.744) | 14 (.024) | 64 (.109; 2 also in the pool) | 74 (.126) |
+| e180 C3 | 464 | 111 (.239) | 0 | 302 (.651) | 51 (.110) |
+| np C3 | 97 | 95 | 1 | 1 | 0 |
+
+- The 14 cut pub truths are NP-seeded edit products from weak seeds (median 2.5 organisms), stage-1 ranks 510 to
+  10,597 in pools of 6k-64k rows; a 1,000 / 2,000 shortlist would hold 4 / 9 of them.
+- Roster v2's served edits, truth judged by the served rule (metric key; `label_truth`): pub 366/585, np 84/97, e180
+  0/464, query for query the set W1's NP-seeded generator reaches. W1's guided generation (database seeds by Tanimoto
+  to the top stage-1 candidates; not in roster v2) adds pub 83, np 12, e180 111.
+- Roster v2's `is_truth` (catalogue row, or InChIKey14 if uncatalogued) misses 3 of 585 pub C3 regenerated truths:
+  tautomers under another InChIKey14 (2), and a product whose InChIKey14 is the truth key but is absent from
+  `db/structures.parquet` (1). No disagreement otherwise. A stereo-free element-graph hash prefilters the metric-key
+  check exactly on W1's pool (913 of 913 truth rows under another InChIKey14 share the truth's).
+- np panel cap (B0: 72 of 2,000 truths outside the window): precursor precision. Their bags' scans are 87% at most
+  2-decimal precursors (in-window bags 38%): high-res library records (riken, gnps, mona, massbank) rounded to 0.01,
+  i.e. 10-25 ppm below 500 Da against the 10 ppm window; the bag median ignores a precise scan where one exists. The
+  Kaggle test input is timsTOF with 4-decimal precursors (379 of 400 molecules; 20 at 3 decimals; 1 at 2), so the
+  board lacks this cap; the np panel's absolute recall is understated by ~3.6 points at the mass step.
+- Value for the board: C3-like truths are ~.063 of it; the pub reach gap reachable by nothing is .126 of C3, worth
+  ~.002 at an assumed C3 RR of .3. No further generated-reach work proposed in this line.
