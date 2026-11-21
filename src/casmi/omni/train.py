@@ -454,13 +454,14 @@ def corpus_adducts() -> tuple[str, ...]:
     return tuple(AdductVocab((CORPUS / "spectra_store/adducts.txt").read_text().split("\n")).names)
 
 
-def isotope_counter(device) -> callable:
+def isotope_counter(device, adducts: tuple[str, ...] | None = None) -> callable:
     """`gpumatch.count_edges`' `rows` under the kinetics emission: its isotope sub-rows
-    (`casmi.forward.kinetics.isotope_rows`; rung 2's `ktrain.isotope_counter`)."""
+    (`casmi.forward.kinetics.isotope_rows`; rung 2's `ktrain.isotope_counter`), over the adduct vocabulary `adducts`
+    (a network's, `OmniConfig.adducts`; default the corpus's, `corpus_adducts`)."""
     from casmi.forward.isotopes import ISOTOPES
     from casmi.forward.kinetics import adduct_tables, isotope_rows
 
-    tabs = adduct_tables(corpus_adducts())
+    tabs = adduct_tables(corpus_adducts() if adducts is None else adducts)
     carrier = torch.as_tensor(tabs["carrier"], device=device)
     has = torch.as_tensor(tabs["has_carrier"], device=device)
     iso = torch.as_tensor(ISOTOPES, device=device)
@@ -929,8 +930,12 @@ class QueryLayout:
             batch = StaticBatch(shape, self.device)
             self.amp.append(GraphedForward(*self._compiled(net, shape), batch, self.amp_dtype, pool=pool))
             self.fp32.append(GraphedForward(*self._compiled(net, shape), batch, torch.float32, pool=pool) if b in fp32 else None)
-        self.qcollate = {n: [odata.QueryReadCollator(rs.store, rs.spectra, sh, self.raw_peaks) for sh in self.shapes]
+        self.qcollate = {n: [odata.QueryReadCollator(rs.store, rs.spectra, sh, self.raw_peaks_of(n)) for sh in self.shapes]
                          for n, rs in self.qsets.items()}
+
+    def raw_peaks_of(self, name: str) -> np.ndarray | None:
+        """Read set `name`'s raw peak count per spectrum (None when the shapes carry none): one store's, `raw_peaks`."""
+        return self.raw_peaks
 
     def warm_buffers(self, warmup: startup.Warmup | None = None):
         for fp32, names in ((False, self.qsets), (True, self.fp32_sets)):
@@ -943,7 +948,7 @@ class QueryLayout:
                         buf = warmup.load(startup.read_key(fp32, k), shape.layout()[1])
                     else:
                         collate = (self.qcollate[name][k] if hasattr(self, "qcollate")
-                                   else odata.QueryReadCollator(rs.store, rs.spectra, shape, self.raw_peaks))
+                                   else odata.QueryReadCollator(rs.store, rs.spectra, shape, self.raw_peaks_of(name)))
                         buf = collate(rs, int(hit[0]))["buf"]
                     yield fp32, k, buf
                     break

@@ -1,6 +1,6 @@
 """Whether reads of one network on one candidate table at different precisions agree (`casmi.omni.evaluate score
---precision`): per query over the rows both scored, the top-1 agreement, the within-query Spearman of the scores and
-the score differences; per channel (`<name>_channels.parquet`, what stage 2's trees read) the max, 99.9th percentile
+--read NAME=PATH@PRECISION`): per query over the rows both scored, the top-1 agreement, the within-query Spearman
+of the scores and the score differences; per channel (`<name>_channels.parquet`, what stage 2's trees read) the max, 99.9th percentile
 and mean signed difference, raw and as each row's gap to its query's best (a systematic offset moves the raw value
 and not the gap); with `--w1`, also each read's same-formula RR@25 and their paired difference.
 

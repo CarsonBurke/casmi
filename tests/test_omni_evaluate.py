@@ -6,6 +6,8 @@ the GPU the table reader against the training reads' own per-query read."""
 from __future__ import annotations
 
 import dataclasses
+import json
+from pathlib import Path
 
 import numpy as np
 import polars as pl
@@ -90,14 +92,36 @@ def test_table_reader_reads_every_cell_once(toy, tmp_path):  # noqa: F811
     rs = odata.QueryReadSet("table", store, ps, cells, cfg.cands)
     keys = np.unique(keys_of(rs.i_mol, rs.i_spec))
     np.savez(tmp_path / "edges.npz", keys=keys, edges=np.full(len(keys), 3, np.int32))
-    reader = ev.TableReader(cfg, 4, torch.device("cpu"), rs, tmp_path / "edges.npz", None)
-    seen = np.concatenate([rs.cells_of(b)[0] for b in range(len(rs.ends))])
-    assert np.sort(seen).tolist() == list(range(len(cells.cell)))
-    assert len(rs.ends) >= 1 and set(rs.buckets.tolist()) <= set(range(len(reader.shapes)))
-    for b in range(len(rs.ends)):
-        _, pos = rs.cells_of(b)
-        a, e = rs.batch(b)
-        assert len(np.unique(pos)) == len(pos) and pos.max() < (e - a) * cfg.cands
+    # A second table: the first's later queries alone, read beside it under the one shape family.
+    part = odata.QueryCells.of_terms(*(np.array(x, np.int64) for x in zip(*(x for x in terms if x[1] > 0), strict=True)))
+    other = odata.QueryReadSet("part", store, ps, part, cfg.cands)
+    edges = tmp_path / "edges.npz"
+    reader = ev.TableReader(cfg, 4, torch.device("cpu"), {"table": (rs, edges, None), "part": (other, edges, None)})
+    assert reader.raw_peaks_of("part") is None
+    for rs_, ids in ((rs, cells.cell), (other, part.cell)):
+        seen = np.concatenate([rs_.cells_of(b)[0] for b in range(len(rs_.ends))])
+        assert np.sort(seen).tolist() == np.sort(ids).tolist()
+        assert len(rs_.ends) >= 1 and set(rs_.buckets.tolist()) <= set(range(len(reader.shapes)))
+        for b in range(len(rs_.ends)):
+            _, pos = rs_.cells_of(b)
+            a, e = rs_.batch(b)
+            assert len(np.unique(pos)) == len(pos) and pos.max() < (e - a) * rs_.cands
+
+
+@pytest.mark.parametrize(("spec", "want"), [
+    ("omni=runs/a/ema_1.pt", ev.Read("omni", Path("runs/a/ema_1.pt"))),
+    ("k=kin:runs/k/ema_2.pt@fp16", ev.Read("k", Path("runs/k/ema_2.pt"), True, torch.float16)),
+    ("ref=runs/a/ema_1.pt@fp32", ev.Read("ref", Path("runs/a/ema_1.pt"), False, torch.float32)),
+    ("at=runs/x@2026/ema.pt", ev.Read("at", Path("runs/x@2026/ema.pt"))),
+])
+def test_a_read_spec_names_its_network_kind_and_precision(spec, want):
+    assert ev.Read.parse(spec) == want
+
+
+@pytest.mark.parametrize("spec", ["runs/a/ema_1.pt", "=runs/a.pt", "a=", "a=@fp16"])
+def test_a_malformed_read_spec_is_refused(spec):
+    with pytest.raises(ValueError):
+        ev.Read.parse(spec)
 
 
 def test_channels_split_the_score_and_summarise_each_rows_spectra(toy):  # noqa: F811
@@ -174,6 +198,26 @@ def test_network_takes_one_checkpoint_of_the_right_kind(tmp_path):
         ev.network(tmp_path / "ktrain.pt", None)
 
 
+def test_an_omni_checkpoint_reads_from_itself_alone(tmp_path):
+    """The network is rebuilt from the configs the checkpoint recorded, no fwd-v2 checkpoint or corpus needed (its
+    run's paths name files that do not exist here), its weights and adduct vocabulary as trained."""
+    from test_omni import KIN
+
+    from casmi.omni.model import OmniConfig, OmniModel
+    from casmi.omni.train import _omni_record
+
+    names = ("[M+H]+", "[M-H]-")
+    net = OmniModel(OmniConfig(KIN, emission="kinetics", adducts=names, query=True, readout=True))
+    cfg = dataclasses.replace(OConfig(**LADDER["omni"]), ladder="omni", fwd=str(tmp_path / "gone/best.pt"))
+    torch.save({"model": net.state_dict(), "weights": "ema", "step": 7, "config": dataclasses.asdict(cfg),
+                "model_config": dataclasses.asdict(KIN), "omni": _omni_record(net.cfg)}, tmp_path / "ema_7.pt")
+    got_cfg, got, record = ev.network(tmp_path / "ema_7.pt", None)
+    assert got.cfg == net.cfg and got.cfg.adducts == names
+    assert record == {"ckpt": str(tmp_path / "ema_7.pt"), "step": 7, "ladder": "omni"}
+    for (k, a), (k2, b) in zip(net.state_dict().items(), got.state_dict().items(), strict=True):
+        assert k == k2 and torch.equal(a, b)
+
+
 @pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 def test_table_reads_are_the_training_reads(kdirs, deterministic):  # noqa: F811
@@ -199,9 +243,9 @@ def test_table_reads_are_the_training_reads(kdirs, deterministic):  # noqa: F811
     own = odata.QueryCells.of_terms(cell * R, q.cell_q[cell] * R, terms["row"].to_numpy(), terms["spectrum"].to_numpy())
     sel = kdirs[2]
     rs = odata.QueryReadSet("table", PackedStore(sel / "packed"), PackedSpectra.load(sel / "spectra"), own, cfg.cands)
-    t = ev.TableReader(cfg, inp.hits, run.device, rs, sel / "edges.npz", inp.raw_peaks)
-    t.graphs(run.net, run.pool)
-    r = t()
+    t = ev.TableReader(cfg, inp.hits, run.device, {"table": (rs, sel / "edges.npz", inp.raw_peaks)})
+    t.graphs(run.net, run.pool, q.amp_dtype)
+    r = t("table")
     got = r["score"]
     assert r["over"] == 0 and r["lists"] is None  # no list term in this arm
     ids = np.unique(own.cell)
@@ -339,3 +383,12 @@ def test_degraded_raw_counts_are_what_the_acquisition_recorded():
     # A cap is the whole recording: exact. A floor that thins the clipped spectrum makes its count known.
     assert ev.DegradedSpectra(store, cap=64).raw_peaks(ids).tolist() == [4, 0, 64]
     assert ev.DegradedSpectra(store, floor=0.5).raw_peaks(ids)[2] < 512
+
+
+def test_a_count_basis_moves_with_the_build_and_the_vocabulary(tmp_path):
+    (tmp_path / "build.json").write_text('{"inputs": {"table": "a"}}')
+    a = ev.count_basis(tmp_path, ("[M+H]+",))
+    assert ev.count_basis(tmp_path, ("[M+H]+",)) == a and json.loads(json.dumps(a)) == a  # as count.json holds it
+    assert ev.count_basis(tmp_path, ("[M+Na]+",)) != a
+    (tmp_path / "build.json").write_text('{"inputs": {"table": "b"}}')
+    assert ev.count_basis(tmp_path, ("[M+H]+",)) != a

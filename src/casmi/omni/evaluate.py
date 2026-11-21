@@ -6,8 +6,9 @@ the competition's metric beside S1's sel.
     python -m casmi.omni.evaluate build --all-formulas --out data/e2s/omni/w1-all      # CPU: every formula's rows
     python -m casmi.omni.evaluate build --shortlist SHORTLIST.parquet --panel data/bench/enveda-series/input-v1 --out DIR
     python -m casmi.omni.evaluate degrade --source DIR --out DIR-floor01 --floor 0.01     # CPU: fewer weak peaks
-    python -m casmi.omni.evaluate score --ckpt runs/omni/ladder/omni/ema_3020.pt --name omni          # GPU
-    python -m casmi.omni.evaluate score --kin runs/e2s/ktrain/kin/ema_16400.pt --name kin                # GPU
+    python -m casmi.omni.evaluate score --read omni=runs/omni/ladder/omni/ema_3020.pt                  # GPU
+    python -m casmi.omni.evaluate score --read kin=kin:runs/e2s/ktrain/kin/ema_16400.pt                  # GPU
+    python -m casmi.omni.evaluate score --table DIR --table DIR-floor01 --read a=A.pt --read a32=A.pt@fp32  # GPU
     python -m casmi.omni.evaluate report --name omni --reference kin                                     # CPU
     python -m casmi.omni.evaluate report --self-check         # W1 reordered by its own scores is W1 (.5415)
     python -m casmi.omni.evaluate report ... --queries data/tmp/omni_w1_check/overlap/untrained.parquet   # a subset
@@ -33,8 +34,8 @@ Scores. A network reads the table in the per-query layout (`TableReader`, the re
 query its rows in units of `cands` columns, each row against every spectrum of its query) and scores each row with
 the score its sel ranks: s = sum_x rho_x log p(x | c) + R(c) (`train.QueryRead`; rung 2's plain sum with Q and R
 off), under the device's autocast (`casmi.device.amp_dtype`: bf16, fp16 where the GPU has no native bf16; `score
---precision` chooses). Two kinds of network: an omni run's checkpoint (`--ckpt`: an ema_<step>.pt, its run's own config) and a
-rung 2 kinetics checkpoint (`--kin`) read as the whole model's control reads it (`KIN_NETWORK`: S and E loaded,
+--read NAME=PATH@PRECISION` chooses). Two kinds of network: an omni run's checkpoint (an ema_<step>.pt, its run's own config)
+and a rung 2 kinetics checkpoint (`NAME=kin:PATH`) read as the whole model's control reads it (`KIN_NETWORK`: S and E loaded,
 its own gate, no Q and no R, the library's weights dropped, as every omni arm drops them: `train.load_kinetics`).
 The edges are counted once under the kinetics emission's isotope rows (`count`), the reads' window cap the widest.
 With R's list term R_list is added per query over its whole list (`train.QueryLayout._run_q`), and
@@ -57,10 +58,11 @@ reference (mean difference with a 90% query-bootstrap interval, `casmi.e2s.evalu
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import resource
 import time
-from dataclasses import asdict, fields, replace
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 
 import numpy as np
@@ -73,10 +75,11 @@ from casmi.e2s.kpack import PackedSpectra, PackedStore
 from casmi.e2s.ktrain import CostTables, count_universe, keys_of
 from casmi.eval.report import NON_NP_SHARE, TIES
 from casmi.eval.report import report as cell_report
+from casmi.forward.model import ForwardConfig
 from casmi.fusion import reordered
 from casmi.omni import data as odata
 from casmi.omni import train as otrain
-from casmi.omni.model import OmniModel
+from casmi.omni.model import OmniConfig, OmniModel
 from casmi.queries import read_queries
 from casmi.rank import KEYS, shortlist_view, stage2_shortlist
 from casmi.studies.fgate_standalone import QUERIES, per_query
@@ -86,7 +89,7 @@ KIN_NETWORK = "omni-control"  # the ladder preset a rung 2 checkpoint is read as
 COUNT_HITS = 32  # the edge count's window cap (rung 2's count's); the reads' is the widest window it saw
 GROUP = ["qid", "formula"]
 RANKS = ("rank_score", "rank_score_non_np")
-PRECISIONS = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}  # `score --precision` (auto: the device's)
+PRECISIONS = {"bf16": torch.bfloat16, "fp16": torch.float16, "fp32": torch.float32}  # a `Read`'s @PRECISION
 UNSCORED = 2  # `casmi.molstore` status of a structure without a record
 
 
@@ -279,7 +282,8 @@ def pack(out: Path, t: pl.DataFrame, q: pl.DataFrame, spectra, fwd_cfg, inputs: 
     q.write_parquet(out / "queries.parquet")
     ids = np.unique(np.concatenate([np.asarray(s, np.int64) for s in q["spectra"].to_list()]))
     PackedSpectra.build(spectra, ids, max_peaks=fwd_cfg.max_peaks, power=fwd_cfg.intensity_power).save(out / "spectra")
-    summary = {"rows": t.height, "queries": t["qid"].n_unique(), "truths": int(t["is_true"].sum()),
+    summary = {"rows": t.height, "queries": t["qid"].n_unique(),
+               "truths": int(t["is_true"].sum()) if "is_true" in t.columns else None,  # a table without truths
                "scored_rows": int(t["ok"].sum()), "records": len(smiles), "records_missing": int((~has_record).sum()),
                "queries_without_spectra": q.filter(pl.col("spectra").list.len() == 0)["qid"].to_list(),
                "spectra": len(ids), "spectra_per_query": float(q["spectra"].list.len().mean()),
@@ -381,27 +385,37 @@ def read_cells(t: pl.DataFrame, q: pl.DataFrame) -> odata.QueryCells:
 
 
 class TableReader(otrain.QueryLayout):
-    """A candidate table's read set (`read_cells` in a `data.QueryReadSet` of `cfg.cands` columns) read as the
-    training reads are (`train.QueryLayout`: one unit shape at `eval_pairs`, `read_shapes` graphs by fragment
-    chunks), under `amp_dtype` autocast alone (`casmi.device.amp_dtype`: bf16, or fp16 where the GPU has no native
-    bf16). Call it for the score of each cell id (NaN for ids it does not read; R_list added per
-    query with R's list term), the overflow count and R_list's diagnostic per query (`readout.ListReads`; None
-    without the list term)."""
+    """Candidate tables' read sets (each `read_cells` in a `data.QueryReadSet` of `cfg.cands` columns, under its
+    table's name) read as the training reads are (`train.QueryLayout`: one unit shape at `eval_pairs` over every set,
+    `read_shapes` graphs by fragment chunks), under one autocast dtype a network (`graphs`). One shape family over all
+    the tables, so a network compiles and captures once for them all: a degraded build's spectra are its source's
+    with fewer peaks, so its batches fit its source's shapes. `hits`: the widest window any table counted; `tables`:
+    per set name its read set, edges and raw peak counts. Call it with a set's name for the score of each of its cell
+    ids (NaN for ids it does not read; R_list added per query with R's list term), the overflow count and R_list's
+    diagnostic per query (`readout.ListReads`; None without the list term)."""
 
-    def __init__(self, cfg: otrain.OConfig, hits: int, device, rs: odata.QueryReadSet, edges: Path,
-                 raw_peaks: np.ndarray | None, amp: torch.dtype | None = None):
+    def __init__(self, cfg: otrain.OConfig, hits: int, device,
+                 tables: dict[str, tuple[odata.QueryReadSet, Path, np.ndarray | None]]):
         self.cfg, self.hits, self.device = cfg, hits, device
-        self.amp_dtype = amp_dtype(device) if amp is None else amp
         # Read shapes carry raw peak counts for the kinetics emission (its cut flag) and for Q (`QueryReader`'s).
-        self.raw_peaks = raw_peaks if cfg.emission == "kinetics" or cfg.query else None
-        self.qsets = {rs.name: rs}
-        self.cts = {rs.name: CostTables(rs.store, rs.spectra, edges)}
+        carry = cfg.emission == "kinetics" or cfg.query
+        self.raw_peaks = {n: raw for n, (_, _, raw) in tables.items()} if carry else None
+        self.qsets = {n: rs for n, (rs, _, _) in tables.items()}
+        self.cts = {n: CostTables(rs.store, rs.spectra, edges) for n, (rs, edges, _) in tables.items()}
         self._fit(cfg)
 
+    def raw_peaks_of(self, name: str) -> np.ndarray | None:
+        return None if self.raw_peaks is None else self.raw_peaks[name]
+
+    def graphs(self, net: OmniModel, pool, amp: torch.dtype) -> None:
+        """`net`'s read graphs at autocast `amp` (`casmi.device.amp_dtype` by default; float32 a reference read),
+        replacing the last network's."""
+        self.amp_dtype = amp
+        super().graphs(net, pool)
+
     @torch.no_grad()
-    def __call__(self) -> dict:
-        """`train.QueryLayout._run_q`'s result over the table's read set."""
-        (name,) = self.qsets
+    def __call__(self, name: str) -> dict:
+        """`train.QueryLayout._run_q`'s result over read set `name`."""
         return self._run_q(name, self.amp)
 
 
@@ -463,9 +477,10 @@ def run_config(recorded: dict) -> otrain.OConfig:
 
 def network(ckpt: Path | None, kin: Path | None) -> tuple[otrain.OConfig, OmniModel, dict]:
     """The network to read and its config: an omni run's checkpoint (its weights under its run's config), or a
-    rung 2 kinetics checkpoint loaded as `KIN_NETWORK` loads it (`train.load_kinetics`); and what was loaded."""
-    from casmi.forward.score import load_model
-
+    rung 2 kinetics checkpoint loaded as `KIN_NETWORK` loads it (`train.load_kinetics`); and what was loaded. An
+    omni checkpoint is read from itself alone: its network is rebuilt from the configs it recorded (`model_config`,
+    `omni`: the trunk's and the network's, the adduct vocabulary included), so a copy of it reads anywhere, with no
+    fwd-v2 checkpoint or corpus beside it (the kernel's serve call)."""
     if (ckpt is None) == (kin is None):
         raise ValueError("an omni checkpoint or a rung 2 one")
     if ckpt is not None:
@@ -473,99 +488,173 @@ def network(ckpt: Path | None, kin: Path | None) -> tuple[otrain.OConfig, OmniMo
         if ck.get("weights") != "ema" or "ladder" not in ck.get("config", {}):
             raise ValueError(f"{ckpt}: not an omni run's averaged weights (`train`'s ema_<step>.pt)")
         cfg = run_config(ck["config"])
-    else:
-        cfg = otrain.OConfig(**otrain.LADDER[KIN_NETWORK] | {"ladder": KIN_NETWORK, "init": str(kin)})
+        tuples = lambda d: {k: tuple(v) if isinstance(v, list) else v for k, v in d.items()}  # noqa: E731 (JSON lists)
+        net = OmniModel(OmniConfig(model=ForwardConfig(**tuples(ck["model_config"])), **tuples(ck["omni"])))
+        net.load_state_dict(ck["model"])
+        return cfg, net, {"ckpt": str(ckpt), "step": ck["step"], "ladder": cfg.ladder}
+    from casmi.forward.score import load_model
+
+    cfg = otrain.OConfig(**otrain.LADDER[KIN_NETWORK] | {"ladder": KIN_NETWORK, "init": str(kin)})
     _, tcfg = load_model(Path(cfg.fwd), torch.device("cpu"))
     model_cfg = cfg.model(tcfg.model)
     net = OmniModel(cfg.omni(model_cfg, otrain.kinetics_adducts(cfg, model_cfg)))
-    if ckpt is not None:
-        if asdict(model_cfg) != ck["model_config"]:  # a non-shape field would load and read as another network
-            raise ValueError(f"{ckpt}: its run's model config is not the one rebuilt from {cfg.fwd}")
-        net.load_state_dict(ck["model"])
-        record = {"ckpt": str(ckpt), "step": ck["step"], "ladder": cfg.ladder}
-    else:
-        record = otrain.load_kinetics(net, kin) | {"read_as": KIN_NETWORK}
-    return cfg, net, record
+    return cfg, net, otrain.load_kinetics(net, kin) | {"read_as": KIN_NETWORK}
 
 
-def count(out: Path, cfg: otrain.OConfig, keys: np.ndarray, log) -> dict:
+def count(out: Path, cfg: otrain.OConfig, adducts: tuple[str, ...], keys: np.ndarray, log) -> dict:
     """The edges of every (row, spectrum) the table reads (`edges.npz`), under the kinetics emission's isotope rows
-    (`train.isotope_counter`), counted once for every network that reads it."""
+    over the network's adduct vocabulary `adducts` (`train.isotope_counter`), counted once for every network that
+    reads it. A count is reused only under the basis it records (`count_basis`): the build it counted and the rows
+    it counted under; any other is redone (a rebuilt table in the same directory, another vocabulary)."""
     if cfg.emission != "kinetics":
         raise ValueError("the table's edges are counted under the kinetics emission's rows")
     path, done = out / "edges.npz", out / "count.json"
-    if not done.exists():  # written last: a count it does not record is redone
+    basis = count_basis(out, adducts)
+    # count.json is written last: a count it does not record is redone.
+    if not done.exists() or json.loads(done.read_text()).get("basis") != basis:
         res = count_universe(PackedStore(out / "packed"), PackedSpectra.load(out / "spectra"), keys,
-                             replace(cfg, count_hits=COUNT_HITS), path, log, otrain.isotope_counter(torch.device("cuda")))
-        done.write_text(json.dumps(res, indent=1) + "\n")
+                             replace(cfg, count_hits=COUNT_HITS), path, log,
+                             otrain.isotope_counter(torch.device("cuda"), adducts))
+        done.write_text(json.dumps(res | {"basis": basis}, indent=1) + "\n")
     have = np.load(path)
     assert np.array_equal(have["keys"], keys), f"{path} counts other instances than the table's: rebuild it"
-    return json.loads((out / "count.json").read_text())
+    return json.loads(done.read_text())
 
 
-def score(out: Path, name: str, ckpt: Path | None = None, kin: Path | None = None, without_inverse: bool = False,
-          amp: torch.dtype | None = None) -> None:
-    """`scores/<name>.parquet` (qid, ik14, score; null where unscored) and `scores/<name>.json`. `without_inverse`:
-    then the same network read again with J's output zeroed in place (the captured graphs read the weights where
-    they lie), as `<name>-noJ`: J's share of the score, the rest of the network as training J left it. `amp`: the
-    read's autocast dtype (default the device's, `casmi.device.amp_dtype`); float32 is a reference read, IEEE fp32
-    matmuls required."""
+def count_basis(out: Path, adducts: tuple[str, ...]) -> dict:
+    """What a table's edge count depends on beyond its instances: its build (`build.json`, rewritten by every
+    `pack`: the inputs' digests and the spectrum store), the adduct vocabulary its isotope rows span and the hit
+    cap it counts to."""
+    return {"build": hashlib.sha256((out / "build.json").read_bytes()).hexdigest(), "adducts": list(adducts),
+            "count_hits": COUNT_HITS}
+
+
+@dataclass(frozen=True)
+class Read:
+    """One read `score` makes: its scores' name, its network (an omni run's ema_<step>.pt; with `kin`, a rung 2
+    kinetics checkpoint read as `KIN_NETWORK`) and its autocast dtype (None: the device's, `casmi.device.amp_dtype`;
+    float32 a reference read, IEEE fp32 matmuls required)."""
+
+    name: str
+    path: Path
+    kin: bool = False
+    amp: torch.dtype | None = None
+
+    @classmethod
+    def parse(cls, spec: str) -> Read:
+        """NAME=PATH (an omni checkpoint) or NAME=kin:PATH, either optionally ending @bf16, @fp16 or @fp32."""
+        name, sep, rest = spec.partition("=")
+        if not sep or not name:
+            raise ValueError(f"a read is NAME=PATH or NAME=kin:PATH, optionally @PRECISION: not {spec!r}")
+        head, at, precision = rest.rpartition("@")
+        amp = PRECISIONS.get(precision) if at else None
+        if amp is not None:  # an "@" that ends in no precision is the path's own
+            rest = head
+        if not rest:
+            raise ValueError(f"{spec!r}: no checkpoint path")
+        kin = rest.startswith("kin:")
+        return cls(name, Path(rest.removeprefix("kin:")), kin, amp)
+
+
+def score(outs: list[Path], reads: list[Read], without_inverse: bool = False) -> None:
+    """Per table of `outs` and read of `reads`, `<out>/scores/<name>.parquet` (qid, ik14, score; null where unscored),
+    its channels (`channels`) and `<name>.json`. A network is loaded once, its reader fitted once over every table
+    (`TableReader`: one shape family) and its graphs compiled and captured once a precision, then every table read
+    under them. `without_inverse`: each read again with J's output zeroed (the captured graphs read the weights where
+    they lie), as `<name>-noJ`: J's share of the score, the rest of the network as training J left it; the weights
+    are restored after."""
     t0 = time.monotonic()
     log = lambda m: print(f"[{time.monotonic() - t0:7.0f}s] {m}", flush=True)  # noqa: E731
     device = torch.device("cuda")
-    if amp == torch.float32:
+    names = [n for r in reads for n in (r.name, *((f"{r.name}-noJ",) if without_inverse else ()))]
+    if len(set(names)) < len(names):
+        raise ValueError(f"two reads share a name (with --without-inverse, -noJ included): {names}")
+    if any(r.amp == torch.float32 for r in reads):
         require_fp32_matmul(device)
     otrain._Bypasses.installed()  # before any compile
-    cfg, net, record = network(ckpt, kin)
-    net = net.to(device)
-    t = pl.read_parquet(out / "table.parquet")
-    store, spectra = PackedStore(out / "packed"), PackedSpectra.load(out / "spectra")
-    queries = pl.read_parquet(out / "queries.parquet")
-    rs = odata.QueryReadSet("table", store, spectra, read_cells(t, queries), cfg.cands)
-    counted = count(out, cfg, np.unique(keys_of(rs.i_mol, rs.i_spec)), log)
-    # The store the spectra were packed from (builds before build.json recorded it: the corpus's).
-    store = json.loads((out / "build.json").read_text()).get("store")
-    degraded = out / "raw_peaks.npy"  # a degraded build's (`degrade`): the counts its acquisition recorded
-    raw_peaks = np.load(degraded) if degraded.exists() else odata.store_peak_counts(spectra, Path(store) if store else None)
-    reader = TableReader(cfg, counted["widest"], device, rs, out / "edges.npz", raw_peaks, amp)
-    log(f"{len(rs.cell)} cells; layout {reader.layout}")
+    tables = {}
+    for out in outs:
+        t, queries = pl.read_parquet(out / "table.parquet"), pl.read_parquet(out / "queries.parquet")
+        store, spectra = PackedStore(out / "packed"), PackedSpectra.load(out / "spectra")
+        # The store the spectra were packed from (builds before build.json recorded it: the corpus's).
+        source = json.loads((out / "build.json").read_text()).get("store")
+        degraded = out / "raw_peaks.npy"  # a degraded build's (`degrade`): the counts its acquisition recorded
+        raw = np.load(degraded) if degraded.exists() else odata.store_peak_counts(spectra, Path(source) if source else None)
+        tables[out] = (t, queries, store, spectra, raw)
     handle = torch.cuda.graph_pool_handle()
-    reader.graphs(net, lambda: handle)
-    t1 = time.monotonic()
-    otrain.prewarm(reader.warm_inputs())
-    t2 = time.monotonic()
-    if without_inverse and net.inverse is None:
-        raise ValueError(f"{ckpt}: its network has no J to drop")
-    for read_name, drop in ((name, False), *(((f"{name}-noJ", True),) if without_inverse else ())):
-        if drop:
-            with torch.no_grad():
-                net.inverse.out.weight.zero_()
-                net.inverse.out.bias.zero_()
-            record = record | {"inverse_dropped": True}
-        r0 = time.monotonic()
-        r = reader()
-        t3 = time.monotonic()
-        assert r["over"] == 0, "a read batch overflowed"
-        lists = r["lists"]
-        (out / "scores").mkdir(exist_ok=True)
-        # The score first, straight from the read, so the channels' post-processing cannot cost the GPU read.
-        s = np.full(t.height, np.nan)
-        s[: len(r["score"])] = r["score"]
-        t.select(*KEYS).with_columns(score=pl.Series(s).fill_nan(None)).write_parquet(out / "scores" / f"{read_name}.parquet")
-        channels(t, rs, r).write_parquet(out / "scores" / f"{read_name}_channels.parquet")
-        res = {"network": record, "config": {"ladder": cfg.ladder, "query": cfg.query, "readout": cfg.readout,
-                                             "readout_list": cfg.readout_list,
-                                             "inverse": cfg.inverse, "emission": cfg.emission, "cands": cfg.cands, "eval_pairs": cfg.eval_pairs},
-               "precision": str(reader.amp_dtype).removeprefix("torch."),
-               "cells": len(rs.cell), "scored": int(np.isfinite(s).sum()), "hits": counted["widest"],
-               "layout": reader.layout, "seconds": {"setup": t1 - t0, "graphs": t2 - t1, "read": t3 - r0},
-               "peak_vram_gib": torch.cuda.max_memory_reserved(device) / 2**30}
-        if lists is not None:  # R_list's spread across each query's candidates, as read and shuffled; per query too
-            res["lists"] = otrain.list_summary(lists)
-            pl.DataFrame({"qid": queries["qid"].gather(lists[:, 0].astype(np.int64)), "cells": lists[:, 1].astype(np.int64),
-                          "sd": lists[:, 2], "sd_shuffled": lists[:, 3]}).write_parquet(out / "scores" / f"{read_name}_lists.parquet")
-        (out / "scores" / f"{read_name}.json").write_text(json.dumps(res, indent=1, default=float) + "\n")
-        log(json.dumps(res, default=float))
+    networks = list(dict.fromkeys((r.path, r.kin) for r in reads))
+    for path, kin in networks:
+        n0 = time.monotonic()
+        cfg, net, record = network(None if kin else path, path if kin else None)
+        net = net.to(device)
+        sets, counted = {}, {}
+        for out, (t, queries, store, spectra, raw) in tables.items():
+            rs = odata.QueryReadSet(str(out), store, spectra, read_cells(t, queries), cfg.cands)
+            counted[out] = count(out, cfg, net.cfg.adducts, np.unique(keys_of(rs.i_mol, rs.i_spec)), log)
+            sets[str(out)] = (rs, out / "edges.npz", raw)
+        hits = max(c["widest"] for c in counted.values())
+        reader = TableReader(cfg, hits, device, sets)
+        log(f"{path}: {sum(len(rs.cell) for rs, _, _ in sets.values())} cells in {len(sets)} tables; layout {reader.layout}")
+        setup = time.monotonic() - n0
+        for read in (r for r in reads if (r.path, r.kin) == (path, kin)):
+            g0 = time.monotonic()
+            torch.cuda.reset_peak_memory_stats(device)  # each read's own peak, not the process's so far
+            reader.graphs(net, lambda: handle, amp_dtype(device) if read.amp is None else read.amp)
+            otrain.prewarm(reader.warm_inputs())
+            graphs = time.monotonic() - g0
+            if without_inverse and net.inverse is None:
+                raise ValueError(f"{path}: its network has no J to drop")
+            for drop in (False, True) if without_inverse else (False,):
+                kept = None
+                if drop:
+                    kept = [p.detach().clone() for p in (net.inverse.out.weight, net.inverse.out.bias)]
+                    with torch.no_grad():
+                        net.inverse.out.weight.zero_()
+                        net.inverse.out.bias.zero_()
+                for out, (t, queries, *_) in tables.items():
+                    r0 = time.monotonic()
+                    r = reader(str(out))
+                    seconds = {"setup": setup, "graphs": graphs, "read": time.monotonic() - r0,
+                               "loader_wait": r["loader_wait_s"]}
+                    name = f"{read.name}-noJ" if drop else read.name
+                    write_read(out, name, t, queries, sets[str(out)][0], r, reader, cfg,
+                               record | ({"inverse_dropped": True} if drop else {}), counted[out], seconds,
+                               [str(o) for o in outs], log)
+                    graphs = setup = 0.0  # paid once, recorded on the first table read
+                if kept is not None:
+                    with torch.no_grad():
+                        net.inverse.out.weight.copy_(kept[0])
+                        net.inverse.out.bias.copy_(kept[1])
+        del reader, net
+        torch.cuda.empty_cache()
+
+
+def write_read(out: Path, name: str, t: pl.DataFrame, queries: pl.DataFrame, rs: odata.QueryReadSet, r: dict,
+               reader: TableReader, cfg: otrain.OConfig, record: dict, counted: dict, seconds: dict,
+               together: list[str], log) -> None:
+    """One table's read `r` as `score` records it under `name`."""
+    assert r["over"] == 0, "a read batch overflowed"
+    lists = r["lists"]
+    (out / "scores").mkdir(exist_ok=True)
+    # The score first, straight from the read, so the channels' post-processing cannot cost the GPU read.
+    s = np.full(t.height, np.nan)
+    s[: len(r["score"])] = r["score"]
+    t.select(*KEYS).with_columns(score=pl.Series(s).fill_nan(None)).write_parquet(out / "scores" / f"{name}.parquet")
+    channels(t, rs, r).write_parquet(out / "scores" / f"{name}_channels.parquet")
+    res = {"network": record, "config": {"ladder": cfg.ladder, "query": cfg.query, "readout": cfg.readout,
+                                         "readout_list": cfg.readout_list, "inverse": cfg.inverse,
+                                         "emission": cfg.emission, "cands": cfg.cands, "eval_pairs": cfg.eval_pairs},
+           "precision": str(reader.amp_dtype).removeprefix("torch."),
+           "cells": len(rs.cell), "scored": int(np.isfinite(s).sum()), "hits": counted["widest"],
+           "reader_hits": reader.hits, "tables_read_together": together, "layout": reader.layout,
+           "batches": len(rs.ends), "seconds": seconds,
+           "peak_vram_gib": torch.cuda.max_memory_reserved(reader.device) / 2**30}
+    if lists is not None:  # R_list's spread across each query's candidates, as read and shuffled; per query too
+        res["lists"] = otrain.list_summary(lists)
+        pl.DataFrame({"qid": queries["qid"].gather(lists[:, 0].astype(np.int64)), "cells": lists[:, 1].astype(np.int64),
+                      "sd": lists[:, 2], "sd_shuffled": lists[:, 3]}).write_parquet(out / "scores" / f"{name}_lists.parquet")
+    (out / "scores" / f"{name}.json").write_text(json.dumps(res, indent=1, default=float) + "\n")
+    log(f"{out} {name}: {json.dumps(res['seconds'], default=float)}")
 
 
 # ----------------------------------------------------------------------------------------------------- report
@@ -732,13 +821,15 @@ def main() -> None:
     ap.add_argument("--source", type=Path, help="degrade: the build whose spectra --out reads degraded")
     ap.add_argument("--floor", type=float, help="degrade: drop peaks under this fraction of the base peak")
     ap.add_argument("--cap", type=int, help="degrade: keep each spectrum's strongest peaks, at most this many")
-    ap.add_argument("--ckpt", type=Path, help="score: an omni run's ema_<step>.pt")
-    ap.add_argument("--kin", type=Path, help=f"score: a rung 2 kinetics checkpoint, read as {KIN_NETWORK}")
-    ap.add_argument("--name", action="append", default=[], help="score: the scores' name; report: one per score")
+    ap.add_argument("--read", action="append", default=[], type=Read.parse,
+                    help="score: NAME=PATH (an omni run's ema_<step>.pt) or NAME=kin:PATH (a rung 2 kinetics "
+                         f"checkpoint, read as {KIN_NETWORK}), optionally @bf16, @fp16 or @fp32 (default the "
+                         "device's autocast: bf16 where native, else fp16; fp32 a reference read); repeat for more")
+    ap.add_argument("--table", action="append", type=Path, default=[],
+                    help="score: a table to read (a build's directory; repeat for more, all read under one shape "
+                         "family); default --out")
+    ap.add_argument("--name", action="append", default=[], help="report: one per score")
     ap.add_argument("--without-inverse", action="store_true", help="score: also read with J zeroed, as <name>-noJ")
-    ap.add_argument("--precision", choices=("auto", *PRECISIONS), default="auto",
-                    help="score: the read's autocast dtype; auto: bf16 where the GPU has it natively, else fp16; "
-                         "fp32: a reference read")
     ap.add_argument("--reference", help="report: the name every other score is paired against")
     ap.add_argument("--self-check", action="store_true", help="report: W1 reordered by its own scores is W1")
     ap.add_argument("--queries", type=Path, help="report: a parquet whose qid column is the queries to read")
@@ -766,9 +857,9 @@ def main() -> None:
             ap.error("degrade reads --source into a new --out")
         print(json.dumps(degrade(args.source, args.out, args.floor, args.cap)))
     elif args.stage == "score":
-        if len(args.name) != 1:
-            ap.error("score takes one --name")
-        score(args.out, args.name[0], args.ckpt, args.kin, args.without_inverse, PRECISIONS.get(args.precision))
+        if not args.read:
+            ap.error("score takes at least one --read")
+        score(list(dict.fromkeys(args.table or [args.out])), args.read, args.without_inverse)
     elif args.self_check:
         result = self_check()
         print(json.dumps(result))
