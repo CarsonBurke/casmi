@@ -1,0 +1,84 @@
+# New lines opened 2026-11-21 (lead): npchem, prior2, joint
+
+All three lines start from main at d550861 in their own worktree (.worktrees/<line>, branch <line>). Read
+docs/briefs/2026-11-20/common.md first: its rules bind you. Those rules cover host-resource caps, the 8 GB design line,
+mlq for every GPU job, no smoke runs, one seed, no Kaggle actions of any kind, and never NIST or proprietary libraries.
+Then read docs/briefs/2026-11-21/state.md, and common.md's newest sections: generated rows, omni's NP weakness and
+multiplicity, and the board posterior.
+
+The lead is a colleague, not the user; reply to the lead's messages through cagents. Register predictions before every
+read. Record results in your worktree's ABLATIONS.md, with scope stated: panel, class, strict HELD_EXCLUDE or not,
+known-only or all rows, single- or multi-truth for np. Report each finished milestone to the lead.
+
+## What the board looks like (why these lines)
+
+- The hidden test is Enveda timsTOF (20/40/60 eV, about 79% [M+H]+, about 230 peaks per scan): 400 molecules, and NP/pub-like
+  rather than Enveda-180-like. The e180-like share is .14 [.08, .23].
+- The present-truth ranking deficit is about 30% against eval. The absent share is .20-.27, and absent truths read RR
+  about .24-.32.
+- On NP, our gains over the raw inverse come mostly from the explicit prior (+.16 raw) and c2. Neither is guard-clean.
+  With the guided-literature term removed, the forward and omni models add +.19 on NP, so a spectral lever exists.
+- omni reads .13 on single-truth np C2 against .77 on e180 C2: the same lab and instrument, so the gap is chemistry.
+  omni's score falls with NP-likeness. omni-full is running the CPU test that separates training composition from
+  architecture (ABLATIONS eba2af9 on branch omni-full).
+- Spectral scores alone are diluted by generated rows. Any new score enters the served path through a ranker that sees
+  provenance and prior features (common.md, adccd88).
+
+## npchem: make the spectral models strong on NP chemistry
+
+Goal: close most of omni's np-against-e180 gap (.13 against .77 single-truth like-for-like) by changing what omni learns
+from, how it represents molecules, or both. This is a build line, not a diagnosis line. omni-full owns the diagnosis;
+take its result as it lands and don't duplicate it.
+
+Start by measuring omni's training data (data/omni*, and the omni-scale and omni2 worktrees) by NP-likeness: members,
+spectra per member, peaks per spectrum, and source collection. Find where NP-like chemistry is missing or
+underweighted. Then design the strongest intervention you can defend. Candidates, not a menu:
+- Allowed public NP spectra not yet in training: GNPS NP libraries, MassBank, MoNA, RIKEN, and others. Check each
+  licence against the rules, and confirm none is NIST-derived.
+- An NP-targeted training mixture.
+- Molecule-encoder pretraining on the catalogued NP structures (COCONUT and LOTUS, hundreds of thousands of molecules).
+- NP-aware fragmentation structure: glycosidic and acyl losses, terpenoid and alkaloid cores.
+- Anything better you find.
+
+omni-scale owns omni's next training run (m1 at 128 peaks); coordinate through the lead rather than editing its code.
+Your arms run as your own mlq jobs, priced first. Evaluation: np, pub and e180 C2 under strict HELD_EXCLUDE, np split by
+truth multiplicity. Read known-only and all rows separately, and the board-weighted mixture.
+
+## prior2: a learned, guard-clean prior over which structures are analytes
+
+Goal: replace today's hand-built prior features with a learned, calibrated prior p(structure | formula, context). The
+context is an NP screen of plant extracts by a drug-discovery lab. On np the prior currently does more than any
+spectral score, and it isn't guard-clean.
+
+Possible inputs, all from allowed public sources:
+- LOTUS and COCONUT organism and occurrence counts;
+- PubChem presence, literature and patent counts;
+- NP-likeness, biosynthetic class (NPClassifier or similar), substructure statistics;
+- route and provenance features.
+
+Possible targets: membership in public spectral libraries (what gets measured), LOTUS occurrence, or anything better.
+Look hard at selection: bench's leave-series-out panel shows panel selection inflates a prior's standalone RR. So
+report the prior's standalone RR on that panel, and the gain it adds inside a W1-style ranker on top of the spectral
+scores. Never train on panel truths or held families. Use the exclusion lists from bench (data/bench/series-guard).
+The deliverable is a prior that a ranker can take as one feature or a few, with an ablation against today's prior
+features.
+
+## joint: rank the hidden queries jointly, not one at a time
+
+The hidden test is 400 molecules from one lab's NP screening. Molecules from the same extracts are likely related:
+shared scaffolds, glycosylation and methylation series, biotransformation mass differences. We rank each query
+independently today. Goal: find out whether joint inference over the test set adds RR, and build it if it does.
+
+1. Measure, without labels, how related the 400 visible Kaggle test queries are. Use spectral similarity between
+   queries (a molecular network), precursor mass differences matching common transformations, and shared top
+   candidates' scaffolds. Do the same on the Enveda and NP series panels, where truths are known (bench owns them:
+   data/bench/{enveda-series,np-series}). That shows whether the panels reproduce the test's relatedness structure, and
+   how much relatedness predicts structural similarity between truths.
+2. If the structure is there, design joint scoring. For example, rescore a candidate by its consistency with other
+   queries' confident candidates (scaffold sharing and transformation edges, weighted by spectral similarity), or run
+   proper joint inference over assignments. It must be label-free at test time and cross-fitted on the panels.
+3. Read on the series panels under strict HELD_EXCLUDE, with family-level resampling for the intervals, because
+   queries within a family are not independent.
+
+An earlier transductive idea (a few global instrument nuisance parameters) was dropped because acquisition is not the
+lever. This line is about chemistry shared between queries, which nobody has tested.
