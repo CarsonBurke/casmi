@@ -21449,8 +21449,8 @@ restore).
 ## 2026-11-21: recall, a first stage trained for recall on served rosters (agent recall; brief `docs/briefs/2026-11-21/recall.md`; code `src/casmi/inverse/embed.py`, `scripts/recall/`; scratch `data/tmp/recall_20261121/`)
 
 Status: **Q1 exposed diagnosis completed (CPU); arms withdrawn; B0 run (A0 over full rosters, amendment 2); make-fast
-after-cost measured (187 s against 615 s), molecule-tower parity short of bitwise and under diagnosis; C3 reach
-traced (amendment 3); edit-product dilution measured (amendment 4).** Full design with
+after-cost 187 s against 615 s, device pair codes exact on CUDA; C3 reach traced (amendment 3); edit-product
+dilution measured (amendment 4); line closed 2026-11-21 (closing entry below).** Full design with
 reasoning: `data/tmp/recall_20261121/DESIGN.md` (v2 after a red team, `REDTEAM.md`; v1 kept).
 
 ### Q1: what limits recall, exposed evidence (completed, CPU, existing scores)
@@ -21614,10 +21614,19 @@ a make-fast change and as the exact full-roster A0 read. Job 22495, 615 s in the
   slot position (so not packing), at a rate rising smoothly with size (3.2% at 10-20 atoms to 5.8% at 30-40; 3.4% to
   6.2% from 0 to 7 rings). Consequence, the truth's rank among its window's catalogue representatives: 83 of 3,999
   bags move, by at most 3 places; recall @25 to @1k is identical; @1 moves by -3 (enveda) and -1 (np)
-  (`b0_vs_after_window_ranks.parquet`). Cause not yet separated: (a) CUDA pair codes differing from the host's for
-  some pairs (the CPU build matches the host on the differing molecules themselves, compiled too:
-  `pair_parity.py --positions ... --compile`); (b) a numerics change from building the codes inside the compiled
-  graph, or run-to-run nondeterminism. A CUDA pair-parity slice plus a second after-run is asked for.
+  (`b0_vs_after_window_ranks.parquet`).
+- Diagnosis, job 22530 (approved; 374 s), predictions in parentheses:
+  - CUDA pair codes against the host build on 100k of the 969k differing molecules (`pair_parity.py --positions`):
+    0 of 492,437,504 codes differ eager, and 0 compiled (predicted 0, ~70%). Edge cases: 0 of 18.9M either way.
+  - A re-run of 600 random whole chunks with their original spans (`rerun_chunks.py`; 2,348,665 molecules, 103,624
+    of them differing from B0) is bitwise equal to 22525 on every row (predicted equal, ~55%).
+  So the device pair codes are exact and the after path is run-to-run deterministic. The B0/after difference is a
+  deterministic change in the compiled program: the pair codes are now built inside the compiled graph instead of
+  arriving as an input, so inductor's fusion and reduction order differ, and an fp32 difference sometimes flips a bf16
+  rounding. Which reduction changed wasn't isolated, and B0's own run-to-run determinism wasn't tested (its code path
+  is gone). The ">= 99.99% bitwise" prediction assumed identical codes meant identical numerics, which ignored the
+  compiled program. Verdict: the device pair codes that score.py, training and pretraining share are exact; the
+  embedding change is numerical, and its rank effect is negligible. Every catalogue.npy is deleted.
 - Restructure for a fixed-slot ring (BatchRing), before the after run: `prepare` plans the catalogue's tower chunks
   from the export's graph headers and fingerprint offsets (`score.chunk_plan`, the same greedy as `molecule_chunks`;
   5,690 chunks, bound to the export sha256) and the loader serves one chunk per item collated into a given buffer.
@@ -21724,3 +21733,42 @@ rows can carry several origins, so per-origin counts overlap).
 - The familiarity band (lead's question 224b3a5c), from B0's exact read, in-window np bags: far (train_nn < .4, n =
   305) A0@1k .957 against near (n = 1,623) .992; @3k .987 against .998. The far band doesn't hold .99 at @1k, so
   that's catalogue recall's residual: about .035 on 16% of np bags. Enveda has 3 far bags, all hits.
+
+### Closing entry (2026-11-21): the recall line ends
+
+What the line found, each with its regime:
+- **Catalogue recall is cost-only.** On guard-clean reads (strict, HELD_EXCLUDE, series-guard v2), A0 over full
+  rosters (catalogue + library) trails the joint scorer by .003-.006 at @500-@1k (amendment 2). Given the truth is
+  in its window, np A0@1k is .9865 and @3k .9964 (amendment 3). One residual: np truths far from training (train_nn
+  < .4, 16% of np bags) reach A0@1k .957 against .992 near (amendment 4). That's the only place a better first stage
+  would pay on catalogue truths. Enveda has no such band (3 far bags).
+- **The np panel's mass cap is library precursor precision.** Its 3.6 points come from 2-decimal precursors outside
+  the 10 ppm window, which the timsTOF board doesn't have (amendment 3). Enveda is 0 of 2,000 out of window, so not
+  a lever. Report np on in-window bags beside all bags.
+- **Generated reach is small on the board.** The stage-1 "unscored" gap was a measurement artefact (c2-written rows
+  have no stage-1 score). The real stage-1 cut is .024 of pub C3. Pub C3 truths reached by nothing are worth about
+  .002 at an assumed C3 RR of .3 (amendment 3, bench v3 dev, W1 served).
+- **Generated rows dilute spectral scores; keep them away from bare A0.** Edit products push np truths down under A0
+  (sample A0@500 .95 among catalogue rows against .70 among all rows), mostly truths that are themselves edit
+  products. W1's own inverse score dilutes as much, and its ranker with non-spectral features undoes it to at most
+  .025 at @25 (amendment 4). Rule (in common.md, from the lead): generated rows go in a budgeted channel or behind a
+  ranker with non-spectral features, never pooled with catalogue rows under bare A0.
+- **Shared make-fast.** All of it is on branch `recall`, not main:
+  - device pair codes (`molgraph.graph_pairs`, f268987): exact against the host build on CPU and CUDA, eager and
+    compiled; used by score.py, training, pretraining and the probe;
+  - records staged in prepare and a threaded durable writer (3f91844);
+  - chunk plans made in prepare, and collation into a caller's buffer (1416935);
+  - omni2's BatchRing on the embed path (ce4142f).
+  The full-roster embed went from 615 s to 187 s, with the tower now 94% of the catalogue loop and 3.4 s of loader
+  wait. Embeddings shift numerically (95.64% bitwise; ranks move by at most 3 in 83 of 3,999 bags); the cause is
+  the compiled program, not the codes (make-fast section).
+
+Handed on, not done here:
+- Roster v2's `is_truth` misses tautomer and absent-key truths. The lead passed it to the roster builder with the
+  element-graph prefilter design (amendment 3).
+- K_gen for a budgeted generated channel needs generated truths' rank among generated rows, under simulated absence.
+- Whether A0 scores in a W1-style ranker hold the ranker's .01-.025 cost, and which non-spectral features carry it.
+- The far familiarity band, if the first stage is revisited.
+
+Artefacts: `data/tmp/recall_20261121/` (601 MB after deleting every catalogue.npy) and `scripts/recall/`. No GPU
+work is pending. The recall worktree's branch carries the code above for merging at the lead's call.
