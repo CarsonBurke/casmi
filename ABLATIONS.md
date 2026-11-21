@@ -21597,6 +21597,57 @@ hypothesis. The fitted model only reorders the hypotheses inside their slots:
   from the split is per-query adaptivity, and that adaptivity is what fails across labs.
 - **Ship candidate.** Hybrid `indep` read with the panel held out: +.0085, C2-safe. It needs F0 and A′ on every
   hypothesis row at serve time. A′ currently covers admitted writes and listed rows of the chosen formula.
+- **Which independent scorer serving needs (planned, CPU; predictions before the run).** F0 is the costly input at
+  serve time. It has to score every listed row (gaps and ranks are taken against the query's best row of any kind),
+  and it needs drawn graphs and fragment tables built on the notebook's CPU and an fp16 port for the T4. A′ uses c2's
+  own reader on rows c2 already reads. Two variants run under the same machinery and both splits: `indep_noa` (F0,
+  no A′) and `indep_nof0` (A′, no F0), out `place_ablate/`.
+  - P17: hybrid `indep_nof0`, panel held out, +.003 to +.008, keeping at least half of `indep`'s +.0085.
+  - P18: hybrid `indep_noa`, panel held out, +.000 to +.006. A′ is c2's architecture under a series hold-out, so it
+    shares more with c2's q than F0 does, but on the chosen formula it is the sharper reader.
+  - Ship rule: when `indep_nof0` keeps at least .006 with the panel held out, ship it and drop F0 from the
+    notebook. Otherwise ship `indep` and price F0.
+  - A feature defect, fixed before these runs. The bench stores W1's fused score `s` as NaN on writes. `s_gap`
+    was taken against the release's first row, so in the 178 dev queries (6.5%) whose first row is a write, every
+    listed row's `s_gap` became 0. It is now taken against the best listed row (`casmi.absent.slotfill.features`,
+    shared by the fit and serving). `indep` is re-read under both splits beside the two ablations (`place_v2/`).
+- **Serve-path parity (planned, GPU, ≤ 15 min).** The offline A′ and c2-prior features came from research readers
+  (`challenge_cross_q_score.py`, c2tables `TokenReader`). The notebook would read them through
+  `casmi.aligned.serve.likelihoods`, the reader that already gives the release its q. `serve_parity/parity.py`
+  reads every dev pair the evidence has A′ (1,098,864) or a prior for through that function: A′, and c2 with
+  `prior=True`. It runs once in bf16 and once in fp16 forced, the T4's precision.
+  - Price: the analytic minimum is about 4.5 GPU-min (A′'s own scorer read 1.03M pairs in 41 GPU-s here; c2 reads
+    twice, conditional and prior; two precisions). Predicted 8-12 GPU-min with `ListReader` overheads and compiles,
+    in one slice with a 15 min limit.
+  - P19: bf16 serve-path A′ against the archived A′: median |Δ| ≤ .01 nat, p99 ≤ .1. The checkpoint and drawings
+    are the same; batch shapes and source version differ.
+  - P20: fp16 against bf16: median |Δ| .05-.15 nat, p99 about 1 nat (D0's bf16-vs-fp32 read: median .14, p99 .99).
+  - P21: slot fill with every c2-family input replaced by its fp16 serve-path value moves dev RR by at most .002.
+- **A second leak, fixed before the result.** c2tables also holds the truth formula's rows in the 50 dev queries
+  where it is not W1's formula. There, `pmi_missing` = 0 marked the truth's formula, a coverage serving cannot have.
+  c2's prior and A′ are now kept only on rows of W1's formula and on writes (`place.evidence`, `served_formula`),
+  as serving reads them. Every earlier `place_v2` output was deleted and re-run.
+- **Result (`place_v2/`, all 2,750 dev queries, against the release).**
+
+  | read | formula folds | panel held out |
+  |---|---|---|
+  | hybrid `indep` | +.0189 [+.0145, +.0233] | **+.0093 [+.0051, +.0133]**; C2 +.0005, C3 +.0217, e180 C3 +.0507 |
+  | hybrid `indep_nof0` | +.0080 | −.0058 [−.0098, −.0021] (pub C3 −.013, e180 C3 −.018) |
+  | hybrid `indep_noa` | +.0129 | −.0044 [−.0078, −.0011] |
+
+  P17 and P18 were wrong. Each independent scorer alone loses to the release once the panel is held out. Diagnosis:
+  with one independent scorer, the fit leans on c2's own q and pmi features for the hypotheses. Those are what the
+  release already orders by, and that weighting fits the training labs' series, not the panel's. With F0 and A′
+  together, the hypothesis order rests on the two readers that did not propose the row. By the ship rule, ship
+  `indep` and price F0. The non-hybrid model still fails C2 (−.071), so slot fill stays the form.
+- **Serving now matches the fit's lists (`casmi.aligned.serve.distinct_rows`).** Bench v3's issued list holds each
+  metric key once, at its first row in release order (`challenge_safe_placement.release_order`). That drops about
+  20 twins a query. Serving had kept them, so ranks and gaps would have counted rows the fit never saw, and a twin
+  would have taken a hypothesis slot. Serving now drops them the same way, and drops them from the answers table
+  too. The 13.6 ms metric key is computed only for rows that share a heavy-atom skeleton (`casmi.chem.skeleton_key`,
+  0.25 ms) with another row of their query. On 306 eval-list queries (166,687 rows), all 3,947 twin groups stay
+  within one skeleton group. The rows needing the full key are 23.6% of the total. Rows without a skeleton are
+  exactly the 62 rows without a metric key, which the bench also drops.
 
 **Is v3 C3 reach memorised? (lead's question; `reach_v3/truths_novelty.parquet`, `scaffold_exposure.py`,
 `fragment_exposure.py`, all CPU.)**
