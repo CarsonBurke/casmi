@@ -21061,7 +21061,7 @@ NP. The observed warm rates project 28–49 GPU-min before startup and
 about 9–10 CPU-h of packing. Edit routes and the full panel write
 provenance are still pending. Keep this read on the truth formula, and
 price the separable inverse tower or weighted other-formula sampling
-for cascade recall after the guarded forward fit is admitted.
+for catalogue cascade recall.
 
 For the later catalogue-only recall estimate, sample approximately
 10% of each query's other-formula representatives without replacement.
@@ -21079,4 +21079,41 @@ Freezing the metadata alone expects under 8 CPU-s and .6 GiB anon for
 The frozen sample contains 2,067,467 physical rows, with the expected
 11,351,841 candidate–scan cells and all 4,000 query sidecars. Building
 the selection used 1.08 CPU-s and .106 GiB peak anon. It prepares
-the catalogue-only estimate after the forward fit. [Frozen sample](data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/off-formula-sample/manifest.json)
+the catalogue-only estimate. The lead sequences sample scoring after
+the truth-formula read and before the guarded forward fit.
+[Frozen sample](data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/off-formula-sample/manifest.json)
+
+The pinned retry 22454 completed its reads. Pinned and pageable scores
+differed by up to .05897, including max features. Their top-64 position
+agreement was .99496. Pinned repeats matched each other under the
+accepted tolerance. The isolated pageable reference from 22454 matched
+both preserved pageable grouped paths from 22452, with exact maxima
+and top-64 order and mean drift at most 7.63e-6. Those existing artifacts
+bind the passing pageable canary. [Transfer comparison](data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/transfer-comparison.json) ·
+[Passing canary](data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/canary/manifest.json)
+
+Reuse the two scored parts and stage the remaining 35,590,603 cells
+before one pageable GPU lease over both arms. At the slower observed
+51.2k cells/s, about 696 seconds cover the score calls. The forecast
+adds about 20 seconds of restore and setup and 40 for part bookkeeping,
+with 12% measured-route margin plus 12 seconds to cap the lease.
+Plan 2.2–2.4 CPU-h and about 139 GB including the two existing packs.
+Keep stage scopes at four workers and 8 GiB including file cache.
+
+The first 1M-cell production pack used 150.53 CPU-s, including
+139.59 CPU-s in four workers, and reached 3.67 GiB anon. Its native
+payload is 3.73 GB. The CPU scope's elapsed 395 seconds include
+idle-priority scheduling and file-backed reads. At that observed
+per-cell CPU cost the remaining truth-formula workload projects
+about 1.49 CPU-h. [First full-size pack](data/tmp/bench_20261120/refit/whole-source-v2/held-catalogue-inverse/packs/0002/manifest.json)
+
+The sampled scoring plan keeps 12 parts and reuses the qualified
+pageable runtime. Each sampled drawing carries its own formula for
+the native annotation path. Two signed score releases support the
+development-only catalogue recall read. For each head, the
+truth-formula outranker count is exact. The off-formula count uses
+inverse inclusion probability. Hypergeometric inversion with
+simultaneous coverage yields rank bounds and recall bands at 25,
+500 and 1,000. Keep the per-query file behind the evaluator boundary
+and report catalogue and mass-window misses explicitly. The CPU
+readout expects under .03 CPU-h and 2 GiB peak anon.

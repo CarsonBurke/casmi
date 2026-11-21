@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import tempfile
 from pathlib import Path
 
@@ -13,6 +14,7 @@ import numpy as np
 import polars as pl
 
 from casmi import receipt, usage
+from scripts.bench.refit_catalogue_inverse import plan_parts
 from scripts.bench.refit_reference import checked
 
 
@@ -77,10 +79,38 @@ def build(data: Path, parent: Path, out: Path) -> dict:
             "fraction": 0.1, "rounding": "ceiling", "stratum": "query", "role": "catalogue_only"}
 
 
+def score_plan(parent: Path, sample: Path, out: Path) -> dict:
+    plan_path = parent / "manifest.json"
+    plan = json.loads(plan_path.read_text())
+    manifest = sample / "manifest.json"
+    drawing = json.loads(manifest.read_text())
+    if drawing["truth_formula_plan"] != receipt.file_digest(plan_path) or drawing["roster"] != plan["roster"]:
+        raise ValueError("the weighted sample differs from the qualified truth-formula plan")
+    weight_path = checked(sample / "queries.parquet", drawing["outputs"]["queries.parquet"])
+    raw_queries = checked(parent / "queries.parquet", plan["outputs"]["queries.parquet"])
+    weights = pl.read_parquet(weight_path).filter(pl.col("sample_size") > 0)
+    queries = (pl.read_parquet(raw_queries, columns=["qid", "pop", "spectra"])
+               .join(weights.select("qid", f_start="start", f_reps="sample_size"), on="qid", validate="1:1",
+                     maintain_order="left").drop_nulls("f_reps"))
+    parts = plan_parts(queries, 1_000_000, 1_000_000)
+    if sum(p["pairs"] for p in parts) != sum(r["candidate_scan_pairs"] for r in drawing["counts"]):
+        raise ValueError("the weighted sample's signed scan counts differ from the score plan")
+    os.link(checked(parent / "roster.json", plan["roster"]), out / "roster.json")
+    os.link(raw_queries, out / "queries.parquet")
+    os.link(weight_path, out / "weights.parquet")
+    os.link(checked(sample / "isomer_rows.npy", drawing["outputs"]["isomer_rows.npy"]), out / "isomer_rows.npy")
+    counts = {row["pop"]: {"queries": row["queries"], "rows": row["sample_size"], "pairs": row["candidate_scan_pairs"]}
+              for row in drawing["counts"]}
+    return {"scope_name": "other_formula_sample", "canary_plan": receipt.file_digest(plan_path),
+            "sample": receipt.file_digest(manifest), "parts": parts, "counts": counts,
+            **{key: plan[key] for key in ("roster", "source_queries", "panel_releases", "isomer_build")}}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("data", "truth-plan", "out"):
         parser.add_argument(f"--{name}", required=True, type=Path)
+    parser.add_argument("--from-sample", type=Path, help="derive a bounded scoring plan for a frozen draw")
     a = parser.parse_args()
     if a.out.exists():
         raise FileExistsError(a.out)
@@ -88,7 +118,8 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix=f".{a.out.name}-", dir=a.out.parent) as temporary:
         stage = Path(temporary)
         with usage.Scope(whole=True) as meter:
-            result = build(a.data, a.truth_plan, stage)
+            result = (score_plan(a.truth_plan, a.from_sample, stage) if a.from_sample is not None
+                      else build(a.data, a.truth_plan, stage))
         outputs = {p.name: receipt.file_digest(p) for p in stage.iterdir()}
         receipt.write(stage / "manifest.json", result | {"format": 1, "outputs": outputs, "scope": meter.report()})
         stage.rename(a.out)

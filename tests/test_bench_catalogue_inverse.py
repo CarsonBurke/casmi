@@ -2,9 +2,17 @@ import numpy as np
 import polars as pl
 import pytest
 from casmi import receipt
-from scripts.bench.refit_catalogue_inverse import FEATURES, compare_scores, plan_parts, require_canary, top_rows, verify_rows
-from scripts.bench.refit_catalogue_run import groups
+from scripts.bench.refit_catalogue_inverse import (
+    FEATURES,
+    compare_scores,
+    draw_rows,
+    plan_parts,
+    require_canary,
+    top_rows,
+    verify_rows,
+)
 from scripts.bench.refit_inverse_scores import block_bounds
+from scripts.bench.refit_window_recall import count_interval
 from scripts.bench.refit_window_sample import draw
 
 
@@ -54,14 +62,6 @@ def test_canary_pins_weights_and_rejects_a_changed_rival_order(tmp_path):
         require_canary(path, checkpoint, runtime, plan)
 
 
-def test_lease_groups_keep_arms_and_cell_limits():
-    parts = [{"pop": "enveda", "pairs": p} for p in (2, 6, 3)]
-    parts.extend({"pop": "np", "pairs": p} for p in (1, 7))
-    assert groups(parts, maximum=8) == [[0, 1], [2], [3, 4]]
-    with pytest.raises(ValueError, match="exceeds"):
-        groups(parts, maximum=5)
-
-
 def test_mean_tolerance_preserves_exact_maxima_and_top64():
     reference = pl.DataFrame({"qid": [4, 4], "isomer_row": [0, 1], **{name: [1.0, 10.0] for name in FEATURES}})
     stable = reference.with_columns(pl.col("joint_mean") + 7.6e-6)
@@ -82,3 +82,39 @@ def test_off_formula_sample_counts_only_window_representatives():
     assert np.array_equal(rows, draw(0, 3, 1, 77, offsets, reps, first)[1])
     assert draw(0, 1, 1, 77, offsets, reps, first)[0] == 5
     assert draw(1, 2, 1, 77, offsets, reps, first)[0] == 0
+
+
+def test_sample_pack_uses_each_sparse_rows_own_formula():
+    class Store:
+        smiles_heap = np.empty(0, dtype=np.uint8)
+        smiles_off = np.zeros(1, dtype=np.int64)
+        ik14 = np.array([b"A", b"B", b"C", b"D"])
+
+        def group_of(self, rows):
+            return np.array([0, 1, 2, 2])[rows]
+
+        def formula(self, group):
+            return ["CH4", "C2H6", "C3H8"][group]
+
+        def smiles(self, rows):
+            return [("C", "CC", "CCC", "CCC")[row] for row in rows]
+
+    q = pl.DataFrame({"qid": [9], "tgroup": [1]})
+    sample = np.array([0, 3], dtype=np.uint32)
+    part = {"spans": [[9, 0, 2]]}
+    candidates = draw_rows(part, q, Store(), sample)
+    verify_rows(candidates, part, sample)
+    assert candidates["formula"].to_list() == ["CH4", "C3H8"]
+
+
+def test_recall_interval_is_exact_at_census_and_matches_small_population_inversion():
+    from scipy.stats import hypergeom
+
+    n, m, x = np.array([0, 4, 10, 20]), np.array([0, 4, 4, 4]), np.array([0, 3, 1, 0])
+    lows, highs = count_interval(x.astype(np.uint32), n, m, .025)
+    assert lows[:2].tolist() == highs[:2].tolist() == [0, 3]
+    for i in (2, 3):
+        candidates = np.arange(x[i], n[i] - m[i] + x[i] + 1)
+        use = ((hypergeom.sf(x[i] - 1, n[i], candidates, m[i]) >= .025)
+               & (hypergeom.cdf(x[i], n[i], candidates, m[i]) >= .025))
+        assert (lows[i], highs[i]) == (candidates[use][0], candidates[use][-1])

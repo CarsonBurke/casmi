@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -98,13 +99,25 @@ def plan(data: Path, roster: Path, out: Path, maximum: int, first_limit: int) ->
             "isomer_build": root["isomer_build"], "parts": parts, "counts": counts, "scope_name": "truth_formula"}
 
 
-def draw_rows(part: dict, queries: pl.DataFrame, store: IsomerStore) -> pl.DataFrame:
+def draw_rows(part: dict, queries: pl.DataFrame, store: IsomerStore,
+              sample: np.ndarray | None = None) -> pl.DataFrame:
     heap = HeapStrings(store.smiles_heap, store.smiles_off)
     groups = dict(queries.select("qid", "tgroup").iter_rows())
     qid_type = queries.schema["qid"]
     chunks = []
     for qid, lo, hi in part["spans"]:
         group = groups[qid]
+        if sample is not None:
+            rows = sample[lo:hi]
+            ids, inverse = np.unique(store.group_of(rows), return_inverse=True)
+            formulas = np.asarray([store.formula(g) for g in ids])[inverse]
+            if len(rows) != hi - lo or np.any(ids == group):
+                raise ValueError(f"the off-formula draw changed for qid {qid}")
+            chunks.append(pl.DataFrame({"isomer_row": rows, "ik14": store.ik14[rows],
+                                        "smiles": store.smiles(rows), "formula": formulas})
+                          .with_columns(pl.lit(qid, dtype=qid_type).alias("qid"), pl.col("ik14").cast(pl.String))
+                          .select("isomer_row", "ik14", "smiles", "qid", "formula"))
+            continue
         formula_start = int(store.group_off[group])
         if not formula_start <= lo < hi <= formula_start + int(store.group_rep[group]):
             raise ValueError(f"physical rows leave the signed catalogue for qid {qid}")
@@ -117,6 +130,13 @@ def draw_rows(part: dict, queries: pl.DataFrame, store: IsomerStore) -> pl.DataF
     return pl.concat(chunks)
 
 
+def sample_rows(plan: Path, spec: dict) -> np.ndarray | None:
+    if spec["scope_name"] != "other_formula_sample":
+        return None
+    rows = checked(plan / "isomer_rows.npy", spec["outputs"]["isomer_rows.npy"])
+    return np.load(rows, mmap_mode="r", allow_pickle=False)
+
+
 def pack(a, out: Path) -> dict:
     manifest = a.plan / "manifest.json"
     spec = json.loads(manifest.read_text())
@@ -126,7 +146,7 @@ def pack(a, out: Path) -> dict:
     if store.meta["build"] != spec["isomer_build"]:
         raise ValueError("the packed part addresses a different isomer store")
     part = spec["parts"][a.part]
-    candidates = draw_rows(part, pl.read_parquet(qfile), store)
+    candidates = draw_rows(part, pl.read_parquet(qfile), store, sample_rows(a.plan, spec))
     path = a.data / "corpus/spectra_store"
     corpus_meta = roster["inputs"]["corpus/spectra_store/meta.parquet"]
     checked(path / "meta.parquet", corpus_meta)
@@ -138,11 +158,12 @@ def pack(a, out: Path) -> dict:
                      "plan": receipt.file_digest(manifest), "corpus_meta": corpus_meta}
 
 
-def verify_rows(scored: pl.DataFrame, part: dict) -> None:
+def verify_rows(scored: pl.DataFrame, part: dict, sample: np.ndarray | None = None) -> None:
     offset = 0
     for qid, first, end in part["spans"]:
         rows = scored.slice(offset, end - first)
-        if not (rows["qid"] == qid).all() or not np.array_equal(rows["isomer_row"].to_numpy(), np.arange(first, end)):
+        expected = np.arange(first, end) if sample is None else sample[first:end]
+        if not (rows["qid"] == qid).all() or not np.array_equal(rows["isomer_row"].to_numpy(), expected):
             raise ValueError(f"inverse scores changed physical order for qid {qid}")
         offset += end - first
     if offset != len(scored):
@@ -178,10 +199,16 @@ def canary(a, out: Path) -> dict:
     common = [sys.executable, "-m", "scripts.bench.refit_inverse_scores", "read",
               "--data", str(a.data), "--prepared-fit", str(a.prepared), "--checkpoint", str(best),
               "--pack", str(selected[0])]
-    pinned = ["--pin-inputs"] if a.pin_inputs else []
-    subprocess.run([*common, *pinned, "--out", str(out / "traced"), "--trace-first-part", "--next-part", str(selected[1]),
-                    str(out / "second"), "--next-part", str(selected[0]), str(out / "warm-repeat")], check=True)
-    subprocess.run([*common, "--out", str(out / "single-reference")], check=True)
+    if a.reuse_grouped is not None:
+        for name in ("traced", "second", "warm-repeat"):
+            (out / name).symlink_to((a.reuse_grouped / name).resolve(), target_is_directory=True)
+        (out / "single-reference").symlink_to(a.reuse_reference.resolve(), target_is_directory=True)
+    else:
+        pinned = ["--pin-inputs"] if a.pin_inputs else []
+        subprocess.run([*common, *pinned, "--out", str(out / "traced"), "--trace-first-part", "--next-part",
+                        str(selected[1]), str(out / "second"), "--next-part", str(selected[0]),
+                        str(out / "warm-repeat")], check=True)
+        subprocess.run([*common, "--out", str(out / "single-reference")], check=True)
     reports = {}
     tables = {}
     for name in ("traced", "second", "warm-repeat", "single-reference"):
@@ -194,7 +221,7 @@ def canary(a, out: Path) -> dict:
                     "corpus_meta": packs[index]["corpus_meta"], "scorer": fit["files"]["runtime/src/casmi/inverse/score.py"]}
         if any(result.get(key) != value for key, value in expected.items()):
             raise ValueError(f"the canary route {name} changed its checkpoint, runtime or physical pack")
-        if result["timing"]["pinned_inputs"] != (a.pin_inputs and name != "single-reference"):
+        if result["timing"].get("pinned_inputs", False) != (a.pin_inputs and name != "single-reference"):
             raise ValueError(f"the canary route {name} used a different input transfer mode")
         reports[name] = receipt.file_digest(path)
         scored = pl.read_parquet(checked(path.with_name("inverse.parquet"), result["outputs"]["inverse.parquet"]))
@@ -205,6 +232,7 @@ def canary(a, out: Path) -> dict:
     passed = parity_passed(comparisons)
     return {"checkpoint": checkpoint, "runtime": runtime, "plan": packs[0]["plan"], "parts": reports,
             "comparisons": comparisons, "passed": passed, "pinned_inputs": a.pin_inputs,
+            "reused_routes": a.reuse_grouped is not None,
             "mean_tolerance": {"absolute": MEAN_TOLERANCE, "relative": MEAN_TOLERANCE}}
 
 
@@ -260,7 +288,8 @@ def publish(a, out: Path) -> dict:
     queries = pl.read_parquet(checked(a.plan / "queries.parquet", spec["outputs"]["queries.parquet"]),
                               columns=["pop", "local", "input_qid", "qid"]).with_columns(pl.col("pop").cast(pl.String))
     checkpoint, runtime = terminal_fit(a)
-    gate = require_canary(a.canary, checkpoint, runtime, plan_digest)
+    gate = require_canary(a.canary, checkpoint, runtime, spec.get("canary_plan", plan_digest))
+    sample = sample_rows(a.plan, spec)
     pinned = json.loads(a.canary.read_text())["pinned_inputs"]
     scorer = json.loads((a.prepared / "manifest.json").read_text())["files"]["runtime/src/casmi/inverse/score.py"]
     regime = strict_regime(a.prepared, roster)
@@ -276,11 +305,11 @@ def publish(a, out: Path) -> dict:
             expected = {"roster": spec["roster"], "donors": spec["outputs"]["queries.parquet"],
                         "part": part, "runtime": runtime, "checkpoint": checkpoint, "plan": plan_digest,
                         "corpus_meta": corpus_meta, "scorer": scorer}
-            if any(found.get(k) != v for k, v in expected.items()) or found["timing"]["pinned_inputs"] != pinned:
+            if any(found.get(k) != v for k, v in expected.items()) or found["timing"].get("pinned_inputs", False) != pinned:
                 raise ValueError(f"inverse score slice has a different physical input: {root}")
             scores = pl.read_parquet(checked(root / "inverse.parquet", found["outputs"]["inverse.parquet"]),
                                      columns=["qid", "isomer_row", *FEATURES])
-            verify_rows(scores, part)
+            verify_rows(scores, part, sample)
             scores = scores.join(queries, on="qid", how="left", validate="m:1", maintain_order="left").select(*KEYS, *FEATURES)
             invalid += scores.filter(~pl.col("joint_mean").is_finite() | pl.col("joint_mean").is_null()).height
             top.append(top_rows(scores))
@@ -293,6 +322,8 @@ def publish(a, out: Path) -> dict:
         if sink is not None:
             sink.close()
     top_rows(pl.concat(top)).with_columns(pl.col("qid").cum_count().over("qid").alias("rank")).write_parquet(out / "top64.parquet")
+    if sample is not None:
+        os.link(checked(a.plan / "weights.parquet", spec["outputs"]["weights.parquet"]), out / "weights.parquet")
     return {"roster": spec["roster"], "plan": plan_digest, "counts": spec["counts"], "canary": gate,
             "scope_name": spec["scope_name"], "checkpoint": checkpoint, "runtime": runtime, "parts": members,
             "unsupported_joint_rows": invalid, "top_k": 64, "top_score": "joint_mean", "tie_break": "isomer_row",
@@ -311,6 +342,8 @@ def main() -> None:
     parser.add_argument("--max-block-pairs", type=int, default=64_000)
     parser.add_argument("--workers", type=int, default=2, choices=range(1, 5))
     parser.add_argument("--pin-inputs", action="store_true", help="use pinned prefetch for the grouped canary")
+    parser.add_argument("--reuse-grouped", type=Path, help="audit a preserved grouped canary")
+    parser.add_argument("--reuse-reference", type=Path, help="the preserved independent pageable reference")
     a = parser.parse_args()
     required = {"plan": ("roster",), "pack": ("plan", "recipe", "part"), "canary": ("packs", "prepared", "finished"),
                 "publish": ("plan", "scores", "prepared", "finished", "canary")}
@@ -318,6 +351,8 @@ def main() -> None:
         parser.error(f"{a.phase} requires {', '.join(required[a.phase])}")
     if a.phase == "pack" and a.part < 0:
         parser.error("a pack needs a nonnegative part index")
+    if (a.reuse_grouped is None) != (a.reuse_reference is None) or (a.reuse_grouped is not None and a.phase != "canary"):
+        parser.error("canary replay requires both saved grouped and reference inputs")
     if not 1 <= a.first_pairs <= a.max_pairs or not 1 <= a.max_block_pairs:
         parser.error("choose positive part and block bounds and a first-part bound within the part size")
     if a.out.exists():
