@@ -183,6 +183,10 @@ class GraphStore:
         """Heavy atoms of each row's structure (0 for an empty graph)."""
         return np.asarray(self.data[self.off[rows]], np.int64)
 
+    def take(self, rows: np.ndarray) -> GraphStore:
+        """These rows as a store in memory (row i = rows[i])."""
+        return GraphStore(*self.gather(rows))
+
     def gather(self, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """(records concatenated, their offsets) of these rows, in order."""
         starts = self.off[rows]

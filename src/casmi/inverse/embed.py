@@ -8,8 +8,9 @@ Catalogue structures are the isomer store's identity representatives, indexed de
 window is one contiguous dense range and every read is a slice. Their records are the inverse catalogue export's
 (`casmi.inverse.catalogue`: the exact fingerprint and legacy graph records of the database drawings, by database
 row), read in store order, which is database order up to a local permutation, so the reads are sequential.
-Structures outside the store (library-only rows, edit products, writes) are embedded by SMILES through the shared
-caches (`fp_cache`, `graph_cache`).
+Structures outside the store (library-only rows, edit products, writes) are embedded from the shared caches'
+records (`fp_cache`, `graph_cache`), which `prepare` stages: a row of those caches is a random read of tens of GB
+(a page fault a record, seconds a few thousand of them on a loaded host), done once outside the lease.
 
     uv run python -m casmi.inverse.embed prepare --pops enveda np DIR          # CPU, outside the lease
     uv run python -m casmi.inverse.embed embed DIR --ckpt CKPT                 # GPU (mlq)
@@ -21,7 +22,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import time
+from collections import deque
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -52,6 +58,7 @@ EXPORT = ROOT / "data/kaggle/casmi-inverse-catalogue-v1"
 BLOCK = 1 << 14  # molecules per loader item: 4 tower chunks of 4,096 (28 MB each collated), so workers x prefetch
 # items in flight stay under 1 GB; the export reads are memory-mapped CSR slices, cheap per call
 COMMIT = 64  # loader items between progress commits (1M molecules)
+IN_FLIGHT = 2  # embedded items queued for the writer (16 MB each) before the loop waits on it
 
 
 def offsets(lengths: np.ndarray) -> np.ndarray:
@@ -153,39 +160,75 @@ class CatalogueBlocks(Dataset):
         return {"item": i, "out": a, "n": b - a, "chunks": molecule_chunks(TOWER_SHAPE, fps, graphs, n, n)}
 
 
-class CachedBlocks(Dataset):
-    """Structures by their shared-cache rows (`prepare` resolves SMILES to rows), in graph-cache order."""
+class StoreBlocks(Dataset):
+    """Every row of in-memory stores (row i of both), in loader items of BLOCK rows."""
 
-    def __init__(self, fp_row: np.ndarray, graph_row: np.ndarray):
-        self.fp_row, self.graph_row = fp_row, graph_row
-        self.fps, self.graphs = FingerprintStore.cached(fp_cache()), GraphStore.cached(graph_cache())
-        self.order = np.argsort(graph_row, kind="stable")
-        self.items = [(a, min(a + BLOCK, len(fp_row))) for a in range(0, len(fp_row), BLOCK)]
+    def __init__(self, fps: FingerprintStore, graphs: GraphStore):
+        self.fps, self.graphs = fps, graphs
+        self.total = len(fps)
+        self.n_items = -(-self.total // BLOCK)
 
     def __len__(self) -> int:
-        return len(self.items)
+        return self.n_items
 
     def __getitem__(self, i: int) -> dict:
-        a, b = self.items[i]
-        sel = self.order[a:b]
-        return {"item": i, "pos": torch.from_numpy(sel), "n": b - a,
-                "chunks": molecule_chunks(TOWER_SHAPE, self.fps, self.graphs, self.fp_row[sel], self.graph_row[sel])}
+        a, b = i * BLOCK, min((i + 1) * BLOCK, self.total)
+        n = np.arange(a, b)
+        return {"item": i, "out": a, "n": b - a, "chunks": molecule_chunks(TOWER_SHAPE, self.fps, self.graphs, n, n)}
+
+
+def stage_records(fp_row: np.ndarray, graph_row: np.ndarray, path: Path) -> None:
+    """The shared caches' records of these rows as one file (row i = rows[i]), read where the reads cost nothing to a
+    lease. The caches are opened here, after the rows were resolved (resolving appends a miss to them)."""
+    fps = FingerprintStore.cached(fp_cache()).take(fp_row)
+    graphs = GraphStore.cached(graph_cache()).take(graph_row)
+    np.savez(path, fp_idx=fps.idx, fp_val=fps.val, fp_off=fps.off, graph_data=graphs.data, graph_off=graphs.off)
+
+
+def staged_records(path: Path) -> tuple[FingerprintStore, GraphStore]:
+    with np.load(path) as z:
+        return FingerprintStore(z["fp_idx"], z["fp_val"], z["fp_off"]), GraphStore(z["graph_data"], z["graph_off"])
+
+
+@dataclass
+class Pending:
+    """An item's embeddings on their way to pinned host memory; `ready` is recorded after the copy (None on the
+    CPU, where the copy is done)."""
+
+    host: torch.Tensor
+    ready: torch.cuda.Event | None
+
+    def numpy(self) -> np.ndarray:
+        if self.ready is not None:
+            self.ready.synchronize()
+        return self.host.numpy()
 
 
 class Embedder:
     """The tower forward compiled once for the static tower shape (CUDA-graph replays on the GPU), unit embeddings
-    returned in fp16. Records the time spent in the tower and the time waiting for collated items."""
+    returned in fp16 without waiting for them (`Pending`), so the device runs one item while the host queues the
+    next. Records the device time per item (CUDA events), the host time spent queueing, and the time waiting for
+    collated items."""
 
     def __init__(self, model, device):
         self.model, self.device = model, device
         self.molecules = joint_functions(model, amp_dtype(device), False, True)[0]
         self.d = model.cfg.d_embed
-        self.seconds = self.wait = 0.0
+        self.host_seconds = self.wait = 0.0
+        self.spans: list[tuple[torch.cuda.Event, torch.cuda.Event]] = []
         self.count = 0
 
+    def _event(self) -> torch.cuda.Event | None:
+        if self.device.type != "cuda":
+            return None
+        event = torch.cuda.Event(enable_timing=True)
+        event.record()
+        return event
+
     @torch.no_grad()
-    def __call__(self, chunks: list[tuple[torch.Tensor, int]]) -> torch.Tensor:
+    def __call__(self, chunks: list[tuple[torch.Tensor, int]]) -> Pending:
         t = time.perf_counter()
+        start = self._event()
         out = torch.empty(sum(c for _, c in chunks), self.d, device=self.device, dtype=torch.float16)
         a = 0
         for buf, c in chunks:
@@ -193,10 +236,14 @@ class Embedder:
             emb, _, _ = self.molecules(TOWER_SHAPE.views(buf.to(self.device, non_blocking=True)))
             out[a : a + c] = emb[:c]
             a += c
-        host = out.cpu()
-        self.seconds += time.perf_counter() - t
+        host = torch.empty(out.shape, dtype=out.dtype, pin_memory=start is not None)
+        host.copy_(out, non_blocking=True)
+        ready = self._event()
+        if start is not None:
+            self.spans.append((start, ready))
+        self.host_seconds += time.perf_counter() - t
         self.count += len(host)
-        return host
+        return Pending(host, ready)
 
     def items(self, ds: Dataset, workers: int):
         """The dataset's collated items, timing the waits for them."""
@@ -211,8 +258,71 @@ class Embedder:
             yield item
 
     def timings(self) -> dict:
-        return {"molecules": self.count, "tower_seconds": self.seconds, "loader_wait_seconds": self.wait,
-                "molecules_per_tower_second": self.count / max(self.seconds, 1e-9)}
+        """On the GPU, `tower_seconds` is the device time from each item's first chunk to its copy out (gaps the
+        host leaves inside an item included); on the CPU, the forward's wall time."""
+        if self.spans:
+            torch.cuda.synchronize(self.device)
+            tower = sum(a.elapsed_time(b) for a, b in self.spans) / 1e3
+        else:
+            tower = self.host_seconds
+        return {"molecules": self.count, "tower_seconds": tower, "host_queue_seconds": self.host_seconds,
+                "loader_wait_seconds": self.wait, "molecules_per_tower_second": self.count / max(tower, 1e-9)}
+
+
+class RowWriter:
+    """Writes embedded items into rows of a .npy file from one thread, in submission order, so the loop goes on to
+    the next item while an item is written (B0 spent ~110 s of its 615 s writing 22.8 GB in the loop). Each item's
+    `commit` runs after its write and every earlier one is on disk (`fdatasync`). At most IN_FLIGHT items wait."""
+
+    def __init__(self, path: Path, header: int, row_bytes: int):
+        self.fd = os.open(path, os.O_WRONLY)
+        self.header, self.row_bytes = header, row_bytes
+        self.pool = ThreadPoolExecutor(1, thread_name_prefix="row-writer")
+        self.pending: deque[Future] = deque()
+        self.write_seconds = self.blocked_seconds = 0.0
+        self.failed = False  # set by a failed write: no later item is written or committed past it
+
+    def __enter__(self) -> RowWriter:
+        return self
+
+    def put(self, row: int, item: Pending, commit: Callable[[], None] | None = None) -> None:
+        t = time.perf_counter()
+        while len(self.pending) >= IN_FLIGHT:
+            self.pending.popleft().result()
+        self.blocked_seconds += time.perf_counter() - t
+        self.pending.append(self.pool.submit(self._write, row, item, commit))
+
+    def _write(self, row: int, item: Pending, commit: Callable[[], None] | None) -> None:
+        if self.failed:
+            raise RuntimeError("an earlier write failed")
+        try:
+            view = memoryview(np.ascontiguousarray(item.numpy())).cast("B")
+            t = time.perf_counter()
+            at, done = self.header + row * self.row_bytes, 0
+            while done < len(view):
+                done += os.pwrite(self.fd, view[done:], at + done)
+            if commit is not None:
+                os.fdatasync(self.fd)
+                commit()
+            self.write_seconds += time.perf_counter() - t
+        except BaseException:
+            self.failed = True
+            raise
+
+    def __exit__(self, kind, *_) -> None:
+        try:
+            if kind is None:
+                t = time.perf_counter()
+                while self.pending:
+                    self.pending.popleft().result()
+                os.fdatasync(self.fd)
+                self.blocked_seconds += time.perf_counter() - t
+        finally:
+            self.pool.shutdown(cancel_futures=True)
+            os.close(self.fd)
+
+    def timings(self) -> dict:
+        return {"write_seconds": self.write_seconds, "loop_blocked_on_writes_seconds": self.blocked_seconds}
 
 
 def embed_catalogue(embedder: Embedder, dense: Dense, export: Export, ranges: np.ndarray, out: Path, workers: int,
@@ -228,19 +338,38 @@ def embed_catalogue(embedder: Embedder, dense: Dense, export: Export, ranges: np
     if path.exists() and not progress.exists():
         raise ValueError(f"{path} exists without its progress record")
     emb = np.lib.format.open_memmap(path, mode="r+" if progress.exists() else "w+", dtype=np.float16,
-                                    shape=(total, embedder.d))
+                                    shape=(total, embedder.d))  # creates the file, or checks its header
     if emb.shape != (total, embedder.d) or emb.dtype != np.float16:
         raise ValueError(f"{path} has shape {emb.shape} {emb.dtype}")
+    header = emb.offset
+    del emb
     ds = CatalogueBlocks(dense, export, ranges, state["items"])
     started = time.perf_counter()
-    for item in embedder.items(ds, workers):
-        emb[item["out"] : item["out"] + item["n"]] = embedder(item["chunks"]).numpy()
-        done = item["item"] + 1
-        if done % COMMIT == 0 or done == ds.n_items:
-            emb.flush()
-            progress.write_text(json.dumps(state | {"items": done}) + "\n")
-    emb.flush()
-    return {"rows": total, "items": ds.n_items, "resumed_at": state["items"], "seconds": time.perf_counter() - started}
+    with RowWriter(path, header, embedder.d * 2) as writer:
+        for item in embedder.items(ds, workers):
+            done = item["item"] + 1
+            commit = None
+            if done % COMMIT == 0 or done == ds.n_items:
+                def commit(done=done):
+                    write_durably(progress, json.dumps(state | {"items": done}) + "\n")
+            writer.put(item["out"], embedder(item["chunks"]), commit)
+    return {"rows": total, "items": ds.n_items, "resumed_at": state["items"], "seconds": time.perf_counter() - started,
+            **writer.timings()}
+
+
+def write_durably(path: Path, text: str) -> None:
+    """Replaces `path` with `text` atomically and durably: a crash leaves the old content or the new."""
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("w") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def checkpoint_digest(path: Path) -> str:
@@ -269,9 +398,9 @@ def out_rows(ranges: np.ndarray, dense: np.ndarray) -> np.ndarray:
 
 def prepare(roster_dir: Path, pops: list[str], out: Path, qids: np.ndarray | None = None, workers: int = 4) -> None:
     """Everything the GPU job reads, staged outside it: the bags (`qids` of `pops`, default all) with their scans'
-    spectrum rows, the dense ranges to embed (their +-ppm windows and truth formulas), and the shared-cache rows of
-    their roster rows outside the catalogue (computing a cache miss here, not in the lease). Checks that every
-    catalogue row of their provenance is covered."""
+    spectrum rows, the dense ranges to embed (their +-ppm windows and truth formulas), and their roster rows outside
+    the catalogue with their shared-cache rows (a cache miss computed here, not in the lease) and records
+    (`stage_records`). Checks that every catalogue row of their provenance is covered."""
     out.mkdir(parents=True, exist_ok=True)
     with Scope() as scope:
         roster = Roster.open(roster_dir)
@@ -295,6 +424,7 @@ def prepare(roster_dir: Path, pops: list[str], out: Path, qids: np.ndarray | Non
         others = pl.DataFrame([smiles]).with_row_index("other").with_columns(
             fp_row=pl.Series(fp_cache().rows(smiles, workers=workers)),
             graph_row=pl.Series(graph_cache().rows(smiles, workers=workers)))
+        stage_records(others["fp_row"].to_numpy(), others["graph_row"].to_numpy(), out / "other_records.npz")
         n_scans = bags["scans"].list.len().to_numpy()
         bags = bags.with_columns(scan_lo=pl.Series(offsets(n_scans)[:-1]), scan_hi=pl.Series(offsets(n_scans)[1:]))
         np.save(out / "ranges.npy", ranges)
@@ -315,19 +445,18 @@ def embed(d: Path, ckpt: Path, device: torch.device, workers: int, export_root: 
         roster = Roster.open(prep["roster"])
         export = Export(export_root, roster.store.meta["database"]["sha256"])
         ranges = np.load(d / "ranges.npy")
-        others = pl.read_parquet(d / "other.parquet")
+        fps, graphs = staged_records(d / "other_records.npz")
         bags = pl.read_parquet(d / "bags.parquet")
         digest = checkpoint_digest(ckpt)
         model, cfg = load_inverse(ckpt, device)
         embedder = Embedder(model, device)
         timings = {"catalogue": embed_catalogue(embedder, Dense(roster.store), export, ranges, d, workers, digest)}
         t = time.perf_counter()
-        other = np.empty((others.height, embedder.d), np.float16)
-        if others.height:
-            for item in embedder.items(CachedBlocks(others["fp_row"].to_numpy(), others["graph_row"].to_numpy()), workers):
-                other[item["pos"].numpy()] = embedder(item["chunks"]).numpy()
+        other = np.empty((len(fps), embedder.d), np.float16)
+        for item in embedder.items(StoreBlocks(fps, graphs), workers):
+            other[item["out"] : item["out"] + item["n"]] = embedder(item["chunks"]).numpy()
         np.save(d / "other.npy", other)
-        timings["other"] = {"rows": others.height, "seconds": time.perf_counter() - t}
+        timings["other"] = {"rows": len(fps), "seconds": time.perf_counter() - t}
         t = time.perf_counter()
         scans = bags["scans"].explode().to_numpy().astype(np.int64)
         np.save(d / "spectra.npy", embed_spectra(model, SpectrumStore(), scans, cfg["max_peaks"], device).cpu().numpy())

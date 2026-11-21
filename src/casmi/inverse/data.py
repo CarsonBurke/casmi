@@ -117,13 +117,18 @@ class FingerprintStore:
         """Entries per row."""
         return self.off[rows + 1] - self.off[rows]
 
-    def gather(self, rows: np.ndarray) -> FingerprintRows:
-        """Arbitrary rows, vectorised over the CSR arrays."""
+    def take(self, rows: np.ndarray) -> FingerprintStore:
+        """These rows as a store in memory (row i = rows[i]), vectorised over the CSR arrays."""
         starts = self.off[rows]
         lens = self.off[rows + 1] - starts
-        out_off = np.concatenate([[0], np.cumsum(lens)[:-1]]).astype(np.int64)
-        pos = np.arange(int(lens.sum()), dtype=np.int64) + np.repeat(starts - out_off, lens)
-        return FingerprintRows.from_lengths(self.idx[pos], self.val[pos], lens)
+        off = np.concatenate([[0], np.cumsum(lens)]).astype(np.int64)
+        pos = np.arange(int(off[-1]), dtype=np.int64) + np.repeat(starts - off[:-1], lens)
+        return FingerprintStore(np.asarray(self.idx[pos]), None if self.val is None else np.asarray(self.val[pos]), off)
+
+    def gather(self, rows: np.ndarray) -> FingerprintRows:
+        """Arbitrary rows as model entries."""
+        part = self.take(rows)
+        return FingerprintRows.from_lengths(part.idx, part.val, np.diff(part.off))
 
 
 def collate_fingerprints(fps: list[tuple[np.ndarray, np.ndarray]]) -> FingerprintRows:
