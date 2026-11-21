@@ -54,6 +54,11 @@ def queries(args):
     q = read_queries(args.test / "queries.parquet").sort("qid").slice(args.start, args.stop - args.start)
     if q["qid"].to_list() != list(range(args.start, args.stop)):
         raise ValueError("the tranche must match the original blinded query ordinals")
+    selected = getattr(args, "query_ids", None)
+    if selected is not None:
+        q = q.filter(pl.col("qid").is_in(selected.implode()))
+        if q.is_empty():
+            raise ValueError("the native range contains no selected development queries")
     return q, SpectrumStore(args.test / "spectra_store")
 
 

@@ -8,9 +8,10 @@ import polars as pl
 import pytest
 
 from casmi.cache import KeyIndex, key_hashes
+from casmi import receipt
 from scripts.bench.incumbent_blocks import packed_reader, save_block
 from scripts.bench.incumbent_compare import issued_rr
-from scripts.bench.incumbent_projection import catalogue_rows, panel_answers
+from scripts.bench.incumbent_projection import catalogue_rows, development_ids, panel_answers
 from scripts.bench.incumbent_replay import ordered_lookup
 from scripts.bench.series import c2_fit_rows
 
@@ -94,3 +95,52 @@ def test_native_query_order_maps_by_molecule_id(tmp_path: Path):
     issued = pl.DataFrame({"qid": pl.Series([0, 1], dtype=pl.UInt32), "smiles": [["CC"], ["C"]]})
     keys = pl.DataFrame({"smiles": ["CC", "C"], "key": ["truth_b", "truth_a"]})
     assert issued_rr(mapped, issued, keys)["rank"].to_list() == [1, 1]
+
+
+def test_forward_slice_accepts_sparse_signed_development_queries(tmp_path):
+    from scripts.bench.refit_panel_forward import PanelSlice
+
+    test = tmp_path / "bench/np-series/input-v1/input"
+    membership = tmp_path / "bench/series-guard/confirmation-v1"
+    work, rankers = tmp_path / "work", tmp_path / "rank"
+    for path in (test, membership, work / "prepare", work / "shortlist", rankers / "fit-guided"):
+        path.mkdir(parents=True)
+    native = pl.DataFrame({"qid": pl.Series([0, 1, 2], dtype=pl.UInt32), "molecule_id": ["b", "a", "c"],
+                           "mol_id": [200, 100, 300], "spectra": [[7], [8], [9, 10]]})
+    native.write_parquet(test / "queries.parquet")
+    pl.DataFrame({"qid": pl.Series([0, 1, 2], dtype=pl.UInt32), "molecule_id": ["a", "b", "c"]}).write_parquet(
+        test.parent / "answers.parquet")
+    pl.DataFrame({"arm": ["np-series"] * 3, "panel_qid": pl.Series([0, 1, 2], dtype=pl.UInt32),
+                  "role": ["confirmation", "dev", "dev"]}).write_parquet(membership / "members.parquet")
+    receipt.write(test.parent / "manifest.json", {"outputs": {
+        "answers.parquet": receipt.file_digest(test.parent / "answers.parquet"),
+        "input/queries.parquet": receipt.file_digest(test / "queries.parquet"),
+    }})
+    receipt.write(membership / "manifest.json", {
+        "inputs": {str(test.parent / "manifest.json"): receipt.file_digest(test.parent / "manifest.json")},
+        "outputs": {"members.parquet": receipt.file_digest(membership / "members.parquet")},
+    })
+    ids, source = development_ids(tmp_path, "np-series", test)
+    assert ids.to_list() == [0, 2]
+    receipt.write(rankers / "fit-guided/manifest.json", {})
+    model = receipt.file_digest(rankers / "fit-guided/manifest.json")
+    binding = {"query_input": receipt.file_digest(test.parent / "manifest.json"), "query_range": [0, 3],
+               "reference": {}, "runtime": {}, "development": source}
+    shortlist = work / "shortlist/shortlist.parquet"
+    prepared = work / "prepare/queries.parquet"
+    pl.DataFrame({"qid": [0, 2], "ik14": ["a", "c"], "smiles": ["CO", "CC"]}).write_parquet(shortlist)
+    receipt.write(shortlist.parent / "complete.json", binding | {"phase": "shortlist", "metrics": {"ranker": model},
+                  "outputs": {shortlist.name: receipt.file_digest(shortlist)}})
+
+    def prepare(frame):
+        frame.write_parquet(prepared)
+        receipt.write(prepared.parent / "complete.json", binding | {
+            "phase": "prepare", "outputs": {prepared.name: receipt.file_digest(prepared)}})
+
+    prepare(native.filter(pl.col("qid").is_in(ids.implode())))
+    panel = PanelSlice.open(tmp_path, "np-series", work, rankers)
+    assert panel.query_spectra() == {0: [7], 2: [9, 10]}
+    assert panel.binding["development"] == source
+    prepare(native)
+    with pytest.raises(ValueError, match="frozen blinded acquisition bags"):
+        PanelSlice.open(tmp_path, "np-series", work, rankers)

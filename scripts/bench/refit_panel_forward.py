@@ -23,6 +23,7 @@ from casmi.forward.train import TrainConfig
 from casmi.molstore import MolStore, mol_cache
 from casmi.queries import read_queries
 from casmi.spectra import SpectrumStore
+from scripts.bench.incumbent_projection import development_ids
 from scripts.bench.refit_forward_scores import stage_native
 from scripts.bench.refit_rank_data import DRAWINGS, KEYS, read_manifest, require_file
 
@@ -48,8 +49,12 @@ class PanelSlice:
         shortlist = work / "shortlist/complete.json"
         p, s = (json.loads(path.read_text()) for path in (prepare, shortlist))
         sources = {name: p[name] for name in ("query_input", "query_range", "reference", "runtime")}
+        selected = None
+        if "development" in p:
+            selected, sources["development"] = development_ids(data, arm, source / "input")
         if (p["phase"] != "prepare" or s["phase"] != "shortlist"
                 or p["query_input"] != receipt.file_digest(source_manifest)
+                or ("development" in s) != ("development" in p)
                 or any(s.get(name) != sig for name, sig in sources.items())
                 or s["metrics"]["ranker"] != receipt.file_digest(rankers / "fit-guided/manifest.json")):
             raise ValueError("the held shortlist does not bind the frozen input slice and clean guided ranker")
@@ -58,7 +63,13 @@ class PanelSlice:
         queries = pl.read_parquet(query_file, columns=list(QUERY_COLUMNS))
         start, stop = sources["query_range"]
         frozen = read_queries(original).sort("qid").slice(start, stop - start).select(*QUERY_COLUMNS)
-        if queries["qid"].to_list() != list(range(start, stop)) or not queries.equals(frozen):
+        if frozen["qid"].to_list() != list(range(start, stop)):
+            raise ValueError("the slice falls outside the frozen blinded acquisition order")
+        if selected is not None:
+            if p["development"] != sources["development"]:
+                raise ValueError("the slice references a different development selector")
+            frozen = frozen.filter(pl.col("qid").is_in(selected.implode()))
+        if not queries.equals(frozen):
             raise ValueError("the slice does not preserve the frozen blinded acquisition bags")
         roster = require_file(shortlist.parent / "shortlist.parquet", s["outputs"]["shortlist.parquet"])
         candidates = pl.read_parquet(roster, columns=list(DRAWINGS))

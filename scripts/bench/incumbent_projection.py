@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 
@@ -22,6 +23,39 @@ def panel_answers(test: Path) -> pl.DataFrame:
     if len(out) != len(membership) or out["key"].null_count() or out["panel_qid"].n_unique() != len(out):
         raise ValueError("the native query IDs do not map one-to-one to panel membership")
     return out
+
+
+def development_ids(data: Path, arm: str, test: Path) -> tuple[pl.Series, dict]:
+    from casmi.queries import read_queries
+
+    def digest(path: Path) -> dict:
+        with path.open("rb") as stream:
+            return {"bytes": path.stat().st_size, "sha256": hashlib.file_digest(stream, "sha256").hexdigest()}
+
+    root = data / "bench/series-guard/confirmation-v1"
+    membership = root / "members.parquet"
+    member_manifest = root / "manifest.json"
+    answers = test.parent / "answers.parquet"
+    member_binding = json.loads(member_manifest.read_text())
+    panel = test.parent / "manifest.json"
+    prior = [sig for path, sig in member_binding["inputs"].items()
+             if Path(path).parts[-4:] == ("bench", arm, test.parent.name, panel.name)]
+    membership_id, answers_id = digest(membership), digest(answers)
+    if (membership_id != member_binding["outputs"][membership.name] or prior != [digest(panel)] or
+            answers_id != json.loads(panel.read_text())["outputs"][answers.name]):
+        raise ValueError("the development selector requires the frozen answers and role membership")
+    roles = pl.read_parquet(membership, columns=["arm", "panel_qid", "role"]).filter(pl.col("arm") == arm)
+    owners = pl.read_parquet(answers, columns=["qid", "molecule_id"]).rename({"qid": "panel_qid"})
+    native = read_queries(test / "queries.parquet").select("qid", "molecule_id")
+    if len(roles) != len(owners) or len(native) != len(owners):
+        raise ValueError("the role and native identity tables address different populations")
+    mapped = (roles.join(owners, on="panel_qid", how="left", validate="1:1")
+              .join(native, on="molecule_id", how="left", validate="1:1"))
+    if mapped["qid"].null_count() or set(mapped["role"]) != {"dev", "confirmation"}:
+        raise ValueError("the confirmation roles lack a complete native query mapping")
+    return mapped.filter(pl.col("role") == "dev")["qid"].sort(), {
+        "membership": digest(member_manifest), "answers": answers_id, "role": "dev",
+    }
 
 
 def catalogue_rows(roster, scored, store):

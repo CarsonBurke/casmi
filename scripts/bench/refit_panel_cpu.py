@@ -11,6 +11,7 @@ from pathlib import Path
 import incumbent_replay as w1
 import polars as pl
 from incumbent_compare import compare
+from incumbent_projection import development_ids
 
 IDENTITY = (*w1.KEYS, "smiles")
 WHOLE_SOURCE_MANIFEST = "series-guard/wfsr-tuebingen-v2/manifest.json"
@@ -147,7 +148,7 @@ def run(args, out: Path) -> dict:
         reference = args.data / "tmp/bench_20261120/incumbent" / args.arm / f"{args.start:05d}-{args.stop:05d}/prepare"
         archived = reference / "complete.json"
         binding = json.loads(archived.read_text()) if archived.is_file() else None
-        if binding is not None and binding["reference"] == args.reference_signature:
+        if args.query_ids is None and binding is not None and binding["reference"] == args.reference_signature:
             if binding["phase"] != "prepare" or binding["query_range"] != [args.start, args.stop]:
                 raise ValueError("archived base retrieval covers a different serving query slice")
             archived_runtime = binding.get("runtime", {}).get("w1")
@@ -212,6 +213,7 @@ def main() -> None:
     p.add_argument("--stop", required=True, type=int)
     p.add_argument("--workers", type=int, default=2, choices=range(1, 9))
     p.add_argument("--forward", action="store_true", help="rank with the staged F and peak-readout tables")
+    p.add_argument("--development", action="store_true", help="read only signed development bags within the native range")
     a = p.parse_args()
     if not 0 <= a.start < a.stop <= 2000:
         p.error("query coverage falls outside this held panel")
@@ -246,6 +248,9 @@ def main() -> None:
             raise ValueError("the serving references and donor fits use different held-source guards")
     sources = {"query_input": a.query_input, "reference": a.reference_signature, "query_range": [a.start, a.stop],
                "runtime": a.runtime}
+    a.query_ids = None
+    if a.development:
+        a.query_ids, sources["development"] = development_ids(a.data, a.arm, a.test)
     parents, checked = {}, set()
     for name in PARENTS[a.phase]:
         complete = a.work / name / "complete.json"

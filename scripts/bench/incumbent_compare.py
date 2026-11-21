@@ -30,6 +30,9 @@ def compare(args, out, *, with_writer: bool = True, with_forward: bool = True) -
 
     root = args.work
     bags = panel_answers(args.test).filter(pl.col("qid").is_between(args.start, args.stop - 1))
+    selected = getattr(args, "query_ids", None)
+    if selected is not None:
+        bags = bags.filter(pl.col("qid").is_in(selected.implode()))
     stage1 = pl.read_parquet(root / "shortlist/stage1.parquet", columns=["qid", "ik14", "smiles", "score"])
     stage2 = pl.read_parquet(root / "rank-stage2/stage2.parquet", columns=stage1.columns)
     shortlist = pl.read_parquet(root / "shortlist/shortlist.parquet", columns=["qid", "ik14", "formula", "smiles"])

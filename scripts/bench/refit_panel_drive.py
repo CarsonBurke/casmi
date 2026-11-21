@@ -16,7 +16,12 @@ from scripts.bench.refit_evidence_run import REFIT_PRIORITY, ROOT, read_part, sc
 
 
 def panel_cpu(a, work: Path, phase: str, *extra) -> None:
-    if (work / phase / "complete.json").is_file():
+    signed = work / phase / "complete.json"
+    if signed.is_file():
+        previous = json.loads(signed.read_text())
+        if (previous["phase"] != phase or previous["query_range"] != [a.start, a.stop] or
+                ("development" in previous) != a.development):
+            raise ValueError(f"{signed} addresses a different query selection")
         return
     runtime = a.data / "tmp/bench_20261120/incumbent/runtime-w1/src"
     command = scoped("scripts.bench.refit_panel_cpu")
@@ -24,6 +29,8 @@ def panel_cpu(a, work: Path, phase: str, *extra) -> None:
     command[-2:] = [str(ROOT / "scripts/bench/refit_panel_cpu.py")]
     argv = [phase, "--data", a.data, "--work", work, "--arm", a.arm, "--start", a.start, "--stop", a.stop,
             "--workers", a.workers, "--rankers", a.rankers, "--reference", a.reference, "--hits", a.hits, *extra]
+    if a.development:
+        argv.append("--development")
     subprocess.run([*command, *map(str, argv)], cwd=ROOT, check=True)
 
 
@@ -31,6 +38,7 @@ def inverse(a, phase: str, roster: Path) -> float:
     work = a.work / "inverse-work" / phase
     out = a.work / phase
     if (out / "complete.json").is_file():
+        panel_cpu(a, a.work, phase)
         charges = json.loads((work / "cost.json").read_text())
         return charges["leased_gpu_s"]
     queries = a.work / "prepare/queries.parquet"
@@ -141,6 +149,7 @@ def main() -> None:
         p.add_argument(f"--{name}", required=True, type=Path)
     p.add_argument("--forward-weights", type=Path)
     p.add_argument("--prepared-fit", type=Path, help="score with the fit’s sealed source")
+    p.add_argument("--development", action="store_true", help="read only signed development bags within the native range")
     p.add_argument("--workers", type=int, default=2, choices=range(1, 9))
     a = p.parse_args()
     if not 0 <= a.start < a.stop <= 2000:
@@ -166,6 +175,8 @@ def main() -> None:
                    "guided_fit": receipt.file_digest(a.rankers / "fit-guided/manifest.json")}
         if a.prepared_fit is not None:
             binding["inverse_runtime"] = receipt.file_digest(a.prepared_fit / "manifest.json")
+        if a.development:
+            binding["development"] = True
         manifest = a.work / "controller-inputs.json"
         if manifest.exists() and json.loads(manifest.read_text()) != binding:
             raise ValueError("this held-panel work directory belongs to different weights or bags")
