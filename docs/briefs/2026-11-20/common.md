@@ -65,7 +65,8 @@ not just the layers. Earlier "one model" plans in this repo are `docs/one.md` an
 **Decision: CASMI 2022 (H1) is retired. Do not use it as a gate, a development panel or a target; no further reads.**
 H1 is Orbitrap QE-HF at NCE 35/45/65 with no eV values on any scan, half its scans negative mode, 49% of queries
 on Na/NH4/formate/Cl adducts, and larger molecules (median 29 heavy atoms; training median 23). The hidden test is
-timsTOF at 20/40/60 eV, about 79% [M+H]+, about 230 peaks per scan, close to Enveda-180's acquisition. Internal
+timsTOF at 20/40/60 eV, about 79% [M+H]+, about 230 peaks per scan, close to Enveda-180's acquisition (WRONG: these describe
+the visible rehearsal, not the private set; see "the hidden test is unprofiled" below). Internal
 e180 C2 has no catalogue shortcut (prior alone .023) yet W1 scores .840 and F .745 there. So H1's .37 mixes
 acquisition shift (adduct, polarity, energy, instrument), size and selection, and its cause is open; it is not a
 direct estimate of the hidden-set deficit. What carries over from H1: our internal panels are inflated by catalogue
