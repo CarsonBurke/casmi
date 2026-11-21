@@ -996,8 +996,13 @@ def test_an_augmented_run_hands_its_training_collates_the_acquisition(kdirs, mon
     target.write_text(json.dumps({"log10_rmin": {"0.1": -3.0, "0.9": -1.0}, "peaks": {"0.1": 10, "0.9": 100}}))
     cfg = OConfig(**whole | {"acquire": str(tmp_path / "acq"), "acquire_target": str(target), "acquire_broad": 0.25})
     inp = otrain.inputs(cfg, log=lambda _: None)
-    assert inp.acquire.prior.broad == 0.25 and inp.acquire.prior.floor == {0.1: -3.0, 0.9: -1.0}
     assert inp.acquire.curve.shape == (len(ps.off) - 1, len(aq.GRID))
+    want = aq.Prior.matched(json.loads(target.read_text()), inp.acquire.curve, np.flatnonzero(np.asarray(ps.kept)),
+                            broad=0.25, seed=cfg.seed)
+    assert inp.acquire.prior.broad == 0.25 and inp.acquire.prior.seed == cfg.seed
+    np.testing.assert_array_equal(inp.acquire.prior.floor_cdf, want.floor_cdf)
+    np.testing.assert_array_equal(inp.acquire.prior.cap_sf, want.cap_sf)
+    assert inp.acquire.prior.floor_cdf[0] < 1  # the target is floored: the matched part draws floors
     shapes = (*([inp.plan.nll_shape] if inp.plan.nll_shape is not None else []), *inp.plan.comb_shapes)
     for c in otrain.Run.collates(SimpleNamespace(inp=inp, cfg=inp.cfg), shapes):
         assert c.acquire is inp.acquire and c.spectra is inp.spectra and c.raw is inp.raw_peaks
