@@ -332,3 +332,13 @@ Rules:
    the job needs, and CPU-s. Random access into stores on compressed btrfs must be sorted or marked random-access.
 5. Make-fast starts from the measured whole-machine bottleneck (memory pressure, I/O, CPU, queue), not from the
    component that is easiest to profile.
+
+## Architecture test result: evidence + a separately set prior does not match the trees (omni-full, interim; strict)
+On bench v3 dev against stage2_q: free trees over evidence and prior inputs -.004 [-.014, +.005]; two additive terms
+fitted jointly -.023; evidence plus a standalone prior with one weight -.066 (log popularity -.097). The useful prior is
+learned against what evidence leaves unexplained, and the evidence x prior interaction is worth ~.02 (e180 C2, where the
+prior alone is uninformative: a tie-break among spectrally close rivals, not selection learning). On the clean Enveda
+block the interaction is also +.036 [+.018, +.057]. So the target architecture's decision layer is a learned joint
+readout over evidence and a few explicit prior inputs, not evidence + beta * log prior; board probes calibrate it rather
+than set beta. Membership/popularity-balanced weighting (dataidea #1) is closed for now: -.014 overall on dev, +.000 on
+the clean block (125 of 128 truths unannotated); it moves rankings only where rivals are dense in annotated compounds.
