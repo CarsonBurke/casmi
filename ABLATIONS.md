@@ -24018,3 +24018,23 @@ Fitted q weights by fold:
   - Of the unrelated losses whose truth has a same-mode replicate, at least half are corroborated scorer losses.
   - Unrelated winners carry more literature than related winners (median log_pc_literature gap larger by at least .5). These are prior-driven scorer losses, not records.
   - My count of unrelated top rivals on pub C2 will land within ±25% of npchem's 97 for omni_total, and the count will differ under S2o-nbL.
+
+**Result: pub's unrelated top-rival losses are about a third record noise and about two-fifths corroborated scorer losses; npchem's "pub-records effect" holds only in part** (`pubnoise.py` → `pubnoise/{queries.parquet, report.json}`, `pubnoise.log`; pre-registration fa928e1). Regime as registered: bench v3 dev pub, truth among the rows. Thresholds come from the truth-won control over all pub classes: E1 p10 .64, median .96, explained p10 .57. Host: about 30 CPU-s, peak 1.9 GiB; no GPU. A first run counted missing rival references (NaN) as matches, because polars orders NaN above every number. Every number below is from the fixed run.
+- **Counts (fourth prediction holds).** omni_total's top rival is unrelated on 97 of 769 pub C2 queries, npchem's count exactly; 95 of them are losses, at RR .035. Under strict S2o-nbL + 2q the count is 78; 50 are losses, at RR .144. C1: 23 / 10 of 136; C3: 48 / 28 of 435.
+- **Label-noise excess (first prediction fails on the point estimate).** The registered rival-noise + record-noise rate minus the truth-won control's, pub C2:
+  - omni_total: .363 [.25, .48];
+  - S2o-nbL: .322 [.18, .46];
+  - related-rival losses: .035 / .037, both intervals across 0.
+  - Post hoc, flagging only those not corroborated by any replicate: .243 [.13, .35] (omni_total) and .174 [.05, .31] (S2o-nbL).
+  - No unrelated loss is rival-noise. 2–3% of unrelated rivals are corpus molecules, and none matches the query better than the truth's replicates.
+- **What the excess is.** A record-level fit, not a swapped structure:
+  - The truth formula explains less than the control's p10 on 40% (omni_total) / 47% (S2o-nbL) of unrelated losses, against 7.5–10.5% of won queries.
+  - Precursor error above 10 ppm against the truth formula: 19% / 14%, against 1.5% / 5.8%.
+  - Truth and rival share the formula, so neither number can show a wrong structure. They show spectra whose formula or adduct assignment is doubtful.
+- **Corroborated scorer losses (second prediction holds).** 43% (omni_total) / 44% (S2o-nbL) of unrelated losses have a replicate of the truth molecule at or above the control's median similarity. That matches won queries (38–39%).
+  - Given any same-mode replicate, the rate is .57 / .60.
+  - Corroborated by another library's replicate (≥ .988): 18%, against 19–24% of won queries.
+  - These labels are as well corroborated as the labels of queries the scorer gets right. Their losses are the scorer's.
+- **Third prediction fails, in the opposite direction.** Unrelated winners carry less literature than the truth: median log_pc_literature gap −1.8 (omni_total) / −1.0 (S2o-nbL), against −1.8 / 0 for related losses. Unrelated wins are not prior-driven.
+- **Size.** Fixing all 50 S2o-nbL unrelated losses would add at most .056 to pub C2 RR. The record-noise excess accounts for roughly .01–.018 of that.
+- **Verdict.** The unrelated half of omni's pub losses is enriched for doubtful records: about a quarter to a third excess noise, from formula fit and precursor error. About two-fifths have labels corroborated as often as won queries, so those are true scorer losses that literature does not explain. On np C2, npchem's 11 of 113 are too few to read this way.
