@@ -82,6 +82,7 @@ from rdkit import Chem, RDLogger
 from rdkit.Chem import rdFingerprintGenerator
 from rdkit.Chem.rdMolDescriptors import CalcMolFormula
 
+from casmi import chem
 from casmi.chem import (
     ELEMENT_INDEX,
     ELEMENT_MASSES,
@@ -93,7 +94,6 @@ from casmi.chem import (
     metric_key,
     parse_formula,
 )
-from casmi.eval import candidates
 from casmi.eval.candidates import label_truth
 from casmi.fingerprint_bits import _bits, _similarity
 from casmi.fingerprint_bits import _popcount as _popcount
@@ -793,14 +793,9 @@ CHUNK = 1 << 23  # rows per pass of a whole-store scan
 
 
 def metric_keys_of(smiles: list[str], workers: int = 1) -> np.ndarray:
-    """`casmi.chem.metric_key` of each SMILES (S14; empty where RDKit gives none), through the cross-run key cache
-    (`casmi.eval.candidates.metric_keys`)."""
-    if not smiles:
-        return np.zeros(0, "S14")
-    keys = candidates.metric_keys(list(smiles), workers)
-    found = pl.DataFrame({"smiles": smiles}, schema={"smiles": pl.String}).join(
-        keys, on="smiles", how="left", maintain_order="left")["key"].fill_null("")
-    return np.asarray(found.to_list(), "S14")
+    """`casmi.chem.metric_key` of each SMILES (S14; empty where RDKit gives none), through the project-wide key store
+    (`casmi.chem.metric_keys`)."""
+    return chem.metric_keys(smiles, workers)
 
 
 def split_identity(splits: Path, corpus: Path = CORPUS) -> dict:

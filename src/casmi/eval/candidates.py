@@ -19,8 +19,8 @@ import duckdb
 import numpy as np
 import polars as pl
 
-from casmi.cache import CACHE, cached_values
-from casmi.chem import metric_key, parse_adduct, parse_formula
+from casmi import chem
+from casmi.chem import parse_adduct, parse_formula
 from casmi.data.library import reference_structures
 from casmi.exclusions import Exclusions
 from casmi.queries import read_queries
@@ -28,7 +28,6 @@ from casmi.structure.digests import skeletons
 
 ROOT = Path(__file__).resolve().parents[3]
 DB = ROOT / "data/db/structures.parquet"
-KEY_CACHE = CACHE / "metric_keys_nostereo"
 
 
 def query_masses(queries: pl.DataFrame, meta: pl.DataFrame) -> pl.DataFrame:
@@ -68,13 +67,13 @@ def eval_masses(queries: pl.DataFrame, meta: pl.DataFrame, seed: int = 0) -> pl.
     return masses.select("qid", pl.Series("query_mass", query_mass))
 
 
-def _keys(smiles: list[str]) -> list[tuple[str | None]]:
-    return [(metric_key(s),) for s in smiles]
-
-
 def metric_keys(smiles: list[str], workers: int) -> pl.DataFrame:
-    """(smiles, key): metric keys, cached across runs (`casmi.cache.cached_values`)."""
-    return cached_values(KEY_CACHE, smiles, _keys, {"key": pl.String}, workers)
+    """(smiles, key) of each distinct entry of `smiles`: metric keys (null where RDKit gives none) from the
+    project-wide key store (`casmi.chem.metric_keys`)."""
+    want = pl.Series("smiles", smiles, dtype=pl.String).drop_nulls().unique()
+    keys = chem.metric_keys(want.to_list(), workers)
+    return pl.DataFrame({"smiles": want, "key": pl.Series(keys, dtype=pl.Binary).cast(pl.String)}).with_columns(
+        key=pl.when(pl.col("key") != "").then("key"))
 
 
 BUCKET = 100.0  # mass buckets per Da for window joins

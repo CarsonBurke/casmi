@@ -40,7 +40,8 @@ import polars as pl
 import torch
 from numba import njit
 
-from casmi.chem import ELEMENTS, MORGAN_BITS, metric_key, morgan_fingerprints
+from casmi import chem
+from casmi.chem import ELEMENTS, MORGAN_BITS, morgan_fingerprints
 from casmi.forward.data import I_H, I_O, ITEMS, BatchShape, Collator
 from casmi.molstore import MolStore
 from casmi.spectra import SpectrumStore
@@ -334,8 +335,8 @@ class Neighbours:
 
 
 def metric_keys(smiles: list[str], workers: int) -> list[str | None]:
-    with ProcessPoolExecutor(workers, mp_context=mp.get_context("forkserver")) as ex:
-        return list(ex.map(metric_key, smiles, chunksize=256))
+    """`casmi.chem.metric_key` of each SMILES, through the project-wide key store (`casmi.chem.metric_keys`)."""
+    return [k.decode() or None for k in chem.metric_keys(smiles, workers).tolist()]
 
 
 def main() -> None:
