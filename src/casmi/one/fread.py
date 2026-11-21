@@ -302,7 +302,6 @@ class Stream(torch.utils.data.IterableDataset):
     record is unusable is left out (its instances stay unread)."""
 
     molstore_rows = False
-    graph_root: Path | None = None  # the drawn-graph store's cache directory (`graph_cache`'s; None: the shared one)
     view_cache = 4096
     profile_batches = False
     read_ahead_fragments = True
@@ -347,7 +346,7 @@ class Stream(torch.utils.data.IterableDataset):
                     if (at >= len(sid)).any() or not np.array_equal(sid[at], needed):
                         raise ValueError("The fragment manifest is missing a requested graph")
         else:
-            recs = GraphRecords(graph_cache(self.graph_root).columns())
+            recs = GraphRecords(graph_cache().columns())
             if registered is not None:
                 from casmi.molstore import MolStore, mol_cache
 

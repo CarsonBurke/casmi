@@ -21650,17 +21650,18 @@ hypothesis. The fitted model only reorders the hypotheses inside their slots:
   exactly the 62 rows without a metric key, which the bench also drops.
 - **F0 at serve time (`casmi.one.fserve`; parity planned, GPU ≤ 15 min).** No serving code read F0. The offline
   scores came from `challenge_f0_score.py`, which needs registered fragment stores, reused archive likelihoods and
-  bf16 AOT graphs, none of which a notebook has. `fserve` draws graphs from the rows' SMILES into the work
-  directory, makes each record from its graph (`fread.GraphRecords`), and reads with fread's plain path compiled
-  per bucket, under autocast at the device's precision (fp16 on a T4). `serve_parity/f0.py` reads every archived
-  (query, drawing) of the dev queries with qid % 6 == 0 through it: 459 queries, 308,933 rows, 738,731 instances.
-  Graphs and instances took 29 s on 4 CPUs. Each query's views match the archive's `n_views`. Reads in bf16, then
+  bf16 AOT graphs, none of which a notebook has. `fserve` reads each structure's record from the shared molecule
+  cache (`kgroups.records`, the records omni's serve path packs, so a notebook featurises a candidate once for both,
+  per the lead), in `SortedRecords` order. It reads with fread's plain path compiled per bucket, under autocast at
+  the device's precision (fp16 on a T4). `serve_parity/f0.py` reads every archived (query, drawing) of the dev
+  queries with qid % 6 == 0 through it: 459 queries, 308,933 rows, 738,731 instances. Prepare took 161 s on 4
+  CPUs, almost every record already cached. Each query's views match the archive's `n_views`. Reads in bf16, then
   in fp16 forced.
   - Price: the analytic minimum is about 3.3 GPU-min (the offline path's 0.13 ms an instance, twice). Predicted
     8-12 GPU-min, since the plain path does not reuse acquisition encodings and compiles each bucket twice. One
     slice, limit 15 min.
   - P22: bf16 served F0 against the archive: median |Δ| ≤ .005 nat a bag, p99 ≤ .05. Same checkpoint, records and
-    precision, different kernels (F's bf16-vs-fp32 envelope: median .002, p99 .017).
+    precision, different kernels (plain compiled against AOT wire graphs) (F's bf16-vs-fp32 envelope: median .002, p99 .017).
   - P23: fp16 against bf16: median ≤ .01, p99 ≤ .1, with no extra nulls (no overflow).
   - P24: slot fill (`weights_indep`) with fp16 served F0 in place of the archive's moves the sample's mean RR by at
     most .001.

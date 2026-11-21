@@ -1,14 +1,15 @@
 """F0's score of served rows: what the slot fill reads as `f0`, computed in the notebook.
 
 A row's score is the sum of F0's log-likelihoods of its structure over every spectrum of its query, null where any
-of them goes unread (`casmi.one.fread.row_scores`). Unread means the structure has no graph, the trunk cannot read
-it. This is the score bench v3's dev rows carry
-(`data/eval_lists/v1/f0_step4737`: `f0_sum` where `n_scored == n_views`), read by fread's portable path. Drawn
-graphs are made from the rows' SMILES by RDKit into a store under the serving work directory
-(`casmi.structure.graph.graph_cache`), each record from its graph (`fread.GraphRecords`), with no registered
-fragment store. The spectra are packed with fwd-v2's peak settings, as `fread.prepare` packs them. The read is
+of them goes unread (`casmi.one.fread.row_scores`). Unread means the structure has no record or the trunk cannot
+read it. This is the score bench v3's dev rows carry (`data/eval_lists/v1/f0_step4737`: `f0_sum` where
+`n_scored == n_views`). Each structure is read through its record in the shared molecule cache
+(`casmi.e2s.kgroups.records`: `casmi.molstore.mol_cache`, featurised from the drawn-graph store where absent),
+formulas in stable mass order (`casmi.one.fread_runtime.SortedRecords`). These are the records omni's serve path
+packs (`kpack.pack_store`) and the offline F0 read, so a notebook featurises a candidate once for both. The spectra
+are packed with fwd-v2's peak settings, as `fread.prepare` packs them. The read is fread's plain path,
 `torch.compile`d per bucket under autocast at the device's precision (`casmi.device.amp_dtype`: bf16 where native,
-fp16 on a T4).
+fp16 on a T4). F's normalisers are max-shifted (`casmi.one.forward`), so fp16's range holds them.
 
     python -m casmi.one.fserve export --run runs/one/forward/f0/step4737 --out F0.pt   # EMA weights alone
 """
@@ -25,7 +26,7 @@ import numpy as np
 import polars as pl
 import torch
 
-from casmi.one import fread
+from casmi.one import fdata, fread
 
 MAX_PEAKS, POWER = 128, 0.5  # fwd-v2's peak settings (runs/forward/v2/best.pt's config), as `fread.prepare` packs
 KEYS = ["qid", "ik14"]
@@ -59,19 +60,18 @@ def export(run: Path, out: Path) -> dict:
 
 
 def prepare(rows: pl.DataFrame, queries: pl.DataFrame, spectra, work: Path, workers: int) -> tuple[pl.DataFrame, dict]:
-    """The read's inputs at `work` (instances.npz, spectra/) and per row (qid, ik14, smiles) its graph, whether
-    the trunk reads it, and its query's spectra (`spec_id`). `queries`: (qid, spectra), ids of `spectra` (a
-    `casmi.spectra.SpectrumStore`)."""
+    """The read's inputs at `work` (instances.npz: molecule-cache row and spectrum per instance; spectra/) and per
+    row (qid, ik14, smiles) its cache row (`graph`), whether the trunk reads it, and its query's spectra (`spec_id`).
+    `queries`: (qid, spectra), ids of `spectra` (a `casmi.spectra.SpectrumStore`)."""
+    from casmi.e2s.kgroups import records
     from casmi.e2s.kpack import PackedSpectra
-    from casmi.structure.graph import graph_cache
+    from casmi.molstore import MolStore, mol_cache
+    from casmi.one.ftrain import supported
 
     tic = time.monotonic()
     work.mkdir(parents=True, exist_ok=True)
-    g = graph_cache(work)
-    have = rows.select("smiles").drop_nulls().unique()
-    have = have.with_columns(graph=pl.Series(g.rows(have["smiles"], workers=workers), dtype=pl.Int64))
-    cols = g.columns()
-    have = have.with_columns(supported=pl.Series(fread.graph_supported(cols, have["graph"].to_numpy())))
+    have = records(rows["smiles"].drop_nulls(), workers, log=lambda *_: None).rename({"idx": "graph"})
+    have = have.with_columns(supported=pl.Series(supported(MolStore(mol_cache()), have["graph"].to_numpy())))
     # F reads a spectrum of a known adduct only. Every dev query's spectra were (`f0_step4737`'s n_views is the
     # query's count); a served query's other spectra are left out of its sum.
     known = pl.Series(np.flatnonzero(np.asarray(spectra.adduct_id) >= 0)).implode()
@@ -84,6 +84,10 @@ def prepare(rows: pl.DataFrame, queries: pl.DataFrame, spectra, work: Path, work
         raise ValueError("a served row's query has no spectra")
     ids = np.unique(np.concatenate([np.asarray(x, np.int64) for x in q["spec_id"].to_list()] + [np.zeros(0, np.int64)]))
     packed = PackedSpectra.build(spectra, ids, max_peaks=MAX_PEAKS, power=POWER)
+    # The molecule-cache read takes each spectrum's peak features from the pack: fdata's own, computed once here
+    # (as `challenge_f0_score.prepare` stores them), at the offsets of their m/z
+    view = fdata.Spectra(packed)
+    packed.feat = np.concatenate([fdata.spectrum(view, int(i)).feat for i in ids] + [np.zeros((0, fdata.N_PEAK_FEATURES), np.float32)])
     packed.save(work / "spectra")
     inst = t.filter("supported").select("graph", "spec_id").explode("spec_id", empty_as_null=False).unique()
     inst = inst.sort("graph", "spec_id")
@@ -99,16 +103,16 @@ def read(work: Path, model: torch.nn.Module, device: torch.device, workers: int)
     """Every instance's log-likelihood (instances.npz order; NaN where its record is unusable)."""
     from casmi.device import amp_dtype
     from casmi.one.fread_runtime import batch_loader, instance_arrays
+    from casmi.molstore import MolStore, mol_cache
     from casmi.one.ftrain import cap_compile_pool, read_fn, to_device
-    from casmi.structure.graph import graph_cache
 
     tic = time.monotonic()
     cap_compile_pool()
     torch.set_float32_matmul_precision("high")
     (rows,) = instance_arrays(work / "instances.npz", "row")
-    jobs = fread.chunks(np.asarray(rows), np.asarray(graph_cache(work).columns()["atom_off"]))
+    jobs = fread.chunks(np.asarray(rows), np.asarray(MolStore(mol_cache()).atom_off))
     stream = fread.Stream(work, jobs, wire=False)
-    stream.graph_root = work
+    stream.molstore_rows = True  # instances name molecule-cache rows: `SortedRecords` over the shared store
     dtype = amp_dtype(device)
     compiled = {k: torch.compile(read_fn, dynamic=False) for k in sorted({k for k, _ in jobs})}
 
