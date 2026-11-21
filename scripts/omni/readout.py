@@ -391,6 +391,11 @@ ARMS = {
     "S2o-nb": Arm(tuple("ANB" if f == "ANA" else f for f in S2O_LM)),
     "S2o-nbs": Arm(tuple("ANB" if f == "ANA" else f for f in S2O_LM) + ("ANS",)),
     "S2o-nbL": Arm(tuple("ANB" if f == "ANA" else f for f in STAGE2 + ("OMNI",))),  # S2o's twin: what kaggle can ship
+    # c2's q inside the ranker instead of + 2q (ABLATIONS, omni-full, "S2o-nbL + C2Q"): the ranker can condition c2_q
+    # on library rows (in_library, LIB, ANB), which + 2q cannot; h: under the hidden class mix, with its own baseline
+    "S2o-nbLq": Arm(tuple("ANB" if f == "ANA" else f for f in STAGE2 + ("OMNI", "C2Q"))),
+    "S2o-nbLh": Arm(tuple("ANB" if f == "ANA" else f for f in STAGE2 + ("OMNI",)), class_mix=HIDDEN_MIX),
+    "S2o-nbLqh": Arm(tuple("ANB" if f == "ANA" else f for f in STAGE2 + ("OMNI", "C2Q")), class_mix=HIDDEN_MIX),
     # The decision layer at the target's class weights (HIDDEN_MIX) instead of the recipe's (CLASS_MIX)
     "A4h": Arm(STAGE2 + ("OMNI", "OMNIP", "PMI", "C2P", "C2Q"), class_mix=HIDDEN_MIX),
     "S2oh": Arm(STAGE2 + ("OMNI",), class_mix=HIDDEN_MIX),
