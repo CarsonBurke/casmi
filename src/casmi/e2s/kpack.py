@@ -25,6 +25,7 @@ import json
 import os
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -562,6 +563,168 @@ def append_store(out: Path, store: MolStore, rows: np.ndarray, threads: int = GA
         log({"records": len(rows), "read_bytes": gather.read, "needed_bytes": gather.needed,
              "seconds": time.monotonic() - t0})
     return np.arange(n, n + len(rows))
+
+
+# The permutation (`permute_store`). A store's rows reordered by random reads would decompress a whole 128 KB zstd
+# extent per small range (`_Gather`'s note), so it moves them as an external sort: one sweep of the source in row
+# order, each row's bytes appended to the bucket file of the destination window it lands in, then each window read
+# whole from its bucket and written in place in one piece. Every read and write is sequential and large; memory is
+# about two of a column's share of a chunk or a window.
+PERMUTE_CHUNK = 2 << 30  # source bytes, every column, a sweep step reads
+PERMUTE_WINDOW = 4 << 30  # destination bytes, every column, a bucket holds
+
+
+def _columns_of() -> list[tuple[str, str, int]]:
+    """Every column as (name, its offset group, bytes an entry), `code` included."""
+    out = [(name, g, np.dtype(dtype).itemsize * int(np.prod(shape, dtype=np.int64)))
+           for g, cols in GROUPS.items() if g is not None for name, (dtype, shape) in cols.items()]
+    return [*out, ("code", CODE_GROUP, 1)]
+
+
+def _data_start(path: Path) -> int:
+    """The byte offset of entry 0 of the version 1.0 .npy at `path`."""
+    from numpy.lib import format as npf
+
+    with open(path, "rb") as f:
+        assert npf.read_magic(f) == (1, 0), f"{path}: not a version 1.0 .npy"
+        npf.read_array_header_1_0(f)
+        return f.tell()
+
+
+def _cuts(per: np.ndarray, size: int) -> list[tuple[int, int]]:
+    """Consecutive ranges of `per`'s entries each summing to about `size` (one entry at least)."""
+    edges = np.unique(np.r_[0, np.searchsorted(np.cumsum(per), np.arange(size, per.sum(), size), "right"), len(per)])
+    return list(zip(edges[:-1].tolist(), edges[1:].tolist(), strict=True))
+
+
+def _read_into(pool, fd: int, buf: np.ndarray, offset: int, request: int) -> None:
+    """buf = the file's bytes from `offset` on, read as concurrent requests of at most `request` bytes."""
+    for f in [pool.submit(_pread, fd, buf[a : a + request], offset + a) for a in range(0, len(buf), request)]:
+        f.result()
+
+
+def rows_id(path: Path) -> str | None:
+    """The packed store at `path`'s rows id: set by each `permute_store` (None for a store never permuted). A table or
+    count built over row ids records it, and is stale once it differs."""
+    return json.loads((Path(path) / "packed.json").read_text()).get("rows_id")
+
+
+def permute_store(src: Path, out: Path, order: np.ndarray, first: int = 0, chunk: int = PERMUTE_CHUNK,
+                  window: int = PERMUTE_WINDOW, threads: int = GATHER_THREADS, request: int = GATHER_REQUEST,
+                  log=None) -> None:
+    """The packed store at `src` with its rows reordered, at `out` (which must not exist): row j of `out` is row
+    `order[j]` of `src`, byte for byte (records are row-local: formula order and pair codes move with their row).
+    Rows before `first` stay where they are (`order[:first]` must be them), so the copy shares their extents with
+    `src` (a reflink copy where the filesystem has one) and only the rest are rewritten, by an external sort (the
+    note above): bucket files under `out`'s partial directory, removed as they are read. Built at `<out>.partial`
+    and renamed into place once synced; its packed.json gets a new "rows_id", so what was built over `src`'s row
+    ids can tell (`rows_id`). `log`: given each phase's tallies (bytes, seconds)."""
+    import shutil
+    import subprocess
+    from concurrent.futures import ThreadPoolExecutor
+
+    t0 = time.monotonic()
+    src, out = Path(src), Path(out)
+    n = len(np.load(src / "status.npy", mmap_mode="r"))
+    order = np.asarray(order, np.int64)
+    if len(order) != n or not (np.sort(order) == np.arange(n)).all():
+        raise ValueError(f"order is not a permutation of {src}'s {n} rows")
+    if not (order[:first] == np.arange(first)).all():
+        raise ValueError(f"order moves rows before {first}")
+    assert not out.exists(), out
+    part = out.with_name(out.name + ".partial")
+    shutil.rmtree(part, ignore_errors=True)
+    subprocess.run(["cp", "-r", "--reflink=auto", src, part], check=True)
+    buckets = part / ".buckets"
+    buckets.mkdir()
+    cols = _columns_of()
+    offs = {g: np.load(src / f"{g}.npy") for g in dict.fromkeys(g for _, g, _ in cols)}
+    new_offs = {g: np.r_[0, np.cumsum(np.diff(o)[order])].astype(o.dtype) for g, o in offs.items()}
+    tail = np.arange(first, n)
+    inv = np.empty(n, np.int64)
+    inv[order] = np.arange(n)
+    per_dst = np.zeros(n - first, np.int64)
+    per_src = np.zeros(n - first, np.int64)
+    for _, g, eb in cols:
+        per_dst += np.diff(new_offs[g])[first:] * eb
+        per_src += np.diff(offs[g])[first:] * eb
+    wins = _cuts(per_dst, window)
+    win_of_dst = np.repeat(np.arange(len(wins)), [b - a for a, b in wins])
+    win_of_src = win_of_dst[inv[tail] - first]  # each source tail row's window
+    starts = {name: _data_start(src / f"{name}.npy") for name, _, _ in cols}
+    swept = written = 0
+    with ThreadPoolExecutor(threads) as pool:
+        fds = {name: os.open(src / f"{name}.npy", os.O_RDONLY) for name, _, _ in cols}
+        try:
+            for c0, c1 in _cuts(per_src, chunk):
+                r0, r1 = first + c0, first + c1
+                w = win_of_src[c0:c1]
+                by_win = np.argsort(w, kind="stable")  # the chunk's rows by window, source order within one
+                ws, cut = np.unique(w[by_win], return_index=True)
+                cut = np.r_[cut, len(by_win)]
+                for name, g, eb in cols:
+                    o = offs[g]
+                    lo, hi = int(o[r0]), int(o[r1])
+                    if hi == lo:
+                        continue
+                    buf = np.empty((hi - lo) * eb, np.uint8)
+                    _read_into(pool, fds[name], buf, starts[name] + lo * eb, request)
+                    os.posix_fadvise(fds[name], starts[name] + lo * eb, len(buf), os.POSIX_FADV_DONTNEED)
+                    rows = r0 + by_win
+                    lens = (o[rows + 1] - o[rows]) * eb
+                    staged = np.empty(len(buf), np.uint8)
+                    _scatter(staged, buf, (o[rows] - lo) * eb, lens, np.r_[0, np.cumsum(lens)[:-1]])
+                    at = np.r_[0, np.cumsum(lens)]
+                    for k, win in enumerate(ws.tolist()):
+                        a, b = int(at[cut[k]]), int(at[cut[k + 1]])
+                        if b > a:
+                            with open(buckets / f"{win}.{name}", "ab") as f:
+                                f.write(staged[a:b].data)
+                    swept += len(buf)
+            for name in fds:
+                os.close(fds[name])
+            fds = {}
+            t1 = time.monotonic()
+            fds = {name: os.open(part / f"{name}.npy", os.O_RDWR) for name, _, _ in cols}
+            for win, (j0, j1) in enumerate(wins):
+                d0, d1 = first + j0, first + j1
+                srcs = np.sort(order[d0:d1])  # the bucket's rows: the window's, in source order
+                for name, g, eb in cols:
+                    o, no = offs[g], new_offs[g]
+                    lo, hi = int(no[d0]), int(no[d1])
+                    if hi == lo:
+                        continue
+                    path = buckets / f"{win}.{name}"
+                    fd = os.open(path, os.O_RDONLY)
+                    try:
+                        buf = np.empty((hi - lo) * eb, np.uint8)
+                        _read_into(pool, fd, buf, 0, request)
+                    finally:
+                        os.close(fd)
+                    lens = (o[srcs + 1] - o[srcs]) * eb
+                    placed = np.empty_like(buf)
+                    _scatter(placed, buf, np.r_[0, np.cumsum(lens)[:-1]], lens, (no[inv[srcs]] - lo) * eb)
+                    _pwrite(fds[name], placed, starts[name] + lo * eb)
+                    os.posix_fadvise(fds[name], starts[name] + lo * eb, len(placed), os.POSIX_FADV_DONTNEED)
+                    path.unlink()
+                    written += len(placed)
+            for fd in fds.values():
+                os.fsync(fd)
+        finally:
+            for fd in fds.values():
+                os.close(fd)
+    buckets.rmdir()
+    for g, o in new_offs.items():
+        np.save(part / f"{g}.npy", o)
+    np.save(part / "status.npy", np.load(src / "status.npy")[order])
+    _write_json(part / "packed.json", json.loads((src / "packed.json").read_text()) | {"rows_id": uuid.uuid4().hex})
+    for f in [*(part / f"{g}.npy" for g in new_offs), part / "status.npy", part / "packed.json"]:
+        with open(f, "rb") as h:
+            os.fsync(h.fileno())
+    part.rename(out)
+    if log is not None:
+        log({"rows": n - first, "swept_bytes": swept, "written_bytes": written, "sweep_seconds": t1 - t0,
+             "seconds": time.monotonic() - t0})
 
 
 @njit(cache=True, nogil=True)

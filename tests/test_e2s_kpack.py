@@ -6,6 +6,7 @@ the eager one."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
@@ -43,6 +44,7 @@ from casmi.e2s.kpack import (
     instances,
     pack_instances,
     pack_store,
+    permute_store,
     ranges,
     runs,
     same_graphs,
@@ -530,3 +532,32 @@ def test_an_append_that_died_part_way_is_rolled_back_before_the_next(packed, tmp
     append_store(g, store, [m for _, m in refs[2:]])
     for f in sorted((tmp_path / "whole").iterdir()):
         assert f.read_bytes() == (g / f.name).read_bytes(), f.name
+
+
+@pytest.mark.parametrize("cut", [{}, {"chunk": 1, "window": 1, "request": 1, "threads": 3}, {"chunk": 9000, "window": 20000}])
+def test_permute_store_equals_packing_the_permuted_records(packed, tmp_path, cut):
+    """Permuting a store's rows past `first` gives the store packing its records in the permuted order, file by file
+    and byte for byte (packed.json aside, which gains a new rows id); the source is untouched. Also with every row
+    its own sweep step and window, and with a few rows a step."""
+    store, _ = packed
+    refs = [(store, i) for i in range(len(store))] * 3
+    first = 2
+    order = np.r_[np.arange(first), first + np.random.default_rng(0).permutation(len(refs) - first)]
+    pack_store(refs, tmp_path / "src")
+    pack_store([refs[i] for i in order], tmp_path / "want")
+    before = {f.name: f.read_bytes() for f in (tmp_path / "src").iterdir()}
+    tally = []
+    permute_store(tmp_path / "src", tmp_path / "got", order, first=first, **cut, log=tally.append)
+    assert tally[0]["rows"] == len(refs) - first and tally[0]["written_bytes"] == tally[0]["swept_bytes"] > 0
+    assert {f.name: f.read_bytes() for f in (tmp_path / "src").iterdir()} == before
+    assert sorted(f.name for f in (tmp_path / "got").iterdir()) == sorted(before)
+    for f in sorted((tmp_path / "want").iterdir()):
+        if f.name != "packed.json":
+            assert f.read_bytes() == (tmp_path / "got" / f.name).read_bytes(), f.name
+    info, src_info = (json.loads((tmp_path / d / "packed.json").read_text()) for d in ("got", "src"))
+    assert info.pop("rows_id") != src_info.get("rows_id") and info == src_info
+    assert len(PackedStore(tmp_path / "got")) == len(refs)
+    for bad in (order[::-1], np.r_[order[1:], order[:1]], order[:-1]):
+        with pytest.raises(ValueError):
+            permute_store(tmp_path / "src", tmp_path / "bad", bad, first=first)
+    assert not (tmp_path / "bad").exists()
