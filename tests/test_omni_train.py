@@ -964,7 +964,7 @@ def test_wsd_schedules():
 
 @pytest.mark.gpu
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU (the toy's prepare)")
-def test_an_augmented_run_hands_its_training_collates_the_acquisition(kdirs, tmp_path):  # noqa: F811
+def test_an_augmented_run_hands_its_training_collates_the_acquisition(kdirs, monkeypatch, tmp_path):  # noqa: F811
     """With the augmentation on (`casmi.omni.acquire`), training collates carry the count curves of the run's own
     spectra and the prior the config names; the reads' spectra and raw counts are the pack's."""
     import json
@@ -973,6 +973,8 @@ def test_an_augmented_run_hands_its_training_collates_the_acquisition(kdirs, tmp
     from casmi.omni import acquire as aq
     from casmi.omni import train as otrain
 
+    # The toy's pack is not the corpus store's rows: its raw counts are its own peaks.
+    monkeypatch.setattr(otrain.odata, "store_peak_counts", lambda spectra, store=None: np.diff(spectra.off).astype(np.int32))
     root, base = _toy_base(kdirs)
     _, groups, _, _ = kdirs
     edges = root / "omni_edges.npz"
