@@ -56,6 +56,7 @@ def outrank(rows: pl.LazyFrame, targets: pl.DataFrame, prefix: str) -> pl.DataFr
 
 def inputs(a) -> tuple[pl.DataFrame, pl.LazyFrame, pl.LazyFrame, dict]:
     paths = {name: getattr(a, name) for name in ("truth", "sample", "truth_plan", "membership")}
+    paths["provenance"] = a.provenance or a.truth_plan.parent / "provenance-catalogue-v1"
     manifests = {name: json.loads((root / "manifest.json").read_text()) for name, root in paths.items()}
     truth, sample, plan = (manifests[name] for name in ("truth", "sample", "truth_plan"))
     if (truth["scope_name"] != "truth_formula" or sample["scope_name"] != "other_formula_sample"
@@ -67,18 +68,39 @@ def inputs(a) -> tuple[pl.DataFrame, pl.LazyFrame, pl.LazyFrame, dict]:
         return checked(paths[name] / relative, manifests[name]["outputs"][relative])
 
     snap = json.loads(file("truth_plan", "roster.json").read_text())
-    roster = checked(a.data / "roster/v2/queries.parquet", snap["outputs"]["queries.parquet"])
-    queries = (pl.scan_parquet(roster).filter(pl.col("pop").is_in(["enveda", "np"]))
+    provenance = manifests["provenance"]
+    checked(a.data / "roster/v2/queries.parquet", snap["outputs"]["queries.parquet"])
+    if (provenance["inputs"]["queries.parquet"] != snap["outputs"]["queries.parquet"]
+            or provenance["isomer_build"] != plan["isomer_build"] or provenance["origin_bits"]["catalogue"] != 1):
+        raise ValueError("the catalogue provenance addresses a different signed roster")
+    queries = (pl.scan_parquet(file("provenance", "queries.parquet")).filter(pl.col("pop").is_in(["enveda", "np"]))
                .select("qid", pl.col("pop").cast(pl.String), pl.col("local").cast(pl.UInt32),
                        "cls", "truth_row", "truth_in_window").collect())
+    catalogue = pl.concat(
+        [pl.scan_parquet(file("provenance", f"{pop}.parquet")) for pop in ("enveda", "np")]
+    ).filter(((pl.col("origins") % 2) == 1) & pl.col("in_window"))
+    origins = (catalogue.group_by("qid").agg(
+        (~pl.col("in_truth_formula")).sum().alias("provenance_population"),
+        pl.col("cat_row").filter(pl.col("is_truth")).first().alias("provenance_truth_row"),
+        pl.col("origins").filter(pl.col("is_truth")).first().alias("truth_origins"),
+    ).collect(engine="streaming"))
     members = (pl.read_parquet(file("membership", "members.parquet"), columns=["arm", "panel_qid", "role"])
                .rename({"panel_qid": "local"}).with_columns(pl.col("arm").str.strip_suffix("-series").alias("pop")))
     weights = pl.read_parquet(file("sample", "weights.parquet"),
                              columns=["qid", "population", "sample_size", "log_inclusion_probability"])
     queries = (queries.join(members.select("pop", "local", "role"), on=["pop", "local"], validate="1:1")
-               .join(weights, on="qid", validate="1:1"))
+               .join(weights, on="qid", validate="1:1")
+               .join(origins, on="qid", how="left", validate="1:1"))
     if len(queries) != len(members) or len(queries) != len(weights):
         raise ValueError("the recall inputs do not share the same query membership")
+    mismatch = queries.filter(
+        (pl.col("provenance_population").fill_null(0) != pl.col("population"))
+        | (pl.col("provenance_truth_row").is_not_null() != pl.col("truth_in_window"))
+        | (pl.col("provenance_truth_row").is_not_null()
+           & (pl.col("provenance_truth_row") != pl.col("truth_row")))
+    )
+    if mismatch.height:
+        raise ValueError("frozen catalogue origins disagree with the sampling denominator or truth row")
     evidence = {name: receipt.file_digest(root / "manifest.json") for name, root in paths.items()}
     return queries.filter(pl.col("role") == "dev").sort("qid"), pl.scan_parquet(file("truth", "rows.parquet")), \
         pl.scan_parquet(file("sample", "rows.parquet")), evidence
@@ -120,7 +142,7 @@ def report(a, out: Path) -> dict:
         )
         parts.append(result.select("pop", "local", "qid", "cls", "head", "status", "population", "sample_size",
                                    "known_outranking", "draws_outranking", "rank_estimate", "rank_lower",
-                                   "rank_upper", "unsupported_rivals"))
+                                   "rank_upper", "truth_origins", "unsupported_rivals"))
         for k in THRESHOLDS:
             totals.extend(result.group_by("pop", "cls", "head").agg(
                 pl.len().alias("queries"), (pl.col("status") == "ranked").sum().alias("ranked"),
@@ -137,6 +159,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("data", "truth", "sample", "truth-plan", "membership", "out"):
         parser.add_argument(f"--{name}", required=True, type=Path)
+    parser.add_argument("--provenance", type=Path, help="the frozen catalogue provenance snapshot")
     a = parser.parse_args()
     if a.out.exists():
         raise FileExistsError(a.out)

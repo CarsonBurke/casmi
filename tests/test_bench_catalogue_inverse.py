@@ -1,7 +1,9 @@
 import numpy as np
 import polars as pl
 import pytest
+
 from casmi import receipt
+from scripts.bench import refit_window_recall
 from scripts.bench.refit_catalogue_inverse import (
     FEATURES,
     compare_scores,
@@ -118,3 +120,21 @@ def test_recall_interval_is_exact_at_census_and_matches_small_population_inversi
         use = ((hypergeom.sf(x[i] - 1, n[i], candidates, m[i]) >= .025)
                & (hypergeom.cdf(x[i], n[i], candidates, m[i]) >= .025))
         assert (lows[i], highs[i]) == (candidates[use][0], candidates[use][-1])
+
+
+def test_window_recall_preserves_exact_formula_counts_and_raw_mass_misses(tmp_path, monkeypatch):
+    queries = pl.DataFrame({
+        "qid": [1, 2], "pop": ["enveda", "np"], "local": [0, 0], "cls": ["C2", "C2"],
+        "truth_row": [9, 3], "truth_in_window": [True, False], "population": [6, 0], "sample_size": [2, 0],
+        "truth_origins": [1, None],
+    })
+    truth = pl.DataFrame({"qid": [1, 1, 2], "isomer_row": [0, 9, 3],
+                          **{head: [2.0, 1.0, 1.0] for head in refit_window_recall.HEADS}})
+    sample = pl.DataFrame({"qid": [1, 1], "isomer_row": [15, 16],
+                           **{head: [3.0, 0.0] for head in refit_window_recall.HEADS}})
+    monkeypatch.setattr(refit_window_recall, "inputs", lambda _: (queries, truth.lazy(), sample.lazy(), {}))
+    result = refit_window_recall.report(None, tmp_path)
+    rows = pl.read_parquet(tmp_path / "per-query.parquet").filter(pl.col("head") == "joint_mean")
+    assert rows["rank_estimate"].to_list() == [5.0, None]
+    assert rows["status"].to_list() == ["ranked", "outside_mass_window"]
+    assert len(result["recall"]) == 18 and result["rows"] == "catalogue_only"

@@ -21117,3 +21117,13 @@ simultaneous coverage yields rank bounds and recall bands at 25,
 500 and 1,000. Keep the per-query file behind the evaluator boundary
 and report catalogue and mass-window misses explicitly. The CPU
 readout expects under .03 CPU-h and 2 GiB peak anon.
+
+Pin catalogue-plus-library provenance manifest `4f0072cc…` for the
+catalogue-only recall estimate. The read joins its physical
+`cat_row` truth identity, verifies the per-query off-formula
+population and preserves catalogue and library origin bits.
+The producer now runs four independent one-worker packs, each
+at idle CPU and I/O weight 1 with a 6 GiB scope cap including file
+cache. Its prior 395-second measurement used four workers inside
+one pack. Measure the new aggregate capacity before setting any
+overlap between the tail of staging and the single GPU lease.
