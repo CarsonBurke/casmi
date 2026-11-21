@@ -347,7 +347,7 @@ the clean block (125 of 128 truths unannotated); it moves rankings only where ri
 ## I/O baseline: check any I/O estimate against the hardware (lead, 2026-11-21)
 
 `data/` sits on a Crucial T705 (Gen5 NVMe, btrfs zstd:3). The machine has 24 cores. Measured under normal contention with
-`data/tmp/lead_io/readbench.py` on the 747 GB molecule cache:
+`scripts/host/readbench.py` on the 747 GB molecule cache:
 - parallel 8 MB preads, 16-24 threads: 2.9-3.0 GiB/s logical (after decompression);
 - one thread: 0.38 GiB/s.
 
