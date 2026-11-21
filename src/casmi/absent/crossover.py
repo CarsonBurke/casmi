@@ -183,10 +183,20 @@ def propose(task: tuple[int, list[str], str, int, str | None]) -> pl.DataFrame:
     return pl.DataFrame(out, schema=SCHEMA, orient="row").with_columns(is_true=pl.col("ik14").is_in(list(truths)))
 
 
-def build(out: Path, max_cands: int, workers: int, clean_z: bool) -> dict:
-    t = pl.read_parquet(NOVEL / "truths.parquet").select("qid", "smiles", "pool", "clean")
-    if clean_z:
-        t = t.filter(pl.col("clean") & pl.col("pool").is_in(["z_np", "z_other"]))
+MATE_SAMPLE = 250  # clean z_mate queries read beside clean z (seed 0): the familiar-series contrast
+
+
+def panel() -> pl.DataFrame:
+    """The read's queries (qid, pool): clean z (z_np, z_other; series-absent by construction), clean z_series (a
+    training series member exists) and `MATE_SAMPLE` clean z_mate queries (a held z structure shares a half-core)."""
+    t = pl.read_parquet(NOVEL / "truths.parquet").filter("clean").select("qid", "pool")
+    mates = t.filter(pl.col("pool") == "z_mate").sort("qid")
+    mates = mates.sample(min(MATE_SAMPLE, mates.height), seed=0)
+    return pl.concat([t.filter(pl.col("pool").is_in(["z_np", "z_other", "z_series"])), mates]).sort("qid")
+
+
+def build(out: Path, max_cands: int, workers: int) -> dict:
+    t = pl.read_parquet(NOVEL / "truths.parquet").select("qid", "smiles").join(panel(), on="qid")
     s = pl.read_parquet(NOVEL / "seeds.parquet").filter(pl.col("source") == "az").sort("qid", "rank")
     draws = s.group_by("qid", maintain_order=True).agg("smiles")
     # the query formula: A drew at the truth's formula, so every draw carries it; read it off the first valid draw
@@ -270,6 +280,22 @@ OFFSETS = (-np.inf, -64.0, -32.0, -16.0, -8.0, -4.0, -2.0, -1.0, 0.0, 1.0, 2.0, 
 P_ABSENT = tuple(round(x, 2) for x in np.linspace(0, 1, 11))
 
 
+def CELLS(pool: np.ndarray) -> list[tuple[str, np.ndarray]]:  # noqa: N802 - a table of masks
+    z = np.isin(pool, ["z_np", "z_other"])
+    cells = [("clean z", z), *((p, pool == p) for p in ("z_np", "z_other", "z_series", "z_mate"))]
+    return [(c, m) for c, m in cells if m.any()]
+
+
+SERIES = NOVEL / "series_members.parquet"  # per qid, A's training molecules carrying a half-core of the truth
+
+
+def _series(per: pl.DataFrame) -> pl.DataFrame:
+    if not SERIES.exists():
+        return per.with_columns(series=pl.lit(None, pl.Boolean))
+    m = pl.read_parquet(SERIES).select("qid", series=pl.col("members") > 0)
+    return per.join(m, on="qid", how="left", maintain_order="left")
+
+
 TOP = 32  # proposals per query and scorer keyed by metric key: with the truth at rank <= 25, at most 24 rows are above
 
 
@@ -319,8 +345,7 @@ def read(out: Path, n: int, boot: int = 2000) -> dict:
     the bucket's inserted truth is a catalogue row and a proposal of the same key is dropped. A mixture at absent
     share P reads P x C3 + (1 - P) x C2; the proposal offset is chosen per P on one half of the queries (by qid
     parity) and read on the other, both ways."""
-    q = (pl.read_parquet(NOVEL / "truths.parquet").filter(pl.col("clean") & pl.col("pool").is_in(["z_np", "z_other"]))
-         .select("qid", "pool"))
+    q = panel()
     cols = ["qid", "ik14", "is_true", "canon", "pmi", "F", "prop"]
     bt = pl.read_parquet(BUCKET, columns=["qid", "ik14", "is_true"])
     bucket = (_scored(bt, A_SCORES, F_SCORES).join(q.select("qid"), on="qid", how="semi")
@@ -346,11 +371,12 @@ def read(out: Path, n: int, boot: int = 2000) -> dict:
                 grid[(arm, mode, name, off)] = r["rr"].to_numpy()
                 if off == 0.0:
                     per = per.with_columns(pl.Series(f"{arm}_{mode}_{name}", r["rr"].to_numpy()))
+    per = _series(per)
     per.write_parquet(out / f"read_{n}.parquet")
     rng = np.random.default_rng(0)
     res: dict = {"n": n, "queries": per.height, "pmi_weight": PMI_WEIGHT, "dedupe": dedupe}
     pool = per["pool"].to_numpy()
-    for cell, m in (("clean z", np.ones(len(pool), bool)), ("z_np", pool == "z_np"), ("z_other", pool == "z_other")):
+    for cell, m in CELLS(pool):
         r: dict = {}
         for name in SCORERS:
             for mode in ("C3", "C2"):
@@ -360,9 +386,18 @@ def read(out: Path, n: int, boot: int = 2000) -> dict:
             g = m & (per["truth_source"] == src).fill_null(False).to_numpy()
             r[f"C3 present {src}"] = {"n": int(g.sum()), **{f"{a} {name}": float(grid[(a, "C3", name, 0.0)][g].mean())
                                                            for a in ("D", "X") for name in SCORERS}}
+        # the loss budget's question: crossover-only truths with and without a training series member
+        for fam in (True, False):
+            g = m & (per["truth_source"] == "cross").fill_null(False).to_numpy() & (per["series"] == fam).fill_null(False).to_numpy()
+            r[f"C3 present cross, series {'in' if fam else 'not in'} training"] = {
+                "n": int(g.sum()), **{f"X {name}": float(grid[("X", "C3", name, 0.0)][g].mean()) if g.any() else None
+                                      for name in SCORERS}}
         res[cell] = r
-    # the channel split against the absent share: S1 with the proposal offset cross-fitted over qid parity halves
-    half = (per["qid"].to_numpy() % 2).astype(bool)
+    # the channel split against the absent share, on clean z: S1 with the proposal offset cross-fitted over qid
+    # parity halves
+    z = CELLS(pool)[0][1]
+    grid = {k: v[z] for k, v in grid.items()}
+    half = (per["qid"].to_numpy()[z] % 2).astype(bool)
     split = {}
     for arm in ("D", "X"):
         for P in P_ABSENT:
@@ -389,8 +424,7 @@ def reach(out: Path, n: int) -> dict:
     ranked together by A's teacher-forced score (canon) or its spectral part (pmi), against the draws ranked alone
     and A's direct rate (the truth among its distinct draws at all)? Each query's best `TOP` per score are keyed by
     metric key first (`_metric_dedupe`, catalogue left out: within proposals only)."""
-    q = (pl.read_parquet(NOVEL / "truths.parquet").filter(pl.col("clean") & pl.col("pool").is_in(["z_np", "z_other"]))
-         .select("qid", "pool"))
+    q = panel()
     pt = pl.read_parquet(out / f"cands_{n}" / "table.parquet", columns=["qid", "ik14", "is_true"])
     props = pt
     for name, col in (("writer_canon", "canon"), ("writer_pmi", "pmi")):
@@ -410,10 +444,11 @@ def reach(out: Path, n: int) -> dict:
                 .group_by("qid").agg(rank=1 + (pl.col("s") > pl.col("ts")).sum()
                                      + ((pl.col("s") == pl.col("ts")) & ~pl.col("is_true")).sum() / 2))
             per = per.join(r.rename({"rank": f"{arm}_{col}"}), on="qid", how="left", maintain_order="left")
+    per = _series(per)
     per.write_parquet(out / f"reach_{n}.parquet")
     res: dict = {"n": n, "queries": per.height, "dedupe": dedupe}
     pool = per["pool"].to_numpy()
-    for cell, m in (("clean z", np.ones(len(pool), bool)), ("z_np", pool == "z_np"), ("z_other", pool == "z_other")):
+    for cell, m in CELLS(pool):
         part = per.filter(pl.Series(m))
         r = {"direct (truth among A's draws)": float((part["truth_source"] == "draw").fill_null(False).mean()),
              "proposed (draws or crossover)": float(part["truth_source"].is_not_null().mean())}
@@ -422,7 +457,11 @@ def reach(out: Path, n: int) -> dict:
         x = part.filter(pl.col("truth_source") == "cross")
         r["crossover truths"] = {"n": x.height, **{c: {f"@{k}": (x[c] <= k).mean() for k in (25, 128, 512)}
                                                   for c in ("X_canon", "X_pmi")},
-                                 "median rank canon": x["X_canon"].median(), "median rank pmi": x["X_pmi"].median()}
+                                 "median rank canon": x["X_canon"].median(), "median rank pmi": x["X_pmi"].median(),
+                                 **{f"series {'in' if fam else 'not in'} training": {
+                                     "n": (y := x.filter(pl.col("series") == fam)).height,
+                                     **{c: {f"@{k}": (y[c] <= k).mean() for k in (25, 128, 512)} for c in ("X_canon", "X_pmi")}}
+                                    for fam in (True, False)}}
         res[cell] = r
     (out / f"reach_{n}.json").write_text(json.dumps(res, indent=1, default=str) + "\n")
     return res
@@ -435,10 +474,9 @@ def main() -> None:
     ap.add_argument("--max-cands", type=int, default=20000)
     ap.add_argument("--n", type=int, help="cap, read: crossover products kept per query")
     ap.add_argument("--workers", type=int, default=4)
-    ap.add_argument("--all", action="store_true", help="build: every hold-out query, not clean z only")
     args = ap.parse_args()
     if args.stage == "build":
-        res = build(args.out, args.max_cands, args.workers, not args.all)
+        res = build(args.out, args.max_cands, args.workers)
     elif args.stage == "cap":
         res = cap(args.out, args.n)
     elif args.stage == "reach":
