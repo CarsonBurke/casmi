@@ -534,6 +534,26 @@ class CSRCache:
             self._append(smiles, n, workers, chunk, commit_rows, compute, tasks)
         return np.arange(n, n + len(smiles))
 
+    ADD_CHUNK = 1 << 16  # rows written at a time by `add`
+
+    def add(self, smiles: list[str], values: dict[str, np.ndarray]) -> int:
+        """Appends rows computed by the caller, outside the lock: `values[column][i]` for the distinct `smiles[i]`,
+        of those not held by the time the lock is taken (another run may have committed some meanwhile). For caches
+        of one entry a row (no offsets). Unlike `rows`, which computes under the lock, a run never waits on another
+        run's computation, only on its commit; two runs may both compute a row, and the first to commit adds it.
+        Returns the rows added."""
+        assert set(self.groups) == {None}, f"{self.root.name}: add takes caches of one entry a row"
+        with locked(self.root / "lock"):
+            n = len(self)
+            held = set(self.found(pl.Series(smiles, dtype=pl.String))["smiles"].to_list()) if n else set()
+            keep = np.fromiter((s not in held for s in smiles), bool, len(smiles))
+            new = [s for s, k in zip(smiles, keep, strict=True) if k]
+            if new:
+                kept = {name: np.asarray(v)[keep] for name, v in values.items()}
+                tasks = [{name: v[i:i + self.ADD_CHUNK] for name, v in kept.items()} for i in range(0, len(new), self.ADD_CHUNK)]
+                self._append(new, n, 0, self.ADD_CHUNK, len(new), _computed, tasks)
+        return len(new)
+
     def _append(self, smiles: list[str], n: int, workers: int, chunk: int, commit_rows: int,
                 compute: Callable | None = None, tasks: list | None = None) -> None:
         (self.root / "index").mkdir(parents=True, exist_ok=True)
@@ -587,6 +607,11 @@ class CSRCache:
             if pending:
                 commit()
         self._refresh_keys(min(workers, 8), self.KEY_TAIL)
+
+
+def _computed(values: dict[str, np.ndarray]) -> tuple[dict, dict]:
+    """A chunk of `CSRCache.add`'s rows, as `compute_chunk` gives them (no offsets)."""
+    return values, {}
 
 
 def _fingerprint_columns(fingerprint_chunk: Callable, smiles: list[str]) -> tuple[dict, dict]:

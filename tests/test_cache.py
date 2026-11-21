@@ -188,3 +188,16 @@ def test_an_unreadable_key_index_is_not_used_and_is_replaced(tmp_path):
     cache.refresh_keys(workers=1, min_tail=0)
     (version,) = KeyIndex(tmp_path).versions()
     assert KeyIndex(tmp_path).open(cache.generation())[0] == 4 and not list((tmp_path / "keys").glob(".*"))
+
+
+def test_add_appends_only_rows_not_held(tmp_path):
+    cache = _Lengths(tmp_path)
+    cache.ADD_CHUNK = 2  # several written chunks an add
+    assert cache.add(WORDS[:3], {"n": np.array([len(w) for w in WORDS[:3]])}) == 3
+    # another run committed WORDS[1:3] meanwhile: its rows stand, and only the rest are added
+    assert cache.add(WORDS[1:6], {"n": np.array([-1] * 5)}) == 3
+    assert len(cache) == 6 and KeyIndex(tmp_path).open(cache.generation())[0] == 6  # merged past KEY_TAIL
+    values = cache.columns()["n"]
+    found = dict(cache.found(pl.Series(WORDS[:7])).rows())
+    assert {w: int(values[r]) for w, r in found.items()} == {**{w: len(w) for w in WORDS[:3]}, **dict.fromkeys(WORDS[3:6], -1)}
+    assert cache.add(WORDS[:2], {"n": np.array([0, 0])}) == 0 and len(cache) == 6
